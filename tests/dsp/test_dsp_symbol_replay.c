@@ -1131,6 +1131,13 @@ test_2400_grid_rules_scale_by_time(void) {
     assert(dsd_symbol_test_2400_grid(state, 40, 4800, 19, 0, NULL) == -1);
     (void)dsd_symbol_test_2400_grid(state, 40, 4800, -1, 20, &in_window);
     assert(in_window == 0);
+    /* The hook times the state for the symbol rate it is given and records it (issue #1027). */
+    state->symbol_timing_symbol_rate_hz = 1234;
+    (void)dsd_symbol_test_2400_grid(state, 20, 2400, -1, 0, NULL);
+    assert(state->samplesPerSymbol == 20 && state->symbol_timing_symbol_rate_hz == 2400);
+    state->symbol_timing_symbol_rate_hz = 1234;
+    (void)dsd_symbol_test_2400_grid(state, 40, 4800, -1, 0, NULL);
+    assert(state->samplesPerSymbol == 40 && state->symbol_timing_symbol_rate_hz == 4800);
     free(state);
 }
 

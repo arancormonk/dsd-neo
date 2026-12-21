@@ -3066,8 +3066,7 @@ p25_grant_configure_channel_profile_for_tdma(int vc_is_tdma, const dsd_opts* opt
     } else {
         state->p25_p2_active_slot = -1;
     }
-    state->samplesPerSymbol = ted_sps;
-    state->symbolCenter = dsd_opts_symbol_center(ted_sps);
+    dsd_state_set_symbol_timing(state, ted_sps, dsd_opts_symbol_center(ted_sps), vc_is_tdma ? 6000 : 4800);
     return ted_sps;
 }
 
@@ -3076,12 +3075,13 @@ typedef struct {
     int rf_mod;
     int samples_per_symbol;
     int symbol_center;
+    int symbol_rate_hz; /* dsd_state::symbol_timing_symbol_rate_hz, saved and restored with the pair */
     int vc_cqpsk_override;
 } p25_grant_profile_snapshot_t;
 
 static p25_grant_profile_snapshot_t
 p25_grant_profile_snapshot_capture(const dsd_state* state) {
-    p25_grant_profile_snapshot_t snapshot = {-1, 0, 0, 0, -1};
+    p25_grant_profile_snapshot_t snapshot = {.p25_p2_active_slot = -1, .vc_cqpsk_override = -1};
     if (!state) {
         return snapshot;
     }
@@ -3089,6 +3089,7 @@ p25_grant_profile_snapshot_capture(const dsd_state* state) {
     snapshot.rf_mod = state->rf_mod;
     snapshot.samples_per_symbol = state->samplesPerSymbol;
     snapshot.symbol_center = state->symbolCenter;
+    snapshot.symbol_rate_hz = state->symbol_timing_symbol_rate_hz;
     snapshot.vc_cqpsk_override = state->p25_vc_cqpsk_override;
     return snapshot;
 }
@@ -3100,8 +3101,7 @@ p25_grant_profile_snapshot_restore(dsd_state* state, const p25_grant_profile_sna
     }
     state->p25_p2_active_slot = snapshot->p25_p2_active_slot;
     state->rf_mod = snapshot->rf_mod;
-    state->samplesPerSymbol = snapshot->samples_per_symbol;
-    state->symbolCenter = snapshot->symbol_center;
+    dsd_state_set_symbol_timing(state, snapshot->samples_per_symbol, snapshot->symbol_center, snapshot->symbol_rate_hz);
     state->p25_vc_cqpsk_override = snapshot->vc_cqpsk_override;
 }
 
@@ -7942,13 +7942,13 @@ p25_cqpsk_retry_runtime_allowed(p25_sm_ctx_t* ctx, long vc_freq_hz) {
 }
 
 static int
-p25_cqpsk_retry_tune(const p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int ted_sps) {
+p25_cqpsk_retry_tune(const p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int ted_sps, int symbol_rate_hz) {
     int prev_override = state->p25_vc_cqpsk_override;
     int prev_sps = state->samplesPerSymbol;
     int prev_center = state->symbolCenter;
+    const int prev_symbol_rate_hz = state->symbol_timing_symbol_rate_hz;
     state->p25_vc_cqpsk_override = 1;
-    state->samplesPerSymbol = ted_sps;
-    state->symbolCenter = dsd_opts_symbol_center(ted_sps);
+    dsd_state_set_symbol_timing(state, ted_sps, dsd_opts_symbol_center(ted_sps), symbol_rate_hz);
     p25_sm_diagf(opts, state, ctx, "cqpsk_retry_attempt", "freq=%ld ch=0x%04X sps=%d", ctx->vc_freq_hz,
                  ctx->vc_channel & 0xFFFF, ted_sps);
     dsd_trunk_tune_result tune_result = dsd_trunk_tuning_hook_tune_to_freq(opts, state, ctx->vc_freq_hz, ted_sps, NULL);
@@ -7959,8 +7959,7 @@ p25_cqpsk_retry_tune(const p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, 
     }
 
     state->p25_vc_cqpsk_override = prev_override;
-    state->samplesPerSymbol = prev_sps;
-    state->symbolCenter = prev_center;
+    dsd_state_set_symbol_timing(state, prev_sps, prev_center, prev_symbol_rate_hz);
     p25_sm_diagf(opts, state, ctx, "cqpsk_retry_result", "freq=%ld result=%s", ctx->vc_freq_hz,
                  p25_tune_result_name(tune_result));
     sm_log(opts, state, tune_result == DSD_TRUNK_TUNE_RESULT_DEFERRED ? "cqpsk-retry-deferred" : "cqpsk-retry-failed");
@@ -8010,7 +8009,7 @@ p25_sm_tick_try_cqpsk_retry(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state,
     }
 
     int ted_sps = p25_ted_sps_for_bw(opts, 6000);
-    if (!p25_cqpsk_retry_tune(ctx, opts, state, ted_sps)) {
+    if (!p25_cqpsk_retry_tune(ctx, opts, state, ted_sps, 6000)) {
         return;
     }
     ctx->vc_cqpsk_retry_done = 1;

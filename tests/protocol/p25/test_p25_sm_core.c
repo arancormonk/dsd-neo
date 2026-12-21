@@ -52,6 +52,8 @@ static dsd_trunk_tune_result g_result_tune_to_freq_result = DSD_TRUNK_TUNE_RESUL
 static dsd_trunk_tune_result g_result_tune_to_cc_result = DSD_TRUNK_TUNE_RESULT_OK;
 static dsd_trunk_tune_result g_result_return_to_cc_result = DSD_TRUNK_TUNE_RESULT_OK;
 static int g_result_tune_to_freq_calls = 0;
+/* The symbol rate the decoder recorded when the last voice tune was asked for (issue #1027). */
+static int g_result_tune_to_freq_symbol_rate_hz = 0;
 static int g_result_tune_to_cc_calls = 0;
 static int g_result_return_to_cc_calls = 0;
 static int g_result_hook_commits_decoder_state = 1;
@@ -157,6 +159,7 @@ trunk_tune_to_freq_result(dsd_opts* opts, dsd_state* state, long int freq, int t
     (void)request_id;
     (void)ted_sps;
     g_result_tune_to_freq_calls++;
+    g_result_tune_to_freq_symbol_rate_hz = state ? state->symbol_timing_symbol_rate_hz : 0;
     if (g_result_tune_to_freq_result == DSD_TRUNK_TUNE_RESULT_OK && g_result_hook_commits_decoder_state) {
         if (opts) {
             opts->trunk_is_tuned = 1;
@@ -753,8 +756,14 @@ main(void) {
     ev9.is_group = 1;
     g_result_tune_to_freq_result = DSD_TRUNK_TUNE_RESULT_FAILED;
     g_result_tune_to_freq_calls = 0;
+    s9.samplesPerSymbol = 20;
+    s9.symbolCenter = 9;
+    s9.symbol_timing_symbol_rate_hz = 1234;
     p25_sm_event(&ctx9, &o9, &s9, &ev9);
     assert(g_result_tune_to_freq_calls == 1);
+    /* The grant's FDMA timing records 4800 for its tune; the failed tune puts the saved timing and record back. */
+    assert(g_result_tune_to_freq_symbol_rate_hz == 4800);
+    assert(s9.samplesPerSymbol == 20 && s9.symbolCenter == 9 && s9.symbol_timing_symbol_rate_hz == 1234);
     assert(o9.trunk_is_tuned == 0);
     assert(s9.p25_vc_freq[0] == 0);
     assert(s9.trunk_vc_freq[0] == 0);
@@ -804,14 +813,17 @@ main(void) {
     p25_sm_init_ctx(&ctx11, &o11, &s11);
     g_result_tune_to_freq_result = DSD_TRUNK_TUNE_RESULT_DEFERRED;
     g_result_tune_to_freq_calls = 0;
+    s11.symbol_timing_symbol_rate_hz = 1234;
     p25_sm_event(&ctx11, &o11, &s11, &ev9);
     assert(g_result_tune_to_freq_calls == 1);
+    assert(s11.symbol_timing_symbol_rate_hz == 1234);
     assert(o11.trunk_is_tuned == 0);
     assert(s11.p25_sm_tune_count == 0);
     assert(ctx11.state == P25_SM_ON_CC);
     g_result_tune_to_freq_result = DSD_TRUNK_TUNE_RESULT_OK;
     p25_sm_event(&ctx11, &o11, &s11, &ev9);
     assert(g_result_tune_to_freq_calls == 2);
+    assert(s11.symbol_timing_symbol_rate_hz == 4800);
     assert(o11.trunk_is_tuned == 1);
     assert(s11.p25_sm_tune_count == 1);
     assert(ctx11.state == P25_SM_TUNED);
@@ -2256,17 +2268,22 @@ main(void) {
     assert(o19.trunk_is_tuned == 1);
     const int tuned_sps = s19.samplesPerSymbol;
     const int tuned_center = s19.symbolCenter;
+    assert(s19.symbol_timing_symbol_rate_hz == 6000);
 
     s19.p25_vc_cqpsk_override = 0;
+    s19.symbol_timing_symbol_rate_hz = 1234; /* distinct from the retry's 6000, so the rollback shows */
     ctx19.t_tune_m = dsd_decode_now_mono_s() - 1.0;
     g_result_tune_to_freq_result = DSD_TRUNK_TUNE_RESULT_FAILED;
     int calls_before_cqpsk_retry = g_result_tune_to_freq_calls;
+    g_result_tune_to_freq_symbol_rate_hz = 0;
     p25_sm_tick_ctx(&ctx19, &o19, &s19);
     assert(g_result_tune_to_freq_calls == calls_before_cqpsk_retry + 1);
+    assert(g_result_tune_to_freq_symbol_rate_hz == 6000); /* the retry's tune runs the TDMA timing it stands for */
     assert(ctx19.vc_cqpsk_retry_done == 0);
     assert(s19.p25_vc_cqpsk_override == 0);
     assert(s19.samplesPerSymbol == tuned_sps);
     assert(s19.symbolCenter == tuned_center);
+    assert(s19.symbol_timing_symbol_rate_hz == 1234);
     assert(ctx19.state == P25_SM_TUNED);
     g_result_tune_to_freq_result = DSD_TRUNK_TUNE_RESULT_OK;
 

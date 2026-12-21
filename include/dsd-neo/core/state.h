@@ -4099,6 +4099,14 @@ struct dsd_state {
        uses for another session is converted from where its last session left it. Scan snapshots carry the timing,
        never this. */
     int symbol_timing_rate_hz;
+    /* The symbol rate, in symbols per second, that samplesPerSymbol and symbolCenter are a timing for; 0 when it is not
+       known (issue #1027). Every writer of the pair states it through dsd_state_set_symbol_timing(): 4800 for 10/4 at
+       48 kHz, 6000 for P25 Phase 2's 8/3, 2400 for 20/9, 9600 for 5/2, 18000 for TETRA. It describes the timing only:
+       the frame-sync hunt's profile index (sps_hunt_idx) is the hunt's own and names another rate on purpose under
+       -m3 (4800 timing for P25 Phase 2). The spans the radio's direct outputs write per symbol, the centre nudge and a
+       rescale leave it: the nominal rate is still what the session wants. A host that writes its own timing passes 0;
+       one that assigns the two integers itself leaves this as it was. */
+    int symbol_timing_symbol_rate_hz;
     /* 1 when initState() could not allocate a buffer decoding needs (the rolling dibit and DMR payload buffers, the
      * audio output buffers, the vocoder parameters): the state is safe to freeState() but not to run, and every
      * frontend that starts a decoder refuses (apps/dsd-cli/main.c, the Android nativeInit). */
@@ -5022,11 +5030,53 @@ dsd_state_symbol_timing_rate(const dsd_state* state) {
 }
 
 /**
+ * @brief Store a symbol timing and the symbol rate it is a timing for (issue #1027).
+ *
+ * The one way production code writes dsd_state::samplesPerSymbol and dsd_state::symbolCenter as a timing
+ * (Semgrep: dsd-neo.symbol-timing-through-setters). The pair is stored as given: the caller computed it, for the
+ * sample rate it knows. dsd_state::symbol_timing_rate_hz and the jitter are not touched.
+ *
+ * @param state Decoder state to update.
+ * @param samples_per_symbol Samples per symbol at the caller's sample rate.
+ * @param symbol_center The sampling centre inside the symbol.
+ * @param symbol_rate_hz The symbol rate the pair stands for, in symbols per second; 0 when the caller does not know
+ *        (a restored pair nobody recorded a rate for, a host's own timing).
+ */
+static inline void
+dsd_state_set_symbol_timing(dsd_state* state, int samples_per_symbol, int symbol_center, int symbol_rate_hz) {
+    state->samplesPerSymbol = samples_per_symbol;
+    state->symbolCenter = symbol_center;
+    state->symbol_timing_symbol_rate_hz = symbol_rate_hz;
+}
+
+/**
+ * @brief Store the span of the next symbol on a radio output that delivers symbols directly.
+ *
+ * The FSK discriminator output alternates the floor and ceiling of its samples per symbol, and the CQPSK symbol
+ * output reads one sample per symbol. Such a span is not a timing for a symbol rate, so
+ * dsd_state::symbol_timing_symbol_rate_hz keeps the nominal rate the session was set to.
+ */
+static inline void
+dsd_state_set_symbol_span(dsd_state* state, int samples_per_symbol, int symbol_center) {
+    state->samplesPerSymbol = samples_per_symbol;
+    state->symbolCenter = symbol_center;
+}
+
+/** @brief Move the sampling centre inside an unchanged symbol length (the slicer's centre nudge). The recorded
+ * symbol rate stays. */
+static inline void
+dsd_state_set_symbol_center(dsd_state* state, int symbol_center) {
+    state->symbolCenter = symbol_center;
+}
+
+/**
  * @brief Rescale symbol timing state between two effective PCM rates.
  *
  * This helper updates only timing-related state. Callers that also need analog
  * filter coefficients rebuilt should do that separately. It records @p new_rate_hz
- * as the rate the timing is at (dsd_state::symbol_timing_rate_hz).
+ * as the rate the timing is at (dsd_state::symbol_timing_rate_hz). The symbol rate
+ * the timing stands for (dsd_state::symbol_timing_symbol_rate_hz) is kept, also
+ * when it is 0: a rescale moves the sample rate only.
  *
  * @param state Decoder state to update.
  * @param old_rate_hz Previous effective PCM rate.
@@ -5080,8 +5130,8 @@ dsd_state_rescale_symbol_timing(dsd_state* state, int old_rate_hz, int new_rate_
         }
     }
 
-    state->samplesPerSymbol = new_sps;
-    state->symbolCenter = new_center;
+    /* The same timing at another sample rate: the symbol rate it stands for is as it was. */
+    dsd_state_set_symbol_timing(state, new_sps, new_center, state->symbol_timing_symbol_rate_hz);
     state->jitter = -1;
 }
 #endif /* DSD_NEO_INCLUDE_DSD_NEO_CORE_STATE_H_H */

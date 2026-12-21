@@ -131,12 +131,14 @@ run_grant_case(const char* label, int input_rate_hz, int is_tdma, int expected_s
     }
 
     p25_sm_init_ctx(&ctx, &opts, &st);
+    st.symbol_timing_symbol_rate_hz = 1234;
     p25_sm_event_t ev = p25_sm_ev_group_grant(channel, 0, 1234, 5678, 0);
     p25_sm_event(&ctx, &opts, &st, &ev);
 
     rc |= expect_eq_int(label, st.samplesPerSymbol, expected_sps);
     rc |= expect_eq_int("symbol center", st.symbolCenter, dsd_opts_symbol_center(expected_sps));
     rc |= expect_eq_int("active slot", st.p25_p2_active_slot, expected_slot);
+    rc |= expect_eq_int("recorded symbol rate", st.symbol_timing_symbol_rate_hz, is_tdma ? 6000 : 4800);
     dsd_state_ext_free_all(&st);
     return rc;
 }

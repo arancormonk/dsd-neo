@@ -2355,6 +2355,7 @@ test_manual_tune_commands_commit_only_after_acceptance(void) {
     init_test_context(&opts, &state);
     seed_active_p25_voice(&opts, &state, 851000000L, 852000000L, 1201);
     rc |= seed_active_canonical_calls(&opts, &state, 852000000L, 1201);
+    state.symbol_timing_symbol_rate_hz = 1234;
     reset_io_control_tune_stub(RTL_STREAM_TUNE_OK);
     reset_cc_tune_stub(DSD_TRUNK_TUNE_RESULT_DEFERRED);
     rc |= expect_int("deferred return-to-CC queued", dsd_app_command_action(DSD_APP_CMD_RETURN_CC),
@@ -2370,6 +2371,7 @@ test_manual_tune_commands_commit_only_after_acceptance(void) {
     rc |= expect_true("deferred return-to-CC keeps VC", state.p25_vc_freq[0] == 852000000L);
     rc |= expect_true("deferred return-to-CC keeps CC sync", state.last_cc_sync_time_m == 42.0);
     rc |= expect_int("deferred return-to-CC keeps SPS", state.samplesPerSymbol, 7);
+    rc |= expect_int("deferred return-to-CC keeps the recorded symbol rate", state.symbol_timing_symbol_rate_hz, 1234);
     rc |= expect_int("deferred return-to-CC keeps SPS profile", state.sps_hunt_idx, DSD_FRAME_SYNC_SPS_PROFILE_4800_2);
     rc |= expect_int("deferred return-to-CC keeps SPS hunt counter", state.sps_hunt_counter, 17);
     rc |= expect_call_phase("deferred return-to-CC keeps canonical slot 1 active", &state, 0U, DSD_CALL_PHASE_ACTIVE);
@@ -2383,6 +2385,7 @@ test_manual_tune_commands_commit_only_after_acceptance(void) {
     rc |= expect_true("accepted timeout clears VC", state.p25_vc_freq[0] == 0L);
     rc |= expect_true("accepted timeout refreshes CC sync", state.last_cc_sync_time_m > 42.0);
     rc |= expect_int("accepted timeout selects P25 SPS profile", state.sps_hunt_idx, DSD_FRAME_SYNC_SPS_PROFILE_4800_4);
+    rc |= expect_int("accepted timeout records the FDMA symbol rate", state.symbol_timing_symbol_rate_hz, 4800);
     rc |= expect_int("accepted timeout resets SPS hunt counter", state.sps_hunt_counter, 0);
     rc |= expect_int("accepted timeout used profile-aware CC tune", g_cc_tune_calls, 1);
     rc |= expect_int("accepted timeout profile was staged before commit", g_cc_profile_at_tune,
@@ -3719,12 +3722,14 @@ test_decode_mode_set_reaches_tetra(void) {
     init_decode_mode_context(&opts, &state);
     /* A symbol capture: TETRA reads its symbols there, as from an I/Q radio input. */
     opts.audio_in_type = AUDIO_IN_SYMBOL_BIN;
+    state.symbol_timing_symbol_rate_hz = 1234;
     rc |= expect_int("tetra mode queued",
                      dsd_app_command_set_i32(DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_TETRA),
                      DSD_APP_COMMAND_SUBMIT_QUEUED);
     rc |= expect_int("tetra mode drained", dsd_app_drain_cmds(&opts, &state), 1);
     rc |= expect_int("tetra preset applied", dsd_infer_decode_mode_preset(&opts) == DSDCFG_MODE_TETRA, 1);
     rc |= expect_int("tetra decoder on", opts.frame_tetra, 1);
+    rc |= expect_int("tetra timing records its symbol rate", state.symbol_timing_symbol_rate_hz, 18000);
     rc |= expect_int("tetra toast", strstr(state.ui_msg, "Decoding TETRA") != NULL, 1);
 
     state.tetra_pub.mode = DSD_TETRA_MODE_TMO_DOWNLINK;
@@ -3751,6 +3756,7 @@ test_decode_mode_set_reaches_tetra(void) {
                      DSD_APP_COMMAND_SUBMIT_QUEUED);
     rc |= expect_int("dmr mode drained", dsd_app_drain_cmds(&opts, &state), 1);
     rc |= expect_int("leaving tetra turns its decoder off", opts.frame_tetra, 0);
+    rc |= expect_int("dmr timing records its symbol rate", state.symbol_timing_symbol_rate_hz, 4800);
     rc |= expect_int("leaving tetra clears its publication", state.tetra_pub.mode, DSD_TETRA_MODE_NONE);
     freeState(&state);
     return rc;
@@ -15972,6 +15978,53 @@ test_squelch_commands_on_pcm_input(void) {
     return rc;
 }
 
+/* Issue #1027: the settle of a config that names a decode preset and no input. A new single-rate mode is timed at the
+   running rate and records its symbol rate; one restated as it was, on a session timed for it, gets the session's
+   timing back with the record it had, over the preset timing the settle computed (4800 for DMR); AUTO keeps the
+   session's. */
+static int
+test_config_settle_records_the_symbol_rate(void) {
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return expect_true("settle record fixture", 0);
+    }
+    init_decode_mode_context(opts, state);
+    (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_DMR, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    state->samplesPerSymbol = 10;
+    state->symbolCenter = 4;
+    state->symbol_timing_symbol_rate_hz = 1234;
+    rc |= submit_config_mode(opts, state, DSDCFG_MODE_P25P2, "settle, new mode");
+    rc |= expect_int("settle, new mode: P25 Phase 2's samples per symbol", state->samplesPerSymbol, 8);
+    rc |= expect_int("settle, new mode: records 6000", state->symbol_timing_symbol_rate_hz, 6000);
+
+    (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_DMR, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    state->samplesPerSymbol = 10;
+    state->symbolCenter = 5;
+    state->jitter = 5;
+    state->symbol_timing_symbol_rate_hz = 2400;
+    rc |= submit_config_mode(opts, state, DSDCFG_MODE_DMR, "settle, DMR restated");
+    rc |= expect_int("settle, DMR restated: samples per symbol kept", state->samplesPerSymbol, 10);
+    rc |= expect_int("settle, DMR restated: the centre the slicer moved", state->symbolCenter, 5);
+    rc |= expect_int("settle, DMR restated: the saved record comes back", state->symbol_timing_symbol_rate_hz, 2400);
+
+    (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_AUTO, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    state->samplesPerSymbol = 8;
+    state->symbolCenter = 3;
+    state->symbol_timing_symbol_rate_hz = 1234;
+    rc |= submit_config_mode(opts, state, DSDCFG_MODE_AUTO, "settle, AUTO");
+    rc |= expect_int("settle, AUTO: samples per symbol kept", state->samplesPerSymbol, 8);
+    rc |= expect_int("settle, AUTO: the record kept", state->symbol_timing_symbol_rate_hz, 1234);
+
+    freeState(state);
+    free(opts);
+    free(state);
+    return rc;
+}
+
 /* Issue #1027: a live config load that names a file input, and leaves the input that runs and its rate as they were,
    and its mode, keeps the session's timing:
    - no decode key, the same file at the same running rate: the session's timing whole. The stage rescaled it for the
@@ -16017,6 +16070,22 @@ test_file_config_keeps_the_timing_of_an_unchanged_session(void) {
     rc |= expect_int("file config, same file: samples per symbol kept", state->samplesPerSymbol, 10);
     rc |= expect_int("file config, same file: centre kept", state->symbolCenter, 4);
     rc |= expect_int("file config, same file: jitter kept", state->jitter, 5);
+
+    /* The same file with DMR restated, over a session that records no symbol rate: the steps apply DMR's preset
+       timing, which records 4800, and the apply then puts the session's timing back whole, with the record it had. */
+    state->samplesPerSymbol = 10;
+    state->symbolCenter = 5;
+    state->jitter = 5;
+    state->symbol_timing_symbol_rate_hz = 0;
+    cfg->has_mode = 1;
+    cfg->decode_mode = DSDCFG_MODE_DMR;
+    rc |= expect_true("file config, DMR restated: queued", dsd_app_command_apply_config(cfg) > 0);
+    rc |= expect_int("file config, DMR restated: drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("file config, DMR restated: applied", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_int("file config, DMR restated: samples per symbol kept", state->samplesPerSymbol, 10);
+    rc |= expect_int("file config, DMR restated: the centre the slicer moved", state->symbolCenter, 5);
+    rc |= expect_int("file config, DMR restated: jitter kept", state->jitter, 5);
+    rc |= expect_int("file config, DMR restated: the saved record comes back", state->symbol_timing_symbol_rate_hz, 0);
 
     /* Control: AUTO restated by a file config is left to the file steps, which give it its default. Whether a
        multi-rate session's timing is a call's or a hunt's passing dwell is not recorded. */
@@ -27227,7 +27296,8 @@ test_refused_switch_onto_analog_under_a_row(void) {
     return rc;
 }
 
-/* The decoder is back on DMR, timed for the 24 kHz demod rate the front end runs now (5 samples per symbol), and the
+/* The decoder is back on DMR, timed for the 24 kHz demod rate the front end runs now (5 samples per symbol), with the
+   4800 symbols/s that timing stands for recorded over the one the restored settings carried (issue #1027), and the
    front end was handed that timing with the DMR profile. */
 static int
 expect_dmr_timed_for_24k(const char* label, const dsd_opts* opts, const dsd_state* state) {
@@ -27235,6 +27305,7 @@ expect_dmr_timed_for_24k(const char* label, const dsd_opts* opts, const dsd_stat
     rc |= expect_int(label, dsd_infer_decode_mode_preset(opts) == DSDCFG_MODE_DMR, 1);
     rc |= expect_int(label, state->samplesPerSymbol, 5);
     rc |= expect_int(label, state->symbolCenter, dsd_opts_symbol_center(5));
+    rc |= expect_int(label, state->symbol_timing_symbol_rate_hz, 4800);
     rc |= expect_int(label, g_demod_req_calls >= 1 && g_demod_req_rate == 4800 && g_demod_req_ted_sps == 5, 1);
     return rc;
 }
@@ -27256,6 +27327,7 @@ test_refused_switch_onto_analog_retimes_the_mode(void) {
     g_fake_output_rate_hz = 48000U;
     init_dmr_session_with_nfm_width(&opts, &state, (RtlSdrContext*)fake_ctx, 16000);
     rc |= expect_int("retime: DMR timed for 48 kHz", state.samplesPerSymbol, 10);
+    state.symbol_timing_symbol_rate_hz = 1234; /* the settings the refusal restores carry it */
     (void)dsd_app_command_set_i32(DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_ANALOG);
     (void)dsd_app_drain_cmds(&opts, &state);
     rc |= expect_int("retime landing: on Analog while pending", opts.analog_only, 1);
@@ -27271,6 +27343,7 @@ test_refused_switch_onto_analog_retimes_the_mode(void) {
     init_dmr_session_with_nfm_width(&opts, &state, (RtlSdrContext*)fake_ctx, 16000);
     g_fake_output_rate_hz = 24000U;
     g_analog_req_result = -1;
+    state.symbol_timing_symbol_rate_hz = 1234;
     (void)dsd_app_command_set_i32(DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_ANALOG);
     (void)dsd_app_drain_cmds(&opts, &state);
     rc |= expect_dmr_timed_for_24k("retime request: DMR at 24 kHz", &opts, &state);
@@ -27282,6 +27355,7 @@ test_refused_switch_onto_analog_retimes_the_mode(void) {
     init_dmr_session_with_nfm_width(&opts, &state, (RtlSdrContext*)fake_ctx, 16000);
     rc |= expect_int("retime row: inherit", dsd_scan_mode_enter(&opts, &state, DSD_SCAN_MODE_INHERIT), 0);
     rc |= expect_int("retime row: options", dsd_scan_mode_options(&opts, &state, NULL), 0);
+    state.symbol_timing_symbol_rate_hz = 1234;
     (void)dsd_app_command_set_i32(DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_ANALOG);
     (void)dsd_app_drain_cmds(&opts, &state);
     rc |= expect_int("retime row: on Analog while pending", opts.analog_only, 1);
@@ -39452,6 +39526,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_config_without_decode_keeps_file_timing();
     rc |= test_mode_only_config_times_the_mode_for_the_rate();
     rc |= test_file_config_keeps_the_timing_of_an_unchanged_session();
+    rc |= test_config_settle_records_the_symbol_rate();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_config_apply_pulse_device_is_a_new_stream();
     rc |= test_pulse_device_names_whole();

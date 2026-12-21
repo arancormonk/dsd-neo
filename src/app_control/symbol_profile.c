@@ -338,8 +338,8 @@ symbol_profile_publish(const dsd_opts* opts, dsd_state* state, dsd_decode_mode_p
         const unsigned int rate_hz =
             rtl_stream_output_rate_for_family(DSD_RX_FAMILY_DIGITAL, mod == 1, profile.symbol_rate_hz, cqpsk_explicit);
         if (rate_hz > 0U) {
-            state->samplesPerSymbol = dsd_opts_compute_sps_rate(opts, profile.symbol_rate_hz, (int)rate_hz);
-            state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
+            const int sps = dsd_opts_compute_sps_rate(opts, profile.symbol_rate_hz, (int)rate_hz);
+            dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), profile.symbol_rate_hz);
         }
         (void)rtl_stream_request_digital_family_landing(cqpsk_explicit);
     } else if (configured_digital) {

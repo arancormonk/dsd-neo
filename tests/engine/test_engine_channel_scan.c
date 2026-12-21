@@ -2363,6 +2363,7 @@ test_leave_retimes_the_digital_landing(void) {
     state->samplesPerSymbol = 8;
     state->symbolCenter = dsd_opts_symbol_center(8);
     state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_6000_4;
+    state->symbol_timing_symbol_rate_hz = 1234; /* saved with the configuration: the leave's retime records 6000 */
     (void)dsd_scan_mode_resume(opts, state);
     assert(opts->frame_dmr == 1);
 
@@ -2381,6 +2382,7 @@ test_leave_retimes_the_digital_landing(void) {
     assert(state->samplesPerSymbol == 4);
     assert(state->symbolCenter == dsd_opts_symbol_center(4));
     assert(digital_restore_sps == 4);
+    assert(state->symbol_timing_symbol_rate_hz == 6000);
 
     /* A digital session's front end is already on the digital family: nothing to predict, the saved timing stands. It
      * is digital from the row's entry on, so the row is not timed for a landing either (issue #583: the leave decides
@@ -2389,14 +2391,17 @@ test_leave_retimes_the_digital_landing(void) {
     assert(dsd_apply_decode_mode_preset(DSDCFG_MODE_DMR, DSD_DECODE_PRESET_PROFILE_CLI, opts, state) == 0);
     state->samplesPerSymbol = 5;
     state->symbolCenter = dsd_opts_symbol_center(5);
+    state->symbol_timing_symbol_rate_hz = 1234;
     assert(dsd_scan_mode_enter(opts, state, DSD_SCAN_MODE_NXDN48) == 0);
     assert(dsd_scan_mode_options(opts, state, NULL) == 0);
     assert(dsd_scan_mode_timed_digital_family(state) == 0);
+    assert(state->symbol_timing_symbol_rate_hz == 2400);
     reset_frontend_records();
     dsd_engine_channel_scan_leave(opts, state);
     assert(opts->frame_dmr == 1);
     assert(rate_for_family_calls == 0);
     assert(state->samplesPerSymbol == 5 && digital_restore_sps == 5);
+    assert(state->symbol_timing_symbol_rate_hz == 1234); /* the saved record stands with its timing */
 
     fake_digital_rate = 0U;
     dsd_rtl_stream_metrics_hooks_set(NULL);
@@ -2445,6 +2450,7 @@ test_leave_lands_where_it_times_the_configured_decoder(void) {
     for (size_t i = 0; i < sizeof legs / sizeof legs[0]; i++) {
         state->samplesPerSymbol = 10;
         state->symbolCenter = dsd_opts_symbol_center(10);
+        state->symbol_timing_symbol_rate_hz = 1234;
         assert(dsd_scan_mode_enter(opts, state, DSD_SCAN_MODE_NXDN48) == 0);
         assert(dsd_scan_mode_options(opts, state, NULL) == 0);
         /* The row's retune was prepared and spent whatever landing decision its entry recorded, so the stream's answer
@@ -2458,6 +2464,8 @@ test_leave_lands_where_it_times_the_configured_decoder(void) {
         dsd_engine_channel_scan_leave(opts, state);
         assert(opts->analog_only == 0 && opts->frame_dmr == 1);
         assert(state->samplesPerSymbol == legs[i].sps && digital_restore_sps == legs[i].sps);
+        /* A retime records DMR's rate; the saved timing stands with its saved record (the row recorded 2400). */
+        assert(state->symbol_timing_symbol_rate_hz == (legs[i].sps == 5 ? 4800 : 1234));
         assert(digital_restore_calls == 1);
         if (legs[i].sps == 5) {
             assert(rate_for_family_calls == 1 && rate_for_family_family == DSD_RX_FAMILY_DIGITAL);

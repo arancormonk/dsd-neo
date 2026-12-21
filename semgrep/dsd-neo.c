@@ -235,3 +235,85 @@ c_atomics(void) {
     // ruleid: dsd-neo.atomics-within-msvc-fallback
     (void)expected; // atomic_uint would not build on the fallback
 }
+
+struct symbol_timing_fixture {
+    int samplesPerSymbol;
+    int symbolCenter;
+    int samples_per_symbol;
+    int symbol_center;
+};
+
+// A macro may not name either field, whatever it does with it: a macro body is matched as text.
+// ruleid: dsd-neo.symbol-timing-through-setters
+#define SYMBOL_TIMING_FIXTURE_SPS(s)    ((s)->samplesPerSymbol = 5)
+// ruleid: dsd-neo.symbol-timing-through-setters
+#define SYMBOL_TIMING_FIXTURE_CENTRE(s) (((s)->symbolCenter) = 2)
+// ruleid: dsd-neo.symbol-timing-through-setters
+#define SYMBOL_TIMING_FIXTURE_OUT(s)    fixture_base_timing(&(s)->samplesPerSymbol, NULL)
+// ruleid: dsd-neo.symbol-timing-through-setters
+#define SYMBOL_TIMING_FIXTURE_READ(s)   ((s)->samplesPerSymbol * 2)
+// ok: dsd-neo.symbol-timing-through-setters
+#define SYMBOL_TIMING_FIXTURE_SET(s)    dsd_state_set_symbol_timing((s), 5, 2, 9600)
+// A body on continuation lines: the field on its last line, which ends in no backslash, and on a middle line. The
+// match starts at the line splice before it.
+// ruleid: dsd-neo.symbol-timing-through-setters
+#define SYMBOL_TIMING_FIXTURE_ON_THE_LAST_LINE_OF_A_CONTINUED_BODY(s)                                                  \
+    ((s)->symbolCenter = fixture_centre_for_a_symbol_of_this_many_samples((s)->samples_per_symbol, 48000, 4800, 0))
+// ruleid: dsd-neo.symbol-timing-through-setters
+#define SYMBOL_TIMING_FIXTURE_ON_A_MIDDLE_LINE_OF_A_CONTINUED_BODY(s)                                                  \
+    ((s)->samplesPerSymbol = fixture_samples_per_symbol_for_this_rate((s)->samples_per_symbol, 48000, 4800, 0),        \
+     fixture_note_the_symbol_rate_this_timing_stands_for((s), 4800))
+
+void
+c_symbol_timing_writes(struct symbol_timing_fixture* s, struct symbol_timing_fixture v) {
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    s->samplesPerSymbol = 10;
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    s->symbolCenter = 4;
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    v.samplesPerSymbol = 8;
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    v.symbolCenter = 3;
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    s->samplesPerSymbol += 1;
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    s->symbolCenter -= 1;
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    s->samplesPerSymbol *= 2;
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    s->symbolCenter++;
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    --s->symbolCenter;
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    v.symbolCenter--;
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    ++v.samplesPerSymbol;
+    // An output parameter writes the field: its address may not be handed out.
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    fixture_base_timing(&s->samplesPerSymbol, NULL);
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    fixture_base_timing(NULL, &v.symbolCenter);
+    // A field name handed to a macro is pasted into whatever the macro does with it.
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    FIXTURE_RESTORE_FIELD(samplesPerSymbol);
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    FIXTURE_COPY_RANGE(s, &v, samplesPerSymbol, symbolCenter);
+    // ok: dsd-neo.symbol-timing-through-setters
+    fixture_log_timing(s->samplesPerSymbol, v.symbolCenter);
+    // Reads, comparisons, a saved copy under its own names and the setters are fine.
+    // ok: dsd-neo.symbol-timing-through-setters
+    int sps = s->samplesPerSymbol;
+    // ok: dsd-neo.symbol-timing-through-setters
+    if (s->symbolCenter == sps || v.samplesPerSymbol >= 2) {
+        // ok: dsd-neo.symbol-timing-through-setters
+        s->samples_per_symbol = s->samplesPerSymbol;
+        // ok: dsd-neo.symbol-timing-through-setters
+        s->symbol_center = s->symbolCenter;
+    }
+    // ok: dsd-neo.symbol-timing-through-setters
+    dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), 4800);
+    // ok: dsd-neo.symbol-timing-through-setters
+    dsd_state_set_symbol_span(state, 1, 0);
+    // ok: dsd-neo.symbol-timing-through-setters
+    dsd_state_set_symbol_center(state, s->symbolCenter + 1);
+}

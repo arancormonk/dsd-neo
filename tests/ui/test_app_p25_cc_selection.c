@@ -311,6 +311,7 @@ test_selection(dsd_opts* opts, dsd_state* state, int voice, int cc_type) {
     seed_received_tone(state);
     const uint32_t tone_generation = state->analog_rx.generation;
     teach_voice_level(opts, state);
+    state->symbol_timing_symbol_rate_hz = 1234;
     select_cc(opts, state, CC_B);
     expect_cc_toast(state, "Applied: P25 control channel -> 852.000000 MHz");
     /* The user left the channel: both slots' digital voice starts at the start gain on the next one (issue #518). */
@@ -332,6 +333,7 @@ test_selection(dsd_opts* opts, dsd_state* state, int voice, int cc_type) {
     assert(last_sps
            == dsd_opts_compute_sps_rate(opts, cc_type == 1 ? 6000 : 4800, dsd_opts_current_input_timing_rate(opts)));
     assert(state->samplesPerSymbol == last_sps);
+    assert(state->symbol_timing_symbol_rate_hz == (cc_type == 1 ? 6000 : 4800)); /* issue #1027 */
     assert(state->sps_hunt_idx
            == (cc_type == 1 ? DSD_FRAME_SYNC_SPS_PROFILE_6000_4 : DSD_FRAME_SYNC_SPS_PROFILE_4800_4));
     assert(p25_sm_get_ctx()->grant_count == grants && p25_sm_get_ctx()->release_count == releases);

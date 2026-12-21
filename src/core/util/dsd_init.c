@@ -855,8 +855,7 @@ init_state_sync_and_stream_defaults(dsd_state* state) {
     state->aout_gainR = 0.0f;
     state->aout_gainA = 0.0f;
 
-    state->samplesPerSymbol = 10;
-    state->symbolCenter = 4;
+    dsd_state_set_symbol_timing(state, 10, 4, 4800);
     state->symbol_timing_rate_hz = 48000; /* base values until the input opens (issue #1027) */
     set_underscores(state->algid, 8);
     set_underscores(state->keyid, 16);

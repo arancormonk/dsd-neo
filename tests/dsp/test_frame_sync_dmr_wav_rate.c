@@ -262,10 +262,16 @@ run_dmr_wav_rate_case(void) {
     g_symbol_index = 0U;
     g_sync_pattern = DMR_BS_DATA_SYNC;
     dsd_frame_sync_reset_mod_state();
+    state.symbol_timing_symbol_rate_hz = 1234;
     (void)getFrameSync(&opts, &state);
     if (state.samplesPerSymbol != 20 || state.symbolCenter != 9) {
         DSD_FPRINTF(stderr, "DMR WAV timing changed to sps=%d center=%d, expected 20/9\n", state.samplesPerSymbol,
                     state.symbolCenter);
+        rc = 1;
+    }
+    /* DMR's sync handler times the decoder for 4800 symbols/s and records it (issue #1027). */
+    if (state.symbol_timing_symbol_rate_hz != 4800) {
+        DSD_FPRINTF(stderr, "DMR WAV timing records %d symbols/s, expected 4800\n", state.symbol_timing_symbol_rate_hz);
         rc = 1;
     }
     free_state_buffers(&state);

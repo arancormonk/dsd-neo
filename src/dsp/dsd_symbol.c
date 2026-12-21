@@ -905,8 +905,7 @@ dsd_symbol_test_adjust_timing_index(int samples_per_symbol, int symbol_center, i
                                     int symbol_span, int start_i, int* jitter_after) {
     static dsd_state state;
     DSD_MEMSET(&state, 0, sizeof(state));
-    state.samplesPerSymbol = samples_per_symbol;
-    state.symbolCenter = symbol_center;
+    dsd_state_set_symbol_span(&state, samples_per_symbol, symbol_center);
     state.rf_mod = rf_mod;
     state.jitter = jitter;
     int i = start_i;
@@ -923,8 +922,7 @@ dsd_symbol_test_2400_grid(dsd_state* state, int samples_per_symbol, int symbol_r
     if (!state) {
         return 0;
     }
-    state->samplesPerSymbol = samples_per_symbol;
-    state->symbolCenter = dsd_opts_symbol_center(samples_per_symbol);
+    dsd_state_set_symbol_timing(state, samples_per_symbol, dsd_opts_symbol_center(samples_per_symbol), symbol_rate_hz);
     state->rf_mod = 2;
     state->sps_hunt_idx =
         symbol_rate_hz == 2400 ? DSD_FRAME_SYNC_SPS_PROFILE_2400_4 : DSD_FRAME_SYNC_SPS_PROFILE_4800_4;
@@ -1020,7 +1018,7 @@ maybe_auto_center(const dsd_opts* opts, dsd_state* state, int have_sync) {
         int c = state->symbolCenter + dir;
         /* Keep a reasonable margin within [0..samplesPerSymbol-1] */
         clamp_symbol_center_to_margin(&c, state->samplesPerSymbol);
-        state->symbolCenter = c;
+        dsd_state_set_symbol_center(state, c);
         cooldown = 12; /* short cooldown after each nudge */
         run_len = 0;
     }
@@ -2773,8 +2771,10 @@ symbol_apply_rtl_fsk_discriminator_timing(const dsd_opts* opts, dsd_state* state
     }
     (void)symbol_reset_rtl_fsk_timing_if_needed(state, output_rate_hz, symbol_rate_hz, work);
 
-    state->samplesPerSymbol = symbol_rtl_fsk_next_sps(state, output_rate_hz, symbol_rate_hz);
-    state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
+    /* A span, not a timing: the recorded symbol rate stays the session's nominal one. Read once: it steps an
+       accumulator. */
+    const int span = symbol_rtl_fsk_next_sps(state, output_rate_hz, symbol_rate_hz);
+    dsd_state_set_symbol_span(state, span, dsd_opts_symbol_center(span));
 }
 
 /* The refresh a cache take that is not READY asks for: after a RETRY, which dropped the cache, or a REFRESH, which kept
@@ -3567,8 +3567,7 @@ symbol_try_rtl_symbol_rate_fast_path(dsd_opts* opts, dsd_state* state, symbol_wo
         return -1;
     }
 
-    state->samplesPerSymbol = 1;
-    state->symbolCenter = 0;
+    dsd_state_set_symbol_span(state, 1, 0);
     state->jitter = -1;
 
     int wants = symbol_rtl_read_wants(work);
@@ -3634,8 +3633,7 @@ symbol_prepare_span(const dsd_opts* opts, dsd_state* state, symbol_work_ctx* wor
         maybe_auto_center(opts, state, have_sync);
         maybe_adjust_sps_for_output_rate(opts, state);
     } else {
-        state->samplesPerSymbol = 1;
-        state->symbolCenter = 0;
+        dsd_state_set_symbol_span(state, 1, 0);
         state->jitter = -1;
         apply_rtl_symbol_thresholds(state, work->rtl_symbol_levels);
     }

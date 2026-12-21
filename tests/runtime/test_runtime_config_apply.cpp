@@ -2176,6 +2176,7 @@ test_stereo_file_hot_swap_rolls_back_to_live_input(void) {
     state->samplesPerSymbol = 10;
     state->symbolCenter = 4;
     state->jitter = 5;
+    state->symbol_timing_symbol_rate_hz = 1234; /* the P25 Phase 2 preset records 6000 in between */
 
     dsdneoUserConfig cfg = {0};
     cfg.has_input = 1;
@@ -2202,6 +2203,7 @@ test_stereo_file_hot_swap_rolls_back_to_live_input(void) {
     rc |= expect_true("stereo hot swap preserves restored file timing", state->samplesPerSymbol == 10);
     rc |= expect_true("stereo hot swap preserves restored file center", state->symbolCenter == 4);
     rc |= expect_true("stereo hot swap preserves restored file jitter", state->jitter == 5);
+    rc |= expect_int_eq("stereo hot swap restores the recorded symbol rate", state->symbol_timing_symbol_rate_hz, 1234);
 
     free_test_runtime(&runtime);
     (void)remove(mono_path);
@@ -3896,6 +3898,7 @@ test_return_cc_uses_pulse_rate_not_stale_file_rate(void) {
     state->lastsynctype = DSD_SYNC_P25P1_POS;
     state->samplesPerSymbol = 20;
     state->symbolCenter = 9;
+    state->symbol_timing_symbol_rate_hz = 1234;
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){
         .tune_to_cc_request = accept_test_cc_tune,
     });
@@ -3906,6 +3909,7 @@ test_return_cc_uses_pulse_rate_not_stale_file_rate(void) {
     int rc = 0;
     rc |= expect_true("return CC recomputes FDMA timing from pulse input rate", state->samplesPerSymbol == 10);
     rc |= expect_true("return CC recomputes pulse symbol center", state->symbolCenter == 4);
+    rc |= expect_int_eq("return CC records the FDMA symbol rate", state->symbol_timing_symbol_rate_hz, 4800);
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
     free_test_runtime(&runtime);
     return rc;
@@ -3933,6 +3937,7 @@ test_file_config_apply_keeps_live_pulse_timing(void) {
     state->samplesPerSymbol = 10;
     state->symbolCenter = 4;
     state->jitter = 6;
+    state->symbol_timing_symbol_rate_hz = 1234;
 
     dsdneoUserConfig cfg = {0};
     cfg.has_input = 1;
@@ -3951,6 +3956,8 @@ test_file_config_apply_keeps_live_pulse_timing(void) {
     rc |= expect_true("cross-backend apply keeps pulse timing with stale file rate", state->samplesPerSymbol == 10);
     rc |= expect_true("cross-backend apply keeps pulse symbol center with stale file rate", state->symbolCenter == 4);
     rc |= expect_true("cross-backend apply preserves live jitter snapshot", state->jitter == 6);
+    rc |=
+        expect_int_eq("cross-backend apply keeps the recorded symbol rate", state->symbol_timing_symbol_rate_hz, 1234);
 
     free_test_runtime(&runtime);
     (void)remove(wav_path);
@@ -3996,6 +4003,7 @@ test_file_config_restating_the_mode_keeps_live_pulse_timing(void) {
         state->samplesPerSymbol = 10;
         state->symbolCenter = 5;
         state->jitter = 6;
+        state->symbol_timing_symbol_rate_hz = 2400; /* the DMR preset timing records 4800 in between */
         rc |= expect_true("restated mode: queued",
                           dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, &cfg, sizeof cfg) > 0);
         rc |= expect_int_eq("restated mode: drained", dsd_app_drain_cmds(opts, state), 1);
@@ -4006,6 +4014,7 @@ test_file_config_restating_the_mode_keeps_live_pulse_timing(void) {
         rc |= expect_int_eq("restated mode keeps the session's samples per symbol", state->samplesPerSymbol, 10);
         rc |= expect_int_eq("restated mode keeps the centre the slicer moved", state->symbolCenter, 5);
         rc |= expect_int_eq("restated mode keeps the pending jitter", state->jitter, 6);
+        rc |= expect_int_eq("restated mode keeps the recorded symbol rate", state->symbol_timing_symbol_rate_hz, 2400);
     }
 
     free_test_runtime(&runtime);
@@ -4047,6 +4056,7 @@ test_file_config_apply_keeps_live_socket_timing(void) {
         state->samplesPerSymbol = 10;
         state->symbolCenter = 4;
         state->jitter = 6;
+        state->symbol_timing_symbol_rate_hz = 1234;
 
         dsdneoUserConfig cfg = {0};
         cfg.has_input = 1;
@@ -4073,6 +4083,8 @@ test_file_config_apply_keeps_live_socket_timing(void) {
         rc |= expect_int_eq(label, state->samplesPerSymbol, 10);
         DSD_SNPRINTF(label, sizeof label, "%s apply preserves socket center", cases[i].label);
         rc |= expect_int_eq(label, state->symbolCenter, 4);
+        DSD_SNPRINTF(label, sizeof label, "%s apply keeps the recorded symbol rate", cases[i].label);
+        rc |= expect_int_eq(label, state->symbol_timing_symbol_rate_hz, 1234);
         DSD_SNPRINTF(label, sizeof label, "%s snapshot keeps staged file source", cases[i].label);
         rc |= expect_true(label, snap.has_input && snap.input_source == DSDCFG_INPUT_FILE);
         DSD_SNPRINTF(label, sizeof label, "%s snapshot keeps staged file rate", cases[i].label);
@@ -4186,6 +4198,7 @@ test_file_hot_swap_rebuilds_filters_when_header_matches_configured_rate(void) {
 
     state->samplesPerSymbol = 10;
     state->symbolCenter = 4;
+    state->symbol_timing_symbol_rate_hz = 1234;
     dsd_audio_rescale_symbol_timing(state, 48000, 48000);
     float old_rc_coef = state->RCFilter.coef[0];
 
@@ -4203,6 +4216,7 @@ test_file_hot_swap_rebuilds_filters_when_header_matches_configured_rate(void) {
     rc |= expect_true("file hot swap updates active path", strcmp(opts->audio_in_dev, new_path) == 0);
     rc |= expect_true("file hot swap adopts new WAV header rate", opts->wav_sample_rate == 72000);
     rc |= expect_true("file hot swap rescales symbol timing to new rate", state->samplesPerSymbol == 15);
+    rc |= expect_int_eq("file hot swap keeps the recorded symbol rate", state->symbol_timing_symbol_rate_hz, 1234);
     rc |= expect_float_ne("file hot swap rebuilds RCFilter coefficients", state->RCFilter.coef[0], old_rc_coef);
 
     free_test_runtime(&runtime);
@@ -4246,6 +4260,7 @@ test_same_path_headerless_wav_reconfig_keeps_requested_raw_rate(void) {
 
     state->samplesPerSymbol = 15;
     state->symbolCenter = 6;
+    state->symbol_timing_symbol_rate_hz = 1234;
 
     dsdneoUserConfig cfg = {0};
     cfg.has_input = 1;
@@ -4264,6 +4279,7 @@ test_same_path_headerless_wav_reconfig_keeps_requested_raw_rate(void) {
                         opts->audio_in_file_info->format & SF_FORMAT_TYPEMASK, SF_FORMAT_RAW);
     rc |= expect_int_eq("same-path raw wav rescales timing to requested rate", state->samplesPerSymbol, 10);
     rc |= expect_int_eq("same-path raw wav rescales symbol center", state->symbolCenter, 4);
+    rc |= expect_int_eq("same-path raw wav keeps the recorded symbol rate", state->symbol_timing_symbol_rate_hz, 1234);
 
     free_test_runtime(&runtime);
     (void)remove(path);

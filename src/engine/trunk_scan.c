@@ -149,8 +149,11 @@ typedef struct {
     int p25_p1_mod_verdict_rf_mod;
     int p25_sm_mode;
     int nac;
-    int samplesPerSymbol;
-    int symbolCenter;
+    /* The target's symbol timing with the symbol rate it stands for (dsd_state::symbol_timing_symbol_rate_hz). An
+       empty snapshot holds no timing: all three are 0, and an analog landing leaves them so. */
+    int samples_per_symbol;
+    int symbol_center;
+    int symbol_rate_hz;
     int rf_mod;
     int p25_aff_count;
     int p25_ga_count;
@@ -2373,8 +2376,9 @@ trunk_scan_save_p25_identity_snapshot(const dsd_state* state, dsd_trunk_scan_sna
     snapshot->p25_p1_mod_verdict_rf_mod = state->p25_p1_mod_compare.verdict_rf_mod;
     snapshot->p25_sm_mode = state->p25_sm_mode;
     snapshot->nac = state->nac;
-    snapshot->samplesPerSymbol = state->samplesPerSymbol;
-    snapshot->symbolCenter = state->symbolCenter;
+    snapshot->samples_per_symbol = state->samplesPerSymbol;
+    snapshot->symbol_center = state->symbolCenter;
+    snapshot->symbol_rate_hz = state->symbol_timing_symbol_rate_hz;
     snapshot->rf_mod = state->rf_mod;
 }
 
@@ -2407,8 +2411,7 @@ trunk_scan_restore_p25_identity_snapshot(dsd_state* state, const dsd_trunk_scan_
     dsd_frame_sync_p25p1_mod_compare_publish(state);
     state->p25_sm_mode = snapshot->p25_sm_mode;
     state->nac = snapshot->nac;
-    state->samplesPerSymbol = snapshot->samplesPerSymbol;
-    state->symbolCenter = snapshot->symbolCenter;
+    dsd_state_set_symbol_timing(state, snapshot->samples_per_symbol, snapshot->symbol_center, snapshot->symbol_rate_hz);
     state->rf_mod = snapshot->rf_mod;
 }
 
@@ -3301,8 +3304,7 @@ trunk_scan_apply_target_demod(const dsd_opts* opts, dsd_state* state, dsd_trunk_
     state->sps_hunt_idx = l->sps_hunt_idx;
     state->sps_hunt_counter = 0;
     state->rf_mod = l->rf_mod;
-    state->samplesPerSymbol = l->samples_per_symbol;
-    state->symbolCenter = l->symbol_center;
+    dsd_state_set_symbol_timing(state, l->samples_per_symbol, l->symbol_center, l->symbol_rate_hz);
 }
 
 static void
@@ -3386,8 +3388,9 @@ trunk_scan_seed_empty_snapshot(dsd_trunk_scan_snapshot* snapshot, const dsd_opts
     if (!opts || !state || !opts->mod_cli_lock) {
         return;
     }
-    snapshot->samplesPerSymbol = state->samplesPerSymbol;
-    snapshot->symbolCenter = state->symbolCenter;
+    snapshot->samples_per_symbol = state->samplesPerSymbol;
+    snapshot->symbol_center = state->symbolCenter;
+    snapshot->symbol_rate_hz = state->symbol_timing_symbol_rate_hz;
     snapshot->rf_mod = state->rf_mod;
 }
 

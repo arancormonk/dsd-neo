@@ -7484,6 +7484,32 @@ suite runs under this compiler.
     `FRAME_SYNC_INTERNAL_HELPERS`); the M17 encoders (`-fZ/-fB/-fP/-fU`) run their own loops, `-fZ` on the fixed WIDE
     front end (`IO_RTL_DEMOD_CONFIG`); signal search applies Auto itself, and scan rows and trunk-scan targets restore
     the set they captured.
+  - The symbol timing's symbol rate (issue #1027). `dsd_state::symbol_timing_symbol_rate_hz` records the symbol
+    rate, in symbols per second, that `samplesPerSymbol` and `symbolCenter` are a timing for: 4800, 6000 (P25
+    Phase 2), 2400 (NXDN48, dPMR), 9600 (ProVoice, EDACS), 18000 (TETRA), or 0 when it is not known (an empty
+    trunk-scan target snapshot; a host's own timing). The two integers alone do not say it: they are valid at one
+    sample rate, 4800 and 6000 symbols/s round to the same pair at 15 and 16 kHz, and a rescale of the rounded pair
+    does not compose (7 samples per symbol at 32 kHz comes back as 11 at 48 kHz). The record describes the timing
+    only. The hunt's profile index (`sps_hunt_idx`) is the hunt's own and names another rate on purpose under `-m3`
+    (4800 timing for P25 Phase 2). Production code writes the pair only through three inline setters in
+    `<dsd-neo/core/state.h>`: `dsd_state_set_symbol_timing()` stores a pair with the symbol rate the writer computed it
+    for; `dsd_state_set_symbol_span()` stores the per-symbol span of a radio direct output (the FSK discriminator's
+    floor/ceiling sequence, CQPSK's one sample per symbol) and `dsd_state_set_symbol_center()` the slicer's centre
+    nudge, both leaving the record, as `dsd_state_rescale_symbol_timing()` does. Semgrep rule
+    `dsd-neo.symbol-timing-through-setters` rejects any other write in C, and with its `-cpp` companion any mention of
+    the two fields in a macro or in C++, so a new writer cannot leave the record naming the rate of the timing before
+    it. The structs that save a pair save the record with it and restore both:
+    `dsd_scan_settings` (`state_symbol_timing_symbol_rate_hz`, left out of `dsd_scan_settings_equal()` so the record
+    alone never restages a tune), the trunk-scan target snapshot, the P25 grant snapshot, the P25 CQPSK retry and the
+    config apply's `cfg_timing_before`. The frontends' snapshot copies it with the pair
+    (`ui_snapshot_copy_render_state()`), so a snapshot's configured settings name it too. Nothing reads the record yet. The changes of sample rate, mode
+    or output under a running session, where it would be read, are known limits: `docs/cli.md` describes them beside
+    `-s` and the `-m` selectors, and issue #1145 lists them with what an attempt to correct them ran into (a
+    correction at one boundary changes what the next starts from; sessions under a manual modulation lock, QPSK and
+    sample rates below about 24 kHz work today by the accident of the rounding). Tests: `CORE_STATE_SYMBOL_TIMING`, and the record asserted after each writer in
+    that writer's own test (`RUNTIME_CLI_PARSE`, `RUNTIME_DECODE_MODE`, `RUNTIME_SCAN_MODE`,
+    `FRAME_SYNC_INTERNAL_HELPERS`, `RTL_SYMBOL_CACHE_GENERATION`, `APP_COMMAND_QUEUE`, `APP_CONTROL_ACTIONS_RTL`,
+    `ENGINE_TRUNK_SCAN`, `P25_SM_CORE` and the rest of their groups).
   - Starting symbol timing (issue #1027). `dsd_state::symbol_timing_rate_hz` records the rate
     `samplesPerSymbol` and `symbolCenter` are expressed at (0 reads as 48000,
     `dsd_state_symbol_timing_rate()`). `initState()`, a preset and a manual selector (`-m2`, `-m3`, `-m4`) write base
@@ -7519,8 +7545,9 @@ suite runs under this compiler.
     loaded again, a file that was refused, a live input that goes on beside a staged file), and the config names no
     decode preset or one that leaves a single-rate mode as it was. Reloading a file config over its own session
     rounded DMR's 10 samples per symbol to 9. No new timing is written for a file config here: a new mode, AUTO or
-    TDMA, a changed input or rate are the steps' business, since an exact timing at a new rate needs to know what
-    symbol rate the session's rounded timing stands for, which the state does not record. Tests: `RUNTIME_CLI_PARSE`
+    TDMA, a changed input or rate are the steps' business: an exact timing at a new rate needs the symbol rate the
+    session's rounded timing stands for, which the state records (the paragraph above) and these steps do not use
+    yet. Tests: `RUNTIME_CLI_PARSE`
     (`test_start_symbol_timing_*`),
     `CORE_AUDIO_INPUT_RATE` (`test_first_open_converts_base_timing`, `test_rate_helpers_record_the_timing_rate`),
     `ENGINE_RUN_SETUP` (`test_rtl_run_carries_the_start_timing_to_the_output_rate`), `RTL_SYMBOL_CACHE_GENERATION`

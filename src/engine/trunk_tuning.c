@@ -372,8 +372,8 @@ dsd_engine_apply_cc_symbol_timing(const dsd_opts* opts, dsd_state* state, dsd_tr
             dsd_engine_p25_cc_landing_rate(opts, state, tune_result, sym_rate, landing_cqpsk, has_scan_request);
         rf_mod = dsd_engine_p25_cc_decoder_rf_mod(opts, landing_cqpsk);
     }
-    state->samplesPerSymbol = dsd_opts_compute_sps_rate(opts, sym_rate, demod_rate);
-    state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
+    const int sps = dsd_opts_compute_sps_rate(opts, sym_rate, demod_rate);
+    dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), sym_rate);
     state->rf_mod = rf_mod;
     dsd_engine_select_p25_sps_profile(state, is_tdma);
     const dsd_frame_sync_chain after = {state->rf_mod, state->sps_hunt_idx, -1};
@@ -1696,9 +1696,9 @@ engine_trunk_tune_to_cc_request_once(dsd_opts* opts, dsd_state* state, long int 
             const int cqpsk = dsd_engine_p25_cc_tune_cqpsk(opts, state, is_tdma, &has_scan_request);
             state->rf_mod = dsd_engine_p25_cc_decoder_rf_mod(opts, cqpsk);
             const int sym_rate = is_tdma ? 6000 : 4800;
-            state->samplesPerSymbol = dsd_opts_compute_sps_rate(
+            const int sps = dsd_opts_compute_sps_rate(
                 opts, sym_rate, dsd_engine_p25_cc_landing_rate(opts, state, result, sym_rate, cqpsk, has_scan_request));
-            state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
+            dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), sym_rate);
         }
     }
     dsd_frame_sync_reset_mod_state();

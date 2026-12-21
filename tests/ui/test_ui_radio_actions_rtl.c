@@ -12,8 +12,11 @@
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/io/rtl_stream_fwd.h>
 #include <dsd-neo/runtime/analog_channel.h>
+#include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/decode_mode.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "command_dispatch.h"
 #include "services.h"
 
@@ -117,10 +120,12 @@ rtl_stream_analog_family_active(void) {
     return 0;
 }
 
-/* ... with nothing outstanding that lands a family. */
+/* ... with nothing outstanding that lands a family, unless a case says a retune in flight lands the digital family. */
+static int g_landing_after_pending = 0;
+
 int
 rtl_stream_family_landing_after_pending(void) {
-    return 0;
+    return g_landing_after_pending;
 }
 
 int
@@ -248,10 +253,12 @@ test_p25p2_toggle_applies_rtl_profile_before_lock(void) {
     opts.audio_in_type = AUDIO_IN_RTL;
     state.rtl_ctx = (RtlSdrContext*)&state;
     state.sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_4800_4;
+    state.symbol_timing_symbol_rate_hz = 4800;
     cmd.id = DSD_APP_CMD_MOD_P2_TOGGLE;
     reset_profile_capture(&opts);
 
     rc |= expect_int("p25p2 qpsk dispatch", dispatch_one(&opts, &state, &cmd), 1);
+    rc |= expect_int("p25p2 qpsk records 6000", state.symbol_timing_symbol_rate_hz, 6000);
     rc |= expect_int("p25p2 qpsk request call", g_request_calls, 1);
     rc |= expect_int("p25p2 qpsk: a digital decode's profile", g_request_decode, 1);
     rc |= expect_int("p25p2 qpsk asks for the digital family", g_analog_family, DSD_RX_FAMILY_DIGITAL);
@@ -320,6 +327,7 @@ test_generic_toggle_restores_rtl_after_p25p2_helper(void) {
     rc |= expect_int("generic helper exit selects profile 0", state.sps_hunt_idx, DSD_FRAME_SYNC_SPS_PROFILE_4800_4);
     rc |= expect_int("generic helper exit decoder SPS", state.samplesPerSymbol, 10);
     rc |= expect_int("generic helper exit decoder center", state.symbolCenter, 4);
+    rc |= expect_int("generic helper exit records 4800", state.symbol_timing_symbol_rate_hz, 4800);
     return rc;
 }
 
@@ -397,6 +405,7 @@ test_mod_set_takes_symbol_profile_from_the_decoded_mode(void) {
          * bug, so the assertion has to be able to tell "set" from "untouched". */
         state.sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_4800_2;
         state.sps_hunt_counter = 7;
+        state.symbol_timing_symbol_rate_hz = 1234;
 
         const int32_t want_c4fm = 0;
         cmd.id = DSD_APP_CMD_MOD_SET;
@@ -412,6 +421,7 @@ test_mod_set_takes_symbol_profile_from_the_decoded_mode(void) {
         rc |= expect_int(cases[i].tag, g_request_ted_sps, cases[i].ted_sps);
         rc |= expect_int(cases[i].tag, g_request_cqpsk, 0);
         rc |= expect_int(cases[i].tag, state.samplesPerSymbol, cases[i].ted_sps);
+        rc |= expect_int(cases[i].tag, state.symbol_timing_symbol_rate_hz, cases[i].rate);
         rc |= expect_int(cases[i].tag, state.sps_hunt_idx, cases[i].hunt_idx);
         rc |= expect_int(cases[i].tag, state.sps_hunt_counter, 0);
     }
@@ -483,6 +493,46 @@ test_mod_set_under_analog_keeps_the_analog_profile(void) {
     return rc;
 }
 
+/* Issue #1027: a symbol profile republished while a retune in flight lands the digital family times the decoder for
+   that landing and records the profile's symbol rate; with nothing outstanding on a digital front end it writes no
+   timing, and the recorded rate stays. */
+static int
+test_publish_symbol_profile_records_the_landing_timing(void) {
+    int rc = 0;
+    const dsd_decode_mode_profile profile = dsd_decode_mode_profile_for(DSDCFG_MODE_NXDN48);
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    for (int pending = 0; pending <= 1; pending++) {
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        opts->audio_in_type = AUDIO_IN_RTL;
+        state->rtl_ctx = (RtlSdrContext*)state;
+        enable_nxdn48(opts);
+        opts->mod_c4fm = 1;
+        state->rf_mod = 0;
+        state->samplesPerSymbol = 7;
+        state->symbolCenter = 3;
+        state->symbol_timing_symbol_rate_hz = 1234;
+        reset_profile_capture(opts);
+        g_landing_after_pending = pending;
+        (void)svc_publish_symbol_profile(opts, state, profile);
+        g_landing_after_pending = 0;
+        const char* tag = pending ? "publish with a landing pending" : "publish with nothing pending";
+        rc |= expect_int(tag, g_landing_calls, pending);
+        rc |= expect_int(tag, state->samplesPerSymbol, pending ? 20 : 7);
+        rc |= expect_int(tag, state->symbolCenter, pending ? 9 : 3);
+        rc |= expect_int(tag, state->symbol_timing_symbol_rate_hz, pending ? 2400 : 1234);
+    }
+    free(opts);
+    free(state);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -491,6 +541,7 @@ main(void) {
     rc |= test_generic_toggle_restores_rtl_after_p25p2_helper();
     rc |= test_mod_set_takes_symbol_profile_from_the_decoded_mode();
     rc |= test_p25p2_toggle_ignores_non_rtl_input();
+    rc |= test_publish_symbol_profile_records_the_landing_timing();
     if (rc == 0) {
         DSD_FPRINTF(stderr, "APP CONTROL RTL ACTION TESTS PASSED\n");
     }

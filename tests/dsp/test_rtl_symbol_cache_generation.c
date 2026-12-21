@@ -21,6 +21,7 @@
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/runtime/analog_channel.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/rtl_stream_io_hooks.h>
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/shutdown.h>
@@ -32,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "dsd-neo/core/safe_api.h"
+#include "test_env.h"
 
 static uint32_t g_stream_generation = 1;
 static int g_output_kind = RTL_STREAM_OUTPUT_FSK_DISCRIMINATOR;
@@ -1412,6 +1414,92 @@ test_rtl_raw_wav_level(dsd_opts* opts, dsd_state* state, void* rtl_context) {
     reset_decoder_fixture(opts, state, rtl_context);
 }
 
+/* The smoothed timing residual the slicer's centre nudge reads (Q14; 0: none). */
+static int g_timing_bias = 0;
+
+static int
+fake_cqpsk_timing_bias(void) {
+    return g_timing_bias;
+}
+
+/* The stream metrics hooks main() installs, with the timing residual when @p with_bias. */
+static void
+install_metrics_hooks(int with_bias) {
+    dsd_rtl_stream_metrics_hooks hooks = {
+        .output_kind = fake_output_kind,
+        .output_rate_hz = fake_output_rate_hz,
+        .symbol_profile = fake_symbol_profile,
+        .stream_generation = fake_stream_generation,
+        .analog_profile = fake_analog_profile,
+        .analog_family_active = fake_analog_family_active,
+        .replay_batch = fake_replay_batch,
+        .cqpsk_timing_bias = with_bias ? fake_cqpsk_timing_bias : NULL,
+    };
+    dsd_rtl_stream_metrics_hooks_set(&hooks);
+}
+
+/*
+ * Issue #1027: the radio's direct outputs write the span of each symbol (the FSK discriminator's, CQPSK's one sample),
+ * and the slicer's centre nudge moves the centre inside the symbol. None of them is a timing for another symbol rate,
+ * so the symbol rate the state records stays the session's.
+ */
+static void
+test_spans_and_the_nudge_keep_the_recorded_symbol_rate(dsd_opts* opts, dsd_state* state, void* rtl_context) {
+    const char* label = "recorded symbol rate";
+    reset_stream_fixture();
+    reset_decoder_fixture(opts, state, rtl_context);
+    g_output_kind = RTL_STREAM_OUTPUT_SYMBOL_CQPSK;
+    state->rf_mod = 1;
+    state->samplesPerSymbol = 10;
+    state->symbolCenter = 4;
+    state->symbol_timing_symbol_rate_hz = 1234;
+    for (int i = 0; i < 3; i++) {
+        (void)getSymbol(opts, state, 1);
+    }
+    expect_int(label, "CQPSK reads one sample a symbol", state->samplesPerSymbol, 1);
+    expect_int(label, "after CQPSK symbol reads", state->symbol_timing_symbol_rate_hz, 1234);
+
+    reset_stream_fixture();
+    reset_decoder_fixture(opts, state, rtl_context);
+    g_output_kind = RTL_STREAM_OUTPUT_FSK_DISCRIMINATOR;
+    g_channel_profile = RTL_STREAM_CHANNEL_PROFILE_12K5;
+    state->rf_mod = 0;
+    state->samplesPerSymbol = 1;
+    state->symbolCenter = 0;
+    state->symbol_timing_symbol_rate_hz = 1234;
+    for (int i = 0; i < 3; i++) {
+        (void)getSymbol(opts, state, 1);
+    }
+    expect_int(label, "the discriminator's span", state->samplesPerSymbol, 10);
+    expect_int(label, "after FSK discriminator reads", state->symbol_timing_symbol_rate_hz, 1234);
+
+    /* The monitor output on C4FM with no sync: a bias held past the deadband nudges the centre one sample right. The
+       nudge is off while the slicer's window is frozen (DSD_NEO_WINDOW_FREEZE), so the caller's setting is set aside. */
+    (void)dsd_test_unsetenv("DSD_NEO_WINDOW_FREEZE");
+    dsd_neo_config_init();
+    reset_stream_fixture();
+    reset_decoder_fixture(opts, state, rtl_context);
+    g_output_kind = RTL_STREAM_OUTPUT_AUDIO_MONITOR;
+    g_output_rate_hz = 48000U;
+    dsd_symbol_note_timing_rate(48000);
+    state->rf_mod = 0;
+    state->samplesPerSymbol = 10;
+    state->symbolCenter = 4;
+    state->symbol_timing_symbol_rate_hz = 1234;
+    install_metrics_hooks(1);
+    g_timing_bias = 2048;
+    /* The nudge wants the bias to hold for six reads and waits out a cooldown the slicer keeps across sessions, so
+       read until the centre moves; a second nudge is at least eighteen reads further on. */
+    for (int i = 0; i < 40 && state->symbolCenter == 4; i++) {
+        (void)getSymbol(opts, state, 0);
+    }
+    g_timing_bias = 0;
+    install_metrics_hooks(0);
+    expect_int(label, "the nudge moved the centre", state->symbolCenter, 5);
+    expect_int(label, "in the same symbol length", state->samplesPerSymbol, 10);
+    expect_int(label, "after the nudge", state->symbol_timing_symbol_rate_hz, 1234);
+}
+
 int
 main(void) {
     static dsd_opts opts;
@@ -1800,6 +1888,7 @@ main(void) {
     test_stream_start_tells_the_rescale_its_rate(&opts, &state, &fake_rtl_context);
     test_rtl_rate_round_trip_inside_one_symbol(&opts, &state, &fake_rtl_context);
     test_rtl_raw_wav_level(&opts, &state, &fake_rtl_context);
+    test_spans_and_the_nudge_keep_the_recorded_symbol_rate(&opts, &state, &fake_rtl_context);
     dsd_udp_audio_hooks_set((dsd_udp_audio_hooks){0});
 
     dsd_rtl_stream_io_hooks_set(NULL);

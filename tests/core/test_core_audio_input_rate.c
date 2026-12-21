@@ -1533,8 +1533,14 @@ test_first_open_converts_base_timing(void) {
             state->samplesPerSymbol = k_rows[i].sps;
             state->symbolCenter = k_rows[i].center;
             state->symbol_timing_rate_hz = k_rows[i].timing_rate_hz;
+            state->symbol_timing_symbol_rate_hz = 1234; /* the open converts the sample rate, not the symbol rate */
             DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", k_rows[i].name);
             const int opened = openAudioInDevice(opts, state);
+            if (state->symbol_timing_symbol_rate_hz != 1234) {
+                DSD_FPRINTF(stderr, "FAIL: first open, %s: recorded symbol rate %d, want the kept 1234\n",
+                            k_rows[i].label, state->symbol_timing_symbol_rate_hz);
+                rc = 1;
+            }
             if (opened != 0 || dsd_opts_current_input_timing_rate(opts) != k_rows[i].want_rate_hz
                 || state->samplesPerSymbol != k_rows[i].want_sps || state->symbolCenter != k_rows[i].want_center
                 || state->symbol_timing_rate_hz != k_rows[i].want_rate_hz) {
@@ -1575,14 +1581,17 @@ test_rate_helpers_record_the_timing_rate(void) {
         state->samplesPerSymbol = 10;
         state->symbolCenter = 4;
         state->symbol_timing_rate_hz = 48000;
+        state->symbol_timing_symbol_rate_hz = 1234;
         dsd_audio_apply_input_sample_rate(opts, state, 48000, 96000);
         rc |= expect_int_eq("the helper scales the timing", state->samplesPerSymbol, 20);
         rc |= expect_int_eq("and records its rate", state->symbol_timing_rate_hz, 96000);
+        rc |= expect_int_eq("the helper keeps the symbol rate", state->symbol_timing_symbol_rate_hz, 1234);
         opts->audio_in_type = AUDIO_IN_PULSE;
         DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "in.pcm");
         rc |= expect_int_eq("the 96 kHz file opens", openAudioInDevice(opts, state), 0);
         rc |= expect_int_eq("on the timing the helper set", state->samplesPerSymbol, 20);
         rc |= expect_int_eq("its centre", state->symbolCenter, 8);
+        rc |= expect_int_eq("the open keeps the symbol rate", state->symbol_timing_symbol_rate_hz, 1234);
         closeAudioInDevice(opts);
         dsd_state_rescale_symbol_timing(state, 96000, 96000);
         rc |= expect_int_eq("a rescale to the same rate records it", state->symbol_timing_rate_hz, 96000);

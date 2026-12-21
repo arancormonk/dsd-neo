@@ -512,12 +512,14 @@ test_sps_hunt_profile_updates_timing(void) {
         state.sps_hunt_idx = (profile_index + 1) % dsd_frame_sync_test_sps_hunt_profile_count();
         state.samplesPerSymbol = -1;
         state.symbolCenter = -1;
+        state.symbol_timing_symbol_rate_hz = 1234;
         frame_sync_apply_sps_hunt_profile(&opts, &state, profile_index, 0);
         int symbol_rate = dsd_frame_sync_test_sps_hunt_profile_rate(profile_index);
         int expected_sps = dsd_opts_compute_sps_rate(&opts, symbol_rate, dsd_opts_current_input_timing_rate(&opts));
         assert(state.sps_hunt_idx == profile_index);
         assert(state.samplesPerSymbol == expected_sps);
         assert(state.symbolCenter == dsd_opts_symbol_center(expected_sps));
+        assert(state.symbol_timing_symbol_rate_hz == symbol_rate); /* the profile's rate is recorded (issue #1027) */
 
         frame_sync_apply_sps_hunt_profile(&opts, &state, profile_index, 0);
         assert(state.samplesPerSymbol == expected_sps);
@@ -698,10 +700,12 @@ test_sps_hunt_profile_updates_timing(void) {
     state.sps_hunt_idx = 0;
     state.samplesPerSymbol = 20;
     state.symbolCenter = 8;
+    state.symbol_timing_symbol_rate_hz = 1234;
     frame_sync_ensure_enabled_sps_profile(&opts, &state);
     assert(state.sps_hunt_idx == 3);
     assert(state.samplesPerSymbol == 20);
     assert(state.symbolCenter == 8);
+    assert(state.symbol_timing_symbol_rate_hz == 1234); /* a locked timing keeps its record */
 }
 
 static int g_p25_probe_in_flight;

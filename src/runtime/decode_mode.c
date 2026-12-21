@@ -157,8 +157,7 @@ dsd_apply_decode_mode_symbol_timing(dsdneoUserDecodeMode mode, int effective_inp
     int base_sps = 10;
     int base_center = 4;
     decode_mode_base_symbol_timing(mode, &base_sps, &base_center);
-    state->samplesPerSymbol = base_sps;
-    state->symbolCenter = base_center;
+    dsd_state_set_symbol_timing(state, base_sps, base_center, dsd_decode_mode_profile_for(mode).symbol_rate_hz);
     state->symbol_timing_rate_hz = 48000;
 
     if (effective_input_rate_hz <= 0 || effective_input_rate_hz == 48000) {
@@ -195,6 +194,18 @@ decode_mode_enabled_decoder_starts_at(const dsd_opts* o, int sps48) {
     }
 }
 
+/* The symbol rate @p sps48 samples per symbol at 48 kHz stand for, for the base timings a decoder starts at
+   (decode_mode_enabled_decoder_starts_at()). */
+static int
+decode_mode_base_symbol_rate(int sps48) {
+    switch (sps48) {
+        case 8: return 6000;
+        case 20: return 2400;
+        case 5: return 9600;
+        default: return 4800;
+    }
+}
+
 int
 dsd_decode_mode_set_start_symbol_timing(dsdneoUserDecodeMode mode, const dsd_opts* opts, dsd_state* state) {
     if (!opts || !state) {
@@ -216,11 +227,9 @@ dsd_decode_mode_set_start_symbol_timing(dsdneoUserDecodeMode mode, const dsd_opt
             return 0;
         }
         /* Kept, as that profile's own 48 kHz values: the next open rounds them once, not the rounded value again. */
-        state->samplesPerSymbol = sps48;
-        state->symbolCenter = dsd_opts_symbol_center(sps48);
+        dsd_state_set_symbol_timing(state, sps48, dsd_opts_symbol_center(sps48), decode_mode_base_symbol_rate(sps48));
     } else {
-        state->samplesPerSymbol = 10;
-        state->symbolCenter = 4;
+        dsd_state_set_symbol_timing(state, 10, 4, 4800);
     }
     state->symbol_timing_rate_hz = 48000;
     return 1;
@@ -329,8 +338,7 @@ decode_mode_apply_p25p2(dsd_opts* o, dsd_state* s) {
     o->frame_provoice = 0;
     o->frame_ysf = 0;
     o->frame_m17 = 0;
-    s->samplesPerSymbol = 8;
-    s->symbolCenter = 3;
+    dsd_state_set_symbol_timing(s, 8, 3, 6000);
     decode_mode_preset_modulation(o, s, 1);
     o->dmr_stereo = 1;
     s->dmr_stereo = 0;
@@ -389,8 +397,7 @@ decode_mode_apply_nxdn48(dsdDecodePresetProfile p, dsd_opts* o, dsd_state* s) {
     o->frame_provoice = 0;
     o->frame_ysf = 0;
     o->frame_m17 = 0;
-    s->samplesPerSymbol = 20;
-    s->symbolCenter = 9;
+    dsd_state_set_symbol_timing(s, 20, 9, 2400);
     decode_mode_preset_modulation(o, s, 0);
     o->dmr_stereo = 0;
     if (p != DSD_DECODE_PRESET_PROFILE_CONFIG) {
@@ -415,8 +422,7 @@ decode_mode_apply_nxdn96(dsdDecodePresetProfile p, dsd_opts* o, dsd_state* s) {
     o->frame_provoice = 0;
     o->frame_ysf = 0;
     o->frame_m17 = 0;
-    s->samplesPerSymbol = 10; /* 4800 symbols/s: decode_mode_base_symbol_timing() */
-    s->symbolCenter = 4;
+    dsd_state_set_symbol_timing(s, 10, 4, 4800); /* 4800 symbols/s: decode_mode_base_symbol_timing() */
     decode_mode_preset_modulation(o, s, 0);
     o->dmr_stereo = 0;
     if (p != DSD_DECODE_PRESET_PROFILE_CONFIG) {
@@ -530,8 +536,7 @@ decode_mode_apply_edacs_pv(dsd_opts* o, dsd_state* s) {
     s->esk_mask = 0;
     o->frame_ysf = 0;
     o->frame_m17 = 0;
-    s->samplesPerSymbol = 5;
-    s->symbolCenter = 2;
+    dsd_state_set_symbol_timing(s, 5, 2, 9600);
     decode_mode_preset_modulation(o, s, 2);
     o->pulse_digi_rate_out = 8000;
     o->pulse_digi_out_channels = 1;
@@ -554,8 +559,7 @@ decode_mode_apply_dpmr(dsd_opts* o, dsd_state* s) {
     o->frame_dpmr = 1;
     o->frame_ysf = 0;
     o->frame_m17 = 0;
-    s->samplesPerSymbol = 20;
-    s->symbolCenter = 9;
+    dsd_state_set_symbol_timing(s, 20, 9, 2400);
     decode_mode_preset_modulation(o, s, 0);
     o->pulse_digi_rate_out = 8000;
     o->pulse_digi_out_channels = 1;
@@ -623,8 +627,7 @@ decode_mode_apply_tetra(dsd_opts* o, dsd_state* s) {
     o->frame_ysf = 0;
     o->frame_m17 = 0;
     o->frame_tetra = 1;
-    s->samplesPerSymbol = 3;
-    s->symbolCenter = 1;
+    dsd_state_set_symbol_timing(s, 3, 1, 18000);
     decode_mode_preset_modulation(o, s, 1);
     o->dmr_stereo = 0;
     s->dmr_stereo = 0;

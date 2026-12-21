@@ -3088,6 +3088,7 @@ test_auto_visit_starts_on_4800_c4fm(dsd_opts* o, dsd_state* s, const dsd_signal_
 static struct {
     unsigned int live_hz, fsk_hz, cqpsk_hz;
     int analog, env_cqpsk;
+    dsd_state* reseed; /* when set, a landing-rate query overwrites this state's recorded symbol rate */
 } front_end;
 
 static unsigned int
@@ -3102,6 +3103,10 @@ front_end_family_landing_after_pending(void) {
 
 static unsigned int
 front_end_rate_for_family(int f, int cqpsk_enable, int symbol_rate_hz, int cqpsk_explicit) {
+    if (front_end.reseed) {
+        /* A timing writer asks for its landing rate right before it writes: a record it does not replace shows. */
+        front_end.reseed->symbol_timing_symbol_rate_hz = 777;
+    }
     if (f != DSD_RX_FAMILY_DIGITAL || symbol_rate_hz <= 0) {
         return 0U;
     }
@@ -3154,17 +3159,22 @@ test_auto_visit_timed_for_its_landing(dsd_opts* o, dsd_state* s, const dsd_signa
         const dsd_signal_search_config one = tag_config(config, 81 + (uint64_t)i, 1, 0);
         o->mod_cli_lock = 0;
         put_timing(s, held[0], held[1], held[2], held[3]);
+        s->symbol_timing_symbol_rate_hz = 1234; /* the session's, which Stop puts back (issue #1027) */
         start_tag_session(o, s, &one);
         visit_strongest(o, s);
         assert(status.phase == DSD_SEARCH_IDENTIFYING);
         assert(retune_family.family == DSD_RX_FAMILY_DIGITAL && retune_family.cqpsk_explicit == 1);
         assert(timing_is(s, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, starts[i].sps, starts[i].center, 0));
+        assert(s->symbol_timing_symbol_rate_hz == 4800);
         put_timing(s, DSD_FRAME_SYNC_SPS_PROFILE_9600_2, 5, 2, 0);
+        s->symbol_timing_symbol_rate_hz = 9600;
         next_visit(o, s);
         assert(status.phase == DSD_SEARCH_IDENTIFYING);
         assert(timing_is(s, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, starts[i].sps, starts[i].center, 0));
+        assert(s->symbol_timing_symbol_rate_hz == 4800);
         stop_tag_session(o, s);
         assert(timing_is(s, held[0], held[1], held[2], held[3]));
+        assert(s->symbol_timing_symbol_rate_hz == 1234);
     }
     dsd_rtl_stream_metrics_hooks_set(NULL);
     DSD_MEMSET(&front_end, 0, sizeof(front_end));
@@ -3181,20 +3191,31 @@ test_typed_visit_timed_for_its_landing(dsd_opts* o, dsd_state* s, const dsd_sign
         {3, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 10, 4, 2},
         {5, DSD_FRAME_SYNC_SPS_PROFILE_2400_4, 20, 9, 0},
     };
+    static const int typed_symbol_rate_hz[3] = {4800, 4800, 2400}; /* the symbol rate each visit records */
     use_front_end(24000, 48000, 24000, 0, 0);
     for (int i = 0; i < 3; ++i) {
         const dsd_signal_search_config one = tag_config(config, 85 + (uint64_t)i, typed[i][0], 0);
         o->mod_cli_lock = 0;
         put_timing(s, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 5, 2, 1);
+        s->symbol_timing_symbol_rate_hz = 1234;
         start_tag_session(o, s, &one);
+        /* Scan mode times the row as it enters it and the typed visit times it again for its landing, each after
+           asking the front end for that landing's rate: reseeded there, the record shows that the last writer set
+           it. */
+        front_end.reseed = s;
         visit_strongest(o, s);
         assert(status.phase == DSD_SEARCH_IDENTIFYING);
         assert(retune_family.family == DSD_RX_FAMILY_DIGITAL && retune_family.cqpsk_explicit == 1);
         assert(timing_is(s, typed[i][1], typed[i][2], typed[i][3], typed[i][4]));
+        assert(s->symbol_timing_symbol_rate_hz == typed_symbol_rate_hz[i]);
+        s->symbol_timing_symbol_rate_hz = 9600;
         next_visit(o, s);
         assert(timing_is(s, typed[i][1], typed[i][2], typed[i][3], typed[i][4]));
+        assert(s->symbol_timing_symbol_rate_hz == typed_symbol_rate_hz[i]);
+        front_end.reseed = NULL;
         stop_tag_session(o, s);
         assert(timing_is(s, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 5, 2, 1));
+        assert(s->symbol_timing_symbol_rate_hz == 1234);
     }
     dsd_rtl_stream_metrics_hooks_set(NULL);
     DSD_MEMSET(&front_end, 0, sizeof(front_end));
@@ -3249,10 +3270,12 @@ test_locked_tuple_timed_for_its_landing(dsd_opts* o, dsd_state* s, const dsd_sig
         o->mod_gfsk = 0;
         o->mod_p25p2_profile_lock = locked[i][3];
         put_timing(s, locked[i][0], locked[i][1], locked[i][2], 1);
+        s->symbol_timing_symbol_rate_hz = 1234;
         start_tag_session(o, s, &one);
         visit_strongest(o, s);
         assert(retune_family.family == DSD_RX_FAMILY_DIGITAL && retune_family.cqpsk_explicit == 1);
         assert(timing_is(s, locked[i][0], locked[i][4], locked[i][5], 1));
+        assert(s->symbol_timing_symbol_rate_hz == (locked[i][3] ? 6000 : 4800));
         assert(o->mod_cli_lock == 1 && o->mod_qpsk == 1 && o->mod_c4fm == 0);
         assert(o->mod_p25p2_profile_lock == locked[i][3]);
         put_timing(s, DSD_FRAME_SYNC_SPS_PROFILE_2400_4, 20, 9, 0);
@@ -3261,6 +3284,7 @@ test_locked_tuple_timed_for_its_landing(dsd_opts* o, dsd_state* s, const dsd_sig
         stop_tag_session(o, s);
         assert(timing_is(s, locked[i][0], locked[i][1], locked[i][2], 1) && o->mod_cli_lock == 1);
         assert(o->mod_p25p2_profile_lock == locked[i][3]);
+        assert(s->symbol_timing_symbol_rate_hz == 1234);
     }
     dsd_rtl_stream_metrics_hooks_set(NULL);
     DSD_MEMSET(&front_end, 0, sizeof(front_end));

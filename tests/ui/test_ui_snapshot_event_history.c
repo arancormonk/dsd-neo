@@ -1499,11 +1499,20 @@ main(void) {
     dsd_scan_settings settings;
     dsd_app_snapshot_configured_mode(opts, snap, &settings);
     assert(settings.frame_nxdn48 == 1 && settings.frame_p25p1 == 0);
+    /* Issue #1027: the configured timing comes with the symbol rate it stands for, under a row (from the scope's
+       saved settings) and outside one (from the snapshot's own copy of the state). */
+    assert(settings.state_samplesPerSymbol == 20 && settings.state_symbol_timing_symbol_rate_hz == 2400);
+    assert(snap->symbol_timing_symbol_rate_hz == state->symbol_timing_symbol_rate_hz);
     dsd_scan_mode_leave(opts, state);
     assert(dsd_scan_mode_active(snap) == DSD_SCAN_MODE_P25);
     dsd_app_telemetry_publish_snapshot(state);
     snap = dsd_app_get_latest_snapshot();
     assert(dsd_scan_mode_active(snap) == DSD_SCAN_MODE_INHERIT);
+    assert(state->samplesPerSymbol == 20 && state->symbol_timing_symbol_rate_hz == 2400);
+    assert(snap->samplesPerSymbol == 20 && snap->symbol_timing_symbol_rate_hz == 2400);
+    DSD_MEMSET(&settings, 0, sizeof settings);
+    dsd_app_snapshot_configured_mode(opts, snap, &settings);
+    assert(settings.state_samplesPerSymbol == 20 && settings.state_symbol_timing_symbol_rate_hz == 2400);
     free(opts);
 
     test_publish_holds_the_tick_guard(state);

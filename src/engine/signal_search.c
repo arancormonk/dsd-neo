@@ -479,8 +479,8 @@ search_time_typed_visit(const dsd_opts* opts, dsd_state* state, dsd_scan_mode mo
     const int landing_hz =
         profile.symbol_rate_hz > 0 ? search_visit_landing_hz(profile.symbol_rate_hz, state->rf_mod == 1) : 0;
     if (landing_hz > 0) {
-        state->samplesPerSymbol = dsd_opts_compute_sps_rate(opts, profile.symbol_rate_hz, landing_hz);
-        state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
+        const int sps = dsd_opts_compute_sps_rate(opts, profile.symbol_rate_hz, landing_hz);
+        dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), profile.symbol_rate_hz);
     }
 }
 
@@ -866,8 +866,8 @@ search_start_profile(const dsd_opts* opts, dsd_state* state) {
     const int landing_hz = search_visit_landing_hz(symbol_rate_hz, cqpsk);
     const int rate_hz =
         landing_hz > 0 ? landing_hz : dsd_scan_mode_symbol_timing_rate_hz(opts, state, symbol_rate_hz, cqpsk);
-    state->samplesPerSymbol = dsd_opts_compute_sps_rate(opts, symbol_rate_hz, rate_hz);
-    state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
+    const int sps = dsd_opts_compute_sps_rate(opts, symbol_rate_hz, rate_hz);
+    dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), symbol_rate_hz);
 }
 
 #endif

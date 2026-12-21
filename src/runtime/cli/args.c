@@ -4615,8 +4615,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 /* ProVoice alone has no EDACS addressing mode, so it drops an earlier -fh/-fH/-fe/-fE's. */           \
                 state->ea_mode = -1;                                                                                   \
                 state->esk_mask = 0;                                                                                   \
-                state->samplesPerSymbol = 5;                                                                           \
-                state->symbolCenter = 2;                                                                               \
+                dsd_state_set_symbol_timing(state, 5, 2, 9600); \
                 cli_note_base_symbol_timing(state);                                                                    \
                 cli_preset_modulation(opts, state, 2);                                                                 \
                 opts->pulse_digi_rate_out = 8000;                                                                      \
@@ -4660,8 +4659,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 state->esk_mask = 0;                                                                                   \
                 opts->frame_ysf = 0;                                                                                   \
                 opts->frame_m17 = 0;                                                                                   \
-                state->samplesPerSymbol = 5;                                                                           \
-                state->symbolCenter = 2;                                                                               \
+                dsd_state_set_symbol_timing(state, 5, 2, 9600); \
                 cli_note_base_symbol_timing(state);                                                                    \
                 cli_preset_modulation(opts, state, 2);                                                                 \
                 opts->pulse_digi_rate_out = 8000;                                                                      \
@@ -4715,8 +4713,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 state->esk_mask = 0xA0;                                                                                \
                 opts->frame_ysf = 0;                                                                                   \
                 opts->frame_m17 = 0;                                                                                   \
-                state->samplesPerSymbol = 5;                                                                           \
-                state->symbolCenter = 2;                                                                               \
+                dsd_state_set_symbol_timing(state, 5, 2, 9600); \
                 cli_note_base_symbol_timing(state);                                                                    \
                 cli_preset_modulation(opts, state, 2);                                                                 \
                 opts->pulse_digi_rate_out = 8000;                                                                      \
@@ -4755,8 +4752,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 state->esk_mask = 0;                                                                                   \
                 opts->frame_ysf = 0;                                                                                   \
                 opts->frame_m17 = 0;                                                                                   \
-                state->samplesPerSymbol = 5;                                                                           \
-                state->symbolCenter = 2;                                                                               \
+                dsd_state_set_symbol_timing(state, 5, 2, 9600); \
                 cli_note_base_symbol_timing(state);                                                                    \
                 cli_preset_modulation(opts, state, 2);                                                                 \
                 opts->pulse_digi_rate_out = 8000;                                                                      \
@@ -4785,8 +4781,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 state->esk_mask = 0xA0;                                                                                \
                 opts->frame_ysf = 0;                                                                                   \
                 opts->frame_m17 = 0;                                                                                   \
-                state->samplesPerSymbol = 5;                                                                           \
-                state->symbolCenter = 2;                                                                               \
+                dsd_state_set_symbol_timing(state, 5, 2, 9600); \
                 cli_note_base_symbol_timing(state);                                                                    \
                 cli_preset_modulation(opts, state, 2);                                                                 \
                 opts->pulse_digi_rate_out = 8000;                                                                      \
@@ -4882,8 +4877,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 opts->mod_qpsk = 1;                                                                                    \
                 opts->mod_gfsk = 0;                                                                                    \
                 state->rf_mod = 1;                                                                                     \
-                state->samplesPerSymbol = 8;                                                                           \
-                state->symbolCenter = 3;                                                                               \
+                dsd_state_set_symbol_timing(state, 8, 3, 6000); \
                 cli_note_base_symbol_timing(state);                                                                    \
                 state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_6000_4;                                               \
                 opts->mod_p25p2_profile_lock = 1;                                                                      \
@@ -4895,8 +4889,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 opts->mod_qpsk = 0;                                                                                    \
                 opts->mod_gfsk = 0;                                                                                    \
                 state->rf_mod = 0;                                                                                     \
-                state->samplesPerSymbol = 10;                                                                          \
-                state->symbolCenter = 4;                                                                               \
+                dsd_state_set_symbol_timing(state, 10, 4, 4800); \
                 cli_note_base_symbol_timing(state);                                                                    \
                 state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_4800_4;                                               \
                 opts->mod_p25p2_c4fm = 1;                                                                              \
@@ -4908,8 +4901,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 opts->mod_qpsk = 1;                                                                                    \
                 opts->mod_gfsk = 1;                                                                                    \
                 state->rf_mod = 0;                                                                                     \
-                state->samplesPerSymbol = 8;                                                                           \
-                state->symbolCenter = 3;                                                                               \
+                dsd_state_set_symbol_timing(state, 8, 3, 6000); \
                 cli_note_base_symbol_timing(state);                                                                    \
                 state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_6000_4;                                               \
                 opts->mod_cli_lock = 0;                                                                                \
