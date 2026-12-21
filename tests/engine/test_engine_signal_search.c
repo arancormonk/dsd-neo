@@ -3686,9 +3686,11 @@ test_verified_seed_at_start_not_restored_as_proof(dsd_opts* o, dsd_state* s, con
 }
 
 /* A neighbour or secondary control channel announcement waiting for its IDEN belongs to the site that sent it: the
-   session's comes back at a departure, and a visited site's never does. Left behind, a visited site's would be resolved
-   with the session's IDEN tables once the session's network status came back with its system unchanged, publishing a
-   neighbour at a frequency of the wrong system. */
+   session's comes back when the search returns to the session, and a visited site's never does. Left behind, a visited
+   site's would be resolved with the session's IDEN tables once the session's network status came back with its system
+   unchanged, publishing a neighbour at a frequency of the wrong system. Nor does a visit see the session's (issue
+   #1136): the visited system's IDEN update would resolve it there, and the neighbour or control channel candidate it
+   published, which the site does not carry, would outlast the visit with the visited system's frequency. */
 static void
 test_pending_announcements_stay_with_their_site(dsd_opts* o, dsd_state* s, const dsd_signal_search_config* config) {
     const dsd_signal_search_config one = tag_config(config, 96, 1, 0);
@@ -3696,12 +3698,12 @@ test_pending_announcements_stay_with_their_site(dsd_opts* o, dsd_state* s, const
     add_pending_neighbor(s, SESSION_PENDING_CHANNEL);
     start_tag_session(o, s, &one);
     visit_strongest(o, s);
+    assert(s->p25_pending_announcement_count == 0 && !s->p25_pending_announcements[0].populated);
     learn_site(s, CODE_B);
-    assert(s->p25_pending_announcement_count == 2);
+    assert(s->p25_pending_announcement_count == 1 && s->p25_pending_announcements[0].channel == VISIT_PENDING_CHANNEL);
     next_visit(o, s);
-    assert(s->p25_pending_announcement_count == 1 && s->p25_pending_announcements[0].populated);
-    assert(s->p25_pending_announcements[0].channel == SESSION_PENDING_CHANNEL);
-    assert(!s->p25_pending_announcements[1].populated && s->p25_secondary_cc_count == 0);
+    assert(s->p25_pending_announcement_count == 0 && !s->p25_pending_announcements[0].populated);
+    assert(s->p25_secondary_cc_count == 0);
     learn_site(s, CODE_B);
     stop_tag_session(o, s);
     assert(s->p25_pending_announcement_count == 1

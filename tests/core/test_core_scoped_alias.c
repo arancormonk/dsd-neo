@@ -868,8 +868,101 @@ test_learn_exact_takes_reception_scope(void) {
     fixture_close(&f);
 }
 
+/* ---- Link control that only the soft-erasure RS retry recovered (issue #1136) ------------------------------ */
+
+static char g_out[8192];
+
+/* Harris (MFID 0xA4) Phase 1 talker alias block @p block (0..3, LCO 0x32..0x35): seven characters from bit 16. */
+static void
+p1_send_harris_block(dsd_opts* opts, dsd_state* st, unsigned block, const char text[7], int soft) {
+    uint8_t lcw[72];
+    DSD_MEMSET(lcw, 0, sizeof lcw);
+    set_bits(lcw, 0, 8, 0x32U + block);
+    set_bits(lcw, 8, 8, 0xA4U);
+    for (size_t i = 0; i < 7U; i++) {
+        set_bits(lcw, 16U + (i * 8U), 8, (uint8_t)text[i]);
+    }
+    st->p25_p1_lcw_soft = (uint8_t)soft;
+    p25_lcw(opts, st, lcw, 0);
+    st->p25_p1_lcw_soft = 0U;
+}
+
+static void
+capture_begin(dsd_test_capture_stderr* cap) {
+    if (dsd_test_capture_stderr_begin(cap, "scoped_alias_soft") != 0) {
+        DSD_FPRINTF(stderr, "capture failed\n");
+        exit(2);
+    }
+}
+
+static void
+capture_end(dsd_test_capture_stderr* cap) {
+    dsd_test_capture_stderr_end(cap);
+    (void)dsd_test_capture_stderr_read(cap, g_out, sizeof g_out);
+}
+
+/* A Tait talker alias (MFID 0xD8 format 0x00) has no check of its own: from a soft decode its text is printed, with the
+   note, and neither learned for the call's checked talker nor put on the call. A hard one is learned. */
+static void
+test_soft_tait_alias_learns_nothing(void) {
+    fixture f;
+    fixture_open(&f, 0);
+    tune_system(f.st, WACN_A, SYS_A);
+    begin_call(&f, DSD_SYNC_P25P1_POS, 300U, RID);
+    dsd_test_capture_stderr cap;
+    capture_begin(&cap);
+    f.st->p25_p1_lcw_soft = 1U;
+    p1_send_tait(f.opts, f.st, "SOFTUNIT");
+    f.st->p25_p1_lcw_soft = 0U;
+    capture_end(&cap);
+    expect_true("soft Tait alias prints its text", strstr(g_out, "Talker Alias: SOFTUNIT") != NULL);
+    expect_true("soft Tait alias says it was not applied",
+                strstr(g_out, "SOFTUNIT (soft decode; not applied)") != NULL);
+    expect_true("soft Tait alias is not learned", radio_name_is(f.st, RID, NULL));
+    expect_true("soft Tait alias is not on the call", f.st->generic_talker_alias[0][0] == '\0');
+    p1_send_tait(f.opts, f.st, "TAITUNIT");
+    expect_true("hard Tait alias is learned", radio_name_is(f.st, RID, "TAITUNIT"));
+    end_call(&f);
+    fixture_close(&f);
+}
+
+/* Harris Phase 1 alias blocks have no check of their own either. A soft block is not assembled, and it drops what was
+   being assembled, so a later hard block cannot join an older header: hard 0x32, soft 0x32, then hard 0x33-0x35
+   assemble nothing (before, the soft header started the alias, and skipping it alone would join the older header to
+   the newer tail). Four hard blocks are learned. */
+static void
+test_soft_harris_block_drops_the_assembly(void) {
+    fixture f;
+    fixture_open(&f, 0);
+    tune_system(f.st, WACN_A, SYS_A);
+    begin_call(&f, DSD_SYNC_P25P1_POS, 300U, RID);
+    dsd_test_capture_stderr cap;
+    capture_begin(&cap);
+    p1_send_harris_block(f.opts, f.st, 0U, "OLDHEAD", 0);
+    p1_send_harris_block(f.opts, f.st, 0U, "NEWHEAD", 1);
+    p1_send_harris_block(f.opts, f.st, 1U, "NEWTAIL", 0);
+    p1_send_harris_block(f.opts, f.st, 2U, "PARTTHR", 0);
+    p1_send_harris_block(f.opts, f.st, 3U, "PARTFOR", 0);
+    capture_end(&cap);
+    expect_true("soft Harris block says it was not applied",
+                strstr(g_out, "Talker Alias Blocks (soft decode; not applied)") != NULL);
+    expect_true("no alias assembled across a soft Harris block", strstr(g_out, "Talker Alias: ") == NULL);
+    expect_true("no Harris alias learned across a soft block", radio_name_is(f.st, RID, NULL));
+    expect_true("no Harris alias put on the call", f.st->generic_talker_alias[0][0] == '\0');
+
+    p1_send_harris_block(f.opts, f.st, 0U, "HARDHEA", 0);
+    p1_send_harris_block(f.opts, f.st, 1U, "DHARDTA", 0);
+    p1_send_harris_block(f.opts, f.st, 2U, "ILTHREE", 0);
+    p1_send_harris_block(f.opts, f.st, 3U, "FOURXXX", 0);
+    expect_true("four hard Harris blocks are learned", radio_name_is(f.st, RID, "HARDHEADHARDTAILTHREEFOURXXX"));
+    end_call(&f);
+    fixture_close(&f);
+}
+
 int
 main(void) {
+    test_soft_tait_alias_learns_nothing();
+    test_soft_harris_block_drops_the_assembly();
     test_scoped_alias_a_b_a();
     test_scoped_alias_reload();
     test_user_rows_keep_precedence();

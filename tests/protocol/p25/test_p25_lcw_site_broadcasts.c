@@ -20,6 +20,7 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_lcw.h>
+#include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/runtime/trunk_cc_candidates.h>
 #include <errno.h>
 #include <stdint.h>
@@ -742,6 +743,30 @@ fill_network_status_explicit(uint8_t* bits) {
     put_bits(bits, 56, 16, 0x1018);
 }
 
+/* The patch the baseline holds: supergroup 1111 with member 257. */
+enum { BASELINE_SG = 1111, BASELINE_MEMBER = 257 };
+
+/* Motorola Group Regroup Add (MFID 0x90, opcode 0x03): two more members for the baseline's supergroup. */
+static void
+fill_regroup_add(uint8_t* bits) {
+    build_lcw(bits, 0x03);
+    put_bits(bits, 8, 8, 0x90);
+    put_bits(bits, 16, 16, BASELINE_SG);
+    put_bits(bits, 32, 16, 258);
+    put_bits(bits, 48, 16, 259);
+}
+
+/* Motorola Group Regroup Delete (MFID 0x90, opcode 0x04) naming the supergroup itself, which ends the whole patch,
+   and its member. */
+static void
+fill_regroup_delete(uint8_t* bits) {
+    build_lcw(bits, 0x04);
+    put_bits(bits, 8, 8, 0x90);
+    put_bits(bits, 16, 16, BASELINE_SG);
+    put_bits(bits, 32, 16, BASELINE_SG);
+    put_bits(bits, 48, 16, BASELINE_MEMBER);
+}
+
 typedef struct {
     const char* name; /* in failure messages */
     void (*fill)(uint8_t* bits);
@@ -765,10 +790,12 @@ static const unchecked_case k_unchecked_cases[] = {
     {"0x68 RFSS status explicit", fill_rfss_status_explicit, "RFSS 11 Site 12", 0},
     {"0x69 network status explicit", fill_network_status_explicit, "WACN ABCDE SYS 456", 0},
     {"0x69 network status explicit, voice-tuned", fill_network_status_explicit, "WACN ABCDE SYS 456", 1},
+    {"MFID90 regroup add", fill_regroup_add, "Group Regroup Add SG: 1111; GA1: 258; GA2: 259;", 0},
+    {"MFID90 regroup delete", fill_regroup_delete, "Group Regroup Delete SG: 1111; GA1: 1111; GA2: 257;", 0},
 };
 
 /* A site the decoder knows: system BEE00.123, RFSS 2 site 3, its control channel, identifier 1, and a patch table that
-   belongs to it. @p voice_tuned_hardset: following a call away from that control channel, with a hand-set seed (the
+   belongs to it, holding one patch. @p voice_tuned_hardset: following a call away from that control channel, with a hand-set seed (the
    state in which a network status changes neither the control channel nor the seed). */
 static void
 unchecked_baseline(dsd_opts* opts, dsd_state* state, int voice_tuned_hardset) {
@@ -786,6 +813,8 @@ unchecked_baseline(dsd_opts* opts, dsd_state* state, int voice_tuned_hardset) {
     state->p25_cc_freq = 851000000L;
     state->trunk_cc_freq = 851000000L;
     (void)dsd_p25_patch_note_system(state, 0xBEE00, 0x123);
+    p25_patch_update(state, BASELINE_SG, 1, 1);
+    p25_patch_add_wgid(state, BASELINE_SG, BASELINE_MEMBER);
     if (voice_tuned_hardset) {
         opts->trunk_is_tuned = 1;
         state->p2_hardset = 1;
@@ -918,6 +947,86 @@ test_lcw_explicit_forms_say_nothing_of_an_unresolved_chr(void) {
     return rc;
 }
 
+/* A hard Secondary Control Channel Broadcast (0x61) of RFSS @p rfss site @p site naming channel @p channel. */
+static void
+send_secondary_cc(dsd_opts* opts, dsd_state* state, uint8_t rfss, uint8_t site, uint16_t channel) {
+    uint8_t bits[96];
+    build_lcw(bits, 0x61);
+    put_bits(bits, 8, 8, rfss);
+    put_bits(bits, 16, 8, site);
+    put_bits(bits, 24, 16, channel);
+    put_bits(bits, 40, 8, 0x31);
+    p25_lcw(opts, state, bits, 0);
+}
+
+/* A hard Channel Identifier Update (0x58) for identifier @p iden: base @p base_hz, 12.5 kHz spacing. */
+static void
+send_iden_update(dsd_opts* opts, dsd_state* state, int iden, unsigned long base_hz) {
+    uint8_t bits[96];
+    build_lcw(bits, 0x58);
+    put_bits(bits, 8, 4, (unsigned long long)iden);
+    put_bits(bits, 30, 10, 100);
+    put_bits(bits, 40, 32, base_hz / 5UL);
+    p25_lcw(opts, state, bits, 0);
+}
+
+/* The secondary control channel rows of RFSS 2 site 3 that name @p freq, or (@p by_channel) channel @p channel. */
+static int
+secondary_rows(const dsd_state* state, long freq, uint16_t channel, int by_channel) {
+    int n = 0;
+    for (int i = 0; i < state->p25_secondary_cc_count && i < P25_SECONDARY_CC_MAX; i++) {
+        const p25_secondary_cc_entry_t* e = &state->p25_secondary_cc_entries[i];
+        if (e->freq != 0 && (by_channel ? e->channel == channel : e->freq == freq)) {
+            n++;
+        }
+    }
+    return n;
+}
+
+/* Secondary control channel rows after a remap (issue #1136). A site's rows are one per frequency: a row is the same as
+   an announcement that names its channel or its frequency. Channel A (0x100A, identifier 1) is at 851125000 Hz and B
+   (0x2014, identifier 2) at 851250000 Hz; then identifier 1 is corrected so that A is at 851250000 Hz, and A is
+   announced again. Before, the first matching row took the update and the other stayed: announced A first, two rows
+   named 851250000 Hz; announced B first, B's row became A and A's old row stayed at 851125000 Hz, naming A twice. Both
+   orders now end with one row, A at 851250000 Hz. */
+static int
+test_lcw_secondary_cc_rows_merge_after_remap(void) {
+    int rc = 0;
+    for (int b_first = 0; b_first < 2; b_first++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        char tag[96];
+        state->p2_rfssid = 2;
+        state->p2_siteid = 3;
+        send_iden_update(opts, state, 1, 851000000UL);
+        send_iden_update(opts, state, 2, 851000000UL);
+        send_secondary_cc(opts, state, 2, 3, b_first ? 0x2014 : 0x100A);
+        send_secondary_cc(opts, state, 2, 3, b_first ? 0x100A : 0x2014);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: two rows before the remap", b_first ? "B first" : "A first");
+        rc |= expect_eq_int(tag, state->p25_secondary_cc_count, 2);
+
+        send_iden_update(opts, state, 1, 851125000UL);
+        send_secondary_cc(opts, state, 2, 3, 0x100A);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: one row after the remap", b_first ? "B first" : "A first");
+        rc |= expect_eq_int(tag, state->p25_secondary_cc_count, 1);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: one row on the frequency", b_first ? "B first" : "A first");
+        rc |= expect_eq_int(tag, secondary_rows(state, 851250000L, 0, 0), 1);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: one row for the channel", b_first ? "B first" : "A first");
+        rc |= expect_eq_int(tag, secondary_rows(state, 0, 0x100A, 1), 1);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: no row on the old frequency", b_first ? "B first" : "A first");
+        rc |= expect_eq_int(tag, secondary_rows(state, 851125000L, 0, 0), 0);
+        dsd_state_ext_free_all(state);
+        free(state);
+        free(opts);
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -930,6 +1039,7 @@ main(void) {
     rc |= test_lcw_secondary_cc_implicit_resolves_and_filters();
     rc |= test_lcw_secondary_cc_explicit_resolves();
     rc |= test_lcw_secondary_cc_soft_decode_not_stored();
+    rc |= test_lcw_secondary_cc_rows_merge_after_remap();
     rc |= test_lcw_adjacent_site_implicit_and_explicit();
     rc |= test_lcw_rfss_status_implicit_and_explicit();
     rc |= test_lcw_network_status_primary_cc_and_voice_guard();

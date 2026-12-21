@@ -995,25 +995,27 @@ run_deferred_adjacent_wacn_resolution_case(void) {
         return 1;
     }
 
+    /* TIA-102.BBAD-A Figure 55: the opcode, Reserved and Length = 15, then LRA, C/F/V/A and System ID, RFSS ID, Site ID,
+       Channel (T), Channel (R), System Service Class, and the WACN ID over the last 20 bits but four. Before, the
+       Length octet was read as the LRA and every field after it one octet early. */
+    static const unsigned char fe[15] = {0xFE, 0x0F, 0x01, 0x21, 0x23, 0x04, 0x05, 0x10,
+                                         0x0A, 0x10, 0x05, 0x01, 0xAB, 0xCD, 0xE0};
     unsigned long long int MAC[24] = {0};
-    MAC[1] = 0xFE;
-    MAC[2] = 0x01;
-    MAC[3] = 0x21; /* CFVA=2, SYSID high nibble=1 */
-    MAC[4] = 0x23;
-    MAC[5] = 0x04;
-    MAC[6] = 0x05;
-    MAC[7] = 0x10;
-    MAC[8] = 0x0A;
-    MAC[9] = 0x10;
-    MAC[10] = 0x05;
-    MAC[11] = 0x01;
-    MAC[12] = 0xAB;
-    MAC[13] = 0xCD;
-    MAC[14] = 0xE0;
+    for (size_t i = 0; i < sizeof fe; i++) {
+        MAC[1 + i] = fe[i];
+    }
     process_MAC_VPDU(&opts, state, 0 /* FACCH */, P25_MAC_PDU_ACTIVE, MAC);
 
     rc |= expect_eq_long("p2_adj_deferred_initial_neighbors", state->p25_nb_count, 0);
     rc |= expect_eq_long("p2_adj_deferred_initial_pending", state->p25_pending_announcement_count, 1);
+    const p25_pending_announcement_t* parked = &state->p25_pending_announcements[0];
+    rc |= expect_eq_long("p2_adj_deferred_lra", parked->lra, 0x01);
+    rc |= expect_eq_long("p2_adj_deferred_cfva", parked->cfva, 0x2);
+    rc |= expect_eq_long("p2_adj_deferred_sysid", parked->sysid, 0x123);
+    rc |= expect_eq_long("p2_adj_deferred_rfss", parked->rfss, 0x04);
+    rc |= expect_eq_long("p2_adj_deferred_site", parked->site, 0x05);
+    rc |= expect_eq_long("p2_adj_deferred_channel", parked->channel, 0x100A);
+    rc |= expect_eq_long("p2_adj_deferred_wacn", (long)parked->wacn, 0xABCDE);
 
     unsigned char iden_mac[24];
     build_standard_iden(iden_mac, 1, 100, 851000000L / 5L);
@@ -1480,19 +1482,20 @@ run_failed_crc_system_broadcast_cases(void) {
         failed_crc_process(&opts, state, mac, 0);
         DSD_MEMSET(mac, 0, sizeof mac);
         mac[1] = 0xFE;
-        mac[2] = 0x01;
-        mac[3] = 0x21;
-        mac[4] = 0x23;
-        mac[5] = 0x04;
-        mac[6] = 0x05;
-        mac[7] = 0x30; // CHAN-T 0x300A, IDEN 3 unknown
-        mac[8] = 0x0A;
-        mac[9] = 0x30;
-        mac[10] = 0x05;
-        mac[11] = 0x01;
-        mac[12] = 0xAB;
-        mac[13] = 0xCD;
-        mac[14] = 0xE0;
+        mac[2] = 0x0F; // Length
+        mac[3] = 0x01;
+        mac[4] = 0x21;
+        mac[5] = 0x23;
+        mac[6] = 0x04;
+        mac[7] = 0x05;
+        mac[8] = 0x30; // CHAN-T 0x300A, IDEN 3 unknown
+        mac[9] = 0x0A;
+        mac[10] = 0x30;
+        mac[11] = 0x05;
+        mac[12] = 0x01;
+        mac[13] = 0xAB;
+        mac[14] = 0xCD;
+        mac[15] = 0xE0;
         failed_crc_process(&opts, state, mac, 0);
         rc |= expect_failed_crc_tables_unchanged("failed-crc adjacent status", state);
         failed_crc_free_state(state);
@@ -2635,7 +2638,7 @@ run_site_broadcast_reports_once_cases(void) {
         {"adjacent status extended 0xFC", 0, {0xFC, 0x02, 0xA1, 0x23, 0x04, 0x07, 0x50, 0x09, 0x50, 0x0A, 0x01}, 1},
         {"adjacent status extended explicit 0xFE",
          0,
-         {0xFE, 0x02, 0xA1, 0x23, 0x04, 0x08, 0x50, 0x0B, 0x50, 0x0C, 0x01, 0xAB, 0xCD, 0xE0},
+         {0xFE, 0x0F, 0x02, 0xA1, 0x23, 0x04, 0x08, 0x50, 0x0B, 0x50, 0x0C, 0x01, 0xAB, 0xCD, 0xE0},
          1},
     };
     int rc = 0;
@@ -2709,7 +2712,7 @@ run_failed_crc_broadcast_learns_no_row_cases(void) {
          {0xFC, 0x02, 0xA1, 0x23, 0x04, 0x05, 0x10, 0x2A, 0x10, 0x2B, 0x01},
          {0x102A, 0x102B}},
         {"adjacent status extended explicit 0xFE",
-         {0xFE, 0x02, 0xA1, 0x23, 0x04, 0x05, 0x10, 0x2C, 0x10, 0x2D, 0x01, 0xAB, 0xCD, 0xE0},
+         {0xFE, 0x0F, 0x02, 0xA1, 0x23, 0x04, 0x05, 0x10, 0x2C, 0x10, 0x2D, 0x01, 0xAB, 0xCD, 0xE0},
          {0x102C, 0x102D}},
     };
     int rc = 0;
