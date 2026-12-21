@@ -16037,8 +16037,8 @@ static int
 test_locked_nfm_target_seeds_the_recorded_symbol_rate(void) {
     char dir[DSD_TEST_PATH_MAX];
     char target_path[DSD_TEST_PATH_MAX];
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* const opts = g_case_opts;
+    dsd_state* const state = g_case_state;
     if (make_temp_dir(dir, sizeof dir) != 0
         || write_targets_file_with_header(dir, k_squelch_targets_header,
                                           "dmr,dmr-conventional,461000000,,250,250,\n"
@@ -16048,40 +16048,40 @@ test_locked_nfm_target_seeds_the_recorded_symbol_rate(void) {
         cleanup_paths(dir, NULL, NULL);
         return 1;
     }
-    reset_scan_opts_state(&opts, &state);
-    opts.frame_dmr = 1;
-    opts.dmr_stereo = 1;
-    opts.analog_nfm_bandwidth_hz = 20000;
-    opts.mod_cli_lock = 1;
-    opts.mod_c4fm = 1;
-    state.samplesPerSymbol = 20;
-    state.symbolCenter = 9;
-    state.symbol_timing_symbol_rate_hz = 1234;
-    DSD_SNPRINTF(opts.trunk_scan_lists[0].path, sizeof opts.trunk_scan_lists[0].path, "%s", target_path);
-    opts.trunk_scan_list_count = 1;
+    reset_scan_opts_state(opts, state);
+    opts->frame_dmr = 1;
+    opts->dmr_stereo = 1;
+    opts->analog_nfm_bandwidth_hz = 20000;
+    opts->mod_cli_lock = 1;
+    opts->mod_c4fm = 1;
+    state->samplesPerSymbol = 20;
+    state->symbolCenter = 9;
+    state->symbol_timing_symbol_rate_hz = 1234;
+    DSD_SNPRINTF(opts->trunk_scan_lists[0].path, sizeof opts->trunk_scan_lists[0].path, "%s", target_path);
+    opts->trunk_scan_list_count = 1;
     g_scan_tune_to_freq_failures_remaining = 0;
     char err[256] = {0};
     trunk_scan_test_set_now(0.0);
     int test_rc = 0;
-    if (dsd_engine_trunk_scan_init(&opts, &state, err, sizeof err) != 0) {
+    if (dsd_engine_trunk_scan_init(opts, state, err, sizeof err) != 0) {
         DSD_FPRINTF(stderr, "locked nfm targets init failed: %s\n", err);
         test_rc = 1;
     }
-    test_rc |= expect_active_target(&state, "locked: the dmr target", 0U);
-    if (state.symbol_timing_symbol_rate_hz != 4800) {
+    test_rc |= expect_active_target(state, "locked: the dmr target", 0U);
+    if (state->symbol_timing_symbol_rate_hz != 4800) {
         DSD_FPRINTF(stderr, "locked: the dmr landing records %d symbols/s, want 4800\n",
-                    state.symbol_timing_symbol_rate_hz);
+                    state->symbol_timing_symbol_rate_hz);
         test_rc = 1;
     }
     trunk_scan_test_set_now(0.26);
-    dsd_engine_trunk_scan_tick(&opts, &state);
-    test_rc |= expect_active_target(&state, "locked: the nfm target", 1U);
-    if (state.samplesPerSymbol != 20 || state.symbolCenter != 9 || state.symbol_timing_symbol_rate_hz != 1234) {
+    dsd_engine_trunk_scan_tick(opts, state);
+    test_rc |= expect_active_target(state, "locked: the nfm target", 1U);
+    if (state->samplesPerSymbol != 20 || state->symbolCenter != 9 || state->symbol_timing_symbol_rate_hz != 1234) {
         DSD_FPRINTF(stderr, "locked: the nfm target runs %d/%d at %d symbols/s, want the seeded 20/9 at 1234\n",
-                    state.samplesPerSymbol, state.symbolCenter, state.symbol_timing_symbol_rate_hz);
+                    state->samplesPerSymbol, state->symbolCenter, state->symbol_timing_symbol_rate_hz);
         test_rc = 1;
     }
-    dsd_engine_trunk_scan_shutdown(&opts, &state);
+    dsd_engine_trunk_scan_shutdown(opts, state);
     trunk_scan_test_clear_now();
     cleanup_paths(dir, target_path, NULL);
     return test_rc;

@@ -5496,8 +5496,8 @@ cfg_settle_file_config_timing(const dsd_opts* opts, dsd_state* state, const cfg_
    (the same file loaded again, a file that was refused, a live input that goes on beside a staged file), and the
    config names no decode preset, or one that leaves a single-rate mode as it was with the steps' samples per symbol
    equal to the session's. No new timing is written here for a file config: a new mode, AUTO or TDMA, a changed input
-   or rate are the steps' business as before (an exact timing at a new rate needs to know what symbol rate the
-   session's rounded timing stands for, which the state does not record).
+   or rate are the steps' business as before (an exact timing at a new rate needs the symbol rate the session's
+   rounded timing stands for, dsd_state::symbol_timing_symbol_rate_hz, which these steps do not use yet).
    A radio session is left as it is: its output times itself from the profile the receive-family code publishes. */
 static void
 cfg_settle_symbol_timing(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg,
