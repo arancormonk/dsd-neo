@@ -254,12 +254,16 @@ class CaptureStore : public QObject {
 
     /* A capture a transfer holds: its folder's name and the files selected. */
     struct Held {
+        QString root;
         QString id;
         QStringList paths;
     };
 
     bool hostBusy() const;
-    bool transferring(const QString& id) const;
+    /* Whether a transfer holds capture @p id of @p root ("": of any root). */
+    bool transferring(const QString& root, const QString& id) const;
+    /* Whether a Delete of capture @p id of @p root (or one given no root) is queued. */
+    bool deleting(const QString& root, const QString& id) const;
     /* The listed row of capture @p id in @p root; empty when none. */
     QVariantMap listedRow(const QString& root, const QString& id) const;
     /* Whether listed row @p row is protected, by its own state only (isProtected() takes the first row of its name). */
@@ -328,7 +332,7 @@ class CaptureStore : public QObject {
     QHash<QString, Attempt> m_attempts;
     /* What Save and Share hold, by selection. */
     QHash<int, Held> m_transfers;
-    /* Captures whose Delete is queued on the worker, until it answers. */
+    /* Captures whose Delete is queued on the worker, until it answers, by markerKey(root, id). */
     QSet<QString> m_deleting;
     bool m_hostKnown = false;
     int m_hostState = 0;

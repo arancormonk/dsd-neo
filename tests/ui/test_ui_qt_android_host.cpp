@@ -3912,7 +3912,9 @@ check_capture_transfers() {
     check(wait_for([&calls]() { return !calls.isEmpty(); })
               && calls.takeFirst() == QList<int>({5, DecoderHost::TransferBusy, 0}),
           "busy: one transfer at a time across both");
+    const qint64 saving = r.transferId.load();
     host.cancelRecordingTransfer();
+    check(saving > 0 && r.cancelled.load() == saving, "Cancel names the capture save the platform runs");
     check(ended(25, DecoderHost::TransferCancelled), "Cancel ends the capture save");
     check(calls.isEmpty() && reported.isEmpty() && !host.recordingTransferActive(),
           "as a capture's: the recording store hears nothing");

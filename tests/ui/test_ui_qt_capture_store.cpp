@@ -20,6 +20,7 @@
 #include <QList>
 #include <QMap>
 #include <QObject>
+#include <QRegularExpression>
 #include <QSemaphore>
 #include <QString>
 #include <QStringList>
@@ -204,6 +205,20 @@ append_file(const QString& path, const QByteArray& bytes) {
     }
     const size_t wrote = fwrite(bytes.constData(), 1U, static_cast<size_t>(bytes.size()), fp);
     expect("a fixture file is appended", fclose(fp) == 0 && wrote == static_cast<size_t>(bytes.size()));
+}
+
+/* Rewrite the capture start the sidecar at @p path records to @p utc. */
+void
+set_started(const QString& path, const char* utc) {
+    QFile file(path);
+    expect("a sidecar to restamp opens", file.open(QIODevice::ReadOnly));
+    QByteArray text = file.readAll();
+    file.close();
+    const QRegularExpression stamp(QStringLiteral("\"capture_started_utc\": \"[^\"]*\""));
+    QString json = QString::fromUtf8(text);
+    expect("it records a start", json.contains(stamp));
+    json.replace(stamp, QStringLiteral("\"capture_started_utc\": \"%1\"").arg(QLatin1String(utc)));
+    write_file(path, json.toUtf8());
 }
 
 /* Write a capture into reserved folder @p reservation with the real writer: @p bytes cu8 bytes, finalized unless
@@ -1380,14 +1395,13 @@ test_select_uses_the_selected_rows_protection() {
     write_capture(capture, 2000U);
     const QString id = capture.value(QStringLiteral("id")).toString();
     rig.store->release(id);
-    // The writer stamps its start in whole seconds: the copy in the other root starts a second later, so it is newer
-    // and listed first.
-    QThread::msleep(1100);
     QDir().mkpath(rig.root(false) + QLatin1Char('/') + id);
     QVariantMap copy = capture;
     copy.insert(QStringLiteral("path"), rig.root(false) + QLatin1Char('/') + id + QLatin1Char('/')
                                             + QFileInfo(capture.value(QStringLiteral("path")).toString()).fileName());
     write_capture(copy, 2000U, false);
+    // Started later, explicitly: the copy is newer and listed first, whatever the clock said when both were written.
+    set_started(copy.value(QStringLiteral("path")).toString() + QStringLiteral(".json"), "2099-01-01T00:00:00Z");
     rig.store->hostReport(true, 2);
     rig.relist();
     const QVariantList rows = rig.store->captures();
@@ -1428,6 +1442,39 @@ test_transfer_end_lists_again_after_a_change() {
                again == (result != dsd_qt::DecoderHost::TransferDone));
         rig.relist();
     }
+}
+
+/* A transfer's hold and a queued Delete belong to one root's capture: the same folder name complete in the other root
+   is neither shown as being sent nor refused while it is. */
+void
+test_markers_are_per_root() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    QDir().mkpath(rig.root(false) + QLatin1Char('/') + id);
+    QVariantMap copy = capture;
+    copy.insert(QStringLiteral("path"), rig.root(false) + QLatin1Char('/') + id + QLatin1Char('/')
+                                            + QFileInfo(capture.value(QStringLiteral("path")).toString()).fileName());
+    write_capture(copy, 2000U);
+    rig.relist();
+    const int held = rig.store->selectForTransfer(rig.root(), id, false).value(QStringLiteral("selection")).toInt();
+    expect("one root's capture is held", held > 0);
+    for (const QVariant& value : rig.store->captures()) {
+        const QVariantMap row = value.toMap();
+        const bool shared = row.value(QStringLiteral("root")).toString() == rig.root();
+        expect(shared ? "its own row is being sent" : "the other root's row is not",
+               row.value(QStringLiteral("transferring")).toBool() == shared);
+    }
+    rig.store->releaseTransfer(held);
+    const int request = rig.store->remove(id, rig.root());
+    expect("a queued Delete in one root refuses that capture",
+           error_of(rig.store->selectForTransfer(rig.root(), id, false)) == QStringLiteral("deleting"));
+    const QVariantMap other = rig.store->selectForTransfer(rig.root(false), id, false);
+    expect("and not the other root's", other.value(QStringLiteral("selection")).toInt() > 0);
+    rig.store->releaseTransfer(other.value(QStringLiteral("selection")).toInt());
+    expect("the delete is answered", wait_until([&rig, request]() { return rig.removed.contains(request); }));
 }
 
 /* The roots follow the recording roots: "IQ-captures" beside each "Call recordings" (and the earlier name). */
@@ -1494,6 +1541,7 @@ main(int argc, char** argv) {
     test_select_refuses_a_capture_being_deleted();
     test_select_uses_the_selected_rows_protection();
     test_transfer_end_lists_again_after_a_change();
+    test_markers_are_per_root();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "UI_QT_CAPTURE_STORE: %d failure(s)\n", g_failures);
         return 1;

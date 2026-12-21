@@ -135,6 +135,12 @@ identities_of(const QVariantList& files) {
     return out;
 }
 
+/* The key a per-capture marker (a queued delete) is kept under: its root and its folder's name. */
+QString
+marker_key(const QString& root, const QString& id) {
+    return root + QLatin1Char('\n') + id;
+}
+
 QString
 counter_path(const QString& stateDir) {
     return QDir(stateDir).filePath(QStringLiteral("capture_serial"));
@@ -890,7 +896,7 @@ int
 CaptureStore::remove(const QString& id, const QString& root) {
     const int request = ++m_nextRequest;
     const QPointer<CaptureStore> self(this);
-    if (isProtected(id) || transferring(id)) {
+    if (isProtected(id) || transferring(root, id)) {
         // A capture being saved or shared is kept until that ends, complete or not.
         const QVariantMap refused = reserve_failure(reservationPending(id) ? QStringLiteral("starting")
                                                     : isProtected(id)      ? QStringLiteral("protected")
@@ -907,13 +913,13 @@ CaptureStore::remove(const QString& id, const QString& root) {
     }
     const QStringList roots = m_listRoots;
     // Marked now, on this thread: Save and Share refuse it until the worker has answered.
-    m_deleting.insert(id);
+    m_deleting.insert(marker_key(root, id));
     QMetaObject::invokeMethod(m_worker, [self, request, roots, id, root]() {
         const QString error = remove_folder(roots, id, root);
         const QVariantMap result = error.isEmpty() ? QVariantMap{{QStringLiteral("ok"), true}} : reserve_failure(error);
-        QMetaObject::invokeMethod(self, [self, request, result, id]() {
+        QMetaObject::invokeMethod(self, [self, request, result, id, root]() {
             if (self) {
-                self->m_deleting.remove(id);
+                self->m_deleting.remove(marker_key(root, id));
                 self->startListing();
                 Q_EMIT self->removeFinished(request, result);
             }
@@ -975,8 +981,15 @@ CaptureStore::listedRow(const QString& root, const QString& id) const {
 }
 
 bool
-CaptureStore::transferring(const QString& id) const {
-    return std::any_of(m_transfers.cbegin(), m_transfers.cend(), [&id](const Held& held) { return held.id == id; });
+CaptureStore::transferring(const QString& root, const QString& id) const {
+    return std::any_of(m_transfers.cbegin(), m_transfers.cend(), [&root, &id](const Held& held) {
+        return held.id == id && (root.isEmpty() || held.root == root);
+    });
+}
+
+bool
+CaptureStore::deleting(const QString& root, const QString& id) const {
+    return m_deleting.contains(marker_key(root, id)) || m_deleting.contains(marker_key(QString(), id));
 }
 
 QVariantMap
@@ -985,7 +998,7 @@ CaptureStore::selectForTransfer(const QString& root, const QString& id, bool zip
     if (row.isEmpty()) {
         return reserve_failure(QStringLiteral("missing"));
     }
-    if (m_deleting.contains(id)) {
+    if (deleting(root, id)) {
         return reserve_failure(QStringLiteral("deleting"));
     }
     // That row's own protection (never another root's row of the same name), then its state as the list shows it: a
@@ -1013,7 +1026,7 @@ CaptureStore::selectForTransfer(const QString& root, const QString& id, bool zip
         return refused;
     }
     const int selection = ++m_nextRequest;
-    m_transfers.insert(selection, Held{id, paths});
+    m_transfers.insert(selection, Held{root, id, paths});
     Q_EMIT capturesChanged();
     return {{QStringLiteral("selection"), selection},
             {QStringLiteral("id"), id},
@@ -1242,7 +1255,7 @@ CaptureStore::overlaid(const QVariantMap& row, bool busy, bool known, const QStr
     const bool complete = row.value(QStringLiteral("state")).toString() == QLatin1String("complete");
     const bool held = row.value(QStringLiteral("state")).toString() == QLatin1String("held");
     shown.insert(QStringLiteral("protected"), !known || held || heldNow.contains(id) || (!complete && busy));
-    shown.insert(QStringLiteral("transferring"), transferring(id));
+    shown.insert(QStringLiteral("transferring"), transferring(row.value(QStringLiteral("root")).toString(), id));
     if (m_limitsReached.contains(id)) {
         shown.insert(QStringLiteral("limitReached"), true);
     }
