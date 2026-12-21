@@ -2824,6 +2824,9 @@ struct dsd_state {
        next 4V burst collects a fragment. A 2V burst decodes no ESS while it is set. */
     uint8_t p25_p2_ess_b_stale[2];
     int p2_is_lcch; //flag to tell us when a frame is lcch and not sacch
+    /* Slots (bit 0: slot 0, bit 1: slot 1) whose call a MAC Release in the MAC PDU being dispatched ended: the PDU's
+       later voice users and its MAC_ACTIVE start leave them closed. Cleared at the start of each VPDU pass. */
+    uint8_t p25_p2_pdu_released_slots;
     // Authoritative P25 voice crypto classification. Slot 0 is also used by P25 Phase 1.
     dsd_p25_crypto_state p25_crypto_state[2];
     // Retained Phase 1 carrier requires the next transmission's LCW identity before media or lockout.

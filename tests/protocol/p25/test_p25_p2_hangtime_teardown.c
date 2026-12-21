@@ -56,6 +56,7 @@ static dsd_opts* g_opts;
 static dsd_state* g_state;
 static int g_return_requests;
 static int g_return_defer; /* returns to the control channel still to defer */
+static int g_return_fail;  /* returns to the control channel still to fail (after the deferred ones) */
 
 static dsd_trunk_tune_result
 test_tune_request(dsd_opts* opts, dsd_state* state, long int freq, int ted_sps, uint64_t request_id) {
@@ -74,6 +75,10 @@ test_return_request(dsd_opts* opts, dsd_state* state, uint64_t request_id) {
     if (g_return_defer > 0) {
         g_return_defer--;
         return DSD_TRUNK_TUNE_RESULT_DEFERRED;
+    }
+    if (g_return_fail > 0) {
+        g_return_fail--;
+        return DSD_TRUNK_TUNE_RESULT_FAILED;
     }
     g_return_requests++;
     if (state) {
@@ -101,6 +106,7 @@ begin_with_timers(float hang_s, double grant_s) {
     DSD_MEMSET(g_state, 0, sizeof(*g_state));
     g_return_requests = 0;
     g_return_defer = 0;
+    g_return_fail = 0;
     g_opts->trunk_enable = 1;
     g_opts->trunk_hangtime = hang_s;
     g_opts->p25_grant_voice_to_s = grant_s;
@@ -1027,6 +1033,48 @@ mac_release_pdu(int payload[180]) {
     facch_payload(payload, mac);
 }
 
+/* A CRC-valid SACCH MAC PDU (@p mac, 21 octets before the CRC-12) for voice slot @p slot through the real handler; a
+   SACCH burst carries the other slot's signalling. */
+static void
+sacch_pdu(const uint8_t mac[21], int slot) {
+    int payload[180] = {0};
+    for (int i = 0; i < 168; i++) {
+        payload[i] = (mac[i / 8] >> (7 - (i % 8))) & 1;
+    }
+    for (int crc = 0; crc < 4096; crc++) {
+        for (int i = 0; i < 12; i++) {
+            payload[168 + i] = (crc >> (11 - i)) & 1;
+        }
+        if (crc12_xb_bridge(payload, 168) == 0) {
+            break;
+        }
+    }
+    const int saved = g_state->currentslot;
+    g_state->currentslot = slot ^ 1;
+    process_SACCH_MAC_PDU(g_opts, g_state, payload);
+    g_state->currentslot = saved;
+}
+
+/* The MAC octets of a MAC_ACTIVE whose first message is an own-system MAC Release (forced, the site's color code) and,
+   with @p then_voice_user, whose second is a Group Voice Channel User for talkgroup @p tg and talker @p src. */
+static void
+active_release_mac(uint8_t mac[21], int then_voice_user, int tg, int src) {
+    DSD_MEMSET(mac, 0, 21U);
+    mac[0] = 0x80; // MAC_ACTIVE
+    const uint8_t release[] = {0x31, 0x80, 0x00, 0x00, 0x7B, 0x02, 0xB4};
+    for (size_t i = 0; i < sizeof release; i++) {
+        mac[i + 1U] = release[i];
+    }
+    if (then_voice_user) {
+        mac[8] = 0x01; // Group Voice Channel User: service options, group, source
+        mac[10] = (uint8_t)(tg >> 8);
+        mac[11] = (uint8_t)(tg & 0xFF);
+        mac[12] = (uint8_t)(src >> 16);
+        mac[13] = (uint8_t)(src >> 8);
+        mac[14] = (uint8_t)(src & 0xFF);
+    }
+}
+
 /* The FACCH PDU @p payload through the real handler, what it printed into @p out. 1 when it was read. */
 static int
 facch_pdu_prints(int payload[180], char* out, size_t capacity) {
@@ -1938,6 +1986,135 @@ case_resolved_lockout_keeps_a_classifying_companion(void) {
     return fail;
 }
 
+/* ---- A MAC Release inside a MAC_ACTIVE leaves its slot closed ---- */
+
+enum { BY_FACCH = 0, BY_SACCH = 1 };
+
+/* A MAC_ACTIVE carrying a MAC Release for slot 0's call, its return to the control channel failing (so nothing moved
+   the receiver): the PDU's own ACTIVE must not reopen the slot the Release closed. */
+static int
+case_mac_release_in_an_active_starts_nothing(int transport) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    g_return_fail = 1;
+    uint8_t mac[21];
+    active_release_mac(mac, 0, 0, 0);
+    at_ms(1000U);
+    if (transport == BY_SACCH) {
+        sacch_pdu(mac, 0);
+    } else {
+        int payload[180];
+        facch_payload(payload, mac);
+        g_state->currentslot = 0;
+        process_FACCH_MAC_PDU(g_opts, g_state, payload);
+    }
+    fail |= expect("the failed return keeps the carrier for the retry", tuned() && g_state->p25_sm_force_release != 0);
+    fail |= expect("the MAC_ACTIVE carrying the Release does not reopen slot 0",
+                   !sm()->slots[0].voice_active && call_phase(0, NULL) == (int)DSD_CALL_PHASE_ENDED);
+    if (transport == BY_SACCH) {
+        // The checked MAC_ACTIVE was on the air: its slot's MAC stamps, which the frame's watchdogs read, stay as before.
+        fail |= expect("the SACCH MAC_ACTIVE carrying the Release still stamps slot 0's MAC activity",
+                       g_state->p25_p2_last_mac_active_m[0] > 0.0 && g_state->p25_p2_last_mac_active[0] != 0);
+    }
+    return fail;
+}
+
+/* Under encryption lockout the receiver tuned for slot 0's call, granted with unknown service options, whose voice start
+   waits for its crypto classification. A MAC_ACTIVE carrying a MAC Release ends that call inside the tune grace, so the
+   Release cannot release the carrier yet, and its crypto reset ends the classification: the hangtime countdown starts
+   from the Release, and the carrier is released when it runs out. */
+static int
+case_mac_release_in_the_tune_grace_keeps_a_deadline(void) {
+    int fail = 0;
+    begin();
+    send_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, P25_SM_SVC_UNKNOWN);
+    g_state->p25_last_vc_tune_time_m = dsd_decode_now_mono_s();
+    send_active_call(0, 1000, 0, 123, 1, P25_SM_SVC_UNKNOWN);
+    fail |= expect("slot 0's start waits for its classification",
+                   tuned() && classifying(0) && !sm()->slots[0].voice_active);
+    at_ms(200U);
+    mac_release_through_the_vpdu(0);
+    fail |= expect("the Release inside the tune grace keeps the carrier for now", tuned());
+    for (uint64_t ms = 300U; ms <= 2000U; ms += 100U) {
+        at_ms(ms);
+        tick();
+    }
+    fail |= expect("the carrier stays inside the hangtime", tuned());
+    for (uint64_t ms = 2100U; ms <= 10000U; ms += 100U) {
+        at_ms(ms);
+        tick();
+    }
+    fail |= expect("the carrier is released once the hangtime runs out", released());
+    return fail;
+}
+
+/* The same Release followed, in the same SACCH MAC_ACTIVE, by a voice user naming the call it ended. */
+static int
+case_mac_release_then_a_voice_user_in_one_active(void) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    g_return_fail = 1;
+    uint8_t mac[21];
+    active_release_mac(mac, 1, 1000, 123);
+    at_ms(1000U);
+    sacch_pdu(mac, 0);
+    fail |= expect("the voice user after the Release does not reopen the call",
+                   !sm()->slots[0].voice_active && call_phase(0, NULL) == (int)DSD_CALL_PHASE_ENDED);
+    return fail;
+}
+
+/* The mark belongs to the PDU that carried the Release: a later SACCH MAC_ACTIVE naming a new talker on slot 0 opens its
+   call as usual. */
+static int
+case_later_pdu_after_a_mac_release(void) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    g_return_fail = 5;
+    uint8_t mac[21];
+    active_release_mac(mac, 0, 0, 0);
+    at_ms(1000U);
+    sacch_pdu(mac, 0);
+    fail |= expect("the Release closed slot 0", call_phase(0, NULL) == (int)DSD_CALL_PHASE_ENDED);
+    uint8_t next[21] = {0};
+    next[0] = 0x80; // MAC_ACTIVE
+    next[1] = 0x01; // Group Voice Channel User
+    next[3] = (uint8_t)(1000 >> 8);
+    next[4] = (uint8_t)(1000 & 0xFF);
+    next[5] = 0x00; // source 789 (0x000315)
+    next[6] = 0x03;
+    next[7] = 0x15;
+    at_ms(1500U);
+    sacch_pdu(next, 0);
+    dsd_call_snapshot call;
+    fail |= expect("a later PDU's voice user opens the new talker's call",
+                   call_phase(0, &call) == (int)DSD_CALL_PHASE_ACTIVE && call.ota_source_id == 789U);
+    return fail;
+}
+
+/* A MAC Release for slot 0 while slot 1's audio holds the carrier, so no return is attempted: slot 0 stays closed. */
+static int
+case_mac_release_with_companion_audio(void) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    follow_call(1, 2000, 456);
+    g_state->p25_p2_audio_allowed[1] = 1;
+    uint8_t mac[21];
+    active_release_mac(mac, 0, 0, 0);
+    int payload[180];
+    facch_payload(payload, mac);
+    at_ms(1000U);
+    g_state->currentslot = 0;
+    process_FACCH_MAC_PDU(g_opts, g_state, payload);
+    fail |= expect("the carrier stays for slot 1", tuned() && assigned(1));
+    fail |=
+        expect("slot 0 stays closed", !sm()->slots[0].voice_active && call_phase(0, NULL) == (int)DSD_CALL_PHASE_ENDED);
+    return fail;
+}
+
 /* ---- The channel_release line names the slot a release started on ---- */
 
 /* A MAC Release on slot 1's FACCH, through the real handlers, while the decoder's active-slot hint names slot 0. */
@@ -2213,6 +2390,12 @@ main(void) {
     fail |= case_grant_classification_after_a_stop(NEXT_BY_ACTIVE);
     fail |= case_classification_after_a_closed_one();
     fail |= case_resolved_lockout_keeps_a_classifying_companion();
+    fail |= case_mac_release_in_an_active_starts_nothing(BY_FACCH);
+    fail |= case_mac_release_in_an_active_starts_nothing(BY_SACCH);
+    fail |= case_mac_release_then_a_voice_user_in_one_active();
+    fail |= case_mac_release_with_companion_audio();
+    fail |= case_later_pdu_after_a_mac_release();
+    fail |= case_mac_release_in_the_tune_grace_keeps_a_deadline();
     fail |= case_release_log_names_a_mac_releases_slot();
     fail |= case_release_log_names_a_retried_releases_slot();
     fail |= case_release_log_names_a_locked_out_slot();

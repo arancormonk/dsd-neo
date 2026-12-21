@@ -627,6 +627,12 @@ p25p2_xcch_handle_sacch_mac_active(dsd_opts* opts, dsd_state* state, uint8_t slo
 
     DSD_FPRINTF(stderr, "%s", KNRM);
 
+    // A MAC Release in this PDU ended the slot's call: the PDU's MAC_ACTIVE type starts nothing on it. Its stamps above
+    // stay, as before: a checked MAC_ACTIVE was on the air, which the frame's watchdogs read.
+    if ((state->p25_p2_pdu_released_slots & (1U << slot)) != 0U) {
+        return;
+    }
+
     if (!p25p2_xcch_emit_active(opts, state, 1, span, slot, smac)) {
         return;
     }
@@ -748,6 +754,10 @@ p25p2_xcch_handle_facch_mac_active(dsd_opts* opts, dsd_state* state, uint8_t slo
     process_MAC_VPDU(opts, state, 0, P25_MAC_PDU_ACTIVE, fmac);
     DSD_FPRINTF(stderr, "%s", KNRM);
     if (p25p2_retune_token_changed(&token)) {
+        return;
+    }
+    // A MAC Release in this PDU ended the slot's call: the PDU's MAC_ACTIVE type starts nothing on it.
+    if ((state->p25_p2_pdu_released_slots & (1U << slot)) != 0U) {
         return;
     }
 

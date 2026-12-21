@@ -340,6 +340,10 @@ p25p2_vpdu_observe_voice(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind
     if (!p25p2_vpdu_voice_observable(opts, state, slot, kind, target)) {
         return P25P2_VPDU_VOICE_NONE;
     }
+    // A MAC Release earlier in this PDU ended the slot's call: a voice user after it names the ended call.
+    if ((state->p25_p2_pdu_released_slots & (1U << (slot & 1))) != 0U) {
+        return P25P2_VPDU_VOICE_NONE;
+    }
     if (!p25p2_vpdu_pdu_type_is_live_voice(ctx->pdu_type)) {
         // Track the slot -- the caller's liveness timer and service options,
         // and the crypto classification below -- but do not begin or continue
@@ -3916,6 +3920,8 @@ p25p2_vpdu_iter_block_44(p25p2_vpdu_ctx* ctx) {
         dsd_p25p2_flush_partial_audio_slot(opts, state, released_slot);
         p25p2_vpdu_gate_slot_audio(state, eslot);
         p25_sm_emit_mac_release(opts, state, released_slot, dsd_decode_now_mono_s());
+        // The rest of this PDU (a later voice user, a MAC_ACTIVE's own start) must not reopen the call it ended.
+        state->p25_p2_pdu_released_slots |= (uint8_t)(1U << released_slot);
         p25_crypto_reset_slot(state, released_slot);
         // The companion holds the carrier by its audio history here, and by what the trunk machine knows of it: its voice,
         // an assignment it waits on, a classification in flight (its ACTIVE held under lockout, no history meanwhile).
@@ -6507,6 +6513,7 @@ process_MAC_VPDU(dsd_opts* opts, dsd_state* state, int type, p25_mac_pdu_type pd
 void
 process_MAC_VPDU_crc(dsd_opts* opts, dsd_state* state, int type, p25_mac_pdu_type pdu_type,
                      unsigned long long int mac[24], int crc_ok) {
+    state->p25_p2_pdu_released_slots = 0U;
     unsigned long long int mac_octets[P25P2_MAC_STAGING_OCTETS] = {0};
     for (int bi = 0; bi < P25P2_MAC_OCTETS; bi++) {
         mac_octets[bi] = mac[bi] & 0xFFu;

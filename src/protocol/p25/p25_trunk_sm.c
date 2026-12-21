@@ -9482,6 +9482,12 @@ p25_sm_emit_mac_release(dsd_opts* opts, dsd_state* state, int slot, double obser
     if (ctx->slots[slot].voice_active) {
         p25_sm_note_followed_until(ctx, slot,
                                    ctx->slots[slot].last_active_m > 0.0 ? ctx->slots[slot].last_active_m : ended_m);
+    } else if (!ctx->slots[slot ^ 1].voice_active && p25_sm_hangtime_started_m(ctx) <= 0.0) {
+        // A transmission the SM did not follow (its start held for its crypto classification under lockout): the
+        // Release's crypto reset ends that classification and its budget, and the PDU reopens nothing, so with no slot
+        // active and no countdown running the carrier would keep no release deadline. The countdown starts here, once,
+        // as the held start's does (p25_voice_start_wait_for_classification()).
+        p25_sm_note_followed_until(ctx, slot, ended_m);
     }
     ctx->slots[slot].voice_active = 0;
     ctx->slots[slot].last_active_m = 0.0;
