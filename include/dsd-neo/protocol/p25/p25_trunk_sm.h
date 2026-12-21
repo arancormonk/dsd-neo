@@ -275,6 +275,8 @@ typedef struct {
     double last_end_m;       // Monotonic timestamp of the last accepted MAC_END_PTT
     int last_end_tg;         // Talkgroup carried by the last accepted MAC_END_PTT
     int last_end_src;        // Source RID carried by the last accepted MAC_END_PTT
+    uint8_t end_tail_open;   // 1 from an applied END until the slot's next accepted voice start: the END's repeat
+                             // tail (1 s) speaks only for the transmission that END ended
     double facch_end_m;      // Monotonic timestamp of the first qualifying FACCH END_PTT
     int facch_end_tg;        // Identity carried by the qualifying FACCH END_PTT
     int facch_end_src;

@@ -4680,7 +4680,10 @@ p25_voice_start_follows_completed_epoch(const p25_sm_slot_ctx_t* slot_ctx) {
 // evidence and is never suppressed.
 static int
 p25_voice_end_repeat_tail_active(const p25_sm_slot_ctx_t* slot_ctx, double now_m) {
-    return slot_ctx && slot_ctx->last_end_m > 0.0 && now_m >= slot_ctx->last_end_m
+    // The tail belongs to the transmission the END ended: a whole later transmission inside its second (its own voice
+    // start, then a close that does not restamp the END) ends it. A flag, not a stamp comparison: an END and the next
+    // MAC_PTT can share one clock reading.
+    return slot_ctx && slot_ctx->end_tail_open && slot_ctx->last_end_m > 0.0 && now_m >= slot_ctx->last_end_m
            && (now_m - slot_ctx->last_end_m) <= P25_POST_END_VOICE_USER_REPEAT_S;
 }
 
@@ -5717,8 +5720,10 @@ handle_voice_start(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const p2
     if (p25_voice_start_suppress_post_end_repeat(ctx, opts, state, s, ev, why, now_m)) {
         return 1;
     }
-    // The slot's next transmission: the teardown of the one its hangtime closed speaks for it no more.
+    // The slot's next transmission: the teardown of the one its hangtime closed speaks for it no more, and neither does
+    // the repeat tail of an END before it.
     p25_closed_tx_clear(&ctx->slots[s]);
+    ctx->slots[s].end_tail_open = 0U;
     int new_epoch = !ctx->slots[s].voice_active;
     if (!p25_voice_start_apply_event(ctx, opts, state, s, ev, now_m, &new_epoch)) {
         return 0;
@@ -5960,6 +5965,7 @@ p25_voice_end_record(p25_sm_slot_ctx_t* slot_ctx, int is_explicit_end, int arm_s
     slot_ctx->last_end_m = now_m;
     slot_ctx->last_end_tg = tg;
     slot_ctx->last_end_src = src;
+    slot_ctx->end_tail_open = 1U;
 }
 
 static void

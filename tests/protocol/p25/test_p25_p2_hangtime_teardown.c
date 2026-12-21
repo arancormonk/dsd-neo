@@ -986,6 +986,20 @@ end_pdu(int payload[180], int tg) {
     facch_payload(payload, mac);
 }
 
+/* A MAC_ACTIVE whose message is a Group Voice Channel User for talkgroup @p tg and talker @p src. */
+static void
+active_voice_user_pdu(int payload[180], int tg, int src) {
+    uint8_t mac[18] = {0};
+    mac[0] = 0x80; // MAC_ACTIVE
+    mac[1] = 0x01; // Group Voice Channel User: service options, group, source
+    mac[3] = (uint8_t)(tg >> 8);
+    mac[4] = (uint8_t)(tg & 0xFF);
+    mac[5] = (uint8_t)(src >> 16);
+    mac[6] = (uint8_t)(src >> 8);
+    mac[7] = (uint8_t)(src & 0xFF);
+    facch_payload(payload, mac);
+}
+
 /* The FACCH PDU @p payload through the real handler, what it printed into @p out. 1 when it was read. */
 static int
 facch_pdu_prints(int payload[180], char* out, size_t capacity) {
@@ -1509,6 +1523,62 @@ case_receive_rejection_ends_its_call(void) {
     return fail;
 }
 
+/* With a short hangtime (-t 0.3): an END at 200 ms; a whole later transmission inside that END's second (its MAC_PTT at
+   300 ms, closed by MAC_HANGTIME at 600 ms); then the next transmission's voice from 800 ms, identity-less (its MAC_PTT
+   lost). The old END's tail must not swallow that voice, or the hang countdown releases the carrier while it is on the
+   air. With @p follow_encrypted the voice is followed at once; under encryption lockout (the fixture's default) its
+   start waits for the crypto classification, which holds the carrier meanwhile. */
+static int
+case_voice_after_a_whole_transmission_in_the_tail(int follow_encrypted) {
+    int fail = 0;
+    begin_with_hangtime(0.3f);
+    g_opts->trunk_tune_enc_calls = follow_encrypted;
+    follow_call(0, 1000, 123);
+    at_ms(200U);
+    facch_end(0, 1000, 123);
+    at_ms(300U);
+    send_ptt_call(0, 1000, 0, 123, 1, 0);
+    fail |= expect("the later transmission inside the tail starts", sm()->slots[0].voice_active != 0);
+    at_ms(600U);
+    send_hangtime(0);
+    for (uint64_t ms = 800U; ms <= 1400U; ms += 60U) {
+        at_ms(ms);
+        const p25_sm_event_t voice = p25_sm_ev_active(0);
+        deliver(&voice);
+        tick();
+    }
+    fail |= expect("the carrier stays while the next transmission's voice is on the air",
+                   tuned() && (!follow_encrypted || sm()->slots[0].voice_active != 0));
+    return fail;
+}
+
+/* Through the real FACCH handlers: after a whole later transmission inside an END's second (as above, with the default
+   hangtime), a MAC_ACTIVE carrying a voice user naming the same talker opens the next transmission's call: the VPDU's own
+   repeat check follows the END's tail as the state machine's does. */
+static int
+case_voice_user_after_a_whole_transmission_in_the_tail(void) {
+    int fail = 0;
+    begin();
+    g_state->currentslot = 0;
+    follow_call(0, 1000, 123);
+    at_ms(200U);
+    facch_end(0, 1000, 123);
+    at_ms(300U);
+    send_ptt_call(0, 1000, 0, 123, 1, 0);
+    at_ms(600U);
+    send_hangtime(0);
+    dsd_call_snapshot call;
+    const uint64_t closed_epoch = call_phase(0, &call) == (int)DSD_CALL_PHASE_ENDED ? call.epoch : 0U;
+    fail |= expect("the later transmission closed", closed_epoch != 0U);
+    int payload[180];
+    active_voice_user_pdu(payload, 1000, 123);
+    at_ms(800U);
+    process_FACCH_MAC_PDU(g_opts, g_state, payload);
+    fail |= expect("the voice user opens the next transmission's call",
+                   call_phase(0, &call) == (int)DSD_CALL_PHASE_ACTIVE && call.epoch != closed_epoch);
+    return fail;
+}
+
 enum { GIVE_UP_BY_EXPIRY = 0, GIVE_UP_BY_LOCKOUT = 1, GIVE_UP_BY_POLICY = 2 };
 
 /* Another protocol's call on the slot the machine gives up stays open: the classification's expiry, an encryption
@@ -1617,6 +1687,9 @@ main(void) {
     fail |= case_given_up_slot_keeps_another_protocols_call(GIVE_UP_BY_EXPIRY);
     fail |= case_given_up_slot_keeps_another_protocols_call(GIVE_UP_BY_LOCKOUT);
     fail |= case_given_up_slot_keeps_another_protocols_call(GIVE_UP_BY_POLICY);
+    fail |= case_voice_after_a_whole_transmission_in_the_tail(0);
+    fail |= case_voice_after_a_whole_transmission_in_the_tail(1);
+    fail |= case_voice_user_after_a_whole_transmission_in_the_tail();
     dsd_decode_clock_use_system();
     dsd_state_ext_free_all(g_state);
     free(g_opts);
