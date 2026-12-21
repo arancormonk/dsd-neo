@@ -109,6 +109,14 @@ void dsd_symbol_note_sync_anchor(const struct dsd_state* state, const char* sync
  */
 void dsd_symbol_note_walked_sync_anchor(struct dsd_state* state, const char* sync_dibits, int count);
 
+/** Issue #1035: a verified YSF terminator ended the transmission: the frame's sub-sample instant ends with it, so
+    nothing after the terminator is read at it. */
+void dsd_symbol_end_ysf_transmission(const struct dsd_state* state);
+
+/** Issue #1035: the hunt accepted a YSF word through the #1056 tolerant match (@p tolerant) or exactly. Only an exact
+    match places a sub-sample instant. */
+void dsd_symbol_ysf_note_accept(const struct dsd_state* state, int tolerant);
+
 /** The span dsd_symbol_reread_ysf_word() reads at: 10 samples a symbol, where the raw measurement of YSF's word was
     measured (48 kHz). */
 #define DSD_YSF_REREAD_SPS 10

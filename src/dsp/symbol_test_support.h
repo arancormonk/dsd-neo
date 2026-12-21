@@ -12,6 +12,9 @@
 extern "C" {
 #endif
 
+/* Issue #1035: with @p off, no YSF symbol is read at its sub-sample instant (every tracker ends), for a twin run that
+   decodes with the window alone. */
+void dsd_symbol_test_set_instant_off(int off);
 void dsd_symbol_test_select_window(int rf_mod, int synctype, int lastsynctype, int freeze_window, int* l_edge,
                                    int* r_edge);
 int dsd_symbol_test_adjust_timing_index(int samples_per_symbol, int symbol_center, int rf_mod, int jitter,

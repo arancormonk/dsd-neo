@@ -34,6 +34,7 @@
 #include <dsd-neo/dsp/fsk_modem.h>
 #include <dsd-neo/dsp/sps_filters.h>
 #include <dsd-neo/dsp/symbol.h>
+#include <dsd-neo/dsp/symbol_anchor.h>
 #include <dsd-neo/dsp/symbol_levels.h>
 #include <dsd-neo/dsp/symbol_timing_debug.h>
 #include <dsd-neo/dsp/sync_calibration.h>
@@ -4136,6 +4137,94 @@ symbol_process_live_samples(dsd_opts* opts, dsd_state* state, int have_sync, sym
     return 1;
 }
 
+#if defined(_MSC_VER)
+#define SYMBOL_NOINLINE __declspec(noinline)
+#else
+#define SYMBOL_NOINLINE __attribute__((noinline))
+#endif
+
+/* YSF at the span the sub-sample read is measured for: 4800 symbol/s at 48 kHz. Other spans keep the window. */
+#define SYMBOL_INSTANT_SPAN DSD_YSF_REREAD_SPS
+
+/*
+ * Issue #1035. The YSF symbol is the mean of the samples centre - 1 .. centre + 2 (select_window_c4fm()), half a sample
+ * after the centre, and the sync anchor moves the grid in whole samples. Behind the YSF matched filter (RRC 0.2) the eye
+ * is narrow: a sample off it costs about a third of a level. Once a held word's measurement places an instant
+ * (symbol_anchor.c "The YSF instant"), its frame and the held hunt behind it are also read between the two
+ * matched-filter outputs around it, refiltered from the seam's raw history once the symbol's samples are in (the
+ * sample loop is the same for every symbol), the offset following the symbol clock's drift; that reading decides the
+ * frame's dibits (dsd_state::symbol_instant), while the hunt slices its signs on the window as before. A cold
+ * acquisition (the first two frames after no held grid) and any grid no held word placed read the window alone, as
+ * before. Only C4FM YSF behind its matched filter, at SYMBOL_INSTANT_SPAN on a stream of exactly 48 kHz, on live
+ * samples, with the window not frozen.
+ */
+static int
+symbol_instant_eligible(const dsd_opts* opts, const dsd_state* state, const symbol_work_ctx* work) {
+    /* The instant decides as on thresholds fitted to its own word, which is the sync word's calibration: off with it
+       (DSD_NEO_SYNC_WARMSTART=0). An input that ended and stands in zeros until the frame ends has no instant. */
+    if (work->symbol_span != SYMBOL_INSTANT_SPAN || opts->audio_in_type == AUDIO_IN_SYMBOL_BIN
+        || opts->audio_in_type == AUDIO_IN_SYMBOL_FLT || state->input_fallback_pending
+        || !dsd_symbol_anchor_ysf_domain(opts, state) || !dsd_sync_warm_start_enabled()) {
+        return 0;
+    }
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    return !(cfg && cfg->window_freeze_is_set && cfg->window_freeze != 0);
+}
+
+/* Whether this symbol may be read at the instant: a held grid (an unheld hunt's crossing loop moves it), the YSF
+   matched filter, the PCM input the symbol started on. */
+static int
+symbol_instant_readable(const dsd_opts* opts, const dsd_state* state, const symbol_work_ctx* work) {
+    return !(work->hunting && !work->anchor_holds_grid) && work->matched_filter_kind == (int)DSD_SPS_FILTER_DMR
+           && opts->pcm_input_generation == state->symbol_clock_input;
+}
+
+/* The YSF instant's tracker ends, if the state has one. Off the per-symbol path. */
+static SYMBOL_NOINLINE void
+symbol_instant_end(const dsd_state* state) {
+    dsd_symbol_anchor* anchor = DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR);
+    if (anchor != NULL) {
+        dsd_symbol_anchor_ysf_end(anchor);
+    }
+}
+
+#ifdef DSD_NEO_TEST_HOOKS
+/* Tests: no symbol may read at the instant, every tracker ends (a twin run that decodes with the window alone). */
+static int g_symbol_test_instant_off;
+
+void
+dsd_symbol_test_set_instant_off(int off) {
+    g_symbol_test_instant_off = off != 0;
+}
+#endif
+
+/* After a YSF symbol's samples are in and its stream settled (the last seam note): its read at the instant, beside the
+   window's, when the grid may read one; otherwise the tracker ends. */
+static SYMBOL_NOINLINE void
+symbol_read_at_instant_ysf(const dsd_opts* opts, dsd_state* state, const symbol_work_ctx* work, int have_sync) {
+    dsd_symbol_anchor* anchor = DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR);
+    if (anchor == NULL) {
+        return;
+    }
+    int may_read = symbol_instant_eligible(opts, state, work) && symbol_instant_readable(opts, state, work);
+#ifdef DSD_NEO_TEST_HOOKS
+    may_read = may_read && !g_symbol_test_instant_off;
+#endif
+    float at_instant = 0.0f;
+    if (dsd_symbol_anchor_ysf_read(anchor, state, have_sync, work->symbol_span, may_read, &at_instant)) {
+        state->symbol_instant = at_instant;
+        state->symbol_instant_live = 1U;
+    }
+}
+
+/* Every other mode stops at this test. */
+static inline void
+symbol_read_at_instant(const dsd_opts* opts, dsd_state* state, const symbol_work_ctx* work, int have_sync) {
+    if (state->rf_mod == 0 && DSD_SYNC_IS_YSF(state->lastsynctype)) {
+        symbol_read_at_instant_ysf(opts, state, work, have_sync);
+    }
+}
+
 // apply_rtl_symbol_thresholds() writes through state in the USE_RADIO build, which is the
 // configuration this ships in; only the radio-less build could take a const pointer here.
 // cppcheck-suppress-begin constParameterPointer
@@ -4280,11 +4369,13 @@ symbol_read(dsd_opts* opts, dsd_state* state, int have_sync) {
        plays, publishes or counts as evidence. */
     if (symbol_interruption_stands(state)) {
         state->symbol_replay_symbol_unusable = 1;
+        symbol_instant_end(state);
         return 0.0f;
     }
     if (symbol_search_yields(opts, state)) {
         dsd_state_raise_input_interrupt(state, DSD_INTERRUPT_SEARCH);
         state->symbol_replay_symbol_unusable = 1;
+        symbol_instant_end(state);
         return 0.0f;
     }
     symbol_work_ctx work;
@@ -4306,10 +4397,13 @@ symbol_read(dsd_opts* opts, dsd_state* state, int have_sync) {
 #endif
 
     if (!symbol_process_live_samples(opts, state, have_sync, &work)) {
+        /* A span given up part way: the next read starts a new one wherever the input resumes. */
+        symbol_instant_end(state);
         return 0.0f;
     }
 
     float symbol = symbol_finalize_live_symbol(state, &work);
+    symbol_read_at_instant(opts, state, &work, have_sync);
 
     symbol_apply_replay_overrides(opts, state, &symbol, work.hunting);
     return symbol_commit_symbol(opts, state, have_sync, &work, symbol);
@@ -4318,6 +4412,7 @@ symbol_read(dsd_opts* opts, dsd_state* state, int have_sync) {
 /* A carrier change that runs while the symbol's samples are read splits it (dsd_state_note_carrier_change()). */
 float
 getSymbol(dsd_opts* opts, dsd_state* state, int have_sync) {
+    state->symbol_instant_live = 0U;
     state->symbol_read_active = 1U;
     const float symbol = symbol_read(opts, state, have_sync);
     state->symbol_read_active = 0U;
