@@ -452,19 +452,13 @@ demod_apply_resampler_target_defaults(struct demod_state* demod, const dsdneoRun
     demod->resamp_enabled = 0;
 }
 
+/* Starts the Costas loop over. Its gains and frequency limits are fixed, set on its first update
+   (costas_init_if_needed() in costas.cpp). */
 static void
-demod_apply_costas_defaults(struct demod_state* demod, const dsdneoRuntimeConfig* cfg) {
+demod_reset_costas_loop(struct demod_state* demod) {
     dsd_costas_loop_state_t* cl = &demod->costas_state;
     cl->phase = 0.0f;
     cl->freq = 0.0f;
-    const float kTwoPi = 6.28318530717958647692f;
-    float if_rate = (demod->complex_rate > 0) ? (float)demod->complex_rate : 24000.0f;
-    cl->max_freq = kTwoPi * 2400.0f / if_rate;
-    cl->min_freq = -cl->max_freq;
-    cl->loop_bw = cfg->costas_bw_is_set ? (float)cfg->costas_loop_bw : 0.008f;
-    cl->damping = cfg->costas_damping_is_set ? (float)cfg->costas_damping : dsd_neo_costas_default_damping();
-    cl->alpha = 0.04f;
-    cl->beta = 0.125f * cl->alpha * cl->alpha;
     cl->error = 0.0f;
     cl->error_smooth = 0.0f;
     cl->initialized = 0;
@@ -662,7 +656,7 @@ rtl_demod_config_from_env_and_opts(struct demod_state* demod, const dsd_opts* op
     demod_apply_runtime_global_flags(opts, cfg);
     demod_apply_resampler_target_defaults(demod, cfg);
     demod->digital_resample_mode = opts->digital_resample_mode;
-    demod_apply_costas_defaults(demod, cfg);
+    demod_reset_costas_loop(demod);
     demod_apply_ted_defaults(demod, cfg);
     demod_apply_cqpsk_defaults(demod, opts);
     demod_apply_iq_defaults(demod, cfg);
@@ -1354,16 +1348,7 @@ static void
 demod_family_switch_reset_loops(struct demod_state* demod) {
     ted_init_state(&demod->ted_state);
     demod->ted_mu = 0.0f;
-    dsd_costas_loop_state_t* cl = &demod->costas_state;
-    cl->phase = 0.0f;
-    cl->freq = 0.0f;
-    cl->error = 0.0f;
-    cl->error_smooth = 0.0f;
-    cl->initialized = 0;
-    demod->costas_err_avg_q14 = 0;
-    demod->costas_err_raw_avg_q14 = 0;
-    demod->costas_conf_avg_q14 = 0;
-    demod->costas_zero_conf_pct = 0;
+    demod_reset_costas_loop(demod);
     demod->costas_reset_pending = 0;
     dsd_fll_band_edge_state_t* fll = &demod->fll_band_edge_state;
     fll->freq = 0.0f;

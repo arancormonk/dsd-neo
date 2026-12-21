@@ -12,7 +12,6 @@
 
 #include <cmath>
 #include <dsd-neo/core/opts.h>
-#include <dsd-neo/dsp/costas.h>
 #include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/threading.h>
@@ -101,8 +100,6 @@ unset_all_runtime_env(void) {
         "DSD_NEO_CHANNEL_LPF",
         "DSD_NEO_COMBINE_ROT",
         "DSD_NEO_CONFIG",
-        "DSD_NEO_COSTAS_BW",
-        "DSD_NEO_COSTAS_DAMPING",
         "DSD_NEO_CPU_DEMOD",
         "DSD_NEO_CPU_DONGLE",
         "DSD_NEO_CPU_USB",
@@ -2060,15 +2057,13 @@ static int
 test_dsp_misc_env(void) {
     /*
      * This covers DSP and demodulator environment knobs that interact during RTL
-     * startup: resampling, Costas, CQPSK timing recovery, audio filters, retune
+     * startup: resampling, CQPSK timing recovery, audio filters, retune
      * handling, squelch, IQ DC, and channel LPF.
      * Values are loaded in one config snapshot to catch field overlap in the
      * runtime parser. The invalid-value section later reloads a fresh snapshot so
      * each rejected knob can be checked against its documented default.
      */
     setenv("DSD_NEO_RESAMP", "96000", 1);
-    setenv("DSD_NEO_COSTAS_BW", "0.02", 1);
-    setenv("DSD_NEO_COSTAS_DAMPING", "0.7", 1);
     setenv("DSD_NEO_TED_GAIN", "0.06", 1);
     setenv("DSD_NEO_DEEMPH", "75", 1);
     setenv("DSD_NEO_AUDIO_LPF", "5000", 1);
@@ -2102,23 +2097,6 @@ test_dsp_misc_env(void) {
     if (rc != 0) {
         return rc;
     }
-    rc = expect_int_eq(cfg->costas_bw_is_set, 1, 1520, "costas_bw_is_set");
-    if (rc != 0) {
-        return rc;
-    }
-    rc = expect_double_close(cfg->costas_loop_bw, 0.02, 1e-9, 1521, "costas_loop_bw");
-    if (rc != 0) {
-        return rc;
-    }
-    rc = expect_int_eq(cfg->costas_damping_is_set, 1, 1522, "costas_damping_is_set");
-    if (rc != 0) {
-        return rc;
-    }
-    rc = expect_double_close(cfg->costas_damping, 0.7, 1e-9, 1523, "costas_damping");
-    if (rc != 0) {
-        return rc;
-    }
-
     rc = expect_int_eq(cfg->ted_gain_is_set, 1, 1532, "ted_gain_is_set");
     if (rc != 0) {
         return rc;
@@ -2239,8 +2217,6 @@ test_dsp_misc_env(void) {
      * the valid snapshot above.
      */
     unsetenv("DSD_NEO_RESAMP");
-    unsetenv("DSD_NEO_COSTAS_BW");
-    unsetenv("DSD_NEO_COSTAS_DAMPING");
     unsetenv("DSD_NEO_TED_GAIN");
     unsetenv("DSD_NEO_DEEMPH");
     unsetenv("DSD_NEO_AUDIO_LPF");
@@ -2669,25 +2645,37 @@ test_env_subnormals_refused_under_daz(void) {
    closer than DBL_EPSILON. Two sessions, 1e-20 then 0. */
 /* Gate r10: an environment number is zero or normal by its bits: a subnormal DSD_NEO_TED_GAIN passed the finite check and
    was taken (clamped to 0.01); it is no setting, so the default stands. */
-/* Gate r11: a Costas number the reader refuses (nan, inf) is no setting: the default stands, never an explicit 0. And a
-   DSD_NEO_RTL_IF_GAINS longer than the config holds is refused, never cut (a cut stage could read as another gain). */
+/* Gate r11: a DSD_NEO_RTL_IF_GAINS longer than the config holds is refused, never cut (a cut stage could read as
+   another gain). */
 static int
 test_env_refusals_keep_defaults(void) {
     unset_all_runtime_env();
-    setenv("DSD_NEO_COSTAS_BW", "nan", 1);
-    setenv("DSD_NEO_COSTAS_DAMPING", "inf", 1);
     std::string gains = "0:9.5";
     gains.append(1100U, '0');
     setenv("DSD_NEO_RTL_IF_GAINS", gains.c_str(), 1);
     dsd_neo_config_init();
     const dsdneoRuntimeConfig* c = dsd_neo_get_config();
-    int rc = expect(c != nullptr && !c->costas_bw_is_set && !c->costas_damping_is_set, 1707,
-                    "refused Costas numbers are no setting");
-    rc |= expect(c != nullptr && std::fabs(c->costas_loop_bw - dsd_neo_costas_default_loop_bw()) <= 1e-12
-                     && std::fabs(c->costas_damping - dsd_neo_costas_default_damping()) <= 1e-12,
-                 1708, "refused Costas numbers keep the defaults");
-    rc |= expect(c != nullptr && !c->rtl_if_gains_is_set && c->rtl_if_gains_too_long && c->rtl_if_gains[0] == '\0',
-                 1709, "an overlong DSD_NEO_RTL_IF_GAINS is refused, not cut");
+    int rc = expect(c != nullptr && !c->rtl_if_gains_is_set && c->rtl_if_gains_too_long && c->rtl_if_gains[0] == '\0',
+                    1709, "an overlong DSD_NEO_RTL_IF_GAINS is refused, not cut");
+    unset_all_runtime_env();
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* DSD_NEO_COSTAS_BW and DSD_NEO_COSTAS_DAMPING are no longer read (issue #1060): the CQPSK Costas loop runs fixed
+   parameters, so a value in either leaves the published configuration as it was, the same snapshot. */
+static int
+test_retired_costas_variables_are_not_read(void) {
+    unset_all_runtime_env();
+    int rc = expect(dsd_neo_config_init_checked() == 0, 1707, "baseline config publishes");
+    const dsdneoRuntimeConfig* before = dsd_neo_get_config();
+    setenv("DSD_NEO_COSTAS_BW", "0.02", 1);
+    setenv("DSD_NEO_COSTAS_DAMPING", "0.3", 1);
+    rc |= expect(dsd_neo_config_init_checked() == 0, 1708, "config with the retired variables publishes");
+    rc |= expect(before != nullptr && dsd_neo_get_config() == before, 1708,
+                 "the retired Costas variables leave the same snapshot active");
+    unsetenv("DSD_NEO_COSTAS_BW");
+    unsetenv("DSD_NEO_COSTAS_DAMPING");
     unset_all_runtime_env();
     dsd_neo_config_init();
     return rc;
@@ -2915,6 +2903,7 @@ main(void) {
     rc |= test_snapshot_tells_zero_from_tiny();
     rc |= test_env_subnormal_is_no_setting();
     rc |= test_env_refusals_keep_defaults();
+    rc |= test_retired_costas_variables_are_not_read();
     if (rc != 0) {
         return rc;
     }

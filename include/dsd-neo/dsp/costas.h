@@ -33,8 +33,6 @@ typedef struct {
     float freq;
     float max_freq;
     float min_freq;
-    float damping;
-    float loop_bw;
     float alpha;
     float beta;
     float error;
@@ -121,61 +119,6 @@ typedef struct {
     float loop_bw_scale; /* Multiplier on OP25's loop bandwidth 2*pi/sps/350 */
 } dsd_fll_band_edge_params;
 
-/* OP25-compatible defaults for CQPSK carrier recovery.
- *
- * OP25 uses loop_bw=0.008, damping=sqrt(2)/2, computed alpha/beta:
- *   denom = 1.0 + 2.0 * damping * loop_bw + loop_bw * loop_bw
- *   alpha = (4 * damping * loop_bw) / denom  ≈ 0.0223
- *   beta  = (4 * loop_bw * loop_bw) / denom  ≈ 0.000253
- *
- * From p25_demodulator_dev.py:
- *   costas_alpha = 0.008 (this is loop_bw, NOT alpha)
- *   costas = op25_repeater.costas_loop_cc(costas_alpha, 4, TWO_PI/4)
- *
- * Frequency limits: ±1.0 rad/sample
- * Phase limits: ±π/2 (clamped, not wrapped)
- */
-
-/** @brief OP25 Costas loop bandwidth. */
-static inline float
-dsd_neo_costas_default_loop_bw_op25(void) {
-    return 0.008f;
-}
-
-/** @brief Default Costas loop alpha (phase gain) - computed from OP25 loop_bw/damping. */
-static inline float
-dsd_neo_costas_default_alpha(void) {
-    /* loop_bw=0.008, damping=sqrt(2)/2
-       denom = 1.0 + 2.0 * 0.7071 * 0.008 + 0.008^2 ≈ 1.01137
-       alpha = (4 * 0.7071 * 0.008) / 1.01137 ≈ 0.0223 */
-    return 0.0223f;
-}
-
-/** @brief Default Costas loop beta (frequency gain) - computed from OP25 loop_bw/damping. */
-static inline float
-dsd_neo_costas_default_beta(void) {
-    /* beta = (4 * 0.008^2) / 1.01137 ≈ 0.000253 */
-    return 0.000253f;
-}
-
-/** @brief Default max frequency (rad/sample) - OP25: ±1.0 rad/sample. */
-static inline float
-dsd_neo_costas_default_max_freq(void) {
-    return 1.0f;
-}
-
-/** @brief Default Costas loop bandwidth for non-CQPSK modes. */
-static inline float
-dsd_neo_costas_default_loop_bw(void) {
-    return 6.28318530717958647692f / 100.0f;
-}
-
-/** @brief Default Costas loop damping factor (sqrt(2)/2). */
-static inline float
-dsd_neo_costas_default_damping(void) {
-    return 0.70710678118654752440f; /* sqrt(2)/2 */
-}
-
 /**
  * @brief OP25-compatible Gardner timing recovery block.
  *
@@ -242,11 +185,11 @@ void op25_diff_phasor_cc(struct demod_state* d);
  *     4. Phase limiting to ±π/2
  *   Output: Carrier-corrected differential phasors
  *
- * Key OP25 parameters (from p25_demodulator_dev.py and costas_loop_cc_impl.cc):
+ * Fixed OP25 parameters (p25_demodulator_dev.py and costas_loop_cc_impl.cc), set on the first update after a reset:
  *   - loop_bw = 0.008 (called "costas_alpha" in p25_demodulator_dev.py)
  *   - damping = sqrt(2)/2 (critically damped)
- *   - max_phase = π/2
- *   - Computed: alpha ≈ 0.0223, beta ≈ 0.000253
+ *   - max_phase = π/2, frequency limits ±1.0 rad/symbol
+ *   - Computed: alpha ≈ 0.022373, beta ≈ 0.000253
  *
  * @param d Demodulator state. Modifies lowpassed in-place with carrier correction.
  */
