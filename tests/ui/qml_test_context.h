@@ -8575,6 +8575,7 @@ class Setup : public QObject {
         /* Issue #940: no I/Q capture asked. */
         metrics[QStringLiteral("iqCaptureActive")] = false;
         metrics[QStringLiteral("iqCapturePath")] = QString();
+        metrics[QStringLiteral("iqCaptureMaxBytes")] = qint64{0};
         metrics[QStringLiteral("tunerGainText")] = QStringLiteral("auto");
         /* Issue #936: the input level at rest: no reading, no warning, nothing said. */
         metrics[QStringLiteral("inputLevelState")] = QStringLiteral("none");
