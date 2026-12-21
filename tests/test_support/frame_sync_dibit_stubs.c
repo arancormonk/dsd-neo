@@ -10,14 +10,18 @@
 #include <stdint.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "frame_sync_dibit_stubs.h"
+
+frame_sync_capture_stub_log g_frame_sync_capture_stub;
 
 void
 write_symbol_capture_record(dsd_opts* opts, dsd_state* state, int dibit, float symbol, const dsd_dibit_soft_t* soft) {
     (void)opts;
     (void)state;
-    (void)dibit;
-    (void)symbol;
     (void)soft;
+    g_frame_sync_capture_stub.calls++;
+    g_frame_sync_capture_stub.dibit = dibit;
+    g_frame_sync_capture_stub.symbol = symbol;
 }
 
 uint8_t

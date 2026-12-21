@@ -145,6 +145,21 @@ __wrap_dsd_symbol_note_walked_sync_anchor(dsd_state* state, const char* sync_dib
     __real_dsd_symbol_note_walked_sync_anchor(state, sync_dibits, count);
 }
 
+/* Issue #1035: the frames that end the YSF sub-sample instant (a verified terminator), and how many of the frame's
+   dibits had been read when the last one did. */
+static int g_end_ysf_transmissions;
+static size_t g_end_ysf_at;
+void __real_dsd_symbol_end_ysf_transmission(const dsd_state* state);
+void __wrap_dsd_symbol_end_ysf_transmission(const dsd_state* state);
+
+void
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+__wrap_dsd_symbol_end_ysf_transmission(const dsd_state* state) {
+    g_end_ysf_transmissions++;
+    g_end_ysf_at = g_dibit_stream_pos;
+    __real_dsd_symbol_end_ysf_transmission(state);
+}
+
 int
 // NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
 __wrap_get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_analog_signal) {
@@ -2030,6 +2045,51 @@ test_process_ysf_terminator_enriches_identity_before_call_end(void) {
     assert(strcmp(committed->src_str, "TERMSRC002") == 0);
 }
 
+/* Issue #1035: a terminator whose FICH verified ends the frame's sub-sample instant, so the hunt after it reads with
+   the window until a word of the next transmission places its own; the same terminator with a FICH that fails its CRC
+   and a communications frame end nothing. */
+static void
+test_process_ysf_verified_terminator_ends_the_instant(void) {
+    for (int way = 0; way < 3; way++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        assert(opts != NULL && state != NULL);
+        uint8_t fich_bits[48];
+        uint8_t fich_input[100];
+        uint8_t dch0[180];
+        uint8_t dch1[180];
+
+        InitAllFecFunction();
+        DSD_MEMSET(g_dibit_stream, 0, sizeof(g_dibit_stream));
+        begin_test_ysf_call(state);
+        g_dibit_stream_len = 0U;
+        g_dibit_stream_pos = 0U;
+        g_process_mbe_call_count = 0;
+        g_end_ysf_transmissions = 0;
+        g_end_ysf_at = 0U;
+
+        if (way == 2) {
+            make_fich_bits_for_vd_type1(fich_bits);
+        } else {
+            make_fich_bits_for_terminator(fich_bits);
+        }
+        encode_fich_input(fich_bits, way == 1, 0, fich_input);
+        encode_dch_payload_to_input("TERMDST001TERMSRC002", 20U, dch0, 176U, 9U, 0);
+        encode_dch_payload_to_input("TERMDNL004TERMUPL003", 20U, dch1, 176U, 9U, 0);
+        append_dibits_to_stream(fich_input, 100U);
+        append_interleaved_full_rate_dch_blocks(dch0, dch1);
+
+        (void)processYSF(opts, state);
+
+        assert(g_end_ysf_transmissions == (way == 0 ? 1 : 0));
+        /* At the frame's end: its payload is read at the instant first. */
+        assert(way != 0 || (g_end_ysf_at == g_dibit_stream_len && g_dibit_stream_len == 460U));
+        dsd_state_ext_free_all(state);
+        free(state);
+        free(opts);
+    }
+}
+
 /* The vocoder writes each voice frame's per-call WAV block (-P) behind its record
  * gate; YSF must not write a second copy of the same frame. The vocoder is stubbed
  * here, so nothing may reach the WAV. */
@@ -3135,6 +3195,7 @@ main(void) {
     test_process_ysf_vd_type2_routes_dch2_voice_and_audio_errors();
     test_process_ysf_vd_type2_tells_the_chain_each_frame();
     test_process_ysf_terminator_enriches_identity_before_call_end();
+    test_process_ysf_verified_terminator_ends_the_instant();
     test_process_ysf_repeater_call_is_one_row_that_takes_the_fallback();
     test_process_ysf_call_takes_the_fallback_only_after_a_terminator();
     test_process_ysf_call_takes_the_fallback_only_on_its_own_terminator();
