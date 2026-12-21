@@ -27,6 +27,7 @@
 #include <QThread>
 #include <QTimeZone>
 #include <QVariant>
+#include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
 #include <atomic>

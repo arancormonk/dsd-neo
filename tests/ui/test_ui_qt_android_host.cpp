@@ -13,6 +13,7 @@
 #include <QList>
 #include <QMap>
 #include <QObject>
+#include <QPair>
 #include <QSemaphore>
 #include <QString>
 #include <QStringList>

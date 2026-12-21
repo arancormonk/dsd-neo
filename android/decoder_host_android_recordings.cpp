@@ -29,6 +29,7 @@
 #include <memory>
 #include <mutex>
 #include <stddef.h>
+#include <type_traits>
 #include <utility>
 #include <vector>
 #include "abandoned_workers.h"

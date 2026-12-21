@@ -20,6 +20,7 @@
 #ifndef DSD_NEO_SRC_UI_QT_CAPTURE_ZIP_H_
 #define DSD_NEO_SRC_UI_QT_CAPTURE_ZIP_H_
 
+#include <QByteArray>
 #include <QList>
 #include <QString>
 #include <QStringList>
