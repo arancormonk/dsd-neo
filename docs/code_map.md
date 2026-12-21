@@ -18539,12 +18539,44 @@ Private per-protocol modules worth knowing about:
   new-transmission handling (the identity-pending wait, Phase 2 post-END retention) is unchanged. Phase 2 needs none
   of it: the MAC_ACTIVE's own observation reopens and classifies the call before the SM sees it. Test:
   `P25_VOICE_RESUME_IDENTITY`.
-- Documented limit (P25 Phase 2 fast release and late aliases, `p25_trunk_sm.c` `handle_facch_voice_end()`): while
-  trunking, two FACCH ENDs for the same call within 1 s, with no newer grant and both slots idle, release the voice
-  channel at once (`facch-double-end`) instead of waiting out hangtime. A Motorola talker alias sent in hangtime after
-  that release is never received, so that call keeps whatever name its row had. The fast release is kept (maintainer
-  decision): it returns the tuner to the control channel early, and an alias sent before the second END, or on a
-  channel the fast release does not close, still names the call (see the Motorola alias invariant under Core).
+- P25 voice-channel release when the site ends the call (`p25_trunk_sm.c` `handle_facch_voice_end()`,
+  `p25_facch_teardown_end()`; `p25_lcw.c` `p25_lcw_handle_call_termination()`). Phase 2: two FACCH MAC_END_PTT for the
+  followed call within 1 s release the voice channel at once (`facch-double-end`); one END alone releases nothing
+  (maintainer decision). A site sends them in one of two orders. Sent while the transmission is live, the first END
+  ends it and the second, with no newer grant and no slot holding the carrier, releases. A site that first holds the
+  slot with MAC_HANGTIME (its hangtime PDUs repeat the call's own grant update and carry the talker alias) sends them
+  after the hangtime: `handle_voice_end()` keeps a record of the followed group transmission MAC_HANGTIME closed
+  (`p25_sm_slot_ctx_t::closed_tx`, with the call store's epoch), and `p25_facch_end_is_teardown()` counts an END for
+  it when nothing is live on the slot, the call store still holds that call ended, and the END names its talkgroup
+  and the network address, no talker or its own talker, observed no earlier than the slot's last grant, activity or
+  start. The second within 1 s with no grant for the slot in between (by `grant_seq`) is the teardown: the carrier is
+  released, or, while the companion slot still holds it (live, awaited or audible voice, a live call in the call
+  store, encryption-lockout suppression, or its last stop inside the hangtime, judged at the decision), the slot alone
+  is vacated (`p25_slot_vacate()`, as for a call that moved to another slot) and the companion's own end or the hang
+  countdown from the last followed traffic leaves the carrier later. The first END changes nothing but the count and
+  the teardown path arms no stale re-grant guard. The record goes with any voice start the receive policy does not
+  refuse, any applied end, an assignment-form or source-bearing repeat, a lapsed follow, a MAC Release and a cleared
+  assignment. A slot counts as awaiting voice while its wait's own flag says so, so a grant accepted at the clock
+  reading of the stop before it still holds the carrier (`p25_voice_slot_assignment_pending()`). Phase 1: a Call
+  Termination link control releases (`lcw-network-release`) when it names 0, $FFFFFD or $FFFFFF, and
+  (`lcw-call-termination`, `p25_sm_release_on_call_termination()`) when it comes in the TDULC that ended the followed
+  call or in that TDULC's back-to-back repeat (`ended_epoch`), was read by a hard Reed-Solomon decode with SF 1, and
+  names that call's checked source (`dsd_call_state_source_learnable()`), with no voice live or awaited on the
+  channel; anything else ends the transmission only. `--p25-sm-log` names a counted END `teardown_end`, a slot given
+  up `teardown_slot_only`, and the slot a FACCH release speaks for in `channel_release` (read before the return to
+  the control channel clears the decoder's slot hint). Documented limits: the Phase 2 teardown path covers group voice
+  calls whose followed transmission MAC_HANGTIME closed (unit-to-unit and telephone calls, and a transmission MAC_IDLE
+  closed, wait for the timers); a call joined during its hangtime is not released by its teardown; a slot given up
+  while the companion keeps the carrier is followed again from a grant that names it, not from a voice start alone;
+  events are judged in the order the decoder hands them over (an END observed before the slot's last grant, activity
+  or start, or before the END already counted, is refused); the Phase 1 release leaves at the first accepted Call
+  Termination, so alias or GPS link controls later in that terminator run are not received, and it does not ask which
+  transmission of the ended call its checked source came from; a site that sent two ENDs before a hangtime would be
+  left at the start of it and an alias sent in that hangtime would be lost (not observed: the recorded sites send the
+  alias in hangtime and the ENDs after it); after a release for which an END or a Phase 1 terminator armed the stale
+  re-grant guard, a re-grant of the same talkgroup on the same channel seen only through source-less updates is held
+  back until the updates pause for 2 s or one validation tune finds voice, at most 10 s. Tests:
+  `P25_P2_HANGTIME_TEARDOWN`, `P25_SM_UNIFIED_CORE`, `P25_P1_TDULC`, `P25_LCW_CALL_TERM`.
 - P25 verified talkgroup (issue #903, `src/protocol/p25/p25_heard_tg.{c,h}`). The proof comes from the voice
   channel's own checked message for the transmission, never from a TSBK/MBT grant or the SM's `identity_checked`
   verdicts (an addressless start inherits those from the assignment). Phase 1: an LDU1 group voice-user link control

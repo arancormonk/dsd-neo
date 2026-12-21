@@ -3753,10 +3753,15 @@ channel is delayed.
     calls are matched by their source/target identity because their MI and KID fields do not delimit a call; encrypted
     calls retain exact crypto and identity matching. A later copy or any intervening accepted boundary still opens a
     genuine follow-up epoch.
-  - P25 returns immediately only for an explicit network/channel release, policy or encryption rejection, manual
-    release, or physical carrier/sync loss. Otherwise the configured hang time expires before control-channel return.
-  - `--p25-sm-log` distinguishes `transmission_end`, `traffic_hang`, `traffic_reuse`, `hang_expired`, and
-    `channel_release` events.
+  - P25 returns at once when the site ends the call: on Phase 2, two FACCH MAC_END_PTT for the followed call within
+    1 s, sent when the talker stops or after the site's hangtime (with the other slot still carrying a call, only
+    the ended slot is given up); on Phase 1, a Call Termination naming the network, or naming the talker of the
+    call the terminator just ended. It also returns at once for an explicit network/channel release, a policy or
+    encryption rejection, and a manual release. A lost carrier is left once the configured hang time has passed
+    since the last voice-channel sync (later while a recovery or an awaited call's acquisition is still allowed).
+    Otherwise the configured hang time expires before control-channel return.
+  - `--p25-sm-log` distinguishes `transmission_end`, `traffic_hang`, `traffic_reuse`, `teardown_end`,
+    `teardown_slot_only`, `hang_expired`, and `channel_release` events.
   - One receiver can provide uninterrupted follow-up handling only while the accepted traffic stays on its currently
     tuned carrier/slot. Grants on other carriers, control-channel-only grants, simultaneous calls, and RF/USB sample
     loss remain best effort with a single narrowband tuner.
