@@ -23880,7 +23880,7 @@ Qt Quick frontend (`src/ui/qt`):
     (`liveElapsedMs` -1: its writer's start is in the unread sidecar), and the Spectrum hides under Captures; after an app restart a row shows only what its
     sidecar records. The Captures screen reads its rows only while it is visible. Folder times parse as UTC from their
     fields.
-  - Record at start: nothing restarts for a capture. Home's card More offers "Start and record I/Q" (first, beside the
+  - Record at start: nothing restarts for a capture. Listen's card More offers "Start and record I/Q" (first, beside the
     card's play; `HomeScreen.captureAction`, Main's `captureAction()`) for the site a card plays when its receiver,
     the app receiver applied, is usb, rtltcp or airspy (`captureOffered()`); it is disabled, with the reason, while
     `captureStartRefusal()` refuses: a session runs, an ordinary start's checks (`savedSwitchRefusal()`), or

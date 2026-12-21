@@ -94,7 +94,7 @@ Item {
         // First use: say how captures get here, and nothing else.
         function test_empty_state_teaches() {
             verify(item("capturesEmpty").visible);
-            compare(item("capturesEmptyDetail").text, "On Home, open a saved system's More menu and choose Start and record I/Q: it starts the system and saves its RTL-SDR, rtl_tcp or Airspy receiver's raw signal here until you stop listening, to replay later.");
+            compare(item("capturesEmptyDetail").text, "On Listen, open a saved system's More menu and choose Start and record I/Q: it starts the system and saves its RTL-SDR, rtl_tcp or Airspy receiver's raw signal here until you stop listening, to replay later.");
             verify(!item("capturesList").visible && !item("capturesUsage").visible);
             fakeStore.listed = false;
             verify(!item("capturesEmpty").visible, "no empty state before the first listing");

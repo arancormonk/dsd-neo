@@ -373,7 +373,7 @@ Item {
                     objectName: "capturesEmptyDetail"
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
-                    text: qsTr("On Home, open a saved system's More menu and choose Start and record I/Q: it starts the system and saves its RTL-SDR, rtl_tcp or Airspy receiver's raw signal here until you stop listening, to replay later.")
+                    text: qsTr("On Listen, open a saved system's More menu and choose Start and record I/Q: it starts the system and saves its RTL-SDR, rtl_tcp or Airspy receiver's raw signal here until you stop listening, to replay later.")
                     font.family: Theme.sans
                     font.pixelSize: Theme.fontSize(13)
                     color: Theme.textSubdued

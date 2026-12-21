@@ -1284,7 +1284,7 @@ Record back on. Switch Record off again before **Apply** if that talkgroup shoul
 
 ## Record I/Q
 
-**Start and record I/Q**, in a saved system's **More** menu on Home, starts the system and saves its receiver's raw
+**Start and record I/Q**, in a saved system's **More** menu on Listen, starts the system and saves its receiver's raw
 signal (its I/Q samples) to replay later, the files `dsd-neo --iq-capture` writes: a `.iq` data file and its `.iq.json`
 description. It is offered for a system that plays on an RTL-SDR, an rtl_tcp server or an Airspy, and records in the
 receiver's own sample format (8-bit for an RTL-SDR, 32-bit float for an Airspy).
@@ -1303,7 +1303,7 @@ receiver's own sample format (8-bit for an RTL-SDR, 32-bit float for an Airspy).
   how long it recorded is shown once listening stops and the finished file is read. **Settings → I/Q captures → Capture limit** sets the limit: 256 MiB, 512 MiB, 1 GiB
   (the default) or 2 GiB. At the limit the capture stops growing and listening goes on; stop listening to finish the
   file. A capture does not start when the phone has less free storage than the limit plus 200 MB, or when the free
-  space cannot be read; Home says so, and the capture's empty folder lists as Did not start. An RTL-SDR at the default bandwidth writes about 3 MB a second, so 1 GiB lasts
+  space cannot be read; Listen says so, and the capture's empty folder lists as Did not start. An RTL-SDR at the default bandwidth writes about 3 MB a second, so 1 GiB lasts
   about 6 minutes; an Airspy writes 20 MB a second or more.
 - A capture the decoder has to end early (a retune that changes the receiver's sample rate, a restart of the receiver)
   says why, and the file is kept; once finished, its row in the capture list says so too, until DSD-neo is closed (a

@@ -84,7 +84,7 @@ Item {
 
         // Nothing here turns a capture on: idle names the action and where it is.
         function test_idle_says_how_to_start_a_capture() {
-            compare(status().text, "To record a saved system's raw signal, stop listening, then choose Start and record I/Q in its More menu on Home.");
+            compare(status().text, "To record a saved system's raw signal, stop listening, then choose Start and record I/Q in its More menu on Listen.");
             verify(!note().visible);
             verify(findChild(sheet, "radioIqRecord") === null, "no Record switch");
             compare(status().Accessible.role, Accessible.StaticText);

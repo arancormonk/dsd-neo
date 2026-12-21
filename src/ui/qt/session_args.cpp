@@ -1393,7 +1393,7 @@ constexpr SessionArgsErrorText k_error_texts[] = {
     {SessionArgsError::IqCaptureOption,
      "The app decides where I/Q captures are saved and how large they get. Remove --iq-capture, --iq-capture-format "
      "and --iq-capture-max-mb from the extra decoder arguments, and use Start and record I/Q in the system's More menu "
-     "on Home instead."},
+     "on Listen instead."},
     {SessionArgsError::IqCaptureFile,
      "This system's input is an I/Q capture, which a File source can't play: it would be read as audio. Edit the "
      "system and choose an audio or symbol recording (.wav, .bin), or replay the capture with --iq-replay."},

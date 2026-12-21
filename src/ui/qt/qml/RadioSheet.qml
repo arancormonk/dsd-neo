@@ -77,7 +77,7 @@ ModalSheet {
         if (r.phase === "ended")
             return r.endedReason.length > 0 ? qsTr("The capture stopped early: %1").arg(r.endedReason)
                                             : qsTr("Ended early. The file is kept, and finished when listening stops.");
-        return qsTr("To record a saved system's raw signal, stop listening, then choose Start and record I/Q in its More menu on Home.");
+        return qsTr("To record a saved system's raw signal, stop listening, then choose Start and record I/Q in its More menu on Listen.");
     }
     // What needs attention: the limit, a file that stopped growing, or why the last attempt did not start.
     readonly property string iqNote: {

@@ -2379,7 +2379,7 @@ test_capture_typed_refused(void) {
                && scanError == dsd_qt::session_args_error_text(SessionArgsError::IqCaptureOption));
     expect("the refusal points to Start and record I/Q",
            dsd_qt::session_args_error_text(SessionArgsError::IqCaptureOption)
-               .contains(QStringLiteral("Start and record I/Q in the system's More menu on Home")));
+               .contains(QStringLiteral("Start and record I/Q in the system's More menu on Listen")));
     prefs.extraArgs = QStringLiteral("--iq-replay /x/a.iq.json");
     QVariantMap file{{QStringLiteral("sourceType"), QStringLiteral("file")}};
     expect("a typed --iq-replay still starts a file system with no file",
