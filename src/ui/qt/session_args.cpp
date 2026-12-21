@@ -3238,20 +3238,18 @@ SessionArgsBuilder::replay(DecoderHost* host, qint64 argvToken, qint64 expectedS
             return start_refused(QStringLiteral("iq-capture-space"), capture_space_text(code));
         }
     }
-    const Replayable kept = m_replayable;
-    host->noteStartAttempt(kept.sourceType);
+    host->noteStartAttempt(m_replayable.sourceType);
     const bool started =
         host->startWithStopExpectation(replayArgv(capturePath, maxMb), expectedStopGeneration, expectedForegroundEpoch);
     QVariantMap result{{QStringLiteral("ok"), true},
                        {QStringLiteral("started"), started},
                        {QStringLiteral("superseded"), !started && host->startSuperseded()}};
     if (started) {
-        // The same session again: a later Record or Stop replays the same argv.
-        m_replayable = kept;
+        // The same session again: a later Record or Stop replays the same argv, under the new session's token.
         m_replayable.token = ++m_nextReplayToken;
         result.insert(QStringLiteral("argvToken"), m_replayable.token);
         if (host->sessionActive() && m_profiles) {
-            m_profiles->retainForSession(kept.profileUid);
+            m_profiles->retainForSession(m_replayable.profileUid);
         }
     }
     return result;
