@@ -78,13 +78,18 @@ Item {
         var parts = [];
         if (row.centerHz > 0)
             parts.push(Util.fmtMhz(row.centerHz));
-        var duration = live ? store.liveElapsedMs : row.durationMs;
+        var bytes = live && store.liveBytes >= 0 ? store.liveBytes : row.bytes;
+        var atLimit = live && store.liveLimitBytes > 0 && store.liveBytes >= store.liveLimitBytes;
+        // A live capture's length is what its file holds, at its rate: it stops at the limit as the file does.
+        var perSecond = (row.sampleBytes || 0) * (row.sampleRateHz || 0);
+        var duration = !live ? row.durationMs : perSecond > 0 ? Math.floor(bytes * 1000 / perSecond) : store.liveElapsedMs;
         if (duration > 0)
             parts.push(Util.playbackLengthText(duration));
-        parts.push(Util.sizeText(live && store.liveBytes >= 0 ? store.liveBytes : row.bytes));
-        if (row.limitReached === true)
+        parts.push(Util.sizeText(bytes));
+        if (row.limitReached === true || atLimit)
             parts.push(qsTr("limit reached"));
-        parts.push(screen.stateText(row));
+        parts.push(live && store.liveStalled && !atLimit ? qsTr("No samples are being saved: the file stopped growing")
+                                                        : screen.stateText(row));
         if ((row.captureDrops || 0) > 0)
             parts.push(qsTr("%1 not written").arg(Util.sizeText(row.captureDrops)));
         if ((row.ringDrops || 0) > 0)
@@ -92,11 +97,13 @@ Item {
         return parts.join(" · ");
     }
     function rowProblem(row) {
-        var fine = row.state === "complete" || row.state === "recording" || row.state === "pending";
+        var stalled = row.state === "recording" && !!store && store.liveStalled;
+        var fine = !stalled && (row.state === "complete" || row.state === "recording" || row.state === "pending");
         return !fine || (row.captureDrops || 0) > 0 || (row.ringDrops || 0) > 0;
     }
     function usageText() {
-        var count = rows.length === 1 ? qsTr("1 capture") : qsTr("%1 captures").arg(Util.countText(rows.length));
+        var n = store.captureCount;
+        var count = n === 1 ? qsTr("1 capture") : qsTr("%1 captures").arg(Util.countText(n));
         var used = Util.sizeText(store.usedBytes) + " · " + count;
         return store.freeBytes >= 0 ? Util.fill(qsTr("%1 · %2 free"), [used, Util.sizeText(store.freeBytes)]) : used;
     }

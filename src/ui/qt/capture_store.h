@@ -45,6 +45,8 @@ class CaptureStore : public QObject {
     Q_OBJECT
     /** Every capture folder found, newest first: id, startedMs, centerHz, durationMs, bytes, state, ... (rowMap()). */
     Q_PROPERTY(QVariantList captures READ captures NOTIFY capturesChanged)
+    /** How many capture folders are listed: cheaper than captures().length. */
+    Q_PROPERTY(int captureCount READ captureCount NOTIFY capturesChanged)
     /** A listing has finished since the store started. */
     Q_PROPERTY(bool listed READ listed NOTIFY capturesChanged)
     /** Bytes every listed capture's files hold, the live capture's as last measured. */
@@ -65,6 +67,10 @@ class CaptureStore : public QObject {
     Q_PROPERTY(qint64 liveElapsedMs READ liveElapsedMs NOTIFY liveChanged)
     /** The live capture's limit in bytes when the attempt that reserved it is known, else 0. */
     Q_PROPERTY(qint64 liveLimitBytes READ liveLimitBytes NOTIFY liveChanged)
+    /** The decoder's capture limit in bytes as its options snapshot says (dsd_opts::iq_capture_max_bytes), 0 unknown. */
+    Q_PROPERTY(qint64 snapshotLimitBytes READ snapshotLimitBytes WRITE setSnapshotLimitBytes NOTIFY liveChanged)
+    /** The live file has not grown for kStallMs while being measured, below its limit: no samples are being saved. */
+    Q_PROPERTY(bool liveStalled READ liveStalled NOTIFY liveChanged)
 
   public:
     /** The folder in each root. */
@@ -73,6 +79,8 @@ class CaptureStore : public QObject {
     static constexpr qint64 kSpareBytes = 200LL * 1000 * 1000;
     static constexpr qint64 kBytesPerMib = 1024LL * 1024;
     static constexpr int kProgressIntervalMs = 1000;
+    /** How long a live file may stay the same size before it is said to save nothing. */
+    static constexpr qint64 kStallMs = 5000;
 
     /** Free bytes on the volume holding a folder, or -1 when unknown; called on the worker and the Qt thread. */
     using FreeSpace = std::function<qint64(const QString& folder)>;
@@ -95,6 +103,7 @@ class CaptureStore : public QObject {
     static QStringList captureRoots(const QStringList& recordingRoots);
 
     QVariantList captures() const;
+    int captureCount() const;
     bool listed() const;
     qint64 usedBytes() const;
     qint64 freeBytes() const;
@@ -107,6 +116,9 @@ class CaptureStore : public QObject {
     qint64 liveBytes() const;
     qint64 liveElapsedMs() const;
     qint64 liveLimitBytes() const;
+    qint64 snapshotLimitBytes() const;
+    void setSnapshotLimitBytes(qint64 bytes);
+    bool liveStalled() const;
 
     /** List again, on the worker; capturesChanged() when it lands. */
     Q_INVOKABLE void refresh();
@@ -120,10 +132,12 @@ class CaptureStore : public QObject {
     Q_INVOKABLE int reserve(int maxMb);
     /** The attempt that reserved folder @p id is over (its session ended, or it never started). */
     Q_INVOKABLE void release(const QString& id);
+    /** The snapshot named attempt @p id's capture, on or already off: it is no longer pending. */
+    Q_INVOKABLE void markRecorded(const QString& id);
     /**
      * @brief Delete capture @p id: its sidecar, its data, then its folder; answered by removeFinished(request, result),
      * queued: ok, else error "protected" (isProtected()), "missing", "other" (the folder holds files that are not the
-     * capture's), "ambiguous" (more than one capture's files) or "failed".
+     * capture's), "ambiguous" (more than one capture's files, or the name in more than one storage root) or "failed".
      */
     Q_INVOKABLE int remove(const QString& id);
     /** Whether @p id is protected from Delete now: it is not complete, and a session runs, starts or stops. */
@@ -168,7 +182,8 @@ class CaptureStore : public QObject {
     void takeReservation(int id, const QVariantMap& result);
     void pollLive();
     QString liveId() const;
-    QVariantMap overlaid(const QVariantMap& row) const;
+    QVariantMap overlaid(const QVariantMap& row, bool busy, const QString& live) const;
+    void takeLiveSize(qint64 size);
 
     QStringList m_roots;
     QString m_stateDir;
@@ -190,6 +205,9 @@ class CaptureStore : public QObject {
     QString m_livePath;
     qint64 m_liveBytes = -1;
     qint64 m_liveSince = 0;
+    qint64 m_liveGrewAt = 0;
+    bool m_liveStalled = false;
+    qint64 m_snapshotLimit = 0;
     /* Folders a Record attempt of this run reserved, by id: their limit in MiB, and whether the snapshot named one. */
     QHash<QString, Attempt> m_attempts;
     bool m_hostKnown = false;

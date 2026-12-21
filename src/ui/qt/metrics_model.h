@@ -258,6 +258,7 @@ class MetricsModel : public QObject {
     /* Issue #940: the I/Q capture the options snapshot asks for, and its path; same group. */
     Q_PROPERTY(bool iqCaptureActive READ iqCaptureActive NOTIFY controlChanged)
     Q_PROPERTY(QString iqCapturePath READ iqCapturePath NOTIFY controlChanged)
+    Q_PROPERTY(qint64 iqCaptureMaxBytes READ iqCaptureMaxBytes NOTIFY controlChanged)
     /* Issue #743: whether DSD-neo can tune the radio feeding it; an I/Q replay or stream cannot. Same group. */
     Q_PROPERTY(bool tunable READ tunable NOTIFY controlChanged)
     Q_PROPERTY(bool trunkingEnabled READ trunkingEnabled NOTIFY controlChanged)
@@ -1109,6 +1110,12 @@ class MetricsModel : public QObject {
     QString
     iqCapturePath() const {
         return m_view.iq_capture_path;
+    }
+
+    /** @brief The capture's limit in bytes the session runs with (dsd_opts::iq_capture_max_bytes), 0 for none. */
+    qint64
+    iqCaptureMaxBytes() const {
+        return m_view.iq_capture_max_bytes;
     }
 
     /**
@@ -2853,6 +2860,7 @@ class MetricsModel : public QObject {
         bool replay_input = false;
         bool iq_capture_active = false;
         QString iq_capture_path;
+        qint64 iq_capture_max_bytes = 0;
         bool tunable = false;
         bool trunking_enabled = false;
         bool scanner_mode = false;
@@ -3116,7 +3124,7 @@ class MetricsModel : public QObject {
         inputKindEquals(const View& other) const {
             return tuner_controlled == other.tuner_controlled && replay_input == other.replay_input
                    && tunable == other.tunable && iq_capture_active == other.iq_capture_active
-                   && iq_capture_path == other.iq_capture_path;
+                   && iq_capture_path == other.iq_capture_path && iq_capture_max_bytes == other.iq_capture_max_bytes;
         }
 
         bool

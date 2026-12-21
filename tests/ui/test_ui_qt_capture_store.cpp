@@ -8,6 +8,7 @@
  * read. */
 
 #include <QByteArray>
+#include <QChar>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -24,6 +25,7 @@
 #include <QVariant>
 #include <QVariantMap>
 #include <QtGlobal>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <dsd-neo/core/safe_api.h>
@@ -535,6 +537,80 @@ test_zero_length_pairs() {
            state_of(rig, truncated.value(QStringLiteral("id")).toString()) == QStringLiteral("interrupted"));
 }
 
+/* A capture folder name in both storage roots names no one capture: Delete leaves both. */
+void
+test_duplicate_id_across_roots() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    QDir().mkpath(rig.root(false) + QLatin1Char('/') + id);
+    write_file(rig.root(false) + QLatin1Char('/') + id + QStringLiteral("/dsdneo_20261220_101500Z.iq"), "ab");
+    rig.relist();
+    expect("both are listed", rig.store->captureCount() == 2);
+    expect("Delete refuses the name",
+           rig.remove(id).value(QStringLiteral("error")).toString() == QStringLiteral("ambiguous"));
+    expect("both stay", QFileInfo::exists(capture.value(QStringLiteral("dir")).toString())
+                            && QFileInfo::exists(rig.root(false) + QLatin1Char('/') + id));
+}
+
+/* A live file that stops growing for 5 seconds below its limit is said to save nothing; growth or the limit clears it.
+ */
+void
+test_live_stall() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve(256);
+    const QString path = capture.value(QStringLiteral("path")).toString();
+    write_file(path, QByteArray(1000, 'x'));
+    rig.store->setLivePath(path);
+    rig.store->setWatching(true);
+    expect("measured", wait_until([&rig]() { return rig.store->liveBytes() == 1000; }));
+    expect("not yet", !rig.store->liveStalled());
+    rig.mono += CaptureStore::kStallMs;
+    expect("5 s the same: saving nothing", wait_until([&rig]() { return rig.store->liveStalled(); }));
+    write_file(path, QByteArray(2000, 'x'));
+    expect("growing again", wait_until([&rig]() { return !rig.store->liveStalled(); }));
+    rig.store->setSnapshotLimitBytes(2000);
+    rig.mono += CaptureStore::kStallMs;
+    int measures = 0;
+    QObject::connect(rig.store.get(), &CaptureStore::usageChanged, [&measures]() { ++measures; });
+    expect("measured twice more", wait_until([&measures]() { return measures >= 2; }));
+    expect("at its limit it stops on purpose", !rig.store->liveStalled() && rig.store->liveLimitBytes() == 2000);
+}
+
+/* A capture the snapshot named only off (it ended before any snapshot showed it on) is no longer pending; one its
+   session finalized reads complete, deletable, while the session runs on. */
+void
+test_attempt_named_off_and_finalized() {
+    Rig rig;
+    rig.store->hostReport(true, 2);
+    const QVariantMap capture = rig.reserve();
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    write_capture(capture, 2000U, false);
+    rig.store->markRecorded(id);
+    expect("ended, not pending", state_of(rig, id) == QStringLiteral("ended"));
+    write_capture(capture, 2000U);
+    expect("finalized inside its session: complete", state_of(rig, id) == QStringLiteral("complete"));
+    expect("and deletable", !rig.row(id).value(QStringLiteral("protected")).toBool());
+}
+
+/* A capture this window did not start counts its time from the start its sidecar records. */
+void
+test_adopted_elapsed() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U, false);
+    const QString path = capture.value(QStringLiteral("path")).toString();
+    rig.open(); // a recreated Activity: no attempt of its own
+    rig.store->setLivePath(path);
+    rig.relist();
+    const qint64 started =
+        rig.row(capture.value(QStringLiteral("id")).toString()).value(QStringLiteral("startedMs")).toLongLong();
+    expect("its start is known", started > 0);
+    expect("elapsed from it", rig.store->liveElapsedMs() == std::max<qint64>(0, kNowMs - started));
+}
+
 /* The roots follow the recording roots: "I-Q captures" beside each "Call recordings". */
 void
 test_capture_roots() {
@@ -563,6 +639,10 @@ main(int argc, char** argv) {
     test_live_progress();
     test_live_usage();
     test_zero_length_pairs();
+    test_duplicate_id_across_roots();
+    test_live_stall();
+    test_attempt_named_off_and_finalized();
+    test_adopted_elapsed();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "UI_QT_CAPTURE_STORE: %d failure(s)\n", g_failures);
         return 1;

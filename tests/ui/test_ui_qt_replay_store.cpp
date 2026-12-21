@@ -1246,7 +1246,8 @@ test_capture_pick_refused() {
     Rig rig;
     const QString local = sources_dir() + QStringLiteral("/session.IQ");
     write_file(local, QByteArray("iq bytes"));
-    QVariantMap result = rig.import(local, QStringLiteral("session.IQ"));
+    // The local name alone says it: the hint names nothing of it.
+    QVariantMap result = rig.import(local, QString());
     CHECK(!result.value(QStringLiteral("ok")).toBool()
               && result.value(QStringLiteral("error")).toString() == QStringLiteral("iq_capture"),
           "a local capture is refused on the desktop");
@@ -1256,7 +1257,7 @@ test_capture_pick_refused() {
     rig.host.browser = true;
     write_file(sources_dir() + QStringLiteral("/session.iq.json"), QByteArray("{}"));
     result = rig.import(QUrl::fromLocalFile(sources_dir() + QStringLiteral("/session.iq.json")).toString(),
-                        QStringLiteral("session.iq.json"));
+                        QStringLiteral("picked"));
     CHECK(result.value(QStringLiteral("error")).toString() == QStringLiteral("iq_capture"),
           "a local sidecar is refused where the browser copies local picks");
     result = rig.import(QStringLiteral("content://test/whatever"), QStringLiteral("Capture.Iq.Json"));

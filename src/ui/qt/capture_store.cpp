@@ -178,6 +178,7 @@ fill_inspected(QVariantMap& row, const QFileInfo& data, const QFileInfo& sidecar
     row.insert(QStringLiteral("durationMs"),
                info.sample_rate_hz > 0 ? samples * 1000 / static_cast<qint64>(info.sample_rate_hz) : qint64{0});
     row.insert(QStringLiteral("sampleRateHz"), static_cast<qint64>(info.sample_rate_hz));
+    row.insert(QStringLiteral("sampleBytes"), static_cast<qint64>(info.sample_bytes));
     row.insert(QStringLiteral("format"), QString::fromUtf8(info.sample_format));
     row.insert(QStringLiteral("endReason"), QString::fromUtf8(info.end_reason));
     row.insert(QStringLiteral("limitReached"), info.size_limit_reached != 0);
@@ -362,23 +363,31 @@ reserve_capture(const QStringList& roots, const QString& stateDir, int maxMb, qi
     return result;
 }
 
-/* The root that holds capture folder @p id (a link counts), "" for none. */
+/* The root that holds capture folder @p id (a link counts): "" for none, and @p twice set when more than one root
+   holds that name (a folder copied back over USB, say), which then names no one capture. */
 QString
-root_of(const QStringList& roots, const QString& id) {
+root_of(const QStringList& roots, const QString& id, bool* twice) {
+    QString found;
+    *twice = false;
     for (const QString& root : roots) {
         const QFileInfo folder(QDir(root).filePath(id));
         if (folder.exists() || folder.isSymLink()) {
-            return root;
+            *twice = *twice || !found.isEmpty();
+            found = found.isEmpty() ? root : found;
         }
     }
-    return {};
+    return found;
 }
 
 QString
 remove_folder(const QStringList& roots, const QString& id) {
-    const QString root = root_of(roots, id);
+    bool twice = false;
+    const QString root = root_of(roots, id, &twice);
     if (root.isEmpty() || !folder_pattern().match(id).hasMatch()) {
         return QStringLiteral("missing");
+    }
+    if (twice) {
+        return QStringLiteral("ambiguous");
     }
     const QFileInfo folder(QDir(root).filePath(id));
     if (!folder.isDir() || !inside_root(folder, root)) {
@@ -436,12 +445,20 @@ CaptureStore::~CaptureStore() {
 
 QVariantList
 CaptureStore::captures() const {
+    // One pass: each row's protection comes from its own state, never another scan of the listing.
+    const bool busy = hostBusy();
+    const QString live = liveId();
     QVariantList rows;
     rows.reserve(m_rows.size());
     for (const QVariant& row : m_rows) {
-        rows.append(overlaid(row.toMap()));
+        rows.append(overlaid(row.toMap(), busy, live));
     }
     return rows;
+}
+
+int
+CaptureStore::captureCount() const {
+    return static_cast<int>(m_rows.size());
 }
 
 bool
@@ -510,6 +527,8 @@ CaptureStore::setLivePath(const QString& path) {
     m_livePath = path;
     m_liveBytes = -1;
     m_liveSince = m_mono();
+    m_liveGrewAt = 0;
+    m_liveStalled = false;
     const auto attempt = m_attempts.find(liveId());
     if (attempt != m_attempts.end()) {
         attempt->recorded = true;
@@ -532,12 +551,46 @@ CaptureStore::liveBytes() const {
 
 qint64
 CaptureStore::liveElapsedMs() const {
-    return m_livePath.isEmpty() ? 0 : std::max<qint64>(0, m_mono() - m_liveSince);
+    if (m_livePath.isEmpty()) {
+        return 0;
+    }
+    if (m_attempts.contains(liveId())) {
+        return std::max<qint64>(0, m_mono() - m_liveSince);
+    }
+    // A capture this window did not start (the Activity was recreated): from the start its sidecar records.
+    for (const QVariant& row : m_rows) {
+        const QVariantMap map = row.toMap();
+        const qint64 started = map.value(QStringLiteral("startedMs")).toLongLong();
+        if (map.value(QStringLiteral("id")).toString() == liveId() && started > 0) {
+            return std::max<qint64>(0, m_wall() - started);
+        }
+    }
+    return std::max<qint64>(0, m_mono() - m_liveSince);
+}
+
+bool
+CaptureStore::liveStalled() const {
+    return m_liveStalled;
+}
+
+void
+CaptureStore::setSnapshotLimitBytes(qint64 bytes) {
+    if (m_snapshotLimit == bytes) {
+        return;
+    }
+    m_snapshotLimit = bytes;
+    Q_EMIT liveChanged();
+}
+
+qint64
+CaptureStore::snapshotLimitBytes() const {
+    return m_snapshotLimit;
 }
 
 qint64
 CaptureStore::liveLimitBytes() const {
-    return static_cast<qint64>(m_attempts.value(liveId()).maxMb) * kBytesPerMib;
+    // The decoder's own limit, as its options snapshot says, survives a recreated Activity; else the attempt's.
+    return m_snapshotLimit > 0 ? m_snapshotLimit : static_cast<qint64>(m_attempts.value(liveId()).maxMb) * kBytesPerMib;
 }
 
 void
@@ -613,6 +666,16 @@ CaptureStore::takeReservation(int id, const QVariantMap& result) {
 }
 
 void
+CaptureStore::markRecorded(const QString& id) {
+    const auto attempt = m_attempts.find(id);
+    if (attempt == m_attempts.end() || attempt->recorded) {
+        return;
+    }
+    attempt->recorded = true;
+    startListing();
+}
+
+void
 CaptureStore::release(const QString& id) {
     if (m_attempts.remove(id) == 0) {
         return;
@@ -630,6 +693,7 @@ bool
 CaptureStore::isProtected(const QString& id) const {
     // A finished capture is never written to again. Anything else may be the folder a session running now (or one
     // started before this window, which it cannot know about) writes into: kept while any session runs or starts.
+    // One scan for one id; captures() takes each row's from its own state.
     for (const QVariant& row : m_rows) {
         const QVariantMap map = row.toMap();
         if (map.value(QStringLiteral("id")).toString() == id) {
@@ -715,12 +779,25 @@ CaptureStore::pollLive() {
         const qint64 size = file_size(path);
         QMetaObject::invokeMethod(self, [self, path, size]() {
             if (self && self->m_livePath == path) {
-                self->m_liveBytes = size;
-                Q_EMIT self->liveChanged();
-                Q_EMIT self->usageChanged();
+                self->takeLiveSize(size);
             }
         });
     });
+}
+
+void
+CaptureStore::takeLiveSize(qint64 size) {
+    const qint64 now = m_mono();
+    if (size != m_liveBytes || m_liveGrewAt == 0) {
+        m_liveGrewAt = now;
+    }
+    m_liveBytes = size;
+    // The writer can stop (a full disk, a failed write) with no word from the decoder: a file that has not grown for
+    // kStallMs while it should is said to be saving nothing. At the limit it stops on purpose.
+    const qint64 limit = liveLimitBytes();
+    m_liveStalled = now - m_liveGrewAt >= kStallMs && !(limit > 0 && size >= limit);
+    Q_EMIT liveChanged();
+    Q_EMIT usageChanged();
 }
 
 QString
@@ -733,16 +810,17 @@ CaptureStore::liveId() const {
 }
 
 QVariantMap
-CaptureStore::overlaid(const QVariantMap& row) const {
+CaptureStore::overlaid(const QVariantMap& row, bool busy, const QString& live) const {
     QVariantMap shown = row;
     const QString id = row.value(QStringLiteral("id")).toString();
-    const bool live = id == liveId();
-    shown.insert(QStringLiteral("protected"), isProtected(id));
-    if (live) {
+    const bool complete = row.value(QStringLiteral("state")).toString() == QLatin1String("complete");
+    shown.insert(QStringLiteral("protected"), !complete && busy);
+    if (!live.isEmpty() && id == live) {
         shown.insert(QStringLiteral("state"), QStringLiteral("recording"));
         shown.insert(QStringLiteral("bytes"), std::max(row.value(QStringLiteral("bytes")).toLongLong(), m_liveBytes));
-    } else if (m_attempts.contains(id)) {
-        // An attempt of this window: not recording yet, or ended inside its session and finished once it stops.
+    } else if (m_attempts.contains(id) && !complete) {
+        // An attempt of this window: not recording yet, or ended inside its session and finished once it stops. One
+        // its session already finalized (an in-session restart closes it) reads as what it is: complete.
         shown.insert(QStringLiteral("state"),
                      m_attempts.value(id).recorded ? QStringLiteral("ended") : QStringLiteral("pending"));
     }

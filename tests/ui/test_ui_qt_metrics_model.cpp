@@ -2451,8 +2451,10 @@ test_options_readiness() {
  */
 static void
 test_iq_capture_snapshot() {
-    static dsd_opts opts;
-    static dsd_state state;
+    auto opts_holder = std::make_unique<dsd_opts>();
+    auto state_holder = std::make_unique<dsd_state>();
+    dsd_opts& opts = *opts_holder;
+    dsd_state& state = *state_holder;
     initOpts(&opts);
     initState(&state);
     dsd_qt::MetricsModel model;
@@ -2464,10 +2466,12 @@ test_iq_capture_snapshot() {
     expect("no capture asked", !model.iqCaptureActive() && model.iqCapturePath().isEmpty());
     int before = controls;
     opts.iq_capture_requested = 1;
+    opts.iq_capture_max_bytes = 512ULL * 1024ULL * 1024ULL;
     DSD_SNPRINTF(opts.iq_capture_path, sizeof opts.iq_capture_path, "%s", "/data/I-Q captures/x/dsdneo_x.iq");
     model.refresh(&opts, &state);
     expect("a capture the snapshot names",
            model.iqCaptureActive() && model.iqCapturePath() == QStringLiteral("/data/I-Q captures/x/dsdneo_x.iq"));
+    expect("with the limit the session runs with", model.iqCaptureMaxBytes() == 512LL * 1024 * 1024);
     expect("notifies the control group", controls > before);
     before = controls;
     opts.iq_capture_requested = 0;
@@ -2476,7 +2480,9 @@ test_iq_capture_snapshot() {
            !model.iqCaptureActive() && model.iqCapturePath() == QStringLiteral("/data/I-Q captures/x/dsdneo_x.iq"));
     expect("and notifies", controls > before);
     model.clear();
-    expect("a cleared model names none", !model.iqCaptureActive() && model.iqCapturePath().isEmpty());
+    expect("a cleared model names none",
+           !model.iqCaptureActive() && model.iqCapturePath().isEmpty() && model.iqCaptureMaxBytes() == 0);
+    freeState(&state);
 }
 
 /*

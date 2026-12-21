@@ -22,6 +22,9 @@ Item {
         property string rootPath: "/storage/app/files/I-Q captures"
         property real liveBytes: -1
         property real liveElapsedMs: 0
+        property real liveLimitBytes: 0
+        property bool liveStalled: false
+        readonly property int captureCount: captures.length
         property int refreshes: 0
         property var removes: []
         signal removeFinished(int id, var result)
@@ -73,6 +76,8 @@ Item {
             fakeStore.removes = [];
             fakeStore.liveBytes = -1;
             fakeStore.liveElapsedMs = 0;
+            fakeStore.liveLimitBytes = 0;
+            fakeStore.liveStalled = false;
             loader.item.notice = "";
         }
         function cleanup() {
@@ -148,6 +153,24 @@ Item {
             fakeStore.liveBytes = 5600000;
             compare(row.subtitle, "460.1250 MHz · 1:05 · 5.6 MB · Recording");
             compare(item("captureRow0"), row, "the same row, updated in place");
+        }
+
+        // The live row's length is what its file holds at its rate, so it
+        // stops at the byte limit with the file, and says the limit; a file
+        // that stopped growing below it says no samples are being saved.
+        function test_live_row_at_its_limit_and_stalled() {
+            fakeStore.captures = [Object.assign({}, recording, {sampleRateHz: 1000000, sampleBytes: 2})];
+            var row = item("captureRow0");
+            fakeStore.liveLimitBytes = 4000000;
+            fakeStore.liveBytes = 4000000;
+            fakeStore.liveElapsedMs = 600000;
+            compare(row.subtitle, "460.1250 MHz · 0:02 · 4 MB · limit reached · Recording");
+            fakeStore.liveElapsedMs = 900000;
+            compare(row.subtitle, "460.1250 MHz · 0:02 · 4 MB · limit reached · Recording", "the length stops with the file");
+            fakeStore.liveBytes = 2000000;
+            fakeStore.liveStalled = true;
+            compare(row.subtitle, "460.1250 MHz · 0:01 · 2 MB · No samples are being saved: the file stopped growing");
+            compare(row.subtitleColor, Ui.Theme.alert);
         }
 
         // A capture the decoder ended inside its session reads ended, kept

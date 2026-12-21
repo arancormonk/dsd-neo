@@ -210,9 +210,9 @@ Item {
     }
     // Issue #940: what the I/Q captures hold, as Manage call recordings says it.
     readonly property string captureUsage: !captures.listed ? qsTr("Counting captures…")
-        : captures.captures.length === 0 ? qsTr("No captures yet")
-        : Util.fill(captures.captures.length === 1 ? qsTr("%1 · 1 capture") : qsTr("%1 · %2 captures"),
-                    [Util.sizeText(captures.usedBytes), Util.countText(captures.captures.length)])
+        : captures.captureCount === 0 ? qsTr("No captures yet")
+        : Util.fill(captures.captureCount === 1 ? qsTr("%1 · 1 capture") : qsTr("%1 · %2 captures"),
+                    [Util.sizeText(captures.usedBytes), Util.countText(captures.captureCount)])
     readonly property string recordingUsage: !recordings.indexed ? qsTr("Counting recordings…") : recordings.recordingCount + recordings.unfinishedCount === 0 ? qsTr("No recordings yet") : Util.recordingUsageText(recordings.usedBytes, prefs.recordingLimitMb, recordings.recordingCount + recordings.unfinishedCount)
 
     // Judged from this switch alone: recordingStatus.refusal may be an earlier
