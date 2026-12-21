@@ -2280,7 +2280,10 @@ expect_open_restarts_costas_at_op25_parameters(void) {
         rc |= 1;
     }
 
-    float buf[8] = {0.6f, 0.6f, -0.6f, 0.6f, -0.6f, -0.6f, 0.6f, -0.6f};
+    /* Static: the global demod must never point into this stack frame, even for the one call. */
+    static float buf[8];
+    static const float kDiagonal[8] = {0.6f, 0.6f, -0.6f, 0.6f, -0.6f, -0.6f, 0.6f, -0.6f};
+    DSD_MEMCPY(buf, kDiagonal, sizeof(buf));
     float* const saved_lowpassed = demod.lowpassed;
     const int saved_lp_len = demod.lp_len;
     demod.lowpassed = buf;
