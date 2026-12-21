@@ -770,21 +770,31 @@ rules:
   # The symbol timing (dsd_state::samplesPerSymbol and symbolCenter) is a timing
   # for one symbol rate, which dsd_state::symbol_timing_symbol_rate_hz records.
   # A writer that assigns the pair itself leaves that record naming the rate of
-  # the timing before, so a later change of sample rate would re-derive the
-  # wrong timing. Every write goes through a setter in <dsd-neo/core/state.h>,
-  # which either states the symbol rate or says that the write is not a timing
-  # (a direct output's per-symbol span, the centre nudge). Matched by field
-  # name on any struct, also inside a macro body: a struct that saves a copy of
-  # the pair names its fields otherwise. Taking a field's address is matched
-  # too, since an output parameter is a write.
+  # the timing before. Every write goes through a setter in
+  # <dsd-neo/core/state.h>, which either states the symbol rate or says that
+  # the write is not a timing (a direct output's per-symbol span, the centre
+  # nudge). The rules allow what is known to be safe and reject the rest:
+  # - in C, reading either field is allowed; assigning it in any form and
+  #   taking its address (an output parameter is a write) are not. Matched by
+  #   field name on any struct: a struct that saves a copy of the pair names
+  #   its fields otherwise;
+  # - a macro may not name either field at all. Semgrep parses a macro body
+  #   only when it reads as statements, so macro lines are matched as text (the
+  #   #define line and every line after a line splice), and no macro in the
+  #   tree reads the pair;
+  # - C++ may not name either field at all (the -cpp rule): a reference
+  #   binding or std::exchange writes as well as an assignment, and no C++ in
+  #   the tree touches the pair. A frontend that needs it takes it from an
+  #   app-control view or a C accessor.
   - id: dsd-neo.symbol-timing-through-setters
-    languages: [c, cpp]
+    languages: [c]
     severity: ERROR
     message: >-
-      Direct write to samplesPerSymbol or symbolCenter, or its address taken. Store a timing with dsd_state_set_symbol_timing(), which also
-      records the symbol rate it stands for (dsd_state::symbol_timing_symbol_rate_hz, issue #1027); a per-symbol span
-      of a radio direct output with dsd_state_set_symbol_span(); a moved centre with dsd_state_set_symbol_center().
-      All three are in <dsd-neo/core/state.h>.
+      Direct write to samplesPerSymbol or symbolCenter, its address taken, or either field named in a macro. Store a
+      timing with dsd_state_set_symbol_timing(), which also records the symbol rate it stands for
+      (dsd_state::symbol_timing_symbol_rate_hz, issue #1027); a per-symbol span of a radio direct output with
+      dsd_state_set_symbol_span(); a moved centre with dsd_state_set_symbol_center(). All three are in
+      <dsd-neo/core/state.h>.
     paths:
       include:
         - /android/**
@@ -799,9 +809,7 @@ rules:
     pattern-either:
       - patterns:
           - pattern-either:
-              # Handing a field's address out lets the callee write it.
               - pattern: '&$S->$F'
-              - pattern: '&$S.$F'
               - pattern: '$S->$F = $V'
               - pattern: '$S->$F += $V'
               - pattern: '$S->$F -= $V'
@@ -817,6 +825,7 @@ rules:
               - pattern: '$S->$F--'
               - pattern: '++$S->$F'
               - pattern: '--$S->$F'
+              - pattern: '&$S.$F'
               - pattern: '$S.$F = $V'
               - pattern: '$S.$F += $V'
               - pattern: '$S.$F -= $V'
@@ -835,9 +844,35 @@ rules:
           - metavariable-regex:
               metavariable: $F
               regex: ^(samplesPerSymbol|symbolCenter)$
-      # A macro body is only parsed when it reads as statements, so a macro's lines are matched as text: the #define
-      # line, and every line that follows a line continued with a backslash (the body's last line has none itself).
-      - pattern-regex: '(?:^[ \t]*#[ \t]*define\b[^\n]*|\\[ \t]*\n[^\n]*)(?:(?:->|\.)\s*(?:samplesPerSymbol|symbolCenter)\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)|(?:\+\+|--)\s*[\w.>\-\[\]()]*(?:->|\.)\s*(?:samplesPerSymbol|symbolCenter)\b)'
+      - pattern-regex: '(?:^[ \t]*#[ \t]*define\b[^\n]*|\\[ \t]*\r?\n[^\n]*)\b(?:samplesPerSymbol|symbolCenter)\b'
+
+  - id: dsd-neo.symbol-timing-through-setters-cpp
+    languages: [cpp]
+    severity: ERROR
+    message: >-
+      C++ code does not name samplesPerSymbol or symbolCenter: a reference binding or std::exchange would write the
+      symbol timing past the setters in <dsd-neo/core/state.h> that keep dsd_state::symbol_timing_symbol_rate_hz true
+      (issue #1027). Take the timing from an app-control view, or add a C accessor beside the setters.
+    paths:
+      include:
+        - /android/**
+        - /apps/**
+        - /include/**
+        - /src/**
+      exclude:
+        - /android/third_party/**
+        - /src/third_party/**
+        # The setters and the rescale.
+        - /include/dsd-neo/core/state.h
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: '$S->$F'
+              - pattern: '$S.$F'
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^(samplesPerSymbol|symbolCenter)$
+      - pattern-regex: '(?:^[ \t]*#[ \t]*define\b[^\n]*|\\[ \t]*\r?\n[^\n]*)\b(?:samplesPerSymbol|symbolCenter)\b'
 
   # Every clock read names its domain. The decode clock (dsd_decode_*) serves
   # decode decisions and decoded-output timestamps and follows the capture

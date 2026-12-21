@@ -7496,8 +7496,9 @@ suite runs under this compiler.
     for; `dsd_state_set_symbol_span()` stores the per-symbol span of a radio direct output (the FSK discriminator's
     floor/ceiling sequence, CQPSK's one sample per symbol) and `dsd_state_set_symbol_center()` the slicer's centre
     nudge, both leaving the record, as `dsd_state_rescale_symbol_timing()` does. Semgrep rule
-    `dsd-neo.symbol-timing-through-setters` rejects any other write, so a new writer cannot leave the record naming
-    the rate of the timing before it. The structs that save a pair save the record with it and restore both:
+    `dsd-neo.symbol-timing-through-setters` rejects any other write in C, and with its `-cpp` companion any mention of
+    the two fields in a macro or in C++, so a new writer cannot leave the record naming the rate of the timing before
+    it. The structs that save a pair save the record with it and restore both:
     `dsd_scan_settings` (`state_symbol_timing_symbol_rate_hz`, left out of `dsd_scan_settings_equal()` so the record
     alone never restages a tune), the trunk-scan target snapshot, the P25 grant snapshot, the P25 CQPSK retry and the
     config apply's `cfg_timing_before`. The frontends' snapshot copies it with the pair
@@ -7541,8 +7542,9 @@ suite runs under this compiler.
     loaded again, a file that was refused, a live input that goes on beside a staged file), and the config names no
     decode preset or one that leaves a single-rate mode as it was. Reloading a file config over its own session
     rounded DMR's 10 samples per symbol to 9. No new timing is written for a file config here: a new mode, AUTO or
-    TDMA, a changed input or rate are the steps' business, since an exact timing at a new rate needs to know what
-    symbol rate the session's rounded timing stands for, which the state does not record. Tests: `RUNTIME_CLI_PARSE`
+    TDMA, a changed input or rate are the steps' business: an exact timing at a new rate needs the symbol rate the
+    session's rounded timing stands for, which the state records (the paragraph above) and these steps do not use
+    yet. Tests: `RUNTIME_CLI_PARSE`
     (`test_start_symbol_timing_*`),
     `CORE_AUDIO_INPUT_RATE` (`test_first_open_converts_base_timing`, `test_rate_helpers_record_the_timing_rate`),
     `ENGINE_RUN_SETUP` (`test_rtl_run_carries_the_start_timing_to_the_output_rate`), `RTL_SYMBOL_CACHE_GENERATION`

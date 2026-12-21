@@ -210,14 +210,22 @@ cpp_environment_access(const char* name) {
 }
 
 void
-cpp_symbol_timing_writes(dsd_state* state, dsd_state& ref) {
-    // ruleid: dsd-neo.symbol-timing-through-setters
+cpp_symbol_timing_uses(dsd_state* state, dsd_state& ref) {
+    // ruleid: dsd-neo.symbol-timing-through-setters-cpp
     state->samplesPerSymbol = 10;
-    // ruleid: dsd-neo.symbol-timing-through-setters
+    // ruleid: dsd-neo.symbol-timing-through-setters-cpp
     ref.symbolCenter = 4;
-    // ok: dsd-neo.symbol-timing-through-setters
+    // ruleid: dsd-neo.symbol-timing-through-setters-cpp
+    int& centre = state->symbolCenter;
+    centre = 4;
+    // ruleid: dsd-neo.symbol-timing-through-setters-cpp
+    (void)std::exchange(state->samplesPerSymbol, 10);
+    // ruleid: dsd-neo.symbol-timing-through-setters-cpp
+    const int read = ref.samplesPerSymbol;
+    (void)read;
+    // ok: dsd-neo.symbol-timing-through-setters-cpp
     dsd_state_set_symbol_timing(state, 10, 4, 4800);
-    // ok: dsd-neo.symbol-timing-through-setters
-    const int centre = ref.symbolCenter;
-    (void)centre;
+    // ok: dsd-neo.symbol-timing-through-setters-cpp
+    const int rate = state->symbol_timing_symbol_rate_hz;
+    (void)rate;
 }
