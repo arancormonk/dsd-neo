@@ -3123,6 +3123,7 @@ SessionArgsBuilder::startCapture(const QVariantMap& system, DecoderHost* host, c
 
 namespace {
 
+/* A start refused before the host was asked: @p error and its sentence @p text. */
 QVariantMap
 capture_refused(const QString& error, const QString& text) {
     return {{QStringLiteral("ok"), false},
@@ -3130,6 +3131,12 @@ capture_refused(const QString& error, const QString& text) {
             {QStringLiteral("errorText"), text},
             {QStringLiteral("started"), false},
             {QStringLiteral("superseded"), false}};
+}
+
+/* A start's expectation that is a read that failed. */
+bool
+expectation_unreadable(bool expects, qint64 expectedStopGeneration, qint64 expectedForegroundEpoch) {
+    return expects && (expectedStopGeneration < 0 || expectedForegroundEpoch < 0);
 }
 
 /* The sentence a capture the store's last check refused (@p code) shows. */
@@ -3165,17 +3172,27 @@ SessionArgsBuilder::captureRefusal(const QVariantMap& input, const QString& kind
 }
 
 QVariantMap
+SessionArgsBuilder::takeCapture(const QVariantMap& input, const QString& kind, const CaptureStart* capture,
+                                SessionArgPrefs* prefs) const {
+    if (capture == nullptr) {
+        return {};
+    }
+    const QVariantMap refused = captureRefusal(input, kind, *capture);
+    if (refused.isEmpty()) {
+        prefs->iqCapturePath = capture->path;
+        prefs->iqCaptureMaxMb = capture->maxMb;
+    }
+    return refused;
+}
+
+QVariantMap
 SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, const QString& kind, bool expects,
                                  qint64 expectedStopGeneration, qint64 expectedForegroundEpoch,
                                  const CaptureStart* capture) const {
-    if (expects && (expectedStopGeneration < 0 || expectedForegroundEpoch < 0)) {
+    if (expectation_unreadable(expects, expectedStopGeneration, expectedForegroundEpoch)) {
         // A value that could not be read: guessing "no user stop" could start over the user's Stop, and guessing "still
         // in the foreground" could start while the app is hidden.
-        return {{QStringLiteral("ok"), false},
-                {QStringLiteral("error"), QStringLiteral("stop-generation")},
-                {QStringLiteral("errorText"), DecoderHost::stopGenerationUnreadableText()},
-                {QStringLiteral("started"), false},
-                {QStringLiteral("superseded"), false}};
+        return capture_refused(QStringLiteral("stop-generation"), DecoderHost::stopGenerationUnreadableText());
     }
     SessionArgsError error = SessionArgsError::None;
     bool recording = false;
@@ -3185,14 +3202,10 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
     // Issue #924: one prefs snapshot for the whole start: the receiver it runs on, every build and the verdict.
     SessionArgPrefs prefs = session_args_prefs(m_prefs);
     const QVariantMap input = resolved(system, prefs);
-    if (capture != nullptr) {
-        // Issue #940: the one start this capture rides; checked before any build begins a recording session.
-        const QVariantMap refused = captureRefusal(input, kind, *capture);
-        if (!refused.isEmpty()) {
-            return refused;
-        }
-        prefs.iqCapturePath = capture->path;
-        prefs.iqCaptureMaxMb = capture->maxMb;
+    // Issue #940: the one start this capture rides; checked before any build begins a recording session.
+    const QVariantMap refused = takeCapture(input, kind, capture, &prefs);
+    if (!refused.isEmpty()) {
+        return refused;
     }
     const QStringList args =
         buildForStart(input, &prefs, host, kind, &error, &recording, &channelsUid, &profileError, &fault);

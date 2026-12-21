@@ -553,8 +553,21 @@ MetricsModel::setChannelNames(const QVariantMap& names) {
  * last command, because a command can be refused and, on Android, the service
  * that owns them outlives this process.
  */
+/* Issue #940: the capture the snapshot asks for; the decoder clears the request when it ends the capture early. */
+void
+MetricsModel::fillIqCapture(View& next, const dsd_opts* opts_snapshot) {
+    next.iq_capture_active = opts_snapshot->iq_capture_requested != 0;
+    next.iq_capture_path =
+        next.iq_capture_active
+            ? QString::fromUtf8(opts_snapshot->iq_capture_path,
+                                static_cast<qsizetype>(
+                                    strnlen(opts_snapshot->iq_capture_path, sizeof opts_snapshot->iq_capture_path)))
+            : QString();
+}
+
 void
 MetricsModel::fillListeningControlView(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot) {
+    fillIqCapture(next, opts_snapshot);
     next.audio_muted = opts_snapshot->audio_out == 0;
     next.held_tg = static_cast<qulonglong>(snapshot->tg_hold);
     next.enc_lockout_count = dsd_enc_lockout_active_count(snapshot);
@@ -1408,14 +1421,6 @@ MetricsModel::refresh(const dsd_opts* opts_snapshot, const dsd_state* snapshot, 
     /* An I/Q replay refuses every tune and the tuner release (issue #575): the predicate app-control refuses on, read
      * from the same snapshot as radio_input, so a view never offers a tune the command queue then turns down. */
     next.replay_input = dsd_opts_input_is_iq_replay(opts_snapshot) != 0;
-    /* Issue #940: the capture the snapshot asks for; the decoder clears the request when it ends the capture early. */
-    next.iq_capture_active = opts_snapshot->iq_capture_requested != 0;
-    next.iq_capture_path =
-        next.iq_capture_active
-            ? QString::fromUtf8(opts_snapshot->iq_capture_path,
-                                static_cast<qsizetype>(
-                                    strnlen(opts_snapshot->iq_capture_path, sizeof opts_snapshot->iq_capture_path)))
-            : QString();
     /* An I/Q stream refuses them too, and its sending program sets the gain (issue #743): the tuner predicate. */
     next.tunable = dsd_opts_radio_can_tune(opts_snapshot) != 0;
 

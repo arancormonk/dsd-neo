@@ -6687,10 +6687,7 @@ if(DSD_ENABLE_QT_UI)
         dsd-neo_test_ui_qt_capture_store
         PROPERTIES AUTOMOC ON
     )
-    add_test(
-        NAME UI_QT_CAPTURE_STORE
-        COMMAND dsd-neo_test_ui_qt_capture_store
-    )
+    add_test(NAME UI_QT_CAPTURE_STORE COMMAND dsd-neo_test_ui_qt_capture_store)
 
     # Replay captures picked in the wizard (#832): copies on the import worker into replays/ with the free-space
     # budget, progress and cancel, the pending/kept manifest, the startup reclaim and its guards. It links the whole UI

@@ -77,6 +77,13 @@ Item {
             testContext.useLifecycleHost(false);
         }
 
+        // Both Radio sheet integration points take Main's recorder.
+        function test_radio_sheets_take_the_recorder() {
+            var sheet = findChild(app, "radioSheet");
+            verify(sheet !== null);
+            verify(sheet.iqRecorder === recorder(), "the session's Radio sheet");
+        }
+
         function test_routes_record_refuses() {
             compare(app.iqRouteRefusal, "Record I/Q is available while a session runs.");
             var row = addSaved({});

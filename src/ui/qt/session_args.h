@@ -826,6 +826,9 @@ class SessionArgsBuilder : public QObject {
                              const CaptureStart* capture = nullptr) const;
     /* Why the capture start of @p input as @p kind cannot go to the host, as a refusal result, or empty. */
     QVariantMap captureRefusal(const QVariantMap& input, const QString& kind, const CaptureStart& capture) const;
+    /* With @p capture (none: nothing), its refusal, or empty with @p prefs given the capture. */
+    QVariantMap takeCapture(const QVariantMap& input, const QString& kind, const CaptureStart* capture,
+                            SessionArgPrefs* prefs) const;
     const AppPrefs* m_prefs;
     const SavedSystemsModel* m_systems = nullptr;
     DecryptionProfileProvider* m_profiles = nullptr;
