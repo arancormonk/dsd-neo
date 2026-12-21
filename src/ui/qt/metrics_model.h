@@ -1104,7 +1104,8 @@ class MetricsModel : public QObject {
         return m_view.iq_capture_active;
     }
 
-    /** @brief The capture's data path while iqCaptureActive(), else empty. */
+    /** @brief The capture path the session was started with (dsd_opts::iq_capture_path), active or not: a capture the
+     *  decoder ended inside the session keeps it, so a frontend can tell the session's snapshot from an earlier one's. */
     QString
     iqCapturePath() const {
         return m_view.iq_capture_path;

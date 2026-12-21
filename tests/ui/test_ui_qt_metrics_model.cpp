@@ -2472,7 +2472,8 @@ test_iq_capture_snapshot() {
     before = controls;
     opts.iq_capture_requested = 0;
     model.refresh(&opts, &state);
-    expect("a capture turned off reads off, with no path", !model.iqCaptureActive() && model.iqCapturePath().isEmpty());
+    expect("a capture the decoder turned off reads off, its path kept",
+           !model.iqCaptureActive() && model.iqCapturePath() == QStringLiteral("/data/I-Q captures/x/dsdneo_x.iq"));
     expect("and notifies", controls > before);
     model.clear();
     expect("a cleared model names none", !model.iqCaptureActive() && model.iqCapturePath().isEmpty());

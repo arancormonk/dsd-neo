@@ -557,12 +557,10 @@ MetricsModel::setChannelNames(const QVariantMap& names) {
 void
 MetricsModel::fillIqCapture(View& next, const dsd_opts* opts_snapshot) {
     next.iq_capture_active = opts_snapshot->iq_capture_requested != 0;
-    next.iq_capture_path =
-        next.iq_capture_active
-            ? QString::fromUtf8(opts_snapshot->iq_capture_path,
-                                static_cast<qsizetype>(
-                                    strnlen(opts_snapshot->iq_capture_path, sizeof opts_snapshot->iq_capture_path)))
-            : QString();
+    // The path stays when the decoder ends the capture inside the session: it says which session's snapshot this is.
+    next.iq_capture_path = QString::fromUtf8(
+        opts_snapshot->iq_capture_path,
+        static_cast<qsizetype>(strnlen(opts_snapshot->iq_capture_path, sizeof opts_snapshot->iq_capture_path)));
 }
 
 void
