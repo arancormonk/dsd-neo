@@ -2811,6 +2811,10 @@ p25_slot_vacate(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot, d
     p25_grant_clear_one_slot_state(ctx, slot);
     ctx->slots[slot].followed_since_m = 0.0;
     p25_grant_clear_policy_slot(state, slot);
+    // The decoder's active slot is no longer this one: the companion's, when it still holds an assignment.
+    if (state && ctx->vc_is_tdma && state->p25_p2_active_slot == slot) {
+        state->p25_p2_active_slot = ctx->slots[slot ^ 1].grant_active ? (slot ^ 1) : -1;
+    }
     if (state) {
         state->p25_p2_audio_allowed[slot] = 0;
         dsd_p25p2_flush_partial_audio_slot(opts, state, slot);
@@ -3493,18 +3497,35 @@ p25_grant_duplicate_spend_ended_call(p25_sm_ctx_t* ctx, const p25_sm_event_t* ev
     }
 }
 
-/* A repeat accepted for logical slot @p slot: only a source-less update repeats the call whose transmission its hangtime
- * closed (the hangtime's own signalling). An assignment, or a repeat naming a talker, is the slot's next call, and the
- * closed transmission's teardown speaks for the slot no more. */
+/* Whether a repeat at @p now_m comes after both the slot's conversation (one hangtime from its last stop) and the wait
+ * for voice its last grant began (one grant timeout) ran out: whatever it names, it is no repeat of the hangtime's own
+ * signalling, which a site sends inside that window. */
+static int
+p25_grant_duplicate_after_conversation(const p25_sm_ctx_t* ctx, const dsd_state* state,
+                                       const p25_sm_slot_ctx_t* slot_ctx, double now_m) {
+    const double since_m = slot_ctx->acquire_since_m;
+    return now_m - slot_ctx->last_stop_m >= p25_sm_effective_hangtime(state, ctx->config.hangtime_s)
+           && (since_m <= 0.0 || now_m - since_m >= ctx->config.grant_timeout_s);
+}
+
+/* A repeat accepted for logical slot @p slot at @p now_m: only a source-less update inside the conversation repeats the
+ * call whose transmission its hangtime closed (the hangtime's own signalling). An assignment, a repeat naming a talker,
+ * or one after the conversation and its wait ran out is the slot's next call, and the closed transmission's teardown
+ * speaks for the slot no more. */
 static void
-p25_grant_duplicate_note_closed_tx(p25_sm_ctx_t* ctx, const p25_sm_event_t* ev, int slot) {
+p25_grant_duplicate_note_closed_tx(p25_sm_ctx_t* ctx, const dsd_state* state, const p25_sm_event_t* ev, int slot,
+                                   double now_m) {
     if (slot < 0 || slot > 1) {
         p25_closed_tx_clear(&ctx->slots[0]);
         p25_closed_tx_clear(&ctx->slots[1]);
         return;
     }
+    const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
+    if (!slot_ctx->closed_tx.valid) {
+        return;
+    }
     if (ev->grant_provenance != P25_SM_GRANT_PROVENANCE_UPDATE || p25_source_id_known(ev->src)
-        || p25_grant_policy_source(ev) != 0U) {
+        || p25_grant_policy_source(ev) != 0U || p25_grant_duplicate_after_conversation(ctx, state, slot_ctx, now_m)) {
         p25_closed_tx_clear(&ctx->slots[slot]);
     }
 }
@@ -3531,7 +3552,7 @@ p25_grant_handle_duplicate(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* s
     p25_grant_duplicate_spend_ended_call(ctx, ev, p25_grant_logical_slot(ctx, route->slot));
     // An update accepted after the slot's conversation lapsed (a new talker on a held destination) is a new call.
     p25_slot_forget_lapsed_follow(ctx, state, p25_grant_logical_slot(ctx, route->slot), now_m);
-    p25_grant_duplicate_note_closed_tx(ctx, ev, p25_grant_logical_slot(ctx, route->slot));
+    p25_grant_duplicate_note_closed_tx(ctx, state, ev, p25_grant_logical_slot(ctx, route->slot), now_m);
     p25_grant_refresh_duplicate_slot(ctx, state, route, now_m, data_call);
     p25_grant_refresh_duplicate_crypto(ctx, state, ev, route, eval_ctx, data_call, now_m);
     // A duplicate can still be the update that spent the ledger release, and
@@ -6167,15 +6188,22 @@ p25_facch_end_is_teardown(const p25_sm_ctx_t* ctx, const dsd_state* state, const
     return !p25_source_id_known(ev->src) || ev->src == closed->src;
 }
 
+static int p25_slot_crypto_classification_in_flight(const p25_sm_ctx_t* ctx, const dsd_state* state, int slot,
+                                                    double now_m, double grant_timeout);
+
 /* Whether the companion of @p slot still holds the carrier, as of now: live, awaited or audible voice, a live call in
- * the call store, encryption lockout suppressing its call, or its last transmission's gap inside the hangtime. */
+ * the call store, a crypto classification inside its budget, encryption lockout suppressing its call, or, for an
+ * assignment it still holds and has followed traffic on, its last transmission's gap inside the hangtime. */
 static int
 p25_facch_companion_holds_carrier(const p25_sm_ctx_t* ctx, const dsd_state* state, int slot) {
     const int other = slot ^ 1;
+    const p25_sm_slot_ctx_t* other_ctx = &ctx->slots[other];
     const double now_m = dsd_decode_now_mono_s();
     return p25_voice_other_slot_active(ctx, state, other) || p25_voice_state_slot_call_live(state, other)
+           || p25_slot_crypto_classification_in_flight(ctx, state, other, now_m, ctx->config.grant_timeout_s)
            || p25_facch_companion_enc_suppressed(ctx, state, slot, now_m)
-           || p25_voice_companion_gap_within_hangtime(ctx, state, other, now_m);
+           || (other_ctx->grant_active && other_ctx->last_followed_m > 0.0
+               && p25_voice_companion_gap_within_hangtime(ctx, state, other, now_m));
 }
 
 /* A FACCH MAC_END_PTT of the site's teardown after its hangtime (p25_facch_end_is_teardown()). The first is only
@@ -8287,18 +8315,27 @@ p25_sm_crypto_classification_in_flight(const p25_sm_ctx_t* ctx, const dsd_state*
     }
     const int slot_count = ctx->vc_is_tdma ? 2 : 1;
     for (int slot = 0; slot < slot_count; slot++) {
-        if (ctx->slots[slot].data_call || state->p25_crypto_state[slot] != DSD_P25_CRYPTO_ENCRYPTED_PENDING) {
-            continue;
-        }
-        if (ctx->vc_is_tdma && !ctx->slots[slot].grant_active) {
-            continue;
-        }
-        const double started_m = ctx->slots[slot].crypto_attempt_m;
-        if (started_m > 0.0 && now_m >= started_m && (now_m - started_m) < grant_timeout) {
+        if (p25_slot_crypto_classification_in_flight(ctx, state, slot, now_m, grant_timeout)) {
             return 1;
         }
     }
     return 0;
+}
+
+/* Whether logical slot @p slot's crypto classification is still inside its budget (@p grant_timeout from its start). */
+static int
+p25_slot_crypto_classification_in_flight(const p25_sm_ctx_t* ctx, const dsd_state* state, int slot, double now_m,
+                                         double grant_timeout) {
+    if (!ctx || !state || slot < 0 || slot > 1 || grant_timeout <= 0.0) {
+        return 0;
+    }
+    const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
+    if (slot_ctx->data_call || state->p25_crypto_state[slot] != DSD_P25_CRYPTO_ENCRYPTED_PENDING
+        || (ctx->vc_is_tdma && !slot_ctx->grant_active)) {
+        return 0;
+    }
+    const double started_m = slot_ctx->crypto_attempt_m;
+    return started_m > 0.0 && now_m >= started_m && (now_m - started_m) < grant_timeout;
 }
 
 static int

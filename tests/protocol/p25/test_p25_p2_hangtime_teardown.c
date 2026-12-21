@@ -32,6 +32,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../../../src/protocol/p25/p25_trunk_sm_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
@@ -48,8 +49,8 @@
 /* A decode instant far from any platform clock reading; a case moves it in whole milliseconds. */
 #define TEST_DECODE_T0_NS 1000000000000000000ULL
 
-static dsd_opts g_opts;
-static dsd_state g_state;
+static dsd_opts* g_opts;
+static dsd_state* g_state;
 static int g_return_requests;
 
 static dsd_trunk_tune_result
@@ -87,24 +88,24 @@ at_ms(uint64_t ms) {
    whose channel 0x1234 is slot 0 and 0x1235 slot 1. */
 static void
 begin_with_hangtime(float hang_s) {
-    dsd_state_ext_free_all(&g_state);
-    DSD_MEMSET(&g_opts, 0, sizeof(g_opts));
-    DSD_MEMSET(&g_state, 0, sizeof(g_state));
+    dsd_state_ext_free_all(g_state);
+    DSD_MEMSET(g_opts, 0, sizeof(*g_opts));
+    DSD_MEMSET(g_state, 0, sizeof(*g_state));
     g_return_requests = 0;
-    g_opts.trunk_enable = 1;
-    g_opts.trunk_hangtime = hang_s;
-    g_opts.trunk_tune_group_calls = 1;
-    g_state.p25_cc_freq = 851000000;
+    g_opts->trunk_enable = 1;
+    g_opts->trunk_hangtime = hang_s;
+    g_opts->trunk_tune_group_calls = 1;
+    g_state->p25_cc_freq = 851000000;
     // The SM defers TDMA grants until the descrambler seed (WACN/SYSID/NAC) is known.
-    g_state.p2_wacn = 0x12345;
-    g_state.p2_sysid = 0x2A3;
-    g_state.p2_cc = 0x2B4;
-    g_state.trunk_chan_map[CH_SLOT0] = VC_FREQ_HZ;
-    g_state.trunk_chan_map[CH_SLOT1] = VC_FREQ_HZ;
-    g_state.p25_chan_tdma_explicit[1] = 2;
-    g_state.synctype = g_state.lastsynctype = DSD_SYNC_P25P2_POS;
+    g_state->p2_wacn = 0x12345;
+    g_state->p2_sysid = 0x2A3;
+    g_state->p2_cc = 0x2B4;
+    g_state->trunk_chan_map[CH_SLOT0] = VC_FREQ_HZ;
+    g_state->trunk_chan_map[CH_SLOT1] = VC_FREQ_HZ;
+    g_state->p25_chan_tdma_explicit[1] = 2;
+    g_state->synctype = g_state->lastsynctype = DSD_SYNC_P25P2_POS;
     at_ms(0U);
-    p25_sm_init_ctx(sm(), &g_opts, &g_state);
+    p25_sm_init_ctx(sm(), g_opts, g_state);
 }
 
 static void
@@ -114,7 +115,7 @@ begin(void) {
 
 static void
 deliver(p25_sm_event_t ev) {
-    p25_sm_event(sm(), &g_opts, &g_state, &ev);
+    p25_sm_event(sm(), g_opts, g_state, &ev);
 }
 
 /* A followed group call on @p slot: its grant and its MAC_PTT. */
@@ -178,12 +179,12 @@ store_call(int slot, dsd_call_kind kind, int tg, int src) {
         .ota_source_id = (uint64_t)src,
         .observed_m = dsd_decode_now_mono_s(),
     };
-    (void)dsd_call_state_observe(&g_state, &live, DSD_CALL_BOUNDARY_BEGIN);
+    (void)dsd_call_state_observe(g_state, &live, DSD_CALL_BOUNDARY_BEGIN);
 }
 
 static void
 tick(void) {
-    p25_sm_tick_ctx(sm(), &g_opts, &g_state);
+    p25_sm_tick_ctx(sm(), g_opts, g_state);
 }
 
 static int
@@ -222,6 +223,55 @@ expect(const char* what, int cond) {
         return 1;
     }
     return 0;
+}
+
+/* The trunk state machine's diagnostic log, in a private temp file for the case that reads it. */
+static char g_sm_log_path[DSD_TEST_PATH_MAX];
+
+static int
+open_sm_log(void) {
+    const int fd = dsd_test_mkstemp(g_sm_log_path, sizeof g_sm_log_path, "p25_teardown_sm_log");
+    if (fd < 0) {
+        return 0;
+    }
+    (void)dsd_close(fd);
+    DSD_SNPRINTF(g_opts->p25_sm_log_file, sizeof g_opts->p25_sm_log_file, "%s", g_sm_log_path);
+    return 1;
+}
+
+static void
+close_sm_log(void) {
+    dsd_p25_sm_log_close(g_opts);
+    g_opts->p25_sm_log_file[0] = '\0';
+    if (g_sm_log_path[0] != '\0') {
+        (void)remove(g_sm_log_path);
+        g_sm_log_path[0] = '\0';
+    }
+}
+
+/* Whether the log holds one channel_release line, and it names " slot=@p slot tg=@p tg src=@p src ". */
+static int
+logged_release_names(int slot, int tg, int src) {
+    if (g_opts->p25_sm_log_f != NULL) {
+        (void)fflush(g_opts->p25_sm_log_f);
+    }
+    FILE* fp = dsd_fopen_private(g_sm_log_path, "r");
+    if (fp == NULL) {
+        return 0;
+    }
+    char want[96];
+    DSD_SNPRINTF(want, sizeof want, " slot=%d tg=%d src=%d ", slot, tg, src);
+    int releases = 0;
+    int named = 0;
+    char line[4096];
+    while (fgets(line, sizeof line, fp) != NULL) {
+        if (strstr(line, "event=channel_release") != NULL) {
+            releases++;
+            named = strstr(line, want) != NULL;
+        }
+    }
+    (void)fclose(fp);
+    return releases == 1 && named;
 }
 
 /* Slot 0's call, followed and closed by its hangtime, with or without the hangtime's own updates. */
@@ -438,7 +488,10 @@ static int
 case_slot_only_then_the_countdown(int encrypted_update, int slot0_last) {
     int fail = 0;
     begin();
-    g_opts.trunk_tune_enc_calls = 1;
+    if (!open_sm_log()) {
+        return expect("SM log opened", 0);
+    }
+    g_opts->trunk_tune_enc_calls = 1;
     follow_call(0, 1000, 123);
     follow_call(1, 2000, 456);
     // The later of the two stops is the countdown's origin: slot 1 at 110 ms, or slot 0 at 600 ms.
@@ -450,6 +503,7 @@ case_slot_only_then_the_countdown(int encrypted_update, int slot0_last) {
     update_svc(0, 1000, encrypted_update ? 0x40 : P25_SM_SVC_UNKNOWN);
     end_pair(0, 1000, 1500U);
     fail |= expect("the pair gives up slot 0 while slot 1's gap is open", tuned() && !assigned(0) && assigned(1));
+    fail |= expect("the decoder's active slot moves to slot 1", g_state->p25_p2_active_slot == 1);
     const uint64_t deadline_ms = slot0_last ? 2600U : 2110U;
     at_ms(deadline_ms - 100U);
     tick();
@@ -457,6 +511,9 @@ case_slot_only_then_the_countdown(int encrypted_update, int slot0_last) {
     at_ms(deadline_ms + 100U);
     tick();
     fail |= expect("the hang countdown then releases", released());
+    fail |= expect("the countdown's release names slot 1, its talkgroup and its talker",
+                   logged_release_names(1, 2000, 456));
+    close_sm_log();
     return fail;
 }
 
@@ -523,9 +580,9 @@ case_second_end_after_the_companion_stopped(void) {
 static int
 case_slot_given_up_keeps_no_service_options(void) {
     slot0_in_hangtime_slot1_live();
-    g_state.dmr_so = 0x40;
+    g_state->dmr_so = 0x40;
     end_pair(0, 1000, 1500U);
-    return expect("a slot given up keeps no service options", tuned() && !assigned(0) && g_state.dmr_so == 0U);
+    return expect("a slot given up keeps no service options", tuned() && !assigned(0) && g_state->dmr_so == 0U);
 }
 
 /* A new call granted on the companion between the two ENDs: only slot 0 is given up. */
@@ -594,11 +651,11 @@ case_moved_call_leaves_no_service_options(void) {
     int fail = 0;
     begin();
     follow_call(0, 1000, 123);
-    g_state.dmr_so = 0x40;
+    g_state->dmr_so = 0x40;
     at_ms(100U);
     deliver(p25_sm_ev_group_grant(CH_SLOT1, VC_FREQ_HZ, 1000, 123, 0));
     fail |= expect("the call moved to slot 1", tuned() && assigned(1) && !assigned(0));
-    fail |= expect("the slot it left keeps no service options", g_state.dmr_so == 0U);
+    fail |= expect("the slot it left keeps no service options", g_state->dmr_so == 0U);
     return fail;
 }
 
@@ -725,7 +782,7 @@ case_mac_release(void) {
     int fail = 0;
     slot0_call_in_hangtime(1);
     at_ms(1400U);
-    p25_sm_emit_mac_release(&g_opts, &g_state, 0, dsd_decode_now_mono_s());
+    p25_sm_emit_mac_release(g_opts, g_state, 0, dsd_decode_now_mono_s());
     fail |= expect("a MAC Release clears the record", record(0) == -1);
     end_pair(0, 1000, 1500U);
     fail |= expect("ENDs after a MAC Release keep the carrier", tuned() && assigned(0));
@@ -739,7 +796,7 @@ static int
 case_individual_call(int kind) {
     int fail = 0;
     begin();
-    g_opts.trunk_tune_private_calls = 1;
+    g_opts->trunk_tune_private_calls = 1;
     deliver(p25_sm_ev_indiv_grant(CH_SLOT0, VC_FREQ_HZ, 700, kind == CALL_TELEPHONE ? 0 : 123, 0));
     deliver(kind == CALL_TELEPHONE ? p25_sm_ev_active_call_source_absent(0, 0, 700, 0, 0)
                                    : p25_sm_ev_ptt_call(0, 0, 700, 123, 0, 0));
@@ -774,7 +831,7 @@ case_call_came_and_went(void) {
     at_ms(1520U);
     store_call(0, DSD_CALL_KIND_GROUP_VOICE, 1000, 789);
     at_ms(1540U);
-    (void)dsd_call_state_end_ex(&g_state, 0U, dsd_decode_now_mono_s(), DSD_CALL_END_SYNC_LOSS);
+    (void)dsd_call_state_end_ex(g_state, 0U, dsd_decode_now_mono_s(), DSD_CALL_END_SYNC_LOSS);
     at_ms(1560U);
     facch_end(0, 1000, NET_ADDRESS);
     return expect("an END after another call came and went on the slot keeps the carrier", tuned() && assigned(0));
@@ -805,20 +862,20 @@ static int
 case_checking_start_clears_the_record(void) {
     int fail = 0;
     begin();
-    g_opts.receive.filters[DSD_RECEIVE_NAC].enabled = 1;
-    if (dsd_receive_set_parse(DSD_RECEIVE_NAC, "2B4", &g_opts.receive.filters[DSD_RECEIVE_NAC].allow, NULL, 0) != 0) {
+    g_opts->receive.filters[DSD_RECEIVE_NAC].enabled = 1;
+    if (dsd_receive_set_parse(DSD_RECEIVE_NAC, "2B4", &g_opts->receive.filters[DSD_RECEIVE_NAC].allow, NULL, 0) != 0) {
         return expect("NAC filter set", 0);
     }
-    g_state.p2_cc_verified = 1U;
-    g_state.p2_proven_nac = 0x2B4;
-    g_state.receive_codes_fresh_freq = VC_FREQ_HZ;
+    g_state->p2_cc_verified = 1U;
+    g_state->p2_proven_nac = 0x2B4;
+    g_state->receive_codes_fresh_freq = VC_FREQ_HZ;
     follow_call(0, 1000, 123);
     fail |= expect("the admitted call is followed", tuned() && sm()->slots[0].voice_active);
     hangtime(1000, 0, 100U, UPDATES_SLOT0);
     fail |= expect("its hangtime left the record", record(0) == 0);
     // The carrier's NAC is no longer proven: the policy is checking again.
-    g_state.p2_cc_verified = 0U;
-    g_state.p2_proven_nac = -1;
+    g_state->p2_cc_verified = 0U;
+    g_state->p2_proven_nac = -1;
     at_ms(1200U);
     deliver(p25_sm_ev_ptt_call(0, 1000, 0, 789, 1, 0));
     fail |= expect("a start the policy is still checking clears the record",
@@ -874,7 +931,7 @@ facch_pdu_prints(int payload[180], char* out, size_t capacity) {
     if (dsd_test_capture_stderr_begin(&cap, "p25_hangtime_teardown") != 0) {
         return 0;
     }
-    process_FACCH_MAC_PDU(&g_opts, &g_state, payload);
+    process_FACCH_MAC_PDU(g_opts, g_state, payload);
     (void)dsd_test_capture_stderr_end(&cap);
     return dsd_test_capture_stderr_read(&cap, out, capacity) == 0;
 }
@@ -883,8 +940,110 @@ facch_pdu_prints(int payload[180], char* out, size_t capacity) {
 static int
 ended_call_is(uint64_t epoch, uint8_t end_reason) {
     dsd_call_snapshot call;
-    return dsd_call_state_get(&g_state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED && call.epoch == epoch
+    return dsd_call_state_get(g_state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED && call.epoch == epoch
            && call.end_reason == end_reason;
+}
+
+/* A MAC_IDLE whose message is talkgroup @p tg's implicit grant update on @p channel. */
+static void
+idle_pdu(int payload[180], int channel, int tg) {
+    uint8_t mac[18] = {0};
+    mac[0] = 0x60; // MAC_IDLE
+    mac[1] = 0x42; // Group Voice Channel Grant Update - Implicit: channel, group, channel, group
+    mac[2] = mac[6] = (uint8_t)(channel >> 8);
+    mac[3] = mac[7] = (uint8_t)(channel & 0xFF);
+    mac[4] = mac[8] = (uint8_t)(tg >> 8);
+    mac[5] = mac[9] = (uint8_t)(tg & 0xFF);
+    facch_payload(payload, mac);
+}
+
+/* The companion's MAC_IDLE carries the implicit grant update for its own call. The IDLE keeps that grant but ends the
+   wait for its voice, as the state machine already rules (issue #747, P25_SM_UNIFIED_CORE
+   test_tdma_idle_ends_voice_with_newer_grant): once the companion's hangtime is over it holds nothing, so slot 0's
+   teardown releases the carrier; inside that hangtime only slot 0 is given up. */
+static int
+case_companion_idle_keeps_its_grant(int inside_its_hangtime) {
+    int fail = 0;
+    begin_with_hangtime(1.0f);
+    follow_call(0, 1000, 123);
+    follow_call(1, 2000, 456);
+    int payload[180];
+    const uint32_t seq_before = sm()->slots[1].grant_seq;
+    at_ms(100U);
+    g_state->currentslot = 1;
+    idle_pdu(payload, CH_SLOT1, 2000);
+    process_FACCH_MAC_PDU(g_opts, g_state, payload);
+    g_state->currentslot = 0;
+    fail |= expect("the companion's IDLE ended its transmission and kept its grant",
+                   assigned(1) && !sm()->slots[1].voice_active && sm()->slots[1].grant_seq != seq_before
+                       && sm()->slots[1].acquire_ended == 1);
+    at_ms(inside_its_hangtime ? 300U : 900U);
+    deliver(p25_sm_ev_hangtime(0));
+    end_pair(0, 1000, inside_its_hangtime ? 600U : 1500U);
+    if (inside_its_hangtime) {
+        return fail
+               | expect("inside the companion's hangtime only slot 0 is given up",
+                        tuned() && !assigned(0) && assigned(1));
+    }
+    return fail | expect("after the companion's hangtime the teardown releases", released());
+}
+
+/* The companion's call is in a crypto classification inside its budget (encryption lockout on, its gap long over):
+   only slot 0 is given up. */
+static int
+case_companion_classifying(void) {
+    int fail = 0;
+    begin_with_hangtime(1.0f);
+    follow_call(0, 1000, 123);
+    follow_call(1, 2000, 456);
+    at_ms(100U);
+    deliver(p25_sm_ev_idle(1));
+    at_ms(900U);
+    deliver(p25_sm_ev_hangtime(0));
+    at_ms(1400U);
+    p25_sm_emit_crypto_pending(g_opts, g_state, 1);
+    fail |=
+        expect("the companion's call is classifying", g_state->p25_crypto_state[1] == DSD_P25_CRYPTO_ENCRYPTED_PENDING
+                                                          && sm()->slots[1].crypto_attempt_m > 0.0);
+    end_pair(0, 1000, 1500U);
+    fail |= expect("a classifying companion keeps the carrier", tuned() && !assigned(0) && assigned(1));
+    return fail;
+}
+
+/* A MAC Release on a slot that holds no followed assignment stamps its stop, but that is no conversation gap: slot 0's
+   teardown releases the carrier. */
+static int
+case_mac_release_on_an_unassigned_companion(void) {
+    begin();
+    follow_call(0, 1000, 123);
+    at_ms(100U);
+    p25_sm_emit_mac_release(g_opts, g_state, 1, dsd_decode_now_mono_s());
+    hangtime(1000, 0, 200U, UPDATES_SLOT0);
+    end_pair(0, 1000, 1500U);
+    return expect("a MAC Release on an unassigned companion does not hold the teardown", released());
+}
+
+/* A source-less update long after the slot's conversation and the wait its hangtime update began ran out (the
+   companion kept the carrier) is the slot's next call: the old transmission's record goes, and ENDs then leave the
+   new assignment in place. */
+static int
+case_update_after_the_conversation(void) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    follow_call(1, 2000, 456);
+    hangtime(1000, 0, 100U, UPDATES_SLOT0);
+    for (uint64_t ms = 300U; ms <= 9900U; ms += 300U) {
+        at_ms(ms);
+        deliver(p25_sm_ev_active_call(1, 2000, 0, 456, 1, 0));
+    }
+    fail |= expect("the record outlived the hangtime while its wait stood", record(0) == 0);
+    at_ms(10000U);
+    update(0, 1000);
+    fail |= expect("an update after the conversation and its wait clears the record", record(0) == -1 && assigned(0));
+    end_pair(0, 1000, 10100U);
+    fail |= expect("ENDs after it leave slot 0's assignment in place", tuned() && assigned(0));
+    return fail;
 }
 
 /* Through the real FACCH handlers: a MAC_HANGTIME whose message is the call's own implicit grant update, then the
@@ -894,17 +1053,17 @@ static int
 case_through_the_facch_handlers(void) {
     int fail = 0;
     begin();
-    g_state.currentslot = 0;
+    g_state->currentslot = 0;
     follow_call(0, 1000, 123);
     dsd_call_snapshot call;
-    const uint64_t epoch = dsd_call_state_get(&g_state, 0U, &call) > 0 ? call.epoch : 0U;
+    const uint64_t epoch = dsd_call_state_get(g_state, 0U, &call) > 0 ? call.epoch : 0U;
     fail |= expect("the followed call opened", epoch != 0U && call.phase == DSD_CALL_PHASE_ACTIVE);
     int payload[180];
     const uint32_t seq_before = sm()->slots[0].grant_seq;
     at_ms(100U);
     hangtime_pdu(payload, 1000);
-    process_FACCH_MAC_PDU(&g_opts, &g_state, payload);
-    const uint8_t end_reason = dsd_call_state_get(&g_state, 0U, &call) > 0 ? call.end_reason : 0U;
+    process_FACCH_MAC_PDU(g_opts, g_state, payload);
+    const uint8_t end_reason = dsd_call_state_get(g_state, 0U, &call) > 0 ? call.end_reason : 0U;
     fail |= expect("the hangtime closed the call and its update was accepted",
                    !sm()->slots[0].voice_active && sm()->slots[0].grant_seq != seq_before && record(0) == 0
                        && ended_call_is(epoch, end_reason));
@@ -923,55 +1082,6 @@ case_through_the_facch_handlers(void) {
     return fail;
 }
 
-/* The trunk state machine's diagnostic log, in a private temp file for the case that reads it. */
-static char g_sm_log_path[DSD_TEST_PATH_MAX];
-
-static int
-open_sm_log(void) {
-    const int fd = dsd_test_mkstemp(g_sm_log_path, sizeof g_sm_log_path, "p25_teardown_sm_log");
-    if (fd < 0) {
-        return 0;
-    }
-    (void)dsd_close(fd);
-    DSD_SNPRINTF(g_opts.p25_sm_log_file, sizeof g_opts.p25_sm_log_file, "%s", g_sm_log_path);
-    return 1;
-}
-
-static void
-close_sm_log(void) {
-    dsd_p25_sm_log_close(&g_opts);
-    g_opts.p25_sm_log_file[0] = '\0';
-    if (g_sm_log_path[0] != '\0') {
-        (void)remove(g_sm_log_path);
-        g_sm_log_path[0] = '\0';
-    }
-}
-
-/* Whether the log holds one channel_release line, and it names " slot=@p slot tg=@p tg src=@p src ". */
-static int
-logged_release_names(int slot, int tg, int src) {
-    if (g_opts.p25_sm_log_f != NULL) {
-        (void)fflush(g_opts.p25_sm_log_f);
-    }
-    FILE* fp = dsd_fopen_private(g_sm_log_path, "r");
-    if (fp == NULL) {
-        return 0;
-    }
-    char want[96];
-    DSD_SNPRINTF(want, sizeof want, " slot=%d tg=%d src=%d ", slot, tg, src);
-    int releases = 0;
-    int named = 0;
-    char line[4096];
-    while (fgets(line, sizeof line, fp) != NULL) {
-        if (strstr(line, "event=channel_release") != NULL) {
-            releases++;
-            named = strstr(line, want) != NULL;
-        }
-    }
-    (void)fclose(fp);
-    return releases == 1 && named;
-}
-
 /* The channel_release line names the slot whose FACCH END pair released the carrier, its talkgroup and its talker,
    though the decoder's active-slot hint names the other slot and the return clears it (as the engine's does): after
    main's END-first pair, and after the teardown that followed a hangtime. */
@@ -986,7 +1096,7 @@ case_release_log_names_the_slot_that_left(int after_hangtime) {
     if (after_hangtime) {
         hangtime(0, 2000, 100U, UPDATES_SLOT1);
     }
-    g_state.p25_p2_active_slot = 0;
+    g_state->p25_p2_active_slot = 0;
     end_pair(1, 2000, after_hangtime ? 1500U : 300U);
     fail |= expect("slot 1's pair released the carrier", released());
     fail |= expect("the release names slot 1, its talkgroup and its talker", logged_release_names(1, 2000, 456));
@@ -996,6 +1106,14 @@ case_release_log_names_the_slot_that_left(int after_hangtime) {
 
 int
 main(void) {
+    g_opts = calloc(1, sizeof(*g_opts));
+    g_state = calloc(1, sizeof(*g_state));
+    if (g_opts == NULL || g_state == NULL) {
+        free(g_opts);
+        free(g_state);
+        DSD_FPRINTF(stderr, "FAIL: fixture allocation\n");
+        return 1;
+    }
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){
         .tune_to_freq_request = test_tune_request,
         .tune_to_cc_request = test_tune_request,
@@ -1015,7 +1133,11 @@ main(void) {
         fail |= case_slot_only_then_the_countdown(flag, 0);
         fail |= case_slot_only_then_the_countdown(flag, 1);
         fail |= case_release_log_names_the_slot_that_left(flag);
+        fail |= case_companion_idle_keeps_its_grant(flag);
     }
+    fail |= case_companion_classifying();
+    fail |= case_mac_release_on_an_unassigned_companion();
+    fail |= case_update_after_the_conversation();
     fail |= case_release_at_one_reading();
     fail |= case_count_restarts_after_update();
     fail |= case_count_restarts_after_update_at_its_reading();
@@ -1044,7 +1166,9 @@ main(void) {
     fail |= case_checking_start_clears_the_record();
     fail |= case_through_the_facch_handlers();
     dsd_decode_clock_use_system();
-    dsd_state_ext_free_all(&g_state);
+    dsd_state_ext_free_all(g_state);
+    free(g_opts);
+    free(g_state);
     if (fail) {
         DSD_FPRINTF(stderr, "FAILED\n");
         return 1;
