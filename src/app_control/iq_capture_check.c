@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "iq_capture_check_internal.h"
 
 /* What the sidecar's own text says of its data file: how many object keys name it, and whether the one value is a

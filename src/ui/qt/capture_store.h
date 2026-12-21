@@ -37,7 +37,6 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
-#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -205,7 +204,7 @@ class CaptureStore : public QObject {
     QString m_root;
     quint64 m_generation = 0;
     /* The latest listing asked for, read by the worker so a listing a later one replaced is never scanned. */
-    std::shared_ptr<std::atomic<quint64>> m_latestListing = std::make_shared<std::atomic<quint64>>(0);
+    std::shared_ptr<std::atomic<quint64>> m_latestListing;
     int m_nextRequest = 0;
     bool m_watching = false;
     QString m_livePath;

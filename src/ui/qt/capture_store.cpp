@@ -23,6 +23,7 @@
 #include <QVariant>
 #include <Qt>
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <dsd-neo/app_control/iq_capture_check.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -428,7 +429,8 @@ CaptureStore::captureRoots(const QStringList& recordingRoots) {
 CaptureStore::CaptureStore(const QStringList& recordingRoots, const QString& stateDir, QObject* parent)
     : QObject(parent), m_roots(captureRoots(recordingRoots)), m_stateDir(stateDir), m_freeSpace(volume_free_bytes),
       m_wall([]() { return realtimeMSecsSinceEpoch(); }),
-      m_mono([]() { return static_cast<qint64>(dsd_realtime_mono_ms()); }), m_worker(new QObject) {
+      m_mono([]() { return static_cast<qint64>(dsd_realtime_mono_ms()); }), m_worker(new QObject),
+      m_latestListing(std::make_shared<std::atomic<quint64>>(0)) {
     m_worker->moveToThread(&m_thread);
     connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
     m_thread.setObjectName(QStringLiteral("capture-store"));
