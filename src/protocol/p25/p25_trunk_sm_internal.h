@@ -40,6 +40,13 @@ int p25_sm_emit_ptt_call_metadata(dsd_opts* opts, dsd_state* state, int slot, in
 void p25_sm_note_conventional_activity(const dsd_opts* opts, const dsd_state* state, int slot, uint32_t target);
 
 /**
+ * A Phase 1 Call Termination for the call its terminator just ended: the site released the channel
+ * (TIA-102.AABF-D 7.3.8). Leaves the FDMA voice channel ("lcw-call-termination") unless voice is live on it or an
+ * assignment accepted since awaits its voice. Returns 1 when the release was requested, 0 when nothing was done.
+ */
+int p25_sm_release_on_call_termination(dsd_opts* opts, dsd_state* state);
+
+/**
  * Apply a per-slot MAC Release boundary without releasing a retained carrier.
  */
 void p25_sm_emit_mac_release(dsd_opts* opts, dsd_state* state, int slot, double observed_m);

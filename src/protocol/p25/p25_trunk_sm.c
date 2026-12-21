@@ -9406,6 +9406,17 @@ p25_sm_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* 
     do_release(ctx, opts, state, reason ? reason : "explicit-release", 1);
 }
 
+int
+p25_sm_release_on_call_termination(dsd_opts* opts, dsd_state* state) {
+    p25_sm_ctx_t* ctx = p25_sm_get_ctx();
+    const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[0];
+    if (ctx->state != P25_SM_TUNED || ctx->vc_is_tdma || slot_ctx->voice_active || p25_voice_slot_epoch_active(slot_ctx)
+        || p25_slot_awaiting_voice(slot_ctx)) {
+        return 0;
+    }
+    return do_release(ctx, opts, state, "lcw-call-termination", 1);
+}
+
 void
 p25_sm_abandon_carrier(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason) {
     if (!ctx) {
