@@ -895,40 +895,66 @@ still_tuned(const char* label) {
     return expect_true(label, g_return_requests == 0 && p25_sm_get_ctx()->state == P25_SM_TUNED);
 }
 
+/* A heap-allocated decoder pair for a case, zeroed. 1 when both were allocated. */
+static int
+alloc_fixture(dsd_opts** opts, dsd_state** state) {
+    *opts = calloc(1, sizeof(**opts));
+    *state = calloc(1, sizeof(**state));
+    if (*opts == NULL || *state == NULL) {
+        free(*opts);
+        free(*state);
+        *opts = NULL;
+        *state = NULL;
+        DSD_FPRINTF(stderr, "fixture allocation failed\n");
+        return 0;
+    }
+    return 1;
+}
+
+static void
+free_fixture(dsd_opts* opts, dsd_state* state) {
+    free(opts);
+    free(state);
+}
+
 /* A Call Termination in the TDULC that ended the followed call, naming that call's checked talker: the site released
    the channel (TIA-102.AABF-D 7.3.8), so the receiver leaves it at once; its repeats change nothing more. */
 static int
 test_call_termination_for_the_ended_call_releases(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (!alloc_fixture(&opts, &state)) {
+        return 1;
+    }
     int rc = 0;
-    rc |= expect_true("ct: learnable checked call", start_learnable_call(&opts, &state) != 0U);
-    run_call_termination_at(&opts, &state, 0x4F, 0x010203U, 100000U);
+    rc |= expect_true("ct: learnable checked call", start_learnable_call(opts, state) != 0U);
+    run_call_termination_at(opts, state, 0x4F, 0x010203U, 100000U);
     rc |= expect_true("ct: the channel is left at once",
                       g_return_requests == 1 && p25_sm_get_ctx()->state == P25_SM_ON_CC);
-    rc |= expect_eq_int("ct: for the Call Termination", logged_releases(&opts, "lcw-call-termination"), 1);
-    run_call_termination_at(&opts, &state, 0x4F, 0x010203U, 100000U + P25P1_TDULC_DIBITS);
+    rc |= expect_eq_int("ct: for the Call Termination", logged_releases(opts, "lcw-call-termination"), 1);
+    run_call_termination_at(opts, state, 0x4F, 0x010203U, 100000U + P25P1_TDULC_DIBITS);
     rc |= expect_eq_int("ct: its repeat changes nothing more", g_return_requests, 1);
 
     // The first copy lost to Reed-Solomon, the next one back to back read: it still speaks for the call it ended.
-    rc |= expect_true("ct lost first: learnable checked call", start_learnable_call(&opts, &state) != 0U);
+    rc |= expect_true("ct lost first: learnable checked call", start_learnable_call(opts, state) != 0U);
     g_rs_hard_result = 1;
     g_rs_soft_result = 1;
-    run_call_termination_at(&opts, &state, 0x4F, 0x010203U, 100000U);
+    run_call_termination_at(opts, state, 0x4F, 0x010203U, 100000U);
     g_rs_hard_result = 0;
     rc |= still_tuned("ct lost first: the lost copy did nothing");
-    run_call_termination_at(&opts, &state, 0x4F, 0x010203U, 100000U + P25P1_TDULC_DIBITS);
+    run_call_termination_at(opts, state, 0x4F, 0x010203U, 100000U + P25P1_TDULC_DIBITS);
     rc |= expect_eq_int("ct lost first: the next copy releases", g_return_requests, 1);
 
     // The three network addresses release as before.
     static const uint32_t network[3] = {0x000000U, 0xFFFFFDU, 0xFFFFFFU};
     for (int i = 0; i < 3; i++) {
-        rc |= expect_true("ct network: learnable checked call", start_learnable_call(&opts, &state) != 0U);
-        run_call_termination_at(&opts, &state, 0x4F, network[i], 100000U);
+        rc |= expect_true("ct network: learnable checked call", start_learnable_call(opts, state) != 0U);
+        run_call_termination_at(opts, state, 0x4F, network[i], 100000U);
         rc |= expect_eq_int("ct network: released", g_return_requests, 1);
-        rc |= expect_eq_int("ct network: as a network release", logged_releases(&opts, "lcw-network-release"), 1);
+        rc |= expect_eq_int("ct network: as a network release", logged_releases(opts, "lcw-network-release"), 1);
     }
-    close_followed_call_fixture(&opts, &state);
+    close_followed_call_fixture(opts, state);
+    free_fixture(opts, state);
     return rc;
 }
 
@@ -936,109 +962,133 @@ test_call_termination_for_the_ended_call_releases(void) {
    the rest set up as in the releasing case. */
 static int
 test_call_termination_refusals(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (!alloc_fixture(&opts, &state)) {
+        return 1;
+    }
     int rc = 0;
     // Another address.
-    rc |= expect_true("ct other: learnable checked call", start_learnable_call(&opts, &state) != 0U);
-    run_call_termination_at(&opts, &state, 0x4F, 0x010204U, 100000U);
+    rc |= expect_true("ct other: learnable checked call", start_learnable_call(opts, state) != 0U);
+    run_call_termination_at(opts, state, 0x4F, 0x010204U, 100000U);
     rc |= still_tuned("ct other address: kept");
 
     // The call's source is doubted (two radios heard under it).
-    const uint64_t epoch = start_learnable_call(&opts, &state);
+    const uint64_t epoch = start_learnable_call(opts, state);
     rc |= expect_true("ct doubted: doubt noted",
-                      epoch != 0U && dsd_call_state_note_source_doubt(&state, 0U, epoch, 1) == 1);
-    run_call_termination_at(&opts, &state, 0x4F, 0x010203U, 100000U);
+                      epoch != 0U && dsd_call_state_note_source_doubt(state, 0U, epoch, 1) == 1);
+    run_call_termination_at(opts, state, 0x4F, 0x010203U, 100000U);
     rc |= still_tuned("ct doubted source: kept");
 
     // The link control only the soft-erasure retry recovered.
-    rc |= expect_true("ct soft: learnable checked call", start_learnable_call(&opts, &state) != 0U);
+    rc |= expect_true("ct soft: learnable checked call", start_learnable_call(opts, state) != 0U);
     g_rs_hard_result = 1;
     g_rs_soft_result = 0;
-    run_call_termination_at(&opts, &state, 0x4F, 0x010203U, 100000U);
+    run_call_termination_at(opts, state, 0x4F, 0x010203U, 100000U);
     g_rs_hard_result = 0;
     g_rs_soft_result = 1;
     rc |= still_tuned("ct soft-recovered: kept");
 
     // The explicit-MFID format (SF 0).
-    rc |= expect_true("ct sf0: learnable checked call", start_learnable_call(&opts, &state) != 0U);
-    run_call_termination_at(&opts, &state, 0x0F, 0x010203U, 100000U);
+    rc |= expect_true("ct sf0: learnable checked call", start_learnable_call(opts, state) != 0U);
+    run_call_termination_at(opts, state, 0x0F, 0x010203U, 100000U);
     rc |= still_tuned("ct SF 0: kept");
 
     // A TDULC that ended no call and repeats no end (a later transmission's terminator).
-    rc |= expect_true("ct later: learnable checked call", start_learnable_call(&opts, &state) != 0U);
-    processTDU(&opts, &state);
-    run_call_termination_at(&opts, &state, 0x4F, 0x010203U, 100000U + 50000U);
+    rc |= expect_true("ct later: learnable checked call", start_learnable_call(opts, state) != 0U);
+    processTDU(opts, state);
+    run_call_termination_at(opts, state, 0x4F, 0x010203U, 100000U + 50000U);
     rc |= still_tuned("ct later TDULC: kept");
 
     // The same link control in an LDU1: it ends no call.
-    rc |= expect_true("ct ldu1: learnable checked call", start_learnable_call(&opts, &state) != 0U);
-    processTDU(&opts, &state);
+    rc |= expect_true("ct ldu1: learnable checked call", start_learnable_call(opts, state) != 0U);
+    processTDU(opts, state);
     uint8_t lcw[72];
     const uint8_t ct[7] = {0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03};
     lcw_from_octets(lcw, 0x4F, 0x00, ct);
-    p25_lcw(&opts, &state, lcw, 0);
+    p25_lcw(opts, state, lcw, 0);
     rc |= still_tuned("ct in an LDU1: kept");
 
     // A header opened another call on the carrier since: the TDULC's end is not that call's.
-    rc |= expect_true("ct header: learnable checked call", start_learnable_call(&opts, &state) != 0U);
-    processTDU(&opts, &state);
-    rc |= expect_true("ct header: the header opens a call", seed_active_call(&state, 0x1234, 0x010203, 0x00));
-    run_call_termination_at(&opts, &state, 0x4F, 0x010203U, 100000U + P25P1_TDU_DIBITS);
+    rc |= expect_true("ct header: learnable checked call", start_learnable_call(opts, state) != 0U);
+    processTDU(opts, state);
+    rc |= expect_true("ct header: the header opens a call", seed_active_call(state, 0x1234, 0x010203, 0x00));
+    run_call_termination_at(opts, state, 0x4F, 0x010203U, 100000U + P25P1_TDU_DIBITS);
     rc |= still_tuned("ct header-only call since: kept");
 
     // A new call granted on the channel between the TDU that ended the call and the TDULC back to back after it: it
     // awaits its voice.
-    rc |= expect_true("ct grant: learnable checked call", start_learnable_call(&opts, &state) != 0U);
-    processTDU(&opts, &state);
+    rc |= expect_true("ct grant: learnable checked call", start_learnable_call(opts, state) != 0U);
+    processTDU(opts, state);
     p25_sm_event_t grant = p25_sm_ev_group_grant(0x100A, 852125000, 0x2345, 0x040506, 0);
-    p25_sm_event(p25_sm_get_ctx(), &opts, &state, &grant);
+    p25_sm_event(p25_sm_get_ctx(), opts, state, &grant);
     rc |= expect_true("ct grant: the new call awaits its voice",
                       p25_sm_get_ctx()->slots[0].grant_active && p25_sm_get_ctx()->slots[0].acquire_ended == 0);
-    run_call_termination_at(&opts, &state, 0x4F, 0x010203U, 100000U + P25P1_TDU_DIBITS);
+    run_call_termination_at(opts, state, 0x4F, 0x010203U, 100000U + P25P1_TDU_DIBITS);
     rc |= still_tuned("ct a call awaited since: kept");
-    close_followed_call_fixture(&opts, &state);
+
+    // A data call granted on the channel between the TDU and the TDULC back to back after it (data calls followed).
+    rc |= expect_true("ct data grant: learnable checked call", start_learnable_call(opts, state) != 0U);
+    opts->trunk_tune_data_calls = 1;
+    processTDU(opts, state);
+    p25_sm_event_t data_grant = p25_sm_ev_group_data_grant(0x100A, 852125000, 0x2345, 0x040506, 0);
+    p25_sm_event(p25_sm_get_ctx(), opts, state, &data_grant);
+    rc |= expect_true("ct data grant: the data call is assigned",
+                      p25_sm_get_ctx()->slots[0].grant_active && p25_sm_get_ctx()->slots[0].data_call);
+    run_call_termination_at(opts, state, 0x4F, 0x010203U, 100000U + P25P1_TDU_DIBITS);
+    rc |= still_tuned("ct a data call granted since: kept");
+    opts->trunk_tune_data_calls = 0;
+    close_followed_call_fixture(opts, state);
+    free_fixture(opts, state);
     return rc;
 }
 
 /* A source no check passed is not the talker the rule needs. */
 static int
 test_call_termination_unchecked_source(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (!alloc_fixture(&opts, &state)) {
+        return 1;
+    }
     int rc = 0;
-    rc |= expect_true("ct unchecked: fixture", reset_followed_call_fixture(&opts, &state));
+    rc |= expect_true("ct unchecked: fixture", reset_followed_call_fixture(opts, state));
     dsd_call_snapshot call;
     rc |= expect_true("ct unchecked: the source is not learnable",
-                      dsd_call_state_get(&state, 0U, &call) > 0 && call.ota_source_id == 0x123456U
-                          && !dsd_call_state_source_learnable(&state, &call));
+                      dsd_call_state_get(state, 0U, &call) > 0 && call.ota_source_id == 0x123456U
+                          && !dsd_call_state_source_learnable(state, &call));
     g_return_requests = 0;
-    run_call_termination_at(&opts, &state, 0x4F, 0x123456U, 100000U);
+    run_call_termination_at(opts, state, 0x4F, 0x123456U, 100000U);
     rc |= still_tuned("ct unchecked source: kept");
-    close_followed_call_fixture(&opts, &state);
+    close_followed_call_fixture(opts, state);
+    free_fixture(opts, state);
     return rc;
 }
 
 /* Conventional decoding (no trunk following) leaves nothing to release. */
 static int
 test_call_termination_conventional(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (!alloc_fixture(&opts, &state)) {
+        return 1;
+    }
     int rc = 0;
-    dsd_state_ext_free_all(&state);
-    DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
-    state.synctype = DSD_SYNC_P25P1_POS;
-    state.lastsynctype = DSD_SYNC_P25P1_POS;
-    p25_sm_init_ctx(p25_sm_get_ctx(), &opts, &state);
+    dsd_state_ext_free_all(state);
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    DSD_MEMSET(state, 0, sizeof(*state));
+    state->synctype = DSD_SYNC_P25P1_POS;
+    state->lastsynctype = DSD_SYNC_P25P1_POS;
+    p25_sm_init_ctx(p25_sm_get_ctx(), opts, state);
     const uint8_t user[7] = {0x00, 0x00, 0x12, 0x34, 0x01, 0x02, 0x03};
     uint8_t lcw[72];
     lcw_from_octets(lcw, 0x00, 0x00, user);
-    p25_lcw(&opts, &state, lcw, 0);
+    p25_lcw(opts, state, lcw, 0);
     g_return_requests = 0;
-    run_call_termination_at(&opts, &state, 0x4F, 0x010203U, 100000U);
+    run_call_termination_at(opts, state, 0x4F, 0x010203U, 100000U);
     rc |= expect_eq_int("ct conventional: no return", g_return_requests, 0);
-    dsd_state_ext_free_all(&state);
+    dsd_state_ext_free_all(state);
+    free_fixture(opts, state);
     return rc;
 }
 
