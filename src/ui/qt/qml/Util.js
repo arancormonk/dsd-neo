@@ -1154,6 +1154,12 @@ function limitText(mb) {
     return mb > 0 ? sizeText(mb * 1e6) : qsTr("No limit")
 }
 
+// Issue #940: an I/Q capture limit, in MiB as the decoder takes it: "512 MiB", "1 GiB".
+function iqLimitText(mb) {
+    var n = Number(mb) || 0
+    return n >= 1024 && n % 1024 === 0 ? qsTr("%1 GiB").arg(n / 1024) : qsTr("%1 MiB").arg(n)
+}
+
 // A count with the locale's digit grouping: "1,204".
 function countText(n) {
     return Number(n || 0).toLocaleString(Qt.locale(), "f", 0)

@@ -44,6 +44,44 @@ ModalSheet {
     property string squelchStoreError: ""
     signal settingRequested(string key, var value)
     signal clearSavedSquelchRequested()
+    // Issue #940: Record I/Q (an IqRecorder), null where nothing records; the
+    // row's link opens the Captures screen.
+    property var iqRecorder: null
+    signal capturesRequested()
+    readonly property var iqStore: iqRecorder ? iqRecorder.store : null
+    readonly property bool iqLimitReached: !!iqStore && iqStore.liveLimitBytes > 0 && iqStore.liveBytes >= iqStore.liveLimitBytes
+    // The Record I/Q row's helper line: what the capture is doing, else why
+    // it cannot record, else what it does.
+    readonly property string iqStatus: {
+        var r = sheet.iqRecorder;
+        if (!r)
+            return "";
+        if (r.recording && sheet.iqLimitReached)
+            return qsTr("Limit reached (%1). Listening goes on; turn this off to finish the file.").arg(r.limitText);
+        if (r.recording) {
+            var size = sheet.iqStore && sheet.iqStore.liveBytes >= 0 ? Util.sizeText(sheet.iqStore.liveBytes) : qsTr("0 kB");
+            return Util.fill(qsTr("Recording · %1 · %2 of %3"), [Util.playbackTimeText(sheet.iqStore ? sheet.iqStore.liveElapsedMs : 0),
+                                                                 size, r.limitText]);
+        }
+        if (r.phase === "ending")
+            return qsTr("Stopping the capture. The session restarts.");
+        if (r.busy)
+            return qsTr("Starting the capture. The session restarts.");
+        if (r.adoptedCapture)
+            return qsTr("Recording. It started before DSD-neo reopened: stop listening to end it.");
+        if (r.routeRefusal.length > 0)
+            return r.routeRefusal;
+        return qsTr("Saves this receiver's raw signal, up to %1, to replay later. Turning it on or off restarts the session.").arg(r.limitText);
+    }
+    readonly property string iqNote: {
+        var r = sheet.iqRecorder;
+        if (!r)
+            return "";
+        if (r.phase === "ended")
+            return r.endedReason.length > 0 ? qsTr("The capture stopped early: %1").arg(r.endedReason)
+                                            : qsTr("The decoder stopped the capture early. The file is kept.");
+        return r.notice;
+    }
     readonly property bool sessionRunning: decoderHost.running
     onSessionRunningChanged: {
         if (!sessionRunning) {
@@ -1448,6 +1486,42 @@ ModalSheet {
                 : qsTr("Used when NFM is chosen, which needs a width the DSP rate can filter.")
             color: Theme.textSecondary
             font.pixelSize: Theme.fontSize(12)
+        }
+    }
+
+    // ---- Record I/Q (issue #940) ----
+    Rectangle {
+        visible: sheet.iqRecorder !== null
+        width: parent.width
+        height: 1
+        color: Theme.divider
+    }
+    Column {
+        objectName: "radioIqSection"
+        visible: sheet.iqRecorder !== null
+        width: parent.width
+        spacing: 8
+        ToggleRow {
+            objectName: "radioIqRecord"
+            width: parent.width
+            title: qsTr("Record I/Q")
+            subtitle: sheet.iqStatus
+            note: sheet.iqNote
+            checked: !!sheet.iqRecorder && (sheet.iqRecorder.recording || sheet.iqRecorder.adoptedCapture
+                                             || (sheet.iqRecorder.busy && sheet.iqRecorder.phase !== "ending"))
+            enabled: !!sheet.iqRecorder && (sheet.iqRecorder.canRecord || sheet.iqRecorder.canStop)
+            onToggled: function (on) {
+                if (on)
+                    sheet.iqRecorder.record();
+                else
+                    sheet.iqRecorder.stop();
+            }
+        }
+        OutlineButton {
+            objectName: "radioIqCaptures"
+            width: parent.width
+            text: qsTr("View captures")
+            onClicked: sheet.capturesRequested()
         }
     }
 

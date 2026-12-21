@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+
+import QtQuick
+import QtQuick.Window
+import "Util.js" as Util
+
+// Issue #940: the I/Q captures Record I/Q made on this phone, newest first:
+// when each began, its centre, length, size and state. A capture is deleted
+// from its row, both files at once, and never while it is recording or a
+// Record attempt holds it. Nothing here deletes anything on its own.
+Item {
+    id: screen
+    signal closed
+
+    // The capture store (CaptureStore, "captures").
+    property var store: null
+    // What the open row menu and the delete confirmation are about.
+    property var subject: null
+    // The delete this screen asked for, 0 while none.
+    property int removeRequest: 0
+    property string notice: ""
+    property bool noticeProblem: false
+    // The last problem read out and how many have been, for tests.
+    property string announced: ""
+    property int announcements: 0
+
+    readonly property var rows: store ? store.captures || [] : []
+    readonly property bool listed: !!store && store.listed
+    readonly property bool empty: rows.length === 0
+
+    Keys.onEscapePressed: Navigation.back(screen.Window.window)
+    Keys.onBackPressed: Navigation.back(screen.Window.window)
+    onVisibleChanged: {
+        if (!visible)
+            return;
+        notice = "";
+        if (store)
+            store.refresh();
+        Qt.callLater(function () {
+            if (screen.visible && Navigation.allows(screen))
+                screen.forceActiveFocus();
+        });
+    }
+
+    function stateText(row) {
+        switch (row.state) {
+        case "complete":
+            return qsTr("Complete");
+        case "recording":
+            return qsTr("Recording");
+        case "pending":
+            return qsTr("Starting");
+        case "interrupted":
+            return qsTr("Interrupted: listening stopped before the file was finished");
+        case "partial":
+            return qsTr("Incomplete: one of its two files is missing");
+        case "notStarted":
+            return qsTr("Did not start: nothing was recorded");
+        default:
+            return qsTr("Unreadable: its description is damaged");
+        }
+    }
+    function rowTitle(row) {
+        return row.startedMs > 0 ? Util.clockText(row.startedMs, savedSystems.localDay) : row.id;
+    }
+    function rowText(row) {
+        var parts = [];
+        if (row.centerHz > 0)
+            parts.push(Util.fmtMhz(row.centerHz));
+        if (row.durationMs > 0)
+            parts.push(Util.playbackLengthText(row.durationMs));
+        parts.push(Util.sizeText(row.bytes));
+        if (row.limitReached === true)
+            parts.push(qsTr("limit reached"));
+        parts.push(screen.stateText(row));
+        return parts.join(" · ");
+    }
+    function usageText() {
+        var count = rows.length === 1 ? qsTr("1 capture") : qsTr("%1 captures").arg(Util.countText(rows.length));
+        var used = Util.sizeText(store.usedBytes) + " · " + count;
+        return store.freeBytes >= 0 ? Util.fill(qsTr("%1 · %2 free"), [used, Util.sizeText(store.freeBytes)]) : used;
+    }
+    function say(text, problem) {
+        notice = text;
+        noticeProblem = problem;
+        if (problem)
+            Navigation.announce(screen, noticeText, text);
+    }
+
+    function openRow(row) {
+        subject = row;
+        rowMenu.title = screen.rowTitle(row);
+        rowMenu.actions = [{
+            text: row.protected === true ? qsTr("Delete (recording now)") : qsTr("Delete capture"),
+            key: "delete",
+            destructive: true,
+            objectName: "captureActionDelete",
+            enabled: row.protected !== true
+        }];
+        rowMenu.open();
+    }
+    function askDelete(row) {
+        subject = row;
+        confirmDelete.title = qsTr("Delete the capture from %1?").arg(screen.rowTitle(row));
+        confirmDelete.message = qsTr("Both of its files, the samples and their description, are deleted from this phone. This can't be undone.");
+        confirmDelete.confirmText = qsTr("Delete capture");
+        confirmDelete.open();
+    }
+    function deleteConfirmed() {
+        if (!subject || !store)
+            return;
+        say("", false);
+        removeRequest = store.remove(subject.id);
+        subject = null;
+    }
+    function removeFinished(id, result) {
+        if (id !== removeRequest)
+            return;
+        removeRequest = 0;
+        if (result.ok)
+            say(qsTr("Capture deleted."), false);
+        else if (result.error === "protected")
+            say(qsTr("That capture is in use: it is recording, or about to. Stop it first."), true);
+        else if (result.error === "missing")
+            say(qsTr("That capture is gone already."), false);
+        else if (result.error === "other")
+            say(qsTr("That capture's folder holds other files, so it was left alone."), true);
+        else
+            say(qsTr("The capture couldn't be deleted. Try again."), true);
+    }
+
+    Connections {
+        target: screen.store
+        ignoreUnknownSignals: true
+        function onRemoveFinished(id, result) {
+            screen.removeFinished(id, result);
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.bg
+    }
+
+    Item {
+        id: header
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: Theme.screenPadding
+        height: 46
+
+        IconButton {
+            id: back
+            objectName: "capturesBack"
+            icon: "back"
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            onClicked: screen.closed()
+        }
+
+        ReadableText {
+            heading: true
+            anchors.left: back.right
+            anchors.leftMargin: 14
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            text: qsTr("I/Q captures")
+            font.family: Theme.sans
+            font.pixelSize: Theme.fontSize(22)
+            font.weight: Font.Bold
+            font.letterSpacing: -0.22
+            color: Theme.textPrimary
+            elide: Text.ElideRight
+        }
+    }
+
+    PlexFlickable {
+        id: scroll
+        objectName: "capturesScroll"
+        accessibleName: qsTr("I/Q captures")
+        anchors.top: header.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        contentHeight: content.height + 2 * Theme.screenPadding
+        clip: true
+
+        Column {
+            id: content
+            x: (parent.width - width) / 2
+            y: Theme.screenPadding
+            width: Math.min(Theme.formWidth, parent.width - 2 * Theme.screenPadding)
+            spacing: Theme.gap
+
+            ReadableText {
+                objectName: "capturesUsage"
+                width: parent.width
+                visible: !screen.empty || !screen.listed
+                text: !screen.listed ? qsTr("Counting captures…") : screen.usageText()
+                font.family: Theme.mono
+                font.pixelSize: Theme.fontSize(12)
+                color: Theme.textSubdued
+                wrapMode: Text.Wrap
+            }
+
+            ReadableText {
+                objectName: "capturesAway"
+                width: parent.width
+                visible: !!screen.store && screen.store.storageAway
+                text: qsTr("Shared storage isn't available, so the captures on it aren't listed. New captures go to the app's own storage until it's back.")
+                wrapMode: Text.Wrap
+                font.family: Theme.sans
+                font.pixelSize: Theme.fontSize(13)
+                color: Theme.alert
+                Accessible.role: Accessible.AlertMessage
+            }
+
+            ReadableText {
+                id: noticeText
+                objectName: "capturesNotice"
+                width: parent.width
+                visible: text.length > 0
+                text: screen.notice
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.family: Theme.sans
+                font.pixelSize: Theme.fontSize(13)
+                color: screen.noticeProblem ? Theme.alert : Theme.textSecondary
+                Accessible.role: !reachable ? Accessible.Pane : (screen.noticeProblem ? Accessible.AlertMessage : Accessible.StaticText)
+            }
+
+            UiPanel {
+                objectName: "capturesList"
+                width: parent.width
+                visible: !screen.empty
+                height: rowColumn.height
+
+                Column {
+                    id: rowColumn
+                    width: parent.width
+
+                    Repeater {
+                        model: screen.rows
+                        DisclosureRow {
+                            required property var modelData
+                            required property int index
+                            objectName: "captureRow" + index
+                            title: screen.rowTitle(modelData)
+                            subtitle: screen.rowText(modelData)
+                            subtitleColor: modelData.state === "complete" || modelData.state === "recording" || modelData.state === "pending"
+                                ? Theme.textSubdued : Theme.alert
+                            showDivider: index + 1 < screen.rows.length
+                            onTapped: screen.openRow(modelData)
+                        }
+                    }
+                }
+            }
+
+            // Where the files are, and what they carry: a capture names the
+            // receiver it came from (D4).
+            ReadableText {
+                objectName: "capturesWhere"
+                width: parent.width
+                visible: !screen.empty && !!screen.store && screen.store.rootPath.length > 0
+                text: qsTr("Each capture is a folder with a .iq file and its .iq.json description, in %1. dsd-neo replays one with --iq-replay. The description names the receiver it came from, such as the dongle's serial or the rtl_tcp server.").arg(screen.store ? screen.store.rootPath : "")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.family: Theme.sans
+                font.pixelSize: Theme.fontSize(12)
+                color: Theme.textSubdued
+            }
+
+            // First use, and after everything was deleted: say how captures get here.
+            Column {
+                objectName: "capturesEmpty"
+                width: parent.width
+                visible: screen.empty && screen.listed
+                topPadding: 48
+                spacing: 8
+
+                ReadableText {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    text: qsTr("No I/Q captures yet")
+                    font.family: Theme.sans
+                    font.pixelSize: Theme.fontSize(16)
+                    font.weight: Font.DemiBold
+                    color: Theme.textSecondary
+                    wrapMode: Text.Wrap
+                }
+
+                ReadableText {
+                    objectName: "capturesEmptyDetail"
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    text: qsTr("While a saved system plays from an RTL-SDR, rtl_tcp or Airspy receiver, open Radio and turn on Record I/Q. The receiver's raw signal is saved here, to replay later.")
+                    font.family: Theme.sans
+                    font.pixelSize: Theme.fontSize(13)
+                    color: Theme.textSubdued
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+    }
+
+    ActionMenu {
+        id: rowMenu
+        objectName: "capturesRowMenu"
+        onTriggered: function (index) {
+            if (actions[index].key === "delete")
+                screen.askDelete(screen.subject);
+        }
+    }
+
+    ConfirmDialog {
+        id: confirmDelete
+        objectName: "capturesDeleteConfirm"
+        destructive: true
+        onConfirmed: screen.deleteConfirmed()
+    }
+}

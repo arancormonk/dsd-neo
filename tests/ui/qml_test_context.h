@@ -125,6 +125,7 @@
 #include "auto_start_policy.h"
 #include "call_history_filter.h"
 #include "call_history_model.h"
+#include "capture_store.h"
 #include "decode_mode_flag.h"
 #include "decoder_host.h"
 #include "diagnostics_log.h"
@@ -8470,6 +8471,9 @@ class Setup : public QObject {
         prefs[QStringLiteral("recordUnknownOnly")] = false;
         prefs[QStringLiteral("recordingLimitMb")] = 1000;
         prefs[QStringLiteral("recordingLimitChoices")] = QVariantList({250, 500, 1000, 2000, 5000, 0});
+        /* Issue #940: the I/Q capture limit at AppPrefs' default, with its choices. */
+        prefs[QStringLiteral("iqCaptureMaxMb")] = 1024;
+        prefs[QStringLiteral("iqCaptureLimitChoices")] = QVariantList({256, 512, 1024, 2048});
         /* Issue #756: the analog pause hold off, as AppPrefs' default, with its choices. */
         prefs[QStringLiteral("analogMaxGapMs")] = 200;
         prefs[QStringLiteral("analogMaxGapChoices")] = QVariantList({200, 500, 1000, 2000, 3000, 5000, 10000});
@@ -8568,6 +8572,9 @@ class Setup : public QObject {
         metrics[QStringLiteral("airspy")] = QVariantMap();
         // The receiver the session runs on, as the Qt start path names it; none at rest.
         metrics[QStringLiteral("radioSource")] = QVariantMap();
+        /* Issue #940: no I/Q capture asked. */
+        metrics[QStringLiteral("iqCaptureActive")] = false;
+        metrics[QStringLiteral("iqCapturePath")] = QString();
         metrics[QStringLiteral("tunerGainText")] = QStringLiteral("auto");
         /* Issue #936: the input level at rest: no reading, no warning, nothing said. */
         metrics[QStringLiteral("inputLevelState")] = QStringLiteral("none");
@@ -9159,6 +9166,12 @@ class Setup : public QObject {
         ctx->setContextProperty(QStringLiteral("scanListStarter"), starter);
         m_scan_list_starter = starter;
         ctx->setContextProperty(QStringLiteral("sessionArgs"), session_args);
+        // Issue #940: the I/Q capture store over the test's own data folder, as qt_ui.cpp's wire_captures() makes it.
+        auto* captures = new dsd_qt::CaptureStore({dsd_qt::json_store_root() + QStringLiteral("/Call recordings")},
+                                                  dsd_qt::json_store_root(), engine);
+        session_args->setCaptureAdmission(
+            [captures](const QString& path, int maxMb) { return captures->admit(path, maxMb); });
+        ctx->setContextProperty(QStringLiteral("captures"), captures);
         ctx->setContextProperty(QStringLiteral("appVersionText"), QStringLiteral("0.0.0-test"));
         // Issue #580: the backup model's surface, recorded rather than run.
         m_backup = new BackupRecorder(engine);

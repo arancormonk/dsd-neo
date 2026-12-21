@@ -151,6 +151,8 @@ qt_add_resources(
         qml/CallRecordingPlayer.qml
         qml/DetectionRecordingsSheet.qml
         qml/CallRecordingsScreen.qml
+        qml/CapturesScreen.qml # Issue #940
+        qml/IqRecorder.qml # Issue #940
         qml/PlexComboBox.qml
         qml/PlexCheckBox.qml
         qml/PlexInput.qml
@@ -315,6 +317,10 @@ set_property(
     PROPERTY
         DSD_QT_FOUNDATION_QML_TESTS
             "${PROJECT_SOURCE_DIR}/tests/ui/qml/tst_scan_list_screen.qml"
+            "${PROJECT_SOURCE_DIR}/tests/ui/qml/tst_iq_recorder.qml" # Issue #940
+            "${PROJECT_SOURCE_DIR}/tests/ui/qml/tst_radio_iq_record.qml"
+            "${PROJECT_SOURCE_DIR}/tests/ui/qml/tst_captures_screen.qml"
+            "${PROJECT_SOURCE_DIR}/tests/ui/qml/tst_main_iq_record.qml"
             "${PROJECT_SOURCE_DIR}/tests/ui/qml/tst_home_scan_lists.qml"
             "${PROJECT_SOURCE_DIR}/tests/ui/qml/tst_monitor_scan_target.qml"
             "${PROJECT_SOURCE_DIR}/tests/ui/qml/tst_monitor_compact.qml"

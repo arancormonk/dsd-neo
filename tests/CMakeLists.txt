@@ -7375,6 +7375,9 @@ if(DSD_ENABLE_QT_UI)
             ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
+            # Issue #940: the I/Q capture store Main and the Captures screen read, and its pair check.
+            ${PROJECT_SOURCE_DIR}/src/ui/qt/capture_store.cpp
+            ${PROJECT_SOURCE_DIR}/src/app_control/iq_capture_check.c
             # WP-S1: production persistence/generator and starter.
             ${PROJECT_SOURCE_DIR}/src/ui/qt/decryption_profiles_model.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_lists_model.cpp
@@ -7416,6 +7419,7 @@ if(DSD_ENABLE_QT_UI)
                 Qt6::QuickTest
                 dsd-neo_proto_p25 # WP-F2 CFVA formatting
                 dsd-neo_core
+                dsd-neo_io_iq # Issue #940: the capture store's pair check
                 dsd-neo_proto_dmr
         )
         target_compile_definitions(
@@ -7520,6 +7524,10 @@ if(DSD_ENABLE_QT_UI)
                 document_picker
                 file_browser
                 dmr_channels
+                iq_recorder # Issue #940
+                radio_iq_record
+                captures_screen
+                main_iq_record
         )
             string(TOUPPER "${_case}" _case_upper)
             add_test(

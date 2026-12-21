@@ -99,6 +99,8 @@ Item {
     // sheets are siblings of it, so they stay live.
     // Main supplies the session sheet; standalone hosts keep a local fallback.
     property var sharedRadioSheet: null
+    // Issue #940: Record I/Q for the sheet this screen makes when none is shared.
+    property var iqRecorder: null
     readonly property var radioSheet: sharedRadioSheet || localRadioLoader.item
     readonly property bool sheetOpen: (radioSheet !== null && radioSheet.visible) || goToSheet.visible || confirmExplore.visible
 
@@ -1585,7 +1587,9 @@ Item {
         id: localRadioLoader
         anchors.fill: parent
         active: screen.sharedRadioSheet === null
-        sourceComponent: RadioSheet {}
+        sourceComponent: RadioSheet {
+            iqRecorder: screen.iqRecorder
+        }
     }
 
     // ---- Explore from here, confirmed ----

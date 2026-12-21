@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+
+import QtQuick
+import QtTest
+
+// Issue #940: the Radio sheet's Record I/Q row. It says what the capture does,
+// or why it cannot record, turns Record and Stop into the recorder's calls,
+// and links to the captures; a sheet with no recorder has no row.
+Item {
+    width: 420
+    height: 1400
+
+    Loader {
+        id: loader
+        anchors.fill: parent
+        source: uiDir + "/RadioSheet.qml"
+    }
+
+    QtObject {
+        id: fakeStore
+        property real liveBytes: -1
+        property real liveElapsedMs: 0
+        property real liveLimitBytes: 0
+    }
+
+    QtObject {
+        id: fakeRecorder
+        property var store: fakeStore
+        property string phase: "idle"
+        property bool recording: false
+        property bool busy: false
+        property bool adoptedCapture: false
+        property bool canRecord: true
+        property bool canStop: false
+        property string routeRefusal: ""
+        property string notice: ""
+        property string endedReason: ""
+        property string limitText: "1 GiB"
+        property int records: 0
+        property int stops: 0
+        function record() {
+            records += 1;
+            return true;
+        }
+        function stop() {
+            stops += 1;
+            return true;
+        }
+    }
+
+    TestCase {
+        name: "RadioIqRecord"
+        when: windowShown
+
+        readonly property var sheet: loader.item
+
+        function init() {
+            verify(sheet !== null, "RadioSheet must load");
+            testContext.setHostRunning(true);
+            fakeRecorder.phase = "idle";
+            fakeRecorder.recording = false;
+            fakeRecorder.busy = false;
+            fakeRecorder.adoptedCapture = false;
+            fakeRecorder.canRecord = true;
+            fakeRecorder.canStop = false;
+            fakeRecorder.routeRefusal = "";
+            fakeRecorder.notice = "";
+            fakeRecorder.endedReason = "";
+            fakeRecorder.records = 0;
+            fakeRecorder.stops = 0;
+            fakeStore.liveBytes = -1;
+            fakeStore.liveElapsedMs = 0;
+            fakeStore.liveLimitBytes = 0;
+            sheet.iqRecorder = fakeRecorder;
+            sheet.open();
+        }
+
+        function cleanup() {
+            if (sheet) {
+                sheet.visible = false;
+                sheet.iqRecorder = null;
+            }
+            testContext.setHostRunning(false);
+        }
+
+        function row() {
+            var found = findChild(sheet, "radioIqRecord");
+            verify(found !== null, "the Record I/Q row is there");
+            return found;
+        }
+
+        function test_no_recorder_no_row() {
+            sheet.iqRecorder = null;
+            verify(!findChild(sheet, "radioIqSection").visible, "a sheet nothing records from has no row");
+        }
+
+        function test_idle_says_what_it_does_and_records() {
+            var r = row();
+            verify(r.visible && r.enabled && !r.checked);
+            compare(r.subtitle, "Saves this receiver's raw signal, up to 1 GiB, to replay later. Turning it on or off restarts the session.");
+            compare(r.Accessible.role, Accessible.Switch);
+            compare(r.Accessible.name, "Record I/Q");
+            r.activate();
+            compare(fakeRecorder.records, 1, "on asks the recorder to record");
+            compare(fakeRecorder.stops, 0);
+        }
+
+        function test_refusal_disables_with_its_reason() {
+            fakeRecorder.canRecord = false;
+            fakeRecorder.routeRefusal = "A scan can't be recorded: the restart that starts a capture would lose its place.";
+            var r = row();
+            verify(!r.enabled, "disabled");
+            compare(r.subtitle, fakeRecorder.routeRefusal);
+            r.activate();
+            compare(fakeRecorder.records, 0, "a disabled row asks nothing");
+        }
+
+        function test_recording_shows_time_size_and_limit_then_stops() {
+            fakeRecorder.phase = "recording";
+            fakeRecorder.recording = true;
+            fakeRecorder.canRecord = false;
+            fakeRecorder.canStop = true;
+            fakeStore.liveBytes = 45600000;
+            fakeStore.liveElapsedMs = 83000;
+            fakeStore.liveLimitBytes = 1073741824;
+            var r = row();
+            verify(r.checked && r.enabled);
+            compare(r.subtitle, "Recording · 1:23 · 46 MB of 1 GiB");
+            r.activate();
+            compare(fakeRecorder.stops, 1, "off asks the recorder to stop");
+            fakeStore.liveBytes = 1073741824;
+            compare(r.subtitle, "Limit reached (1 GiB). Listening goes on; turn this off to finish the file.");
+        }
+
+        function test_busy_and_ended_states() {
+            fakeRecorder.phase = "restarting";
+            fakeRecorder.busy = true;
+            fakeRecorder.canRecord = false;
+            var r = row();
+            verify(r.checked && !r.enabled, "starting reads on, and waits");
+            compare(r.subtitle, "Starting the capture. The session restarts.");
+            fakeRecorder.phase = "ending";
+            verify(!r.checked);
+            compare(r.subtitle, "Stopping the capture. The session restarts.");
+            fakeRecorder.phase = "ended";
+            fakeRecorder.busy = false;
+            fakeRecorder.canRecord = true;
+            fakeRecorder.endedReason = "I/Q capture stopped: the device rate changed.";
+            compare(r.note, "The capture stopped early: I/Q capture stopped: the device rate changed.");
+            fakeRecorder.endedReason = "";
+            compare(r.note, "The decoder stopped the capture early. The file is kept.");
+            fakeRecorder.phase = "idle";
+            fakeRecorder.notice = "Not enough free storage.";
+            compare(r.note, "Not enough free storage.");
+        }
+
+        function test_adopted_capture_is_shown_not_stopped() {
+            fakeRecorder.adoptedCapture = true;
+            fakeRecorder.canRecord = false;
+            var r = row();
+            verify(r.checked && !r.enabled);
+            compare(r.subtitle, "Recording. It started before DSD-neo reopened: stop listening to end it.");
+        }
+
+        function test_view_captures_link() {
+            var asked = 0;
+            var count = function () {
+                asked += 1;
+            };
+            sheet.capturesRequested.connect(count);
+            var link = findChild(sheet, "radioIqCaptures");
+            verify(link !== null && link.visible);
+            link.clicked();
+            compare(asked, 1);
+            sheet.capturesRequested.disconnect(count);
+        }
+    }
+}
