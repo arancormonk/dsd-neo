@@ -4090,6 +4090,15 @@ struct dsd_state {
      * A state an earlier run used keeps that run's decode-domain stamps, which no rebase reaches, so a run moves the
      * decode clock onto an I/Q replay's capture clock only on a fresh one (dsd_engine_decode_clock_enter_replay()). */
     uint8_t engine_fresh;
+    /* The rate samplesPerSymbol and symbolCenter are expressed at, in Hz; 0 reads as 48000
+       (dsd_state_symbol_timing_rate(), issue #1027). initState(), a decode preset and a manual selector (-m2, -m3,
+       -m4) write base values, in 48 kHz units, and no option scales them for a rate: -s, a config's file rate and the
+       setup wizard only set the rate. The input's open carries the timing from this rate to the one the input runs
+       at (openAudioInDevice() for a PCM input, Pulse or a symbol capture; a radio stream's start,
+       dsd_symbol_follow_stream_rate(), for a radio input), and every rescale keeps it current (dsd_state_rescale_symbol_timing()), so a state an embedding host
+       uses for another session is converted from where its last session left it. Scan snapshots carry the timing,
+       never this. */
+    int symbol_timing_rate_hz;
     /* 1 when initState() could not allocate a buffer decoding needs (the rolling dibit and DMR payload buffers, the
      * audio output buffers, the vocoder parameters): the state is safe to freeState() but not to run, and every
      * frontend that starts a decoder refuses (apps/dsd-cli/main.c, the Android nativeInit). */
@@ -5005,11 +5014,19 @@ dsd_state_push_minmax_window(dsd_state* state, int requested_window, float min_v
     state->max = (float)(state->maxbuf_sum / (double)window);
 }
 
+/** @brief The rate the symbol timing of @p state is expressed at (dsd_state::symbol_timing_rate_hz): 48000 for a
+ * state that records none, and for NULL. */
+static inline int
+dsd_state_symbol_timing_rate(const dsd_state* state) {
+    return (state && state->symbol_timing_rate_hz > 0) ? state->symbol_timing_rate_hz : 48000;
+}
+
 /**
  * @brief Rescale symbol timing state between two effective PCM rates.
  *
  * This helper updates only timing-related state. Callers that also need analog
- * filter coefficients rebuilt should do that separately.
+ * filter coefficients rebuilt should do that separately. It records @p new_rate_hz
+ * as the rate the timing is at (dsd_state::symbol_timing_rate_hz).
  *
  * @param state Decoder state to update.
  * @param old_rate_hz Previous effective PCM rate.
@@ -5027,6 +5044,7 @@ dsd_state_rescale_symbol_timing(dsd_state* state, int old_rate_hz, int new_rate_
     if (new_rate_hz <= 0) {
         new_rate_hz = old_rate_hz;
     }
+    state->symbol_timing_rate_hz = new_rate_hz; /* the rate the timing is at from here on, changed or not */
     if (old_rate_hz == new_rate_hz) {
         return;
     }

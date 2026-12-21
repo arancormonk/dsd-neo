@@ -331,8 +331,14 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   bound.
 
 - Set sample rate: `-s <rate>` (WAV/TCP/UDP; 48k or 96k typical), a whole number from 8000 to 192000 Hz; a rate
-  outside is refused (it used to be moved to the nearer bound without a word). A WAV file's header rate holds for that
-  file only:
+  outside is refused (it used to be moved to the nearer bound without a word). It is the rate of file, stdin, TCP and
+  UDP audio, wherever it stands on the command line: PulseAudio captures at 48 kHz and a radio input runs at its
+  demodulator's rate, so `-s` does not move either one's symbol timing (it used to, and DMR on Pulse with `-s 96000`
+  never synchronized). The decoder's starting symbol timing is set once, when the input opens, for the rate that
+  input runs at: a WAV whose header gives another rate than `-s` (`-s 11025` on a 48 kHz file) starts on the header's,
+  and a radio input or an I/Q replay on its output rate (Auto on a 24 kHz output started the hunt on the 2400
+  symbols/s profile, and found DMR or P25 only once the hunt had rotated there).
+  A WAV file's header rate holds for that file only:
   an input switch away from it (Input > Switch source in the terminal UI) opens the next file, UDP or TCP input at the
   `-s` rate again (Pulse opens at its own capture rate, as at startup).
 - The analog outputs always run at 48 kHz: the analog and source monitor (local audio, the UDP analog stream, and
@@ -1533,6 +1539,15 @@ Android session whose saved extra arguments carry one refuses to start the same 
 - M17: `-fz` (radio); `-fU` (M17 UDP/IP frame)
 - NXDN48: `-fi` (6.25 kHz)
 - NXDN96: `-fn` (12.5 kHz)
+- When several `-f` options are given the last one sets the decoders, and a mode with one symbol rate starts on its
+  own symbol timing whatever came before it: `-fi -fs` is DMR on DMR's timing (it used to keep NXDN48's 20 samples
+  per symbol at 48 kHz, where DMR never synchronized). Auto and `-ft` span several symbol rates and have no starting
+  timing of their own. They keep the one chosen before them when one of their decoders runs at it: `-f2 -fa -mq`
+  starts the hunt on the 6000 profile and `-fi -fa` on the 2400 one, at any input rate at which the profiles differ
+  in whole samples per symbol (at a 12 kHz output 4800 and 6000 symbols/s both come to 2 or 3 samples, and the hunt
+  starts on 4800). When none does (`-fi -ft`, `-fT -fa`) they start on the 4800 default. NXDN96 runs at 4800 symbols/s and starts there like DMR (10 samples per
+  symbol at 48 kHz); it used to start on NXDN48's timing, where `-fn` on an audio file never synchronized. `-fn -fa`
+  therefore starts Auto on the 4800 profile; use `-fi -fa` for the 2400 one.
   With `-T` on an NXDN Type-C system (NXDN48 or NXDN96), the decoder keeps to the site whose control channel it chose:
   the site information (SITE_INFO or SRV_INFO) heard while no call is followed names it, and only that site's messages
   set the site shown and, on a DFA site, the base and step channel frequencies are counted from. Messages naming other
@@ -3182,7 +3197,11 @@ setting, shown apart from what is received, and it is off by default: then the o
 - Modulation optimizations: `-ma` (auto), `-mc` (C4FM), `-mg` (GFSK), `-mq` (QPSK), `-m2` (P25p2 QPSK 6000 sps),
   `-m3` (the C4FM demodulator with P25p2 sync at its own timing, 10 samples per symbol at 48 kHz, locks the
   demodulator; it turns no decoder on, and a later `-f2` sets the 6000 sps timing again and keeps the lock), `-m4`
-  (P25p2 6000 sps timing, all optimizations, no lock). Each takes exactly one letter: any other value (another letter,
+  (P25p2 6000 sps timing, all optimizations, no lock). The timing `-m2`, `-m3` and `-m4` choose is scaled to the
+  input's rate when it opens, like a preset's (`-m2 -fa -s 96000` on a 96 kHz file starts on 16 samples per symbol,
+  as its 48 kHz form starts on 8). The last timing choice wins: a later preset with one symbol rate sets its own
+  (`-m3 -f2` starts on the 6000 timing, `-m2 -fs` on DMR's), while Auto and `-ft` keep the manual one, as above.
+  Each takes exactly one letter: any other value (another letter,
   an empty one, or more than one character) is refused (exit code 1) before it changes a setting, as is a `-x` value
   other than one of `x`, `r`, `d` or `z`.
   - `-mc`, `-mg` and `-mq` lock the demodulator, and the lock holds on either side of a `-f` preset: `-mq -f1` and

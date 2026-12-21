@@ -4902,6 +4902,9 @@ live_scanner_start_rtl_if_needed(dsd_opts* opts, dsd_state* state) {
         }
         opts->rtl_started = 1;
         opts->rtl_needs_restart = 0;
+        /* The starting symbol timing, base values in 48 kHz units, goes to the output rate the stream started on
+           before frame sync first reads it (issue #1027): the rate frame sync reads, through the same hook. */
+        dsd_symbol_follow_stream_rate(state, (int)dsd_rtl_stream_metrics_hook_output_rate_hz());
         /* The decoder writes its gate at its first settle: a channel the open ran closed (a tune of its own was
            outstanding) opens then (issue #899). */
         dsd_engine_receiver_gate_due();

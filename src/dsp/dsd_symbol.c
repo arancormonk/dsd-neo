@@ -1064,6 +1064,15 @@ dsd_symbol_note_timing_rate(int rate_hz) {
 #endif
 }
 
+void
+dsd_symbol_follow_stream_rate(dsd_state* state, int rate_hz) {
+    if (!state || rate_hz <= 0) {
+        return;
+    }
+    dsd_state_rescale_symbol_timing(state, dsd_state_symbol_timing_rate(state), rate_hz);
+    dsd_symbol_note_timing_rate(rate_hz);
+}
+
 #ifdef USE_RADIO
 enum {
     RTL_STREAM_OUTPUT_FSK_DISCRIMINATOR_LOCAL = 1,

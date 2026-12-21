@@ -1622,7 +1622,11 @@ dsd_opts_current_input_timing_rate(const dsd_opts* opts) {
         case AUDIO_IN_STDIN:
         case AUDIO_IN_WAV:
         case AUDIO_IN_UDP:
-        case AUDIO_IN_TCP: return dsd_opts_effective_input_rate(opts);
+        case AUDIO_IN_TCP:
+        /* A symbol capture's pacing and rate readout are in the configured rate too, whatever input a config apply
+           has named since (issue #1027). */
+        case AUDIO_IN_SYMBOL_BIN:
+        case AUDIO_IN_SYMBOL_FLT: return dsd_opts_effective_input_rate(opts);
         default: break;
     }
 

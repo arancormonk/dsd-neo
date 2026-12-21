@@ -4943,6 +4943,104 @@ test_config_without_decode_keeps_file_timing(void) {
     return rc;
 }
 
+/* Issue #1027: a config that names a decode mode and no file input, applied to a session on a PCM input or a symbol
+   capture, leaves the symbol timing right for the rate that runs. The stage runs the preset, which writes 48 kHz
+   values or none: restating NXDN48 or P25 Phase 2 over a 96 kHz input halved its timing, and a mode-only change to one
+   of them started it on half the samples per symbol. A mode the config leaves as it was, on a session timed for it,
+   keeps the session's timing exactly; any other mode with one symbol rate starts on its own at the running rate; a
+   multi-rate mode keeps the session's (a tuned call's too). */
+static int
+test_mode_only_config_times_the_mode_for_the_rate(void) {
+    static const struct {
+        const char* tag;
+        int session_mode; /* dsdneoUserDecodeMode, as an int so the rows read in order without padding */
+        int sps;
+        int center;
+        int config_mode;
+        int want_sps;
+        int want_center;
+        int want_jitter; /* 5: the session's timing was put back whole; -1: a preset's was set */
+    } k_rows[] = {
+        /* each of these left a 48 kHz value on the 96 kHz input */
+        {"NXDN48 restated", DSDCFG_MODE_NXDN48, 40, 17, DSDCFG_MODE_NXDN48, 40, 17, 5},
+        {"P25p2 restated", DSDCFG_MODE_P25P2, 16, 7, DSDCFG_MODE_P25P2, 16, 7, 5},
+        {"dPMR restated", DSDCFG_MODE_DPMR, 40, 18, DSDCFG_MODE_DPMR, 40, 18, 5},
+        {"DMR to NXDN48", DSDCFG_MODE_DMR, 20, 8, DSDCFG_MODE_NXDN48, 40, 18, -1},
+        {"DMR to P25p2", DSDCFG_MODE_DMR, 20, 8, DSDCFG_MODE_P25P2, 16, 6, -1},
+        {"DMR to NXDN96", DSDCFG_MODE_DMR, 20, 9, DSDCFG_MODE_NXDN96, 20, 8, -1},
+        {"NXDN48 to DMR", DSDCFG_MODE_NXDN48, 40, 18, DSDCFG_MODE_DMR, 20, 8, -1},
+        /* a mode restated over a timing that is not its own (-m3's under P25 Phase 2, which a config's demod key
+           may release) takes its own, at the running rate; it took the preset's 48 kHz value */
+        {"P25p2 restated over another timing", DSDCFG_MODE_P25P2, 20, 8, DSDCFG_MODE_P25P2, 16, 6, -1},
+        /* controls: these kept the timing before, and do */
+        {"DMR restated", DSDCFG_MODE_DMR, 20, 9, DSDCFG_MODE_DMR, 20, 9, 5},
+        {"AUTO restated on a tuned TDMA call", DSDCFG_MODE_AUTO, 16, 6, DSDCFG_MODE_AUTO, 16, 6, 5},
+        {"NXDN48 to AUTO", DSDCFG_MODE_NXDN48, 40, 18, DSDCFG_MODE_AUTO, 40, 18, 5},
+    };
+
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof(dsdneoUserConfig));
+    dsd_test_temp_cwd cwd;
+    if (!opts || !state || !cfg || dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_config_mode_timing") != 0) {
+        free(opts);
+        free(state);
+        free(cfg);
+        return expect_true("mode timing fixture and temp directory", 0);
+    }
+    rc |= write_pcm16_wav("voice.wav", 96000U, 8U);
+    for (int capture = 0; capture <= 1; capture++) {
+        for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
+            char tag[128];
+            DSD_SNPRINTF(tag, sizeof tag, "mode timing, %s%s", k_rows[i].tag, capture ? " (symbol capture)" : "");
+            init_test_context(opts, state);
+            (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "voice.wav");
+            rc |= expect_int(tag, dsd_app_drain_cmds(opts, state), 1);
+            rc |= expect_int(tag, dsd_opts_effective_input_rate(opts), 96000);
+            if (capture) {
+                /* A paced .bin capture runs at the same configured rate; its pace is the timing over that rate. */
+                closeAudioInDevice(opts);
+                opts->audio_in_type = AUDIO_IN_SYMBOL_BIN;
+                DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "capture.bin");
+            }
+            (void)dsd_apply_decode_mode_preset((dsdneoUserDecodeMode)k_rows[i].session_mode,
+                                               DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+            state->samplesPerSymbol = k_rows[i].sps;
+            state->symbolCenter = k_rows[i].center;
+            state->jitter = 5;
+
+            DSD_MEMSET(cfg, 0, sizeof *cfg);
+            cfg->has_mode = 1;
+            cfg->decode_mode = (dsdneoUserDecodeMode)k_rows[i].config_mode;
+            rc |= expect_true(tag, dsd_app_command_apply_config(cfg) > 0);
+            rc |= expect_int(tag, dsd_app_drain_cmds(opts, state), 1);
+            rc |= expect_int(tag, dsd_app_command_test_last_failed(), 0);
+            rc |= expect_int(tag, (int)dsd_infer_decode_mode_preset_exact(opts), k_rows[i].config_mode);
+            rc |= expect_int(tag, dsd_opts_current_input_timing_rate(opts), 96000);
+            if (state->samplesPerSymbol != k_rows[i].want_sps || state->symbolCenter != k_rows[i].want_center
+                || state->jitter != k_rows[i].want_jitter) {
+                DSD_FPRINTF(stderr, "FAIL: %s: %d/%d jitter %d, want %d/%d jitter %d\n", tag, state->samplesPerSymbol,
+                            state->symbolCenter, state->jitter, k_rows[i].want_sps, k_rows[i].want_center,
+                            k_rows[i].want_jitter);
+                rc |= 1;
+            }
+            if (capture) {
+                opts->audio_in_type = AUDIO_IN_PULSE;
+            } else {
+                closeAudioInDevice(opts);
+            }
+            freeState(state);
+        }
+    }
+    (void)remove("voice.wav");
+    rc |= expect_int("mode timing temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    free(opts);
+    free(state);
+    free(cfg);
+    return rc;
+}
+
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
 /* An output that cannot follow the new input's policy fails the command with its own toast, and the input that opened
    stays (issue #634): it is the input now, whatever the output does. */
@@ -19009,6 +19107,33 @@ test_replay_patch_leaving_an_unstartable_input(void) {
     rc |= expect_replay_patch_refused("replay source file", opts, state,
                                       "Config not applied: [input] file_path is no file a running session opens",
                                       DSDCFG_INPUT_PULSE);
+    freeState(state);
+
+    /* The merged-input check itself answering (cfg_check_merged_input()), past the file, stream and IF checks: a
+       sourceless patch over a saved TCP input that carries a value a config could not hold whole (a C caller's
+       snapshot of a host name longer than its field). The merge takes the mark, so the saved [input] could not be
+       written, and the patch is refused whole with the reason. */
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_TCP;
+    DSD_SNPRINTF(held.tcp_host, sizeof held.tcp_host, "%s", "127.0.0.1");
+    held.tcp_port = 7355;
+    init_replay_holding(opts, state, fake_ctx, &held);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_unholdable = DSD_USER_CONFIG_UNHOLDABLE_TCP_HOST;
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_YSF;
+    rc |= submit_config(opts, state, &cfg, "replay unholdable tcp host");
+    rc |= expect_replay_patch_refused("replay unholdable tcp host", opts, state,
+                                      "is longer than a config can hold (see log)", DSDCFG_INPUT_TCP);
+    rc |= expect_contains("replay unholdable tcp host: the toast names the [input]", state->ui_msg,
+                          "Config not applied: [input] ");
+    DSD_MEMSET(&saved, 0, sizeof saved);
+    (void)dsd_user_config_retained_input(state, &saved);
+    rc |=
+        expect_true("replay unholdable tcp host: the saved [input] holds no such mark",
+                    saved.input_unholdable == 0U && strcmp(saved.tcp_host, "127.0.0.1") == 0 && saved.tcp_port == 7355);
     freeState(state);
 
     /* B26: a saved file input holding a refused rtl_serial beside an RTL-SDR frequency; source = "rtl" alone. */
@@ -39185,6 +39310,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_config_dash_file_path_refused();
     rc |= test_config_stereo_wav_says_why();
     rc |= test_config_without_decode_keeps_file_timing();
+    rc |= test_mode_only_config_times_the_mode_for_the_rate();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_config_apply_pulse_device_is_a_new_stream();
     rc |= test_pulse_device_names_whole();

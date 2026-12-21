@@ -10361,8 +10361,10 @@ test_bootstrap_config_file_rate_survives_cli_provoice_preset(void) {
                     opts->wav_sample_rate, dsd_opts_effective_input_rate(opts));
         test_rc = 1;
     }
-    if (state->samplesPerSymbol != 10 || state->symbolCenter != 4) {
-        DSD_FPRINTF(stderr, "expected ProVoice timing to rescale to 10/4 at 96 kHz, got sps=%d center=%d\n",
+    /* In 48 kHz units until the file opens, which carries it to 10/4 at 96 kHz (issue #1027; the open is in
+       test_start_symbol_timing_controls()). */
+    if (state->samplesPerSymbol != 5 || state->symbolCenter != 2) {
+        DSD_FPRINTF(stderr, "expected ProVoice's base timing 5/2 before the open, got sps=%d center=%d\n",
                     state->samplesPerSymbol, state->symbolCenter);
         test_rc = 1;
     }
@@ -10532,9 +10534,11 @@ test_m2_low_rate_preserves_p25p2_profile(void) {
         DSD_FPRINTF(stderr, "standalone -m2 did not retain the manual P25p2 QPSK mode\n");
         test_rc = 1;
     }
-    if (state->samplesPerSymbol != 2 || state->symbolCenter != 0
+    /* The base timing: the input's open carries it to 2/0 at 11025 Hz (issue #1027;
+       test_start_symbol_timing_controls()). The default input here is Pulse, which runs it as it is. */
+    if (state->samplesPerSymbol != 8 || state->symbolCenter != 3
         || state->sps_hunt_idx != DSD_FRAME_SYNC_SPS_PROFILE_6000_4) {
-        DSD_FPRINTF(stderr, "expected low-rate -m2 timing/profile 2/0/%d, got %d/%d/%d\n",
+        DSD_FPRINTF(stderr, "expected -m2 base timing/profile 8/3/%d, got %d/%d/%d\n",
                     DSD_FRAME_SYNC_SPS_PROFILE_6000_4, state->samplesPerSymbol, state->symbolCenter,
                     state->sps_hunt_idx);
         test_rc = 1;
@@ -10587,8 +10591,10 @@ test_standalone_m3_marks_manual_p25p2_c4fm_path(void) {
         DSD_FPRINTF(stderr, "standalone -m3 did not retain the manual P25p2 C4FM mode\n");
         test_rc = 1;
     }
-    if (state->samplesPerSymbol != 20 || state->symbolCenter != 8) {
-        DSD_FPRINTF(stderr, "expected standalone -m3 timing to rescale to 20/8 at 96 kHz, got sps=%d center=%d\n",
+    /* -s does not move the timing: Pulse, the input here, captures at 48 kHz (issue #1027). A file at 96 kHz opens at
+       20/8 (test_start_symbol_timing_controls()). */
+    if (state->samplesPerSymbol != 10 || state->symbolCenter != 4) {
+        DSD_FPRINTF(stderr, "expected standalone -m3 timing 10/4 on Pulse, got sps=%d center=%d\n",
                     state->samplesPerSymbol, state->symbolCenter);
         test_rc = 1;
     }
@@ -10637,8 +10643,10 @@ test_m3_override_survives_file_rate_rescale_after_f2(void) {
                     dsd_opts_effective_input_rate(opts));
         test_rc = 1;
     }
-    if (state->samplesPerSymbol != 20 || state->symbolCenter != 8) {
-        DSD_FPRINTF(stderr, "expected -m3 timing override to rescale to 20/8 at 96 kHz, got sps=%d center=%d\n",
+    /* The -m3 timing, in 48 kHz units until an input at 96 kHz opens and carries it to 20/8 (issue #1027;
+       test_start_symbol_timing_controls()). */
+    if (state->samplesPerSymbol != 10 || state->symbolCenter != 4) {
+        DSD_FPRINTF(stderr, "expected the -m3 timing override 10/4 before the open, got sps=%d center=%d\n",
                     state->samplesPerSymbol, state->symbolCenter);
         test_rc = 1;
     }
@@ -10647,6 +10655,513 @@ test_m3_override_survives_file_rate_rescale_after_f2(void) {
     free(opts);
     free(state);
     return test_rc;
+}
+
+/* Issue #1027: the starting symbol timing follows the input that runs. The parse and a loaded config leave the timing
+   in 48 kHz units, on the last single-rate preset's own values, and the input's open converts it once to the rate it
+   runs at. The cases below read the timing where the decoder first does: after openAudioInDevice() for an input that
+   is a file here, and after the parse for Pulse and the radio inputs, which the open does not convert. */
+enum start_timing_input {
+    START_TIMING_NO_FILE = 0, /* the command line names its own input (Pulse, a radio): read after the parse */
+    START_TIMING_PCM,         /* a headerless .pcm file, at the configured rate */
+    START_TIMING_WAV,         /* a .wav whose header says `file_rate_hz` */
+    START_TIMING_RRC,         /* an M17 .rrc file: 48 kHz whatever is configured */
+    START_TIMING_SYM,         /* a float symbol capture (.sym): paced and shown at the configured rate */
+};
+
+/* A one-channel 16-bit WAV of silence whose header gives @p rate_hz, a headerless file of the same bytes for any other
+   suffix. */
+static int
+start_timing_make_input(enum start_timing_input kind, int rate_hz, char* out_path, size_t out_size) {
+    union {
+        uint8_t bytes[44 + 256];
+        short samples[(44 + 256) / 2];
+    } file;
+
+    DSD_MEMSET(&file, 0, sizeof file);
+    const char* suffix = ".pcm";
+    if (kind == START_TIMING_WAV) {
+        const uint32_t rate = (uint32_t)rate_hz;
+        const uint32_t byte_rate = rate * 2U;
+        static const uint8_t k_head[20] = {'R', 'I', 'F', 'F', 36,  1,   0,  0, 'W', 'A',
+                                           'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0,   0};
+        DSD_MEMCPY(file.bytes, k_head, sizeof k_head);
+        file.bytes[20] = 1; /* PCM */
+        file.bytes[22] = 1; /* one channel */
+        for (int i = 0; i < 4; i++) {
+            file.bytes[24 + i] = (uint8_t)((rate >> (8 * i)) & 0xFFU);
+            file.bytes[28 + i] = (uint8_t)((byte_rate >> (8 * i)) & 0xFFU);
+        }
+        file.bytes[32] = 2;  /* block align */
+        file.bytes[34] = 16; /* bits per sample */
+        DSD_MEMCPY(&file.bytes[36], "data", 4);
+        file.bytes[41] = 1; /* 256 bytes of samples */
+        suffix = ".wav";
+    } else if (kind == START_TIMING_RRC) {
+        suffix = ".rrc";
+    } else if (kind == START_TIMING_SYM) {
+        suffix = ".sym";
+    }
+    return test_create_temp_raw_pcm_file("runtime_cli_start_timing", file.samples,
+                                         sizeof file.samples / sizeof file.samples[0], suffix, out_path, out_size);
+}
+
+typedef struct {
+    const char* label;
+    const char* ini; /* a config the start loads first ("{in}" is the input file), or NULL for the command line alone */
+    const char* args[10]; /* "{in}" is the input file */
+    enum start_timing_input input;
+    int file_rate_hz; /* the WAV header's rate */
+    int want_sps;
+    int want_center;
+} start_timing_case;
+
+/* @p text with every "{in}" replaced by @p in_path. */
+static void
+start_timing_fill(const char* text, const char* in_path, char* out, size_t out_size) {
+    size_t n = 0;
+    out[0] = '\0';
+    while (*text != '\0' && n + 1U < out_size) {
+        if (strncmp(text, "{in}", 4) == 0) {
+            const int w = DSD_SNPRINTF(out + n, out_size - n, "%s", in_path);
+            n += (w > 0 && (size_t)w < out_size - n) ? (size_t)w : 0U;
+            text += 4;
+            continue;
+        }
+        out[n++] = *text++;
+        out[n] = '\0';
+    }
+}
+
+/* The timing one case starts on: 0 with *@p sps and *@p center set, or -1 with the failure said. */
+static int
+start_timing_run(const start_timing_case* c, int* sps, int* center) {
+    char in_path[1024] = "";
+    char cfg_path[1024] = "";
+    char ini[2048];
+    if (c->input != START_TIMING_NO_FILE
+        && start_timing_make_input(c->input, c->file_rate_hz, in_path, sizeof in_path) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: start timing, %s: no input file\n", c->label);
+        return -1;
+    }
+    if (c->ini != NULL) {
+        start_timing_fill(c->ini, in_path, ini, sizeof ini);
+        if (test_create_temp_ini_with_contents(ini, cfg_path, sizeof cfg_path) != 0) {
+            DSD_FPRINTF(stderr, "FAIL: start timing, %s: no config file\n", c->label);
+            (void)remove(in_path);
+            return -1;
+        }
+    }
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return -1;
+    }
+    initOpts(opts);
+    initState(state);
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+
+    static char storage[13][1100];
+    char* argv[14] = {NULL};
+    int argc = 0;
+    DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", "dsd-neo");
+    argv[argc] = storage[argc];
+    argc++;
+    if (c->ini != NULL) {
+        DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", "--config");
+        argv[argc] = storage[argc];
+        argc++;
+        DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", cfg_path);
+        argv[argc] = storage[argc];
+        argc++;
+    }
+    for (size_t a = 0; a < sizeof c->args / sizeof c->args[0] && c->args[a] != NULL; a++) {
+        start_timing_fill(c->args[a], in_path, storage[argc], sizeof storage[argc]);
+        argv[argc] = storage[argc];
+        argc++;
+    }
+
+    int argc_effective = 0;
+    int exit_rc = -1;
+    int ok;
+    if (c->ini != NULL) {
+        ok = dsd_runtime_bootstrap(argc, argv, opts, state, &argc_effective, &exit_rc) == DSD_BOOTSTRAP_CONTINUE;
+    } else {
+        ok = dsd_parse_args(argc, argv, opts, state, &argc_effective, &exit_rc) == DSD_PARSE_CONTINUE;
+    }
+    if (!ok) {
+        DSD_FPRINTF(stderr, "FAIL: start timing, %s: the start was refused (exit_rc=%d)\n", c->label, exit_rc);
+    } else if (c->input != START_TIMING_NO_FILE) {
+        ok = openAudioInDevice(opts, state) == 0;
+        if (!ok) {
+            DSD_FPRINTF(stderr, "FAIL: start timing, %s: the input did not open\n", c->label);
+        } else if (state->symbol_timing_rate_hz != dsd_opts_current_input_timing_rate(opts)) {
+            DSD_FPRINTF(stderr, "FAIL: start timing, %s: the open recorded the timing at %d, the input runs at %d\n",
+                        c->label, state->symbol_timing_rate_hz, dsd_opts_current_input_timing_rate(opts));
+            ok = 0;
+        }
+        closeAudioInDevice(opts);
+    } else if (state->symbol_timing_rate_hz != 48000) {
+        DSD_FPRINTF(stderr, "FAIL: start timing, %s: the parse left the timing recorded at %d\n", c->label,
+                    state->symbol_timing_rate_hz);
+        ok = 0;
+    }
+    *sps = state->samplesPerSymbol;
+    *center = state->symbolCenter;
+    if (cfg_path[0] != '\0') {
+        (void)remove(cfg_path);
+    }
+    if (in_path[0] != '\0') {
+        (void)remove(in_path);
+    }
+    freeState(state);
+    free(opts);
+    free(state);
+    return ok ? 0 : -1;
+}
+
+static int
+start_timing_check(const start_timing_case* cases, size_t count) {
+    int rc = 0;
+    for (size_t i = 0; i < count; i++) {
+        int sps = 0;
+        int center = 0;
+        if (start_timing_run(&cases[i], &sps, &center) != 0) {
+            rc = 1;
+            continue;
+        }
+        if (sps != cases[i].want_sps || center != cases[i].want_center) {
+            DSD_FPRINTF(stderr, "FAIL: start timing, %s: %d/%d, want %d/%d\n", cases[i].label, sps, center,
+                        cases[i].want_sps, cases[i].want_center);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+#define START_TIMING_FILE_CFG(rate, decode)                                                                            \
+    "[input]\nsource = \"file\"\nfile_path = \"{in}\"\nfile_sample_rate = " rate "\n[mode]\ndecode = \"" decode "\"\n"
+
+/* What changed with issue #1027: each row gave another timing before it. */
+static int
+test_start_symbol_timing_follows_the_input(void) {
+    static const start_timing_case k_cases[] = {
+        /* -s is the rate of file, stdin, TCP and UDP audio: Pulse captures at 48 kHz and a radio times itself, so
+           neither moves (it doubled the timing, and DMR on Pulse never synchronized). */
+        {"-s on the default Pulse input", NULL, {"-fs", "-s", "96000"}, START_TIMING_NO_FILE, 0, 10, 4},
+        {"-s after a named Pulse input",
+         NULL,
+         {"-fs", "-i", "pulse:mic", "-s", "96000"},
+         START_TIMING_NO_FILE,
+         0,
+         10,
+         4},
+        {"-s before a named Pulse input", NULL, {"-s", "96000", "-i", "pulse", "-fs"}, START_TIMING_NO_FILE, 0, 10, 4},
+        {"-s with no preset on Pulse", NULL, {"-s", "96000"}, START_TIMING_NO_FILE, 0, 10, 4},
+        {"-s on an RTL-SDR input",
+         NULL,
+         {"-fs", "-s", "96000", "-i", "rtl:0:851.375M"},
+         START_TIMING_NO_FILE,
+         0,
+         10,
+         4},
+        {"-s on an rtl_tcp input",
+         NULL,
+         {"-i", "rtltcp:127.0.0.1:1234", "-f2", "-s", "96000"},
+         START_TIMING_NO_FILE,
+         0,
+         8,
+         3},
+        {"-s on an M17 UDP input",
+         NULL,
+         {"-s", "96000", "-i", "m17udp:127.0.0.1:17000"},
+         START_TIMING_NO_FILE,
+         0,
+         10,
+         4},
+        {"a config's Pulse input and -s",
+         "[input]\nsource = \"pulse\"\n[mode]\ndecode = \"dmr\"\n",
+         {"-s", "96000"},
+         START_TIMING_NO_FILE,
+         0,
+         10,
+         4},
+        {"a config file_path naming Pulse",
+         "[input]\nsource = \"file\"\nfile_path = \"pulse\"\nfile_sample_rate = 96000\n",
+         {NULL},
+         START_TIMING_NO_FILE,
+         0,
+         10,
+         4},
+        /* A rate the open replaces (a WAV header's, a .rrc file's 48 kHz) costs no second rounding: 10 samples per
+           symbol went to 2 at 11025 Hz and came back as 9. */
+        {"-s 11025 and a 48 kHz header", NULL, {"-fs", "-s", "11025", "-i", "{in}"}, START_TIMING_WAV, 48000, 10, 4},
+        {"-s 22050 and a 48 kHz header", NULL, {"-s", "22050", "-fs", "-i", "{in}"}, START_TIMING_WAV, 48000, 10, 4},
+        {"-s 22050 and a 96 kHz header, NXDN48",
+         NULL,
+         {"-fi", "-s", "22050", "-i", "{in}"},
+         START_TIMING_WAV,
+         96000,
+         40,
+         18},
+        {"-s 11025 and a .rrc file", NULL, {"-fz", "-s", "11025", "-i", "{in}"}, START_TIMING_RRC, 0, 10, 4},
+        {"a config rate of 11025 and a 48 kHz header",
+         START_TIMING_FILE_CFG("11025", "dmr"),
+         {NULL},
+         START_TIMING_WAV,
+         48000,
+         10,
+         4},
+        {"the same, NXDN48", START_TIMING_FILE_CFG("11025", "nxdn48"), {NULL}, START_TIMING_WAV, 48000, 20, 9},
+        {"a config rate of 11025 and a .rrc file",
+         START_TIMING_FILE_CFG("11025", "m17"),
+         {NULL},
+         START_TIMING_RRC,
+         0,
+         10,
+         4},
+        {"a config rate, -s 22050 and a 48 kHz header",
+         START_TIMING_FILE_CFG("11025", "dmr"),
+         {"-s", "22050"},
+         START_TIMING_WAV,
+         48000,
+         10,
+         4},
+        /* A preset with one symbol rate starts on its own timing, never the last preset's (DMR after NXDN48 kept 20
+           samples per symbol and never synchronized). */
+        {"-fi -fs", NULL, {"-fi", "-fs", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-f2 -fs", NULL, {"-f2", "-fs", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-fp -fs", NULL, {"-fp", "-fs", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-fi -f1", NULL, {"-fi", "-f1", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-fi -fy", NULL, {"-fi", "-fy", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-fi -fz", NULL, {"-fi", "-fz", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-fi -fx", NULL, {"-fi", "-fx", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-fi -fd", NULL, {"-fi", "-fd", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-fi -fs on Pulse", NULL, {"-i", "pulse", "-fi", "-fs"}, START_TIMING_NO_FILE, 0, 10, 4},
+        {"a config's NXDN48 and -fs", "[mode]\ndecode = \"nxdn48\"\n", {"-fs"}, START_TIMING_NO_FILE, 0, 10, 4},
+        {"a config's NXDN48 and -fs on a file",
+         "[mode]\ndecode = \"nxdn48\"\n",
+         {"-fs", "-i", "{in}"},
+         START_TIMING_PCM,
+         0,
+         10,
+         4},
+        {"a config's NXDN48 at 96 kHz and -fs",
+         START_TIMING_FILE_CFG("96000", "nxdn48"),
+         {"-fs"},
+         START_TIMING_PCM,
+         0,
+         20,
+         8},
+        /* NXDN96 runs at 4800 symbols/s: it started on NXDN48's 20 samples per symbol, where it never synchronized. */
+        {"-fn", NULL, {"-fn", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-fn at 96 kHz", NULL, {"-fn", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
+        {"a config's NXDN96", "[mode]\ndecode = \"nxdn96\"\n", {"-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-fn then a multi-rate preset starts on the 4800 profile",
+         NULL,
+         {"-fn", "-fa", "-i", "{in}"},
+         START_TIMING_PCM,
+         0,
+         10,
+         4},
+        /* AUTO and TDMA keep a start timing one of their decoders runs at, at every rate (at 96 kHz they used to
+           replace -m2's with the 4800 default), and take the default when none does (they kept NXDN48's, TETRA's or
+           ProVoice's at 48 kHz, which a modulation lock then held the hunt to). */
+        {"-m2 -fa at 96 kHz", NULL, {"-m2", "-fa", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 16, 6},
+        {"-m2 -ft at 96 kHz", NULL, {"-m2", "-ft", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 16, 6},
+        {"-fi -ft", NULL, {"-fi", "-ft", "-mc", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-fp -ft", NULL, {"-fp", "-ft", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-fT -fa", NULL, {"-fT", "-fa", "-mc", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        /* The last timing selector wins at 48 kHz as it did at every other rate: a preset after a manual selector, or
+           after a preset that replaced one, sets its own (they kept -m2's 8/3 and NXDN48's 20/9). */
+        {"-m2 -fs", NULL, {"-m2", "-fs", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-m2 -f1", NULL, {"-m2", "-f1", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-m3 -fi -fs", NULL, {"-m3", "-fi", "-fs", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        /* Each -s only replaces the rate: two of them used to rescale the timing twice (10, 2, then 9). */
+        {"-s 11025 then 48000 on a file",
+         NULL,
+         {"-fs", "-s", "11025", "-s", "48000", "-i", "{in}"},
+         START_TIMING_PCM,
+         0,
+         10,
+         4},
+    };
+    return start_timing_check(k_cases, sizeof k_cases / sizeof k_cases[0]);
+}
+
+/* What stays as it was. */
+static int
+test_start_symbol_timing_controls(void) {
+    static const start_timing_case k_cases[] = {
+        {"-fs on a 48 kHz file", NULL, {"-fs", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-s 96000 before -i", NULL, {"-s", "96000", "-i", "{in}", "-fs"}, START_TIMING_PCM, 0, 20, 8},
+        {"-s 96000 after -i", NULL, {"-i", "{in}", "-fs", "-s", "96000"}, START_TIMING_PCM, 0, 20, 8},
+        {"a 96 kHz header alone", NULL, {"-fs", "-i", "{in}"}, START_TIMING_WAV, 96000, 20, 8},
+        {"-s 96000 and a 48 kHz header", NULL, {"-fs", "-s", "96000", "-i", "{in}"}, START_TIMING_WAV, 48000, 10, 4},
+        {"-s 8000 is brought to 48 kHz", NULL, {"-fp", "-s", "8000", "-i", "{in}"}, START_TIMING_PCM, 0, 5, 2},
+        {"-s 44100", NULL, {"-fs", "-s", "44100", "-i", "{in}"}, START_TIMING_PCM, 0, 9, 4},
+        {"a symbol capture at 96 kHz", NULL, {"-fs", "-s", "96000", "-i", "{in}"}, START_TIMING_SYM, 0, 20, 8},
+        {"a config's 96 kHz file and -fp", START_TIMING_FILE_CFG("96000", "dmr"), {"-fp"}, START_TIMING_PCM, 0, 10, 4},
+        {"a config's 96 kHz file and -m3", START_TIMING_FILE_CFG("96000", "dmr"), {"-m3"}, START_TIMING_PCM, 0, 20, 8},
+        /* The manual selectors against presets, as before at 48 kHz (docs/cli.md). */
+        {"-m3 -f2", NULL, {"-m3", "-f2", "-i", "{in}"}, START_TIMING_PCM, 0, 8, 3},
+        {"-f2 -m3", NULL, {"-f2", "-m3", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-m2 -fa", NULL, {"-m2", "-fa", "-i", "{in}"}, START_TIMING_PCM, 0, 8, 3},
+        {"-m2 -ft", NULL, {"-m2", "-ft", "-i", "{in}"}, START_TIMING_PCM, 0, 8, 3},
+        {"-m3 -fs", NULL, {"-m3", "-fs", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-m2 at 11025 Hz", NULL, {"-m2", "-s", "11025", "-i", "{in}"}, START_TIMING_PCM, 0, 2, 0},
+        {"-m3 at 96 kHz", NULL, {"-m3", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
+        {"-f2 -m3 at 96 kHz", NULL, {"-f2", "-m3", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
+        /* A multi-rate preset has no timing of its own: the start profile chosen before it stays, which a modulation
+           lock then holds the hunt to. */
+        {"-f2 -fa -mq", NULL, {"-f2", "-fa", "-mq", "-i", "{in}"}, START_TIMING_PCM, 0, 8, 3},
+        {"-f2 -ft -mq", NULL, {"-f2", "-ft", "-mq", "-i", "{in}"}, START_TIMING_PCM, 0, 8, 3},
+        {"-fi -fa -mc", NULL, {"-fi", "-fa", "-mc", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 9},
+        {"-fi -fa", NULL, {"-fi", "-fa", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 9},
+        {"-fa", NULL, {"-fa", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        /* At a rate other than 48 kHz these gave the last preset's timing already. */
+        {"-fi -fs at 96 kHz", NULL, {"-fi", "-fs", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
+        {"-fi -ft -mg at 96 kHz", NULL, {"-fi", "-ft", "-mg", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
+        {"-fT -fa -mc at 96 kHz", NULL, {"-fT", "-fa", "-mc", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
+        {"-m3 -fi -fs at 96 kHz", NULL, {"-m3", "-fi", "-fs", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
+        {"-m2 -fs at 96 kHz", NULL, {"-m2", "-fs", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
+    };
+    return start_timing_check(k_cases, sizeof k_cases / sizeof k_cases[0]);
+}
+
+/* A replay request wins over a later -i (the parse restores it after the options): the -s meant for the file it does
+   not open leaves the replay's timing alone, in either order. The timing was scaled for the file, and DMR in the replay
+   never synchronized. */
+static int
+test_start_symbol_timing_under_a_replay_request(void) {
+    char metadata_path[1024];
+    char data_path[1024];
+    if (test_create_temp_iq_fixture(metadata_path, sizeof metadata_path, data_path, sizeof data_path) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: start timing under a replay: no I/Q fixture\n");
+        return 1;
+    }
+    int rc = 0;
+    for (int order = 0; order < 2; order++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            rc = 1;
+            break;
+        }
+        initOpts(opts);
+        initState(state);
+        static char storage[9][1100];
+        const char* const first[] = {"dsd-neo", "--iq-replay", metadata_path, "-i", "unused.wav", "-fs", "-s", "96000"};
+        const char* const second[] = {"dsd-neo",    "-s",  "96000",       "-i",
+                                      "unused.wav", "-fs", "--iq-replay", metadata_path};
+        char* argv[9] = {NULL};
+        for (int a = 0; a < 8; a++) {
+            DSD_SNPRINTF(storage[a], sizeof storage[a], "%s", order == 0 ? first[a] : second[a]);
+            argv[a] = storage[a];
+        }
+        int argc_effective = 0;
+        int exit_rc = -1;
+        const int parsed = dsd_parse_args(8, argv, opts, state, &argc_effective, &exit_rc);
+#ifdef USE_RADIO
+        if (parsed != DSD_PARSE_CONTINUE || !opts->iq_replay_requested || state->samplesPerSymbol != 10
+            || state->symbolCenter != 4) {
+            DSD_FPRINTF(stderr, "FAIL: start timing under a replay (order %d): rc=%d replay=%d %d/%d, want 10/4\n",
+                        order, parsed, opts->iq_replay_requested, state->samplesPerSymbol, state->symbolCenter);
+            rc = 1;
+        }
+#else
+        (void)parsed; /* a build without the radio pipeline refuses the replay */
+#endif
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+    (void)remove(metadata_path);
+    (void)remove(data_path);
+    return rc;
+}
+
+/* An embedding host may run again on the state of its last session, or start a new session on it. The state records
+   the rate its timing is at, and each open converts from there: a run that only opens the input again converts
+   nothing twice; a new start whose preset sets base timing starts from 48 kHz again; one that sets none carries the
+   timing the last session left to the new input's rate, whatever -s said in between and also across a Pulse
+   session, whose rate -s never was. */
+static int
+test_start_symbol_timing_on_a_reused_state(void) {
+    char in_path[1024];
+    if (start_timing_make_input(START_TIMING_PCM, 0, in_path, sizeof in_path) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: start timing on a reused state: no input file\n");
+        return 1;
+    }
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        (void)remove(in_path);
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+
+    static const struct {
+        const char* args[8]; /* NULL first: the same options run again, with no new parse */
+        int want_sps;
+        int want_center;
+    } k_runs[] = {
+        {{"dsd-neo", "-fs", "-s", "96000", "-i", "{in}"}, 20, 8},  /* the first session */
+        {{NULL}, 20, 8},                                           /* run again as it is */
+        {{"dsd-neo", "-fs", "-s", "96000", "-i", "{in}"}, 20, 8},  /* a new start that sets DMR's timing again */
+        {{"dsd-neo", "-s", "96000", "-i", "{in}"}, 20, 8},         /* a new start with no preset, at the same rate */
+        {{"dsd-neo", "-s", "48000", "-i", "{in}"}, 10, 4},         /* ... at another rate */
+        {{"dsd-neo", "-s", "96000", "-fs", "-i", "{in}"}, 20, 8},  /* -s, then a preset's base timing */
+        {{"dsd-neo", "-f2", "-s", "48000", "-i", "{in}"}, 8, 3},   /* a preset's base timing, which -s leaves */
+        {{"dsd-neo", "-fs", "-s", "96000", "-i", "pulse"}, 10, 4}, /* Pulse: 48 kHz whatever -s says */
+        {{"dsd-neo", "-i", "{in}"}, 20, 8},                        /* then the 96 kHz file, no preset */
+        {{"dsd-neo", "-fs", "-s", "96000", "-i", "pulse"}, 10, 4},
+        {{"dsd-neo", "-s", "48000", "-i", "{in}"}, 10, 4},         /* then a 48 kHz file */
+        {{"dsd-neo", "-fi", "-s", "96000", "-i", "{in}"}, 40, 18}, /* NXDN48 at 96 kHz */
+        {{"dsd-neo", "-ft", "-mc", "-i", "{in}"}, 20, 8},          /* then TDMA: no decoder of its runs at 2400 */
+        {{"dsd-neo", "-fs", "-s", "44100", "-i", "{in}"}, 9, 4},
+        /* then TDMA at another rate keeps DMR's profile as its 48 kHz values: 40, not 9 rounded again to 39 */
+        {{"dsd-neo", "-ft", "-mc", "-s", "192000", "-i", "{in}"}, 40, 16},
+    };
+
+    int rc = 0;
+    for (size_t r = 0; r < sizeof k_runs / sizeof k_runs[0]; r++) {
+        static char storage[8][1100];
+        char* argv[9] = {NULL};
+        int argc = 0;
+        for (; argc < 8 && k_runs[r].args[argc] != NULL; argc++) {
+            start_timing_fill(k_runs[r].args[argc], in_path, storage[argc], sizeof storage[argc]);
+            argv[argc] = storage[argc];
+        }
+        int argc_effective = 0;
+        int exit_rc = -1;
+        if (argc > 0 && dsd_parse_args(argc, argv, opts, state, &argc_effective, &exit_rc) != DSD_PARSE_CONTINUE) {
+            DSD_FPRINTF(stderr, "FAIL: start timing on a reused state, run %zu: refused\n", r);
+            rc = 1;
+            break;
+        }
+        const int opened = openAudioInDevice(opts, state);
+        closeAudioInDevice(opts);
+        if (opened != 0 || state->samplesPerSymbol != k_runs[r].want_sps
+            || state->symbolCenter != k_runs[r].want_center) {
+            DSD_FPRINTF(stderr, "FAIL: start timing on a reused state, run %zu: open=%d %d/%d, want %d/%d\n", r, opened,
+                        state->samplesPerSymbol, state->symbolCenter, k_runs[r].want_sps, k_runs[r].want_center);
+            rc = 1;
+        }
+    }
+    (void)remove(in_path);
+    freeState(state);
+    free(opts);
+    free(state);
+    return rc;
 }
 
 static int
@@ -16445,12 +16960,13 @@ test_fixed_stream_timing_ignores_the_file_rate(void) {
                     staged, sps, center, want_sps, want_center);
         rc = 1;
     }
-    /* The control: the same staged rate under a file input does rescale it. */
-    static const char k_file[] = "/tmp/fixed-stream-timing.raw";
-    static const char* const k_file_args[] = {"-i", k_file, "-fs", NULL};
-    const int file = parse_timing_after_staged_rate(k_file_args, k_file, 96000, &sps, &center);
-    if (file != DSD_PARSE_CONTINUE || sps == want_sps) {
-        DSD_FPRINTF(stderr, "FAIL: a file at a staged 96 kHz kept the 48 kHz timing: rc=%d sps=%d\n", file, sps);
+    /* The control: a file input at the same staged rate does run at it, once it opens (the parse leaves the timing in
+       48 kHz units, issue #1027). */
+    static const start_timing_case k_file = {
+        "a file at a staged 96 kHz", START_TIMING_FILE_CFG("96000", "dmr"), {NULL}, START_TIMING_PCM, 0, 20, 8};
+    if (start_timing_run(&k_file, &sps, &center) != 0 || sps != 20 || center != 8) {
+        DSD_FPRINTF(stderr, "FAIL: a file at a staged 96 kHz did not open at its timing: %d/%d (want 20 8)\n", sps,
+                    center);
         rc = 1;
     }
     /* Issue #1027 (test item 2): a receiver's IF audio input too, at DMR's own 48 kHz timing (10/4) with and without
@@ -16770,8 +17286,10 @@ test_bootstrap_config_file_rate_rescales_manual_m3_override(void) {
                     opts->wav_sample_rate, dsd_opts_effective_input_rate(opts));
         test_rc = 1;
     }
-    if (state->samplesPerSymbol != 20 || state->symbolCenter != 8) {
-        DSD_FPRINTF(stderr, "expected -m3 timing override to rescale to 20/8 at 96 kHz, got sps=%d center=%d\n",
+    /* The -m3 timing, in 48 kHz units until an input at 96 kHz opens and carries it to 20/8 (issue #1027;
+       test_start_symbol_timing_controls()). */
+    if (state->samplesPerSymbol != 10 || state->symbolCenter != 4) {
+        DSD_FPRINTF(stderr, "expected the -m3 timing override 10/4 before the open, got sps=%d center=%d\n",
                     state->samplesPerSymbol, state->symbolCenter);
         test_rc = 1;
     }
@@ -18053,6 +18571,10 @@ main(void) {
     rc |= test_m2_low_rate_preserves_p25p2_profile();
     rc |= test_standalone_m3_marks_manual_p25p2_c4fm_path();
     rc |= test_m3_override_survives_file_rate_rescale_after_f2();
+    rc |= test_start_symbol_timing_follows_the_input();
+    rc |= test_start_symbol_timing_controls();
+    rc |= test_start_symbol_timing_under_a_replay_request();
+    rc |= test_start_symbol_timing_on_a_reused_state();
     rc |= test_bootstrap_config_file_rate_rescales_manual_m3_override();
     rc |= test_bootstrap_cli_pulse_override_ignores_config_file_rate_timing();
     rc |= test_bootstrap_cli_file_override_ignores_config_file_rate_timing();

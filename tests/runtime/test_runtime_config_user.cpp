@@ -1215,6 +1215,9 @@ test_input_warn_db_load_snapshot_render(void) {
     return rc;
 }
 
+/* Issue #1027: a config applied before the input opens sets a file input's rate and leaves the symbol timing in
+   48 kHz units for the open to convert once (it was scaled here, and scaled again by a header at another rate). Only a
+   live apply's stage, on a session that runs, scales the timing for the rate. */
 static int
 test_apply_file_input_rescales_symbol_timing(void) {
     dsdneoUserConfig cfg = {};
@@ -1232,6 +1235,7 @@ test_apply_file_input_rescales_symbol_timing(void) {
     state.samplesPerSymbol = 10;
     state.symbolCenter = 4;
     state.jitter = 3;
+    state.symbol_timing_rate_hz = 48000; /* as initState() leaves a session's state */
 
     dsd_apply_user_config_to_opts(&cfg, &opts, &state);
 
@@ -1253,17 +1257,89 @@ test_apply_file_input_rescales_symbol_timing(void) {
                     dsd_opts_effective_input_rate(&opts));
         rc |= 1;
     }
-    if (state.samplesPerSymbol != 9 || state.symbolCenter != 4 || state.jitter != -1) {
-        DSD_FPRINTF(stderr, "file input timing rescale mismatch: sps=%d center=%d jitter=%d\n", state.samplesPerSymbol,
-                    state.symbolCenter, state.jitter);
+    if (state.samplesPerSymbol != 10 || state.symbolCenter != 4 || state.jitter != 3) {
+        DSD_FPRINTF(stderr, "a startup file config scaled the timing: sps=%d center=%d jitter=%d\n",
+                    state.samplesPerSymbol, state.symbolCenter, state.jitter);
+        rc |= 1;
+    }
+
+    /* The live stage of the same config, over a session at 48 kHz: the timing follows the rate. */
+    reset_opts_and_state(opts, state);
+    opts.wav_decimator = 48000;
+    opts.wav_sample_rate = 48000;
+    state.samplesPerSymbol = 10;
+    state.symbolCenter = 4;
+    state.jitter = 3;
+    state.symbol_timing_rate_hz = 48000;
+    dsd_stage_user_config_to_opts(&cfg, &opts, &state);
+    if (dsd_opts_effective_input_rate(&opts) != 44100 || state.samplesPerSymbol != 9 || state.symbolCenter != 4
+        || state.jitter != -1 || state.symbol_timing_rate_hz != 44100) {
+        DSD_FPRINTF(stderr,
+                    "a staged file config's timing rescale mismatch: rate=%d sps=%d center=%d jitter=%d at %d\n",
+                    dsd_opts_effective_input_rate(&opts), state.samplesPerSymbol, state.symbolCenter, state.jitter,
+                    state.symbol_timing_rate_hz);
         rc |= 1;
     }
 
     return rc;
 }
 
-/* A [mode] without a decode key runs no preset, so a file input at another rate rescales the session's own symbol
-   timing (here 8 samples a symbol at 48 kHz, P25 Phase 2's) rather than a preset's. */
+/* Issue #1027: a startup config's preset starts on its own timing when it has one symbol rate, whatever timing the
+   state held (DMR's writes none of its own, and kept the last preset's); AUTO and TDMA keep timing one of their
+   decoders runs at and take the 4800 default otherwise. Both the pre-CLI apply and the immediate one. */
+static int
+test_startup_config_preset_sets_its_timing(void) {
+    static const struct {
+        dsdneoUserDecodeMode mode;
+        int rate_hz; /* the rate the state records for NXDN48's timing, from whatever ran before */
+        int want_sps;
+        int want_center;
+        int want_rate_hz;
+    } k_rows[] = {
+        {DSDCFG_MODE_DMR, 48000, 10, 4, 48000},
+        {DSDCFG_MODE_DMR, 96000, 10, 4, 48000}, /* a state an earlier session left at 96 kHz */
+        {DSDCFG_MODE_NXDN96, 48000, 10, 4, 48000},
+        {DSDCFG_MODE_P25P2, 48000, 8, 3, 48000},
+        {DSDCFG_MODE_AUTO, 48000, 20, 9, 48000}, /* NXDN48 is one of AUTO's */
+        {DSDCFG_MODE_TDMA, 48000, 10, 4, 48000}, /* no TDMA decoder runs at 2400 */
+    };
+
+    int rc = 0;
+    auto opts_storage = std::unique_ptr<dsd_opts>(new dsd_opts{});
+    auto state_storage = std::unique_ptr<dsd_state>(new dsd_state{});
+    dsd_opts& opts = *opts_storage;
+    dsd_state& state = *state_storage;
+    for (int pre_cli = 0; pre_cli <= 1; pre_cli++) {
+        for (const auto& row : k_rows) {
+            dsdneoUserConfig cfg = {};
+            cfg.has_mode = 1;
+            cfg.decode_mode = row.mode;
+            reset_opts_and_state(opts, state);
+            const int scale = row.rate_hz / 48000;
+            state.samplesPerSymbol = 20 * scale; /* NXDN48's */
+            state.symbolCenter = 9 * scale;
+            state.symbol_timing_rate_hz = row.rate_hz;
+            if (pre_cli) {
+                dsd_apply_user_config_to_opts_pre_cli(&cfg, &opts, &state);
+            } else {
+                dsd_apply_user_config_to_opts(&cfg, &opts, &state);
+            }
+            if (state.samplesPerSymbol != row.want_sps || state.symbolCenter != row.want_center
+                || state.symbol_timing_rate_hz != row.want_rate_hz) {
+                DSD_FPRINTF(stderr, "FAIL: startup config mode %d (pre_cli=%d, at %d): %d/%d at %d, want %d/%d at %d\n",
+                            static_cast<int>(row.mode), pre_cli, row.rate_hz, state.samplesPerSymbol,
+                            state.symbolCenter, state.symbol_timing_rate_hz, row.want_sps, row.want_center,
+                            row.want_rate_hz);
+                rc |= 1;
+            }
+        }
+    }
+    return rc;
+}
+
+/* A [mode] without a decode key runs no preset, so the session's own symbol timing stands (here 8 samples a symbol at
+   48 kHz, P25 Phase 2's): left in 48 kHz units by a startup apply, for the open to convert (issue #1027), and rescaled
+   for the file rate, rather than replaced by a preset's, by a live apply's stage. */
 static int
 test_apply_file_input_without_decode_keeps_session_timing(void) {
     dsdneoUserConfig cfg = {};
@@ -1284,12 +1360,26 @@ test_apply_file_input_without_decode_keeps_session_timing(void) {
     opts.wav_sample_rate = 48000;
     state.samplesPerSymbol = 8;
     state.symbolCenter = 3;
+    state.symbol_timing_rate_hz = 48000; /* as initState() leaves a session's state */
 
     dsd_apply_user_config_to_opts(&cfg, &opts, &state);
 
     int rc = 0;
+    if (dsd_opts_effective_input_rate(&opts) != 44100 || state.samplesPerSymbol != 8 || state.symbolCenter != 3) {
+        DSD_FPRINTF(stderr,
+                    "FAIL: a startup [mode] without a decode key retimed the session: rate=%d sps=%d center=%d\n",
+                    dsd_opts_effective_input_rate(&opts), state.samplesPerSymbol, state.symbolCenter);
+        rc |= 1;
+    }
+    reset_opts_and_state(opts, state);
+    opts.wav_decimator = 48000;
+    opts.wav_sample_rate = 48000;
+    state.samplesPerSymbol = 8;
+    state.symbolCenter = 3;
+    dsd_stage_user_config_to_opts(&cfg, &opts, &state);
     if (dsd_opts_effective_input_rate(&opts) != 44100 || state.samplesPerSymbol != 7) {
-        DSD_FPRINTF(stderr, "FAIL: a [mode] without a decode key retimed the session: rate=%d sps=%d center=%d\n",
+        DSD_FPRINTF(stderr,
+                    "FAIL: a staged [mode] without a decode key retimed the session: rate=%d sps=%d center=%d\n",
                     dsd_opts_effective_input_rate(&opts), state.samplesPerSymbol, state.symbolCenter);
         rc |= 1;
     }
@@ -10415,6 +10505,7 @@ main(void) {
     rc |= test_recording_rdio_unknown_talkgroup_roundtrip();
     rc |= test_recording_rdio_system_by_frequency_roundtrip();
     rc |= test_apply_file_input_rescales_symbol_timing();
+    rc |= test_startup_config_preset_sets_its_timing();
     rc |= test_apply_file_input_without_decode_keeps_session_timing();
     rc |= test_decode_mode_and_load_guards();
     rc |= test_persisted_v1_load_boundary();

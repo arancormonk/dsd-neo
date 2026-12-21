@@ -101,6 +101,23 @@ dsd_apply_decode_mode_preset(dsdneoUserDecodeMode mode, dsdDecodePresetProfile p
     return 0;
 }
 
+/* The preset's starting timing (RUNTIME_DECODE_MODE tests the rule): the wizard asks for it after the preset, and the
+   stub keeps the mode it was asked for and the timing it found, which the wizard must not have scaled for a rate. */
+static int g_start_timing_calls;
+static dsdneoUserDecodeMode g_start_timing_mode;
+static int g_start_timing_found_sps;
+static int g_start_timing_found_center;
+
+int
+dsd_decode_mode_set_start_symbol_timing(dsdneoUserDecodeMode mode, const dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    ++g_start_timing_calls;
+    g_start_timing_mode = mode;
+    g_start_timing_found_sps = state->samplesPerSymbol;
+    g_start_timing_found_center = state->symbolCenter;
+    return 1;
+}
+
 /* The shared pre-open rule (RUNTIME_DECODE_MODE tests it) stands in here for the input specs the wizard writes: it
    records the input it was asked about, so a case can tell the wizard asked about the source it configured. */
 static char g_iq_asked_dev[sizeof(((dsd_opts*)0)->audio_in_dev)];
@@ -204,6 +221,10 @@ reset_harness(void) {
     g_config_init_calls = 0;
     g_last_decode_mode = DSDCFG_MODE_UNSET;
     g_last_decode_profile = DSD_DECODE_PRESET_PROFILE_CONFIG;
+    g_start_timing_calls = 0;
+    g_start_timing_mode = DSDCFG_MODE_UNSET;
+    g_start_timing_found_sps = 0;
+    g_start_timing_found_center = 0;
     g_audio_input_calls = 0;
     g_audio_output_calls = 0;
     g_state_at_output_chooser = -1;
@@ -841,6 +862,59 @@ test_file_input_applies_clamped_low_sample_rate(void) {
     return rc;
 }
 
+/* Issue #1027: the wizard's file rate sets the rate and nothing else. The symbol timing stays in 48 kHz units for the
+   file's open to convert once (it used to be scaled here, then overwritten by the preset's 48 kHz values, or scaled
+   again by the file's header); the preset chosen starts on its own timing, whatever preset the command line or the
+   config gave before; and a config's staged file rate gives way to the rate entered, as it does to -s (the open
+   prefers a staged rate, so the file used to open at the config's). */
+static int
+test_file_rate_leaves_the_timing_to_the_open(void) {
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    const char* input = "4\n"
+                        "capture.pcm\n"
+                        "96000\n"
+                        "4\n"
+                        "\n"
+                        "\n"
+                        "\n"
+                        "\n";
+
+    reset_harness();
+    DSD_MEMSET(opts, 0, sizeof *opts);
+    DSD_MEMSET(state, 0, sizeof *state);
+    opts->wav_sample_rate = 48000;
+    opts->wav_decimator = 48000;
+    opts->staged_file_sample_rate = 11025; /* a loaded config's file_sample_rate */
+    state->samplesPerSymbol = 20;          /* -fi on the command line, before the wizard */
+    state->symbolCenter = 9;
+    state->symbol_timing_rate_hz = 48000; /* as initState() and the command line leave it */
+
+    rc |= with_stdin_text(input, dsd_bootstrap_interactive, opts, state);
+    rc |= expect_str("file-rate: input", opts->audio_in_dev, "capture.pcm");
+    rc |= expect_int("file-rate: the rate entered", opts->wav_sample_rate, 96000);
+    rc |= expect_int("file-rate: the staged config rate gives way", opts->staged_file_sample_rate, 0);
+    rc |= expect_int("file-rate: the file opens at the rate entered", dsd_opts_requested_file_sample_rate(opts), 96000);
+    rc |= expect_int("file-rate: decode mode", g_last_decode_mode, DSDCFG_MODE_DMR);
+    rc |= expect_int("file-rate: the preset's timing asked for once", g_start_timing_calls, 1);
+    rc |= expect_int("file-rate: for the preset chosen", g_start_timing_mode, DSDCFG_MODE_DMR);
+    rc |= expect_int("file-rate: timing not scaled for the rate (sps)", g_start_timing_found_sps, 20);
+    rc |= expect_int("file-rate: timing not scaled for the rate (centre)", g_start_timing_found_center, 9);
+    rc |= expect_int("file-rate: nor after the preset (sps)", state->samplesPerSymbol, 20);
+    rc |= expect_int("file-rate: nor after the preset (centre)", state->symbolCenter, 9);
+    rc |= expect_int("file-rate: the timing is still recorded at 48 kHz", state->symbol_timing_rate_hz, 48000);
+
+    free(opts);
+    free(state);
+    return rc;
+}
+
 static int
 test_empty_file_path_falls_back_to_pulse_devices(void) {
     int rc = 0;
@@ -1353,6 +1427,7 @@ main(void) {
     rc |= test_am_entry_needs_a_dsp_bandwidth_that_fits();
     rc |= test_udp_eof_uses_socket_defaults_and_default_pulse_output();
     rc |= test_file_input_applies_clamped_low_sample_rate();
+    rc |= test_file_rate_leaves_the_timing_to_the_open();
     rc |= test_file_input_refuses_an_input_spec();
     rc |= test_file_input_refuses_a_dash_name();
     rc |= test_empty_file_path_falls_back_to_pulse_devices();

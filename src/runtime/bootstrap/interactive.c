@@ -6,7 +6,6 @@
 #include <dsd-neo/core/csv_import.h>
 #include <dsd-neo/core/frontend_types.h>
 #include <dsd-neo/core/opts.h>
-#include <dsd-neo/core/state.h>
 #include <dsd-neo/core/string_utils.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/analog_channel.h>
@@ -259,7 +258,7 @@ interactive_file_names_an_input(const char* path) {
 }
 
 static void
-interactive_configure_file_input(dsd_opts* opts, dsd_state* state, int* src) {
+interactive_configure_file_input(dsd_opts* opts, int* src) {
     char path[1024];
     for (;;) {
         prompt_string("Path to WAV/BIN/RAW/SYM file", "", path, sizeof path);
@@ -275,11 +274,10 @@ interactive_configure_file_input(dsd_opts* opts, dsd_state* state, int* src) {
     }
     int sr = prompt_int("Sample rate for WAV/RAW (48000 or 96000)", 48000, 8000, 192000);
     DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", path);
-    {
-        int old_effective_rate = dsd_opts_effective_input_rate(opts);
-        dsd_opts_apply_input_sample_rate(opts, sr);
-        dsd_state_rescale_symbol_timing(state, old_effective_rate, dsd_opts_effective_input_rate(opts));
-    }
+    /* The rate entered here is the file's: a config's staged file rate gives way, as it does to -s. The rate only: the
+       symbol timing is converted once, when the file opens (issue #1027). */
+    dsd_opts_clear_staged_file_sample_rate(opts);
+    dsd_opts_apply_input_sample_rate(opts, sr);
 }
 
 static void
@@ -299,11 +297,11 @@ interactive_configure_udp_input(dsd_opts* opts) {
 }
 
 static void
-interactive_configure_input_source(dsd_opts* opts, dsd_state* state, int* src) {
+interactive_configure_input_source(dsd_opts* opts, int* src) {
     switch (*src) {
         case 2: interactive_configure_rtl_input(opts, src); break;
         case 3: interactive_configure_rtltcp_input(opts); break;
-        case 4: interactive_configure_file_input(opts, state, src); break;
+        case 4: interactive_configure_file_input(opts, src); break;
         case 5: interactive_configure_tcp_input(opts); break;
         case 6: interactive_configure_udp_input(opts); break;
         case 1:
@@ -545,7 +543,7 @@ dsd_bootstrap_interactive(dsd_opts* opts, dsd_state* state) {
     LOG_INFO("NOTICE: Press Enter to accept defaults in [brackets].\n");
 
     int src = interactive_choose_input_source();
-    interactive_configure_input_source(opts, state, &src);
+    interactive_configure_input_source(opts, &src);
 
     if (src == 1) {
         LOG_INFO("NOTICE: PulseAudio selected; choose devices.\n");
@@ -557,6 +555,8 @@ dsd_bootstrap_interactive(dsd_opts* opts, dsd_state* state) {
     dsdneoUserDecodeMode decode_mode = interactive_mode_to_decode_mode(mode);
     if (decode_mode != DSDCFG_MODE_UNSET) {
         (void)dsd_apply_decode_mode_preset(decode_mode, DSD_DECODE_PRESET_PROFILE_INTERACTIVE, opts, state);
+        /* On its own timing, not the timing of a preset the command line or the config gave before (issue #1027). */
+        (void)dsd_decode_mode_set_start_symbol_timing(decode_mode, opts, state);
     }
 
     if (interactive_maybe_configure_trunking(mode, src, opts, state) != 0) {

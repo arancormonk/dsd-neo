@@ -857,6 +857,7 @@ init_state_sync_and_stream_defaults(dsd_state* state) {
 
     state->samplesPerSymbol = 10;
     state->symbolCenter = 4;
+    state->symbol_timing_rate_hz = 48000; /* base values until the input opens (issue #1027) */
     set_underscores(state->algid, 8);
     set_underscores(state->keyid, 16);
     state->currentslot = 0;
