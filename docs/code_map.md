@@ -23941,9 +23941,12 @@ Qt Quick frontend (`src/ui/qt`):
     and the document is failed. The counting stream stops the ZIP before it reaches `pairZipLimit` (`ZIP64_BYTES`):
     TOO_LARGE.
   - Captures screen: Save is refused before the selection and the picker while any transfer runs; progress and Cancel
-    follow `saveStarted` (the host took this screen's save); a result that lands while the screen is hidden is kept
-    (`unseenNotice`), shown on Settings' Manage I/Q captures row, and said and read out when the screen shows; a
-    Download-folder name is read out.
+    follow `saveStarted` (the host took this screen's save) and sit above the list with the notice (`capturesPinned`),
+    in view however the list is scrolled; a save or share result that lands while the screen is hidden is kept
+    (`unseenNotice`), shown on Settings' Manage I/Q captures row, and said when the screen shows; a notice to read out
+    (a problem, a Download-folder name) waits in `announcePending` until `Navigation.allows()` its line. Call
+    recordings' export and a recording sheet's save follow the same ownership rule (`exportStarted`). The transfer
+    hold and the queued-delete marker are kept by root and folder name.
   - Share: `CaptureShare.offer()` on the Android main thread (`platformShareCapture()`, answered through a QFuture
     continuation) checks the pair again (names, regular files, no links, a capture folder directly inside a capture
     root, the selected size and time) and sends `ACTION_SEND_MULTIPLE` with both URIs in `EXTRA_STREAM` and the
