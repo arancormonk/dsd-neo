@@ -92,6 +92,10 @@
     public static java.lang.String takeFailure();
 }
 
+-keep,allowoptimization class io.github.arancormonk.dsdneo.CaptureShare {
+    public static boolean offer(android.content.Context, java.lang.String[], long[], java.lang.String);
+}
+
 -keep,allowoptimization class io.github.arancormonk.dsdneo.LocationSupport {
     public static void requestCurrentLocation(android.app.Activity, long);
     public static void requestSiteLocation(android.app.Activity, long);

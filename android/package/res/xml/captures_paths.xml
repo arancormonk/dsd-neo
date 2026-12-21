@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- #940: the two I/Q capture roots (CaptureShare.roots()), beside the call recording roots, and nothing else of the
+     app's storage. -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-files-path name="external" path="I-Q captures/"/>
+    <files-path name="internal" path="I-Q captures/"/>
+</paths>

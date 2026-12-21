@@ -184,10 +184,16 @@ object RecordingShare {
 
     private fun monotonicMs(): Long = System.nanoTime() / 1_000_000
 
-    private fun rootFolders(context: Context): List<File> {
+    private fun rootFolders(context: Context): List<File> = baseFolders(context).map { File(it, FOLDER) }
+
+    /**
+     * The app's own folders the roots are in, shared storage first: the call recordings' folder in each, and the I/Q
+     * captures' beside it ([CaptureShare]).
+     */
+    internal fun baseFolders(context: Context): List<File> {
         // Null while shared storage is away; its path stays the one Android gives this app there.
         val external = context.getExternalFilesDir(null) ?: sharedStorageFiles(context)
-        return listOf(File(external, FOLDER), File(context.filesDir, FOLDER))
+        return listOf(external, context.filesDir)
     }
 
     @Suppress("DEPRECATION") // The path only, for a volume that is not mounted: nothing is read through it.
