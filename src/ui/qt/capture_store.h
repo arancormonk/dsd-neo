@@ -7,7 +7,8 @@
  * @file
  * @brief The I/Q captures Record I/Q makes (issue #940), listed, reserved and deleted off the Qt thread.
  *
- * Captures live in "I-Q captures" beside "Call recordings" in each of the host's recording roots (shared storage
+ * Captures live in "IQ-captures" (no whitespace: a path typed into extra arguments splits on it; an earlier build's
+ * "I-Q captures" is still listed) beside "Call recordings" in each of the host's recording roots (shared storage
  * first, the app's internal storage last). Each Record attempt reserves its own folder with an exclusive mkdir,
  * `<YYYYMMDD-HHMMSS>Z-<n>` in UTC, `<n>` from a device-local counter that never hands a number out twice, and the
  * session writes `dsdneo_<YYYYMMDD>_<HHMMSS>Z.iq` and its `.iq.json` sidecar in it. A capture's identity is its folder's
@@ -74,8 +75,11 @@ class CaptureStore : public QObject {
     Q_PROPERTY(bool liveStalled READ liveStalled NOTIFY liveChanged)
     /** The live file holds its limit: the writer takes no more samples, though the snapshot still names it on. */
     Q_PROPERTY(bool liveLimitReached READ liveLimitReached NOTIFY liveChanged)
-    /** At the limit, how long the capture recorded: its data file's last write since its folder's start, -1 unknown. */
-    Q_PROPERTY(qint64 liveRecordedMs READ liveRecordedMs NOTIFY liveChanged)
+    /**
+     * Whether the running session's options snapshot has been read (Main: no session, or metrics.optionsKnown). Until
+     * then, and until the host's state is known (hostReport()), nothing is inspected: listings count serials only.
+     */
+    Q_PROPERTY(bool snapshotKnown READ snapshotKnown WRITE setSnapshotKnown NOTIFY liveChanged)
     /**
      * The data path the running session's options snapshot names, on or already off, "" for none (no session). That
      * folder is never inspected while it is named: it lists as recording or ended until the session settles.
@@ -84,7 +88,9 @@ class CaptureStore : public QObject {
 
   public:
     /** The folder in each root. */
-    static constexpr const char* kFolder = "I-Q captures";
+    static constexpr const char* kFolder = "IQ-captures";
+    /** The folder an earlier build made: listed and deletable, never written. */
+    static constexpr const char* kLegacyFolder = "I-Q captures";
     /** What a capture must leave free beyond its limit. */
     static constexpr qint64 kSpareBytes = 200LL * 1000 * 1000;
     static constexpr qint64 kBytesPerMib = 1024LL * 1024;
@@ -98,9 +104,11 @@ class CaptureStore : public QObject {
     using WallClock = std::function<qint64()>;
     /** Monotonic real-time milliseconds, for elapsed time. */
     using MonoClock = std::function<qint64()>;
+    /** Tests: called on the worker before each pair a listing would inspect. */
+    using BeforeInspect = std::function<void()>;
 
     /**
-     * @p recordingRoots: DecoderHost::recordingRoots(); each root's sibling "I-Q captures" is a capture root, in the
+     * @p recordingRoots: DecoderHost::recordingRoots(); each root's sibling "IQ-captures" is a capture root, in the
      * same order. @p stateDir holds the counter and the reservations (the app's own storage).
      */
     CaptureStore(const QStringList& recordingRoots, const QString& stateDir, QObject* parent = nullptr);
@@ -110,7 +118,7 @@ class CaptureStore : public QObject {
     CaptureStore& operator=(const CaptureStore&) = delete;
 
     /** The capture roots for @p recordingRoots. */
-    static QStringList captureRoots(const QStringList& recordingRoots);
+    static QStringList captureRoots(const QStringList& recordingRoots, const char* folder = kFolder);
 
     QVariantList captures() const;
     int captureCount() const;
@@ -128,7 +136,11 @@ class CaptureStore : public QObject {
     qint64 liveLimitBytes() const;
     qint64 snapshotLimitBytes() const;
     bool liveLimitReached() const;
-    qint64 liveRecordedMs() const;
+    bool snapshotKnown() const;
+    void setSnapshotKnown(bool known);
+    /** The recorder's reason why the capture at @p path ended inside its session, kept for this process's lifetime and
+        shown on its row (endNotice) when its sidecar records none. */
+    Q_INVOKABLE void noteEndReason(const QString& path, const QString& reason);
     QString sessionCapturePath() const;
     void setSessionCapturePath(const QString& path);
     void setSnapshotLimitBytes(qint64 bytes);
@@ -169,6 +181,7 @@ class CaptureStore : public QObject {
     /** Tests: replace how free space, the wall clock and the monotonic clock are read. */
     void setFreeSpace(FreeSpace freeSpace);
     void setClocks(WallClock wall, MonoClock mono);
+    void setBeforeInspect(BeforeInspect before);
 
   Q_SIGNALS:
     void capturesChanged();
@@ -185,6 +198,7 @@ class CaptureStore : public QObject {
         bool away = false;
         QString root;
         qint64 highest = -1;
+        bool inspected = false;
     };
 
     struct Attempt {
@@ -193,6 +207,8 @@ class CaptureStore : public QObject {
     };
 
     bool hostBusy() const;
+    /* The host's state is known, and while a session runs, its snapshot's capture path. */
+    bool ownershipKnown() const;
     /* Whether @p id is this window's reservation that has not recorded yet. */
     bool reservationPending(const QString& id) const;
     void startListing();
@@ -200,13 +216,15 @@ class CaptureStore : public QObject {
     void pollLive();
     QString liveId() const;
     QVariantMap overlaid(const QVariantMap& row, bool busy, const QString& live) const;
-    void takeLiveSize(qint64 size, qint64 modifiedMs, qint64 free);
+    void takeLiveSize(qint64 size, qint64 free);
     /* The capture folder @p path is in, when it is one of the roots' folders, else "". */
     QString folderIdOf(const QString& path) const;
     /* The folders no listing inspects now: this window's reservations and the session's capture. */
     QStringList heldIds() const;
 
     QStringList m_roots;
+    /* Every root a capture can be in: m_roots, then the earlier build's folders. */
+    QStringList m_listRoots;
     QString m_stateDir;
     FreeSpace m_freeSpace;
     WallClock m_wall;
@@ -229,7 +247,11 @@ class CaptureStore : public QObject {
     qint64 m_liveBytes = -1;
     qint64 m_liveSince = 0;
     qint64 m_liveGrewAt = 0;
-    qint64 m_liveModifiedMs = -1;
+    bool m_snapshotKnown = false;
+    /* A listing (inspecting or not) has counted the serials on disk. */
+    bool m_serialsCounted = false;
+    QHash<QString, QString> m_endNotices;
+    BeforeInspect m_beforeInspect;
     QString m_sessionCapturePath;
     /* The highest folder serial a listing (or a reservation) of this run saw, -1 for none. */
     qint64 m_highestSerial = -1;

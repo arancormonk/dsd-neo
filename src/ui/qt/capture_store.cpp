@@ -144,9 +144,11 @@ qint64
 started_ms(const char* utc, const QString& folderName) {
     QDateTime at = QDateTime::fromString(QString::fromUtf8(utc), Qt::ISODate);
     if (!at.isValid()) {
+        // Built in UTC from its fields: parsed as local time first, a time in a daylight-saving gap would move.
         const QRegularExpressionMatch match = folder_pattern().match(folderName);
-        at = QDateTime::fromString(match.captured(1) + match.captured(2), QStringLiteral("yyyyMMddHHmmss"));
-        at.setTimeZone(QTimeZone::UTC);
+        const QDate date = QDate::fromString(match.captured(1), QStringLiteral("yyyyMMdd"));
+        const QTime time = QTime::fromString(match.captured(2), QStringLiteral("HHmmss"));
+        at = date.isValid() && time.isValid() ? QDateTime(date, time, QTimeZone::UTC) : QDateTime();
     }
     return at.isValid() ? at.toMSecsSinceEpoch() : 0;
 }
@@ -232,10 +234,15 @@ folder_row(const QString& root, const QFileInfo& folder, bool held) {
     return row;
 }
 
+/* Whether the listing this walk belongs to is still the latest asked for. */
+using StillCurrent = std::function<bool()>;
+
 /* Every capture folder in @p roots, newest first, those named in @p held uninspected; @p highest the highest folder
-   serial seen (-1 for none). */
+   serial seen (-1 for none). Without @p inspect only the serials are counted (no row). A walk @p current says is
+   stale stops before the next pair it would inspect: its result is dropped. */
 QVariantList
-list_rows(const QStringList& roots, const QStringList& held, qint64* used, qint64* highest) {
+list_rows(const QStringList& roots, const QStringList& held, bool inspect, const StillCurrent& current, qint64* used,
+          qint64* highest) {
     QVariantList rows;
     *used = 0;
     *highest = -1;
@@ -245,8 +252,11 @@ list_rows(const QStringList& roots, const QStringList& held, qint64* used, qint6
             if (match.hasMatch()) {
                 *highest = std::max(*highest, match.captured(3).toLongLong());
             }
-            if (!match.hasMatch() || !inside_root(entry, root)) {
+            if (!inspect || !match.hasMatch() || !inside_root(entry, root)) {
                 continue;
+            }
+            if (!current()) {
+                return {}; // a later listing replaced this one, with what it holds since
             }
             const QVariantMap row = folder_row(root, entry, held.contains(entry.fileName()));
             *used += row.value(QStringLiteral("bytes")).toLongLong();
@@ -408,27 +418,26 @@ remove_folder(const QStringList& roots, const QString& id) {
 }
 
 qint64
-file_size(const QString& path, qint64* modifiedMs) {
+file_size(const QString& path) {
     const QFileInfo info(path);
-    const bool file = info.isFile() && !info.isSymLink();
-    *modifiedMs = file ? info.lastModified(QTimeZone::UTC).toMSecsSinceEpoch() : -1;
-    return file ? info.size() : -1;
+    return info.isFile() && !info.isSymLink() ? info.size() : -1;
 }
 
 } // namespace
 
 QStringList
-CaptureStore::captureRoots(const QStringList& recordingRoots) {
+CaptureStore::captureRoots(const QStringList& recordingRoots, const char* folder) {
     QStringList roots;
     for (const QString& root : recordingRoots) {
-        roots.append(QDir::cleanPath(QFileInfo(root).absolutePath() + QLatin1Char('/') + QLatin1String(kFolder)));
+        roots.append(QDir::cleanPath(QFileInfo(root).absolutePath() + QLatin1Char('/') + QLatin1String(folder)));
     }
     return roots;
 }
 
 CaptureStore::CaptureStore(const QStringList& recordingRoots, const QString& stateDir, QObject* parent)
-    : QObject(parent), m_roots(captureRoots(recordingRoots)), m_stateDir(stateDir), m_freeSpace(volume_free_bytes),
-      m_wall([]() { return realtimeMSecsSinceEpoch(); }),
+    : QObject(parent), m_roots(captureRoots(recordingRoots)),
+      m_listRoots(m_roots + captureRoots(recordingRoots, kLegacyFolder)), m_stateDir(stateDir),
+      m_freeSpace(volume_free_bytes), m_wall([]() { return realtimeMSecsSinceEpoch(); }),
       m_mono([]() { return static_cast<qint64>(dsd_realtime_mono_ms()); }), m_worker(new QObject),
       m_latestListing(std::make_shared<std::atomic<quint64>>(0)) {
     m_worker->moveToThread(&m_thread);
@@ -530,7 +539,6 @@ CaptureStore::setLivePath(const QString& path) {
     m_liveBytes = -1;
     m_liveSince = m_mono();
     m_liveGrewAt = 0;
-    m_liveModifiedMs = -1;
     m_liveStalled = false;
     const auto attempt = m_attempts.find(liveId());
     if (attempt != m_attempts.end()) {
@@ -608,14 +616,27 @@ CaptureStore::startListing() {
     const std::shared_ptr<std::atomic<quint64>> latest = m_latestListing;
     const QPointer<CaptureStore> self(this);
     const QStringList roots = m_roots;
+    const QStringList listRoots = m_listRoots;
     const QStringList held = heldIds();
+    // Nothing is inspected before it is known which folder a session may write: the host's state, and while a session
+    // runs, its options snapshot's capture path (a recreated window learns both after it starts).
+    const bool inspect = ownershipKnown();
     const FreeSpace freeSpace = m_freeSpace;
-    QMetaObject::invokeMethod(m_worker, [self, generation, latest, roots, held, freeSpace]() {
+    const BeforeInspect before = m_beforeInspect;
+    QMetaObject::invokeMethod(m_worker, [self, generation, latest, roots, listRoots, held, inspect, freeSpace,
+                                         before]() {
+        const StillCurrent current = [&latest, generation, &before]() {
+            if (before) {
+                before();
+            }
+            return latest->load() == generation;
+        };
         if (latest->load() != generation) {
             return; // a later listing is queued behind this one: only that one scans
         }
         Listing listing;
-        listing.rows = list_rows(roots, held, &listing.used, &listing.highest);
+        listing.inspected = inspect;
+        listing.rows = list_rows(listRoots, held, inspect, current, &listing.used, &listing.highest);
         listing.root = writable_root(roots);
         listing.away = storage_away(roots);
         listing.free =
@@ -635,12 +656,16 @@ CaptureStore::takeListing(quint64 generation, const Listing& listing) {
     if (generation != m_generation) {
         return; // a later listing is on its way
     }
+    m_highestSerial = std::max(m_highestSerial, listing.highest);
+    m_serialsCounted = true;
+    if (!listing.inspected) {
+        return; // serials only: the rows wait for the session's ownership
+    }
     m_rows = listing.rows;
     m_used = listing.used;
     m_free = listing.free;
     m_away = listing.away;
     m_root = listing.root;
-    m_highestSerial = std::max(m_highestSerial, listing.highest);
     m_listed = true;
     Q_EMIT capturesChanged();
     Q_EMIT usageChanged();
@@ -648,7 +673,7 @@ CaptureStore::takeListing(quint64 generation, const Listing& listing) {
 
 QVariantMap
 CaptureStore::reserve(int maxMb) {
-    const QVariantMap result = reserve_capture(m_roots, m_stateDir, maxMb, m_highestSerial, m_listed, m_wall());
+    const QVariantMap result = reserve_capture(m_roots, m_stateDir, maxMb, m_highestSerial, m_serialsCounted, m_wall());
     if (result.value(QStringLiteral("ok")).toBool()) {
         m_highestSerial = std::max(m_highestSerial, result.value(QStringLiteral("serial")).toLongLong());
         m_attempts.insert(result.value(QStringLiteral("id")).toString(), Attempt{maxMb, false});
@@ -689,9 +714,9 @@ CaptureStore::reservationPending(const QString& id) const {
 
 bool
 CaptureStore::isProtected(const QString& id) const {
-    // A folder reserved for a start that has not recorded yet (a USB permission prompt can hold it, with no session
-    // at all) is the start's until it records or lets the folder go (release()).
-    if (reservationPending(id)) {
+    // Read now, before any cached classification: the session's own capture, every reservation not yet let go, and
+    // anything while it is not known which folder a session writes.
+    if (!ownershipKnown() || heldIds().contains(id)) {
         return true;
     }
     // A finished capture is never written to again. Anything else may be the folder a session running now (or one
@@ -723,7 +748,7 @@ CaptureStore::remove(const QString& id) {
             Qt::QueuedConnection);
         return request;
     }
-    const QStringList roots = m_roots;
+    const QStringList roots = m_listRoots;
     QMetaObject::invokeMethod(m_worker, [self, request, roots, id]() {
         const QString error = remove_folder(roots, id);
         const QVariantMap result = error.isEmpty() ? QVariantMap{{QStringLiteral("ok"), true}} : reserve_failure(error);
@@ -753,9 +778,10 @@ CaptureStore::admit(const QString& path, int maxMb) const {
 void
 CaptureStore::hostReport(bool known, int state) {
     const bool wasBusy = hostBusy();
+    const bool wasKnown = ownershipKnown();
     m_hostKnown = known;
     m_hostState = state;
-    if (wasBusy != hostBusy()) {
+    if (wasBusy != hostBusy() || wasKnown != ownershipKnown()) {
         // What can be deleted moved; a session that ended has finalized what it wrote.
         startListing();
     }
@@ -784,22 +810,20 @@ CaptureStore::pollLive() {
     // volume, as a rule), so it is sampled with the size.
     const QString root = m_root;
     QMetaObject::invokeMethod(m_worker, [self, path, root, freeSpace]() {
-        qint64 modified = -1;
-        const qint64 size = file_size(path, &modified);
+        const qint64 size = file_size(path);
         const qint64 free =
             root.isEmpty() ? -1 : freeSpace(QFileInfo::exists(root) ? root : QFileInfo(root).absolutePath());
-        QMetaObject::invokeMethod(self, [self, path, size, modified, free]() {
+        QMetaObject::invokeMethod(self, [self, path, size, free]() {
             if (self && self->m_livePath == path) {
-                self->takeLiveSize(size, modified, free);
+                self->takeLiveSize(size, free);
             }
         });
     });
 }
 
 void
-CaptureStore::takeLiveSize(qint64 size, qint64 modifiedMs, qint64 free) {
+CaptureStore::takeLiveSize(qint64 size, qint64 free) {
     m_free = free; // an unreadable figure (-1) is shown as unknown, never as the last one read
-    m_liveModifiedMs = modifiedMs;
     const qint64 now = m_mono();
     if (size != m_liveBytes || m_liveGrewAt == 0) {
         m_liveGrewAt = now;
@@ -819,7 +843,7 @@ CaptureStore::folderIdOf(const QString& path) const {
         return {};
     }
     const QFileInfo dir(QFileInfo(path).absolutePath());
-    return m_roots.contains(QDir::cleanPath(dir.absolutePath())) ? dir.fileName() : QString();
+    return m_listRoots.contains(QDir::cleanPath(dir.absolutePath())) ? dir.fileName() : QString();
 }
 
 QString
@@ -835,6 +859,41 @@ CaptureStore::heldIds() const {
         held.append(session);
     }
     return held;
+}
+
+bool
+CaptureStore::ownershipKnown() const {
+    return m_hostKnown && (!hostBusy() || m_snapshotKnown);
+}
+
+bool
+CaptureStore::snapshotKnown() const {
+    return m_snapshotKnown;
+}
+
+void
+CaptureStore::setSnapshotKnown(bool known) {
+    if (m_snapshotKnown == known) {
+        return;
+    }
+    m_snapshotKnown = known;
+    Q_EMIT liveChanged();
+    startListing();
+}
+
+void
+CaptureStore::noteEndReason(const QString& path, const QString& reason) {
+    const QString id = folderIdOf(path);
+    if (id.isEmpty() || reason.isEmpty() || m_endNotices.value(id) == reason) {
+        return;
+    }
+    m_endNotices.insert(id, reason);
+    Q_EMIT capturesChanged();
+}
+
+void
+CaptureStore::setBeforeInspect(BeforeInspect before) {
+    m_beforeInspect = std::move(before);
 }
 
 QString
@@ -859,22 +918,17 @@ CaptureStore::liveLimitReached() const {
     return !m_livePath.isEmpty() && limit > 0 && m_liveBytes >= limit;
 }
 
-qint64
-CaptureStore::liveRecordedMs() const {
-    const qint64 started = started_ms("", liveId());
-    if (!liveLimitReached() || started <= 0 || m_liveModifiedMs < 0) {
-        return -1;
-    }
-    return std::max<qint64>(0, m_liveModifiedMs - started);
-}
-
 QVariantMap
 CaptureStore::overlaid(const QVariantMap& row, bool busy, const QString& live) const {
     QVariantMap shown = row;
     const QString id = row.value(QStringLiteral("id")).toString();
     const bool complete = row.value(QStringLiteral("state")).toString() == QLatin1String("complete");
     const bool held = row.value(QStringLiteral("state")).toString() == QLatin1String("held");
-    shown.insert(QStringLiteral("protected"), held || (!complete && busy) || reservationPending(id));
+    shown.insert(QStringLiteral("protected"), isProtected(id) || held || (!complete && busy));
+    const QString ended = m_endNotices.value(id);
+    if (!ended.isEmpty()) {
+        shown.insert(QStringLiteral("endNotice"), ended);
+    }
     if (!live.isEmpty() && id == live) {
         shown.insert(QStringLiteral("state"), QStringLiteral("recording"));
         shown.insert(QStringLiteral("bytes"), std::max(row.value(QStringLiteral("bytes")).toLongLong(), m_liveBytes));

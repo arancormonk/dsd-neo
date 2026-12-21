@@ -8,9 +8,10 @@
  * read. */
 
 #include <QByteArray>
+#include <QByteArrayView>
 #include <QChar>
 #include <QCoreApplication>
-#include <QDateTime>
+#include <QDate>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -35,9 +36,11 @@
 #include <dsd-neo/io/iq_types.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <qeventloop.h>
-#include <utility>
+#include <qsystemdetection.h>
+#include <qtenvironmentvariables.h>
 #include "capture_store.h"
 #include "qt_test_paths.h"
 
@@ -101,7 +104,8 @@ struct Rig {
         store = std::make_unique<CaptureStore>(QStringList{external, internal}, state);
         store->setFreeSpace([this](const QString&) { return free.load(); });
         store->setClocks([this]() { return wall.load(); }, [this]() { return mono.load(); });
-        store->hostReport(true, 0); // idle, unless a case says otherwise
+        store->hostReport(true, 0);    // idle, unless a case says otherwise
+        store->setSnapshotKnown(true); // the session's snapshot read, for a case that reports one running
         QObject::connect(store.get(), &CaptureStore::removeFinished,
                          [this](int id, const QVariantMap& result) { removed.insert(id, result); });
         expect("the store lists at start", wait_until([this]() { return store->listed(); }));
@@ -109,7 +113,7 @@ struct Rig {
 
     QString
     root(bool shared = true) const {
-        return QFileInfo(shared ? external : internal).absolutePath() + QStringLiteral("/I-Q captures");
+        return QFileInfo(shared ? external : internal).absolutePath() + QStringLiteral("/IQ-captures");
     }
 
     QVariantMap
@@ -321,6 +325,7 @@ test_listing_states() {
    or a folder that is a link are malformed or not listed; folders that are not the store's are left out. */
 void
 test_listing_refuses_links_and_strays() {
+#ifdef Q_OS_UNIX // QFile::link() makes a shortcut, not a link, on Windows
     Rig rig;
     const QVariantMap linked = rig.reserve();
     write_capture(linked, 2000U);
@@ -343,6 +348,7 @@ test_listing_refuses_links_and_strays() {
            state_of(rig, two.value(QStringLiteral("id")).toString()) == QStringLiteral("malformed"));
     expect("a folder that is a link is not listed", rig.row(QStringLiteral("20261220-101500Z-90")).isEmpty());
     expect("only the store's folders are listed", rig.store->captures().size() == 2);
+#endif
 }
 
 /* Delete removes the sidecar, the data and the folder. A complete capture can always be deleted; any other folder cannot
@@ -359,12 +365,14 @@ test_delete_and_protection() {
     const QString doneId = done.value(QStringLiteral("id")).toString();
     rig.store->release(id);
     rig.store->release(doneId);
-    for (const auto& [known, state] : {std::pair<bool, int>{false, 0}, std::pair<bool, int>{true, 1},
-                                       std::pair<bool, int>{true, 2}, std::pair<bool, int>{true, 3}}) {
-        rig.store->hostReport(known, state);
+    rig.store->hostReport(false, 0);
+    expect("host not known: everything is kept, complete too",
+           rig.store->isProtected(id) && rig.store->isProtected(doneId));
+    for (const int state : {1, 2, 3}) {
+        rig.store->hostReport(true, state);
         rig.relist();
         expect("an unfinished capture is kept while a session may write it", rig.store->isProtected(id));
-        expect("a complete one never is", !rig.store->isProtected(doneId));
+        expect("a complete one the session does not name never is", !rig.store->isProtected(doneId));
     }
     expect("its delete is refused",
            rig.remove(id).value(QStringLiteral("error")).toString() == QStringLiteral("protected"));
@@ -466,11 +474,13 @@ test_unreadable_counter_refuses() {
     expect("an unreadable counter refuses",
            rig.reserve().value(QStringLiteral("error")).toString() == QStringLiteral("counter"));
     QFile::remove(counter);
+#ifdef Q_OS_UNIX // QFile::link() makes a shortcut, not a link, on Windows
     write_file(rig.tmp.filePath(QStringLiteral("elsewhere")), "9");
     expect("a counter link", QFile::link(rig.tmp.filePath(QStringLiteral("elsewhere")), counter));
     expect("a link is not a counter",
            rig.reserve().value(QStringLiteral("error")).toString() == QStringLiteral("counter"));
     QFile::remove(counter);
+#endif
     expect("no counter: from the folders on disk",
            rig.reserve().value(QStringLiteral("id")).toString() == QStringLiteral("20261220-101500Z-1"));
 }
@@ -687,6 +697,7 @@ test_reserve_without_counter_waits_for_a_listing() {
     QFile::remove(QDir(rig.state).filePath(QStringLiteral("capture_serial")));
     CaptureStore early(QStringList{rig.external, rig.internal}, rig.state);
     early.setClocks([]() { return kNowMs; }, []() { return qint64{0}; });
+    early.hostReport(true, 0);
     expect("before any listing: wait",
            early.reserve(256).value(QStringLiteral("error")).toString() == QStringLiteral("notReady"));
     expect("the listing lands", wait_until([&early]() { return early.listed(); }));
@@ -694,27 +705,148 @@ test_reserve_without_counter_waits_for_a_listing() {
            early.reserve(256).value(QStringLiteral("id")).toString() == QStringLiteral("20261220-101500Z-42"));
 }
 
-/* At its limit the capture's recorded length is its data file's last write since its folder's start, not a timer. */
+/* At its limit the capture says so, with no length guessed from a clock: that waits for the finished sidecar. */
 void
-test_limit_reached_recorded_length() {
+test_limit_reached() {
     Rig rig;
     const QVariantMap capture = rig.reserve(256);
     const QString path = capture.value(QStringLiteral("path")).toString();
     write_file(path, QByteArray(1000, 'x'));
-    QFile data(path);
-    expect("the data file opens", data.open(QIODevice::ReadWrite));
-    expect("its last write is set", data.setFileTime(QDateTime::fromMSecsSinceEpoch(kNowMs + 3000, QTimeZone::UTC),
-                                                     QFileDevice::FileModificationTime));
-    data.close();
     rig.store->setSnapshotLimitBytes(1000);
     rig.store->setLivePath(path);
     rig.store->setWatching(true);
     expect("measured", wait_until([&rig]() { return rig.store->liveBytes() == 1000; }));
     expect("at the limit", rig.store->liveLimitReached());
-    expect("recorded for 3 s", rig.store->liveRecordedMs() == 3000);
     rig.store->setSnapshotLimitBytes(2000);
-    expect("below a larger limit: not reached, no length",
-           !rig.store->liveLimitReached() && rig.store->liveRecordedMs() == -1);
+    expect("below a larger limit: not reached", !rig.store->liveLimitReached());
+}
+
+/* The first listing of a recreated window inspects nothing until it knows which folder a session writes: the host's
+   state, and while one runs, its options snapshot. It counts the serials meanwhile. */
+void
+test_first_listing_waits_for_ownership() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    int inspected = 0;
+    CaptureStore fresh(QStringList{rig.external, rig.internal}, rig.state);
+    fresh.setBeforeInspect([&inspected]() { ++inspected; });
+    fresh.setClocks([]() { return kNowMs; }, []() { return qint64{0}; });
+    QThread::msleep(50);
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    expect("unknown host: nothing listed, nothing inspected", !fresh.listed() && fresh.captures().isEmpty());
+    expect("a delete is refused meanwhile", fresh.isProtected(id));
+    fresh.hostReport(true, 2);
+    QThread::msleep(50);
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    expect("running, snapshot not read: still nothing", !fresh.listed() && inspected == 0);
+    expect("the serials are counted all the same",
+           fresh.reserve(256).value(QStringLiteral("id")).toString() == QStringLiteral("20261220-101500Z-1"));
+    fresh.setSnapshotKnown(true);
+    expect("then it lists", wait_until([&fresh]() { return fresh.listed(); }));
+    expect("and inspects", inspected > 0);
+}
+
+/* The listing checks it is still the latest before each pair it inspects, not only before its walk: one a reservation
+   replaced stops there, so a folder reserved meanwhile is never inspected under an old held list. */
+void
+test_stale_listing_stops_before_each_pair() {
+    Rig rig;
+    for (int i = 0; i < 3; ++i) {
+        const QVariantMap done = rig.reserve();
+        write_capture(done, 2000U);
+        rig.store->release(done.value(QStringLiteral("id")).toString());
+    }
+    rig.relist();
+    std::atomic<int> calls{0};
+    std::atomic<bool> go{false};
+    rig.store->setBeforeInspect([&calls, &go]() {
+        if (calls.fetch_add(1) == 0) {
+            while (!go.load()) {
+                QThread::msleep(1);
+            }
+        }
+    });
+    rig.store->refresh();
+    expect("the walk reached its first pair", wait_until([&calls]() { return calls.load() == 1; }));
+    rig.store->setBeforeInspect(nullptr); // the next listing runs freely
+    int landed = 0;
+    const auto connection =
+        QObject::connect(rig.store.get(), &CaptureStore::capturesChanged, [&landed]() { ++landed; });
+    rig.store->refresh(); // a later listing replaces it, queued behind the stale walk on the one worker
+    go = true;
+    expect("the later listing lands", wait_until([&landed]() { return landed > 0; }));
+    QObject::disconnect(connection);
+    expect("the stale walk stopped at its first pair", calls.load() == 1);
+    expect("and the later one listed every capture", rig.store->captures().size() == 3);
+}
+
+/* Delete and the row's protection read the session's ownership now, before a cached classification: a capture the
+   snapshot names (an in-session restart finished it, so it listed complete) is kept at once. */
+void
+test_delete_reads_ownership_now() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    rig.relist();
+    expect("listed complete", state_of(rig, id) == QStringLiteral("complete"));
+    rig.store->hostReport(true, 2);
+    rig.store->setSessionCapturePath(capture.value(QStringLiteral("path")).toString());
+    expect("kept at once", rig.store->isProtected(id));
+    const QVariantMap refused = rig.remove(id);
+    expect("its delete is refused", refused.value(QStringLiteral("error")).toString() == QStringLiteral("protected")
+                                        && QFileInfo::exists(capture.value(QStringLiteral("dir")).toString()));
+}
+
+/* The folder is IQ-captures now; one an earlier build made ("I-Q captures") is still listed and deletable, and new
+   captures never go there. */
+void
+test_earlier_folder_name_listed() {
+    Rig rig;
+    const QString legacy = QFileInfo(rig.external).absolutePath() + QStringLiteral("/I-Q captures/20261219-080000Z-7");
+    QDir().mkpath(legacy);
+    write_file(legacy + QStringLiteral("/dsdneo_20261219_080000Z.iq"), "ab");
+    rig.relist();
+    const QVariantMap old = rig.row(QStringLiteral("20261219-080000Z-7"));
+    expect("listed from the earlier folder",
+           old.value(QStringLiteral("state")).toString() == QStringLiteral("partial"));
+    const QVariantMap next = rig.reserve();
+    expect("a new capture goes to the new folder",
+           next.value(QStringLiteral("dir")).toString().contains(QStringLiteral("/IQ-captures/"))
+               && !next.value(QStringLiteral("path")).toString().contains(QLatin1Char(' ')));
+    expect("numbered past the earlier one", next.value(QStringLiteral("id")).toString().endsWith(QStringLiteral("-8")));
+    expect("the earlier one deletes",
+           rig.remove(QStringLiteral("20261219-080000Z-7")).value(QStringLiteral("ok")).toBool()
+               && !QFileInfo::exists(legacy));
+}
+
+/* The reason the recorder got for an in-session end stays on that capture's row for this run, after Stop too. */
+void
+test_end_reason_kept() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->noteEndReason(capture.value(QStringLiteral("path")).toString(),
+                             QStringLiteral("I/Q capture stopped: the receiver restarted"));
+    rig.store->release(id);
+    expect("on its row", rig.row(id).value(QStringLiteral("endNotice")).toString()
+                             == QStringLiteral("I/Q capture stopped: the receiver restarted"));
+}
+
+/* A folder's time is read as UTC from its fields, so a time that falls in a local daylight-saving gap stays put (the
+   test runs under TZ=America/Chicago, where 2026-03-08 02:30 does not exist). */
+void
+test_folder_time_is_utc() {
+    Rig rig;
+    QDir().mkpath(rig.root() + QStringLiteral("/20260308-023000Z-3"));
+    rig.relist();
+    expect("02:30 UTC", rig.row(QStringLiteral("20260308-023000Z-3")).value(QStringLiteral("startedMs")).toLongLong()
+                            == QDateTime(QDate(2026, 3, 8), QTime(2, 30), QTimeZone::UTC).toMSecsSinceEpoch());
 }
 
 /* A capture this window did not start counts its time from the start its sidecar records. */
@@ -734,12 +866,15 @@ test_adopted_elapsed() {
     expect("elapsed from it", rig.store->liveElapsedMs() == 4321);
 }
 
-/* The roots follow the recording roots: "I-Q captures" beside each "Call recordings". */
+/* The roots follow the recording roots: "IQ-captures" beside each "Call recordings" (and the earlier name). */
 void
 test_capture_roots() {
+    const QStringList recording{QStringLiteral("/ext/files/Call recordings"), QStringLiteral("/int/Call recordings")};
     expect("beside each recording root",
-           CaptureStore::captureRoots(
-               {QStringLiteral("/ext/files/Call recordings"), QStringLiteral("/int/Call recordings")})
+           CaptureStore::captureRoots(recording)
+               == QStringList({QStringLiteral("/ext/files/IQ-captures"), QStringLiteral("/int/IQ-captures")}));
+    expect("the earlier name",
+           CaptureStore::captureRoots(recording, CaptureStore::kLegacyFolder)
                == QStringList({QStringLiteral("/ext/files/I-Q captures"), QStringLiteral("/int/I-Q captures")}));
 }
 
@@ -747,6 +882,8 @@ test_capture_roots() {
 
 int
 main(int argc, char** argv) {
+    // A zone with daylight saving, so a folder time in its spring-forward gap would move if read as local time.
+    qputenv("TZ", "America/Chicago");
     QCoreApplication app(argc, argv);
     dsd_test_qt_isolate_paths();
     test_capture_roots();
@@ -762,7 +899,13 @@ main(int argc, char** argv) {
     test_pending_reservation_protected();
     test_session_capture_not_inspected();
     test_reserve_without_counter_waits_for_a_listing();
-    test_limit_reached_recorded_length();
+    test_limit_reached();
+    test_first_listing_waits_for_ownership();
+    test_stale_listing_stops_before_each_pair();
+    test_delete_reads_ownership_now();
+    test_earlier_folder_name_listed();
+    test_end_reason_kept();
+    test_folder_time_is_utc();
     test_large_sidecar_unchecked();
     test_admit();
     test_live_progress();
