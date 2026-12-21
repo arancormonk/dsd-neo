@@ -23825,6 +23825,39 @@ Qt Quick frontend (`src/ui/qt`):
     bridge and queue, refused with no storage and beside a static WAV; `RecordingStatus`), the host surface in
     `UI_QT_RECORDING_STORE`, the preferences in `UI_QT_PERSISTENCE`, the arity helpers in `RUNTIME_CLI_COMPACT`, the
     options cell in `RUNTIME_SCAN_OPTIONS`.
+- Record I/Q and the capture store (issue #940; `capture_store.{h,cpp}`, `qml/IqRecorder.qml`,
+  `qml/CapturesScreen.qml`, `iq_capture_name.h`; app-control `<dsd-neo/app_control/iq_capture_check.h>`).
+  - Roots: "I-Q captures" beside each `DecoderHost::recordingRoots()` entry (`CaptureStore::captureRoots()`), shared
+    storage first; a capture goes to the first root whose storage is there. Each Record attempt reserves its own folder
+    (`reserve()`, exclusive `mkdir` of `<YYYYMMDD-HHMMSS>Z-<n>` in UTC, `<n>` from `<AppData>/capture_serial`, written
+    before the folder is made and never below a serial already on disk) holding `dsdneo_<YYYYMMDD>_<HHMMSS>Z.iq` and
+    its sidecar. A folder's name is its identity. Every filesystem step runs on the store's worker thread, except
+    `admit()`, the last check `SessionArgsBuilder::startCapture()` runs just before the host (one folder read and one
+    `dsd_path_free_bytes()`): the reserved folder still empty and the limit plus `kSpareBytes` (200 MB) free.
+  - Classification: a folder's files must be regular siblings, no link, in a real folder directly inside its root;
+    `dsd_app_iq_capture_inspect()` then reads the sidecar up to `DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES`, refuses an
+    ambiguous `data_file` (a second key, an escaped key, another name) and asks the replay reader: complete only when
+    finalized, sized exactly and taken by the strict `dsd_iq_replay_open()`; interrupted (0 bytes or sizes disagree);
+    malformed. The store adds partial (one file), did not start (nothing written), and overlays recording (the
+    snapshot's path, `livePath`) and pending (reserved).
+  - Protection: nothing is deleted automatically. `remove()` (sidecar, data, folder; refused for any other file) is
+    refused while the folder is protected: `livePath` names it, a reservation of this run holds it, or one written to
+    `<AppData>/capture_reservations.json` by an earlier run does, until `hostReport()` says the host is known idle.
+  - Record and Stop (`IqRecorder`, Main's `iqRecorder`): Record reserves, then `replaceForCapture()` records a
+    pending restart `{uid, replace}` and calls `DecoderHost::stopForSwitch()`; the restart runs through
+    `startSavedByUid(uid, null, replace)` and `startSession()`, carried through a USB wait as `pendingStartReplace`,
+    and `startReplacement()` calls `sessionArgs.startCapture()` (Stop: the expectation `start()` without a capture).
+    The capture rides only that start (`SessionArgPrefs::iqCapturePath`), never `attemptedSource` or a saved map.
+    `iqRouteRefusal` offers Record only on a saved system started in this window on a live usb, rtltcp or airspy input.
+    The recorder follows `metrics.iqCaptureActive`/`iqCapturePath` for recording and ended, holds every folder a
+    started session got until the host is idle, and fails an attempt whose request Main dropped (`carried`, checked
+    after the turn).
+  - Typed `--iq-capture*` options are refused at start (`SessionArgsError::IqCaptureOption`); a File source naming a
+    `.iq`/`.iq.json` file is refused at the pick (`ReplayStore`, error "iq_capture") and at start (`IqCaptureFile`).
+  - Tests: `UI_QT_CAPTURE_STORE`, `APP_CONTROL_IQ_CAPTURE_CHECK`, `UI_QT_SESSION_ARGS` (`test_capture_*`),
+    `UI_QT_REPLAY_STORE` (`test_capture_pick_refused`), `UI_QT_METRICS_MODEL` (`test_iq_capture_snapshot`),
+    `UI_QT_PERSISTENCE` (`capture/maxMb`), `UI_QT_QML_IQ_RECORDER`, `UI_QT_QML_RADIO_IQ_RECORD`,
+    `UI_QT_QML_CAPTURES_SCREEN`, `UI_QT_QML_MAIN_IQ_RECORD`.
 - Call history frequency and access code (issue #575; `call_history_model.{h,cpp}`, `call_history_merge.h`). Every row
   carries the frequency its call was heard on (`Row::freqHz`, Hz, 0 unknown) and its access code as a
   `dsd_access_code_kind` and value (`Row::codeKind`, `Row::code`), read from `Event_History::freq_hz`,

@@ -1282,6 +1282,37 @@ Record back on. Switch Record off again before **Apply** if that talkgroup shoul
   settings, never the recordings. A restored Storage limit lower than what the recordings on the phone take removes the
   oldest of them when DSD-neo next opens.
 
+## Record I/Q
+
+**Record I/Q** on the **Radio** sheet saves the receiver's raw signal (its I/Q samples) to replay later, the files
+`dsd-neo --iq-capture` writes: a `.iq` data file and its `.iq.json` description. It records from a saved system that
+plays on an RTL-SDR, an rtl_tcp server or an Airspy, in the receiver's own sample format (8-bit for an RTL-SDR, 32-bit
+float for an Airspy).
+
+- Turning it on restarts the session with a capture, and turning it off restarts it without one: each capture starts
+  from the receiver, as a command-line capture does. Stopping the session also ends the capture, and so does any later
+  start (Retry, a site switch, another system): only the start Record I/Q asked for records.
+- While it records, the row shows how long it has run, its size and its limit. **Settings → I/Q captures → Capture
+  limit** sets the limit: 256 MiB, 512 MiB, 1 GiB (the default) or 2 GiB. At the limit the capture stops growing and
+  listening goes on; turn Record I/Q off to finish the file. Record I/Q does not start when the phone has less free
+  storage than the limit plus 200 MB, or when the free space cannot be read. An RTL-SDR at the default bandwidth writes
+  about 3 MB a second, so 1 GiB lasts about 6 minutes; an Airspy writes 20 MB a second or more.
+- The row is off, with the reason, on a scan, Explore, Signal search, a held or hand-tuned channel, while GPS roaming
+  switches sites, and on a session started before DSD-neo reopened, since the restart could not bring those back as
+  they were. A capture the decoder has to end early (a retune that changes the receiver's sample rate, a restart of the
+  receiver) says why, and the file is kept.
+- Typing `--iq-capture`, `--iq-capture-format` or `--iq-capture-max-mb` into Extra decoder arguments refuses the start:
+  use Record I/Q. A File source cannot play a capture either: picking a `.iq` or `.iq.json` file as a system's
+  recording says so and keeps the file it had.
+
+**Settings → I/Q captures → Manage I/Q captures** lists each capture with its start, frequency, length, size and state:
+Complete, Recording, Interrupted (listening stopped before the file was finished), Incomplete (one of its two files is
+missing), Did not start, or Unreadable. A capture is deleted from its row, both files at once, and never while it
+records. DSD-neo deletes no capture on its own. Captures are in
+`Android/data/io.github.arancormonk.dsdneo/files/I-Q captures/`, a folder each, which a computer reaches over USB as it
+does call recordings (the app's private storage when shared storage is away). The description names the receiver it
+came from: the dongle's serial, or the rtl_tcp server's address. A backup carries the capture limit, never the captures.
+
 ## Map
 
 **Map** in the session menu, or the **Map** button at the top of History, shows where radios that sent their position
