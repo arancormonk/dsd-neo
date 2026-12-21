@@ -62,11 +62,15 @@ ModalSheet {
         if (sheet.iqLimitReached)
             return Util.fill(qsTr("Limit reached · %1"), [Util.sizeText(sheet.iqStore.liveBytes)]);
         if (r.recording) {
-            var size = sheet.iqStore && sheet.iqStore.liveBytes >= 0 ? Util.sizeText(sheet.iqStore.liveBytes) : qsTr("0 kB");
-            // An adopted capture's start is not known (-1): no time rather than a guess.
+            // An adopted capture's start (-1) and a size that cannot be read (-1) are unknown: left out, never guessed.
             var elapsed = sheet.iqStore ? sheet.iqStore.liveElapsedMs : -1;
-            return elapsed >= 0 ? Util.fill(qsTr("Recording · %1 · %2 of %3"), [Util.playbackTimeText(elapsed), size, r.limitText])
-                                : Util.fill(qsTr("Recording · %1 of %2"), [size, r.limitText]);
+            var bytes = sheet.iqStore ? sheet.iqStore.liveBytes : -1;
+            var parts = [qsTr("Recording")];
+            if (elapsed >= 0)
+                parts.push(Util.playbackTimeText(elapsed));
+            parts.push(bytes >= 0 ? Util.fill(qsTr("%1 of %2"), [Util.sizeText(bytes), r.limitText])
+                                  : Util.fill(qsTr("limit %1"), [r.limitText]));
+            return parts.join(" · ");
         }
         if (r.phase === "starting")
             return qsTr("Starting the capture.");
@@ -1519,7 +1523,9 @@ ModalSheet {
             objectName: "radioIqStatus"
             width: parent.width
             wrapMode: Text.Wrap
-            step: !sheet.iqRecorder ? "" : sheet.iqRecorder.phase
+            // The size and time move every second; a new phase, the limit or a stall is heard at once.
+            step: !sheet.iqRecorder ? "" : [sheet.iqRecorder.phase, sheet.iqLimitReached,
+                                            !!sheet.iqStore && sheet.iqStore.liveStalled === true].join("|")
             text: sheet.iqStatus
             color: Theme.textPrimary
             font.pixelSize: Theme.fontSize(14)

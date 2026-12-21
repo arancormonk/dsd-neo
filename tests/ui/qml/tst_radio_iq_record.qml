@@ -96,6 +96,9 @@ Item {
             fakeStore.liveBytes = 45600000;
             fakeStore.liveElapsedMs = 83000;
             compare(status().text, "Recording · 1:23 · 46 MB of 1 GiB");
+            fakeStore.liveBytes = -1;
+            compare(status().text, "Recording · 1:23 · limit 1 GiB", "an unreadable size is none, never 0 kB");
+            fakeStore.liveBytes = 45600000;
             verify(note().visible);
             compare(note().text, "Stop listening to finish the capture.");
             fakeStore.liveBytes = 1073741824;

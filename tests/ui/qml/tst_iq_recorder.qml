@@ -202,6 +202,8 @@ Item {
             recorder.decoderNotice = "Applied: gain 30 dB";
             recorder.snapshotActive = false;
             compare(recorder.phase, "ended");
+            compare(fakeStore.endNotes[0].path, "/c/f-1/dsdneo_x.iq", "the early end is kept with no reason yet");
+            compare(fakeStore.endNotes[0].reason, "");
             recorder.decoderNotice = "I/Q capture stopped: the device sample rate changed; what was recorded is kept";
             tryCompare(recorder, "endedReason", "I/Q capture stopped: the device sample rate changed; what was recorded is kept");
             recorder.decoderNotice = "I/Q capture stopped: a write failed; what was recorded is kept";
@@ -265,6 +267,7 @@ Item {
             recorder.snapshotPath = "/c/adopted/dsdneo_x.iq";
             tryCompare(recorder, "phase", "ended");
             tryCompare(recorder, "endedReason", "I/Q capture stopped: the device sample rate changed; what was recorded is kept");
+            compare(fakeStore.endNotes[0].reason, "", "an adopted early end is marked before any notice");
             compare(recorder.limitText, "1 GiB");
         }
 

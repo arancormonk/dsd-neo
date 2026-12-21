@@ -203,7 +203,13 @@ QtObject {
         }
         keepLimit();
         if (phase === "ended")
-            Qt.callLater(recorder.takeEndedReason);
+            recorder.noteEnded();
+    }
+    // The store keeps that the capture ended early, with no reason until one arrives (its notice can expire).
+    function noteEnded() {
+        if (attempt && store && typeof store.noteEndReason === "function")
+            store.noteEndReason(attempt.path, "");
+        Qt.callLater(recorder.takeEndedReason);
     }
     // Running, or already ended by the decoder (the snapshot keeps the path when it ends one).
     function adoptSnapshot() {
@@ -216,7 +222,7 @@ QtObject {
         phase = snapshotActive ? "recording" : "ended";
         keepLimit();
         if (phase === "ended")
-            Qt.callLater(recorder.takeEndedReason);
+            recorder.noteEnded();
     }
 
     // The store's row follows: no longer pending, whether the snapshot named the capture on or already off.
@@ -230,7 +236,7 @@ QtObject {
             markRecorded();
             keepLimit();
             if (phase === "ended")
-                Qt.callLater(recorder.takeEndedReason);
+                recorder.noteEnded();
         }
     }
 

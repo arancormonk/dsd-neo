@@ -1121,10 +1121,21 @@ Item {
                     }
 
                     DisclosureRow {
+                        id: manageCapturesRow
                         objectName: "manageCapturesRow"
                         title: qsTr("Manage I/Q captures")
                         subtitle: screen.captureUsage
+                        // The usage moves with a capture under way: named at the readings' pace (SpeechPacer).
+                        accessibleDescription: captureUsageSpeech.spoken
                         onTapped: screen.openCaptures()
+                        SpeechPacer {
+                            id: captureUsageSpeech
+                            shown: manageCapturesRow.navigationAllowed && manageCapturesRow.visible
+                            step: typeof captures === "undefined" || !captures ? "" : String(captures.captureCount)
+                            read: function () {
+                                return manageCapturesRow.subtitle;
+                            }
+                        }
                     }
                 }
             }

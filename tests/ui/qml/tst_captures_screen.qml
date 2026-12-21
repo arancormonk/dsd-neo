@@ -109,7 +109,7 @@ Item {
             compare(item("capturesUsage").text, "385 MB · 3 captures · 12 GB free");
             var row = item("captureRow1");
             verify(row.subtitle.indexOf("460.1250 MHz · 2:05 · 384 MB · Complete") === 0, row.subtitle);
-            compare(item("captureRow0").subtitle, "1.2 MB · Recording");
+            compare(item("captureRow0").subtitle, "Recording", "no live measure yet: no size");
             compare(item("captureRow2").subtitle, "0 kB · Did not start: nothing was recorded");
             verify(item("capturesWhere").text.indexOf("/storage/app/files/I-Q captures") > 0);
             // Each row's own folder: one root, or both.
@@ -220,6 +220,38 @@ Item {
             verify(item("captureRow0") === null, "no delegate while hidden");
             loader.item.visible = true;
             verify(item("captureRow1") !== null);
+        }
+
+        // Why it ended: the limit first, then the sidecar's reason, the session's notice, else only "ended early".
+        function test_end_reason_precedence() {
+            fakeStore.captures = [Object.assign({}, complete, {limitReached: true, endReason: "rate_changed"})];
+            var text = item("captureRow0").subtitle;
+            verify(text.indexOf("limit reached") > 0 && text.indexOf("ended early") < 0, text);
+            fakeStore.captures = [Object.assign({}, complete, {endedEarly: true, endNotice: ""})];
+            verify(item("captureRow0").subtitle.indexOf("ended early · Complete") > 0, item("captureRow0").subtitle);
+        }
+
+        // A live size that cannot be read shows no size, never 0 kB.
+        function test_unreadable_live_size_shows_none() {
+            fakeStore.captures = [recording];
+            fakeStore.liveBytes = -1;
+            compare(item("captureRow0").subtitle, "Recording");
+        }
+
+        // The live row's size moves every second on screen; its description keeps the readings' pace, and the
+        // limit is heard at once.
+        function test_live_row_description_is_paced() {
+            fakeStore.captures = [recording];
+            var row = item("captureRow0");
+            fakeStore.liveBytes = 3400000;
+            tryVerify(function () { return row.Accessible.description.indexOf("3.4 MB") >= 0; }, 3000, row.Accessible.description);
+            fakeStore.liveBytes = 5600000;
+            compare(row.subtitle, "5.6 MB · Recording", "the screen is live");
+            verify(row.Accessible.description.indexOf("3.4 MB") >= 0, "the description waits for its period");
+            fakeStore.liveLimitBytes = 5600000;
+            fakeStore.liveLimitReached = true;
+            tryVerify(function () { return row.Accessible.description.indexOf("Limit reached") >= 0; }, 3000,
+                      "the limit is heard at once");
         }
 
         // A finalized capture that ended before its stream says why.

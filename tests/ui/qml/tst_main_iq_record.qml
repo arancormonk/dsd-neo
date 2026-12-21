@@ -112,6 +112,19 @@ Item {
             app.spectrumOpen = false;
         }
 
+        // Settings' capture usage is named through its pacer, not its live subtitle.
+        function test_settings_usage_is_paced() {
+            var row = findChild(app, "manageCapturesRow");
+            verify(row !== null);
+            var pacer = null;
+            for (var i = 0; i < row.resources.length; ++i) {
+                if (row.resources[i].hasOwnProperty("spoken"))
+                    pacer = row.resources[i];
+            }
+            verify(pacer !== null, "a SpeechPacer names it");
+            compare(row.accessibleDescription, pacer.spoken);
+        }
+
         // Every flag the mode picker writes (Util.js DECODE_MODES) records; the C++ list is held to these thirteen.
         function test_recording_flags_are_the_pickers() {
             compare(Util.DECODE_MODES.length, 13);

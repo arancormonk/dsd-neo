@@ -94,20 +94,26 @@ Item {
         var parts = [];
         if (!unread && row.centerHz > 0)
             parts.push(Util.fmtMhz(row.centerHz));
-        var bytes = live && store.liveBytes >= 0 ? store.liveBytes : row.bytes;
         var atLimit = live && store.liveLimitReached === true;
         if (!unread && row.durationMs > 0)
             parts.push(Util.playbackLengthText(row.durationMs));
-        parts.push(Util.sizeText(bytes));
+        // A live size that cannot be read is unknown: none is shown, rather than the listed one.
+        if (!live)
+            parts.push(Util.sizeText(row.bytes));
+        else if (store.liveBytes >= 0)
+            parts.push(Util.sizeText(store.liveBytes));
+        // Why recording ended: the limit first (it held its whole size before any later end), then the reason the
+        // finished sidecar records, then the one the decoder gave in its session (kept for this run), else only that
+        // it ended early.
         if (row.limitReached === true && !atLimit)
             parts.push(qsTr("limit reached"));
-        // A finalized capture says why it ended before its stream did.
-        if (!live && String(row.endReason || "").length > 0)
+        else if (!live && String(row.endReason || "").length > 0)
             parts.push(row.endReason === "rate_changed" ? qsTr("ended early: the receiver's sample rate changed")
                                                         : qsTr("ended early (%1)").arg(row.endReason));
-        // Else the reason the decoder gave in its session, kept for this run (a receiver restart, say).
         else if (!live && String(row.endNotice || "").length > 0)
             parts.push(qsTr("ended early: %1").arg(row.endNotice));
+        else if (!live && row.endedEarly === true && row.state !== "ended")
+            parts.push(qsTr("ended early"));
         parts.push(atLimit ? qsTr("Limit reached: listening goes on, the file is finished when it stops")
                    : live && store.liveStalled ? qsTr("No samples are being saved: the file stopped growing")
                    : screen.stateText(row));
@@ -251,9 +257,11 @@ Item {
             width: Math.min(Theme.formWidth, parent.width - 2 * Theme.screenPadding)
             spacing: Theme.gap
 
-            ReadableText {
+            LiveText {
                 objectName: "capturesUsage"
                 width: parent.width
+                // The total moves with a capture under way: heard at the readings' pace, a new count at once.
+                step: [screen.listed, !!screen.store ? screen.store.captureCount : 0].join("|")
                 visible: !screen.empty || !screen.listed
                 text: !screen.listed ? qsTr("Counting captures…") : screen.usageText()
                 font.family: Theme.mono
@@ -301,11 +309,25 @@ Item {
                     Repeater {
                         model: screen.rows
                         DisclosureRow {
+                            id: captureRow
                             required property var modelData
                             required property int index
                             objectName: "captureRow" + index
                             title: screen.rowTitle(modelData)
                             subtitle: screen.rowText(modelData)
+                            // A live row's size moves every second: its description keeps the readings' pace, and
+                            // a new state, the limit or a stall is heard at once.
+                            accessibleDescription: rowSpeech.spoken
+                            SpeechPacer {
+                                id: rowSpeech
+                                shown: captureRow.navigationAllowed && captureRow.visible
+                                step: [captureRow.modelData.id, captureRow.modelData.state,
+                                       !!screen.store && screen.store.liveLimitReached === true,
+                                       !!screen.store && screen.store.liveStalled === true].join("|")
+                                read: function () {
+                                    return captureRow.subtitle;
+                                }
+                            }
                             subtitleColor: screen.rowProblem(modelData) ? Theme.alert : Theme.textSubdued
                             showDivider: index + 1 < screen.rows.length
                             onTapped: screen.openRow(modelData)

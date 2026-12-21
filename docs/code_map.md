@@ -23848,8 +23848,11 @@ Qt Quick frontend (`src/ui/qt`):
     empty). Nothing is inspected until ownership is known (`ownershipKnown()`: the host's state, and while a session runs,
     `snapshotKnown`, Main's `metrics.optionsKnown`); listings before that count serials only, which a recreated window's
     first listing obeys, and every listing checks it is still the latest before each pair and again just before
-    inspecting it (a reservation invalidates every listing before its mkdir; teardown does too, so the destructor's wait
-    is bounded by one pair's inspection, a sidecar of at most `DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES`). Delete and the
+    inspecting it, and before each root and each entry whether it inspects or not, reading entries one at a time
+    (`QDirIterator`): a reservation invalidates every listing before its mkdir, and teardown does too, so the destructor's
+    wait is bounded by one pair's inspection (a sidecar of at most `DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES`) or one entry.
+    The writer's own temporary sidecars (`<data>.json.tmp.XXXXXX`, regular files) are no foreign files and go with a
+    Delete. Delete and the
     row's protection read ownership and every unreleased reservation now, before the cached state (`captures()` reads
     them once per call). `remove(id, root)` deletes only in the row's root ("missing" when that folder went), one Delete
     at a time from the screen. No folder a session
@@ -23869,7 +23872,11 @@ Qt Quick frontend (`src/ui/qt`):
     the next capture's free space together (an unreadable figure shows as unknown); the usage total adds the data file's
     growth over its listed data size. At the limit (`liveLimitReached`) no length is shown, nor a centre or length on any
     row not yet inspected: the finished sidecar gives them. The recorder's in-session end reason is kept per capture for
-    the process's lifetime (`noteEndReason()`, the row's `endNotice`); an adopted capture shows no elapsed time
+    the process's lifetime (`noteEndReason()`, the row's `endNotice`; an empty reason marks the early end alone,
+    `endedEarly`, when the snapshot named the capture off with no notice, and never replaces a reason; the limit reached
+    shows before any end reason); an unreadable live size (-1) is unknown: no size, and it restarts the stall window;
+    live sizes keep the readings' pace for TalkBack (`SpeechPacer`/`LiveText` on the rows, the usage lines and the Radio
+    status); an adopted capture shows no elapsed time
     (`liveElapsedMs` -1: its writer's start is in the unread sidecar), and the Spectrum hides under Captures; after an app restart a row shows only what its
     sidecar records. The Captures screen reads its rows only while it is visible. Folder times parse as UTC from their
     fields.
