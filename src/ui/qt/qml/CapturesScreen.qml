@@ -6,19 +6,36 @@ import QtQuick.Window
 import "Util.js" as Util
 
 // Issue #940: the I/Q captures Record I/Q made on this phone, newest first:
-// when each began, its centre, length, size and state. A capture is deleted
-// from its row, both files at once, and never while it is recording or a
-// Record attempt holds it. Nothing here deletes anything on its own.
+// when each began, its centre, length, size and state. A complete capture is
+// saved from its row as one ZIP of both files, or both files are shared with
+// another app; any capture is deleted, both files at once. None of these runs
+// while the capture is recording or a Record attempt holds it, and a capture
+// being saved is not deleted. Nothing here deletes anything on its own.
+//
+// A save holds its pair from the selection to its end (the capture store), so
+// the picker comes after the selection: a refused one says why without asking
+// for a file, and a picker dismissed, or still out when the screen closes, lets
+// the pair go again. The host's end lets it go otherwise (qt_ui.cpp).
 Item {
     id: screen
     signal closed
 
     // The capture store (CaptureStore, "captures").
     property var store: null
+    // The host that saves and shares (DecoderHost); its transfer is the one
+    // call recordings use too, so one runs at a time across both.
+    property var host: decoderHost
     // What the open row menu and the delete confirmation are about.
     property var subject: null
     // The delete this screen asked for, 0 while none.
     property int removeRequest: 0
+    // The save this screen began, 0 while none: its result is this screen's to
+    // show. Its selection, and where it is written once picked.
+    property int saveSelection: 0
+    property var saveSelectionMap: ({})
+    property string saveReference: ""
+    // The share this screen asked for, 0 while none.
+    property int shareSelection: 0
     property string notice: ""
     property bool noticeProblem: false
     // The last problem read out and how many have been, for tests.
@@ -39,6 +56,9 @@ Item {
     }
     readonly property bool listed: !!store && store.listed
     readonly property bool empty: rows.length === 0
+    readonly property bool saving: saveSelection > 0 && !!host && host.recordingTransferActive === true
+    readonly property bool canSave: !!host && host.recordingExportSupported === true
+    readonly property bool canShare: !!host && host.shareSupported === true
 
     Keys.onEscapePressed: Navigation.back(screen.Window.window)
     Keys.onBackPressed: Navigation.back(screen.Window.window)
@@ -48,6 +68,9 @@ Item {
             rowMenu.visible = false;
             confirmDelete.visible = false;
             subject = null;
+            // A picker still out ends with the screen, and its pair goes again. A
+            // save already writing runs on.
+            savePicker.cancel();
             return;
         }
         notice = "";
@@ -145,22 +168,153 @@ Item {
             Navigation.announce(screen, noticeText, text);
     }
 
+    function deleteText(row, deleting) {
+        if (row.protected === true)
+            return row.state === "recording" ? qsTr("Delete (recording now)")
+                : row.state === "pending" ? qsTr("Delete (its start is under way)") : qsTr("Delete (stop listening first)");
+        if (row.transferring === true)
+            return qsTr("Delete (saving now)");
+        return deleting ? qsTr("Delete (another delete is under way)") : qsTr("Delete capture");
+    }
     function openRow(row) {
         subject = row;
         rowMenu.title = screen.rowTitle(row);
         // One Delete at a time: the next waits for the last one's answer, so none is lost.
         var deleting = screen.removeRequest !== 0;
-        rowMenu.actions = [{
-            text: deleting && row.protected !== true ? qsTr("Delete (another delete is under way)")
-                : row.protected !== true ? qsTr("Delete capture")
-                : row.state === "recording" ? qsTr("Delete (recording now)")
-                : row.state === "pending" ? qsTr("Delete (its start is under way)") : qsTr("Delete (stop listening first)"),
+        var actions = [];
+        // Only a complete pair leaves the phone: one cut short or damaged is
+        // offered for Delete alone.
+        var complete = row.state === "complete";
+        if (complete && canSave)
+            actions.push({text: qsTr("Save as ZIP…"), key: "save", objectName: "captureActionSave", description: qsTr("One file holding both, to keep or copy to a computer"), enabled: row.protected !== true});
+        if (complete && canShare)
+            actions.push({text: qsTr("Share…"), key: "share", objectName: "captureActionShare", description: qsTr("Both files, to another app"), enabled: row.protected !== true});
+        actions.push({
+            text: screen.deleteText(row, deleting),
             key: "delete",
             destructive: true,
             objectName: "captureActionDelete",
-            enabled: row.protected !== true && !deleting
-        }];
+            enabled: row.protected !== true && row.transferring !== true && !deleting
+        });
+        rowMenu.actions = actions;
         rowMenu.open();
+    }
+    // Why the store would not select a capture (CaptureStore::selectForTransfer()).
+    function selectRefusalText(error) {
+        switch (error) {
+        case "tooLarge":
+            return screen.tooLargeText();
+        case "protected":
+            return qsTr("That capture is in use: a start is about to record into it.");
+        case "changed":
+            return qsTr("That capture changed since the list was read. Try again.");
+        case "missing":
+            return qsTr("That capture is gone already.");
+        default:
+            return qsTr("Only a complete capture can be saved or shared.");
+        }
+    }
+    function tooLargeText() {
+        return qsTr("This capture is 4 GB or more, too large for one ZIP. Share its two files instead.");
+    }
+    // The ZIP is named for the capture's own files: dsdneo_<date>_<time>Z.zip.
+    function zipName(selection) {
+        var name = selection.names && selection.names.length > 0 ? selection.names[0] : "";
+        return (name.length > 0 ? name.replace(/\.iq$/, "") : qsTr("I-Q capture")) + ".zip";
+    }
+    function beginSave(row) {
+        if (saveSelection > 0) {
+            // Only a transfer is a save running; while the picker is still
+            // asking there is nothing to say.
+            if (saving)
+                say(qsTr("A save is running. Save again when it finishes."), true);
+            return;
+        }
+        var selection = store.selectForTransfer(row.root, row.id, true);
+        if (!selection.selection) {
+            say(screen.selectRefusalText(selection.error), true);
+            return;
+        }
+        say("", false);
+        saveSelection = selection.selection;
+        saveSelectionMap = selection;
+        savePicker.suggestedName = screen.zipName(selection);
+        savePicker.open();
+    }
+    function savePicked(reference) {
+        if (saveSelection <= 0) {
+            // Not wanted any more: nothing will write a Download-folder row.
+            if (savePicker.savedToDownloads)
+                host.discardPendingDownload(reference);
+            return;
+        }
+        saveReference = reference;
+        host.saveCapture(saveSelectionMap, reference);
+    }
+    function savePickCancelled() {
+        if (saveSelection <= 0)
+            return;
+        store.releaseTransfer(saveSelection);
+        saveSelection = 0;
+    }
+    // No picker could ask (issue #829): the pair goes again, and the reason shows.
+    function savePickUnavailable(message) {
+        if (saveSelection <= 0)
+            return;
+        savePickCancelled();
+        say(message, true);
+    }
+    // DecoderHost::RecordingTransferResult for the save this screen began.
+    function saveFinished(selection, result) {
+        if (selection !== saveSelection)
+            return;
+        // The Download folder's name for a save no picker took ("" otherwise).
+        var saved = savePicker.savedToDownloads ? host.savedDocumentName(saveReference) : "";
+        saveSelection = 0;
+        saveReference = "";
+        switch (result) {
+        case 0:
+            // The name goes in last, so a % in it is never read as a place marker.
+            say(saved.length > 0 ? qsTr("Saved the capture to Download/DSD-neo as %1.").arg(saved) : qsTr("Capture saved."), false);
+            break;
+        case 2:
+            say(qsTr("Save cancelled."), false);
+            break;
+        case 3:
+            say(qsTr("One of the capture's files is gone, so nothing was saved."), true);
+            break;
+        case 4:
+            say(qsTr("Another save or export is running. Try again when it finishes."), true);
+            break;
+        case 5:
+            say(qsTr("This device can't save captures as a ZIP."), true);
+            break;
+        case 6:
+            say(qsTr("The capture changed while it was saved, so nothing was kept. Save it again."), true);
+            break;
+        case 7:
+            say(screen.tooLargeText(), true);
+            break;
+        default:
+            say(qsTr("The capture couldn't be saved. Try another location."), true);
+        }
+    }
+    function beginShare(row) {
+        var selection = store.selectForTransfer(row.root, row.id, false);
+        if (!selection.selection) {
+            say(screen.selectRefusalText(selection.error), true);
+            return;
+        }
+        say("", false);
+        shareSelection = selection.selection;
+        host.shareCapture(selection, qsTr("I/Q capture %1").arg(screen.rowTitle(row)));
+    }
+    function shareFinished(selection, shared) {
+        if (selection !== shareSelection)
+            return;
+        shareSelection = 0;
+        if (!shared)
+            say(qsTr("The capture couldn't be shared. Try again, or save it as a ZIP."), true);
     }
     function askDelete(row) {
         subject = row;
@@ -189,6 +343,8 @@ Item {
             say(qsTr("That capture isn't finished, and listening is on: it may be the one being written. Stop listening, then delete it."), true);
         else if (result.error === "ambiguous")
             say(qsTr("That folder holds more than one capture's files, so it was left alone."), true);
+        else if (result.error === "busy")
+            say(qsTr("That capture is being saved or shared. Delete it once that ends."), true);
         else if (result.error === "missing")
             say(qsTr("That capture is gone already."), false);
         else if (result.error === "other")
@@ -202,6 +358,17 @@ Item {
         ignoreUnknownSignals: true
         function onRemoveFinished(id, result) {
             screen.removeFinished(id, result);
+        }
+    }
+
+    Connections {
+        target: screen.host
+        ignoreUnknownSignals: true
+        function onCaptureTransferFinished(selection, result) {
+            screen.saveFinished(selection, result);
+        }
+        function onCaptureShareFinished(selection, shared) {
+            screen.shareFinished(selection, shared);
         }
     }
 
@@ -286,6 +453,67 @@ Item {
                 Accessible.role: Accessible.AlertMessage
             }
 
+            // The save running, with its progress and a way out.
+            UiPanel {
+                objectName: "capturesSaveProgress"
+                width: parent.width
+                visible: screen.saving
+                height: progressColumn.height + 2 * Theme.cardPadding
+
+                Column {
+                    id: progressColumn
+                    x: Theme.cardPadding
+                    y: Theme.cardPadding
+                    width: parent.width - 2 * Theme.cardPadding
+                    spacing: 10
+
+                    LiveText {
+                        objectName: "capturesSaveText"
+                        step: String(screen.saving)
+                        width: parent.width
+                        text: screen.host && screen.host.recordingTransferTotalBytes > 0 ? Util.fill(qsTr("Saving… %1 of %2"), [Util.sizeText(screen.host.recordingTransferBytes), Util.sizeText(screen.host.recordingTransferTotalBytes)]) : qsTr("Saving…")
+                        wrapMode: Text.Wrap
+                        font.family: Theme.sans
+                        font.pixelSize: Theme.fontSize(15)
+                        font.weight: Font.DemiBold
+                        color: Theme.textPrimary
+                    }
+
+                    Rectangle {
+                        id: saveProgressBar
+                        width: parent.width
+                        height: 4
+                        radius: 2
+                        color: Theme.toggleOffTrack
+                        Accessible.role: Accessible.ProgressBar
+                        Accessible.name: !navigationAllowed || !visible ? "" : qsTr("Save progress")
+                        // Gate first: see OutlineButton. The row menu can open
+                        // over a running save.
+                        readonly property bool navigationAllowed: Navigation.allows(saveProgressBar)
+                        Accessible.ignored: !navigationAllowed || !visible
+                        // Read when asked (Android polls it); a plain Item's value raises no
+                        // ValueChanged, so it stays live (issue #782).
+                        readonly property real value: screen.host ? screen.host.recordingTransferBytes : 0
+                        readonly property real minimumValue: 0
+                        readonly property real maximumValue: screen.host ? Math.max(0, screen.host.recordingTransferTotalBytes) : 0
+
+                        Rectangle {
+                            width: saveProgressBar.maximumValue > 0 ? parent.width * Math.min(1, saveProgressBar.value / saveProgressBar.maximumValue) : 0
+                            height: parent.height
+                            radius: 2
+                            color: Theme.cyan
+                        }
+                    }
+
+                    OutlineButton {
+                        objectName: "capturesCancelSave"
+                        width: parent.width
+                        text: qsTr("Cancel save")
+                        onClicked: screen.host.cancelRecordingTransfer()
+                    }
+                }
+            }
+
             ReadableText {
                 id: noticeText
                 objectName: "capturesNotice"
@@ -341,12 +569,12 @@ Item {
             }
 
             // Where the files are, and what they carry: a capture names the
-            // receiver it came from (D4).
+            // receiver it came from, and Save and Share keep that (D4).
             ReadableText {
                 objectName: "capturesWhere"
                 width: parent.width
                 visible: !screen.empty && screen.rowRoots.length > 0
-                text: qsTr("Each capture is a folder with a .iq file and its .iq.json description, in %1. dsd-neo replays one with --iq-replay. The description names the receiver it came from, such as the dongle's serial or the rtl_tcp server.").arg(screen.rowRoots.join(qsTr(" and ")))
+                text: qsTr("Each capture is a folder with a .iq file and its .iq.json description, in %1. dsd-neo replays one with --iq-replay. A saved or shared capture keeps that description, which names the receiver it came from: the dongle's serial number, or the rtl_tcp server's host and port.").arg(screen.rowRoots.join(qsTr(" and ")))
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 font.family: Theme.sans
@@ -391,7 +619,12 @@ Item {
         id: rowMenu
         objectName: "capturesRowMenu"
         onTriggered: function (index) {
-            if (actions[index].key === "delete")
+            var key = actions[index].key;
+            if (key === "save")
+                screen.beginSave(screen.subject);
+            else if (key === "share")
+                screen.beginShare(screen.subject);
+            else if (key === "delete")
                 screen.askDelete(screen.subject);
         }
     }
@@ -401,5 +634,21 @@ Item {
         objectName: "capturesDeleteConfirm"
         destructive: true
         onConfirmed: screen.deleteConfirmed()
+    }
+
+    DocumentPicker {
+        id: savePicker
+        objectName: "capturesSavePicker"
+        mode: "save"
+        mimeType: "application/zip"
+        nameFilters: [qsTr("Zip archive") + " (*.zip)"]
+        defaultSuffix: "zip"
+        onAccepted: function (reference, displayName) {
+            screen.savePicked(reference);
+        }
+        onRejected: screen.savePickCancelled()
+        onUnavailable: function (reason, message) {
+            screen.savePickUnavailable(message);
+        }
     }
 }

@@ -7,7 +7,9 @@ import "../../../src/ui/qt/qml" as Ui
 
 // Issue #940: Settings → Manage I/Q captures. The store is a fake with the
 // capture store's readings; a case sets them and reads back the deletes the
-// screen asked for.
+// screen asked for. The host is a fake with the transfer's readings and the
+// Save and Share calls; the save picker is the decoderHost map's
+// (testContext answers it).
 Item {
     width: 420
     height: 900
@@ -38,13 +40,61 @@ Item {
             removeRoots = removeRoots.concat([root]);
             return removes.length;
         }
+        // What selectForTransfer() answers next, and every selection and release asked for.
+        property var selectAnswer: ({})
+        property var selections: []
+        property var releases: []
+        function selectForTransfer(root, id, zip) {
+            selections = selections.concat([{root: root, id: id, zip: zip}]);
+            return selectAnswer;
+        }
+        function releaseTransfer(selection) {
+            releases = releases.concat([selection]);
+        }
+    }
+
+    QtObject {
+        id: fakeHost
+        property bool recordingExportSupported: true
+        property bool shareSupported: true
+        property bool recordingTransferActive: false
+        property real recordingTransferBytes: 0
+        property real recordingTransferTotalBytes: 0
+        property var saves: []
+        property var shares: []
+        property var discards: []
+        property int cancels: 0
+        property var savedNames: ({})
+        signal captureTransferFinished(int selection, int result)
+        signal captureShareFinished(int selection, bool shared)
+        function saveCapture(selection, reference) {
+            saves = saves.concat([{selection: selection.selection, reference: reference}]);
+            recordingTransferActive = true;
+            return true;
+        }
+        function shareCapture(selection, title) {
+            shares = shares.concat([{selection: selection.selection, title: title}]);
+            return true;
+        }
+        function cancelRecordingTransfer() {
+            cancels += 1;
+        }
+        function discardPendingDownload(reference) {
+            discards = discards.concat([reference]);
+        }
+        function savedDocumentName(reference) {
+            return savedNames[reference] || "";
+        }
     }
 
     Loader {
         id: loader
         anchors.fill: parent
         source: uiDir + "/CapturesScreen.qml"
-        onLoaded: item.store = fakeStore
+        onLoaded: {
+            item.store = fakeStore;
+            item.host = fakeHost;
+        }
     }
 
     TestCase {
@@ -55,6 +105,9 @@ Item {
         readonly property var complete: ({root: "/storage/app/files/I-Q captures", id: "20261220-101500Z-3", startedMs: 1797761700000, centerHz: 460125000, durationMs: 125000, bytes: 384001234, state: "complete", protected: false, limitReached: false})
         readonly property var recording: ({root: "/storage/app/files/I-Q captures", id: "20261220-103000Z-4", startedMs: 1797762600000, centerHz: 460125000, durationMs: 0, bytes: 1200000, state: "recording", protected: true})
         readonly property var interrupted: ({root: "/storage/app/files/I-Q captures", id: "20261219-080000Z-2", startedMs: 1797667200000, centerHz: 0, durationMs: 0, bytes: 0, state: "notStarted", protected: false})
+        readonly property var saving: ({root: "/storage/app/files/I-Q captures", id: "20261220-101500Z-3", startedMs: 1797761700000, centerHz: 460125000, durationMs: 125000, bytes: 384001234, state: "complete", protected: false, transferring: true})
+        // A selection as the store answers it for the complete capture.
+        readonly property var selection: ({selection: 7, id: "20261220-101500Z-3", root: "/storage/app/files/I-Q captures", paths: ["/storage/app/files/I-Q captures/20261220-101500Z-3/dsdneo_20261220_101500Z.iq", "/storage/app/files/I-Q captures/20261220-101500Z-3/dsdneo_20261220_101500Z.iq.json"], names: ["dsdneo_20261220_101500Z.iq", "dsdneo_20261220_101500Z.iq.json"], sizes: [384000000, 1234], mtimeSecs: [1, 2], mtimeNanos: [0, 0], bytes: 384001234, zipBytes: 384120000})
 
         function item(name) {
             return findChild(loader.item, name);
@@ -69,8 +122,61 @@ Item {
             fail("no action " + name);
         }
 
+        function actionNames() {
+            var menu = item("capturesRowMenu");
+            verify(menu.visible, "the row menu is open");
+            return menu.actions.map(function (action) {
+                return action.objectName;
+            });
+        }
+        function choose(name) {
+            var menu = item("capturesRowMenu");
+            for (var i = 0; i < menu.actions.length; i++) {
+                if (menu.actions[i].objectName === name) {
+                    menu.activate(i);
+                    return;
+                }
+            }
+            fail("no action " + name);
+        }
+        // The save request the picker waits on, answered by the host.
+        function saveRequest() {
+            var request = testContext.lastDocumentRequest();
+            compare(request.kind, "save");
+            compare(request.mime, "application/zip");
+            verify(item("capturesSavePicker").visible, "the picker waits");
+            return request;
+        }
+        function pick(reference, inDownloads) {
+            testContext.answerDocumentPicked(saveRequest().id, reference, reference.split("/").pop(), inDownloads === true);
+        }
+        // Save the complete capture into @p reference, as far as the host's call.
+        function startSave(reference, inDownloads) {
+            fakeStore.captures = [complete];
+            fakeStore.selectAnswer = selection;
+            item("captureRow0").activate();
+            choose("captureActionSave");
+            pick(reference, inDownloads);
+            compare(fakeHost.saves.length, 1, "the host saves it");
+        }
+
         function init() {
             verify(loader.item !== null);
+            fakeStore.selectAnswer = ({});
+            fakeStore.selections = [];
+            fakeStore.releases = [];
+            fakeHost.recordingTransferActive = false;
+            fakeHost.recordingTransferBytes = 0;
+            fakeHost.recordingTransferTotalBytes = 0;
+            fakeHost.saves = [];
+            fakeHost.shares = [];
+            fakeHost.discards = [];
+            fakeHost.cancels = 0;
+            fakeHost.savedNames = ({});
+            fakeHost.recordingExportSupported = true;
+            fakeHost.shareSupported = true;
+            loader.item.saveSelection = 0;
+            loader.item.shareSelection = 0;
             fakeStore.captures = [];
             fakeStore.listed = true;
             fakeStore.usedBytes = 0;
@@ -89,6 +195,8 @@ Item {
         function cleanup() {
             for (var name of ["capturesRowMenu", "capturesDeleteConfirm"])
                 item(name).visible = false;
+            item("capturesSavePicker").cancel();
+            loader.item.visible = true;
         }
 
         // First use: say how captures get here, and nothing else.
@@ -124,7 +232,7 @@ Item {
             item("captureRow0").activate();
             var action = menuAction("captureActionDelete");
             verify(action.enabled && action.destructive);
-            item("capturesRowMenu").activate(0);
+            choose("captureActionDelete");
             var confirm = item("capturesDeleteConfirm");
             verify(confirm.visible);
             compare(findChild(confirm, "confirmMessage").text, "Both of its files, the samples and their description, are deleted from this phone. This can't be undone.");
@@ -342,6 +450,202 @@ Item {
         function test_storage_away_is_said() {
             fakeStore.storageAway = true;
             verify(item("capturesAway").visible);
+        }
+
+        // A complete capture is saved as one ZIP or shared; nothing else is.
+        function test_complete_row_offers_save_share_and_delete() {
+            fakeStore.captures = [complete];
+            item("captureRow0").activate();
+            compare(actionNames(), ["captureActionSave", "captureActionShare", "captureActionDelete"]);
+            var save = menuAction("captureActionSave");
+            compare(save.text, "Save as ZIP…");
+            verify(save.enabled);
+            compare(menuAction("captureActionShare").text, "Share…");
+            verify(menuAction("captureActionShare").enabled);
+        }
+
+        function test_other_rows_offer_only_delete_data() {
+            return [
+                {tag: "did not start", row: interrupted},
+                {tag: "recording", row: recording},
+                {tag: "interrupted", row: {root: "/storage/app/files/I-Q captures", id: "20261219-090000Z-5", startedMs: 1797670800000, centerHz: 460125000, durationMs: 1000, bytes: 9000, state: "interrupted", protected: false}},
+                {tag: "partial", row: {root: "/storage/app/files/I-Q captures", id: "20261219-100000Z-6", startedMs: 1797674400000, centerHz: 0, durationMs: 0, bytes: 9000, state: "partial", protected: false}},
+                {tag: "unchecked", row: {root: "/storage/app/files/I-Q captures", id: "20261219-110000Z-7", startedMs: 1797678000000, centerHz: 460125000, durationMs: 0, bytes: 90000000, state: "unchecked", protected: false}},
+                {tag: "ended", row: {root: "/storage/app/files/I-Q captures", id: "20261219-120000Z-8", startedMs: 1797681600000, centerHz: 460125000, durationMs: 0, bytes: 9000, state: "ended", protected: true}}
+            ];
+        }
+        function test_other_rows_offer_only_delete(data) {
+            fakeStore.captures = [data.row];
+            item("captureRow0").activate();
+            compare(actionNames(), ["captureActionDelete"]);
+        }
+
+        function test_without_a_zip_writer_or_share_neither_is_offered() {
+            fakeHost.recordingExportSupported = false;
+            fakeHost.shareSupported = false;
+            fakeStore.captures = [complete];
+            item("captureRow0").activate();
+            compare(actionNames(), ["captureActionDelete"]);
+        }
+
+        function test_a_capture_being_saved_cannot_be_deleted() {
+            fakeStore.captures = [saving];
+            item("captureRow0").activate();
+            var action = menuAction("captureActionDelete");
+            verify(!action.enabled);
+            compare(action.text, "Delete (saving now)");
+        }
+
+        // Save selects the pair first, then asks where, then hands both to the host.
+        function test_save_selects_picks_and_saves() {
+            fakeStore.captures = [complete];
+            fakeStore.selectAnswer = selection;
+            item("captureRow0").activate();
+            choose("captureActionSave");
+            compare(fakeStore.selections, [{root: complete.root, id: complete.id, zip: true}]);
+            compare(saveRequest().name, "dsdneo_20261220_101500Z.zip");
+            pick("content://picked/capture.zip");
+            compare(fakeHost.saves, [{selection: 7, reference: "content://picked/capture.zip"}]);
+            compare(fakeStore.releases, [], "the host's end lets the pair go, not the screen");
+        }
+
+        // The save running shows its progress, the way out, and its end.
+        function test_save_progress_and_cancel() {
+            startSave("content://picked/capture.zip");
+            fakeHost.recordingTransferTotalBytes = 384001234;
+            fakeHost.recordingTransferBytes = 120000000;
+            var panel = item("capturesSaveProgress");
+            verify(panel.visible);
+            compare(item("capturesSaveText").text, "Saving… 120 MB of 384 MB");
+            var cancel = item("capturesCancelSave");
+            compare(cancel.text, "Cancel save");
+            cancel.activate();
+            compare(fakeHost.cancels, 1);
+            fakeHost.recordingTransferActive = false;
+            fakeHost.captureTransferFinished(7, 2);
+            compare(item("capturesNotice").text, "Save cancelled.");
+            verify(!panel.visible);
+            compare(loader.item.saveSelection, 0);
+        }
+
+        function test_save_results_data() {
+            return [
+                {tag: "done", result: 0, text: "Capture saved.", problem: false},
+                {tag: "failed", result: 1, text: "The capture couldn't be saved. Try another location.", problem: true},
+                {tag: "cancelled", result: 2, text: "Save cancelled.", problem: false},
+                {tag: "missing", result: 3, text: "One of the capture's files is gone, so nothing was saved.", problem: true},
+                {tag: "busy", result: 4, text: "Another save or export is running. Try again when it finishes.", problem: true},
+                {tag: "unsupported", result: 5, text: "This device can't save captures as a ZIP.", problem: true},
+                {tag: "changed", result: 6, text: "The capture changed while it was saved, so nothing was kept. Save it again.", problem: true},
+                {tag: "too large", result: 7, text: "This capture is 4 GB or more, too large for one ZIP. Share its two files instead.", problem: true}
+            ];
+        }
+        function test_save_results(data) {
+            startSave("content://picked/capture.zip");
+            fakeHost.captureTransferFinished(8, 0);
+            compare(item("capturesNotice").text, "", "another selection's end is not this screen's");
+            fakeHost.recordingTransferActive = false;
+            fakeHost.captureTransferFinished(7, data.result);
+            compare(item("capturesNotice").text, data.text);
+            compare(loader.item.noticeProblem, data.problem);
+            compare(item("capturesNotice").Accessible.role, data.problem ? Accessible.AlertMessage : Accessible.StaticText);
+        }
+
+        // With no save picker the ZIP went to Download/DSD-neo, and says its name.
+        function test_save_to_downloads_names_the_file() {
+            fakeHost.savedNames = ({"content://media/downloads/9": "dsdneo_20261220_101500Z (1).zip"});
+            startSave("content://media/downloads/9", true);
+            fakeHost.captureTransferFinished(7, 0);
+            compare(item("capturesNotice").text, "Saved the capture to Download/DSD-neo as dsdneo_20261220_101500Z (1).zip.");
+        }
+
+        function test_save_refused_before_the_picker_data() {
+            return [
+                {tag: "too large", error: "tooLarge", text: "This capture is 4 GB or more, too large for one ZIP. Share its two files instead."},
+                {tag: "protected", error: "protected", text: "That capture is in use: a start is about to record into it."},
+                {tag: "changed", error: "changed", text: "That capture changed since the list was read. Try again."},
+                {tag: "missing", error: "missing", text: "That capture is gone already."},
+                {tag: "state", error: "state", text: "Only a complete capture can be saved or shared."}
+            ];
+        }
+        function test_save_refused_before_the_picker(data) {
+            fakeStore.captures = [complete];
+            fakeStore.selectAnswer = ({ok: false, error: data.error});
+            var before = testContext.lastDocumentRequest().id;
+            item("captureRow0").activate();
+            choose("captureActionSave");
+            compare(item("capturesNotice").text, data.text);
+            verify(loader.item.noticeProblem);
+            compare(testContext.lastDocumentRequest().id, before, "no picker asks");
+            compare(fakeHost.saves, []);
+        }
+
+        // A picker dismissed, or a screen closed while it asks, lets the pair go.
+        function test_save_picker_dismissed_lets_the_pair_go() {
+            fakeStore.captures = [complete];
+            fakeStore.selectAnswer = selection;
+            item("captureRow0").activate();
+            choose("captureActionSave");
+            item("capturesSavePicker").cancel();
+            compare(fakeStore.releases, [7]);
+            compare(loader.item.saveSelection, 0);
+            item("captureRow0").activate();
+            choose("captureActionSave");
+            loader.item.visible = false;
+            compare(fakeStore.releases, [7, 7], "closing the screen dismisses the picker");
+            compare(fakeHost.saves, []);
+        }
+
+        // A second Save while one runs says so and selects nothing.
+        function test_one_save_at_a_time() {
+            startSave("content://picked/capture.zip");
+            item("captureRow0").activate();
+            choose("captureActionSave");
+            compare(item("capturesNotice").text, "A save is running. Save again when it finishes.");
+            compare(fakeStore.selections.length, 1);
+        }
+
+        // Share selects the pair (no ZIP limit) and hands both files to the host.
+        function test_share_hands_both_files_over() {
+            fakeStore.captures = [complete];
+            fakeStore.selectAnswer = selection;
+            item("captureRow0").activate();
+            choose("captureActionShare");
+            compare(fakeStore.selections, [{root: complete.root, id: complete.id, zip: false}]);
+            compare(fakeHost.shares.length, 1);
+            compare(fakeHost.shares[0].selection, 7);
+            verify(fakeHost.shares[0].title.indexOf("I/Q capture") === 0, fakeHost.shares[0].title);
+            fakeHost.captureShareFinished(7, true);
+            compare(item("capturesNotice").text, "", "a share that started needs no word");
+            loader.item.shareSelection = 7;
+            fakeHost.captureShareFinished(7, false);
+            compare(item("capturesNotice").text, "The capture couldn't be shared. Try again, or save it as a ZIP.");
+            verify(loader.item.noticeProblem);
+        }
+
+        function test_share_refused_says_why() {
+            fakeStore.captures = [complete];
+            fakeStore.selectAnswer = ({ok: false, error: "protected"});
+            item("captureRow0").activate();
+            choose("captureActionShare");
+            compare(item("capturesNotice").text, "That capture is in use: a start is about to record into it.");
+            compare(fakeHost.shares, []);
+        }
+
+        function test_delete_refused_while_saving() {
+            fakeStore.captures = [complete];
+            loader.item.subject = complete;
+            loader.item.deleteConfirmed();
+            fakeStore.removeFinished(1, {ok: false, error: "busy"});
+            compare(item("capturesNotice").text, "That capture is being saved or shared. Delete it once that ends.");
+        }
+
+        // D4: a saved or shared capture names the receiver it came from.
+        function test_where_says_what_a_capture_names() {
+            fakeStore.captures = [complete];
+            var text = item("capturesWhere").text;
+            verify(text.indexOf("/storage/app/files/I-Q captures") > 0, text);
+            verify(text.indexOf("A saved or shared capture keeps that description, which names the receiver it came from: the dongle's serial number, or the rtl_tcp server's host and port.") > 0, text);
         }
 
         function test_opening_lists_again() {
