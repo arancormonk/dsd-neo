@@ -33,6 +33,7 @@
 #include "dmr_bptc_off_code.h"
 #include "dmr_bptc_test_encoder.h"
 #include "dmr_pdu_internal.h"
+#include "dmr_ras_mac.h"
 #include "dmr_rs_test_encoder.h"
 #include "dsd-neo/core/bit_packing.h"
 #include "test_support.h"
@@ -222,7 +223,8 @@ send_burst_bits(dsd_opts* opts, dsd_state* state, const uint8_t bits[96], const 
 }
 
 // A fully BPTC-encoded data header whose CCITT CRC is deliberately wrong, with the RAS reserved bits: under -F the
-// heuristic accepts it, and nothing else is wrong with it.
+// heuristic accepts it, and nothing else is wrong with it. Its check is not the default access key's either, so it is
+// a RAS header of a system with its own key, the only kind the decoder cannot verify.
 static void
 send_ras_header(dsd_opts* opts, dsd_state* state, const uint8_t hdr[12]) {
     uint8_t bytes[12];
@@ -230,6 +232,7 @@ send_ras_header(dsd_opts* opts, dsd_state* state, const uint8_t hdr[12]) {
     DSD_MEMCPY(bytes, hdr, 12);
     unpack(bytes, bits, sizeof bytes);
     const uint16_t crc = (uint16_t)(ComputeCrcCCITT(bits) ^ 0xCCCCU ^ 0x0001U);
+    assert(crc != (uint16_t)(dmr_ras_mac_type0(bytes) ^ 0xCCCCU));
     bytes[10] = (uint8_t)(crc >> 8);
     bytes[11] = (uint8_t)crc;
     unpack(bytes, bits, sizeof bytes);
@@ -1811,32 +1814,44 @@ test_impossible_padding_gives_no_position(dsd_opts* opts, dsd_state* state) {
 
 /* Issue #800, fail closed: the LRRP summary is the packet's notice text, so it carries the speed and heading of an
  * admitted report only. A report whose packet failed its CRC32 (decoded under -F) shows neither, with -Z or without;
- * the explicit payload diagnostics keep them under -Z. */
+ * the explicit payload diagnostics keep them under -Z. The speed is shown as the record keeps it, in 0.1 km/h steps:
+ * 3/128 m/s (0.084 km/h) reads 0.1 km/h, not 0.10. */
 static int
 test_lrrp_summary_motion(dsd_opts* opts, dsd_state* state) {
-    // POINT_2D (11.25, 45), speed 10 m/s (36 km/h), direction 45 x 2 degrees.
-    static const uint8_t lrrp_doc[] = {0x07, 16, 0x22, 0, 0x66, 0x10, 0, 0, 0, 0x20, 0, 0, 0, 0x6C, 0x0A, 0, 0x56, 45};
+    // POINT_2D (11.25, 45), speed 10 m/s (36 km/h) or 3/128 m/s, direction 45 x 2 degrees.
+    static const struct {
+        uint8_t speed_whole;
+        uint8_t speed_frac;
+        const char* shown;
+    } speeds[] = {{0x0A, 0, " 36.0 km/h"}, {0x00, 3, " 0.1 km/h"}};
+
     opts->aggressive_framesync = 0;
     opts->dmr_crc_relaxed_default = 1;
     state->currentslot = 0;
     int rc = 0;
-    for (int corrupt = 0; corrupt <= 1; ++corrupt) {
-        for (int payload = 0; payload <= 1; ++payload) {
-            opts->payload = payload;
-            uint8_t user[32] = {0x00, 0x20, 0x00, 0x3F, 0x00, 0x0F, 0xA1};
-            DSD_MEMCPY(user + 7, lrrp_doc, sizeof lrrp_doc);
-            const uint64_t before = state->event_history_s[0].push_seq;
-            send_sap3(opts, state, user, 7U + sizeof lrrp_doc, 3, !corrupt);
-            const Event_History* notice = newest_row(state, 0);
-            const int motion = strstr(notice->event_string, "km/h") != NULL
-                               || strstr(state->dmr_lrrp_gps[0], "km/h") != NULL
-                               || strstr(state->dmr_lrrp_gps[0], " 90") != NULL;
-            const int want = !corrupt;
-            if (state->event_history_s[0].push_seq != before + 1U || motion != want
-                || (want && strstr(notice->event_string, "36.00 km/h") == NULL)) {
-                DSD_FPRINTF(stderr, "\nLRRP summary, %s, -Z %d: motion %d (want %d): '%s'\n",
-                            corrupt ? "CRC ERR" : "clean", payload, motion, want, notice->event_string);
-                rc = 1;
+    for (size_t sp = 0; sp < sizeof speeds / sizeof speeds[0]; ++sp) {
+        const uint8_t lrrp_doc[] = {
+            0x07, 16, 0x22, 0, 0x66, 0x10, 0, 0, 0, 0x20, 0, 0, 0, 0x6C, speeds[sp].speed_whole, speeds[sp].speed_frac,
+            0x56, 45};
+        for (int corrupt = 0; corrupt <= 1; ++corrupt) {
+            for (int payload = 0; payload <= 1; ++payload) {
+                opts->payload = payload;
+                uint8_t user[32] = {0x00, 0x20, 0x00, 0x3F, 0x00, 0x0F, 0xA1};
+                DSD_MEMCPY(user + 7, lrrp_doc, sizeof lrrp_doc);
+                const uint64_t before = state->event_history_s[0].push_seq;
+                send_sap3(opts, state, user, 7U + sizeof lrrp_doc, 3, !corrupt);
+                const Event_History* notice = newest_row(state, 0);
+                const int motion = strstr(notice->event_string, "km/h") != NULL
+                                   || strstr(state->dmr_lrrp_gps[0], "km/h") != NULL
+                                   || strstr(state->dmr_lrrp_gps[0], " 90") != NULL;
+                const int want = !corrupt;
+                if (state->event_history_s[0].push_seq != before + 1U || motion != want
+                    || (want && strstr(notice->event_string, speeds[sp].shown) == NULL)) {
+                    DSD_FPRINTF(stderr, "\nLRRP summary, %s, -Z %d: motion %d (want %d, '%s'): '%s'\n",
+                                corrupt ? "CRC ERR" : "clean", payload, motion, want, speeds[sp].shown,
+                                notice->event_string);
+                    rc = 1;
+                }
             }
         }
     }
@@ -2533,8 +2548,9 @@ enum { RATE_12 = 0, RATE_34 = 1, RATE_1 = 2 };
 enum { POS_NONE = 0, POS_ANON = 1, POS_CREDITED = 2 };
 
 /* How a header of a wire case arrives: RAS-accepted unless the case says otherwise; an encryption header is sent for an
-   encrypted packet unless the case says none. */
-enum { WIRE_RAS_HDR = 0, WIRE_CHECKED = 1, WIRE_FAILED = 2, WIRE_NO_HDR = 3 };
+   encrypted packet unless the case says none. WIRE_KEYED is a RAS header whose check is the default access key's
+   (issue #1139): checked content, for the standard header only, as the keyed check covers no proprietary one. */
+enum { WIRE_RAS_HDR = 0, WIRE_CHECKED = 1, WIRE_FAILED = 2, WIRE_NO_HDR = 3, WIRE_KEYED = 4 };
 
 typedef struct {
     const char* what;
@@ -2585,6 +2601,14 @@ send_wire_header(dsd_opts* opts, dsd_state* state, const uint8_t bytes[12], int 
     uint8_t copy[12];
     uint8_t bits[96];
     DSD_MEMCPY(copy, bytes, sizeof copy);
+    if (how == WIRE_KEYED) {
+        const uint16_t keyed = (uint16_t)(dmr_ras_mac_type0(copy) ^ 0xCCCCU);
+        copy[10] = (uint8_t)(keyed >> 8);
+        copy[11] = (uint8_t)keyed;
+        unpack(copy, bits, sizeof copy);
+        send_burst_bits(opts, state, bits, k_ras_reserved, 0x06);
+        return;
+    }
     unpack(copy, bits, sizeof copy);
     const uint16_t crc = (uint16_t)(ComputeCrcCCITT(bits) ^ 0xCCCCU ^ (how == WIRE_FAILED ? 0x0001U : 0U));
     copy[10] = (uint8_t)(crc >> 8);
@@ -3036,6 +3060,35 @@ static const mnis_wire_case k_wire_cases[] = {
      .key = 1,
      .pos = POS_CREDITED,
      .notice = "LRRP SRC: 1090; ("},
+    {.what = "BP, the standard header keyed under the default key, the others RAS",
+     .confirmed = 1,
+     .rate = RATE_34,
+     .cipher = CIPHER_BP,
+     .std = WIRE_KEYED,
+     .key = 1,
+     .pos = POS_ANON,
+     .notice = "LRRP: (",
+     .crc = WIRE_RAS},
+    {.what = "BP, the standard header keyed under the default key, the others checked",
+     .confirmed = 1,
+     .rate = RATE_34,
+     .cipher = CIPHER_BP,
+     .std = WIRE_KEYED,
+     .enc = WIRE_CHECKED,
+     .ext = WIRE_CHECKED,
+     .key = 1,
+     .pos = POS_CREDITED,
+     .notice = "LRRP SRC: 1090; ("},
+    {.what = "BP, only the encryption header RAS",
+     .confirmed = 1,
+     .rate = RATE_34,
+     .cipher = CIPHER_BP,
+     .std = WIRE_CHECKED,
+     .ext = WIRE_CHECKED,
+     .key = 1,
+     .pos = POS_ANON,
+     .notice = "LRRP: (",
+     .crc = WIRE_RAS},
     {.what = "RC4 behind RAS headers",
      .confirmed = 1,
      .rate = RATE_34,
@@ -3359,6 +3412,350 @@ test_ras_lrrp_outside_the_exception(dsd_opts* opts, dsd_state* state) {
     return rc;
 }
 
+/* Discussion #980's packet shape in strict mode: a packet with any header RAS-accepted (another key's) gives no position
+   and no location row, whether its standard header is keyed under the default access key or not, and whichever one
+   header alone is RAS; with the standard header keyed and the proprietary ones checked, it is credited as with -F
+   (issue #1139). */
+static int
+test_ras_wire_mnis_strict(dsd_opts* opts, dsd_state* state) {
+    static const mnis_wire_case k_all_ras = {
+        .what = "strict, all headers RAS", .confirmed = 1, .rate = RATE_34, .cipher = CIPHER_BP, .key = 1};
+    static const mnis_wire_case k_keyed_ras = {.what = "strict, standard header keyed, the others RAS",
+                                               .confirmed = 1,
+                                               .rate = RATE_34,
+                                               .cipher = CIPHER_BP,
+                                               .std = WIRE_KEYED,
+                                               .key = 1};
+    static const mnis_wire_case k_keyed_checked = {.what = "strict, standard header keyed, the others checked",
+                                                   .confirmed = 1,
+                                                   .rate = RATE_34,
+                                                   .cipher = CIPHER_BP,
+                                                   .std = WIRE_KEYED,
+                                                   .enc = WIRE_CHECKED,
+                                                   .ext = WIRE_CHECKED,
+                                                   .key = 1,
+                                                   .pos = POS_CREDITED};
+    // Exactly one header RAS-accepted, the other two checked: each alone keeps the position out in strict mode.
+    static const mnis_wire_case k_std_ras = {.what = "strict, only the standard header RAS",
+                                             .confirmed = 1,
+                                             .rate = RATE_34,
+                                             .cipher = CIPHER_BP,
+                                             .enc = WIRE_CHECKED,
+                                             .ext = WIRE_CHECKED,
+                                             .key = 1};
+    static const mnis_wire_case k_enc_ras = {.what = "strict, only the encryption header RAS",
+                                             .confirmed = 1,
+                                             .rate = RATE_34,
+                                             .cipher = CIPHER_BP,
+                                             .std = WIRE_CHECKED,
+                                             .ext = WIRE_CHECKED,
+                                             .key = 1};
+    static const mnis_wire_case k_ext_ras = {.what = "strict, only the MNIS header RAS",
+                                             .confirmed = 1,
+                                             .rate = RATE_34,
+                                             .cipher = CIPHER_BP,
+                                             .std = WIRE_CHECKED,
+                                             .enc = WIRE_CHECKED,
+                                             .key = 1};
+    const mnis_wire_case* cases[] = {&k_all_ras, &k_keyed_ras, &k_keyed_checked, &k_std_ras, &k_enc_ras, &k_ext_ras};
+    char loc[DSD_TEST_PATH_MAX];
+    int fd = dsd_test_mkstemp(loc, sizeof loc, "dmr-980-strict");
+    assert(fd >= 0 && dsd_close(fd) == 0);
+    DSD_SNPRINTF(opts->lrrp_out_file, sizeof opts->lrrp_out_file, "%s", loc);
+    opts->lrrp_file_output = 1;
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
+    opts->payload = 0;
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        const mnis_wire_case* c = cases[i];
+        const int rows_before = count_location_rows(loc);
+        const uint64_t added = send_wire_case(opts, state, c);
+        const int rows = count_location_rows(loc) - rows_before;
+        const Event_History* row = newest_row(state, 0);
+        const int credited = c->pos == POS_CREDITED;
+        const int ok = credited ? (rows == 1 && added == 1U && row->pos.valid == 1U && row->pos.anonymous == 0U
+                                   && row->source_id == 1090U && row->crc_invalid == 0U)
+                                : (rows == 0 && (added == 0U || row->pos.valid == 0U));
+        if (!ok) {
+            DSD_FPRINTF(stderr, "\n#980 MNIS packet, %s: added %llu rows %d pos %u src %u crc %02X\n %s\n", c->what,
+                        (unsigned long long)added, rows, row->pos.valid, row->source_id, row->crc_invalid,
+                        row->event_string);
+            rc = 1;
+        }
+    }
+    opts->lrrp_file_output = 0;
+    if (dsd_remove_file(loc) != 0) {
+        rc = 1;
+    }
+    return rc;
+}
+
+/* Issue #1139: an LRRP report as a Capacity Max RAS system's radios send it. A confirmed data header (SAP 4, 2002 to
+   1001) and three confirmed rate-3/4 blocks holding IPv4/UDP (12.0.7.210 port 4001 to 13.0.3.233 port 4001) with a
+   16-octet Triggered Location Response (POINT_2D 11.25 N, 45 E), then a data terminator (TD_LC) and the system's
+   response header (ACK). Every header and the terminator carry the RAS reserved bits; how their checks are made is
+   the case's. Made-up IDs and point. */
+enum { V4_KEYED = 0, V4_OTHER_KEY = 1 };
+
+typedef struct {
+    const char* what;
+    int strict;     // strict CRC, else -F
+    int hdr;        // V4_KEYED: the default access key's check; V4_OTHER_KEY: another system's (RAS-accepted under -F)
+    int trail;      // the same for the terminator and the response header that follow the packet
+    int ip_src;     // the IPv4 source's radio part, when not 2002
+    int crc9_fail;  // the block whose CRC-9 fails (1-based), or 0
+    int crc32_fail; // the packet CRC-32 is one bit off (every CRC-9 passes)
+    int outer_fail; // the packet is dispatched inside an enclosing scope that already failed its check
+    int pos;        // POS_*: what the report's row holds; POS_NONE with notice NULL: no report row at all
+    const char* notice;
+} v4_case;
+
+static uint16_t
+ones_sum16(const uint8_t* bytes, size_t len, uint32_t sum) {
+    for (size_t i = 0; i + 1U < len; i += 2U) {
+        sum += ((uint32_t)bytes[i] << 8) | bytes[i + 1U];
+    }
+    while ((sum >> 16) != 0U) {
+        sum = (sum & 0xFFFFU) + (sum >> 16);
+    }
+    return (uint16_t)sum;
+}
+
+/* The 48 stored octets: IPv4 (20) and UDP (8) headers with their checksums, the document (16) and the CRC-32 (4). */
+static void
+v4_build_pdu(const v4_case* c, uint8_t pdu[48]) {
+    static const uint8_t doc[16] = {0x0D, 0x0E, 0x22, 0x03, 0x00, 0x00, 0x01, 0x66,
+                                    0x10, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00};
+    const uint16_t src = (uint16_t)(c->ip_src != 0 ? c->ip_src : 2002);
+    const uint8_t ip[20] = {
+        0x45,         0x00, 0x00, 0x2C, 0x12, 0x34, 0x00, 0x00, 0x40, 0x11, 0x00, 0x00, 0x0C, 0x00, (uint8_t)(src >> 8),
+        (uint8_t)src, 0x0D, 0x00, 0x03, 0xE9};
+    DSD_MEMSET(pdu, 0, 48U);
+    DSD_MEMCPY(pdu, ip, sizeof ip);
+    const uint16_t ip_sum = (uint16_t)~ones_sum16(pdu, 20U, 0U);
+    pdu[10] = (uint8_t)(ip_sum >> 8);
+    pdu[11] = (uint8_t)ip_sum;
+    const uint8_t udp[8] = {0x0F, 0xA1, 0x0F, 0xA1, 0x00, 0x18, 0x00, 0x00};
+    DSD_MEMCPY(pdu + 20, udp, sizeof udp);
+    DSD_MEMCPY(pdu + 28, doc, sizeof doc);
+    // UDP checksum over the pseudo-header (addresses, protocol 17, length 24) and the datagram.
+    const uint32_t pseudo = ones_sum16(pdu + 12, 8U, 0U) + 17U + 24U;
+    const uint16_t udp_sum = (uint16_t)~ones_sum16(pdu + 20, 24U, pseudo);
+    pdu[26] = (uint8_t)(udp_sum >> 8);
+    pdu[27] = (uint8_t)udp_sum;
+    crc32(pdu, 48U);
+    if (c->crc32_fail) {
+        pdu[47] ^= 0x01U;
+    }
+}
+
+/* A BPTC burst of @p databurst with the RAS reserved bits and @p bytes' check made under the default access key
+   (type 0 under @p mask for a header, type 1 for a terminator), or one bit off it for another system's key. */
+static void
+v4_send_ras_burst(dsd_opts* opts, dsd_state* state, const uint8_t bytes[12], uint8_t databurst, int other_key) {
+    uint8_t copy[12] = {0};
+    uint8_t bits[96];
+    DSD_MEMCPY(copy, bytes, sizeof copy);
+    if (databurst == 0x02) {
+        const uint32_t keyed = dmr_ras_mac_type1(copy) ^ 0x999999U ^ (other_key ? 1U : 0U);
+        copy[9] = (uint8_t)(keyed >> 16);
+        copy[10] = (uint8_t)(keyed >> 8);
+        copy[11] = (uint8_t)keyed;
+    } else {
+        const uint16_t keyed = (uint16_t)(dmr_ras_mac_type0(copy) ^ 0xCCCCU ^ (other_key ? 1U : 0U));
+        copy[10] = (uint8_t)(keyed >> 8);
+        copy[11] = (uint8_t)keyed;
+    }
+    unpack(copy, bits, sizeof copy);
+    send_burst_bits(opts, state, bits, k_ras_reserved, databurst);
+}
+
+/* The newest row of lane 0 added since push sequence @p since that names @p needle, or NULL. */
+static const Event_History*
+v4_row_with(const dsd_state* state, const char* needle, uint64_t since) {
+    const uint64_t added = state->event_history_s[0].push_seq - since;
+    for (size_t i = 1; i <= added && i < DSD_EVENT_HISTORY_LEN; ++i) {
+        const Event_History* row = &state->event_history_s[0].Event_History_Items[i];
+        if (strstr(row->event_string, needle) != NULL) {
+            return row;
+        }
+    }
+    return NULL;
+}
+
+static int
+v4_row_ok(const v4_case* c, const Event_History* row) {
+    if (c->notice == NULL) {
+        return row == NULL;
+    }
+    if (row == NULL) {
+        return 0;
+    }
+    const int point = row->pos.lat_e7 == 112500000 && row->pos.lon_e7 == 450000000;
+    switch (c->pos) {
+        case POS_CREDITED:
+            return row->pos.valid == 1U && row->pos.anonymous == 0U && point && row->source_id == 2002U
+                   && row->crc_invalid == 0U;
+        case POS_ANON: return row->pos.valid == 1U && row->pos.anonymous == 1U && point && row->source_id == 0U;
+        default: return row->pos.valid == 0U;
+    }
+}
+
+static int
+run_v4_case(dsd_opts* opts, dsd_state* state, const v4_case* c, const char* loc) {
+    static const uint8_t k_hdr[12] = {0x43, 0x40, 0x00, 0x03, 0xE9, 0x00, 0x07, 0xD2, 0x83, 0x58, 0, 0};
+    static const uint8_t k_td_lc[12] = {0x30, 0x00, 0x00, 0x03, 0xE9, 0x00, 0x07, 0xD2, 0x08, 0, 0, 0};
+    static const uint8_t k_ack[12] = {0x01, 0x40, 0x00, 0x07, 0xD2, 0x00, 0x03, 0xE9, 0x00, 0x0D, 0, 0};
+    uint8_t pdu[48];
+    v4_build_pdu(c, pdu);
+    opts->aggressive_framesync = c->strict ? 1 : 0;
+    opts->dmr_crc_relaxed_default = c->strict ? 0 : 1;
+    state->currentslot = 0;
+    const int rows_before = count_location_rows(loc);
+    const uint64_t since = state->event_history_s[0].push_seq;
+    if (c->outer_fail) {
+        state->event_crc_invalid[0] = DSD_CRC_FAILED;
+    }
+    v4_send_ras_burst(opts, state, k_hdr, 0x06, c->hdr == V4_OTHER_KEY);
+    for (uint8_t b = 0; b < 3U; ++b) {
+        send_r34_block(opts, state, b, pdu + ((size_t)b * 16U), 1, c->crc9_fail != (int)b + 1);
+    }
+    // The enclosing verdict is the enclosing scope's: the packet's dispatch leaves it as it found it.
+    int ok_scope = state->event_crc_invalid[0] == (c->outer_fail ? DSD_CRC_FAILED : 0U);
+    state->event_crc_invalid[0] = 0U;
+    // The position is decided at the packet's end; the terminator and the response change nothing about it.
+    const Event_History* at_end = v4_row_with(state, "LRRP", since);
+    int ok = ok_scope && v4_row_ok(c, at_end);
+    v4_send_ras_burst(opts, state, k_td_lc, 0x02, c->trail == V4_OTHER_KEY);
+    const uint64_t before_ack = state->event_history_s[0].push_seq;
+    v4_send_ras_burst(opts, state, k_ack, 0x06, c->trail == V4_OTHER_KEY);
+    // The response is a notice of its own, judged by its own header: checked when keyed, RAS under -F, none strict.
+    const uint64_t ack_rows = state->event_history_s[0].push_seq - before_ack;
+    const Event_History* ack = newest_row(state, 0);
+    if (c->strict && c->trail == V4_OTHER_KEY) {
+        ok = ok && ack_rows == 0U;
+    } else {
+        ok = ok && ack_rows == 1U && strstr(ack->event_string, "ACK - Success") != NULL
+             && ack->crc_invalid == (c->trail == V4_OTHER_KEY ? DSD_CRC_RAS_UNVERIFIED : 0U);
+    }
+    const Event_History* kept = v4_row_with(state, "LRRP", since);
+    ok = ok && v4_row_ok(c, kept);
+    const int rows = count_location_rows(loc) - rows_before;
+    ok = ok && rows == (c->pos != POS_NONE ? 1 : 0);
+    if (c->notice != NULL && kept != NULL) {
+        ok = ok && strstr(kept->event_string, c->notice) != NULL;
+    }
+    if (!ok) {
+        DSD_FPRINTF(stderr, "\n#1139 IPv4 LRRP, %s: rows %d row %s pos %u anon %u src %u crc %02X\n %s\n", c->what,
+                    rows, kept != NULL ? "kept" : "none", kept != NULL ? kept->pos.valid : 0U,
+                    kept != NULL ? kept->pos.anonymous : 0U, kept != NULL ? kept->source_id : 0U,
+                    kept != NULL ? kept->crc_invalid : 0U, kept != NULL ? kept->event_string : "");
+    }
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
+    state->dmr_so = 0;
+    state->dmr_soR = 0;
+    return ok ? 0 : 1;
+}
+
+/* A UDT header (DPF 0, 24 to 42) keyed under the default access key, then its continuation through the burst handler
+   with its CRC16 right or one bit off (issue #1139): the keyed header is checked content, so a good continuation
+   publishes its text clean in strict mode and with -F, and a bad one fails on its own check (a failure under -F,
+   nothing in strict mode), never RAS. */
+static int
+test_keyed_udt_header(dsd_opts* opts, dsd_state* state) {
+    static const uint8_t k_udt_hdr[12] = {0x00, 0x04, 0, 0, 42, 0, 0, 24, 0, 0, 0, 0};
+    int rc = 0;
+    for (int strict = 0; strict <= 1; ++strict) {
+        for (int payload_ok = 1; payload_ok >= 0; --payload_ok) {
+            opts->aggressive_framesync = strict ? 1 : 0;
+            opts->dmr_crc_relaxed_default = strict ? 0 : 1;
+            state->currentslot = 0;
+            uint8_t udt[12] = {'H', 'E', 'L', 'L', 'O', 0, 0, 0, 0, 0, 0, 0};
+            uint8_t bits[96];
+            unpack(udt, bits, sizeof udt);
+            const uint16_t crc = (uint16_t)dsd_crc_ccitt16_bits(bits, 80);
+            udt[10] = (uint8_t)(crc >> 8);
+            udt[11] = (uint8_t)(crc ^ (payload_ok ? 0U : 1U));
+            const uint64_t before = state->event_history_s[0].push_seq;
+            v4_send_ras_burst(opts, state, k_udt_hdr, 0x06, 0);
+            unpack(udt, bits, sizeof udt);
+            send_burst_bits(opts, state, bits, k_no_reserved, 0x07);
+            const uint64_t added = state->event_history_s[0].push_seq - before;
+            const Event_History* row = newest_row(state, 0);
+            int ok;
+            if (payload_ok) {
+                ok = added == 1U && strstr(row->text_message, "HELLO") != NULL && row->crc_invalid == 0U;
+            } else if (strict) {
+                ok = added == 0U;
+            } else {
+                ok = added == 1U && strstr(row->text_message, "HELLO") != NULL && row->crc_invalid == DSD_CRC_FAILED;
+            }
+            if (!ok) {
+                DSD_FPRINTF(stderr, "\n#1139 keyed UDT header, %s, continuation %s: added %llu crc %02X\n %s\n",
+                            strict ? "strict" : "-F", payload_ok ? "good" : "bad", (unsigned long long)added,
+                            row->crc_invalid, row->event_string);
+                rc = 1;
+            }
+        }
+    }
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
+    return rc;
+}
+
+static const v4_case k_v4_cases[] = {
+    {.what = "keyed headers, strict", .strict = 1, .pos = POS_CREDITED, .notice = "LRRP SRC: 2002; ("},
+    {.what = "keyed headers, -F", .pos = POS_CREDITED, .notice = "LRRP SRC: 2002; ("},
+    {.what = "keyed headers, the IPv4 source another radio", .ip_src = 2003, .pos = POS_ANON, .notice = "LRRP"},
+    {.what = "another system's key, -F",
+     .hdr = V4_OTHER_KEY,
+     .trail = V4_OTHER_KEY,
+     .notice = "Position suppressed (RAS)"},
+    {.what = "another system's key, strict", .strict = 1, .hdr = V4_OTHER_KEY, .trail = V4_OTHER_KEY},
+    {.what = "keyed header, another key's terminator and response, -F",
+     .trail = V4_OTHER_KEY,
+     .pos = POS_CREDITED,
+     .notice = "LRRP SRC: 2002; ("},
+    {.what = "keyed header, another key's terminator and response, strict",
+     .strict = 1,
+     .trail = V4_OTHER_KEY,
+     .pos = POS_CREDITED,
+     .notice = "LRRP SRC: 2002; ("},
+    {.what = "another key's header, keyed terminator and response, -F",
+     .hdr = V4_OTHER_KEY,
+     .notice = "Position suppressed (RAS)"},
+    {.what = "keyed headers, the second CRC-9 failed", .crc9_fail = 2, .notice = "Position suppressed (CRC ERR)"},
+    {.what = "keyed headers, the CRC-32 failed", .crc32_fail = 1, .notice = "Position suppressed (CRC ERR)"},
+    {.what = "keyed headers inside a failed enclosing scope, -F",
+     .outer_fail = 1,
+     .notice = "Position suppressed (CRC ERR)"},
+    {.what = "keyed headers inside a failed enclosing scope, strict",
+     .strict = 1,
+     .outer_fail = 1,
+     .notice = "Position suppressed (CRC ERR)"},
+};
+
+static int
+test_ipv4_lrrp_keyed_headers(dsd_opts* opts, dsd_state* state) {
+    char loc[DSD_TEST_PATH_MAX];
+    int fd = dsd_test_mkstemp(loc, sizeof loc, "dmr-1139-ipv4");
+    assert(fd >= 0 && dsd_close(fd) == 0);
+    DSD_SNPRINTF(opts->lrrp_out_file, sizeof opts->lrrp_out_file, "%s", loc);
+    opts->lrrp_file_output = 1;
+    opts->payload = 0;
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_v4_cases / sizeof k_v4_cases[0]; ++i) {
+        rc |= run_v4_case(opts, state, &k_v4_cases[i], loc);
+    }
+    opts->lrrp_file_output = 0;
+    if (dsd_remove_file(loc) != 0) {
+        rc = 1;
+    }
+    return rc;
+}
+
 /* A data header's group qualifier counts as checked only when the header's own check passed: under -F a RAS-accepted
    or failed group header leaves none, and a clean proprietary extension keeps the one its standard header set. */
 static int
@@ -3553,6 +3950,9 @@ main(void) {
     rc |= test_checked_group_needs_checked_header(opts, state);
     rc |= test_ras_lrrp_outside_the_exception(opts, state);
     rc |= test_ras_wire_mnis(opts, state);
+    rc |= test_ras_wire_mnis_strict(opts, state);
+    rc |= test_ipv4_lrrp_keyed_headers(opts, state);
+    rc |= test_keyed_udt_header(opts, state);
     rc |= test_bp_wrong_key_keeps_no_response();
     rc |= test_confirmed_127_blocks(opts, state);
     rc |= test_t3_mbc_grant_channel_provenance(opts, state);

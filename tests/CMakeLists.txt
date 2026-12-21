@@ -10848,6 +10848,40 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
     )
 endif()
 
+# A location-file row or a file name stamps its date and time from one clock read, so a stamp taken across local
+# midnight never pairs one day's date with the other day's time. GNU ld --wrap gives the decode clock a midnight at
+# every read.
+if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+    add_executable(
+        dsd-neo_test_core_stamp_one_clock_read
+        core/test_core_stamp_one_clock_read.c
+    )
+    target_include_directories(
+        dsd-neo_test_core_stamp_one_clock_read
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/tests/test_support
+    )
+    target_link_libraries(
+        dsd-neo_test_core_stamp_one_clock_read
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CLI_PARSE_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_fec
+            dsd-neo_test_support
+    )
+    target_link_options(
+        dsd-neo_test_core_stamp_one_clock_read
+        PRIVATE -Wl,--wrap=dsd_decode_time
+    )
+    add_test(
+        NAME CORE_STAMP_ONE_CLOCK_READ
+        COMMAND dsd-neo_test_core_stamp_one_clock_read
+    )
+endif()
+
 add_executable(dsd-neo_test_bit_packing_bounds core/test_bit_packing_bounds.c)
 target_include_directories(
     dsd-neo_test_bit_packing_bounds
@@ -18086,6 +18120,25 @@ target_link_libraries(
 )
 add_test(NAME DMR_EVENT_CRC COMMAND dsd-neo_test_dmr_event_crc)
 
+# DMR packet data: a zero-MI AES (ECB) packet decrypts only where its checks cover every octet read
+add_executable(
+    dsd-neo_test_dmr_block_ecb_coverage
+    protocol/dmr/test_dmr_block_ecb_coverage.c
+    test_support/dmr_bptc_test_encoder.c
+)
+target_include_directories(
+    dsd-neo_test_dmr_block_ecb_coverage
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_dmr_block_ecb_coverage
+    PRIVATE dsd-neo_proto_dmr dsd-neo_test_support
+)
+add_test(
+    NAME DMR_BLOCK_ECB_COVERAGE
+    COMMAND dsd-neo_test_dmr_block_ecb_coverage
+)
+
 # DMR packet data: which bursts may join the packet a data header armed
 add_executable(
     dsd-neo_test_dmr_packet_assembly
@@ -18319,7 +18372,7 @@ target_link_libraries(
 add_test(NAME DMR_RAS_SIGNATURE COMMAND dsd-neo_test_dmr_ras_signature)
 
 # The RAS keyed check under the default access key: the permutation, a Capacity Max control channel's CSBKs, and
-# made-up PI and voice LC header vectors.
+# made-up PI, voice LC header, data header and terminator LC vectors.
 add_executable(dsd-neo_test_dmr_ras_mac protocol/dmr/test_dmr_ras_mac.c)
 target_include_directories(
     dsd-neo_test_dmr_ras_mac

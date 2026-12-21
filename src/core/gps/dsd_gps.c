@@ -34,6 +34,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <time.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -85,10 +86,11 @@ gps_lrrp_row_allowed(const dsd_opts* opts, const dsd_state* state, int slot) {
 static void
 gps_write_lrrp_compact_row(const dsd_opts* opts, uint32_t src, double latitude, double longitude, int speed_kph,
                            int azimuth) {
+    const time_t now = dsd_decode_time();
     char datestr[9];
     char timestr[7];
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_DATE_COMPACT, datestr, sizeof datestr);
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COMPACT, timestr, sizeof timestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_DATE_COMPACT, datestr, sizeof datestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_TIME_COMPACT, timestr, sizeof timestr);
 
     FILE* p_file = dsd_fopen_private(opts->lrrp_out_file, "a");
     if (p_file == NULL) {
@@ -134,10 +136,11 @@ gps_write_lrrp_slash_colon(const dsd_opts* opts, const dsd_state* state, int slo
         return;
     }
 
+    const time_t now = dsd_decode_time();
     char datestr[11];
     char timestr[9];
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_DATE_SLASH, datestr, sizeof datestr);
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COLON, timestr, sizeof timestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_DATE_SLASH, datestr, sizeof datestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_TIME_COLON, timestr, sizeof timestr);
 
     FILE* p_file = dsd_fopen_private(opts->lrrp_out_file, "a");
     if (p_file == NULL) {

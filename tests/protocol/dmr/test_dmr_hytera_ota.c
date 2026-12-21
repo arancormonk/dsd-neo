@@ -621,8 +621,9 @@ test_not_candidates(void) {
 }
 
 /* With the key, the TD_LC-shaped encrypted terminator decrypts to an exact voice terminator and ends the call verified.
-   Without it (or with a wrong one) its clear reading passes as a TD_LC today, so the call stays open until sync loss
-   (see the issue for the end-of-call reset). An encrypted TD_LC decrypts to a checked TD_LC, which leaves the call. */
+   Without it (or with a wrong one) its clear reading is FLCO 0x30 under FID 0x16: no TD_LC (TD_LC is FID 0x00), so it
+   is not named one and resets no data session, but like every readable FLCO 0x30 it ends no call, so the call stays
+   open until sync loss (issue #1077). An encrypted TD_LC decrypts to a checked TD_LC, which leaves the call. */
 static void
 test_td_lc_with_key(void) {
     static outcome o;
@@ -631,7 +632,7 @@ test_td_lc_with_key(void) {
     CHECK(o.phase == DSD_CALL_PHASE_ENDED && o.end_reason == DSD_CALL_END_TERMINATOR);
     static outcome none;
     check_wrong_key_is_no_key(sc_f3_after_vlc_1, k_key2, &none, "F3 terminator");
-    CHECK(none.phase == DSD_CALL_PHASE_ACTIVE && strstr(none.err, "Data Terminator (TD_LC)") != NULL);
+    CHECK(none.phase == DSD_CALL_PHASE_ACTIVE && strstr(none.err, "Data Terminator (TD_LC)") == NULL);
 
     run(k_key1, 0, 0, sc_td_lc_in_call, &o);
     CHECK(count(o.err, " (OTA)") == 2);

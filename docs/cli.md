@@ -950,13 +950,19 @@ end, and only by a run that started processing its input (see that option).
   decoder carries further than 4, is not accepted, as no check can vouch for it; it shows `(CRC ERR)`.
   Before any of that, a RAS burst is checked against the default access key Capacity Max systems have been seen to
   use when it is one of the layouts whose keyed check is known, a narrower set than the signature above: a CSBK or
-  voice LC header with FID 0x00 (standard) or 0x10 (Motorola), and the PI header with Motorola's MFID 0x10. When its
+  voice LC header with FID 0x00 (standard) or 0x10 (Motorola), a terminator LC with FID 0x00, a data header of one of
+  the formats the standard defines (DPF 0 UDT, 1 response, 2 unconfirmed, 3 confirmed, 13 and 14 short data), and the
+  PI header with Motorola's MFID 0x10. When its
   keyed check matches, it is checked content, with or without `-F`: no `-RAS`, no `[RAS]`, and it publishes, is
   followed and drives the encryption lockout as any burst whose CRC passed; it still counts toward the carrier's RAS
-  detection. A signature burst of any other FID (a CSBK or voice LC of FID 0x08, say) or layout (terminator, data and
-  MBC headers, USBD, confirmed blocks) and the bursts of a system with its own key keep the rules above, whatever its
-  check field holds. Whether every Capacity Max system uses that key, or any other RAS system does, is
-  not known. Without `-F` RAS content whose keyed check does not match is never accepted, and a voice LC header or
+  detection. A data report behind data headers that verify this way is decoded as on a system without RAS,
+  without `-F`: its position is published only when the packet's own checks pass (CRC-9s, CRC32), and credited to the
+  radio only when its addresses corroborate one, as for any checked header (an IPv4 source that is not the header's
+  radio leaves it anonymous). A signature burst of any other FID (a CSBK or voice LC of FID 0x08, a Motorola
+  terminator, say) or layout (a reserved-format or proprietary data header, MBC headers, USBD, confirmed blocks) and
+  the bursts of a system with its own key keep the rules above, whatever its check field holds. Whether every Capacity
+  Max system uses that key, or any other RAS system does, is not known.
+  Without `-F` RAS content whose keyed check does not match is never accepted, and a voice LC header or
   terminator with its reserved bits set is never RS-corrected, so a RAS LC cannot be "corrected" into a different,
   valid one. RAS is still
   detected without `-F`: two bursts with that signature on the same carrier confirm that it uses RAS. The
@@ -3189,7 +3195,9 @@ setting, shown apart from what is received, and it is off by default: then the o
   still acts on its grants, payload and voice, but no system broadcast in it is applied: no WACN/SYSID/NAC, control
   channel, site or LRA, channel identifier (IDEN) table or trust, secondary control channel, neighbour, system services,
   system time or protection parameters come from it. P25 Phase 1 TSBK and trunking MBT always need their CRCs.
-  Positions never come from content `-F` let through, with one exception. On a system with Restricted Access to System
+  Positions never come from content `-F` let through, with one exception. (A data header or terminator whose RAS check
+  verifies under the default access key is not let through by `-F`: it is checked content, see the RAS note under
+  `-J`.) On a system with Restricted Access to System
   the data headers of a Motorola MNIS location (LRRP) report can carry a keyed check, so `-F` accepts them as RAS, while
   the packet's own CRC32 can still match the standard computation over every octet the position is read from. The
   decoder recomputes that CRC32 for each packet, and when it matches, the position is used if the packet is an

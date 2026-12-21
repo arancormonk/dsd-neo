@@ -3538,7 +3538,18 @@ suite runs under this compiler.
   larger than the octets the blocks hold after the CRC32 (after the MNIS header's 7 for MNIS) leaves no user data at all,
   whatever the header's check said, so no SAP or MNIS decoder (LRRP, LIP, LOCN among them) reads a packet whose lengths
   disagree (`dmr_block_type1_checked_len()`, issue #800 fail closed; test `DMR_EVENT_CRC`); the decrypt
-  window and the AES-ECB block count are bounded the same way. A standard header resets confirmed mode, the MNIS
+  window is bounded the same way. A zero-MI AES packet (ALG 4 or 5, MI 0) is ECB, which turns each 16-octet block into
+  plaintext as a whole, so one unchecked or missing octet leaves all sixteen unverified: it decrypts only the blocks
+  from the keystream start that hold the octets its payload decoders read (to the end of the checked document, an MNIS
+  packet's service fields included), and only when each was received whole and its every octet lies in the CRC32's
+  span or, in a confirmed packet whose every block CRC-9 passed (none RAS-accepted or failed), among the octets its
+  blocks carried (`dmr_block_type1_ecb_cover()`, `dmr_block_crypto_ecb_cover` in `dmr_block_crypto.h`). Otherwise
+  nothing is decrypted and the packet gives the encrypted-packet notice: a block holding the octet Motorola's MNIS
+  CRC32 leaves out, or one cut short by the end of the packet, never reaches a decoder half decrypted (tests
+  `DMR_BLOCK_ECB_COVERAGE`, `DMR_BLOCK_CRYPTO`). The read range is the checked length whatever decoder the SAP selects:
+  decided limit, a short data packet whose header declares bit padding that leaves its last block incomplete gets the
+  encrypted-packet notice although its user octets were whole. RC4, DES-OFB, AES-OFB and Basic Privacy work octet by
+  octet and decrypt the whole window. A standard header resets confirmed mode, the MNIS
   P_HEAD flag, the packet's data type and proprietary headers and the assembler's arming, which only a UDT, a SACK, an
   ACK or NACK announcing its P_HEAD, DPF 2-3 with blocks to follow and DD/R_HEAD with appended blocks set; `data_block_crc_valid` holds the header plus
   127 block verdicts.
@@ -4517,8 +4528,9 @@ suite runs under this compiler.
     CRC32 checks neither the key nor the plaintext. Over the whole key table no wrong key turns an LRRP report or
     response type into another under the MNIS service octet (`DMR_EVENT_CRC`, through `dmr_lrrp_type_is_response()`);
     for a packet that was something else under its own key (MNIS LOCN, an LRRP request) only the strict layout stands
-    between a wrong key and a false report, a decided limit. RC4, DES and AES, and AES-ECB's whole-block reach in
-    particular, give no such property and stay outside. It goes
+    between a wrong key and a false report, a decided limit. RC4, DES and AES give no such property and stay outside
+    (AES-ECB decrypts at all only where the packet's checks cover each whole block read, `dmr_block_type1_ecb_cover()`).
+    It goes
     through `dmr_lrrp_checked()` (`dmr_pdu_internal.h`) with the position check passed, the source check failed and the
     strict layout (a report or response type at the payload's first octet, no wrapped-document search, no position
     token fallback for another type, the whole document, every token parsed), so it is admitted anonymous
@@ -17461,9 +17473,10 @@ Private per-protocol modules worth knowing about:
   CSBK, MBC header, data header, confirmed rate-1/2 block, USBD; never the MBC continuation, rate 3/4, rate 1 or idle)
   and not Hytera (byte 1 0x68 where it is a FID or MFID: CSBK, MBC header, voice LC header and terminator, proprietary
   DPF 15 data header; never USBD or an ordinary data header). The context's `ras_signature` is computed with or
-  without `-F`. A signature whose keyed check matches the default access key (`ras_verified`, `dmr_ras_mac_verifies()`,
-  CSBK, Motorola PI and voice LC header only) sets `crc_correct` before `crc_original_validity` is saved: the burst's one
-  integrity verdict is "standard check passed or keyed check matched", and every later use (dispatch, header validity,
+  without `-F`. A signature whose keyed check matches the default access key (`ras_verified`, `dmr_ras_mac_verifies()`:
+  CSBK, Motorola PI, voice LC header, FID 0x00 terminator LC and data headers of the six defined formats only) sets
+  `crc_correct` before `crc_original_validity` is saved: the burst's one integrity verdict is "standard check passed or
+  keyed check matched", and every later use (dispatch, header validity,
   TDMA and scan evidence, event flags) reads it, with or without `-F`; it still counts as a signature for the
   carrier's RAS evidence. `is_ras` (accept, `crc_correct = 1`, `-RAS`, `DSD_CRC_RAS_UNVERIFIED`,
   `DMR_DATA_BLOCK_CRC_RAS`) is a signature whose keyed check did not match, under `-F`. A voice LC with R nonzero only gets the syndrome check `CheckFullLinkControlCrc()` and is
@@ -17493,11 +17506,13 @@ Private per-protocol modules worth knowing about:
   under the one default access key Capacity Max systems have been seen to use (`DMR_RAS_MAC_DEFAULT_KEY`; where it
   comes from, and whether every Capacity Max system or any other RAS system uses it, is not known). The key's top
   octets follow the payload to make 13 octets, whose 104 bits are reordered by a permutation the key selects (a const
-  table, `dmr_ras_mac_default_order`); type 0 is CRC-CCITT of those bits (CSBK, Motorola PI header), type 1 the
-  RS(16,13) parity of them (`rs_12_9_shortened_parity()`, voice LC header). `dmr_ras_mac_verifies()` covers only
-  those three layouts, the ones confirmed on air, and only on Motorola's PI and standard or Motorola (FID 0x00, 0x10)
-  CSBKs and voice LCs; data header, MBC header, USBD and terminator LC may use the same
-  scheme but are not checked, and the 5-bit embedded LC check is too short. Stateless: no learned or session key, so a
+  table, `dmr_ras_mac_default_order`); type 0 is CRC-CCITT of those bits (CSBK, Motorola PI header, data header), type 1
+  the RS(16,13) parity of them (`rs_12_9_shortened_parity()`, voice LC header, terminator LC). `dmr_ras_mac_verifies()`
+  covers only those five layouts, the ones confirmed on air (the data header and terminator on a Capacity Max system's
+  IPv4 LRRP traffic, issue #1139), and only on Motorola's PI, standard or Motorola (FID 0x00, 0x10) CSBKs and voice LC
+  headers, standard (FID 0x00) terminators, and data headers of the six formats TS 102 361-1 defines (DPF 0-3, 13, 14;
+  never a reserved or proprietary one); MBC header, USBD and confirmed rate-1/2 blocks may use the same scheme but are
+  not checked, and the 5-bit embedded LC check is too short. Stateless: no learned or session key, so a
   later system with its own key is never locked out. Tests: `DMR_RAS_MAC`.
 - Voice crypto continuity (`dmr_vcrypt.c`, issue #729). Every DMR voice cipher keys a frame by its superframe's IV/MI
   and its position 0..17. Per slot, `dmr_vc_ref_*` holds the symbol-clock position of the voice sync of the superframe

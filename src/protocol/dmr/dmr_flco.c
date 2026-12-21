@@ -309,7 +309,9 @@ dmr_flco_ctx_init(dmr_flco_ctx* ctx, dsd_opts* opts, dsd_state* state, uint8_t l
     ctx->target = (uint32_t)convert_bits_into_output(&lc_bits[24], 24);
     ctx->source = (uint32_t)convert_bits_into_output(&lc_bits[48], 24);
     ctx->is_kenwood_sc = (uint8_t)(dmr_flco_is_kenwood_sc_lc(ctx) != 0);
-    ctx->voice_user = (uint8_t)(dmr_flco_opens_voice_call(ctx->raw_fid, ctx->raw_flco, ctx->is_kenwood_sc) != 0);
+    // A terminator of FLCO 0x30 is a TD_LC (FID 0x00) or another vendor's LC of that number, never a voice channel user.
+    ctx->voice_user = (uint8_t)(dmr_flco_opens_voice_call(ctx->raw_fid, ctx->raw_flco, ctx->is_kenwood_sc) != 0
+                                && !(type == 2U && ctx->raw_flco == 0x30U));
 }
 
 static void
@@ -557,6 +559,14 @@ dmr_flco_lc_readable(const dmr_flco_ctx* ctx) {
     return *ctx->IrrecoverableErrors == 0 && !ctx->protected_lc;
 }
 
+/* A readable Terminator Data Link Control (TD_LC): a terminator whose FLCO is 0x30 under the standard FID 0x00, as
+   received (TS 102 361-3 Table 7.1), read clean. It ends the slot's data session, not its voice call. FLCO 0x30 under
+   any other FID is that vendor's LC. */
+static int
+dmr_flco_is_td_lc(const dmr_flco_ctx* ctx) {
+    return ctx->type == 2U && ctx->raw_fid == 0x00U && ctx->raw_flco == 0x30U && dmr_flco_lc_readable(ctx);
+}
+
 static int
 dmr_flco_handle_motorola_or_tait(dmr_flco_ctx* ctx) {
     if (ctx->fid == 0x10 && (ctx->flco == 0x08 || ctx->flco == 0x28 || ctx->flco == 0x29)) {
@@ -568,8 +578,9 @@ dmr_flco_handle_motorola_or_tait(dmr_flco_ctx* ctx) {
     }
 
     // Readable LC required like the alias/GPS branches above: a protected LC hides its own
-    // FLCO, so a ciphertext 0x30 must not wipe a live data session's reassembly state.
-    if (ctx->type == 2 && ctx->flco == 0x30 && dmr_flco_lc_readable(ctx)) {
+    // FLCO, so a ciphertext 0x30 must not wipe a live data session's reassembly state; nor may
+    // another vendor's FLCO 0x30.
+    if (dmr_flco_is_td_lc(ctx)) {
         DSD_FPRINTF(stderr, "%s \n", KRED);
         dmr_print_slot_tag(ctx->state);
         DSD_FPRINTF(stderr, " Data Terminator (TD_LC) ");
@@ -1701,11 +1712,11 @@ dmr_flco_ensure_heal_hook(void) {
 // The end reason tracks how much of the terminator could be read. A terminator whose LC came
 // through FEC-clean, unprotected, and CRC-verified is trustworthy end evidence and ends the
 // call with the final TERMINATOR reason. Anything less ends it with the recoverable
-// unverified-terminator reason: on RAS systems under the aggressive default every LC fails the
-// masked CRC (gating the end on the CRC would leave RAS calls active forever); a garbled LC can
-// pass the 16-bit CRC by chance while its FEC reports irrecoverable errors; and a protected LC
-// hides its own FLCO, so it cannot rule out being a TD_LC that terminates a data session rather
-// than the slot's voice call. In every unverified shape a voice burst mis-typed as a terminator
+// unverified-terminator reason: on a RAS system whose key is not the default access key, under the
+// aggressive default, every LC fails the masked CRC (gating the end on the CRC would leave RAS
+// calls active forever); a garbled LC can pass the 16-bit CRC by chance while its FEC reports
+// irrecoverable errors; and a protected LC hides its own FLCO, so it cannot rule out being a
+// TD_LC that terminates a data session rather than the slot's voice call. In every unverified shape a voice burst mis-typed as a terminator
 // mid-call is healed by the next identity-less media mark reacquiring the epoch instead of
 // splitting the transmission in two, while a same-identity header inside the gap still opens
 // the next transmission's own epoch. The canonical layer owns what a repeat means on an epoch
@@ -2258,14 +2269,18 @@ dmr_flco_run(dmr_flco_ctx* ctx) {
     // an unknown/vendor FID, or an irrecoverable LC still marks the end of the
     // transmission it follows; leaving those calls to fade into a sync-loss
     // end would let the next same-identity transmission merge into their row.
-    // Only a cleanly read TD_LC is exempt -- it terminates a data session, not
-    // the slot's voice call -- and it must be cleanly read: a protected or
-    // FEC-failed LC cannot vouch for its own FLCO. Those unreadable shapes
-    // might still be a TD_LC arriving mid-voice-call, which is why the handler
-    // ends them only recoverably: if voice bursts keep coming, the next media
-    // mark heals the epoch and restores the stashed slot crypto, so the cost
-    // of the ambiguity is one burst, not a split call or lost decryption.
-    if (ctx->type == 2U && !(dmr_flco_lc_readable(ctx) && ctx->flco == 0x30U)) {
+    // Only a cleanly read FLCO 0x30 is exempt -- a TD_LC terminates a data
+    // session, not the slot's voice call -- and it must be cleanly read: a
+    // protected or FEC-failed LC cannot vouch for its own FLCO. Those unreadable
+    // shapes might still be a TD_LC arriving mid-voice-call, which is why the
+    // handler ends them only recoverably: if voice bursts keep coming, the next
+    // media mark heals the epoch and restores the stashed slot crypto, so the
+    // cost of the ambiguity is one burst, not a split call or lost decryption.
+    // The exemption keeps another FID's FLCO 0x30 too: it is no TD_LC (it resets
+    // no data session, dmr_flco_is_td_lc()), but the end-of-call reset would
+    // clear a lane's packet buffer under an armed assembly (issue #1077), so it
+    // ends no call either.
+    if (ctx->type == 2U && !(dmr_flco_lc_readable(ctx) && ctx->raw_flco == 0x30U)) {
         // A checked terminator proves the group of the transmission it ends, which it must find still open.
         dmr_flco_note_heard_group(ctx);
         dmr_flco_handle_terminator(ctx);

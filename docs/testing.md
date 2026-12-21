@@ -118,6 +118,19 @@ second extension, a block before the announced extension, an encryption header a
 the slot or one the decoder missed, a new symbol timeline or carrier) drop the packet and must give no notice; an armed
 SACK that announced no extension is dropped by it and gives only the response header's notice.
 
+`DMR_BLOCK_ECB_COVERAGE` sends zero-MI AES-128 and AES-256 (ECB) MNIS LRRP packets behind a Motorola encryption
+header through the burst handler, in strict mode and with `-F`, and checks the history row, the position feed, the
+slot string and the `-L` file. A packet whose last ECB block read holds the octet Motorola's CRC32 leaves out and a
+CRC32 octet, and one whose document runs into a block never received whole (one rate-3/4 block), give the
+encrypted-packet notice and no position; a document that ends with a block inside the CRC32 span, and the straddling
+block in a confirmed packet whose every CRC-9 passed, decode and publish; the confirmed packet with one failed or
+RAS-accepted CRC-9 gives nothing in strict mode and the encrypted-packet notice with `-F`. BP and RC4 on the same
+shapes decode as before. Defined short data whose header declares 32 bits of padding after one encrypted block of text
+pins the decided limit: the read range is the checked length, which reaches into a block never received whole, so it
+gives the encrypted-packet notice in both modes. `DMR_BLOCK_CRYPTO` pins the rule at the decrypter: whole covered
+blocks only, the CRC32 span and the CRC-9 octets together, an empty cover or read range decrypting nothing and
+leaving the payload as received.
+
 `DMR_RAS_SIGNATURE` pins the RAS signature (`dmr_ras_signature()`) per burst layout (eligible types, any nonzero
 reserved value, the distance gate of 4, a failed standard check, the Hytera 0x68 exclusion only where byte 1 is a
 FID or MFID, PI with FID 0x10 only) and runs BPTC-encoded bursts with chosen deinterleaved bit errors through the
@@ -137,8 +150,11 @@ as received is a checked CSBK in strict mode, under `-F` and with the relaxed de
 site noted in the received identity record, still one RAS signature), and with one check bit changed it takes the old
 RAS path in each; channel errors to distance 4 still verify, while a payload bit changed before encoding, distance 5
 and R = 0 never do. Every excluded layout is sent with the check the default key would give it (a non-Motorola PI, a
-Hytera CSBK and voice LC, a CSBK and voice LC of FID 0x08, the terminator under both masks, MBC and data headers,
-USBD) and stays unverified; so does a keyed C_ALOHA under an outer failed scope, which decodes but notes no site. Made-up PI
+Hytera CSBK and voice LC, a CSBK and voice LC of FID 0x08, a terminator of FID 0x10 or 0x08 or under the voice header's
+mask, MBC headers, data headers of a reserved (4, 12) or the proprietary (15) format, USBD) and stays unverified;
+so does a keyed C_ALOHA under an outer failed scope, which decodes but notes no site. A keyed confirmed data header and
+data terminator (TD_LC) are checked in both modes, and a FID 0x00 voice terminator ends its call with the final reason
+and proves the group the open call names, no other (issue #1139). Made-up PI
 and voice LC headers with keyed checks (computed by an independent reference implementation of the check) give a
 trusted PI and a published, unmarked call whose encrypted form drives the encryption lockout. `DMR_RAS_MAC` unit-tests
 the check itself: the permutation derived again from the key, the eight distinct CSBKs of a Capacity Max control
@@ -209,7 +225,9 @@ decoder's reading) fail the standard check, so marking them as failures would le
 packet's own CRC32 behind such headers can still match, as it does in the captured MNIS packet; the decoder recomputes
 it for every packet. `DMR_EVENT_CRC` pins the one position taken from a packet whose CRC32 matched, an MNIS LRRP report
 admitted anonymous under a strict header sequence and document layout, and every case around it that stays withheld
-(discussion #980).
+(discussion #980), in strict mode as well. It also pins issue #1139's IPv4 LRRP report behind a data header and
+terminator keyed under the default access key: credited to its radio in both modes, anonymous when the IPv4 source is
+another radio, `Position suppressed (RAS)` behind another key's header, withheld on a failed CRC-9 or CRC-32.
 
 ### Known-key MBE playback
 

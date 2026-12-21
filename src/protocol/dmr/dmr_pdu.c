@@ -32,6 +32,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include "dmr_ars.h"
 #include "dmr_pdu_internal.h"
 #include "dmr_text.h"
@@ -1923,10 +1924,11 @@ dmr_pdu_write_location_row(const dsd_opts* opts, const dsd_position_fix* fix) {
     if (opts->lrrp_file_output != 1) {
         return;
     }
+    const time_t now = dsd_decode_time();
     char timestr[9];
     char datestr[11];
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COLON, timestr, sizeof timestr);
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_DATE_SLASH, datestr, sizeof datestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_TIME_COLON, timestr, sizeof timestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_DATE_SLASH, datestr, sizeof datestr);
     FILE* pFile = dsd_fopen_private(opts->lrrp_out_file, "a");
     if (pFile == NULL) {
         return;
@@ -2053,7 +2055,7 @@ dmr_lrrp_emit_payload(const dsd_opts* opts, dsd_state* state, const dmr_lrrp_par
     // out of range unknown), never a failed, refused or incomplete report's (issue #800, fail closed). The explicit
     // payload diagnostics (dmr_lrrp_print_details() under -Z) keep the rest.
     if (admitted != DSD_POSITION_REFUSED && fix.speed_dkmh != DSD_POSITION_SPEED_UNKNOWN) {
-        DSD_SNPRINTF(velstr, sizeof velstr, " %.2lf km/h", (double)fix.speed_dkmh / 10.0);
+        DSD_SNPRINTF(velstr, sizeof velstr, " %.1lf km/h", (double)fix.speed_dkmh / 10.0);
     }
     if (admitted != DSD_POSITION_REFUSED && fix.heading_ddeg != DSD_POSITION_HEADING_UNKNOWN) {
         DSD_SNPRINTF(degstr, sizeof degstr, " %u%s  ", (unsigned)(fix.heading_ddeg / 10U), dsd_degrees_glyph());
