@@ -568,6 +568,11 @@ ReplayStore::migrateCachedReplays(SavedSystemsModel* systems) {
             || !source.startsWith(cache + QLatin1Char('/')) || !original.isFile()) {
             continue;
         }
+        // Issue #940 (B6): an I/Q capture file is no replay: left as it is, so its start is refused by its name. A copy
+        // could be renamed past that check ("a.iq (2).json").
+        if (is_iq_capture_name(source) || is_iq_capture_name(filePath)) {
+            continue;
+        }
         found.append({system.value(QStringLiteral("uid")).toString(), filePath, source});
         if (!sources.contains(source)) {
             sources.append(source);

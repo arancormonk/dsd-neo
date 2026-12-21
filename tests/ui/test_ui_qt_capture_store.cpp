@@ -82,7 +82,6 @@ struct Rig {
     std::atomic<qint64> mono{1000};
     std::atomic<qint64> wall{kNowMs};
     std::unique_ptr<CaptureStore> store;
-    QMap<int, QVariantMap> reserved;
     QMap<int, QVariantMap> removed;
 
     Rig() {
@@ -101,8 +100,6 @@ struct Rig {
         store->setFreeSpace([this](const QString&) { return free.load(); });
         store->setClocks([this]() { return wall.load(); }, [this]() { return mono.load(); });
         store->hostReport(true, 0); // idle, unless a case says otherwise
-        QObject::connect(store.get(), &CaptureStore::reserveFinished,
-                         [this](int id, const QVariantMap& result) { reserved.insert(id, result); });
         QObject::connect(store.get(), &CaptureStore::removeFinished,
                          [this](int id, const QVariantMap& result) { removed.insert(id, result); });
         expect("the store lists at start", wait_until([this]() { return store->listed(); }));
@@ -115,9 +112,7 @@ struct Rig {
 
     QVariantMap
     reserve(int maxMb = 1024) {
-        const int id = store->reserve(maxMb);
-        expect("a reservation is answered", wait_until([this, id]() { return reserved.contains(id); }));
-        return reserved.value(id);
+        return store->reserve(maxMb); // at once, on this thread
     }
 
     QVariantMap
@@ -238,21 +233,13 @@ test_reserve_names_and_serials() {
            rig.reserve().value(QStringLiteral("id")).toString() == QStringLiteral("20261220-101500Z-3"));
 }
 
-/* Free space below the limit plus 200 MB refuses, saying both; free space that cannot be read refuses too. With shared
-   storage away the capture goes to the app's own storage, which is said. */
+/* A reservation reads no free space (admit() does, just before the host); with shared storage away the capture goes
+   to the app's own storage, which is said. */
 void
 test_reserve_space_and_storage() {
     Rig rig;
-    rig.free = 1024LL * 1024 * 1024 + CaptureStore::kSpareBytes - 1;
-    QVariantMap refused = rig.reserve(1024);
-    expect("one byte short refuses", refused.value(QStringLiteral("error")).toString() == QStringLiteral("space"));
-    expect("saying what was needed",
-           refused.value(QStringLiteral("neededBytes")).toLongLong() == 1024LL * 1024 * 1024 + CaptureStore::kSpareBytes
-               && refused.value(QStringLiteral("freeBytes")).toLongLong() == rig.free);
-    expect("a smaller limit fits", rig.reserve(512).value(QStringLiteral("ok")).toBool());
     rig.free = -1;
-    expect("unknown free space refuses",
-           rig.reserve(256).value(QStringLiteral("error")).toString() == QStringLiteral("unknownSpace"));
+    expect("unknown free space: reserved all the same", rig.reserve(256).value(QStringLiteral("ok")).toBool());
     rig.free = 8LL * 1024 * 1024 * 1024;
     QDir(rig.tmp.filePath(QStringLiteral("ext"))).removeRecursively();
     rig.relist();
@@ -260,6 +247,28 @@ test_reserve_space_and_storage() {
     const QVariantMap fallback = rig.reserve();
     expect("the capture goes to the app's own storage",
            QFileInfo(fallback.value(QStringLiteral("dir")).toString()).absolutePath() == rig.root(false));
+}
+
+/* One serial range (nine digits) for reading, reserving, listing and deleting: the last serial is reserved and listed,
+   and the next reservation is refused before any folder is made. */
+void
+test_serial_exhaustion() {
+    Rig rig;
+    QDir().mkpath(rig.state);
+    write_file(QDir(rig.state).filePath(QStringLiteral("capture_serial")), "999999999");
+    const QVariantMap last = rig.reserve();
+    expect("the last serial",
+           last.value(QStringLiteral("id")).toString() == QStringLiteral("20261220-101500Z-999999999"));
+    const QString id = last.value(QStringLiteral("id")).toString();
+    expect("listed", state_of(rig, id) == QStringLiteral("pending"));
+    const int before = QDir(rig.root()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size();
+    expect("then exhausted", rig.reserve().value(QStringLiteral("error")).toString() == QStringLiteral("exhausted"));
+    expect("no folder made", QDir(rig.root()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size() == before);
+    rig.store->release(id);
+    expect("and deletable", rig.remove(id).value(QStringLiteral("ok")).toBool());
+    write_file(QDir(rig.state).filePath(QStringLiteral("capture_serial")), "1000000001");
+    expect("a counter past the range is unreadable",
+           rig.reserve().value(QStringLiteral("error")).toString() == QStringLiteral("counter"));
 }
 
 /* Every state a folder can be in, as the list shows it. */
@@ -393,8 +402,8 @@ test_large_sidecar_unchecked() {
     expect("and deletes", rig.remove(id).value(QStringLiteral("ok")).toBool());
 }
 
-/* A reservation no session has recorded into yet (its start waits for a USB permission answer, with no session at
-   all) is its start's until it records or is released: Delete refuses it while idle too. */
+/* A reservation no session has recorded into yet (its start not under way, or ended before the snapshot named it, with
+   the host idle) is its start's until it records or is released: Delete refuses it while idle too, saying so. */
 void
 test_pending_reservation_protected() {
     Rig rig;
@@ -403,8 +412,8 @@ test_pending_reservation_protected() {
     rig.store->hostReport(true, 0);
     rig.relist();
     expect("kept while idle", rig.store->isProtected(id) && rig.row(id).value(QStringLiteral("protected")).toBool());
-    expect("its delete is refused",
-           rig.remove(id).value(QStringLiteral("error")).toString() == QStringLiteral("protected")
+    expect("its delete is refused, as starting",
+           rig.remove(id).value(QStringLiteral("error")).toString() == QStringLiteral("starting")
                && QFileInfo::exists(capture.value(QStringLiteral("dir")).toString()));
     rig.store->release(id);
     rig.relist();
@@ -533,6 +542,7 @@ test_live_usage() {
     const QVariantMap capture = rig.reserve(256);
     const QString path = capture.value(QStringLiteral("path")).toString();
     write_file(path, QByteArray(1000, 'x'));
+    write_file(path + QStringLiteral(".json"), QByteArray(933, ' ')); // its sidecar, counted as listed
     rig.relist();
     const qint64 before = rig.store->usedBytes();
     int usage = 0;
@@ -671,6 +681,7 @@ main(int argc, char** argv) {
     test_capture_roots();
     test_reserve_names_and_serials();
     test_reserve_space_and_storage();
+    test_serial_exhaustion();
     test_listing_states();
     test_listing_refuses_links_and_strays();
     test_delete_and_protection();

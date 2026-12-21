@@ -37,7 +37,9 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
+#include <atomic>
 #include <functional>
+#include <memory>
 
 namespace dsd_qt {
 
@@ -123,20 +125,22 @@ class CaptureStore : public QObject {
     /** List again, on the worker; capturesChanged() when it lands. */
     Q_INVOKABLE void refresh();
     /**
-     * @brief Reserve a folder for a capture of at most @p maxMb MiB; answered once by reserveFinished(id, result),
-     * queued. ok, id (the folder's name), dir, path (the data file to pass), maxMb; else error: "space" (freeBytes,
-     * neededBytes), "unknownSpace" (free space cannot be read: refused, never guessed), "counter" (the serial counter is
-     * there but cannot be read: a serial could be given twice) or "storage" (no folder could be made). The store keeps
-     * the attempt (its limit, whether the snapshot named it) until release(); that protects nothing by itself.
+     * @brief Reserve a folder for a capture of at most @p maxMb MiB, now, on the calling (Qt) thread: the serial
+     * counter's read and write and one exclusive mkdir, nothing else (the free space is admit()'s, just before the
+     * host). ok, id (the folder's name), dir, path (the data file to pass), maxMb; else error: "counter" (the serial
+     * counter is there but cannot be read: a serial could be given twice), "exhausted" (no serial is left that a listing
+     * reads) or "storage" (no folder could be made). The store keeps the attempt (its limit, whether the snapshot named
+     * it) until release(); until it records, its folder is protected from Delete.
      */
-    Q_INVOKABLE int reserve(int maxMb);
+    Q_INVOKABLE QVariantMap reserve(int maxMb);
     /** The attempt that reserved folder @p id is over (its session ended, or it never started). */
     Q_INVOKABLE void release(const QString& id);
     /** The snapshot named attempt @p id's capture, on or already off: it is no longer pending. */
     Q_INVOKABLE void markRecorded(const QString& id);
     /**
      * @brief Delete capture @p id: its sidecar, its data, then its folder; answered by removeFinished(request, result),
-     * queued: ok, else error "protected" (isProtected()), "missing", "other" (the folder holds files that are not the
+     * queued: ok, else error "starting" (this window's reservation, not recorded yet), "protected" (isProtected()),
+     * "missing", "other" (the folder holds files that are not the
      * capture's), "ambiguous" (more than one capture's files, or the name in more than one storage root) or "failed".
      */
     Q_INVOKABLE int remove(const QString& id);
@@ -159,7 +163,6 @@ class CaptureStore : public QObject {
     void watchingChanged();
     void liveChanged();
     void usageChanged();
-    void reserveFinished(int id, const QVariantMap& result);
     void removeFinished(int id, const QVariantMap& result);
 
   private:
@@ -181,7 +184,6 @@ class CaptureStore : public QObject {
     bool reservationPending(const QString& id) const;
     void startListing();
     void takeListing(quint64 generation, const Listing& listing);
-    void takeReservation(int id, const QVariantMap& result);
     void pollLive();
     QString liveId() const;
     QVariantMap overlaid(const QVariantMap& row, bool busy, const QString& live) const;
@@ -202,6 +204,8 @@ class CaptureStore : public QObject {
     bool m_away = false;
     QString m_root;
     quint64 m_generation = 0;
+    /* The latest listing asked for, read by the worker so a listing a later one replaced is never scanned. */
+    std::shared_ptr<std::atomic<quint64>> m_latestListing = std::make_shared<std::atomic<quint64>>(0);
     int m_nextRequest = 0;
     bool m_watching = false;
     QString m_livePath;

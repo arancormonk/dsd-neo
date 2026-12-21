@@ -40,6 +40,8 @@ namespace dsd_qt {
 namespace {
 
 constexpr int kMaxReserveTries = 64;
+/* The highest folder serial: the folder grammar's nine digits, which reading, reserving, listing and deleting share. */
+constexpr qint64 kMaxSerial = 999999999LL;
 
 const QRegularExpression&
 folder_pattern() {
@@ -211,11 +213,14 @@ folder_row(const QString& root, const QFileInfo& folder) {
     const QFileInfoList all = files.data + files.sidecars;
     const qint64 bytes = std::accumulate(all.cbegin(), all.cend(), qint64{0},
                                          [](qint64 sum, const QFileInfo& file) { return sum + file.size(); });
-    QVariantMap row{
-        {QStringLiteral("id"), folder.fileName()}, {QStringLiteral("root"), root},
-        {QStringLiteral("bytes"), bytes},          {QStringLiteral("startedMs"), started_ms("", folder.fileName())},
-        {QStringLiteral("centerHz"), qint64{0}},   {QStringLiteral("durationMs"), qint64{0}},
-        {QStringLiteral("other"), files.foreign}};
+    QVariantMap row{{QStringLiteral("id"), folder.fileName()},
+                    {QStringLiteral("root"), root},
+                    {QStringLiteral("bytes"), bytes},
+                    {QStringLiteral("startedMs"), started_ms("", folder.fileName())},
+                    {QStringLiteral("dataBytes"), files.data.isEmpty() ? qint64{0} : files.data.first().size()},
+                    {QStringLiteral("centerHz"), qint64{0}},
+                    {QStringLiteral("durationMs"), qint64{0}},
+                    {QStringLiteral("other"), files.foreign}};
     const QString state = files_state(files);
     if (state.isEmpty()) {
         fill_inspected(row, files.data.first(), files.sidecars.first());
@@ -285,8 +290,9 @@ read_counter(const QString& stateDir) {
     bool ok = false;
     const QString digits = QString::fromLatin1(text, static_cast<qsizetype>(got));
     const qint64 value = digits.toLongLong(&ok);
-    static const QRegularExpression shape(QStringLiteral("^\\d{1,18}$"));
-    return closed && ok && value >= 0 && shape.match(digits).hasMatch() ? value : -1;
+    // The next serial: at most one past the highest a folder can carry (then every serial is used).
+    static const QRegularExpression shape(QStringLiteral("^\\d{1,10}$"));
+    return closed && ok && value >= 0 && value <= kMaxSerial + 1 && shape.match(digits).hasMatch() ? value : -1;
 }
 
 bool
@@ -313,6 +319,9 @@ make_folder(const QString& root, const QString& stateDir, const QStringList& roo
     }
     qint64 serial = std::max(counted, highest_serial(roots) + 1);
     for (int tries = 0; tries < kMaxReserveTries; ++tries, ++serial) {
+        if (serial > kMaxSerial) {
+            return reserve_failure(QStringLiteral("exhausted")); // a folder no listing would read
+        }
         const QString id = stamp + QStringLiteral("Z-") + QString::number(serial);
         if (!write_counter(stateDir, serial + 1)) {
             return reserve_failure(QStringLiteral("storage"));
@@ -344,20 +353,10 @@ space_error(const CaptureStore::FreeSpace& freeSpace, const QString& folder, int
 }
 
 QVariantMap
-reserve_capture(const QStringList& roots, const QString& stateDir, int maxMb, qint64 nowMs,
-                const CaptureStore::FreeSpace& freeSpace) {
+reserve_capture(const QStringList& roots, const QString& stateDir, int maxMb, qint64 nowMs) {
     const QString root = writable_root(roots);
     if (root.isEmpty() || maxMb <= 0 || !QDir().mkpath(root)) {
         return reserve_failure(QStringLiteral("storage"));
-    }
-    qint64 free = -1;
-    qint64 need = 0;
-    const QString refused = space_error(freeSpace, root, maxMb, &free, &need);
-    if (!refused.isEmpty()) {
-        QVariantMap result = reserve_failure(refused);
-        result.insert(QStringLiteral("freeBytes"), free);
-        result.insert(QStringLiteral("neededBytes"), need);
-        return result;
     }
     QVariantMap result = make_folder(root, stateDir, roots, nowMs);
     result.insert(QStringLiteral("maxMb"), maxMb);
@@ -469,12 +468,12 @@ CaptureStore::listed() const {
 
 qint64
 CaptureStore::usedBytes() const {
-    // The live file as last measured, over its size at the last listing.
+    // The live data file as last measured, over its size at the last listing (the sidecar stays counted as listed).
     qint64 listedLive = 0;
     const QString live = liveId();
     for (const QVariant& row : m_rows) {
         if (!live.isEmpty() && row.toMap().value(QStringLiteral("id")).toString() == live) {
-            listedLive = row.toMap().value(QStringLiteral("bytes")).toLongLong();
+            listedLive = row.toMap().value(QStringLiteral("dataBytes")).toLongLong();
         }
     }
     return m_used + std::max<qint64>(0, m_liveBytes - listedLive);
@@ -602,10 +601,15 @@ CaptureStore::refresh() {
 void
 CaptureStore::startListing() {
     const quint64 generation = ++m_generation;
+    m_latestListing->store(generation);
+    const std::shared_ptr<std::atomic<quint64>> latest = m_latestListing;
     const QPointer<CaptureStore> self(this);
     const QStringList roots = m_roots;
     const FreeSpace freeSpace = m_freeSpace;
-    QMetaObject::invokeMethod(m_worker, [self, generation, roots, freeSpace]() {
+    QMetaObject::invokeMethod(m_worker, [self, generation, latest, roots, freeSpace]() {
+        if (latest->load() != generation) {
+            return; // a later listing is queued behind this one: only that one scans
+        }
         Listing listing;
         listing.rows = list_rows(roots, &listing.used);
         listing.root = writable_root(roots);
@@ -637,33 +641,14 @@ CaptureStore::takeListing(quint64 generation, const Listing& listing) {
     Q_EMIT usageChanged();
 }
 
-int
+QVariantMap
 CaptureStore::reserve(int maxMb) {
-    const int id = ++m_nextRequest;
-    const QPointer<CaptureStore> self(this);
-    const QStringList roots = m_roots;
-    const QString stateDir = m_stateDir;
-    const FreeSpace freeSpace = m_freeSpace;
-    const qint64 now = m_wall();
-    QMetaObject::invokeMethod(m_worker, [self, id, roots, stateDir, maxMb, now, freeSpace]() {
-        const QVariantMap result = reserve_capture(roots, stateDir, maxMb, now, freeSpace);
-        QMetaObject::invokeMethod(self, [self, id, result]() {
-            if (self) {
-                self->takeReservation(id, result);
-            }
-        });
-    });
-    return id;
-}
-
-void
-CaptureStore::takeReservation(int id, const QVariantMap& result) {
+    const QVariantMap result = reserve_capture(m_roots, m_stateDir, maxMb, m_wall());
     if (result.value(QStringLiteral("ok")).toBool()) {
-        m_attempts.insert(result.value(QStringLiteral("id")).toString(),
-                          Attempt{result.value(QStringLiteral("maxMb")).toInt(), false});
+        m_attempts.insert(result.value(QStringLiteral("id")).toString(), Attempt{maxMb, false});
         startListing();
     }
-    Q_EMIT reserveFinished(id, result);
+    return result;
 }
 
 void
@@ -720,7 +705,8 @@ CaptureStore::remove(const QString& id) {
     const int request = ++m_nextRequest;
     const QPointer<CaptureStore> self(this);
     if (isProtected(id)) {
-        const QVariantMap refused = reserve_failure(QStringLiteral("protected"));
+        const QVariantMap refused =
+            reserve_failure(reservationPending(id) ? QStringLiteral("starting") : QStringLiteral("protected"));
         QMetaObject::invokeMethod(
             this,
             [self, request, refused]() {

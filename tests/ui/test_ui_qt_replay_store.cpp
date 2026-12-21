@@ -1030,6 +1030,26 @@ test_migration_runs_off_the_qt_thread() {
     CHECK(QFileInfo::exists(durable) && !QFileInfo::exists(unused), "the next start reclaims only the unused copy");
 }
 
+/* Issue #940 (B6): a cached I/Q capture file is never migrated, so no copy renamed past its name check ("a.iq (2).json")
+   can be played as audio; the row keeps naming it, and its start is refused by that name. */
+void
+test_migration_skips_capture_files() {
+    reset_data();
+    const QString sidecar = cache_file(QStringLiteral("legacy.iq.json"), QByteArray("{}"));
+    const QString data = cache_file(QStringLiteral("legacy.iq"), QByteArray("iq"));
+    Rig rig;
+    SavedSystemsModel systems;
+    systems.setReplayStore(rig.store.get());
+    CHECK(systems.add(replay_system(QStringLiteral("A"), sidecar))
+              && systems.add(replay_system(QStringLiteral("B"), data)),
+          "two systems keep cached capture files");
+    rig.store->migrateCachedReplays(&systems);
+    CHECK(!rig.service->busy() && rig.transport->copies().isEmpty(), "nothing is copied");
+    CHECK(systems.get(0).value(QStringLiteral("filePath")).toString() == sidecar
+              && systems.get(1).value(QStringLiteral("filePath")).toString() == data,
+          "the rows keep their files");
+}
+
 /* A repoint that cannot be saved leaves the rows on the cached file and its copy pending, for a later reclaim. */
 void
 test_migration_save_failure_releases_its_copy() {
@@ -1309,6 +1329,7 @@ main(int argc, char** argv) {
     test_cancel_does_not_wait_for_the_copy();
     test_teardown_service_first();
     test_migration_runs_off_the_qt_thread();
+    test_migration_skips_capture_files();
     test_migration_save_failure_releases_its_copy();
     test_migration_crash_before_adopt();
     test_crash_at_publish();
