@@ -216,7 +216,11 @@ def native_enum_matches(enum_name, prefix, source, names, jvm_prefix=""):
         return f"cannot read the {enum_name} codes: {error}"
     if not enum:
         return f"{header.relative_to(REPO)}: no enum {enum_name}"
-    native = {name.upper(): int(value) for name, value in re.findall(rf"{prefix}(\w+)\s*=\s*(\d+)", enum.group(1))}
+    # TooLarge is TOO_LARGE: each capital after the first starts a word.
+    native = {
+        re.sub(r"(?<!^)(?=[A-Z])", "_", name).upper(): int(value)
+        for name, value in re.findall(rf"{prefix}(\w+)\s*=\s*(\d+)", enum.group(1))
+    }
     native = {name: value for name, value in native.items() if name in names}
     if len(jvm) != len(names) or native != jvm:
         return (
@@ -227,9 +231,29 @@ def native_enum_matches(enum_name, prefix, source, names, jvm_prefix=""):
 
 
 def recording_transfer_codes_match():
-    """#708: a call recording transfer's result crosses JNI as a plain int."""
-    names = ("DONE", "FAILED", "CANCELLED", "MISSING", "CHANGED")
+    """#708: a call recording transfer's result crosses JNI as a plain int (#940: and an I/Q capture's)."""
+    names = ("DONE", "FAILED", "CANCELLED", "MISSING", "CHANGED", "TOO_LARGE")
     return native_enum_matches("RecordingTransferResult", "Transfer", "RecordingExport.kt", names)
+
+
+def recording_transfer_policies_match():
+    """#940: a transfer's policy crosses JNI as a plain int, and the capture pair's ZIP limit is the host's."""
+    names = ("RECORDINGS", "CAPTURE_PAIR")
+    mismatch = native_enum_matches(
+        "RecordingTransferPolicy", "TransferPolicy", "RecordingExport.kt", names, jvm_prefix="POLICY_"
+    )
+    if mismatch:
+        return mismatch
+    try:
+        header = (REPO / "src/ui/qt/capture_zip.h").read_text(encoding="utf-8")
+        kotlin = (REPO / APP_SOURCES / "RecordingExport.kt").read_text(encoding="utf-8")
+    except OSError as error:
+        return f"cannot read the ZIP limits: {error}"
+    native = re.search(r"kCaptureZipLimitBytes\s*=\s*(0x[0-9A-Fa-f]+)LL", header)
+    jvm = re.search(r"const val ZIP64_BYTES = (0x[0-9A-Fa-f]+)L", kotlin)
+    if not native or not jvm or int(native.group(1), 16) != int(jvm.group(1), 16):
+        return "src/ui/qt/capture_zip.h kCaptureZipLimitBytes and RecordingExport.kt ZIP64_BYTES must be the same size"
+    return None
 
 
 def playback_states_match():
@@ -2087,6 +2111,7 @@ SUITES = {
                     "DocumentTransfer.kt",
                     "RecordingExport.kt",
                     "RecordingDescriptor.kt",
+                    "CapturePair.kt",
                 ),
                 tests=("DownloadsSaveTest.kt",),
                 stubs=DOWNLOADS_SAVE_STUBS,
@@ -2120,19 +2145,33 @@ SUITES = {
         ),
     ),
     # Call recording export and save (#708): the ZIP writer and the transfer into a document, through DocumentCopies'
-    # managed write, against the same resolver stubs as the backup's copies.
+    # managed write, against the same resolver stubs as the backup's copies. An I/Q capture's Save (#940) is the same
+    # transfer under the capture pair policy.
     "recording_export": Suite(
-        checks=(recording_transfer_codes_match,),
+        checks=(recording_transfer_codes_match, recording_transfer_policies_match),
         builds=(
             Build(
                 sources=(
                     "RecordingExport.kt",
                     "RecordingDescriptor.kt",
+                    "CapturePair.kt",
                     "DocumentCopies.kt",
                     "DocumentTransfer.kt",
                     "DownloadsSave.kt",
                 ),
                 tests=("RecordingExportTest.kt",),
+                stubs=DOWNLOADS_SAVE_STUBS,
+            ),
+            Build(
+                sources=(
+                    "RecordingExport.kt",
+                    "RecordingDescriptor.kt",
+                    "CapturePair.kt",
+                    "DocumentCopies.kt",
+                    "DocumentTransfer.kt",
+                    "DownloadsSave.kt",
+                ),
+                tests=("CaptureExportTest.kt",),
                 stubs=DOWNLOADS_SAVE_STUBS,
             ),
         ),

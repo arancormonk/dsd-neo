@@ -292,6 +292,47 @@ private fun selected(paths: Array<String>): LongArray = paths.flatMap { path ->
 private fun transfer(uri: String, paths: Array<String> = recording(100), id: Long = ++nextId) =
     RecordingExport.transfer(rows, id, paths, Array(paths.size) { "a.wav" }, selected(paths), uri, true)[0].toInt()
 
+/**
+ * #940: an I/Q capture's Save into a Download-folder row is published only while both files are still the ones read:
+ * the data file replaced (same bytes, same time) after the document was kept and before the publication leaves the
+ * row unpublished and deleted, and the save is told as changed.
+ */
+private fun aCapturePairChangedBeforePublicationIsNotPublished() {
+    val folder = File(scratch, "20261220-101500Z-1").apply { mkdirs() }
+    val data = File(folder, "dsdneo_20261220_101500Z.iq").apply { writeBytes(ByteArray(3000) { it.toByte() }) }
+    val sidecar = File(folder, "dsdneo_20261220_101500Z.iq.json").apply { writeBytes(ByteArray(40) { 1 }) }
+    val paths = arrayOf(data.path, sidecar.path)
+    val names = arrayOf(data.name, sidecar.name)
+    val save = { uri: String ->
+        RecordingExport.transfer(rows, ++nextId, paths, names, selected(paths), uri, true, RecordingExport.POLICY_CAPTURE_PAIR)
+    }
+    val kept = row("capture.zip")
+    check(save(kept)[0].toInt() == RecordingExport.DONE && publishedOnly(kept)) { "a capture pair is saved and published" }
+
+    // The fifth selection check is the one the publication asks, on DownloadsSave's worker: the data file is replaced
+    // just before the pair is checked there.
+    var asked = 0
+    RecordingExport.selectionCurrent = {
+        if (++asked == 5) {
+            val time = Files.getLastModifiedTime(data.toPath())
+            val other = File(folder, "replacement")
+            other.writeBytes(data.readBytes())
+            Files.setLastModifiedTime(other.toPath(), time)
+            Files.move(other.toPath(), data.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        }
+        true
+    }
+    try {
+        val replaced = row("replaced.zip")
+        val answer = save(replaced)
+        check(answer[0].toInt() == RecordingExport.CHANGED && asked >= 5) { "a pair changed before its publication: ${answer.toList()}" }
+        drainWorker()
+        check(deleted(replaced) && "update $replaced" !in rows.callsFor(replaced)) { "and its row is not published" }
+    } finally {
+        RecordingExport.selectionCurrent = { true }
+    }
+}
+
 /** RecordingExport.transfer() publishes a row it wrote, and deletes it at every other exit. */
 private fun recordingTransferSettles() {
     val done = row("calls.zip")
@@ -564,6 +605,7 @@ fun main() {
             insertValues()
             backupSaveSettles()
             recordingTransferSettles()
+            aCapturePairChangedBeforePublicationIsNotPublished()
             claimActsOnce()
             publishedIsBounded()
             leftoverGrantsGo()

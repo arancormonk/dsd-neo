@@ -55,7 +55,15 @@ object OsConstants {
 
 class StructTimespec(@JvmField val tv_sec: Long, @JvmField val tv_nsec: Long)
 
-class StructStat(@JvmField val st_mode: Int, @JvmField val st_size: Long, @JvmField val st_mtim: StructTimespec)
+// The device and inode stand for the file itself, as stat(2) gives them: the JDK's file key where it has one (a Unix
+// JDK's holds both), else the file's creation time, which a file made anew in its place does not share.
+class StructStat(
+    @JvmField val st_mode: Int,
+    @JvmField val st_size: Long,
+    @JvmField val st_mtim: StructTimespec,
+    @JvmField val st_dev: Long = 0,
+    @JvmField val st_ino: Long = 0,
+)
 
 // fsync and ftruncate on the JVM's own descriptors. A test can make fsync fail (or wait) through [fsyncHook], and
 // sees each descriptor synced.
@@ -156,10 +164,14 @@ object Os {
             attributes.isDirectory -> OsConstants.S_IFDIR_BITS
             else -> 0
         }
+        val key = attributes.fileKey()
+        val created = attributes.creationTime().toInstant()
         return StructStat(
             type,
             attributes.size(),
             StructTimespec(modified.epochSecond, modified.nano.toLong()),
+            if (key != null) 1L else 0L,
+            key?.hashCode()?.toLong() ?: (created.epochSecond * 1_000_000_000L + created.nano),
         )
     }
 }
