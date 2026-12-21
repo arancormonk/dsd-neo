@@ -23,6 +23,8 @@
 #include <dsd-neo/fec/bptc.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_utils_api.h>
+#include <dsd-neo/runtime/signal_search_hooks.h>
+#include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -630,8 +632,9 @@ set_keyed_check(uint8_t bytes[12], int lc, uint32_t mask) {
 
 /* Layouts the keyed check does not cover, each with a check field the default key's check would match: a PI of another
    MFID, a Hytera-FID CSBK or voice LC (no signature at all: a failure in either mode), and a CSBK or voice LC of another
-   vendor's FID (0x08), the terminator LC (under its own mask and under the voice header's), MBC header, data header and
-   USBD (a signature: a failure in strict mode, RAS under -F). An excluded data header keeps its RAS provenance under -F and arms nothing in strict mode. */
+   vendor's FID (0x08), a terminator LC of the Motorola or FID 0x08 FID or keyed under the voice header's mask, MBC
+   header, data headers of a reserved (4, 12) or the proprietary (15) format and USBD (a signature: a failure in strict
+   mode, RAS under -F). An excluded data header keeps its RAS provenance under -F and arms nothing in strict mode. */
 static int
 test_keyed_exclusions(void) {
     static const struct {
@@ -649,10 +652,13 @@ test_keyed_exclusions(void) {
         {"voice LC FID 0x68", 1, 0x969696U, 0, 0x01, 0x00, 0x68},
         {"CSBK FID 0x08", 0, 0xA5A5U, 1, 0x03, 0x99, 0x08},
         {"voice LC FID 0x08", 1, 0x969696U, 1, 0x01, 0x00, 0x08},
-        {"terminator LC", 1, 0x999999U, 1, 0x02, 0x00, 0x00},
+        {"terminator LC FID 0x10", 1, 0x999999U, 1, 0x02, 0x00, 0x10},
+        {"terminator LC FID 0x08", 1, 0x999999U, 1, 0x02, 0x00, 0x08},
         {"terminator LC under the header mask", 1, 0x969696U, 1, 0x02, 0x00, 0x00},
         {"MBC header", 0, 0xAAAAU, 1, 0x04, 0x31, 0x00},
-        {"data header", 0, 0xCCCCU, 1, 0x06, 0x02, 0x50},
+        {"data header DPF 4", 0, 0xCCCCU, 1, 0x06, 0x44, 0x50},
+        {"data header DPF 12", 0, 0xCCCCU, 1, 0x06, 0x4C, 0x50},
+        {"data header DPF 15", 0, 0xCCCCU, 1, 0x06, 0x0F, 0x10},
         {"USBD", 0, 0x3333U, 1, 0x0B, 0x00, 0x10},
     };
 
@@ -670,7 +676,8 @@ test_keyed_exclusions(void) {
             CHECK(cases[i].tag, has(&rig, "(CRC ERR)") == !ras);
             CHECK(cases[i].tag, rig.state->tdma_carrier == 0U);
             CHECK(cases[i].tag, rig.state->dmr_ras_signatures == (uint8_t)cases[i].signature);
-            if (cases[i].databurst == 0x06) {
+            // A proprietary (DPF 15) header alone extends no packet, so it stores no header provenance of its own.
+            if (cases[i].databurst == 0x06 && (cases[i].byte0 & 0x0FU) != 0x0FU) {
                 if (relaxed) {
                     CHECK("data header provenance", rig.state->data_header_crc_invalid[0] == DSD_CRC_RAS_UNVERIFIED);
                 } else {
@@ -766,6 +773,381 @@ test_keyed_voice_lc(void) {
     return failed;
 }
 
+/* A confirmed data header (made up: 2002 to 1001, SAP 4) and a data terminator, TD_LC (FID 0x00), whose check fields are
+   keyed under the default key (computed by an independent reference implementation; issue #1139): each is checked
+   content in strict mode and under -F, unmarked, the header armed with clean provenance, and each counts once as a RAS
+   signature. One check bit off, strict mode refuses it and -F accepts it as RAS, as before. */
+static int
+test_keyed_header_and_terminator(void) {
+    static const uint8_t k_header[12] = {0x43, 0x40, 0x00, 0x03, 0xE9, 0x00, 0x07, 0xD2, 0x83, 0x58, 0xC7, 0x97};
+    static const uint8_t k_td_lc[12] = {0x30, 0x00, 0x00, 0x03, 0xE9, 0x00, 0x07, 0xD2, 0x08, 0x43, 0xB4, 0x95};
+    int failed = 0;
+    for (int terminator = 0; terminator <= 1; terminator++) {
+        const uint8_t* bytes = terminator ? k_td_lc : k_header;
+        const uint8_t databurst = terminator ? 0x02 : 0x06;
+        uint8_t miss[12];
+        DSD_MEMCPY(miss, bytes, sizeof miss);
+        miss[11] ^= 0x01U;
+        for (int variant = 0; variant < 4; variant++) {
+            // 0: keyed, strict; 1: keyed, -F; 2: one bit off, strict; 3: one bit off, -F.
+            const int relaxed = variant & 1;
+            const int keyed = variant < 2;
+            const char* tag =
+                terminator ? (keyed ? "keyed TD_LC" : "TD_LC miss") : (keyed ? "keyed header" : "header miss");
+            burst_rig rig;
+            if (rig_start(&rig, relaxed, keyed ? bytes : miss, k_r_ras, NULL, 0U, databurst) != 0) {
+                return 1;
+            }
+            CHECK(tag, has(&rig, "-RAS") == (!keyed && relaxed));
+            CHECK(tag, has(&rig, "(CRC ERR)") == (!keyed && !relaxed));
+            CHECK(tag, rig.state->dmr_ras_signatures == 1U);
+            if (terminator) {
+                // A readable TD_LC is named whatever its check says; only the marks above tell its verdict.
+                CHECK(tag, has(&rig, "Data Terminator (TD_LC)"));
+            } else if (keyed) {
+                CHECK(tag, rig.state->data_header_valid[0] == 1U);
+                CHECK(tag, rig.state->data_header_crc_invalid[0] == 0U);
+                CHECK(tag, rig.state->tdma_carrier == 1U);
+            } else if (relaxed) {
+                CHECK(tag, rig.state->data_header_crc_invalid[0] == DSD_CRC_RAS_UNVERIFIED);
+            } else {
+                CHECK(tag, rig.state->data_header_valid[0] == 0U);
+            }
+            rig_close(&rig);
+        }
+    }
+    return failed;
+}
+
+/* Voice terminators (issue #1139). A voice LC header (made up, group 2002 from 1001) accepted as RAS under -F (its
+   check one bit off the default key's) opens the slot's call without proving its group; a terminator LC of FID 0x00
+   keyed under the default key is then a checked terminator, as on a system without RAS: it ends the call with the
+   final terminator reason and proves the group, but only the group the open call names; with no call open it opens
+   none; one check bit off it proves nothing. In strict mode a keyed header and its keyed terminator end the call with
+   the final reason too. */
+static int
+test_keyed_voice_terminator(void) {
+    static const uint8_t k_header[12] = {0x00, 0x00, 0x00, 0x00, 0x07, 0xD2, 0x00, 0x03, 0xE9, 0x27, 0xAB, 0x0B};
+    // The same LC as a terminator, its check keyed under the terminator mask by the reference implementation.
+    static const uint8_t k_terminator[12] = {0x00, 0x00, 0x00, 0x00, 0x07, 0xD2, 0x00, 0x03, 0xE9, 0x28, 0xA4, 0x04};
+    static const char* const tags[] = {"keyed terminator", "keyed terminator, another group",
+                                       "keyed terminator, no call", "terminator miss", "keyed pair, strict"};
+    int failed = 0;
+    for (int variant = 0; variant < 5; variant++) {
+        uint8_t header[12];
+        uint8_t term[12];
+        DSD_MEMCPY(header, k_header, sizeof header);
+        DSD_MEMCPY(term, k_terminator, sizeof term);
+        const int strict = variant == 4;
+        if (!strict) {
+            header[11] ^= 0x01U;
+        }
+        if (variant == 1) {
+            term[5] = 0xD3; // group 2003
+            set_keyed_check(term, 1, 0x999999U);
+        } else if (variant == 3) {
+            term[11] ^= 0x01U;
+        }
+        burst_rig rig;
+        if (rig_open(&rig, !strict) != 0) {
+            return 1;
+        }
+        if (variant != 2 && rig_send(&rig, header, k_r_ras, NULL, 0U, 0x01) != 0) {
+            rig_close(&rig);
+            return 1;
+        }
+        dsd_call_snapshot call;
+        DSD_MEMSET(&call, 0, sizeof call);
+        if (variant != 2 && !strict) {
+            CHECK(tags[variant], dsd_call_state_get(rig.state, 0, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE);
+            CHECK(tags[variant], call.heard_noted == 0U);
+        }
+        if (rig_send(&rig, term, k_r_ras, NULL, 0U, 0x02) != 0) {
+            rig_close(&rig);
+            return 1;
+        }
+        DSD_MEMSET(&call, 0, sizeof call);
+        const int has_call = dsd_call_state_get(rig.state, 0, &call) > 0;
+        CHECK(tags[variant], has(&rig, "-RAS") == (variant == 3));
+        CHECK(tags[variant], !has(&rig, "(CRC ERR)"));
+        if (variant == 2) {
+            CHECK(tags[variant], !has_call || call.phase != DSD_CALL_PHASE_ACTIVE);
+            CHECK(tags[variant], call.heard_noted == 0U);
+        } else {
+            CHECK(tags[variant], has_call && call.phase == DSD_CALL_PHASE_ENDED);
+        }
+        if (variant == 0 || variant == 4) {
+            CHECK(tags[variant], call.end_reason == (uint8_t)DSD_CALL_END_TERMINATOR);
+            CHECK(tags[variant], call.heard_noted == 1U && call.heard_id == 2002U);
+        } else if (variant != 2) {
+            CHECK(tags[variant], call.heard_noted == 0U);
+        }
+        CHECK(tags[variant], !dsd_enc_lockout_entry_active(rig.state, 2002U, 1));
+        rig_close(&rig);
+    }
+    return failed;
+}
+
+/* Keyed terminators and the encryption lockout (issue #1139), with the lockout policy on (trunking, encrypted calls not
+   followed): an encrypted voice LC header keyed under the default key locks group 2002 out, and the call's keyed clear
+   terminator leaves that entry standing; a keyed terminator whose service options say encrypted, with no call open,
+   locks nothing out. */
+static int
+test_keyed_terminator_lockout(void) {
+    static const uint8_t k_enc_header[12] = {0x00, 0x00, 0x40, 0x00, 0x07, 0xD2, 0x00, 0x03, 0xE9, 0xA7, 0x75, 0xDC};
+    static const uint8_t k_clear_terminator[12] = {0x00, 0x00, 0x00, 0x00, 0x07, 0xD2,
+                                                   0x00, 0x03, 0xE9, 0x28, 0xA4, 0x04};
+    int failed = 0;
+    for (int variant = 0; variant < 2; variant++) {
+        burst_rig rig;
+        if (rig_open(&rig, 0) != 0) {
+            return 1;
+        }
+        rig.opts->trunk_enable = 1;
+        rig.opts->trunk_tune_enc_calls = 0;
+        uint8_t term[12];
+        DSD_MEMCPY(term, k_clear_terminator, sizeof term);
+        if (variant == 0) {
+            if (rig_send(&rig, k_enc_header, k_r_ras, NULL, 0U, 0x01) != 0) {
+                rig_close(&rig);
+                return 1;
+            }
+            CHECK("keyed encrypted header locks out", dsd_enc_lockout_entry_active(rig.state, 2002U, 1));
+        } else {
+            term[2] = 0x40U;
+            set_keyed_check(term, 1, 0x999999U);
+        }
+        if (rig_send(&rig, term, k_r_ras, NULL, 0U, 0x02) != 0) {
+            rig_close(&rig);
+            return 1;
+        }
+        CHECK(variant == 0 ? "clear terminator keeps the lockout" : "encrypted terminator alone locks nothing out",
+              dsd_enc_lockout_entry_active(rig.state, 2002U, 1) == (variant == 0));
+        CHECK("keyed terminator unmarked", !has(&rig, "-RAS") && !has(&rig, "(CRC ERR)"));
+        rig_close(&rig);
+    }
+    return failed;
+}
+
+/* A proprietary header after an armed packet (issue #1139): a checked unconfirmed SAP 9 header (24 to 42, two blocks
+   to follow), then Motorola's MNIS header (DPF 15) with the RAS reserved bits and a check the default key would give
+   it. The keyed check covers no proprietary header, so the extension stays unverified: strict mode refuses it (CRC
+   ERR, the packet no longer armed) and -F accepts it as RAS, the packet's provenance then RAS. */
+static int
+test_keyed_proprietary_on_armed_packet(void) {
+    int failed = 0;
+    for (int relaxed = 0; relaxed <= 1; relaxed++) {
+        uint8_t hdr[12] = {0x02, 0x90, 0x00, 0x00, 42, 0x00, 0x00, 24, 0x82, 0x00, 0, 0};
+        uint8_t ext[12] = {0x1F, 0x10, 0x02, 0x01, 0x11, 0xF7, 0x32, 0x00, 0x00, 0x00, 0, 0};
+        set_crc16(hdr, 0xCCCCU, 0);
+        set_keyed_check(ext, 0, 0xCCCCU);
+        burst_rig rig;
+        if (rig_open(&rig, relaxed) != 0) {
+            return 1;
+        }
+        rig.state->symbol_clock += 288U;
+        if (rig_send(&rig, hdr, k_r_none, NULL, 0U, 0x06) != 0) {
+            rig_close(&rig);
+            return 1;
+        }
+        const char* tag = relaxed ? "keyed proprietary on an armed packet -F" : "keyed proprietary on an armed packet";
+        CHECK(tag, rig.state->data_header_valid[0] == 1U && rig.state->data_header_crc_invalid[0] == 0U);
+        rig.state->symbol_clock += 288U;
+        if (rig_send(&rig, ext, k_r_ras, NULL, 0U, 0x06) != 0) {
+            rig_close(&rig);
+            return 1;
+        }
+        CHECK(tag, has(&rig, "-RAS") == relaxed);
+        CHECK(tag, has(&rig, "(CRC ERR)") == !relaxed);
+        if (relaxed) {
+            CHECK(tag, rig.state->data_header_crc_invalid[0] == DSD_CRC_RAS_UNVERIFIED);
+        } else {
+            CHECK(tag, rig.state->data_header_valid[0] == 0U);
+        }
+        rig_close(&rig);
+    }
+    return failed;
+}
+
+/* A voice LC (header or terminator) of @p flco and @p so, @p target from @p source, FID 0x00, with its check keyed under
+   the default key (@p keyed), keyed and one bit off (@p keyed 2), or the standard RS(12,9) check (@p keyed 0). */
+static void
+build_lc(uint8_t bytes[12], int terminator, uint8_t flco, uint8_t so, uint32_t target, uint32_t source, int keyed) {
+    const uint32_t mask = terminator ? 0x999999U : 0x969696U;
+    DSD_MEMSET(bytes, 0, 12U);
+    bytes[0] = flco;
+    bytes[2] = so;
+    bytes[3] = (uint8_t)(target >> 16);
+    bytes[4] = (uint8_t)(target >> 8);
+    bytes[5] = (uint8_t)target;
+    bytes[6] = (uint8_t)(source >> 16);
+    bytes[7] = (uint8_t)(source >> 8);
+    bytes[8] = (uint8_t)source;
+    if (keyed) {
+        set_keyed_check(bytes, 1, mask);
+        if (keyed == 2) {
+            bytes[11] ^= 0x01U;
+        }
+        return;
+    }
+    dmr_test_encode_rs_12_9(bytes, bytes + 9);
+    bytes[9] ^= (uint8_t)(mask >> 16);
+    bytes[10] ^= (uint8_t)(mask >> 8);
+    bytes[11] ^= (uint8_t)mask;
+}
+
+static int g_scan_calls;
+static uint32_t g_scan_target;
+static uint32_t g_scan_source;
+static int g_scan_private;
+
+static void
+capture_scan(const dsd_opts* opts, const dsd_state* state, uint32_t target, uint32_t source, int is_private,
+             int encrypted, int data_call) {
+    (void)opts;
+    (void)state;
+    (void)encrypted;
+    (void)data_call;
+    g_scan_calls++;
+    g_scan_target = target;
+    g_scan_source = source;
+    g_scan_private = is_private;
+}
+
+/* Keyed terminators that prove no group (issue #1139, D7): a call opened by a RAS-accepted header under -F (group 2002
+   from 1001, its group unproved) and ended by a keyed terminator of the same group from another source, of a
+   unit-to-unit call, or protected (PF set: the LC cannot vouch for itself, so the end is recoverable). */
+static int
+test_keyed_terminator_proves_nothing_else(void) {
+    static const char* const tags[] = {"keyed terminator, another source", "keyed terminator, unit to unit",
+                                       "keyed terminator, protected"};
+    int failed = 0;
+    for (int variant = 0; variant < 3; variant++) {
+        const uint8_t flco = variant == 1 ? 0x03U : 0x00U;
+        uint8_t header[12];
+        uint8_t term[12];
+        build_lc(header, 0, flco, 0x00U, 2002U, 1001U, 2);
+        build_lc(term, 1, flco, 0x00U, 2002U, variant == 0 ? 1003U : 1001U, 1);
+        if (variant == 2) {
+            term[0] |= 0x80U;
+            set_keyed_check(term, 1, 0x999999U);
+        }
+        burst_rig rig;
+        if (rig_open(&rig, 1) != 0) {
+            return 1;
+        }
+        if (rig_send(&rig, header, k_r_ras, NULL, 0U, 0x01) != 0
+            || rig_send(&rig, term, k_r_ras, NULL, 0U, 0x02) != 0) {
+            rig_close(&rig);
+            return 1;
+        }
+        dsd_call_snapshot call;
+        DSD_MEMSET(&call, 0, sizeof call);
+        CHECK(tags[variant], dsd_call_state_get(rig.state, 0, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED);
+        CHECK(tags[variant], call.heard_noted == 0U);
+        CHECK(tags[variant], !has(&rig, "-RAS") || variant == 2);
+        if (variant == 2) {
+            CHECK(tags[variant], call.end_reason == (uint8_t)DSD_CALL_END_UNVERIFIED_TERMINATOR);
+        }
+        rig_close(&rig);
+    }
+    return failed;
+}
+
+static int g_search_calls;
+static uint32_t g_search_target;
+static uint32_t g_search_source;
+
+static void
+capture_search(const dsd_state* state, const char* protocol, int sync, int slot, uint32_t target, uint32_t source,
+               const char* access) {
+    (void)state;
+    (void)protocol;
+    (void)sync;
+    (void)slot;
+    (void)access;
+    g_search_calls++;
+    g_search_target = target;
+    g_search_source = source;
+}
+
+/* The scan evidence a keyed voice header and terminator give (strict mode) is what the same header and terminator
+   with their standard RS checks give: the same conventional scan activity and Signal Search evidence, call for call
+   (issue #1139, D7). Inside a failed enclosing scope the keyed terminator gives Signal Search no identity, and the
+   scope is left as it was. */
+static int
+test_keyed_terminator_scan_evidence(void) {
+    int failed = 0;
+    int calls[3] = {0, 0, 0};
+    uint32_t targets[3] = {0, 0, 0};
+    uint32_t sources[3] = {0, 0, 0};
+    int privates[3] = {0, 0, 0};
+    int search_calls[3] = {0, 0, 0};
+    uint32_t search_targets[3] = {0, 0, 0};
+    uint32_t search_sources[3] = {0, 0, 0};
+    for (int run = 0; run < 3; run++) {
+        // 0: standard checks; 1: keyed; 2: keyed, the terminator inside a failed enclosing scope.
+        const int keyed = run != 0;
+        uint8_t header[12];
+        uint8_t term[12];
+        build_lc(header, 0, 0x00U, 0x00U, 2002U, 1001U, keyed);
+        build_lc(term, 1, 0x00U, 0x00U, 2002U, 1001U, keyed);
+        burst_rig rig;
+        if (rig_open(&rig, 0) != 0) {
+            return 1;
+        }
+        if (rig_send(&rig, header, keyed ? k_r_ras : k_r_none, NULL, 0U, 0x01) != 0) {
+            rig_close(&rig);
+            return 1;
+        }
+        g_scan_calls = 0;
+        g_scan_target = 0;
+        g_scan_source = 0;
+        g_scan_private = 0;
+        g_search_calls = 0;
+        g_search_target = 0;
+        g_search_source = 0;
+        dsd_trunk_scan_hooks hooks = {0};
+        hooks.dmr_conventional_activity = capture_scan;
+        dsd_trunk_scan_hooks_set(&hooks);
+        dsd_signal_search_evidence_set(capture_search);
+        if (run == 2) {
+            rig.state->event_crc_invalid[0] = DSD_CRC_FAILED;
+        }
+        const int sent = rig_send(&rig, term, keyed ? k_r_ras : k_r_none, NULL, 0U, 0x02);
+        dsd_signal_search_evidence_set(NULL);
+        dsd_trunk_scan_hooks_set(NULL);
+        if (sent != 0) {
+            rig_close(&rig);
+            return 1;
+        }
+        CHECK(keyed ? "keyed terminator checked" : "standard terminator checked",
+              !has(&rig, "-RAS") && !has(&rig, "(CRC ERR)"));
+        if (run == 2) {
+            CHECK("failed enclosing scope left as it was", rig.state->event_crc_invalid[0] == DSD_CRC_FAILED);
+        }
+        calls[run] = g_scan_calls;
+        targets[run] = g_scan_target;
+        sources[run] = g_scan_source;
+        privates[run] = g_scan_private;
+        search_calls[run] = g_search_calls;
+        search_targets[run] = g_search_target;
+        search_sources[run] = g_search_source;
+        rig_close(&rig);
+    }
+    CHECK("standard terminator gives scan activity", calls[0] >= 1 && search_calls[0] >= 1);
+    CHECK("standard terminator gives Signal Search its identity",
+          search_targets[0] == 2002U && search_sources[0] == 1001U);
+    CHECK("keyed terminator scan evidence",
+          calls[1] == calls[0] && targets[1] == targets[0] && sources[1] == sources[0] && privates[1] == privates[0]);
+    CHECK("keyed terminator Signal Search evidence", search_calls[1] == search_calls[0]
+                                                         && search_targets[1] == search_targets[0]
+                                                         && search_sources[1] == search_sources[0]);
+    CHECK("failed scope gives Signal Search no identity",
+          search_calls[2] == 0 || (search_targets[2] == 0U && search_sources[2] == 0U));
+    return failed;
+}
+
 int
 main(void) {
     InitAllFecFunction();
@@ -786,6 +1168,12 @@ main(void) {
     failed |= test_keyed_exclusions();
     failed |= test_keyed_pi();
     failed |= test_keyed_voice_lc();
+    failed |= test_keyed_header_and_terminator();
+    failed |= test_keyed_voice_terminator();
+    failed |= test_keyed_terminator_lockout();
+    failed |= test_keyed_terminator_proves_nothing_else();
+    failed |= test_keyed_terminator_scan_evidence();
+    failed |= test_keyed_proprietary_on_armed_packet();
     if (failed == 0) {
         printf("DMR_RAS_SIGNATURE: OK\n");
     }

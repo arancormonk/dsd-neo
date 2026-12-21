@@ -311,7 +311,13 @@ Generated (do not edit/commit):
     protection, services, LRA and network-active broadcasts; `p25_site_snapshot.h`), and `search_restore_site()` puts
     it back whole right after the carrier boundary in `search_queue_tune()` and `search_close_reception()`, whether or
     not the code changed (an IDEN update a visit took before its network status is stamped with the code in force), so
-    a hand-set `-X` code or an imported channel map comes back and nothing a visit learned reaches the next. The proof
+    a hand-set `-X` code or an imported channel map comes back and nothing a visit learned reaches the next. The
+    announcements waiting for an IDEN then go again in `search_queue_tune()` (`search_leave_parked_announcements()`,
+    issue #1136): the carrier tuned next starts with none, and only a return to the session (a Stop, a pause or a
+    failure) brings the session's back, since a visit holding them would resolve them with the visited system's IDEN
+    update and publish a neighbour or control channel candidate at that system's frequency. Limit: the neighbour table
+    (`p25_nb_entries`), the control channel candidate list and the CC cache latch are not part of the site, so what a
+    visit's own adjacent-site and secondary control channel broadcasts publish there stays after it. The proof
     (`p2_cc_verified`) is never restored: the boundary cleared it, and a code proven on another carrier proves nothing
     here. A channel map that moved gets a new `trunk_chan_map_seq`. Start also saves the DMR Tier III provenance of the
     map rows (`dmr_t3_chan_save()`: origins, trust, the rows the air holds, the network baseline, the missing-channel
@@ -3532,7 +3538,18 @@ suite runs under this compiler.
   larger than the octets the blocks hold after the CRC32 (after the MNIS header's 7 for MNIS) leaves no user data at all,
   whatever the header's check said, so no SAP or MNIS decoder (LRRP, LIP, LOCN among them) reads a packet whose lengths
   disagree (`dmr_block_type1_checked_len()`, issue #800 fail closed; test `DMR_EVENT_CRC`); the decrypt
-  window and the AES-ECB block count are bounded the same way. A standard header resets confirmed mode, the MNIS
+  window is bounded the same way. A zero-MI AES packet (ALG 4 or 5, MI 0) is ECB, which turns each 16-octet block into
+  plaintext as a whole, so one unchecked or missing octet leaves all sixteen unverified: it decrypts only the blocks
+  from the keystream start that hold the octets its payload decoders read (to the end of the checked document, an MNIS
+  packet's service fields included), and only when each was received whole and its every octet lies in the CRC32's
+  span or, in a confirmed packet whose every block CRC-9 passed (none RAS-accepted or failed), among the octets its
+  blocks carried (`dmr_block_type1_ecb_cover()`, `dmr_block_crypto_ecb_cover` in `dmr_block_crypto.h`). Otherwise
+  nothing is decrypted and the packet gives the encrypted-packet notice: a block holding the octet Motorola's MNIS
+  CRC32 leaves out, or one cut short by the end of the packet, never reaches a decoder half decrypted (tests
+  `DMR_BLOCK_ECB_COVERAGE`, `DMR_BLOCK_CRYPTO`). The read range is the checked length whatever decoder the SAP selects:
+  decided limit, a short data packet whose header declares bit padding that leaves its last block incomplete gets the
+  encrypted-packet notice although its user octets were whole. RC4, DES-OFB, AES-OFB and Basic Privacy work octet by
+  octet and decrypt the whole window. A standard header resets confirmed mode, the MNIS
   P_HEAD flag, the packet's data type and proprietary headers and the assembler's arming, which only a UDT, a SACK, an
   ACK or NACK announcing its P_HEAD, DPF 2-3 with blocks to follow and DD/R_HEAD with appended blocks set; `data_block_crc_valid` holds the header plus
   127 block verdicts.
@@ -4511,8 +4528,9 @@ suite runs under this compiler.
     CRC32 checks neither the key nor the plaintext. Over the whole key table no wrong key turns an LRRP report or
     response type into another under the MNIS service octet (`DMR_EVENT_CRC`, through `dmr_lrrp_type_is_response()`);
     for a packet that was something else under its own key (MNIS LOCN, an LRRP request) only the strict layout stands
-    between a wrong key and a false report, a decided limit. RC4, DES and AES, and AES-ECB's whole-block reach in
-    particular, give no such property and stay outside. It goes
+    between a wrong key and a false report, a decided limit. RC4, DES and AES give no such property and stay outside
+    (AES-ECB decrypts at all only where the packet's checks cover each whole block read, `dmr_block_type1_ecb_cover()`).
+    It goes
     through `dmr_lrrp_checked()` (`dmr_pdu_internal.h`) with the position check passed, the source check failed and the
     strict layout (a report or response type at the payload's first octet, no wrapped-document search, no position
     token fallback for another type, the whole document, every token parsed), so it is admitted anonymous
@@ -15676,6 +15694,84 @@ NET_STS or grant resolves by the phase it was decoded in. Limit: an announcement
 resolves with the stored type, as before (`p25_resolve_pending_announcements()` names no phase, even inside an MBT's
 dispatch). Tests: `P25_CC_BLOCK_PHASE`, `P25_P1_TSBK_SEQUENCE`, `P25_P2_XCCH_HELPERS`.
 
+P25 parked announcements (issue #1136). An adjacent-site or secondary control channel announcement whose channel does
+not resolve is parked (`p25_announce_neighbor_channel()`, `p25_announce_secondary_cc_channel()`,
+`dsd_state::p25_pending_announcements`, 32 slots, the least recently announced evicted) and retried after every
+accepted Identifier Update and band-plan import (`p25_resolve_pending_announcements()`). The standard gives a receiver
+no rule for a channel whose identifier it lacks, no broadcast cadence and no lifetime for neighbor data, so the rules
+are the decoder's own:
+
+- It waits `P25_PENDING_ANNOUNCEMENT_TTL_MS` (5 minutes) from the last time it was announced, on the decode-monotonic
+  clock (`last_seen_ms`, `dsd_decode_now_mono_ms()`: wall-clock steps do not move it, and a stamp ahead of the clock
+  is not old). This is an inactivity rule, not a maximum lifetime: one that keeps being announced stays, in one slot.
+  It is dropped when the same announcement comes again after its time (which then parks as a new one), by the retry
+  pass, and by the trunking tick (`p25_pending_tick()` beside `p25_nb_tick()`).
+- The channel's failure is printed once, by the ordinary lookup, when the announcement is first parked. A parked one
+  that is announced again and a retry print nothing while the channel still does not resolve
+  (`p25_broadcast_channel_freq()`, which is `process_channel_to_freq()` without the lines for a channel that does
+  not resolve, the unknown-TDMA fallback note included; one that resolves prints its frequency line as ever), and a
+  drop prints nothing. The channels a site broadcast names beside the one it announces use the same lookup: CH-R of the explicit
+  forms (LC 0x66/0x67, MAC 0xE9/0xFC/0xFE, the bridged 0x69) and the secondary control channel handlers' own lookups
+  for the scan-list fallback. Grants, RFSS and network status and every other caller print as before.
+- A resolved secondary control channel is stored as one row per frequency of its site (`p25_secondary_cc_store()`): a
+  row matches an announcement naming its channel or its frequency, takes it, and every other matching row goes, so
+  after a remap neither the channel's old row nor another channel's row on its new frequency stays beside it. The old
+  frequency stays in the control channel candidate list, which has no removal, until the candidates are reset.
+
+Limits. With trunking off there is no tick: an entry goes at the next retry pass or when it is announced again after
+its time, and with neither it stays, silent, until 32 newer ones evict it; a scan target that is not active has no
+tick either, and its time away counts. A channel made resolvable by anything but an Identifier Update or a band-plan
+import (a channel-map adoption, band-plan rows seeded at first identification, a scan peer's identifier) is picked up
+when the announcement comes again. A parked entry is not withdrawn when its
+announcement resolves another way or a newer announcement of its site resolves: it is retried, without a failure line, and can
+still resolve over the newer frequency, service class or flags, which the site's next announcement puts right; it
+does so for at most 5 minutes after it was last announced, where before it could at any later time. Two parked
+neighbors that differ only in WACN, followed by an announcement without one, refresh the first match.
+An announcement heard once whose identifier arrives after the 5 minutes has to be announced again. A neighbor's
+identity includes its System ID in every form that carries one: the TSBK Adjacent Status Broadcast (0x3C, decoded as
+the bridged 0x7C) carries it after the C/F/V/A flags (TIA-102.AABC-D Fig. 6.2.2-1), so neighbors of two known systems with
+one RFSS and site stay apart (the neighbor table still takes a System ID of 0 for an unknown one and merges it); the bridged 0x7E is still read without one. The Phase 2 Adjacent Status Broadcast -
+Extended - Explicit (MAC 0xFE, 15 octets) has a Reserved/Length octet after the opcode (TIA-102.BBAD-A Fig. 55), so its
+LRA is octet 3 and its WACN octets 13-15; it was read one octet early, the Length taken for the LRA. It is the only one
+of the site broadcasts with that octet (0xE9, 0xFA, 0xFB and 0xFC have none; 0xF3 has one and skips it). Tests:
+`P25_PENDING_ANNOUNCEMENTS`,
+`P25_P2_VPDU_CORE`, `P25_CC_BLOCK_PHASE`, `P25_LCW_SITE_BROADCASTS`.
+
+P25 link control that did not pass a hard RS decode. Link control (LDU1, TDULC) has RS(24,12,13) and an inner Hamming
+or Golay code but no CRC, and the soft-erasure retry that recovers a failed decode passes about a quarter of random
+input. `p25_lcw_checked()` (`p25_lcw_ctx::lc_hard`) therefore gates what a link control stores about the site and the
+system, as the secondary control channel forms already were: Channel Identifier Update (0x58, 0x59), System Service
+Broadcast (0x60), Secondary Control Channel Broadcast (0x61, 0x66), Adjacent Site Status (0x62, 0x67), RFSS Status
+(0x63, 0x68), Network Status (0x64, 0x69), Protection Parameter Broadcast (0x65), and the unit activity row of a
+Message Update (0x55, 0x5B). One that fails the check prints its fields, then " (soft decode; not applied)" (or
+"FEC failed" for a word handed over as uncorrectable), and changes nothing: no neighbor or parked announcement, site,
+LRA, network-active validity, WACN/SYSID, control channel, LCN row, CC modulation, patch table owner, identifier or
+its trust, channel map row, service mask, protection field or activity row. The check runs after the fields are
+printed and before the first lookup, since a network status offers the patch table its system and resolves its
+channels ahead of the tuning gate. Data heard once, weakly, is not kept: a conventional or voice-only listener waits
+for the next hard decode. Unchanged on purpose: a soft voice start, a soft grant update's preemption and call
+termination. The unit and group data a link control carries follows the same rule. A soft group voice user (0x00, the
+Motorola LCGRGR) still starts its voice, with its alias, talker-doubt, Source ID Extension and crypto handling, but
+notes no group affiliation: not through `p25_ga_add()`, and not through the trunk state machine's re-evaluation of the
+voice start it makes (`p25_voice_start_eval_mode()`: a start notes an affiliation only when its own message and the
+talker the call is judged with were both checked; otherwise it is judged under
+`P25_GRANT_EVAL_UNCHECKED_VOICE_START` and `p25_grant_track_src_tg()` records nothing for it. So a soft voice user
+naming source 0 or a special address does not refresh the affiliation of a checked talker the call inherited from the
+assignment, a hard voice user that names no talker does not note the one a soft start put on the call, and a source that names
+no local radio (one a Source ID Extension qualifies) is no affiliation, here or in `p25_ga_add()`; an
+activity mark with no identity of its own on a checked talker and an assignment keep their rule, the `-F` grant
+included); a soft LCGRGR names no supergroup to the patch table. A Motorola regroup Add or Delete (MFID 0x90 opcodes 0x03, 0x04) prints its members, then the note, and changes no
+patch (a soft Delete naming the supergroup used to end it). A Tait talker alias (MFID 0xD8 format 0x00) prints its text
+and the note and is neither learned nor put on the call; a Harris alias block (MFID 0xA4 0x32-0x35) prints the note and
+drops the alias being assembled, so a later hard block cannot join an older header. A talker in doubt comes first for
+both, as before: the line is then "(talker in doubt; not shown)" or "(talker in doubt; not assembled)", with no text
+and no note. The Tait FQ-SUID (0xD8 0x01) and the
+Motorola alias, which has its own CRC, are unchanged. No plausibility filter is applied to a hard-decoded adjacent
+site (a neighbor in another system is legal, TIA-102.AABC-D 6.2.2): a miscorrected word can still name one, which goes
+5 minutes after it was last heard when its channel does not resolve and otherwise follows the neighbor table's rules.
+Tests: `P25_LCW_SITE_BROADCASTS`,
+`P25_UNIT_ACTIVITY`, `P25_CC_BLOCK_PHASE`, `P25_P1_LCW_GATING`, `CORE_SCOPED_ALIAS`.
+
 Startup control-channel hunt (issue #703). A single-system trunked session whose start frequency yields no validated
 control within the CC grace walks its channel map with the ordinary hunts.
 - Eligibility: `dsd_state_trunk_cold_start_eligible()` (core): trunking on outside `-Y` and `--trunk-scan`, not on a
@@ -16679,7 +16775,12 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   pending announcements they resolve, the secondary control channel broadcasts (0xE9/0x79: site fill-in,
   candidates, pending announcements, scan-list fallback; 0x69 is decoded only for a Phase 1 TSBK), the adjacent-status neighbours, the system service broadcast
   (0x78), the time and date announcement (0x75) and the protection parameters (bridged 0x7F); so it proves no NAC
-  either. Nor does it change the unit and group tables (`p25p2_vpdu_network_table_writable()`): no patch (the Motorola
+  either. Nor do those broadcasts teach the channel map a row (a voice grant in the same PDU still learns its channel, on
+  purpose; a data grant's is resolved without learning). Their lookups that run ahead of that gate, for the print, resolve
+  without learning (`p25p2_vpdu_channel_freq()` for the RFSS and network status channels,
+  `p25p2_vpdu_broadcast_freq()` for the implicit secondary control channel's two channels and for CH-R of 0xE9, 0xFC
+  and 0xFE); a channel announced through the gated helper (CH-T of 0xE9, 0xFC and 0xFE, the 0x7C channel) is not
+  looked up at all. Nor does it change the unit and group tables (`p25p2_vpdu_network_table_writable()`): no patch (the Motorola
   regroup Add/Delete 0x81/0x89 and Extended Function create/cancel 0x84, the Harris regroup with its KEY context 0xB0,
   the supergroup voice and regroup grant refreshes MFID90 0x80/0xA0/0xA3/0xA4/0xA5/0x83 and standard 0x90), no radio
   registration or deregistration (unit and location registration responses 0xEC/0x6C/0x6B, deregistration
@@ -17407,9 +17508,10 @@ Private per-protocol modules worth knowing about:
   CSBK, MBC header, data header, confirmed rate-1/2 block, USBD; never the MBC continuation, rate 3/4, rate 1 or idle)
   and not Hytera (byte 1 0x68 where it is a FID or MFID: CSBK, MBC header, voice LC header and terminator, proprietary
   DPF 15 data header; never USBD or an ordinary data header). The context's `ras_signature` is computed with or
-  without `-F`. A signature whose keyed check matches the default access key (`ras_verified`, `dmr_ras_mac_verifies()`,
-  CSBK, Motorola PI and voice LC header only) sets `crc_correct` before `crc_original_validity` is saved: the burst's one
-  integrity verdict is "standard check passed or keyed check matched", and every later use (dispatch, header validity,
+  without `-F`. A signature whose keyed check matches the default access key (`ras_verified`, `dmr_ras_mac_verifies()`:
+  CSBK, Motorola PI, voice LC header, FID 0x00 terminator LC and data headers of the six defined formats only) sets
+  `crc_correct` before `crc_original_validity` is saved: the burst's one integrity verdict is "standard check passed or
+  keyed check matched", and every later use (dispatch, header validity,
   TDMA and scan evidence, event flags) reads it, with or without `-F`; it still counts as a signature for the
   carrier's RAS evidence. `is_ras` (accept, `crc_correct = 1`, `-RAS`, `DSD_CRC_RAS_UNVERIFIED`,
   `DMR_DATA_BLOCK_CRC_RAS`) is a signature whose keyed check did not match, under `-F`. A voice LC with R nonzero only gets the syndrome check `CheckFullLinkControlCrc()` and is
@@ -17439,11 +17541,13 @@ Private per-protocol modules worth knowing about:
   under the one default access key Capacity Max systems have been seen to use (`DMR_RAS_MAC_DEFAULT_KEY`; where it
   comes from, and whether every Capacity Max system or any other RAS system uses it, is not known). The key's top
   octets follow the payload to make 13 octets, whose 104 bits are reordered by a permutation the key selects (a const
-  table, `dmr_ras_mac_default_order`); type 0 is CRC-CCITT of those bits (CSBK, Motorola PI header), type 1 the
-  RS(16,13) parity of them (`rs_12_9_shortened_parity()`, voice LC header). `dmr_ras_mac_verifies()` covers only
-  those three layouts, the ones confirmed on air, and only on Motorola's PI and standard or Motorola (FID 0x00, 0x10)
-  CSBKs and voice LCs; data header, MBC header, USBD and terminator LC may use the same
-  scheme but are not checked, and the 5-bit embedded LC check is too short. Stateless: no learned or session key, so a
+  table, `dmr_ras_mac_default_order`); type 0 is CRC-CCITT of those bits (CSBK, Motorola PI header, data header), type 1
+  the RS(16,13) parity of them (`rs_12_9_shortened_parity()`, voice LC header, terminator LC). `dmr_ras_mac_verifies()`
+  covers only those five layouts, the ones confirmed on air (the data header and terminator on a Capacity Max system's
+  IPv4 LRRP traffic, issue #1139), and only on Motorola's PI, standard or Motorola (FID 0x00, 0x10) CSBKs and voice LC
+  headers, standard (FID 0x00) terminators, and data headers of the six formats TS 102 361-1 defines (DPF 0-3, 13, 14;
+  never a reserved or proprietary one); MBC header, USBD and confirmed rate-1/2 blocks may use the same scheme but are
+  not checked, and the 5-bit embedded LC check is too short. Stateless: no learned or session key, so a
   later system with its own key is never locked out. Tests: `DMR_RAS_MAC`.
 - Voice crypto continuity (`dmr_vcrypt.c`, issue #729). Every DMR voice cipher keys a frame by its superframe's IV/MI
   and its position 0..17. Per slot, `dmr_vc_ref_*` holds the symbol-clock position of the voice sync of the superframe

@@ -15,6 +15,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_patch.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
@@ -707,6 +708,233 @@ test_voice_user_identity_checked_follows_hard_decode(void) {
         rc |= expect_eq_int(soft ? "soft LC leaves the identity unchecked" : "hard LC checks the identity",
                             p25_sm_get_ctx()->slots[0].published.checked, soft ? 0 : P25_SM_IDENTITY_CHECKED_ALL);
         dsd_state_ext_free_all(&state);
+    }
+    return rc;
+}
+
+/* Whether the patch table holds supergroup @p sg. */
+static int
+patch_recorded(const dsd_state* state, int sg) {
+    for (int i = 0; i < state->p25_patch_count && i < DSD_P25_PATCH_MAX; i++) {
+        if (state->p25_patch_sgid[i] == (uint16_t)sg) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* One group voice user (@p mfid 0x00 standard, 0x90 LCGRGR naming the supergroup), @p soft as the soft-erasure RS retry
+   recovers it, from a new talker on the group: on a followed assignment (@p trunked, the retained-call fixture), or on a
+   conventional channel. Records whether its voice started with that talker, and whether it learned the talker's group
+   affiliation and the supergroup. */
+typedef struct {
+    int voice_started;
+    int affiliation;
+    int supergroup;
+} soft_voice_user_result;
+
+static int
+run_voice_user_decode(int trunked, int mfid, int soft, soft_voice_user_result* out) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    int rc = 0;
+    DSD_MEMSET(out, 0, sizeof(*out));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    const uint32_t talker = LCGRGR_SRC + 1U;
+    if (trunked) {
+        rc |=
+            expect_eq_int("voice user retained fixture", init_retained_p1_call(opts, state, LCGRGR_SG, LCGRGR_SRC), 1);
+    } else {
+        state->lastsynctype = DSD_SYNC_P25P1_POS;
+        p25_sm_init_ctx(p25_sm_get_ctx(), opts, state);
+    }
+    uint8_t lcw[72];
+    build_group_voice_user_lcw(lcw, mfid, 0x00, LCGRGR_SG, (int)talker);
+    state->p25_p1_lcw_soft = (uint8_t)soft;
+    p25_lcw(opts, state, lcw, 0);
+    state->p25_p1_lcw_soft = 0U;
+
+    dsd_call_snapshot call;
+    DSD_MEMSET(&call, 0, sizeof call);
+    const int open = dsd_call_state_get(state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
+    const p25_sm_slot_ctx_t* slot = &p25_sm_get_ctx()->slots[0];
+    out->voice_started = trunked ? (slot->voice_active && slot->src == (int)talker)
+                                 : (open && call.ota_source_id == talker && call.ota_target_id == LCGRGR_SG);
+    out->affiliation = ga_recorded(state, talker, LCGRGR_SG);
+    out->supergroup = patch_recorded(state, LCGRGR_SG);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+/* A group voice user that only the soft-erasure RS retry recovered still starts its voice (a soft voice start is kept on
+   purpose), but its talker and group are unchecked, so it learns no group affiliation: neither the link control's own
+   write nor the trunk state machine's recheck of the voice start it makes on a followed assignment, which judges it as
+   a grant and used to record the pair as an accepted grant does. Nor does a soft LCGRGR add or refresh its supergroup in
+   the patch table. A hard decode learns both. */
+static int
+test_soft_voice_user_learns_no_affiliation(void) {
+    int rc = 0;
+    for (int trunked = 0; trunked < 2; trunked++) {
+        for (int m = 0; m < 2; m++) {
+            const int mfid = m ? 0x90 : 0x00;
+            for (int soft = 0; soft < 2; soft++) {
+                soft_voice_user_result r;
+                char tag[128];
+                rc |= run_voice_user_decode(trunked, mfid, soft, &r);
+                const char* where = trunked ? "followed" : "conventional";
+                const char* how = soft ? "soft" : "hard";
+                DSD_SNPRINTF(tag, sizeof tag, "%s %s voice user MFID %02X starts its voice", where, how, mfid);
+                rc |= expect_eq_int(tag, r.voice_started, 1);
+                DSD_SNPRINTF(tag, sizeof tag, "%s %s voice user MFID %02X group affiliation", where, how, mfid);
+                rc |= expect_eq_int(tag, r.affiliation, soft ? 0 : 1);
+                if (mfid == 0x90) {
+                    DSD_SNPRINTF(tag, sizeof tag, "%s %s LCGRGR supergroup in the patch table", where, how);
+                    rc |= expect_eq_int(tag, r.supergroup, soft ? 0 : 1);
+                }
+            }
+        }
+    }
+    return rc;
+}
+
+/* When the affiliation of @p rid to @p tg was last noted, or -1 for none. */
+static long
+ga_last_seen(const dsd_state* state, uint32_t rid, uint16_t tg) {
+    for (size_t i = 0; i < sizeof(state->p25_ga_rid) / sizeof(state->p25_ga_rid[0]); i++) {
+        if (state->p25_ga_rid[i] == rid && state->p25_ga_tg[i] == tg) {
+            return (long)state->p25_ga_last_seen[i];
+        }
+    }
+    return -1L;
+}
+
+/* A voice user that names no talker of its own (source 0, or a special address) on a followed call whose talker was
+   checked inherits that talker for the call, with the talker's verdict. Recovered only by the soft-erasure RS retry, its
+   own decode proves nothing, so it does not refresh the talker's affiliation: before, the trunk state machine judged
+   the inherited, checked talker and noted the affiliation again. A hard one still does. The call goes on either way.
+   On the test decode clock: the checked voice user at 100 s, the next one, with other service options so the voice
+   start is judged again, at 101 s. */
+static int
+test_soft_sourceless_voice_user_refreshes_no_affiliation(void) {
+    static const struct {
+        int mfid;
+        uint32_t source;
+    } forms[] = {{0x00, 0U}, {0x90, 0xFFFFFDU}};
+
+    int rc = 0;
+    for (size_t f = 0; f < sizeof(forms) / sizeof(forms[0]); f++) {
+        for (int soft = 0; soft < 2; soft++) {
+            dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+            dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+            if (!opts || !state) {
+                free(opts);
+                free(state);
+                return 1;
+            }
+            char tag[128];
+            dsd_decode_clock_use_test(UINT64_C(100000000000));
+            rc |= expect_eq_int("sourceless fixture", init_retained_p1_call(opts, state, LCGRGR_SG, LCGRGR_SRC), 1);
+            uint8_t lcw[72];
+            build_group_voice_user_lcw(lcw, forms[f].mfid, 0x00, LCGRGR_SG, LCGRGR_SRC);
+            p25_lcw(opts, state, lcw, 0);
+            dsd_decode_clock_test_set_ns(UINT64_C(101000000000));
+            build_group_voice_user_lcw(lcw, forms[f].mfid, 0x01, LCGRGR_SG, (int)forms[f].source);
+            state->p25_p1_lcw_soft = (uint8_t)soft;
+            p25_lcw(opts, state, lcw, 0);
+            state->p25_p1_lcw_soft = 0U;
+            const p25_sm_slot_ctx_t* slot = &p25_sm_get_ctx()->slots[0];
+            DSD_SNPRINTF(tag, sizeof tag, "MFID %02X %s source %06X keeps the call", forms[f].mfid,
+                         soft ? "soft" : "hard", forms[f].source);
+            rc |= expect_eq_int(tag, slot->voice_active && slot->src == LCGRGR_SRC, 1);
+            DSD_SNPRINTF(tag, sizeof tag, "MFID %02X %s source %06X affiliation noted at", forms[f].mfid,
+                         soft ? "soft" : "hard", forms[f].source);
+            rc |= expect_eq_int(tag, (int)ga_last_seen(state, LCGRGR_SRC, LCGRGR_SG), soft ? 100 : 101);
+            dsd_state_ext_free_all(state);
+            free(state);
+            free(opts);
+        }
+    }
+    dsd_decode_clock_use_system();
+    return rc;
+}
+
+/* The other way round: a soft voice user puts a talker on the followed call that nothing checked, and notes no
+   affiliation. A hard voice user that names no talker of its own then inherits that talker with its unchecked
+   verdict: its own decode is checked, but it says nothing about who is talking, so it notes no affiliation for the
+   inherited talker either. */
+static int
+test_hard_sourceless_voice_user_notes_no_unchecked_talker(void) {
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    const uint32_t talker = LCGRGR_SRC + 1U;
+    rc |= expect_eq_int("unchecked talker fixture", init_retained_p1_call(opts, state, LCGRGR_SG, LCGRGR_SRC), 1);
+    uint8_t lcw[72];
+    build_group_voice_user_lcw(lcw, 0x00, 0x00, LCGRGR_SG, (int)talker);
+    state->p25_p1_lcw_soft = 1U;
+    p25_lcw(opts, state, lcw, 0);
+    state->p25_p1_lcw_soft = 0U;
+    const p25_sm_slot_ctx_t* slot = &p25_sm_get_ctx()->slots[0];
+    rc |= expect_eq_int("soft voice user is the call's talker", slot->voice_active && slot->src == (int)talker, 1);
+    rc |= expect_eq_int("soft voice user notes no affiliation", ga_recorded(state, talker, LCGRGR_SG), 0);
+
+    build_group_voice_user_lcw(lcw, 0x00, 0x01, LCGRGR_SG, 0);
+    p25_lcw(opts, state, lcw, 0);
+    rc |=
+        expect_eq_int("hard sourceless voice user keeps the talker", slot->voice_active && slot->src == (int)talker, 1);
+    rc |=
+        expect_eq_int("hard sourceless voice user notes no unchecked talker", ga_recorded(state, talker, LCGRGR_SG), 0);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+/* A hard voice user whose source needs a Source ID Extension (the S bit) names no local radio: the number is another
+   system's unit, so it is no affiliation of a local radio, on a conventional channel or a followed call. */
+static int
+test_nonlocal_voice_user_notes_no_affiliation(void) {
+    int rc = 0;
+    const uint32_t talker = LCGRGR_SRC + 2U;
+    for (int trunked = 0; trunked < 2; trunked++) {
+        for (int m = 0; m < 2; m++) {
+            const int mfid = m ? 0x90 : 0x00;
+            dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+            dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+            if (!opts || !state) {
+                free(opts);
+                free(state);
+                return 1;
+            }
+            char tag[128];
+            if (trunked) {
+                rc |= expect_eq_int("nonlocal fixture", init_retained_p1_call(opts, state, LCGRGR_SG, LCGRGR_SRC), 1);
+            } else {
+                state->lastsynctype = DSD_SYNC_P25P1_POS;
+                p25_sm_init_ctx(p25_sm_get_ctx(), opts, state);
+            }
+            uint8_t lcw[72];
+            build_group_voice_user_lcw(lcw, mfid, 0x00, LCGRGR_SG, (int)talker);
+            lcw[31] = 1U; /* Source ID Extension required */
+            p25_lcw(opts, state, lcw, 0);
+            DSD_SNPRINTF(tag, sizeof tag, "%s nonlocal voice user MFID %02X group affiliation",
+                         trunked ? "followed" : "conventional", mfid);
+            rc |= expect_eq_int(tag, ga_recorded(state, talker, LCGRGR_SG), 0);
+            dsd_state_ext_free_all(state);
+            free(state);
+            free(opts);
+        }
     }
     return rc;
 }
@@ -1963,6 +2191,10 @@ main(void) {
     rc |= test_voice_user_keeps_its_calls_alias();
     rc |= test_foreign_suid_withdraws_learning();
     rc |= test_voice_user_identity_checked_follows_hard_decode();
+    rc |= test_soft_voice_user_learns_no_affiliation();
+    rc |= test_hard_sourceless_voice_user_notes_no_unchecked_talker();
+    rc |= test_nonlocal_voice_user_notes_no_affiliation();
+    rc |= test_soft_sourceless_voice_user_refreshes_no_affiliation();
     rc |= test_lcgrgr_key0_keeps_clear_gate();
     rc |= test_lcgrgr_from_tdulc_records_without_voice_start();
     rc |= test_lcw_identities_go_only_to_the_p25_call();

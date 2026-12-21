@@ -198,6 +198,7 @@ bridge_resolves(int cc_is_tdma) {
     pending->populated = 1;
     pending->kind = P25_PENDING_ANNOUNCEMENT_SECONDARY_CC;
     pending->channel = DUAL_CHANNEL;
+    pending->last_seen_ms = dsd_decode_now_mono_ms(); /* announced just now: within its time */
     g_s->p25_pending_announcement_count = 1;
 
     uint8_t mbt[48];
@@ -225,9 +226,28 @@ test_mbt_bridge_resolves_deferred_with_the_stored_type(void) {
     check(bridge_resolves(0) == DUAL_FDMA_HZ, "bridge: the stored FDMA type");
 }
 
+/* A parked secondary announced again inside a checked FDMA block, once both IDEN tables are there: it resolves in that
+   block's phase like any live announcement, not with the stored type as a deferred retry would. */
+static void
+test_parked_announcement_heard_again_resolves_in_the_block_phase(void) {
+    reset();
+    g_s->p25_cc_is_tdma = 1;
+    check(p25_announce_secondary_cc_channel(g_o, g_s, DUAL_CHANNEL, 1, 2, 0x31) == 0, "live: parked without an IDEN");
+    check(g_s->p25_pending_announcement_count == 1, "live: one parked");
+
+    seed_dual_iden();
+    const int outer = p25_block_phase_enter(DSD_P25_CC_PHASE_FDMA);
+    check(p25_announce_secondary_cc_channel(g_o, g_s, DUAL_CHANNEL, 1, 2, 0x31) == 1,
+          "live: resolved when heard again");
+    p25_block_phase_leave(outer);
+    check(g_s->p25_secondary_cc_count == 1 && g_s->p25_secondary_cc_entries[0].freq == DUAL_FDMA_HZ,
+          "live: in the FDMA block's phase, over the stored TDMA type");
+}
+
 /* A Phase 1 LCW proves the phase of the voice carrier it is heard on, not of the control channel it advertises: an LCW
    network status heard on an unassigned FDMA voice carrier, with both IDEN entries and the stored type TDMA, resolves
-   to the TDMA entry as before (the stored type decides), checked or not, and names no block phase. */
+   to the TDMA entry as before (the stored type decides), and names no block phase. One that did not pass a hard RS
+   decode (uncorrectable, or recovered by the soft-erasure retry) resolves and stores nothing (issue #1136). */
 static void
 test_lcw_net_status_resolves_with_the_stored_type(void) {
     uint8_t lcw[96];
@@ -236,17 +256,35 @@ test_lcw_net_status_resolves_with_the_stored_type(void) {
     put_bits(lcw, 16, 20, 0xBEE00);
     put_bits(lcw, 36, 12, 0x123);
     put_bits(lcw, 48, 16, DUAL_CHANNEL);
-    for (int unchecked = 0; unchecked < 2; unchecked++) {
+    for (int kind = 0; kind < 3; kind++) { /* 0 hard, 1 uncorrectable, 2 soft-recovered */
         reset();
         seed_dual_iden();
         g_s->p25_cc_is_tdma = 1;
         g_s->synctype = g_s->lastsynctype = DSD_SYNC_P25P1_POS; /* the FDMA voice carrier the LCW rides on */
         g_o->trunk_is_tuned = 0;
-        p25_lcw(g_o, g_s, lcw, (uint8_t)unchecked);
-        check(g_s->p25_cc_freq == DUAL_TDMA_HZ,
-              unchecked ? "lcw: an unchecked LCW resolves to the stored type's TDMA entry"
-                        : "lcw: a checked LCW resolves to the stored type's TDMA entry, as before");
-        check(g_s->p25_cc_is_tdma == 0, "lcw: the LCW writer then writes FDMA on the unassigned visit, as before");
+        g_s->p25_p1_lcw_soft = (uint8_t)(kind == 2);
+        char out[1024] = "";
+        dsd_test_capture_stderr cap;
+        const int captured = dsd_test_capture_stderr_begin(&cap, "p25_cc_block_phase_lcw") == 0;
+        p25_lcw(g_o, g_s, lcw, (uint8_t)(kind == 1));
+        if (captured) {
+            dsd_test_capture_stderr_end(&cap);
+            (void)dsd_test_capture_stderr_read(&cap, out, sizeof out);
+        }
+        check(captured, "lcw: output captured");
+        g_s->p25_p1_lcw_soft = 0U;
+        if (kind == 0) {
+            check(g_s->p25_cc_freq == DUAL_TDMA_HZ, "lcw: a checked LCW resolves to the stored type's TDMA entry");
+            check(strstr(out, "P25 FREQ") != NULL, "lcw: and its lookup prints");
+            check(g_s->p25_cc_is_tdma == 0, "lcw: the LCW writer then writes FDMA on the unassigned visit, as before");
+        } else {
+            check(g_s->p25_cc_freq == 0, kind == 1 ? "lcw: an uncorrectable LCW names no control channel"
+                                                   : "lcw: a soft-recovered LCW names no control channel");
+            check(g_s->p25_cc_is_tdma == 1, "lcw: an unchecked LCW leaves the stored type");
+            /* A channel on an identifier with both tables is never cached, so the lookup shows only in what it
+               prints: an unchecked word looks nothing up. */
+            check(strstr(out, "P25 FREQ") == NULL, "lcw: an unchecked LCW looks no channel up");
+        }
         check(p25_block_phase() == DSD_P25_CC_PHASE_NONE, "lcw: no phase after the dispatch");
     }
 }
@@ -1096,6 +1134,7 @@ main(void) {
     test_lookup_reads_the_block_phase_first();
     test_mbt_net_status_installs_the_fdma_frequency();
     test_mbt_bridge_resolves_deferred_with_the_stored_type();
+    test_parked_announcement_heard_again_resolves_in_the_block_phase();
     test_lcw_net_status_resolves_with_the_stored_type();
     test_lcch_resolves_tdma();
     test_lcch_nsb_guard();

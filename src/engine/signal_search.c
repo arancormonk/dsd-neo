@@ -577,6 +577,17 @@ search_restore_site(search_coord* c, dsd_state* state) {
     }
 }
 
+/* The next carrier the search tunes starts with no announcement waiting for an IDEN (issue #1136): the session's are in
+   its site and come back when the search returns to it (search_return_site(), or the restore a pause or failure
+   runs), and a visit that held them would resolve them with the visited system's IDEN update, publishing a neighbour
+   or control channel candidate at that system's frequency, which the site does not carry and which would outlast the
+   visit. */
+static void
+search_leave_parked_announcements(dsd_state* state) {
+    state->p25_pending_announcement_count = 0;
+    DSD_MEMSET(state->p25_pending_announcements, 0, sizeof(state->p25_pending_announcements));
+}
+
 /* The search returns to the session (a Stop or failure whose boundary closed the reception, or the teardown of a decoder
    session that ended during a visit): its P25 site, and its patch table, which no visit gets back: a voice-only visit
    to another system naming the same supergroup number would otherwise inherit the session's members or KEY=0. */
@@ -607,6 +618,7 @@ search_queue_tune(search_coord* c, dsd_opts* opts, dsd_state* state, uint32_t ta
        comes back (issue #748): every departure, and so every landing, of a search with a TETRA range. */
     dsd_engine_scan_tetra_landing(opts, state, c->needs_tetra);
     search_restore_site(c, state);
+    search_leave_parked_announcements(state);
     /* The boundary closed what the visit being left received, under its tag; the bypass passes nothing more until the
        next landing names its own visit (issue #809). */
     dsd_signal_search_visit_clear();
