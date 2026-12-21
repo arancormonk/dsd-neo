@@ -24,7 +24,6 @@ Item {
         property real liveElapsedMs: 0
         property real liveLimitBytes: 0
         property bool liveLimitReached: false
-        property real liveRecordedMs: -1
         property bool liveStalled: false
         readonly property int captureCount: captures.length
         property int refreshes: 0
@@ -80,7 +79,6 @@ Item {
             fakeStore.liveElapsedMs = 0;
             fakeStore.liveLimitBytes = 0;
             fakeStore.liveLimitReached = false;
-            fakeStore.liveRecordedMs = -1;
             fakeStore.liveStalled = false;
             loader.item.notice = "";
         }
@@ -107,7 +105,7 @@ Item {
             compare(item("capturesUsage").text, "385 MB · 3 captures · 12 GB free");
             var row = item("captureRow1");
             verify(row.subtitle.indexOf("460.1250 MHz · 2:05 · 384 MB · Complete") === 0, row.subtitle);
-            compare(item("captureRow0").subtitle, "460.1250 MHz · 1.2 MB · Recording");
+            compare(item("captureRow0").subtitle, "1.2 MB · Recording");
             compare(item("captureRow2").subtitle, "0 kB · Did not start: nothing was recorded");
             verify(item("capturesWhere").text.indexOf("/storage/app/files/I-Q captures") > 0);
             // Each row's own folder: one root, or both.
@@ -158,15 +156,15 @@ Item {
             var row = item("captureRow0");
             fakeStore.liveBytes = 3400000;
             fakeStore.liveElapsedMs = 65000;
-            compare(row.subtitle, "460.1250 MHz · 1:05 · 3.4 MB · Recording");
+            compare(row.subtitle, "3.4 MB · Recording", "no centre or length guessed for a capture not yet read");
             fakeStore.liveBytes = 5600000;
-            compare(row.subtitle, "460.1250 MHz · 1:05 · 5.6 MB · Recording");
+            compare(row.subtitle, "5.6 MB · Recording");
             compare(item("captureRow0"), row, "the same row, updated in place");
         }
 
-        // The live row's length is what its file holds at its rate, so it
-        // stops at the byte limit with the file, and says the limit; a file
-        // that stopped growing below it says no samples are being saved.
+        // At its limit the live row says so, with no length until the
+        // finished capture is read; a file that stopped growing below it says
+        // no samples are being saved.
         function test_live_row_at_its_limit_and_stalled() {
             fakeStore.captures = [Object.assign({}, recording, {sampleRateHz: 1000000, sampleBytes: 2})];
             var row = item("captureRow0");
@@ -174,18 +172,38 @@ Item {
             fakeStore.liveBytes = 4000000;
             fakeStore.liveElapsedMs = 600000;
             fakeStore.liveLimitReached = true;
-            fakeStore.liveRecordedMs = 2000;
-            compare(row.subtitle, "460.1250 MHz · 0:02 · 4 MB · Limit reached: listening goes on, the file is finished when it stops");
+            compare(row.subtitle, "4 MB · Limit reached: listening goes on, the file is finished when it stops");
             fakeStore.liveElapsedMs = 900000;
-            compare(row.subtitle, "460.1250 MHz · 0:02 · 4 MB · Limit reached: listening goes on, the file is finished when it stops",
-                    "the recorded length, not a timer");
+            compare(row.subtitle, "4 MB · Limit reached: listening goes on, the file is finished when it stops",
+                    "no timer");
             fakeStore.liveLimitReached = false;
-            fakeStore.liveRecordedMs = -1;
             fakeStore.liveBytes = 2000000;
             fakeStore.liveElapsedMs = 1000;
             fakeStore.liveStalled = true;
-            compare(row.subtitle, "460.1250 MHz · 0:01 · 2 MB · No samples are being saved: the file stopped growing");
+            compare(row.subtitle, "2 MB · No samples are being saved: the file stopped growing");
             compare(row.subtitleColor, Ui.Theme.alert);
+        }
+
+        // A finished capture the decoder ended in its session (a receiver
+        // restart, which its sidecar does not record) keeps the reason it gave
+        // for this run; the sidecar's own reason comes first.
+        function test_end_notice_is_said() {
+            fakeStore.captures = [Object.assign({}, complete, {endNotice: "I/Q capture stopped: the receiver restarted"})];
+            verify(item("captureRow0").subtitle.indexOf("ended early: I/Q capture stopped: the receiver restarted · Complete") > 0,
+                   item("captureRow0").subtitle);
+            fakeStore.captures = [Object.assign({}, complete, {endReason: "rate_changed", endNotice: "x"})];
+            verify(item("captureRow0").subtitle.indexOf("ended early: x") < 0);
+        }
+
+        // Hidden, the screen builds no row; shown again, its rows come back.
+        function test_hidden_screen_builds_no_rows() {
+            fakeStore.captures = [complete, interrupted];
+            verify(item("captureRow1") !== null);
+            loader.item.visible = false;
+            compare(loader.item.rows.length, 0);
+            verify(item("captureRow0") === null, "no delegate while hidden");
+            loader.item.visible = true;
+            verify(item("captureRow1") !== null);
         }
 
         // A finalized capture that ended before its stream says why.
@@ -202,7 +220,7 @@ Item {
         function test_ended_capture_is_not_starting() {
             fakeStore.captures = [{id: "20261220-103000Z-4", startedMs: 1797762600000, centerHz: 460125000, durationMs: 0,
                                    bytes: 1200000, state: "ended", protected: true}];
-            compare(item("captureRow0").subtitle, "460.1250 MHz · 1.2 MB · Ended early: finished when listening stops");
+            compare(item("captureRow0").subtitle, "1.2 MB · Ended early: finished when listening stops");
             item("captureRow0").activate();
             var action = menuAction("captureActionDelete");
             verify(!action.enabled);

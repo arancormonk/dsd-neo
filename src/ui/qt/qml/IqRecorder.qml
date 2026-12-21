@@ -100,6 +100,8 @@ QtObject {
     function reserveText(result) {
         if (result.error === "counter")
             return qsTr("DSD-neo could not read its capture counter, so it did not record. Check the device's storage, then try again.");
+        if (result.error === "notReady")
+            return qsTr("DSD-neo is still counting the captures it has. Try again in a moment.");
         if (result.error === "exhausted")
             return qsTr("DSD-neo has no capture numbers left to give, so it did not record.");
         return qsTr("DSD-neo could not make a folder for the capture. Check the device's storage, then try again.");
@@ -162,8 +164,12 @@ QtObject {
     // snapshot's flag and the decoder's notice arrive as two signals. The
     // latest such notice is the reason shown.
     function takeEndedReason() {
-        if (phase === "ended" && isCaptureNotice(decoderNotice))
+        if (phase === "ended" && isCaptureNotice(decoderNotice)) {
             endedReason = decoderNotice;
+            // Kept against the capture for this run: its sidecar records only a rate change's end.
+            if (attempt && store && typeof store.noteEndReason === "function")
+                store.noteEndReason(attempt.path, endedReason);
+        }
     }
     onDecoderNoticeChanged: recorder.takeEndedReason()
 

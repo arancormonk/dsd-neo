@@ -41,6 +41,10 @@ Item {
         function release(id) {
             released = released.concat([id]);
         }
+        property var endNotes: []
+        function noteEndReason(path, reason) {
+            endNotes = endNotes.concat([{path: path, reason: reason}]);
+        }
         function markRecorded(id) {
             recorded = recorded.concat([id]);
         }
@@ -68,6 +72,7 @@ Item {
             fakeStore.refreshes = 0;
             fakeStore.liveLimitBytes = 0;
             fakeStore.refuse = "";
+            fakeStore.endNotes = [];
             recorder = createTemporaryObject(recorderComponent, root, {
                 store: fakeStore,
                 host: fakeHost,
@@ -134,6 +139,9 @@ Item {
             fakeStore.refuse = "exhausted";
             compare(recorder.recordStart("sys-1"), null);
             compare(recorder.notice, "DSD-neo has no capture numbers left to give, so it did not record.");
+            fakeStore.refuse = "notReady";
+            compare(recorder.recordStart("sys-1"), null);
+            compare(recorder.notice, "DSD-neo is still counting the captures it has. Try again in a moment.", "not a storage failure");
             fakeStore.refuse = "storage";
             compare(recorder.recordStart("sys-1"), null);
             compare(recorder.notice, "DSD-neo could not make a folder for the capture. Check the device's storage, then try again.");
@@ -198,6 +206,9 @@ Item {
             tryCompare(recorder, "endedReason", "I/Q capture stopped: the device sample rate changed; what was recorded is kept");
             recorder.decoderNotice = "I/Q capture stopped: a write failed; what was recorded is kept";
             compare(recorder.endedReason, "I/Q capture stopped: a write failed; what was recorded is kept", "the new reason");
+            compare(fakeStore.endNotes[fakeStore.endNotes.length - 1].path, "/c/f-1/dsdneo_x.iq", "kept against the capture");
+            compare(fakeStore.endNotes[fakeStore.endNotes.length - 1].reason,
+                    "I/Q capture stopped: a write failed; what was recorded is kept");
             compare(fakeStore.released.length, 0, "the sealed file is final only when its stream stops");
             fakeHost.sessionState = 0;
             compare(fakeStore.released, ["f-1"]);

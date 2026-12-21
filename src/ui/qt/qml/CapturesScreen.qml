@@ -25,7 +25,8 @@ Item {
     property string announced: ""
     property int announcements: 0
 
-    readonly property var rows: store ? store.captures || [] : []
+    // Read only while the screen shows: hidden, it builds no row.
+    readonly property var rows: store && screen.visible ? store.captures || [] : []
     // The folders the rows shown are in, each once (shared storage, the app's own), in row order.
     readonly property var rowRoots: {
         var roots = [];
@@ -83,20 +84,20 @@ Item {
     function rowTitle(row) {
         return row.startedMs > 0 ? Util.clockText(row.startedMs, savedSystems.localDay) : row.id;
     }
-    // The capture under way reads its time and size from the live measure,
-    // which moves without a new listing.
+    // The capture under way reads its size from the live measure, which
+    // moves without a new listing. A capture its session may still write is
+    // not inspected: no centre or length is shown for it, rather than a guess,
+    // until it is finished and read.
     function rowText(row) {
         var live = row.state === "recording" && !!store;
+        var unread = live || row.state === "ended" || row.state === "pending";
         var parts = [];
-        if (row.centerHz > 0)
+        if (!unread && row.centerHz > 0)
             parts.push(Util.fmtMhz(row.centerHz));
         var bytes = live && store.liveBytes >= 0 ? store.liveBytes : row.bytes;
         var atLimit = live && store.liveLimitReached === true;
-        // A live capture's length runs with it until its limit, where it is what was recorded (its file's last
-        // write), never a timer that runs on while listening does.
-        var duration = !live ? row.durationMs : atLimit ? store.liveRecordedMs : store.liveElapsedMs;
-        if (duration > 0)
-            parts.push(Util.playbackLengthText(duration));
+        if (!unread && row.durationMs > 0)
+            parts.push(Util.playbackLengthText(row.durationMs));
         parts.push(Util.sizeText(bytes));
         if (row.limitReached === true && !atLimit)
             parts.push(qsTr("limit reached"));
@@ -104,6 +105,9 @@ Item {
         if (!live && String(row.endReason || "").length > 0)
             parts.push(row.endReason === "rate_changed" ? qsTr("ended early: the receiver's sample rate changed")
                                                         : qsTr("ended early (%1)").arg(row.endReason));
+        // Else the reason the decoder gave in its session, kept for this run (a receiver restart, say).
+        else if (!live && String(row.endNotice || "").length > 0)
+            parts.push(qsTr("ended early: %1").arg(row.endNotice));
         parts.push(atLimit ? qsTr("Limit reached: listening goes on, the file is finished when it stops")
                    : live && store.liveStalled ? qsTr("No samples are being saved: the file stopped growing")
                    : screen.stateText(row));

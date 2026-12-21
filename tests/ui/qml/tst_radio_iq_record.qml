@@ -24,7 +24,6 @@ Item {
         property real liveElapsedMs: 0
         property bool liveStalled: false
         property bool liveLimitReached: false
-        property real liveRecordedMs: -1
     }
 
     QtObject {
@@ -57,7 +56,6 @@ Item {
             fakeStore.liveElapsedMs = 0;
             fakeStore.liveStalled = false;
             fakeStore.liveLimitReached = false;
-            fakeStore.liveRecordedMs = -1;
             sheet.iqRecorder = fakeRecorder;
             sheet.open();
         }
@@ -103,11 +101,8 @@ Item {
             fakeStore.liveBytes = 1073741824;
             fakeStore.liveElapsedMs = 600000;
             fakeStore.liveLimitReached = true;
-            fakeStore.liveRecordedMs = 343000;
-            compare(status().text, "Limit reached · 5:43 · 1.1 GB", "what was recorded, not a running timer");
+            compare(status().text, "Limit reached · 1.1 GB", "no length guessed from a clock");
             compare(note().text, "The capture reached its 1 GiB limit and saves no more. Listening goes on; stop listening to finish the file.");
-            fakeStore.liveRecordedMs = -1;
-            compare(status().text, "Limit reached · 1.1 GB", "no length it does not know");
         }
 
         // The limit is the recorder's (the snapshot's live one), whatever capture it is.

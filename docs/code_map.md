@@ -23827,7 +23827,9 @@ Qt Quick frontend (`src/ui/qt`):
     options cell in `RUNTIME_SCAN_OPTIONS`.
 - Record I/Q and the capture store (issue #940; `capture_store.{h,cpp}`, `qml/IqRecorder.qml`,
   `qml/CapturesScreen.qml`, `iq_capture_name.h`; app-control `<dsd-neo/app_control/iq_capture_check.h>`).
-  - Roots: "I-Q captures" beside each `DecoderHost::recordingRoots()` entry (`CaptureStore::captureRoots()`), shared
+  - Roots: "IQ-captures" (no whitespace, so a path typed after `--iq-replay` stays one token; an earlier build's
+    "I-Q captures", `kLegacyFolder`, is still listed and deletable, never written) beside each
+    `DecoderHost::recordingRoots()` entry (`CaptureStore::captureRoots()`), shared
     storage first; a capture goes to the first root whose storage is there. Each attempt reserves its own folder
     (`reserve()`, on the Qt thread at the tap: exclusive `mkdir` of `<YYYYMMDD-HHMMSS>Z-<n>` in UTC, `<n>` from
     `<AppData>/capture_serial`, written before the folder is made and never below a serial already on disk; one
@@ -23842,7 +23844,11 @@ Qt Quick frontend (`src/ui/qt`):
     ambiguous `data_file` (a second key, an escaped key, another name) and asks the replay reader: complete only when
     finalized, sized exactly and taken by the strict `dsd_iq_replay_open()`; interrupted (0 bytes or sizes disagree);
     malformed; unchecked (a sidecar over the bound: a plain size check before the replay reader runs, metadata left
-    empty). No folder a session may still write is inspected (`heldIds()`: this window's reservations and
+    empty). Nothing is inspected until ownership is known (`ownershipKnown()`: the host's state, and while a session runs,
+    `snapshotKnown`, Main's `metrics.optionsKnown`); listings before that count serials only, which a recreated window's
+    first listing obeys, and every listing checks it is still the latest before each pair it inspects. Delete and the
+    row's protection read ownership and every unreleased reservation now, before the cached state. No folder a session
+    may still write is inspected (`heldIds()`: this window's reservations and
     `sessionCapturePath`, the snapshot's path on or off, a recreated window's included), so nothing replaces a sidecar
     under the inspection; such a folder lists as recording, ended or pending ("held" rows) until the session settles.
     The store adds partial (one file), did not start (nothing written), and overlays recording (the
@@ -23856,8 +23862,11 @@ Qt Quick frontend (`src/ui/qt`):
     attempts in memory (`reserve()` to `release()`) for their limit and for showing pending (not named yet) and ended
     (named, then turned off inside its session). While a screen watches, `pollLive()` samples the live file's size and
     the next capture's free space together (an unreadable figure shows as unknown); the usage total adds the data file's
-    growth over its listed data size. At the limit (`liveLimitReached`) the recorded length is the data file's last
-    write since its folder's start (`liveRecordedMs`), never the running timer.
+    growth over its listed data size. At the limit (`liveLimitReached`) no length is shown, nor a centre or length on any
+    row not yet inspected: the finished sidecar gives them. The recorder's in-session end reason is kept per capture for
+    the process's lifetime (`noteEndReason()`, the row's `endNotice`); after an app restart a row shows only what its
+    sidecar records. The Captures screen reads its rows only while it is visible. Folder times parse as UTC from their
+    fields.
   - Record at start: nothing restarts for a capture. Home's card More offers "Start and record I/Q" (first, beside the
     card's play; `HomeScreen.captureAction`, Main's `captureAction()`) for the site a card plays when its receiver,
     the app receiver applied, is usb, rtltcp or airspy (`captureOffered()`); it is disabled, with the reason, while

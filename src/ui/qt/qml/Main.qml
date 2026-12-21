@@ -506,11 +506,17 @@ Window {
         property: "livePath"
         value: iqRecorder.snapshotActive ? iqRecorder.snapshotPath : ""
     }
-    // The session's own capture, on or already off (an adopted one too): never inspected while it is named.
+    // The session's own capture, on or already off (an adopted one too): never inspected while it is named. Until the
+    // running session's options snapshot is read, which folder it writes is unknown: nothing is inspected.
     Binding {
         target: captures
         property: "sessionCapturePath"
         value: iqRecorder.snapshotPath
+    }
+    Binding {
+        target: captures
+        property: "snapshotKnown"
+        value: !decoderHost.sessionActive || metrics.optionsKnown === true
     }
     Binding {
         target: captures

@@ -75,6 +75,8 @@ Item {
                 savedSystems.remove(0);
             app.startError = "";
             app.attemptedSource = null;
+            // The store's first listing counts the serials a reservation needs.
+            tryVerify(function () { return captures.listed; }, 5000, "the capture store has listed");
         }
         function cleanup() {
             app.cancelPendingRestart();
@@ -191,7 +193,7 @@ Item {
             var row = addSaved({});
             var path = recordAndStart(row);
             var args = testContext.lastStartArgs();
-            verify(path.indexOf("/I-Q captures/") > 0 && /dsdneo_\d{8}_\d{6}Z\.iq$/.test(path), path);
+            verify(path.indexOf("/IQ-captures/") > 0 && /dsdneo_\d{8}_\d{6}Z\.iq$/.test(path) && !/\s/.test(path), path);
             compare(args[args.indexOf("--iq-capture-format") + 1], "auto");
             compare(args[args.indexOf("--iq-capture-max-mb") + 1], String(prefs.iqCaptureMaxMb));
             compare(app.sessionRow, row);
@@ -257,16 +259,19 @@ Item {
         // shows as ended; a session this window started adopts nothing.
         function test_adopted_session_capture_already_ended() {
             var row = addSaved({});
+            compare(captures.snapshotKnown, true, "no session: nothing to wait for");
             app.startSystem(row);
             testContext.setLifecyclePhase(2);
+            testContext.setMetrics({optionsKnown: false});
+            compare(captures.snapshotKnown, false, "a session whose snapshot is not read yet: nothing is inspected");
             testContext.setMetrics({optionsKnown: true, radioInput: true, iqCaptureActive: false,
-                iqCapturePath: "/storage/I-Q captures/x/dsdneo_20261220_101500Z.iq"});
+                iqCapturePath: "/storage/IQ-captures/x/dsdneo_20261220_101500Z.iq"});
             wait(0);
             compare(recorder().phase, "idle", "this window's own session");
             app.sessionAdopted = true;
             tryCompare(recorder(), "phase", "ended");
             verify(recorder().adopted);
-            compare(captures.sessionCapturePath, "/storage/I-Q captures/x/dsdneo_20261220_101500Z.iq",
+            compare(captures.sessionCapturePath, "/storage/IQ-captures/x/dsdneo_20261220_101500Z.iq",
                     "the store keeps the session's capture uninspected, on or off");
             app.sessionAdopted = false;
             testContext.setMetrics({iqCaptureActive: false, iqCapturePath: ""});
