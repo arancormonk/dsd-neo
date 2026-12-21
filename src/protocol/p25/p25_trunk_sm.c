@@ -2672,8 +2672,10 @@ p25_grant_preempt_active_call_if_needed(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_s
     // call for a candidate this grant never acquired. A refused preemption keeps the held call: the latch goes back
     // to what it was, and a later repeat of the candidate retries.
     const int prior_force_release = state->p25_sm_force_release;
+    const int prior_forced_slot = ctx->forced_release_slot;
     if (!do_release(ctx, opts, state, "grant-preempt", 0)) {
         state->p25_sm_force_release = prior_force_release;
+        ctx->forced_release_slot = prior_forced_slot;
         p25_sm_diagf(opts, state, ctx, "grant_preempt_release_refused", "target=%u freq=%ld", route->target_id,
                      route->freq_hz);
         return 0;
@@ -6533,7 +6535,7 @@ p25_voice_release_or_preserve_companion(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_s
 
     const int other = slot ^ 1;
     if (!p25_voice_other_slot_active(ctx, state, other)) {
-        do_release(ctx, opts, state, release_reason, 0);
+        do_release_for_slot(ctx, opts, state, release_reason, 0, slot);
         return;
     }
 
@@ -6931,6 +6933,7 @@ p25_sm_clear_manual_selection_calls(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state
     ctx->vc_cqpsk_retry_done = 0;
     DSD_MEMSET(ctx->recent_call_ends, 0, sizeof(ctx->recent_call_ends));
     state->p25_sm_force_release = 0;
+    ctx->forced_release_slot = -1;
     state->trunk_sm_force_release = 0;
     state->p25_sm_posthang_start = 0;
     state->p25_sm_posthang_start_m = 0.0;
@@ -7009,6 +7012,8 @@ p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const ch
     int cc_phase = DSD_P25_CC_PHASE_NONE;
     const int had_force_release = p25_release_take_force_request(state);
     const int failed_stale_probe = ctx && ctx->vc_stale_regrant_probe;
+    // The latch is taken: the slot a failed return recorded for it goes with it.
+    ctx->forced_release_slot = -1;
     const char* safe_reason = reason ? reason : "none";
 
     if (!p25_release_should_return_to_cc(ctx, opts)) {
@@ -7038,6 +7043,8 @@ p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const ch
     // can retry through the same state machine instead of pretending the tuner moved.
     if (!p25_release_return_to_cc_accepted(ctx, opts, state, had_force_release, &tune_start_m, &tune_result,
                                            &tune_request_id, &cc_freq, &cc_phase)) {
+        // The latch the failed return armed retries this release: its channel_release line names this slot.
+        ctx->forced_release_slot = released_slot;
         atomic_store(&g_p25_sm_release_lock, 0);
         return 0;
     }
@@ -7595,6 +7602,7 @@ p25_sm_init_ctx(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state) {
 
     DSD_MEMSET(ctx, 0, sizeof(*ctx));
     ctx->vc_stale_regrant_probe_slot = -1;
+    ctx->forced_release_slot = -1;
     p25_p1_identity_clear(state);
     p25_crypto_clear_phase1_lockout_epoch(state);
     p25_sm_init_timers(ctx, opts);
@@ -7787,9 +7795,10 @@ p25_sm_tick_handle_forced_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* 
         return 0;
     }
     if (ctx->state == P25_SM_TUNED) {
-        do_release(ctx, opts, state, "release-forced", 0);
+        do_release_for_slot(ctx, opts, state, "release-forced", 0, ctx->forced_release_slot);
     } else {
         state->p25_sm_force_release = 0;
+        ctx->forced_release_slot = -1;
     }
     return 1;
 }
@@ -9595,6 +9604,15 @@ p25_sm_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* 
         ctx = p25_sm_get_ctx();
     }
     do_release(ctx, opts, state, reason ? reason : "explicit-release", 1);
+}
+
+void
+p25_sm_release_for_slot(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason, int slot) {
+    if (!ctx) {
+        ctx = p25_sm_get_ctx();
+    }
+    do_release_for_slot(ctx, opts, state, reason ? reason : "explicit-release", 1,
+                        (slot == 0 || slot == 1) ? slot : -1);
 }
 
 int

@@ -1332,7 +1332,7 @@ p25p2_vpdu_count_response(const p25p2_vpdu_ctx* ctx, int is_deny) {
 }
 
 static int
-p25p2_vpdu_force_release_after_grace(dsd_opts* opts, dsd_state* state) {
+p25p2_vpdu_force_release_after_grace(dsd_opts* opts, dsd_state* state, int slot) {
     double vc_grace = p25p2_vpdu_cfg_vc_grace_s(0.75);
     double nowm = dsd_decode_now_mono_s();
     double dt_since_tune = (state->p25_last_vc_tune_time_m > 0.0) ? (nowm - state->p25_last_vc_tune_time_m) : 1e9;
@@ -1340,7 +1340,7 @@ p25p2_vpdu_force_release_after_grace(dsd_opts* opts, dsd_state* state) {
         return 0;
     }
     state->p25_sm_force_release = 1;
-    p25_sm_release(p25_sm_get_ctx(), opts, state, "mac-release");
+    p25_sm_release_for_slot(p25_sm_get_ctx(), opts, state, "mac-release", slot);
     return 1;
 }
 
@@ -3922,7 +3922,7 @@ p25p2_vpdu_iter_block_44(p25p2_vpdu_ctx* ctx) {
         other_audio = p25p2_vpdu_other_slot_audio_with_history(state, eslot, mac_hold, voice_hold)
                       || p25_sm_slot_holds_carrier(state, (eslot & 1) ^ 1);
         if (!other_audio) {
-            (void)p25p2_vpdu_force_release_after_grace(opts, state);
+            (void)p25p2_vpdu_force_release_after_grace(opts, state, released_slot);
         }
     }
 

@@ -22,6 +22,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
@@ -54,6 +55,7 @@
 static dsd_opts* g_opts;
 static dsd_state* g_state;
 static int g_return_requests;
+static int g_return_defer; /* returns to the control channel still to defer */
 
 static dsd_trunk_tune_result
 test_tune_request(dsd_opts* opts, dsd_state* state, long int freq, int ted_sps, uint64_t request_id) {
@@ -69,6 +71,10 @@ static dsd_trunk_tune_result
 test_return_request(dsd_opts* opts, dsd_state* state, uint64_t request_id) {
     (void)opts;
     (void)request_id;
+    if (g_return_defer > 0) {
+        g_return_defer--;
+        return DSD_TRUNK_TUNE_RESULT_DEFERRED;
+    }
     g_return_requests++;
     if (state) {
         state->p25_p2_active_slot = -1;
@@ -94,6 +100,7 @@ begin_with_timers(float hang_s, double grant_s) {
     DSD_MEMSET(g_opts, 0, sizeof(*g_opts));
     DSD_MEMSET(g_state, 0, sizeof(*g_state));
     g_return_requests = 0;
+    g_return_defer = 0;
     g_opts->trunk_enable = 1;
     g_opts->trunk_hangtime = hang_s;
     g_opts->p25_grant_voice_to_s = grant_s;
@@ -306,7 +313,8 @@ close_sm_log(void) {
     }
 }
 
-/* Whether the log holds one channel_release line, and it names " slot=@p slot tg=@p tg src=@p src ". */
+/* Whether the log holds one channel_release line, and it names " slot=@p slot tg=@p tg src=@p src " (any source when
+   @p src is negative). */
 static int
 logged_release_names(int slot, int tg, int src) {
     if (g_opts->p25_sm_log_f != NULL) {
@@ -317,7 +325,11 @@ logged_release_names(int slot, int tg, int src) {
         return 0;
     }
     char want[96];
-    DSD_SNPRINTF(want, sizeof want, " slot=%d tg=%d src=%d ", slot, tg, src);
+    if (src >= 0) {
+        DSD_SNPRINTF(want, sizeof want, " slot=%d tg=%d src=%d ", slot, tg, src);
+    } else {
+        DSD_SNPRINTF(want, sizeof want, " slot=%d tg=%d ", slot, tg);
+    }
     int releases = 0;
     int named = 0;
     char line[4096];
@@ -1000,6 +1012,18 @@ active_voice_user_pdu(int payload[180], int tg, int src, int svc) {
     mac[5] = (uint8_t)(src >> 16);
     mac[6] = (uint8_t)(src >> 8);
     mac[7] = (uint8_t)(src & 0xFF);
+    facch_payload(payload, mac);
+}
+
+/* A MAC_ACTIVE whose message is an own-system MAC Release (forced, call preemption, the site's color code 0x2B4). */
+static void
+mac_release_pdu(int payload[180]) {
+    uint8_t mac[18] = {0};
+    mac[0] = 0x80; // MAC_ACTIVE
+    const uint8_t release[] = {0x31, 0x80, 0x00, 0x00, 0x7B, 0x02, 0xB4};
+    for (size_t i = 0; i < sizeof release; i++) {
+        mac[i + 1U] = release[i];
+    }
     facch_payload(payload, mac);
 }
 
@@ -1914,6 +1938,156 @@ case_resolved_lockout_keeps_a_classifying_companion(void) {
     return fail;
 }
 
+/* ---- The channel_release line names the slot a release started on ---- */
+
+/* A MAC Release on slot 1's FACCH, through the real handlers, while the decoder's active-slot hint names slot 0. */
+static int
+case_release_log_names_a_mac_releases_slot(void) {
+    int fail = 0;
+    begin();
+    if (!open_sm_log()) {
+        return expect("SM log opened", 0);
+    }
+    follow_call(1, 2000, 456);
+    g_state->p25_p2_active_slot = 0;
+    int payload[180];
+    mac_release_pdu(payload);
+    at_ms(1000U);
+    g_state->currentslot = 1;
+    process_FACCH_MAC_PDU(g_opts, g_state, payload);
+    g_state->currentslot = 0;
+    fail |= expect("the MAC Release released the carrier", released());
+    fail |= expect("its line names slot 1, its talkgroup and its talker", logged_release_names(1, 2000, 456));
+    close_sm_log();
+    return fail;
+}
+
+/* Slot 1's END-first release is deferred by the tuner; the next tick's retry names slot 1, not the hint. */
+static int
+case_release_log_names_a_retried_releases_slot(void) {
+    int fail = 0;
+    begin();
+    if (!open_sm_log()) {
+        return expect("SM log opened", 0);
+    }
+    follow_call(1, 2000, 456);
+    g_state->p25_p2_active_slot = 0;
+    g_return_defer = 1;
+    end_pair(1, 2000, 300U);
+    fail |= expect("the release was deferred", tuned() && g_state->p25_sm_force_release != 0);
+    at_ms(400U);
+    tick();
+    fail |= expect("the retry released the carrier", released());
+    fail |= expect("the retry names slot 1, its talkgroup and its talker", logged_release_names(1, 2000, 456));
+    close_sm_log();
+    return fail;
+}
+
+/* An encryption lockout of slot 1 (slot 0 idle and past its gap) while the hint names slot 0. */
+static int
+case_release_log_names_a_locked_out_slot(void) {
+    int fail = 0;
+    begin_with_hangtime(1.0f);
+    if (!open_sm_log()) {
+        return expect("SM log opened", 0);
+    }
+    follow_call(0, 1000, 123);
+    at_ms(100U);
+    send_idle(0);
+    at_ms(1500U);
+    follow_call(1, 2000, 456);
+    g_state->p25_p2_active_slot = 0;
+    at_ms(1600U);
+    g_state->p25_crypto_state[1] = DSD_P25_CRYPTO_BLOCKED;
+    const p25_sm_event_t enc = p25_sm_ev_enc(1, 0x84, 0x1234, 2000);
+    deliver(&enc);
+    fail |= expect("the lockout released the carrier", released());
+    fail |= expect("its line names slot 1, its talkgroup and its talker", logged_release_names(1, 2000, 456));
+    close_sm_log();
+    return fail;
+}
+
+/* A policy reject of slot 1 (a hold on TG 1000 refuses a new talker on TG 2000) while the hint names slot 0. The reject
+   clears the slot's talker before the release, so the line names the slot and its talkgroup. */
+static int
+case_release_log_names_a_policy_rejected_slot(void) {
+    int fail = 0;
+    begin();
+    if (!open_sm_log()) {
+        return expect("SM log opened", 0);
+    }
+    follow_call(1, 2000, 456);
+    g_state->p25_p2_active_slot = 0;
+    at_ms(100U);
+    g_state->tg_hold = 1000;
+    send_ptt_call(1, 2000, 0, 789, 1, 0);
+    fail |= expect("the policy reject released the carrier", released());
+    fail |= expect("its line names slot 1 and its talkgroup", logged_release_names(1, 2000, -1));
+    close_sm_log();
+    return fail;
+}
+
+/* After a deferred release of slot 1 and its successful retry, no slot is left recorded: a latch another path sets later
+   (the frame-sync path's, with no voice sync) is carrier-wide and names the active slot, not slot 1's old release. */
+static int
+case_release_log_after_a_retried_release(void) {
+    int fail = 0;
+    begin();
+    follow_call(1, 2000, 456);
+    g_state->p25_p2_active_slot = 0;
+    g_return_defer = 1;
+    end_pair(1, 2000, 300U);
+    fail |= expect("the deferred release recorded its slot", sm()->forced_release_slot == 1);
+    at_ms(400U);
+    tick();
+    fail |= expect("the retry released the carrier", released());
+    fail |= expect("the retry left no slot recorded", sm()->forced_release_slot == -1);
+    return fail;
+}
+
+/* An imported talkgroup row: @p priority, and whether it preempts. */
+static int
+policy_row(uint32_t tg, int priority, int preempt) {
+    dsd_tg_policy_entry row;
+    if (dsd_tg_policy_make_exact_entry(tg, "A", "row", DSD_TG_POLICY_SOURCE_IMPORTED, &row) != 0) {
+        return 1;
+    }
+    row.priority = priority;
+    row.preempt = preempt ? 1U : 0U;
+    return dsd_tg_policy_upsert_exact(g_state, &row, DSD_TG_POLICY_UPSERT_REPLACE_FIRST);
+}
+
+/* Slot 1's END-first release is deferred; before the retry, a preempting talkgroup announced on another carrier asks
+   for a return that is deferred too, so the preemption is refused and the latch goes back to the first release's. Its
+   retry still names slot 1. */
+static int
+case_release_log_after_a_refused_preemption(void) {
+    int fail = 0;
+    begin();
+    if (!open_sm_log()) {
+        return expect("SM log opened", 0);
+    }
+    fail |= expect("policy rows", policy_row(2000, 10, 0) == 0 && policy_row(3000, 100, 1) == 0);
+    g_state->trunk_chan_map[0x1240] = 852000000L;
+    follow_call(1, 2000, 456);
+    g_state->p25_p2_active_slot = 0;
+    g_return_defer = 2;
+    end_pair(1, 2000, 1000U);
+    fail |= expect("the release was deferred", tuned() && g_state->p25_sm_force_release != 0);
+    at_ms(1080U);
+    p25_sm_event_t offer = p25_sm_ev_group_grant_update(0x1240, 0, 3000, 0, P25_SM_SVC_UNKNOWN);
+    offer.preempt_only = 1;
+    deliver(&offer);
+    fail |= expect("the preemption was refused and the latch kept",
+                   tuned() && g_return_defer == 0 && g_state->p25_sm_force_release != 0);
+    at_ms(1100U);
+    tick();
+    fail |= expect("the retry released the carrier", released());
+    fail |= expect("the retry names slot 1, its talkgroup and its talker", logged_release_names(1, 2000, 456));
+    close_sm_log();
+    return fail;
+}
+
 enum { GIVE_UP_BY_EXPIRY = 0, GIVE_UP_BY_LOCKOUT = 1, GIVE_UP_BY_POLICY = 2 };
 
 /* Another protocol's call on the slot the machine gives up stays open: the classification's expiry, an encryption
@@ -2039,6 +2213,12 @@ main(void) {
     fail |= case_grant_classification_after_a_stop(NEXT_BY_ACTIVE);
     fail |= case_classification_after_a_closed_one();
     fail |= case_resolved_lockout_keeps_a_classifying_companion();
+    fail |= case_release_log_names_a_mac_releases_slot();
+    fail |= case_release_log_names_a_retried_releases_slot();
+    fail |= case_release_log_names_a_locked_out_slot();
+    fail |= case_release_log_names_a_policy_rejected_slot();
+    fail |= case_release_log_after_a_refused_preemption();
+    fail |= case_release_log_after_a_retried_release();
     dsd_decode_clock_use_system();
     dsd_state_ext_free_all(g_state);
     free(g_opts);

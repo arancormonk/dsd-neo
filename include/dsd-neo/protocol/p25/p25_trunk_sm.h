@@ -394,7 +394,9 @@ typedef struct {
     p25_sm_enc_reprobe_memo_t enc_reprobes[P25_SM_ENC_REPROBE_MEMO_MAX];
 
     // Timing
-    double t_tune_m;                // Monotonic time of last VC tune
+    double t_tune_m;         // Monotonic time of last VC tune
+    int forced_release_slot; // Logical slot a failed or deferred return spoke for, named by its retry's channel_release
+    // line; -1 when none (the retry then names the active slot, as other carrier-wide releases)
     double receive_check_started_m; // Repeated grants cannot extend a receive-policy acquisition window
     // The NAC last verified on each voice channel, so a grant to one the receive policy rejects is not followed.
     dsd_receive_carriers receive_carriers;
@@ -819,6 +821,18 @@ double p25_sm_effective_hangtime(const dsd_state* state, double hangtime);
  * @param reason Log tag for release reason.
  */
 void p25_sm_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason);
+
+/**
+ * @brief Trigger an explicit release that one TDMA slot's signalling started (a MAC Release), so the release's
+ * channel_release line names that slot.
+ *
+ * @param ctx State machine context (NULL: the global one).
+ * @param opts Decoder options.
+ * @param state Decoder state.
+ * @param reason Log tag for release reason.
+ * @param slot Logical slot (0 or 1) the release speaks for; any other value names the active slot.
+ */
+void p25_sm_release_for_slot(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason, int slot);
 
 /**
  * @brief End the tuned call and come to rest on the control channel WITHOUT tuning.
