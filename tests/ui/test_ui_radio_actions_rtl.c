@@ -16,6 +16,7 @@
 #include <dsd-neo/runtime/decode_mode.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "command_dispatch.h"
 #include "services.h"
 
@@ -499,29 +500,36 @@ static int
 test_publish_symbol_profile_records_the_landing_timing(void) {
     int rc = 0;
     const dsd_decode_mode_profile profile = dsd_decode_mode_profile_for(DSDCFG_MODE_NXDN48);
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
     for (int pending = 0; pending <= 1; pending++) {
-        static dsd_opts opts;
-        static dsd_state state;
-        DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
-        opts.audio_in_type = AUDIO_IN_RTL;
-        state.rtl_ctx = (RtlSdrContext*)&state;
-        enable_nxdn48(&opts);
-        opts.mod_c4fm = 1;
-        state.rf_mod = 0;
-        state.samplesPerSymbol = 7;
-        state.symbolCenter = 3;
-        state.symbol_timing_symbol_rate_hz = 1234;
-        reset_profile_capture(&opts);
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        opts->audio_in_type = AUDIO_IN_RTL;
+        state->rtl_ctx = (RtlSdrContext*)state;
+        enable_nxdn48(opts);
+        opts->mod_c4fm = 1;
+        state->rf_mod = 0;
+        state->samplesPerSymbol = 7;
+        state->symbolCenter = 3;
+        state->symbol_timing_symbol_rate_hz = 1234;
+        reset_profile_capture(opts);
         g_landing_after_pending = pending;
-        (void)svc_publish_symbol_profile(&opts, &state, profile);
+        (void)svc_publish_symbol_profile(opts, state, profile);
         g_landing_after_pending = 0;
         const char* tag = pending ? "publish with a landing pending" : "publish with nothing pending";
         rc |= expect_int(tag, g_landing_calls, pending);
-        rc |= expect_int(tag, state.samplesPerSymbol, pending ? 20 : 7);
-        rc |= expect_int(tag, state.symbolCenter, pending ? 9 : 3);
-        rc |= expect_int(tag, state.symbol_timing_symbol_rate_hz, pending ? 2400 : 1234);
+        rc |= expect_int(tag, state->samplesPerSymbol, pending ? 20 : 7);
+        rc |= expect_int(tag, state->symbolCenter, pending ? 9 : 3);
+        rc |= expect_int(tag, state->symbol_timing_symbol_rate_hz, pending ? 2400 : 1234);
     }
+    free(opts);
+    free(state);
     return rc;
 }
 
