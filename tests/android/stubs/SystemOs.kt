@@ -90,10 +90,19 @@ object Os {
     @Volatile
     var lstatHook: (String) -> Unit = {}
 
+    // What lstat() answers, given the path and what the file system says: a test stands in a changed file or a name
+    // gone (by throwing) without touching a file another handle holds open, which Windows would refuse.
+    @Volatile
+    var lstatAnswer: (String, StructStat) -> StructStat = { _, stat -> stat }
+
+    // What fstat() answers for a descriptor, given the stat it was opened with: a test changes what a descriptor says.
+    @Volatile
+    var fstatAnswer: (FileDescriptor, StructStat) -> StructStat = { _, stat -> stat }
+
     @JvmStatic
     fun lstat(path: String): StructStat {
         lstatHook(path)
-        return statOf("lstat", path)
+        return lstatAnswer(path, statOf("lstat", path))
     }
 
     // Each descriptor open() gave, with its stream (which keeps it open) and the file as it was opened, which fstat()
@@ -141,7 +150,7 @@ object Os {
     }
 
     @JvmStatic
-    fun fstat(fd: FileDescriptor): StructStat = opened[fd]?.stat ?: throw ErrnoException("fstat", 9)
+    fun fstat(fd: FileDescriptor): StructStat = fstatAnswer(fd, opened[fd]?.stat ?: throw ErrnoException("fstat", 9))
 
     @JvmStatic
     fun close(fd: FileDescriptor) {

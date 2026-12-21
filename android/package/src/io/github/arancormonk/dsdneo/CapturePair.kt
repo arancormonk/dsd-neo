@@ -20,9 +20,9 @@ import java.io.InputStream
  * One baseline: [openBoth], at the start of the save, opens both files, never through a link at their names
  * ([RecordingDescriptor.open]), and takes each one's identity (device, inode, size, modification time) from the very
  * fstat() of the opened descriptor that was compared with the selection. Every later check compares with exactly that
- * baseline: after each entry is copied, the bytes read must be its size, its descriptor's fstat() must equal it, and
- * its name's lstat() must too; before the document is kept, and before a Download-folder row is published, both names
- * must. Anything else ([Broken]) fails the whole transfer.
+ * baseline: no read may go past its size; after each entry is copied, the bytes read must be its size, its
+ * descriptor's fstat() must equal it, and its name's lstat() must too; before the document is kept, and before a
+ * Download-folder row is published, both names must. Anything else ([Broken]) fails the whole transfer.
  */
 internal class CapturePair(private val paths: List<String>, private val selected: List<RecordingExport.Selected>) {
     /** [path] is gone ([gone]) or is not the file selected and read: the whole transfer is abandoned. */
@@ -151,6 +151,10 @@ internal class CapturePair(private val paths: List<String>, private val selected
 
         private fun counted(n: Int) {
             entry.read += n
+            // Past its selected size the file is not the one selected: stop before this chunk reaches the ZIP.
+            if (entry.read > entry.identity.size) {
+                throw Broken(path, gone = false)
+            }
             RecordingExport.pairRead(path, entry.read)
         }
 

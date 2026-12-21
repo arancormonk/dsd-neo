@@ -7,6 +7,8 @@ import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
+import android.system.StructStat
+import android.system.StructTimespec
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.RandomAccessFile
@@ -145,12 +147,29 @@ private fun anythingButTheExactPairIsRefused() {
     }
 }
 
-/** The sidecar removed while the data file is copied: the whole save is missing, and names it. */
+/**
+ * The sidecar's name gone while the data file is copied: the whole save is missing, and names it. The stub's lstat()
+ * says the name is gone: the sidecar itself stays, open, as Windows would keep it.
+ */
 private fun aSecondEntryGoneFailsTheWholeSave() {
     val provider = Provider()
     val capture = Capture()
     val uri = provider.add()
-    val answer = whileReading({ path, _ -> if (path == capture.data.path) capture.sidecar.delete() }) { save(provider, capture, uri) }
+    var gone = false
+    var answered = 0
+    Os.lstatAnswer = { path, stat ->
+        if (gone && path == capture.sidecar.path) {
+            answered++
+            throw ErrnoException("lstat", android.system.OsConstants.ENOENT)
+        }
+        stat
+    }
+    val answer = try {
+        whileReading({ path, _ -> if (path == capture.data.path) gone = true }) { save(provider, capture, uri) }
+    } finally {
+        Os.lstatAnswer = { _, stat -> stat }
+    }
+    check(gone && answered > 0) { "the sidecar's name went while the data file was read" }
     check(answer.toList() == listOf(RecordingExport.MISSING.toString(), capture.sidecar.path)) { "missing, naming it: ${answer.toList()}" }
     checkNothingKept(provider, uri, "a sidecar gone")
 }
@@ -201,14 +220,24 @@ private fun aSecondEntryReplacedDuringTheFirstFailsTheWholeSave() {
     val provider = Provider()
     val capture = Capture()
     val uri = provider.add()
+    // The sidecar is held open from the start, so its replacement is stood in by the stub: its name now leads to
+    // another inode, the same size and time.
     var replaced = false
-    val answer = whileReading({ path, _ ->
-        if (path == capture.data.path && !replaced) {
-            replaced = true
-            replaceInPlace(capture.sidecar)
+    var answered = 0
+    Os.lstatAnswer = { path, stat ->
+        if (replaced && path == capture.sidecar.path) {
+            answered++
+            StructStat(stat.st_mode, stat.st_size, stat.st_mtim, stat.st_dev, stat.st_ino + 1)
+        } else {
+            stat
         }
-    }) { save(provider, capture, uri) }
-    check(replaced) { "the sidecar was replaced while the data file was read" }
+    }
+    val answer = try {
+        whileReading({ path, _ -> if (path == capture.data.path) replaced = true }) { save(provider, capture, uri) }
+    } finally {
+        Os.lstatAnswer = { _, stat -> stat }
+    }
+    check(replaced && answered > 0) { "the sidecar was replaced while the data file was read" }
     check(answer.toList() == listOf(RecordingExport.CHANGED.toString(), capture.sidecar.path)) {
         "changed, naming the sidecar: ${answer.toList()}"
     }
@@ -282,6 +311,64 @@ private fun aPairChangedBeforeTheStartLeavesTheDocumentAlone() {
     val answer = save(provider, capture, uri)
     check(answer.toList() == listOf(RecordingExport.CHANGED.toString(), capture.sidecar.path)) { "changed: ${answer.toList()}" }
     check(provider.calls.none { it.endsWith(uri) }) { "the document is never opened" }
+}
+
+/** A descriptor whose fstat() changes after the start (name and byte count unchanged): changed, and nothing kept. */
+private fun aDescriptorChangedAfterTheStartFailsTheWholeSave() {
+    val provider = Provider()
+    val capture = Capture()
+    val uri = provider.add()
+    var reading = false
+    var answered = 0
+    Os.fstatAnswer = { _, stat ->
+        if (reading) {
+            answered++
+            StructStat(stat.st_mode, stat.st_size, StructTimespec(stat.st_mtim.tv_sec + 1, stat.st_mtim.tv_nsec), stat.st_dev, stat.st_ino)
+        } else {
+            stat
+        }
+    }
+    val answer = try {
+        whileReading({ path, _ -> if (path == capture.data.path) reading = true }) { save(provider, capture, uri) }
+    } finally {
+        Os.fstatAnswer = { _, stat -> stat }
+    }
+    check(answered > 0) { "the descriptor was asked again after the start" }
+    check(answer.toList() == listOf(RecordingExport.CHANGED.toString(), capture.data.path)) {
+        "a descriptor that changed is changed: ${answer.toList()}"
+    }
+    checkNothingKept(provider, uri, "a descriptor changed after the start")
+}
+
+/**
+ * A file that grows while it is read stops at the first byte past its selected size, before that chunk reaches the
+ * ZIP: changed, never too large, though the growth would take the ZIP past its limit.
+ */
+private fun aGrowingEntryStopsAtItsSize() {
+    val provider = Provider()
+    val capture = Capture()
+    val measured = provider.add()
+    check(result(save(provider, capture, measured)) == RecordingExport.DONE) { "measured" }
+    val length = provider.documents.getValue(measured).length()
+    val growing = Capture()
+    val uri = provider.add()
+    var grown = false
+    RecordingExport.pairZipLimit = length + 1000
+    val answer = try {
+        whileReading({ path, _ ->
+            if (path == growing.data.path && !grown) {
+                grown = true
+                growing.data.appendBytes(bytes(4 * DocumentTransfer.CHUNK_BYTES, 3))
+            }
+        }) { save(provider, growing, uri) }
+    } finally {
+        RecordingExport.pairZipLimit = RecordingExport.ZIP64_BYTES
+    }
+    check(grown) { "the data file grew while it was read" }
+    check(answer.toList() == listOf(RecordingExport.CHANGED.toString(), growing.data.path)) {
+        "a file read past its size is changed, not too large: ${answer.toList()}"
+    }
+    checkNothingKept(provider, uri, "a growing entry")
 }
 
 /** While the document syncs: a cancel, or a file replaced, keeps nothing. */
@@ -382,6 +469,8 @@ fun main() {
         anEarlyEndOfAnUnchangedFileFailsTheWholeSave()
         aCancelDuringTheFinalCheckKeepsNothing()
         aPairChangedBeforeTheStartLeavesTheDocumentAlone()
+        aDescriptorChangedAfterTheStartFailsTheWholeSave()
+        aGrowingEntryStopsAtItsSize()
         theZipStopsBeforeItWouldNeedZip64()
         aCancelledTransferLeavesTheNextCaptureSaveAlone()
         check(ParcelFileDescriptor.openCount() == 0) { "every descriptor is closed: ${ParcelFileDescriptor.openCount()} open" }
