@@ -22,8 +22,8 @@ extern "C" {
 #endif
 
 /**
- * @brief The most a capture's sidecar may hold before it is read: a capture holds at most 65,536 events, about 16 MB of
- * JSON at the longest escaped event, and the rest of the sidecar is small. A larger one is malformed, unread.
+ * @brief The most of a capture's sidecar the app reads to check it. The writer bounds no event count (a long trunked
+ * session can write tens of thousands of retunes), so a larger sidecar is no sign of damage: it is unchecked, unread.
  */
 #define DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES (17ULL * 1024ULL * 1024ULL)
 
@@ -35,6 +35,9 @@ typedef enum {
     DSD_APP_IQ_CAPTURE_INTERRUPTED = 1,
     /** The sidecar cannot be read or names another file, or a replay refuses the finalized pair. */
     DSD_APP_IQ_CAPTURE_MALFORMED = 2,
+    /** The sidecar is a regular file larger than the bound it was inspected with: not read, so neither complete nor
+        damaged as far as this check knows. */
+    DSD_APP_IQ_CAPTURE_UNCHECKED = 3,
 } dsd_app_iq_capture_state;
 
 /** @brief One capture as dsd_app_iq_capture_inspect() found it. The fields after state are 0 or empty when unknown. */
@@ -58,7 +61,8 @@ typedef struct {
 /**
  * @brief Classify the capture whose sidecar is @p sidecar_path and whose data file is its sibling @p data_name.
  *
- * The sidecar is read only when it holds at most @p max_sidecar_bytes, and is malformed when any object key in it is
+ * The sidecar is read only when it holds at most @p max_sidecar_bytes (a larger regular file is unchecked, its other
+ * fields left unknown), and is malformed when any object key in it is
  * "data_file" more than once (or any key is written with an escape), when that one value is not @p data_name exactly, or
  * when it describes anything but a raw dsd-neo capture. A sidecar that still says 0 bytes, or whose bytes the data file
  * does not hold exactly, is interrupted; a finalized one is complete only when the replay reader's full open, with its

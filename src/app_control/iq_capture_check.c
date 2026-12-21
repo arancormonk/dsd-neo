@@ -100,15 +100,17 @@ scan_data_file(const char* text, size_t len, const char* want) {
     return scan;
 }
 
-/* The sidecar's text, NUL-terminated, when it is a regular file of at most @p max_bytes; NULL otherwise. */
+/* The sidecar's text, NUL-terminated, when it is a regular file of at most @p max_bytes; NULL otherwise, with
+   @p too_large set when it is a regular file over the bound. */
 static char*
-read_bounded(const char* path, uint64_t max_bytes, size_t* out_len) {
+read_bounded(const char* path, uint64_t max_bytes, size_t* out_len, int* too_large) {
     FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
     if (fp == NULL) {
         return NULL;
     }
     dsd_stat_t st;
     if (dsd_fstat(dsd_fileno(fp), &st) != 0 || st.st_size < 0 || (uint64_t)st.st_size > max_bytes) {
+        *too_large = st.st_size >= 0 && (uint64_t)st.st_size > max_bytes;
         (void)fclose(fp);
         return NULL;
     }
@@ -129,11 +131,12 @@ read_bounded(const char* path, uint64_t max_bytes, size_t* out_len) {
     return text;
 }
 
-/* Whether the sidecar's text names @p data_name as its one data file. */
+/* Whether the sidecar's text names @p data_name as its one data file; @p too_large is set for a sidecar over
+   @p max_bytes, which is not read. */
 static int
-sidecar_names_only(const char* sidecar_path, const char* data_name, uint64_t max_bytes) {
+sidecar_names_only(const char* sidecar_path, const char* data_name, uint64_t max_bytes, int* too_large) {
     size_t len = 0U;
-    char* text = read_bounded(sidecar_path, max_bytes, &len);
+    char* text = read_bounded(sidecar_path, max_bytes, &len, too_large);
     if (text == NULL) {
         return 0;
     }
@@ -222,7 +225,11 @@ dsd_app_iq_capture_inspect(const char* sidecar_path, const char* data_name, uint
     }
     DSD_MEMSET(out, 0, sizeof *out);
     out->state = DSD_APP_IQ_CAPTURE_MALFORMED;
-    if (!sidecar_names_only(sidecar_path, data_name, max_sidecar_bytes)) {
+    int too_large = 0;
+    if (!sidecar_names_only(sidecar_path, data_name, max_sidecar_bytes, &too_large)) {
+        if (too_large) {
+            out->state = DSD_APP_IQ_CAPTURE_UNCHECKED;
+        }
         return 0;
     }
     dsd_iq_replay_config cfg;

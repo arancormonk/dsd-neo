@@ -237,8 +237,9 @@ test_ambiguous_or_foreign_sidecar_is_malformed(void) {
     expect("the restored pair is complete", inspect(&p, kName).state == DSD_APP_IQ_CAPTURE_COMPLETE);
     expect("asked for another name, malformed", inspect(&p, "other.iq").state == DSD_APP_IQ_CAPTURE_MALFORMED);
     dsd_app_iq_capture_info info;
-    expect("a bound below the sidecar",
-           dsd_app_iq_capture_inspect(p.meta, kName, 64U, &info) == 0 && info.state == DSD_APP_IQ_CAPTURE_MALFORMED);
+    expect("a bound below the sidecar: unchecked, not damaged",
+           dsd_app_iq_capture_inspect(p.meta, kName, 64U, &info) == 0 && info.state == DSD_APP_IQ_CAPTURE_UNCHECKED
+               && info.data_bytes == 0U && info.sample_rate_hz == 0U);
     expect("not JSON", write_text(p.meta, "{\"data_file\": \"dsdneo_20261220_101500Z.iq\", ") == 0);
     expect("an unreadable sidecar is malformed", inspect(&p, kName).state == DSD_APP_IQ_CAPTURE_MALFORMED);
     expect("an unterminated string", write_text(p.meta, "{\"data_file\": \"dsdneo_20261220_101500Z.iq") == 0);
