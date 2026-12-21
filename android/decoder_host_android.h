@@ -504,10 +504,13 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
      * cancelled (cancelRecordingTransfer() reaches RecordingExport only), which is acceptable because the system
      * pickers hand out content:// documents. Progress is polled by refresh(); the end comes back to the GUI thread
      * queued.
+     *
+     * An I/Q capture pair (TransferPolicyCapturePair, issue #940) leaves nothing out: a file gone or changed before
+     * RecordingExport is asked fails the whole transfer there, and RecordingExport carries the same policy.
      */
     bool beginRecordingTransfer(const QStringList& paths, const QStringList& names,
                                 const QList<dsd_file_identity_t>& expected, const QString& reference, bool zip,
-                                const RecordingSelectionToken& token) override;
+                                const RecordingSelectionToken& token, int policy) override;
 
     /**
      * @brief RecordingShare: only a .wav inside a recording root is offered, read-only, through the app's chooser, as a
@@ -515,6 +518,14 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
      * went to still opens it. A share waits behind a running export.
      */
     bool shareRecordingFile(const QString& path, const QString& title) override;
+
+    /**
+     * @brief CaptureShare (issue #940): both files of a capture, read-only, straight from its folder through the
+     * captures' own provider, after CaptureShare checks the pair against @p expected on the Android main thread. Not
+     * waited for; its answer comes back to the GUI thread as finishCaptureShare().
+     */
+    bool shareCaptureFiles(int selection, const QStringList& paths, const QList<dsd_file_identity_t>& expected,
+                           const QString& title) override;
 
     /** @brief IncomingDocuments.take() (#831): a document that reached it since refresh() last polled. */
     QString newerIncomingDocument() override;
@@ -587,6 +598,23 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
     /** @brief How a transfer job reaches its host; defined in decoder_host_android_recordings.cpp. */
     struct TransferLink;
     static std::shared_ptr<TransferLink> newTransferLink(DecoderHostAndroid* host);
+
+    /** @brief What a transfer's worker found at its files before the platform is asked: the ones there, as selected,
+     * in order, the ones gone, their bytes, and whether one is not the file selected (the check stops there). */
+    struct TransferInputs {
+        QStringList present;
+        QStringList presentNames;
+        QList<dsd_file_identity_t> presentFiles;
+        QStringList missing;
+        qint64 total = 0;
+        bool changed = false;
+    };
+
+    static TransferInputs checkTransferInputs(const QStringList& paths, const QStringList& names,
+                                              const QList<dsd_file_identity_t>& expected, bool zip);
+    /** @brief The result a transfer that never reaches its document ends with, or -1 when it goes on: a file changed,
+     * nothing there, or under the capture pair @p policy any of the @p named files not there (both are required). */
+    static int inputsRefusal(TransferInputs& inputs, qsizetype named, int policy);
     /** @brief The one-thread pool transfers run on. */
     static std::unique_ptr<QThreadPool> newTransferWorker();
     /**
@@ -596,7 +624,8 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
      */
     static void runRecordingTransfer(const std::shared_ptr<TransferLink>& link, qint64 id, const QStringList& paths,
                                      const QStringList& names, const QList<dsd_file_identity_t>& expected,
-                                     const QString& reference, bool zip, const RecordingSelectionToken& token);
+                                     const QString& reference, bool zip, const RecordingSelectionToken& token,
+                                     int policy);
     /**
      * @brief RecordingExport's transfer of @p paths into the platform document @p reference, each checked against
      * @p expected right before it is read, and @p token before the first is read and before the document is kept
@@ -605,7 +634,7 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
      */
     static int transferToDocument(qint64 id, const QStringList& paths, const QStringList& names,
                                   const QList<dsd_file_identity_t>& expected, const QString& reference, bool zip,
-                                  const RecordingSelectionToken& token, QStringList& missing);
+                                  const RecordingSelectionToken& token, int policy, QStringList& missing);
     void noteRecordingTransferTotal(qint64 id, qint64 total);
     void endRecordingTransfer(qint64 id, int result, const QStringList& missing);
     /**
@@ -706,11 +735,12 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
     static QStringList platformTakeRecordingRecheck();
     /**
      * @brief RecordingExport.transfer() on the calling (worker) thread, with each file's size and modification time
-     * as selected (@p expected): the result code, then the paths it found gone; empty when the call failed.
+     * as selected (@p expected) and the transfer's @p policy (a RecordingTransferPolicy): the result code, then the
+     * paths it found gone; empty when the call failed.
      */
     static QStringList platformTransferRecordings(qint64 id, const QStringList& paths, const QStringList& names,
                                                   const QList<dsd_file_identity_t>& expected, const QString& reference,
-                                                  bool zip);
+                                                  bool zip, int policy);
     /** @brief RecordingExport.progress(): the source bytes written, -1 when transfer @p id is not running. */
     static qint64 platformRecordingTransferProgress(qint64 id);
     static void platformCancelRecordingTransfer(qint64 id);
@@ -728,6 +758,13 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
     /** @brief DiagnosticsShare.clean() on the calling (worker) thread: the diagnostics share copies past their hour go,
      * an older build's among them (issue #800, D10). */
     static void platformCleanDiagnosticsShares();
+    /**
+     * @brief CaptureShare.offer() of @p paths as selected (@p expected) on the Android main thread, not waited for;
+     * @p done gets its answer on @p context's thread (false when it could not be asked). False when nothing was asked,
+     * and then @p done is never called.
+     */
+    static bool platformShareCapture(const QStringList& paths, const QList<dsd_file_identity_t>& expected,
+                                     const QString& title, QObject* context, std::function<void(bool)> done);
     /** @brief RecordingShare.takeFailure(): the oldest share that failed after canShare(), or empty. */
     static QString platformTakeRecordingShareFailure();
     /**

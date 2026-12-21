@@ -2773,10 +2773,10 @@ class ServedHost : public dsd_qt::DecoderHost {
     bool
     beginRecordingTransfer(const QStringList& paths, const QStringList& names,
                            const QList<dsd_file_identity_t>& expected, const QString& reference, bool zip,
-                           const RecordingSelectionToken& token) override {
+                           const RecordingSelectionToken& token, int policy) override {
         transferToken = token;
         if (!zip) {
-            return DecoderHost::beginRecordingTransfer(paths, names, expected, reference, zip, token);
+            return DecoderHost::beginRecordingTransfer(paths, names, expected, reference, zip, token, policy);
         }
         selectedFiles = expected;
         transferred = paths;

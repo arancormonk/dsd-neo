@@ -14,6 +14,7 @@
 #include <QList>
 #include <QMap>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -433,23 +434,64 @@ DecoderHostAndroid::newTransferWorker() {
 bool
 DecoderHostAndroid::beginRecordingTransfer(const QStringList& paths, const QStringList& names,
                                            const QList<dsd_file_identity_t>& expected, const QString& reference,
-                                           bool zip, const RecordingSelectionToken& token) {
+                                           bool zip, const RecordingSelectionToken& token, int policy) {
     if (documentTransfersAborted()) {
         return false;
     }
     const qint64 id = ++g_next_transfer_id;
     m_transfer_id = id;
     m_transfer_total = -1;
-    m_transfer_worker->start([link = m_transfer_link, id, paths, names, expected, reference, zip, token]() {
-        runRecordingTransfer(link, id, paths, names, expected, reference, zip, token);
+    m_transfer_worker->start([link = m_transfer_link, id, paths, names, expected, reference, zip, token, policy]() {
+        runRecordingTransfer(link, id, paths, names, expected, reference, zip, token, policy);
     });
     return true;
+}
+
+DecoderHostAndroid::TransferInputs
+DecoderHostAndroid::checkTransferInputs(const QStringList& paths, const QStringList& names,
+                                        const QList<dsd_file_identity_t>& expected, bool zip) {
+    TransferInputs inputs;
+    inputs.changed = expected.size() != paths.size();
+    for (qsizetype i = 0; i < paths.size() && !inputs.changed; ++i) {
+        // A file that is not the one selected (another size or time, a link, no file) abandons the whole transfer.
+        const RecordingInput input = recordingInputCheck(paths.at(i), expected.at(i));
+        if (input == RecordingInput::Missing) {
+            inputs.missing.append(paths.at(i));
+            continue;
+        }
+        inputs.changed = input == RecordingInput::Changed;
+        inputs.present.append(paths.at(i));
+        inputs.presentFiles.append(expected.at(i));
+        if (zip && i < names.size()) {
+            inputs.presentNames.append(names.at(i));
+        }
+        inputs.total += expected.at(i).size;
+    }
+    return inputs;
+}
+
+/* The result a transfer that never reaches its document ends with, or -1 when it goes on: changed, nothing there,
+   or under the capture pair policy any file not there as selected (both are required). */
+int
+DecoderHostAndroid::inputsRefusal(TransferInputs& inputs, qsizetype named, int policy) {
+    if (inputs.changed) {
+        inputs.missing.append(inputs.present.last()); // looked at again by the store, with the ones gone
+        return TransferChanged;
+    }
+    if (inputs.present.isEmpty()) {
+        return TransferMissing;
+    }
+    if (policy == TransferPolicyCapturePair && inputs.present.size() != named) {
+        return TransferMissing;
+    }
+    return -1;
 }
 
 void
 DecoderHostAndroid::runRecordingTransfer(const std::shared_ptr<TransferLink>& link, qint64 id, const QStringList& paths,
                                          const QStringList& names, const QList<dsd_file_identity_t>& expected,
-                                         const QString& reference, bool zip, const RecordingSelectionToken& token) {
+                                         const QString& reference, bool zip, const RecordingSelectionToken& token,
+                                         int policy) {
     // The worker thread: no QObject state is touched here, only queued back through the link.
     const auto post = [&link](const auto& call) {
         const std::lock_guard<std::mutex> lock(link->mutex);
@@ -458,11 +500,6 @@ DecoderHostAndroid::runRecordingTransfer(const std::shared_ptr<TransferLink>& li
             QMetaObject::invokeMethod(host, [host, call]() { call(host); }, Qt::QueuedConnection);
         }
     };
-    QStringList present;
-    QStringList presentNames;
-    QList<dsd_file_identity_t> presentFiles;
-    QStringList missing;
-    qint64 total = 0;
     // The store read storage again since the selection (a transfer that waited behind another, a share's copy): no
     // file is looked at, and nothing is written.
     if (!token.current()) {
@@ -470,57 +507,43 @@ DecoderHostAndroid::runRecordingTransfer(const std::shared_ptr<TransferLink>& li
         post([id](DecoderHostAndroid* host) { host->endRecordingTransfer(id, TransferChanged, {}); });
         return;
     }
-    bool changed = expected.size() != paths.size();
-    for (qsizetype i = 0; i < paths.size() && !changed; ++i) {
-        // A file that is not the one selected (another size or time, a link, no file) abandons the whole transfer.
-        const RecordingInput input = recordingInputCheck(paths.at(i), expected.at(i));
-        if (input == RecordingInput::Missing) {
-            missing.append(paths.at(i));
-            continue;
-        }
-        changed = input == RecordingInput::Changed;
-        present.append(paths.at(i));
-        presentFiles.append(expected.at(i));
-        if (zip && i < names.size()) {
-            presentNames.append(names.at(i));
-        }
-        total += expected.at(i).size;
-    }
+    TransferInputs inputs = checkTransferInputs(paths, names, expected, zip);
+    const qint64 total = inputs.total;
     post([id, total](DecoderHostAndroid* host) { host->noteRecordingTransferTotal(id, total); });
 
-    int result = TransferMissing;
-    if (changed) {
+    int result = inputsRefusal(inputs, paths.size(), policy);
+    if (result >= 0) {
         platformDiscardPendingDownload(reference); // nothing written: a Download-folder row (#829) goes
-        missing.append(present.last());            // looked at again by the store, with the ones gone
-        result = TransferChanged;
-    } else if (present.isEmpty()) {
-        platformDiscardPendingDownload(reference); // nothing to write: a Download-folder row (#829) goes
     } else if (isContentUri(reference)) {
-        result = transferToDocument(id, present, presentNames, presentFiles, reference, zip, token, missing);
+        result = transferToDocument(id, inputs.present, inputs.presentNames, inputs.presentFiles, reference, zip, token,
+                                    policy, inputs.missing);
     } else if (!zip) {
         // The base host's save, on the link's own abort flag: the host may be gone before it ends.
-        result = saveRecordingToLocalDocument(present.first(), presentFiles.first(), reference, token, &link->aborted,
-                                              missing);
+        result = saveRecordingToLocalDocument(inputs.present.first(), inputs.presentFiles.first(), reference, token,
+                                              &link->aborted, inputs.missing);
     } else {
         platformDiscardPendingDownload(reference);
         result = TransferFailed; // a ZIP goes only into a platform document
     }
+    const QStringList missing = inputs.missing;
     post([id, result, missing](DecoderHostAndroid* host) { host->endRecordingTransfer(id, result, missing); });
 }
 
 int
 DecoderHostAndroid::transferToDocument(qint64 id, const QStringList& paths, const QStringList& names,
                                        const QList<dsd_file_identity_t>& expected, const QString& reference, bool zip,
-                                       const RecordingSelectionToken& token, QStringList& missing) {
+                                       const RecordingSelectionToken& token, int policy, QStringList& missing) {
     QStringList answer;
     {
         const TransferTokenEntry entry(id, token);
-        answer = platformTransferRecordings(id, paths, names, expected, reference, zip);
+        answer = platformTransferRecordings(id, paths, names, expected, reference, zip, policy);
     }
     bool ok = false;
     const int code = answer.isEmpty() ? -1 : answer.first().toInt(&ok);
     missing += answer.mid(1);
-    if (ok && ((code >= TransferDone && code <= TransferMissing) || code == TransferChanged)) {
+    // TooLarge only from a capture pair's ZIP, which RecordingExport stops before it would need Zip64.
+    const bool tooLarge = code == TransferTooLarge && policy == TransferPolicyCapturePair;
+    if (ok && ((code >= TransferDone && code <= TransferMissing) || code == TransferChanged || tooLarge)) {
         return code;
     }
     /* No answer: the JNI call failed, maybe before RecordingExport settled the document. A row it settled is no longer
@@ -627,6 +650,18 @@ DecoderHostAndroid::shareRecordingFile(const QString& path, const QString& title
         }
     });
     return true;
+}
+
+bool
+DecoderHostAndroid::shareCaptureFiles(int selection, const QStringList& paths,
+                                      const QList<dsd_file_identity_t>& expected, const QString& title) {
+    // CaptureShare checks the pair and starts the chooser on the Android main thread; its answer comes back here.
+    const QPointer<DecoderHostAndroid> self(this);
+    return platformShareCapture(paths, expected, title, this, [self, selection](bool shared) {
+        if (self) {
+            self->finishCaptureShare(selection, shared);
+        }
+    });
 }
 
 void
