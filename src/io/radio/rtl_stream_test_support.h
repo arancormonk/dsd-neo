@@ -703,6 +703,10 @@ void rtl_stream_test_set_rate_plan_backend(int backend);
  * there (0, 0: none fail). Set while no stream runs. Returns the designs asked for since the last call. */
 int rtl_stream_test_fail_step_designs(int ok, int failing);
 
+/* The source identity a capture's sidecar records (source_args) for @p source_kind (RTL_STREAM_TEST_SOURCE_*) and @p opts,
+ * into @p out_args of @p out_args_size bytes. */
+void rtl_stream_test_capture_backend_args(const dsd_opts* opts, int source_kind, char* out_args, size_t out_args_size);
+
 /* Run the stream start's device programming for @p center_hz with @p dev as the open device, @p direct_sampling the
  * configured direct sampling mode and @p opts the session options; the stream's own state comes back afterwards. */
 int rtl_stream_test_program_initial_capture(struct rtl_device* dev, const dsd_opts* opts, uint32_t center_hz,
@@ -715,6 +719,7 @@ int rtl_stream_test_program_retune_capture(struct rtl_device* dev, const dsd_opt
 
 /* The stream's radio sources, as rtl_sdr_fm.cpp numbers them (rtl_stream_test_open_radio_capture()). */
 enum {
+    RTL_STREAM_TEST_SOURCE_RTL_TCP = 1,
     RTL_STREAM_TEST_SOURCE_SOAPY = 2,
     RTL_STREAM_TEST_SOURCE_AIRSPY = 4,
 };

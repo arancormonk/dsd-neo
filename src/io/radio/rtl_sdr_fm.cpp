@@ -9505,27 +9505,21 @@ capture_backend_args(const dsd_opts* opts, RadioSourceKind source_kind, char* ou
         return;
     }
     if (source_kind == RADIO_SOURCE_RTL_TCP) {
+        /* The port first, in its own buffer (the safe snprintf wrapper has no sizing call), then as much of the host
+           as fits before it. */
+        char port_text[16];
+        const int port_chars = DSD_SNPRINTF(port_text, sizeof port_text, ":%d", opts->rtltcp_portno);
+        if (port_chars < 0 || (size_t)port_chars >= sizeof port_text || (size_t)port_chars >= out_args_size) {
+            return;
+        }
+        const size_t port_len = (size_t)port_chars;
         const char* host = opts->rtltcp_hostname;
-        size_t host_len = strnlen(host, out_args_size - 1U);
-        int port_chars = DSD_SNPRINTF(NULL, 0, ":%d", opts->rtltcp_portno);
-        if (port_chars < 0) {
-            out_args[0] = '\0';
-            return;
-        }
-        size_t port_len = (size_t)port_chars;
-        if (port_len >= out_args_size) {
-            out_args[0] = '\0';
-            return;
-        }
+        size_t host_len = strnlen(host, sizeof opts->rtltcp_hostname);
         if (host_len > out_args_size - port_len - 1U) {
             host_len = out_args_size - port_len - 1U;
         }
         DSD_MEMCPY(out_args, host, host_len);
-        int written = DSD_SNPRINTF(out_args + host_len, out_args_size - host_len, ":%d", opts->rtltcp_portno);
-        if (written < 0) {
-            out_args[0] = '\0';
-            return;
-        }
+        DSD_MEMCPY(out_args + host_len, port_text, port_len + 1U);
         return;
     }
     if (source_kind == RADIO_SOURCE_AIRSPY) {
@@ -15281,7 +15275,12 @@ test_capture_note_ring_rate(int rc) {
 
 } // namespace
 
-extern "C" int
+extern "C" void
+rtl_stream_test_capture_backend_args(const dsd_opts* opts, int source_kind, char* out_args, size_t out_args_size) {
+    capture_backend_args(opts, (RadioSourceKind)source_kind, out_args, out_args_size);
+}
+
+int
 rtl_stream_test_program_initial_capture(struct rtl_device* dev, const dsd_opts* opts, uint32_t center_hz,
                                         int direct_sampling, rtl_stream_test_capture_result* out) {
     if (!dev || !opts || center_hz == 0U || !out || g_stream) {

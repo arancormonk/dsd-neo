@@ -2146,6 +2146,24 @@ test_soapy_failed_manual_gain_reads_manual(void) {
     rtl_device_test_soapy_gain_device_free(dev);
 }
 
+/* An rtl_tcp capture's sidecar names the server as host:port, and a host too long for the field keeps its port. */
+void
+test_rtl_tcp_capture_names_its_server(void) {
+    auto opts = std::make_unique<dsd_opts>();
+    DSD_MEMSET(opts.get(), 0, sizeof *opts);
+    DSD_SNPRINTF(opts->rtltcp_hostname, sizeof opts->rtltcp_hostname, "%s", "receiver.example");
+    opts->rtltcp_portno = 17940;
+    char args[256];
+    rtl_stream_test_capture_backend_args(opts.get(), RTL_STREAM_TEST_SOURCE_RTL_TCP, args, sizeof args);
+    assert(strcmp(args, "receiver.example:17940") == 0);
+    char small[12];
+    rtl_stream_test_capture_backend_args(opts.get(), RTL_STREAM_TEST_SOURCE_RTL_TCP, small, sizeof small);
+    assert(strcmp(small, "recei:17940") == 0);
+    char tiny[6];
+    rtl_stream_test_capture_backend_args(opts.get(), RTL_STREAM_TEST_SOURCE_RTL_TCP, tiny, sizeof tiny);
+    assert(tiny[0] == '\0');
+}
+
 } // namespace
 
 int
@@ -2212,6 +2230,7 @@ main(int argc, char** argv) {
         {"soapy_failed_manual_gain_reads_manual", test_soapy_failed_manual_gain_reads_manual},
         {"capture_format_auto", test_capture_format_auto_takes_native},
         {"soapy_capture_runs_cf32", test_soapy_capture_runs_cf32},
+        {"rtl_tcp_capture_names_its_server", test_rtl_tcp_capture_names_its_server},
     };
 
     /* An argument runs that case alone. */
