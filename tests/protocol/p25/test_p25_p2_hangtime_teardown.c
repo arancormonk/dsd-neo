@@ -121,21 +121,70 @@ begin(void) {
 }
 
 static void
-deliver(p25_sm_event_t ev) {
-    p25_sm_event(sm(), g_opts, g_state, &ev);
+deliver(const p25_sm_event_t* ev) {
+    p25_sm_event(sm(), g_opts, g_state, ev);
+}
+
+/* One sender for each event the cases build in place, with its constructor's arguments. */
+static void
+send_group_grant(int channel, long freq_hz, int tg, int src, int svc_bits) {
+    const p25_sm_event_t ev = p25_sm_ev_group_grant(channel, freq_hz, tg, src, svc_bits);
+    deliver(&ev);
+}
+
+static void
+send_group_grant_update(int channel, long freq_hz, int tg, int src, int svc_bits) {
+    const p25_sm_event_t ev = p25_sm_ev_group_grant_update(channel, freq_hz, tg, src, svc_bits);
+    deliver(&ev);
+}
+
+static void
+send_indiv_grant(int channel, long freq_hz, int dst, int src, int svc_bits) {
+    const p25_sm_event_t ev = p25_sm_ev_indiv_grant(channel, freq_hz, dst, src, svc_bits);
+    deliver(&ev);
+}
+
+static void
+send_ptt_call(int slot, int tg, int dst, int src, int is_group, int svc_bits) {
+    const p25_sm_event_t ev = p25_sm_ev_ptt_call(slot, tg, dst, src, is_group, svc_bits);
+    deliver(&ev);
+}
+
+static void
+send_active_call(int slot, int tg, int dst, int src, int is_group, int svc_bits) {
+    const p25_sm_event_t ev = p25_sm_ev_active_call(slot, tg, dst, src, is_group, svc_bits);
+    deliver(&ev);
+}
+
+static void
+send_facch_end_call_at(int slot, int tg, int src, double observed_m) {
+    const p25_sm_event_t ev = p25_sm_ev_facch_end_call_at(slot, tg, src, observed_m);
+    deliver(&ev);
+}
+
+static void
+send_hangtime(int slot) {
+    const p25_sm_event_t ev = p25_sm_ev_hangtime(slot);
+    deliver(&ev);
+}
+
+static void
+send_idle(int slot) {
+    const p25_sm_event_t ev = p25_sm_ev_idle(slot);
+    deliver(&ev);
 }
 
 /* A followed group call on @p slot: its grant and its MAC_PTT. */
 static void
 follow_call(int slot, int tg, int src) {
-    deliver(p25_sm_ev_group_grant(slot ? CH_SLOT1 : CH_SLOT0, VC_FREQ_HZ, tg, src, 0));
-    deliver(p25_sm_ev_ptt_call(slot, tg, 0, src, 1, 0));
+    send_group_grant(slot ? CH_SLOT1 : CH_SLOT0, VC_FREQ_HZ, tg, src, 0);
+    send_ptt_call(slot, tg, 0, src, 1, 0);
 }
 
 /* The source-less update a site repeats for the slot's own call in its hangtime signalling. */
 static void
 update_svc(int slot, int tg, int svc) {
-    deliver(p25_sm_ev_group_grant_update(slot ? CH_SLOT1 : CH_SLOT0, VC_FREQ_HZ, tg, 0, svc));
+    send_group_grant_update(slot ? CH_SLOT1 : CH_SLOT0, VC_FREQ_HZ, tg, 0, svc);
 }
 
 static void
@@ -152,14 +201,14 @@ hangtime(int tg0, int tg1, uint64_t ms, int updates) {
     for (uint64_t i = 0; i < 3U; i++) {
         if (tg0 > 0) {
             at_ms(ms + (30U * i));
-            deliver(p25_sm_ev_hangtime(0));
+            send_hangtime(0);
             if ((updates & UPDATES_SLOT0) != 0) {
                 update(0, tg0);
             }
         }
         if (tg1 > 0) {
             at_ms(ms + (30U * i) + 10U);
-            deliver(p25_sm_ev_hangtime(1));
+            send_hangtime(1);
             if ((updates & UPDATES_SLOT1) != 0) {
                 update(1, tg1);
             }
@@ -170,7 +219,7 @@ hangtime(int tg0, int tg1, uint64_t ms, int updates) {
 /* A FACCH MAC_END_PTT observed now. */
 static void
 facch_end(int slot, int tg, int src) {
-    deliver(p25_sm_ev_facch_end_call_at(slot, tg, src, dsd_decode_now_mono_s()));
+    send_facch_end_call_at(slot, tg, src, dsd_decode_now_mono_s());
 }
 
 /* A live call for (@p tg, @p src) of @p kind opened on @p slot in the call store alone: the machine sees no voice
@@ -410,7 +459,7 @@ case_end_observed_before_a_grant(void) {
     const double before_grant_m = dsd_decode_now_mono_s();
     at_ms(640U);
     update(0, 1000);
-    deliver(p25_sm_ev_facch_end_call_at(0, 1000, NET_ADDRESS, before_grant_m));
+    send_facch_end_call_at(0, 1000, NET_ADDRESS, before_grant_m);
     fail |= expect("an END observed before the slot's last grant is not counted", tuned() && record(0) == 0);
     at_ms(660U);
     facch_end(0, 1000, NET_ADDRESS);
@@ -431,7 +480,7 @@ case_end_observed_before_the_counted_one(void) {
     const double earlier_m = dsd_decode_now_mono_s();
     at_ms(1500U);
     facch_end(0, 1000, NET_ADDRESS);
-    deliver(p25_sm_ev_facch_end_call_at(0, 1000, NET_ADDRESS, earlier_m));
+    send_facch_end_call_at(0, 1000, NET_ADDRESS, earlier_m);
     fail |= expect("an END observed before the counted one is ignored",
                    tuned() && record(0) == 1 && same_reading(sm()->slots[0].closed_tx.end_m, dsd_decode_now_mono_s()));
     at_ms(1560U);
@@ -532,7 +581,7 @@ case_companion_idle_gap_open(void) {
     follow_call(0, 1000, 123);
     follow_call(1, 2000, 456);
     at_ms(100U);
-    deliver(p25_sm_ev_idle(1));
+    send_idle(1);
     hangtime(1000, 0, 110U, UPDATES_SLOT0);
     end_pair(0, 1000, 1500U);
     fail |= expect("a companion's open gap keeps the carrier", tuned() && !assigned(0) && assigned(1));
@@ -550,9 +599,9 @@ case_companion_gap_closed(int live_in_call_store) {
     follow_call(0, 1000, 123);
     follow_call(1, 2000, 456);
     at_ms(100U);
-    deliver(p25_sm_ev_idle(1));
+    send_idle(1);
     at_ms(900U);
-    deliver(p25_sm_ev_hangtime(0));
+    send_hangtime(0);
     at_ms(1500U);
     facch_end(0, 1000, NET_ADDRESS);
     if (live_in_call_store) {
@@ -577,9 +626,9 @@ case_second_end_after_the_companion_stopped(void) {
     at_ms(1560U);
     const double second_end_m = dsd_decode_now_mono_s();
     at_ms(1570U);
-    deliver(p25_sm_ev_idle(1));
+    send_idle(1);
     at_ms(1580U);
-    deliver(p25_sm_ev_facch_end_call_at(0, 1000, NET_ADDRESS, second_end_m));
+    send_facch_end_call_at(0, 1000, NET_ADDRESS, second_end_m);
     return expect("a second END handed over after the companion stopped keeps the carrier", tuned() && !assigned(0));
 }
 
@@ -599,7 +648,7 @@ case_companion_granted_between_the_ends(void) {
     at_ms(1500U);
     facch_end(0, 1000, NET_ADDRESS);
     at_ms(1530U);
-    deliver(p25_sm_ev_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 456, 0));
+    send_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 456, 0);
     at_ms(1560U);
     facch_end(0, 1000, NET_ADDRESS);
     return expect("a companion granted between the ENDs keeps the carrier", tuned() && assigned(1) && !assigned(0));
@@ -625,7 +674,7 @@ case_companion_granted_at_its_stop_reading(void) {
     at_ms(400U);
     facch_end(0, 1000, NET_ADDRESS);
     at_ms(430U);
-    deliver(p25_sm_ev_idle(1));
+    send_idle(1);
     update(1, 2000);
     at_ms(460U);
     facch_end(0, 1000, NET_ADDRESS);
@@ -664,7 +713,7 @@ case_moved_call_leaves_no_service_options(void) {
     follow_call(0, 1000, 123);
     g_state->dmr_so = 0x40;
     at_ms(100U);
-    deliver(p25_sm_ev_group_grant(CH_SLOT1, VC_FREQ_HZ, 1000, 123, 0));
+    send_group_grant(CH_SLOT1, VC_FREQ_HZ, 1000, 123, 0);
     fail |= expect("the call moved to slot 1", tuned() && assigned(1) && !assigned(0));
     fail |= expect("the slot it left keeps no service options", g_state->dmr_so == 0U);
     return fail;
@@ -679,7 +728,8 @@ case_reply_after_a_lone_end(int named) {
     at_ms(1500U);
     facch_end(0, 1000, NET_ADDRESS);
     at_ms(1800U);
-    deliver(named ? p25_sm_ev_active_call(0, 1000, 0, 789, 1, 0) : p25_sm_ev_active(0));
+    const p25_sm_event_t reply = named ? p25_sm_ev_active_call(0, 1000, 0, 789, 1, 0) : p25_sm_ev_active(0);
+    deliver(&reply);
     fail |=
         expect("a reply after a lone END reopens the slot", tuned() && sm()->slots[0].voice_active && record(0) == -1);
     at_ms(1860U);
@@ -695,7 +745,7 @@ case_idle_boundary(void) {
     begin();
     follow_call(0, 1000, 123);
     at_ms(100U);
-    deliver(p25_sm_ev_idle(0));
+    send_idle(0);
     fail |= expect("MAC_IDLE leaves no record", record(0) == -1);
     end_pair(0, 1000, 200U);
     fail |= expect("an END pair after a MAC_IDLE boundary keeps the carrier", tuned() && assigned(0));
@@ -724,7 +774,7 @@ static int
 case_never_followed(void) {
     int fail = 0;
     begin();
-    deliver(p25_sm_ev_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, 0));
+    send_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, 0);
     hangtime(1000, 0, 100U, UPDATES_SLOT0);
     fail |= expect("a hangtime with no followed transmission leaves no record", record(0) == -1);
     end_pair(0, 1000, 1500U);
@@ -743,13 +793,13 @@ case_lapsed_follow_granted_again(void) {
     hangtime(1000, 0, 100U, UPDATES_NONE);
     for (uint64_t ms = 300U; ms <= 2700U; ms += 300U) {
         at_ms(ms);
-        deliver(p25_sm_ev_active_call(1, 2000, 0, 456, 1, 0));
+        send_active_call(1, 2000, 0, 456, 1, 0);
     }
     at_ms(2800U);
     update(0, 1000);
     fail |= expect("an update after a lapsed follow clears the record", record(0) == -1 && assigned(0));
     at_ms(2900U);
-    deliver(p25_sm_ev_idle(1));
+    send_idle(1);
     end_pair(0, 1000, 5000U);
     fail |= expect("ENDs after a lapsed follow was granted again keep the carrier", tuned() && assigned(0));
     return fail;
@@ -764,10 +814,10 @@ case_assignment_after_hangtime(int via_repeat) {
     slot0_call_in_hangtime(1);
     if (via_repeat) {
         at_ms(1300U);
-        deliver(p25_sm_ev_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 456, 0));
+        send_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 456, 0);
     }
     at_ms(1400U);
-    deliver(p25_sm_ev_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, via_repeat ? 0 : 789, 0));
+    send_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, via_repeat ? 0 : 789, 0);
     fail |= expect("an assignment after the hangtime clears the record", record(0) == -1 && assigned(0));
     end_pair(0, 1000, 1500U);
     fail |= expect("ENDs after a new assignment of the talkgroup keep the carrier", tuned() && assigned(0));
@@ -780,7 +830,7 @@ case_update_naming_a_talker(void) {
     int fail = 0;
     slot0_call_in_hangtime(1);
     at_ms(1400U);
-    deliver(p25_sm_ev_group_grant_update(CH_SLOT0, VC_FREQ_HZ, 1000, 789, P25_SM_SVC_UNKNOWN));
+    send_group_grant_update(CH_SLOT0, VC_FREQ_HZ, 1000, 789, P25_SM_SVC_UNKNOWN);
     fail |= expect("an update naming a talker clears the record", record(0) == -1 && assigned(0));
     end_pair(0, 1000, 1500U);
     fail |= expect("ENDs after an update naming a talker keep the carrier", tuned() && assigned(0));
@@ -808,13 +858,14 @@ case_individual_call(int kind) {
     int fail = 0;
     begin();
     g_opts->trunk_tune_private_calls = 1;
-    deliver(p25_sm_ev_indiv_grant(CH_SLOT0, VC_FREQ_HZ, 700, kind == CALL_TELEPHONE ? 0 : 123, 0));
-    deliver(kind == CALL_TELEPHONE ? p25_sm_ev_active_call_source_absent(0, 0, 700, 0, 0)
-                                   : p25_sm_ev_ptt_call(0, 0, 700, 123, 0, 0));
+    send_indiv_grant(CH_SLOT0, VC_FREQ_HZ, 700, kind == CALL_TELEPHONE ? 0 : 123, 0);
+    const p25_sm_event_t voice = kind == CALL_TELEPHONE ? p25_sm_ev_active_call_source_absent(0, 0, 700, 0, 0)
+                                                        : p25_sm_ev_ptt_call(0, 0, 700, 123, 0, 0);
+    deliver(&voice);
     fail |= expect("the individual call is followed", tuned() && sm()->slots[0].voice_active);
     for (uint64_t i = 0; i < 3U; i++) {
         at_ms(100U + (30U * i));
-        deliver(p25_sm_ev_hangtime(0));
+        send_hangtime(0);
     }
     fail |= expect("an individual call's hangtime leaves no record", record(0) == -1);
     end_pair(0, kind == CALL_UNIT_TO_UNIT_GROUP_FIELD ? 1000 : 0, 1500U);
@@ -888,7 +939,7 @@ case_checking_start_clears_the_record(void) {
     g_state->p2_cc_verified = 0U;
     g_state->p2_proven_nac = -1;
     at_ms(1200U);
-    deliver(p25_sm_ev_ptt_call(0, 1000, 0, 789, 1, 0));
+    send_ptt_call(0, 1000, 0, 789, 1, 0);
     fail |= expect("a start the policy is still checking clears the record",
                    record(0) == -1 && !sm()->slots[0].voice_active);
     return fail;
@@ -989,7 +1040,7 @@ case_companion_idle_keeps_its_grant(int inside_its_hangtime) {
                    assigned(1) && !sm()->slots[1].voice_active && sm()->slots[1].grant_seq != seq_before
                        && sm()->slots[1].acquire_ended == 1);
     at_ms(inside_its_hangtime ? 300U : 900U);
-    deliver(p25_sm_ev_hangtime(0));
+    send_hangtime(0);
     end_pair(0, 1000, inside_its_hangtime ? 600U : 1500U);
     if (inside_its_hangtime) {
         return fail
@@ -1008,9 +1059,9 @@ case_companion_classifying(void) {
     follow_call(0, 1000, 123);
     follow_call(1, 2000, 456);
     at_ms(100U);
-    deliver(p25_sm_ev_idle(1));
+    send_idle(1);
     at_ms(900U);
-    deliver(p25_sm_ev_hangtime(0));
+    send_hangtime(0);
     at_ms(1400U);
     p25_sm_emit_crypto_pending(g_opts, g_state, 1);
     fail |=
@@ -1046,7 +1097,7 @@ case_update_after_the_conversation(void) {
     hangtime(1000, 0, 100U, UPDATES_SLOT0);
     for (uint64_t ms = 300U; ms <= 9900U; ms += 300U) {
         at_ms(ms);
-        deliver(p25_sm_ev_active_call(1, 2000, 0, 456, 1, 0));
+        send_active_call(1, 2000, 0, 456, 1, 0);
     }
     fail |= expect("the record outlived the hangtime while its wait stood", record(0) == 0);
     at_ms(10000U);
@@ -1065,7 +1116,7 @@ case_mac_released_grant_on_the_companion(void) {
     begin();
     follow_call(0, 1000, 123);
     at_ms(50U);
-    deliver(p25_sm_ev_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 456, 0));
+    send_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 456, 0);
     at_ms(100U);
     p25_sm_emit_mac_release(g_opts, g_state, 1, dsd_decode_now_mono_s());
     fail |= expect("the companion's grant stands, its wait ended", assigned(1) && sm()->slots[1].acquire_ended == 1);
@@ -1082,10 +1133,10 @@ case_continuous_updates_past_both_timers(void) {
     begin_with_timers(1.0f, 1.0);
     follow_call(0, 1000, 123);
     at_ms(100U);
-    deliver(p25_sm_ev_hangtime(0));
+    send_hangtime(0);
     for (uint64_t ms = 100U; ms <= 1600U; ms += 120U) {
         at_ms(ms);
-        deliver(p25_sm_ev_hangtime(0));
+        send_hangtime(0);
         update(0, 1000);
     }
     fail |= expect("the record outlives both timers through continuous updates", record(0) == 0);
@@ -1144,13 +1195,13 @@ case_fresh_companion_assignment_keeps_an_old_wait(void) {
     follow_call(0, 1000, 123);
     follow_call(1, 2000, 456);
     at_ms(100U);
-    deliver(p25_sm_ev_hangtime(1));
+    send_hangtime(1);
     update(1, 2000);
     const double wait_m = sm()->slots[1].acquire_since_m;
     voice_activity(0, 200U, 5000U);
     hangtime(1000, 0, 5100U, UPDATES_SLOT0);
     at_ms(6400U);
-    deliver(p25_sm_ev_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 789, 0));
+    send_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 789, 0);
     fail |= expect("the fresh assignment keeps the old wait's start",
                    assigned(1) && sm()->slots[1].acquire_ended == 0
                        && same_reading(sm()->slots[1].acquire_since_m, wait_m));
@@ -1191,7 +1242,7 @@ case_zero_hangtime_waits_on_the_closing_update(int later_reading) {
     begin_with_hangtime(0.0f);
     follow_call(0, 1000, 123);
     at_ms(100U);
-    deliver(p25_sm_ev_hangtime(0));
+    send_hangtime(0);
     at_ms(later_reading ? 101U : 100U);
     update(0, 1000);
     tick();
@@ -1208,8 +1259,8 @@ static int
 case_clear_call_then_encrypted_options(void) {
     int fail = 0;
     begin();
-    deliver(p25_sm_ev_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, P25_SM_SVC_UNKNOWN));
-    deliver(p25_sm_ev_ptt_call(0, 1000, 0, 123, 1, P25_SM_SVC_UNKNOWN));
+    send_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, P25_SM_SVC_UNKNOWN);
+    send_ptt_call(0, 1000, 0, 123, 1, P25_SM_SVC_UNKNOWN);
     // The MAC_PTT's ESS resolves the call clear after its start was held for the classification; the next voice burst
     // starts it.
     fail |=
@@ -1235,8 +1286,8 @@ case_unclassified_call_then_named_options(void) {
     int fail = 0;
     begin();
     g_opts->trunk_tune_enc_calls = 1;
-    deliver(p25_sm_ev_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, P25_SM_SVC_UNKNOWN));
-    deliver(p25_sm_ev_ptt_call(0, 1000, 0, 123, 1, P25_SM_SVC_UNKNOWN));
+    send_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, P25_SM_SVC_UNKNOWN);
+    send_ptt_call(0, 1000, 0, 123, 1, P25_SM_SVC_UNKNOWN);
     hangtime(1000, 0, 100U, UPDATES_SLOT0);
     const uint8_t crypto = sm()->slots[0].closed_tx.crypto;
     fail |= expect(
@@ -1257,12 +1308,12 @@ case_encrypted_call_keeps_its_record(void) {
     int fail = 0;
     begin();
     g_opts->trunk_tune_enc_calls = 1;
-    deliver(p25_sm_ev_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, 0x40));
-    deliver(p25_sm_ev_ptt_call(0, 1000, 0, 123, 1, 0x40));
+    send_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, 0x40);
+    send_ptt_call(0, 1000, 0, 123, 1, 0x40);
     (void)p25_crypto_resolve(g_opts, g_state, DSD_P25_CRYPTO_PHASE2, 0, 0x84, 0x1234, 0x1122334455667788ULL, 1000);
     for (uint64_t i = 0; i < 3U; i++) {
         at_ms(100U + (30U * i));
-        deliver(p25_sm_ev_hangtime(0));
+        send_hangtime(0);
         update_svc(0, 1000, 0x40);
     }
     fail |= expect("the record of the encrypted transmission stands",
@@ -1283,8 +1334,8 @@ case_clear_override_call_keeps_its_record(void) {
     p25_patch_set_kas(g_state, 1900, 0, 0x84, 1);
     p25_sm_event_t grant = p25_sm_ev_group_grant(CH_SLOT0, VC_FREQ_HZ, 1900, 123, 0x40);
     grant.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
-    deliver(grant);
-    deliver(p25_sm_ev_ptt_call(0, 1900, 0, 123, 1, P25_SM_SVC_UNKNOWN));
+    deliver(&grant);
+    send_ptt_call(0, 1900, 0, 123, 1, P25_SM_SVC_UNKNOWN);
     fail |= expect("the regroup call is followed under its override",
                    sm()->slots[0].voice_active && sm()->slots[0].enc_override_clear == 1);
     hangtime(1900, 0, 100U, UPDATES_SLOT0);
