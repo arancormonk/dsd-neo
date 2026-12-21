@@ -35,7 +35,13 @@ object CaptureShare {
     private const val TAG = "dsd-neo"
 
     /** The folder beside "Call recordings" in each root. Must match CaptureStore::kFolder and captures_paths.xml. */
-    const val FOLDER = "I-Q captures"
+    const val FOLDER = "IQ-captures"
+
+    /**
+     * The folder an earlier build made there, still listed by the capture store and so shared from too. Must match
+     * CaptureStore::kLegacyFolder and captures_paths.xml.
+     */
+    const val LEGACY_FOLDER = "I-Q captures"
 
     /** The provider's authority after the package name, as in AndroidManifest.xml. */
     const val AUTHORITY_SUFFIX = ".captures"
@@ -44,7 +50,7 @@ object CaptureShare {
     private val CAPTURE_FOLDER = Regex("^\\d{8}-\\d{6}Z-\\d{1,9}$")
     private val DATA_FILE = Regex("^dsdneo_\\d{8}_\\d{6}Z\\.iq$")
 
-    /** The capture roots, preferred first: shared storage, then internal storage. */
+    /** The capture roots, as the capture store lists them: each storage's capture folder, then the earlier build's. */
     fun roots(context: Context): Array<String> = rootFolders(context).map(File::getPath).toTypedArray()
 
     /**
@@ -138,5 +144,8 @@ object CaptureShare {
             stat.st_mtim.tv_nsec == selected[index * 3 + 2]
     }
 
-    private fun rootFolders(context: Context): List<File> = RecordingShare.baseFolders(context).map { File(it, FOLDER) }
+    private fun rootFolders(context: Context): List<File> {
+        val bases = RecordingShare.baseFolders(context)
+        return bases.map { File(it, FOLDER) } + bases.map { File(it, LEGACY_FOLDER) }
+    }
 }

@@ -447,7 +447,8 @@ def recordings_provider_contract():
 
 
 def captures_provider_contract():
-    """#940: the captures' own provider serves the two "I-Q captures" folders beside the recording roots, read-only,
+    """#940: the captures' own provider serves the "IQ-captures" folders (and an earlier build's "I-Q captures") beside
+    the recording roots, read-only,
     and no more; the recordings provider's list stays as it is (recordings_provider_contract())."""
     package = REPO / "android/package"
     try:
@@ -472,14 +473,23 @@ def captures_provider_contract():
     if sum("@xml/captures_paths" in p for p in providers) != 1:
         return "AndroidManifest.xml: only the captures provider may serve res/xml/captures_paths.xml"
     entries = re.findall(r"<([\w-]+)\s+name=\"(\w+)\"\s+path=\"([^\"]*)\"\s*/>", paths)
-    served = [("external-files-path", "external", "I-Q captures/"), ("files-path", "internal", "I-Q captures/")]
+    served = [
+        ("external-files-path", "external", "IQ-captures/"),
+        ("external-files-path", "externalLegacy", "I-Q captures/"),
+        ("files-path", "internal", "IQ-captures/"),
+        ("files-path", "internalLegacy", "I-Q captures/"),
+    ]
     # Every element, so one the entry pattern does not read (another attribute order, a root-path) still fails.
     elements = re.findall(r"<([\w-]+)\b", re.sub(r"<!--.*?-->", "", paths, flags=re.S))
-    if sorted(entries) != served or sorted(elements) != ["external-files-path", "files-path", "paths"]:
-        return f"res/xml/captures_paths.xml: only the two I-Q captures folders may be served, not {entries}"
-    if 'const val FOLDER = "I-Q captures"' not in share or 'const val AUTHORITY_SUFFIX = ".captures"' not in share:
-        return f"{APP_SOURCES / 'CaptureShare.kt'}: FOLDER and AUTHORITY_SUFFIX must match the provider"
-    if 'kFolder = "I-Q captures"' not in store:
+    if sorted(entries) != served or sorted(elements) != sorted([kind for kind, _, _ in served] + ["paths"]):
+        return f"res/xml/captures_paths.xml: only the capture folders may be served, not {entries}"
+    if (
+        'const val FOLDER = "IQ-captures"' not in share
+        or 'const val LEGACY_FOLDER = "I-Q captures"' not in share
+        or 'const val AUTHORITY_SUFFIX = ".captures"' not in share
+    ):
+        return f"{APP_SOURCES / 'CaptureShare.kt'}: FOLDER, LEGACY_FOLDER and AUTHORITY_SUFFIX must match the provider"
+    if 'kFolder = "IQ-captures"' not in store or 'kLegacyFolder = "I-Q captures"' not in store:
         return "src/ui/qt/capture_store.h: the capture store's folder must be the one the provider serves"
     if "FLAG_GRANT_WRITE_URI_PERMISSION" in share:
         return f"{APP_SOURCES / 'CaptureShare.kt'}: a share grants read access only"

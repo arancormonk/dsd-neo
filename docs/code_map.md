@@ -23948,7 +23948,8 @@ Qt Quick frontend (`src/ui/qt`):
     continuation) checks the pair again (names, regular files, no links, a capture folder directly inside a capture
     root, the selected size and time) and sends `ACTION_SEND_MULTIPLE` with both URIs in `EXTRA_STREAM` and the
     `ClipData`, read grant only, no copy, through `CapturesProvider` (`${applicationId}.captures`,
-    `res/xml/captures_paths.xml`: the two "I-Q captures" folders only). Delete stays allowed after; a late open fails.
+    `res/xml/captures_paths.xml`: the two "IQ-captures" folders and an earlier build's "I-Q captures" beside them, and
+    nothing else). Delete stays allowed after; a late open fails.
   - Tests: `UI_QT_CAPTURE_STORE`, `APP_CONTROL_IQ_CAPTURE_CHECK`, `UI_QT_SESSION_ARGS` (`test_capture_*`),
     `UI_QT_REPLAY_STORE` (`test_capture_pick_refused`), `UI_QT_METRICS_MODEL` (`test_iq_capture_snapshot`),
     `UI_QT_PERSISTENCE` (`capture/maxMb`), `UI_QT_QML_IQ_RECORDER`, `UI_QT_QML_RADIO_IQ_RECORD`,

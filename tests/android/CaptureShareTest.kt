@@ -43,11 +43,16 @@ private fun offeredFile(uri: Uri): File = File(uri.toString().removePrefix("cont
 
 private fun rootsAreBesideTheRecordingRoots() {
     val roots = CaptureShare.roots(App(sharedFiles)).toList()
-    check(roots == listOf(File(sharedFiles, "I-Q captures").path, File(scratch, "internal/files/I-Q captures").path)) {
-        "shared storage first, internal storage last, beside Call recordings: $roots"
+    check(roots == listOf(
+        File(sharedFiles, "IQ-captures").path,
+        File(scratch, "internal/files/IQ-captures").path,
+        File(sharedFiles, "I-Q captures").path,
+        File(scratch, "internal/files/I-Q captures").path,
+    )) {
+        "shared storage first, internal storage next, beside Call recordings, then the earlier build's folders: $roots"
     }
     val recordings = RecordingShare.roots(App(sharedFiles)).map { File(it).parent }
-    check(roots.map { File(it).parent } == recordings) { "the same folders as the call recordings: $recordings" }
+    check(roots.map { File(it).parent } == recordings + recordings) { "the same folders as the call recordings: $recordings" }
 }
 
 private fun aShareOffersBothFilesReadOnlyWithoutACopy() {
@@ -81,6 +86,8 @@ private fun aShareOffersBothFilesReadOnlyWithoutACopy() {
 
     val internal = capture(roots[1])
     check(CaptureShare.offer(app, internal, selected(internal), "I/Q capture")) { "a capture in internal storage too" }
+    val legacy = capture(roots[2])
+    check(CaptureShare.offer(app, legacy, selected(legacy), "I/Q capture")) { "and one an earlier build left in I-Q captures" }
 }
 
 private fun anythingButTheSelectedPairIsRefused() {
@@ -98,7 +105,7 @@ private fun anythingButTheSelectedPairIsRefused() {
     case("a folder that is no capture folder", capture(roots[0], "holiday"))
     case("the files swapped", good.reversedArray())
     case("one file", arrayOf(good[0]), selected(good).copyOf(3))
-    case("a relative path", arrayOf("I-Q captures/x/dsdneo_20261220_101500Z.iq", "I-Q captures/x/dsdneo_20261220_101500Z.iq.json"), LongArray(6))
+    case("a relative path", arrayOf("IQ-captures/x/dsdneo_20261220_101500Z.iq", "IQ-captures/x/dsdneo_20261220_101500Z.iq.json"), LongArray(6))
     val stale = capture(roots[0])
     val staleSelected = selected(stale)
     File(stale[0]).writeBytes(ByteArray(4001))
