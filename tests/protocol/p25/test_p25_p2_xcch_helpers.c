@@ -652,6 +652,18 @@ p25p2_retune_token_changed(const p25p2_retune_token* since) {
     return since && since->frame_reset_generation != g_retune_epoch;
 }
 
+/* As p25p2_retune.c does: the slot's ESS-B collection is empty (a carrier change's stale mark stays) and its count
+   starts over. */
+void
+p25p2_ess_b_forget_slot(dsd_state* state, int slot) {
+    if (state && slot >= 0 && slot <= 1) {
+        if (state->p25_p2_ess_b_stale[slot] != DSD_P25P2_ESS_B_STALE) {
+            state->p25_p2_ess_b_stale[slot] = DSD_P25P2_ESS_B_EMPTY;
+        }
+        state->fourv_counter[slot] = 0;
+    }
+}
+
 static void
 reset_stubs(void) {
     g_vpdu_phase = -1;

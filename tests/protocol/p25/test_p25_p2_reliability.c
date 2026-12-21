@@ -668,6 +668,8 @@ set_ess_payload_bits(dsd_state* state, int slot, int algid, int keyid, uint64_t 
     for (int i = 0; i < 64; i++) {
         state->ess_b[slot][32 + i] = (int)((essb_hex2 >> (63 - i)) & 1U);
     }
+    // As the 4V bursts' collection leaves it: the slot is no longer stale (a 2V consumes what it decoded).
+    state->p25_p2_ess_b_stale[slot] = 0U;
 }
 
 static int
@@ -993,6 +995,48 @@ test_ess_decode_failure_refreshes_existing_crypto_state(void) {
     printf("FAIL (err=%u ok=%u lfsrp=%d lfsr128=%d)\n", state.p25_p2_rs_ess_err, state.p25_p2_rs_ess_ok, g_lfsrp_calls,
            g_lfsr128_calls);
     return 1;
+}
+
+/* A superframe whose four 4V bursts were all lost leaves its 2V nothing fresh to decode: the previous 2V used the
+   collection. For an ongoing decryptable call that 2V still steps the call's crypto sync as a failed decode does, so
+   two such 2Vs in a row step it twice; neither decodes the old fragments. */
+static int
+test_ess_empty_collection_still_refreshes(void) {
+    printf("Test 17b: a 2V with no fresh ESS-B still refreshes the crypto state... ");
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        printf("FAIL (alloc)\n");
+        return 1;
+    }
+    prepare_ess_soft_inputs(state);
+    reset_ess_stubs();
+    set_p25p2_threshold(64);
+    state->currentslot = 0;
+    state->payload_algid = 0x81;
+    state->payload_keyid = 0x2468;
+    state->payload_miP = 0x1122334455667788ULL;
+    state->R = 0x0102030405060708ULL;
+    state->p25_crypto_state[0] = DSD_P25_CRYPTO_DECRYPTABLE;
+    state->p25_p2_audio_allowed[0] = 1;
+    g_ess_hard_rc = -1;
+    g_ess_soft_min_success = -1;
+
+    p25p2_process_ess(opts, state, 0);
+    p25p2_process_ess(opts, state, 0);
+
+    int rc = 0;
+    rc |= expect_int("two 2Vs step the crypto sync twice", g_lfsrp_calls, 2);
+    rc |= expect_int("two 2Vs count two failed decodes", (int)state->p25_p2_rs_ess_err, 2);
+    rc |= expect_int("neither decodes", (int)state->p25_p2_rs_ess_ok, 0);
+    rc |= expect_int("the call stays decryptable", state->p25_crypto_state[0], DSD_P25_CRYPTO_DECRYPTABLE);
+    printf(rc == 0 ? "PASS\n" : "FAIL\n");
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
 }
 
 static int
@@ -2908,6 +2952,7 @@ main(void) {
     failures += test_ess_opens_audio_gate_for_every_burst_hint();
     failures += test_ess_allow_list_blocks_clear_audio_gate();
     failures += test_ess_decode_failure_refreshes_existing_crypto_state();
+    failures += test_ess_empty_collection_still_refreshes();
     failures += test_ess_decode_failure_refreshes_existing_aes_state();
     failures += test_facchc_success_routes_opcode_and_counters();
     failures += test_facchc_failure_preserves_mac_and_counts_error();

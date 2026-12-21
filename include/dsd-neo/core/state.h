@@ -1633,6 +1633,15 @@ typedef struct {
     uint8_t open;            /* a header or communications frame laid out its payload; a terminator ends the chain */
 } dsd_ysf_frame_chain;
 
+/* What a slot's ESS_B collection (dsd_state::p25_p2_ess_b_stale) is to its next 2V burst. */
+enum {
+    DSD_P25P2_ESS_B_FRESH = 0, /* fragments the slot's 4V bursts collected for the transmission on the air */
+    DSD_P25P2_ESS_B_STALE = 1, /* the carrier was left (issue #575): the 2V decodes no ESS and steps nothing */
+    DSD_P25P2_ESS_B_EMPTY = 2, /* none of the transmission on the air: a 2V used them, or a MAC PDU closed a
+                                  transmission, and no 4V came since. The 2V decodes none of them, and steps the crypto
+                                  sync as a failed decode does */
+};
+
 struct dsd_state {
     int* dibit_buf;
     int* dibit_buf_p;
@@ -2820,8 +2829,10 @@ struct dsd_state {
     int ess_b[2][96];       //external storage for ESS_B fragments
     int16_t ess_b_llr[2][96];
     int fourv_counter[2]; //external reference counter for ESS_B fragment collection
-    /* The slot's ESS_B is the carrier left's (issue #575): set by p25p2_frame_forget_carrier(), cleared when the slot's
-       next 4V burst collects a fragment. A 2V burst decodes no ESS while it is set. */
+    /* What the slot's ESS_B collection is to its next 2V burst (DSD_P25P2_ESS_B_*): fresh once a 4V burst collects a
+       fragment; empty once a 2V used it, or a MAC PDU closed the slot's transmission (MAC_END_PTT, MAC_IDLE,
+       MAC_HANGTIME, a MAC Release); stale once the carrier is left (issue #575, p25p2_frame_forget_carrier()), until
+       the new carrier's first 4V. */
     uint8_t p25_p2_ess_b_stale[2];
     int p2_is_lcch; //flag to tell us when a frame is lcch and not sacch
     /* Slots (bit 0: slot 0, bit 1: slot 1) whose call a MAC Release in the MAC PDU being dispatched ended: the PDU's

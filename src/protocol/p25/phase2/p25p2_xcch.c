@@ -263,8 +263,10 @@ p25p2_xcch_close_slot_mbe_out(dsd_opts* opts, dsd_state* state, int slot) {
 
 static void
 p25p2_xcch_handle_mac_hangtime_slot(dsd_opts* opts, dsd_state* state, int slot) {
-    // The transmission is over: its playout stream closes and what it queued still plays (issue #651).
+    // The transmission is over: its playout stream closes and what it queued still plays (issue #651); its ESS-B
+    // fragments speak for nothing that follows.
     dsd_p25p2_flush_partial_audio_slot(opts, state, slot);
+    p25p2_ess_b_forget_slot(state, slot);
     p25p2_xcch_set_slot_burst(state, slot, 22);
     p25p2_xcch_close_slot_mbe_out(opts, state, slot);
 }
@@ -406,7 +408,6 @@ p25p2_xcch_handle_end_slot(dsd_opts* opts, dsd_state* state, int slot, int clear
         return;
     }
     dsd_p25p2_flush_partial_audio_slot(opts, state, slot);
-    state->fourv_counter[slot] = 0;
     p25p2_xcch_set_slot_drop(state, slot, 256);
     p25p2_xcch_set_slot_burst(state, slot, 23);
 
@@ -455,7 +456,7 @@ static void
 p25p2_xcch_reset_idle_slot_facch(dsd_state* state, uint8_t slot) {
     p25_crypto_reset_slot(state, slot);
     p25p2_xcch_set_slot_burst(state, slot, 24);
-    state->fourv_counter[slot] = 0;
+    p25p2_ess_b_forget_slot(state, slot);
 }
 
 static int
@@ -558,6 +559,8 @@ p25p2_xcch_handle_sacch_mac_end(dsd_opts* opts, dsd_state* state, uint8_t slot, 
 
     DSD_FPRINTF(stderr, " MAC_END_PTT ");
     DSD_FPRINTF(stderr, "%s", KRED);
+    // The END closes the slot's transmission whether or not the trunk machine follows it: its ESS-B goes with it.
+    p25p2_ess_b_forget_slot(state, slot);
 
     if (!p25_sm_emit_end_call_at(opts, state, slot, tg, src, end_observed_m)) {
         DSD_FPRINTF(stderr, "(stale/repeated) ");
@@ -591,6 +594,8 @@ p25p2_xcch_handle_sacch_mac_idle(dsd_opts* opts, dsd_state* state, uint8_t slot,
         return;
     }
 
+    // The IDLE closes the slot's transmission, whether or not a grant in it keeps the assignment.
+    p25p2_ess_b_forget_slot(state, slot);
     p25_sm_emit_idle_at(opts, state, slot, idle_observed_m, idle_grant_seq);
     p25p2_xcch_clear_idle_metadata_if_stale(state, slot, idle_grant_seq, 0);
     if (!p25_sm_slot_grant_since(slot, idle_grant_seq)) {
@@ -693,6 +698,8 @@ p25p2_xcch_handle_facch_mac_end(dsd_opts* opts, dsd_state* state, uint8_t slot, 
 
     DSD_FPRINTF(stderr, " MAC_END_PTT ");
     DSD_FPRINTF(stderr, "%s", KRED);
+    // The END closes the slot's transmission whether or not the trunk machine follows it: its ESS-B goes with it.
+    p25p2_ess_b_forget_slot(state, slot);
 
     const int end_result = p25_sm_emit_facch_end_call_at(opts, state, slot, tg, src, end_observed_m);
     if (end_result == P25_SM_END_IGNORED) {

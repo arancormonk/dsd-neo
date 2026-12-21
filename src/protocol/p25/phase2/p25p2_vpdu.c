@@ -3923,6 +3923,7 @@ p25p2_vpdu_iter_block_44(p25p2_vpdu_ctx* ctx) {
         // The rest of this PDU (a later voice user, a MAC_ACTIVE's own start) must not reopen the call it ended.
         state->p25_p2_pdu_released_slots |= (uint8_t)(1U << released_slot);
         p25_crypto_reset_slot(state, released_slot);
+        p25p2_ess_b_forget_slot(state, released_slot);
         // The companion holds the carrier by its audio history here, and by what the trunk machine knows of it: its voice,
         // an assignment it waits on, a classification in flight (its ACTIVE held under lockout, no history meanwhile).
         other_audio = p25p2_vpdu_other_slot_audio_with_history(state, eslot, mac_hold, voice_hold)

@@ -1015,20 +1015,27 @@ p25p2_unpack_voice_frames(int frame_count, dsd_vocoder_soft_bit ambe_soft[4][4][
     }
 }
 
-static void
-p25p2_collect_ess_b_fragment(dsd_state* state) {
+static void p25p2_increment_fourv_counter(dsd_state* state);
+
+void
+p25p2_ess_b_take_fragment(dsd_state* state, const int bits[24], const int16_t llr[24]) {
     int slot = state->currentslot;
     if (state->fourv_counter[slot] == 0) {
         DSD_MEMSET(state->ess_b[slot], 0, sizeof(state->ess_b[slot]));
         DSD_MEMSET(state->ess_b_llr[slot], 0, sizeof(state->ess_b_llr[slot]));
     }
-    state->p25_p2_ess_b_stale[slot] = 0U;
+    state->p25_p2_ess_b_stale[slot] = DSD_P25P2_ESS_B_FRESH;
     for (int i = 0; i < 24; i++) {
         int out = i + (state->fourv_counter[slot] * 24);
-        int in = i + 148 + vc_counter;
-        state->ess_b[slot][out] = p2xbit[in];
-        state->ess_b_llr[slot][out] = p2xllr[in];
+        state->ess_b[slot][out] = bits[i];
+        state->ess_b_llr[slot][out] = llr[i];
     }
+    p25p2_increment_fourv_counter(state);
+}
+
+static void
+p25p2_collect_ess_b_fragment(dsd_state* state) {
+    p25p2_ess_b_take_fragment(state, &p2xbit[148 + vc_counter], &p2xllr[148 + vc_counter]);
 }
 
 static void
@@ -1085,7 +1092,6 @@ process_4V(dsd_opts* opts, dsd_state* state) {
     p25p2_emit_voice_activity(opts, state);
     p25p2_unpack_voice_frames(4, ambe_soft);
     p25p2_collect_ess_b_fragment(state);
-    p25p2_increment_fourv_counter(state);
 
     if (opts->payload == 1) {
         DSD_FPRINTF(stderr, "\n");
@@ -1453,9 +1459,16 @@ p25p2_process_ess(dsd_opts* opts, dsd_state* state, int defer_rekey) {
     if (slot < 0 || slot > 1) {
         return;
     }
-    /* The slot's ESS_B is the carrier left's (p25p2_frame_forget_carrier(), issue #575): nothing to decode until a 4V
-       burst on this carrier collects a fragment. */
-    if (state->p25_p2_ess_b_stale[slot]) {
+    /* The slot's ESS_B belongs to the carrier left (p25p2_frame_forget_carrier(), issue #575): nothing to decode until
+       a 4V burst on this carrier collects a fragment. */
+    if (state->p25_p2_ess_b_stale[slot] == DSD_P25P2_ESS_B_STALE) {
+        return;
+    }
+    /* The previous 2V used the collection, or a MAC PDU closed a transmission, and every 4V since was lost: none of the
+       old fragments is this superframe's, but this 2V is a transmission's voice, so its crypto sync steps the
+       superframe as for a failed decode. */
+    if (state->p25_p2_ess_b_stale[slot] == DSD_P25P2_ESS_B_EMPTY) {
+        p25p2_ess_handle_decode_failure(state, slot);
         return;
     }
     const p25p2_ess_result result = p25p2_ess_decode(state, slot);
@@ -1484,6 +1497,9 @@ p25p2_process_ess(dsd_opts* opts, dsd_state* state, int defer_rekey) {
     }
 
     DSD_FPRINTF(stderr, "%s", KNRM);
+    // The superframe's collection is used, decoded or not: the next 2V decodes only from 4Vs that follow this one (a
+    // failed decode starts again with the next superframe, BBAC-A 5.6.5.1).
+    state->p25_p2_ess_b_stale[slot] = DSD_P25P2_ESS_B_EMPTY;
     state->fourv_counter[slot] = 0;
 }
 
@@ -1950,7 +1966,7 @@ p25p2_frame_forget_carrier(dsd_state* state) {
            burst on the new carrier collects a fragment. */
         DSD_MEMSET(state->ess_b[slot], 0, sizeof(state->ess_b[slot]));
         DSD_MEMSET(state->ess_b_llr[slot], 0, sizeof(state->ess_b_llr[slot]));
-        state->p25_p2_ess_b_stale[slot] = 1U;
+        state->p25_p2_ess_b_stale[slot] = DSD_P25P2_ESS_B_STALE;
     }
 }
 
