@@ -227,6 +227,10 @@ Item {
             fakeStore.captures = [Object.assign({}, complete, {limitReached: true, endReason: "rate_changed"})];
             var text = item("captureRow0").subtitle;
             verify(text.indexOf("limit reached") > 0 && text.indexOf("ended early") < 0, text);
+            fakeStore.captures = [Object.assign({}, complete, {limitReached: true, endedEarly: true,
+                                                            endNotice: "I/Q capture stopped: the stream restarted"})];
+            text = item("captureRow0").subtitle;
+            verify(text.indexOf("limit reached") > 0 && text.indexOf("ended early") < 0, "over a later restart: " + text);
             fakeStore.captures = [Object.assign({}, complete, {endedEarly: true, endNotice: ""})];
             verify(item("captureRow0").subtitle.indexOf("ended early · Complete") > 0, item("captureRow0").subtitle);
         }

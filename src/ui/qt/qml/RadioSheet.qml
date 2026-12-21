@@ -74,6 +74,9 @@ ModalSheet {
         }
         if (r.phase === "starting")
             return qsTr("Starting the capture.");
+        // A capture seen at its limit says so, whatever later ended its stream (a restart).
+        if (r.phase === "ended" && r.limitHit === true)
+            return Util.fill(qsTr("Limit reached (%1). The file is kept, and finished when listening stops."), [r.limitText]);
         if (r.phase === "ended")
             return r.endedReason.length > 0 ? qsTr("The capture stopped early: %1").arg(r.endedReason)
                                             : qsTr("Ended early. The file is kept, and finished when listening stops.");

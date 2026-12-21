@@ -23851,8 +23851,11 @@ Qt Quick frontend (`src/ui/qt`):
     inspecting it, and before each root and each entry whether it inspects or not, reading entries one at a time
     (`QDirIterator`): a reservation invalidates every listing before its mkdir, and teardown does too, so the destructor's
     wait is bounded by one pair's inspection (a sidecar of at most `DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES`) or one entry.
-    The writer's own temporary sidecars (`<data>.json.tmp.XXXXXX`, regular files) are no foreign files and go with a
-    Delete. Delete and the
+    The writer's own temporary sidecars (`<data>.json.tmp.XXXXXX`, regular files, of the capture's own data stem) are no
+    foreign files and go with a Delete; one of another stem makes the folder ambiguous. A limit seen live is kept per
+    capture (`limitReachedFor()`, the row's `limitReached`) and shown before a later restart's reason. An early end is
+    marked only while the host runs and a settled snapshot still names the capture off; the session's own teardown
+    clearing the snapshot marks nothing (`hostSettled()` ends the attempt). Delete and the
     row's protection read ownership and every unreleased reservation now, before the cached state (`captures()` reads
     them once per call). `remove(id, root)` deletes only in the row's root ("missing" when that folder went), one Delete
     at a time from the screen. No folder a session

@@ -66,6 +66,13 @@ QtObject {
         : attempt !== null && attempt.maxMb > 0 ? attempt.maxMb * 1048576 : maxMb * 1048576
     readonly property string limitText: Util.iqLimitBytesText(limitBytes)
     onLiveLimitBytesChanged: recorder.keepLimit()
+    // The capture was seen at its limit: that, not a later restart's reason, is why it holds no more.
+    property bool limitHit: false
+    readonly property bool liveAtLimit: !!store && store.liveLimitReached === true
+    onLiveAtLimitChanged: {
+        if (liveAtLimit && phase === "recording")
+            limitHit = true;
+    }
     function keepLimit() {
         if ((phase === "recording" || phase === "ended") && liveLimitBytes > 0)
             shownLimitBytes = liveLimitBytes;
@@ -80,6 +87,7 @@ QtObject {
         notice = "";
         endedReason = "";
         shownLimitBytes = 0;
+        limitHit = false;
         var result = store.reserve(maxMb);
         if (!result.ok) {
             attempt = null;
@@ -153,6 +161,7 @@ QtObject {
         phase = "idle";
         endedReason = "";
         shownLimitBytes = 0;
+        limitHit = false;
         if (store)
             store.refresh();
     }
@@ -193,9 +202,10 @@ QtObject {
             // the same publication.
             Qt.callLater(recorder.settleStart);
         } else if (phase === "recording" && !(names && snapshotActive)) {
-            // The decoder ended it inside the session (its limit, a rate
-            // change, a stream restart): its notice says why, the file stays.
-            phase = "ended";
+            // Read once the publication settles: the decoder ending it inside
+            // a running session, or the session's own teardown clearing the
+            // snapshot (that goes through hostSettled()).
+            Qt.callLater(recorder.settleEnded);
         } else if (phase === "idle" && adoptable && snapshotPath.length > 0) {
             // A capture this window did not start, read once the publication
             // settles: the path and the flag arrive as two signals.
@@ -204,6 +214,16 @@ QtObject {
         keepLimit();
         if (phase === "ended")
             recorder.noteEnded();
+    }
+    // An early end only while the session runs and its settled snapshot still
+    // names the capture with recording off (a rate change, a stream
+    // restart): its notice says why, the file stays.
+    function settleEnded() {
+        if (phase === "recording" && host && host.sessionState === 2 && namesAttempt() && !snapshotActive) {
+            phase = "ended";
+            keepLimit();
+            recorder.noteEnded();
+        }
     }
     // The store keeps that the capture ended early, with no reason until one arrives (its notice can expire).
     function noteEnded() {
@@ -231,7 +251,7 @@ QtObject {
             store.markRecorded(attempt.id);
     }
     function settleStart() {
-        if (phase === "starting" && namesAttempt()) {
+        if (phase === "starting" && namesAttempt() && (snapshotActive || (host && host.sessionState === 2))) {
             phase = snapshotActive ? "recording" : "ended";
             markRecorded();
             keepLimit();

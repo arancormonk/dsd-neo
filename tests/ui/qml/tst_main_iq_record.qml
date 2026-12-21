@@ -98,6 +98,30 @@ Item {
             testContext.setUsbBrokered(false);
         }
 
+        // Running -> Stopping -> Idle with no notice: the snapshot cleared by the session's own teardown marks no
+        // early end; the row is a plain finish.
+        function test_ordinary_stop_marks_no_early_end() {
+            var path = recordAndStart(addSaved({}));
+            testContext.setLifecyclePhase(2);
+            testContext.setMetrics({optionsKnown: true, radioInput: true, iqCaptureActive: true, iqCapturePath: path});
+            compare(recorder().phase, "recording");
+            testContext.setDelayedStop(true);
+            decoderHost.stop();
+            compare(decoderHost.sessionState, 3, "stopping");
+            testContext.setMetrics({iqCaptureActive: false, iqCapturePath: ""});
+            wait(0);
+            testContext.setLifecyclePhase(0);
+            tryCompare(decoderHost, "sessionState", 0);
+            testContext.setDelayedStop(false);
+            compare(recorder().phase, "idle");
+            var id = path.split("/").slice(-2)[0];
+            tryVerify(function () {
+                return captures.captures.some(function (row) { return row.id === id; });
+            }, 5000, "listed after the session settled");
+            var row = captures.captures.filter(function (r) { return r.id === id; })[0];
+            verify(row.endedEarly !== true, "no early end marked");
+        }
+
         // Captures opened over the Spectrum hides it (its sweep stops with it), and Back shows it again.
         function test_captures_hide_the_spectrum() {
             app.startSystem(addSaved({}));

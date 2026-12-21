@@ -29,6 +29,7 @@ Item {
         property var recorded: []
         property int refreshes: 0
         property real liveLimitBytes: 0
+        property bool liveLimitReached: false
         property string refuse: ""
         function reserve(maxMb) {
             reserves = reserves.concat([maxMb]);
@@ -71,6 +72,7 @@ Item {
             fakeStore.recorded = [];
             fakeStore.refreshes = 0;
             fakeStore.liveLimitBytes = 0;
+            fakeStore.liveLimitReached = false;
             fakeStore.refuse = "";
             fakeStore.endNotes = [];
             recorder = createTemporaryObject(recorderComponent, root, {
@@ -125,7 +127,7 @@ Item {
             compare(recorder.limitText, "1 GiB", "the decoder's own limit");
             recorder.snapshotActive = false;
             fakeStore.liveLimitBytes = 0;
-            compare(recorder.phase, "ended");
+            tryCompare(recorder, "phase", "ended");
             compare(recorder.limitText, "1 GiB", "kept once the decoder ended it");
             fakeHost.sessionState = 0;
             compare(recorder.limitText, "256 MiB", "the next capture gets the preference");
@@ -201,7 +203,7 @@ Item {
             recordToRunning();
             recorder.decoderNotice = "Applied: gain 30 dB";
             recorder.snapshotActive = false;
-            compare(recorder.phase, "ended");
+            tryCompare(recorder, "phase", "ended");
             compare(fakeStore.endNotes[0].path, "/c/f-1/dsdneo_x.iq", "the early end is kept with no reason yet");
             compare(fakeStore.endNotes[0].reason, "");
             recorder.decoderNotice = "I/Q capture stopped: the device sample rate changed; what was recorded is kept";
@@ -217,6 +219,33 @@ Item {
             compare(recorder.endedReason, "");
         }
 
+        // An ordinary stop clears the snapshot while the host stops: no early end is marked, and the
+        // session's settling ends the attempt.
+        function test_ordinary_stop_is_no_early_end() {
+            recordToRunning();
+            fakeHost.sessionState = 3;
+            recorder.snapshotActive = false;
+            recorder.snapshotPath = "";
+            wait(0);
+            fakeHost.sessionState = 0;
+            wait(0);
+            compare(recorder.phase, "idle");
+            compare(fakeStore.endNotes.length, 0, "nothing marked: a plain finish");
+        }
+
+        // A capture seen at its limit keeps that as why it holds no more, over a later restart's end.
+        function test_limit_seen_wins() {
+            recordToRunning();
+            fakeStore.liveLimitReached = true;
+            verify(recorder.limitHit);
+            recorder.snapshotActive = false;
+            recorder.decoderNotice = "I/Q capture stopped: the stream restarted";
+            tryCompare(recorder, "phase", "ended");
+            verify(recorder.limitHit, "kept through the end");
+            fakeHost.sessionState = 0;
+            verify(!recorder.limitHit, "the next capture starts clear");
+        }
+
         function test_unrelated_notice_is_no_reason() {
             recordToRunning();
             recorder.decoderNotice = "Applied: gain 30 dB";
@@ -229,6 +258,7 @@ Item {
         // session's snapshot names the path, off.
         function test_capture_ending_before_its_first_snapshot() {
             var capture = startAccepted();
+            fakeHost.sessionState = 2;
             recorder.snapshotActive = false;
             recorder.snapshotPath = capture.path;
             tryCompare(recorder, "phase", "ended", 1000, "never stuck starting");
@@ -249,7 +279,7 @@ Item {
             compare(recorder.limitText, "2 GiB", "the snapshot's live limit");
             recorder.snapshotActive = false;
             fakeStore.liveLimitBytes = 0;
-            compare(recorder.phase, "ended", "its early end is kept");
+            tryCompare(recorder, "phase", "ended", 1000, "its early end is kept");
             recorder.decoderNotice = "I/Q capture stopped: the limit was reached";
             tryCompare(recorder, "endedReason", "I/Q capture stopped: the limit was reached");
             compare(recorder.limitText, "2 GiB", "the limit it ran under");

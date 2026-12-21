@@ -35,6 +35,7 @@ Item {
         property string endedReason: ""
         property real limitBytes: 1073741824
         property string limitText: "1 GiB"
+        property bool limitHit: false
     }
 
     TestCase {
@@ -132,6 +133,12 @@ Item {
             fakeRecorder.endedReason = "";
             compare(status().text, "Ended early. The file is kept, and finished when listening stops.", "no reason invented");
             verify(!note().visible);
+            // Seen at its limit, a later end (a stream restart) is not why it holds no more.
+            fakeRecorder.phase = "ended";
+            fakeRecorder.limitHit = true;
+            fakeRecorder.endedReason = "I/Q capture stopped: the stream restarted";
+            compare(status().text, "Limit reached (1 GiB). The file is kept, and finished when listening stops.");
+            fakeRecorder.limitHit = false;
             fakeRecorder.phase = "idle";
             fakeRecorder.notice = "Not enough free storage.";
             compare(note().text, "Not enough free storage.");
