@@ -1406,6 +1406,138 @@ case_release_log_names_the_slot_that_left(int after_hangtime) {
     return fail;
 }
 
+/* ---- A slot the machine gives up while the carrier stays ---- */
+
+/* The phase of the slot's call in the call store, or -1 when the slot holds none; the call in @p out when given. */
+static int
+call_phase(int slot, dsd_call_snapshot* out) {
+    dsd_call_snapshot call;
+    if (dsd_call_state_get(g_state, (uint8_t)slot, &call) <= 0) {
+        return -1;
+    }
+    if (out != NULL) {
+        *out = call;
+    }
+    return (int)call.phase;
+}
+
+/* A live DMR call on @p slot in the call store: another protocol's call, which no P25 cleanup may end. */
+static void
+store_dmr_call(int slot, int tg, int src) {
+    const dsd_call_observation live = {
+        .protocol = DSD_SYNC_DMR_BS_VOICE_POS,
+        .slot = (uint8_t)slot,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = (uint64_t)tg,
+        .policy_target_id = (uint64_t)tg,
+        .ota_source_id = (uint64_t)src,
+        .observed_m = dsd_decode_now_mono_s(),
+    };
+    (void)dsd_call_state_observe(g_state, &live, DSD_CALL_BOUNDARY_BEGIN);
+}
+
+/* Whether slot 1 holds the live DMR call store_dmr_call() put there. */
+static int
+slot1_keeps_the_dmr_call(void) {
+    dsd_call_snapshot call;
+    return call_phase(1, &call) == (int)DSD_CALL_PHASE_ACTIVE && call.protocol == DSD_SYNC_DMR_BS_VOICE_POS;
+}
+
+/* Slot 0 follows TG 1000. Slot 1 is granted TG 2000 at 50 ms and starts with encrypted service options, and its crypto
+   classification begins at 100 ms; slot 0 talks on past that classification's budget (the grant timeout), so the
+   machine gives up slot 1 and keeps the carrier. With @p dmr_on_slot1, a DMR call takes slot 1 in the call store at
+   150 ms. Returns the decode clock's reading at 0 ms. */
+static double
+slot1_classification_lapses(int dmr_on_slot1) {
+    begin();
+    const double t0 = dsd_decode_now_mono_s();
+    follow_call(0, 1000, 123);
+    at_ms(50U);
+    send_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 456, 0);
+    send_active_call(1, 2000, 0, 456, 1, 0x40);
+    at_ms(100U);
+    g_state->dmr_soR = 0x40;
+    p25_sm_emit_crypto_pending(g_opts, g_state, 1);
+    if (dmr_on_slot1) {
+        at_ms(150U);
+        store_dmr_call(1, 3000, 789);
+    }
+    voice_activity(0, 200U, 3400U);
+    return t0;
+}
+
+static int
+case_lapsed_classification_ends_its_call(void) {
+    int fail = 0;
+    const double t0 = slot1_classification_lapses(0);
+    dsd_call_snapshot call;
+    const int phase = call_phase(1, &call);
+    fail |= expect("the lapsed classification gives up slot 1 and keeps the carrier",
+                   tuned() && assigned(0) && !assigned(1));
+    // Ended when the machine gave the slot up (the classification's budget ran out at about 3.1 s), not at the carrier's
+    // release: the call view and the history row show the slot's call over from then on.
+    fail |= expect("slot 1's call ends when its assignment is given up",
+                   phase == (int)DSD_CALL_PHASE_ENDED && call.ended_m >= t0 + 3.0 && call.ended_m <= t0 + 3.3);
+    return fail;
+}
+
+static int
+case_lapsed_classification_then_the_teardown(void) {
+    int fail = 0;
+    (void)slot1_classification_lapses(0);
+    hangtime(1000, 0, 3500U, UPDATES_SLOT0);
+    end_pair(0, 1000, 4500U);
+    fail |= expect("slot 0's teardown releases once slot 1 was given up", released());
+    return fail;
+}
+
+static int
+case_receive_rejection_ends_its_call(void) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    follow_call(1, 2000, 456);
+    fail |= expect("both slots followed", call_phase(1, NULL) == (int)DSD_CALL_PHASE_ACTIVE && assigned(1));
+    // The receive filter now refuses TDMA slot 2 (slot 1): the next tick gives that slot up, and slot 0 keeps the carrier.
+    g_opts->receive.filters[DSD_RECEIVE_SLOT].enabled = 1;
+    g_opts->receive.filters[DSD_RECEIVE_SLOT].block.bits[0] = UINT64_C(1) << 2;
+    at_ms(100U);
+    tick();
+    fail |= expect("the refused slot is given up and the carrier stays", tuned() && assigned(0) && !assigned(1));
+    fail |= expect("the refused slot's call ends", call_phase(1, NULL) == (int)DSD_CALL_PHASE_ENDED);
+    g_opts->receive.filters[DSD_RECEIVE_SLOT].enabled = 0;
+    return fail;
+}
+
+enum { GIVE_UP_BY_EXPIRY = 0, GIVE_UP_BY_LOCKOUT = 1, GIVE_UP_BY_POLICY = 2 };
+
+/* Another protocol's call on the slot the machine gives up stays open: the classification's expiry, an encryption
+   lockout (the fixture's opts leave encrypted calls unfollowed) and a policy reject (a hold on TG 1000) of slot 1. */
+static int
+case_given_up_slot_keeps_another_protocols_call(int path) {
+    int fail = 0;
+    if (path == GIVE_UP_BY_EXPIRY) {
+        (void)slot1_classification_lapses(1);
+    } else {
+        begin();
+        follow_call(0, 1000, 123);
+        follow_call(1, 2000, 456);
+        at_ms(100U);
+        store_dmr_call(1, 3000, 789);
+        at_ms(200U);
+        if (path == GIVE_UP_BY_LOCKOUT) {
+            (void)p25_crypto_resolve(g_opts, g_state, DSD_P25_CRYPTO_PHASE2, 1, 0x84, 0x026C,
+                                     UINT64_C(0xE83FF2906EA8F0D1), 2000);
+        } else {
+            g_state->tg_hold = 1000;
+            send_ptt_call(1, 2000, 0, 789, 1, 0);
+        }
+    }
+    fail |= expect("slot 1 is given up and slot 0 keeps the carrier", tuned() && assigned(0) && !assigned(1));
+    fail |= expect("the DMR call on slot 1 stays open", slot1_keeps_the_dmr_call());
+    return fail;
+}
+
 int
 main(void) {
     g_opts = calloc(1, sizeof(*g_opts));
@@ -1479,6 +1611,12 @@ main(void) {
     fail |= case_call_came_and_went();
     fail |= case_checking_start_clears_the_record();
     fail |= case_through_the_facch_handlers();
+    fail |= case_lapsed_classification_ends_its_call();
+    fail |= case_lapsed_classification_then_the_teardown();
+    fail |= case_receive_rejection_ends_its_call();
+    fail |= case_given_up_slot_keeps_another_protocols_call(GIVE_UP_BY_EXPIRY);
+    fail |= case_given_up_slot_keeps_another_protocols_call(GIVE_UP_BY_LOCKOUT);
+    fail |= case_given_up_slot_keeps_another_protocols_call(GIVE_UP_BY_POLICY);
     dsd_decode_clock_use_system();
     dsd_state_ext_free_all(g_state);
     free(g_opts);
