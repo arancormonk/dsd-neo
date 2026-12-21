@@ -49,9 +49,9 @@ Item {
         when: windowShown
 
         // 2026-12-20 10:15:00 UTC.
-        readonly property var complete: ({id: "20261220-101500Z-3", startedMs: 1797761700000, centerHz: 460125000, durationMs: 125000, bytes: 384001234, state: "complete", protected: false, limitReached: false})
-        readonly property var recording: ({id: "20261220-103000Z-4", startedMs: 1797762600000, centerHz: 460125000, durationMs: 0, bytes: 1200000, state: "recording", protected: true})
-        readonly property var interrupted: ({id: "20261219-080000Z-2", startedMs: 1797667200000, centerHz: 0, durationMs: 0, bytes: 0, state: "notStarted", protected: false})
+        readonly property var complete: ({root: "/storage/app/files/I-Q captures", id: "20261220-101500Z-3", startedMs: 1797761700000, centerHz: 460125000, durationMs: 125000, bytes: 384001234, state: "complete", protected: false, limitReached: false})
+        readonly property var recording: ({root: "/storage/app/files/I-Q captures", id: "20261220-103000Z-4", startedMs: 1797762600000, centerHz: 460125000, durationMs: 0, bytes: 1200000, state: "recording", protected: true})
+        readonly property var interrupted: ({root: "/storage/app/files/I-Q captures", id: "20261219-080000Z-2", startedMs: 1797667200000, centerHz: 0, durationMs: 0, bytes: 0, state: "notStarted", protected: false})
 
         function item(name) {
             return findChild(loader.item, name);
@@ -88,7 +88,7 @@ Item {
         // First use: say how captures get here, and nothing else.
         function test_empty_state_teaches() {
             verify(item("capturesEmpty").visible);
-            compare(item("capturesEmptyDetail").text, "While a saved system plays from an RTL-SDR, rtl_tcp or Airspy receiver, open Radio and turn on Record I/Q. The receiver's raw signal is saved here, to replay later.");
+            compare(item("capturesEmptyDetail").text, "On Home, open a saved system's More menu and choose Start and record I/Q: it starts the system and saves its RTL-SDR, rtl_tcp or Airspy receiver's raw signal here until you stop listening, to replay later.");
             verify(!item("capturesList").visible && !item("capturesUsage").visible);
             fakeStore.listed = false;
             verify(!item("capturesEmpty").visible, "no empty state before the first listing");
@@ -106,6 +106,11 @@ Item {
             compare(item("captureRow0").subtitle, "460.1250 MHz · 1.2 MB · Recording");
             compare(item("captureRow2").subtitle, "0 kB · Did not start: nothing was recorded");
             verify(item("capturesWhere").text.indexOf("/storage/app/files/I-Q captures") > 0);
+            // Each row's own folder: one root, or both.
+            fakeStore.captures = [Object.assign({}, recording, {root: "/storage/shared/I-Q captures"}),
+                                  Object.assign({}, complete, {root: "/storage/app/files/I-Q captures"})];
+            verify(item("capturesWhere").text.indexOf("in /storage/shared/I-Q captures and /storage/app/files/I-Q captures.") > 0,
+                   item("capturesWhere").text);
         }
 
         function test_delete_asks_then_deletes_both_files() {

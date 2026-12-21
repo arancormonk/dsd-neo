@@ -372,6 +372,15 @@ SessionArgsError session_args_recording_extra_error(const QString& tokens, bool 
 SessionArgsError session_args_capture_extra_error(const QString& tokens);
 
 /**
+ * @brief Why a start of @p system (its receiver, the app receiver of @p prefs applied) cannot carry an I/Q capture
+ * (issue #940), or empty: the effective receiver must be an RTL-SDR, rtl_tcp or Airspy, and the typed fields (the decode
+ * flag, the system's extra options, the app's, read as the argv carries them) must not choose the input themselves
+ * (any -i, --iq-replay, -r, an M17 UDP or generator input), which the decoder would open instead. Ordinary start checks
+ * are not repeated here.
+ */
+QString session_args_capture_route_error(const QVariantMap& system, const SessionArgPrefs& prefs);
+
+/**
  * @brief Whether the extra options @p tokens set the analog pause hold themselves (--analog-record-max-gap-ms, issue
  * #756), in either option form.
  *
@@ -657,16 +666,23 @@ class SessionArgsBuilder : public QObject {
     Q_INVOKABLE QVariantMap start(const QVariantMap& system, DecoderHost* host, const QString& kind,
                                   qint64 expectedStopGeneration, qint64 expectedForegroundEpoch) const;
     /**
-     * @brief Issue #940: arm a one-shot I/Q capture into @p capturePath of at most @p maxMb MiB for the next start()
-     * (Record I/Q's restart). That start consumes it, started or not, whatever its kind: a saved system's start on an
-     * RTL-SDR, rtl_tcp or Airspy receiver carries `--iq-capture <path> --iq-capture-format auto --iq-capture-max-mb
-     * <maxMb>` where the builder puts them, once the capture admission (setCaptureAdmission(); none: every capture is
-     * refused) takes the path just before the host; any other start is refused with "iq-capture-route", and a
-     * refused admission with "iq-capture-space". Never stored with a map or a preference.
+     * @brief Issue #940: "Start and record I/Q": the ordinary start() of saved system @p system, whose argv alone
+     * carries `--iq-capture <capturePath> --iq-capture-format auto --iq-capture-max-mb <maxMb>` where the builder puts
+     * them. The capture is this call's argument, never state the builder keeps, so no other start can carry it.
+     * Refused before the host is asked with "iq-capture-route" for captureRefusal()'s reasons, and with
+     * "iq-capture-space" when the capture admission (setCaptureAdmission(); none: every capture is refused) does not
+     * take the path just before the host.
      */
-    Q_INVOKABLE void armCapture(const QString& capturePath, int maxMb) const;
-    /** @brief Drop an armed capture no start consumed. */
-    Q_INVOKABLE void disarmCapture() const;
+    Q_INVOKABLE QVariantMap startRecording(const QVariantMap& system, DecoderHost* host, const QString& capturePath,
+                                           int maxMb) const;
+    /**
+     * @brief Issue #940: why saved system @p system cannot start with an I/Q capture, or empty: on the receiver it
+     * would run on (the live app receiver applied), it must be an RTL-SDR, rtl_tcp or Airspy, and its decode flag and
+     * extra options, the system's and the app's, must not choose the input themselves (an -i of any kind,
+     * --iq-replay, or another input mode), which the decoder would open in the receiver's place. The checks an
+     * ordinary start runs are the caller's (preflightError(), build()).
+     */
+    Q_INVOKABLE QString captureRefusal(const QVariantMap& system) const;
 
     /** @brief Issue #940: the last check a capture start runs before the host: "" to start, else the store's code
      *  ("gone", "space", "unknownSpace"). */
@@ -814,19 +830,17 @@ class SessionArgsBuilder : public QObject {
     /* The recording session buildForStart() began ends when the start did not happen and no session runs. */
     void endUnstartedRecording(bool recording, bool started, const DecoderHost* host) const;
 
-    /* Both start()s: @p expects says whether the expectations are a roam's. */
-    QVariantMap startSession(const QVariantMap& system, DecoderHost* host, const QString& kind, bool expects,
-                             qint64 expectedStopGeneration, qint64 expectedForegroundEpoch) const;
-    /* Issue #940: the armed capture's refusal for a start of @p input as @p kind, or empty with @p prefs given it. */
-    QVariantMap takeArmedCapture(const QVariantMap& input, const QString& kind, SessionArgPrefs* prefs) const;
-
-    struct ArmedCapture {
+    struct CaptureStart {
         QString path;
         int maxMb = 0;
     };
 
-    /* The one-shot capture the next start consumes (armCapture()). */
-    mutable ArmedCapture m_armed;
+    /* Every start: @p expects says whether the expectations are a roam's; @p capture, startRecording()'s. */
+    QVariantMap startSession(const QVariantMap& system, DecoderHost* host, const QString& kind, bool expects,
+                             qint64 expectedStopGeneration, qint64 expectedForegroundEpoch,
+                             const CaptureStart* capture = nullptr) const;
+    /* Issue #940: @p capture's refusal for a start of @p input (resolved), or empty with @p prefs given it. */
+    QVariantMap takeCapture(const QVariantMap& input, const CaptureStart* capture, SessionArgPrefs* prefs) const;
     const AppPrefs* m_prefs;
     const SavedSystemsModel* m_systems = nullptr;
     DecryptionProfileProvider* m_profiles = nullptr;

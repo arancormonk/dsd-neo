@@ -743,8 +743,9 @@ Item {
                 return menu.actions.map(function (action) { return action.key; }).join();
             };
             var menu = openManage().sheet;
-            // A card of one site on a dongle switches its receiver here; a card of several does it per site.
-            compare(keys(menu), "edit,receiver,pin,remove");
+            // A card of one site on a dongle starts it recording I/Q and switches its receiver here; a card of several
+            // does it per site.
+            compare(keys(menu), "record,edit,receiver,pin,remove");
             menu.cancel();
             savedSystems.update(0, {rrSid: 12, rrSiteId: 100});
             savedSystems.add({name: "County radio", sourceType: "usb", freqMhz: "852.5",

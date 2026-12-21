@@ -4,9 +4,10 @@
 import QtQuick
 import QtTest
 
-// Issue #940: the Radio sheet's Record I/Q row. It says what the capture does,
-// or why it cannot record, turns Record and Stop into the recorder's calls,
-// and links to the captures; a sheet with no recorder has no row.
+// Issue #940: the Radio sheet's Record I/Q status. A capture belongs to a
+// start, so the sheet never turns one on or off: idle says how a capture is
+// started, a capture under way shows its progress and that stopping listening
+// finishes it, an early end says why; a sheet with no recorder has no row.
 Item {
     width: 420
     height: 1400
@@ -21,7 +22,6 @@ Item {
         id: fakeStore
         property real liveBytes: -1
         property real liveElapsedMs: 0
-        property real liveLimitBytes: 0
         property bool liveStalled: false
     }
 
@@ -30,25 +30,10 @@ Item {
         property var store: fakeStore
         property string phase: "idle"
         property bool recording: false
-        property bool busy: false
-        property bool adoptedCapture: false
-        property bool canRecord: true
-        property bool canStop: false
-        property string routeRefusal: ""
         property string notice: ""
         property string endedReason: ""
+        property real limitBytes: 1073741824
         property string limitText: "1 GiB"
-        property int sessionSerial: 3
-        property int records: 0
-        property int stops: 0
-        function record() {
-            records += 1;
-            return true;
-        }
-        function stop() {
-            stops += 1;
-            return true;
-        }
     }
 
     TestCase {
@@ -62,18 +47,12 @@ Item {
             testContext.setHostRunning(true);
             fakeRecorder.phase = "idle";
             fakeRecorder.recording = false;
-            fakeRecorder.busy = false;
-            fakeRecorder.adoptedCapture = false;
-            fakeRecorder.canRecord = true;
-            fakeRecorder.canStop = false;
-            fakeRecorder.routeRefusal = "";
             fakeRecorder.notice = "";
             fakeRecorder.endedReason = "";
-            fakeRecorder.records = 0;
-            fakeRecorder.stops = 0;
+            fakeRecorder.limitBytes = 1073741824;
+            fakeRecorder.limitText = "1 GiB";
             fakeStore.liveBytes = -1;
             fakeStore.liveElapsedMs = 0;
-            fakeStore.liveLimitBytes = 0;
             fakeStore.liveStalled = false;
             sheet.iqRecorder = fakeRecorder;
             sheet.open();
@@ -87,10 +66,13 @@ Item {
             testContext.setHostRunning(false);
         }
 
-        function row() {
-            var found = findChild(sheet, "radioIqRecord");
-            verify(found !== null, "the Record I/Q row is there");
+        function status() {
+            var found = findChild(sheet, "radioIqStatus");
+            verify(found !== null && found.visible, "the Record I/Q status is there");
             return found;
+        }
+        function note() {
+            return findChild(sheet, "radioIqNote");
         }
 
         function test_no_recorder_no_row() {
@@ -98,139 +80,60 @@ Item {
             verify(!findChild(sheet, "radioIqSection").visible, "a sheet nothing records from has no row");
         }
 
-        function test_idle_says_what_it_does_and_records() {
-            var r = row();
-            verify(r.visible && r.enabled && !r.checked);
-            compare(r.subtitle, "Saves this receiver's raw signal, up to 1 GiB, to replay later. Turning it on or off restarts the system with its current settings.");
-            compare(r.Accessible.role, Accessible.Switch);
-            compare(r.Accessible.name, "Record I/Q");
-            r.activate();
-            compare(fakeRecorder.records, 1, "on asks the recorder to record");
-            compare(fakeRecorder.stops, 0);
+        // Nothing here turns a capture on: idle names the action and where it is.
+        function test_idle_says_how_to_start_a_capture() {
+            compare(status().text, "To record a saved system's raw signal, stop listening, then choose Start and record I/Q in its More menu on Home.");
+            verify(!note().visible);
+            verify(findChild(sheet, "radioIqRecord") === null, "no Record switch");
+            compare(status().Accessible.role, Accessible.StaticText);
         }
 
-        function test_refusal_disables_with_its_reason() {
-            fakeRecorder.canRecord = false;
-            fakeRecorder.routeRefusal = "A scan can't be recorded: the restart that starts a capture would lose its place.";
-            var r = row();
-            verify(!r.enabled, "disabled");
-            compare(r.subtitle, fakeRecorder.routeRefusal);
-            r.activate();
-            compare(fakeRecorder.records, 0, "a disabled row asks nothing");
-        }
-
-        function test_recording_shows_time_size_and_limit_then_stops() {
+        function test_recording_shows_time_size_limit_and_how_it_ends() {
             fakeRecorder.phase = "recording";
             fakeRecorder.recording = true;
-            fakeRecorder.canRecord = false;
-            fakeRecorder.canStop = true;
             fakeStore.liveBytes = 45600000;
             fakeStore.liveElapsedMs = 83000;
-            fakeStore.liveLimitBytes = 1073741824;
-            var r = row();
-            verify(r.checked && r.enabled);
-            compare(r.subtitle, "Recording · 1:23 · 46 MB of 1 GiB");
-            r.activate();
-            compare(fakeRecorder.stops, 1, "off asks the recorder to stop");
+            compare(status().text, "Recording · 1:23 · 46 MB of 1 GiB");
+            verify(note().visible);
+            compare(note().text, "Stop listening to finish the capture.");
             fakeStore.liveBytes = 1073741824;
-            compare(r.subtitle, "Limit reached (1 GiB). Listening goes on; turn this off to finish the file.");
+            compare(note().text, "Limit reached (1 GiB). Listening goes on; stop listening to finish the file.");
         }
 
-        // A recording the sheet cannot stop (a talkgroup hold taken since) says
-        // why beside its progress, and never tells the user to turn off a
-        // disabled switch.
-        function test_recording_that_cannot_stop_says_why() {
+        // The limit is the recorder's (the snapshot's live one), whatever capture it is.
+        function test_limit_is_the_recorders() {
             fakeRecorder.phase = "recording";
             fakeRecorder.recording = true;
-            fakeRecorder.canRecord = false;
-            fakeRecorder.canStop = false;
-            fakeRecorder.routeRefusal = "Release the held or hand-tuned channel first: the restart that starts a capture would lose it.";
+            fakeRecorder.limitBytes = 2147483648;
+            fakeRecorder.limitText = "2 GiB";
             fakeStore.liveBytes = 2000000;
             fakeStore.liveElapsedMs = 5000;
-            fakeStore.liveLimitBytes = 1073741824;
-            var r = row();
-            verify(r.checked && !r.enabled);
-            compare(r.subtitle, "Recording · 0:05 · 2 MB of 1 GiB Release the held or hand-tuned channel first: the restart that starts a capture would lose it.");
-            compare(r.Accessible.description.indexOf("Release the held"), r.subtitle.indexOf("Release the held"), "read out too");
+            compare(status().text, "Recording · 0:05 · 2 MB of 2 GiB");
             fakeStore.liveBytes = 1073741824;
-            compare(r.subtitle, "Limit reached (1 GiB). Listening goes on. Release the held or hand-tuned channel first: the restart that starts a capture would lose it.");
+            verify(note().text.indexOf("Limit reached") < 0, "below the live limit");
         }
 
-        function test_busy_and_ended_states() {
-            fakeRecorder.phase = "restarting";
-            fakeRecorder.busy = true;
-            fakeRecorder.canRecord = false;
-            var r = row();
-            verify(r.checked && !r.enabled, "starting reads on, and waits");
-            compare(r.subtitle, "Starting the capture. The session restarts.");
-            fakeRecorder.phase = "ending";
-            verify(!r.checked);
-            compare(r.subtitle, "Stopping the capture. The session restarts.");
+        function test_starting_and_ended_states() {
+            fakeRecorder.phase = "starting";
+            compare(status().text, "Starting the capture.");
             fakeRecorder.phase = "ended";
-            fakeRecorder.busy = false;
-            fakeRecorder.canRecord = true;
             fakeRecorder.endedReason = "I/Q capture stopped: the device rate changed.";
-            compare(r.note, "The capture stopped early: I/Q capture stopped: the device rate changed.");
+            compare(status().text, "The capture stopped early: I/Q capture stopped: the device rate changed.");
             fakeRecorder.endedReason = "";
-            compare(r.note, "The decoder stopped the capture early. The file is kept.");
+            compare(status().text, "The decoder stopped the capture early. The file is kept.");
+            verify(!note().visible);
             fakeRecorder.phase = "idle";
             fakeRecorder.notice = "Not enough free storage.";
-            compare(r.note, "Not enough free storage.");
+            compare(note().text, "Not enough free storage.");
         }
 
-        // A capture this window did not start shows its progress, and Stop restarts without it.
-        function test_adopted_capture_shows_progress_and_stops() {
-            fakeRecorder.adoptedCapture = true;
-            fakeRecorder.canRecord = false;
-            fakeRecorder.canStop = true;
-            fakeStore.liveBytes = 2000000;
-            fakeStore.liveElapsedMs = 5000;
-            fakeStore.liveLimitBytes = 536870912;
-            var r = row();
-            verify(r.checked && r.enabled);
-            compare(r.subtitle, "Recording · 0:05 · 2 MB of 537 MB");
-            r.activate();
-            compare(fakeRecorder.stops, 1);
-        }
-
-        // A file that stopped growing is said to save nothing, aloud too.
+        // A file that stopped growing is said to save nothing.
         function test_stalled_capture_says_no_samples_are_saved() {
             fakeRecorder.phase = "recording";
             fakeRecorder.recording = true;
-            fakeRecorder.canRecord = false;
-            fakeRecorder.canStop = true;
             fakeStore.liveBytes = 2000000;
-            fakeStore.liveLimitBytes = 1073741824;
             fakeStore.liveStalled = true;
-            var r = row();
-            compare(r.subtitle, "No samples are being saved: the file has stopped growing. Turn this off, then check the device's storage.");
-            verify(r.Accessible.description.indexOf("No samples are being saved") === 0);
-        }
-
-        // A Stop press the capture's own end overtakes (the row turns into
-        // Record before the release) is dropped, never turned into Record.
-        function test_overtaken_press_is_dropped() {
-            fakeRecorder.phase = "recording";
-            fakeRecorder.recording = true;
-            fakeRecorder.canRecord = false;
-            fakeRecorder.canStop = true;
-            var r = row();
-            var flick = findChild(sheet, "radioSheetPanel");
-            if (flick && flick.contentY !== undefined)
-                flick.contentY = Math.max(0, r.mapToItem(flick.contentItem, 0, 0).y - 10);
-            wait(0);
-            mousePress(r, r.width / 2, r.height / 2);
-            fakeRecorder.phase = "ended";
-            fakeRecorder.recording = false;
-            fakeRecorder.canRecord = true;
-            fakeRecorder.canStop = false;
-            mouseRelease(r, r.width / 2, r.height / 2);
-            compare(fakeRecorder.records, 0, "no Record from a Stop press");
-            compare(fakeRecorder.stops, 0);
-            // Past the double-click interval, so the next press is a tap of its own.
-            wait(Qt.styleHints.mouseDoubleClickInterval + 50);
-            mouseClick(r, r.width / 2, r.height / 2);
-            compare(fakeRecorder.records, 1, "a press on Record records");
+            compare(note().text, "No samples are being saved: the file has stopped growing. Stop listening, then check the device's storage.");
         }
 
         function test_view_captures_link() {

@@ -4,23 +4,23 @@
 import QtQuick
 import "Util.js" as Util
 
-// Record I/Q (issue #940): one attempt at a time, on the session that runs.
+// Record I/Q (issue #940): a capture belongs to one start.
 //
-// A capture is one stream run, so Record and Stop each restart the running
-// saved system the way a settings change does (Main's pending restart):
-// Record reserves a capture folder, then asks Main (replaceRequested()) for
-// that restart with a one-shot capture request its next start consumes; Stop
-// asks for the same restart without one. Either start builds the system with
-// its current settings, as any restart does. The request carries the session
-// it was made for (Main's sessionSerial). Main says what came of it:
-// noteStart() for the restart's start, abandon() for one refused or given up
-// before anything stopped or while it stopped.
+// "Start and record I/Q" on a saved system (Main.startRecordingByUid())
+// reserves a capture folder (recordStart()), then asks Main for that system's
+// ordinary start with the capture on its request (startRequested()). Nothing
+// restarts for a capture: it runs until listening stops, its limit, or the
+// decoder ends it. Main says what came of the start (noteStart()); a start
+// waiting for USB access carries the capture (carried), and one that drops
+// it without a start (cancelled, replaced, refused) ends the attempt.
 //
 // What the panel says comes from the options snapshot (snapshotActive,
 // snapshotPath, the path the session was started with) and the decoder's own
-// notice, never from guesses: file growth is only the size. A folder handed to
-// a session stays this window's attempt until the host is idle or failed
-// again, since the decoder finalizes the file only at its stream's stop.
+// notice, never from guesses: file growth is only the size. A folder handed
+// to a session stays this window's attempt until the host is idle or failed
+// again, since the decoder finalizes the file only at its stream's stop. A
+// capture the snapshot shows that this window did not start (the Activity was
+// recreated) is shown the same way (adopted).
 QtObject {
     id: recorder
 
@@ -29,70 +29,70 @@ QtObject {
     property var host: null
     // The limit the next capture gets (the preference).
     property int maxMb: 1024
-    // Why the running session cannot be restarted with a capture, "" when it can (Main.iqRouteRefusal).
-    property string routeRefusal: ""
-    // The saved system the session runs as, and which accepted session it is (Main's sessionSerial).
-    property string sessionUid: ""
+    // Which accepted session runs (Main's sessionSerial): another start
+    // accepted while a folder is reserved overtakes the attempt.
     property int sessionSerial: 0
-    // The restart path's own checks before anything stops (Main.iqPreflight()): a refusal, or "".
-    property var preflight: null
-    // Whether the restart of this attempt's capture is still on its way (Main: the pending restart or a start
-    // waiting for USB access carries it).
+    // Whether a start waiting for USB access carries this attempt's capture.
     property bool carried: false
     property bool snapshotActive: false
     property string snapshotPath: ""
     // The decoder's latest notice (metrics.uiMessage): why a capture ended.
     property string decoderNotice: ""
-    // Main stops the session for a switch and replays it as @p request says.
-    signal replaceRequested(var request)
+    // Main starts saved system @p uid, its request carrying @p capture ({id, path, maxMb}).
+    signal startRequested(string uid, var capture)
+    // An attempt ended before any start was asked for (no folder): Main shows @p text as the start's refusal.
+    signal refused(string uid, string text)
 
     // ---- State ----
-    // idle | reserving | restarting | starting | recording | ended | ending
+    // idle | reserving | starting | recording | ended
     property string phase: "idle"
+    // {uid, maxMb, request, id, path, adopted}
     property var attempt: null
-    // Why the last attempt did not do what was asked, or empty.
+    // Why the last attempt did not start, or empty.
     property string notice: ""
+    // Why the capture shown ended before listening stopped, or empty.
     property string endedReason: ""
     // Folders handed to a session that may still write into them, released
     // once the host is idle or failed.
     property var held: []
     property bool seenCarried: false
-    // What the row was before Stop, to come back to when its restart is refused.
-    property string stopFrom: "idle"
+    // The live limit last seen for the capture shown, kept once the decoder ends it.
+    property real shownLimitBytes: 0
 
-    readonly property bool busy: phase === "reserving" || phase === "restarting" || phase === "starting" || phase === "ending"
+    readonly property bool busy: phase === "reserving" || phase === "starting"
     readonly property bool recording: phase === "recording"
-    readonly property bool snapshotNamesAttempt: attempt !== null && attempt.path.length > 0 && attempt.path === snapshotPath
-    // A capture the snapshot names that no attempt of this window made (the
-    // Activity was recreated): shown, never stopped from here.
-    readonly property bool adoptedCapture: snapshotActive && !snapshotNamesAttempt
-    readonly property bool canRecord: routeRefusal.length === 0 && !busy && !recording && !adoptedCapture
-    // Stop restarts the system without a capture, so it stops any capture the snapshot has on, this window's or not.
-    readonly property bool canStop: (recording || adoptedCapture) && routeRefusal.length === 0
-    // The limit of the capture under way (fixed at its tap), else the next one's.
-    readonly property int activeMaxMb: attempt !== null && phase !== "idle" ? attempt.maxMb : maxMb
-    readonly property string limitText: Util.iqLimitText(activeMaxMb)
+    readonly property bool adopted: attempt !== null && attempt.adopted === true
+    readonly property real liveLimitBytes: store && store.liveLimitBytes > 0 ? store.liveLimitBytes : 0
+    // The limit of the capture shown: the snapshot's live one, else the last
+    // one seen, else the attempt's, else the next capture's.
+    readonly property real limitBytes: phase === "recording" && liveLimitBytes > 0 ? liveLimitBytes
+        : shownLimitBytes > 0 ? shownLimitBytes
+        : attempt !== null && attempt.maxMb > 0 ? attempt.maxMb * 1048576 : maxMb * 1048576
+    readonly property string limitText: Util.iqLimitBytesText(limitBytes)
+    onLiveLimitBytesChanged: {
+        if (phase === "recording" && liveLimitBytes > 0)
+            shownLimitBytes = liveLimitBytes;
+    }
 
-    function record() {
-        if (!canRecord || !store || !host)
+    // Main: "Start and record I/Q" on saved system @p uid, its checks passed.
+    function recordStart(uid) {
+        if (busy || !store)
             return false;
-        var refused = typeof preflight === "function" ? String(preflight() || "") : "";
-        if (refused.length > 0) {
-            notice = refused;
-            return false;
-        }
         notice = "";
         endedReason = "";
+        shownLimitBytes = 0;
         seenCarried = false;
         attempt = {
-            uid: sessionUid,
+            uid: uid,
             serial: sessionSerial,
             maxMb: maxMb,
-            request: store.reserve(maxMb),
+            request: -1,
             id: "",
-            path: ""
+            path: "",
+            adopted: false
         };
         phase = "reserving";
+        attempt.request = store.reserve(maxMb);
         return true;
     }
 
@@ -106,12 +106,6 @@ QtObject {
         return qsTr("DSD-neo could not make a folder for the capture. Check the device's storage, then try again.");
     }
 
-    // Whether the session the attempt was made for still runs.
-    function sameSession() {
-        return attempt !== null && sessionSerial === attempt.serial && sessionUid === attempt.uid
-            && host.sessionState === 2 && routeRefusal.length === 0;
-    }
-
     function reserved(id, result) {
         if (!attempt || attempt.request !== id || phase !== "reserving") {
             if (result.ok && store)
@@ -119,40 +113,16 @@ QtObject {
             return;
         }
         if (!result.ok) {
+            var uid = attempt.uid;
             fail(spaceText(result));
-            return;
-        }
-        if (!sameSession()) {
-            store.release(result.id);
-            fail(qsTr("The session changed before the capture could start. Try Record I/Q again."));
+            refused(uid, notice);
             return;
         }
         attempt = Object.assign({}, attempt, {id: result.id, path: result.path});
-        phase = "restarting";
-        replaceRequested({
-            uid: attempt.uid,
-            serial: attempt.serial,
-            capture: {id: attempt.id, path: attempt.path, maxMb: attempt.maxMb}
-        });
-    }
-
-    function stop() {
-        if (!canStop)
-            return false;
-        var refused = typeof preflight === "function" ? String(preflight() || "") : "";
-        if (refused.length > 0) {
-            notice = refused;
-            return false;
-        }
-        notice = "";
-        stopFrom = phase;
-        phase = "ending";
-        replaceRequested({
-            uid: sessionUid,
-            serial: sessionSerial,
-            capture: null
-        });
-        return true;
+        phase = "starting";
+        startRequested(attempt.uid, {id: attempt.id, path: attempt.path, maxMb: attempt.maxMb});
+        // A start that neither began, nor was refused, nor waits for USB access carried nothing.
+        Qt.callLater(recorder.checkCarried);
     }
 
     // The attempt ends without a capture: an unstarted folder goes, and why is said.
@@ -166,12 +136,14 @@ QtObject {
 
     // Main: what the start the capture @p capture rode did (the start's result).
     function noteStart(capture, built) {
-        if (!capture || !attempt || attempt.id !== capture.id)
+        if (!capture || !attempt || attempt.id !== capture.id || phase !== "starting")
             return;
         if (built && built.ok && built.started) {
             held = held.concat([attempt.id]);
-            phase = "starting";
             followSnapshot();
+            // A session that ended inside its own start.
+            if (host && (host.sessionState === 0 || host.sessionState === 4))
+                hostSettled(host.sessionState === 4);
             return;
         }
         if (built && built.superseded === true)
@@ -180,53 +152,39 @@ QtObject {
             fail(built && built.errorText ? built.errorText : qsTr("The capture did not start."));
     }
 
-    // Main gave up @p request before its start (the stop was not taken, the
-    // session failed, another start came first): an unstarted folder goes, and
-    // the row is again what the running session shows.
-    function abandon(request, why) {
-        if (!request)
-            return;
-        if (request.capture) {
-            if (attempt && attempt.id === request.capture.id)
-                fail(why);
-            return;
-        }
-        if (phase === "ending") {
-            phase = stopFrom === "recording" && namesAttempt() && snapshotActive ? "recording"
-                  : namesAttempt() ? "ended" : "idle";
-            if (phase === "idle")
-                attempt = null;
-            notice = why;
-        }
-    }
-
     // The session that may have written a capture ended (idle, or failed):
     // what it wrote is final, and this window holds nothing of it any more.
+    // An attempt whose start has not happened yet (a USB wait) is not this
+    // session's, and stays.
     function hostSettled(failed) {
+        var handed = attempt !== null && (attempt.adopted === true || held.indexOf(attempt.id) >= 0);
         if (held.length > 0 && store) {
             for (var id of held)
                 store.release(id);
         }
         held = [];
-        if (phase === "starting" || phase === "recording" || phase === "ended" || phase === "ending") {
-            if (failed && phase === "starting")
-                notice = qsTr("Listening failed, so the capture did not run.");
-            else if (failed)
-                notice = qsTr("Listening stopped with an error; the capture ends there.");
-            attempt = null;
-            phase = "idle";
-            if (store)
-                store.refresh();
-        }
+        if (!handed)
+            return;
+        if (failed && phase === "starting")
+            notice = qsTr("Listening failed, so the capture did not run.");
+        else if (failed)
+            notice = qsTr("Listening stopped with an error; the capture ends there.");
+        attempt = null;
+        phase = "idle";
+        endedReason = "";
+        shownLimitBytes = 0;
+        if (store)
+            store.refresh();
     }
 
     function isCaptureNotice(text) {
         return /I\/Q capture/i.test(String(text || ""));
     }
     // Read once the publication that ended the capture has settled: the
-    // snapshot's flag and the decoder's notice arrive as two signals.
+    // snapshot's flag and the decoder's notice arrive as two signals. The
+    // latest such notice is the reason shown.
     function takeEndedReason() {
-        if (phase === "ended" && endedReason.length === 0 && isCaptureNotice(decoderNotice))
+        if (phase === "ended" && isCaptureNotice(decoderNotice))
             endedReason = decoderNotice;
     }
     onDecoderNoticeChanged: recorder.takeEndedReason()
@@ -240,19 +198,28 @@ QtObject {
     }
     function followSnapshot() {
         var names = namesAttempt();
-        if (phase === "starting" && names && snapshotActive) {
+        if (phase === "starting" && held.indexOf(attempt.id) >= 0 && names && snapshotActive) {
             phase = "recording";
             markRecorded();
-        } else if (phase === "starting" && names) {
+        } else if (phase === "starting" && held.indexOf(attempt.id) >= 0 && names) {
             // Its session's snapshot, off: the decoder ended it before any
             // snapshot showed it on, unless the flag is still on its way in
             // the same publication.
             Qt.callLater(recorder.settleStart);
         } else if (phase === "recording" && !(names && snapshotActive)) {
-            // The decoder ended it inside the session (a rate change, a
-            // stream restart): its notice says why, the file stays.
+            // The decoder ended it inside the session (its limit, a rate
+            // change, a stream restart): its notice says why, the file stays.
             phase = "ended";
+        } else if (phase === "idle" && snapshotActive && snapshotPath.length > 0) {
+            // A capture this window did not start (the Activity was recreated).
+            notice = "";
+            endedReason = "";
+            shownLimitBytes = 0;
+            attempt = {uid: "", serial: sessionSerial, maxMb: 0, request: -1, id: "", path: snapshotPath, adopted: true};
+            phase = "recording";
         }
+        if (phase === "recording" && liveLimitBytes > 0)
+            shownLimitBytes = liveLimitBytes;
         if (phase === "ended")
             Qt.callLater(recorder.takeEndedReason);
     }
@@ -271,17 +238,14 @@ QtObject {
         }
     }
 
-    // A new accepted session: an attempt reserving for the one before fails, and a notice of an earlier session's
-    // goes (a notice its own start gives comes after this).
+    // Another start accepted while a folder is reserved overtakes the attempt.
     onSessionSerialChanged: {
         if (phase === "reserving")
-            fail(qsTr("The session changed before the capture could start. Try Record I/Q again."));
-        else if (phase === "idle")
-            notice = "";
+            fail(qsTr("Another start came first, so the capture did not start."));
     }
 
-    // Checked once the turn that dropped it is over: Main hands a request on
-    // (a stop to its start, a permission wait to its start) inside one turn.
+    // Checked once the turn that dropped it is over: Main hands a waiting
+    // start on (a USB grant to its start) inside one turn.
     onCarriedChanged: {
         if (carried)
             seenCarried = true;
@@ -289,8 +253,9 @@ QtObject {
             Qt.callLater(recorder.checkCarried);
     }
     function checkCarried() {
-        if (!carried && seenCarried && phase === "restarting")
-            fail(qsTr("Record I/Q was cancelled before the capture started."));
+        if (!carried && phase === "starting" && attempt && held.indexOf(attempt.id) < 0)
+            fail(seenCarried ? qsTr("The start was cancelled, so the capture did not start.")
+                             : qsTr("The capture did not start."));
     }
 
     property Connections storeAnswers: Connections {
@@ -307,8 +272,8 @@ QtObject {
             var state = recorder.host.sessionState;
             if (state === 0 || state === 4)
                 recorder.hostSettled(state === 4);
-            if (state !== 2 && recorder.phase === "reserving")
-                recorder.fail(qsTr("The session changed before the capture could start. Try Record I/Q again."));
+            if (state !== 0 && state !== 4 && recorder.phase === "reserving")
+                recorder.fail(qsTr("Another session started before the capture could begin."));
         }
     }
 }

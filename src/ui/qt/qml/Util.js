@@ -1160,6 +1160,13 @@ function iqLimitText(mb) {
     return n >= 1024 && n % 1024 === 0 ? qsTr("%1 GiB").arg(n / 1024) : qsTr("%1 MiB").arg(n)
 }
 
+// Issue #940: a capture limit given in bytes (the decoder's own, from the
+// options snapshot), as iqLimitText() says one of whole MiB.
+function iqLimitBytesText(bytes) {
+    var b = Math.max(0, Number(bytes) || 0)
+    return b > 0 && b % 1048576 === 0 ? iqLimitText(b / 1048576) : sizeText(b)
+}
+
 // A count with the locale's digit grouping: "1,204".
 function countText(n) {
     return Number(n || 0).toLocaleString(Qt.locale(), "f", 0)

@@ -26,6 +26,16 @@ Item {
     property int announcements: 0
 
     readonly property var rows: store ? store.captures || [] : []
+    // The folders the rows shown are in, each once (shared storage, the app's own), in row order.
+    readonly property var rowRoots: {
+        var roots = [];
+        for (var row of screen.rows) {
+            var root = String(row.root || "");
+            if (root.length > 0 && roots.indexOf(root) < 0)
+                roots.push(root);
+        }
+        return roots;
+    }
     readonly property bool listed: !!store && store.listed
     readonly property bool empty: rows.length === 0
 
@@ -64,6 +74,8 @@ Item {
             return qsTr("Incomplete: one of its two files is missing");
         case "notStarted":
             return qsTr("Did not start: nothing was recorded");
+        case "unchecked":
+            return qsTr("Not checked: its description is too long to check here");
         default:
             return qsTr("Unreadable: its description is damaged");
         }
@@ -291,8 +303,8 @@ Item {
             ReadableText {
                 objectName: "capturesWhere"
                 width: parent.width
-                visible: !screen.empty && !!screen.store && screen.store.rootPath.length > 0
-                text: qsTr("Each capture is a folder with a .iq file and its .iq.json description, in %1. dsd-neo replays one with --iq-replay. The description names the receiver it came from, such as the dongle's serial or the rtl_tcp server.").arg(screen.store ? screen.store.rootPath : "")
+                visible: !screen.empty && screen.rowRoots.length > 0
+                text: qsTr("Each capture is a folder with a .iq file and its .iq.json description, in %1. dsd-neo replays one with --iq-replay. The description names the receiver it came from, such as the dongle's serial or the rtl_tcp server.").arg(screen.rowRoots.join(qsTr(" and ")))
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 font.family: Theme.sans
@@ -323,7 +335,7 @@ Item {
                     objectName: "capturesEmptyDetail"
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
-                    text: qsTr("While a saved system plays from an RTL-SDR, rtl_tcp or Airspy receiver, open Radio and turn on Record I/Q. The receiver's raw signal is saved here, to replay later.")
+                    text: qsTr("On Home, open a saved system's More menu and choose Start and record I/Q: it starts the system and saves its RTL-SDR, rtl_tcp or Airspy receiver's raw signal here until you stop listening, to replay later.")
                     font.family: Theme.sans
                     font.pixelSize: Theme.fontSize(13)
                     color: Theme.textSubdued

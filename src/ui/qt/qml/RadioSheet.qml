@@ -49,45 +49,41 @@ ModalSheet {
     property var iqRecorder: null
     signal capturesRequested()
     readonly property var iqStore: iqRecorder ? iqRecorder.store : null
-    readonly property bool iqLimitReached: !!iqStore && iqStore.liveLimitBytes > 0 && iqStore.liveBytes >= iqStore.liveLimitBytes
-    // The Record I/Q row's helper line: what the capture is doing, else why
-    // it cannot record, else what it does.
+    readonly property bool iqLimitReached: !!iqRecorder && iqRecorder.recording && !!iqStore && iqRecorder.limitBytes > 0
+        && iqStore.liveBytes >= iqRecorder.limitBytes
+    // The Record I/Q status line: how a capture is started (it belongs to a
+    // start, so it is never turned on here), what the capture under way is
+    // doing, or why it ended.
     readonly property string iqStatus: {
         var r = sheet.iqRecorder;
         if (!r)
             return "";
-        var capturing = r.recording || r.adoptedCapture;
-        // While it records but cannot be stopped from here, why, and what ends it.
-        var held = capturing && !r.canStop && r.routeRefusal.length > 0 ? " " + r.routeRefusal : "";
-        if (capturing && sheet.iqLimitReached)
-            return (r.canStop ? qsTr("Limit reached (%1). Listening goes on; turn this off to finish the file.").arg(r.limitText)
-                              : qsTr("Limit reached (%1). Listening goes on.").arg(r.limitText)) + held;
-        // The writer can stop with no word from the decoder (a full disk, a
-        // failed write): a file that stopped growing is said to save nothing.
-        if (capturing && sheet.iqStore && sheet.iqStore.liveStalled)
-            return qsTr("No samples are being saved: the file has stopped growing. Turn this off, then check the device's storage.") + held;
-        if (capturing) {
+        if (r.recording) {
             var size = sheet.iqStore && sheet.iqStore.liveBytes >= 0 ? Util.sizeText(sheet.iqStore.liveBytes) : qsTr("0 kB");
-            var limit = sheet.iqStore && sheet.iqStore.liveLimitBytes > 0 ? Util.sizeText(sheet.iqStore.liveLimitBytes) : r.limitText;
             return Util.fill(qsTr("Recording · %1 · %2 of %3"), [Util.playbackTimeText(sheet.iqStore ? sheet.iqStore.liveElapsedMs : 0),
-                                                                 size, r.recording ? r.limitText : limit]) + held;
+                                                                 size, r.limitText]);
         }
-        if (r.phase === "ending")
-            return qsTr("Stopping the capture. The session restarts.");
-        if (r.busy)
-            return qsTr("Starting the capture. The session restarts.");
-        if (r.routeRefusal.length > 0)
-            return r.routeRefusal;
-        return qsTr("Saves this receiver's raw signal, up to %1, to replay later. Turning it on or off restarts the system with its current settings.").arg(r.limitText);
+        if (r.phase === "starting")
+            return qsTr("Starting the capture.");
+        if (r.phase === "ended")
+            return r.endedReason.length > 0 ? qsTr("The capture stopped early: %1").arg(r.endedReason)
+                                            : qsTr("The decoder stopped the capture early. The file is kept.");
+        return qsTr("To record a saved system's raw signal, stop listening, then choose Start and record I/Q in its More menu on Home.");
     }
+    // What needs attention: the limit, a file that stopped growing, or why the last attempt did not start.
     readonly property string iqNote: {
         var r = sheet.iqRecorder;
         if (!r)
             return "";
-        if (r.phase === "ended")
-            return r.endedReason.length > 0 ? qsTr("The capture stopped early: %1").arg(r.endedReason)
-                                            : qsTr("The decoder stopped the capture early. The file is kept.");
-        return r.notice;
+        if (sheet.iqLimitReached)
+            return qsTr("Limit reached (%1). Listening goes on; stop listening to finish the file.").arg(r.limitText);
+        // The writer can stop with no word from the decoder (a full disk, a
+        // failed write): a file that stopped growing is said to save nothing.
+        if (r.recording && sheet.iqStore && sheet.iqStore.liveStalled)
+            return qsTr("No samples are being saved: the file has stopped growing. Stop listening, then check the device's storage.");
+        if (r.recording)
+            return qsTr("Stop listening to finish the capture.");
+        return r.phase === "idle" ? r.notice : "";
     }
     readonly property bool sessionRunning: decoderHost.running
     onSessionRunningChanged: {
@@ -1508,27 +1504,31 @@ ModalSheet {
         visible: sheet.iqRecorder !== null
         width: parent.width
         spacing: 8
-        ToggleRow {
-            objectName: "radioIqRecord"
+        ReadableText {
+            objectName: "radioIqTitle"
+            text: qsTr("Record I/Q")
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontSize(14)
+        }
+        LiveText {
+            objectName: "radioIqStatus"
             width: parent.width
-            title: qsTr("Record I/Q")
-            subtitle: sheet.iqStatus
-            note: sheet.iqNote
-            checked: !!sheet.iqRecorder && (sheet.iqRecorder.recording || sheet.iqRecorder.adoptedCapture
-                                             || (sheet.iqRecorder.busy && sheet.iqRecorder.phase !== "ending"))
-            enabled: !!sheet.iqRecorder && (sheet.iqRecorder.canRecord || sheet.iqRecorder.canStop)
-            // A press is for the action and the session it began on: one the
-            // capture's own end overtakes is dropped, never turned into Record.
-            pressKey: function () {
-                var r = sheet.iqRecorder;
-                return !r ? "" : (r.canStop ? "stop:" : r.canRecord ? "record:" : "none:") + r.sessionSerial;
-            }
-            onToggled: function (on) {
-                if (on)
-                    sheet.iqRecorder.record();
-                else
-                    sheet.iqRecorder.stop();
-            }
+            wrapMode: Text.Wrap
+            step: !sheet.iqRecorder ? "" : sheet.iqRecorder.phase
+            text: sheet.iqStatus
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontSize(14)
+        }
+        ReadableText {
+            objectName: "radioIqNote"
+            visible: text.length > 0
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: sheet.iqNote
+            color: sheet.iqLimitReached || (!!sheet.iqRecorder && sheet.iqRecorder.recording && !!sheet.iqStore
+                                            && sheet.iqStore.liveStalled) || (!!sheet.iqRecorder && sheet.iqRecorder.phase === "idle")
+                   ? Theme.alert : Theme.textSecondary
+            font.pixelSize: Theme.fontSize(12)
         }
         OutlineButton {
             objectName: "radioIqCaptures"
