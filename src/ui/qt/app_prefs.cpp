@@ -156,6 +156,9 @@ enum Key {
     // Issue #924: the receiver the accepted session runs on (JSON), written with the rest of the accepted start, so a
     // recreated Activity keeps what is running, not the next start's choice. Device-local with it.
     kAcceptedStartReceiver,
+    // Issue #940: the most one I/Q capture may write, in MiB. Device-local: what fits is this device's storage, and a
+    // capture never travels in a backup.
+    kIqCaptureMaxMb,
     kKeyCount
 };
 
@@ -221,6 +224,7 @@ constexpr AppPrefs::KeySpec kKeyTable[] = {
     {"ui/compactView", false},
     {"receiver/choice", true},
     {"listen/acceptedStartReceiver", false},
+    {"capture/maxMb", false},
 };
 static_assert(sizeof(kKeyTable) / sizeof(kKeyTable[0]) == kKeyCount, "key table and Key enum must stay in step");
 
@@ -456,6 +460,22 @@ sane_recording_limit(const QVariant& raw) {
                          && std::any_of(std::begin(kRecordingLimitChoices), std::end(kRecordingLimitChoices),
                                         [mb](int choice) { return choice == mb; });
     return offered ? mb : kDefaultRecordingLimitMb;
+}
+
+// Issue #940: the I/Q capture limits offered, in MiB as --iq-capture-max-mb takes them, and the 1 GiB default. 2 GiB keeps
+// one capture's ZIP export below 4 GiB.
+constexpr int kIqCaptureLimitChoices[] = {256, 512, 1024, 2048};
+constexpr int kDefaultIqCaptureMaxMb = 1024;
+
+/** @brief @p raw if it holds one of the offered capture limits, else the default. */
+int
+sane_iq_capture_limit(const QVariant& raw) {
+    int mb = 0;
+    const bool ok = stored_int(raw, &mb);
+    const bool offered = ok
+                         && std::any_of(std::begin(kIqCaptureLimitChoices), std::end(kIqCaptureLimitChoices),
+                                        [mb](int choice) { return choice == mb; });
+    return offered ? mb : kDefaultIqCaptureMaxMb;
 }
 
 // The analog pause holds the settings offer, in ms (200: off, the decoder's default; 200 or less is off), and the range
@@ -1784,6 +1804,30 @@ QVariantList
 AppPrefs::recordingLimitChoices() const {
     QVariantList choices;
     for (const int choice : kRecordingLimitChoices) {
+        choices.append(choice);
+    }
+    return choices;
+}
+
+int
+AppPrefs::iqCaptureMaxMb() const {
+    return sane_iq_capture_limit(m_settings.value(key_name(kIqCaptureMaxMb), kDefaultIqCaptureMaxMb));
+}
+
+void
+AppPrefs::setIqCaptureMaxMb(int mb) {
+    const int next = sane_iq_capture_limit(mb);
+    if (!stored_int_differs(m_settings.value(key_name(kIqCaptureMaxMb), kDefaultIqCaptureMaxMb), next)) {
+        return;
+    }
+    m_settings.setValue(key_name(kIqCaptureMaxMb), next);
+    Q_EMIT iqCaptureMaxMbChanged();
+}
+
+QVariantList
+AppPrefs::iqCaptureLimitChoices() const {
+    QVariantList choices;
+    for (const int choice : kIqCaptureLimitChoices) {
         choices.append(choice);
     }
     return choices;

@@ -1281,6 +1281,39 @@ test_recording_prefs() {
     stored.remove(limitKey);
 }
 
+/* Issue #940: the I/Q capture limit. 1 GiB unless chosen, one of 256, 512, 1024 and 2048 MiB, a damaged or off-list value
+ * reading as the default; device-local, so it is never in a backup's portable set. */
+void
+test_iq_capture_limit_pref() {
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, "dsd-neo", "dsd-neo-app");
+    const QString key = QStringLiteral("capture/maxMb");
+    stored.remove(key);
+    {
+        AppPrefs prefs;
+        int changes = 0;
+        QObject::connect(&prefs, &AppPrefs::iqCaptureMaxMbChanged, &prefs, [&changes]() { ++changes; });
+        expect("the capture limit defaults to 1 GiB", prefs.iqCaptureMaxMb() == 1024);
+        expect("the capture limits offered", prefs.iqCaptureLimitChoices() == QVariantList({256, 512, 1024, 2048}));
+        prefs.setIqCaptureMaxMb(256);
+        expect("a choice is kept", prefs.iqCaptureMaxMb() == 256 && changes == 1);
+        prefs.setIqCaptureMaxMb(256);
+        expect("a repeat does not notify", changes == 1);
+        prefs.setIqCaptureMaxMb(4096);
+        expect("an off-list limit is written as 1 GiB", prefs.iqCaptureMaxMb() == 1024 && changes == 2);
+        prefs.setIqCaptureMaxMb(2048);
+    }
+    {
+        AppPrefs reloaded;
+        expect("the limit persists", reloaded.iqCaptureMaxMb() == 2048);
+        stored.setValue(key, 0);
+        expect("no limit is no choice: 0 reads as 1 GiB", reloaded.iqCaptureMaxMb() == 1024);
+        stored.setValue(key, QStringLiteral("big"));
+        expect("an unparsable limit reads as 1 GiB", reloaded.iqCaptureMaxMb() == 1024);
+    }
+    expect("never portable", !AppPrefs::portableKeys().contains(key));
+    stored.remove(key);
+}
+
 /* Issue #756: the analog pause hold. Off (200, the decoder's default) unless chosen; any value the decoder takes is
  * kept as it is, offered or not, so a restored or older value shows as itself; anything else reads and writes as off.
  */
@@ -4595,6 +4628,8 @@ test_prefs_key_table(void) {
         // Issue #924: the accepted session's receiver.
         {"acceptedStartReceiver", QVariantMap{{QStringLiteral("kind"), QStringLiteral("usb")}},
          "listen/acceptedStartReceiver"},
+        // Issue #940: the I/Q capture limit, device-local.
+        {"iqCaptureMaxMb", 2048, "capture/maxMb"},
     };
     QStringList covered;
     int writable = 0;
@@ -4703,6 +4738,7 @@ test_prefs_key_table(void) {
     }
     local.sort();
     const QStringList wantLocal = {
+        QStringLiteral("capture/maxMb"),
         QStringLiteral("listen/acceptedStartCompanions"),
         QStringLiteral("listen/acceptedStartKind"),
         QStringLiteral("listen/acceptedStartReceiver"),
@@ -5980,6 +6016,7 @@ main(int argc, char** argv) {
     test_map_prefs();
     test_hangtime_unreadable_value();
     test_recording_prefs();
+    test_iq_capture_limit_pref();
     test_analog_max_gap_pref();
     test_analog_preroll_pref();
     test_squelch_pref();

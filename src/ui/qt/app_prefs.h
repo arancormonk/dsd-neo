@@ -136,6 +136,9 @@ class AppPrefs : public QObject {
     Q_PROPERTY(bool recordUnknownOnly READ recordUnknownOnly WRITE setRecordUnknownOnly NOTIFY recordUnknownOnlyChanged)
     Q_PROPERTY(int recordingLimitMb READ recordingLimitMb WRITE setRecordingLimitMb NOTIFY recordingLimitMbChanged)
     Q_PROPERTY(QVariantList recordingLimitChoices READ recordingLimitChoices CONSTANT)
+    /* Issue #940: the most one I/Q capture (Record I/Q) may write, in MiB; device-local. */
+    Q_PROPERTY(int iqCaptureMaxMb READ iqCaptureMaxMb WRITE setIqCaptureMaxMb NOTIFY iqCaptureMaxMbChanged)
+    Q_PROPERTY(QVariantList iqCaptureLimitChoices READ iqCaptureLimitChoices CONSTANT)
     /* Issue #756: the longest pause one analog call recording keeps going through, in ms; sent with -P and live by
      * Settings like the switches above. */
     Q_PROPERTY(int analogMaxGapMs READ analogMaxGapMs WRITE setAnalogMaxGapMs NOTIFY analogMaxGapMsChanged)
@@ -413,6 +416,12 @@ class AppPrefs : public QObject {
     /** @brief The limits offered, in MB: 250, 500, 1000, 2000, 5000 and 0 (no limit). */
     QVariantList recordingLimitChoices() const;
 
+    /** @brief The most one I/Q capture may write, in MiB (issue #940): one of iqCaptureLimitChoices(), else 1024. */
+    int iqCaptureMaxMb() const;
+    void setIqCaptureMaxMb(int mb);
+    /** @brief The capture limits offered, in MiB: 256, 512, 1024 and 2048. */
+    QVariantList iqCaptureLimitChoices() const;
+
     /** @brief The longest pause in ms one analog call recording keeps going through (--analog-record-max-gap-ms):
      *         any value the decoder takes, 0..10000, 200 or less meaning off; else 200 (off, the decoder's default).
      *         A value in range that Settings does not offer is kept as it is. */
@@ -537,6 +546,7 @@ class AppPrefs : public QObject {
     void recordCallsChanged();
     void recordUnknownOnlyChanged();
     void recordingLimitMbChanged();
+    void iqCaptureMaxMbChanged();
     void analogMaxGapMsChanged();
     void analogPrerollMsChanged();
     void roamingEnabledChanged();
