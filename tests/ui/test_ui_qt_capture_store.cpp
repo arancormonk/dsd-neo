@@ -451,6 +451,18 @@ test_writer_temp_files() {
     rig.relist();
     expect("a name only like it is another file",
            rig.remove(otherId).value(QStringLiteral("error")).toString() == QStringLiteral("other"));
+    // A temporary sidecar of another stem: the folder holds two captures' files, and Delete leaves them all.
+    const QVariantMap mixed = rig.reserve();
+    write_capture(mixed, 2000U);
+    const QString mixedId = mixed.value(QStringLiteral("id")).toString();
+    rig.store->release(mixedId);
+    const QString stray =
+        mixed.value(QStringLiteral("dir")).toString() + QStringLiteral("/dsdneo_20261220_101509Z.iq.json.tmp.Ab12Cd");
+    write_file(stray, "{");
+    rig.relist();
+    expect("another stem's temp file: refused",
+           rig.remove(mixedId).value(QStringLiteral("error")).toString() == QStringLiteral("ambiguous")
+               && QFileInfo::exists(stray) && QFileInfo::exists(mixed.value(QStringLiteral("path")).toString()));
 }
 
 /* An unreadable live size is unknown: no size, and never "no samples are being saved". */
@@ -460,12 +472,15 @@ test_unreadable_live_size() {
     const QVariantMap capture = rig.reserve(256);
     const QString path = capture.value(QStringLiteral("path")).toString(); // never written: unreadable
     rig.store->setLivePath(path);
-    rig.store->setWatching(true);
+    // Live measures only (liveChanged; a listing emits usageChanged, never liveChanged): the clock moves after the
+    // first one, so the stall window began before it.
     int measures = 0;
-    QObject::connect(rig.store.get(), &CaptureStore::usageChanged, [&measures]() { ++measures; });
+    QObject::connect(rig.store.get(), &CaptureStore::liveChanged, [&measures]() { ++measures; });
+    rig.store->setWatching(true);
     expect("measured once", wait_until([&measures]() { return measures >= 1; }));
     rig.mono += CaptureStore::kStallMs * 2;
-    expect("measured again", wait_until([&measures]() { return measures >= 3; }));
+    const int before = measures;
+    expect("measured again", wait_until([&measures, before]() { return measures >= before + 1; }));
     expect("unknown, not stalled", rig.store->liveBytes() == -1 && !rig.store->liveStalled());
 }
 
@@ -811,6 +826,19 @@ test_limit_reached() {
     rig.store->setWatching(true);
     expect("measured", wait_until([&rig]() { return rig.store->liveBytes() == 1000; }));
     expect("at the limit", rig.store->liveLimitReached());
+    // Kept against the capture when a later restart clears the live path, until its sidecar is read.
+    rig.store->setSnapshotLimitBytes(0);
+    rig.store->setLivePath(QString());
+    rig.store->hostReport(true, 2);
+    rig.store->setSessionCapturePath(path);
+    rig.store->noteEndReason(path, QStringLiteral("I/Q capture stopped: the stream restarted"));
+    expect(
+        "the limit is kept",
+        rig.store->limitReachedFor(path)
+            && rig.row(capture.value(QStringLiteral("id")).toString()).value(QStringLiteral("limitReached")).toBool());
+    rig.store->setSessionCapturePath(QString());
+    rig.store->hostReport(true, 0);
+    rig.store->setLivePath(path);
     rig.store->setSnapshotLimitBytes(2000);
     expect("below a larger limit: not reached", !rig.store->liveLimitReached());
 }
@@ -940,11 +968,22 @@ test_teardown_stops_a_serial_walk() {
     for (int i = 0; i < 3; ++i) {
         rig.store->release(rig.reserve().value(QStringLiteral("id")).toString());
     }
+    // Host unknown: nothing is inspected; the walk counts serials, and teardown stops it after the entry it is at.
+    std::atomic<int> entries{0};
+    QSemaphore paused;
+    QSemaphore resume;
     auto doomed = std::make_unique<CaptureStore>(QStringList{rig.external, rig.internal}, rig.state);
-    // Host unknown: nothing is inspected; the walk counts serials and must still stop on teardown.
+    doomed->setBeforeEntry([&entries, &paused, &resume]() {
+        if (entries.fetch_add(1) == 0) {
+            paused.release();
+            resume.acquire();
+        }
+    });
+    doomed->setReserveHooks(nullptr, [&resume]() { resume.release(); });
     doomed->refresh();
+    paused.acquire(); // the walk is at its first entry
     doomed.reset();
-    expect("torn down", doomed == nullptr);
+    expect("no later entry is read", entries.load() == 1);
 }
 
 /* The listing checks it is still the latest before each pair it inspects, not only before its walk: one a reservation

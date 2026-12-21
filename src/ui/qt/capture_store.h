@@ -30,6 +30,7 @@
 #include <QHash>
 #include <QList>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QThread>
@@ -188,6 +189,10 @@ class CaptureStore : public QObject {
     /** Tests: called in reserve() after the listings are invalidated, before the folder is made; and in the
         destructor after the invalidation, before the worker is stopped. */
     void setReserveHooks(std::function<void()> beforeMkdir, std::function<void()> onTeardown);
+    /** Whether the capture at @p path was seen to reach its limit in this run (kept until the process ends). */
+    Q_INVOKABLE bool limitReachedFor(const QString& path) const;
+    /** Tests: called on the worker for each folder entry a listing reads, inspecting or not. */
+    void setBeforeEntry(std::function<void()> before);
     /** Tests: the latest listing generation asked for. */
     quint64 listingGeneration() const;
     /** Tests: how many listings have landed (inspecting or counting serials only), to wait on the worker. */
@@ -265,6 +270,9 @@ class CaptureStore : public QObject {
     QHash<QString, QString> m_endNotices;
     BeforeInspect m_beforeInspect;
     std::function<void()> m_beforeMkdir;
+    std::function<void()> m_beforeEntry;
+    /* Captures this run saw at their limit, by id. */
+    QSet<QString> m_limitsReached;
     std::function<void()> m_onTeardown;
     QString m_sessionCapturePath;
     /* The highest folder serial a listing (or a reservation) of this run saw, -1 for none. */

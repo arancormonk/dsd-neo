@@ -13,6 +13,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "test_support.h"
 
@@ -32,11 +33,24 @@ typedef struct {
     char meta[DSD_TEST_PATH_MAX];
 } pair_paths;
 
+/* A precondition no case may run past: a file opened at a path that failed to build (an empty folder, a joined name
+   alone) would land in the working folder. */
+static void
+require(int ok, const char* what) {
+    if (!ok) {
+        DSD_FPRINTF(stderr, "FATAL: %s\n", what);
+        abort();
+    }
+}
+
 static void
 pair_init(pair_paths* p) {
-    (void)dsd_test_mkdtemp(p->dir, sizeof p->dir, "dsdneo_capture_check");
-    (void)dsd_test_path_join(p->data, sizeof p->data, p->dir, "dsdneo_20261220_101500Z.iq");
-    (void)dsd_test_path_join(p->meta, sizeof p->meta, p->dir, "dsdneo_20261220_101500Z.iq.json");
+    require(dsd_test_mkdtemp(p->dir, sizeof p->dir, "dsdneo_capture_check") != NULL && p->dir[0] != '\0',
+            "the fixture's temporary folder");
+    require(dsd_test_path_join(p->data, sizeof p->data, p->dir, "dsdneo_20261220_101500Z.iq") == 0,
+            "the data file's path");
+    require(dsd_test_path_join(p->meta, sizeof p->meta, p->dir, "dsdneo_20261220_101500Z.iq.json") == 0,
+            "the sidecar's path");
 }
 
 static void
@@ -210,7 +224,11 @@ test_ambiguous_or_foreign_sidecar_is_malformed(void) {
     expect("a capture is written", make_complete(&p, 16U) == 0);
     char text[8192];
     char edited[8192];
-    expect("sidecar read", read_text(p.meta, text, sizeof text) == 0);
+    if (read_text(p.meta, text, sizeof text) != 0) {
+        expect("sidecar read", 0);
+        pair_remove(&p);
+        return;
+    }
     const char* key = "\"data_file\": \"dsdneo_20261220_101500Z.iq\"";
     expect("the sidecar names its data file", strstr(text, key) != NULL);
 
@@ -255,7 +273,11 @@ test_quoted_name_in_a_value_is_no_key(void) {
     expect("a capture is written", make_complete(&p, 16U) == 0);
     char text[8192];
     char edited[8192];
-    expect("sidecar read", read_text(p.meta, text, sizeof text) == 0);
+    if (read_text(p.meta, text, sizeof text) != 0) {
+        expect("sidecar read", 0);
+        pair_remove(&p);
+        return;
+    }
     replace_first(text, "\"source_args\": \"index=0\"", "\"source_args\": \"x \\\"data_file\\\": \\\"other.iq\\\"\"",
                   edited, sizeof edited);
     expect("edited sidecar written", write_text(p.meta, edited) == 0);

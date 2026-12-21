@@ -205,6 +205,23 @@ fill_inspected(QVariantMap& row, const QFileInfo& data, const QFileInfo& sidecar
     row.insert(QStringLiteral("ringDrops"), static_cast<qint64>(info.input_ring_drops));
 }
 
+/* Whether a temporary sidecar of @p files has a stem other than the capture's (its data file's, else its sidecar's,
+   else the first temporary file's). */
+bool
+temps_of_another_stem(const FolderFiles& files) {
+    const auto stemOf = [](const QFileInfo& temp) {
+        return temp.fileName().left(temp.fileName().indexOf(QStringLiteral(".json.tmp.")));
+    };
+    QString stem = !files.data.isEmpty()       ? files.data.first().fileName()
+                   : !files.sidecars.isEmpty() ? files.sidecars.first().fileName().chopped(5) // ".json"
+                                               : QString();
+    if (stem.isEmpty() && !files.temps.isEmpty()) {
+        stem = stemOf(files.temps.first());
+    }
+    return std::any_of(files.temps.cbegin(), files.temps.cend(),
+                       [&stem, &stemOf](const QFileInfo& temp) { return stemOf(temp) != stem; });
+}
+
 /* What a folder holding @p files is before its sidecar is read, or "" for an exact pair to inspect. */
 QString
 files_state(const FolderFiles& files) {
@@ -212,6 +229,11 @@ files_state(const FolderFiles& files) {
     const bool siblings =
         pair && files.sidecars.first().fileName() == files.data.first().fileName() + QStringLiteral(".json");
     if (files.unsafe || files.data.size() > 1 || files.sidecars.size() > 1 || (pair && !siblings)) {
+        return QStringLiteral("malformed");
+    }
+    // A temporary sidecar belongs to the capture only by the capture's own data stem: one of another stem makes the
+    // folder hold more than one capture's files.
+    if (temps_of_another_stem(files)) {
         return QStringLiteral("malformed");
     }
     if (pair) {
@@ -259,7 +281,7 @@ using StillCurrent = std::function<bool()>;
    stale stops before the next pair it would inspect: its result is dropped. */
 QVariantList
 list_rows(const QStringList& roots, const QStringList& held, bool inspect, const StillCurrent& fresh,
-          const StillCurrent& current, qint64* used, qint64* highest) {
+          const StillCurrent& current, const std::function<void()>& entryHook, qint64* used, qint64* highest) {
     QVariantList rows;
     *used = 0;
     *highest = -1;
@@ -272,6 +294,9 @@ list_rows(const QStringList& roots, const QStringList& held, bool inspect, const
         QDirIterator folders(root, QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
         while (folders.hasNext()) {
             folders.next();
+            if (entryHook) {
+                entryHook();
+            }
             if (!fresh()) {
                 return {};
             }
@@ -661,8 +686,9 @@ CaptureStore::startListing() {
     const bool inspect = ownershipKnown();
     const FreeSpace freeSpace = m_freeSpace;
     const BeforeInspect before = m_beforeInspect;
-    QMetaObject::invokeMethod(m_worker, [self, generation, latest, roots, listRoots, held, inspect, freeSpace,
-                                         before]() {
+    const std::function<void()> entry = m_beforeEntry;
+    QMetaObject::invokeMethod(m_worker, [self, generation, latest, roots, listRoots, held, inspect, freeSpace, before,
+                                         entry]() {
         const StillCurrent fresh = [&latest, generation]() { return latest->load() == generation; };
         const StillCurrent current = [&latest, generation, &before]() {
             if (before) {
@@ -675,7 +701,7 @@ CaptureStore::startListing() {
         }
         Listing listing;
         listing.inspected = inspect;
-        listing.rows = list_rows(listRoots, held, inspect, fresh, current, &listing.used, &listing.highest);
+        listing.rows = list_rows(listRoots, held, inspect, fresh, current, entry, &listing.used, &listing.highest);
         listing.root = writable_root(roots);
         listing.away = storage_away(roots);
         listing.free =
@@ -879,6 +905,11 @@ CaptureStore::takeLiveSize(qint64 size, qint64 free) {
     // kStallMs while it should is said to be saving nothing. At the limit it stops on purpose.
     const qint64 limit = liveLimitBytes();
     m_liveStalled = size >= 0 && now - m_liveGrewAt >= kStallMs && !(limit > 0 && size >= limit);
+    // Kept against the capture: a later restart clears the live path, and the folder is not read until it settles.
+    if (limit > 0 && size >= limit && !liveId().isEmpty() && !m_limitsReached.contains(liveId())) {
+        m_limitsReached.insert(liveId());
+        Q_EMIT capturesChanged();
+    }
     Q_EMIT liveChanged();
     Q_EMIT usageChanged();
 }
@@ -944,6 +975,16 @@ CaptureStore::setReserveHooks(std::function<void()> beforeMkdir, std::function<v
     m_onTeardown = std::move(onTeardown);
 }
 
+bool
+CaptureStore::limitReachedFor(const QString& path) const {
+    return m_limitsReached.contains(folderIdOf(path));
+}
+
+void
+CaptureStore::setBeforeEntry(std::function<void()> before) {
+    m_beforeEntry = std::move(before);
+}
+
 quint64
 CaptureStore::listingGeneration() const {
     return m_latestListing->load();
@@ -989,6 +1030,9 @@ CaptureStore::overlaid(const QVariantMap& row, bool busy, bool known, const QStr
     const bool complete = row.value(QStringLiteral("state")).toString() == QLatin1String("complete");
     const bool held = row.value(QStringLiteral("state")).toString() == QLatin1String("held");
     shown.insert(QStringLiteral("protected"), !known || held || heldNow.contains(id) || (!complete && busy));
+    if (m_limitsReached.contains(id)) {
+        shown.insert(QStringLiteral("limitReached"), true);
+    }
     const auto ended = m_endNotices.constFind(id);
     if (ended != m_endNotices.cend()) {
         shown.insert(QStringLiteral("endedEarly"), true);
