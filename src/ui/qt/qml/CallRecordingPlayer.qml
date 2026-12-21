@@ -628,6 +628,12 @@ Column {
     function saveToFile() {
         if (!part || saveSelection > 0)
             return;
+        // Issue #940: one transfer at a time, a capture save's included: refused
+        // before anything is selected or a picker opens.
+        if (decoderHost.recordingTransferActive === true) {
+            say(qsTr("An export is running. Save again when it finishes."), true);
+            return;
+        }
         var selection = recordings.selectRecordings([part.id]);
         if (selection.loading) {
             // Issue #902: refused, as an export is, while storage is read
