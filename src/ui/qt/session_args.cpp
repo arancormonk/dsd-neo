@@ -2201,13 +2201,21 @@ typed_capture_input(const QVariantMap& system, const SessionArgPrefs& prefs) {
     return !replay && input_spec_names_file(typed) && is_iq_capture_name(typed);
 }
 
+/* Whether a typed field (the decode flag, the system's or the app's extra options) holds --iq-replay, either form. */
+bool
+typed_replay(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    const QStringList options = option_tokens(typed_input_fields(system, prefs));
+    return std::any_of(options.cbegin(), options.cend(),
+                       [](const QString& token) { return long_option_is(token, QLatin1String("--iq-replay")); });
+}
+
 /* Issue #940 (B6): a start whose input is an I/Q capture, which -i would play as raw audio: a file system's recording,
    or the -i the typed fields choose (typed_capture_input()). */
 SessionArgsError
 capture_file_error(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    // Whatever the decode mode: only a typed --iq-replay keeps the file from being opened as audio.
     if (system.value(QStringLiteral("sourceType")).toString() == QLatin1String("file")
-        && is_iq_capture_name(system.value(QStringLiteral("filePath")).toString())
-        && !typed_input_chosen(system, prefs)) {
+        && is_iq_capture_name(system.value(QStringLiteral("filePath")).toString()) && !typed_replay(system, prefs)) {
         return SessionArgsError::IqCaptureFile;
     }
     return typed_capture_input(system, prefs) ? SessionArgsError::IqCaptureFile : SessionArgsError::None;
@@ -3215,30 +3223,46 @@ capture_space_text(const QString& code) {
 
 QString
 session_args_capture_route_error(const QVariantMap& system, const SessionArgPrefs& prefs) {
-    const TypedInputs typed = typed_inputs(system, prefs);
-    const QVariantMap effective = session_args_apply_app_receiver(typed.system, typed.prefs.appReceiver);
+    const QVariantMap effective = session_args_apply_app_receiver(system, prefs.appReceiver);
     const QString source = effective.value(QStringLiteral("sourceType")).toString();
     if (source != QLatin1String("usb") && source != QLatin1String("rtltcp") && source != QLatin1String("airspy")) {
         return QStringLiteral("Record I/Q needs a system on an RTL-SDR, rtl_tcp or Airspy receiver.");
     }
-    const QStringList options = option_tokens(typed_input_fields(effective, typed.prefs));
-    // A replay, an inspection (--iq-info, which never opens the receiver) or a recording's own settings, which the
-    // decoder refuses without a replay (cli_check_real_if_needs()), as Android's replayRequested() reads them.
-    static const QLatin1String kValued[] = {QLatin1String("--iq-replay"),      QLatin1String("--iq-info"),
-                                            QLatin1String("--iq-replay-freq"), QLatin1String("--if-hz"),
-                                            QLatin1String("--if-spectrum"),    QLatin1String("--if-channel")};
-    const bool replay = std::any_of(options.cbegin(), options.cend(), [](const QString& token) {
-        return token == QLatin1String("--iq-replay-if")
-               || std::any_of(std::begin(kValued), std::end(kValued),
-                              [&token](QLatin1String name) { return long_option_is(token, name); });
-    });
-    // Each refuses even where the app receiver's -i, written last, would win: fail closed.
-    if (replay || typed_input_chosen(effective, typed.prefs)) {
-        return QStringLiteral("This system's decode mode or extra decoder arguments (or the app's) choose the input "
-                              "themselves (-i, --iq-replay, --iq-info, a recording's --iq-replay-* or --if-* settings, "
-                              "or another input), so the receiver could not be recorded. Remove them to record I/Q.");
+    // A recording start carries nothing typed: no field can choose another input, an inspection or another receiver.
+    if (!system.value(QStringLiteral("extraArgs")).toString().trimmed().isEmpty()) {
+        return QStringLiteral("To record I/Q, clear this system's Extra decoder arguments (Edit, then Advanced).");
+    }
+    if (!prefs.extraArgs.trimmed().isEmpty()) {
+        return QStringLiteral("To record I/Q, clear the Extra decoder arguments in Settings.");
+    }
+    if (!session_args_recording_decode_flags().contains(system.value(QStringLiteral("decodeFlag")).toString())) {
+        return QStringLiteral("To record I/Q, choose one of the decode modes for this system (Edit, then Decode).");
     }
     return {};
+}
+
+QStringList
+session_args_recording_decode_flags() {
+    // The mode picker's flags (qml/Util.js DECODE_MODES), compared as saved; a QML test holds the two lists equal.
+    static const QStringList kFlags{QString(),
+                                    QStringLiteral("-ft"),
+                                    QStringLiteral("-mq"),
+                                    QStringLiteral("-fs"),
+                                    QStringLiteral("-fi"),
+                                    QStringLiteral("-fn"),
+                                    QStringLiteral("-fm"),
+                                    QStringLiteral("-fd"),
+                                    QStringLiteral("-fy"),
+                                    QStringLiteral("-fz"),
+                                    QStringLiteral("-fT"),
+                                    QStringLiteral("-fA"),
+                                    QStringLiteral("-fM")};
+    return kFlags;
+}
+
+QStringList
+SessionArgsBuilder::recordingDecodeFlags() const {
+    return session_args_recording_decode_flags();
 }
 
 QVariantMap

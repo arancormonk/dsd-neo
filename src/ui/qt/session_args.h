@@ -373,12 +373,14 @@ SessionArgsError session_args_capture_extra_error(const QString& tokens);
 
 /**
  * @brief Why a start of @p system (its receiver, the app receiver of @p prefs applied) cannot carry an I/Q capture
- * (issue #940), or empty: the effective receiver must be an RTL-SDR, rtl_tcp or Airspy, and the typed fields (the decode
- * flag, the system's extra options, the app's, read as the argv carries them) must not choose the input themselves
- * (any -i, --iq-replay, -r, an M17 UDP or generator input), which the decoder would open instead. Ordinary start checks
- * are not repeated here.
+ * (issue #940), or empty: the effective receiver must be an RTL-SDR, rtl_tcp or Airspy, nothing typed (the system's
+ * and the app's extra options both empty), and the decode flag exactly one the mode picker writes. Ordinary start
+ * checks are not repeated here.
  */
 QString session_args_capture_route_error(const QVariantMap& system, const SessionArgPrefs& prefs);
+
+/** @brief The decode flags a recording start takes: exactly those the app's mode picker writes (Util.js DECODE_MODES). */
+QStringList session_args_recording_decode_flags();
 
 /**
  * @brief Whether the extra options @p tokens set the analog pause hold themselves (--analog-record-max-gap-ms, issue
@@ -677,12 +679,14 @@ class SessionArgsBuilder : public QObject {
                                            int maxMb) const;
     /**
      * @brief Issue #940: why saved system @p system cannot start with an I/Q capture, or empty: on the receiver it
-     * would run on (the live app receiver applied), it must be an RTL-SDR, rtl_tcp or Airspy, and its decode flag and
-     * extra options, the system's and the app's, must not choose the input themselves (an -i of any kind,
-     * --iq-replay, or another input mode), which the decoder would open in the receiver's place. The checks an
-     * ordinary start runs are the caller's (preflightError(), build()).
+     * would run on (the live app receiver applied), it must be an RTL-SDR, rtl_tcp or Airspy; the system's and the
+     * app's extra decoder arguments must both be empty, and the decode flag one the mode picker writes
+     * (session_args_recording_decode_flags()). The reason names the field to clear. The checks an ordinary start runs
+     * are the caller's (preflightError(), build()).
      */
     Q_INVOKABLE QString captureRefusal(const QVariantMap& system) const;
+    /** @brief session_args_recording_decode_flags(), for the QML test that holds it equal to the mode picker's. */
+    Q_INVOKABLE QStringList recordingDecodeFlags() const;
 
     /** @brief Issue #940: the last check a capture start runs before the host: "" to start, else the store's code
      *  ("gone", "space", "unknownSpace"). */
