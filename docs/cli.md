@@ -4373,8 +4373,8 @@ text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is re
 - For Vertex Std voice ALG `0x07`, prefer `--dmr-vertex-ks-csv` for repeatable key->keystream mapping. Use `-S` for
   one-off manual keystream experiments.
 - M17 stream scrambler: `--m17-scrambler-key <hex>` accepts a nonzero seed of 2, 4 or 6 hex digits (8/16/24 bit).
-- M17 stream AES: `--m17-aes-key <hex>` accepts 32, 48 or 64 hex digits (128/192/256 bit). These are separate
-  from M17 signature-verification keys. The generic `-H` grammar remains unchanged.
+- M17 stream AES: `--m17-aes-key <hex>` accepts 32, 48 or 64 hex digits (128/192/256 bit), not all zero (an all-zero
+  key is refused). These are separate from M17 signature-verification keys. The generic `-H` grammar remains unchanged.
 - `--no-decryption-keys` explicitly installs an empty set, including in supported scan-row options.
 - `--dmr-tg-key-clear` explicitly clears group-to-key selection overrides. Scoped rows restore their baseline on exit.
 - `--key-profile-ref <opaque-id>` attaches a nonsecret frontend profile revision (1–63 letters, digits, `_` or `-`,
