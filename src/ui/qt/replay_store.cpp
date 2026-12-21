@@ -35,6 +35,7 @@
 #include "document_import_transport.h"
 #include "import_names.h"
 #include "import_service.h"
+#include "iq_capture_name.h"
 #include "json_store.h"
 #include "saved_systems_model.h"
 
@@ -287,6 +288,13 @@ stage_replay(const ImportJob& job, const QString& reference, const QString& hint
         case DecoderHost::DocumentCopied: {
             // A local pick (#830) keeps its file's class; a provider's document, its name's.
             const QString source = localSource.isEmpty() ? provider_file_name(copy.displayName, hint) : localSource;
+            if (is_iq_capture_name(source)) {
+                // Issue #940 (B6): only the provider's name says it is an I/Q capture; the staging folder goes with
+                // the job, and nothing is published.
+                result = failure(QStringLiteral("iq_capture"));
+                result.insert(QStringLiteral("name"), sanitized_import_name(copy.displayName, hint));
+                break;
+            }
             result = {{QStringLiteral("ok"), true},
                       {QStringLiteral("staged"), staged},
                       {QStringLiteral("storeName"),
@@ -415,6 +423,16 @@ ReplayStore::beginReplayImport(const QString& reference, const QString& fileName
     const bool copiesLocal = m_host != nullptr && m_host->fileBrowserSupported();
     const QString localSource = local_document_path(reference);
     const QString local = copiesLocal ? QString() : localSource;
+    if (is_iq_capture_name(localSource) || is_iq_capture_name(fileName)) {
+        // Issue #940 (B6): a dsd-neo I/Q capture's data or sidecar is no recording a File source plays (-i would read
+        // it as raw audio): refused by its name, before anything is copied. The selection the wizard had stays.
+        QVariantMap refused = failure(QStringLiteral("iq_capture"));
+        refused.insert(QStringLiteral("name"),
+                       local.isEmpty() ? sanitized_import_name(QString(), fileName) : QFileInfo(local).fileName());
+        const qint64 id = ImportService::newRequestId();
+        answerQueued(id, refused);
+        return static_cast<int>(id);
+    }
     if (!local.isEmpty() || m_imports.isNull()) {
         const qint64 id = ImportService::newRequestId();
         QVariantMap result = failure(QStringLiteral("read"));

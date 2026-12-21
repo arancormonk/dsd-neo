@@ -1236,6 +1236,44 @@ test_migration_crash_at_publish() {
     CHECK(!QFileInfo::exists(after.destination) && manifest().isEmpty(), "the next start reclaims the copy");
 }
 
+/* Issue #940 (B6): a dsd-neo I/Q capture, its data (".iq") or its sidecar (".iq.json") in any case, is no File source
+   recording: -i would read it as raw audio. It is refused with its own error, named, before anything is copied when
+   the pick's local name or hint says so, and after the copy (which is not published) when only the provider's name
+   does; nothing is recorded. A name that only contains ".iq" is a replay as before. */
+void
+test_capture_pick_refused() {
+    reset_data();
+    Rig rig;
+    const QString local = sources_dir() + QStringLiteral("/session.IQ");
+    write_file(local, QByteArray("iq bytes"));
+    QVariantMap result = rig.import(local, QStringLiteral("session.IQ"));
+    CHECK(!result.value(QStringLiteral("ok")).toBool()
+              && result.value(QStringLiteral("error")).toString() == QStringLiteral("iq_capture"),
+          "a local capture is refused on the desktop");
+    CHECK(result.value(QStringLiteral("name")).toString() == QStringLiteral("session.IQ")
+              && result.value(QStringLiteral("path")).toString().isEmpty(),
+          "named, with no path to use");
+    rig.host.browser = true;
+    write_file(sources_dir() + QStringLiteral("/session.iq.json"), QByteArray("{}"));
+    result = rig.import(QUrl::fromLocalFile(sources_dir() + QStringLiteral("/session.iq.json")).toString(),
+                        QStringLiteral("session.iq.json"));
+    CHECK(result.value(QStringLiteral("error")).toString() == QStringLiteral("iq_capture"),
+          "a local sidecar is refused where the browser copies local picks");
+    result = rig.import(QStringLiteral("content://test/whatever"), QStringLiteral("Capture.Iq.Json"));
+    CHECK(result.value(QStringLiteral("error")).toString() == QStringLiteral("iq_capture"),
+          "a provider's document whose pick hint names a sidecar");
+    CHECK(rig.transport->copies().isEmpty(), "none of them is copied");
+    write_file(sources_dir() + QStringLiteral("/Radio.IQ"), QByteArray("iq bytes"));
+    result = rig.import(QStringLiteral("content://test/Radio.IQ"), QStringLiteral("picked"));
+    CHECK(result.value(QStringLiteral("error")).toString() == QStringLiteral("iq_capture")
+              && result.value(QStringLiteral("name")).toString() == QStringLiteral("Radio.IQ"),
+          "a document only its provider names a capture is refused after its copy, by that name");
+    CHECK(replay_files().isEmpty() && manifest().isEmpty(), "nothing is published or recorded");
+    write_file(sources_dir() + QStringLiteral("/scan.iq.wav"), QByteArray("RIFF"));
+    result = rig.import(QStringLiteral("content://test/scan.iq.wav"), QStringLiteral("scan.iq.wav"));
+    CHECK(result.value(QStringLiteral("ok")).toBool(), "a name that only contains .iq copies as a replay");
+}
+
 void
 test_names() {
     const QString root = ReplayStore::replaysRoot();
@@ -1251,6 +1289,7 @@ main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     dsd_test_qt_isolate_paths();
     test_names();
+    test_capture_pick_refused();
     test_local_reference_answers_its_path();
     test_local_pick_copied_on_browser_host();
     test_local_pick_keeps_its_input_kind();

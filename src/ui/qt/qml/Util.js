@@ -1057,6 +1057,10 @@ function importMessage(result, context) {
                     : qsTr("Could not read this file. Check that it is still available, then try again.")
     if (error === "local")
         return localCopyMessage(result.noSpace === true, name)
+    // Issue #940 (B6): a dsd-neo I/Q capture's data or sidecar, which -i would read as audio.
+    if (error === "iq_capture")
+        return name ? qsTr("%1 is an I/Q capture, which a File source can’t play. Choose an audio or symbol recording (.wav, .bin).").arg(name)
+                    : qsTr("This file is an I/Q capture, which a File source can’t play. Choose an audio or symbol recording (.wav, .bin).")
     if (error === "format")
         return result.detail ? formatDetailMessage(result.detail, name) : formatMessage(result.type, name)
     if (error === "stale")
