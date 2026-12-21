@@ -15972,6 +15972,146 @@ test_squelch_commands_on_pcm_input(void) {
     return rc;
 }
 
+/* Issue #1027: a live config load that names a file input, and leaves the input that runs and its rate as they were,
+   and its mode, keeps the session's timing:
+   - no decode key, the same file at the same running rate: the session's timing whole. The stage rescaled it for the
+     config's file rate and the reopen step back for the header's, which rounded DMR's 10 samples per symbol to 9;
+   - the mode restated, the same input: the session's timing whole, with the centre the slicer moved to.
+   A new mode, AUTO, TDMA and a config that changes the input or its rate are left to the file steps (the controls). */
+static int
+test_file_config_keeps_the_timing_of_an_unchanged_session(void) {
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof(dsdneoUserConfig));
+    dsd_test_temp_cwd cwd;
+    if (!opts || !state || !cfg || dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_file_config_timing") != 0) {
+        free(opts);
+        free(state);
+        free(cfg);
+        return expect_true("file config timing fixture and temp directory", 0);
+    }
+    rc |= write_pcm16_wav("voice.wav", 48000U, 8U);
+    rc |= write_stereo_wav("stereo.wav");
+
+    /* -s 11025 and a WAV whose header says 48 kHz; the same file and rate loaded again, with no decode key. */
+    init_test_context(opts, state);
+    dsd_opts_apply_input_sample_rate(opts, 11025);
+    (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "voice.wav");
+    rc |= expect_int("file config, same file: wav drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("file config, same file: the header's rate runs", dsd_opts_effective_input_rate(opts), 48000);
+    (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_DMR, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    state->samplesPerSymbol = 10;
+    state->symbolCenter = 4;
+    state->jitter = 5;
+    DSD_MEMSET(cfg, 0, sizeof *cfg);
+    cfg->has_input = 1;
+    cfg->input_source = DSDCFG_INPUT_FILE;
+    cfg->file_sample_rate = 11025;
+    DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%s", "voice.wav");
+    rc |= expect_true("file config, same file: queued", dsd_app_command_apply_config(cfg) > 0);
+    rc |= expect_int("file config, same file: drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("file config, same file: applied", dsd_app_command_test_last_failed(), 0);
+    rc |=
+        expect_int("file config, same file: the header's rate still runs", dsd_opts_effective_input_rate(opts), 48000);
+    rc |= expect_int("file config, same file: samples per symbol kept", state->samplesPerSymbol, 10);
+    rc |= expect_int("file config, same file: centre kept", state->symbolCenter, 4);
+    rc |= expect_int("file config, same file: jitter kept", state->jitter, 5);
+
+    /* Control: AUTO restated by a file config is left to the file steps, which give it its default. Whether a
+       multi-rate session's timing is a call's or a hunt's passing dwell is not recorded. */
+    (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_AUTO, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    state->samplesPerSymbol = 8;
+    state->symbolCenter = 3;
+    state->jitter = 5;
+    cfg->has_mode = 1;
+    cfg->decode_mode = DSDCFG_MODE_AUTO;
+    rc |= expect_true("file config, AUTO restated: queued", dsd_app_command_apply_config(cfg) > 0);
+    rc |= expect_int("file config, AUTO restated: drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("file config, AUTO restated: AUTO's default samples per symbol", state->samplesPerSymbol, 10);
+    rc |= expect_int("file config, AUTO restated: its centre", state->symbolCenter, 4);
+
+    /* Control: a config that moves the session to a file at another rate is left to the file steps, which give AUTO its
+       default at the new rate. The session's rounded timing is not rescaled (2 samples per symbol at 11025 Hz would
+       come back as 9). */
+    rc |= write_pcm16_wav("slow.wav", 11025U, 8U);
+    (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "slow.wav");
+    rc |= expect_int("file config, AUTO at another rate: wav drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("file config, AUTO at another rate: 11025 runs", dsd_opts_current_input_timing_rate(opts), 11025);
+    state->samplesPerSymbol = 2;
+    state->symbolCenter = 0;
+    state->jitter = 5;
+    cfg->file_sample_rate = 48000;
+    rc |= expect_true("file config, AUTO at another rate: queued", dsd_app_command_apply_config(cfg) > 0);
+    rc |= expect_int("file config, AUTO at another rate: drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_str("file config, AUTO at another rate: the 48 kHz file runs", opts->audio_in_dev, "voice.wav");
+    rc |= expect_int("file config, AUTO at another rate: its rate", dsd_opts_current_input_timing_rate(opts), 48000);
+    rc |= expect_int("file config, AUTO at another rate: the default samples per symbol", state->samplesPerSymbol, 10);
+    rc |= expect_int("file config, AUTO at another rate: its centre", state->symbolCenter, 4);
+
+    /* A [mode] with no decode key (dmr_mono alone) over a manual timing under DMR: no preset ran, nothing retimes. */
+    (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_DMR, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    state->samplesPerSymbol = 8;
+    state->symbolCenter = 3;
+    state->jitter = 5;
+    DSD_MEMSET(cfg, 0, sizeof *cfg);
+    cfg->has_mode = 1;
+    cfg->decode_mode = DSDCFG_MODE_UNSET;
+    cfg->has_dmr_mono = 1;
+    cfg->dmr_mono = 1;
+    rc |= expect_true("mode without decode: queued", dsd_app_command_apply_config(cfg) > 0);
+    rc |= expect_int("mode without decode: drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("mode without decode: the session's samples per symbol", state->samplesPerSymbol, 8);
+    rc |= expect_int("mode without decode: its centre", state->symbolCenter, 3);
+    rc |= expect_int("mode without decode: its jitter", state->jitter, 5);
+
+    /* The mode restated beside a file that is refused (two channels): the file that played plays on, on its timing. */
+    (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_DMR, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    state->samplesPerSymbol = 10;
+    state->symbolCenter = 5;
+    state->jitter = 5;
+    DSD_MEMSET(cfg, 0, sizeof *cfg);
+    cfg->has_input = 1;
+    cfg->input_source = DSDCFG_INPUT_FILE;
+    cfg->file_sample_rate = 48000;
+    DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%s", "stereo.wav");
+    cfg->has_mode = 1;
+    cfg->decode_mode = DSDCFG_MODE_DMR;
+    rc |= expect_true("file refused: queued", dsd_app_command_apply_config(cfg) > 0);
+    rc |= expect_int("file refused: drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("file refused: the command failed", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_str("file refused: the file that played plays on", opts->audio_in_dev, "voice.wav");
+    rc |= expect_int("file refused: the session's samples per symbol", state->samplesPerSymbol, 10);
+    rc |= expect_int("file refused: the centre the slicer moved", state->symbolCenter, 5);
+    rc |= expect_int("file refused: the pending jitter", state->jitter, 5);
+
+    /* Control: AUTO newly selected beside a refused file, over a session on P25 Phase 2's timing, keeps that timing:
+       the input that runs is still the one it was timed for. */
+    (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_P25P2, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    state->samplesPerSymbol = 8;
+    state->symbolCenter = 3;
+    state->jitter = 5;
+    cfg->decode_mode = DSDCFG_MODE_AUTO;
+    rc |= expect_true("file refused, new AUTO: queued", dsd_app_command_apply_config(cfg) > 0);
+    rc |= expect_int("file refused, new AUTO: drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("file refused, new AUTO: the command failed", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_int("file refused, new AUTO: AUTO applied", (int)dsd_infer_decode_mode_preset_exact(opts),
+                     (int)DSDCFG_MODE_AUTO);
+    rc |= expect_int("file refused, new AUTO: the session's samples per symbol", state->samplesPerSymbol, 8);
+    rc |= expect_int("file refused, new AUTO: its centre", state->symbolCenter, 3);
+
+    closeAudioInDevice(opts);
+    freeState(state);
+    (void)remove("voice.wav");
+    (void)remove("stereo.wav");
+    (void)remove("slow.wav");
+    rc |= expect_int("file config timing temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    free(opts);
+    free(state);
+    free(cfg);
+    return rc;
+}
+
 #if defined(USE_RADIO) && defined(DSD_NEO_TEST_ANALOG_WRAP) && defined(DSD_NEO_TEST_AUDIO_ENSURE_WRAP)
 /* The RTL receive-family requests a decode-mode change makes, recorded instead of run, in g_rx_sequence's order. */
 static int g_analog_req_calls;
@@ -39311,6 +39451,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_config_stereo_wav_says_why();
     rc |= test_config_without_decode_keeps_file_timing();
     rc |= test_mode_only_config_times_the_mode_for_the_rate();
+    rc |= test_file_config_keeps_the_timing_of_an_unchanged_session();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_config_apply_pulse_device_is_a_new_stream();
     rc |= test_pulse_device_names_whole();

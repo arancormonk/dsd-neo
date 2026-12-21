@@ -7510,15 +7510,25 @@ suite runs under this compiler.
     take the 4800 default otherwise; the analog presets leave it. A preset's own code still writes 48 kHz values
     without recording a rate (the live callers retime after it), so a caller that applies a preset before the open
     follows it with this helper, as the three in the tree do. A live config apply settles the timing after its
-    input has settled (`cfg_settle_symbol_timing()`): a file-input config's follows the file's rate; for any other
-    config naming a preset, on a PCM input or a symbol capture, a single-rate mode the apply left as it was on a
-    session timed for it keeps the session's timing, any other single-rate mode gets its own at the running rate,
-    and a multi-rate mode keeps the session's. Tests: `RUNTIME_CLI_PARSE` (`test_start_symbol_timing_*`),
+    input has settled (`cfg_settle_symbol_timing()`), on a PCM input or a symbol capture. A config without a file
+    input that names a preset: a single-rate mode the apply left as it was, on a session timed for it, keeps the
+    session's timing; any other single-rate mode gets its own at the running rate; a multi-rate mode keeps the
+    session's. A config that names a file input is left as its rate steps (`apply_cfg_file_runtime_rate()`) left
+    it, with one exception: an apply that changed nothing the timing depends on puts the session's timing back
+    whole, jitter too. That is: the input that runs and its rate are the ones from before the apply (the same file
+    loaded again, a file that was refused, a live input that goes on beside a staged file), and the config names no
+    decode preset or one that leaves a single-rate mode as it was. Reloading a file config over its own session
+    rounded DMR's 10 samples per symbol to 9. No new timing is written for a file config here: a new mode, AUTO or
+    TDMA, a changed input or rate are the steps' business, since an exact timing at a new rate needs to know what
+    symbol rate the session's rounded timing stands for, which the state does not record. Tests: `RUNTIME_CLI_PARSE`
+    (`test_start_symbol_timing_*`),
     `CORE_AUDIO_INPUT_RATE` (`test_first_open_converts_base_timing`, `test_rate_helpers_record_the_timing_rate`),
     `ENGINE_RUN_SETUP` (`test_rtl_run_carries_the_start_timing_to_the_output_rate`), `RTL_SYMBOL_CACHE_GENERATION`
     (`test_stream_start_tells_the_rescale_its_rate`),
     `RUNTIME_DECODE_MODE` (`test_start_symbol_timing`), `RUNTIME_CONFIG_USER`, `RUNTIME_BOOTSTRAP_INTERACTIVE`,
-    `APP_COMMAND_QUEUE` (`test_mode_only_config_times_the_mode_for_the_rate`), `DECODE_START_TIMING`.
+    `APP_COMMAND_QUEUE` (`test_mode_only_config_times_the_mode_for_the_rate`,
+    `test_file_config_keeps_the_timing_of_an_unchanged_session`), `RUNTIME_CONFIG_APPLY`,
+    `DECODE_START_TIMING`.
   - Decode presets (`include/dsd-neo/runtime/decode_mode.h`, `src/runtime/decode_mode.c`): the `-f` selector map is
     a table (`k_cli_presets`), and so are the presets (`k_decode_mode_presets`): `dsd_apply_decode_mode_preset()` looks
     the mode up before it changes anything, so a mode no preset implements (`DSDCFG_MODE_UNSET`, which a config's

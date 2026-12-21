@@ -3957,6 +3957,62 @@ test_file_config_apply_keeps_live_pulse_timing(void) {
     return rc;
 }
 
+/* Issue #1027: a file config that restates the mode while a live input goes on (the file is staged for later) keeps
+   the session's timing whole. The stage and the rate step applied the mode's preset timing over it, for the staged
+   file's rate and back: a centre the slicer had moved, and the pending jitter, were lost. The staged file's name is in
+   audio_in_dev from the first such load on, so the name says nothing about a live input. */
+static int
+test_file_config_restating_the_mode_keeps_live_pulse_timing(void) {
+    char wav_path[DSD_TEST_PATH_MAX] = {0};
+    if (create_temp_wav_file("dsdneo_cfg_apply_live_restated", 96000, 1, wav_path, sizeof wav_path) != 0) {
+        return 1;
+    }
+
+    test_runtime runtime;
+    if (alloc_test_runtime(&runtime) != 0) {
+        (void)remove(wav_path);
+        return 1;
+    }
+    dsd_opts* opts = runtime.opts;
+    dsd_state* state = runtime.state;
+
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
+    opts->audio_in_type = AUDIO_IN_PULSE;
+    opts->pulse_digi_rate_in = 48000;
+    opts->wav_sample_rate = 48000;
+    (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_DMR, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+
+    dsdneoUserConfig cfg = {0};
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_FILE;
+    cfg.file_sample_rate = 96000;
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_DMR;
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", wav_path);
+
+    int rc = 0;
+    /* The first load stages the file's name; the second finds it staged. Both keep the timing. */
+    for (int load = 0; load < 2; load++) {
+        state->samplesPerSymbol = 10;
+        state->symbolCenter = 5;
+        state->jitter = 6;
+        rc |= expect_true("restated mode: queued",
+                          dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, &cfg, sizeof cfg) > 0);
+        rc |= expect_int_eq("restated mode: drained", dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_true("restated mode keeps pulse input live", opts->audio_in_type == AUDIO_IN_PULSE);
+        rc |= expect_true("restated mode stages the file", strcmp(opts->audio_in_dev, wav_path) == 0);
+        rc |= expect_int_eq("restated mode stages the file's rate", opts->staged_file_sample_rate, 96000);
+        rc |= expect_int_eq("restated mode keeps the live rate", dsd_opts_current_input_timing_rate(opts), 48000);
+        rc |= expect_int_eq("restated mode keeps the session's samples per symbol", state->samplesPerSymbol, 10);
+        rc |= expect_int_eq("restated mode keeps the centre the slicer moved", state->symbolCenter, 5);
+        rc |= expect_int_eq("restated mode keeps the pending jitter", state->jitter, 6);
+    }
+
+    free_test_runtime(&runtime);
+    (void)remove(wav_path);
+    return rc;
+}
+
 static int
 test_file_config_apply_keeps_live_socket_timing(void) {
     char wav_path[DSD_TEST_PATH_MAX] = {0};
@@ -4463,6 +4519,7 @@ main(void) {
     rc |= test_hand_set_p25_seed_survives_generic_trunk_cleanup();
     rc |= test_return_cc_uses_pulse_rate_not_stale_file_rate();
     rc |= test_file_config_apply_keeps_live_pulse_timing();
+    rc |= test_file_config_restating_the_mode_keeps_live_pulse_timing();
     rc |= test_file_config_apply_keeps_live_socket_timing();
     rc |= test_tcp_hot_restart_failure_rolls_back_requested_spec_and_retries();
     rc |= test_file_hot_swap_rebuilds_filters_when_header_matches_configured_rate();
