@@ -7525,6 +7525,7 @@ if(DSD_ENABLE_QT_UI)
                 radio_iq_record
                 captures_screen
                 main_iq_record
+                main_captures_notice
         )
             string(TOUPPER "${_case}" _case_upper)
             add_test(

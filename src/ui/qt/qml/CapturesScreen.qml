@@ -41,6 +41,11 @@ Item {
     // and meanwhile on Settings' Manage I/Q captures row (Main).
     property string unseenNotice: ""
     property bool unseenProblem: false
+    // A notice to read out that could not be yet (its line not reachable:
+    // the screen opening, a modal over it): read out once it is.
+    property bool announcePending: false
+    readonly property bool noticeReachable: visible && Navigation.allows(noticeText)
+    onNoticeReachableChanged: announceWhenReachable()
     // The share this screen asked for, 0 while none.
     property int shareSelection: 0
     property string notice: ""
@@ -81,6 +86,7 @@ Item {
             return;
         }
         notice = "";
+        announcePending = false;
         if (unseenNotice.length > 0) {
             var unseen = unseenNotice;
             unseenNotice = "";
@@ -178,8 +184,11 @@ Item {
     function say(text, problem, readOut) {
         notice = text;
         noticeProblem = problem;
-        if (problem || readOut === true)
-            Navigation.announce(screen, noticeText, text);
+        announcePending = (problem || readOut === true) && text.length > 0 && !Navigation.announce(screen, noticeText, text);
+    }
+    function announceWhenReachable() {
+        if (announcePending && noticeReachable)
+            announcePending = !Navigation.announce(screen, noticeText, notice);
     }
     // A save's end: on screen when it shows, else kept until it shows again.
     function report(text, problem, readOut) {
@@ -233,6 +242,8 @@ Item {
             return qsTr("That capture changed since the list was read. Try again.");
         case "missing":
             return qsTr("That capture is gone already.");
+        case "deleting":
+            return qsTr("That capture is being deleted.");
         default:
             return qsTr("Only a complete capture can be saved or shared.");
         }
@@ -339,8 +350,9 @@ Item {
         if (selection !== shareSelection)
             return;
         shareSelection = 0;
+        // An offer the platform answers late may land with the screen closed.
         if (!shared)
-            say(qsTr("The capture couldn't be shared. Try again, or save it as a ZIP."), true);
+            report(qsTr("The capture couldn't be shared. Try again, or save it as a ZIP."), true, false);
     }
     function askDelete(row) {
         subject = row;
@@ -436,11 +448,99 @@ Item {
         }
     }
 
+    // The save running and what the screen last said stay above the list,
+    // whatever it is scrolled to: a save of an older capture shows both.
+    Column {
+        id: pinned
+        objectName: "capturesPinned"
+        anchors.top: header.bottom
+        x: (parent.width - width) / 2
+        width: Math.min(Theme.formWidth, parent.width - 2 * Theme.screenPadding)
+        topPadding: progressPanel.visible || noticeText.visible ? Theme.screenPadding : 0
+        spacing: Theme.gap
+
+        // The save running, with its progress and a way out.
+        UiPanel {
+            id: progressPanel
+            objectName: "capturesSaveProgress"
+            width: parent.width
+            visible: screen.saving
+            height: progressColumn.height + 2 * Theme.cardPadding
+
+            Column {
+                id: progressColumn
+                x: Theme.cardPadding
+                y: Theme.cardPadding
+                width: parent.width - 2 * Theme.cardPadding
+                spacing: 10
+
+                LiveText {
+                    objectName: "capturesSaveText"
+                    step: String(screen.saving)
+                    width: parent.width
+                    text: screen.host && screen.host.recordingTransferTotalBytes > 0 ? Util.fill(qsTr("Saving… %1 of %2"), [Util.sizeText(screen.host.recordingTransferBytes), Util.sizeText(screen.host.recordingTransferTotalBytes)]) : qsTr("Saving…")
+                    wrapMode: Text.Wrap
+                    font.family: Theme.sans
+                    font.pixelSize: Theme.fontSize(15)
+                    font.weight: Font.DemiBold
+                    color: Theme.textPrimary
+                }
+
+                Rectangle {
+                    id: saveProgressBar
+                    width: parent.width
+                    height: 4
+                    radius: 2
+                    color: Theme.toggleOffTrack
+                    Accessible.role: Accessible.ProgressBar
+                    Accessible.name: !navigationAllowed || !visible ? "" : qsTr("Save progress")
+                    // Gate first: see OutlineButton. The row menu can open
+                    // over a running save.
+                    readonly property bool navigationAllowed: Navigation.allows(saveProgressBar)
+                    Accessible.ignored: !navigationAllowed || !visible
+                    // Read when asked (Android polls it); a plain Item's value raises no
+                    // ValueChanged, so it stays live (issue #782).
+                    readonly property real value: screen.host ? screen.host.recordingTransferBytes : 0
+                    readonly property real minimumValue: 0
+                    readonly property real maximumValue: screen.host ? Math.max(0, screen.host.recordingTransferTotalBytes) : 0
+
+                    Rectangle {
+                        width: saveProgressBar.maximumValue > 0 ? parent.width * Math.min(1, saveProgressBar.value / saveProgressBar.maximumValue) : 0
+                        height: parent.height
+                        radius: 2
+                        color: Theme.cyan
+                    }
+                }
+
+                OutlineButton {
+                    objectName: "capturesCancelSave"
+                    width: parent.width
+                    text: qsTr("Cancel save")
+                    onClicked: screen.host.cancelRecordingTransfer()
+                }
+            }
+        }
+
+        ReadableText {
+            id: noticeText
+            objectName: "capturesNotice"
+            width: parent.width
+            visible: text.length > 0
+            text: screen.notice
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            font.family: Theme.sans
+            font.pixelSize: Theme.fontSize(13)
+            color: screen.noticeProblem ? Theme.alert : Theme.textSecondary
+            Accessible.role: !reachable ? Accessible.Pane : (screen.noticeProblem ? Accessible.AlertMessage : Accessible.StaticText)
+        }
+    }
+
     PlexFlickable {
         id: scroll
         objectName: "capturesScroll"
         accessibleName: qsTr("I/Q captures")
-        anchors.top: header.bottom
+        anchors.top: pinned.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -477,81 +577,6 @@ Item {
                 font.pixelSize: Theme.fontSize(13)
                 color: Theme.alert
                 Accessible.role: Accessible.AlertMessage
-            }
-
-            // The save running, with its progress and a way out.
-            UiPanel {
-                objectName: "capturesSaveProgress"
-                width: parent.width
-                visible: screen.saving
-                height: progressColumn.height + 2 * Theme.cardPadding
-
-                Column {
-                    id: progressColumn
-                    x: Theme.cardPadding
-                    y: Theme.cardPadding
-                    width: parent.width - 2 * Theme.cardPadding
-                    spacing: 10
-
-                    LiveText {
-                        objectName: "capturesSaveText"
-                        step: String(screen.saving)
-                        width: parent.width
-                        text: screen.host && screen.host.recordingTransferTotalBytes > 0 ? Util.fill(qsTr("Saving… %1 of %2"), [Util.sizeText(screen.host.recordingTransferBytes), Util.sizeText(screen.host.recordingTransferTotalBytes)]) : qsTr("Saving…")
-                        wrapMode: Text.Wrap
-                        font.family: Theme.sans
-                        font.pixelSize: Theme.fontSize(15)
-                        font.weight: Font.DemiBold
-                        color: Theme.textPrimary
-                    }
-
-                    Rectangle {
-                        id: saveProgressBar
-                        width: parent.width
-                        height: 4
-                        radius: 2
-                        color: Theme.toggleOffTrack
-                        Accessible.role: Accessible.ProgressBar
-                        Accessible.name: !navigationAllowed || !visible ? "" : qsTr("Save progress")
-                        // Gate first: see OutlineButton. The row menu can open
-                        // over a running save.
-                        readonly property bool navigationAllowed: Navigation.allows(saveProgressBar)
-                        Accessible.ignored: !navigationAllowed || !visible
-                        // Read when asked (Android polls it); a plain Item's value raises no
-                        // ValueChanged, so it stays live (issue #782).
-                        readonly property real value: screen.host ? screen.host.recordingTransferBytes : 0
-                        readonly property real minimumValue: 0
-                        readonly property real maximumValue: screen.host ? Math.max(0, screen.host.recordingTransferTotalBytes) : 0
-
-                        Rectangle {
-                            width: saveProgressBar.maximumValue > 0 ? parent.width * Math.min(1, saveProgressBar.value / saveProgressBar.maximumValue) : 0
-                            height: parent.height
-                            radius: 2
-                            color: Theme.cyan
-                        }
-                    }
-
-                    OutlineButton {
-                        objectName: "capturesCancelSave"
-                        width: parent.width
-                        text: qsTr("Cancel save")
-                        onClicked: screen.host.cancelRecordingTransfer()
-                    }
-                }
-            }
-
-            ReadableText {
-                id: noticeText
-                objectName: "capturesNotice"
-                width: parent.width
-                visible: text.length > 0
-                text: screen.notice
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                font.family: Theme.sans
-                font.pixelSize: Theme.fontSize(13)
-                color: screen.noticeProblem ? Theme.alert : Theme.textSecondary
-                Accessible.role: !reachable ? Accessible.Pane : (screen.noticeProblem ? Accessible.AlertMessage : Accessible.StaticText)
             }
 
             UiPanel {

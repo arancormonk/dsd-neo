@@ -622,6 +622,7 @@ Item {
                 {tag: "protected", error: "protected", text: "That capture is in use: a start is about to record into it."},
                 {tag: "changed", error: "changed", text: "That capture changed since the list was read. Try again."},
                 {tag: "missing", error: "missing", text: "That capture is gone already."},
+                {tag: "deleting", error: "deleting", text: "That capture is being deleted."},
                 {tag: "state", error: "state", text: "Only a complete capture can be saved or shared."}
             ];
         }
@@ -651,6 +652,36 @@ Item {
             loader.item.visible = false;
             compare(fakeStore.releases, [7, 7], "closing the screen dismisses the picker");
             compare(fakeHost.saves, []);
+        }
+
+        // Progress, Cancel and the result stay in view above the list, however
+        // far it is scrolled.
+        function test_progress_and_result_stay_in_view_when_scrolled() {
+            var many = [];
+            for (var i = 0; i < 40; i++)
+                many.push(Object.assign({}, complete, {id: "20261220-101500Z-" + (100 + i)}));
+            fakeStore.captures = many;
+            fakeStore.selectAnswer = selection;
+            var scroll = item("capturesScroll");
+            tryVerify(function () { return scroll.contentHeight > scroll.height; }, 2000, "the list scrolls");
+            scroll.contentY = scroll.contentHeight - scroll.height;
+            findChild(loader.item, "captureRow39").activate();
+            choose("captureActionSave");
+            pick("content://picked/capture.zip");
+            var panel = item("capturesSaveProgress");
+            verify(panel.visible);
+            verify(findChild(scroll, "capturesSaveProgress") === null, "not inside the scrolling list");
+            var at = panel.mapToItem(loader.item, 0, 0);
+            verify(at.y >= 0 && at.y + panel.height <= loader.item.height, "the progress is in view: " + at.y);
+            var cancel = item("capturesCancelSave");
+            var cancelAt = cancel.mapToItem(loader.item, 0, 0);
+            verify(cancelAt.y >= 0 && cancelAt.y + cancel.height <= loader.item.height, "and so is Cancel");
+            fakeHost.recordingTransferActive = false;
+            fakeHost.captureTransferFinished(7, 1);
+            var notice = item("capturesNotice");
+            verify(notice.visible && findChild(scroll, "capturesNotice") === null);
+            var noticeAt = notice.mapToItem(loader.item, 0, 0);
+            verify(noticeAt.y >= 0 && noticeAt.y + notice.height <= loader.item.height, "the result is in view");
         }
 
         // A second Save while one runs says so and selects nothing.
