@@ -3032,9 +3032,6 @@ p25_grant_begin_crypto_classification(p25_sm_ctx_t* ctx, dsd_state* state, const
         return;
     }
     const int force_clear = eval_ctx && eval_ctx->enc_override_clear;
-    // A classification begun for the slot is for its next call (a grant, or service options changed by a repeat): the
-    // teardown of the transmission its hangtime closed speaks for the slot no more.
-    p25_closed_tx_clear(&ctx->slots[crypto_slot]);
     p25_crypto_begin_voice_call(state, ctx->vc_is_tdma ? DSD_P25_CRYPTO_PHASE2 : DSD_P25_CRYPTO_PHASE1, crypto_slot,
                                 ev->svc_bits, force_clear);
     ctx->slots[crypto_slot].crypto_attempt_m =
@@ -3514,9 +3511,28 @@ p25_grant_duplicate_after_lapse(const p25_sm_ctx_t* ctx, const dsd_state* state,
     return since_m > 0.0 && now_m - since_m >= lapse_s;
 }
 
+/* Whether service options @p svc_bits that a repeat carries contradict the encryption of the transmission @p closed
+ * describes: encryption named for one the call store held clear, clear named for one it held encrypted, or any named
+ * for one whose classification was never resolved (unknown, or still pending). Options the repeat leaves out say
+ * nothing. */
+static int
+p25_closed_tx_svc_contradicts(const p25_sm_closed_tx_t* closed, int svc_bits) {
+    if (!p25_sm_svc_bits_valid(svc_bits)) {
+        return 0;
+    }
+    const int clear_tx = closed->crypto == (uint8_t)DSD_CALL_CRYPTO_CLEAR;
+    const int encrypted_tx =
+        closed->crypto == (uint8_t)DSD_CALL_CRYPTO_ENCRYPTED || closed->crypto == (uint8_t)DSD_CALL_CRYPTO_DECRYPTABLE;
+    if (!clear_tx && !encrypted_tx) {
+        return 1;
+    }
+    return ((svc_bits & 0x40) != 0) == clear_tx;
+}
+
 /* A repeat accepted for logical slot @p slot at @p now_m, before it is stamped: only a source-less update that follows
- * the slot's previous grant without a lapse repeats the call whose transmission its hangtime closed (the hangtime's own
- * signalling). An assignment, a repeat naming a talker, or one after a lapse is the slot's next call, and the closed
+ * the slot's previous grant without a lapse, and whose service options do not contradict the transmission's
+ * encryption, repeats the call whose transmission its hangtime closed (the hangtime's own signalling). An assignment, a
+ * repeat naming a talker, one after a lapse or one naming other encryption is the slot's next call, and the closed
  * transmission's teardown speaks for the slot no more. */
 static void
 p25_grant_duplicate_note_closed_tx(p25_sm_ctx_t* ctx, const dsd_state* state, const p25_sm_event_t* ev, int slot,
@@ -3531,7 +3547,8 @@ p25_grant_duplicate_note_closed_tx(p25_sm_ctx_t* ctx, const dsd_state* state, co
         return;
     }
     if (ev->grant_provenance != P25_SM_GRANT_PROVENANCE_UPDATE || p25_source_id_known(ev->src)
-        || p25_grant_policy_source(ev) != 0U || p25_grant_duplicate_after_lapse(ctx, state, slot_ctx, now_m)) {
+        || p25_grant_policy_source(ev) != 0U || p25_grant_duplicate_after_lapse(ctx, state, slot_ctx, now_m)
+        || p25_closed_tx_svc_contradicts(&slot_ctx->closed_tx, ev->svc_bits)) {
         p25_closed_tx_clear(&ctx->slots[slot]);
     }
 }
@@ -5744,8 +5761,11 @@ p25_voice_slot_assignment_pending(const p25_sm_slot_ctx_t* slot_ctx) {
     if (!slot_ctx || !slot_ctx->grant_active || slot_ctx->voice_active) {
         return 0;
     }
+    // The wait's own flag covers a grant accepted at the clock reading of the stop before it, which the stamps cannot
+    // order: the receiver decodes bursts in batches (issue #747), and a replayed capture's clock stands still between
+    // a stop and the update its MAC_HANGTIME carries, which live decoding reads apart.
     return slot_ctx->data_call || slot_ctx->last_start_m <= 0.0 || slot_ctx->last_start_m > slot_ctx->last_stop_m
-           || slot_ctx->last_grant_m > slot_ctx->last_stop_m;
+           || slot_ctx->last_grant_m > slot_ctx->last_stop_m || p25_slot_awaiting_voice(slot_ctx);
 }
 
 static int
@@ -5754,11 +5774,7 @@ p25_voice_slot_retains_carrier(const p25_sm_ctx_t* ctx, const dsd_state* state, 
         return 0;
     }
     const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
-    // The wait's own flag covers a grant accepted at the clock reading of the stop before it, which the stamps cannot
-    // order: the receiver decodes bursts in batches (issue #747). The hang timer goes on reading the stamps
-    // (p25_sm_slot_waiting_for_voice()): the update a closing MAC_HANGTIME carries shares its stop's reading, and a
-    // hangtime of 0 returns at that stop.
-    if (slot_ctx->voice_active || p25_voice_slot_assignment_pending(slot_ctx) || p25_slot_awaiting_voice(slot_ctx)) {
+    if (slot_ctx->voice_active || p25_voice_slot_assignment_pending(slot_ctx)) {
         return 1;
     }
     return state && state->p25_p2_audio_allowed[slot] ? 1 : 0;
@@ -5984,6 +6000,7 @@ p25_closed_tx_capture(const p25_sm_ctx_t* ctx, const dsd_state* state, int slot,
         return closed;
     }
     closed.valid = 1U;
+    closed.crypto = (uint8_t)call.crypto;
     closed.epoch = call.epoch;
     closed.tg = slot_ctx->ota_tg;
     closed.src = p25_source_id_known(src) ? src : 0;

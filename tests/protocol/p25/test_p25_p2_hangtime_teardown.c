@@ -24,6 +24,7 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
+#include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25_xcch.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -613,9 +614,10 @@ case_companion_active(void) {
 }
 
 /* The companion closed and granted again at one clock reading between the ENDs, with a hangtime too short to bridge its
-   gap: it awaits its call's voice. */
+   gap: it awaits its call's voice, at the teardown and at the hang countdown after it. */
 static int
 case_companion_granted_at_its_stop_reading(void) {
+    int fail = 0;
     begin_with_hangtime(0.02f);
     follow_call(0, 1000, 123);
     follow_call(1, 2000, 456);
@@ -627,8 +629,11 @@ case_companion_granted_at_its_stop_reading(void) {
     update(1, 2000);
     at_ms(460U);
     facch_end(0, 1000, NET_ADDRESS);
-    return expect("a companion granted at its stop's own reading keeps the carrier",
-                  tuned() && assigned(1) && !assigned(0));
+    fail |= expect("a companion granted at its stop's own reading keeps the carrier",
+                   tuned() && assigned(1) && !assigned(0));
+    at_ms(500U);
+    tick();
+    return fail | expect("the hang countdown waits for that companion's voice too", tuned() && assigned(1));
 }
 
 /* Main's END-first release is unchanged: alone, and with a companion in hangtime. */
@@ -1153,9 +1158,9 @@ case_fresh_companion_assignment_keeps_an_old_wait(void) {
     return fail | expect("slot 0's teardown gives up slot 0 alone", tuned() && !assigned(0) && assigned(1));
 }
 
-/* An update in the hangtime whose service options turn the call encrypted, before the ENDs or between them (@p
-   between_the_ends), with encrypted calls refused or followed (@p follow_encrypted): the crypto classification it
-   begins is for the slot's next call, so the record goes and the END pair keeps the carrier and the assignment. */
+/* An update in the hangtime whose service options turn the clear call encrypted, before the ENDs or between them (@p
+   between_the_ends), with encrypted calls refused or followed (@p follow_encrypted): it names the slot's next call, so
+   the record goes and the END pair keeps the carrier and the assignment. */
 static int
 case_encrypted_update_in_the_hangtime(int between_the_ends, int follow_encrypted) {
     int fail = 0;
@@ -1171,23 +1176,121 @@ case_encrypted_update_in_the_hangtime(int between_the_ends, int follow_encrypted
         at_ms(1520U);
         update_svc(0, 1000, 0x40);
     }
-    fail |= expect("the classification the update begins clears the record", record(0) == -1);
+    fail |= expect("the encrypted options clear the record", record(0) == -1);
     at_ms(1560U);
     facch_end(0, 1000, NET_ADDRESS);
     return fail | expect("the END pair keeps the carrier and the assignment", tuned() && assigned(0));
 }
 
-/* With a hangtime of 0 (-t 0), the update a closing MAC_HANGTIME carries shares its stop's clock reading: the hang
-   timer does not wait on it, and the receiver returns at that stop. */
+/* With a hangtime of 0 (-t 0), the hang timer waits on the update a closing MAC_HANGTIME carries for the grant timeout,
+   at its stop's own clock reading (@p later_reading 0: a replayed capture's clock stands still) as at a later one (1:
+   live decoding reads the clock apart). */
 static int
-case_zero_hangtime_returns_at_the_stop(void) {
+case_zero_hangtime_waits_on_the_closing_update(int later_reading) {
+    int fail = 0;
     begin_with_hangtime(0.0f);
     follow_call(0, 1000, 123);
     at_ms(100U);
     deliver(p25_sm_ev_hangtime(0));
+    at_ms(later_reading ? 101U : 100U);
     update(0, 1000);
     tick();
-    return expect("the receiver returns at the stop", released());
+    fail |= expect("the hang timer waits on the closing update", tuned());
+    at_ms(3200U);
+    tick();
+    return fail | expect("the grant timeout then releases", released());
+}
+
+/* A call whose grant and MAC_PTT carried no service options and whose voice resolved clear (ALG 0x80), so that its
+   start waited for that verdict, closed by its hangtime: a repeat whose service options name encryption names the slot's next call, though no crypto classification
+   restarts for it. */
+static int
+case_clear_call_then_encrypted_options(void) {
+    int fail = 0;
+    begin();
+    deliver(p25_sm_ev_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, P25_SM_SVC_UNKNOWN));
+    deliver(p25_sm_ev_ptt_call(0, 1000, 0, 123, 1, P25_SM_SVC_UNKNOWN));
+    // The MAC_PTT's ESS resolves the call clear after its start was held for the classification; the next voice burst
+    // starts it.
+    fail |=
+        expect("the voice resolves clear",
+               p25_crypto_resolve(g_opts, g_state, DSD_P25_CRYPTO_PHASE2, 0, 0x80, 0, 0, 1000) == DSD_P25_CRYPTO_CLEAR);
+    (void)p25_sm_emit_active(g_opts, g_state, 0);
+    fail |= expect("the clear call is followed", sm()->slots[0].voice_active);
+    hangtime(1000, 0, 100U, UPDATES_SLOT0);
+    fail |= expect("the record holds the call store's clear verdict",
+                   record(0) == 0 && sm()->slots[0].closed_tx.crypto == (uint8_t)DSD_CALL_CRYPTO_CLEAR);
+    at_ms(800U);
+    update_svc(0, 1000, 0x40);
+    fail |= expect("the encrypted options clear the record", record(0) == -1);
+    end_pair(0, 1000, 1500U);
+    return fail | expect("the END pair keeps the carrier and the assignment", tuned() && assigned(0));
+}
+
+/* A call followed with encrypted calls followed, whose grant and MAC_PTT carried no service options and whose voice was
+   never classified, closed by its hangtime: a repeat naming service options cannot be told from the slot's next call,
+   so it ends the record and the END pair keeps the carrier. */
+static int
+case_unclassified_call_then_named_options(void) {
+    int fail = 0;
+    begin();
+    g_opts->trunk_tune_enc_calls = 1;
+    deliver(p25_sm_ev_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, P25_SM_SVC_UNKNOWN));
+    deliver(p25_sm_ev_ptt_call(0, 1000, 0, 123, 1, P25_SM_SVC_UNKNOWN));
+    hangtime(1000, 0, 100U, UPDATES_SLOT0);
+    const uint8_t crypto = sm()->slots[0].closed_tx.crypto;
+    fail |= expect(
+        "the record holds no resolved classification",
+        record(0) == 0
+            && (crypto == (uint8_t)DSD_CALL_CRYPTO_UNKNOWN || crypto == (uint8_t)DSD_CALL_CRYPTO_ENCRYPTED_PENDING));
+    at_ms(800U);
+    update_svc(0, 1000, 0x40);
+    fail |= expect("the named options clear the record", record(0) == -1);
+    end_pair(0, 1000, 1500U);
+    return fail | expect("the END pair keeps the carrier and the assignment", tuned() && assigned(0));
+}
+
+/* An encrypted call followed (encrypted calls followed), closed by its hangtime: its hangtime updates naming encryption
+   repeat it, and the teardown releases. */
+static int
+case_encrypted_call_keeps_its_record(void) {
+    int fail = 0;
+    begin();
+    g_opts->trunk_tune_enc_calls = 1;
+    deliver(p25_sm_ev_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, 0x40));
+    deliver(p25_sm_ev_ptt_call(0, 1000, 0, 123, 1, 0x40));
+    (void)p25_crypto_resolve(g_opts, g_state, DSD_P25_CRYPTO_PHASE2, 0, 0x84, 0x1234, 0x1122334455667788ULL, 1000);
+    for (uint64_t i = 0; i < 3U; i++) {
+        at_ms(100U + (30U * i));
+        deliver(p25_sm_ev_hangtime(0));
+        update_svc(0, 1000, 0x40);
+    }
+    fail |= expect("the record of the encrypted transmission stands",
+                   record(0) == 0 && sm()->slots[0].closed_tx.crypto != (uint8_t)DSD_CALL_CRYPTO_CLEAR);
+    end_pair(0, 1000, 1500U);
+    return fail | expect("the teardown releases", released());
+}
+
+/* A regroup call followed under its clear-key override (encryption lockout on), closed by its hangtime: the hangtime's
+   own update restarts the classification only to restore the override's clear verdict, which names no next call, so
+   the teardown releases. */
+static int
+case_clear_override_call_keeps_its_record(void) {
+    int fail = 0;
+    begin();
+    p25_patch_update(g_state, 1900, 1, 1);
+    p25_patch_add_wgid(g_state, 1900, 1901);
+    p25_patch_set_kas(g_state, 1900, 0, 0x84, 1);
+    p25_sm_event_t grant = p25_sm_ev_group_grant(CH_SLOT0, VC_FREQ_HZ, 1900, 123, 0x40);
+    grant.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
+    deliver(grant);
+    deliver(p25_sm_ev_ptt_call(0, 1900, 0, 123, 1, P25_SM_SVC_UNKNOWN));
+    fail |= expect("the regroup call is followed under its override",
+                   sm()->slots[0].voice_active && sm()->slots[0].enc_override_clear == 1);
+    hangtime(1900, 0, 100U, UPDATES_SLOT0);
+    fail |= expect("the hangtime's own updates keep the record", record(0) == 0);
+    end_pair(0, 1900, 1500U);
+    return fail | expect("the teardown releases", released());
 }
 
 /* Through the real FACCH handlers: a MAC_HANGTIME whose message is the call's own implicit grant update, then the
@@ -1292,7 +1395,12 @@ main(void) {
     fail |= case_classifying_voice_between_the_ends();
     fail |= case_long_transmission_then_the_teardown();
     fail |= case_fresh_companion_assignment_keeps_an_old_wait();
-    fail |= case_zero_hangtime_returns_at_the_stop();
+    fail |= case_zero_hangtime_waits_on_the_closing_update(0);
+    fail |= case_zero_hangtime_waits_on_the_closing_update(1);
+    fail |= case_clear_call_then_encrypted_options();
+    fail |= case_unclassified_call_then_named_options();
+    fail |= case_encrypted_call_keeps_its_record();
+    fail |= case_clear_override_call_keeps_its_record();
     fail |= case_release_at_one_reading();
     fail |= case_count_restarts_after_update();
     fail |= case_count_restarts_after_update_at_its_reading();

@@ -208,10 +208,12 @@ typedef struct {
 /* The followed transmission of a TDMA slot's group assignment that MAC_HANGTIME closed, kept so that the site's
  * teardown after the hangtime (FACCH MAC_END_PTT) can be told from an END that speaks for nothing the receiver followed.
  * It stands until something says the slot moved on: a voice start, a grant that is not a source-less update of the same
- * call, a lapsed follow, another end, a MAC Release, a cleared assignment. */
+ * call, service options that contradict the transmission's encryption, a lapsed follow, another end, a MAC Release, a
+ * cleared assignment. */
 typedef struct {
     uint8_t valid;    // 1 while the record stands
     uint8_t ends;     // 1 once a first FACCH teardown END was counted against it
+    uint8_t crypto;   // dsd_call_crypto_state the call store held for the transmission when it closed
     uint64_t epoch;   // The call store's epoch of the call whose transmission closed
     int tg;           // The call's over-the-air talkgroup
     int src;          // Its talker when it closed, 0 unknown
