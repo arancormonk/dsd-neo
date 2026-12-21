@@ -56,12 +56,15 @@ ModalSheet {
         var r = sheet.iqRecorder;
         if (!r)
             return "";
+        // While it records but cannot be stopped from here, why, and what ends it.
+        var held = r.recording && !r.canStop && r.routeRefusal.length > 0 ? " " + r.routeRefusal : "";
         if (r.recording && sheet.iqLimitReached)
-            return qsTr("Limit reached (%1). Listening goes on; turn this off to finish the file.").arg(r.limitText);
+            return (r.canStop ? qsTr("Limit reached (%1). Listening goes on; turn this off to finish the file.").arg(r.limitText)
+                              : qsTr("Limit reached (%1). Listening goes on.").arg(r.limitText)) + held;
         if (r.recording) {
             var size = sheet.iqStore && sheet.iqStore.liveBytes >= 0 ? Util.sizeText(sheet.iqStore.liveBytes) : qsTr("0 kB");
             return Util.fill(qsTr("Recording · %1 · %2 of %3"), [Util.playbackTimeText(sheet.iqStore ? sheet.iqStore.liveElapsedMs : 0),
-                                                                 size, r.limitText]);
+                                                                 size, r.limitText]) + held;
         }
         if (r.phase === "ending")
             return qsTr("Stopping the capture. The session restarts.");

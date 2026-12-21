@@ -133,6 +133,26 @@ Item {
             compare(r.subtitle, "Limit reached (1 GiB). Listening goes on; turn this off to finish the file.");
         }
 
+        // A recording the sheet cannot stop (a talkgroup hold taken since) says
+        // why beside its progress, and never tells the user to turn off a
+        // disabled switch.
+        function test_recording_that_cannot_stop_says_why() {
+            fakeRecorder.phase = "recording";
+            fakeRecorder.recording = true;
+            fakeRecorder.canRecord = false;
+            fakeRecorder.canStop = false;
+            fakeRecorder.routeRefusal = "Release the held or hand-tuned channel first: the restart that starts a capture would lose it.";
+            fakeStore.liveBytes = 2000000;
+            fakeStore.liveElapsedMs = 5000;
+            fakeStore.liveLimitBytes = 1073741824;
+            var r = row();
+            verify(r.checked && !r.enabled);
+            compare(r.subtitle, "Recording · 0:05 · 2 MB of 1 GiB Release the held or hand-tuned channel first: the restart that starts a capture would lose it.");
+            compare(r.Accessible.description.indexOf("Release the held"), r.subtitle.indexOf("Release the held"), "read out too");
+            fakeStore.liveBytes = 1073741824;
+            compare(r.subtitle, "Limit reached (1 GiB). Listening goes on. Release the held or hand-tuned channel first: the restart that starts a capture would lose it.");
+        }
+
         function test_busy_and_ended_states() {
             fakeRecorder.phase = "restarting";
             fakeRecorder.busy = true;

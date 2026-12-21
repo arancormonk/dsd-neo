@@ -2170,11 +2170,12 @@ test_capture_request_argv(void) {
            session_args_build(sys, prefs, &error).isEmpty() && error == SessionArgsError::IqCaptureRequest);
 }
 
-/* Issue #940: a Record start is the guarded replacement start with the one-shot capture: only for a saved system on a
- * capturable receiver, admitted by the capture store just before the host, its expectations carried, and nothing the
- * host is asked when it is refused. */
+/* Issue #940: Record I/Q and its Stop replay the argv the running saved system's start handed the host, never a rebuild
+ * of the row or the preferences as they are now: Record with the capture's six elements where the builder puts them,
+ * Stop without, each carrying its expectations, admitted by the capture store just before the host, and nothing asked
+ * of the host when refused. Any other start forgets the argv. */
 void
-test_capture_start(void) {
+test_capture_replay(void) {
     class Host : public dsd_qt::DecoderHost {
       public:
         QStringList received;
@@ -2205,55 +2206,77 @@ test_capture_start(void) {
             return expected == generation;
         }
 
+        bool
+        startSuperseded() const override {
+            return !calls.isEmpty() && received.isEmpty();
+        }
+
         void
         stop() override {}
     } host;
 
     const QString path = QStringLiteral("/data/I-Q captures/20261220-101500Z-0/dsdneo_20261220_101500Z.iq");
-    dsd_qt::SessionArgsBuilder builder(nullptr);
+    dsd_qt::AppPrefs appPrefs;
+    appPrefs.setExtraArgs(QStringLiteral("-N"));
+    dsd_qt::SessionArgsBuilder builder(&appPrefs);
     auto sys = usb_system();
-    QVariantMap refused = builder.startCapture(sys, &host, QStringLiteral("saved"), 4, 1, path, 1024);
-    expect("no capture store: refused",
-           !refused.value("ok").toBool() && refused.value("error").toString() == QStringLiteral("iq-capture-space"));
-    expect("before the host is asked", host.calls.isEmpty());
-    QStringList admitted;
+    sys["uid"] = QStringLiteral("sys-1");
+    const QVariantMap first = builder.start(sys, &host, QStringLiteral("saved"));
+    const qint64 token = first.value("argvToken").toLongLong();
+    const QStringList accepted = host.received;
+    expect("a saved start keeps its argv for a replay", first.value("started").toBool() && token > 0);
+    expect("Record can replay it", builder.replayRefusal(token).isEmpty());
+    expect("no other token", !builder.replayRefusal(token + 1).isEmpty() && !builder.replayRefusal(0).isEmpty());
+
+    host.calls.clear();
+    QVariantMap refused = builder.replay(&host, token, 4, 1, path, 1024);
+    expect("no capture store: refused before the host",
+           refused.value("error").toString() == QStringLiteral("iq-capture-space") && host.calls.isEmpty());
     QString answer = QStringLiteral("space");
+    QStringList admitted;
     builder.setCaptureAdmission([&admitted, &answer](const QString& p, int mb) {
         admitted.append(p + QLatin1Char(' ') + QString::number(mb));
         return answer;
     });
-    refused = builder.startCapture(sys, &host, QStringLiteral("saved"), 4, 1, path, 1024);
+    refused = builder.replay(&host, token, 4, 1, path, 1024);
     expect("the store's last check refuses, with its sentence",
            refused.value("error").toString() == QStringLiteral("iq-capture-space")
-               && refused.value("errorText").toString().contains(QStringLiteral("200 MB"))
-               && admitted == QStringList{path + QStringLiteral(" 1024")} && host.calls.isEmpty());
+               && refused.value("errorText").toString().contains(QStringLiteral("200 MB")) && host.calls.isEmpty()
+               && admitted == QStringList{path + QStringLiteral(" 1024")});
     answer.clear();
-    const QVariantMap started = builder.startCapture(sys, &host, QStringLiteral("saved"), 4, 1, path, 1024);
-    expect("admitted, it starts with its expectations", started.value("ok").toBool()
-                                                            && started.value("started").toBool()
-                                                            && host.calls == QStringList{QStringLiteral("expect 4 1")});
+    // What a rebuild would change since the start: the receiver preference, the row, the app's extra options.
+    appPrefs.setGainDb(41);
+    appPrefs.setExtraArgs(QStringLiteral("-Z"));
+    sys["freqMhz"] = QStringLiteral("852.5");
+    const QVariantMap record = builder.replay(&host, token, 4, 1, path, 1024);
+    expect("Record replays with its expectations",
+           record.value("started").toBool() && host.calls == QStringList{QStringLiteral("expect 4 1")});
     const qsizetype at = host.received.indexOf(QStringLiteral("--iq-capture"));
-    expect("the argv carries the capture",
-           at >= 0 && host.received.value(at + 1) == path && host.received.value(at + 5) == QStringLiteral("1024"));
-    host.calls.clear();
-    const QVariantMap again = builder.start(sys, &host, QStringLiteral("saved"), 4, 1);
-    expect("the next start carries none",
-           again.value("started").toBool() && !host.received.contains(QStringLiteral("--iq-capture")));
-    host.calls.clear();
-    const QVariantMap stale = builder.startCapture(sys, &host, QStringLiteral("saved"), 3, 1, path, 1024);
-    expect("a user stop since supersedes it", !stale.value("started").toBool() && stale.value("ok").toBool());
-    host.calls.clear();
-    for (const auto& [kind, source] : {std::pair<QString, QString>{QStringLiteral("explore"), QStringLiteral("usb")},
-                                       std::pair<QString, QString>{QStringLiteral("saved"), QStringLiteral("udp")},
-                                       std::pair<QString, QString>{QStringLiteral("saved"), QStringLiteral("file")}}) {
-        QVariantMap other = sys;
-        other["sourceType"] = source;
-        other["port"] = 7355;
-        other["filePath"] = QStringLiteral("/x/a.wav");
-        const QVariantMap route = builder.startCapture(other, &host, kind, 4, 1, path, 1024);
-        expect(qPrintable(QStringLiteral("no capture route: %1 %2").arg(kind, source)),
-               route.value("error").toString() == QStringLiteral("iq-capture-route") && host.calls.isEmpty());
+    QStringList without = host.received;
+    if (at >= 0) {
+        without.remove(at, 6);
     }
+    expect("the accepted argv, the capture inserted", at >= 0 && without == accepted);
+    expect("its six elements",
+           host.received.mid(at, 6)
+               == QStringList{QStringLiteral("--iq-capture"), path, QStringLiteral("--iq-capture-format"),
+                              QStringLiteral("auto"), QStringLiteral("--iq-capture-max-mb"), QStringLiteral("1024")});
+    expect("where the builder puts them, before the typed fields", at < host.received.indexOf(QStringLiteral("-N")));
+    const qint64 recording = record.value("argvToken").toLongLong();
+    expect("a new token for the new session",
+           recording > token && !builder.replayRefusal(token).isEmpty() && builder.replayRefusal(recording).isEmpty());
+    host.calls.clear();
+    const QVariantMap stop = builder.replay(&host, recording, 4, 1, QString(), 0);
+    expect("Stop replays the accepted argv alone", stop.value("started").toBool() && host.received == accepted);
+    const qint64 stopped = stop.value("argvToken").toLongLong();
+    host.calls.clear();
+    host.received.clear();
+    const QVariantMap stale = builder.replay(&host, stopped, 3, 1, path, 1024);
+    expect("a user stop since supersedes it", !stale.value("started").toBool() && stale.value("ok").toBool());
+    const QVariantMap explore = builder.start(sys, &host, QStringLiteral("explore"));
+    expect("any other start forgets the argv",
+           explore.value("argvToken").toLongLong() == 0 && !builder.replayRefusal(stopped).isEmpty());
+    appPrefs.setExtraArgs(QString());
 }
 
 /* Issue #940 (D3): the app owns where a capture goes and how large it gets, so a typed --iq-capture,
@@ -2326,6 +2349,29 @@ test_capture_file_refused(void) {
         expect(qPrintable(QStringLiteral("kept: %1").arg(path)),
                !session_args_build(file, prefs, &error).isEmpty() && error == SessionArgsError::None);
     }
+    // The -i the typed fields choose, in either form and case, is the input too; a typed --iq-replay replays instead.
+    for (const auto& extra : QStringList{"-i /tmp/run.iq", "-i/tmp/run.IQ.JSON", "-o null -i /x/a.iq"}) {
+        QVariantMap file{{QStringLiteral("sourceType"), QStringLiteral("file")}, {QStringLiteral("extraArgs"), extra}};
+        expect(qPrintable(QStringLiteral("a typed -i refused: %1").arg(extra)),
+               session_args_build(file, prefs, &error).isEmpty() && error == SessionArgsError::IqCaptureFile);
+        const dsd_qt::SessionArgsBuilder plain(nullptr);
+        expect(qPrintable(QStringLiteral("before anything stops: %1").arg(extra)),
+               plain.preflightError(file).value("code").toString() == QStringLiteral("iq-capture-file"));
+    }
+    for (const auto& extra :
+         QStringList{"--iq-replay /x/a.iq.json", "--iq-replay=/x/a.iq -i /x/a.iq", "--frame-log /x/a.iq -i /x/a.wav"}) {
+        QVariantMap file{{QStringLiteral("sourceType"), QStringLiteral("file")}, {QStringLiteral("extraArgs"), extra}};
+        expect(qPrintable(QStringLiteral("kept: %1").arg(extra)),
+               !session_args_build(file, prefs, &error).isEmpty() && error == SessionArgsError::None);
+    }
+    QVariantMap logged = usb_system();
+    logged["extraArgs"] = QStringLiteral("--frame-log /x/a.iq");
+    expect("another option's value is no input",
+           !session_args_build(logged, prefs, &error).isEmpty() && error == SessionArgsError::None);
+    SessionArgPrefs appTyped;
+    appTyped.extraArgs = QStringLiteral("-i /x/a.iq");
+    expect("the app's own typed -i too",
+           session_args_build(usb_system(), appTyped, &error).isEmpty() && error == SessionArgsError::IqCaptureFile);
     expect("the sentence says what the file is",
            dsd_qt::session_args_error_text(SessionArgsError::IqCaptureFile).contains(QStringLiteral("I/Q capture")));
     const dsd_qt::SessionArgsBuilder builder(nullptr);
@@ -3778,7 +3824,7 @@ main(int argc, char** argv) {
     test_tetra_rate();
     test_every_error_has_text();
     test_capture_request_argv();
-    test_capture_start();
+    test_capture_replay();
     test_capture_typed_refused();
     test_capture_file_refused();
     test_airspy_bandwidth();
