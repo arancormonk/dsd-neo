@@ -32,8 +32,13 @@ Item {
     Keys.onEscapePressed: Navigation.back(screen.Window.window)
     Keys.onBackPressed: Navigation.back(screen.Window.window)
     onVisibleChanged: {
-        if (!visible)
+        if (!visible) {
+            // Nothing asked here stays armed for a row the screen no longer shows.
+            rowMenu.visible = false;
+            confirmDelete.visible = false;
+            subject = null;
             return;
+        }
         notice = "";
         if (store)
             store.refresh();
@@ -51,6 +56,8 @@ Item {
             return qsTr("Recording");
         case "pending":
             return qsTr("Starting");
+        case "ended":
+            return qsTr("Ended early: finished when listening stops");
         case "interrupted":
             return qsTr("Interrupted: listening stopped before the file was finished");
         case "partial":
@@ -64,17 +71,29 @@ Item {
     function rowTitle(row) {
         return row.startedMs > 0 ? Util.clockText(row.startedMs, savedSystems.localDay) : row.id;
     }
+    // The capture under way reads its time and size from the live measure,
+    // which moves without a new listing.
     function rowText(row) {
+        var live = row.state === "recording" && !!store;
         var parts = [];
         if (row.centerHz > 0)
             parts.push(Util.fmtMhz(row.centerHz));
-        if (row.durationMs > 0)
-            parts.push(Util.playbackLengthText(row.durationMs));
-        parts.push(Util.sizeText(row.bytes));
+        var duration = live ? store.liveElapsedMs : row.durationMs;
+        if (duration > 0)
+            parts.push(Util.playbackLengthText(duration));
+        parts.push(Util.sizeText(live && store.liveBytes >= 0 ? store.liveBytes : row.bytes));
         if (row.limitReached === true)
             parts.push(qsTr("limit reached"));
         parts.push(screen.stateText(row));
+        if ((row.captureDrops || 0) > 0)
+            parts.push(qsTr("%1 not written").arg(Util.sizeText(row.captureDrops)));
+        if ((row.ringDrops || 0) > 0)
+            parts.push(row.ringDrops === 1 ? qsTr("1 input drop") : qsTr("%1 input drops").arg(Util.countText(row.ringDrops)));
         return parts.join(" · ");
+    }
+    function rowProblem(row) {
+        var fine = row.state === "complete" || row.state === "recording" || row.state === "pending";
+        return !fine || (row.captureDrops || 0) > 0 || (row.ringDrops || 0) > 0;
     }
     function usageText() {
         var count = rows.length === 1 ? qsTr("1 capture") : qsTr("%1 captures").arg(Util.countText(rows.length));
@@ -92,7 +111,8 @@ Item {
         subject = row;
         rowMenu.title = screen.rowTitle(row);
         rowMenu.actions = [{
-            text: row.protected === true ? qsTr("Delete (recording now)") : qsTr("Delete capture"),
+            text: row.protected !== true ? qsTr("Delete capture")
+                : row.state === "recording" ? qsTr("Delete (recording now)") : qsTr("Delete (stop listening first)"),
             key: "delete",
             destructive: true,
             objectName: "captureActionDelete",
@@ -121,7 +141,9 @@ Item {
         if (result.ok)
             say(qsTr("Capture deleted."), false);
         else if (result.error === "protected")
-            say(qsTr("That capture is in use: it is recording, or about to. Stop it first."), true);
+            say(qsTr("That capture isn't finished, and listening is on: it may be the one being written. Stop listening, then delete it."), true);
+        else if (result.error === "ambiguous")
+            say(qsTr("That folder holds more than one capture's files, so it was left alone."), true);
         else if (result.error === "missing")
             say(qsTr("That capture is gone already."), false);
         else if (result.error === "other")
@@ -249,8 +271,7 @@ Item {
                             objectName: "captureRow" + index
                             title: screen.rowTitle(modelData)
                             subtitle: screen.rowText(modelData)
-                            subtitleColor: modelData.state === "complete" || modelData.state === "recording" || modelData.state === "pending"
-                                ? Theme.textSubdued : Theme.alert
+                            subtitleColor: screen.rowProblem(modelData) ? Theme.alert : Theme.textSubdued
                             showDivider: index + 1 < screen.rows.length
                             onTapped: screen.openRow(modelData)
                         }

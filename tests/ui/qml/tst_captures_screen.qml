@@ -3,6 +3,7 @@
 
 import QtQuick
 import QtTest
+import "../../../src/ui/qt/qml" as Ui
 
 // Issue #940: Settings → Manage I/Q captures. The store is a fake with the
 // capture store's readings; a case sets them and reads back the deletes the
@@ -19,6 +20,8 @@ Item {
         property real freeBytes: -1
         property bool storageAway: false
         property string rootPath: "/storage/app/files/I-Q captures"
+        property real liveBytes: -1
+        property real liveElapsedMs: 0
         property int refreshes: 0
         property var removes: []
         signal removeFinished(int id, var result)
@@ -68,6 +71,8 @@ Item {
             fakeStore.freeBytes = -1;
             fakeStore.storageAway = false;
             fakeStore.removes = [];
+            fakeStore.liveBytes = -1;
+            fakeStore.liveElapsedMs = 0;
             loader.item.notice = "";
         }
         function cleanup() {
@@ -126,10 +131,60 @@ Item {
             loader.item.subject = complete;
             loader.item.deleteConfirmed();
             fakeStore.removeFinished(1, {ok: false, error: "protected"});
-            compare(item("capturesNotice").text, "That capture is in use: it is recording, or about to. Stop it first.");
+            compare(item("capturesNotice").text, "That capture isn't finished, and listening is on: it may be the one being written. Stop listening, then delete it.");
             fakeStore.removeFinished(1, {ok: true});
-            compare(item("capturesNotice").text, "That capture is in use: it is recording, or about to. Stop it first.",
+            compare(item("capturesNotice").text, "That capture isn't finished, and listening is on: it may be the one being written. Stop listening, then delete it.",
                     "an answer to no delete of this screen changes nothing");
+        }
+
+        // The capture under way reads its time and size from the live measure,
+        // in place, without a new listing.
+        function test_live_row_moves_with_the_measure() {
+            fakeStore.captures = [recording];
+            var row = item("captureRow0");
+            fakeStore.liveBytes = 3400000;
+            fakeStore.liveElapsedMs = 65000;
+            compare(row.subtitle, "460.1250 MHz · 1:05 · 3.4 MB · Recording");
+            fakeStore.liveBytes = 5600000;
+            compare(row.subtitle, "460.1250 MHz · 1:05 · 5.6 MB · Recording");
+            compare(item("captureRow0"), row, "the same row, updated in place");
+        }
+
+        // A capture the decoder ended inside its session reads ended, kept
+        // until listening stops; a deletion of an unfinished one says why.
+        function test_ended_capture_is_not_starting() {
+            fakeStore.captures = [{id: "20261220-103000Z-4", startedMs: 1797762600000, centerHz: 460125000, durationMs: 0,
+                                   bytes: 1200000, state: "ended", protected: true}];
+            compare(item("captureRow0").subtitle, "460.1250 MHz · 1.2 MB · Ended early: finished when listening stops");
+            item("captureRow0").activate();
+            var action = menuAction("captureActionDelete");
+            verify(!action.enabled);
+            compare(action.text, "Delete (stop listening first)");
+        }
+
+        // Losses the finished sidecar counts are said on the row, apart.
+        function test_final_drops_are_said() {
+            fakeStore.captures = [Object.assign({}, complete, {captureDrops: 2000000, ringDrops: 3})];
+            var row = item("captureRow0");
+            verify(row.subtitle.indexOf("2 MB not written · 3 input drops") > 0, row.subtitle);
+            compare(row.subtitleColor, Ui.Theme.alert);
+        }
+
+        // Hiding the screen closes what it asked, so nothing stays armed for a stale row.
+        function test_hiding_closes_menu_and_confirmation() {
+            fakeStore.captures = [complete];
+            item("captureRow0").activate();
+            verify(item("capturesRowMenu").visible);
+            loader.item.visible = false;
+            loader.item.visible = true;
+            verify(!item("capturesRowMenu").visible, "the menu went with the screen");
+            loader.item.askDelete(complete);
+            verify(item("capturesDeleteConfirm").visible);
+            loader.item.visible = false;
+            verify(!item("capturesDeleteConfirm").visible && loader.item.subject === null, "so did the confirmation");
+            loader.item.visible = true;
+            loader.item.deleteConfirmed();
+            compare(fakeStore.removes, [], "a stale confirmation deletes nothing");
         }
 
         function test_storage_away_is_said() {
