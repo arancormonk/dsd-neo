@@ -363,6 +363,241 @@ test_hangtime_sourced_voice_user_does_not_reopen_call(void) {
     return rc;
 }
 
+/* ---- A MAC_SIGNAL voice user acts only on the call its slot has open ---- */
+
+/* A Group Voice Channel User (abbreviated) for @p tg and @p src with service options @p svc in MAC[1..]. */
+static void
+gvcu_mac(unsigned long long int* mac, unsigned tg, unsigned src, unsigned svc) {
+    DSD_MEMSET(mac, 0, sizeof(unsigned long long int) * 24U);
+    mac[1] = 0x01;
+    mac[2] = svc;
+    put_u16_ull(mac, 3, tg);
+    put_u24_ull(mac, 5, src);
+}
+
+/* A Unit to Unit Voice Channel User (abbreviated) for @p target from @p src in MAC[1..]. */
+static void
+u2u_mac(unsigned long long int* mac, unsigned target, unsigned src, unsigned svc) {
+    DSD_MEMSET(mac, 0, sizeof(unsigned long long int) * 24U);
+    mac[1] = 0x02;
+    mac[2] = svc;
+    put_u24_ull(mac, 3, target);
+    put_u24_ull(mac, 6, src);
+}
+
+/* A Telephone Interconnect Voice Channel User for @p target with service options @p svc in MAC[1..]: no source field. */
+static void
+tele_mac(unsigned long long int* mac, unsigned target, unsigned svc) {
+    DSD_MEMSET(mac, 0, sizeof(unsigned long long int) * 24U);
+    mac[1] = 0x03;
+    mac[2] = svc;
+    put_u16_ull(mac, 3, 100U);
+    put_u24_ull(mac, 5, target);
+}
+
+/* A SACCH MAC PDU of @p pdu_type for voice slot 0 through the VPDU: a SACCH burst carries the other slot's signalling. */
+static void
+sacch_slot0(dsd_opts* opts, dsd_state* state, p25_mac_pdu_type pdu_type, unsigned long long int* mac) {
+    state->currentslot = 1;
+    process_MAC_VPDU(opts, state, 1 /* SACCH */, pdu_type, mac);
+    state->currentslot = 0;
+}
+
+static void
+signal_fixture(dsd_opts* opts, dsd_state* state) {
+    dsd_state_ext_free_all(state);
+    DSD_MEMSET(opts, 0, sizeof *opts);
+    DSD_MEMSET(state, 0, sizeof *state);
+    state->currentslot = 0;
+    state->synctype = DSD_SYNC_P25P2_POS;
+    p25_sm_init_ctx(p25_sm_get_ctx(), opts, state);
+}
+
+/* Slot 0's open call: a checked MAC_ACTIVE voice user for TG 20601 by 618620 (clear), its talker's verdict published. */
+static uint64_t
+open_group_call(dsd_opts* opts, dsd_state* state) {
+    unsigned long long int mac[24];
+    gvcu_mac(mac, 20601U, 618620U, 0x00);
+    process_MAC_VPDU(opts, state, 0 /* FACCH */, P25_MAC_PDU_ACTIVE, mac);
+    dsd_call_snapshot call = {0};
+    return dsd_call_state_get(state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE ? call.epoch : 0U;
+}
+
+/* Whether slot 0 still holds the call of @p epoch, open. */
+static int
+slot0_keeps_open_call(const dsd_state* state, uint64_t epoch) {
+    dsd_call_snapshot call = {0};
+    return dsd_call_state_get(state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE && call.epoch == epoch;
+}
+
+/* Whether slot 0's call names a checked talker that a Phase 2 report may borrow. */
+static int
+slot0_talker_checked(const dsd_state* state) {
+    p25_sm_published_identity identity;
+    return p25_sm_checked_call_identity(state, 0, DSD_SYNC_P25P2_POS, &identity);
+}
+
+/* A MAC_SIGNAL is no voice channel PDU (BBAD-A 2.3): a voice user in it may describe the call its slot has open, by the
+ * call store's own identity rule, never open one or add to what is known of it. The same blocks in a MAC_ACTIVE act as
+ * they always have. */
+static int
+test_signal_voice_user_acts_on_the_open_call_only(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    unsigned long long int mac[24];
+    int rc = 0;
+
+    // No open call: nothing opens, and in a MAC_ACTIVE the same block opens the call.
+    signal_fixture(opts, state);
+    gvcu_mac(mac, 20601U, 618620U, 0x00);
+    sacch_slot0(opts, state, P25_MAC_PDU_SIGNAL, mac);
+    dsd_call_snapshot call = {0};
+    rc |= expect_true("signal, no open call: opens nothing",
+                      dsd_call_state_get(state, 0U, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE);
+    sacch_slot0(opts, state, P25_MAC_PDU_ACTIVE, mac);
+    rc |= expect_true("active, no open call: opens the call",
+                      dsd_call_state_get(state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE);
+
+    // Another talkgroup while a call is open: no epoch for it, and the open clear call keeps its classification and gate.
+    signal_fixture(opts, state);
+    uint64_t epoch = open_group_call(opts, state);
+    state->p25_crypto_state[0] = DSD_P25_CRYPTO_CLEAR;
+    state->p25_p2_audio_allowed[0] = 1;
+    gvcu_mac(mac, 30000U, 12345U, 0x40);
+    sacch_slot0(opts, state, P25_MAC_PDU_SIGNAL, mac);
+    rc |= expect_true("signal, another talkgroup: the open call stays",
+                      epoch != 0U && slot0_keeps_open_call(state, epoch));
+    rc |= expect_eq_long("signal, another talkgroup: the clear call stays clear", state->p25_crypto_state[0],
+                         DSD_P25_CRYPTO_CLEAR);
+    rc |= expect_eq_long("signal, another talkgroup: the gate stays open", state->p25_p2_audio_allowed[0], 1);
+
+    // The open group call's number in a unit-to-unit voice user (another kind): ignored.
+    signal_fixture(opts, state);
+    epoch = open_group_call(opts, state);
+    u2u_mac(mac, 20601U, 12345U, 0x00);
+    sacch_slot0(opts, state, P25_MAC_PDU_SIGNAL, mac);
+    rc |= expect_true("signal, same number, another kind: the open call stays", slot0_keeps_open_call(state, epoch));
+
+    // Another talker on the open call: the store would take it as another call, so the talker is only withdrawn.
+    signal_fixture(opts, state);
+    epoch = open_group_call(opts, state);
+    rc |= expect_true("signal fixture: the open call's talker is checked", slot0_talker_checked(state));
+    gvcu_mac(mac, 20601U, 12345U, 0x00);
+    sacch_slot0(opts, state, P25_MAC_PDU_SIGNAL, mac);
+    rc |= expect_true("signal, another talker: no new call", slot0_keeps_open_call(state, epoch));
+    rc |= expect_true("signal, another talker: the talker is withdrawn", !slot0_talker_checked(state));
+
+    // The open call's own talker: the call continues, its talker still checked, and the voice user describes it (its
+    // emergency service option reaches the call) as a live one would (control).
+    signal_fixture(opts, state);
+    epoch = open_group_call(opts, state);
+    gvcu_mac(mac, 20601U, 618620U, 0x80);
+    sacch_slot0(opts, state, P25_MAC_PDU_SIGNAL, mac);
+    rc |= expect_true("signal, the call's talker: it continues", slot0_keeps_open_call(state, epoch));
+    rc |= expect_true("signal, the call's talker: still checked", slot0_talker_checked(state));
+    rc |= expect_true("signal, the call's talker: describes the call",
+                      dsd_call_state_get(state, 0U, &call) > 0 && call.emergency == 1U);
+
+    // The special address withdraws the talker, and describes the call as the call's own talker does (control).
+    signal_fixture(opts, state);
+    epoch = open_group_call(opts, state);
+    gvcu_mac(mac, 20601U, 0xFFFFFFU, 0x80);
+    sacch_slot0(opts, state, P25_MAC_PDU_SIGNAL, mac);
+    rc |= expect_true("signal, special address: the call continues", slot0_keeps_open_call(state, epoch));
+    rc |= expect_true("signal, special address: the talker is withdrawn", !slot0_talker_checked(state));
+    rc |= expect_true("signal, special address: describes the call",
+                      dsd_call_state_get(state, 0U, &call) > 0 && call.emergency == 1U);
+
+    // The reception changed since the call opened (a checked broadcast proved another NAC): the store would take even
+    // the call's own talker for another call, so the voice user only withdraws the talker.
+    signal_fixture(opts, state);
+    (void)dsd_state_note_p2_proven_nac(state, 0x123ULL);
+    epoch = open_group_call(opts, state);
+    rc |= expect_true("reception fixture: the talker is checked", slot0_talker_checked(state));
+    (void)dsd_state_note_p2_proven_nac(state, 0x456ULL);
+    gvcu_mac(mac, 20601U, 618620U, 0x00);
+    sacch_slot0(opts, state, P25_MAC_PDU_SIGNAL, mac);
+    rc |= expect_true("signal after a reception change: no new call", slot0_keeps_open_call(state, epoch));
+    rc |= expect_true("signal after a reception change: the talker is withdrawn", !slot0_talker_checked(state));
+
+    // A radio's open unit-to-unit call: another radio's unit-to-unit voice user, and a telephone interconnect voice user
+    // to its target (no source by design), are other calls by the store's rule: no new call, the talker withdrawn.
+    for (int tele = 0; tele < 2; tele++) {
+        signal_fixture(opts, state);
+        u2u_mac(mac, 500U, 4242U, 0x00);
+        process_MAC_VPDU(opts, state, 0 /* FACCH */, P25_MAC_PDU_ACTIVE, mac);
+        rc |= expect_true("private fixture open",
+                          dsd_call_state_get(state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE);
+        epoch = call.epoch;
+        rc |= expect_true("private fixture: the talker is checked", slot0_talker_checked(state));
+        if (tele) {
+            tele_mac(mac, 500U, 0x00);
+        } else {
+            u2u_mac(mac, 500U, 4343U, 0x00);
+        }
+        sacch_slot0(opts, state, P25_MAC_PDU_SIGNAL, mac);
+        rc |= expect_true(tele ? "signal, a telephone voice user on a radio's call: no new call"
+                               : "signal, another radio's unit-to-unit voice user: no new call",
+                          slot0_keeps_open_call(state, epoch));
+        rc |= expect_true(tele ? "signal, a telephone voice user on a radio's call: the talker is withdrawn"
+                               : "signal, another radio's unit-to-unit voice user: the talker is withdrawn",
+                          !slot0_talker_checked(state));
+    }
+
+    // A telephone call (no source by design) and a radio's unit-to-unit voice user to its address: no new call.
+    signal_fixture(opts, state);
+    const dsd_call_observation telephone = {
+        .protocol = DSD_SYNC_P25P2_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_PRIVATE_VOICE,
+        .ota_target_id = 500U,
+        .policy_target_id = 500U,
+        .source_absent = 1U,
+    };
+    rc |= expect_true("telephone fixture", dsd_call_state_observe(state, &telephone, DSD_CALL_BOUNDARY_BEGIN) > 0);
+    rc |= expect_true("telephone fixture open", dsd_call_state_get(state, 0U, &call) > 0);
+    epoch = call.epoch;
+    u2u_mac(mac, 500U, 4242U, 0x00);
+    sacch_slot0(opts, state, P25_MAC_PDU_SIGNAL, mac);
+    rc |= expect_true("signal, a radio on a telephone call: no new call", slot0_keeps_open_call(state, epoch));
+
+    // A Phase 1 call open in conventional decoding, and a Phase 2 MAC_SIGNAL naming it: no Phase 2 call.
+    signal_fixture(opts, state);
+    const dsd_call_observation phase1 = {
+        .protocol = DSD_SYNC_P25P1_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = 20601U,
+        .policy_target_id = 20601U,
+        .ota_source_id = 618620U,
+    };
+    rc |= expect_true("phase 1 fixture", dsd_call_state_observe(state, &phase1, DSD_CALL_BOUNDARY_BEGIN) > 0);
+    rc |= expect_true("phase 1 fixture open", dsd_call_state_get(state, 0U, &call) > 0);
+    epoch = call.epoch;
+    // The Phase 1 call's talker, checked (as its link control would name it).
+    p25_sm_note_call_identity(state, 0, 618620U, 20601U, 1, P25_SM_IDENTITY_CHECKED_ALL, 0U);
+    p25_sm_published_identity identity;
+    rc |= expect_true("phase 1 fixture talker checked",
+                      p25_sm_checked_call_identity(state, 0, DSD_SYNC_P25P1_POS, &identity) == 1);
+    gvcu_mac(mac, 20601U, 12345U, 0x00);
+    sacch_slot0(opts, state, P25_MAC_PDU_SIGNAL, mac);
+    rc |= expect_true("signal, a Phase 1 call open: no Phase 2 call", slot0_keeps_open_call(state, epoch)
+                                                                          && dsd_call_state_get(state, 0U, &call) > 0
+                                                                          && call.protocol == DSD_SYNC_P25P1_POS);
+    rc |= expect_true("signal, a Phase 1 call open: its talker stays checked",
+                      p25_sm_checked_call_identity(state, 0, DSD_SYNC_P25P1_POS, &identity) == 1);
+
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
 /* A retained ended snapshot from another protocol family cannot be a Phase 2
  * hangtime repeat, even when its kind and numeric IDs happen to match. */
 static int
@@ -3255,6 +3490,7 @@ run_cases(void) {
 
     rc |= test_lcch_voice_user_does_not_reopen_call();
     rc |= test_hangtime_sourced_voice_user_does_not_reopen_call();
+    rc |= test_signal_voice_user_acts_on_the_open_call_only();
     rc |= test_voice_user_protocol_change_opens_call();
     rc |= test_source_less_conventional_voice_user_requires_matching_end();
 

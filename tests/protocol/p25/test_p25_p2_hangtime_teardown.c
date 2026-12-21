@@ -2115,6 +2115,108 @@ case_mac_release_with_companion_audio(void) {
     return fail;
 }
 
+/* ---- A MAC_SIGNAL voice user opens no call ---- */
+
+/* The voice users a MAC_SIGNAL can carry, one per reader: Group Voice Channel User, Unit to Unit Voice Channel User,
+   and the Motorola (MFID $90) group regroup voice user in its abbreviated (0x80) and extended (0xA0) forms. */
+enum { SIGNAL_GROUP = 0, SIGNAL_UNIT_TO_UNIT = 1, SIGNAL_REGROUP = 2, SIGNAL_REGROUP_EXT = 3, SIGNAL_FORMS = 4 };
+
+static void
+put_be(uint8_t* at, int octets, int value) {
+    for (int i = 0; i < octets; i++) {
+        at[i] = (uint8_t)((unsigned)value >> (8 * (octets - 1 - i)));
+    }
+}
+
+/* A checked SACCH MAC_SIGNAL for voice slot @p slot whose message is a voice user of @p form for @p target (a
+   talkgroup; a radio in the unit-to-unit form; a supergroup in the regroup forms) from @p src, with service options
+   @p svc. */
+static void
+signal_voice_user(int slot, int form, int target, int src, int svc) {
+    uint8_t mac[21] = {0};
+    mac[0] = 0x00; // MAC_SIGNAL
+    switch (form) {
+        case SIGNAL_UNIT_TO_UNIT:
+            mac[1] = 0x02;
+            mac[2] = (uint8_t)svc;
+            put_be(&mac[3], 3, target);
+            put_be(&mac[6], 3, src);
+            break;
+        case SIGNAL_REGROUP:
+            mac[1] = 0x80;
+            mac[2] = 0x90;
+            mac[3] = (uint8_t)svc;
+            put_be(&mac[4], 2, target);
+            put_be(&mac[6], 3, src);
+            break;
+        case SIGNAL_REGROUP_EXT:
+            mac[1] = 0xA0;
+            mac[2] = 0x90;
+            mac[3] = 16; // the length, its Source SUID (octets 10-16, left zero) included
+            mac[4] = (uint8_t)svc;
+            put_be(&mac[5], 2, target);
+            put_be(&mac[7], 3, src);
+            break;
+        default:
+            mac[1] = 0x01;
+            mac[2] = (uint8_t)svc;
+            put_be(&mac[3], 2, target);
+            put_be(&mac[5], 3, src);
+            break;
+    }
+    sacch_pdu(mac, slot);
+}
+
+/* Slot 1's call closed by MAC_IDLE (its assignment kept), then a SACCH MAC_SIGNAL voice user for slot 1's talkgroup,
+   naming the closed call's own talker (@p same_talker) or another: the call store opens no call the machine never saw
+   start, so slot 0's release decisions read the same slot 1 the machine does. With @p teardown, slot 0 is in its
+   hangtime and the site tears it down; otherwise slot 0 is live and its END pair comes first (main's END-first release,
+   which reads the machine alone). */
+static int
+case_signal_voice_user_after_the_companion_closed(int teardown, int same_talker) {
+    int fail = 0;
+    begin_with_hangtime(1.0f);
+    follow_call(0, 1000, 123);
+    follow_call(1, 2000, 456);
+    at_ms(100U);
+    send_idle(1);
+    if (teardown) {
+        hangtime(1000, 0, 1200U, UPDATES_SLOT0);
+    }
+    at_ms(1530U);
+    signal_voice_user(1, SIGNAL_GROUP, 2000, same_talker ? 456 : 789, 0);
+    fail |= expect("slot 1 has no live call in the call store", call_phase(1, NULL) != (int)DSD_CALL_PHASE_ACTIVE);
+    end_pair(0, 1000, 1600U);
+    fail |= expect(teardown ? "slot 0's teardown releases the carrier" : "slot 0's END-first pair releases the carrier",
+                   released());
+    return fail;
+}
+
+/* Under encryption lockout, with no call open on slot 0 (its call closed by MAC_IDLE): a MAC_SIGNAL voice user of
+   @p form with encrypted service options starts no crypto classification, in each reader. */
+static int
+case_signal_voice_user_starts_no_classification(int form) {
+    static const char* const names[SIGNAL_FORMS] = {
+        "a MAC_SIGNAL group voice user starts no classification",
+        "a MAC_SIGNAL unit-to-unit voice user starts no classification",
+        "a MAC_SIGNAL regroup voice user starts no classification",
+        "a MAC_SIGNAL extended regroup voice user starts no classification",
+    };
+    if (form < 0 || form >= SIGNAL_FORMS) {
+        return expect("a voice user form the case knows", 0);
+    }
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    at_ms(100U);
+    send_idle(0);
+    fail |= expect("slot 0's call closed", call_phase(0, NULL) == (int)DSD_CALL_PHASE_ENDED && assigned(0));
+    at_ms(200U);
+    signal_voice_user(0, form, form == SIGNAL_UNIT_TO_UNIT ? 700 : 1000, 456, 0x40);
+    fail |= expect(names[form], !classifying(0) && sm()->slots[0].crypto_attempt_m <= 0.0);
+    return fail;
+}
+
 /* ---- The channel_release line names the slot a release started on ---- */
 
 /* A MAC Release on slot 1's FACCH, through the real handlers, while the decoder's active-slot hint names slot 0. */
@@ -2396,6 +2498,13 @@ main(void) {
     fail |= case_mac_release_with_companion_audio();
     fail |= case_later_pdu_after_a_mac_release();
     fail |= case_mac_release_in_the_tune_grace_keeps_a_deadline();
+    for (int same_talker = 0; same_talker < 2; same_talker++) {
+        fail |= case_signal_voice_user_after_the_companion_closed(0, same_talker);
+        fail |= case_signal_voice_user_after_the_companion_closed(1, same_talker);
+    }
+    for (int form = 0; form < SIGNAL_FORMS; form++) {
+        fail |= case_signal_voice_user_starts_no_classification(form);
+    }
     fail |= case_release_log_names_a_mac_releases_slot();
     fail |= case_release_log_names_a_retried_releases_slot();
     fail |= case_release_log_names_a_locked_out_slot();
