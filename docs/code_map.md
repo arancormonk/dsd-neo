@@ -2380,8 +2380,7 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     Linux `TIOCGDEV`, which sees through `/dev/tty`, else the device numbers, the name as the last resort; `termios`
     `ECHO`, or `ICANON` with `ECHONL`; Windows: both console handles, `ENABLE_ECHO_INPUT`). Audited deliberate fragments: 21 continuations (`m17.c` data type,
     ENC, CAN, signature, RS, META, IV and its bytes, LSF reasons; `dsd_import.c` key segments; the retune
-    ` (Center Frequency ...)` half in `rtl_sdr_fm.cpp`) and 3 prefixes (`-F`'s `NOTICE: ` + `KYEL` / `KNRM` in
-    `args.c`; `Hashed ` in `dsd_import.c`, a separate log record continued by the key line, or on the statistics path
+    ` (Center Frequency ...)` half in `rtl_sdr_fm.cpp`) and 1 prefix (`Hashed ` in `dsd_import.c`, a separate log record continued by the key line, or on the statistics path
     by whatever comes next). Limits: the guarantee covers bytes written to the `stderr` FILE* through these writers.
     The audited direct messages print through `DSD_DIAG_FPRINTF()`: the RTL-SDR, rtl_tcp and SoapySDR device
     messages (`rtl_device.cpp`, `rtl_perf.cpp`), the DMR key loaders' parse and forced-key lines (`crypt-*.c`; the

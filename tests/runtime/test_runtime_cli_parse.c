@@ -1029,7 +1029,7 @@ test_F_relaxes_crc_and_notice_omits_nxdn(void) {
         test_rc = 1;
     }
 
-    static const char* const announced[] = {"Relax P25 Phase 2", "Relax DMR", "Relax M17"};
+    static const char* const announced[] = {"Relax P25 Phase 1 Data", "Relax P25 Phase 2", "Relax DMR", "Relax M17"};
     for (size_t i = 0; i < sizeof announced / sizeof announced[0]; i++) {
         if (strstr(output, announced[i]) == NULL) {
             DSD_FPRINTF(stderr, "expected -F notice to contain \"%s\", got \"%s\"\n", announced[i], output);
@@ -1040,10 +1040,52 @@ test_F_relaxes_crc_and_notice_omits_nxdn(void) {
         DSD_FPRINTF(stderr, "expected -F notice to omit NXDN (the flag does nothing there), got \"%s\"\n", output);
         test_rc = 1;
     }
+    /* issue #1138: one prefix per line, and no colour lead-in left in front of another notice */
+    if (strstr(output, "NOTICE: NOTICE:") != NULL || strstr(output, "NOTICE: \x1B[0mNOTICE:") != NULL
+        || strstr(output, "NOTICE: \x1B[33mNOTICE:") != NULL) {
+        DSD_FPRINTF(stderr, "expected each -F notice on one line with one prefix, got \"%s\"\n", output);
+        test_rc = 1;
+    }
 
     freeState(state);
     free(opts);
     free(state);
+    return test_rc;
+}
+
+/* Issue #1138: --strict-crc wins over -F in either order, and then -F's relaxation notices are not said. */
+static int
+test_strict_crc_over_F_says_no_relaxation(void) {
+    int test_rc = 0;
+    for (int order = 0; order < 2; order++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        char arg0[] = "dsd-neo";
+        char arg_F[] = "-F";
+        char arg_strict[] = "--strict-crc";
+        char* argv[] = {arg0, order == 0 ? arg_F : arg_strict, order == 0 ? arg_strict : arg_F, NULL};
+        char output[2048];
+        int argc_effective = 0;
+        int exit_rc = -1;
+        const int rc =
+            parse_args_capture_stderr(3, argv, opts, state, &argc_effective, &exit_rc, output, sizeof(output));
+        if (rc != DSD_PARSE_CONTINUE || opts->aggressive_framesync != 1 || opts->dmr_crc_relaxed_default != 0
+            || strstr(output, "Relax") != NULL) {
+            DSD_FPRINTF(stderr, "order %d: rc=%d aggressive=%d dmr_relaxed=%u, stderr \"%s\"\n", order, rc,
+                        (int)opts->aggressive_framesync, (unsigned)opts->dmr_crc_relaxed_default, output);
+            test_rc = 1;
+        }
+        freeState(state);
+        free(opts);
+        free(state);
+    }
     return test_rc;
 }
 
@@ -18642,6 +18684,7 @@ main(void) {
     rc |= test_bootstrap_cli_file_override_uses_cli_rate_for_headerless_open();
     rc |= test_bootstrap_cli_rate_override_uses_cli_rate_for_headerless_open();
     rc |= test_F_relaxes_crc_and_notice_omits_nxdn();
+    rc |= test_strict_crc_over_F_says_no_relaxation();
     rc |= test_X_seed_is_hand_set();
     rc |= test_tg_lockout_persistence_flags();
     rc |= test_rtl_list_flag();

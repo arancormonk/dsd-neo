@@ -324,7 +324,7 @@ test_diagnostic_starts_a_line_and_continuation_joins(void) {
            == 0);
 }
 
-/* A prefix is a lead-in the next message continues (-F's colour fragments, "Hashed "): no separator after it. */
+/* A prefix is a lead-in the next message continues ("Hashed ", a colour lead-in): no separator after it. */
 static void
 test_prefix_is_continued_by_the_next_message(void) {
     char out[256];

@@ -433,6 +433,7 @@ dsd_cli_usage_section_advanced_decoder_options(void) {
     printf("  -m2           P25p2 6000 sps QPSK (locks demod)\n");
     printf("  -m3           C4FM demod with P25p2 sync, 10 samples per symbol at 48 kHz (locks demod)\n");
     printf("  -m4           P25p2 6000 sps timing with all optimizations (no lock)\n");
+    printf("  -F            Relax P25 Phase 1 Data Header/Block CRC Pass/Fail\n");
     printf("  -F            Relax P25 Phase 2 MAC_SIGNAL CRC Checksum Pass/Fail\n");
     printf("                 Use this feature to allow MAC_SIGNAL even if CRC errors.\n");
     printf("  -F            Relax DMR RAS/CRC CSBK/DATA Pass/Fail\n");

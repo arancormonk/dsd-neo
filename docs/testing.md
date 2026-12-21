@@ -3016,7 +3016,8 @@ A diagnostic never starts on the end of a half-printed stderr line, and every ot
   folder with no config and looks for exact bytes on the real stderr: the DMR capture close starts its own line after
   `Sync: +DMR  ` as often as the capture closes; on `p25p1_cqpsk_cc` with `-T` every `NOTICE: Retune ignored during IQ
   replay.` starts a line (none runs into the `P25 FREQ: map ... MHz` line); M17's ` CAN: 7 DST: BROADCAST SRC: N0CALL Voice (3200bps)` stays one
-  line; `-F`'s colour lead-ins stay `NOTICE: ` + colour + `NOTICE: ...`, with the colour sequences built from the
+  line; `-F`'s four notices are whole lines, each `NOTICE: ` + colour + text + reset, followed by a notice on a line
+  of its own and never a doubled `NOTICE: NOTICE:` (issue #1138), with the colour sequences built from the
   `COLORSLOGS` option, so a `-DCOLORSLOGS=OFF` configure checks the plain form. `PLAYBACK_OUTCOME` adds the playback
   rows: each diagnostic after an open payload or metadata line (a missing file, the cut-short warning, a malformed
   frame, a frame log that cannot open under four inputs, a frame log write to `/dev/full` where it exists) follows that

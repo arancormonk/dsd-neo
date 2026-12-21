@@ -128,7 +128,9 @@ if(_m17 LESS 1)
     _cl_fail("m17: the LSF line is no longer one line\n${_err}")
 endif()
 
-# -F (control): its colour lead-ins are continued by the next NOTICE, with colours on and off.
+# -F (control): each of its notices is one whole line carrying its own colour, and the next notice starts a line of
+# its own (issue #1138; it printed "NOTICE: <colour>NOTICE: Relax ..." and left "NOTICE: <reset>" in front of the next
+# notice), with colours on and off.
 string(ASCII 27 _esc)
 if(COLORS)
     set(_kyel "${_esc}[33m")
@@ -140,13 +142,10 @@ endif()
 _cl_replay(dmr_t3_ras_cc -fs -F -Z)
 _cl_expect_count(
     "-F"
-    "NOTICE: ${_kyel}NOTICE: Relax P25 Phase 2 MAC_SIGNAL CRC Checksum Pass/Fail\n"
+    "\nNOTICE: ${_kyel}Relax P25 Phase 1 Data Header/Block CRC Pass/Fail${_knrm}\nNOTICE: ${_kyel}Relax P25 Phase 2 MAC_SIGNAL CRC Checksum Pass/Fail${_knrm}\nNOTICE: ${_kyel}Relax DMR RAS/CRC CSBK/DATA Pass/Fail${_knrm}\nNOTICE: ${_kyel}Relax M17 LSF/PKT CRC Pass/Fail${_knrm}\nNOTICE: "
     1
 )
-_cl_expect_count(
-    "-F"
-    "NOTICE: Relax M17 LSF/PKT CRC Pass/Fail\nNOTICE: ${_knrm}NOTICE: "
-    1
-)
+_cl_expect_count("-F" "NOTICE: NOTICE:" 0)
+_cl_expect_count("-F" "NOTICE: ${_knrm}NOTICE:" 0)
 
 file(REMOVE_RECURSE "${WORK_DIR}")
