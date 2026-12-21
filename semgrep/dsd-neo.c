@@ -293,6 +293,13 @@ c_symbol_timing_writes(struct symbol_timing_fixture* s, struct symbol_timing_fix
     fixture_base_timing(&s->samplesPerSymbol, NULL);
     // ruleid: dsd-neo.symbol-timing-through-setters
     fixture_base_timing(NULL, &v.symbolCenter);
+    // A field name handed to a macro is pasted into whatever the macro does with it.
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    FIXTURE_RESTORE_FIELD(samplesPerSymbol);
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    FIXTURE_COPY_RANGE(s, &v, samplesPerSymbol, symbolCenter);
+    // ok: dsd-neo.symbol-timing-through-setters
+    fixture_log_timing(s->samplesPerSymbol, v.symbolCenter);
     // Reads, comparisons, a saved copy under its own names and the setters are fine.
     // ok: dsd-neo.symbol-timing-through-setters
     int sps = s->samplesPerSymbol;

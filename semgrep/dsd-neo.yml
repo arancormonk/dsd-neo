@@ -778,13 +778,16 @@ rules:
   #   taking its address (an output parameter is a write) are not. Matched by
   #   field name on any struct: a struct that saves a copy of the pair names
   #   its fields otherwise;
-  # - a macro may not name either field at all. Semgrep parses a macro body
-  #   only when it reads as statements, so macro lines are matched as text (the
-  #   #define line and every line after a line splice), and no macro in the
-  #   tree reads the pair;
-  # - C++ may not name either field at all (the -cpp rule): a reference
-  #   binding or std::exchange writes as well as an assignment, and no C++ in
-  #   the tree touches the pair. A frontend that needs it takes it from an
+  # - a macro may not name either field at all, and neither name may be handed
+  #   to a macro or function as a bare argument (a copy-range or restore macro
+  #   pastes it into an assignment). Semgrep parses a macro body only when it
+  #   reads as statements, so macro lines are matched as text (the #define line
+  #   and every line after a line splice), and no macro in the tree reads the
+  #   pair;
+  # - C++ sources and C++-only headers may not name either field at all (the
+  #   -cpp rule): a reference binding or std::exchange writes as well as an
+  #   assignment, and no C++ in the tree touches the pair. A .h header is C
+  #   and may read the fields. A frontend that needs it takes it from an
   #   app-control view or a C accessor.
   - id: dsd-neo.symbol-timing-through-setters
     languages: [c]
@@ -844,6 +847,9 @@ rules:
           - metavariable-regex:
               metavariable: $F
               regex: ^(samplesPerSymbol|symbolCenter)$
+      # A field name handed to a macro (a copy-range or restore macro pastes it into an assignment).
+      - pattern: $M(..., samplesPerSymbol, ...)
+      - pattern: $M(..., symbolCenter, ...)
       - pattern-regex: '(?:^[ \t]*#[ \t]*define\b[^\n]*|\\[ \t]*\r?\n[^\n]*)\b(?:samplesPerSymbol|symbolCenter)\b'
 
   - id: dsd-neo.symbol-timing-through-setters-cpp
@@ -853,12 +859,30 @@ rules:
       C++ code does not name samplesPerSymbol or symbolCenter: a reference binding or std::exchange would write the
       symbol timing past the setters in <dsd-neo/core/state.h> that keep dsd_state::symbol_timing_symbol_rate_hz true
       (issue #1027). Take the timing from an app-control view, or add a C accessor beside the setters.
+    # C++ sources and C++-only headers. A .h is C here (Semgrep would read it as C++ as well), and the C rule above
+    # covers it.
     paths:
       include:
-        - /android/**
-        - /apps/**
-        - /include/**
-        - /src/**
+        - /android/**/*.cpp
+        - /android/**/*.cc
+        - /android/**/*.cxx
+        - /android/**/*.hpp
+        - /android/**/*.hh
+        - /android/**/*.mm
+        - /apps/**/*.cpp
+        - /apps/**/*.cc
+        - /apps/**/*.cxx
+        - /apps/**/*.hpp
+        - /apps/**/*.hh
+        - /apps/**/*.mm
+        - /include/**/*.hpp
+        - /include/**/*.hh
+        - /src/**/*.cpp
+        - /src/**/*.cc
+        - /src/**/*.cxx
+        - /src/**/*.hpp
+        - /src/**/*.hh
+        - /src/**/*.mm
       exclude:
         - /android/third_party/**
         - /src/third_party/**
@@ -872,6 +896,9 @@ rules:
           - metavariable-regex:
               metavariable: $F
               regex: ^(samplesPerSymbol|symbolCenter)$
+      # A field name handed to a macro (a copy-range or restore macro pastes it into an assignment).
+      - pattern: $M(..., samplesPerSymbol, ...)
+      - pattern: $M(..., symbolCenter, ...)
       - pattern-regex: '(?:^[ \t]*#[ \t]*define\b[^\n]*|\\[ \t]*\r?\n[^\n]*)\b(?:samplesPerSymbol|symbolCenter)\b'
 
   # Every clock read names its domain. The decode clock (dsd_decode_*) serves
