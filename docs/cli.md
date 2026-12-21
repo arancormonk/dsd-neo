@@ -1322,9 +1322,13 @@ Limits:
   the session's own folders (`-d`, `-7`, `./DSP`) are created only once the run starts, after the receiver, so a
   capture inside one of them (`-P -7 rec --iq-capture rec/session` with no `rec` yet) fails the start with
   `Failed to open IQ capture writer: failed to open capture data file 'rec/session.iq': ...`.
-- `--iq-capture-format <cu8|cf32|auto>` Capture format request (`cu8` default). `auto` records the active backend's
-  native format: `cu8` on an RTL-SDR or rtl_tcp, `cf32` on an Airspy or a SoapySDR CF32 stream; the sidecar names the
-  format it took. A backend with neither (a SoapySDR CS16 stream) still refuses the capture.
+- `--iq-capture-format <cu8|cf32|auto>` Capture format request (`cu8` default). `auto` records the format the active
+  backend records: `cu8` on an RTL-SDR or rtl_tcp, `cf32` on an Airspy or a SoapySDR input; the sidecar names the
+  format it took. A SoapySDR capture is always `cf32` (`cu8` is refused): while it records, the SoapySDR stream runs
+  CF32 whatever the driver prefers or `soapy_stream_format` says. A driver that does not list CF32 at the programmed
+  sample rate refuses the capture before its file is touched. One that stops listing it by the time the stream is set
+  up refuses the stream with a line naming the formats it offers, and the start fails; the capture file was opened as
+  the stream started, so it is left empty, as with any start that fails after that (issue #1059).
 - `--iq-capture-max-mb <n>` Capture byte cap in MiB (`0` unlimited).
 - `--iq-replay <path>` Replay capture metadata/data, or a two-channel WAV I/Q recording from other SDR software (its
   header gives the format and rate; no sidecar), through the RTL pipeline.

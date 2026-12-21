@@ -80,6 +80,7 @@ struct airspy_source;
 #include "rtl_perf.h"
 #include "rtl_replay_device.h"
 #include "rtl_select_driver.h"
+#include "rtl_soapy_formats.h"
 #include "rtl_stream_shared.hpp"
 #include "rtl_tuner_gains.h"
 #include "rtl_usb_identity.h"
@@ -5550,12 +5551,42 @@ soapy_cache_identity_locked(struct rtl_device* dev) {
     soapy_select_profile_locked(dev);
 }
 
-static int
-soapy_refresh_stream_format_locked(struct rtl_device* dev, std::string* out_format) {
-    if (!dev || !dev->soapy_dev) {
-        return -1;
+/* The format a stream runs with an I/Q capture attached: the writer's own (cf32 for every capture the stream open
+ * makes), whatever the driver prefers or soapy_stream_format asks for, so the capture records exactly that format. ""
+ * when the driver does not list it among @p formats, which fails the stream setup: a capture never takes another
+ * format's samples. */
+static std::string
+soapy_capture_stream_format(const struct rtl_device* dev, const std::vector<std::string>& formats) {
+    const dsd_iq_sample_format recorded = dsd_iq_capture_format(dev->iq_capture_writer);
+    const char* wanted = recorded == DSD_IQ_FORMAT_CF32   ? SOAPY_SDR_CF32
+                         : recorded == DSD_IQ_FORMAT_CS16 ? SOAPY_SDR_CS16
+                                                          : "";
+    if (wanted[0] != '\0' && dsdneo::soapy_name_list_contains(formats, wanted)) {
+        return wanted;
     }
-    std::vector<std::string> formats = dev->soapy_dev->getStreamFormats(SOAPY_SDR_RX, 0);
+    DSD_FPRINTF(
+        stderr, "SoapySDR: the I/Q capture records %s, but the RX stream offers [%s]; the stream does not start.\n",
+        wanted[0] != '\0' ? wanted : "no SoapySDR stream format", dsdneo::soapy_join_names(formats, 160).c_str());
+    return std::string();
+}
+
+/* Select the RX stream format from @p formats, the driver's list, and cache it: the request's choice
+ * (dsdneo::soapy_choose_stream_format()), or with an I/Q capture attached the capture's own format. 0, or -1 when
+ * none fits, the cached format cleared. */
+static int
+soapy_select_stream_format_locked(struct rtl_device* dev, const std::vector<std::string>& formats,
+                                  std::string* out_format) {
+    if (dev->iq_capture_writer) {
+        const std::string pinned = soapy_capture_stream_format(dev, formats);
+        soapy_set_cached_format(dev, pinned);
+        if (pinned.empty()) {
+            return -1;
+        }
+        if (out_format) {
+            *out_format = pinned;
+        }
+        return 0;
+    }
     std::string chosen = dsdneo::soapy_choose_stream_format(formats, dev->soapy_requested_stream_format,
                                                             dev->soapy_native_stream_format);
     if (chosen.empty()) {
@@ -5571,6 +5602,14 @@ soapy_refresh_stream_format_locked(struct rtl_device* dev, std::string* out_form
         *out_format = chosen;
     }
     return 0;
+}
+
+static int
+soapy_refresh_stream_format_locked(struct rtl_device* dev, std::string* out_format) {
+    if (!dev || !dev->soapy_dev) {
+        return -1;
+    }
+    return soapy_select_stream_format_locked(dev, dev->soapy_dev->getStreamFormats(SOAPY_SDR_RX, 0), out_format);
 }
 
 static void
@@ -11347,6 +11386,28 @@ rtl_device_configure_soapy(struct rtl_device* dev, const struct rtl_soapy_config
 #endif
 }
 
+int
+rtl_device_soapy_lists_stream_format(struct rtl_device* dev, const char* format) {
+#ifndef USE_SOAPYSDR
+    (void)dev;
+    (void)format;
+    return -1;
+#else
+    if (!dev || !format || dev->backend != RTL_BACKEND_SOAPY) {
+        return -1;
+    }
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    /* The stream seam's device has no driver to ask. */
+    if (g_test_soapy_driver.load(std::memory_order_acquire)) {
+        return -1;
+    }
+#endif
+    return soapy_call_locked(dev, "list Soapy stream formats", [&]() -> int {
+        return dsdneo::soapy_name_list_contains(dev->soapy_dev->getStreamFormats(SOAPY_SDR_RX, 0), format) ? 1 : 0;
+    });
+#endif
+}
+
 static void
 rtl_device_init_iq_replay_backend_state(struct rtl_device* dev, const dsd_iq_replay_config* cfg,
                                         struct input_ring_state* input_ring,
@@ -14913,8 +14974,38 @@ class RtlTestSoapyGainDevice : public SoapySDR::Device {
     getStreamFormats(const int direction, const size_t channel) const override {
         (void)direction;
         (void)channel;
-        return fake_->stream_formats ? std::vector<std::string>{SOAPY_SDR_CS16, SOAPY_SDR_CF32}
-                                     : std::vector<std::string>{};
+        if (fake_->stream_format_list) {
+            std::vector<std::string> out;
+            std::string name;
+            for (const char* c = fake_->stream_format_list;; c++) {
+                if (*c == ',' || *c == '\0') {
+                    if (!name.empty()) {
+                        out.push_back(name);
+                    }
+                    name.clear();
+                    if (*c == '\0') {
+                        return out;
+                    }
+                } else {
+                    name.push_back(*c);
+                }
+            }
+        }
+        if (fake_->stream_formats) {
+            return std::vector<std::string>{SOAPY_SDR_CS16, SOAPY_SDR_CF32};
+        }
+        return fake_->cf32_stream ? std::vector<std::string>{SOAPY_SDR_CF32} : std::vector<std::string>{};
+    }
+
+    SoapySDR::Stream*
+    setupStream(const int direction, const std::string& format, const std::vector<size_t>& channels,
+                const SoapySDR::Kwargs& args) override {
+        (void)direction;
+        (void)channels;
+        (void)args;
+        fake_->setup_stream_calls++;
+        rtl_device_copy_cstr(fake_->setup_stream_format, sizeof fake_->setup_stream_format, format.c_str());
+        return nullptr;
     }
 
     std::string
@@ -14965,6 +15056,13 @@ rtl_device_test_soapy_gain_device(rtl_device_test_soapy_gain_fake* fake, int nam
     if (fake->cf32_stream) {
         dev->soapy_format = SOAPY_FMT_CF32;
     }
+    rtl_device_copy_cstr(dev->soapy_native_stream_format, sizeof(dev->soapy_native_stream_format),
+                         fake->native_stream_format);
+    if (fake->cs16_stream) {
+        soapy_set_cached_format(dev, SOAPY_SDR_CS16);
+    }
+    rtl_device_copy_cstr(dev->soapy_requested_stream_format, sizeof(dev->soapy_requested_stream_format),
+                         fake->requested_stream_format);
     dev->soapy_requested_bandwidth_hz = fake->bandwidth_request_hz;
     rtl_device_copy_cstr(dev->soapy_args_string, sizeof(dev->soapy_args_string), fake->args ? fake->args : "");
     /* The factory the open would keep: the selected record's (fake->factory), else the arguments' as the SDK parses
@@ -15067,6 +15165,17 @@ rtl_device_test_soapy_open_selection(const char* args, const char* const* first,
     (void)args;
     (void)make_args_opens;
     (void)record_make_throws;
+    return -1;
+#endif
+}
+
+extern "C" int
+rtl_device_test_soapy_gain_device_setup_stream(struct rtl_device* dev) {
+#ifdef USE_SOAPYSDR
+    size_t mtu_elems = 16384U;
+    return dev ? soapy_setup_stream(dev, &mtu_elems) : -1;
+#else
+    (void)dev;
     return -1;
 #endif
 }

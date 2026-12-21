@@ -1890,6 +1890,144 @@ test_capture_format_auto_takes_native(void) {
     assert(dsd_test_remove_temp_dir(dir, kFiles) == 0);
 }
 
+/* A SoapySDR capture is always cf32, and a stream set up while it is attached runs CF32. The device below caches CS16
+ * (its driver listed only CS16 when it was configured) and prefers its native CS16; @p soapy_format is
+ * soapy_stream_format (NULL: auto). A `cf32` or `auto` request (@p request) still opens a cf32 capture, the stream
+ * then runs CF32 where the driver lists both formats, and does not start where it lists only CS16. Without the
+ * capture the driver's preference stands, as before. A cu8 request is refused. */
+void
+soapy_capture_format_case(int request, const char* soapy_format) {
+    char dir[DSD_TEST_PATH_MAX];
+    char data_path[DSD_TEST_PATH_MAX];
+    char meta_path[DSD_TEST_PATH_MAX];
+    assert(dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_soapy_capture_format") != nullptr);
+    assert(dsd_test_path_join(data_path, sizeof data_path, dir, "soapy.iq") == 0);
+    assert(dsd_test_path_join(meta_path, sizeof meta_path, dir, "soapy.iq.json") == 0);
+    rtl_device_test_soapy_gain_fake fake{};
+    fake.driver_key = "generic";
+    fake.gain_db = 19.7;
+    fake.selected_db = 19.7;
+    fake.cs16_stream = 1;
+    fake.native_stream_format = "CS16";
+    fake.requested_stream_format = soapy_format;
+    fake.stream_format_list = "CS16,CF32";
+    rtl_device* dev = rtl_device_test_soapy_gain_device(&fake, 0);
+    assert(dev != nullptr);
+    assert(rtl_device_get_native_sample_format(dev) == DSD_IQ_FORMAT_CS16);
+    dsd_opts* opts = make_rtl_opts();
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "soapy:driver=generic");
+    opts->rtlsdr_center_freq = kCenterHz;
+    opts->iq_capture_requested = 1;
+    opts->iq_capture_format = DSD_IQ_FORMAT_CU8;
+    DSD_SNPRINTF(opts->iq_capture_path, sizeof opts->iq_capture_path, "%s", data_path);
+    rtl_stream_test_capture_result start{};
+    assert(rtl_stream_test_capture_session_begin(dev, opts, kCenterHz, &start) == 0);
+    assert(start.rc == 0);
+    assert(rtl_stream_test_capture_session_open_capture(opts) == nullptr);
+    opts->iq_capture_format = (uint8_t)request;
+    assert(rtl_stream_test_capture_session_open_capture(opts) != nullptr);
+
+    /* Both listed, the driver preferring CS16: CF32. */
+    (void)rtl_device_test_soapy_gain_device_setup_stream(dev);
+    assert(fake.setup_stream_calls == 1);
+    assert(strcmp(fake.setup_stream_format, "CF32") == 0);
+    assert(rtl_device_get_native_sample_format(dev) == DSD_IQ_FORMAT_CF32);
+    /* Only CS16: the setup fails, the reader's start with it, and no stream is set up at all. */
+    fake.stream_format_list = "CS16";
+    assert(rtl_device_test_soapy_gain_device_setup_stream(dev) != 0);
+    assert(fake.setup_stream_calls == 1);
+
+    rtl_stream_test_capture_session_close_capture(0U);
+    dsd_iq_replay_config meta{};
+    char err[256] = {0};
+    assert(dsd_iq_replay_read_metadata(meta_path, &meta, err, sizeof err) == DSD_IQ_OK);
+    assert(meta.format == DSD_IQ_FORMAT_CF32);
+    dsd_iq_replay_config_clear(&meta);
+
+    /* No capture: the driver's preference, as without one. */
+    fake.stream_format_list = "CS16,CF32";
+    (void)rtl_device_test_soapy_gain_device_setup_stream(dev);
+    assert(fake.setup_stream_calls == 2);
+    assert(strcmp(fake.setup_stream_format, "CS16") == 0);
+    assert(rtl_device_get_native_sample_format(dev) == DSD_IQ_FORMAT_CS16);
+
+    rtl_stream_test_capture_session_end();
+    rtl_device_test_soapy_gain_device_free(dev);
+    free(opts);
+    static const char* const kFiles[] = {"soapy.iq", "soapy.iq.json", nullptr};
+    assert(dsd_test_remove_temp_dir(dir, kFiles) == 0);
+}
+
+/* A driver that lists only CS16 at the programmed rate refuses a `cf32` or `auto` capture (@p request) before the
+ * writer opens: a recording already at the path stays as it was, no sidecar is written, and the device's selected
+ * format is untouched. */
+void
+soapy_capture_refused_without_cf32(int request) {
+    static const char kKept[] = "an earlier recording";
+    char dir[DSD_TEST_PATH_MAX];
+    char data_path[DSD_TEST_PATH_MAX];
+    char meta_path[DSD_TEST_PATH_MAX];
+    assert(dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_soapy_capture_cs16_only") != nullptr);
+    assert(dsd_test_path_join(data_path, sizeof data_path, dir, "soapy.iq") == 0);
+    assert(dsd_test_path_join(meta_path, sizeof meta_path, dir, "soapy.iq.json") == 0);
+    FILE* fp = dsd_fopen_private(data_path, "wb");
+    assert(fp != nullptr);
+    assert(fwrite(kKept, 1, sizeof kKept - 1U, fp) == sizeof kKept - 1U);
+    assert(fclose(fp) == 0);
+    rtl_device_test_soapy_gain_fake fake{};
+    fake.driver_key = "generic";
+    fake.gain_db = 19.7;
+    fake.selected_db = 19.7;
+    fake.cs16_stream = 1;
+    fake.native_stream_format = "CS16";
+    fake.stream_format_list = "CS16";
+    rtl_device* dev = rtl_device_test_soapy_gain_device(&fake, 0);
+    assert(dev != nullptr);
+    dsd_opts* opts = make_rtl_opts();
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "soapy:driver=generic");
+    opts->rtlsdr_center_freq = kCenterHz;
+    opts->iq_capture_requested = 1;
+    opts->iq_capture_format = (uint8_t)request;
+    DSD_SNPRINTF(opts->iq_capture_path, sizeof opts->iq_capture_path, "%s", data_path);
+    rtl_stream_test_capture_result start{};
+    assert(rtl_stream_test_capture_session_begin(dev, opts, kCenterHz, &start) == 0);
+    assert(start.rc == 0);
+    assert(rtl_stream_test_capture_session_open_capture(opts) == nullptr);
+    assert(rtl_device_get_native_sample_format(dev) == DSD_IQ_FORMAT_CS16);
+    char text[64] = {0};
+    fp = dsd_fopen_private(data_path, "rb");
+    assert(fp != nullptr);
+    const size_t n = fread(text, 1, sizeof text - 1U, fp);
+    assert(fclose(fp) == 0);
+    assert(n == sizeof kKept - 1U && memcmp(text, kKept, n) == 0);
+    fp = dsd_fopen_private(meta_path, "rb");
+    assert(fp == nullptr);
+    rtl_stream_test_capture_session_end();
+    rtl_device_test_soapy_gain_device_free(dev);
+    free(opts);
+    static const char* const kFiles[] = {"soapy.iq", nullptr};
+    assert(dsd_test_remove_temp_dir(dir, kFiles) == 0);
+}
+
+void
+test_soapy_capture_runs_cf32(void) {
+    rtl_device_test_soapy_gain_fake probe_fake{};
+    rtl_device* probe = rtl_device_test_soapy_gain_device(&probe_fake, 0);
+    if (probe == nullptr) {
+        printf("IO_RTL_CAPTURE_WRITES: no SoapySDR in this build; Soapy capture format case skipped\n");
+        return;
+    }
+    rtl_device_test_soapy_gain_device_free(probe);
+    const int requests[] = {DSD_IQ_FORMAT_CF32, DSD_IQ_CAPTURE_FORMAT_AUTO};
+    const char* const soapy_formats[] = {nullptr, "cs16"};
+    for (const int request : requests) {
+        for (const char* soapy_format : soapy_formats) {
+            soapy_capture_format_case(request, soapy_format);
+        }
+        soapy_capture_refused_without_cf32(request);
+    }
+}
+
 /* B8 on SoapySDR: the gain mode a Soapy device reports is the one that took. A driver without an automatic gain mode
  * refuses the automatic request (the stream's default), so it reports a manual gain live, and its capture records the
  * gain it reads, or no gain when it reports none, never "tuner_gain_auto": true. A driver with the mode records
@@ -2073,6 +2211,7 @@ main(int argc, char** argv) {
         {"soapy_capture_records_gain_mode", test_soapy_capture_records_gain_mode},
         {"soapy_failed_manual_gain_reads_manual", test_soapy_failed_manual_gain_reads_manual},
         {"capture_format_auto", test_capture_format_auto_takes_native},
+        {"soapy_capture_runs_cf32", test_soapy_capture_runs_cf32},
     };
 
     /* An argument runs that case alone. */

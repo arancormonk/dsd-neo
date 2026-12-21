@@ -1984,6 +1984,11 @@ dsd_iq_capture_close(dsd_iq_capture_writer* writer, const dsd_iq_capture_final_s
     free(writer);
 }
 
+dsd_iq_sample_format
+dsd_iq_capture_format(const dsd_iq_capture_writer* writer) {
+    return writer ? writer->cfg.format : DSD_IQ_FORMAT_UNKNOWN;
+}
+
 void
 dsd_iq_capture_abort(dsd_iq_capture_writer* writer) {
     if (!writer) {
