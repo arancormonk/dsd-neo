@@ -22961,7 +22961,9 @@ Qt Quick frontend (`src/ui/qt`):
     `DocumentWrite` (the backup save's open, trim, sync, `closeWithError()` and delete) with its own
     `CancellationSignal` (`cancelRecordingTransfer()`), distinct from the teardown abort. A ZIP's entries are DEFLATED
     at level 0 (measured: BEST_SPEED saved 13% of 8 kHz voice and 23% of NFM at about sixty times the CPU), so it
-    streams with data descriptors, ZIP64 as needed; a recording found gone is left out and reported. Progress is polled
+    streams with data descriptors, ZIP64 as needed; a recording found gone is left out and reported (an I/Q capture's
+    pair never is, and never needs ZIP64: `TransferPolicyCapturePair`, "Record I/Q and the capture store"). Progress
+    is polled
     on the refresh tick; the end comes back queued. A Download-folder row (#829, `DownloadsSave.kt`; Android host,
     "Download folder save") is settled at every exit of `transfer()`, under the transfer's own signal, so a Cancel
     still reaches it until its publication begins; every exit that never reaches `transfer()` (a busy, unsupported or
@@ -23913,10 +23915,37 @@ Qt Quick frontend (`src/ui/qt`):
     device or stream spec such as `rtl:serial=…`), unless a typed `--iq-replay` replays instead, is refused at
     preflight and build (`IqCaptureFile`), at the pick (`ReplayStore`, error "iq_capture"), and never migrated out of
     the OS cache (`migrateCachedReplays()`).
+  - Save and Share (`capture_zip.h`, `DecoderHost::saveCapture()`/`shareCapture()`; Android `CapturePair.kt`,
+    `CaptureShare.kt`). `CaptureStore::selectForTransfer(root, id, zip)` takes only a pair of that root shown
+    complete and unprotected (not live, pending, ended, unchecked or any other state; `isProtected()`), both files read
+    again (`FileIdentity`, `dsd_path_file_identity()`) and equal to the identities the listing took before and after
+    the replay reader's check; it holds the capture from Delete ("busy") until `releaseTransfer()`, which
+    `qt_ui.cpp` calls at `captureTransferFinished`/`captureShareFinished`, and the host checks the hold
+    (`setCaptureSelectionCheck()` → `transferHeld()`). For Save it refuses "tooLarge" when `capture_zip_bytes()` (both
+    headers with an extra field, descriptors, central directory, end record, 5 bytes per started 16 KiB stored block
+    plus one, twice what zlib's level 0 writes) reaches `kCaptureZipLimitBytes` (0xFFFFFFFF, where ZipOutputStream
+    writes Zip64); the host checks again (`TransferTooLarge`).
+  - Save is the one recording transfer (`m_transferSelection`, `recordingTransferActive`, progress, Cancel), so a
+    capture save and a call recording export never run at once (Busy), under `TransferPolicyCapturePair`: the Android
+    worker fails it before RecordingExport when either file is gone or changed (`inputsRefusal()`), the policy crosses
+    JNI as an int, and the end is `captureTransferFinished`, never `recordingTransferFinished` or
+    `recordingFilesMissing`. `RecordingExport.transfer(..., policy)` with `CapturePair`: each file opened once by
+    descriptor (`RecordingDescriptor.open()`), device and inode taken from `fstat()`; after its entry the bytes read
+    equal its size, `fstat()` is unchanged and `lstat()` of its name is the same file; both names are checked again
+    before `finish()`, after the sync (a cancel there keeps nothing) and in `DownloadsSave.settle()`'s `stillWanted`
+    before a row is published. Any break is MISSING or CHANGED for the whole save, and the document is failed. The
+    counting stream stops the ZIP before it reaches `pairZipLimit` (`ZIP64_BYTES`): TOO_LARGE.
+  - Share: `CaptureShare.offer()` on the Android main thread (`platformShareCapture()`, answered through a QFuture
+    continuation) checks the pair again (names, regular files, no links, a capture folder directly inside a capture
+    root, the selected size and time) and sends `ACTION_SEND_MULTIPLE` with both URIs in `EXTRA_STREAM` and the
+    `ClipData`, read grant only, no copy, through `CapturesProvider` (`${applicationId}.captures`,
+    `res/xml/captures_paths.xml`: the two "I-Q captures" folders only). Delete stays allowed after; a late open fails.
   - Tests: `UI_QT_CAPTURE_STORE`, `APP_CONTROL_IQ_CAPTURE_CHECK`, `UI_QT_SESSION_ARGS` (`test_capture_*`),
     `UI_QT_REPLAY_STORE` (`test_capture_pick_refused`), `UI_QT_METRICS_MODEL` (`test_iq_capture_snapshot`),
     `UI_QT_PERSISTENCE` (`capture/maxMb`), `UI_QT_QML_IQ_RECORDER`, `UI_QT_QML_RADIO_IQ_RECORD`,
-    `UI_QT_QML_CAPTURES_SCREEN`, `UI_QT_QML_MAIN_IQ_RECORD`.
+    `UI_QT_QML_CAPTURES_SCREEN`, `UI_QT_QML_MAIN_IQ_RECORD`, `UI_QT_ANDROID_HOST` (`check_capture_transfers`,
+    `check_capture_share`), the JVM suites `recording_export` (`CaptureExportTest.kt`), `downloads_save` and
+    `recording_share` (`CaptureShareTest.kt`, `captures_provider_contract`).
 - Call history frequency and access code (issue #575; `call_history_model.{h,cpp}`, `call_history_merge.h`). Every row
   carries the frequency its call was heard on (`Row::freqHz`, Hz, 0 unknown) and its access code as a
   `dsd_access_code_kind` and value (`Row::codeKind`, `Row::code`), read from `Event_History::freq_hz`,

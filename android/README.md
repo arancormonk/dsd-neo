@@ -1325,8 +1325,21 @@ capture on its own. Captures are in
 `Android/data/io.github.arancormonk.dsdneo/files/IQ-captures/`, a folder each (a capture an earlier version made in
 `I-Q captures/` is still listed there), which a computer reaches over USB as it
 does call recordings (the app's private storage when shared storage is away). The description names the receiver it
-came from: the dongle's serial, or the rtl_tcp server's address. The capture limit stays on this device: a backup carries
-neither it nor the captures.
+came from: the dongle's serial number, or the rtl_tcp server's host and port. A saved or shared capture keeps it. The
+capture limit stays on this device: a backup carries neither it nor the captures.
+
+A complete capture's row also offers:
+
+- **Save as ZIP…**: one ZIP holding the two files under their own names, written where you pick (or to
+  `Download/DSD-neo` when no picker can ask), with its progress and **Cancel save** on the screen. Unzip it on a
+  computer and replay the `.iq` file with `dsd-neo --iq-replay`. Both files are checked while they are copied and
+  again before the ZIP is kept: if either is gone, changed or cut short, nothing is kept. A capture whose ZIP would be
+  4 GB or more is not saved (share its files instead). One save or export runs at a time, call recordings' included.
+- **Share…**: both files to another app, read-only, straight from the capture's folder with no copy. The capture can
+  still be deleted afterwards; an app that opens a file after that gets an error.
+
+Any other capture (recording, about to record, ended but not yet finished, interrupted, incomplete, not checked, or
+unreadable) offers Delete alone, and a capture being saved or shared is not deleted until that ends.
 
 ## Map
 
