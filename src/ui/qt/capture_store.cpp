@@ -906,11 +906,14 @@ CaptureStore::remove(const QString& id, const QString& root) {
         return request;
     }
     const QStringList roots = m_listRoots;
+    // Marked now, on this thread: Save and Share refuse it until the worker has answered.
+    m_deleting.insert(id);
     QMetaObject::invokeMethod(m_worker, [self, request, roots, id, root]() {
         const QString error = remove_folder(roots, id, root);
         const QVariantMap result = error.isEmpty() ? QVariantMap{{QStringLiteral("ok"), true}} : reserve_failure(error);
-        QMetaObject::invokeMethod(self, [self, request, result]() {
+        QMetaObject::invokeMethod(self, [self, request, result, id]() {
             if (self) {
+                self->m_deleting.remove(id);
                 self->startListing();
                 Q_EMIT self->removeFinished(request, result);
             }
@@ -982,13 +985,16 @@ CaptureStore::selectForTransfer(const QString& root, const QString& id, bool zip
     if (row.isEmpty()) {
         return reserve_failure(QStringLiteral("missing"));
     }
-    if (isProtected(id)) {
+    if (m_deleting.contains(id)) {
+        return reserve_failure(QStringLiteral("deleting"));
+    }
+    // That row's own protection (never another root's row of the same name), then its state as the list shows it: a
+    // complete pair that is not the live capture nor an attempt of this window.
+    if (rowProtected(row)) {
         return reserve_failure(QStringLiteral("protected"));
     }
-    // As the list shows it: a complete pair that is not the live capture nor an attempt of this window.
     const QVariantMap shown = overlaid(row, hostBusy(), ownershipKnown(), heldIds(), liveId());
-    if (shown.value(QStringLiteral("state")).toString() != QLatin1String("complete")
-        || shown.value(QStringLiteral("protected")).toBool()) {
+    if (shown.value(QStringLiteral("state")).toString() != QLatin1String("complete")) {
         return reserve_failure(QStringLiteral("state"));
     }
     const QStringList paths = row.value(QStringLiteral("pairPaths")).toStringList();
@@ -1027,6 +1033,24 @@ void
 CaptureStore::releaseTransfer(int selection) {
     if (m_transfers.remove(selection) > 0) {
         Q_EMIT capturesChanged();
+    }
+}
+
+bool
+CaptureStore::rowProtected(const QVariantMap& row) const {
+    const QString id = row.value(QStringLiteral("id")).toString();
+    const QString state = row.value(QStringLiteral("state")).toString();
+    // isProtected()'s rules, read off this row: ownership unknown, a folder a reservation or the session holds, one not
+    // inspected while held, or one that is not complete while a session runs.
+    return !ownershipKnown() || heldIds().contains(id) || state == QLatin1String("held")
+           || (state != QLatin1String("complete") && hostBusy());
+}
+
+void
+CaptureStore::transferEnded(int selection, int result) {
+    releaseTransfer(selection);
+    if (result == DecoderHost::TransferMissing || result == DecoderHost::TransferChanged) {
+        refresh();
     }
 }
 

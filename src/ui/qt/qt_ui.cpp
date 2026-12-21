@@ -271,7 +271,7 @@ wire_captures(QQmlApplicationEngine& engine, DecoderHost* host, SessionArgsBuild
         return guarded && guarded->transferHeld(selection, paths);
     });
     QObject::connect(host, &DecoderHost::captureTransferFinished, captures,
-                     [captures](int selection, int) { captures->releaseTransfer(selection); });
+                     [captures](int selection, int result) { captures->transferEnded(selection, result); });
     QObject::connect(host, &DecoderHost::captureShareFinished, captures,
                      [captures](int selection, bool) { captures->releaseTransfer(selection); });
     const auto report = [captures, host]() {

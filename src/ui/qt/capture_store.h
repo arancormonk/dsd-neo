@@ -186,7 +186,9 @@ class CaptureStore : public QObject {
      * @brief Select capture @p id of storage root @p root (its row's `root`) for Save (@p zip) or Share, on the Qt
      * thread: both files read again and compared with the listing. selection (held from Delete until
      * releaseTransfer()), id, root, paths and names (data, then sidecar), sizes, mtimeSecs, mtimeNanos, bytes and
-     * zipBytes (capture_zip_bytes()); else error: "missing" (not listed in that root), "protected", "state" (not
+     * zipBytes (capture_zip_bytes()); else error: "missing" (not listed in that root), "deleting" (a Delete of it is
+     * on its way), "protected" (that row's own protection: ownership unknown, a reservation or the session's capture,
+     * held, or unfinished while a session runs; never another root's row of that name), "state" (not
      * complete as the list shows it: recording, pending, ended, held, unchecked, interrupted, partial, malformed or
      * did not start), "changed" (either file differs from the listing; the store lists again) or, for Save only,
      * "tooLarge" (zipBytes reaches kCaptureZipLimitBytes). A share sends the files as they are, so no ZIP limit
@@ -195,6 +197,11 @@ class CaptureStore : public QObject {
     Q_INVOKABLE QVariantMap selectForTransfer(const QString& root, const QString& id, bool zip);
     /** @brief Let go of @p selection (selectForTransfer()); one not held changes nothing. */
     Q_INVOKABLE void releaseTransfer(int selection);
+    /**
+     * @brief The transfer of @p selection ended with @p result (a DecoderHost::RecordingTransferResult): let it go,
+     * and list again when a file was found gone or changed, so the list stops offering what is not there.
+     */
+    void transferEnded(int selection, int result);
     /** @brief Whether @p selection holds exactly the files @p paths, in that order. */
     bool transferHeld(int selection, const QStringList& paths) const;
     /**
@@ -255,6 +262,8 @@ class CaptureStore : public QObject {
     bool transferring(const QString& id) const;
     /* The listed row of capture @p id in @p root; empty when none. */
     QVariantMap listedRow(const QString& root, const QString& id) const;
+    /* Whether listed row @p row is protected, by its own state only (isProtected() takes the first row of its name). */
+    bool rowProtected(const QVariantMap& row) const;
     /* The host's state is known, and while a session runs, its snapshot's capture path. */
     bool ownershipKnown() const;
     /* Whether @p id is this window's reservation that has not recorded yet. */
@@ -319,6 +328,8 @@ class CaptureStore : public QObject {
     QHash<QString, Attempt> m_attempts;
     /* What Save and Share hold, by selection. */
     QHash<int, Held> m_transfers;
+    /* Captures whose Delete is queued on the worker, until it answers. */
+    QSet<QString> m_deleting;
     bool m_hostKnown = false;
     int m_hostState = 0;
 };

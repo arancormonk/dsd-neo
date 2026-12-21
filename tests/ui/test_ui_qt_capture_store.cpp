@@ -46,6 +46,7 @@
 #include <qtenvironmentvariables.h>
 #include "capture_store.h"
 #include "capture_zip.h"
+#include "decoder_host.h"
 #include "qt_test_paths.h"
 
 using dsd_qt::CaptureStore;
@@ -191,6 +192,18 @@ write_file(const QString& path, const QByteArray& bytes) {
     }
     const size_t wrote = bytes.isEmpty() ? 0U : fwrite(bytes.constData(), 1U, static_cast<size_t>(bytes.size()), fp);
     expect("a fixture file is written", fclose(fp) == 0 && wrote == static_cast<size_t>(bytes.size()));
+}
+
+/* Append @p bytes to @p path through the private regular-file open, every byte written and the file closed. */
+void
+append_file(const QString& path, const QByteArray& bytes) {
+    FILE* fp = dsd_fopen_private_append_regular(QFile::encodeName(path).constData());
+    expect("a fixture file opens to append", fp != nullptr);
+    if (fp == nullptr) {
+        return;
+    }
+    const size_t wrote = fwrite(bytes.constData(), 1U, static_cast<size_t>(bytes.size()), fp);
+    expect("a fixture file is appended", fclose(fp) == 0 && wrote == static_cast<size_t>(bytes.size()));
 }
 
 /* Write a capture into reserved folder @p reservation with the real writer: @p bytes cu8 bytes, finalized unless
@@ -1229,10 +1242,24 @@ test_select_for_transfer() {
     expect("let go", !rig.store->transferHeld(held, {data, meta}));
     expect("no longer being sent", !rig.row(id).value(QStringLiteral("transferring")).toBool());
 
-    // Changed since it was listed: refused, and the store lists again.
-    write_file(data, QByteArray(4000, '\x81'));
+    // Changed since it was listed (the identity seam reports a later modification time, whatever the file system's
+    // time resolution): refused, and the store lists again.
+    std::atomic<int> later{0};
+    rig.store->setFileIdentity([&later, data](const QString& path, dsd_file_identity_t* out) {
+        const int rc = dsd_path_file_identity(QFile::encodeName(path).constData(), out);
+        if (rc == 0 && path == data) {
+            out->mtime_s += later.load();
+        }
+        return rc;
+    });
+    later = 1;
     expect("a data file rewritten since the listing",
            error_of(rig.store->selectForTransfer(root, id, true)) == QStringLiteral("changed"));
+    rig.relist();
+    later = 0;
+    rig.store->setFileIdentity([](const QString& path, dsd_file_identity_t* out) {
+        return dsd_path_file_identity(QFile::encodeName(path).constData(), out);
+    });
     rig.relist();
     QFile::remove(meta);
     expect("a sidecar gone since the listing",
@@ -1276,10 +1303,8 @@ test_select_refuses_what_is_not_complete() {
     write_capture(large, 2000U);
     const QString largeId = large.value(QStringLiteral("id")).toString();
     rig.store->release(largeId);
-    QFile sidecar(large.value(QStringLiteral("path")).toString() + QStringLiteral(".json"));
-    expect("the sidecar opens", sidecar.open(QIODevice::Append));
-    sidecar.write(QByteArray(static_cast<int>(DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES), ' '));
-    sidecar.close();
+    append_file(large.value(QStringLiteral("path")).toString() + QStringLiteral(".json"),
+                QByteArray(static_cast<int>(DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES), ' '));
     rig.relist();
     expect("an unchecked sidecar is not selected",
            error_of(rig.store->selectForTransfer(rig.root(), largeId, false)) == QStringLiteral("state"));
@@ -1323,6 +1348,86 @@ test_select_refuses_zip64() {
     expect("a share sends the files as they are, whatever their size",
            shared.value(QStringLiteral("selection")).toInt() > 0);
     rig.store->releaseTransfer(shared.value(QStringLiteral("selection")).toInt());
+}
+
+/* A Delete marks its capture at once: Save and Share refuse it until the worker has removed it (or failed), so no
+   selection can hold files a queued delete then takes. */
+void
+test_select_refuses_a_capture_being_deleted() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    rig.relist();
+    const int request = rig.store->remove(id, rig.root());
+    // Same turn: the worker's answer has not come back, and the row is still listed.
+    expect("a capture whose delete is queued is not selected",
+           error_of(rig.store->selectForTransfer(rig.root(), id, false)) == QStringLiteral("deleting"));
+    expect("the delete lands", wait_until([&rig, request]() { return rig.removed.contains(request); })
+                                   && rig.removed.value(request).value(QStringLiteral("ok")).toBool());
+    rig.relist();
+    expect("and the capture is gone",
+           error_of(rig.store->selectForTransfer(rig.root(), id, false)) == QStringLiteral("missing"));
+}
+
+/* A transfer's protection is its own row's: an unfinished folder of the same name in the other root, listed first,
+   does not refuse the complete capture while a session runs. */
+void
+test_select_uses_the_selected_rows_protection() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    // The writer stamps its start in whole seconds: the copy in the other root starts a second later, so it is newer
+    // and listed first.
+    QThread::msleep(1100);
+    QDir().mkpath(rig.root(false) + QLatin1Char('/') + id);
+    QVariantMap copy = capture;
+    copy.insert(QStringLiteral("path"), rig.root(false) + QLatin1Char('/') + id + QLatin1Char('/')
+                                            + QFileInfo(capture.value(QStringLiteral("path")).toString()).fileName());
+    write_capture(copy, 2000U, false);
+    rig.store->hostReport(true, 2);
+    rig.relist();
+    const QVariantList rows = rig.store->captures();
+    expect("the unfinished copy is listed first",
+           !rows.isEmpty() && rows.first().toMap().value(QStringLiteral("root")).toString() == rig.root(false));
+    const QVariantMap selected = rig.store->selectForTransfer(rig.root(), id, false);
+    expect("the complete capture of its own root is selected", selected.value(QStringLiteral("selection")).toInt() > 0);
+    expect("the unfinished copy is protected",
+           error_of(rig.store->selectForTransfer(rig.root(false), id, false)) == QStringLiteral("protected"));
+}
+
+/* A transfer that ended because a file went or changed reads storage again, so the list stops offering a pair that is
+   not there; any other end only lets the pair go. */
+void
+test_transfer_end_lists_again_after_a_change() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    rig.relist();
+    for (const int result : {static_cast<int>(dsd_qt::DecoderHost::TransferMissing),
+                             static_cast<int>(dsd_qt::DecoderHost::TransferChanged),
+                             static_cast<int>(dsd_qt::DecoderHost::TransferDone)}) {
+        const int held = rig.store->selectForTransfer(rig.root(), id, false).value(QStringLiteral("selection")).toInt();
+        int listings = 0;
+        const auto counting =
+            QObject::connect(rig.store.get(), &CaptureStore::capturesChanged, [&listings]() { ++listings; });
+        rig.store->transferEnded(held, result);
+        const bool again = wait_until([&listings]() { return listings >= 2; });
+        QObject::disconnect(counting);
+        expect("the pair is let go",
+               !rig.store->transferHeld(
+                   held,
+                   rig.store->selectForTransfer(rig.root(), id, false).value(QStringLiteral("paths")).toStringList()));
+        expect(result == dsd_qt::DecoderHost::TransferDone ? "a save that ended well reads nothing again"
+                                                           : "a file gone or changed lists again",
+               again == (result != dsd_qt::DecoderHost::TransferDone));
+        rig.relist();
+    }
 }
 
 /* The roots follow the recording roots: "IQ-captures" beside each "Call recordings" (and the earlier name). */
@@ -1386,6 +1491,9 @@ main(int argc, char** argv) {
     test_select_for_transfer();
     test_select_refuses_what_is_not_complete();
     test_select_refuses_zip64();
+    test_select_refuses_a_capture_being_deleted();
+    test_select_uses_the_selected_rows_protection();
+    test_transfer_end_lists_again_after_a_change();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "UI_QT_CAPTURE_STORE: %d failure(s)\n", g_failures);
         return 1;
