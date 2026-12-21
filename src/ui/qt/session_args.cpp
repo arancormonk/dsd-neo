@@ -3285,11 +3285,6 @@ SessionArgsBuilder::takeCapture(const QVariantMap& input, const CaptureStart* ca
     if (!route.isEmpty()) {
         return start_refused(QStringLiteral("iq-capture-route"), route);
     }
-    const QString code =
-        m_captureAdmission ? m_captureAdmission(capture->path, capture->maxMb) : QStringLiteral("gone");
-    if (!code.isEmpty()) {
-        return start_refused(QStringLiteral("iq-capture-space"), capture_space_text(code));
-    }
     prefs->iqCapturePath = capture->path;
     prefs->iqCaptureMaxMb = capture->maxMb;
     return {};
@@ -3312,7 +3307,8 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
     // Issue #924: one prefs snapshot for the whole start: the receiver it runs on, every build and the verdict.
     SessionArgPrefs prefs = session_args_prefs(m_prefs);
     const QVariantMap input = resolved(system, prefs);
-    // Issue #940: startRecording()'s capture rides this start only; checked before any build begins a recording.
+    // Issue #940: startRecording()'s capture rides this start only; its route is checked before any build begins a
+    // recording.
     QVariantMap refused = takeCapture(input, capture, &prefs);
     if (!refused.isEmpty()) {
         return refused;
@@ -3320,6 +3316,10 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
     const QStringList args =
         buildForStart(input, &prefs, host, kind, &error, &recording, &channelsUid, &profileError, &fault);
     auto result = verdict(error, input, prefs, profileError, &fault);
+    refused = admitCapture(capture, error == SessionArgsError::None, recording, host);
+    if (!refused.isEmpty()) {
+        return refused;
+    }
     // Noted only for a start that goes to the host: the build with the folder can still refuse it, as a scan list's can.
     const bool asked = error == SessionArgsError::None && host != nullptr;
     if (!args.isEmpty()) {
@@ -3340,10 +3340,32 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
         // Only the host's answer to this start: a flag left from an earlier one says nothing of a build error.
         result.insert(QStringLiteral("superseded"), asked && !started && host->startSuperseded());
     }
+    retainProfile(system, started, host);
+    return result;
+}
+
+void
+SessionArgsBuilder::retainProfile(const QVariantMap& system, bool started, const DecoderHost* host) const {
     if (started && host->sessionActive() && m_profiles) {
         m_profiles->retainForSession(system.value("decryptionProfileUid").toString());
     }
-    return result;
+}
+
+QVariantMap
+SessionArgsBuilder::admitCapture(const CaptureStart* capture, bool built, bool recording,
+                                 const DecoderHost* host) const {
+    // The store's last check runs on the finished argv, just before the host: the build can write files and wait on the
+    // recording store meanwhile. A refusal ends the recording session the build began.
+    if (capture == nullptr || !built || host == nullptr) {
+        return {};
+    }
+    const QString code =
+        m_captureAdmission ? m_captureAdmission(capture->path, capture->maxMb) : QStringLiteral("gone");
+    if (code.isEmpty()) {
+        return {};
+    }
+    endUnstartedRecording(recording, false, host);
+    return start_refused(QStringLiteral("iq-capture-space"), capture_space_text(code));
 }
 
 bool

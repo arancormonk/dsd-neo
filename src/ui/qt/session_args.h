@@ -841,6 +841,11 @@ class SessionArgsBuilder : public QObject {
     QVariantMap startSession(const QVariantMap& system, DecoderHost* host, const QString& kind, bool expects,
                              qint64 expectedStopGeneration, qint64 expectedForegroundEpoch,
                              const CaptureStart* capture = nullptr) const;
+    /* Issue #940: the store's admission of @p capture on a @p built argv just before the host, or empty; a refusal
+       ends the unstarted recording session the build began. */
+    QVariantMap admitCapture(const CaptureStart* capture, bool built, bool recording, const DecoderHost* host) const;
+    /* The decryption profile the started session uses is kept while it runs. */
+    void retainProfile(const QVariantMap& system, bool started, const DecoderHost* host) const;
     /* Issue #940: @p capture's refusal for a start of @p input (resolved), or empty with @p prefs given it. */
     QVariantMap takeCapture(const QVariantMap& input, const CaptureStart* capture, SessionArgPrefs* prefs) const;
     const AppPrefs* m_prefs;

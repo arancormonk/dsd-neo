@@ -2328,6 +2328,13 @@ test_capture_record_route_refused(void) {
     expect("refused as a route", refused.value("error").toString() == QStringLiteral("iq-capture-route")
                                      && refused.value("errorText").toString().contains(QStringLiteral("Extra")));
     expect("before the host and the admission", host.calls.isEmpty() && admitted == 0);
+    // The admission runs on the finished argv, just before the host: a start its build refuses never reaches it.
+    QVariantMap unbuilt = usb_system();
+    unbuilt["freqMhz"] = QStringLiteral("not a frequency");
+    const QVariantMap badBuild = builder.startRecording(unbuilt, &host, path, 1024);
+    expect("a build refusal comes first", !badBuild.value("ok").toBool() && admitted == 0 && host.calls.isEmpty());
+    expect("an admitted start reaches the host once its argv is built",
+           builder.startRecording(usb_system(), &host, path, 1024).value("started").toBool() && admitted == 1);
     expect("the next start carries none",
            builder.start(usb_system(), &host, QStringLiteral("saved")).value("started").toBool()
                && !host.received.contains(QStringLiteral("--iq-capture")));
