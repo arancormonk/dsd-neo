@@ -52,7 +52,7 @@ class CaptureStore : public QObject {
     /** Bytes every listed capture's files hold, the live capture's as last measured. */
     Q_PROPERTY(qint64 usedBytes READ usedBytes NOTIFY usageChanged)
     /** Free bytes where the next capture would go, -1 when unknown. */
-    Q_PROPERTY(qint64 freeBytes READ freeBytes NOTIFY capturesChanged)
+    Q_PROPERTY(qint64 freeBytes READ freeBytes NOTIFY usageChanged)
     /** Shared storage, where captures go first, is not there now: what it holds is not listed. */
     Q_PROPERTY(bool storageAway READ storageAway NOTIFY capturesChanged)
     /** The folder the next capture would go in ("" when none can be used). */
@@ -177,13 +177,15 @@ class CaptureStore : public QObject {
     };
 
     bool hostBusy() const;
+    /* Whether @p id is this window's reservation that has not recorded yet. */
+    bool reservationPending(const QString& id) const;
     void startListing();
     void takeListing(quint64 generation, const Listing& listing);
     void takeReservation(int id, const QVariantMap& result);
     void pollLive();
     QString liveId() const;
     QVariantMap overlaid(const QVariantMap& row, bool busy, const QString& live) const;
-    void takeLiveSize(qint64 size);
+    void takeLiveSize(qint64 size, qint64 free);
 
     QStringList m_roots;
     QString m_stateDir;

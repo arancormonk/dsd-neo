@@ -25,9 +25,9 @@
 #include <QVariant>
 #include <QVariantMap>
 #include <QtGlobal>
-#include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <dsd-neo/app_control/iq_capture_check.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/io/iq_types.h>
@@ -80,6 +80,7 @@ struct Rig {
     // Read by the store's worker as the test thread sets it.
     std::atomic<qint64> free{8LL * 1024 * 1024 * 1024};
     std::atomic<qint64> mono{1000};
+    std::atomic<qint64> wall{kNowMs};
     std::unique_ptr<CaptureStore> store;
     QMap<int, QVariantMap> reserved;
     QMap<int, QVariantMap> removed;
@@ -98,7 +99,7 @@ struct Rig {
         store.reset();
         store = std::make_unique<CaptureStore>(QStringList{external, internal}, state);
         store->setFreeSpace([this](const QString&) { return free.load(); });
-        store->setClocks([]() { return kNowMs; }, [this]() { return mono.load(); });
+        store->setClocks([this]() { return wall.load(); }, [this]() { return mono.load(); });
         store->hostReport(true, 0); // idle, unless a case says otherwise
         QObject::connect(store.get(), &CaptureStore::reserveFinished,
                          [this](int id, const QVariantMap& result) { reserved.insert(id, result); });
@@ -376,6 +377,40 @@ test_delete_and_protection() {
                == QStringLiteral("missing"));
 }
 
+/* A sidecar longer than the app reads to check (a long session's many retunes) is not called damaged: unchecked. */
+void
+test_large_sidecar_unchecked() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    QFile sidecar(capture.value(QStringLiteral("path")).toString() + QStringLiteral(".json"));
+    expect("the sidecar opens", sidecar.open(QIODevice::Append));
+    sidecar.write(QByteArray(static_cast<int>(DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES), ' '));
+    sidecar.close();
+    expect("unchecked", state_of(rig, id) == QStringLiteral("unchecked"));
+    expect("and deletes", rig.remove(id).value(QStringLiteral("ok")).toBool());
+}
+
+/* A reservation no session has recorded into yet (its start waits for a USB permission answer, with no session at
+   all) is its start's until it records or is released: Delete refuses it while idle too. */
+void
+test_pending_reservation_protected() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->hostReport(true, 0);
+    rig.relist();
+    expect("kept while idle", rig.store->isProtected(id) && rig.row(id).value(QStringLiteral("protected")).toBool());
+    expect("its delete is refused",
+           rig.remove(id).value(QStringLiteral("error")).toString() == QStringLiteral("protected")
+               && QFileInfo::exists(capture.value(QStringLiteral("dir")).toString()));
+    rig.store->release(id);
+    rig.relist();
+    expect("released: deletable", !rig.store->isProtected(id) && rig.remove(id).value(QStringLiteral("ok")).toBool());
+}
+
 /* A folder holding a second capture-named data file, or a sidecar naming another stem, is not one capture: Delete
    leaves every file. A partial capture (one file) still deletes. */
 void
@@ -392,6 +427,9 @@ test_delete_refuses_ambiguous_folders() {
     write_file(QDir(strayDir).filePath(QStringLiteral("dsdneo_20261220_101509Z.iq.json")), "{}");
     const QVariantMap partial = rig.reserve();
     write_file(partial.value(QStringLiteral("path")).toString(), "abcd");
+    for (const QVariantMap* folder : {&two, &stray, &partial}) {
+        rig.store->release(folder->value(QStringLiteral("id")).toString()); // an earlier session's folders
+    }
     rig.relist();
     const QString path = two.value(QStringLiteral("path")).toString();
     expect("two data files: refused",
@@ -509,6 +547,9 @@ test_live_usage() {
     expect("grown", wait_until([&rig]() { return rig.store->liveBytes() == 6000; }));
     expect("the total counts the growth", rig.store->usedBytes() == listed + 5000 && listed == before);
     expect("and says so", usage > 0);
+    rig.free = 3LL * 1024 * 1024 * 1024;
+    expect("the free space is sampled with the size",
+           wait_until([&rig]() { return rig.store->freeBytes() == 3LL * 1024 * 1024 * 1024; }));
 }
 
 /* What a zero-byte data file beside a sidecar is: did not start only beside the provisional sidecar; beside a broken
@@ -608,7 +649,8 @@ test_adopted_elapsed() {
     const qint64 started =
         rig.row(capture.value(QStringLiteral("id")).toString()).value(QStringLiteral("startedMs")).toLongLong();
     expect("its start is known", started > 0);
-    expect("elapsed from it", rig.store->liveElapsedMs() == std::max<qint64>(0, kNowMs - started));
+    rig.wall = started + 4321;
+    expect("elapsed from it", rig.store->liveElapsedMs() == 4321);
 }
 
 /* The roots follow the recording roots: "I-Q captures" beside each "Call recordings". */
@@ -635,6 +677,8 @@ main(int argc, char** argv) {
     test_delete_refuses_ambiguous_folders();
     test_unreadable_counter_refuses();
     test_attempt_states();
+    test_pending_reservation_protected();
+    test_large_sidecar_unchecked();
     test_admit();
     test_live_progress();
     test_live_usage();

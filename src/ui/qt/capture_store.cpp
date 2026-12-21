@@ -153,6 +153,7 @@ state_name(dsd_app_iq_capture_state state) {
     switch (state) {
         case DSD_APP_IQ_CAPTURE_COMPLETE: return QStringLiteral("complete");
         case DSD_APP_IQ_CAPTURE_INTERRUPTED: return QStringLiteral("interrupted");
+        case DSD_APP_IQ_CAPTURE_UNCHECKED: return QStringLiteral("unchecked");
         case DSD_APP_IQ_CAPTURE_MALFORMED:
         default: return QStringLiteral("malformed");
     }
@@ -690,7 +691,18 @@ CaptureStore::hostBusy() const {
 }
 
 bool
+CaptureStore::reservationPending(const QString& id) const {
+    const auto attempt = m_attempts.constFind(id);
+    return attempt != m_attempts.cend() && !attempt->recorded;
+}
+
+bool
 CaptureStore::isProtected(const QString& id) const {
+    // A folder reserved for a start that has not recorded yet (a USB permission prompt can hold it, with no session
+    // at all) is the start's until it records or lets the folder go (release()).
+    if (reservationPending(id)) {
+        return true;
+    }
     // A finished capture is never written to again. Anything else may be the folder a session running now (or one
     // started before this window, which it cannot know about) writes into: kept while any session runs or starts.
     // One scan for one id; captures() takes each row's from its own state.
@@ -775,18 +787,27 @@ CaptureStore::pollLive() {
         return;
     }
     const QPointer<CaptureStore> self(this);
-    QMetaObject::invokeMethod(m_worker, [self, path]() {
+    const FreeSpace freeSpace = m_freeSpace;
+    // Where the next capture goes, as the last listing found it: its free space falls as the capture grows (the same
+    // volume, as a rule), so it is sampled with the size.
+    const QString root = m_root;
+    QMetaObject::invokeMethod(m_worker, [self, path, root, freeSpace]() {
         const qint64 size = file_size(path);
-        QMetaObject::invokeMethod(self, [self, path, size]() {
+        const qint64 free =
+            root.isEmpty() ? -1 : freeSpace(QFileInfo::exists(root) ? root : QFileInfo(root).absolutePath());
+        QMetaObject::invokeMethod(self, [self, path, size, free]() {
             if (self && self->m_livePath == path) {
-                self->takeLiveSize(size);
+                self->takeLiveSize(size, free);
             }
         });
     });
 }
 
 void
-CaptureStore::takeLiveSize(qint64 size) {
+CaptureStore::takeLiveSize(qint64 size, qint64 free) {
+    if (free >= 0) {
+        m_free = free;
+    }
     const qint64 now = m_mono();
     if (size != m_liveBytes || m_liveGrewAt == 0) {
         m_liveGrewAt = now;
@@ -814,7 +835,7 @@ CaptureStore::overlaid(const QVariantMap& row, bool busy, const QString& live) c
     QVariantMap shown = row;
     const QString id = row.value(QStringLiteral("id")).toString();
     const bool complete = row.value(QStringLiteral("state")).toString() == QLatin1String("complete");
-    shown.insert(QStringLiteral("protected"), !complete && busy);
+    shown.insert(QStringLiteral("protected"), (!complete && busy) || reservationPending(id));
     if (!live.isEmpty() && id == live) {
         shown.insert(QStringLiteral("state"), QStringLiteral("recording"));
         shown.insert(QStringLiteral("bytes"), std::max(row.value(QStringLiteral("bytes")).toLongLong(), m_liveBytes));
