@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "../../src/app_control/iq_capture_check_internal.h"
 #include "test_support.h"
 
 static int g_failures = 0;
@@ -292,6 +293,54 @@ test_strict_refusal_is_malformed(void) {
     pair_remove(&p);
 }
 
+/* What the writer does when it finalizes, between the bounded check and the replay reader's reads: another file at the
+   sidecar's path, here one past the bound. */
+typedef struct {
+    const char* meta;
+    size_t pad;
+} replace_ctx;
+
+static void
+replace_sidecar(void* opaque) {
+    const replace_ctx* ctx = (const replace_ctx*)opaque;
+    char text[4096];
+    expect("the sidecar is read", read_text(ctx->meta, text, sizeof text) == 0);
+    const char* tmp_suffix = ".swap";
+    char tmp[DSD_TEST_PATH_MAX + 8];
+    DSD_SNPRINTF(tmp, sizeof tmp, "%s%s", ctx->meta, tmp_suffix);
+    FILE* fp = dsd_fopen_private(tmp, "wb");
+    expect("a replacement opens", fp != NULL);
+    if (fp == NULL) {
+        return;
+    }
+    (void)fputs(text, fp);
+    for (size_t i = 0; i < ctx->pad; ++i) {
+        (void)fputc(' ', fp);
+    }
+    expect("written", fclose(fp) == 0);
+    expect("replaced", dsd_replace_file_with_temp(tmp, ctx->meta) == 0);
+}
+
+/* The bound holds for the bytes the replay reader parses: a sidecar replaced after the check is not taken as checked,
+   unchecked when the new one is over the bound, interrupted while it is not. */
+static void
+test_sidecar_replaced_during_the_check(void) {
+    pair_paths p;
+    pair_init(&p);
+    expect("a capture is written", make_complete(&p, 64U) == 0);
+    const uint64_t bound = 8192U;
+    replace_ctx big = {p.meta, 9000U};
+    dsd_app_iq_capture_info info;
+    expect("inspected", dsd_app_iq_capture_inspect_between(p.meta, kName, bound, &info, replace_sidecar, &big) == 0);
+    expect("over the bound after the check: unchecked", info.state == DSD_APP_IQ_CAPTURE_UNCHECKED);
+    expect("a capture is written again", make_complete(&p, 64U) == 0);
+    replace_ctx small = {p.meta, 1U};
+    expect("inspected", dsd_app_iq_capture_inspect_between(p.meta, kName, bound, &info, replace_sidecar, &small) == 0);
+    expect("another file within the bound: interrupted", info.state == DSD_APP_IQ_CAPTURE_INTERRUPTED);
+    expect("unchanged, complete", inspect(&p, kName).state == DSD_APP_IQ_CAPTURE_COMPLETE);
+    pair_remove(&p);
+}
+
 static void
 test_arguments(void) {
     dsd_app_iq_capture_info info;
@@ -312,6 +361,7 @@ main(void) {
     test_ambiguous_or_foreign_sidecar_is_malformed();
     test_quoted_name_in_a_value_is_no_key();
     test_strict_refusal_is_malformed();
+    test_sidecar_replaced_during_the_check();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "APP_CONTROL_IQ_CAPTURE_CHECK: %d failure(s)\n", g_failures);
         return 1;
