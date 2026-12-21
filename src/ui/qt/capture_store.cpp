@@ -31,8 +31,10 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <numeric>
 #include <qflags.h>
+#include <stdint.h>
 #include <type_traits>
 #include <utility>
+#include "capture_zip.h"
 #include "decoder_host.h"
 #include "platform_path.h"
 #include "realtime_clock.h"
@@ -73,6 +75,64 @@ sidecar_pattern() {
 qint64
 volume_free_bytes(const QString& folder) {
     return static_cast<qint64>(dsd_path_free_bytes(platform_path(folder).constData()));
+}
+
+int
+path_identity(const QString& path, dsd_file_identity_t* out) {
+    return dsd_path_file_identity(platform_path(path).constData(), out);
+}
+
+/* Both of @p paths' identities, as @p identity reads them: false when either is no regular file. */
+bool
+read_pair(const CaptureStore::FileIdentity& identity, const QStringList& paths, QList<dsd_file_identity_t>* out) {
+    out->clear();
+    for (const QString& path : paths) {
+        dsd_file_identity_t file{};
+        if (identity(path, &file) != 0) {
+            return false;
+        }
+        out->append(file);
+    }
+    return true;
+}
+
+bool
+same_pair(const QList<dsd_file_identity_t>& a, const QList<dsd_file_identity_t>& b) {
+    return a.size() == b.size()
+           && std::equal(a.cbegin(), a.cend(), b.cbegin(),
+                         [](const dsd_file_identity_t& x, const dsd_file_identity_t& y) {
+                             return dsd_file_identity_equal(&x, &y) != 0;
+                         });
+}
+
+QVariantList
+identity_list(const QList<dsd_file_identity_t>& files) {
+    QVariantList list;
+    for (const dsd_file_identity_t& file : files) {
+        // One item each: append() of a list would add its items.
+        list.append(QVariant(QVariantList{static_cast<qint64>(file.size), static_cast<qint64>(file.mtime_s),
+                                          static_cast<int>(file.mtime_ns)}));
+    }
+    return list;
+}
+
+/* @p files (identity_list()) as identities, or empty when one is not three numbers. */
+QList<dsd_file_identity_t>
+identities_of(const QVariantList& files) {
+    QList<dsd_file_identity_t> out;
+    for (const QVariant& value : files) {
+        const QVariantList fields = value.toList();
+        if (fields.size() != 3) {
+            return {};
+        }
+        dsd_file_identity_t file{};
+        file.kind = 1;
+        file.size = fields.at(0).toLongLong();
+        file.mtime_s = fields.at(1).toLongLong();
+        file.mtime_ns = static_cast<int32_t>(fields.at(2).toInt());
+        out.append(file);
+    }
+    return out;
 }
 
 QString
@@ -244,10 +304,28 @@ files_state(const FolderFiles& files) {
     return nothing ? QStringLiteral("notStarted") : QStringLiteral("partial");
 }
 
+/* @p row's pair as Save and Share select it: its paths and both identities, read before and after the replay reader's
+   check, kept only for a complete pair neither of whose files changed meanwhile. */
+void
+fill_inspected_pair(QVariantMap& row, const QFileInfo& data, const QFileInfo& sidecar,
+                    const CaptureStore::FileIdentity& identity) {
+    const QStringList paths{data.filePath(), sidecar.filePath()};
+    QList<dsd_file_identity_t> before;
+    QList<dsd_file_identity_t> after;
+    const bool read = read_pair(identity, paths, &before);
+    fill_inspected(row, data, sidecar);
+    if (read && row.value(QStringLiteral("state")).toString() == QLatin1String("complete")
+        && read_pair(identity, paths, &after) && same_pair(before, after)) {
+        row.insert(QStringLiteral("pairPaths"), paths);
+        row.insert(QStringLiteral("pairFiles"), identity_list(after));
+    }
+}
+
 /* The row for capture folder @p folder of @p root; a @p held folder (one a session may still write) is not inspected:
    its state is the store's overlay. */
 QVariantMap
-folder_row(const QString& root, const QFileInfo& folder, bool held, const std::function<bool()>& current) {
+folder_row(const QString& root, const QFileInfo& folder, bool held, const std::function<bool()>& current,
+           const CaptureStore::FileIdentity& identity) {
     const FolderFiles files = folder_files(folder.filePath());
     const QFileInfoList all = files.data + files.sidecars;
     const qint64 bytes = std::accumulate(all.cbegin(), all.cend(), qint64{0},
@@ -266,7 +344,7 @@ folder_row(const QString& root, const QFileInfo& folder, bool held, const std::f
         if (!current()) {
             return {};
         }
-        fill_inspected(row, files.data.first(), files.sidecars.first());
+        fill_inspected_pair(row, files.data.first(), files.sidecars.first(), identity);
     } else {
         row.insert(QStringLiteral("state"), state);
     }
@@ -281,7 +359,8 @@ using StillCurrent = std::function<bool()>;
    stale stops before the next pair it would inspect: its result is dropped. */
 QVariantList
 list_rows(const QStringList& roots, const QStringList& held, bool inspect, const StillCurrent& fresh,
-          const StillCurrent& current, const std::function<void()>& entryHook, qint64* used, qint64* highest) {
+          const StillCurrent& current, const std::function<void()>& entryHook,
+          const CaptureStore::FileIdentity& identity, qint64* used, qint64* highest) {
     QVariantList rows;
     *used = 0;
     *highest = -1;
@@ -311,7 +390,7 @@ list_rows(const QStringList& roots, const QStringList& held, bool inspect, const
             if (!current()) {
                 return {}; // a later listing replaced this one, with what it holds since
             }
-            const QVariantMap row = folder_row(root, entry, held.contains(entry.fileName()), current);
+            const QVariantMap row = folder_row(root, entry, held.contains(entry.fileName()), current, identity);
             if (row.isEmpty()) {
                 return {};
             }
@@ -497,7 +576,7 @@ CaptureStore::captureRoots(const QStringList& recordingRoots, const char* folder
 CaptureStore::CaptureStore(const QStringList& recordingRoots, const QString& stateDir, QObject* parent)
     : QObject(parent), m_roots(captureRoots(recordingRoots)),
       m_listRoots(m_roots + captureRoots(recordingRoots, kLegacyFolder)), m_stateDir(stateDir),
-      m_freeSpace(volume_free_bytes), m_wall([]() { return realtimeMSecsSinceEpoch(); }),
+      m_freeSpace(volume_free_bytes), m_identity(path_identity), m_wall([]() { return realtimeMSecsSinceEpoch(); }),
       m_mono([]() { return static_cast<qint64>(dsd_realtime_mono_ms()); }), m_worker(new QObject),
       m_latestListing(std::make_shared<std::atomic<quint64>>(0)) {
     m_worker->moveToThread(&m_thread);
@@ -689,9 +768,10 @@ CaptureStore::startListing() {
     const bool inspect = ownershipKnown();
     const FreeSpace freeSpace = m_freeSpace;
     const BeforeInspect before = m_beforeInspect;
+    const FileIdentity identity = m_identity;
     const std::function<void()> entry = m_beforeEntry;
     QMetaObject::invokeMethod(m_worker, [self, generation, latest, roots, listRoots, held, inspect, freeSpace, before,
-                                         entry]() {
+                                         entry, identity]() {
         const StillCurrent fresh = [&latest, generation]() { return latest->load() == generation; };
         const StillCurrent current = [&latest, generation, &before]() {
             if (before) {
@@ -704,7 +784,8 @@ CaptureStore::startListing() {
         }
         Listing listing;
         listing.inspected = inspect;
-        listing.rows = list_rows(listRoots, held, inspect, fresh, current, entry, &listing.used, &listing.highest);
+        listing.rows =
+            list_rows(listRoots, held, inspect, fresh, current, entry, identity, &listing.used, &listing.highest);
         listing.root = writable_root(roots);
         listing.away = storage_away(roots);
         listing.free =
@@ -809,9 +890,11 @@ int
 CaptureStore::remove(const QString& id, const QString& root) {
     const int request = ++m_nextRequest;
     const QPointer<CaptureStore> self(this);
-    if (isProtected(id)) {
-        const QVariantMap refused =
-            reserve_failure(reservationPending(id) ? QStringLiteral("starting") : QStringLiteral("protected"));
+    if (isProtected(id) || transferring(id)) {
+        // A capture being saved or shared is kept until that ends, complete or not.
+        const QVariantMap refused = reserve_failure(reservationPending(id) ? QStringLiteral("starting")
+                                                    : isProtected(id)      ? QStringLiteral("protected")
+                                                                           : QStringLiteral("busy"));
         QMetaObject::invokeMethod(
             this,
             [self, request, refused]() {
@@ -870,6 +953,87 @@ void
 CaptureStore::setClocks(WallClock wall, MonoClock mono) {
     m_wall = std::move(wall);
     m_mono = std::move(mono);
+}
+
+void
+CaptureStore::setFileIdentity(FileIdentity identity) {
+    m_identity = std::move(identity);
+}
+
+QVariantMap
+CaptureStore::listedRow(const QString& root, const QString& id) const {
+    for (const QVariant& value : m_rows) {
+        const QVariantMap row = value.toMap();
+        if (row.value(QStringLiteral("id")).toString() == id && row.value(QStringLiteral("root")).toString() == root) {
+            return row;
+        }
+    }
+    return {};
+}
+
+bool
+CaptureStore::transferring(const QString& id) const {
+    return std::any_of(m_transfers.cbegin(), m_transfers.cend(), [&id](const Held& held) { return held.id == id; });
+}
+
+QVariantMap
+CaptureStore::selectForTransfer(const QString& root, const QString& id, bool zip) {
+    const QVariantMap row = listedRow(root, id);
+    if (row.isEmpty()) {
+        return reserve_failure(QStringLiteral("missing"));
+    }
+    if (isProtected(id)) {
+        return reserve_failure(QStringLiteral("protected"));
+    }
+    // As the list shows it: a complete pair that is not the live capture nor an attempt of this window.
+    const QVariantMap shown = overlaid(row, hostBusy(), ownershipKnown(), heldIds(), liveId());
+    if (shown.value(QStringLiteral("state")).toString() != QLatin1String("complete")
+        || shown.value(QStringLiteral("protected")).toBool()) {
+        return reserve_failure(QStringLiteral("state"));
+    }
+    const QStringList paths = row.value(QStringLiteral("pairPaths")).toStringList();
+    const QList<dsd_file_identity_t> asListed = identities_of(row.value(QStringLiteral("pairFiles")).toList());
+    QList<dsd_file_identity_t> now;
+    if (paths.size() != 2 || asListed.size() != 2 || !read_pair(m_identity, paths, &now) || !same_pair(asListed, now)) {
+        refresh(); // what the list shows is not what is there now
+        return reserve_failure(QStringLiteral("changed"));
+    }
+    const QStringList names{QFileInfo(paths.at(0)).fileName(), QFileInfo(paths.at(1)).fileName()};
+    const QList<qint64> sizes{now.at(0).size, now.at(1).size};
+    const qint64 zipBytes = capture_zip_bytes(names, sizes);
+    if (zip && !capture_zip_fits(names, sizes)) {
+        QVariantMap refused = reserve_failure(QStringLiteral("tooLarge"));
+        refused.insert(QStringLiteral("zipBytes"), zipBytes);
+        return refused;
+    }
+    const int selection = ++m_nextRequest;
+    m_transfers.insert(selection, Held{id, paths});
+    Q_EMIT capturesChanged();
+    return {{QStringLiteral("selection"), selection},
+            {QStringLiteral("id"), id},
+            {QStringLiteral("root"), root},
+            {QStringLiteral("paths"), paths},
+            {QStringLiteral("names"), names},
+            {QStringLiteral("sizes"), QVariantList{sizes.at(0), sizes.at(1)}},
+            {QStringLiteral("mtimeSecs"),
+             QVariantList{static_cast<qint64>(now.at(0).mtime_s), static_cast<qint64>(now.at(1).mtime_s)}},
+            {QStringLiteral("mtimeNanos"),
+             QVariantList{static_cast<int>(now.at(0).mtime_ns), static_cast<int>(now.at(1).mtime_ns)}},
+            {QStringLiteral("bytes"), sizes.at(0) + sizes.at(1)},
+            {QStringLiteral("zipBytes"), zipBytes}};
+}
+
+void
+CaptureStore::releaseTransfer(int selection) {
+    if (m_transfers.remove(selection) > 0) {
+        Q_EMIT capturesChanged();
+    }
+}
+
+bool
+CaptureStore::transferHeld(int selection, const QStringList& paths) const {
+    const auto it = m_transfers.constFind(selection);
+    return it != m_transfers.cend() && !paths.isEmpty() && it->paths == paths;
 }
 
 void
@@ -1054,6 +1218,7 @@ CaptureStore::overlaid(const QVariantMap& row, bool busy, bool known, const QStr
     const bool complete = row.value(QStringLiteral("state")).toString() == QLatin1String("complete");
     const bool held = row.value(QStringLiteral("state")).toString() == QLatin1String("held");
     shown.insert(QStringLiteral("protected"), !known || held || heldNow.contains(id) || (!complete && busy));
+    shown.insert(QStringLiteral("transferring"), transferring(id));
     if (m_limitsReached.contains(id)) {
         shown.insert(QStringLiteral("limitReached"), true);
     }
