@@ -1037,6 +1037,20 @@ test_call_termination_refusals(void) {
                       p25_sm_get_ctx()->slots[0].grant_active && p25_sm_get_ctx()->slots[0].data_call);
     run_call_termination_at(opts, state, 0x4F, 0x010203U, 100000U + P25P1_TDU_DIBITS);
     rc |= still_tuned("ct a data call granted since: kept");
+
+    // A repeat of the channel's grant naming a supergroup the held talkgroup is patched into, accepted between the TDU
+    // and the TDULC back to back after it: the assignment is the patch's call by now.
+    rc |= expect_true("ct patch: learnable checked call", start_learnable_call(opts, state) != 0U);
+    processTDU(opts, state);
+    p25_patch_add_wgid(state, 0x4567, 0x1234);
+    state->tg_hold = 0x1234;
+    p25_sm_event_t patch_update = p25_sm_ev_group_grant_update(0x100A, 852125000, 0x4567, 0, 0);
+    p25_sm_event(p25_sm_get_ctx(), opts, state, &patch_update);
+    rc |= expect_true("ct patch: the repeat moved the assignment to the supergroup",
+                      p25_sm_get_ctx()->slots[0].grant_active && p25_sm_get_ctx()->slots[0].ota_tg == 0x4567
+                          && p25_sm_get_ctx()->slots[0].acquire_ended == 1);
+    run_call_termination_at(opts, state, 0x4F, 0x010203U, 100000U + P25P1_TDU_DIBITS);
+    rc |= still_tuned("ct a repeat for another destination since: kept");
     opts->trunk_tune_data_calls = 0;
     close_followed_call_fixture(opts, state);
     free_fixture(opts, state);

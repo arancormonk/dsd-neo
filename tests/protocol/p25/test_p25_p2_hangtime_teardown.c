@@ -487,11 +487,11 @@ case_reassigned_after_slot_only(void) {
     return fail;
 }
 
-/* Slot 0, granted again in its hangtime (clear, or with encrypted service options), is torn down while slot 1's
-   transmission ended less than a hangtime ago: only slot 0 is given up, and the hang countdown from the last followed
-   traffic releases the carrier, whichever slot stopped last. Nothing of the vacated slot holds it longer. */
+/* Slot 0, granted again in its hangtime, is torn down while slot 1's transmission ended less than a hangtime ago: only
+   slot 0 is given up, and the hang countdown from the last followed traffic releases the carrier, whichever slot
+   stopped last. Nothing of the vacated slot holds it longer. */
 static int
-case_slot_only_then_the_countdown(int encrypted_update, int slot0_last) {
+case_slot_only_then_the_countdown(int slot0_last) {
     int fail = 0;
     begin();
     if (!open_sm_log()) {
@@ -506,7 +506,7 @@ case_slot_only_then_the_countdown(int encrypted_update, int slot0_last) {
         hangtime(1000, 0, 600U, UPDATES_NONE);
     }
     at_ms(800U);
-    update_svc(0, 1000, encrypted_update ? 0x40 : P25_SM_SVC_UNKNOWN);
+    update(0, 1000);
     end_pair(0, 1000, 1500U);
     fail |= expect("the pair gives up slot 0 while slot 1's gap is open", tuned() && !assigned(0) && assigned(1));
     fail |= expect("the decoder's active slot moves to slot 1", g_state->p25_p2_active_slot == 1);
@@ -1104,6 +1104,92 @@ case_classifying_voice_between_the_ends(void) {
     return fail | expect("the second END keeps the carrier and the assignment", tuned() && assigned(0));
 }
 
+/* Voice activity on @p slot every 100 ms from @p from_ms to @p to_ms, the machine ticking after each. */
+static void
+voice_activity(int slot, uint64_t from_ms, uint64_t to_ms) {
+    for (uint64_t ms = from_ms; ms <= to_ms; ms += 100U) {
+        at_ms(ms);
+        (void)p25_sm_emit_active(g_opts, g_state, slot);
+        tick();
+    }
+}
+
+/* A transmission whose voice lasts five seconds with no grant repeated meanwhile, closed by a MAC_HANGTIME that
+   carries the call's own update: the time its voice took is no lapse in the slot's grants, so the record stands and
+   the teardown releases. */
+static int
+case_long_transmission_then_the_teardown(void) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    voice_activity(0, 100U, 5000U);
+    hangtime(1000, 0, 5100U, UPDATES_SLOT0);
+    fail |= expect("the closing update keeps the record of the long transmission", record(0) == 0);
+    end_pair(0, 1000, 6500U);
+    return fail | expect("the teardown releases", released());
+}
+
+/* Slot 1's transmission stopped long ago and its hangtime update began a wait nothing ended, while slot 0 talked on. A
+   fresh assignment for slot 1's talkgroup naming another talker keeps that old wait's start, yet it is a call the
+   receiver waits on: slot 0's teardown gives up slot 0 alone. */
+static int
+case_fresh_companion_assignment_keeps_an_old_wait(void) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    follow_call(1, 2000, 456);
+    at_ms(100U);
+    deliver(p25_sm_ev_hangtime(1));
+    update(1, 2000);
+    const double wait_m = sm()->slots[1].acquire_since_m;
+    voice_activity(0, 200U, 5000U);
+    hangtime(1000, 0, 5100U, UPDATES_SLOT0);
+    at_ms(6400U);
+    deliver(p25_sm_ev_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 789, 0));
+    fail |= expect("the fresh assignment keeps the old wait's start",
+                   assigned(1) && sm()->slots[1].acquire_ended == 0
+                       && same_reading(sm()->slots[1].acquire_since_m, wait_m));
+    end_pair(0, 1000, 6450U);
+    return fail | expect("slot 0's teardown gives up slot 0 alone", tuned() && !assigned(0) && assigned(1));
+}
+
+/* An update in the hangtime whose service options turn the call encrypted, before the ENDs or between them (@p
+   between_the_ends), with encrypted calls refused or followed (@p follow_encrypted): the crypto classification it
+   begins is for the slot's next call, so the record goes and the END pair keeps the carrier and the assignment. */
+static int
+case_encrypted_update_in_the_hangtime(int between_the_ends, int follow_encrypted) {
+    int fail = 0;
+    slot0_call_in_hangtime(1);
+    g_opts->trunk_tune_enc_calls = follow_encrypted;
+    if (!between_the_ends) {
+        at_ms(800U);
+        update_svc(0, 1000, 0x40);
+    }
+    at_ms(1500U);
+    facch_end(0, 1000, NET_ADDRESS);
+    if (between_the_ends) {
+        at_ms(1520U);
+        update_svc(0, 1000, 0x40);
+    }
+    fail |= expect("the classification the update begins clears the record", record(0) == -1);
+    at_ms(1560U);
+    facch_end(0, 1000, NET_ADDRESS);
+    return fail | expect("the END pair keeps the carrier and the assignment", tuned() && assigned(0));
+}
+
+/* With a hangtime of 0 (-t 0), the update a closing MAC_HANGTIME carries shares its stop's clock reading: the hang
+   timer does not wait on it, and the receiver returns at that stop. */
+static int
+case_zero_hangtime_returns_at_the_stop(void) {
+    begin_with_hangtime(0.0f);
+    follow_call(0, 1000, 123);
+    at_ms(100U);
+    deliver(p25_sm_ev_hangtime(0));
+    update(0, 1000);
+    tick();
+    return expect("the receiver returns at the stop", released());
+}
+
 /* Through the real FACCH handlers: a MAC_HANGTIME whose message is the call's own implicit grant update, then the
    site's two MAC_END_PTT. The first prints as an END that ends nothing and leaves the ended call as it was; the second
    releases the channel. */
@@ -1192,8 +1278,9 @@ main(void) {
         fail |= case_reply_after_a_lone_end(flag);
         fail |= case_assignment_after_hangtime(flag);
         fail |= case_hangtime_closed_another_call(flag);
-        fail |= case_slot_only_then_the_countdown(flag, 0);
-        fail |= case_slot_only_then_the_countdown(flag, 1);
+        fail |= case_slot_only_then_the_countdown(flag);
+        fail |= case_encrypted_update_in_the_hangtime(flag, 0);
+        fail |= case_encrypted_update_in_the_hangtime(flag, 1);
         fail |= case_release_log_names_the_slot_that_left(flag);
         fail |= case_companion_idle_keeps_its_grant(flag);
     }
@@ -1203,6 +1290,9 @@ main(void) {
     fail |= case_mac_released_grant_on_the_companion();
     fail |= case_continuous_updates_past_both_timers();
     fail |= case_classifying_voice_between_the_ends();
+    fail |= case_long_transmission_then_the_teardown();
+    fail |= case_fresh_companion_assignment_keeps_an_old_wait();
+    fail |= case_zero_hangtime_returns_at_the_stop();
     fail |= case_release_at_one_reading();
     fail |= case_count_restarts_after_update();
     fail |= case_count_restarts_after_update_at_its_reading();

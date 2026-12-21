@@ -3032,6 +3032,9 @@ p25_grant_begin_crypto_classification(p25_sm_ctx_t* ctx, dsd_state* state, const
         return;
     }
     const int force_clear = eval_ctx && eval_ctx->enc_override_clear;
+    // A classification begun for the slot is for its next call (a grant, or service options changed by a repeat): the
+    // teardown of the transmission its hangtime closed speaks for the slot no more.
+    p25_closed_tx_clear(&ctx->slots[crypto_slot]);
     p25_crypto_begin_voice_call(state, ctx->vc_is_tdma ? DSD_P25_CRYPTO_PHASE2 : DSD_P25_CRYPTO_PHASE1, crypto_slot,
                                 ev->svc_bits, force_clear);
     ctx->slots[crypto_slot].crypto_attempt_m =
@@ -3498,14 +3501,17 @@ p25_grant_duplicate_spend_ended_call(p25_sm_ctx_t* ctx, const p25_sm_event_t* ev
 }
 
 /* Whether a repeat at @p now_m comes after a lapse in the slot's grants: none for a whole hangtime or grant timeout,
- * whichever is longer, since the previous one. A site repeats its hangtime signalling far more often, so a repeat after
- * such a lapse names the slot's next call, whatever it says. */
+ * whichever is longer, since the previous one or the stop the record was taken at, whichever came later (the time the
+ * transmission's voice took is no lapse). A site repeats its hangtime signalling far more often, so a repeat after such
+ * a lapse names the slot's next call, whatever it says. */
 static int
 p25_grant_duplicate_after_lapse(const p25_sm_ctx_t* ctx, const dsd_state* state, const p25_sm_slot_ctx_t* slot_ctx,
                                 double now_m) {
     const double hangtime_s = p25_sm_effective_hangtime(state, ctx->config.hangtime_s);
     const double lapse_s = hangtime_s > ctx->config.grant_timeout_s ? hangtime_s : ctx->config.grant_timeout_s;
-    return slot_ctx->last_grant_m > 0.0 && now_m - slot_ctx->last_grant_m >= lapse_s;
+    const double since_m =
+        slot_ctx->last_grant_m > slot_ctx->closed_tx.stop_m ? slot_ctx->last_grant_m : slot_ctx->closed_tx.stop_m;
+    return since_m > 0.0 && now_m - since_m >= lapse_s;
 }
 
 /* A repeat accepted for logical slot @p slot at @p now_m, before it is stamped: only a source-less update that follows
@@ -5738,10 +5744,8 @@ p25_voice_slot_assignment_pending(const p25_sm_slot_ctx_t* slot_ctx) {
     if (!slot_ctx || !slot_ctx->grant_active || slot_ctx->voice_active) {
         return 0;
     }
-    // The wait's own flag covers a grant accepted at the clock reading of the stop before it, which the stamps cannot
-    // order: the receiver decodes bursts in batches (issue #747).
     return slot_ctx->data_call || slot_ctx->last_start_m <= 0.0 || slot_ctx->last_start_m > slot_ctx->last_stop_m
-           || slot_ctx->last_grant_m > slot_ctx->last_stop_m || p25_slot_awaiting_voice(slot_ctx);
+           || slot_ctx->last_grant_m > slot_ctx->last_stop_m;
 }
 
 static int
@@ -5750,7 +5754,11 @@ p25_voice_slot_retains_carrier(const p25_sm_ctx_t* ctx, const dsd_state* state, 
         return 0;
     }
     const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
-    if (slot_ctx->voice_active || p25_voice_slot_assignment_pending(slot_ctx)) {
+    // The wait's own flag covers a grant accepted at the clock reading of the stop before it, which the stamps cannot
+    // order: the receiver decodes bursts in batches (issue #747). The hang timer goes on reading the stamps
+    // (p25_sm_slot_waiting_for_voice()): the update a closing MAC_HANGTIME carries shares its stop's reading, and a
+    // hangtime of 0 returns at that stop.
+    if (slot_ctx->voice_active || p25_voice_slot_assignment_pending(slot_ctx) || p25_slot_awaiting_voice(slot_ctx)) {
         return 1;
     }
     return state && state->p25_p2_audio_allowed[slot] ? 1 : 0;
@@ -6192,9 +6200,9 @@ static int p25_slot_crypto_classification_in_flight(const p25_sm_ctx_t* ctx, con
                                                     double now_m, double grant_timeout);
 
 /* Whether logical slot @p slot carries a call the receiver still waits on at @p now_m: live voice or an open epoch, an
- * open audio gate, a voice assignment whose wait for voice is outstanding within the grant timeout from its start, or a
- * data assignment granted within the grant timeout. As for preemption (p25_grant_slot_holds_call()), a grant that
- * produced no voice holds the slot for its acquisition window only, and one whose wait a stop ended holds nothing. */
+ * open audio gate, a voice assignment whose wait for voice no stop, END, IDLE or MAC Release ended, granted within the
+ * grant timeout, or a data assignment granted within it. As for the hang timer (p25_sm_followable_assignment_acquiring())
+ * each grant of the call renews the hold: a fresh assignment that keeps an older wait's start is still awaited. */
 static int
 p25_facch_slot_call_pending(const p25_sm_ctx_t* ctx, const dsd_state* state, int slot, double now_m) {
     const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
@@ -6209,7 +6217,8 @@ p25_facch_slot_call_pending(const p25_sm_ctx_t* ctx, const dsd_state* state, int
     if (slot_ctx->data_call) {
         return slot_ctx->last_grant_m > 0.0 && now_m - slot_ctx->last_grant_m < grant_timeout_s;
     }
-    return p25_slot_awaiting_voice(slot_ctx) && now_m - slot_ctx->acquire_since_m < grant_timeout_s;
+    return p25_slot_awaiting_voice(slot_ctx) && slot_ctx->last_grant_m > 0.0
+           && now_m - slot_ctx->last_grant_m < grant_timeout_s;
 }
 
 /* Whether the companion of @p slot still holds the carrier, as of now: a call it still waits on
@@ -9473,11 +9482,19 @@ p25_sm_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* 
 }
 
 int
-p25_sm_release_on_call_termination(dsd_opts* opts, dsd_state* state) {
+p25_sm_release_on_call_termination(dsd_opts* opts, dsd_state* state, uint64_t ended_target, int ended_group) {
     p25_sm_ctx_t* ctx = p25_sm_get_ctx();
     const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[0];
     if (ctx->state != P25_SM_TUNED || ctx->vc_is_tdma || slot_ctx->voice_active || p25_voice_slot_epoch_active(slot_ctx)
         || p25_voice_slot_assignment_pending(slot_ctx)) {
+        return 0;
+    }
+    // A repeat accepted since may have moved the assignment to another call while keeping it (a patch re-resolved on a
+    // held member, say): the channel is then that call's.
+    const int assigned =
+        ended_group ? slot_ctx->is_group && slot_ctx->ota_tg > 0 : !slot_ctx->is_group && slot_ctx->dst > 0;
+    const uint64_t assigned_target = (uint64_t)(ended_group ? slot_ctx->ota_tg : slot_ctx->dst);
+    if (!assigned || ended_target == 0U || assigned_target != ended_target) {
         return 0;
     }
     return do_release(ctx, opts, state, "lcw-call-termination", 1);
