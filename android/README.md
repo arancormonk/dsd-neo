@@ -1289,19 +1289,23 @@ Record back on. Switch Record off again before **Apply** if that talkgroup shoul
 plays on an RTL-SDR, an rtl_tcp server or an Airspy, in the receiver's own sample format (8-bit for an RTL-SDR, 32-bit
 float for an Airspy).
 
-- Turning it on restarts the session with a capture, and turning it off restarts it without one, each time with exactly
-  the settings it was started with (a receiver or system edited since waits for its next start): each capture starts
-  from the receiver, as a command-line capture does. Stopping the session also ends the capture, and so does any later
-  start (Retry, a site switch, another system): only the start Record I/Q asked for records.
+- Turning it on restarts the system with a capture, and turning it off restarts it without one: each capture starts
+  from the receiver, as a command-line capture does. Record and Stop restart the system with its current settings, as
+  any restart does (a receiver chosen in Settings or an edit to the system since it started takes effect then), and
+  outputs a restart opens again (`-c`, `-6` and similar in its extra arguments) are opened again by Record and Stop,
+  as by any restart. Stopping the session also ends the capture, and so does any later start (Retry, a site switch,
+  another system): only the start Record I/Q asked for records.
 - While it records, the row shows how long it has run, its size and its limit. **Settings → I/Q captures → Capture
   limit** sets the limit: 256 MiB, 512 MiB, 1 GiB (the default) or 2 GiB. At the limit the capture stops growing and
   listening goes on; turn Record I/Q off to finish the file. Record I/Q does not start when the phone has less free
   storage than the limit plus 200 MB, or when the free space cannot be read. An RTL-SDR at the default bandwidth writes
   about 3 MB a second, so 1 GiB lasts about 6 minutes; an Airspy writes 20 MB a second or more.
-- The row is off, with the reason, on a scan, Explore, Signal search, a held or hand-tuned channel, while GPS roaming
-  switches sites, and on a session started before DSD-neo reopened, since the restart could not bring those back as
-  they were. A capture the decoder has to end early (a retune that changes the receiver's sample rate, a restart of the
-  receiver) says why, and the file is kept.
+- Record is offered on a saved system playing on a live RTL-SDR, rtl_tcp or Airspy receiver, the sessions a restart
+  brings back. The row is off, with the reason, on a scan, Explore, Signal search, a held or hand-tuned channel and
+  while GPS roaming switches sites, since the restart would not bring those back as they were, and when the restart's
+  own checks refuse the system (it is then not stopped). A capture the decoder has to end early (a retune that changes
+  the receiver's sample rate, a restart of the receiver) says why, and the file is kept. When the file stops growing
+  for 5 seconds below its limit (a full or failing storage), the row says that no samples are being saved.
 - Typing `--iq-capture`, `--iq-capture-format` or `--iq-capture-max-mb` into Extra decoder arguments refuses the start:
   use Record I/Q. A File source cannot play a capture either: picking a `.iq` or `.iq.json` file as a system's
   recording says so and keeps the file it had.
