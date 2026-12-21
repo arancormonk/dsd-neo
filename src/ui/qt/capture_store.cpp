@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QIODevice>
@@ -53,6 +54,13 @@ folder_pattern() {
 const QRegularExpression&
 data_pattern() {
     static const QRegularExpression pattern(QStringLiteral("^dsdneo_\\d{8}_\\d{6}Z\\.iq$"));
+    return pattern;
+}
+
+const QRegularExpression&
+temp_pattern() {
+    static const QRegularExpression pattern(
+        QStringLiteral("^dsdneo_\\d{8}_\\d{6}Z\\.iq\\.json\\.tmp\\.[A-Za-z0-9]{6}$"));
     return pattern;
 }
 
@@ -117,6 +125,9 @@ entries_of(const QString& dir) {
 struct FolderFiles {
     QFileInfoList data;
     QFileInfoList sidecars;
+    /* The writer's own temporary sidecars (`<data>.json.tmp.XXXXXX`, regular files), left when it was stopped while
+       replacing its sidecar: no foreign file, removed with the capture. */
+    QFileInfoList temps;
     bool unsafe = false;
     bool foreign = false;
 };
@@ -129,7 +140,9 @@ folder_files(const QString& dir) {
         const bool data = data_pattern().match(name).hasMatch();
         const bool sidecar = sidecar_pattern().match(name).hasMatch();
         const bool regular = entry.isFile() && !entry.isSymLink() && !entry.isJunction();
-        if (!data && !sidecar) {
+        if (!data && !sidecar && regular && temp_pattern().match(name).hasMatch()) {
+            files.temps.append(entry);
+        } else if (!data && !sidecar) {
             files.foreign = true;
         } else if (!regular) {
             files.unsafe = true;
@@ -245,13 +258,24 @@ using StillCurrent = std::function<bool()>;
    serial seen (-1 for none). Without @p inspect only the serials are counted (no row). A walk @p current says is
    stale stops before the next pair it would inspect: its result is dropped. */
 QVariantList
-list_rows(const QStringList& roots, const QStringList& held, bool inspect, const StillCurrent& current, qint64* used,
-          qint64* highest) {
+list_rows(const QStringList& roots, const QStringList& held, bool inspect, const StillCurrent& fresh,
+          const StillCurrent& current, qint64* used, qint64* highest) {
     QVariantList rows;
     *used = 0;
     *highest = -1;
     for (const QString& root : roots) {
-        for (const QFileInfo& entry : QDir(root).entryInfoList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot)) {
+        // Checked before each root and each entry, inspecting or not, and read one entry at a time: a stale walk (a
+        // teardown, a later listing) stops at once, whatever the folders' number.
+        if (!fresh()) {
+            return {};
+        }
+        QDirIterator folders(root, QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
+        while (folders.hasNext()) {
+            folders.next();
+            if (!fresh()) {
+                return {};
+            }
+            const QFileInfo entry = folders.fileInfo();
             const QRegularExpressionMatch match = folder_pattern().match(entry.fileName());
             if (match.hasMatch()) {
                 *highest = std::max(*highest, match.captured(3).toLongLong());
@@ -422,7 +446,7 @@ remove_folder(const QStringList& roots, const QString& id, const QString& chosen
         return QStringLiteral("ambiguous");
     }
     // The sidecar first: a data file left alone reads as partial, never as a capture whose description is wrong.
-    const QFileInfoList ordered = files.sidecars + files.data;
+    const QFileInfoList ordered = files.sidecars + files.temps + files.data;
     const bool kept = std::any_of(ordered.cbegin(), ordered.cend(),
                                   [](const QFileInfo& file) { return !QFile::remove(file.filePath()); });
     return !kept && QDir(root).rmdir(id) ? QString() : QStringLiteral("failed");
@@ -465,6 +489,9 @@ CaptureStore::~CaptureStore() {
     // bounded by one pair's inspection: one sidecar of at most DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES and its replay
     // open. A queued one does not start.
     m_latestListing->store(++m_generation);
+    if (m_onTeardown) {
+        m_onTeardown();
+    }
     m_thread.quit();
     m_thread.wait();
 }
@@ -636,6 +663,7 @@ CaptureStore::startListing() {
     const BeforeInspect before = m_beforeInspect;
     QMetaObject::invokeMethod(m_worker, [self, generation, latest, roots, listRoots, held, inspect, freeSpace,
                                          before]() {
+        const StillCurrent fresh = [&latest, generation]() { return latest->load() == generation; };
         const StillCurrent current = [&latest, generation, &before]() {
             if (before) {
                 before();
@@ -647,7 +675,7 @@ CaptureStore::startListing() {
         }
         Listing listing;
         listing.inspected = inspect;
-        listing.rows = list_rows(listRoots, held, inspect, current, &listing.used, &listing.highest);
+        listing.rows = list_rows(listRoots, held, inspect, fresh, current, &listing.used, &listing.highest);
         listing.root = writable_root(roots);
         listing.away = storage_away(roots);
         listing.free =
@@ -687,6 +715,9 @@ QVariantMap
 CaptureStore::reserve(int maxMb) {
     // No listing begun before this folder exists may inspect it: each checks the generation before a pair.
     m_latestListing->store(++m_generation);
+    if (m_beforeMkdir) {
+        m_beforeMkdir();
+    }
     const QVariantMap result = reserve_capture(m_roots, m_stateDir, maxMb, m_highestSerial, m_serialsCounted, m_wall());
     if (result.value(QStringLiteral("ok")).toBool()) {
         m_highestSerial = std::max(m_highestSerial, result.value(QStringLiteral("serial")).toLongLong());
@@ -839,14 +870,15 @@ void
 CaptureStore::takeLiveSize(qint64 size, qint64 free) {
     m_free = free; // an unreadable figure (-1) is shown as unknown, never as the last one read
     const qint64 now = m_mono();
-    if (size != m_liveBytes || m_liveGrewAt == 0) {
+    // An unreadable size is unknown: no measure, and the stall window starts again from the next one read.
+    if (size < 0 || size != m_liveBytes || m_liveGrewAt == 0) {
         m_liveGrewAt = now;
     }
     m_liveBytes = size;
     // The writer can stop (a full disk, a failed write) with no word from the decoder: a file that has not grown for
     // kStallMs while it should is said to be saving nothing. At the limit it stops on purpose.
     const qint64 limit = liveLimitBytes();
-    m_liveStalled = now - m_liveGrewAt >= kStallMs && !(limit > 0 && size >= limit);
+    m_liveStalled = size >= 0 && now - m_liveGrewAt >= kStallMs && !(limit > 0 && size >= limit);
     Q_EMIT liveChanged();
     Q_EMIT usageChanged();
 }
@@ -898,11 +930,23 @@ CaptureStore::setSnapshotKnown(bool known) {
 void
 CaptureStore::noteEndReason(const QString& path, const QString& reason) {
     const QString id = folderIdOf(path);
-    if (id.isEmpty() || reason.isEmpty() || m_endNotices.value(id) == reason) {
+    // An empty reason marks an early end with no word from the decoder (its notice expired): it never replaces one.
+    if (id.isEmpty() || (m_endNotices.contains(id) && (reason.isEmpty() || m_endNotices.value(id) == reason))) {
         return;
     }
     m_endNotices.insert(id, reason);
     Q_EMIT capturesChanged();
+}
+
+void
+CaptureStore::setReserveHooks(std::function<void()> beforeMkdir, std::function<void()> onTeardown) {
+    m_beforeMkdir = std::move(beforeMkdir);
+    m_onTeardown = std::move(onTeardown);
+}
+
+quint64
+CaptureStore::listingGeneration() const {
+    return m_latestListing->load();
 }
 
 void
@@ -945,9 +989,10 @@ CaptureStore::overlaid(const QVariantMap& row, bool busy, bool known, const QStr
     const bool complete = row.value(QStringLiteral("state")).toString() == QLatin1String("complete");
     const bool held = row.value(QStringLiteral("state")).toString() == QLatin1String("held");
     shown.insert(QStringLiteral("protected"), !known || held || heldNow.contains(id) || (!complete && busy));
-    const QString ended = m_endNotices.value(id);
-    if (!ended.isEmpty()) {
-        shown.insert(QStringLiteral("endNotice"), ended);
+    const auto ended = m_endNotices.constFind(id);
+    if (ended != m_endNotices.cend()) {
+        shown.insert(QStringLiteral("endedEarly"), true);
+        shown.insert(QStringLiteral("endNotice"), ended.value());
     }
     if (!live.isEmpty() && id == live) {
         shown.insert(QStringLiteral("state"), QStringLiteral("recording"));

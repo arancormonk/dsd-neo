@@ -20,6 +20,7 @@
 #include <QList>
 #include <QMap>
 #include <QObject>
+#include <QSemaphore>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -30,6 +31,7 @@
 #include <QtGlobal>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <dsd-neo/app_control/iq_capture_check.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/io/iq_capture.h>
@@ -41,7 +43,6 @@
 #include <qeventloop.h>
 #include <qsystemdetection.h>
 #include <qtenvironmentvariables.h>
-#include <thread>
 #include "capture_store.h"
 #include "qt_test_paths.h"
 
@@ -57,6 +58,26 @@ expect(const char* what, bool ok) {
         DSD_FPRINTF(stderr, "FAIL: %s\n", what);
         g_failures++;
     }
+}
+
+/* A precondition no case may run past: a removal or write aimed at an empty or unexpected path could reach the build or
+   source tree, so the run stops at once. */
+void
+require(bool ok, const char* what) {
+    if (!ok) {
+        DSD_FPRINTF(stderr, "FATAL: %s\n", what);
+        std::abort();
+    }
+}
+
+/* Remove the folder at @p path only when it is a nonempty path strictly under the fixture's temporary root @p tmp. */
+void
+remove_tree_under(const QTemporaryDir& tmp, const QString& path) {
+    const QString root = QDir::cleanPath(tmp.path());
+    const QString target = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    require(tmp.isValid() && !path.isEmpty() && target.startsWith(root + QLatin1Char('/')),
+            "a cleanup target under the fixture's temporary root");
+    QDir(target).removeRecursively();
 }
 
 bool
@@ -91,6 +112,7 @@ struct Rig {
     QMap<int, QVariantMap> removed;
 
     Rig() {
+        require(tmp.isValid(), "the fixture's temporary folder");
         external = tmp.filePath(QStringLiteral("ext/files/Call recordings"));
         internal = tmp.filePath(QStringLiteral("int/files/Call recordings"));
         state = tmp.filePath(QStringLiteral("state"));
@@ -173,6 +195,9 @@ write_file(const QString& path, const QByteArray& bytes) {
    @p finalize is false (then the writer's opening sidecar stays, saying 0 bytes). */
 void
 write_capture(const QVariantMap& reservation, size_t bytes, bool finalize = true) {
+    require(reservation.value(QStringLiteral("ok")).toBool()
+                && !reservation.value(QStringLiteral("path")).toString().isEmpty(),
+            "a capture is written only into a folder that was reserved");
     const QByteArray data = reservation.value(QStringLiteral("path")).toString().toUtf8();
     const QByteArray meta = data + ".json";
     dsd_iq_capture_config cfg;
@@ -254,7 +279,7 @@ test_reserve_space_and_storage() {
     rig.free = -1;
     expect("unknown free space: reserved all the same", rig.reserve(256).value(QStringLiteral("ok")).toBool());
     rig.free = 8LL * 1024 * 1024 * 1024;
-    QDir(rig.tmp.filePath(QStringLiteral("ext"))).removeRecursively();
+    remove_tree_under(rig.tmp, rig.tmp.filePath(QStringLiteral("ext")));
     rig.relist();
     expect("shared storage away is said", rig.store->storageAway());
     const QVariantMap fallback = rig.reserve();
@@ -401,6 +426,68 @@ test_delete_and_protection() {
     expect("an unknown capture is missing",
            rig.remove(QStringLiteral("20261220-101500Z-77")).value(QStringLiteral("error")).toString()
                == QStringLiteral("missing"));
+}
+
+/* The writer's own temporary sidecar (left when it was stopped while replacing it) is no foreign file: the capture
+   lists and deletes with it; a file only like it stays foreign. */
+void
+test_writer_temp_files() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U, false);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    const QString dir = capture.value(QStringLiteral("dir")).toString();
+    const QString temp = capture.value(QStringLiteral("path")).toString() + QStringLiteral(".json.tmp.Ab12Cd");
+    write_file(temp, "{");
+    expect("listed as the capture it is",
+           state_of(rig, id) == QStringLiteral("interrupted") && !rig.row(id).value(QStringLiteral("other")).toBool());
+    expect("deleted with it", rig.remove(id).value(QStringLiteral("ok")).toBool() && !QFileInfo::exists(dir));
+    const QVariantMap other = rig.reserve();
+    write_capture(other, 2000U);
+    const QString otherId = other.value(QStringLiteral("id")).toString();
+    rig.store->release(otherId);
+    write_file(other.value(QStringLiteral("path")).toString() + QStringLiteral(".json.tmp.toolong1"), "{");
+    rig.relist();
+    expect("a name only like it is another file",
+           rig.remove(otherId).value(QStringLiteral("error")).toString() == QStringLiteral("other"));
+}
+
+/* An unreadable live size is unknown: no size, and never "no samples are being saved". */
+void
+test_unreadable_live_size() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve(256);
+    const QString path = capture.value(QStringLiteral("path")).toString(); // never written: unreadable
+    rig.store->setLivePath(path);
+    rig.store->setWatching(true);
+    int measures = 0;
+    QObject::connect(rig.store.get(), &CaptureStore::usageChanged, [&measures]() { ++measures; });
+    expect("measured once", wait_until([&measures]() { return measures >= 1; }));
+    rig.mono += CaptureStore::kStallMs * 2;
+    expect("measured again", wait_until([&measures]() { return measures >= 3; }));
+    expect("unknown, not stalled", rig.store->liveBytes() == -1 && !rig.store->liveStalled());
+}
+
+/* An early end with no word from the decoder is marked on the capture's row; a reason that arrives replaces it, and a
+   later bare mark never replaces a reason. */
+void
+test_early_end_marker() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    const QString path = capture.value(QStringLiteral("path")).toString();
+    rig.store->release(id);
+    rig.store->noteEndReason(path, QString());
+    QVariantMap row = rig.row(id);
+    expect("marked", row.value(QStringLiteral("endedEarly")).toBool()
+                         && row.value(QStringLiteral("endNotice")).toString().isEmpty());
+    rig.store->noteEndReason(path, QStringLiteral("I/Q capture stopped: the receiver restarted"));
+    rig.store->noteEndReason(path, QString());
+    expect("the reason replaces the mark and stays",
+           rig.row(id).value(QStringLiteral("endNotice")).toString()
+               == QStringLiteral("I/Q capture stopped: the receiver restarted"));
 }
 
 /* A sidecar longer than the app reads to check (a long session's many retunes) is not called damaged: unchecked. */
@@ -771,22 +858,28 @@ test_reserve_stops_listings_first() {
     }
     rig.relist();
     std::atomic<int> calls{0};
-    std::atomic<bool> go{false};
-    rig.store->setBeforeInspect([&calls, &go]() {
+    QSemaphore paused;
+    QSemaphore resume;
+    rig.store->setBeforeInspect([&calls, &paused, &resume]() {
         if (calls.fetch_add(1) == 1) { // the check just before the first pair's inspection, its files listed
-            while (!go.load()) {
-                QThread::msleep(1);
-            }
+            paused.release();
+            resume.acquire();
         }
     });
     rig.store->refresh();
-    expect("the walk listed a pair's files", wait_until([&calls]() { return calls.load() == 2; }));
+    paused.acquire(); // the walk has listed a pair's files and waits before inspecting them
+    const quint64 walking = rig.store->listingGeneration();
+    bool staleAtMkdir = false;
+    rig.store->setReserveHooks(
+        [&rig, walking, &staleAtMkdir]() { staleAtMkdir = rig.store->listingGeneration() != walking; }, nullptr);
     rig.store->setBeforeInspect(nullptr);
     int landed = 0;
     const auto connection =
         QObject::connect(rig.store.get(), &CaptureStore::capturesChanged, [&landed]() { ++landed; });
     expect("reserved meanwhile", rig.reserve().value(QStringLiteral("ok")).toBool());
-    go = true;
+    expect("the paused listing was stale before the folder was made", staleAtMkdir);
+    rig.store->setReserveHooks(nullptr, nullptr);
+    resume.release();
     expect("the listing after it lands", wait_until([&landed]() { return landed > 0; }));
     QObject::disconnect(connection);
     expect("the paused walk inspected nothing", calls.load() == 2);
@@ -804,7 +897,7 @@ test_delete_names_its_root() {
     const QString other = rig.root(false) + QLatin1Char('/') + id;
     QDir().mkpath(other);
     write_file(other + QStringLiteral("/dsdneo_20261220_101500Z.iq"), "ab");
-    QDir(capture.value(QStringLiteral("dir")).toString()).removeRecursively(); // the shared root's folder went
+    remove_tree_under(rig.tmp, capture.value(QStringLiteral("dir")).toString()); // the shared root's folder went
     expect("the named root's folder is missing",
            rig.remove(id, rig.root()).value(QStringLiteral("error")).toString() == QStringLiteral("missing"));
     expect("the other root's stays", QFileInfo::exists(other));
@@ -822,25 +915,36 @@ test_teardown_stops_the_walk() {
         rig.store->release(done.value(QStringLiteral("id")).toString());
     }
     std::atomic<int> calls{0};
-    std::atomic<bool> go{false};
+    QSemaphore paused;
+    QSemaphore resume;
     auto doomed = std::make_unique<CaptureStore>(QStringList{rig.external, rig.internal}, rig.state);
     doomed->hostReport(true, 0);
-    doomed->setBeforeInspect([&calls, &go]() {
+    doomed->setBeforeInspect([&calls, &paused, &resume]() {
         if (calls.fetch_add(1) == 0) {
-            while (!go.load()) {
-                QThread::msleep(1);
-            }
+            paused.release();
+            resume.acquire();
         }
     });
+    // The walk resumes only once the destructor has invalidated it, before it waits for the worker.
+    doomed->setReserveHooks(nullptr, [&resume]() { resume.release(); });
     doomed->refresh();
-    expect("the walk reached a pair", wait_until([&calls]() { return calls.load() == 1; }));
-    std::thread release([&go]() {
-        QThread::msleep(20);
-        go = true;
-    });
+    paused.acquire();
     doomed.reset();
-    release.join();
     expect("it stopped there", calls.load() == 1);
+}
+
+/* A serial-only walk (ownership not known) stops at once too: it is checked before each root and entry. */
+void
+test_teardown_stops_a_serial_walk() {
+    Rig rig;
+    for (int i = 0; i < 3; ++i) {
+        rig.store->release(rig.reserve().value(QStringLiteral("id")).toString());
+    }
+    auto doomed = std::make_unique<CaptureStore>(QStringList{rig.external, rig.internal}, rig.state);
+    // Host unknown: nothing is inspected; the walk counts serials and must still stop on teardown.
+    doomed->refresh();
+    doomed.reset();
+    expect("torn down", doomed == nullptr);
 }
 
 /* The listing checks it is still the latest before each pair it inspects, not only before its walk: one a reservation
@@ -855,22 +959,22 @@ test_stale_listing_stops_before_each_pair() {
     }
     rig.relist();
     std::atomic<int> calls{0};
-    std::atomic<bool> go{false};
-    rig.store->setBeforeInspect([&calls, &go]() {
+    QSemaphore paused;
+    QSemaphore resume;
+    rig.store->setBeforeInspect([&calls, &paused, &resume]() {
         if (calls.fetch_add(1) == 0) {
-            while (!go.load()) {
-                QThread::msleep(1);
-            }
+            paused.release();
+            resume.acquire();
         }
     });
     rig.store->refresh();
-    expect("the walk reached its first pair", wait_until([&calls]() { return calls.load() == 1; }));
+    paused.acquire();                     // the walk is at its first pair
     rig.store->setBeforeInspect(nullptr); // the next listing runs freely
     int landed = 0;
     const auto connection =
         QObject::connect(rig.store.get(), &CaptureStore::capturesChanged, [&landed]() { ++landed; });
     rig.store->refresh(); // a later listing replaces it, queued behind the stale walk on the one worker
-    go = true;
+    resume.release();
     expect("the later listing lands", wait_until([&landed]() { return landed > 0; }));
     QObject::disconnect(connection);
     expect("the stale walk stopped at its first pair", calls.load() == 1);
@@ -1004,6 +1108,10 @@ main(int argc, char** argv) {
     test_reserve_stops_listings_first();
     test_delete_names_its_root();
     test_teardown_stops_the_walk();
+    test_teardown_stops_a_serial_walk();
+    test_writer_temp_files();
+    test_unreadable_live_size();
+    test_early_end_marker();
     test_stale_listing_stops_before_each_pair();
     test_delete_reads_ownership_now();
     test_earlier_folder_name_listed();

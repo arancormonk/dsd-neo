@@ -140,7 +140,8 @@ class CaptureStore : public QObject {
     bool snapshotKnown() const;
     void setSnapshotKnown(bool known);
     /** The recorder's reason why the capture at @p path ended inside its session, kept for this process's lifetime and
-        shown on its row (endNotice) when its sidecar records none. */
+        shown on its row (endedEarly, endNotice) when its sidecar records none; an empty @p reason marks the early end
+        alone (the snapshot named it off, with no notice) and never replaces a reason. */
     Q_INVOKABLE void noteEndReason(const QString& path, const QString& reason);
     QString sessionCapturePath() const;
     void setSessionCapturePath(const QString& path);
@@ -184,6 +185,11 @@ class CaptureStore : public QObject {
     void setFreeSpace(FreeSpace freeSpace);
     void setClocks(WallClock wall, MonoClock mono);
     void setBeforeInspect(BeforeInspect before);
+    /** Tests: called in reserve() after the listings are invalidated, before the folder is made; and in the
+        destructor after the invalidation, before the worker is stopped. */
+    void setReserveHooks(std::function<void()> beforeMkdir, std::function<void()> onTeardown);
+    /** Tests: the latest listing generation asked for. */
+    quint64 listingGeneration() const;
     /** Tests: how many listings have landed (inspecting or counting serials only), to wait on the worker. */
     quint64 listingsLanded() const;
 
@@ -258,6 +264,8 @@ class CaptureStore : public QObject {
     quint64 m_landed = 0;
     QHash<QString, QString> m_endNotices;
     BeforeInspect m_beforeInspect;
+    std::function<void()> m_beforeMkdir;
+    std::function<void()> m_onTeardown;
     QString m_sessionCapturePath;
     /* The highest folder serial a listing (or a reservation) of this run saw, -1 for none. */
     qint64 m_highestSerial = -1;
