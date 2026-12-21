@@ -5,6 +5,7 @@
 
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/platform/atomic_compat.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/posix_compat.h>
@@ -501,8 +502,13 @@ metadata_write_rate_chain_fields(FILE* fp, const dsd_iq_rate_chain* chain) {
         || write_json_u64_field(fp, "iq_step_m", chain->step_m, 0) != 0) {
         return -1;
     }
-    /* LC_NUMERIC stays "C" (only LC_CTYPE is ever set), so the decimal point is a point. */
-    if (DSD_FPRINTF(fp, "  \"iq_step_approx_ppm\": %.6f,\n", chain->step_approx_ppm) < 0) {
+    /* In the "C" locale whatever LC_NUMERIC the host set (Qt sets it from the system): JSON's decimal point is '.'. */
+    char ppm[64];
+    const int ppm_len = dsd_format_fixed_c(ppm, sizeof(ppm), 6, chain->step_approx_ppm);
+    if (ppm_len < 0 || (size_t)ppm_len >= sizeof(ppm)) {
+        return -1;
+    }
+    if (DSD_FPRINTF(fp, "  \"iq_step_approx_ppm\": %s,\n", ppm) < 0) {
         return -1;
     }
     return 0;

@@ -17,11 +17,13 @@
 #include <dsd-neo/runtime/tetra_rate.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/io/iq_types.h"
+#include "locale_test_support.h"
 #include "test_support.h"
 
 #if DSD_PLATFORM_WIN_NATIVE
@@ -2435,6 +2437,27 @@ test_rate_chain_written_and_checked(void) {
     return rc;
 }
 
+/* A host that sets LC_NUMERIC from the system (Qt does, issue #1037) still gets a sidecar the reader takes: the
+   approximated step's ppm is written with a '.', not the locale's ','. Without a comma locale installed the case runs
+   in "C", where it passes either way. */
+static int
+test_rate_chain_written_in_a_comma_locale(void) {
+    const chain_case c = {"Soapy 2000001 approximated, comma locale",
+                          NULL,
+                          live_chain(2000001U, 1, 48000U, 96U, 125U, 0.5),
+                          2000001U,
+                          32U,
+                          48,
+                          DSD_IQ_OK};
+    const char* name = dsd_test_use_comma_numeric_locale();
+    if (!name) {
+        DSD_FPRINTF(stderr, "note: no comma-decimal locale installed; the comma case runs in \"C\"\n");
+    }
+    const int rc = check_chain_case(&c);
+    (void)setlocale(LC_NUMERIC, "C");
+    return rc;
+}
+
 /* The pre-#806 replay planner (src/io/iq/iq_replay.c at b08406ebc, rate_plan_keep() and dsd_iq_replay_plan_rate()),
    frozen here by hand as that code reads, for the cases below (no post decimation): what a reader from before the rate chain's scalars plans for a capture, from its legacy fields. Fills the
    DSP input rate, base and demod rate; returns 1 when it kept the recorded chain. */
@@ -2647,6 +2670,7 @@ main(void) {
     rc |= test_unsealed_capture_has_no_end_reason();
     rc |= test_concurrent_submissions_and_seal();
     rc |= test_rate_chain_written_and_checked();
+    rc |= test_rate_chain_written_in_a_comma_locale();
     rc |= test_old_reader_golden();
     rc |= test_tuner_gain_mode_written();
 #if defined(DSD_TEST_FAULT_FDOPEN)
