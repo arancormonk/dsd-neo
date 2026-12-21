@@ -1048,6 +1048,16 @@ test_migration_skips_capture_files() {
     CHECK(systems.get(0).value(QStringLiteral("filePath")).toString() == sidecar
               && systems.get(1).value(QStringLiteral("filePath")).toString() == data,
           "the rows keep their files");
+    // A cached ordinary file whose name sanitizing would make a capture's keeps its class (the dot goes, ".pcm" comes).
+    const QString dotted = cache_file(QStringLiteral("plain.iq."), QByteArray("pcm"));
+    if (QFileInfo(dotted).isFile()) {
+        CHECK(systems.add(replay_system(QStringLiteral("C"), dotted)), "a system keeps it");
+        rig.store->migrateCachedReplays(&systems);
+        CHECK(wait_until([&rig]() { return !rig.service->busy(); }), "the migration finishes");
+        CHECK(QFileInfo(systems.get(2).value(QStringLiteral("filePath")).toString()).fileName()
+                  == QStringLiteral("plain.iq.pcm"),
+              "migrated under a name no start refuses as a capture");
+    }
 }
 
 /* A repoint that cannot be saved leaves the rows on the cached file and its copy pending, for a later reclaim. */
@@ -1290,6 +1300,18 @@ test_capture_pick_refused() {
               && result.value(QStringLiteral("name")).toString() == QStringLiteral("Radio.IQ"),
           "a document only its provider names a capture is refused after its copy, by that name");
     CHECK(replay_files().isEmpty() && manifest().isEmpty(), "nothing is published or recorded");
+    // Issue #940: a name sanitizing would turn into a capture's keeps its class instead, as "q.raw." does.
+    for (const auto& [picked, stored] :
+         {std::pair<QString, QString>{QStringLiteral("q.iq."), QStringLiteral("q.iq.pcm")},
+          std::pair<QString, QString>{QStringLiteral("q.iq.json."), QStringLiteral("q.iq.json.pcm")}}) {
+        write_file(sources_dir() + QLatin1Char('/') + picked, QByteArray("pcm"));
+        if (QFileInfo(sources_dir() + QLatin1Char('/') + picked).isFile()) {
+            result = rig.import(QStringLiteral("content://test/") + picked, picked);
+            CHECK(result.value(QStringLiteral("ok")).toBool()
+                      && QFileInfo(result.value(QStringLiteral("path")).toString()).fileName() == stored,
+                  "stored under a name no start refuses as a capture");
+        }
+    }
     write_file(sources_dir() + QStringLiteral("/scan.iq.wav"), QByteArray("RIFF"));
     result = rig.import(QStringLiteral("content://test/scan.iq.wav"), QStringLiteral("scan.iq.wav"));
     CHECK(result.value(QStringLiteral("ok")).toBool(), "a name that only contains .iq copies as a replay");

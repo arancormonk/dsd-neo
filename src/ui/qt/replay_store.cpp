@@ -235,11 +235,14 @@ path_input_class(const QString& path) {
  * The name a replay copy of a source of class @p sourceClass (path_input_class()) is stored under in replaysRoot(),
  * from its sanitized @p name, so the copy opens as its source did. The class can differ: a capture classed by a
  * folder (`caps.bin/plain`) is stored as a plain `plain`, and sanitizing can make or undo one (`x.bin.` loses its
- * trailing dot). The source's class, or ".pcm" for other PCM, is then added as the name's extension.
+ * trailing dot). The source's class, or ".pcm" for other PCM, is then added as the name's extension; so it is when the
+ * sanitized name would read as an I/Q capture (`q.iq.` becomes `q.iq.pcm`).
  */
 QString
 stored_replay_name(const QString& name, const QString& sourceClass) {
-    if (path_input_class(QDir(ReplayStore::replaysRoot()).filePath(name)) == sourceClass) {
+    // Issue #940 (B6): sanitizing can make a capture's name of an ordinary file's ("q.iq." loses its dot); that copy
+    // keeps its class with the extension added, as "x.bin." does, never a name a start refuses as a capture.
+    if (path_input_class(QDir(ReplayStore::replaysRoot()).filePath(name)) == sourceClass && !is_iq_capture_name(name)) {
         return name;
     }
     return sanitized_import_name(name + (sourceClass.isEmpty() ? QStringLiteral(".pcm") : sourceClass), {});
@@ -295,10 +298,17 @@ stage_replay(const ImportJob& job, const QString& reference, const QString& hint
                 result.insert(QStringLiteral("name"), sanitized_import_name(copy.displayName, hint));
                 break;
             }
+            const QString storeName =
+                stored_replay_name(sanitized_import_name(copy.displayName, hint), path_input_class(source));
+            if (is_iq_capture_name(storeName)) {
+                // The name it would be stored under is checked too (fail closed): never published as a capture's.
+                result = failure(QStringLiteral("iq_capture"));
+                result.insert(QStringLiteral("name"), sanitized_import_name(copy.displayName, hint));
+                break;
+            }
             result = {{QStringLiteral("ok"), true},
                       {QStringLiteral("staged"), staged},
-                      {QStringLiteral("storeName"),
-                       stored_replay_name(sanitized_import_name(copy.displayName, hint), path_input_class(source))}};
+                      {QStringLiteral("storeName"), storeName}};
             break;
         }
         case DecoderHost::DocumentTooLarge:
@@ -362,7 +372,8 @@ commit_migration(SavedSystemsModel* systems, const QList<CachedReplay>& found, c
         QString path;
         const QString name =
             stored_replay_name(sanitized_import_name(QFileInfo(source).fileName(), {}), path_input_class(source));
-        if (publish_copy(copy.value(QStringLiteral("staged")).toString(), name, moveCopy, &path)) {
+        if (!is_iq_capture_name(name)
+            && publish_copy(copy.value(QStringLiteral("staged")).toString(), name, moveCopy, &path)) {
             published.insert(source, path);
         }
     }
