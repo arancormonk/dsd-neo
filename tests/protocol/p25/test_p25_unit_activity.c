@@ -1321,6 +1321,34 @@ test_p25_lc_source_awaiting_extension_not_named(void) {
     return rc;
 }
 
+/* Link control has no CRC: a Message Update recovered only by the soft-erasure RS retry is no checked content and
+   makes no row (issue #1136). The same word from a hard decode makes one. */
+static int
+test_p25_lc_soft_message_update_makes_no_row(void) {
+    fixture f;
+    int rc = 0;
+    if (fixture_open(&f) != 0) {
+        return 1;
+    }
+    const uint8_t lc55[9] = {0x55, 0x00, 0x42, 0x00, 0x71, 0x0D, 0x00, 0x71, 0x0E};
+    const uint8_t lc5b[9] = {0x5B, 0x00, 0x43, 0x00, 0x71, 0x0D, 0x00, 0x71, 0x0F};
+    f.state->p25_p1_lcw_soft = 1U;
+    run_lcw(&f, lc55);
+    rc |= expect_true("soft 0x55 makes no row", last_row(&f) == NULL);
+    run_lcw(&f, lc5b);
+    rc |= expect_true("soft 0x5B makes no row", last_row(&f) == NULL);
+
+    f.state->p25_p1_lcw_soft = 0U;
+    run_lcw(&f, lc55);
+    const dsd_unit_activity* r = last_row(&f);
+    rc |= expect_true("hard 0x55 makes its row", r != NULL && r->subject.id == 0x00710EU);
+    run_lcw(&f, lc5b);
+    r = last_row(&f);
+    rc |= expect_true("hard 0x5B makes its row", r != NULL && r->subject.id == 0x00710FU);
+    fixture_close(&f);
+    return rc;
+}
+
 /* A visitor whose home SUID already holds local address 100 on the serving system sends a native Phase 2 report
    naming only its home SUID: the row takes address 100 as its assigned identity (plan G5), and the radio is named by
    it, at push and in the view. */
@@ -1424,6 +1452,7 @@ main(void) {
     rc |= test_p25_more_forms();
     rc |= test_p25_mbt_report_rows();
     rc |= test_p25_lc_source_awaiting_extension_not_named();
+    rc |= test_p25_lc_soft_message_update_makes_no_row();
     rc |= test_p25_visitor_report_named_by_serving_assignment();
     rc |= test_p25_sibling_unit_before_wacn_not_named();
     if (rc == 0) {

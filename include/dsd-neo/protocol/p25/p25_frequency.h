@@ -49,6 +49,13 @@ long int process_channel_to_freq_trace(const dsd_opts* opts, dsd_state* state, i
  */
 long int process_channel_to_freq_unlearned(const dsd_opts* opts, dsd_state* state, int channel,
                                            p25_freq_trace_t* trace);
+/**
+ * process_channel_to_freq() that prints nothing about a channel that does not resolve (a missing identifier, a result
+ * out of range, the unknown-TDMA fallback): for a channel a site broadcast names again and again, whose one line is
+ * printed when the announcement is first parked (p25_announce_neighbor_channel()), and for a retry of a parked one.
+ * @p learn 0 writes no channel map row, as process_channel_to_freq_unlearned(). A resolved channel prints as ever.
+ */
+long int p25_broadcast_channel_freq(const dsd_opts* opts, dsd_state* state, int channel, int learn);
 long int nxdn_channel_to_frequency(dsd_opts* opts, dsd_state* state, uint16_t channel);
 long int nxdn_channel_to_frequency_quiet(dsd_state* state, uint16_t channel);
 /**

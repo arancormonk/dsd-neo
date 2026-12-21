@@ -16131,6 +16131,24 @@ target_include_directories(
 target_link_libraries(dsd-neo_test_p25_neighbor_table PRIVATE dsd-neo_proto_p25)
 add_test(NAME P25_NEIGHBOR_TABLE COMMAND dsd-neo_test_p25_neighbor_table)
 
+# P25 announcements parked for want of a channel identifier (issue #1136): expiry, what is printed, withdrawal
+add_executable(
+    dsd-neo_test_p25_pending_announcements
+    protocol/p25/test_p25_pending_announcements.c
+)
+target_include_directories(
+    dsd-neo_test_p25_pending_announcements
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_p25_pending_announcements
+    PRIVATE dsd-neo_proto_p25 dsd-neo_test_support
+)
+add_test(
+    NAME P25_PENDING_ANNOUNCEMENTS
+    COMMAND dsd-neo_test_p25_pending_announcements
+)
+
 # P25p1 encryption lockout event lifecycle regression tests
 add_executable(
     dsd-neo_test_p25_p1_lockout_events

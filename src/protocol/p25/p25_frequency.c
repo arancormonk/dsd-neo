@@ -122,23 +122,33 @@ p25_iden_valid(int iden) {
     return iden >= 0 && iden <= 15;
 }
 
+/* What one resolution does besides computing: P25_FREQ_LEARN writes the channel map row, P25_FREQ_QUIET prints nothing
+   about a channel that does not resolve (p25_broadcast_channel_freq()). */
+#define P25_FREQ_LEARN 0x1U
+#define P25_FREQ_QUIET 0x2U
+
 static int
 p25_channel_tdma_denom(const dsd_opts* opts, const dsd_state* state, int iden, int mode, int use_tdma_denom, int type,
-                       int* out_denom) {
+                       unsigned int flags, int* out_denom) {
+    const int report = (flags & P25_FREQ_QUIET) == 0U;
     int denom = 1;
     if (use_tdma_denom) {
         if (type < 0 || type > 15) {
-            DSD_FPRINTF(stderr, "\n  P25 FREQ: unknown iden type %d (iden %d)", type, iden);
+            if (report) {
+                DSD_FPRINTF(stderr, "\n  P25 FREQ: unknown iden type %d (iden %d)", type, iden);
+            }
             return 0;
         }
         denom = p25_channel_type_slots_per_carrier(type);
         if (denom <= 0) {
-            DSD_FPRINTF(stderr, "\n  P25 FREQ: invalid slots/carrier for type %d", type);
+            if (report) {
+                DSD_FPRINTF(stderr, "\n  P25 FREQ: invalid slots/carrier for type %d", type);
+            }
             return 0;
         }
     } else if (mode == P25_FREQ_MODE_AUTO && state->p25_chan_tdma_explicit[iden] == 0 && state->p25_sys_is_tdma == 1) {
         denom = 2;
-        if (opts && opts->verbose > 1) {
+        if (report && opts && opts->verbose > 1) {
             DSD_FPRINTF(stderr, "\n  P25 FREQ: iden %d tdma unknown; fallback denom=2 (P2 CC)", iden);
         }
     }
@@ -238,9 +248,34 @@ p25_freq_trace_set_computed(p25_freq_trace_t* trace, const dsd_state* state, int
     }
 }
 
-/* @p learn 0 resolves without writing the channel map row (process_channel_to_freq_unlearned()). */
+/* What a channel that does not resolve prints, unless the lookup is a quiet one (P25_FREQ_QUIET). */
+static void
+p25_freq_report_invalid_iden(unsigned int flags, int iden) {
+    if ((flags & P25_FREQ_QUIET) == 0U) {
+        DSD_FPRINTF(stderr, "\n  P25 FREQ: invalid iden %d", iden);
+    }
+}
+
+static void
+p25_freq_report_missing_iden(unsigned int flags, int iden, const p25_iden_entry_t* entry) {
+    if ((flags & P25_FREQ_QUIET) == 0U) {
+        DSD_FPRINTF(stderr, "\n  P25 FREQ: missing iden %d params (populated=%d, base=%ld, spac=%d); refusing tune",
+                    iden, entry->populated, entry->base_freq, entry->chan_spac);
+    }
+}
+
+static void
+p25_freq_report_out_of_range(unsigned int flags, int iden, uint16_t chan16, long long freq_hz) {
+    if ((flags & P25_FREQ_QUIET) == 0U) {
+        DSD_FPRINTF(stderr, "\n  P25 FREQ: iden=%d ch=0x%04X computes %lld Hz, outside 1..%ld Hz; refusing tune", iden,
+                    chan16, freq_hz, DSD_TRUNK_FREQ_MAX_HZ);
+    }
+}
+
+/* @p flags: P25_FREQ_LEARN and P25_FREQ_QUIET. Without P25_FREQ_LEARN it resolves and writes no channel map row
+   (process_channel_to_freq_unlearned()). */
 static long int
-p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, int mode, int learn,
+p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, int mode, unsigned int flags,
                          p25_freq_trace_t* trace) {
     p25_freq_trace_init(trace, channel);
     if (!state) {
@@ -274,7 +309,7 @@ p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, in
     long int freq = 0;
     int iden = (chan16 >> 12) & 0xF;
     if (!p25_iden_valid(iden)) {
-        DSD_FPRINTF(stderr, "\n  P25 FREQ: invalid iden %d", iden);
+        p25_freq_report_invalid_iden(flags, iden);
         p25_freq_trace_set_source(trace, "invalid-iden");
         p25_freq_trace_set_failure(trace, "invalid-iden");
         return 0;
@@ -286,7 +321,7 @@ p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, in
     p25_freq_trace_set_entry(trace, iden, use_tdma_denom, type);
 
     int denom = 1;
-    if (!p25_channel_tdma_denom(opts, state, iden, mode, use_tdma_denom, type, &denom)) {
+    if (!p25_channel_tdma_denom(opts, state, iden, mode, use_tdma_denom, type, flags, &denom)) {
         p25_freq_trace_set_source(trace, "invalid-denom");
         p25_freq_trace_set_failure(trace, "invalid-tdma-denom");
         return 0;
@@ -301,8 +336,7 @@ p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, in
     }
 
     if (!p25_iden_entry_ready(entry)) {
-        DSD_FPRINTF(stderr, "\n  P25 FREQ: missing iden %d params (populated=%d, base=%ld, spac=%d); refusing tune",
-                    iden, entry->populated, entry->base_freq, entry->chan_spac);
+        p25_freq_report_missing_iden(flags, iden, entry);
         p25_freq_trace_set_source(trace, use_tdma_denom ? "missing-iden-tdma" : "missing-iden-fdma");
         p25_freq_trace_set_failure(trace, "missing-iden-params");
         return 0;
@@ -316,8 +350,7 @@ p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, in
     const long long spac = entry->chan_spac;
     const long long freq_hz = (base * 5LL) + ((long long)step * spac * 125LL);
     if (base <= 0 || freq_hz <= 0 || freq_hz > DSD_TRUNK_FREQ_MAX_HZ) {
-        DSD_FPRINTF(stderr, "\n  P25 FREQ: iden=%d ch=0x%04X computes %lld Hz, outside 1..%ld Hz; refusing tune", iden,
-                    chan16, freq_hz, DSD_TRUNK_FREQ_MAX_HZ);
+        p25_freq_report_out_of_range(flags, iden, chan16, freq_hz);
         p25_freq_trace_set_computed(trace, state, iden, mode, use_tdma_denom, denom, base, spac, 0);
         p25_freq_trace_set_failure(trace, "freq-out-of-range");
         return 0;
@@ -330,7 +363,7 @@ p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, in
         DSD_FPRINTF(stderr, " (base5=%lldHz spac125=%lldHz denom=%d step=%d)", base * 5LL, spac * 125LL, denom, step);
     }
     /* freq is in 1..DSD_TRUNK_FREQ_MAX_HZ here (checked above), so only an ambiguous IDEN slot keeps it uncached. */
-    if (!ambiguous && learn) {
+    if (!ambiguous && (flags & P25_FREQ_LEARN) != 0U) {
         dsd_state_set_trunk_chan_freq(state, chan16, freq);
     }
     return freq;
@@ -360,17 +393,23 @@ p25_promote_iden_if_site_match(const dsd_state* state, p25_iden_entry_t* entry, 
 // - channel types and slots-per-carrier follow the observed TDMA channel type mapping.
 long int
 process_channel_to_freq(const dsd_opts* opts, dsd_state* state, int channel) {
-    return p25_channel_to_freq_impl(opts, state, channel, P25_FREQ_MODE_AUTO, 1, NULL);
+    return p25_channel_to_freq_impl(opts, state, channel, P25_FREQ_MODE_AUTO, P25_FREQ_LEARN, NULL);
 }
 
 long int
 process_channel_to_freq_trace(const dsd_opts* opts, dsd_state* state, int channel, p25_freq_trace_t* trace) {
-    return p25_channel_to_freq_impl(opts, state, channel, P25_FREQ_MODE_AUTO, 1, trace);
+    return p25_channel_to_freq_impl(opts, state, channel, P25_FREQ_MODE_AUTO, P25_FREQ_LEARN, trace);
 }
 
 long int
 process_channel_to_freq_unlearned(const dsd_opts* opts, dsd_state* state, int channel, p25_freq_trace_t* trace) {
-    return p25_channel_to_freq_impl(opts, state, channel, P25_FREQ_MODE_AUTO, 0, trace);
+    return p25_channel_to_freq_impl(opts, state, channel, P25_FREQ_MODE_AUTO, 0U, trace);
+}
+
+long int
+p25_broadcast_channel_freq(const dsd_opts* opts, dsd_state* state, int channel, int learn) {
+    return p25_channel_to_freq_impl(opts, state, channel, P25_FREQ_MODE_AUTO,
+                                    P25_FREQ_QUIET | (learn ? P25_FREQ_LEARN : 0U), NULL);
 }
 
 // Format the suffix printed after a four-hex-digit P25 channel ("Active Ch: 2A46%s").
