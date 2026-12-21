@@ -11,6 +11,11 @@
  * within 1 s releases the voice channel, or gives up only the slot while the companion slot still has a call
  * (p25_trunk_sm.c, handle_facch_voice_end()).
  *
+ * The same cases pin what the release decisions read on the voice channel: another system's MAC_END_PTT and MAC
+ * Release by their color code, the LCCH's MAC_SIGNAL-only dispatch, MAC_SIGNAL voice users, a MAC Release inside a
+ * MAC_ACTIVE, an END's repeat tail, a companion whose crypto classification runs, the call of a slot the machine gives
+ * up, and the slot the channel_release line names.
+ *
  * The cases run on the test decode clock, which each one moves forward before its events; two slots' events are
  * interleaved in time order. Every case asserts the record and each slot's assignment between its steps, so a pair
  * that was refused cannot pass for one that gave up a slot.
