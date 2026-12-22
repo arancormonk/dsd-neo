@@ -49,9 +49,14 @@ Item {
     property bool announcePending: false
     readonly property bool noticeReachable: visible && Navigation.allows(noticeText)
     onNoticeReachableChanged: {
-        presentUnseen();
+        presentWhenSettled();
         announceWhenReachable();
     }
+    // How many times the notice was set (say()), and whether kept results were
+    // said this turn: an action started in that turn does not clear them.
+    property int sayings: 0
+    property bool presentedThisTurn: false
+    property bool presentScheduled: false
     // The share this screen asked for, 0 while none.
     property int shareSelection: 0
     property string notice: ""
@@ -95,7 +100,7 @@ Item {
             announcePending = false;
             return;
         }
-        presentUnseen();
+        presentWhenSettled();
         if (store)
             store.refresh();
         Qt.callLater(function () {
@@ -186,6 +191,7 @@ Item {
     // A problem is read out, and so is a result that is the only place a fact
     // is given (@p readOut: where a Download-folder save went).
     function say(text, problem, readOut) {
+        sayings += 1;
         notice = text;
         noticeProblem = problem;
         announcePending = (problem || readOut === true) && text.length > 0 && !Navigation.announce(screen, noticeText, text);
@@ -203,20 +209,50 @@ Item {
             return;
         }
         unseen = unseen.concat([{text: text, problem: problem === true}]);
-        presentUnseen();
+        presentWhenSettled();
+    }
+    // Kept results are said once the turn has settled: a menu hides before its
+    // action runs, so a Save or Share chosen there has started (and any
+    // confirmation or picker it opened is up) before the notice is checked
+    // again. A notice that action set is said after them.
+    function presentWhenSettled() {
+        if (unseen.length === 0 || presentScheduled)
+            return;
+        presentScheduled = true;
+        var since = sayings;
+        Qt.callLater(function () {
+            presentScheduled = false;
+            presentUnseen(since);
+        });
     }
     // Every result kept, oldest first, said and read out together once the
-    // notice can be read.
-    function presentUnseen() {
+    // notice can be read; @p since: what say() counted when they were due.
+    function presentUnseen(since) {
         if (unseen.length === 0 || !noticeReachable)
             return;
         var kept = unseen;
         unseen = [];
-        say(kept.map(function (entry) {
+        var texts = kept.map(function (entry) {
             return entry.text;
-        }).join(" "), kept.some(function (entry) {
+        });
+        var problem = kept.some(function (entry) {
             return entry.problem === true;
-        }), true);
+        });
+        if (sayings !== since && notice.length > 0) {
+            texts.push(notice);
+            problem = problem || noticeProblem;
+        }
+        say(texts.join(" "), problem, true);
+        presentedThisTurn = true;
+        Qt.callLater(function () {
+            presentedThisTurn = false;
+        });
+    }
+    // An action starting clears the last notice, but never results said in
+    // the same turn.
+    function clearNotice() {
+        if (!presentedThisTurn)
+            say("", false);
     }
 
     // @p row as the list shows it now (its root and folder name), or as it
@@ -305,7 +341,7 @@ Item {
             say(screen.selectRefusalText(selection.error), true);
             return;
         }
-        say("", false);
+        clearNotice();
         saveSelection = selection.selection;
         saveSelectionMap = selection;
         savePicker.suggestedName = screen.zipName(selection);
@@ -382,7 +418,7 @@ Item {
             say(screen.selectRefusalText(selection.error), true);
             return;
         }
-        say("", false);
+        clearNotice();
         shareSelection = selection.selection;
         host.shareCapture(selection, qsTr("I/Q capture %1").arg(screen.rowTitle(row)));
     }
@@ -414,7 +450,7 @@ Item {
     function deleteConfirmed() {
         if (!subject || !store || removeRequest !== 0)
             return;
-        say("", false);
+        clearNotice();
         // The row's own root: a folder of that name in another root is never the one deleted.
         removeRequest = store.remove(subject.id, String(subject.root || ""));
         subject = null;

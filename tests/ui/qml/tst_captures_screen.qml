@@ -182,6 +182,7 @@ Item {
             loader.item.saveStarted = false;
             loader.item.unseen = [];
             loader.item.shareSelection = 0;
+            loader.item.presentedThisTurn = false;
             fakeStore.captures = [];
             fakeStore.listed = true;
             fakeStore.usedBytes = 0;
@@ -614,7 +615,7 @@ Item {
             verify(loader.item.unseenProblem);
             var said = loader.item.announcements;
             loader.item.visible = true;
-            compare(item("capturesNotice").text, text, "said on return");
+            tryCompare(item("capturesNotice"), "text", text, 2000, "said on return");
             compare(loader.item.announced, text);
             verify(loader.item.announcements > said);
             compare(loader.item.unseenNotice, "", "and no longer pending");
@@ -761,11 +762,58 @@ Item {
             fakeHost.captureTransferFinished(7, 3);
             compare(loader.item.unseen.length, 2, "both kept under the menu");
             item("capturesRowMenu").cancel();
-            tryVerify(function () { return loader.item.noticeReachable; }, 2000);
+            tryVerify(function () { return loader.item.unseen.length === 0; }, 2000);
             var text = item("capturesNotice").text;
             verify(text.indexOf("The capture couldn't be shared.") === 0 && text.indexOf("One of the capture's files is gone") > 0, text);
             compare(loader.item.announced, text, "read out together");
             compare(loader.item.unseen.length, 0);
+        }
+
+        // A result kept under the menu outlives the action chosen there: a
+        // Share that starts does not clear it, a refusal is said after it, and
+        // a confirmation that opens keeps it waiting until it closes.
+        function test_results_under_a_menu_outlive_its_action() {
+            fakeStore.captures = [complete];
+            fakeStore.selectAnswer = selection;
+            var gone = "One of the capture's files is gone, so nothing was saved.";
+            item("captureRow0").activate();
+            loader.item.report(gone, true, false);
+            compare(loader.item.unseen.length, 1, "kept under the menu");
+            choose("captureActionShare");
+            compare(fakeHost.shares.length, 1, "the share starts");
+            tryCompare(item("capturesNotice"), "text", gone, 2000, "the result is said once the share has started");
+            compare(loader.item.unseen.length, 0);
+            fakeHost.captureShareFinished(7, true);
+
+            fakeStore.selectAnswer = ({ok: false, error: "protected"});
+            item("captureRow0").activate();
+            loader.item.report(gone, true, false);
+            choose("captureActionShare");
+            tryCompare(item("capturesNotice"), "text", gone + " That capture is in use: a start is about to record into it.", 2000, "the result, then the refusal");
+
+            item("captureRow0").activate();
+            loader.item.report(gone, true, false);
+            choose("captureActionDelete");
+            verify(item("capturesDeleteConfirm").visible, "the confirmation opens");
+            wait(50);
+            compare(loader.item.unseen.length, 1, "still kept under the confirmation");
+            item("capturesDeleteConfirm").visible = false;
+            tryCompare(item("capturesNotice"), "text", gone, 2000, "said once it closes");
+        }
+
+        // Results said in a turn are not cleared by an action started in it.
+        function test_an_action_in_the_same_turn_keeps_a_presented_result() {
+            fakeStore.captures = [complete];
+            fakeStore.selectAnswer = selection;
+            var gone = "One of the capture's files is gone, so nothing was saved.";
+            loader.item.unseen = [{text: gone, problem: true}];
+            loader.item.presentUnseen(loader.item.sayings);
+            loader.item.beginShare(complete);
+            compare(fakeHost.shares.length, 1);
+            compare(item("capturesNotice").text, gone, "the share kept it");
+            wait(50);
+            loader.item.beginShare(complete);
+            compare(item("capturesNotice").text, "A share is still opening. Try again once it has.", "a later turn's action says its own");
         }
 
         // A listing that changed the row a menu or confirmation shows closes
