@@ -94,7 +94,8 @@ Item {
         var parts = [];
         if (!unread && row.centerHz > 0)
             parts.push(Util.fmtMhz(row.centerHz));
-        var atLimit = live && store.liveLimitReached === true;
+        // At its limit as measured now, or as remembered (a later size that cannot be read changes nothing).
+        var atLimit = live && (store.liveLimitReached === true || row.limitReached === true);
         if (!unread && row.durationMs > 0)
             parts.push(Util.playbackLengthText(row.durationMs));
         // A live size that cannot be read is unknown: none is shown, rather than the listed one.
@@ -124,7 +125,8 @@ Item {
         return parts.join(" · ");
     }
     function rowProblem(row) {
-        var stalled = row.state === "recording" && !!store && store.liveStalled;
+        var stalled = row.state === "recording" && !!store && store.liveStalled && store.liveLimitReached !== true
+            && row.limitReached !== true;
         var heldLimit = row.state === "ended" && row.limitReached === true;
         var fine = !stalled && (row.state === "complete" || row.state === "recording" || row.state === "pending" || heldLimit);
         // Only the capture's own losses are shown: the input ring's counter is in samples and covers the whole stream.

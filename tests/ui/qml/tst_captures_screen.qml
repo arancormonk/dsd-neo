@@ -236,6 +236,7 @@ Item {
                                                             endNotice: "I/Q capture stopped: the stream restarted"})];
             text = item("captureRow0").subtitle;
             verify(text.indexOf("Limit reached") >= 0 && text.toLowerCase().indexOf("ended early") < 0, "an ended row at its limit: " + text);
+            compare(item("captureRow0").subtitleColor, Ui.Theme.textSubdued, "and no problem");
             fakeStore.captures = [Object.assign({}, complete, {endedEarly: true, endNotice: ""})];
             verify(item("captureRow0").subtitle.indexOf("ended early · Complete") > 0, item("captureRow0").subtitle);
         }
@@ -304,7 +305,21 @@ Item {
             var row = item("captureRow0");
             verify(row.subtitle.indexOf("1.9 MiB not written") > 0, row.subtitle);
             verify(row.subtitle.indexOf("input drop") < 0, "the stream's own ring counter is not the capture's: " + row.subtitle);
-            compare(row.subtitleColor, Ui.Theme.alert);
+            compare(row.subtitleColor, Ui.Theme.alert, "the capture's own loss is a problem");
+            fakeStore.captures = [Object.assign({}, complete, {ringDrops: 3})];
+            compare(item("captureRow0").subtitleColor, Ui.Theme.textSubdued, "the stream's ring drops alone are not");
+        }
+
+        // A live row seen at its limit stays at it when a later size cannot be read: never "limit reached · Recording",
+        // and never stalled.
+        function test_live_row_keeps_its_limit_on_an_unreadable_size() {
+            fakeStore.captures = [Object.assign({}, recording, {limitReached: true})];
+            fakeStore.liveBytes = -1;
+            fakeStore.liveLimitReached = false;
+            fakeStore.liveStalled = true;
+            var text = item("captureRow0").subtitle;
+            compare(text, "Limit reached: listening goes on, the file is finished when it stops");
+            compare(item("captureRow0").subtitleColor, Ui.Theme.textSubdued);
         }
 
         // Hiding the screen closes what it asked, so nothing stays armed for a stale row.
