@@ -23967,7 +23967,9 @@ Qt Quick frontend (`src/ui/qt`):
     (`unseen`), the latest shown on Settings' Manage I/Q captures row, all said once the turn has settled
     (`presentWhenSettled()`, `Qt.callLater`, reachability checked again: a menu hides before its action runs, so a Save
     or Share chosen there has started, and a notice it set is said after them), never cleared by an action started in
-    the turn they were said (`clearNotice()`); a notice to read out
+    the turn they were said (`clearNotice()`); results said while the notice can be read join the ones shown
+    (`sayResult()`, `resultsOpen`: a save's, a share's and a delete's end, each read out) until the user acts again
+    (a row opened, Save, Share or Delete); a notice to read out
     (a problem, a Download-folder name) waits in `announcePending` until `Navigation.allows()` its line. Call
     recordings' export and a recording sheet's save follow the same ownership rule (`exportStarted`). The transfer
     hold and the queued-delete marker are kept by root and folder name.

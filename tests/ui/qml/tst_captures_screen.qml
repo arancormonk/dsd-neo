@@ -183,6 +183,7 @@ Item {
             loader.item.unseen = [];
             loader.item.shareSelection = 0;
             loader.item.presentedThisTurn = false;
+            loader.item.resultsOpen = false;
             fakeStore.captures = [];
             fakeStore.listed = true;
             fakeStore.usedBytes = 0;
@@ -834,6 +835,63 @@ Item {
             verify(!item("capturesDeleteConfirm").visible && loader.item.subject === null, "and the confirmation");
             loader.item.deleteConfirmed();
             compare(fakeStore.removes, [], "nothing is deleted");
+        }
+
+        // Results that end together while the notice can be read are all
+        // shown, oldest first, and each read out, in either order.
+        function test_results_that_end_together_are_all_shown_data() {
+            return [{tag: "save first", saveFirst: true}, {tag: "share first", saveFirst: false}];
+        }
+        function test_results_that_end_together_are_all_shown(data) {
+            fakeStore.captures = [complete];
+            verify(loader.item.noticeReachable);
+            var incomplete = "The capture couldn't be saved, and the file you picked may be incomplete or gone.";
+            var unshared = "The capture couldn't be shared. Try again, or save it as a ZIP.";
+            loader.item.saveSelection = 7;
+            loader.item.saveStarted = true;
+            loader.item.shareSelection = 8;
+            var said = loader.item.announcements;
+            if (data.saveFirst) {
+                fakeHost.captureTransferFinished(7, 8);
+                fakeHost.captureShareFinished(8, false);
+            } else {
+                fakeHost.captureShareFinished(8, false);
+                fakeHost.captureTransferFinished(7, 8);
+            }
+            var both = data.saveFirst ? incomplete + " " + unshared : unshared + " " + incomplete;
+            compare(item("capturesNotice").text, both, "both shown");
+            verify(loader.item.noticeProblem);
+            compare(loader.item.announcements, said + 2, "each read out");
+            item("captureRow0").activate(); // the next action: the next result starts afresh
+            item("capturesRowMenu").cancel();
+            loader.item.report(unshared, true, false);
+            tryCompare(item("capturesNotice"), "text", unshared, 2000);
+        }
+
+        // A delete confirmed while a save result waits under its confirmation:
+        // the delete's outcome joins the save's result, whichever lands first.
+        function test_a_delete_outcome_joins_a_waiting_result_data() {
+            return [{tag: "outcome first", outcomeFirst: true}, {tag: "outcome after", outcomeFirst: false}];
+        }
+        function test_a_delete_outcome_joins_a_waiting_result(data) {
+            fakeStore.captures = [complete, interrupted];
+            var incomplete = "The capture couldn't be saved, and the file you picked may be incomplete or gone.";
+            loader.item.askDelete(interrupted);
+            verify(item("capturesDeleteConfirm").visible);
+            loader.item.report(incomplete, true, false);
+            compare(loader.item.unseen.length, 1, "kept under the confirmation");
+            item("capturesDeleteConfirm").visible = false;
+            loader.item.deleteConfirmed();
+            var request = fakeStore.removes.length; // what remove() answered
+            if (data.outcomeFirst) {
+                fakeStore.removeFinished(request, {ok: true});
+                tryCompare(item("capturesNotice"), "text", "Capture deleted. " + incomplete, 2000);
+            } else {
+                tryCompare(item("capturesNotice"), "text", incomplete, 2000);
+                fakeStore.removeFinished(request, {ok: true});
+                compare(item("capturesNotice").text, incomplete + " Capture deleted.");
+            }
+            verify(loader.item.noticeProblem, "the problem still shows as one");
         }
 
         // A second Save while one runs says so and selects nothing.

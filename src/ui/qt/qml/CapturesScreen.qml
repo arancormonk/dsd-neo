@@ -56,6 +56,9 @@ Item {
     // said this turn: an action started in that turn does not clear them.
     property int sayings: 0
     property bool presentedThisTurn: false
+    // The notice holds results (a save's, a share's, a delete's end) that
+    // later ones join, until the next action the user starts.
+    property bool resultsOpen: false
     property bool presentScheduled: false
     // The share this screen asked for, 0 while none.
     property int shareSelection: 0
@@ -97,6 +100,7 @@ Item {
             // What was said goes with the screen; what lands while it is away
             // is kept (report()) and said when it can be read again.
             notice = "";
+            resultsOpen = false;
             announcePending = false;
             return;
         }
@@ -188,13 +192,27 @@ Item {
         var used = Util.iqSizeText(store.usedBytes) + " · " + count;
         return store.freeBytes >= 0 ? Util.fill(qsTr("%1 · %2 free"), [used, Util.iqSizeText(store.freeBytes)]) : used;
     }
-    // A problem is read out, and so is a result that is the only place a fact
+    // An action's own notice (a refusal, or "" as it starts): it ends the
+    // results shown, but never replaces results said in the same turn. A
+    // problem is read out, and so is a result that is the only place a fact
     // is given (@p readOut: where a Download-folder save went).
     function say(text, problem, readOut) {
         sayings += 1;
+        var joined = presentedThisTurn && resultsOpen && notice.length > 0 && text.length > 0;
+        show(joined ? notice + " " + text : text, joined ? noticeProblem || problem : problem, text, problem || readOut === true);
+        resultsOpen = false;
+    }
+    // A result: it joins the results already shown, so two that end before
+    // the next frame are both seen, and each is read out on its own.
+    function sayResult(text, problem, readOut) {
+        var joined = resultsOpen && notice.length > 0;
+        show(joined ? notice + " " + text : text, joined ? noticeProblem || problem : problem, text, problem || readOut === true);
+        resultsOpen = true;
+    }
+    function show(text, problem, spoken, readOut) {
         notice = text;
         noticeProblem = problem;
-        announcePending = (problem || readOut === true) && text.length > 0 && !Navigation.announce(screen, noticeText, text);
+        announcePending = readOut && spoken.length > 0 && !Navigation.announce(screen, noticeText, spoken);
     }
     function announceWhenReachable() {
         if (announcePending && noticeReachable)
@@ -205,7 +223,7 @@ Item {
     // with any other until it can (the screen hidden, or a menu over it).
     function report(text, problem, readOut) {
         if (noticeReachable && unseen.length === 0) {
-            say(text, problem, readOut);
+            sayResult(text, problem, readOut);
             return;
         }
         unseen = unseen.concat([{text: text, problem: problem === true}]);
@@ -238,11 +256,13 @@ Item {
         var problem = kept.some(function (entry) {
             return entry.problem === true;
         });
-        if (sayings !== since && notice.length > 0) {
-            texts.push(notice);
-            problem = problem || noticeProblem;
+        if (sayings !== since && notice.length > 0 && !resultsOpen) {
+            // The action that came meanwhile said why: that comes after them.
+            show(texts.join(" ") + " " + notice, problem || noticeProblem, texts.join(" "), true);
+            resultsOpen = true;
+        } else {
+            sayResult(texts.join(" "), problem, true);
         }
-        say(texts.join(" "), problem, true);
         presentedThisTurn = true;
         Qt.callLater(function () {
             presentedThisTurn = false;
@@ -273,6 +293,8 @@ Item {
         return deleting ? qsTr("Delete (another delete is under way)") : qsTr("Delete capture");
     }
     function openRow(row) {
+        // The user acts again: what is shown has been seen, and the next result starts afresh.
+        resultsOpen = false;
         subject = row;
         rowMenu.title = screen.rowTitle(row);
         // One Delete at a time: the next waits for the last one's answer, so none is lost.
@@ -460,21 +482,21 @@ Item {
             return;
         removeRequest = 0;
         if (result.ok)
-            say(qsTr("Capture deleted."), false);
+            sayResult(qsTr("Capture deleted."), false);
         else if (result.error === "starting")
-            say(qsTr("That capture's start is still under way. Delete it once listening has started or the start was refused."), true);
+            sayResult(qsTr("That capture's start is still under way. Delete it once listening has started or the start was refused."), true);
         else if (result.error === "protected")
-            say(qsTr("That capture isn't finished, and listening is on: it may be the one being written. Stop listening, then delete it."), true);
+            sayResult(qsTr("That capture isn't finished, and listening is on: it may be the one being written. Stop listening, then delete it."), true);
         else if (result.error === "ambiguous")
-            say(qsTr("That folder holds more than one capture's files, so it was left alone."), true);
+            sayResult(qsTr("That folder holds more than one capture's files, so it was left alone."), true);
         else if (result.error === "busy")
-            say(qsTr("That capture is being saved or shared. Delete it once that ends."), true);
+            sayResult(qsTr("That capture is being saved or shared. Delete it once that ends."), true);
         else if (result.error === "missing")
-            say(qsTr("That capture is gone already."), false);
+            sayResult(qsTr("That capture is gone already."), false);
         else if (result.error === "other")
-            say(qsTr("That capture's folder holds other files, so it was left alone."), true);
+            sayResult(qsTr("That capture's folder holds other files, so it was left alone."), true);
         else
-            say(qsTr("The capture couldn't be deleted. Try again."), true);
+            sayResult(qsTr("The capture couldn't be deleted. Try again."), true);
     }
 
     Connections {
