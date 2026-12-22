@@ -29,11 +29,18 @@
 
 /* Samples the grid keeps: the longest sync word at the widest span the decoder produces, plus the shift room either
    side and the symbol of look-ahead. A power of two, so the ring index is a mask. */
-#define ANCHOR_RING_SAMPLES 4096U
+#define ANCHOR_RING_SAMPLES      4096U
 /* Symbols whose centres the grid keeps: the longest sync word and the look-ahead symbol, rounded up. */
-#define ANCHOR_RING_SYMBOLS 64U
+#define ANCHOR_RING_SYMBOLS      64U
 /* Samples either side of the centre a symbol's level is read over: the decoder's own C4FM window is about this. */
-#define ANCHOR_CENTRE_HALF  1
+#define ANCHOR_CENTRE_HALF       1
+/* A walked YSF word places a sub-sample instant only when its two readings lie within this of each other. */
+#define ANCHOR_INSTANT_AGREE     0.25
+/* The most of the instant the grid's whole-sample move may leave: the move follows the crossing fit, which a YSF word's
+   unequal neighbours move by up to half a sample. The tracker then follows it within ANCHOR_YSF_PHASE_REACH. */
+#define ANCHOR_INSTANT_REACH     1.0
+/* Symbols from one YSF sync word to the next within a transmission. */
+#define ANCHOR_YSF_FRAME_SYMBOLS 480U
 
 /* How a named word is measured: on the centres it was read on, on the grid without the walk the crossing loop took
    while reading it (P25 Phase 1), or both ways, moving only as far as both agree (YSF). A YSF word read after a frame
@@ -67,6 +74,39 @@ enum {
     ANCHOR_NXDN_MOVE_QUEUED = 1,
     ANCHOR_NXDN_MOVE_TAKEN = 2,
 };
+
+/* Issue #1035. A YSF word's measurement, waiting for the look-ahead it was taken at (anchor_measure_slip()). */
+enum {
+    ANCHOR_YSF_MEAS_NONE = 0,
+    ANCHOR_YSF_MEAS_PLACED = 1,  /* trusted: places the instant */
+    ANCHOR_YSF_MEAS_REFUSED = 2, /* a YSF word was measured and does not place one */
+};
+
+typedef struct {
+    int state;
+    uint64_t at;   /* symbol_total when measured: only the look-ahead that ended there takes it */
+    double offset; /* the level-fit instant after the word's centres, on the grid the word was read on */
+    int slip;      /* the whole-sample move queued with it */
+    double gain;   /* the word's levels read at the instant: value = level + gain * dibit level */
+    double level;
+} anchor_ysf_meas;
+
+/* The tracker (anchor_ysf_settle(), dsd_symbol_anchor_ysf_read()). */
+typedef struct {
+    int bound;
+    double phi; /* samples after the grid's centre the next symbol is read at */
+    int ahead;  /* the next symbol is the look-ahead: the queued move applies after it */
+    int slip;
+    double gain; /* the word's levels at the instant, for the timing error */
+    double level;
+    uint32_t next;  /* symbolcnt of the next symbol it reads */
+    uint32_t reads; /* symbols read since the bind */
+    anchor_move_stamp stamp;
+    int centre;            /* symbolCenter at the bind */
+    uint64_t steady_clock; /* the seam's at the bind: the grid has read its raw history one sample each since */
+    int half;              /* the matched filter's half-span: 2 * half + 1 taps */
+    float taps[DSD_SPS_FILTER_MAX_TAPS]; /* the matched filter's, oldest sample's first (dsd_sps_filter_copy_taps()) */
+} anchor_ysf_track;
 
 struct dsd_symbol_anchor {
     float samples[ANCHOR_RING_SAMPLES];
@@ -126,7 +166,26 @@ struct dsd_symbol_anchor {
     anchor_stream_stamp unwalk_stamp;
     uint64_t unwalk_steady_clock; /* dsd_matched_filter_seam::steady_clock at the bind */
     int sync_walk;
+    /* symbol_total of the first symbol of the current run of one span: a word measured inside one run was read at a
+       steady rate. */
+    uint64_t steady_from;
+    /* The stream the named word was read on (anchor_note_sync()), and whether it was read into a recording a YSF frame
+       armed while holding the grid, accepted as an exact match: only such a word places a YSF instant. */
+    anchor_move_stamp sync_stamp;
+    int sync_held_ysf;
+    uint32_t sync_lookahead; /* dsd_state::symbolcnt of the symbol after the named word: its look-ahead */
+    /* The stream and centre when the hunt's recording was armed (dsd_symbol_arm_hunt_sync_anchor()): a word read since
+       on the same ones was read whole on one stream. */
+    anchor_move_stamp arm_stamp;
+    int arm_centre;
+    int arm_centre_moved; /* a symbol of the recording was read at another centre than arm_centre */
+    int ysf_tolerant;     /* the hunt last accepted a YSF word through the #1056 tolerant match */
+    /* Issue #1035: the YSF read at the instant a held word placed ("The YSF instant" below). */
+    anchor_ysf_meas ysf_meas;
+    anchor_ysf_track ysf;
 };
+
+static void anchor_ysf_end(dsd_symbol_anchor* anchor);
 
 /* Symbols an armed anchor records before giving up on a sync word that was not named: a DMR burst's sync field ends
    25 symbols after the arming point, so this is ample slack. */
@@ -221,6 +280,77 @@ anchor_crossing_fit(const float* samples, const int* centres, const char* dibits
     return fmax(-1.0, fmin(1.0, fine));
 }
 
+/* How well the word's levels explain the samples read @p tau after its centres: the share of the samples' variance a
+   gain and an offset on the levels account for (1 a perfect fit; a flat trace reads 0). */
+static double
+anchor_level_fit_at(const float* samples, const int* centres, const char* dibits, int count, double tau) {
+    double sl = 0.0;
+    double ss = 0.0;
+    double sll = 0.0;
+    double sss = 0.0;
+    double ssl = 0.0;
+    for (int k = 0; k < count; k++) {
+        const double l = (double)anchor_level_for_dibit(dibits[k]);
+        const double v = anchor_sample_at(samples, (double)centres[k] + tau);
+        sl += l;
+        ss += v;
+        sll += l * l;
+        sss += v * v;
+        ssl += v * l;
+    }
+    const double n = (double)count;
+    const double var_l = sll - (sl * sl / n);
+    const double var_s = sss - (ss * ss / n);
+    const double cov = ssl - (sl * ss / n);
+    if (!(var_l > 1e-12) || !(var_s > 1e-12)) {
+        return 0.0;
+    }
+    return (cov * cov) / (var_l * var_s);
+}
+
+/* The sub-sample offset, within a sample of @p around, at which the samples at the word's centres best match its
+   levels (anchor_level_fit_at()), to a twentieth of a sample and then the vertex of the parabola through the best and
+   its neighbours. Behind a matched filter the eye is Nyquist: at the symbols' own instant every centre reads its level
+   whatever its neighbours, where the crossing fit (anchor_crossing_fit()) moves with them, a crossing between unequal
+   symbols lying off their midpoint (up to half a sample on a YSF word, issue #938). The samples, read between their
+   neighbours as the grid reads a symbol at an instant (dsd_symbol.c), need a sample of room beyond @p around + 1 either
+   side of every centre. Returns 0 when there is not that room or nothing fits. */
+static int
+anchor_level_fit(const float* samples, int sample_count, const int* centres, const char* dibits, int count,
+                 double around, double* out_tau) {
+    const int room = (int)ceil(fabs(around)) + 2;
+    for (int k = 0; k < count; k++) {
+        if (anchor_level_for_dibit(dibits[k]) == 0 || centres[k] - room < 0 || centres[k] + room >= sample_count) {
+            return 0;
+        }
+    }
+
+    enum { STEPS = 20 };
+
+    double best_fit = -1.0;
+    int best = 0;
+    double fits[(2 * STEPS) + 1];
+    for (int i = 0; i <= 2 * STEPS; i++) {
+        fits[i] = anchor_level_fit_at(samples, centres, dibits, count, around + ((double)(i - STEPS) / STEPS));
+        if (fits[i] > best_fit) {
+            best_fit = fits[i];
+            best = i;
+        }
+    }
+    if (!(best_fit > 0.0)) {
+        return 0;
+    }
+    double vertex = 0.0;
+    if (best > 0 && best < 2 * STEPS) {
+        const double den = fits[best - 1] - (2.0 * fits[best]) + fits[best + 1];
+        if (den < -1e-15) {
+            vertex = 0.5 * (fits[best - 1] - fits[best + 1]) / den;
+        }
+    }
+    *out_tau = around + (((double)(best - STEPS) + vertex) / STEPS);
+    return 1;
+}
+
 int
 dsd_symbol_anchor_measure_offset(const float* samples, int sample_count, const int* centres, const char* dibits,
                                  int count, int samples_per_symbol, double* out_offset) {
@@ -290,6 +420,9 @@ dsd_symbol_anchor_reset(dsd_state* state) {
     anchor->raw_mark = 0;
     anchor->unwalk_bound = 0;
     anchor->nxdn_move_state = ANCHOR_NXDN_MOVE_NONE;
+    anchor->steady_from = 0;
+    anchor->ysf_meas.state = ANCHOR_YSF_MEAS_NONE;
+    anchor_ysf_end(anchor);
 }
 
 void
@@ -470,12 +603,62 @@ anchor_slip_for(double offset, int cap) {
     return offset < 0.0 ? -slip : slip;
 }
 
+/* A YSF word's instant (issue #1035): whether the level fit found it, where (samples after the word's centres), and the
+   word's gain and level read there (sample = level + gain * dibit level). */
+typedef struct {
+    int fitted;
+    double instant;
+    double gain;
+    double level;
+} anchor_word_fit;
+
+/* The least-squares gain and level of the word's samples read at @p tau after its centres against its dibit levels:
+   sample = level + gain * dibit level. Both 0 when the levels do not vary. */
+static void
+anchor_gain_dc(const float* samples, const int* centres, const char* dibits, int count, double tau, double* out_gain,
+               double* out_level) {
+    double sl = 0.0;
+    double sv = 0.0;
+    double sll = 0.0;
+    double slv = 0.0;
+    for (int k = 0; k < count; k++) {
+        const double l = (double)anchor_level_for_dibit(dibits[k]);
+        const double v = anchor_sample_at(samples, (double)centres[k] + tau);
+        sl += l;
+        sv += v;
+        sll += l * l;
+        slv += l * v;
+    }
+    const double n = (double)count;
+    const double den = (n * sll) - (sl * sl);
+    *out_gain = 0.0;
+    *out_level = 0.0;
+    if (den > 1e-12) {
+        *out_gain = ((n * slv) - (sl * sv)) / den;
+        *out_level = (sv - (*out_gain * sl)) / n;
+    }
+}
+
+/* The word's instant by the level fit (anchor_level_fit()) around the crossing reading @p offset, and its gain and
+   level there. */
+static void
+anchor_fit_word(const float* window, int span, const int* centres, const char* dibits, int count, double offset,
+                anchor_word_fit* out) {
+    out->fitted = anchor_level_fit(window, span, centres, dibits, count, offset, &out->instant);
+    out->gain = 0.0;
+    out->level = 0.0;
+    if (out->fitted) {
+        anchor_gain_dc(window, centres, dibits, count, out->instant, &out->gain, &out->level);
+    }
+}
+
 /* Measures the named sync word with @p margin_before / @p margin_after samples around its first / last centre, on the
    centres it was read on or, with @p nominal, on the grid without the walk (anchor_nominal_centres()), and writes the
-   move it asks for. Returns 0 when the recording cannot place it. */
+   move it asks for and the crossing reading it rounds (@p out_offset). With @p out_fit it also fits the word's instant
+   (anchor_fit_word()). Returns 0 when the recording cannot place it. */
 static int
 anchor_measure_word(const dsd_symbol_anchor* anchor, uint64_t margin_before, uint64_t margin_after, int nominal,
-                    int* out_slip) {
+                    int* out_slip, double* out_offset, anchor_word_fit* out_fit) {
     const int count = anchor->sync_count;
     const int sps = anchor->samples_per_symbol;
     if ((uint64_t)count > anchor->symbol_total || sps < 2 || sps > DSD_SYMBOL_TIMING_MAX_SPAN) {
@@ -514,6 +697,10 @@ anchor_measure_word(const dsd_symbol_anchor* anchor, uint64_t margin_before, uin
         return 0;
     }
     *out_slip = anchor_slip_for(offset, anchor_slip_cap(sps, anchor->sync_symbol_rate_hz));
+    *out_offset = offset;
+    if (out_fit != NULL) {
+        anchor_fit_word(window, (int)span, centres, anchor->sync, count, offset, out_fit);
+    }
     return 1;
 }
 
@@ -550,8 +737,9 @@ static int
 anchor_measure_unwalked(const dsd_symbol_anchor* anchor, uint64_t margin_before, uint64_t margin_after, int* out_slip) {
     int recorded = 0;
     int nominal = 0;
-    if (!anchor_measure_word(anchor, margin_before, margin_after, 0, &recorded)
-        || !anchor_measure_word(anchor, margin_before, margin_after, 1, &nominal)) {
+    double offset = 0.0;
+    if (!anchor_measure_word(anchor, margin_before, margin_after, 0, &recorded, &offset, NULL)
+        || !anchor_measure_word(anchor, margin_before, margin_after, 1, &nominal, &offset, NULL)) {
         return 0;
     }
     const int cap = anchor_slip_cap(anchor->samples_per_symbol, anchor->sync_symbol_rate_hz);
@@ -560,28 +748,69 @@ anchor_measure_unwalked(const dsd_symbol_anchor* anchor, uint64_t margin_before,
     return 1;
 }
 
+/* Whether a YSF word's two readings place the sub-sample instant @p instant (anchor_level_fit() on the walk-free
+   reading): both ask for the same whole move, which the cap cut short for neither, they lie within ANCHOR_INSTANT_AGREE of
+   each other, the move leaves at most ANCHOR_INSTANT_REACH of the instant, and
+   the word and its look-ahead were read at one span with nothing moving the look-ahead. Anything else keeps the
+   decoder's usual read, as the agreed rule keeps the grid. */
+static int
+anchor_instant_trusted(const dsd_symbol_anchor* anchor, double recorded_offset, double nominal_offset,
+                       int recorded_move, int nominal_move, int move, double instant) {
+    const uint64_t count = (uint64_t)anchor->sync_count;
+    if (recorded_move != nominal_move || move != nominal_move
+        || fabs(recorded_offset - nominal_offset) > ANCHOR_INSTANT_AGREE || fabs(nominal_offset - (double)move) > 0.5
+        || fabs(recorded_offset - (double)move) > 0.5 || fabs(instant - (double)move) > ANCHOR_INSTANT_REACH
+        || anchor->sync_end_symbol < count || anchor->steady_from > anchor->sync_end_symbol - count) {
+        return 0;
+    }
+    return anchor->shifts[anchor->sync_end_symbol & (ANCHOR_RING_SYMBOLS - 1U)] == 0;
+}
+
 /* Measures the named sync word as anchor_measure_word() does, the way its caller named it. A YSF word
    (ANCHOR_MEASURE_AGREED) is measured both ways and moves the grid only as far as both readings agree: the first
    word after an acquisition is read on the grid the crossing loop walks, its recorded centres are not one grid and
    asked a clean word for twice the move it needed (issue #938), and in noise the walk-free reading of a word the
-   loop walked far can ask for too much. On a word nothing walked the two readings are one. */
+   loop walked far can ask for too much. On a word nothing walked the two readings are one. With @p place_instant (a
+   word measured at its look-ahead) it also leaves the YSF measurement its look-ahead settles ("The YSF instant"):
+   placed when the word places the sub-sample instant its frame is read at (anchor_instant_trusted()), refused for
+   every other word, which ends the tracker of the frame before it all the same. */
 static int
-anchor_measure_slip(dsd_symbol_anchor* anchor, uint64_t margin_before, uint64_t margin_after, int* out_slip) {
+anchor_measure_slip(dsd_symbol_anchor* anchor, uint64_t margin_before, uint64_t margin_after, int place_instant,
+                    int* out_slip) {
     anchor->sync_pending = 0;
+    /* A word measured at its look-ahead ends the tracker of the frame before it, whatever the measurement finds. */
+    anchor->ysf_meas.state = place_instant ? ANCHOR_YSF_MEAS_REFUSED : ANCHOR_YSF_MEAS_NONE;
+    anchor->ysf_meas.at = anchor->symbol_total;
     if (anchor->sync_measure == ANCHOR_MEASURE_UNWALKED) {
         return anchor_measure_unwalked(anchor, margin_before, margin_after, out_slip);
     }
     if (anchor->sync_measure != ANCHOR_MEASURE_AGREED) {
+        double offset = 0.0;
         return anchor_measure_word(anchor, margin_before, margin_after, anchor->sync_measure == ANCHOR_MEASURE_NOMINAL,
-                                   out_slip);
+                                   out_slip, &offset, NULL);
     }
-    int recorded = 0;
-    int nominal = 0;
-    if (!anchor_measure_word(anchor, margin_before, margin_after, 0, &recorded)
-        || !anchor_measure_word(anchor, margin_before, margin_after, 1, &nominal)) {
+    double recorded_offset = 0.0;
+    int recorded_move = 0;
+    int nominal_move = 0;
+    double nominal_offset = 0.0;
+    anchor_word_fit fit = {0, 0.0, 0.0, 0.0};
+    if (!anchor_measure_word(anchor, margin_before, margin_after, 0, &recorded_move, &recorded_offset, NULL)
+        || !anchor_measure_word(anchor, margin_before, margin_after, 1, &nominal_move, &nominal_offset,
+                                place_instant ? &fit : NULL)) {
         return 0;
     }
-    *out_slip = anchor_agreed_slip(recorded, nominal);
+    const int move = anchor_agreed_slip(recorded_move, nominal_move);
+    *out_slip = move;
+    if (fit.fitted && anchor->sync_held_ysf
+        && anchor_instant_trusted(anchor, recorded_offset, nominal_offset, recorded_move, nominal_move, move,
+                                  fit.instant)) {
+        anchor_ysf_meas* meas = &anchor->ysf_meas;
+        meas->state = ANCHOR_YSF_MEAS_PLACED;
+        meas->offset = fit.instant;
+        meas->slip = move;
+        meas->gain = fit.gain;
+        meas->level = fit.level;
+    }
     return 1;
 }
 
@@ -592,10 +821,11 @@ anchor_measure_pending(dsd_symbol_anchor* anchor) {
     if (anchor->symbol_total < (uint64_t)anchor->sync_count + 1U) {
         anchor->sync_pending = 0;
         anchor->placed = 0;
+        anchor_ysf_end(anchor);
         return;
     }
     int slip = 0;
-    anchor->placed = anchor_measure_slip(anchor, margin, margin, &slip);
+    anchor->placed = anchor_measure_slip(anchor, margin, margin, 1, &slip);
     if (anchor->placed) {
         anchor->slip = slip;
         anchor->slip_from_raw = 0;
@@ -614,15 +844,23 @@ dsd_symbol_anchor_take_switch_offset(const dsd_state* state) {
        most half a symbol past the last centre, which the sync word's own last span holds. */
     const uint64_t margin = (uint64_t)(anchor->samples_per_symbol / 2);
     int slip = 0;
-    return anchor_measure_slip(anchor, margin, margin, &slip) ? slip : 0;
+    return anchor_measure_slip(anchor, margin, margin, 0, &slip) ? slip : 0;
 }
 
 void
 dsd_symbol_anchor_end_symbol(dsd_symbol_anchor* anchor, int samples_per_symbol) {
     const uint64_t slot = anchor->symbol_total & (ANCHOR_RING_SYMBOLS - 1U);
+    if (samples_per_symbol != anchor->samples_per_symbol) {
+        anchor->steady_from = anchor->symbol_total;
+    }
     anchor->centres[slot] = anchor->pending_centre_set ? anchor->pending_centre : UINT64_MAX;
     const int64_t shift = (int64_t)(anchor->sample_total - anchor->symbol_start) - (int64_t)samples_per_symbol;
     anchor->shifts[slot] = (int8_t)((shift > INT8_MAX) ? INT8_MAX : ((shift < INT8_MIN) ? INT8_MIN : shift));
+    /* The span index the centre sample had: its place in the symbol less the samples a move added before it. */
+    if (!anchor->pending_centre_set
+        || (int64_t)(anchor->pending_centre - anchor->symbol_start) - shift != (int64_t)anchor->arm_centre) {
+        anchor->arm_centre_moved = 1;
+    }
     if (anchor->unwalk_bound && !anchor->sync_pending) {
         /* Up to and with the word's last symbol, not the look-ahead after it; bounded far past any cap. */
         const int64_t walk = (int64_t)anchor->unwalk_walk + shift;
@@ -644,6 +882,7 @@ dsd_symbol_anchor_end_symbol(dsd_symbol_anchor* anchor, int samples_per_symbol) 
         anchor->placed = 0;
         anchor->raw_mark = 0;
         anchor->unwalk_bound = 0;
+        anchor_ysf_end(anchor);
     }
 }
 
@@ -678,12 +917,16 @@ anchor_arm(dsd_state* state) {
     anchor->symbol_start = 0;
     anchor->pending_centre_set = 0;
     anchor->sync_pending = 0;
+    anchor->steady_from = 0;
     anchor->armed = 1;
     anchor->armed_symbols = 0;
     anchor->holds_grid = 0;
     anchor->ysf_arm = 0;
     anchor->unwalk_bound = 0;
     anchor->unwalk_walk = 0;
+    /* Only the hunt arm says at which centre its recording is read (dsd_symbol_arm_hunt_sync_anchor()). */
+    anchor->arm_centre_moved = 1;
+    anchor->ysf_meas.state = ANCHOR_YSF_MEAS_NONE;
     /* A frame's recording: the NXDN word's move is settled before its frame arms one; one still open is no longer it. */
     anchor->nxdn_move_state = ANCHOR_NXDN_MOVE_NONE;
     state->symbol_anchor_hot = 1U;
@@ -760,11 +1003,83 @@ dsd_symbol_arm_hunt_sync_anchor(dsd_state* state) {
         anchor->hold_family = anchor_sync_family(state->lastsynctype);
         anchor->holds_grid = anchor->placed && anchor->hold_family != 0;
         anchor->ysf_arm = anchor->hold_family == ANCHOR_FAMILY_YSF;
+        anchor->arm_stamp = anchor_move_stamp_now(state);
+        anchor->arm_centre = state->symbolCenter;
+        anchor->arm_centre_moved = 0;
         anchor_unwalk_bind(state, anchor, raw_mark);
     }
 }
 
 #ifdef DSD_NEO_TEST_HOOKS
+int
+dsd_symbol_anchor_test_ysf_bound(const dsd_state* state) {
+    const dsd_symbol_anchor* anchor =
+        state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
+    return anchor != NULL && anchor->ysf.bound;
+}
+
+int
+dsd_symbol_anchor_test_ysf_tolerant(const dsd_state* state) {
+    const dsd_symbol_anchor* anchor =
+        state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
+    return anchor != NULL && anchor->ysf_tolerant;
+}
+
+void
+dsd_symbol_anchor_test_ysf_set_phase(const dsd_state* state, double phase) {
+    dsd_symbol_anchor* anchor =
+        state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
+    if (anchor != NULL) {
+        anchor->ysf.phi = phase;
+    }
+}
+
+void
+dsd_symbol_anchor_test_ysf_refill(const dsd_state* state) {
+    dsd_symbol_anchor* anchor =
+        state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
+    if (anchor != NULL) {
+        anchor->ysf.reads = 0U;
+    }
+}
+
+int
+dsd_symbol_anchor_test_ysf_measurement(const dsd_state* state, double* out_offset, int* out_slip) {
+    const dsd_symbol_anchor* anchor =
+        state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
+    if (anchor == NULL) {
+        return 0;
+    }
+    if (out_offset != NULL) {
+        *out_offset = anchor->ysf_meas.offset;
+    }
+    if (out_slip != NULL) {
+        *out_slip = anchor->ysf_meas.slip;
+    }
+    return anchor->ysf_meas.state;
+}
+
+int
+dsd_symbol_anchor_test_instant_trusted(double recorded_offset, double nominal_offset, double instant) {
+    dsd_symbol_anchor* anchor = (dsd_symbol_anchor*)calloc(1, sizeof(*anchor));
+    if (anchor == NULL) {
+        return -1;
+    }
+    /* A 19-symbol word read at a steady span of 10, its look-ahead unshifted, measured as anchor_measure_word() reads
+       a word at 48 kHz. */
+    anchor->sync_count = 19;
+    anchor->sync_end_symbol = 40;
+    anchor->steady_from = 0;
+    anchor->samples_per_symbol = 10;
+    const int cap = anchor_slip_cap(10, 0);
+    const int recorded_move = anchor_slip_for(recorded_offset, cap);
+    const int nominal_move = anchor_slip_for(nominal_offset, cap);
+    const int trusted = anchor_instant_trusted(anchor, recorded_offset, nominal_offset, recorded_move, nominal_move,
+                                               anchor_agreed_slip(recorded_move, nominal_move), instant);
+    free(anchor);
+    return trusted;
+}
+
 void
 dsd_symbol_anchor_test_place_grid(dsd_state* state) {
     dsd_symbol_anchor* anchor = dsd_symbol_anchor_get(state);
@@ -903,6 +1218,271 @@ dsd_symbol_anchor_raw_move_given_back(dsd_symbol_anchor* anchor) {
 int
 dsd_symbol_anchor_slip_from_raw(const dsd_symbol_anchor* anchor) {
     return anchor != NULL && anchor->slip != 0 && anchor->slip_from_raw != 0;
+}
+
+/*
+ * The YSF instant (issue #1035).
+ *
+ * A YSF word read into a recording a YSF frame armed while holding the grid, accepted as an exact match and measured
+ * with both readings agreeing (anchor_instant_trusted()), places the sub-sample instant its frame is read at: the
+ * look-ahead (the first FICH symbol, read right after the measurement on the grid the word was read on) at the word's
+ * level-fit offset, every later symbol at that offset less the queued whole-sample move. Inside the frame a
+ * first-order decision-directed loop follows the symbol clock's drift: after each symbol the miss of the reading
+ * against the word's level for the dibit it slices to, times the waveform's slope at the instant, moves the offset.
+ * Nothing carries from one frame to the next but the grid: the next word's measurement places the next frame afresh,
+ * and the held hunt behind a frame reads at the loop's offset up to the next word's look-ahead, and no further.
+ *
+ * The measurement is single-use (taken only at the look-ahead it was measured at) and holds only on the stream, span
+ * and centre its recording was armed on. The tracker reads at most ANCHOR_YSF_TRACK_SYMBOLS symbols, each the one after
+ * the last it read, on the stream, span and centre it was bound on; anything else ends it, as does a phase past
+ * ANCHOR_YSF_PHASE_REACH, a missing pair of samples around the instant, a verified terminator
+ * (dsd_symbol_end_ysf_transmission()) and the grid's own ends (an unheld hunt, a filter or input change, an interrupted
+ * read: dsd_symbol.c).
+ *
+ * The instant changes only the YSF decision. getSymbol() returns the window's reading as before, so every history,
+ * level ring, rail, clip, crossing, recording and the grid stay what they would be without it; the reading at the
+ * instant goes beside it (dsd_state::symbol_instant), mapped from the word's levels at the instant onto the slicer's
+ * thresholds, so that the dibit is decided as on thresholds fitted at the instant: the issue's "calibrated from the
+ * read it is decided with".
+ */
+
+/* The most the offset may stray from the grid's centre before the tracker ends: the read stays inside the span, and the
+   next word's move brings the centre back. A word places the instant within ANCHOR_INSTANT_REACH of its move
+   (anchor_instant_trusted()). */
+#define ANCHOR_YSF_PHASE_REACH   1.5
+/* Symbols a word's instant is read for: its look-ahead, the rest of the frame and the held hunt up to the symbol before
+   the next word's look-ahead. */
+#define ANCHOR_YSF_TRACK_SYMBOLS ANCHOR_YSF_FRAME_SYMBOLS
+/* The loop's gain: a step of mu times the timing error each symbol, about 25 symbols to follow a step and a lag of
+   0.02 samples at 100 ppm (measured best across 0 to +-100 ppm and 9 to 40 dB S/N). */
+#define ANCHOR_YSF_LOOP_GAIN     0.04
+/* The level, in dibit levels, the slicer's inner/outer threshold stands for: 5/8 of the outer level 3
+   (dsd_engine_slicer_thresholds_refresh()). */
+#define ANCHOR_YSF_MID_LEVEL     1.875
+
+static void
+anchor_ysf_end(dsd_symbol_anchor* anchor) {
+    anchor->ysf.bound = 0;
+    anchor->ysf.ahead = 0;
+}
+
+void
+dsd_symbol_anchor_ysf_end(dsd_symbol_anchor* anchor) {
+    anchor_ysf_end(anchor);
+}
+
+/* Takes a measurement made at this symbol (its word's look-ahead) and binds the tracker to it when @p may_bind and it
+   places an instant; any other expires here. The tracker of the frame before ends at the look-ahead whatever the new
+   word does. */
+static void
+anchor_ysf_settle(const dsd_state* state, dsd_symbol_anchor* anchor, int may_bind) {
+    anchor_ysf_meas* m = &anchor->ysf_meas;
+    if (m->state == ANCHOR_YSF_MEAS_NONE) {
+        return;
+    }
+    const int placed = m->state == ANCHOR_YSF_MEAS_PLACED;
+    /* Only the look-ahead the word was measured at takes it: the anchor's count stops with its recording, the symbol
+       count does not (a look-ahead read under another mode leaves it to expire at the next YSF symbol). */
+    const int fresh = m->at == anchor->symbol_total && (uint32_t)state->symbolcnt == anchor->sync_lookahead;
+    m->state = ANCHOR_YSF_MEAS_NONE;
+    anchor_ysf_end(anchor);
+    /* A usable fit reads the word with the polarity its dibits name (a positive gain), on the stream and at the centre
+       the recording was armed on, the centre unchanged through it. */
+    if (!fresh || !placed || !may_bind || !anchor_move_stamp_holds(state, &anchor->arm_stamp)
+        || !anchor_move_stamp_holds(state, &anchor->sync_stamp) || anchor->arm_centre_moved
+        || state->symbolCenter != anchor->arm_centre || !(m->gain > 1e-9)) {
+        return;
+    }
+    anchor_ysf_track* t = &anchor->ysf;
+    const dsd_matched_filter_seam* seam = &state->matched_filter;
+    const int taps = seam->kind == (int)DSD_SPS_FILTER_DMR
+                         ? dsd_sps_filter_copy_taps(DSD_SPS_FILTER_DMR, seam->sps, t->taps, DSD_SPS_FILTER_MAX_TAPS)
+                         : 0;
+    if (taps <= 0 || (taps & 1) == 0 || taps / 2 != seam->delay) {
+        return;
+    }
+    t->half = taps / 2;
+    t->steady_clock = seam->steady_clock;
+    t->bound = 1;
+    t->phi = m->offset;
+    t->ahead = 1;
+    t->slip = m->slip;
+    t->gain = m->gain;
+    t->level = m->level;
+    t->next = (uint32_t)state->symbolcnt;
+    t->reads = 0U;
+    t->stamp = anchor_move_stamp_now(state);
+    t->centre = state->symbolCenter;
+}
+
+/* Matched-filter outputs the read takes: the two either side of the instant and one beyond each, for the slope. */
+#define ANCHOR_YSF_OUTPUTS 4
+
+/* Where in the seam's raw ring the samples for the matched filter's outputs at span indices @p first .. @p first +
+   @p count - 1 of the symbol just read begin, oldest first (its last sample, span - 1, is the seam's newest raw sample);
+   -1 when the history does not hold every sample they need from the current stream. */
+static int
+anchor_ysf_outputs_start(const anchor_ysf_track* t, const dsd_matched_filter_seam* seam, int span, int first,
+                         int count) {
+    const int taps = (2 * t->half) + 1;
+    const int newest = span - (first + count - 1); /* samples behind the newest raw sample, 1: the newest */
+    const int oldest = span - first + taps - 1;
+    if (t->half < 0 || taps > DSD_SPS_FILTER_MAX_TAPS || count < 1 || count > ANCHOR_YSF_OUTPUTS || newest < 1
+        || oldest > seam->raw_since_change || oldest > seam->raw_count || oldest > DSD_MATCHED_FILTER_HISTORY
+        || seam->raw_head < 0 || seam->raw_head >= DSD_MATCHED_FILTER_HISTORY) {
+        return -1;
+    }
+    const int start = seam->raw_head - oldest;
+    return start < 0 ? start + DSD_MATCHED_FILTER_HISTORY : start;
+}
+
+/* One matched-filter output from the raw ring position @p at (0 .. DSD_MATCHED_FILTER_HISTORY - 1) on, as the live
+   filter computes it (dsd_filters.c apply_sps_fir(): the same taps, oldest sample's first, summed in float in that
+   order), over the ring's two runs either side of its wrap. */
+static float
+anchor_ysf_dot(const anchor_ysf_track* t, const float* raw, int at) {
+    const int taps = (2 * t->half) + 1;
+    const int run = DSD_MATCHED_FILTER_HISTORY - at < taps ? DSD_MATCHED_FILTER_HISTORY - at : taps;
+    float acc = 0.0f;
+    for (int k = 0; k < run; k++) {
+        acc += t->taps[k] * raw[at + k];
+    }
+    for (int k = run; k < taps; k++) {
+        acc += t->taps[k] * raw[k - run];
+    }
+    return acc;
+}
+
+/* The matched filter's outputs at span indices @p first .. @p first + @p count - 1 of the symbol just read, refiltered
+   from the seam's raw history. Returns 0 when the history does not hold every sample they need from the current
+   stream. */
+static int
+anchor_ysf_outputs(const anchor_ysf_track* t, const dsd_matched_filter_seam* seam, int span, int first, int count,
+                   float* out) {
+    const int start = anchor_ysf_outputs_start(t, seam, span, first, count);
+    if (start < 0) {
+        return 0;
+    }
+    for (int c = 0; c < count; c++) {
+        const int at = (start + c) % DSD_MATCHED_FILTER_HISTORY;
+        out[c] = anchor_ysf_dot(t, seam->raw, at);
+    }
+    return 1;
+}
+
+/* The dibit level a reading in dibit levels lies nearest. */
+static double
+anchor_ysf_slice(double x) {
+    return x > 2.0 ? 3.0 : (x > 0.0 ? 1.0 : (x > -2.0 ? -1.0 : -3.0));
+}
+
+/* A reading @p u in dibit levels onto the slicer's thresholds: 0 onto the centre, +-ANCHOR_YSF_MID_LEVEL onto the
+   inner/outer thresholds, so digitize() cuts it where it cuts a reading on thresholds fitted to it, and clipped to the
+   rails inside a frame as the sync clip clips the samples. Returns 0 when the thresholds are not in order. */
+static int
+anchor_ysf_map(const dsd_state* state, int have_sync, double u, double* out) {
+    const double centre = (double)state->center;
+    const double above = (double)state->umid - centre;
+    const double below = centre - (double)state->lmid;
+    if (!(above > 0.0) || !(below > 0.0)) {
+        return 0;
+    }
+    double mapped = centre + (u * ((u >= 0.0 ? above : below) / ANCHOR_YSF_MID_LEVEL));
+    if (have_sync == 1) {
+        mapped = mapped > (double)state->max ? (double)state->max
+                                             : (mapped < (double)state->min ? (double)state->min : mapped);
+    }
+    *out = mapped;
+    return 1;
+}
+
+/* Whether the bound tracker reads this symbol: the one after the last it read, inside its window, at the span and
+   centre and on the stream and steady seam it was bound on. */
+static int
+anchor_ysf_reads(const anchor_ysf_track* t, const dsd_state* state, int span) {
+    const dsd_matched_filter_seam* seam = &state->matched_filter;
+    return (uint32_t)state->symbolcnt == t->next && t->reads < ANCHOR_YSF_TRACK_SYMBOLS && span == DSD_YSF_REREAD_SPS
+           && state->symbolCenter == t->centre && anchor_move_stamp_holds(state, &t->stamp)
+           && seam->kind == (int)DSD_SPS_FILTER_DMR && seam->replay == 0 && seam->steady_clock == t->steady_clock;
+}
+
+/* The loop's step after a symbol read @p v (@p u in dibit levels) at @p frac between the outputs @p y (at lo - 1 ..
+   lo + 2; @p count of them): the miss against the level the reading slices to, times the slope a sample either side,
+   over the gain squared. None without the outer pair. The look-ahead's queued move applies after it. */
+static void
+anchor_ysf_step(anchor_ysf_track* t, const float* y, int count, double frac, double v, double u) {
+    if (count == ANCHOR_YSF_OUTPUTS) {
+        const double g = t->gain;
+        const double early = ((1.0 - frac) * (double)y[0]) + (frac * (double)y[1]);
+        const double late = ((1.0 - frac) * (double)y[2]) + (frac * (double)y[3]);
+        const double miss = v - (t->level + (g * anchor_ysf_slice(u)));
+        t->phi -= ANCHOR_YSF_LOOP_GAIN * miss * 0.5 * (late - early) / (g * g);
+    }
+    if (t->ahead) {
+        /* The look-ahead was read on the grid the word was; the queued move applies from the next symbol. */
+        t->phi -= (double)t->slip;
+        t->ahead = 0;
+    }
+    t->next++;
+    t->reads++;
+}
+
+int
+dsd_symbol_anchor_ysf_read(dsd_symbol_anchor* anchor, const dsd_state* state, int have_sync, int span, int may_bind,
+                           float* out_symbol) {
+    anchor_ysf_settle(state, anchor, may_bind);
+    anchor_ysf_track* t = &anchor->ysf;
+    if (!t->bound) {
+        return 0;
+    }
+    const double at = (double)state->symbolCenter + t->phi;
+    const double lo_f = floor(at);
+    /* The outputs at lo - 1 .. lo + 2; the last only when the symbol reached it (a missing slope pair holds the
+       offset for this symbol, a missing pair around the instant ends the tracker). */
+    float y[ANCHOR_YSF_OUTPUTS] = {0.0f, 0.0f, 0.0f, 0.0f};
+    const int in_span = lo_f > -(double)span && lo_f < (double)span;
+    const int lo = in_span ? (int)lo_f : 0;
+    const int count = lo + 2 <= span - 1 ? ANCHOR_YSF_OUTPUTS : ANCHOR_YSF_OUTPUTS - 1;
+    double mapped = 0.0;
+    const double frac = at - lo_f;
+    double v = 0.0;
+    double u = 0.0;
+    int ok = may_bind && in_span && anchor_ysf_reads(t, state, span)
+             && anchor_ysf_outputs(t, &state->matched_filter, span, lo - 1, count, y);
+    if (ok) {
+        v = ((1.0 - frac) * (double)y[1]) + (frac * (double)y[2]);
+        u = (v - t->level) / t->gain;
+        ok = anchor_ysf_map(state, have_sync, u, &mapped);
+    }
+    if (!ok) {
+        anchor_ysf_end(anchor);
+        return 0;
+    }
+    anchor_ysf_step(t, y, count, frac, v, u);
+    *out_symbol = (float)mapped;
+    if (fabs(t->phi) > ANCHOR_YSF_PHASE_REACH) {
+        /* The next symbol would read too far from the centre; this one was in reach. */
+        anchor_ysf_end(anchor);
+    }
+    return 1;
+}
+
+void
+dsd_symbol_ysf_note_accept(const dsd_state* state, int tolerant) {
+    dsd_symbol_anchor* anchor =
+        state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
+    if (anchor != NULL) {
+        anchor->ysf_tolerant = tolerant != 0;
+    }
+}
+
+void
+dsd_symbol_end_ysf_transmission(const dsd_state* state) {
+    dsd_symbol_anchor* anchor =
+        state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
+    if (anchor != NULL) {
+        anchor_ysf_end(anchor);
+    }
 }
 
 /* The raw sample @p back samples behind the newest the seam holds (1: the newest). */
@@ -1063,7 +1643,21 @@ anchor_note_hunt_word(dsd_state* state, const anchor_hunt_word* word, const char
     if (slip != 0) {
         (void)anchor_queue_raw_slip(state, slip);
     }
+    {
+        dsd_symbol_anchor* raw_anchor = dsd_symbol_anchor_get(state);
+        if (raw_anchor != NULL) {
+            anchor_ysf_end(raw_anchor);
+        }
+    }
     return 1;
+}
+
+/* Issue #1035: the word being named was read into the recording a YSF frame's hunt arm started while holding the
+   grid, and accepted exactly. */
+static int
+anchor_word_held_ysf(const dsd_symbol_anchor* anchor) {
+    return anchor->armed && anchor->holds_grid && anchor->hold_family == ANCHOR_FAMILY_YSF && anchor->ysf_arm
+           && !anchor->ysf_tolerant;
 }
 
 /* Names the word for a measurement, measured as @p measure (anchor_measure_kind) says. */
@@ -1085,14 +1679,19 @@ anchor_note_sync(const dsd_state* state, const char* sync_dibits, int count, int
                          && anchor->symbol_total == (uint64_t)count + 1U
                          && anchor_stream_stamp_holds(state, &anchor->unwalk_stamp)
                          && state->matched_filter.steady_clock == anchor->unwalk_steady_clock;
+    const int held_ysf = anchor_word_held_ysf(anchor);
     anchor->raw_mark = 0;
     anchor->unwalk_bound = 0;
     anchor->ysf_arm = 0;
     if (!anchor->armed || anchor->symbol_total < (uint64_t)count) {
         /* The word was read on a grid the hunt timed, not on one a measured word placed. */
         anchor->placed = 0;
+        anchor->sync_held_ysf = 0;
         return;
     }
+    anchor->sync_held_ysf = held_ysf;
+    anchor->sync_stamp = anchor_move_stamp_now(state);
+    anchor->sync_lookahead = (uint32_t)state->symbolcnt;
     DSD_MEMCPY(anchor->sync, sync_dibits, (size_t)count);
     anchor->sync_count = count;
     anchor->sync_measure = unwalked ? ANCHOR_MEASURE_UNWALKED : measure;
@@ -1152,6 +1751,11 @@ static int
 anchor_ysf_raw_domain(const dsd_opts* opts, const dsd_state* state) {
     return state->rf_mod == 0 && state->samplesPerSymbol == ANCHOR_YSF_RAW_SPS
            && anchor_stream_rate_hz(opts) == (long)ANCHOR_YSF_RAW_SPS * ANCHOR_YSF_SYMBOL_RATE_HZ;
+}
+
+int
+dsd_symbol_anchor_ysf_domain(const dsd_opts* opts, const dsd_state* state) {
+    return opts != NULL && state != NULL && anchor_ysf_raw_domain(opts, state);
 }
 
 static void

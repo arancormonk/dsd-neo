@@ -596,6 +596,16 @@ enum {
 #define P25_MAX_LEN (64 + P25_WORD + P25_TAIL)
 #define P25_MAX_SPS 24
 
+/* Issue #1035: with g_arm_held the word is read into a recording a YSF frame armed while holding the grid (as ysf.c
+   arms its next word's), not a plain one; after the look-ahead g_meas_* hold the YSF measurement it left (0 none, 1
+   placed, 2 refused), its instant and its move. */
+static int g_arm_held;
+/* Samples the look-ahead symbol (the one after the word) takes beyond its span, as a move queued for it would. */
+static int g_lookahead_shift;
+static int g_meas_state;
+static double g_meas_offset;
+static int g_meas_slip;
+
 static int
 run_p25_word(const p25_word_case* c) {
     const char* word = c->word != NULL ? c->word : P25P1_SYNC;
@@ -615,7 +625,7 @@ run_p25_word(const p25_word_case* c) {
             accum -= c->den;
         }
         const int w = k - c->lead;
-        shifts[k] = (w > 0 && w < len) ? c->walk[w] - c->walk[w - 1] : 0;
+        shifts[k] = (w > 0 && w < len) ? c->walk[w] - c->walk[w - 1] : (w == len ? g_lookahead_shift : 0);
         dibits[k] = (w >= 0 && w < len) ? word[w] : (char)('0' + (int)((noise() + 0.5) * 3.999));
     }
     /* The grid without the walk, ending at the word's last centre (a span's centre is (span - 1) / 2 into it), where
@@ -659,7 +669,12 @@ run_p25_word(const p25_word_case* c) {
     assert(state != NULL);
     state->rtl_ctx = FAKE_RTL_CTX; /* the radio's stream: the move cap is timed for its rate */
     state->lastsynctype = c->lastsynctype;
-    dsd_symbol_arm_sync_anchor(state);
+    if (g_arm_held) {
+        dsd_symbol_anchor_test_place_grid(state);
+        dsd_symbol_arm_hunt_sync_anchor(state);
+    } else {
+        dsd_symbol_arm_sync_anchor(state);
+    }
     dsd_symbol_anchor* anchor = DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR);
     assert(anchor != NULL);
     int n = 0;
@@ -680,6 +695,7 @@ run_p25_word(const p25_word_case* c) {
             }
         }
         if (k == last + 1) {
+            g_meas_state = dsd_symbol_anchor_test_ysf_measurement(state, &g_meas_offset, &g_meas_slip);
             slip = dsd_symbol_anchor_test_placed(state) ? dsd_symbol_anchor_take_slip(anchor, state) : 99;
         }
     }
@@ -1186,6 +1202,104 @@ test_p25_marked_word_declines(void) {
     }
 }
 
+/* Issue #1035. A held YSF word on a grid nothing walked places the sub-sample instant its symbols sit at: the level fit
+   of its samples puts it within 0.02 samples of the truth, where the crossings the grid moves by are up to half a
+   sample out, and the move queued with it is the one the measurement returns; at 48 kHz, either polarity, offsets up
+   to the move cap. The same word read into a plain recording (not held), named as P25, DMR, NXDN or M17 name theirs, or
+   read at spans the rate alternates (50 kHz) leaves a refused measurement, which ends the tracker of the frame before
+   it and places nothing. */
+static void
+test_ysf_held_word_places_its_instant(void) {
+    static const double k_offsets[] = {-1.6, -1.25, -0.45, -0.2, 0.0, 0.3, 0.45, 0.8, 1.3, 1.7};
+    for (size_t o = 0; o < sizeof(k_offsets) / sizeof(k_offsets[0]); o++) {
+        for (int polarity = -1; polarity <= 1; polarity += 2) {
+            p25_word_case c = {10,
+                               0,
+                               0,
+                               0.0,
+                               0,
+                               k_offsets[o],
+                               (double)polarity,
+                               DSD_SYNC_YSF_POS,
+                               1,
+                               k_no_walk,
+                               WORD_NAMED_WALKED,
+                               FUSION_SYNC_DIBITS};
+            const uint64_t seed = g_rng;
+            g_arm_held = 1;
+            const int slip = run_p25_word(&c);
+            if (g_meas_state != 1 || fabs(g_meas_offset - k_offsets[o]) > 0.02) {
+                DSD_FPRINTF(stderr, "YSF instant, offset %.2f polarity %d: measurement %d at %.3f, move %d (%d)\n",
+                            k_offsets[o], polarity, g_meas_state, g_meas_offset, g_meas_slip, slip);
+            }
+            assert(g_meas_state == 1);
+            assert(fabs(g_meas_offset - k_offsets[o]) <= 0.02);
+            assert(g_meas_slip == slip);
+            assert(fabs(g_meas_offset - (double)slip) <= 1.0);
+
+            /* Not held, or another protocol's way of naming its word: refused. */
+            for (int namer = WORD_NAMED_P25; namer <= WORD_NAMED_WALKED; namer++) {
+                c.namer = namer;
+                g_arm_held = namer != WORD_NAMED_WALKED;
+                g_rng = seed;
+                (void)run_p25_word(&c);
+                assert(g_meas_state == 2);
+            }
+            c.namer = WORD_NAMED_WALKED;
+        }
+    }
+
+    /* A look-ahead that took a sample more or fewer than its span (a move applied to it) reads the frame's first symbol
+       off the grid the word was measured on: refused, where the same word with an unshifted look-ahead places. */
+    for (int shift = -1; shift <= 1; shift++) {
+        const p25_word_case c = {
+            10, 0, 0, 0.0, 0, 0.3, 1.0, DSD_SYNC_YSF_POS, 1, k_no_walk, WORD_NAMED_WALKED, FUSION_SYNC_DIBITS};
+        g_arm_held = 1;
+        g_lookahead_shift = shift;
+        (void)run_p25_word(&c);
+        assert(g_meas_state == (shift == 0 ? 1 : 2));
+    }
+    g_lookahead_shift = 0;
+
+    /* 50 kHz: spans of 10 and 11 alternate across the word. */
+    for (int offset = -1; offset <= 1; offset++) {
+        const p25_word_case c = {10,
+                                 2000,
+                                 4800,
+                                 0.0,
+                                 0,
+                                 (double)offset + 0.3,
+                                 1.0,
+                                 DSD_SYNC_YSF_POS,
+                                 1,
+                                 k_no_walk,
+                                 WORD_NAMED_WALKED,
+                                 FUSION_SYNC_DIBITS};
+        g_arm_held = 1;
+        (void)run_p25_word(&c);
+        assert(g_meas_state == 2);
+    }
+    g_arm_held = 0;
+}
+
+/* Issue #1035. The trust rule on the readings alone, at 48 kHz where the move is capped at two samples: both readings
+   must ask for the same move the cap did not cut, lie within a quarter sample of each other and within half a sample
+   of the move, and the level fit within a sample of it. A pair the cap brings to the same move (2.56 asks for three,
+   2.49 for two) places nothing, either way round. */
+static void
+test_ysf_instant_trust_rule(void) {
+    assert(dsd_symbol_anchor_test_instant_trusted(1.20, 1.10, 1.15) == 1);
+    assert(dsd_symbol_anchor_test_instant_trusted(-0.30, -0.20, -0.25) == 1);
+    assert(dsd_symbol_anchor_test_instant_trusted(2.40, 2.30, 2.35) == 1);
+    assert(dsd_symbol_anchor_test_instant_trusted(1.40, 1.30, 0.05) == 1); /* the fit 0.95 off the move */
+    assert(dsd_symbol_anchor_test_instant_trusted(2.564, 2.493, 2.45) == 0);
+    assert(dsd_symbol_anchor_test_instant_trusted(2.493, 2.564, 2.45) == 0);
+    assert(dsd_symbol_anchor_test_instant_trusted(2.80, 2.70, 2.75) == 0);
+    assert(dsd_symbol_anchor_test_instant_trusted(0.60, 0.40, 0.50) == 0); /* the readings ask for 1 and 0 */
+    assert(dsd_symbol_anchor_test_instant_trusted(1.30, 1.00, 1.15) == 0); /* more than a quarter apart */
+    assert(dsd_symbol_anchor_test_instant_trusted(0.10, 0.05, 1.20) == 0); /* the fit more than a sample off */
+}
+
 int
 main(void) {
     test_measures_whole_and_fractional_offsets();
@@ -1214,6 +1328,8 @@ main(void) {
     test_move_cap_follows_the_rate();
     /* After it, for the same reason: its frames' random symbols come from the same sequence. */
     test_ysf_word_moves_as_far_as_both_readings_agree();
+    test_ysf_held_word_places_its_instant();
+    test_ysf_instant_trust_rule();
     printf("symbol anchor: OK\n");
     return 0;
 }

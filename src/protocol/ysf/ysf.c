@@ -1277,6 +1277,9 @@ processYSF(dsd_opts* opts, dsd_state* state) {
     ysf_end_call_lifecycle(opts, state, &info);
     /* A payload a carrier boundary cut ends nowhere near the next word: the hunt resumes inside the new carrier. */
     ysf_arm_next_sync_anchor(state, payload_read && !ysf_carrier_left(state, &info));
+    if (info.err == 0 && info.fi == 2U) {
+        dsd_symbol_end_ysf_transmission(state);
+    }
 
     DSD_FPRINTF(stderr, "%s", KNRM);
     DSD_FPRINTF(stderr, "\n");

@@ -1167,10 +1167,17 @@ test_end_pattern_at_the_hand_back_position(void) {
         assert(mbe_frame_calls == DSTAR_VOICE_FRAMES);
         assert_ended_at(&state, after ? slot + 48 : slot + 24, 0U);
     }
+}
 
-    /* Ending on the frame with wrong bits (issue #1124): up to three anywhere in the 48, in the voice frame's half, the
-       frame's half or both, end the call there. A fourth leaves no end on the frame: nothing ends at its 24th
-       symbol. */
+/* Ending on the frame with wrong bits (issue #1124): up to three anywhere in the 48, in the voice frame's half, the
+ * frame's half or both, end the call there. A fourth leaves no end on the frame: nothing ends at its 24th symbol. */
+static void
+test_wrong_bits_in_an_end_on_the_hand_back_frame(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    const int slot = DSTAR_SUPERFRAME_DIBITS;
+
+    DSD_MEMSET(&opts, 0, sizeof(opts));
     /* The last three make bits 11 to 34 a header's sync word, which ends on the slot's 11th symbol: the end, still
        within its three bits there, is read out and ends the call. */
     static const int on_slot_flips[7][4] = {
@@ -1200,9 +1207,17 @@ test_end_pattern_at_the_hand_back_position(void) {
         assert(call_end_calls == 0);
         assert(stream_pos != slot + 24 || hand_back_calls == 1);
     }
+}
 
-    /* The first half, then a second half with four bits wrong, the fourth its last: all 48 read go back. The fourth
-       earlier, at its 6th bit: 30. A slot read that far expects no word: its place is behind what was read. */
+/* The first half, then a second half with four bits wrong, the fourth its last: all 48 read go back. The fourth
+ * earlier, at its 6th bit: 30. A slot read that far expects no word: its place is behind what was read. */
+static void
+test_wrong_second_half_after_the_hand_back_frame(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    const int slot = DSTAR_SUPERFRAME_DIBITS;
+
+    DSD_MEMSET(&opts, 0, sizeof(opts));
     static const int flips[2][4] = {{44, 45, 46, 47}, {26, 27, 28, 29}};
     static const int back[2] = {48, 30};
     for (int f = 0; f < 2; f++) {
@@ -2394,6 +2409,8 @@ main(void) {
     test_end_pattern_within_three_bits_ends_the_call();
     test_end_pattern_ends_the_call_behind_a_header();
     test_end_pattern_at_the_hand_back_position();
+    test_wrong_bits_in_an_end_on_the_hand_back_frame();
+    test_wrong_second_half_after_the_hand_back_frame();
     test_header_led_read_split_by_a_carrier_boundary_drops_what_follows();
     test_end_pattern_within_three_bits_ends_the_call_behind_a_header();
     test_slot_read_says_where_the_next_word_ends();

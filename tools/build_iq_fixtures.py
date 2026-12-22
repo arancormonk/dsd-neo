@@ -793,6 +793,13 @@ DSTAR_INTERLEAVE_COLUMN = (
 # frame itself was read where the crossing loop left the grid (45 symbol errors) until its word was measured on the
 # matched filter's raw history (issue #1034). It carries <name>.dibits as the NXDN fixtures do.
 #
+# ysf_subsample_synth (issues #938, #1035) is twelve clean V/D mode 2 frames of the same generator whose symbols sit
+# YSF_SUBSAMPLE_DELAY samples after the 48 kHz sample grid (the shaping filter's response carries the delay), with
+# 50 ms of unmodulated carrier either side and seeded receiver noise 30 dB below the carrier over all of it. Read on
+# whole samples, with the eye between two samples, inner symbols between opposite outer ones read as outer in most of
+# the frames after the first two, which are read before a held sync word places the sub-sample instant. It carries
+# <name>.dibits.
+#
 # name, generator, symbol rate, frames, outer deviation Hz
 SLICER_SYNTH_AMPLITUDE = 0.5  # the carrier's magnitude at full scale 1.0: clear of the RF Level HOT advisory
 SLICER_SYNTH = [
@@ -800,6 +807,7 @@ SLICER_SYNTH = [
     ("nxdn48_synth", "nxdn", 2400, 50, 1050.0),
     ("ysf_synth", "ysf", 4800, 20, 2700.0),
     ("ysf_acquire_synth", "ysf_acquire", 4800, 5, 2700.0),
+    ("ysf_subsample_synth", "ysf_subsample", 4800, 12, 2700.0),
 ]
 YSF_ACQUIRE_SEED = 901
 YSF_ACQUIRE_HOLD_S = 0.05
@@ -873,6 +881,33 @@ NXDN48_RESET_NAME = "nxdn48_reset_synth"
 NXDN48_RESET_DATA = "nxdn48_synth"
 NXDN48_RESET_AT_FRAME = 1
 NXDN48_FRAME_SYMBOLS = 192
+YSF_SUBSAMPLE_SEED = 905
+YSF_SUBSAMPLE_DELAY = 0.5
+YSF_SUBSAMPLE_CNR_DB = 30.0
+YSF_SUBSAMPLE_NOISE_SEED = 7902
+#
+# ysf_drift_synth and ysf_b2b_synth (issue #1035) are YSF transmissions on a transmitter symbol clock off the 48 kHz
+# grid's, rendered at each symbol's own time (ysf_timed_samples(): the root-raised-cosine pulse, roll-off 0.2, of every
+# symbol at its centre), with YSF_ACQUIRE_HOLD_S of unmodulated carrier either side and seeded receiver noise
+# YSF_SUBSAMPLE_CNR_DB below the carrier over all of it. ysf_drift_synth is YSF_DRIFT_FRAMES V/D mode 2 frames whose
+# clock runs YSF_DRIFT_PPM slow (its symbols drift 0.38 samples a frame later), from YSF_DRIFT_DELAY samples after the
+# grid: a reading held at a word's instant ends each frame a third of a sample off. ysf_b2b_synth is two transmissions
+# back to back with no gap, each a header (FI 0), YSF_B2B_FRAMES V/D mode 2 frames and a terminator (FI 2), the first on
+# a clock YSF_B2B_PPM slow from YSF_B2B_DELAYS[0], the second YSF_B2B_PPM fast from YSF_B2B_DELAYS[1] samples after
+# where the first ended: the second is read from its header on at its own words' instants, never the first's. Both
+# carry <name>.dibits, one line per transmission.
+YSF_DRIFT_NAME = "ysf_drift_synth"
+YSF_DRIFT_FRAMES = 12
+YSF_DRIFT_PPM = 80.0
+YSF_DRIFT_DELAY = 0.25
+YSF_DRIFT_SEED = 1035
+YSF_DRIFT_NOISE_SEED = 71035
+YSF_B2B_NAME = "ysf_b2b_synth"
+YSF_B2B_FRAMES = 6
+YSF_B2B_PPM = 60.0
+YSF_B2B_DELAYS = (0.0, 1.25)
+YSF_B2B_SEED = 1036
+YSF_B2B_NOISE_SEED = 71036
 M17_SYNTH_DST = "N0CALL"
 M17_SYNTH_SRC = "LSF-FIRST"
 M17_SYNTH_TYPE = 0x0005  # stream, voice, no encryption, CAN 0
@@ -2681,6 +2716,120 @@ def build_ysf_reacquire_synth(out_dir):
     return written
 
 
+def delayed_response(response, delay_samples):
+    """response(f) delayed by @p delay_samples at SAMPLE_RATE_HZ: a linear phase, so its taps stay real."""
+    return lambda freqs: response(freqs) * np.exp(-2j * math.pi * freqs * delay_samples / SAMPLE_RATE_HZ)
+
+
+def ysf_subsample_noise(samples):
+    """ysf_subsample_synth's carrier either side of the frames, and seeded receiver noise over all of it."""
+    hold = int(YSF_ACQUIRE_HOLD_S * SAMPLE_RATE_HZ)
+    samples = np.concatenate([np.full(hold, samples[0]), samples, np.full(hold, samples[-1])])
+    sigma = abs(samples[0]) * 10 ** (-YSF_SUBSAMPLE_CNR_DB / 20.0) / math.sqrt(2.0)
+    rng = np.random.default_rng(YSF_SUBSAMPLE_NOISE_SEED)
+    return samples + sigma * (rng.standard_normal(len(samples)) + 1j * rng.standard_normal(len(samples)))
+
+
+def rrc_pulse(t, alpha):
+    """The root-raised-cosine pulse of roll-off alpha at t symbols from its centre, its integral 1 (a level held across
+    symbols comes out at its own value)."""
+    t = np.asarray(t, dtype=np.float64)
+    out = np.empty_like(t)
+    centre = np.abs(t) < 1e-9
+    edge = np.abs(np.abs(t) - 1.0 / (4.0 * alpha)) < 1e-9
+    rest = ~(centre | edge)
+    out[centre] = 1.0 - alpha + 4.0 * alpha / math.pi
+    out[edge] = (alpha / math.sqrt(2.0)) * (
+        (1.0 + 2.0 / math.pi) * math.sin(math.pi / (4.0 * alpha))
+        + (1.0 - 2.0 / math.pi) * math.cos(math.pi / (4.0 * alpha))
+    )
+    x = t[rest]
+    out[rest] = (np.sin(math.pi * x * (1.0 - alpha)) + 4.0 * alpha * x * np.cos(math.pi * x * (1.0 + alpha))) / (
+        math.pi * x * (1.0 - (4.0 * alpha * x) ** 2)
+    )
+    return out
+
+
+def ysf_timed_samples(segments, symbol_rate=4800, outer_hz=2700.0, alpha=0.2):
+    """FM baseband of YSF level runs back to back, each at its own symbol clock: segments are (levels, ppm, delay), the
+    run's symbols every SAMPLE_RATE_HZ / symbol_rate * (1 + ppm 1e-6) samples from delay samples after where the run
+    before ended (0 for the first), every symbol's pulse summed over SHAPER_SPAN_SYMBOLS either side."""
+    sps = SAMPLE_RATE_HZ // symbol_rate
+    centres = []
+    periods = []
+    flat = []
+    at = 0.0
+    for levels, ppm, delay in segments:
+        period = sps * (1.0 + ppm * 1e-6)
+        start = at + delay
+        centres.append(start + period * np.arange(len(levels)))
+        periods.append(np.full(len(levels), period))
+        flat.append(np.asarray(levels, dtype=np.float64))
+        at = start + period * len(levels)
+    centres = np.concatenate(centres)
+    periods = np.concatenate(periods)
+    flat = np.concatenate(flat)
+    count = int(math.ceil(at))
+    freq_hz = np.zeros(count)
+    for centre, period, level in zip(centres, periods, flat):
+        lo = max(0, int(math.floor(centre - SHAPER_SPAN_SYMBOLS * period)))
+        hi = min(count, int(math.ceil(centre + SHAPER_SPAN_SYMBOLS * period)) + 1)
+        n = np.arange(lo, hi, dtype=np.float64)
+        freq_hz[lo:hi] += level * rrc_pulse((n - centre) / period, alpha)
+    freq_hz *= outer_hz / 3.0
+    return np.exp(2j * math.pi * np.cumsum(freq_hz) / SAMPLE_RATE_HZ)
+
+
+def ysf_frame_levels(rng, fi, fn):
+    """One V/D mode 2 frame's levels (frame sync, FICH FI fi numbered fn, random payload from rng)."""
+    rest = ysf_fich_bits(fn, fi=fi) + rng.integers(0, 2, YSF_PAYLOAD_BITS).tolist()
+    return np.concatenate([bits_to_levels(msb_bits(YSF_FS, 40)), bits_to_levels(rest)])
+
+
+def ysf_timed_noise(samples, seed):
+    """YSF_ACQUIRE_HOLD_S of the carrier either side, and seeded receiver noise YSF_SUBSAMPLE_CNR_DB down over it all."""
+    hold = int(YSF_ACQUIRE_HOLD_S * SAMPLE_RATE_HZ)
+    samples = np.concatenate([np.full(hold, samples[0]), samples, np.full(hold, samples[-1])])
+    sigma = abs(samples[0]) * 10 ** (-YSF_SUBSAMPLE_CNR_DB / 20.0) / math.sqrt(2.0)
+    rng = np.random.default_rng(seed)
+    return samples + sigma * (rng.standard_normal(len(samples)) + 1j * rng.standard_normal(len(samples)))
+
+
+def build_ysf_timing_synth(out_dir):
+    """Write ysf_drift_synth and ysf_b2b_synth and their dibits (see YSF_DRIFT_NAME)."""
+    level_to_dibit = {level: dibit for dibit, level in DPMR_DIBIT_TO_LEVEL.items()}
+    rng = np.random.default_rng(YSF_DRIFT_SEED)
+    drift = [np.concatenate([ysf_frame_levels(rng, 1, (f + 1) % 8) for f in range(YSF_DRIFT_FRAMES)])]
+    rng = np.random.default_rng(YSF_B2B_SEED)
+    b2b = []
+    for _ in range(2):
+        frames = [ysf_frame_levels(rng, 0, 0)]
+        frames += [ysf_frame_levels(rng, 1, (f + 1) % 8) for f in range(YSF_B2B_FRAMES)]
+        frames.append(ysf_frame_levels(rng, 2, (YSF_B2B_FRAMES + 1) % 8))
+        b2b.append(np.concatenate(frames))
+    cases = [
+        (YSF_DRIFT_NAME, drift, [(drift[0], YSF_DRIFT_PPM, YSF_DRIFT_DELAY)], YSF_DRIFT_NOISE_SEED),
+        (
+            YSF_B2B_NAME,
+            b2b,
+            [(b2b[0], YSF_B2B_PPM, YSF_B2B_DELAYS[0]), (b2b[1], -YSF_B2B_PPM, YSF_B2B_DELAYS[1])],
+            YSF_B2B_NOISE_SEED,
+        ),
+    ]
+    total = 0
+    for name, transmissions, segments, seed in cases:
+        samples = ysf_timed_noise(SLICER_SYNTH_AMPLITUDE * ysf_timed_samples(segments), seed)
+        written = write_fixture(out_dir, name, samples, normalize=False)
+        lines = ["".join(str(level_to_dibit[float(level)]) for level in levels) for levels in transmissions]
+        text = "\n".join(lines) + "\n"
+        with open(os.path.join(out_dir, name + ".dibits"), "w", encoding="ascii", newline="\n") as handle:
+            handle.write(text)
+        written += len(text)
+        print(f"{name:28s} synth   {written // 1024:6d} KiB")
+        total += written
+    return total
+
+
 def build_slicer_synth(out_dir):
     """Write the clean NXDN and YSF generator fixtures (issue #834; see SLICER_SYNTH)."""
     level_to_dibit = {level: dibit for dibit, level in DPMR_DIBIT_TO_LEVEL.items()}
@@ -2692,14 +2841,19 @@ def build_slicer_synth(out_dir):
         elif generator == "ysf_acquire":
             levels = ysf_levels(frames, seed=YSF_ACQUIRE_SEED)
             response = rrc_response(0.2, symbol_rate)
+        elif generator == "ysf_subsample":
+            levels = ysf_levels(frames, seed=YSF_SUBSAMPLE_SEED)
+            response = delayed_response(rrc_response(0.2, symbol_rate), YSF_SUBSAMPLE_DELAY)
         else:
             levels = ysf_levels(frames)
             response = rrc_response(0.2, symbol_rate)
         samples = SLICER_SYNTH_AMPLITUDE * fm_from_levels(levels, symbol_rate, response, outer_hz)
         if generator == "ysf_acquire":
             samples = ysf_acquire_hold(samples)
+        elif generator == "ysf_subsample":
+            samples = ysf_subsample_noise(samples)
         written = write_fixture(out_dir, name, samples, normalize=False)
-        if generator in ("nxdn", "ysf_acquire"):
+        if generator in ("nxdn", "ysf_acquire", "ysf_subsample"):
             dibits = "".join(str(level_to_dibit[float(level)]) for level in levels)
             with open(os.path.join(out_dir, name + ".dibits"), "w", encoding="ascii", newline="\n") as handle:
                 handle.write(dibits + "\n")
@@ -4165,7 +4319,7 @@ def derived_fixture_names():
         + [DPMR_SYNTH_NAME]
         + [entry[0] for entry in M17_SYNTH]
         + [entry[0] for entry in SLICER_SYNTH]
-        + [YSF_REACQUIRE_NAME, YSF_HEADER_NAME]
+        + [YSF_REACQUIRE_NAME, YSF_HEADER_NAME, YSF_DRIFT_NAME, YSF_B2B_NAME]
         + [NXDN48_REACQUIRE_NAME, NXDN48_RESET_NAME]
         + [P25_NO_HDU_SYNTH_NAME]
         + [DSTAR_RESYNC_NAME]
@@ -4229,6 +4383,7 @@ def build_all_derived(out_dir, dmr_synth_gen, speech_synth_gen, cache):
     total += build_m17_synth(out_dir)
     total += build_slicer_synth(out_dir)
     total += build_ysf_reacquire_synth(out_dir)
+    total += build_ysf_timing_synth(out_dir)
     total += build_ysf_header_synth(out_dir)
     total += build_nxdn48_reacquire_synth(out_dir)
     total += build_nxdn48_reset_synth(out_dir)

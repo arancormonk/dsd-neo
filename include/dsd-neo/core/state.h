@@ -2020,6 +2020,12 @@ struct dsd_state {
     /* Set while the DSP sync anchor (state-ext slot 12, src/dsp/symbol_anchor.c) records or holds a move for the grid;
        the grid looks the anchor up only then. */
     uint8_t symbol_anchor_hot;
+    /* 1 when the YSF symbol getSymbol() just returned was also read at its sub-sample instant (issue #1035,
+       src/dsp/symbol_anchor.c "The YSF instant"): symbol_instant is that reading mapped onto the slicer's thresholds,
+       the value a frame's dibit is decided on (digitize()). The hunt's signs, every history and every level ring keep
+       the window's reading getSymbol() returned. getSymbol() clears it at every read. */
+    uint8_t symbol_instant_live;
+    float symbol_instant;
     uint32_t
         datascope_symbolcnt_mark; /* symbolcnt at the datascope's last refresh: the refresh never resets symbolcnt */
     int symbolc;

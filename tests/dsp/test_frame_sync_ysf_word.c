@@ -39,6 +39,7 @@
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_ext.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "frame_sync_dibit_stubs.h"
 #include "frame_sync_state_buffers.h"
 #include "frame_sync_test_support.h"
 #include "frame_sync_ysf_word.h"
@@ -465,11 +466,17 @@ test_tolerant_accept(void) {
     setup(&opts, &state);
     seam_word(state, 1.0, 0);
     rails_away(state);
+    assert(dsd_symbol_anchor_get(state) != NULL);
     assert(try_window(opts, state, NEAR_MISS) == DSD_SYNC_YSF_POS);
     assert(state->lastsynctype == DSD_SYNC_YSF_POS && opts->inverted_ysf == 0);
     /* A non-P25 accept withdraws the P25 timing proof; the slicer took the re-read's levels (about +-13500). */
     assert(g_proof_resets >= 1);
     assert(rails_from_reread(state));
+    /* Issue #1035: the anchor is told the word came through the tolerant match, which places no sub-sample instant; an
+       exact word after it clears that. */
+    assert(dsd_symbol_anchor_test_ysf_tolerant(state) == 1);
+    assert(try_window(opts, state, FUSION_SYNC) == DSD_SYNC_YSF_POS);
+    assert(dsd_symbol_anchor_test_ysf_tolerant(state) == 0);
     teardown(opts, state);
 
     /* Receiver noise under the same window: refused, nothing changed. */
@@ -721,9 +728,38 @@ test_tune_reconciled_by_an_earlier_matcher(void) {
     }
 }
 
+/* Issue #1035: the hunt slices on the window's reading, also for a symbol read at its sub-sample instant, and its
+   capture records that reading: the instant decides a frame's dibits only (the hunt's word, and with it the matcher a
+   word goes through and the calibration it takes, stay main's). */
+static void
+test_hunt_ignores_the_instant(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    setup(&opts, &state);
+    state->center = 150.0f;
+    opts->symbol_out_f = stdout; /* any open stream: the capture writer is a stub that keeps the record */
+    const float window[4] = {100.0f, -100.0f, 100.0f, -100.0f};
+    const float instant[4] = {100.0f, 200.0f, 200.0f, 100.0f};
+    for (int live = 0; live <= 1; live++) {
+        for (int i = 0; i < 4; i++) {
+            state->symbol_instant_live = (uint8_t)live;
+            state->symbol_instant = instant[i];
+            DSD_MEMSET(&g_frame_sync_capture_stub, 0, sizeof(g_frame_sync_capture_stub));
+            const int dibit = dsd_frame_sync_test_process_dibit_and_payload(opts, state, window[i]);
+            assert(dibit == (window[i] > 0.0f ? '1' : '3'));
+            assert(g_frame_sync_capture_stub.calls == 1);
+            assert(fabsf(g_frame_sync_capture_stub.symbol - window[i]) < 1e-6f);
+            assert(g_frame_sync_capture_stub.dibit == (window[i] > 0.0f ? 1 : 3));
+        }
+    }
+    opts->symbol_out_f = NULL;
+    teardown(opts, state);
+}
+
 int
 main(void) {
     test_sign_bits_and_near_miss();
+    test_hunt_ignores_the_instant();
     test_fit_levels();
     test_matches();
     test_noise_rereads_refused();

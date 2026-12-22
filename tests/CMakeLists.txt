@@ -2776,6 +2776,7 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
             -Wl,--wrap=processMbeFrameSoft
             -Wl,--wrap=mbe_processAmbe2450Dataf
             -Wl,--wrap=dsd_symbol_note_walked_sync_anchor
+            -Wl,--wrap=dsd_symbol_end_ysf_transmission
     )
     add_test(NAME YSF_DCH_DECODE COMMAND dsd-neo_test_ysf_dch_decode)
 
@@ -2812,6 +2813,7 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
             -Wl,--wrap=getDibitSoft
             -Wl,--wrap=mbe_processAmbe2450Dataf
             -Wl,--wrap=dsd_symbol_note_walked_sync_anchor
+            -Wl,--wrap=dsd_symbol_end_ysf_transmission
     )
     add_test(NAME YSF_MBE_CAPTURE COMMAND dsd-neo_test_ysf_mbe_capture)
 endif()
@@ -10211,6 +10213,47 @@ target_link_libraries(
 add_test(
     NAME DSP_SYMBOL_P25_C4FM_GRID
     COMMAND dsd-neo_test_symbol_p25_c4fm_grid
+)
+
+# YSF symbols read at their own sub-sample instant, following the symbol clock's drift (issue #1035), through getSymbol(),
+# the YSF matched filter and the hunt's crossing loop: phases, +-100 ppm, capped moves, state isolation, what ends the
+# tracker and what places an instant
+add_executable(
+    dsd-neo_test_symbol_ysf_subsample
+    dsp/test_symbol_ysf_subsample.c
+    ${PROJECT_SOURCE_DIR}/src/core/frames/dsd_dibit.c
+    test_support/frame_sync_dsp_stubs.c
+)
+if(DSD_HAS_RADIO)
+    target_compile_definitions(
+        dsd-neo_test_symbol_ysf_subsample
+        PRIVATE USE_RADIO
+    )
+endif()
+target_include_directories(
+    dsd-neo_test_symbol_ysf_subsample
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/dsp
+        ${LIBSNDFILE_INCLUDE_DIR}
+)
+target_compile_definitions(
+    dsd-neo_test_symbol_ysf_subsample
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+target_link_libraries(
+    dsd-neo_test_symbol_ysf_subsample
+    PRIVATE
+        dsd-neo_dsp_private_test_support
+        dsd-neo_test_audio_activity
+        dsd-neo_test_audio_sink
+        dsd-neo_test_support
+        ${DSD_NEO_TEST_MATH_LIB}
+        ${LIBSNDFILE_LIBRARIES}
+)
+add_test(
+    NAME DSP_SYMBOL_YSF_SUBSAMPLE
+    COMMAND dsd-neo_test_symbol_ysf_subsample
 )
 
 # The slicer levels a P25 Phase 1 C4FM unit is read with, through getSymbol(), the synced clip, use_symbol() and the
@@ -21310,6 +21353,10 @@ target_include_directories(
     dsd-neo_test_frame_sync_ysf_word
     PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/dsp
 )
+target_compile_definitions(
+    dsd-neo_test_frame_sync_ysf_word
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
 target_link_libraries(
     dsd-neo_test_frame_sync_ysf_word
     PRIVATE
@@ -27746,6 +27793,44 @@ if(DSD_HAS_RADIO)
             DECODE_IQ_YSF_HEADER
             PROPERTIES LABELS "iq-decode" TIMEOUT 120
         )
+        # Issue #1035: YSF symbols read at their own sub-sample instant, following the transmitter's symbol clock
+        # (tools/build_iq_fixtures.py SLICER_SYNTH and YSF_DRIFT_NAME): ysf_subsample_synth's symbols sit half a sample
+        # after the grid, ysf_drift_synth's run 80 ppm slow from a quarter sample after it. Read with the window, which
+        # the anchor moves in whole samples, 3 and 9 of the 10 frames checked read clean; read at the instant every one.
+        # A cold acquisition's first two frames are read before a held word places one; the last is checked too
+        # (--check-last: carrier follows it). ysf_b2b_synth is two transmissions back to back, the first 60 ppm slow,
+        # the second 60 ppm fast 1.25 samples after it; the second is checked from its header on, the frame a verified
+        # terminator leaves to its own word. Main reads 8 of the 14 frames clean, this build 12: the hunt, which slices
+        # on the window as main's does, misses the second's terminator word (main too), and one of the second's frames
+        # keeps one symbol error (12 of 14: --min-clean 0.85).
+        foreach(
+            _ysf_instant
+            "ysf_subsample_synth|10|2|1.0"
+            "ysf_drift_synth|10|2|1.0"
+            "ysf_b2b_synth|14|2,0|0.85"
+        )
+            string(REPLACE "|" ";" _ysf_fields "${_ysf_instant}")
+            list(GET _ysf_fields 0 _ysf_fixture)
+            list(GET _ysf_fields 1 _ysf_frames)
+            list(GET _ysf_fields 2 _ysf_skip)
+            list(GET _ysf_fields 3 _ysf_clean)
+            string(TOUPPER "${_ysf_fixture}" _ysf_name)
+            add_test(
+                NAME DECODE_IQ_${_ysf_name}_SYMBOLS
+                COMMAND
+                    ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/symbol_capture_check.py
+                    $<TARGET_FILE:dsd-neo>
+                    ${_DSD_NEO_IQ_FIXTURE_DIR}/${_ysf_fixture}.iq.json
+                    --mode=-fy --frame 480 --sync 20 --skip-frames ${_ysf_skip}
+                    --check-last --min-clean ${_ysf_clean} --expect-frames
+                    ${_ysf_frames}
+            )
+            set_tests_properties(
+                DECODE_IQ_${_ysf_name}_SYMBOLS
+                PROPERTIES LABELS "iq-decode" TIMEOUT 120
+            )
+        endforeach()
     endif()
     # Issue #1056: the off-air YSF clip with its driver-overflow gap (ysf_gap). A word read into the recording the frame
     # before it armed, a few signs off on the held grid, is taken when its re-read reads it in all four levels: 47
@@ -28680,7 +28765,8 @@ if(DSD_HAS_RADIO)
     # than 3 dB under and 6 dB over -20 dBFS, and in either case within 10 dB of it (speech_level_check.cmake). Over: a
     # reception from a talker not heard before opens at +8 dB, and until its estimate is established its loudest frames
     # are held at -12 dBFS, so a short excerpt of a loud talker reads over the target. docs/testing.md lists each
-    # excerpt's speech. Measured (auto, at -g 1): dstar -16.39 (-17.28), ysf -18.93 (-38.23), m17 -17.28 (-21.63),
+    # excerpt's speech. Measured (auto, at -g 1): dstar -16.39 (-17.28), ysf -19.68 (-37.93; since issue #1035 its frames
+    # are read at their own sub-sample instant, and their voice decodes 0.75 dB lower), m17 -17.28 (-21.63),
     # tetra_call_real_air_72k -20.93 (-28.53), nxdn96 -18.57 (-40.91), provoice -21.24 (-39.34), p25p1_c4fm_vc -18.96
     # (-31.82; 0.8 s of speech whose one run of ten voiced frames commits after the burst fallback has lifted the gain)
     # and p25p1_cqpsk_vc -15.47 (-22.44; 0.3 s of speech, one syllable too short to commit, whose loudest
@@ -28716,7 +28802,7 @@ if(DSD_HAS_RADIO)
         )
     endfunction()
     dsd_neo_add_iq_speech_level_test(DECODE_IQ_SPEECH_LEVEL_DSTAR dstar -fd 1 -17.39 -15.39 "-g 1")
-    dsd_neo_add_iq_speech_level_test(DECODE_IQ_SPEECH_LEVEL_YSF ysf -fy 1 -19.93 -17.93 "-g 1")
+    dsd_neo_add_iq_speech_level_test(DECODE_IQ_SPEECH_LEVEL_YSF ysf -fy 1 -20.68 -18.68 "-g 1")
     # M17 voice is Codec2: the case needs it built in, as DECODE_IQ_M17_VOICE_OUTPUT does.
     if(DSD_HAS_CODEC2)
         dsd_neo_add_iq_speech_level_test(DECODE_IQ_SPEECH_LEVEL_M17 m17 -fz 1 -18.28 -16.28 "-g 1")

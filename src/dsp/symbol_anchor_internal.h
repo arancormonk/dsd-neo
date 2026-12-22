@@ -17,6 +17,8 @@
 extern "C" {
 #endif
 
+struct dsd_opts;
+
 typedef struct dsd_symbol_anchor dsd_symbol_anchor;
 
 /** The state's anchor, allocated on first use; NULL without a state or memory (the grid then runs as before). */
@@ -86,7 +88,41 @@ void dsd_symbol_anchor_raw_move_given_back(dsd_symbol_anchor* anchor);
     content position, where it discards a slip measured on the anchor's own samples. */
 int dsd_symbol_anchor_slip_from_raw(const dsd_symbol_anchor* anchor);
 
+/* Issue #1035, the YSF instant (symbol_anchor.c "The YSF instant"). */
+
+/** Whether the grid reads YSF where the instant is measured for: C4FM at 10 samples a symbol on a stream of exactly
+    48 kHz (the #1056 re-read's domain). */
+int dsd_symbol_anchor_ysf_domain(const struct dsd_opts* opts, const dsd_state* state);
+
+/** Every YSF symbol the grid may read at an instant, once its samples are in and its stream settled (after the
+    symbol's last seam note), the matched filter's outputs around the instant refiltered from the seam's raw history:
+    first takes a YSF measurement made at this symbol (its word's look-ahead), binding the
+    tracker to it when @p may_bind and it places an instant, and expires any other; the tracker of the frame before ends
+    at the look-ahead whatever the new word does. Then, with @p may_bind, reads the symbol at the tracker's offset into
+    @p out_symbol, mapped onto the slicer's thresholds (and clipped to the rails when @p have_sync), and steps the
+    loop. Returns 0, and ends the tracker, when it is not bound, not the symbol, span, centre or stream it was bound to,
+    past its read window, the raw history does not hold the samples around the instant on the steady stream it was bound
+    on, or the thresholds are not in order. */
+int dsd_symbol_anchor_ysf_read(dsd_symbol_anchor* anchor, const dsd_state* state, int have_sync, int span, int may_bind,
+                               float* out_symbol);
+/** Ends the tracker (an unheld hunt, another filter or input, an interrupted or abandoned read, an ineligible span). */
+void dsd_symbol_anchor_ysf_end(dsd_symbol_anchor* anchor);
+
 #ifdef DSD_NEO_TEST_HOOKS
+/** Tests: whether a YSF word read at 48 kHz with these crossing readings and level fit places its instant (the trust
+    rule of symbol_anchor.c); -1 without memory. */
+int dsd_symbol_anchor_test_instant_trusted(double recorded_offset, double nominal_offset, double instant);
+/** Tests: whether the YSF instant's tracker is bound (issue #1035). */
+int dsd_symbol_anchor_test_ysf_bound(const dsd_state* state);
+/** Tests: whether the last YSF word the frame sync accepted came through the #1056 tolerant match. */
+int dsd_symbol_anchor_test_ysf_tolerant(const dsd_state* state);
+/** Tests: set the bound YSF tracker's offset to @p phase samples after the grid's centre. */
+void dsd_symbol_anchor_test_ysf_set_phase(const dsd_state* state, double phase);
+/** Tests: give the bound YSF tracker its whole read window again (no expiry by count before the next word). */
+void dsd_symbol_anchor_test_ysf_refill(const dsd_state* state);
+/** Tests: the YSF measurement the last measured word left for its look-ahead: 0 none, 1 placed (its instant, samples
+    after the word's centres, in @p out_offset and the move queued with it in @p out_slip), 2 refused. */
+int dsd_symbol_anchor_test_ysf_measurement(const dsd_state* state, double* out_offset, int* out_slip);
 /** Tests: queue @p slip as a measurement would, on an armed anchor. */
 void dsd_symbol_anchor_test_queue_slip(dsd_state* state, int slip);
 /** Tests: queue @p slip as a raw-history measurement would: bound to the stream as it is now, as NXDN48's word's move

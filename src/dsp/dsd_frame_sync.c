@@ -1297,14 +1297,16 @@ frame_sync_ysf_warm_from_reread(const dsd_opts* opts, dsd_state* state, const ch
     return dsd_sync_warm_start_apply_levels(opts, state, mean_neg, mean_pos) == DSD_WARM_START_OK;
 }
 
+/* @p tolerant: the word was accepted through the #1056 tolerant match, which places no YSF instant (issue #1035). */
 static int
-frame_sync_accept_ysf(frame_sync_match_ctx* ctx, int inverted) {
+frame_sync_accept_ysf(frame_sync_match_ctx* ctx, int inverted, int tolerant) {
     dsd_opts* opts = ctx->opts;
     dsd_state* state = ctx->state;
     printFrameSync(opts, state, inverted ? "-YSF " : "+YSF ", ctx->synctest_pos + 1, ctx->modulation);
     frame_sync_set_basic_lock(ctx);
     opts->inverted_ysf = inverted;
     state->lastsynctype = inverted ? DSD_SYNC_YSF_NEG : DSD_SYNC_YSF_POS;
+    dsd_symbol_ysf_note_accept(state, tolerant);
     return state->lastsynctype;
 }
 
@@ -1340,7 +1342,7 @@ frame_sync_try_ysf(frame_sync_match_ctx* ctx) {
     ctx->ysf_named_sync = ctx->state->lastsynctype;
     for (int inverted = 0; inverted <= 1; inverted++) {
         if (strcmp(ctx->synctest20, inverted ? INV_FUSION_SYNC : FUSION_SYNC) == 0) {
-            const int sync_type = frame_sync_accept_ysf(ctx, inverted);
+            const int sync_type = frame_sync_accept_ysf(ctx, inverted, 0);
             frame_sync_warm_start_ysf_exact(ctx, inverted ? INV_FUSION_SYNC_DIBITS : FUSION_SYNC_DIBITS);
             return sync_type;
         }
@@ -1372,7 +1374,7 @@ frame_sync_try_tolerant_ysf(frame_sync_match_ctx* ctx) {
         || !dsd_ysf_word_matches(dibits, reread)) {
         return DSD_SYNC_NONE;
     }
-    const int sync_type = frame_sync_accept_ysf(ctx, inverted);
+    const int sync_type = frame_sync_accept_ysf(ctx, inverted, 1);
     /* A non-P25 accept, as frame_sync_try_protocol_matches_inner() does for an exact one. */
     dsd_rtl_stream_metrics_hook_forget_p25_proof();
     /* The hunt's reading has a wrong sign: the levels come from the re-read. */

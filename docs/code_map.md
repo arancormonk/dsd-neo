@@ -10642,6 +10642,57 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   an exact NXDN word wins, eligibility, bookkeeping, a recorded word), `MATCHED_FILTER_SEAM` (the copied taps),
   `SYMBOL_MATCHED_FILTER_SEAM` (an interruption the engine took up starts the raw window over),
   `DECODE_IQ_YSF_HEADER`, `DECODE_IQ_YSF_GAP_FRAMES`.
+  YSF's sub-sample instant (issue #1035, `symbol_anchor.c` "The YSF instant", `symbol_read_at_instant()` in
+  `dsd_symbol.c`). The C4FM window reads half a sample after the centre and the anchor moves the grid in whole
+  samples; behind the YSF matched filter (RRC 0.2) a symbol read a sample off its eye takes about a third of a level
+  from its neighbours, and nothing followed the symbol clock's drift (up to the rate chain's 100 ppm) inside a frame. A
+  YSF word read into a recording a YSF frame's hunt arm started while holding the grid, accepted exactly
+  (`dsd_symbol_ysf_note_accept()` from `frame_sync_accept_ysf()`: not the #1056 tolerant match) and named as YSF names
+  its word, whose two readings ask for the same move the cap did not cut, within a quarter sample of each other and
+  half a sample of the move, at one span with its look-ahead unshifted (`anchor_instant_trusted()`), places the
+  instant: the level fit of its samples (`anchor_level_fit()`, the sub-sample offset where they best match the word's
+  levels) within a sample of the move, and the word's gain and level read there, the gain positive (the polarity its
+  dibits name). The measurement is single-use: only its look-ahead (the symbol after the word, `sync_lookahead`) binds
+  the tracker, on the stream (`arm_stamp`, `sync_stamp`) and at the centre the recording was armed on, the centre
+  unchanged through the recording (`arm_centre_moved`, latched in `dsd_symbol_anchor_end_symbol()`); every other
+  measured word, refused, ends the tracker of the frame before it. The look-ahead reads at the word's offset, the
+  symbols after it at that offset less the queued move, through the frame and the held hunt behind it, at most 480
+  symbols, each the one after the last (`next`), at 10 samples a symbol on the stream, centre and seam steady clock it
+  was bound on, the matched filter's four outputs around the instant refiltered from the seam's raw history (taps from
+  `dsd_sps_filter_copy_taps()`, summed in float as the live filter sums them; the sample loop is the same for every
+  symbol). A first-order decision-directed loop follows the drift: after each symbol the offset moves by 0.04 times the
+  miss against the word's level for the dibit it slices to, times the slope a sample either side, over the gain squared.
+  The tracker ends past 1.5 samples of offset, at a missing pair of outputs around the instant, at an unheld hunt, a
+  filter or PCM input change, an interrupted, yielded or abandoned read, an input that ended and stands in zeros
+  (`input_fallback_pending`), symbol replay, a frozen window, the sync calibration off (`DSD_NEO_SYNC_WARMSTART=0`:
+  the instant decides as on thresholds fitted to its word), a stream not exactly 48 kHz
+  (`dsd_symbol_anchor_ysf_domain()`), and at a verified terminator (`processYSF()` calls
+  `dsd_symbol_end_ysf_transmission()` when the FICH checked and FI is 2), so nothing after a transmission's end is read
+  at its instant. State isolation: `getSymbol()` returns the window's reading
+  as before, so every history, level ring, rail, clip, crossing, recording and the grid are what they were; the reading
+  at the instant goes to `dsd_state::symbol_instant` (`symbol_instant_live`, cleared at every read), mapped from the
+  word's levels onto the slicer's thresholds (0 onto `center`, +-1.875 levels onto `umid`/`lmid`, refused unless they
+  are in order) and inside a frame clipped to the rails, and only `digitize()` (`symbol_decision_value()` in
+  `dsd_dibit.c`) takes it. The hunt slices its signs on the window's reading as before
+  (`frame_sync_process_dibit_and_payload()`), so the words it finds, the matcher each goes through and the calibration
+  each takes are main's, and a `-c` capture records the window's reading beside the dibit decided. Decided limits: YSF
+  C4FM only (DMR on locked C4FM is #1033); a cold acquisition (the first two frames after no held grid), any grid no
+  held word placed and a frame behind a word the tolerant match took read the window; the hunt finds no word main
+  does not (deciding the hunt's signs at the instant found five more off-air frames, but lost a transmission behind
+  one that ended without a verified terminator on another DC offset, and moved words from the tolerant match, and its
+  re-read calibration, to the exact one); nothing carries from one frame to the next (a second-order loop that carried its rate
+  read one more verified FICH on `ysf`, and carried a rate measured on one transmitter across short gaps and into the
+  next transmitter's frames); a float symbol file (`.raw`) holds no dibit and decides on the window's reading; the
+  read's stream stamp is also
+  covered by the seam's `raw_since_change`, which no test separates. Cost: YSF decoding takes about 3.6 % more
+  instructions (callgrind on `ysf`), other modes none. Tests:
+  `DSP_SYMBOL_YSF_SUBSAMPLE` (getSymbol() over generated streams: phases, +-100 ppm with and without the loop's
+  bound, capped moves, state isolation through the real symbol history and warm start, asymmetric thresholds, the
+  scope (warm start off, a frozen window), what ends the tracker, what places an instant, the clip, the
+  unheld hunt, the phase bound, the 480-symbol window, a cut span, an input that falls back), `DSP_SYMBOL_ANCHOR` (the
+  level fit's accuracy, refusals, the trust rule), `YSF_DCH_DECODE` (the verified terminator), `FRAME_SYNC_YSF_WORD` (the tolerant notice; the hunt's sign and
+  its capture record stay the window's), `DECODE_IQ_YSF_SUBSAMPLE_SYNTH_SYMBOLS`, `DECODE_IQ_YSF_DRIFT_SYNTH_SYMBOLS`,
+  `DECODE_IQ_YSF_B2B_SYNTH_SYMBOLS` (two transmitters' clocks back to back, the second from its header).
   NXDN48's FSW read with no recording armed (issue #1055: the word that acquires a transmission, or the first after a
   lapse; `dsd_symbol_note_nxdn_sync_anchor()`, which names an armed word to its recording as before) is measured on the
   seam's raw history too. NXDN48's crossing loop runs the 2400 symbol/s bands, which slip only on a crossing 7..14

@@ -1060,6 +1060,14 @@ digitize(const dsd_opts* opts, dsd_state* state, float symbol) {
     return dibit;
 }
 
+/* The value a symbol getSymbol() just read is decided on: the window's reading it returned, or the YSF reading at the
+   symbol's sub-sample instant when there is one (dsd_state::symbol_instant, issue #1035). The level ring (sbuf), the
+   level tracker and a symbol capture keep the window's. */
+static inline float
+symbol_decision_value(const dsd_state* state, float symbol) {
+    return state->symbol_instant_live ? state->symbol_instant : symbol;
+}
+
 int
 get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_analog_signal) {
     if (opts == NULL || state == NULL) {
@@ -1079,7 +1087,7 @@ get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_analog_si
 
     use_symbol(opts, state, symbol);
 
-    dibit = digitize(opts, state, symbol);
+    dibit = digitize(opts, state, symbol_decision_value(state, symbol));
 
     /* A symbol capture's recorded dibit, or a float symbol file's erasure; one test a dibit on live input. */
     if (state->symbol_replay_fixup != 0U) {
@@ -1129,7 +1137,7 @@ getDibitAndSoftSymbol(dsd_opts* opts, dsd_state* state, float* out_soft_symbol) 
 
     state->sbuf[state->sidx] = symbol;
     use_symbol(opts, state, symbol);
-    dibit = digitize(opts, state, symbol);
+    dibit = digitize(opts, state, symbol_decision_value(state, symbol));
 
     if (state->symbol_replay_fixup != 0U) {
         apply_symbol_replay_fixup(opts, state, &dibit);

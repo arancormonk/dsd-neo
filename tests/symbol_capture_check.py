@@ -11,10 +11,13 @@ prints the count either way.
 
 A .dibits file of several lines holds several transmissions, one a line: each is aligned on its own, after the one
 before it (the decoder's symbol count across the gap between them is the hunt's), and its frames are checked as a
-single transmission's are, from --skip-frames on and, with --check-frames, at most that many of them."""
+single transmission's are, from --skip-frames on and, with --check-frames, at most that many of them. --skip-frames
+may give one count per transmission, comma-separated (the last applies to any after it). A fixture with carrier after
+its last frame, which the filters read whole, checks that frame too with --check-last."""
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,7 +65,11 @@ def main():
     parser.add_argument("--mode", required=True, help="the decoder's frame type flags, space-separated")
     parser.add_argument("--frame", type=int, required=True, help="symbols per frame")
     parser.add_argument("--sync", type=int, required=True, help="sync symbols at the start of each frame")
-    parser.add_argument("--skip-frames", type=int, default=2, help="frames left to acquisition")
+    parser.add_argument(
+        "--skip-frames",
+        default="2",
+        help="frames left to acquisition, or one count per transmission, comma-separated",
+    )
     parser.add_argument("--min-clean", type=float, required=True, help="fraction of checked frames that must be clean")
     parser.add_argument(
         "--check-frames",
@@ -74,7 +81,21 @@ def main():
         type=int,
         help="the number of frames that must be checked, so a capture cut short cannot pass on the frames it holds",
     )
+    parser.add_argument(
+        "--check-last",
+        action="store_true",
+        help="check each transmission's last frame too (the fixture holds carrier after it)",
+    )
     args = parser.parse_args()
+    skips = [int(x) for x in str(args.skip_frames).split(",")]
+    # The decoder runs in the work folder: the paths given stay the caller's (a bare name is looked up on PATH).
+    if os.path.dirname(args.binary) == "":
+        found = shutil.which(args.binary)
+        if found is None:
+            raise SystemExit(f"{args.binary}: not found on PATH")
+        args.binary = found
+    args.binary = os.path.abspath(args.binary)
+    args.fixture = os.path.abspath(args.fixture)
 
     dibits_path = args.fixture[: -len(".iq.json")] + ".dibits"
     with open(dibits_path, encoding="ascii") as handle:
@@ -82,7 +103,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="dsd-symbol-check-") as work:
         capture = os.path.join(work, "symbols.bin")
         cmd = [args.binary, "--frontend", "none", *args.mode.split(), "--iq-replay", args.fixture, "-o", "null"]
-        run = subprocess.run(cmd + ["-c", capture], capture_output=True, text=True, timeout=120, check=False)
+        # None of the caller's settings: no DSD_NEO_* override, and no config file of theirs read or autosaved.
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("DSD_NEO_")}
+        env.update({"HOME": work, "XDG_CONFIG_HOME": work, "APPDATA": work})
+        run = subprocess.run(
+            cmd + ["-c", capture], capture_output=True, text=True, timeout=120, check=False, cwd=work, env=env
+        )
         if run.returncode != 0:
             print(run.stderr[-4000:])
             raise SystemExit(f"decoder exited with {run.returncode}")
@@ -97,22 +123,23 @@ def main():
     lags = []
     frame_base = 0
     search_from, search_to = 0, MAX_LAG
-    for sent in segments:
+    for index, sent in enumerate(segments):
+        skip_frames = skips[min(index, len(skips) - 1)]
         frames = len(sent) // args.frame
-        last = frames - 1
+        last = frames if args.check_last else frames - 1
         if args.check_frames is not None:
-            last = min(last, args.skip_frames + args.check_frames)
+            last = min(last, skip_frames + args.check_frames)
         # The transmission is placed on all of it, so a frame that repeats elsewhere cannot place it. With
         # --check-frames the frames checked then settle the lag within REFINE_LAG symbols, so a symbol the grid slipped
         # in a frame skipped or after them does not move them.
         lag = best_lag(got, sent, search_from, search_to)
-        if args.check_frames is not None and last > args.skip_frames:
-            start = args.skip_frames * args.frame
+        if args.check_frames is not None and last > skip_frames:
+            start = skip_frames * args.frame
             lag = best_lag(
-                got, sent, max(0, lag - REFINE_LAG), lag + REFINE_LAG, start, (last - args.skip_frames) * args.frame
+                got, sent, max(0, lag - REFINE_LAG), lag + REFINE_LAG, start, (last - skip_frames) * args.frame
             )
         lags.append(lag)
-        for frame in range(args.skip_frames, last):
+        for frame in range(skip_frames, last):
             start = frame * args.frame
             body = range(start + args.sync, start + args.frame)
             if lag + body[-1] >= len(got):
