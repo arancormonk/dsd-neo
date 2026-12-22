@@ -314,10 +314,8 @@ object RecordingExport {
             return if (transfer.signal.isCanceled) CANCELLED else FAILED
         }
         val counted = CountingOutputStream(write.output, if (pair != null) pairZipLimit else Long.MAX_VALUE)
-        // A capture save that fails deletes only a document it began to write to; one it never wrote to is left as it
-        // was. A write that began and threw counts as written: what reached the document is not known.
-        if (pair != null) write.written = { counted.started }
-        // The result of a failed write: a capture pair's written document the provider would not delete is INCOMPLETE.
+        // A failed write's result. The document counts as written once it is open ("wt" may have cut it): a capture
+        // pair's document the provider would not delete is INCOMPLETE. A failure before the open leaves it as it was.
         val failed = { cause: Throwable, result: Int -> unlessLeft(write.fail(cause) || pair == null, result) }
         return try {
             // Again once the provider's open (which may wait) is done, before the first recording is read.
@@ -515,26 +513,20 @@ object RecordingExport {
 
     /**
      * Counts what reaches the document, the length a regular file is cut back to, and refuses any write that would make
-     * it [limit] bytes or more ([ZipTooLargeException]). [started] is raised before the first write to the document.
+     * it [limit] bytes or more ([ZipTooLargeException]).
      */
     private class CountingOutputStream(private val target: OutputStream, private val limit: Long) : OutputStream() {
         var count = 0L
             private set
 
-        @Volatile
-        var started = false
-            private set
-
         override fun write(b: Int) {
             room(1)
-            started = true
             target.write(b)
             count++
         }
 
         override fun write(b: ByteArray, off: Int, len: Int) {
             room(len)
-            if (len > 0) started = true
             target.write(b, off, len)
             count += len
         }

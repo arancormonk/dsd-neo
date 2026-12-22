@@ -480,27 +480,25 @@ private fun failBeforeTheFirstByte(provider: Provider, capture: Capture, uri: St
 }
 
 /**
- * A capture save that fails before it wrote to the document leaves the document as it was, whether the provider would
- * delete it or not, and says only what failed. A call recording export that fails is deleted as before.
+ * A capture save that fails once its document is open, before any byte reached it, counts the document as written:
+ * the "wt" open may have cut it. It is deleted, or the save says the file picked may be incomplete or gone. A call
+ * recording export that fails is deleted as before.
  */
-private fun aFailedSaveThatWroteNothingLeavesTheDocument() {
-    val old = bytes(500, 42)
+private fun aFailureAfterTheOpenCountsTheDocumentAsWritten() {
     for (refuses in listOf(false, true)) {
-        val provider = Provider().apply { refusesDelete = refuses; keepsOld = true }
+        val provider = Provider().apply { refusesDelete = refuses }
         val capture = Capture()
-        val uri = provider.add(old)
+        val uri = provider.add(bytes(500, 42))
         val answer = failBeforeTheFirstByte(provider, capture, uri)
-        check(answer.toList() == listOf(RecordingExport.CHANGED.toString(), capture.data.path)) {
-            "a save that wrote nothing is changed, refuses=$refuses: ${answer.toList()}"
-        }
-        check(provider.calls.none { it == "delete $uri" }) { "no delete is asked, refuses=$refuses" }
-        check(provider.documents.getValue(uri).readBytes().contentEquals(old)) { "the document is as it was, refuses=$refuses" }
+        val expected = if (refuses) RecordingExport.INCOMPLETE else RecordingExport.CHANGED
+        check(result(answer) == expected) { "a failure after the open, refuses=$refuses: ${answer.toList()}" }
+        check(provider.calls.contains("delete $uri")) { "its delete is asked, refuses=$refuses" }
     }
 
     // A call recording export whose selection went stale once the document was open: deleted, as on main.
     val provider = Provider().apply { keepsOld = true }
     val capture = Capture()
-    val recordingsUri = provider.add(old)
+    val recordingsUri = provider.add(bytes(500, 42))
     var asked = 0
     RecordingExport.selectionCurrent = { ++asked < 2 }
     try {
@@ -628,7 +626,7 @@ fun main() {
         aFileReplacedSinceItsInspectionIsRefused()
         aRewriteBeforeTheEntryIsCaught()
         aFailedSaveThatCannotBeRemovedSaysSo()
-        aFailedSaveThatWroteNothingLeavesTheDocument()
+        aFailureAfterTheOpenCountsTheDocumentAsWritten()
         aFirstWriteThatFailsCountsAsWritten()
         theZipStopsBeforeItWouldNeedZip64()
         aCancelledTransferLeavesTheNextCaptureSaveAlone()

@@ -459,14 +459,6 @@ object DocumentCopies {
         private var discarded = true
 
         /**
-         * Whether the document may hold bytes of this write, so a [fail] deletes it. An I/Q capture save answers false
-         * until its first write to the document has begun, and a document it never wrote to is left as it was; every
-         * other write (a backup, a call recording export) keeps the default and is deleted as before.
-         */
-        @Volatile
-        var written: () -> Boolean = { true }
-
-        /**
          * Run [write] on [output], which answers the bytes it wrote, then [finish]. Any failure, an Error included, is
          * [fail]ed (so the descriptor closes and the signal leaves the transfers in flight) and rethrown.
          */
@@ -500,12 +492,12 @@ object DocumentCopies {
         }
 
         /**
-         * Close the document with an error and delete it, best effort, unless it was never [written]; once it ended,
-         * what the first call answered. A Download-folder row is left to [DownloadsSave.settle], which deletes it
-         * through MediaStore: deleteDocument() cannot.
+         * Close the document with an error and delete it, best effort; once it ended, what the first call answered. The
+         * open itself may have cut it ("wt"), so it counts as written from then on. A Download-folder row is left to
+         * [DownloadsSave.settle], which deletes it through MediaStore: deleteDocument() cannot.
          *
-         * @return whether no partly written document is left: it is gone, never [written], or a Download-folder row its
-         *     settle deletes; false when the provider would not confirm the delete of a written one.
+         * @return whether no partly written document is left: it is gone, or a Download-folder row its settle deletes;
+         *     false when the provider would not confirm the delete.
          */
         fun fail(cause: Throwable): Boolean {
             if (ended) {
@@ -519,7 +511,6 @@ object DocumentCopies {
             }
             discarded = when {
                 DownloadsSave.isPending(uri.toString()) -> true
-                !written() -> true
                 DocumentTransfer.isAborted -> false
                 else -> deletePartialDocument(resolver, uri)
             }
