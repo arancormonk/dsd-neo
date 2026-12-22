@@ -52,7 +52,7 @@ internal object RecordingDescriptor {
         }
         val same = stat != null && OsConstants.S_ISREG(stat.st_mode) && stat.st_size == size &&
             stat.st_mtim.tv_sec == seconds && stat.st_mtim.tv_nsec == nanos
-        if (!same || stat == null) {
+        if (stat == null || !same) {
             close(fd)
             return Result.Changed
         }
