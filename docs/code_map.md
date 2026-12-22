@@ -23923,14 +23923,17 @@ Qt Quick frontend (`src/ui/qt`):
     again (`FileIdentity`, `dsd_path_file_identity()`) and equal to the identities the listing took before and after
     the replay reader's check; it holds the capture from Delete ("busy") until `releaseTransfer()`, which
     `qt_ui.cpp` calls at `captureShareFinished` and through `transferEnded()` at `captureTransferFinished` (which lists
-    again after Missing or Changed), and the host checks the hold
-    (`setCaptureSelectionCheck()` → `transferHeld()`). For Save it refuses "tooLarge" when `capture_zip_bytes()` (both
+    again after Missing, Changed or Incomplete; a Done samples the free space again, shown only while the store's root
+    is still the one sampled), and the host reads the held files by selection id
+    (`setCaptureSelectionLookup()` → `transferFiles()`). A listing that changes a row (any field, its inspected
+    identities included) or lists it no more emits `rowChanged(root, id)`. For Save it refuses "tooLarge" when `capture_zip_bytes()` (both
     headers with an extra field, descriptors, central directory, end record, 5 bytes per started 16 KiB stored block
     plus one, twice what zlib's level 0 writes) reaches `kCaptureZipLimitBytes` (0xFFFFFFFF, where ZipOutputStream
     writes Zip64); the host checks again (`TransferTooLarge`).
   - Save is the one recording transfer (`m_transferSelection`, `recordingTransferActive`, progress, Cancel), so a
     capture save and a call recording export never run at once (Busy), under `TransferPolicyCapturePair`: the Android
-    worker fails it before RecordingExport when either file is gone or changed (`inputsRefusal()`), the policy crosses
+    worker fails it before RecordingExport when either file is gone or changed (`inputsRefusal()`; both files are
+    looked at, and a file gone is Missing before one changed is Changed), the policy crosses
     JNI as an int, and the end is `captureTransferFinished`, never `recordingTransferFinished` or
     `recordingFilesMissing`. Identity: the store keeps each file's device and inode beside its size and time
     (`CaptureStore::FileId`, `capture_file_ids.h`) and each selection's exact identities under its id (QML passes the
@@ -23944,19 +23947,25 @@ Qt Quick frontend (`src/ui/qt`):
     included; right before each entry, and after it (bytes read equal its size), the descriptor's `fstat()` and the
     name's `lstat()` must equal the baseline, and no read may pass its size; both names are checked again before
     `finish()`, after the sync and in `DownloadsSave.settle()`'s `stillWanted`, and the cancel is asked after those
-    checks, last before the close and before a row is published. Any break is MISSING or CHANGED for the whole save;
-    the document is cut to nothing where seekable once the save has written to it (`DocumentWrite.emptyOnFail`; backups
-    and call recording exports keep their failure handling) and failed, and a provider that will not confirm its delete
-    makes the result INCOMPLETE (`DocumentWrite.fail()` answers; the store lists again). The counting stream stops
+    checks, last before the close and before a row is published. Any break is MISSING or CHANGED for the whole save.
+    A failed capture save deletes the document only once its first write to it has begun (`DocumentWrite.written`,
+    the counting stream's `started`, raised before the write, so a write that threw counts); one it never wrote to is
+    left as it was, with the ordinary result. A written document whose delete the provider will not confirm makes the
+    result INCOMPLETE (`DocumentWrite.fail()` answers; the store lists again). Backups and call recording exports
+    keep the default (`written` true): deleted on any failure, as before. The counting stream stops
     the ZIP before it reaches `pairZipLimit` (`ZIP64_BYTES`): TOO_LARGE. Documented limit: a file rewritten in place
     with the same size and time and restored before its last check is not detected; no content is hashed. A save that
     ends well reads the free space again (`CaptureStore::sampleFree()`).
   - Captures screen: Save is refused before the selection and the picker while any transfer runs; progress and Cancel
     follow `saveStarted` (the host took this screen's save) and sit above the list with the notice (`capturesPinned`),
     in view however the list is scrolled, at most half the room below the header (they scroll there on their own in a
-    short window); the open menu's Delete is read off the current row (`currentRow()`); one share waits at a time;
+    short window); the open menu's Delete is read off the current row (`currentRow()`), and `rowChanged` for the
+    menu's or the delete confirmation's row closes both; one share waits at a time;
     save and share results that land while the notice cannot be read (the screen hidden, a menu over it) are queued
-    (`unseen`), the latest shown on Settings' Manage I/Q captures row, all said once it can; a notice to read out
+    (`unseen`), the latest shown on Settings' Manage I/Q captures row, all said once the turn has settled
+    (`presentWhenSettled()`, `Qt.callLater`, reachability checked again: a menu hides before its action runs, so a Save
+    or Share chosen there has started, and a notice it set is said after them), never cleared by an action started in
+    the turn they were said (`clearNotice()`); a notice to read out
     (a problem, a Download-folder name) waits in `announcePending` until `Navigation.allows()` its line. Call
     recordings' export and a recording sheet's save follow the same ownership rule (`exportStarted`). The transfer
     hold and the queued-delete marker are kept by root and folder name.
