@@ -326,7 +326,7 @@ private fun aCapturePairChangedBeforePublicationIsNotPublished() {
             val other = File(folder, "replacement")
             other.writeBytes(data.readBytes())
             Files.setLastModifiedTime(other.toPath(), time)
-            Files.move(other.toPath(), data.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            Os.replaceFile(other, data)
         }
     }
     try {

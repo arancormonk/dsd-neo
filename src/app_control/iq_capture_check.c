@@ -28,15 +28,16 @@ typedef struct {
 static size_t
 json_string_end(const char* text, size_t len, size_t at, int* escaped) {
     *escaped = 0;
-    for (size_t i = at + 1U; i < len; i++) {
-        if (text[i] == '\\') {
-            *escaped = 1;
-            i++;
-            continue;
-        }
+    size_t i = at + 1U;
+    while (i < len) {
         if (text[i] == '"') {
             return i + 1U;
         }
+        if (text[i] == '\\') {
+            *escaped = 1;
+            i++; /* the escaped character is no quote */
+        }
+        i++;
     }
     return 0U;
 }

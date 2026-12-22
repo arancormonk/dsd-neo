@@ -56,7 +56,8 @@ object OsConstants {
 class StructTimespec(@JvmField val tv_sec: Long, @JvmField val tv_nsec: Long)
 
 // The device and inode stand for the file itself, as stat(2) gives them: the JDK's file key where it has one (a Unix
-// JDK's holds both), else the file's creation time, which a file made anew in its place does not share.
+// JDK's holds both), else the file's creation time and how often Os.replaceFile() put another file in its place. The
+// creation time alone does not tell the two apart on Windows: both can be made within one tick of its clock.
 class StructStat(
     @JvmField val st_mode: Int,
     @JvmField val st_size: Long,
@@ -161,6 +162,19 @@ object Os {
         held.stream?.close()
     }
 
+    // [other] moved into [file]'s place: another file under that name, whatever the JDK can tell of it.
+    fun replaceFile(other: java.io.File, file: java.io.File) {
+        java.nio.file.Files.move(
+            other.toPath(),
+            file.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+        )
+        replacements.merge(file.path, 1L, Long::plus)
+    }
+
+    private val replacements = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     // How many descriptors open() gave are still open: a test sees each one closed.
     fun openCount(): Int = opened.size
 
@@ -190,7 +204,8 @@ object Os {
             attributes.size(),
             StructTimespec(modified.epochSecond, modified.nano.toLong()),
             if (key != null) 1L else 0L,
-            key?.hashCode()?.toLong() ?: (created.epochSecond * 1_000_000_000L + created.nano),
+            key?.hashCode()?.toLong()
+                ?: (created.epochSecond * 1_000_000_000L + created.nano + (replacements[path] ?: 0L)),
         )
     }
 }
