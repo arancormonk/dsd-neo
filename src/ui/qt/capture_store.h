@@ -253,6 +253,9 @@ class CaptureStore : public QObject {
     void liveChanged();
     void usageChanged();
     void removeFinished(int id, const QVariantMap& result);
+    /** A listing changed what the store read of capture @p id in @p root, or no longer lists it: a menu or confirmation
+        showing it closes, so nothing acts on another pair than the one it showed. */
+    void rowChanged(const QString& root, const QString& id);
 
   private:
     struct Listing {

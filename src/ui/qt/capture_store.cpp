@@ -11,6 +11,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QIODevice>
 #include <QLatin1Char>
 #include <QLatin1String>
@@ -104,6 +105,27 @@ same_pair(const QList<CaptureStore::FileId>& a, const QList<CaptureStore::FileId
                a.cbegin(), a.cend(), b.cbegin(), [](const CaptureStore::FileId& x, const CaptureStore::FileId& y) {
                    return dsd_file_identity_equal(&x.file, &y.file) != 0 && x.device == y.device && x.inode == y.inode;
                });
+}
+
+/* The rows of @p before (root and id) that @p after lists otherwise, its inspected identities included, or not at all. */
+QList<QPair<QString, QString>>
+changed_rows(const QVariantList& before, const QVariantList& after) {
+    QHash<QPair<QString, QString>, QVariantMap> now;
+    for (const QVariant& value : after) {
+        const QVariantMap row = value.toMap();
+        now.insert({row.value(QStringLiteral("root")).toString(), row.value(QStringLiteral("id")).toString()}, row);
+    }
+    QList<QPair<QString, QString>> changed;
+    for (const QVariant& value : before) {
+        const QVariantMap row = value.toMap();
+        const QPair<QString, QString> key{row.value(QStringLiteral("root")).toString(),
+                                          row.value(QStringLiteral("id")).toString()};
+        const auto it = now.constFind(key);
+        if (it == now.cend() || it.value() != row) {
+            changed.append(key);
+        }
+    }
+    return changed;
 }
 
 QVariantList
@@ -820,6 +842,7 @@ CaptureStore::takeListing(quint64 generation, const Listing& listing) {
     if (!listing.inspected) {
         return; // serials only: the rows wait for the session's ownership
     }
+    const QList<QPair<QString, QString>> changed = changed_rows(m_rows, listing.rows);
     m_rows = listing.rows;
     m_used = listing.used;
     m_free = listing.free;
@@ -828,6 +851,9 @@ CaptureStore::takeListing(quint64 generation, const Listing& listing) {
     m_listed = true;
     Q_EMIT capturesChanged();
     Q_EMIT usageChanged();
+    for (const QPair<QString, QString>& row : changed) {
+        Q_EMIT rowChanged(row.first, row.second);
+    }
 }
 
 QVariantMap
@@ -1094,8 +1120,9 @@ CaptureStore::sampleFree() {
     QMetaObject::invokeMethod(m_worker, [self, root, freeSpace]() {
         const qint64 free =
             root.isEmpty() ? -1 : freeSpace(QFileInfo::exists(root) ? root : QFileInfo(root).absolutePath());
-        QMetaObject::invokeMethod(self, [self, free]() {
-            if (self) {
+        QMetaObject::invokeMethod(self, [self, root, free]() {
+            // A listing that moved to another root since gave its own figure.
+            if (self && self->m_root == root) {
                 self->m_free = free;
                 Q_EMIT self->usageChanged();
             }

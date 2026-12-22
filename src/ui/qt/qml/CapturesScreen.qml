@@ -394,6 +394,16 @@ Item {
         if (!shared)
             report(qsTr("The capture couldn't be shared. Try again, or save it as a ZIP."), true, false);
     }
+    // A listing changed or removed the row the open menu or the delete
+    // confirmation is about: both close, so nothing acts on a capture other
+    // than the one they showed (CaptureStore::rowChanged).
+    function rowChanged(root, id) {
+        if (!subject || subject.id !== id || String(subject.root || "") !== String(root || ""))
+            return;
+        rowMenu.visible = false;
+        confirmDelete.visible = false;
+        subject = null;
+    }
     function askDelete(row) {
         subject = row;
         confirmDelete.title = qsTr("Delete the capture from %1?").arg(screen.rowTitle(row));
@@ -436,6 +446,9 @@ Item {
         ignoreUnknownSignals: true
         function onRemoveFinished(id, result) {
             screen.removeFinished(id, result);
+        }
+        function onRowChanged(root, id) {
+            screen.rowChanged(root, id);
         }
     }
 

@@ -32,6 +32,7 @@ Item {
         property int refreshes: 0
         property var removes: []
         signal removeFinished(int id, var result)
+        signal rowChanged(string root, string id)
         function refresh() {
             refreshes += 1;
         }
@@ -765,6 +766,26 @@ Item {
             verify(text.indexOf("The capture couldn't be shared.") === 0 && text.indexOf("One of the capture's files is gone") > 0, text);
             compare(loader.item.announced, text, "read out together");
             compare(loader.item.unseen.length, 0);
+        }
+
+        // A listing that changed the row a menu or confirmation shows closes
+        // it, so nothing acts on another pair than the one shown.
+        function test_a_changed_row_closes_its_menu_and_confirmation() {
+            fakeStore.captures = [complete, interrupted];
+            item("captureRow0").activate();
+            fakeStore.rowChanged(interrupted.root, interrupted.id);
+            verify(item("capturesRowMenu").visible, "another row's change leaves it");
+            fakeStore.rowChanged("/storage/other/IQ-captures", complete.id);
+            verify(item("capturesRowMenu").visible, "so does another root's row of that name");
+            fakeStore.rowChanged(complete.root, complete.id);
+            verify(!item("capturesRowMenu").visible, "its own row's change closes it");
+            item("captureRow0").activate();
+            choose("captureActionDelete");
+            verify(item("capturesDeleteConfirm").visible);
+            fakeStore.rowChanged(complete.root, complete.id);
+            verify(!item("capturesDeleteConfirm").visible && loader.item.subject === null, "and the confirmation");
+            loader.item.deleteConfirmed();
+            compare(fakeStore.removes, [], "nothing is deleted");
         }
 
         // A second Save while one runs says so and selects nothing.

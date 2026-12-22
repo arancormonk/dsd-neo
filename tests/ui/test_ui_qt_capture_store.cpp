@@ -41,11 +41,11 @@
 #include <dsd-neo/io/iq_types.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <functional>
-#include <initializer_list>
 #include <memory>
 #include <qeventloop.h>
 #include <qsystemdetection.h>
 #include <qtenvironmentvariables.h>
+#include <utility>
 #include "capture_store.h"
 #include "capture_zip.h"
 #include "decoder_host.h"
@@ -1217,6 +1217,8 @@ error_of(const QVariantMap& selection) {
    Delete until the transfer lets it go; anything else is refused with the reason. */
 void
 test_select_for_transfer() {
+    // Before the rig: a listing still on the worker when the case ends may read it until the store is gone.
+    std::atomic<int> later{0};
     Rig rig;
     const QVariantMap capture = rig.reserve();
     write_capture(capture, 4000U);
@@ -1262,7 +1264,6 @@ test_select_for_transfer() {
 
     // Changed since it was listed (the identity seam reports a later modification time, whatever the file system's
     // time resolution): refused, and the store lists again.
-    std::atomic<int> later{0};
     rig.store->setFileIdentity([&later, data](const QString& path, CaptureStore::FileId* out) {
         const int rc = CaptureStore::readFileId(path, out);
         if (rc == 0 && path == data) {
@@ -1331,6 +1332,7 @@ test_select_refuses_what_is_not_complete() {
    synthetic identity, so no 4 GiB file is written. A share is not held to it. */
 void
 test_select_refuses_zip64() {
+    std::atomic<qint64> reported{0}; // before the rig, which outlives no listing that reads it
     Rig rig;
     const QVariantMap capture = rig.reserve();
     write_capture(capture, 4000U);
@@ -1341,7 +1343,7 @@ test_select_refuses_zip64() {
     const qint64 fits = largest_fitting(QFileInfo(data).fileName(), sidecar);
     expect("the boundary is just below 4 GiB",
            fits > (qint64{4} << 30) - (qint64{2} << 20) && fits < (qint64{4} << 30));
-    std::atomic<qint64> reported{fits};
+    reported = fits;
     rig.store->setFileIdentity([&reported, data](const QString& path, CaptureStore::FileId* out) {
         const int rc = CaptureStore::readFileId(path, out);
         if (rc == 0 && path == data) {
@@ -1506,16 +1508,116 @@ test_select_refuses_a_file_replaced_in_place() {
                && files.names.at(1) == QFileInfo(meta).fileName());
     rig.store->releaseTransfer(selection.value(QStringLiteral("selection")).toInt());
     // A test double of the file system says the sidecar is another file now: the same size and time, another inode.
-    std::atomic<bool> replaced{true};
-    rig.store->setFileIdentity([&replaced, meta](const QString& path, CaptureStore::FileId* out) {
+    rig.store->setFileIdentity([meta](const QString& path, CaptureStore::FileId* out) {
         const int rc = CaptureStore::readFileId(path, out);
-        if (rc == 0 && replaced.load() && path == meta) {
+        if (rc == 0 && path == meta) {
             out->inode += 1; // the same size and time, another file
         }
         return rc;
     });
     expect("a sidecar replaced in place is refused",
            error_of(rig.store->selectForTransfer(rig.root(), id, false)) == QStringLiteral("changed"));
+}
+
+/* A held selection keeps each file's exact identity for the host: both times to the nanosecond, and a device and
+   inode past the 53 bits a JavaScript number holds exactly. */
+void
+test_held_selection_keeps_exact_identities() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    const QString data = capture.value(QStringLiteral("path")).toString();
+    rig.store->release(id);
+    constexpr qint64 kDevice = (qint64{1} << 53) + 3;
+    constexpr qint64 kDataInode = (qint64{1} << 62) + 1;
+    constexpr qint64 kMetaInode = (qint64{1} << 62) + 3;
+    // A test double of the file system: made-up times and ids, nothing captured by reference.
+    rig.store->setFileIdentity([data](const QString& path, CaptureStore::FileId* out) {
+        const int rc = CaptureStore::readFileId(path, out);
+        if (rc == 0) {
+            const bool isData = path == data;
+            out->file.mtime_s = isData ? 1797761700 : 1797761701;
+            out->file.mtime_ns = isData ? 123456789 : 987654321;
+            out->device = kDevice;
+            out->inode = isData ? kDataInode : kMetaInode;
+        }
+        return rc;
+    });
+    rig.relist();
+    const QVariantMap selection = rig.store->selectForTransfer(rig.root(), id, false);
+    dsd_qt::DecoderHost::CaptureTransferFiles files;
+    expect("the selection is held",
+           rig.store->transferFiles(selection.value(QStringLiteral("selection")).toInt(), &files)
+               && files.expected.size() == 2);
+    if (files.expected.size() == 2) {
+        expect("the data file's time to the nanosecond", files.expected.at(0).size == 2000
+                                                             && files.expected.at(0).mtime_s == 1797761700
+                                                             && files.expected.at(0).mtime_ns == 123456789);
+        expect("the sidecar's own time",
+               files.expected.at(1).mtime_s == 1797761701 && files.expected.at(1).mtime_ns == 987654321);
+    }
+    expect("both devices and inodes exactly",
+           files.fileIds == QList<qint64>({kDevice, kDataInode, kDevice, kMetaInode}));
+    rig.store->releaseTransfer(selection.value(QStringLiteral("selection")).toInt());
+}
+
+/* A listing that changes a row, or lists it no more, says which; one that reads the same says nothing. */
+void
+test_relist_names_changed_rows() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    const QString data = capture.value(QStringLiteral("path")).toString();
+    rig.store->release(id);
+    rig.relist();
+    QList<QPair<QString, QString>> changed;
+    QObject::connect(rig.store.get(), &CaptureStore::rowChanged,
+                     [&changed](const QString& root, const QString& row) { changed.append({root, row}); });
+    rig.relist();
+    expect("a listing that reads the same names no row", changed.isEmpty());
+    // Another file in the sidecar's place, the same size and time: only its inode tells.
+    rig.store->setFileIdentity([data](const QString& path, CaptureStore::FileId* out) {
+        const int rc = CaptureStore::readFileId(path, out);
+        if (rc == 0 && path != data) {
+            out->inode += 1;
+        }
+        return rc;
+    });
+    rig.relist();
+    expect("a pair replaced in place is named", changed == QList<QPair<QString, QString>>({{rig.root(), id}}));
+    changed.clear();
+    QFile::remove(data + QStringLiteral(".json"));
+    rig.relist();
+    expect("so is one whose state changed", changed == QList<QPair<QString, QString>>({{rig.root(), id}}));
+    changed.clear();
+    QDir(QFileInfo(data).absolutePath()).removeRecursively();
+    rig.relist();
+    expect("and one no longer listed", changed == QList<QPair<QString, QString>>({{rig.root(), id}}));
+}
+
+/* A free-space sample taken for a root the store has since left (shared storage gone) is not shown. */
+void
+test_free_sample_of_a_left_root_is_dropped() {
+    Rig rig;
+    const QString shared = QFileInfo(rig.external).absolutePath();
+    rig.store->setFreeSpace([shared](const QString& path) { return path.startsWith(shared) ? 111 : 222; });
+    rig.relist();
+    expect("the shared root's figure", rig.store->freeBytes() == 111);
+    QDir(QFileInfo(shared).absolutePath()).removeRecursively();
+    const quint64 landed = rig.store->listingsLanded();
+    // A listing queued first moves to the app's own root; the sample, queued behind it, is of the shared root.
+    rig.store->refresh();
+    rig.store->transferEnded(0, dsd_qt::DecoderHost::TransferDone);
+    expect("the listing lands", wait_until([&rig, landed]() { return rig.store->listingsLanded() > landed; }));
+    QElapsedTimer settle;
+    settle.start();
+    while (settle.elapsed() < 200) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    expect("on the app's own root", rig.store->rootPath() == rig.root(false));
+    expect("its figure stays", rig.store->freeBytes() == 222);
 }
 
 /* The roots follow the recording roots: "IQ-captures" beside each "Call recordings" (and the earlier name). */
@@ -1584,6 +1686,9 @@ main(int argc, char** argv) {
     test_transfer_end_lists_again_after_a_change();
     test_markers_are_per_root();
     test_select_refuses_a_file_replaced_in_place();
+    test_held_selection_keeps_exact_identities();
+    test_relist_names_changed_rows();
+    test_free_sample_of_a_left_root_is_dropped();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "UI_QT_CAPTURE_STORE: %d failure(s)\n", g_failures);
         return 1;
