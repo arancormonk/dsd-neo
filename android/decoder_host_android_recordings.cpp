@@ -474,17 +474,23 @@ DecoderHostAndroid::beginRecordingTransfer(const QStringList& paths, const QStri
 
 DecoderHostAndroid::TransferInputs
 DecoderHostAndroid::checkTransferInputs(const QStringList& paths, const QStringList& names,
-                                        const QList<dsd_file_identity_t>& expected, bool zip) {
+                                        const QList<dsd_file_identity_t>& expected, bool zip, bool every) {
     TransferInputs inputs;
-    inputs.changed = expected.size() != paths.size();
-    for (qsizetype i = 0; i < paths.size() && !inputs.changed; ++i) {
+    if (expected.size() != paths.size()) {
+        inputs.changed = true;
+        return inputs;
+    }
+    for (qsizetype i = 0; i < paths.size() && (every || !inputs.changed); ++i) {
         // A file that is not the one selected (another size or time, a link, no file) abandons the whole transfer.
         const RecordingInput input = recordingInputCheck(paths.at(i), expected.at(i));
         if (input == RecordingInput::Missing) {
             inputs.missing.append(paths.at(i));
             continue;
         }
-        inputs.changed = input == RecordingInput::Changed;
+        if (input == RecordingInput::Changed && !inputs.changed) {
+            inputs.changed = true;
+            inputs.changedPath = paths.at(i);
+        }
         inputs.present.append(paths.at(i));
         inputs.presentFiles.append(expected.at(i));
         if (zip && i < names.size()) {
@@ -516,7 +522,9 @@ DecoderHostAndroid::inputsRefusal(TransferInputs& inputs, qsizetype named, int p
         }
     }
     if (inputs.changed) {
-        inputs.missing.append(inputs.present.last()); // looked at again by the store, with the ones gone
+        if (!inputs.changedPath.isEmpty()) {
+            inputs.missing.append(inputs.changedPath); // looked at again by the store, with the ones gone
+        }
         return TransferChanged;
     }
     if (inputs.present.isEmpty()) {
@@ -548,7 +556,7 @@ DecoderHostAndroid::runRecordingTransfer(const std::shared_ptr<TransferLink>& li
         post([id](DecoderHostAndroid* host) { host->endRecordingTransfer(id, TransferChanged, {}); });
         return;
     }
-    TransferInputs inputs = checkTransferInputs(paths, names, expected, zip);
+    TransferInputs inputs = checkTransferInputs(paths, names, expected, zip, policy == TransferPolicyCapturePair);
     const qint64 total = inputs.total;
     post([id, total](DecoderHostAndroid* host) { host->noteRecordingTransferTotal(id, total); });
 

@@ -602,7 +602,8 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
     static std::shared_ptr<TransferLink> newTransferLink(DecoderHostAndroid* host);
 
     /** @brief What a transfer's worker found at its files before the platform is asked: the ones there, as selected,
-     * in order, the ones gone, their bytes, and whether one is not the file selected (the check stops there). */
+     * in order, the ones gone, their bytes, and whether one is not the file selected (the check stops there, unless
+     * @p every file is to be looked at: a capture pair, where a file gone is Missing before one changed). */
     struct TransferInputs {
         QStringList present;
         QStringList presentNames;
@@ -610,10 +611,11 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
         QStringList missing;
         qint64 total = 0;
         bool changed = false;
+        QString changedPath; // the first file found changed
     };
 
     static TransferInputs checkTransferInputs(const QStringList& paths, const QStringList& names,
-                                              const QList<dsd_file_identity_t>& expected, bool zip);
+                                              const QList<dsd_file_identity_t>& expected, bool zip, bool every);
     /** @brief The result a transfer that never reaches its document ends with, or -1 when it goes on: a file changed,
      * nothing there, or under the capture pair @p policy any of the @p named files not there (both are required). */
     static int inputsRefusal(TransferInputs& inputs, qsizetype named, int policy, const QList<qint64>& fileIds);

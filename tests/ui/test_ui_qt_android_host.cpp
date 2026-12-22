@@ -3993,6 +3993,15 @@ check_capture_transfers() {
     check(wait_for([&calls]() { return !calls.isEmpty(); })
               && calls.takeFirst().value(1) == DecoderHost::TransferFailed,
           "a call recording export never answers TooLarge");
+    // Incomplete (a written document the provider would not delete) passes through for a pair only, too.
+    with_transfer([](PlatformRecordings& seen) { return seen.answer = {QStringLiteral("8")}; });
+    check(host.saveCapture(hold(capture_selection(dir, 37)), document) && ended(37, DecoderHost::TransferIncomplete),
+          "RecordingExport's incomplete document passes through");
+    host.exportRecordings(
+        selected({{"selection", 7}, {"paths", QStringList({data})}, {"names", QStringList({"S/a.wav"})}}), document);
+    check(wait_for([&calls]() { return !calls.isEmpty(); })
+              && calls.takeFirst().value(1) == DecoderHost::TransferFailed,
+          "a call recording export never answers Incomplete");
     with_transfer([](PlatformRecordings& seen) { return seen.answer = {QStringLiteral("0")}; });
     // Only the selection's id comes from QML: the files and their identities are the store's.
     (void)hold(capture_selection(dir, 28));
@@ -4020,6 +4029,16 @@ check_capture_transfers() {
     check(host.saveCapture(hold(again), document) && ended(30, DecoderHost::TransferChanged)
               && r.transfers.load() == beforeMissing,
           "a data file changed before the platform fails the save as changed");
+    // The data file changed and the sidecar gone: missing, whichever file is looked at first.
+    write_file(data, samples);
+    const QVariantMap both = capture_selection(dir, 38);
+    write_file(data, QByteArray(4001, '\x80'));
+    QFile::remove(meta);
+    check(host.saveCapture(hold(both), document) && ended(38, DecoderHost::TransferMissing)
+              && r.transfers.load() == beforeMissing,
+          "a data file changed and a sidecar gone fail the save as missing");
+    write_file(data, samples);
+    write_file(meta, QByteArray("{\"v\": 1}"));
     // The sidecar replaced since the store inspected it: the same size and time, another inode, as a test double of
     // the file system's ids says on every platform.
     const QVariantMap inspected = capture_selection(dir, 35);
