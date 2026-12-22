@@ -121,7 +121,7 @@ private fun anythingButTheSelectedPairIsRefused() {
     val swappedTime = Files.getLastModifiedTime(File(swapped[1]).toPath())
     val replacement = File(File(swapped[1]).parentFile, "replacement").apply { writeBytes(File(swapped[1]).readBytes()) }
     Files.setLastModifiedTime(replacement.toPath(), swappedTime)
-    Files.move(replacement.toPath(), File(swapped[1]).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    Os.replaceFile(replacement, File(swapped[1]))
     case("a sidecar replaced in place since its inspection", swapped, swappedSelected)
     val other = capture(roots[0])
     val renamed = File(File(other[0]).parentFile, "dsdneo_20261220_101501Z.iq.json")
