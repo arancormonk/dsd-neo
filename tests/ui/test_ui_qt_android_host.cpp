@@ -32,6 +32,8 @@
 #include <memory>
 #include <mutex>
 #include <stdint.h>
+#include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include "../../android/decoder_host_android.h"
