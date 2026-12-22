@@ -36,7 +36,7 @@ private fun capture(root: File, folder: String = "20261220-101500Z-${++serial}")
 
 private fun selected(paths: Array<String>): LongArray = paths.flatMap { path ->
     val stat = Os.lstat(path)
-    listOf(stat.st_size, stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec)
+    listOf(stat.st_size, stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec, stat.st_dev, stat.st_ino)
 }.toLongArray()
 
 private fun offeredFile(uri: Uri): File = File(uri.toString().removePrefix("content://io.github.arancormonk.dsdneo.captures"))
@@ -104,8 +104,9 @@ private fun anythingButTheSelectedPairIsRefused() {
     case("a pair one folder too deep", capture(File(roots[0], "20261220-101500Z-90")))
     case("a folder that is no capture folder", capture(roots[0], "holiday"))
     case("the files swapped", good.reversedArray())
-    case("one file", arrayOf(good[0]), selected(good).copyOf(3))
-    case("a relative path", arrayOf("IQ-captures/x/dsdneo_20261220_101500Z.iq", "IQ-captures/x/dsdneo_20261220_101500Z.iq.json"), LongArray(6))
+    case("one file", arrayOf(good[0]), selected(good).copyOf(5))
+    case("no inspected devices and inodes", good, selected(good).let { all -> good.indices.flatMap { i -> (0 until 3).map { all[i * 5 + it] } }.toLongArray() })
+    case("a relative path", arrayOf("IQ-captures/x/dsdneo_20261220_101500Z.iq", "IQ-captures/x/dsdneo_20261220_101500Z.iq.json"), LongArray(10))
     val stale = capture(roots[0])
     val staleSelected = selected(stale)
     File(stale[0]).writeBytes(ByteArray(4001))
@@ -114,6 +115,14 @@ private fun anythingButTheSelectedPairIsRefused() {
     val goneSelected = selected(gone)
     File(gone[1]).delete()
     case("a sidecar gone since it was selected", gone, goneSelected)
+    // Another file in its place since the inspection, the same size and time: only the inode tells.
+    val swapped = capture(roots[0])
+    val swappedSelected = selected(swapped)
+    val swappedTime = Files.getLastModifiedTime(File(swapped[1]).toPath())
+    val replacement = File(File(swapped[1]).parentFile, "replacement").apply { writeBytes(File(swapped[1]).readBytes()) }
+    Files.setLastModifiedTime(replacement.toPath(), swappedTime)
+    Files.move(replacement.toPath(), File(swapped[1]).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    case("a sidecar replaced in place since its inspection", swapped, swappedSelected)
     val other = capture(roots[0])
     val renamed = File(File(other[0]).parentFile, "dsdneo_20261220_101501Z.iq.json")
     File(other[1]).renameTo(renamed)

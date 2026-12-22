@@ -31,6 +31,10 @@ private class Provider : ContentResolver() {
     val deleted: MutableList<String> = Collections.synchronizedList(mutableListOf())
     val descriptors = ConcurrentHashMap<String, ParcelFileDescriptor>()
 
+    // A provider that will not delete a document (the platform's answers false).
+    @Volatile
+    var refusesDelete = false
+
     override fun openFileDescriptor(uri: Uri, mode: String, cancellationSignal: CancellationSignal?): ParcelFileDescriptor? {
         calls += "open $mode $uri"
         cancellationSignal?.throwIfCanceled()
@@ -40,6 +44,7 @@ private class Provider : ContentResolver() {
 
     override fun deleteDocument(uri: Uri): Boolean {
         calls += "delete $uri"
+        if (refusesDelete) return false
         deleted += uri.toString()
         return true
     }
@@ -68,13 +73,13 @@ private class Capture(dataBytes: Int = 3 * DocumentTransfer.CHUNK_BYTES + 7, sid
     val selected = selected(paths)
 }
 
-/** [paths] as the store selects them: size and modification time (seconds, nanoseconds) each. */
+/** [paths] as the capture store selects them: size, modification time (seconds, nanoseconds), device and inode. */
 private fun selected(paths: Array<String>): LongArray = paths.flatMap { path ->
     try {
         val stat = Os.lstat(path)
-        listOf(stat.st_size, stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec)
+        listOf(stat.st_size, stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec, stat.st_dev, stat.st_ino)
     } catch (_: ErrnoException) {
-        listOf(0L, 0L, 0L)
+        listOf(0L, 0L, 0L, 0L, 0L)
     }
 }.toLongArray()
 
@@ -133,7 +138,11 @@ private fun anythingButTheExactPairIsRefused() {
         "other names" to { uri: String -> save(provider, capture, uri, names = arrayOf("a.iq", "a.iq.json")) },
         "the names swapped" to { uri: String -> save(provider, capture, uri, names = capture.names.reversedArray()) },
         "one file" to { uri: String ->
-            RecordingExport.transfer(provider, ++nextId, arrayOf(capture.paths[0]), arrayOf(capture.names[0]), capture.selected.copyOf(3), uri, true, RecordingExport.POLICY_CAPTURE_PAIR)
+            RecordingExport.transfer(provider, ++nextId, arrayOf(capture.paths[0]), arrayOf(capture.names[0]), capture.selected.copyOf(5), uri, true, RecordingExport.POLICY_CAPTURE_PAIR)
+        },
+        "no inspected devices and inodes" to { uri: String ->
+            val bare = capture.paths.indices.flatMap { i -> (0 until 3).map { capture.selected[i * 5 + it] } }.toLongArray()
+            RecordingExport.transfer(provider, ++nextId, capture.paths, capture.names, bare, uri, true, RecordingExport.POLICY_CAPTURE_PAIR)
         },
         "not a ZIP" to { uri: String ->
             RecordingExport.transfer(provider, ++nextId, capture.paths, capture.names, capture.selected, uri, false, RecordingExport.POLICY_CAPTURE_PAIR)
@@ -371,6 +380,78 @@ private fun aGrowingEntryStopsAtItsSize() {
     checkNothingKept(provider, uri, "a growing entry")
 }
 
+/** Another file in the sidecar's place since the capture store inspected it, the same size and time: refused at once. */
+private fun aFileReplacedSinceItsInspectionIsRefused() {
+    val provider = Provider()
+    val capture = Capture()
+    replaceInPlace(capture.sidecar) // not open yet: the files are opened when the save starts
+    val uri = provider.add()
+    val answer = save(provider, capture, uri)
+    check(answer.toList() == listOf(RecordingExport.CHANGED.toString(), capture.sidecar.path)) {
+        "a file replaced since its inspection is changed: ${answer.toList()}"
+    }
+    check(provider.calls.none { it.endsWith(uri) }) { "and the document is never opened" }
+}
+
+/**
+ * The sidecar written to in place while the data file is copied, its time put back once its first bytes are read: the
+ * check right before its entry still sees the change. (Put back before that check, it would not be seen: a documented
+ * limit, as no content is hashed.)
+ */
+private fun aRewriteBeforeTheEntryIsCaught() {
+    val provider = Provider()
+    val capture = Capture()
+    val uri = provider.add()
+    val time = Files.getLastModifiedTime(capture.sidecar.toPath())
+    var rewritten = false
+    var restored = false
+    val answer = whileReading({ path, _ ->
+        if (path == capture.data.path && !rewritten) {
+            rewritten = true
+            RandomAccessFile(capture.sidecar, "rw").use { it.write(bytes(64, 77)) }
+            Files.setLastModifiedTime(capture.sidecar.toPath(), FileTime.fromMillis(time.toMillis() + 5_000))
+        } else if (path == capture.sidecar.path && !restored) {
+            restored = true
+            Files.setLastModifiedTime(capture.sidecar.toPath(), time)
+        }
+    }) { save(provider, capture, uri) }
+    check(rewritten && !restored) { "rewritten during the data file's copy, and caught before the sidecar was read" }
+    check(answer.toList() == listOf(RecordingExport.CHANGED.toString(), capture.sidecar.path)) {
+        "a file written to before its entry is changed: ${answer.toList()}"
+    }
+    checkNothingKept(provider, uri, "a rewrite before the entry")
+}
+
+/**
+ * A save that fails after its document was written, into a provider that will not delete it: the document is cut to
+ * nothing (it is seekable) and the save says a file may be left, never that nothing was kept.
+ */
+private fun aFailedSaveThatCannotBeRemovedSaysSo() {
+    val provider = Provider().apply { refusesDelete = true }
+    val capture = Capture()
+    val uri = provider.add()
+    var synced = false
+    Os.fsyncHook = { synced = true }
+    Os.lstatAnswer = { path, stat ->
+        if (synced && path == capture.sidecar.path) {
+            StructStat(stat.st_mode, stat.st_size, stat.st_mtim, stat.st_dev, stat.st_ino + 1)
+        } else {
+            stat
+        }
+    }
+    val answer = try {
+        save(provider, capture, uri)
+    } finally {
+        Os.fsyncHook = {}
+        Os.lstatAnswer = { _, stat -> stat }
+    }
+    check(synced) { "the document was synced before the change was found" }
+    check(result(answer) == RecordingExport.INCOMPLETE) { "a document the provider kept is incomplete: ${answer.toList()}" }
+    check(uri !in provider.deleted && provider.calls.contains("delete $uri")) { "its delete was asked and refused" }
+    check(provider.documents.getValue(uri).length() == 0L) { "and what it holds is cut to nothing" }
+    check(provider.descriptors.getValue(uri).closedWithError != null) { "the provider is told the write failed" }
+}
+
 /** While the document syncs: a cancel, or a file replaced, keeps nothing. */
 private fun aCancelOrAChangeDuringTheSyncKeepsNothing() {
     val provider = Provider()
@@ -471,6 +552,9 @@ fun main() {
         aPairChangedBeforeTheStartLeavesTheDocumentAlone()
         aDescriptorChangedAfterTheStartFailsTheWholeSave()
         aGrowingEntryStopsAtItsSize()
+        aFileReplacedSinceItsInspectionIsRefused()
+        aRewriteBeforeTheEntryIsCaught()
+        aFailedSaveThatCannotBeRemovedSaysSo()
         theZipStopsBeforeItWouldNeedZip64()
         aCancelledTransferLeavesTheNextCaptureSaveAlone()
         check(ParcelFileDescriptor.openCount() == 0) { "every descriptor is closed: ${ParcelFileDescriptor.openCount()} open" }

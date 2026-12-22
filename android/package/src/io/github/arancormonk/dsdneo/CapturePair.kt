@@ -19,10 +19,14 @@ import java.io.InputStream
  *
  * One baseline: [openBoth], at the start of the save, opens both files, never through a link at their names
  * ([RecordingDescriptor.open]), and takes each one's identity (device, inode, size, modification time) from the very
- * fstat() of the opened descriptor that was compared with the selection. Every later check compares with exactly that
- * baseline: no read may go past its size; after each entry is copied, the bytes read must be its size, its
- * descriptor's fstat() must equal it, and its name's lstat() must too; before the document is kept, and before a
- * Download-folder row is published, both names must. Anything else ([Broken]) fails the whole transfer.
+ * fstat() of the opened descriptor that was compared with the selection, the inspected device and inode included.
+ * Every later check compares with exactly that baseline: right before each entry is read, its descriptor's fstat() and
+ * its name's lstat() must equal it; no read may go past its size; after each entry is copied, the bytes read must be
+ * its size, its descriptor's fstat() must equal it, and its name's lstat() must too; before the document is kept, and
+ * before a Download-folder row is published, both names must. Anything else ([Broken]) fails the whole transfer.
+ *
+ * A file rewritten in place, keeping its size and modification time, and restored before its last check is not told
+ * apart: no content is hashed.
  */
 internal class CapturePair(private val paths: List<String>, private val selected: List<RecordingExport.Selected>) {
     /** [path] is gone ([gone]) or is not the file selected and read: the whole transfer is abandoned. */
@@ -63,17 +67,36 @@ internal class CapturePair(private val paths: List<String>, private val selected
         for ((index, path) in paths.withIndex()) {
             val want = selected[index]
             when (val result = RecordingDescriptor.open(path, want.size, want.seconds, want.nanos)) {
-                is RecordingDescriptor.Result.Opened -> opened[index] = Opened(result.fd, identityOf(result.stat))
+                is RecordingDescriptor.Result.Opened -> {
+                    opened[index] = Opened(result.fd, identityOf(result.stat))
+                    // The file the capture store inspected, never one put in its place since with the same size and
+                    // time: its device and inode too.
+                    if (result.stat.st_dev != want.device || result.stat.st_ino != want.inode) {
+                        throw Broken(path, gone = false)
+                    }
+                }
                 RecordingDescriptor.Result.Gone -> throw Broken(path, gone = true)
                 RecordingDescriptor.Result.Changed -> throw Broken(path, gone = false)
             }
         }
     }
 
-    /** [path]'s descriptor [openBoth] opened, to read once. */
+    /**
+     * [path]'s descriptor [openBoth] opened, to read once, checked against the baseline right before: its fstat() and
+     * its name's lstat() (another file put there, or this one written to, since the start) — [Broken] otherwise.
+     */
     fun open(path: String): InputStream {
         val entry = opened.getOrNull(paths.indexOf(path))
         check(entry != null && !entry.streamed) { "not a file of this pair, not opened, or read twice: $path" }
+        val now = try {
+            identityOf(Os.fstat(entry.fd))
+        } catch (e: ErrnoException) {
+            throw Broken(path, gone = false)
+        }
+        if (now != entry.identity) {
+            throw Broken(path, gone = false)
+        }
+        checkName(path, entry)
         entry.streamed = true
         return RecordingExport.pairStream(path, PairInputStream(path, entry))
     }

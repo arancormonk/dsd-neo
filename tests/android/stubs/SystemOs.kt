@@ -90,8 +90,9 @@ object Os {
     @Volatile
     var lstatHook: (String) -> Unit = {}
 
-    // What lstat() answers, given the path and what the file system says: a test stands in a changed file or a name
-    // gone (by throwing) without touching a file another handle holds open, which Windows would refuse.
+    // What lstat() (and the stat an open() keeps) answers, given the path and what the file system says: a test stands
+    // in a changed file or a name gone (by throwing) without touching a file another handle holds open, which Windows
+    // would refuse.
     @Volatile
     var lstatAnswer: (String, StructStat) -> StructStat = { _, stat -> stat }
 
@@ -122,7 +123,9 @@ object Os {
         if (link && flags and OsConstants.O_NOFOLLOW != 0) {
             throw ErrnoException("open", OsConstants.ELOOP)
         }
-        val stat = statOf("open", path, follow = link)
+        // What the name leads to now, a test's stand-in included: a descriptor opened after it keeps that, and one
+        // opened before keeps what it had.
+        val stat = lstatAnswer(path, statOf("open", path, follow = link))
         if (!OsConstants.S_ISREG(stat.st_mode)) {
             // A FIFO: on Android an open without O_NONBLOCK waits for a writer that never comes, so the stub refuses
             // to stand in for it (the test fails instead of hanging).

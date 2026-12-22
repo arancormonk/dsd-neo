@@ -297,6 +297,12 @@ private fun transfer(uri: String, paths: Array<String> = recording(100), id: Lon
  * and no Cancel came: the data file replaced (same bytes, same time), or a Cancel, at the publication's own checks
  * leaves the row unpublished and deleted.
  */
+/** [paths] as the capture store selects an I/Q capture pair: size, time, device and inode each. */
+private fun pairSelected(paths: Array<String>): LongArray = paths.flatMap { path ->
+    val stat = Os.lstat(path)
+    listOf(stat.st_size, stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec, stat.st_dev, stat.st_ino)
+}.toLongArray()
+
 private fun aCapturePairChangedBeforePublicationIsNotPublished() {
     val folder = File(scratch, "20261220-101500Z-1").apply { mkdirs() }
     val data = File(folder, "dsdneo_20261220_101500Z.iq").apply { writeBytes(ByteArray(3000) { it.toByte() }) }
@@ -304,7 +310,7 @@ private fun aCapturePairChangedBeforePublicationIsNotPublished() {
     val paths = arrayOf(data.path, sidecar.path)
     val names = arrayOf(data.name, sidecar.name)
     val save = { uri: String ->
-        RecordingExport.transfer(rows, ++nextId, paths, names, selected(paths), uri, true, RecordingExport.POLICY_CAPTURE_PAIR)
+        RecordingExport.transfer(rows, ++nextId, paths, names, pairSelected(paths), uri, true, RecordingExport.POLICY_CAPTURE_PAIR)
     }
     val kept = row("capture.zip")
     check(save(kept)[0].toInt() == RecordingExport.DONE && publishedOnly(kept)) { "a capture pair is saved and published" }
@@ -345,7 +351,7 @@ private fun aCapturePairChangedBeforePublicationIsNotPublished() {
     }
     try {
         val late = row("late.zip")
-        val answer = RecordingExport.transfer(rows, id, paths, names, selected(paths), late, true, RecordingExport.POLICY_CAPTURE_PAIR)
+        val answer = RecordingExport.transfer(rows, id, paths, names, pairSelected(paths), late, true, RecordingExport.POLICY_CAPTURE_PAIR)
         check(cancelled) { "the cancel came at the publication" }
         check(answer[0].toInt() == RecordingExport.CANCELLED) { "a cancel at the publication cancels: ${answer.toList()}" }
         drainWorker()

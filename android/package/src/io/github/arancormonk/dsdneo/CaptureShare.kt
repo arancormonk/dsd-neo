@@ -54,8 +54,9 @@ object CaptureShare {
     fun roots(context: Context): Array<String> = rootFolders(context).map(File::getPath).toTypedArray()
 
     /**
-     * Offer the capture pair [paths] (its data file, then its sidecar), each still the file [selected] names (three
-     * numbers per path: size, modification seconds and nanoseconds), to another app under [title], on the main thread.
+     * Offer the capture pair [paths] (its data file, then its sidecar), each still the file [selected] names (five
+     * numbers per path: size, modification seconds and nanoseconds, device and inode as inspected), to another app
+     * under [title], on the main thread.
      *
      * @return whether the chooser started; false when the pair is not one ([pair]), the provider refuses a file, or
      *     nothing can take it.
@@ -91,10 +92,11 @@ object CaptureShare {
     /**
      * [paths] as the files to share when they are a capture pair as the store lists one: a data file
      * `dsdneo_<date>_<time>Z.iq` and its `.iq.json` beside it, both regular files and no links, in a capture folder
-     * (no link) directly inside one of [roots], each with the size and modification time [selected] names; else null.
+     * (no link) directly inside one of [roots], each with the size, modification time, device and inode [selected]
+     * names; else null.
      */
     internal fun pair(paths: Array<String>, selected: LongArray, roots: List<File>): List<File>? {
-        if (paths.size != 2 || selected.size != 6) {
+        if (paths.size != 2 || selected.size != 10) {
             return null
         }
         val data = File(paths[0])
@@ -140,8 +142,12 @@ object CaptureShare {
         } catch (e: ErrnoException) {
             return false
         }
-        return stat.st_size == selected[index * 3] && stat.st_mtim.tv_sec == selected[index * 3 + 1] &&
-            stat.st_mtim.tv_nsec == selected[index * 3 + 2]
+        // Five numbers a file: size, time (seconds, nanoseconds), then the device and inode the capture store
+        // inspected, so a file put in its place since with the same size and time is not offered.
+        val at = index * 5
+        return stat.st_size == selected[at] && stat.st_mtim.tv_sec == selected[at + 1] &&
+            stat.st_mtim.tv_nsec == selected[at + 2] && stat.st_dev == selected[at + 3] &&
+            stat.st_ino == selected[at + 4]
     }
 
     private fun rootFolders(context: Context): List<File> {

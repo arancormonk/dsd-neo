@@ -232,7 +232,7 @@ def native_enum_matches(enum_name, prefix, source, names, jvm_prefix=""):
 
 def recording_transfer_codes_match():
     """#708: a call recording transfer's result crosses JNI as a plain int (#940: and an I/Q capture's)."""
-    names = ("DONE", "FAILED", "CANCELLED", "MISSING", "CHANGED", "TOO_LARGE")
+    names = ("DONE", "FAILED", "CANCELLED", "MISSING", "CHANGED", "TOO_LARGE", "INCOMPLETE")
     return native_enum_matches("RecordingTransferResult", "Transfer", "RecordingExport.kt", names)
 
 

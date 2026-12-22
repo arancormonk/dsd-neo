@@ -52,6 +52,12 @@ object RecordingExport {
     /** A capture pair's ZIP would reach [ZIP64_BYTES]: nothing is kept. */
     const val TOO_LARGE = 7
 
+    /**
+     * A capture pair's save failed after the document was written to, and the provider did not confirm its removal: a
+     * partial (or emptied) file may be left where the user picked.
+     */
+    const val INCOMPLETE = 8
+
     /** [transfer] policies. Must match DecoderHost::RecordingTransferPolicy. */
     const val POLICY_RECORDINGS = 0
     const val POLICY_CAPTURE_PAIR = 1
@@ -66,7 +72,14 @@ object RecordingExport {
     private class SelectionStaleException : IOException("the recordings were read again since they were selected")
 
     /** A recording as the store selected it: its size and modification time. */
-    internal data class Selected(val size: Long, val seconds: Long, val nanos: Long)
+    internal data class Selected(
+        val size: Long,
+        val seconds: Long,
+        val nanos: Long,
+        /** An I/Q capture's file: the device and inode the capture store inspected (null for a call recording). */
+        val device: Long? = null,
+        val inode: Long? = null,
+    )
 
     /**
      * Entries are DEFLATED at level 0: stored blocks that still stream with data descriptors (STORED would need each
@@ -206,12 +219,15 @@ object RecordingExport {
     )
 
     /** [paths] as selected: three numbers each; null when [selected] does not hold three per path. */
-    private fun selections(paths: Array<String>, selected: LongArray): List<Selected>? =
-        if (selected.size != paths.size * 3) {
-            null
-        } else {
-            paths.indices.map { Selected(selected[it * 3], selected[it * 3 + 1], selected[it * 3 + 2]) }
+    private fun selections(paths: Array<String>, selected: LongArray): List<Selected>? = when (selected.size) {
+        paths.size * 3 -> paths.indices.map { Selected(selected[it * 3], selected[it * 3 + 1], selected[it * 3 + 2]) }
+        // An I/Q capture pair's files: five numbers each, the device and inode inspected after the size and time.
+        paths.size * 5 -> paths.indices.map {
+            val at = it * 5
+            Selected(selected[at], selected[at + 1], selected[at + 2], selected[at + 3], selected[at + 4])
         }
+        else -> null
+    }
 
     /**
      * The capture pair [paths] are under [POLICY_CAPTURE_PAIR]: a ZIP of exactly a data file and its sidecar, each
@@ -221,7 +237,8 @@ object RecordingExport {
         if (policy != POLICY_CAPTURE_PAIR || !zip) {
             null
         } else {
-            selections(paths, selected)?.let { CapturePair(paths.toList(), it) }?.takeIf { it.named(names.toList()) }
+            selections(paths, selected)?.takeIf { files -> files.all { it.inode != null } }
+                ?.let { CapturePair(paths.toList(), it) }?.takeIf { it.named(names.toList()) }
         }
 
     /**
@@ -325,13 +342,11 @@ object RecordingExport {
             DONE
         } catch (e: CapturePair.Broken) {
             Log.w(TAG, "an I/Q capture file went or changed while it was saved; nothing is kept", e)
-            write.fail(e)
             missing += e.path
-            if (e.gone) MISSING else CHANGED
+            unlessLeft(write.fail(e), if (e.gone) MISSING else CHANGED)
         } catch (e: ZipTooLargeException) {
             Log.w(TAG, "an I/Q capture is too large for one ZIP without Zip64; nothing is kept", e)
-            write.fail(e)
-            TOO_LARGE
+            unlessLeft(write.fail(e), TOO_LARGE)
         } catch (e: SelectionStaleException) {
             Log.w(TAG, "call recordings were read again since they were selected; nothing is kept", e)
             write.fail(e)
@@ -343,14 +358,18 @@ object RecordingExport {
             CHANGED
         } catch (e: Exception) {
             Log.w(TAG, "could not write call recordings into a document", e)
-            write.fail(e)
-            if (transfer.signal.isCanceled) CANCELLED else FAILED
+            val discarded = write.fail(e)
+            val result = if (transfer.signal.isCanceled) CANCELLED else FAILED
+            if (pair != null) unlessLeft(discarded, result) else result
         } catch (e: Throwable) {
             // An Error still closes the document and leaves the transfers in flight, then goes on up.
             write.fail(e)
             throw e
         }
     }
+
+    /** [result], or [INCOMPLETE] when a capture pair's failed document was not [discarded]: say what is true. */
+    private fun unlessLeft(discarded: Boolean, result: Int): Int = if (discarded) result else INCOMPLETE
 
     /**
      * The recording at [path] opened once to read and checked to be the file [selected] names
