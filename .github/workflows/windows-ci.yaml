@@ -79,7 +79,7 @@ jobs:
           arch: x64
 
       - name: Setup vcpkg
-        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
+        uses: lukka/run-vcpkg@c44e6faf1a63061f4191a7cca2814d3873963165
         with:
           # run-vcpkg v11.6 requires a full 40-char SHA1.
           # Keep this in sync with vcpkg.json's builtin-baseline.
@@ -338,7 +338,7 @@ jobs:
         if: >-
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
           (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: nightly
           name: nightly

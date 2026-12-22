@@ -120,7 +120,7 @@ jobs:
           EOF
 
       - name: Setup vcpkg
-        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11.6
+        uses: lukka/run-vcpkg@c44e6faf1a63061f4191a7cca2814d3873963165 # v11.7
         with:
           # run-vcpkg requires a full 40-char SHA1.
           # Keep this in sync with vcpkg.json's builtin-baseline.
@@ -633,7 +633,7 @@ jobs:
           EOF
 
       - name: Setup vcpkg
-        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11.6
+        uses: lukka/run-vcpkg@c44e6faf1a63061f4191a7cca2814d3873963165 # v11.7
         with:
           # run-vcpkg requires a full 40-char SHA1.
           # Keep this in sync with vcpkg.json's builtin-baseline.
@@ -1523,7 +1523,7 @@ jobs:
       # "not a tag" is all that distinguishes a nightly here.
       - name: Upload APK nightly assets (overwrite)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: nightly
           name: nightly
