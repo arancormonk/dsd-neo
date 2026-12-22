@@ -743,6 +743,30 @@ Item {
             compare(item("capturesNotice").text, "The capture couldn't be shared. Try again, or save it as a ZIP.", "the first share's answer is still said");
         }
 
+        // Results that land under the row menu are kept, and all said once it
+        // closes: none overwrites another.
+        function test_results_under_a_menu_are_kept_and_all_said() {
+            fakeStore.captures = [complete];
+            fakeStore.selectAnswer = selection;
+            // A share waiting on the platform, and a save running.
+            item("captureRow0").activate();
+            choose("captureActionShare");
+            item("captureRow0").activate();
+            choose("captureActionSave");
+            pick("content://picked/capture.zip");
+            item("captureRow0").activate(); // the menu covers the notice now
+            verify(!loader.item.noticeReachable);
+            fakeHost.captureShareFinished(7, false);
+            fakeHost.captureTransferFinished(7, 3);
+            compare(loader.item.unseen.length, 2, "both kept under the menu");
+            item("capturesRowMenu").cancel();
+            tryVerify(function () { return loader.item.noticeReachable; }, 2000);
+            var text = item("capturesNotice").text;
+            verify(text.indexOf("The capture couldn't be shared.") === 0 && text.indexOf("One of the capture's files is gone") > 0, text);
+            compare(loader.item.announced, text, "read out together");
+            compare(loader.item.unseen.length, 0);
+        }
+
         // A second Save while one runs says so and selects nothing.
         function test_one_save_at_a_time() {
             startSave("content://picked/capture.zip");

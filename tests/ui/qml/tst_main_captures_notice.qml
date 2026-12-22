@@ -61,7 +61,7 @@ Item {
             compare(manageRow().subtitle, text, "and said on Settings' Manage I/Q captures row");
             var said = captures.announcements;
             app.openCaptures();
-            compare(findChild(captures, "capturesNotice").text, text, "shown when Captures opens");
+            tryCompare(findChild(captures, "capturesNotice"), "text", text, 2000, "shown when Captures opens");
             tryVerify(function () { return captures.announcements > said; }, 2000, "read out once its layer is active");
             compare(captures.announced, text);
             compare(captures.unseenNotice, "", "no longer waiting");
@@ -91,6 +91,7 @@ Item {
             captures.saveFinished(7, 0);
             compare(manageRow().subtitle, "Capture saved.", "Settings shows the latest");
             app.openCaptures();
+            tryVerify(function () { return findChild(captures, "capturesNotice").text.length > 0; }, 2000);
             var text = findChild(captures, "capturesNotice").text;
             verify(text.indexOf("The capture couldn't be shared. Try again, or save it as a ZIP.") === 0, text);
             verify(text.indexOf("Capture saved.") > 0, "and the save after it: " + text);

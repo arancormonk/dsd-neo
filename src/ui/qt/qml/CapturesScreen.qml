@@ -48,7 +48,10 @@ Item {
     // the screen opening, a modal over it): read out once it is.
     property bool announcePending: false
     readonly property bool noticeReachable: visible && Navigation.allows(noticeText)
-    onNoticeReachableChanged: announceWhenReachable()
+    onNoticeReachableChanged: {
+        presentUnseen();
+        announceWhenReachable();
+    }
     // The share this screen asked for, 0 while none.
     property int shareSelection: 0
     property string notice: ""
@@ -86,20 +89,13 @@ Item {
             // A picker still out ends with the screen, and its pair goes again. A
             // save already writing runs on.
             savePicker.cancel();
+            // What was said goes with the screen; what lands while it is away
+            // is kept (report()) and said when it can be read again.
+            notice = "";
+            announcePending = false;
             return;
         }
-        notice = "";
-        announcePending = false;
-        if (unseen.length > 0) {
-            // Every result kept while away, oldest first, said together.
-            var kept = unseen;
-            unseen = [];
-            say(kept.map(function (entry) {
-                return entry.text;
-            }).join(" "), kept.some(function (entry) {
-                return entry.problem === true;
-            }), true);
-        }
+        presentUnseen();
         if (store)
             store.refresh();
         Qt.callLater(function () {
@@ -199,12 +195,28 @@ Item {
             announcePending = !Navigation.announce(screen, noticeText, notice);
     }
     // A save's end: on screen when it shows, else kept until it shows again.
+    // A save's or a share's end: said when its notice can be read, else kept
+    // with any other until it can (the screen hidden, or a menu over it).
     function report(text, problem, readOut) {
-        if (visible) {
+        if (noticeReachable && unseen.length === 0) {
             say(text, problem, readOut);
             return;
         }
         unseen = unseen.concat([{text: text, problem: problem === true}]);
+        presentUnseen();
+    }
+    // Every result kept, oldest first, said and read out together once the
+    // notice can be read.
+    function presentUnseen() {
+        if (unseen.length === 0 || !noticeReachable)
+            return;
+        var kept = unseen;
+        unseen = [];
+        say(kept.map(function (entry) {
+            return entry.text;
+        }).join(" "), kept.some(function (entry) {
+            return entry.problem === true;
+        }), true);
     }
 
     // @p row as the list shows it now (its root and folder name), or as it
