@@ -848,6 +848,34 @@ test_limit_reached() {
     expect("below a larger limit: not reached", !rig.store->liveLimitReached());
 }
 
+/* A capture that leaves the snapshot (a restart, the session's end) is measured once against its limit, watched or
+   not: one that filled reads limit reached; one short of it does not. No polling. */
+void
+test_limit_measured_when_it_ends() {
+    Rig rig;
+    const QVariantMap full = rig.reserve(256);
+    const QString fullPath = full.value(QStringLiteral("path")).toString();
+    write_file(fullPath, QByteArray(1000, 'x'));
+    rig.store->setSnapshotLimitBytes(1000);
+    rig.store->setLivePath(fullPath); // no screen watches: no poll
+    expect("not measured while recording", rig.store->liveBytes() == -1);
+    rig.store->setLivePath(QString());
+    expect("measured once as it ended: at its limit",
+           wait_until([&rig, &fullPath]() { return rig.store->limitReachedFor(fullPath); }));
+    const QVariantMap shortOne = rig.reserve(256);
+    const QString shortPath = shortOne.value(QStringLiteral("path")).toString();
+    write_file(shortPath, QByteArray(999, 'x'));
+    rig.store->setLivePath(shortPath);
+    int changes = 0;
+    const auto connection =
+        QObject::connect(rig.store.get(), &CaptureStore::capturesChanged, [&changes]() { ++changes; });
+    rig.store->setLivePath(QString());
+    expect("a listing lands after", wait_until([&changes]() { return changes > 0; }));
+    QObject::disconnect(connection);
+    rig.relist();
+    expect("short of it: not reached", !rig.store->limitReachedFor(shortPath));
+}
+
 /* The first listing of a recreated window inspects nothing until it knows which folder a session writes: the host's
    state, and while one runs, its options snapshot. It counts the serials meanwhile. */
 void
@@ -1148,6 +1176,7 @@ main(int argc, char** argv) {
     test_session_capture_not_inspected();
     test_reserve_without_counter_waits_for_a_listing();
     test_limit_reached();
+    test_limit_measured_when_it_ends();
     test_first_listing_waits_for_ownership();
     test_reserve_stops_listings_first();
     test_delete_names_its_root();

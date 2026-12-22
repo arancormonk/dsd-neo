@@ -604,6 +604,9 @@ CaptureStore::setLivePath(const QString& path) {
     if (m_livePath == path) {
         return;
     }
+    // The capture that leaves (a restart inside the session, or the session's end) is measured once: at its limit,
+    // that is why it holds no more, whether or not a screen was watching when it filled.
+    measureEnded(m_livePath, liveLimitBytes());
     m_livePath = path;
     m_liveBytes = -1;
     m_liveSince = m_mono();
@@ -973,6 +976,27 @@ void
 CaptureStore::setReserveHooks(std::function<void()> beforeMkdir, std::function<void()> onTeardown) {
     m_beforeMkdir = std::move(beforeMkdir);
     m_onTeardown = std::move(onTeardown);
+}
+
+void
+CaptureStore::measureEnded(const QString& path, qint64 limit) {
+    const QString id = folderIdOf(path);
+    if (id.isEmpty() || limit <= 0 || m_limitsReached.contains(id)) {
+        return;
+    }
+    const QPointer<CaptureStore> self(this);
+    QMetaObject::invokeMethod(m_worker, [self, path, id, limit]() {
+        // The writer stops at its limit truncated to whole samples; a limit is whole MiB, a multiple of every sample
+        // size, so a capture that filled holds exactly its limit.
+        const bool full = file_size(path) >= limit;
+        QMetaObject::invokeMethod(self, [self, id, full]() {
+            if (self && full && !self->m_limitsReached.contains(id)) {
+                self->m_limitsReached.insert(id);
+                Q_EMIT self->capturesChanged();
+                Q_EMIT self->liveChanged();
+            }
+        });
+    });
 }
 
 bool

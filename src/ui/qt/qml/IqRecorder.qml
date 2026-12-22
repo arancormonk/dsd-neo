@@ -267,6 +267,17 @@ QtObject {
             notice = "";
     }
 
+    // The store measures a capture once as it leaves the snapshot: one that filled is why it ended.
+    property Connections storeLimits: Connections {
+        target: recorder.store
+        ignoreUnknownSignals: true
+        function onCapturesChanged() {
+            var a = recorder.attempt;
+            if (a && (recorder.phase === "recording" || recorder.phase === "ended") && recorder.store
+                && typeof recorder.store.limitReachedFor === "function" && recorder.store.limitReachedFor(a.path))
+                recorder.limitHit = true;
+        }
+    }
     property Connections hostState: Connections {
         target: recorder.host
         ignoreUnknownSignals: true

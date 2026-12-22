@@ -31,6 +31,11 @@ Item {
         property int refreshes: 0
         property real liveLimitBytes: 0
         property bool liveLimitReached: false
+        property var limitPaths: []
+        signal capturesChanged()
+        function limitReachedFor(path) {
+            return limitPaths.indexOf(path) >= 0;
+        }
         property string refuse: ""
         function reserve(maxMb) {
             reserves = reserves.concat([maxMb]);
@@ -74,6 +79,7 @@ Item {
             fakeStore.refreshes = 0;
             fakeStore.liveLimitBytes = 0;
             fakeStore.liveLimitReached = false;
+            fakeStore.limitPaths = [];
             fakeStore.refuse = "";
             fakeStore.endNotes = [];
             recorder = createTemporaryObject(recorderComponent, root, {
@@ -245,6 +251,17 @@ Item {
             verify(recorder.limitHit, "kept through the end");
             fakeHost.sessionState = 0;
             verify(!recorder.limitHit, "the next capture starts clear");
+        }
+
+        // Not watched as it filled: the store's one measure as it ended says it held its limit.
+        function test_limit_measured_at_the_end() {
+            var capture = recordToRunning();
+            recorder.snapshotActive = false;
+            tryCompare(recorder, "phase", "ended");
+            verify(!recorder.limitHit);
+            fakeStore.limitPaths = [capture.path];
+            fakeStore.capturesChanged();
+            verify(recorder.limitHit, "learned from the store's measure");
         }
 
         function test_unrelated_notice_is_no_reason() {

@@ -233,6 +233,8 @@ class CaptureStore : public QObject {
     QVariantMap overlaid(const QVariantMap& row, bool busy, bool known, const QStringList& heldNow,
                          const QString& live) const;
     void takeLiveSize(qint64 size, qint64 free);
+    /* The capture at @p path left the snapshot: measure its data file once against @p limit (limitReachedFor()). */
+    void measureEnded(const QString& path, qint64 limit);
     /* The capture folder @p path is in, when it is one of the roots' folders, else "". */
     QString folderIdOf(const QString& path) const;
     /* The folders no listing inspects now: this window's reservations and the session's capture. */
