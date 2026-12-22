@@ -55,7 +55,15 @@ object OsConstants {
 
 class StructTimespec(@JvmField val tv_sec: Long, @JvmField val tv_nsec: Long)
 
-class StructStat(@JvmField val st_mode: Int, @JvmField val st_size: Long, @JvmField val st_mtim: StructTimespec)
+// The device and inode stand for the file itself, as stat(2) gives them: the JDK's file key where it has one (a Unix
+// JDK's holds both), else the file's creation time, which a file made anew in its place does not share.
+class StructStat(
+    @JvmField val st_mode: Int,
+    @JvmField val st_size: Long,
+    @JvmField val st_mtim: StructTimespec,
+    @JvmField val st_dev: Long = 0,
+    @JvmField val st_ino: Long = 0,
+)
 
 // fsync and ftruncate on the JVM's own descriptors. A test can make fsync fail (or wait) through [fsyncHook], and
 // sees each descriptor synced.
@@ -78,8 +86,25 @@ object Os {
 
     // The name itself, never a link's target, read with the JDK's basic attributes (every platform's JDK has them):
     // the regular-file mode bit, size and the modification time to the nanosecond where the file system keeps it.
+    // Called with the path before each lstat(); a test acts at a check (cancel, replace a file) through it.
+    @Volatile
+    var lstatHook: (String) -> Unit = {}
+
+    // What lstat() (and the stat an open() keeps) answers, given the path and what the file system says: a test stands
+    // in a changed file or a name gone (by throwing) without touching a file another handle holds open, which Windows
+    // would refuse.
+    @Volatile
+    var lstatAnswer: (String, StructStat) -> StructStat = { _, stat -> stat }
+
+    // What fstat() answers for a descriptor, given the stat it was opened with: a test changes what a descriptor says.
+    @Volatile
+    var fstatAnswer: (FileDescriptor, StructStat) -> StructStat = { _, stat -> stat }
+
     @JvmStatic
-    fun lstat(path: String): StructStat = statOf("lstat", path)
+    fun lstat(path: String): StructStat {
+        lstatHook(path)
+        return lstatAnswer(path, statOf("lstat", path))
+    }
 
     // Each descriptor open() gave, with its stream (which keeps it open) and the file as it was opened, which fstat()
     // gives: the JDK reads no attributes of a descriptor, and a name replaced after the open leaves these as they were.
@@ -98,7 +123,9 @@ object Os {
         if (link && flags and OsConstants.O_NOFOLLOW != 0) {
             throw ErrnoException("open", OsConstants.ELOOP)
         }
-        val stat = statOf("open", path, follow = link)
+        // What the name leads to now, a test's stand-in included: a descriptor opened after it keeps that, and one
+        // opened before keeps what it had.
+        val stat = lstatAnswer(path, statOf("open", path, follow = link))
         if (!OsConstants.S_ISREG(stat.st_mode)) {
             // A FIFO: on Android an open without O_NONBLOCK waits for a writer that never comes, so the stub refuses
             // to stand in for it (the test fails instead of hanging).
@@ -126,7 +153,7 @@ object Os {
     }
 
     @JvmStatic
-    fun fstat(fd: FileDescriptor): StructStat = opened[fd]?.stat ?: throw ErrnoException("fstat", 9)
+    fun fstat(fd: FileDescriptor): StructStat = fstatAnswer(fd, opened[fd]?.stat ?: throw ErrnoException("fstat", 9))
 
     @JvmStatic
     fun close(fd: FileDescriptor) {
@@ -156,10 +183,14 @@ object Os {
             attributes.isDirectory -> OsConstants.S_IFDIR_BITS
             else -> 0
         }
+        val key = attributes.fileKey()
+        val created = attributes.creationTime().toInstant()
         return StructStat(
             type,
             attributes.size(),
             StructTimespec(modified.epochSecond, modified.nano.toLong()),
+            if (key != null) 1L else 0L,
+            key?.hashCode()?.toLong() ?: (created.epochSecond * 1_000_000_000L + created.nano),
         )
     }
 }

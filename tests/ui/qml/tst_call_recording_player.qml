@@ -672,6 +672,26 @@ Item {
             verify(item("recordingSave").enabled);
         }
 
+        // Issue #940: another transfer running (a capture save, say) refuses
+        // the save before anything is selected or a picker opens.
+        function test_save_refused_while_another_transfer_runs() {
+            openWith([rec("t-1", pathA, 12000)]);
+            recordings.setSelection(1, 96000, [pathA]);
+            var player = item("historyRecording");
+            var before = testContext.lastDocumentRequest().id;
+            var selects = recordings.calls().filter(function (call) { return call.name === "selectRecordings"; }).length;
+            testContext.setHostReading("recordingTransferActive", true);
+            try {
+                tap("recordingSave");
+                compare(item("recordingNotice").text, "An export is running. Save again when it finishes.");
+                compare(recordings.calls().filter(function (call) { return call.name === "selectRecordings"; }).length, selects, "nothing is selected");
+                compare(player.saveSelection, 0);
+                compare(testContext.lastDocumentRequest().id, before, "no picker asks");
+            } finally {
+                testContext.setHostReading("recordingTransferActive", false);
+            }
+        }
+
         function test_save_picker_dismissed_or_nothing_to_save() {
             openWith([rec("t-1", pathA, 12000)]);
             var player = item("historyRecording");

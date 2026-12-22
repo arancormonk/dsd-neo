@@ -216,7 +216,11 @@ def native_enum_matches(enum_name, prefix, source, names, jvm_prefix=""):
         return f"cannot read the {enum_name} codes: {error}"
     if not enum:
         return f"{header.relative_to(REPO)}: no enum {enum_name}"
-    native = {name.upper(): int(value) for name, value in re.findall(rf"{prefix}(\w+)\s*=\s*(\d+)", enum.group(1))}
+    # TooLarge is TOO_LARGE: each capital after the first starts a word.
+    native = {
+        re.sub(r"(?<!^)(?=[A-Z])", "_", name).upper(): int(value)
+        for name, value in re.findall(rf"{prefix}(\w+)\s*=\s*(\d+)", enum.group(1))
+    }
     native = {name: value for name, value in native.items() if name in names}
     if len(jvm) != len(names) or native != jvm:
         return (
@@ -227,9 +231,29 @@ def native_enum_matches(enum_name, prefix, source, names, jvm_prefix=""):
 
 
 def recording_transfer_codes_match():
-    """#708: a call recording transfer's result crosses JNI as a plain int."""
-    names = ("DONE", "FAILED", "CANCELLED", "MISSING", "CHANGED")
+    """#708: a call recording transfer's result crosses JNI as a plain int (#940: and an I/Q capture's)."""
+    names = ("DONE", "FAILED", "CANCELLED", "MISSING", "CHANGED", "TOO_LARGE", "INCOMPLETE")
     return native_enum_matches("RecordingTransferResult", "Transfer", "RecordingExport.kt", names)
+
+
+def recording_transfer_policies_match():
+    """#940: a transfer's policy crosses JNI as a plain int, and the capture pair's ZIP limit is the host's."""
+    names = ("RECORDINGS", "CAPTURE_PAIR")
+    mismatch = native_enum_matches(
+        "RecordingTransferPolicy", "TransferPolicy", "RecordingExport.kt", names, jvm_prefix="POLICY_"
+    )
+    if mismatch:
+        return mismatch
+    try:
+        header = (REPO / "src/ui/qt/capture_zip.h").read_text(encoding="utf-8")
+        kotlin = (REPO / APP_SOURCES / "RecordingExport.kt").read_text(encoding="utf-8")
+    except OSError as error:
+        return f"cannot read the ZIP limits: {error}"
+    native = re.search(r"kCaptureZipLimitBytes\s*=\s*(0x[0-9A-Fa-f]+)LL", header)
+    jvm = re.search(r"const val ZIP64_BYTES = (0x[0-9A-Fa-f]+)L", kotlin)
+    if not native or not jvm or int(native.group(1), 16) != int(jvm.group(1), 16):
+        return "src/ui/qt/capture_zip.h kCaptureZipLimitBytes and RecordingExport.kt ZIP64_BYTES must be the same size"
+    return None
 
 
 def playback_states_match():
@@ -419,6 +443,56 @@ def recordings_provider_contract():
         return "src/ui/qt/decoder_host.cpp: the base host's root must use the same folder name"
     if "FLAG_GRANT_WRITE_URI_PERMISSION" in share:
         return f"{APP_SOURCES / 'RecordingShare.kt'}: a share grants read access only"
+    return None
+
+
+def captures_provider_contract():
+    """#940: the captures' own provider serves the "IQ-captures" folders (and an earlier build's "I-Q captures") beside
+    the recording roots, read-only,
+    and no more; the recordings provider's list stays as it is (recordings_provider_contract())."""
+    package = REPO / "android/package"
+    try:
+        manifest = (package / "AndroidManifest.xml").read_text(encoding="utf-8")
+        paths = (package / "res/xml/captures_paths.xml").read_text(encoding="utf-8")
+        share = (REPO / APP_SOURCES / "CaptureShare.kt").read_text(encoding="utf-8")
+        store = (REPO / "src/ui/qt/capture_store.h").read_text(encoding="utf-8")
+    except OSError as error:
+        return f"cannot read the captures provider sources: {error}"
+    providers = re.findall(r"<provider\b(.*?)</provider>", manifest, re.S)
+    ours = [p for p in providers if 'android:authorities="${applicationId}.captures"' in p]
+    if len(ours) != 1:
+        return "AndroidManifest.xml: one provider must have the authority ${applicationId}.captures"
+    for attribute in (
+        'android:name="io.github.arancormonk.dsdneo.CapturesProvider"',
+        'android:exported="false"',
+        'android:grantUriPermissions="true"',
+        'android:resource="@xml/captures_paths"',
+    ):
+        if attribute not in ours[0]:
+            return f"AndroidManifest.xml: the captures provider needs {attribute}"
+    if sum("@xml/captures_paths" in p for p in providers) != 1:
+        return "AndroidManifest.xml: only the captures provider may serve res/xml/captures_paths.xml"
+    entries = re.findall(r"<([\w-]+)\s+name=\"(\w+)\"\s+path=\"([^\"]*)\"\s*/>", paths)
+    served = [
+        ("external-files-path", "external", "IQ-captures/"),
+        ("external-files-path", "externalLegacy", "I-Q captures/"),
+        ("files-path", "internal", "IQ-captures/"),
+        ("files-path", "internalLegacy", "I-Q captures/"),
+    ]
+    # Every element, so one the entry pattern does not read (another attribute order, a root-path) still fails.
+    elements = re.findall(r"<([\w-]+)\b", re.sub(r"<!--.*?-->", "", paths, flags=re.S))
+    if sorted(entries) != served or sorted(elements) != sorted([kind for kind, _, _ in served] + ["paths"]):
+        return f"res/xml/captures_paths.xml: only the capture folders may be served, not {entries}"
+    if (
+        'const val FOLDER = "IQ-captures"' not in share
+        or 'const val LEGACY_FOLDER = "I-Q captures"' not in share
+        or 'const val AUTHORITY_SUFFIX = ".captures"' not in share
+    ):
+        return f"{APP_SOURCES / 'CaptureShare.kt'}: FOLDER, LEGACY_FOLDER and AUTHORITY_SUFFIX must match the provider"
+    if 'kFolder = "IQ-captures"' not in store or 'kLegacyFolder = "I-Q captures"' not in store:
+        return "src/ui/qt/capture_store.h: the capture store's folder must be the one the provider serves"
+    if "FLAG_GRANT_WRITE_URI_PERMISSION" in share:
+        return f"{APP_SOURCES / 'CaptureShare.kt'}: a share grants read access only"
     return None
 
 
@@ -2087,6 +2161,7 @@ SUITES = {
                     "DocumentTransfer.kt",
                     "RecordingExport.kt",
                     "RecordingDescriptor.kt",
+                    "CapturePair.kt",
                 ),
                 tests=("DownloadsSaveTest.kt",),
                 stubs=DOWNLOADS_SAVE_STUBS,
@@ -2120,14 +2195,16 @@ SUITES = {
         ),
     ),
     # Call recording export and save (#708): the ZIP writer and the transfer into a document, through DocumentCopies'
-    # managed write, against the same resolver stubs as the backup's copies.
+    # managed write, against the same resolver stubs as the backup's copies. An I/Q capture's Save (#940) is the same
+    # transfer under the capture pair policy.
     "recording_export": Suite(
-        checks=(recording_transfer_codes_match,),
+        checks=(recording_transfer_codes_match, recording_transfer_policies_match),
         builds=(
             Build(
                 sources=(
                     "RecordingExport.kt",
                     "RecordingDescriptor.kt",
+                    "CapturePair.kt",
                     "DocumentCopies.kt",
                     "DocumentTransfer.kt",
                     "DownloadsSave.kt",
@@ -2135,17 +2212,35 @@ SUITES = {
                 tests=("RecordingExportTest.kt",),
                 stubs=DOWNLOADS_SAVE_STUBS,
             ),
+            Build(
+                sources=(
+                    "RecordingExport.kt",
+                    "RecordingDescriptor.kt",
+                    "CapturePair.kt",
+                    "DocumentCopies.kt",
+                    "DocumentTransfer.kt",
+                    "DownloadsSave.kt",
+                ),
+                tests=("CaptureExportTest.kt",),
+                stubs=DOWNLOADS_SAVE_STUBS,
+            ),
         ),
     ),
     # Where call recordings live and sharing one (#708): the roots, the path checks and the share's intent, against
     # stubs of the context, intents and FileProvider; the provider's declaration is read from the sources.
     "recording_share": Suite(
-        checks=(recordings_provider_contract,),
+        checks=(recordings_provider_contract, captures_provider_contract),
         builds=(
             Build(
                 sources=("RecordingShare.kt",),
                 tests=("RecordingShareTest.kt",),
                 stubs=("ShareContext.kt", "ShareEnvironment.kt", "ShareFileProvider.kt", "Uri.kt", "Log.kt"),
+            ),
+            # An I/Q capture's share (#940): both files through the captures' own provider, the pair checked first.
+            Build(
+                sources=("CaptureShare.kt", "RecordingShare.kt"),
+                tests=("CaptureShareTest.kt",),
+                stubs=("ShareContext.kt", "ShareEnvironment.kt", "ShareFileProvider.kt", "Uri.kt", "Log.kt", "SystemOs.kt"),
             ),
             # The diagnostics share's copies (issue #800, D10): cleaned at app start and at each share.
             Build(

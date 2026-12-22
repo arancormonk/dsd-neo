@@ -24,6 +24,7 @@
 #include <QString>
 #include <QStringList>
 
+#include "capture_zip.h"
 #include "document_import_transport.h"
 #include "document_save_transport.h"
 #include "json_store.h"
@@ -634,7 +635,8 @@ DecoderHost::beginTransfer(const QVariantMap& selection, const QString& referenc
     m_transferBytes = 0;
     m_transferTotalBytes = selection.value(QStringLiteral("bytes")).toLongLong();
     Q_EMIT recordingTransferChanged();
-    if (!beginRecordingTransfer(paths, zip ? names : QStringList(), expected, reference, zip, token)) {
+    if (!beginRecordingTransfer(paths, zip ? names : QStringList(), expected, reference, zip, token,
+                                TransferPolicyRecordings, {})) {
         discardPendingDownload(reference);
         finishRecordingTransfer(TransferFailed, {});
         return false;
@@ -643,11 +645,109 @@ DecoderHost::beginTransfer(const QVariantMap& selection, const QString& referenc
 }
 
 bool
+DecoderHost::saveCapture(const QVariantMap& selection, const QString& reference) {
+    const int id = selection.value(QStringLiteral("selection")).toInt();
+    const auto refuse = [this, id, &reference](int result) {
+        discardPendingDownload(reference); // nothing will write a Download-folder save the picker made for it (#829)
+        announceCaptureEnd(id, result);
+        return false;
+    };
+    if (recordingTransferActive()) {
+        return refuse(TransferBusy); // one transfer at a time, call recordings' and captures' alike
+    }
+    if (!recordingExportSupported()) {
+        return refuse(TransferUnsupported);
+    }
+    QStringList paths;
+    QStringList names;
+    QList<dsd_file_identity_t> expected;
+    QList<qint64> fileIds;
+    if (reference.isEmpty() || !capturePair(selection, &paths, &names, &expected, &fileIds)) {
+        return refuse(TransferFailed);
+    }
+    if (!capture_zip_fits(names, {expected.at(0).size, expected.at(1).size})) {
+        return refuse(TransferTooLarge);
+    }
+    m_transferSelection = id;
+    m_transferCapture = true;
+    m_transferBytes = 0;
+    m_transferTotalBytes = expected.at(0).size + expected.at(1).size;
+    Q_EMIT recordingTransferChanged();
+    // No store token: the pair's own identities are what the transfer checks, before and after each file and both
+    // together before the document is kept.
+    if (!beginRecordingTransfer(paths, names, expected, reference, true, RecordingSelectionToken(),
+                                TransferPolicyCapturePair, fileIds)) {
+        discardPendingDownload(reference);
+        finishRecordingTransfer(TransferFailed, {});
+        return false;
+    }
+    return true;
+}
+
+bool
+DecoderHost::shareCapture(const QVariantMap& selection, const QString& title) {
+    const int id = selection.value(QStringLiteral("selection")).toInt();
+    QStringList paths;
+    QStringList names;
+    QList<dsd_file_identity_t> expected;
+    QList<qint64> fileIds;
+    if (!shareSupported() || documentTransfersAborted() || !capturePair(selection, &paths, &names, &expected, &fileIds)
+        || !shareCaptureFiles(id, paths, expected, fileIds, title)) {
+        announceCaptureShareEnd(id, false);
+        return false;
+    }
+    return true;
+}
+
+void
+DecoderHost::setCaptureSelectionLookup(std::function<bool(int, CaptureTransferFiles*)> lookup) {
+    m_captureLookup = std::move(lookup);
+}
+
+bool
+DecoderHost::capturePair(const QVariantMap& selection, QStringList* paths, QStringList* names,
+                         QList<dsd_file_identity_t>* expected, QList<qint64>* fileIds) const {
+    const int id = selection.value(QStringLiteral("selection")).toInt();
+    CaptureTransferFiles files;
+    if (id <= 0 || !m_captureLookup || !m_captureLookup(id, &files)) {
+        return false;
+    }
+    *paths = files.paths;
+    *names = files.names;
+    *expected = files.expected;
+    *fileIds = files.fileIds;
+    // Exactly the data file and its sidecar beside it, each entry named as its file is, with both identities.
+    return paths->size() == 2 && names->size() == 2 && expected->size() == 2 && fileIds->size() == 4
+           && names->at(0) == QFileInfo(paths->at(0)).fileName()
+           && names->at(1) == names->at(0) + QStringLiteral(".json")
+           && names->at(1) == QFileInfo(paths->at(1)).fileName()
+           && QFileInfo(paths->at(0)).absolutePath() == QFileInfo(paths->at(1)).absolutePath();
+}
+
+void
+DecoderHost::finishCaptureShare(int selection, bool shared) {
+    announceCaptureShareEnd(selection, shared);
+}
+
+void
+DecoderHost::announceCaptureEnd(int selection, int result) {
+    QMetaObject::invokeMethod(
+        this, [this, selection, result]() { Q_EMIT captureTransferFinished(selection, result); }, Qt::QueuedConnection);
+}
+
+void
+DecoderHost::announceCaptureShareEnd(int selection, bool shared) {
+    QMetaObject::invokeMethod(
+        this, [this, selection, shared]() { Q_EMIT captureShareFinished(selection, shared); }, Qt::QueuedConnection);
+}
+
+bool
 DecoderHost::beginRecordingTransfer(const QStringList& paths, const QStringList& names,
                                     const QList<dsd_file_identity_t>& expected, const QString& reference, bool zip,
-                                    const RecordingSelectionToken& token) {
+                                    const RecordingSelectionToken& token, int policy, const QList<qint64>& fileIds) {
     (void)names;
-    if (zip || paths.size() != 1 || expected.size() != 1) {
+    (void)fileIds;
+    if (zip || policy != TransferPolicyRecordings || paths.size() != 1 || expected.size() != 1) {
         return false;
     }
     const qint64 size = expected.first().size;
@@ -710,14 +810,23 @@ DecoderHost::finishRecordingTransfer(int result, const QStringList& missing) {
     if (!recordingTransferActive()) {
         return;
     }
-    reportRecordingsMissing(missing);
+    const bool capture = m_transferCapture;
+    // A capture's files are no call recordings: the recording store is not told of them.
+    if (!capture) {
+        reportRecordingsMissing(missing);
+    }
     const int selection = m_transferSelection;
     const int gone = static_cast<int>(missing.size());
     m_transferSelection = -1;
+    m_transferCapture = false;
     m_transferBytes = 0;
     m_transferTotalBytes = 0;
     Q_EMIT recordingTransferChanged();
-    announceTransferEnd(selection, result, gone);
+    if (capture) {
+        announceCaptureEnd(selection, result);
+    } else {
+        announceTransferEnd(selection, result, gone);
+    }
 }
 
 void

@@ -23,6 +23,10 @@ Item {
     property var exportSelectionMap: ({})
     // Where that export is written, once picked.
     property string exportReference: ""
+    // Issue #940: the host took this screen's export. The transfer is shared
+    // with I/Q capture saves, so only then are its progress and Cancel this
+    // screen's to show.
+    property bool exportStarted: false
     property string notice: ""
     property bool noticeProblem: false
     // The last problem read out and how many have been, for tests.
@@ -53,7 +57,7 @@ Item {
         return list;
     }
     readonly property bool empty: folders.length === 0 && recordings.unfinishedCount === 0
-    readonly property bool exporting: exportSelection > 0 && decoderHost.recordingTransferActive
+    readonly property bool exporting: exportStarted && exportSelection > 0 && decoderHost.recordingTransferActive
     readonly property var presetKeys: ["today", "yesterday", "last7", "last30", "all"]
     readonly property var presetNames: [qsTr("Today"), qsTr("Yesterday"), qsTr("Last 7 days"), qsTr("Last 30 days"), qsTr("All")]
 
@@ -162,6 +166,12 @@ Item {
         });
     }
     function beginExport(folder, preset) {
+        // Issue #940: any transfer running (a capture save too) refuses the
+        // export before anything is selected or a picker opens.
+        if (decoderHost.recordingTransferActive === true && !exporting) {
+            say(qsTr("Another save or export is running. Try again when it finishes."), true);
+            return;
+        }
         if (exportSelection > 0) {
             // Issue #829 B5: only a transfer is an export running; while the
             // picker is still asking there is nothing to say.
@@ -198,13 +208,15 @@ Item {
             return;
         }
         exportReference = reference;
-        decoderHost.exportRecordings(exportSelectionMap, reference);
+        // Its end comes as recordingTransferFinished() either way.
+        exportStarted = decoderHost.exportRecordings(exportSelectionMap, reference) === true;
     }
     function exportPickCancelled() {
         if (exportSelection <= 0)
             return;
         recordings.releaseSelection(exportSelection);
         exportSelection = 0;
+        exportStarted = false;
     }
     // No picker could ask (issue #829): the files go again, and the reason shows.
     function exportPickUnavailable(message) {
@@ -221,6 +233,7 @@ Item {
         // The Download folder's name for a save no picker took ("" otherwise).
         var saved = exportPicker.savedToDownloads ? decoderHost.savedDocumentName(exportReference) : "";
         exportSelection = 0;
+        exportStarted = false;
         exportReference = "";
         if (result === 0) {
             var done;

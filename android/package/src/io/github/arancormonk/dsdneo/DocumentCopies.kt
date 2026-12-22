@@ -455,6 +455,9 @@ object DocumentCopies {
 
         private var ended = false
 
+        /** What the first [fail] answered. */
+        private var discarded = true
+
         /**
          * Run [write] on [output], which answers the bytes it wrote, then [finish]. Any failure, an Error included, is
          * [fail]ed (so the descriptor closes and the signal leaves the transfers in flight) and rethrown.
@@ -489,12 +492,16 @@ object DocumentCopies {
         }
 
         /**
-         * Close the document with an error and delete it, best effort; a no-op once it ended. A Download-folder row is
-         * left to [DownloadsSave.settle], which deletes it through MediaStore: deleteDocument() cannot.
+         * Close the document with an error and delete it, best effort; once it ended, what the first call answered. The
+         * open itself may have cut it ("wt"), so it counts as written from then on. A Download-folder row is left to
+         * [DownloadsSave.settle], which deletes it through MediaStore: deleteDocument() cannot.
+         *
+         * @return whether no partly written document is left: it is gone, or a Download-folder row its settle deletes;
+         *     false when the provider would not confirm the delete.
          */
-        fun fail(cause: Throwable) {
+        fun fail(cause: Throwable): Boolean {
             if (ended) {
-                return
+                return discarded
             }
             ended = true
             try {
@@ -502,10 +509,13 @@ object DocumentCopies {
             } catch (closing: IOException) {
                 Log.w(TAG, "could not report a failed write to the document provider", closing)
             }
-            if (!DocumentTransfer.isAborted && !DownloadsSave.isPending(uri.toString())) {
-                deletePartialDocument(resolver, uri)
+            discarded = when {
+                DownloadsSave.isPending(uri.toString()) -> true
+                DocumentTransfer.isAborted -> false
+                else -> deletePartialDocument(resolver, uri)
             }
             end(signal)
+            return discarded
         }
     }
 
@@ -584,13 +594,15 @@ object DocumentCopies {
         Os.fsync(document.fileDescriptor)
     }
 
-    private fun deletePartialDocument(resolver: ContentResolver, uri: Uri) {
-        try {
-            if (!DocumentsContract.deleteDocument(resolver, uri)) {
-                Log.w(TAG, "could not delete a partly written document")
+    /** Whether the partly written document [uri] was deleted, as the provider says. */
+    private fun deletePartialDocument(resolver: ContentResolver, uri: Uri): Boolean {
+        return try {
+            DocumentsContract.deleteDocument(resolver, uri).also { deleted ->
+                if (!deleted) Log.w(TAG, "could not delete a partly written document")
             }
         } catch (e: Exception) {
             Log.w(TAG, "could not delete a partly written document", e)
+            false
         }
     }
 

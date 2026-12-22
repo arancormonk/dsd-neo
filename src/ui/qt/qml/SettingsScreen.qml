@@ -208,6 +208,10 @@ Item {
             notes.push({text: Util.deletesSkippedText(), problem: true});
         return notes;
     }
+    // Issue #940: a capture save that ended while Captures was closed (CapturesScreen.unseenNotice), said on the
+    // Manage I/Q captures row until Captures shows it.
+    property string captureNotice: ""
+    property bool captureNoticeProblem: false
     // Issue #940: what the I/Q captures hold, as Manage call recordings says it.
     readonly property string captureUsage: !captures.listed ? qsTr("Counting captures…")
         : captures.captureCount === 0 ? qsTr("No captures yet")
@@ -1124,9 +1128,11 @@ Item {
                         id: manageCapturesRow
                         objectName: "manageCapturesRow"
                         title: qsTr("Manage I/Q captures")
-                        subtitle: screen.captureUsage
-                        // The usage moves with a capture under way: named at the readings' pace (SpeechPacer).
-                        accessibleDescription: captureUsageSpeech.spoken
+                        subtitle: screen.captureNotice.length > 0 ? screen.captureNotice : screen.captureUsage
+                        subtitleColor: screen.captureNotice.length > 0 && screen.captureNoticeProblem ? Theme.alert : Theme.textSubdued
+                        // The usage moves with a capture under way: named at the readings' pace (SpeechPacer). A
+                        // save's result waiting here is said as it is.
+                        accessibleDescription: screen.captureNotice.length > 0 ? screen.captureNotice : captureUsageSpeech.spoken
                         onTapped: screen.openCaptures()
                         SpeechPacer {
                             id: captureUsageSpeech

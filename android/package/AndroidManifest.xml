@@ -198,5 +198,15 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/recordings_paths"/>
         </provider>
+        <!-- #940: I/Q captures, both files of one shared read-only and without a copy; only the "IQ-captures" (and an earlier build's "I-Q captures")
+             folders beside the two recording roots are reachable through it. -->
+        <provider
+            android:name="io.github.arancormonk.dsdneo.CapturesProvider"
+            android:authorities="${applicationId}.captures"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/captures_paths"/>
+        </provider>
     </application>
 </manifest>

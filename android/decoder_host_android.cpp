@@ -60,6 +60,7 @@ constexpr const char* kDocumentsClass = "io/github/arancormonk/dsdneo/DocumentCo
 constexpr const char* kPlaybackClass = "io/github/arancormonk/dsdneo/RecordingPlayback";
 constexpr const char* kExportClass = "io/github/arancormonk/dsdneo/RecordingExport";
 constexpr const char* kRecordingShareClass = "io/github/arancormonk/dsdneo/RecordingShare";
+constexpr const char* kCaptureShareClass = "io/github/arancormonk/dsdneo/CaptureShare";
 constexpr const char* kPickerClass = "io/github/arancormonk/dsdneo/DocumentPicker";
 constexpr const char* kIncomingClass = "io/github/arancormonk/dsdneo/IncomingDocuments";
 constexpr const char* kDownloadsClass = "io/github/arancormonk/dsdneo/DownloadsSave";
@@ -116,17 +117,25 @@ to_java_string_array(QJniEnvironment& env, const QStringList& values) {
 
 /**
  * @brief @p files as a Java long[] of three per file, size, whole seconds and nanoseconds of the modification time
- * (RecordingExport.transfer()'s `selected`), as a local ref the caller deletes; nullptr, with no exception left
- * pending, when it could not be made.
+ * (RecordingExport.transfer()'s `selected`), then device and inode from @p fileIds when it holds two per file (an I/Q
+ * capture pair: five per file), as a local ref the caller deletes; nullptr, with no exception left pending, when it
+ * could not be made.
  */
 jlongArray
-to_java_file_array(QJniEnvironment& env, const QList<dsd_file_identity_t>& files) {
+to_java_file_array(QJniEnvironment& env, const QList<dsd_file_identity_t>& files, const QList<qint64>& fileIds = {}) {
+    // An I/Q capture pair's files also carry the device and inode the capture store inspected: five numbers each.
+    const bool ids = fileIds.size() == 2 * files.size() && !fileIds.isEmpty();
     QList<jlong> values;
-    values.reserve(files.size() * 3);
-    for (const dsd_file_identity_t& file : files) {
+    values.reserve(files.size() * (ids ? 5 : 3));
+    for (qsizetype i = 0; i < files.size(); ++i) {
+        const dsd_file_identity_t& file = files.at(i);
         values.append(static_cast<jlong>(file.size));
         values.append(static_cast<jlong>(file.mtime_s));
         values.append(static_cast<jlong>(file.mtime_ns));
+        if (ids) {
+            values.append(static_cast<jlong>(fileIds.at(2 * i)));
+            values.append(static_cast<jlong>(fileIds.at(2 * i + 1)));
+        }
     }
     jlongArray array = env->NewLongArray(static_cast<jsize>(values.size()));
     if (env.checkAndClearExceptions() || array == nullptr) {
@@ -1126,14 +1135,14 @@ DecoderHostAndroid::platformTakeRecordingRecheck() {
 QStringList
 DecoderHostAndroid::platformTransferRecordings(qint64 id, const QStringList& paths, const QStringList& names,
                                                const QList<dsd_file_identity_t>& expected, const QString& reference,
-                                               bool zip) {
+                                               bool zip, int policy, const QList<qint64>& fileIds) {
     const jobject resolver = g_content_resolver.load();
     if (resolver == nullptr || expected.size() != paths.size()) {
         return {};
     }
     /* This worker thread has no Java frame to reclaim local references, so each one goes by hand. */
     QJniEnvironment env;
-    jlongArray selected = to_java_file_array(env, expected);
+    jlongArray selected = to_java_file_array(env, expected, fileIds);
     jobjectArray files = selected == nullptr ? nullptr : to_java_string_array(env, paths);
     jobjectArray entries = files == nullptr ? nullptr : to_java_string_array(env, names);
     if (entries == nullptr) {
@@ -1146,12 +1155,13 @@ DecoderHostAndroid::platformTransferRecordings(qint64 id, const QStringList& pat
     }
     const QJniObject uri = QJniObject::fromString(reference);
     // Must match RecordingExport.kt: @JvmStatic fun transfer(ContentResolver, Long, Array<String>, Array<String>,
-    // LongArray, String, Boolean): Array<String>. The descriptor stays one literal, which tools/check_android_r8.py
-    // reads whole.
+    // LongArray, String, Boolean, Int): Array<String>. The descriptor stays one literal, which
+    // tools/check_android_r8.py reads whole.
     // clang-format off
     const QJniObject answer = QJniObject::callStaticObjectMethod(kExportClass, "transfer",
-        "(Landroid/content/ContentResolver;J[Ljava/lang/String;[Ljava/lang/String;[JLjava/lang/String;Z)[Ljava/lang/String;",
-        resolver, static_cast<jlong>(id), files, entries, selected, uri.object(), static_cast<jboolean>(zip));
+        "(Landroid/content/ContentResolver;J[Ljava/lang/String;[Ljava/lang/String;[JLjava/lang/String;ZI)[Ljava/lang/String;",
+        resolver, static_cast<jlong>(id), files, entries, selected, uri.object(), static_cast<jboolean>(zip),
+        static_cast<jint>(policy));
     // clang-format on
     env->DeleteLocalRef(entries);
     env->DeleteLocalRef(files);
@@ -1211,6 +1221,39 @@ DecoderHostAndroid::platformShareRecording(const QString& path, const QString& t
             QJniObject::fromString(title).object());
         return {};
     });
+    return true;
+}
+
+bool
+DecoderHostAndroid::platformShareCapture(const QStringList& paths, const QList<dsd_file_identity_t>& expected,
+                                         const QList<qint64>& fileIds, const QString& title, QObject* context,
+                                         std::function<void(bool)> done) {
+    const QJniObject android = android_context();
+    if (!android.isValid()) {
+        return false;
+    }
+    /* The context goes along (a global reference), so the offer always runs and always answers. */
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([android, paths, expected, fileIds,
+                                                                   title]() -> QVariant {
+        QJniEnvironment env;
+        jlongArray selected = to_java_file_array(env, expected, fileIds);
+        jobjectArray files = selected == nullptr ? nullptr : to_java_string_array(env, paths);
+        bool shared = false;
+        if (files != nullptr) {
+            // Must match CaptureShare.kt: @JvmStatic fun offer(context: Context, paths: Array<String>,
+            // selected: LongArray, title: String): Boolean.
+            shared =
+                QJniObject::callStaticMethod<jboolean>(
+                    kCaptureShareClass, "offer", "(Landroid/content/Context;[Ljava/lang/String;[JLjava/lang/String;)Z",
+                    android.object(), files, selected, QJniObject::fromString(title).object())
+                == JNI_TRUE;
+            env->DeleteLocalRef(files);
+        }
+        if (selected != nullptr) {
+            env->DeleteLocalRef(selected);
+        }
+        return shared;
+    }).then(context, [done = std::move(done)](const QVariant& shared) { done(shared.toBool()); });
     return true;
 }
 

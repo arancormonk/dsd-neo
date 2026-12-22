@@ -32,6 +32,10 @@ import java.util.zip.ZipOutputStream
  * Each transfer has its own CancellationSignal: [cancel] stops that transfer only (the user's Cancel), at its next
  * chunk or in the provider call it waits in, and the next transfer runs as usual. DocumentCopies.abort(), at
  * teardown, cancels it too and refuses every later one.
+ *
+ * An I/Q capture's Save (#940) is a ZIP of its two files under [POLICY_CAPTURE_PAIR] ([CapturePair]): neither may be
+ * left out, both are checked before and after each is copied and together again before the document is kept and
+ * before a Download-folder row is published, and the ZIP stops before it would need Zip64 ([TOO_LARGE]).
  */
 object RecordingExport {
     private const val TAG = "dsd-neo"
@@ -45,6 +49,22 @@ object RecordingExport {
     /** A recording is not the file selected any more: the transfer keeps nothing, and the user exports again. */
     const val CHANGED = 6
 
+    /** A capture pair's ZIP would reach [ZIP64_BYTES]: nothing is kept. */
+    const val TOO_LARGE = 7
+
+    /**
+     * A capture pair's save failed after the document was written to, and the provider did not confirm its removal: a
+     * partial (or emptied) file may be left where the user picked.
+     */
+    const val INCOMPLETE = 8
+
+    /** [transfer] policies. Must match DecoderHost::RecordingTransferPolicy. */
+    const val POLICY_RECORDINGS = 0
+    const val POLICY_CAPTURE_PAIR = 1
+
+    /** The first ZIP size ZipOutputStream writes Zip64 records for. Must match kCaptureZipLimitBytes, capture_zip.h. */
+    const val ZIP64_BYTES = 0xFFFFFFFFL
+
     /** Thrown by [openSelected] at a recording that is not the file selected: the whole transfer is abandoned. */
     internal class RecordingChangedException(val path: String) : IOException("not the recording selected: $path")
 
@@ -52,7 +72,14 @@ object RecordingExport {
     private class SelectionStaleException : IOException("the recordings were read again since they were selected")
 
     /** A recording as the store selected it: its size and modification time. */
-    internal data class Selected(val size: Long, val seconds: Long, val nanos: Long)
+    internal data class Selected(
+        val size: Long,
+        val seconds: Long,
+        val nanos: Long,
+        /** An I/Q capture's file: the device and inode the capture store inspected (null for a call recording). */
+        val device: Long? = null,
+        val inode: Long? = null,
+    )
 
     /**
      * Entries are DEFLATED at level 0: stored blocks that still stream with data descriptors (STORED would need each
@@ -77,6 +104,21 @@ object RecordingExport {
      */
     @Volatile
     internal var selectionCurrent: (Long) -> Boolean = { DsdNative.nativeRecordingSelectionCurrent(it) }
+
+    /** The size a capture pair's ZIP must stay below; a test lowers it to reach the boundary with small files. */
+    @Volatile
+    internal var pairZipLimit: Long = ZIP64_BYTES
+
+    /** Told of every read of a capture pair's file, with the bytes read from it so far; a test acts between chunks. */
+    @Volatile
+    internal var pairRead: (String, Long) -> Unit = { _, _ -> }
+
+    /** What a capture pair's file is read through; a test wraps it to end a read early on an unchanged file. */
+    @Volatile
+    internal var pairStream: (String, InputStream) -> InputStream = { _, input -> input }
+
+    /** A capture pair's ZIP reached [pairZipLimit]. */
+    private class ZipTooLargeException : IOException("the ZIP would need Zip64")
 
     /** One transfer: its id (DecoderHostAndroid's, rising), signal and the source bytes it has copied. */
     private class Transfer(val id: Long, val signal: CancellationSignal) {
@@ -114,6 +156,10 @@ object RecordingExport {
      * publication still answers [cancel] until it begins; a row that could not be published fails the transfer, and so
      * does one a discard took before this transfer began (never written).
      *
+     * Under [POLICY_CAPTURE_PAIR] [paths] are a capture's data file and sidecar, zipped under their own names: one gone
+     * is [MISSING] and one changed or short is [CHANGED] for the whole transfer, which keeps nothing; a ZIP that would
+     * reach [ZIP64_BYTES] is [TOO_LARGE].
+     *
      * @return the result code, then the paths found gone (a ZIP leaves them out; all gone is [MISSING]) and, for
      * [CHANGED], the one found changed, as text: the store looks at each again. A selection that stopped standing
      * ([selectionCurrent]) is [CHANGED] with none named.
@@ -127,6 +173,7 @@ object RecordingExport {
         selected: LongArray,
         uriText: String,
         zip: Boolean,
+        policy: Int = POLICY_RECORDINGS,
     ): Array<String> {
         if (!DownloadsSave.take(uriText)) {
             return arrayOf(FAILED.toString()) // a Download-folder row a discard already took
@@ -141,15 +188,19 @@ object RecordingExport {
             DownloadsSave.settle(resolver, uriText, false, CancellationSignal().apply { cancel() })
             return arrayOf(CANCELLED.toString())
         }
+        val pair = pairOf(policy, paths, names, selected, zip)
         var result = FAILED
         try {
             try {
-                result = write(resolver, transfer, paths, names, selected, uriText, zip, missing)
+                if (policy == POLICY_RECORDINGS || pair != null) {
+                    result = write(resolver, transfer, Request(paths, names, selected, uriText, zip, pair), missing)
+                }
             } finally {
                 // Still the current transfer, so a cancel reaches the publication.
-                result = settled(resolver, transfer, uriText, result)
+                result = settled(resolver, transfer, uriText, result, pair, missing)
             }
         } finally {
+            pair?.close()
             synchronized(lock) {
                 if (current === transfer) current = null
             }
@@ -157,18 +208,66 @@ object RecordingExport {
         return arrayOf(result.toString(), *missing.toTypedArray())
     }
 
+    /** What one [transfer] writes: its files as selected, where, how, and a capture's pair policy. */
+    private class Request(
+        val paths: Array<String>,
+        val names: Array<String>,
+        val selected: LongArray,
+        val uriText: String,
+        val zip: Boolean,
+        val pair: CapturePair?,
+    )
+
+    /** [paths] as selected: three numbers each; null when [selected] does not hold three per path. */
+    private fun selections(paths: Array<String>, selected: LongArray): List<Selected>? = when (selected.size) {
+        paths.size * 3 -> paths.indices.map { Selected(selected[it * 3], selected[it * 3 + 1], selected[it * 3 + 2]) }
+        // An I/Q capture pair's files: five numbers each, the device and inode inspected after the size and time.
+        paths.size * 5 -> paths.indices.map {
+            val at = it * 5
+            Selected(selected[at], selected[at + 1], selected[at + 2], selected[at + 3], selected[at + 4])
+        }
+        else -> null
+    }
+
+    /**
+     * The capture pair [paths] are under [POLICY_CAPTURE_PAIR]: a ZIP of exactly a data file and its sidecar, each
+     * entry named as its file; null for any other policy or files.
+     */
+    private fun pairOf(policy: Int, paths: Array<String>, names: Array<String>, selected: LongArray, zip: Boolean) =
+        if (policy != POLICY_CAPTURE_PAIR || !zip) {
+            null
+        } else {
+            selections(paths, selected)?.takeIf { files -> files.all { it.inode != null } }
+                ?.let { CapturePair(paths.toList(), it) }?.takeIf { it.named(names.toList()) }
+        }
+
     /**
      * [result] once the document was settled: a written row that does not stand is cancelled or failed, or changed when
-     * the selection stopped standing before its publication (asked on DownloadsSave's worker right before it).
+     * the selection stopped standing before its publication (asked on DownloadsSave's worker right before it); a
+     * capture pair whose check there failed is missing or changed as that check found, its file named in [missing].
      */
-    private fun settled(resolver: ContentResolver, transfer: Transfer, uriText: String, result: Int): Int {
-        val stands = DownloadsSave.settle(resolver, uriText, result == DONE, transfer.signal) {
-            selectionCurrent(transfer.id)
+    private fun settled(
+        resolver: ContentResolver,
+        transfer: Transfer,
+        uriText: String,
+        result: Int,
+        pair: CapturePair?,
+        missing: MutableList<String>,
+    ): Int {
+        // A capture pair's cancel is asked last, after its files' checks, right before the row is published.
+        val current = {
+            selectionCurrent(transfer.id) && (pair == null || (pair.stands() && !transfer.signal.isCanceled))
         }
+        val stands = DownloadsSave.settle(resolver, uriText, result == DONE, transfer.signal, current)
+        val broken = pair?.broken
         return when {
             result != DONE || stands -> result
             transfer.signal.isCanceled -> CANCELLED
-            !selectionCurrent(transfer.id) -> CHANGED
+            broken != null -> {
+                missing += broken.path
+                if (broken.gone) MISSING else CHANGED
+            }
+            !current() -> CHANGED
             else -> FAILED
         }
     }
@@ -176,23 +275,19 @@ object RecordingExport {
     private fun write(
         resolver: ContentResolver,
         transfer: Transfer,
-        paths: Array<String>,
-        names: Array<String>,
-        selected: LongArray,
-        uriText: String,
-        zip: Boolean,
+        request: Request,
         missing: MutableList<String>,
     ): Int {
-        if (paths.isEmpty() || (if (zip) names.size != paths.size else paths.size != 1) ||
-            selected.size != paths.size * 3
-        ) {
+        val paths = request.paths
+        val zip = request.zip
+        val pair = request.pair
+        val selected = selections(paths, request.selected)
+        if (paths.isEmpty() || (if (zip) request.names.size != paths.size else paths.size != 1) || selected == null) {
             return FAILED
         }
-        val files = HashMap<String, Selected>()
-        for ((index, path) in paths.withIndex()) {
-            files[path] = Selected(selected[index * 3], selected[index * 3 + 1], selected[index * 3 + 2])
-        }
-        val open = { path: String -> inputOpener(path, files.getValue(path)) }
+        val files = paths.zip(selected).toMap()
+        val open: (String) -> InputStream? =
+            if (pair != null) pair::open else { path -> inputOpener(path, files.getValue(path)) }
         val steps = object : DocumentTransfer.Steps {
             override fun check() {
                 if (DocumentTransfer.isAborted) throw IOException("document transfers were aborted")
@@ -209,52 +304,76 @@ object RecordingExport {
             Log.w(TAG, "call recordings were read again since they were selected; the document is left as it was")
             return CHANGED
         }
+        // A capture's two files are opened, and their baseline taken, before the document is touched: a pair already
+        // gone or changed leaves the document the user picked as it was.
+        try {
+            pair?.openBoth()
+        } catch (e: CapturePair.Broken) {
+            Log.w(TAG, "an I/Q capture file went or changed before it was saved; the document is left as it was", e)
+            missing += e.path
+            return if (e.gone) MISSING else CHANGED
+        }
         val write = try {
-            DocumentCopies.beginWrite(resolver, uriText, transfer.signal) ?: return FAILED
+            DocumentCopies.beginWrite(resolver, request.uriText, transfer.signal) ?: return FAILED
         } catch (e: Exception) {
             Log.w(TAG, "could not open the document for call recordings", e)
             return if (transfer.signal.isCanceled) CANCELLED else FAILED
         }
+        val counted = CountingOutputStream(write.output, if (pair != null) pairZipLimit else Long.MAX_VALUE)
+        // A failed write's result. The document counts as written once it is open ("wt" may have cut it): a capture
+        // pair's document the provider would not delete is INCOMPLETE. A failure before the open leaves it as it was.
+        val failed = { cause: Throwable, result: Int -> unlessLeft(write.fail(cause) || pair == null, result) }
         return try {
             // Again once the provider's open (which may wait) is done, before the first recording is read.
             if (!selectionCurrent(transfer.id)) throw SelectionStaleException()
-            val counted = CountingOutputStream(write.output)
             val written = if (zip) {
-                writeZip(counted, paths.toList(), names.toList(), steps, open, missing)
+                writeZip(counted, paths.toList(), request.names.toList(), steps, open, missing) { pair?.entryDone(it) }
             } else {
                 writeOne(counted, paths[0], steps, open, missing)
             }
             if (written == 0) {
                 // Every recording went while the transfer ran: nothing to keep.
-                write.fail(FileNotFoundException("every recording is gone"))
-                return MISSING
+                return failed(FileNotFoundException("every recording is gone"), MISSING)
             }
             // Read again while it was written: the store may have given a path it named to another recording. Asked
-            // again once the document is synced (that can wait), before it is closed as good.
+            // again once the document is synced (that can wait), before it is closed as good; a capture's two files
+            // are checked together each time.
             if (!selectionCurrent(transfer.id)) throw SelectionStaleException()
+            pair?.verifyBoth()
             write.finish(counted.count) {
                 if (!selectionCurrent(transfer.id)) throw SelectionStaleException()
+                if (pair != null) {
+                    pair.verifyBoth()
+                    steps.check() // last before the close: a capture's Save cancelled until here keeps nothing
+                }
             }
             DONE
+        } catch (e: CapturePair.Broken) {
+            Log.w(TAG, "an I/Q capture file went or changed while it was saved; nothing is kept", e)
+            missing += e.path
+            failed(e, if (e.gone) MISSING else CHANGED)
+        } catch (e: ZipTooLargeException) {
+            Log.w(TAG, "an I/Q capture is too large for one ZIP without Zip64; nothing is kept", e)
+            failed(e, TOO_LARGE)
         } catch (e: SelectionStaleException) {
             Log.w(TAG, "call recordings were read again since they were selected; nothing is kept", e)
-            write.fail(e)
-            CHANGED
+            failed(e, CHANGED)
         } catch (e: RecordingChangedException) {
             Log.w(TAG, "a call recording changed since it was selected; nothing is kept", e)
-            write.fail(e)
             missing += e.path // the store looks at it again, so the next export takes what is there now
-            CHANGED
+            failed(e, CHANGED)
         } catch (e: Exception) {
             Log.w(TAG, "could not write call recordings into a document", e)
-            write.fail(e)
-            if (transfer.signal.isCanceled) CANCELLED else FAILED
+            failed(e, if (transfer.signal.isCanceled) CANCELLED else FAILED)
         } catch (e: Throwable) {
             // An Error still closes the document and leaves the transfers in flight, then goes on up.
             write.fail(e)
             throw e
         }
     }
+
+    /** [result], or [INCOMPLETE] when a failed capture save's written document was not [discarded]: say what is true. */
+    private fun unlessLeft(discarded: Boolean, result: Int): Int = if (discarded) result else INCOMPLETE
 
     /**
      * The recording at [path] opened once to read and checked to be the file [selected] names
@@ -293,6 +412,7 @@ object RecordingExport {
         steps: DocumentTransfer.Steps,
         open: (String) -> InputStream?,
         missing: MutableList<String>,
+        entryDone: (String) -> Unit = {},
     ): Int {
         val used = HashSet<String>()
         var entries = 0
@@ -333,6 +453,7 @@ object RecordingExport {
                     zip.putNextEntry(entry)
                     copy(it, zip, steps)
                     zip.closeEntry()
+                    entryDone(path) // its input still open, so what was read is checked on it
                 }
                 entries++
             }
@@ -396,19 +517,28 @@ object RecordingExport {
         }
     }
 
-    /** Counts what reaches the document, the length a regular file is cut back to. */
-    private class CountingOutputStream(private val target: OutputStream) : OutputStream() {
+    /**
+     * Counts what reaches the document, the length a regular file is cut back to, and refuses any write that would make
+     * it [limit] bytes or more ([ZipTooLargeException]).
+     */
+    private class CountingOutputStream(private val target: OutputStream, private val limit: Long) : OutputStream() {
         var count = 0L
             private set
 
         override fun write(b: Int) {
+            room(1)
             target.write(b)
             count++
         }
 
         override fun write(b: ByteArray, off: Int, len: Int) {
+            room(len)
             target.write(b, off, len)
             count += len
+        }
+
+        private fun room(len: Int) {
+            if (len > 0 && count >= limit - len) throw ZipTooLargeException()
         }
 
         override fun flush() = target.flush()

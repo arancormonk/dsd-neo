@@ -78,7 +78,7 @@
 }
 
 -keep,allowoptimization class io.github.arancormonk.dsdneo.RecordingExport {
-    public static java.lang.String[] transfer(android.content.ContentResolver, long, java.lang.String[], java.lang.String[], long[], java.lang.String, boolean);
+    public static java.lang.String[] transfer(android.content.ContentResolver, long, java.lang.String[], java.lang.String[], long[], java.lang.String, boolean, int);
     public static long progress(long);
     public static void cancel(long);
 }
@@ -90,6 +90,10 @@
     public static boolean offer(android.content.Context, java.lang.String, java.lang.String, java.lang.String);
     public static void clean(android.content.Context);
     public static java.lang.String takeFailure();
+}
+
+-keep,allowoptimization class io.github.arancormonk.dsdneo.CaptureShare {
+    public static boolean offer(android.content.Context, java.lang.String[], long[], java.lang.String);
 }
 
 -keep,allowoptimization class io.github.arancormonk.dsdneo.LocationSupport {

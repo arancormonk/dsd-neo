@@ -17,9 +17,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QIODevice>
+#include <QLatin1String>
 #include <QList>
 #include <QMap>
 #include <QObject>
+#include <QRegularExpression>
 #include <QSemaphore>
 #include <QString>
 #include <QStringList>
@@ -27,6 +29,7 @@
 #include <QThread>
 #include <QTimeZone>
 #include <QVariant>
+#include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
 #include <atomic>
@@ -38,12 +41,14 @@
 #include <dsd-neo/io/iq_types.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <functional>
-#include <initializer_list>
 #include <memory>
 #include <qeventloop.h>
 #include <qsystemdetection.h>
 #include <qtenvironmentvariables.h>
+#include <utility>
 #include "capture_store.h"
+#include "capture_zip.h"
+#include "decoder_host.h"
 #include "qt_test_paths.h"
 
 using dsd_qt::CaptureStore;
@@ -189,6 +194,32 @@ write_file(const QString& path, const QByteArray& bytes) {
     }
     const size_t wrote = bytes.isEmpty() ? 0U : fwrite(bytes.constData(), 1U, static_cast<size_t>(bytes.size()), fp);
     expect("a fixture file is written", fclose(fp) == 0 && wrote == static_cast<size_t>(bytes.size()));
+}
+
+/* Append @p bytes to @p path through the private regular-file open, every byte written and the file closed. */
+void
+append_file(const QString& path, const QByteArray& bytes) {
+    FILE* fp = dsd_fopen_private_append_regular(QFile::encodeName(path).constData());
+    expect("a fixture file opens to append", fp != nullptr);
+    if (fp == nullptr) {
+        return;
+    }
+    const size_t wrote = fwrite(bytes.constData(), 1U, static_cast<size_t>(bytes.size()), fp);
+    expect("a fixture file is appended", fclose(fp) == 0 && wrote == static_cast<size_t>(bytes.size()));
+}
+
+/* Rewrite the capture start the sidecar at @p path records to @p utc. */
+void
+set_started(const QString& path, const char* utc) {
+    QFile file(path);
+    expect("a sidecar to restamp opens", file.open(QIODevice::ReadOnly));
+    QByteArray text = file.readAll();
+    file.close();
+    const QRegularExpression stamp(QStringLiteral("\"capture_started_utc\": \"[^\"]*\""));
+    QString json = QString::fromUtf8(text);
+    expect("it records a start", json.contains(stamp));
+    json.replace(stamp, QStringLiteral("\"capture_started_utc\": \"%1\"").arg(QLatin1String(utc)));
+    write_file(path, json.toUtf8());
 }
 
 /* Write a capture into reserved folder @p reservation with the real writer: @p bytes cu8 bytes, finalized unless
@@ -1142,6 +1173,498 @@ test_adopted_elapsed() {
     expect("unknown, never guessed", rig.store->liveElapsedMs() == -1);
 }
 
+/* The ZIP bound: every header, descriptor and stored-block header counted, exactly as the formula says. */
+void
+test_zip_bound() {
+    const QString data = QStringLiteral("dsdneo_20261220_101500Z.iq");
+    const QString meta = data + QStringLiteral(".json");
+    // An empty entry: 30 + 46 headers, its name twice, two 17-byte extras, a 16-byte descriptor, one block and a tail.
+    expect("one empty entry", dsd_qt::capture_zip_bytes({data}, {0}) == 22 + 30 + 46 + 2 * (26 + 17) + 16 + 5);
+    expect("one block of data",
+           dsd_qt::capture_zip_bytes({data}, {16384}) == 22 + 30 + 46 + 2 * (26 + 17) + 16 + 16384 + 10);
+    expect("a started block counts",
+           dsd_qt::capture_zip_bytes({data}, {16385}) == 22 + 30 + 46 + 2 * (26 + 17) + 16 + 16385 + 15);
+    expect("the pair adds both entries",
+           dsd_qt::capture_zip_bytes({data, meta}, {16384, 0})
+               == dsd_qt::capture_zip_bytes({data}, {16384}) + dsd_qt::capture_zip_bytes({meta}, {0}) - 22);
+    expect("lists that differ", dsd_qt::capture_zip_bytes({data, meta}, {1}) == -1);
+    expect("a negative size", dsd_qt::capture_zip_bytes({data}, {-1}) == -1);
+    expect("no entries is the end record", dsd_qt::capture_zip_bytes({}, {}) == 22);
+    expect("a huge size never overflows", !dsd_qt::capture_zip_fits({data, meta}, {qint64{1} << 62, qint64{1} << 62}));
+    // Above the measured need: 10,000,000 bytes took 1,691 bytes of headers and blocks in a real ZIP.
+    expect("above what a real ZIP of 10 MB took", dsd_qt::capture_zip_bytes({data}, {10000000}) - 10000000 > 1691);
+}
+
+/* The largest data file whose pair (with @p sidecar bytes of description) still fits below the limit. */
+qint64
+largest_fitting(const QString& data, qint64 sidecar) {
+    const QString meta = data + QStringLiteral(".json");
+    qint64 low = 0;
+    qint64 high = dsd_qt::kCaptureZipLimitBytes;
+    while (low + 1 < high) {
+        const qint64 mid = low + (high - low) / 2;
+        (dsd_qt::capture_zip_fits({data, meta}, {mid, sidecar}) ? low : high) = mid;
+    }
+    return low;
+}
+
+/* @p path's device and inode as dsd_stat_path() reports them, apart from the store's own reader; both 0 where the
+   platform reports no file index (st_ino 0), as the store keeps them. */
+QPair<qint64, qint64>
+stat_ids(const QString& path) {
+    dsd_stat_t st{};
+    if (dsd_stat_path(QFile::encodeName(path).constData(), &st) != 0 || st.st_ino == 0) {
+        return {0, 0};
+    }
+    return {static_cast<qint64>(st.st_dev), static_cast<qint64>(st.st_ino)};
+}
+
+QString
+error_of(const QVariantMap& selection) {
+    return selection.value(QStringLiteral("error")).toString();
+}
+
+/* Save and Share select a complete pair of one root as it was listed, by both files' identities, and hold it from
+   Delete until the transfer lets it go; anything else is refused with the reason. */
+void
+test_select_for_transfer() {
+    // Before the rig: a listing still on the worker when the case ends may read it until the store is gone.
+    std::atomic<int> later{0};
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 4000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    const QString data = capture.value(QStringLiteral("path")).toString();
+    const QString meta = data + QStringLiteral(".json");
+    const QString root = rig.root();
+    rig.relist();
+    expect("a reservation not yet released is protected",
+           error_of(rig.store->selectForTransfer(root, id, true)) == QStringLiteral("protected"));
+    rig.store->release(id);
+    rig.relist();
+    expect("another root's capture of that name is missing",
+           error_of(rig.store->selectForTransfer(rig.root(false), id, true)) == QStringLiteral("missing"));
+    const QVariantMap selection = rig.store->selectForTransfer(root, id, true);
+    const int held = selection.value(QStringLiteral("selection")).toInt();
+    expect("a complete capture is selected", held > 0);
+    expect("with its root", selection.value(QStringLiteral("root")).toString() == root);
+    expect("both files, data first",
+           selection.value(QStringLiteral("paths")).toStringList() == QStringList({data, meta}));
+    expect("named by their own names", selection.value(QStringLiteral("names")).toStringList()
+                                           == QStringList({QFileInfo(data).fileName(), QFileInfo(meta).fileName()}));
+    const QVariantList sizes = selection.value(QStringLiteral("sizes")).toList();
+    expect("as listed: their sizes",
+           sizes.size() == 2 && sizes.at(0).toLongLong() == 4000 && sizes.at(1).toLongLong() == QFileInfo(meta).size());
+    dsd_qt::DecoderHost::CaptureTransferFiles kept;
+    expect("and their times are kept for the host",
+           rig.store->transferFiles(selection.value(QStringLiteral("selection")).toInt(), &kept)
+               && kept.expected.size() == 2 && kept.expected.at(0).size == 4000);
+    expect("the bytes the ZIP takes at most",
+           selection.value(QStringLiteral("zipBytes")).toLongLong()
+               == dsd_qt::capture_zip_bytes(selection.value(QStringLiteral("names")).toStringList(),
+                                            {4000, QFileInfo(meta).size()}));
+    expect("the host can tell it is held", rig.store->transferHeld(held, {data, meta}));
+    expect("for those files only",
+           !rig.store->transferHeld(held, {meta, data}) && !rig.store->transferHeld(held + 1, {data, meta}));
+    expect("listed as being sent", rig.row(id).value(QStringLiteral("transferring")).toBool());
+    expect("Delete waits for it, complete as it is", error_of(rig.remove(id)) == QStringLiteral("busy"));
+    rig.store->releaseTransfer(held);
+    rig.store->releaseTransfer(held); // a second release changes nothing
+    expect("let go", !rig.store->transferHeld(held, {data, meta}));
+    expect("no longer being sent", !rig.row(id).value(QStringLiteral("transferring")).toBool());
+
+    // Changed since it was listed (the identity seam reports a later modification time, whatever the file system's
+    // time resolution): refused, and the store lists again.
+    rig.store->setFileIdentity([&later, data](const QString& path, CaptureStore::FileId* out) {
+        const int rc = CaptureStore::readFileId(path, out);
+        if (rc == 0 && path == data) {
+            out->file.mtime_s += later.load();
+        }
+        return rc;
+    });
+    later = 1;
+    // The refusal asks for the listing itself: its generation moves with no refresh() here, and that listing lands.
+    const auto refusedAndRelisted = [&rig, &root, &id](const char* what) {
+        const quint64 generation = rig.store->listingGeneration();
+        const quint64 landed = rig.store->listingsLanded();
+        expect(what, error_of(rig.store->selectForTransfer(root, id, true)) == QStringLiteral("changed"));
+        expect("the refusal lists again", rig.store->listingGeneration() > generation);
+        expect("and that listing lands", wait_until([&rig, landed]() { return rig.store->listingsLanded() > landed; }));
+    };
+    refusedAndRelisted("a data file rewritten since the listing");
+    later = 0;
+    rig.store->setFileIdentity(
+        [](const QString& path, CaptureStore::FileId* out) { return CaptureStore::readFileId(path, out); });
+    rig.relist();
+    QFile::remove(meta);
+    refusedAndRelisted("a sidecar gone since the listing");
+    expect("the listing it asked for shows it partial",
+           rig.store->captures().size() == 1
+               && rig.store->captures().first().toMap().value(QStringLiteral("state")) == QStringLiteral("partial"));
+    expect("a partial capture is not selected",
+           error_of(rig.store->selectForTransfer(root, id, false)) == QStringLiteral("state"));
+    expect("an unknown capture is missing",
+           error_of(rig.store->selectForTransfer(root, QStringLiteral("20261220-101500Z-77"), true))
+               == QStringLiteral("missing"));
+}
+
+/* Only a complete pair as the list shows it: the live capture, an interrupted one while a session runs, and one
+   whose sidecar is too long to check are refused. */
+void
+test_select_refuses_what_is_not_complete() {
+    Rig rig;
+    const QVariantMap live = rig.reserve();
+    write_capture(live, 2000U);
+    const QString liveId = live.value(QStringLiteral("id")).toString();
+    rig.store->markRecorded(liveId);
+    rig.store->release(liveId);
+    rig.store->setLivePath(live.value(QStringLiteral("path")).toString());
+    rig.store->hostReport(true, 2);
+    rig.relist();
+    expect("the capture recording now is not selected",
+           error_of(rig.store->selectForTransfer(rig.root(), liveId, false)) == QStringLiteral("state"));
+    rig.store->setLivePath(QString());
+    const QVariantMap cut = rig.reserve();
+    write_capture(cut, 2000U, false);
+    const QString cutId = cut.value(QStringLiteral("id")).toString();
+    rig.store->release(cutId);
+    rig.relist();
+    expect("an interrupted capture while a session runs is protected",
+           error_of(rig.store->selectForTransfer(rig.root(), cutId, false)) == QStringLiteral("protected"));
+    rig.store->hostReport(true, 0);
+    rig.relist();
+    expect("and once idle it is still no complete pair",
+           error_of(rig.store->selectForTransfer(rig.root(), cutId, false)) == QStringLiteral("state"));
+    const QVariantMap large = rig.reserve();
+    write_capture(large, 2000U);
+    const QString largeId = large.value(QStringLiteral("id")).toString();
+    rig.store->release(largeId);
+    append_file(large.value(QStringLiteral("path")).toString() + QStringLiteral(".json"),
+                QByteArray(static_cast<int>(DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES), ' '));
+    rig.relist();
+    expect("an unchecked sidecar is not selected",
+           error_of(rig.store->selectForTransfer(rig.root(), largeId, false)) == QStringLiteral("state"));
+}
+
+/* A pair whose ZIP would reach 0xFFFFFFFF bytes is refused before any picker, at the exact boundary; sizes come from a
+   synthetic identity, so no 4 GiB file is written. A share is not held to it. */
+void
+test_select_refuses_zip64() {
+    std::atomic<qint64> reported{0}; // before the rig, which outlives no listing that reads it
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 4000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    const QString data = capture.value(QStringLiteral("path")).toString();
+    rig.store->release(id);
+    const qint64 sidecar = QFileInfo(data + QStringLiteral(".json")).size();
+    const qint64 fits = largest_fitting(QFileInfo(data).fileName(), sidecar);
+    expect("the boundary is just below 4 GiB",
+           fits > (qint64{4} << 30) - (qint64{2} << 20) && fits < (qint64{4} << 30));
+    reported = fits;
+    rig.store->setFileIdentity([&reported, data](const QString& path, CaptureStore::FileId* out) {
+        const int rc = CaptureStore::readFileId(path, out);
+        if (rc == 0 && path == data) {
+            out->file.size = reported.load();
+        }
+        return rc;
+    });
+    rig.relist();
+    const QVariantMap ok = rig.store->selectForTransfer(rig.root(), id, true);
+    expect("the largest pair that fits is selected", ok.value(QStringLiteral("selection")).toInt() > 0);
+    expect("its bound is below the limit",
+           ok.value(QStringLiteral("zipBytes")).toLongLong() < dsd_qt::kCaptureZipLimitBytes);
+    rig.store->releaseTransfer(ok.value(QStringLiteral("selection")).toInt());
+    reported = fits + 1;
+    rig.relist();
+    const QVariantMap refused = rig.store->selectForTransfer(rig.root(), id, true);
+    expect("one byte more is refused", error_of(refused) == QStringLiteral("tooLarge"));
+    expect("saying how large it would be",
+           refused.value(QStringLiteral("zipBytes")).toLongLong() >= dsd_qt::kCaptureZipLimitBytes);
+    const QVariantMap shared = rig.store->selectForTransfer(rig.root(), id, false);
+    expect("a share sends the files as they are, whatever their size",
+           shared.value(QStringLiteral("selection")).toInt() > 0);
+    rig.store->releaseTransfer(shared.value(QStringLiteral("selection")).toInt());
+}
+
+/* A Delete marks its capture at once: Save and Share refuse it until the worker has removed it (or failed), so no
+   selection can hold files a queued delete then takes. */
+void
+test_select_refuses_a_capture_being_deleted() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    rig.relist();
+    const int request = rig.store->remove(id, rig.root());
+    // Same turn: the worker's answer has not come back, and the row is still listed.
+    expect("a capture whose delete is queued is not selected",
+           error_of(rig.store->selectForTransfer(rig.root(), id, false)) == QStringLiteral("deleting"));
+    expect("the delete lands", wait_until([&rig, request]() { return rig.removed.contains(request); })
+                                   && rig.removed.value(request).value(QStringLiteral("ok")).toBool());
+    rig.relist();
+    expect("and the capture is gone",
+           error_of(rig.store->selectForTransfer(rig.root(), id, false)) == QStringLiteral("missing"));
+}
+
+/* A transfer's protection is its own row's: an unfinished folder of the same name in the other root, listed first,
+   does not refuse the complete capture while a session runs. */
+void
+test_select_uses_the_selected_rows_protection() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    QDir().mkpath(rig.root(false) + QLatin1Char('/') + id);
+    QVariantMap copy = capture;
+    copy.insert(QStringLiteral("path"), rig.root(false) + QLatin1Char('/') + id + QLatin1Char('/')
+                                            + QFileInfo(capture.value(QStringLiteral("path")).toString()).fileName());
+    write_capture(copy, 2000U, false);
+    // Started later, explicitly: the copy is newer and listed first, whatever the clock said when both were written.
+    set_started(copy.value(QStringLiteral("path")).toString() + QStringLiteral(".json"), "2099-01-01T00:00:00Z");
+    rig.store->hostReport(true, 2);
+    rig.relist();
+    const QVariantList rows = rig.store->captures();
+    expect("the unfinished copy is listed first",
+           !rows.isEmpty() && rows.first().toMap().value(QStringLiteral("root")).toString() == rig.root(false));
+    const QVariantMap selected = rig.store->selectForTransfer(rig.root(), id, false);
+    expect("the complete capture of its own root is selected", selected.value(QStringLiteral("selection")).toInt() > 0);
+    expect("the unfinished copy is protected",
+           error_of(rig.store->selectForTransfer(rig.root(false), id, false)) == QStringLiteral("protected"));
+}
+
+/* A transfer that ended because a file went or changed reads storage again, so the list stops offering a pair that is
+   not there; any other end only lets the pair go. */
+void
+test_transfer_end_lists_again_after_a_change() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    rig.relist();
+    for (const int result : {static_cast<int>(dsd_qt::DecoderHost::TransferMissing),
+                             static_cast<int>(dsd_qt::DecoderHost::TransferChanged),
+                             static_cast<int>(dsd_qt::DecoderHost::TransferIncomplete),
+                             static_cast<int>(dsd_qt::DecoderHost::TransferDone)}) {
+        const QVariantMap selection = rig.store->selectForTransfer(rig.root(), id, false);
+        const int held = selection.value(QStringLiteral("selection")).toInt();
+        const QStringList paths = selection.value(QStringLiteral("paths")).toStringList();
+        // A save that ended well took space on the volume: the free space is read again, nothing else.
+        rig.free = 5LL * 1024 * 1024 * 1024 + result;
+        const quint64 before = rig.store->listingGeneration();
+        rig.store->transferEnded(held, result);
+        const bool listed = rig.store->listingGeneration() != before;
+        expect("the pair is let go", !rig.store->transferHeld(held, paths));
+        if (result == dsd_qt::DecoderHost::TransferDone) {
+            expect("a save that ended well lists nothing again", !listed);
+            expect("and reads the free space again",
+                   wait_until([&rig]() { return rig.store->freeBytes() == rig.free.load(); }));
+        } else {
+            expect("a file gone or changed, or a failed file left, lists again", listed);
+        }
+        rig.relist();
+    }
+}
+
+/* A transfer's hold and a queued Delete belong to one root's capture: the same folder name complete in the other root
+   is neither shown as being sent nor refused while it is. */
+void
+test_markers_are_per_root() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    QDir().mkpath(rig.root(false) + QLatin1Char('/') + id);
+    QVariantMap copy = capture;
+    copy.insert(QStringLiteral("path"), rig.root(false) + QLatin1Char('/') + id + QLatin1Char('/')
+                                            + QFileInfo(capture.value(QStringLiteral("path")).toString()).fileName());
+    write_capture(copy, 2000U);
+    rig.relist();
+    const int held = rig.store->selectForTransfer(rig.root(), id, false).value(QStringLiteral("selection")).toInt();
+    expect("one root's capture is held", held > 0);
+    for (const QVariant& value : rig.store->captures()) {
+        const QVariantMap row = value.toMap();
+        const bool shared = row.value(QStringLiteral("root")).toString() == rig.root();
+        expect(shared ? "its own row is being sent" : "the other root's row is not",
+               row.value(QStringLiteral("transferring")).toBool() == shared);
+    }
+    rig.store->releaseTransfer(held);
+    const int request = rig.store->remove(id, rig.root());
+    expect("a queued Delete in one root refuses that capture",
+           error_of(rig.store->selectForTransfer(rig.root(), id, false)) == QStringLiteral("deleting"));
+    const QVariantMap other = rig.store->selectForTransfer(rig.root(false), id, false);
+    expect("and not the other root's", other.value(QStringLiteral("selection")).toInt() > 0);
+    rig.store->releaseTransfer(other.value(QStringLiteral("selection")).toInt());
+    expect("the delete is answered", wait_until([&rig, request]() { return rig.removed.contains(request); }));
+}
+
+/* A file replaced in place after the listing (same size, same time, another inode) is not the one inspected: refused.
+   The selection carries the inspected device and inode on to the platform. */
+void
+test_select_refuses_a_file_replaced_in_place() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    const QString meta = capture.value(QStringLiteral("path")).toString() + QStringLiteral(".json");
+    rig.store->release(id);
+    rig.relist();
+    const QVariantMap selection = rig.store->selectForTransfer(rig.root(), id, false);
+    const QPair<qint64, qint64> data = stat_ids(capture.value(QStringLiteral("path")).toString());
+    const QPair<qint64, qint64> sidecar = stat_ids(meta);
+    expect("the sidecar has a file index here", sidecar.second != 0);
+    // Kept native under the selection id, never through QML: no 64-bit value is rounded on the way.
+    expect("the selection names no device or inode", !selection.contains(QStringLiteral("inodes")));
+    dsd_qt::DecoderHost::CaptureTransferFiles files;
+    expect("the store hands the host both files' identities by selection id",
+           rig.store->transferFiles(selection.value(QStringLiteral("selection")).toInt(), &files)
+               && files.fileIds == QList<qint64>({data.first, data.second, sidecar.first, sidecar.second})
+               && files.expected.size() == 2 && files.names.at(1) == QFileInfo(meta).fileName());
+    rig.store->releaseTransfer(selection.value(QStringLiteral("selection")).toInt());
+    // A test double of the file system says the sidecar is another file now: the same size and time, another inode.
+    rig.store->setFileIdentity([meta](const QString& path, CaptureStore::FileId* out) {
+        const int rc = CaptureStore::readFileId(path, out);
+        if (rc == 0 && path == meta) {
+            out->inode += 1; // the same size and time, another file
+        }
+        return rc;
+    });
+    expect("a sidecar replaced in place is refused",
+           error_of(rig.store->selectForTransfer(rig.root(), id, false)) == QStringLiteral("changed"));
+}
+
+/* A sidecar replaced between the listing's two reads of its pair (before and after the replay reader's check) is not
+   adopted: the row keeps no pair to select, though the replacement stays put afterwards. */
+void
+test_a_pair_replaced_during_its_inspection_is_refused() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    const QString meta = capture.value(QStringLiteral("path")).toString() + QStringLiteral(".json");
+    rig.store->release(id);
+    rig.relist();
+    // From the second read of the sidecar on (the listing's read after the check, and every later one), another
+    // inode: the same size and time, a stable replacement.
+    const auto reads = std::make_shared<std::atomic<int>>(0);
+    rig.store->setFileIdentity([meta, reads](const QString& path, CaptureStore::FileId* out) {
+        const int rc = CaptureStore::readFileId(path, out);
+        if (rc == 0 && path == meta && reads->fetch_add(1) >= 1) {
+            out->inode += 1;
+        }
+        return rc;
+    });
+    rig.relist();
+    expect("the listing read the sidecar twice", reads->load() >= 2);
+    expect("a sidecar replaced during its inspection is refused",
+           error_of(rig.store->selectForTransfer(rig.root(), id, false)) == QStringLiteral("changed"));
+}
+
+/* A held selection keeps each file's exact identity for the host: both times to the nanosecond, and a device and
+   inode past the 53 bits a JavaScript number holds exactly. */
+void
+test_held_selection_keeps_exact_identities() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    const QString data = capture.value(QStringLiteral("path")).toString();
+    rig.store->release(id);
+    constexpr qint64 kDevice = (qint64{1} << 53) + 3;
+    constexpr qint64 kDataInode = (qint64{1} << 62) + 1;
+    constexpr qint64 kMetaInode = (qint64{1} << 62) + 3;
+    // A test double of the file system: made-up times and ids, nothing captured by reference.
+    rig.store->setFileIdentity([data](const QString& path, CaptureStore::FileId* out) {
+        const int rc = CaptureStore::readFileId(path, out);
+        if (rc == 0) {
+            const bool isData = path == data;
+            out->file.mtime_s = isData ? 1797761700 : 1797761701;
+            out->file.mtime_ns = isData ? 123456789 : 987654321;
+            out->device = kDevice;
+            out->inode = isData ? kDataInode : kMetaInode;
+        }
+        return rc;
+    });
+    rig.relist();
+    const QVariantMap selection = rig.store->selectForTransfer(rig.root(), id, false);
+    dsd_qt::DecoderHost::CaptureTransferFiles files;
+    expect("the selection is held",
+           rig.store->transferFiles(selection.value(QStringLiteral("selection")).toInt(), &files)
+               && files.expected.size() == 2);
+    if (files.expected.size() == 2) {
+        expect("the data file's time to the nanosecond", files.expected.at(0).size == 2000
+                                                             && files.expected.at(0).mtime_s == 1797761700
+                                                             && files.expected.at(0).mtime_ns == 123456789);
+        expect("the sidecar's own time",
+               files.expected.at(1).mtime_s == 1797761701 && files.expected.at(1).mtime_ns == 987654321);
+    }
+    expect("both devices and inodes exactly",
+           files.fileIds == QList<qint64>({kDevice, kDataInode, kDevice, kMetaInode}));
+    rig.store->releaseTransfer(selection.value(QStringLiteral("selection")).toInt());
+}
+
+/* A listing that changes a row, or lists it no more, says which; one that reads the same says nothing. */
+void
+test_relist_names_changed_rows() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    const QString data = capture.value(QStringLiteral("path")).toString();
+    rig.store->release(id);
+    rig.relist();
+    QList<QPair<QString, QString>> changed;
+    QObject::connect(rig.store.get(), &CaptureStore::rowChanged,
+                     [&changed](const QString& root, const QString& row) { changed.append({root, row}); });
+    rig.relist();
+    expect("a listing that reads the same names no row", changed.isEmpty());
+    // Another file in the sidecar's place, the same size and time: only its inode tells.
+    rig.store->setFileIdentity([data](const QString& path, CaptureStore::FileId* out) {
+        const int rc = CaptureStore::readFileId(path, out);
+        if (rc == 0 && path != data) {
+            out->inode += 1;
+        }
+        return rc;
+    });
+    rig.relist();
+    expect("a pair replaced in place is named", changed == QList<QPair<QString, QString>>({{rig.root(), id}}));
+    changed.clear();
+    QFile::remove(data + QStringLiteral(".json"));
+    rig.relist();
+    expect("so is one whose state changed", changed == QList<QPair<QString, QString>>({{rig.root(), id}}));
+    changed.clear();
+    QDir(QFileInfo(data).absolutePath()).removeRecursively();
+    rig.relist();
+    expect("and one no longer listed", changed == QList<QPair<QString, QString>>({{rig.root(), id}}));
+}
+
+/* A free-space sample taken for a root the store has since left (shared storage gone) is not shown. */
+void
+test_free_sample_of_a_left_root_is_dropped() {
+    Rig rig;
+    const QString shared = QFileInfo(rig.external).absolutePath();
+    rig.store->setFreeSpace([shared](const QString& path) { return path.startsWith(shared) ? 111 : 222; });
+    rig.relist();
+    expect("the shared root's figure", rig.store->freeBytes() == 111);
+    QDir(QFileInfo(shared).absolutePath()).removeRecursively();
+    const quint64 landed = rig.store->listingsLanded();
+    // A listing queued first moves to the app's own root; the sample, queued behind it, is of the shared root.
+    rig.store->refresh();
+    rig.store->transferEnded(0, dsd_qt::DecoderHost::TransferDone);
+    expect("the listing lands", wait_until([&rig, landed]() { return rig.store->listingsLanded() > landed; }));
+    QElapsedTimer settle;
+    settle.start();
+    while (settle.elapsed() < 200) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    expect("on the app's own root", rig.store->rootPath() == rig.root(false));
+    expect("its figure stays", rig.store->freeBytes() == 222);
+}
+
 /* The roots follow the recording roots: "IQ-captures" beside each "Call recordings" (and the earlier name). */
 void
 test_capture_roots() {
@@ -1199,6 +1722,19 @@ main(int argc, char** argv) {
     test_live_stall();
     test_attempt_named_off_and_finalized();
     test_adopted_elapsed();
+    test_zip_bound();
+    test_select_for_transfer();
+    test_select_refuses_what_is_not_complete();
+    test_select_refuses_zip64();
+    test_select_refuses_a_capture_being_deleted();
+    test_select_uses_the_selected_rows_protection();
+    test_transfer_end_lists_again_after_a_change();
+    test_markers_are_per_root();
+    test_select_refuses_a_file_replaced_in_place();
+    test_held_selection_keeps_exact_identities();
+    test_a_pair_replaced_during_its_inspection_is_refused();
+    test_relist_names_changed_rows();
+    test_free_sample_of_a_left_root_is_dropped();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "UI_QT_CAPTURE_STORE: %d failure(s)\n", g_failures);
         return 1;

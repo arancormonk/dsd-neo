@@ -72,6 +72,7 @@ Item {
             testContext.setPrefs("recordCalls", false);
             screen().notice = "";
             screen().exportSelection = 0;
+            screen().exportStarted = false;
             screen().removedShown = 0;
             screen().failuresShown = 0;
         }
@@ -253,6 +254,42 @@ Item {
             compare(screen().noticeProblem, data.problem);
             compare(item("callRecordingsNotice").Accessible.role, data.problem ? Accessible.AlertMessage : Accessible.StaticText);
             compare(screen().exportSelection, 0);
+        }
+
+        // Issue #940: a capture save running refuses an export before anything
+        // is selected or a picker opens, and its progress is never shown here.
+        function test_export_refused_while_another_transfer_runs() {
+            fill();
+            recordings.setSelection(12, 40000000, ["/r/a.wav"]);
+            var before = testContext.lastDocumentRequest().id;
+            var selects = recordings.calls().filter(function (call) { return call.name === "selectForExport"; }).length;
+            testContext.setHostReading("recordingTransferActive", true);
+            try {
+                screen().beginExport(county, "all");
+                compare(item("callRecordingsNotice").text, "Another save or export is running. Try again when it finishes.");
+                compare(recordings.calls().filter(function (call) { return call.name === "selectForExport"; }).length, selects, "nothing is selected");
+                compare(screen().exportSelection, 0);
+                compare(testContext.lastDocumentRequest().id, before, "no picker asks");
+                verify(!item("callRecordingsExportProgress").visible, "another transfer's progress is not this screen's");
+            } finally {
+                testContext.setHostReading("recordingTransferActive", false);
+            }
+        }
+
+        // While the picker asks, a transfer that starts elsewhere shows no
+        // progress and no Cancel here; the export's own does once it began.
+        function test_export_progress_is_its_own_only() {
+            fill();
+            recordings.setSelection(12, 40000000, ["/r/a.wav"]);
+            screen().beginExport(county, "all");
+            verify(screen().exportSelection > 0);
+            testContext.setHostReading("recordingTransferActive", true); // a capture save began meanwhile
+            verify(!item("callRecordingsExportProgress").visible, "not this screen's transfer");
+            testContext.setHostReading("recordingTransferActive", false);
+            var selection = screen().exportSelection;
+            pick("content://picked/all.zip");
+            verify(item("callRecordingsExportProgress").visible, "the host took this screen's export");
+            testContext.finishRecordingTransfer(selection, 2, 0);
         }
 
         function test_export_picker_dismissed() {
