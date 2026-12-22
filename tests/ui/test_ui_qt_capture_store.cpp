@@ -1208,6 +1208,17 @@ largest_fitting(const QString& data, qint64 sidecar) {
     return low;
 }
 
+/* @p path's device and inode as dsd_stat_path() reports them, apart from the store's own reader; both 0 where the
+   platform reports no file index (st_ino 0), as the store keeps them. */
+QPair<qint64, qint64>
+stat_ids(const QString& path) {
+    dsd_stat_t st{};
+    if (dsd_stat_path(QFile::encodeName(path).constData(), &st) != 0 || st.st_ino == 0) {
+        return {0, 0};
+    }
+    return {static_cast<qint64>(st.st_dev), static_cast<qint64>(st.st_ino)};
+}
+
 QString
 error_of(const QVariantMap& selection) {
     return selection.value(QStringLiteral("error")).toString();
@@ -1272,17 +1283,24 @@ test_select_for_transfer() {
         return rc;
     });
     later = 1;
-    expect("a data file rewritten since the listing",
-           error_of(rig.store->selectForTransfer(root, id, true)) == QStringLiteral("changed"));
-    rig.relist();
+    // The refusal asks for the listing itself: its generation moves with no refresh() here, and that listing lands.
+    const auto refusedAndRelisted = [&rig, &root, &id](const char* what) {
+        const quint64 generation = rig.store->listingGeneration();
+        const quint64 landed = rig.store->listingsLanded();
+        expect(what, error_of(rig.store->selectForTransfer(root, id, true)) == QStringLiteral("changed"));
+        expect("the refusal lists again", rig.store->listingGeneration() > generation);
+        expect("and that listing lands", wait_until([&rig, landed]() { return rig.store->listingsLanded() > landed; }));
+    };
+    refusedAndRelisted("a data file rewritten since the listing");
     later = 0;
     rig.store->setFileIdentity(
         [](const QString& path, CaptureStore::FileId* out) { return CaptureStore::readFileId(path, out); });
     rig.relist();
     QFile::remove(meta);
-    expect("a sidecar gone since the listing",
-           error_of(rig.store->selectForTransfer(root, id, true)) == QStringLiteral("changed"));
-    rig.relist();
+    refusedAndRelisted("a sidecar gone since the listing");
+    expect("the listing it asked for shows it partial",
+           rig.store->captures().size() == 1
+               && rig.store->captures().first().toMap().value(QStringLiteral("state")) == QStringLiteral("partial"));
     expect("a partial capture is not selected",
            error_of(rig.store->selectForTransfer(root, id, false)) == QStringLiteral("state"));
     expect("an unknown capture is missing",
@@ -1496,16 +1514,16 @@ test_select_refuses_a_file_replaced_in_place() {
     rig.store->release(id);
     rig.relist();
     const QVariantMap selection = rig.store->selectForTransfer(rig.root(), id, false);
-    CaptureStore::FileId sidecar;
-    expect("the sidecar reads", CaptureStore::readFileId(meta, &sidecar) == 0);
+    const QPair<qint64, qint64> data = stat_ids(capture.value(QStringLiteral("path")).toString());
+    const QPair<qint64, qint64> sidecar = stat_ids(meta);
+    expect("the sidecar has a file index here", sidecar.second != 0);
     // Kept native under the selection id, never through QML: no 64-bit value is rounded on the way.
     expect("the selection names no device or inode", !selection.contains(QStringLiteral("inodes")));
     dsd_qt::DecoderHost::CaptureTransferFiles files;
     expect("the store hands the host both files' identities by selection id",
            rig.store->transferFiles(selection.value(QStringLiteral("selection")).toInt(), &files)
-               && files.fileIds.size() == 4 && files.fileIds.at(3) == sidecar.inode
-               && files.fileIds.at(2) == sidecar.device && files.expected.size() == 2
-               && files.names.at(1) == QFileInfo(meta).fileName());
+               && files.fileIds == QList<qint64>({data.first, data.second, sidecar.first, sidecar.second})
+               && files.expected.size() == 2 && files.names.at(1) == QFileInfo(meta).fileName());
     rig.store->releaseTransfer(selection.value(QStringLiteral("selection")).toInt());
     // A test double of the file system says the sidecar is another file now: the same size and time, another inode.
     rig.store->setFileIdentity([meta](const QString& path, CaptureStore::FileId* out) {
@@ -1516,6 +1534,33 @@ test_select_refuses_a_file_replaced_in_place() {
         return rc;
     });
     expect("a sidecar replaced in place is refused",
+           error_of(rig.store->selectForTransfer(rig.root(), id, false)) == QStringLiteral("changed"));
+}
+
+/* A sidecar replaced between the listing's two reads of its pair (before and after the replay reader's check) is not
+   adopted: the row keeps no pair to select, though the replacement stays put afterwards. */
+void
+test_a_pair_replaced_during_its_inspection_is_refused() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    const QString meta = capture.value(QStringLiteral("path")).toString() + QStringLiteral(".json");
+    rig.store->release(id);
+    rig.relist();
+    // From the second read of the sidecar on (the listing's read after the check, and every later one), another
+    // inode: the same size and time, a stable replacement.
+    const auto reads = std::make_shared<std::atomic<int>>(0);
+    rig.store->setFileIdentity([meta, reads](const QString& path, CaptureStore::FileId* out) {
+        const int rc = CaptureStore::readFileId(path, out);
+        if (rc == 0 && path == meta && reads->fetch_add(1) >= 1) {
+            out->inode += 1;
+        }
+        return rc;
+    });
+    rig.relist();
+    expect("the listing read the sidecar twice", reads->load() >= 2);
+    expect("a sidecar replaced during its inspection is refused",
            error_of(rig.store->selectForTransfer(rig.root(), id, false)) == QStringLiteral("changed"));
 }
 
@@ -1687,6 +1732,7 @@ main(int argc, char** argv) {
     test_markers_are_per_root();
     test_select_refuses_a_file_replaced_in_place();
     test_held_selection_keeps_exact_identities();
+    test_a_pair_replaced_during_its_inspection_is_refused();
     test_relist_names_changed_rows();
     test_free_sample_of_a_left_root_is_dropped();
     if (g_failures != 0) {

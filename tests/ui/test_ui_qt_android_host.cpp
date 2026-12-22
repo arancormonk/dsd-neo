@@ -2151,8 +2151,14 @@ read_file(const QString& path) {
 
 static void
 write_file(const QString& path, const QByteArray& bytes) {
-    QFile file(path);
-    check(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "a fixture file is written");
+    FILE* fp = dsd_fopen_private(QFile::encodeName(path).constData(), "wb");
+    check(fp != nullptr, "a fixture file opens");
+    if (fp == nullptr) {
+        return;
+    }
+    const size_t wrote = bytes.isEmpty() ? 0U : fwrite(bytes.constData(), 1U, static_cast<size_t>(bytes.size()), fp);
+    const bool closed = fclose(fp) == 0;
+    check(wrote == static_cast<size_t>(bytes.size()) && closed, "a fixture file is written and closed");
 }
 
 /*
@@ -3832,13 +3838,14 @@ capture_selection(const QTemporaryDir& dir, int selection) {
         selected({{"selection", selection},
                   {"paths", QStringList({data, data + QStringLiteral(".json")})},
                   {"names", QStringList({"dsdneo_20261220_101500Z.iq", "dsdneo_20261220_101500Z.iq.json"})}});
-    // The device and inode the capture store inspected, as it keeps them.
+    // The device and inode the capture store inspected, read here by dsd_stat_path() apart from the host's own reader
+    // (both 0 where the platform reports no file index, as the store keeps them).
     QVariantList ids;
     for (const QString& path : made.value(QStringLiteral("paths")).toStringList()) {
-        dsd_qt::CaptureFileIds read;
-        (void)dsd_qt::capture_file_ids(path, &read);
-        ids.append(read.device);
-        ids.append(read.inode);
+        dsd_stat_t st{};
+        const bool indexed = dsd_stat_path(QFile::encodeName(path).constData(), &st) == 0 && st.st_ino != 0;
+        ids.append(indexed ? static_cast<qint64>(st.st_dev) : qint64{0});
+        ids.append(indexed ? static_cast<qint64>(st.st_ino) : qint64{0});
     }
     made.insert(QStringLiteral("fileIds"), ids);
     return made;
