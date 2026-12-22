@@ -231,6 +231,11 @@ Item {
                                                             endNotice: "I/Q capture stopped: the stream restarted"})];
             text = item("captureRow0").subtitle;
             verify(text.indexOf("limit reached") > 0 && text.indexOf("ended early") < 0, "over a later restart: " + text);
+            // A capture at its limit that a later restart ended, before its file is finished: at its limit, no problem.
+            fakeStore.captures = [Object.assign({}, complete, {state: "ended", limitReached: true, endedEarly: true,
+                                                            endNotice: "I/Q capture stopped: the stream restarted"})];
+            text = item("captureRow0").subtitle;
+            verify(text.indexOf("Limit reached") >= 0 && text.toLowerCase().indexOf("ended early") < 0, "an ended row at its limit: " + text);
             fakeStore.captures = [Object.assign({}, complete, {endedEarly: true, endNotice: ""})];
             verify(item("captureRow0").subtitle.indexOf("ended early · Complete") > 0, item("captureRow0").subtitle);
         }
@@ -297,7 +302,8 @@ Item {
         function test_final_drops_are_said() {
             fakeStore.captures = [Object.assign({}, complete, {captureDrops: 2000000, ringDrops: 3})];
             var row = item("captureRow0");
-            verify(row.subtitle.indexOf("1.9 MiB not written · 3 input drops") > 0, row.subtitle);
+            verify(row.subtitle.indexOf("1.9 MiB not written") > 0, row.subtitle);
+            verify(row.subtitle.indexOf("input drop") < 0, "the stream's own ring counter is not the capture's: " + row.subtitle);
             compare(row.subtitleColor, Ui.Theme.alert);
         }
 

@@ -2235,7 +2235,7 @@ test_capture_record_start(void) {
     refused = builder.startRecording(sys, &host, path, 1024);
     expect("the store's last check refuses, with its sentence",
            refused.value("error").toString() == QStringLiteral("iq-capture-space")
-               && refused.value("errorText").toString().contains(QStringLiteral("200 MB")) && host.calls.isEmpty()
+               && refused.value("errorText").toString().contains(QStringLiteral("200 MiB")) && host.calls.isEmpty()
                && admitted == QStringList{path + QStringLiteral(" 1024")});
     expect("a refused recording start leaves nothing behind",
            builder.start(sys, &host, QStringLiteral("saved")).value("started").toBool()

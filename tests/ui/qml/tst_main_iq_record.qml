@@ -149,6 +149,22 @@ Item {
             compare(row.accessibleDescription, pacer.spoken);
         }
 
+        // Settings' capture usage reads in the binary units of the capture limit (a reserved, empty capture is
+        // "0 KiB", never "0 kB").
+        function test_settings_usage_is_binary() {
+            var path = recordAndStart(addSaved({}));
+            testContext.setLifecyclePhase(2);
+            decoderHost.stop();
+            tryCompare(decoderHost, "sessionState", 0);
+            var id = path.split("/").slice(-2)[0];
+            tryVerify(function () {
+                return captures.captures.some(function (row) { return row.id === id; });
+            }, 5000, "listed after the session settled");
+            var row = findChild(app, "manageCapturesRow");
+            verify(row !== null);
+            tryVerify(function () { return /^\d+(\.\d)? (KiB|MiB|GiB) · \d+ captures?$/.test(row.subtitle); }, 3000, row.subtitle);
+        }
+
         // Every flag the mode picker writes (Util.js DECODE_MODES) records; the C++ list is held to these thirteen.
         function test_recording_flags_are_the_pickers() {
             compare(Util.DECODE_MODES.length, 13);

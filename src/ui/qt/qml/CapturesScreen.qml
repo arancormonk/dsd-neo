@@ -105,28 +105,30 @@ Item {
         // Why recording ended: the limit first (it held its whole size before any later end), then the reason the
         // finished sidecar records, then the one the decoder gave in its session (kept for this run), else only that
         // it ended early.
-        if (row.limitReached === true && !atLimit)
+        // A capture that held its limit and was then ended by its stream (a restart) is at its limit, not short.
+        var heldLimit = row.state === "ended" && row.limitReached === true;
+        if (row.limitReached === true && !atLimit && !heldLimit)
             parts.push(qsTr("limit reached"));
-        else if (!live && String(row.endReason || "").length > 0)
+        else if (!heldLimit && !live && String(row.endReason || "").length > 0)
             parts.push(row.endReason === "rate_changed" ? qsTr("ended early: the receiver's sample rate changed")
                                                         : qsTr("ended early (%1)").arg(row.endReason));
-        else if (!live && String(row.endNotice || "").length > 0)
+        else if (!heldLimit && !live && String(row.endNotice || "").length > 0)
             parts.push(qsTr("ended early: %1").arg(row.endNotice));
-        else if (!live && row.endedEarly === true && row.state !== "ended")
+        else if (!heldLimit && !live && row.endedEarly === true && row.state !== "ended")
             parts.push(qsTr("ended early"));
-        parts.push(atLimit ? qsTr("Limit reached: listening goes on, the file is finished when it stops")
+        parts.push(atLimit || heldLimit ? qsTr("Limit reached: listening goes on, the file is finished when it stops")
                    : live && store.liveStalled ? qsTr("No samples are being saved: the file stopped growing")
                    : screen.stateText(row));
         if ((row.captureDrops || 0) > 0)
             parts.push(qsTr("%1 not written").arg(Util.iqSizeText(row.captureDrops)));
-        if ((row.ringDrops || 0) > 0)
-            parts.push(row.ringDrops === 1 ? qsTr("1 input drop") : qsTr("%1 input drops").arg(Util.countText(row.ringDrops)));
         return parts.join(" · ");
     }
     function rowProblem(row) {
         var stalled = row.state === "recording" && !!store && store.liveStalled;
-        var fine = !stalled && (row.state === "complete" || row.state === "recording" || row.state === "pending");
-        return !fine || (row.captureDrops || 0) > 0 || (row.ringDrops || 0) > 0;
+        var heldLimit = row.state === "ended" && row.limitReached === true;
+        var fine = !stalled && (row.state === "complete" || row.state === "recording" || row.state === "pending" || heldLimit);
+        // Only the capture's own losses are shown: the input ring's counter is in samples and covers the whole stream.
+        return !fine || (row.captureDrops || 0) > 0;
     }
     function usageText() {
         var n = store.captureCount;

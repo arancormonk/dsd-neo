@@ -53,6 +53,7 @@ Item {
             fakeRecorder.endedReason = "";
             fakeRecorder.limitBytes = 1073741824;
             fakeRecorder.limitText = "1 GiB";
+            fakeRecorder.limitHit = false;
             fakeStore.liveBytes = -1;
             fakeStore.liveElapsedMs = 0;
             fakeStore.liveStalled = false;
@@ -107,6 +108,11 @@ Item {
             fakeStore.liveLimitReached = true;
             compare(status().text, "Limit reached · 1 GiB", "no length guessed from a clock");
             compare(note().text, "The capture reached its 1 GiB limit and saves no more. Listening goes on; stop listening to finish the file.");
+            // A limit once reached stays reached when the size can no longer be read.
+            fakeRecorder.limitHit = true;
+            fakeStore.liveLimitReached = false;
+            fakeStore.liveBytes = -1;
+            compare(status().text, "Limit reached · 1 GiB", "never back to Recording with a running time");
         }
 
         // The limit is the recorder's (the snapshot's live one), whatever capture it is.
