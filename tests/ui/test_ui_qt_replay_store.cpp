@@ -1030,6 +1030,36 @@ test_migration_runs_off_the_qt_thread() {
     CHECK(QFileInfo::exists(durable) && !QFileInfo::exists(unused), "the next start reclaims only the unused copy");
 }
 
+/* Issue #940 (B6): a cached I/Q capture file is never migrated, so no copy renamed past its name check ("a.iq (2).json")
+   can be played as audio; the row keeps naming it, and its start is refused by that name. */
+void
+test_migration_skips_capture_files() {
+    reset_data();
+    const QString sidecar = cache_file(QStringLiteral("legacy.iq.json"), QByteArray("{}"));
+    const QString data = cache_file(QStringLiteral("legacy.iq"), QByteArray("iq"));
+    Rig rig;
+    SavedSystemsModel systems;
+    systems.setReplayStore(rig.store.get());
+    CHECK(systems.add(replay_system(QStringLiteral("A"), sidecar))
+              && systems.add(replay_system(QStringLiteral("B"), data)),
+          "two systems keep cached capture files");
+    rig.store->migrateCachedReplays(&systems);
+    CHECK(!rig.service->busy() && rig.transport->copies().isEmpty(), "nothing is copied");
+    CHECK(systems.get(0).value(QStringLiteral("filePath")).toString() == sidecar
+              && systems.get(1).value(QStringLiteral("filePath")).toString() == data,
+          "the rows keep their files");
+    // A cached ordinary file whose name sanitizing would make a capture's keeps its class (the dot goes, ".pcm" comes).
+    const QString dotted = cache_file(QStringLiteral("plain.iq."), QByteArray("pcm"));
+    if (QFileInfo(dotted).isFile()) {
+        CHECK(systems.add(replay_system(QStringLiteral("C"), dotted)), "a system keeps it");
+        rig.store->migrateCachedReplays(&systems);
+        CHECK(wait_until([&rig]() { return !rig.service->busy(); }), "the migration finishes");
+        CHECK(QFileInfo(systems.get(2).value(QStringLiteral("filePath")).toString()).fileName()
+                  == QStringLiteral("plain.iq.pcm"),
+              "migrated under a name no start refuses as a capture");
+    }
+}
+
 /* A repoint that cannot be saved leaves the rows on the cached file and its copy pending, for a later reclaim. */
 void
 test_migration_save_failure_releases_its_copy() {
@@ -1236,6 +1266,57 @@ test_migration_crash_at_publish() {
     CHECK(!QFileInfo::exists(after.destination) && manifest().isEmpty(), "the next start reclaims the copy");
 }
 
+/* Issue #940 (B6): a dsd-neo I/Q capture, its data (".iq") or its sidecar (".iq.json") in any case, is no File source
+   recording: -i would read it as raw audio. It is refused with its own error, named, before anything is copied when
+   the pick's local name or hint says so, and after the copy (which is not published) when only the provider's name
+   does; nothing is recorded. A name that only contains ".iq" is a replay as before. */
+void
+test_capture_pick_refused() {
+    reset_data();
+    Rig rig;
+    const QString local = sources_dir() + QStringLiteral("/session.IQ");
+    write_file(local, QByteArray("iq bytes"));
+    // The local name alone says it: the hint names nothing of it.
+    QVariantMap result = rig.import(local, QString());
+    CHECK(!result.value(QStringLiteral("ok")).toBool()
+              && result.value(QStringLiteral("error")).toString() == QStringLiteral("iq_capture"),
+          "a local capture is refused on the desktop");
+    CHECK(result.value(QStringLiteral("name")).toString() == QStringLiteral("session.IQ")
+              && result.value(QStringLiteral("path")).toString().isEmpty(),
+          "named, with no path to use");
+    rig.host.browser = true;
+    write_file(sources_dir() + QStringLiteral("/session.iq.json"), QByteArray("{}"));
+    result = rig.import(QUrl::fromLocalFile(sources_dir() + QStringLiteral("/session.iq.json")).toString(),
+                        QStringLiteral("picked"));
+    CHECK(result.value(QStringLiteral("error")).toString() == QStringLiteral("iq_capture"),
+          "a local sidecar is refused where the browser copies local picks");
+    result = rig.import(QStringLiteral("content://test/whatever"), QStringLiteral("Capture.Iq.Json"));
+    CHECK(result.value(QStringLiteral("error")).toString() == QStringLiteral("iq_capture"),
+          "a provider's document whose pick hint names a sidecar");
+    CHECK(rig.transport->copies().isEmpty(), "none of them is copied");
+    write_file(sources_dir() + QStringLiteral("/Radio.IQ"), QByteArray("iq bytes"));
+    result = rig.import(QStringLiteral("content://test/Radio.IQ"), QStringLiteral("picked"));
+    CHECK(result.value(QStringLiteral("error")).toString() == QStringLiteral("iq_capture")
+              && result.value(QStringLiteral("name")).toString() == QStringLiteral("Radio.IQ"),
+          "a document only its provider names a capture is refused after its copy, by that name");
+    CHECK(replay_files().isEmpty() && manifest().isEmpty(), "nothing is published or recorded");
+    // Issue #940: a name sanitizing would turn into a capture's keeps its class instead, as "q.raw." does.
+    for (const auto& [picked, stored] :
+         {std::pair<QString, QString>{QStringLiteral("q.iq."), QStringLiteral("q.iq.pcm")},
+          std::pair<QString, QString>{QStringLiteral("q.iq.json."), QStringLiteral("q.iq.json.pcm")}}) {
+        write_file(sources_dir() + QLatin1Char('/') + picked, QByteArray("pcm"));
+        if (QFileInfo(sources_dir() + QLatin1Char('/') + picked).isFile()) {
+            result = rig.import(QStringLiteral("content://test/") + picked, picked);
+            CHECK(result.value(QStringLiteral("ok")).toBool()
+                      && QFileInfo(result.value(QStringLiteral("path")).toString()).fileName() == stored,
+                  "stored under a name no start refuses as a capture");
+        }
+    }
+    write_file(sources_dir() + QStringLiteral("/scan.iq.wav"), QByteArray("RIFF"));
+    result = rig.import(QStringLiteral("content://test/scan.iq.wav"), QStringLiteral("scan.iq.wav"));
+    CHECK(result.value(QStringLiteral("ok")).toBool(), "a name that only contains .iq copies as a replay");
+}
+
 void
 test_names() {
     const QString root = ReplayStore::replaysRoot();
@@ -1251,6 +1332,7 @@ main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     dsd_test_qt_isolate_paths();
     test_names();
+    test_capture_pick_refused();
     test_local_reference_answers_its_path();
     test_local_pick_copied_on_browser_host();
     test_local_pick_keeps_its_input_kind();
@@ -1269,6 +1351,7 @@ main(int argc, char** argv) {
     test_cancel_does_not_wait_for_the_copy();
     test_teardown_service_first();
     test_migration_runs_off_the_qt_thread();
+    test_migration_skips_capture_files();
     test_migration_save_failure_releases_its_copy();
     test_migration_crash_before_adopt();
     test_crash_at_publish();

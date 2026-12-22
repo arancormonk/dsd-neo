@@ -1057,6 +1057,10 @@ function importMessage(result, context) {
                     : qsTr("Could not read this file. Check that it is still available, then try again.")
     if (error === "local")
         return localCopyMessage(result.noSpace === true, name)
+    // Issue #940 (B6): a dsd-neo I/Q capture's data or sidecar, which -i would read as audio.
+    if (error === "iq_capture")
+        return name ? qsTr("%1 is an I/Q capture, which a File source can’t play. Choose an audio or symbol recording (.wav, .bin).").arg(name)
+                    : qsTr("This file is an I/Q capture, which a File source can’t play. Choose an audio or symbol recording (.wav, .bin).")
     if (error === "format")
         return result.detail ? formatDetailMessage(result.detail, name) : formatMessage(result.type, name)
     if (error === "stale")
@@ -1148,6 +1152,35 @@ function formatMessage(type, name) {
 // The storage limit in its choices' words: 0 is no limit.
 function limitText(mb) {
     return mb > 0 ? sizeText(mb * 1e6) : qsTr("No limit")
+}
+
+// Issue #940: an I/Q capture's size, in the binary units its limit is set in
+// (iqLimitText()), so a size and its limit read alike: "820 KiB", "4.2 MiB",
+// "312 MiB", "1.4 GiB". One decimal below ten of a unit, as sizeText().
+function iqSizeText(bytes) {
+    var b = Math.max(0, Number(bytes) || 0)
+    var unit = function (value, name) {
+        var digits = value < 10 && Math.round(value * 10) % 10 !== 0 ? 1 : 0
+        return fixed(value, digits) + " " + name
+    }
+    if (b < 1048576)
+        return Math.max(b > 0 ? 1 : 0, Math.round(b / 1024)) + " KiB"
+    if (b < 1073741824)
+        return unit(b / 1048576, "MiB")
+    return unit(b / 1073741824, "GiB")
+}
+
+// Issue #940: an I/Q capture limit, in MiB as the decoder takes it: "512 MiB", "1 GiB".
+function iqLimitText(mb) {
+    var n = Number(mb) || 0
+    return n >= 1024 && n % 1024 === 0 ? qsTr("%1 GiB").arg(n / 1024) : qsTr("%1 MiB").arg(n)
+}
+
+// Issue #940: a capture limit given in bytes (the decoder's own, from the
+// options snapshot), as iqLimitText() says one of whole MiB.
+function iqLimitBytesText(bytes) {
+    var b = Math.max(0, Number(bytes) || 0)
+    return b > 0 && b % 1048576 === 0 ? iqLimitText(b / 1048576) : iqSizeText(b)
 }
 
 // A count with the locale's digit grouping: "1,204".

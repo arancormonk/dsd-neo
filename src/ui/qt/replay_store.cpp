@@ -35,6 +35,7 @@
 #include "document_import_transport.h"
 #include "import_names.h"
 #include "import_service.h"
+#include "iq_capture_name.h"
 #include "json_store.h"
 #include "saved_systems_model.h"
 
@@ -234,11 +235,14 @@ path_input_class(const QString& path) {
  * The name a replay copy of a source of class @p sourceClass (path_input_class()) is stored under in replaysRoot(),
  * from its sanitized @p name, so the copy opens as its source did. The class can differ: a capture classed by a
  * folder (`caps.bin/plain`) is stored as a plain `plain`, and sanitizing can make or undo one (`x.bin.` loses its
- * trailing dot). The source's class, or ".pcm" for other PCM, is then added as the name's extension.
+ * trailing dot). The source's class, or ".pcm" for other PCM, is then added as the name's extension; so it is when the
+ * sanitized name would read as an I/Q capture (`q.iq.` becomes `q.iq.pcm`).
  */
 QString
 stored_replay_name(const QString& name, const QString& sourceClass) {
-    if (path_input_class(QDir(ReplayStore::replaysRoot()).filePath(name)) == sourceClass) {
+    // Issue #940 (B6): sanitizing can make a capture's name of an ordinary file's ("q.iq." loses its dot); that copy
+    // keeps its class with the extension added, as "x.bin." does, never a name a start refuses as a capture.
+    if (path_input_class(QDir(ReplayStore::replaysRoot()).filePath(name)) == sourceClass && !is_iq_capture_name(name)) {
         return name;
     }
     return sanitized_import_name(name + (sourceClass.isEmpty() ? QStringLiteral(".pcm") : sourceClass), {});
@@ -287,10 +291,24 @@ stage_replay(const ImportJob& job, const QString& reference, const QString& hint
         case DecoderHost::DocumentCopied: {
             // A local pick (#830) keeps its file's class; a provider's document, its name's.
             const QString source = localSource.isEmpty() ? provider_file_name(copy.displayName, hint) : localSource;
+            if (is_iq_capture_name(source)) {
+                // Issue #940 (B6): only the provider's name says it is an I/Q capture; the staging folder goes with
+                // the job, and nothing is published.
+                result = failure(QStringLiteral("iq_capture"));
+                result.insert(QStringLiteral("name"), sanitized_import_name(copy.displayName, hint));
+                break;
+            }
+            const QString storeName =
+                stored_replay_name(sanitized_import_name(copy.displayName, hint), path_input_class(source));
+            if (is_iq_capture_name(storeName)) {
+                // The name it would be stored under is checked too (fail closed): never published as a capture's.
+                result = failure(QStringLiteral("iq_capture"));
+                result.insert(QStringLiteral("name"), sanitized_import_name(copy.displayName, hint));
+                break;
+            }
             result = {{QStringLiteral("ok"), true},
                       {QStringLiteral("staged"), staged},
-                      {QStringLiteral("storeName"),
-                       stored_replay_name(sanitized_import_name(copy.displayName, hint), path_input_class(source))}};
+                      {QStringLiteral("storeName"), storeName}};
             break;
         }
         case DecoderHost::DocumentTooLarge:
@@ -354,7 +372,8 @@ commit_migration(SavedSystemsModel* systems, const QList<CachedReplay>& found, c
         QString path;
         const QString name =
             stored_replay_name(sanitized_import_name(QFileInfo(source).fileName(), {}), path_input_class(source));
-        if (publish_copy(copy.value(QStringLiteral("staged")).toString(), name, moveCopy, &path)) {
+        if (!is_iq_capture_name(name)
+            && publish_copy(copy.value(QStringLiteral("staged")).toString(), name, moveCopy, &path)) {
             published.insert(source, path);
         }
     }
@@ -415,6 +434,16 @@ ReplayStore::beginReplayImport(const QString& reference, const QString& fileName
     const bool copiesLocal = m_host != nullptr && m_host->fileBrowserSupported();
     const QString localSource = local_document_path(reference);
     const QString local = copiesLocal ? QString() : localSource;
+    if (is_iq_capture_name(localSource) || is_iq_capture_name(fileName)) {
+        // Issue #940 (B6): a dsd-neo I/Q capture's data or sidecar is no recording a File source plays (-i would read
+        // it as raw audio): refused by its name, before anything is copied. The selection the wizard had stays.
+        QVariantMap refused = failure(QStringLiteral("iq_capture"));
+        refused.insert(QStringLiteral("name"),
+                       local.isEmpty() ? sanitized_import_name(QString(), fileName) : QFileInfo(local).fileName());
+        const qint64 id = ImportService::newRequestId();
+        answerQueued(id, refused);
+        return static_cast<int>(id);
+    }
     if (!local.isEmpty() || m_imports.isNull()) {
         const qint64 id = ImportService::newRequestId();
         QVariantMap result = failure(QStringLiteral("read"));
@@ -532,6 +561,23 @@ ReplayStore::reclaim(const SavedSystemsModel& systems, bool systemsLoaded) {
     }
 }
 
+namespace {
+
+/* The cached file saved system @p system replays from, canonical, when it is one to migrate out of @p cache; else "".
+   Issue #940 (B6): an I/Q capture file is no replay: left as it is, so its start is refused by its name. A copy could
+   be renamed past that check ("a.iq (2).json"). */
+QString
+cached_replay_source(const QVariantMap& system, const QString& cache) {
+    const QString filePath = system.value(QStringLiteral("filePath")).toString();
+    const QFileInfo original(filePath);
+    const QString source = original.canonicalFilePath();
+    const bool cached = system.value(QStringLiteral("sourceType")).toString() == QLatin1String("file")
+                        && !source.isEmpty() && source.startsWith(cache + QLatin1Char('/')) && original.isFile();
+    return cached && !is_iq_capture_name(source) && !is_iq_capture_name(filePath) ? source : QString();
+}
+
+} // namespace
+
 void
 ReplayStore::migrateCachedReplays(SavedSystemsModel* systems) {
     const QString cache =
@@ -544,10 +590,8 @@ ReplayStore::migrateCachedReplays(SavedSystemsModel* systems) {
     for (int row = 0; row < systems->count(); row++) {
         const QVariantMap system = systems->get(row);
         const QString filePath = system.value(QStringLiteral("filePath")).toString();
-        const QFileInfo original(filePath);
-        const QString source = original.canonicalFilePath();
-        if (system.value(QStringLiteral("sourceType")).toString() != QLatin1String("file") || source.isEmpty()
-            || !source.startsWith(cache + QLatin1Char('/')) || !original.isFile()) {
+        const QString source = cached_replay_source(system, cache);
+        if (source.isEmpty()) {
             continue;
         }
         found.append({system.value(QStringLiteral("uid")).toString(), filePath, source});

@@ -553,8 +553,21 @@ MetricsModel::setChannelNames(const QVariantMap& names) {
  * last command, because a command can be refused and, on Android, the service
  * that owns them outlives this process.
  */
+/* Issue #940: the capture the snapshot asks for; the decoder clears the request when it ends the capture early. */
+void
+MetricsModel::fillIqCapture(View& next, const dsd_opts* opts_snapshot) {
+    next.iq_capture_active = opts_snapshot->iq_capture_requested != 0;
+    next.iq_capture_max_bytes = static_cast<qint64>(std::min<uint64_t>(
+        opts_snapshot->iq_capture_max_bytes, static_cast<uint64_t>(std::numeric_limits<qint64>::max())));
+    // The path stays when the decoder ends the capture inside the session: it says which session's snapshot this is.
+    next.iq_capture_path = QString::fromUtf8(
+        opts_snapshot->iq_capture_path,
+        static_cast<qsizetype>(strnlen(opts_snapshot->iq_capture_path, sizeof opts_snapshot->iq_capture_path)));
+}
+
 void
 MetricsModel::fillListeningControlView(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot) {
+    fillIqCapture(next, opts_snapshot);
     next.audio_muted = opts_snapshot->audio_out == 0;
     next.held_tg = static_cast<qulonglong>(snapshot->tg_hold);
     next.enc_lockout_count = dsd_enc_lockout_active_count(snapshot);

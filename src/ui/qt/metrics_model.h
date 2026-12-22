@@ -255,6 +255,10 @@ class MetricsModel : public QObject {
     Q_PROPERTY(bool tunerControlled READ tunerControlled NOTIFY controlChanged)
     /* Issue #575: an I/Q replay refuses every tune, as an owner of the tuner does; it rides the same group. */
     Q_PROPERTY(bool replayInput READ replayInput NOTIFY controlChanged)
+    /* Issue #940: the I/Q capture the options snapshot asks for, and its path; same group. */
+    Q_PROPERTY(bool iqCaptureActive READ iqCaptureActive NOTIFY controlChanged)
+    Q_PROPERTY(QString iqCapturePath READ iqCapturePath NOTIFY controlChanged)
+    Q_PROPERTY(qint64 iqCaptureMaxBytes READ iqCaptureMaxBytes NOTIFY controlChanged)
     /* Issue #743: whether DSD-neo can tune the radio feeding it; an I/Q replay or stream cannot. Same group. */
     Q_PROPERTY(bool tunable READ tunable NOTIFY controlChanged)
     Q_PROPERTY(bool trunkingEnabled READ trunkingEnabled NOTIFY controlChanged)
@@ -1089,6 +1093,29 @@ class MetricsModel : public QObject {
     bool
     replayInput() const {
         return m_view.replay_input;
+    }
+
+    /**
+     * @brief Whether the session's options snapshot asks for an I/Q capture (issue #940): dsd_opts::iq_capture_requested,
+     * which the decoder clears when it ends the capture inside the session (a rate seal, an internal stream restart).
+     * The capture file is only final once the stream stops, so a frontend still protects it until the session ends.
+     */
+    bool
+    iqCaptureActive() const {
+        return m_view.iq_capture_active;
+    }
+
+    /** @brief The capture path the session was started with (dsd_opts::iq_capture_path), active or not: a capture the
+     *  decoder ended inside the session keeps it, so a frontend can tell the session's snapshot from an earlier one's. */
+    QString
+    iqCapturePath() const {
+        return m_view.iq_capture_path;
+    }
+
+    /** @brief The capture's limit in bytes the session runs with (dsd_opts::iq_capture_max_bytes), 0 for none. */
+    qint64
+    iqCaptureMaxBytes() const {
+        return m_view.iq_capture_max_bytes;
     }
 
     /**
@@ -2831,6 +2858,9 @@ class MetricsModel : public QObject {
         bool audio_muted = false;
         bool tuner_controlled = false;
         bool replay_input = false;
+        bool iq_capture_active = false;
+        QString iq_capture_path;
+        qint64 iq_capture_max_bytes = 0;
         bool tunable = false;
         bool trunking_enabled = false;
         bool scanner_mode = false;
@@ -3093,7 +3123,8 @@ class MetricsModel : public QObject {
         bool
         inputKindEquals(const View& other) const {
             return tuner_controlled == other.tuner_controlled && replay_input == other.replay_input
-                   && tunable == other.tunable;
+                   && tunable == other.tunable && iq_capture_active == other.iq_capture_active
+                   && iq_capture_path == other.iq_capture_path && iq_capture_max_bytes == other.iq_capture_max_bytes;
         }
 
         bool
@@ -3129,6 +3160,7 @@ class MetricsModel : public QObject {
     void fillDecoderView(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot, double now_m);
     /** @brief The configured/effective squelch pair and the row badge (#521). */
     static void fillTunerGain(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot);
+    static void fillIqCapture(View& next, const dsd_opts* opts_snapshot);
     static void fillSquelchOverride(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot);
     static void fillScanRow(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot);
     /** @brief The analog channel width in force and the configured one (#525), the analog (nfm or am) scan row on air

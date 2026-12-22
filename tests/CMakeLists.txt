@@ -1466,6 +1466,19 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/scan_avoid_view.h
   CXX
 )
+# Issue #940: what a frontend's capture list says of one I/Q capture.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_iq_capture_check
+  HEADERS_PUBLIC_APP_CONTROL_IQ_CAPTURE_CHECK
+  dsd-neo/app_control/iq_capture_check.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_iq_capture_check_cxx
+  HEADERS_PUBLIC_APP_CONTROL_IQ_CAPTURE_CHECK_CXX
+  dsd-neo/app_control/iq_capture_check.h
+  CXX
+)
 # Issue #697: the trunk-scan target lists every frontend shows and switches.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_scan_list_view
@@ -6645,6 +6658,37 @@ if(DSD_ENABLE_QT_UI)
         COMMAND dsd-neo_test_ui_qt_import_service
     )
 
+    # Issue #940: the I/Q capture store: reserved folders and their serials, the start-space check, every listing
+    # state, protection across a recreated store, Delete and the live progress read.
+    add_executable(
+        dsd-neo_test_ui_qt_capture_store
+        ui/test_ui_qt_capture_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/capture_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/app_control/iq_capture_check.c
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_capture_store
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_capture_store
+        PRIVATE
+            Qt6::Core
+            dsd-neo_io_iq
+            dsd-neo_runtime
+            dsd-neo_platform
+            dsd-neo_test_support
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_capture_store
+        PRIVATE QT_NO_KEYWORDS
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_capture_store
+        PROPERTIES AUTOMOC ON
+    )
+    add_test(NAME UI_QT_CAPTURE_STORE COMMAND dsd-neo_test_ui_qt_capture_store)
+
     # Replay captures picked in the wizard (#832): copies on the import worker into replays/ with the free-space
     # budget, progress and cancel, the pending/kept manifest, the startup reclaim and its guards. It links the whole UI
     # library (load_replays() is ui_load()'s), so the deferred engine link below applies.
@@ -7328,6 +7372,9 @@ if(DSD_ENABLE_QT_UI)
             ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/replay_store.cpp
+            # Issue #940: the I/Q capture store Main and the Captures screen read, and its pair check.
+            ${PROJECT_SOURCE_DIR}/src/ui/qt/capture_store.cpp
+            ${PROJECT_SOURCE_DIR}/src/app_control/iq_capture_check.c
             # WP-S1: production persistence/generator and starter.
             ${PROJECT_SOURCE_DIR}/src/ui/qt/decryption_profiles_model.cpp
             ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_lists_model.cpp
@@ -7369,6 +7416,7 @@ if(DSD_ENABLE_QT_UI)
                 Qt6::QuickTest
                 dsd-neo_proto_p25 # WP-F2 CFVA formatting
                 dsd-neo_core
+                dsd-neo_io_iq # Issue #940: the capture store's pair check
                 dsd-neo_proto_dmr
         )
         target_compile_definitions(
@@ -7473,6 +7521,10 @@ if(DSD_ENABLE_QT_UI)
                 document_picker
                 file_browser
                 dmr_channels
+                iq_recorder # Issue #940
+                radio_iq_record
+                captures_screen
+                main_iq_record
         )
             string(TOUPPER "${_case}" _case_upper)
             add_test(
@@ -13228,6 +13280,25 @@ target_link_libraries(
 add_test(
     NAME APP_CONTROL_SYMBOL_CAPTURE
     COMMAND dsd-neo_test_app_control_symbol_capture
+)
+
+# Issue #940: a frontend's classification of one I/Q capture pair, through the replay reader's strict open.
+add_executable(
+    dsd-neo_test_app_control_iq_capture_check
+    ui/test_app_control_iq_capture_check.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/iq_capture_check.c
+)
+target_include_directories(
+    dsd-neo_test_app_control_iq_capture_check
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_app_control_iq_capture_check
+    PRIVATE dsd-neo_io_iq dsd-neo_platform dsd-neo_test_support
+)
+add_test(
+    NAME APP_CONTROL_IQ_CAPTURE_CHECK
+    COMMAND dsd-neo_test_app_control_iq_capture_check
 )
 
 # Issue #708: the recording journal through the real queue, event layer, writers and trunk scan coordinator (compiled

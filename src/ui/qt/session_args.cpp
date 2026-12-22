@@ -9,6 +9,7 @@
 #include "decoder_host.h"
 #include "decryption_profile_provider.h"
 #include "freq_mhz.h"
+#include "iq_capture_name.h"
 #include "json_store.h"
 #include "radio_settings.h"
 #include "recording_sessions.h"
@@ -614,6 +615,20 @@ append_recording_args(QStringList& args, const SessionArgPrefs& prefs) {
     }
 }
 
+/**
+ * @brief Append a Record start's one-shot I/Q capture (issue #940): six elements, the path whole, in the backend's
+ * native format and under the app's limit. Nothing without a path.
+ */
+void
+append_capture_args(QStringList& args, const SessionArgPrefs& prefs) {
+    if (prefs.iqCapturePath.isEmpty()) {
+        return;
+    }
+    args << QStringLiteral("--iq-capture") << stored_path_arg(prefs.iqCapturePath)
+         << QStringLiteral("--iq-capture-format") << QStringLiteral("auto") << QStringLiteral("--iq-capture-max-mb")
+         << QString::number(prefs.iqCaptureMaxMb);
+}
+
 /** @brief Append the decode chip, trunking, policy flags, call recording, and extra CLI args; @p runs gets where the
  *         decode flag's and the two extra-option fields' tokens went (issue #1044). */
 void
@@ -642,6 +657,7 @@ append_flag_args(QStringList& args, const QVariantMap& system, const SessionArgP
         args << QStringLiteral("-F");
     }
     append_recording_args(args, prefs);
+    append_capture_args(args, prefs);
     note_typed_run(runs, TypedRunKind::System, args.size(), systemExtra.size());
     args << systemExtra;
     note_typed_run(runs, TypedRunKind::App, args.size(), appExtra.size());
@@ -742,6 +758,17 @@ session_args_recording_extra_error(const QString& tokens, bool recordCalls, bool
     }
     return noStorage && options.contains(QStringLiteral("-P")) ? SessionArgsError::CallRecordingNoStorage
                                                                : SessionArgsError::None;
+}
+
+SessionArgsError
+session_args_capture_extra_error(const QString& tokens) {
+    const QStringList options = option_tokens(tokens);
+    const bool owned = std::any_of(options.cbegin(), options.cend(), [](const QString& token) {
+        return long_option_is(token, QLatin1String("--iq-capture"))
+               || long_option_is(token, QLatin1String("--iq-capture-format"))
+               || long_option_is(token, QLatin1String("--iq-capture-max-mb"));
+    });
+    return owned ? SessionArgsError::IqCaptureOption : SessionArgsError::None;
 }
 
 /* Whether the extra options @p tokens set the long option @p name, in either of its forms. */
@@ -933,6 +960,9 @@ session_args_scan_extras_error(const SessionArgPrefs& prefs) {
     }
     if (session_args_extra_incomplete(typed.extraArgs)) {
         return session_args_error_text(SessionArgsError::ExtraIncomplete);
+    }
+    if (session_args_capture_extra_error(typed.extraArgs) != SessionArgsError::None) {
+        return session_args_error_text(SessionArgsError::IqCaptureOption);
     }
     return session_args_error_text(
         session_args_recording_extra_error(typed.extraArgs, typed.recordCalls, typed.recordingUnavailable));
@@ -1360,6 +1390,14 @@ constexpr SessionArgsErrorText k_error_texts[] = {
      "The decoder refuses these arguments as written: an option where a value belongs, an unknown option, or a word "
      "that is no option. Correct the extra decoder arguments."},
     {SessionArgsError::ProfileArguments, kDecryptionProfileResaveText},
+    {SessionArgsError::IqCaptureOption,
+     "The app decides where I/Q captures are saved and how large they get. Remove --iq-capture, --iq-capture-format "
+     "and --iq-capture-max-mb from the extra decoder arguments, and use Start and record I/Q in the system's More menu "
+     "on Listen instead."},
+    {SessionArgsError::IqCaptureFile,
+     "This system's input is an I/Q capture, which a File source can't play: it would be read as audio. Edit the "
+     "system and choose an audio or symbol recording (.wav, .bin), or replay the capture with --iq-replay."},
+    {SessionArgsError::IqCaptureRequest, "The I/Q capture could not be set up. Try Start and record I/Q again."},
 };
 
 constexpr std::size_t k_error_text_count = sizeof k_error_texts / sizeof k_error_texts[0];
@@ -1772,6 +1810,10 @@ session_args_extra_error(const QVariantMap& system, const QString& tokens, const
     if (extra_fixed_stream_kind(tokens) != DSD_FIXED_STREAM_NONE) {
         return SessionArgsError::FixedStreamInput;
     }
+    const SessionArgsError capture = session_args_capture_extra_error(tokens);
+    if (capture != SessionArgsError::None) {
+        return capture;
+    }
     return session_args_recording_extra_error(tokens, prefs.recordCalls, prefs.recordingUnavailable);
 }
 
@@ -1976,14 +2018,21 @@ namespace {
    no receiver (chooses_other_input(): --iq-replay, -r, -fU, -fB, -fP; gate r5f, r5m). The
    app then judges nothing of the input it does not open: the decoder does, at start, as before the app receiver. A start
    the app receiver replaced runs on the receiver's options, written last. */
+/* The typed fields in the order the argv carries them (append_flag_args()): the decode flag, the system's extra options,
+   then the app's. */
+QString
+typed_input_fields(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    return system.value(QStringLiteral("decodeFlag")).toString() + QLatin1Char(' ')
+           + system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs;
+}
+
 bool
 typed_input_chosen(const QVariantMap& system, const SessionArgPrefs& prefs) {
     if (session_args_app_receiver_overridden(system)) {
         return false;
     }
     static const QRegularExpression whitespace(QStringLiteral("\\s+"));
-    const QString typed = system.value(QStringLiteral("decodeFlag")).toString() + QLatin1Char(' ')
-                          + system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs;
+    const QString typed = typed_input_fields(system, prefs);
     bool replay = false;
     const QString spec = last_input_spec(typed.split(whitespace, Qt::SkipEmptyParts), &replay);
     // Gate r5f, r5m: the inputs that open no receiver at all, as a replaced start refuses them (-r's MBE files, the M17
@@ -2133,6 +2182,82 @@ fixed_stream_refusal(const QVariantMap& system, const SessionArgPrefs& prefs, QS
         return SessionArgsError::FixedStreamInput;
     }
     return fixed_stream_file_error(system, message);
+}
+
+/* Whether the -i the typed fields choose, read as the decoder reads its argv (typed_input_fields(), the last -i getopt
+   reads), is an I/Q capture: never when they replay with --iq-replay, which the decoder opens instead, or when the app
+   receiver's options, written after them, choose the input. */
+bool input_spec_names_file(const QString& spec);
+
+bool
+typed_capture_input(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    if (session_args_app_receiver_overridden(system)) {
+        return false;
+    }
+    bool replay = false;
+    const QString typed =
+        last_input_spec(typed_input_fields(system, prefs).split(ascii_whitespace(), Qt::SkipEmptyParts), &replay);
+    // A device spec is no file, whatever its text (an RTL-SDR serial "radio.iq").
+    return !replay && input_spec_names_file(typed) && is_iq_capture_name(typed);
+}
+
+/* Whether a typed field (the decode flag, the system's or the app's extra options) holds --iq-replay, either form. */
+bool
+typed_replay(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    const QStringList options = option_tokens(typed_input_fields(system, prefs));
+    return std::any_of(options.cbegin(), options.cend(),
+                       [](const QString& token) { return long_option_is(token, QLatin1String("--iq-replay")); });
+}
+
+/* Issue #940 (B6): a start whose input is an I/Q capture, which -i would play as raw audio: a file system's recording,
+   or the -i the typed fields choose (typed_capture_input()). */
+SessionArgsError
+capture_file_error(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    // Whatever the decode mode: only a typed --iq-replay keeps the file from being opened as audio.
+    if (system.value(QStringLiteral("sourceType")).toString() == QLatin1String("file")
+        && is_iq_capture_name(system.value(QStringLiteral("filePath")).toString()) && !typed_replay(system, prefs)) {
+        return SessionArgsError::IqCaptureFile;
+    }
+    return typed_capture_input(system, prefs) ? SessionArgsError::IqCaptureFile : SessionArgsError::None;
+}
+
+QString capture_input_owner(const QVariantMap& system, const SessionArgPrefs& prefs);
+
+/* IqCaptureFile, with the sentence for the field that chose the capture when that is a typed -i: the app's extra
+   options, or the system's own (it has no File recording to change). */
+SessionArgsError
+capture_file_refusal(const QVariantMap& system, const SessionArgPrefs& prefs, QString* message) {
+    if (message != nullptr && capture_input_owner(system, prefs) == QLatin1String("appExtras")) {
+        *message =
+            QStringLiteral("The Extra decoder arguments in Settings choose an I/Q capture as the input, which -i "
+                           "reads as audio. Remove that -i in Settings, or replay the capture with --iq-replay.");
+    } else if (message != nullptr && typed_capture_input(system, prefs)) {
+        *message =
+            QStringLiteral("This system's Extra decoder arguments choose an I/Q capture as the input, which -i "
+                           "reads as audio. Edit the system and remove or replace that -i, or replay the capture "
+                           "with --iq-replay.");
+    }
+    return SessionArgsError::IqCaptureFile;
+}
+
+/* Whether the -i spec @p spec (scheme normalized) names a file rather than a device or a stream: no radio, PulseAudio,
+   TCP, UDP or M17 UDP input spec. */
+bool
+input_spec_names_file(const QString& spec) {
+    const QByteArray dev = spec.toUtf8();
+    return !spec.isEmpty() && !dsd_opts_audio_in_dev_is_radio_spec(dev.constData())
+           && !dsd_opts_audio_in_dev_is_pulse_spec(dev.constData())
+           && !dsd_opts_audio_in_dev_is_tcp_spec(dev.constData()) && !dsd_opts_audio_in_dev_is_udp_spec(dev.constData())
+           && !dsd_opts_audio_in_dev_is_m17udp_spec(dev.constData());
+}
+
+/* Who mends an I/Q capture input: the app's extra options when the -i they hold is the one that wins (they come last
+   in the argv), else the source. */
+QString
+capture_input_owner(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    bool replay = false;
+    const QString app = last_input_spec(prefs.extraArgs.split(ascii_whitespace(), Qt::SkipEmptyParts), &replay);
+    return !app.isEmpty() && typed_capture_input(system, prefs) ? QStringLiteral("appExtras") : QStringLiteral("item");
 }
 
 void
@@ -2348,6 +2473,12 @@ build_refusal(const QVariantMap& system, const SessionArgPrefs& prefs, QString* 
     if (fileError != SessionArgsError::None) {
         return fileError;
     }
+    if (capture_file_error(system, prefs) != SessionArgsError::None) {
+        return capture_file_refusal(system, prefs, message);
+    }
+    if (!prefs.iqCapturePath.isEmpty() && prefs.iqCaptureMaxMb <= 0) {
+        return SessionArgsError::IqCaptureRequest;
+    }
     if (!radio_settings_valid(system.value(QStringLiteral("radioSettings")))) {
         return SessionArgsError::UnsafeOption;
     }
@@ -2530,7 +2661,13 @@ session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& pref
         return receiverError;
     }
     const SessionArgsError fixedError = fixed_stream_refusal(system, typed, message);
-    return fixedError != SessionArgsError::None ? fixedError : source_preflight(system, typed, message);
+    if (fixedError != SessionArgsError::None) {
+        return fixedError;
+    }
+    if (capture_file_error(system, typed) != SessionArgsError::None) {
+        return capture_file_refusal(system, typed, message);
+    }
+    return source_preflight(system, typed, message);
 }
 
 SessionArgsBuilder::SessionArgsBuilder(const AppPrefs* prefs, QObject* parent) : QObject(parent), m_prefs(prefs) {
@@ -2731,6 +2868,9 @@ session_args_error_code(SessionArgsError error) {
         {SessionArgsError::ReceiverArgsAppExtras, "receiver-args"},
         {SessionArgsError::AirspyFrequency, "airspy-frequency"},
         {SessionArgsError::ExtraStructure, "extra-structure"},
+        {SessionArgsError::IqCaptureOption, "iq-capture-option"},
+        {SessionArgsError::IqCaptureFile, "iq-capture-file"},
+        {SessionArgsError::IqCaptureRequest, "iq-capture-request"},
     };
 
     if (error == SessionArgsError::None) {
@@ -2768,6 +2908,11 @@ session_args_error_owner(SessionArgsError error, const QVariantMap& system, cons
         case SessionArgsError::ReceiverOptionAppExtras:
         case SessionArgsError::ReceiverArgsAppExtras: return QStringLiteral("appExtras");
         case SessionArgsError::FixedStreamInput: return fixed_stream_owner(system, prefs);
+        case SessionArgsError::IqCaptureFile: {
+            // Issue #940: the field whose -i names the capture (as the argv carries the fields).
+            const TypedInputs typed = typed_inputs(system, prefs);
+            return capture_input_owner(typed.system, typed.prefs);
+        }
         case SessionArgsError::ExtraStructure: {
             // Issue #1044: the field the decoder's check found the fault in.
             SessionArgsError built = SessionArgsError::None;
@@ -3048,17 +3193,118 @@ SessionArgsBuilder::start(const QVariantMap& system, DecoderHost* host, const QS
     return startSession(system, host, kind, true, expectedStopGeneration, expectedForegroundEpoch);
 }
 
+namespace {
+
+/* A start refused before the host was asked: @p error and its sentence @p text. */
+QVariantMap
+start_refused(const QString& error, const QString& text) {
+    return {{QStringLiteral("ok"), false},
+            {QStringLiteral("error"), error},
+            {QStringLiteral("errorText"), text},
+            {QStringLiteral("started"), false},
+            {QStringLiteral("superseded"), false}};
+}
+
+/* A start's expectation that is a read that failed. */
+bool
+expectation_unreadable(bool expects, qint64 expectedStopGeneration, qint64 expectedForegroundEpoch) {
+    return expects && (expectedStopGeneration < 0 || expectedForegroundEpoch < 0);
+}
+
+/* The sentence a capture the store's last check refused (@p code) shows. */
+QString
+capture_space_text(const QString& code) {
+    if (code == QLatin1String("space")) {
+        return QStringLiteral(
+            "There is no longer room for this I/Q capture: it needs its limit plus 200 MiB free. Free "
+            "up some storage or choose a smaller limit, then try again.");
+    }
+    if (code == QLatin1String("unknownSpace")) {
+        return QStringLiteral("DSD-neo could not read how much storage is free, so it did not start the I/Q capture. "
+                              "Try again.");
+    }
+    return QStringLiteral("The I/Q capture's folder is no longer there. Try Start and record I/Q again.");
+}
+
+} // namespace
+
+QString
+session_args_capture_route_error(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    const QVariantMap effective = session_args_apply_app_receiver(system, prefs.appReceiver);
+    const QString source = effective.value(QStringLiteral("sourceType")).toString();
+    if (source != QLatin1String("usb") && source != QLatin1String("rtltcp") && source != QLatin1String("airspy")) {
+        return QStringLiteral("Record I/Q needs a system on an RTL-SDR, rtl_tcp or Airspy receiver.");
+    }
+    // A recording start carries nothing typed: no field can choose another input, an inspection or another receiver.
+    if (!system.value(QStringLiteral("extraArgs")).toString().trimmed().isEmpty()) {
+        return QStringLiteral("To record I/Q, clear this system's Extra decoder arguments (Edit, then Advanced).");
+    }
+    if (!prefs.extraArgs.trimmed().isEmpty()) {
+        return QStringLiteral("To record I/Q, clear the Extra decoder arguments in Settings.");
+    }
+    if (!session_args_recording_decode_flags().contains(system.value(QStringLiteral("decodeFlag")).toString())) {
+        return QStringLiteral("To record I/Q, choose one of the decode modes for this system (Edit, then Decode).");
+    }
+    return {};
+}
+
+QStringList
+session_args_recording_decode_flags() {
+    // The mode picker's flags (qml/Util.js DECODE_MODES), compared as saved: a QML test starts recording with each picker
+    // flag, and UI_QT_SESSION_ARGS holds this list to those thirteen.
+    static const QStringList kFlags{QString(),
+                                    QStringLiteral("-ft"),
+                                    QStringLiteral("-mq"),
+                                    QStringLiteral("-fs"),
+                                    QStringLiteral("-fi"),
+                                    QStringLiteral("-fn"),
+                                    QStringLiteral("-fm"),
+                                    QStringLiteral("-fd"),
+                                    QStringLiteral("-fy"),
+                                    QStringLiteral("-fz"),
+                                    QStringLiteral("-fT"),
+                                    QStringLiteral("-fA"),
+                                    QStringLiteral("-fM")};
+    return kFlags;
+}
+
+QVariantMap
+SessionArgsBuilder::startRecording(const QVariantMap& system, DecoderHost* host, const QString& capturePath,
+                                   int maxMb) const {
+    const CaptureStart capture{capturePath, maxMb};
+    return startSession(system, host, QStringLiteral("saved"), false, -1, -1, &capture);
+}
+
+QString
+SessionArgsBuilder::captureRefusal(const QVariantMap& system) const {
+    const SessionArgPrefs prefs = session_args_prefs(m_prefs);
+    return session_args_capture_route_error(resolved(system, prefs), prefs);
+}
+
+QVariantMap
+SessionArgsBuilder::takeCapture(const QVariantMap& input, const CaptureStart* capture, SessionArgPrefs* prefs) const {
+    if (capture == nullptr) {
+        return {};
+    }
+    const QString route = capture->maxMb > 0 && !capture->path.isEmpty()
+                              ? session_args_capture_route_error(input, *prefs)
+                              : QStringLiteral("The I/Q capture could not be set up. Try again.");
+    if (!route.isEmpty()) {
+        return start_refused(QStringLiteral("iq-capture-route"), route);
+    }
+    prefs->iqCapturePath = capture->path;
+    prefs->iqCaptureMaxMb = capture->maxMb;
+    return {};
+}
+
 QVariantMap
 SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, const QString& kind, bool expects,
-                                 qint64 expectedStopGeneration, qint64 expectedForegroundEpoch) const {
-    if (expects && (expectedStopGeneration < 0 || expectedForegroundEpoch < 0)) {
+                                 qint64 expectedStopGeneration, qint64 expectedForegroundEpoch,
+                                 const CaptureStart* capture) const {
+    if (expectation_unreadable(expects, expectedStopGeneration, expectedForegroundEpoch)) {
         // A value that could not be read: guessing "no user stop" could start over the user's Stop, and guessing "still
         // in the foreground" could start while the app is hidden.
-        return {{QStringLiteral("ok"), false},
-                {QStringLiteral("error"), QStringLiteral("stop-generation")},
-                {QStringLiteral("errorText"), DecoderHost::stopGenerationUnreadableText()},
-                {QStringLiteral("started"), false},
-                {QStringLiteral("superseded"), false}};
+        return start_refused(QStringLiteral("stop-generation"), DecoderHost::stopGenerationUnreadableText());
     }
     SessionArgsError error = SessionArgsError::None;
     bool recording = false;
@@ -3068,9 +3314,19 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
     // Issue #924: one prefs snapshot for the whole start: the receiver it runs on, every build and the verdict.
     SessionArgPrefs prefs = session_args_prefs(m_prefs);
     const QVariantMap input = resolved(system, prefs);
+    // Issue #940: startRecording()'s capture rides this start only; its route is checked before any build begins a
+    // recording.
+    QVariantMap refused = takeCapture(input, capture, &prefs);
+    if (!refused.isEmpty()) {
+        return refused;
+    }
     const QStringList args =
         buildForStart(input, &prefs, host, kind, &error, &recording, &channelsUid, &profileError, &fault);
     auto result = verdict(error, input, prefs, profileError, &fault);
+    refused = admitCapture(capture, error == SessionArgsError::None, recording, host);
+    if (!refused.isEmpty()) {
+        return refused;
+    }
     // Noted only for a start that goes to the host: the build with the folder can still refuse it, as a scan list's can.
     const bool asked = error == SessionArgsError::None && host != nullptr;
     if (!args.isEmpty()) {
@@ -3091,10 +3347,32 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
         // Only the host's answer to this start: a flag left from an earlier one says nothing of a build error.
         result.insert(QStringLiteral("superseded"), asked && !started && host->startSuperseded());
     }
+    retainProfile(system, started, host);
+    return result;
+}
+
+void
+SessionArgsBuilder::retainProfile(const QVariantMap& system, bool started, const DecoderHost* host) const {
     if (started && host->sessionActive() && m_profiles) {
         m_profiles->retainForSession(system.value("decryptionProfileUid").toString());
     }
-    return result;
+}
+
+QVariantMap
+SessionArgsBuilder::admitCapture(const CaptureStart* capture, bool built, bool recording,
+                                 const DecoderHost* host) const {
+    // The store's last check runs on the finished argv, just before the host: the build can write files and wait on the
+    // recording store meanwhile. A refusal ends the recording session the build began.
+    if (capture == nullptr || !built || host == nullptr) {
+        return {};
+    }
+    const QString code =
+        m_captureAdmission ? m_captureAdmission(capture->path, capture->maxMb) : QStringLiteral("gone");
+    if (code.isEmpty()) {
+        return {};
+    }
+    endUnstartedRecording(recording, false, host);
+    return start_refused(QStringLiteral("iq-capture-space"), capture_space_text(code));
 }
 
 bool

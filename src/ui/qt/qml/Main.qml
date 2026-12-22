@@ -401,6 +401,136 @@ Window {
                 expectedForegroundEpoch: plan.expectedForegroundEpoch
             });
     }
+    // Issue #940: which accepted session this is, counted up at every start
+    // this window accepts and at an adopted one.
+    property int sessionSerial: 0
+    // Whether the running session is one this window did not start (a
+    // recreated Activity found it running): only such a session's capture is
+    // adopted from the snapshot.
+    property bool sessionAdopted: false
+    /**
+     * Whether a start of start map @p sys (on the receiver it runs on, the
+     * app receiver applied) must first wait for USB access: a local RTL-SDR
+     * or Airspy on a host that brokers USB, which does not hold that
+     * receiver open now. A saved serial no spec can carry asks for no device
+     * (the start refuses it with the reason).
+     */
+    function usbAccessNeeded(sys) {
+        var kind = String(sys.sourceType || "");
+        var serial = mainRoot.wantedDeviceSerial(sys);
+        var named = kind !== "usb" || Util.rtlSerialValid(serial);
+        return (kind === "usb" || kind === "airspy") && named && decoderHost.localDeviceBrokered
+            && (!decoderHost.localDeviceReady || decoderHost.localDeviceSource !== kind
+                || (serial.length > 0 && !mainRoot.sameDeviceSerial(kind, decoderHost.localDeviceSerial, serial)));
+    }
+    readonly property string captureAccessText: qsTr("Start listening to this system once to give DSD-neo access to its receiver, then start recording.")
+    /**
+     * Issue #940: why saved system @p uid cannot "Start and record I/Q", or
+     * empty: a session runs (the capture belongs to a start, and nothing
+     * restarts for one), the checks an ordinary start of it runs before any
+     * USB request (savedSwitchRefusal()), what a capture needs beyond them
+     * (sessionArgs.captureRefusal(): a local RTL-SDR, rtl_tcp or Airspy
+     * receiver, and no typed input the decoder would open instead), and, on
+     * a USB receiver, access the app holds already: a recording start never
+     * waits on a permission prompt.
+     */
+    function captureStartRefusal(uid) {
+        if (decoderHost.sessionState !== 0 && decoderHost.sessionState !== 4)
+            return qsTr("Stop listening first: a capture begins with its system's start.");
+        var refusal = mainRoot.savedSwitchRefusal(uid);
+        if (refusal.length)
+            return refusal;
+        var saved = savedSystems.get(savedSystems.rowForUid(uid));
+        refusal = sessionArgs.captureRefusal(saved);
+        if (refusal.length)
+            return refusal;
+        return mainRoot.usbAccessNeeded(sessionArgs.withAppReceiver(saved)) ? mainRoot.captureAccessText : "";
+    }
+    // Whether saved system @p uid is offered "Start and record I/Q": its
+    // receiver (the app receiver applied) is a local RTL-SDR, rtl_tcp or Airspy.
+    function captureOffered(uid) {
+        var row = savedSystems.rowForUid(uid);
+        if (row < 0)
+            return false;
+        var sys = sessionArgs.withAppReceiver(savedSystems.get(row));
+        return ["usb", "rtltcp", "airspy"].indexOf(String(sys.sourceType || "")) >= 0;
+    }
+    // What a saved site's More offers to start with a recording (HomeScreen.captureAction).
+    function captureAction(uid) {
+        if (!mainRoot.captureOffered(uid))
+            return null;
+        return {
+            refusal: mainRoot.captureStartRefusal(uid),
+            description: qsTr("Saves the receiver's raw signal, up to %1, until you stop listening.").arg(Util.iqLimitText(iqRecorder.maxMb))
+        };
+    }
+    // "Start and record I/Q" on saved system @p uid, in one turn: refused as
+    // captureStartRefusal() says, on Home's failure card as a start's
+    // refusal is; else a folder is reserved at once and the system's
+    // ordinary start carries it (startSavedByUid()). Nothing can come between
+    // the checks, the reservation and the start.
+    function startRecordingByUid(uid) {
+        var refusal = mainRoot.captureStartRefusal(uid);
+        if (refusal.length) {
+            mainRoot.refuseRecordingStart(uid, refusal);
+            return;
+        }
+        var capture = iqRecorder.recordStart(uid);
+        if (!capture) {
+            mainRoot.refuseRecordingStart(uid, iqRecorder.notice);
+            return;
+        }
+        mainRoot.startSavedByUid(uid, null, capture);
+        iqRecorder.startReturned();
+    }
+    function refuseRecordingStart(uid, text) {
+        var row = savedSystems.rowForUid(uid);
+        var refused = row < 0 ? null : savedSystems.get(row);
+        mainRoot.refuseStart(text, refused ? {kind: "saved", uid: uid, input: refused, category: "item"} : null);
+    }
+    IqRecorder {
+        id: iqRecorder
+        objectName: "iqRecorder"
+        store: captures
+        host: decoderHost
+        maxMb: prefs.iqCaptureMaxMb || 1024
+        sessionSerial: mainRoot.sessionSerial
+        adoptable: mainRoot.sessionAdopted
+        snapshotActive: decoderHost.sessionActive && metrics.iqCaptureActive === true
+        snapshotPath: decoderHost.sessionActive ? String(metrics.iqCapturePath || "") : ""
+        decoderNotice: metrics.uiMessage || ""
+    }
+    // What the store measures and shows recording: the capture the snapshot has on, under the decoder's own limit.
+    Binding {
+        target: captures
+        property: "livePath"
+        value: iqRecorder.snapshotActive ? iqRecorder.snapshotPath : ""
+    }
+    // The session's own capture, on or already off (an adopted one too): never inspected while it is named. Until the
+    // running session's options snapshot is read, which folder it writes is unknown: nothing is inspected.
+    Binding {
+        target: captures
+        property: "sessionCapturePath"
+        value: iqRecorder.snapshotPath
+    }
+    Binding {
+        target: captures
+        property: "snapshotKnown"
+        value: !decoderHost.sessionActive || metrics.optionsKnown === true
+    }
+    Binding {
+        target: captures
+        property: "snapshotLimitBytes"
+        value: iqRecorder.snapshotPath.length > 0 ? Number(metrics.iqCaptureMaxBytes || 0) : 0
+    }
+    // Measured once a second only while a screen shows the capture's size or the
+    // storage it fills (the Radio sheet, Captures, Settings' usage line).
+    Binding {
+        target: captures
+        property: "watching"
+        value: (sessionRadio.visible || mainRoot.capturesOpen || mainRoot.sessionDestination === "settings")
+            && iqRecorder.snapshotActive
+    }
     // The roam a start waiting for USB access belongs to ({roamId,
     // expectedStopGeneration, expectedForegroundEpoch}), or null: the grant
     // resumes it through its checks, a refusal ends it.
@@ -1207,7 +1337,7 @@ Window {
         // So does a permission prompt of the host's own, until it is answered or expires (#647),
         // and a close for a restart once it has begun, until the app is gone (#830).
         // #786: so does a GPS roam under way, and a restart the user asked for.
-        value: siteRoaming.transactionActive || mainRoot.pendingRestart !== null || mainRoot.sessionDestination.length > 0 || mainRoot.wizardOpen || mainRoot.scanListOpen || mainRoot.exploreSetupOpen || mainRoot.signalSearchOpen || mainRoot.diagnosticsOpen || mainRoot.licensesOpen || mainRoot.callRecordingsOpen || mainRoot.mapOpen || mainRoot.radioReferenceAccountOpen || mainRoot.importsOpen || mainRoot.radioReferenceOpen || mainRoot.spectrumOpen || mainRoot.talkgroupsOpen || mainRoot.awaitingUsbAccess || (!!decoderHost && decoderHost.localDeviceRequestPending === true) || homeScreen.managementSheetOpen || siteChooser.visible || Navigation.modals.length > 0 || backup.flowActive || restartCloser.active || incomingDocument.busy
+        value: siteRoaming.transactionActive || mainRoot.pendingRestart !== null || mainRoot.sessionDestination.length > 0 || mainRoot.wizardOpen || mainRoot.scanListOpen || mainRoot.exploreSetupOpen || mainRoot.signalSearchOpen || mainRoot.diagnosticsOpen || mainRoot.licensesOpen || mainRoot.callRecordingsOpen || mainRoot.capturesOpen || mainRoot.mapOpen || mainRoot.radioReferenceAccountOpen || mainRoot.importsOpen || mainRoot.radioReferenceOpen || mainRoot.spectrumOpen || mainRoot.talkgroupsOpen || mainRoot.awaitingUsbAccess || (!!decoderHost && decoderHost.localDeviceRequestPending === true) || homeScreen.managementSheetOpen || siteChooser.visible || Navigation.modals.length > 0 || backup.flowActive || restartCloser.active || incomingDocument.busy
     }
     Connections {
         target: uiController
@@ -1269,6 +1399,7 @@ Window {
         diagnosticsOpen = false;
         licensesOpen = false;
         callRecordingsOpen = false;
+        capturesOpen = false;
         closeMap(false);
         spectrumOpen = false;
         talkgroupsOpen = false;
@@ -1436,6 +1567,12 @@ Window {
         onLeave: mainRoot.callRecordingsOpen = false
     }
     NavigationLayer {
+        id: capturesLayer
+        surface: capturesScreen
+        active: mainRoot.capturesOpen
+        onLeave: mainRoot.capturesOpen = false
+    }
+    NavigationLayer {
         id: mapLayer
         surface: mapLoader
         active: mainRoot.mapOpen
@@ -1458,6 +1595,12 @@ Window {
     property bool signalSearchOpen: typeof signalSearch !== "undefined" && decoderHost.sessionActive && !!signalSearch.status.owned
     property bool licensesOpen: false
     property bool callRecordingsOpen: false // issue #708
+    property bool capturesOpen: false // issue #940
+    // Issue #940: the Captures screen, from Settings or the Radio sheet's Record I/Q row.
+    function openCaptures() {
+        sessionRadio.visible = false;
+        capturesOpen = true;
+    }
     // Issue #909: History's playlist, which both History screens' bars show,
     // and its events, each read out once by the bar that can be read.
     property PlaylistStatus playlistStatus: PlaylistStatus {
@@ -1816,6 +1959,8 @@ Window {
             return;
         mainRoot.sessionStartKind = prefs.acceptedStartKind || "";
         mainRoot.sessionStartUid = prefs.acceptedStartUid || "";
+        mainRoot.sessionAdopted = true;
+        mainRoot.sessionSerial += 1;
         mainRoot.sessionStartCompanions = mainRoot.sessionStartKind === "scan" ? prefs.acceptedStartCompanions : [];
         mainRoot.sessionCompanions = mainRoot.scanListsAt(mainRoot.sessionStartCompanions);
         // Issue #924: the receiver it was accepted on, never the app
@@ -1938,7 +2083,7 @@ Window {
         // Settings subpages can outlive a clean stop. If the failure arrives
         // afterward, leave them through navigation so Home is actually exposed
         // and their input/navigation cleanup still runs.
-        for (var layer of [importsLayer, diagnosticsLayer, licensesLayer, callRecordingsLayer, radioReferenceAccountLayer]) {
+        for (var layer of [importsLayer, diagnosticsLayer, licensesLayer, callRecordingsLayer, capturesLayer, radioReferenceAccountLayer]) {
             if (layer.active)
                 layer.leave();
         }
@@ -2116,11 +2261,15 @@ Window {
      * expectedForegroundEpoch}) is the GPS roam the start belongs to (#786),
      * absent for any other.
      */
-    function startSavedByUid(uid, roam) {
+    // Issue #940: @p capture is the capture "Start and record I/Q" reserved
+    // for this start only ({id, path, maxMb}), or null.
+    function startSavedByUid(uid, roam, capture) {
         // Refused before cancelling, as restartSite() is: a USB attachment
         // while a handoff stops must not drop it.
-        if (decoderHost.sessionState !== 0 && decoderHost.sessionState !== 4)
+        if (decoderHost.sessionState !== 0 && decoderHost.sessionState !== 4) {
+            iqRecorder.noteStart(capture || null, {ok: false, errorText: qsTr("The session was still running, so the capture did not start.")});
             return;
+        }
         var row = savedSystems.rowForUid(uid);
         var refusal = savedStartRefusal(uid);
         if (refusal.length) {
@@ -2129,6 +2278,7 @@ Window {
                     ok: false,
                     started: false
                 });
+            iqRecorder.noteStart(capture || null, {ok: false, errorText: refusal});
             // The refused system is the attempt Home's failure card names:
             // Retry asks again, and Edit opens that system, or (A-B5) for a
             // site the site list, where its avoid is cleared.
@@ -2144,6 +2294,8 @@ Window {
         cancelPendingRestart(roam ? "roamStart" : "start");
         mainRoot.startWithMap(savedSystems.get(row), row, false, roam ? {
             roam: roam
+        } : capture ? {
+            capture: capture
         } : undefined);
     }
     // Home's site chooser for the system at @a row, as its card's sites button
@@ -2430,7 +2582,8 @@ Window {
         if (built.error === "am-needs-radio")
             return qsTr("“%1” decodes AM, which needs a radio source: network and file audio arrives already demodulated. Edit the source to correct it.").arg(name);
         if (["call-recording-option", "call-recording-static-wav", "fixed-stream-input", "extra-incomplete", "rtl-serial",
-             "stop-generation", "extra-structure"].indexOf(built.error) >= 0 || mainRoot.receiverErrors.indexOf(built.error) >= 0)
+             "stop-generation", "extra-structure", "iq-capture-option", "iq-capture-file",
+             "iq-capture-request", "iq-capture-space", "iq-capture-route"].indexOf(built.error) >= 0 || mainRoot.receiverErrors.indexOf(built.error) >= 0)
             return built.errorText;
         if (built.error === "recording-missing")
             return qsTr("The recording for “%1” is missing. Edit the system and choose its recording again.").arg(name);
@@ -2446,6 +2599,8 @@ Window {
     // startWithMap()'s body.
     function startSession(map, row, scan, options) {
         var roam = !scan && options && options.roam ? options.roam : null;
+        // Issue #940: "Start and record I/Q"'s capture, on this saved start's request only.
+        var capture = !scan && !roam && row >= 0 && options && options.capture ? options.capture : null;
         cancelPendingRestart(roam ? "roamStart" : "start");
         mainRoot.awaitingSessionInitialized = false;
         mainRoot.sessionReachedRunning = false;
@@ -2490,6 +2645,7 @@ Window {
             if (sys.signalSearch)
                 mainRoot.abandonSignalSearchStart();
             var refusedText = scan ? refusal.error : mainRoot.startErrorText(refusal, map.name);
+            iqRecorder.noteStart(capture, {ok: false, errorText: refusedText});
             mainRoot.refuseStart(refusedText, Object.assign({}, attemptedSource, {
                 category: refusal.category,
                 repairUid: refusal.uid,
@@ -2507,9 +2663,17 @@ Window {
         // A saved serial no spec can carry (an import or a restored backup
         // never passed the editor) asks for no device: the start below
         // refuses it with the reason, rather than wait on a dongle that the
-        // session could never open.
-        var deviceNamed = wantedKind !== "usb" || Util.rtlSerialValid(wantedSerial);
-        if ((wantedKind === "usb" || wantedKind === "airspy") && deviceNamed && decoderHost.localDeviceBrokered && (!decoderHost.localDeviceReady || decoderHost.localDeviceSource !== wantedKind || (wantedSerial.length > 0 && !mainRoot.sameDeviceSerial(wantedKind, decoderHost.localDeviceSerial, wantedSerial)))) {
+        // session could never open (usbAccessNeeded()).
+        var waits = mainRoot.usbAccessNeeded(sys);
+        // Issue #940: a start that records never waits on USB access; one
+        // that would (the access went since the action was offered) is
+        // refused, its folder let go.
+        if (waits && capture) {
+            iqRecorder.noteStart(capture, {ok: false, errorText: mainRoot.captureAccessText});
+            mainRoot.refuseStart(mainRoot.captureAccessText, attemptedSource);
+            return;
+        }
+        if (waits) {
             // Not a silent return: the platform's status line is the only thing
             // that can say why ("USB permission denied", "No RTL-SDR attached"),
             // and it keeps updating as the permission dialog resolves. When the
@@ -2549,12 +2713,16 @@ Window {
         uiController.flushHistory();
         // What the start is, said here and not read off the map: an edited Explore start can carry a saved
         // system's uid, and must not record into that system's call recordings.
+        // Issue #940: the capture is this one start's argument, never state a later start could find.
         var built = scan ? scanListStarter.startLists([sys].concat(companions), decoderHost, holdTarget)
             : roam ? sessionArgs.start(sys, decoderHost, "saved", roam.expectedStopGeneration,
                                        roam.expectedForegroundEpoch)
+            : capture ? sessionArgs.startRecording(sys, decoderHost, capture.path, capture.maxMb)
             : sessionArgs.start(sys, decoderHost, row >= 0 ? "saved" : sys.signalSearch ? "search" : "explore");
         if (roam)
             siteRoaming.noteStartResult(roam.roamId, built);
+        if (!built.ok || !built.started)
+            iqRecorder.noteStart(capture, built);
         // A start that does not happen carries no site choice to a later one.
         if (!built.ok || !built.started) {
             siteRoaming.forgetSiteChoice();
@@ -2605,6 +2773,10 @@ Window {
         mainRoot.sessionScanList = !!scan;
         var startExploring = !scan && (row < 0) && !sys.signalSearch;
         mainRoot.sessionStartKind = scan ? "scan" : startExploring ? "explore" : "saved";
+        // Issue #940: a new accepted session, then what its capture (if any) does.
+        mainRoot.sessionAdopted = false;
+        mainRoot.sessionSerial += 1;
+        iqRecorder.noteStart(capture, built);
         mainRoot.sessionStartUid = startExploring ? "" : sys.uid || "";
         mainRoot.sessionStartCompanions = companionUids;
         mainRoot.sessionCompanions = companions;
@@ -2906,7 +3078,7 @@ Window {
         id: shell
 
         anchors.fill: safeArea
-        opacity: (mainRoot.monitorMode || mainRoot.wizardOpen || mainRoot.exploreSetupOpen || mainRoot.signalSearchOpen || mainRoot.diagnosticsOpen || mainRoot.licensesOpen || mainRoot.callRecordingsOpen || mainRoot.mapOpen || mainRoot.radioReferenceAccountOpen || mainRoot.importsOpen || mainRoot.radioReferenceOpen || mainRoot.scanListOpen || mainRoot.sessionDestination.length > 0 || !prefs.onboardingDone) ? 0.0 : 1.0
+        opacity: (mainRoot.monitorMode || mainRoot.wizardOpen || mainRoot.exploreSetupOpen || mainRoot.signalSearchOpen || mainRoot.diagnosticsOpen || mainRoot.licensesOpen || mainRoot.callRecordingsOpen || mainRoot.capturesOpen || mainRoot.mapOpen || mainRoot.radioReferenceAccountOpen || mainRoot.importsOpen || mainRoot.radioReferenceOpen || mainRoot.scanListOpen || mainRoot.sessionDestination.length > 0 || !prefs.onboardingDone) ? 0.0 : 1.0
         visible: opacity > 0.0
         enabled: opacity > 0.9 && !siteChooser.visible
 
@@ -2962,6 +3134,12 @@ Window {
             }
             onPlaySystem: function (row) {
                 mainRoot.startSystem(row);
+            }
+            captureAction: function (uid) {
+                return mainRoot.captureAction(uid);
+            }
+            onRecordSystem: function (uid) {
+                mainRoot.startRecordingByUid(uid);
             }
             onPlayScanList: function (row) {
                 mainRoot.startScanList(row);
@@ -3021,6 +3199,7 @@ Window {
             onOpenRadioReferenceAccount: mainRoot.radioReferenceAccountOpen = true
             onOpenLicenses: mainRoot.licensesOpen = true
             onOpenCallRecordings: mainRoot.callRecordingsOpen = true
+            onOpenCaptures: mainRoot.openCaptures()
             backupNotice: backupFlow.notice
             backupNoticeProblem: backupFlow.noticeProblem
             backupNoticeAction: backupFlow.noticeAction
@@ -3170,7 +3349,7 @@ Window {
         // name for it stands in.
         scanListName: mainRoot.sessionLists.length > 1 ? mainRoot.sessionListName(metrics.scanActiveList) || metrics.scanListModel.listName(metrics.scanActiveList) : ""
         otherListCount: mainRoot.operatorHolds ? 0 : Math.max(0, mainRoot.sessionLists.length - 1)
-        sitesAvailable: mainRoot.running && !mainRoot.diagnosticsOpen && !mainRoot.licensesOpen && !mainRoot.callRecordingsOpen && !mainRoot.mapOpen && !mainRoot.radioReferenceAccountOpen && !mainRoot.importsOpen && mainRoot.sessionSystem && savedSystems.siteCount(savedSystems.rowForUid(mainRoot.sessionSystem.uid || "")) > 0
+        sitesAvailable: mainRoot.running && !mainRoot.diagnosticsOpen && !mainRoot.licensesOpen && !mainRoot.callRecordingsOpen && !mainRoot.capturesOpen && !mainRoot.mapOpen && !mainRoot.radioReferenceAccountOpen && !mainRoot.importsOpen && mainRoot.sessionSystem && savedSystems.siteCount(savedSystems.rowForUid(mainRoot.sessionSystem.uid || "")) > 0
         onOpenSites: {
             mainRoot.cancelPendingRestart("sites");
             siteChooser.openFor(savedSystems.rowForUid(mainRoot.sessionSystem.uid));
@@ -3184,7 +3363,7 @@ Window {
         enabled: opacity > 0.9 && !mainRoot.signalSearchOpen && !mainRoot.wizardOpen && !mainRoot.spectrumOpen
             && !mainRoot.radioReferenceOpen && !mainRoot.talkgroupsOpen && !talkgroupsScreen.visible
             && !siteChooser.visible && !sessionMenu.visible && !listenMenu.visible && !sessionRadio.visible
-            && !mainRoot.diagnosticsOpen && !mainRoot.licensesOpen && !mainRoot.callRecordingsOpen && !mainRoot.mapOpen
+            && !mainRoot.diagnosticsOpen && !mainRoot.licensesOpen && !mainRoot.callRecordingsOpen && !mainRoot.capturesOpen && !mainRoot.mapOpen
             && !mainRoot.radioReferenceAccountOpen && !mainRoot.scanListOpen
             && !(mainRoot.importsOpen && mainRoot.sessionDestination === "settings")
             && mainRoot.sessionDestination.length === 0
@@ -3225,7 +3404,9 @@ Window {
         anchors.fill: safeArea
         active: false
         sourceComponent: spectrumScreen
-        opacity: mainRoot.monitorMode && mainRoot.spectrumOpen && !mainRoot.wizardOpen ? 1.0 : 0.0
+        // Issue #940: hidden while Captures (opened from its Radio sheet) covers it, so its visibility handler stops a
+        // sweep; Back from Captures shows it again.
+        opacity: mainRoot.monitorMode && mainRoot.spectrumOpen && !mainRoot.wizardOpen && !mainRoot.capturesOpen ? 1.0 : 0.0
         visible: opacity > 0.0
         // The wizard can now open over a running session ("Save as a system"), and
         // TapHandlers never take exclusive grabs — without this, a tap meant for a
@@ -3241,6 +3422,7 @@ Window {
             exploring: mainRoot.exploring
             scanList: mainRoot.sessionScanList
             sharedRadioSheet: sessionRadio
+            iqRecorder: iqRecorder
             listenActions: mainRoot.listenActions
             onListenRequested: mainRoot.requestListen()
 
@@ -3516,7 +3698,7 @@ Window {
         onEnabledChanged: restoreLayerFocus()
         anchors.fill: safeArea
         visible: mainRoot.sessionDestination.length > 0
-        enabled: visible && !mainRoot.diagnosticsOpen && !mainRoot.licensesOpen && !mainRoot.callRecordingsOpen && !mainRoot.mapOpen && !mainRoot.radioReferenceAccountOpen && !mainRoot.importsOpen && !mainRoot.radioReferenceOpen
+        enabled: visible && !mainRoot.diagnosticsOpen && !mainRoot.licensesOpen && !mainRoot.callRecordingsOpen && !mainRoot.capturesOpen && !mainRoot.mapOpen && !mainRoot.radioReferenceAccountOpen && !mainRoot.importsOpen && !mainRoot.radioReferenceOpen
         Rectangle {
             anchors.fill: parent
             color: Theme.bg
@@ -3590,6 +3772,7 @@ Window {
             onOpenRadioReferenceAccount: mainRoot.radioReferenceAccountOpen = true
             onOpenLicenses: mainRoot.licensesOpen = true
             onOpenCallRecordings: mainRoot.callRecordingsOpen = true
+            onOpenCaptures: mainRoot.openCaptures()
             backupNotice: backupFlow.notice
             backupNoticeProblem: backupFlow.noticeProblem
             backupNoticeAction: backupFlow.noticeAction
@@ -3707,6 +3890,8 @@ Window {
     RadioSheet {
         id: sessionRadio
         anchors.fill: safeArea
+        iqRecorder: iqRecorder
+        onCapturesRequested: mainRoot.openCaptures()
         saveError: radioPersistence.error
         savesToSystem: radioPersistence.systemUid.length > 0
         savedSquelch: mainRoot.sessionSavedSquelch
@@ -3758,6 +3943,17 @@ Window {
         visible: mainRoot.callRecordingsOpen
         enabled: visible
         onClosed: mainRoot.callRecordingsOpen = false
+    }
+
+    // Issue #940: the I/Q captures Record I/Q made, pushed like Call recordings.
+    CapturesScreen {
+        id: capturesScreen
+        objectName: "capturesScreen"
+        anchors.fill: safeArea
+        store: captures
+        visible: mainRoot.capturesOpen
+        enabled: visible
+        onClosed: mainRoot.capturesOpen = false
     }
 
     // ---- Map (issue #800) ----

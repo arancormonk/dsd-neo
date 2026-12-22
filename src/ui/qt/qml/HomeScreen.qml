@@ -54,6 +54,12 @@ Item {
         return siblings.length > 0 && savedSystems.get(siblings[0]).trunking === true;
     }
     signal playSystem(int row)
+    // Issue #940: "Start and record I/Q" on the saved site @a uid a card plays.
+    signal recordSystem(string uid)
+    // Issue #940: what a card's More offers to start with a recording: a
+    // function of the site's uid giving null (not offered: not on a local
+    // receiver) or {refusal, description}, read live while the menu is open.
+    property var captureAction: null
     signal editSystem(int row)
     // Tap starts exploring with what was used last; long-press changes it. Same
     // split as a system card, where the face plays and the press manages.
@@ -2114,7 +2120,22 @@ Item {
             manageMenu.playUid = playUid || "";
             systemName = name;
             var several = savedSystems.siblingRows(row).length > 1;
-            var items = [{text: qsTr("Edit"), key: "edit", objectName: "editSavedSystemButton"}];
+            var items = [];
+            // Issue #940: beside the card's play, a start that records the
+            // receiver's I/Q until listening stops (the site the card plays).
+            var record = manageMenu.playUid.length > 0 && typeof screen.captureAction === "function"
+                ? screen.captureAction(manageMenu.playUid) : null;
+            if (record)
+                items.push({text: qsTr("Start and record I/Q"), key: "record", objectName: "recordSavedSystemButton",
+                    enabled: function () {
+                        var now = screen.captureAction(manageMenu.playUid);
+                        return !!now && now.refusal.length === 0;
+                    },
+                    description: function () {
+                        var now = screen.captureAction(manageMenu.playUid);
+                        return !now ? "" : now.refusal.length > 0 ? now.refusal : now.description;
+                    }});
+            items.push({text: qsTr("Edit"), key: "edit", objectName: "editSavedSystemButton"});
             if (hasSites === true || several)
                 items.push({text: qsTr("Sites"), key: "sites", objectName: "sitesSavedSystemButton"});
             // A card of one site switches its receiver here; one of several
@@ -2148,7 +2169,9 @@ Item {
             if (row < 0)
                 return;
             var key = actions[index].key;
-            if (key === "edit")
+            if (key === "record")
+                screen.recordSystem(playUid);
+            else if (key === "edit")
                 screen.editCard(row, playUid);
             else if (key === "receiver")
                 receiverSheet.openForSite(systemUid, null);

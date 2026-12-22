@@ -208,6 +208,11 @@ Item {
             notes.push({text: Util.deletesSkippedText(), problem: true});
         return notes;
     }
+    // Issue #940: what the I/Q captures hold, as Manage call recordings says it.
+    readonly property string captureUsage: !captures.listed ? qsTr("Counting captures…")
+        : captures.captureCount === 0 ? qsTr("No captures yet")
+        : Util.fill(captures.captureCount === 1 ? qsTr("%1 · 1 capture") : qsTr("%1 · %2 captures"),
+                    [Util.iqSizeText(captures.usedBytes), Util.countText(captures.captureCount)])
     readonly property string recordingUsage: !recordings.indexed ? qsTr("Counting recordings…") : recordings.recordingCount + recordings.unfinishedCount === 0 ? qsTr("No recordings yet") : Util.recordingUsageText(recordings.usedBytes, prefs.recordingLimitMb, recordings.recordingCount + recordings.unfinishedCount)
 
     // Judged from this switch alone: recordingStatus.refusal may be an earlier
@@ -347,6 +352,7 @@ Item {
     signal openDiagnostics
     signal openImports
     signal openCallRecordings
+    signal openCaptures
     signal openRadioReferenceAccount
     signal openLicenses
 
@@ -1072,6 +1078,64 @@ Item {
                         title: qsTr("Manage call recordings")
                         subtitle: screen.recordingUsage
                         onTapped: screen.openCallRecordings()
+                    }
+                }
+            }
+
+            // I/Q CAPTURES (issue #940)
+            UiPanel {
+                width: parent.width
+                height: captureColumn.height + Theme.cardPadding + 4
+
+                Column {
+                    id: captureColumn
+
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.topMargin: Theme.cardPadding
+                    spacing: 0
+
+                    MicroLabel {
+                        objectName: "settingsCapturesHeader"
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        text: qsTr("I/Q captures")
+                        leftPadding: Theme.cardPadding
+                        bottomPadding: 6
+                    }
+
+                    DisclosureRow {
+                        objectName: "captureLimitRow"
+                        title: qsTr("Capture limit")
+                        subtitle: qsTr("%1 · A capture stops growing there; listening goes on").arg(Util.iqLimitText(prefs.iqCaptureMaxMb))
+                        showDivider: true
+                        onTapped: {
+                            var limits = prefs.iqCaptureLimitChoices;
+                            screenChoices.open(title, limits.map(function (mb) {
+                                return Util.iqLimitText(mb);
+                            }), function (index) {
+                                prefs.iqCaptureMaxMb = limits[index];
+                            });
+                        }
+                    }
+
+                    DisclosureRow {
+                        id: manageCapturesRow
+                        objectName: "manageCapturesRow"
+                        title: qsTr("Manage I/Q captures")
+                        subtitle: screen.captureUsage
+                        // The usage moves with a capture under way: named at the readings' pace (SpeechPacer).
+                        accessibleDescription: captureUsageSpeech.spoken
+                        onTapped: screen.openCaptures()
+                        SpeechPacer {
+                            id: captureUsageSpeech
+                            shown: manageCapturesRow.navigationAllowed && manageCapturesRow.visible
+                            step: typeof captures === "undefined" || !captures ? "" : String(captures.captureCount)
+                            read: function () {
+                                return manageCapturesRow.subtitle;
+                            }
+                        }
                     }
                 }
             }

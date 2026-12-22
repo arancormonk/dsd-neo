@@ -734,8 +734,8 @@ Item {
             var sites = addGroup("rtltcp");
             showHome();
             var menu = openMenu(cardMore("Solo"), "savedSystemManageSheet");
-            // A card of one site on an RTL-TCP server also switches its receiver.
-            compare(keys(menu), "edit,receiver,pin,remove");
+            // A card of one site on an RTL-TCP server also starts it recording I/Q and switches its receiver.
+            compare(keys(menu), "record,edit,receiver,pin,remove");
             tapPin(menu, "pinSavedSystemButton", "Pin to Listen", "Pin Solo to Listen");
             comparePinned("system:" + solo);
             verify(findChild(app, "pinnedStrip").shown, "the strip shows the pin");
@@ -817,7 +817,7 @@ Item {
             });
             verify(more !== null, "the standalone card's More");
             var menu = openMenu(more, "savedSystemManageSheet");
-            compare(keys(menu), "edit,receiver,pin,remove");
+            compare(keys(menu), "record,edit,receiver,pin,remove");
             tapPin(menu, "pinSavedSystemButton", "Unpin from Listen", "Unpin County from Listen");
             comparePinned("", "the site's pin is gone");
         }

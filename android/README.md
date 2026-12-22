@@ -1282,6 +1282,52 @@ Record back on. Switch Record off again before **Apply** if that talkgroup shoul
   settings, never the recordings. A restored Storage limit lower than what the recordings on the phone take removes the
   oldest of them when DSD-neo next opens.
 
+## Record I/Q
+
+**Start and record I/Q**, in a saved system's **More** menu on Listen, starts the system and saves its receiver's raw
+signal (its I/Q samples) to replay later, the files `dsd-neo --iq-capture` writes: a `.iq` data file and its `.iq.json`
+description. It is offered for a system that plays on an RTL-SDR, an rtl_tcp server or an Airspy, and records in the
+receiver's own sample format (8-bit for an RTL-SDR, 32-bit float for an Airspy).
+
+- A capture belongs to the start that made it: nothing restarts to begin or end one. It ends when listening stops (Stop,
+  the notification's Stop, or any end of the session), at its limit, or when the decoder has to end it. Every other
+  start records nothing: Retry, a site switch, GPS roaming, a receiver change and a restart for a setting.
+- The action is greyed out, with the reason, while a session runs (stop listening first) and when an ordinary start of
+  the system would be refused. A recording start carries nothing typed: the action works only when the system's
+  **Extra decoder arguments** and the ones in Settings are both empty, and the system's decode mode is one of the
+  modes the editor offers; otherwise the reason says which field to clear. For an RTL-SDR or Airspy on USB it is greyed out until DSD-neo has
+  access to that receiver: start listening to the system once, then start recording. A recording start never waits on
+  a USB permission prompt. It is not offered on a card that asks which of several sites to play.
+- While it records, **Radio → Record I/Q** shows how long it has run, its size and its limit, and that stopping
+  listening finishes the capture. At the limit it says **Limit reached** with the size, here and in the capture list;
+  how long it recorded is shown once listening stops and the finished file is read. **Settings → I/Q captures → Capture limit** sets the limit: 256 MiB, 512 MiB, 1 GiB
+  (the default) or 2 GiB. At the limit the capture stops growing and listening goes on; stop listening to finish the
+  file. A capture does not start when the phone has less free storage than the limit plus 200 MiB, or when the free
+  space cannot be read; Listen says so, and the capture's empty folder lists as Did not start. An RTL-SDR at the default bandwidth writes about 3 MB a second, so 1 GiB lasts
+  about 6 minutes; an Airspy writes 20 MB a second or more.
+- A capture the decoder has to end early (a retune that changes the receiver's sample rate, a restart of the receiver)
+  says why, and the file is kept; once finished, its row in the capture list says so too, until DSD-neo is closed (a
+  rate change's reason stays for good: the file records it). If DSD-neo's window was closed and opened again meanwhile,
+  the row says only that it ended early. While a capture is being written, its row shows no frequency or length. When the file stops growing for 5 seconds below its limit (a full or failing
+  storage), the row says that no samples are being saved.
+- Typing `--iq-capture`, `--iq-capture-format` or `--iq-capture-max-mb` into Extra decoder arguments refuses the start:
+  use Start and record I/Q. A File source cannot play a capture either, whatever its decode mode: picking a `.iq` or
+  `.iq.json` file as a system's recording says so and keeps the file it had. Only `--iq-replay` typed into its extra
+  decoder arguments replays one.
+
+**Settings → I/Q captures → Manage I/Q captures** lists each capture with its start, frequency, length, size and state:
+Complete, Recording, Interrupted (listening stopped before the file was finished), Incomplete (one of its two files is
+missing), Did not start, Not checked (its description is longer than DSD-neo reads to check one), or Unreadable. A
+capture is deleted from its row, both files at once. A complete capture can
+always be deleted; any other can't while listening is on, since it may be the one being written, nor one whose start
+is still under way. DSD-neo deletes no
+capture on its own. Captures are in
+`Android/data/io.github.arancormonk.dsdneo/files/IQ-captures/`, a folder each (a capture an earlier version made in
+`I-Q captures/` is still listed there), which a computer reaches over USB as it
+does call recordings (the app's private storage when shared storage is away). The description names the receiver it
+came from: the dongle's serial, or the rtl_tcp server's address. The capture limit stays on this device: a backup carries
+neither it nor the captures.
+
 ## Map
 
 **Map** in the session menu, or the **Map** button at the top of History, shows where radios that sent their position

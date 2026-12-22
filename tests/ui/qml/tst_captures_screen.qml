@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+
+import QtQuick
+import QtTest
+import "../../../src/ui/qt/qml" as Ui
+
+// Issue #940: Settings → Manage I/Q captures. The store is a fake with the
+// capture store's readings; a case sets them and reads back the deletes the
+// screen asked for.
+Item {
+    width: 420
+    height: 900
+
+    QtObject {
+        id: fakeStore
+        property var captures: []
+        property bool listed: true
+        property real usedBytes: 0
+        property real freeBytes: -1
+        property bool storageAway: false
+        property string rootPath: "/storage/app/files/I-Q captures"
+        property real liveBytes: -1
+        property real liveElapsedMs: 0
+        property real liveLimitBytes: 0
+        property bool liveLimitReached: false
+        property bool liveStalled: false
+        readonly property int captureCount: captures.length
+        property int refreshes: 0
+        property var removes: []
+        signal removeFinished(int id, var result)
+        function refresh() {
+            refreshes += 1;
+        }
+        property var removeRoots: []
+        function remove(id, root) {
+            removes = removes.concat([id]);
+            removeRoots = removeRoots.concat([root]);
+            return removes.length;
+        }
+    }
+
+    Loader {
+        id: loader
+        anchors.fill: parent
+        source: uiDir + "/CapturesScreen.qml"
+        onLoaded: item.store = fakeStore
+    }
+
+    TestCase {
+        name: "CapturesScreen"
+        when: windowShown
+
+        // 2026-12-20 10:15:00 UTC.
+        readonly property var complete: ({root: "/storage/app/files/I-Q captures", id: "20261220-101500Z-3", startedMs: 1797761700000, centerHz: 460125000, durationMs: 125000, bytes: 384001234, state: "complete", protected: false, limitReached: false})
+        readonly property var recording: ({root: "/storage/app/files/I-Q captures", id: "20261220-103000Z-4", startedMs: 1797762600000, centerHz: 460125000, durationMs: 0, bytes: 1200000, state: "recording", protected: true})
+        readonly property var interrupted: ({root: "/storage/app/files/I-Q captures", id: "20261219-080000Z-2", startedMs: 1797667200000, centerHz: 0, durationMs: 0, bytes: 0, state: "notStarted", protected: false})
+
+        function item(name) {
+            return findChild(loader.item, name);
+        }
+        function menuAction(name) {
+            var menu = item("capturesRowMenu");
+            verify(menu.visible, "the row menu is open");
+            for (var i = 0; i < menu.actions.length; i++) {
+                if (menu.actions[i].objectName === name)
+                    return menu.actions[i];
+            }
+            fail("no action " + name);
+        }
+
+        function init() {
+            verify(loader.item !== null);
+            fakeStore.captures = [];
+            fakeStore.listed = true;
+            fakeStore.usedBytes = 0;
+            fakeStore.freeBytes = -1;
+            fakeStore.storageAway = false;
+            fakeStore.removes = [];
+            fakeStore.removeRoots = [];
+            loader.item.removeRequest = 0;
+            fakeStore.liveBytes = -1;
+            fakeStore.liveElapsedMs = 0;
+            fakeStore.liveLimitBytes = 0;
+            fakeStore.liveLimitReached = false;
+            fakeStore.liveStalled = false;
+            loader.item.notice = "";
+        }
+        function cleanup() {
+            for (var name of ["capturesRowMenu", "capturesDeleteConfirm"])
+                item(name).visible = false;
+        }
+
+        // First use: say how captures get here, and nothing else.
+        function test_empty_state_teaches() {
+            verify(item("capturesEmpty").visible);
+            compare(item("capturesEmptyDetail").text, "On Listen, open a saved system's More menu and choose Start and record I/Q: it starts the system and saves its RTL-SDR, rtl_tcp or Airspy receiver's raw signal here until you stop listening, to replay later.");
+            verify(!item("capturesList").visible && !item("capturesUsage").visible);
+            fakeStore.listed = false;
+            verify(!item("capturesEmpty").visible, "no empty state before the first listing");
+            compare(item("capturesUsage").text, "Counting captures…");
+        }
+
+        function test_rows_say_time_centre_length_size_and_state() {
+            fakeStore.captures = [recording, complete, interrupted];
+            fakeStore.usedBytes = 385201234;
+            fakeStore.freeBytes = 12300000000;
+            verify(item("capturesList").visible && !item("capturesEmpty").visible);
+            compare(item("capturesUsage").text, "367 MiB · 3 captures · 11 GiB free");
+            var row = item("captureRow1");
+            verify(row.subtitle.indexOf("460.1250 MHz · 2:05 · 366 MiB · Complete") === 0, row.subtitle);
+            compare(item("captureRow0").subtitle, "Recording", "no live measure yet: no size");
+            compare(item("captureRow2").subtitle, "0 KiB · Did not start: nothing was recorded");
+            verify(item("capturesWhere").text.indexOf("/storage/app/files/I-Q captures") > 0);
+            // Each row's own folder: one root, or both.
+            fakeStore.captures = [Object.assign({}, recording, {root: "/storage/shared/I-Q captures"}),
+                                  Object.assign({}, complete, {root: "/storage/app/files/I-Q captures"})];
+            verify(item("capturesWhere").text.indexOf("in /storage/shared/I-Q captures and /storage/app/files/I-Q captures.") > 0,
+                   item("capturesWhere").text);
+        }
+
+        function test_delete_asks_then_deletes_both_files() {
+            fakeStore.captures = [complete];
+            item("captureRow0").activate();
+            var action = menuAction("captureActionDelete");
+            verify(action.enabled && action.destructive);
+            item("capturesRowMenu").activate(0);
+            var confirm = item("capturesDeleteConfirm");
+            verify(confirm.visible);
+            compare(findChild(confirm, "confirmMessage").text, "Both of its files, the samples and their description, are deleted from this phone. This can't be undone.");
+            findChild(confirm, "confirmActionButton").activate();
+            compare(fakeStore.removes, [complete.id]);
+            compare(fakeStore.removeRoots, [complete.root], "the row's own root");
+            // One at a time: the next Delete waits for this one's answer, so none is lost.
+            item("captureRow0").activate();
+            action = menuAction("captureActionDelete");
+            verify(!action.enabled);
+            compare(action.text, "Delete (another delete is under way)");
+            item("capturesRowMenu").visible = false;
+            loader.item.subject = complete;
+            loader.item.deleteConfirmed();
+            compare(fakeStore.removes, [complete.id], "no second request while one is out");
+            fakeStore.removeFinished(1, {ok: true});
+            compare(item("capturesNotice").text, "Capture deleted.");
+            item("captureRow0").activate();
+            verify(menuAction("captureActionDelete").enabled, "offered again once answered");
+        }
+
+        function test_recording_capture_cannot_be_deleted() {
+            fakeStore.captures = [recording];
+            item("captureRow0").activate();
+            var action = menuAction("captureActionDelete");
+            verify(!action.enabled, "a protected capture offers no delete");
+            compare(action.text, "Delete (recording now)");
+        }
+
+        function test_refused_delete_says_why() {
+            fakeStore.captures = [complete];
+            loader.item.subject = complete;
+            loader.item.deleteConfirmed();
+            fakeStore.removeFinished(1, {ok: false, error: "protected"});
+            compare(item("capturesNotice").text, "That capture isn't finished, and listening is on: it may be the one being written. Stop listening, then delete it.");
+            fakeStore.removeFinished(1, {ok: true});
+            compare(item("capturesNotice").text, "That capture isn't finished, and listening is on: it may be the one being written. Stop listening, then delete it.",
+                    "an answer to no delete of this screen changes nothing");
+        }
+
+        // The capture under way reads its time and size from the live measure,
+        // in place, without a new listing.
+        function test_live_row_moves_with_the_measure() {
+            fakeStore.captures = [recording];
+            var row = item("captureRow0");
+            fakeStore.liveBytes = 3400000;
+            fakeStore.liveElapsedMs = 65000;
+            compare(row.subtitle, "3.2 MiB · Recording", "no centre or length guessed for a capture not yet read");
+            fakeStore.liveBytes = 5600000;
+            compare(row.subtitle, "5.3 MiB · Recording");
+            compare(item("captureRow0"), row, "the same row, updated in place");
+        }
+
+        // At its limit the live row says so, with no length until the
+        // finished capture is read; a file that stopped growing below it says
+        // no samples are being saved.
+        function test_live_row_at_its_limit_and_stalled() {
+            fakeStore.captures = [Object.assign({}, recording, {sampleRateHz: 1000000, sampleBytes: 2})];
+            var row = item("captureRow0");
+            fakeStore.liveLimitBytes = 4000000;
+            fakeStore.liveBytes = 4000000;
+            fakeStore.liveElapsedMs = 600000;
+            fakeStore.liveLimitReached = true;
+            compare(row.subtitle, "3.8 MiB · Limit reached: listening goes on, the file is finished when it stops");
+            fakeStore.liveElapsedMs = 900000;
+            compare(row.subtitle, "3.8 MiB · Limit reached: listening goes on, the file is finished when it stops",
+                    "no timer");
+            fakeStore.liveLimitReached = false;
+            fakeStore.liveBytes = 2000000;
+            fakeStore.liveElapsedMs = 1000;
+            fakeStore.liveStalled = true;
+            compare(row.subtitle, "1.9 MiB · No samples are being saved: the file stopped growing");
+            compare(row.subtitleColor, Ui.Theme.alert);
+        }
+
+        // A finished capture the decoder ended in its session (a receiver
+        // restart, which its sidecar does not record) keeps the reason it gave
+        // for this run; the sidecar's own reason comes first.
+        function test_end_notice_is_said() {
+            fakeStore.captures = [Object.assign({}, complete, {endNotice: "I/Q capture stopped: the receiver restarted"})];
+            verify(item("captureRow0").subtitle.indexOf("ended early: I/Q capture stopped: the receiver restarted · Complete") > 0,
+                   item("captureRow0").subtitle);
+            fakeStore.captures = [Object.assign({}, complete, {endReason: "rate_changed", endNotice: "x"})];
+            verify(item("captureRow0").subtitle.indexOf("ended early: x") < 0);
+        }
+
+        // Hidden, the screen builds no row; shown again, its rows come back.
+        function test_hidden_screen_builds_no_rows() {
+            fakeStore.captures = [complete, interrupted];
+            verify(item("captureRow1") !== null);
+            loader.item.visible = false;
+            compare(loader.item.rows.length, 0);
+            verify(item("captureRow0") === null, "no delegate while hidden");
+            loader.item.visible = true;
+            verify(item("captureRow1") !== null);
+        }
+
+        // Why it ended: the limit first, then the sidecar's reason, the session's notice, else only "ended early".
+        function test_end_reason_precedence() {
+            fakeStore.captures = [Object.assign({}, complete, {limitReached: true, endReason: "rate_changed"})];
+            var text = item("captureRow0").subtitle;
+            verify(text.indexOf("limit reached") > 0 && text.indexOf("ended early") < 0, text);
+            fakeStore.captures = [Object.assign({}, complete, {limitReached: true, endedEarly: true,
+                                                            endNotice: "I/Q capture stopped: the stream restarted"})];
+            text = item("captureRow0").subtitle;
+            verify(text.indexOf("limit reached") > 0 && text.indexOf("ended early") < 0, "over a later restart: " + text);
+            // A capture at its limit that a later restart ended, before its file is finished: at its limit, no problem.
+            fakeStore.captures = [Object.assign({}, complete, {state: "ended", limitReached: true, endedEarly: true,
+                                                            endNotice: "I/Q capture stopped: the stream restarted"})];
+            text = item("captureRow0").subtitle;
+            verify(text.indexOf("Limit reached") >= 0 && text.toLowerCase().indexOf("ended early") < 0, "an ended row at its limit: " + text);
+            compare(item("captureRow0").subtitleColor, Ui.Theme.textSubdued, "and no problem");
+            fakeStore.captures = [Object.assign({}, complete, {endedEarly: true, endNotice: ""})];
+            verify(item("captureRow0").subtitle.indexOf("ended early · Complete") > 0, item("captureRow0").subtitle);
+        }
+
+        // A live size that cannot be read shows no size, never 0 KiB.
+        function test_unreadable_live_size_shows_none() {
+            fakeStore.captures = [recording];
+            fakeStore.liveBytes = -1;
+            compare(item("captureRow0").subtitle, "Recording");
+        }
+
+        // The live row's size moves every second on screen; its description keeps the readings' pace, and the
+        // limit is heard at once.
+        function test_live_row_description_is_paced() {
+            fakeStore.captures = [recording];
+            var row = item("captureRow0");
+            fakeStore.liveBytes = 3400000;
+            tryVerify(function () { return row.Accessible.description.indexOf("3.2 MiB") >= 0; }, 3000, row.Accessible.description);
+            fakeStore.liveBytes = 5600000;
+            compare(row.subtitle, "5.3 MiB · Recording", "the screen is live");
+            verify(row.Accessible.description.indexOf("3.2 MiB") >= 0, "the description waits for its period");
+            fakeStore.liveLimitBytes = 5600000;
+            fakeStore.liveLimitReached = true;
+            tryVerify(function () { return row.Accessible.description.indexOf("Limit reached") >= 0; }, 3000,
+                      "the limit is heard at once");
+        }
+
+        // A finalized capture that ended before its stream says why.
+        function test_finalized_end_reason_is_said() {
+            fakeStore.captures = [Object.assign({}, complete, {endReason: "rate_changed"})];
+            verify(item("captureRow0").subtitle.indexOf("ended early: the receiver's sample rate changed · Complete") > 0,
+                   item("captureRow0").subtitle);
+            fakeStore.captures = [Object.assign({}, complete, {endReason: "other_reason"})];
+            verify(item("captureRow0").subtitle.indexOf("ended early (other_reason)") > 0);
+        }
+
+        // A capture the decoder ended inside its session reads ended, kept
+        // until listening stops; a deletion of an unfinished one says why.
+        function test_ended_capture_is_not_starting() {
+            fakeStore.captures = [{id: "20261220-103000Z-4", startedMs: 1797762600000, centerHz: 460125000, durationMs: 0,
+                                   bytes: 1200000, state: "ended", protected: true}];
+            compare(item("captureRow0").subtitle, "1.1 MiB · Ended early: finished when listening stops");
+            item("captureRow0").activate();
+            var action = menuAction("captureActionDelete");
+            verify(!action.enabled);
+            compare(action.text, "Delete (stop listening first)");
+        }
+
+        // A reservation whose start is under way (no session to stop yet) says so, here and when a delete is refused.
+        function test_pending_capture_says_its_start_is_under_way() {
+            fakeStore.captures = [{id: "20261220-103000Z-5", startedMs: 1797762600000, centerHz: 0, durationMs: 0,
+                                   bytes: 0, state: "pending", protected: true}];
+            item("captureRow0").activate();
+            var action = menuAction("captureActionDelete");
+            verify(!action.enabled);
+            compare(action.text, "Delete (its start is under way)");
+            item("capturesRowMenu").visible = false;
+            loader.item.removeRequest = 7;
+            fakeStore.removeFinished(7, {ok: false, error: "starting"});
+            compare(loader.item.notice, "That capture's start is still under way. Delete it once listening has started or the start was refused.");
+        }
+
+        // Losses the finished sidecar counts are said on the row, apart.
+        function test_final_drops_are_said() {
+            fakeStore.captures = [Object.assign({}, complete, {captureDrops: 2000000, ringDrops: 3})];
+            var row = item("captureRow0");
+            verify(row.subtitle.indexOf("1.9 MiB not written") > 0, row.subtitle);
+            verify(row.subtitle.indexOf("input drop") < 0, "the stream's own ring counter is not the capture's: " + row.subtitle);
+            compare(row.subtitleColor, Ui.Theme.alert, "the capture's own loss is a problem");
+            fakeStore.captures = [Object.assign({}, complete, {ringDrops: 3})];
+            compare(item("captureRow0").subtitleColor, Ui.Theme.textSubdued, "the stream's ring drops alone are not");
+        }
+
+        // A live row seen at its limit stays at it when a later size cannot be read: never "limit reached · Recording",
+        // and never stalled.
+        function test_live_row_keeps_its_limit_on_an_unreadable_size() {
+            fakeStore.captures = [Object.assign({}, recording, {limitReached: true})];
+            fakeStore.liveBytes = -1;
+            fakeStore.liveLimitReached = false;
+            fakeStore.liveStalled = true;
+            var text = item("captureRow0").subtitle;
+            compare(text, "Limit reached: listening goes on, the file is finished when it stops");
+            compare(item("captureRow0").subtitleColor, Ui.Theme.textSubdued);
+        }
+
+        // Hiding the screen closes what it asked, so nothing stays armed for a stale row.
+        function test_hiding_closes_menu_and_confirmation() {
+            fakeStore.captures = [complete];
+            item("captureRow0").activate();
+            verify(item("capturesRowMenu").visible);
+            loader.item.visible = false;
+            loader.item.visible = true;
+            verify(!item("capturesRowMenu").visible, "the menu went with the screen");
+            loader.item.askDelete(complete);
+            verify(item("capturesDeleteConfirm").visible);
+            loader.item.visible = false;
+            verify(!item("capturesDeleteConfirm").visible && loader.item.subject === null, "so did the confirmation");
+            loader.item.visible = true;
+            loader.item.deleteConfirmed();
+            compare(fakeStore.removes, [], "a stale confirmation deletes nothing");
+        }
+
+        function test_storage_away_is_said() {
+            fakeStore.storageAway = true;
+            verify(item("capturesAway").visible);
+        }
+
+        function test_opening_lists_again() {
+            var before = fakeStore.refreshes;
+            loader.item.visible = false;
+            loader.item.visible = true;
+            verify(fakeStore.refreshes > before);
+        }
+    }
+}

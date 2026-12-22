@@ -75,6 +75,12 @@ struct SessionArgPrefs {
     /* The store was asked for a folder and had none (no storage available): an extra -P is refused, since it would
        record outside any folder the app manages. False for a validation-only build, which asks for none. */
     bool recordingUnavailable = false;
+    /* Issue #940: the one-shot I/Q capture a Record start asks for (never a saved preference): with a path, the argv
+       carries --iq-capture <path> --iq-capture-format auto --iq-capture-max-mb <iqCaptureMaxMb>, six elements beside
+       the call recording and before every typed field. A path with no positive limit is refused
+       (SessionArgsError::IqCaptureRequest): an app capture always has one. */
+    QString iqCapturePath;
+    int iqCaptureMaxMb = 0;
     /* Issue #924: the app receiver (AppPrefs::appReceiver()) every radio start runs on while one is set;
        session_args_apply_app_receiver(). */
     AppReceiver appReceiver;
@@ -259,12 +265,21 @@ enum class SessionArgsError {
     /* Issue #1037 B4: an argument a decryption profile generated (its vendor options, its --key-profile-ref) that the
        decoder's check refuses: the profile's to mend, so its sentence is the profile's own (a profileError, in the
        "encryption" category), never the field-relative one an extra option gets. */
-    ProfileArguments
+    ProfileArguments,
+    /* Issue #940 (D3): a typed --iq-capture, --iq-capture-format or --iq-capture-max-mb (either form) in the decode flag,
+       the system's extra options or the app's: the app owns where a capture goes and how large it gets (Record I/Q). */
+    IqCaptureOption,
+    /* Issue #940 (B6): a file system whose recording is a dsd-neo I/Q capture (a name ending ".iq" or ".iq.json", any
+       case), which -i would read as raw audio. */
+    IqCaptureFile,
+    /* Issue #940: a Record start's capture request the app itself got wrong (SessionArgPrefs::iqCapturePath with no
+       positive limit); never a user's to mend. */
+    IqCaptureRequest
 };
 
 /* The last SessionArgsError value. A value added after it takes its place here, and session_args_error_text() then
  * needs its text: a static_assert there holds the text table to this value. */
-constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::ProfileArguments;
+constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::IqCaptureRequest;
 
 /** @brief The field a refused argv's fault lies in (issue #1044): what the user typed, or the source's other settings. */
 enum class SessionArgsField {
@@ -347,6 +362,25 @@ QByteArray session_args_dmr_channels_csv(const QVariantMap& system);
  * never read as an option ("-c -7", "--input-level-warn-db -7"), and an option is never read as a value.
  */
 SessionArgsError session_args_recording_extra_error(const QString& tokens, bool recordCalls, bool noStorage = false);
+
+/**
+ * @brief Why the extra options @p tokens take over the app's I/Q capture (issue #940, D3), or None: IqCaptureOption for
+ * --iq-capture, --iq-capture-format or --iq-capture-max-mb in either form, walked as
+ * session_args_recording_extra_error() walks them (another option's value is no option, a "--" that is no value ends
+ * them, and no longer name such as --iq-capturex counts). --iq-replay stays usable.
+ */
+SessionArgsError session_args_capture_extra_error(const QString& tokens);
+
+/**
+ * @brief Why a start of @p system (its receiver, the app receiver of @p prefs applied) cannot carry an I/Q capture
+ * (issue #940), or empty: the effective receiver must be an RTL-SDR, rtl_tcp or Airspy, nothing typed (the system's
+ * and the app's extra options both empty), and the decode flag exactly one the mode picker writes. Ordinary start
+ * checks are not repeated here.
+ */
+QString session_args_capture_route_error(const QVariantMap& system, const SessionArgPrefs& prefs);
+
+/** @brief The decode flags a recording start takes: exactly those the app's mode picker writes (Util.js DECODE_MODES). */
+QStringList session_args_recording_decode_flags();
 
 /**
  * @brief Whether the extra options @p tokens set the analog pause hold themselves (--analog-record-max-gap-ms, issue
@@ -633,6 +667,33 @@ class SessionArgsBuilder : public QObject {
      */
     Q_INVOKABLE QVariantMap start(const QVariantMap& system, DecoderHost* host, const QString& kind,
                                   qint64 expectedStopGeneration, qint64 expectedForegroundEpoch) const;
+    /**
+     * @brief Issue #940: "Start and record I/Q": the ordinary start() of saved system @p system, whose argv alone
+     * carries `--iq-capture <capturePath> --iq-capture-format auto --iq-capture-max-mb <maxMb>` where the builder puts
+     * them. The capture is this call's argument, never state the builder keeps, so no other start can carry it.
+     * Refused before the host is asked with "iq-capture-route" for captureRefusal()'s reasons, and with
+     * "iq-capture-space" when the capture admission (setCaptureAdmission(); none: every capture is refused) does not
+     * take the path just before the host.
+     */
+    Q_INVOKABLE QVariantMap startRecording(const QVariantMap& system, DecoderHost* host, const QString& capturePath,
+                                           int maxMb) const;
+    /**
+     * @brief Issue #940: why saved system @p system cannot start with an I/Q capture, or empty: on the receiver it
+     * would run on (the live app receiver applied), it must be an RTL-SDR, rtl_tcp or Airspy; the system's and the
+     * app's extra decoder arguments must both be empty, and the decode flag one the mode picker writes
+     * (session_args_recording_decode_flags()). The reason names the field to clear. The checks an ordinary start runs
+     * are the caller's (preflightError(), build()).
+     */
+    Q_INVOKABLE QString captureRefusal(const QVariantMap& system) const;
+
+    /** @brief Issue #940: the last check a capture start runs before the host: "" to start, else the store's code
+     *  ("gone", "space", "unknownSpace"). */
+    using CaptureAdmission = std::function<QString(const QString& path, int maxMb)>;
+
+    void
+    setCaptureAdmission(CaptureAdmission admission) {
+        m_captureAdmission = std::move(admission);
+    }
 
     /** @brief Frequency validity for the wizard's step gating; see session_args_freq_valid(). */
     Q_INVOKABLE bool freqValid(const QString& freqMhz) const;
@@ -770,14 +831,29 @@ class SessionArgsBuilder : public QObject {
     QString prepareDmrChannels(QVariantMap* input) const;
     /* The recording session buildForStart() began ends when the start did not happen and no session runs. */
     void endUnstartedRecording(bool recording, bool started, const DecoderHost* host) const;
-    /* Both start()s: @p expects says whether the expectations are a roam's. */
+
+    struct CaptureStart {
+        QString path;
+        int maxMb = 0;
+    };
+
+    /* Every start: @p expects says whether the expectations are a roam's; @p capture, startRecording()'s. */
     QVariantMap startSession(const QVariantMap& system, DecoderHost* host, const QString& kind, bool expects,
-                             qint64 expectedStopGeneration, qint64 expectedForegroundEpoch) const;
+                             qint64 expectedStopGeneration, qint64 expectedForegroundEpoch,
+                             const CaptureStart* capture = nullptr) const;
+    /* Issue #940: the store's admission of @p capture on a @p built argv just before the host, or empty; a refusal
+       ends the unstarted recording session the build began. */
+    QVariantMap admitCapture(const CaptureStart* capture, bool built, bool recording, const DecoderHost* host) const;
+    /* The decryption profile the started session uses is kept while it runs. */
+    void retainProfile(const QVariantMap& system, bool started, const DecoderHost* host) const;
+    /* Issue #940: @p capture's refusal for a start of @p input (resolved), or empty with @p prefs given it. */
+    QVariantMap takeCapture(const QVariantMap& input, const CaptureStart* capture, SessionArgPrefs* prefs) const;
     const AppPrefs* m_prefs;
     const SavedSystemsModel* m_systems = nullptr;
     DecryptionProfileProvider* m_profiles = nullptr;
     RecordingSessions* m_recordingSessions = nullptr;
     std::function<QVariantList()> m_searchRanges;
+    CaptureAdmission m_captureAdmission;
 };
 
 } // namespace dsd_qt

@@ -41,6 +41,21 @@ open_private(QSaveFile& file) {
     return file.open(QIODevice::WriteOnly) && file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 }
 
+// Copies the open source to its end, hashing and counting what it wrote. False when a read or a write fails.
+bool
+copy_chunks(QFile& source, QSaveFile& target, QCryptographicHash& hash, qint64* total) {
+    QByteArray chunk(kChunkBytes, Qt::Uninitialized);
+    qint64 n = 0;
+    bool written = true;
+    while (written && (n = source.read(chunk.data(), chunk.size())) > 0) {
+        hash.addData(QByteArrayView(chunk.constData(), n));
+        written = target.write(chunk.constData(), n) == n;
+        *total += n;
+    }
+    wipe(chunk); // the configuration holds keys
+    return written && n == 0;
+}
+
 } // namespace
 
 QString
@@ -258,17 +273,10 @@ DataRoot::copyFile(const QString& from, const QString& to, const QString& expect
         return false;
     }
     QCryptographicHash hash(QCryptographicHash::Sha256);
-    QByteArray chunk(kChunkBytes, Qt::Uninitialized);
-    qint64 total = 0, n = 0;
-    bool written = true;
-    while (written && (n = source.read(chunk.data(), chunk.size())) > 0) {
-        hash.addData(QByteArrayView(chunk.constData(), n));
-        written = target.write(chunk.constData(), n) == n;
-        total += n;
-    }
-    wipe(chunk); // the configuration holds keys
+    qint64 total = 0;
+    const bool whole = copy_chunks(source, target, hash, &total);
     const QString copied = QString::fromLatin1(hash.result().toHex());
-    if (!written || n != 0 || (!expected.isEmpty() && copied != expected)) {
+    if (!whole || (!expected.isEmpty() && copied != expected)) {
         target.cancelWriting();
         return false;
     }

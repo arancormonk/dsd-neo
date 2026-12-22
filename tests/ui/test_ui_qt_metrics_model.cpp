@@ -2446,6 +2446,46 @@ test_options_readiness() {
 }
 
 /*
+ * Issue #940: the I/Q capture the session's options snapshot asks for, and its path, notified with the control group.
+ * A capture the decoder turned off (a rate seal, an internal restart) reads off at once, whatever its path still says.
+ */
+static void
+test_iq_capture_snapshot() {
+    auto opts_holder = std::make_unique<dsd_opts>();
+    auto state_holder = std::make_unique<dsd_state>();
+    dsd_opts& opts = *opts_holder;
+    dsd_state& state = *state_holder;
+    initOpts(&opts);
+    initState(&state);
+    dsd_qt::MetricsModel model;
+    int controls = 0;
+    QObject::connect(&model, &dsd_qt::MetricsModel::controlChanged, [&]() { ++controls; });
+    opts.audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "rtl");
+    model.refresh(&opts, &state);
+    expect("no capture asked", !model.iqCaptureActive() && model.iqCapturePath().isEmpty());
+    int before = controls;
+    opts.iq_capture_requested = 1;
+    opts.iq_capture_max_bytes = 512ULL * 1024ULL * 1024ULL;
+    DSD_SNPRINTF(opts.iq_capture_path, sizeof opts.iq_capture_path, "%s", "/data/I-Q captures/x/dsdneo_x.iq");
+    model.refresh(&opts, &state);
+    expect("a capture the snapshot names",
+           model.iqCaptureActive() && model.iqCapturePath() == QStringLiteral("/data/I-Q captures/x/dsdneo_x.iq"));
+    expect("with the limit the session runs with", model.iqCaptureMaxBytes() == 512LL * 1024 * 1024);
+    expect("notifies the control group", controls > before);
+    before = controls;
+    opts.iq_capture_requested = 0;
+    model.refresh(&opts, &state);
+    expect("a capture the decoder turned off reads off, its path kept",
+           !model.iqCaptureActive() && model.iqCapturePath() == QStringLiteral("/data/I-Q captures/x/dsdneo_x.iq"));
+    expect("and notifies", controls > before);
+    model.clear();
+    expect("a cleared model names none",
+           !model.iqCaptureActive() && model.iqCapturePath().isEmpty() && model.iqCaptureMaxBytes() == 0);
+    freeState(&state);
+}
+
+/*
  * Issue #575: whether the input in force is an I/Q replay, which the spectrum reads to offer no tuning. It is the core
  * predicate on the same options snapshot as radioInput, and it notifies the control group with tunerControlled, the
  * other reason a tune is refused.
@@ -4346,6 +4386,7 @@ main(int argc, char** argv) {
     test_rigctl_audio_passband();
     test_options_readiness();
     test_replay_input();
+    test_iq_capture_snapshot();
     test_input_level_readout();
     test_input_level_metrics();
     test_input_level_readout_digital_agc();
