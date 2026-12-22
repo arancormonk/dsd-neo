@@ -2427,8 +2427,16 @@ test_capture_input_order(void) {
     ownerPrefs.setExtraArgs(QString());
     QVariantMap systemTyped = usb_system();
     systemTyped["extraArgs"] = QStringLiteral("-i /x/run.iq");
+    const QVariantMap systemOwned = ownerBuilder.preflightError(systemTyped);
     expect("the system's chose it: the source mends it",
-           ownerBuilder.preflightError(systemTyped).value("category").toString() == QStringLiteral("item"));
+           systemOwned.value("category").toString() == QStringLiteral("item"));
+    expect("and is told to remove or replace that -i, not to pick a File recording",
+           systemOwned.value("message").toString().contains(QStringLiteral("remove or replace that -i"))
+               && !systemOwned.value("message").toString().contains(QStringLiteral("audio or symbol recording")));
+    QVariantMap file{{QStringLiteral("sourceType"), QStringLiteral("file")},
+                     {QStringLiteral("filePath"), QStringLiteral("/x/c.iq")}};
+    expect("a File source's own capture keeps the File sentence",
+           ownerBuilder.preflightError(file).value("message").toString().contains(QStringLiteral("audio or symbol")));
 }
 
 /* Issue #940 (B6): a file system whose recording is an I/Q capture, its data or its sidecar in any case, is refused with

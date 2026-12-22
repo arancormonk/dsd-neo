@@ -2223,13 +2223,19 @@ capture_file_error(const QVariantMap& system, const SessionArgPrefs& prefs) {
 
 QString capture_input_owner(const QVariantMap& system, const SessionArgPrefs& prefs);
 
-/* IqCaptureFile, with the sentence for the field that chose the capture when that is the app's extra options. */
+/* IqCaptureFile, with the sentence for the field that chose the capture when that is a typed -i: the app's extra
+   options, or the system's own (it has no File recording to change). */
 SessionArgsError
 capture_file_refusal(const QVariantMap& system, const SessionArgPrefs& prefs, QString* message) {
     if (message != nullptr && capture_input_owner(system, prefs) == QLatin1String("appExtras")) {
         *message =
             QStringLiteral("The Extra decoder arguments in Settings choose an I/Q capture as the input, which -i "
                            "reads as audio. Remove that -i in Settings, or replay the capture with --iq-replay.");
+    } else if (message != nullptr && typed_capture_input(system, prefs)) {
+        *message =
+            QStringLiteral("This system's Extra decoder arguments choose an I/Q capture as the input, which -i "
+                           "reads as audio. Edit the system and remove or replace that -i, or replay the capture "
+                           "with --iq-replay.");
     }
     return SessionArgsError::IqCaptureFile;
 }
