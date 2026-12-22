@@ -1695,7 +1695,9 @@ test_udp_silence_and_relock_run_the_boundary(void) {
     expect_yields_without_stream(s);
     udp_sender a = udp_sender_open(port);
     uint64_t phase = 0U;
-    /* Eight datagrams, all of them read before the case moves the clock on, so none arrives after a stall. */
+    /* Eight datagrams, all of them delivered before the case moves the clock on, so none arrives after a stall. The
+       wait is on the samples, which the reader counts after it has read the clock for a datagram and noted its
+       arrival: its datagram count comes first, and a clock moved in between would make that datagram end the pause. */
     uint64_t sent = 0U;
     auto send_from = [&](const udp_sender& tx) {
         for (int i = 0; i < 8; i++) {
@@ -1703,7 +1705,7 @@ test_udp_silence_and_relock_run_the_boundary(void) {
             udp_send(tx, d.data(), d.size());
         }
         sent += 8U;
-        assert(wait_until([&] { return ingest(s).reader.datagrams >= sent; }, kWaitMs));
+        assert(wait_until([&] { return ingest(s).reader.samples >= sent * 360U; }, kWaitMs));
     };
     send_from(a);
     assert(wait_until([&] { return rtl_device_has_stream(s.dev) == 1; }, kWaitMs));

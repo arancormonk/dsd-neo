@@ -103,6 +103,7 @@
 #include "rtl_perf.h"
 #include "rtl_ppm_request.h"
 #include "rtl_replay_device.h"
+#include "rtl_soapy_formats.h"
 #include "rtl_stream_mirrors.hpp"
 #include "rtl_stream_shared.hpp"
 #include "rtl_view_rings.h"
@@ -9504,27 +9505,21 @@ capture_backend_args(const dsd_opts* opts, RadioSourceKind source_kind, char* ou
         return;
     }
     if (source_kind == RADIO_SOURCE_RTL_TCP) {
+        /* The port first, in its own buffer (the safe snprintf wrapper has no sizing call), then as much of the host
+           as fits before it. */
+        char port_text[16];
+        const int port_chars = DSD_SNPRINTF(port_text, sizeof port_text, ":%d", opts->rtltcp_portno);
+        if (port_chars < 0 || (size_t)port_chars >= sizeof port_text || (size_t)port_chars >= out_args_size) {
+            return;
+        }
+        const size_t port_len = (size_t)port_chars;
         const char* host = opts->rtltcp_hostname;
-        size_t host_len = strnlen(host, out_args_size - 1U);
-        int port_chars = DSD_SNPRINTF(NULL, 0, ":%d", opts->rtltcp_portno);
-        if (port_chars < 0) {
-            out_args[0] = '\0';
-            return;
-        }
-        size_t port_len = (size_t)port_chars;
-        if (port_len >= out_args_size) {
-            out_args[0] = '\0';
-            return;
-        }
+        size_t host_len = strnlen(host, sizeof opts->rtltcp_hostname);
         if (host_len > out_args_size - port_len - 1U) {
             host_len = out_args_size - port_len - 1U;
         }
         DSD_MEMCPY(out_args, host, host_len);
-        int written = DSD_SNPRINTF(out_args + host_len, out_args_size - host_len, ":%d", opts->rtltcp_portno);
-        if (written < 0) {
-            out_args[0] = '\0';
-            return;
-        }
+        DSD_MEMCPY(out_args + host_len, port_text, port_len + 1U);
         return;
     }
     if (source_kind == RADIO_SOURCE_AIRSPY) {
@@ -9541,19 +9536,47 @@ capture_backend_args(const dsd_opts* opts, RadioSourceKind source_kind, char* ou
     capture_rtl_usb_args(opts->rtl_dev_index, known ? serial : NULL, out_args, out_args_size);
 }
 
+/* Whether the SoapySDR driver lists CF32 at the sample rate the open programmed, asked before the capture writer opens
+ * (and empties the file at its path), so a driver without it refuses the capture there. Changes no device state; the
+ * stream setup still refuses a writer's format the driver no longer lists (soapy_capture_stream_format()). */
+static int
+stream_open_soapy_offers_cf32(void) {
+    return rtl_device_soapy_lists_stream_format(rtl_device_handle, "CF32") == 1;
+}
+
+/* The format the capture records, in @p native_format_out: @p opts' request resolved against the format the backend
+ * streams. 0, or -1 when refused. A SoapySDR capture is always cf32: the stream format the device cached is not
+ * consulted, since the driver may list other formats at the rate the stream runs, and a stream set up while the
+ * writer is attached runs the writer's format or does not start (soapy_capture_stream_format() in rtl_device.cpp). */
 static int
 stream_open_validate_capture_writer_request(const dsd_opts* opts, RadioSourceKind source_kind, int* native_format_out) {
     if (!opts || !native_format_out) {
         return -1;
+    }
+    if (source_kind == RADIO_SOURCE_SOAPY) {
+        if (opts->iq_capture_format != DSD_IQ_CAPTURE_FORMAT_AUTO && opts->iq_capture_format != DSD_IQ_FORMAT_CF32) {
+            LOG_ERROR("A SoapySDR I/Q capture records cf32: use --iq-capture-format cf32 or auto.\n");
+            return -1;
+        }
+        if (!stream_open_soapy_offers_cf32()) {
+            LOG_ERROR("IQ capture unsupported for active backend format.\n");
+            return -1;
+        }
+        *native_format_out = DSD_IQ_FORMAT_CF32;
+        return 0;
     }
     int native_format = rtl_device_get_native_sample_format(rtl_device_handle);
     if (native_format != DSD_IQ_FORMAT_CU8 && native_format != DSD_IQ_FORMAT_CF32) {
         LOG_ERROR("IQ capture unsupported for active backend format.\n");
         return -1;
     }
-    if (source_kind != RADIO_SOURCE_SOAPY && source_kind != RADIO_SOURCE_AIRSPY
-        && opts->iq_capture_format == DSD_IQ_FORMAT_CF32) {
-        LOG_ERROR("--iq-capture-format cf32 requires a native CF32 source (Airspy or Soapy CF32).\n");
+    if (opts->iq_capture_format == DSD_IQ_CAPTURE_FORMAT_AUTO) {
+        /* `auto`: the backend's own format, which the check above has confined to the two a capture writes. */
+        *native_format_out = native_format;
+        return 0;
+    }
+    if (source_kind != RADIO_SOURCE_AIRSPY && opts->iq_capture_format == DSD_IQ_FORMAT_CF32) {
+        LOG_ERROR("--iq-capture-format cf32 requires a native CF32 source (Airspy or SoapySDR).\n");
         return -1;
     }
     if ((int)opts->iq_capture_format != native_format) {
@@ -15252,7 +15275,12 @@ test_capture_note_ring_rate(int rc) {
 
 } // namespace
 
-extern "C" int
+extern "C" void
+rtl_stream_test_capture_backend_args(const dsd_opts* opts, int source_kind, char* out_args, size_t out_args_size) {
+    capture_backend_args(opts, (RadioSourceKind)source_kind, out_args, out_args_size);
+}
+
+int
 rtl_stream_test_program_initial_capture(struct rtl_device* dev, const dsd_opts* opts, uint32_t center_hz,
                                         int direct_sampling, rtl_stream_test_capture_result* out) {
     if (!dev || !opts || center_hz == 0U || !out || g_stream) {

@@ -21,7 +21,8 @@ dsd-neo -fT --iq-replay SDRSharp_20261015_123456Z_426700000Hz_IQ.wav
 ## CLI Flags
 
 - `--iq-capture <path>`: enable I/Q capture.
-- `--iq-capture-format <cu8|cf32>`: requested capture format (default `cu8`).
+- `--iq-capture-format <cu8|cf32|auto>`: requested capture format (default `cu8`). `auto` takes the active backend's
+  format (`cu8` on RTL USB and RTL-TCP, `cf32` on Airspy and SoapySDR), and the sidecar records it.
 - `--iq-capture-max-mb <n>`: size limit in MiB (`0` means unlimited). Decode continues after capture writer stops.
 - `--iq-replay <path>`: replay a capture file pair, or a two-channel WAV I/Q recording (see
   [Replaying WAV I/Q Recordings From Other SDR Software](#replaying-wav-iq-recordings-from-other-sdr-software)).
@@ -1011,12 +1012,16 @@ dsd-neo -fM --iq-replay tests/fixtures/iq/am_airband_real.iq.json --iq-replay-ra
 
 ## Backend Notes
 
-- Capture is available on live radio inputs only: RTL USB, RTL-TCP, Airspy (`cf32`), and SoapySDR when the active Soapy
-  stream is `CF32`.
+- Capture is available on live radio inputs only: RTL USB, RTL-TCP, Airspy (`cf32`), and SoapySDR (`cf32`).
 - RTL USB / RTL-TCP captures are `cu8`.
-- `--iq-capture-format cf32` is only valid when the active backend stream is native `cf32` (for example Soapy CF32).
-- Soapy drivers that only provide `CS16` can be used for live decode, but are not currently accepted by the IQ capture
-  CLI.
+- `--iq-capture-format cf32` is only valid on an Airspy or SoapySDR input.
+- A SoapySDR capture is always `cf32`: while it records, the stream runs CF32, whatever the driver prefers or
+  `soapy_stream_format` says. A driver that does not list CF32 at the programmed sample rate (one that only provides
+  `CS16`, or offers CF32 only at other sample rates) refuses the capture before its file is touched. One that stops
+  listing it by the time the stream is set up refuses the stream (`SoapySDR: the I/Q capture records CF32, but the RX
+  stream offers [CS16]; the stream does not start.`) and the start fails; the capture file was opened as the stream
+  started, so it is left empty, as with any start that fails after that (issue #1059). Such a driver still works for
+  live decode without a capture.
 - The metadata parser and public sample-format helpers recognize `cs16` metadata with 4-byte sample alignment. Replay
   converts little-endian interleaved `cs16` captured at `post_mute_pre_widen` to normalized float IQ by dividing by
   32768. That matches the live Soapy CS16 backend for a radio whose full scale is 32768 or 32767; the live backend
@@ -1025,4 +1030,5 @@ dsd-neo -fM --iq-replay tests/fixtures/iq/am_airband_real.iq.json --iq-replay-ra
   samples are shifted up to 16 bits first. `--iq-replay` refuses a `cs16` sidecar at any other capture stage at open
   (Operational Limits). Live IQ capture still writes only `cu8` and `cf32`, so a `cs16` sidecar is written by hand or
   by another tool, as `tests/fixtures/iq/tetra_scbs_real_air_50k.cs16.json` is for an unmodified upstream capture.
-- If requested capture format does not match the active backend stream format, startup fails with a clear error.
+- If requested capture format does not match the format the active backend records, startup fails with a clear
+  error. `--iq-capture-format auto` never mismatches: it takes `cu8` or `cf32`, whichever the backend records.

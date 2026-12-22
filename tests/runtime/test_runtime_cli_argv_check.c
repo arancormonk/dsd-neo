@@ -241,7 +241,7 @@ test_missing_value_wording(void) {
         const char* tail;
     } cases[] = {
         {"--frontend", "requires a value (none|terminal|native)"},
-        {"--iq-capture-format", "requires a value (cu8|cf32)"},
+        {"--iq-capture-format", "requires a value (cu8|cf32|auto)"},
         {"--symbol-capture-format", "requires a value (soft|legacy)"},
         {"--iq-replay-rate", "requires a value (fast|realtime)"},
         {"--tetra-net", "requires mcc,mnc,colour (for example 262,1001,0x19)"},

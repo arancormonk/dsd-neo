@@ -5677,6 +5677,45 @@ test_iq_capture_long_options_parse(void) {
     return test_rc;
 }
 
+/* `--iq-capture-format auto` (both forms) asks for the active backend's native format; the stream resolves it. */
+static int
+test_iq_capture_format_auto_parses(void) {
+    static const char* const forms[][2] = {{"--iq-capture-format", "auto"}, {"--iq-capture-format=auto", NULL}};
+    int test_rc = 0;
+    for (size_t i = 0; i < sizeof forms / sizeof forms[0]; i++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        char arg0[] = "dsd-neo";
+        char arg1[] = "--iq-capture";
+        char arg2[] = "capture.iq";
+        char arg3[32];
+        char arg4[32];
+        DSD_SNPRINTF(arg3, sizeof arg3, "%s", forms[i][0]);
+        DSD_SNPRINTF(arg4, sizeof arg4, "%s", forms[i][1] ? forms[i][1] : "");
+        char* argv[] = {arg0, arg1, arg2, arg3, forms[i][1] ? arg4 : NULL, NULL};
+        const int argc = forms[i][1] ? 5 : 4;
+        int argc_effective = 0;
+        int exit_rc = -1;
+        const int rc = dsd_parse_args(argc, argv, opts, state, &argc_effective, &exit_rc);
+        if (rc != DSD_PARSE_CONTINUE || opts->iq_capture_format != DSD_IQ_CAPTURE_FORMAT_AUTO) {
+            DSD_FPRINTF(stderr, "expected %s to request auto, got rc=%d format=%u\n", forms[i][0], rc,
+                        (unsigned)opts->iq_capture_format);
+            test_rc = 1;
+        }
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+    return test_rc;
+}
+
 static int
 test_iq_replay_long_options_parse(void) {
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
@@ -18566,6 +18605,7 @@ main(void) {
     rc |= test_p25_bandplan_export_rejects_empty_and_missing_value();
     rc |= test_trunk_scan_rejects_ms_values_outside_range();
     rc |= test_iq_capture_long_options_parse();
+    rc |= test_iq_capture_format_auto_parses();
     rc |= test_iq_capture_missing_value_returns_error();
     rc |= test_iq_capture_format_missing_value_returns_error();
     rc |= test_iq_capture_max_mb_missing_value_returns_error();

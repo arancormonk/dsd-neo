@@ -703,6 +703,10 @@ void rtl_stream_test_set_rate_plan_backend(int backend);
  * there (0, 0: none fail). Set while no stream runs. Returns the designs asked for since the last call. */
 int rtl_stream_test_fail_step_designs(int ok, int failing);
 
+/* The source identity a capture's sidecar records (source_args) for @p source_kind (RTL_STREAM_TEST_SOURCE_*) and @p opts,
+ * into @p out_args of @p out_args_size bytes. */
+void rtl_stream_test_capture_backend_args(const dsd_opts* opts, int source_kind, char* out_args, size_t out_args_size);
+
 /* Run the stream start's device programming for @p center_hz with @p dev as the open device, @p direct_sampling the
  * configured direct sampling mode and @p opts the session options; the stream's own state comes back afterwards. */
 int rtl_stream_test_program_initial_capture(struct rtl_device* dev, const dsd_opts* opts, uint32_t center_hz,
@@ -715,6 +719,7 @@ int rtl_stream_test_program_retune_capture(struct rtl_device* dev, const dsd_opt
 
 /* The stream's radio sources, as rtl_sdr_fm.cpp numbers them (rtl_stream_test_open_radio_capture()). */
 enum {
+    RTL_STREAM_TEST_SOURCE_RTL_TCP = 1,
     RTL_STREAM_TEST_SOURCE_SOAPY = 2,
     RTL_STREAM_TEST_SOURCE_AIRSPY = 4,
 };
@@ -803,7 +808,8 @@ typedef struct {
     int bandwidth_writes;
     int no_gain_mode;  /* the driver has no automatic gain mode (hasGainMode() false) */
     int no_gain_range; /* the driver lists no gain stages and a 0..0 dB range: it reports no gain */
-    int cf32_stream;   /* the device streams cf32, so an I/Q capture can open on it */
+    int cf32_stream;   /* the device streams cf32, so an I/Q capture can open on it; it lists CF32 when nothing else
+                          says what getStreamFormats() lists */
     /* The hardware's key, matched for the profile after the driver's (NULL: none), and soapy_profile as configured
        (NULL: auto). */
     const char* hardware_key;
@@ -852,6 +858,18 @@ typedef struct {
     /* The setSampleRate() call (1 for the first) that throws without taking the rate, as a driver refusing a rate it
        does not list; 0: none. */
     int rate_write_refused_at;
+    /* getStreamFormats() lists these, comma-separated, in place of the stream_formats list (NULL: stream_formats
+       decides). Changed between calls, it stands for a driver whose formats depend on the rate it runs. */
+    const char* stream_format_list;
+    /* The driver's native stream format (getNativeStreamFormat()), cached as the open does (NULL: none). */
+    const char* native_stream_format;
+    /* The device caches CS16 as its stream format, as one whose driver listed only CS16 when it was configured. */
+    int cs16_stream;
+    /* soapy_stream_format as configured (NULL: auto). */
+    const char* requested_stream_format;
+    /* setupStream() calls, and the format the last one asked for. Each returns no stream, so the setup fails after. */
+    int setup_stream_calls;
+    char setup_stream_format[16];
 } rtl_device_test_soapy_gain_fake;
 /* A control-only Soapy driver with quantized gain readback, counting its tuning writes. NULL without SoapySDR. */
 struct rtl_device* rtl_device_test_soapy_gain_device(rtl_device_test_soapy_gain_fake* fake, int named_override);
@@ -877,6 +895,9 @@ int rtl_device_test_soapy_open_selection(const char* args, const char* const* fi
                                          const char* const* second, size_t second_count, int make_args_opens,
                                          int record_make_throws, rtl_device_test_soapy_open_result* out);
 void rtl_device_test_soapy_gain_device_free(struct rtl_device* dev);
+/* Set up the RX stream of @p dev (an rtl_device_test_soapy_gain_device()) as its reader does (soapy_setup_stream()):
+ * the setup's result, -1 without SoapySDR. The fake's setupStream() records the format it was asked for. */
+int rtl_device_test_soapy_gain_device_setup_stream(struct rtl_device* dev);
 
 /* Run one of the stream's tuner-gain callers with @p dev as the open device and report the tuner gain it left
  * published (rtl_stream_get_gain()'s result, value and auto flag); the previous device handle and its published gain

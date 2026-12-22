@@ -144,6 +144,12 @@ int dsd_iq_capture_record_event(dsd_iq_capture_writer* writer, const dsd_iq_even
  * @return DSD_IQ_OK when the counts were taken, DSD_IQ_ERR_INVALID_ARG otherwise (not sealed, or taken before).
  */
 int dsd_iq_capture_freeze_final_stats(dsd_iq_capture_writer* writer, const dsd_iq_capture_final_stats* stats);
+/**
+ * @brief The sample format @p writer records, as it was opened with (dsd_iq_capture_config::format); it never changes.
+ *
+ * @return The format, or DSD_IQ_FORMAT_UNKNOWN for a NULL writer.
+ */
+dsd_iq_sample_format dsd_iq_capture_format(const dsd_iq_capture_writer* writer);
 void dsd_iq_capture_close(dsd_iq_capture_writer* writer, const dsd_iq_capture_final_stats* final_stats);
 void dsd_iq_capture_abort(dsd_iq_capture_writer* writer);
 

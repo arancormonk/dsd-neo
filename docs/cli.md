@@ -8,7 +8,7 @@ Friendly, practical overview of the `dsd-neo` command line. This covers what you
 - Inputs: `-i pulse | file.wav | rtl[:...] | rtltcp[:...] | soapy[:args[:freq[:gain[:ppm[:bw[:sql[:vol]]]]]]] | tcp[:host[:port]] | udp[:bind_addr[:port]] | m17udp[:bind_addr[:port]] | -`
 - Outputs: `-o pulse | null | udp[:host[:port]] | m17udp[:host[:port]] | -`
 - Record/Logs/Debug: `-6 file.wav`, `-w file.wav`, `-P`, `-7 ./calls`, `--wav-journal calls.jsonl`, `--record-unknown-only`, `--analog-record-max-gap-ms 2000`, `--analog-record-preroll-ms 200`, `-d ./mbe`, `-J events.log`, `--frame-log frames.log`, `--p25-sm-log p25-sm.log`, `-L lrrp.log`, `-Q dsp.bin`, `-c symbols.bin`, `-r *.mbe`, `--dmr-debug-burst`, `--dmr-debug-unsynced`
-- IQ capture/replay: `--iq-capture <path>`, `--iq-capture-format cu8|cf32`, `--iq-capture-max-mb <n>`, `--iq-replay <path>`, `--iq-replay-rate fast|realtime`, `--iq-loop`, `--iq-info <path>`, `--iq-replay-freq <frequency>`; a receiver's IF recording: `--iq-replay-if` with `--if-hz <Hz>`, `--if-spectrum upright|inverted`, `--if-channel mix|left|right`
+- IQ capture/replay: `--iq-capture <path>`, `--iq-capture-format cu8|cf32|auto`, `--iq-capture-max-mb <n>`, `--iq-replay <path>`, `--iq-replay-rate fast|realtime`, `--iq-loop`, `--iq-info <path>`, `--iq-replay-freq <frequency>`; a receiver's IF recording: `--iq-replay-if` with `--if-hz <Hz>`, `--if-spectrum upright|inverted`, `--if-channel mix|left|right`
 - Levels/Audio: `-g 0|0.001..50`, `-n 0|1..100`, `-nm`, `-8`, `-V 0|1|2|3`, `-z 0|1|2`, `-y`, `-v 0x1`
 - Modes: `-fa | -ft | -fs | -fr | -f1 | -f2 | -fd | -fx | -fy | -fz | -fU | -fi | -fn | -fp | -fh | -fH | -fe | -fE | -fm | -fT | -fA | -fM` (Auto, `-fa`, is the default)
 - Analog: `-fA` (NFM monitor), `--nfm-bandwidth-hz <Hz>` (8000..25000, default 16000); `-fM` (native AM, radio/I/Q inputs only), `--am-bandwidth-hz <Hz>` (5000..20000, default 6000); `--tone-allow <list>` / `--tone-block <list>` / `--no-tone-filter` (CTCSS/DCS receive policy on the FM monitor, e.g. `67.0/100.0/D023N`); `--squelch auto[+N]` (open N dB over each analog channel's learned noise floor, radio inputs); `--squelch noise[+N]` (open an FM channel at N dB of quieting, as a radio's squelch does; on audio input from a reference it learns); `--squelch-analog-default <auto[+N]|noise[+N]>` (the squelch analog channels of a radio input run until a squelch is set); see [Analog reception](#analog-reception--fa--fm), [Tone filter](#tone-filter-ctcssdcs-receive-policy), [Auto squelch](#auto-squelch---squelch-auto), [Noise squelch](#noise-squelch---squelch-noise) and [Analog default squelch](#analog-default-squelch---squelch-analog-default)
@@ -1341,7 +1341,13 @@ Limits:
   the session's own folders (`-d`, `-7`, `./DSP`) are created only once the run starts, after the receiver, so a
   capture inside one of them (`-P -7 rec --iq-capture rec/session` with no `rec` yet) fails the start with
   `Failed to open IQ capture writer: failed to open capture data file 'rec/session.iq': ...`.
-- `--iq-capture-format <cu8|cf32>` Capture format request (`cu8` default).
+- `--iq-capture-format <cu8|cf32|auto>` Capture format request (`cu8` default). `auto` records the format the active
+  backend records: `cu8` on an RTL-SDR or rtl_tcp, `cf32` on an Airspy or a SoapySDR input; the sidecar names the
+  format it took. A SoapySDR capture is always `cf32` (`cu8` is refused): while it records, the SoapySDR stream runs
+  CF32 whatever the driver prefers or `soapy_stream_format` says. A driver that does not list CF32 at the programmed
+  sample rate refuses the capture before its file is touched. One that stops listing it by the time the stream is set
+  up refuses the stream with a line naming the formats it offers, and the start fails; the capture file was opened as
+  the stream started, so it is left empty, as with any start that fails after that (issue #1059).
 - `--iq-capture-max-mb <n>` Capture byte cap in MiB (`0` unlimited).
 - `--iq-replay <path>` Replay capture metadata/data, or a two-channel WAV I/Q recording from other SDR software (its
   header gives the format and rate; no sidecar), through the RTL pipeline.
