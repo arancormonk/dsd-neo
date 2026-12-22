@@ -1332,8 +1332,11 @@ A complete capture's row also offers:
 
 - **Save as ZIP…**: one ZIP holding the two files under their own names, written where you pick (or to
   `Download/DSD-neo` when no picker can ask), with its progress and **Cancel save** on the screen. Unzip it on a
-  computer and replay the `.iq` file with `dsd-neo --iq-replay`. Both files are checked while they are copied and
-  again before the ZIP is kept: if either is gone, changed or cut short, nothing is kept. A capture whose ZIP would be
+  computer and replay the `.iq` file with `dsd-neo --iq-replay`. Both files must be the ones the list checked, and are
+  checked again before and after each is copied and before the ZIP is kept: if either is gone, replaced, changed or
+  cut short, the save fails. When the place you picked will not delete the failed file, the screen says so: delete
+  it yourself. A file rewritten in place, keeping its size and time, and put back before its last check is not told
+  apart, as file contents are not compared. A capture whose ZIP would be
   4 GB or more is not saved (share its files instead). One save or export runs at a time, call recordings' included:
   Save says so instead of asking where. A save that ends while the screen is closed is said on Settings → Manage I/Q
   captures until you open the screen again.

@@ -23932,18 +23932,27 @@ Qt Quick frontend (`src/ui/qt`):
     capture save and a call recording export never run at once (Busy), under `TransferPolicyCapturePair`: the Android
     worker fails it before RecordingExport when either file is gone or changed (`inputsRefusal()`), the policy crosses
     JNI as an int, and the end is `captureTransferFinished`, never `recordingTransferFinished` or
-    `recordingFilesMissing`. `RecordingExport.transfer(..., policy)` with `CapturePair`, one baseline:
+    `recordingFilesMissing`. Identity: the store keeps each file's device and inode beside its size and time
+    (`CaptureStore::FileId`, `capture_file_ids.h`), and the selection carries them ("devices", "inodes") through
+    `capturePair()`, the Android worker (refused there before JNI when either differs) and JNI (five numbers a file) to
+    `RecordingExport` and `CaptureShare`. `RecordingExport.transfer(..., policy)` with `CapturePair`, one baseline:
     `openBoth()`, before the document is opened, opens both files (`RecordingDescriptor.open()`) and keeps each one's
-    device, inode, size and time from the very `fstat()` compared with the selection; after each entry the bytes read
-    equal its size and both `fstat()` and the name's `lstat()` equal the baseline; both names are checked again before
+    device, inode, size and time from the very `fstat()` compared with the selection, inspected device and inode
+    included; right before each entry, and after it (bytes read equal its size), the descriptor's `fstat()` and the
+    name's `lstat()` must equal the baseline, and no read may pass its size; both names are checked again before
     `finish()`, after the sync and in `DownloadsSave.settle()`'s `stillWanted`, and the cancel is asked after those
-    checks, last before the close and before a row is published. Any break is MISSING or CHANGED for the whole save,
-    and the document is failed. The counting stream stops the ZIP before it reaches `pairZipLimit` (`ZIP64_BYTES`):
-    TOO_LARGE.
+    checks, last before the close and before a row is published. Any break is MISSING or CHANGED for the whole save;
+    the document is cut to nothing where seekable and failed, and a provider that will not confirm its delete makes
+    the result INCOMPLETE (`DocumentWrite.fail()` answers). The counting stream stops the ZIP before it reaches
+    `pairZipLimit` (`ZIP64_BYTES`): TOO_LARGE. Documented limit: a file rewritten in place with the same size and
+    time and restored before its last check is not detected; no content is hashed. A save that ends well reads the
+    free space again (`CaptureStore::sampleFree()`).
   - Captures screen: Save is refused before the selection and the picker while any transfer runs; progress and Cancel
     follow `saveStarted` (the host took this screen's save) and sit above the list with the notice (`capturesPinned`),
-    in view however the list is scrolled; a save or share result that lands while the screen is hidden is kept
-    (`unseenNotice`), shown on Settings' Manage I/Q captures row, and said when the screen shows; a notice to read out
+    in view however the list is scrolled, at most half the room below the header (they scroll there on their own in a
+    short window); the open menu's Delete is read off the current row (`currentRow()`); one share waits at a time;
+    save and share results that land while the screen is hidden are queued (`unseen`), the latest shown on Settings'
+    Manage I/Q captures row, all said when the screen shows; a notice to read out
     (a problem, a Download-folder name) waits in `announcePending` until `Navigation.allows()` its line. Call
     recordings' export and a recording sheet's save follow the same ownership rule (`exportStarted`). The transfer
     hold and the queued-delete marker are kept by root and folder name.
