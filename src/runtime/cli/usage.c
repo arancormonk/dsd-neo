@@ -47,7 +47,7 @@ dsd_cli_usage_section_intro(void) {
     printf("                 Terminal frontend suppresses TTY stderr; capture with -Z -N 2> console_log.txt\n");
     printf("      --frame-log <file>    Append one-line timestamped frame trace output\n");
     printf("      --p25-sm-log <file>   Append P25 state-machine decision diagnostics\n");
-    printf("  -^            Prefer P25 CC candidates (RFSS/Adjacent/Network) during hunt\n");
+    printf("  -^            Prefer P25 CC candidates (RFSS/Adjacent/Network) during hunt (\"-^\" in Windows cmd)\n");
     printf("  -j            Force-enable P25 LCW explicit retune (enabled by default)\n");
     printf("      --p25-vc-grace <s>     P25: Seconds (0-10) after VC tune before eligible to return to CC\n");
     printf("      --p25-min-follow-dwell <s>  P25: Deprecated, no effect (0-120; will be removed)\n");
@@ -120,7 +120,7 @@ dsd_cli_usage_section_io(void) {
     printf("                filename.bin for OP25-compatible capture bin files\n");
     printf("                filename.wav for 48K/1 wav files (SDR++, GQRX)\n");
     printf("                filename.wav -s 96000 for 96K/1 wav files (DSDPlus)\n");
-    printf("                (Use single quotes '/directory/audio file.wav' when directories/spaces are present)\n");
+    printf("                (Put a path that holds spaces in double quotes: \"/directory/audio file.wav\")\n");
     printf("  -s <rate>     Sample rate (8000-192000 Hz) for WAV/TCP/UDP inputs (e.g., 48000, 96000)\n");
     printf("      --input-volume <N>  Scale non-RTL input samples by N (integer 1..16).\n");
     printf("      --input-level-warn-db <dB>  Low input-level advisory threshold, -200 to 0 dBFS (default -40).\n");
@@ -433,6 +433,7 @@ dsd_cli_usage_section_advanced_decoder_options(void) {
     printf("  -m2           P25p2 6000 sps QPSK (locks demod)\n");
     printf("  -m3           C4FM demod with P25p2 sync, 10 samples per symbol at 48 kHz (locks demod)\n");
     printf("  -m4           P25p2 6000 sps timing with all optimizations (no lock)\n");
+    printf("  -F            Relax P25 Phase 1 Data Header/Block CRC Pass/Fail\n");
     printf("  -F            Relax P25 Phase 2 MAC_SIGNAL CRC Checksum Pass/Fail\n");
     printf("                 Use this feature to allow MAC_SIGNAL even if CRC errors.\n");
     printf("  -F            Relax DMR RAS/CRC CSBK/DATA Pass/Fail\n");
@@ -457,15 +458,16 @@ dsd_cli_usage_section_advanced_key_options(void) {
     printf("  -b <dec>      Manually Enter Basic Privacy Key (Decimal Value of Key Number)\n");
     printf("\n");
     printf("  -H <hex>      Manually Enter Hytera 10/32/64 Char Basic Privacy Hex Key (see example below)\n");
-    printf("                 Encapulate in Single Quotation Marks; Space every 16 chars.\n");
+    printf("                 Spaces are optional; put a key that holds spaces in double quotes.\n");
     printf("                 -H 0B57935150\n");
-    printf("                 -H '736B9A9C5645288B 243AD5CB8701EF8A'\n");
-    printf("                 -H '20029736A5D91042 C923EB0697484433 005EFC58A1905195 E28E9C7836AA2DB8'\n");
+    printf("                 -H \"736B9A9C5645288B 243AD5CB8701EF8A\"\n");
+    printf("                 -H \"20029736A5D91042 C923EB0697484433 005EFC58A1905195 E28E9C7836AA2DB8\"\n");
     printf("\n");
     printf("  -H <hex>      Manually Enter AES-128 or AES-256 Hex Key (see example below)\n");
-    printf("                 Encapulate in Single Quotation Marks; Space every 16 chars.\n");
-    printf("                 -H '736B9A9C5645288B 243AD5CB8701EF8A'\n");
-    printf("                 -H '20029736A5D91042 C923EB0697484433 005EFC58A1905195 E28E9C7836AA2DB8'\n");
+    printf("                 Spaces are optional; put a key that holds spaces in double quotes.\n");
+    printf("                 -H \"736B9A9C5645288B 243AD5CB8701EF8A\"\n");
+    printf("                 -H 20029736A5D91042C923EB0697484433005EFC58A1905195E28E9C7836AA2DB8\n");
+    printf("                 -H \"20029736A5D91042 C923EB0697484433 005EFC58A1905195 E28E9C7836AA2DB8\"\n");
     printf("\n");
     printf("  -R <dec>      Manually Enter dPMR or NXDN EHR Scrambler Key Value (Decimal Value)\n");
     printf("\n");
@@ -477,20 +479,20 @@ dsd_cli_usage_section_advanced_key_options(void) {
     printf("\n");
     printf("  -! <hex>      Manually Enter and Enforce TYT Advanced Privacy (PC4) 128 or 256 bit AP Hex Key "
            "(see examples below)\n");
-    printf("                 Encapulate in Single Quotation Marks; Space every 16 chars.\n");
-    printf("                 -! '736B9A9C5645288B 243AD5CB8701EF8A'\n");
-    printf("                 -! '1111111111111111 1111111111111111 1111111111111111 1111111111111111'\n");
+    printf("                 Spaces are optional; put a key that holds spaces in double quotes.\n");
+    printf("                 -! \"736B9A9C5645288B 243AD5CB8701EF8A\"\n");
+    printf("                 -! \"1111111111111111 1111111111111111 1111111111111111 1111111111111111\"\n");
     printf("\n");
     printf("  -@ <hex>      Manually Enter and Enforce Retevis Advanced Privacy (RC2) 128 or 256 bit AP Hex Key "
            "(see examples below)\n");
-    printf("                 Encapulate in Single Quotation Marks; Space every 16 chars.\n");
-    printf("                 -@ '736B9A9C5645288B 243AD5CB8701EF8A'\n");
-    printf("                 -@ '1122334455667788 99AABBCCDDEEFF11 1122334455667788 99AABBCCDDEEFF11'\n");
+    printf("                 Spaces are optional; put a key that holds spaces in double quotes.\n");
+    printf("                 -@ \"736B9A9C5645288B 243AD5CB8701EF8A\"\n");
+    printf("                 -@ \"1122334455667788 99AABBCCDDEEFF11 1122334455667788 99AABBCCDDEEFF11\"\n");
     printf("\n");
     printf(
         "  -5 <hex>      Manually Enter and Enforce TYT Enhanced Privacy (EP) Key: 32 hex digits of input material\n");
-    printf("                 (spaces and 0x allowed); quote it when it holds spaces.\n");
-    printf("                 -5 '736B9A9C5645288B 243AD5CB8701EF8A'\n");
+    printf("                 (spaces and 0x allowed); put it in double quotes when it holds spaces.\n");
+    printf("                 -5 \"736B9A9C5645288B 243AD5CB8701EF8A\"\n");
     printf("\n");
     printf("      --dmr-baofeng-pc5 <hex>  Force Baofeng AP (PC5) key (32 or 64 hex chars).\n");
     printf("      --dmr-csi-ee72 <hex>     Force Connect Systems EE72 key (18 hex chars).\n");
@@ -532,7 +534,8 @@ dsd_cli_usage_section_advanced_key_options(void) {
     printf("  -0            Force RC4 Key over Missing PI header/LE Encryption Identifiers (DMR)\n");
     printf("\n");
     printf("      --m17-scrambler-key <hex>  M17 8/16/24-bit nonzero scrambler seed (2/4/6 digits)\n");
-    printf("      --m17-aes-key <hex>  M17 AES-128/192/256 key (32/48/64 digits); separate from signature keys\n");
+    printf("      --m17-aes-key <hex>  M17 AES-128/192/256 key (32/48/64 digits, not all zero); separate from "
+           "signature keys\n");
     printf("      --dmr-force-algid <hex>  Force DMR ALG ID over Missing PI header/LE Encryption Identifiers.\n");
     printf("\n");
     printf("  -3            Disable DMR Late Entry Encryption Identifiers (VC6 Single Burst)\n");

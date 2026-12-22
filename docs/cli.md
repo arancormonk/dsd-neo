@@ -24,7 +24,7 @@ Friendly, practical overview of the `dsd-neo` command line. This covers what you
   `--api-token-file <path>` (one line of 1..255 bytes; a file that cannot be read is an error). See
   [docs/api.md](api.md).
 - M17 encode: `-fZ -M M17:CAN:SRC:DST[:RATE[:VOX]]`, `-fP`, `-fB`
-- Keys: `-b`, `-H '<hex...>'`, `-R`, `-1`, `-2`, `-! '<hex...>'`, `-@ '<hex...>'`, `-5 '<hex...>'`, `-9`, `-A`, `-S bits:hex[:offset[:step]]`, `-k keys.csv`, `-K keys_hex.csv`, `--dmr-baofeng-pc5 <hex>`, `--dmr-csi-ee72 <hex>`, `--dmr-hytera-ota-key <hex>`, `--dmr-vertex-ks-csv <file>`, `--dmr-tg-key-csv <file>`, `--dmr-force-algid <hex>`, `--tetra-key mcc,mnc,<hex>[,teaN]`, `--tetra-key mcc,mnc,<hex>,la=N,cc=N,carrier=N`, `--show-keys`, `-4`, `-0`, `-3`
+- Keys: `-b`, `-H "<hex...>"`, `-R`, `-1`, `-2`, `-! "<hex...>"`, `-@ "<hex...>"`, `-5 "<hex...>"`, `-9`, `-A`, `-S bits:hex[:offset[:step]]`, `-k keys.csv`, `-K keys_hex.csv`, `--dmr-baofeng-pc5 <hex>`, `--dmr-csi-ee72 <hex>`, `--dmr-hytera-ota-key <hex>`, `--dmr-vertex-ks-csv <file>`, `--dmr-tg-key-csv <file>`, `--dmr-force-algid <hex>`, `--tetra-key mcc,mnc,<hex>[,teaN]`, `--tetra-key mcc,mnc,<hex>,la=N,cc=N,carrier=N`, `--show-keys`, `-4`, `-0`, `-3`
 - Tools: `--calc-lcn file`, `--calc-cc-freq 451.2375`, `--calc-cc-lcn 50`, `--calc-step 12500`, `--calc-start-lcn 1`, `--auto-ppm`, `--auto-ppm-snr 6`, `--rtltcp-autotune`, `--rdio-mode off|dirwatch|api|both`
 
 ## Quick Start
@@ -166,6 +166,15 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   file name is printed in file notices and errors as given, UTF-8 included (`Unable to open channel map file 'été'`):
   the file rule above keeps a swallowed option and a control character out of the name typed. Some options print the
   path as they expand it (`$VAR`, `~`) and others as it was typed; an expanded path is not judged by that rule.
+- A quote mark that reaches dsd-neo as text (issue #1138), as Windows `cmd.exe` passes a single quote on, gets one more
+  line after two refusals: an unexpected file name, naming the first argument that begins or ends with `'` or `"` by
+  its position (`-H '1111AAAA22222222 3333BBBB44444444'` in `cmd.exe` gives `argument 3 is an unexpected file name;
+  use -r for MBE playback` and then `argument 2 begins with a quote mark that reached dsd-neo as text; in Windows cmd,
+  put a value that holds spaces in double quotes, or write a hex key as one unbroken run of digits`), and a refused
+  key value (`-b`, `-H`, `-R`, `-1`, the DMR vendor keys, `--tetra-key`, `--m17-aes-key`, `--m17-scrambler-key`) that
+  begins or ends with one, naming the option (`-H: the value begins with a quote mark ...`). Neither says the text.
+  Nothing is accepted that was refused before, and no quote is taken out: the value is still refused. Other refusals
+  get no note (a quoted `-s '48000'` is refused as a number only).
 
 ## Inputs (`-i`)
 
@@ -378,7 +387,8 @@ Other input options
   ordinary load moves a value outside −200..0 into the range without a word and ignores one that is not a number
   (`nan`; the default stays), while `--validate-config` warns about the first and fails on the second.
 
-Tip: If paths or names contain spaces, wrap them in single quotes.
+Tip: If paths or names contain spaces, put them in double quotes (`-w "my calls.wav"`). Single quotes work in
+POSIX shells and PowerShell but are plain text in Windows `cmd.exe` (see "Windows console runs").
 
 ## Outputs (`-o`)
 
@@ -550,6 +560,15 @@ Windows console runs:
   `DSD_NEO_CONFIG=%APPDATA%\dsd-neo\config.ini` in `cmd.exe`.
 - In PowerShell, the equivalent config environment variable is
   `$env:DSD_NEO_CONFIG = "$env:APPDATA\dsd-neo\config.ini"`.
+- Quoting in `cmd.exe`: only double quotes group words, and single quotes are plain text. Put a value that holds
+  spaces in double quotes (`-H "20029736A5D91042 C923EB0697484433"`, `-w "my calls.wav"`), or write a hex key as one
+  unbroken run of digits. `^` is `cmd.exe`'s escape character, so write `-^` as `"-^"`. Delayed expansion
+  (`cmd /v:on`, or `setlocal enabledelayedexpansion` in a batch file) removes a `!` even inside quotes, so use `-!`
+  with it off, as it is by default. In PowerShell either kind of quote groups the words, but inside
+  double quotes a `$name` is replaced by that variable, so a path or name that holds a `$` goes in single quotes
+  there. When dsd-neo refuses a stray word and a quote mark begins or ends any argument, or refuses the value of
+  one of the key options listed under "How the command line is read" and that value begins or ends with one, the
+  refusal says so.
 
 ## Recording & Files
 
@@ -779,9 +798,9 @@ end, and only by a run that started processing its input (see that option).
   in an encrypted call still decrypt with their own keystream. An export whose frames are all lost is not played (the
   one refusal line, no warning).
   DMR AES-128/AES-256 exports use ALGID `0x24`/`0x25` and a 32-bit MI. For metadata-free DMR exports, use
-  `-H '<key>' --dmr-force-algid 24` (or `25`); audio remains muted until a Golay/CRC-verified late-entry MI
+  `-H "<key>" --dmr-force-algid 24` (or `25`); audio remains muted until a Golay/CRC-verified late-entry MI
   supplies the next superframe's context. For example:
-  `dsd-neo -o null -w decoded.wav -H '<key>' --dmr-force-algid 25 -r call.mbe`.
+  `dsd-neo -o null -w decoded.wav -H "<key>" --dmr-force-algid 25 -r call.mbe`.
   These are known-key playback modes, not key recovery.
   With `-P`, each file that plays is a recording of its own, and an SDRTrunk export, one call per file as SDRTrunk
   writes them, is recorded under its own history row, filed at its first frame's `time` (a member of a frame in the record's
@@ -2852,8 +2871,8 @@ Rejected traffic does not refresh an activity hold. A manually held conventional
 Names use repeatable `--slot-name`, `--dcc-name`, `--ran-name`, `--nac-name` and `--tone-name` options:
 
 ```sh
-dsd-neo -i rtl:0:461.0M -fr --dcc-allow 4/7 --slot-name '1=Dispatch' --dcc-name '7=Hospital'
-dsd-neo -i rtl:0:154.43M -fA -P --tone-name '141.3=20R Traveler' --tone-name 'D023N=County fire'
+dsd-neo -i rtl:0:461.0M -fr --dcc-allow 4/7 --slot-name "1=Dispatch" --dcc-name "7=Hospital"
+dsd-neo -i rtl:0:154.43M -fA -P --tone-name "141.3=20R Traveler" --tone-name "D023N=County fire"
 ```
 
 A matching access-code or tone name wins over a slot name, followed by the existing channel label.
@@ -2861,7 +2880,7 @@ Naming alone never filters traffic. The channel label and permanent scan-target 
 Each scope accepts up to 32 selectors and names up to 63 UTF-8 bytes. Empty names, leading/trailing spaces,
 commas, double quotes and control characters are refused. Equivalent DCS spellings share one selector;
 conflicting names for that selector are refused. `--no-service-names` clears the inherited table.
-A name for an identifier the filters in force reject (`--dcc-block 7 --dcc-name '7=Hospital'`, or a tone name outside
+A name for an identifier the filters in force reject (`--dcc-block 7 --dcc-name "7=Hospital"`, or a tone name outside
 `--tone-allow`) is kept but never shows, since that traffic is never received. dsd-neo warns about it at start, when a
 scan list or channel map loads (naming the row), in `--validate-config`, in import previews and in the notice of a live
 edit, so a service can be blocked for a while without losing its name.
@@ -4221,18 +4240,23 @@ Out-of-range decimal keys are rejected without changing the installed key. A DMR
 its option does not take stops the start before anything runs, and a key loaded before it stays (see "How the command
 line is read").
 
+Spaces between the digits of an `-H`, `-1`, `-!`, `-@` or `-5` key are optional:
+`-H "736B9A9C5645288B 243AD5CB8701EF8A"` and `-H 736B9A9C5645288B243AD5CB8701EF8A` load the same key. Put a key that
+holds spaces in double quotes, which every shell reads as one argument; Windows `cmd.exe` keeps single quotes as
+text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is refused.
+
 - Basic Privacy key (decimal, 0–255): `-b <dec>`
-- Hytera 10/32/64‑char BP or AES‑128/256 key (hex, groups of 16): `-H '<hex…>'`
+- Hytera 10/32/64‑char BP or AES‑128/256 key (hex, groups of 16): `-H "<hex…>"`
 - dPMR/NXDN scrambler (decimal, 0–32767): `-R <dec>`
 - RC4/DES key (hex): `-1 <hex>`
 - TYT Basic Privacy (16‑bit, enforced): `-2 <hex>`, a hex value from 0 to FFFF (an optional `0x`, leading zeros
   allowed); a longer value is refused, not cut to its low 16 bits
-- TYT Advanced Privacy PC4 (128/256-bit hex stream, groups of 16): `-! '<hex…>'`, 32 or 64 hex digits
-- Retevis Advanced Privacy RC2 (128/256-bit hex stream, groups of 16): `-@ '<hex…>'`, 32 or 64 hex digits. If its
+- TYT Advanced Privacy PC4 (128/256-bit hex stream, groups of 16): `-! "<hex…>"`, 32 or 64 hex digits
+- Retevis Advanced Privacy RC2 (128/256-bit hex stream, groups of 16): `-@ "<hex…>"`, 32 or 64 hex digits. If its
   key schedule cannot be allocated, the start stops (`-@: out of memory while loading the key`) and a key loaded
   before stays
-- TYT Enhanced Privacy (EP): `-5 '<hex>'`, 32 hex digits of input material in any grouping (spaces and an optional
-  `0x` before each group allowed: `-5 '736B9A9C5645288B 243AD5CB8701EF8A'` and the same 32 digits in one run load
+- TYT Enhanced Privacy (EP): `-5 "<hex>"`, 32 hex digits of input material in any grouping (spaces and an optional
+  `0x` before each group allowed: `-5 "736B9A9C5645288B 243AD5CB8701EF8A"` and the same 32 digits in one run load
   the same key; an all-zero value is a key). Any other value is refused: fewer or more digits, a sign, a word after
   the digits
 - Baofeng AP PC5 key override (hex): `--dmr-baofeng-pc5 <hex>` (32 or 64 hex chars)
@@ -4349,8 +4373,8 @@ line is read").
 - For Vertex Std voice ALG `0x07`, prefer `--dmr-vertex-ks-csv` for repeatable key->keystream mapping. Use `-S` for
   one-off manual keystream experiments.
 - M17 stream scrambler: `--m17-scrambler-key <hex>` accepts a nonzero seed of 2, 4 or 6 hex digits (8/16/24 bit).
-- M17 stream AES: `--m17-aes-key <hex>` accepts 32, 48 or 64 hex digits (128/192/256 bit). These are separate
-  from M17 signature-verification keys. The generic `-H` grammar remains unchanged.
+- M17 stream AES: `--m17-aes-key <hex>` accepts 32, 48 or 64 hex digits (128/192/256 bit), not all zero (an all-zero
+  key is refused). These are separate from M17 signature-verification keys. The generic `-H` grammar remains unchanged.
 - `--no-decryption-keys` explicitly installs an empty set, including in supported scan-row options.
 - `--dmr-tg-key-clear` explicitly clears group-to-key selection overrides. Scoped rows restore their baseline on exit.
 - `--key-profile-ref <opaque-id>` attaches a nonsecret frontend profile revision (1–63 letters, digits, `_` or `-`,

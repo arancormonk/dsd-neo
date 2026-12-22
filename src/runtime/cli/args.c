@@ -74,6 +74,8 @@
 // Local helpers --------------------------------------------------------------
 static int dsd_parse_short_opts(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_exit_rc,
                                 int* out_chan_csv_cli_seen, unsigned int* out_force_choices);
+/* What the short options chose besides the -4/-0 force bits (1U, 2U) of *out_force_choices: -F (said after the parse). */
+#define CLI_CHOICE_RELAXED_CRC 4U
 extern int optind;
 extern char* optarg;
 
@@ -2487,7 +2489,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
             const char* spec = argv[i][11] == '=' ? argv[i] + 12 : NULL;                                               \
             if (spec == NULL) {                                                                                        \
                 if (i + 1 >= argc) {                                                                                   \
-                    LOG_ERROR("--tetra-key requires a key (see --help)\n");                                            \
+                    LOG_ERROR("--tetra-key requires a key (see -h)\n");                                                \
                     cli_set_exit_rc(out_exit_rc, 1);                                                                   \
                     return DSD_PARSE_ERROR;                                                                            \
                 }                                                                                                      \
@@ -2498,6 +2500,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
                 LOG_ERROR("--tetra-key requires mcc,mnc,<20 hex digits>[,tea1|tea2|tea3] or a TEA1 reduced key, "      \
                           "mcc,mnc,<8 hex digits>,la=N,cc=N,carrier=N (MCC 0-1023, MNC 0-16383, LA 0-16383, CC 0-63, " \
                           "carrier 0-4095; at most 16 keys)\n");                                                       \
+                dsd_cli_note_quoted_value("--tetra-key", spec);                                                        \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -3259,6 +3262,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
                 || dsd_key_apply_direct(state, DSD_KEY_TYPE_M17_SCRAMBLER, value, DSD_KEY_APPLY_OVERLAY)               \
                        != DSD_KEY_DIRECT_OK) {                                                                         \
                 LOG_ERROR("--m17-scrambler-key expects a nonzero 2/4/6-digit hex seed\n");                             \
+                dsd_cli_note_quoted_value("--m17-scrambler-key", value);                                               \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -3271,6 +3275,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
                 || dsd_key_apply_direct(state, DSD_KEY_TYPE_M17_AES, value, DSD_KEY_APPLY_OVERLAY)                     \
                        != DSD_KEY_DIRECT_OK) {                                                                         \
                 LOG_ERROR("--m17-aes-key expects a nonzero 32/48/64-digit hex key\n");                                 \
+                dsd_cli_note_quoted_value("--m17-aes-key", value);                                                     \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -3845,15 +3850,29 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         LOG_INFO("NOTICE: M17 signature public key loaded for secp256r1 verification\n");                                \
     }
 
+/* -F's notices, said once the parse is done and only when it relaxed the checks: --strict-crc wins in either order and
+   then none is said. Each line carries its own colour, so no lead-in runs into the next notice. They name every decoder
+   that reads the setting. */
 static void
-cli_finish_force_options(dsd_opts* opts, dsd_state* state, unsigned int choices, int long_force, int have_long,
+cli_announce_relaxed_crc(void) {
+    LOG_INFO("NOTICE: %sRelax P25 Phase 1 Data Header/Block CRC Pass/Fail%s\n", KYEL, KNRM);
+    LOG_INFO("NOTICE: %sRelax P25 Phase 2 MAC_SIGNAL CRC Checksum Pass/Fail%s\n", KYEL, KNRM);
+    LOG_INFO("NOTICE: %sRelax DMR RAS/CRC CSBK/DATA Pass/Fail%s\n", KYEL, KNRM);
+    LOG_INFO("NOTICE: %sRelax M17 LSF/PKT CRC Pass/Fail%s\n", KYEL, KNRM);
+}
+
+static void
+cli_finish_force_options(dsd_opts* opts, dsd_state* state, unsigned int short_choices, int long_force, int have_long,
                          int clear_force, int strict_crc, int long_conflict) {
     if (clear_force) {
         state->M = 0;
     }
     if (strict_crc) {
         dsd_opts_set_relaxed_crc(opts, 0);
+    } else if (short_choices & CLI_CHOICE_RELAXED_CRC) {
+        cli_announce_relaxed_crc();
     }
+    const unsigned int choices = short_choices & 3U; /* the -4 and -0 force choices */
     int conflict = choices == 3U || long_conflict;
     if (have_long) {
         conflict |= (choices & 1U) && long_force != 1;
@@ -4161,6 +4180,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
         case '1':                                                                                                      \
             if (dsd_key_apply_direct(state, DSD_KEY_TYPE_RC4, optarg, DSD_KEY_APPLY_OVERLAY) != DSD_KEY_DIRECT_OK) {   \
                 LOG_ERROR("-1 expects 1..16 hex digits\n");                                                            \
+                dsd_cli_note_quoted_value("-1", optarg);                                                               \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -4264,6 +4284,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
         case 'H':                                                                                                      \
             if (dsd_key_apply_direct(state, DSD_KEY_TYPE_HEX, optarg, DSD_KEY_APPLY_OVERLAY) != DSD_KEY_DIRECT_OK) {   \
                 LOG_ERROR("-H expects 10, 32, or 64 hex digits\n");                                                    \
+                dsd_cli_note_quoted_value("-H", optarg);                                                               \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -4348,11 +4369,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             break;                                                                                                     \
         case 'F':                                                                                                      \
             dsd_opts_set_relaxed_crc(opts, 1);                                                                         \
-            LOG_INFO_PREFIX("NOTICE: %s", KYEL);                                                                              \
-            LOG_INFO("NOTICE: Relax P25 Phase 2 MAC_SIGNAL CRC Checksum Pass/Fail\n");                                 \
-            LOG_INFO("NOTICE: Relax DMR RAS/CRC CSBK/DATA Pass/Fail\n");                                               \
-            LOG_INFO("NOTICE: Relax M17 LSF/PKT CRC Pass/Fail\n");                                                     \
-            LOG_INFO_PREFIX("NOTICE: %s", KNRM);                                                                              \
+            *out_force_choices |= CLI_CHOICE_RELAXED_CRC; /* said once the parse knows if --strict-crc wins */         \
             break;                                                                                                     \
         case 'i':                                                                                                      \
             if (!cli_device_spec_fits("-i", optarg, out_exit_rc)                                                       \
@@ -4515,6 +4532,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
         case 'R':                                                                                                      \
             if (dsd_key_apply_direct(state, DSD_KEY_TYPE_SCRAMBLER, optarg, DSD_KEY_APPLY_OVERLAY) != DSD_KEY_DIRECT_OK) { \
                 LOG_ERROR("-R expects decimal 0..32767\n");                                                            \
+                dsd_cli_note_quoted_value("-R", optarg);                                                               \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -5026,6 +5044,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
         case 'b':                                                                                                      \
             if (dsd_key_apply_direct(state, DSD_KEY_TYPE_BASIC, optarg, DSD_KEY_APPLY_OVERLAY) != DSD_KEY_DIRECT_OK) { \
                 LOG_ERROR("-b expects decimal 0..255\n");                                                              \
+                dsd_cli_note_quoted_value("-b", optarg);                                                               \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \

@@ -11347,7 +11347,7 @@ add_test(
 )
 
 # Issue #1037: a diagnostic printed while a decoded line is open on stderr starts a line of its own (DMR capture close),
-# and the deliberate continuations keep their bytes (M17's LSF line, -F's colour lead-ins).
+# the deliberate continuations keep their bytes (M17's LSF line), and -F's notices are whole lines (issue #1138).
 if(DSD_HAS_RADIO)
     add_test(
         NAME CONSOLE_LINE_CHECK

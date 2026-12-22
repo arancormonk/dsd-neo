@@ -11,7 +11,9 @@
 
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/crypto/dmr_keystream.h>
 #include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -2652,6 +2654,10 @@ test_help_text(void) {
         "      --p25-cc-grace <s>     P25: CC hunt grace window (0-30 s) before treating CC as lost",
         "      --auto-ppm-snr <dB>    Set SNR gate for auto PPM, 0-60 dB (default 6)",
         "      --calc-step <hz>       Override inferred channel step (Hz, e.g., 12500). Needs --calc-lcn.",
+        /* issue #1138: cmd's caret, every decoder -F relaxes, and the nonzero rule the parser enforces */
+        "during hunt (\"-^\" in Windows cmd)",
+        "  -F            Relax P25 Phase 1 Data Header/Block CRC Pass/Fail",
+        "M17 AES-128/192/256 key (32/48/64 digits, not all zero)",
     };
     for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
         if (strstr(cap->out, want[i]) == NULL) {
@@ -2664,6 +2670,335 @@ test_help_text(void) {
         rc = 1;
     }
     free(cap);
+    return rc;
+}
+
+/* The -H key fields one parse installed. */
+static int
+help_h_keys_equal(const dsd_state* a, const dsd_state* b) {
+    return a->H == b->H && a->K1 == b->K1 && a->K2 == b->K2 && a->K3 == b->K3 && a->K4 == b->K4
+           && a->hytera_key_segments == b->hytera_key_segments && memcmp(a->A1, b->A1, sizeof a->A1) == 0
+           && memcmp(a->A2, b->A2, sizeof a->A2) == 0 && memcmp(a->A3, b->A3, sizeof a->A3) == 0
+           && memcmp(a->A4, b->A4, sizeof a->A4) == 0 && memcmp(a->aes_key, b->aes_key, sizeof a->aes_key) == 0
+           && memcmp(a->aes_key_loaded, b->aes_key_loaded, sizeof a->aes_key_loaded) == 0;
+}
+
+/* What the vendor key one parse installed does to a fixed voice frame, taken right after the parse (PC4 and EP keep
+   their keystream outside the state, so the next parse replaces it). */
+static void
+help_fill_frame(char frame[49]) {
+    for (int i = 0; i < 49; i++) {
+        frame[i] = (char)((i * 7 + 1) & 1);
+    }
+}
+
+static void
+help_vendor_frame(const char* option, dsd_state* st, char frame[49]) {
+    help_fill_frame(frame);
+    if (strcmp(option, "-!") == 0) {
+        (void)tyt_ap_pc4_apply_frame49(st, frame);
+    } else if (strcmp(option, "-@") == 0) {
+        (void)retevis_rc2_apply_frame49(st, frame);
+    } else {
+        (void)tyt_ep_aes_apply_frame49(st, frame);
+    }
+}
+
+/* Whether one parse of @p option installed the key an example of @p digits digits stands for: -H's segment count and,
+   above 10 digits, its AES key for both slots; a vendor key's enforcement flag. */
+static int
+help_key_installed(const char* option, const dsd_state* st, size_t digits) {
+    if (strcmp(option, "-H") == 0) {
+        const unsigned segments = digits == 10U ? 1U : (unsigned)(digits / 16U);
+        const int aes = digits > 10U ? 1 : 0;
+        const unsigned aes_segments = aes ? segments : 0U;
+        return st->hytera_key_segments == segments && st->aes_key_loaded[0] == aes && st->aes_key_loaded[1] == aes
+               && st->aes_key_segments[0] == aes_segments && st->aes_key_segments[1] == aes_segments;
+    }
+    if (strcmp(option, "-!") == 0) {
+        return st->tyt_ap == 1;
+    }
+    if (strcmp(option, "-@") == 0) {
+        return st->retevis_ap == 1;
+    }
+    return st->tyt_ep == 1;
+}
+
+/* The two forms of a key example: @p grouped holds spaces (the example as shown, or for one shown in one run its digits
+   in groups: 5 and 5 for 10 digits, else 16 each), @p run the digits alone. Returns the digit count. */
+static size_t
+help_key_variants(const char* value, char grouped[96], char run[96]) {
+    size_t n = 0;
+    for (const char* p = value; *p != '\0' && n + 1U < 96U; p++) {
+        if (*p != ' ') {
+            run[n++] = *p;
+        }
+    }
+    run[n] = '\0';
+    if (strchr(value, ' ') != NULL) {
+        DSD_SNPRINTF(grouped, 96U, "%s", value);
+        return n;
+    }
+    const size_t group = n == 10U ? 5U : 16U;
+    size_t g = 0;
+    for (size_t i = 0; i < n && g + 2U < 96U; i++) {
+        if (i != 0U && i % group == 0U) {
+            grouped[g++] = ' ';
+        }
+        grouped[g++] = run[i];
+    }
+    grouped[g] = '\0';
+    return n;
+}
+
+/* Whether the grouped and the ungrouped parse of @p option are the same installed key: the same -H fields, or the same
+   effect of the vendor key on a voice frame (@p frames, taken right after each parse), which it changes. */
+static int
+help_same_key(const char* option, const cli_run* grouped, const cli_run* ungrouped, size_t digits, char frames[2][49]) {
+    if (grouped->rc != DSD_PARSE_CONTINUE || ungrouped->rc != DSD_PARSE_CONTINUE
+        || !help_key_installed(option, grouped->state, digits)
+        || !help_key_installed(option, ungrouped->state, digits)) {
+        return 0;
+    }
+    if (strcmp(option, "-H") == 0) {
+        return help_h_keys_equal(grouped->state, ungrouped->state);
+    }
+    char plain[49];
+    help_fill_frame(plain);
+    return memcmp(frames[0], frames[1], sizeof frames[0]) == 0 && memcmp(frames[0], plain, sizeof plain) != 0;
+}
+
+/* One key example of the help (@p value as the shell hands it over): it loads through the parser in groups and in one
+   run, each installing the key, and the two are the same key (help_same_key()). Returns its digit count, or -1. */
+static int
+help_key_example_loads(const char* option, const char* value) {
+    char grouped_text[96];
+    char run_text[96];
+    const size_t n = help_key_variants(value, grouped_text, run_text);
+    const char* const grouped_args[] = {"dsd-neo", option, grouped_text, NULL};
+    const char* const run_args[] = {"dsd-neo", option, run_text, NULL};
+    const int h = strcmp(option, "-H") == 0;
+    char frames[2][49];
+    cli_run grouped;
+    cli_run ungrouped;
+    if (cli_parse(grouped_args, NULL, &grouped) != 0) {
+        return -1;
+    }
+    if (!h) {
+        help_vendor_frame(option, grouped.state, frames[0]);
+    }
+    if (cli_parse(run_args, NULL, &ungrouped) != 0) {
+        cli_free(&grouped);
+        return -1;
+    }
+    if (!h) {
+        help_vendor_frame(option, ungrouped.state, frames[1]);
+    }
+    const int ok = help_same_key(option, &grouped, &ungrouped, n, frames);
+    if (!ok) {
+        DSD_FPRINTF(stderr, "help example %s \"%s\" does not load (rc %d/%d) or loads another key\n", option,
+                    grouped_text, grouped.rc, ungrouped.rc);
+    }
+    cli_free(&grouped);
+    cli_free(&ungrouped);
+    return ok ? (int)n : -1;
+}
+
+/* A help line that still shows a single-quoted value or asks for single quotes (said). */
+static int
+help_line_single_quoted(const char* line) {
+    static const char* const banned[] = {"-H '", "-! '", "-@ '", "-5 '", "Single Quotation", "single quotes"};
+    for (size_t i = 0; i < sizeof banned / sizeof banned[0]; i++) {
+        if (strstr(line, banned[i]) != NULL) {
+            DSD_FPRINTF(stderr, "help still shows a single-quoted value: \"%s\"\n", line);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The value of an indented help line showing an example of @p option ("-H 0B57935150", "-H \"AB CD\""), as a shell
+   hands it over, into @p out. 1 for an example in one run, 2 for one in double quotes, 0 for another line, -1 for an
+   example quoted wrong (said). */
+static int
+help_example_value(const char* line, const char* option, char* out, size_t out_size) {
+    const char* t = line + strspn(line, " ");
+    const size_t len = strlen(option);
+    if (t == line || strncmp(t, option, len) != 0 || t[len] != ' ') {
+        return 0;
+    }
+    const char* v = t + len + 1;
+    if (*v != '"' && dsd_hex_nibble_value((unsigned char)*v) < 0) {
+        return 0; /* the option's own entry ("-H <hex> ...") */
+    }
+    const size_t vlen = strlen(v);
+    if (*v != '"') {
+        if (vlen >= out_size || strchr(v, ' ') != NULL) {
+            DSD_FPRINTF(stderr, "help example \"%s\" holds spaces outside double quotes\n", t);
+            return -1;
+        }
+        DSD_SNPRINTF(out, out_size, "%s", v);
+        return 1;
+    }
+    if (vlen < 2U || v[vlen - 1U] != '"' || vlen - 2U >= out_size) {
+        DSD_FPRINTF(stderr, "help example \"%s\" opens a quote it does not close\n", t);
+        return -1;
+    }
+    DSD_MEMCPY(out, v + 1, vlen - 2U);
+    out[vlen - 2U] = '\0';
+    return 2;
+}
+
+/* The key switches whose examples the help shows, how many of each, and their widths (bit 0: 10 digits, 1: 32,
+   2: 64). */
+typedef struct {
+    const char* option;
+    int want_examples;
+    int want_quoted; /* of them in double quotes, holding spaces */
+    unsigned want_widths;
+    int count;
+    int quoted;
+    unsigned widths;
+    int unspaced_64;
+} help_key_switch;
+
+/* The width bit of a key of @p digits digits (help_key_switch). */
+static unsigned
+help_width_bit(int digits) {
+    if (digits == 10) {
+        return 1U;
+    }
+    if (digits == 32) {
+        return 2U;
+    }
+    return digits == 64 ? 4U : 0U;
+}
+
+/* One help line against every switch: 0, or 1 when an example of one is wrong (said). */
+static int
+help_line_examples(const char* line, help_key_switch* keys, size_t nkeys) {
+    for (size_t k = 0; k < nkeys; k++) {
+        char value[96];
+        const int found = help_example_value(line, keys[k].option, value, sizeof value);
+        if (found == 0) {
+            continue;
+        }
+        const int digits = found < 0 ? -1 : help_key_example_loads(keys[k].option, value);
+        if (digits < 0) {
+            return 1;
+        }
+        keys[k].count++;
+        keys[k].quoted += found == 2 && strchr(value, ' ') != NULL;
+        keys[k].widths |= help_width_bit(digits);
+        keys[k].unspaced_64 |= digits == 64 && strchr(value, ' ') == NULL;
+        return 0;
+    }
+    return 0;
+}
+
+/* Issue #1138: the help's key examples are typed as shown in every shell. A key that holds spaces is in double quotes
+   (Windows cmd keeps single quotes as text and splits the key into several arguments), the -H entry shows a key
+   without spaces too, and each example loads, grouped or not, as the same key. */
+static int
+test_help_key_examples_are_portable(void) {
+    cli_capture* cap = (cli_capture*)calloc(1, sizeof(cli_capture));
+    if (!cap || cli_capture_begin(cap) != 0) {
+        free(cap);
+        return 1;
+    }
+    dsd_cli_usage();
+    if (cli_capture_end(cap) != 0) {
+        free(cap);
+        return 1;
+    }
+    help_key_switch keys[] = {
+        {"-H", 6, 4, 7U, 0, 0, 0U, 0},
+        {"-!", 2, 2, 6U, 0, 0, 0U, 0},
+        {"-@", 2, 2, 6U, 0, 0, 0U, 0},
+        {"-5", 1, 1, 2U, 0, 0, 0U, 0},
+    };
+    int rc = 0;
+    for (char* line = cap->out; line != NULL && *line != '\0';) {
+        char* end = strchr(line, '\n');
+        if (end != NULL) {
+            *end = '\0';
+        }
+        rc |= help_line_single_quoted(line);
+        rc |= help_line_examples(line, keys, sizeof keys / sizeof keys[0]);
+        line = end != NULL ? end + 1 : NULL;
+    }
+    for (size_t k = 0; k < sizeof keys / sizeof keys[0]; k++) {
+        if (keys[k].count != keys[k].want_examples || keys[k].quoted != keys[k].want_quoted
+            || keys[k].widths != keys[k].want_widths) {
+            DSD_FPRINTF(stderr, "help shows %d %s examples, %d double-quoted (widths %#x), want %d, %d (widths %#x)\n",
+                        keys[k].count, keys[k].option, keys[k].quoted, keys[k].widths, keys[k].want_examples,
+                        keys[k].want_quoted, keys[k].want_widths);
+            rc = 1;
+        }
+    }
+    if (!keys[0].unspaced_64) {
+        DSD_FPRINTF(stderr, "help shows no -H key written without spaces\n");
+        rc = 1;
+    }
+    free(cap);
+    return rc;
+}
+
+/* The refusal @p says once on stderr, then the note @p note once after it, and neither on stdout. */
+static int
+quote_note_said_once(const char* err, const char* out, const char* says, const char* note) {
+    const char* says_at = strstr(err, says);
+    const char* note_at = strstr(err, note);
+    return says_at != NULL && note_at != NULL && note_at > says_at && strstr(says_at + strlen(says), says) == NULL
+           && strstr(note_at + strlen(note), "quote mark") == NULL && strstr(out, says) == NULL
+           && strstr(out, "quote mark") == NULL;
+}
+
+/* Whether either stream holds one of the @p count fragments of @p secret (NULL ends the list early). */
+static int
+fragments_printed(const char* err, const char* out, const char* const* secret, size_t count) {
+    for (size_t f = 0; f < count && secret[f] != NULL; f++) {
+        if (strstr(err, secret[f]) != NULL || strstr(out, secret[f]) != NULL) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Issue #1138 through dsd_parse_args() itself: the split key's refusal and its quote note, each once (the parse
+   compacts its argv after the check, so the note's position comes from the line as given). */
+static int
+test_quote_note_through_the_parser(void) {
+    static const struct {
+        const char* args[8];
+        const char* says;
+        const char* note;
+        const char* secret[2]; /* each fragment of the value, none of which may be printed */
+    } cases[] = {
+        {{"dsd-neo", "--frontend", "none", "-H", "'9A8B7C6D5E4F3A2B", "1C0D9E8F7A6B5C4D'", NULL},
+         "argument 5 is an unexpected file name",
+         "argument 4 begins with a quote mark",
+         {"9A8B7C6D5E4F3A2B", "1C0D9E8F7A6B5C4D"}},
+        {{"dsd-neo", "--frontend", "none", "-N", "-H", "'9A8B7C6D5E'", NULL},
+         "-H expects 10, 32, or 64 hex digits",
+         "-H: the value begins with a quote mark",
+         {"9A8B7C6D5E", NULL}},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        cli_run run;
+        if (cli_parse(cases[i].args, NULL, &run) != 0) {
+            return 1;
+        }
+        if (cli_refused(cases[i].says, &run, cases[i].says) != 0
+            || !quote_note_said_once(run.cap.err, run.cap.out, cases[i].says, cases[i].note)
+            || fragments_printed(run.cap.err, run.cap.out, cases[i].secret, 2U)) {
+            DSD_FPRINTF(stderr, "quote note parser case %zu:\n%s\n", i, run.cap.err);
+            rc = 1;
+        }
+        cli_free(&run);
+    }
     return rc;
 }
 
@@ -2726,6 +3061,8 @@ main(void) {
     rc |= test_long_config_env_refused_whole();
     rc |= test_bootstrap_reads_one_config_snapshot();
     rc |= test_calculator_map_is_the_last_word();
+    rc |= test_help_key_examples_are_portable();
+    rc |= test_quote_note_through_the_parser();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");
     }

@@ -39,6 +39,11 @@ typedef int (*dsd_cli_argv_visit_fn)(void* ctx, const dsd_cli_argv_occurrence* o
 dsd_cli_argv_status dsd_cli_argv_walk(int argc, char** argv, dsd_cli_argv_check* out, dsd_cli_argv_visit_fn visit,
                                       void* visit_ctx);
 
+/** After the parser refused the value @p value of the key option @p option: when it begins or ends with a quote mark
+ * (dsd_cli_quote_edge()), log the note dsd_cli_format_quote_note() words for the option (issue #1138). Never the value.
+ */
+void dsd_cli_note_quoted_value(const char* option, const char* value);
+
 /** The message for a DSD_CLI_ARGV_TOO_LONG refusal, in the option's own words (argv_values.c). */
 void dsd_cli_format_too_long(const dsd_cli_argv_check* chk, char* out, size_t out_size);
 

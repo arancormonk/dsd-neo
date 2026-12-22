@@ -835,7 +835,7 @@ test_rejects(void) {
     wb_data_header(&b, 8);
     wb_s16_frames(&b, 2, 0);
     FINISH_AND_EXPECT("mono.wav", DSD_IQ_ERR_UNSUPPORTED_FMT,
-                      "WAV '@' has 1 channel: I/Q replay needs 2 (I, then Q); decode an audio WAV with -i '@'");
+                      "WAV '@' has 1 channel: I/Q replay needs 2 (I, then Q); decode an audio WAV with -i <file>");
 
     START();
     wb_fmt(&b, 1, 3, 48000, 16);

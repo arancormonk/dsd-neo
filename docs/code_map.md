@@ -2380,8 +2380,7 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     Linux `TIOCGDEV`, which sees through `/dev/tty`, else the device numbers, the name as the last resort; `termios`
     `ECHO`, or `ICANON` with `ECHONL`; Windows: both console handles, `ENABLE_ECHO_INPUT`). Audited deliberate fragments: 21 continuations (`m17.c` data type,
     ENC, CAN, signature, RS, META, IV and its bytes, LSF reasons; `dsd_import.c` key segments; the retune
-    ` (Center Frequency ...)` half in `rtl_sdr_fm.cpp`) and 3 prefixes (`-F`'s `NOTICE: ` + `KYEL` / `KNRM` in
-    `args.c`; `Hashed ` in `dsd_import.c`, a separate log record continued by the key line, or on the statistics path
+    ` (Center Frequency ...)` half in `rtl_sdr_fm.cpp`) and 1 prefix (`Hashed ` in `dsd_import.c`, a separate log record continued by the key line, or on the statistics path
     by whatever comes next). Limits: the guarantee covers bytes written to the `stderr` FILE* through these writers.
     The audited direct messages print through `DSD_DIAG_FPRINTF()`: the RTL-SDR, rtl_tcp and SoapySDR device
     messages (`rtl_device.cpp`, `rtl_perf.cpp`), the DMR key loaders' parse and forced-key lines (`crypt-*.c`; the
@@ -6794,7 +6793,12 @@ suite runs under this compiler.
     part 2), so it comes before every value refusal, notice, config, output and one-shot (`-r -h`, `-r --print-config`
     exit 1 and print nothing on stdout). Qt and Android show it through the same check. Its verdict carries an index and a canonical name from the tables,
     never an argument's text; `dsd_cli_format_argv_refusal()` words it (the missing-value wording the parser used stays,
-    `k_missing_value_words`), `dsd_cli_refuse_malformed_argv()` logs it. `dsd_runtime_bootstrap()` runs it right after
+    `k_missing_value_words`), `dsd_cli_refuse_malformed_argv()` logs it, followed by `dsd_cli_format_quote_note()`'s
+    line when a quote mark reached the program as text (issue #1138: an operand refusal names the first argument that
+    begins or ends with `'` or `"` by its position in the argv as given, before compaction; a `DSD_CLI_ARGV_BAD_KEY`
+    names the option, from `quote_edge`, which `values_refuse()` sets from the refused value). The parse-time key
+    refusals (`-b -H -R -1`, `--tetra-key`, the M17 keys) call `dsd_cli_note_quoted_value()` with their value; no
+    note ever holds the text, and none changes what is accepted. `dsd_runtime_bootstrap()` runs it right after
     the positional-`.ini` shortcut, the session reset moved above it, before any notice, config load or one-shot;
     `dsd_parse_args()` runs it before `cli_parse_sound_args()`; `dsd_runtime_check_start_argv()` is the same check for a
     host deciding before it opens a receiver (the Android service, through `nativeCheckArgv()`). Compaction then puts
