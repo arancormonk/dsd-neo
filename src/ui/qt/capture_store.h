@@ -47,6 +47,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <functional>
 #include <memory>
+#include "decoder_host.h"
 
 namespace dsd_qt {
 
@@ -198,8 +199,7 @@ class CaptureStore : public QObject {
     /**
      * @brief Select capture @p id of storage root @p root (its row's `root`) for Save (@p zip) or Share, on the Qt
      * thread: both files read again and compared with the listing. selection (held from Delete until
-     * releaseTransfer()), id, root, paths and names (data, then sidecar), sizes, mtimeSecs, mtimeNanos, devices and
-     * inodes (the files that passed the listing's inspection, carried to the platform so a replacement is refused), bytes and
+     * releaseTransfer()), id, root, paths and names (data, then sidecar), sizes, bytes and
      * zipBytes (capture_zip_bytes()); else error: "missing" (not listed in that root), "deleting" (a Delete of it is
      * on its way), "protected" (that row's own protection: ownership unknown, a reservation or the session's capture,
      * held, or unfinished while a session runs; never another root's row of that name), "state" (not
@@ -219,6 +219,9 @@ class CaptureStore : public QObject {
     void transferEnded(int selection, int result);
     /** @brief Whether @p selection holds exactly the files @p paths, in that order. */
     bool transferHeld(int selection, const QStringList& paths) const;
+    /** @brief The files @p selection holds, with their exact identities, as DecoderHost reads them; false for a
+     * selection not held. */
+    bool transferFiles(int selection, DecoderHost::CaptureTransferFiles* out) const;
     /**
      * @brief The check just before the host starts a capture into @p path with @p maxMb MiB, on the Qt thread: "" when it
      * may, else "gone" (no reserved, empty folder of a root holds it), "space" or "unknownSpace".
@@ -272,6 +275,8 @@ class CaptureStore : public QObject {
         QString root;
         QString id;
         QStringList paths;
+        /* Both files' identities as selected: what Save and Share check against, kept native. */
+        QList<FileId> files;
     };
 
     bool hostBusy() const;

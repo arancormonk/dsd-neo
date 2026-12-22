@@ -32,6 +32,7 @@
 #include <stdint.h>
 #include <vector>
 
+#include "capture_file_ids.h"
 #include "decoder_host.h"
 #include "diagnostics_log.h"
 #include "local_device_state.h"
@@ -1044,6 +1045,11 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
     // Last, so it goes first: from then on no fill is queued to this host.
     SignInFillLink m_sign_in_fill_link{this};
 };
+
+#ifdef DSD_NEO_TEST_HOOKS
+/** @brief Tests: how the transfer worker reads a capture file's device and inode; empty for the file system's. */
+void decoder_host_android_test_capture_file_ids(std::function<int(const QString&, dsd_qt::CaptureFileIds*)> hook);
+#endif
 
 } // namespace dsd_android
 

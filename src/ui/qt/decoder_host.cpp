@@ -700,31 +700,28 @@ DecoderHost::shareCapture(const QVariantMap& selection, const QString& title) {
 }
 
 void
-DecoderHost::setCaptureSelectionCheck(std::function<bool(int, const QStringList&)> held) {
-    m_captureHeld = std::move(held);
+DecoderHost::setCaptureSelectionLookup(std::function<bool(int, CaptureTransferFiles*)> lookup) {
+    m_captureLookup = std::move(lookup);
 }
 
 bool
 DecoderHost::capturePair(const QVariantMap& selection, QStringList* paths, QStringList* names,
                          QList<dsd_file_identity_t>* expected, QList<qint64>* fileIds) const {
     const int id = selection.value(QStringLiteral("selection")).toInt();
-    *paths = selection.value(QStringLiteral("paths")).toStringList();
-    *names = selection.value(QStringLiteral("names")).toStringList();
-    // Exactly the data file and its sidecar beside it, each entry named as its file is.
-    const bool pair = paths->size() == 2 && names->size() == 2 && names->at(0) == QFileInfo(paths->at(0)).fileName()
-                      && names->at(1) == names->at(0) + QStringLiteral(".json")
-                      && names->at(1) == QFileInfo(paths->at(1)).fileName()
-                      && QFileInfo(paths->at(0)).absolutePath() == QFileInfo(paths->at(1)).absolutePath();
-    // Each file's device and inode as the store inspected it: two numbers a file.
-    const QVariantList devices = selection.value(QStringLiteral("devices")).toList();
-    const QVariantList inodes = selection.value(QStringLiteral("inodes")).toList();
-    fileIds->clear();
-    for (qsizetype i = 0; i < devices.size() && devices.size() == 2 && inodes.size() == 2; ++i) {
-        fileIds->append(devices.at(i).toLongLong());
-        fileIds->append(inodes.at(i).toLongLong());
+    CaptureTransferFiles files;
+    if (id <= 0 || !m_captureLookup || !m_captureLookup(id, &files)) {
+        return false;
     }
-    return id > 0 && pair && fileIds->size() == 4 && selected_files(selection, 2, expected) && m_captureHeld
-           && m_captureHeld(id, *paths);
+    *paths = files.paths;
+    *names = files.names;
+    *expected = files.expected;
+    *fileIds = files.fileIds;
+    // Exactly the data file and its sidecar beside it, each entry named as its file is, with both identities.
+    return paths->size() == 2 && names->size() == 2 && expected->size() == 2 && fileIds->size() == 4
+           && names->at(0) == QFileInfo(paths->at(0)).fileName()
+           && names->at(1) == names->at(0) + QStringLiteral(".json")
+           && names->at(1) == QFileInfo(paths->at(1)).fileName()
+           && QFileInfo(paths->at(0)).absolutePath() == QFileInfo(paths->at(1)).absolutePath();
 }
 
 void

@@ -1242,8 +1242,10 @@ test_select_for_transfer() {
     const QVariantList sizes = selection.value(QStringLiteral("sizes")).toList();
     expect("as listed: their sizes",
            sizes.size() == 2 && sizes.at(0).toLongLong() == 4000 && sizes.at(1).toLongLong() == QFileInfo(meta).size());
-    expect("and times", selection.value(QStringLiteral("mtimeSecs")).toList().size() == 2
-                            && selection.value(QStringLiteral("mtimeNanos")).toList().size() == 2);
+    dsd_qt::DecoderHost::CaptureTransferFiles kept;
+    expect("and their times are kept for the host",
+           rig.store->transferFiles(selection.value(QStringLiteral("selection")).toInt(), &kept)
+               && kept.expected.size() == 2 && kept.expected.at(0).size == 4000);
     expect("the bytes the ZIP takes at most",
            selection.value(QStringLiteral("zipBytes")).toLongLong()
                == dsd_qt::capture_zip_bytes(selection.value(QStringLiteral("names")).toStringList(),
@@ -1425,6 +1427,7 @@ test_transfer_end_lists_again_after_a_change() {
     rig.relist();
     for (const int result : {static_cast<int>(dsd_qt::DecoderHost::TransferMissing),
                              static_cast<int>(dsd_qt::DecoderHost::TransferChanged),
+                             static_cast<int>(dsd_qt::DecoderHost::TransferIncomplete),
                              static_cast<int>(dsd_qt::DecoderHost::TransferDone)}) {
         const QVariantMap selection = rig.store->selectForTransfer(rig.root(), id, false);
         const int held = selection.value(QStringLiteral("selection")).toInt();
@@ -1440,7 +1443,7 @@ test_transfer_end_lists_again_after_a_change() {
             expect("and reads the free space again",
                    wait_until([&rig]() { return rig.store->freeBytes() == rig.free.load(); }));
         } else {
-            expect("a file gone or changed lists again", listed);
+            expect("a file gone or changed, or a failed file left, lists again", listed);
         }
         rig.relist();
     }
@@ -1493,12 +1496,16 @@ test_select_refuses_a_file_replaced_in_place() {
     const QVariantMap selection = rig.store->selectForTransfer(rig.root(), id, false);
     CaptureStore::FileId sidecar;
     expect("the sidecar reads", CaptureStore::readFileId(meta, &sidecar) == 0);
-    const QVariantList inodes = selection.value(QStringLiteral("inodes")).toList();
-    const QVariantList devices = selection.value(QStringLiteral("devices")).toList();
-    expect("the selection carries both files' devices and inodes", inodes.size() == 2 && devices.size() == 2
-                                                                       && inodes.at(1).toLongLong() == sidecar.inode
-                                                                       && devices.at(1).toLongLong() == sidecar.device);
+    // Kept native under the selection id, never through QML: no 64-bit value is rounded on the way.
+    expect("the selection names no device or inode", !selection.contains(QStringLiteral("inodes")));
+    dsd_qt::DecoderHost::CaptureTransferFiles files;
+    expect("the store hands the host both files' identities by selection id",
+           rig.store->transferFiles(selection.value(QStringLiteral("selection")).toInt(), &files)
+               && files.fileIds.size() == 4 && files.fileIds.at(3) == sidecar.inode
+               && files.fileIds.at(2) == sidecar.device && files.expected.size() == 2
+               && files.names.at(1) == QFileInfo(meta).fileName());
     rig.store->releaseTransfer(selection.value(QStringLiteral("selection")).toInt());
+    // A test double of the file system says the sidecar is another file now: the same size and time, another inode.
     std::atomic<bool> replaced{true};
     rig.store->setFileIdentity([&replaced, meta](const QString& path, CaptureStore::FileId* out) {
         const int rc = CaptureStore::readFileId(path, out);

@@ -27,13 +27,10 @@
 #include <QtGlobal>
 #include <atomic>
 #include <cstdio>
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <stdint.h>
-#include <string>
-#include <system_error>
 #include <thread>
 #include <utility>
 #include "../../android/decoder_host_android.h"
@@ -3835,35 +3832,63 @@ capture_selection(const QTemporaryDir& dir, int selection) {
         selected({{"selection", selection},
                   {"paths", QStringList({data, data + QStringLiteral(".json")})},
                   {"names", QStringList({"dsdneo_20261220_101500Z.iq", "dsdneo_20261220_101500Z.iq.json"})}});
-    // The device and inode the capture store inspected, as it hands them on.
-    QVariantList devices;
-    QVariantList inodes;
+    // The device and inode the capture store inspected, as it keeps them.
+    QVariantList ids;
     for (const QString& path : made.value(QStringLiteral("paths")).toStringList()) {
-        dsd_qt::CaptureFileIds ids;
-        (void)dsd_qt::capture_file_ids(path, &ids);
-        devices.append(ids.device);
-        inodes.append(ids.inode);
+        dsd_qt::CaptureFileIds read;
+        (void)dsd_qt::capture_file_ids(path, &read);
+        ids.append(read.device);
+        ids.append(read.inode);
     }
-    made.insert(QStringLiteral("devices"), devices);
-    made.insert(QStringLiteral("inodes"), inodes);
+    made.insert(QStringLiteral("fileIds"), ids);
     return made;
 }
 
-/* @p path replaced by a new file with the same bytes and the same modification time, to the nanosecond: another inode,
- * nothing else. */
-static void
-replace_in_place(const QString& path) {
-    const QString other = path + QStringLiteral(".new");
-    write_file(other, read_file(path));
-    std::error_code error;
-    const std::filesystem::path from(path.toStdString());
-    const std::filesystem::path to(other.toStdString());
-    std::filesystem::last_write_time(to, std::filesystem::last_write_time(from, error), error);
-    check(!error, "the replacement keeps the time");
-    std::filesystem::rename(to, from, error);
-    check(!error, "the file is replaced");
-    dsd_file_identity_t now{};
-    check(dsd_path_file_identity(path.toUtf8().constData(), &now) == 0, "and is there");
+/* #940: the selections a test's capture store holds, by id, as the host reads them (setCaptureSelectionLookup()). */
+static QMap<int, QVariantMap>&
+held_captures() {
+    static QMap<int, QVariantMap> held;
+    return held;
+}
+
+/* @p selection held by the test's capture store, and handed back for the host's call. */
+static QVariantMap
+hold(const QVariantMap& selection) {
+    held_captures().insert(selection.value(QStringLiteral("selection")).toInt(), selection);
+    return selection;
+}
+
+/* What the test's capture store answers the host for @p held: its files, sizes and times, devices and inodes. */
+static bool
+held_files(const QVariantMap& held, dsd_qt::DecoderHost::CaptureTransferFiles* out) {
+    out->paths = held.value(QStringLiteral("paths")).toStringList();
+    out->names = held.value(QStringLiteral("names")).toStringList();
+    const QVariantList sizes = held.value(QStringLiteral("sizes")).toList();
+    const QVariantList secs = held.value(QStringLiteral("mtimeSecs")).toList();
+    const QVariantList nanos = held.value(QStringLiteral("mtimeNanos")).toList();
+    out->expected.clear();
+    for (qsizetype i = 0; i < sizes.size() && i < secs.size() && i < nanos.size(); ++i) {
+        dsd_file_identity_t file{};
+        file.kind = 1;
+        file.size = sizes.at(i).toLongLong();
+        file.mtime_s = secs.at(i).toLongLong();
+        file.mtime_ns = static_cast<int32_t>(nanos.at(i).toInt());
+        out->expected.append(file);
+    }
+    out->fileIds.clear();
+    for (const QVariant& id : held.value(QStringLiteral("fileIds")).toList()) {
+        out->fileIds.append(id.toLongLong());
+    }
+    return true;
+}
+
+/* The lookup a host is given: selections in [@p first, @p last) the test holds. */
+static std::function<bool(int, dsd_qt::DecoderHost::CaptureTransferFiles*)>
+held_lookup(int first, int last) {
+    return [first, last](int selection, dsd_qt::DecoderHost::CaptureTransferFiles* out) {
+        return selection >= first && selection < last && held_captures().contains(selection)
+               && held_files(held_captures().value(selection), out);
+    };
 }
 
 /* #940: a capture's Save is the one transfer call recordings use too, under the capture pair policy: refused unless
@@ -3895,16 +3920,15 @@ check_capture_transfers() {
     };
 
     const int asked = r.transfers.load();
-    check(!host.saveCapture(capture_selection(dir, 21), document), "no capture is saved without the store's check");
+    check(!host.saveCapture(hold(capture_selection(dir, 21)), document),
+          "no capture is saved without the store's check");
     check(ended(21, DecoderHost::TransferFailed) && r.transfers.load() == asked, "it fails, the platform never asked");
-    host.setCaptureSelectionCheck([data, meta](int selection, const QStringList& paths) {
-        return selection >= 21 && selection < 40 && paths == QStringList({data, meta});
-    });
+    host.setCaptureSelectionLookup(held_lookup(21, 40));
     QVariantMap renamed = capture_selection(dir, 22);
     renamed.insert(QStringLiteral("names"), QStringList({"capture.iq", "capture.iq.json"}));
-    check(!host.saveCapture(renamed, document) && ended(22, DecoderHost::TransferFailed),
+    check(!host.saveCapture(hold(renamed), document) && ended(22, DecoderHost::TransferFailed),
           "entries are named as their files are, nothing else");
-    check(!host.saveCapture(capture_selection(dir, 41), document) && ended(41, DecoderHost::TransferFailed),
+    check(!host.saveCapture(hold(capture_selection(dir, 41)), document) && ended(41, DecoderHost::TransferFailed),
           "a selection the store does not hold fails");
 
     // The Zip64 boundary, from the selection's own sizes: one byte past the largest pair that fits is refused before
@@ -3922,18 +3946,18 @@ check_capture_transfers() {
         made.insert(QStringLiteral("sizes"), QVariantList({size, qint64{8}}));
         return made;
     };
-    check(!host.saveCapture(sized(23, fits + 1), document) && ended(23, DecoderHost::TransferTooLarge),
+    check(!host.saveCapture(hold(sized(23, fits + 1)), document) && ended(23, DecoderHost::TransferTooLarge),
           "a ZIP that would need Zip64 is refused");
     check(r.transfers.load() == asked && take_discarded() == QStringList({document}),
           "before the platform, its Download-folder row discarded");
-    check(host.saveCapture(sized(24, fits), document) && ended(24, DecoderHost::TransferChanged),
+    check(host.saveCapture(hold(sized(24, fits)), document) && ended(24, DecoderHost::TransferChanged),
           "the largest that fits is not refused for its size");
 
     // A save the platform runs: both files, the pair policy, and the shared transfer domain.
     r.hold = true;
     while (r.entered.tryAcquire(1, 0)) {}
     with_transfer([](PlatformRecordings& seen) { return seen.answer = {QStringLiteral("2")}; });
-    check(host.saveCapture(capture_selection(dir, 25), document), "a capture save begins");
+    check(host.saveCapture(hold(capture_selection(dir, 25)), document), "a capture save begins");
     check(r.entered.tryAcquire(1, 5000), "it reaches the platform");
     check(with_transfer([&](const PlatformRecordings& seen) {
               return seen.paths == QStringList({data, meta}) && seen.names == names && seen.zip
@@ -3943,7 +3967,7 @@ check_capture_transfers() {
           "both files under their names, as one ZIP, under the pair policy, on the worker, with their inspected ids");
     check(host.recordingTransferActive() && wait_for([&host]() { return host.recordingTransferTotalBytes() == 4008; }),
           "it is the running transfer, counting both files");
-    check(!host.saveCapture(capture_selection(dir, 26), document) && ended(26, DecoderHost::TransferBusy),
+    check(!host.saveCapture(hold(capture_selection(dir, 26)), document) && ended(26, DecoderHost::TransferBusy),
           "a second capture save waits for no one: busy");
     check(!host.exportRecordings(
               selected({{"selection", 5}, {"paths", QStringList({data})}, {"names", QStringList({"S/a.wav"})}}),
@@ -3962,7 +3986,7 @@ check_capture_transfers() {
 
     // The platform's own answers: TooLarge passes through for a pair only.
     with_transfer([](PlatformRecordings& seen) { return seen.answer = {QStringLiteral("7")}; });
-    check(host.saveCapture(capture_selection(dir, 27), document) && ended(27, DecoderHost::TransferTooLarge),
+    check(host.saveCapture(hold(capture_selection(dir, 27)), document) && ended(27, DecoderHost::TransferTooLarge),
           "RecordingExport's Zip64 stop passes through");
     host.exportRecordings(
         selected({{"selection", 6}, {"paths", QStringList({data})}, {"names", QStringList({"S/a.wav"})}}), document);
@@ -3970,27 +3994,46 @@ check_capture_transfers() {
               && calls.takeFirst().value(1) == DecoderHost::TransferFailed,
           "a call recording export never answers TooLarge");
     with_transfer([](PlatformRecordings& seen) { return seen.answer = {QStringLiteral("0")}; });
-    check(host.saveCapture(capture_selection(dir, 28), document) && ended(28, DecoderHost::TransferDone), "a save");
+    // Only the selection's id comes from QML: the files and their identities are the store's.
+    (void)hold(capture_selection(dir, 28));
+    check(host.saveCapture(QVariantMap{{"selection", 28}}, document) && ended(28, DecoderHost::TransferDone),
+          "a save by its selection id alone");
 
     // Before the platform is asked: the second entry gone, or the first changed, fails the whole save.
     const QVariantMap before = capture_selection(dir, 29);
     const int beforeMissing = r.transfers.load();
     QFile::remove(meta);
-    check(host.saveCapture(before, document) && ended(29, DecoderHost::TransferMissing),
+    check(host.saveCapture(hold(before), document) && ended(29, DecoderHost::TransferMissing),
           "a sidecar gone before the platform fails the save as missing");
     check(r.transfers.load() == beforeMissing && reported.isEmpty(), "the platform never asked, the store not told");
     write_file(meta, QByteArray("{\"v\": 1}"));
+    // The data file gone, the sidecar there: missing, not compared with another file's identity.
+    const QVariantMap first = capture_selection(dir, 36);
+    const QByteArray samples = read_file(data);
+    QFile::remove(data);
+    check(host.saveCapture(hold(first), document) && ended(36, DecoderHost::TransferMissing)
+              && r.transfers.load() == beforeMissing,
+          "a data file gone before the platform fails the save as missing");
+    write_file(data, samples);
     const QVariantMap again = capture_selection(dir, 30);
     write_file(data, QByteArray(4001, '\x80'));
-    check(host.saveCapture(again, document) && ended(30, DecoderHost::TransferChanged)
+    check(host.saveCapture(hold(again), document) && ended(30, DecoderHost::TransferChanged)
               && r.transfers.load() == beforeMissing,
           "a data file changed before the platform fails the save as changed");
-    // Replaced in place after the store inspected it: the same size and time, another inode.
+    // The sidecar replaced since the store inspected it: the same size and time, another inode, as a test double of
+    // the file system's ids says on every platform.
     const QVariantMap inspected = capture_selection(dir, 35);
-    replace_in_place(meta);
-    check(host.saveCapture(inspected, document) && ended(35, DecoderHost::TransferChanged)
-              && r.transfers.load() == beforeMissing,
-          "a sidecar replaced in place since its inspection fails the save before the platform");
+    dsd_android::decoder_host_android_test_capture_file_ids([meta](const QString& path, dsd_qt::CaptureFileIds* out) {
+        const int rc = dsd_qt::capture_file_ids(path, out);
+        if (rc == 0 && path == meta) {
+            out->inode += 1;
+        }
+        return rc;
+    });
+    const bool refused = host.saveCapture(hold(inspected), document) && ended(35, DecoderHost::TransferChanged)
+                         && r.transfers.load() == beforeMissing;
+    dsd_android::decoder_host_android_test_capture_file_ids({});
+    check(refused, "a sidecar replaced in place since its inspection fails the save before the platform");
 }
 
 /* #940: a capture's Share asks the platform with both files as selected and answers once, when the platform does;
@@ -4009,15 +4052,13 @@ check_capture_share() {
     QList<QPair<int, bool>> shares;
     QObject::connect(&host, &DecoderHost::captureShareFinished,
                      [&shares](int selection, bool shared) { shares.append({selection, shared}); });
-    check(!host.shareCapture(capture_selection(dir, 31), QStringLiteral("I/Q capture")),
+    check(!host.shareCapture(hold(capture_selection(dir, 31)), QStringLiteral("I/Q capture")),
           "no capture is shared without the store's check");
     check(wait_for([&shares]() { return !shares.isEmpty(); }) && shares.takeFirst() == qMakePair(31, false)
               && r.captureShares == 0,
           "answered at once, the platform never asked");
-    host.setCaptureSelectionCheck([data, meta](int selection, const QStringList& paths) {
-        return selection > 31 && paths == QStringList({data, meta});
-    });
-    check(host.shareCapture(capture_selection(dir, 32), QStringLiteral("I/Q capture")), "a share is asked");
+    host.setCaptureSelectionLookup(held_lookup(32, 100));
+    check(host.shareCapture(hold(capture_selection(dir, 32)), QStringLiteral("I/Q capture")), "a share is asked");
     check(r.captureShares == 1 && r.capturePaths == QStringList({data, meta}) && r.captureExpected.size() == 2
               && r.captureExpected.at(0).size == 4000 && r.captureFileIds.size() == 4
               && r.captureTitle == QStringLiteral("I/Q capture"),
@@ -4028,13 +4069,15 @@ check_capture_share() {
     check(wait_for([&shares]() { return !shares.isEmpty(); }) && shares.takeFirst() == qMakePair(32, true),
           "the platform's answer, once");
     r.captureShareAsked = false;
-    check(!host.shareCapture(capture_selection(dir, 33), QStringLiteral("I/Q capture")), "a platform not reached");
+    check(!host.shareCapture(hold(capture_selection(dir, 33)), QStringLiteral("I/Q capture")),
+          "a platform not reached");
     check(wait_for([&shares]() { return !shares.isEmpty(); }) && shares.takeFirst() == qMakePair(33, false),
           "answers false at once");
     r.captureShareAsked = true;
     host.abortDocumentTransfers();
     const int asked = r.captureShares;
-    check(!host.shareCapture(capture_selection(dir, 34), QStringLiteral("I/Q capture")) && r.captureShares == asked,
+    check(!host.shareCapture(hold(capture_selection(dir, 34)), QStringLiteral("I/Q capture"))
+              && r.captureShares == asked,
           "nothing is shared after the teardown abort");
 }
 

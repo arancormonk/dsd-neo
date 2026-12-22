@@ -267,8 +267,8 @@ wire_captures(QQmlApplicationEngine& engine, DecoderHost* host, SessionArgsBuild
     sessionArgs->setCaptureAdmission([guarded](const QString& path, int maxMb) {
         return guarded ? guarded->admit(path, maxMb) : QStringLiteral("gone");
     });
-    host->setCaptureSelectionCheck([guarded](int selection, const QStringList& paths) {
-        return guarded && guarded->transferHeld(selection, paths);
+    host->setCaptureSelectionLookup([guarded](int selection, DecoderHost::CaptureTransferFiles* files) {
+        return guarded && guarded->transferFiles(selection, files);
     });
     QObject::connect(host, &DecoderHost::captureTransferFinished, captures,
                      [captures](int selection, int result) { captures->transferEnded(selection, result); });

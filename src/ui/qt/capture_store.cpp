@@ -1045,7 +1045,7 @@ CaptureStore::selectForTransfer(const QString& root, const QString& id, bool zip
         return refused;
     }
     const int selection = ++m_nextRequest;
-    m_transfers.insert(selection, Held{root, id, paths});
+    m_transfers.insert(selection, Held{root, id, paths, now});
     Q_EMIT capturesChanged();
     return {{QStringLiteral("selection"), selection},
             {QStringLiteral("id"), id},
@@ -1053,12 +1053,6 @@ CaptureStore::selectForTransfer(const QString& root, const QString& id, bool zip
             {QStringLiteral("paths"), paths},
             {QStringLiteral("names"), names},
             {QStringLiteral("sizes"), QVariantList{sizes.at(0), sizes.at(1)}},
-            {QStringLiteral("mtimeSecs"),
-             QVariantList{static_cast<qint64>(now.at(0).file.mtime_s), static_cast<qint64>(now.at(1).file.mtime_s)}},
-            {QStringLiteral("mtimeNanos"),
-             QVariantList{static_cast<int>(now.at(0).file.mtime_ns), static_cast<int>(now.at(1).file.mtime_ns)}},
-            {QStringLiteral("devices"), QVariantList{now.at(0).device, now.at(1).device}},
-            {QStringLiteral("inodes"), QVariantList{now.at(0).inode, now.at(1).inode}},
             {QStringLiteral("bytes"), sizes.at(0) + sizes.at(1)},
             {QStringLiteral("zipBytes"), zipBytes}};
 }
@@ -1083,7 +1077,9 @@ CaptureStore::rowProtected(const QVariantMap& row) const {
 void
 CaptureStore::transferEnded(int selection, int result) {
     releaseTransfer(selection);
-    if (result == DecoderHost::TransferMissing || result == DecoderHost::TransferChanged) {
+    // Incomplete too: the provider kept the failed file, and a file gone or changed may be why the save failed.
+    if (result == DecoderHost::TransferMissing || result == DecoderHost::TransferChanged
+        || result == DecoderHost::TransferIncomplete) {
         refresh();
     } else if (result == DecoderHost::TransferDone) {
         sampleFree(); // a ZIP saved on this volume took its space: the figure shown moves, with no listing
@@ -1105,6 +1101,23 @@ CaptureStore::sampleFree() {
             }
         });
     });
+}
+
+bool
+CaptureStore::transferFiles(int selection, DecoderHost::CaptureTransferFiles* out) const {
+    const auto it = m_transfers.constFind(selection);
+    if (it == m_transfers.cend() || it->paths.size() != 2 || it->files.size() != 2) {
+        return false;
+    }
+    *out = DecoderHost::CaptureTransferFiles{};
+    out->paths = it->paths;
+    for (qsizetype i = 0; i < it->paths.size(); ++i) {
+        out->names.append(QFileInfo(it->paths.at(i)).fileName());
+        out->expected.append(it->files.at(i).file);
+        out->fileIds.append(it->files.at(i).device);
+        out->fileIds.append(it->files.at(i).inode);
+    }
+    return true;
 }
 
 bool

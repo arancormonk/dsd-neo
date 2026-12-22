@@ -25,6 +25,7 @@
 #include <Qt>
 #include <QtGlobal>
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -42,6 +43,26 @@
 
 namespace dsd_android {
 namespace {
+
+#ifdef DSD_NEO_TEST_HOOKS
+/* Tests: how the worker reads a capture file's device and inode (decoder_host_android_test_capture_file_ids()). */
+std::function<int(const QString&, dsd_qt::CaptureFileIds*)>&
+capture_file_ids_hook() {
+    static std::function<int(const QString&, dsd_qt::CaptureFileIds*)> hook;
+    return hook;
+}
+#endif
+
+/* A capture file's device and inode, as the worker checks them. */
+int
+read_capture_file_ids(const QString& path, dsd_qt::CaptureFileIds* out) {
+#ifdef DSD_NEO_TEST_HOOKS
+    if (capture_file_ids_hook()) {
+        return capture_file_ids_hook()(path, out);
+    }
+#endif
+    return dsd_qt::capture_file_ids(path, out);
+}
 
 /* RecordingExport tells transfers apart by id, process-wide, so a host made after another never reuses one. */
 std::atomic<qint64> g_next_transfer_id{0};
@@ -479,10 +500,14 @@ DecoderHostAndroid::checkTransferInputs(const QStringList& paths, const QStringL
    the capture store inspected (its device and inode, @p fileIds). */
 int
 DecoderHostAndroid::inputsRefusal(TransferInputs& inputs, qsizetype named, int policy, const QList<qint64>& fileIds) {
+    // A capture pair with a file gone is missing, before any identity is compared: both files are required.
+    if (policy == TransferPolicyCapturePair && !inputs.missing.isEmpty()) {
+        return TransferMissing;
+    }
     if (policy == TransferPolicyCapturePair && !inputs.changed) {
         for (qsizetype i = 0; i < inputs.present.size(); ++i) {
             dsd_qt::CaptureFileIds now;
-            const bool same = fileIds.size() == 2 * named && dsd_qt::capture_file_ids(inputs.present.at(i), &now) == 0
+            const bool same = fileIds.size() == 2 * named && read_capture_file_ids(inputs.present.at(i), &now) == 0
                               && now.device == fileIds.value(2 * i) && now.inode == fileIds.value(2 * i + 1);
             if (!same) {
                 inputs.missing.append(inputs.present.at(i));
@@ -723,5 +748,12 @@ DecoderHostAndroid::startRecordingShareClean() {
         platformCleanDiagnosticsShares();
     });
 }
+
+#ifdef DSD_NEO_TEST_HOOKS
+void
+decoder_host_android_test_capture_file_ids(std::function<int(const QString&, dsd_qt::CaptureFileIds*)> hook) {
+    capture_file_ids_hook() = std::move(hook);
+}
+#endif
 
 } // namespace dsd_android

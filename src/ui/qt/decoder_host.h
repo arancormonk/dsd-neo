@@ -786,7 +786,8 @@ class DecoderHost : public QObject {
      * one transfer call recordings use too (recordingTransferActive(), the progress, cancelRecordingTransfer()), and
      * ends with captureTransferFinished(), exactly once, a refused one included: Busy behind another transfer,
      * Unsupported without a ZIP writer, TooLarge for a ZIP that would need Zip64, Failed for a selection the capture
-     * store does not hold (setCaptureSelectionCheck()).
+     * store does not hold (setCaptureSelectionLookup()). Only @p selection's `selection` id is read: the files and their
+     * exact identities come from the store, never through QML.
      * @return Whether the save began.
      */
     Q_INVOKABLE bool saveCapture(const QVariantMap& selection, const QString& reference);
@@ -797,9 +798,22 @@ class DecoderHost : public QObject {
      * @return Whether the platform was asked.
      */
     Q_INVOKABLE bool shareCapture(const QVariantMap& selection, const QString& title);
-    /** @brief Whether the capture store holds @p selection with exactly these files (CaptureStore::transferHeld()).
-     * None set: no capture is saved or shared. */
-    void setCaptureSelectionCheck(std::function<bool(int, const QStringList&)> held);
+
+    /**
+     * @brief An I/Q capture selection's files as the capture store holds them, by selection id: the data file and its
+     * sidecar, their entry names, their size and time, and their device and inode (two numbers a file, 0 where the
+     * platform reports no file index), kept native so no 64-bit value goes through JavaScript.
+     */
+    struct CaptureTransferFiles {
+        QStringList paths;
+        QStringList names;
+        QList<dsd_file_identity_t> expected;
+        QList<qint64> fileIds;
+    };
+
+    /** @brief How the host reads a selection's files from the capture store (CaptureStore::transferFiles()): false for
+     * a selection it does not hold. None set: no capture is saved or shared. */
+    void setCaptureSelectionLookup(std::function<bool(int, CaptureTransferFiles*)> lookup);
 
     /**
      * @brief Hand the call recording at @p path to another app (shareSupported()), titled @p title.
@@ -1844,7 +1858,7 @@ class DecoderHost : public QObject {
     std::function<bool(int, RecordingSelectionToken*)> m_recordingSelectionCurrent;
     std::function<int(const QString&)> m_recordingHold;
     std::function<void(int)> m_recordingRelease;
-    std::function<bool(int, const QStringList&)> m_captureHeld;
+    std::function<bool(int, CaptureTransferFiles*)> m_captureLookup;
     SignInFillSink m_signInFill;
 };
 

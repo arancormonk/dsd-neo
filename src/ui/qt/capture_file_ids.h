@@ -30,13 +30,19 @@ struct CaptureFileIds {
     qint64 inode = 0;
 };
 
-/** @brief @p path's device and inode: 0, or -1 when it cannot be read. */
+/**
+ * @brief @p path's device and inode: 0, or -1 when it cannot be read. Where the platform reports no file index (native
+ * Windows: st_ino is 0 and st_dev is the drive), both are 0, so the identity is the size and time alone.
+ */
 inline int
 capture_file_ids(const QString& path, CaptureFileIds* out) {
     *out = CaptureFileIds{};
     dsd_stat_t st{};
     if (dsd_stat_path(platform_path(path).constData(), &st) != 0) {
         return -1;
+    }
+    if (st.st_ino == 0) {
+        return 0; // no file index: nothing more to tell a file by than its size and time
     }
     out->device = static_cast<qint64>(st.st_dev);
     out->inode = static_cast<qint64>(st.st_ino);
