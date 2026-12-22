@@ -313,12 +313,15 @@ object RecordingExport {
             Log.w(TAG, "could not open the document for call recordings", e)
             return if (transfer.signal.isCanceled) CANCELLED else FAILED
         }
+        val counted = CountingOutputStream(write.output, if (pair != null) pairZipLimit else Long.MAX_VALUE)
+        // A capture save that fails deletes only a document it began to write to; one it never wrote to is left as it
+        // was. A write that began and threw counts as written: what reached the document is not known.
+        if (pair != null) write.written = { counted.started }
+        // The result of a failed write: a capture pair's written document the provider would not delete is INCOMPLETE.
+        val failed = { cause: Throwable, result: Int -> unlessLeft(write.fail(cause) || pair == null, result) }
         return try {
             // Again once the provider's open (which may wait) is done, before the first recording is read.
             if (!selectionCurrent(transfer.id)) throw SelectionStaleException()
-            val counted = CountingOutputStream(write.output, if (pair != null) pairZipLimit else Long.MAX_VALUE)
-            // A capture save that has written bytes leaves none behind where the provider keeps a failed document.
-            if (pair != null) write.emptyOnFail = { counted.count > 0 }
             val written = if (zip) {
                 writeZip(counted, paths.toList(), request.names.toList(), steps, open, missing) { pair?.entryDone(it) }
             } else {
@@ -326,8 +329,7 @@ object RecordingExport {
             }
             if (written == 0) {
                 // Every recording went while the transfer ran: nothing to keep.
-                write.fail(FileNotFoundException("every recording is gone"))
-                return MISSING
+                return failed(FileNotFoundException("every recording is gone"), MISSING)
             }
             // Read again while it was written: the store may have given a path it named to another recording. Asked
             // again once the document is synced (that can wait), before it is closed as good; a capture's two files
@@ -345,24 +347,20 @@ object RecordingExport {
         } catch (e: CapturePair.Broken) {
             Log.w(TAG, "an I/Q capture file went or changed while it was saved; nothing is kept", e)
             missing += e.path
-            unlessLeft(write.fail(e), if (e.gone) MISSING else CHANGED)
+            failed(e, if (e.gone) MISSING else CHANGED)
         } catch (e: ZipTooLargeException) {
             Log.w(TAG, "an I/Q capture is too large for one ZIP without Zip64; nothing is kept", e)
-            unlessLeft(write.fail(e), TOO_LARGE)
+            failed(e, TOO_LARGE)
         } catch (e: SelectionStaleException) {
             Log.w(TAG, "call recordings were read again since they were selected; nothing is kept", e)
-            write.fail(e)
-            CHANGED
+            failed(e, CHANGED)
         } catch (e: RecordingChangedException) {
             Log.w(TAG, "a call recording changed since it was selected; nothing is kept", e)
-            write.fail(e)
             missing += e.path // the store looks at it again, so the next export takes what is there now
-            CHANGED
+            failed(e, CHANGED)
         } catch (e: Exception) {
             Log.w(TAG, "could not write call recordings into a document", e)
-            val discarded = write.fail(e)
-            val result = if (transfer.signal.isCanceled) CANCELLED else FAILED
-            if (pair != null) unlessLeft(discarded, result) else result
+            failed(e, if (transfer.signal.isCanceled) CANCELLED else FAILED)
         } catch (e: Throwable) {
             // An Error still closes the document and leaves the transfers in flight, then goes on up.
             write.fail(e)
@@ -370,7 +368,7 @@ object RecordingExport {
         }
     }
 
-    /** [result], or [INCOMPLETE] when a capture pair's failed document was not [discarded]: say what is true. */
+    /** [result], or [INCOMPLETE] when a failed capture save's written document was not [discarded]: say what is true. */
     private fun unlessLeft(discarded: Boolean, result: Int): Int = if (discarded) result else INCOMPLETE
 
     /**
@@ -517,20 +515,26 @@ object RecordingExport {
 
     /**
      * Counts what reaches the document, the length a regular file is cut back to, and refuses any write that would make
-     * it [limit] bytes or more ([ZipTooLargeException]).
+     * it [limit] bytes or more ([ZipTooLargeException]). [started] is raised before the first write to the document.
      */
     private class CountingOutputStream(private val target: OutputStream, private val limit: Long) : OutputStream() {
         var count = 0L
             private set
 
+        @Volatile
+        var started = false
+            private set
+
         override fun write(b: Int) {
             room(1)
+            started = true
             target.write(b)
             count++
         }
 
         override fun write(b: ByteArray, off: Int, len: Int) {
             room(len)
+            if (len > 0) started = true
             target.write(b, off, len)
             count += len
         }

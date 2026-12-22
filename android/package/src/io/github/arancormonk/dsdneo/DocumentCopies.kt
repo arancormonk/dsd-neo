@@ -459,12 +459,12 @@ object DocumentCopies {
         private var discarded = true
 
         /**
-         * Whether a [fail] cuts the document to nothing first: an I/Q capture save that has written bytes to it says
-         * so. Every other write (a backup, a call recording export, a capture save that wrote nothing) leaves it as
-         * the provider has it.
+         * Whether the document may hold bytes of this write, so a [fail] deletes it. An I/Q capture save answers false
+         * until its first write to the document has begun, and a document it never wrote to is left as it was; every
+         * other write (a backup, a call recording export) keeps the default and is deleted as before.
          */
         @Volatile
-        var emptyOnFail: () -> Boolean = { false }
+        var written: () -> Boolean = { true }
 
         /**
          * Run [write] on [output], which answers the bytes it wrote, then [finish]. Any failure, an Error included, is
@@ -500,23 +500,18 @@ object DocumentCopies {
         }
 
         /**
-         * Close the document with an error and delete it, best effort; once it ended, what the first call answered. A
-         * seekable document [emptyOnFail] names is cut to nothing first, so a provider that keeps it keeps no partial
-         * bytes. A
-         * Download-folder row is left to [DownloadsSave.settle], which deletes it through MediaStore: deleteDocument()
-         * cannot.
+         * Close the document with an error and delete it, best effort, unless it was never [written]; once it ended,
+         * what the first call answered. A Download-folder row is left to [DownloadsSave.settle], which deletes it
+         * through MediaStore: deleteDocument() cannot.
          *
-         * @return whether the document is gone, or is a Download-folder row its settle deletes; false when the provider
-         *     would not confirm the delete, so a file (empty where it could be cut) may be left where the user picked.
+         * @return whether no partly written document is left: it is gone, never [written], or a Download-folder row its
+         *     settle deletes; false when the provider would not confirm the delete of a written one.
          */
         fun fail(cause: Throwable): Boolean {
             if (ended) {
                 return discarded
             }
             ended = true
-            if (emptyOnFail()) {
-                emptySeekable(document)
-            }
             try {
                 document.closeWithError("the document could not be written: ${cause.javaClass.simpleName}")
             } catch (closing: IOException) {
@@ -524,6 +519,7 @@ object DocumentCopies {
             }
             discarded = when {
                 DownloadsSave.isPending(uri.toString()) -> true
+                !written() -> true
                 DocumentTransfer.isAborted -> false
                 else -> deletePartialDocument(resolver, uri)
             }
@@ -616,17 +612,6 @@ object DocumentCopies {
         } catch (e: Exception) {
             Log.w(TAG, "could not delete a partly written document", e)
             false
-        }
-    }
-
-    /** Cut a failed [document] to nothing where its descriptor is a regular file (seekable); a pipe is left alone. */
-    private fun emptySeekable(document: ParcelFileDescriptor) {
-        try {
-            if (document.statSize >= 0) {
-                Os.ftruncate(document.fileDescriptor, 0)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "could not empty a failed document", e)
         }
     }
 

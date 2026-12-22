@@ -354,7 +354,7 @@ Item {
         case 7:
             return screen.tooLargeText();
         case 8:
-            return qsTr("The capture couldn't be saved, and the file it began may still be where you picked it, empty or incomplete. Delete that file.");
+            return qsTr("The capture couldn't be saved, and the file you picked may be incomplete or gone.");
         default:
             return qsTr("The capture couldn't be saved. Try another location.");
         }

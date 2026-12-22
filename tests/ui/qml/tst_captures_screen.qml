@@ -542,7 +542,7 @@ Item {
                 {tag: "unsupported", result: 5, text: "This device can't save captures as a ZIP.", problem: true},
                 {tag: "changed", result: 6, text: "The capture changed while it was saved, so nothing was kept. Save it again.", problem: true},
                 {tag: "too large", result: 7, text: "This capture is 4 GB or more, too large for one ZIP. Share its two files instead.", problem: true},
-                {tag: "incomplete", result: 8, text: "The capture couldn't be saved, and the file it began may still be where you picked it, empty or incomplete. Delete that file.", problem: true}
+                {tag: "incomplete", result: 8, text: "The capture couldn't be saved, and the file you picked may be incomplete or gone.", problem: true}
             ];
         }
         function test_save_results(data) {
