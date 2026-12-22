@@ -3209,8 +3209,9 @@ expectation_unreadable(bool expects, qint64 expectedStopGeneration, qint64 expec
 QString
 capture_space_text(const QString& code) {
     if (code == QLatin1String("space")) {
-        return QStringLiteral("There is no longer room for this I/Q capture: it needs its limit plus 200 MB free. Free "
-                              "up some storage or choose a smaller limit, then try again.");
+        return QStringLiteral(
+            "There is no longer room for this I/Q capture: it needs its limit plus 200 MiB free. Free "
+            "up some storage or choose a smaller limit, then try again.");
     }
     if (code == QLatin1String("unknownSpace")) {
         return QStringLiteral("DSD-neo could not read how much storage is free, so it did not start the I/Q capture. "

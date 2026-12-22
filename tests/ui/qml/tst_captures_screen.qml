@@ -106,11 +106,11 @@ Item {
             fakeStore.usedBytes = 385201234;
             fakeStore.freeBytes = 12300000000;
             verify(item("capturesList").visible && !item("capturesEmpty").visible);
-            compare(item("capturesUsage").text, "385 MB · 3 captures · 12 GB free");
+            compare(item("capturesUsage").text, "367 MiB · 3 captures · 11 GiB free");
             var row = item("captureRow1");
-            verify(row.subtitle.indexOf("460.1250 MHz · 2:05 · 384 MB · Complete") === 0, row.subtitle);
+            verify(row.subtitle.indexOf("460.1250 MHz · 2:05 · 366 MiB · Complete") === 0, row.subtitle);
             compare(item("captureRow0").subtitle, "Recording", "no live measure yet: no size");
-            compare(item("captureRow2").subtitle, "0 kB · Did not start: nothing was recorded");
+            compare(item("captureRow2").subtitle, "0 KiB · Did not start: nothing was recorded");
             verify(item("capturesWhere").text.indexOf("/storage/app/files/I-Q captures") > 0);
             // Each row's own folder: one root, or both.
             fakeStore.captures = [Object.assign({}, recording, {root: "/storage/shared/I-Q captures"}),
@@ -172,9 +172,9 @@ Item {
             var row = item("captureRow0");
             fakeStore.liveBytes = 3400000;
             fakeStore.liveElapsedMs = 65000;
-            compare(row.subtitle, "3.4 MB · Recording", "no centre or length guessed for a capture not yet read");
+            compare(row.subtitle, "3.2 MiB · Recording", "no centre or length guessed for a capture not yet read");
             fakeStore.liveBytes = 5600000;
-            compare(row.subtitle, "5.6 MB · Recording");
+            compare(row.subtitle, "5.3 MiB · Recording");
             compare(item("captureRow0"), row, "the same row, updated in place");
         }
 
@@ -188,15 +188,15 @@ Item {
             fakeStore.liveBytes = 4000000;
             fakeStore.liveElapsedMs = 600000;
             fakeStore.liveLimitReached = true;
-            compare(row.subtitle, "4 MB · Limit reached: listening goes on, the file is finished when it stops");
+            compare(row.subtitle, "3.8 MiB · Limit reached: listening goes on, the file is finished when it stops");
             fakeStore.liveElapsedMs = 900000;
-            compare(row.subtitle, "4 MB · Limit reached: listening goes on, the file is finished when it stops",
+            compare(row.subtitle, "3.8 MiB · Limit reached: listening goes on, the file is finished when it stops",
                     "no timer");
             fakeStore.liveLimitReached = false;
             fakeStore.liveBytes = 2000000;
             fakeStore.liveElapsedMs = 1000;
             fakeStore.liveStalled = true;
-            compare(row.subtitle, "2 MB · No samples are being saved: the file stopped growing");
+            compare(row.subtitle, "1.9 MiB · No samples are being saved: the file stopped growing");
             compare(row.subtitleColor, Ui.Theme.alert);
         }
 
@@ -235,7 +235,7 @@ Item {
             verify(item("captureRow0").subtitle.indexOf("ended early · Complete") > 0, item("captureRow0").subtitle);
         }
 
-        // A live size that cannot be read shows no size, never 0 kB.
+        // A live size that cannot be read shows no size, never 0 KiB.
         function test_unreadable_live_size_shows_none() {
             fakeStore.captures = [recording];
             fakeStore.liveBytes = -1;
@@ -248,10 +248,10 @@ Item {
             fakeStore.captures = [recording];
             var row = item("captureRow0");
             fakeStore.liveBytes = 3400000;
-            tryVerify(function () { return row.Accessible.description.indexOf("3.4 MB") >= 0; }, 3000, row.Accessible.description);
+            tryVerify(function () { return row.Accessible.description.indexOf("3.2 MiB") >= 0; }, 3000, row.Accessible.description);
             fakeStore.liveBytes = 5600000;
-            compare(row.subtitle, "5.6 MB · Recording", "the screen is live");
-            verify(row.Accessible.description.indexOf("3.4 MB") >= 0, "the description waits for its period");
+            compare(row.subtitle, "5.3 MiB · Recording", "the screen is live");
+            verify(row.Accessible.description.indexOf("3.2 MiB") >= 0, "the description waits for its period");
             fakeStore.liveLimitBytes = 5600000;
             fakeStore.liveLimitReached = true;
             tryVerify(function () { return row.Accessible.description.indexOf("Limit reached") >= 0; }, 3000,
@@ -272,7 +272,7 @@ Item {
         function test_ended_capture_is_not_starting() {
             fakeStore.captures = [{id: "20261220-103000Z-4", startedMs: 1797762600000, centerHz: 460125000, durationMs: 0,
                                    bytes: 1200000, state: "ended", protected: true}];
-            compare(item("captureRow0").subtitle, "1.2 MB · Ended early: finished when listening stops");
+            compare(item("captureRow0").subtitle, "1.1 MiB · Ended early: finished when listening stops");
             item("captureRow0").activate();
             var action = menuAction("captureActionDelete");
             verify(!action.enabled);
@@ -297,7 +297,7 @@ Item {
         function test_final_drops_are_said() {
             fakeStore.captures = [Object.assign({}, complete, {captureDrops: 2000000, ringDrops: 3})];
             var row = item("captureRow0");
-            verify(row.subtitle.indexOf("2 MB not written · 3 input drops") > 0, row.subtitle);
+            verify(row.subtitle.indexOf("1.9 MiB not written · 3 input drops") > 0, row.subtitle);
             compare(row.subtitleColor, Ui.Theme.alert);
         }
 

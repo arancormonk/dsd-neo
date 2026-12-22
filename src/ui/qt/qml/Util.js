@@ -1154,6 +1154,22 @@ function limitText(mb) {
     return mb > 0 ? sizeText(mb * 1e6) : qsTr("No limit")
 }
 
+// Issue #940: an I/Q capture's size, in the binary units its limit is set in
+// (iqLimitText()), so a size and its limit read alike: "820 KiB", "4.2 MiB",
+// "312 MiB", "1.4 GiB". One decimal below ten of a unit, as sizeText().
+function iqSizeText(bytes) {
+    var b = Math.max(0, Number(bytes) || 0)
+    var unit = function (value, name) {
+        var digits = value < 10 && Math.round(value * 10) % 10 !== 0 ? 1 : 0
+        return fixed(value, digits) + " " + name
+    }
+    if (b < 1048576)
+        return Math.max(b > 0 ? 1 : 0, Math.round(b / 1024)) + " KiB"
+    if (b < 1073741824)
+        return unit(b / 1048576, "MiB")
+    return unit(b / 1073741824, "GiB")
+}
+
 // Issue #940: an I/Q capture limit, in MiB as the decoder takes it: "512 MiB", "1 GiB".
 function iqLimitText(mb) {
     var n = Number(mb) || 0
@@ -1164,7 +1180,7 @@ function iqLimitText(mb) {
 // options snapshot), as iqLimitText() says one of whole MiB.
 function iqLimitBytesText(bytes) {
     var b = Math.max(0, Number(bytes) || 0)
-    return b > 0 && b % 1048576 === 0 ? iqLimitText(b / 1048576) : sizeText(b)
+    return b > 0 && b % 1048576 === 0 ? iqLimitText(b / 1048576) : iqSizeText(b)
 }
 
 // A count with the locale's digit grouping: "1,204".

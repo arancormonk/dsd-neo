@@ -99,9 +99,9 @@ Item {
             parts.push(Util.playbackLengthText(row.durationMs));
         // A live size that cannot be read is unknown: none is shown, rather than the listed one.
         if (!live)
-            parts.push(Util.sizeText(row.bytes));
+            parts.push(Util.iqSizeText(row.bytes));
         else if (store.liveBytes >= 0)
-            parts.push(Util.sizeText(store.liveBytes));
+            parts.push(Util.iqSizeText(store.liveBytes));
         // Why recording ended: the limit first (it held its whole size before any later end), then the reason the
         // finished sidecar records, then the one the decoder gave in its session (kept for this run), else only that
         // it ended early.
@@ -118,7 +118,7 @@ Item {
                    : live && store.liveStalled ? qsTr("No samples are being saved: the file stopped growing")
                    : screen.stateText(row));
         if ((row.captureDrops || 0) > 0)
-            parts.push(qsTr("%1 not written").arg(Util.sizeText(row.captureDrops)));
+            parts.push(qsTr("%1 not written").arg(Util.iqSizeText(row.captureDrops)));
         if ((row.ringDrops || 0) > 0)
             parts.push(row.ringDrops === 1 ? qsTr("1 input drop") : qsTr("%1 input drops").arg(Util.countText(row.ringDrops)));
         return parts.join(" · ");
@@ -131,8 +131,8 @@ Item {
     function usageText() {
         var n = store.captureCount;
         var count = n === 1 ? qsTr("1 capture") : qsTr("%1 captures").arg(Util.countText(n));
-        var used = Util.sizeText(store.usedBytes) + " · " + count;
-        return store.freeBytes >= 0 ? Util.fill(qsTr("%1 · %2 free"), [used, Util.sizeText(store.freeBytes)]) : used;
+        var used = Util.iqSizeText(store.usedBytes) + " · " + count;
+        return store.freeBytes >= 0 ? Util.fill(qsTr("%1 · %2 free"), [used, Util.iqSizeText(store.freeBytes)]) : used;
     }
     function say(text, problem) {
         notice = text;

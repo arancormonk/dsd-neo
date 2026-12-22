@@ -4,6 +4,7 @@
 import QtQuick
 import QtTest
 import "../../../src/ui/qt/qml" as Ui
+import "../../../src/ui/qt/qml/Util.js" as Util
 
 // Issue #940: a capture belongs to one start. "Start and record I/Q" reserves
 // a folder at once and hands the capture to the saved system's ordinary start
@@ -309,6 +310,36 @@ Item {
             recorder.snapshotActive = true;
             wait(0);
             compare(recorder.phase, "idle");
+        }
+    }
+
+    // A capture's size reads in the binary units its limit is set in, so "of 1 GiB"
+    // never follows a decimal size.
+    TestCase {
+        name: "IqSizeText"
+
+        function test_iq_size_text_data() {
+            return [
+                { tag: "zero", bytes: 0, text: "0 KiB" },
+                { tag: "one byte", bytes: 1, text: "1 KiB" },
+                { tag: "kibibytes", bytes: 820 * 1024, text: "820 KiB" },
+                { tag: "one decimal below ten", bytes: 4.2 * 1048576, text: "4.2 MiB" },
+                { tag: "whole below ten", bytes: 4 * 1048576, text: "4 MiB" },
+                { tag: "mebibytes", bytes: 312 * 1048576, text: "312 MiB" },
+                { tag: "just under a gibibyte", bytes: 1073741823, text: "1024 MiB" },
+                { tag: "the 1 GiB limit", bytes: 1073741824, text: "1 GiB" },
+                { tag: "gibibytes", bytes: 1.4 * 1073741824, text: "1.4 GiB" },
+                { tag: "not a number", bytes: "x", text: "0 KiB" }
+            ]
+        }
+
+        function test_iq_size_text(data) {
+            compare(Util.iqSizeText(data.bytes), data.text)
+        }
+
+        function test_limit_bytes_use_the_same_units() {
+            compare(Util.iqLimitBytesText(1073741824), "1 GiB")
+            compare(Util.iqLimitBytesText(1500000000), "1.4 GiB")
         }
     }
 }

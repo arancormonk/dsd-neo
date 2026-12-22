@@ -620,6 +620,11 @@ test_admit() {
     const QVariantMap capture = rig.reserve(512);
     const QString path = capture.value(QStringLiteral("path")).toString();
     expect("a fresh reservation is admitted", rig.store->admit(path, 512).isEmpty());
+    /* The limit and the spare are both binary: 512 MiB plus 200 MiB is enough, a byte less is not. */
+    rig.free = (512LL + 200LL) * 1024 * 1024;
+    expect("the limit plus 200 MiB is admitted", rig.store->admit(path, 512).isEmpty());
+    rig.free = (512LL + 200LL) * 1024 * 1024 - 1;
+    expect("a byte under the limit plus 200 MiB refuses", rig.store->admit(path, 512) == QStringLiteral("space"));
     rig.free = 512LL * 1024 * 1024;
     expect("space that went meanwhile refuses", rig.store->admit(path, 512) == QStringLiteral("space"));
     rig.free = -1;

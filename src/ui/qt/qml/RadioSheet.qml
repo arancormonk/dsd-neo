@@ -60,7 +60,7 @@ ModalSheet {
             return "";
         // No length is guessed from a clock: the finished capture's own says how long it recorded.
         if (sheet.iqLimitReached)
-            return Util.fill(qsTr("Limit reached · %1"), [Util.sizeText(sheet.iqStore.liveBytes)]);
+            return Util.fill(qsTr("Limit reached · %1"), [Util.iqSizeText(sheet.iqStore.liveBytes)]);
         if (r.recording) {
             // An adopted capture's start (-1) and a size that cannot be read (-1) are unknown: left out, never guessed.
             var elapsed = sheet.iqStore ? sheet.iqStore.liveElapsedMs : -1;
@@ -68,7 +68,7 @@ ModalSheet {
             var parts = [qsTr("Recording")];
             if (elapsed >= 0)
                 parts.push(Util.playbackTimeText(elapsed));
-            parts.push(bytes >= 0 ? Util.fill(qsTr("%1 of %2"), [Util.sizeText(bytes), r.limitText])
+            parts.push(bytes >= 0 ? Util.fill(qsTr("%1 of %2"), [Util.iqSizeText(bytes), r.limitText])
                                   : Util.fill(qsTr("limit %1"), [r.limitText]));
             return parts.join(" · ");
         }

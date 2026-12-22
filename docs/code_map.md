@@ -23839,7 +23839,7 @@ Qt Quick frontend (`src/ui/qt`):
     Every other filesystem step runs on the store's worker thread (a listing a later one replaced is skipped before it
     scans), except `admit()`, the last check `SessionArgsBuilder::startRecording()` runs on the finished argv just before the host (the
     route is checked before the build; a refusal ends the unstarted recording session the build began) (one folder read and one
-    `dsd_path_free_bytes()`): the reserved folder still empty and the limit plus `kSpareBytes` (200 MB) free.
+    `dsd_path_free_bytes()`): the reserved folder still empty and the limit plus `kSpareBytes` (200 MiB) free.
   - Classification: a folder's files must be regular siblings, no link, in a real folder directly inside its root;
     `dsd_app_iq_capture_inspect()` then reads the sidecar up to `DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES`, refuses an
     ambiguous `data_file` (a second key, an escaped key, another name) and asks the replay reader: complete only when

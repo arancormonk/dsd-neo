@@ -96,16 +96,16 @@ Item {
             fakeRecorder.recording = true;
             fakeStore.liveBytes = 45600000;
             fakeStore.liveElapsedMs = 83000;
-            compare(status().text, "Recording · 1:23 · 46 MB of 1 GiB");
+            compare(status().text, "Recording · 1:23 · 43 MiB of 1 GiB");
             fakeStore.liveBytes = -1;
-            compare(status().text, "Recording · 1:23 · limit 1 GiB", "an unreadable size is none, never 0 kB");
+            compare(status().text, "Recording · 1:23 · limit 1 GiB", "an unreadable size is none, never 0 KiB");
             fakeStore.liveBytes = 45600000;
             verify(note().visible);
             compare(note().text, "Stop listening to finish the capture.");
             fakeStore.liveBytes = 1073741824;
             fakeStore.liveElapsedMs = 600000;
             fakeStore.liveLimitReached = true;
-            compare(status().text, "Limit reached · 1.1 GB", "no length guessed from a clock");
+            compare(status().text, "Limit reached · 1 GiB", "no length guessed from a clock");
             compare(note().text, "The capture reached its 1 GiB limit and saves no more. Listening goes on; stop listening to finish the file.");
         }
 
@@ -117,9 +117,9 @@ Item {
             fakeRecorder.limitText = "2 GiB";
             fakeStore.liveBytes = 2000000;
             fakeStore.liveElapsedMs = 5000;
-            compare(status().text, "Recording · 0:05 · 2 MB of 2 GiB");
+            compare(status().text, "Recording · 0:05 · 1.9 MiB of 2 GiB");
             fakeStore.liveElapsedMs = -1;
-            compare(status().text, "Recording · 2 MB of 2 GiB", "an adopted capture's unknown start: no time");
+            compare(status().text, "Recording · 1.9 MiB of 2 GiB", "an adopted capture's unknown start: no time");
             fakeStore.liveBytes = 1073741824;
             verify(note().text.indexOf("limit") < 0, "below the live limit (the store's own test)");
         }

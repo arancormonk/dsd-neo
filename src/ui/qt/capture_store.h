@@ -94,7 +94,7 @@ class CaptureStore : public QObject {
     /** The folder an earlier build made: listed and deletable, never written. */
     static constexpr const char* kLegacyFolder = "I-Q captures";
     /** What a capture must leave free beyond its limit. */
-    static constexpr qint64 kSpareBytes = 200LL * 1000 * 1000;
+    static constexpr qint64 kSpareBytes = 200LL * 1024 * 1024;
     static constexpr qint64 kBytesPerMib = 1024LL * 1024;
     static constexpr int kProgressIntervalMs = 1000;
     /** How long a live file may stay the same size before it is said to save nothing. */
