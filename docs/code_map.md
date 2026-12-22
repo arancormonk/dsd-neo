@@ -23948,11 +23948,13 @@ Qt Quick frontend (`src/ui/qt`):
     name's `lstat()` must equal the baseline, and no read may pass its size; both names are checked again before
     `finish()`, after the sync and in `DownloadsSave.settle()`'s `stillWanted`, and the cancel is asked after those
     checks, last before the close and before a row is published. Any break is MISSING or CHANGED for the whole save.
-    A failed capture save deletes the document only once its first write to it has begun (`DocumentWrite.written`,
-    the counting stream's `started`, raised before the write, so a write that threw counts); one it never wrote to is
-    left as it was, with the ordinary result. A written document whose delete the provider will not confirm makes the
-    result INCOMPLETE (`DocumentWrite.fail()` answers; the store lists again). Backups and call recording exports
-    keep the default (`written` true): deleted on any failure, as before. The counting stream stops
+    A capture save that fails before `beginWrite()` opens the document leaves it as it was, with the ordinary result;
+    once it is open ("wt" may have cut it) the document counts as written, and a failure deletes it. A delete the
+    provider will not confirm makes the result INCOMPLETE (`DocumentWrite.fail()` answers; the store lists again).
+    Backups and call recording exports are deleted on any failure, as before. A pair check that fails keeps its
+    reason: `openBoth()` and `verifyBoth()` look at both files and a file gone wins over one changed, and the check
+    at a Download-folder row's publication (`stands()`) keeps what it found (`broken`), so `settled()` answers MISSING
+    or CHANGED with that file named. The counting stream stops
     the ZIP before it reaches `pairZipLimit` (`ZIP64_BYTES`): TOO_LARGE. Documented limit: a file rewritten in place
     with the same size and time and restored before its last check is not detected; no content is hashed. A save that
     ends well reads the free space again (`CaptureStore::sampleFree()`).

@@ -510,6 +510,35 @@ private fun aFailureAfterTheOpenCountsTheDocumentAsWritten() {
     check(recordingsUri in provider.deleted) { "a recording export's failed document is deleted" }
 }
 
+/**
+ * A file gone wins over one changed, whichever is looked at first: at the start (the document is never opened) and
+ * at the check before the document is kept.
+ */
+private fun aGoneFileWinsOverAChangedOne() {
+    val provider = Provider()
+    val capture = Capture()
+    capture.data.appendBytes(byteArrayOf(1))
+    check(capture.sidecar.delete()) { "the sidecar is removed" }
+    val uri = provider.add()
+    val answer = save(provider, capture, uri)
+    check(answer.toList() == listOf(RecordingExport.MISSING.toString(), capture.sidecar.path)) { "at the start: ${answer.toList()}" }
+    check(provider.calls.none { it.endsWith(uri) }) { "the document is never opened" }
+
+    val late = Capture()
+    val kept = provider.add()
+    Os.fsyncHook = {
+        Files.setLastModifiedTime(late.data.toPath(), FileTime.fromMillis(late.data.lastModified() + 5_000))
+        late.sidecar.delete()
+    }
+    val after = try {
+        save(provider, late, kept)
+    } finally {
+        Os.fsyncHook = {}
+    }
+    check(after.toList() == listOf(RecordingExport.MISSING.toString(), late.sidecar.path)) { "before the document is kept: ${after.toList()}" }
+    checkNothingKept(provider, kept, "a file gone before the document is kept")
+}
+
 /** A first write to the document that throws counts as written: the document is deleted, or the save says it is left. */
 private fun aFirstWriteThatFailsCountsAsWritten() {
     for (refuses in listOf(false, true)) {
@@ -627,6 +656,7 @@ fun main() {
         aRewriteBeforeTheEntryIsCaught()
         aFailedSaveThatCannotBeRemovedSaysSo()
         aFailureAfterTheOpenCountsTheDocumentAsWritten()
+        aGoneFileWinsOverAChangedOne()
         aFirstWriteThatFailsCountsAsWritten()
         theZipStopsBeforeItWouldNeedZip64()
         aCancelledTransferLeavesTheNextCaptureSaveAlone()

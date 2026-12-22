@@ -60,10 +60,11 @@ internal class CapturePair(private val paths: List<String>, private val selected
     }
 
     /**
-     * Open both files before either is read, each the file selected: [Broken] at the first that is gone or is not. The
-     * baseline is the checked fstat() of each, nothing read later.
+     * Open both files before either is read, each the file selected: [Broken] when one is gone or is not, a file gone
+     * first (both are looked at). The baseline is the checked fstat() of each, nothing read later.
      */
     fun openBoth() {
+        var changed: Broken? = null
         for ((index, path) in paths.withIndex()) {
             val want = selected[index]
             when (val result = RecordingDescriptor.open(path, want.size, want.seconds, want.nanos)) {
@@ -72,13 +73,14 @@ internal class CapturePair(private val paths: List<String>, private val selected
                     // The file the capture store inspected, never one put in its place since with the same size and
                     // time: its device and inode too.
                     if (result.stat.st_dev != want.device || result.stat.st_ino != want.inode) {
-                        throw Broken(path, gone = false)
+                        changed = changed ?: Broken(path, gone = false)
                     }
                 }
                 RecordingDescriptor.Result.Gone -> throw Broken(path, gone = true)
-                RecordingDescriptor.Result.Changed -> throw Broken(path, gone = false)
+                RecordingDescriptor.Result.Changed -> changed = changed ?: Broken(path, gone = false)
             }
         }
+        changed?.let { throw it }
     }
 
     /**
@@ -118,18 +120,31 @@ internal class CapturePair(private val paths: List<String>, private val selected
         checkName(path, entry)
     }
 
-    /** Both names still lead to the baseline's files, unchanged: [Broken] at the first that does not. */
+    /** Both names still lead to the baseline's files, unchanged: [Broken] otherwise, a file gone first. */
     fun verifyBoth() {
+        var changed: Broken? = null
         for ((index, path) in paths.withIndex()) {
-            checkName(path, opened[index] ?: throw Broken(path, gone = false))
+            try {
+                checkName(path, opened[index] ?: throw Broken(path, gone = false))
+            } catch (e: Broken) {
+                if (e.gone) throw e
+                changed = changed ?: e
+            }
         }
+        changed?.let { throw it }
     }
 
-    /** [verifyBoth] as a yes or no, for a check that cannot throw. */
+    /** What a [stands] that failed found: a file gone wins over one changed. Null while every check stood. */
+    @Volatile
+    var broken: Broken? = null
+        private set
+
+    /** [verifyBoth] as a yes or no, for a check that cannot throw; what failed is kept in [broken]. */
     fun stands(): Boolean = try {
         verifyBoth()
         true
     } catch (e: Broken) {
+        if (broken?.gone != true) broken = e
         false
     }
 

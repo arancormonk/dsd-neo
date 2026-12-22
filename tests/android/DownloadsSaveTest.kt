@@ -359,6 +359,29 @@ private fun aCapturePairChangedBeforePublicationIsNotPublished() {
     } finally {
         Os.lstatHook = {}
     }
+
+    // At the publication's checks on the worker, the data file is written to and the sidecar removed: missing, the
+    // sidecar named, never changed (a file gone wins).
+    var gone = false
+    Os.lstatHook = { path ->
+        if (Thread.currentThread() === worker && path == data.path && !gone) {
+            gone = true
+            data.appendBytes(byteArrayOf(1))
+            sidecar.delete()
+        }
+    }
+    try {
+        val lost = row("lost.zip")
+        val answer = save(lost)
+        check(gone) { "the sidecar went at the publication" }
+        check(answer.toList() == listOf(RecordingExport.MISSING.toString(), sidecar.path)) {
+            "a pair with a file gone at its publication is missing: ${answer.toList()}"
+        }
+        drainWorker()
+        check(deleted(lost) && "update $lost" !in rows.callsFor(lost)) { "and its row is not published" }
+    } finally {
+        Os.lstatHook = {}
+    }
 }
 
 /** RecordingExport.transfer() publishes a row it wrote, and deletes it at every other exit. */

@@ -197,7 +197,7 @@ object RecordingExport {
                 }
             } finally {
                 // Still the current transfer, so a cancel reaches the publication.
-                result = settled(resolver, transfer, uriText, result, pair)
+                result = settled(resolver, transfer, uriText, result, pair, missing)
             }
         } finally {
             pair?.close()
@@ -243,8 +243,8 @@ object RecordingExport {
 
     /**
      * [result] once the document was settled: a written row that does not stand is cancelled or failed, or changed when
-     * the selection stopped standing (or a capture pair's files changed) before its publication (asked on
-     * DownloadsSave's worker right before it).
+     * the selection stopped standing before its publication (asked on DownloadsSave's worker right before it); a
+     * capture pair whose check there failed is missing or changed as that check found, its file named in [missing].
      */
     private fun settled(
         resolver: ContentResolver,
@@ -252,15 +252,21 @@ object RecordingExport {
         uriText: String,
         result: Int,
         pair: CapturePair?,
+        missing: MutableList<String>,
     ): Int {
         // A capture pair's cancel is asked last, after its files' checks, right before the row is published.
         val current = {
             selectionCurrent(transfer.id) && (pair == null || (pair.stands() && !transfer.signal.isCanceled))
         }
         val stands = DownloadsSave.settle(resolver, uriText, result == DONE, transfer.signal, current)
+        val broken = pair?.broken
         return when {
             result != DONE || stands -> result
             transfer.signal.isCanceled -> CANCELLED
+            broken != null -> {
+                missing += broken.path
+                if (broken.gone) MISSING else CHANGED
+            }
             !current() -> CHANGED
             else -> FAILED
         }
