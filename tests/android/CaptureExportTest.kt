@@ -13,7 +13,6 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.RandomAccessFile
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.FileTime
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -103,7 +102,7 @@ private fun replaceInPlace(file: File) {
     val other = File(file.parentFile, "${file.name}.new")
     other.writeBytes(file.readBytes())
     Files.setLastModifiedTime(other.toPath(), time)
-    Files.move(other.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    Os.replaceFile(other, file)
     check(Files.getLastModifiedTime(file.toPath()) == time) { "the replacement keeps the time" }
 }
 
