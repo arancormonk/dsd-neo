@@ -523,7 +523,11 @@ Item {
             fakeHost.recordingTransferBytes = 120000000;
             var panel = item("capturesSaveProgress");
             verify(panel.visible);
-            compare(item("capturesSaveText").text, "Saving… 120 MB of 384 MB");
+            // In the binary units the capture limit and the list use, never decimal MB.
+            compare(item("capturesSaveText").text, "Saving… 114 MiB of 366 MiB");
+            fakeHost.recordingTransferTotalBytes = 3 * 1073741824;
+            fakeHost.recordingTransferBytes = 1073741824 + 536870912;
+            compare(item("capturesSaveText").text, "Saving… 1.5 GiB of 3 GiB");
             var cancel = item("capturesCancelSave");
             compare(cancel.text, "Cancel save");
             cancel.activate();
@@ -544,7 +548,7 @@ Item {
                 {tag: "busy", result: 4, text: "Another save or export is running. Try again when it finishes.", problem: true},
                 {tag: "unsupported", result: 5, text: "This device can't save captures as a ZIP.", problem: true},
                 {tag: "changed", result: 6, text: "The capture changed while it was saved, so nothing was kept. Save it again.", problem: true},
-                {tag: "too large", result: 7, text: "This capture is 4 GB or more, too large for one ZIP. Share its two files instead.", problem: true},
+                {tag: "too large", result: 7, text: "This capture is 4 GiB or more, too large for one ZIP. Share its two files instead.", problem: true},
                 {tag: "incomplete", result: 8, text: "The capture couldn't be saved, and the file you picked may be incomplete or gone.", problem: true}
             ];
         }
@@ -624,7 +628,7 @@ Item {
 
         function test_save_refused_before_the_picker_data() {
             return [
-                {tag: "too large", error: "tooLarge", text: "This capture is 4 GB or more, too large for one ZIP. Share its two files instead."},
+                {tag: "too large", error: "tooLarge", text: "This capture is 4 GiB or more, too large for one ZIP. Share its two files instead."},
                 {tag: "protected", error: "protected", text: "That capture is in use: a start is about to record into it."},
                 {tag: "changed", error: "changed", text: "That capture changed since the list was read. Try again."},
                 {tag: "missing", error: "missing", text: "That capture is gone already."},

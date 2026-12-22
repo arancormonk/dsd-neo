@@ -340,7 +340,7 @@ Item {
         }
     }
     function tooLargeText() {
-        return qsTr("This capture is 4 GB or more, too large for one ZIP. Share its two files instead.");
+        return qsTr("This capture is 4 GiB or more, too large for one ZIP. Share its two files instead.");
     }
     // The ZIP is named for the capture's own files: dsdneo_<date>_<time>Z.zip.
     function zipName(selection) {
@@ -602,7 +602,7 @@ Item {
                         objectName: "capturesSaveText"
                         step: String(screen.saving)
                         width: parent.width
-                        text: screen.host && screen.host.recordingTransferTotalBytes > 0 ? Util.fill(qsTr("Saving… %1 of %2"), [Util.sizeText(screen.host.recordingTransferBytes), Util.sizeText(screen.host.recordingTransferTotalBytes)]) : qsTr("Saving…")
+                        text: screen.host && screen.host.recordingTransferTotalBytes > 0 ? Util.fill(qsTr("Saving… %1 of %2"), [Util.iqSizeText(screen.host.recordingTransferBytes), Util.iqSizeText(screen.host.recordingTransferTotalBytes)]) : qsTr("Saving…")
                         wrapMode: Text.Wrap
                         font.family: Theme.sans
                         font.pixelSize: Theme.fontSize(15)

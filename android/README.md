@@ -1336,7 +1336,7 @@ A complete capture's row also offers:
   checked again before and after each is copied and before the ZIP is kept: if either is gone, replaced, changed or
   cut short, the save fails. Saving over an existing file replaces it, and if the save fails that file may be
   incomplete or gone. A file rewritten in place, keeping its size and time, and put back before its last check is not
-  told apart, as file contents are not compared. A capture whose ZIP would be 4 GB or more is not saved (share its
+  told apart, as file contents are not compared. A capture whose ZIP would be 4 GiB or more is not saved (share its
   files instead). One save or export runs at a time, call recordings' included: Save says so instead of asking where.
   A save that ends while the screen is closed is said on Settings → Manage I/Q captures until you open the screen
   again.
