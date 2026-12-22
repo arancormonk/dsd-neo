@@ -17,7 +17,6 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/state.h>
-#include <dsd-neo/dsp/costas.h>
 #include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
@@ -126,8 +125,6 @@ config_snapshot_equals_block_a(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(auto_ppm_snr_db);
     CONFIG_EQ_FIELD(auto_ppm_pwr_db);
     CONFIG_EQ_FIELD(auto_ppm_zerolock_ppm);
-    CONFIG_EQ_FIELD(costas_loop_bw);
-    CONFIG_EQ_FIELD(costas_damping);
     CONFIG_EQ_FIELD(dmr_t3_step_hz);
     CONFIG_EQ_FIELD(dmr_t3_cc_freq_hz);
     CONFIG_EQ_FIELD(dmr_t3_cc_lcn);
@@ -286,8 +283,6 @@ config_snapshot_equals_block_d(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(resamp_is_set);
     CONFIG_EQ_FIELD(resamp_disable);
     CONFIG_EQ_FIELD(resamp_target_hz);
-    CONFIG_EQ_FIELD(costas_bw_is_set);
-    CONFIG_EQ_FIELD(costas_damping_is_set);
     CONFIG_EQ_FIELD(ted_gain_is_set);
     CONFIG_EQ_FIELD(ted_gain);
     CONFIG_EQ_FIELD(deemph_is_set);
@@ -1260,22 +1255,6 @@ config_init_resamp(dsdneoRuntimeConfig& c) {
 }
 
 static void
-config_init_costas(dsdneoRuntimeConfig& c) {
-    /* CQPSK Costas loop (carrier recovery) using GNU Radio control loop */
-    const dsd_env_value cbw_value("DSD_NEO_COSTAS_BW");
-    const char* cbw = cbw_value.c_str();
-    const dsd_env_value cdp_value("DSD_NEO_COSTAS_DAMPING");
-    const char* cdp = cdp_value.c_str();
-    /* Set only by a number the reader takes: a refused one (nan, inf, junk) keeps the default, as every other numeric
-       environment reader does (issue #1037), never an explicit 0. */
-    double v = 0.0;
-    c.costas_bw_is_set = env_parse_double_strict(cbw, &v) ? 1 : 0;
-    c.costas_loop_bw = c.costas_bw_is_set ? v : dsd_neo_costas_default_loop_bw();
-    c.costas_damping_is_set = env_parse_double_strict(cdp, &v) ? 1 : 0;
-    c.costas_damping = c.costas_damping_is_set ? v : dsd_neo_costas_default_damping();
-}
-
-static void
 config_init_ted(dsdneoRuntimeConfig& c) {
     /* CQPSK/OP25 Gardner timing gain, in the range the setter allows (rtl_stream_set_ted_gain(): 0.01..0.5), so a
        startup value can neither freeze the loop nor drive it past what any control sets. A value that is not a finite
@@ -1289,12 +1268,6 @@ config_init_ted(dsdneoRuntimeConfig& c) {
     } else {
         c.ted_gain = 0.05f;
     }
-}
-
-static void
-config_init_costas_ted(dsdneoRuntimeConfig& c) {
-    config_init_costas(c);
-    config_init_ted(c);
 }
 
 static void
@@ -1496,7 +1469,7 @@ config_read_environment(dsdneoRuntimeConfig& c) {
     config_init_tuner_autogain(c);
     config_init_auto_ppm(c);
     config_init_resamp(c);
-    config_init_costas_ted(c);
+    config_init_ted(c);
     config_init_deemph_audio(c);
     config_init_frontend_and_retune(c);
     config_init_tcpin_window_pdu_snr(c);

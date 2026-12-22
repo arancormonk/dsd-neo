@@ -198,10 +198,6 @@ typedef struct dsdneoRuntimeConfig {
     double auto_ppm_pwr_db;
     double auto_ppm_zerolock_ppm;
 
-    /* CQPSK Costas loop (carrier recovery) */
-    double costas_loop_bw;
-    double costas_damping;
-
     /* DMR TIII tools (one-shot LCN calculator) */
     long dmr_t3_step_hz;
     long dmr_t3_cc_freq_hz;
@@ -391,10 +387,6 @@ typedef struct dsdneoRuntimeConfig {
     int resamp_is_set;    /* env seen */
     int resamp_disable;   /* env explicitly disables */
     int resamp_target_hz; /* >0 when enabled */
-
-    /* CQPSK Costas loop (carrier recovery) */
-    int costas_bw_is_set;
-    int costas_damping_is_set;
 
     /* CQPSK Gardner timing recovery */
     int ted_gain_is_set;

@@ -10320,6 +10320,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   recovery, CQPSK helpers
   (matched/RRC), and SIMD helpers; exposes runtime-tunable parameters consumed by the UI
 - Build files: `src/dsp/CMakeLists.txt`
+- CQPSK Costas loop (`op25_costas_loop_cc()`, `costas.cpp`): its parameters are fixed and owned here, OP25's loop
+  bandwidth 0.008, damping sqrt(2)/2 and frequency limits +-1.0 rad/symbol, set by `costas_init_if_needed()` on the
+  first update after a reset. Nothing configures them: a stream open and a family switch restart the loop
+  (`initialized = 0`), and a retune or an SPS change clears its phase, frequency and error terms.
 - Symbol capture input (`-i file.bin`, `dsd_symbol.c`): `dsd_symbol_replay_check_header()` (`<dsd-neo/dsp/symbol.h>`)
   is the one header probe. It reads a `DSDNSYM2` header or finds a headerless capture once per opened stream, keeping
   the result in `dsd_state::symbol_replay_format` (`symbol_replay_header_checked`, cleared by every open), and refuses

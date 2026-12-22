@@ -694,6 +694,11 @@ gardner_update_loop(gardner_loop_context_t* ctx, const ted_state_t* ted, float s
     ctx->mu += ctx->omega + ctx->gain_mu * symbol_error;
 }
 
+/* The loop's fixed parameters, OP25's (costas_loop_cc_impl, built by p25_demodulator_dev.py as
+   costas_loop_cc(0.008, 4, TWO_PI/4)): loop bandwidth 0.008 ("costas_alpha" there, which is the bandwidth, not the
+   gain), critical damping sqrt(2)/2, and the frequency held to +-1.0 rad/symbol. The gains follow costas_loop_cc_impl's
+   update_gains(), the formula of GNU Radio's control_loop:
+     denom = 1 + 2*damping*loop_bw + loop_bw^2, alpha = 4*damping*loop_bw / denom, beta = 4*loop_bw^2 / denom */
 static inline void
 costas_init_if_needed(dsd_costas_loop_state_t* c) {
     if (c->initialized) {
@@ -706,8 +711,6 @@ costas_init_if_needed(dsd_costas_loop_state_t* c) {
     c->beta = (4.0f * loop_bw * loop_bw) / denom;
     c->max_freq = 1.0f;
     c->min_freq = -1.0f;
-    c->damping = damping;
-    c->loop_bw = loop_bw;
     c->initialized = 1;
 }
 
@@ -1274,15 +1277,7 @@ costas_run_loop(costas_loop_context_t* ctx, float* iq, int pairs, dsd_tetra_ul_t
  *     4. Phase limiting to ±π/2
  *   Output: Carrier-corrected differential phasors
  *
- * Loop parameters from OP25:
- *   loop_bw = 0.008 (from p25_demodulator_dev.py line 59: _def_costas_alpha)
- *   damping = sqrt(2)/2 (critically damped)
- *   max_phase = π/2 (from p25_demodulator_dev.py line 405: TWO_PI/4)
- *
- * The update_gains() formula from costas_loop_cc_impl.cc:162-167:
- *   denom = 1.0 + 2.0*damping*loop_bw + loop_bw*loop_bw
- *   alpha = (4*damping*loop_bw) / denom
- *   beta = (4*loop_bw*loop_bw) / denom
+ * The loop parameters are OP25's, fixed (costas_init_if_needed()).
  */
 extern "C" void
 op25_costas_loop_cc(struct demod_state* d) {

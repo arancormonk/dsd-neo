@@ -127,12 +127,6 @@ test_basic_passthrough(void) {
     s->cqpsk_diff_prev_r = 1.0f;
     s->cqpsk_diff_prev_j = 0.0f;
 
-    /* Set up Costas parameters (OP25 defaults) */
-    s->costas_state.alpha = 0.04f;
-    s->costas_state.beta = 0.125f * 0.04f * 0.04f;
-    s->costas_state.max_freq = 0.628f;
-    s->costas_state.initialized = 0;
-
     run_cqpsk_chain(s);
 
     /* Check that output was produced (decimated by ~sps) */
@@ -173,15 +167,16 @@ test_basic_passthrough(void) {
 }
 
 /*
- * Test: Costas loop tracks frequency offset.
+ * Test: Costas loop takes up a carrier offset.
  *
- * Feed symbols with a constant CFO and verify the loop's frequency estimate
- * moves away from zero.
+ * After the differential detector a constant carrier offset is a constant rotation per symbol, so the loop locks by
+ * its phase: the output settles on the 45 degree diagonal, the phase holds the rotation less a quarter of pi, and the
+ * frequency integrator returns to about zero.
  */
 static int
 test_cfo_tracking(void) {
     const int sps = 5;
-    const int n_syms = 128;
+    const int n_syms = 512;
     const int pairs = n_syms * sps;
     float* buf = (float*)malloc((size_t)pairs * 2 * sizeof(float));
     if (!buf) {
@@ -190,7 +185,7 @@ test_cfo_tracking(void) {
     }
 
     /* Generate symbols with CFO (phase ramps linearly) */
-    double dtheta = (2.0 * M_PI) / 200.0; /* ~30 Hz CFO at 24kHz */
+    double dtheta = (2.0 * M_PI) / 200.0; /* 120 Hz at 24 kHz: 0.157 rad (9 degrees) per 5-sample symbol */
     double ph = 0.0;
     const double r = 0.5;
     for (int k = 0; k < pairs; k++) {
@@ -213,20 +208,27 @@ test_cfo_tracking(void) {
     s->cqpsk_diff_prev_r = 1.0f;
     s->cqpsk_diff_prev_j = 0.0f;
 
-    s->costas_state.alpha = 0.04f;
-    s->costas_state.beta = 0.125f * 0.04f * 0.04f;
-    s->costas_state.max_freq = 0.628f;
-    s->costas_state.initialized = 0;
-
     run_cqpsk_chain(s);
 
-    /* With CFO, loop should track and develop non-zero freq */
-    float freq_mag = fabsf(s->costas_state.freq);
-    /* Expect some frequency tracking (>0.001 rad/sample) */
-    if (freq_mag < 0.0001f) {
-        /* This is acceptable - with OP25's slow loop, small CFO may not
-         * develop much freq correction in 128 symbols. Just warn. */
-        DSD_FPRINTF(stderr, "CFO: freq correction is small (freq=%f), may need more symbols\n", s->costas_state.freq);
+    const double rotation = dtheta * (double)sps;
+    const double want_phase = rotation - M_PI / 4.0;
+    /* The chain's output: the Gardner block writes its symbols to its own buffer. */
+    const float* out = s->lowpassed;
+    const int out_pairs = s->lp_len / 2;
+    const double out_angle =
+        (out_pairs > 0) ? atan2((double)out[(size_t)out_pairs * 2 - 1], (double)out[(size_t)out_pairs * 2 - 2]) : 0.0;
+    /* Each check passes only on a finite value inside its tolerance: a NaN fails. */
+    if (out_pairs < n_syms / 2 || !stored_floats_are_finite(out, (size_t)out_pairs * 2)
+        || !stored_float_is_finite(&s->costas_state.phase) || !stored_float_is_finite(&s->costas_state.freq)
+        || !(std::fabs(out_angle - M_PI / 4.0) <= 3.0 * M_PI / 180.0)
+        || !(std::fabs((double)s->costas_state.phase - want_phase) <= 0.05)
+        || !(std::fabs((double)s->costas_state.freq) <= 0.002)) {
+        DSD_FPRINTF(stderr,
+                    "CFO: out_pairs=%d out angle %.4f rad (want %.4f) phase %.4f (want %.4f) freq %.6f (want ~0)\n",
+                    out_pairs, out_angle, M_PI / 4.0, s->costas_state.phase, want_phase, s->costas_state.freq);
+        free(buf);
+        dsd_neo_aligned_free(s);
+        return 1;
     }
 
     free(buf);
@@ -255,7 +257,21 @@ test_disabled_when_not_cqpsk(void) {
     s->lowpassed = buf;
     s->lp_len = 100;
 
-    run_cqpsk_chain(s);
+    /* The blocks' own guards, not run_cqpsk_chain()'s. The Gardner block writes to its own buffer and then makes it
+       the active one, so each block must leave the active buffer, its length and the loops' state alone. */
+    op25_gardner_cc(s);
+    if (s->lowpassed != buf || s->lp_len != 100 || s->ted_state.sps != 0 || s->ted_state.twice_sps != 0) {
+        DSD_FPRINTF(stderr, "DISABLED: the Gardner block ran with cqpsk_enable=0 (lp_len=%d)\n", s->lp_len);
+        dsd_neo_aligned_free(s);
+        return 1;
+    }
+    op25_costas_loop_cc(s);
+    if (s->lowpassed != buf || s->lp_len != 100 || s->costas_state.initialized != 0) {
+        DSD_FPRINTF(stderr, "DISABLED: the Costas loop ran with cqpsk_enable=0 (lp_len=%d initialized=%d)\n", s->lp_len,
+                    s->costas_state.initialized);
+        dsd_neo_aligned_free(s);
+        return 1;
+    }
 
     /* Buffer should be unchanged when disabled */
     for (int i = 0; i < 100; i++) {
@@ -389,6 +405,63 @@ test_costas_normalizes_reliable_magnitude(void) {
 
     dsd_neo_aligned_free(s);
     return 0;
+}
+
+/*
+ * Test: the loop's first update sets OP25's parameters, whatever the state held before it: GNU Radio control_loop gains
+ * at loop bandwidth 0.008 and damping sqrt(2)/2, and the frequency held to +-1.0 rad/symbol (issue #1060). An
+ * off-diagonal phasor gives a nonzero error, and the loop moves by those gains.
+ */
+static int
+test_costas_first_update_sets_op25_parameters(void) {
+    const float angle = 0.6f; /* 34 degrees: 11 below the diagonal */
+    static float buf[2];
+    buf[0] = cosf(angle);
+    buf[1] = sinf(angle);
+    demod_state* s = alloc_state();
+    if (!s) {
+        DSD_FPRINTF(stderr, "alloc failed\n");
+        return 1;
+    }
+    s->lowpassed = buf;
+    s->lp_len = 2;
+    s->cqpsk_enable = 1;
+    s->costas_state.alpha = 0.04f;
+    s->costas_state.beta = 0.0002f;
+    s->costas_state.max_freq = 0.628f;
+    s->costas_state.min_freq = -0.628f;
+
+    op25_costas_loop_cc(s);
+
+    const double loop_bw = 0.008;
+    const double damping = std::sqrt(2.0) / 2.0;
+    const double denom = 1.0 + 2.0 * damping * loop_bw + loop_bw * loop_bw;
+    const double alpha = 4.0 * damping * loop_bw / denom;
+    const double beta = 4.0 * loop_bw * loop_bw / denom;
+    const dsd_costas_loop_state_t* c = &s->costas_state;
+    const double error = (double)c->error;
+    const double want_freq = beta * error;
+    const double want_phase = want_freq + alpha * error;
+    int rc = 0;
+    /* Each check passes only on a finite value inside its tolerance: a NaN fails. */
+    const float* const fields[] = {&c->alpha, &c->beta, &c->max_freq, &c->min_freq, &c->error, &c->freq, &c->phase};
+    int finite = 1;
+    for (const float* f : fields) {
+        finite &= stored_float_is_finite(f);
+    }
+    if (!c->initialized || !finite || !(std::fabs((double)c->alpha - alpha) <= 1e-7)
+        || !(std::fabs((double)c->beta - beta) <= 1e-9) || !(std::fabs((double)c->max_freq - 1.0) <= 1e-9)
+        || !(std::fabs((double)c->min_freq + 1.0) <= 1e-9) || !(std::fabs(error) > 1e-3)
+        || !(std::fabs((double)c->freq - want_freq) <= 1e-9) || !(std::fabs((double)c->phase - want_phase) <= 1e-7)) {
+        DSD_FPRINTF(stderr,
+                    "COSTAS INIT: initialized=%d alpha=%.9g beta=%.9g limits=(%g,%g) error=%.9g freq=%.9g phase=%.9g "
+                    "want alpha %.9g beta %.9g (-1,1) freq %.9g phase %.9g\n",
+                    c->initialized, c->alpha, c->beta, c->min_freq, c->max_freq, c->error, c->freq, c->phase, alpha,
+                    beta, want_freq, want_phase);
+        rc = 1;
+    }
+    dsd_neo_aligned_free(s);
+    return rc;
 }
 
 /*
@@ -652,11 +725,6 @@ test_ted_initialization(void) {
     s->ted_gain = 0.025f;
     s->cqpsk_diff_prev_r = 1.0f;
     s->cqpsk_diff_prev_j = 0.0f;
-
-    s->costas_state.alpha = 0.04f;
-    s->costas_state.beta = 0.0002f;
-    s->costas_state.max_freq = 0.628f;
-    s->costas_state.initialized = 0;
 
     /* TED state should be zero-initialized */
     if (s->ted_state.omega != 0.0f) {
@@ -1891,6 +1959,9 @@ main(void) {
         return 1;
     }
     if (test_costas_normalizes_reliable_magnitude() != 0) {
+        return 1;
+    }
+    if (test_costas_first_update_sets_op25_parameters() != 0) {
         return 1;
     }
     if (test_costas_deep_fade_does_not_boost_or_train() != 0) {

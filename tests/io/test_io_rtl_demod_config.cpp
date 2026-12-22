@@ -11,6 +11,7 @@
 #include <cstring>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/dsp/costas.h>
 #include <dsd-neo/dsp/demod_pipeline.h>
 #include <dsd-neo/dsp/demod_state.h>
 #include <dsd-neo/dsp/fsk_modem.h>
@@ -2220,6 +2221,102 @@ expect_tetra_open_publishes_tetra_width(void) {
     return rc;
 }
 
+/* A float's finiteness read from its stored bits: a fast-math build may fold std::isfinite() to true. */
+static int
+stored_float_is_finite(const float* value) {
+    uint32_t bits = 0;
+    DSD_MEMCPY(&bits, value, sizeof(bits));
+    return (bits & 0x7F800000u) != 0x7F800000u;
+}
+
+/*
+ * A stream open starts the Costas loop over, and its first update runs OP25's fixed parameters whatever the state
+ * held before and whatever the environment says: DSD_NEO_COSTAS_BW and DSD_NEO_COSTAS_DAMPING are no longer read
+ * (issue #1060).
+ */
+static int
+expect_open_restarts_costas_at_op25_parameters(void) {
+    int rc = 0;
+    (void)dsd_test_unsetenv("DSD_NEO_CQPSK");
+    (void)dsd_test_setenv("DSD_NEO_COSTAS_BW", "0.02", 1);
+    (void)dsd_test_setenv("DSD_NEO_COSTAS_DAMPING", "0.3", 1);
+    dsd_neo_config_init();
+    static dsd_opts opts;
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    opts.frame_p25p1 = 1;
+    opts.mod_qpsk = 1;
+    output_state out;
+    DSD_MEMSET(&out, 0, sizeof(out));
+    out.rate = 48000U;
+    DSD_MEMSET(&demod, 0, sizeof(demod));
+    dsd_costas_loop_state_t* c = &demod.costas_state;
+    c->phase = 0.5f;
+    c->freq = 0.25f;
+    c->error = 0.125f;
+    c->error_smooth = 0.0625f;
+    c->alpha = 0.04f;
+    c->beta = 0.0002f;
+    c->max_freq = 0.628f;
+    c->min_freq = -0.628f;
+    c->initialized = 1;
+    demod.costas_err_avg_q14 = 100;
+    demod.costas_err_raw_avg_q14 = 200;
+    demod.costas_conf_avg_q14 = 300;
+    demod.costas_zero_conf_pct = 40;
+    rtl_demod_init_for_mode(&demod, &out, &opts, 48000);
+    rtl_demod_config_from_env_and_opts(&demod, &opts);
+    rtl_demod_select_defaults_for_mode(&demod, &opts, &out);
+    rc |= expect_int_eq("open: P25 QPSK runs the CQPSK chain", demod.cqpsk_enable, 1);
+    rc |= expect_int_eq("open: Costas restarts", c->initialized, 0);
+    rc |= expect_int_eq("open: Costas error metric cleared", demod.costas_err_avg_q14, 0);
+    rc |= expect_int_eq("open: Costas raw error metric cleared", demod.costas_err_raw_avg_q14, 0);
+    rc |= expect_int_eq("open: Costas confidence metric cleared", demod.costas_conf_avg_q14, 0);
+    rc |= expect_int_eq("open: Costas zero-confidence metric cleared", demod.costas_zero_conf_pct, 0);
+    if (!(stored_float_is_finite(&c->phase) && stored_float_is_finite(&c->freq) && stored_float_is_finite(&c->error)
+          && stored_float_is_finite(&c->error_smooth) && fabsf(c->phase) <= 1e-9f && fabsf(c->freq) <= 1e-9f
+          && fabsf(c->error) <= 1e-9f && fabsf(c->error_smooth) <= 1e-9f)) {
+        DSD_FPRINTF(stderr, "open: Costas phase %g freq %g error %g smooth %g, want all 0\n", c->phase, c->freq,
+                    c->error, c->error_smooth);
+        rc |= 1;
+    }
+
+    /* Static: the global demod must never point into this stack frame, even for the one call. */
+    static float buf[8];
+    static const float kDiagonal[8] = {0.6f, 0.6f, -0.6f, 0.6f, -0.6f, -0.6f, 0.6f, -0.6f};
+    DSD_MEMCPY(buf, kDiagonal, sizeof(buf));
+    float* const saved_lowpassed = demod.lowpassed;
+    const int saved_lp_len = demod.lp_len;
+    demod.lowpassed = buf;
+    demod.lp_len = 8;
+    op25_costas_loop_cc(&demod);
+    demod.lowpassed = saved_lowpassed;
+    demod.lp_len = saved_lp_len;
+
+    /* GNU Radio control_loop gains at OP25's loop bandwidth 0.008 and damping sqrt(2)/2. */
+    const double loop_bw = 0.008;
+    const double damping = std::sqrt(2.0) / 2.0;
+    const double denom = 1.0 + 2.0 * damping * loop_bw + loop_bw * loop_bw;
+    const double alpha = 4.0 * damping * loop_bw / denom;
+    const double beta = 4.0 * loop_bw * loop_bw / denom;
+    /* Each check passes only on a finite value inside its tolerance: a NaN fails. */
+    if (!c->initialized || !stored_float_is_finite(&c->alpha) || !stored_float_is_finite(&c->beta)
+        || !stored_float_is_finite(&c->max_freq) || !stored_float_is_finite(&c->min_freq)
+        || !(std::fabs((double)c->alpha - alpha) <= 1e-7) || !(std::fabs((double)c->beta - beta) <= 1e-9)
+        || !(std::fabs((double)c->max_freq - 1.0) <= 1e-9) || !(std::fabs((double)c->min_freq + 1.0) <= 1e-9)) {
+        DSD_FPRINTF(stderr,
+                    "open: Costas first update initialized=%d alpha=%.9g beta=%.9g limits=(%g,%g), want OP25's %.9g "
+                    "%.9g (-1,1)\n",
+                    c->initialized, c->alpha, c->beta, c->min_freq, c->max_freq, alpha, beta);
+        rc |= 1;
+    }
+    rtl_demod_cleanup(&demod);
+    DSD_MEMSET(&demod, 0, sizeof(demod));
+    (void)dsd_test_unsetenv("DSD_NEO_COSTAS_BW");
+    (void)dsd_test_unsetenv("DSD_NEO_COSTAS_DAMPING");
+    dsd_neo_config_init();
+    return rc;
+}
+
 /*
  * A trunked mode uplink session (--tetra-uplink) at 72 kHz never runs the TETRA chain: its bursts keep the path
  * TETRA ran before the chain, apart from the TETRA channel filter. The open records the session kind, the chain stays
@@ -3422,6 +3519,7 @@ main(void) {
     rc |= expect_tetra_profile_validators();
     rc |= expect_tetra_published_profile_follows_chain();
     rc |= expect_tetra_open_publishes_tetra_width();
+    rc |= expect_open_restarts_costas_at_op25_parameters();
     rc |= expect_tetra_uplink_open_keeps_channel_only();
     rc |= expect_analog_am_open();
     rc |= expect_audio_monitor_reset_clears_am_carrier();
