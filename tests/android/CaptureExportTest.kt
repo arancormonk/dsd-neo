@@ -35,11 +35,15 @@ private class Provider : ContentResolver() {
     @Volatile
     var refusesDelete = false
 
+    // A provider that opens an existing document without cutting it (one that ignores the t of "wt").
+    @Volatile
+    var keepsOld = false
+
     override fun openFileDescriptor(uri: Uri, mode: String, cancellationSignal: CancellationSignal?): ParcelFileDescriptor? {
         calls += "open $mode $uri"
         cancellationSignal?.throwIfCanceled()
         val file = documents[uri.toString()] ?: throw FileNotFoundException("no document $uri")
-        return ParcelFileDescriptor(file, mode, mode == "wt", false).also { descriptors[uri.toString()] = it }
+        return ParcelFileDescriptor(file, mode, mode == "wt" && !keepsOld, false).also { descriptors[uri.toString()] = it }
     }
 
     override fun deleteDocument(uri: Uri): Boolean {
@@ -54,10 +58,10 @@ private val scratch: File = Files.createTempDirectory("dsd-capture-export").toFi
 private var serial = 0
 private var nextId = 0L
 
-private fun Provider.add(): String {
+private fun Provider.add(old: ByteArray = ByteArray(0)): String {
     val name = "capture${++serial}"
     val uri = "content://com.example.documents/document/$name.zip"
-    documents[uri] = File(scratch, "$name.provider").apply { writeBytes(ByteArray(0)) }
+    documents[uri] = File(scratch, "$name.provider").apply { writeBytes(old) }
     return uri
 }
 
@@ -452,6 +456,48 @@ private fun aFailedSaveThatCannotBeRemovedSaysSo() {
     check(provider.descriptors.getValue(uri).closedWithError != null) { "the provider is told the write failed" }
 }
 
+/**
+ * Only a capture save that has written bytes cuts a failed document: one that fails before its first byte, and a call
+ * recording export that fails, leave what the provider holds as it was (a provider that keeps an old document and will
+ * not delete it).
+ */
+private fun aFailedWriteThatWroteNothingLeavesTheDocument() {
+    val provider = Provider().apply { refusesDelete = true; keepsOld = true }
+    val old = bytes(500, 42)
+    // A capture save whose data file changed by its first entry: nothing written yet.
+    val capture = Capture()
+    val uri = provider.add(old)
+    var checking = false
+    Os.lstatHook = { path -> if (path == capture.data.path) checking = true }
+    Os.lstatAnswer = { path, stat ->
+        if (checking && path == capture.data.path) {
+            StructStat(stat.st_mode, stat.st_size, stat.st_mtim, stat.st_dev, stat.st_ino + 1)
+        } else {
+            stat
+        }
+    }
+    val answer = try {
+        save(provider, capture, uri)
+    } finally {
+        Os.lstatHook = {}
+        Os.lstatAnswer = { _, stat -> stat }
+    }
+    check(result(answer) == RecordingExport.INCOMPLETE) { "the provider kept the document: ${answer.toList()}" }
+    check(provider.documents.getValue(uri).readBytes().contentEquals(old)) { "a save that wrote nothing leaves it as it was" }
+
+    // A call recording export whose selection went stale once the document was open: as on main, nothing is cut.
+    val recordingsUri = provider.add(old)
+    var asked = 0
+    RecordingExport.selectionCurrent = { ++asked < 2 }
+    try {
+        val exported = save(provider, capture, recordingsUri, names = arrayOf("S/a.iq", "S/b.json"), policy = RecordingExport.POLICY_RECORDINGS)
+        check(result(exported) == RecordingExport.CHANGED) { "a stale export is changed: ${exported.toList()}" }
+    } finally {
+        RecordingExport.selectionCurrent = { true }
+    }
+    check(provider.documents.getValue(recordingsUri).readBytes().contentEquals(old)) { "a recording export's failure cuts nothing" }
+}
+
 /** While the document syncs: a cancel, or a file replaced, keeps nothing. */
 private fun aCancelOrAChangeDuringTheSyncKeepsNothing() {
     val provider = Provider()
@@ -555,6 +601,7 @@ fun main() {
         aFileReplacedSinceItsInspectionIsRefused()
         aRewriteBeforeTheEntryIsCaught()
         aFailedSaveThatCannotBeRemovedSaysSo()
+        aFailedWriteThatWroteNothingLeavesTheDocument()
         theZipStopsBeforeItWouldNeedZip64()
         aCancelledTransferLeavesTheNextCaptureSaveAlone()
         check(ParcelFileDescriptor.openCount() == 0) { "every descriptor is closed: ${ParcelFileDescriptor.openCount()} open" }

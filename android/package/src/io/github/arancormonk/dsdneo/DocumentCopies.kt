@@ -459,6 +459,14 @@ object DocumentCopies {
         private var discarded = true
 
         /**
+         * Whether a [fail] cuts the document to nothing first: an I/Q capture save that has written bytes to it says
+         * so. Every other write (a backup, a call recording export, a capture save that wrote nothing) leaves it as
+         * the provider has it.
+         */
+        @Volatile
+        var emptyOnFail: () -> Boolean = { false }
+
+        /**
          * Run [write] on [output], which answers the bytes it wrote, then [finish]. Any failure, an Error included, is
          * [fail]ed (so the descriptor closes and the signal leaves the transfers in flight) and rethrown.
          */
@@ -493,7 +501,8 @@ object DocumentCopies {
 
         /**
          * Close the document with an error and delete it, best effort; once it ended, what the first call answered. A
-         * seekable document is cut to nothing first, so a provider that keeps it keeps no partial bytes. A
+         * seekable document [emptyOnFail] names is cut to nothing first, so a provider that keeps it keeps no partial
+         * bytes. A
          * Download-folder row is left to [DownloadsSave.settle], which deletes it through MediaStore: deleteDocument()
          * cannot.
          *
@@ -505,7 +514,9 @@ object DocumentCopies {
                 return discarded
             }
             ended = true
-            emptySeekable(document)
+            if (emptyOnFail()) {
+                emptySeekable(document)
+            }
             try {
                 document.closeWithError("the document could not be written: ${cause.javaClass.simpleName}")
             } catch (closing: IOException) {

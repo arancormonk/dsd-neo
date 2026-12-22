@@ -317,6 +317,8 @@ object RecordingExport {
             // Again once the provider's open (which may wait) is done, before the first recording is read.
             if (!selectionCurrent(transfer.id)) throw SelectionStaleException()
             val counted = CountingOutputStream(write.output, if (pair != null) pairZipLimit else Long.MAX_VALUE)
+            // A capture save that has written bytes leaves none behind where the provider keeps a failed document.
+            if (pair != null) write.emptyOnFail = { counted.count > 0 }
             val written = if (zip) {
                 writeZip(counted, paths.toList(), request.names.toList(), steps, open, missing) { pair?.entryDone(it) }
             } else {
