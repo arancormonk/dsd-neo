@@ -39,8 +39,11 @@ Item {
     property bool saveStarted: false
     // A save that ended while the screen was hidden: said when it shows again,
     // and meanwhile on Settings' Manage I/Q captures row (Main).
-    property string unseenNotice: ""
-    property bool unseenProblem: false
+    // Each kept in turn ({text, problem}), so none overwrites another;
+    // Settings shows the latest.
+    property var unseen: []
+    readonly property string unseenNotice: unseen.length > 0 ? unseen[unseen.length - 1].text : ""
+    readonly property bool unseenProblem: unseen.length > 0 && unseen[unseen.length - 1].problem === true
     // A notice to read out that could not be yet (its line not reachable:
     // the screen opening, a modal over it): read out once it is.
     property bool announcePending: false
@@ -87,10 +90,15 @@ Item {
         }
         notice = "";
         announcePending = false;
-        if (unseenNotice.length > 0) {
-            var unseen = unseenNotice;
-            unseenNotice = "";
-            say(unseen, unseenProblem, true);
+        if (unseen.length > 0) {
+            // Every result kept while away, oldest first, said together.
+            var kept = unseen;
+            unseen = [];
+            say(kept.map(function (entry) {
+                return entry.text;
+            }).join(" "), kept.some(function (entry) {
+                return entry.problem === true;
+            }), true);
         }
         if (store)
             store.refresh();
@@ -196,10 +204,18 @@ Item {
             say(text, problem, readOut);
             return;
         }
-        unseenNotice = text;
-        unseenProblem = problem;
+        unseen = unseen.concat([{text: text, problem: problem === true}]);
     }
 
+    // @p row as the list shows it now (its root and folder name), or as it
+    // was when it is no longer listed.
+    function currentRow(row) {
+        for (var i = 0; i < rows.length; i++) {
+            if (rows[i].id === row.id && String(rows[i].root || "") === String(row.root || ""))
+                return rows[i];
+        }
+        return row;
+    }
     function deleteText(row, deleting) {
         if (row.protected === true)
             return row.state === "recording" ? qsTr("Delete (recording now)")
@@ -226,7 +242,12 @@ Item {
             key: "delete",
             destructive: true,
             objectName: "captureActionDelete",
-            enabled: row.protected !== true && row.transferring !== true && !deleting
+            // Read while the menu is open: a save that ends, or a delete
+            // answered, enables it in place (its label follows: rowMenu.label).
+            enabled: function () {
+                var now = screen.currentRow(row);
+                return now.protected !== true && now.transferring !== true && screen.removeRequest === 0;
+            }
         });
         rowMenu.actions = actions;
         rowMenu.open();
@@ -320,6 +341,8 @@ Item {
             return qsTr("The capture changed while it was saved, so nothing was kept. Save it again.");
         case 7:
             return screen.tooLargeText();
+        case 8:
+            return qsTr("The capture couldn't be saved, and the file it began may still be where you picked it, empty or incomplete. Delete that file.");
         default:
             return qsTr("The capture couldn't be saved. Try another location.");
         }
@@ -337,6 +360,11 @@ Item {
         report(screen.saveText(result, saved), result !== 0 && result !== 2, saved.length > 0);
     }
     function beginShare(row) {
+        // One share at a time: the next waits for this one's offer to answer.
+        if (shareSelection > 0) {
+            say(qsTr("A share is still opening. Try again once it has."), true);
+            return;
+        }
         var selection = store.selectForTransfer(row.root, row.id, false);
         if (!selection.selection) {
             say(screen.selectRefusalText(selection.error), true);
@@ -449,90 +477,104 @@ Item {
     }
 
     // The save running and what the screen last said stay above the list,
-    // whatever it is scrolled to: a save of an older capture shows both.
-    Column {
+    // whatever it is scrolled to: a save of an older capture shows both. In a
+    // short window, or with large text, they take at most half the room below
+    // the header and scroll there on their own, so neither they nor the list
+    // goes out of reach.
+    PlexFlickable {
         id: pinned
         objectName: "capturesPinned"
+        accessibleName: qsTr("Save progress and notices")
         anchors.top: header.bottom
-        x: (parent.width - width) / 2
-        width: Math.min(Theme.formWidth, parent.width - 2 * Theme.screenPadding)
-        topPadding: progressPanel.visible || noticeText.visible ? Theme.screenPadding : 0
-        spacing: Theme.gap
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: Math.min(pinnedColumn.height, Math.max(0, Math.floor((screen.height - header.height - 2 * Theme.screenPadding) / 2)))
+        contentHeight: pinnedColumn.height
+        interactive: contentHeight > height
+        clip: true
 
-        // The save running, with its progress and a way out.
-        UiPanel {
-            id: progressPanel
-            objectName: "capturesSaveProgress"
-            width: parent.width
-            visible: screen.saving
-            height: progressColumn.height + 2 * Theme.cardPadding
+        Column {
+            id: pinnedColumn
+            x: (parent.width - width) / 2
+            width: Math.min(Theme.formWidth, pinned.width - 2 * Theme.screenPadding)
+            topPadding: progressPanel.visible || noticeText.visible ? Theme.screenPadding : 0
+            spacing: Theme.gap
 
-            Column {
-                id: progressColumn
-                x: Theme.cardPadding
-                y: Theme.cardPadding
-                width: parent.width - 2 * Theme.cardPadding
-                spacing: 10
+            // The save running, with its progress and a way out.
+            UiPanel {
+                id: progressPanel
+                objectName: "capturesSaveProgress"
+                width: parent.width
+                visible: screen.saving
+                height: progressColumn.height + 2 * Theme.cardPadding
 
-                LiveText {
-                    objectName: "capturesSaveText"
-                    step: String(screen.saving)
-                    width: parent.width
-                    text: screen.host && screen.host.recordingTransferTotalBytes > 0 ? Util.fill(qsTr("Saving… %1 of %2"), [Util.sizeText(screen.host.recordingTransferBytes), Util.sizeText(screen.host.recordingTransferTotalBytes)]) : qsTr("Saving…")
-                    wrapMode: Text.Wrap
-                    font.family: Theme.sans
-                    font.pixelSize: Theme.fontSize(15)
-                    font.weight: Font.DemiBold
-                    color: Theme.textPrimary
-                }
+                Column {
+                    id: progressColumn
+                    x: Theme.cardPadding
+                    y: Theme.cardPadding
+                    width: parent.width - 2 * Theme.cardPadding
+                    spacing: 10
 
-                Rectangle {
-                    id: saveProgressBar
-                    width: parent.width
-                    height: 4
-                    radius: 2
-                    color: Theme.toggleOffTrack
-                    Accessible.role: Accessible.ProgressBar
-                    Accessible.name: !navigationAllowed || !visible ? "" : qsTr("Save progress")
-                    // Gate first: see OutlineButton. The row menu can open
-                    // over a running save.
-                    readonly property bool navigationAllowed: Navigation.allows(saveProgressBar)
-                    Accessible.ignored: !navigationAllowed || !visible
-                    // Read when asked (Android polls it); a plain Item's value raises no
-                    // ValueChanged, so it stays live (issue #782).
-                    readonly property real value: screen.host ? screen.host.recordingTransferBytes : 0
-                    readonly property real minimumValue: 0
-                    readonly property real maximumValue: screen.host ? Math.max(0, screen.host.recordingTransferTotalBytes) : 0
+                    LiveText {
+                        objectName: "capturesSaveText"
+                        step: String(screen.saving)
+                        width: parent.width
+                        text: screen.host && screen.host.recordingTransferTotalBytes > 0 ? Util.fill(qsTr("Saving… %1 of %2"), [Util.sizeText(screen.host.recordingTransferBytes), Util.sizeText(screen.host.recordingTransferTotalBytes)]) : qsTr("Saving…")
+                        wrapMode: Text.Wrap
+                        font.family: Theme.sans
+                        font.pixelSize: Theme.fontSize(15)
+                        font.weight: Font.DemiBold
+                        color: Theme.textPrimary
+                    }
 
                     Rectangle {
-                        width: saveProgressBar.maximumValue > 0 ? parent.width * Math.min(1, saveProgressBar.value / saveProgressBar.maximumValue) : 0
-                        height: parent.height
+                        id: saveProgressBar
+                        width: parent.width
+                        height: 4
                         radius: 2
-                        color: Theme.cyan
+                        color: Theme.toggleOffTrack
+                        Accessible.role: Accessible.ProgressBar
+                        Accessible.name: !navigationAllowed || !visible ? "" : qsTr("Save progress")
+                        // Gate first: see OutlineButton. The row menu can open
+                        // over a running save.
+                        readonly property bool navigationAllowed: Navigation.allows(saveProgressBar)
+                        Accessible.ignored: !navigationAllowed || !visible
+                        // Read when asked (Android polls it); a plain Item's value raises no
+                        // ValueChanged, so it stays live (issue #782).
+                        readonly property real value: screen.host ? screen.host.recordingTransferBytes : 0
+                        readonly property real minimumValue: 0
+                        readonly property real maximumValue: screen.host ? Math.max(0, screen.host.recordingTransferTotalBytes) : 0
+
+                        Rectangle {
+                            width: saveProgressBar.maximumValue > 0 ? parent.width * Math.min(1, saveProgressBar.value / saveProgressBar.maximumValue) : 0
+                            height: parent.height
+                            radius: 2
+                            color: Theme.cyan
+                        }
+                    }
+
+                    OutlineButton {
+                        objectName: "capturesCancelSave"
+                        width: parent.width
+                        text: qsTr("Cancel save")
+                        onClicked: screen.host.cancelRecordingTransfer()
                     }
                 }
-
-                OutlineButton {
-                    objectName: "capturesCancelSave"
-                    width: parent.width
-                    text: qsTr("Cancel save")
-                    onClicked: screen.host.cancelRecordingTransfer()
-                }
             }
-        }
 
-        ReadableText {
-            id: noticeText
-            objectName: "capturesNotice"
-            width: parent.width
-            visible: text.length > 0
-            text: screen.notice
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            font.family: Theme.sans
-            font.pixelSize: Theme.fontSize(13)
-            color: screen.noticeProblem ? Theme.alert : Theme.textSecondary
-            Accessible.role: !reachable ? Accessible.Pane : (screen.noticeProblem ? Accessible.AlertMessage : Accessible.StaticText)
+            ReadableText {
+                id: noticeText
+                objectName: "capturesNotice"
+                width: parent.width
+                visible: text.length > 0
+                text: screen.notice
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.family: Theme.sans
+                font.pixelSize: Theme.fontSize(13)
+                color: screen.noticeProblem ? Theme.alert : Theme.textSecondary
+                Accessible.role: !reachable ? Accessible.Pane : (screen.noticeProblem ? Accessible.AlertMessage : Accessible.StaticText)
+            }
         }
     }
 
@@ -669,6 +711,10 @@ Item {
     ActionMenu {
         id: rowMenu
         objectName: "capturesRowMenu"
+        // The Delete row's label follows the row's state while the menu is open.
+        label: function (key) {
+            return key === "delete" && screen.subject ? screen.deleteText(screen.currentRow(screen.subject), screen.removeRequest !== 0) : "";
+        }
         onTriggered: function (index) {
             var key = actions[index].key;
             if (key === "save")

@@ -11,6 +11,7 @@ import "../../../src/ui/qt/qml" as Ui
 // Save and Share calls; the save picker is the decoderHost map's
 // (testContext answers it).
 Item {
+    id: harness
     width: 420
     height: 900
 
@@ -116,8 +117,9 @@ Item {
             var menu = item("capturesRowMenu");
             verify(menu.visible, "the row menu is open");
             for (var i = 0; i < menu.actions.length; i++) {
+                // As the menu shows it: its label and enabled read now.
                 if (menu.actions[i].objectName === name)
-                    return menu.actions[i];
+                    return Object.assign({}, menu.actions[i], {text: menu.actionText(i), enabled: menu.actionEnabled(i)});
             }
             fail("no action " + name);
         }
@@ -177,7 +179,7 @@ Item {
             fakeHost.shareSupported = true;
             loader.item.saveSelection = 0;
             loader.item.saveStarted = false;
-            loader.item.unseenNotice = "";
+            loader.item.unseen = [];
             loader.item.shareSelection = 0;
             fakeStore.captures = [];
             fakeStore.listed = true;
@@ -539,7 +541,8 @@ Item {
                 {tag: "busy", result: 4, text: "Another save or export is running. Try again when it finishes.", problem: true},
                 {tag: "unsupported", result: 5, text: "This device can't save captures as a ZIP.", problem: true},
                 {tag: "changed", result: 6, text: "The capture changed while it was saved, so nothing was kept. Save it again.", problem: true},
-                {tag: "too large", result: 7, text: "This capture is 4 GB or more, too large for one ZIP. Share its two files instead.", problem: true}
+                {tag: "too large", result: 7, text: "This capture is 4 GB or more, too large for one ZIP. Share its two files instead.", problem: true},
+                {tag: "incomplete", result: 8, text: "The capture couldn't be saved, and the file it began may still be where you picked it, empty or incomplete. Delete that file.", problem: true}
             ];
         }
         function test_save_results(data) {
@@ -682,6 +685,62 @@ Item {
             verify(notice.visible && findChild(scroll, "capturesNotice") === null);
             var noticeAt = notice.mapToItem(loader.item, 0, 0);
             verify(noticeAt.y >= 0 && noticeAt.y + notice.height <= loader.item.height, "the result is in view");
+        }
+
+        // A short window with large text: the save's controls and notice take
+        // at most half the room below the header and scroll there on their
+        // own; the list keeps the rest, and Cancel can be reached.
+        function test_compact_window_keeps_the_list_and_cancel_in_reach() {
+            harness.width = 320;
+            harness.height = 200;
+            Ui.Theme.fontScale = 1.6;
+            try {
+                startSave("content://picked/capture.zip");
+                loader.item.say("The capture couldn't be saved. Try another location.", true);
+                var pinned = item("capturesPinned");
+                var scroll = item("capturesScroll");
+                tryVerify(function () { return pinned.contentHeight > pinned.height; }, 2000, "the pinned part scrolls on its own");
+                verify(scroll.height > 0, "the list keeps room: " + scroll.height);
+                verify(pinned.height <= loader.item.height / 2, "the pinned part takes at most half");
+                var cancel = item("capturesCancelSave");
+                // Scrolled to, as a finger or TalkBack would.
+                pinned.contentY = Math.min(cancel.mapToItem(pinned.contentItem, 0, 0).y, pinned.contentHeight - pinned.height);
+                var at = cancel.mapToItem(pinned, 0, 0);
+                verify(at.y >= 0 && at.y < pinned.height, "Cancel is reachable in the pinned part: " + at.y);
+            } finally {
+                Ui.Theme.fontScale = 1.0;
+                harness.width = 420;
+                harness.height = 900;
+            }
+        }
+
+        // The open menu's Delete follows the row: a save that ends while the
+        // menu is open enables it in place, with its own label.
+        function test_open_menu_follows_the_transfer() {
+            fakeStore.captures = [saving];
+            item("captureRow0").activate();
+            var menu = item("capturesRowMenu");
+            var index = actionNames().indexOf("captureActionDelete");
+            verify(!menu.actionEnabled(index));
+            compare(menu.actionText(index), "Delete (saving now)");
+            fakeStore.captures = [complete]; // the save ended: the store let it go
+            verify(menu.actionEnabled(index), "enabled in place");
+            compare(menu.actionText(index), "Delete capture");
+        }
+
+        // One share at a time: a second waits for the first offer's answer.
+        function test_one_share_at_a_time() {
+            fakeStore.captures = [complete];
+            fakeStore.selectAnswer = selection;
+            item("captureRow0").activate();
+            choose("captureActionShare");
+            compare(fakeHost.shares.length, 1);
+            item("captureRow0").activate();
+            choose("captureActionShare");
+            compare(item("capturesNotice").text, "A share is still opening. Try again once it has.");
+            compare(fakeStore.selections.length, 1, "nothing more is selected");
+            fakeHost.captureShareFinished(7, false);
+            compare(item("capturesNotice").text, "The capture couldn't be shared. Try again, or save it as a ZIP.", "the first share's answer is still said");
         }
 
         // A second Save while one runs says so and selects nothing.

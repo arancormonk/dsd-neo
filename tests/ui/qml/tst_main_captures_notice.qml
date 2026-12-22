@@ -40,13 +40,13 @@ Item {
             originalOnboarding = prefs.onboardingDone;
             prefs.onboardingDone = true;
             app.capturesOpen = false;
-            screen().unseenNotice = "";
+            screen().unseen = [];
             screen().saveSelection = 0;
             screen().shareSelection = 0;
         }
         function cleanup() {
             app.capturesOpen = false;
-            screen().unseenNotice = "";
+            screen().unseen = [];
             screen().notice = "";
             prefs.onboardingDone = originalOnboarding;
         }
@@ -79,6 +79,22 @@ Item {
             app.openCaptures();
             tryVerify(function () { return captures.announcements > said; }, 2000, "read out once Captures is open");
             compare(captures.announced, text);
+        }
+
+        // A share's failure and a save's end both kept while Captures was
+        // closed: Settings shows the latest, and Captures says both.
+        function test_results_kept_away_are_all_said() {
+            var captures = screen();
+            captures.shareSelection = 9;
+            captures.shareFinished(9, false);
+            captures.saveSelection = 7;
+            captures.saveFinished(7, 0);
+            compare(manageRow().subtitle, "Capture saved.", "Settings shows the latest");
+            app.openCaptures();
+            var text = findChild(captures, "capturesNotice").text;
+            verify(text.indexOf("The capture couldn't be shared. Try again, or save it as a ZIP.") === 0, text);
+            verify(text.indexOf("Capture saved.") > 0, "and the save after it: " + text);
+            verify(captures.noticeProblem, "said as a problem, one being one");
         }
 
         // A notice that could not be read out under a modal is read out once
