@@ -169,13 +169,19 @@ p1_send_call_termination(dsd_opts* opts, dsd_state* st, uint32_t tgt) {
 /* ---- Phase 2: MAC messages through process_MAC_VPDU_crc() ------------------------------------------------- */
 
 static void
-p2_send_bits(dsd_opts* opts, dsd_state* st, int currentslot, const uint8_t* msg_bits, size_t octets, int crc_ok) {
+p2_send_pdu(dsd_opts* opts, dsd_state* st, int currentslot, p25_mac_pdu_type pdu_type, const uint8_t* msg_bits,
+            size_t octets, int crc_ok) {
     unsigned long long mac[24] = {0};
     for (size_t j = 0; j < octets && (1U + j) < 24U; j++) {
         mac[1U + j] = convert_bits_into_output(&msg_bits[j * 8U], 8);
     }
     st->currentslot = currentslot;
-    process_MAC_VPDU_crc(opts, st, 1, P25_MAC_PDU_SIGNAL, mac, crc_ok);
+    process_MAC_VPDU_crc(opts, st, 1, pdu_type, mac, crc_ok);
+}
+
+static void
+p2_send_bits(dsd_opts* opts, dsd_state* st, int currentslot, const uint8_t* msg_bits, size_t octets, int crc_ok) {
+    p2_send_pdu(opts, st, currentslot, P25_MAC_PDU_SIGNAL, msg_bits, octets, crc_ok);
 }
 
 static size_t
@@ -1136,15 +1142,18 @@ test_address_named_again_or_before_the_start(void) {
 
     trunked_fixture_open(&f);
     home_grant(&f, HOME_CHANNEL, HOME_TG, 0U, 1);
-    /* On SACCH the voice user opens the call; the trunk state machine has heard no voice start. */
+    /* The voice user of a MAC_ACTIVE opens the call; the trunk state machine has taken no voice start from that PDU
+       (encryption lockout can hold it). */
     uint8_t bits[112] = {0};
     set_bits(bits, 0, 8, 0x21U);
     set_bits(bits, 16, 16, HOME_TG);
     set_bits(bits, 56, 20, HOME_WACN);
     set_bits(bits, 76, 12, HOME_SYS);
     set_bits(bits, 88, 24, HOME_UNIT);
-    p2_send_bits(f.opts, f.st, 1, bits, 14U, 1);
+    p2_send_pdu(f.opts, f.st, 1, P25_MAC_PDU_ACTIVE, bits, 14U, 1);
     p2_send_harris(f.opts, f.st, 1, "ROAMER1", 1);
+    v = home_view_of(&f, 0);
+    expect_true("before the start: the roamer's call", v.source == 0U && v.home && v.live_alias && v.row_alias);
     home_grant(&f, HOME_CHANNEL, HOME_TG, HOME_RADIO, 1);
     const uint8_t active[18] = {0x80};
     send_facch(&f, 0, active, 1);
