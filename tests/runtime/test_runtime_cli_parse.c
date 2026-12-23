@@ -1563,10 +1563,10 @@ test_2_refuses_tyt_basic_privacy_key_past_16_bits(void) {
     char* argv[] = {arg0, arg1, arg2, NULL};
     int exit_rc = -1;
     const int rc = dsd_parse_args(3, argv, opts, state, NULL, &exit_rc);
-    const int failed = rc != DSD_PARSE_ERROR || exit_rc != 1 || state->tyt_bp != 0 || state->H != 0ULL;
+    const int failed = rc != DSD_PARSE_ERROR || exit_rc != 1 || state->tyt_bp != 0 || state->tyt_bp_key != 0U;
     if (failed) {
-        DSD_FPRINTF(stderr, "expected -2 12345 refused, got rc=%d exit_rc=%d tyt_bp=%d H=%llX\n", rc, exit_rc,
-                    state->tyt_bp, state->H);
+        DSD_FPRINTF(stderr, "expected -2 12345 refused, got rc=%d exit_rc=%d tyt_bp=%d key=%X\n", rc, exit_rc,
+                    state->tyt_bp, (unsigned int)state->tyt_bp_key);
     }
     freeState(state);
     free(opts);

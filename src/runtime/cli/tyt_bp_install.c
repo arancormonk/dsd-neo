@@ -9,7 +9,6 @@
  * compile it with the wipe recorder (DSD_NEO_TEST_WIPE_RECORDER) and see each of its wipes.
  */
 
-#include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/secret_redaction.h>
 #include <dsd-neo/core/state.h>
@@ -27,8 +26,7 @@ dsd_cli_install_tyt_bp(const char* text, int show_keys, dsd_state* state) {
         DSD_SECURE_ZERO(&key, sizeof key);
         return 0;
     }
-    dsd_dmr_tg_autoload_hand_back(state);
-    state->H = key;
+    state->tyt_bp_key = key;
     state->tyt_bp = 1;
     char key_text[16];
     LOG_INFO("NOTICE: DMR TYT Basic 16-bit key loaded with forced application: %s\n",

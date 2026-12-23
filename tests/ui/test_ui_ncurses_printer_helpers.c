@@ -3570,16 +3570,27 @@ test_loaded_scalar_key_status(void) {
         ui_render_forced_key_status(state, 0);
         assert(strstr(g_printw_capture, "Loaded (not forced)") == NULL);
     }
+    /* A forced ALG ID of 0x16 forces no TYT key: -2 alone does (tyt_bp), and its row shows its own key. */
     state->M = 0x16;
     reset_printw_capture();
     ui_render_forced_key_status(state, 0);
-    assert_capture_contains("Forcing Key Priority -- TYT 16-bit Key");
-    assert(strstr(g_printw_capture, "Loaded (not forced)") == NULL);
+    assert(strstr(g_printw_capture, "TYT") == NULL);
     state->M = 0;
     state->tyt_bp = 1;
+    state->tyt_bp_key = 0xBEEFU;
     reset_printw_capture();
     ui_render_forced_key_status(state, 0);
+    assert_capture_contains("Forcing Key Priority -- TYT 16-bit Key: [redacted]");
+    assert(strstr(g_printw_capture, "BEEF") == NULL);
     assert(strstr(g_printw_capture, "Loaded (not forced)") == NULL);
+    /* A Hytera key loaded beside it (-H) has its own row, and neither shows the other's value. */
+    state->H = state->K1 = 0x1234567890ULL;
+    state->hytera_key_segments = 1U;
+    reset_printw_capture();
+    ui_render_forced_key_status(state, 1);
+    assert_capture_contains("Forcing Key Priority -- TYT 16-bit Key: BEEF");
+    assert_capture_contains("Hytera BP Key Loaded (not forced): 1234567890");
+    assert(strstr(g_printw_capture, "RC4/DES") == NULL && strstr(g_printw_capture, "Moto BP") == NULL);
     free(state);
 }
 

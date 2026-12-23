@@ -1550,6 +1550,8 @@ The Input/Output pane reports loaded Motorola BP, RC4/DES and NXDN/dPMR scramble
 matching its existing Hytera indication (a scrambler value prints in decimal, an RC4/DES key in hex, and the two
 keyring slots print separately when they differ). “Loaded” does not claim successful decryption. Values remain
 redacted unless `--show-keys` is enabled. Explicit forcing (BP, RC4 or TYT) replaces these lines with its own status.
+The TYT Basic key (`-2`) shows as `Forcing Key Priority -- TYT 16-bit Key`; a Hytera key loaded beside it keeps its own
+line.
 
 Force, CRC, mute and voice-gate controls edit the configured baseline while a scan row constrains their effective
 values; menu labels show that baseline, and a CRC toggle under a row's own `-F` or `--strict-crc` says the row

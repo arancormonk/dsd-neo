@@ -2913,7 +2913,7 @@ suite runs under this compiler.
   directly with `-b`, or none) and ends the autoload's ownership, wiping its copies of both keys
   (`dsd_dmr_tg_autoload_hand_back()`), so no call keeps another talkgroup's key. `freeState()` wipes the state's keys
   (`dsd_key_state_secure_wipe()`), the autoload's copies included, whatever armed them, and with them the vendor and
-  static keys and keystreams (`csi_ee_key`, `static_ks_bits`, the Vertex map), the working keystreams (`ks_octetL/R`,
+  static keys and keystreams (`csi_ee_key`, `tyt_bp_key`, `static_ks_bits`, the Vertex map), the working keystreams (`ks_octetL/R`,
   `ks_bitstreamL/R`), the NXDN/dPMR working register a scrambled call loads from `R` (`nxdn_payload_mi`) and the
   Retevis AP RC2 key schedule (`retevis_rc2_context_release()`); `freeOpts()` wipes the options' API keys,
   rdio-scanner URL and API token before the CLI and the Android session free them, and the RTL stream's copy of the
@@ -2941,8 +2941,8 @@ suite runs under this compiler.
   Hytera menu label show the key the user loaded (the key the autoload replaced while its key is the working key), never
   a talkgroup's, revealed only by `--show-keys` through the redaction helpers. The autoload owns the working key from
   the moment it installs it (`dmr_tg_autoload.active`) until anything else writes it: every other writer (the key
-  commands, a key set, profile or scan row installed, `key_scalars_install()`, a direct key, the CLI's `-2`, the
-  no-carrier unload) first hands it back (`dsd_dmr_tg_autoload_hand_back()` in `key_presence.h`), which puts back the
+  commands, a key set, profile or scan row installed, `key_scalars_install()`, a direct key, the no-carrier
+  unload) first hands it back (`dsd_dmr_tg_autoload_hand_back()` in `key_presence.h`), which puts back the
   key the autoload replaced, so the write builds on the operator's own key, and ends the ownership whatever value is
   written, one equal to the autoload's included, wiping its key copies; the autoload owns it again only when it next
   keys a call. A writer that replaces or clears the keyring itself (`dsd_key_set_install()`, the menu's clear,
@@ -6830,7 +6830,7 @@ suite runs under this compiler.
     app generated), `-S` a reason other than the shape in its fixed words. This is why `dsd-neo_runtime` links
     `dsd-neo_crypto` (PRIVATE; the grammar object needs only libc). In `args.c` the six loader options call the
     checked loaders (`cli_load_vendor_key()`) and `-2` is `dsd_cli_install_tyt_bp()` (`tyt_bp_install.c`: parse, then
-    the autoload hand-back, `H`, `tyt_bp`, the redacted notice, wipes); the one failure the pass cannot see, `-@`'s
+    `tyt_bp_key`, `tyt_bp`, the redacted notice, wipes); the one failure the pass cannot see, `-@`'s
     schedule allocation, is a parse error (`-@: out of memory while loading the key`). A `--key-profile-ref` value
     (either form, every occurrence) outside the reference grammar is `DSD_CLI_ARGV_BAD_REFERENCE` (issue #1037 B4):
     `dsd_key_profile_ref_valid()` from `<dsd-neo/runtime/key_profile_ref.h>`, the one rule every boundary that takes
@@ -7939,8 +7939,8 @@ callback must not block, submit commands, add/remove observers, or take the P25 
 are read under `dsd_event_history_transaction_begin()`, as every other cross-thread reader does.
 
 **Key copies:** the state snapshots carry the scalar and AES keys, the talkgroup autoload's copies of them, the
-CSI key, which the terminal UI shows redacted unless `--show-keys`, and the NXDN/dPMR working register
-(`nxdn_payload_mi`), which a scrambled call loads from `R` and runs the scrambler on from; every snapshot wipe clears it
+TYT Basic key (`tyt_bp_key`) and the CSI key, which the terminal UI shows redacted unless `--show-keys`, and the
+NXDN/dPMR working register (`nxdn_payload_mi`), which a scrambled call loads from `R` and runs the scrambler on from; every snapshot wipe clears it
 unless it holds an IV received over the air (`nxdn_iv_on_air`). A publish overwrites them with the live values.
 The snapshots outlive the session (`snapshot.h`), so `dsd_app_frontend_runtime_stop()` wipes them, once the hooks are
 cleared and nothing can publish them again (`dsd_app_snapshot_wipe_keys()`, `DSD_SECURE_ZERO`): the published copy at
@@ -15579,7 +15579,12 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   cleared for a call in progress, nor the ALG ID `-S` cleared: the call's own signalling brings them back (the bit at
   the second consecutive encrypted voice LC; the ALG ID at a new checked PI or the next call, since a single-burst
   identifier names no cipher over a checked PI's). Restoring them would take a copy per slot kept right through every
-  call boundary. One decoder session per process.
+  call boundary. The TYT Basic key (`-2`) has a field of its own, `tyt_bp_key`, armed by `tyt_bp` and written by
+  `dsd_cli_install_tyt_bp()` alone: it was kept in `H`, the Hytera key's first word, where a key file's unload at the
+  first no-carrier pass (`no_carrier_unload_keys_if_needed()`), `-H`, a key set or a live key replaced it while
+  `tyt_bp` stayed on. It is no working key of the talkgroup autoload's either, so `-2` leaves the autoload's hold alone.
+  The terminal's TYT row follows `tyt_bp`, and its Hytera row and menu label the Hytera words alone.
+  One decoder session per process.
   Tests: `VENDOR_KEY_GRAMMAR`, `PC4_TYT`, `RC2_RETEVIS`, `RC2_ALLOC_SEAM` (the RC2 allocation made to fail through a
   `DSD_NEO_TEST_HOOKS` seam), `CORE_STRAIGHT_KEYSTREAM_VALIDATION`, `HEADERS_PUBLIC_CRYPTO_VENDOR_*`, and
   `CORE_VENDOR_KEYS` (the seven options through the parser and the bootstrap, the autoload and `-2`, the RC2 seam end

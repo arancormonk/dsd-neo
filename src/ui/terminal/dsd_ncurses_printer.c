@@ -1263,7 +1263,7 @@ static void
 ui_render_forced_key_status_tyt(const dsd_state* state, int show_keys) {
     char key_text[16];
     printw("| Forcing Key Priority -- TYT 16-bit Key: %s \n",
-           dsd_secret_format_hex(key_text, sizeof key_text, show_keys, state->H, 4U, 0));
+           dsd_secret_format_hex(key_text, sizeof key_text, show_keys, state->tyt_bp_key, 4U, 0));
 }
 
 /*
@@ -1311,7 +1311,7 @@ ui_render_forced_key_status(const dsd_state* state, int show_keys) {
     ui_dmr_key loaded;
     ui_dmr_key_loaded(state, &loaded);
     ui_render_loaded_scalar_keys(state, &loaded, show_keys);
-    if (state->M != 1 && state->tyt_bp == 0) {
+    if (state->M != 1) {
         ui_render_hytera_loaded_key_status(&loaded, show_keys);
     }
     ui_dmr_key_clear(&loaded);
@@ -1321,7 +1321,7 @@ ui_render_forced_key_status(const dsd_state* state, int show_keys) {
     if (state->M == 0x21) {
         ui_render_forced_key_status_rc4(state, show_keys);
     }
-    if (state->M == 0x16) {
+    if (state->tyt_bp != 0) {
         ui_render_forced_key_status_tyt(state, show_keys);
     }
 }

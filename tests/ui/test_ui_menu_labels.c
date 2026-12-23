@@ -721,6 +721,14 @@ test_encryption_labels(void) {
     state.K3 = 0x33U;
     state.K4 = 0x44U;
     rc |= expect_str("hytera 256 bit", lbl_key_hytera(&ctx, b, sizeof(b)), "Hytera privacy key (hex)... [256-bit]");
+    /* A key whose first word is zero is loaded all the same, and the TYT Basic key (-2) beside it hides nothing. */
+    state.H = state.K1 = 0U;
+    state.tyt_bp = 1;
+    state.tyt_bp_key = 0xBEEFU;
+    rc |= expect_str("hytera zero first word", lbl_key_hytera(&ctx, b, sizeof(b)),
+                     "Hytera privacy key (hex)... [256-bit]");
+    state.tyt_bp = 0;
+    state.tyt_bp_key = 0U;
 
     /* A talkgroup's key the autoload put in the working key is its call's, not a key the user loaded. */
     const unsigned long long autoloaded[6] = {0x33ULL, 0x33ULL, 0ULL, 0ULL, 0ULL, 0x33ULL};

@@ -470,20 +470,14 @@ dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
     va_end(ap);
 }
 
-#define TYT_BP_HAND_BACK_WIPES                                                                                         \
-    "dsd_dmr_tg_autoload_hand_back:state->dmr_tg_autoload.baseline",                                                   \
-        "dsd_dmr_tg_autoload_hand_back:state->dmr_tg_autoload.installed",                                              \
-        "dsd_dmr_tg_autoload_hand_back:state->dmr_tg_autoload.baseline_flags",                                         \
-        "dsd_dmr_tg_autoload_hand_back:state->dmr_tg_autoload.installed_flags"
-#define TYT_BP_OK_WIPES                                                                                                \
-    HEX16_WIPES, TYT_BP_HAND_BACK_WIPES, "dsd_cli_install_tyt_bp:&key", "dsd_cli_install_tyt_bp:key_text"
+#define TYT_BP_OK_WIPES HEX16_WIPES, "dsd_cli_install_tyt_bp:&key", "dsd_cli_install_tyt_bp:key_text"
 
 static int
 test_tyt_bp(dsd_state* state) {
     int rc = 0;
     /* --show-keys: the notice text holds the key, and both copies are wiped whole. */
     state->tyt_bp = 0;
-    state->H = 0ULL;
+    state->tyt_bp_key = 0U;
     begin_path();
     watch_wipe_text("dsd_cli_install_tyt_bp:key_text", "0xBEEF");
     rc |= expect_int("-2 reveal", dsd_cli_install_tyt_bp("BEEF", 1, state), 1);
@@ -493,18 +487,18 @@ test_tyt_bp(dsd_state* state) {
     rc |= check_had_data("-2 reveal", "dsd_cli_install_tyt_bp:&key");
     rc |= check_had_data("-2 reveal", "dsd_cli_install_tyt_bp:key_text");
     rc |= check_wiped_text("-2 reveal");
-    rc |= expect_int("-2 reveal installs", state->tyt_bp == 1 && state->H == 0xBEEFULL, 1);
+    rc |= expect_int("-2 reveal installs", state->tyt_bp == 1 && state->tyt_bp_key == 0xBEEFU, 1);
     rc |= expect_int("-2 reveal notice", strstr(g_notice, "0xBEEF") != NULL, 1);
 
     /* Redacted: the same wipes. */
     state->tyt_bp = 0;
-    state->H = 0ULL;
+    state->tyt_bp_key = 0U;
     begin_path();
     rc |= expect_int("-2 redacted", dsd_cli_install_tyt_bp("0x1A2B", 0, state), 1);
     rc |= check_wipes("-2 redacted", WANT(TYT_BP_OK_WIPES));
     rc |= check_wipe_size("-2 redacted", "dsd_cli_install_tyt_bp:&key", sizeof(uint16_t));
     rc |= check_wipe_size("-2 redacted", "dsd_cli_install_tyt_bp:key_text", 16U);
-    rc |= expect_int("-2 redacted installs", state->tyt_bp == 1 && state->H == 0x1A2BULL, 1);
+    rc |= expect_int("-2 redacted installs", state->tyt_bp == 1 && state->tyt_bp_key == 0x1A2BU, 1);
     rc |=
         expect_int("-2 redacted notice", strstr(g_notice, "1A2B") == NULL && strstr(g_notice, "[redacted]") != NULL, 1);
 
@@ -515,7 +509,8 @@ test_tyt_bp(dsd_state* state) {
     rc |= check_wipes("-2 refused", WANT(HEX16_WIPES, "dsd_cli_install_tyt_bp:&key"));
     rc |= check_wipe_size("-2 refused", "dsd_cli_install_tyt_bp:&key", sizeof(uint16_t));
     rc |= check_had_data("-2 refused", "dsd_vendor_key_parse_hex16:&value");
-    rc |= expect_int("-2 refused keeps the key", state->tyt_bp == 1 && state->H == 0x1A2BULL, 1);
+    rc |= expect_int("-2 refused keeps the key", state->tyt_bp == 1 && state->tyt_bp_key == 0x1A2BU, 1);
+    rc |= expect_int("-2 writes no Hytera key", state->H == 0ULL && state->hytera_key_segments == 0U, 1);
     rc |= expect_int("-2 refused prints nothing", g_notice[0] == '\0', 1);
     return rc;
 }

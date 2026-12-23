@@ -4256,7 +4256,8 @@ text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is re
 - dPMR/NXDN scrambler (decimal, 0–32767): `-R <dec>`
 - RC4/DES key (hex): `-1 <hex>`
 - TYT Basic Privacy (16‑bit, enforced): `-2 <hex>`, a hex value from 0 to FFFF (an optional `0x`, leading zeros
-  allowed); a longer value is refused, not cut to its low 16 bits
+  allowed); a longer value is refused, not cut to its low 16 bits. It is kept apart from every other key, so it applies
+  beside a key file (`-k`/`-K`) and a Hytera key (`-H`)
 - TYT Advanced Privacy PC4 (128/256-bit hex stream, groups of 16): `-! "<hex…>"`, 32 or 64 hex digits
 - Retevis Advanced Privacy RC2 (128/256-bit hex stream, groups of 16): `-@ "<hex…>"`, 32 or 64 hex digits. If its
   key schedule cannot be allocated, the start stops (`-@: out of memory while loading the key`) and a key loaded

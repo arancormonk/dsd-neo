@@ -7,7 +7,7 @@
  * The DMR vendor key options -5 -! -@ -9 -A -2 -S end to end (issue #1037 B1): through dsd_parse_args() and the
  * bootstrap, a value is loaded whole (flag and material) or the line is refused before anything runs, with one
  * value-free diagnostic. A refused line leaves a key loaded before it as it was; a checked loader's refusal writes
- * nothing; -2 hands the talkgroup autoload's key back only for a value it takes; and a Retevis AP key whose schedule
+ * nothing; -2 keeps its key apart from the Hytera key and the talkgroup autoload's; and a Retevis AP key whose schedule
  * cannot be allocated stops the start. This executable compiles crypt-rc2.c with its allocation seam
  * (rc2_test_hooks.h), so every RC2 symbol comes from that copy.
  */
@@ -214,9 +214,10 @@ vendor_state_same(const dsd_state* a, const dsd_state* b) {
            && a->static_ks_counter[0] == b->static_ks_counter[0] && a->static_ks_counter[1] == b->static_ks_counter[1]
            && a->tyt_ep == b->tyt_ep && a->tyt_ap == b->tyt_ap && a->retevis_ap == b->retevis_ap
            && a->rc2_context == b->rc2_context && a->ken_sc == b->ken_sc && a->any_bp == b->any_bp
-           && a->tyt_bp == b->tyt_bp && a->H == b->H && a->straight_ks == b->straight_ks
-           && a->straight_mod == b->straight_mod && a->straight_frame_mode == b->straight_frame_mode
-           && a->straight_frame_off == b->straight_frame_off && a->straight_frame_step == b->straight_frame_step;
+           && a->tyt_bp == b->tyt_bp && a->tyt_bp_key == b->tyt_bp_key && a->H == b->H
+           && a->straight_ks == b->straight_ks && a->straight_mod == b->straight_mod
+           && a->straight_frame_mode == b->straight_frame_mode && a->straight_frame_off == b->straight_frame_off
+           && a->straight_frame_step == b->straight_frame_step;
 }
 
 /* The talkgroup autoload's record, field by field. */
@@ -312,7 +313,7 @@ test_valid_values_load(void) {
             case 'A':
                 loaded = s->any_bp == 1 && same_bits_as(s, anytone_bp_key_load_checked, rows[i].args[1], 16U);
                 break;
-            case '2': loaded = s->tyt_bp == 1 && s->H == 0xBEEFULL; break;
+            case '2': loaded = s->tyt_bp == 1 && s->tyt_bp_key == 0xBEEFU && s->H == 0ULL; break;
             case 'S': {
                 static const uint8_t want[16] = {0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1};
                 loaded = s->straight_ks == 1 && s->straight_mod == 16
@@ -523,7 +524,7 @@ test_checked_refusal_writes_nothing(void) {
     state->static_ks_counter[0] = 77;
     state->static_ks_counter[1] = 99;
     state->tyt_bp = 1;
-    state->H = 0xBEEFULL;
+    state->tyt_bp_key = 0xBEEFU;
     char ep_before[49];
     char ap_before[49];
     load_voice_frame(ep_before);
@@ -663,9 +664,10 @@ test_bootstrap_refuses_before_one_shots(const config_fixture* f) {
     }
 }
 
-/* -2 and the talkgroup key autoload: a valid value hands the autoload's key back first (the operator's key returns,
-   the autoload owns it no more), then becomes H; a value -2 does not take changes nothing: ownership, both key copies,
-   the flags and the slot records stay. On main -2 handed the key back and armed tyt_bp before it parsed. */
+/* -2 has its own key field: it writes no Hytera key word, so the talkgroup key autoload's hold on the working key, both
+   its key copies, the flags and the slot records stay, whether -2 takes the value or refuses it; and no other key
+   option or key file touches the -2 key. On main -2 kept its key in H: a Hytera key or a key file's unload replaced
+   it while tyt_bp stayed on. */
 #define TG_AUTOLOAD 123U
 #define TG_KEY      0x33ULL
 #define OPERATOR_BP 70ULL
@@ -700,19 +702,64 @@ test_tyt_bp_and_the_autoload(void) {
     const char* const bad[] = {"-2", "-1", NULL};
     check(run_args(run, bad, 0) == 0 && refused_alone(run, 0, "-2 (argument 1): " HEX16_MSG, NULL), "-2 -1 is refused");
     const dsd_state* s = run->state;
-    check(s->tyt_bp == 0 && s->H == before->H && s->K == before->K && dsd_dmr_tg_autoload_holds(s)
-              && autoload_same(s, before) && s->basic_key_present == before->basic_key_present
+    check(s->tyt_bp == 0 && s->tyt_bp_key == 0U && s->H == before->H && s->K == before->K
+              && dsd_dmr_tg_autoload_holds(s) && autoload_same(s, before)
+              && s->basic_key_present == before->basic_key_present
               && s->hytera_key_segments == before->hytera_key_segments,
           "a refused -2 leaves the autoload's ownership, both key copies, the flags and the slot records");
 
     const char* const good[] = {"-2", "BEEF", NULL};
     check(run_args(run, good, 0) == 0 && run->rc == DSD_PARSE_CONTINUE, "-2 BEEF loads");
-    check(s->tyt_bp == 1 && s->H == 0xBEEFULL && s->K == OPERATOR_BP && !dsd_dmr_tg_autoload_holds(s)
-              && s->dmr_tg_autoload.active == 0U && s->dmr_tg_autoload.slot_tg[0] == TG_AUTOLOAD,
-          "a valid -2 hands the autoload's key back, then becomes H; the slot's talkgroup stays");
+    check(s->tyt_bp == 1 && s->tyt_bp_key == 0xBEEFU && s->H == before->H && s->K == before->K
+              && dsd_dmr_tg_autoload_holds(s) && autoload_same(s, before)
+              && s->basic_key_present == before->basic_key_present
+              && s->hytera_key_segments == before->hytera_key_segments,
+          "a valid -2 arms its own key and leaves the autoload's hold and the working key as they were");
     check(strstr(run->err, "BEEF") == NULL && strstr(run->err, "[redacted]") != NULL, "the -2 notice is redacted");
     free(before);
     run_close(run);
+}
+
+static void
+test_tyt_bp_beside_other_keys(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char csv[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "core_vendor_keys_csv")
+        || dsd_test_path_join(csv, sizeof csv, dir, "keys.csv") != 0) {
+        check(0, "a key file's folder");
+        return;
+    }
+    FILE* fp = dsd_fopen_private(csv, "wb");
+    if (fp != NULL) {
+        (void)fputs("keyid,value\n7,1234\n", fp);
+        (void)fclose(fp);
+    }
+    check(fp != NULL, "a key file");
+
+    const struct {
+        const char* args[5];
+        unsigned long long hytera;
+        int keyloader;
+    } rows[] = {
+        {{"-2", "BEEF", "-H", "1234567890", NULL}, 0x1234567890ULL, 0},
+        {{"-H", "1234567890", "-2", "BEEF", NULL}, 0x1234567890ULL, 0},
+        {{"-2", "BEEF", "-k", csv, NULL}, 0ULL, 1},
+        {{"-k", csv, "-2", "BEEF", NULL}, 0ULL, 1},
+    };
+
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        char what[96];
+        run_t* run = run_open();
+        const int ran = run != NULL && run_args(run, rows[i].args, 0) == 0 && run->rc == DSD_PARSE_CONTINUE;
+        DSD_SNPRINTF(what, sizeof what, "%s with %s: the -2 key and the other are both whole", rows[i].args[0],
+                     rows[i].args[2]);
+        check(ran && run->state->tyt_bp == 1 && run->state->tyt_bp_key == 0xBEEFU && run->state->K1 == rows[i].hytera
+                  && run->state->H == rows[i].hytera && run->state->keyloader == rows[i].keyloader,
+              what);
+        run_close(run);
+    }
+    static const char* const files[] = {"keys.csv", NULL};
+    check(dsd_test_remove_temp_dir(dir, files) == 0, "the key file is removed");
 }
 
 /* S8 end to end: a valid Retevis AP key whose schedule cannot be allocated stops the start, through the parser and
@@ -799,6 +846,7 @@ main(void) {
     test_checked_refusal_writes_nothing();
     test_bootstrap_refuses_before_one_shots(&f);
     test_tyt_bp_and_the_autoload();
+    test_tyt_bp_beside_other_keys();
     test_rc2_allocation_failure_stops_the_start(&f);
     static const char* const files[] = {"keys.ini", NULL};
     check(dsd_test_remove_temp_dir(f.dir, files) == 0, "the config fixture is removed");
