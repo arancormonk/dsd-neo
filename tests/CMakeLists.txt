@@ -16408,6 +16408,43 @@ else()
 endif()
 add_test(NAME P25_SM_UNIFIED_CORE COMMAND dsd-neo_test_p25_sm_unified_core)
 
+# A Phase 2 site's teardown after its hangtime: the record of the closed transmission, the END pair counted
+# against it, the release or the slot given up while the companion slot keeps the carrier.
+add_executable(
+    dsd-neo_test_p25_p2_hangtime_teardown
+    protocol/p25/test_p25_p2_hangtime_teardown.c
+)
+target_include_directories(
+    dsd-neo_test_p25_p2_hangtime_teardown
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+# Real XCCH processing also reaches VPDU/core GPS and its proto_dmr text decoder.
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_p25_p2_hangtime_teardown
+        PRIVATE
+            "-Wl,--start-group"
+            dsd-neo_proto_p25
+            dsd-neo_proto_dmr
+            dsd-neo_core
+            "-Wl,--end-group"
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_p25_p2_hangtime_teardown
+        PRIVATE
+            dsd-neo_proto_p25
+            dsd-neo_proto_dmr
+            dsd-neo_core
+            dsd-neo_test_support
+    )
+endif()
+add_test(
+    NAME P25_P2_HANGTIME_TEARDOWN
+    COMMAND dsd-neo_test_p25_p2_hangtime_teardown
+)
+
 # A followed call's talkgroup and radio ID across a mid-call fade (the engine's sync-loss end).
 add_executable(
     dsd-neo_test_p25_voice_resume_identity

@@ -50,6 +50,8 @@
 #include "p25_trunk_sm_internal.h"
 
 static int do_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason, int recover_stale_ctx);
+static int do_release_for_slot(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason,
+                               int recover_stale_ctx, int diag_slot);
 static void p25_sm_diagf(dsd_opts* opts, const dsd_state* state, const p25_sm_ctx_t* ctx, const char* event,
                          const char* format, ...) DSD_ATTR_FORMAT(printf, 5, 6);
 static void p25_voice_clear_slot_grant(p25_sm_ctx_t* ctx, dsd_state* state, int slot);
@@ -2382,6 +2384,14 @@ p25_grant_fill_route(dsd_tg_policy_call_route* route, const p25_sm_event_t* ev, 
     route->requires_tuner_retune = needs_retune;
 }
 
+/* Nothing the slot followed stands closed any more (p25_sm_closed_tx_t). */
+static void
+p25_closed_tx_clear(p25_sm_slot_ctx_t* slot_ctx) {
+    if (slot_ctx->closed_tx.valid) {
+        DSD_MEMSET(&slot_ctx->closed_tx, 0, sizeof(slot_ctx->closed_tx));
+    }
+}
+
 /* Whether a voice assignment on the slot is still awaiting the voice its wait (acquire_since_m) began for: no voice
  * start or stop has ended that wait. */
 static int
@@ -2436,6 +2446,7 @@ p25_slot_forget_lapsed_follow(p25_sm_ctx_t* ctx, const dsd_state* state, int slo
     if (slot >= 0 && slot <= 1
         && p25_slot_follow_lapsed(&ctx->slots[slot], p25_sm_effective_hangtime(state, ctx->config.hangtime_s), now_m)) {
         ctx->slots[slot].followed_since_m = now_m;
+        p25_closed_tx_clear(&ctx->slots[slot]);
     }
 }
 
@@ -2679,6 +2690,7 @@ p25_sm_clear_one_slot_activity(p25_sm_ctx_t* ctx, int slot) {
     ctx->slots[slot].last_active_m = 0.0;
     ctx->slots[slot].last_start_m = 0.0;
     ctx->slots[slot].last_stop_m = 0.0;
+    p25_closed_tx_clear(&ctx->slots[slot]);
 }
 
 #ifdef USE_RADIO
@@ -2787,6 +2799,36 @@ p25_grant_slot_matches_moved_target(const p25_sm_slot_ctx_t* slot_ctx, const p25
     return p25_grant_slot_call_identity_matches(slot_ctx, ev);
 }
 
+/* The call left logical slot @p slot (it moved to another slot or carrier, or the site tore it down): nothing of its
+ * assignment, its audio or its service options remains, and a later call there, even of the same talkgroup, is followed
+ * anew. The carrier's followed history (last_followed_m) stays. */
+static void
+p25_slot_vacate(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot, double now_m) {
+    if (!ctx || slot < 0 || slot > 1) {
+        return;
+    }
+    p25_call_end_slot(opts, state, slot, now_m);
+    p25_grant_clear_one_slot_state(ctx, slot);
+    ctx->slots[slot].followed_since_m = 0.0;
+    p25_grant_clear_policy_slot(state, slot);
+    // The decoder's active slot is no longer this one: the companion's, when it still holds an assignment.
+    if (state && ctx->vc_is_tdma && state->p25_p2_active_slot == slot) {
+        state->p25_p2_active_slot = ctx->slots[slot ^ 1].grant_active ? (slot ^ 1) : -1;
+    }
+    if (state) {
+        state->p25_p2_audio_allowed[slot] = 0;
+        dsd_p25p2_flush_partial_audio_slot(opts, state, slot);
+        p25_crypto_reset_slot(state, slot);
+        // A voice user's service options for the call that left (a hangtime's own message writes them after the
+        // transmission closed): the slot's next call brings its own.
+        if (slot == 0) {
+            state->dmr_so = 0;
+        } else {
+            state->dmr_soR = 0;
+        }
+    }
+}
+
 static void
 p25_grant_clear_moved_target_slots(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int keep_slot,
                                    const p25_sm_event_t* ev, long freq, int data_call) {
@@ -2801,16 +2843,7 @@ p25_grant_clear_moved_target_slots(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state*
         if (slot_ctx->freq_hz == freq && slot_ctx->channel == ev->channel) {
             continue;
         }
-        p25_call_end_slot(opts, state, s, dsd_decode_now_mono_s());
-        p25_grant_clear_one_slot_state(ctx, s);
-        // The call left this slot: a later call here, even of the same talkgroup, is followed anew.
-        ctx->slots[s].followed_since_m = 0.0;
-        p25_grant_clear_policy_slot(state, s);
-        if (state) {
-            state->p25_p2_audio_allowed[s] = 0;
-            dsd_p25p2_flush_partial_audio_slot(opts, state, s);
-            p25_crypto_reset_slot(state, s);
-        }
+        p25_slot_vacate(ctx, opts, state, s, dsd_decode_now_mono_s());
     }
 }
 
@@ -3464,6 +3497,62 @@ p25_grant_duplicate_spend_ended_call(p25_sm_ctx_t* ctx, const p25_sm_event_t* ev
     }
 }
 
+/* Whether a repeat at @p now_m comes after a lapse in the slot's grants: none for a whole hangtime or grant timeout,
+ * whichever is longer, since the previous one or the stop the record was taken at, whichever came later (the time the
+ * transmission's voice took is no lapse). A site repeats its hangtime signalling far more often, so a repeat after such
+ * a lapse names the slot's next call, whatever it says. */
+static int
+p25_grant_duplicate_after_lapse(const p25_sm_ctx_t* ctx, const dsd_state* state, const p25_sm_slot_ctx_t* slot_ctx,
+                                double now_m) {
+    const double hangtime_s = p25_sm_effective_hangtime(state, ctx->config.hangtime_s);
+    const double lapse_s = hangtime_s > ctx->config.grant_timeout_s ? hangtime_s : ctx->config.grant_timeout_s;
+    const double since_m =
+        slot_ctx->last_grant_m > slot_ctx->closed_tx.stop_m ? slot_ctx->last_grant_m : slot_ctx->closed_tx.stop_m;
+    return since_m > 0.0 && now_m - since_m >= lapse_s;
+}
+
+/* Whether service options @p svc_bits that a repeat carries contradict the encryption of the transmission @p closed
+ * describes: encryption named for one the call store held clear, clear named for one it held encrypted, or any named
+ * for one whose classification was never resolved (unknown, or still pending). Options the repeat leaves out say
+ * nothing. */
+static int
+p25_closed_tx_svc_contradicts(const p25_sm_closed_tx_t* closed, int svc_bits) {
+    if (!p25_sm_svc_bits_valid(svc_bits)) {
+        return 0;
+    }
+    const int clear_tx = closed->crypto == (uint8_t)DSD_CALL_CRYPTO_CLEAR;
+    const int encrypted_tx =
+        closed->crypto == (uint8_t)DSD_CALL_CRYPTO_ENCRYPTED || closed->crypto == (uint8_t)DSD_CALL_CRYPTO_DECRYPTABLE;
+    if (!clear_tx && !encrypted_tx) {
+        return 1;
+    }
+    return ((svc_bits & 0x40) != 0) == clear_tx;
+}
+
+/* A repeat accepted for logical slot @p slot at @p now_m, before it is stamped: only a source-less update that follows
+ * the slot's previous grant without a lapse, and whose service options do not contradict the transmission's
+ * encryption, repeats the call whose transmission its hangtime closed (the hangtime's own signalling). An assignment, a
+ * repeat naming a talker, one after a lapse or one naming other encryption is the slot's next call, and the closed
+ * transmission's teardown speaks for the slot no more. */
+static void
+p25_grant_duplicate_note_closed_tx(p25_sm_ctx_t* ctx, const dsd_state* state, const p25_sm_event_t* ev, int slot,
+                                   double now_m) {
+    if (slot < 0 || slot > 1) {
+        p25_closed_tx_clear(&ctx->slots[0]);
+        p25_closed_tx_clear(&ctx->slots[1]);
+        return;
+    }
+    const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
+    if (!slot_ctx->closed_tx.valid) {
+        return;
+    }
+    if (ev->grant_provenance != P25_SM_GRANT_PROVENANCE_UPDATE || p25_source_id_known(ev->src)
+        || p25_grant_policy_source(ev) != 0U || p25_grant_duplicate_after_lapse(ctx, state, slot_ctx, now_m)
+        || p25_closed_tx_svc_contradicts(&slot_ctx->closed_tx, ev->svc_bits)) {
+        p25_closed_tx_clear(&ctx->slots[slot]);
+    }
+}
+
 static int
 p25_grant_handle_duplicate(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state, const p25_sm_event_t* ev,
                            const dsd_tg_policy_call_route* route, const dsd_tg_policy_decision* decision, long freq,
@@ -3486,6 +3575,7 @@ p25_grant_handle_duplicate(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* s
     p25_grant_duplicate_spend_ended_call(ctx, ev, p25_grant_logical_slot(ctx, route->slot));
     // An update accepted after the slot's conversation lapsed (a new talker on a held destination) is a new call.
     p25_slot_forget_lapsed_follow(ctx, state, p25_grant_logical_slot(ctx, route->slot), now_m);
+    p25_grant_duplicate_note_closed_tx(ctx, state, ev, p25_grant_logical_slot(ctx, route->slot), now_m);
     p25_grant_refresh_duplicate_slot(ctx, state, route, now_m, data_call);
     p25_grant_refresh_duplicate_crypto(ctx, state, ev, route, eval_ctx, data_call, now_m);
     // A duplicate can still be the update that spent the ledger release, and
@@ -5613,6 +5703,8 @@ handle_voice_start(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const p2
     if (p25_voice_start_suppress_post_end_repeat(ctx, opts, state, s, ev, why, now_m)) {
         return 1;
     }
+    // The slot's next transmission: the teardown of the one its hangtime closed speaks for it no more.
+    p25_closed_tx_clear(&ctx->slots[s]);
     int new_epoch = !ctx->slots[s].voice_active;
     if (!p25_voice_start_apply_event(ctx, opts, state, s, ev, now_m, &new_epoch)) {
         return 0;
@@ -5669,8 +5761,11 @@ p25_voice_slot_assignment_pending(const p25_sm_slot_ctx_t* slot_ctx) {
     if (!slot_ctx || !slot_ctx->grant_active || slot_ctx->voice_active) {
         return 0;
     }
+    // The wait's own flag covers a grant accepted at the clock reading of the stop before it, which the stamps cannot
+    // order: the receiver decodes bursts in batches (issue #747), and a replayed capture's clock stands still between
+    // a stop and the update its MAC_HANGTIME carries, which live decoding reads apart.
     return slot_ctx->data_call || slot_ctx->last_start_m <= 0.0 || slot_ctx->last_start_m > slot_ctx->last_stop_m
-           || slot_ctx->last_grant_m > slot_ctx->last_stop_m;
+           || slot_ctx->last_grant_m > slot_ctx->last_stop_m || p25_slot_awaiting_voice(slot_ctx);
 }
 
 static int
@@ -5887,6 +5982,32 @@ p25_voice_end_terminate_enc_suppression(p25_sm_ctx_t* ctx, int slot, int is_expl
     ctx->slots[slot].last_enc_suppress_m = 0.0;
 }
 
+/* What the slot's record (p25_sm_closed_tx_t) becomes as its transmission ends (@p ev), read before the close: when
+ * MAC_HANGTIME closes followed group voice (live, admitted voice, not an encryption-lockout reprobe) whose call the call
+ * store holds live under the assignment's own talkgroup, that transmission, its talker @p src and its stop @p now_m; any
+ * other end leaves no record. */
+static p25_sm_closed_tx_t
+p25_closed_tx_capture(const p25_sm_ctx_t* ctx, const dsd_state* state, int slot, const p25_sm_event_t* ev, int src,
+                      double now_m) {
+    p25_sm_closed_tx_t closed;
+    DSD_MEMSET(&closed, 0, sizeof(closed));
+    const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
+    dsd_call_snapshot call;
+    if (!ev || ev->type != P25_SM_EV_HANGTIME || !ctx->vc_is_tdma || !slot_ctx->voice_active
+        || slot_ctx->enc_lockout_reprobe || !slot_ctx->grant_active || slot_ctx->data_call || slot_ctx->ota_tg <= 0
+        || !state || dsd_call_state_get(state, (uint8_t)slot, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE
+        || call.kind != DSD_CALL_KIND_GROUP_VOICE || call.ota_target_id != (uint64_t)slot_ctx->ota_tg) {
+        return closed;
+    }
+    closed.valid = 1U;
+    closed.crypto = (uint8_t)call.crypto;
+    closed.epoch = call.epoch;
+    closed.tg = slot_ctx->ota_tg;
+    closed.src = p25_source_id_known(src) ? src : 0;
+    closed.stop_m = now_m;
+    return closed;
+}
+
 // `end_reason` records what the triggering event actually said about the air:
 // DSD_CALL_END_TERMINATOR for over-the-air end signaling (a MAC_END_PTT, a Phase 1 TDU), so the
 // event layer can keep an audible epoch whose call identity never decoded, and
@@ -5926,6 +6047,7 @@ handle_voice_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot, 
     const int ended_tg = p25_voice_end_event_tg(ctx, state, s, ev);
     const int ended_src = p25_voice_end_event_src(ctx, state, s, ev);
     const int preserve_recent_idle_grant = p25_voice_end_preserve_recent_idle_grant(ctx, s, is_explicit_end, ev);
+    const p25_sm_closed_tx_t closed = p25_closed_tx_capture(ctx, state, s, ev, ended_src, now_m);
 
     p25_sm_note_vc_decode_activity(ctx, opts, state, why, s, now_m);
 
@@ -5939,6 +6061,7 @@ handle_voice_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot, 
     }
     ctx->slots[s].last_stop_m = now_m;
     ctx->slots[s].acquire_ended = 1;
+    ctx->slots[s].closed_tx = closed;
     // This slot followed traffic right up to now: an observation, not a
     // decision about the carrier, and a companion that is still busy keeps the
     // countdown from running on its own. The one assignment that is not
@@ -6050,6 +6173,129 @@ p25_facch_companion_enc_suppressed(const p25_sm_ctx_t* ctx, const dsd_state* sta
     return (now_m - other_ctx->last_enc_suppress_m) < p25_sm_effective_hangtime(state, ctx->config.hangtime_s);
 }
 
+static int p25_voice_companion_gap_within_hangtime(const p25_sm_ctx_t* ctx, const dsd_state* state, int other,
+                                                   double now_m);
+
+/* Whether the call store holds a live call on the slot, whoever opened it. */
+static int
+p25_voice_state_slot_call_live(const dsd_state* state, int slot) {
+    dsd_call_snapshot call;
+    return state && dsd_call_state_get(state, (uint8_t)slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
+}
+
+/* Whether nothing is live on the TDMA slot whose record stands: it holds its voice assignment, no voice, no open epoch or
+ * audio, and the call store still holds the record's call, ended (nothing opened another call there, by any path). */
+static int
+p25_facch_closed_slot_rests(const p25_sm_ctx_t* ctx, const dsd_state* state, int slot) {
+    const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
+    dsd_call_snapshot call;
+    if (ctx->state != P25_SM_TUNED || !ctx->vc_is_tdma || !slot_ctx->closed_tx.valid || !slot_ctx->grant_active
+        || slot_ctx->data_call || slot_ctx->voice_active || p25_voice_slot_epoch_active(slot_ctx) || !state
+        || state->p25_p2_audio_allowed[slot]) {
+        return 0;
+    }
+    return dsd_call_state_get(state, (uint8_t)slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED
+           && call.epoch == slot_ctx->closed_tx.epoch;
+}
+
+/* Whether a FACCH MAC_END_PTT (@p ev, observed at @p observed_m) is the site's teardown of the transmission its slot's
+ * hangtime closed: nothing on the slot is live; the END names the assignment's talkgroup, and the network address, no
+ * address, or that transmission's talker; and nothing was granted, started or heard on the slot after it was observed. */
+static int
+p25_facch_end_is_teardown(const p25_sm_ctx_t* ctx, const dsd_state* state, const p25_sm_event_t* ev,
+                          double observed_m) {
+    const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[ev->slot];
+    const p25_sm_closed_tx_t* closed = &slot_ctx->closed_tx;
+    if (!p25_facch_closed_slot_rests(ctx, state, ev->slot) || slot_ctx->ota_tg != closed->tg || ev->tg != closed->tg
+        || observed_m < closed->stop_m || p25_voice_end_newer_event_reason(slot_ctx, ev) != NULL) {
+        return 0;
+    }
+    return !p25_source_id_known(ev->src) || ev->src == closed->src;
+}
+
+static int p25_slot_crypto_classification_in_flight(const p25_sm_ctx_t* ctx, const dsd_state* state, int slot,
+                                                    double now_m, double grant_timeout);
+
+/* Whether logical slot @p slot carries a call the receiver still waits on at @p now_m: live voice or an open epoch, an
+ * open audio gate, a voice assignment whose wait for voice no stop, END, IDLE or MAC Release ended, granted within the
+ * grant timeout, or a data assignment granted within it. As for the hang timer (p25_sm_followable_assignment_acquiring())
+ * each grant of the call renews the hold: a fresh assignment that keeps an older wait's start is still awaited. */
+static int
+p25_facch_slot_call_pending(const p25_sm_ctx_t* ctx, const dsd_state* state, int slot, double now_m) {
+    const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
+    if (slot_ctx->voice_active || p25_voice_slot_epoch_active(slot_ctx)
+        || (state && state->p25_p2_audio_allowed[slot])) {
+        return 1;
+    }
+    if (!slot_ctx->grant_active) {
+        return 0;
+    }
+    const double grant_timeout_s = ctx->config.grant_timeout_s;
+    if (slot_ctx->data_call) {
+        return slot_ctx->last_grant_m > 0.0 && now_m - slot_ctx->last_grant_m < grant_timeout_s;
+    }
+    return p25_slot_awaiting_voice(slot_ctx) && slot_ctx->last_grant_m > 0.0
+           && now_m - slot_ctx->last_grant_m < grant_timeout_s;
+}
+
+/* Whether the companion of @p slot still holds the carrier, as of now: a call it still waits on
+ * (p25_facch_slot_call_pending()), a live call in the call store, a crypto classification inside its budget,
+ * encryption lockout suppressing its call, or, for an assignment it still holds and has followed traffic on, its last
+ * transmission's gap inside the hangtime. */
+static int
+p25_facch_companion_holds_carrier(const p25_sm_ctx_t* ctx, const dsd_state* state, int slot) {
+    const int other = slot ^ 1;
+    const p25_sm_slot_ctx_t* other_ctx = &ctx->slots[other];
+    const double now_m = dsd_decode_now_mono_s();
+    return p25_facch_slot_call_pending(ctx, state, other, now_m) || p25_voice_state_slot_call_live(state, other)
+           || p25_slot_crypto_classification_in_flight(ctx, state, other, now_m, ctx->config.grant_timeout_s)
+           || p25_facch_companion_enc_suppressed(ctx, state, slot, now_m)
+           || (other_ctx->grant_active && other_ctx->last_followed_m > 0.0
+               && p25_voice_companion_gap_within_hangtime(ctx, state, other, now_m));
+}
+
+/* A FACCH MAC_END_PTT of the site's teardown after its hangtime (p25_facch_end_is_teardown()). The first is only
+ * counted: no call end, no stamp, no guard. A second within 1 s, with no grant accepted for the slot in between, is the
+ * teardown: the call has left the slot. The carrier is released, or, while the companion still holds it, only the slot
+ * is given up and the existing rules leave the carrier later. An END after a grant for the slot, or more than 1 s
+ * after the first, is a first END again; one observed before the END already counted is ignored. */
+static int
+p25_facch_teardown_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const p25_sm_event_t* ev,
+                       double observed_m) {
+    p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[ev->slot];
+    p25_sm_closed_tx_t* closed = &slot_ctx->closed_tx;
+    p25_voice_end_terminate_enc_suppression(ctx, ev->slot, 1);
+    p25_sm_note_vc_decode_activity(ctx, opts, state, "end", ev->slot, observed_m);
+
+    const double elapsed = observed_m - closed->end_m;
+    const int counted = closed->ends != 0U && closed->end_seq == slot_ctx->grant_seq;
+    if (counted && elapsed < 0.0) {
+        return P25_SM_END_IGNORED;
+    }
+    if (!counted || elapsed > 1.0) {
+        closed->ends = 1U;
+        closed->end_m = observed_m;
+        closed->end_seq = slot_ctx->grant_seq;
+        p25_sm_diagf(opts, state, ctx, "teardown_end", "phase=p2 freq=%ld slot=%d tg=%d src=%d", ctx->vc_freq_hz,
+                     ev->slot, closed->tg, closed->src);
+        return P25_SM_END_IGNORED;
+    }
+    const int tg = closed->tg;
+    const int src = closed->src;
+    if (p25_facch_companion_holds_carrier(ctx, state, ev->slot)) {
+        p25_sm_diagf(opts, state, ctx, "teardown_slot_only", "phase=p2 freq=%ld slot=%d tg=%d src=%d elapsed=%.3f",
+                     ctx->vc_freq_hz, ev->slot, tg, src, elapsed);
+        sm_log(opts, state, "teardown-slot-only");
+        p25_slot_vacate(ctx, opts, state, ev->slot, observed_m);
+        p25_sm_update_ui_mode(ctx, state);
+        return P25_SM_END_APPLIED;
+    }
+    p25_sm_diagf(opts, state, ctx, "facch_release_hint", "phase=p2 freq=%ld slot=%d tg=%d src=%d elapsed=%.3f",
+                 ctx->vc_freq_hz, ev->slot, tg, src, elapsed);
+    return do_release_for_slot(ctx, opts, state, "facch-double-end", 0, ev->slot) ? P25_SM_END_CHANNEL_RELEASED
+                                                                                  : P25_SM_END_IGNORED;
+}
+
 static int
 handle_facch_voice_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const p25_sm_event_t* ev) {
     if (!ctx || !ev || ev->slot < 0 || ev->slot > 1) {
@@ -6068,9 +6314,13 @@ handle_facch_voice_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, cons
         } else {
             p25_sm_diagf(opts, state, ctx, "facch_release_hint", "phase=p2 freq=%ld slot=%d tg=%d src=%d elapsed=%.3f",
                          ctx->vc_freq_hz, ev->slot, slot_ctx->facch_end_tg, slot_ctx->facch_end_src, elapsed);
-            return do_release(ctx, opts, state, "facch-double-end", 0) ? P25_SM_END_CHANNEL_RELEASED
-                                                                       : P25_SM_END_IGNORED;
+            return do_release_for_slot(ctx, opts, state, "facch-double-end", 0, ev->slot) ? P25_SM_END_CHANNEL_RELEASED
+                                                                                          : P25_SM_END_IGNORED;
         }
+    }
+
+    if (p25_facch_end_is_teardown(ctx, state, ev, observed_m)) {
+        return p25_facch_teardown_end(ctx, opts, state, ev, observed_m);
     }
 
     int applied = handle_voice_end(ctx, opts, state, ev->slot, "end", 1, 1, ev, DSD_CALL_END_TERMINATOR);
@@ -6151,6 +6401,7 @@ p25_voice_clear_slot_grant(p25_sm_ctx_t* ctx, dsd_state* state, int slot) {
     ctx->slots[slot].grant_active = 0;
     ctx->slots[slot].judged_src = 0U;
     ctx->slots[slot].crypto_attempt_m = 0.0;
+    p25_closed_tx_clear(&ctx->slots[slot]);
     // The slot's assignment is abandoned: a later call there, even of the same talkgroup, is followed anew.
     ctx->slots[slot].followed_since_m = 0.0;
     (void)dsd_tg_policy_clear_active_call(state, ctx->vc_is_tdma ? slot : -1);
@@ -6271,6 +6522,9 @@ handle_crypto_pending(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const
 
     const int slot = ev->slot;
     p25_sm_note_vc_decode_activity(ctx, opts, state, "crypto-pending", slot, dsd_decode_now_mono_s());
+    // Voice on the slot whose crypto still classifies (its start is withheld until then): the slot's next transmission,
+    // so the teardown of the one its hangtime closed speaks for it no more.
+    p25_closed_tx_clear(&ctx->slots[slot]);
     const dsd_p25_crypto_state previous = state->p25_crypto_state[slot];
     p25_crypto_mark_encrypted_pending(state, slot);
     if (state->p25_crypto_state[slot] != DSD_P25_CRYPTO_ENCRYPTED_PENDING) {
@@ -6669,16 +6923,25 @@ p25_release_diag_slot(const p25_sm_ctx_t* ctx, const dsd_state* state) {
     return slot;
 }
 
+/* The channel_release line for logical slot @p slot, the one the release speaks for: its talkgroup and talker; once a
+ * hangtime closed its transmission, that transmission's talkgroup and talker; after another end, the last END's
+ * talker. */
 static void
-p25_release_log_channel(const p25_sm_ctx_t* ctx, dsd_opts* opts, const dsd_state* state, const char* reason) {
-    const int slot = p25_release_diag_slot(ctx, state);
-    const int src = ctx->slots[slot].src > 0 ? ctx->slots[slot].src : ctx->slots[slot].last_end_src;
+p25_release_log_channel(const p25_sm_ctx_t* ctx, dsd_opts* opts, const dsd_state* state, const char* reason, int slot) {
+    const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
+    // Once its transmission closed by hangtime, the slot's call is the one that record describes: its talkgroup with its
+    // talker, as the teardown lines name them.
+    const int closed = slot_ctx->closed_tx.valid && slot_ctx->src <= 0;
+    const int tg = closed ? slot_ctx->closed_tx.tg : slot_ctx->target_id;
+    const int src = slot_ctx->src > 0 ? slot_ctx->src : (closed ? slot_ctx->closed_tx.src : slot_ctx->last_end_src);
     p25_sm_diagf(opts, state, ctx, "channel_release", "phase=%s freq=%ld slot=%d tg=%d src=%d reason=%s",
-                 p25_voice_phase_name(ctx), ctx->vc_freq_hz, slot, ctx->slots[slot].target_id, src, reason);
+                 p25_voice_phase_name(ctx), ctx->vc_freq_hz, slot, tg, src, reason);
 }
 
+/* Releases the carrier for @p reason. @p diag_slot is the logical slot the release speaks for (0 or 1), or -1 for the
+ * decoder's active slot; either is read before the return to the control channel clears that hint. */
 static int
-p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason) {
+p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason, int diag_slot) {
     double tune_start_m = 0.0;
     dsd_trunk_tune_result tune_result = DSD_TRUNK_TUNE_RESULT_FAILED;
     uint64_t tune_request_id = 0U;
@@ -6709,6 +6972,7 @@ p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const ch
     p25_sm_diagf(opts, state, ctx, "release_request", "reason=%s force=%d stale_probe=%d", safe_reason,
                  had_force_release, failed_stale_probe);
     sm_log(opts, state, reason);
+    const int released_slot = (diag_slot >= 0 && diag_slot <= 1) ? diag_slot : p25_release_diag_slot(ctx, state);
 
     // Return to CC. On failure/defer, leave VC state untouched so the watchdog
     // can retry through the same state machine instead of pretending the tuner moved.
@@ -6718,7 +6982,7 @@ p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const ch
         return 0;
     }
 
-    p25_release_log_channel(ctx, opts, state, safe_reason);
+    p25_release_log_channel(ctx, opts, state, safe_reason, released_slot);
 
     p25_release_log_failed_vc(ctx, opts, state, reason, failed_stale_probe);
 
@@ -6743,6 +7007,13 @@ p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const ch
 
 static int
 do_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason, int recover_stale_ctx) {
+    return do_release_for_slot(ctx, opts, state, reason, recover_stale_ctx, -1);
+}
+
+/* do_release() for a release that speaks for logical slot @p diag_slot (-1: the decoder's active slot). */
+static int
+do_release_for_slot(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason, int recover_stale_ctx,
+                    int diag_slot) {
     if (!ctx) {
         return 0;
     }
@@ -6787,7 +7058,7 @@ do_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reas
         return 1;
     }
 
-    return p25_release_locked(ctx, opts, state, reason);
+    return p25_release_locked(ctx, opts, state, reason, diag_slot);
 }
 
 /* ============================================================================
@@ -8099,18 +8370,27 @@ p25_sm_crypto_classification_in_flight(const p25_sm_ctx_t* ctx, const dsd_state*
     }
     const int slot_count = ctx->vc_is_tdma ? 2 : 1;
     for (int slot = 0; slot < slot_count; slot++) {
-        if (ctx->slots[slot].data_call || state->p25_crypto_state[slot] != DSD_P25_CRYPTO_ENCRYPTED_PENDING) {
-            continue;
-        }
-        if (ctx->vc_is_tdma && !ctx->slots[slot].grant_active) {
-            continue;
-        }
-        const double started_m = ctx->slots[slot].crypto_attempt_m;
-        if (started_m > 0.0 && now_m >= started_m && (now_m - started_m) < grant_timeout) {
+        if (p25_slot_crypto_classification_in_flight(ctx, state, slot, now_m, grant_timeout)) {
             return 1;
         }
     }
     return 0;
+}
+
+/* Whether logical slot @p slot's crypto classification is still inside its budget (@p grant_timeout from its start). */
+static int
+p25_slot_crypto_classification_in_flight(const p25_sm_ctx_t* ctx, const dsd_state* state, int slot, double now_m,
+                                         double grant_timeout) {
+    if (!ctx || !state || slot < 0 || slot > 1 || grant_timeout <= 0.0) {
+        return 0;
+    }
+    const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
+    if (slot_ctx->data_call || state->p25_crypto_state[slot] != DSD_P25_CRYPTO_ENCRYPTED_PENDING
+        || (ctx->vc_is_tdma && !slot_ctx->grant_active)) {
+        return 0;
+    }
+    const double started_m = slot_ctx->crypto_attempt_m;
+    return started_m > 0.0 && now_m >= started_m && (now_m - started_m) < grant_timeout;
 }
 
 static int
@@ -9099,6 +9379,7 @@ p25_sm_emit_mac_release(dsd_opts* opts, dsd_state* state, int slot, double obser
     ctx->slots[slot].last_active_m = 0.0;
     ctx->slots[slot].last_stop_m = ended_m;
     ctx->slots[slot].acquire_ended = 1;
+    p25_closed_tx_clear(&ctx->slots[slot]);
     if (state) {
         (void)dsd_tg_policy_clear_active_call(state, ctx->vc_is_tdma ? slot : -1);
     }
@@ -9217,6 +9498,25 @@ p25_sm_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* 
     do_release(ctx, opts, state, reason ? reason : "explicit-release", 1);
 }
 
+int
+p25_sm_release_on_call_termination(dsd_opts* opts, dsd_state* state, uint64_t ended_target, int ended_group) {
+    p25_sm_ctx_t* ctx = p25_sm_get_ctx();
+    const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[0];
+    if (ctx->state != P25_SM_TUNED || ctx->vc_is_tdma || slot_ctx->voice_active || p25_voice_slot_epoch_active(slot_ctx)
+        || p25_voice_slot_assignment_pending(slot_ctx)) {
+        return 0;
+    }
+    // A repeat accepted since may have moved the assignment to another call while keeping it (a patch re-resolved on a
+    // held member, say): the channel is then that call's.
+    const int assigned =
+        ended_group ? slot_ctx->is_group && slot_ctx->ota_tg > 0 : !slot_ctx->is_group && slot_ctx->dst > 0;
+    const uint64_t assigned_target = (uint64_t)(ended_group ? slot_ctx->ota_tg : slot_ctx->dst);
+    if (!assigned || ended_target == 0U || assigned_target != ended_target) {
+        return 0;
+    }
+    return do_release(ctx, opts, state, "lcw-call-termination", 1);
+}
+
 void
 p25_sm_abandon_carrier(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason) {
     if (!ctx) {
@@ -9244,7 +9544,7 @@ p25_sm_abandon_carrier(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, cons
     const int had_force_release = p25_release_take_force_request(state);
     p25_sm_diagf(opts, state, ctx, "abandon_carrier", "reason=%s force=%d", safe_reason, had_force_release);
     sm_log(opts, state, safe_reason);
-    p25_release_log_channel(ctx, opts, state, safe_reason);
+    p25_release_log_channel(ctx, opts, state, safe_reason, p25_release_diag_slot(ctx, state));
 
     const double ended_m = dsd_decode_now_mono_s();
     p25_call_end_slot(opts, state, 0, ended_m);
