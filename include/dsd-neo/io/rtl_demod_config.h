@@ -61,6 +61,16 @@ void rtl_demod_select_defaults_for_mode(struct demod_state* demod, const dsd_opt
                                         const struct output_state* output);
 
 /**
+ * Put a digital stream that is being opened on a P25 Phase 2 voice channel's profile (rtl_stream_start_gate::p25p2, issue
+ * #1072) in place of the options' default: 6000 sym/s, four levels, the CQPSK chain, over DSD_NEO_CQPSK too, and its
+ * channel filter. After rtl_demod_config_from_env_and_opts(), before the rate chain is final:
+ * rtl_demod_maybe_refresh_ted_sps_after_rate_change() then times it with its active profile preserved.
+ *
+ * @return 1, or 0 when the options open an audio monitor, which has no symbol clock.
+ */
+int rtl_demod_open_on_p25p2(struct demod_state* demod);
+
+/**
  * Report the rate the digital FSK discriminator stream should be resampled to.
  *
  * Returns 0 when the stream must pass through untouched: for CQPSK symbol output, when

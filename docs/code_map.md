@@ -9590,7 +9590,30 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   (`rtl_stream_tune_outstanding()`, the controller's own request count), a correlated one in flight, or failed and not
   rolled back yet (`dsd_trunk_tuning_pending_request()`), or a noted manual one still waited for, or whose failure the
   poll has yet to take (`dsd_engine_manual_tune_unlanded()`; one that landed counts as answered though its record waits
-  for the poll). Tests: `UI_CONFIG_LIVE_RADIO`, `ENGINE_MANUAL_TUNE_PENDING`. On
+  for the poll). Tests: `UI_CONFIG_LIVE_RADIO`, `ENGINE_MANUAL_TUNE_PENDING`. A restart
+  opens where the receiver was tuned, and one while a trunked P25 Phase 2 call is followed goes on on its symbol rate. `apply_cmd()` notes
+  what the receiver runs before the command suspends a scope, stages a mode or writes another input
+  (`svc_rtl_hold_running_stream()`), and every start the command makes, the recovery's included, compares its options with
+  that (`svc_rtl_open_where_it_ran()`; the dongle by the spec's device field, since the options' index and serial follow
+  only the open). Options that still name the frequency noted open where the receiver was last tuned, so a
+  `--rtl-udp-control` tune stands, and a tune nobody followed that failed late (the return to a control channel with no
+  carrier, a park a paused trunk scan let go of) is not opened on (not beside rigctl, nor during a tune, whose target the
+  options name already, nor while a scan runs, `svc_rtl_scan_runs()`, whose row they name). A config that reopens the receiver takes that frequency before its rollback snapshot
+  (`svc_rtl_adopt_receiver_frequency()`), and then its own where it applies one: an `[input]` that builds another spec
+  than the running one opens on the frequency in that spec, and an Airspy `[input]` on its `rtl_freq`; one that builds the
+  running spec, or none, names no new frequency and stays on the tuned one. A frequency taken from the receiver is
+  another carrier than the decoder was on (`svc_rtl_name_receiver_frequency()`): its boundary runs, the tuning moves, no
+  call goes on. The commands that choose an input (`RTL_ENABLE_INPUT`, `AIRSPY_ENABLE_INPUT`) note nothing: they let go of
+  what was followed and open where the options say. A
+  UDP tune in flight at the stop can be lost. A Phase 2 call's 6000 sym/s CQPSK profile is a grant's, which no option of a
+  Phase 1 and 2 session names: on the same receiver, frequency and mode the start opens on it
+  (`rtl_stream_start_gate::p25p2`, `rtl_demod_open_on_p25p2()`), and the decoder goes on with it, timed for the rate the
+  stream delivers before frame sync can read the old samples per symbol as another profile's
+  (`svc_rtl_follow_started_stream()`). Only a settled call is kept (`svc_rtl_runs_p25p2_call()`: a TDMA
+  grant followed under trunking, the decoder and the receiver both on it, no tune in progress and no receive request
+  waiting), and none under a scan row, whose own profile
+  the command publishes. Every other start opens on the options' default, and the hunt finds the signal again. Tests: `UI_CONFIG_LIVE_RADIO`, `IO_RTL_ANALOG_OPEN`,
+  `IO_RTL_COMPLEX_RATE`. On
   an input with fixed tuning (`dsd_opts_input_has_fixed_tuning()`), the gain, device index, bias tee, rtl_tcp
   autotune and auto-PPM services, the PPM commands (RTL_SET_PPM, PPM_DELTA) and the tuner autogain DSP toggle refuse
   with `DSD_ERR_NOT_SUPPORTED` and their "Unsupported" toasts before any option changes or any restart (issue #743 B2:
@@ -12949,7 +12972,8 @@ Runtime controls (via `include/dsd-neo/io/rtl_stream_c.h`):
   landing on the analog monitor starts closed), `rtl_stream_write_squelch_gate()` (the gate of the channel the
   receiver is on, its digital gate, and the session's a new channel off the monitor runs), `rtl_stream_gate_closed_start()` (a closed start waits for
   that write) and `rtl_stream_start_gated()` (a start on the `rtl_stream_start_gate` the decoder resolved for it: run
-  from the first block when resolved, the session's squelch always; `rtl_stream_get_squelch_running()` says what the
+  from the first block when resolved, the session's squelch always, and on a P25 Phase 2 call when a restart
+  goes on with one, issue #1072; `rtl_stream_get_squelch_running()` says what the
   next block takes, and `rtl_stream_get_squelch_status()`, which the telemetry polls, loads none of its gate word), and
   `rtl_stream_live_family_request_count()` (the live family requests accepted so far; one accepted after a retune
   profile's family was attached supersedes that family), `rtl_stream_familyless_retune_supersedes()` (the live analog

@@ -120,6 +120,8 @@ typedef struct rtl_stream_start_gate {
     dsd_squelch_setting digital; /**< with @p resolved: as rtl_stream_write_squelch_gate()'s @p digital */
     dsd_squelch_setting session; /**< always: the session's own squelch (never the analog-only default nor any scan
                                       row's own), which the receiver runs off the monitor until the decoder writes */
+    int p25p2; /**< 1: a restart during a P25 Phase 2 call (issue #1072): a digital stream opens on the call's receive
+                    profile (rtl_demod_open_on_p25p2()), which no option names, not on the options' default */
 } rtl_stream_start_gate;
 
 /**

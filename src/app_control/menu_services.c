@@ -28,7 +28,9 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/string_utils.h>
 #include <dsd-neo/core/talkgroup_policy.h>
+#include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/dsp/real_if.h>
+#include <dsd-neo/dsp/symbol.h>
 #include <dsd-neo/engine/analog_call.h>
 #include <dsd-neo/engine/channel_scan.h>
 #include <dsd-neo/engine/engine.h>
@@ -54,6 +56,7 @@
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_frequency.h>
 #include <dsd-neo/protocol/p25/p25_sm_watchdog.h>
+#include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/runtime/airspy_config.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/config.h>
@@ -2204,15 +2207,246 @@ svc_apply_scan_autogain(const dsd_opts* opts, const dsd_state* state) {
     rtl_stream_enforce_tuner_autogain(opts->rtl_gain_value > 0 ? 0 : configured);
 }
 
+/* The decode mode a Phase 2 call belongs to: the decoders on, the analog monitor and the M17 encoder, and the modulation
+   choice. */
+enum { SVC_RTL_MODE_KEY_FIELDS = 20 };
+
+static void
+svc_rtl_mode_key(const dsd_opts* opts, int out[SVC_RTL_MODE_KEY_FIELDS]) {
+    const int key[SVC_RTL_MODE_KEY_FIELDS] = {
+        opts->frame_dstar,
+        opts->frame_x2tdma,
+        opts->frame_p25p1,
+        opts->frame_p25p2,
+        opts->frame_nxdn48,
+        opts->frame_nxdn96,
+        opts->frame_dmr,
+        opts->frame_dpmr,
+        opts->frame_provoice,
+        opts->frame_ysf,
+        opts->frame_m17,
+        opts->frame_tetra,
+        opts->analog_only,
+        opts->m17encoder,
+        opts->mod_c4fm,
+        opts->mod_qpsk,
+        opts->mod_gfsk,
+        opts->mod_cli_lock,
+        opts->mod_p25p2_profile_lock,
+        opts->mod_p25p2_c4fm,
+    };
+    DSD_MEMCPY(out, key, sizeof key);
+}
+
+/* What the radio stream ran as the command that may restart it began (svc_rtl_hold_running_stream()). Decoder thread
+   only, as every restart is. */
+static struct {
+    int known;
+    char dev[sizeof(((dsd_opts*)0)->audio_in_dev)];
+    uint64_t source_key;
+    uint32_t options_hz;  /* the frequency the options named then */
+    int adopted;          /* the options were given receiver_hz since: what they name from there on is the command's */
+    uint32_t receiver_hz; /* where the receiver was tuned */
+    int mode_key[SVC_RTL_MODE_KEY_FIELDS];
+    int p25p2;           /* a settled P25 Phase 2 call, on that receiver, frequency and mode */
+    int opened_on_p25p2; /* the last start opened on it */
+    int carrier_left;    /* the boundary of a frequency the options did not name has run */
+} g_svc_rtl_ran;
+
+/* Whether a scan has the receiver: a -Y list, typed or not, running or resuming, or a scan row's scope. A paused one does
+   not. */
+static int
+svc_rtl_scan_runs(const dsd_opts* opts, const dsd_state* state) {
+    return dsd_channel_scan_owns_tuner(opts, state) || dsd_scan_mode_updating(state)
+           || dsd_scan_mode_configured_view(state) != NULL;
+}
+
+/* Where the receiver is tuned: the options' frequency, or the one the receiver last applied when a tune DSD-neo did not
+   make (--rtl-udp-control) moved it alone. The options' stands beside rigctl, whose peer holds the channel, on a stream
+   DSD-neo cannot tune, during a tune, whose target they name already, and while a scan runs, whose row they name with the
+   row's settings and label. */
+static uint32_t
+svc_rtl_receiver_hz(const dsd_opts* opts, const dsd_state* state, int tuning) {
+    uint32_t applied_hz = 0U;
+    if (opts->use_rigctl == 1 || dsd_opts_input_has_fixed_tuning(opts) || tuning || svc_rtl_scan_runs(opts, state)
+        || rtl_stream_get_last_applied_freq(&applied_hz) != 0 || applied_hz == 0U) {
+        return opts->rtlsdr_center_freq;
+    }
+    return applied_hz;
+}
+
+/* Whether the P25 machine follows a Phase 2 (TDMA) voice grant on the receiver's frequency, and the options name it. */
+static int
+svc_rtl_follows_p25p2_grant(const dsd_opts* opts) {
+    const p25_sm_ctx_t* sm = p25_sm_get_ctx();
+    return dsd_opts_trunk_vc_followed(opts) && sm && sm->state == P25_SM_TUNED && sm->vc_is_tdma == 1
+           && sm->vc_freq_hz == (long)g_svc_rtl_ran.receiver_hz
+           && opts->rtlsdr_center_freq == g_svc_rtl_ran.receiver_hz;
+}
+
+/* Whether the receiver runs the Phase 2 profile, 6000 sym/s on four levels through the CQPSK chain, with no receive
+   request waiting to change it. */
+static int
+svc_rtl_receives_p25p2(void) {
+    int symbol_rate_hz = 0;
+    int levels = 0;
+    int cqpsk = 0;
+    return rtl_stream_receive_request_outcome(rtl_stream_receive_request_seq()) != RTL_STREAM_RX_REQUEST_PENDING
+           && rtl_stream_get_symbol_profile_full(&symbol_rate_hz, &levels, NULL) == 0
+           && rtl_stream_get_cqpsk_status(&cqpsk, NULL) == 0 && symbol_rate_hz == 6000 && levels == 4 && cqpsk != 0;
+}
+
+/* Whether a Phase 2 (TDMA) voice grant is followed on the frequency the options name, with the receiver and the decoder both
+   on its profile: 6000 sym/s on the CQPSK chain, which the grant picked and no option of a Phase 1 and 2 session names.
+   Nothing may be on its way to change that: no tune in progress (@p tuning) and no receive request waiting. Not while a
+   scan runs, whose row publishes its own profile. Any other profile, a control channel tried on Phase 2 included, is left
+   to the options' default at a restart, and found again. */
+static int
+svc_rtl_runs_p25p2_call(const dsd_opts* opts, const dsd_state* state, int tuning) {
+    return !tuning && !svc_rtl_scan_runs(opts, state) && svc_rtl_follows_p25p2_grant(opts) && opts->frame_p25p2 == 1
+           && opts->analog_only != 1 && state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_6000_4 && state->rf_mod == 1
+           && svc_rtl_receives_p25p2();
+}
+
+void
+svc_rtl_hold_running_stream(const dsd_opts* opts, const dsd_state* state) {
+    DSD_MEMSET(&g_svc_rtl_ran, 0, sizeof g_svc_rtl_ran);
+    if (!opts || !state || opts->audio_in_type != AUDIO_IN_RTL || !state->rtl_ctx) {
+        return;
+    }
+    const int tuning = svc_tune_in_progress();
+    g_svc_rtl_ran.known = 1;
+    DSD_MEMCPY(g_svc_rtl_ran.dev, opts->audio_in_dev, sizeof g_svc_rtl_ran.dev);
+    g_svc_rtl_ran.source_key = dsd_engine_stream_source_key(opts);
+    g_svc_rtl_ran.options_hz = opts->rtlsdr_center_freq;
+    g_svc_rtl_ran.receiver_hz = svc_rtl_receiver_hz(opts, state, tuning);
+    svc_rtl_mode_key(opts, g_svc_rtl_ran.mode_key);
+    g_svc_rtl_ran.p25p2 = svc_rtl_runs_p25p2_call(opts, state, tuning);
+}
+
+void
+svc_rtl_release_running_stream(void) {
+    DSD_MEMSET(&g_svc_rtl_ran, 0, sizeof g_svc_rtl_ran);
+}
+
+/* Name the receiver's own frequency in @p opts. One a tune DSD-neo did not make put it on is another carrier than the
+   decoder was on: what was followed and heard there ends, the tuning has moved, and the frequency tuned last is forgotten
+   (dsd_engine_legacy_tune_caches_forget(), the boundary's). Caller holds the P25 SM tick guard. */
+static void
+svc_rtl_name_receiver_frequency(dsd_opts* opts, dsd_state* state) {
+    if (opts->rtlsdr_center_freq == g_svc_rtl_ran.receiver_hz) {
+        return;
+    }
+    opts->rtlsdr_center_freq = g_svc_rtl_ran.receiver_hz;
+    if (!g_svc_rtl_ran.carrier_left) {
+        /* Once for the command: a rollback puts the options' old frequency back before the recovery start. */
+        g_svc_rtl_ran.carrier_left = 1;
+        svc_operator_carrier_boundary(opts, state, 1);
+        dsd_state_note_tuning_change(state);
+    }
+}
+
+void
+svc_rtl_adopt_receiver_frequency(dsd_opts* opts, dsd_state* state) {
+    if (opts && state && g_svc_rtl_ran.known) {
+        svc_rtl_name_receiver_frequency(opts, state);
+        g_svc_rtl_ran.adopted = 1;
+    }
+}
+
+/* The dongle the device field of @p spec opens, an empty field as index 0. */
+static dsd_rtl_dev_kind
+svc_rtl_spec_dongle(const char* spec, int* index, char* serial, size_t serial_size) {
+    *index = 0;
+    serial[0] = '\0';
+    const dsd_rtl_dev_kind kind = dsd_rtl_spec_device(spec, index, serial, serial_size);
+    return kind == DSD_RTL_DEV_EMPTY ? DSD_RTL_DEV_INDEX : kind;
+}
+
+/* Whether the `rtl` specs @p a and @p b open one dongle, however each writes it: the same serial (`00000001` or
+   `serial=00000001`), or the same index (dsd_rtl_spec_select_device()). 0 when either is no `rtl` spec. */
+static int
+svc_rtl_specs_name_one_dongle(const char* a, const char* b) {
+    int index_a = 0;
+    int index_b = 0;
+    char serial_a[DSD_RTL_SERIAL_MAX + 1];
+    char serial_b[DSD_RTL_SERIAL_MAX + 1];
+    const dsd_rtl_dev_kind kind = svc_rtl_spec_dongle(a, &index_a, serial_a, sizeof serial_a);
+    return kind != DSD_RTL_DEV_INVALID && kind == svc_rtl_spec_dongle(b, &index_b, serial_b, sizeof serial_b)
+           && index_a == index_b && strcmp(serial_a, serial_b) == 0;
+}
+
+/* Whether the options open the receiver that ran. A local dongle is the one the spec names: the options' own index and
+   serial are the last opened one's until the open has selected the new one. */
+static int
+svc_rtl_opens_the_receiver_that_ran(const dsd_opts* opts) {
+    if (!g_svc_rtl_ran.known) {
+        return 0;
+    }
+    const int ran_dongle = svc_rtl_specs_name_one_dongle(g_svc_rtl_ran.dev, g_svc_rtl_ran.dev);
+    const int next_dongle = svc_rtl_specs_name_one_dongle(opts->audio_in_dev, opts->audio_in_dev);
+    if (ran_dongle || next_dongle) {
+        return svc_rtl_specs_name_one_dongle(g_svc_rtl_ran.dev, opts->audio_in_dev);
+    }
+    return g_svc_rtl_ran.source_key == dsd_engine_stream_source_key(opts);
+}
+
+/* A start opens where the receiver that ran was tuned, on that receiver or another DSD-neo tunes, unless the options name
+   another frequency since. Returns whether it opens on the P25 Phase 2 call that ran, on that receiver, on that frequency
+   and in that mode: an I/Q replay that starts over, not where it stopped, does so on its first channel, not the call's. */
+static int
+svc_rtl_open_where_it_ran(dsd_opts* opts, dsd_state* state) {
+    g_svc_rtl_ran.opened_on_p25p2 = 0;
+    if (g_svc_rtl_ran.known && !g_svc_rtl_ran.adopted && opts->rtlsdr_center_freq == g_svc_rtl_ran.options_hz
+        && !dsd_opts_input_has_fixed_tuning(opts)) {
+        svc_rtl_name_receiver_frequency(opts, state);
+    }
+    if (!svc_rtl_opens_the_receiver_that_ran(opts)) {
+        return 0;
+    }
+    int mode_key[SVC_RTL_MODE_KEY_FIELDS];
+    svc_rtl_mode_key(opts, mode_key);
+    const int rewinds = dsd_opts_input_is_iq_replay(opts) && !opts->iq_replay_resume_pending;
+    g_svc_rtl_ran.opened_on_p25p2 = g_svc_rtl_ran.p25p2 && !rewinds
+                                    && opts->rtlsdr_center_freq == g_svc_rtl_ran.receiver_hz
+                                    && memcmp(mode_key, g_svc_rtl_ran.mode_key, sizeof mode_key) == 0;
+    return g_svc_rtl_ran.opened_on_p25p2;
+}
+
+/* The stream opened on the Phase 2 call that ran: the decoder goes on with it, whatever preset the command staged over it,
+   timed for the output rate the stream delivers, which a DSP bandwidth or the digital resample policy moves. The symbol
+   reader rescales only at its next symbol, and the hunt reads the timing before that: 3 samples per symbol, 6000 sym/s at
+   16 kHz, are nearest Phase 1's 4800 at 12 kHz. After any other start the decoder is left to the command and frame sync. */
+static void
+svc_rtl_follow_started_stream(const dsd_opts* opts, dsd_state* state) {
+    const int rate_hz = state->rtl_ctx ? (int)rtl_stream_output_rate(state->rtl_ctx) : 0;
+    if (!g_svc_rtl_ran.opened_on_p25p2 || rate_hz <= 0) {
+        return;
+    }
+    if (state->sps_hunt_idx != DSD_FRAME_SYNC_SPS_PROFILE_6000_4) {
+        state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_6000_4;
+        dsd_frame_sync_sps_hunt_restart_dwell(state);
+    }
+    if (state->rf_mod != 1) {
+        state->rf_mod = 1;
+        dsd_frame_sync_reset_mod_state();
+    }
+    const int sps = dsd_opts_compute_sps_rate(opts, 6000, rate_hz);
+    dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), 6000);
+    state->symbol_timing_rate_hz = rate_hz;
+    dsd_symbol_note_timing_rate(rate_hz);
+}
+
 /* Create and start the stream on the squelch the options hold, the analog default where it belongs (issue #899): on
    the gate the decoder resolves for this start when nothing holds it, else on the analog family closed until the
    decoder writes its gate, and off the monitor under the session's own squelch, resolved here on the decoder thread
    (never a scan row's, which the options may hold). 0, or -1 with no stream. */
 static int
 svc_rtl_open_on_the_channel_squelch_locked(dsd_opts* opts, dsd_state* state) {
-    (void)dsd_squelch_analog_default_sync(opts, state);
     rtl_stream_start_gate start_gate;
     DSD_MEMSET(&start_gate, 0, sizeof start_gate);
+    start_gate.p25p2 = svc_rtl_open_where_it_ran(opts, state);
+    (void)dsd_squelch_analog_default_sync(opts, state);
     start_gate.resolved =
         dsd_engine_receiver_gate_resolve_start(opts, state, &start_gate.gate, &start_gate.digital, &start_gate.session);
     int rc = rtl_stream_create(opts, &state->rtl_ctx) < 0 ? -1 : 0;
@@ -2300,6 +2534,7 @@ svc_rtl_restart_locked(dsd_opts* opts, dsd_state* state) {
        target (it puts back the centre the input ran, which a pending tune's timeout cached as its target). With no
        recovery, the note dies with the drop: the poll and the service take it, which ends what it names. */
     if (rc == 0) {
+        svc_rtl_follow_started_stream(opts, state);
         svc_rtl_scans_stream_reopened(opts, state, rc);
     }
     return rc;
@@ -2314,6 +2549,9 @@ svc_rtl_start_replay_at_locked(dsd_opts* opts, dsd_state* state, const dsd_iq_re
         opts->iq_replay_resume_pending = 1;
     }
     const int rc = svc_rtl_start_locked(opts, state);
+    if (rc == 0) {
+        svc_rtl_follow_started_stream(opts, state);
+    }
     opts->iq_replay_resume_pending = 0;
     DSD_MEMSET(&opts->iq_replay_resume, 0, sizeof opts->iq_replay_resume);
     return rc;
@@ -2513,6 +2751,9 @@ svc_rtl_restart_recovery_locked(dsd_opts* opts, dsd_state* state, int stream_sto
         failure_before
         && dsd_input_failure_restore_if_unchanged(failed.generation, failure_before, 0, &put_back_generation);
     const int rc = svc_rtl_start_on_the_profile_that_ran_locked(opts, state);
+    if (rc == 0) {
+        svc_rtl_follow_started_stream(opts, state);
+    }
     /* The input that ran is back, on the centre it ran: a tune a stop dropped lands if that is its target (issue #644).
        A stream still running stopped above, and noted its own. */
     svc_rtl_scans_stream_reopened(opts, state, rc);

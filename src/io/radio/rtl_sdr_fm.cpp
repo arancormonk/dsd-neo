@@ -10483,7 +10483,7 @@ stream_open_init_pipeline(const dsd_opts* opts, int demod_base_rate_hz, const rt
         rtl_stream_gate_open(start_gate);
     } else {
         const dsd_squelch_setting session = dsd_squelch_channel_gate(opts, NULL, NULL, 0);
-        const rtl_stream_start_gate own = {1, dsd_squelch_channel_gate(opts, NULL, NULL, 1), session, session};
+        const rtl_stream_start_gate own = {1, dsd_squelch_channel_gate(opts, NULL, NULL, 1), session, session, 0};
         rtl_stream_gate_open(&own);
     }
     rtl_demod_select_defaults_for_mode(&demod, opts, &output);
@@ -11447,17 +11447,18 @@ stream_open_validate_source_selection(dsd_opts* opts, RadioSourceKind source_kin
 }
 
 /* The demodulator half of stream open once rate_out is final: the authoritative analog channel check, the resampler
- * chain, symbol timing from the options, and the output rate. The receive-family tests build their fresh-open
- * baselines through this same function. */
+ * chain, symbol timing from the options, or with @p p25p2 from the Phase 2 profile the stream opens on, and the output
+ * rate. The receive-family tests build their fresh-open baselines through this same function. */
 static int
-stream_open_finalize_demod_chain(const dsd_opts* opts) {
+stream_open_finalize_demod_chain(const dsd_opts* opts, int p25p2) {
     if (stream_open_finalize_analog_channel(opts) != 0) {
         return -1;
     }
     stream_open_configure_resampler_chain();
     /* Stream open is the one place the profile legitimately comes from the option flags: nothing
-     * has hunted yet, and demod_apply_output_kind() just seeded the same defaults. */
-    rtl_demod_maybe_refresh_ted_sps_after_rate_change(&demod, opts, &output, /*preserve_active_profile=*/0);
+     * has hunted yet, and demod_apply_output_kind() just seeded the same defaults. Unless a restart during a P25 Phase 2
+     * call opened on that (rtl_demod_open_on_p25p2(), issue #1072). */
+    rtl_demod_maybe_refresh_ted_sps_after_rate_change(&demod, opts, &output, p25p2);
     /* The planned rate and the profile the stream opens on: the warning names the rate the chain runs at, not the
        request the device may have forced away from (rtl_demod_select_defaults_for_mode() runs before the plan). */
     rtl_demod_warn_symbol_timing(&demod);
@@ -11468,11 +11469,11 @@ stream_open_finalize_demod_chain(const dsd_opts* opts) {
 /* Everything that needs the final rate chain: the device (or replay file) settles rate_out first. */
 static int
 stream_open_finalize_rate_chain(RadioSourceKind source_kind, const dsd_opts* opts,
-                                const dsd_iq_replay_config* replay_cfg, int replay_cfg_loaded) {
+                                const dsd_iq_replay_config* replay_cfg, int replay_cfg_loaded, int p25p2) {
     if (stream_open_apply_controller_settings(source_kind, opts, replay_cfg, replay_cfg_loaded) != 0) {
         return -1;
     }
-    if (stream_open_finalize_demod_chain(opts) != 0) {
+    if (stream_open_finalize_demod_chain(opts, p25p2) != 0) {
         return -1;
     }
     stream_open_log_rate_chain_summary(opts->frame_tetra == 1 ? 1 : 0);
@@ -11587,6 +11588,12 @@ stream_open_note_opened_device(dsd_opts* opts, RadioSourceKind source_kind) {
     return source_kind == RADIO_SOURCE_AIRSPY ? stream_open_init_airspy_input(opts) : 0;
 }
 
+/* Open on the P25 Phase 2 profile when the start asks for it. Whether the stream does. */
+static int
+stream_open_on_p25p2(const rtl_stream_start_gate* start_gate) {
+    return (start_gate && start_gate->p25p2) ? rtl_demod_open_on_p25p2(&demod) : 0;
+}
+
 static int
 stream_open_configure_pipeline_state(dsd_opts* opts, RadioSourceKind source_kind,
                                      const dsd_iq_replay_config* replay_cfg, int replay_cfg_loaded,
@@ -11600,6 +11607,7 @@ stream_open_configure_pipeline_state(dsd_opts* opts, RadioSourceKind source_kind
     if (stream_open_init_pipeline(opts, rtl_dsp_bw_hz, start_gate) != 0) {
         return -1;
     }
+    const int p25p2 = stream_open_on_p25p2(start_gate);
     stream_open_enable_default_autogain(opts, source_kind);
     setup_initial_freq_and_rate(opts);
     if (!output.rate) {
@@ -11635,7 +11643,7 @@ stream_open_configure_pipeline_state(dsd_opts* opts, RadioSourceKind source_kind
     stream_open_note_ppm_capability(source_kind);
     stream_open_apply_requested_ppm(opts, source_kind);
 
-    if (stream_open_finalize_rate_chain(source_kind, opts, replay_cfg, replay_cfg_loaded) != 0) {
+    if (stream_open_finalize_rate_chain(source_kind, opts, replay_cfg, replay_cfg_loaded, p25p2) != 0) {
         return -1;
     }
     if (stream_open_size_input_for_capture(source_kind) != 0) {
@@ -19014,14 +19022,19 @@ family_test_seed_demod(const dsd_opts* opts, int rate_hz) {
 }
 
 static int
-family_test_seed_finalize(const dsd_opts* opts) {
+family_test_seed_finalize_on(const dsd_opts* opts, int p25p2) {
     controller_finalize_rate_chain(&controller, opts, kFamilyTestCenterHz, /*mark_reconfigure=*/0,
                                    DemodRetuneResetReason::FreshStream, 0U, 0, NULL);
-    if (stream_open_finalize_demod_chain(opts) != 0) {
+    if (stream_open_finalize_demod_chain(opts, p25p2) != 0) {
         return -1;
     }
     rtl_stream_publish_demod_profile_snapshot();
     return 0;
+}
+
+static int
+family_test_seed_finalize(const dsd_opts* opts) {
+    return family_test_seed_finalize_on(opts, 0);
 }
 
 static int
@@ -19432,6 +19445,35 @@ rtl_stream_test_live_chain_profile_steps(const dsd_opts* opts, int backend, int 
     family_test_release_buffers();
     fsk_reacquire_test_cleanup_output_ring(initialized_output);
     return 0;
+}
+
+extern "C" int
+rtl_stream_test_live_open_on_p25p2(const dsd_opts* opts, int backend, int dsp_bw_hz, uint32_t device_rate_hz,
+                                   rtl_stream_test_profile_step_result* out) {
+    if (!opts || !out || dsp_bw_hz <= 0 || g_stream || rtl_device_handle) {
+        return -1;
+    }
+    *out = {};
+    const FamilyTestSaved saved = family_test_save();
+    const CaptureSettingsSnapshot outer = capture_settings_snapshot();
+    test_stream_set(NULL);
+    g_rate_plan_refused = dsd_rate_plan{};
+    family_test_seed_demod(opts, dsp_bw_hz);
+    const int p25p2 = rtl_demod_open_on_p25p2(&demod);
+    int rc = live_chain_test_program(backend, device_rate_hz, 0U) == 0 ? 0 : -2;
+    if (rc == 0 && family_test_seed_finalize_on(opts, p25p2) != 0) {
+        rc = -2;
+    }
+    if (rc == 0) {
+        rtl_stream_seed_open_profile();
+        out->taken = 1;
+        profile_step_capture(out);
+    }
+    dsd_live_iq_step_disable(&demod.live_iq_step);
+    restore_capture_settings(&outer);
+    family_test_restore(saved);
+    family_test_release_buffers();
+    return rc;
 }
 
 /* Deterministic complex noise for one block of @p pairs (an LCG; each sample in [-0.5, 0.5)). */
@@ -22377,7 +22419,7 @@ channel_gate_test_closed(void) {
 /* The receiver's gate at a stream open with none resolved for it, the session's own squelch @p session. */
 static void
 channel_gate_test_open_unresolved(const dsd_squelch_setting* session) {
-    const rtl_stream_start_gate start = {0, *session, *session, *session};
+    const rtl_stream_start_gate start = {0, *session, *session, *session, 0};
     rtl_stream_gate_open(&start);
 }
 
@@ -22605,7 +22647,7 @@ channel_gate_test_resolved_open_cases(const dsd_opts* analog_opts, rtl_stream_te
     const dsd_squelch_setting noise10 = dsd_squelch_setting_noise(10);
     const dsd_squelch_setting off = dsd_squelch_setting_of_level(0.0);
     (void)family_test_seed_open(analog_opts, 48000, 0);
-    const rtl_stream_start_gate resolved = {1, noise10, off, off};
+    const rtl_stream_start_gate resolved = {1, noise10, off, off, 0};
     rtl_stream_gate_open(&resolved);
     rtl_stream_squelch_status status{};
     (void)rtl_stream_get_squelch_status(&status);

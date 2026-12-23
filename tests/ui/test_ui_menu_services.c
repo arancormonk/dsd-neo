@@ -30,6 +30,8 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/dsp/demod_pipeline.h>
+#include <dsd-neo/dsp/frame_sync.h>
+#include <dsd-neo/dsp/symbol.h>
 #include <dsd-neo/engine/analog_call.h>
 #include <dsd-neo/engine/channel_scan.h>
 #include <dsd-neo/engine/frame_processing.h>
@@ -736,6 +738,14 @@ dsd_engine_note_stream_source(dsd_opts* opts, dsd_state* state, int guard_held) 
     g_stream_source_guarded = guard_held;
 }
 
+/* No restart of these cases is during a Phase 2 call or after a tune of another's (issue #1072): UI_CONFIG_LIVE_RADIO
+   covers those. */
+uint64_t
+dsd_engine_stream_source_key(const dsd_opts* opts) {
+    (void)opts;
+    return 1U;
+}
+
 int
 dsd_engine_manual_tune_unlanded(void) {
     return 0;
@@ -744,6 +754,62 @@ dsd_engine_manual_tune_unlanded(void) {
 int
 rtl_stream_tune_outstanding(void) {
     return 0;
+}
+
+p25_sm_ctx_t*
+p25_sm_get_ctx(void) {
+    return NULL;
+}
+
+void
+dsd_symbol_note_timing_rate(int rate_hz) {
+    (void)rate_hz;
+}
+
+void
+dsd_frame_sync_reset_mod_state(void) {}
+
+uint32_t
+rtl_stream_receive_request_seq(void) {
+    return 0U;
+}
+
+int
+rtl_stream_receive_request_outcome(uint32_t seq) {
+    (void)seq;
+    return RTL_STREAM_RX_REQUEST_SETTLED;
+}
+
+void
+dsd_frame_sync_sps_hunt_restart_dwell(dsd_state* state) {
+    (void)state;
+}
+
+int
+rtl_stream_get_symbol_profile_full(int* out_symbol_rate_hz, int* out_levels, int* out_channel_profile) {
+    (void)out_symbol_rate_hz;
+    (void)out_levels;
+    (void)out_channel_profile;
+    return -1;
+}
+
+int
+rtl_stream_get_cqpsk_status(int* out_cqpsk_enable, int* out_timing_active) {
+    (void)out_cqpsk_enable;
+    (void)out_timing_active;
+    return -1;
+}
+
+int
+rtl_stream_get_last_applied_freq(uint32_t* out_freq_hz) {
+    (void)out_freq_hz;
+    return -1;
+}
+
+uint32_t
+rtl_stream_output_rate(const RtlSdrContext* ctx) {
+    (void)ctx;
+    return 0U;
 }
 
 void

@@ -34,6 +34,9 @@
  *   flags (issue #625): its stream opens the FM monitor on the WIDE channel, runs
  *   the auto squelch's tracker there, and keeps both through a published DMR
  *   profile.
+ * - a P25 session started by a restart during a Phase 2 call (issue #1072): the
+ *   stream opens and runs on the call's symbol rate and chain, not the options'
+ *   default, and takes the next profile as any stream does.
  */
 
 #include <cerrno>
@@ -43,6 +46,7 @@
 #include <cstring>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/power.h>
+#include <dsd-neo/dsp/demod_state.h>
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/platform/timing.h>
@@ -479,6 +483,84 @@ nxdn48_profile_settled(void) {
     return receive_requests_settled() && rate == 2400 && levels == 4 && profile == RTL_STREAM_CHANNEL_PROFILE_6K25;
 }
 
+static int
+phase2_profile_running(void) {
+    int rate = 0;
+    int levels = 0;
+    int profile = -1;
+    int cqpsk = 0;
+    (void)rtl_stream_get_symbol_profile_full(&rate, &levels, &profile);
+    (void)rtl_stream_get_cqpsk_status(&cqpsk, NULL);
+    return rate == 6000 && levels == 4 && profile == RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK && cqpsk == 1;
+}
+
+static int
+c4fm_4800_running(void) {
+    int rate = 0;
+    (void)rtl_stream_get_symbol_profile_full(&rate, NULL, NULL);
+    return receive_requests_settled() && rate == 4800
+           && rtl_stream_get_output_kind() == RTL_STREAM_OUTPUT_FSK_DISCRIMINATOR;
+}
+
+/* Issue #1072: rtl_stream_start_gated() by a restart during a P25 Phase 2 call, through the whole open: what the stream
+ * publishes before its first block, the symbols it delivers, and the C4FM control channel the call goes back to, at the
+ * output rate @p policy gives that. */
+static int
+expect_gated_start_on_p25p2(const char* tag, const ReplayRate& rate, int policy, int ted_sps,
+                            unsigned int fsk_rate_hz) {
+    char metadata_path[DSD_TEST_PATH_MAX];
+    const std::vector<uint8_t> payload(393216U, 127U);
+    if (make_replay_fixture_with(rate, tag, payload, 0, metadata_path, sizeof(metadata_path)) != 0) {
+        return 1;
+    }
+    std::unique_ptr<dsd_opts> opts = std::make_unique<dsd_opts>();
+    prepare_analog_replay_opts(opts.get(), metadata_path, 0);
+    opts->digital_resample_mode = policy;
+    opts->analog_only = 0;
+    opts->monitor_input_audio = 0;
+    opts->frame_p25p1 = 1;
+    opts->frame_p25p2 = 1;
+    opts->mod_c4fm = 1;
+    opts->iq_replay_loop = 1;
+    rtl_stream_start_gate gate = {};
+    gate.resolved = 1;
+    gate.p25p2 = 1;
+    RtlSdrContext* ctx = NULL;
+    if (rtl_stream_create(opts.get(), &ctx) != 0 || !ctx || rtl_stream_start_gated(ctx, &gate) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: %s: could not start the replay\n", tag);
+        if (ctx) {
+            rtl_stream_destroy(ctx);
+        }
+        return 1;
+    }
+    int rc = expect_int(tag, phase2_profile_running(), 1);
+    rc |= expect_int("a start on a Phase 2 call: TED", rtl_stream_get_ted_sps(), ted_sps);
+    float samples[256];
+    int got = 0;
+    for (int i = 0; i < 8; i++) {
+        rc |= expect_int("a start on a Phase 2 call: reads", rtl_stream_read(ctx, samples, 256U, &got), 0);
+        rc |= expect_int("a start on a Phase 2 call: samples", got > 0, 1);
+    }
+    rc |= expect_int("a start on a Phase 2 call: it stays on it", phase2_profile_running(), 1);
+    rc |= expect_int("a start on a Phase 2 call: C4FM asked for",
+                     rtl_stream_request_demod_profile(0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_P25_C4FM, 10, 0), 0);
+    rc |= expect_int("a start on a Phase 2 call: C4FM lands", read_until(ctx, c4fm_4800_running), 0);
+    rc |= expect_int("a start on a Phase 2 call: C4FM output rate", (int)rtl_stream_output_rate(ctx), (int)fsk_rate_hz);
+    (void)rtl_stream_stop(ctx);
+    (void)rtl_stream_destroy(ctx);
+    return rc;
+}
+
+static int
+test_gated_start_on_p25p2(void) {
+    const ReplayRate rate48k = {1536000U, 32U, 1U, 48000U};
+    const ReplayRate rate24k = {768000U, 32U, 1U, 24000U};
+    int rc = expect_gated_start_on_p25p2("dsdneo_open_on_phase2", rate48k, DSD_DIGITAL_RESAMPLE_AUTO, 8, 48000U);
+    rc |= expect_gated_start_on_p25p2("dsdneo_open_on_phase2_24k", rate24k, DSD_DIGITAL_RESAMPLE_OFF, 4, 24000U);
+    rc |= expect_gated_start_on_p25p2("dsdneo_open_on_phase2_24k_on", rate24k, DSD_DIGITAL_RESAMPLE_ON, 4, 48000U);
+    return rc;
+}
+
 /* Issue #834 R5: every queued receive request is numbered, but only one that may change the receive chain moves the
  * change number (rtl_stream_receive_change_seq()), which the scan quiet check snapshots. The frame-sync hunt re-asks for
  * the symbol profile the stream runs about once a visit: that repeat, of the published profile or of the one still
@@ -620,6 +702,7 @@ main(void) {
     /* 512000 / 32 = 16000 Hz: the options' 48 kHz DSP bandwidth made the historical enable decision (filter on) at
      * configuration time, as it does before a live device settles on a lower rate, but the delivered demod rate
      * cannot fit the 16 kHz default. */
+    rc |= test_gated_start_on_p25p2();
     const ReplayRate rate16k = {512000U, 32U, 1U, 16000U};
     rc |= open_analog_replay(rate16k, "dsdneo_analog_open_16k", 0, &r);
     rc |= expect_int("16 kHz default start", r.start_rc, 0);

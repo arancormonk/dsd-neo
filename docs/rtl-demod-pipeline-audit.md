@@ -378,6 +378,15 @@ refuses rather than clamps, and the checks sit where the rate is known:
   a running Airspy reopens it for a new sample rate, serial or DSP bandwidth,
   `svc_airspy_settings_reopen()`) is held the same way, to the DSP bandwidth it
   reopens at, which the I/Q rate step makes its rate (issue #806).
+- The digital resample policy is copied when the stream opens
+  (`rtl_demod_config_from_env_and_opts()`), so a config apply that names
+  another one restarts a running live radio (issue #1072). A restart on
+  the same receiver, frequency and mode while a trunked P25 Phase 2 call is
+  followed and settled opens on the call's profile (`rtl_stream_start_gate::p25p2`,
+  `rtl_demod_open_on_p25p2()`): 6000 sym/s on the CQPSK chain, with the TED
+  derived from the rate the chain ends up at. While a scan
+  runs the stream opens on the options' default, and app-control publishes the
+  row's profile after it.
 - `DSD_APP_CMD_RTL_SET_BW` refuses a DSP bandwidth that the explicit width of
   the configured analog preset cannot run at on any radio input, naming both;
   the width is never adjusted to fit the new rate.

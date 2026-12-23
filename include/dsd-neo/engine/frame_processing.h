@@ -13,6 +13,7 @@
 
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -150,6 +151,12 @@ void dsd_engine_note_input_restored(dsd_state* state);
  *  at all. Every stream start runs it, so a new command that changes the source and restarts the stream needs nothing
  *  of its own. @p guard_held as for the boundary. */
 void dsd_engine_note_stream_source(dsd_opts* opts, dsd_state* state, int guard_held);
+
+/** The source the radio input of @p opts names, as dsd_engine_note_stream_source() keys it
+ *  (dsd_state::carrier_source_key): the kind of device and which one, never a receiver's settings or tuning. A fixed live
+ *  stream (raw I/Q, IF audio) is keyed by its whole spec, its frequency included. An RTL-SDR's is the dongle the options
+ *  hold from the last open, not one a new spec names. */
+uint64_t dsd_engine_stream_source_key(const dsd_opts* opts);
 
 /** A raw I/Q stream switched to TETRA with no restart, its plan unchanged (issue #743): say what a start under TETRA
  *  says, once per stream start, a rate under TETRA's and, with no FREQ in its spec, that trunked calls cannot be tied

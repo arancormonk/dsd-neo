@@ -959,6 +959,31 @@ unsigned int svc_rtl_start_count(void);
  */
 int svc_tune_in_progress(void);
 
+#ifdef USE_RADIO
+/**
+ * @brief Note what the running radio stream runs, before a command changes anything, for every start the command makes
+ * until svc_rtl_release_running_stream() (issue #1072).
+ *
+ * The frequency is where the receiver was last tuned: a tune DSD-neo did not make (--rtl-udp-control) moves only the
+ * receiver, and a start whose options still name the old frequency opens there. Not beside rigctl, on a stream DSD-neo
+ * cannot tune, during a tune, or while a scan runs. And whether a trunked P25 Phase 2 call is followed there: its 6000 sym/s CQPSK profile is a grant's, which no
+ * option names, so a start on the same receiver, frequency and decode mode, the command's own or the one that puts the
+ * input back, opens on it, and the decoder goes on with the call. Any other start opens on its options' default, as does
+ * one under a scan row, during a tune, or while a receive request waits. Decoder thread only.
+ */
+void svc_rtl_hold_running_stream(const dsd_opts* opts, const dsd_state* state);
+
+/** @brief End svc_rtl_hold_running_stream(). */
+void svc_rtl_release_running_stream(void);
+
+/**
+ * @brief Name in @p opts the frequency the held receiver is tuned to (svc_rtl_hold_running_stream()), for a config that
+ * reopens it: its rollback starts from there, and a frequency the config names is kept as named. One the options did not
+ * name is another carrier: its boundary runs here. Nothing with no stream held. Caller holds the P25 SM tick guard.
+ */
+void svc_rtl_adopt_receiver_frequency(dsd_opts* opts, dsd_state* state);
+#endif
+
 /** @brief What became of the last analog monitor request (svc_take_monitor_request_outcome()). */
 typedef enum {
     SVC_MONITOR_REQUEST_NONE = 0,   /**< None outstanding, still pending, or its stream is gone. */
