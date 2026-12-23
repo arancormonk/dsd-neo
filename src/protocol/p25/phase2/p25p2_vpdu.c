@@ -21,6 +21,8 @@
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/p25_patch.h>
+#include <dsd-neo/core/receive.h>
+#include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/source_alias.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
@@ -54,6 +56,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "p25p2_color_code.h"
 #include "p25p2_frame_internal.h"
 #include "p25p2_voice_home.h"
 
@@ -319,6 +322,85 @@ p25p2_vpdu_heard_voice_user(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind k
     p25p2_heard_tg_voice_user(ctx->state, (uint8_t)slot, (uint32_t)target, regroup);
 }
 
+/* What p25p2_vpdu_observe_voice() made of a voice user: nothing, the slot's call (observed, or tracked by a PDU type that
+ * drives no epoch), or a repeat of the slot's recent end, which describes the ended call and is tracked only. */
+enum { P25P2_VPDU_VOICE_NONE = 0, P25P2_VPDU_VOICE_TRACKED = 1, P25P2_VPDU_VOICE_REPEAT = 2 };
+
+/* The call-store observation a voice user makes on @p slot: of @p kind for @p target from @p source (its working source
+ * address; a special address names no talker), with service options @p service_options (negative: none), its policy
+ * target read against the slot's call @p current (NULL: none). */
+static void
+p25p2_vpdu_voice_observation(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind, uint64_t target, uint64_t source,
+                             int service_options, const dsd_call_snapshot* current, dsd_call_observation* out) {
+    const uint64_t subscriber_source = p25_source_id_is_subscriber(source) ? source : 0U;
+    const uint16_t svc = service_options >= 0 ? (uint16_t)service_options : 0U;
+    DSD_MEMSET(out, 0, sizeof(*out));
+    out->protocol = p25p2_vpdu_voice_protocol(ctx->state);
+    out->slot = (uint8_t)slot;
+    out->kind = kind;
+    out->ota_target_id = target;
+    out->policy_target_id = p25p2_vpdu_voice_policy_target(ctx->state, slot, kind, target, current);
+    out->ota_source_id = subscriber_source;
+    out->source_absent = (uint8_t)(ctx->voice_source_absent != 0 && subscriber_source == 0U);
+    out->service_options = svc;
+    out->emergency = (uint8_t)((svc & 0x80U) != 0U);
+    out->priority = (uint8_t)(svc & 0x07U);
+    out->has_service_metadata = (uint8_t)(service_options >= 0);
+}
+
+/* What a MAC_SIGNAL voice user is to the call its slot has open: nothing when the slot holds no open Phase 2 call of the
+ * voice user's kind and target; that call when the call store's own identity rule takes the observation a live voice
+ * user would make for it (dsd_call_snapshot_contradicted_by(), the rule by which an observation begins an epoch);
+ * otherwise another call by that rule (a radio on a telephone call, another talker), which only casts doubt on the
+ * open call's talker. */
+enum { P25P2_VPDU_SIGNAL_IGNORED = 0, P25P2_VPDU_SIGNAL_DESCRIBES = 1, P25P2_VPDU_SIGNAL_CONTRADICTS = 2 };
+
+static int
+p25p2_vpdu_signal_voice_user_verdict(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind, uint64_t target,
+                                     uint64_t source, int service_options) {
+    dsd_call_snapshot open = {0};
+    if (dsd_call_state_get(ctx->state, (uint8_t)slot, &open) <= 0 || open.phase != DSD_CALL_PHASE_ACTIVE
+        || !DSD_SYNC_IS_P25P2(open.protocol) || open.kind != kind || open.ota_target_id != target) {
+        return P25P2_VPDU_SIGNAL_IGNORED;
+    }
+    dsd_call_observation observation;
+    p25p2_vpdu_voice_observation(ctx, slot, kind, target, source, service_options, &open, &observation);
+    /* The store's whole rule (dsd_call_state_observe()): the call heard under another reception is another call too,
+       whatever the voice user names. */
+    dsd_receive_identity received;
+    dsd_receive_identity_current(ctx->state, observation.protocol, slot, &received);
+    if (dsd_receive_identity_changed(&open.receive_identity, &received)) {
+        return P25P2_VPDU_SIGNAL_CONTRADICTS;
+    }
+    return dsd_call_snapshot_contradicted_by(&open, &observation) ? P25P2_VPDU_SIGNAL_CONTRADICTS
+                                                                  : P25P2_VPDU_SIGNAL_DESCRIBES;
+}
+
+/* Whether a voice user of @p kind for @p target from @p source, with service options @p service_options, observes slot
+ * @p slot's call at all: the slot's voice is observable, no MAC Release earlier in this PDU ended its call (a voice user
+ * after it names the ended call), and, in a MAC_SIGNAL, it describes the call the slot has open. A MAC_SIGNAL is no
+ * voice channel PDU (BBAD-A 2.3), so its voice user is no evidence that voice is live: it may describe the call its slot
+ * has open, as a live voice user would, but never opens one. One the call store would take for another call (another
+ * talker, a radio on a telephone call) only withdraws the open call's talker; one of another target or kind, or with no
+ * call open, leaves the slot alone, its classification and service options included. */
+static int
+p25p2_vpdu_voice_user_admitted(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind, uint64_t target,
+                               uint64_t source, int service_options) {
+    dsd_state* state = ctx->state;
+    if (!p25p2_vpdu_voice_observable(ctx->opts, state, slot, kind, target)
+        || (state->p25_p2_pdu_released_slots & (1U << (slot & 1))) != 0U) {
+        return 0;
+    }
+    if (ctx->pdu_type != P25_MAC_PDU_SIGNAL) {
+        return 1;
+    }
+    const int verdict = p25p2_vpdu_signal_voice_user_verdict(ctx, slot, kind, target, source, service_options);
+    if (verdict == P25P2_VPDU_SIGNAL_CONTRADICTS) {
+        p25_sm_withdraw_call_source(state, slot, (uint32_t)target, kind == DSD_CALL_KIND_GROUP_VOICE);
+    }
+    return verdict == P25P2_VPDU_SIGNAL_DESCRIBES;
+}
+
 /* A voice user observes the slot's canonical call itself; the MAC's CRC verdict (@p ctx crc_ok) is the provenance of
  * the identity it names (spec 2.19, p25_sm_note_call_identity()). @p source is the message's working source address, a
  * local address in the extended forms too. @p home is an extended form's Source SUID (NULL for the other forms): the
@@ -333,8 +415,8 @@ p25p2_vpdu_observe_voice(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind
                          const dsd_call_source_home* home, int service_options, int regroup) {
     dsd_opts* opts = ctx->opts;
     dsd_state* state = ctx->state;
-    if (!p25p2_vpdu_voice_observable(opts, state, slot, kind, target)) {
-        return 0;
+    if (!p25p2_vpdu_voice_user_admitted(ctx, slot, kind, target, source, service_options)) {
+        return P25P2_VPDU_VOICE_NONE;
     }
     if (!p25p2_vpdu_pdu_type_is_live_voice(ctx->pdu_type)) {
         // Track the slot -- the caller's liveness timer and service options,
@@ -346,28 +428,17 @@ p25p2_vpdu_observe_voice(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind
         // liveness hold lapse during hangtime.
         p25p2_vpdu_update_voice_crypto(state, slot, service_options, 0,
                                        p25p2_vpdu_is_encrypted_probe(opts, service_options));
-        return 1;
+        return P25P2_VPDU_VOICE_TRACKED;
     }
     const uint64_t subscriber_source = p25_source_id_is_subscriber(source) ? source : 0U;
     if (p25p2_vpdu_voice_repeats_recent_end(opts, state, slot, target, subscriber_source, service_options)) {
-        return 1;
+        return P25P2_VPDU_VOICE_REPEAT;
     }
-    const uint16_t svc = service_options >= 0 ? (uint16_t)service_options : 0U;
     dsd_call_snapshot before = {0};
     const int had_before = kind == DSD_CALL_KIND_GROUP_VOICE && dsd_call_state_get(state, (uint8_t)slot, &before) > 0;
-    const dsd_call_observation observation = {
-        .protocol = p25p2_vpdu_voice_protocol(state),
-        .slot = (uint8_t)slot,
-        .kind = kind,
-        .ota_target_id = target,
-        .policy_target_id = p25p2_vpdu_voice_policy_target(state, slot, kind, target, had_before ? &before : NULL),
-        .ota_source_id = subscriber_source,
-        .source_absent = (uint8_t)(ctx->voice_source_absent != 0 && subscriber_source == 0U),
-        .service_options = svc,
-        .emergency = (uint8_t)((svc & 0x80U) != 0U),
-        .priority = (uint8_t)(svc & 0x07U),
-        .has_service_metadata = (uint8_t)(service_options >= 0),
-    };
+    dsd_call_observation observation;
+    p25p2_vpdu_voice_observation(ctx, slot, kind, target, source, service_options, had_before ? &before : NULL,
+                                 &observation);
     const int began = dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_CONTINUE);
     if (began >= 0) {
         p25p2_vpdu_note_voice_user(ctx->opts, state, slot, kind, target, source, home, ctx->crc_ok);
@@ -386,7 +457,18 @@ p25p2_vpdu_observe_voice(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind
     if (began >= 0) {
         dsd_signal_search_note_call(state, (uint8_t)slot);
     }
-    return began >= 0;
+    return began >= 0 ? P25P2_VPDU_VOICE_TRACKED : P25P2_VPDU_VOICE_NONE;
+}
+
+/* Whether a voice user's encrypted service options start the slot's crypto classification under encryption lockout: a
+ * live voice user of the slot's call. A repeat of the slot's recent end describes the ended call: no new voice, so no
+ * classification (one would hold the carrier the ended call left). */
+static int
+p25p2_vpdu_voice_enc_fallback_due(const p25p2_vpdu_ctx* ctx, int tracked_voice, int svc) {
+    const dsd_opts* opts = ctx->opts;
+    return tracked_voice == P25P2_VPDU_VOICE_TRACKED && p25p2_vpdu_pdu_type_is_live_voice(ctx->pdu_type)
+           && (svc & 0x40) != 0 && opts->trunk_enable == 1 && opts->trunk_is_tuned == 1
+           && opts->trunk_tune_enc_calls == 0;
 }
 
 static int
@@ -1317,7 +1399,7 @@ p25p2_vpdu_count_response(const p25p2_vpdu_ctx* ctx, int is_deny) {
 }
 
 static int
-p25p2_vpdu_force_release_after_grace(dsd_opts* opts, dsd_state* state) {
+p25p2_vpdu_force_release_after_grace(dsd_opts* opts, dsd_state* state, int slot) {
     double vc_grace = p25p2_vpdu_cfg_vc_grace_s(0.75);
     double nowm = dsd_decode_now_mono_s();
     double dt_since_tune = (state->p25_last_vc_tune_time_m > 0.0) ? (nowm - state->p25_last_vc_tune_time_m) : 1e9;
@@ -1325,7 +1407,7 @@ p25p2_vpdu_force_release_after_grace(dsd_opts* opts, dsd_state* state) {
         return 0;
     }
     state->p25_sm_force_release = 1;
-    p25_sm_release(p25_sm_get_ctx(), opts, state, "mac-release");
+    p25_sm_release_for_slot(p25_sm_get_ctx(), opts, state, "mac-release", slot);
     return 1;
 }
 
@@ -3334,8 +3416,7 @@ p25p2_vpdu_iter_block_35(p25p2_vpdu_ctx* ctx) {
             p25_patch_update(state, gr, /*is_patch*/ 1, /*active*/ 1);
         }
 
-        if (tracked_voice && p25p2_vpdu_pdu_type_is_live_voice(ctx->pdu_type) && (svc & 0x40) && opts->trunk_enable == 1
-            && opts->trunk_is_tuned == 1 && opts->trunk_tune_enc_calls == 0) {
+        if (p25p2_vpdu_voice_enc_fallback_due(ctx, tracked_voice, svc)) {
             p25p2_vpdu_handle_group_voice_enc_fallback(opts, state, slot, gr);
         }
     }
@@ -3429,8 +3510,7 @@ p25p2_vpdu_handle_moto_regroup_ext(p25p2_vpdu_ctx* ctx) {
     if (ctx->crc_ok && src != 0 && gr != 0) {
         p25_ga_add(state, (uint32_t)src, (uint16_t)gr);
     }
-    if (tracked_voice && p25p2_vpdu_pdu_type_is_live_voice(ctx->pdu_type) && (svc & 0x40) && opts->trunk_enable == 1
-        && opts->trunk_is_tuned == 1 && opts->trunk_tune_enc_calls == 0) {
+    if (p25p2_vpdu_voice_enc_fallback_due(ctx, tracked_voice, svc)) {
         p25p2_vpdu_handle_group_voice_enc_fallback(opts, state, slot, gr);
     }
 }
@@ -3865,10 +3945,35 @@ BLOCK_END:
     ctx->iter_idx = i;
 }
 
+/* An own-system MAC Release in a voice channel PDU (p25p2_vpdu_iter_block_44()): slot @p eslot's call ends, and the
+ * carrier is released after the voice channel's grace when the companion slot does not hold it. */
+static void
+p25p2_vpdu_apply_mac_release(const p25p2_vpdu_ctx* ctx, int eslot) {
+    dsd_opts* opts = ctx->opts;
+    dsd_state* state = ctx->state;
+    const double mac_hold = p25p2_vpdu_cfg_mac_hold_s(0.75);
+    const double voice_hold = p25p2_vpdu_cfg_voice_hold_s(0.75);
+    const uint8_t released_slot = (uint8_t)(eslot & 1);
+
+    dsd_p25p2_flush_partial_audio_slot(opts, state, released_slot);
+    p25p2_vpdu_gate_slot_audio(state, eslot);
+    p25_sm_emit_mac_release(opts, state, released_slot, dsd_decode_now_mono_s());
+    // The rest of this PDU (a later voice user, a MAC_ACTIVE's own start) must not reopen the call it ended.
+    state->p25_p2_pdu_released_slots |= (uint8_t)(1U << released_slot);
+    p25_crypto_reset_slot(state, released_slot);
+    p25p2_ess_b_forget_slot(state, released_slot);
+    // The companion holds the carrier by its audio history here, and by what the trunk machine knows of it: its voice,
+    // an assignment it waits on, a classification in flight (its ACTIVE held under lockout, no history meanwhile).
+    const int other_audio = p25p2_vpdu_other_slot_audio_with_history(state, eslot, mac_hold, voice_hold)
+                            || p25_sm_slot_holds_carrier(state, (eslot & 1) ^ 1);
+    if (!other_audio) {
+        (void)p25p2_vpdu_force_release_after_grace(opts, state, released_slot);
+    }
+}
+
 static void
 p25p2_vpdu_iter_block_44(p25p2_vpdu_ctx* ctx) {
-    dsd_opts* opts VPDU_MAYBE_UNUSED = ctx->opts;
-    dsd_state* state VPDU_MAYBE_UNUSED = ctx->state;
+    const dsd_state* state = ctx->state;
     int type = ctx->type;
     const unsigned long long int* MAC = ctx->mac;
     struct p25p2_mac_result mac_res VPDU_MAYBE_UNUSED = *ctx->mac_res;
@@ -3886,11 +3991,6 @@ p25p2_vpdu_iter_block_44(p25p2_vpdu_ctx* ctx) {
         int add = (MAC[3 + len_a] << 16) | (MAC[4 + len_a] << 8) | MAC[5 + len_a];
         int resr2 = MAC[6 + len_a] >> 4;
         int cc = ((MAC[6 + len_a] & 0xF) << 8) | MAC[7 + len_a];
-        int eslot = slot;
-        double mac_hold = p25p2_vpdu_cfg_mac_hold_s(0.75);
-        double voice_hold = p25p2_vpdu_cfg_voice_hold_s(0.75);
-        int other_audio = 0;
-        uint8_t released_slot = (uint8_t)(eslot & 1);
 
         DSD_FPRINTF(stderr, "\n MAC Release:  ");
         DSD_FPRINTF(stderr, uf ? "Forced; " : "Unforced; ");
@@ -3900,13 +4000,15 @@ p25p2_vpdu_iter_block_44(p25p2_vpdu_ctx* ctx) {
         DSD_FPRINTF(stderr, "TGT: %d; ", add);
         DSD_FPRINTF(stderr, "CC: %03X; ", cc);
 
-        dsd_p25p2_flush_partial_audio_slot(opts, state, released_slot);
-        p25p2_vpdu_gate_slot_audio(state, eslot);
-        p25_sm_emit_mac_release(opts, state, released_slot, dsd_decode_now_mono_s());
-        p25_crypto_reset_slot(state, released_slot);
-        other_audio = p25p2_vpdu_other_slot_audio_with_history(state, eslot, mac_hold, voice_hold);
-        if (!other_audio) {
-            (void)p25p2_vpdu_force_release_after_grace(opts, state);
+        // A MAC Release belongs to a voice channel's MAC_IDLE, MAC_ACTIVE or MAC_HANGTIME (TIA-102.BBAD-A: the outbound
+        // SACCH of a voice channel): one in a MAC_SIGNAL, the LCCH's only PDU included, does nothing. One from another
+        // system (p25p2_mac_color_code_foreign()) does nothing either; the rest of its PDU is judged on its own.
+        if (ctx->pdu_type == P25_MAC_PDU_SIGNAL) {
+            DSD_FPRINTF(stderr, "(not in a voice channel PDU) ");
+        } else if (p25p2_mac_color_code_foreign(state, cc)) {
+            DSD_FPRINTF(stderr, "(other system) ");
+        } else {
+            p25p2_vpdu_apply_mac_release(ctx, slot);
         }
     }
 
@@ -3959,8 +4061,7 @@ p25p2_vpdu_iter_block_45(p25p2_vpdu_ctx* ctx) {
         }
         DSD_FPRINTF(stderr, (MAC[1 + len_a] == 0x21) ? " - Extended " : " - Abbreviated ");
 
-        if (tracked_voice && p25p2_vpdu_pdu_type_is_live_voice(ctx->pdu_type) && (svc & 0x40) && opts->trunk_enable == 1
-            && opts->trunk_is_tuned == 1 && opts->trunk_tune_enc_calls == 0) {
+        if (p25p2_vpdu_voice_enc_fallback_due(ctx, tracked_voice, svc)) {
             p25p2_vpdu_handle_group_voice_enc_fallback(opts, state, slot, gr);
         }
     }
@@ -4013,8 +4114,7 @@ p25p2_vpdu_iter_block_46(p25p2_vpdu_ctx* ctx) {
             p25p2_vpdu_store_slot_svc(state, slot, svc);
         }
 
-        if (tracked_voice && p25p2_vpdu_pdu_type_is_live_voice(ctx->pdu_type) && (svc & 0x40) && opts->trunk_enable == 1
-            && opts->trunk_is_tuned == 1 && opts->trunk_tune_enc_calls == 0) {
+        if (p25p2_vpdu_voice_enc_fallback_due(ctx, tracked_voice, svc)) {
             p25_sm_emit_crypto_pending(opts, state, slot & 1);
         }
     }
@@ -6493,6 +6593,7 @@ process_MAC_VPDU(dsd_opts* opts, dsd_state* state, int type, p25_mac_pdu_type pd
 void
 process_MAC_VPDU_crc(dsd_opts* opts, dsd_state* state, int type, p25_mac_pdu_type pdu_type,
                      unsigned long long int mac[24], int crc_ok) {
+    state->p25_p2_pdu_released_slots = 0U;
     unsigned long long int mac_octets[P25P2_MAC_STAGING_OCTETS] = {0};
     for (int bi = 0; bi < P25P2_MAC_OCTETS; bi++) {
         mac_octets[bi] = mac[bi] & 0xFFu;

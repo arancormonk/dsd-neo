@@ -3778,10 +3778,26 @@ channel is delayed.
     calls are matched by their source/target identity because their MI and KID fields do not delimit a call; encrypted
     calls retain exact crypto and identity matching. A later copy or any intervening accepted boundary still opens a
     genuine follow-up epoch.
-  - P25 returns immediately only for an explicit network/channel release, policy or encryption rejection, manual
-    release, or physical carrier/sync loss. Otherwise the configured hang time expires before control-channel return.
-  - `--p25-sm-log` distinguishes `transmission_end`, `traffic_hang`, `traffic_reuse`, `hang_expired`, and
-    `channel_release` events.
+  - P25 returns at once when the site ends the call. On Phase 2: two FACCH MAC_END_PTT for the followed call within 1 s,
+    sent while its transmission is live, or, for a group call, after the site's MAC_HANGTIME closed its transmission,
+    with no grant for the slot between them. On Phase 1: a Call Termination naming the network, or a Call Termination in
+    the terminator that ended the followed call, read without the soft error-recovery retry and naming that call's
+    checked talker, while no other call is awaited on the channel and the channel is still assigned to the call that
+    ended. While the other Phase 2 slot still carries a call the receiver stays: after a teardown that followed a
+    hangtime the ended slot is given up, and its next call is followed from the grant that names it; when the END pair
+    came while the transmission was live, the ended slot keeps its assignment. It also returns at once for an explicit
+    network/channel release, a policy or encryption rejection, and a manual release. A lost carrier is left once the
+    configured hang time has passed since the last voice-channel sync (later while a recovery or an awaited call's
+    acquisition is still allowed). Otherwise the configured hang time expires before control-channel return.
+  - On a Phase 2 voice channel, a MAC_END_PTT or MAC Release sent unscrambled by another system on the same frequency
+    (its color code is not the site's, once a scrambled burst or a checked network status broadcast proved the site's)
+    is ignored and printed as from another system, and an END naming another color code than the first END of a pair
+    starts the pair anew instead of completing it (an END naming none completes it). A MAC Release inside a MAC_SIGNAL,
+    and any LCCH PDU other than a MAC_SIGNAL, ends nothing.
+  - `--p25-sm-log` distinguishes `transmission_end`, `traffic_hang`, `traffic_reuse`, `teardown_end`,
+    `teardown_slot_only`, `hang_expired`, and `channel_release` events. `channel_release` names the slot the release
+    started on: the slot an END pair, a MAC Release, a lockout or a policy rejection ended, also when the release is
+    retried after a return to the control channel failed or was deferred.
   - One receiver can provide uninterrupted follow-up handling only while the accepted traffic stays on its currently
     tuned carrier/slot. Grants on other carriers, control-channel-only grants, simultaneous calls, and RF/USB sample
     loss remain best effort with a single narrowband tuner.
