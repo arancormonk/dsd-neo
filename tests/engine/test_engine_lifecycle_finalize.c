@@ -246,6 +246,7 @@ test_final_publish_without_start_hook(void) {
 static char g_end[32];
 static int g_stop_in_the_call;
 static int g_end_site_shown; /* a publication still named the carrier of the session before */
+static int g_end_file_shown; /* the frontends' start still saw its file or its protocol */
 
 static void
 end_note(char c) {
@@ -289,9 +290,8 @@ end_publish(const dsd_state* state) {
 
 static int
 end_start(dsd_opts* opts, dsd_state* state, void* context) {
-    (void)opts;
-    (void)state;
     (void)context;
+    g_end_file_shown = opts->mbe_in_file[0] != '\0' || state->synctype != DSD_SYNC_NONE;
     return 0;
 }
 
@@ -343,12 +343,16 @@ test_playback_end(void) {
         g_stop_in_the_call = k_cases[i].stopped;
         g_end_site_shown = 0;
         dsd_rxid_note_cc_freq(s.state, DSD_RXID_FAMILY_P25, 851012500U);
+        DSD_SNPRINTF(s.opts->mbe_in_file, sizeof s.opts->mbe_in_file, "%s", "before.mbe");
+        s.state->synctype = DSD_SYNC_DMR_BS_VOICE_POS;
         assert(s.state->rx_id.cc_freq_hz == 851012500U);
         dsd_telemetry_hooks_set((dsd_telemetry_hooks){.publish_snapshot = end_publish});
         const dsd_engine_lifecycle_hooks hooks = {.start = end_start, .stop = end_stop};
         (void)dsd_engine_run_with_lifecycle(s.opts, s.state, &hooks);
         dsd_telemetry_hooks_set((dsd_telemetry_hooks){0});
         assert(!g_end_site_shown);
+        assert(!g_end_file_shown);
+        assert(strcmp(s.opts->mbe_in_file, path) == 0);
         if (strcmp(g_end, k_cases[i].want) != 0) {
             DSD_FPRINTF(stderr, "playback end on %s (stopped %d): got %s want %s\n", k_cases[i].out, k_cases[i].stopped,
                         g_end, k_cases[i].want);
