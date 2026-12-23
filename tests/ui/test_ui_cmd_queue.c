@@ -39196,7 +39196,7 @@ test_playback_refuses_every_other_command(void) {
     dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
     dsd_opts* opts_before = (dsd_opts*)calloc(1, sizeof *opts_before);
     dsd_state* state_before = (dsd_state*)calloc(1, sizeof *state_before);
-    static const unsigned char payload[sizeof(dsd_app_config_load_payload)];
+    static const unsigned char payload[sizeof(dsd_app_config_load_payload)] = {0};
     if (!opts || !state || !opts_before || !state_before) {
         free(opts);
         free(state);
