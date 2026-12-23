@@ -6317,8 +6317,8 @@ dsd_engine_decode_clock_enter_replay(dsd_opts* opts, dsd_state* state) {
         return -1;
     }
     const char* path = dsd_engine_replay_sidecar_path(opts);
-    if (!path) {
-        return 0;
+    if (!path || opts->playfiles == 1) {
+        return 0; /* MBE playback reads no capture (-r wins over a replay), so nothing would move its clock */
     }
     dsd_iq_replay_config cfg;
     DSD_MEMSET(&cfg, 0, sizeof(cfg));

@@ -494,6 +494,32 @@ test_reused_state_stays_on_the_system_clock(void) {
     free_run(opts, state);
 }
 
+/* MBE playback reads no capture, so with a replay configured beside -r nothing would move the capture's clock, and a
+   call shown live would never age (issue #1093). */
+static void
+test_file_playback_stays_on_the_system_clock(void) {
+    dsd_opts* const opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* const state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        check("playback clock: allocated", 0);
+        free(opts);
+        free(state);
+        return;
+    }
+    initOpts(opts);
+    initState(state);
+    check("playback clock: the replay is configured",
+          bootstrap_replay("p25p1_cqpsk_cc", "-f1", NULL, opts, state) == 0);
+    for (int playfiles = 1; playfiles >= 0; playfiles--) {
+        opts->playfiles = playfiles;
+        check("playback clock: entered", dsd_engine_decode_clock_enter_replay(opts, state) == 0);
+        check(playfiles ? "file playback stays on the system clock" : "the replay itself takes its own",
+              dsd_decode_clock_source() == (playfiles ? DSD_DECODE_CLOCK_SYSTEM : DSD_DECODE_CLOCK_REPLAY));
+        dsd_engine_decode_clock_leave_replay(opts, state);
+    }
+    free_run(opts, state);
+}
+
 int
 main(void) {
     char dir[DSD_TEST_PATH_MAX];
@@ -505,6 +531,7 @@ main(void) {
     test_staged_record_keeps_its_capture_stamp(dir);
     test_1970_anchor_starts_at_the_floor();
     test_reused_state_stays_on_the_system_clock();
+    test_file_playback_stays_on_the_system_clock();
 
     const char* const files[] = {"sm.log", NULL};
     if (dsd_test_remove_temp_dir(dir, files) != 0) {

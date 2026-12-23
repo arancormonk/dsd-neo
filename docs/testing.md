@@ -2939,8 +2939,8 @@ Live status in playback (issue #1093): `CORE_MBE_PLAYLIST` plays files through `
 hook that reads each publication through the shared call view (`dsd_app_slot_call_view()`), as the frontends do, and a
 control pump that counts the frames played, so a case states after which frame each publication went out and what it
 showed. `dsd_mbe_playlist_test_set_clock()` replaces the clock the playlist publishes and paces by, and its sleep: the
-pacing cases measure the scripted clock and wait for nothing. A backend named "null" is never paced, so those cases ask
-`dsd_audio_backend_name()` what to expect.
+pacing cases measure the scripted clock and wait for nothing. A sound device is not paced on the backend named "null", so those cases
+ask `dsd_audio_backend_name()` what to expect.
 
 The outcome of a played file (issue #1037 part 2): `CORE_MBE_FILE_IO` `test_mbe_file_read_record_tells_the_ends_apart`
 reads records whole, at the end and cut short on `tmpfile()`, and, where glibc's `fopencookie()` is there

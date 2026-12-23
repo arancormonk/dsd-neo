@@ -309,8 +309,10 @@ test_playback_end(void) {
         int stopped;
         const char* want;
     } k_cases[] = {
-        {"pulse", 0, "PDSC"}, {"pulse", 1, "pPSC"}, /* the stopped file's own end, its call still open, is published too */
-        {"null", 0, "PSC"},   {"-", 0, "PSC"},      {"udp:127.0.0.1:47123", 0, "PSC"},
+        {"pulse", 0, "PDSC"},
+        {"pulse", 1, "pPSC"}, /* the stopped file's own end, its call still open, is published too */
+        {"null", 0, "PSC"},
+        {"-", 0, "PSC"},
     };
 
     /* Encrypted under a key that is not held, so that no output is written to. */

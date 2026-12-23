@@ -231,15 +231,20 @@ test_mbe_playback_rows(void) {
     opts->use_rigctl = 1;
     opts->rigctl_sockfd = (dsd_socket_t)5;
     opts->rigctl_sent_freq_hz = 851012500U;
+    opts->trunk_enable = 1;
     for (size_t i = 0; i < sizeof k_inputs / sizeof k_inputs[0]; i++) {
         opts->audio_in_type = k_inputs[i].type;
         DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", k_inputs[i].dev);
         const char* tag = k_inputs[i].dev;
         opts->playfiles = 0;
+        rc |= expect_int(tag, trunk_enabled(&ctx), 1);
+        rc |= expect_str(tag, lbl_trunk(&ctx, b, sizeof b), "Trunking [On]");
         rc |= expect_int(tag, input_freq_offered(&ctx), 1);
         rc |= expect_str(tag, lbl_input_freq(&ctx, b, sizeof b), "Frequency... [851.012500 MHz]");
         opts->playfiles = 1;
         opts->mbe_in_file[0] = '\0';
+        rc |= expect_int(tag, trunk_enabled(&ctx), 0);
+        rc |= expect_str(tag, lbl_trunk(&ctx, b, sizeof b), "Trunking [Off]");
         rc |= expect_str(tag, lbl_current_input(&ctx, b, sizeof b), "Source: MBE file");
         DSD_SNPRINTF(opts->mbe_in_file, sizeof opts->mbe_in_file, "%s", "/data/calls/one.mbe");
         rc |= expect_str(tag, lbl_current_input(&ctx, b, sizeof b), "Source: MBE file one.mbe");

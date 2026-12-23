@@ -112,7 +112,7 @@ io_squelch_offered(const void* ctx) {
 bool
 trunk_enabled(const void* ctx) {
     const UiCtx* c = (const UiCtx*)ctx;
-    if (!c || !c->opts) {
+    if (!c || !c->opts || plays_mbe_files(c->opts)) {
         return false;
     }
     /* A conventional --trunk-scan target parks with trunk_enable off, but Next channel still
@@ -540,7 +540,7 @@ lbl_m17_user_data(const void* v, char* b, size_t n) {
 const char*
 lbl_trunk(const void* v, char* b, size_t n) {
     const UiCtx* c = (const UiCtx*)v;
-    DSD_SNPRINTF(b, n, "Trunking [%s]", onoff(c->opts->trunk_enable));
+    DSD_SNPRINTF(b, n, "Trunking [%s]", onoff(dsd_app_input_trunking(c->opts)));
     return b;
 }
 

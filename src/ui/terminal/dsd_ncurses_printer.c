@@ -1141,8 +1141,7 @@ ui_render_trunking_call_filters_plain(const dsd_opts* opts) {
 
 static void
 ui_render_trunking_call_filters(const dsd_opts* opts) {
-    if (ui_plays_mbe_files(opts)
-        || !(opts->trunk_enable == 1 && (opts->use_rigctl == 1 || opts->audio_in_type == AUDIO_IN_RTL))) {
+    if (!(dsd_app_input_trunking(opts) && (opts->use_rigctl == 1 || opts->audio_in_type == AUDIO_IN_RTL))) {
         return;
     }
 #ifdef PRETTY_COLORS
@@ -1229,7 +1228,7 @@ ui_render_edacs_mode_toggles_plain(dsd_state* state) {
 static void
 ui_render_edacs_mode_toggles(const dsd_opts* opts, dsd_state* state) {
     //print additional information for EDACS modes and toggles
-    if (ui_plays_mbe_files(opts) || !(opts->trunk_enable == 1 && opts->frame_provoice == 1)) {
+    if (!(dsd_app_input_trunking(opts) && opts->frame_provoice == 1)) {
         return;
     }
 #ifdef PRETTY_COLORS
@@ -1867,7 +1866,7 @@ ui_render_audio_decode_header_fields(dsd_opts* opts, const dsd_state* state) {
     }
 
     ui_print_header("Audio Decode");
-    const int shows_tuner = opts->trunk_enable == 1 && !ui_plays_mbe_files(opts);
+    const int shows_tuner = dsd_app_input_trunking(opts);
     if (shows_tuner && opts->trunk_is_tuned == 1) {
         ui_print_kv_line("Tuner state", "Busy");
     }
@@ -2057,7 +2056,7 @@ ui_render_compact_status_line(const dsd_opts* opts, const dsd_state* state) {
         const char* modlab = (state->rf_mod == 1) ? "QPSK" : (state->rf_mod == 2) ? "GFSK" : "C4FM";
         printw("[%s] [%s][%d]", opts->output_name, modlab, ui_demod_symbol_rate_hz(opts, state));
     }
-    if (opts->trunk_enable == 1 && !ui_plays_mbe_files(opts)) {
+    if (dsd_app_input_trunking(opts)) {
         printw("  Tuner [%s]", (opts->trunk_is_tuned == 1) ? "Busy" : "Free");
     }
     printw("\n");
@@ -2164,7 +2163,7 @@ ui_render_p25_metric_toggles(const dsd_opts* opts, const dsd_state* state) {
         (void)ui_print_p25_metrics(opts, state);
         ui_print_hr();
     }
-    if (opts->frontend_display.show_p25_cc_candidates == 1 && opts->trunk_enable == 1) {
+    if (opts->frontend_display.show_p25_cc_candidates == 1 && dsd_app_input_trunking(opts)) {
         ui_print_header("P25 CC Candidates");
         ui_print_p25_cc_candidates(opts, state);
         ui_print_hr();
@@ -3119,7 +3118,7 @@ ui_nxdn_site_is_idas(const dsd_state* state) {
 
 static void
 ui_render_nxdn_monitor_line(const dsd_opts* opts, const dsd_state* state, int idas) {
-    if (opts->trunk_enable != 1) {
+    if (!dsd_app_input_trunking(opts)) {
         return;
     }
     printw("| ");
@@ -3803,7 +3802,7 @@ ui_build_slot_view(const dsd_opts* opts, const dsd_state* state, int slot_idx) {
         slot.talker_alias = ui_live_alias_for_call(state, slot_idx, &slot.call);
     }
     const int p25p2_context = DSD_SYNC_IS_P25P2(state->synctype) || DSD_SYNC_IS_P25P2(state->lastsynctype);
-    const int lockout_active = opts != NULL && opts->trunk_enable == 1 && opts->trunk_tune_enc_calls == 0;
+    const int lockout_active = dsd_app_input_trunking(opts) && opts->trunk_tune_enc_calls == 0;
     if (p25p2_context
         && ui_p25p2_lockout_suppressed_slot(lockout_active, slot.call.phase == DSD_CALL_PHASE_ACTIVE,
                                             p25_crypto_companion_suppressed(state, slot_idx), slot.burst)) {
@@ -4419,7 +4418,7 @@ ui_render_p25_dmr_active_channels_line(const dsd_opts* opts, const dsd_state* st
 
 static void
 ui_render_p25_dmr_tuned_freq_line(const dsd_opts* opts, const dsd_state* state) {
-    if (opts->trunk_enable != 1) {
+    if (!dsd_app_input_trunking(opts)) {
         return;
     }
 

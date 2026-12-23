@@ -4888,7 +4888,10 @@ sdrtrunk_json_walk(dsd_opts* opts, dsd_state* state, char* text, size_t size, in
     s_sdrtrunk_per_call_off = 0;
 
     dsd_event_sync_slot(opts, state, 0);
-    dsd_mbe_playlist_end_file(list, opts, state);
+    if (shape == SDRTRUNK_JSON_STANDARD) {
+        /* Any other file can end on a record of which nothing played, whose call is not to be shown as the one heard. */
+        dsd_mbe_playlist_end_file(list, opts, state);
+    }
     if (opts->mbe_out_f != NULL) {
         closeMbeOutFile(opts, state);
     }

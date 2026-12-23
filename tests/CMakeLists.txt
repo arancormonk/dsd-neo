@@ -4718,6 +4718,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         dsd-neo_test_ui_ncurses_trunk_display_helpers
         ui/test_ui_ncurses_trunk_display_helpers.c
         ${PROJECT_SOURCE_DIR}/src/app_control/dmr_t3_view.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     )
     target_include_directories(
         dsd-neo_test_ui_ncurses_trunk_display_helpers
@@ -4747,6 +4748,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         ${PROJECT_SOURCE_DIR}/src/app_control/call_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/dmr_t3_effective.c
         ${PROJECT_SOURCE_DIR}/src/app_control/dmr_t3_view.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/p25_metrics.c
         ${PROJECT_SOURCE_DIR}/src/core/util/received_identity.c
     )

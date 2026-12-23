@@ -23,10 +23,10 @@
 #include <pulse/stream.h>
 #include <pulse/thread-mainloop.h>
 #include <pulse/timeval.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 
 #include <dsd-neo/platform/env.h>
 #include <stdlib.h>
@@ -39,10 +39,7 @@ backend_alloc(size_t bytes) {
     return g_backend_alloc_fails ? NULL : malloc(bytes);
 }
 
-/* The blocking drain's longest wait, short enough to wait out here. */
-#define DSD_PULSE_SYNC_DRAIN_MAX_MS 50U
-
-#define malloc(bytes)               backend_alloc(bytes)
+#define malloc(bytes) backend_alloc(bytes)
 #include "../../src/platform/audio_pulse.c"
 #include "../../src/platform/audio_pulse_record.c"
 #undef malloc
@@ -355,20 +352,30 @@ dsd_cond_wait(dsd_cond_t* cond, dsd_mutex_t* mutex) {
 /* A wait with no one to wake it runs its whole timeout: the fake clock moves on by it. */
 int
 dsd_cond_timedwait(dsd_cond_t* cond, dsd_mutex_t* mutex, unsigned int timeout_ms) {
-    if (real_sync()) {
-        struct timespec until;
-        (void)clock_gettime(CLOCK_REALTIME, &until);
-        until.tv_nsec += (long)(timeout_ms % 1000U) * 1000000L;
-        until.tv_sec += (time_t)(timeout_ms / 1000U) + until.tv_nsec / 1000000000L;
-        until.tv_nsec %= 1000000000L;
-        const int rc = pthread_cond_timedwait(cond, mutex, &until);
-        if (rc == ETIMEDOUT) {
-            g_now_ns += (uint64_t)timeout_ms * 1000000ULL;
-        }
-        return rc;
-    }
+    (void)cond;
+    (void)mutex;
     g_now_ns += (uint64_t)timeout_ms * 1000000ULL;
     return 0;
+}
+
+/* The blocking drain's wait. On a device that plays it lasts until the drain ends, however late its thread is scheduled;
+   on one that does not (g_stalled) the deadline passes at once, on the fake clock. */
+int
+dsd_cond_init_monotonic(dsd_cond_t* cond) {
+    return pthread_cond_init(cond, NULL);
+}
+
+int
+dsd_cond_timedwait_monotonic(dsd_cond_t* cond, dsd_mutex_t* mutex, uint64_t deadline_ns) {
+    (void)pthread_mutex_lock(&g_stall_mu);
+    const int stalled = g_stalled;
+    (void)pthread_mutex_unlock(&g_stall_mu);
+    if (!stalled) {
+        return pthread_cond_wait(cond, mutex);
+    }
+    assert(deadline_ns > g_now_ns);
+    g_now_ns = deadline_ns;
+    return ETIMEDOUT;
 }
 
 int
@@ -1149,21 +1156,29 @@ test_pulse_sync_output_open_uses_blocking_write(void) {
 }
 
 /* Issue #1093: a blocking drain on a device that does not play gives up and lets go of the stream, so neither it nor the
-   close waits for the device; the thread still in the drain frees the stream once that returns. */
+   close waits for the device; the thread still in the drain frees the stream once that returns. Until then no other
+   drain starts, so such a device never holds more than the one. */
 static void
 test_pulse_sync_drain_gives_up_on_a_stalled_device(void) {
     dsd_audio_params params = pulse_test_valid_params();
     params.async_output = 0;
     reset_pa_simple_fakes();
     dsd_audio_stream* stream = dsd_audio_open_output(&params);
-    assert(stream != NULL);
+    dsd_audio_stream* next = dsd_audio_open_output(&params);
+    assert(stream != NULL && next != NULL);
     const int frees = g_pa_simple_free_calls;
+    const uint64_t start_ns = g_now_ns;
     g_stalled = 1;
     g_real_sync = 1;
     assert(dsd_audio_drain(stream) == -1);
+    assert(g_now_ns - start_ns == DSD_PULSE_SYNC_DRAIN_MAX_NS);
     assert(strstr(dsd_audio_get_error(), "timed out") != NULL);
     assert(stream->handle == NULL && stream->recovery.down == 1);
     dsd_audio_close(stream);
+    assert(dsd_audio_drain(next) == -1);
+    assert(strstr(dsd_audio_get_error(), "skipped") != NULL);
+    assert(next->handle != NULL);
+    assert(g_now_ns - start_ns == DSD_PULSE_SYNC_DRAIN_MAX_NS);
     (void)pthread_mutex_lock(&g_stall_mu);
     assert(g_pa_simple_free_calls == frees);
     g_stalled = 0;
@@ -1172,7 +1187,13 @@ test_pulse_sync_drain_gives_up_on_a_stalled_device(void) {
         (void)pthread_cond_wait(&g_stall_cv, &g_stall_mu);
     }
     assert(g_pa_simple_free_calls == frees + 1);
+    assert(g_pa_simple_drain_calls == 1);
     (void)pthread_mutex_unlock(&g_stall_mu);
+    while (atomic_load(&g_pulse_drain_abandoned)) {
+        (void)sched_yield();
+    }
+    assert(dsd_audio_drain(next) == 0);
+    dsd_audio_close(next);
     g_real_sync = 0;
 }
 

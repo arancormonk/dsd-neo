@@ -4261,6 +4261,13 @@ test_lock_and_protocol_helpers(void) {
     reset_printw_capture();
     ui_render_nxdn_monitor_line(&opts, &state, ui_nxdn_is_idas(&state));
     assert_capture_contains("Monitoring RCCH Channel");
+    /* A recording monitors no channel, trunking configured or not (issue #1093). */
+    opts.playfiles = 1;
+    reset_printw_capture();
+    ui_render_nxdn_monitor_line(&opts, &state, ui_nxdn_is_idas(&state));
+    ui_render_p25_dmr_tuned_freq_line(&opts, &state);
+    assert_capture_equals("");
+    opts.playfiles = 0;
     dsd_nxdn_note_type_d_layout(&state);
     assert(ui_nxdn_is_idas(&state) == 1);
     opts.trunk_enable = 0;

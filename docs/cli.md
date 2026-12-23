@@ -777,7 +777,7 @@ end, and only by a run that started processing its input (see that option).
   file (`-d`) is created only by a frame played.
   The terminal, the Qt and Android apps and the control API show the call as its file plays: its talkgroup and radio
   with their imported names, and its encryption. A call the receive filters withhold is not shown. A raw file names no
-  call. On a sound device a file takes its real length even when nothing of it is heard (the output is muted, or the
+  call, and an export that is not in SDRTrunk's shape (below) shows imported names only after it has played. On a sound device a file takes its real length even when nothing of it is heard (the output is muted, or the
   call is encrypted and its key is not held); with `-o null`, `-o -` and `-o udp` files play as fast as they decode or
   their output is read, and a run muted on `-o -` or `-o udp` goes on at real speed until it is unmuted. While files
   play, a frontend can quit, mute (not on `-o null`), change the gain, clear messages and change what is displayed;

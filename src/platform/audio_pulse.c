@@ -15,6 +15,7 @@
 
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/string_utils.h>
+#include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/audio_concealment.h>
 #include <dsd-neo/platform/env.h>
@@ -100,9 +101,7 @@ size_mul_nonzero(size_t a, size_t b, size_t* result) {
 #define DSD_PULSE_OUTPUT_RING_MS    1000
 #define DSD_PULSE_OUTPUT_CHUNK_MS   20
 /* The longest a blocking drain waits. Longer than any device holds, a network speaker's two seconds included. */
-#ifndef DSD_PULSE_SYNC_DRAIN_MAX_MS
-#define DSD_PULSE_SYNC_DRAIN_MAX_MS 5000U
-#endif
+#define DSD_PULSE_SYNC_DRAIN_MAX_NS 5000000000ULL
 
 static uint32_t
 ms_to_bytes(int sample_rate, int channels, int ms) {
@@ -1366,6 +1365,10 @@ dsd_audio_close(dsd_audio_stream* stream) {
     free(stream);
 }
 
+/* A given-up drain's thread is still in it. No other drain starts meanwhile, so a device that stays suspended holds one
+   thread and one stream, however many sessions end on it. */
+static atomic_int g_pulse_drain_abandoned = 0;
+
 /* A blocking drain on a thread of its own: pa_simple_drain() waits for the device to play, which one that is suspended
    never does, and nothing interrupts it. Shared by the caller and the thread; the last of the two frees it. */
 typedef struct {
@@ -1405,6 +1408,7 @@ pulse_drain_thread(void* arg) {
     pulse_drain_job_unref_unlock(job);
     if (abandoned) {
         pa_simple_free(handle);
+        atomic_store(&g_pulse_drain_abandoned, 0);
     }
     DSD_THREAD_RETURN;
 }
@@ -1423,7 +1427,7 @@ pulse_drain_job_start(pa_simple* handle) {
         free(job);
         return NULL;
     }
-    if (dsd_cond_init(&job->cv) != 0) {
+    if (dsd_cond_init_monotonic(&job->cv) != 0) {
         (void)dsd_mutex_destroy(&job->mu);
         free(job);
         return NULL;
@@ -1439,28 +1443,31 @@ pulse_drain_job_start(pa_simple* handle) {
     return job;
 }
 
-/* Waits for the blocking output to play out, DSD_PULSE_SYNC_DRAIN_MAX_MS at most: past that the device is not playing,
+/* Waits for the blocking output to play out, DSD_PULSE_SYNC_DRAIN_MAX_NS at most: past that the device is not playing,
    and the stream is given up, as after a failed write, so that its close does not wait either. */
 static int
 pulse_output_sync_drain(dsd_audio_stream* stream) {
+    if (atomic_load(&g_pulse_drain_abandoned)) {
+        set_error("PulseAudio output drain skipped: an earlier one still waits for the device");
+        return -1;
+    }
     pulse_drain_job* const job = pulse_drain_job_start(stream->handle);
     if (!job) {
         set_error("PulseAudio output drain could not start");
         return -1;
     }
-    const uint64_t start_ns = dsd_time_monotonic_ns();
+    const uint64_t deadline_ns = dsd_time_monotonic_ns() + DSD_PULSE_SYNC_DRAIN_MAX_NS;
     (void)dsd_mutex_lock(&job->mu);
-    while (!job->done) {
-        const uint64_t waited_ms = (dsd_time_monotonic_ns() - start_ns) / 1000000U;
-        if (waited_ms >= DSD_PULSE_SYNC_DRAIN_MAX_MS) {
-            break;
-        }
-        (void)dsd_cond_timedwait(&job->cv, &job->mu, (unsigned int)(DSD_PULSE_SYNC_DRAIN_MAX_MS - waited_ms));
+    while (!job->done && dsd_time_monotonic_ns() < deadline_ns) {
+        (void)dsd_cond_timedwait_monotonic(&job->cv, &job->mu, deadline_ns);
     }
     const int done = job->done;
     const int rc = job->rc;
     const int err = job->err;
     job->abandoned = !done;
+    if (!done) {
+        atomic_store(&g_pulse_drain_abandoned, 1);
+    }
     pulse_drain_job_unref_unlock(job);
     if (!done) {
         stream->handle = NULL;

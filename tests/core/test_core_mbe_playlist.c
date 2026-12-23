@@ -455,7 +455,7 @@ test_filtered_call_and_a_late_frontend(void) {
                     dsd_receive_edit_parse(&r.opts->receive, DSD_RECEIVE_DCC, 1, "5", "", "", NULL, 0), 0);
     rc |= add_file(&r, "one.mbe", k_one, strlen(k_one));
     rc |= expect_ll("late frontend: plays", play(&r), 0);
-    rc |= expect_ll("late frontend: published", g_seen_n, 2);
+    rc |= expect_ll("late frontend: published", g_seen_n, 1);
     rc |= expect_ll("late frontend: no call shown", count_active(55U, 66U), 0);
     rig_close(&r);
     return rc;
@@ -463,21 +463,23 @@ test_filtered_call_and_a_late_frontend(void) {
 
 #define K_PLAYED "{" K_DMR("66", "55", "false") ",\"frames\":[{\"hex\":\"" K_AMBE_FRAME "\"}]}"
 
-/* A record after the last frame of which nothing plays is never shown as the call being heard, whether it names another
-   talkgroup, only another radio, or holds nothing but malformed frames; a party that the played record itself names
-   after its frames is. */
+/* A file not in SDRTrunk's shape publishes nothing at its end: what follows its last frame may be a record of which
+   nothing plays, and that one is never shown as the call being heard, whether it names another talkgroup, a radio the
+   played one left out, or holds nothing but malformed frames. */
 static int
-test_unplayed_trailing_record_is_not_published(void) {
+test_unplayed_trailing_record_is_not_shown(void) {
     static const struct {
         const char* tag;
         const char* json;
-        int publications;
+        uint64_t src; /* the played record's */
     } k_cases[] = {
-        {"another call", "[" K_PLAYED ",{" K_DMR("77", "56", "false") ",\"frames\":[]}]", 1},
-        {"another radio", "[" K_PLAYED ",{\"protocol\":\"DMR\",\"from\":\"77\",\"frames\":[]}]", 1},
-        {"malformed", "[" K_PLAYED ",{" K_DMR("77", "56", "false") ",\"frames\":[{\"hex\":\"00zz\"}]}]", 1},
-        {"late party",
-         "{\"protocol\":\"DMR\",\"to\":\"55\",\"frames\":[{\"hex\":\"" K_AMBE_FRAME "\"}],\"from\":\"66\"}", 2},
+        {"another call", "[" K_PLAYED ",{" K_DMR("77", "56", "false") ",\"frames\":[]}]", 66U},
+        {"another radio", "[" K_PLAYED ",{\"protocol\":\"DMR\",\"from\":\"77\",\"frames\":[]}]", 66U},
+        {"a radio where none was named",
+         "[{\"protocol\":\"DMR\",\"to\":\"55\",\"frames\":[{\"hex\":\"" K_AMBE_FRAME
+         "\"}]},{\"protocol\":\"DMR\",\"from\":\"77\",\"frames\":[]}]",
+         0U},
+        {"malformed", "[" K_PLAYED ",{" K_DMR("77", "56", "false") ",\"frames\":[{\"hex\":\"00zz\"}]}]", 66U},
     };
 
     int rc = 0;
@@ -487,11 +489,9 @@ test_unplayed_trailing_record_is_not_published(void) {
         rc |= add_file(&r, "tail.mbe", k_cases[i].json, strlen(k_cases[i].json));
         rc |= expect_ll(k_cases[i].tag, play(&r), 0);
         rc |= expect_ll(k_cases[i].tag, g_pumps, 1);
-        rc |= expect_ll(k_cases[i].tag, g_seen_n, k_cases[i].publications);
-        if (g_seen_n > 0) {
-            rc |= expect_ll(k_cases[i].tag, (long long)g_seen[g_seen_n - 1].tg, 55);
-            rc |= expect_ll(k_cases[i].tag, (long long)g_seen[g_seen_n - 1].src, 66);
-        }
+        rc |= expect_ll(k_cases[i].tag, g_seen_n, 1);
+        rc |= expect_ll(k_cases[i].tag, (long long)g_seen[0].tg, 55);
+        rc |= expect_ll(k_cases[i].tag, (long long)g_seen[0].src, (long long)k_cases[i].src);
         rig_close(&r);
     }
     return rc;
@@ -542,24 +542,6 @@ test_read_error_is_not_excused_by_a_later_stop(void) {
     return rc;
 }
 #endif
-
-/* What follows the last frame's "hex" is in the file's last publication. */
-static int
-test_late_metadata_is_published(void) {
-    static const char k_json[] =
-        "{" K_DMR("66", "55", "true") ",\"frames\":[{\"hex\":\"" K_AMBE_FRAME "\"},{\"hex\":\"" K_AMBE_FRAME
-                                      "\",\"encryption_key_id\":7}]}";
-    rig r;
-    int rc = 0;
-    rig_open(&r);
-    rc |= add_file(&r, "late.mbe", k_json, strlen(k_json));
-    rc |= expect_ll("late: plays", play(&r), 0);
-    rc |= expect_ll("late: first frame and end", g_seen_n, 2);
-    rc |= expect_ll("late: no key ID yet", g_seen[0].kid, -1);
-    rc |= expect_ll("late: key ID at the end", g_seen[1].kid, 7);
-    rig_close(&r);
-    return rc;
-}
 
 /* A malformed frame plays nothing: it publishes nothing and takes no command. */
 static int
@@ -823,11 +805,10 @@ main(void) {
     rc |= test_partyless_dmr_shows();
     rc |= test_filtered_call_is_never_published();
     rc |= test_filtered_call_and_a_late_frontend();
-    rc |= test_unplayed_trailing_record_is_not_published();
+    rc |= test_unplayed_trailing_record_is_not_shown();
 #if !DSD_PLATFORM_WIN_NATIVE
     rc |= test_read_error_is_not_excused_by_a_later_stop();
 #endif
-    rc |= test_late_metadata_is_published();
     rc |= test_malformed_frames_do_not_tick();
     rc |= test_raw_files();
     rc |= test_stop_ends_the_file();
