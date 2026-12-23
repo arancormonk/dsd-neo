@@ -88,12 +88,11 @@ Item {
                     headline: "Fire Dispatch", ids: "TG 100601 · SRC Engine 21 (100702)", privateTag: false, note: ""},
                 {tag: "group-unlisted", call: {kind: kindGroup, name: "100601", tg: "100601", id: 100601, src: "100702", protocol: "TETRA"},
                     headline: "TG 100601", ids: "SRC 100702", privateTag: false, note: ""},
-                // An EDACS all-call is to every radio: its name is no talkgroup's, and is said once (issue #1009). So
-                // is a callsign that heads its own call.
+                // An EDACS all-call is to every radio: its name is no talkgroup's, and is said once (issue #1009).
                 {tag: "edacs-all-call", call: {kind: kindGroup, name: "All call", tg: "All call", id: 0, src: "1010", protocol: "ProVoice"},
                     headline: "All call", ids: "SRC 1010", privateTag: false, note: ""},
-                {tag: "group-callsign", call: {kind: kindGroup, name: "CQCQCQ", tg: "CQCQCQ", id: 0, src: "N0CALL", protocol: "D-STAR"},
-                    headline: "CQCQCQ", ids: "SRC N0CALL", privateTag: false, note: ""},
+                {tag: "edacs-group-zero", call: {kind: kindGroup, name: "Group 0", tg: "Group 0", id: 0, src: "1010", protocol: "EDACS"},
+                    headline: "Group 0", ids: "SRC 1010", privateTag: false, note: ""},
                 // A private call: the other party, never "TG", and the talker stays visible.
                 {tag: "private-labelled", call: {kind: kindPrivate, name: "Dispatcher 7", tg: "2001234", id: 2001234, tgLabel: "Dispatcher 7", src: "Engine 21 (100702)", protocol: "TETRA"},
                     headline: "Dispatcher 7", ids: "SRC Engine 21 (100702)", privateTag: true, note: ""},

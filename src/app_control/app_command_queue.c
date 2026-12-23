@@ -9540,6 +9540,9 @@ apply_cmd_provoice_mode_toggle(dsd_opts* opts, dsd_state* state) {
     /* The first toggle under plain Auto selects EDACS addressing (-1 -> 0), and with it an EDACS session: what session
        start gives one, the trunked UDP -8 override and the raw sink (or UDP port + 2), it gets now. */
     const int was_edacs_session = dsd_edacs_session(opts, state);
+    /* The calls end before the mode changes, so their rows and recordings are named in the mode they were heard under
+       (issue #1009). */
+    ui_end_calls(opts, state);
     state->ea_mode = (state->ea_mode == 0) ? 1 : 0;
     if (!was_edacs_session && dsd_edacs_session(opts, state)) {
         (void)dsd_edacs_session_trunked_monitor_off(opts, state);
@@ -9552,9 +9555,8 @@ apply_cmd_provoice_mode_toggle(dsd_opts* opts, dsd_state* state) {
     state->p25_cc_freq = 0;
     state->trunk_cc_freq = 0;
     opts->trunk_is_tuned = 0;
-    ui_end_calls(opts, state);
     /* The site and control channel LCN the received identity holds were read under the other addressing mode; the
-       calls just ended keep the site they ended with. */
+       calls ended above keep the site they ended with. */
     const int taken = ui_rxid_guard_enter(g_apply_cmd_guard_held);
     dsd_rxid_note_decoder_settings(opts, state);
     ui_rxid_guard_leave(taken);

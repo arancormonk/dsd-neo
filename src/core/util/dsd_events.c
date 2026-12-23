@@ -1015,10 +1015,7 @@ static void
 watchdog_event_capture_render_env(const dsd_state* state, uint8_t slot, const dsd_call_snapshot* call,
                                   dsd_call_event_render_env* env) {
     env->mfid = slot == 0U ? state->dmr_fid : state->dmr_fidR;
-    if (env->captured == 0U || call == NULL || call->phase != DSD_CALL_PHASE_ENDED) {
-        env->ea_mode = state->ea_mode;
-    }
-    env->captured = 1U;
+    env->ea_mode = state->ea_mode;
     env->edacs_a_bits = state->edacs_a_bits;
     env->edacs_f_bits = state->edacs_f_bits;
     env->edacs_s_bits = state->edacs_s_bits;
@@ -2560,21 +2557,6 @@ watchdog_event_edacs_lid_label(uint32_t lid, char* out, size_t out_size) {
     }
 }
 
-// Whether the row's site identity holds @p part (a DSD_RXID_* bit; the site keeps only its own family's).
-static int
-watchdog_event_site_has(const watchdog_event_current_ctx* ctx, uint32_t part) {
-    return (ctx->site_id.valid & part) != 0U;
-}
-
-// The addressing mode the row's IDs are written in: the one its site parts were read under, else the one the call was
-// rendered under (dsd_call_event_render_env::ea_mode). Never the decoder's own, which may have changed as the call ended.
-static int
-watchdog_event_edacs_ea_mode(const watchdog_event_current_ctx* ctx) {
-    return watchdog_event_site_has(ctx, DSD_RXID_EDACS_SITE | DSD_RXID_EDACS_AREA | DSD_RXID_EDACS_SYSTEM)
-               ? ctx->site_id.edacs_ea_mode
-               : ctx->env.ea_mode;
-}
-
 // Run after watchdog_event_current_load_system(): the string names the site that loaded.
 static void
 watchdog_event_current_apply_edacs(const dsd_state* state, watchdog_event_current_ctx* ctx) {
@@ -2584,7 +2566,7 @@ watchdog_event_current_apply_edacs(const dsd_state* state, watchdog_event_curren
     DSD_SNPRINTF(ctx->sysid_string, sizeof(ctx->sysid_string), "EDACS_SITE_%03u", (unsigned)ctx->sys_id1);
     watchdog_event_str_append(ctx->sysid_string, sizeof(ctx->sysid_string), sup_str);
 
-    if (watchdog_event_edacs_ea_mode(ctx) == 0) {
+    if (state->ea_mode == 0) {
         /* Only a group number has an agency, fleet and subfleet: an all-call keeps its own text, and a private call is
            to a radio (issue #1009). */
         if (ctx->kind == DSD_CALL_KIND_PRIVATE_VOICE) {
@@ -2979,6 +2961,12 @@ watchdog_event_current_build_event_dpmr(const watchdog_event_current_ctx* ctx, c
     }
 }
 
+// Whether the row's site identity holds @p part (a DSD_RXID_* bit; the site keeps only its own family's).
+static int
+watchdog_event_site_has(const watchdog_event_current_ctx* ctx, uint32_t part) {
+    return (ctx->site_id.valid & part) != 0U;
+}
+
 // The EDACS site parts of the row, each from its valid bit, in @p ea (extended addressing) form: "SITE: s[:a][.SYS]; "
 // with the site, else "[AREA: a; ][SYS: SYS; ]"; standard: "Site: s; ". A part not received is left out.
 static void
@@ -3039,7 +3027,11 @@ watchdog_event_current_build_event_edacs(const watchdog_event_current_ctx* ctx, 
     char sup_str[200];
     watchdog_event_build_edacs_sup_str(ctx->svc_opts, 0, sup_str, sizeof(sup_str));
 
-    const int ea = watchdog_event_edacs_ea_mode(ctx) == 1;
+    /* The addressing mode the site parts were read under, else the decoder's (the record drops its parts when it
+       changes). */
+    const int ea = watchdog_event_site_has(ctx, DSD_RXID_EDACS_SITE | DSD_RXID_EDACS_AREA | DSD_RXID_EDACS_SYSTEM)
+                       ? ctx->site_id.edacs_ea_mode == 1
+                       : ctx->env.ea_mode == 1;
     char site_str[64];
     watchdog_event_edacs_site_text(ctx, ea, site_str, sizeof(site_str));
     char target_str[48];
@@ -3947,9 +3939,6 @@ watchdog_event_current_impl(const dsd_opts* opts, dsd_state* state, uint8_t slot
     // Rendered with the slot's lifecycle on the epoch it has opened, the staged row is this call's;
     // otherwise it is another epoch's, and its label, frequency, code, system and start stamp are not reused.
     const int staged_is_own = lifecycle != NULL && effective_call != NULL && lifecycle->epoch == effective_call->epoch;
-    if (staged_is_own && call->phase == DSD_CALL_PHASE_ENDED && lifecycle->staged_env.captured != 0U) {
-        ctx.env.ea_mode = lifecycle->staged_env.ea_mode;
-    }
     watchdog_event_current_load_system(opts, state, effective_call, &candidate, staged_is_own, &ctx);
 
     watchdog_event_current_apply_protocol_metadata(state, &candidate, &ctx);

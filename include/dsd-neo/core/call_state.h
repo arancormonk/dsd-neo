@@ -753,11 +753,7 @@ typedef struct {
  * missed and leave a stale verdict vouching for the wrong row.
  */
 typedef struct {
-    /* Set once a render captured the rest. */
-    uint8_t captured;
     unsigned int mfid;
-    /* The EDACS addressing mode the call was heard under: an ended call keeps the one its last active render read, since
-     * a change of mode ends the calls after it took effect (issue #1009). */
     int ea_mode;
     int edacs_a_bits;
     int edacs_f_bits;

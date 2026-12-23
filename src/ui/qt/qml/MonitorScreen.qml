@@ -146,9 +146,9 @@ Item {
     readonly property string heroProtocol: heroSlot === 1 ? metrics.slot1ProtocolLabel : heroSlot === 2 ? metrics.slot2ProtocolLabel : ""
     readonly property bool heroPrivate: heroSlot !== 0 && Util.callIsPrivate(heroKind)
     readonly property bool heroAnonymous: heroSlot !== 0 && !heroPrivate && Util.callIsAnonymous(heroTg, heroTgId, heroSrc, heroProtocol)
-    // The headline is the target itself, by number or by its text (a callsign,
-    // an EDACS all-call), so the subline does not repeat it.
-    readonly property bool heroDuplicate: heroTg.length > 0 && heroName === heroTg
+    // The headline is the target itself, by number or by an EDACS all-call's
+    // text, so the subline does not repeat it.
+    readonly property bool heroDuplicate: heroName === heroTg && (heroTgId > 0 || Util.targetIsEdacsText(heroTg, heroTgId, heroProtocol))
     readonly property string heroHeadline: Util.callHeadline(heroKind, heroName, heroTg, heroTgId, heroTgLabel, heroSrc, heroProtocol)
     readonly property bool heroEmergency: heroSlot === 1 ? metrics.slot1CallEmergency : heroSlot === 2 ? metrics.slot2CallEmergency : false
     readonly property bool otherEmergency: otherSlot === 1 ? metrics.slot1CallEmergency : otherSlot === 2 ? metrics.slot2CallEmergency : false
@@ -235,10 +235,10 @@ Item {
         var protocol = metrics[p + "ProtocolLabel"];
         if (Util.callIsPrivate(kind) || Util.callIsAnonymous(tg, tgId, src, protocol))
             return Util.callHeadline(kind, name, tg, tgId, tgLabel, src, protocol);
+        if (name === tg && (tgId > 0 || Util.targetIsEdacsText(tg, tgId, protocol)))
+            return Util.talkgroupHeadline(name, tg, tgId);
         if (tg.length === 0)
             return name;
-        if (name === tg)
-            return Util.talkgroupHeadline(name, tg, tgId);
         return name.length > 0 ? name + " · TG " + tg : "TG " + tg;
     }
     // What the strip's node says, from one reading of the lead slot and the

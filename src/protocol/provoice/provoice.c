@@ -15,6 +15,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "dsd-neo/core/synctype_ids.h"
 #include "provoice_confirm.h"
 #include "provoice_frame.h"
 

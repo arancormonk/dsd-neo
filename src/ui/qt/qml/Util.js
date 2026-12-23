@@ -38,6 +38,12 @@ function callIsAnonymous(tgText, tgId, srcText, protocolLabel) {
     return tgText.length === 0 && !(tgId > 0) && srcText.length === 0 && protocolLabel.length > 0;
 }
 
+// An EDACS call whose target is no numbered talkgroup, but named by its text: a system
+// all-call or a call to group 0 (issue #1009). "TG " never goes before it.
+function targetIsEdacsText(tgText, tgId, protocolLabel) {
+    return tgText.length > 0 && !(tgId > 0) && (protocolLabel === "EDACS" || protocolLabel === "ProVoice");
+}
+
 // What the hero and the second-slot strip headline a call with. A private call names
 // its other party: that radio's label, else its text (a callsign), else a known nonzero
 // id as "ID n", else "Private call" -- never a service or channel name, which would read
