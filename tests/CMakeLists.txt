@@ -24054,6 +24054,34 @@ if(DSD_HAS_RADIO)
         COMMAND dsd-neo_test_io_rtl_device_soapy_rate
     )
 
+    # A SoapySDR device that refuses its settings, wrapped: the failed start releases its whole pipeline (issue #1072).
+    # Skips in a build without SoapySDR.
+    if(NOT APPLE AND NOT WIN32 AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+        add_executable(
+            dsd-neo_test_io_soapy_refused_settings
+            io/test_io_soapy_refused_settings.cpp
+        )
+        target_include_directories(
+            dsd-neo_test_io_soapy_refused_settings
+            PRIVATE ${PROJECT_SOURCE_DIR}/src/io/radio
+        )
+        target_link_libraries(
+            dsd-neo_test_io_soapy_refused_settings
+            PRIVATE dsd-neo_io_radio_private_test_support dsd-neo_core ${LIBS}
+        )
+        target_link_options(
+            dsd-neo_test_io_soapy_refused_settings
+            PRIVATE
+                "LINKER:--wrap=rtl_device_create_soapy"
+                "LINKER:--wrap=rtl_device_configure_soapy"
+                "LINKER:--wrap=rtl_device_destroy"
+        )
+        add_test(
+            NAME IO_SOAPY_REFUSED_SETTINGS
+            COMMAND dsd-neo_test_io_soapy_refused_settings
+        )
+    endif()
+
     # The SoapySDR reader's CS16 conversion, grouped fs/4 rotation included, bit for
     # bit against the per-sample rotation. Skips in a build without SoapySDR.
     add_executable(
@@ -33587,6 +33615,59 @@ if(
         UI_MENU_AIRSPY_CONFIG_SQUELCH_DEFAULT
         PROPERTIES TIMEOUT 120
     )
+endif()
+
+# A config applied over a running live radio (issue #1072): the queue compiled in with its test hooks, over a stream
+# fake that records what each open was handed.
+if(
+    DSD_HAS_RADIO
+    AND NOT APPLE
+    AND NOT WIN32
+    AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+)
+    add_executable(
+        dsd-neo_test_ui_config_live_radio
+        ui/test_ui_config_live_radio.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/app_command_queue.c
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_config_live_radio
+        PRIVATE DSD_NEO_TEST_HOOKS
+    )
+    target_include_directories(
+        dsd-neo_test_ui_config_live_radio
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/app_control
+            ${PROJECT_SOURCE_DIR}/src/engine
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_config_live_radio
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+    target_link_options(
+        dsd-neo_test_ui_config_live_radio
+        PRIVATE
+            "LINKER:--wrap=rtl_stream_create"
+            "LINKER:--wrap=rtl_stream_start_gated"
+            "LINKER:--wrap=rtl_stream_stop"
+            "LINKER:--wrap=rtl_stream_destroy"
+            "LINKER:--wrap=rtl_stream_airspy_controls"
+            "LINKER:--wrap=rtl_stream_airspy_info"
+            "LINKER:--wrap=rtl_stream_output_rate"
+            "LINKER:--wrap=rtl_stream_get_request_rate_hz"
+            "LINKER:--wrap=rtl_stream_tune_outstanding"
+    )
+    add_test(
+        NAME UI_CONFIG_LIVE_RADIO
+        COMMAND dsd-neo_test_ui_config_live_radio
+    )
+    set_tests_properties(UI_CONFIG_LIVE_RADIO PROPERTIES TIMEOUT 60)
 endif()
 
 add_executable(
