@@ -3225,8 +3225,8 @@ test_d7_wav_stop_mid_call(void) {
         /* The event layer's standalone ProVoice row carries no EDACS grant's LCN, so its label keeps "ProVoice". */
         {"standalone ProVoice call heard on 452.3125 MHz", DSD_SYNC_PROVOICE_POS, 0U, 452312500, 0U, 452312U,
          "\"talkgroup_tag\": \"ProVoice 452.3125 MHz\",", 0},
-        /* A ProVoice call an EDACS grant named on LCN 4 (an extended-addressing digital all-call) whose row kept no ID:
-           not standalone ProVoice, so an early close does not vouch for it. */
+        /* A ProVoice call on an EDACS grant's LCN 4 with no ID and nothing of what the grant said: not standalone
+           ProVoice, so an early close does not vouch for it. */
         {"identity-less EDACS ProVoice call on LCN 4", DSD_SYNC_PROVOICE_POS, 0U, 452412500, 4U, 0U, NULL, 0},
         /* Standard addressing renders "LID_UNK" and "000_AFS_00_000" for parties it does not know: an EDACS row with no
            IDs, digital or analog, names no call by them. A source does, and so does a grant that says an all-call
