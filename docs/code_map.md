@@ -2762,9 +2762,11 @@ suite runs under this compiler.
   shown by its media. The pacer is one rule with nothing carried from frame to frame: a frame of which the sound device
   took nothing (`dsd_audio_sink_device_frames()` did not move) sleeps its own 20 ms, and every other is paced by the
   device's blocking writes, which can refill the buffer a silent stretch emptied. So the list runs ahead of what is heard
-  by the device's buffer alone, about 125 ms (160 ms on Android). Limits: a device that takes frames and drops them
-  (AAudio while it reopens) lets the list skip ahead for that long, and a frame that is not heard lasts as long as the
-  platform's sleep, longer on Windows with its default timer. It runs for a sound device, its stream open or not, and for
+  by the device's buffer alone, about 125 ms (160 ms on Android). Limits: silence that follows heard audio is
+  shorter by what the device still plays while it is waited out, up to that buffer at each such change; the first frame after a start
+  alert counts as heard, the alert having written to the same device; a device that takes frames and drops them (AAudio
+  while it reopens) lets the list skip ahead for that long; and a frame that is not heard lasts as long as the platform's
+  sleep, longer on Windows with its default timer. It runs for a sound device, its stream open or not, and for
   a run muted on stdout or UDP; never for `-o null`, nor for a sound device in a build with the null backend. A playback's stream
   starts with its first block (`dsd_audio_params::start_at_once`), so a file of a frame or two is not held in PulseAudio's
   60 ms cushion behind a silent file after it. The engine drains the sound device
