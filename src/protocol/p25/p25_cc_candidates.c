@@ -712,6 +712,25 @@ p25_pending_expired(const p25_pending_announcement_t* entry, uint64_t now_ms) {
     return now_ms > entry->last_seen_ms && (now_ms - entry->last_seen_ms) > P25_PENDING_ANNOUNCEMENT_TTL_MS;
 }
 
+/* The one line a parked announcement leaves in the log when it goes unresolved (issue #1136): its time is up, or, still
+   within it, a full list gave its slot to another. Every word holds when it is printed: the identifier may have come
+   since, and the entry may have been parked far longer than it has been idle. A diagnostic, so that it has a line of
+   its own from the tick and a band plan import as well as inside a message. */
+static void
+p25_pending_report_drop(const dsd_state* state, const p25_pending_announcement_t* entry, uint64_t now_ms) {
+    const int iden = (entry->channel >> 12) & 0xF;
+    const int defined = state->p25_iden_fdma[iden].populated || state->p25_iden_tdma[iden].populated;
+    const uint64_t idle_ms = now_ms > entry->last_seen_ms ? now_ms - entry->last_seen_ms : 0U;
+    char system[16] = "";
+    if (entry->sysid != 0U) {
+        DSD_SNPRINTF(system, sizeof system, "SYS %03X ", entry->sysid);
+    }
+    DSD_DIAG_FPRINTF(stderr, "  P25 FREQ: dropped %s CH %04X (%siden %d%s; %sRFSS %d Site %d; idle %llum)\n",
+                     entry->kind == P25_PENDING_ANNOUNCEMENT_SECONDARY_CC ? "secondary CC" : "neighbor", entry->channel,
+                     p25_pending_expired(entry, now_ms) ? "" : "list full; ", iden, defined ? "" : " not defined",
+                     system, entry->rfss, entry->site, (unsigned long long)(idle_ms / 60000U));
+}
+
 /* The parked entry of @p update's identity: the first one still within its time, else the first one past it (whose
    slot the announcement then takes as a new one). An announcement without a WACN has the identity of entries that
    differ only by carrying one, so more than one can match: a live one is never passed over for an expired one. */
@@ -735,7 +754,7 @@ p25_pending_find(dsd_state* state, const p25_pending_update_t* update, uint64_t 
 }
 
 static p25_pending_announcement_t*
-p25_pending_select_slot(dsd_state* state) {
+p25_pending_select_slot(dsd_state* state, uint64_t now_ms) {
     const int count = p25_pending_count(state);
     if (count < P25_PENDING_ANNOUNCEMENT_MAX) {
         state->p25_pending_announcement_count = count + 1;
@@ -750,7 +769,11 @@ p25_pending_select_slot(dsd_state* state) {
             repl = i;
         }
     }
-    return &state->p25_pending_announcements[repl];
+    p25_pending_announcement_t* evicted = &state->p25_pending_announcements[repl];
+    if (evicted->populated) {
+        p25_pending_report_drop(state, evicted, now_ms);
+    }
+    return evicted;
 }
 
 static void
@@ -793,7 +816,7 @@ p25_pending_store(dsd_state* state, p25_pending_announcement_t* entry, const p25
                   uint64_t now_ms) {
     if (!p25_pending_live(entry, now_ms)) {
         if (!entry) {
-            entry = p25_pending_select_slot(state);
+            entry = p25_pending_select_slot(state, now_ms);
         }
         DSD_MEMSET(entry, 0, sizeof(*entry));
     }
@@ -820,12 +843,22 @@ p25_promote_secondary_cc_freq(const dsd_opts* opts, dsd_state* state, long freq,
     return 1;
 }
 
-/* An announcement's channel: one already parked resolves without a word, since its one line was printed when it was
-   parked (issue #1136); a new one resolves as any channel does. Both in the announcing block's own phase. */
+/* An announcement's channel, @p parked being the parked entry of its identity (NULL: none). One already parked resolves
+   without a word, since its one line was printed when it was parked (issue #1136); a new one resolves as any channel
+   does. One whose parked entry is past its time is new as well: when it does not resolve it takes that entry's slot,
+   so the entry's drop is reported first, then the new one's failure. Every lookup is in the announcing block's own
+   phase. */
 static long
-p25_announced_channel_freq(const dsd_opts* opts, dsd_state* state, uint16_t channel, int already_parked) {
-    return already_parked ? p25_broadcast_channel_freq(opts, state, channel, 1)
-                          : process_channel_to_freq(opts, state, channel);
+p25_announced_channel_freq(const dsd_opts* opts, dsd_state* state, uint16_t channel,
+                           const p25_pending_announcement_t* parked, uint64_t now_ms) {
+    if (parked) {
+        const long freq = p25_broadcast_channel_freq(opts, state, channel, 1);
+        if (freq > 0 || p25_pending_live(parked, now_ms)) {
+            return freq;
+        }
+        p25_pending_report_drop(state, parked, now_ms);
+    }
+    return process_channel_to_freq(opts, state, channel);
 }
 
 int
@@ -841,7 +874,7 @@ p25_announce_neighbor_channel(const dsd_opts* opts, dsd_state* state,
     };
     const uint64_t now_ms = dsd_decode_now_mono_ms();
     p25_pending_announcement_t* parked = p25_pending_find(state, &pending, now_ms);
-    long freq = p25_announced_channel_freq(opts, state, announcement->channel, p25_pending_live(parked, now_ms));
+    long freq = p25_announced_channel_freq(opts, state, announcement->channel, parked, now_ms);
     if (freq > 0) {
         const p25_neighbor_record_update_t update = {.freq = freq, .announcement = *announcement};
         p25_nb_record_update(state, &update);
@@ -875,7 +908,7 @@ p25_announce_secondary_cc_channel(const dsd_opts* opts, dsd_state* state, uint16
     };
     const uint64_t now_ms = dsd_decode_now_mono_ms();
     p25_pending_announcement_t* parked = p25_pending_find(state, &pending, now_ms);
-    long freq = p25_announced_channel_freq(opts, state, channel, p25_pending_live(parked, now_ms));
+    long freq = p25_announced_channel_freq(opts, state, channel, parked, now_ms);
     if (freq > 0) {
         return p25_promote_secondary_cc_freq(opts, state, freq, channel, rfss, site, ssc);
     }
@@ -938,7 +971,7 @@ p25_pending_try_resolve(const dsd_opts* opts, dsd_state* state, const p25_pendin
     return 1;
 }
 
-/* One pass over the list: an entry not announced for P25_PENDING_ANNOUNCEMENT_TTL_MS goes, and with @p retry each of
+/* One pass over the list: an entry not announced for P25_PENDING_ANNOUNCEMENT_TTL_MS goes, reported, and with @p retry each of
    the rest is tried again and goes when it resolves. */
 static void
 p25_pending_sweep(const dsd_opts* opts, dsd_state* state, int retry) {
@@ -952,7 +985,11 @@ p25_pending_sweep(const dsd_opts* opts, dsd_state* state, int retry) {
     int w = 0;
     for (int i = 0; i < count; i++) {
         p25_pending_announcement_t pending = state->p25_pending_announcements[i];
-        if (!pending.populated || p25_pending_expired(&pending, now_ms)) {
+        if (!pending.populated) {
+            continue;
+        }
+        if (p25_pending_expired(&pending, now_ms)) {
+            p25_pending_report_drop(state, &pending, now_ms);
             continue;
         }
         if (!retry || !p25_pending_try_resolve(opts, state, &pending)) {

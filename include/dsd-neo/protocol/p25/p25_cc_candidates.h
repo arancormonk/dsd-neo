@@ -184,7 +184,9 @@ size_t p25_format_adjacent_cfva(uint8_t cfva, char* out, size_t out_len);
  * @brief Resolve or defer a P25 adjacent-site channel announcement with explicit metadata validity.
  *
  * The channel's failure to resolve is printed once, when the announcement is first deferred, not each time it comes
- * again.
+ * again. A deferred one that goes unresolved leaves one line saying so ("P25 FREQ: dropped ..."): when its
+ * P25_PENDING_ANNOUNCEMENT_TTL_MS are up, or when a full list gives its slot to another. Those cleared because the
+ * site, system or scan target changed go without one.
  */
 int p25_announce_neighbor_channel(const dsd_opts* opts, dsd_state* state,
                                   const p25_neighbor_channel_announcement_t* announcement);
@@ -200,11 +202,11 @@ int p25_announce_secondary_cc_channel(const dsd_opts* opts, dsd_state* state, ui
 
 /**
  * Retry pending neighbor and secondary CC announcements after IDEN updates, dropping those not announced for
- * P25_PENDING_ANNOUNCEMENT_TTL_MS. A retry that fails prints nothing.
+ * P25_PENDING_ANNOUNCEMENT_TTL_MS, with a line for each. A retry that fails prints nothing.
  */
 void p25_resolve_pending_announcements(const dsd_opts* opts, dsd_state* state);
 
-/** Drop the pending announcements not announced for P25_PENDING_ANNOUNCEMENT_TTL_MS (call periodically). */
+/** Drop the pending announcements not announced for P25_PENDING_ANNOUNCEMENT_TTL_MS, a line each (call periodically). */
 void p25_pending_tick(dsd_state* state);
 
 #ifdef __cplusplus

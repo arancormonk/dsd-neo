@@ -179,7 +179,9 @@ it refuses ends with exit code 1 and a message that names the option or the argu
 ## Inputs (`-i`)
 
 - PulseAudio: `-i pulse` (default). List sources/sinks: `-O`.
-- PulseAudio by name/index: `-i pulse:<index|name>` (use `-O` to discover values). Everything after `pulse:` is the
+- PulseAudio by name/index: `-i pulse:<index|name>` (use `-O` to discover values). A value that
+  starts with a number and is neither a source's index nor its whole name (`pulse:57abc`) is refused; some servers would
+  record another source for it. Everything after `pulse:` is the
   name, `:` included (`-i pulse:Receiver:USB` opens `Receiver:USB`). A name may be up to 511 bytes; a longer one is
   refused, here, in a config's `pulse_source`, in the input switch and in the API's `pulse_in_set`, never cut to
   another device's. A device whose own name is longer is listed by `-O` and the terminal's device chooser as one that
@@ -411,10 +413,25 @@ POSIX shells and PowerShell but are plain text in Windows `cmd.exe` (see "Window
   playing where it was, and the status line says `Failed, output unchanged (see log)`. The device chosen is the one a
   save and the exit autosave write as `[output] pulse_sink`. On a held DMR base-station carrier or an EDACS analog
   call the change waits for it to end, as other audio changes do.
-- A sink name no device has: PulseAudio refuses it, but PipeWire's PulseAudio service plays the stream on the default
-  sink instead, so `-o pulse:NAME`, a config's `pulse_sink` or `pulse_out_set` with a misspelled name plays on the
-  default device without an error. PortAudio builds open the first device whose name contains a name no device has
-  whole.
+- With PulseAudio and PortAudio, a device named opens or the output fails: it never plays on another one. (AAudio builds
+  follow the route Android chooses, and a build with no audio backend plays nothing, whatever the name.) A name nobody
+  has fails the start, or leaves a running output where it was, with `No output device is named "..."` in the log, whether
+  it came from `-o`, a config's `pulse_sink` or `pulse_out_set`. With PulseAudio and PipeWire:
+  - The name is a sink's name or its index, as `-O` lists them. An index is looked up when the output opens; list again
+    after a restart of the sound server, which can renumber its devices.
+  - The output stays on that sink: a mixer such as `pavucontrol` cannot move it. When the sink goes (unplugged), the
+    output stops and comes back with it. With no name (`-o pulse`) the sound server chooses the device,
+    its default one unless `PULSE_SINK` or a rule of the server's says otherwise, and may move the output;
+    `@DEFAULT_SINK@` asks for the default one, and may be moved too.
+  - Under PipeWire, a filter that WirePlumber puts in front of a sink takes the sink's streams, so naming that sink
+    fails; the message names the filter's own sink, which can be named instead.
+- PortAudio builds (Windows) take the device's whole name, as `-O` prints it; for a part of a name the error says which
+  device it may have meant. Of several devices with one name, the first one listed opens.
+- A PulseAudio server that stops answering does not hold DSD-neo: an output that opens gives up after 5 s, and so do a
+  device listing and the playback of a file, stdin or symbol capture that the server takes no audio from (the output is
+  then reopened like any that failed; a sink that is suspended counts as one that takes none). Live decoding does not
+  wait for the server, except at a retune for the queued audio to finish: up to 3 s for each open output stream, and
+  not again until that output has played again.
 - These are the only outputs (issue #1037). The kind is read in any case (`-o NULL` is `-o null`), the sink, host and
   port as written. Anything else is refused at once, before a config loads or decoding starts: an unknown name (`-o
   foo.raw`, `-o pulsefoo`, `null:` with anything after it) or a value starting with `-` other than `-` itself (`-o -fs`)
@@ -476,7 +493,7 @@ POSIX shells and PowerShell but are plain text in Windows `cmd.exe` (see "Window
   `SDS SRC: 1; TGT: 2; PID: 136 (end-to-end encrypted); TL: TRANSFER; REF: 3; DATA: 648 bits;`.
   Per-frame diagnostics remain on stderr and can be captured with `2> tetra.log`.
 - `--p25-sm-log <file>` Append one-line P25 state-machine decision diagnostics (separate from stdout/stderr, event log, and frame log)
-- `-O` List PulseAudio input sources and output sinks
+- `-O` List the audio input and output devices, and exit (status 1 when they cannot be listed)
 - The terminal input section shows advisory `Input Level`/`RF Level` health when metrics are available. `LOW` uses
   `--input-level-warn-db`; `HOT` means peak at or above `-1.0 dBFS`; `CLIP` means at least `0.1%` clipped or near-rail
   samples. TCP PCM idle/search level advisories are status-only to avoid console spam. These advisories never adjust
@@ -3782,10 +3799,26 @@ channel is delayed.
     calls are matched by their source/target identity because their MI and KID fields do not delimit a call; encrypted
     calls retain exact crypto and identity matching. A later copy or any intervening accepted boundary still opens a
     genuine follow-up epoch.
-  - P25 returns immediately only for an explicit network/channel release, policy or encryption rejection, manual
-    release, or physical carrier/sync loss. Otherwise the configured hang time expires before control-channel return.
-  - `--p25-sm-log` distinguishes `transmission_end`, `traffic_hang`, `traffic_reuse`, `hang_expired`, and
-    `channel_release` events.
+  - P25 returns at once when the site ends the call. On Phase 2: two FACCH MAC_END_PTT for the followed call within 1 s,
+    sent while its transmission is live, or, for a group call, after the site's MAC_HANGTIME closed its transmission,
+    with no grant for the slot between them. On Phase 1: a Call Termination naming the network, or a Call Termination in
+    the terminator that ended the followed call, read without the soft error-recovery retry and naming that call's
+    checked talker, while no other call is awaited on the channel and the channel is still assigned to the call that
+    ended. While the other Phase 2 slot still carries a call the receiver stays: after a teardown that followed a
+    hangtime the ended slot is given up, and its next call is followed from the grant that names it; when the END pair
+    came while the transmission was live, the ended slot keeps its assignment. It also returns at once for an explicit
+    network/channel release, a policy or encryption rejection, and a manual release. A lost carrier is left once the
+    configured hang time has passed since the last voice-channel sync (later while a recovery or an awaited call's
+    acquisition is still allowed). Otherwise the configured hang time expires before control-channel return.
+  - On a Phase 2 voice channel, a MAC_END_PTT or MAC Release sent unscrambled by another system on the same frequency
+    (its color code is not the site's, once a scrambled burst or a checked network status broadcast proved the site's)
+    is ignored and printed as from another system, and an END naming another color code than the first END of a pair
+    starts the pair anew instead of completing it (an END naming none completes it). A MAC Release inside a MAC_SIGNAL,
+    and any LCCH PDU other than a MAC_SIGNAL, ends nothing.
+  - `--p25-sm-log` distinguishes `transmission_end`, `traffic_hang`, `traffic_reuse`, `teardown_end`,
+    `teardown_slot_only`, `hang_expired`, and `channel_release` events. `channel_release` names the slot the release
+    started on: the slot an END pair, a MAC Release, a lockout or a policy rejection ended, also when the release is
+    retried after a return to the control channel failed or was deferred.
   - One receiver can provide uninterrupted follow-up handling only while the accepted traffic stays on its currently
     tuned carrier/slot. Grants on other carriers, control-channel-only grants, simultaneous calls, and RF/USB sample
     loss remain best effort with a single narrowband tuner.

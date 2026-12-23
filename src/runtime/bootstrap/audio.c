@@ -74,10 +74,9 @@ bootstrap_pick_device(const dsd_audio_device* devices, const char* heading, cons
 
 void
 dsd_bootstrap_choose_audio_output(dsd_opts* opts) {
-    dsd_audio_device ins[16];
     dsd_audio_device outs[16];
 
-    if (dsd_audio_enumerate_devices(ins, outs, 16) < 0) {
+    if (dsd_audio_enumerate_devices(NULL, outs, 16) < 0) {
         LOG_WARN("WARNING: Audio device query failed; using default output.\n");
         DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", "pulse");
         return;
@@ -93,9 +92,8 @@ dsd_bootstrap_choose_audio_output(dsd_opts* opts) {
 void
 dsd_bootstrap_choose_audio_input(dsd_opts* opts) {
     dsd_audio_device ins[16];
-    dsd_audio_device outs[16];
 
-    if (dsd_audio_enumerate_devices(ins, outs, 16) < 0) {
+    if (dsd_audio_enumerate_devices(ins, NULL, 16) < 0) {
         LOG_WARN("WARNING: Audio device query failed; using default input.\n");
         DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
         return;
