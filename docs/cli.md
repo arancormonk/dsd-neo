@@ -4289,11 +4289,14 @@ holds spaces in double quotes, which every shell reads as one argument; Windows 
 text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is refused.
 
 - Basic Privacy key (decimal, 0–255): `-b <dec>`
-- Hytera 10/32/64‑char BP or AES‑128/256 key (hex, groups of 16): `-H "<hex…>"`
+- Hytera 10/32/64‑char BP or AES‑128/256 key (hex, groups of 16): `-H "<hex…>"`. Limit: Hytera BP voice reads the key's
+  width from its last groups that are not all zeros, so a 32- or 64-char key ending in an all-zero group is applied as a
+  shorter one
 - dPMR/NXDN scrambler (decimal, 0–32767): `-R <dec>`
 - RC4/DES key (hex): `-1 <hex>`
 - TYT Basic Privacy (16‑bit, enforced): `-2 <hex>`, a hex value from 0 to FFFF (an optional `0x`, leading zeros
-  allowed); a longer value is refused, not cut to its low 16 bits
+  allowed); a longer value is refused, not cut to its low 16 bits. It is kept apart from every other key, so it applies
+  beside a key file (`-k`/`-K`) and a Hytera key (`-H`)
 - TYT Advanced Privacy PC4 (128/256-bit hex stream, groups of 16): `-! "<hex…>"`, 32 or 64 hex digits
 - Retevis Advanced Privacy RC2 (128/256-bit hex stream, groups of 16): `-@ "<hex…>"`, 32 or 64 hex digits. If its
   key schedule cannot be allocated, the start stops (`-@: out of memory while loading the key`) and a key loaded
@@ -4398,21 +4401,28 @@ text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is re
   so the uplink is heard near them.
 - Kenwood 15‑bit scrambler (decimal): `-9 <dec>`, a whole number from 0 to 32767 (`0` is a key, an all-zero
   keystream). The key is applied to DMR voice whatever a call's LC says, across
-  calls; a silent frame advances the keystream without being changed. For a call whose checked LC carries the Kenwood
+  calls; a silent frame advances the keystream without being changed, and a frame after missed or held bursts reads it
+  where its place in the superframe puts it (`-A` and `-S` too). For a call whose checked LC carries the Kenwood
   scrambler signature (PF set, FID 0x20, privacy bit set), the call state marks the call encrypted and, once the
   decoder's live privacy bit for the slot has cleared, decryptable; history, events and exports carry their encrypted
-  flag for it. Decoding itself is unchanged. Limits: under `-F` a header repeat accepted only as RAS after a checked
-  Kenwood header can return the call record to clear, and the Qt app's key details for such a call (key ID shown as 0;
-  after a missed terminator with the keyloader on, "No usable key material") are tracked in #995.
+  flag for it. Limit: under `-F` a header repeat accepted only as RAS after a checked Kenwood header can return the
+  call record to clear.
 - Anytone 16‑bit BP (hex): `-A <hex>`, a hex value from 0 to FFFF (an optional `0x`, leading zeros allowed); a longer
-  value is refused, not cut to its low 16 bits. `-9` and `-A` share one keystream: `-9 0 -A 2345` arms both, and
-  Anytone's 16 bits overwrite the first 16 of Kenwood's
+  value is refused, not cut to its low 16 bits
 - Generic keystream (length:hexbytes, optional frame align): `-S <bits:hex[:offset[:step]]>` (e.g., `-S 49:123456789ABC80`, `-S 168:<hex>:0:49`).
   `bits` is decimal 1 to 882; `hex` gives at least that many bits (inner spaces allowed, an odd final digit is a high
   nibble, at most 112 bytes); `offset` and `step` are decimal bits (step 49 when only an offset is given). Each `:`
   field may have spaces around it, but a field that is there must hold something: `8::AA:3`, `:8:AA`, `8:AA:` and
   `8:AA::3` are refused (`-S (argument 1): a ':' field is empty (format bits:hex[:offset[:step]])`), and so is a spec
   longer than 511 characters (`longer than 511 characters`), never read as its first 511
+- `-9`, `-A` and `-S` are one keystream, forced onto every DMR voice frame, so one of them applies at a time: the last
+  one given. It turns the one before it off and says so (`DMR Anytone BP keystream replaces the Kenwood scrambler
+  keystream: only one of -9, -A and -S applies at a time`); a live load from the Vendor keystreams menu or the API does
+  the same, and a refused value leaves the key in force as it was. For `-S` on P25 Phase 2 or clear dPMR, where `-9`
+  and `-A` do nothing, give `-S` last. Limit: a live load that replaces `-9` or `-S` during a call does not bring back
+  what that key had cleared for the call (the encrypted flag; for `-S` the ALG ID too), so the rest of that call can be
+  heard garbled where it would otherwise be muted, until its own signalling says it again: the flag usually within one
+  or two encrypted voice LCs, while the ALG ID can wait for a PI header or the next call
 - For Vertex Std voice ALG `0x07`, prefer `--dmr-vertex-ks-csv` for repeatable key->keystream mapping. Use `-S` for
   one-off manual keystream experiments.
 - M17 stream scrambler: `--m17-scrambler-key <hex>` accepts a nonzero seed of 2, 4 or 6 hex digits (8/16/24 bit).

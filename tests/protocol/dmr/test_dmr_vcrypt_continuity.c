@@ -317,8 +317,10 @@ test_forget_and_frame_positions(void) {
     assert(state->dmr_voice_ks_pos[1] == 1);
     dmr_vcrypt_set_frame(state, 1U, 7U, 0U);
     assert(state->dmr_voice_ks_pos[1] == 0);
+    dmr_vcrypt_set_frame(state, 1U, 3U, 1U);
+    assert(state->dmr_voice_ks_pos[1] == 8);
     dmr_vcrypt_clear_frame(state, 1U);
-    assert(state->dmr_voice_ks_pos[1] == 0);
+    assert(state->dmr_voice_ks_pos[1] == 0); // a frame decoded next with no reader's word is unpositioned
     free(state);
 }
 

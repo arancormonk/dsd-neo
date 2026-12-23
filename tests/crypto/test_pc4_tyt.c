@@ -104,7 +104,8 @@ static int
 test_tyt16_codeword_keystream_vectors(void) {
     static dsd_state state;
     DSD_MEMSET(&state, 0, sizeof(state));
-    state.H = 0xBEEFULL;
+    state.tyt_bp_key = 0xBEEFU;
+    state.H = 0x1234567890ULL; /* a Hytera key beside it is no part of it */
 
     char first_frame[4][24];
     load_tyt16_fixture(first_frame);

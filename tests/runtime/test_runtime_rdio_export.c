@@ -4050,8 +4050,9 @@ test_api_upload_holds_queued_and_in_flight_files(void) {
         free(opts);
         return 1;
     }
-    // One attempt that outlasts the test: the worker stays inside the first upload until the cancel aborts it.
-    rdio_cancel_opts(opts, api_url, 30000, 1);
+    // One attempt that outlasts the test, on a loaded machine too: the worker stays inside the first upload until the
+    // cancel aborts it. Past its timeout the upload ends and its file is no longer held.
+    rdio_cancel_opts(opts, api_url, 600000, 1);
     hist->Event_History_Items[0].event_start_time = (time_t)1699999985;
     hist->Event_History_Items[0].event_time = (time_t)1700000000;
     hist->Event_History_Items[0].target_id = 1201;

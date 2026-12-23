@@ -902,6 +902,7 @@ static void
 init_state_vendor_crypto_defaults(dsd_state* state) {
     state->tyt_ap = 0;
     state->tyt_bp = 0;
+    state->tyt_bp_key = 0U;
     state->tyt_ep = 0;
     state->baofeng_ap = 0;
     state->csi_ee = 0;

@@ -1263,7 +1263,7 @@ static void
 ui_render_forced_key_status_tyt(const dsd_state* state, int show_keys) {
     char key_text[16];
     printw("| Forcing Key Priority -- TYT 16-bit Key: %s \n",
-           dsd_secret_format_hex(key_text, sizeof key_text, show_keys, state->H, 4U, 0));
+           dsd_secret_format_hex(key_text, sizeof key_text, show_keys, state->tyt_bp_key, 4U, 0));
 }
 
 /*
@@ -1311,7 +1311,7 @@ ui_render_forced_key_status(const dsd_state* state, int show_keys) {
     ui_dmr_key loaded;
     ui_dmr_key_loaded(state, &loaded);
     ui_render_loaded_scalar_keys(state, &loaded, show_keys);
-    if (state->M != 1 && state->tyt_bp == 0) {
+    if (state->M != 1) {
         ui_render_hytera_loaded_key_status(&loaded, show_keys);
     }
     ui_dmr_key_clear(&loaded);
@@ -1321,7 +1321,7 @@ ui_render_forced_key_status(const dsd_state* state, int show_keys) {
     if (state->M == 0x21) {
         ui_render_forced_key_status_rc4(state, show_keys);
     }
-    if (state->M == 0x16) {
+    if (state->tyt_bp != 0) {
         ui_render_forced_key_status_tyt(state, show_keys);
     }
 }
@@ -4213,6 +4213,13 @@ ui_slot_call_key(const dsd_state* state, const ui_slot_view* slot, ui_dmr_key* k
     dsd_dmr_slot_call_key(state, (uint8_t)((slot->slot_no - 1) & 1), tg, key->words, key->flags);
 }
 
+/* Whether the vocoder puts the slot's Basic Privacy or Hytera key on its voice: a call signalling a key ID is keyed by
+   neither, unless the key is forced (-4). It reads the slot's live key ID, so this does too. */
+static int
+ui_slot_takes_basic_key(const dsd_state* state, const ui_slot_view* slot) {
+    return state->M == 1 || (slot->slot_no == 2 ? state->payload_keyidR : state->payload_keyid) == 0;
+}
+
 static void
 ui_render_slot_basic_privacy(const dsd_opts* opts, const dsd_state* state, const ui_slot_view* slot) {
     if (!ui_slot_has_basic_privacy(state, slot)) {
@@ -4222,6 +4229,9 @@ ui_render_slot_basic_privacy(const dsd_opts* opts, const dsd_state* state, const
     printw(" **BP** ");
     attroff(COLOR_PAIR(5));
     attron(COLOR_PAIR(3));
+    if (!ui_slot_takes_basic_key(state, slot)) {
+        return;
+    }
     ui_dmr_key key;
     ui_slot_call_key(state, slot, &key);
     if (key.words[0] > 0 && slot->dmr_fid == 0x10) {
@@ -4231,11 +4241,12 @@ ui_render_slot_basic_privacy(const dsd_opts* opts, const dsd_state* state, const
         attroff(COLOR_PAIR(1));
         attron(COLOR_PAIR(3));
     }
-    if (key.words[5] > 0 && slot->dmr_fid == 0x68) {
+    if (dsd_key_hytera_words_present(key.words[1], key.flags[1]) && slot->dmr_fid == 0x68) {
         attron(COLOR_PAIR(1));
-        char key_text[17];
-        printw("Hytera BP Key: %s ",
-               dsd_secret_format_hex(key_text, sizeof key_text, opts->show_keys, key.words[5], 10U, 0));
+        const unsigned int segment_count = ui_dmr_key_hytera_segment_count(&key);
+        char key_text[68];
+        printw("%s: %s ", (segment_count > 1U) ? "Hytera Key" : "Hytera BP Key",
+               ui_format_hytera_key(key_text, sizeof key_text, &key, opts->show_keys, segment_count));
         attroff(COLOR_PAIR(1));
         attron(COLOR_PAIR(3));
     }

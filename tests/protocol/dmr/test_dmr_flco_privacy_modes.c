@@ -23,6 +23,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
+#include <dsd-neo/crypto/dmr_keystream.h>
 #include <dsd-neo/fec/block_codes.h>
 #include <dsd-neo/fec/bptc.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
@@ -395,7 +396,7 @@ capture_ms_direct_flco(char* out, size_t out_size) {
 }
 
 static int
-capture_hytera_basic_key_output(unsigned int slot, uint8_t segment_count, char* out, size_t out_size) {
+capture_hytera_key_output(unsigned int slot, uint8_t segment_count, int keyid, int forced, char* out, size_t out_size) {
     if (out == NULL || out_size == 0U || slot > 1U) {
         return -1;
     }
@@ -415,6 +416,9 @@ capture_hytera_basic_key_output(unsigned int slot, uint8_t segment_count, char* 
     state.hytera_key_segments = segment_count;
     state.payload_algid = 0U;
     state.payload_algidR = 0U;
+    state.payload_keyid = slot == 0U ? keyid : 0;
+    state.payload_keyidR = slot == 1U ? keyid : 0;
+    state.M = forced;
 
     dsd_test_capture_stderr cap;
     if (dsd_test_capture_stderr_begin(&cap, "dmr_hytera_key_output") != 0) {
@@ -441,6 +445,11 @@ capture_hytera_basic_key_output(unsigned int slot, uint8_t segment_count, char* 
     }
     dsd_state_ext_free_all(&state);
     return rc;
+}
+
+static int
+capture_hytera_basic_key_output(unsigned int slot, uint8_t segment_count, char* out, size_t out_size) {
+    return capture_hytera_key_output(slot, segment_count, 0, 0, out, out_size);
 }
 
 static void
@@ -532,6 +541,50 @@ test_hytera_basic_key_output_uses_segment_count(void) {
 
     assert(capture_hytera_basic_key_output(1U, 4U, out, sizeof(out)) == 0);
     assert(strstr(out, "0000000123456789 ABCDEF0123456789 1111111111111111 2222222222222222") != NULL);
+
+    // Three segments are another protocol's 192-bit key in the same words: the voice is not keyed with it, and no key
+    // is printed for the call.
+    for (unsigned int slot = 0U; slot < 2U; slot++) {
+        assert(capture_hytera_basic_key_output(slot, 3U, out, sizeof(out)) == 0);
+        assert(strstr(out, "Key ") == NULL && strstr(out, "0123456789") == NULL);
+
+        // Nor for a call that signals a key ID, which the voice path keys with no such key unless it is forced.
+        assert(capture_hytera_key_output(slot, 1U, 5, 0, out, sizeof(out)) == 0);
+        assert(strstr(out, "Key ") == NULL && strstr(out, "0123456789") == NULL);
+        assert(capture_hytera_key_output(slot, 1U, 5, 1, out, sizeof(out)) == 0);
+        assert(strstr(out, "0123456789") != NULL);
+    }
+}
+
+// An encrypted Hytera call with no ALG ID, on a talkgroup no key is mapped to, is decryptable with a Hytera key loaded
+// and not with another protocol's 192-bit key, whose three segments fill the same words.
+static void
+test_hytera_call_is_not_decryptable_with_a_192_bit_key(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    for (uint8_t slot = 0; slot < 2; slot++) {
+        for (uint8_t segments = 2U; segments <= 3U; segments++) {
+            DSD_MEMSET(state, 0, sizeof(*state));
+            state->currentslot = slot;
+            state->K1 = state->H = 0x0123456789ABCDEFULL;
+            state->K2 = 0x1122334455667788ULL;
+            state->K3 = segments == 3U ? 0x99AABBCCDDEEFF00ULL : 0ULL;
+            state->hytera_key_segments = segments;
+            uint8_t bits[80];
+            uint32_t irr = 0;
+            build_regular_flco(bits, 0x00U, 0x68U, 0x40U, 1001U, 2002U);
+            dmr_flco(opts, state, bits, 1U, &irr, 1U);
+            assert(irr == 0U);
+            dsd_call_snapshot call;
+            assert(dsd_call_state_get(state, slot, &call) > 0);
+            assert(call.crypto == (segments == 3U ? DSD_CALL_CRYPTO_ENCRYPTED_PENDING : DSD_CALL_CRYPTO_DECRYPTABLE));
+            assert(call.audio_permitted == (segments == 3U ? 0U : 1U));
+            dsd_state_ext_free_all(state);
+        }
+    }
+    free(state);
+    free(opts);
 }
 
 // Issue #657: a verified Kirisun LC sets its slot's late-entry mode for the call and leaves the user's setting (it
@@ -1179,6 +1232,56 @@ test_kirisun_lc_arms_sb_handling(void) {
         assert((slot == 0 ? state.payload_algid : state.payload_algidR) == 0x36);
         dsd_state_ext_free_all(&state);
     }
+}
+
+/* Issue #991: -S clears the live privacy bit and ALG ID on every frame. Replaced by -A during a call, the bit comes back
+   with the call's next encrypted voice LC (the slot's encrypted classification stood all along); the ALG ID, in a call
+   whose checked PI named the cipher, stays cleared: the call's single-burst identifier, which has no CRC, names no
+   cipher over a PI's, the same one included. A new checked PI does. */
+static void
+test_signalling_cleared_by_a_replaced_keystream(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    for (uint8_t slot = 0; slot < 2; slot++) {
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        opts->dmr_le = 1;
+        state->currentslot = slot;
+        const unsigned int* so = slot == 0 ? &state->dmr_so : &state->dmr_soR;
+        const int* algid = slot == 0 ? &state->payload_algid : &state->payload_algidR;
+        uint8_t bits[80];
+        uint32_t irr = 0;
+        build_regular_flco(bits, 0x00U, 0x00U, 0x40U, 1001U, 2002U);
+        dmr_flco(opts, state, bits, 1U, &irr, 1U);
+        uint8_t pi[10] = {0x25, 0x10, 0x44, 0x11, 0x22, 0x33, 0x44, 0x00, 0x00, 0x01};
+        dmr_pi(opts, state, pi, 1U, 0U);
+        assert(*so == 0x40U && *algid == 0x25 && state->dmr_crypto_pi_verified[slot] == 1U);
+
+        // What a frame under -S leaves (the vocoder clears both), then -A in its place.
+        assert(straight_mod_xor_key_load_checked(state, "8:F0", 0, NULL) == DSD_KEY_LOAD_OK);
+        if (slot == 0) {
+            state->payload_algid = 0;
+            state->dmr_so = 0U;
+        } else {
+            state->payload_algidR = 0;
+            state->dmr_soR = 0U;
+        }
+        assert(anytone_bp_key_load_checked(state, "1234", 0) == DSD_KEY_LOAD_OK);
+        assert(state->straight_ks == 0 && state->any_bp == 1);
+        assert(*so == 0U && *algid == 0); // the replacement itself brings neither back
+        irr = 0;
+        dmr_flco(opts, state, bits, 1U, &irr, 3U);
+        assert(*so == 0x40U && *algid == 0);
+        load_single_burst(state, slot, 0x225U);
+        dmr_sbrc(opts, state, 0);
+        assert(*algid == 0);
+        dmr_pi(opts, state, pi, 1U, 0U);
+        assert(*algid == 0x25);
+        dsd_state_ext_free_all(state);
+    }
+    free(state);
+    free(opts);
 }
 
 // Issue #657: the vendor late-entry mode lives with its call. A terminator clears it (an unverified one stashes it and
@@ -4710,10 +4813,12 @@ main(void) {
     test_single_slot_flco_forces_slot_one_context();
     test_trunked_mono_bs_fallback_preserves_slot_context();
     test_hytera_basic_key_output_uses_segment_count();
+    test_hytera_call_is_not_decryptable_with_a_192_bit_key();
     test_kirisun_flco_sets_late_entry_mode();
     test_le_vendor_mode_follows_the_call();
     test_epoch_fork_forgets_the_replaced_calls_crypto_continuity();
     test_kirisun_lc_arms_sb_handling();
+    test_signalling_cleared_by_a_replaced_keystream();
     test_flco_canonical_crypto_uses_algorithm_aware_keys();
     test_unfollowed_grant_frequency_stays_off_the_voice_call();
     test_followed_voice_channel_frequency_reaches_the_voice_call();

@@ -3732,6 +3732,8 @@ struct dsd_state {
     // tyt_ap value 1 means active
     int tyt_ap;
     int tyt_bp;
+    /* The -2 key tyt_bp arms. No Hytera key word (H), so no other key's load or unload changes it. */
+    uint16_t tyt_bp_key;
     int tyt_ep;
     int baofeng_ap;
     int csi_ee;

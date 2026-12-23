@@ -186,7 +186,7 @@ dmr_flco_call_key_of(const dmr_flco_ctx* ctx, dmr_flco_call_key* key) {
 
 static unsigned int
 dmr_flco_hytera_key_segment_count(const dmr_flco_call_key* key) {
-    const int hytera_present = key->flags[1] != 0U || key->words[1] != 0ULL;
+    const int hytera_present = dsd_key_hytera_words_present(key->words[1], key->flags[1]);
     if (!hytera_present && key->words[2] == 0ULL && key->words[3] == 0ULL && key->words[4] == 0ULL) {
         return 0U;
     }
@@ -2068,7 +2068,7 @@ dmr_flco_print_dmr_basic_keys(const dmr_flco_ctx* ctx, const dmr_flco_call_key* 
 
 static void
 dmr_flco_print_hytera_basic_key(const dmr_flco_ctx* ctx, const dmr_flco_call_key* key) {
-    if ((key->flags[1] != 0U || key->words[1] != 0ULL) && ctx->fid == 0x68) {
+    if (dsd_key_hytera_words_present(key->words[1], key->flags[1]) && ctx->fid == 0x68) {
         const unsigned int segment_count = dmr_flco_hytera_key_segment_count(key);
         if (segment_count >= 2U) {
             DSD_FPRINTF(stderr, "\n ");
@@ -2100,13 +2100,16 @@ dmr_flco_print_alg21_keys(const dmr_flco_ctx* ctx) {
 }
 
 /* Whether either Basic Privacy or Hytera key printer can print the LC's call key: an encrypted call (privacy bit) of a
-   known slot with no ALG ID, under the Motorola (0x10) or Hytera (0x68) FID. Any other LC reads no key at all. */
+   known slot with no ALG ID, under the Motorola (0x10) or Hytera (0x68) FID, and no key ID unless the key is forced
+   (-4), as the vocoder applies it. Any other LC reads no key at all. */
 static int
 dmr_flco_prints_call_key(const dmr_flco_ctx* ctx) {
     if (ctx->slot > 1U || (ctx->so & 0x40U) == 0U || (ctx->fid != 0x10U && ctx->fid != 0x68U)) {
         return 0;
     }
-    return (ctx->slot == 0U ? ctx->state->payload_algid : ctx->state->payload_algidR) == 0;
+    const int algid = ctx->slot == 0U ? ctx->state->payload_algid : ctx->state->payload_algidR;
+    const int keyid = ctx->slot == 0U ? ctx->state->payload_keyid : ctx->state->payload_keyidR;
+    return algid == 0 && (keyid == 0 || ctx->state->M == 1);
 }
 
 static void

@@ -59,6 +59,7 @@ static int g_process_mbe_calls;
 static int g_mbe_hard_calls;
 static int g_mbe_soft_calls;
 static char g_mbe_bits[24][4][24];
+static int g_mbe_pos[24]; /* the superframe position published for each frame decoded, 0..17; -1 for none */
 static uint8_t g_mbe_conf[24][4][24];
 static int g_mbe_is_soft[24];
 /* Whether the TYT keystream stub flips the cells tyt_flip_cell() names, as a keystream that changes bits does. */
@@ -334,16 +335,28 @@ dmr_vcrypt_superframe_end(dsd_state* state, uint8_t slot) {
 
 void
 dmr_vcrypt_set_frame(dsd_state* state, uint8_t slot, uint8_t vc, uint8_t frame) {
-    (void)state;
-    (void)slot;
-    (void)vc;
-    (void)frame;
+    state->dmr_voice_ks_pos[slot & 1U] = (int)(vc - 1U) * 3 + (int)frame + 1; /* as the decoder's own does */
 }
 
 void
 dmr_vcrypt_clear_frame(dsd_state* state, uint8_t slot) {
-    (void)state;
-    (void)slot;
+    state->dmr_voice_ks_pos[slot & 1U] = 0;
+}
+
+static void
+note_frame_position(const dsd_state* state) {
+    if (g_process_mbe_calls < 24) {
+        g_mbe_pos[g_process_mbe_calls] = state->dmr_voice_ks_pos[state->currentslot & 1] - 1;
+    }
+}
+
+/* The @p count frames decoded carry superframe positions @p first on, one after the other. */
+static void
+expect_positions_from(int first, int count) {
+    assert(g_process_mbe_calls == count);
+    for (int i = 0; i < count; i++) {
+        assert(g_mbe_pos[i] == first + i);
+    }
 }
 
 void
@@ -352,10 +365,10 @@ processMbeFrame(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, c
                 char imbe7100_fr[7][24]) {
     assert(protocol == DSD_VOICE_PROTOCOL_DMR);
     (void)opts;
-    (void)state;
     (void)imbe_fr;
     (void)imbe7100_fr;
     assert(ambe_fr != NULL);
+    note_frame_position(state);
     if (g_process_mbe_calls < 24) {
         DSD_MEMCPY(g_mbe_bits[g_process_mbe_calls], ambe_fr, sizeof(g_mbe_bits[0]));
     }
@@ -368,8 +381,8 @@ processMbeFrameSoft(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protoco
                     dsd_vocoder_soft_bit ambe_fr[4][24], dsd_vocoder_soft_bit imbe7100_fr[7][24]) {
     assert(protocol == DSD_VOICE_PROTOCOL_DMR);
     (void)opts;
-    (void)state;
     assert(imbe_fr == NULL && imbe7100_fr == NULL && ambe_fr != NULL);
+    note_frame_position(state);
     if (g_process_mbe_calls < 24) {
         for (int row = 0; row < 4; row++) {
             for (int col = 0; col < 24; col++) {
@@ -821,6 +834,7 @@ test_ms_bootstrap_uses_cached_payload_then_enters_voice_cycle(void) {
     assert(g_voice_sync_calls == 6);
     assert(g_process_mbe_calls == 18);
     assert(g_play_ss3_calls == 6);
+    expect_positions_from(0, 18);
     // Every voice burst hands its fragments over; dmr_late_entry_mi_fragment() itself skips a Hytera Enhanced call
     // (issue #657), so the MS path no longer reads a session-wide setting for it.
     assert(g_late_entry_calls == 6);
@@ -880,6 +894,7 @@ test_ms_bootstrap_decodes_no_frame_it_did_not_read_back(void) {
 
     assert(g_voice_sync_calls == 6);
     assert(g_process_mbe_calls == 16);
+    expect_positions_from(2, 16); /* the third frame first, at its own place in the superframe */
     assert(g_play_ss3_calls == 6);
     assert(g_late_entry_calls == 5);
     assert(g_debug_format_calls == 0);
@@ -1420,6 +1435,7 @@ test_ms_call_plays_from_its_second_agreeing_emb(void) {
     assert(g_play_ss3_calls == 4);
     assert(g_late_entry_calls == 4);
     assert(g_data_burst_calls == 1);
+    expect_positions_from(6, 12); /* the two held bursts' frames keep their places (issue #991) */
     assert(state.dmr_color_code == 1);
     assert((state.rx_id.valid & DSD_RXID_ACCESS) != 0U && state.rx_id.access == 1U);
     assert(state.dmr_confidence_voice_open[0] == 1U);
