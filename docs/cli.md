@@ -4252,7 +4252,9 @@ holds spaces in double quotes, which every shell reads as one argument; Windows 
 text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is refused.
 
 - Basic Privacy key (decimal, 0–255): `-b <dec>`
-- Hytera 10/32/64‑char BP or AES‑128/256 key (hex, groups of 16): `-H "<hex…>"`
+- Hytera 10/32/64‑char BP or AES‑128/256 key (hex, groups of 16): `-H "<hex…>"`. Limit: Hytera BP voice reads the key's
+  width from its last groups that are not all zeros, so a 32- or 64-char key ending in an all-zero group is applied as a
+  shorter one
 - dPMR/NXDN scrambler (decimal, 0–32767): `-R <dec>`
 - RC4/DES key (hex): `-1 <hex>`
 - TYT Basic Privacy (16‑bit, enforced): `-2 <hex>`, a hex value from 0 to FFFF (an optional `0x`, leading zeros

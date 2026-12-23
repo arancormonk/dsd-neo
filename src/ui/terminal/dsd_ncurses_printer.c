@@ -4213,6 +4213,13 @@ ui_slot_call_key(const dsd_state* state, const ui_slot_view* slot, ui_dmr_key* k
     dsd_dmr_slot_call_key(state, (uint8_t)((slot->slot_no - 1) & 1), tg, key->words, key->flags);
 }
 
+/* Whether the vocoder puts the slot's Basic Privacy or Hytera key on its voice: a call signalling a key ID is keyed by
+   neither, unless the key is forced (-4). It reads the slot's live key ID, so this does too. */
+static int
+ui_slot_takes_basic_key(const dsd_state* state, const ui_slot_view* slot) {
+    return state->M == 1 || (slot->slot_no == 2 ? state->payload_keyidR : state->payload_keyid) == 0;
+}
+
 static void
 ui_render_slot_basic_privacy(const dsd_opts* opts, const dsd_state* state, const ui_slot_view* slot) {
     if (!ui_slot_has_basic_privacy(state, slot)) {
@@ -4222,6 +4229,9 @@ ui_render_slot_basic_privacy(const dsd_opts* opts, const dsd_state* state, const
     printw(" **BP** ");
     attroff(COLOR_PAIR(5));
     attron(COLOR_PAIR(3));
+    if (!ui_slot_takes_basic_key(state, slot)) {
+        return;
+    }
     ui_dmr_key key;
     ui_slot_call_key(state, slot, &key);
     if (key.words[0] > 0 && slot->dmr_fid == 0x10) {

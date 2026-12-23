@@ -396,7 +396,7 @@ capture_ms_direct_flco(char* out, size_t out_size) {
 }
 
 static int
-capture_hytera_basic_key_output(unsigned int slot, uint8_t segment_count, char* out, size_t out_size) {
+capture_hytera_key_output(unsigned int slot, uint8_t segment_count, int keyid, int forced, char* out, size_t out_size) {
     if (out == NULL || out_size == 0U || slot > 1U) {
         return -1;
     }
@@ -416,6 +416,9 @@ capture_hytera_basic_key_output(unsigned int slot, uint8_t segment_count, char* 
     state.hytera_key_segments = segment_count;
     state.payload_algid = 0U;
     state.payload_algidR = 0U;
+    state.payload_keyid = slot == 0U ? keyid : 0;
+    state.payload_keyidR = slot == 1U ? keyid : 0;
+    state.M = forced;
 
     dsd_test_capture_stderr cap;
     if (dsd_test_capture_stderr_begin(&cap, "dmr_hytera_key_output") != 0) {
@@ -442,6 +445,11 @@ capture_hytera_basic_key_output(unsigned int slot, uint8_t segment_count, char* 
     }
     dsd_state_ext_free_all(&state);
     return rc;
+}
+
+static int
+capture_hytera_basic_key_output(unsigned int slot, uint8_t segment_count, char* out, size_t out_size) {
+    return capture_hytera_key_output(slot, segment_count, 0, 0, out, out_size);
 }
 
 static void
@@ -539,6 +547,12 @@ test_hytera_basic_key_output_uses_segment_count(void) {
     for (unsigned int slot = 0U; slot < 2U; slot++) {
         assert(capture_hytera_basic_key_output(slot, 3U, out, sizeof(out)) == 0);
         assert(strstr(out, "Key ") == NULL && strstr(out, "0123456789") == NULL);
+
+        // Nor for a call that signals a key ID, which the voice path keys with no such key unless it is forced.
+        assert(capture_hytera_key_output(slot, 1U, 5, 0, out, sizeof(out)) == 0);
+        assert(strstr(out, "Key ") == NULL && strstr(out, "0123456789") == NULL);
+        assert(capture_hytera_key_output(slot, 1U, 5, 1, out, sizeof(out)) == 0);
+        assert(strstr(out, "0123456789") != NULL);
     }
 }
 

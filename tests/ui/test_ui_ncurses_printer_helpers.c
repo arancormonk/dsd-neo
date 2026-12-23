@@ -3749,6 +3749,34 @@ test_slot_row_hytera_key_follows_the_vocoder(void) {
         reset_printw_capture();
         ui_render_slot_basic_privacy(&opts, state, &view);
         rc |= capture_check("a 192-bit key is not", "Hytera", 0);
+
+        /* A call that signals a key ID is keyed by neither key, on this slot alone, unless the key is forced. */
+        state->K1 = state->H = 0x1234567890ULL;
+        state->K2 = state->K3 = 0ULL;
+        state->hytera_key_segments = 1U;
+        state->K = 70ULL;
+        state->basic_key_present = 1U;
+        for (int fid = 0; fid < 2; fid++) {
+            const char* const shown = fid ? "Hytera BP Key: 1234567890" : "BP Key: 070";
+            state->dmr_fid = state->dmr_fidR = fid ? 0x68U : 0x10U;
+            state->payload_keyid = slot == 0 ? 0 : 5;
+            state->payload_keyidR = slot == 0 ? 5 : 0;
+            view = ui_build_slot_view(&opts, state, slot);
+            reset_printw_capture();
+            ui_render_slot_basic_privacy(&opts, state, &view);
+            rc |= capture_check("the other slot's key ID hides nothing", shown, 1);
+            state->payload_keyid = state->payload_keyidR = 5;
+            view = ui_build_slot_view(&opts, state, slot);
+            reset_printw_capture();
+            ui_render_slot_basic_privacy(&opts, state, &view);
+            rc |= capture_check("a call with a key ID keeps its tag", "**BP**", 1);
+            rc |= capture_check("and shows no key", "Key:", 0);
+            state->M = 1;
+            reset_printw_capture();
+            ui_render_slot_basic_privacy(&opts, state, &view);
+            rc |= capture_check("a forced key is shown all the same", shown, 1);
+            state->M = 0;
+        }
         dsd_state_ext_free_all(state);
         free(state);
     }

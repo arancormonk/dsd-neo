@@ -15589,7 +15589,10 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   The terminal's TYT row follows `tyt_bp`, and its Hytera row and menu label the Hytera key's recorded width alone
   (`ui_dmr_key_hytera_segment_count()`, as `dsd_key_hytera_words_present()` judges it for the vocoder too: an all-zero
   key is a key, and three segments are another protocol's 192-bit key, M17 AES-192 or TDEA, which shares `K1`..`K3`,
-  no Hytera one). The LC line and the slot row, which show the key a call is keyed with, go by the same rule.
+  no Hytera one). The LC line and the slot row, which show the key a call is keyed with, go by the same rule,
+  and show none for a call that signals a key ID unless the key is forced, as the vocoder applies it. Limit:
+  `hytera_bp_apply_frame49()` takes the width from the words that are not zero, not the recorded one, so a long key
+  whose last word is zero is applied as a shorter one while the displays show the recorded width.
   One decoder session per process.
   Tests: `VENDOR_KEY_GRAMMAR`, `PC4_TYT`, `RC2_RETEVIS`, `RC2_ALLOC_SEAM` (the RC2 allocation made to fail through a
   `DSD_NEO_TEST_HOOKS` seam), `CORE_STRAIGHT_KEYSTREAM_VALIDATION`, `HEADERS_PUBLIC_CRYPTO_VENDOR_*`, and
