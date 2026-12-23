@@ -19,6 +19,7 @@
 #include <dsd-neo/core/embedded_alias.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/source_alias.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
@@ -474,12 +475,14 @@ test_phase2_harris_failed_crc_publishes_nothing(void) {
     expect_true("checked Harris alias reaches the event row", history_has_alias(f.st, 0U, "CHECKED"));
     expect_true("checked Harris alias learns the policy", policy_name_is(f.st, rid, "CHECKED"));
 
+    /* A call naming no radio: a report whose sender nothing checked shows only on such a call. */
+    begin_call(&f, DSD_SYNC_P25P2_POS, 0U, 401U, 0U);
     p2_send_harris_gps(f.opts, f.st, 1, 0);
-    expect_true("failed-CRC Harris GPS reaches no position", f.st->dmr_embedded_gps[0][0] == '\0');
+    expect_true("failed-CRC Harris GPS reaches no position", dsd_live_position_text(f.st, 0U)[0] == '\0');
     expect_true("failed-CRC Harris GPS reaches no event row",
                 f.st->event_history_s[0].Event_History_Items[0].gps_s[0] == '\0');
     p2_send_harris_gps(f.opts, f.st, 1, 1);
-    expect_true("checked Harris GPS reaches the position", f.st->dmr_embedded_gps[0][0] != '\0');
+    expect_true("checked Harris GPS reaches the position", dsd_live_position_text(f.st, 0U)[0] != '\0');
     fixture_close(&f);
 }
 

@@ -19,6 +19,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/p25_patch.h>
 #include <dsd-neo/core/p25_patch_policy.h>
 #include <dsd-neo/core/position.h>
@@ -388,8 +389,8 @@ p25_lcw_note_locality(dsd_state* state, const dsd_call_snapshot* call, uint32_t 
 }
 
 /* The call transmission @p transmission showed two radios under one call (dsd_state::p25_p1_doubt_transmission, issue
- * #1062): what is being assembled from parts goes (an L3Harris GPS Part A waiting for its Part B, L3Harris alias
- * fragments, Motorola alias blocks), and for the rest of the transmission nothing more is. */
+ * #1062): its live position and what is being assembled from parts go (an L3Harris GPS Part A waiting for its Part B,
+ * L3Harris alias fragments, Motorola alias blocks), and for the rest of the transmission nothing more is. */
 static void
 p25_lcw_doubt_talker(dsd_state* state, const dsd_call_snapshot* call) {
     const uint64_t transmission = dsd_call_snapshot_transmission(call);
@@ -406,6 +407,7 @@ p25_lcw_doubt_talker(dsd_state* state, const dsd_call_snapshot* call) {
         && call->ota_target_id != 0U && call->ota_target_id <= UINT32_MAX) {
         p25_sm_withdraw_call_source(state, 0, (uint32_t)call->ota_target_id, call->kind == DSD_CALL_KIND_GROUP_VOICE);
     }
+    dsd_p25_live_position_clear(&state->p25_live_position[0]);
     DSD_MEMSET(&state->p25_p1_harris_part_a, 0, sizeof(state->p25_p1_harris_part_a));
     DSD_MEMSET(&state->p25_l3h_alias_phase1[0], 0, sizeof(state->p25_l3h_alias_phase1[0]));
     DSD_MEMSET(&state->p25_apx_alias_rx[0], 0, sizeof(state->p25_apx_alias_rx[0]));

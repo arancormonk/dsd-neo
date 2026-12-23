@@ -5,6 +5,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/position_attribution.h>
 #include <dsd-neo/core/state.h>
@@ -576,6 +577,20 @@ test_embedded_attribution(const dsd_opts* opts, dsd_state* state, const char* pa
     return 0;
 }
 
+/* The slot 1 P25 call of @p protocol a report's live text shows on; @p source 0 names no radio. */
+static void
+begin_p25_call(dsd_state* state, int protocol, uint32_t source) {
+    const dsd_call_observation observation = {
+        .protocol = protocol,
+        .slot = 1U,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = 1201U,
+        .policy_target_id = 1201U,
+        .ota_source_id = source,
+    };
+    (void)dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+}
+
 static int
 run_cases(dsd_opts* opts, dsd_state* state, const char* path) {
     uint8_t nmea[192] = {0};
@@ -621,7 +636,7 @@ run_cases(dsd_opts* opts, dsd_state* state, const char* path) {
         if (!truncate_output(path)) {
             return 100;
         }
-        state->dmr_embedded_gps[1][0] = '\0';
+        begin_p25_call(state, DSD_SYNC_P25P2_POS, 234567U);
         const dsd_gps_report_ctx ctx = {
             .protocol = DSD_SYNC_P25P2_POS,
             .slot = 1U,
@@ -634,8 +649,8 @@ run_cases(dsd_opts* opts, dsd_state* state, const char* path) {
             || !expect_rows(path, verified, "00234567", "-22.500000", "-45.000000", 0, 0, NULL, "Harris MAC slot")) {
             return 11 + verified * 2;
         }
-        if ((strstr(state->dmr_embedded_gps[1], "(-22.500000, -45.000000)") != NULL) != verified) {
-            DSD_FPRINTF(stderr, "\nHarris: unexpected decoded GPS state: %s\n", state->dmr_embedded_gps[1]);
+        if ((strstr(dsd_live_position_text(state, 1U), "(-22.500000, -45.000000)") != NULL) != verified) {
+            DSD_FPRINTF(stderr, "\nHarris: unexpected decoded GPS state: %s\n", dsd_live_position_text(state, 1U));
             return 12 + verified * 2;
         }
     }
@@ -707,13 +722,13 @@ run_cases(dsd_opts* opts, dsd_state* state, const char* path) {
         if (!truncate_output(path)) {
             return 100;
         }
-        state->dmr_embedded_gps[1][0] = '\0';
+        begin_p25_call(state, DSD_SYNC_P25P1_POS, 0U);
         const dsd_gps_report_ctx ctx = {.protocol = DSD_SYNC_P25P1_POS, .slot = 1U, .pos_verified = (uint8_t)verified};
         (void)apx_embedded_gps(opts, state, apx_lc, &ctx);
         if (!expect_rows(path, verified, "00000000", "-22.500003", "-112.499992", 0, 0, "19990102", "APX voice LC")) {
             return 22 + verified * 2;
         }
-        const char* apx_state = state->dmr_embedded_gps[1];
+        const char* apx_state = dsd_live_position_text(state, 1U);
         if ((strstr(apx_state, "(-22.500003, -112.499992)") != NULL) != verified || strstr(apx_state, "Last Fix")) {
             DSD_FPRINTF(stderr, "\nAPX voice LC: unexpected decoded GPS state: %s\n", apx_state);
             return 23 + verified * 2;

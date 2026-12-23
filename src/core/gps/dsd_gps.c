@@ -18,6 +18,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/position_attribution.h>
 #include <dsd-neo/core/receive.h>
@@ -879,6 +880,9 @@ nmea_iec_61162_1(const dsd_opts* opts, dsd_state* state, const uint8_t* input, s
     gps_write_lrrp_admitted(opts, &fix, gps_speed_kmh(fix.speed_dkmh), azimuth);
 }
 
+/* The text of a P25 link control's or MAC's position, as its history row and the live display show it. */
+#define GPS_REPORT_TEXT_SIZE sizeof(((dsd_p25_live_position*)0)->text)
+
 /* The provenance of a report decoded without a caller's context: nothing checked, so nothing is admitted. */
 static const dsd_gps_report_ctx GPS_REPORT_CTX_NONE = {0};
 
@@ -1059,15 +1063,15 @@ harris_gps_publish(const dsd_opts* opts, dsd_state* state, const harris_gps_fiel
     DSD_FPRINTF(stderr, " Harris GPS: %.6lf%s, %.6lf%s;", latitude, deg_glyph, longitude, deg_glyph);
     harris_gps_print_details(f, fix, deg_glyph);
 
+    char text[GPS_REPORT_TEXT_SIZE];
     if (heading_known) {
-        DSD_SNPRINTF(state->dmr_embedded_gps[slot], sizeof state->dmr_embedded_gps[slot],
-                     "(%.6lf%s, %.6lf%s) %03u.%u%s", latitude, deg_glyph, longitude, deg_glyph,
+        DSD_SNPRINTF(text, sizeof text, "(%.6lf%s, %.6lf%s) %03u.%u%s", latitude, deg_glyph, longitude, deg_glyph,
                      (unsigned int)(fix->heading_ddeg / 10U), (unsigned int)(fix->heading_ddeg % 10U), deg_glyph);
     } else {
-        DSD_SNPRINTF(state->dmr_embedded_gps[slot], sizeof state->dmr_embedded_gps[slot], "(%.6lf%s, %.6lf%s)",
-                     latitude, deg_glyph, longitude, deg_glyph);
+        DSD_SNPRINTF(text, sizeof text, "(%.6lf%s, %.6lf%s)", latitude, deg_glyph, longitude, deg_glyph);
     }
-    gps_report_write_history(opts, state, slot, ctx, fix, state->dmr_embedded_gps[slot]);
+    (void)dsd_p25_live_position_bind(state, ctx, text);
+    gps_report_write_history(opts, state, slot, ctx, fix, text);
 
     // -L: the -L placeholder 0 stands for an unknown heading, as before.
     const int speed_kph = (int)((fix->speed_dkmh + 5U) / 10U);
@@ -1267,9 +1271,11 @@ apx_gps_publish(const dsd_opts* opts, dsd_state* state, const dsd_position_fix* 
     DSD_FPRINTF(stderr, " Lat: %.5lf%s%s Lon: %.5lf%s%s (%.5lf, %.5lf) ", lat_abs, deg_glyph, latstr, lon_abs,
                 deg_glyph, lonstr, latitude, longitude);
     apx_gps_print_reserved(lc_bits);
-    DSD_SNPRINTF(state->dmr_embedded_gps[slot], sizeof state->dmr_embedded_gps[slot], "GPS: %lf%s%s %lf%s%s (%lf, %lf)",
-                 lat_abs, deg_glyph, latstr, lon_abs, deg_glyph, lonstr, latitude, longitude);
-    gps_report_write_history(opts, state, slot, ctx, fix, state->dmr_embedded_gps[slot]);
+    char text[GPS_REPORT_TEXT_SIZE];
+    DSD_SNPRINTF(text, sizeof text, "GPS: %lf%s%s %lf%s%s (%lf, %lf)", lat_abs, deg_glyph, latstr, lon_abs, deg_glyph,
+                 lonstr, latitude, longitude);
+    (void)dsd_p25_live_position_bind(state, ctx, text);
+    gps_report_write_history(opts, state, slot, ctx, fix, text);
     gps_write_lrrp_compact(opts, state, slot, fix->source_id, latitude, longitude, 0, 0);
 }
 

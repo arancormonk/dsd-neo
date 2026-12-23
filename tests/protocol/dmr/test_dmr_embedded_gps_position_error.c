@@ -14,6 +14,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/position_attribution.h>
 #include <dsd-neo/core/state.h>
@@ -153,9 +154,9 @@ reset_watchdog_capture(void) {
 }
 
 static void
-seed_active_call(dsd_state* state, uint8_t slot, uint32_t source_id) {
+seed_call(dsd_state* state, uint8_t slot, uint32_t source_id, int protocol) {
     dsd_call_observation observation = {
-        .protocol = DSD_SYNC_DMR_BS_VOICE_POS,
+        .protocol = protocol,
         .slot = slot,
         .kind = DSD_CALL_KIND_GROUP_VOICE,
         .ota_target_id = 1201U,
@@ -165,6 +166,11 @@ seed_active_call(dsd_state* state, uint8_t slot, uint32_t source_id) {
     if (dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) < 0) {
         abort();
     }
+}
+
+static void
+seed_active_call(dsd_state* state, uint8_t slot, uint32_t source_id) {
+    seed_call(state, slot, source_id, DSD_SYNC_DMR_BS_VOICE_POS);
 }
 
 static void
@@ -265,15 +271,15 @@ test_packed_nmea_formats(const dsd_opts* opts, dsd_state* st) {
             .pos_verified = 1U,
         };
 
-        DSD_MEMSET(st->dmr_embedded_gps[1], 0, sizeof st->dmr_embedded_gps[1]);
+        seed_call(st, 1U, 900002U, DSD_SYNC_P25P1_POS);
         DSD_MEMSET(st->event_history_s[1].Event_History_Items[0].gps_s, 0,
                    sizeof st->event_history_s[1].Event_History_Items[0].gps_s);
         st->event_history_s[1].Event_History_Items[0].source_id = 900002U;
         (void)nmea_harris(opts, st, bits, &ctx);
 
-        rc |= expect_has_substr(st->dmr_embedded_gps[1], "-41.508333", "harris-nmea-lat");
-        rc |= expect_has_substr(st->dmr_embedded_gps[1], "-87.254167", "harris-nmea-lon");
-        rc |= expect_has_substr(st->dmr_embedded_gps[1], "270", "harris-nmea-heading");
+        rc |= expect_has_substr(dsd_live_position_text(st, 1U), "-41.508333", "harris-nmea-lat");
+        rc |= expect_has_substr(dsd_live_position_text(st, 1U), "-87.254167", "harris-nmea-lon");
+        rc |= expect_has_substr(dsd_live_position_text(st, 1U), "270", "harris-nmea-heading");
         rc |= expect_has_substr(st->event_history_s[1].Event_History_Items[0].gps_s, "-87.254167",
                                 "harris-nmea-event-lon");
 
@@ -344,9 +350,8 @@ test_lip_and_vendor_gps(const dsd_opts* opts, dsd_state* st) {
         uint8_t bits[96];
         DSD_MEMSET(bits, 0, sizeof bits);
         st->currentslot = 1;
-        seed_active_call(st, 1U, 0x102030U);
+        seed_call(st, 1U, 0x102030U, DSD_SYNC_P25P1_POS);
         st->event_history_s[1].Event_History_Items[0].source_id = 0x102030;
-        DSD_MEMSET(st->dmr_embedded_gps[1], 0, sizeof st->dmr_embedded_gps[1]);
         DSD_MEMSET(st->event_history_s[1].Event_History_Items[0].gps_s, 0,
                    sizeof st->event_history_s[1].Event_History_Items[0].gps_s);
         bits[1] = 1U;  // res_a
@@ -365,8 +370,8 @@ test_lip_and_vendor_gps(const dsd_opts* opts, dsd_state* st) {
         };
         (void)apx_embedded_gps(opts, st, bits, &ctx);
 
-        rc |= expect_has_substr(st->dmr_embedded_gps[1], "GPS:", "apx-gps-string");
-        rc |= expect_i("apx-no-last-fix-reading", strstr(st->dmr_embedded_gps[1], "Last Fix") == NULL, 1);
+        rc |= expect_has_substr(dsd_live_position_text(st, 1U), "GPS:", "apx-gps-string");
+        rc |= expect_i("apx-no-last-fix-reading", strstr(dsd_live_position_text(st, 1U), "Last Fix") == NULL, 1);
         rc |= expect_has_substr(st->event_history_s[1].Event_History_Items[0].gps_s, "(-22.500003, -112.499992)",
                                 "apx-event");
     }

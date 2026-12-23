@@ -1394,8 +1394,12 @@ test_doubt_details(void) {
     f.st->dmr_alias_block_len[0] = 4;
     f.st->data_block_counter[0] = 2;
     f.st->dmr_alias_block_segment[0][0][0][0] = 'B';
+    /* A position published while the call was already marked: the mark alone would not hide it. */
+    f.st->p25_live_position[0].call_epoch = slot0(&f).epoch;
+    f.st->p25_live_position[0].source_doubted = 1U;
     lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
     ldu1_lc(&f, ext, 2 * LDU, 0);
+    rc |= expect_eq_int("doubt: the live position goes", (int)f.st->p25_live_position[0].call_epoch, 0);
     rc |= expect_eq_int("doubt: Soft ID being assembled goes",
                         f.st->dmr_alias_format[0] == 0 && f.st->dmr_alias_block_len[0] == 0
                             && f.st->data_block_counter[0] == 0 && f.st->dmr_alias_block_segment[0][0][0][0] == 0,

@@ -841,6 +841,19 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/core/position_attribution.h
   CXX
 )
+# The live position of a P25 voice call, for the decoder and the frontends.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_core_p25_live_position
+  HEADERS_PUBLIC_CORE_P25_LIVE_POSITION
+  dsd-neo/core/p25_live_position.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_core_p25_live_position_cxx
+  HEADERS_PUBLIC_CORE_P25_LIVE_POSITION_CXX
+  dsd-neo/core/p25_live_position.h
+  CXX
+)
 # The trunk-scan list spec opts, the next start and the user config share (issue #697).
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_core_trunk_scan_lists
@@ -4801,6 +4814,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         add_executable(
             ${_target}
             ui/test_ui_ncurses_printer_helpers.c
+            ${PROJECT_SOURCE_DIR}/src/core/gps/p25_live_position.c
             ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_row.c
             ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_text.c
             ${PROJECT_SOURCE_DIR}/src/ui/terminal/unit_activity_panel.c
@@ -7677,6 +7691,7 @@ add_test(
 add_executable(
     dsd-neo_test_app_control_snapshot_event_history
     ui/test_ui_snapshot_event_history.c
+    ${PROJECT_SOURCE_DIR}/src/core/gps/p25_live_position.c
     ${PROJECT_SOURCE_DIR}/src/core/util/received_identity.c
     ${PROJECT_SOURCE_DIR}/src/core/util/source_alias.c
     ${PROJECT_SOURCE_DIR}/src/core/util/talkgroup_policy.c
@@ -19707,6 +19722,7 @@ add_executable(
     dsd-neo_test_dmr_embedded_gps_position_error
     protocol/dmr/test_dmr_embedded_gps_position_error.c
     ${PROJECT_SOURCE_DIR}/src/core/gps/dsd_gps.c
+    ${PROJECT_SOURCE_DIR}/src/core/gps/p25_live_position.c
     ${PROJECT_SOURCE_DIR}/src/core/gps/position_attribution.c
     ${PROJECT_SOURCE_DIR}/src/core/gps/position_feed.c
     ${PROJECT_SOURCE_DIR}/src/core/util/source_alias.c
@@ -19750,6 +19766,7 @@ add_executable(
     dsd-neo_test_core_gps_lrrp_crc_gating
     core/test_core_gps_lrrp_crc_gating.c
     ${PROJECT_SOURCE_DIR}/src/core/gps/dsd_gps.c
+    ${PROJECT_SOURCE_DIR}/src/core/gps/p25_live_position.c
     ${PROJECT_SOURCE_DIR}/src/core/gps/position_attribution.c
     ${PROJECT_SOURCE_DIR}/src/core/gps/position_feed.c
     ${PROJECT_SOURCE_DIR}/src/core/util/source_alias.c
@@ -19791,6 +19808,7 @@ add_executable(
     dsd-neo_test_core_gps_destination
     core/test_core_gps_destination.c
     ${PROJECT_SOURCE_DIR}/src/core/gps/dsd_gps.c
+    ${PROJECT_SOURCE_DIR}/src/core/gps/p25_live_position.c
     ${PROJECT_SOURCE_DIR}/src/core/gps/position_attribution.c
     ${PROJECT_SOURCE_DIR}/src/core/gps/position_feed.c
     ${PROJECT_SOURCE_DIR}/src/core/util/source_alias.c

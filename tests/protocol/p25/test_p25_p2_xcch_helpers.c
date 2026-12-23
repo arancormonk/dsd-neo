@@ -916,6 +916,9 @@ test_slot_ptt_and_end_helpers(void) {
     state.fourv_counter[0] = 8;
     seed_playout(&state, 0, 6);
     DSD_SNPRINTF(state.dmr_embedded_gps[0], sizeof(state.dmr_embedded_gps[0]), "%s", "gps");
+    DSD_SNPRINTF(state.p25_live_position[0].text, sizeof(state.p25_live_position[0].text), "%s", "gps");
+    state.p25_live_position[0].call_epoch = 1U;
+    state.p25_live_position[1] = state.p25_live_position[0];
     DSD_SNPRINTF(state.dmr_lrrp_gps[0], sizeof(state.dmr_lrrp_gps[0]), "%s", "lrrp");
 
     p25p2_xcch_handle_end_slot(&opts, &state, 0, 1);
@@ -940,6 +943,9 @@ test_slot_ptt_and_end_helpers(void) {
     rc |= expect_int("end slot0 key clear", (int)state.R, 0);
     rc |= expect_int("end slot0 aes clear", state.aes_key_loaded[0], 0);
     rc |= expect_int("end slot0 gps clear", state.dmr_embedded_gps[0][0], '\0');
+    rc |= expect_int("end slot0 live position clear",
+                     state.p25_live_position[0].text[0] == '\0' && state.p25_live_position[0].call_epoch == 0U, 1);
+    rc |= expect_int("end slot0 leaves the other slot's live position", state.p25_live_position[1].call_epoch == 1U, 1);
     rc |= expect_int("end slot0 lrrp clear", state.dmr_lrrp_gps[0][0], '\0');
 
     rc |= expect_int("end canonical call", dsd_call_state_end(&state, 0U, 1.0), 1);

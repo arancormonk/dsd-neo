@@ -19,6 +19,7 @@
 
 #include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts_fwd.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/p25_patch.h>
 #include <dsd-neo/core/p25p2_playout.h>
 #include <dsd-neo/core/position.h>
@@ -2645,7 +2646,10 @@ struct dsd_state {
                                 [16]; //2 slots, by 4 blocks, by up to 7 alias bytes that are up to 16-bit chars
     char dmr_embedded_gps[2][600];    //2 slots by 99 char string for string embedded gps
     char dmr_lrrp_gps[2][600];        //2 slots by 99 char string for string lrrp gps
-    char dmr_site_parms[200];         //string for site/net info depending on type of DMR system (TIII or Con+)
+    /* Per slot: the position the slot's P25 voice call last sent, with the call, talker and reception it belongs to.
+       dsd_p25_live_position_bind() writes it; a frontend reads it through dsd_live_position_text(). */
+    dsd_p25_live_position p25_live_position[2];
+    char dmr_site_parms[200]; //string for site/net info depending on type of DMR system (TIII or Con+)
     /* Per slot: the reception the last checked or accepted DMR data or UDT header (dmr_dheader()) began its assembly
        on, captured with that first fragment (dsd_position_origin_capture()). A position report the assembly carries
        (LIP, binary UDT NMEA) is admitted against it, so a retune or target switch before the last block refuses it. */

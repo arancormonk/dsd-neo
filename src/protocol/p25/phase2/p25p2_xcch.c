@@ -14,6 +14,7 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/protocol/p25/p25_block_phase.h>
@@ -331,9 +332,11 @@ p25p2_xcch_clear_slot_gps(dsd_state* state, int slot) {
     }
     if (slot == 0) {
         state->dmr_embedded_gps[0][0] = '\0';
+        dsd_p25_live_position_clear(&state->p25_live_position[0]);
         state->dmr_lrrp_gps[0][0] = '\0';
     } else if (slot == 1) {
         state->dmr_embedded_gps[1][0] = '\0';
+        dsd_p25_live_position_clear(&state->p25_live_position[1]);
         state->dmr_lrrp_gps[1][0] = '\0';
     }
 }

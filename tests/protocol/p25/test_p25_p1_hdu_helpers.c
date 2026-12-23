@@ -1022,6 +1022,10 @@ test_hdu_forgets_the_checked_identity(void) {
         dsd_call_snapshot before;
         (void)dsd_call_state_get(&state, 0U, &before);
         (void)dsd_call_state_note_source_doubt(&state, 0U, before.epoch, 1);
+        state.p25_live_position[0].call_epoch = before.epoch;
+        state.p25_live_position[0].source = before.ota_source_id;
+        state.p25_live_position[0].source_doubted = 1U;
+        DSD_SNPRINTF(state.p25_live_position[0].text, sizeof state.p25_live_position[0].text, "%s", "LAST POSITION");
         processHDU(&opts, &state);
         rc |= expect_int("HDU forgets the checked identity",
                          state.p25_p1_lc_attribution.call_epoch == 0U && state.p25_p1_lc_attribution.source == 0U, 1);
@@ -1030,6 +1034,8 @@ test_hdu_forgets_the_checked_identity(void) {
         (void)dsd_call_state_get(&state, 0U, &after);
         rc |= expect_int("HDU leaves the continued call's doubt mark", after.source_doubted, 1);
         rc |= expect_int("HDU drops the last talker's live alias", state.generic_talker_alias[0][0], '\0');
+        rc |= expect_int("HDU drops the last talker's live position",
+                         state.p25_live_position[0].call_epoch == 0U && state.p25_live_position[0].text[0] == '\0', 1);
         rc |= expect_int("HDU forgets the talker doubt and marks",
                          state.p25_p1_doubt_transmission == 0U && state.p25_p1_suid_transmission == 0U
                              && state.p25_p1_voice_user_transmission == 0U,

@@ -199,8 +199,18 @@ main(void) {
     state->tdma_carrier = 1U;
     // An X2-TDMA transmission's corroboration is the transmission's: the next one proves itself again.
     state->x2tdma_corroborated = 1U;
+    // A live P25 position is the lost carrier's, on both slots.
+    for (int slot = 0; slot < 2; slot++) {
+        state->p25_live_position[slot].call_epoch = 1U;
+        DSD_SNPRINTF(state->p25_live_position[slot].text, sizeof state->p25_live_position[slot].text, "%s", "fix");
+    }
 
     noCarrier(opts, state);
+
+    rc |= expect_true("live-position-reset", state->p25_live_position[0].call_epoch == 0U
+                                                 && state->p25_live_position[0].text[0] == '\0'
+                                                 && state->p25_live_position[1].call_epoch == 0U
+                                                 && state->p25_live_position[1].text[0] == '\0');
 
     rc |= expect_true("nxdn-confirmation-reset", state->nxdn_confirmed == 0 && state->nxdn_confirm_weak_streak == 0
                                                      && state->nxdn_confirm_frame_evidence == 0);

@@ -21,12 +21,14 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/protocol/p25/p25_lcw.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -1165,6 +1167,154 @@ test_repeat_grant_withdraws_evidence(void) {
     }
 }
 
+/* Send one report (an L3Harris pair or a Motorola APX link control) on the call, past the feed's repeat window. */
+static void
+send_live_report(fixture* f, int apx) {
+    static int64_t at_s = T0_S + 200000;
+    at_s += 31;
+    set_clock_s(at_s);
+    const body_fields b = fields_default();
+    uint8_t body[BODY_OCTETS];
+    make_body(&b, body);
+    const uint8_t apx_lc[PART_OCTETS] = {0x00, 0x20, 0x00, 0x00, 0x30, 0x00, 0x00};
+    if (apx) {
+        send_lc(f, 0x06, 0x90, apx_lc, 0);
+    } else {
+        send_update(f, LCO_A_ODD, LCO_B_ODD, body);
+    }
+    dsd_position_fix fix;
+    expect_true("live: the report itself is kept", feed_next(f, &fix));
+}
+
+/* The text a frontend shows beside slot 0's call: a position (@p shown 1) or nothing (0). */
+static void
+expect_live(const fixture* f, const char* tag, int apx, int shown) {
+    const char* text = dsd_live_position_text(f->st, 0U);
+    const int ok = shown ? strstr(text, apx ? "22.500003" : "22.500000") != NULL : text[0] == '\0';
+    if (!ok) {
+        DSD_FPRINTF(stderr, "FAIL: %s (%s): live text \"%s\", want %s\n", tag, apx ? "APX" : "Harris", text,
+                    shown ? "the position" : "none");
+        g_fail = 1;
+    }
+    expect_true("live: the other slot shows nothing", dsd_live_position_text(f->st, 1U)[0] == '\0');
+}
+
+/* The live position belongs to its call and radio. After SRC_A's report on its call, a later voice user, header or
+ * call decides whether it still shows. */
+static void
+test_live_position_follows_the_talker(void) {
+    static const struct {
+        const char* tag;
+        uint8_t format, mfid;
+        uint32_t src;
+        int ext, soft, trunked, shown;
+    } cases[] = {
+        {"same radio", 0x00, 0x00, SRC_A, 0, 0, 0, 1},
+        {"same radio, soft", 0x00, 0x00, SRC_A, 0, 1, 0, 1},
+        {"omitted source on an assignment", 0x00, 0x00, 0U, 0, 0, 1, 1},
+        {"omitted source, soft", 0x00, 0x00, 0U, 0, 1, 0, 1},
+        {"another radio", 0x00, 0x00, SRC_B, 0, 0, 0, 0},
+        {"another radio on an assignment", 0x00, 0x00, SRC_B, 0, 0, 1, 0},
+        {"checked source 0: another call", 0x00, 0x00, 0U, 0, 0, 0, 0},
+        {"the number as another system's radio", 0x00, 0x00, SRC_A, 1, 0, 0, 0},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        for (int apx = 0; apx <= 1; apx++) {
+            fixture f;
+            fixture_open(&f);
+            if (cases[i].trunked) {
+                follow_fdma_grant(&f, 0);
+            }
+            send_voice_user(&f, 0x00, 0x00, SRC_A, 0, 0);
+            send_live_report(&f, apx);
+            expect_live(&f, "live: its own call", apx, 1);
+            send_voice_user(&f, cases[i].format, cases[i].mfid, cases[i].src, cases[i].ext, cases[i].soft);
+            expect_live(&f, cases[i].tag, apx, cases[i].shown);
+            p25_sm_init_ctx(p25_sm_get_ctx(), f.opts, f.st);
+            fixture_close(&f);
+        }
+    }
+}
+
+/* A transmission whose header was missed: the call before it ended, and an LDU2's encryption sync opens the next one
+ * with no radio named. The earlier radio's position does not show on it. */
+static void
+test_live_position_late_entry(void) {
+    for (int apx = 0; apx <= 1; apx++) {
+        fixture f;
+        fixture_open(&f);
+        const uint64_t epoch = start_call(&f, TG_A, SRC_A);
+        send_live_report(&f, apx);
+        end_call(&f);
+        expect_live(&f, "late entry: after the end", apx, 1);
+        (void)p25_crypto_resolve(f.opts, f.st, DSD_P25_CRYPTO_PHASE1, 0, 0x80, 0, 0U, 0);
+        dsd_call_snapshot call;
+        expect_true("late entry: the encryption sync opened a call", dsd_call_state_get(f.st, 0U, &call) > 0
+                                                                         && call.phase == DSD_CALL_PHASE_ACTIVE
+                                                                         && call.epoch != epoch);
+        expect_live(&f, "late entry: LDU2 first", apx, 0);
+        fixture_close(&f);
+    }
+}
+
+/* A report in the terminator belongs to the call that ended with it: shown until the slot's next call, whichever radio
+ * that is. A report in a terminator that ended no call shows nowhere, though the call left open names no talker. */
+static void
+test_live_position_terminator(void) {
+    const uint8_t apx_lc[PART_OCTETS] = {0x00, 0x20, 0x00, 0x00, 0x30, 0x00, 0x00};
+    static const uint32_t next[] = {SRC_A, SRC_B};
+    for (size_t i = 0; i < sizeof next / sizeof next[0]; i++) {
+        fixture f;
+        fixture_open(&f);
+        (void)start_call(&f, TG_A, SRC_A);
+        dsd_event_closing_call closing;
+        expect_true("live terminator: call captured", dsd_event_capture_closing_call(f.st, 0U, &closing) == 1);
+        end_call(&f);
+        send_terminator_lc(&f, 0x06, 0x90, apx_lc, &closing);
+        expect_live(&f, "live terminator: the ended call", 1, 1);
+        (void)start_call(&f, TG_A, next[i]);
+        expect_live(&f, "live terminator: the next call", 1, 0);
+        fixture_close(&f);
+    }
+
+    fixture f;
+    fixture_open(&f);
+    send_voice_user(&f, 0x00, 0x00, 0U, 0, 1);
+    dsd_event_closing_call closing;
+    expect_true("live terminator: open call captured", dsd_event_capture_closing_call(f.st, 0U, &closing) == 1);
+    closing.epoch = 0U; /* the terminator ended none (send_terminator_lc() passes the ended epoch) */
+    send_terminator_lc(&f, 0x06, 0x90, apx_lc, &closing);
+    expect_live(&f, "live terminator: one that ended no call", 1, 0);
+    fixture_close(&f);
+}
+
+/* An anonymous position shows only on a call that names nobody, and only until it does. One whose sender could not be
+ * checked never shows beside a radio the call names, and leaves the position that radio sent. */
+static void
+test_live_position_anonymous(void) {
+    fixture f;
+    fixture_open(&f);
+    send_voice_user(&f, 0x00, 0x00, 0U, 0, 1);
+    send_live_report(&f, 1);
+    dsd_call_snapshot call;
+    expect_true("anonymous: the call names nobody",
+                dsd_call_state_get(f.st, 0U, &call) > 0 && call.ota_source_id == 0U);
+    expect_live(&f, "anonymous: a call naming nobody", 1, 1);
+    const uint64_t epoch = call.epoch;
+    send_voice_user(&f, 0x00, 0x00, SRC_B, 0, 0);
+    expect_true("anonymous: the same call names a talker",
+                dsd_call_state_get(f.st, 0U, &call) > 0 && call.epoch == epoch && call.ota_source_id == SRC_B);
+    expect_live(&f, "anonymous: once a talker appears", 1, 0);
+    fixture_close(&f);
+
+    fixture_open(&f);
+    send_voice_user(&f, 0x00, 0x00, SRC_A, 0, 1); /* soft: the call names a radio nobody checked */
+    send_live_report(&f, 1);
+    expect_live(&f, "unverified report on a call naming a radio", 1, 0);
+    fixture_close(&f);
+}
+
 /* V1, V3, the time field, quality, emergency and speed, through the decoder with a checked context. */
 static int
 decode(fixture* f, const body_fields* b, dsd_position_fix* fix) {
@@ -1283,6 +1433,10 @@ main(void) {
     test_reserved_source();
     test_voice_user_withdraws_evidence();
     test_repeat_grant_withdraws_evidence();
+    test_live_position_follows_the_talker();
+    test_live_position_late_entry();
+    test_live_position_terminator();
+    test_live_position_anonymous();
     test_fields();
     dsd_decode_clock_use_system();
     if (g_fail) {
