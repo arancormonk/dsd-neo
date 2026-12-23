@@ -575,8 +575,9 @@ test_hytera_call_is_not_decryptable_with_a_192_bit_key(void) {
             uint32_t irr = 0;
             build_regular_flco(bits, 0x00U, 0x68U, 0x40U, 1001U, 2002U);
             dmr_flco(opts, state, bits, 1U, &irr, 1U);
+            assert(irr == 0U);
             dsd_call_snapshot call;
-            assert(irr == 0U && dsd_call_state_get(state, slot, &call) > 0);
+            assert(dsd_call_state_get(state, slot, &call) > 0);
             assert(call.crypto == (segments == 3U ? DSD_CALL_CRYPTO_ENCRYPTED_PENDING : DSD_CALL_CRYPTO_DECRYPTABLE));
             assert(call.audio_permitted == (segments == 3U ? 0U : 1U));
             dsd_state_ext_free_all(state);
