@@ -2736,17 +2736,34 @@ suite runs under this compiler.
   outputs"). Test: `CORE_STAGED_TEXT` (seam: `staged_text_test_support.h`).
 - Invariant (playback readiness, issue #1023; `<dsd-neo/core/vocoder.h>`): `dsd_mbe_play_files_when_ready()` is
   `dsd_mbe_play_files()` with a readiness function (`dsd_mbe_play_ready_fn`), carried to the readers as a
-  `dsd_mbe_play_gate` (`mbe_file_internal.h`, `dsd_mbe_play_gate_pass()`). The first file a reader accepts asks it once,
+  `dsd_mbe_playlist` (`mbe_file_internal.h`, `dsd_mbe_playlist_ready()`). The first file a reader accepts asks it once,
   at its commit boundary: the raw reader (`play_raw_mbe_file()`, `dsd_mbe.c`) after the first whole record and its
   Stop and error checks, the SDRTrunk reader (`dsd_sdrtrunk_json_play()`) after the read, shape check and check pass;
   both before the file becomes the run's, is announced or ends the earlier file's call. DSD_MBE_PLAY_PROCEED lets it
-  commit and the gate is cleared, so later files never ask; DSD_MBE_PLAY_STOPPED ends that file stopped (no failure)
+  commit and the function is cleared, so later files never ask; DSD_MBE_PLAY_STOPPED ends that file stopped (no failure)
   with nothing committed. A file refused, unreadable or stopped before its boundary does not ask. The engine's
   playlist passes `engine_playback_ready()`, which opens the run's outputs (Engine, "Session outputs") and answers
   STOPPED when the exit flag kept them closed or is set once they opened; `dsd_mbe_play_files()`, `playMbeFiles()` and
-  the direct SDRTrunk reader pass none and proceed. `want_static_wav` is read per raw file after the gate, so a static
+  the direct SDRTrunk reader pass none and proceed. `want_static_wav` is read per raw file after it, so a static
   WAV the readiness opened takes that file's audio. Tests: `CORE_MBE_FILE_IO` (`test_playback_readiness_*`),
   `ENGINE_OUTPUT_ACTIVATION`, `CLI_OUTPUTS_UNTOUCHED_*`.
+- Invariant (live status in playback, issue #1093; `src/core/file/mbe_playlist.c`): playback runs no frame-sync loop, so
+  both readers call `dsd_mbe_playlist_frame_played()` after each frame that plays (never a lost one), with its call
+  already in the call state. The order matters: with a frontend attached, slot 0's receive verdict is refreshed first,
+  so neither a command's own publication nor the playlist's shows a call the receive policy withholds; then the control
+  pump runs (`opts->playfiles == 1` only; app-control allows few commands there); then the snapshots are published when
+  due, at a file's first frame and then every 50 ms, the live decoder's rate; then the pacer waits.
+  `dsd_mbe_playlist_end_file()` publishes once more after the file's last event sync, with what followed its last frame.
+  A reader called with no playlist (`read_sdrtrunk_json_format()`) does none of this. The walk syncs the slot's event
+  row at the record's `frames` member when the file is in SDRTrunk's shape, whose parties all come before it, so
+  imported names are staged and the start alert sounds before the first frame; any other file is synced as before,
+  before its first member and after its last. It marks media for DMR only, the one protocol whose call with no party is
+  shown by its media. The pacer (`dsd_mbe_playlist_pace_add()`, `_pace_wait_ns()`) has one clock for the list and holds
+  it to 200 ms ahead of real time, more than a sound device buffers, so what is heard is paced by the device's writes and
+  the pacer only holds back frames that write nothing. It runs for a sound device, its stream open or not, and for a run
+  muted on stdout or UDP; never for `-o null` or a build with the null backend. The engine drains the local output after
+  the final publication when the list ended on its own, never after a Stop. Test: `CORE_MBE_PLAYLIST` (clock seam:
+  `mbe_playlist_test_support.h`), `ENGINE_LIFECYCLE_FINALIZE`.
 - Invariant (symbol capture output, issue #1023; `<dsd-neo/core/file_io.h>`, `dsd_file.c`): `openSymbolOutFile()`
   (manual: `-c` at the run's start, the menu's and API's `symcap_open`) and `open_auto_symbol_out_file()` (automatic:
   `SYMCAP_SAVE` and the hourly rotation, named `YYYYMMDD_HHMMSS_dibit_capture.bin` from the decode clock and opened
@@ -3122,8 +3139,8 @@ suite runs under this compiler.
   `playMbeFiles()`), through the test seam `dsd_sdrtrunk_test_set_shape_poll_hook()` in
   `src/core/file/sdrtrunk_test_support.h`). A STANDARD file is recorded and exported as its policies allow, a Stop
   part-way included: its call is complete before any audio, and the policy does not change while a file is read (the
-  decoder thread is in the reader and drains no commands), so the row's own record and stream verdicts judge all its
-  audio. Any other file (NONSTANDARD) plays, makes its history rows, and writes the static WAV and MBE captures, but
+  commands the reader takes between frames, issue #1093, are app-control's playback list, which holds no policy, key,
+  mode, input or recording command), so the row's own record and stream verdicts judge all its audio. Any other file (NONSTANDARD) plays, makes its history rows, and writes the static WAV and MBE captures, but
   `s_sdrtrunk_per_call_off` keeps every frame out of the per-call segment (`run_decode_audio_output_path()`, one compare
   a frame), so the segment stays empty and its close discards it as any empty one: nothing is marked, so nothing can
   reach the next file's recording (`CORE_WAV_JOURNAL` `test_playback_empty_file_leaves_the_next_recording`). One line a

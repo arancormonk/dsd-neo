@@ -12225,6 +12225,19 @@ target_link_libraries(
     dsd-neo_test_engine_lifecycle_finalize
     PRIVATE dsd-neo_engine dsd-neo_app_control ${LIBS} dsd-neo_test_support
 )
+if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+    target_compile_definitions(
+        dsd-neo_test_engine_lifecycle_finalize
+        PRIVATE DSD_TEST_AUDIO_END_WRAP=1
+    )
+    target_link_options(
+        dsd-neo_test_engine_lifecycle_finalize
+        PRIVATE
+            "LINKER:--wrap=beeper"
+            "LINKER:--wrap=dsd_drain_audio_output"
+            "LINKER:--wrap=closeAudioOutput"
+    )
+endif()
 add_test(
     NAME ENGINE_LIFECYCLE_FINALIZE
     COMMAND dsd-neo_test_engine_lifecycle_finalize
@@ -13384,6 +13397,40 @@ else()
     )
 endif()
 add_test(NAME CORE_WAV_JOURNAL COMMAND dsd-neo_test_core_wav_journal)
+
+# Issue #1093: what the frontends see and can ask for while -r plays, through the shared call view, and its pace.
+add_executable(dsd-neo_test_core_mbe_playlist core/test_core_mbe_playlist.c)
+target_include_directories(
+    dsd-neo_test_core_mbe_playlist
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_core_mbe_playlist
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_core_mbe_playlist
+        PRIVATE ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS} dsd-neo_test_support
+    )
+endif()
+if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+    target_compile_definitions(
+        dsd-neo_test_core_mbe_playlist
+        PRIVATE DSD_TEST_BEEPER_WRAP=1
+    )
+    target_link_options(
+        dsd-neo_test_core_mbe_playlist
+        PRIVATE "LINKER:--wrap=beeper"
+    )
+endif()
+add_test(NAME CORE_MBE_PLAYLIST COMMAND dsd-neo_test_core_mbe_playlist)
 
 # Real watchdog flush versus policy replacement; private queue contention probe.
 add_executable(

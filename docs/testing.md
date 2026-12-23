@@ -2926,6 +2926,13 @@ row, and the speech decoder as `first.mbe` alone leaves it; with no Stop, `next.
 `test_sdrtrunk_json_refused_file_leaves_the_earlier_call` reads a sparse export one byte over
 `DSD_SDRTRUNK_JSON_MAX_BYTES`: the reader refuses it and the earlier call on the slot is still active, its row not
 committed, and the borrowed stream is still open.
+Live status in playback (issue #1093): `CORE_MBE_PLAYLIST` plays files through `dsd_mbe_play_files()` with a telemetry
+hook that reads each publication through the shared call view (`dsd_app_slot_call_view()`), as the frontends do, and a
+control pump that counts the frames played, so a case states after which frame each publication went out and what it
+showed. `dsd_mbe_playlist_test_set_clock()` replaces the clock the playlist publishes and paces by, and its sleep: the
+pacing cases measure the scripted clock and wait for nothing. A backend named "null" is never paced, so those cases ask
+`dsd_audio_backend_name()` what to expect.
+
 The outcome of a played file (issue #1037 part 2): `CORE_MBE_FILE_IO` `test_mbe_file_read_record_tells_the_ends_apart`
 reads records whole, at the end and cut short on `tmpfile()`, and, where glibc's `fopencookie()` is there
 (`DSD_TEST_STREAM_FAULTS`), from streams that fail at a chosen offset (a read error at once, after a whole record, after

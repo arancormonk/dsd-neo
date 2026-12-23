@@ -2679,13 +2679,13 @@ raw_file_tail(dsd_mbe_read_status st, const dsd_mbe_file_record* rec, size_t rec
 }
 
 /* Plays the raw .imb/.imc/.amb/.dmb candidate @p cand (its cookie read) named @p name. Staged: its first record is read with
-   nothing changed, and a file with no whole record, a failed read, a Stop before then or a run that @p gate's
+   nothing changed, and a file with no whole record, a failed read, a Stop before then or a run that @p list's
    readiness stops changes nothing. The commit (the first whole record read, the run ready) makes the file the run's,
    announces it and ends the earlier file's call; then every whole record plays, Stop looked at after each (issue
    #1024). */
 static dsd_mbe_file_result
 play_raw_mbe_file(dsd_opts* opts, dsd_state* state, const dsd_mbe_open* cand, const char* name,
-                  dsd_mbe_play_gate* gate) {
+                  dsd_mbe_playlist* list) {
     dsd_mbe_file_result result = {DSD_MBE_FILE_NO_CONTENT, 0U, -1, cand->type};
     const dsd_mbe_record_format format = dsd_mbe_file_record_format(cand->type);
     dsd_mbe_file_record rec;
@@ -2707,7 +2707,7 @@ play_raw_mbe_file(dsd_opts* opts, dsd_state* state, const dsd_mbe_open* cand, co
         return result;
     }
     /* The playlist's readiness, where the engine opens the run's outputs (issue #1023). */
-    if (!dsd_mbe_play_gate_pass(gate, opts, state)) {
+    if (!dsd_mbe_playlist_ready(list, opts, state)) {
         result.outcome = DSD_MBE_FILE_STOPPED;
         return result;
     }
@@ -2722,6 +2722,7 @@ play_raw_mbe_file(dsd_opts* opts, dsd_state* state, const dsd_mbe_open* cand, co
     state->mbe_file_type = cand->type;
     DSD_FPRINTF(stderr, "\n playing %s\n", name);
     dsd_mbe_file_end_replayed_call(opts, state);
+    dsd_mbe_playlist_begin_file(list);
     result.first_offset = 4;
     char file_err_str[260];
     while (st == DSD_MBE_READ_OK) {
@@ -2734,12 +2735,15 @@ play_raw_mbe_file(dsd_opts* opts, dsd_state* state, const dsd_mbe_open* cand, co
             /* A frame played: the run processed its input (issue #1024), not when a file only opened. */
             dsd_input_processing_note_started();
         }
+        dsd_mbe_playlist_frame_played(list, opts, state);
         if (dsd_exitflag_load() == 1) {
+            dsd_mbe_playlist_end_file(list, opts, state);
             result.outcome = DSD_MBE_FILE_STOPPED;
             return result;
         }
         st = dsd_mbe_file_read_record(cand->f, format, &rec);
     }
+    dsd_mbe_playlist_end_file(list, opts, state);
     result.outcome = raw_file_tail(st, &rec, dsd_mbe_record_size(format), name, result.frames_played);
     return result;
 }
@@ -2758,7 +2762,7 @@ mbe_open_outcome(dsd_mbe_open_status status) {
 int
 dsd_mbe_play_files_when_ready(dsd_opts* opts, dsd_state* state, int argc, char** argv, dsd_mbe_play_ready_fn ready,
                               void* context) {
-    dsd_mbe_play_gate gate = {ready, context};
+    dsd_mbe_playlist list = {.ready = ready, .context = context};
     int failed = 0;
     for (int i = state->optind; i < argc; i++) {
         /* A Stop made before a file starts (one the start hook honoured) plays none of it (issue #1024). */
@@ -2771,9 +2775,9 @@ dsd_mbe_play_files_when_ready(dsd_opts* opts, dsd_state* state, int argc, char**
             // The reader takes the whole SDRTrunk file, or refuses it, in one call: it is never read again from the
             // start, and it ends the earlier file's call, and resets the speech decoder, only once it has read and
             // checked the file, found a frame it plays and seen no Stop (issues #888, #1037).
-            result = dsd_sdrtrunk_json_play(opts, state, cand.f, argv[i], DSD_SDRTRUNK_CALLER_PLAYLIST, &gate);
+            result = dsd_sdrtrunk_json_play(opts, state, cand.f, argv[i], DSD_SDRTRUNK_CALLER_PLAYLIST, &list);
         } else if (cand.status == DSD_MBE_OPEN_OK) {
-            result = play_raw_mbe_file(opts, state, &cand, argv[i], &gate);
+            result = play_raw_mbe_file(opts, state, &cand, argv[i], &list);
         }
         if (cand.f != NULL) {
             /* Only the playlist closes a stream it opened, once; the file's name and type stay the run's. Whether the
