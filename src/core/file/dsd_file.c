@@ -4831,6 +4831,25 @@ sdrtrunk_json_frame_played(dsd_opts* opts, dsd_state* state, dsd_mbe_playlist* l
     dsd_mbe_playlist_frame_played(list, opts, state);
 }
 
+/* One member the walk read (@p m) taken, and what follows it: the row staged as the frames begin, and a frame played. */
+static void
+sdrtrunk_json_walk_member(dsd_opts* opts, dsd_state* state, sdrtrunk_json_context* ctx, const sdrtrunk_json_member* m,
+                          int shape, dsd_mbe_playlist* list) {
+    const uint64_t frames_before = ctx->frames_played;
+    sdrtrunk_json_process_member(opts, state, ctx, m);
+    if (ctx->is_enc == 0) {
+        ctx->ks_idx = 0;
+    }
+    if (m->kind == SDRTRUNK_MEMBER_FRAMES && shape == SDRTRUNK_JSON_STANDARD) {
+        /* SDRTrunk names the call's parties before its frames: the row is staged with them, and the start alert
+           sounds, before the first frame plays (issue #1093). */
+        dsd_event_sync_slot(opts, state, 0);
+    }
+    if (ctx->frames_played != frames_before) {
+        sdrtrunk_json_frame_played(opts, state, list);
+    }
+}
+
 /* The walk over a committed export's @p size bytes of @p text: the earlier file's call ended, the reader's state set up
    as for a fresh -r run, then every member read and taken in order (sdrtrunk_json_process_member()), Stop honoured at
    each, as it always has; the frames it played, the first one's offset and protocol, and the outcome into @p result. */
@@ -4871,19 +4890,7 @@ sdrtrunk_json_walk(dsd_opts* opts, dsd_state* state, char* text, size_t size, in
         if (m.kind == SDRTRUNK_MEMBER_NONE) {
             continue;
         }
-        const uint64_t frames_before = ctx.frames_played;
-        sdrtrunk_json_process_member(opts, state, &ctx, &m);
-        if (ctx.is_enc == 0) {
-            ctx.ks_idx = 0;
-        }
-        if (m.kind == SDRTRUNK_MEMBER_FRAMES && shape == SDRTRUNK_JSON_STANDARD) {
-            /* SDRTrunk names the call's parties before its frames: the row is staged with them, and the start alert
-               sounds, before the first frame plays (issue #1093). */
-            dsd_event_sync_slot(opts, state, 0);
-        }
-        if (ctx.frames_played != frames_before) {
-            sdrtrunk_json_frame_played(opts, state, list);
-        }
+        sdrtrunk_json_walk_member(opts, state, &ctx, &m, shape, list);
     }
     s_sdrtrunk_per_call_off = 0;
 

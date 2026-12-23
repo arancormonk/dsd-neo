@@ -24,7 +24,6 @@
 #include <pulse/thread-mainloop.h>
 #include <pulse/timeval.h>
 #include <sched.h>
-#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -1221,10 +1220,11 @@ test_pulse_sync_drain_gives_up_on_a_stalled_device(void) {
     assert(g_pa_simple_free_calls == frees + 1);
     assert(g_pa_simple_drain_calls == 1);
     (void)pthread_mutex_unlock(&g_stall_mu);
-    while (atomic_load(&g_pulse_drain_abandoned)) {
+    /* The thread allows the next drain just after it frees the stream. */
+    while (dsd_audio_drain(next) != 0) {
+        assert(strstr(dsd_audio_get_error(), "skipped") != NULL);
         (void)sched_yield();
     }
-    assert(dsd_audio_drain(next) == 0);
     dsd_audio_close(next);
     g_real_sync = 0;
 }
