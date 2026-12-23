@@ -8,6 +8,7 @@
 #include <assert.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
+#include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/p25p2_playout.h>
@@ -242,7 +243,7 @@ watchdog_event_history(dsd_opts* opts, dsd_state* state, uint8_t slot) {
 
 void
 // NOLINTNEXTLINE(misc-use-internal-linkage)
-watchdog_event_current(dsd_opts* opts, dsd_state* state, uint8_t slot) {
+watchdog_event_current(const dsd_opts* opts, dsd_state* state, uint8_t slot) {
     (void)opts;
     (void)state;
     (void)slot;
@@ -295,6 +296,18 @@ dsd_event_emit_call_notice_nonfinalizing(dsd_opts* opts, dsd_state* state, uint8
     (void)slot;
     (void)call;
     (void)detail;
+    return 0;
+}
+
+int
+dsd_event_enrich_alias_ex(const dsd_opts* opts, dsd_state* state, uint8_t slot, int protocol, uint64_t epoch,
+                          const char* alias) {
+    (void)opts;
+    (void)state;
+    (void)slot;
+    (void)protocol;
+    (void)epoch;
+    (void)alias;
     return 0;
 }
 

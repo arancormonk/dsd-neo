@@ -1863,8 +1863,8 @@ test_live_position_home_changes(void) {
         }
     }
 
-    /* The home a call holds can be an earlier talker's: a roaming radio named by its home alone opens the call, then a
-       MAC_PTT or a grant repeat names SRC_A on it. SRC_A's position stays when a voice user names SRC_A, with or without a
+    /* A roaming radio named by its home alone opens the call, then a MAC_PTT or a grant repeat names SRC_A on it, which
+       takes the roaming radio's home away. SRC_A's position stays when a voice user names SRC_A, with or without a
        home of its own, and goes when the roaming radio is named again. */
     static const struct {
         const char* tag;
@@ -1894,7 +1894,7 @@ test_live_position_home_changes(void) {
         dsd_call_snapshot call;
         expect_true("held home: the same call names the address",
                     dsd_call_state_get(held.st, 0U, &call) > 0 && call.epoch == epoch && call.ota_source_id == SRC_A
-                        && call.source_home.valid == 1U && call.source_home.source == 0U);
+                        && call.source_home.valid == 0U && call.source_home.withdrawn == 1U);
         send_gps(&held, 0);
         char tag[160];
         DSD_SNPRINTF(tag, sizeof tag, "held home (%s), then %s", by_grant ? "grant" : "ptt", after[a].tag);

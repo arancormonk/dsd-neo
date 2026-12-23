@@ -239,6 +239,18 @@ p25p2_xcch_emit_active(dsd_opts* opts, dsd_state* state, int type, int span, int
     return p25_sm_emit_active(opts, state, slot);
 }
 
+/* The working address @p source a MAC_PTT named, once the call it started or continued on @p slot holds it: a home,
+ * with its alias, that an earlier talker left on that call goes, as when a voice user names the address and no home
+ * (p25p2_note_voice_home()). A PTT that names no radio leaves them. */
+static void
+p25p2_xcch_note_ptt_address(const dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t source) {
+    dsd_call_snapshot call;
+    if (p25_source_id_is_subscriber(source) && dsd_call_state_get(state, slot, &call) > 0
+        && call.phase == DSD_CALL_PHASE_ACTIVE && call.ota_source_id == (uint64_t)source) {
+        p25p2_note_voice_home(opts, state, slot, source, NULL);
+    }
+}
+
 /* MAC_PTT: the group address field and the source, with the raw octets that coalesce SACCH/FACCH retransmissions. The
  * call it started or continued is the slot's own transmission, whose group it proves (issue #903); group address 0
  * names an individual call (TIA-102.BBAC §7.3.1). */
@@ -252,6 +264,9 @@ p25p2_xcch_emit_ptt(dsd_opts* opts, dsd_state* state, uint8_t slot, const unsign
     ev.observed_m = observed_m;
     ev.facch = facch ? 1 : 0;
     const int accepted = p25p2_xcch_emit_checked_voice_start(opts, state, &ev);
+    if (accepted) {
+        p25p2_xcch_note_ptt_address(opts, state, slot, (uint32_t)ev.src);
+    }
     if (accepted && tg > 0) {
         p25p2_heard_tg_ptt(opts, state, slot, (uint32_t)tg);
     }

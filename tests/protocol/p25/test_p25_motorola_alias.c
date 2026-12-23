@@ -26,7 +26,11 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/protocol/p25/p25_crc.h>
+#include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
+#include <dsd-neo/protocol/p25/p25_xcch.h>
+#include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -847,6 +851,345 @@ test_held_call_keeps_its_names(void) {
     fixture_close(&f);
 }
 
+/* ---- A home and an alias an earlier talker left on the call ------------------------------------------------- */
+
+enum {
+    HOME_TG = 0x1234,
+    HOME_RADIO = 3001,      /* a local radio's working address */
+    HOME_UNIT = 1234567,    /* a roaming radio's unit ID on its home system */
+    HOME_CHANNEL = 0x100A,  /* iden 1, TDMA: voice slot 0 */
+    HOME_CHANNEL_2 = 0x100B /* voice slot 1 */
+};
+
+#define HOME_WACN 0xABCDEU
+#define HOME_SYS  0x2A7U
+
+static dsd_trunk_tune_result
+tune_ok(dsd_opts* opts, dsd_state* state, long int freq, int ted_sps, uint64_t request_id) {
+    (void)ted_sps;
+    (void)request_id;
+    if (freq <= 0) {
+        return DSD_TRUNK_TUNE_RESULT_FAILED;
+    }
+    opts->trunk_is_tuned = 1;
+    state->p25_vc_freq[0] = state->p25_vc_freq[1] = freq;
+    state->trunk_vc_freq[0] = state->trunk_vc_freq[1] = freq;
+    return DSD_TRUNK_TUNE_RESULT_OK;
+}
+
+static dsd_trunk_tune_result
+return_ok(dsd_opts* opts, dsd_state* state, uint64_t request_id) {
+    (void)state;
+    (void)request_id;
+    opts->trunk_is_tuned = 0;
+    return DSD_TRUNK_TUNE_RESULT_OK;
+}
+
+/* Trunking on, on the control channel of a two-slot system. */
+static void
+trunked_fixture_open(fixture* f) {
+    enum { CC_HZ = 851000000 };
+
+    fixture_open(f);
+    dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){
+        .tune_to_freq_request = tune_ok, .tune_to_cc_request = tune_ok, .return_to_cc_request = return_ok});
+    f->opts->trunk_enable = 1;
+    f->opts->trunk_hangtime = 2.0f;
+    f->opts->trunk_tune_group_calls = 1;
+    f->opts->trunk_tune_enc_calls = 1;
+    f->st->p25_cc_freq = CC_HZ;
+    f->st->trunk_cc_freq = CC_HZ;
+    f->st->synctype = DSD_SYNC_P25P2_POS;
+    f->st->lastsynctype = DSD_SYNC_P25P2_POS;
+    f->st->p25_chan_iden = 1;
+    f->st->p25_iden_tdma[1].base_freq = CC_HZ / 5;
+    f->st->p25_iden_tdma[1].chan_type = 3;
+    f->st->p25_iden_tdma[1].chan_spac = 100;
+    f->st->p25_iden_tdma[1].trust = 2;
+    f->st->p25_iden_tdma[1].populated = 1;
+    f->st->p25_chan_tdma_explicit[1] = 2;
+    f->st->p2_wacn = 0xBEE00;
+    f->st->p2_sysid = 0x1A2;
+    f->st->p2_cc = 0x293;
+    p25_sm_init_ctx(p25_sm_get_ctx(), f->opts, f->st);
+}
+
+static void
+trunked_fixture_close(fixture* f) {
+    p25_sm_init_ctx(p25_sm_get_ctx(), f->opts, f->st);
+    dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
+    fixture_close(f);
+}
+
+/* Group Voice Channel Grant (0x40) of @p tg by @p src on @p channel, its MAC's CRC @p crc_ok. */
+static void
+home_grant(fixture* f, int channel, uint32_t tg, uint32_t src, int crc_ok) {
+    uint8_t bits[72] = {0};
+    set_bits(bits, 0, 8, 0x40U);
+    set_bits(bits, 16, 16, (uint32_t)channel);
+    set_bits(bits, 32, 16, tg);
+    set_bits(bits, 48, 24, src);
+    p2_send_bits(f->opts, f->st, 0, bits, 9U, crc_ok);
+}
+
+/* A FACCH MAC PDU on @p slot (MAC octets 0-17) with a valid CRC-12, or a wrong one. */
+static void
+send_facch(fixture* f, int slot, const uint8_t mac[18], int crc_ok) {
+    int payload[156] = {0};
+    for (int i = 0; i < 144; i++) {
+        payload[i] = (mac[i / 8] >> (7 - (i % 8))) & 1;
+    }
+    for (int crc = 0; crc < 4096; crc++) {
+        for (int i = 0; i < 12; i++) {
+            payload[144 + i] = (crc >> (11 - i)) & 1;
+        }
+        if (crc12_xb_bridge(payload, 144) == 0) {
+            break;
+        }
+    }
+    payload[155] ^= crc_ok ? 0 : 1;
+    f->st->currentslot = slot;
+    process_FACCH_MAC_PDU(f->opts, f->st, payload);
+    f->st->currentslot = 0;
+}
+
+static void
+home_ptt(fixture* f, int slot, uint32_t src, int crc_ok) {
+    const uint8_t mac[18] = {[0] = 0x20,          [13] = (uint8_t)(src >> 16),    [14] = (uint8_t)(src >> 8),
+                             [15] = (uint8_t)src, [16] = (uint8_t)(HOME_TG >> 8), [17] = (uint8_t)(HOME_TG & 0xFF)};
+    send_facch(f, slot, mac, crc_ok);
+}
+
+/* MAC_ACTIVE with an extended Group Voice Channel User (0x21): the working address @p src (0: named by its home alone)
+ * and the roaming radio's home. */
+static void
+home_voice_user(fixture* f, int slot, uint32_t src) {
+    const uint8_t mac[18] = {0x80,
+                             0x21,
+                             0x00,
+                             (uint8_t)(HOME_TG >> 8),
+                             (uint8_t)(HOME_TG & 0xFF),
+                             (uint8_t)(src >> 16),
+                             (uint8_t)(src >> 8),
+                             (uint8_t)src,
+                             (uint8_t)(HOME_WACN >> 12),
+                             (uint8_t)((HOME_WACN >> 4) & 0xFFU),
+                             (uint8_t)(((HOME_WACN & 0x0FU) << 4) | (HOME_SYS >> 8)),
+                             (uint8_t)(HOME_SYS & 0xFFU),
+                             (uint8_t)(HOME_UNIT >> 16),
+                             (uint8_t)((HOME_UNIT >> 8) & 0xFF),
+                             (uint8_t)(HOME_UNIT & 0xFF)};
+    send_facch(f, slot, mac, 1);
+}
+
+/* What slot @p slot's call and its row say of the talker. */
+typedef struct {
+    uint64_t epoch;
+    uint32_t source;
+    int home;
+    int live_alias; /* the terminal's line: the alias published for this call */
+    int row_alias;
+} home_view;
+
+static home_view
+home_view_of(const fixture* f, int slot) {
+    home_view v = {0};
+    dsd_call_snapshot call;
+    if (dsd_call_state_get(f->st, (uint8_t)slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE) {
+        v.epoch = call.epoch;
+        v.source = (uint32_t)call.ota_source_id;
+        v.home = call.source_home.valid != 0U;
+        v.live_alias =
+            f->st->generic_talker_alias_epoch[slot] == call.epoch && f->st->generic_talker_alias[slot][0] != '\0';
+    }
+    v.row_alias = history_has_alias(f->st, (uint8_t)slot, "ROAMER1");
+    return v;
+}
+
+/* A roaming radio named by its home alone opens slot @p slot's call, and its alias is shown on it. */
+static home_view
+open_roamers_call(fixture* f, int slot) {
+    home_grant(f, slot ? HOME_CHANNEL_2 : HOME_CHANNEL, HOME_TG, 0U, 1);
+    home_voice_user(f, slot, 0U);
+    p2_send_harris(f->opts, f->st, slot ^ 1, "ROAMER1", 1);
+    const home_view v = home_view_of(f, slot);
+    expect_true("roamer: its call, home and alias", v.epoch != 0U && v.home && v.live_alias && v.row_alias);
+    return v;
+}
+
+/* A MAC_PTT or a grant repeat that names a radio by its working address on the open call of a roaming radio named by
+ * its home alone: another radio talks, as when a voice user names it so. The roamer's home and alias leave the call and its
+ * row, a Motorola alias naming the roamer's SUID no longer lands on it, and the new radio's own one does. */
+static void
+test_address_ends_an_earlier_radios_home(void) {
+    alias_record roamers;
+    alias_record radios;
+    uint16_t units[2] = {'R', '1'};
+    build_record_units(&roamers, HOME_WACN, HOME_SYS, HOME_UNIT, units, 2U);
+    build_record_ascii(&radios, HOME_RADIO, "OWN");
+    for (int k = 0; k < 4; k++) {
+        const int by_grant = k & 1;
+        const int slot = k >> 1;
+        const char* tag = by_grant ? "grant repeat" : "MAC_PTT";
+        char label[128];
+        fixture f;
+        trunked_fixture_open(&f);
+        const home_view before = open_roamers_call(&f, slot);
+        if (by_grant) {
+            home_grant(&f, slot ? HOME_CHANNEL_2 : HOME_CHANNEL, HOME_TG, HOME_RADIO, 1);
+        } else {
+            home_ptt(&f, slot, HOME_RADIO, 1);
+        }
+        const home_view after = home_view_of(&f, slot);
+        DSD_SNPRINTF(label, sizeof label, "%s, slot %d: the call goes on with the address", tag, slot);
+        expect_true(label, after.epoch == before.epoch && after.source == HOME_RADIO);
+        DSD_SNPRINTF(label, sizeof label, "%s, slot %d: the roamer's home goes", tag, slot);
+        expect_true(label, !after.home);
+        DSD_SNPRINTF(label, sizeof label, "%s, slot %d: the roamer's alias leaves the live line", tag, slot);
+        expect_true(label, !after.live_alias);
+        DSD_SNPRINTF(label, sizeof label, "%s, slot %d: the roamer's alias leaves the row", tag, slot);
+        expect_true(label, !after.row_alias);
+        p2_send_record(f.opts, f.st, slot ^ 1, &roamers, 0x1U);
+        DSD_SNPRINTF(label, sizeof label, "%s, slot %d: an alias naming the roamer does not land", tag, slot);
+        expect_true(label, !history_has_alias(f.st, (uint8_t)slot, "R1;"));
+        p2_send_record(f.opts, f.st, slot ^ 1, &radios, 0x2U);
+        DSD_SNPRINTF(label, sizeof label, "%s, slot %d: the radio's own alias lands and is learned", tag, slot);
+        expect_true(label, history_has_alias(f.st, (uint8_t)slot, "OWN;") && policy_name_is(f.st, HOME_RADIO, "OWN"));
+        trunked_fixture_close(&f);
+    }
+}
+
+/* What must leave a home and its alias on the call: a MAC_PTT or a grant repeat naming the radio the home was named
+ * with, one naming no radio, one whose check failed, and a grant repeat of the talker the assignment already had, which
+ * says nothing new (a roaming radio granted by its address, then named by its home alone). The other slot's call is
+ * another transmission. */
+static void
+test_home_kept_without_another_radio(void) {
+    static const struct {
+        const char* tag;
+        uint32_t grant_src;   /* the grant that opened the assignment */
+        uint32_t home_src;    /* the address the home is named with */
+        uint32_t message_src; /* what the message names */
+        int by_grant, slot, crc_ok;
+    } cases[] = {
+        {"the same radio's MAC_PTT", 0U, HOME_RADIO, HOME_RADIO, 0, 0, 1},
+        {"the same radio's grant repeat", 0U, HOME_RADIO, HOME_RADIO, 1, 0, 1},
+        {"a MAC_PTT with no source", 0U, 0U, 0U, 0, 0, 1},
+        {"a grant repeat with no source", 0U, 0U, 0U, 1, 0, 1},
+        {"a MAC_PTT that failed its CRC", 0U, 0U, HOME_RADIO, 0, 0, 0},
+        {"a grant repeat that failed its CRC", 0U, 0U, HOME_RADIO, 1, 0, 0},
+        {"a repeat of the assignment's own talker", HOME_RADIO, 0U, HOME_RADIO, 1, 0, 1},
+        {"the other slot's MAC_PTT", 0U, 0U, HOME_RADIO, 0, 1, 1},
+        {"the other slot's grant", 0U, 0U, HOME_RADIO, 1, 1, 1},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        fixture f;
+        trunked_fixture_open(&f);
+        f.opts->aggressive_framesync = 0; /* -F: a grant whose CRC failed is still followed */
+        home_grant(&f, HOME_CHANNEL, HOME_TG, cases[i].grant_src, 1);
+        home_voice_user(&f, 0, cases[i].home_src);
+        p2_send_harris(f.opts, f.st, 1, "ROAMER1", 1);
+        const home_view before = home_view_of(&f, 0);
+        expect_true("kept: before", before.epoch != 0U && before.home && before.live_alias && before.row_alias);
+        if (cases[i].by_grant) {
+            home_grant(&f, cases[i].slot ? HOME_CHANNEL_2 : HOME_CHANNEL, HOME_TG + cases[i].slot, cases[i].message_src,
+                       cases[i].crc_ok);
+        } else {
+            home_ptt(&f, cases[i].slot, cases[i].message_src, cases[i].crc_ok);
+        }
+        const home_view after = home_view_of(&f, 0);
+        char label[160];
+        DSD_SNPRINTF(label, sizeof label, "%s: the same call", cases[i].tag);
+        expect_true(label, after.epoch == before.epoch);
+        DSD_SNPRINTF(label, sizeof label, "%s: the home stays", cases[i].tag);
+        expect_true(label, after.home);
+        DSD_SNPRINTF(label, sizeof label, "%s: the row's alias stays", cases[i].tag);
+        expect_true(label, after.row_alias);
+        /* A MAC_PTT the slot takes starts its media again, which blanks the live line until the alias repeats. */
+        if (cases[i].by_grant || cases[i].slot != 0 || !cases[i].crc_ok) {
+            DSD_SNPRINTF(label, sizeof label, "%s: the live alias stays", cases[i].tag);
+            expect_true(label, after.live_alias);
+        }
+        trunked_fixture_close(&f);
+    }
+}
+
+/* A MAC_PTT naming the address the call already names, after a roaming radio was named by its home alone on it: that
+ * radio talks again, as when a voice user names it. And a grant repeat heard before the slot's voice start names the
+ * talker the start then gives the call. */
+static void
+test_address_named_again_or_before_the_start(void) {
+    fixture f;
+    trunked_fixture_open(&f);
+    home_grant(&f, HOME_CHANNEL, HOME_TG, HOME_RADIO, 1);
+    home_ptt(&f, 0, HOME_RADIO, 1);
+    home_voice_user(&f, 0, 0U);
+    p2_send_harris(f.opts, f.st, 1, "ROAMER1", 1);
+    home_view v = home_view_of(&f, 0);
+    expect_true("named again: the roamer's home on the call", v.source == HOME_RADIO && v.home && v.row_alias);
+    home_ptt(&f, 0, HOME_RADIO, 1);
+    v = home_view_of(&f, 0);
+    expect_true("named again: the home and alias go",
+                v.source == HOME_RADIO && !v.home && !v.live_alias && !v.row_alias);
+    trunked_fixture_close(&f);
+
+    trunked_fixture_open(&f);
+    home_grant(&f, HOME_CHANNEL, HOME_TG, 0U, 1);
+    /* On SACCH the voice user opens the call; the trunk state machine has heard no voice start. */
+    uint8_t bits[112] = {0};
+    set_bits(bits, 0, 8, 0x21U);
+    set_bits(bits, 16, 16, HOME_TG);
+    set_bits(bits, 56, 20, HOME_WACN);
+    set_bits(bits, 76, 12, HOME_SYS);
+    set_bits(bits, 88, 24, HOME_UNIT);
+    p2_send_bits(f.opts, f.st, 1, bits, 14U, 1);
+    p2_send_harris(f.opts, f.st, 1, "ROAMER1", 1);
+    home_grant(&f, HOME_CHANNEL, HOME_TG, HOME_RADIO, 1);
+    const uint8_t active[18] = {0x80};
+    send_facch(&f, 0, active, 1);
+    v = home_view_of(&f, 0);
+    expect_true("before the start: the start names the granted radio", v.source == HOME_RADIO);
+    expect_true("before the start: the home and alias go", !v.home && !v.live_alias && !v.row_alias);
+    trunked_fixture_close(&f);
+}
+
+/* Phase 1 names no home on a call, and nothing there takes one away: on a followed Phase 1 call that names no radio, a
+ * grant repeat that names one keeps the alias, and even a home put on the call by hand. */
+static void
+test_phase1_grant_repeat_leaves_the_alias(void) {
+    enum { CHANNEL = 0x200A };
+
+    fixture f;
+    trunked_fixture_open(&f);
+    f.st->synctype = DSD_SYNC_P25P1_POS;
+    f.st->lastsynctype = DSD_SYNC_P25P1_POS;
+    f.st->p25_iden_fdma[2].base_freq = f.st->p25_iden_tdma[1].base_freq;
+    f.st->p25_iden_fdma[2].chan_type = 1;
+    f.st->p25_iden_fdma[2].chan_spac = 100;
+    f.st->p25_iden_fdma[2].trust = 2;
+    f.st->p25_iden_fdma[2].populated = 1;
+    f.st->p25_chan_tdma_explicit[2] = 1;
+    home_grant(&f, CHANNEL, HOME_TG, 0U, 1);
+    uint8_t lcw[72] = {0};
+    set_bits(lcw, 32, 16, HOME_TG);
+    p25_lcw(f.opts, f.st, lcw, 0);
+    dsd_call_snapshot call;
+    expect_true("phase 1: the call opens", dsd_call_state_get(f.st, 0U, &call) > 0
+                                               && call.phase == DSD_CALL_PHASE_ACTIVE
+                                               && DSD_SYNC_IS_P25P1(call.protocol) && call.ota_source_id == 0U);
+    const uint64_t epoch = call.epoch;
+    dsd_event_sync_slot(f.opts, f.st, 0U);
+    const dsd_call_source_home home = {.wacn = HOME_WACN, .sysid = HOME_SYS, .unit = HOME_UNIT, .valid = 1U};
+    (void)dsd_call_state_note_source_home(f.st, 0U, DSD_SYNC_P25P1_POS, &home, NULL);
+    (void)dsd_event_enrich_alias_ex(f.opts, f.st, 0U, DSD_SYNC_P25P1_POS, epoch, "ROAMER1");
+    home_grant(&f, CHANNEL, HOME_TG, HOME_RADIO, 1);
+    const home_view v = home_view_of(&f, 0);
+    expect_true("phase 1: the repeat names the radio on the same call", v.epoch == epoch && v.source == HOME_RADIO);
+    expect_true("phase 1: nothing is withdrawn", v.home && v.live_alias && v.row_alias);
+    trunked_fixture_close(&f);
+}
+
 int
 main(void) {
     test_phase2_sacch_alias_uses_voice_slot();
@@ -863,6 +1206,10 @@ main(void) {
     test_late_alias_keeps_imported_names();
     test_late_alias_renames_a_learned_name();
     test_held_call_keeps_its_names();
+    test_address_ends_an_earlier_radios_home();
+    test_home_kept_without_another_radio();
+    test_address_named_again_or_before_the_start();
+    test_phase1_grant_repeat_leaves_the_alias();
     if (g_fail) {
         return 1;
     }
