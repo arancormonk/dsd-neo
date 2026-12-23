@@ -8,10 +8,12 @@
  *
  * A position an L3Harris or Motorola link control or MAC carried belongs to the call and the radio it was sent on. Its
  * text is kept in dsd_state::p25_live_position with the call, the talker and the reception it was published under, and
- * shows only while the slot still holds that call with that talker (dsd_live_position_text()). A path that opens another
- * call, or gives the call another working address, so hides it with no clear of its own; a Phase 2 voice user naming a
- * home that is not shown to be the sender's clears it (p25p2_voice_home.h). The history row, the location file and
- * the position feed have rules of their own (<dsd-neo/core/events.h>, <dsd-neo/core/position.h>).
+ * shows only while the slot still holds that call with that talker (dsd_live_position_text()). A path that opens
+ * another call, or gives the call another working address, so hides it with no clear of its own. A message that
+ * withdraws the talker while the call keeps the address clears it (p25_sm_withdraw_call_source(), a special address),
+ * and so does a Phase 2 voice user naming a home that is not shown to be the sender's (p25p2_voice_home.h). The history
+ * row, the location file and the position feed have rules of their own (<dsd-neo/core/events.h>,
+ * <dsd-neo/core/position.h>).
  */
 
 #ifndef DSD_NEO_INCLUDE_DSD_NEO_CORE_P25_LIVE_POSITION_H_
@@ -32,7 +34,8 @@ struct dsd_gps_report_ctx;
 typedef struct dsd_p25_live_position {
     uint64_t call_epoch; /**< the call it was sent on (dsd_call_snapshot::epoch); 0 = none held */
     uint64_t rx_gen;     /**< the reception generation at publication (dsd_state_reception_generation()) */
-    /* The call's talker at publication. Its home SUID is not kept: the one the call holds may be an earlier talker's. */
+    /* The call's talker at publication. Its home SUID is not kept: the one the call holds may be an earlier
+       talker's. */
     uint64_t source;        /**< dsd_call_snapshot::ota_source_id; 0 = the call named none */
     uint8_t source_doubted; /**< dsd_call_snapshot::source_doubted */
     char text[128];

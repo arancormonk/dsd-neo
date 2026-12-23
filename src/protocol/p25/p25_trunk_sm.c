@@ -11,6 +11,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/p25_patch_policy.h>
 #include <dsd-neo/core/p25p2_playout.h>
 #include <dsd-neo/core/position_attribution.h>
@@ -1928,6 +1929,7 @@ typedef struct {
     uint8_t kind;               // dsd_call_kind; DSD_CALL_KIND_UNKNOWN: not named
     uint8_t checked;            // P25_SM_IDENTITY_CHECKED_* verdicts of the message
     uint8_t source_placeholder; // 1: the source field named no local radio (a special address, or source_nonlocal)
+    uint8_t home_alone;         // 1: source 0 in a message that named the talker by its home SUID alone
 } p25_sm_identity_claim;
 
 /* A source field naming a special address: present, but no radio (p25_source_id_is_subscriber()). */
@@ -2018,6 +2020,7 @@ p25_sm_event_claim(const p25_sm_event_t* ev) {
         .kind = (uint8_t)(ev->is_group ? DSD_CALL_KIND_GROUP_VOICE : DSD_CALL_KIND_PRIVATE_VOICE),
         .checked = p25_sm_event_verdicts(ev),
         .source_placeholder = (uint8_t)(p25_source_id_is_placeholder(ev->src) || ev->source_nonlocal),
+        .home_alone = (uint8_t)(ev->source_nonlocal && ev->src == 0),
     };
     return claim;
 }
@@ -2130,6 +2133,20 @@ p25_slot_note_voice_user(p25_sm_slot_ctx_t* slot_ctx, const dsd_state* state, co
     slot_ctx->identity_checked &= 0xFEU /* ~P25_SM_IDENTITY_CHECKED_SOURCE */;
 }
 
+/* A message naming @p claim that withdraws the talker of slot @p slot's call @p call (a placeholder in its source
+ * field) takes the talker's live position off the line: the call may keep its address for display, but someone else
+ * talks. Not one that named the talker by its home alone when that home was named with the call's own address: the same
+ * radio. */
+static void
+p25_sm_withdraw_live_position(dsd_state* state, int slot, const p25_sm_identity_claim* claim,
+                              const dsd_call_snapshot* call) {
+    const int same_radio = claim->home_alone && call->source_home.valid != 0U && call->ota_source_id != 0U
+                           && (uint64_t)call->source_home.source == call->ota_source_id;
+    if (claim->source_placeholder && !same_radio) {
+        dsd_p25_live_position_clear(&state->p25_live_position[slot]);
+    }
+}
+
 /* Brings the record @p rec of the slot's canonical call up to date after a message naming @p claim. The record takes
  * the call's current source, target and kind, its epoch and protocol, and the reception generation; a field keeps its
  * flag only within the same epoch, under the same reception generation and with the same value (the source's not past
@@ -2140,6 +2157,9 @@ p25_sm_merge_published_identity(p25_sm_published_identity* rec, dsd_state* state
                                 const p25_sm_identity_claim* claim) {
     dsd_call_snapshot call;
     const int call_held = dsd_call_state_get(state, (uint8_t)slot, &call) > 0;
+    if (call_held) {
+        p25_sm_withdraw_live_position(state, slot, claim, &call);
+    }
     if (!call_held || call.phase != DSD_CALL_PHASE_ACTIVE || call.ota_source_id > UINT32_MAX
         || call.ota_target_id > UINT32_MAX) {
         DSD_MEMSET(rec, 0, sizeof(*rec));
@@ -5046,6 +5066,8 @@ typedef struct {
     int identity_recovery;
     // The decoded message's source field held a special address: whatever talker the call keeps, it is not checked.
     int source_placeholder;
+    // It named the talker by its home SUID alone (p25_sm_identity_claim::home_alone).
+    int home_alone;
 } p25_voice_start_changes_t;
 
 static int
@@ -5172,6 +5194,7 @@ p25_voice_start_classify_changes(const p25_sm_ctx_t* ctx, const dsd_state* state
     changes.ptt_evidence = p25_voice_start_is_p2_ptt(ctx, input);
     changes.source_placeholder =
         input->identity_valid ? (int)(p25_source_id_is_placeholder(input->src) || input->source_nonlocal) : 0;
+    changes.home_alone = input->identity_valid ? (int)p25_sm_event_claim(input).home_alone : 0;
     // An ACTIVE-driven start may always fold into the epoch the
     // traffic-channel observation of the same transmission just began. A PTT
     // may do the same only for an epoch no PTT has claimed yet; identity and
@@ -5320,7 +5343,9 @@ static void
 p25_voice_start_withdraw_placeholder_source(p25_sm_slot_ctx_t* slot_ctx, dsd_state* state, int slot,
                                             const p25_voice_start_changes_t* changes) {
     if (changes->source_placeholder) {
-        const p25_sm_identity_claim withdraw = {.kind = (uint8_t)DSD_CALL_KIND_UNKNOWN, .source_placeholder = 1U};
+        const p25_sm_identity_claim withdraw = {.kind = (uint8_t)DSD_CALL_KIND_UNKNOWN,
+                                                .source_placeholder = 1U,
+                                                .home_alone = (uint8_t)(changes->home_alone != 0)};
         p25_sm_merge_published_identity(&slot_ctx->published, state, slot, &withdraw);
     }
 }
@@ -8921,6 +8946,7 @@ p25_sm_note_call_identity(dsd_state* state, int slot, uint32_t source, uint32_t 
         .kind = (uint8_t)(is_group ? DSD_CALL_KIND_GROUP_VOICE : DSD_CALL_KIND_PRIVATE_VOICE),
         .checked = p25_sm_event_verdicts(&ev),
         .source_placeholder = (uint8_t)(p25_source_id_is_placeholder(ev.src) || ev.source_nonlocal),
+        .home_alone = (uint8_t)(ev.source_nonlocal && source == 0U),
     };
     p25_sm_slot_ctx_t* slot_ctx = &p25_sm_get_ctx()->slots[slot];
     p25_sm_merge_published_identity(&slot_ctx->published, state, slot, &claim);

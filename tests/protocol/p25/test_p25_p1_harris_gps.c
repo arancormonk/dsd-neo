@@ -1215,6 +1215,11 @@ test_live_position_follows_the_talker(void) {
         {"omitted source, soft", 0x00, 0x00, 0U, 0, 1, 0, 1},
         {"another radio", 0x00, 0x00, SRC_B, 0, 0, 0, 0},
         {"another radio on an assignment", 0x00, 0x00, SRC_B, 0, 0, 1, 0},
+        {"another radio, soft", 0x00, 0x00, SRC_B, 0, 1, 0, 0},
+        {"another radio, soft, on an assignment", 0x00, 0x00, SRC_B, 0, 1, 1, 0},
+        {"special address", 0x00, 0x00, 0xFFFFFDU, 0, 0, 0, 0},
+        {"special address on an assignment", 0x00, 0x00, 0xFFFFFDU, 0, 0, 1, 0},
+        {"special address, soft", 0x00, 0x00, 0xFFFFFDU, 0, 1, 1, 0},
         {"checked source 0: another call", 0x00, 0x00, 0U, 0, 0, 0, 0},
         {"the number as another system's radio", 0x00, 0x00, SRC_A, 1, 0, 0, 0},
     };

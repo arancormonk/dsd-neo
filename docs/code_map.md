@@ -4334,13 +4334,16 @@ suite runs under this compiler.
   `dmr_embedded_gps`, so a LIP packet's text never stands beside a P25 call. Another call or working address thus hides
   the text with no clear of its own; an HDU, `p25_lcw_doubt_talker()`, MAC_END_PTT and a carrier loss clear it. A Phase
   2 voice user naming a home clears it too, unless the home is bound to the address the call names and that address had
-  no other (`p25p2_note_voice_home()`). The reception is compared only when the live state is published
-  (`ui_snapshot_drop_stale_positions()`), never on the consumer's copy: the counters behind the generation are in no
-  copy range. History rows, `-L` and the position feed do not read it. Decided limits: a position nobody checked the
-  sender of, on a call that names a radio (a roaming one named by its home alone included), is in the log and history
-  but not on the live line; an anonymous one goes when the call gains a talker; a call reacquired after a fade is a new
-  epoch and starts with none. Tests: `P25_P1_HARRIS_GPS`, `P25_P2_HARRIS_GPS`, `APP_CONTROL_SNAPSHOT_EVENT_HISTORY`,
-  `UI_NCURSES_PRINTER_HELPERS`, `P25_P1_HDU_HELPERS`.
+  no other (`p25p2_note_voice_home()`). So does any message that withdraws the talker while the call keeps its address
+  for display (`p25_sm_withdraw_live_position()`: a special address, a MAC_SIGNAL voice user of another talker), but not
+  a voice user naming the same radio by its home alone. A call that ends any other way than by MAC_END_PTT (a
+  terminator, a MAC Release, a lockout) keeps it until the slot's next call. The reception is compared only when the
+  live state is published (`ui_snapshot_drop_stale_positions()`), never on the consumer's copy: the counters behind the
+  generation are in no copy range. History rows, `-L` and the position feed do not read it. Decided limits: a position
+  nobody checked the sender of, on a call that names a radio (a roaming one named by its home alone included), is in the
+  log and history but not on the live line; an anonymous one goes when the call gains a talker; a call reacquired after
+  a fade is a new epoch and starts with none. Tests: `P25_P1_HARRIS_GPS`, `P25_P2_HARRIS_GPS`,
+  `APP_CONTROL_SNAPSHOT_EVENT_HISTORY`, `UI_NCURSES_PRINTER_HELPERS`, `P25_P1_HDU_HELPERS`.
 - Invariant (Motorola talker alias reassembly, `src/core/util/dsd_alias.c`, `<dsd-neo/core/embedded_alias.h>`): the
   MFID 0x90 alias (Phase 1 LCW 0x15/0x17, Phase 2 MAC 0x91/0x95) assembles in `dsd_state::p25_apx_alias_rx[slot]`
   (`p25_apx_alias_rx_state_t`), which owns its header copy, block bitmap and record store; it never touches the

@@ -30,6 +30,7 @@
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
 #include <dsd-neo/protocol/p25/p25_xcch.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1163,6 +1164,68 @@ test_address_named_again_or_before_the_start(void) {
     trunked_fixture_close(&f);
 }
 
+/* The same through the voice channel's other paths. With encrypted calls not followed the PTT and the grant repeat name the
+ * radio just as well. A MAC_SIGNAL voice user naming the radio describes the open call, so the roamer's home and alias go;
+ * one naming another radio than the call's only withdraws its talker, whose own home and alias stay beside its address.
+ * After a MAC Release inside a MAC_ACTIVE the next PTT opens a call with neither. */
+static void
+test_home_on_the_voice_channels_other_paths(void) {
+    for (int by_grant = 0; by_grant <= 1; by_grant++) {
+        fixture f;
+        trunked_fixture_open(&f);
+        f.opts->trunk_tune_enc_calls = 0;
+        const home_view before = open_roamers_call(&f, 0);
+        if (by_grant) {
+            home_grant(&f, HOME_CHANNEL, HOME_TG, HOME_RADIO, 1);
+        } else {
+            home_ptt(&f, 0, HOME_RADIO, 1);
+        }
+        const home_view v = home_view_of(&f, 0);
+        expect_true("encrypted calls not followed: the call names the radio",
+                    v.epoch == before.epoch && v.source == HOME_RADIO);
+        expect_true("encrypted calls not followed: the home and alias go", !v.home && !v.live_alias && !v.row_alias);
+        trunked_fixture_close(&f);
+    }
+
+    uint8_t user[56] = {0};
+    set_bits(user, 0, 8, 0x01U);
+    set_bits(user, 16, 16, HOME_TG);
+    set_bits(user, 32, 24, HOME_RADIO);
+    fixture f;
+    trunked_fixture_open(&f);
+    const home_view roamers = open_roamers_call(&f, 0);
+    p2_send_bits(f.opts, f.st, 1, user, 7U, 1);
+    home_view v = home_view_of(&f, 0);
+    expect_true("signal voice user: the call names the radio", v.epoch == roamers.epoch && v.source == HOME_RADIO);
+    expect_true("signal voice user: the home and alias go", !v.home && !v.live_alias && !v.row_alias);
+    trunked_fixture_close(&f);
+
+    trunked_fixture_open(&f);
+    home_grant(&f, HOME_CHANNEL, HOME_TG, 0U, 1);
+    home_voice_user(&f, 0, HOME_RADIO);
+    p2_send_harris(f.opts, f.st, 1, "ROAMER1", 1);
+    set_bits(user, 32, 24, HOME_RADIO + 1U);
+    p2_send_bits(f.opts, f.st, 1, user, 7U, 1);
+    v = home_view_of(&f, 0);
+    dsd_call_snapshot call;
+    expect_true("signal voice user of another radio: only the talker's verdict goes",
+                dsd_call_state_get(f.st, 0U, &call) > 0 && call.source_checked == 0U && v.source == HOME_RADIO && v.home
+                    && v.live_alias && v.row_alias);
+    trunked_fixture_close(&f);
+
+    trunked_fixture_open(&f);
+    const home_view ended = open_roamers_call(&f, 0);
+    f.st->p25_last_vc_tune_time_m = dsd_decode_now_mono_s(); /* inside the tune's grace: the carrier stays */
+    const uint8_t release[18] = {0x80, 0x31, 0x80, 0x00, 0x00, 0x01, 0x02, 0x93};
+    send_facch(&f, 0, release, 1);
+    expect_true("release: the roamer's call ended", home_view_of(&f, 0).epoch == 0U);
+    home_ptt(&f, 0, HOME_RADIO, 1);
+    v = home_view_of(&f, 0);
+    expect_true("release: the next call has neither home nor alias",
+                v.epoch != 0U && v.epoch != ended.epoch && v.source == HOME_RADIO && !v.home && !v.live_alias);
+    trunked_fixture_close(&f);
+}
+
 /* Phase 1 names no home on a call, and nothing there takes one away: on a followed Phase 1 call that names no radio, a
  * grant repeat that names one keeps the alias, and even a home put on the call by hand. */
 static void
@@ -1218,6 +1281,7 @@ main(void) {
     test_address_ends_an_earlier_radios_home();
     test_home_kept_without_another_radio();
     test_address_named_again_or_before_the_start();
+    test_home_on_the_voice_channels_other_paths();
     test_phase1_grant_repeat_leaves_the_alias();
     if (g_fail) {
         return 1;

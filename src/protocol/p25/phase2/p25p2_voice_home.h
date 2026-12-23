@@ -26,9 +26,9 @@ p25p2_drop_voice_alias(const dsd_opts* opts, dsd_state* state, int slot) {
 }
 
 /* Whether a slot's live position is still the talker's after a checked voice user named the home its call @p call now
- * holds (@p before: the call just before it; @p replaced: it held another home). It is when the home is named with the working
- * address the call names, the one the position was sent under, unless that address had another home: the same number,
- * another radio. A home named with no address, or with another, is not shown to be that radio's. */
+ * holds (@p before: the call just before it; @p replaced: it held another home). It is when the home is named with the
+ * working address the call names, the one the position was sent under, unless that address had another home: the same
+ * number, another radio. A home named with no address, or with another, is not shown to be that radio's. */
 static inline int
 p25p2_home_keeps_live_position(const dsd_call_snapshot* before, const dsd_call_snapshot* call, int replaced) {
     const uint64_t address = call->ota_source_id;
@@ -39,8 +39,8 @@ p25p2_home_keeps_live_position(const dsd_call_snapshot* before, const dsd_call_s
 }
 
 /* Records a checked voice user's identity on slot @p slot's open P25 call (display and alias matching only): an
- * extended voice user's home identity @p home (dsd_call_state_note_source_home(); @p home->source is the working address
- * it carried, 0 for none), or, with @p home NULL or naming no radio, the working address @p source alone
+ * extended voice user's home identity @p home (dsd_call_state_note_source_home(); @p home->source is the working
+ * address it carried, 0 for none), or, with @p home NULL or naming no radio, the working address @p source alone
  * (dsd_call_state_note_source_address()). When the home it records replaces another radio's on the same call (two
  * roaming radios with no working address and no end decoded between them), or the working address it names is not the
  * one the call's home was named with (a radio named by its home alone, then another by its working address), the alias
