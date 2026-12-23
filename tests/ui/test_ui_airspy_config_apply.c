@@ -407,7 +407,12 @@ test_config_apply(int failure) {
         seed_carrier_codes(state);
         DSD_MEMCPY(cmd->data, cfg, sizeof(*cfg));
         assert(apply_config_cmd(opts, state, cmd) == UI_CMD_APPLY_COMPLETED);
-        assert(test_creates == 2 && test_open_volume == 1);
+        assert(test_creates == 1 && opts->rtl_volume_multiplier == 1); /* read as each block plays: nothing reopens */
+        assert(carrier_codes_kept(state));
+        dsd_user_config_set_digital_resample(cfg, 2);
+        DSD_MEMCPY(cmd->data, cfg, sizeof(*cfg));
+        assert(apply_config_cmd(opts, state, cmd) == UI_CMD_APPLY_COMPLETED);
+        assert(test_creates == 2 && opts->digital_resample_mode == 2);
         assert(carrier_codes_kept(state)); /* reopened on the same carrier */
         cfg->rtl_sql = 0;
         DSD_MEMCPY(cmd->data, cfg, sizeof(*cfg));

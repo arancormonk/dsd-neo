@@ -736,6 +736,16 @@ dsd_engine_note_stream_source(dsd_opts* opts, dsd_state* state, int guard_held) 
     g_stream_source_guarded = guard_held;
 }
 
+int
+dsd_engine_manual_tune_unlanded(void) {
+    return 0;
+}
+
+int
+rtl_stream_tune_outstanding(void) {
+    return 0;
+}
+
 void
 dsd_engine_note_iq_stream_tetra(const dsd_opts* opts) {
     (void)opts;

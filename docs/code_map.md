@@ -6597,8 +6597,10 @@ suite runs under this compiler.
       (`dsd_user_config_set_digital_resample()`, as a Config > Load's retained `[input]` that names none), and the loader
       holds an empty value as "auto". A live apply (`dsd_stage_user_config_to_opts()`) whose `[input]` names no policy
       keeps the running one (`apply_input_config()`, its `live` flag), and the retained merge keeps it too, as every key
-      the patch does not name; a live apply naming another policy while a fixed-rate stream runs is refused whole
-      (`cfg_check_fixed_rate_resample()`, the IF audio input by its own rule). A refused `airspy_serial` (`airspy_invalid`, or a
+      the patch does not name; a live apply naming another policy restarts a running live radio on it
+      (`cfg_changes_open_settings()`, issue #1072), and is refused whole while a fixed-rate stream runs, unless the same
+      config puts a live radio in a replay's or raw I/Q stream's place (`cfg_check_fixed_rate_resample()`, the IF audio
+      input by its own rule). A refused `airspy_serial` (`airspy_invalid`, or a
       session's `airspy_config_error`) renders as the marker `":"` (`dsd_airspy_config_render_refused()`); the refusal goes
       with the serial in a merge (`merge_airspy()`, `airspy_serial_is_set`), so a patch naming a valid serial clears it.
       The loader holds the text keys of `user_config_whole_text_capacity()` (`config_user_loader.cpp`: the device
@@ -8277,7 +8279,8 @@ A manual tune stays out of that ledger (issue #671, `include/dsd-neo/engine/manu
 `src/engine/manual_tune_pending.c`). `io_control_set_freq_tagged()` tags each RTL leg with an ID from its own space
 (`RTL_STREAM_TUNE_ID_MANUAL_BIT`, bit 63, above any ledger ID). On `RTL_STREAM_TUNE_TIMEOUT` it hands the ID back, and
 the caller notes one pending record (`dsd_engine_manual_tune_note_pending()`; `svc_rtl_tune()` for the frequency entry,
-tap-to-tune and the Airspy live apply; `dsd_engine_manual_tune_note_rr_import()` for a RadioReference import's tune,
+tap-to-tune and the Airspy live apply; `request_manual_tune()` for a manual return or candidate whose caller follows
+no completion, issue #1072; `dsd_engine_manual_tune_note_rr_import()` for a RadioReference import's tune,
 kind `DSD_MANUAL_TUNE_RR_IMPORT`, issue #803; `dsd_engine_manual_tune_note_lcn_cycle()` for a Next or Previous walk's
 tune over a list without modes, kind `DSD_MANUAL_TUNE_LCN_CYCLE`, issue #644, with the row, the direction, whether the
 `-Y` scan owns the walk, the scan session and the list). A deferred tune has no ID and is never noted: the plain note
@@ -9412,10 +9415,12 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   applying anything: `svc_check_analog_bandwidth_for_rtl_bw()` at the `rtl_bw_khz` a hot restart stores (an unsupported
   one as the 48 kHz default, as at startup and as `--validate-config` warns; `cfg_reopen_rtl_bw_khz()`), when
   the `[input]` builds a live radio spec other than the running RTL-family input's (`cfg_radio_reopen()`), a SoapySDR
-  or Airspy one included, or reopens a running Airspy for a new sample rate, serial or DSP bandwidth
-  (`svc_airspy_settings_reopen()`): each runs at that bandwidth (issue #806), otherwise the check above. An Airspy
-  reopened for its monitor volume alone, which the stream copies only
-  when it opens, delivers the rate it runs now, so the running front end holds the width as when nothing reopens
+  or Airspy one included, reopens a running Airspy for a new sample rate, serial or DSP bandwidth
+  (`svc_airspy_settings_reopen()`), or opens a stopped Airspy for its own `[input]`: each runs at that bandwidth (issue #806), otherwise the check above. A radio
+  restarted on its channel, for a gain or for a setting it reads only when it opens (`cfg_changes_open_settings()`: the
+  digital resample policy or a SoapySDR device setting, which no spec carries; the monitor volume is no such setting, but
+  a new one beside a new frequency or native control reopens an Airspy, `cfg_airspy_volume_reopens()`),
+  delivers the rate it runs now, so the running front end holds the width as when nothing reopens
   (`CFG_REOPEN_AT_RUNNING_RATE`, issue #578), and holds it even where the config leaves it as it was: the reopened
   stream opens on the configured width, which a typed digital row on air leaves unused, and a DSP bandwidth lowered
   under that row can leave too wide. Since the stream a reopen starts runs the scan row on air again once the
@@ -9499,7 +9504,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   worked, posts the capture-stopped notice (`dsd_app_note_capture_stopped_at_restart()`), so the next drain's toast
   follows the command's own. A start that failed posts nothing: no stream restarted. A rollback reports the stop in its
   toast (`svc_rtl_restart_recovery_locked()` takes the capture the change found on, `capture_before`), and a command
-  with no rollback (RTL_RESTART, RTL_SET_GAIN) ends its "Failed:" toast with "; I/Q capture stopped". On
+  with no rollback (RTL_RESTART, RTL_SET_GAIN) ends its "Failed:" toast with "; I/Q capture stopped". A config
+  that restarts or reopens the running radio is refused whole while a tune is unanswered, whatever it names (issue
+  #1072, `cfg_check_no_tune_in_progress()`, asked before a scan scope is suspended): the stop
+  would drop the tune. `svc_tune_in_progress()` is any retune the receiver has not answered, whoever asked for it
+  (`rtl_stream_tune_outstanding()`, the controller's own request count), a correlated one in flight, or failed and not
+  rolled back yet (`dsd_trunk_tuning_pending_request()`), or a noted manual one still waited for, or whose failure the
+  poll has yet to take (`dsd_engine_manual_tune_unlanded()`; one that landed counts as answered though its record waits
+  for the poll). Tests: `UI_CONFIG_LIVE_RADIO`, `ENGINE_MANUAL_TUNE_PENDING`. On
   an input with fixed tuning (`dsd_opts_input_has_fixed_tuning()`), the gain, device index, bias tee, rtl_tcp
   autotune and auto-PPM services, the PPM commands (RTL_SET_PPM, PPM_DELTA) and the tuner autogain DSP toggle refuse
   with `DSD_ERR_NOT_SUPPORTED` and their "Unsupported" toasts before any option changes or any restart (issue #743 B2:
@@ -9596,7 +9608,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   stream refuses the row anyway fails as a failed start does, rolled back with `Config not
   applied: <why>`, rather than leave the decoder on the row's monitor over a front end on the configured settings. The
   rest of the config (output, trunking, logging, alerts, recording and DSP, an imported group list, the session
-  overrides it set) stays applied. The configured PPM never outlives a rollback: an RTL-SDR or rtl_tcp reopen
+  overrides it set) stays applied, but for a `DSD_NEO_AUTO_PPM` the config's own `auto_ppm` set where none stood, which
+  the input put back must not open with (issue #1072). The configured PPM never outlives a rollback: an RTL-SDR or rtl_tcp reopen
   opens with the request made before it, which the rollback puts back with the input, and the Airspy path requests it
   only once the reopened Airspy runs. With no stream running before the apply the config's input is still opened (the
   hot restart, or an Airspy source over a stopped Airspy through `svc_airspy_reopen_locked()` rather than the Airspy
@@ -14383,7 +14396,7 @@ Key public headers:
     TETRA on and off) and a config apply (`apply_cfg_replay_replan()`: `[mode]`, and an RTL-family `[input]`
     `rtl_bw_khz` for the replay it leaves running). A refused or failed mode switch's restore puts back everything the
     staged preset wrote (`decode_mode_restore_profile()`: the receive settings, the audio layout and the `[mode]`
-    extras). A config's gain restarts no replay (`apply_cfg_rtl_live_gain()`), so a config's one reopen is the
+    extras). A config's gain restarts no replay (`apply_cfg_rtl_same_channel_restart()`), so a config's one reopen is the
     re-plan's. Checks made before a change hold an analog width to the rate the replay will run at
     (`svc_replay_planned_rate_hz()` over `rtl_stream_replay_replan_check_request()`, then
     `svc_check_analog_bandwidth_at_rate()`): a config's preflight (`CFG_REOPEN_AT_REPLAY_RATE`), `RTL_SET_BW`
@@ -15022,7 +15035,9 @@ Notes:
     applied frequency; a parsed Airspy spec is already its device alone, `airspy[:serial=...]`, when a stream opens),
     so Explore starting on the last channel it tuned finds the floors already learned; every other field,
     and every other spec, counts as before, so a floor is never shared more widely than the spec text allows (a
-    different dongle at the same index still shares it). After the block it publishes the tracker's status
+    different dongle at the same index still shares it). A SoapySDR spec names only the device, so its profile (as the
+    device reads it), named gains, antenna, driver settings and hardware bandwidth join the hash (`squelch_device_key()`,
+    issue #1072): a restart for another policy keeps the floor, one for such a setting learns its own. After the block it publishes the tracker's status
     (`rtl_stream_get_squelch_status()`, which also counts the closed starts of new analog channels since the stream
     opened, how long the last one lasted and the analog monitor samples the latest one muted, and the analog monitor
     samples produced open with no dynamic squelch judging them, counted where each block is produced, issue #899). Tests: `IO_RTL_SQUELCH_PLUMBING`,

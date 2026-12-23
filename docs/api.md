@@ -933,6 +933,17 @@ avoids and call skips, as an import does.
   that fails (an output reconfigure, say) is reported as failed even when it
   also needs a restart.
 
+  A new `[input] digital_resample`, SoapySDR device setting or gain in force
+  restarts a running radio receiver on its channel, unless the `[input]` names
+  another radio input, which opens instead (see
+  [config-system.md](config-system.md)). `digital_resample` needs no source
+  beside it; a SoapySDR setting is read only beside `source = "soapy"`, which
+  restarts the running device when the `soapy_args` it names are that device's
+  and opens another one (the default, with none named) when they are not. While a tune is unanswered
+  a config that restarts or reopens the receiver is refused whole, with
+  nothing changed (`Config not applied: a tune is in progress; load it again`):
+  send it again.
+
   A config whose next start startup would refuse (a global `chan_csv` or
   `p25_bandplan_csv`, or `scanner = true` with trunking off, beside an enabled
   trunk scan, or a trunk scan without `targets_csv`) is refused whole before

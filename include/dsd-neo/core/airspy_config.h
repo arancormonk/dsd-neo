@@ -37,4 +37,13 @@ dsd_airspy_config_defaults(dsd_airspy_config* cfg) {
     *cfg = defaults;
 }
 
+/** @brief Whether @p a and @p b set the same gain and bias tee, whatever device and sample rate they name. */
+static inline int
+dsd_airspy_controls_equal(const dsd_airspy_config* a, const dsd_airspy_config* b) {
+    return a->gain_mode == b->gain_mode && a->sensitivity_gain == b->sensitivity_gain
+           && a->linearity_gain == b->linearity_gain && a->lna_gain == b->lna_gain && a->mixer_gain == b->mixer_gain
+           && a->vga_gain == b->vga_gain && a->lna_agc == b->lna_agc && a->mixer_agc == b->mixer_agc
+           && a->bias_tee == b->bias_tee;
+}
+
 #endif

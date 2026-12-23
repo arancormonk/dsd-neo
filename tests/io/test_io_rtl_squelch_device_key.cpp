@@ -91,12 +91,61 @@ test_real_if_key(void) {
     return rc;
 }
 
+/* Issue #1072: a SoapySDR spec names only the device, so the settings that change its noise under the same spec key the
+   floor too. Another receiver's floor leaves the SoapySDR settings still in the options out. */
+int
+test_soapy_settings_key(void) {
+    const auto keys_apart = [](void (*change)(dsd_opts*)) {
+        std::unique_ptr<dsd_opts> a(new dsd_opts());
+        DSD_SNPRINTF(a->audio_in_dev, sizeof a->audio_in_dev, "%s", "soapy:driver=airspy");
+        std::unique_ptr<dsd_opts> b(new dsd_opts(*a));
+        change(b.get());
+        const int soapy_apart =
+            rtl_stream_test_squelch_device_key(a.get()) != rtl_stream_test_squelch_device_key(b.get());
+        DSD_SNPRINTF(b->audio_in_dev, sizeof b->audio_in_dev, "%s", "rtl:0:851.375M:30:0:48:0:2");
+        const int rtl_same =
+            rtl_stream_test_squelch_device_key(b.get()) == rtl_stream_test_squelch_device_hash(b->audio_in_dev);
+        return soapy_apart && rtl_same;
+    };
+    const int ok =
+        keys_apart([](dsd_opts* o) { DSD_SNPRINTF(o->soapy_gains, sizeof o->soapy_gains, "%s", "LNA:10"); })
+        && keys_apart([](dsd_opts* o) { DSD_SNPRINTF(o->soapy_antenna, sizeof o->soapy_antenna, "%s", "LNAW"); })
+        && keys_apart([](dsd_opts* o) { DSD_SNPRINTF(o->soapy_settings, sizeof o->soapy_settings, "%s", "biastee=1"); })
+        && keys_apart([](dsd_opts* o) { DSD_SNPRINTF(o->soapy_profile, sizeof o->soapy_profile, "%s", "rtlsdr"); })
+        && keys_apart([](dsd_opts* o) { o->soapy_bandwidth_hz = 200000; });
+    if (!ok) {
+        DSD_FPRINTF(stderr, "IO_RTL_SQUELCH_DEVICE_KEY: a SoapySDR device's settings do not key its floor\n");
+    }
+    /* The device reads a profile in any case, and none as auto: one floor. */
+    const auto key_of = [](const char* spec, const char* profile, const char* gains, const char* antenna) {
+        std::unique_ptr<dsd_opts> o(new dsd_opts());
+        DSD_SNPRINTF(o->audio_in_dev, sizeof o->audio_in_dev, "%s", spec);
+        DSD_SNPRINTF(o->soapy_profile, sizeof o->soapy_profile, "%s", profile);
+        DSD_SNPRINTF(o->soapy_gains, sizeof o->soapy_gains, "%s", gains);
+        DSD_SNPRINTF(o->soapy_antenna, sizeof o->soapy_antenna, "%s", antenna);
+        return rtl_stream_test_squelch_device_key(o.get());
+    };
+    const char* const dev = "soapy:driver=x";
+    const int same = key_of(dev, "", "", "") == key_of(dev, "auto", "", "")
+                     && key_of(dev, "", "", "") == key_of(dev, "Auto", "", "")
+                     && key_of(dev, "rtlsdr", "", "") == key_of(dev, "RTLSDR", "", "");
+    /* The same letters in all, cut elsewhere: at the spec's end, and between two settings. */
+    const int fields = key_of("soapy:label=r", "auto", "", "") != key_of("soapy:label=", "rauto", "", "")
+                       && key_of(dev, "", "LNA:1", "0") != key_of(dev, "", "LNA:10", "");
+    if (!same || !fields) {
+        DSD_FPRINTF(stderr, "IO_RTL_SQUELCH_DEVICE_KEY: SoapySDR settings: one profile one key %d, fields apart %d\n",
+                    same, fields);
+    }
+    return ok && same && fields ? 0 : 1;
+}
+
 } // namespace
 
 int
 main(void) {
     int rc = 0;
     rc |= test_real_if_key();
+    rc |= test_soapy_settings_key();
     /* The app's RTL-SDR spec: another start frequency, squelch field or volume trim, or none of the last two. */
     const char* rtl = "rtl:0:851.375M:30:0:48:0:2";
     rc |= expect(1, rtl, "rtl:0:162.475M:30:0:48:0:2");

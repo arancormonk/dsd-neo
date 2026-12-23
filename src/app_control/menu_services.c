@@ -65,6 +65,7 @@
 #include <dsd-neo/runtime/scan_options.h>
 #include <dsd-neo/runtime/squelch.h>
 #include <dsd-neo/runtime/tetra_rate.h>
+#include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <dsd-neo/runtime/tuner_owner.h>
 #include <limits.h>
 #include <math.h>
@@ -102,6 +103,16 @@ svc_radio_source_is_soapy(const dsd_opts* opts) {
 unsigned int
 svc_rtl_start_count(void) {
     return g_svc_rtl_starts;
+}
+
+int
+svc_tune_in_progress(void) {
+#ifdef USE_RADIO
+    if (rtl_stream_tune_outstanding()) {
+        return 1;
+    }
+#endif
+    return dsd_trunk_tuning_pending_request() != 0U || dsd_engine_manual_tune_unlanded();
 }
 
 int
@@ -1336,14 +1347,14 @@ svc_toggle_inv_m17(dsd_opts* opts) {
 
 int
 svc_airspy_settings_reopen(const dsd_airspy_config* previous, const dsd_airspy_config* next, int previous_bw_khz,
-                           int next_bw_khz, int previous_volume, int next_volume) {
+                           int next_bw_khz) {
     if (!previous || !next) {
         return 1;
     }
-    /* The sample rate and serial pick the device and its capture rate; the DSP bandwidth and the monitor volume are
-       copied when the stream opens. */
+    /* The sample rate and serial pick the device and its capture rate; the DSP bandwidth is copied when the stream
+       opens. */
     return previous->sample_rate != next->sample_rate || strcmp(previous->serial, next->serial) != 0
-           || previous_bw_khz != next_bw_khz || previous_volume != next_volume;
+           || previous_bw_khz != next_bw_khz;
 }
 
 /* Analog channel width --------------------------------------------------------------------------------------------- */
@@ -2641,8 +2652,7 @@ svc_airspy_apply_config_impl(dsd_opts* opts, dsd_state* state, const dsd_airspy_
         return DSD_ERR_NOT_SUPPORTED;
     }
     dsd_airspy_config previous = opts->airspy;
-    int reopen = svc_airspy_settings_reopen(&previous, config, previous_tuning->bandwidth, opts->rtl_dsp_bw_khz,
-                                            previous_tuning->volume, opts->rtl_volume_multiplier);
+    int reopen = svc_airspy_settings_reopen(&previous, config, previous_tuning->bandwidth, opts->rtl_dsp_bw_khz);
     int rc = (reopen || !state->rtl_ctx) ? svc_airspy_reopen_impl(opts, state, config, &previous, previous_tuning,
                                                                   guard_held, out_capture_stopped)
                                          : svc_airspy_apply_live(opts, state, config, previous_tuning, guard_held);

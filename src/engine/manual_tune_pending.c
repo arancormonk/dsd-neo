@@ -519,6 +519,15 @@ dsd_engine_manual_tune_awaited(void) {
 }
 
 int
+dsd_engine_manual_tune_unlanded(void) {
+    if (!manual_tune_record_live()) {
+        return 0;
+    }
+    uint64_t packed = 0U;
+    return !manual_tune_record_completion(&packed) || (int32_t)(uint32_t)packed != RTL_STREAM_TUNE_OK;
+}
+
+int
 dsd_engine_manual_tune_poll(dsd_opts* opts, dsd_state* state) {
     if (g_displaced_unreported) {
         /* The displaced step first: the record that displaced it is polled next. */
