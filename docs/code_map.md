@@ -5213,8 +5213,8 @@ suite runs under this compiler.
     per-frame gates then mute a radio learned mid-call. EDACS all-calls keep their `-W` reprieve for a refusal by the
     allow list alone: a blocking row for 0, a blocked radio or an active Hold still refuse (`edacs_all_call_policy_ok()`).
     App-control's row-edit release (`tg_listen_blocked_slots()`) stays talkgroup-only on purpose (mode and allow-list
-    blocks), judging each call as its protocol admits it: an NXDN Type-C call by the source fallback with the call's
-    source (`nxdn_held_call_policy_source()`, 0 for a Type-D call), every other call by its target.
+    blocks), judging each call as its protocol admits it: an NXDN Type-C call by its target and the source fallback
+    with the call's source (`nxdn_held_call_policy_source()`, 0 for a Type-D call), every other call by its target.
   - P25 judges a talker named mid-call once (issue #1041): `p25_sm_slot_ctx_t::judged_src` is the subscriber the slot's
     continuing assignment was last judged with by a committed decision (`p25_grant_store_slot_context()`, an admitted
     repeat naming one in `p25_grant_duplicate_apply_identity()`, `p25_voice_start_commit_identity()`), never by
@@ -5313,11 +5313,20 @@ suite runs under this compiler.
     `CORE_AUDIO_GROUP_GATE` (`test_hold_keeps_radio_restrictions`, `test_midcall_source_mute`), `CORE_P25P2_PLAYOUT`,
     `P25_SM_UNIFIED_CORE`, `DMR_PREEMPT`, `DMR_GRANT_POLICY`, `NXDN_GRANT_POLICY`, `EDACS_GRANT_TUNE_MATRIX`,
     `TETRA_CALLS`, `ENGINE_SCAN_VOICE_GATE`, `UI_QT_METRICS_MODEL`.
-- Invariant (NXDN Type-C source fallback, `dsd_tg_policy_evaluate_group_source_fallback()`): a group call whose target
-  matches no row is judged by its source's row (admission under `-W`, mode, media, priority), while the target's own
-  final blocks stay in force: session avoid, call skip and encryption lockout (the source's own too), and a Hold on
-  either the target or the source matches. NXDN's grant, held-call and preemption paths all take it
-  (`nxdn_policy_tune_allowed()`). Tests: `NXDN_GRANT_POLICY` (`test_fallback_keeps_target_final_blocks`).
+- Invariant (NXDN Type-C source fallback, `dsd_tg_policy_evaluate_group_source_fallback()`, issue #1008): a group call
+  is judged by its target as every protocol's is (row, `-W`, Hold, session avoid, call skip, encryption lockout,
+  media). When the target matches no row, the calling radio's own exact row (never a range, a digit pattern or an
+  alias) can do two things more: mode `B`/`DE` refuses tuning, and any other row gives the call its priority and
+  preemption. It never admits a call under `-W`, matches the Hold or decides media: the audio gates judge the call by
+  its target, so a call admitted by its radio was followed and then muted. The decision keeps `match` NONE and the
+  target's media fields. Unit IDs and Group IDs are separate number spaces (NXDN TS 1-A 6.5.3 and 6.5.4) and a row does
+  not say which it means, so locking out talkgroup 1001 also refuses radio 1001's calls to unlisted groups; a radio
+  block that names radios only is the radio ID list's. NXDN's grant, held-call and preemption paths all take the
+  fallback (`nxdn_policy_tune_allowed()`), and so does the release after a list edit (`tg_listen_evaluate_call()`).
+  Tests: `CORE_TALKGROUP_POLICY` (`test_type_c_source_fallback`), `CORE_AUDIO_GROUP_GATE`
+  (`test_type_c_follow_agrees_with_gate`), `NXDN_GRANT_POLICY` (`test_fallback_judges_by_the_target`),
+  `NXDN_GRANT_TUNE_MATRIX` (`nxdn_run_type_c_listed_radio_admits_no_group_case`,
+  `nxdn_run_type_c_radio_row_ranks_case`).
 - Invariant (Hold matching, `dsd_tg_policy_hold_matches()` in `<dsd-neo/core/talkgroup_policy.h>`): the one rule for
   whether `dsd_state::tg_hold` matches a call. A private call matches by either party, its caller or its callee; any
   other call by its target alone, so a group call the held radio talks on never matches. The evaluators set
@@ -5327,20 +5336,18 @@ suite runs under this compiler.
   (`dmr_slco_tg_hold_not_on_slot()`), the forced P_CLEAR (`dmr_cspdu_pf0_p_clear_from_hold()`, the clearing slot's own
   call, and none while the companion slot carries a call of the Hold too), the scan Hold check
   (`dsd_scan_tg_hold_call_active()`) and the scan's activity check, which counts a private call of no known callee from
-  the held radio (`scan_activity_numeric_allows()`). The NXDN Type-C source fallback is the evaluators'
-  own, not part of the Hold takeover: NXDN Type-C admission (`nxdn_vcall_assgn_matches_hold()`) and its held call
-  (`nxdn_held_call_matches_hold()`) match the Hold by the call's parties, as the audio gate judges the call. Type-D
-  admission matches a busy message by its target alone (it names no source). EDACS judges an individual call's
-  assignment and channel update with both decoded parties, with the one source its publication carries
-  (`edacs_call_source()`: every caller passes a decoded LID, so 0x800 is radio 2048), and never clears the Hold
-  around a tune decision, so tuning agrees with the audio gate; an all-call names no talkgroup and so matches no
-  Hold, and its `-W` reprieve never lifts one. What a Hold can name is
-  `<dsd-neo/core/tg_hold.h>`: 1 to 16777215 on every writer (`-I`, `TG_HOLD_SET`, the terminal prompt, the
-  frontends), and never a callsign family's call (`dsd_tg_hold_id_of_call()`: an M17 target is a 48-bit address).
-  Decided limit: under a Hold the callsign families are not the held call, so D-STAR and YSF voice, judged as
-  talkgroup 0 by the audio gate, is muted; M17 voice is outside the gate and plays; the scan's activity check counts
-  all three. Tests:
-  `CORE_AUDIO2_HELPERS` (`test_ss3_hold_matches_private_call_by_either_party`), `DMR_FLCO_PRIVACY_MODES`
+  the held radio (`scan_activity_numeric_allows()`). NXDN Type-C follows it like the rest: its admission
+  (`nxdn_vcall_assgn_matches_hold()`) and its held call (`nxdn_held_call_matches_hold()`) match the Hold by the call's
+  parties, as the audio gate judges the call. Type-D admission matches a busy message by its target alone (it names no
+  source). EDACS judges an individual call's assignment and channel update with both decoded parties, with the one
+  source its publication carries (`edacs_call_source()`: every caller passes a decoded LID, so 0x800 is radio 2048), and
+  never clears the Hold around a tune decision, so tuning agrees with the audio gate; an all-call names no talkgroup and
+  so matches no Hold, and its `-W` reprieve never lifts one. What a Hold can name is `<dsd-neo/core/tg_hold.h>`: 1 to
+  16777215 on every writer (`-I`, `TG_HOLD_SET`, the terminal prompt, the frontends), and never a callsign family's call
+  (`dsd_tg_hold_id_of_call()`: an M17 target is a 48-bit address). Decided limit: under a Hold the callsign families are
+  not the held call, so D-STAR and YSF voice, judged as talkgroup 0 by the audio gate, is muted; M17 voice is outside
+  the gate and plays; the scan's activity check counts all three. Tests: `CORE_AUDIO2_HELPERS`
+  (`test_ss3_hold_matches_private_call_by_either_party`), `DMR_FLCO_PRIVACY_MODES`
   (`test_completed_slco_hold_on_slot_by_either_private_party`), `DMR_GRANT_POLICY`
   (`test_p_clear_hold_matches_private_call_by_either_party`), `NXDN_GRANT_TUNE_MATRIX`
   (`type-c-hold-private-either-party`, `type-c-hold-keeps-held-private-call`, and on the real call state
@@ -5431,12 +5438,11 @@ suite runs under this compiler.
   every record gate, MBE capture and the P25 Phase 2 verdict (its `dsd_p25p2_policy_key` carries the switch) follow it
   with today's precedence: a matching Hold still records, avoids and skips block, tuning and playback are untouched. A
   group call is known when a non-alias row (exact, range, or a digit pattern other than the `*` catch-all,
-  `tg_policy_lookup_knows_talkgroup()`) matches the talkgroup the record decision judges (P25: the policy target;
-  NXDN's Type-C source fallback: the row it judges by); radio ID list rows never count; a private call when either
-  radio has an exact non-alias row, each looked up on its own (the private evaluator's chosen row can be the other
-  radio's learned alias). The command is a recording command: it waits while a
-  decoder holds a carrier, is refused during Signal search, retakes the P25 Phase 2 verdicts under the tick guard
-  (`command_changes_call_verdict()`), and the recording view reports it. A row's own Record is
+  `tg_policy_lookup_knows_talkgroup()`) matches the talkgroup the record decision judges (P25: the policy target); radio
+  ID list rows never count; a private call when either radio has an exact non-alias row, each looked up on its own (the
+  private evaluator's chosen row can be the other radio's learned alias). The command is a recording command: it waits
+  while a decoder holds a carrier, is refused during Signal search, retakes the P25 Phase 2 verdicts under the tick
+  guard (`command_changes_call_verdict()`), and the recording view reports it. A row's own Record is
   `DSD_APP_TG_FIELD_RECORD` / `DSD_TG_POLICY_FIELD_RECORD`, applied after a mode change in the same edit; a row that
   blocks or plays no audio keeps record off (D11: Listening off then on sets it on again). Tests:
   `CORE_TALKGROUP_POLICY`, `CORE_AUDIO_GROUP_GATE`, `CORE_P25P2_PLAYOUT`, `CORE_MBE_TRANSFORM_CONTEXT`,
@@ -9153,7 +9159,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     tune failed` to the command's own. CONFIG_APPLY does not release. `tg_listen_blocked_slots()` judges each call as
     its protocol admits it (`tg_listen_evaluate_call()`; NXDN, see Core "radio policy"). Tests: `APP_COMMAND_QUEUE`
     (`test_group_list_command_releases_blocked_calls`, `test_nxdn_source_fallback_call_released`,
-    `test_refused_save_survives_a_failed_return`).
+    `test_nxdn_unlisted_under_allow_list_released`, `test_refused_save_survives_a_failed_return`).
   - Frontend runtime/control-pump glue and telemetry hook installation
   - Public frontend boundary headers under `<dsd-neo/app_control/...>`
   - RadioReference apply: `include/dsd-neo/app_control/rr_import_apply.h` carries the by-value apply payload
@@ -16788,7 +16794,7 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
     record's source too. The INFO3
     source update that opens another epoch for the same call moves that record to it
     (`nxdn_call_identity_follow_source_update()`), and it travels with a trunk scan target. A VCALL on an RTCH2 reading of a value a composite
-    channel shares, with no Type-D evidence, keeps the Type-C layout's full IDs and names a Type-C call, judged by its
+    channel shares, with no Type-D evidence, keeps the Type-C layout's full IDs and names a Type-C call, judged with its
     source. The live lookup (`nxdn_held_call_policy_source()`) takes the verdict of the held call bound to the
     transmission, Type-D or not, even on a followed Type-D repeater's route, and that call's own verified source, never
     the talker an INFO3 named on the live call since; only a transmission with no verdict of its own is judged by where
@@ -16855,14 +16861,13 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
     Type-D one by its target alone) before `dsd_tg_policy_should_preempt()`, with the candidate's route
     `requires_tuner_retune`; a held call whose identity is not known is never preempted, only displaced by Hold. Hold
     displaces a held call that is not of it: a Type-C candidate matches by its own parties
-    (`nxdn_vcall_assgn_matches_hold()`: a private call by either party, a group by its talkgroup, never by the
-    source-row fallback that admission applies, since the audio gate judges the call by its parties; #1008), a Type-D
-    busy message by its target, and the held call is judged the same way (`nxdn_held_call_matches_hold()`), so a
-    receiver on a private call of the held radio stays for another call of that radio; a duplicate assignment matching
-    Hold reads as an assignment. Limit: an assignment on the same carrier to the same callee repeats the held call,
-    whose caller is left alone until the new transmission's VCALL names it, so for that moment a Hold on the old
-    caller still protects the call. An
-    accepted tune notes the followed call (`nxdn_note_follow()`): a follow that was no preemption first clears the
+    (`nxdn_vcall_assgn_matches_hold()`: a private call by either party, a group by its talkgroup, as the audio gate
+    judges the call; #1008), a Type-D busy message by its target, and the held call is judged the same way
+    (`nxdn_held_call_matches_hold()`), so a receiver on a private call of the held radio stays for another call of that
+    radio; a duplicate assignment matching Hold reads as an assignment. Limit: an assignment on the same carrier to the
+    same callee repeats the held call, whose caller is left alone until the new transmission's VCALL names it, so for
+    that moment a Hold on the old caller still protects the call.
+    An accepted tune notes the followed call (`nxdn_note_follow()`): a follow that was no preemption first clears the
     ledger, so a call left there (the engine's hangtime return) does not read as a takeover; a preemption commits its
     cooldown (`dsd_tg_policy_commit_preemption()`); a Type-D busy message repeated past the voice window for the call
     the receiver still holds (`nxdn_follow_holds_call()`, read before the tune) describes it from its retained

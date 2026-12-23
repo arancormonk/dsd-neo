@@ -35,6 +35,8 @@
 
 void NXDN_decode_VCALL_ASSGN(dsd_opts* opts, dsd_state* state, const uint8_t* Message);
 
+#define ASSIGNED_FREQ 936012500L /* the one mapped channel's */
+
 static int g_tune_count = 0;
 static long g_last_tune_freq = 0;
 
@@ -308,53 +310,59 @@ reset_tune_state(dsd_opts* opts, dsd_state* st) {
     st->trunk_vc_freq[0] = st->trunk_vc_freq[1] = 0;
 }
 
-/* B15: the Type-C source fallback (a target with no row judged by its source's row) keeps the target's session avoid,
- * call skip, encryption lockout and Hold mismatch; a Hold on either the target or the source matches. */
+/* 1 the assignment tuned once, to its channel's frequency; 0 it tuned nothing; -1 anything else, which is neither. */
 static int
-test_fallback_keeps_target_final_blocks(dsd_opts* opts, dsd_state* st, uint16_t chan, long freq) {
+assignment_followed(dsd_opts* opts, dsd_state* st, const uint8_t* msg) {
+    reset_tune_state(opts, st);
+    NXDN_decode_VCALL_ASSGN(opts, st, msg);
+    if (g_tune_count == 0) {
+        return 0;
+    }
+    return g_tune_count == 1 && g_last_tune_freq == ASSIGNED_FREQ ? 1 : -1;
+}
+
+/* A Type-C group call to a talkgroup with no row (7300) from a radio with one (7400): the talkgroup's session avoid,
+ * call skip, encryption lockout and Hold decide, never those of a talkgroup that shares the radio's number, and the
+ * radio's own row can refuse the call but not admit it (issue #1008). */
+static int
+test_fallback_judges_by_the_target(dsd_opts* opts, dsd_state* st, uint16_t chan) {
     int rc = 0;
     uint8_t msg[96];
     build_vcall_assgn(msg, 0x04U, 0U, 7400U, 7300U, chan);
-    rc |= expect_true("seed fallback source row", seed_exact(st, 7400U, "A", "SRC-GRP") == 0);
-    reset_tune_state(opts, st);
-    NXDN_decode_VCALL_ASSGN(opts, st, msg);
-    rc |= expect_true("fallback admits by the source row", g_tune_count == 1 && g_last_tune_freq == freq);
+    rc |= expect_true("seed radio row", seed_exact(st, 7400U, "A", "RADIO") == 0);
+    opts->trunk_use_allow_list = 1;
+    rc |= expect_true("a radio's row admits nothing under the allow list", assignment_followed(opts, st, msg) == 0);
+    opts->trunk_use_allow_list = 0;
+    rc |= expect_true("an unlisted talkgroup is followed without it", assignment_followed(opts, st, msg) == 1);
 
-    rc |= expect_true("avoid the target", dsd_tg_policy_session_avoid_add(st, 7300U) == 0);
-    reset_tune_state(opts, st);
-    NXDN_decode_VCALL_ASSGN(opts, st, msg);
-    rc |= expect_true("target session avoid survives the fallback", g_tune_count == 0);
-    dsd_tg_policy_session_avoid_clear(st);
+    for (int called = 0; called < 2; called++) {
+        const uint32_t id = called ? 7300U : 7400U;
+        rc |= expect_true("avoid", dsd_tg_policy_session_avoid_add(st, id) == 0);
+        rc |= expect_true("session avoid is the called talkgroup's", assignment_followed(opts, st, msg) == !called);
+        dsd_tg_policy_session_avoid_clear(st);
 
-    rc |= expect_true("skip the target", dsd_tg_policy_call_skip_arm(st, 7300U, 0U, 0, dsd_decode_now_mono_s()) == 0);
-    reset_tune_state(opts, st);
-    NXDN_decode_VCALL_ASSGN(opts, st, msg);
-    rc |= expect_true("target call skip survives the fallback", g_tune_count == 0);
-    dsd_tg_policy_call_skip_clear(st);
+        rc |= expect_true("skip", dsd_tg_policy_call_skip_arm(st, id, 0U, 0, dsd_decode_now_mono_s()) == 0);
+        rc |= expect_true("call skip is the called talkgroup's", assignment_followed(opts, st, msg) == !called);
+        dsd_tg_policy_call_skip_clear(st);
 
-    (void)dsd_enc_lockout_note(st, 7300U, 1, 0x84, 4);
-    reset_tune_state(opts, st);
-    NXDN_decode_VCALL_ASSGN(opts, st, msg);
-    rc |= expect_true("target encryption lockout survives the fallback", g_tune_count == 0);
-    dsd_enc_lockout_clear_all(st);
+        (void)dsd_enc_lockout_note(st, id, 1, 0x84, 4);
+        rc |=
+            expect_true("encryption lockout is the called talkgroup's", assignment_followed(opts, st, msg) == !called);
+        dsd_enc_lockout_clear_all(st);
 
+        st->tg_hold = id;
+        rc |= expect_true("the Hold is the called talkgroup's", assignment_followed(opts, st, msg) == called);
+        st->tg_hold = 0U;
+    }
     st->tg_hold = 7500U;
-    reset_tune_state(opts, st);
-    NXDN_decode_VCALL_ASSGN(opts, st, msg);
-    rc |= expect_true("a Hold on neither party refuses", g_tune_count == 0);
-    st->tg_hold = 7300U;
-    reset_tune_state(opts, st);
-    NXDN_decode_VCALL_ASSGN(opts, st, msg);
-    rc |= expect_true("a Hold on the target matches", g_tune_count == 1);
-    st->tg_hold = 7400U;
-    reset_tune_state(opts, st);
-    NXDN_decode_VCALL_ASSGN(opts, st, msg);
-    rc |= expect_true("a Hold on the source matches", g_tune_count == 1);
+    rc |= expect_true("a Hold on neither party refuses", assignment_followed(opts, st, msg) == 0);
     st->tg_hold = 0U;
 
-    reset_tune_state(opts, st);
-    NXDN_decode_VCALL_ASSGN(opts, st, msg);
-    rc |= expect_true("fallback admits again once the blocks are gone", g_tune_count == 1);
+    rc |= expect_true("block the radio's row", seed_exact(st, 7400U, "B", "RADIO") == 0);
+    rc |= expect_true("a blocked radio's call is refused", assignment_followed(opts, st, msg) == 0);
+    rc |= expect_true("list the radio's row again", seed_exact(st, 7400U, "A", "RADIO") == 0);
+    rc |= expect_true("followed again once the blocks are gone", assignment_followed(opts, st, msg) == 1);
+    opts->trunk_use_allow_list = 1;
     return rc;
 }
 
@@ -371,9 +379,12 @@ test_radio_policy_grants(dsd_opts* opts, dsd_state* st, uint16_t chan, long freq
     NXDN_decode_VCALL_ASSGN(opts, st, msg);
     rc |= expect_true("group assignment from a blocked radio not tuned", g_tune_count == 0);
     rc |= expect_true("the blocked radio has a group-list row", seed_exact(st, 7701U, "A", "SRC-ROW") == 0);
+    opts->trunk_use_allow_list = 0;
+    build_vcall_assgn(msg, 0x04U, 0U, 7700U, 7601U, chan);
+    rc |= expect_true("unlisted group from another radio tuned", assignment_followed(opts, st, msg) == 1);
     build_vcall_assgn(msg, 0x04U, 0U, 7701U, 7601U, chan);
-    NXDN_decode_VCALL_ASSGN(opts, st, msg);
-    rc |= expect_true("fallback assignment from a blocked radio not tuned", g_tune_count == 0);
+    rc |= expect_true("unlisted group from a blocked radio not tuned", assignment_followed(opts, st, msg) == 0);
+    opts->trunk_use_allow_list = 1;
     rc |= expect_true("listed radio party", seed_exact(st, 7702U, "A", "UNIT") == 0);
     build_vcall_assgn(msg, 0x04U, 4U, 7702U, 7701U, chan);
     NXDN_decode_VCALL_ASSGN(opts, st, msg);
@@ -397,7 +408,7 @@ main(void) {
     dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
     uint8_t msg[96];
     const uint16_t chan = 16U;
-    const long freq = 936012500L;
+    const long freq = ASSIGNED_FREQ;
 
     if (!opts || !st) {
         DSD_FPRINTF(stderr, "FAIL: alloc-failed: %s%s\n", !opts ? "dsd_opts" : "", !st ? " dsd_state" : "");
@@ -444,12 +455,12 @@ main(void) {
     rc |= expect_true("private known source allowed", g_tune_count == 1 && g_last_tune_freq == freq);
 
     build_vcall_assgn(msg, 0x04U, 0U, 7200U, 7100U, chan);
-    rc |= expect_true("seed source fallback allow", seed_exact(st, 7200U, "A", "ALLOW-SRC-GRP") == 0);
+    rc |= expect_true("seed the calling radio", seed_exact(st, 7200U, "A", "RADIO") == 0);
     reset_tune_state(opts, st);
     NXDN_decode_VCALL_ASSGN(opts, st, msg);
-    rc |= expect_true("group source fallback allowed", g_tune_count == 1 && g_last_tune_freq == freq);
+    rc |= expect_true("a listed radio's group call stays blocked in allow-list", g_tune_count == 0);
 
-    rc |= test_fallback_keeps_target_final_blocks(opts, st, chan, freq);
+    rc |= test_fallback_judges_by_the_target(opts, st, chan);
     rc |= test_radio_policy_grants(opts, st, chan, freq);
 
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});

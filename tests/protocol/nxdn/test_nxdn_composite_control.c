@@ -973,7 +973,7 @@ test_late_entry_policy_source_follows_the_vcall_layout(dsd_opts* opts, dsd_state
     rc |= expect_long("late entry policy: held call is not Type-D", (long)state->nxdn_call.type_d, 0L);
     dsd_call_snapshot call;
     const uint64_t transmission = dsd_call_state_get(state, 0U, &call) > 0 ? dsd_call_snapshot_transmission(&call) : 0U;
-    rc |= expect_long("late entry policy: held call judged by its source",
+    rc |= expect_long("late entry policy: held call judged with its source",
                       (long)nxdn_held_call_policy_source(opts, state, transmission, 0x1864U), 0x1864L);
     /* An INFO3 naming another talker updates the live call's source, never the bound call's verified one, which is the
        source the bound call is judged with. */
