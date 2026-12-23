@@ -173,7 +173,8 @@ typedef struct {
     int files;
 } rig;
 
-static int
+/* Opens @p r; a rig that cannot be set up ends the test, which has nothing to run on. */
+static void
 rig_open(rig* r) {
     static short out_buf[100 + (160 * 512)];
     DSD_MEMSET(r, 0, sizeof *r);
@@ -184,17 +185,11 @@ rig_open(rig* r) {
     g_now_ns = K_START_NS;
     g_frame_ns = K_FRAME_NS;
     dsd_exitflag_store(0);
-    if (!dsd_test_mkdtemp(r->dir, sizeof r->dir, "dsdneo_mbe_playlist")) {
-        return 1;
-    }
     r->opts = (dsd_opts*)calloc(1, sizeof(*r->opts));
     r->state = (dsd_state*)calloc(1, sizeof(*r->state));
-    if (r->opts == NULL || r->state == NULL) {
-        free(r->opts);
-        free(r->state);
-        r->opts = NULL;
-        r->state = NULL;
-        return 1;
+    if (r->opts == NULL || r->state == NULL || dsd_test_mkdtemp(r->dir, sizeof r->dir, "dsdneo_mbe_playlist") == NULL) {
+        DSD_FPRINTF(stderr, "the playback rig could not be set up\n");
+        exit(1);
     }
     dsd_decode_clock_use_test(g_now_ns);
     initOpts(r->opts);
@@ -210,7 +205,6 @@ rig_open(rig* r) {
     dsd_telemetry_hooks_set((dsd_telemetry_hooks){.publish_snapshot = on_publish});
     dsd_runtime_set_control_pump(on_pump);
     dsd_mbe_playlist_test_set_clock((dsd_mbe_playlist_test_clock){test_now_ns, test_sleep_ns});
-    return 0;
 }
 
 static void
@@ -301,7 +295,8 @@ count_active(uint64_t tg, uint64_t src) {
 static int
 test_status_while_a_file_plays(void) {
     rig r;
-    int rc = expect_ll("live: opened", rig_open(&r), 0);
+    int rc = 0;
+    rig_open(&r);
     rc |= add_export(&r, "a.mbe", K_DMR("66", "55", "false"), "", K_AMBE_FRAME, 10);
     rc |= expect_ll("live: plays", play(&r), 0);
     rc |= expect_ll("live: every frame takes commands", g_pumps, 10);
@@ -320,7 +315,8 @@ test_status_while_a_file_plays(void) {
 static int
 test_status_of_an_encrypted_file(void) {
     rig r;
-    int rc = expect_ll("encrypted: opened", rig_open(&r), 0);
+    int rc = 0;
+    rig_open(&r);
     rc |= add_export(&r, "a.mbe", K_DMR("66", "55", "true"), "\"encryption_key_id\":7,", K_AMBE_FRAME, 10);
     rc |= expect_ll("encrypted: plays", play(&r), 0);
     rc |= expect_true("encrypted: published", g_seen_n > 1);
@@ -336,7 +332,8 @@ test_status_of_an_encrypted_file(void) {
 static int
 test_names_and_alert_come_first(void) {
     rig r;
-    int rc = expect_ll("names: opened", rig_open(&r), 0);
+    int rc = 0;
+    rig_open(&r);
     dsd_tg_policy_entry row;
     rc |= dsd_tg_policy_make_exact_entry(55U, "A", "TALKGROUP A", DSD_TG_POLICY_SOURCE_IMPORTED, &row);
     rc |= dsd_tg_policy_append_exact(r.state, &row);
@@ -360,7 +357,8 @@ test_names_and_alert_come_first(void) {
 static int
 test_no_frontend(void) {
     rig r;
-    int rc = expect_ll("headless: opened", rig_open(&r), 0);
+    int rc = 0;
+    rig_open(&r);
     dsd_telemetry_hooks_set((dsd_telemetry_hooks){0});
     r.opts->call_alert = 1;
     r.opts->call_alert_events = DSD_CALL_ALERT_EVENT_VOICE_START;
@@ -379,7 +377,8 @@ test_no_frontend(void) {
 static int
 test_partyless_dmr_shows(void) {
     rig r;
-    int rc = expect_ll("partyless: opened", rig_open(&r), 0);
+    int rc = 0;
+    rig_open(&r);
     rc |= add_export(&r, "a.mbe", "\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"encrypted\":false", "",
                      K_AMBE_FRAME, 10);
     rc |= add_raw(&r, "b.amb", ".amb", 8U, 5);
@@ -409,7 +408,7 @@ test_filtered_call_is_never_published(void) {
     for (int command_at = 1; command_at <= 4; command_at++) {
         for (int filtered = 0; filtered <= 1; filtered++) {
             rig r;
-            rc |= expect_ll("filtered: opened", rig_open(&r), 0);
+            rig_open(&r);
             g_command_at = command_at;
             if (filtered) {
                 rc |= expect_ll("filtered: filter set",
@@ -438,7 +437,8 @@ test_late_metadata_is_published(void) {
         "{" K_DMR("66", "55", "true") ",\"frames\":[{\"hex\":\"" K_AMBE_FRAME "\"},{\"hex\":\"" K_AMBE_FRAME
                                       "\",\"encryption_key_id\":7}]}";
     rig r;
-    int rc = expect_ll("late: opened", rig_open(&r), 0);
+    int rc = 0;
+    rig_open(&r);
     rc |= add_file(&r, "late.mbe", k_json, strlen(k_json));
     rc |= expect_ll("late: plays", play(&r), 0);
     rc |= expect_ll("late: first frame and end", g_seen_n, 2);
@@ -454,7 +454,8 @@ test_malformed_frames_do_not_tick(void) {
     static const char k_json[] = "{" K_DMR("66", "55", "false") ",\"frames\":[{\"hex\":\"00\"},{\"hex\":\"" K_AMBE_FRAME
                                                                 "\"},{\"hex\":\"00\"},{\"hex\":\"00\"}]}";
     rig r;
-    int rc = expect_ll("malformed: opened", rig_open(&r), 0);
+    int rc = 0;
+    rig_open(&r);
     rc |= add_file(&r, "bad.mbe", k_json, strlen(k_json));
     rc |= expect_ll("malformed: plays", play(&r), 0);
     rc |= expect_ll("malformed: one frame", g_pumps, 1);
@@ -476,7 +477,7 @@ test_raw_files(void) {
     int rc = 0;
     for (size_t i = 0; i < sizeof k_raw / sizeof k_raw[0]; i++) {
         rig r;
-        rc |= expect_ll(k_raw[i].leaf, rig_open(&r), 0);
+        rig_open(&r);
         rc |= add_export(&r, "a.mbe", K_DMR("66", "55", "false"), "", K_AMBE_FRAME, 2);
         rc |= add_file(&r, "refused.amb", "junkjunk", 8U);
         rc |= add_raw(&r, k_raw[i].leaf, k_raw[i].cookie, k_raw[i].record_len, 4);
@@ -500,7 +501,7 @@ test_stop_ends_the_file(void) {
     int rc = 0;
     for (int raw = 0; raw <= 1; raw++) {
         rig r;
-        rc |= expect_ll("stop: opened", rig_open(&r), 0);
+        rig_open(&r);
         g_stop_at = 3;
         rc |= raw ? add_raw(&r, "a.amb", ".amb", 8U, 10)
                   : add_export(&r, "a.mbe", K_DMR("66", "55", "false"), "", K_AMBE_FRAME, 10);
@@ -516,7 +517,8 @@ test_stop_ends_the_file(void) {
 static int
 test_who_takes_commands(void) {
     rig r;
-    int rc = expect_ll("commands: opened", rig_open(&r), 0);
+    int rc = 0;
+    rig_open(&r);
     r.opts->playfiles = 0;
     rc |= add_export(&r, "a.mbe", K_DMR("66", "55", "false"), "", K_AMBE_FRAME, 4);
     rc |= expect_ll("commands: plays", play(&r), 0);
@@ -591,7 +593,7 @@ test_unheard_frames_take_their_time(void) {
     for (size_t t = 0; t < sizeof k_outputs / sizeof k_outputs[0]; t++) {
         for (int raw = 0; raw <= 1; raw++) {
             rig r;
-            rc |= expect_ll("paced: opened", rig_open(&r), 0);
+            rig_open(&r);
             r.opts->audio_out_type = k_outputs[t].type;
             r.opts->audio_out = k_outputs[t].on;
             g_frame_ns = 0U;
@@ -626,7 +628,7 @@ test_stop_during_a_wait(void) {
     int rc = 0;
     for (int raw = 0; raw <= 1; raw++) {
         rig r;
-        rc |= expect_ll("wait: opened", rig_open(&r), 0);
+        rig_open(&r);
         r.opts->audio_out_type = 0;
         g_frame_ns = 0U;
         g_sleep_short = 1;
@@ -645,7 +647,8 @@ test_stop_during_a_wait(void) {
 static int
 test_device_paces_what_is_heard(void) {
     rig r;
-    int rc = expect_ll("device: opened", rig_open(&r), 0);
+    int rc = 0;
+    rig_open(&r);
     r.opts->audio_out_type = 0;
     rc |= add_export(&r, "a.mbe", K_DMR("66", "55", "false"), "", K_AMBE_FRAME, 400);
     rc |= expect_ll("device: plays", play(&r), 0);
@@ -658,7 +661,8 @@ test_device_paces_what_is_heard(void) {
 static int
 test_p25_file(void) {
     rig r;
-    int rc = expect_ll("p25: opened", rig_open(&r), 0);
+    int rc = 0;
+    rig_open(&r);
     rc |= add_export(&r, "a.mbe",
                      "\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\","
                      "\"to\":\"55\",\"encrypted\":false",
@@ -677,7 +681,7 @@ test_real_command_queue(void) {
     int rc = 0;
     for (int raw = 0; raw <= 1; raw++) {
         rig r;
-        rc |= expect_ll("queue: opened", rig_open(&r), 0);
+        rig_open(&r);
         r.opts->audio_out_type = 8;
         r.opts->audio_out = 1;
         const int trunking = r.opts->trunk_enable;
