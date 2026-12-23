@@ -136,6 +136,21 @@ p25p2_window_isch_offset(int decoded, int fc) {
 }
 
 int
+p25p2_window_isch_ch0_start(int decoded, int fc) {
+    if (decoded < 0 || ((decoded >> 5) & 3) != 0 || fc < 0 || fc >= P25P2_WINDOW_ISCHS) {
+        return -1;
+    }
+    const int loc = (decoded >> 3) & 3;
+    if (loc > 2) {
+        return -1;
+    }
+    /* Channel 0's I-ISCHs are ahead of superframe timeslots 0, 4 and 8, and collected ISCH fc is ahead of start + fc +
+       1. A sync, an S-ISCH, is ahead of a timeslot at 2 or 3 of a group of four. */
+    const int start = p25p2_timeslot_mod12((4 * loc) - 1 - fc);
+    return (start & 3) >= 2 ? start : -1;
+}
+
+int
 p25p2_window_soft_offset(const int* bits, const int16_t* llr) {
     int offset = -1;
     for (int fc = 0; fc < P25P2_WINDOW_ISCHS; fc++) {

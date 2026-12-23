@@ -343,10 +343,41 @@ test_fourth_isch_never_read(void) {
     check(p25p2_window_soft_offset(g_bits, g_llr) % 12 == 3, "fourth ISCH moves nothing", 0, 0);
 }
 
+/* The start a channel-0 I-ISCH names (TIA-102.BBAC-A 5.5.1.5: channel 0's I-ISCHs are ahead of superframe timeslots 0, 4
+   and 8), for every channel, location and position. A sync opens windows at 2 or 3 mod 4 only, so the third collected
+   ISCH, which would name 9, 1 or 5, names nothing; nor do the reserved location 3 and the other channels. */
+static void
+test_channel_zero_starts(void) {
+    static const int starts[3][3] = {{11, 10, -1}, {3, 2, -1}, {7, 6, -1}};
+    for (int info = 0; info < DSD_P25P2_I_ISCH_CODEWORDS; info++) {
+        const int chan = (info >> 5) & 3;
+        const int loc = (info >> 3) & 3;
+        for (int fc = -1; fc <= 3; fc++) {
+            const int named = chan == 0 && loc < 3 && fc >= 0 && fc < 3;
+            check(p25p2_window_isch_ch0_start(info, fc) == (named ? starts[loc][fc] : -1), "channel-0 start", info, fc);
+        }
+    }
+    check(p25p2_window_isch_ch0_start(-2, 0) == -1, "nothing decoded names no start", -2, 0);
+    /* Each window the builder sends carries one, which names its start. */
+    for (size_t s = 0; s < 6; s++) {
+        build(k_starts[s]);
+        int named = 0;
+        for (int fc = 0; fc < 3; fc++) {
+            const int start = p25p2_window_isch_ch0_start(p25p2_window_isch_soft_decode(g_bits, g_llr, fc), fc);
+            if (start >= 0) {
+                named++;
+                check(start == k_starts[s], "channel 0 names the built window's start", k_starts[s], start);
+            }
+        }
+        check(named == 1, "one channel-0 I-ISCH a window", k_starts[s], named);
+    }
+}
+
 int
 main(void) {
     test_isch_code();
     test_layout();
+    test_channel_zero_starts();
     test_verdicts();
     test_misread_windows();
     test_fourth_isch_never_read();

@@ -1115,6 +1115,221 @@ test_fourth_isch_ignored(void) {
     return rc;
 }
 
+/* The channel-1 I-ISCH of a window starting at @p t0 erased: of its I-ISCHs only channel 0's is left. */
+static void
+erase_channel_one(int t0) {
+    set_isch((t0 & 1) ? 1 : 2, 0U);
+}
+
+static uint64_t
+i_isch(int chan, int loc) {
+    return dsd_p25p2_i_isch_codewords[(chan << 5) | (loc << 3)];
+}
+
+/* A window no earlier one places, whose channel-1 I-ISCH is lost, starts where its channel-0 I-ISCH says, at each start
+   a sync opens: its voice, FACCH and SACCH dispatch in its own slot, and it is the next windows' reference and anchor
+   as one channel 1 placed is. */
+static int
+test_channel_zero_places_a_window(void) {
+    static const int starts[6] = {2, 3, 6, 7, 10, 11};
+    int rc = 0;
+    for (int i = 0; i < 6; i++) {
+        window_effects result[2];
+        const int t0 = starts[i];
+        for (int lost = 0; lost <= 1; lost++) {
+            fresh_decoder();
+            g_state->p2_scramble_offset = 5; /* stale */
+            build(t0, 0);
+            if (lost) {
+                erase_channel_one(t0);
+            }
+            sync_exact();
+            rc |= expect("window dispatches", feed() == P25P2_WINDOW_DISPATCHED);
+            rc |= expect("channel 0 places the window", g_state->p2_scramble_offset % 12 == t0);
+            rc |= expect("its signalling decodes", g_vpdu_calls == 2);
+            rc |= expect("its voice decodes", g_ambe_frames == 8);
+            rc |= expect("it anchors the next sync",
+                         g_state->p25_p2_sync_anchor.valid == 1U && g_state->p25_p2_sync_anchor.start == (unsigned)t0);
+
+            const int next = (t0 + 4) % 12;
+            rc |= expect("a tolerant sync follows it", sync_tolerant(3) == next);
+            build(next, 0);
+            rc |= expect("the tolerant window passes", feed() == P25P2_WINDOW_DISPATCHED);
+            rc |= expect("and decodes", g_vpdu_calls == 4);
+
+            build((t0 + 8) % 12, 0);
+            erase_i_ischs(t0);
+            sync_exact();
+            rc |= expect("continuity runs on", feed() == P25P2_WINDOW_DISPATCHED && g_vpdu_calls == 6);
+            /* The offset is a superframe timeslot, 0 to 11 or its count from channel 1 (12 - fc). */
+            g_state->p2_scramble_offset %= 12;
+            snapshot(&result[lost]);
+        }
+        rc |= expect("placed by channel 0 as by channel 1", same_effects(&result[0], &result[1]));
+    }
+    return rc;
+}
+
+/* Five bit errors in an ISCH. */
+#define WEAK_ERRORS UINT64_C(0x0804020101)
+
+/* The ISCHs of a first window that place nothing: its slot parity stays unknown, so no voice or signalling of it
+   dispatches, it anchors nothing, and it is no reference for the window after it. */
+static int
+test_channel_zero_places_nothing(void) {
+    static const struct {
+        const char* what;
+        int t0;
+        /* The three ISCHs: 0 lost, 1 the S-ISCH, else 2 + the location of a channel-0 I-ISCH, and 10 + the location of
+           one 5 bits off: it decodes, but is no evidence against another start. */
+        int isch[3];
+    } cases[] = {
+        {"no ISCH", 3, {0, 0, 0}},
+        {"the S-ISCH alone", 3, {0, 0, 1}},
+        {"the reserved location", 3, {2 + 3, 0, 1}},
+        {"two that name different starts", 3, {2 + 1, 2 + 1, 0}},
+        {"two that name different superframe thirds", 3, {2 + 1, 2 + 2, 0}},
+        {"two weak ones that name different starts", 3, {10 + 1, 10 + 1, 0}},
+        {"one where no sync opens a window", 2, {0, 0, 2 + 1}},
+        /* It really starts at 3; one misread as channel 0 names 2, where the S-ISCH received cannot be. */
+        {"one the S-ISCH contradicts", 3, {0, 2 + 1, 1}},
+        {"one the S-ISCH beside it contradicts", 3, {2 + 1, 1, 0}},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        fresh_decoder();
+        build(cases[i].t0, 0);
+        for (int fc = 0; fc < 3; fc++) {
+            const int kind = cases[i].isch[fc];
+            if (kind >= 10) {
+                set_isch(fc, i_isch(0, kind - 10) ^ WEAK_ERRORS);
+            } else {
+                set_isch(fc, kind == 0 ? 0U : (kind == 1 ? DSD_P25P2_S_ISCH : i_isch(0, kind - 2)));
+            }
+        }
+        sync_exact();
+        rc |= expect(cases[i].what, feed() == P25P2_WINDOW_DISPATCHED && g_vpdu_calls == 0 && g_ambe_frames == 0);
+        rc |= expect("it anchors nothing", g_state->p25_p2_sync_anchor.valid == 0U);
+        build((cases[i].t0 + 4) % 12, 0);
+        erase_i_ischs(cases[i].t0);
+        sync_exact();
+        rc |= expect("nor is it a reference", feed() == P25P2_WINDOW_DISPATCHED && g_vpdu_calls == 0);
+    }
+    /* One of the weak ones alone does place it: the case above fails for the two disagreeing. */
+    fresh_decoder();
+    build(3, 0);
+    set_isch(0, i_isch(0, 1) ^ WEAK_ERRORS);
+    set_isch(1, 0U);
+    sync_exact();
+    rc |= expect("a weak one alone places it", feed() == P25P2_WINDOW_DISPATCHED && g_vpdu_calls == 2);
+    rc |= expect("but anchors nothing", g_state->p25_p2_sync_anchor.valid == 0U);
+    return rc;
+}
+
+/* A decoded channel-1 I-ISCH places the window whatever channel 0's says, on a first window and against continuity. */
+static int
+test_channel_one_comes_first(void) {
+    int rc = 0;
+    for (int continuous = 0; continuous <= 1; continuous++) {
+        fresh_decoder();
+        if (continuous) {
+            rc |= anchored_by_exact_window();
+        }
+        const int before = g_vpdu_calls;
+        build(7, 0);
+        set_isch(0, i_isch(0, 0)); /* names 11 */
+        sync_exact();
+        rc |= expect("window dispatches", feed() == P25P2_WINDOW_DISPATCHED && g_vpdu_calls == before + 2);
+        rc |= expect("channel 1 places it", g_state->p2_scramble_offset % 12 == 7);
+    }
+    return rc;
+}
+
+/* What continuity predicts places a window whose channel-1 I-ISCH is lost, contiguous or after a missed sync, whether
+   channel 0's agrees or names another start: it decodes as with neither, and only the agreeing one anchors. */
+static int
+test_channel_zero_beside_continuity(void) {
+    int rc = 0;
+    for (int missed = 0; missed <= 1; missed++) {
+        window_effects result[3];
+        for (int which = 0; which < 3; which++) {
+            fresh_decoder();
+            rc |= anchored_by_exact_window_of(1);
+            if (missed) {
+                sync_missed();
+            }
+            const int t0 = missed ? 10 : 6;
+            build(t0, 1);
+            erase_i_ischs(t0);
+            if (which > 0) {
+                set_isch(0, 0U);
+                set_isch(1, i_isch(0, which == 1 ? (t0 + 2) / 4 % 3 : 1)); /* its start, or 2 */
+            }
+            sync_exact();
+            const int before = g_ambe_frames;
+            rc |= expect("window dispatches", feed() == P25P2_WINDOW_DISPATCHED);
+            rc |= expect("its voice decodes", g_ambe_frames == before + 16);
+            rc |= expect("continuity places it", g_state->p2_scramble_offset % 12 == t0);
+            rc |= expect("only the agreeing one anchors", g_state->p25_p2_sync_anchor.valid == (which == 1 ? 1U : 0U));
+            g_state->p2_vch_chan_num = 0;
+            snapshot(&result[which]);
+        }
+        rc |= expect("agreeing changes nothing", same_effects(&result[0], &result[1]));
+        rc |= expect("disagreeing changes nothing", same_effects(&result[0], &result[2]));
+    }
+    return rc;
+}
+
+/* Where continuity has nothing to say, channel 0 places the window: after a displacement no whole number of timeslots
+   explains, which breaks the playout as it does before a window channel 1 places, and after a retune. One window's
+   channel-0 I-ISCH says nothing of the next. */
+static int
+test_channel_zero_without_continuity(void) {
+    int rc = 0;
+    window_effects result[2];
+    for (int lost = 0; lost <= 1; lost++) {
+        fresh_decoder();
+        rc |= anchored_by_exact_window_of(1);
+        const uint32_t clock_before = g_state->p25p2_playout.pair_clock;
+        g_state->symbol_clock += 7;
+        g_state->symbolcnt += 7;
+        build(11, 1);
+        if (lost) {
+            erase_channel_one(11);
+        }
+        sync_exact();
+        const int before = g_ambe_frames;
+        rc |= expect("displaced window dispatches", feed() == P25P2_WINDOW_DISPATCHED);
+        rc |= expect("channel 0 places it", g_state->p2_scramble_offset % 12 == 11);
+        rc |= expect("its voice decodes", g_ambe_frames == before + 16);
+        rc |= expect("the playout moved on", g_state->p25p2_playout.pair_clock != clock_before);
+        g_state->p2_scramble_offset %= 12;
+        g_state->p2_vch_chan_num = 0;
+        snapshot(&result[lost]);
+    }
+    rc |= expect("displaced as one channel 1 places", same_effects(&result[0], &result[1]));
+
+    for (int with_isch = 0; with_isch <= 1; with_isch++) {
+        fresh_decoder();
+        build(3, 0);
+        erase_channel_one(3);
+        sync_exact();
+        rc |= expect("placed by channel 0", feed() == P25P2_WINDOW_DISPATCHED && g_vpdu_calls == 2);
+        dsd_trunk_tuning_generation_advance();
+        build(2, 0);
+        erase_i_ischs(2);
+        if (with_isch) {
+            set_isch(1, i_isch(0, 1));
+        }
+        sync_exact();
+        rc |= expect("window after the retune", feed() == P25P2_WINDOW_DISPATCHED);
+        rc |= expect("only its own ISCH places it", g_vpdu_calls == (with_isch ? 4 : 2));
+        rc |= expect("where it starts", !with_isch || g_state->p2_scramble_offset % 12 == 2);
+    }
+    return rc;
+}
+
 int
 main(void) {
     g_opts = (dsd_opts*)calloc(1U, sizeof(*g_opts));
@@ -1139,6 +1354,11 @@ main(void) {
     rc |= test_cut_window_charged_as_exact();
     rc |= test_input_end_cuts_the_window();
     rc |= test_fourth_isch_ignored();
+    rc |= test_channel_zero_places_a_window();
+    rc |= test_channel_zero_places_nothing();
+    rc |= test_channel_one_comes_first();
+    rc |= test_channel_zero_beside_continuity();
+    rc |= test_channel_zero_without_continuity();
     rc |= test_window_proves_p25();
     rc |= test_rejected_window_notes_no_content();
     dsd_frame_sync_hooks_set(&saved_hooks);

@@ -16274,7 +16274,14 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   plus whole timeslots is a missed sync that skipped them (the start advances and the skipped timeslots retire as lost
   through `p25p2_retire_timeslots()`; 12 or more close the voice streams instead). A decoded channel-1 I-ISCH wins over
   continuity, and a disagreement closes the streams. Without one, continuity sets the descrambler offset, which a
-  window with no I-ISCH used to keep from the previous window, 4 timeslots stale. A window that closes the streams
+  window with no I-ISCH used to keep from the previous window, 4 timeslots stale. Without either (the first window
+  after a tune or an unexplained displacement, its channel-1 I-ISCH lost), a decoded channel-0 I-ISCH places the window
+  (`p25p2_window_isch_ch0_start()`: start = 4 * location - 1 - fc mod 12, locations 0-2, starts at 2 or 3 mod 4 only),
+  and it becomes the next window's reference as any proven one. It counts only when no second channel-0 I-ISCH of the
+  window names another start and no collected ISCH contradicts the start (`p25p2_window_isch_evidence()`): one misread
+  word would otherwise move the window to the other slot against its own S-ISCH. Beside continuity it changes neither
+  the position nor the playout; it only tells code recovery (below) whether the window's own ISCH agrees. Tests:
+  `P25_P2_WINDOW_VERDICT` (the arithmetic), `P25_P2_TOLERANT_WINDOW` (`test_channel_zero_*`). A window that closes the streams
   this way (unproven windows included) breaks the playout's timeline (`dsd_p25p2_playout_break()`: tails still queued
   play, and what follows starts a later pair, so a stream opening beside such a tail waits behind it), and promotes a
   deferred rekey before its bursts decode: the pair it waited for will not complete.
@@ -16285,7 +16292,7 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   t mod 4 and location t / 4 when t mod 4 is 0 or 1, the S-ISCH (the sync word) when it is 2 or 3; a window a sync opens
   starts at 2 or 3 mod 4. The I-ISCH code (`<dsd-neo/fec/p25p2_isch.h>`, the 128 codewords and the S-ISCH, which
   `isch_lookup()` reads too) has a minimum distance of 14.
-- A window nothing locates (no I-ISCH and no continuity, the first after a tune included) is unproven: its 4V/2V,
+- A window nothing locates (no usable I-ISCH and no continuity, the first after a tune included) is unproven: its 4V/2V,
   FACCH and SACCH bursts are not dispatched, since a CRC proves a MAC payload, not which slot it belongs to. LCCH
   (DUID 13/4) still is, but both slots' pending MAC assemblies are discarded and the VPDU drops the window's fragment
   segments (`p25p2_window_slot_unproven()`).
@@ -16466,7 +16473,8 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
 - Scrambling code recovery (`p25p2_seed_recover.c`, issue #804). On a carrier whose code is not proven
   (`p2_cc_verified == 0`), not hand-set (`p2_hardset == 0`) and not trunked (`trunk_enable == 0`), `processP2()` hands
   each window to `p25p2_seed_recover_window()` after `p25p2_window_position()` and before the descrambler, with
-  whether the window's own channel-1 I-ISCH located it and whether that I-ISCH contradicted continuity. Each scrambled
+  whether an I-ISCH of the window's own says where it starts (channel 1's, or without one a usable channel-0 one that
+  placed the window or agrees with continuity) and whether that I-ISCH contradicted continuity. Each scrambled
   FACCH (DUID 9) or SACCH (DUID 3) of a located window is tried in turn under the code in force (a burst that passes it
   ends the window and drops any candidate: the normal path proves the code; a burst the normal path decodes only with
   soft erasures proves nothing, so recovery still tries it), the candidate waiting for confirmation, the Signal search

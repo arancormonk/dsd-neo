@@ -85,6 +85,10 @@ int p25p2_window_isch_soft_decode(const int* bits, const int16_t* llr, int fc);
     the window at; -1 when @p decoded is no channel-1 I-ISCH of location 0-2. */
 int p25p2_window_isch_offset(int decoded, int fc);
 
+/** The superframe timeslot (0-11) a channel-0 I-ISCH soft-decoded at @p fc as @p decoded says the window starts at; -1
+    when @p decoded is no channel-0 I-ISCH of location 0-2, and at @p fc 2: no sync opens a window it would name. */
+int p25p2_window_isch_ch0_start(int decoded, int fc);
+
 /** The descrambler offset the collected ISCHs locate the window at, as processP2() applies them (the last that
     locates it wins); -1 when none does. */
 int p25p2_window_soft_offset(const int* bits, const int16_t* llr);

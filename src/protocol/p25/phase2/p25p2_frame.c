@@ -339,6 +339,15 @@ static struct {
 /* A channel-1 I-ISCH in the window being collected set p2_scramble_offset. */
 static int s_isch_located = 0;
 
+/* The start (0-11) the channel-0 I-ISCHs of the window being collected name (p25p2_window_isch_ch0_start()), kept apart
+   from channel 1's: P25P2_CH0_NONE, or P25P2_CH0_CONFLICT once two of them name different ones. */
+enum {
+    P25P2_CH0_NONE = -1,
+    P25P2_CH0_CONFLICT = -2,
+};
+
+static int s_isch_ch0_start = P25P2_CH0_NONE;
+
 /* The window being dispatched proved the carrier P25: a MAC PDU of it passed its CRC, or a tolerant sync opened it and
    its verdict passed. Reported to the CQPSK timing loop when the window is done (p25p2_window_done()). */
 static int s_window_proves_p25 = 0;
@@ -356,6 +365,7 @@ p25_p2_frame_reset(void) {
     p25p2_retune_note_frame_reset();
     s_prev_window.valid = 0;
     s_isch_located = 0;
+    s_isch_ch0_start = P25P2_CH0_NONE;
     // Reset counters
     ts_counter = 0;
     vc_counter = 0;
@@ -814,10 +824,11 @@ p25p2_process_sacchc(dsd_opts* opts, dsd_state* state, int timeslot_index) {
     p25p2_process_sacch(opts, state, 0, P25P2_ACCH_SACCH);
 }
 
-/* Collected ISCH @p framing_index (0-2) of the window in p2bit: a decoded I-ISCH sets the channel number, and a
-   channel-1 one the descrambler offset. A window collects only the ISCHs after its timeslots 0-2 (the fourth is the
-   next sync, which processP2() does not read), so any other index changes nothing. A decoded I-ISCH, a codeword of
-   the distance-14 code, is activity to a scan quiet check (issue #834); the S-ISCH, the sync word itself, is not. */
+/* Collected ISCH @p framing_index (0-2) of the window in p2bit: a decoded I-ISCH sets the channel number, a channel-1
+   one the descrambler offset, and a channel-0 one the start p25p2_window_position() may fall back on. A window collects
+   only the ISCHs after its timeslots 0-2 (the fourth is the next sync, which processP2() does not read), so any other
+   index changes nothing. A decoded I-ISCH, a codeword of the distance-14 code, is activity to a scan quiet check
+   (issue #834); the S-ISCH, the sync word itself, is not. */
 void
 p25p2_process_isch(const dsd_opts* opts, dsd_state* state, int framing_index) {
     framing_counter = framing_index;
@@ -832,6 +843,11 @@ p25p2_process_isch(const dsd_opts* opts, dsd_state* state, int framing_index) {
         if (offset >= 0) {
             state->p2_scramble_offset = offset;
             s_isch_located = 1;
+        }
+        const int ch0_start = p25p2_window_isch_ch0_start(isch_decoded, framing_counter);
+        if (ch0_start >= 0) {
+            const int agrees = s_isch_ch0_start == P25P2_CH0_NONE || s_isch_ch0_start == ch0_start;
+            s_isch_ch0_start = agrees ? ch0_start : P25P2_CH0_CONFLICT;
         }
     }
 
@@ -1714,7 +1730,7 @@ p25p2_duid_refresh_recent_voice(const dsd_opts* opts, dsd_state* state, time_t n
     }
 }
 
-/* Whether the window being dispatched knows its superframe position: a channel-1 I-ISCH decoded in it, or its symbol
+/* Whether the window being dispatched knows its superframe position: an I-ISCH decoded in it, or its symbol
    distance from the previous window proved where it starts (issue #651). Without it the slot parity and the
    descrambler offset are guesses, and no slot-attributed burst may act. */
 static int s_window_proven = 1;
@@ -1983,60 +1999,93 @@ p25p2_window_has_reference(const dsd_state* state) {
            && !p25p2_retune_token_changed(&s_prev_window.token);
 }
 
-/* Where the window just collected sits in the superframe (issue #651). Its symbol distance from the previous window
-   on this carrier says whether a missed sync skipped timeslots, and how many; a decoded channel-1 I-ISCH says where it
-   starts. Returns 1 when the position is proven: by the ISCH, or (no ISCH decoded) by continuity, which then sets the
-   descrambler offset the stale ISCH value would otherwise leave 4 timeslots behind. Skipped timeslots to retire come
-   back in @p retire_first (superframe timeslot) and @p retire_count. A displacement nothing explains, or an ISCH start
-   that contradicts continuity, breaks the playout's timeline (both streams close, so nothing fills across the gap, and
-   what follows starts a later pair) and sets @p broken: the pair a deferred rekey waits for will not complete. An ISCH
-   start that contradicts continuity also sets @p contradicted: one of the two positions is wrong, and scrambling code
-   recovery uses neither (issue #804). */
+/* Where the window just collected sits in the superframe, as p25p2_window_position() places it. */
+typedef struct {
+    int proven;       /* the position is known */
+    int located;      /* an I-ISCH of the window's own says so, not continuity alone */
+    int contradicted; /* the window's own I-ISCH and continuity name different starts: one of them is wrong */
+    int broken;       /* the playout's timeline broke: the pair a deferred rekey waits for will not complete */
+    int retire_first; /* the skipped timeslots to retire: the first one's superframe timeslot, and how many */
+    int retire_count;
+} p25p2_window_placement;
+
+/* The superframe timeslot the previous window on this carrier predicts for the window just collected, by their symbol
+   distance: 4 timeslots on, plus the ones a missed sync skipped, which @p out retires unless they are a superframe or
+   more. -1 when there is no such window or no whole number of timeslots explains the distance. @p out also learns
+   whether the playout's timeline breaks. */
 static int
-p25p2_window_position(dsd_state* state, uint32_t entry_symbol, int* retire_first, int* retire_count, int* broken,
-                      int* contradicted) {
-    *retire_first = 0;
-    *retire_count = 0;
-    *contradicted = 0;
-    int expected = -1;
-    int close_streams = 0;
-    if (p25p2_window_has_reference(state)) {
-        const uint32_t delta = entry_symbol - s_prev_window.end_symbol;
-        if (delta == P25P2_SYNC_DIBITS) {
-            expected = p25p2_timeslot_mod12(s_prev_window.start + 4);
-        } else if (delta > P25P2_SYNC_DIBITS && ((delta - P25P2_SYNC_DIBITS) % P25P2_TIMESLOT_DIBITS) == 0U) {
-            const uint32_t skipped = (delta - P25P2_SYNC_DIBITS) / P25P2_TIMESLOT_DIBITS;
-            expected = p25p2_timeslot_mod12(s_prev_window.start + 4 + (int)(skipped % 12U));
-            if (skipped >= 12U) {
-                close_streams = 1;
-            } else {
-                *retire_first = p25p2_timeslot_mod12(s_prev_window.start + 4);
-                *retire_count = (int)skipped;
-            }
-        } else {
-            close_streams = 1;
-        }
+p25p2_window_expected_start(const dsd_state* state, uint32_t entry_symbol, p25p2_window_placement* out) {
+    if (!p25p2_window_has_reference(state)) {
+        return -1;
     }
-    int proven = s_isch_located;
-    if (proven) {
+    const uint32_t delta = entry_symbol - s_prev_window.end_symbol;
+    const int next = p25p2_timeslot_mod12(s_prev_window.start + 4);
+    if (delta == P25P2_SYNC_DIBITS) {
+        return next;
+    }
+    if (delta < P25P2_SYNC_DIBITS || ((delta - P25P2_SYNC_DIBITS) % P25P2_TIMESLOT_DIBITS) != 0U) {
+        out->broken = 1;
+        return -1;
+    }
+    const uint32_t skipped = (delta - P25P2_SYNC_DIBITS) / P25P2_TIMESLOT_DIBITS;
+    if (skipped >= 12U) {
+        out->broken = 1;
+    } else {
+        out->retire_first = next;
+        out->retire_count = (int)skipped;
+    }
+    return p25p2_timeslot_mod12(next + (int)(skipped % 12U));
+}
+
+/* The start the window's channel-0 I-ISCH names, when it may count: no channel-1 I-ISCH located the window, and none
+   of the collected ISCHs contradicts that start. One word misread would otherwise move the window to the other slot
+   against its own S-ISCH. -1 otherwise. Pure. */
+static int
+p25p2_window_ch0_start(void) {
+    if (s_isch_located || s_isch_ch0_start < 0) {
+        return -1;
+    }
+    p25p2_window_evidence evidence;
+    p25p2_window_isch_evidence(p2bit, s_isch_ch0_start, &evidence);
+    return evidence.contradictions == 0 ? s_isch_ch0_start : -1;
+}
+
+/* Where the window just collected sits in the superframe (issue #651). Its symbol distance from the previous window
+   on this carrier says whether a missed sync skipped timeslots, and how many; a decoded I-ISCH says where it starts.
+   The position is proven by a channel-1 I-ISCH; without one by continuity; without either by a channel-0 I-ISCH
+   (p25p2_window_ch0_start()). The last two set the descrambler offset, which would otherwise stay the last window's.
+   A displacement nothing explains, or a channel-1 start that contradicts continuity, breaks the playout's timeline
+   (both streams close, so nothing fills across the gap, and what follows starts a later pair). An I-ISCH start of
+   either channel that contradicts continuity says one of the two positions is wrong, and scrambling code recovery uses
+   neither (issue #804); channel 0's leaves the window and its playout where continuity has them. */
+static void
+p25p2_window_position(dsd_state* state, uint32_t entry_symbol, p25p2_window_placement* out) {
+    DSD_MEMSET(out, 0, sizeof(*out));
+    const int expected = p25p2_window_expected_start(state, entry_symbol, out);
+    const int ch0_start = p25p2_window_ch0_start();
+    if (s_isch_located) {
+        out->proven = 1;
+        out->located = 1;
         if (expected >= 0 && p25p2_timeslot_mod12(state->p2_scramble_offset) != expected) {
-            close_streams = 1;
-            *retire_count = 0;
-            *contradicted = 1;
+            out->contradicted = 1;
+            out->broken = 1;
         }
     } else if (expected >= 0) {
         state->p2_scramble_offset = expected;
-        proven = 1;
+        out->proven = 1;
+        out->located = ch0_start == expected;
+        out->contradicted = ch0_start >= 0 && ch0_start != expected;
+    } else if (ch0_start >= 0) {
+        state->p2_scramble_offset = ch0_start;
+        out->proven = 1;
+        out->located = 1;
+    } else {
+        out->broken = 1;
     }
-    if (!proven) {
-        close_streams = 1;
-        *retire_count = 0;
-    }
-    if (close_streams) {
+    if (out->broken) {
+        out->retire_count = 0;
         dsd_p25p2_playout_break(state);
     }
-    *broken = close_streams;
-    return proven;
 }
 
 /* Where continuity alone places the window just collected: the start the previous window predicts when this window's
@@ -2207,30 +2256,29 @@ processP2(dsd_opts* opts, dsd_state* state) {
 
     //look at our ISCH values and determine location in superframe before running frame scramble
     s_isch_located = 0;
+    s_isch_ch0_start = P25P2_CH0_NONE;
     for (framing_counter = 0; framing_counter < P25P2_WINDOW_ISCHS; framing_counter++) {
         //run ISCH in here so we know when to start descramble offset
         p25p2_process_isch(opts, state, framing_counter);
     }
     const p25p2_retune_token window_token = p25p2_retune_token_now();
-    int retire_first = 0;
-    int retire_count = 0;
-    int broken = 0;
-    int contradicted = 0;
     const int has_reference = p25p2_window_has_reference(state);
-    s_window_proven = p25p2_window_position(state, entry_symbol, &retire_first, &retire_count, &broken, &contradicted);
+    p25p2_window_placement placed;
+    p25p2_window_position(state, entry_symbol, &placed);
+    s_window_proven = placed.proven;
     p25p2_window_set_slot_unproven(!s_window_proven);
-    if (!s_window_proven || broken || !has_reference) {
+    if (!s_window_proven || placed.broken || !has_reference) {
         // A MAC assembly continued from a window whose slot parity is unknown could complete against the wrong
         // slot: none is kept, and the VPDU drops this window's fragments. A window that broke continuity, or that no
         // earlier window on the carrier places (the first after a retune or p25_p2_frame_reset()), may follow bursts
         // nothing retired: the LCCH bursts are not known to be consecutive.
         DSD_MEMSET(state->p25_mac_frag, 0, sizeof(state->p25_mac_frag));
     }
-    const int anchor_start = p25p2_window_anchor_start(state, contradicted);
+    const int anchor_start = p25p2_window_anchor_start(state, placed.contradicted);
 
     // On a carrier whose scrambling code is unproven, the window's own scrambled signalling may give the code: once
     // it is confirmed, the window descrambles with it below (issue #804).
-    p25p2_seed_recover_window(opts, state, s_isch_located, contradicted);
+    p25p2_seed_recover_window(opts, state, placed.located, placed.contradicted);
 
     //set initial current slot depending on offset value
     if (state->p2_scramble_offset % 2) {
@@ -2245,11 +2293,11 @@ processP2(dsd_opts* opts, dsd_state* state) {
     // Timeslots a missed sync skipped play as lost before this window's bursts; after a break in continuity a deferred
     // rekey is promoted before them. A rekey promoted either way can lock the call out and leave the channel, and then
     // nothing of this window dispatches.
-    if (broken) {
+    if (placed.broken) {
         p25p2_resolve_deferred_rekeys(opts, state);
     }
-    if (retire_count > 0) {
-        p25p2_retire_timeslots(opts, state, retire_first, retire_count);
+    if (placed.retire_count > 0) {
+        p25p2_retire_timeslots(opts, state, placed.retire_first, placed.retire_count);
     }
 
     //process DUID will run through all collected frames and handle them appropriately
