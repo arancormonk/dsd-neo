@@ -8,7 +8,6 @@
 #include <dsd-neo/app_control/input_level_view.h>
 #include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/core/input_level.h>
-#include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/runtime/number_text.h>

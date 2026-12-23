@@ -30,6 +30,7 @@
 #include <dsd-neo/core/heard_talkgroup.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
+#include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/safe_api.h>
 /* The scan-list store helpers (issue #672) have no C++ linkage of their own. */
 extern "C" {
