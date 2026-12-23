@@ -1124,6 +1124,22 @@ test_drain_audio_output_drains_all_local_streams(void) {
     rc |= expect_true("right drain stream", g_audio_wrap_events[1].stream == opts.audio_out_streamR);
     rc |= expect_int_eq("raw stream drained", g_audio_wrap_events[2].kind, DSD_AUDIO_WRAP_EVENT_DRAIN);
     rc |= expect_true("raw drain stream", g_audio_wrap_events[2].stream == opts.audio_raw_out);
+
+    /* The end of a playback waits for the stream it wrote and no other (issue #1093); an output that is off or no sound
+       device is not waited for. */
+    audio_wrap_reset();
+    dsd_drain_digital_output(&opts);
+    rc |= expect_int_eq("digital drain event count", g_audio_wrap_event_count, 1);
+    rc |= expect_int_eq("digital stream drained", g_audio_wrap_events[0].kind, DSD_AUDIO_WRAP_EVENT_DRAIN);
+    rc |= expect_true("digital drain stream", g_audio_wrap_events[0].stream == opts.audio_out_stream);
+    audio_wrap_reset();
+    opts.audio_out = 0;
+    dsd_drain_digital_output(&opts);
+    opts.audio_out = 1;
+    opts.audio_out_type = 8;
+    dsd_drain_digital_output(&opts);
+    dsd_drain_digital_output(NULL);
+    rc |= expect_int_eq("no digital drain", g_audio_wrap_event_count, 0);
     return rc;
 #endif
 }

@@ -221,7 +221,8 @@ rig_open(rig* r) {
     g_seen_n = g_pumps = g_command_at = g_stop_at = g_attach_at = g_stop_in_sleep = g_sleeps = g_blocks = 0;
     g_blocks_at_first = g_unwritten = 0;
     g_heard_from = 0;
-    g_device_empty_ns = g_device_cushion = g_device_frames = 0U;
+    g_device_empty_ns = g_device_cushion = 0U;
+    g_device_frames = 160U; /* what an earlier session of the process gave it: no frame of this list */
     g_now_ns = K_START_NS;
     g_frame_ns = K_FRAME_NS;
     dsd_exitflag_store(0);

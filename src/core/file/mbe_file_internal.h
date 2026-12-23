@@ -168,7 +168,7 @@ typedef struct {
 } dsd_sdrtrunk_check_result;
 
 /** One run of dsd_mbe_play_files_when_ready() as the readers carry it (mbe_playlist.c): its readiness function, when it
- *  last published and what the sound device had been given. Zero but for the first two at the start of a list. */
+ *  last published and what the sound device had been given. dsd_mbe_playlist_start() sets it. */
 typedef struct {
     dsd_mbe_play_ready_fn ready; /**< NULL when there is none, or once it answered DSD_MBE_PLAY_PROCEED */
     void* context;
@@ -176,6 +176,9 @@ typedef struct {
     uint64_t device_frames; /**< what the sound device had been given when the last frame had played */
     uint8_t published;      /**< the file playing has been published */
 } dsd_mbe_playlist;
+
+/** Starts @p list for a run, with nothing published. What an earlier session gave the sound device is no frame of it. */
+void dsd_mbe_playlist_start(dsd_mbe_playlist* list, dsd_mbe_play_ready_fn ready, void* context);
 
 /**
  * A file's commit boundary: 1 when it may commit (no @p list, no readiness function, or the function answered

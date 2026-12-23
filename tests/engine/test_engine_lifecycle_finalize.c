@@ -241,7 +241,7 @@ test_final_publish_without_start_hook(void) {
 
 /* The end of a playback in order: P the final publish, showing the last call ended (p: any other once the run ends), D
    the drain, S the stop hook, C the close. The build has engine.c call the three below in place of
-   dsd_drain_audio_output(), closeAudioOutput() and openAudioOutput(), so <dsd-neo/core/audio.h> declares them under
+   dsd_drain_digital_output(), closeAudioOutput() and openAudioOutput(), so <dsd-neo/core/audio.h> declares them under
    these names here. */
 static char g_end[32];
 static int g_stop_in_the_call;

@@ -2768,7 +2768,8 @@ mbe_open_outcome(dsd_mbe_open_status status) {
 int
 dsd_mbe_play_files_when_ready(dsd_opts* opts, dsd_state* state, int argc, char** argv, dsd_mbe_play_ready_fn ready,
                               void* context) {
-    dsd_mbe_playlist list = {.ready = ready, .context = context};
+    dsd_mbe_playlist list;
+    dsd_mbe_playlist_start(&list, ready, context);
     int failed = 0;
     for (int i = state->optind; i < argc; i++) {
         /* A Stop made before a file starts (one the start hook honoured) plays none of it (issue #1024). */

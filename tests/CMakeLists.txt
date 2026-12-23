@@ -12285,7 +12285,7 @@ target_link_libraries(
 target_compile_definitions(
     dsd-neo_test_engine_lifecycle_finalize
     PRIVATE
-        dsd_drain_audio_output=engine_end_drain_audio
+        dsd_drain_digital_output=engine_end_drain_audio
         closeAudioOutput=engine_end_close_audio
         openAudioOutput=engine_end_open_audio
 )

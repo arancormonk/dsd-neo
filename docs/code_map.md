@@ -2797,7 +2797,7 @@ suite runs under this compiler.
   sleep, longer on Windows with its default timer. It runs for a sound device, its stream open or not, and for
   a run muted on stdout or UDP; never for `-o null`, nor for a sound device in a build with the null backend. A playback's stream
   starts with its first block (`dsd_audio_params::start_at_once`), so a file of a frame or two is not held in PulseAudio's
-  60 ms cushion behind a silent file after it. The engine drains the sound device
+  60 ms cushion behind a silent file after it. The engine drains the sound device's digital stream (`dsd_drain_digital_output()`, the only one playback writes)
   after the final publication when the list ended on its own, never after a Stop and never another output (flushing a
   pipe can wait for a reader that waits for the run to end). A suspended PulseAudio device plays nothing, and
   holds neither that drain (3 s) nor the close (issue #1068, "Output device named" above). Test: `CORE_MBE_PLAYLIST`

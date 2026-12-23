@@ -51,11 +51,16 @@ playlist_sleep_ns(uint64_t ns) {
     dsd_sleep_ns(ns);
 }
 
-/* What the sound device has been given so far. */
+/* What the sound device has been given so far, by every session of this process. */
 static uint64_t
 playlist_device_frames(void) {
     return s_playlist_test_clock.device_frames != NULL ? s_playlist_test_clock.device_frames()
                                                        : dsd_audio_sink_device_frames(DSD_AUDIO_SINK_DIGITAL);
+}
+
+void
+dsd_mbe_playlist_start(dsd_mbe_playlist* list, dsd_mbe_play_ready_fn ready, void* context) {
+    *list = (dsd_mbe_playlist){.ready = ready, .context = context, .device_frames = playlist_device_frames()};
 }
 
 int

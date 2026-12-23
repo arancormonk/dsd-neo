@@ -1040,6 +1040,13 @@ dsd_drain_audio_output(dsd_opts* opts) {
     }
 }
 
+void
+dsd_drain_digital_output(dsd_opts* opts) {
+    if (opts && opts->audio_out == 1 && opts->audio_out_type == 0 && opts->audio_out_stream) {
+        (void)dsd_audio_drain(opts->audio_out_stream);
+    }
+}
+
 int
 parse_audio_input_string(dsd_opts* opts, const char* input) {
     if (!opts || !input) {
