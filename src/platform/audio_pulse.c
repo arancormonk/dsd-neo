@@ -8,9 +8,10 @@
  * @brief PulseAudio backend implementation for the audio abstraction layer.
  *
  * This file provides the PulseAudio implementation of the cross-platform
- * audio API defined in dsd-neo/platform/audio.h. It wraps the pa_simple API
- * for output, records input through a threaded-mainloop record stream
- * (audio_pulse_record.h), and uses the mainloop API for device enumeration.
+ * audio API defined in dsd-neo/platform/audio.h. It plays output through a
+ * threaded-mainloop playback device (audio_pulse_playback.h), records input
+ * through a threaded-mainloop record stream (audio_pulse_record.h), and uses
+ * the mainloop API for device enumeration.
  */
 
 #include <dsd-neo/core/safe_api.h>
@@ -28,15 +29,20 @@
 #include <pulse/mainloop-api.h>
 #include <pulse/mainloop.h>
 #include <pulse/operation.h>
+#include <pulse/rtclock.h>
 #include <pulse/sample.h>
-#include <pulse/simple.h>
+#include <pulse/timeval.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+struct timeval;
+
 #define DSD_NEO_AUDIO_BACKEND_PULSE 1
 #include "audio_error_internal.h"
 #include "audio_output_recovery.h"
+#include "audio_pulse_playback.h"
 #include "audio_pulse_record.h"
 #include "audio_stream_internal.h"
 
@@ -99,6 +105,18 @@ size_mul_nonzero(size_t a, size_t b, size_t* result) {
 #define DSD_PULSE_OUTPUT_PREBUF_MS  60
 #define DSD_PULSE_OUTPUT_RING_MS    1000
 #define DSD_PULSE_OUTPUT_CHUNK_MS   20
+
+/* How long the caller of dsd_audio_drain() waits: longer than what can be queued (the ring's 1 s and up to 2 s in the
+   server) takes to play. And how long a write on the caller's own thread (a stream without the pump) waits for a
+   server that takes nothing. */
+#ifndef DSD_PULSE_OUTPUT_DRAIN_TIMEOUT_MS
+#define DSD_PULSE_OUTPUT_DRAIN_TIMEOUT_MS 3000U
+#endif
+/* How often a pump that has had nothing to play yet looks whether its device is still there. */
+#define DSD_PULSE_OUTPUT_IDLE_CHECK_MS 500
+#ifndef DSD_PULSE_OUTPUT_WRITE_TIMEOUT_MS
+#define DSD_PULSE_OUTPUT_WRITE_TIMEOUT_MS 5000U
+#endif
 
 static uint32_t
 ms_to_bytes(int sample_rate, int channels, int ms) {
@@ -193,43 +211,28 @@ ring_read_samples(dsd_audio_stream* stream, int16_t* dst, size_t samples) {
     return samples;
 }
 
-static void pulse_output_init_attr(const dsd_audio_params* params, pa_buffer_attr* attr);
-
-/* Open the playback device with what the stream was opened with (dsd_audio_open_output() and every reopen). */
-static pa_simple*
-pulse_output_open_handle(const dsd_audio_stream* stream, int* err) {
-    dsd_audio_params params;
-    DSD_MEMSET(&params, 0, sizeof(params));
-    params.sample_rate = stream->sample_rate;
-    params.channels = stream->channels;
-    pa_buffer_attr attr;
-    pulse_output_init_attr(&params, &attr);
-
-    pa_sample_spec ss;
-    ss.format = PA_SAMPLE_S16NE;
-    ss.channels = (uint8_t)stream->channels;
-    ss.rate = (uint32_t)stream->sample_rate;
-
-    const char* dev = stream->has_device_name ? stream->device_name : NULL;
-    return pa_simple_new(NULL, stream->app_name, PA_STREAM_PLAYBACK, dev, "Audio Output", &ss, NULL, &attr, err);
-}
-
-/* The pump's device write failed: close the device (only the pump touches it), drop what was queued for it, and owe a
-   reopen. Writes fail until a reopened device takes one again. Called without the stream lock. */
+/* Drop what is queued for the device. */
 static void
-pulse_output_device_failed(dsd_audio_stream* stream, int pa_errno) {
-    set_error_pa(pa_errno);
-    pa_simple* dead = stream->handle;
-    stream->handle = NULL;
-    if (dead) {
-        pa_simple_free(dead);
-    }
-    dsd_mutex_lock(&stream->mu);
-    audio_recovery_note_device_failed(&stream->recovery, dsd_time_monotonic_ns(), pa_strerror(pa_errno));
+pulse_output_drop_queue_locked(dsd_audio_stream* stream) {
     stream->drops += stream->ring_samples_count;
     stream->ring_samples_head = 0;
     stream->ring_samples_tail = 0;
     stream->ring_samples_count = 0;
+}
+
+/* The pump found its device failed (a write, mostly): shut the device (only the pump touches it), drop what was queued
+   for it, and owe a reopen. Writes fail until a reopened device takes one again. A write that dsd_audio_close() ended
+   is no failure. Called without the stream lock. */
+static void
+pulse_output_device_failed(dsd_audio_stream* stream) {
+    pulse_playback_shut(stream->handle);
+    dsd_mutex_lock(&stream->mu);
+    if (!stream->stop && !stream->recovery.down) { /* down already: dsd_audio_drain() gave it up */
+        const char* why = pulse_playback_error(stream->handle);
+        set_error(why);
+        audio_recovery_note_device_failed(&stream->recovery, dsd_time_monotonic_ns(), why);
+    }
+    pulse_output_drop_queue_locked(stream);
     stream->conceal_has_good = 0;
     dsd_cond_broadcast(&stream->cv);
     dsd_mutex_unlock(&stream->mu);
@@ -256,58 +259,86 @@ pulse_output_wait_for_reopen_locked(dsd_audio_stream* stream) {
         if (audio_recovery_reopen_due(&stream->recovery, now)) {
             return 0;
         }
-        uint64_t wait_ms = (stream->recovery.retry_at_ns - now) / 1000000ULL + 1U;
-        if (wait_ms > (uint64_t)DSD_AUDIO_RECOVERY_BACKOFF_MAX_MS) {
-            wait_ms = DSD_AUDIO_RECOVERY_BACKOFF_MAX_MS;
-        }
-        (void)dsd_cond_timedwait(&stream->cv, &stream->mu, (unsigned int)wait_ms);
+        (void)dsd_cond_timedwait_monotonic(&stream->cv, &stream->mu, stream->recovery.retry_at_ns);
     }
     return -1;
 }
 
-/* Reopen the device from the pump. Called without the stream lock; pa_simple_new() may take a while. */
+/* A drain ran out of time: no further one is worth its wait before the device has taken 2 s of audio, more than a
+   server takes without playing any. So a server that stopped, or a sink that is suspended, costs the caller one such
+   wait, not one at every drain. */
+static void
+pulse_output_hold_drains(dsd_audio_stream* stream) {
+    stream->undrained_samples = 2U * (uint64_t)stream->sample_rate * (uint64_t)stream->channels;
+}
+
+/* The device took @p samples. */
+static void
+pulse_output_note_taken(dsd_audio_stream* stream, size_t samples) {
+    audio_recovery_note_write_ok(&stream->recovery, dsd_time_monotonic_ns());
+    stream->undrained_samples -= samples < stream->undrained_samples ? samples : stream->undrained_samples;
+}
+
+/* Note how a reopen of the device went, timed after the attempt: an open that takes longer than the wait before the
+   next one must not make that due at once. 0, or -1 with the reason set. */
+static int
+pulse_output_note_reopen(dsd_audio_stream* stream, int opened) {
+    if (opened) {
+        audio_recovery_note_reopened(&stream->recovery);
+        if (stream->undrained_samples != 0U) {
+            pulse_output_hold_drains(stream);
+        }
+        return 0;
+    }
+    const char* why = pulse_playback_error(stream->handle);
+    set_error(why);
+    audio_recovery_note_reopen_failed(&stream->recovery, dsd_time_monotonic_ns(), why);
+    return -1;
+}
+
+/* Reopen the device from the pump. Called without the stream lock: the open may take a while. */
 static void
 pulse_output_try_reopen(dsd_audio_stream* stream) {
-    int err = 0;
-    pa_simple* handle = pulse_output_open_handle(stream, &err);
-    if (!handle) {
-        set_error_pa(err);
-    }
+    const int opened = pulse_playback_open(stream->handle) == 0;
     dsd_mutex_lock(&stream->mu);
-    if (handle) {
-        stream->handle = handle;
-        audio_recovery_note_reopened(&stream->recovery);
-    } else {
-        audio_recovery_note_reopen_failed(&stream->recovery, dsd_time_monotonic_ns(), pa_strerror(err));
+    if (!stream->stop) { /* an open that dsd_audio_close() ended is no failure */
+        (void)pulse_output_note_reopen(stream, opened);
     }
     dsd_mutex_unlock(&stream->mu);
 }
 
+/* A write of the pump's went through; if dsd_audio_drain() gave the device up meanwhile, that stands. */
 static void
-pulse_output_note_write_ok(dsd_audio_stream* stream) {
-    const uint64_t now = dsd_time_monotonic_ns();
+pulse_output_note_write_ok(dsd_audio_stream* stream, size_t samples) {
     dsd_mutex_lock(&stream->mu);
-    audio_recovery_note_write_ok(&stream->recovery, now);
+    if (!stream->recovery.down) {
+        pulse_output_note_taken(stream, samples);
+    }
     dsd_mutex_unlock(&stream->mu);
 }
+
+/* What the pump does next: PULSE_PUMP_PLAY what is queued or serve a drain, PULSE_PUMP_CONCEAL an underrun,
+   PULSE_PUMP_CHECK the idle device, or -1 on stop. */
+enum { PULSE_PUMP_PLAY = 0, PULSE_PUMP_CONCEAL = 1, PULSE_PUMP_CHECK = 2 };
 
 static int
 pulse_output_wait_for_work_locked(dsd_audio_stream* stream) {
-    int synthesize_underrun = 0;
+    int next = PULSE_PUMP_PLAY;
 
     /* Sleep until we have audio to push or a control event (drain/stop).
      * Once a good chunk exists, timed waits let the pump bridge total
      * starvation with a few attenuated repeats instead of waiting until the
-     * Pulse server underruns abruptly. */
+     * Pulse server underruns abruptly. Before that nothing is written, so no
+     * write would tell that the device went: it is looked at now and then, and
+     * reopened before there is audio for it. */
+    const int conceal = stream->conceal_inited && stream->conceal_has_good;
+    const uint64_t wait_ms = conceal ? DSD_PULSE_OUTPUT_CHUNK_MS : DSD_PULSE_OUTPUT_IDLE_CHECK_MS;
     while (!stream->stop && !stream->drain_requested && stream->ring_samples_count == 0) {
-        if (stream->conceal_inited && stream->conceal_has_good) {
-            int ret = dsd_cond_timedwait(&stream->cv, &stream->mu, DSD_PULSE_OUTPUT_CHUNK_MS);
-            if (ret != 0 && !stream->stop && !stream->drain_requested && stream->ring_samples_count == 0) {
-                synthesize_underrun = 1;
-                break;
-            }
-        } else {
-            (void)dsd_cond_wait(&stream->cv, &stream->mu);
+        const uint64_t until_ns = dsd_time_monotonic_ns() + wait_ms * 1000000ULL;
+        int ret = dsd_cond_timedwait_monotonic(&stream->cv, &stream->mu, until_ns);
+        if (ret != 0 && !stream->stop && !stream->drain_requested && stream->ring_samples_count == 0) {
+            next = conceal ? PULSE_PUMP_CONCEAL : PULSE_PUMP_CHECK;
+            break;
         }
     }
 
@@ -315,47 +346,42 @@ pulse_output_wait_for_work_locked(dsd_audio_stream* stream) {
         return -1;
     }
 
-    return synthesize_underrun;
+    return next;
 }
 
+/* Serve a drain: hand the device what is queued, unpadded, and have it play that out. A device that does not is given
+   up. When the caller of dsd_audio_drain() gave the device up first, there is no drain left to answer. */
 static int
 pulse_output_handle_drain_locked(dsd_audio_stream* stream) {
-    int drain_failed = 0;
-    int err;
-
-    /* Flush remaining queued audio without padding, then drain Pulse buffers. */
-    while (!stream->stop && stream->ring_samples_count > 0) {
+    int failed = 0;
+    while (!failed && !stream->stop && !stream->recovery.down && stream->ring_samples_count > 0) {
         size_t take = stream->ring_samples_count;
         if (take > stream->chunk_samples) {
             take = stream->chunk_samples;
         }
         (void)ring_read_samples(stream, stream->chunk, take);
         dsd_mutex_unlock(&stream->mu);
-
-        err = 0;
-        if (pa_simple_write(stream->handle, stream->chunk, take * sizeof(int16_t), &err) < 0) {
-            pulse_output_device_failed(stream, err);
-            dsd_mutex_lock(&stream->mu);
-            pulse_output_complete_drain_locked(stream, 1);
-            dsd_mutex_unlock(&stream->mu);
-            return 0;
+        failed = pulse_playback_write(stream->handle, stream->chunk, take * sizeof(int16_t), 0U) != 0;
+        if (!failed) {
+            pulse_output_note_write_ok(stream, take);
         }
-        pulse_output_note_write_ok(stream);
-
         dsd_mutex_lock(&stream->mu);
     }
 
-    if (!stream->stop) {
+    if (!failed && !stream->stop && !stream->recovery.down) {
         dsd_mutex_unlock(&stream->mu);
-        err = 0;
-        if (pa_simple_drain(stream->handle, &err) < 0) {
-            set_error_pa(err);
-            drain_failed = 1;
-        }
+        failed = pulse_playback_drain(stream->handle, 0U) != 0;
         dsd_mutex_lock(&stream->mu);
     }
 
-    pulse_output_complete_drain_locked(stream, drain_failed);
+    if (failed) {
+        dsd_mutex_unlock(&stream->mu);
+        pulse_output_device_failed(stream);
+        dsd_mutex_lock(&stream->mu);
+    }
+    if (stream->drain_requested) {
+        pulse_output_complete_drain_locked(stream, failed);
+    }
     dsd_mutex_unlock(&stream->mu);
     return 0;
 }
@@ -397,21 +423,26 @@ pulse_output_prepare_chunk_locked(dsd_audio_stream* stream, int synthesize_under
 
 static int
 pulse_output_write_chunk(dsd_audio_stream* stream) {
-    int err = 0;
-    if (pa_simple_write(stream->handle, stream->chunk, stream->chunk_samples * sizeof(int16_t), &err) < 0) {
-        pulse_output_device_failed(stream, err);
+    /* No limit: the pump may wait for the server as long as it takes, and dsd_audio_close() ends the wait. */
+    if (pulse_playback_write(stream->handle, stream->chunk, stream->chunk_samples * sizeof(int16_t), 0U) != 0) {
+        pulse_output_device_failed(stream);
         return -1;
     }
-    pulse_output_note_write_ok(stream);
+    pulse_output_note_write_ok(stream, stream->chunk_samples);
     return 0;
 }
 
-/* One pass of the pump: reopen a device that is down once that is due, else feed the device one chunk or serve a
-   drain. Returns -1 when the stream stops. */
+/* One pass of the pump: reopen a device that is down once that is due, else feed the device one chunk, serve a drain,
+   or, with nothing to do, look whether the device is still there. Returns -1 when the stream stops. */
 static int
 pulse_output_pump_step(dsd_audio_stream* stream) {
     dsd_mutex_lock(&stream->mu);
     if (stream->recovery.down) {
+        /* Shut before the wait: when dsd_audio_drain() gave the device up as a write of the pump's went through, it is
+           still open, and what it holds must not play. */
+        dsd_mutex_unlock(&stream->mu);
+        pulse_playback_shut(stream->handle);
+        dsd_mutex_lock(&stream->mu);
         const int due = pulse_output_wait_for_reopen_locked(stream);
         dsd_mutex_unlock(&stream->mu);
         if (due < 0) {
@@ -421,17 +452,24 @@ pulse_output_pump_step(dsd_audio_stream* stream) {
         return 0;
     }
 
-    int synthesize_underrun = pulse_output_wait_for_work_locked(stream);
-    if (synthesize_underrun < 0) {
+    const int next = pulse_output_wait_for_work_locked(stream);
+    if (next < 0) {
         dsd_mutex_unlock(&stream->mu);
         return -1;
+    }
+    if (next == PULSE_PUMP_CHECK) {
+        dsd_mutex_unlock(&stream->mu);
+        if (!pulse_playback_alive(stream->handle)) {
+            pulse_output_device_failed(stream);
+        }
+        return 0;
     }
 
     if (stream->drain_requested) {
         return pulse_output_handle_drain_locked(stream);
     }
 
-    pulse_output_prepare_chunk_locked(stream, synthesize_underrun);
+    pulse_output_prepare_chunk_locked(stream, next == PULSE_PUMP_CONCEAL);
     dsd_mutex_unlock(&stream->mu);
     (void)pulse_output_write_chunk(stream);
     return 0;
@@ -453,10 +491,16 @@ pulse_output_pump_thread(void* arg) {
  * Device Enumeration Callbacks
  *============================================================================*/
 
+/* How long a listing waits for the server, once pa_context_connect() returned (as an open: audio_pulse_playback.h). */
+#ifndef DSD_PULSE_ENUM_TIMEOUT_MS
+#define DSD_PULSE_ENUM_TIMEOUT_MS 5000U
+#endif
+
 typedef struct {
-    dsd_audio_device* devices;
+    dsd_audio_device* devices; /* NULL: not asked for */
     int max_count;
     int current;
+    int failed; /* the server answered with an error, not a list */
 } enum_context;
 
 /* A device's index, name and description as the server lists them. A name longer than the longest one a stream can be
@@ -485,7 +529,10 @@ pa_sink_enum_cb(pa_context* c, const pa_sink_info* info, int eol, void* userdata
     enum_context* ctx = userdata;
     (void)c;
 
-    if (eol > 0 || !info) {
+    if (eol < 0) {
+        ctx->failed = 1;
+    }
+    if (eol != 0 || !info) {
         return;
     }
 
@@ -506,7 +553,10 @@ pa_source_enum_cb(pa_context* c, const pa_source_info* info, int eol, void* user
     enum_context* ctx = userdata;
     (void)c;
 
-    if (eol > 0 || !info) {
+    if (eol < 0) {
+        ctx->failed = 1;
+    }
+    if (eol != 0 || !info) {
         return;
     }
 
@@ -557,88 +607,83 @@ pulse_enum_connect(pa_mainloop** ml_out, pa_context** ctx_out) {
     return 0;
 }
 
-static int
-pulse_enum_start_query(pa_context* ctx, pa_operation** op, int state, enum_context* out_ctx, enum_context* in_ctx) {
-    *op = NULL;
-    if (state == 0) {
-        if (out_ctx->devices) {
-            *op = pa_context_get_sink_info_list(ctx, pa_sink_enum_cb, out_ctx);
-        }
-        return 0;
-    }
-    if (state == 1) {
-        if (in_ctx->devices) {
-            *op = pa_context_get_source_info_list(ctx, pa_source_enum_cb, in_ctx);
-        }
-        return 0;
-    }
-    set_error("Internal error: unexpected enumeration state");
-    return -1;
+static void
+pulse_enum_deadline_cb(pa_mainloop_api* api, pa_time_event* event, const struct timeval* tv, void* userdata) {
+    (void)api;
+    (void)event;
+    (void)tv;
+    *(int*)userdata = 1;
 }
 
+/* Run the mainloop, which runs every callback, once: it blocks until something happened. -1 with the reason set when
+   the listing cannot go on: its time is up, or the connection or the mainloop failed. The context's state is read
+   after each pass, so no state callback holds a pointer into the listing. */
 static int
-pulse_enum_op_done(pa_operation* op) {
+pulse_enum_step(pa_mainloop* ml, const pa_context* ctx, const int* timed_out) {
+    if (pa_mainloop_iterate(ml, 1, NULL) < 0) {
+        set_error("PulseAudio mainloop failed");
+        return -1;
+    }
+    if (!PA_CONTEXT_IS_GOOD(pa_context_get_state(ctx))) {
+        set_error("PulseAudio connection failed");
+        return -1;
+    }
+    if (*timed_out) {
+        set_error_pa(PA_ERR_TIMEOUT);
+        return -1;
+    }
+    return 0;
+}
+
+/* Wait for the list @p op brings into @p list, and release it (cancelled if it has not come, so its callback never runs
+   later). 0 or -1 with the reason set. */
+static int
+pulse_enum_finish(pa_mainloop* ml, const pa_context* ctx, pa_operation* op, const enum_context* list,
+                  const int* timed_out) {
     if (!op) {
-        return 1;
+        set_error_pa(pa_context_errno(ctx));
+        return -1;
     }
-    return pa_operation_get_state(op) == PA_OPERATION_DONE;
+    int rc = 0;
+    while (rc == 0 && pa_operation_get_state(op) == PA_OPERATION_RUNNING) {
+        rc = pulse_enum_step(ml, ctx, timed_out);
+    }
+    if (rc != 0) {
+        pa_operation_cancel(op);
+    } else if (list->failed) {
+        set_error_pa(pa_context_errno(ctx));
+        rc = -1;
+    }
+    pa_operation_unref(op);
+    return rc;
 }
 
+/* Connect, then list what was asked for, all within DSD_PULSE_ENUM_TIMEOUT_MS. 0 or -1 with the reason set. */
 static int
-pulse_enum_run_loop(pa_mainloop* ml, pa_context* ctx, enum_context* out_ctx, enum_context* in_ctx) {
-    pa_operation* op = NULL;
-    int state = 0;
-
-    /* The context's state is read after each pass of the mainloop, which runs every callback: no state callback holds
-       a pointer into this call. */
-    for (;;) {
-        const pa_context_state_t context_state = pa_context_get_state(ctx);
-        if (context_state == PA_CONTEXT_FAILED || context_state == PA_CONTEXT_TERMINATED) {
-            set_error("PulseAudio connection failed");
-            break;
-        }
-        if (context_state != PA_CONTEXT_READY) {
-            pa_mainloop_iterate(ml, 1, NULL);
-            continue;
-        }
-
-        if (state == 0) {
-            if (pulse_enum_start_query(ctx, &op, 0, out_ctx, in_ctx) < 0) {
-                break;
-            }
-            state = 1;
-        } else if (state == 1) {
-            if (!pulse_enum_op_done(op)) {
-                pa_mainloop_iterate(ml, 1, NULL);
-                continue;
-            }
-            if (op) {
-                pa_operation_unref(op);
-            }
-            if (pulse_enum_start_query(ctx, &op, 1, out_ctx, in_ctx) < 0) {
-                op = NULL;
-                break;
-            }
-            state = 2;
-        } else if (state == 2) {
-            if (pulse_enum_op_done(op)) {
-                if (op) {
-                    pa_operation_unref(op);
-                }
-                return 0;
-            }
-        } else {
-            set_error("Internal error: unexpected enumeration state");
-            break;
-        }
-
-        pa_mainloop_iterate(ml, 1, NULL);
+pulse_enum_run(pa_mainloop* ml, pa_context* ctx, enum_context* out_ctx, enum_context* in_ctx) {
+    int timed_out = 0;
+    pa_time_event* deadline =
+        pa_context_rttime_new(ctx, pa_rtclock_now() + (pa_usec_t)DSD_PULSE_ENUM_TIMEOUT_MS * PA_USEC_PER_MSEC,
+                              pulse_enum_deadline_cb, &timed_out);
+    if (!deadline) {
+        set_error("Failed to create PulseAudio timer");
+        return -1;
     }
-
-    if (op) {
-        pa_operation_unref(op);
+    int rc = 0;
+    while (rc == 0 && pa_context_get_state(ctx) != PA_CONTEXT_READY) {
+        rc = pulse_enum_step(ml, ctx, &timed_out);
     }
-    return -1;
+    if (rc == 0 && out_ctx->devices) {
+        rc = pulse_enum_finish(ml, ctx, pa_context_get_sink_info_list(ctx, pa_sink_enum_cb, out_ctx), out_ctx,
+                               &timed_out);
+    }
+    if (rc == 0 && in_ctx->devices) {
+        rc = pulse_enum_finish(ml, ctx, pa_context_get_source_info_list(ctx, pa_source_enum_cb, in_ctx), in_ctx,
+                               &timed_out);
+    }
+    const pa_mainloop_api* api = pa_mainloop_get_api(ml);
+    api->time_free(deadline);
+    return rc;
 }
 
 /*============================================================================
@@ -650,7 +695,7 @@ dsd_audio_init(void) {
     if (s_initialized) {
         return 0;
     }
-    /* PulseAudio doesn't require explicit initialization for pa_simple */
+    /* Each stream makes its own mainloop and connection: nothing to set up */
     s_initialized = 1;
     set_error(NULL);
     return 0;
@@ -667,8 +712,8 @@ dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs,
     pa_context* ctx = NULL;
     int ret = 0;
 
-    enum_context out_ctx = {outputs, max_count, 0};
-    enum_context in_ctx = {inputs, max_count, 0};
+    enum_context out_ctx = {outputs, max_count, 0, 0};
+    enum_context in_ctx = {inputs, max_count, 0, 0};
 
     pulse_enum_reset_devices(inputs, max_count);
     pulse_enum_reset_devices(outputs, max_count);
@@ -676,7 +721,7 @@ dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs,
     if (pulse_enum_connect(&ml, &ctx) < 0) {
         return -1;
     }
-    ret = pulse_enum_run_loop(ml, ctx, &out_ctx, &in_ctx);
+    ret = pulse_enum_run(ml, ctx, &out_ctx, &in_ctx);
     pa_context_disconnect(ctx);
     pa_context_unref(ctx);
     pa_mainloop_free(ml);
@@ -803,6 +848,7 @@ pulse_output_init_async_state(dsd_audio_stream* stream, int async_output) {
     stream->drain_requested = 0;
     stream->drain_completed = 0;
     stream->drain_failed = 0;
+    stream->undrained_samples = 0;
     stream->underruns = 0;
     stream->drops = 0;
     stream->conceal_has_good = 0;
@@ -813,7 +859,7 @@ pulse_output_init_async_sync(dsd_audio_stream* stream) {
     if (dsd_mutex_init(&stream->mu) != 0) {
         return 0;
     }
-    if (dsd_cond_init(&stream->cv) != 0) {
+    if (dsd_cond_init_monotonic(&stream->cv) != 0) {
         (void)dsd_mutex_destroy(&stream->mu);
         return 0;
     }
@@ -890,22 +936,25 @@ pulse_output_disable_async(dsd_audio_stream* stream, int async_sync_inited) {
     }
 }
 
-/* Keep the device and application names a reopen uses (pulse_output_open_handle()). */
-static int
-pulse_output_remember_names(dsd_audio_stream* stream, const dsd_audio_params* params) {
-    const char* app = (params->app_name && params->app_name[0]) ? params->app_name : "DSD-neo";
-    if (params->device && params->device[0]) {
-        if (strlen(params->device) >= sizeof(stream->device_name)) {
-            set_error("Output device name too long");
-            return -1;
-        }
-        DSD_STRNCPY(stream->device_name, params->device, sizeof(stream->device_name) - 1);
-        stream->device_name[sizeof(stream->device_name) - 1] = '\0';
-        stream->has_device_name = 1;
+/* The playback device an output stream uses for its whole life, not open yet. NULL with the reason set. */
+static struct pulse_playback*
+pulse_output_create_device(const dsd_audio_params* params) {
+    if (params->device && strlen(params->device) > DSD_AUDIO_DEVICE_NAME_MAX) {
+        set_error("Output device name too long");
+        return NULL;
     }
-    DSD_STRNCPY(stream->app_name, app, sizeof(stream->app_name) - 1);
-    stream->app_name[sizeof(stream->app_name) - 1] = '\0';
-    return 0;
+    pa_buffer_attr attr;
+    pulse_output_init_attr(params, &attr);
+    pa_sample_spec ss;
+    ss.format = PA_SAMPLE_S16NE;
+    ss.channels = (uint8_t)params->channels;
+    ss.rate = (uint32_t)params->sample_rate;
+    const char* app = (params->app_name && params->app_name[0]) ? params->app_name : "DSD-neo";
+    struct pulse_playback* device = pulse_playback_create(app, params->device, &ss, &attr);
+    if (!device) {
+        set_error("Failed to create PulseAudio mainloop");
+    }
+    return device;
 }
 
 dsd_audio_stream*
@@ -920,19 +969,17 @@ dsd_audio_open_output(const dsd_audio_params* params) {
         return NULL;
     }
 
-    int err = 0;
-    if (pulse_output_remember_names(stream, params) != 0) {
-        free(stream);
-        return NULL;
-    }
-
     stream->is_input = 0;
     stream->channels = params->channels;
     stream->sample_rate = params->sample_rate;
-    stream->handle = pulse_output_open_handle(stream, &err);
-
+    stream->handle = pulse_output_create_device(params);
     if (!stream->handle) {
-        set_error_pa(err);
+        free(stream);
+        return NULL;
+    }
+    if (pulse_playback_open(stream->handle) != 0) {
+        set_error(pulse_playback_error(stream->handle));
+        pulse_playback_free(stream->handle);
         free(stream);
         return NULL;
     }
@@ -1202,44 +1249,68 @@ dsd_audio_discard_input(const dsd_audio_stream* stream, uint64_t marked_ns) {
     return dropped > (size_t)INT32_MAX ? INT32_MAX : (int)dropped;
 }
 
-/* Blocking output: the caller's thread owns the device. A failed write closes it, and the next write that finds a
-   reopen due reopens it (audio_output_recovery.h); until then writes fail at once. */
+/* Blocking output: the caller's thread owns the device. Shut a device that failed, and owe a reopen. */
+static void
+pulse_output_sync_failed(dsd_audio_stream* stream) {
+    const char* why = pulse_playback_error(stream->handle);
+    set_error(why);
+    audio_recovery_note_device_failed(&stream->recovery, dsd_time_monotonic_ns(), why);
+    pulse_playback_shut(stream->handle);
+}
+
+/* Blocking output: a failed write shuts the device, and the next write that finds a reopen due reopens it
+   (audio_output_recovery.h); until then writes fail at once. A server that takes nothing for
+   DSD_PULSE_OUTPUT_WRITE_TIMEOUT_MS fails the write. */
 static int
 pulse_output_sync_write(dsd_audio_stream* stream, const int16_t* buffer, size_t frames) {
-    int err = 0;
-    if (!stream->handle) {
+    if (stream->recovery.down) {
         if (!audio_recovery_reopen_due(&stream->recovery, dsd_time_monotonic_ns())) {
             set_error(stream->recovery.error);
             return -1;
         }
-        stream->handle = pulse_output_open_handle(stream, &err);
-        if (!stream->handle) {
-            set_error_pa(err);
-            /* Timed after the attempt: an open that blocks past the wait must not make the next one due at once. */
-            audio_recovery_note_reopen_failed(&stream->recovery, dsd_time_monotonic_ns(), pa_strerror(err));
+        if (pulse_output_note_reopen(stream, pulse_playback_open(stream->handle) == 0) != 0) {
             return -1;
         }
-        audio_recovery_note_reopened(&stream->recovery);
     }
 
-    size_t bytes = frames * (size_t)stream->channels * sizeof(int16_t);
-    err = 0;
-    const int rc = pa_simple_write(stream->handle, buffer, bytes, &err);
-    const uint64_t now = dsd_time_monotonic_ns();
-    if (rc < 0) {
-        set_error_pa(err);
-        pa_simple_free(stream->handle);
-        stream->handle = NULL;
-        audio_recovery_note_device_failed(&stream->recovery, now, pa_strerror(err));
+    const size_t bytes = frames * (size_t)stream->channels * sizeof(int16_t);
+    if (pulse_playback_write(stream->handle, buffer, bytes, DSD_PULSE_OUTPUT_WRITE_TIMEOUT_MS) != 0) {
+        pulse_output_sync_failed(stream);
         return -1;
     }
-    audio_recovery_note_write_ok(&stream->recovery, now);
+    pulse_output_note_taken(stream, frames * (size_t)stream->channels);
     return (int)frames;
+}
+
+/* Whether a drain is worth its wait (pulse_output_hold_drains()). If not, the reason is set. */
+static int
+pulse_output_worth_draining(const dsd_audio_stream* stream) {
+    if (!stream->recovery.down && stream->undrained_samples == 0U) {
+        return 1;
+    }
+    set_error(stream->recovery.error);
+    return 0;
+}
+
+/* Blocking output: a drain that fails or runs out of time shuts the device; the next write reopens it. */
+static int
+pulse_output_sync_drain(dsd_audio_stream* stream) {
+    if (!pulse_output_worth_draining(stream)) {
+        return -1;
+    }
+    const int rc = pulse_playback_drain(stream->handle, DSD_PULSE_OUTPUT_DRAIN_TIMEOUT_MS);
+    if (rc == 0) {
+        return 0;
+    }
+    if (rc == PA_ERR_TIMEOUT) {
+        pulse_output_hold_drains(stream);
+    }
+    pulse_output_sync_failed(stream);
+    return -1;
 }
 
 int
 dsd_audio_write(dsd_audio_stream* stream, const int16_t* buffer, size_t frames) {
-    /* A NULL device handle is legal on an output stream: it is down and owed a reopen. */
     if (!stream || !buffer) {
         set_error("Invalid arguments");
         return -1;
@@ -1250,13 +1321,13 @@ dsd_audio_write(dsd_audio_stream* stream, const int16_t* buffer, size_t frames) 
         return -1;
     }
 
-    if (!stream->use_async) {
-        return pulse_output_sync_write(stream, buffer, frames);
-    }
-
     size_t samples = frames * (size_t)stream->channels;
     if (samples == 0) {
-        return 0;
+        return 0; /* the device takes nothing, so it can neither fail nor recover by it */
+    }
+
+    if (!stream->use_async) {
+        return pulse_output_sync_write(stream, buffer, frames);
     }
 
     dsd_mutex_lock(&stream->mu);
@@ -1290,10 +1361,7 @@ dsd_audio_write(dsd_audio_stream* stream, const int16_t* buffer, size_t frames) 
     if (samples >= stream->ring_samples_capacity) {
         /* Keep only the newest window. */
         const int16_t* src = buffer + (samples - stream->ring_samples_capacity);
-        stream->drops += stream->ring_samples_count;
-        stream->ring_samples_head = 0;
-        stream->ring_samples_tail = 0;
-        stream->ring_samples_count = 0;
+        pulse_output_drop_queue_locked(stream);
         samples = stream->ring_samples_capacity;
         ring_write_samples(stream, src, samples);
     } else {
@@ -1324,6 +1392,9 @@ dsd_audio_close(dsd_audio_stream* stream) {
         dsd_cond_broadcast(&stream->cv);
         dsd_mutex_unlock(&stream->mu);
 
+        /* The pump may be waiting for the server, for ever if that stopped answering: end the wait, whatever it is.
+           What was queued is dropped, as ever at a close; a caller that wants it played drains first. */
+        pulse_playback_cancel(stream->handle);
         if (stream->thread_started) {
             (void)dsd_thread_join(stream->thread);
             stream->thread_started = 0;
@@ -1353,9 +1424,7 @@ dsd_audio_close(dsd_audio_stream* stream) {
         }
     }
 
-    if (stream->handle) {
-        pa_simple_free(stream->handle);
-    }
+    pulse_playback_free(stream->handle);
     pulse_record_free(stream->record);
 
     audio_input_carry_free(stream->input_carry);
@@ -1374,20 +1443,12 @@ dsd_audio_drain(dsd_audio_stream* stream) {
     }
 
     if (!stream->use_async) {
-        if (!stream->handle) {
-            return -1;
-        }
-        int err = 0;
-        if (pa_simple_drain(stream->handle, &err) < 0) {
-            set_error_pa(err);
-            return -1;
-        }
-        return 0;
+        return pulse_output_sync_drain(stream);
     }
 
+    const uint64_t deadline_ns = dsd_time_monotonic_ns() + DSD_PULSE_OUTPUT_DRAIN_TIMEOUT_MS * 1000000ULL;
     dsd_mutex_lock(&stream->mu);
-    if (stream->recovery.down) {
-        /* Nothing is queued for a device that is down, and the pump may be busy reopening it. */
+    if (!pulse_output_worth_draining(stream)) {
         dsd_mutex_unlock(&stream->mu);
         return -1;
     }
@@ -1395,18 +1456,24 @@ dsd_audio_drain(dsd_audio_stream* stream) {
     stream->drain_completed = 0;
     stream->drain_requested = 1;
     dsd_cond_broadcast(&stream->cv);
-    while (!stream->drain_completed && !stream->stop) {
-        (void)dsd_cond_wait(&stream->cv, &stream->mu);
+    while (!stream->drain_completed && !stream->stop && dsd_time_monotonic_ns() < deadline_ns) {
+        (void)dsd_cond_timedwait_monotonic(&stream->cv, &stream->mu, deadline_ns);
     }
-    int stopped = stream->stop;
-    int drain_failed = stream->drain_failed;
+    const int drained = stream->drain_completed && !stream->drain_failed && !stream->stop;
+    if (!stream->drain_completed && !stream->stop && !stream->recovery.down) {
+        /* Out of time: the device is given up here, before anyone can queue or drain more, and what was not played goes
+           with it (it would play late). The pump's wait for the server ends, and it reopens the device. */
+        stream->drain_requested = 0;
+        pulse_output_hold_drains(stream);
+        pulse_output_drop_queue_locked(stream);
+        stream->conceal_has_good = 0;
+        set_error_pa(PA_ERR_TIMEOUT);
+        audio_recovery_note_device_failed(&stream->recovery, dsd_time_monotonic_ns(), pa_strerror(PA_ERR_TIMEOUT));
+        pulse_playback_interrupt(stream->handle);
+    }
     dsd_mutex_unlock(&stream->mu);
 
-    if (stopped || drain_failed) {
-        return -1;
-    }
-
-    return 0;
+    return drained ? 0 : -1;
 }
 
 int

@@ -28,6 +28,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/crypto/dmr_keystream.h>
 #include <dsd-neo/engine/scan_voice_gate.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
@@ -384,6 +385,34 @@ held_pi_does_not_retire_the_scrambler_verdict(void) {
     free(opts);
 }
 
+/* Issue #991: -A (or -S) loaded during a call -9 was decoding turns -9 off, and the call stays read as clear until its
+   own signalling says otherwise: the second consecutive encrypted voice LC restores the live privacy bit, an LC between
+   them that is no voice LC saying nothing either way. */
+static void
+replaced_scrambler_key_waits_for_the_calls_lcs(void) {
+    dsd_opts* opts = new_opts();
+    dsd_state* state = new_state();
+    assert(ken_dmr_scrambler_key_load_checked(state, "12345", 0) == DSD_KEY_LOAD_OK);
+    run_lc(opts, state, 1U, 0x20U, 0x40U, 1U, 0U, LC_HEADER);
+    assert(state->dmr_so == 0x00U && dmr_enc_class_established_clear(state, 0U));
+
+    assert(anytone_bp_key_load_checked(state, "1234", 0) == DSD_KEY_LOAD_OK);
+    assert(state->ken_sc == 0 && state->any_bp == 1);
+    assert(state->dmr_so == 0x00U); // the replacement itself does not bring the bit back
+    run_lc(opts, state, 1U, 0x20U, 0x40U, 1U, 0U, LC_EMBEDDED);
+    assert(state->dmr_so == 0x00U);
+    uint8_t alias[80];
+    build_lc(alias, 0U, 0x04U, 0x00U, 0x40U); /* a talker alias header */
+    uint32_t irr = 0U;
+    dmr_flco(opts, state, alias, 1U, &irr, LC_EMBEDDED);
+    assert(state->dmr_so == 0x00U);
+    run_lc(opts, state, 1U, 0x20U, 0x40U, 1U, 0U, LC_EMBEDDED);
+    assert(state->dmr_so == 0x40U && dmr_enc_class_established_enc(state, 0U));
+
+    free_state(state);
+    free(opts);
+}
+
 int
 main(void) {
     scalar_key_without_scrambler_key_unchanged();
@@ -393,6 +422,7 @@ main(void) {
     held_pi_does_not_retire_the_scrambler_verdict();
     ras_accepted_kenwood_header_records_clear();
     established_encryption_keeps_the_decoders_record();
+    replaced_scrambler_key_waits_for_the_calls_lcs();
     printf("DMR_KENWOOD_SCRAMBLER: OK\n");
     return 0;
 }

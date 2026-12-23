@@ -921,6 +921,69 @@ test_tdma_facch_double_end_window_runs_on_the_decode_clock(void) {
     return fail;
 }
 
+// Slot 1's call is closed by MAC_IDLE, slot 0's first FACCH END ends its live transmission, and a source-less update
+// names slot 1's talkgroup again, the three @p step_ms apart (0: at one clock reading). Slot 0's second END, 60 ms
+// later, must keep the carrier: slot 1 awaits its call's voice. 0 when it does.
+static int
+run_companion_grant_after_its_stop(uint64_t step_ms) {
+    reset_test_state();
+    g_state.trunk_chan_map[0x1234] = 851500000;
+    g_state.trunk_chan_map[0x1235] = 851500000;
+    g_state.p25_chan_tdma_explicit[1] = 2;
+    g_state.synctype = g_state.lastsynctype = DSD_SYNC_P25P2_POS;
+    decode_clock_at_ms(0U);
+    p25_sm_ctx_t* ctx = p25_sm_get_ctx();
+    p25_sm_init_ctx(ctx, &g_opts, &g_state);
+    p25_sm_event_t ev = p25_sm_ev_group_grant(0x1234, 851500000, 1000, 123, 0);
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    ev = p25_sm_ev_ptt_call(0, 1000, 0, 123, 1, 0);
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    ev = p25_sm_ev_group_grant(0x1235, 851500000, 2000, 456, 0);
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    ev = p25_sm_ev_ptt_call(1, 2000, 0, 456, 1, 0);
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+
+    decode_clock_at_ms(100U);
+    ev = p25_sm_ev_idle(1);
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    decode_clock_at_ms(100U + step_ms);
+    ev = p25_sm_ev_facch_end_call_at(0, 1000, 0xFFFFFF, dsd_decode_now_mono_s());
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    const uint32_t seq_before = ctx->slots[1].grant_seq;
+    decode_clock_at_ms(100U + (2U * step_ms));
+    ev = p25_sm_ev_group_grant_update(0x1235, 851500000, 2000, 0, P25_SM_SVC_UNKNOWN);
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    const int awaited = ctx->slots[1].grant_active && ctx->slots[1].grant_seq != seq_before
+                        && ctx->slots[1].acquire_ended == 0 && !ctx->slots[1].voice_active;
+    decode_clock_at_ms(160U);
+    ev = p25_sm_ev_facch_end_call_at(0, 1000, 0xFFFFFF, dsd_decode_now_mono_s());
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+
+    if (!awaited) {
+        DSD_FPRINTF(stderr, "FAIL: The update %llu ms after slot 1's stop was not accepted as a new wait for voice\n",
+                    (unsigned long long)step_ms);
+        return 1;
+    }
+    if (ctx->state != P25_SM_TUNED || g_return_requests != 0 || !ctx->slots[1].grant_active) {
+        DSD_FPRINTF(
+            stderr,
+            "FAIL: An update %llu ms after slot 1's stop: slot 0's END pair released the carrier slot 1 awaits\n",
+            (unsigned long long)step_ms);
+        return 1;
+    }
+    return 0;
+}
+
+// A grant accepted at the clock reading of the stop before it awaits voice as one accepted later does: the readings
+// cannot order the two (the receiver decodes bursts in batches), the wait's own flag does (issue #747).
+static int
+test_tdma_companion_grant_at_its_stop_reading_keeps_the_carrier(void) {
+    int fail = 0;
+    fail |= run_companion_grant_after_its_stop(0U);
+    fail |= run_companion_grant_after_its_stop(1U);
+    return fail;
+}
+
 // A conventional FACCH call fades (the engine's no-carrier end) and the vocoder's identity-less
 // media mark re-enters the slot. Neither passes an observation time, so the call store stamps both
 // and decides whether the re-entry is the faded call coming back. The MAC_END_PTT that follows
@@ -4384,6 +4447,7 @@ main(void) {
     fail += run_on_test_decode_clock(test_tdma_facch_double_end_release);
     fail += test_tdma_facch_double_end_release_placeholder_src();
     fail += test_tdma_facch_double_end_window_runs_on_the_decode_clock();
+    fail += run_on_test_decode_clock(test_tdma_companion_grant_at_its_stop_reading_keeps_the_carrier);
     fail += test_identityless_reentry_mac_end_identities_run_on_the_decode_clock();
     fail += test_inband_target_change_rechecks_policy();
     fail += test_inband_policy_reject_preserves_tdma_companion();

@@ -613,6 +613,15 @@ ysf_carrier_left(const dsd_state* state, const ysf_fich_info* info) {
     return dsd_state_frame_read_lost(state, info->carrier_seq) != 0 || ysf_fallback_stream_left(state, info);
 }
 
+/* Whether the voice channel just read is not all the frame's: the input ended inside or before it, or the stream moved
+   on (a symbol capture replayed from its start). The reader stood in zeros, or gave another stream's symbols, which
+   played as voice and counted as errors (issue #1122), so it is neither voiced nor counted. The frame goes on: a data
+   channel received whole before the cut still decodes, and its CRC-16 refuses one that was not. */
+static bool
+ysf_voice_read_cut(const dsd_state* state, const ysf_fich_info* info) {
+    return dsd_exitflag_load() == 1 || state->input_fallback_pending != 0 || ysf_frame_stream_moved(state, info);
+}
+
 /* One payload dibit of the frame @p info lays out. A frame on the fallback layout reads no further once the stream its
    sync was read on changed (issue #1056): what follows is the new stream's, maybe its next sync word, which the hunt
    reads from there; the rest of the payload stands in as 0 and ysf_carrier_left() drops the frame. */
@@ -908,6 +917,7 @@ ysf_handle_vd_type1(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
     DSD_MEMSET(vbuf, 0, sizeof(vbuf));
     DSD_MEMSET(vconf, 0, sizeof(vconf));
 
+    int voice_channels = 0; /* those received whole */
     for (int i = 0; i < YSF_VD1_CHANNEL_PAIRS; i++) {
         for (int j = 0; j < 36; j++) {
             dbuf[(i * 36) + j] = ysf_payload_dibit(opts, state, info);
@@ -915,12 +925,15 @@ ysf_handle_vd_type1(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
         for (int j = 0; j < 36; j++) {
             vbuf[(i * 36) + j] = (uint8_t)ysf_payload_dibit_soft(opts, state, info, vconf[(i * 36) + j]);
         }
+        if (!ysf_voice_read_cut(state, info)) {
+            voice_channels++;
+        }
     }
     if (ysf_carrier_left(state, info)) {
         return;
     }
 
-    ysf_ehr(opts, state, vbuf, vconf, 0, YSF_VD1_CHANNEL_PAIRS);
+    ysf_ehr(opts, state, vbuf, vconf, 0, voice_channels);
     ysf_conv_dch(opts, state, ysf_vd_type1_dch_field(info->fn), info->bt, info->fn, info->ft, info->cm, dbuf);
 }
 
@@ -939,15 +952,18 @@ ysf_read_type2_vech_bits(dsd_opts* opts, dsd_state* state, const ysf_fich_info* 
     }
 }
 
-void
+int
 ysf_build_type2_ambe(const uint8_t vech_bits[104], uint8_t temp[512], char ambe_d[49]) {
     static const uint8_t majority[8] = {0, 0, 0, 1, 0, 1, 1, 1};
     int l = 0;
+    int disagreed = 0;
 
     DSD_MEMSET(temp, 0, 512);
     for (int j = 0; j < 81; j++) {
         if (j % 3 == 2) {
-            temp[l] = majority[(vech_bits[j - 2] << 2) | (vech_bits[j - 1] << 1) | vech_bits[j]];
+            const int copies = (vech_bits[j - 2] << 2) | (vech_bits[j - 1] << 1) | vech_bits[j];
+            temp[l] = majority[copies];
+            disagreed += copies != 0 && copies != 7;
             l++;
         }
     }
@@ -959,6 +975,26 @@ ysf_build_type2_ambe(const uint8_t vech_bits[104], uint8_t temp[512], char ambe_
     for (int j = 0; j < 49; j++) {
         ambe_d[j] = (char)temp[j];
     }
+    return disagreed;
+}
+
+/* What the state shows of a V/D2 block: the @p votes errors its votes corrected, in both counts (the block has no code
+   words, so no first one), and as the "=" marks beside what the vocoder did with the frame (@p result). A synthesis
+   that failed (@p ret below 0) shows, and counts, nothing. */
+static void
+ysf_show_type2_errors(dsd_state* state, int ret, const mbe_process_result* result, int votes) {
+    if (ret < 0) {
+        state->errs = 0;
+        state->errs2 = 0;
+        state->err_str[0] = '\0';
+        return;
+    }
+    mbe_process_result shown = *result;
+    shown.total_errors = votes;
+    state->errs = votes;
+    state->errs2 = votes;
+    mbe_formatProcessResult(state->err_str, sizeof(state->err_str), &shown);
+    state->debug_audio_errors += state->errs2;
 }
 
 static void
@@ -976,39 +1012,33 @@ ysf_handle_vd_type2(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
         }
 
         DSD_MEMSET(vech_bits, 0, sizeof(vech_bits));
-        state->errs = 0;
-        state->errs2 = 0;
-
         ysf_read_type2_vech_bits(opts, state, info, vech_bits);
-        /* A voice block read across the carrier boundary is dropped with the rest of the frame, as V/D1 drops it. */
+        /* A voice block read across the carrier boundary is dropped with the rest of the frame, as V/D1 drops it; the
+           last whole block's counts and marks stay up together. */
         if (ysf_carrier_left(state, info)) {
             return;
         }
-        ysf_build_type2_ambe(vech_bits, temp, ambe_d);
-
-        state->errs2 = vech_bits[103];
-        state->debug_audio_errors += state->errs2;
+        if (ysf_voice_read_cut(state, info)) {
+            continue;
+        }
+        const int votes = ysf_build_type2_ambe(vech_bits, temp, ambe_d);
 
         (void)dsd_call_state_update_media(state, 0U, 1, 0.0);
+        /* The vocoder is told of no errors (issue #1122): the votes repaired those they saw, and the vocoder's own code
+           words are not sent in this mode. Given the votes as its error count it would repeat, then mute, frames that
+           play as they were sent. */
         mbe_process_result result;
         mbe_initProcessResult(&result);
-        result.total_errors = state->errs2;
-        result.protected_errors = result.total_errors;
         int ret = mbe_processAmbe2450Dataf(state->audio_out_temp_buf, &result, ambe_d, state->cur_mp, state->prev_mp,
                                            state->prev_mp_enhanced);
         if (ret < 0) {
             mbe_synthesizeSilencef(state->audio_out_temp_buf);
-            state->errs = 0;
-            state->errs2 = 0;
-            state->err_str[0] = '\0';
             /* A synthesis that failed judged nothing: the frame's record keeps no count either. */
             mbe_initProcessResult(&result);
         } else {
             dsd_mbe_float_to_pcm16_scale(state->audio_out_temp_buf);
-            state->errs = ((result.flags & MBE_PROCESS_FLAG_C0_VALID) != 0u) ? result.c0_errors : result.total_errors;
-            state->errs2 = result.total_errors;
-            mbe_formatProcessResult(state->err_str, sizeof(state->err_str), &result);
         }
+        ysf_show_type2_errors(state, ret, &result, votes);
         /* What mbelib-neo made of the block, not the mark before it, is the scan's voice credit (issue #890), for
            traffic the receive policy admits. */
         if (dsd_voice_media_of_mbe(ret, result.flags) == DSD_VOICE_MEDIA_SPEECH
@@ -1064,6 +1094,7 @@ ysf_read_full_rate_imbe_raw(dsd_opts* opts, dsd_state* state, const ysf_fich_inf
     }
 }
 
+/* False when the frame's carrier or stream was left, which ends the frame; a slot the input's end cut is only silent. */
 static bool
 ysf_decode_full_rate_voice_slot(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info) {
     uint8_t imbe_raw[144];
@@ -1078,6 +1109,9 @@ ysf_decode_full_rate_voice_slot(dsd_opts* opts, dsd_state* state, const ysf_fich
     /* A voice slot read across the carrier boundary is dropped with the rest of the frame, as V/D1 drops it. */
     if (ysf_carrier_left(state, info)) {
         return false;
+    }
+    if (ysf_voice_read_cut(state, info)) {
+        return true;
     }
     dsd_ysf_unpack_full_rate_imbe_soft(imbe_raw, raw_conf, imbe_soft);
 

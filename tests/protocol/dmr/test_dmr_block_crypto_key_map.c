@@ -207,7 +207,7 @@ test_data_alg_need_gates_the_map(void) {
 }
 
 // Precedence: an explicit --dmr-tg-key-csv row beats the global manual AES key (state->K1..K4,
-// set by -2/-H and the keys menu). Safe now in a way it was not before the alg-need gate: a row
+// set by -H and the keys menu). Safe now in a way it was not before the alg-need gate: a row
 // can only apply for data alg 4 when cells kid+0x000 and kid+0x101 are non-zero, and those are
 // exactly the cells dmr_block_load_aes_key() reads -- so its "all four zero, substitute K1..K4"
 // fallback is unreachable whenever ctx->mapped is set, rather than being skipped because a lone

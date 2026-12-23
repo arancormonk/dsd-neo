@@ -42,6 +42,7 @@
 #include "dsd-neo/core/state_fwd.h"
 #include "p25_cc_update.h"
 #include "p25_heard_tg.h"
+#include "p25_trunk_sm_internal.h"
 #include "p25_unit_activity.h"
 #include "phase1/p25p1_current_call.h"
 #include "phase1/p25p1_sidext.h"
@@ -1308,6 +1309,19 @@ p25_lcw_handle_conventional_fallback(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " Conventional Fallback");
 }
 
+/* Whether this Call Termination, naming @p address, is for the call its TDULC just ended: read by a hard Reed-Solomon
+ * decode in the standard format (SF 1, TIA-102.AABF-D 7.3.8), speaking for the call the TDULC ended or whose end it
+ * repeats back to back (ended_epoch, which only a TDULC carries), with the call store still holding that call ended
+ * and the address that call's checked source (dsd_call_state_source_learnable()). Fills @p call with that call. */
+static int
+p25_lcw_call_termination_for_ended_call(const p25_lcw_ctx* ctx, uint32_t address, dsd_call_snapshot* call) {
+    if (!ctx->lc_hard || ctx->lc_sf != 1U || !p25p1_open_or_ended_call(ctx->state, call)
+        || call->phase != DSD_CALL_PHASE_ENDED || call->epoch != ctx->ended_epoch) {
+        return 0;
+    }
+    return call->ota_source_id == (uint64_t)address && dsd_call_state_source_learnable(ctx->state, call);
+}
+
 static void
 p25_lcw_handle_call_termination(p25_lcw_ctx* ctx) {
     uint32_t tgt = (uint32_t)convert_bits_into_output(&ctx->bits[48], 24);
@@ -1315,6 +1329,15 @@ p25_lcw_handle_call_termination(p25_lcw_ctx* ctx) {
     DSD_MEMSET(ctx->state->dmr_pdu_sf[0], 0, sizeof(ctx->state->dmr_pdu_sf[0]));
     if (tgt == 0x000000U || tgt == 0xFFFFFDU || tgt == 0xFFFFFFU) {
         p25_sm_release(p25_sm_get_ctx(), ctx->opts, ctx->state, "lcw-network-release");
+        return;
+    }
+    // The site released the channel for the call that just ended, naming that call's talker: leave it, unless a call
+    // is live or awaited on it, or the channel's assignment names another call by now. Anything else ends the
+    // transmission only.
+    dsd_call_snapshot ended = {0};
+    if (p25_lcw_call_termination_for_ended_call(ctx, tgt, &ended)
+        && p25_sm_release_on_call_termination(ctx->opts, ctx->state, ended.ota_target_id,
+                                              ended.kind == DSD_CALL_KIND_GROUP_VOICE)) {
         return;
     }
     p25_sm_emit_end(ctx->opts, ctx->state, 0);

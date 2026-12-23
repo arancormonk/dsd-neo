@@ -179,7 +179,9 @@ it refuses ends with exit code 1 and a message that names the option or the argu
 ## Inputs (`-i`)
 
 - PulseAudio: `-i pulse` (default). List sources/sinks: `-O`.
-- PulseAudio by name/index: `-i pulse:<index|name>` (use `-O` to discover values). Everything after `pulse:` is the
+- PulseAudio by name/index: `-i pulse:<index|name>` (use `-O` to discover values). A value that
+  starts with a number and is neither a source's index nor its whole name (`pulse:57abc`) is refused; some servers would
+  record another source for it. Everything after `pulse:` is the
   name, `:` included (`-i pulse:Receiver:USB` opens `Receiver:USB`). A name may be up to 511 bytes; a longer one is
   refused, here, in a config's `pulse_source`, in the input switch and in the API's `pulse_in_set`, never cut to
   another device's. A device whose own name is longer is listed by `-O` and the terminal's device chooser as one that
@@ -411,10 +413,25 @@ POSIX shells and PowerShell but are plain text in Windows `cmd.exe` (see "Window
   playing where it was, and the status line says `Failed, output unchanged (see log)`. The device chosen is the one a
   save and the exit autosave write as `[output] pulse_sink`. On a held DMR base-station carrier or an EDACS analog
   call the change waits for it to end, as other audio changes do.
-- A sink name no device has: PulseAudio refuses it, but PipeWire's PulseAudio service plays the stream on the default
-  sink instead, so `-o pulse:NAME`, a config's `pulse_sink` or `pulse_out_set` with a misspelled name plays on the
-  default device without an error. PortAudio builds open the first device whose name contains a name no device has
-  whole.
+- With PulseAudio and PortAudio, a device named opens or the output fails: it never plays on another one. (AAudio builds
+  follow the route Android chooses, and a build with no audio backend plays nothing, whatever the name.) A name nobody
+  has fails the start, or leaves a running output where it was, with `No output device is named "..."` in the log, whether
+  it came from `-o`, a config's `pulse_sink` or `pulse_out_set`. With PulseAudio and PipeWire:
+  - The name is a sink's name or its index, as `-O` lists them. An index is looked up when the output opens; list again
+    after a restart of the sound server, which can renumber its devices.
+  - The output stays on that sink: a mixer such as `pavucontrol` cannot move it. When the sink goes (unplugged), the
+    output stops and comes back with it. With no name (`-o pulse`) the sound server chooses the device,
+    its default one unless `PULSE_SINK` or a rule of the server's says otherwise, and may move the output;
+    `@DEFAULT_SINK@` asks for the default one, and may be moved too.
+  - Under PipeWire, a filter that WirePlumber puts in front of a sink takes the sink's streams, so naming that sink
+    fails; the message names the filter's own sink, which can be named instead.
+- PortAudio builds (Windows) take the device's whole name, as `-O` prints it; for a part of a name the error says which
+  device it may have meant. Of several devices with one name, the first one listed opens.
+- A PulseAudio server that stops answering does not hold DSD-neo: an output that opens gives up after 5 s, and so do a
+  device listing and the playback of a file, stdin or symbol capture that the server takes no audio from (the output is
+  then reopened like any that failed; a sink that is suspended counts as one that takes none). Live decoding does not
+  wait for the server, except at a retune for the queued audio to finish: up to 3 s for each open output stream, and
+  not again until that output has played again.
 - These are the only outputs (issue #1037). The kind is read in any case (`-o NULL` is `-o null`), the sink, host and
   port as written. Anything else is refused at once, before a config loads or decoding starts: an unknown name (`-o
   foo.raw`, `-o pulsefoo`, `null:` with anything after it) or a value starting with `-` other than `-` itself (`-o -fs`)
@@ -450,7 +467,9 @@ POSIX shells and PowerShell but are plain text in Windows `cmd.exe` (see "Window
   Each `AMBE <frame> err = [a] [b]` or `IMBE <frame> err = [a] [b]` line gives, in hex, the bit errors the error
   correction reported in the frame's first protected block (`a`) and in all its blocks together (`b`). A frame with
   no separate first-block count shows its total in both: YSF V/D Type 2 frames, `.amb` records that keep only the
-  total, `.imb` records, and P25 IMBE frames whose bits decryption changed. On every other AMBE line the counts
+  total, `.imb` records, and P25 IMBE frames whose bits decryption changed. A YSF V/D Type 2 frame sends 27 of its
+  49 voice bits three times each, and its count is how many of those 27 arrived with copies that disagree (0 to `1B`,
+  27). The other 22 bits are sent once, so an error in them does not show. On every other AMBE line the counts
   include parity bits, so they run higher than in decoders built on the original mbelib, which counted only the
   corrected data bits, and a frame decoded from soft bits counts each error by how reliable the bit was. IMBE lines
   count changed bits as the original mbelib did. On a DMR AMBE frame a first value of 4 means the first block had
@@ -474,7 +493,7 @@ POSIX shells and PowerShell but are plain text in Windows `cmd.exe` (see "Window
   `SDS SRC: 1; TGT: 2; PID: 136 (end-to-end encrypted); TL: TRANSFER; REF: 3; DATA: 648 bits;`.
   Per-frame diagnostics remain on stderr and can be captured with `2> tetra.log`.
 - `--p25-sm-log <file>` Append one-line P25 state-machine decision diagnostics (separate from stdout/stderr, event log, and frame log)
-- `-O` List PulseAudio input sources and output sinks
+- `-O` List the audio input and output devices, and exit (status 1 when they cannot be listed)
 - The terminal input section shows advisory `Input Level`/`RF Level` health when metrics are available. `LOW` uses
   `--input-level-warn-db`; `HOT` means peak at or above `-1.0 dBFS`; `CLIP` means at least `0.1%` clipped or near-rail
   samples. TCP PCM idle/search level advisories are status-only to avoid console spam. These advisories never adjust
@@ -877,10 +896,12 @@ end, and only by a run that started processing its input (see that option).
   the live decode did:
   - `.amb` and `.dmb` records are 8 bytes: an error byte, six bytes of the frame, and a last byte with the frame's
     49th bit in bit 0. An `.amb` error byte packs the C0 and total error counts (high bit set, C0 in bits 6-4, the
-    total in bits 3-0); without the high bit it is a total alone (YSF V/D2, older captures, other tools). A `.dmb`
-    error byte is the total. The last byte's upper bits say how the frame was decoded: 0x80 the record carries these
-    marks, 0x40 it was decoded from soft decisions, 0x20 the decoder did not trust the frame and played it as a lost
-    one. Other decoders read bit 0 alone, and a record without 0x80 replays as it did before the marks existed.
+    total in bits 3-0); without the high bit it is a total alone (YSF V/D2, older captures, other tools). YSF V/D2's
+    is 0: the vocoder is told of no errors in that mode, and those the triple-sent bits corrected show in the live
+    decode only (`-Z`, `--frame-log`). A `.dmb` error byte is the total. The last byte's upper bits say how the frame was
+    decoded: 0x80 the record carries these marks, 0x40 it was decoded from soft decisions, 0x20 the decoder did not
+    trust the frame and played it as a lost one. Other decoders read bit 0 alone, and a record without 0x80 replays
+    as it did before the marks existed.
   - `.imc` records are 13 bytes: the total error count, eleven bytes of the frame, and a context byte (0x80 the C0
     and C4 counts were known, bits 3-0 the C0 count, 0x10 C4 had errors, 0x40 soft decisions, 0x20 a ProVoice frame).
     Earlier versions wrote IMBE captures as `.imb` files of 12-byte records with the total alone. `-r` still plays
@@ -3780,10 +3801,26 @@ channel is delayed.
     calls are matched by their source/target identity because their MI and KID fields do not delimit a call; encrypted
     calls retain exact crypto and identity matching. A later copy or any intervening accepted boundary still opens a
     genuine follow-up epoch.
-  - P25 returns immediately only for an explicit network/channel release, policy or encryption rejection, manual
-    release, or physical carrier/sync loss. Otherwise the configured hang time expires before control-channel return.
-  - `--p25-sm-log` distinguishes `transmission_end`, `traffic_hang`, `traffic_reuse`, `hang_expired`, and
-    `channel_release` events.
+  - P25 returns at once when the site ends the call. On Phase 2: two FACCH MAC_END_PTT for the followed call within 1 s,
+    sent while its transmission is live, or, for a group call, after the site's MAC_HANGTIME closed its transmission,
+    with no grant for the slot between them. On Phase 1: a Call Termination naming the network, or a Call Termination in
+    the terminator that ended the followed call, read without the soft error-recovery retry and naming that call's
+    checked talker, while no other call is awaited on the channel and the channel is still assigned to the call that
+    ended. While the other Phase 2 slot still carries a call the receiver stays: after a teardown that followed a
+    hangtime the ended slot is given up, and its next call is followed from the grant that names it; when the END pair
+    came while the transmission was live, the ended slot keeps its assignment. It also returns at once for an explicit
+    network/channel release, a policy or encryption rejection, and a manual release. A lost carrier is left once the
+    configured hang time has passed since the last voice-channel sync (later while a recovery or an awaited call's
+    acquisition is still allowed). Otherwise the configured hang time expires before control-channel return.
+  - On a Phase 2 voice channel, a MAC_END_PTT or MAC Release sent unscrambled by another system on the same frequency
+    (its color code is not the site's, once a scrambled burst or a checked network status broadcast proved the site's)
+    is ignored and printed as from another system, and an END naming another color code than the first END of a pair
+    starts the pair anew instead of completing it (an END naming none completes it). A MAC Release inside a MAC_SIGNAL,
+    and any LCCH PDU other than a MAC_SIGNAL, ends nothing.
+  - `--p25-sm-log` distinguishes `transmission_end`, `traffic_hang`, `traffic_reuse`, `teardown_end`,
+    `teardown_slot_only`, `hang_expired`, and `channel_release` events. `channel_release` names the slot the release
+    started on: the slot an END pair, a MAC Release, a lockout or a policy rejection ended, also when the release is
+    retried after a return to the control channel failed or was deferred.
   - One receiver can provide uninterrupted follow-up handling only while the accepted traffic stays on its currently
     tuned carrier/slot. Grants on other carriers, control-channel-only grants, simultaneous calls, and RF/USB sample
     loss remain best effort with a single narrowband tuner.
@@ -4256,11 +4293,14 @@ holds spaces in double quotes, which every shell reads as one argument; Windows 
 text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is refused.
 
 - Basic Privacy key (decimal, 0–255): `-b <dec>`
-- Hytera 10/32/64‑char BP or AES‑128/256 key (hex, groups of 16): `-H "<hex…>"`
+- Hytera 10/32/64‑char BP or AES‑128/256 key (hex, groups of 16): `-H "<hex…>"`. Limit: Hytera BP voice reads the key's
+  width from its last groups that are not all zeros, so a 32- or 64-char key ending in an all-zero group is applied as a
+  shorter one
 - dPMR/NXDN scrambler (decimal, 0–32767): `-R <dec>`
 - RC4/DES key (hex): `-1 <hex>`
 - TYT Basic Privacy (16‑bit, enforced): `-2 <hex>`, a hex value from 0 to FFFF (an optional `0x`, leading zeros
-  allowed); a longer value is refused, not cut to its low 16 bits
+  allowed); a longer value is refused, not cut to its low 16 bits. It is kept apart from every other key, so it applies
+  beside a key file (`-k`/`-K`) and a Hytera key (`-H`)
 - TYT Advanced Privacy PC4 (128/256-bit hex stream, groups of 16): `-! "<hex…>"`, 32 or 64 hex digits
 - Retevis Advanced Privacy RC2 (128/256-bit hex stream, groups of 16): `-@ "<hex…>"`, 32 or 64 hex digits. If its
   key schedule cannot be allocated, the start stops (`-@: out of memory while loading the key`) and a key loaded
@@ -4365,21 +4405,28 @@ text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is re
   so the uplink is heard near them.
 - Kenwood 15‑bit scrambler (decimal): `-9 <dec>`, a whole number from 0 to 32767 (`0` is a key, an all-zero
   keystream). The key is applied to DMR voice whatever a call's LC says, across
-  calls; a silent frame advances the keystream without being changed. For a call whose checked LC carries the Kenwood
+  calls; a silent frame advances the keystream without being changed, and a frame after missed or held bursts reads it
+  where its place in the superframe puts it (`-A` and `-S` too). For a call whose checked LC carries the Kenwood
   scrambler signature (PF set, FID 0x20, privacy bit set), the call state marks the call encrypted and, once the
   decoder's live privacy bit for the slot has cleared, decryptable; history, events and exports carry their encrypted
-  flag for it. Decoding itself is unchanged. Limits: under `-F` a header repeat accepted only as RAS after a checked
-  Kenwood header can return the call record to clear, and the Qt app's key details for such a call (key ID shown as 0;
-  after a missed terminator with the keyloader on, "No usable key material") are tracked in #995.
+  flag for it. Limit: under `-F` a header repeat accepted only as RAS after a checked Kenwood header can return the
+  call record to clear.
 - Anytone 16‑bit BP (hex): `-A <hex>`, a hex value from 0 to FFFF (an optional `0x`, leading zeros allowed); a longer
-  value is refused, not cut to its low 16 bits. `-9` and `-A` share one keystream: `-9 0 -A 2345` arms both, and
-  Anytone's 16 bits overwrite the first 16 of Kenwood's
+  value is refused, not cut to its low 16 bits
 - Generic keystream (length:hexbytes, optional frame align): `-S <bits:hex[:offset[:step]]>` (e.g., `-S 49:123456789ABC80`, `-S 168:<hex>:0:49`).
   `bits` is decimal 1 to 882; `hex` gives at least that many bits (inner spaces allowed, an odd final digit is a high
   nibble, at most 112 bytes); `offset` and `step` are decimal bits (step 49 when only an offset is given). Each `:`
   field may have spaces around it, but a field that is there must hold something: `8::AA:3`, `:8:AA`, `8:AA:` and
   `8:AA::3` are refused (`-S (argument 1): a ':' field is empty (format bits:hex[:offset[:step]])`), and so is a spec
   longer than 511 characters (`longer than 511 characters`), never read as its first 511
+- `-9`, `-A` and `-S` are one keystream, forced onto every DMR voice frame, so one of them applies at a time: the last
+  one given. It turns the one before it off and says so (`DMR Anytone BP keystream replaces the Kenwood scrambler
+  keystream: only one of -9, -A and -S applies at a time`); a live load from the Vendor keystreams menu or the API does
+  the same, and a refused value leaves the key in force as it was. For `-S` on P25 Phase 2 or clear dPMR, where `-9`
+  and `-A` do nothing, give `-S` last. Limit: a live load that replaces `-9` or `-S` during a call does not bring back
+  what that key had cleared for the call (the encrypted flag; for `-S` the ALG ID too), so the rest of that call can be
+  heard garbled where it would otherwise be muted, until its own signalling says it again: the flag usually within one
+  or two encrypted voice LCs, while the ALG ID can wait for a PI header or the next call
 - For Vertex Std voice ALG `0x07`, prefer `--dmr-vertex-ks-csv` for repeatable key->keystream mapping. Use `-S` for
   one-off manual keystream experiments.
 - M17 stream scrambler: `--m17-scrambler-key <hex>` accepts a nonzero seed of 2, 4 or 6 hex digits (8/16/24 bit).

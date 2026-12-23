@@ -26,9 +26,17 @@ dsd_key_basic_present(const dsd_state* state) {
     return state && (state->basic_key_present || state->K != 0ULL);
 }
 
+// Whether K1 @p first_word with the recorded width @p segments is a Hytera key: 40, 128 or 256 bits, 1, 2 or 4 segments,
+// an all-zero key included. K1..K3 also hold another protocol's 192-bit key (M17 AES-192, TDEA), three segments: no
+// Hytera key, whatever its words. With no recorded width (0), a nonzero first word is one.
+static inline int
+dsd_key_hytera_words_present(unsigned long long int first_word, uint8_t segments) {
+    return segments != 0U ? segments != 3U : first_word != 0ULL;
+}
+
 static inline int
 dsd_key_hytera_present(const dsd_state* state) {
-    return state && (state->hytera_key_segments != 0U || state->K1 != 0ULL);
+    return state && dsd_key_hytera_words_present(state->K1, state->hytera_key_segments);
 }
 
 // Whether the slot's activated AES key (aes_key_loaded[], aes_key_segments[]) is at least @p words segments wide, as

@@ -76,6 +76,7 @@ static uint8_t g_mbe_is_soft[12];
 /* Whether the TYT keystream stub flips the cells tyt_stub_flips() names, as a keystream that changes bits does. */
 static int g_tyt_flips;
 static uint8_t g_mbe_slots[64]; /* the slot each decoded frame went to, in order */
+static int g_mbe_pos[64];       /* the superframe position published for it, 0..17; -1 for none */
 /* The first frames the vocoder decoded and the first a held burst logged under -Z (dsd_mbe_log_held_ambe_frame()),
    in order, with their counts. */
 static char g_mbe_frames[12][4][24];
@@ -129,6 +130,8 @@ static unsigned int g_confidence_voice_sync_calls;
 static unsigned int g_confidence_voice_burst_calls;
 static dmr_confidence_result g_confidence_result = DMR_CONFIDENCE_LOCKED;
 static int g_voice_slot_open = 1;
+/* The accepted EMBs (dmr_confidence_note_voice_burst() calls) after which the voice gates open; 0 for as set above. */
+static unsigned int g_voice_open_after;
 static int g_any_voice_open = 0;
 /* Whether the vocoder stub stages decoded media for the stereo mixes, as the vocoder does while the audible-audio stamp
    is armed (issue #574). */
@@ -211,6 +214,7 @@ reset_spies(void) {
     g_confidence_voice_burst_calls = 0;
     g_confidence_result = DMR_CONFIDENCE_LOCKED;
     g_voice_slot_open = 1;
+    g_voice_open_after = 0;
     g_any_voice_open = 0;
     g_stage_mix_media = 0;
     g_cach_retune_at = 0;
@@ -515,6 +519,7 @@ record_voice_frame(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24]) {
     }
     if (g_process_mbe_calls < sizeof(g_mbe_slots)) {
         g_mbe_slots[g_process_mbe_calls] = (uint8_t)state->currentslot;
+        g_mbe_pos[g_process_mbe_calls] = state->dmr_voice_ks_pos[state->currentslot & 1] - 1;
     }
     g_process_mbe_calls++;
     if (g_stage_mix_media) {
@@ -726,15 +731,13 @@ dmr_vcrypt_superframe_end(dsd_state* state, uint8_t slot) {
 
 void
 dmr_vcrypt_set_frame(dsd_state* state, uint8_t slot, uint8_t vc, uint8_t frame) {
-    (void)state;
-    (void)slot;
     g_vcrypt_last_pos = (int)(vc - 1U) * 3 + (int)frame;
+    state->dmr_voice_ks_pos[slot & 1U] = g_vcrypt_last_pos + 1; /* stored one up, as the decoder's own does */
 }
 
 void
 dmr_vcrypt_clear_frame(dsd_state* state, uint8_t slot) {
-    (void)state;
-    (void)slot;
+    state->dmr_voice_ks_pos[slot & 1U] = 0;
 }
 
 void
@@ -845,6 +848,9 @@ int
 dmr_confidence_voice_slot_open(const dsd_state* state, unsigned int slot) {
     (void)state;
     (void)slot;
+    if (g_voice_open_after != 0U) {
+        return g_confidence_voice_burst_calls >= g_voice_open_after;
+    }
     return g_voice_slot_open;
 }
 
@@ -1199,6 +1205,34 @@ test_bs_voice_gate_closed_skips_decode_but_keeps_loop_hooks(void) {
     assert(g_current_calls[0] == 1U);
     assert(g_current_calls[1] == 1U);
     assert(g_sm_tick_calls == 1U);
+}
+
+/* A call's first bursts are held until its slot qualifies. The frames decoded after them carry their own positions in
+   the superframe, not the count of frames decoded, on both slots (issue #991: -9 and -A read their keystream there). */
+static void
+test_bs_frames_after_held_bursts_keep_their_positions(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    new_fixture(&opts, &state);
+    state->currentslot = 1; /* the bootstrap read the other slot's burst A */
+    state->dmr_color_code = 16;
+    static const uint8_t slots[] = {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0};
+    static const uint8_t burst_a[] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    load_burst_run(slots, burst_a, sizeof(slots));
+    g_voice_open_after = 3U; /* slot 2's B, slot 1's B, slot 2's C: held up to there */
+
+    dmrBS(opts, state);
+
+    int next[2] = {6, 6}; /* both slots decode from VC3 */
+    assert(g_process_mbe_calls >= 24U);
+    for (unsigned int i = 0; i < 24U; i++) {
+        const uint8_t slot = g_mbe_slots[i];
+        assert(slot < 2U);
+        assert(g_mbe_pos[i] == next[slot]);
+        next[slot]++;
+    }
+    assert(next[0] == 18 && next[1] == 18);
+    free_fixture(opts, state);
 }
 
 static void
@@ -2191,6 +2225,7 @@ main(void) {
     test_bs_confidence_reject_resets_slot_without_voice_decode();
     test_bs_single_colour_code_mismatch_on_open_gate_is_an_emb_miss();
     test_bs_voice_gate_closed_skips_decode_but_keeps_loop_hooks();
+    test_bs_frames_after_held_bursts_keep_their_positions();
     test_bs_burst_a_on_a_qualifying_slot_is_no_emb();
     test_bs_burst_a_restarts_the_emb_miss_streak();
     test_bs_held_burst_logs_its_frames_under_payload();

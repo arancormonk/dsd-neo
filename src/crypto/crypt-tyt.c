@@ -34,8 +34,8 @@ tyt16_ambe2_codeword_keystream(const dsd_state* state, char ambe_fr[4][24], int 
     uint8_t ks[80];
     DSD_MEMSET(ks, 0, sizeof(ks));
 
-    ks_bytes[0] = (state->H >> 8) & 0xFF;
-    ks_bytes[1] = (state->H >> 0) & 0xFF;
+    ks_bytes[0] = (state->tyt_bp_key >> 8) & 0xFF;
+    ks_bytes[1] = (state->tyt_bp_key >> 0) & 0xFF;
 
     //copy same bytes into rest of byte array
     for (int16_t i = 2; i < 10; i++) {

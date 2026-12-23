@@ -1707,7 +1707,14 @@ main(void) {
     state->aes_key_loaded[0] = state->aes_key_loaded[1] = 1;
     state->aes_key_segments[0] = state->aes_key_segments[1] = 2U;
     DSD_MEMSET(state->aes_key, 0xA5, sizeof(state->aes_key));
+    // The TYT Basic key (-2) is the command line's for the whole session, no key file's.
+    state->tyt_bp = 1;
+    state->tyt_bp_key = 0xBEEFU;
     noCarrier(opts, state);
+    rc |= expect_true("keyloader-carrier-reset-keeps-the-tyt-basic-key",
+                      state->tyt_bp == 1 && state->tyt_bp_key == 0xBEEFU);
+    state->tyt_bp = 0;
+    state->tyt_bp_key = 0U;
     int aes_cleared = 1;
     for (size_t i = 0U; i < sizeof(state->aes_key); i++) {
         if (state->aes_key[i] != 0U) {

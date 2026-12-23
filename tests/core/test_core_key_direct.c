@@ -186,6 +186,7 @@ static const struct {
     SNAPSHOT_KEY(A4),
     SNAPSHOT_KEY(aes_key),
     SNAPSHOT_KEY(csi_ee_key),
+    SNAPSHOT_KEY(tyt_bp_key),
     SNAPSHOT_KEY(scalar_key_present),
     SNAPSHOT_KEY(basic_key_present),
 };
@@ -1228,7 +1229,8 @@ test_autoload_key_sets(void) {
     freeState(&state);
 }
 
-/* The CLI's -H (a direct key, overlay mode) and -2 (the TYT Basic key, H alone) on a state the autoload keyed. */
+/* The CLI's -H (a direct key, overlay mode) and -2 (the TYT Basic key, a field of its own) on a state the autoload
+   keyed. */
 static void
 test_autoload_cli_keys(void) {
     static dsd_state state;
@@ -1244,13 +1246,27 @@ test_autoload_cli_keys(void) {
     autoload_released(&state, "the CLI's -H of the autoload's value", &hex_want);
     freeState(&state);
 
-    autoload_seed(&opts, &state, AUTOLOAD_TG_KEY);
+    /* -2 is no working key: the autoload holds the talkgroup's until a call on a talkgroup with no key, which puts the
+       operator's back, and a capture takes the operator's. The -2 key stays through it all. */
+    autoload_seed(&opts, &state, AUTOLOAD_OPERATOR_BP);
     char tyt_flag[] = "-2";
     char tyt_value[] = "33";
     char* tyt_argv[] = {name, tyt_flag, tyt_value, NULL};
     check(dsd_parse_args(3, tyt_argv, &opts, &state, NULL, NULL) == DSD_PARSE_CONTINUE, "-2 parses");
-    const autoload_key tyt_want = {AUTOLOAD_TG_KEY, AUTOLOAD_TG_KEY, 0ULL, 0U};
-    autoload_released(&state, "the CLI's -2 of the autoload's value (no talkgroup Hytera words stay)", &tyt_want);
+    const autoload_key held = {AUTOLOAD_TG_KEY, AUTOLOAD_TG_KEY, AUTOLOAD_TG_KEY, 1U};
+    check(dsd_dmr_tg_autoload_holds(&state) && autoload_key_is(&state, &held),
+          "the CLI's -2 leaves the autoload's hold and its key");
+    dsd_key_set saved = {0};
+    check(dsd_key_set_capture(&saved, &state) == 0 && saved.scalars.K == AUTOLOAD_OPERATOR_BP && saved.scalars.H == 0ULL
+              && saved.scalars.hytera_key_segments == 0U,
+          "a capture beside -2 takes the operator's key, no word of the -2 key");
+    dsd_key_set_free(&saved);
+    uint32_t from = 0U;
+    (void)keyring_dmr_tg_autoload_apply(&state, 0U, AUTOLOAD_UNKEYED_TG, &from);
+    const autoload_key operator_key = {AUTOLOAD_OPERATOR_BP, 0ULL, 0ULL, 0U};
+    check(!dsd_dmr_tg_autoload_holds(&state) && autoload_key_is(&state, &operator_key),
+          "a call on a talkgroup with no key puts the operator's key back beside -2");
+    check(state.tyt_bp == 1 && state.tyt_bp_key == 0x33U, "the -2 key stays through the autoload's changes");
     freeState(&state);
 }
 

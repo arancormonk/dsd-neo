@@ -1655,7 +1655,7 @@ test_process_mbe_frame_p25p1_updates_error_history(void) {
 
     rc |= expect_eq_int("hard-p25 errs", state.errs, expected_errs);
     rc |= expect_eq_int("hard-p25 errs2", state.errs2, expected_errs2);
-    rc |= expect_eq_int("hard-p25 debug errors", state.debug_audio_errors, decoded_errs2);
+    rc |= expect_eq_int("hard-p25 debug errors", (int)state.debug_audio_errors, decoded_errs2);
     rc |= expect_eq_int("hard-p25 history length", state.p25_p1_voice_err_hist_len, 50);
     rc |= expect_eq_int("hard-p25 history position", state.p25_p1_voice_err_hist_pos, 1);
     rc |= expect_eq_int("hard-p25 history value", state.p25_p1_voice_err_hist[0], state.errs2 & 0xFF);
@@ -1718,7 +1718,7 @@ test_process_mbe_frame_soft_p25p1_copies_soft_imbe_audio(void) {
     rc |= expect_eq_int("frame-soft-p25 history len", state.p25_p1_voice_err_hist_len, 50);
     rc |= expect_eq_int("frame-soft-p25 history pos", state.p25_p1_voice_err_hist_pos, 1);
     rc |= expect_eq_int("frame-soft-p25 history sum", (int)state.p25_p1_voice_err_hist_sum, state.errs2 & 0xFF);
-    rc |= expect_eq_int("frame-soft-p25 debug errors", state.debug_audio_errors, state.errs2);
+    rc |= expect_eq_int("frame-soft-p25 debug errors", (int)state.debug_audio_errors, state.errs2);
 
     return rc;
 }
@@ -1773,7 +1773,7 @@ test_process_mbe_frame_soft_nxdn_copies_soft_ambe_audio(void) {
     rc |= expect_eq_int("frame-soft-nxdn status", strcmp(state.err_str, expected_err_str), 0);
     rc |= expect_eq_mem("frame-soft-nxdn temp audio", state.audio_out_temp_buf, expected_audio, sizeof(expected_audio));
     rc |= expect_eq_int("frame-soft-nxdn no p25 history", state.p25_p1_voice_err_hist_len, 0);
-    rc |= expect_eq_int("frame-soft-nxdn debug errors", state.debug_audio_errors, state.errs2);
+    rc |= expect_eq_int("frame-soft-nxdn debug errors", (int)state.debug_audio_errors, state.errs2);
 
     return rc;
 }
@@ -2256,7 +2256,7 @@ test_process_mbe_frame_hard_dstar_stages_audio(void) {
     rc |= expect_eq_int("frame-hard-dstar status", strcmp(state.err_str, expected_err_str), 0);
     rc |=
         expect_eq_mem("frame-hard-dstar temp audio", state.audio_out_temp_buf, expected_audio, sizeof(expected_audio));
-    rc |= expect_eq_int("frame-hard-dstar debug errors", state.debug_audio_errors, state.errs2);
+    rc |= expect_eq_int("frame-hard-dstar debug errors", (int)state.debug_audio_errors, state.errs2);
 
     return rc;
 }
@@ -2827,7 +2827,7 @@ test_process_mbe_frame_hard_dmr_left_stages_audio(void) {
     rc |= expect_eq_mem("frame-hard-dmr temp audio", state.audio_out_temp_buf, expected_audio, sizeof(expected_audio));
     rc |= expect_eq_int("frame-hard-dmr enc flag", state.mbe_slot_muted[0], 0);
     rc |= expect_eq_int("frame-hard-dmr inactive right muted", state.mbe_slot_muted[1], 1);
-    rc |= expect_eq_int("frame-hard-dmr debug errors", state.debug_audio_errors, state.errs2);
+    rc |= expect_eq_int("frame-hard-dmr debug errors", (int)state.debug_audio_errors, state.errs2);
 
     return rc;
 }
@@ -2972,7 +2972,7 @@ test_process_mbe_frame_trunked_mono_bs_fallback_gates_to_granted_slot(void) {
 
     rc |= expect_eq_int("dmr-bs-fallback adjacent slot muted", state.mbe_slot_muted[0], 1);
     rc |= expect_eq_mem("dmr-bs-fallback adjacent slot not staged", state.s_l, silent_audio, sizeof(silent_audio));
-    rc |= expect_eq_int("dmr-bs-fallback adjacent slot debug errors", state.debug_audio_errors, 0);
+    rc |= expect_eq_int("dmr-bs-fallback adjacent slot debug errors", (int)state.debug_audio_errors, 0);
 
     state.currentslot = 1;
     processMbeFrame(&opts, &state, owner_of(state.synctype), NULL, ambe_fr, NULL);
@@ -2992,7 +2992,7 @@ test_process_mbe_frame_trunked_mono_bs_fallback_gates_to_granted_slot(void) {
         rc |= expect_eq_int("dmr-bs-fallback staged right", staged, 1);
     }
     rc |= expect_eq_int("dmr-bs-fallback enc flag", state.mbe_slot_muted[1], 0);
-    rc |= expect_eq_int("dmr-bs-fallback debug errors", state.debug_audio_errorsR, state.errs2R);
+    rc |= expect_eq_int("dmr-bs-fallback debug errors", (int)state.debug_audio_errorsR, state.errs2R);
 
     if (wav_out_l) {
         sf_write_sync(wav_out_l);
@@ -3796,7 +3796,7 @@ test_process_mbe_frame_dmr_missing_alg_key_unmutes_slots(void) {
     // (dsd_dmr_missing_alg_key_can_decrypt()), with encrypted audio muted; the mute stays the user's.
     rc |= expect_eq_int("missing-alg-left-unmuted", state.mbe_slot_muted[0], 0);
     rc |= expect_eq_int("missing-alg-left-mute-flag", opts.dmr_mute_encL, 1);
-    rc |= expect_eq_int("missing-alg-left-debug", state.debug_audio_errors, state.errs2);
+    rc |= expect_eq_int("missing-alg-left-debug", (int)state.debug_audio_errors, state.errs2);
 
     DSD_MEMSET(&opts, 0, sizeof(opts));
     pass_through_voice_chain(&opts);
@@ -3816,7 +3816,7 @@ test_process_mbe_frame_dmr_missing_alg_key_unmutes_slots(void) {
 
     rc |= expect_eq_int("missing-alg-right-unmuted", state.mbe_slot_muted[1], 0);
     rc |= expect_eq_int("missing-alg-right-mute-flag", opts.dmr_mute_encR, 1);
-    rc |= expect_eq_int("missing-alg-right-debug", state.debug_audio_errorsR, state.errs2R);
+    rc |= expect_eq_int("missing-alg-right-debug", (int)state.debug_audio_errorsR, state.errs2R);
 
     return rc;
 }
@@ -5570,7 +5570,7 @@ test_process_mbe_frame_hard_p25p2_right_stages_audio(void) {
     rc |= expect_eq_mem("frame-hard-p25p2-r temp audio", state.audio_out_temp_bufR, expected_audio,
                         sizeof(expected_audio));
     rc |= expect_eq_int("frame-hard-p25p2-r enc flag", state.mbe_slot_muted[1], 0);
-    rc |= expect_eq_int("frame-hard-p25p2-r debug errors", state.debug_audio_errorsR, state.errs2R);
+    rc |= expect_eq_int("frame-hard-p25p2-r debug errors", (int)state.debug_audio_errorsR, state.errs2R);
     rc |= expect_eq_int("frame-hard-p25p2-r history length", state.p25_p2_voice_err_hist_len, 50);
     rc |= expect_eq_int("frame-hard-p25p2-r history position", state.p25_p2_voice_err_hist_pos[1], 1);
     rc |= expect_eq_int("frame-hard-p25p2-r history sum", (int)state.p25_p2_voice_err_hist_sum[1], state.errs2R & 0xFF);
@@ -5618,7 +5618,7 @@ test_process_mbe_frame_provoice_updates_debug_errors_without_p25_history(void) {
 
     rc |= expect_eq_int("provoice-baseline errs", state.errs, expected_errs);
     rc |= expect_eq_int("provoice-baseline errs2", state.errs2, expected_errs2);
-    rc |= expect_eq_int("provoice-baseline debug errors", state.debug_audio_errors, decoded_errs2);
+    rc |= expect_eq_int("provoice-baseline debug errors", (int)state.debug_audio_errors, decoded_errs2);
     rc |= expect_eq_int("provoice-baseline keeps p25 history length", state.p25_p1_voice_err_hist_len, 0);
     rc |= expect_eq_int("provoice-baseline keeps p25 history sum", (int)state.p25_p1_voice_err_hist_sum, 0);
 
@@ -5680,7 +5680,7 @@ test_process_mbe_frame_hard_provoice_stages_audio(void) {
     rc |= expect_eq_int("hard-provoice errs2", state.errs2, expected_errs2);
     rc |= expect_eq_int("hard-provoice status", strcmp(state.err_str, expected_err_str), 0);
     rc |= expect_eq_mem("hard-provoice temp audio", state.audio_out_temp_buf, expected_audio, sizeof(expected_audio));
-    rc |= expect_eq_int("hard-provoice debug errors", state.debug_audio_errors, state.errs2);
+    rc |= expect_eq_int("hard-provoice debug errors", (int)state.debug_audio_errors, state.errs2);
     rc |= expect_eq_int("hard-provoice keeps p25 history length", state.p25_p1_voice_err_hist_len, 0);
     rc |= expect_eq_int("hard-provoice stale-slot wav output opened", wav_out != NULL, 1);
     if (wav_out) {
