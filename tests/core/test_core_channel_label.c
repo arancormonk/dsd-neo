@@ -254,6 +254,37 @@ test_scanner_row_heard_outlives_the_cursor(void) {
     return rc;
 }
 
+/* Issue #1093: no scan runs while MBE files play, so neither a scan row heard before nor a trunk-scan target an earlier
+   session left in the state names a file's call. */
+static int
+test_playback_takes_no_scan_label(void) {
+    int rc = 0;
+    char out[DSD_CHANNEL_LABEL_SIZE];
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
+    if (!opts || !st || seed_scan_list(st) != 0) {
+        free(opts);
+        free_test_state(st);
+        return 1;
+    }
+    opts->scanner_mode = 1;
+    st->lcn_freq_roll = 2;
+    for (int trunk_scan = 0; trunk_scan <= 1; trunk_scan++) {
+        opts->trunk_scan_enabled = trunk_scan;
+        DSD_SNPRINTF(st->trunk_scan_active_id, sizeof(st->trunk_scan_active_id), "%s", trunk_scan ? "county-fire" : "");
+        opts->playfiles = 0;
+        rc |= expect_true("a scan names its channel", dsd_channel_label_current(opts, st, out, sizeof(out)) == 1);
+        opts->playfiles = 1;
+        rc |= expect_true("playback takes no label", dsd_channel_label_current(opts, st, out, sizeof(out)) == 0);
+        rc |= expect_true("playback has no label source",
+                          dsd_channel_label_current_source(opts, st) == DSD_CHANNEL_LABEL_SOURCE_NONE);
+        rc |= expect_true("playback is on no scan row", dsd_channel_label_scan_list_row(opts, st) == -1);
+    }
+    free(opts);
+    free_test_state(st);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -261,5 +292,6 @@ main(void) {
     rc |= test_trunk_scan_target_wins();
     rc |= test_scanner_row_name();
     rc |= test_scanner_row_heard_outlives_the_cursor();
+    rc |= test_playback_takes_no_scan_label();
     return rc;
 }
