@@ -1022,6 +1022,10 @@ test_pulse_output_attr_and_async_buffers(void) {
     assert(attr.tlength == 24000U);
     assert(attr.prebuf == 11520U);
     assert(attr.minreq == 3840U);
+    /* One 20 ms block starts it (issue #1093). */
+    params.start_at_once = 1;
+    pulse_output_init_attr(&params, &attr);
+    assert(attr.prebuf == 3840U && attr.tlength == 24000U);
 
     DSD_MEMSET(&params, 0, sizeof(params));
     params.sample_rate = 1;

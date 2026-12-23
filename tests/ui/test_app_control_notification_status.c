@@ -438,6 +438,8 @@ test_playback_protocol_follows_the_reader(void) {
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
     dsd_state* state = make_state();
     assert(opts != NULL);
+    state->p25_cc_freq = 851012500;
+    state->p25_vc_freq[0] = 852012500;
     for (int plays = 1; plays >= 0; plays--) {
         dsd_app_notification_reset();
         opts->playfiles = plays;
@@ -450,6 +452,8 @@ test_playback_protocol_follows_the_reader(void) {
             dsd_app_notification_publish_state(state);
             assert(dsd_app_notification_get(&status) == 1);
             assert(strcmp(status.protocol, want[i]) == 0);
+            /* Nor is a file heard on the frequencies an earlier session left in the state. */
+            assert(status.vc_freq_hz == (plays ? 0 : 852012500) && status.cc_freq_hz == (plays ? 0 : 851012500));
         }
     }
     /* The reset forgets the playback before the next session's options are published. */

@@ -50,6 +50,7 @@ static uintptr_t g_audio_wrap_open_streams[4];
 static audio_wrap_event g_audio_wrap_events[16];
 static int g_audio_wrap_event_count;
 static int g_audio_wrap_open_count;
+static int g_audio_wrap_start_at_once; /* the last open's */
 
 // GNU ld --wrap requires these exact external symbol names.
 // NOLINTBEGIN(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,misc-use-internal-linkage)
@@ -91,6 +92,7 @@ __wrap_dsd_audio_open_output(const dsd_audio_params* params) {
     }
     dsd_audio_stream* stream = (dsd_audio_stream*)&g_audio_wrap_open_streams[index];
     g_audio_wrap_open_count++;
+    g_audio_wrap_start_at_once = params ? params->start_at_once : -1;
     audio_wrap_record(DSD_AUDIO_WRAP_EVENT_OPEN, stream, params ? params->async_output : 0);
     return stream;
 }
@@ -1126,6 +1128,34 @@ test_drain_audio_output_drains_all_local_streams(void) {
 #endif
 }
 
+/* Issue #1093: a playback's output plays from the first block on, so a file of one voice frame is not held back behind
+   the silent file that follows it; any other output keeps its cushion. */
+static int
+test_playback_output_starts_at_once(void) {
+#ifndef DSD_NEO_TEST_AUDIO_WRAP
+    return 0;
+#else
+    static const int k_types[] = {AUDIO_IN_PULSE, AUDIO_IN_STDIN};
+    static dsd_opts opts = {0};
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_types / sizeof k_types[0]; i++) {
+        for (int plays = 0; plays <= 1; plays++) {
+            DSD_MEMSET(&opts, 0, sizeof opts);
+            opts.audio_out = 1;
+            opts.audio_in_type = k_types[i];
+            opts.pulse_digi_rate_out = 8000;
+            opts.pulse_digi_out_channels = 1;
+            opts.playfiles = plays;
+            audio_wrap_reset();
+            g_audio_wrap_start_at_once = -1;
+            rc |= expect_int_eq("output opens", openAudioOutput(&opts, NULL), 0);
+            rc |= expect_int_eq("output starts at once", g_audio_wrap_start_at_once, plays);
+        }
+    }
+    return rc;
+#endif
+}
+
 static int
 test_reconfigure_drains_sync_output_before_policy_close(void) {
 #ifndef DSD_NEO_TEST_AUDIO_WRAP
@@ -1473,6 +1503,7 @@ main(void) {
     rc |= test_play_synthesized_voice_stamps_what_it_writes();
     rc |= test_drain_audio_output_guards_and_fd_sink();
     rc |= test_drain_audio_output_drains_all_local_streams();
+    rc |= test_playback_output_starts_at_once();
     rc |= test_reconfigure_drains_sync_output_before_policy_close();
     rc |= test_write_synthesized_voice_clamps_and_writes_left_mono();
     rc |= test_write_synthesized_voice_r_clamps_and_writes_right_mono();

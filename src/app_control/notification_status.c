@@ -144,8 +144,9 @@ dsd_app_notification_publish_state(const dsd_state* state) {
     DSD_MEMCPY(g_expiry, expiry, sizeof(expiry));
     DSD_MEMCPY(g_status.protocol, protocol, sizeof(protocol));
     g_status.lead_slot = lead;
-    g_status.vc_freq_hz = (int64_t)vc;
-    g_status.cc_freq_hz = (int64_t)cc;
+    /* A file is heard on no frequency, though the state may still hold a session's before it. */
+    g_status.vc_freq_hz = g_plays_files ? 0 : (int64_t)vc;
+    g_status.cc_freq_hz = g_plays_files ? 0 : (int64_t)cc;
     g_status.revision++;
     g_have = 1;
     dsd_mutex_unlock(&g_mu);

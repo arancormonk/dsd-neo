@@ -1930,10 +1930,15 @@ ui_render_demod_snr_line(const dsd_opts* opts, const dsd_state* state) {
     printw("\n");
 }
 
-/* In Level is meaningful for non-RTL inputs and RTL C4FM/GFSK modes. Hide only
-   for RTL QPSK where symbols are fixed ±1/±3 from differential demod. */
+/* In Level is meaningful for non-RTL inputs and RTL C4FM/GFSK modes. Hide it
+   for RTL QPSK, where symbols are fixed ±1/±3 from differential demod, and
+   where no input is read. */
 static int
 ui_in_level_visible(const dsd_opts* opts, const dsd_state* state) {
+    /* MBE playback and the M17 packet encoder read no input. */
+    if (ui_plays_mbe_files(opts) || opts->m17encoderpkt == 1) {
+        return 0;
+    }
     return opts->audio_in_type != AUDIO_IN_RTL || state->rf_mod != 1;
 }
 

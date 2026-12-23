@@ -1395,7 +1395,7 @@ test_mbe_playback_names_the_file_for_every_input(void) {
             render_playback_frame(opts, state, DSD_SYNC_NONE);
             static const char* const k_live[] = {"FRQ:",        "PPM",       "SQL:",       "G:  ",       "Tuner",
                                                  "PWR:",        "RF Level:", "Scan Mode:", "Trunking -", "EDACS -",
-                                                 "Const View:", " MHz;",     "851.0125"};
+                                                 "Const View:", " MHz;",     "851.0125",   "In ["};
             for (size_t k = 0; k < sizeof k_live / sizeof k_live[0]; k++) {
                 assert_capture_lacks(k_live[k]);
             }
@@ -1403,6 +1403,7 @@ test_mbe_playback_names_the_file_for_every_input(void) {
                 assert_capture_lacks(k_inputs[i].live);
             }
             assert(strstr(g_label_capture, "Tuner state") == NULL);
+            assert(strstr(g_label_capture, "In Level") == NULL);
         }
         opts->frontend_terminal_display.terminal_compact = 0;
         /* The same options without -r: the input's own rows. */
@@ -2670,6 +2671,14 @@ test_compact_status_section_rendering(void) {
     assert_capture_contains("Out (x) [On]");
     assert_capture_contains("S1 (1) [On]");
     assert_capture_contains("S2 (2) [Off]");
+
+    /* The M17 packet encoder reads no input to have a level (issue #1093) */
+    opts.m17encoderpkt = 1;
+    reset_printw_capture();
+    ui_render_compact_status_section(&opts, &state, 42);
+    assert_capture_lacks("In [");
+    assert_capture_contains("Out (x) [On]");
+    opts.m17encoderpkt = 0;
 
     /* Trunking not tuned: Tuner [Free] */
     opts.trunk_is_tuned = 0;

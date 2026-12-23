@@ -2762,7 +2762,9 @@ suite runs under this compiler.
   shown by its media. The pacer (`dsd_mbe_playlist_pace_add()`, `_pace_wait_ns()`) has one clock for the list and holds
   it to 200 ms ahead of real time, more than a sound device buffers, so what is heard is paced by the device's writes and
   the pacer only holds back frames that write nothing. It runs for a sound device, its stream open or not, and for a run
-  muted on stdout or UDP; never for `-o null`, nor for a sound device in a build with the null backend. The engine drains the sound device
+  muted on stdout or UDP; never for `-o null`, nor for a sound device in a build with the null backend. A playback's stream
+  starts with its first block (`dsd_audio_params::start_at_once`), so a file of a frame or two is not held in PulseAudio's
+  60 ms cushion behind a silent file after it. The engine drains the sound device
   after the final publication when the list ended on its own, never after a Stop and never another output (flushing a
   pipe can wait for a reader that waits for the run to end). PulseAudio's blocking drain, which playback uses, runs on a
   thread of its own and is given up after 5 s (`pulse_output_sync_drain()`, `audio_pulse.c`; one given-up drain at a time): a suspended device plays
