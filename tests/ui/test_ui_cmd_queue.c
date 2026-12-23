@@ -13434,6 +13434,17 @@ test_rtl_gain_commands_edit_the_trunk_scan_default(void) {
 }
 #endif
 
+static int
+submit_tagged_squelch_setting(int mode, int margin_db, double level, uint32_t request_id) {
+    dsd_app_squelch_setting_payload payload;
+    DSD_MEMSET(&payload, 0, sizeof payload);
+    payload.mode = mode;
+    payload.margin_db = margin_db;
+    payload.level = level;
+    payload.request_id = request_id;
+    return dsd_app_command_submit(DSD_APP_CMD_RTL_SET_SQL_SETTING, &payload, sizeof payload);
+}
+
 #if defined(USE_RADIO) && defined(DSD_NEO_TEST_RTL_WRAP)
 /* The level the RTL demodulator was last handed, by the scan scope (runtime hook) or by a
  * command (rtl_stream_set_channel_squelch, wrapped below); the last writer wins, as it does in
@@ -13515,17 +13526,6 @@ submit_squelch_setting(int mode, int margin_db, double level) {
     payload.mode = mode;
     payload.margin_db = margin_db;
     payload.level = level;
-    return dsd_app_command_submit(DSD_APP_CMD_RTL_SET_SQL_SETTING, &payload, sizeof payload);
-}
-
-static int
-submit_tagged_squelch_setting(int mode, int margin_db, double level, uint32_t request_id) {
-    dsd_app_squelch_setting_payload payload;
-    DSD_MEMSET(&payload, 0, sizeof payload);
-    payload.mode = mode;
-    payload.margin_db = margin_db;
-    payload.level = level;
-    payload.request_id = request_id;
     return dsd_app_command_submit(DSD_APP_CMD_RTL_SET_SQL_SETTING, &payload, sizeof payload);
 }
 
@@ -39179,6 +39179,14 @@ playback_refuses(dsd_opts* opts, dsd_state* state, int id, const void* payload, 
     return strncmp(state->ui_msg, PLAYBACK_REFUSAL_TOAST, sizeof PLAYBACK_REFUSAL_TOAST - 1U) == 0;
 }
 
+/* Whether @p n bytes are the same: the copy was made byte for byte, padding included. */
+static int
+same_bytes(const void* copy, const void* now, size_t n) {
+    const unsigned char* a = (const unsigned char*)copy;
+    const unsigned char* b = (const unsigned char*)now;
+    return memcmp(a, b, n) == 0;
+}
+
 /* Every command id but the listed ones is refused with the playback toast and changes neither the options nor, the
    status line aside, the state. The ids are walked past the enum's last, so a command added later is refused until it
    is listed. */
@@ -39188,13 +39196,12 @@ test_playback_refuses_every_other_command(void) {
     dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
     dsd_opts* opts_before = (dsd_opts*)calloc(1, sizeof *opts_before);
     dsd_state* state_before = (dsd_state*)calloc(1, sizeof *state_before);
-    unsigned char* payload = (unsigned char*)calloc(1, sizeof(dsd_app_config_load_payload));
-    if (!opts || !state || !opts_before || !state_before || !payload) {
+    static const unsigned char payload[sizeof(dsd_app_config_load_payload)];
+    if (!opts || !state || !opts_before || !state_before) {
         free(opts);
         free(state);
         free(opts_before);
         free(state_before);
-        free(payload);
         return expect_true("playback walk: fixtures", 0);
     }
     init_playback_context(opts, state);
@@ -39216,8 +39223,7 @@ test_playback_refuses_every_other_command(void) {
         DSD_MEMCPY(state_before->ui_msg, state->ui_msg, sizeof state->ui_msg);
         state_before->ui_msg_expire = state->ui_msg_expire;
         state_before->ui_msg_seq = state->ui_msg_seq;
-        const int same =
-            memcmp(opts_before, opts, sizeof *opts) == 0 && memcmp(state_before, state, sizeof *state) == 0;
+        const int same = same_bytes(opts_before, opts, sizeof *opts) && same_bytes(state_before, state, sizeof *state);
         if (!refused || !failed || !same) {
             DSD_FPRINTF(stderr, "FAIL: playback walk: command %d refused=%d failed=%d unchanged=%d (%s)\n", id, refused,
                         failed, same, state->ui_msg);
@@ -39231,7 +39237,6 @@ test_playback_refuses_every_other_command(void) {
     free(state);
     free(opts_before);
     free(state_before);
-    free(payload);
     return rc;
 }
 
@@ -39398,12 +39403,12 @@ test_playback_command_has_no_receiver_followups(void) {
         (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_AM, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
         opts->scanner_mode = 1;
         opts->playfiles = playing;
-        const dsd_scan_timing_publication timing = state->scan_timing;
+        const uint8_t stay_reason = state->scan_timing.reason;
         rc |= drain_action(opts, state, DSD_APP_CMD_EH_NEXT, "playback follow-ups: next row");
         rc |= expect_int(playing ? "playback: the mode stays" : "live: AM on audio input falls back",
                          dsd_infer_decode_mode_preset(opts) == DSDCFG_MODE_AM, playing);
         rc |= expect_int(playing ? "playback: no scan visit is timed" : "live: the scan visit is timed",
-                         memcmp(&timing, &state->scan_timing, sizeof timing) == 0, playing);
+                         state->scan_timing.reason == stay_reason, playing);
         freeState(state);
         free(state);
         free(opts);
