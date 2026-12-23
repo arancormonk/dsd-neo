@@ -4842,26 +4842,27 @@ test_voice_average_units(void) {
    P25 Phase 1 frame), and the row kept a count's last hex digit alone: 16 errors read as none, 27 as 11. */
 static void
 test_voice_error_counts_print_whole(void) {
-    static dsd_opts opts;
-    static dsd_state state;
-    DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
-    state.errs = 16;
-    state.errs2 = 27;
-    state.errsR = 15;
-    state.errs2R = 184;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    state->errs = 16;
+    state->errs2 = 27;
+    state->errsR = 15;
+    state->errs2R = 184;
 
     reset_printw_capture();
-    ui_render_voice_error_single_slot(&opts, &state, 0, 0);
+    ui_render_voice_error_single_slot(opts, state, 0, 0);
     assert_capture_contains("[10][1B]");
     reset_printw_capture();
-    ui_render_voice_error_single_slot(&opts, &state, 0, 1);
+    ui_render_voice_error_single_slot(opts, state, 0, 1);
     assert_capture_contains("[F][B8]");
 
     reset_printw_capture();
-    ui_render_voice_error_dual_slot(&opts, &state, 0);
+    ui_render_voice_error_dual_slot(opts, state, 0);
     assert_capture_contains("[10][1B] Slot 1 (1)");
     assert_capture_contains("[F][B8] Slot 2 (2)");
+    free(state);
+    free(opts);
 }
 
 /* One published stay, stamped the way the decoder stamps it: an absolute monotonic
