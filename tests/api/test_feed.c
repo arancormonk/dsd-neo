@@ -410,6 +410,24 @@ test_status_tunable(void) {
     g_opts->playfiles = 1;
     feed_tick();
     expect_status_has("\"center_freq_hz\":0,\"radio_input\":false,\"tunable\":false,");
+    /* Nor does it scan or trunk, on that input or the default one. */
+    for (int input = 0; input < 2; input++) {
+        g_opts->audio_in_type = input ? AUDIO_IN_RTL : AUDIO_IN_PULSE;
+        g_opts->trunk_enable = 1;
+        g_opts->trunk_is_tuned = 1;
+        g_opts->scanner_mode = 1;
+        for (int trunk_scan = 0; trunk_scan < 2; trunk_scan++) {
+            g_opts->trunk_scan_enabled = trunk_scan;
+            feed_tick();
+            expect_status_has("\"trunking\":false,\"trunk_tuned\":false,");
+            expect_status_has("\"scan\":{\"kind\":\"none\",\"state\":\"off\",\"targets\":0,\"hold\":false,");
+            expect_status_has("\"scan_avoids\":{\"available\":true,\"kind\":\"none\",\"total\":0,");
+        }
+    }
+    g_opts->trunk_enable = 0;
+    g_opts->trunk_is_tuned = 0;
+    g_opts->scanner_mode = 0;
+    g_opts->trunk_scan_enabled = 0;
     g_opts->playfiles = 0;
     g_opts->audio_in_type = type;
     DSD_SNPRINTF(g_opts->audio_in_dev, sizeof g_opts->audio_in_dev, "%s", dev);

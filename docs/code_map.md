@@ -9729,8 +9729,18 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `dsd_app_input_tuned_freq_hz()` are the `dsd_opts_*` predicates of `core/opts.h`, except that all of them read none
   while the session plays MBE files (`dsd_app_input_plays_files()`): `-r` reads no receiver, but the input the command
   line or the config named stays in `dsd_opts` for a save to write back. The frontend metrics, the notification record
-  (and so the API's status), the input level view, the analog width view and Qt's `MetricsModel` ask these; code that
-  decodes, opens an input, refuses a command or saves settings keeps asking the `dsd_opts_*` ones.
+  (and so the API's status), the input level view, the analog width view (a rigctl peer's passband included) and Qt's
+  `MetricsModel` ask these; code that decodes, opens an input, refuses a command or saves settings keeps asking the
+  `dsd_opts_*` ones. Scans and trunking follow: `dsd_app_input_trunking()` is `trunk_enable`, off during playback; the
+  scan state view reports no scan then, so the list view, the entry eligibility, the API's `scan` and Qt's rotation,
+  hold and `tunerControlled` do too, and the scan timing, row and avoid views (`-T`'s leftover `-Y` list included) and
+  the received-tone view ask `dsd_app_input_plays_files()` themselves. Qt offers no audio squelch
+  (`squelchAudioInput`) and no "Follow this system" (`trunkableSync`) for a file. `dsd_app_shown_sync_update()` is the
+  one rule for the sync a display shows: held `DSD_APP_SYNC_HOLD_S` of real time over a live input's gaps, the reader's
+  `dsd_state::synctype` at once during playback, so a raw file does not carry the protocol of the recording before it.
+  `MetricsModel` and the notification record (which takes the playback flag from its options half, published first) use
+  it. Tests: `APP_SCAN_STATE_VIEW`, `APP_CONTROL_SCAN_{LIST,ROW,TIMING,AVOID}_VIEW`, `APP_CONTROL_RX_TONE_VIEW`,
+  `APP_CONTROL_ANALOG_WIDTH_VIEW`, `APP_CONTROL_NOTIFICATION_STATUS`, `API_FEED`, `UI_QT_METRICS_MODEL`.
 - Shared display decisions, so no frontend has to restate one: `include/dsd-neo/app_control/call_view.h` and
   `src/app_control/call_view.c` fold the canonical call state into a per-slot line (`dsd_app_slot_call`): the
   headline `name`, the target as decoded (`tg_text`, empty -- never `0` -- when no target decoded) and its own label

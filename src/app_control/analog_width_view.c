@@ -171,7 +171,8 @@ analog_width_view_take_session(const dsd_opts* opts, const dsd_state* state, dsd
     analog_width_view_take_row(opts, state, out);
     out->configured_hz = dsd_scan_mode_configured_analog_width(opts, state, out->kind);
     out->radio_input = dsd_app_input_is_radio(opts) ? 1U : 0U;
-    out->peer_passband = dsd_opts_rigctl_peer_demodulates(opts) ? 1U : 0U;
+    /* MBE playback hears no peer either. */
+    out->peer_passband = (dsd_opts_rigctl_peer_demodulates(opts) && !dsd_app_input_plays_files(opts)) ? 1U : 0U;
     out->setmod_bw_hz = (out->peer_passband && opts->setmod_bw > 0) ? opts->setmod_bw : 0;
     out->unset_hz = dsd_app_analog_width_unset_hz(out, out->kind);
 }

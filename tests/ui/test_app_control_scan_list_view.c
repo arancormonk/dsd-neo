@@ -324,6 +324,14 @@ test_entry_eligibility(dsd_opts* opts, dsd_state* state) {
     assert(dsd_app_scan_entry_eligible(opts, state, 1U) == 0);
     assert(dsd_app_scan_entry_eligible(opts, state, 2U) == 0);
     assert(dsd_app_scan_entry_eligible(opts, state, 3U) == -1);
+    /* MBE playback scans none of them (issue #1093): no lists, no targets. */
+    opts->playfiles = 1;
+    dsd_app_scan_list_view playback = view_of(opts, state);
+    assert(playback.list_count == 0U && playback.session == 0U);
+    expect_toggleable("playback", &playback, 0, 0, 0);
+    assert(dsd_app_scan_entry_summary_get(opts, state, &summary) == 0 && summary.count == 0U && summary.on_air == -1);
+    assert(dsd_app_scan_entry_eligible(opts, state, 0U) == -1);
+    opts->playfiles = 0;
     opts->trunk_scan_enabled = 0;
     assert(dsd_app_scan_entry_summary_get(opts, state, &summary) == 0 && summary.count == 0U);
     assert(dsd_app_scan_entry_eligible(opts, state, 0U) == -1);

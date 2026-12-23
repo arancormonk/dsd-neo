@@ -11,6 +11,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,6 +108,26 @@ main(void) {
     assert(dsd_app_scan_state_view_get(opts, state, &v) == 0 && v.kind == 0U && v.entry_hold == 0U);
     state->lcn_scan_entry_hold = 0U;
     state->trunk_scan_entry_hold = 0U;
+
+    /* MBE playback (issue #1093): no scan runs, none is paused and nobody holds the tuner, whichever scan the options
+       configure and whatever the state still says of one. The same options scan again without it. */
+    state->operator_tuned = 1U;
+    state->lcn_scan_entry_hold = 1U;
+    for (int kind = DSD_APP_SCAN_KIND_CHANNEL; kind <= DSD_APP_SCAN_KIND_TRUNK; kind++) {
+        opts->scanner_mode = 1;
+        opts->trunk_scan_enabled = kind == DSD_APP_SCAN_KIND_TRUNK;
+        for (int paused = 0; paused < 2; paused++) {
+            state->trunk_scan_paused = (uint8_t)paused;
+            state->lcn_scan_paused = (uint8_t)paused;
+            opts->playfiles = 1;
+            expect_view("playback", opts, state, DSD_APP_SCAN_KIND_NONE, 0, 0, 0, 0, 0, "off");
+            assert(dsd_app_scan_state_view_get(opts, state, &v) == 0 && v.entry_hold == 0U);
+            opts->playfiles = 0;
+            assert(dsd_app_scan_state_view_get(opts, state, &v) == 0 && v.kind == kind);
+        }
+    }
+    opts->scanner_mode = 0;
+    opts->trunk_scan_enabled = 0;
 
     assert(strcmp(dsd_app_scan_kind_name(DSD_APP_SCAN_KIND_NONE), "none") == 0);
     assert(strcmp(dsd_app_scan_kind_name(DSD_APP_SCAN_KIND_CHANNEL), "channel") == 0);

@@ -463,6 +463,28 @@ test_tone_filter_editable(void) {
     free(state);
 }
 
+/* Issue #1093: MBE playback under the FM monitor's options hears no carrier: no received row, no policy row, no verdict
+   and nothing to edit. */
+static void
+test_hidden_during_playback(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = make_state();
+    assert(opts != NULL);
+    make_monitor_opts(opts);
+    set_policy(opts, DSD_TONE_FILTER_ALLOW, "100.0");
+    publish(state, 1, DSD_ANALOG_TONE_STATE_LOCKED, DSD_ANALOG_TONE_KIND_CTCSS, 1000);
+    state->analog_rx.gate = DSD_ANALOG_TONE_GATE_ALLOWED;
+    dsd_app_rx_tone view;
+    assert(dsd_app_rx_tone_view(opts, state, 0.0, &view) == 1);
+    assert(view.visible == 1U && view.policy_editable == 1U && view.policy_visible == 1U);
+    opts->playfiles = 1;
+    assert(dsd_app_rx_tone_view(opts, state, 0.0, &view) == 0);
+    assert(view.status == DSD_APP_RX_TONE_HIDDEN && view.visible == 0U && view.carrier_open == 0U);
+    assert(view.policy_editable == 0U && view.policy_visible == 0U && view.gate == DSD_ANALOG_TONE_GATE_OFF);
+    free(state);
+    free(opts);
+}
+
 /* What the editors open on: the configured policy's mode and its list as the parser reads it back, spelled as written,
    and whether a scan row's own policy on air shadows an edit. Never the row's. */
 static void
@@ -622,6 +644,7 @@ main(void) {
     test_tone_filter_policy_text();
     test_tone_filter_row_policy();
     test_tone_filter_editable();
+    test_hidden_during_playback();
     test_tone_filter_setting();
     test_tone_filter_edit_notice();
     return 0;

@@ -4,6 +4,7 @@
  */
 
 #include <dsd-neo/app_control/commands.h>
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/app_control/scan_avoid_view.h>
 #include <dsd-neo/app_control/scan_state_view.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -54,7 +55,13 @@ dsd_app_scan_avoid_summary_get(const dsd_opts* opts, const dsd_state* state, dsd
     (void)dsd_app_scan_state_view_get(opts, state, &scan);
     out->instance = state->state_instance;
     out->can_avoid = scan.running;
-    summary_fill_store(state, scan.kind, out);
+    if (dsd_app_input_plays_files(opts)) {
+        /* No scan and no control-channel hunt reads a list while files play: none to show or manage. */
+        out->kind = DSD_APP_SCAN_AVOID_KIND_NONE;
+        out->available = 1U;
+    } else {
+        summary_fill_store(state, scan.kind, out);
+    }
     out->total_known = out->available;
     const int manage = out->can_avoid || out->total > 0U || !out->available;
     out->can_manage = (out->kind != DSD_APP_SCAN_AVOID_KIND_NONE && manage) ? 1U : 0U;

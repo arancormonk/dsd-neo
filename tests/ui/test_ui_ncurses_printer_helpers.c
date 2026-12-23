@@ -1377,6 +1377,7 @@ test_mbe_playback_names_the_file_for_every_input(void) {
     opts->wav_sample_rate = 48000;
     opts->trunk_enable = 1;
     opts->scanner_mode = 1;
+    opts->frame_provoice = 1;
     opts->trunk_hangtime = 2.0F;
     opts->monitor_input_audio = 1;
     for (size_t i = 0; i < sizeof k_inputs / sizeof k_inputs[0]; i++) {
@@ -1392,9 +1393,9 @@ test_mbe_playback_names_the_file_for_every_input(void) {
         for (int compact = 0; compact < 2; compact++) {
             opts->frontend_terminal_display.terminal_compact = compact;
             render_playback_frame(opts, state, DSD_SYNC_NONE);
-            static const char* const k_live[] = {
-                "FRQ:",      "PPM",        "SQL:",       "G:  ",        "Tuner", "PWR:",
-                "RF Level:", "Scan Mode:", "Trunking -", "Const View:", " MHz;", "851.0125"};
+            static const char* const k_live[] = {"FRQ:",        "PPM",       "SQL:",       "G:  ",       "Tuner",
+                                                 "PWR:",        "RF Level:", "Scan Mode:", "Trunking -", "EDACS -",
+                                                 "Const View:", " MHz;",     "851.0125"};
             for (size_t k = 0; k < sizeof k_live / sizeof k_live[0]; k++) {
                 assert_capture_lacks(k_live[k]);
             }
@@ -1409,6 +1410,7 @@ test_mbe_playback_names_the_file_for_every_input(void) {
         render_playback_frame(opts, state, DSD_SYNC_NONE);
         assert_capture_contains(k_inputs[i].live);
         assert_capture_contains("Scan Mode:");
+        assert_capture_contains("EDACS -");
         assert(strstr(g_label_capture, "Tuner state") != NULL);
         assert_capture_lacks("MBE File Input");
     }

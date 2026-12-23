@@ -363,7 +363,10 @@ and `p2_voice[2]` (each `{valid,errs_per_frame,samples}`).
   and on audio input, which has no radio of its own.
   * While MBE files play (`-r`) no receiver is read, whatever input the command
     line or the config names: `radio_input` and `tunable` are `false` and
-    `center_freq_hz` is `0`.
+    `center_freq_hz` is `0`. Nothing trunks or scans either: `trunking` and
+    `trunk_tuned` are `false`, `scan.kind` and `scan_avoids.kind` are `none` and
+    `scan_row` is `null`, and `protocol` is the playing file's own, empty for a
+    raw `.amb` or `.imb`.
   * While `radio_input` is `true` and `tunable` is `false` (a replay or a
     stream), grey out tuning, gain and PPM controls: the decoder refuses those
     commands there.

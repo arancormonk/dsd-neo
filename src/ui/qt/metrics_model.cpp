@@ -69,18 +69,6 @@ namespace dsd_qt {
 namespace {
 
 /**
- * @brief How long a lock keeps reading as locked after the last synced frame.
- *
- * Long enough to ride out the gaps between frames a 250 ms poll lands in, short
- * enough that a decoder which has genuinely stopped finding anything says so
- * while the reader is still looking at it.
- *
- * Shared with the Android notification through app-control, so the two surfaces cannot
- * drift apart on when a session stops reading as locked.
- */
-constexpr double kSyncHoldSeconds = DSD_APP_SYNC_HOLD_S;
-
-/**
  * @brief "ALG 84 · KID 0001", "ALG 21" or "KID 0000": the algorithm and the key ID the call named, each only where it
  * names one (issue #995: a placeholder or a value nothing signalled is none), else empty. The algorithm is the one the
  * message naming the key ID named, else the one in use (issue #1063).
@@ -511,8 +499,7 @@ MetricsModel::resetTargetLatches() {
      * session that starts again on the same frequency must not inherit the old
      * session's answer to "is there anything here", nor a new scan target the old
      * target's. */
-    m_sync_type_here = DSD_SYNC_NONE;
-    m_sync_seen_m = 0.0;
+    dsd_app_shown_sync_reset(&m_shown_sync);
 }
 
 void
@@ -610,6 +597,10 @@ MetricsModel::fillScanControlView(View& next, const dsd_opts* opts_snapshot, con
     (void)dsd_app_scan_state_view_get(opts_snapshot, snapshot, &scan);
     const bool trunk_scan = scan.kind == DSD_APP_SCAN_KIND_TRUNK;
     const bool running = scan.running != 0U;
+    /* MBE playback trunks, scans and holds nothing, whatever the options configure. */
+    const bool plays_files = dsd_app_input_plays_files(opts_snapshot) != 0;
+    next.trunking_enabled = dsd_app_input_trunking(opts_snapshot) != 0;
+    next.scanner_mode = !plays_files && opts_snapshot->scanner_mode != 0;
     next.scan_kind = scan.kind;
     next.scan_paused = scan.paused != 0U;
     /* A -Y resume waiting on its row's tune reads paused until it lands; asking again changes nothing. */
@@ -629,7 +620,7 @@ MetricsModel::fillScanControlView(View& next, const dsd_opts* opts_snapshot, con
      * expires. A running trunk scan is a third owner even though it has no reading of its own: it steps targets from
      * the engine loop, so an affordance gated only on the other two offers a tune the scan then undoes. */
     next.tuner_controlled = next.trunking_enabled || next.scanner_mode || running;
-    next.scan_hold = trunk_scan ? (snapshot->trunk_scan_hold != 0) : (snapshot->lcn_scan_hold != 0);
+    next.scan_hold = !plays_files && (trunk_scan ? (snapshot->trunk_scan_hold != 0) : (snapshot->lcn_scan_hold != 0));
     /* Issue #644: the view's mark of a hold a frequency entry set, read with the hold it marks, as the API reads it. */
     next.scan_entry_hold = next.scan_hold && scan.entry_hold != 0U;
     next.scan_target_avoided = trunk_scan && running && snapshot->trunk_scan_active_avoided != 0;
@@ -1053,20 +1044,16 @@ MetricsModel::fillDecoderView(View& next, const dsd_opts* opts_snapshot, const d
      * locked now") and cannot get stuck on an answer to a question they stopped
      * asking. lastsynctype is deliberately not consulted: it holds the previous
      * lock until the engine's no-carrier path gets round to clearing it. */
-    if (snapshot->synctype != DSD_SYNC_NONE) {
-        m_sync_type_here = snapshot->synctype;
-        m_sync_seen_m = now_m;
-    } else if (m_sync_type_here != DSD_SYNC_NONE && (now_m - m_sync_seen_m) > kSyncHoldSeconds) {
-        m_sync_type_here = DSD_SYNC_NONE;
-    }
-    next.synced_here = m_sync_type_here != DSD_SYNC_NONE;
+    const int plays_files = dsd_app_input_plays_files(opts_snapshot);
+    dsd_app_shown_sync_update(&m_shown_sync, snapshot->synctype, plays_files, now_m);
+    next.synced_here = m_shown_sync.type != DSD_SYNC_NONE;
     if (next.synced_here) {
-        next.sync_label = QString::fromUtf8(dsd_synctype_to_string(m_sync_type_here));
+        next.sync_label = QString::fromUtf8(dsd_synctype_to_string(m_shown_sync.type));
     }
     /* Rides the same decayed reading as synced_here rather than the raw snapshot:
      * a control offered on one frame of sync and withdrawn on the next would
-     * flicker under the finger. */
-    next.trunkable_sync = next.synced_here && DSD_SYNC_IS_TRUNKABLE(m_sync_type_here);
+     * flicker under the finger. A file being played is no system to follow. */
+    next.trunkable_sync = next.synced_here && plays_files == 0 && DSD_SYNC_IS_TRUNKABLE(m_shown_sync.type);
     /* Three states, not two: GFSK is what the DMR and EDACS/ProVoice presets
      * select, and folding it into C4FM made a control bound to this reading show
      * C4FM as already-selected on a session that was never on it. Through the
@@ -1259,7 +1246,7 @@ MetricsModel::fillSlotCalls(View& next, const dsd_state* snapshot, double now_m)
    XPT site, which the engine names by this branding (dmr_branding_is()), is busy only while a slot's call is open. */
 void
 MetricsModel::fillCallBusy(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot) {
-    next.call_busy = dsd_opts_trunk_vc_followed(opts_snapshot) != 0;
+    next.call_busy = dsd_opts_trunk_vc_followed(opts_snapshot) != 0 && dsd_app_input_plays_files(opts_snapshot) == 0;
     if (!next.call_busy || std::strcmp(snapshot->dmr_branding_sub, "XPT ") != 0) {
         return;
     }
@@ -1402,8 +1389,9 @@ MetricsModel::refresh(const dsd_opts* opts_snapshot, const dsd_state* snapshot, 
      * metrics fetch above uses: MBE playback has no tuner (input_view.h). */
     next.radio_input = dsd_app_input_is_radio(opts_snapshot) != 0;
     /* Audio input (Pulse, a file, stdin, TCP, UDP) takes a squelch too: a level, or the noise squelch it learns from
-     * the input itself (issue #628). */
-    next.squelch_audio_input = dsd_squelch_input_kind(opts_snapshot) == DSD_SQUELCH_INPUT_AUDIO;
+     * the input itself (issue #628). MBE playback reads none of them. */
+    next.squelch_audio_input = dsd_app_input_plays_files(opts_snapshot) == 0
+                               && dsd_squelch_input_kind(opts_snapshot) == DSD_SQUELCH_INPUT_AUDIO;
 
     next.carrier_lock = metrics.carrier_lock != 0;
     next.cfo_hz = metrics.cfo_hz;
@@ -1418,9 +1406,7 @@ MetricsModel::refresh(const dsd_opts* opts_snapshot, const dsd_state* snapshot, 
     next.center_freq_hz = static_cast<double>(dsd_app_input_tuned_freq_hz(opts_snapshot));
     next.channel_bandwidth_hz = next.radio_input ? metrics.channel_bandwidth_hz : 0;
     fillAnalogChannel(next, opts_snapshot, snapshot, metrics);
-    next.trunking_enabled = opts_snapshot->trunk_enable != 0;
-    next.scanner_mode = opts_snapshot->scanner_mode != 0;
-    /* tuner_controlled joins these with the scan-state view's running scan in fillScanControlView(). */
+    /* fillScanControlView() reads trunking and scanner mode, and joins them with the running scan as tuner_controlled. */
     /* An I/Q replay refuses every tune and the tuner release (issue #575): the predicate app-control refuses on, read
      * from the same snapshot as radio_input, so a view never offers a tune the command queue then turns down. */
     next.replay_input = dsd_app_input_is_iq_replay(opts_snapshot) != 0;

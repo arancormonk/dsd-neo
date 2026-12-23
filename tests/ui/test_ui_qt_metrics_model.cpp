@@ -2686,6 +2686,98 @@ test_playback_has_no_radio() {
 }
 
 /*
+ * Issue #1093: `-r` with -Y, a trunk scan or trunking configured, on audio and radio input. Nothing scans, trunks or
+ * holds the tuner while the files play, no list, avoid, row or timer of the scan shows, and the squelch of an input
+ * nothing reads is not offered. The same options without playback show them all again.
+ */
+static void
+test_playback_has_no_scan_or_squelch() {
+    auto opts_holder = std::make_unique<dsd_opts>();
+    auto state_holder = std::make_unique<dsd_state>();
+    dsd_opts& opts = *opts_holder;
+    dsd_state& state = *state_holder;
+    initOpts(&opts);
+    initState(&state);
+    seed_lcn_rows(&state, 4);
+    expect("an avoid flag is set", dsd_state_trunk_lcn_avoid_set(&state, 1U, 1) == 0);
+    state.lcn_scan_hold = 1;
+    state.lcn_scan_entry_hold = 1;
+    state.trunk_scan_hold = 1;
+    state.trunk_scan_target_count = 3;
+    state.trunk_scan_active_ordinal = 2;
+    DSD_SNPRINTF(state.trunk_scan_active_id, sizeof state.trunk_scan_active_id, "%s", "dispatch");
+    state.scan_row_session = 5U;
+    state.scan_row_index = 1;
+    opts.trunk_is_tuned = 1;
+    opts.rtl_squelch_level = 0.001;
+    dsd_qt::MetricsModel model;
+
+    enum { kChannelScan, kTrunkScan, kTrunking };
+
+    for (const dsd_audio_in_type type : {AUDIO_IN_PULSE, AUDIO_IN_RTL}) {
+        opts.audio_in_type = type;
+        for (const int mode : {kChannelScan, kTrunkScan, kTrunking}) {
+            opts.scanner_mode = mode == kChannelScan;
+            opts.trunk_scan_enabled = mode == kTrunkScan;
+            opts.trunk_enable = mode != kChannelScan;
+            state.scan_row_scanner = static_cast<uint8_t>(mode == kChannelScan ? DSD_SCAN_ROW_SCANNER_CHANNEL_SCAN
+                                                                               : DSD_SCAN_ROW_SCANNER_TRUNK_SCAN);
+            opts.playfiles = 1;
+            model.refresh(&opts, &state);
+            expect("playback runs no scan", !model.scanRotationActive() && !model.scanPaused() && !model.scannerMode()
+                                                && model.scanKind() == DSD_APP_SCAN_KIND_NONE);
+            expect("playback holds no tuner",
+                   !model.tunerControlled() && !model.trunkingEnabled() && !model.callBusy());
+            expect("playback holds no scan row", !model.scanHold() && !model.scanEntryHold() && !model.scanRowActive());
+            expect("playback has no scan target",
+                   model.scanTargetId().isEmpty() && model.scanTargetCount() == 0 && !model.scanTargetAvoided());
+            expect("playback manages no avoids", model.scanAvoidCount() == 0 && !model.scanAvoidsManageable());
+            expect("playback offers no squelch",
+                   !model.squelchAudioInput() && model.squelchReadout().isEmpty() && !model.squelchNoiseOffered());
+
+            opts.playfiles = 0;
+            model.refresh(&opts, &state);
+            expect("the scan or trunking owns the tuner again", model.tunerControlled());
+            expect("the scan reads again", model.scanRotationActive() == (mode != kTrunking));
+            expect("trunking reads again", model.trunkingEnabled() == (mode != kChannelScan));
+            expect("the audio squelch reads again", model.squelchAudioInput() == (type == AUDIO_IN_PULSE));
+            expect("a squelch reads again", !model.squelchReadout().isEmpty());
+        }
+    }
+    freeState(&state);
+}
+
+/*
+ * Issue #1093: a raw file after an SDRTrunk recording has no protocol, and shows none at once: the hold that rides out
+ * a live signal's gaps would keep the recording's name on it. A file's protocol is no system trunking could follow.
+ */
+static void
+test_playback_sync_follows_the_reader() {
+    auto opts_holder = std::make_unique<dsd_opts>();
+    auto state_holder = std::make_unique<dsd_state>();
+    dsd_opts& opts = *opts_holder;
+    dsd_state& state = *state_holder;
+    initOpts(&opts);
+    initState(&state);
+    for (const dsd_audio_in_type type : {AUDIO_IN_PULSE, AUDIO_IN_RTL}) {
+        opts.audio_in_type = type;
+        for (const bool plays : {true, false}) {
+            opts.playfiles = plays ? 1 : 0;
+            dsd_qt::MetricsModel model;
+            state.synctype = DSD_SYNC_P25P1_POS;
+            model.refresh(&opts, &state);
+            expect("the recording's protocol shows", model.syncedHere() && model.syncLabel().contains("P25"));
+            expect("only a live system can be followed", model.trunkableSync() == !plays);
+            state.synctype = DSD_SYNC_NONE;
+            model.refresh(&opts, &state);
+            expect("a raw file names no protocol, a live gap keeps it", model.syncedHere() == !plays);
+            expect("the label follows", model.syncLabel().isEmpty() == plays);
+        }
+    }
+    freeState(&state);
+}
+
+/*
  * The receiver the session runs on, in the Qt start path's source names, from the options snapshot: what a Signal
  * search screen reattaching to a running search after Activity recreation restores its receiver from. It notifies
  * the control group, and a cleared model names none.
@@ -4487,6 +4579,8 @@ main(int argc, char** argv) {
     test_input_level_metrics_digital_agc();
     test_tunable();
     test_playback_has_no_radio();
+    test_playback_has_no_scan_or_squelch();
+    test_playback_sync_follows_the_reader();
     test_radio_source();
     test_decode_clock_readings();
     test_temporary_lockout_metrics();

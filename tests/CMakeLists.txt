@@ -3754,6 +3754,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_async.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_mouse.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_read_key.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/scan_state_view.c
     )
     # NCURSES_REENTRANT=0 keeps stdscr an extern variable (rather than a
@@ -4158,6 +4159,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_text_draw.c
         ${PROJECT_SOURCE_DIR}/src/app_control/scan_list_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/scan_list_rows.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/scan_state_view.c
     )
     target_include_directories(
@@ -4407,6 +4409,7 @@ add_test(
 add_executable(
     dsd-neo_test_app_control_scan_timing_view
     ui/test_app_control_scan_timing_view.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/scan_timing_view.c
 )
 target_include_directories(
@@ -4475,6 +4478,7 @@ add_test(
 add_executable(
     dsd-neo_test_app_control_rx_tone_view
     ui/test_app_control_rx_tone_view.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/rx_tone_view.c
 )
 target_include_directories(
@@ -4547,6 +4551,7 @@ add_test(
 add_executable(
     dsd-neo_test_app_scan_state_view
     ui/test_app_scan_state_view.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/scan_state_view.c
 )
 target_link_libraries(
@@ -4560,6 +4565,7 @@ add_executable(
     dsd-neo_test_app_control_scan_avoid_view
     ui/test_app_control_scan_avoid_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/scan_avoid_view.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/scan_state_view.c
 )
 target_include_directories(
@@ -4580,6 +4586,7 @@ add_executable(
     dsd-neo_test_app_control_scan_list_view
     ui/test_app_control_scan_list_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/scan_list_view.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/scan_state_view.c
 )
 target_link_libraries(
@@ -5655,6 +5662,7 @@ if(DSD_ENABLE_TERMINAL_UI)
             ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_async.c
             ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_mouse.c
             ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_read_key.c
+            ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
             ${PROJECT_SOURCE_DIR}/src/app_control/scan_state_view.c
         )
         target_compile_definitions(
@@ -12187,6 +12195,7 @@ if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
     add_executable(
         dsd-neo_test_engine_scan_timing
         engine/test_engine_scan_timing.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/scan_timing_view.c
     )
     target_include_directories(

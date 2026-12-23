@@ -297,6 +297,12 @@ test_peer_passband_readings(dsd_opts* opts, dsd_state* state) {
         opts->audio_in_type = pcm_inputs[i];
         assert(dsd_app_analog_width_view_get(opts, state, NULL, &view) == 0);
         assert(view.peer_passband && view.width_hz == 12500);
+        /* MBE playback hears no peer (issue #1093): no passband to show or offer. */
+        opts->playfiles = 1;
+        assert(dsd_app_analog_width_view_get(opts, state, NULL, &view) == 0);
+        assert(!view.peer_passband && !view.passband_in_force && view.width_hz == 0);
+        assert(dsd_app_analog_width_offered(opts, state, &view, DSD_ANALOG_DEMOD_FM) == 0);
+        opts->playfiles = 0;
     }
     const int no_peer_inputs[] = {AUDIO_IN_SYMBOL_BIN, AUDIO_IN_SYMBOL_FLT, AUDIO_IN_NULL};
     for (size_t i = 0; i < sizeof no_peer_inputs / sizeof no_peer_inputs[0]; i++) {

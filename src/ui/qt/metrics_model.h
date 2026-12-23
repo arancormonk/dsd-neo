@@ -29,6 +29,7 @@
 #include <QtGlobal>
 #include <cmath>
 #include <dsd-neo/app_control/frontend.h>
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/app_control/p25_metrics.h>
 #include <dsd-neo/app_control/scan_avoid_view.h>
 #include <dsd-neo/app_control/scan_list_view.h>
@@ -1156,7 +1157,7 @@ class MetricsModel : public QObject {
      * Held rather than sampled, because sync drops and returns between the 250 ms
      * polls and an instantaneous reading flickers; and held rather than latched,
      * because a lock that outlives the thing that produced it is worse than one
-     * that flickers -- see kSyncHoldSeconds.
+     * that flickers -- see dsd_app_shown_sync_update().
      *
      * Deliberately not call activity: a control channel carries no calls, and an
      * accepted retune ends both call slots anyway, so anything watching those
@@ -3216,14 +3217,14 @@ class MetricsModel : public QObject {
   public:
 #ifdef DSD_NEO_TEST_HOOKS
     /**
-     * @brief Age the sync hold out, as if kSyncHoldSeconds had passed.
+     * @brief Age the sync hold out, as if DSD_APP_SYNC_HOLD_S had passed.
      *
      * The expiry is the part worth testing and the only part a test cannot reach,
      * short of sleeping for it in a suite that runs in milliseconds.
      */
     void
     expireSyncForTest() {
-        m_sync_seen_m = 0.0;
+        m_shown_sync.seen_m = 0.0;
     }
 
     /** @brief Fail the next @p builds avoid-list builds, as an allocation failure would (issue #672). */
@@ -3243,8 +3244,7 @@ class MetricsModel : public QObject {
      * which is not the question. The hold decays on its own rather than being
      * cleared on a retune or a mode change — fillDecoderView() documents why a
      * one-shot reset was a race. See syncedHere(). */
-    int m_sync_type_here = DSD_SYNC_NONE;
-    double m_sync_seen_m = 0.0;
+    dsd_app_shown_sync m_shown_sync = {DSD_SYNC_NONE, 0.0};
     /* Issue #672: the avoid list, and the view's key of the last build that succeeded. A failed build leaves
        m_scanAvoidsBuilt false, so the next refresh tries again even at the same key. */
     ScanAvoidListModel m_scanAvoidModel;

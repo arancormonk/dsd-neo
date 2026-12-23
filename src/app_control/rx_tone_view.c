@@ -3,6 +3,7 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/app_control/rx_tone_view.h>
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/opts.h>
@@ -226,8 +227,9 @@ dsd_app_rx_tone_view(const dsd_opts* opts, const dsd_state* state, double now_m,
         return -1;
     }
     /* Where detection runs a policy acts on what the monitor plays, so its editor belongs on screen, no policy set
-       included; elsewhere nothing is shown, whatever is configured. */
-    out->policy_editable = dsd_analog_tone_detection_active(opts) ? 1U : 0U;
+       included; elsewhere, and while MBE files play, nothing is shown, whatever is configured. */
+    const int detecting = dsd_analog_tone_detection_active(opts) && !dsd_app_input_plays_files(opts);
+    out->policy_editable = detecting ? 1U : 0U;
     if (!out->policy_editable) {
         out->policy_visible = 0U;
     }
@@ -239,7 +241,7 @@ dsd_app_rx_tone_view(const dsd_opts* opts, const dsd_state* state, double now_m,
        use: detection is on but hears nothing (the log says so once), and an em dash would
        claim there is no carrier. */
     const dsd_analog_rx_publication* pub = &state->analog_rx;
-    if (!dsd_analog_tone_detection_active(opts) || pub->tone_state == DSD_ANALOG_TONE_STATE_UNAVAILABLE) {
+    if (!detecting || pub->tone_state == DSD_ANALOG_TONE_STATE_UNAVAILABLE) {
         out->status = DSD_APP_RX_TONE_HIDDEN;
         return 0;
     }

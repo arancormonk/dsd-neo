@@ -1229,7 +1229,7 @@ ui_render_edacs_mode_toggles_plain(dsd_state* state) {
 static void
 ui_render_edacs_mode_toggles(const dsd_opts* opts, dsd_state* state) {
     //print additional information for EDACS modes and toggles
-    if (!(opts->trunk_enable == 1 && opts->frame_provoice == 1)) {
+    if (ui_plays_mbe_files(opts) || !(opts->trunk_enable == 1 && opts->frame_provoice == 1)) {
         return;
     }
 #ifdef PRETTY_COLORS

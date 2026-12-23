@@ -60,8 +60,8 @@ typedef struct {
      * audio input still tunes a rigctl peer. Published through the status JSON only; the v4 record does not carry it.
      */
     uint8_t tunable;
-    uint8_t trunking;    /**< opts->trunk_enable. */
-    uint8_t trunk_tuned; /**< opts->trunk_is_tuned. */
+    uint8_t trunking;    /**< opts->trunk_enable; 0 while MBE files play. */
+    uint8_t trunk_tuned; /**< opts->trunk_is_tuned; 0 while MBE files play. */
     dsd_app_slot_call slots[DSD_CALL_STATE_SLOT_COUNT];
     /**
      * @brief Index into @c slots of the call that should headline, or -1 for none.

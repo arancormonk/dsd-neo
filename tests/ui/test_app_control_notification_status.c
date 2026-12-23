@@ -409,6 +409,64 @@ test_playback_reports_no_radio(void) {
     free(opts);
 }
 
+/* Issue #1093: MBE playback trunks nothing and follows no voice channel, on audio input too, whatever the options
+   configure or an earlier follow left. */
+static void
+test_playback_reports_no_trunking(void) {
+    static const int types[] = {AUDIO_IN_PULSE, AUDIO_IN_RTL};
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    assert(opts != NULL);
+    opts->trunk_enable = 1;
+    opts->trunk_is_tuned = 1;
+    for (size_t i = 0; i < sizeof types / sizeof types[0]; i++) {
+        opts->audio_in_type = types[i];
+        for (int plays = 1; plays >= 0; plays--) {
+            opts->playfiles = plays;
+            dsd_app_notification_publish_opts(opts);
+            dsd_app_notification_status status;
+            assert(dsd_app_notification_get(&status) == 1);
+            assert(status.trunking == (plays ? 0U : 1U) && status.trunk_tuned == (plays ? 0U : 1U));
+        }
+    }
+    free(opts);
+}
+
+/* Issue #1093: a raw file after an SDRTrunk recording names no protocol, and the recording's is not held over it: no
+   carrier faded. Live, the same gap keeps the label, and so does the first session after a playback. */
+static void
+test_playback_protocol_follows_the_reader(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = make_state();
+    assert(opts != NULL);
+    for (int plays = 1; plays >= 0; plays--) {
+        dsd_app_notification_reset();
+        opts->playfiles = plays;
+        dsd_app_notification_status status;
+        static const int syncs[] = {DSD_SYNC_P25P2_POS, DSD_SYNC_NONE, DSD_SYNC_DMR_BS_VOICE_POS};
+        const char* want[] = {"P25p2", plays ? "" : "P25p2", "DMR"};
+        for (size_t i = 0; i < sizeof syncs / sizeof syncs[0]; i++) {
+            state->synctype = syncs[i];
+            dsd_app_notification_publish_opts(opts);
+            dsd_app_notification_publish_state(state);
+            assert(dsd_app_notification_get(&status) == 1);
+            assert(strcmp(status.protocol, want[i]) == 0);
+        }
+    }
+    /* The reset forgets the playback before the next session's options are published. */
+    opts->playfiles = 1;
+    dsd_app_notification_publish_opts(opts);
+    dsd_app_notification_reset();
+    state->synctype = DSD_SYNC_P25P2_POS;
+    dsd_app_notification_publish_state(state);
+    state->synctype = DSD_SYNC_NONE;
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_status held;
+    assert(dsd_app_notification_get(&held) == 1 && strcmp(held.protocol, "P25p2") == 0);
+    dsd_app_notification_reset();
+    destroy_state(state);
+    free(opts);
+}
+
 /* A call the receive policy withholds names nobody in the record and leads nothing, while it is checked and once an
    edited filter rejects it; admitted in between, it shows. */
 static void
@@ -1877,6 +1935,8 @@ main(void) {
     test_publish_opts_carries_tunable();
     test_replay_reports_the_capture_centre();
     test_playback_reports_no_radio();
+    test_playback_reports_no_trunking();
+    test_playback_protocol_follows_the_reader();
     test_withheld_call_names_no_target();
     test_opts_only_publish_keeps_the_no_slot_sentinel();
     test_revision_advances_on_each_publish();

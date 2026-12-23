@@ -3,6 +3,7 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/app_control/scan_timing_view.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -121,6 +122,9 @@ _Static_assert((int)(sizeof(k_scan_quiet_no_check) / sizeof(k_scan_quiet_no_chec
  */
 static int
 scan_timing_is_active(const dsd_opts* opts, const dsd_state* state, const dsd_scan_timing_publication* pub) {
+    if (dsd_app_input_plays_files(opts)) {
+        return 0; /* no scan runs, whatever the options configure */
+    }
     /* A paused trunk scan runs no timer (issue #671). */
     if (!dsd_trunk_scan_owns_tuner(opts, state) && opts->scanner_mode != 1) {
         return 0;
