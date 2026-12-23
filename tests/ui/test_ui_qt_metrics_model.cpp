@@ -1969,6 +1969,64 @@ test_decryption_metadata() {
     dsd_state_ext_free_all(&state);
 }
 
+/* A call the receive policy withholds is on no surface: the key sheet lists no slot for it, so it names no talkgroup,
+   key or listening policy, as the call line beside it reads idle. Its slot appears once the policy admits the call,
+   goes when an edited filter rejects it, and stays away after that call ends. The other slot's call is untouched. */
+static void
+test_withheld_call_has_no_decryption_slot() {
+    static dsd_opts opts;
+    static dsd_state state;
+    DSD_MEMSET(&state, 0, sizeof(state));
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    dsd_receive_filter& dcc = opts.receive.filters[DSD_RECEIVE_DCC];
+    dcc.enabled = 1;
+    dcc.allow.bits[0] = UINT64_C(1) << 7;
+    state.synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    state.dmr_color_code = 16; // none verified yet
+    dsd_qt::MetricsModel model;
+
+    dsd_call_observation call = {};
+    call.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    call.slot = 0U;
+    call.kind = DSD_CALL_KIND_GROUP_VOICE;
+    call.ota_target_id = 4321;
+    call.policy_target_id = 4321;
+    call.ota_source_id = 99;
+    call.observed_m = dsd_decode_now_mono_s();
+    dsd_call_state_observe(&state, &call, DSD_CALL_BOUNDARY_BEGIN);
+    dsd_call_state_refresh_receive(&opts, &state, 0U);
+    model.refresh(&opts, &state);
+    expect("a call being checked reads idle", model.slot1CallState() == DSD_APP_CALL_LINE_IDLE);
+    expect("a call being checked has no decryption slot", model.decryptionSlots().isEmpty());
+
+    state.dmr_color_code = 7;
+    dsd_call_state_refresh_receive(&opts, &state, 0U);
+    model.refresh(&opts, &state);
+    expect("an admitted call is shown", model.slot1CallState() == DSD_APP_CALL_LINE_ACTIVE);
+    expect("an admitted call has its slot", model.decryptionSlots().size() == 1
+                                                && model.decryptionSlots()[0].toMap().value("slot").toInt() == 1
+                                                && model.decryptionSlots()[0].toMap().value("targetId") == "4321");
+
+    // A second call on the other slot, never judged by a filter it passes, beside the first one's rejection.
+    call.slot = 1U;
+    call.ota_target_id = 8765;
+    call.policy_target_id = 8765;
+    dsd_call_state_observe(&state, &call, DSD_CALL_BOUNDARY_BEGIN);
+    dcc.allow.bits[0] = 0U;
+    dcc.block.bits[0] = UINT64_C(1) << 7;
+    dsd_call_state_refresh_receive(&opts, &state, 0U);
+    model.refresh(&opts, &state);
+    expect("a rejected call reads idle", model.slot1CallState() == DSD_APP_CALL_LINE_IDLE);
+    expect("only the rejected call's slot goes", model.decryptionSlots().size() == 1
+                                                     && model.decryptionSlots()[0].toMap().value("slot").toInt() == 2
+                                                     && model.decryptionSlots()[0].toMap().value("targetId") == "8765");
+
+    expect("the rejected call ends", dsd_call_state_end(&state, 0U, call.observed_m + 1.0) == 1);
+    model.refresh(&opts, &state);
+    expect("an ended call that was rejected stays away", model.decryptionSlots().size() == 1);
+    dsd_state_ext_free_all(&state);
+}
+
 /* Issue #995: the key sheet shows the key ID the call's own messages named, never the decoder's working value, and
    describes a key choice only for that key ID; the Kenwood scrambler verdict says the -9 key, not the keyring, decrypts
    the call. The call card's tag shows the algorithm and the key ID independently. */
@@ -4441,6 +4499,7 @@ main(int argc, char** argv) {
     test_squelch_answer_from_the_state_publication();
     test_direct_key_presence();
     test_decryption_metadata();
+    test_withheld_call_has_no_decryption_slot();
     test_decryption_key_id_provenance();
     test_decryption_reevaluation();
     test_block_label_radio_blocked();

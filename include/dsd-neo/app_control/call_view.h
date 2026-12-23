@@ -204,6 +204,21 @@ uint32_t dsd_app_call_skip_target(const dsd_call_snapshot* call, int* why);
 uint32_t dsd_app_call_lockout_target(const dsd_call_snapshot* call, int* why);
 
 /**
+ * @brief Whether the receive policy withholds @p call from every display (issue #637): its filters reject the call, or
+ * are still checking the code it carries.
+ *
+ * The line reads such a call as idle (dsd_app_call_line_state()). A frontend that reads a canonical snapshot itself asks
+ * this before it shows any of it: a withheld call names no party, key or policy anywhere.
+ */
+static inline int
+dsd_app_call_withheld(const dsd_call_snapshot* call) {
+    return (call != NULL
+            && (call->receive_verdict == DSD_RECEIVE_CHECKING || call->receive_verdict == DSD_RECEIVE_REJECTED))
+               ? 1
+               : 0;
+}
+
+/**
  * @brief Fold a call-state lookup into what the line should show.
  *
  * @param lookup Result of dsd_call_state_get(); <= 0 means no epoch on the slot.

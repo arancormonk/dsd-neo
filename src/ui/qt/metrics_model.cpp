@@ -998,7 +998,9 @@ decryption_slot_views(const dsd_opts* opts, const dsd_state* state) {
     QVariantList result;
     for (uint8_t slot = 0; slot < DSD_CALL_STATE_SLOT_COUNT; ++slot) {
         dsd_call_snapshot call = {};
-        if (dsd_call_state_get(state, slot, &call) <= 0 || call.phase == DSD_CALL_PHASE_IDLE) {
+        // A call the receive policy withholds is on no display, as its call line reads idle.
+        if (dsd_call_state_get(state, slot, &call) <= 0 || call.phase == DSD_CALL_PHASE_IDLE
+            || dsd_app_call_withheld(&call) != 0) {
             continue;
         }
         const DecryptionView view(call, opts, state);

@@ -408,6 +408,47 @@ test_playback_reports_no_radio(void) {
     free(opts);
 }
 
+/* A call the receive policy withholds names nobody in the record and leads nothing, while it is checked and once an
+   edited filter rejects it; admitted in between, it shows. */
+static void
+test_withheld_call_names_no_target(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = make_state();
+    assert(opts != NULL);
+    dsd_receive_filter* dcc = &opts->receive.filters[DSD_RECEIVE_DCC];
+    dcc->enabled = 1;
+    dcc->allow.bits[0] = UINT64_C(1) << 7;
+    state->dmr_color_code = 16; /* none verified yet */
+    const dsd_call_observation call = {.protocol = DSD_SYNC_DMR_BS_VOICE_POS,
+                                       .slot = 0U,
+                                       .kind = DSD_CALL_KIND_GROUP_VOICE,
+                                       .ota_target_id = 4321U,
+                                       .policy_target_id = 4321U,
+                                       .ota_source_id = 99U};
+    assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+
+    dsd_app_notification_status status;
+    for (int step = 0; step < 3; step++) {
+        const int admitted = step == 1;
+        if (step > 0) {
+            state->dmr_color_code = 7;
+        }
+        if (step == 2) {
+            dcc->allow.bits[0] = 0U;
+            dcc->block.bits[0] = UINT64_C(1) << 7;
+        }
+        dsd_call_state_refresh_receive(opts, state, 0U);
+        dsd_app_notification_publish_state(state);
+        assert(dsd_app_notification_get(&status) == 1);
+        assert(status.slots[0].state == (admitted ? DSD_APP_CALL_LINE_ACTIVE : DSD_APP_CALL_LINE_IDLE));
+        assert(status.slots[0].tg_id == (admitted ? 4321U : 0U));
+        assert((status.slots[0].name[0] != '\0') == admitted && (status.slots[0].src_text[0] != '\0') == admitted);
+        assert(status.lead_slot == (admitted ? 0 : -1));
+    }
+    destroy_state(state);
+    free(opts);
+}
+
 /* The record's two halves are published by separate calls, and the opts half is the one
    that runs first -- dsd_telemetry_publish_both_and_redraw() publishes opts, then the whole
    snapshot body, then state. So there is a window at the start of every session in which
@@ -1835,6 +1876,7 @@ main(void) {
     test_publish_opts_carries_tunable();
     test_replay_reports_the_capture_centre();
     test_playback_reports_no_radio();
+    test_withheld_call_names_no_target();
     test_opts_only_publish_keeps_the_no_slot_sentinel();
     test_revision_advances_on_each_publish();
     test_null_arguments_are_safe();

@@ -277,7 +277,7 @@ dsd_app_call_line_state(int lookup, const dsd_call_snapshot* call, double now_m,
     if (lookup <= 0 || call == NULL) {
         return DSD_APP_CALL_LINE_NONE;
     }
-    if (call->receive_verdict == DSD_RECEIVE_CHECKING || call->receive_verdict == DSD_RECEIVE_REJECTED) {
+    if (dsd_app_call_withheld(call)) {
         return DSD_APP_CALL_LINE_IDLE;
     }
     if (call->phase == DSD_CALL_PHASE_ACTIVE) {

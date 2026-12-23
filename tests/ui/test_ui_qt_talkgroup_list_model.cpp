@@ -1572,6 +1572,80 @@ test_ended_call_crypto_keeps_its_owner() {
     expect("903 ended crypto: a call never seen on the air is no one's",
            model.viewedOwner() == kSysB && model.observedDecryption(57).isEmpty());
 }
+
+/* Judges the call on slot 0 by the DMR colour code: @p code (16: none verified yet) against a filter that admits 7. */
+void
+judge_call(const Fixture& fixture, int code) {
+    dsd_receive_filter& dcc = fixture.opts->receive.filters[DSD_RECEIVE_DCC];
+    dcc.enabled = 1;
+    dcc.allow.bits[0] = UINT64_C(1) << 7;
+    fixture.state->dmr_color_code = code;
+    dsd_call_state_refresh_receive(fixture.opts, fixture.state, 0U);
+}
+
+/* Begins @p call on slot 0 with colour code @p code on the air, judged. */
+bool
+begin_judged_call(const Fixture& fixture, const dsd_call_observation& call, int code) {
+    fixture.state->dmr_color_code = code;
+    const bool began = dsd_call_state_observe(fixture.state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1;
+    judge_call(fixture, code);
+    return began;
+}
+
+/* A call the receive policy withholds leaves no observation of its talkgroup, on the air or ended. One it admits after
+ * checking it is recorded, under the owner it was first on the air for even when it is admitted only after the owner on
+ * air moved on. */
+void
+test_withheld_call_is_not_observed() {
+    const Fixture fixture;
+    CallHistoryModel history;
+    TalkgroupListModel model(&history);
+    history.beginSession();
+    history.setSessionOwners(history.session(), kSysA, {});
+    model.setHistorySession(history.session());
+    dsd_call_observation call = {};
+    call.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    call.slot = 0U;
+    call.kind = DSD_CALL_KIND_GROUP_VOICE;
+    call.ota_target_id = 71;
+    call.policy_target_id = 71;
+    call.ota_source_id = 1;
+    call.observed_m = dsd_decode_now_mono_s();
+    expect("withheld: a call on the air", begin_judged_call(fixture, call, 8));
+    model.refresh(fixture.opts, fixture.state);
+    expect("withheld: a rejected call is not observed",
+           model.viewedOwner() == kSysA && model.observedDecryption(71).isEmpty());
+    expect("withheld: the rejected call ends", dsd_call_state_end(fixture.state, 0U, call.observed_m + 1.0) == 1);
+    model.refresh(fixture.opts, fixture.state);
+    expect("withheld: nor once it ended", model.observedDecryption(71).isEmpty());
+
+    call.ota_target_id = 72;
+    call.policy_target_id = 72;
+    call.observed_m += 2.0;
+    expect("withheld: the next call", begin_judged_call(fixture, call, 16));
+    model.refresh(fixture.opts, fixture.state);
+    expect("withheld: a call being checked is not observed", model.observedDecryption(72).isEmpty());
+    judge_call(fixture, 7);
+    model.refresh(fixture.opts, fixture.state);
+    expect("withheld: an admitted call is", model.observedDecryption(72).value("lastObserved").toBool());
+
+    call.ota_target_id = 73;
+    call.policy_target_id = 73;
+    call.observed_m += 2.0;
+    expect("withheld: a third call", begin_judged_call(fixture, call, 16));
+    model.refresh(fixture.opts, fixture.state);
+    judge_call(fixture, 7);
+    fixture.state->operator_tuned = 1U;
+    expect("withheld: admitted, it ends with the release",
+           dsd_call_state_end(fixture.state, 0U, call.observed_m + 1.0) == 1);
+    model.refresh(fixture.opts, fixture.state);
+    expect("withheld: the Explore context learns nothing of it",
+           model.viewedOwner().isEmpty() && model.observedDecryption(73).isEmpty());
+    fixture.state->operator_tuned = 0U;
+    model.refresh(fixture.opts, fixture.state);
+    expect("withheld: it is the saved system's it was first heard on",
+           model.viewedOwner() == kSysA && model.observedDecryption(73).value("lastObserved").toBool());
+}
 } // namespace
 
 int
@@ -1615,6 +1689,7 @@ main(int argc, char** argv) {
     test_crypto_lookup_scoped_to_owner();
     test_observed_crypto_names_the_calls_key();
     test_ended_call_crypto_keeps_its_owner();
+    test_withheld_call_is_not_observed();
     QDir(dataDir).removeRecursively();
     if (failures != 0) {
         return 1;

@@ -9723,7 +9723,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   decoded; `src_id`, `src_label` alone), the call `kind`, `protocol_label` (the protocol's display name from
   `dsd_synctype_to_string()`, with its frame-type and family names spelled as the protocol: `X2-TDMA`, `ProVoice`,
   `EDACS`, `D-STAR`, `M17`; empty for analog and the generic digital sync), crypto and service
-  metadata, with the 3 s ended hold. An analog call no service or channel names is named by its `analog_mode`
+  metadata, with the 3 s ended hold. A call the receive policy withholds (rejected, or still being checked;
+  `dsd_app_call_withheld()`) reads idle; a frontend that reads a canonical snapshot itself asks the same helper before
+  it shows any of it (Qt's `decryptionSlots` and `observedDecryption()`, issue #1093). An analog call no service or channel names is named by its `analog_mode`
   (`NFM`, `AM`, or `Analog` when unknown on audio input; issue #667), every analog call alike. An epoch with no
   identity reads idle, except on the
   protocols whose identity-less voice is a real transmission: X2-TDMA, ProVoice, analog, and TETRA, which publishes a
@@ -26509,7 +26511,8 @@ Qt Quick frontend (`src/ui/qt`):
     show while it is off. `observedDecryption()` is kept per viewed owner: a call's encryption goes to the owner it was
     first seen active under (`cryptoOwnerOf()`, per slot by the ring and call epoch), an ended call keeps that owner (a
     release to manual tuning ends the calls but keeps their snapshots), and an ended call never seen active is
-    recorded nowhere. Per owner and talkgroup it keeps the newest call (issue #995): the same call refreshes it, another
+    recorded nowhere. Nor is one the receive policy withholds (`dsd_app_call_withheld()`); admitted later, it is still
+    the owner's it was first active under. Per owner and talkgroup it keeps the newest call (issue #995): the same call refreshes it, another
     replaces it when it started later (on one instant: the newer epoch of the same ring and slot, else the active one,
     else the lower slot), so an older call on the other slot never takes it back; a call whose encryption is UNKNOWN
     is kept too and the sheet shows no line for it. Its `algorithm`/`keyId`/`protocol`/`materialKind` come from

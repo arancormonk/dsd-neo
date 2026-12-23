@@ -16,6 +16,7 @@
 #include <QSet>
 #include <QVariant>
 #include <algorithm>
+#include <dsd-neo/app_control/call_view.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/channel_label.h>
 #include <dsd-neo/core/id_pattern.h>
@@ -394,8 +395,10 @@ TalkgroupListModel::observeDecryption(const dsd_state* snapshot) {
         }
         QString owner;
         const bool active = call.phase == DSD_CALL_PHASE_ACTIVE;
-        if (!cryptoOwnerOf(ring, slot, call.epoch, active, &owner) || call.kind != DSD_CALL_KIND_GROUP_VOICE
-            || call.ota_target_id == 0U || call.ota_target_id > UINT32_MAX) {
+        // The owner is noted before the receive verdict is asked, so a call admitted later, or only once it ended, is
+        // still the owner's it was first on the air under. While the policy withholds a call nothing of it is recorded.
+        if (!cryptoOwnerOf(ring, slot, call.epoch, active, &owner) || dsd_app_call_withheld(&call) != 0
+            || call.kind != DSD_CALL_KIND_GROUP_VOICE || call.ota_target_id == 0U || call.ota_target_id > UINT32_MAX) {
             continue;
         }
         const auto target = static_cast<quint32>(call.ota_target_id);
