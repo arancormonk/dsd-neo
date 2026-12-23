@@ -1423,6 +1423,9 @@ edacs_voice_observation(const dsd_state* state, int lcn, int is_digital, uint64_
     if ((call_flags & EDACS_IS_ALL_CALL) != 0) {
         DSD_SNPRINTF(observation.target_text, sizeof observation.target_text, "%s",
                      DSD_CALL_EDACS_ALL_CALL_TARGET_TEXT);
+    } else if ((call_flags & EDACS_IS_GROUP) != 0 && target == 0U) {
+        DSD_SNPRINTF(observation.target_text, sizeof observation.target_text, "%s",
+                     DSD_CALL_EDACS_GROUP_ZERO_TARGET_TEXT);
     }
     return observation;
 }
@@ -1434,9 +1437,11 @@ edacs_publish_voice_grant(dsd_state* state, int lcn, int is_digital, uint64_t ta
     const char* mode = is_digital ? "Digital" : "Analog";
     if ((observation->service_options & EDACS_IS_ALL_CALL) != 0) {
         DSD_SNPRINTF(notice, sizeof notice, "%s all-call grant SRC %llu", mode, (unsigned long long)source);
-    } else if (kind != DSD_CALL_KIND_PRIVATE_VOICE && kind != DSD_CALL_KIND_GROUP_VOICE) {
-        /* A radio's telephone interconnect call: the message names that radio alone. */
-        DSD_SNPRINTF(notice, sizeof notice, "%s interconnect grant SRC %llu", mode, (unsigned long long)source);
+    } else if ((observation->service_options & EDACS_IS_INTERCONNECT) != 0) {
+        /* A telephone call names one party, a group or the radio it is with. */
+        const int to_group = kind == DSD_CALL_KIND_GROUP_VOICE;
+        DSD_SNPRINTF(notice, sizeof notice, "%s interconnect grant %s %llu", mode, to_group ? "TGT" : "SRC",
+                     (unsigned long long)(to_group ? target : source));
     } else {
         DSD_SNPRINTF(notice, sizeof notice, "%s %s grant TGT %llu SRC %llu", mode,
                      kind == DSD_CALL_KIND_PRIVATE_VOICE ? "private" : "group", (unsigned long long)target,

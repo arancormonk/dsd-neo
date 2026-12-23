@@ -22,6 +22,7 @@
 #include <dsd-neo/protocol/provoice/provoice_const.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "test_support.h"
 
@@ -298,20 +299,29 @@ test_status_line_names_the_call(void) {
         {1, DSD_CALL_KIND_PRIVATE_VOICE, EDACS_IS_INDIVIDUAL, 4321U, " Site: 7 Target: 4321 Source: 1010 LCN: 4 "},
         {0, DSD_CALL_KIND_PRIVATE_VOICE, EDACS_IS_INDIVIDUAL, 4321U, " Site: 7 Target: 4321 Source: 1010 LCN: 4 "},
         {1, DSD_CALL_KIND_GROUP_VOICE, EDACS_IS_GROUP, 8738U, " Site: 7 Group: 8738 Source: 1010 LCN: 4 "},
-        {0, DSD_CALL_KIND_GROUP_VOICE, EDACS_IS_GROUP, 291U, " Site: 7 AFS: 2-35 LCN: 4 "},
+        {0, DSD_CALL_KIND_GROUP_VOICE, EDACS_IS_GROUP, 291U, " Site: 7 AFS: 02-043 LCN: 4 "},
     };
 
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
     static char text[8192];
+    assert(opts != NULL && state != NULL);
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
-        opts.trunk_enable = 1;
-        opts.trunk_is_tuned = 1;
-        state.ea_mode = cases[i].ea_mode;
-        state.edacs_site_id = 7;
-        state.edacs_tuned_lcn = 4;
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        opts->trunk_enable = 1;
+        opts->trunk_is_tuned = 1;
+        state->ea_mode = cases[i].ea_mode;
+        state->edacs_site_id = 7;
+        state->edacs_tuned_lcn = 4;
+        state->edacs_a_bits = 4;
+        state->edacs_f_bits = 4;
+        state->edacs_s_bits = 3;
+        state->edacs_a_shift = 7;
+        state->edacs_f_shift = 3;
+        state->edacs_a_mask = 0xF;
+        state->edacs_f_mask = 0xF;
+        state->edacs_s_mask = 0x7;
         const dsd_call_observation call = {
             .protocol = DSD_SYNC_PROVOICE_POS,
             .kind = cases[i].kind,
@@ -321,11 +331,11 @@ test_status_line_names_the_call(void) {
             .service_options = (uint16_t)(EDACS_IS_VOICE | EDACS_IS_DIGITAL | cases[i].call_type),
             .has_service_metadata = 1U,
         };
-        assert(dsd_call_state_observe(&state, &call, DSD_CALL_BOUNDARY_BEGIN) >= 0);
+        assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) >= 0);
         reset_counters();
         dsd_test_capture_stderr cap;
         assert(dsd_test_capture_stderr_begin(&cap, "dsdneo_provoice_status") == 0);
-        (void)processProVoice(&opts, &state);
+        (void)processProVoice(opts, state);
         assert(dsd_test_capture_stderr_end(&cap) == 0);
         assert(dsd_test_capture_stderr_read(&cap, text, sizeof text) == 0);
         if (strstr(text, cases[i].want) == NULL) {
@@ -333,6 +343,8 @@ test_status_line_names_the_call(void) {
             assert(0);
         }
     }
+    free(state);
+    free(opts);
 }
 
 int

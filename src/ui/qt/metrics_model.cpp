@@ -936,10 +936,9 @@ struct DecryptionView {
         if (call.kind != DSD_CALL_KIND_GROUP_VOICE && call.kind != DSD_CALL_KIND_PRIVATE_VOICE) {
             return QString();
         }
-        // An EDACS all-call has no target to wait for.
-        const bool target_known = call.policy_target_id > 0 || dsd_call_snapshot_is_edacs_all_call(&call);
         uint32_t reasons = 0U;
-        if (target_known && call.policy_target_id <= UINT32_MAX && call.ota_source_id <= UINT32_MAX) {
+        if (dsd_call_snapshot_target_is_known(&call) && call.policy_target_id <= UINT32_MAX
+            && call.ota_source_id <= UINT32_MAX) {
             reasons = blockPolicy().block_reasons;
         } else if (sourceBlocked()) {
             // Its target is not known yet, but its radio is: the radio list's block applies once the radio is known.

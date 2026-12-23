@@ -1756,6 +1756,8 @@ edacs_run_grant_notice_cases(void) {
         {"ea-all-call", 1, edacs_extended_all_call_msg1(9, 0, 0), 0x4567U, "Analog all-call grant SRC 17767"},
         {"interconnect-radio", 0, edacs_standard_interconnect_msg1(3, 9, 3210, 1), 0U,
          "Digital interconnect grant SRC 3210"},
+        {"interconnect-group", 0, edacs_standard_interconnect_msg1(3, 9, 345, 0), 0U,
+         "Digital interconnect grant TGT 345"},
         {"group", 0, edacs_standard_group_msg1(2, 9, 321, 1234), edacs_standard_group_msg2(1234),
          "Digital group grant TGT 321 SRC 1234"},
         {"private", 0, edacs_standard_individual_msg1(9, 4321, 1), 1234U, "Digital private grant TGT 4321 SRC 1234"},
@@ -1799,7 +1801,7 @@ edacs_identity_call_want(int ea, edacs_identity_call which) {
         case EDACS_CALL_GROUP:
             return (edacs_identity_want){"group", DSD_CALL_KIND_GROUP_VOICE, ea ? 0x2222U : 321U, EDACS_IS_GROUP, ""};
         case EDACS_CALL_GROUP_ZERO:
-            return (edacs_identity_want){"group-0", DSD_CALL_KIND_GROUP_VOICE, 0U, EDACS_IS_GROUP, ""};
+            return (edacs_identity_want){"group-0", DSD_CALL_KIND_GROUP_VOICE, 0U, EDACS_IS_GROUP, "Group 0"};
         case EDACS_CALL_ALL_CALL:
         default: return (edacs_identity_want){"all-call", DSD_CALL_KIND_GROUP_VOICE, 0U, EDACS_IS_ALL_CALL, "All call"};
     }
@@ -1906,6 +1908,17 @@ edacs_run_call_identity_cases(void) {
     (void)dsd_call_state_get(&g_state, 0U, &after);
     rc |= edacs_expect(after.epoch == before.epoch && after.ota_source_id == 1234U, "identity-group-update", "state",
                        "an update with no source continues the call");
+
+    /* Nor does an update to group 0 name a source: 0 names its call all the same, so a repeat heals a fade. */
+    edacs_setup_identity_fixture(0);
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_channel_update_msg1(3, 9, 0, 0), 0U);
+    (void)dsd_call_state_get(&g_state, 0U, &before);
+    (void)dsd_call_state_end_ex(&g_state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS);
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_channel_update_msg1(3, 9, 0, 0), 0U);
+    (void)dsd_call_state_get(&g_state, 0U, &after);
+    rc |= edacs_expect(after.epoch != before.epoch
+                           && dsd_call_snapshot_transmission(&after) == dsd_call_snapshot_transmission(&before),
+                       "identity-group-0-update-fade", "state", "a repeated update heals the fade");
 
     /* The vocoder's media mark carries no grant's metadata: it continues the all-call it is heard on. */
     edacs_setup_identity_fixture(0);

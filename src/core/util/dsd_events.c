@@ -748,7 +748,7 @@ watchdog_event_row_records_crypto(const Event_History* item) {
 // Its twin is wav_close_allows_fallback() (dsd_file.c), which gives an early-closed recording the rdio-scanner fallback
 // talkgroup only for a row this would keep (issue #888 D7): the two must agree on what names a call. One difference:
 // an EDACS row's strings hold placeholders for unknown parties ("LID_UNK", "000_AFS_00_000" with standard addressing),
-// which keep the row here, for history, while an early export counts an EDACS row's decoded IDs only.
+// which keep the row here, for history, while an early export counts an EDACS row's decoded IDs and grant only.
 static int
 watchdog_event_row_names_call(const Event_History* item) {
     return item->target_id != 0U || item->source_id != 0U || item->src_str[0] != '\0' || item->tgt_str[0] != '\0';
@@ -1423,6 +1423,10 @@ watchdog_event_merge_source_fields(Event_History* retained, const Event_History*
     }
     if (retained->source_id == 0U && staged->source_id != 0U) {
         retained->source_id = staged->source_id;
+        if (DSD_SYNC_IS_EDACS(retained->systype)) {
+            /* An EDACS row's source text renders its number, or that it is not known ("LID_UNK"): it follows the number. */
+            DSD_SNPRINTF(retained->src_str, sizeof(retained->src_str), "%s", staged->src_str);
+        }
     }
     watchdog_event_merge_text(retained->src_str, staged->src_str, sizeof(retained->src_str));
     watchdog_event_merge_text(retained->s_name, staged->s_name, sizeof(retained->s_name));

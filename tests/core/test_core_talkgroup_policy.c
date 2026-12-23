@@ -4644,13 +4644,14 @@ test_lift_allow_list(void) {
     int rc = 0;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
-        if (!st) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        if (!st || !opts) {
+            free(st);
+            free(opts);
             return 1;
         }
-        static dsd_opts opts;
-        DSD_MEMSET(&opts, 0, sizeof opts);
-        opts.trunk_tune_group_calls = cases[i].group_calls;
-        opts.trunk_use_allow_list = 1;
+        opts->trunk_tune_group_calls = cases[i].group_calls;
+        opts->trunk_use_allow_list = 1;
         st->tg_hold = cases[i].hold;
         if (cases[i].row_zero) {
             rc |= expect_true("lift: row 0", add_exact_row(st, 0U, cases[i].row_zero, "All") == 0);
@@ -4661,7 +4662,7 @@ test_lift_allow_list(void) {
                               dsd_test_install_radio_policy(st, 1234U, cases[i].radio, 0, !blocked, !blocked) == 0);
         }
         dsd_tg_policy_decision d;
-        dsd_tg_policy_evaluate_group_call(&opts, st, 0U, 1234U, 0, 0, &d);
+        dsd_tg_policy_evaluate_group_call(opts, st, 0U, 1234U, 0, 0, &d);
         dsd_tg_policy_lift_allow_list(&d);
         const int ok = d.tune_allowed == cases[i].tune && d.tg_tune_allowed == cases[i].tg_tune
                        && d.block_reasons == cases[i].reasons;
@@ -4677,6 +4678,7 @@ test_lift_allow_list(void) {
                                                        && again.tg_tune_allowed == d.tg_tune_allowed
                                                        && again.block_reasons == d.block_reasons);
         free_test_state(st);
+        free(opts);
     }
     dsd_tg_policy_lift_allow_list(NULL);
     return rc;

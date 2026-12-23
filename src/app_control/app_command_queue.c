@@ -8848,17 +8848,8 @@ tg_listen_judge_call(const dsd_opts* opts, const dsd_state* state, const dsd_cal
         *decision = resolution.decision;
         return 0;
     }
-    if (dsd_call_snapshot_is_edacs_all_call(call)) {
-        /* It names no talkgroup (issue #1009): judged on group 0 without the allow list's refusal, as its admission and
-           the audio gate judge it, so a list that blocks 0 releases it and one that leaves 0 out does not. */
-        if (dsd_tg_policy_evaluate_group_call(opts, state, 0U, 0U, 0, 0, decision) != 0) {
-            return -1;
-        }
-        dsd_tg_policy_lift_allow_list(decision);
-        return 0;
-    }
     const uint64_t target = call->policy_target_id ? call->policy_target_id : call->ota_target_id;
-    if (target == 0U || target > UINT32_MAX) {
+    if (!dsd_call_snapshot_target_is_known(call) || target > UINT32_MAX) {
         return -1;
     }
     if (tg_listen_evaluate_call(opts, state, call, (uint32_t)target, decision) != 0) {
@@ -8867,6 +8858,11 @@ tg_listen_judge_call(const dsd_opts* opts, const dsd_state* state, const dsd_cal
     if (call->ota_target_id <= UINT32_MAX) {
         (void)dsd_tg_policy_apply_ota_final_blocks(opts, state, (uint32_t)call->ota_target_id, (uint32_t)target, 0,
                                                    decision);
+    }
+    if (dsd_call_snapshot_is_edacs_all_call(call)) {
+        /* Judged on group 0 without the allow list's refusal, as its admission and the audio gate judge it (issue
+           #1009): a list that blocks 0 releases it and one that leaves 0 out does not. */
+        dsd_tg_policy_lift_allow_list(decision);
     }
     return 0;
 }

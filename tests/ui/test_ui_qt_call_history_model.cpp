@@ -622,8 +622,8 @@ test_dcr_row_is_logged_by_name(void) {
 }
 
 /* Issue #1009: an EDACS all-call has no talkgroup but its text "All call", so history keeps the row under that name, over
- * the channel it was heard on. Its fragments fold; a call to group 0 from the same radio stays another row, also when one
- * group list row names both, and after a reload. */
+ * the channel it was heard on. Its fragments fold; a call to group 0 from the same radio, and an all-call in the other
+ * voice mode, stay rows of their own, also after a reload. */
 void
 test_edacs_all_call_row_is_its_own(void) {
     resetStorage();
@@ -644,22 +644,36 @@ test_edacs_all_call_row_is_its_own(void) {
                    && model.data(model.index(0), CallHistoryModel::NameRole).toString() == QStringLiteral("All call")
                    && model.data(model.index(0), CallHistoryModel::HoldIdRole).toULongLong() == 0U);
     }
-    resetStorage();
-    RingFixture named;
-    {
-        CallHistoryModel model;
-        const char* targets[2] = {"All call", "000_AFS_00_000"};
-        for (int i = 0; i < 2; i++) {
-            const time_t start = when + static_cast<time_t>(4 * i);
-            Event_History* item = named.commit(0, 0U, 1010U, start, start + 3, targets[i], "Everyone");
-            item->systype = DSD_SYNC_PROVOICE_POS;
-            item->gi = 0;
+
+    /* Beside an all-call from the same radio: a call to group 0 as each addressing mode writes its row, on a channel that
+       names both, and an analog all-call after a digital one. */
+    static const struct {
+        const char* name;
+        const char* target;
+        int protocol;
+    } others[] = {
+        {"standard group 0", "000_AFS_00_000", DSD_SYNC_PROVOICE_POS},
+        {"extended group 0", "Group 0", DSD_SYNC_PROVOICE_POS},
+        {"analog all-call", "All call", DSD_SYNC_EDACS_POS},
+    };
+
+    for (const auto& other : others) {
+        resetStorage();
+        RingFixture pair;
+        {
+            CallHistoryModel model;
+            Event_History* first = pair.commit(0, 0U, 1010U, when, when + 3, "All call", "", "Dispatch");
+            first->systype = DSD_SYNC_PROVOICE_POS;
+            first->gi = 0;
+            Event_History* second = pair.commit(0, 0U, 1010U, when + 4, when + 7, other.target, "", "Dispatch");
+            second->systype = static_cast<int8_t>(other.protocol);
+            second->gi = 0;
+            model.refresh(pair.state);
+            expect(other.name, model.count() == 2);
         }
-        model.refresh(named.state);
-        expect("an all-call and a group 0 call of one list name are two rows", model.count() == 2);
+        CallHistoryModel reloaded;
+        expect(other.name, reloaded.count() == 2);
     }
-    CallHistoryModel reloaded;
-    expect("two rows after a reload", reloaded.count() == 2);
 }
 
 /* Issue #903: a DCR call ("JPN DCR", no numeric party) and an NXDN call that knows a party by number, here only its

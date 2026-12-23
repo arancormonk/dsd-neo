@@ -591,6 +591,7 @@ test_edacs_all_call_text_is_an_identity(void) {
     expect("all-call target", call_history_identity_text_is_raw(DSD_SYNC_PROVOICE_POS, false, "All call"), true);
     expect("analog all-call target", call_history_identity_text_is_raw(DSD_SYNC_EDACS_NEG, false, "All call"), true);
     expect("all-call source", call_history_identity_text_is_raw(DSD_SYNC_PROVOICE_POS, true, "All call"), false);
+    expect("group 0 target", call_history_identity_text_is_raw(DSD_SYNC_PROVOICE_POS, false, "Group 0"), true);
     expect("afs label", call_history_identity_text_is_raw(DSD_SYNC_PROVOICE_POS, false, "000_AFS_00_000"), false);
     expect("another protocol", call_history_identity_text_is_raw(DSD_SYNC_P25P1_POS, false, "All call"), false);
 }
@@ -712,6 +713,12 @@ test_identity_compatibility(void) {
            call_history_protocols_compatible(DSD_SYNC_DMR_BS_VOICE_POS, DSD_SYNC_DMR_MS_VOICE), true);
     expect("YSF polarities are one family", call_history_protocols_compatible(DSD_SYNC_YSF_POS, DSD_SYNC_YSF_NEG),
            true);
+    expect("ProVoice polarities are one call's",
+           call_history_protocols_compatible(DSD_SYNC_PROVOICE_POS, DSD_SYNC_PROVOICE_NEG), true);
+    expect("EDACS analog polarities are one call's",
+           call_history_protocols_compatible(DSD_SYNC_EDACS_POS, DSD_SYNC_EDACS_NEG), true);
+    expect("EDACS analog and ProVoice are two calls",
+           call_history_protocols_compatible(DSD_SYNC_EDACS_POS, DSD_SYNC_PROVOICE_POS), false);
     expect("P25 and DMR are two", call_history_protocols_compatible(DSD_SYNC_P25P1_POS, DSD_SYNC_DMR_BS_VOICE_POS),
            false);
     expect("an unknown protocol is compatible", call_history_protocols_compatible(-1, DSD_SYNC_NXDN_POS), true);

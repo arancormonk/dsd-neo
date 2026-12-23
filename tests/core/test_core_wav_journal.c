@@ -25,6 +25,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/core/time_format.h>
@@ -3227,10 +3228,10 @@ test_d7_wav_stop_mid_call(void) {
         /* A ProVoice call an EDACS grant named on LCN 4 (an extended-addressing digital all-call) whose row kept no ID:
            not standalone ProVoice, so an early close does not vouch for it. */
         {"identity-less EDACS ProVoice call on LCN 4", DSD_SYNC_PROVOICE_POS, 0U, 452412500, 4U, 0U, NULL, 0},
-        /* Standard addressing renders "LID_UNK" and "000_AFS_00_000" for parties it does not know: a digital all-call
-           whose LID was unavailable (0x800, no source) names no call, and an EDACS row with no IDs neither. A source
-           does. */
-        {"standard-address EDACS ProVoice all-call on LCN 4", DSD_SYNC_PROVOICE_POS, 0U, 452412500, 4U, 0U, NULL, 1},
+        /* Standard addressing renders "LID_UNK" and "000_AFS_00_000" for parties it does not know: an EDACS row with no
+           IDs, digital or analog, names no call by them. A source does, and so does a grant that says an all-call
+           or group 0, whose caller is not known (test_d7_edacs_grant_with_no_ids()). */
+        {"standard-address EDACS ProVoice call with no IDs", DSD_SYNC_PROVOICE_POS, 0U, 452412500, 4U, 0U, NULL, 1},
         {"standard-address EDACS call with no IDs", DSD_SYNC_EDACS_POS, 0U, 452412500, 4U, 0U, NULL, 1},
         {"standard-address EDACS ProVoice call from LID 1234", DSD_SYNC_PROVOICE_POS, 1234U, 452412500, 4U, 452412U,
          NULL, 1},
@@ -3411,6 +3412,42 @@ test_d7_edacs_rotation(void) {
                             named ? 4242U : 0U);
         rdio_fallback_off(&r);
         rig_close(&r);
+    }
+    return rc;
+}
+
+/* A WAV stop during an EDACS all-call, or a call to group 0, whose caller is not known: the grant names the call, so its
+   recording is exported under LCN 4's frequency, in both addressing modes (issue #1009). */
+static int
+test_d7_edacs_grant_with_no_ids(void) {
+    int rc = 0;
+    for (int ea = 0; ea <= 1; ea++) {
+        for (int all_call = 0; all_call <= 1; all_call++) {
+            rig r;
+            rc |= rig_open(&r, "dsdneo_journal_d7_edacs_grant");
+            rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
+            r.state->ea_mode = ea;
+            submit(&r, DSD_APP_CMD_WAV_START);
+            const dsd_call_observation call = {
+                .protocol = DSD_SYNC_PROVOICE_POS,
+                .kind = DSD_CALL_KIND_GROUP_VOICE,
+                .channel = 4U,
+                .frequency_hz = 452412500,
+                .service_options =
+                    (uint16_t)(EDACS_IS_VOICE | EDACS_IS_DIGITAL | (all_call ? EDACS_IS_ALL_CALL : EDACS_IS_GROUP)),
+                .has_service_metadata = 1U};
+            (void)dsd_call_state_observe(r.state, &call, DSD_CALL_BOUNDARY_BEGIN);
+            dsd_event_sync_slot(r.opts, r.state, 0);
+            voice_frames(&r, 0, 2);
+            char id[64];
+            slot_id(&r, 0, id, sizeof id);
+            submit(&r, DSD_APP_CMD_WAV_STOP);
+            reload(&r);
+            rc |= expect_export(all_call ? "all-call with no known caller" : "group 0 with no known caller", &r, id,
+                                452412U);
+            rdio_fallback_off(&r);
+            rig_close(&r);
+        }
     }
     return rc;
 }
@@ -7402,6 +7439,7 @@ main(void) {
     rc |= test_d7_cleared_history_stays_local();
     rc |= test_d7_restored_scan_row_stays_local();
     rc |= test_d7_edacs_rotation();
+    rc |= test_d7_edacs_grant_with_no_ids();
     rc |= test_d7_both_slots();
     rc |= test_d7_fallback_journal_rdio_flag();
     rc |= test_rdio_system_by_frequency_in_one_session();

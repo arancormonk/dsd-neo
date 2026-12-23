@@ -218,7 +218,10 @@ dsd_call_is_nxdn_dcr(int protocol, uint64_t numeric_target, const char* target_t
 }
 
 /** The target text an EDACS system all-call publishes: a call to every radio, which names no talkgroup (issue #1009). */
-#define DSD_CALL_EDACS_ALL_CALL_TARGET_TEXT "All call"
+#define DSD_CALL_EDACS_ALL_CALL_TARGET_TEXT   "All call"
+
+/** The target text an EDACS call to group 0 publishes: 0 is a group ID like any other, which a number of 0 cannot say. */
+#define DSD_CALL_EDACS_GROUP_ZERO_TARGET_TEXT "Group 0"
 
 /**
  * Whether @p target_text, beside @p numeric_target, says that a call of @p protocol is an EDACS all-call: for a history
@@ -230,10 +233,27 @@ dsd_call_text_is_edacs_all_call(int protocol, uint64_t numeric_target, const cha
            && strcmp(target_text, DSD_CALL_EDACS_ALL_CALL_TARGET_TEXT) == 0;
 }
 
+/** dsd_call_text_is_edacs_all_call(), or the text of an EDACS call to group 0: the two targets no number tells apart. */
+static inline int
+dsd_call_text_is_edacs_zero_target(int protocol, uint64_t numeric_target, const char* target_text) {
+    return dsd_call_text_is_edacs_all_call(protocol, numeric_target, target_text)
+           || (DSD_SYNC_IS_EDACS(protocol) && numeric_target == 0U && target_text != NULL
+               && strcmp(target_text, DSD_CALL_EDACS_GROUP_ZERO_TARGET_TEXT) == 0);
+}
+
+/**
+ * Whether the service options an EDACS grant gave a call of @p protocol make its target known, a target of 0 included:
+ * they say a group call or an all-call. Without a grant's options a target of 0 is one that was not decoded.
+ */
+static inline int
+dsd_call_edacs_options_name_target(int protocol, uint16_t service_options) {
+    return DSD_SYNC_IS_EDACS(protocol) && (service_options & (EDACS_IS_GROUP | EDACS_IS_ALL_CALL)) != 0U;
+}
+
 /**
  * Whether a call's target text (dsd_call_snapshot::target_text, Event_History::tgt_str) is the call's own name, ranked
  * above its group list name and the channel it was heard on. It is, for a target of text only (D-STAR, YSF, dPMR, an
- * EDACS all-call: no numeric target) and for a protocol that names a numeric target by text (an M17 callsign, its numeric target the
+ * EDACS all-call or group 0: no numeric target) and for a protocol that names a numeric target by text (an M17 callsign, its numeric target the
  * encoded address; an EDACS AFS). An NXDN numeric target's text only spells that number, as an IDAS (Type-D) group
  * "pp-iiii" under its prefix (issue #903): such a call is named, as a bare number is, by its list entry, else its
  * channel, else the text. The Monitor headline and ended-call hold (call_view.c), the Qt history row
@@ -689,6 +709,19 @@ static inline int
 dsd_call_snapshot_is_edacs_all_call(const dsd_call_snapshot* call) {
     return call != NULL && DSD_SYNC_IS_EDACS(call->protocol) && call->has_service_metadata != 0U
            && (call->service_options & EDACS_IS_ALL_CALL) != 0U;
+}
+
+/**
+ * Whether the policy can judge @p call by its talkgroup: it has a numeric target, or an EDACS grant said that it is to
+ * group 0 or to every radio, both judged on group 0 (issue #1009). Any other call with no number has a target that is not
+ * decoded yet, or none a list can name.
+ */
+static inline int
+dsd_call_snapshot_target_is_known(const dsd_call_snapshot* call) {
+    return call != NULL
+           && (call->policy_target_id != 0U || call->ota_target_id != 0U
+               || (call->has_service_metadata != 0U
+                   && dsd_call_edacs_options_name_target(call->protocol, call->service_options)));
 }
 
 typedef struct {

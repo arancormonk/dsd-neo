@@ -465,8 +465,8 @@ call_history_protocol_names_by_text(int protocol) {
  * placeholder: only a protocol that names calls by text has one (call_history_protocol_names_by_text()), and M17's
  * `UNKNOWN` source (the broadcast address where a callsign belongs) names nobody. NXDN's text is one too: the only text
  * it writes is an IDAS (Type-D) party's "pp-iiii", its 11-bit number qualified by its home repeater prefix (issue #903),
- * so two prefixes of one number are two parties for the merge, as two callsigns are. So is an EDACS all-call's target
- * text, the one thing that tells it from a call to group 0 (issue #1009).
+ * so two prefixes of one number are two parties for the merge, as two callsigns are. So is the target text of an EDACS
+ * all-call and of a call to group 0, which no number tells apart (issue #1009).
  */
 inline bool
 call_history_identity_text_is_raw(int protocol, bool source, const char* text) {
@@ -474,7 +474,7 @@ call_history_identity_text_is_raw(int protocol, bool source, const char* text) {
         return false;
     }
     if (!source && protocol >= 0 && protocol < static_cast<int>(DSD_POSITION_PROTOCOL_NONE)
-        && dsd_call_text_is_edacs_all_call(protocol, 0U, text) != 0) {
+        && dsd_call_text_is_edacs_zero_target(protocol, 0U, text) != 0) {
         return true;
     }
     if (protocol >= 0 && protocol < static_cast<int>(DSD_POSITION_PROTOCOL_NONE) && DSD_SYNC_IS_NXDN(protocol)) {
@@ -509,12 +509,16 @@ call_history_dcr_meets_numbered_party(int protocol_a, uint64_t tg_a, uint64_t sr
     return (dcr_a && (tg_b != 0U || src_b != 0U)) || (dcr_b && (tg_a != 0U || src_a != 0U));
 }
 
-/** @brief Whether two sync types may be one call: the same family, or either not known. */
+/** @brief Whether two sync types may be one call: the same family, or either not known. An analog EDACS call and a
+ * ProVoice one, of one family, are two calls, as the call layer splits them (issue #1009). */
 inline bool
 call_history_protocols_compatible(int x, int y) {
     const int fx = call_history_protocol_family(x);
     const int fy = call_history_protocol_family(y);
-    return fx < 0 || fy < 0 || fx == fy;
+    if (fx < 0 || fy < 0) {
+        return true;
+    }
+    return fx == fy && DSD_SYNC_IS_EDACS_ONLY(x) == DSD_SYNC_IS_EDACS_ONLY(y);
 }
 
 /**

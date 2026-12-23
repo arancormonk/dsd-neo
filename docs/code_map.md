@@ -4090,7 +4090,8 @@ suite runs under this compiler.
   source, number or text; the twin of `watchdog_event_row_names_call()`) or whose protocol's voice is anonymous
   (`dsd_call_state_protocol_voice_is_anonymous()`: X2-TDMA, standalone ProVoice, whose rows are always kept; a ProVoice
   row carrying an EDACS grant's LCN is an EDACS call, not standalone, and needs a name like any other; an EDACS row,
-  that or an EDACS sync's, is named by its decoded IDs only, since standard addressing writes `LID_UNK` and
+  that or an EDACS sync's, is named by its decoded IDs or by a grant that says an all-call or a group, 0 included
+  (`dsd_call_edacs_options_name_target()`), never by its strings, since standard addressing writes `LID_UNK` and
   `000_AFS_00_000` placeholders into its strings for unknown parties, which the event layer's rescue still keeps for
   history): any other
   identity-less row's keep verdict (media plus a positive end) is not known before its commit, so a WAV stop mid-call, a
@@ -15960,8 +15961,10 @@ control within the CC grace walks its channel map with the ordinary hunts.
   one are always two calls. A system all-call is a group call (`DSD_CALL_KIND_GROUP_VOICE`) with no numeric target,
   flagged in its service options (`dsd_call_snapshot_is_edacs_all_call()`), and its target text "All call"
   (`DSD_CALL_EDACS_ALL_CALL_TARGET_TEXT`) names it on the Monitor, in the notification, the history, the event line and
-  the recording's name, and in the recent-activity notice; a call to group 0 is another call. rdio-scanner still gets
-  it under its frequency. No Hold matches it and `-W` does not refuse it (Core "radio policy"). A test call (an
+  the recording's name, and in the recent-activity notice. Group 0 is a group ID like any other, so a call to it is
+  another call, named "Group 0" (`DSD_CALL_EDACS_GROUP_ZERO_TARGET_TEXT`; a standard row keeps its AFS), and a grant's
+  0 is a known target wherever a list judges a followed call (`dsd_call_snapshot_target_is_known()`). rdio-scanner still
+  gets both under their frequency, at an early close too (`dsd_call_edacs_options_name_target()`). No Hold matches it and `-W` does not refuse it (Core "radio policy"). A test call (an
   individual message with no parties: the site checking its equipment) publishes its channel's data activity alone, in
   all three message forms: no voice grant, no tune (`edacs_publish_test_call()`). The status lines
   (`edacs_print_analog_target()`, `provoice_print_call_info()`) and the row's target text and event line name a call by
@@ -24212,7 +24215,7 @@ Qt Quick frontend (`src/ui/qt`):
       texts with ` · `; a row an older build stored keeps its one text as `legacyDetail`.
     - Identity: `Row` keeps the raw identity apart from display names: `protocol` (the sync type), `sourceText` and
       `targetText` (raw `src_str`/`tgt_str`, kept only for protocols that name calls by text -- M17, D-STAR, YSF,
-      dPMR -- and for an EDACS all-call's "All call", which tells it from a call to group 0, by
+      dPMR -- and for an EDACS all-call's "All call" and group 0's "Group 0", which no number tells apart, by
       `call_history_identity_text_is_raw()`: the EDACS `LID_<id>`, `LID_UNK` and AFS labels render a number
       or its absence, and M17's `UNKNOWN` source names nobody), `sourceScope` (`pos.scope` and its discriminator, set
       with or without a position) and `rxScope` (`rx_scope`). Merging (`rows_mergeable()`) treats two different known raw source texts as

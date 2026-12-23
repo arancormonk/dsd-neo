@@ -7,6 +7,7 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/vocoder.h>
+#include <dsd-neo/protocol/edacs/edacs_afs.h>
 #include <dsd-neo/protocol/provoice/provoice.h>
 #include <dsd-neo/runtime/colors.h>
 #include <stdint.h>
@@ -74,7 +75,11 @@ provoice_print_call_info(const dsd_opts* opts, const dsd_state* state) {
     } else if (state->ea_mode == 1) {
         DSD_FPRINTF(stderr, "Group: %llu Source: %llu ", target, source);
     } else {
-        DSD_FPRINTF(stderr, "AFS: %llu-%llu ", (target >> 7U) & 0xFULL, target & 0x7FULL);
+        const int afs = (int)call.ota_target_id;
+        char afs_text[16];
+        getAfsString(state, afs_text, (afs >> state->edacs_a_shift) & state->edacs_a_mask,
+                     (afs >> state->edacs_f_shift) & state->edacs_f_mask, afs & state->edacs_s_mask);
+        DSD_FPRINTF(stderr, "AFS: %s ", afs_text);
     }
     DSD_FPRINTF(stderr, "LCN: %d %s", state->edacs_tuned_lcn, KNRM);
 }

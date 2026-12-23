@@ -3708,9 +3708,9 @@ static void
 test_block_label_edacs_all_call() {
     for (int blocking_row = 0; blocking_row <= 1; ++blocking_row) {
         const auto state_storage = std::make_unique<dsd_state>();
+        const auto opts_storage = std::make_unique<dsd_opts>();
         dsd_state& state = *state_storage;
-        static dsd_opts opts;
-        DSD_MEMSET(&opts, 0, sizeof(opts));
+        dsd_opts& opts = *opts_storage;
         opts.trunk_tune_group_calls = 1;
         opts.trunk_use_allow_list = 1;
         if (blocking_row != 0) {
@@ -3732,6 +3732,13 @@ test_block_label_edacs_all_call() {
         expect(blocking_row != 0 ? "an all-call a row for 0 blocks is labelled"
                                  : "an unlisted all-call is not labelled",
                label.isEmpty() == (blocking_row == 0) && label != QStringLiteral("none"));
+        observation.service_options = EDACS_IS_VOICE | EDACS_IS_DIGITAL | EDACS_IS_GROUP;
+        observation.observed_m = 4.1;
+        dsd_call_state_observe(&state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+        model.refresh(&opts, &state);
+        const auto group = model.decryptionSlots();
+        expect("a call to group 0 the list refuses is labelled",
+               !group.isEmpty() && !group[0].toMap().value("blockReason").toString().isEmpty());
         dsd_state_ext_free_all(&state);
     }
 }
