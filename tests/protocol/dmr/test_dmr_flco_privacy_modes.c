@@ -542,6 +542,36 @@ test_hytera_basic_key_output_uses_segment_count(void) {
     }
 }
 
+// An encrypted Hytera call with no ALG ID, on a talkgroup no key is mapped to, is decryptable with a Hytera key loaded
+// and not with another protocol's 192-bit key, whose three segments fill the same words.
+static void
+test_hytera_call_is_not_decryptable_with_a_192_bit_key(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    for (uint8_t slot = 0; slot < 2; slot++) {
+        for (uint8_t segments = 2U; segments <= 3U; segments++) {
+            DSD_MEMSET(state, 0, sizeof(*state));
+            state->currentslot = slot;
+            state->K1 = state->H = 0x0123456789ABCDEFULL;
+            state->K2 = 0x1122334455667788ULL;
+            state->K3 = segments == 3U ? 0x99AABBCCDDEEFF00ULL : 0ULL;
+            state->hytera_key_segments = segments;
+            uint8_t bits[80];
+            uint32_t irr = 0;
+            build_regular_flco(bits, 0x00U, 0x68U, 0x40U, 1001U, 2002U);
+            dmr_flco(opts, state, bits, 1U, &irr, 1U);
+            dsd_call_snapshot call;
+            assert(irr == 0U && dsd_call_state_get(state, slot, &call) > 0);
+            assert(call.crypto == (segments == 3U ? DSD_CALL_CRYPTO_ENCRYPTED_PENDING : DSD_CALL_CRYPTO_DECRYPTABLE));
+            assert(call.audio_permitted == (segments == 3U ? 0U : 1U));
+            dsd_state_ext_free_all(state);
+        }
+    }
+    free(state);
+    free(opts);
+}
+
 // Issue #657: a verified Kirisun LC sets its slot's late-entry mode for the call and leaves the user's setting (it
 // used to write opts->dmr_le, 3 or 0, for the rest of the session).
 static void
@@ -4768,6 +4798,7 @@ main(void) {
     test_single_slot_flco_forces_slot_one_context();
     test_trunked_mono_bs_fallback_preserves_slot_context();
     test_hytera_basic_key_output_uses_segment_count();
+    test_hytera_call_is_not_decryptable_with_a_192_bit_key();
     test_kirisun_flco_sets_late_entry_mode();
     test_le_vendor_mode_follows_the_call();
     test_epoch_fork_forgets_the_replaced_calls_crypto_continuity();

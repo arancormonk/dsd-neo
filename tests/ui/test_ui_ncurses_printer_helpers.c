@@ -3730,6 +3730,18 @@ test_slot_row_hytera_key_follows_the_vocoder(void) {
         ui_render_slot_basic_privacy(&opts, state, &view);
         rc |= capture_check("an all-zero key is shown", "Hytera BP Key: 0000000000", 1);
 
+        state->K2 = 0x1122334455667788ULL;
+        state->hytera_key_segments = 2U;
+        reset_printw_capture();
+        ui_render_slot_basic_privacy(&opts, state, &view);
+        rc |= capture_check("a 128-bit key is shown whole", "Hytera Key: 0000000000000000 1122334455667788", 1);
+        opts.show_keys = 0;
+        reset_printw_capture();
+        ui_render_slot_basic_privacy(&opts, state, &view);
+        rc |= capture_check("and redacted by default", "Hytera Key: [redacted]", 1);
+        rc |= capture_check("no word of it is shown then", "1122334455667788", 0);
+        opts.show_keys = 1;
+
         state->K1 = state->H = 0x1111111111111111ULL;
         state->K2 = 0x2222222222222222ULL;
         state->K3 = 0x3333333333333333ULL;

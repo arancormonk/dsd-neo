@@ -4233,9 +4233,10 @@ ui_render_slot_basic_privacy(const dsd_opts* opts, const dsd_state* state, const
     }
     if (dsd_key_hytera_words_present(key.words[1], key.flags[1]) && slot->dmr_fid == 0x68) {
         attron(COLOR_PAIR(1));
-        char key_text[17];
-        printw("Hytera BP Key: %s ",
-               dsd_secret_format_hex(key_text, sizeof key_text, opts->show_keys, key.words[1], 10U, 0));
+        const unsigned int segment_count = ui_dmr_key_hytera_segment_count(&key);
+        char key_text[68];
+        printw("%s: %s ", (segment_count > 1U) ? "Hytera Key" : "Hytera BP Key",
+               ui_format_hytera_key(key_text, sizeof key_text, &key, opts->show_keys, segment_count));
         attroff(COLOR_PAIR(1));
         attron(COLOR_PAIR(3));
     }

@@ -15581,7 +15581,8 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   slot's encrypted classification standing; after `-9` at the first header, or at the first embedded LC over a tentative
   clear classification and the second in a row over an established one. The ALG ID returns at the next checked PI, at a
   single-burst identifier where no checked PI had named the call's cipher (it names none over a PI's), or with the next
-  call. Restoring them would take a copy per slot kept right through every call boundary. The TYT Basic key (`-2`) has a
+  call; a Hytera Enhanced call's own LC (FID 0x68, FLCO 0x02) restores both by itself. Restoring them would take a copy
+  per slot kept right through every call boundary. The TYT Basic key (`-2`) has a
   field of its own, `tyt_bp_key`, armed by `tyt_bp` and written by `dsd_cli_install_tyt_bp()` alone: it was kept in
   `H`, the Hytera key's first word, where a key file's unload at the first no-carrier pass (`no_carrier_unload_keys_if_needed()`), `-H`, a key set or a live key replaced it while
   `tyt_bp` stayed on. It is no working key of the talkgroup autoload's either, so `-2` leaves the autoload's hold alone.
