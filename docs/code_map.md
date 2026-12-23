@@ -21269,6 +21269,14 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     folder row only once the run made or found the `-d` folder (`mbe_out_dir_ready`), never from the paths alone
     (issue #1023). Tests: `UI_ROW` (real `newterm`), `UI_NCURSES_PRINTER_HELPERS` (+ `_RADIO`),
     `UI_DSP_DISPLAY_RENDER`.
+  - File playback (`-r`, issue #1093): the options keep the configured input in `audio_in_type`, so whatever describes
+    the input asks `dsd_opts::playfiles` first. The printer (`ui_plays_mbe_files()`) draws `| MBE File Input: NAME`
+    (`mbe_in_file` without its folders, `[Waiting]` before a file plays) in place of every input row, and leaves out the
+    Visual Aids, tuner state, channel power, trunking toggles, scan rows and, for P25, the hand-set seed and the Phase 2
+    parameter status. `ui_update_playback_sync()` makes the `ncurses_last_synctype` latch follow `dsd_state::synctype`
+    there, `NONE` included, so a raw `.amb`/`.imb` file does not keep the header of the recording before it. In the menu,
+    `lbl_current_input()` reads `Source: MBE file NAME`, and the frequency, squelch, channel width, RTL-SDR and Airspy
+    rows are hidden; `=` says why. Tests: `UI_NCURSES_PRINTER_HELPERS{,_RADIO}`, `UI_MENU_LABELS`, `UI_MENU_ACTIONS`.
   - Ctrl+Z / `fg` belongs to the UI thread (`ui_async.c`): ncurses' SIGTSTP handler calls `endwin()`, stops, and at the
     resume calls `doupdate()`, and every `doupdate()` sets SIGTSTP to `SIG_IGN` for its length and then restores the
     action it saved in one static. The kernel hands the signal to any thread that does not block it, so a handler run

@@ -84,20 +84,28 @@ onoff(int on) {
 
 // ---- Visibility/predicate functions ----
 
+/* `-r`: the run plays MBE files and reads no input. The options keep the input that was configured, so every row that
+   describes the input in force asks this first. */
+static bool
+plays_mbe_files(const dsd_opts* opts) {
+    return opts && opts->playfiles == 1;
+}
+
 bool
 io_rtl_active(const void* ctx) {
     const UiCtx* c = (const UiCtx*)ctx;
     if (!c || !c->opts) {
         return false;
     }
-    return (c->opts->audio_in_type == AUDIO_IN_RTL);
+    return (c->opts->audio_in_type == AUDIO_IN_RTL) && !plays_mbe_files(c->opts);
 }
 
-/* The squelch row: on a radio input, and on audio input, which takes a level or the noise squelch (issue #628). */
+/* The squelch row: on a radio input, and on audio input, which takes a level or the noise squelch (issue #628);
+   not while files play, which nothing squelches. */
 bool
 io_squelch_offered(const void* ctx) {
     const UiCtx* c = (const UiCtx*)ctx;
-    return c && c->opts && dsd_squelch_input_kind(c->opts) != DSD_SQUELCH_INPUT_OTHER;
+    return c && c->opts && !plays_mbe_files(c->opts) && dsd_squelch_input_kind(c->opts) != DSD_SQUELCH_INPUT_OTHER;
 }
 
 bool
@@ -152,11 +160,11 @@ scan_lists_offered(const void* ctx) {
 
 /* The frequency entry tunes a radio input, or a connected rigctl peer from any input (issue #671); a running or paused
    scan pauses for it. An input with fixed tuning refuses every manual tune: an I/Q replay plays the tuning its capture
-   recorded. A live peer, not rigctl configured: a dropped peer's tune would fail. Hidden elsewhere rather than opening
+   recorded, and so do the files -r plays. A live peer, not rigctl configured: a dropped peer's tune would fail. Hidden elsewhere rather than opening
    a prompt whose answer is refused. */
 bool
 freq_entry_offered(const dsd_opts* opts) {
-    if (!opts || dsd_opts_input_has_fixed_tuning(opts)) {
+    if (!opts || plays_mbe_files(opts) || dsd_opts_input_has_fixed_tuning(opts)) {
         return false;
     }
     return dsd_opts_input_is_radio(opts) || dsd_opts_rigctl_live(opts);
@@ -556,7 +564,7 @@ lbl_scan(const void* v, char* b, size_t n) {
 
 /* The frequency the row would retune (issue #671): on a radio input the tuned one every frontend shows
    (dsd_opts_tuned_freq_hz(): a replay's capture centre), on audio input with a rigctl peer the one last sent to the
-   peer, never the startup centre rtlsdr_center_freq holds before any tune. */
+   peer, never the startup centre rtlsdr_center_freq holds before any tune; none while files play. */
 const char*
 lbl_input_freq(const void* v, char* b, size_t n) {
     const UiCtx* c = (const UiCtx*)v;
@@ -564,6 +572,9 @@ lbl_input_freq(const void* v, char* b, size_t n) {
     uint32_t hz = dsd_opts_tuned_freq_hz(opts);
     if (opts && !dsd_opts_input_is_radio(opts)) {
         hz = dsd_opts_rigctl_live(opts) ? opts->rigctl_sent_freq_hz : 0U;
+    }
+    if (plays_mbe_files(opts)) {
+        hz = 0U;
     }
     char mhz[16];
     if (hz == 0U || dsd_freq_hz_mhz_text(hz, mhz, sizeof mhz) < 0) {
@@ -720,18 +731,6 @@ lbl_rigctl(const void* vctx, char* b, size_t n) {
    code point. */
 enum { LBL_FILE_NAME_CELLS = 24, LBL_FILE_NAME_BYTES = 48 };
 
-/* A path's file name: what follows its last '/' or '\\' (a Windows path separates folders with either). */
-static const char*
-lbl_path_leaf(const char* path) {
-    const char* leaf = path;
-    for (const char* p = path; *p != '\0'; p++) {
-        if (*p == '/' || *p == '\\') {
-            leaf = p + 1;
-        }
-    }
-    return (*leaf != '\0') ? leaf : path;
-}
-
 /* @p name fitted to a label in the shared text model (ui_text.h), so ncurses and PDCurses draw the same cells: a code
    point the terminal cannot draw as '?', and a name too long cut with the marker ("…", or "..." without UTF-8
    output). The file name is the user's own text, so unlike the rest of a label it can be non-ASCII. */
@@ -753,7 +752,7 @@ lbl_fit_file_name(const char* name, char* out, size_t out_size) {
 const char*
 lbl_group_list_reload(const void* v, char* b, size_t n) {
     char name[LBL_FILE_NAME_BYTES + 1];
-    lbl_fit_file_name(lbl_path_leaf(menu_configured_group_file(v)), name, sizeof name);
+    lbl_fit_file_name(ui_text_path_leaf(menu_configured_group_file(v)), name, sizeof name);
     DSD_SNPRINTF(b, n, "Reload group list [%s]", name);
     return b;
 }
@@ -982,6 +981,19 @@ lbl_current_input_file_like(const dsd_opts* opts, char* b, size_t n) {
     return b;
 }
 
+/* "Source: MBE file call.mbe": the file -r plays, or "Source: MBE file" before the first one. */
+static const char*
+lbl_current_input_mbe_file(const dsd_opts* opts, char* b, size_t n) {
+    if (opts->mbe_in_file[0] == '\0') {
+        DSD_SNPRINTF(b, n, "Source: MBE file");
+        return b;
+    }
+    char name[LBL_FILE_NAME_BYTES + 1];
+    lbl_fit_file_name(ui_text_path_leaf(opts->mbe_in_file), name, sizeof name);
+    DSD_SNPRINTF(b, n, "Source: MBE file %s", name);
+    return b;
+}
+
 /* A radio input by its own kind (issue #743, B5): "Source: RTL-SDR dev 0", "Source: rtl_tcp radio.example:1234",
    "Source: Airspy", "Source: SoapySDR [driver=lime]", "Source: I/Q replay capture.iq.json", "Source: I/Q stream
    127.0.0.1:1234 (cs16, 240 kHz)" (dsd_app_radio_source_name()). */
@@ -1039,6 +1051,9 @@ lbl_current_input(const void* vctx, char* b, size_t n) {
     }
 
     const dsd_opts* opts = c->opts;
+    if (plays_mbe_files(opts)) {
+        return lbl_current_input_mbe_file(opts, b, n);
+    }
     switch (opts->audio_in_type) {
         case AUDIO_IN_TCP: return lbl_current_input_tcp(opts, b, n);
         case AUDIO_IN_UDP: return lbl_current_input_udp(opts, b, n);
@@ -1133,7 +1148,7 @@ lbl_tcp(const void* vctx, char* b, size_t n) {
     const UiCtx* c = (const UiCtx*)vctx;
     /* The snapshot's context pointer is only compared: the decoder frees that context when a reconnect or a switch
        replaces it (issue #634). */
-    int active = (c->opts->audio_in_type == AUDIO_IN_TCP && c->opts->tcp_in_ctx != NULL);
+    int active = (c->opts->audio_in_type == AUDIO_IN_TCP && c->opts->tcp_in_ctx != NULL) && !plays_mbe_files(c->opts);
     if (c->opts->tcp_hostname[0] != '\0' && c->opts->tcp_portno > 0) {
         int m = (n > 28) ? (int)(n - 28) : 0;
         DSD_SNPRINTF(b, n, "TCP audio: %.*s:%d [%s]", m, c->opts->tcp_hostname, c->opts->tcp_portno, onoff(active));
@@ -1316,8 +1331,9 @@ lbl_replay_last(const void* vctx, char* b, size_t n) {
 const char*
 lbl_stop_symbol_playback(const void* vctx, char* b, size_t n) {
     const UiCtx* c = (const UiCtx*)vctx;
-    const int playback = c->opts->audio_in_type == AUDIO_IN_WAV || c->opts->audio_in_type == AUDIO_IN_SYMBOL_BIN
-                         || c->opts->audio_in_type == AUDIO_IN_SYMBOL_FLT;
+    const int playback = (c->opts->audio_in_type == AUDIO_IN_WAV || c->opts->audio_in_type == AUDIO_IN_SYMBOL_BIN
+                          || c->opts->audio_in_type == AUDIO_IN_SYMBOL_FLT)
+                         && !plays_mbe_files(c->opts);
     if (playback) {
         if (c->opts->audio_in_dev[0] != '\0') {
             DSD_SNPRINTF(b, n, "Stop replay [%s]", c->opts->audio_in_dev);

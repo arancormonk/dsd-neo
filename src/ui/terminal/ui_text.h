@@ -36,6 +36,10 @@ int ui_text_unicode_output(void);
 const char* ui_text_marker(int unicode);
 int ui_text_marker_cells(int unicode);
 
+/* A path's file name: what follows its last '/' or '\\' (a Windows path separates folders with either); the whole path
+   when it ends in one. Points into @p path. */
+const char* ui_text_path_leaf(const char* path);
+
 /*
  * Copy @p len bytes of @p text into @p out (@p out_size bytes, NUL-terminated), each code point that cannot be drawn
  * as '?'. Stops before a code point that would not fit. Returns the bytes written.

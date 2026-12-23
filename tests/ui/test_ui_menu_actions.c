@@ -1932,6 +1932,15 @@ test_additional_prompt_and_toggle_actions(void) {
     act_freq_key(&ctx);
     rc |= expect_int("freq key replay opens no prompt", g_prompt.calls, 0);
     rc |= expect_str("freq key replay reason", g_help, "An I/Q replay cannot retune: it plays the tuning it recorded.");
+    /* Issue #1093: files that -r plays, whatever input is configured beside them. */
+    reset_capture();
+    g_freq_offered = 0;
+    opts.playfiles = 1;
+    act_freq_key(&ctx);
+    opts.playfiles = 0;
+    rc |= expect_int("freq key playback opens no prompt", g_prompt.calls, 0);
+    rc |= expect_str("freq key playback reason", g_help,
+                     "MBE file playback cannot retune: a file plays what it recorded.");
     /* Issue #743: an I/Q stream names the program that picks its channel, TCP or UDP. */
     static const char* const k_streams[] = {"iqtcp:127.0.0.1:5000:240000:cs16", "iqudp:0.0.0.0:5000:48000:cu8"};
     for (size_t i = 0; i < sizeof k_streams / sizeof k_streams[0]; i++) {
@@ -2763,6 +2772,10 @@ test_width_rows_on_rigctl_audio(void) {
         rc |= expect_int(tag, is_nfm_width_editable(&ctx), 1);
         DSD_SNPRINTF(tag, sizeof tag, "%s -fA rigctl: am row not offered", names[i]);
         rc |= expect_int(tag, is_am_width_editable(&ctx), 0);
+        opts.playfiles = 1;
+        DSD_SNPRINTF(tag, sizeof tag, "%s -fA rigctl, files playing: nfm row not offered", names[i]);
+        rc |= expect_int(tag, is_nfm_width_editable(&ctx), 0);
+        opts.playfiles = 0;
         opts.rigctl_sockfd = DSD_INVALID_SOCKET;
         DSD_SNPRINTF(tag, sizeof tag, "%s -fA, rigctl socket closed: nfm row not offered", names[i]);
         rc |= expect_int(tag, is_nfm_width_editable(&ctx), 0);
@@ -3638,6 +3651,13 @@ test_tuner_rows_follow_tunability(void) {
         rc |= expect_int(rows[i].dev, tuner_rows_offered(&ctx), rows[i].offered);
         rc |= expect_int(rows[i].dev, rtl_device_row_offered(&ctx), rows[i].device_offered);
     }
+    /* The Airspy's own rows go while -r plays files: nothing reads the receiver (issue #1093). */
+    opts.audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "airspy");
+    rc |= expect_int("airspy rows on a live airspy", is_airspy_input(&ctx), 1);
+    opts.playfiles = 1;
+    rc |= expect_int("airspy rows while files play", is_airspy_input(&ctx), 0);
+    opts.playfiles = 0;
     opts.audio_in_dev[0] = '\0';
     opts.audio_in_type = 0;
     return rc;

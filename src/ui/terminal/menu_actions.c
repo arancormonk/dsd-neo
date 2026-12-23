@@ -1053,11 +1053,11 @@ act_set_squelch(void* v) {
    scan row on an analog session does not end it, and the width set under the row is the one its leave returns to.
    Outside the preset a switch to it is held to the width, and where a SoapySDR or Airspy device or an I/Q replay
    forces a DSP rate that cannot filter it, the refusal says to narrow the width: this row is where that happens, a
-   switch between NFM and AM included. */
+   switch between NFM and AM included. Neither row while files play (-r): no input is filtered. */
 static bool
 is_analog_width_editable(const void* v, int kind) {
     const UiCtx* c = (const UiCtx*)v;
-    if (!c || !c->opts) {
+    if (!c || !c->opts || c->opts->playfiles == 1) {
         return false;
     }
     dsd_frontend_metrics metrics;
@@ -1894,6 +1894,7 @@ act_set_freq(void* v) {
 /* Kept by pointer while help is open. */
 static const char k_freq_key_needs_rigctl[] =
     "Nothing to tune: this input needs a connected rigctl peer (key 9, or Input > Rigctl).";
+static const char k_freq_key_files[] = "MBE file playback cannot retune: a file plays what it recorded.";
 static const char k_freq_key_replay[] = "An I/Q replay cannot retune: it plays the tuning it recorded.";
 
 /* '=' decides on the frame's published options, as the row's predicate does. Where the row would be hidden the reason
@@ -1907,7 +1908,9 @@ act_freq_key(void* v) {
         return;
     }
     const char* why = k_freq_key_needs_rigctl;
-    if (opts && dsd_opts_input_is_iq_replay(opts)) {
+    if (opts && opts->playfiles == 1) {
+        why = k_freq_key_files;
+    } else if (opts && dsd_opts_input_is_iq_replay(opts)) {
         why = k_freq_key_replay;
     } else if (opts && dsd_opts_input_is_fixed_stream(opts)) {
         why = dsd_opts_fixed_stream_words(opts)->cannot_retune; /* static, so kept by pointer too */
@@ -1933,7 +1936,7 @@ submit_airspy_setting(void* key, const char* value) {
 bool
 is_airspy_input(const void* v) {
     const UiCtx* c = (const UiCtx*)v;
-    return c && c->opts && dsd_opts_audio_in_dev_is_airspy_spec(c->opts->audio_in_dev);
+    return c && c->opts && c->opts->playfiles != 1 && dsd_opts_audio_in_dev_is_airspy_spec(c->opts->audio_in_dev);
 }
 
 bool

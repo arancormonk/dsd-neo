@@ -325,6 +325,15 @@ ui_update_sync_and_edacs_tree(const dsd_state* state) {
     }
 }
 
+/* Playback has no carrier that fades and comes back: a file whose reader names no protocol (a raw .amb or .imb) is not of
+   the one played before it, so the latch follows the reader. */
+static void
+ui_update_playback_sync(const dsd_opts* opts, const dsd_state* state) {
+    if (opts->playfiles == 1) {
+        ncurses_last_synctype = state->synctype;
+    }
+}
+
 /* The panel width every cut row fits; the helper lives with the panel renderers further down the file. */
 static int ui_get_panel_cols(void);
 
@@ -444,6 +453,23 @@ ui_row_udp_counters_field(ui_row* row, const dsd_opts* opts) {
     } else {
         ui_row_field(row, " %s", counters);
     }
+}
+
+/* `-r`: the run plays MBE files and reads no input, though the options still hold the one that was configured. */
+static int
+ui_plays_mbe_files(const dsd_opts* opts) {
+    return opts->playfiles == 1;
+}
+
+/* The file `-r` plays, by its name without folders, as an I/Q replay's row names its capture; a name longer than the
+   row is cut inside it. "[Waiting]", as the UDP row says before its first packet, until a file plays. */
+static void
+ui_render_mbe_file_input_source(const dsd_opts* opts) {
+    ui_row row;
+    ui_io_row_begin(&row);
+    ui_row_field(&row, "| MBE File Input: %s",
+                 opts->mbe_in_file[0] != '\0' ? ui_text_path_leaf(opts->mbe_in_file) : "[Waiting]");
+    ui_row_end(&row);
 }
 
 static void
@@ -824,6 +850,11 @@ ui_render_input_level_status(const dsd_opts* opts, const dsd_state* state) {
 
 static void
 ui_render_input_sources_block(dsd_opts* opts, dsd_state* state) {
+    if (ui_plays_mbe_files(opts)) {
+        /* The configured input's rows (tuner, squelch, width, level) would describe a receiver nothing listens to. */
+        ui_render_mbe_file_input_source(opts);
+        return;
+    }
     ui_render_basic_input_sources(opts, state);
     ui_render_rtl_input_source(opts, state);
     ui_render_input_level_status(opts, state);
@@ -911,10 +942,10 @@ ui_row_analog_gain_field(ui_row* row, const dsd_opts* opts, const dsd_state* sta
     ui_row_field(row, " %-*s", (int)(sizeof k_auto_span - 1U), text);
 }
 
-/* The measured channel power on audio input, where the analog monitor gates on it. */
+/* The measured channel power on audio input, where the analog monitor gates on it; none while files play. */
 static void
 ui_row_analog_power_field(ui_row* row, const dsd_opts* opts) {
-    if (opts->audio_in_type != AUDIO_IN_RTL) {
+    if (opts->audio_in_type != AUDIO_IN_RTL && !ui_plays_mbe_files(opts)) {
         char pwr[16];
         ui_row_field(row, " PWR: %s dB;", ui_num(pwr, sizeof pwr, pwr_to_dB(opts->rtl_pwr), 6, 1, 0));
     }
@@ -1098,7 +1129,8 @@ ui_render_trunking_call_filters_plain(const dsd_opts* opts) {
 
 static void
 ui_render_trunking_call_filters(const dsd_opts* opts) {
-    if (!(opts->trunk_enable == 1 && (opts->use_rigctl == 1 || opts->audio_in_type == AUDIO_IN_RTL))) {
+    if (ui_plays_mbe_files(opts)
+        || !(opts->trunk_enable == 1 && (opts->use_rigctl == 1 || opts->audio_in_type == AUDIO_IN_RTL))) {
         return;
     }
 #ifdef PRETTY_COLORS
@@ -1661,8 +1693,12 @@ ui_render_running_scan_rows(const dsd_opts* opts, const dsd_state* state) {
     }
 }
 
+/* None while files play: no scan runs then, whatever was configured. */
 static void
-ui_render_scanner_and_reverse_status(const dsd_opts* opts, const dsd_state* state) {
+ui_render_scan_rows(const dsd_opts* opts, const dsd_state* state) {
+    if (ui_plays_mbe_files(opts)) {
+        return;
+    }
     dsd_app_scan_state_view scan;
     if (dsd_app_scan_state_view_get(opts, state, &scan) == 0 && scan.paused) {
         ui_render_paused_scan_row(&scan, opts, state);
@@ -1670,6 +1706,11 @@ ui_render_scanner_and_reverse_status(const dsd_opts* opts, const dsd_state* stat
         ui_render_running_scan_rows(opts, state);
         ui_render_stopped_scan_row(opts, state);
     }
+}
+
+static void
+ui_render_scanner_and_reverse_status(const dsd_opts* opts, const dsd_state* state) {
+    ui_render_scan_rows(opts, state);
 
     if (opts->reverse_mute == 1) {
         printw("| Reverse Mute - Muting Unencrypted Voice\n");
@@ -1742,7 +1783,7 @@ static void
 ui_render_rtl_visual_aids(dsd_opts* opts, dsd_state* state) {
 #ifdef USE_RADIO
     /* Only show the section and render visualizers while a radio is the input; the title names its backend */
-    if (opts->audio_in_type == AUDIO_IN_RTL) {
+    if (opts->audio_in_type == AUDIO_IN_RTL && !ui_plays_mbe_files(opts)) {
         const char* title = "RTL-SDR Visual Aids";
         if (dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev)) {
             title = "Airspy Visual Aids";
@@ -1814,10 +1855,11 @@ ui_render_audio_decode_header_fields(dsd_opts* opts, const dsd_state* state) {
     }
 
     ui_print_header("Audio Decode");
-    if (opts->trunk_enable == 1 && (opts->trunk_is_tuned == 1)) {
+    const int shows_tuner = opts->trunk_enable == 1 && !ui_plays_mbe_files(opts);
+    if (shows_tuner && opts->trunk_is_tuned == 1) {
         ui_print_kv_line("Tuner state", "Busy");
     }
-    if (opts->trunk_enable == 1 && (opts->trunk_is_tuned == 0)) {
+    if (shows_tuner && opts->trunk_is_tuned == 0) {
         ui_print_kv_line("Tuner state", "Free");
     }
     ui_print_label_pad("Demod/Rate");
@@ -1913,7 +1955,8 @@ ui_render_voice_error_single_slot(const dsd_opts* opts, const dsd_state* state, 
         ui_print_label_pad("Voice Error");
         printw("[%X][%X]", errs & 0xF, errs2 & 0xF);
         double avgv = 0.0;
-        if (compute_p25p1_voice_avg_err(state, &avgv)) {
+        /* While files play, an average on this line is an earlier P25 recording's: this one is not P25. */
+        if (!ui_plays_mbe_files(opts) && compute_p25p1_voice_avg_err(state, &avgv)) {
             printw(" Avg errs/frame:%4.1f", avgv);
         }
         /* Keep slot toggle state at the end, as before */
@@ -2002,7 +2045,7 @@ ui_render_compact_status_line(const dsd_opts* opts, const dsd_state* state) {
         const char* modlab = (state->rf_mod == 1) ? "QPSK" : (state->rf_mod == 2) ? "GFSK" : "C4FM";
         printw("[%s] [%s][%d]", opts->output_name, modlab, ui_demod_symbol_rate_hz(opts, state));
     }
-    if (opts->trunk_enable == 1) {
+    if (opts->trunk_enable == 1 && !ui_plays_mbe_files(opts)) {
         printw("  Tuner [%s]", (opts->trunk_is_tuned == 1) ? "Busy" : "Free");
     }
     printw("\n");
@@ -3863,10 +3906,11 @@ ui_render_p25_identity(const dsd_opts* opts, const dsd_received_identity* id) {
 }
 
 /* "Seed: BEE00.348.293 (set) ": the Phase 2 descrambler seed -X or the menu set by hand. It is configuration, not
-   what the carrier sent, so it never takes the received identity's place. */
+   what the carrier sent, so it never takes the received identity's place. A recording holds descrambled frames: no
+   seed is shown for one. */
 static void
-ui_render_p25_hand_set_seed(const dsd_state* state) {
-    if (state->p2_hardset == 0U) {
+ui_render_p25_hand_set_seed(const dsd_opts* opts, const dsd_state* state) {
+    if (state->p2_hardset == 0U || ui_plays_mbe_files(opts)) {
         return;
     }
     printw("Seed: %05llX.%03llX.%03llX (set) ", state->p2_wacn, state->p2_sysid, state->p2_cc);
@@ -3877,7 +3921,7 @@ ui_render_p25_dmr_header_p25p1(const dsd_opts* opts, const dsd_state* state) {
     const dsd_received_identity* const id = ui_rxid(state, DSD_RXID_FAMILY_P25);
     printw("P25p1  - ");
     ui_render_p25_identity(opts, id);
-    ui_render_p25_hand_set_seed(state);
+    ui_render_p25_hand_set_seed(opts, state);
     ui_print_rxid_cc_freq(id);
 }
 
@@ -3903,8 +3947,10 @@ static void
 ui_render_p25_dmr_header_p25p2(const dsd_opts* opts, const dsd_state* state) {
     printw("P25p2  - ");
     ui_render_p25_identity(opts, ui_rxid(state, DSD_RXID_FAMILY_P25));
-    ui_render_p25_hand_set_seed(state);
-    ui_render_p25p2_parameter_status(state);
+    ui_render_p25_hand_set_seed(opts, state);
+    if (!ui_plays_mbe_files(opts)) { /* a recording needs no seed, so none is missing */
+        ui_render_p25p2_parameter_status(state);
+    }
 }
 
 static void
@@ -4760,6 +4806,7 @@ dsd_terminal_render(dsd_opts* opts, dsd_state* state) {
     int level = 0;
 
     ui_update_sync_and_edacs_tree(state);
+    ui_update_playback_sync(opts, state);
 
     //Start Printing Section
     erase();
