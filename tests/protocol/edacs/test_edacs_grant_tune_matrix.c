@@ -1740,6 +1740,39 @@ edacs_run_all_call_offers_no_hold_case(void) {
     return rc;
 }
 
+/* What a grant's recent-activity notice says: whom the call is to, and no talkgroup 0 for a call that names none (an
+   all-call, a radio's telephone interconnect call). */
+static int
+edacs_run_grant_notice_cases(void) {
+    const struct {
+        const char* name;
+        int ea;
+        unsigned long long int msg_1;
+        unsigned long long int msg_2;
+        const char* want;
+    } cases[] = {
+        {"standard-all-call", 0, edacs_standard_all_call_msg1(9, 1, 1010), edacs_standard_all_call_msg2(1010),
+         "Digital all-call grant SRC 1010"},
+        {"ea-all-call", 1, edacs_extended_all_call_msg1(9, 0, 0), 0x4567U, "Analog all-call grant SRC 17767"},
+        {"interconnect-radio", 0, edacs_standard_interconnect_msg1(3, 9, 3210, 1), 0U,
+         "Digital interconnect grant SRC 3210"},
+        {"group", 0, edacs_standard_group_msg1(2, 9, 321, 1234), edacs_standard_group_msg2(1234),
+         "Digital group grant TGT 321 SRC 1234"},
+        {"private", 0, edacs_standard_individual_msg1(9, 4321, 1), 1234U, "Digital private grant TGT 4321 SRC 1234"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        edacs_setup_state_fixture(cases[i].ea);
+        edacs_process_valid_frame(&g_opts, &g_state, cases[i].msg_1, cases[i].msg_2);
+        dsd_recent_activity_snapshot recent = {0};
+        const int have = dsd_recent_activity_copy_snapshot(&g_state, &recent) > 0;
+        rc |= edacs_expect(have && strcmp(recent.entries[9].notice, cases[i].want) == 0, "grant-notice", cases[i].name,
+                           "notice text");
+    }
+    return rc;
+}
+
 /* The calls the identity cases send on LCN 9, all from one radio: standard or extended addressing, all digital. */
 typedef enum {
     EDACS_CALL_PRIVATE = 0,
@@ -5107,6 +5140,7 @@ main(void) {
     rc |= edacs_run_radio_policy_cases();
     rc |= edacs_run_tg_hold_tune_cases();
     rc |= edacs_run_all_call_offers_no_hold_case();
+    rc |= edacs_run_grant_notice_cases();
     rc |= edacs_run_call_identity_cases();
     rc |= edacs_run_allow_list_all_call_cases();
     rc |= edacs_run_test_call_cases();
