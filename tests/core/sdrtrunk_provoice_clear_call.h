@@ -3,10 +3,10 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-/* The whole export of a clear ProVoice call: tests/fixtures/iq/provoice.iq, its symbols captured by the live decoder and
-   made into frames and vectors by SDRTrunk's VoiceMessage, 42 messages of four frames. SDRTrunk took 18 of the messages
-   for encrypted, and wrote their vectors, though the call is clear: its field starts with 0x69696969, then holds bits
-   that change from message to message. */
+/* The whole export of a clear ProVoice call: tests/fixtures/iq/provoice.iq, its symbols captured by the live decoder
+   and made into frames and vectors by SDRTrunk's VoiceMessage, 42 messages of four frames. SDRTrunk took 18 of the
+   messages for encrypted, and wrote their vectors, though the call is clear: its field starts with 0x69696969, then
+   holds bits that change from message to message. */
 
 #ifndef DSD_NEO_TESTS_CORE_SDRTRUNK_PROVOICE_CLEAR_CALL_H_
 #define DSD_NEO_TESTS_CORE_SDRTRUNK_PROVOICE_CLEAR_CALL_H_

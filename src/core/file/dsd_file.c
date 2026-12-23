@@ -2726,6 +2726,15 @@ ambe2_str_to_decode(dsd_opts* opts, dsd_state* state, const char* ambe_str, cons
     return ks_idx; //return current ks_idx
 }
 
+/* A fresh speech decoder and clear high-pass state: the next frame follows on none before it. */
+static void
+mbe_file_start_speech(dsd_state* state) {
+    if (state->cur_mp != NULL && state->prev_mp != NULL && state->prev_mp_enhanced != NULL) {
+        mbe_initMbeParms(state->cur_mp, state->prev_mp, state->prev_mp_enhanced);
+    }
+    dsd_voice_hpf_reset(state, -1);
+}
+
 /* The rest of an IMBE frame's way, from its frame decode (@p decode_ret, *@p result): the synthesis of @p imbe_d, the
    voice chain, the frame print and, when the frame may be heard, its capture record and the outputs. */
 static void
@@ -2797,9 +2806,9 @@ imbe_str_to_decode(dsd_opts* opts, dsd_state* state, const char* imbe_str, const
 }
 
 /* A ProVoice frame (IMBE 7100x4400) as SDRTrunk writes one: the 7 by 24 bit grid the frame decoder takes, row by row,
-   most significant bit first, deinterleaved and with its polarity corrected. Nothing but @p muted withholds it. */
+   most significant bit first, deinterleaved and with its polarity corrected. */
 static void
-provoice_str_to_decode(dsd_opts* opts, dsd_state* state, const char* imbe_str, uint8_t muted) {
+provoice_str_to_decode(dsd_opts* opts, dsd_state* state, const char* imbe_str) {
     char imbe_fr[7][24];
     for (size_t row = 0U; row < 7U; row++) {
         for (size_t col = 0U; col < 24U; col++) {
@@ -2816,7 +2825,7 @@ provoice_str_to_decode(dsd_opts* opts, dsd_state* state, const char* imbe_str, u
     if (decode_ret >= 0) {
         state->debug_audio_errors += state->errs2;
     }
-    imbe_play_decoded(opts, state, imbe_d, decode_ret, &result, muted, 0U);
+    imbe_play_decoded(opts, state, imbe_d, decode_ret, &result, 0U, 0U);
 }
 
 typedef struct {
@@ -2883,20 +2892,14 @@ typedef struct {
     // The protocol the records named last, as recognised (sdrtrunk_json_protocol_of()): protocol's number alone does
     // not tell DMR from P25 Phase 2.
     dsd_sdrtrunk_proto_id proto_id;
-    // The record's own "encrypted", as read, for the protocols with no key code (sdrtrunk_json_unkeyed()): is_enc is
-    // also what the key code makes of the settings and the frames.
-    uint8_t marked_enc;
+    // For ProVoice and YSF, the protocols with no key code (sdrtrunk_json_unkeyed()), whose files hold one record in
+    // SDRTrunk's order (sdrtrunk_json_judge()). is_enc is their call's mark alone.
     // How many voice frames, from the next "hex" on, a mark on one of them still mutes (sdrtrunk_json_mark_group()).
     uint8_t mute_left;
-    // Whether the file is in SDRTrunk's own shape, without which no ProVoice frame plays (sdrtrunk_json_frame_plays()),
-    // and whether one was passed over for that.
-    uint8_t standard;
-    uint8_t provoice_refused;
-    // A voice frame of the YSF call the file is in was played, so the call's history row is kept.
-    uint8_t ysf_voice;
-    // ProVoice frames played, and those of them muted for a mark on their group in a call not marked encrypted.
-    uint64_t provoice_frames;
-    uint64_t provoice_muted;
+    // Whether the last frame was muted, so the next one heard starts a fresh speech decoder.
+    uint8_t unheard;
+    // ProVoice frames muted for a mark on their message in a call not marked encrypted.
+    uint64_t group_muted;
     // "from" and "to" as text, a YSF call's identity (sdrtrunk_json_copy_text()).
     char source_text[DSD_CALL_IDENTITY_TEXT_SIZE];
     char target_text[DSD_CALL_IDENTITY_TEXT_SIZE];
@@ -3098,13 +3101,9 @@ sdrtrunk_json_context_init(sdrtrunk_json_context* ctx) {
     ctx->target_id = 0U;
     ctx->id_unread = 0U;
     ctx->proto_id = DSD_SDRTRUNK_PROTO_NONE;
-    ctx->marked_enc = 0U;
     ctx->mute_left = 0U;
-    ctx->standard = 0U;
-    ctx->provoice_refused = 0U;
-    ctx->ysf_voice = 0U;
-    ctx->provoice_frames = 0U;
-    ctx->provoice_muted = 0U;
+    ctx->unheard = 0U;
+    ctx->group_muted = 0U;
     DSD_MEMSET(ctx->source_text, 0, sizeof(ctx->source_text));
     DSD_MEMSET(ctx->target_text, 0, sizeof(ctx->target_text));
     ctx->frames_played = 0U;
@@ -3284,25 +3283,10 @@ sdrtrunk_json_protocol_number(dsd_sdrtrunk_proto_id id) {
 
 /* Whether the record is ProVoice or YSF. The generic key, algorithm, key map and forced algorithm code is not theirs:
    an export says only whether a ProVoice frame was encrypted, and YSF has no encryption, so a loaded key or a forced
-   algorithm changes neither. They keep their own marks (marked_enc, mute_left). */
+   algorithm changes neither. */
 static int
 sdrtrunk_json_unkeyed(const sdrtrunk_json_context* ctx) {
     return ctx->protocol == SDRTRUNK_NUMBER_PROVOICE || ctx->protocol == SDRTRUNK_NUMBER_YSF;
-}
-
-/* A ProVoice or YSF record begins: nothing the key code made of the members before it stays in the decoder's state, a
-   mark or a voice frame of the record before it is not its own, and a YSF record's IDs are text alone. */
-static void
-sdrtrunk_json_begin_unkeyed(dsd_sdrtrunk_proto_id id, dsd_state* state, sdrtrunk_json_context* ctx) {
-    state->payload_mi = 0;
-    state->payload_algid = 0;
-    state->payload_keyid = 0;
-    ctx->mute_left = 0U;
-    ctx->ysf_voice = 0U;
-    if (id == DSD_SDRTRUNK_PROTO_YSF) {
-        ctx->source_id = 0U;
-        ctx->target_id = 0U;
-    }
 }
 
 /* The record's protocol @p id (sdrtrunk_json_protocol_of()) applied: the reader's protocol, its RC4 parameters and the
@@ -3331,11 +3315,8 @@ sdrtrunk_json_set_protocol(dsd_sdrtrunk_proto_id id, dsd_state* state, sdrtrunk_
             ctx->dmra_le = 0;
             sync = DSD_SYNC_NXDN_POS;
             break;
-        case DSD_SDRTRUNK_PROTO_PROVOICE:
-        case DSD_SDRTRUNK_PROTO_YSF:
-            sdrtrunk_json_begin_unkeyed(id, state, ctx);
-            sync = id == DSD_SDRTRUNK_PROTO_YSF ? DSD_SYNC_YSF_POS : DSD_SYNC_PROVOICE_POS;
-            break;
+        case DSD_SDRTRUNK_PROTO_PROVOICE: sync = DSD_SYNC_PROVOICE_POS; break;
+        case DSD_SDRTRUNK_PROTO_YSF: sync = DSD_SYNC_YSF_POS; break;
         default: return;
     }
     ctx->proto_id = id;
@@ -3390,7 +3371,6 @@ sdrtrunk_json_handle_encrypted(const char* value, sdrtrunk_json_context* ctx) {
         return;
     }
     ctx->is_enc = (strncmp("true", value, 4) == 0) ? 1 : 0;
-    ctx->marked_enc = ctx->is_enc;
     ctx->alg_id = 0;
     ctx->key_id = 0;
     ctx->alg_seen = 0;
@@ -3439,13 +3419,17 @@ sdrtrunk_json_parse_id(const char* value, size_t len, int patch_group, uint32_t*
     return dsd_parse_uint32_strict(text, 10, UINT32_MAX, out) == 0 ? 0 : -1;
 }
 
-/* A "from" or "to" kept as text: a YSF callsign, whose field is printable ASCII, or a DG-ID. Any other byte becomes
-   '_'. */
+/* A YSF "from" or "to" as text: a callsign, whose field is printable ASCII, or a DG-ID; the file does not say which,
+   and "12345" may be either. The two escapes the shape check lets by (\" and \\) become their character, and any
+   other byte '_'. */
 static void
 sdrtrunk_json_copy_text(char out[DSD_CALL_IDENTITY_TEXT_SIZE], const char* value) {
     size_t n = 0U;
-    for (; value[n] != '\0' && n + 1U < (size_t)DSD_CALL_IDENTITY_TEXT_SIZE; n++) {
-        out[n] = value[n] >= 0x20 && value[n] < 0x7F ? value[n] : '_';
+    for (; *value != '\0' && n + 1U < (size_t)DSD_CALL_IDENTITY_TEXT_SIZE; value++) {
+        if (*value == '\\' && value[1] != '\0') {
+            value++;
+        }
+        out[n++] = *value >= 0x20 && *value < 0x7F ? *value : '_';
     }
     out[n] = '\0';
 }
@@ -3455,16 +3439,17 @@ sdrtrunk_json_handle_to_from(sdrtrunk_json_context* ctx, int is_to, const char* 
     if (!value) {
         return;
     }
-    sdrtrunk_json_copy_text(is_to ? ctx->target_text : ctx->source_text, value);
+    if (ctx->protocol == SDRTRUNK_NUMBER_YSF) {
+        sdrtrunk_json_copy_text(is_to ? ctx->target_text : ctx->source_text, value);
+        DSD_FPRINTF(stderr, "\n %s: %s", is_to ? "To" : "From", is_to ? ctx->target_text : ctx->source_text);
+        return;
+    }
     uint32_t parsed = 0;
     uint32_t id = 0U;
-    /* A YSF file says a callsign or a DG-ID, not which, and "12345" may be either: its text is the identity. */
-    if (ctx->protocol != SDRTRUNK_NUMBER_YSF) {
-        if (sdrtrunk_json_parse_id(value, strlen(value), is_to, &parsed) == 0) {
-            id = parsed;
-        } else {
-            ctx->id_unread = 1U;
-        }
+    if (sdrtrunk_json_parse_id(value, strlen(value), is_to, &parsed) == 0) {
+        id = parsed;
+    } else {
+        ctx->id_unread = 1U;
     }
     if (is_to) {
         ctx->target_id = id;
@@ -3936,16 +3921,14 @@ sdrtrunk_json_frame_is_valid(int protocol, const char* value, size_t len) {
 }
 
 /* Whether a "hex" member's value (@p len characters at @p value, NULL for none) is a frame the reader plays under its
-   protocol number @p protocol: a valid frame (sdrtrunk_json_frame_is_valid()), and a ProVoice one only in a file in
-   SDRTrunk's own shape (@p standard), where whether it is encrypted is known before it (sdrtrunk_json_shape()). */
+   protocol number @p protocol (sdrtrunk_json_frame_is_valid()). */
 static int
-sdrtrunk_json_frame_plays(int protocol, int standard, const char* value, size_t len) {
-    return value != NULL && (standard || protocol != SDRTRUNK_NUMBER_PROVOICE)
-           && sdrtrunk_json_frame_is_valid(protocol, value, len);
+sdrtrunk_json_frame_plays(int protocol, const char* value, size_t len) {
+    return value != NULL && sdrtrunk_json_frame_is_valid(protocol, value, len);
 }
 
-/* The first 32 bits of a clear ProVoice message's vector field, and how many of them must differ for the field to be an
-   encryption vector. */
+/* The first 32 bits of a clear ProVoice message's vector field, and how many of them must differ for the field to be
+   an encryption vector. */
 #define SDRTRUNK_PROVOICE_CLEAR_FIELD 0x69696969U
 
 enum { SDRTRUNK_PROVOICE_VECTOR_MIN_BITS = 8 };
@@ -3984,35 +3967,40 @@ sdrtrunk_json_mark_group(sdrtrunk_json_context* ctx) {
     if (ctx->protocol == SDRTRUNK_NUMBER_PROVOICE) {
         ctx->mute_left = 4U;
     } else {
-        ctx->marked_enc = 1U;
+        ctx->is_enc = 1U;
     }
 }
 
-/* A ProVoice or YSF frame @p value (NULL: a lost one, which plays nothing but counts in its group), of @p len digits:
-   no keystream, no key and no forced algorithm touches it, and a muted one is decoded, so the speech decoder and the
-   voice chain go on from it, and reaches no output. */
+/* A ProVoice or YSF frame @p value (NULL: a lost one, which plays nothing but counts in its message), of @p len
+   digits, that no keystream touches. A muted one is not decoded: its bits are noise, and mbelib-neo would predict the
+   frames after it from them, or repeat it in place of a damaged one, on every output. The next frame heard starts
+   afresh, as a file's first does. */
 static void
 sdrtrunk_json_decode_unkeyed_hex(dsd_opts* opts, dsd_state* state, sdrtrunk_json_context* ctx, const char* value,
                                  size_t len) {
-    const uint8_t muted = ctx->marked_enc != 0U || ctx->mute_left != 0U ? 1U : 0U;
-    const uint8_t group_muted = ctx->marked_enc == 0U && ctx->mute_left != 0U ? 1U : 0U;
-    ctx->mute_left = ctx->mute_left != 0U ? (uint8_t)(ctx->mute_left - 1U) : 0U;
+    if (ctx->is_enc != 0U || ctx->mute_left != 0U) {
+        ctx->group_muted += ctx->is_enc == 0U && value != NULL ? 1U : 0U;
+        ctx->mute_left = ctx->mute_left != 0U ? (uint8_t)(ctx->mute_left - 1U) : 0U;
+        ctx->unheard = 1U;
+        return;
+    }
     if (value == NULL) {
         return;
     }
+    if (ctx->unheard != 0U) {
+        ctx->unheard = 0U;
+        mbe_file_start_speech(state);
+    }
     const sdrtrunk_codec codec = sdrtrunk_json_codec_of(ctx->protocol, len);
     if (codec == SDRTRUNK_CODEC_IMBE_7100) {
-        ctx->provoice_frames++;
-        ctx->provoice_muted += group_muted;
-        provoice_str_to_decode(opts, state, value, muted);
+        provoice_str_to_decode(opts, state, value);
         return;
     }
-    ctx->ysf_voice = 1U;
     s_sdrtrunk_ysf_frame = 1;
     if (codec == SDRTRUNK_CODEC_IMBE_7200) {
-        (void)imbe_str_to_decode(opts, state, value, NULL, 0U, muted, 0U);
+        (void)imbe_str_to_decode(opts, state, value, NULL, 0U, 0U, 0U);
     } else {
-        (void)ambe2_str_to_decode(opts, state, value, NULL, 0U, 0U, 0U, NULL, muted, 0U);
+        (void)ambe2_str_to_decode(opts, state, value, NULL, 0U, 0U, 0U, NULL, 0U, 0U);
     }
     s_sdrtrunk_ysf_frame = 0;
 }
@@ -4023,14 +4011,10 @@ sdrtrunk_json_handle_hex(dsd_opts* opts, dsd_state* state, const char* value, si
     if (ctx->protocol < 1) {
         return;
     }
-    if (ctx->protocol == SDRTRUNK_NUMBER_PROVOICE && ctx->standard == 0U) {
-        ctx->provoice_refused = 1U; /* said once the file has played (sdrtrunk_json_note_provoice()) */
-        return;
-    }
     /* A malformed frame (a value that is no frame's, a missing one, an array, an object) is a lost one: it plays
        nothing, but it keeps its place in the frame count and the keystream, so the frames after it decrypt with their
        own bits. */
-    if (!sdrtrunk_json_frame_plays(ctx->protocol, ctx->standard, value, len)) {
+    if (!sdrtrunk_json_frame_plays(ctx->protocol, value, len)) {
         LOG_WARN("Skipping malformed SDRTrunk MBE voice frame\n");
         value = NULL;
     } else {
@@ -4173,7 +4157,7 @@ sdrtrunk_json_publish_unkeyed(dsd_state* state, sdrtrunk_json_context* ctx) {
     if (ctx->protocol == SDRTRUNK_NUMBER_YSF) {
         observation.kind = DSD_CALL_KIND_VOICE;
         observation.identity_unread = 1U;
-        observation.replay |= ctx->ysf_voice != 0U ? DSD_CALL_REPLAY_VOICE : 0U;
+        observation.replay |= ctx->frames_played != 0U ? DSD_CALL_REPLAY_VOICE : 0U;
         DSD_MEMCPY(observation.source_text, ctx->source_text, sizeof(observation.source_text));
         DSD_MEMCPY(observation.target_text, ctx->target_text, sizeof(observation.target_text));
     } else {
@@ -4194,8 +4178,8 @@ sdrtrunk_json_publish_unkeyed(dsd_state* state, sdrtrunk_json_context* ctx) {
         sdrtrunk_json_call_opened(state, ctx);
     }
     const dsd_call_crypto_update crypto = {
-        .classification = ctx->marked_enc != 0U ? DSD_CALL_CRYPTO_ENCRYPTED : DSD_CALL_CRYPTO_CLEAR,
-        .audio_permitted = (uint8_t)(ctx->marked_enc == 0U),
+        .classification = ctx->is_enc != 0U ? DSD_CALL_CRYPTO_ENCRYPTED : DSD_CALL_CRYPTO_CLEAR,
+        .audio_permitted = (uint8_t)(ctx->is_enc == 0U),
     };
     (void)dsd_call_state_update_crypto(state, 0U, state->synctype, &crypto);
 }
@@ -4439,6 +4423,8 @@ typedef enum {
     SDRTRUNK_SHAPE_TEXT = 0, /* a String the reader passes over (a system's or site's name): any JSON string */
     SDRTRUNK_SHAPE_WORD,     /* a String the reader reads (a protocol, call type, ID, MI) or a member's name: as the
                                 writer writes it, with no escape */
+    SDRTRUNK_SHAPE_PARTY,    /* a "from" or "to": a WORD, but in a YSF record, where it is a callsign of any printable
+                                ASCII, with the writer's escapes of a quote and a backslash */
     SDRTRUNK_SHAPE_PROTOCOL, /* the record's protocol: a WORD, which says whether its frames' tags are NXDN's */
     SDRTRUNK_SHAPE_TAG,      /* a frame's tag: free text as TEXT, but in an NXDN record with no escape when it names
                                 a SACCH place the reader reads (sdrtrunk_shape_tag()) */
@@ -4477,8 +4463,8 @@ static const sdrtrunk_shape_member k_sdrtrunk_record_members[] = {
     {"protocol", SDRTRUNK_SHAPE_PROTOCOL, SDRTRUNK_SHAPE_ANY},
     {"version", SDRTRUNK_SHAPE_UINT16, SDRTRUNK_SHAPE_CURRENT},
     {"call_type", SDRTRUNK_SHAPE_WORD, SDRTRUNK_SHAPE_ANY},
-    {"from", SDRTRUNK_SHAPE_WORD, SDRTRUNK_SHAPE_ANY},
-    {"to", SDRTRUNK_SHAPE_WORD, SDRTRUNK_SHAPE_ANY},
+    {"from", SDRTRUNK_SHAPE_PARTY, SDRTRUNK_SHAPE_ANY},
+    {"to", SDRTRUNK_SHAPE_PARTY, SDRTRUNK_SHAPE_ANY},
     {"encrypted", SDRTRUNK_SHAPE_BOOLEAN, SDRTRUNK_SHAPE_ANY},
     {"system", SDRTRUNK_SHAPE_TEXT, SDRTRUNK_SHAPE_LOCATION},
     {"site", SDRTRUNK_SHAPE_TEXT, SDRTRUNK_SHAPE_LOCATION},
@@ -4505,7 +4491,7 @@ enum {
 };
 
 /* The shape check's place in the text (from its start, @c text), where it next looks at the exit flag (@c poll_at, an
-   offset), and whether Stop ended it; whether the record is NXDN's (@c nxdn) or ProVoice's (@c provoice), whether its
+   offset), and whether Stop ended it; whether the record is NXDN's (@c nxdn), ProVoice's or YSF's, whether its
    "encrypted" was read (@c enc_known), and for the string read last, how far it is a SACCH place (@c tag_at,
    sdrtrunk_shape_tag_place_next()) and whether it held an escape (@c tag_escaped), both kept only for a tag. */
 typedef struct {
@@ -4517,6 +4503,7 @@ typedef struct {
     uint8_t tag_at;
     uint8_t tag_escaped;
     uint8_t provoice;
+    uint8_t ysf;
     uint8_t enc_known;
 } sdrtrunk_shape_scan;
 
@@ -4593,10 +4580,11 @@ sdrtrunk_shape_escape_len(const char* p) {
     return 6;
 }
 
-/* The length of the character at @p p in a quoted string of @p type (SDRTRUNK_SHAPE_TEXT, _WORD, _TAG or _HEX), an
-   escape or a UTF-8 character whole; 0 when the writer writes no such character there: a raw control character or the
-   text's end (the writer escapes both), a byte that starts no well-formed UTF-8 character, an escape outside free
-   text (TEXT, TAG) or one JSON has not, or in a frame's bits anything but a hex digit. */
+/* The length of the character at @p p in a quoted string of @p type (SDRTRUNK_SHAPE_TEXT, _WORD, _PARTY, _TAG or
+   _HEX), an escape or a UTF-8 character whole; 0 when the writer writes no such character there: a raw control
+   character or the text's end (the writer escapes both), a byte that starts no well-formed UTF-8 character, an escape
+   outside free text (TEXT, TAG; PARTY, a YSF call's "from" or "to", has \" and \\ alone) or one JSON has not, or in a
+   frame's bits anything but a hex digit. */
 static size_t
 sdrtrunk_shape_char_len(const char* p, uint8_t type) {
     const unsigned char c = (unsigned char)*p;
@@ -4605,6 +4593,9 @@ sdrtrunk_shape_char_len(const char* p, uint8_t type) {
     }
     if (type == SDRTRUNK_SHAPE_HEX) {
         return dsd_hex_nibble_value(c) >= 0 ? 1U : 0U;
+    }
+    if (c == '\\' && type == SDRTRUNK_SHAPE_PARTY) {
+        return p[1] == '"' || p[1] == '\\' ? 2U : 0U;
     }
     if (c == '\\') {
         return type == SDRTRUNK_SHAPE_TEXT || type == SDRTRUNK_SHAPE_TAG ? sdrtrunk_shape_escape_len(p) : 0U;
@@ -4797,8 +4788,8 @@ sdrtrunk_shape_member_next(sdrtrunk_shape_scan* scan, sdrtrunk_shape_level* leve
 
 static int sdrtrunk_shape_frames(sdrtrunk_shape_scan* scan, uint8_t current);
 
-/* The record's protocol next, a WORD: whether it is NXDN's or ProVoice's noted in @p scan, as the reader reads it
-   (sdrtrunk_json_protocol_of()). */
+/* The record's protocol next, a WORD: whether it is NXDN's, ProVoice's or YSF's noted in @p scan, as the reader reads
+   it (sdrtrunk_json_protocol_of()). */
 static int
 sdrtrunk_shape_protocol(sdrtrunk_shape_scan* scan) {
     const char* text = NULL;
@@ -4809,6 +4800,7 @@ sdrtrunk_shape_protocol(sdrtrunk_shape_scan* scan) {
     const dsd_sdrtrunk_proto_id id = sdrtrunk_json_protocol_of(text, len);
     scan->nxdn = id == DSD_SDRTRUNK_PROTO_NXDN ? 1U : 0U;
     scan->provoice = id == DSD_SDRTRUNK_PROTO_PROVOICE ? 1U : 0U;
+    scan->ysf = id == DSD_SDRTRUNK_PROTO_YSF ? 1U : 0U;
     return 1;
 }
 
@@ -4832,6 +4824,9 @@ sdrtrunk_shape_value(sdrtrunk_shape_scan* scan, uint8_t type, uint8_t current) {
         case SDRTRUNK_SHAPE_TEXT:
         case SDRTRUNK_SHAPE_WORD:
         case SDRTRUNK_SHAPE_HEX: return sdrtrunk_shape_string(scan, type, &text, &len);
+        case SDRTRUNK_SHAPE_PARTY:
+            return sdrtrunk_shape_string(scan, scan->ysf != 0U ? SDRTRUNK_SHAPE_PARTY : SDRTRUNK_SHAPE_WORD, &text,
+                                         &len);
         case SDRTRUNK_SHAPE_PROTOCOL: return sdrtrunk_shape_protocol(scan);
         case SDRTRUNK_SHAPE_TAG: return sdrtrunk_shape_tag(scan);
         case SDRTRUNK_SHAPE_UINT8:
@@ -4898,7 +4893,7 @@ enum { SDRTRUNK_JSON_STOPPED = -1, SDRTRUNK_JSON_NONSTANDARD = 0, SDRTRUNK_JSON_
    last look (sdrtrunk_shape_stopped()): SDRTRUNK_JSON_STOPPED when Stop came during it. */
 static int
 sdrtrunk_json_shape(const char* text, size_t size) {
-    sdrtrunk_shape_scan scan = {text, text, 0U, 0, 0U, 0U, 0U, 0U, 0U};
+    sdrtrunk_shape_scan scan = {text, text, 0U, 0, 0U, 0U, 0U, 0U, 0U, 0U};
     sdrtrunk_shape_level record = {k_sdrtrunk_record_members, SDRTRUNK_SHAPE_RECORD_MEMBERS, 0U, -1, 0U};
     const int whole = !sdrtrunk_shape_stopped(&scan, text, 0U) && sdrtrunk_shape_object(&scan, &record)
                       && sdrtrunk_shape_space(&scan) && scan.p == text + size;
@@ -5062,14 +5057,13 @@ sdrtrunk_json_read_outcome(sdrtrunk_read_status st, const char* name) {
 
 /* The check pass (issue #1037 part 2): the export's members, from its start, through the same member reader as the
    walk with a protocol of its own, until the first "hex" whose value is a frame the walk plays (its key's offset and
-   the protocol it is read under) or the end of the text; @p standard, whether the file is in SDRTrunk's own shape, as
-   for the walk. It writes nothing (not the text, a context, opts or state),
+   the protocol it is read under) or the end of the text. It writes nothing (not the text, a context, opts or state),
    runs no handler and prints nothing. It looks at Stop after each member read (the check hook first, with the offset
    reached, or with the text's size at its end), the eligible member's and the last included: each read can pass a whole
    skipped container, separator run or string. */
 static dsd_sdrtrunk_check_result
-sdrtrunk_json_check(char* text, size_t size, int standard) {
-    dsd_sdrtrunk_check_result result = {DSD_SDRTRUNK_CHECK_NO_CONTENT, -1, DSD_SDRTRUNK_PROTO_NONE, 0U};
+sdrtrunk_json_check(char* text, size_t size) {
+    dsd_sdrtrunk_check_result result = {DSD_SDRTRUNK_CHECK_NO_CONTENT, -1, DSD_SDRTRUNK_PROTO_NONE};
     sdrtrunk_json_cursor cursor;
     sdrtrunk_json_cursor_init(&cursor, text);
     dsd_sdrtrunk_proto_id protocol = DSD_SDRTRUNK_PROTO_NONE;
@@ -5089,41 +5083,81 @@ sdrtrunk_json_check(char* text, size_t size, int standard) {
         if (m.kind == SDRTRUNK_MEMBER_PROTOCOL && m.value != NULL) {
             const dsd_sdrtrunk_proto_id named = sdrtrunk_json_protocol_of(m.value, m.value_len);
             protocol = named != DSD_SDRTRUNK_PROTO_NONE ? named : protocol;
-        } else if (m.kind == SDRTRUNK_MEMBER_HEX) {
-            const int number = sdrtrunk_json_protocol_number(protocol);
-            if (sdrtrunk_json_frame_plays(number, standard, m.value, m.value_len)) {
-                result.status = DSD_SDRTRUNK_CHECK_ELIGIBLE;
-                result.offset = m.offset;
-                result.protocol = protocol;
-                return result;
-            }
-            if (protocol == DSD_SDRTRUNK_PROTO_PROVOICE && !standard) {
-                result.provoice_refused = 1U;
-            }
+        } else if (m.kind == SDRTRUNK_MEMBER_HEX
+                   && sdrtrunk_json_frame_plays(sdrtrunk_json_protocol_number(protocol), m.value, m.value_len)) {
+            result.status = DSD_SDRTRUNK_CHECK_ELIGIBLE;
+            result.offset = m.offset;
+            result.protocol = protocol;
+            return result;
         }
     }
 }
 
 dsd_sdrtrunk_check_result
 dsd_sdrtrunk_json_check_text(char* text, size_t size) {
-    return sdrtrunk_json_check(text, size, sdrtrunk_json_shape(text, size) == SDRTRUNK_JSON_STANDARD);
+    return sdrtrunk_json_check(text, size);
 }
 
-/* What the log says once of a played file's ProVoice frames that were not heard: a record passed over in a file of
-   another shape, and speech muted in a call not marked encrypted. An encrypted call's own row says it is. */
-static void
-sdrtrunk_json_note_provoice(const sdrtrunk_json_context* ctx, const char* name) {
+/* sdrtrunk_json_judge()'s verdict on a file that names ProVoice or YSF and is not in SDRTrunk's shape. */
+enum { SDRTRUNK_JSON_REFUSED = 2 };
+
+/* The file's verdict before its check pass: sdrtrunk_json_shape()'s, but SDRTRUNK_JSON_REFUSED for a NONSTANDARD file
+   any record of which names ProVoice or YSF. SDRTrunk writes one call a file, so none of its own is one. In another
+   shape a ProVoice frame may come before the mark that mutes it, and a member ahead of its record's protocol is read
+   as the last record's: refused whole, so neither shares a file with another record. A file of other protocols keeps
+   its verdict. Reads as the walk does (the same member reader) and writes nothing; Stop is looked at after each
+   member. */
+static int
+sdrtrunk_json_judge(char* text, size_t size) {
+    int verdict = sdrtrunk_json_shape(text, size);
+    if (verdict != SDRTRUNK_JSON_NONSTANDARD) {
+        return verdict;
+    }
+    sdrtrunk_json_cursor cursor;
+    sdrtrunk_json_cursor_init(&cursor, text);
+    int protocol = -1;
+    sdrtrunk_json_member m;
+    while (verdict == SDRTRUNK_JSON_NONSTANDARD && sdrtrunk_json_next_member(&cursor, protocol, 0, &m)) {
+        if (dsd_exitflag_load() == 1) {
+            verdict = SDRTRUNK_JSON_STOPPED;
+        } else if (m.kind == SDRTRUNK_MEMBER_PROTOCOL && m.value != NULL) {
+            const dsd_sdrtrunk_proto_id named = sdrtrunk_json_protocol_of(m.value, m.value_len);
+            protocol = named != DSD_SDRTRUNK_PROTO_NONE ? sdrtrunk_json_protocol_number(named) : protocol;
+            if (named == DSD_SDRTRUNK_PROTO_PROVOICE || named == DSD_SDRTRUNK_PROTO_YSF) {
+                verdict = SDRTRUNK_JSON_REFUSED;
+            }
+        }
+    }
+    return verdict;
+}
+
+/* The outcome of a file that does not commit, logged (a Stop silently). */
+static dsd_mbe_file_outcome
+sdrtrunk_json_refusal_outcome(int shape, dsd_sdrtrunk_check_status check, const char* name) {
     char buf[1100];
     const char* label = sdrtrunk_json_label(name, buf, sizeof buf);
-    if (ctx->provoice_refused != 0U) {
-        LOG_WARN(
-            "%s: its ProVoice frames are not played: the file is not in the shape SDRTrunk writes, so whether they "
-            "are encrypted is not known\n",
+    if (shape == SDRTRUNK_JSON_REFUSED) {
+        LOG_ERROR(
+            "%s names a ProVoice or YSF call but is not in the shape SDRTrunk writes (one call record, its members "
+            "in SDRTrunk's order, \"encrypted\" before a ProVoice call's frames): not played\n",
             label);
+    } else if (check == DSD_SDRTRUNK_CHECK_STOPPED) {
+        return DSD_MBE_FILE_STOPPED;
+    } else {
+        LOG_ERROR("%s holds no voice frame this reader plays: not played\n", label);
     }
-    if (ctx->provoice_muted != 0U) {
-        LOG_WARN("%s: %llu of %llu ProVoice frames are in messages marked encrypted and are muted\n", label,
-                 (unsigned long long)ctx->provoice_muted, (unsigned long long)ctx->provoice_frames);
+    return DSD_MBE_FILE_NO_CONTENT;
+}
+
+/* How many frames of a ProVoice call not marked encrypted were muted, said once for the file. An encrypted call's own
+   row says it is. */
+static void
+sdrtrunk_json_note_muted(const sdrtrunk_json_context* ctx, const char* name) {
+    if (ctx->group_muted != 0U) {
+        char buf[1100];
+        LOG_WARN("%s: %llu of %llu ProVoice frames are in messages marked encrypted and are muted\n",
+                 sdrtrunk_json_label(name, buf, sizeof buf), (unsigned long long)ctx->group_muted,
+                 (unsigned long long)ctx->frames_played);
     }
 }
 
@@ -5149,10 +5183,7 @@ dsd_mbe_file_end_replayed_call(dsd_opts* opts, dsd_state* state) {
     state->lastsynctype = DSD_SYNC_NONE;
     // A file is a reception of its own: its first frame starts from a fresh speech decoder, clear high-pass state
     // (issue #653) and the start gain (issue #518).
-    if (state->cur_mp != NULL && state->prev_mp != NULL && state->prev_mp_enhanced != NULL) {
-        mbe_initMbeParms(state->cur_mp, state->prev_mp, state->prev_mp_enhanced);
-    }
-    dsd_voice_hpf_reset(state, -1);
+    mbe_file_start_speech(state);
     dsd_voice_level_reset(state, -1);
 }
 
@@ -5196,7 +5227,6 @@ sdrtrunk_json_walk(dsd_opts* opts, dsd_state* state, char* text, size_t size, in
     dsd_mbe_playlist_begin_file(list);
     sdrtrunk_json_context ctx;
     sdrtrunk_json_context_init(&ctx);
-    ctx.standard = shape == SDRTRUNK_JSON_STANDARD ? 1U : 0U;
     sdrtrunk_json_reset_event_state(state);
     sdrtrunk_json_reset_crypto_state(state);
     dsd_event_sync_slot(opts, state, 0);
@@ -5241,7 +5271,7 @@ sdrtrunk_json_walk(dsd_opts* opts, dsd_state* state, char* text, size_t size, in
         closeMbeOutFile(opts, state);
     }
     DSD_FPRINTF(stderr, "\n");
-    sdrtrunk_json_note_provoice(&ctx, name);
+    sdrtrunk_json_note_muted(&ctx, name);
 
     result->frames_played = ctx.frames_played;
     result->first_offset = ctx.first_offset;
@@ -5274,24 +5304,13 @@ dsd_sdrtrunk_json_play(dsd_opts* opts, dsd_state* state, FILE* f, const char* na
        during either leaves the call and the recordings as they were, the earlier file's included, and a Stop part-way
        through the playback leaves the verdict on the whole file. Only then does the earlier file end
        (dsd_mbe_file_end_replayed_call()). */
-    const int shape = sdrtrunk_json_shape(text, size);
-    const dsd_sdrtrunk_check_result check =
-        shape == SDRTRUNK_JSON_STOPPED
-            ? (dsd_sdrtrunk_check_result){DSD_SDRTRUNK_CHECK_STOPPED, -1, DSD_SDRTRUNK_PROTO_NONE, 0U}
-            : sdrtrunk_json_check(text, size, shape == SDRTRUNK_JSON_STANDARD);
+    const int shape = sdrtrunk_json_judge(text, size);
+    dsd_sdrtrunk_check_result check = {DSD_SDRTRUNK_CHECK_STOPPED, -1, DSD_SDRTRUNK_PROTO_NONE};
+    if (shape == SDRTRUNK_JSON_STANDARD || shape == SDRTRUNK_JSON_NONSTANDARD) {
+        check = sdrtrunk_json_check(text, size);
+    }
     if (check.status != DSD_SDRTRUNK_CHECK_ELIGIBLE) {
-        if (check.status == DSD_SDRTRUNK_CHECK_NO_CONTENT) {
-            char buf[1100];
-            const char* label = sdrtrunk_json_label(name, buf, sizeof buf);
-            if (check.provoice_refused != 0U) {
-                LOG_ERROR("%s is a ProVoice call not in the shape SDRTrunk writes, so whether it is encrypted is not "
-                          "known: not played\n",
-                          label);
-            } else {
-                LOG_ERROR("%s holds no voice frame this reader plays: not played\n", label);
-            }
-        }
-        result.outcome = check.status == DSD_SDRTRUNK_CHECK_STOPPED ? DSD_MBE_FILE_STOPPED : DSD_MBE_FILE_NO_CONTENT;
+        result.outcome = sdrtrunk_json_refusal_outcome(shape, check.status, name);
         free(text);
         return result;
     }

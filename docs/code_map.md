@@ -3114,35 +3114,43 @@ suite runs under this compiler.
   `event_time` after its start sync, so a stamp an earlier file staged with no call to commit it never files this
   file's call (`test_playback_seeded_stamp_is_not_the_calls`; an export of a protocol the reader does not play no
   longer stages one, `test_playback_next_file_takes_no_earlier_stamp`).
-  ProVoice and YSF go through no key code (`sdrtrunk_json_unkeyed()`): not the forced algorithms, the key map, the
-  `encryption_*` handlers or a keystream (`sdrtrunk_apply_keystream()` takes none). `encrypted` (`marked_enc`) mutes
-  the whole call. In a ProVoice call an `encryption_*` member mutes its group, that frame and the three after it, lost
-  ones counted (`sdrtrunk_json_mark_group()`, `mute_left`), since SDRTrunk writes a message's vector on the first of
-  its four frames. It writes one whenever 18 of message bits 64-127 differ from 0x69 repeated, which on a standard
-  system holds the second half of the vector field and then the link ID and other changing bits, so clear messages get
-  one too (18 of the 42 of `provoice.iq`). `sdrtrunk_json_provoice_field_is_clear()` tells them by the first 32 bits,
-  part of the vector on standard and Extended Addressing systems alike: 16 hex digits with fewer than 8 of those bits
-  off 0x69696969 (0 to 3 on air) are no mark. A random vector falls under that 0.105 % of the time (a decided limit: a
+  A file any record of which names ProVoice or YSF plays only in SDRTrunk's shape: `sdrtrunk_json_judge()` takes the
+  shape check's verdict and, for a NONSTANDARD file alone, reads the members as the walk does for those two names;
+  found, the file is `SDRTRUNK_JSON_REFUSED`, before the check pass, the playlist's readiness and the commit, so
+  nothing of it plays, opens or is published. Neither protocol therefore shares a file with another record, `protocol`
+  comes before every member they read, and a ProVoice call's `encrypted` (which its shape requires, `enc_known`)
+  before its frames. A file of other protocols keeps its verdict. They go through no key code
+  (`sdrtrunk_json_unkeyed()`): not the forced algorithms, the key map, the `encryption_*` handlers or a keystream
+  (`sdrtrunk_apply_keystream()` takes none). `encrypted` (`is_enc`) mutes the whole call. In a ProVoice call an
+  `encryption_*` member mutes its message, that frame and the three after it, lost ones counted
+  (`sdrtrunk_json_mark_group()`, `mute_left`), since SDRTrunk writes a message's vector on the first of its four
+  frames. It writes one whenever 18 of message bits 64-127 differ from 0x69 repeated, which on a standard system holds
+  the second half of the vector field and then the link ID and other changing bits, so clear messages get one too (18
+  of the 42 of `provoice.iq`). `sdrtrunk_json_provoice_field_is_clear()` tells them by the first 32 bits, part of the
+  vector on standard and Extended Addressing systems alike: 16 hex digits with fewer than 8 of those bits off
+  0x69696969 (0 to 3 on air) are no mark. A random vector falls under that 0.105 % of the time (a decided limit: a
   short encrypted call SDRTrunk did not mark can pass one message in about a thousand). Any other value, an algorithm
-  and a key ID mark the group. The walk says how many frames were muted in a call not marked `encrypted`
-  (`sdrtrunk_json_note_provoice()`). In a YSF call, which has no encryption, such a member mutes the rest of the call.
-  A muted frame is decoded and runs the voice chain as undecodable, and reaches no output
-  (`sdrtrunk_json_decode_unkeyed_hex()`). So that a ProVoice frame never plays before the mark that mutes it, its file
-  must be in SDRTrunk's shape, `encrypted` ahead of the frames included; else the check pass refuses it
-  (`dsd_sdrtrunk_check_result::provoice_refused`), and in a file that plays for another record's frames they are
-  passed over. `sdrtrunk_json_publish_unkeyed()` publishes both with `dsd_call_observation::replay`: ProVoice under
-  its numeric IDs with the service options of a digital group or individual call, and `DSD_CALL_REPLAY_PLAYED` keeps
-  the EDACS row builders (`watchdog_event_current_apply_edacs()`, `watchdog_event_current_build_event_edacs()`) from
-  writing a site, an LCN or an AFS the file does not name; YSF under `from` and `to` as text, with no numeric ID,
-  plain voice kind and `identity_unread`, so it is never exported, and with `DSD_CALL_REPLAY_VOICE` once a voice frame
-  of it played, which keeps its row whoever it names (`watchdog_event_staged_epoch_vouches()`; a live call's rule is
-  unchanged). Tests: `CORE_SDRTRUNK_PROVOICE_YSF`, and the recordings, rows and exports in `CORE_WAV_JOURNAL`
-  (`test_playback_provoice_call`, `test_playback_ysf_call`, `test_playback_anonymous_ysf_then_a_call`).
+  and a key ID mark the message. The walk says how many frames were muted in a call not marked `encrypted`
+  (`sdrtrunk_json_note_muted()`). In a YSF call, which has no encryption, such a member mutes the rest of the call.
+  Invariant: a muted frame is not decoded (`sdrtrunk_json_decode_unkeyed_hex()`), so no speech decoder, filter or gain
+  state holds anything of it, and the next frame heard starts a fresh speech decoder and high-pass
+  (`mbe_file_start_speech()`, as a file's first does); `CORE_SDRTRUNK_PROVOICE_YSF`
+  `test_muted_frames_shape_no_speech` compares the samples. `sdrtrunk_json_publish_unkeyed()` publishes both with
+  `dsd_call_observation::replay`: ProVoice under its numeric IDs with the service options of a digital group or
+  individual call, and `DSD_CALL_REPLAY_PLAYED` keeps the EDACS row builders (`watchdog_event_current_apply_edacs()`,
+  `watchdog_event_current_build_event_edacs()`) from writing a site, an LCN or an AFS the file does not name; YSF
+  under `from` and `to` as text (`sdrtrunk_json_copy_text()`, which decodes the writer's `\"` and `\\`, the two
+  escapes the shape allows there), with no numeric ID, plain voice kind and `identity_unread`, so it is never
+  exported, and with `DSD_CALL_REPLAY_VOICE` once a voice frame of it played, which keeps its row whoever it names
+  (`watchdog_event_staged_epoch_vouches()`; a live call's rule is unchanged). A call marked encrypted has `ENC; ` in
+  its event line. Tests: `CORE_SDRTRUNK_PROVOICE_YSF`, and the recordings, rows and exports in `CORE_WAV_JOURNAL`
+  (`test_playback_provoice_call`, `test_playback_ysf_call`, `test_playback_anonymous_ysf_then_a_call`,
+  `test_playback_refused_file_between_calls`).
   The check pass and the commit (issue #1037 part 2): after the read and the shape check, `sdrtrunk_json_check()` runs
   the member reader from the text's start with a protocol of its own, writing nothing (not the text, a context, opts or
   state), running no handler and printing nothing, until the first `hex` whose value is a frame the walk plays
-  (`sdrtrunk_json_frame_plays()`: `sdrtrunk_json_frame_is_valid()` under a protocol the reader knows, and for ProVoice a
-  file in SDRTrunk's shape), or the end of the text. It
+  (`sdrtrunk_json_frame_plays()`: `sdrtrunk_json_frame_is_valid()` under a protocol the reader knows), or the end of the
+  text. It
   looks at the exit flag after each member read, the eligible one and the last included (the check hook
   `dsd_sdrtrunk_test_set_check_hook()` first); one read can pass a whole skipped container, a long separator run or a
   long string, so its Stop bound is one member (a decided limit). An export with no such frame is refused with one log
@@ -3170,9 +3178,10 @@ suite runs under this compiler.
   `writeCallSequence()` writes one `MBECallSequence` with Jackson's default pretty printer and no root name. The check
   is a small recursive reader with one `sdrtrunk_shape_level` per object (the members read so far, as bits, the last
   one in the writer's order, and whether a member named the current layout) over two fixed tables:
-  `k_sdrtrunk_record_members` (`MBECallSequence`'s `@JsonPropertyOrder`: `protocol` (a word that notes an NXDN or
-  ProVoice record, `sdrtrunk_shape_protocol()`), `version` uint16, `call_type`,
-  `from`, `to` words, `encrypted` boolean, `system`, `site` text, `frames` array) and `k_sdrtrunk_frame_members`
+  `k_sdrtrunk_record_members` (`MBECallSequence`'s `@JsonPropertyOrder`: `protocol` (a word that notes an NXDN,
+  ProVoice or YSF record, `sdrtrunk_shape_protocol()`), `version` uint16, `call_type` word,
+  `from`, `to` parties (words, but with `\"` and `\\` in a YSF record),
+  `encrypted` boolean, `system`, `site` text, `frames` array) and `k_sdrtrunk_frame_members`
   (`VoiceFrame`'s: `tag` tag, `encryption_algorithm` uint8, `encryption_key_id` uint16, `encryption_mi` word, `time`
   int64, `hex` hex string). A file is STANDARD when it is exactly one record object with only white space after it (to
   the buffer's end, so a NUL inside the text is not an end), each member is one of its table's, at most once, in one
@@ -3210,7 +3219,8 @@ suite runs under this compiler.
   `src/core/file/sdrtrunk_test_support.h`). A STANDARD file is recorded and exported as its policies allow, a Stop
   part-way included: its call is complete before any audio, and the policy does not change while a file is read (the
   commands the reader takes between frames, issue #1093, are app-control's playback list, which holds no policy, key,
-  mode, input or recording command), so the row's own record and stream verdicts judge all its audio. Any other file (NONSTANDARD) plays, makes its history rows, and writes the static WAV and MBE captures, but
+  mode, input or recording command), so the row's own record and stream verdicts judge all its audio. Any other file
+  (NONSTANDARD) that is not refused (above) plays, makes its history rows, and writes the static WAV and MBE captures, but
   `s_sdrtrunk_per_call_off` keeps every frame out of the per-call segment (`run_decode_audio_output_path()`, one compare
   a frame), so the segment stays empty and its close discards it as any empty one: nothing is marked, so nothing can
   reach the next file's recording (`CORE_WAV_JOURNAL` `test_playback_empty_file_leaves_the_next_recording`). One line a

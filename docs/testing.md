@@ -2966,7 +2966,11 @@ checked against the parameters JMBE corrects it to and, for the fixtures, the li
 tables say how each was made); muted calls and groups counted on the speaker, `-w`, `-P` and `-d` one at a time, with
 loaded keys and forced algorithms changing no sample or record; which vectors mute (7 and 8 bits off the clear field,
 malformed ones, and the whole export of the clear `provoice` fixture with its 18 vectors, every frame of which plays);
-the identity and history line of each; and the refused files.
+that other content in the muted frames changes no sample after them, damaged frames included (each run seeds
+mbelib-neo's comfort noise, `mbe_setThreadRngSeed()`); the identity and history line of each; and the refused files,
+among them every kind of file that names either protocol outside SDRTrunk's shape: no frame, capture, row or readiness
+call, the earlier call untouched. Capture folders are compared by the sorted sums of their files, since the names are
+random and a folder's order is the platform's.
 `ENGINE_EXIT_AUTOSAVE`
 plays playlists through the engine (exit code, autosave, frames in a frame log, the log tap's diagnostic naming its file
 in the same line); where

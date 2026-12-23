@@ -20,6 +20,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/log.h>
+#include <mbelib-neo/mbelib.h>
 #include <sndfile.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -72,10 +73,16 @@ typedef struct {
 /* The last line the run logged that names the played file. */
 static char g_last_log[512];
 
+/* Set: the walk's malformed-frame warning raises Stop, as an operator's would come between two members. */
+static int g_stop_at_malformed;
+
 static void
 log_tap(dsd_neo_log_level_t level, const char* text, void* ctx) {
     (void)level;
     (void)ctx;
+    if (g_stop_at_malformed && text != NULL && strstr(text, "Skipping malformed") != NULL) {
+        dsd_exitflag_store(1);
+    }
     if (text != NULL && strstr(text, "SDRTrunk MBE file") != NULL) {
         DSD_SNPRINTF(g_last_log, sizeof g_last_log, "%s", text);
     }
@@ -103,6 +110,8 @@ rig_open(play_rig* r) {
     initOpts(r->opts);
     initState(r->state);
     InitAllFecFunction();
+    /* The comfort noise of a frame past repair is the thread's: the same in every run, so runs compare. */
+    mbe_setThreadRngSeed(1U);
     r->opts->playfiles = 1;
     r->opts->audio_out = 0;
     r->opts->audio_out_type = 9;
@@ -120,19 +129,36 @@ rig_close(play_rig* r) {
     dsd_decode_clock_use_system();
 }
 
+/* The run's outputs open when the reader accepts a file (dsd_mbe_play_files_when_ready()): how often it asked. */
+static int g_ready_calls;
+
+static dsd_mbe_play_readiness
+ready_hook(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    (void)state;
+    (void)context;
+    g_ready_calls++;
+    return DSD_MBE_PLAY_PROCEED;
+}
+
 /* Plays @p json on @p r as one file, the earlier file's call left on the slot as the reader finds it. */
-static int
+static void
 rig_play(play_rig* r, const char* json) {
-    FILE* in = tmpfile();
-    if (in == NULL || fputs(json, in) < 0) {
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(path, sizeof path, "dsdneo_pv_ysf_input");
+    FILE* in = fd >= 0 ? dsd_test_fdopen(fd, "w+b") : NULL;
+    const size_t len = strlen(json);
+    if (in == NULL || fwrite(json, 1, len, in) != len || fseek(in, 0L, SEEK_SET) != 0) {
         DSD_FPRINTF(stderr, "rig: input failed\n");
         exit(2);
     }
+    dsd_mbe_play_gate gate = {ready_hook, NULL};
+    g_ready_calls = 0;
     r->opts->mbe_in_f = in;
-    r->result = dsd_sdrtrunk_json_play(r->opts, r->state, in, "call.mbe", DSD_SDRTRUNK_CALLER_DIRECT, NULL);
+    r->result = dsd_sdrtrunk_json_play(r->opts, r->state, in, "call.mbe", DSD_SDRTRUNK_CALLER_DIRECT, &gate);
     r->opts->mbe_in_f = NULL;
     (void)fclose(in);
-    return 0;
+    (void)remove(path);
 }
 
 /* --- Golden vectors --- */
@@ -313,18 +339,24 @@ typedef enum { OUT_SPEAKER = 0, OUT_STATIC_WAV, OUT_CALL_WAV, OUT_MBE, OUT_COUNT
 
 static const char* const k_output_names[OUT_COUNT] = {"speaker", "-w", "-P", "-d"};
 
+enum { CAPTURE_FILES = 16, CAPTURE_KEPT = 16, CAPTURE_RECORD = 13 };
+
 typedef struct {
     const char* dir;
-    long frames;
-    uint32_t sum;           /* of every byte of audio or record, so two runs' content compares */
-    unsigned char last[13]; /* the last capture record read */
+    int frames;
+    uint32_t sum; /* of every byte of audio, or of capture_sum()'s files, so two runs' content compares */
+    int files;    /* capture files read, each with a sum of its own */
+    uint32_t file_sums[CAPTURE_FILES];
+    unsigned char kept[CAPTURE_KEPT][CAPTURE_RECORD]; /* the records of the file read last, in its order */
 } capture_total;
 
-static void
-sum_bytes(capture_total* total, const unsigned char* bytes, size_t n) {
+static uint32_t
+sum_bytes(uint32_t sum, const void* data, size_t n) {
+    const unsigned char* bytes = (const unsigned char*)data;
     for (size_t i = 0; i < n; i++) {
-        total->sum = (total->sum ^ bytes[i]) * 16777619U;
+        sum = (sum ^ bytes[i]) * 16777619U;
     }
+    return sum;
 }
 
 /* One capture file's records: 13 bytes after an .imc header, 8 after an .amb one. */
@@ -339,17 +371,44 @@ count_capture(const char* name, void* user) {
     if (record != 0U && dsd_test_path_join(path, sizeof path, total->dir, name) == 0) {
         f = dsd_fopen_existing_regular_file(path, "rb");
     }
-    if (f != NULL) {
-        unsigned char bytes[13];
-        (void)fread(bytes, 1, 4U, f);
-        while (fread(bytes, 1, record, f) == record) {
-            total->frames++;
-            sum_bytes(total, bytes, record);
-            DSD_MEMCPY(total->last, bytes, record);
+    if (f == NULL) {
+        return 0;
+    }
+    unsigned char bytes[CAPTURE_RECORD];
+    int records = 0;
+    uint32_t sum = sum_bytes(2166136261U, ext, 4U);
+    (void)fread(bytes, 1, 4U, f);
+    while (fread(bytes, 1, record, f) == record) {
+        sum = sum_bytes(sum, bytes, record);
+        if (records < CAPTURE_KEPT) {
+            DSD_MEMCPY(total->kept[records], bytes, record);
         }
-        (void)fclose(f);
+        records++;
+    }
+    (void)fclose(f);
+    total->frames += records;
+    if (total->files < CAPTURE_FILES) {
+        total->file_sums[total->files++] = sum;
     }
     return 0;
+}
+
+static int
+compare_sums(const void* a, const void* b) {
+    const uint32_t x = *(const uint32_t*)a;
+    const uint32_t y = *(const uint32_t*)b;
+    return (x > y) - (x < y);
+}
+
+/* The captures in @p dir. Their names are random and a folder lists its files in an order of its own, so the files'
+   sums are sorted before they make one. */
+static void
+read_captures(const char* dir, capture_total* total) {
+    DSD_MEMSET(total, 0, sizeof *total);
+    total->dir = dir;
+    (void)dsd_dir_list(dir, count_capture, total);
+    qsort(total->file_sums, (size_t)total->files, sizeof total->file_sums[0], compare_sums);
+    total->sum = sum_bytes(2166136261U, total->file_sums, (size_t)total->files * sizeof total->file_sums[0]);
 }
 
 /* Settings a run plays with: none of them may change a ProVoice or YSF call. */
@@ -373,7 +432,8 @@ static capture_total
 play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome* outcome) {
     play_rig r;
     rig_open(&r);
-    capture_total total = {r.dir, 0, 2166136261U, {0}};
+    capture_total total;
+    DSD_MEMSET(&total, 0, sizeof total);
     load_keys(r.state, keys);
     char path[DSD_TEST_PATH_MAX * 2];
     (void)dsd_test_path_join(path, sizeof path, r.dir, out == OUT_SPEAKER ? "speaker.raw" : "voice.wav");
@@ -413,10 +473,10 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
             (void)fclose(f);
         }
         (void)remove(path);
-        total.frames = (long)(n / (160U * sizeof(short)));
-        sum_bytes(&total, bytes, n);
+        total.frames = (int)(n / (160U * sizeof(short)));
+        total.sum = sum_bytes(2166136261U, bytes, n);
     } else if (out == OUT_MBE) {
-        (void)dsd_dir_list(r.dir, count_capture, &total);
+        read_captures(r.dir, &total);
     } else {
         (void)sf_close(r.opts->wav_out_f);
         r.opts->wav_out_f = NULL;
@@ -425,8 +485,8 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
         SNDFILE* f = sf_open(path, SFM_READ, &info);
         static short pcm[1 << 16];
         const sf_count_t n = f != NULL ? sf_read_short(f, pcm, (sf_count_t)(sizeof pcm / sizeof pcm[0])) : 0;
-        total.frames = info.channels > 0 ? (long)(n / info.channels / 160) : 0;
-        sum_bytes(&total, (const unsigned char*)pcm, (size_t)n * sizeof(short));
+        total.frames = info.channels > 0 ? (int)(n / info.channels / 160) : 0;
+        total.sum = sum_bytes(2166136261U, pcm, (size_t)n * sizeof(short));
         if (f != NULL) {
             (void)sf_close(f);
         }
@@ -439,72 +499,45 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
 typedef struct {
     const char* label;
     const char* json;
-    dsd_mbe_file_outcome outcome;
-    long frames; /* the frames that reach each output */
+    int frames; /* the frames that reach each output */
 } mute_case;
 
 static const mute_case k_mute_cases[] = {
-    {"clear call", K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR "," K_PV_CLEAR "]}", DSD_MBE_FILE_PLAYED, 8},
-    {"encrypted call", K_PV_HEAD("GROUP", K_PV_TO, "true") K_PV_FLAGGED "," K_PV_FLAGGED "]}", DSD_MBE_FILE_PLAYED, 0},
+    {"clear call", K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR "," K_PV_CLEAR "]}", 8},
+    {"encrypted call", K_PV_HEAD("GROUP", K_PV_TO, "true") K_PV_FLAGGED "," K_PV_FLAGGED "]}", 0},
     {"encrypted call, first groups unmarked",
-     K_PV_HEAD("GROUP", K_PV_TO, "true") K_PV_CLEAR "," K_PV_CLEAR "," K_PV_FLAGGED "]}", DSD_MBE_FILE_PLAYED, 0},
-    {"flagged middle group", K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR "," K_PV_FLAGGED "," K_PV_CLEAR "]}",
-     DSD_MBE_FILE_PLAYED, 8},
-    {"flagged first group", K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_FLAGGED "," K_PV_CLEAR "]}", DSD_MBE_FILE_PLAYED,
-     4},
+     K_PV_HEAD("GROUP", K_PV_TO, "true") K_PV_CLEAR "," K_PV_CLEAR "," K_PV_FLAGGED "]}", 0},
+    {"flagged middle group", K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR "," K_PV_FLAGGED "," K_PV_CLEAR "]}", 8},
+    {"flagged first group", K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_FLAGGED "," K_PV_CLEAR "]}", 4},
     {"two flagged groups in a row",
-     K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR "," K_PV_FLAGGED "," K_PV_FLAGGED "," K_PV_CLEAR "]}",
-     DSD_MBE_FILE_PLAYED, 8},
+     K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR "," K_PV_FLAGGED "," K_PV_FLAGGED "," K_PV_CLEAR "]}", 8},
     /* A lost frame counts as one of its group's four: the group ends where it was sent to. */
     {"malformed frame in a flagged group",
      K_PV_HEAD("GROUP", K_PV_TO, "false") K_MI(K_PV_FRAME) "," K_HEX(K_PV_SHORT) "," K_PV "," K_PV "," K_PV_CLEAR "]}",
-     DSD_MBE_FILE_PLAYED, 4},
+     4},
     {"malformed frame that marks its group",
-     K_PV_HEAD("GROUP", K_PV_TO, "false") K_MI(K_PV_SHORT) "," K_PV "," K_PV "," K_PV "," K_PV_CLEAR "]}",
-     DSD_MBE_FILE_PLAYED, 4},
+     K_PV_HEAD("GROUP", K_PV_TO, "false") K_MI(K_PV_SHORT) "," K_PV "," K_PV "," K_PV "," K_PV_CLEAR "]}", 4},
     {"malformed frame in a clear group",
-     K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV "," K_HEX(K_PV_SHORT) "," K_PV "," K_PV "]}", DSD_MBE_FILE_PLAYED, 3},
+     K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV "," K_HEX(K_PV_SHORT) "," K_PV "," K_PV "]}", 3},
     /* An algorithm marks the group as the vector does. */
     {"group marked by an algorithm",
      K_PV_HEAD("GROUP", K_PV_TO, "false") "{\"encryption_algorithm\":1,\"hex\":\"" K_PV_FRAME "\"}," K_PV "," K_PV
                                           "," K_PV "," K_PV_CLEAR "]}",
-     DSD_MBE_FILE_PLAYED, 4},
-    {"YSF half rate", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_VD "," K_VD "," K_VD "]}", DSD_MBE_FILE_PLAYED, 3},
-    {"YSF full rate", K_YSF_HEAD("IMBE FULL RATE", "") K_VW "," K_VW "]}", DSD_MBE_FILE_PLAYED, 2},
-    {"YSF of both rates", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_VD "," K_VW "," K_VD "," K_VW "]}", DSD_MBE_FILE_PLAYED,
      4},
-    {"YSF with a malformed frame", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_VD "," K_HEX("87D0") "," K_VD "]}",
-     DSD_MBE_FILE_PLAYED, 2},
+    {"YSF half rate", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_VD "," K_VD "," K_VD "]}", 3},
+    {"YSF full rate", K_YSF_HEAD("IMBE FULL RATE", "") K_VW "," K_VW "]}", 2},
+    {"YSF of both rates", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_VD "," K_VW "," K_VD "," K_VW "]}", 4},
+    {"YSF with a malformed frame", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_VD "," K_HEX("87D0") "," K_VD "]}", 2},
     /* YSF has no encryption: a file that says its call is encrypted is taken at its word. */
     {"YSF marked encrypted",
      "{\"protocol\":\"YSF\",\"version\":2,\"call_type\":\"AMBE+2 HALF RATE\",\"encrypted\":true,\"frames\":[" K_VD
      "," K_VD "]}",
-     DSD_MBE_FILE_PLAYED, 0},
-    {"YSF with a marked frame", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_VD "," K_MI(K_VD_FRAME) "," K_VD "]}",
-     DSD_MBE_FILE_PLAYED, 1},
-    /* A ProVoice call whose encryption is not known before its voice is refused. */
-    {"ProVoice, encrypted after the frames",
-     "{\"protocol\":\"EDACS-PROVOICE-IMBE7100\",\"version\":2,\"call_type\":\"GROUP\",\"frames\":[" K_PV_CLEAR
-     "],\"encrypted\":true}",
-     DSD_MBE_FILE_NO_CONTENT, 0},
-    {"ProVoice, encrypted left out",
-     "{\"protocol\":\"EDACS-PROVOICE-IMBE7100\",\"version\":2,\"call_type\":\"GROUP\",\"frames\":[" K_PV_CLEAR "]}",
-     DSD_MBE_FILE_NO_CONTENT, 0},
-    {"ProVoice, a vector after its hex",
-     K_PV_HEAD("GROUP", K_PV_TO, "false") "{\"hex\":\"" K_PV_FRAME "\",\"encryption_mi\":\"" K_PV_MI "\"}," K_PV_CLEAR
-                                          "]}",
-     DSD_MBE_FILE_NO_CONTENT, 0},
-    {"ProVoice, two records",
-     K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR "]}" K_PV_HEAD("GROUP", K_PV_TO, "true") K_PV_CLEAR "]}",
-     DSD_MBE_FILE_NO_CONTENT, 0},
-    {"ProVoice, a record inside another protocol's file",
-     "{\"protocol\":\"DMR\",\"version\":2,\"encrypted\":false,\"frames\":[{\"hex\":\"3ABF032D9ADEE4CB50\"}]}" K_PV_HEAD(
-         "GROUP", K_PV_TO, "false") K_PV_CLEAR "]}",
-     DSD_MBE_FILE_PLAYED_NONSTANDARD, 1},
+     0},
+    {"YSF with a marked frame", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_VD "," K_MI(K_VD_FRAME) "," K_VD "]}", 1},
 };
 
 /* Each case's frames through the speaker, -w, -P and -d, each alone; and the same audio and records whatever keys are
-   loaded or algorithm is forced. -P takes nothing from a file not in SDRTrunk's shape. */
+   loaded or algorithm is forced. */
 static int
 test_outputs_take_only_clear_frames(void) {
     int rc = 0;
@@ -515,13 +548,9 @@ test_outputs_take_only_clear_frames(void) {
             dsd_mbe_file_outcome outcome = DSD_MBE_FILE_UNOPENED;
             const capture_total plain = play_to(mc->json, (output_kind)out, KEYS_NONE, &outcome);
             DSD_SNPRINTF(tag, sizeof tag, "%s: outcome (%s)", mc->label, k_output_names[out]);
-            rc |= expect_int(tag, outcome, mc->outcome);
+            rc |= expect_int(tag, outcome, DSD_MBE_FILE_PLAYED);
             DSD_SNPRINTF(tag, sizeof tag, "%s: frames on %s", mc->label, k_output_names[out]);
-            const int unrecorded = out == OUT_CALL_WAV && mc->outcome == DSD_MBE_FILE_PLAYED_NONSTANDARD;
-            rc |= expect_int(tag, plain.frames, unrecorded ? 0 : mc->frames);
-            if (mc->outcome != DSD_MBE_FILE_PLAYED) {
-                continue; /* the other protocol's record does take the keys */
-            }
+            rc |= expect_int(tag, plain.frames, mc->frames);
             for (int keys = KEYS_FORCED_RC4; keys < KEYS_COUNT; keys++) {
                 const capture_total keyed = play_to(mc->json, (output_kind)out, (key_setup)keys, NULL);
                 DSD_SNPRINTF(tag, sizeof tag, "%s: keys %d change nothing on %s", mc->label, keys, k_output_names[out]);
@@ -554,7 +583,7 @@ typedef struct {
     const char* label;
     const char* encrypted;
     const char* mark;
-    long frames; /* of the twelve, those each output takes */
+    int frames; /* of the twelve, those each output takes */
 } mark_case;
 
 #define K_VECTOR(value) "\"encryption_mi\":\"" value "\","
@@ -610,7 +639,7 @@ test_which_vector_mutes(void) {
     return rc;
 }
 
-/* The muted frames are the vector's own message's: the records left are those of the other eight. */
+/* The muted frames are the vector's own message's: the records left are the other eight frames', in order. */
 static int
 test_vector_mutes_its_own_frames(void) {
     static char json[4096];
@@ -619,15 +648,83 @@ test_vector_mutes_its_own_frames(void) {
     marked_group_json(json, sizeof json, "false", K_VECTOR("3C5A0FE1B2D47788"));
     DSD_SNPRINTF(r.opts->mbe_out_dir, sizeof r.opts->mbe_out_dir, "%s", r.dir);
     rig_play(&r, json);
-    capture_total total = {r.dir, 0, 0U, {0}};
-    (void)dsd_dir_list(r.dir, count_capture, &total);
-    int rc = expect_int("random vector: eight records", total.frames, 8);
-    char last[GOLDEN_PARAMS];
-    for (size_t i = 0; i < 11U; i++) {
-        DSD_SNPRINTF(last + (2U * i), sizeof last - (2U * i), "%02X", total.last[i + 1U]);
+    capture_total total;
+    read_captures(r.dir, &total);
+    int rc = expect_int("random vector: one capture", total.files, 1);
+    rc |= expect_int("random vector: eight records", total.frames, 8);
+    for (int k = 0; k < 8; k++) {
+        const int frame = k < 4 ? k : k + 4;
+        char tag[96];
+        char got[GOLDEN_PARAMS];
+        for (size_t i = 0; i < 11U; i++) {
+            DSD_SNPRINTF(got + (2U * i), sizeof got - (2U * i), "%02X", total.kept[k][i + 1U]);
+        }
+        DSD_SNPRINTF(tag, sizeof tag, "random vector: record %d is frame %d", k, frame);
+        rc |= expect_str(tag, got, k_golden_provoice[frame].params);
     }
-    rc |= expect_str("random vector: the last record is the last frame's", last, k_golden_provoice[11].params);
     rig_close(&r);
+    return rc;
+}
+
+/* A frame past correction: mbelib-neo repeats the frame before it. */
+#define K_PV_DAMAGED "FFFFE0FFFFFFFFFFFEFFFFFEFFFE00FFFE00FFFFFE"
+
+/* @p before clear frames, a group of four marked ones (@p group: golden frames from there on, or malformed ones when
+   negative), @p damaged damaged frames and @p after clear ones. */
+static void
+resumed_json(char* out, size_t cap, int before, int group, int marked, int damaged, int after) {
+    size_t len = (size_t)DSD_SNPRINTF(out, cap, "%s", K_PV_HEAD("GROUP", "", "false"));
+    const int total = before + marked + damaged + after;
+    for (int i = 0; i < total && len < cap; i++) {
+        const int in_group = i >= before && i < before + marked;
+        const char* hex = k_golden_provoice[i % GOLDEN_COUNT(k_golden_provoice)].hex;
+        if (in_group) {
+            hex = group < 0 ? K_PV_SHORT : k_golden_provoice[(group + i) % GOLDEN_COUNT(k_golden_provoice)].hex;
+        } else if (i >= before + marked && i < before + marked + damaged) {
+            hex = K_PV_DAMAGED;
+        } else if (i >= before + marked) {
+            hex = k_golden_provoice[i - before - marked - damaged].hex;
+        }
+        len += (size_t)DSD_SNPRINTF(out + len, cap - len, "%s{%s\"time\":1700000000000,\"hex\":\"%s\"}",
+                                    i > 0 ? "," : "", in_group && i == before ? K_VECTOR(K_PV_MI) : "", hex);
+    }
+    if (len < cap) {
+        (void)DSD_SNPRINTF(out + len, cap - len, "]}");
+    }
+}
+
+/* Nothing of a muted frame is in the speech after it: with the same frames around them, two groups of different speech,
+   and one of malformed frames, leave the same samples and records on every output, also when the first frame heard
+   again is one the decoder conceals from what came before. And speech resumes as a new file's starts: a marked group
+   ahead of a call leaves the call's own audio as it is without it. */
+static int
+test_muted_frames_shape_no_speech(void) {
+    static const int k_groups[] = {5, 8, -1};
+    static char json[4096];
+    int rc = 0;
+    for (int out = 0; out < OUT_COUNT; out++) {
+        char tag[160];
+        for (int damaged = 0; damaged <= 4; damaged += 4) {
+            for (int before = 0; before <= 4; before += 4) {
+                resumed_json(json, sizeof json, before, 0, 4, damaged, 8);
+                const capture_total first = play_to(json, (output_kind)out, KEYS_NONE, NULL);
+                DSD_SNPRINTF(tag, sizeof tag, "speech after a muted group on %s (%d before, %d damaged)",
+                             k_output_names[out], before, damaged);
+                rc |= expect_int(tag, first.frames, before + damaged + 8);
+                for (size_t g = 0; g < sizeof k_groups / sizeof k_groups[0]; g++) {
+                    resumed_json(json, sizeof json, before, k_groups[g], 4, damaged, 8);
+                    const capture_total other = play_to(json, (output_kind)out, KEYS_NONE, NULL);
+                    rc |= expect_int(tag, other.sum, first.sum);
+                }
+            }
+            resumed_json(json, sizeof json, 0, 0, 4, damaged, 8);
+            const capture_total after = play_to(json, (output_kind)out, KEYS_NONE, NULL);
+            resumed_json(json, sizeof json, 0, 0, 0, damaged, 8);
+            const capture_total alone = play_to(json, (output_kind)out, KEYS_NONE, NULL);
+            DSD_SNPRINTF(tag, sizeof tag, "speech starts afresh on %s (%d damaged)", k_output_names[out], damaged);
+            rc |= expect_int(tag, after.sum, alone.sum);
+        }
+    }
     return rc;
 }
 
@@ -665,27 +762,24 @@ test_clear_call_plays_whole(void) {
     return rc;
 }
 
-/* A YSF record names the YSF's own members in any order: a forced algorithm that ran on the members ahead of
-   "protocol", as another protocol's needs, leaves nothing behind. */
+/* A forced algorithm and loaded keys leave nothing on the call or in the decoder's state. */
 static int
-test_forced_algorithm_before_the_protocol(void) {
-    static const char k_json[] =
-        "{\"version\":2,\"encrypted\":false,\"protocol\":\"YSF\",\"frames\":[" K_VD "," K_VD "]}";
+test_keys_name_no_algorithm(void) {
+    static const char* const k_json[] = {K_YSF_HEAD("AMBE+2 HALF RATE", "") K_VD "]}",
+                                         K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV "]}"};
     int rc = 0;
-    for (int keys = KEYS_NONE; keys < KEYS_COUNT; keys++) {
-        const capture_total got = play_to(k_json, OUT_STATIC_WAV, (key_setup)keys, NULL);
-        rc |= expect_int("YSF after a forced algorithm: both frames play", got.frames, 2);
+    for (size_t c = 0; c < sizeof k_json / sizeof k_json[0]; c++) {
+        play_rig r;
+        rig_open(&r);
+        load_keys(r.state, KEYS_FORCED_RC4);
+        rig_play(&r, k_json[c]);
+        dsd_call_snapshot call;
+        rc |= expect_int("forced algorithm: a call", dsd_call_state_get(r.state, 0U, &call), 1);
+        rc |= expect_int("forced algorithm: clear", call.crypto, DSD_CALL_CRYPTO_CLEAR);
+        rc |= expect_int("forced algorithm: none on the call", call.algid, 0);
+        rc |= expect_int("forced algorithm: none in the decoder state", r.state->payload_algid, 0);
+        rig_close(&r);
     }
-    play_rig r;
-    rig_open(&r);
-    load_keys(r.state, KEYS_FORCED_RC4);
-    rig_play(&r, k_json);
-    dsd_call_snapshot call;
-    rc |= expect_int("YSF after a forced algorithm: a call", dsd_call_state_get(r.state, 0U, &call), 1);
-    rc |= expect_int("YSF after a forced algorithm: clear", call.crypto, DSD_CALL_CRYPTO_CLEAR);
-    rc |= expect_int("YSF after a forced algorithm: no algorithm", call.algid, 0);
-    rc |= expect_int("YSF after a forced algorithm: none in the decoder state", r.state->payload_algid, 0);
-    rig_close(&r);
     return rc;
 }
 
@@ -780,17 +874,23 @@ test_live_edacs_line_is_unchanged(void) {
 }
 
 /* An encrypted call is shown encrypted, with no algorithm, key or vector; a flagged group in a clear one is not the
-   call's encryption. */
+   call's encryption. The event line says so as a live encrypted call's does. */
 static int
-test_provoice_encryption_shown(void) {
+test_encryption_shown(void) {
     static const struct {
         const char* label;
         const char* json;
+        const char* line;
         int enc;
     } k_cases[] = {
-        {"encrypted ProVoice", K_PV_HEAD("GROUP", K_PV_TO, "true") K_PV_FLAGGED "]}", 1},
+        {"encrypted ProVoice", K_PV_HEAD("GROUP", K_PV_TO, "true") K_PV_FLAGGED "]}",
+         "TGT: 0001234; SRC: 0005678; Digital Group Voice Call; ENC; ", 1},
         {"flagged group in a clear ProVoice call",
-         K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR "," K_PV_FLAGGED "]}", 0},
+         K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR "," K_PV_FLAGGED "]}",
+         "TGT: 0001234; SRC: 0005678; Digital Group Voice Call; ", 0},
+        {"YSF marked encrypted",
+         "{\"protocol\":\"YSF\",\"version\":2,\"from\":\"N0CALL\",\"encrypted\":true,\"frames\":[" K_VD "]}", "N0CALL",
+         1},
     };
 
     int rc = 0;
@@ -807,6 +907,8 @@ test_provoice_encryption_shown(void) {
         rc |= expect_int(k_cases[c].label, call.kid, 0);
         rc |= expect_int(k_cases[c].label, (long long)call.mi, 0);
         rc |= expect_int(k_cases[c].label, r.state->event_history_s[0].Event_History_Items[0].enc, k_cases[c].enc);
+        rc |= expect_has(k_cases[c].label, staged_line(&r), k_cases[c].line, 1);
+        rc |= expect_has(k_cases[c].label, staged_line(&r), "ENC;", k_cases[c].enc);
         rig_close(&r);
     }
     return rc;
@@ -825,6 +927,10 @@ test_ysf_identity(void) {
         {"numeric callsigns", "\"from\":\"12345\",\"to\":\"007\",", "12345", "007"},
         {"a DG-ID alone", "\"to\":\"21\",", "", "21"},
         {"no identity", "", "", ""},
+        /* What a radio sends as a quote or a backslash, SDRTrunk's JSON writer escapes. */
+        {"a quote and a backslash", "\"from\":\"N0\\\"C\\\\L\",\"to\":\"\\\\\\\"\",", "N0\"C\\L", "\\\""},
+        /* No callsign field holds a byte outside printable ASCII. */
+        {"a letter outside ASCII", "\"from\":\"N0\xC3\xA9\",", "N0__", ""},
     };
 
     int rc = 0;
@@ -857,44 +963,6 @@ test_ysf_identity(void) {
     return rc;
 }
 
-/* A YSF record's IDs are text wherever its "protocol" stands, and leave no number to the record after it. */
-static int
-test_ysf_identity_in_other_shapes(void) {
-    play_rig r;
-    rig_open(&r);
-    rig_play(&r, "{\"from\":\"12345\",\"to\":\"21\",\"protocol\":\"YSF\",\"encrypted\":false,\"frames\":[" K_VD "]}");
-    dsd_call_snapshot call;
-    int rc = expect_int("YSF IDs before the protocol", dsd_call_state_get(r.state, 0U, &call), 1);
-    rc |= expect_str("YSF IDs before the protocol: from", call.source_text, "12345");
-    rc |= expect_str("YSF IDs before the protocol: to", call.target_text, "21");
-    rc |=
-        expect_int("YSF IDs before the protocol: no numbers", (long long)(call.ota_source_id | call.ota_target_id), 0);
-    rig_close(&r);
-
-    rig_open(&r);
-    rig_play(&r, "{\"protocol\":\"YSF\",\"from\":\"12345\",\"to\":\"21\",\"encrypted\":false,\"frames\":[" K_VD "]}"
-                 "{\"protocol\":\"DMR\",\"encrypted\":false,\"frames\":[{\"hex\":\"3ABF032D9ADEE4CB50\"}]}");
-    rc |= expect_int("DMR after YSF", dsd_call_state_get(r.state, 0U, &call), 1);
-    rc |= expect_int("DMR after YSF: its own protocol", DSD_SYNC_IS_DMR(call.protocol), 1);
-    rc |= expect_int("DMR after YSF: no ID of the YSF call", (long long)(call.ota_source_id | call.ota_target_id), 0);
-    rc |= expect_str("DMR after YSF: no text of the YSF call", call.source_text, "");
-    rig_close(&r);
-    return rc;
-}
-
-/* A YSF callsign field is printable ASCII: any other byte a file holds is not passed on. */
-static int
-test_ysf_text_is_printable(void) {
-    play_rig r;
-    rig_open(&r);
-    rig_play(&r, "{\"protocol\":\"YSF\",\"from\":\"N0\xC3\x28\x1B[31m\",\"encrypted\":false,\"frames\":[" K_VD "]}");
-    dsd_call_snapshot call;
-    int rc = expect_int("YSF text", dsd_call_state_get(r.state, 0U, &call), 1);
-    rc |= expect_str("YSF text: control and high bytes", call.source_text, "N0_(_[31m");
-    rig_close(&r);
-    return rc;
-}
-
 /* --- Rows, captures, refusals --- */
 
 /* The last file's row pushed, as the run's end pushes it. */
@@ -923,18 +991,22 @@ test_ysf_row_is_kept(void) {
     rc |= expect_int("live anonymous YSF: no row", (long long)rows_after_end(&r), 1);
     rig_close(&r);
 
-    /* Records of a file not in SDRTrunk's shape: a second one whose frames are all lost had no voice. */
+    /* A file stopped before its first voice frame, after one that had voice: the first file's mark is not the second's,
+       and the second's call leaves no row. */
     rig_open(&r);
-    rig_play(&r, "{\"protocol\":\"YSF\",\"from\":\"N0CALL\",\"encrypted\":false,\"frames\":[" K_VD "]}"
-                 "{\"protocol\":\"DMR\",\"encrypted\":false,\"frames\":[]}"
-                 "{\"protocol\":\"YSF\",\"encrypted\":false,\"frames\":[{\"hex\":\"87D0\"}]}");
-    (void)rows_after_end(&r);
-    int ysf_rows = 0;
-    for (int i = 1; i < 8; i++) {
-        const Event_History* item = &r.state->event_history_s[0].Event_History_Items[i];
-        ysf_rows += item->event_string[0] != '\0' && DSD_SYNC_IS_YSF(item->systype) ? 1 : 0;
-    }
-    rc |= expect_int("YSF record with no voice: only the first record's row", ysf_rows, 1);
+    rig_play(&r, K_YSF_HEAD("AMBE+2 HALF RATE", "") K_VD "]}");
+    dsd_call_snapshot call;
+    rc |= expect_int("YSF with voice: a call", dsd_call_state_get(r.state, 0U, &call), 1);
+    rc |= expect_int("YSF with voice: vouched for", call.replay, DSD_CALL_REPLAY_PLAYED | DSD_CALL_REPLAY_VOICE);
+    g_stop_at_malformed = 1;
+    rig_play(&r, K_YSF_HEAD("AMBE+2 HALF RATE", "") K_HEX("87D0") "," K_VD "]}");
+    g_stop_at_malformed = 0;
+    dsd_exitflag_store(0);
+    rc |= expect_int("YSF stopped before its voice", r.result.outcome, DSD_MBE_FILE_STOPPED);
+    rc |= expect_int("YSF stopped before its voice: no frame", (long long)r.result.frames_played, 0);
+    rc |= expect_int("YSF stopped before its voice: a call", dsd_call_state_get(r.state, 0U, &call), 1);
+    rc |= expect_int("YSF stopped before its voice: not vouched for", call.replay, DSD_CALL_REPLAY_PLAYED);
+    rc |= expect_int("YSF stopped before its voice: the first file's row alone", (long long)rows_after_end(&r), 1);
     rig_close(&r);
     return rc;
 }
@@ -947,8 +1019,8 @@ test_live_fich_gate_stays(void) {
     rig_open(&r);
     DSD_SNPRINTF(r.opts->mbe_out_dir, sizeof r.opts->mbe_out_dir, "%s", r.dir);
     rig_play(&r, K_YSF_HEAD("AMBE+2 HALF RATE", "") K_VD "," K_VD "]}");
-    capture_total total = {r.dir, 0, 0U, {0}};
-    (void)dsd_dir_list(r.dir, count_capture, &total);
+    capture_total total;
+    read_captures(r.dir, &total);
     int rc = expect_int("YSF playback capture", total.frames, 2);
     rc |= expect_int("YSF playback claims no FICH", r.state->ysf_fich_confirmed, 0);
     r.state->synctype = DSD_SYNC_YSF_POS;
@@ -969,10 +1041,10 @@ test_provoice_capture_is_marked(void) {
     rig_open(&r);
     DSD_SNPRINTF(r.opts->mbe_out_dir, sizeof r.opts->mbe_out_dir, "%s", r.dir);
     rig_play(&r, K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV "]}");
-    capture_total total = {r.dir, 0, 0U, {0}};
-    (void)dsd_dir_list(r.dir, count_capture, &total);
+    capture_total total;
+    read_captures(r.dir, &total);
     int rc = expect_int("ProVoice capture: one record", total.frames, 1);
-    rc |= expect_int("ProVoice capture: marked ProVoice", total.last[12] & 0x20, 0x20);
+    rc |= expect_int("ProVoice capture: marked ProVoice", total.kept[0][12] & 0x20, 0x20);
     rig_close(&r);
     return rc;
 }
@@ -986,8 +1058,15 @@ stop_hook(size_t offset) {
     dsd_exitflag_store(1);
 }
 
-/* A file with no frame to play, one refused and one stopped in its check each leave the earlier file's call as it was,
-   and the refusals say why. */
+#define K_DMR_RECORD                                                                                                   \
+    "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"456\",\"to\":\"123\",\"encrypted\":false," \
+    "\"frames\":[{\"hex\":\"3ABF032D9ADEE4CB50\"}]}"
+#define K_YSF_RECORD K_YSF_HEAD("AMBE+2 HALF RATE", "\"from\":\"N0CALL\",") K_VD "]}"
+#define K_PV_RECORD  K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR "]}"
+#define K_REFUSED    DSD_MBE_FILE_NO_CONTENT, "not in the shape SDRTrunk writes"
+
+/* A file with no frame to play, one that names ProVoice or YSF but is not in SDRTrunk's shape, and one stopped in its
+   check: none of it plays, nothing opens for it, the earlier file's call goes on as it was, and one line says why. */
 static int
 test_refused_files_change_nothing(void) {
     static const struct {
@@ -997,13 +1076,50 @@ test_refused_files_change_nothing(void) {
         dsd_mbe_file_outcome outcome;
         const char* said;
     } k_cases[] = {
+        {"DMR, then ProVoice", K_DMR_RECORD K_PV_RECORD, 0, K_REFUSED},
+        {"DMR, then YSF", K_DMR_RECORD "\n" K_YSF_RECORD, 0, K_REFUSED},
+        {"ProVoice, then DMR", K_PV_RECORD K_DMR_RECORD, 0, K_REFUSED},
+        {"YSF, then DMR with its IDs and encryption ahead of its protocol",
+         K_YSF_RECORD "{\"from\":\"456\",\"to\":\"123\",\"encryption_algorithm\":36,\"encryption_key_id\":1,"
+                      "\"protocol\":\"DMR\",\"frames\":[{\"hex\":\"3ABF032D9ADEE4CB50\"}]}",
+         0, K_REFUSED},
+        {"encrypted DMR, then YSF",
+         "{\"protocol\":\"DMR\",\"encrypted\":true,\"frames\":[]}{\"protocol\":\"YSF\",\"frames\":[" K_VD "]}", 0,
+         K_REFUSED},
+        {"DMR, then a YSF record with no frames", K_DMR_RECORD "{\"protocol\":\"YSF\"}", 0, K_REFUSED},
+        {"two ProVoice records", K_PV_RECORD K_PV_RECORD, 0, K_REFUSED},
+        {"two YSF records", K_YSF_RECORD K_YSF_RECORD, 0, K_REFUSED},
+        {"YSF in an array", "[" K_YSF_RECORD "]", 0, K_REFUSED},
+        {"ProVoice cut off", K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR, 0, K_REFUSED},
+        {"YSF cut off in a frame", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_VD ",{\"hex\":\"87D0", 0, K_REFUSED},
+        {"ProVoice out of order",
+         "{\"encrypted\":false,\"protocol\":\"EDACS-PROVOICE-IMBE7100\",\"version\":2,\"frames\":[" K_PV_CLEAR "]}", 0,
+         K_REFUSED},
+        {"ProVoice, encrypted after the frames",
+         "{\"protocol\":\"EDACS-PROVOICE-IMBE7100\",\"version\":2,\"frames\":[" K_PV_CLEAR "],\"encrypted\":true}", 0,
+         K_REFUSED},
+        {"ProVoice, encrypted left out",
+         "{\"protocol\":\"EDACS-PROVOICE-IMBE7100\",\"version\":2,\"frames\":[" K_PV_CLEAR "]}", 0, K_REFUSED},
+        {"ProVoice, a vector after its hex",
+         K_PV_HEAD("GROUP", K_PV_TO, "false") "{\"hex\":\"" K_PV_FRAME "\",\"encryption_mi\":\"" K_PV_MI "\"}]}", 0,
+         K_REFUSED},
+        {"YSF, IDs ahead of the protocol",
+         "{\"from\":\"12345\",\"protocol\":\"YSF\",\"encrypted\":false,\"frames\":[" K_VD "]}", 0, K_REFUSED},
+        {"YSF with an unknown member",
+         "{\"protocol\":\"YSF\",\"version\":2,\"radio\":\"X\",\"encrypted\":false,\"frames\":[" K_VD "]}", 0,
+         K_REFUSED},
+        /* Only the two escapes SDRTrunk's writer makes of printable ASCII, and only in a YSF call's IDs. */
+        {"YSF, a slash escape", K_YSF_HEAD("AMBE+2 HALF RATE", "\"from\":\"N0CALL\\/R\",") K_VD "]}", 0, K_REFUSED},
+        {"YSF, a \\u escape", K_YSF_HEAD("AMBE+2 HALF RATE", "\"to\":\"\\u004e0CALL\",") K_VD "]}", 0, K_REFUSED},
+        {"YSF, a control character", K_YSF_HEAD("AMBE+2 HALF RATE", "\"from\":\"N0\x1B[31m\",") K_VD "]}", 0,
+         K_REFUSED},
+        {"YSF, an escape in its call type", K_YSF_HEAD("AMBE+2 \\\"HALF\\\" RATE", "") K_VD "]}", 0, K_REFUSED},
+        {"ProVoice, an escape in its source", K_PV_HEAD("GROUP", "\"from\":\"56\\\"78\",", "false") K_PV_CLEAR "]}", 0,
+         K_REFUSED},
         {"malformed ProVoice", K_PV_HEAD("GROUP", K_PV_TO, "false") K_HEX(K_PV_SHORT) "," K_HEX(K_VD_FRAME) "]}", 0,
          DSD_MBE_FILE_NO_CONTENT, "holds no voice frame this reader plays"},
         {"malformed YSF", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_HEX("87D0") "," K_HEX(K_PV_FRAME) "]}", 0,
          DSD_MBE_FILE_NO_CONTENT, "holds no voice frame this reader plays"},
-        {"ProVoice out of order",
-         "{\"encrypted\":false,\"protocol\":\"EDACS-PROVOICE-IMBE7100\",\"version\":2,\"frames\":[" K_PV_CLEAR "]}", 0,
-         DSD_MBE_FILE_NO_CONTENT, "ProVoice"},
         {"Stop in a ProVoice file's check", K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR "]}", 1,
          DSD_MBE_FILE_STOPPED, ""},
         {"Stop in a YSF file's check", K_YSF_HEAD("IMBE FULL RATE", "") K_VW "]}", 1, DSD_MBE_FILE_STOPPED, ""},
@@ -1027,6 +1143,7 @@ test_refused_files_change_nothing(void) {
         dsd_call_snapshot before;
         rc |= expect_int(tag, dsd_call_state_get(r.state, 0U, &before), 1);
         g_last_log[0] = '\0';
+        DSD_SNPRINTF(r.opts->mbe_out_dir, sizeof r.opts->mbe_out_dir, "%s", r.dir);
         if (k_cases[c].stop) {
             g_stop_calls = 0U;
             dsd_sdrtrunk_test_set_check_hook(stop_hook);
@@ -1038,13 +1155,36 @@ test_refused_files_change_nothing(void) {
         rc |= expect_int(tag, (long long)r.result.frames_played, 0);
         rc |= expect_int(tag, k_cases[c].stop ? g_stop_calls > 0U : 1, 1);
         rc |= expect_has(tag, g_last_log, k_cases[c].said, 1);
+        rc |= expect_int(tag, g_ready_calls, 0); /* no output was asked to open */
+        capture_total total;
+        read_captures(r.dir, &total);
+        rc |= expect_int(tag, total.files, 0);
         dsd_call_snapshot after;
         rc |= expect_int(tag, dsd_call_state_get(r.state, 0U, &after), 1);
         rc |= expect_int(tag, (long long)after.epoch, (long long)before.epoch);
         rc |= expect_int(tag, after.phase, DSD_CALL_PHASE_ACTIVE);
         rc |= expect_int(tag, r.state->synctype, DSD_SYNC_YSF_POS);
+        rc |= expect_int(tag, (long long)rows_after_end(&r), 1);
+        rc |= expect_str(tag, r.state->event_history_s[0].Event_History_Items[1].src_str, "N0CALL");
         rig_close(&r);
     }
+    return rc;
+}
+
+/* The rule is for files that name ProVoice or YSF as a record's protocol: another file of no shape plays as it always
+   has, also when the names stand elsewhere in it. */
+static int
+test_other_mixed_files_play(void) {
+    static const char k_json[] = "{\"protocol\":\"DMR\",\"system\":\"YSF\",\"metadata\":{\"protocol\":\"YSF\"},"
+                                 "\"frames\":[{\"hex\":\"3ABF032D9ADEE4CB50\"}]}{\"protocol\":\"APCO25-PHASE1\","
+                                 "\"site\":\"EDACS-PROVOICE-IMBE7100\",\"frames\":[{\"hex\":\"" K_VW_FRAME "\"}]}";
+    play_rig r;
+    rig_open(&r);
+    rig_play(&r, k_json);
+    int rc = expect_int("DMR and P25 records", r.result.outcome, DSD_MBE_FILE_PLAYED_NONSTANDARD);
+    rc |= expect_int("DMR and P25 records: both frames", (long long)r.result.frames_played, 2);
+    rc |= expect_int("DMR and P25 records: the outputs open", g_ready_calls, 1);
+    rig_close(&r);
     return rc;
 }
 
@@ -1102,18 +1242,18 @@ main(void) {
     rc |= test_outputs_take_only_clear_frames();
     rc |= test_which_vector_mutes();
     rc |= test_vector_mutes_its_own_frames();
+    rc |= test_muted_frames_shape_no_speech();
     rc |= test_clear_call_plays_whole();
-    rc |= test_forced_algorithm_before_the_protocol();
+    rc |= test_keys_name_no_algorithm();
     rc |= test_provoice_identity();
     rc |= test_live_edacs_line_is_unchanged();
-    rc |= test_provoice_encryption_shown();
+    rc |= test_encryption_shown();
     rc |= test_ysf_identity();
-    rc |= test_ysf_identity_in_other_shapes();
-    rc |= test_ysf_text_is_printable();
     rc |= test_ysf_row_is_kept();
     rc |= test_live_fich_gate_stays();
     rc |= test_provoice_capture_is_marked();
     rc |= test_refused_files_change_nothing();
+    rc |= test_other_mixed_files_play();
     rc |= test_muted_groups_are_said();
     rc |= test_check_pass_agrees();
     return rc;

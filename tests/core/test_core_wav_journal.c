@@ -7497,6 +7497,8 @@ test_playback_ysf_call(void) {
         {"YSF numeric callsigns", K_YSF_CALL("\"from\":\"5678\",\"to\":\"1234\","), "5678", "1234"},
         {"YSF DG-ID alone", K_YSF_CALL("\"to\":\"21\","), "", "21"},
         {"YSF with no identity", K_YSF_CALL(""), "", ""},
+        /* The WAV's name takes neither character; the row keeps both. */
+        {"YSF quote and backslash", K_YSF_CALL("\"from\":\"N0\\\"C\\\\L\","), "N0\"C\\L", ""},
     };
 
     int rc = 0;
@@ -7544,6 +7546,47 @@ test_playback_anonymous_ysf_then_a_call(void) {
     pub = publish_of_duration(4LL * 20, &count);
     rc |= expect_int("anonymous YSF then a call: the next call's recording", count, 1);
     rc |= expect_int("anonymous YSF then a call: under its own row", pub ? field_ll(pub, "row") : -1, 2);
+    rdio_fallback_off(&r);
+    rig_close(&r);
+    return rc;
+}
+
+/* -P -r first.mbe refused.mbe next.mbe: a file of a DMR and a ProVoice record is refused whole, so it leaves no row, no
+   recording and no export, and the calls of the files around it are recorded and exported as without it. */
+static int
+test_playback_refused_file_between_calls(void) {
+    rig r;
+    int rc = rig_open(&r, "dsdneo_journal_playback_refused_between");
+    r.opts->audio_out = 0;
+    r.opts->playfiles = 1;
+    rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
+    submit(&r, DSD_APP_CMD_WAV_START);
+    char paths[3][DSD_TEST_PATH_MAX * 2];
+    rc |= expect_int("refused between calls: inputs written",
+                     json_write_leaf(&r, "first.mbe", K_DMR_HEAD K_FOUR_FRAMES "]}", paths[0], sizeof paths[0])
+                         | json_write_leaf(&r, "refused.mbe",
+                                           K_DMR_HEAD K_GOOD_FRAME
+                                           "]}" K_PV_CALL("GROUP", "\"from\":\"5678\",\"to\":\"1234\","),
+                                           paths[1], sizeof paths[1])
+                         | json_write_leaf(&r, "next.mbe", K_PV_CALL("GROUP", "\"from\":\"5678\",\"to\":\"1234\","),
+                                           paths[2], sizeof paths[2]),
+                     0);
+    char* argv[4] = {"dsd-neo", paths[0], paths[1], paths[2]};
+    r.state->optind = 1;
+    rc |= expect_int("refused between calls: one file fails", dsd_mbe_play_files(r.opts, r.state, 4, argv), 1);
+    playback_end_run(&r);
+    reload(&r);
+    rc |= expect_int("refused between calls: two rows", (long long)r.state->event_history_s[0].push_seq, 2);
+    rc |= expect_int("refused between calls: two recordings", count_records(&g_j, "publish"), 2);
+    for (int i = 0; i < 2; i++) {
+        int count = 0;
+        const char* pub = publish_of_duration((i == 0 ? 4LL : 3LL) * 20, &count);
+        rc |= expect_int("refused between calls: each whole", count, 1);
+        rc |= expect_int("refused between calls: each under its row", pub ? field_ll(pub, "row") : -1, i + 1);
+        static char body[4096];
+        read_sidecar_of(&r, pub, body, sizeof body);
+        rc |= expect_true("refused between calls: each exported", strstr(body, "\"talkgroup\": 1234,") != NULL);
+    }
     rdio_fallback_off(&r);
     rig_close(&r);
     return rc;
@@ -7653,6 +7696,7 @@ main(void) {
     rc |= test_playback_provoice_call();
     rc |= test_playback_ysf_call();
     rc |= test_playback_anonymous_ysf_then_a_call();
+    rc |= test_playback_refused_file_between_calls();
     if (rc == 0) {
         printf("CORE_WAV_JOURNAL: OK\n");
     }

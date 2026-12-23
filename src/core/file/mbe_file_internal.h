@@ -167,7 +167,6 @@ typedef struct {
     dsd_sdrtrunk_check_status status;
     int64_t offset; /* the byte offset of the eligible frame's "hex" key; -1 */
     dsd_sdrtrunk_proto_id protocol;
-    uint8_t provoice_refused; /* a ProVoice frame was passed over: the file is not in SDRTrunk's own shape */
 } dsd_sdrtrunk_check_result;
 
 /** One run of dsd_mbe_play_files_when_ready() as the readers carry it (mbe_playlist.c): its readiness function, when it
@@ -224,8 +223,7 @@ typedef enum {
 dsd_mbe_file_result dsd_sdrtrunk_json_play(dsd_opts* opts, dsd_state* state, FILE* f, const char* name,
                                            dsd_sdrtrunk_caller caller, dsd_mbe_playlist* list);
 
-/** The shape check and the check pass, on @p size bytes of NUL-terminated @p text, which they read and never write
- *  (tests). */
+/** The check pass alone, on @p size bytes of NUL-terminated @p text, which it reads and never writes (tests). */
 dsd_sdrtrunk_check_result dsd_sdrtrunk_json_check_text(char* text, size_t size);
 
 #ifdef __cplusplus

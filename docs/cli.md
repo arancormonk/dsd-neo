@@ -811,19 +811,24 @@ end, and only by a run that started processing its input (see that option).
   NXDN full-rate voice is not supported by this reader.
   ProVoice exports (`EDACS-PROVOICE-IMBE7100`) are named by their numeric `from` and `to`, as group or individual
   calls; the file names no site, channel or AFS, so the history row shows none. Encrypted ProVoice is never decrypted:
-  a call marked `encrypted` is muted whole, and in any other call a frame with an encryption vector (`encryption_mi`)
-  mutes itself and the three after it (one ProVoice message). Muted frames reach no output: not the speaker, `-w`,
-  `-P` or `-d`. SDRTrunk also writes that member for many clear messages, whose field starts with `69696969`, so it
-  counts as a vector only when 8 or more of its first 32 bits differ from that. A value that is not 16 hex digits, and
-  an `encryption_algorithm` or `encryption_key_id`, mute the message too. One line in the log says how many frames of
-  a call not marked `encrypted` were muted (`4 of 12 ProVoice frames are in messages marked encrypted and are muted`).
-  Limit: in a short encrypted call that SDRTrunk did not mark, about one message in a thousand has a vector that
-  passes for a clear field, and its 80 ms play as noise. A ProVoice file not in the shape below, or with no
-  `encrypted` member, is not played, since its voice could come before the mark that mutes it.
+  a call marked `encrypted` is muted whole, and its row says `ENC`; in any other call a frame with an encryption
+  vector (`encryption_mi`) mutes itself and the three after it (one ProVoice message). Muted frames reach no output:
+  not the speaker, `-w`, `-P` or `-d`. They are not decoded either, and the speech after them starts afresh, so
+  nothing of them is in it. SDRTrunk also writes that member for many clear messages, whose field starts with
+  `69696969`, so it counts as a vector only when 8 or more of its first 32 bits differ from that. A value that is not
+  16 hex digits, and an `encryption_algorithm` or `encryption_key_id`, mute the message too. One line in the log says
+  how many frames of a call not marked `encrypted` were muted (`4 of 12 ProVoice frames are in messages marked
+  encrypted and are muted`). Limit: in a short encrypted call that SDRTrunk did not mark, about one message in a
+  thousand has a vector that passes for a clear field, and its 80 ms play as noise.
   YSF exports play V/D mode 1 and 2 (AMBE+2 half rate) and voice full rate (IMBE), each frame by its own length. Their
   `from` and `to` are kept as text, digits included, since the file does not say whether `21` is a callsign or a
   DG-ID. A played YSF call is recorded and has a history row, also when it names no one, but is never exported to
   rdio-scanner. Loaded keys and forced algorithms change neither protocol.
+  A file in which any record names ProVoice or YSF plays only in the shape SDRTrunk writes (below); SDRTrunk writes
+  one call a file, so its own files are all in it. Any other, such as one of several records, with its members in
+  another order, cut off, or a ProVoice call with no `encrypted` before its frames, is refused whole, with one line in
+  the log, as a file with no voice frame is: `SDRTrunk MBE file x.mbe names a ProVoice or YSF call but is not in the
+  shape SDRTrunk writes (...): not played`.
   An export is read whole before it plays, up to 64 MiB (hours of one call); a larger file, or one that cannot be
   read, is not played, with one line in the log, and changes nothing. It is then checked: its shape (below), and
   whether it holds a voice frame the reader plays (a `hex` of the length its record's protocol takes, read as the
@@ -866,7 +871,8 @@ end, and only by a run that started processing its input (see that option).
     playback reads: at most 65535 for `version` and `encryption_key_id`, at most 255 for `encryption_algorithm`, and
     within a Java `long` for `time`;
   - text as SDRTrunk writes it: valid UTF-8, with no escape in a value the reader reads (`protocol`, `call_type`,
-    `from`, `to` and a frame's `encryption_mi`), so `"56\u00378"` is not radio 5678. The free text of `system`,
+    `from`, `to` and a frame's `encryption_mi`), so `"56\u00378"` is not radio 5678; but in a YSF record's `from` and
+    `to`, whose callsigns may hold them, `\"` and `\\` are a quote and a backslash. The free text of `system`,
     `site` and a frame's `tag` may hold JSON's own escapes (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, and
     `\u` with four hex digits), but no other (`\q`). In an NXDN record, a `tag` that names a SACCH place the reader
     reads (`SACCH 1` to `SACCH 4`, its escapes read) has no escape, so `"SACCH \u0031"` is not in the shape, while
@@ -878,9 +884,9 @@ end, and only by a run that started processing its input (see that option).
   - in a ProVoice record, an `encrypted` member before `frames`.
 
   A file in that shape is recorded and exported as its talkgroup and radio settings allow, also when Stop ends it
-  part-way, since its call is known before any of its audio. Any other file that holds a frame still plays (its ProVoice
-  frames excepted), makes its history rows and
-  writes the static WAV (`-w`) and MBE captures (`-d`), but none of its audio goes into a per-call recording: it leaves
+  part-way, since its call is known before any of its audio. Any other file that holds a frame, and names
+  neither ProVoice nor YSF, still plays, makes its history rows and writes the static WAV (`-w`) and MBE captures
+  (`-d`), but none of its audio goes into a per-call recording: it leaves
   no per-call WAV, no sidecar and no upload, and one line in the log a run says so (for the first such file that plays). That covers, among others, a file of
   several records, a `to` or `from` after the frames, a member SDRTrunk never writes (such as a `metadata` object), a
   `to` that is a list, a frame with no `hex`, and a file cut off part-way. An ID is read by its value, so
