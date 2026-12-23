@@ -76,6 +76,8 @@ static uint64_t g_frame_ns;   /* what a played frame itself takes */
 static int g_blocks;          /* blocks of audio written out */
 static int g_blocks_at_first; /* those written when the first frame had played */
 
+static int g_stop_in_audio; /* the first audio written raises Stop */
+
 /* The run's audio, on the UDP output (no socket behind it). */
 static void
 on_udp_audio(const dsd_opts* opts, dsd_state* state, size_t nsam, const void* data) {
@@ -84,6 +86,9 @@ on_udp_audio(const dsd_opts* opts, dsd_state* state, size_t nsam, const void* da
     (void)nsam;
     (void)data;
     g_blocks++;
+    if (g_stop_in_audio) {
+        dsd_exitflag_store(1);
+    }
 }
 
 static int
@@ -363,6 +368,23 @@ test_names_and_alert_come_first(void) {
     }
     rc |= expect_true("names: alert by the first frame", g_blocks_at_first > 0);
     rc |= expect_ll("names: one alert", g_blocks, g_blocks_at_first);
+    rig_close(&r);
+    return rc;
+}
+
+/* A Stop while the start alert sounds, before the first frame: the call nothing played of is not shown. */
+static int
+test_stop_in_the_start_alert(void) {
+    rig r;
+    int rc = 0;
+    rig_open(&r);
+    rc |= add_alerting_export(&r);
+    g_stop_in_audio = 1;
+    rc |= expect_ll("alert stop: no failure", play(&r), 0);
+    g_stop_in_audio = 0;
+    rc |= expect_true("alert stop: the alert sounded", g_blocks > 0);
+    rc |= expect_ll("alert stop: no frame", g_pumps, 0);
+    rc |= expect_ll("alert stop: nothing published", g_seen_n, 0);
     rig_close(&r);
     return rc;
 }
@@ -801,6 +823,7 @@ main(void) {
     rc |= test_status_while_a_file_plays();
     rc |= test_status_of_an_encrypted_file();
     rc |= test_names_and_alert_come_first();
+    rc |= test_stop_in_the_start_alert();
     rc |= test_no_frontend();
     rc |= test_partyless_dmr_shows();
     rc |= test_filtered_call_is_never_published();

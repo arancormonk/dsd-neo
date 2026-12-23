@@ -4888,8 +4888,9 @@ sdrtrunk_json_walk(dsd_opts* opts, dsd_state* state, char* text, size_t size, in
     s_sdrtrunk_per_call_off = 0;
 
     dsd_event_sync_slot(opts, state, 0);
-    if (shape == SDRTRUNK_JSON_STANDARD) {
-        /* Any other file can end on a record of which nothing played, whose call is not to be shown as the one heard. */
+    if (shape == SDRTRUNK_JSON_STANDARD && ctx.frames_played > 0U) {
+        /* A call of which nothing played is not shown as the one heard: a Stop can come before the first frame, and any
+           other file can end on a record with none. */
         dsd_mbe_playlist_end_file(list, opts, state);
     }
     if (opts->mbe_out_f != NULL) {

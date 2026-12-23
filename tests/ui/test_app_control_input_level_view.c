@@ -94,6 +94,10 @@ test_live_reading(dsd_opts* opts, dsd_state* state) {
     state->input_level.status = DSD_INPUT_LEVEL_CLIPPING;
     assert(dsd_app_input_level_present(opts, state, NULL, T0 + 60000U, &out) == DSD_APP_INPUT_LEVEL_READING);
     assert(out.source == DSD_INPUT_LEVEL_SOURCE_PCM && out.status == DSD_INPUT_LEVEL_CLIPPING);
+    /* Nor is it a file's, though the state still holds it. */
+    opts->playfiles = 1;
+    assert(dsd_app_input_level_present(opts, state, NULL, T0 + 60000U, &out) == DSD_APP_INPUT_LEVEL_NONE);
+    opts->playfiles = 0;
     /* The decoder's publisher stamps an audio measurement with the input it measured: shown for that input, not for
        the next one (its PCM stream generation moved) while the state still holds it. */
     opts->pcm_input_generation = 5U;

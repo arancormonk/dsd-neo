@@ -6317,8 +6317,8 @@ dsd_engine_decode_clock_enter_replay(dsd_opts* opts, dsd_state* state) {
         return -1;
     }
     const char* path = dsd_engine_replay_sidecar_path(opts);
-    if (!path || opts->playfiles == 1) {
-        return 0; /* MBE playback reads no capture (-r wins over a replay), so nothing would move its clock */
+    if (!path) {
+        return 0;
     }
     dsd_iq_replay_config cfg;
     DSD_MEMSET(&cfg, 0, sizeof(cfg));
@@ -6328,6 +6328,11 @@ dsd_engine_decode_clock_enter_replay(dsd_opts* opts, dsd_state* state) {
     if (dsd_iq_replay_read_metadata_with(path, &open_opts, &cfg, err, sizeof(err)) != DSD_IQ_OK) {
         LOG_ERROR("IQ replay metadata error: %s\n", err[0] ? err : "unknown error");
         return -1;
+    }
+    if (opts->playfiles == 1) {
+        /* MBE playback reads no capture (-r wins over a replay), so nothing would move its clock (issue #1093). */
+        dsd_iq_replay_config_clear(&cfg);
+        return 0;
     }
     if (!state->engine_fresh) {
         /* An earlier run on this state left decode-domain stamps on the system clock, and the rebase reaches only the

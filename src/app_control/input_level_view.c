@@ -42,6 +42,10 @@ dsd_app_input_level_present(const dsd_opts* opts, const dsd_state* state, const 
         return DSD_APP_INPUT_LEVEL_NONE;
     }
     DSD_MEMSET(out, 0, sizeof(*out));
+    if (dsd_app_input_plays_files(opts)) {
+        /* No input is read: a level the state still holds is an earlier session's. */
+        return DSD_APP_INPUT_LEVEL_NONE;
+    }
     if (dsd_app_input_is_radio(opts)) {
         return dsd_app_input_level_from_raw(opts, raw, now_ms, out) == 1 ? DSD_APP_INPUT_LEVEL_READING
                                                                          : DSD_APP_INPUT_LEVEL_NO_INPUT;
