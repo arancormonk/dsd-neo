@@ -65,6 +65,11 @@ provoice_print_call_info(const dsd_opts* opts, const dsd_state* state) {
         || dsd_call_state_get(state, 0U, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE) {
         return;
     }
+    /* Only a digital grant names this transmission: an analog call whose channel is not left yet is another one, and a
+       call the vocoder alone marked names nobody. */
+    if (!DSD_SYNC_IS_PROVOICE(call.protocol) || call.has_service_metadata == 0U) {
+        return;
+    }
     const unsigned long long target = (unsigned long long)call.ota_target_id;
     const unsigned long long source = (unsigned long long)call.ota_source_id;
     DSD_FPRINTF(stderr, "%s Site: %lld ", KGRN, state->edacs_site_id);

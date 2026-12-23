@@ -784,14 +784,15 @@ direct_keys_present(const dsd_state* state) {
 
 /* The talkgroup a group call's block label judges: the one its audio follows. A P25 call on a patch's supergroup takes
    the patch's keep-or-resolve media target (dsd_p25_patch_media_target(), as the audio gate does), so the label never
-   reads blocked while a listened member plays; any other call its stored policy target. */
+   reads blocked while a listened member plays; any other call its @p effective target. */
 uint32_t
-block_label_group_target(const dsd_call_snapshot& call, const dsd_opts* opts, const dsd_state* state) {
-    const auto stored = static_cast<uint32_t>(call.policy_target_id);
+block_label_group_target(const dsd_call_snapshot& call, uint32_t effective, const dsd_opts* opts,
+                         const dsd_state* state) {
     if (!DSD_SYNC_IS_P25(call.protocol) || call.ota_target_id == 0U || call.ota_target_id > UINT32_MAX) {
-        return stored;
+        return effective;
     }
-    return dsd_p25_patch_media_target(opts, state, static_cast<uint32_t>(call.ota_target_id), stored,
+    return dsd_p25_patch_media_target(opts, state, static_cast<uint32_t>(call.ota_target_id),
+                                      static_cast<uint32_t>(call.policy_target_id),
                                       static_cast<uint32_t>(call.ota_source_id));
 }
 
@@ -902,6 +903,13 @@ struct DecryptionView {
         return fallback;
     }
 
+    // The target the policy judges, as the audio gate takes it (dsd_audio_call_target()): the call's policy target, or
+    // the over-the-air one while nothing resolved another.
+    uint64_t
+    effectiveTarget() const {
+        return call.policy_target_id != 0U ? call.policy_target_id : call.ota_target_id;
+    }
+
     // The policy's decision on a voice call whose target is known, as its protocol's gates judge it.
     dsd_tg_policy_decision
     blockPolicy() const {
@@ -909,9 +917,10 @@ struct DecryptionView {
         const int needs_key = encrypted && call.crypto != DSD_CALL_CRYPTO_DECRYPTABLE;
         if (call.kind == DSD_CALL_KIND_PRIVATE_VOICE) {
             dsd_tg_policy_evaluate_private_call(opts, state, static_cast<uint32_t>(call.ota_source_id),
-                                                static_cast<uint32_t>(call.policy_target_id), needs_key, 0, &policy);
+                                                static_cast<uint32_t>(effectiveTarget()), needs_key, 0, &policy);
         } else {
-            const uint32_t target = block_label_group_target(call, opts, state);
+            const uint32_t target =
+                block_label_group_target(call, static_cast<uint32_t>(effectiveTarget()), opts, state);
             dsd_tg_policy_evaluate_group_call(opts, state, target, static_cast<uint32_t>(call.ota_source_id), needs_key,
                                               0, &policy);
             if (call.ota_target_id <= UINT32_MAX) {
@@ -937,7 +946,7 @@ struct DecryptionView {
             return QString();
         }
         uint32_t reasons = 0U;
-        if (dsd_call_snapshot_target_is_known(&call) && call.policy_target_id <= UINT32_MAX
+        if (dsd_call_snapshot_target_is_known(&call) && effectiveTarget() <= UINT32_MAX
             && call.ota_source_id <= UINT32_MAX) {
             reasons = blockPolicy().block_reasons;
         } else if (sourceBlocked()) {

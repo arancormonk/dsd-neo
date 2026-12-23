@@ -78,13 +78,14 @@ test_custom_afs_format_keeps_every_digit_beside_an_empty_field(void) {
         {{9, 2, 0}, {511, 3, 0}, "511:3:0"},
     };
 
-    static dsd_state state;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        init_state(&state, cases[i].bits[0], cases[i].bits[1], cases[i].bits[2]);
+        const int* bits = cases[i].bits;
+        const int want_len = (int)strlen(cases[i].want);
         char buffer[DSD_EDACS_AFS_TEXT_SIZE] = {0};
-        assert(getAfsStringLength(&state) == (int)strlen(cases[i].want));
-        assert(getAfsString(&state, buffer, cases[i].afs[0], cases[i].afs[1], cases[i].afs[2])
-               == (int)strlen(cases[i].want));
+        assert(getAfsStringLengthFromBits(bits[0], bits[1], bits[2]) == want_len);
+        assert(
+            getAfsStringFromBits(bits[0], bits[1], bits[2], buffer, cases[i].afs[0], cases[i].afs[1], cases[i].afs[2])
+            == want_len);
         assert(strcmp(buffer, cases[i].want) == 0);
     }
 }

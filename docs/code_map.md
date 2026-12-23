@@ -15964,7 +15964,9 @@ control within the CC grace walks its channel map with the ordinary hunts.
   the recording's name, and in the recent-activity notice. Group 0 is a group ID like any other, so a call to it is
   another call, named "Group 0" (`DSD_CALL_EDACS_GROUP_ZERO_TARGET_TEXT`; a standard row keeps its AFS), and a grant's
   0 is a known target wherever a list judges a followed call (`dsd_call_snapshot_target_is_known()`). rdio-scanner still
-  gets both under their frequency, at an early close too (`dsd_call_edacs_options_name_target()`). No Hold matches it and `-W` does not refuse it (Core "radio policy"). A test call (an
+  gets both under their frequency, at an early close too (`dsd_call_edacs_options_name_target()`). No Hold matches a system all-call and `-W` does not refuse it (Core "radio
+  policy"); a call to group 0 is judged as any group's. A row's IDs are written in the addressing mode its call was heard
+  under, also when a change of mode ended it (`watchdog_event_edacs_ea_mode()`). A test call (an
   individual message with no parties: the site checking its equipment) publishes its channel's data activity alone, in
   all three message forms: no voice grant, no tune (`edacs_publish_test_call()`). The status lines
   (`edacs_print_analog_target()`, `provoice_print_call_info()`) and the row's target text and event line name a call by

@@ -2454,6 +2454,57 @@ test_edacs_rows_name_their_own_target(void) {
     return rc;
 }
 
+/* A change of addressing mode takes effect before it ends the call on air: the row keeps the mode its call was heard
+   under, in its texts as in its event line, whether or not a site was received. */
+static int
+test_edacs_row_keeps_its_addressing_mode(void) {
+    static const struct {
+        uint16_t call_type;
+        uint32_t target_id;
+        int ea;
+        const char* target;
+        const char* source;
+        const char* line;
+    } calls[] = {
+        {EDACS_IS_INDIVIDUAL, 4321U, 0, "LID_4321", "LID_1201", "TGT: 04321; LID: 01201;"},
+        {EDACS_IS_GROUP, 0U, 0, "000_AFS_00_000", "LID_1201", "AFS: 00-000 (0000); LID: 01201;"},
+        {EDACS_IS_INDIVIDUAL, 4321U, 1, "", "", "TGT: 0004321; SRC: 0001201;"},
+        {EDACS_IS_GROUP, 0U, 1, "Group 0", "", "TGT: 0000000; SRC: 0001201;"},
+    };
+
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    Event_History_I* event_history = (Event_History_I*)calloc(2U, sizeof(*event_history));
+    assert(opts != NULL && state != NULL && event_history != NULL);
+    int rc = 0;
+    for (size_t i = 0; i < 2U * (sizeof calls / sizeof calls[0]); i++) {
+        const size_t c = i / 2U;
+        reset_fixture(opts, state, event_history);
+        opts->trunk_is_tuned = 1;
+        state->lastsynctype = DSD_SYNC_PROVOICE_POS;
+        state->ea_mode = calls[c].ea;
+        set_edacs_afs_layout(state);
+        if (i % 2U != 0U) {
+            dsd_rxid_note_edacs_site(state, 7U);
+        }
+        rc |= expect_int("edacs grant opens a call",
+                         observe_edacs_grant(state, calls[c].call_type, calls[c].target_id, 1201U), 1);
+        dsd_event_sync_slot(opts, state, 0U);
+        state->ea_mode = !calls[c].ea;
+        assert(dsd_call_state_end(state, 0U, g_observed_m) == 1);
+        dsd_event_sync_slot(opts, state, 0U);
+        const Event_History* item = &event_history[0].Event_History_Items[1];
+        rc |= expect_str_eq("the row keeps its target text", item->tgt_str, calls[c].target);
+        rc |= expect_str_eq("the row keeps its source text", item->src_str, calls[c].source);
+        rc |= expect_has_substr("the row keeps its event line", item->event_string, calls[c].line);
+    }
+    dsd_state_ext_free_all(state);
+    free(event_history);
+    free(state);
+    free(opts);
+    return rc;
+}
+
 /* A standard all-call whose caller was not known fades, and its repeat names the caller: one row, whose source text
    follows the number it renders ("LID_UNK" stayed beside the learned LID). */
 static int
@@ -10253,6 +10304,7 @@ main(void) {
     rc |= test_nxdn_current_includes_channel_encryption_and_policy_labels();
     rc |= test_edacs_ea_mode_current_event_and_unknown_lid();
     rc |= test_edacs_rows_name_their_own_target();
+    rc |= test_edacs_row_keeps_its_addressing_mode();
     rc |= test_edacs_reacquired_row_learns_its_source();
     rc |= test_p25_and_dmr_current_append_security_flags();
     rc |= test_scanner_mode_row_carries_channel_label();

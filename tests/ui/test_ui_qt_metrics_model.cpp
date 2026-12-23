@@ -3743,6 +3743,40 @@ test_block_label_edacs_all_call() {
     }
 }
 
+/* A call with no policy target yet is judged on its over-the-air one, as the audio gate judges it: a list that names it
+   gives no label, one that does not gives one. */
+static void
+test_block_label_ota_only_target() {
+    for (const dsd_call_kind kind : {DSD_CALL_KIND_GROUP_VOICE, DSD_CALL_KIND_PRIVATE_VOICE}) {
+        for (const uint32_t listed : {100U, 200U}) {
+            const auto state_storage = std::make_unique<dsd_state>();
+            const auto opts_storage = std::make_unique<dsd_opts>();
+            dsd_state& state = *state_storage;
+            dsd_opts& opts = *opts_storage;
+            opts.trunk_tune_group_calls = 1;
+            opts.trunk_tune_private_calls = 1;
+            opts.trunk_use_allow_list = 1;
+            expect("list row installed", dsd_tg_policy_set_mode(&state, listed, listed, "A") == 0);
+            dsd_call_observation observation = {};
+            observation.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+            observation.kind = kind;
+            observation.ota_target_id = 100U;
+            observation.ota_source_id = 1234U;
+            observation.observed_m = 4.0;
+            dsd_call_state_observe(&state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+            dsd_qt::MetricsModel model;
+            model.refresh(&opts, &state);
+            const auto slots = model.decryptionSlots();
+            const QString label =
+                slots.isEmpty() ? QStringLiteral("none") : slots[0].toMap().value("blockReason").toString();
+            expect(listed == 100U ? "a listed over-the-air target is not labelled"
+                                  : "an unlisted over-the-air target is labelled",
+                   label.isEmpty() == (listed == 100U) && label != QStringLiteral("none"));
+            dsd_state_ext_free_all(&state);
+        }
+    }
+}
+
 /* Issue #1036: a call whose source was checked as the literal 0 is labelled by the radio list's exact `0` row, read
    from a copy of the decoder's calls as the frontends read them: for a call whose target is known and for one whose
    target is not. An unchecked 0 stays unknown and has no label. */
@@ -4449,6 +4483,7 @@ main(int argc, char** argv) {
     test_decryption_reevaluation();
     test_block_label_radio_blocked();
     test_block_label_edacs_all_call();
+    test_block_label_ota_only_target();
     test_block_label_checked_zero_source();
     test_block_label_patched_call();
     test_site();

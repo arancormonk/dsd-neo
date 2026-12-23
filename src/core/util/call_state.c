@@ -31,6 +31,7 @@
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include "call_state_internal.h"
+#include "dsd-neo/core/sync_patterns.h"
 
 _Static_assert(offsetof(dsd_call_state_ext, mutex) == 0U,
                "event-history transactions require the call-state mutex at offset zero");
