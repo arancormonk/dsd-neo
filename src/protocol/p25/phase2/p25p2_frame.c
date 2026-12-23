@@ -339,15 +339,6 @@ static struct {
 /* A channel-1 I-ISCH in the window being collected set p2_scramble_offset. */
 static int s_isch_located = 0;
 
-/* The start (0-11) the channel-0 I-ISCHs of the window being collected name (p25p2_window_isch_ch0_start()), kept apart
-   from channel 1's: P25P2_CH0_NONE, or P25P2_CH0_CONFLICT once two of them name different ones. */
-enum {
-    P25P2_CH0_NONE = -1,
-    P25P2_CH0_CONFLICT = -2,
-};
-
-static int s_isch_ch0_start = P25P2_CH0_NONE;
-
 /* The window being dispatched proved the carrier P25: a MAC PDU of it passed its CRC, or a tolerant sync opened it and
    its verdict passed. Reported to the CQPSK timing loop when the window is done (p25p2_window_done()). */
 static int s_window_proves_p25 = 0;
@@ -365,7 +356,6 @@ p25_p2_frame_reset(void) {
     p25p2_retune_note_frame_reset();
     s_prev_window.valid = 0;
     s_isch_located = 0;
-    s_isch_ch0_start = P25P2_CH0_NONE;
     // Reset counters
     ts_counter = 0;
     vc_counter = 0;
@@ -824,11 +814,10 @@ p25p2_process_sacchc(dsd_opts* opts, dsd_state* state, int timeslot_index) {
     p25p2_process_sacch(opts, state, 0, P25P2_ACCH_SACCH);
 }
 
-/* Collected ISCH @p framing_index (0-2) of the window in p2bit: a decoded I-ISCH sets the channel number, a channel-1
-   one the descrambler offset, and a channel-0 one the start p25p2_window_position() may fall back on. A window collects
-   only the ISCHs after its timeslots 0-2 (the fourth is the next sync, which processP2() does not read), so any other
-   index changes nothing. A decoded I-ISCH, a codeword of the distance-14 code, is activity to a scan quiet check
-   (issue #834); the S-ISCH, the sync word itself, is not. */
+/* Collected ISCH @p framing_index (0-2) of the window in p2bit: a decoded I-ISCH sets the channel number, and a
+   channel-1 one the descrambler offset. A window collects only the ISCHs after its timeslots 0-2 (the fourth is the
+   next sync, which processP2() does not read), so any other index changes nothing. A decoded I-ISCH, a codeword of
+   the distance-14 code, is activity to a scan quiet check (issue #834); the S-ISCH, the sync word itself, is not. */
 void
 p25p2_process_isch(const dsd_opts* opts, dsd_state* state, int framing_index) {
     framing_counter = framing_index;
@@ -843,11 +832,6 @@ p25p2_process_isch(const dsd_opts* opts, dsd_state* state, int framing_index) {
         if (offset >= 0) {
             state->p2_scramble_offset = offset;
             s_isch_located = 1;
-        }
-        const int ch0_start = p25p2_window_isch_ch0_start(isch_decoded, framing_counter);
-        if (ch0_start >= 0) {
-            const int agrees = s_isch_ch0_start == P25P2_CH0_NONE || s_isch_ch0_start == ch0_start;
-            s_isch_ch0_start = agrees ? ch0_start : P25P2_CH0_CONFLICT;
         }
     }
 
@@ -2037,19 +2021,6 @@ p25p2_window_expected_start(const dsd_state* state, uint32_t entry_symbol, p25p2
     return p25p2_timeslot_mod12(next + (int)(skipped % 12U));
 }
 
-/* The start the window's channel-0 I-ISCH names, when it may count: no channel-1 I-ISCH located the window, and none
-   of the collected ISCHs contradicts that start. One word misread would otherwise move the window to the other slot
-   against its own S-ISCH. -1 otherwise. Pure. */
-static int
-p25p2_window_ch0_start(void) {
-    if (s_isch_located || s_isch_ch0_start < 0) {
-        return -1;
-    }
-    p25p2_window_evidence evidence;
-    p25p2_window_isch_evidence(p2bit, s_isch_ch0_start, &evidence);
-    return evidence.contradictions == 0 ? s_isch_ch0_start : -1;
-}
-
 /* Where the window just collected sits in the superframe (issue #651). Its symbol distance from the previous window
    on this carrier says whether a missed sync skipped timeslots, and how many; a decoded I-ISCH says where it starts.
    The position is proven by a channel-1 I-ISCH; without one by continuity; without either by a channel-0 I-ISCH
@@ -2062,7 +2033,7 @@ static void
 p25p2_window_position(dsd_state* state, uint32_t entry_symbol, p25p2_window_placement* out) {
     DSD_MEMSET(out, 0, sizeof(*out));
     const int expected = p25p2_window_expected_start(state, entry_symbol, out);
-    const int ch0_start = p25p2_window_ch0_start();
+    const int ch0_start = s_isch_located ? -1 : p25p2_window_ch0_start(p2bit, p2llr);
     if (s_isch_located) {
         out->proven = 1;
         out->located = 1;
@@ -2256,7 +2227,6 @@ processP2(dsd_opts* opts, dsd_state* state) {
 
     //look at our ISCH values and determine location in superframe before running frame scramble
     s_isch_located = 0;
-    s_isch_ch0_start = P25P2_CH0_NONE;
     for (framing_counter = 0; framing_counter < P25P2_WINDOW_ISCHS; framing_counter++) {
         //run ISCH in here so we know when to start descramble offset
         p25p2_process_isch(opts, state, framing_counter);

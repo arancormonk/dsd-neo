@@ -16277,10 +16277,13 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   window with no I-ISCH used to keep from the previous window, 4 timeslots stale. Without either (the first window
   after a tune or an unexplained displacement, its channel-1 I-ISCH lost), a decoded channel-0 I-ISCH places the window
   (`p25p2_window_isch_ch0_start()`: start = 4 * location - 1 - fc mod 12, locations 0-2, starts at 2 or 3 mod 4 only),
-  and it becomes the next window's reference as any proven one. It counts only when no second channel-0 I-ISCH of the
-  window names another start and no collected ISCH contradicts the start (`p25p2_window_isch_evidence()`): one misread
-  word would otherwise move the window to the other slot against its own S-ISCH. Beside continuity it changes neither
-  the position nor the playout; it only tells code recovery (below) whether the window's own ISCH agrees. Tests:
+  and it becomes the next window's reference as any proven one. It counts (`p25p2_window_ch0_start()`, computed only when
+  channel 1 locates nothing) only when no second channel-0 I-ISCH names another start, no collected ISCH contradicts the
+  start (`p25p2_window_isch_check()`), and none lies within 4 bits of the S-ISCH (the reach it is matched with, one more
+  than that check contradicts with) where the start has an I-ISCH: one misread word would otherwise
+  move the window to the other slot against its own S-ISCH. An I-ISCH of another channel decoded 4 to 7 bits off is no
+  veto: noise gives such words beside good ones. Beside continuity a channel-0 start changes neither the position nor
+  the playout; it only tells code recovery (below) whether the window's own ISCH agrees. Tests:
   `P25_P2_WINDOW_VERDICT` (the arithmetic), `P25_P2_TOLERANT_WINDOW` (`test_channel_zero_*`). A window that closes the streams
   this way (unproven windows included) breaks the playout's timeline (`dsd_p25p2_playout_break()`: tails still queued
   play, and what follows starts a later pair, so a stream opening beside such a tail waits behind it), and promotes a
@@ -16512,8 +16515,9 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   `p2bit`/`p2llr`): it passes only when its sync-time context still holds and continuity (`s_prev_window`, the window
   20 dibits back) predicts the same start, no collected ISCH contradicts the start (an I-ISCH within 3 bits of a
   codeword of another channel or location, or of the S-ISCH where an I-ISCH belongs, or the reverse; nor would the soft
-  read the exact path positions by locate it elsewhere), at least one matches it (an I-ISCH within 3 bits of the
-  predicted channel and location, or the S-ISCH inside the window within 4), and at most one of its four DUIDs is one
+  read the exact path positions by, channel 1's or without it a usable channel-0 one, locate it elsewhere), at least
+  one matches it (an I-ISCH within 3 bits of the predicted channel and location, or the S-ISCH inside the window within
+  4), and at most one of its four DUIDs is one
   the dispatch does not handle (`p25p2_window_duid_dispatches()`, the predicate `p25p2_duid_dispatch()` counts DUID
   errors by), so a passing window cannot abort midway. The sync that opened it, continuity, DUIDs and MAC CRCs are never corroboration.
   A passing window notes the channel activity its sync did not (`dsd_frame_sync_p25p2_note_sync_activity()`: the VC-sync

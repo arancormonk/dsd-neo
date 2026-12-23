@@ -89,6 +89,12 @@ int p25p2_window_isch_offset(int decoded, int fc);
     when @p decoded is no channel-0 I-ISCH of location 0-2, and at @p fc 2: no sync opens a window it would name. */
 int p25p2_window_isch_ch0_start(int decoded, int fc);
 
+/** The superframe timeslot (0-11) a window's channel-0 I-ISCH says it starts at, for a window no channel-1 one locates
+    (p25p2_window_soft_offset()). -1 when none decodes, when two name different starts, and when a collected ISCH
+    contradicts the start (p25p2_window_isch_check()) or lies within P25P2_S_ISCH_EVIDENCE_MAX_BITS of the S-ISCH where
+    the start has an I-ISCH. */
+int p25p2_window_ch0_start(const int* bits, const int16_t* llr);
+
 /** The descrambler offset the collected ISCHs locate the window at, as processP2() applies them (the last that
     locates it wins); -1 when none does. */
 int p25p2_window_soft_offset(const int* bits, const int16_t* llr);
@@ -103,9 +109,9 @@ int p25p2_window_duid_dispatches(int duid);
  *
  * @p start is the superframe timeslot the anchor predicts; @p context_holds says the stream is still the one the anchor
  * measured and continuity predicts the same start; @p duids are the four timeslots' DUIDs as dispatch reads them. It
- * passes only when no collected ISCH contradicts the start (hard, and as processP2()'s soft read would locate it), at
- * least one matches it, and at most one DUID is one the dispatch does not handle (so the window cannot abort midway).
- * The sync that opened the window is no evidence.
+ * passes only when no collected ISCH contradicts the start (hard, and as processP2()'s soft read would locate it, by
+ * channel 1 or without it by channel 0, p25p2_window_ch0_start()), at least one matches it, and at most one DUID is one
+ * the dispatch does not handle (so the window cannot abort midway). The sync that opened the window is no evidence.
  */
 p25p2_window_verdict p25p2_tolerant_window_verdict(const int* bits, const int16_t* llr, int start, int context_holds,
                                                    const int duids[4]);

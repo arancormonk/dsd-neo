@@ -1170,8 +1170,9 @@ test_channel_zero_places_a_window(void) {
     return rc;
 }
 
-/* Five bit errors in an ISCH. */
+/* Five and four bit errors in an ISCH: both past the 3 a clean I-ISCH may be off by, and the second still an S-ISCH. */
 #define WEAK_ERRORS UINT64_C(0x0804020101)
+#define FOUR_ERRORS UINT64_C(0x0804020100)
 
 /* The ISCHs of a first window that place nothing: its slot parity stays unknown, so no voice or signalling of it
    dispatches, it anchors nothing, and it is no reference for the window after it. */
@@ -1180,8 +1181,8 @@ test_channel_zero_places_nothing(void) {
     static const struct {
         const char* what;
         int t0;
-        /* The three ISCHs: 0 lost, 1 the S-ISCH, else 2 + the location of a channel-0 I-ISCH, and 10 + the location of
-           one 5 bits off: it decodes, but is no evidence against another start. */
+        /* The three ISCHs: 0 lost, 1 the S-ISCH, 9 the S-ISCH 4 bits off, else 2 + the location of a channel-0 I-ISCH,
+           and 10 + the location of one 5 bits off: it decodes, but is no evidence against another start. */
         int isch[3];
     } cases[] = {
         {"no ISCH", 3, {0, 0, 0}},
@@ -1194,6 +1195,8 @@ test_channel_zero_places_nothing(void) {
         /* It really starts at 3; one misread as channel 0 names 2, where the S-ISCH received cannot be. */
         {"one the S-ISCH contradicts", 3, {0, 2 + 1, 1}},
         {"one the S-ISCH beside it contradicts", 3, {2 + 1, 1, 0}},
+        {"one an S-ISCH 4 bits off contradicts", 3, {0, 2 + 1, 9}},
+        {"one an S-ISCH 4 bits off beside it contradicts", 3, {2 + 1, 9, 0}},
     };
 
     int rc = 0;
@@ -1204,6 +1207,8 @@ test_channel_zero_places_nothing(void) {
             const int kind = cases[i].isch[fc];
             if (kind >= 10) {
                 set_isch(fc, i_isch(0, kind - 10) ^ WEAK_ERRORS);
+            } else if (kind == 9) {
+                set_isch(fc, DSD_P25P2_S_ISCH ^ FOUR_ERRORS);
             } else {
                 set_isch(fc, kind == 0 ? 0U : (kind == 1 ? DSD_P25P2_S_ISCH : i_isch(0, kind - 2)));
             }
@@ -1277,6 +1282,39 @@ test_channel_zero_beside_continuity(void) {
         }
         rc |= expect("agreeing changes nothing", same_effects(&result[0], &result[1]));
         rc |= expect("disagreeing changes nothing", same_effects(&result[0], &result[2]));
+    }
+    return rc;
+}
+
+/* A tolerant window whose channel-1 I-ISCH is lost is judged by its channel-0 one as far as that is decoded, not only
+   within the 3 bits of clean evidence: naming another start than the anchor predicts, it fails the window, whose S-ISCH
+   sits alike in both, before anything of it takes effect. Naming the predicted one, it passes. */
+static int
+test_channel_zero_judges_a_tolerant_window(void) {
+    int rc = 0;
+    for (int really = 2; really <= 6; really += 4) {
+        window_effects before;
+        window_effects after;
+        fresh_decoder();
+        build(2, 1);
+        erase_channel_one(2);
+        sync_exact();
+        rc |= expect("a window channel 0 places", feed() == P25P2_WINDOW_DISPATCHED && g_ambe_frames == 16);
+        rc |= expect("anchors the next", sync_tolerant(2) == 6);
+        build(really, 1);
+        erase_channel_one(really);
+        set_isch(1, i_isch(0, (really + 2) / 4) ^ FOUR_ERRORS);
+        g_state->dmr_stereo = 0;
+        snapshot(&before);
+        const p25p2_window_outcome outcome = feed();
+        snapshot(&after);
+        if (really == 6) {
+            rc |= expect("the predicted start passes", outcome == P25P2_WINDOW_DISPATCHED && g_ambe_frames == 32);
+        } else {
+            rc |= expect("another start is rejected", outcome == P25P2_WINDOW_REJECTED && g_ambe_frames == 16);
+            rc |= expect("and changes nothing", same_effects(&before, &after));
+        }
+        rc |= expect("neither anchors", g_state->p25_p2_sync_anchor.valid == 0U);
     }
     return rc;
 }
@@ -1358,6 +1396,7 @@ main(void) {
     rc |= test_channel_zero_places_nothing();
     rc |= test_channel_one_comes_first();
     rc |= test_channel_zero_beside_continuity();
+    rc |= test_channel_zero_judges_a_tolerant_window();
     rc |= test_channel_zero_without_continuity();
     rc |= test_window_proves_p25();
     rc |= test_rejected_window_notes_no_content();
