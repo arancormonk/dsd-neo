@@ -2672,19 +2672,22 @@ pkt_request_redraw(void) {
    transmission as it goes out and not only the state its end leaves. */
 static int
 test_packet_encoder_publishes_each_frame(void) {
-    static dsd_opts opts;
-    static dsd_state state;
-    static Event_History_I events[2];
-    DSD_MEMSET(&opts, 0, sizeof opts);
-    DSD_MEMSET(&state, 0, sizeof state);
-    DSD_MEMSET(events, 0, sizeof events);
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    Event_History_I* events = (Event_History_I*)calloc(2U, sizeof(*events));
+    if (opts == NULL || state == NULL || events == NULL) {
+        free(events);
+        free(state);
+        free(opts);
+        return expect_int("packet encoder fixture is allocated", 0, 1);
+    }
     for (uint8_t slot = 0U; slot < 2U; slot++) {
         init_event_history(&events[slot], 0, 255);
     }
-    state.event_history_s = events;
-    state.m17_can_en = -1;
+    state->event_history_s = events;
+    state->m17_can_en = -1;
     /* 60 characters, the protocol identifier, the terminator and the CRC: 64 bytes, three 25-byte frames. */
-    DSD_SNPRINTF(state.m17sms, sizeof(state.m17sms), "%s",
+    DSD_SNPRINTF(state->m17sms, sizeof(state->m17sms), "%s",
                  "123456789 123456789 123456789 123456789 123456789 123456789 ");
     g_pkt_state_publishes = 0;
     g_pkt_opts_publishes = 0;
@@ -2694,7 +2697,7 @@ test_packet_encoder_publishes_each_frame(void) {
     const dsd_telemetry_hooks hooks = {pkt_publish_state, pkt_publish_opts, pkt_request_redraw};
     dsd_telemetry_hooks_set(hooks);
     exitflag = 0;
-    int err = expect_int("packet encoder with a frontend completes", encodeM17PKT(&opts, &state), 0);
+    int err = expect_int("packet encoder with a frontend completes", encodeM17PKT(opts, state), 0);
     exitflag = 0;
     const dsd_telemetry_hooks none = {NULL, NULL, NULL};
     dsd_telemetry_hooks_set(none);
@@ -2703,9 +2706,12 @@ test_packet_encoder_publishes_each_frame(void) {
     err |= expect_int("packet encoder asks for a redraw once per frame", g_pkt_redraws, 3);
     err |= expect_int("packet encoder's call is open at every publish", g_pkt_active_publishes, 3);
     err |= expect_int("packet encoder is on air at every publish", g_pkt_carrier_publishes, 3);
-    err |= expect_int("packet encoder leaves no carrier", state.carrier, 0);
-    err |= expect_int("packet encoder leaves no sync type", state.synctype, DSD_SYNC_NONE);
-    dsd_state_ext_free_all(&state);
+    err |= expect_int("packet encoder leaves no carrier", state->carrier, 0);
+    err |= expect_int("packet encoder leaves no sync type", state->synctype, DSD_SYNC_NONE);
+    dsd_state_ext_free_all(state);
+    free(events);
+    free(state);
+    free(opts);
     return err;
 }
 

@@ -910,10 +910,20 @@ test_each_session_sends_its_end(void) {
     }
 }
 
+/* The interval's clock from here on: the test's at @p now_ms, or the real one for 0. The feed is restarted around the
+   change, so no update stamped on the one clock is measured against the other. */
+static void
+switch_feed_clock(uint64_t now_ms) {
+    dsd_api_feed_stop();
+    dsd_api_feed_test_set_now_ms(now_ms);
+    dsd_api_feed_start();
+}
+
 static void
 test_session_end_skips_the_interval(void) {
     g_interest = DSD_API_TOPIC_CALL;
     g_feed_now_ms = UINT64_C(1000000);
+    switch_feed_clock(g_feed_now_ms);
     test_end_of_open_call_is_sent_once();
     test_running_session_keeps_the_interval();
     test_end_after_an_idle_update_is_sent();
@@ -921,7 +931,7 @@ test_session_end_skips_the_interval(void) {
     test_withheld_call_is_waited_for();
     test_each_session_sends_its_end();
     dsd_exitflag_store(0);
-    dsd_api_feed_test_set_now_ms(0U);
+    switch_feed_clock(0U);
     g_interest = 0U;
 }
 

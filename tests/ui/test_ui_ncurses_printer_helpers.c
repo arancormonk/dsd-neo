@@ -1426,33 +1426,34 @@ test_mbe_playback_names_the_file_for_every_input(void) {
 static void
 test_mbe_playback_file_name(void) {
     g_unicode_stub = 0;
-    static dsd_opts opts;
-    DSD_MEMSET(&opts, 0, sizeof(opts));
-    opts.playfiles = 1;
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    assert(opts != NULL);
+    opts->playfiles = 1;
     g_stub_max_x = 80;
     reset_printw_capture();
-    ui_render_mbe_file_input_source(&opts);
+    ui_render_mbe_file_input_source(opts);
     assert_capture_equals("| MBE File Input: [Waiting]\n");
 
-    DSD_SNPRINTF(opts.mbe_in_file, sizeof opts.mbe_in_file, "%s", "C:\\calls\\one.imb");
+    DSD_SNPRINTF(opts->mbe_in_file, sizeof opts->mbe_in_file, "%s", "C:\\calls\\one.imb");
     reset_printw_capture();
-    ui_render_mbe_file_input_source(&opts);
+    ui_render_mbe_file_input_source(opts);
     assert_capture_equals("| MBE File Input: one.imb\n");
 
-    DSD_SNPRINTF(opts.mbe_in_file, sizeof opts.mbe_in_file, "%s", "calls/a\x1b[2J\n\xff%s.amb");
+    DSD_SNPRINTF(opts->mbe_in_file, sizeof opts->mbe_in_file, "%s", "calls/a\x1b[2J\n\xff%s.amb");
     reset_printw_capture();
-    ui_render_mbe_file_input_source(&opts);
+    ui_render_mbe_file_input_source(opts);
     assert_capture_equals("| MBE File Input: a?[2J??%s.amb\n");
 
     g_stub_max_x = 40;
-    DSD_SNPRINTF(opts.mbe_in_file, sizeof opts.mbe_in_file, "%s",
+    DSD_SNPRINTF(opts->mbe_in_file, sizeof opts->mbe_in_file, "%s",
                  "calls/20240101_120000_Example_TO_1234_FROM_5678.mbe");
     reset_printw_capture();
-    ui_render_mbe_file_input_source(&opts);
+    ui_render_mbe_file_input_source(opts);
     /* 39 cells: the last column is never written. */
     assert_capture_equals("| MBE File Input: 20240101_120000_Ex...\n");
     g_stub_max_x = 80;
     g_unicode_stub = 1;
+    free(opts);
 }
 
 /* A P25 Phase 2 recording holds descrambled frames: neither the seed set by hand nor the parameters live descrambling

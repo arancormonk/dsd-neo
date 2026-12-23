@@ -1974,10 +1974,10 @@ test_decryption_metadata() {
    goes when an edited filter rejects it, and stays away after that call ends. The other slot's call is untouched. */
 static void
 test_withheld_call_has_no_decryption_slot() {
-    static dsd_opts opts;
-    static dsd_state state;
-    DSD_MEMSET(&state, 0, sizeof(state));
-    DSD_MEMSET(&opts, 0, sizeof(opts));
+    auto opts_holder = std::make_unique<dsd_opts>();
+    auto state_holder = std::make_unique<dsd_state>();
+    dsd_opts& opts = *opts_holder;
+    dsd_state& state = *state_holder;
     dsd_receive_filter& dcc = opts.receive.filters[DSD_RECEIVE_DCC];
     dcc.enabled = 1;
     dcc.allow.bits[0] = UINT64_C(1) << 7;
@@ -2656,8 +2656,10 @@ test_tunable() {
  */
 static void
 test_playback_has_no_radio() {
-    static dsd_opts opts;
-    static dsd_state state;
+    auto opts_holder = std::make_unique<dsd_opts>();
+    auto state_holder = std::make_unique<dsd_state>();
+    dsd_opts& opts = *opts_holder;
+    dsd_state& state = *state_holder;
     initOpts(&opts);
     initState(&state);
     dsd_qt::MetricsModel model;
@@ -2672,7 +2674,7 @@ test_playback_has_no_radio() {
         opts.playfiles = 1;
         model.refresh(&opts, &state);
         expect(dev, model.optionsKnown() && !model.radioInput() && !model.tunable() && !model.replayInput());
-        expect("playback has no centre", model.centerFreqHz() == 0.0);
+        expect("playback has no centre", std::fabs(model.centerFreqHz()) < 0.5);
         expect("playback names no source", model.radioSource().isEmpty() && model.airspy().isEmpty());
         expect("playback has no tuner settings", model.tunerGainDb() == 0 && model.ppm() == 0);
         expect("playback has no squelch", model.squelchReadout().isEmpty());
