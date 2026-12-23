@@ -483,10 +483,9 @@ find_device_match(const char* name, int is_input, int first, int count, int part
 }
 
 /**
- * @brief Find device index by name.
+ * @brief Find an input device by name.
  *
  * @param name Device name to search for (NULL for default).
- * @param is_input Non-zero for input devices, zero for output.
  * @param exact Non-zero to match the whole name only (dsd_audio_params::exact_device): without it, a name no device
  *              has falls back to the first device whose name contains it, so a device that went away can land on
  *              another ("Receiver" on "Receiver Monitor"). With it, a name two or more devices share (two receivers
@@ -494,32 +493,64 @@ find_device_match(const char* name, int is_input, int first, int count, int part
  *              identity. The name is matched in the device list PortAudio built at Pa_Initialize(): a host API that
  *              renumbers its devices after a hotplug can hand that name to another device. With no name, the default
  *              PortAudio reports, which some host APIs fix at Pa_Initialize().
- * @param ambiguous Set to 1 when @p exact found two or more devices of the name (may be NULL).
+ * @param ambiguous Set to 1 when @p exact found two or more devices of the name.
  * @return Device index or paNoDevice if not found.
  */
 static PaDeviceIndex
-find_device_by_name(const char* name, int is_input, int exact, int* ambiguous) {
+find_input_device(const char* name, int exact, int* ambiguous) {
     if (!name || !name[0]) {
-        return is_input ? Pa_GetDefaultInputDevice() : Pa_GetDefaultOutputDevice();
+        return Pa_GetDefaultInputDevice();
     }
 
-    int count = Pa_GetDeviceCount();
-    if (count < 0) {
-        return paNoDevice;
-    }
-
-    PaDeviceIndex match = find_device_match(name, is_input, 0, count, 0);
-    if (exact && match != paNoDevice && find_device_match(name, is_input, match + 1, count, 0) != paNoDevice) {
-        if (ambiguous != NULL) {
-            *ambiguous = 1;
-        }
+    const int count = Pa_GetDeviceCount();
+    PaDeviceIndex match = find_device_match(name, 1, 0, count, 0);
+    if (exact && match != paNoDevice && find_device_match(name, 1, match + 1, count, 0) != paNoDevice) {
+        *ambiguous = 1;
         return paNoDevice;
     }
     if (match != paNoDevice || exact) {
         return match;
     }
 
-    return find_device_match(name, is_input, 0, count, 1);
+    return find_device_match(name, 1, 0, count, 1);
+}
+
+/**
+ * @brief Find an output device by its whole name (issue #1058).
+ *
+ * A name no device has finds none: audio must not play on a device that only resembles the one asked for. The error
+ * then names a device whose name contains it, which is what an abbreviated name meant. Of two devices that share the
+ * name the first listed is taken: Windows lists one device once for each of its host APIs.
+ *
+ * @param name Device name to search for (NULL for default).
+ * @return Device index, or paNoDevice with the reason set.
+ */
+static PaDeviceIndex
+find_output_device(const char* name) {
+    if (!name || !name[0]) {
+        const PaDeviceIndex fallback = Pa_GetDefaultOutputDevice();
+        if (fallback == paNoDevice) {
+            set_error("No suitable output device found");
+        }
+        return fallback;
+    }
+
+    const int count = Pa_GetDeviceCount();
+    const PaDeviceIndex match = find_device_match(name, 0, 0, count, 0);
+    if (match != paNoDevice) {
+        return match;
+    }
+
+    char why[DSD_AUDIO_ERROR_CAPACITY];
+    const PaDeviceIndex similar = find_device_match(name, 0, 0, count, 1);
+    const PaDeviceInfo* info = similar != paNoDevice ? Pa_GetDeviceInfo(similar) : NULL;
+    if (info) {
+        DSD_SNPRINTF(why, sizeof why, "No output device is named \"%s\" (did you mean \"%s\"?)", name, info->name);
+    } else {
+        DSD_SNPRINTF(why, sizeof why, "No output device is named \"%s\"", name);
+    }
+    set_error(why);
+    return paNoDevice;
 }
 
 /*============================================================================
@@ -722,7 +753,7 @@ dsd_audio_open_input(const dsd_audio_params* params) {
     }
 
     int ambiguous = 0;
-    PaDeviceIndex dev_idx = find_device_by_name(params->device, 1, params->exact_device, &ambiguous);
+    PaDeviceIndex dev_idx = find_input_device(params->device, params->exact_device, &ambiguous);
     if (dev_idx == paNoDevice) {
         set_error(ambiguous ? "More than one input device has that name" : "No suitable input device found");
         return NULL;
@@ -835,9 +866,8 @@ portaudio_output_remember_device(dsd_audio_stream* stream, const char* device) {
    initialization is not refreshed, so this finds the same device (or the default) again. */
 static int
 portaudio_output_open_handle(dsd_audio_stream* stream) {
-    PaDeviceIndex dev_idx = find_device_by_name(stream->has_device_name ? stream->device_name : NULL, 0, 0, NULL);
+    PaDeviceIndex dev_idx = find_output_device(stream->has_device_name ? stream->device_name : NULL);
     if (dev_idx == paNoDevice) {
-        set_error("No suitable output device found");
         return -1;
     }
     const PaDeviceInfo* dev_info = Pa_GetDeviceInfo(dev_idx);
@@ -975,9 +1005,8 @@ dsd_audio_open_output(const dsd_audio_params* params) {
         return NULL;
     }
 
-    PaDeviceIndex dev_idx = find_device_by_name(params->device, 0, 0, NULL);
+    PaDeviceIndex dev_idx = find_output_device(params->device);
     if (dev_idx == paNoDevice) {
-        set_error("No suitable output device found");
         return NULL;
     }
 

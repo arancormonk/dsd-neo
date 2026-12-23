@@ -336,6 +336,39 @@ pulse_record_check_source_locked(const struct pulse_record* rec, const char* dev
     return 0;
 }
 
+/* Whether @p dev starts as atoi() reads a number: blanks, a sign, a digit. */
+static int
+pulse_record_starts_as_number(const char* dev) {
+    dev += strspn(dev, " \t\n\v\f\r");
+    if (*dev == '+' || *dev == '-') {
+        dev++;
+    }
+    return *dev >= '0' && *dev <= '9';
+}
+
+/* A stream that is not pinned, once ready, opened by a @p dev that starts as a number: 0 when it records the source of
+   that name or index, else -1 with PA_ERR_NOENTITY in @p err. PipeWire takes what atoi() reads from a name for an
+   index, and 0 for the default source, so it records source 57 for "57abc", "+57abc" and " 57abc", and the default for
+   "0" (measured on 1.6). Another name nobody has fails on every server. Mainloop lock held. */
+static int
+pulse_record_check_number_locked(const struct pulse_record* rec, const char* dev, int* err) {
+    if (dev == NULL || !pulse_record_starts_as_number(dev)) {
+        return 0;
+    }
+    const char* attached = pa_stream_get_device_name(rec->stream);
+    if (attached == NULL) {
+        *err = pulse_record_error_or(rec->context, PA_ERR_NOTSUPPORTED);
+        return -1;
+    }
+    char index[16];
+    DSD_SNPRINTF(index, sizeof index, "%lu", (unsigned long)pa_stream_get_device_index(rec->stream));
+    if (strcmp(attached, dev) != 0 && strcmp(index, dev) != 0) {
+        *err = PA_ERR_NOENTITY;
+        return -1;
+    }
+    return 0;
+}
+
 /* Stop the open's deadline timer, if it runs. Mainloop lock held (or the mainloop stopped). */
 static void
 pulse_record_deadline_free_locked(struct pulse_record* rec) {
@@ -394,7 +427,7 @@ pulse_record_connect_locked(struct pulse_record* rec, const char* dev, const pa_
         return -1;
     }
     if (!pin) {
-        return 0;
+        return pulse_record_check_number_locked(rec, dev, err);
     }
     /* The server can move the stream while the open waits, away and back included: its name then matches, but the
        move is latched and every read would fail, so the open fails now (PA_ERR_KILLED, as a read would). */
