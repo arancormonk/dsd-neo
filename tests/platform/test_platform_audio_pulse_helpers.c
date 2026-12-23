@@ -180,6 +180,7 @@ static int g_pa_simple_write_fail;
 static int g_pa_simple_write_calls;
 static int g_pa_simple_drain_fail;
 static int g_pa_simple_drain_calls;
+static uint32_t g_pa_simple_new_prebuf; /* the last open's */
 /* A device that is suspended: a drain waits until the test lets it go. */
 static pthread_mutex_t g_stall_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_stall_cv = PTHREAD_COND_INITIALIZER;
@@ -416,7 +417,7 @@ pa_simple_new(const char* server, const char* name, pa_stream_direction_t dir, c
     (void)stream_name;
     (void)ss;
     (void)map;
-    (void)attr;
+    g_pa_simple_new_prebuf = attr != NULL ? attr->prebuf : 0U;
     g_pa_simple_new_calls++;
     g_now_ns += g_pa_simple_new_delay_ns;
     DSD_SNPRINTF(g_pa_simple_new_dev, sizeof(g_pa_simple_new_dev), "%s", dev ? dev : "");
@@ -1158,6 +1159,32 @@ test_pulse_sync_output_open_uses_blocking_write(void) {
     assert(g_pa_simple_drain_calls == 1);
 
     dsd_audio_close(stream);
+}
+
+/* Issue #1093: a stream asked to start at once starts with its first 20 ms block, also when a write reopens its device;
+   any other waits for 60 ms. */
+static void
+test_pulse_output_start_at_once_reaches_the_device(void) {
+    dsd_audio_params params = pulse_test_valid_params();
+    int16_t samples[4] = {0};
+    params.async_output = 0;
+    const uint32_t block = (uint32_t)params.sample_rate / 50U * (uint32_t)params.channels * (uint32_t)sizeof(int16_t);
+    for (int at_once = 0; at_once <= 1; at_once++) {
+        const uint32_t want = at_once ? block : 3U * block;
+        params.start_at_once = at_once;
+        reset_pa_simple_fakes();
+        dsd_audio_stream* stream = dsd_audio_open_output(&params);
+        assert(stream != NULL);
+        assert(g_pa_simple_new_prebuf == want);
+        g_pa_simple_write_fail = 1;
+        assert(dsd_audio_write(stream, samples, 4) == -1);
+        g_pa_simple_write_fail = 0;
+        g_pa_simple_new_prebuf = 0U;
+        g_now_ns += 60000000000ULL;
+        assert(dsd_audio_write(stream, samples, 4) == 4);
+        assert(g_pa_simple_new_prebuf == want);
+        dsd_audio_close(stream);
+    }
 }
 
 /* Issue #1093: a blocking drain on a device that does not play gives up and lets go of the stream, so neither it nor the
@@ -2416,6 +2443,7 @@ main(void) {
     test_pulse_output_attr_and_async_buffers();
     test_pulse_async_write_policy();
     test_pulse_sync_output_open_uses_blocking_write();
+    test_pulse_output_start_at_once_reaches_the_device();
     test_pulse_sync_drain_gives_up_on_a_stalled_device();
     test_pulse_simple_error_paths();
     test_pulse_async_error_paths();

@@ -28,7 +28,7 @@ Item {
             return;
         requestId = "";
         var status = result.status;
-        message = status === 1 ? (result.scope === 1 ? qsTr("Active target profile updated.") : qsTr("Session defaults updated. Explicit scan profiles keep their own keys.")) : status === -2 ? qsTr("The session or target changed. Reopen the editor before applying.") : status === -4 ? qsTr("The key collection or mapping could not be loaded. Check the profile's files.") : status === -5 ? qsTr("The target is changing. Wait for tuning to finish, then try again.") : status === -6 ? qsTr("The session stopped before the change was applied.") : status === -3 ? qsTr("This change requires a compatible scan target or a session restart. Vendor keystreams cannot be replaced live.") : qsTr("The decoder rejected the change. The previous configuration remains active.");
+        message = status === 1 ? (result.scope === 1 ? qsTr("Active target profile updated.") : qsTr("Session defaults updated. Explicit scan profiles keep their own keys.")) : status === -2 ? qsTr("The session or target changed. Reopen the editor before applying.") : status === -4 ? qsTr("The key collection or mapping could not be loaded. Check the profile's files.") : status === -5 ? qsTr("The target is changing. Wait for tuning to finish, then try again.") : status === -6 ? qsTr("The session stopped before the change was applied.") : status === -3 ? qsTr("This change can't be made now. It may need a compatible scan target or a session restart, or a Signal search or file playback to end first. Vendor keystreams cannot be replaced live.") : qsTr("The decoder rejected the change. The previous configuration remains active.");
         completed(status === 1);
     }
     Connections {

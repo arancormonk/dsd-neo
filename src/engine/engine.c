@@ -6266,6 +6266,8 @@ static int
 dsd_engine_run_dispatch_frameless_mode(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks,
                                        dsd_engine_run_started* lifecycle_started) {
     if (opts->playfiles == 1) {
+        /* A file comes from no carrier: a state an earlier session used may still name that one's system and site. */
+        dsd_rxid_reset(state);
         /* The frontends start here; the outputs wait for the first file that plays (engine_playback_ready()). */
         if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started, ENGINE_START_DEFERS_OUTPUTS)
             != 0) {

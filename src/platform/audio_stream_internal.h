@@ -191,6 +191,7 @@ struct dsd_audio_stream {
     char device_name[512];
     int has_device_name;
     char app_name[64];
+    int start_at_once; /* output: dsd_audio_params::start_at_once, kept for a reopen */
     dsd_audio_output_recovery recovery;
 #endif
 

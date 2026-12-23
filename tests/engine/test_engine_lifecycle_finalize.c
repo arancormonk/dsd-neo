@@ -32,6 +32,7 @@
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/position.h>
+#include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/engine/engine.h>
@@ -244,6 +245,7 @@ test_final_publish_without_start_hook(void) {
    these names here. */
 static char g_end[32];
 static int g_stop_in_the_call;
+static int g_end_site_shown; /* a publication still named the carrier of the session before */
 
 static void
 end_note(char c) {
@@ -276,6 +278,7 @@ engine_end_open_audio(dsd_opts* opts, const dsd_state* state) {
 static void
 end_publish(const dsd_state* state) {
     dsd_call_snapshot call;
+    g_end_site_shown |= state->rx_id.cc_freq_hz != 0U;
     const int phase = dsd_call_state_get(state, 0U, &call) > 0 ? (int)call.phase : (int)DSD_CALL_PHASE_IDLE;
     if (dsd_exitflag_load() == 1) {
         end_note(phase == (int)DSD_CALL_PHASE_ENDED ? 'P' : 'p');
@@ -338,10 +341,14 @@ test_playback_end(void) {
         s.state->optind = 1;
         g_end[0] = '\0';
         g_stop_in_the_call = k_cases[i].stopped;
+        g_end_site_shown = 0;
+        dsd_rxid_note_cc_freq(s.state, DSD_RXID_FAMILY_P25, 851012500U);
+        assert(s.state->rx_id.cc_freq_hz == 851012500U);
         dsd_telemetry_hooks_set((dsd_telemetry_hooks){.publish_snapshot = end_publish});
         const dsd_engine_lifecycle_hooks hooks = {.start = end_start, .stop = end_stop};
         (void)dsd_engine_run_with_lifecycle(s.opts, s.state, &hooks);
         dsd_telemetry_hooks_set((dsd_telemetry_hooks){0});
+        assert(!g_end_site_shown);
         if (strcmp(g_end, k_cases[i].want) != 0) {
             DSD_FPRINTF(stderr, "playback end on %s (stopped %d): got %s want %s\n", k_cases[i].out, k_cases[i].stopped,
                         g_end, k_cases[i].want);

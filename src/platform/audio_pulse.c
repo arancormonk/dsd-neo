@@ -205,6 +205,7 @@ pulse_output_open_handle(const dsd_audio_stream* stream, int* err) {
     DSD_MEMSET(&params, 0, sizeof(params));
     params.sample_rate = stream->sample_rate;
     params.channels = stream->channels;
+    params.start_at_once = stream->start_at_once;
     pa_buffer_attr attr;
     pulse_output_init_attr(&params, &attr);
 
@@ -933,6 +934,7 @@ dsd_audio_open_output(const dsd_audio_params* params) {
     stream->is_input = 0;
     stream->channels = params->channels;
     stream->sample_rate = params->sample_rate;
+    stream->start_at_once = params->start_at_once;
     stream->handle = pulse_output_open_handle(stream, &err);
 
     if (!stream->handle) {
