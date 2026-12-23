@@ -1219,6 +1219,8 @@ nxdn_run_type_c_listed_radio_admits_no_group_case(void) {
             g_state.tg_hold = allow_list ? 0U : 1001U;
             g_state.R = 1234U;
             g_state.nxdn_payload_mi = 77U;
+            g_state.rkey_array[2002] = 5678U; /* the key a follow of 2002 loads */
+            g_state.rkey_array_loaded[2002] = 1U;
             if (calls[c].tuned) {
                 g_opts.trunk_is_tuned = 1;
                 g_state.trunk_vc_freq[0] = g_state.trunk_vc_freq[1] = type_c_freq(19U);
@@ -1233,6 +1235,7 @@ nxdn_run_type_c_listed_radio_admits_no_group_case(void) {
                 send_call_assignment(calls[c].message_type, 4U, 1001U, 2002U, 17U);
                 rc |= nxdn_expect(g_tune_count == 1 && g_last_tune_freq == type_c_freq(17U), name, calls[c].name,
                                   "the radio's private call is followed");
+                rc |= nxdn_expect(g_state.R == 5678U, name, calls[c].name, "and loads its key");
             }
         }
     }

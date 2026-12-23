@@ -16781,7 +16781,7 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
     record's source too. The INFO3
     source update that opens another epoch for the same call moves that record to it
     (`nxdn_call_identity_follow_source_update()`), and it travels with a trunk scan target. A VCALL on an RTCH2 reading of a value a composite
-    channel shares, with no Type-D evidence, keeps the Type-C layout's full IDs and names a Type-C call, judged by its
+    channel shares, with no Type-D evidence, keeps the Type-C layout's full IDs and names a Type-C call, judged with its
     source. The live lookup (`nxdn_held_call_policy_source()`) takes the verdict of the held call bound to the
     transmission, Type-D or not, even on a followed Type-D repeater's route, and that call's own verified source, never
     the talker an INFO3 named on the live call since; only a transmission with no verdict of its own is judged by where

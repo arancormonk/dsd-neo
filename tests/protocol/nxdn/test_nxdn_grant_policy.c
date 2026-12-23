@@ -35,6 +35,8 @@
 
 void NXDN_decode_VCALL_ASSGN(dsd_opts* opts, dsd_state* state, const uint8_t* Message);
 
+#define ASSIGNED_FREQ 936012500L /* the one mapped channel's */
+
 static int g_tune_count = 0;
 static long g_last_tune_freq = 0;
 
@@ -308,11 +310,15 @@ reset_tune_state(dsd_opts* opts, dsd_state* st) {
     st->trunk_vc_freq[0] = st->trunk_vc_freq[1] = 0;
 }
 
+/* 1 the assignment tuned once, to its channel's frequency; 0 it tuned nothing; -1 anything else, which is neither. */
 static int
 assignment_followed(dsd_opts* opts, dsd_state* st, const uint8_t* msg) {
     reset_tune_state(opts, st);
     NXDN_decode_VCALL_ASSGN(opts, st, msg);
-    return g_tune_count == 1;
+    if (g_tune_count == 0) {
+        return 0;
+    }
+    return g_tune_count == 1 && g_last_tune_freq == ASSIGNED_FREQ ? 1 : -1;
 }
 
 /* A Type-C group call to a talkgroup with no row (7300) from a radio with one (7400): the talkgroup's session avoid,
@@ -325,9 +331,9 @@ test_fallback_judges_by_the_target(dsd_opts* opts, dsd_state* st, uint16_t chan)
     build_vcall_assgn(msg, 0x04U, 0U, 7400U, 7300U, chan);
     rc |= expect_true("seed radio row", seed_exact(st, 7400U, "A", "RADIO") == 0);
     opts->trunk_use_allow_list = 1;
-    rc |= expect_true("a radio's row admits nothing under the allow list", !assignment_followed(opts, st, msg));
+    rc |= expect_true("a radio's row admits nothing under the allow list", assignment_followed(opts, st, msg) == 0);
     opts->trunk_use_allow_list = 0;
-    rc |= expect_true("an unlisted talkgroup is followed without it", assignment_followed(opts, st, msg));
+    rc |= expect_true("an unlisted talkgroup is followed without it", assignment_followed(opts, st, msg) == 1);
 
     for (int called = 0; called < 2; called++) {
         const uint32_t id = called ? 7300U : 7400U;
@@ -349,13 +355,13 @@ test_fallback_judges_by_the_target(dsd_opts* opts, dsd_state* st, uint16_t chan)
         st->tg_hold = 0U;
     }
     st->tg_hold = 7500U;
-    rc |= expect_true("a Hold on neither party refuses", !assignment_followed(opts, st, msg));
+    rc |= expect_true("a Hold on neither party refuses", assignment_followed(opts, st, msg) == 0);
     st->tg_hold = 0U;
 
     rc |= expect_true("block the radio's row", seed_exact(st, 7400U, "B", "RADIO") == 0);
-    rc |= expect_true("a blocked radio's call is refused", !assignment_followed(opts, st, msg));
+    rc |= expect_true("a blocked radio's call is refused", assignment_followed(opts, st, msg) == 0);
     rc |= expect_true("list the radio's row again", seed_exact(st, 7400U, "A", "RADIO") == 0);
-    rc |= expect_true("followed again once the blocks are gone", assignment_followed(opts, st, msg));
+    rc |= expect_true("followed again once the blocks are gone", assignment_followed(opts, st, msg) == 1);
     opts->trunk_use_allow_list = 1;
     return rc;
 }
@@ -375,9 +381,9 @@ test_radio_policy_grants(dsd_opts* opts, dsd_state* st, uint16_t chan, long freq
     rc |= expect_true("the blocked radio has a group-list row", seed_exact(st, 7701U, "A", "SRC-ROW") == 0);
     opts->trunk_use_allow_list = 0;
     build_vcall_assgn(msg, 0x04U, 0U, 7700U, 7601U, chan);
-    rc |= expect_true("unlisted group from another radio tuned", assignment_followed(opts, st, msg));
+    rc |= expect_true("unlisted group from another radio tuned", assignment_followed(opts, st, msg) == 1);
     build_vcall_assgn(msg, 0x04U, 0U, 7701U, 7601U, chan);
-    rc |= expect_true("unlisted group from a blocked radio not tuned", !assignment_followed(opts, st, msg));
+    rc |= expect_true("unlisted group from a blocked radio not tuned", assignment_followed(opts, st, msg) == 0);
     opts->trunk_use_allow_list = 1;
     rc |= expect_true("listed radio party", seed_exact(st, 7702U, "A", "UNIT") == 0);
     build_vcall_assgn(msg, 0x04U, 4U, 7702U, 7701U, chan);
@@ -402,7 +408,7 @@ main(void) {
     dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
     uint8_t msg[96];
     const uint16_t chan = 16U;
-    const long freq = 936012500L;
+    const long freq = ASSIGNED_FREQ;
 
     if (!opts || !st) {
         DSD_FPRINTF(stderr, "FAIL: alloc-failed: %s%s\n", !opts ? "dsd_opts" : "", !st ? " dsd_state" : "");

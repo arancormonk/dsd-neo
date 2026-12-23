@@ -4750,6 +4750,31 @@ test_type_c_source_ledgers(const dsd_opts* opts, dsd_state* st) {
     return rc;
 }
 
+/* The radio ID list restricts a Type-C call once, after the talkgroup part: a radio it blocks is told apart from one its
+   group-list row blocks (issue #1008). */
+static int
+test_type_c_source_radio_list(const dsd_opts* opts, dsd_state* st) {
+    int rc = 0;
+    dsd_tg_policy_decision plain;
+    rc |= expect_true("type-c list cleared", dsd_tg_policy_clear(st) == 0);
+    rc |= expect_true("type-c radio list", dsd_test_install_radio_policy(st, 1001U, "B", 0, 0, 0) == 0);
+    rc |= expect_true("type-c radio row", add_ranked_row(st, 1001U, "A", 40, DSD_TG_POLICY_SOURCE_IMPORTED) == 0);
+    dsd_tg_policy_decision d = eval_type_c(opts, st, &plain);
+    rc |= expect_true("type-c radio-list block leaves the talkgroup part open",
+                      !d.tune_allowed && d.tg_tune_allowed && d.tg_audio_allowed && d.tg_record_allowed
+                          && d.tg_stream_allowed && !d.audio_allowed && d.radio_blocked && d.priority == 40);
+    rc |= expect_true("type-c radio-list block is the only reason",
+                      d.block_reasons == plain.block_reasons && dsd_tg_policy_decision_only_radio_blocks(&d));
+    rc |= expect_true("type-c list cleared", dsd_tg_policy_clear(st) == 0);
+    rc |= expect_true("type-c blocking row", add_exact_row(st, 1001U, "B", "Radio") == 0);
+    d = eval_type_c(opts, st, &plain);
+    rc |= expect_true("type-c group-list block beside it is no radio-list one",
+                      !d.tune_allowed && !d.tg_tune_allowed && (d.block_reasons & DSD_TG_POLICY_BLOCK_MODE)
+                          && !dsd_tg_policy_decision_only_radio_blocks(&d));
+    (void)dsd_source_alias_clear(st);
+    return rc;
+}
+
 static int
 test_type_c_source_fallback(void) {
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
@@ -4763,6 +4788,7 @@ test_type_c_source_fallback(void) {
     int rc = test_type_c_source_row_ranks_or_refuses(opts, st);
     rc |= test_type_c_source_ignores_other_rows(opts, st);
     rc |= test_type_c_source_ledgers(opts, st);
+    rc |= test_type_c_source_radio_list(opts, st);
     free_test_state(st);
     free(opts);
     return rc;

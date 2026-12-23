@@ -2037,7 +2037,7 @@ nxdn_held_policy_source(const dsd_nxdn_call_identity* cur) {
 
 /* Whether the held call is of the Hold, by its own parties (dsd_tg_policy_hold_matches()): a Type-C private call by
  * either party, any other call by its target; a Type-D call by its target alone (its source comes from INFO3). The
- * audio gate judges the call the same way. */
+ * audio gate judges a Type-C call the same way. */
 static int
 nxdn_held_call_matches_hold(const dsd_state* state, const dsd_nxdn_call_identity* cur) {
     if (cur->type_d) {
@@ -3719,7 +3719,7 @@ nxdn_vcall_note_confirmed(dsd_opts* opts, dsd_state* state, const struct nxdn_vc
     // Classified as admission classifies its assignment (nxdn_vcall_assgn_should_tune()); a generic voice call names no
     // class of its own (-1, nxdn_reconcile_private()). A Type-D call is one the VCALL's own layout verdict read as
     // Type-D (info->idas): an RTCH2 frame of a value a composite channel shares, with no Type-D evidence, keeps the
-    // Type-C layout's full IDs, and its call is judged by its source as a Type-C one.
+    // Type-C layout's full IDs, and its call is judged with its source, as a Type-C one is.
     const int msg_private = kind == DSD_CALL_KIND_PRIVATE_VOICE ? 1 : kind == DSD_CALL_KIND_GROUP_VOICE ? 0 : -1;
     nxdn_call_identity_reconcile(opts, state, msg_private, info->idas != 0U);
 }
