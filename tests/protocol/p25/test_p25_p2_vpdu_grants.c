@@ -992,11 +992,11 @@ test_sndcp_data_grant_protected_bit_policy(void) {
         int dso;
         int followed;
     } cases[] = {
-        {0, 0x00, 1},                             // clear data, encrypted tuning off
+        {0, 0x01, 1},                             // clear data, encrypted tuning off
         {0, 0x12, 1},                             // packet, NSAPI 2: still clear
-        {0, 0x40, 0},                             // protected, encrypted tuning off
+        {0, 0x41, 0},                             // protected, encrypted tuning off
         {0, 0xD2, 0},                             // emergency protected packet
-        {1, 0x00, 1}, {1, 0x40, 1}, {1, 0xC0, 1}, // emergency protected: the row carries both
+        {1, 0x01, 1}, {1, 0x41, 1}, {1, 0xC1, 1}, // emergency protected: the row carries both
     };
 
     int rc = 0;
@@ -1057,7 +1057,7 @@ test_sndcp_data_grant_failed_crc_publishes_no_activity(void) {
     opts->trunk_tune_private_calls = 1;
     opts->trunk_tune_data_calls = 1;
     opts->trunk_tune_enc_calls = 1;
-    run_sndcp_data_grant(opts, state, 0x10, 0, 0);
+    run_sndcp_data_grant(opts, state, 0x11, 0, 0);
     rc |= expect_eq_long("failed-crc 0x54 still followed", p25_sm_get_ctx()->grant_count, 1);
     rc |= expect_eq_long("failed-crc 0x54 identity unchecked", p25_sm_get_ctx()->slots[0].identity_checked, 0);
     rc |= expect_eq_long("failed-crc 0x54 learns no channel row", state->trunk_chan_map[0x100A], 0);
@@ -1065,12 +1065,97 @@ test_sndcp_data_grant_failed_crc_publishes_no_activity(void) {
     rc |= expect_true("failed-crc 0x54 no activity row", recent == NULL || recent->notice[0] == '\0');
     dsd_state_ext_free_all(state);
 
-    run_sndcp_data_grant(opts, state, 0x10, 0, 1);
+    run_sndcp_data_grant(opts, state, 0x11, 0, 1);
     rc |= expect_true("checked 0x54 identity checked", p25_sm_get_ctx()->slots[0].identity_checked != 0);
     rc |= expect_contains("checked 0x54 activity row", recent_notice(state, 0U), "Active Data Ch: 100A");
     dsd_state_ext_free_all(state);
     free(state);
     free(opts);
+    return rc;
+}
+
+/* A data grant with NSAPI 0 names no packet data context: it gives access to set one up (TIA-102.AABC-D §2.3.12), and
+   the receiver does not follow it, whatever its other DSO bits, its transport or its CRC verdict. NSAPI 1 to 15 are
+   followed. The grant still publishes its activity row and teaches its channel, from a checked MAC. */
+static int
+test_sndcp_data_grant_nsapi_zero_not_followed(void) {
+    static const int flags[] = {0x00, 0x10, 0x20, 0x40, 0xF0};
+    int rc = 0;
+    for (int run = 0; run < 3 * 16 * 5; run++) {
+        const int nsapi = run % 16;
+        const int dso = flags[(run / 16) % 5] | nsapi;
+        const int path = run / 80; /* native Phase 2 CRC good, native CRC failed (-F), bridged Phase 1 TSBK */
+        const int via = path == 2;
+        const int crc_ok = path != 1;
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (opts == NULL || state == NULL) {
+            free(state);
+            free(opts);
+            return 1;
+        }
+        opts->trunk_enable = 1;
+        opts->trunk_tune_private_calls = 1;
+        opts->trunk_tune_data_calls = 1;
+        opts->trunk_tune_enc_calls = 1;
+        run_sndcp_data_grant(opts, state, dso, via, crc_ok);
+        char tag[96];
+        DSD_SNPRINTF(tag, sizeof tag, "%s 0x54 crc=%d dso=%02X", via ? "p1 0x14" : "p2", crc_ok, dso);
+        rc |= expect_eq_long(tag, p25_sm_get_ctx()->grant_count, nsapi != 0);
+        rc |= expect_eq_long(tag, opts->trunk_is_tuned, nsapi != 0);
+        rc |= expect_eq_long(tag, state->trunk_chan_map[0x100A], crc_ok ? 851125000 : 0);
+        const dsd_recent_activity_entry* recent = recent_activity(state, 0U);
+        const char* notice = recent != NULL ? recent->notice : "";
+        if (crc_ok) {
+            rc |= expect_contains(tag, notice, "Active Data Ch: 100A");
+            rc |= expect_contains(tag, notice, "TGT: 197637");
+        } else {
+            rc |= expect_eq_long(tag, (long)strlen(notice), 0);
+        }
+        dsd_state_ext_free_all(state);
+        free(state);
+        free(opts);
+    }
+    return rc;
+}
+
+/* With trunking off nothing is followed, and a checked NSAPI 0 grant naming the active call's target updates the
+   displayed frequency as any data grant does: slot 0's for a Phase 1 carrier, both slots' for a Phase 2 one. A failed
+   CRC (-F) changes nothing. */
+static int
+test_sndcp_data_grant_nsapi_zero_trunking_off_display(void) {
+    int rc = 0;
+    for (int run = 0; run < 3; run++) {
+        const int via = run == 2; /* native Phase 2 with its CRC good and failed, then a bridged Phase 1 TSBK */
+        const int crc_ok = run != 1;
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (opts == NULL || state == NULL) {
+            free(state);
+            free(opts);
+            return 1;
+        }
+        char tag[96];
+        DSD_SNPRINTF(tag, sizeof tag, "trunking off 0x54 dso=10 via=%d crc=%d", via, crc_ok);
+        p25_sm_release(p25_sm_get_ctx(), opts, state, "explicit-release");
+        state->synctype = via ? DSD_SYNC_P25P1_POS : DSD_SYNC_P25P2_POS;
+        seed_fdma_iden(state, 1, 1, 170200000, 100);
+        rc |= expect_true(tag,
+                          seed_voice_call(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, 0x030405U, 0x030405U, 0x010203U, 0U));
+        state->p25_vc_freq[0] = state->p25_vc_freq[1] = 852000000;
+        unsigned long long int MAC[24] = {via ? 0x07U : 0U, 0x54, 0x10, 0x10, 0x0A, 0x10, 0x0B, 0x03, 0x04, 0x05};
+        if (via) {
+            process_MAC_VPDU_bridged_p1(opts, state, MAC);
+        } else {
+            process_MAC_VPDU_crc(opts, state, 0, P25_MAC_PDU_ACTIVE, MAC, crc_ok);
+        }
+        rc |= expect_eq_long(tag, state->p25_vc_freq[0], crc_ok ? 851125000 : 852000000);
+        rc |= expect_eq_long(tag, state->p25_vc_freq[1], crc_ok && !via ? 851125000 : 852000000);
+        rc |= expect_eq_long(tag, opts->trunk_is_tuned, 0);
+        dsd_state_ext_free_all(state);
+        free(state);
+        free(opts);
+    }
     return rc;
 }
 
@@ -1080,6 +1165,8 @@ main(void) {
     install_trunk_tuning_hooks();
     rc |= test_sndcp_data_grant_protected_bit_policy();
     rc |= test_sndcp_data_grant_failed_crc_publishes_no_activity();
+    rc |= test_sndcp_data_grant_nsapi_zero_not_followed();
+    rc |= test_sndcp_data_grant_nsapi_zero_trunking_off_display();
     rc |= test_nsb_on_voice_channel_keeps_fdma_cc();
 
     // Common IDEN: iden=1, type=1 (FDMA), spac=12.5k, base=851.000 MHz

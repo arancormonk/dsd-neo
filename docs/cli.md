@@ -3701,6 +3701,11 @@ channel is delayed.
 - Tune controls: `-E` disable group calls, `-p` disable private calls, `-e` enable data calls, `--enc-lockout`
   enable key-aware encryption lockout (P25, DMR, NXDN, TETRA), `--enc-follow` follow encrypted grants without lockout
   (default)
+  - With `-e`, a P25 packet data (SNDCP) channel grant with NSAPI 0 is not followed. A radio sets NSAPI 0 when it asks
+    for a channel to set up its data connection, and following each such grant takes the receiver off the control
+    channel. The cost: the standard does not promise that only the setup is sent there, so whatever is sent on a
+    channel granted that way (IP packets or location reports, for example) is not heard. These grants still print and
+    show in the activity list. Grants with NSAPI 1 to 15 and L3Harris data grants are followed as before.
   - With `--enc-lockout`, otherwise allowed P25 voice grants whose encryption is set or not yet known are tuned briefly
     as silent classification probes. Voice is not decoded, played, recorded, or streamed during classification.
   - HDU/LDU2 (Phase 1) or MAC_PTT/ESS (Phase 2) metadata confirms whether the call is clear or has a matching,
