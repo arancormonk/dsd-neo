@@ -8659,7 +8659,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     <max> characters | malformed request; key unchanged` (`ui_stream_key_refuse()`, the value never shown). A whole
     value goes to the key's checked loader (`ui_stream_key_load()`, by the row's `dsd_vendor_key_kind`) and then gets
     its own message from the loader's result (`ui_stream_key_outcome()`), which replaces an earlier refusal on every
-    frontend: `Applied: <key> loaded` (the lockout epoch bumped, the only path that bumps it);
+    frontend: `Applied: <key> loaded` (the lockout epoch bumped, the only path that bumps it), or `Applied: <key>
+    loaded, replacing the <other key>` when one of the Kenwood, Anytone and XOR keystreams took the shared static
+    keystream over from another (issue #991, `dmr_static_ks_mode()` read before the load);
     `Refused: <key> -> must be <grammar phrase>; key unchanged` (`-S`: the parser's fixed reason) as
     `UI_CMD_APPLY_INVALID_PAYLOAD`; `Failed: <key> not loaded (out of memory); key unchanged` (Retevis AP) as
     `UI_CMD_APPLY_FAILED`. A failure keeps the key in force. No outcome calls `ui_cmd_reset_key_mute_state()`: the
@@ -15567,8 +15569,17 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   (PC5) schedule are process-wide (`crypt-pc4.c`, `crypt-pc5.c`, wiped by `dmr_vendor_key_contexts_wipe()`); a PC4 key
   is built aside and installed by one struct copy, and no refusal clears it. The Retevis AP (RC2) context is the
   state's (`rc2_context`); a replacement is allocated before the earlier one is released, so an allocation failure
-  keeps the earlier key. Kenwood, Anytone and the static keystream share `static_ks_bits` and `static_ks_counter`:
-  `-9 0 -A 2345` arms both and Anytone's 16 bits overwrite Kenwood's first 16. One decoder session per process.
+  keeps the earlier key. Kenwood (`-9`), Anytone (`-A`) and the static keystream (`-S`) share `static_ks_bits` and
+  `static_ks_counter`, and each is forced onto every DMR voice frame, so one is in force at a time, the last one loaded
+  (issue #991; before, two loaded keys ran over each other's bits and advanced one counter twice a frame). Each checked
+  loader calls `static_ks_take_over()` between its parse and its write: it says which key it replaces, clears all three
+  flags and `straight_*`, wipes both bit arrays whole and zeroes both counters, so a load leaves what it leaves on a
+  fresh state and a refusal changes nothing. `dmr_static_ks_mode()` tells which key is in force and
+  `dmr_static_ks_mode_name()` what a message calls it. A take-over does not restore the privacy bit `-9` or `-S`
+  cleared for a call in progress, nor the ALG ID `-S` cleared: the call's own signalling brings them back (the bit at
+  the second consecutive encrypted voice LC; the ALG ID at a new checked PI or the next call, since a single-burst
+  identifier names no cipher over a checked PI's). Restoring them would take a copy per slot kept right through every
+  call boundary. One decoder session per process.
   Tests: `VENDOR_KEY_GRAMMAR`, `PC4_TYT`, `RC2_RETEVIS`, `RC2_ALLOC_SEAM` (the RC2 allocation made to fail through a
   `DSD_NEO_TEST_HOOKS` seam), `CORE_STRAIGHT_KEYSTREAM_VALIDATION`, `HEADERS_PUBLIC_CRYPTO_VENDOR_*`, and
   `CORE_VENDOR_KEYS` (the seven options through the parser and the bootstrap, the autoload and `-2`, the RC2 seam end
@@ -18114,8 +18125,9 @@ Private per-protocol modules worth knowing about:
   (`enc_received`) is the received privacy bit either way (`dmr_flco_lc_privacy_observed()`), so that LC does not
   reset what the encrypted header set. The scan voice gate reads the record's classification back
   (`scan_voice_call_identity()`) and judges a decryptable call clear, as it judged the clear one, so its verdict is the
-  same as before in every case. Without `-9` nothing changes. Limits: `-9`, `-A` and `-S` share one keystream buffer
-  and counter (issue #991); without `-9` a loaded key of another kind is taken to decrypt a Kenwood call (issue #992);
+  same as before in every case. Without `-9` nothing changes. Loading `-A` or `-S` turns `-9` off (issue #991; see the
+  vendor keys under Crypto for what that leaves of a call in progress). Limits: without `-9` a loaded key of another
+  kind is taken to decrypt a Kenwood call (issue #992);
   under `-F` a header repeat accepted only as RAS after a checked Kenwood header is recorded as the decoder reads it,
   so it can return the call record to clear, as before. The record's `vendor_key` verdict (issue #995) says the -9 key
   decrypts the call, so the Qt key sheet reads "Kenwood scrambler key (-9)" whatever the keyloader chose for live values

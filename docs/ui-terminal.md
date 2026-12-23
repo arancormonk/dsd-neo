@@ -677,7 +677,8 @@ commands` when the decoder takes no commands. The decoder then answers in a noti
 `Refused: <key> -> must be <what it takes>; key unchanged` for a value the key does not take (what its command-line
 option takes; the XOR keystream names its parser's reason instead), or `Refused: <key> -> ...; key unchanged` for a
 value that did not arrive whole; or `Failed: Retevis AP keystream not loaded (out of memory); key unchanged`. A
-refused or failed value keeps the key in force.
+refused or failed value keeps the key in force. The Kenwood scrambler, Anytone BP and XOR keystreams apply one at a
+time: loading one turns another off, and the notice then reads `Applied: <key> loaded, replacing the <other key>`.
 
 ## Input Output Rows
 

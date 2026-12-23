@@ -187,7 +187,7 @@ test_legacy_vendor_key_grammar(dsd_state* st) {
 }
 
 /* The checked Kenwood, Anytone and static loaders: a refusal on a keyed state changes nothing (no flag, bit beyond or
-   within the write extent, counter or field); a success writes only its own extent. */
+   within the write extent, counter or field). */
 static int
 test_checked_static_loaders(dsd_state* st) {
     StaticKeyState before;
@@ -235,46 +235,149 @@ test_checked_static_loaders(dsd_state* st) {
     rc |= expect_eq_int("xor checked reason offset",
                         (straight_mod_xor_key_load_checked(st, "8:F0:2x:3", 0, &reason), reason), DSD_STATIC_KS_OFFSET);
 
-    /* Anytone writes the first 16 bits of both keystreams and its flag, nothing else. */
-    seed_keyed(st);
-    st->any_bp = 0;
-    take_static(st, &before);
-    rc |= expect_eq_int("anytone checked valid", anytone_bp_key_load_checked(st, "0x2345", 0), DSD_KEY_LOAD_OK);
-    take_static(st, &after);
-    rc |= expect_eq_int("anytone checked flag", after.any_bp, 1);
-    rc |= expect_eq_u8("anytone checked byte0", bits_to_u8(st->static_ks_bits[0], 0), 0xDBU);
-    rc |= expect_eq_u8("anytone checked byte1", bits_to_u8(st->static_ks_bits[1], 8), 0xBDU);
-    rc |= expect_eq_int("anytone checked leaves bits past 16",
-                        memcmp(&before.bits[0][16], &after.bits[0][16], 882 - 16) == 0
-                            && memcmp(&before.bits[1][16], &after.bits[1][16], 882 - 16) == 0,
-                        1);
-    rc |= expect_eq_int("anytone checked leaves the counters",
-                        memcmp(before.counter, after.counter, sizeof before.counter), 0);
+    return rc;
+}
 
-    /* The static keystream writes its first bits, straight_* and both counters (reset), nothing else. */
-    seed_keyed(st);
-    take_static(st, &before);
-    rc |= expect_eq_int("xor checked valid", straight_mod_xor_key_load_checked(st, "8:F0:2:3", 0, &reason),
-                        DSD_KEY_LOAD_OK);
-    rc |= expect_eq_int("xor checked valid reason", reason, DSD_STATIC_KS_OK);
-    take_static(st, &after);
-    rc |= expect_eq_u8("xor checked byte0", bits_to_u8(st->static_ks_bits[0], 0), 0xF0U);
-    rc |= expect_eq_int("xor checked leaves bits past 8", memcmp(&before.bits[0][8], &after.bits[0][8], 882 - 8), 0);
-    rc |= expect_eq_int("xor checked fields",
-                        after.straight_ks == 1 && after.straight_mod == 8 && after.frame_mode == 1
-                            && after.frame_off == 2 && after.frame_step == 3,
-                        1);
-    rc |= expect_eq_int("xor checked counters reset", after.counter[0] == 0 && after.counter[1] == 0, 1);
-    rc |= expect_eq_int("xor checked leaves other flags", after.ken_sc == 1 && after.any_bp == 1, 1);
+/* The three keys that share the static keystream (issue #991), each with a value and one its loader refuses. */
+typedef struct {
+    int mode; /* DMR_STATIC_KS_* */
+    const char* name;
+    const char* value;
+    const char* bad;
+    const char* notice; /* its own load notice, redacted */
+} SharedKey;
 
-    /* Kenwood writes both whole keystreams and its flag; the counters stay. */
+static const SharedKey k_shared_keys[] = {
+    {DMR_STATIC_KS_KENWOOD, "Kenwood scrambler keystream", "12345", "32768",
+     "DMR Kenwood 15-bit scrambler key loaded with forced application: [redacted]\n"},
+    {DMR_STATIC_KS_ANYTONE, "Anytone BP keystream", "0x2345", "12345",
+     "DMR Anytone Basic 16-bit key loaded with forced application: [redacted]\n"},
+    {DMR_STATIC_KS_STRAIGHT, "XOR keystream", "8:F0:2:3", "8:F0:2x:3",
+     "AMBE Straight XOR 8-bit keystream loaded: [redacted] with Frame Align (offset=2, step=3) with Forced "
+     "Application \n"},
+};
+
+enum { SHARED_KEYS = sizeof k_shared_keys / sizeof k_shared_keys[0] };
+
+static int
+load_shared(dsd_state* st, int mode, const char* value) {
+    switch (mode) {
+        case DMR_STATIC_KS_KENWOOD: return ken_dmr_scrambler_key_load_checked(st, value, 0);
+        case DMR_STATIC_KS_ANYTONE: return anytone_bp_key_load_checked(st, value, 0);
+        default: return straight_mod_xor_key_load_checked(st, value, 0, NULL);
+    }
+}
+
+/* @p mode alone in force (DMR_STATIC_KS_NONE for none), over the distinctive bits and counters of seed_keyed(). */
+static void
+seed_mode(dsd_state* st, int mode) {
     seed_keyed(st);
-    st->ken_sc = 0;
-    rc |= expect_eq_int("kenwood checked valid", ken_dmr_scrambler_key_load_checked(st, "1", 0), DSD_KEY_LOAD_OK);
-    rc |= expect_eq_int("kenwood checked flag", st->ken_sc, 1);
-    rc |= expect_eq_u8("kenwood checked byte0", bits_to_u8(st->static_ks_bits[0], 0), 0x80U);
-    rc |=
-        expect_eq_int("kenwood checked counters", st->static_ks_counter[0] == 11 && st->static_ks_counter[1] == 22, 1);
+    st->ken_sc = mode == DMR_STATIC_KS_KENWOOD;
+    st->any_bp = mode == DMR_STATIC_KS_ANYTONE;
+    if (mode != DMR_STATIC_KS_STRAIGHT) {
+        st->straight_ks = 0;
+        st->straight_mod = 0;
+        st->straight_frame_mode = 0;
+        st->straight_frame_off = 0;
+        st->straight_frame_step = 0;
+    }
+}
+
+/* Issue #991: whatever was in force, a load leaves exactly what it leaves on a fresh state: the other two keys off,
+   the bits past its own extent and both counters clear. The replacement is said once, before the load notice, and
+   never on a reload of the same key; a refusal prints nothing and changes nothing. */
+static int
+test_one_shared_key_at_a_time(dsd_state* st) {
+    int rc = 0;
+    dsd_state* fresh = (dsd_state*)calloc(1, sizeof *fresh);
+    if (fresh == NULL) {
+        return 1;
+    }
+    for (int k = 0; k < SHARED_KEYS; k++) {
+        const SharedKey* key = &k_shared_keys[k];
+        StaticKeyState want;
+        StaticKeyState got;
+        DSD_MEMSET(fresh, 0, sizeof *fresh);
+        rc |= expect_eq_int("shared key loads on a fresh state", load_shared(fresh, key->mode, key->value),
+                            DSD_KEY_LOAD_OK);
+        rc |= expect_eq_int("its mode", (int)dmr_static_ks_mode(fresh), key->mode);
+        take_static(fresh, &want);
+        for (int active = -1; active < SHARED_KEYS; active++) {
+            const SharedKey* was = active < 0 ? NULL : &k_shared_keys[active];
+            char label[160];
+            char text[512];
+            char notice[512];
+            dsd_test_capture_stderr cap;
+
+            seed_mode(st, was ? was->mode : DMR_STATIC_KS_NONE);
+            StaticKeyState before;
+            take_static(st, &before);
+            rc |= expect_eq_int("capture refusal", dsd_test_capture_stderr_begin(&cap, "shared_key_refusal"), 0);
+            const int refused = load_shared(st, key->mode, key->bad);
+            (void)dsd_test_capture_stderr_end(&cap);
+            rc |= expect_eq_int("read refusal", dsd_test_capture_stderr_read(&cap, text, sizeof text), 0);
+            take_static(st, &got);
+            DSD_SNPRINTF(label, sizeof label, "%s refused over %s: nothing changes, nothing printed", key->name,
+                         was ? was->name : "none");
+            rc |= expect_eq_int(label, refused == DSD_KEY_LOAD_INVALID && same_static(&before, &got) && text[0] == '\0',
+                                1);
+
+            rc |= expect_eq_int("capture load", dsd_test_capture_stderr_begin(&cap, "shared_key_load"), 0);
+            const int loaded = load_shared(st, key->mode, key->value);
+            (void)dsd_test_capture_stderr_end(&cap);
+            rc |= expect_eq_int("read load", dsd_test_capture_stderr_read(&cap, text, sizeof text), 0);
+            take_static(st, &got);
+            DSD_SNPRINTF(label, sizeof label, "%s over %s: as on a fresh state", key->name, was ? was->name : "none");
+            rc |= expect_eq_int(label, loaded == DSD_KEY_LOAD_OK && same_static(&want, &got), 1);
+            notice[0] = '\0';
+            if (was != NULL && was != key) {
+                DSD_SNPRINTF(notice, sizeof notice,
+                             "DMR %s replaces the %s: only one of -9, -A and -S applies at a time\n", key->name,
+                             was->name);
+            }
+            const size_t used = strlen(notice);
+            DSD_SNPRINTF(notice + used, sizeof notice - used, "%s", key->notice);
+            if (strcmp(text, notice) != 0) {
+                DSD_FPRINTF(stderr, "%s notices: got \"%s\" want \"%s\"\n", label, text, notice);
+                rc = 1;
+            }
+        }
+    }
+    free(fresh);
+    rc |= expect_eq_int("no state, no mode", (int)dmr_static_ks_mode(NULL), DMR_STATIC_KS_NONE);
+    return rc;
+}
+
+/* Interoperability vector: 49-bit voice frames of one Kenwood radio, key 11111, each as received scrambled and as the
+   same radio sent it with the scrambler off. A frame's keystream starts at bit 49 * its superframe position. */
+static int
+test_kenwood_interoperability(dsd_state* st) {
+    static const struct {
+        int pos;
+        uint64_t air;
+        uint64_t clear;
+    } rows[] = {
+        {2, 0x3DDE2585AD6E80ULL, 0xE802D94FA7D280ULL},
+        {6, 0xB2C27DA680F100ULL, 0xE809A31E476380ULL},
+        {17, 0xCC646D49706500ULL, 0xE802B41FA79380ULL},
+    };
+
+    int rc = 0;
+    DSD_MEMSET(st, 0, sizeof *st);
+    rc |= expect_eq_int("kenwood vector key", ken_dmr_scrambler_key_load_checked(st, "11111", 0), DSD_KEY_LOAD_OK);
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        for (int slot = 0; slot < 2; slot++) {
+            char frame[49];
+            char want[49];
+            for (int b = 0; b < 49; b++) {
+                frame[b] = (char)((rows[i].air >> (55 - b)) & 1U);
+                want[b] = (char)((rows[i].clear >> (55 - b)) & 1U);
+            }
+            st->static_ks_counter[slot] = 49 * rows[i].pos;
+            rc |= expect_eq_int("kenwood vector applied", ken_dmr_scrambler_apply_frame49(st, slot, frame), 1);
+            rc |= expect_eq_frame("kenwood vector frame", frame, want);
+        }
+    }
     return rc;
 }
 
@@ -688,8 +791,10 @@ main(void) {
 
     rc |= test_legacy_vendor_key_grammar(st);
     rc |= test_checked_static_loaders(st);
+    rc |= test_one_shared_key_at_a_time(st);
     rc |= test_static_empty_field_and_length(st);
     rc |= test_refusal_output(st);
+    rc |= test_kenwood_interoperability(st);
 
     if (rc == 0) {
         printf("CORE_STRAIGHT_KEYSTREAM_VALIDATION: OK\n");

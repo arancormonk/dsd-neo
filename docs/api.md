@@ -904,7 +904,9 @@ avoids and call skips, as an import does.
   key and never the value, and other frontends get the same refusal for a value
   past the limit (`... -> longer than <max> characters; key unchanged`) or a
   request that is not one whole value (`... -> malformed request; key unchanged`). A whole value reports its outcome there too:
-  `Applied: <key> loaded`; `Refused: <key> -> must be <what it takes>; key unchanged` for a value the key's grammar
+  `Applied: <key> loaded`, or `Applied: <key> loaded, replacing the <other key>` when the Kenwood, Anytone BP or XOR
+  keystream takes over from another of those three, which share one keystream and so apply one at a time;
+  `Refused: <key> -> must be <what it takes>; key unchanged` for a value the key's grammar
   does not take, the command-line option's (TYT EP: 32 hex digits, spaces and `0x` allowed; TYT AP and Retevis AP:
   32 or 64 hex digits; Kenwood: a whole number from 0 to 32767; Anytone BP: a hex value from 0 to FFFF), and for the
   XOR keystream `Refused: XOR keystream -> <reason>; key unchanged` with the parser's fixed reason; or

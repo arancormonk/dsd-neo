@@ -441,6 +441,58 @@ test_earlier_key_survives(void) {
     }
 }
 
+/* Issue #991: -9, -A and -S share one keystream. Two on one line load the last one, as it loads alone, and stderr says
+   once which key it replaced; a line whose later value is bad loads neither. */
+static void
+test_last_shared_key_wins(void) {
+    static const struct {
+        const char* opt;
+        const char* value;
+        const char* bad;
+        const char* name;
+    } keys[] = {
+        {"-9", "12345", "SENTINEL", "Kenwood scrambler keystream"},
+        {"-A", "5A5A", "SENTINEL", "Anytone BP keystream"},
+        {"-S", "16:0909:3:7", "49:SENTINEL", "XOR keystream"},
+    };
+
+    for (size_t a = 0; a < 3; a++) {
+        for (size_t b = 0; b < 3; b++) {
+            if (a == b) {
+                continue;
+            }
+            char what[128];
+            char notice[192];
+            run_t* alone = run_open();
+            run_t* both = run_open();
+            const char* const one[] = {keys[b].opt, keys[b].value, NULL};
+            const char* const two[] = {keys[a].opt, keys[a].value, keys[b].opt, keys[b].value, NULL};
+            const char* const bad[] = {keys[a].opt, keys[a].value, keys[b].opt, keys[b].bad, NULL};
+            DSD_SNPRINTF(what, sizeof what, "%s then %s loads %s alone", keys[a].opt, keys[b].opt, keys[b].opt);
+            const int ran = alone != NULL && both != NULL && run_args(alone, one, 0) == 0 && run_args(both, two, 0) == 0
+                            && alone->rc == DSD_PARSE_CONTINUE && both->rc == DSD_PARSE_CONTINUE;
+            check(ran && vendor_state_same(alone->state, both->state), what);
+            DSD_SNPRINTF(notice, sizeof notice, "DMR %s replaces the %s: only one of -9, -A and -S applies at a time\n",
+                         keys[b].name, keys[a].name);
+            const char* said = ran ? strstr(both->err, notice) : NULL;
+            DSD_SNPRINTF(what, sizeof what, "%s then %s says so once, and never alone", keys[a].opt, keys[b].opt);
+            check(said != NULL && strstr(said + strlen(notice), " replaces ") == NULL
+                      && strstr(alone->err, " replaces ") == NULL,
+                  what);
+            run_close(alone);
+            run_close(both);
+
+            run_t* refused = run_open();
+            DSD_SNPRINTF(what, sizeof what, "%s then a bad %s loads neither", keys[a].opt, keys[b].opt);
+            check(refused != NULL && run_args(refused, bad, 0) == 0 && refused->rc == DSD_PARSE_ERROR
+                      && refused->exit_rc == 1 && no_vendor_key(refused->state)
+                      && strstr(refused->err, " replaces ") == NULL,
+                  what);
+            run_close(refused);
+        }
+    }
+}
+
 /* Check (2): a checked loader given a value it does not take writes nothing, on a fully keyed state: every bit of
    both keystream arrays (within and beyond each loader's write extent), both counters, every flag; the process-wide
    EP and PC4 keystreams turn a frame as before. */
@@ -743,6 +795,7 @@ main(void) {
     test_valid_values_load();
     test_invalid_values_refused();
     test_earlier_key_survives();
+    test_last_shared_key_wins();
     test_checked_refusal_writes_nothing();
     test_bootstrap_refuses_before_one_shots(&f);
     test_tyt_bp_and_the_autoload();

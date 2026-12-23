@@ -1049,12 +1049,18 @@ ui_stream_key_load(const struct UiStreamKeyLoaderEntry* key, dsd_state* state, c
 /* A whole value's outcome, toasted with the key's name and never its value: loaded (the lockout epoch bumped, and
    only then), refused by the key's grammar, or not loaded for want of memory. Neither failure touches the key in
    force or the epoch, and none of them resets the keyloader, the slot key IDs, the profile reference or the mute
-   policy (ui_cmd_reset_key_mute_state() is the scalar keys'). */
+   policy (ui_cmd_reset_key_mute_state() is the scalar keys'). @p was held the static keystream before the load: the
+   toast says when another of its three keys took it over and turned it off (issue #991). */
 static int
-ui_stream_key_outcome(dsd_state* state, const struct UiStreamKeyLoaderEntry* key, int loaded, int reason) {
+ui_stream_key_outcome(dsd_state* state, const struct UiStreamKeyLoaderEntry* key, int loaded, int reason,
+                      dmr_static_ks_kind was) {
     if (loaded == DSD_KEY_LOAD_OK) {
         dsd_enc_lockout_bump_key_epoch(state);
-        ui_set_toast(state, 3, "Applied: %s loaded", key->name);
+        if (was != DMR_STATIC_KS_NONE && was != dmr_static_ks_mode(state)) {
+            ui_set_toast(state, 5, "Applied: %s loaded, replacing the %s", key->name, dmr_static_ks_mode_name(was));
+        } else {
+            ui_set_toast(state, 3, "Applied: %s loaded", key->name);
+        }
         return UI_CMD_APPLY_COMPLETED;
     }
     if (loaded == DSD_KEY_LOAD_NO_MEMORY) {
@@ -1086,10 +1092,11 @@ apply_cmd_key_management_stream_keys(const dsd_opts* opts, dsd_state* state, con
     char s[UI_STREAM_KEY_TEXT_MAX + 1] = {0};
     DSD_MEMCPY(s, c->data, c->n); /* n <= max_len + 1 <= sizeof s, its NUL included */
     int reason = 0;
+    const dmr_static_ks_kind was = dmr_static_ks_mode(state);
     const int loaded = ui_stream_key_load(key, state, s, opts->show_keys, &reason);
     DSD_SECURE_ZERO(s, sizeof s);
     /* Every whole value gets its own outcome message, which replaces an earlier refusal on every frontend. */
-    return ui_stream_key_outcome(state, key, loaded, reason);
+    return ui_stream_key_outcome(state, key, loaded, reason, was);
 }
 
 /* A stream-key command the drain dropped for its empty payload (ui_cmd_payload_is_valid()) is refused as the handler

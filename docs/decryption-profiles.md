@@ -72,8 +72,10 @@ keystream is checked as the decoder reads `-S`: a `:` field that is there but em
 saved or a restored profile compiles, and the message names the reason
 ("Static keystream: a ':' field is empty (format bits:hex[:offset[:step]])."). A
 Vertex CSV path that is empty or holds a control character is refused before the
-file is opened; reselect the file in Imported files. These
-helpers do not all use the standard keyring or talkgroup map. Force privacy and
+file is opened; reselect the file in Imported files. Kenwood, Anytone and the static
+keystream apply one at a time, the last one given: a `-9`, `-A` or `-S` in the extra
+decoder arguments, which follow the profile's, replaces the profile's key of those
+three. These helpers do not all use the standard keyring or talkgroup map. Force privacy and
 missing-algorithm fallback are separate from choosing key material. Inherit and
 Use received identifiers have different meanings in a scoped profile.
 
