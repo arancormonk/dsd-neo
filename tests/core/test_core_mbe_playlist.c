@@ -7,6 +7,8 @@
    frontends read it, through the shared call view, with the number of frames played so far. */
 
 #include <dsd-neo/app_control/call_view.h>
+#include <dsd-neo/app_control/commands.h>
+#include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/init.h>
@@ -670,6 +672,32 @@ test_p25_file(void) {
     return rc;
 }
 
+/* The frontends' own queue, pumped by both readers: a mute sent before a file is in force once its first frame has
+   played, and a command that would change what the reader decodes changes nothing and says so. */
+static int
+test_real_command_queue(void) {
+    int rc = 0;
+    for (int raw = 0; raw <= 1; raw++) {
+        rig r;
+        rc |= expect_ll("queue: opened", rig_open(&r), 0);
+        r.opts->audio_out_type = 8;
+        r.opts->audio_out = 1;
+        const int trunking = r.opts->trunk_enable;
+        dsd_app_frontend_runtime_start(r.opts, r.state);
+        (void)dsd_app_command_submit(DSD_APP_CMD_TOGGLE_MUTE, NULL, 0);
+        (void)dsd_app_command_submit(DSD_APP_CMD_TRUNK_TOGGLE, NULL, 0);
+        rc |= raw ? add_raw(&r, "a.amb", ".amb", 8U, 2)
+                  : add_export(&r, "a.mbe", K_DMR("66", "55", "false"), "", K_AMBE_FRAME, 2);
+        rc |= expect_ll("queue: plays", play(&r), 0);
+        rc |= expect_ll("queue: muted", r.opts->audio_out, 0);
+        rc |= expect_ll("queue: trunking left alone", r.opts->trunk_enable, trunking);
+        rc |= expect_text("queue: the refusal is said", r.state->ui_msg, "Not available while files play");
+        dsd_app_frontend_runtime_stop();
+        rig_close(&r);
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -690,5 +718,6 @@ main(void) {
     rc |= test_stop_during_a_wait();
     rc |= test_device_paces_what_is_heard();
     rc |= test_p25_file();
+    rc |= test_real_command_queue();
     return rc;
 }
