@@ -531,7 +531,7 @@ Generated (do not edit/commit):
     reports `DSD_TRUNK_TUNE_RESULT_DEFERRED` apart from a failure.
   - Previous channel (`DSD_APP_CMD_CHANNEL_CYCLE_PREV` = 220, API `channel_cycle_prev`; issue #666) is Next
     (`CHANNEL_CYCLE`) walked backward through the same list, and `apply_cmd_channel_cycle()` takes both ids with the
-    same refusals in the same order: an I/Q replay, Signal search (`command_allowed_during_search()`), a paused scan,
+    same refusals in the same order: an I/Q replay, Signal search (`command_refusal()`), a paused scan,
     then no tuner (neither rigctl nor `AUDIO_IN_RTL`: `No tuner to change channel: use a radio input or a rigctl peer`,
     a failed command, for both ids; it used to do nothing silently). Under `--trunk-scan` it posts RETREAT. One step per
     press; the rotation, Next and a resume carry on forward from where it lands, since a landing writes `roll = row + 1`
@@ -3857,9 +3857,9 @@ suite runs under this compiler.
   `<dsd-neo/app_control/recording_view.h>` is the frontends' view
   (`dsd_app_recording_view_get()`, any thread, readable after the session stops): mode, open slot files, the counts and
   last error kind, and the last recording command's state. The queue counts recording commands as it admits them and as
-  they leave it (applied, failed, refused while Signal search runs, dropped), a config apply among them when it carries
-  [recording] (`recording_command_id()`; the queue reports through `src/app_control/recording_view_internal.h`:
-  `dsd_app_recording_command_submitted()`/`_resolved()`, and `dsd_app_recording_view_publish()`), whose outcome is its
+  they leave it (applied, failed, refused while Signal search or MBE playback runs, dropped), a config apply among them
+  when it carries [recording] (`recording_command_id()`; the queue reports through
+  `src/app_control/recording_view_internal.h`: `dsd_app_recording_command_submitted()`/`_resolved()`, and `dsd_app_recording_view_publish()`), whose outcome is its
   recording transition's, whatever else in the config failed or needs a restart;
   `dsd_app_telemetry_publish_opts_snapshot()` publishes the view with each options snapshot, so a command reads PENDING
   until a view built after it shows its outcome with the mode it left (a dropped one shows at once). `unknown_only` is
@@ -8821,6 +8821,18 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     radio list's import and clear (`DSD_APP_CMD_IMPORT_SRC_LIST`, `_CLEAR`) are on that list: its policy rows judge
     calls too. Every other radio-list install is pre-start (engine start, `--src-csv`); a config apply only sets the
     path. Tests: `ENGINE_P25_POLICY_STORE_GUARD` (`test_radio_list_reload_during_playout`, TSan preset).
+  - Commands refused before their handler (`command_refusal()` in `app_command_queue.c`): while Signal search runs,
+    every receiver command; while MBE files play (`dsd_opts::playfiles`, issue #1093), every command not in
+    `k_playback_command_ids`, so a new command is refused until it is listed. The file reader keeps a record's
+    protocol, keys and call across its frames, and the commands run between two of them: list only a command that
+    changes none of these, and opens no input or receiver. Mute is refused too while the output is null. A listed
+    command runs its handler alone (`apply_cmd_unscoped()`), without the receiver follow-ups of `apply_cmd_scoped()`,
+    one of which changes the mode for an input playback never reads. Both refusals go through `ui_cmd_refuse()`, which
+    answers every retained result: scan list `SEARCH` or `UNAVAILABLE`, DMR channel `SEARCH` or `UNAVAILABLE`,
+    recording `REFUSED`, a tagged squelch as refused, decryption `DSD_APP_KEY_UNAVAILABLE`, an export failed with
+    `tuning_moved` set (it never ran); a loaded config keeps its ticket unsettled, so the exit autosave stays held. A
+    new command with a retained result needs its answer there. Tests: `APP_COMMAND_QUEUE` (`test_playback_*`, one of
+    which walks every command id).
   - Talkgroup row tokens (issue #773): `TG_LISTEN_SET`, `TG_ROW_SET` and `TG_ROW_REMOVE` payloads carry `table_index`,
     `kind` (`DSD_APP_TG_ROW_EXACT`/`_RANGE`/`_PATTERN`, pinned to `dsd_tg_policy_row_kind` by a `_Static_assert` in
     `app_command_queue.c`) and `pattern` (`DSD_ID_PATTERN_TEXT_MAX`, which is why `commands.h` includes
@@ -9807,8 +9819,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `svc_rtl_set_sql_setting()`) sets a whole setting on the configured default as `RTL_SET_SQL_DB` sets a level (it
   coalesces only with a queued request of the same mode, so an AUTO request's margin and a LEVEL one's level both land;
   a nonzero `request_id` is written to `dsd_state::squelch_request_answered`, and whether the handler applied or refused
-  it to `dsd_state::squelch_request_applied`, once the handler has run, or as refused when Signal search refuses the
-  request before its handler (`ui_cmd_answer_refused_squelch_request()`): the state snapshot carries both with the scan
+  it to `dsd_state::squelch_request_applied`, once the handler has run, or as refused when Signal search or MBE playback
+  refuses the request before its handler (`ui_cmd_answer_refused_squelch_request()`): the state snapshot carries both with the scan
   scope's configured squelch, so a frontend confirms an edit of any scope from one publication -- Qt
   `configuredSquelchRequestAnswered`/`configuredSquelchRequestApplied`, issue #899),
   and a scan row edit carries `squelch_mode`/`squelch_margin_db` (AUTO on an nfm or am row only; a level edit without a
@@ -24577,9 +24589,9 @@ Qt Quick frontend (`src/ui/qt`):
   `dmr_decoding` says the session no longer decodes DMR (`noFreqCount` is `dsd_app_dmr_t3_view_missing_shown()`, which
   the terminal's Channels panel reads too). `CommandBridge::setDmrChannel()` sends `DSD_APP_CMD_DMR_CHANNEL_SET`
   against the row as read, capturing the saved system (result keys `dmrChannelResultKey()`, `OTHER_SYSTEM` as
-  `other-system`, `NO_DMR` as `no-dmr`); `pollDmrChannelResults()` (each tick, `UiController::pollCommandResults()`, and
-  at `QCoreApplication::aboutToQuit`, so an edit applied just before Android's activity teardown exits the loop is kept
-  while the bridge and the saved systems are still alive) reads the retained results and, for an OK edit, keeps it on
+  `other-system`, `NO_DMR` as `no-dmr`, `UNAVAILABLE` as `unavailable`); `pollDmrChannelResults()` (each tick,
+  `UiController::pollCommandResults()`, and at `QCoreApplication::aboutToQuit`, so an edit applied just before Android's
+  activity teardown exits the loop is kept while the bridge and the saved systems are still alive) reads the retained results and, for an OK edit, keeps it on
   that system with `SavedSystemsModel::applyDmrChannelEdit()` (persisted first; never the channel map file or the
   RadioReference provenance) before `dmrChannelResultReceived()`; `saveDmrChannelEdit()` runs that save again for a
   captured uid. On Android, an edit still queued when the app quits is applied by the service but not saved to the

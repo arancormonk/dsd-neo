@@ -11,8 +11,10 @@
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/config_files.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
+#include <dsd-neo/app_control/history.h>
 #include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/radio_source_view.h>
+#include <dsd-neo/app_control/recording_view.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/app_control/rx_tone_view.h>
 #include <dsd-neo/app_control/scan_avoid_view.h>
@@ -4514,7 +4516,7 @@ test_input_switches_refused_while_a_scan_is_in_force(void) {
     (void)post_empty(DSD_APP_CMD_INPUT_SET_PULSE);
     rc |= expect_int("mbe playback drained", dsd_app_drain_cmds(&opts, &state), 1);
     rc |= expect_int("mbe playback refuses", opts.audio_in_type, AUDIO_IN_WAV);
-    rc |= expect_contains("mbe playback toast", state.ui_msg, "Unsupported: MBE playback");
+    rc |= expect_str("mbe playback toast", state.ui_msg, "Not available while files play");
     opts.playfiles = 0;
 
     closeAudioInDevice(&opts);
@@ -39106,6 +39108,475 @@ test_scan_entry_toasts_fit_the_status_line(void) {
     return rc;
 }
 
+/* ---- Commands while MBE files play (-r, issue #1093) ---- */
+
+#define PLAYBACK_REFUSAL_TOAST "Not available while files play"
+
+enum { PLAYBACK_COMMAND_ID_MAX = 2000 }; /* past the last id of enum dsd_app_command_id */
+
+/* The commands playback takes. Every other id, one added later too, has to be refused
+   (test_playback_refuses_every_other_command()). */
+static const int k_playback_allowed[] = {
+    DSD_APP_CMD_QUIT,
+    DSD_APP_CMD_TOGGLE_MUTE,
+    DSD_APP_CMD_GAIN_SET,
+    DSD_APP_CMD_GAIN_DELTA,
+    DSD_APP_CMD_AGAIN_SET,
+    DSD_APP_CMD_AGAIN_DELTA,
+    DSD_APP_CMD_UI_MSG_CLEAR,
+    DSD_APP_CMD_CONFIG_METADATA_SET,
+    DSD_APP_CMD_RUNTIME_CONFIG_APPLY,
+    DSD_APP_CMD_TOGGLE_COMPACT,
+    DSD_APP_CMD_PAYLOAD_TOGGLE,
+    DSD_APP_CMD_HISTORY_CYCLE,
+    DSD_APP_CMD_EH_NEXT,
+    DSD_APP_CMD_EH_PREV,
+    DSD_APP_CMD_EH_TOGGLE_SLOT,
+    DSD_APP_CMD_UI_SHOW_DSP_PANEL_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_P25_METRICS_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_P25_AFFIL_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_P25_NEIGHBORS_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_P25_IDEN_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_P25_CCC_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_CHANNELS_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_P25_CALLSIGN_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_UNIT_ACTIVITY_TOGGLE,
+};
+
+static int
+playback_allows(int id) {
+    for (size_t i = 0; i < sizeof k_playback_allowed / sizeof k_playback_allowed[0]; i++) {
+        if (k_playback_allowed[i] == id) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* A file part-way through an encrypted DMR record, playing to stdout: what the reader keeps in the decoder's state and
+   options between two frames. */
+static void
+init_playback_context(dsd_opts* opts, dsd_state* state) {
+    init_test_context(opts, state);
+    opts->playfiles = 1;
+    opts->audio_out = 1;
+    opts->audio_out_type = 1;
+    state->synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    state->lastsynctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    state->R = 0x1234U;
+    state->payload_algid = 0x21;
+    state->payload_keyid = 7;
+    (void)dsd_app_drain_cmds(opts, state); /* what a run's first drain settles */
+}
+
+/* Submit @p id with @p size bytes of @p payload and drain it: 1 when playback refused it, 0 when it went elsewhere (a
+   payload this id does not take, or a handler). */
+static int
+playback_refuses(dsd_opts* opts, dsd_state* state, int id, const void* payload, size_t size) {
+    state->ui_msg[0] = '\0';
+    (void)dsd_app_command_submit(id, size ? payload : NULL, size);
+    (void)dsd_app_drain_cmds(opts, state);
+    return strncmp(state->ui_msg, PLAYBACK_REFUSAL_TOAST, sizeof PLAYBACK_REFUSAL_TOAST - 1U) == 0;
+}
+
+/* Every command id but the listed ones is refused with the playback toast and changes neither the options nor, the
+   status line aside, the state. The ids are walked past the enum's last, so a command added later is refused until it
+   is listed. */
+static int
+test_playback_refuses_every_other_command(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+    dsd_opts* opts_before = (dsd_opts*)calloc(1, sizeof *opts_before);
+    dsd_state* state_before = (dsd_state*)calloc(1, sizeof *state_before);
+    unsigned char* payload = (unsigned char*)calloc(1, sizeof(dsd_app_config_load_payload));
+    if (!opts || !state || !opts_before || !state_before || !payload) {
+        free(opts);
+        free(state);
+        free(opts_before);
+        free(state_before);
+        free(payload);
+        return expect_true("playback walk: fixtures", 0);
+    }
+    init_playback_context(opts, state);
+    /* An action takes none, a config apply its exact size, and every other id at least what it reads. */
+    const size_t sizes[] = {0U, sizeof(dsdneoUserConfig), sizeof(dsd_app_config_load_payload)};
+    int rc = 0;
+    for (int id = 1; id <= PLAYBACK_COMMAND_ID_MAX; id++) {
+        if (playback_allows(id)) {
+            continue;
+        }
+        DSD_MEMCPY(opts_before, opts, sizeof *opts);
+        DSD_MEMCPY(state_before, state, sizeof *state);
+        int refused = 0;
+        for (size_t i = 0; i < sizeof sizes / sizeof sizes[0] && !refused; i++) {
+            refused = playback_refuses(opts, state, id, payload, sizes[i]);
+        }
+        const int failed = dsd_app_command_test_last_failed();
+        /* The status line is the refusal's own. */
+        DSD_MEMCPY(state_before->ui_msg, state->ui_msg, sizeof state->ui_msg);
+        state_before->ui_msg_expire = state->ui_msg_expire;
+        state_before->ui_msg_seq = state->ui_msg_seq;
+        const int same =
+            memcmp(opts_before, opts, sizeof *opts) == 0 && memcmp(state_before, state, sizeof *state) == 0;
+        if (!refused || !failed || !same) {
+            DSD_FPRINTF(stderr, "FAIL: playback walk: command %d refused=%d failed=%d unchanged=%d (%s)\n", id, refused,
+                        failed, same, state->ui_msg);
+            rc = 1;
+        }
+    }
+    dsd_config_load_guard_reset(); /* the walk's refused config load */
+    dsd_exitflag_store(0);
+    freeState(state);
+    free(opts);
+    free(state);
+    free(opts_before);
+    free(state_before);
+    free(payload);
+    return rc;
+}
+
+/* The display toggles: each flips its flag and flips it back. */
+static int
+playback_toggles_apply(dsd_opts* opts, dsd_state* state) {
+    const struct {
+        int id;
+        const uint8_t* flag;
+    } k_flags[] = {
+        {DSD_APP_CMD_TOGGLE_COMPACT, &opts->frontend_terminal_display.terminal_compact},
+        {DSD_APP_CMD_UI_SHOW_DSP_PANEL_TOGGLE, &opts->frontend_display.show_dsp_panel},
+        {DSD_APP_CMD_UI_SHOW_P25_METRICS_TOGGLE, &opts->frontend_display.show_p25_metrics},
+        {DSD_APP_CMD_UI_SHOW_P25_AFFIL_TOGGLE, &opts->frontend_display.show_p25_affiliations},
+        {DSD_APP_CMD_UI_SHOW_P25_NEIGHBORS_TOGGLE, &opts->frontend_display.show_p25_neighbors},
+        {DSD_APP_CMD_UI_SHOW_P25_IDEN_TOGGLE, &opts->frontend_display.show_p25_iden_plan},
+        {DSD_APP_CMD_UI_SHOW_P25_CCC_TOGGLE, &opts->frontend_display.show_p25_cc_candidates},
+        {DSD_APP_CMD_UI_SHOW_CHANNELS_TOGGLE, &opts->frontend_display.show_channels},
+        {DSD_APP_CMD_UI_SHOW_P25_CALLSIGN_TOGGLE, &opts->frontend_display.show_p25_callsign_decode},
+        {DSD_APP_CMD_UI_SHOW_UNIT_ACTIVITY_TOGGLE, &opts->frontend_display.show_unit_activity},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_flags / sizeof k_flags[0]; i++) {
+        char tag[64];
+        DSD_SNPRINTF(tag, sizeof tag, "playback: display toggle %d", k_flags[i].id);
+        const int before = *k_flags[i].flag != 0;
+        rc |= drain_action(opts, state, k_flags[i].id, tag);
+        rc |= expect_int(tag, *k_flags[i].flag != 0, !before);
+        rc |= drain_action(opts, state, k_flags[i].id, tag);
+        rc |= expect_int(tag, *k_flags[i].flag != 0, before);
+    }
+    const int payload = opts->payload != 0;
+    rc |= drain_action(opts, state, DSD_APP_CMD_PAYLOAD_TOGGLE, "playback: payload");
+    rc |= expect_int("playback: payload toggled", opts->payload != 0, !payload);
+    const int history = dsd_app_frontend_history_get_mode();
+    rc |= drain_action(opts, state, DSD_APP_CMD_HISTORY_CYCLE, "playback: history cycle");
+    rc |= expect_true("playback: history cycled", dsd_app_frontend_history_get_mode() != history);
+    state->eh_index = 0;
+    state->eh_slot = 0;
+    rc |= drain_action(opts, state, DSD_APP_CMD_EH_NEXT, "playback: history next");
+    rc |= expect_int("playback: next row", state->eh_index, 1);
+    rc |= drain_action(opts, state, DSD_APP_CMD_EH_PREV, "playback: history previous");
+    rc |= expect_int("playback: previous row", state->eh_index, 0);
+    rc |= drain_action(opts, state, DSD_APP_CMD_EH_TOGGLE_SLOT, "playback: history slot");
+    rc |= expect_int("playback: other slot", state->eh_slot, 1);
+    return rc;
+}
+
+static int
+playback_gains_and_mute_apply(dsd_opts* opts, dsd_state* state) {
+    post_double(DSD_APP_CMD_GAIN_SET, 5.0);
+    int rc = expect_int("playback: gain set drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("playback: gain set", (int)lrintf(opts->audio_gain), 5);
+    post_i32(DSD_APP_CMD_GAIN_DELTA, 1);
+    rc |= expect_int("playback: gain step drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("playback: gain step", (int)lrintf(opts->audio_gain), 6);
+    post_double(DSD_APP_CMD_AGAIN_SET, 20.0);
+    rc |= expect_int("playback: analog gain set drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("playback: analog gain set", (int)lrintf(opts->audio_gainA), 20);
+    post_i32(DSD_APP_CMD_AGAIN_DELTA, 1);
+    rc |= expect_int("playback: analog gain step drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("playback: analog gain step", (int)lrintf(opts->audio_gainA), 21);
+    static const int k_byte_outputs[] = {1, 8}; /* stdout, UDP: the flag alone, no stream to reopen */
+    for (size_t i = 0; i < sizeof k_byte_outputs / sizeof k_byte_outputs[0]; i++) {
+        opts->audio_out_type = k_byte_outputs[i];
+        rc |= drain_action(opts, state, DSD_APP_CMD_TOGGLE_MUTE, "playback: mute");
+        rc |= expect_int("playback: muted", opts->audio_out, 0);
+        rc |= expect_str("playback: muted toast", state->ui_msg, "Output: Muted");
+        rc |= drain_action(opts, state, DSD_APP_CMD_TOGGLE_MUTE, "playback: unmute");
+        rc |= expect_int("playback: unmuted", opts->audio_out, 1);
+        rc |= expect_str("playback: unmuted toast", state->ui_msg, "Output: On");
+    }
+    /* The null output plays nothing, muted or not: the engine opens it with audio_out 0, and it stays so. */
+    opts->audio_out = 0;
+    opts->audio_out_type = 9;
+    rc |= drain_action(opts, state, DSD_APP_CMD_TOGGLE_MUTE, "playback: mute with no output");
+    rc |= expect_str("playback: no output to mute", state->ui_msg, PLAYBACK_REFUSAL_TOAST);
+    rc |= expect_int("playback: the null output stays off", opts->audio_out, 0);
+    opts->audio_out = 1;
+    opts->audio_out_type = 1;
+    return rc;
+}
+
+static int
+playback_session_commands_apply(dsd_opts* opts, dsd_state* state) {
+    dsd_state_toast_publish(state, dsd_realtime_time() + 60);
+    DSD_SNPRINTF(state->ui_msg, sizeof state->ui_msg, "%s", "an old notice");
+    post_empty(DSD_APP_CMD_UI_MSG_CLEAR);
+    int rc = expect_int("playback: clear drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_str("playback: notice cleared", state->ui_msg, "");
+    rc |= expect_true("playback: notice expiry cleared", state->ui_msg_expire == 0);
+
+    (void)dsd_test_setenv("DSD_NEO_DMR_T3_HEUR", "1", 1);
+    dsd_neo_config_init();
+    opts->dmr_t3_heuristic_fill = 0;
+    rc |= drain_action(opts, state, DSD_APP_CMD_RUNTIME_CONFIG_APPLY, "playback: runtime config");
+    rc |= expect_int("playback: runtime config applied", opts->dmr_t3_heuristic_fill, 1);
+    (void)dsd_test_unsetenv("DSD_NEO_DMR_T3_HEUR");
+    dsd_neo_config_init();
+
+    dsd_config_load_guard_reset();
+    (void)dsd_config_load_guard_begin(); /* a load refused before */
+    dsd_app_config_metadata_payload meta;
+    DSD_MEMSET(&meta, 0, sizeof meta);
+    meta.autosave_enabled = 1;
+    meta.load_ticket = dsd_config_load_guard_last();
+    DSD_SNPRINTF(meta.path, sizeof meta.path, "%s", "saved_in_playback.ini");
+    rc |= expect_true("playback: save as queued", dsd_app_command_set_config_metadata(&meta) > 0);
+    rc |= expect_int("playback: save as drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_str("playback: the autosave's file", state->config_autosave_path, "saved_in_playback.ini");
+    rc |= expect_int("playback: the load before released", dsd_config_load_guard_held(), 0);
+
+    dsd_exitflag_store(0);
+    rc |= expect_int("playback: quit queued", dsd_app_command_action(DSD_APP_CMD_QUIT), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    dsd_exitflag_store(0); /* the submission's own store: the handler's is looked at */
+    rc |= expect_int("playback: quit drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("playback: quit stops the run", dsd_exitflag_load() != 0, 1);
+    dsd_exitflag_store(0);
+    return rc;
+}
+
+/* Every command playback takes applies, and leaves what the reader keeps between two frames. */
+static int
+test_playback_takes_the_listed_commands(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return expect_true("playback commands: fixtures", 0);
+    }
+    init_playback_context(opts, state);
+    const int input = opts->audio_in_type;
+    int rc = playback_toggles_apply(opts, state);
+    rc |= playback_gains_and_mute_apply(opts, state);
+    rc |= playback_session_commands_apply(opts, state);
+    rc |= expect_true("playback: the record's sync type stays",
+                      state->synctype == DSD_SYNC_DMR_BS_VOICE_POS && state->lastsynctype == DSD_SYNC_DMR_BS_VOICE_POS);
+    rc |= expect_true("playback: the record's keys stay",
+                      state->R == 0x1234U && state->payload_algid == 0x21 && state->payload_keyid == 7);
+    rc |= expect_true("playback: the input stays", opts->audio_in_type == input && opts->playfiles == 1);
+    freeState(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+/* A listed command runs its handler alone. A live command under an AM session on audio input is followed by the switch to
+   Analog, which resets the decoder, and a -Y session's by the visit's timing; playback reads no input and visits no
+   channel. */
+static int
+test_playback_command_has_no_receiver_followups(void) {
+    int rc = 0;
+    for (int playing = 1; playing >= 0; playing--) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+        dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return expect_true("playback follow-ups: fixtures", 0);
+        }
+        init_decode_mode_context(opts, state);
+        (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_AM, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+        opts->scanner_mode = 1;
+        opts->playfiles = playing;
+        const dsd_scan_timing_publication timing = state->scan_timing;
+        rc |= drain_action(opts, state, DSD_APP_CMD_EH_NEXT, "playback follow-ups: next row");
+        rc |= expect_int(playing ? "playback: the mode stays" : "live: AM on audio input falls back",
+                         dsd_infer_decode_mode_preset(opts) == DSDCFG_MODE_AM, playing);
+        rc |= expect_int(playing ? "playback: no scan visit is timed" : "live: the scan visit is timed",
+                         memcmp(&timing, &state->scan_timing, sizeof timing) == 0, playing);
+        freeState(state);
+        free(state);
+        free(opts);
+    }
+    return rc;
+}
+
+/* What the requests a sender waits on are answered with when they are refused before their handlers. */
+typedef struct {
+    const char* label;
+    const char* toast;
+    int32_t scan_list;
+    int32_t dmr_channel;
+} refusal_answers;
+
+static int
+expect_refused_requests_answered(dsd_opts* opts, dsd_state* state, const refusal_answers* want) {
+    /* Decryption: the decoder is not free to take it; the request itself is a valid one. */
+    static dsd_app_decryption_payload key;
+    DSD_MEMSET(&key, 0, sizeof key);
+    key.request_id = 77U;
+    key.session_generation = dsd_app_command_session_generation();
+    key.fields = DSD_APP_DECRYPTION_FORCE;
+    key.force = 1;
+    int rc = expect_true(want->label, dsd_app_command_submit(DSD_APP_CMD_DECRYPTION_APPLY, &key, sizeof key) > 0);
+    rc |= expect_int(want->label, dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_str("refused decryption: toast", state->ui_msg, want->toast);
+    dsd_app_decryption_result key_result = {0};
+    rc |= expect_int("refused decryption: answered", dsd_app_decryption_result_get(&key_result), 1);
+    rc |= expect_true("refused decryption: the request named", key_result.request_id == 77U);
+    rc |= expect_int("refused decryption: unavailable", key_result.status, DSD_APP_KEY_UNAVAILABLE);
+
+    dsd_app_scan_list_set_payload list;
+    DSD_MEMSET(&list, 0, sizeof list);
+    list.session = 1U;
+    list.request = dsd_app_scan_list_request_next();
+    list.list = 1;
+    rc |= expect_true(want->label, dsd_app_command_scan_list_set(&list) > 0);
+    rc |= expect_int(want->label, dsd_app_drain_cmds(opts, state), 1);
+    dsd_app_scan_list_result list_result = {0};
+    rc |= expect_int("refused scan list: answered", dsd_app_scan_list_result_get(&list_result), 1);
+    rc |= expect_true("refused scan list: the request named", list_result.request == list.request);
+    rc |= expect_int("refused scan list: code", list_result.code, want->scan_list);
+
+    const dsd_app_dmr_channel_set_payload channel = dmr_channel_edit(state, 12U, DMR_T3_OVERLAY_SET, 451137500);
+    rc |= expect_int("refused DMR channel: code", dmr_channel_edit_result(opts, state, &channel, sizeof channel),
+                     want->dmr_channel);
+    rc |= expect_int("refused DMR channel: nothing set", dmr_t3_overlay_get(state, 12U, NULL), 0);
+
+    const int squelch_mode = opts->rtl_squelch_mode;
+    rc |= expect_true(want->label, submit_tagged_squelch_setting(DSD_SQUELCH_MODE_NOISE, 10, 0.0, 31U) > 0);
+    rc |= expect_int(want->label, dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_true("refused squelch: answered as refused",
+                      state->squelch_request_answered == 31U && state->squelch_request_applied == 0U);
+    rc |= expect_int("refused squelch: the setting stays", opts->rtl_squelch_mode, squelch_mode);
+    return rc;
+}
+
+/* The refused requests that touch files: a recording, a talkgroup export and a loaded config. */
+static int
+expect_refused_file_requests_answered(dsd_opts* opts, dsd_state* state, const refusal_answers* want) {
+    int rc = drain_action(opts, state, DSD_APP_CMD_WAV_START, want->label);
+    dsd_app_recording_view recording;
+    rc |= expect_int("refused recording: view", dsd_app_recording_view_get(&recording), 1);
+    rc |= expect_int("refused recording: refused", recording.command_state, DSD_APP_RECORDING_COMMAND_REFUSED);
+    rc |= expect_int("refused recording: the command named", recording.command_id, DSD_APP_CMD_WAV_START);
+    rc |= expect_int("refused recording: none starts", opts->dmr_stereo_wav, 0);
+
+    static const char k_export[] = "refused_export.csv";
+    const size_t size = sizeof(dsd_app_tg_export_payload) + sizeof k_export;
+    dsd_app_tg_export_payload* request = (dsd_app_tg_export_payload*)calloc(1, size);
+    if (!request) {
+        return expect_true("refused export: request", 0);
+    }
+    dsd_engine_note_run_start(opts, state); /* the tuning the run began on is the one in force */
+    dsd_tg_policy_table_version(state, &request->policy_context, &request->policy_generation);
+    DSD_SNPRINTF(request->path, size - offsetof(dsd_app_tg_export_payload, path), "%s", k_export);
+    rc |= expect_true(want->label, dsd_app_command_submit(DSD_APP_CMD_TG_LIST_EXPORT, request, size) > 0);
+    rc |= expect_int(want->label, dsd_app_drain_cmds(opts, state), 1);
+    dsd_app_tg_export_result export_result = {0};
+    rc |= expect_int("refused export: answered", dsd_app_tg_export_result_get(&export_result), 1);
+    rc |= expect_true("refused export: the request named",
+                      strcmp(export_result.path, k_export) == 0
+                          && export_result.policy_context == request->policy_context);
+    rc |= expect_int("refused export: failed", export_result.success, 0);
+    rc |= expect_int("refused export: it ran under no tuning", export_result.tuning_moved, 1);
+    free(request);
+
+    static dsdneoUserConfig cfg;
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    cfg.has_recording = 1;
+    dsd_config_load_guard_reset();
+    state->config_autosave_enabled = 1;
+    DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", "session.ini");
+    rc |= drain_config_load(opts, state, &cfg, 1, "loaded.ini", want->label);
+    char toast[160];
+    DSD_SNPRINTF(toast, sizeof toast, "%s; exit autosave held (see log)", want->toast);
+    rc |= expect_str("refused load: toast", state->ui_msg, toast);
+    rc |= expect_int("refused load: the exit autosave is held", dsd_config_load_guard_held(), 1);
+    rc |= expect_str("refused load: the autosave's file stays", state->config_autosave_path, "session.ini");
+    rc |= expect_int("refused load: view", dsd_app_recording_view_get(&recording), 1);
+    rc |= expect_true("refused load: its recording is refused",
+                      recording.command_state == DSD_APP_RECORDING_COMMAND_REFUSED
+                          && recording.command_id == DSD_APP_CMD_CONFIG_APPLY);
+    dsd_config_load_guard_reset();
+    return rc;
+}
+
+/* A command refused before its handler still answers the sender that waits on it, under playback and under Signal
+   search alike, and once the files are done (playfiles 0) the same request is taken. */
+static int
+test_refused_requests_are_answered(void) {
+    static const refusal_answers k_playback = {"playback refusal", PLAYBACK_REFUSAL_TOAST,
+                                               DSD_APP_SCAN_LIST_SET_UNAVAILABLE, DSD_APP_DMR_CHANNEL_SET_UNAVAILABLE};
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return expect_true("refused requests: fixtures", 0);
+    }
+    init_playback_context(opts, state);
+    int rc = expect_refused_requests_answered(opts, state, &k_playback);
+    rc |= expect_refused_file_requests_answered(opts, state, &k_playback);
+    opts->playfiles = 0;
+#ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
+    static const refusal_answers k_search = {"search refusal", "Stop Signal search before changing receiver settings",
+                                             DSD_APP_SCAN_LIST_SET_SEARCH, DSD_APP_DMR_CHANNEL_SET_SEARCH};
+    g_signal_search_active = 1;
+    rc |= expect_refused_requests_answered(opts, state, &k_search);
+    rc |= expect_refused_file_requests_answered(opts, state, &k_search);
+    rc |= drain_action(opts, state, DSD_APP_CMD_EH_NEXT, "search: history next");
+    rc |= expect_str("search: its list is its own", state->ui_msg, k_search.toast);
+    g_signal_search_active = 0;
+#endif
+    const dsd_app_dmr_channel_set_payload channel = dmr_channel_edit(state, 12U, DMR_T3_OVERLAY_SET, 451137500);
+    opts->frame_dmr = 1;
+    rc |= expect_int("no playback: the channel is set", dmr_channel_edit_result(opts, state, &channel, sizeof channel),
+                     DSD_APP_DMR_CHANNEL_SET_OK);
+    freeState(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+#ifdef DSD_NEO_TEST_AUDIO_OUTPUT_WRAP
+/* Unmuting a sound device closes and reopens its stream. One that does not open leaves playback muted with no stream, so
+   the frames after it write nowhere, and the next unmute opens it. */
+static int
+test_playback_unmute_that_fails_stays_muted(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return expect_true("playback unmute: fixtures", 0);
+    }
+    int rc = init_output_session(opts, state);
+    opts->playfiles = 1;
+    rc |= drain_action(opts, state, DSD_APP_CMD_TOGGLE_MUTE, "playback device: mute");
+    rc |=
+        expect_true("playback device: muted, the stream kept", opts->audio_out == 0 && opts->audio_out_stream != NULL);
+    arm_output_fake(1);
+    rc |= drain_action(opts, state, DSD_APP_CMD_TOGGLE_MUTE, "playback device: failed unmute");
+    rc |= expect_str("playback device: says so", state->ui_msg, "Output: open failed");
+    rc |= expect_true("playback device: muted with no stream", opts->audio_out == 0 && opts->audio_out_stream == NULL);
+    arm_output_fake(0);
+    rc |= drain_action(opts, state, DSD_APP_CMD_TOGGLE_MUTE, "playback device: unmute");
+    rc |= expect_true("playback device: plays again", opts->audio_out == 1 && opts->audio_out_stream != NULL);
+    return finish_output_session(opts, state) | rc;
+}
+#endif
+
 /* APP_COMMAND_QUEUE: every case, the --wrap cost counts aside. */
 static int
 cmd_queue_behaviour_cases(void) {
@@ -39622,6 +40093,13 @@ cmd_queue_behaviour_cases(void) {
 #endif
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_save_as_lands_under_signal_search();
+#endif
+    rc |= test_playback_refuses_every_other_command();
+    rc |= test_playback_takes_the_listed_commands();
+    rc |= test_playback_command_has_no_receiver_followups();
+    rc |= test_refused_requests_are_answered();
+#ifdef DSD_NEO_TEST_AUDIO_OUTPUT_WRAP
+    rc |= test_playback_unmute_that_fails_stays_muted();
 #endif
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_signal_search_refuses_channel_cycle_prev();

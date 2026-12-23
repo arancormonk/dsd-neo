@@ -229,6 +229,15 @@ admitted anonymous under a strict header sequence and document layout, and every
 terminator keyed under the default access key: credited to its radio in both modes, anonymous when the IPv4 source is
 another radio, `Position suppressed (RAS)` behind another key's header, withheld on a failed CRC-9 or CRC-32.
 
+### Commands during MBE playback
+
+`APP_COMMAND_QUEUE` (`test_playback_*`, `test_refused_requests_are_answered`) sets `playfiles` 1 and walks every command
+id up to 2000: all but the test's own list must be refused with `Not available while files play` and leave the options
+and the state as they were, so a new command that playback should take is added to that list as well as to
+`k_playback_command_ids`. Each listed command is checked to apply, and each retained result is checked for a refusal
+under playback and under Signal search. A test that records what `-r` plays starts the recording before it sets
+`playfiles` (`start_recorded_playback()` in `CORE_WAV_JOURNAL`).
+
 ### Known-key MBE playback
 
 `CORE_KEY_DIRECT` also checks recovered AMBE plaintext for all-zero RC4, AES-128 and AES-256 keys through CLI,

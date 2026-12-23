@@ -74,6 +74,12 @@ decoding without it, as it does for the RTL UDP retune control.
   state machine (for example `scanner_toggle`, `scan_resume`, `tuner_release`,
   `rtl_set_freq` and `config_apply`) waits for the frame or watchdog step it is
   working on rather than run beside it.
+* While MBE files play (`-r`) the decoder takes `quit`, `toggle_mute` (not with
+  `-o null`), `gain_set`, `gain_delta`, `again_set`, `again_delta`,
+  `ui_msg_clear`, `config_metadata_set`, `toggle_compact`, `payload_toggle`,
+  `history_cycle`, `eh_next`, `eh_prev`, `eh_toggle_slot` and the `ui_show_*`
+  toggles. It refuses every other command with the notice
+  `Not available while files play` and changes nothing.
 * A publication that meets a P25 watchdog step is put off, never dropped, and
   goes out at the next decoder pass with the state as it is then. On a silent
   UDP or RTL input that comes shortly after the step ends; on a connected TCP
@@ -1202,7 +1208,7 @@ never written to the list files or the config.
   | `unchanged` | It already was (every list, for `"all"`). |
   | `refused_last` | Switching it off would leave nothing to scan. |
   | `busy` | The scan was busy; try again. |
-  | `unavailable` | No trunk scan runs. |
+  | `unavailable` | No trunk scan runs, or MBE files play (`-r`). |
   | `paused` | The scan is paused; resume it first. |
   | `stale` | The session is not this scan's, or it has no such list. |
   | `invalid` | The decoder could not take the request. |
