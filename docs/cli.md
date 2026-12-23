@@ -4361,7 +4361,8 @@ text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is re
   so the uplink is heard near them.
 - Kenwood 15‑bit scrambler (decimal): `-9 <dec>`, a whole number from 0 to 32767 (`0` is a key, an all-zero
   keystream). The key is applied to DMR voice whatever a call's LC says, across
-  calls; a silent frame advances the keystream without being changed. For a call whose checked LC carries the Kenwood
+  calls; a silent frame advances the keystream without being changed, and a frame after missed or held bursts reads it
+  where its place in the superframe puts it (`-A` and `-S` too). For a call whose checked LC carries the Kenwood
   scrambler signature (PF set, FID 0x20, privacy bit set), the call state marks the call encrypted and, once the
   decoder's live privacy bit for the slot has cleared, decryptable; history, events and exports carry their encrypted
   flag for it. Decoding itself is unchanged. Limits: under `-F` a header repeat accepted only as RAS after a checked

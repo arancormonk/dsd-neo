@@ -1118,6 +1118,17 @@ test_dmr_des_frames_match_reference(void) {
     return rc;
 }
 
+/* Static keystreams whose period no superframe repeats, continuous and frame-aligned with a step of their own. */
+static void
+key_straight_long(dsd_state* s) {
+    straight_mod_xor_keystream_creation(s, "211:123456789ABCDEF00FEDCBA987654321A5C3F00F5AA5963C1D2E4", 0);
+}
+
+static void
+key_straight_long_framed(dsd_state* s) {
+    straight_mod_xor_keystream_creation(s, "211:123456789ABCDEF00FEDCBA987654321A5C3F00F5AA5963C1D2E4:5:53", 0);
+}
+
 /* A DMR frame decodes at the position in its superframe its reader publishes (issue #729): the bursts before it that
    the voice gate skipped, or that a drop-out lost, do not shift the keystream it reads. Each positional cipher's
    frames 6..17, decoded alone, match the same frames of a superframe decoded whole. */
@@ -1142,7 +1153,11 @@ test_dmr_positioned_frames_skip_lost_bursts(void) {
                                        {"aes128", key_dmr_aes},
                                        {"rc4", key_dmr_rc4},
                                        {"hytera bp", key_forced_hytera},
-                                       {"hytera enhanced", key_dmr_hytera_enhanced}};
+                                       {"hytera enhanced", key_dmr_hytera_enhanced},
+                                       {"kenwood", key_kenwood},
+                                       {"anytone", key_anytone},
+                                       {"straight", key_straight_long},
+                                       {"straight framed", key_straight_long_framed}};
     int rc = 0;
     for (size_t c = 0; c < sizeof(ciphers) / sizeof(ciphers[0]); c++) {
         for (int slot = 0; slot < 2; slot++) {
@@ -1156,6 +1171,71 @@ test_dmr_positioned_frames_skip_lost_bursts(void) {
                 if (strcmp(tail.data[f], whole.data[f + 6]) != 0) {
                     DSD_FPRINTF(stderr, "%s slot %d position %d got %s want %s\n", ciphers[c].name, slot + 1, f + 6,
                                 tail.data[f], whole.data[f + 6]);
+                    rc = 1;
+                }
+            }
+        }
+    }
+    return rc;
+}
+
+/* Decode fixture frame @p pos on @p slot, published at that position when @p positioned. */
+static void
+run_dmr_frame_at(int slot, int pos, int positioned) {
+    g_state.dmr_voice_ks_pos[slot] = positioned ? pos + 1 : 0;
+    processMbeFrame(&g_opts, &g_state, DSD_VOICE_PROTOCOL_DMR, NULL, g_ambe_fr[pos % FIXTURE_FRAMES], NULL);
+    g_state.dmr_voice_ks_pos[slot] = 0;
+}
+
+/* The -9, -A and -S keystreams against a superframe decoded with no positions, whose counter advances by itself: the
+   positions name the same keystream bits. Frames of a superframe that lost its first two bursts and one in the middle,
+   then a new superframe's burst A over the counter they left, decode as those of the whole one, and the counter ends
+   where the frame puts it. Frames with no position keep the running counter. */
+static int
+test_static_keystreams_follow_the_superframe(void) {
+    static const struct {
+        const char* name;
+        key_setup_fn setup;
+        int framed;
+    } keys[] = {
+        {"-9", key_kenwood, 0},
+        {"-A", key_anytone, 0},
+        {"-S", key_straight_long, 0},
+        {"-S framed", key_straight_long_framed, 1},
+    };
+
+    static const int seen[] = {6, 7, 8, 12, 13, 14, 15, 16, 17, 0, 1, 2};
+
+    enum { SEEN = sizeof seen / sizeof seen[0] };
+
+    static frame_trace whole;
+    static frame_trace part;
+    int rc = 0;
+    for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
+        const int unit = keys[k].framed ? 1 : 49;
+        for (int slot = 0; slot < 2; slot++) {
+            rc |= capture_ambe(DSD_SYNC_DMR_BS_VOICE_POS, slot, DSD_VOICE_PROTOCOL_DMR, keys[k].setup, 18, &whole);
+            rc |= expect_int("running counter after a superframe", g_state.static_ks_counter[slot], 18LL * unit);
+
+            reset_state(DSD_SYNC_DMR_BS_VOICE_POS, slot);
+            keys[k].setup(&g_state);
+            if (trace_begin() != 0) {
+                return 1;
+            }
+            for (int i = 0; i < SEEN; i++) {
+                run_dmr_frame_at(slot, seen[i], 1);
+                rc |= expect_int("positioned counter", g_state.static_ks_counter[slot], (seen[i] + 1LL) * unit);
+                rc |= expect_int("the other slot's counter", g_state.static_ks_counter[slot ^ 1], 0);
+            }
+            run_dmr_frame_at(slot, 3, 0);
+            rc |= expect_int("unpositioned frame runs on", g_state.static_ks_counter[slot], 4LL * unit);
+            rc |= trace_end(&part);
+            rc |= expect_int("static keystream frames decoded", part.frames, SEEN + 1);
+            for (int i = 0; i <= SEEN && i < part.frames; i++) {
+                const int pos = i < SEEN ? seen[i] : 3;
+                if (strcmp(part.data[i], whole.data[pos]) != 0) {
+                    DSD_FPRINTF(stderr, "%s slot %d position %d got %s want %s\n", keys[k].name, slot + 1, pos,
+                                part.data[i], whole.data[pos]);
                     rc = 1;
                 }
             }
@@ -1810,6 +1890,7 @@ main(void) {
     rc |= test_dmr_keystream_read_is_bounded();
     rc |= test_dmr_des_frames_match_reference();
     rc |= test_dmr_positioned_frames_skip_lost_bursts();
+    rc |= test_static_keystreams_follow_the_superframe();
     rc |= test_last_shared_key_is_the_only_one();
     rc |= test_shared_key_off_dmr();
     rc |= test_dmr_hytera_vc6_regenerates_from_the_superframe_mi();

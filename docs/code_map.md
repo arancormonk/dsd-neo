@@ -17703,7 +17703,7 @@ Private per-protocol modules worth knowing about:
   is done, so a keystream generated again for VC6 uses it. The voice readers (`dmr_bs.c` loop and bootstrap, `dmr_ms.c`) publish each frame's position
   (`dmr_voice_ks_pos`, stored one up so a zeroed state is unpositioned) and the vocoder reads every positional
   keystream from it (AES/DES/Kirisun 56-bit steps, Hytera Enhanced 49, RC4 drop 256 + 7/frame, Hytera BP frame index,
-  Static/Vertex frame or 49-bit steps), regenerating when the cipher or key fingerprint changes (a one-way AES-256 Matyas-Meyer-Oseas tag: the scalar key
+  Kenwood `-9`, Anytone `-A` and Static/Vertex frame or 49-bit steps), regenerating when the cipher or key fingerprint changes (a one-way AES-256 Matyas-Meyer-Oseas tag: the scalar key
   starts the chain and the AES words, then the K words, each key one block, so material loaded twice cannot cancel;
   taken once a burst and never for a clear slot; the key-bearing scratch is erased). The old error-time
   refresh (one guessed step, RC4/Hytera/Kirisun only) is gone. Late entry decodes only a complete VC1..VC6 fragment
@@ -18113,7 +18113,8 @@ Private per-protocol modules worth knowing about:
   has: the privacy bit is taken off the live service options (`dmr_so`/`dmr_soR`) that the slot's encryption
   classification, the voice path, the audio gate, the encryption lockout and the scan hold act on, and the scrambler
   key is applied to DMR voice whatever a call's LC says, across calls (`ken_dmr_scrambler_apply_frame49()`; a silent
-  frame advances the keystream counter without being changed). The call record keeps what was received (`received_so`,
+  frame advances the keystream counter without being changed), each frame at bit 49 times its superframe position.
+  That rule has no standard behind it: seven on-air frames of the same report fit it, and dsd-fme follows it too. The call record keeps what was received (`received_so`,
   `dmr_flco_record_so()`, `dmr_flco_kenwood_descrambled()`): encrypted and decryptable
   (`DSD_CALL_CRYPTO_DECRYPTABLE`, `enc_received` set, audio permitted), with the privacy bit in its service options,
   as an NXDN scrambler call with its key is. History rows, events and exports carry their boolean encrypted flag from
