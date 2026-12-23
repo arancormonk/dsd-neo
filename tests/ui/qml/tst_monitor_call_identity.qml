@@ -289,6 +289,10 @@ Item {
                 {tag: "callsign", call: {kind: kindGroup, name: "KC1ABC", tg: "KC1ABC", id: 100, protocol: "M17", skipTarget: 0, lockoutTarget: 0,
                     skipRefusal: refusedCallsign, lockoutRefusal: refusedCallsign},
                     skip: "Cannot skip: the call is addressed by callsign", lockout: "the call is addressed by callsign"},
+                // A call -r plays from a file: the decoder takes no action on it (issue #1093).
+                {tag: "file", call: {kind: kindGroup, name: "Dispatch", tg: "456", id: 456, protocol: "DMR", skipTarget: 0, lockoutTarget: 0,
+                    skipRefusal: 6, lockoutRefusal: 6},
+                    skip: "Cannot skip: the call plays from a file", lockout: "the call plays from a file"},
                 {tag: "ended", call: {kind: kindGroup, name: "Dispatch", tg: "456", id: 456, protocol: "DMR", state: 3, skipTarget: 0,
                     lockoutTarget: 0, skipRefusal: refusedEnded, lockoutRefusal: refusedEnded},
                     skip: "Cannot skip: the call has ended", lockout: "the call has ended"}

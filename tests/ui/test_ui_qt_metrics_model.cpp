@@ -1304,6 +1304,17 @@ test_slot_hold_id_is_the_holdable_id() {
                && model.slot2SkipRefusal() == DSD_APP_CALL_ACTION_CALLSIGN
                && model.slot2LockoutRefusal() == DSD_APP_CALL_ACTION_CALLSIGN);
 
+    /* The same call played from a file offers none of them (issue #1093): the decoder would refuse each. */
+    opts->playfiles = 1;
+    model.refresh(opts.get(), state.get());
+    expect("a file's call is shown", model.slot1TgId() == 4242U);
+    expect("a file's call offers no action", model.slot1HoldId() == 0U && model.slot1SkipTarget() == 0U
+                                                 && model.slot1LockoutTarget() == 0U
+                                                 && model.slot1SkipRefusal() == DSD_APP_CALL_ACTION_FILE
+                                                 && model.slot1LockoutRefusal() == DSD_APP_CALL_ACTION_FILE);
+    opts->playfiles = 0;
+    model.refresh(opts.get(), state.get());
+
     // A change of the admitted ID alone (the shown target kept) is a change of the slot: it notifies.
     int slot1Signals = 0;
     QObject::connect(&model, &dsd_qt::MetricsModel::slot1Changed, [&slot1Signals]() { ++slot1Signals; });

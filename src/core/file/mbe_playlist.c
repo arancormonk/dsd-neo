@@ -27,13 +27,18 @@
 
 /* The frontends' refresh, as the live decoder's (dsd_frame_sync.c). */
 #define DSD_MBE_PUBLISH_INTERVAL_MS 50U
-/* One voice frame. */
+/* One voice frame, and what one that is heard counts for: 0.1 % less, so that a sound device whose clock runs a little
+   fast adds up to no lead over a long list. */
 #define DSD_MBE_PACE_FRAME_NS       20000000U
+#define DSD_MBE_PACE_HEARD_FRAME_NS 19980000U
 /* The longest one sleep lasts: Stop is looked at after each. */
 #define DSD_MBE_PACE_SLEEP_NS       20000000U
 /* How far ahead of real time a frame that is not heard may end. A sound device buffers up to 125 ms on top of it, which
    heard frames fill as fast as they decode, so the playlist runs about 200 ms ahead at most. */
 #define DSD_MBE_PACE_LEAD_NS        75000000U
+/* And one that is: more than any device buffers here, so that only a device that takes frames and drops them, as Android's
+   does while it reopens, is held to real time. */
+#define DSD_MBE_PACE_HEARD_LEAD_NS  500000000U
 
 static dsd_mbe_playlist_test_clock s_playlist_test_clock;
 
@@ -81,19 +86,20 @@ dsd_mbe_playlist_publish_due(const dsd_mbe_playlist* list, uint64_t now_ms) {
 }
 
 void
-dsd_mbe_playlist_pace_add(dsd_mbe_playlist* list, uint64_t now_ns) {
+dsd_mbe_playlist_pace_add(dsd_mbe_playlist* list, uint64_t now_ns, int heard) {
     if (list->paced == 0U || now_ns >= list->pace_due_ns) {
         /* The first frame, or the playlist fell behind (a blocked write, a slow file read): the clock starts here. */
         list->paced = 1U;
         list->pace_due_ns = now_ns;
     }
-    list->pace_due_ns += DSD_MBE_PACE_FRAME_NS;
+    list->pace_due_ns += heard ? DSD_MBE_PACE_HEARD_FRAME_NS : DSD_MBE_PACE_FRAME_NS;
 }
 
 uint64_t
-dsd_mbe_playlist_pace_wait_ns(const dsd_mbe_playlist* list, uint64_t now_ns) {
+dsd_mbe_playlist_pace_wait_ns(const dsd_mbe_playlist* list, uint64_t now_ns, int heard) {
+    const uint64_t most_ns = heard ? DSD_MBE_PACE_HEARD_LEAD_NS : DSD_MBE_PACE_LEAD_NS;
     const uint64_t lead_ns = list->pace_due_ns > now_ns ? list->pace_due_ns - now_ns : 0U;
-    return lead_ns > DSD_MBE_PACE_LEAD_NS ? lead_ns - DSD_MBE_PACE_LEAD_NS : 0U;
+    return lead_ns > most_ns ? lead_ns - most_ns : 0U;
 }
 
 /* Whether the run keeps real time. To a sound device it does, its stream open or not (an unmute can fail to open it),
@@ -109,27 +115,24 @@ playlist_paced(const dsd_opts* opts) {
     }
 }
 
-/* One frame played. One the device took never waits here: the device's own blocking write paces it, and after a silent
-   stretch the frames that follow refill its buffer. One that wrote nothing (muted, encrypted with no key, withheld) waits
-   while the playlist is further ahead of real time than its lead. */
+/* One frame played. One that wrote nothing (muted, encrypted with no key, withheld) waits while the playlist is further
+   ahead of real time than its lead. One the device took is paced by the device's own blocking write, and after a silent
+   stretch the frames that follow refill its buffer; it waits only when the device cannot be playing what it takes. */
 static void
 playlist_pace(dsd_mbe_playlist* list, const dsd_opts* opts) {
     if (!playlist_paced(opts)) {
         list->paced = 0U;
         return;
     }
-    const uint64_t now_ns = playlist_now_ns();
-    dsd_mbe_playlist_pace_add(list, now_ns);
     const uint64_t device_frames = playlist_device_frames();
     const int heard = device_frames != list->device_frames;
     list->device_frames = device_frames;
-    if (heard) {
-        return;
-    }
-    uint64_t wait_ns = dsd_mbe_playlist_pace_wait_ns(list, now_ns);
+    const uint64_t now_ns = playlist_now_ns();
+    dsd_mbe_playlist_pace_add(list, now_ns, heard);
+    uint64_t wait_ns = dsd_mbe_playlist_pace_wait_ns(list, now_ns, heard);
     while (wait_ns > 0U && dsd_exitflag_load() != 1) {
         playlist_sleep_ns(wait_ns < DSD_MBE_PACE_SLEEP_NS ? wait_ns : DSD_MBE_PACE_SLEEP_NS);
-        wait_ns = dsd_mbe_playlist_pace_wait_ns(list, playlist_now_ns());
+        wait_ns = dsd_mbe_playlist_pace_wait_ns(list, playlist_now_ns(), heard);
     }
 }
 

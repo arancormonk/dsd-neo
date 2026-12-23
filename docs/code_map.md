@@ -2761,7 +2761,9 @@ suite runs under this compiler.
   before its first member and after its last. It marks media for DMR only, the one protocol whose call with no party is
   shown by its media. The pacer (`dsd_mbe_playlist_pace_add()`, `_pace_wait_ns()`) has one clock for the list and holds
   a frame that is not heard to 75 ms ahead of real time. One the device took (`dsd_audio_sink_device_frames()` moved)
-  never waits: the device's blocking writes pace it, and it can refill the buffer a silent stretch emptied. With the
+  is paced by the device's blocking writes and can refill the buffer a silent stretch emptied; it waits only 500 ms ahead,
+  which a device that takes frames and drops them reaches (AAudio while it reopens), and counts 0.1 % less than its
+  length, so a device clock that runs fast adds up to no lead. With the
   125 ms a device buffers, the list runs about 200 ms ahead at most. It runs for a sound device, its stream open or not, and for a run
   muted on stdout or UDP; never for `-o null`, nor for a sound device in a build with the null backend. A playback's stream
   starts with its first block (`dsd_audio_params::start_at_once`), so a file of a frame or two is not held in PulseAudio's

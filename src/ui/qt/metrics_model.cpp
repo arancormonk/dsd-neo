@@ -122,10 +122,13 @@ frameEquals(const dsd_app_frame_errs& a, const dsd_app_frame_errs& b) {
  * terminal's P25/DMR slot rows read the call-state snapshot directly.)
  */
 MetricsModel::SlotCall
-MetricsModel::slotCallView(const dsd_state* snapshot, quint8 slot, double now_m) {
+MetricsModel::slotCallView(const dsd_state* snapshot, quint8 slot, double now_m, bool plays_files) {
     MetricsModel::SlotCall out;
     dsd_app_slot_call view;
     dsd_app_slot_call_view(snapshot, slot, now_m, &view);
+    if (plays_files) {
+        dsd_app_slot_call_from_file(&view);
+    }
 
     out.state = view.state;
     if (view.state != DSD_APP_CALL_LINE_ACTIVE && view.state != DSD_APP_CALL_LINE_ENDED) {
@@ -1217,12 +1220,12 @@ MetricsModel::fillAnalogChannel(View& next, const dsd_opts* opts_snapshot, const
 }
 
 void
-MetricsModel::fillSlotCalls(View& next, const dsd_state* snapshot, double now_m) const {
+MetricsModel::fillSlotCalls(View& next, const dsd_state* snapshot, double now_m, bool plays_files) const {
     int line_states[DSD_CALL_STATE_SLOT_COUNT];
     double started[DSD_CALL_STATE_SLOT_COUNT];
     uint8_t identityless[DSD_CALL_STATE_SLOT_COUNT];
     for (quint8 slot = 0; slot < DSD_CALL_STATE_SLOT_COUNT; ++slot) {
-        next.slot_call[slot] = slotCallView(snapshot, slot, now_m);
+        next.slot_call[slot] = slotCallView(snapshot, slot, now_m, plays_files);
         SlotCall& call = next.slot_call[slot];
         const QString channelName = m_channelNames.value(call.channel);
         if (!channelName.isEmpty()) {
@@ -1435,7 +1438,7 @@ MetricsModel::refresh(const dsd_opts* opts_snapshot, const dsd_state* snapshot, 
     /* Decode time: the call lines and the scan countdown age stamps the decoder took
      * from the decode clock. */
     const double now_m = dsd_decode_now_mono_s();
-    fillSlotCalls(next, snapshot, now_m);
+    fillSlotCalls(next, snapshot, now_m, dsd_app_input_plays_files(opts_snapshot) != 0);
     fillCallBusy(next, opts_snapshot, snapshot);
     fillQualityView(next, snapshot, now_m);
     fillSiteView(next, snapshot);

@@ -3150,13 +3150,13 @@ class MetricsModel : public QObject {
     static void fillFamilySite(SiteView& site, uint8_t family, const dsd_state* snapshot);
     static void fillSiteView(View& next, const dsd_state* snapshot);
     static void fillCrcPolicy(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot);
-    void fillSlotCalls(View& next, const dsd_state* snapshot, double now_m) const;
+    void fillSlotCalls(View& next, const dsd_state* snapshot, double now_m, bool plays_files) const;
     /** @brief callBusy from the options snapshot and the slot calls fillSlotCalls() just built. */
     static void fillCallBusy(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot);
     static void fillQualityView(View& next, const dsd_state* snapshot, double now_m);
 
     /** @brief Build one slot's structured call identity from the snapshot. */
-    static SlotCall slotCallView(const dsd_state* snapshot, quint8 slot, double now_m);
+    static SlotCall slotCallView(const dsd_state* snapshot, quint8 slot, double now_m, bool plays_files);
 
     /** @brief Fill in sync state and the live decoder/front-end settings. */
     void fillDecoderView(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot, double now_m);

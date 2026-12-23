@@ -127,6 +127,7 @@ test_now_ns(void) {
 }
 
 /* A sound device that buffers 125 ms: it takes the frames from g_heard_from on, each write waiting only for room. */
+static int g_device_drops;         /* it takes frames at once and plays none, as Android's does while it reopens */
 static int g_heard_from;           /* the first pump call whose frame is heard; 0: none is */
 static uint64_t g_device_frames;   /* what it has been given */
 static uint64_t g_device_empty_ns; /* when it runs dry */
@@ -192,7 +193,9 @@ on_pump(dsd_opts* opts, dsd_state* state) {
     g_unwritten += g_blocks == blocks_before;
     blocks_before = g_blocks;
     advance(g_frame_ns);
-    if (g_heard_from != 0 && g_pumps >= g_heard_from) {
+    if (g_device_drops) {
+        g_device_frames += 160U;
+    } else if (g_heard_from != 0 && g_pumps >= g_heard_from) {
         device_take_frame();
     }
     if (g_pumps == g_attach_at) {
@@ -227,8 +230,8 @@ rig_open(rig* r) {
         g_blocks = 0;
     g_blocks_at_first = g_unwritten = 0;
     g_slept_max = 0U;
-    g_heard_from = 0;
-    g_device_empty_ns = g_device_cushion = 0U;
+    g_heard_from = g_device_drops = 0;
+    g_device_empty_ns = g_device_cushion = g_device_frames = 0U;
     g_now_ns = K_START_NS;
     g_frame_ns = K_FRAME_NS;
     dsd_exitflag_store(0);
@@ -714,17 +717,37 @@ test_pace_arithmetic(void) {
     uint64_t now = 5000U;
     int rc = 0;
     for (int i = 0; i < 3; i++) {
-        dsd_mbe_playlist_pace_add(&list, now);
+        dsd_mbe_playlist_pace_add(&list, now, 0);
         dsd_mbe_playlist_begin_file(&list);
-        rc |= expect_ll("pace: the lead is free", (long long)dsd_mbe_playlist_pace_wait_ns(&list, now), 0);
+        rc |= expect_ll("pace: the lead is free", (long long)dsd_mbe_playlist_pace_wait_ns(&list, now, 0), 0);
     }
-    dsd_mbe_playlist_pace_add(&list, now);
-    rc |= expect_ll("pace: the fourth frame waits", (long long)dsd_mbe_playlist_pace_wait_ns(&list, now), 5000000);
-    rc |= expect_ll("pace: no wait once it has passed", (long long)dsd_mbe_playlist_pace_wait_ns(&list, now + 5000000U),
-                    0);
+    dsd_mbe_playlist_pace_add(&list, now, 0);
+    rc |= expect_ll("pace: the fourth frame waits", (long long)dsd_mbe_playlist_pace_wait_ns(&list, now, 0), 5000000);
+    rc |= expect_ll("pace: no wait once it has passed",
+                    (long long)dsd_mbe_playlist_pace_wait_ns(&list, now + 5000000U, 0), 0);
     now += 10000000000ULL;
-    dsd_mbe_playlist_pace_add(&list, now);
+    dsd_mbe_playlist_pace_add(&list, now, 0);
     rc |= expect_ll("pace: a stall is not caught up", (long long)(list.pace_due_ns - now), (long long)K_FRAME_NS);
+    return rc;
+}
+
+/* Two hours heard on a device whose clock runs 0.02 % fast leave no debt that the first frame not heard would wait out,
+   and no heard frame on it ever waits. */
+static int
+test_pace_keeps_no_debt_of_a_fast_device(void) {
+    dsd_mbe_playlist list = {0};
+    const uint64_t start = 1000000000U;
+    int waits = 0;
+    uint64_t now = start;
+    for (uint64_t i = 0; i < 360000U; i++) {
+        /* Each write returns once the device has room: 125 ms before its frame plays. */
+        now = start + i * 19996000U;
+        dsd_mbe_playlist_pace_add(&list, now, 1);
+        waits += dsd_mbe_playlist_pace_wait_ns(&list, now, 1) != 0U;
+    }
+    int rc = expect_ll("drift: no heard frame waits", waits, 0);
+    dsd_mbe_playlist_pace_add(&list, now, 0);
+    rc |= expect_ll("drift: nor the first that is not", (long long)dsd_mbe_playlist_pace_wait_ns(&list, now, 0), 0);
     return rc;
 }
 
@@ -825,6 +848,26 @@ test_device_paces_what_is_heard(void) {
     return rc;
 }
 
+/* A device that takes what it is given and drops it does not let the list race: it stays 500 ms ahead at most. */
+static int
+test_dropping_device_keeps_the_pace(void) {
+    if (strcmp(dsd_audio_backend_name(), "null") == 0) {
+        return 0;
+    }
+    rig r;
+    int rc = 0;
+    rig_open(&r);
+    r.opts->audio_out_type = 0;
+    g_frame_ns = 0U;
+    g_device_drops = 1;
+    rc |= add_export(&r, "a.mbe", K_DMR("66", "55", "false"), "", K_AMBE_FRAME, 100);
+    rc |= expect_ll("dropping: plays", play(&r), 0);
+    const long long took_ms = (long long)((g_now_ns - K_START_NS) / 1000000U);
+    rc |= expect_true("dropping: 2 s of frames less half a second", took_ms >= 1490 && took_ms <= 1500);
+    rig_close(&r);
+    return rc;
+}
+
 /* Each frame that is heard has been written by the time the playlist looks, which is how it tells one that is not. */
 static int
 test_heard_frames_are_written_one_by_one(void) {
@@ -916,6 +959,8 @@ main(void) {
     rc |= test_unheard_frames_take_their_time();
     rc |= test_stop_during_a_wait();
     rc |= test_device_paces_what_is_heard();
+    rc |= test_dropping_device_keeps_the_pace();
+    rc |= test_pace_keeps_no_debt_of_a_fast_device();
     rc |= test_heard_frames_are_written_one_by_one();
     rc |= test_p25_file();
     rc |= test_real_command_queue();

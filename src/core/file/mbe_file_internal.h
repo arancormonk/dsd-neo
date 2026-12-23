@@ -203,13 +203,13 @@ void dsd_mbe_playlist_end_file(dsd_mbe_playlist* list, const dsd_opts* opts, dsd
 /** Whether a publication is due at @p now_ms: none yet for the file, or 50 ms since the last. */
 int dsd_mbe_playlist_publish_due(const dsd_mbe_playlist* list, uint64_t now_ms);
 
-/** Counts the frame just played on the pacer's clock at @p now_ns, which starts at the first one and again whenever the
- *  playlist fell behind. */
-void dsd_mbe_playlist_pace_add(dsd_mbe_playlist* list, uint64_t now_ns);
+/** Counts the frame just played, @p heard or not (the sound device took audio of it), on the pacer's clock at @p now_ns,
+ *  which starts at the first one and again whenever the playlist fell behind. */
+void dsd_mbe_playlist_pace_add(dsd_mbe_playlist* list, uint64_t now_ns, int heard);
 
-/** How long the playlist is to wait at @p now_ns after a frame that was not heard: what it is ahead of real time beyond
- *  its lead (75 ms). */
-uint64_t dsd_mbe_playlist_pace_wait_ns(const dsd_mbe_playlist* list, uint64_t now_ns);
+/** How long the playlist is to wait at @p now_ns after that frame: what it is ahead of real time beyond its lead, 75 ms
+ *  after one that was not heard, 500 ms after one that was. */
+uint64_t dsd_mbe_playlist_pace_wait_ns(const dsd_mbe_playlist* list, uint64_t now_ns, int heard);
 
 /** Who plays an SDRTrunk export. */
 typedef enum {

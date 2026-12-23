@@ -333,6 +333,20 @@ dsd_app_call_skip_target(const dsd_call_snapshot* call, int* why) {
     return target;
 }
 
+void
+dsd_app_slot_call_from_file(dsd_app_slot_call* line) {
+    if (line == NULL) {
+        return;
+    }
+    line->hold_id = 0U;
+    line->skip_target = 0U;
+    line->lockout_target = 0U;
+    if (line->state == DSD_APP_CALL_LINE_ACTIVE) {
+        line->skip_refusal = (uint8_t)DSD_APP_CALL_ACTION_FILE;
+        line->lockout_refusal = (uint8_t)DSD_APP_CALL_ACTION_FILE;
+    }
+}
+
 uint32_t
 dsd_app_call_lockout_target(const dsd_call_snapshot* call, int* why) {
     /* A private call's target is a radio. A lockout writes a talkgroup row, which would block the talkgroup with that

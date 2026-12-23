@@ -1124,6 +1124,30 @@ check_action_target_case(const action_target_case* c) {
 
 /* D-STAR and YSF address a call by callsign text alone: no number for Skip or Lock out to act on, and the callsign
    reason, not the no-talkgroup one. */
+/* Issue #1093: a call that plays from a file offers no Hold, Skip or Lock out, and says why while it is open. */
+static void
+test_file_call_offers_no_actions(void) {
+    dsd_state* state = make_state();
+    dsd_call_observation observation = dsd_call_observation_data(DSD_SYNC_DMR_BS_VOICE_POS, 0U, 66U, 55U);
+    observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+    observation.observed_m = 10.0;
+    assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+    dsd_app_slot_call view;
+    dsd_app_slot_call_view(state, 0U, 10.5, &view);
+    assert(view.hold_id == 55U && view.skip_target == 55U && view.lockout_target == 55U);
+    dsd_app_slot_call_from_file(&view);
+    assert(view.state == DSD_APP_CALL_LINE_ACTIVE && view.tg_id == 55U);
+    assert(view.hold_id == 0U && view.skip_target == 0U && view.lockout_target == 0U);
+    assert(view.skip_refusal == DSD_APP_CALL_ACTION_FILE && view.lockout_refusal == DSD_APP_CALL_ACTION_FILE);
+    /* An ended call keeps its own reason, and a line with no call has none. */
+    assert(dsd_call_state_end(state, 0U, 11.0) > 0);
+    dsd_app_slot_call_view(state, 0U, 11.5, &view);
+    dsd_app_slot_call_from_file(&view);
+    assert(view.skip_refusal == DSD_APP_CALL_ACTION_ENDED && view.lockout_refusal == DSD_APP_CALL_ACTION_ENDED);
+    dsd_app_slot_call_from_file(NULL);
+    destroy_state(state);
+}
+
 static void
 test_callsign_text_calls_refuse_skip_and_lockout(void) {
     static const int protocols[] = {DSD_SYNC_DSTAR_VOICE_POS, DSD_SYNC_YSF_POS};
@@ -1849,6 +1873,7 @@ main(void) {
     test_lead_slot_late_identity_uses_original_start();
     test_action_targets_name_what_skip_and_lockout_act_on();
     test_callsign_text_calls_refuse_skip_and_lockout();
+    test_file_call_offers_no_actions();
     test_anonymous_dmr_voice_shows_while_fresh();
     test_anonymous_voice_needs_dmr_media();
     test_identityless_marks_lines_naming_no_party();

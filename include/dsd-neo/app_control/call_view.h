@@ -184,6 +184,7 @@ typedef enum {
     DSD_APP_CALL_ACTION_NO_TALKGROUP = 3, /**< The call has no talkgroup number (or none within 32 bits). */
     DSD_APP_CALL_ACTION_PRIVATE = 4,      /**< Lock out only: a private call's target is a radio, not a talkgroup. */
     DSD_APP_CALL_ACTION_CALLSIGN = 5,     /**< Addressed by callsign (M17, D-STAR, YSF): its number is no talkgroup. */
+    DSD_APP_CALL_ACTION_FILE = 6, /**< The call plays from a file (-r), where the decoder takes no such action. */
 } dsd_app_call_action_refusal;
 
 /**
@@ -195,6 +196,12 @@ typedef enum {
  * callsign can encode to a number that is also a talkgroup's. A NULL @p call reads as no call (DSD_APP_CALL_ACTION_ENDED).
  */
 uint32_t dsd_app_call_skip_target(const dsd_call_snapshot* call, int* why);
+
+/**
+ * @brief Offer no Hold, Skip or Lock out of the call on @p line, which plays from a file (dsd_app_input_plays_files()):
+ * the targets go to 0 and an open call's refusals to DSD_APP_CALL_ACTION_FILE.
+ */
+void dsd_app_slot_call_from_file(dsd_app_slot_call* line);
 
 /**
  * @brief The talkgroup a Lock out (Avoid TG) of @p call acts on, or 0 with the reason in @p why (may be NULL).
