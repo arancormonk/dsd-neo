@@ -939,15 +939,18 @@ ysf_read_type2_vech_bits(dsd_opts* opts, dsd_state* state, const ysf_fich_info* 
     }
 }
 
-void
+int
 ysf_build_type2_ambe(const uint8_t vech_bits[104], uint8_t temp[512], char ambe_d[49]) {
     static const uint8_t majority[8] = {0, 0, 0, 1, 0, 1, 1, 1};
     int l = 0;
+    int disagreed = 0;
 
     DSD_MEMSET(temp, 0, 512);
     for (int j = 0; j < 81; j++) {
         if (j % 3 == 2) {
-            temp[l] = majority[(vech_bits[j - 2] << 2) | (vech_bits[j - 1] << 1) | vech_bits[j]];
+            const int copies = (vech_bits[j - 2] << 2) | (vech_bits[j - 1] << 1) | vech_bits[j];
+            temp[l] = majority[copies];
+            disagreed += copies != 0 && copies != 7;
             l++;
         }
     }
@@ -959,6 +962,26 @@ ysf_build_type2_ambe(const uint8_t vech_bits[104], uint8_t temp[512], char ambe_
     for (int j = 0; j < 49; j++) {
         ambe_d[j] = (char)temp[j];
     }
+    return disagreed;
+}
+
+/* What the state shows of a V/D2 block: the @p votes errors its votes corrected, in both counts (the block has no code
+   words, so no first one), and as the "=" marks beside what the vocoder did with the frame (@p result). A synthesis
+   that failed (@p ret below 0) shows, and counts, nothing. */
+static void
+ysf_show_type2_errors(dsd_state* state, int ret, const mbe_process_result* result, int votes) {
+    if (ret < 0) {
+        state->errs = 0;
+        state->errs2 = 0;
+        state->err_str[0] = '\0';
+        return;
+    }
+    mbe_process_result shown = *result;
+    shown.total_errors = votes;
+    state->errs = votes;
+    state->errs2 = votes;
+    mbe_formatProcessResult(state->err_str, sizeof(state->err_str), &shown);
+    state->debug_audio_errors += state->errs2;
 }
 
 static void
@@ -976,39 +999,30 @@ ysf_handle_vd_type2(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
         }
 
         DSD_MEMSET(vech_bits, 0, sizeof(vech_bits));
-        state->errs = 0;
-        state->errs2 = 0;
-
         ysf_read_type2_vech_bits(opts, state, info, vech_bits);
-        /* A voice block read across the carrier boundary is dropped with the rest of the frame, as V/D1 drops it. */
+        /* A voice block read across the carrier boundary is dropped with the rest of the frame, as V/D1 drops it; the
+           last whole block's counts and marks stay up together. */
         if (ysf_carrier_left(state, info)) {
             return;
         }
-        ysf_build_type2_ambe(vech_bits, temp, ambe_d);
-
-        state->errs2 = vech_bits[103];
-        state->debug_audio_errors += state->errs2;
+        const int votes = ysf_build_type2_ambe(vech_bits, temp, ambe_d);
 
         (void)dsd_call_state_update_media(state, 0U, 1, 0.0);
+        /* The vocoder is told of no errors (issue #1122): the votes repaired those they saw, and the vocoder's own code
+           words are not sent in this mode. Given the votes as its error count it would repeat, then mute, frames that
+           play as they were sent. */
         mbe_process_result result;
         mbe_initProcessResult(&result);
-        result.total_errors = state->errs2;
-        result.protected_errors = result.total_errors;
         int ret = mbe_processAmbe2450Dataf(state->audio_out_temp_buf, &result, ambe_d, state->cur_mp, state->prev_mp,
                                            state->prev_mp_enhanced);
         if (ret < 0) {
             mbe_synthesizeSilencef(state->audio_out_temp_buf);
-            state->errs = 0;
-            state->errs2 = 0;
-            state->err_str[0] = '\0';
             /* A synthesis that failed judged nothing: the frame's record keeps no count either. */
             mbe_initProcessResult(&result);
         } else {
             dsd_mbe_float_to_pcm16_scale(state->audio_out_temp_buf);
-            state->errs = ((result.flags & MBE_PROCESS_FLAG_C0_VALID) != 0u) ? result.c0_errors : result.total_errors;
-            state->errs2 = result.total_errors;
-            mbe_formatProcessResult(state->err_str, sizeof(state->err_str), &result);
         }
+        ysf_show_type2_errors(state, ret, &result, votes);
         /* What mbelib-neo made of the block, not the mark before it, is the scan's voice credit (issue #890), for
            traffic the receive policy admits. */
         if (dsd_voice_media_of_mbe(ret, result.flags) == DSD_VOICE_MEDIA_SPEECH

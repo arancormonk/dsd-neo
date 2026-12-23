@@ -27730,6 +27730,16 @@ if(DSD_HAS_RADIO)
         -fy
         "V/D2 RID Mode Repeater CC"
     )
+    # Issue #1122: a V/D type 2 frame's error count is the triplets its votes corrected. 43 of the recording's 260 frames
+    # hold some, 97 in all; the count used to be the block's added bit, which two frames received as 1.
+    dsd_neo_add_iq_decode_test(
+        DECODE_IQ_YSF_VOICE_ERRORS
+        ysf
+        "-fy -Z"
+        "AMBE [0-9A-F]+ err = \\[[1-9A-F][0-9A-F]?\\]"
+        ""
+        20
+    )
     # Issue #834: 20 clean generated V/D mode 2 frames (ysf_synth, SLICER_SYNTH in tools/build_iq_fixtures.py): the
     # frame sync's seven inner symbols, taken for outer ones, put the slicer's centre a quarter of an outer level off,
     # and each frame was read two samples early, where the hunt's crossing loop left the grid on the sync. 9 FICHs

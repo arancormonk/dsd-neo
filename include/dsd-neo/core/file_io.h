@@ -54,7 +54,8 @@ void saveImbe4400Data(dsd_opts* opts, const dsd_state* state, const char* imbe_d
 #define DSD_MBE_IMC_TOTAL_MAX     184
 /* AMBE 2450 records (.amb): the error byte packs the frame's C0 and total error counts behind DSD_MBE_AMB_ERR_FLAG,
    which -r replay restores as C0 context and error rate. A byte without the flag is a total alone: a frame that was
-   decoded without C0 context (YSF V/D type 2), older captures, other tools. */
+   decoded without C0 context (YSF V/D type 2, whose total is 0: its vocoder is told of no errors, issue #1122), older
+   captures, other tools. */
 #define DSD_MBE_AMB_ERR_FLAG      0x80U
 #define DSD_MBE_AMB_ERR_C0_SHIFT  4
 #define DSD_MBE_AMB_ERR_C0_MAX    7
