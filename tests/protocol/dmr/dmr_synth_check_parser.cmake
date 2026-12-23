@@ -265,6 +265,33 @@ file(READ "${WORK_DIR}/ms_whole.stderr" _ms_whole)
 string(REPLACE "| VC* (held)" "| VC1 (held)" _ms_numbered "${_ms_whole}")
 file(WRITE "${WORK_DIR}/ms_numbered_a.stderr" "${_ms_numbered}")
 run_check(ms_numbered_a.stderr "1:0:1" all FALSE)
+# Direct mode's slot after the colour code, held and decoded; a slot that does not exist, or one before the colour code,
+# is on no line the decoder prints.
+foreach(_label "| DM TS1 " "| DM TS2 " "| DM TS3 " "| DM TS1 | DM TS2 ")
+    set(_valid FALSE)
+    if(_label MATCHES "^\\| DM TS[12] $")
+        set(_valid TRUE)
+    endif()
+    string(
+        REPLACE "Color Code=01 "
+        "Color Code=01 ${_label}"
+        _ms_label
+        "${_ms_whole}"
+    )
+    file(WRITE "${WORK_DIR}/ms_label.stderr" "${_ms_label}")
+    run_check(ms_label.stderr "1:0:1" all ${_valid})
+    string(REPLACE "VC* (held)" "VC*" _ms_label "${_ms_label}")
+    file(WRITE "${WORK_DIR}/ms_label_decoded.stderr" "${_ms_label}")
+    run_check(ms_label_decoded.stderr "" none ${_valid})
+endforeach()
+string(
+    REPLACE "| Color Code=01 "
+    "| DM TS1 | Color Code=01 "
+    _ms_label
+    "${_ms_whole}"
+)
+file(WRITE "${WORK_DIR}/ms_label_first.stderr" "${_ms_label}")
+run_check(ms_label_first.stderr "1:0:1" all FALSE)
 file(READ "${WORK_DIR}/ms_partial.stderr" _ms_part)
 string(REPLACE "(held, frame 3)" "(held; frame 3)" _ms_semi "${_ms_part}")
 file(WRITE "${WORK_DIR}/ms_semicolon.stderr" "${_ms_semi}")

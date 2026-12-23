@@ -350,13 +350,18 @@ dmr_ms_handle_vc6_ops(dsd_opts* opts, dsd_state* state, uint8_t power, uint8_t d
     dmr_alg_refresh(opts, state);
 }
 
-/* "XX" until the colour code is known, as the MS sync lines print it. */
+/* The start of an MS/DM sync line: the time, the polarity, the colour code ("XX" until one is known), then the slot when
+   the sync word was one of direct mode's, which name it (dsd_state::dmr_dm_sync_slot). */
 static void
-dmr_ms_print_color_code(const dsd_state* state) {
+dmr_ms_print_sync_head(const dsd_opts* opts, const dsd_state* state, const char* timestr) {
+    DSD_FPRINTF(stderr, "%s Sync: %sDMR MS/DM MODE/MONO ", timestr, opts->inverted_dmr == 0 ? "+" : "-");
     if (state->dmr_color_code != 16) {
         DSD_FPRINTF(stderr, "| Color Code=%02d ", state->dmr_color_code);
     } else {
         DSD_FPRINTF(stderr, "| Color Code=XX ");
+    }
+    if (state->dmr_dm_sync_slot == 1U || state->dmr_dm_sync_slot == 2U) {
+        DSD_FPRINTF(stderr, "| DM TS%u ", (unsigned)state->dmr_dm_sync_slot);
     }
 }
 
@@ -370,8 +375,7 @@ dmr_ms_log_held_burst(const dsd_opts* opts, const dsd_state* state, dmr_ms_voice
     }
     char timestr[9];
     (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COLON, timestr, sizeof timestr);
-    DSD_FPRINTF(stderr, "%s Sync: %sDMR MS/DM MODE/MONO ", timestr, opts->inverted_dmr == 0 ? "+" : "-");
-    dmr_ms_print_color_code(state);
+    dmr_ms_print_sync_head(opts, state, timestr);
     DSD_FPRINTF(stderr, "| VC%d (held)\n", vc);
     dsd_mbe_log_held_ambe_frame(opts, frames->ambe_fr);
     dsd_mbe_log_held_ambe_frame(opts, frames->ambe_fr2);
@@ -557,14 +561,9 @@ dmr_ms_held_bootstrap_mark(unsigned int first_frame) {
 
 /* Burst A's line, with @p mark ("" unless -Z logs the burst held) after its "VC*". */
 static void
-dmr_ms_print_bootstrap_sync(const dsd_opts* opts, const dsd_state* state, const char timestr[9], const char* mark) {
-    const char* sign = (opts->inverted_dmr == 0) ? "+" : "-";
-    if (state->dmr_color_code != 16) {
-        DSD_FPRINTF(stderr, "%s Sync: %sDMR MS/DM MODE/MONO | Color Code=%02d | VC* %s\n", timestr, sign,
-                    state->dmr_color_code, mark);
-    } else {
-        DSD_FPRINTF(stderr, "%s Sync: %sDMR MS/DM MODE/MONO | Color Code=XX | VC* %s\n", timestr, sign, mark);
-    }
+dmr_ms_print_bootstrap_sync(const dsd_opts* opts, const dsd_state* state, const char* timestr, const char* mark) {
+    dmr_ms_print_sync_head(opts, state, timestr);
+    DSD_FPRINTF(stderr, "| VC* %s\n", mark);
 }
 
 /* Under -Z, burst A's frames on a gate that holds it, from the first the read-back held. */
@@ -813,17 +812,7 @@ dmrMSData(dsd_opts* opts, dsd_state* state) {
         state->dmr_stereo_reliab[i + 90] = soft.reliability;
     }
 
-    DSD_FPRINTF(stderr, "%s ", timestr);
-    if (opts->inverted_dmr == 0) {
-        DSD_FPRINTF(stderr, "Sync: +DMR MS/DM MODE/MONO ");
-    } else {
-        DSD_FPRINTF(stderr, "Sync: -DMR MS/DM MODE/MONO ");
-    }
-    if (state->dmr_color_code != 16) {
-        DSD_FPRINTF(stderr, "| Color Code=%02d ", state->dmr_color_code);
-    } else {
-        DSD_FPRINTF(stderr, "| Color Code=XX ");
-    }
+    dmr_ms_print_sync_head(opts, state, timestr);
 
     DSD_SNPRINTF(state->slot1light, sizeof(state->slot1light), "%s", "");
     DSD_SNPRINTF(state->slot2light, sizeof(state->slot2light), "%s", "");

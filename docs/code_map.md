@@ -31103,7 +31103,8 @@ passbands. The scan-list, Home and Monitor QML cases run in `UI_QT_QML_CALL_LIST
   control channel's (`receive_codes_fresh`, set by every tune through `dsd_engine_update_vc_tune_state()`). A P25 voice
   start while Checking is accepted for its PTT crypto fields but marks no activity; a followed TDMA slot the policy
   rejects is retired (grant, Phase 2 audio permission) and starts the hangtime. A direct-mode DMR sync word names its
-  slot (`dsd_state::dmr_dm_sync_slot`); other MS-sourced bursts stay Checking under a slot filter. Legacy `-Y` judges a
+  slot (`dsd_state::dmr_dm_sync_slot`), which the three MS/DM sync lines print as `| DM TS1` / `| DM TS2`
+  (`dmr_ms_print_sync_head()`); other MS-sourced bursts stay Checking under a slot filter. Legacy `-Y` judges a
   two-slot carrier on both lanes, and `dsd_engine_trunk_scan_receive_expired()` lets the frame loop yield on a
   conventional trunk-scan target the policy rejects. A standalone DMR data burst is judged by its own CACH slot
   (`dmr_data_sync()` sets the mono proof aside for it), an MS-mode data burst takes its lane's slot as its voice does,

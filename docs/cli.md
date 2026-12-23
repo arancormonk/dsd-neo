@@ -464,6 +464,9 @@ POSIX shells and PowerShell but are plain text in Windows `cmd.exe` (see "Window
   are the frames of the call's first superframe. They are not decoded, decrypted or played, and they print to the console
   only (never to `--frame-log`). Without `-Z` neither the `(held)` lines nor their frames print (an MS burst A still
   prints its usual `| VC*` line, unmarked), so an unmarked line does not mean the burst decoded.
+  An MS/DM line (`DMR MS/DM MODE/MONO`), with or without `-Z`, names the time slot of a TDMA direct mode transmission
+  after the colour code: `| DM TS1` or `| DM TS2`. The burst's sync word says it; an ordinary MS sync word names no slot,
+  and its line carries no label.
   Each `AMBE <frame> err = [a] [b]` or `IMBE <frame> err = [a] [b]` line gives, in hex, the bit errors the error
   correction reported in the frame's first protected block (`a`) and in all its blocks together (`b`). A frame with
   no separate first-block count shows its total in both: YSF V/D Type 2 frames, `.amb` records that keep only the
