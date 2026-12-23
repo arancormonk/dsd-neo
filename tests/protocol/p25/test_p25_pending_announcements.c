@@ -27,6 +27,7 @@
 #define MISSING_IDEN  "missing iden"
 #define OUT_OF_RANGE  "refusing tune"
 #define TDMA_FALLBACK "fallback denom"
+#define DROPPED       "P25 FREQ: dropped"
 
 static dsd_opts* g_opts;
 static dsd_state* g_state;
@@ -161,8 +162,28 @@ test_unresolved_neighbor_is_reported_once_and_expires(void) {
     clock_at(301);
     capturing(step_retry_once);
     check(parked() == 0, "unresolved: gone after five minutes");
-    check(g_out[0] == '\0', "unresolved: dropped without a line");
+    check(strcmp(g_out, "  P25 FREQ: dropped neighbor CH 56B4 (iden 5 not defined; SYS 123 RFSS 9 Site 40; idle 5m)\n")
+              == 0,
+          "unresolved: one line says it was dropped");
     check(g_state->p25_nb_count == 0, "unresolved: no neighbor was recorded");
+    capturing(step_retry_once);
+    check(g_out[0] == '\0', "unresolved: a drop is printed once");
+}
+
+/* An identifier defined for TDMA alone is defined. */
+static void
+test_drop_line_counts_a_tdma_identifier_as_defined(void) {
+    reset();
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x56B4, .sysid = 0x123, .rfss = 9, .site = 40};
+    capturing(step_announce_neighbor);
+    clock_at(301);
+    g_state->p25_iden_tdma[5].base_freq = 852000000L / 5L;
+    g_state->p25_iden_tdma[5].chan_type = 3;
+    g_state->p25_iden_tdma[5].chan_spac = 100;
+    g_state->p25_iden_tdma[5].populated = 1;
+    g_state->p25_chan_tdma_explicit[5] |= 2U;
+    capturing(step_retry_once);
+    check(count_of(DROPPED) == 1 && count_of("CH 56B4 (iden 5; ") == 1, "tdma identifier: not called undefined");
 }
 
 /* The same announcement coming again refreshes the entry and prints nothing; five minutes run from the last one. */
@@ -184,6 +205,30 @@ test_reannouncement_refreshes_silently(void) {
     clock_at(240 + 301);
     capturing(step_retry_once);
     check(parked() == 0, "refresh: gone five minutes after the last announcement");
+    check(count_of(DROPPED) == 1 && count_of("; idle 5m)\n") == 1, "refresh: idle since the last announcement");
+}
+
+/* With no pass for a while the line says how long the entry really was idle. */
+static void
+test_late_drop_says_how_long_it_was_idle(void) {
+    reset();
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x56B4, .sysid = 0x123, .rfss = 9, .site = 40};
+    capturing(step_announce_neighbor);
+    clock_at(720);
+    capturing(step_retry_once);
+    check(parked() == 0 && count_of(DROPPED) == 1 && count_of("; idle 12m)\n") == 1, "late drop: idle twelve minutes");
+}
+
+/* A neighbor stored with no System ID names none. */
+static void
+test_drop_line_without_a_system_id(void) {
+    reset();
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x56B4, .rfss = 9, .site = 40};
+    capturing(step_announce_neighbor);
+    clock_at(301);
+    capturing(step_retry_once);
+    check(strcmp(g_out, "  P25 FREQ: dropped neighbor CH 56B4 (iden 5 not defined; RFSS 9 Site 40; idle 5m)\n") == 0,
+          "no system id: the line leaves it out");
 }
 
 /* An identifier that arrives in time still resolves the parked neighbor, with what the announcement carried. */
@@ -202,6 +247,8 @@ test_resolution_before_expiry_records_the_neighbor(void) {
     check(nb != NULL && nb->freq == 852012500L, "resolve: the neighbor has its frequency");
     check(nb != NULL && nb->sysid == 0x123 && nb->lra_valid == 1 && nb->lra == 0x44,
           "resolve: with the announcement's own fields");
+    check(count_of(DROPPED) == 0 && count_of("ch=0x5001 -> 852.012500 MHz") == 1,
+          "resolve: the log says it resolved, not that it was dropped");
 }
 
 /* An announcement that comes again after its five minutes is a new one: parked afresh, and reported. */
@@ -218,6 +265,48 @@ test_reannouncement_after_expiry_is_new(void) {
     check(parked() == 1, "late repeat: one entry");
     check(count_of(MISSING_IDEN) == 1, "late repeat: reported as a new announcement");
     check(g_state->p25_pending_announcements[0].wacn_valid == 0, "late repeat: the expired entry's WACN is gone");
+    const char* dropped = strstr(g_out, DROPPED);
+    const char* missing = strstr(g_out, MISSING_IDEN);
+    check(count_of(DROPPED) == 1 && dropped != NULL && missing != NULL && dropped < missing,
+          "late repeat: the old entry's drop is printed before the new one's line");
+    capturing(step_retry_once);
+    check(parked() == 1 && g_out[0] == '\0', "late repeat: the next pass has nothing to report");
+}
+
+/* An announcement that comes again after its five minutes and resolves is recorded; the old copy goes, with its line,
+   in the next pass. */
+static void
+test_late_repeat_that_resolves_leaves_the_drop_to_the_next_pass(void) {
+    reset();
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5001, .sysid = 0x123, .rfss = 4, .site = 5};
+    capturing(step_announce_neighbor);
+    dsd_state_set_trunk_chan_freq(g_state, 0x5001, 853000000L);
+    clock_at(301);
+    capturing(step_announce_neighbor);
+    check(g_announce_result == 1 && g_state->p25_nb_count == 1, "late resolved repeat: recorded");
+    check(count_of(DROPPED) == 0 && parked() == 1, "late resolved repeat: the old copy is left for the next pass");
+    capturing(step_retry_once);
+    check(parked() == 0 && count_of(DROPPED) == 1, "late resolved repeat: dropped with its line");
+}
+
+static void
+step_drop_inside_an_open_line(void) {
+    DSD_FPRINTF(stderr, "open");
+    p25_resolve_pending_announcements(g_opts, g_state);
+    DSD_FPRINTF(stderr, "next");
+}
+
+/* A drop has a line of its own, whatever was being printed: a tick or a band plan import runs between messages. */
+static void
+test_drop_line_stands_alone(void) {
+    reset();
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x56B4, .sysid = 0x123, .rfss = 9, .site = 40};
+    capturing(step_announce_neighbor);
+    clock_at(301);
+    capturing(step_drop_inside_an_open_line);
+    check(strncmp(g_out, "open\n  P25 FREQ: dropped", strlen("open\n  P25 FREQ: dropped")) == 0,
+          "own line: it does not follow an open line's text");
+    check(strstr(g_out, "idle 5m)\nnext") != NULL, "own line: what follows starts a new one");
 }
 
 /* A stamp ahead of the clock (a clock set back) is not old. */
@@ -266,6 +355,7 @@ test_out_of_range_channel_is_reported_once(void) {
     clock_at(301);
     capturing(step_retry_once);
     check(parked() == 0, "out of range: gone after five minutes");
+    check(count_of("dropped neighbor CH 2001 (iden 2; SYS 123 ") == 1, "out of range: its identifier is defined");
 }
 
 static uint16_t g_scc_channel;
@@ -294,6 +384,8 @@ test_secondary_cc_expires_the_same_way(void) {
     clock_at(301);
     capturing(step_retry_once);
     check(parked() == 0 && g_state->p25_secondary_cc_count == 0, "secondary: gone after five minutes, never promoted");
+    check(strcmp(g_out, "  P25 FREQ: dropped secondary CC CH 500A (iden 5 not defined; RFSS 1 Site 2; idle 5m)\n") == 0,
+          "secondary: its line names no system");
 }
 
 static void
@@ -301,7 +393,7 @@ step_tick(void) {
     p25_pending_tick(g_state);
 }
 
-/* The periodic tick drops what is past its time and leaves the rest, without retrying or printing. */
+/* The periodic tick drops what is past its time, with a line for each, and leaves the rest without retrying it. */
 static void
 test_tick_drops_only_the_expired(void) {
     reset();
@@ -314,12 +406,14 @@ test_tick_drops_only_the_expired(void) {
 
     clock_at(300);
     capturing(step_tick);
-    check(parked() == 2, "tick: both within their time");
+    check(parked() == 2 && g_out[0] == '\0', "tick: both within their time, nothing printed");
     clock_at(301);
     seed_fdma_iden(5, 852000000L, 100); /* resolvable now: the tick still only ages */
     capturing(step_tick);
     check(parked() == 1 && g_state->p25_pending_announcements[0].site == 41, "tick: the older one is dropped");
-    check(g_state->p25_nb_count == 0 && g_out[0] == '\0', "tick: it neither retries nor prints");
+    check(g_state->p25_nb_count == 0, "tick: it does not retry");
+    check(strcmp(g_out, "  P25 FREQ: dropped neighbor CH 56B4 (iden 5; SYS 123 RFSS 9 Site 40; idle 5m)\n") == 0,
+          "tick: one line, for the older one, whose identifier is defined by now");
     check(g_state->p25_pending_announcements[1].populated == 0, "tick: the freed slot is cleared");
 }
 
@@ -414,6 +508,14 @@ test_retry_pass_sorts_a_full_list(void) {
         }
     }
     check(count_of(MISSING_IDEN) == 0, "full list: the pass prints no failure");
+    check(count_of(DROPPED) == P25_PENDING_ANNOUNCEMENT_MAX / 4 && count_of("dropped secondary") == 0,
+          "full list: a drop line for each expired entry and no other");
+    for (int i = 0; i < P25_PENDING_ANNOUNCEMENT_MAX; i += 4) {
+        char line[64];
+        DSD_SNPRINTF(line, sizeof line, "dropped neighbor CH %04X (iden 5; SYS 123 RFSS 3 Site %d; ", 0x5000 + i,
+                     10 + i);
+        check(count_of(line) == 1, "full list: each expired entry is named once");
+    }
 }
 
 /* A parked announcement stays parked when it resolves another way (here a channel map row) and is heard again: the
@@ -432,24 +534,34 @@ test_parked_copy_of_a_resolved_announcement_stays_quiet(void) {
     check(parked() == 0 && g_state->p25_nb_count == 1, "resolved repeat: the retry resolves it into the same record");
 }
 
-/* A full list gives up the entry announced longest ago. */
+/* Every slot used, by neighbors on identifier 5 announced one second apart. */
 static void
-test_full_list_evicts_the_least_recently_announced(void) {
-    reset();
+fill_the_list(void) {
     for (int i = 0; i < P25_PENDING_ANNOUNCEMENT_MAX; i++) {
         clock_at((uint64_t)i);
         const p25_neighbor_channel_announcement_t nb = {
             .channel = (uint16_t)(0x5000 + i), .sysid = 0x123, .rfss = 3, .site = (uint8_t)(10 + i)};
         (void)p25_announce_neighbor_channel(g_opts, g_state, &nb);
     }
+}
+
+/* A full list gives up the entry announced longest ago, and says so. */
+static void
+test_full_list_evicts_the_least_recently_announced(void) {
+    reset();
+    fill_the_list();
     /* The first one parked is announced again, so the second is now the oldest. */
     clock_at(100);
     g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5000, .sysid = 0x123, .rfss = 3, .site = 10};
     capturing(step_announce_neighbor);
-    clock_at(101);
+    clock_at(121);
     g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5F00, .sysid = 0x123, .rfss = 3, .site = 99};
     capturing(step_announce_neighbor);
     check(parked() == P25_PENDING_ANNOUNCEMENT_MAX, "evict: still full");
+    check(count_of(DROPPED) == 1
+              && count_of("dropped neighbor CH 5001 (list full; iden 5 not defined; SYS 123 RFSS 3 Site 11; idle 2m)\n")
+                     == 1,
+          "evict: one line names the entry that made room, and why");
     int has_first = 0;
     int has_second = 0;
     int has_new = 0;
@@ -460,6 +572,35 @@ test_full_list_evicts_the_least_recently_announced(void) {
         has_new |= ch == 0x5F00;
     }
     check(has_first && !has_second && has_new, "evict: the least recently announced entry made room");
+}
+
+/* An entry past its time that gives up its slot went because of its age, not because the list was full. */
+static void
+test_evicted_entry_past_its_time_is_not_blamed_on_the_list(void) {
+    reset();
+    fill_the_list();
+    clock_at(301);
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5F00, .sysid = 0x123, .rfss = 3, .site = 99};
+    capturing(step_announce_neighbor);
+    check(count_of(DROPPED) == 1 && count_of("dropped neighbor CH 5000 (iden 5 not defined; ") == 1,
+          "evict expired: one line, without a full list");
+}
+
+static void
+step_change_system(void) {
+    (void)p25_update_system_identity(g_state, 0xABCDEULL, 0x456ULL);
+}
+
+/* Another system's identity clears the whole list: those entries were the old system's, and none is reported. */
+static void
+test_system_change_clears_the_list_silently(void) {
+    reset();
+    g_state->p2_wacn = 0xABCDEULL;
+    g_state->p2_sysid = 0x123ULL;
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x56B4, .sysid = 0x123, .rfss = 9, .site = 40};
+    capturing(step_announce_neighbor);
+    capturing(step_change_system);
+    check(parked() == 0 && count_of(DROPPED) == 0, "system change: cleared without a drop line");
 }
 
 static long g_lookup;
@@ -504,9 +645,14 @@ main(void) {
         return 1;
     }
     test_unresolved_neighbor_is_reported_once_and_expires();
+    test_drop_line_counts_a_tdma_identifier_as_defined();
     test_reannouncement_refreshes_silently();
+    test_late_drop_says_how_long_it_was_idle();
+    test_drop_line_without_a_system_id();
     test_resolution_before_expiry_records_the_neighbor();
     test_reannouncement_after_expiry_is_new();
+    test_late_repeat_that_resolves_leaves_the_drop_to_the_next_pass();
+    test_drop_line_stands_alone();
     test_clock_set_back_keeps_the_entry();
     test_phase2_fallback_note_is_not_repeated();
     test_out_of_range_channel_is_reported_once();
@@ -518,6 +664,8 @@ main(void) {
     test_retry_pass_sorts_a_full_list();
     test_parked_copy_of_a_resolved_announcement_stays_quiet();
     test_full_list_evicts_the_least_recently_announced();
+    test_evicted_entry_past_its_time_is_not_blamed_on_the_list();
+    test_system_change_clears_the_list_silently();
     test_broadcast_lookup_is_silent_on_failure();
     dsd_state_ext_free_all(g_state);
     free(g_state);

@@ -15823,17 +15823,24 @@ are the decoder's own:
 - The channel's failure is printed once, by the ordinary lookup, when the announcement is first parked. A parked one
   that is announced again and a retry print nothing while the channel still does not resolve
   (`p25_broadcast_channel_freq()`, which is `process_channel_to_freq()` without the lines for a channel that does
-  not resolve, the unknown-TDMA fallback note included; one that resolves prints its frequency line as ever), and a
-  drop prints nothing. The channels a site broadcast names beside the one it announces use the same lookup: CH-R of the explicit
+  not resolve, the unknown-TDMA fallback note included; one that resolves prints its frequency line as ever). The
+  channels a site broadcast names beside the one it announces use the same lookup: CH-R of the explicit
   forms (LC 0x66/0x67, MAC 0xE9/0xFC/0xFE, the bridged 0x69) and the secondary control channel handlers' own lookups
   for the scan-list fallback. Grants, RFSS and network status and every other caller print as before.
+- One that goes unresolved leaves one line, so a saved log tells it from one that resolved
+  (`p25_pending_report_drop()`): `P25 FREQ: dropped neighbor CH 56B4 (iden 5 not defined; SYS 123 RFSS 9 Site 40; idle
+  5m)`. It is printed when the entry's time is up (before the new announcement's own failure line when that is what
+  finds it) and, with `list full`, when a 33rd announcement evicts one still within its time. `not defined` is the
+  identifier's state at that moment, and `idle` runs from the last announcement that did not resolve. Entries that go
+  because the site, system or scan target changed (a secondary of another site, a changed WACN/System ID, a manual
+  control channel selection, a Signal search visit's own, a trunk scan switch or resume) go without a line.
 - A resolved secondary control channel is stored as one row per frequency of its site (`p25_secondary_cc_store()`): a
   row matches an announcement naming its channel or its frequency, takes it, and every other matching row goes, so
   after a remap neither the channel's old row nor another channel's row on its new frequency stays beside it. The old
   frequency stays in the control channel candidate list, which has no removal, until the candidates are reset.
 
 Limits. With trunking off there is no tick: an entry goes at the next retry pass or when it is announced again after
-its time, and with neither it stays, silent, until 32 newer ones evict it; a scan target that is not active has no
+its time, and with neither it stays, silent, until 32 newer ones evict it (its drop line comes then); a scan target that is not active has no
 tick either, and its time away counts. A channel made resolvable by anything but an Identifier Update or a band-plan
 import (a channel-map adoption, band-plan rows seeded at first identification, a scan peer's identifier) is picked up
 when the announcement comes again. A parked entry is not withdrawn when its
@@ -15841,6 +15848,10 @@ announcement resolves another way or a newer announcement of its site resolves: 
 still resolve over the newer frequency, service class or flags, which the site's next announcement puts right; it
 does so for at most 5 minutes after it was last announced, where before it could at any later time. Two parked
 neighbors that differ only in WACN, followed by an announcement without one, refresh the first match.
+The parked copy of an announcement that resolved another way still prints its drop line when its time is up. A trunk
+scan that puts a target's saved list back after a failed retune can bring back an entry already dropped, which is then
+dropped, and printed, again. The line's `SYS` is the System ID the entry is stored under: the explicit link control
+form (0x67) carries none and takes the current system's, a hand-set one included.
 An announcement heard once whose identifier arrives after the 5 minutes has to be announced again. A neighbor's
 identity includes its System ID in every form that carries one: the TSBK Adjacent Status Broadcast (0x3C, decoded as
 the bridged 0x7C) carries it after the C/F/V/A flags (TIA-102.AABC-D Fig. 6.2.2-1), so neighbors of two known systems with
