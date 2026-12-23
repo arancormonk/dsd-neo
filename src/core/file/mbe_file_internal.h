@@ -168,15 +168,13 @@ typedef struct {
 } dsd_sdrtrunk_check_result;
 
 /** One run of dsd_mbe_play_files_when_ready() as the readers carry it (mbe_playlist.c): its readiness function, when it
- *  last published and where its pacer stands. Zero but for the first two at the start of a list. */
+ *  last published and what the sound device had been given. Zero but for the first two at the start of a list. */
 typedef struct {
     dsd_mbe_play_ready_fn ready; /**< NULL when there is none, or once it answered DSD_MBE_PLAY_PROCEED */
     void* context;
     uint64_t published_ms;  /**< when the last publication went out, with @c published */
-    uint64_t pace_due_ns;   /**< when the frames played so far end in real time, with @c paced */
     uint64_t device_frames; /**< what the sound device had been given when the last frame had played */
     uint8_t published;      /**< the file playing has been published */
-    uint8_t paced;          /**< the pacer's clock runs */
 } dsd_mbe_playlist;
 
 /**
@@ -192,7 +190,7 @@ void dsd_mbe_playlist_begin_file(dsd_mbe_playlist* list);
  * One frame of the committed file played, its call published to the call state. In order: slot 0's receive verdict is
  * refreshed while a frontend listens, the frontends' commands run (opts->playfiles == 1 only), the snapshots are
  * published when due, and a frame that was not heard, on a sound device or muted on another output but -o null, waits
- * while the playlist is ahead of real time. Nothing without a @p list (a reader called directly).
+ * its own 20 ms. Nothing without a @p list (a reader called directly).
  */
 void dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state);
 
@@ -202,14 +200,6 @@ void dsd_mbe_playlist_end_file(dsd_mbe_playlist* list, const dsd_opts* opts, dsd
 
 /** Whether a publication is due at @p now_ms: none yet for the file, or 50 ms since the last. */
 int dsd_mbe_playlist_publish_due(const dsd_mbe_playlist* list, uint64_t now_ms);
-
-/** Counts the frame just played, @p heard or not (the sound device took audio of it), on the pacer's clock at @p now_ns,
- *  which starts at the first one and again whenever the playlist fell behind. */
-void dsd_mbe_playlist_pace_add(dsd_mbe_playlist* list, uint64_t now_ns, int heard);
-
-/** How long the playlist is to wait at @p now_ns after that frame: what it is ahead of real time beyond its lead, 75 ms
- *  after one that was not heard, 500 ms after one that was. */
-uint64_t dsd_mbe_playlist_pace_wait_ns(const dsd_mbe_playlist* list, uint64_t now_ns, int heard);
 
 /** Who plays an SDRTrunk export. */
 typedef enum {

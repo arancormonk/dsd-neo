@@ -140,6 +140,10 @@ dsd_app_notification_publish_state(const dsd_state* state) {
         DSD_SNPRINTF(protocol, sizeof(protocol), "%s", label);
     }
 
+    /* Nothing is held, skipped or locked out of a file, as in the Qt metrics. */
+    for (int slot = 0; g_plays_files && slot < DSD_CALL_STATE_SLOT_COUNT; slot++) {
+        dsd_app_slot_call_from_file(&slots[slot]);
+    }
     DSD_MEMCPY(g_status.slots, slots, sizeof(slots));
     DSD_MEMCPY(g_expiry, expiry, sizeof(expiry));
     DSD_MEMCPY(g_status.protocol, protocol, sizeof(protocol));

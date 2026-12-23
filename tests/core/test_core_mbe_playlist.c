@@ -69,8 +69,6 @@ static int g_stop_at;         /* the pump call that raises Stop; 0: none */
 static int g_attach_at;       /* the pump call in which a frontend attaches; 0: none */
 static int g_stop_in_sleep;   /* the sleep that raises Stop; 0: none */
 static int g_sleeps;          /* the pacer's sleeps */
-static int g_sleep_short;     /* a sleep wakes after 1 ms, as an interrupted one can */
-static uint64_t g_slept_max;  /* the longest */
 static uint64_t g_now_ns;     /* the playlist's clock */
 static uint64_t g_frame_ns;   /* what a played frame itself takes */
 static int g_blocks;          /* blocks of audio written out */
@@ -127,7 +125,6 @@ test_now_ns(void) {
 }
 
 /* A sound device that buffers 125 ms: it takes the frames from g_heard_from on, each write waiting only for room. */
-static int g_device_drops;         /* it takes frames at once and plays none, as Android's does while it reopens */
 static int g_heard_from;           /* the first pump call whose frame is heard; 0: none is */
 static uint64_t g_device_frames;   /* what it has been given */
 static uint64_t g_device_empty_ns; /* when it runs dry */
@@ -156,13 +153,10 @@ device_take_frame(void) {
 static void
 test_sleep_ns(uint64_t ns) {
     g_sleeps++;
-    if (ns > g_slept_max) {
-        g_slept_max = ns;
-    }
     if (g_stop_in_sleep != 0 && g_sleeps == g_stop_in_sleep) {
         dsd_exitflag_store(1);
     }
-    advance(g_sleep_short ? 1000000U : ns);
+    advance(ns);
 }
 
 static void
@@ -193,9 +187,7 @@ on_pump(dsd_opts* opts, dsd_state* state) {
     g_unwritten += g_blocks == blocks_before;
     blocks_before = g_blocks;
     advance(g_frame_ns);
-    if (g_device_drops) {
-        g_device_frames += 160U;
-    } else if (g_heard_from != 0 && g_pumps >= g_heard_from) {
+    if (g_heard_from != 0 && g_pumps >= g_heard_from) {
         device_take_frame();
     }
     if (g_pumps == g_attach_at) {
@@ -226,11 +218,9 @@ rig_open(rig* r) {
     static short out_buf[100 + (160 * 512)];
     DSD_MEMSET(r, 0, sizeof *r);
     DSD_MEMSET(g_seen, 0, sizeof g_seen);
-    g_seen_n = g_pumps = g_command_at = g_stop_at = g_attach_at = g_stop_in_sleep = g_sleeps = g_sleep_short =
-        g_blocks = 0;
+    g_seen_n = g_pumps = g_command_at = g_stop_at = g_attach_at = g_stop_in_sleep = g_sleeps = g_blocks = 0;
     g_blocks_at_first = g_unwritten = 0;
-    g_slept_max = 0U;
-    g_heard_from = g_device_drops = 0;
+    g_heard_from = 0;
     g_device_empty_ns = g_device_cushion = g_device_frames = 0U;
     g_now_ns = K_START_NS;
     g_frame_ns = K_FRAME_NS;
@@ -710,47 +700,6 @@ test_publish_due(void) {
     return rc;
 }
 
-/* The pacer's clock: 75 ms ahead at most, however the frames are spread over files, and never a debt after a stall. */
-static int
-test_pace_arithmetic(void) {
-    dsd_mbe_playlist list = {0};
-    uint64_t now = 5000U;
-    int rc = 0;
-    for (int i = 0; i < 3; i++) {
-        dsd_mbe_playlist_pace_add(&list, now, 0);
-        dsd_mbe_playlist_begin_file(&list);
-        rc |= expect_ll("pace: the lead is free", (long long)dsd_mbe_playlist_pace_wait_ns(&list, now, 0), 0);
-    }
-    dsd_mbe_playlist_pace_add(&list, now, 0);
-    rc |= expect_ll("pace: the fourth frame waits", (long long)dsd_mbe_playlist_pace_wait_ns(&list, now, 0), 5000000);
-    rc |= expect_ll("pace: no wait once it has passed",
-                    (long long)dsd_mbe_playlist_pace_wait_ns(&list, now + 5000000U, 0), 0);
-    now += 10000000000ULL;
-    dsd_mbe_playlist_pace_add(&list, now, 0);
-    rc |= expect_ll("pace: a stall is not caught up", (long long)(list.pace_due_ns - now), (long long)K_FRAME_NS);
-    return rc;
-}
-
-/* Two hours heard on a device whose clock runs 0.02 % fast leave no debt that the first frame not heard would wait out,
-   and no heard frame on it ever waits. */
-static int
-test_pace_keeps_no_debt_of_a_fast_device(void) {
-    dsd_mbe_playlist list = {0};
-    const uint64_t start = 1000000000U;
-    int waits = 0;
-    uint64_t now = start;
-    for (uint64_t i = 0; i < 360000U; i++) {
-        /* Each write returns once the device has room: 125 ms before its frame plays. */
-        now = start + i * 19996000U;
-        dsd_mbe_playlist_pace_add(&list, now, 1);
-        waits += dsd_mbe_playlist_pace_wait_ns(&list, now, 1) != 0U;
-    }
-    int rc = expect_ll("drift: no heard frame waits", waits, 0);
-    dsd_mbe_playlist_pace_add(&list, now, 0);
-    rc |= expect_ll("drift: nor the first that is not", (long long)dsd_mbe_playlist_pace_wait_ns(&list, now, 0), 0);
-    return rc;
-}
-
 /* A sound device's playlist takes its real length when no frame is written to it, over either reader and any number of
    files, and so does one muted on stdout or a socket; those unmuted, -o null, and a build with no device play as fast as
    they decode. */
@@ -783,8 +732,8 @@ test_unheard_frames_take_their_time(void) {
             rc |= expect_ll("paced: frames", g_pumps, 50);
             const uint64_t took_ms = (g_now_ns - K_START_NS) / 1000000U;
             if (k_outputs[t].paced == 2 || (k_outputs[t].paced == 1 && has_device)) {
-                rc |= expect_true("paced: 1 s of frames less the lead", took_ms == 925U);
-                rc |= expect_true("paced: no sleep past a frame", g_slept_max <= K_FRAME_NS);
+                rc |= expect_ll("paced: 1 s of frames", (long long)took_ms, 1000);
+                rc |= expect_ll("paced: a sleep for each", g_sleeps, 50);
             } else {
                 rc |= expect_ll("paced: not on this output", (long long)took_ms, 0);
             }
@@ -794,7 +743,7 @@ test_unheard_frames_take_their_time(void) {
     return rc;
 }
 
-/* A Stop during a wait, here one of several short sleeps, ends it: no further sleep, no further frame. */
+/* A Stop during a frame's wait ends the file: no further sleep, no further frame. */
 static int
 test_stop_during_a_wait(void) {
     if (strcmp(dsd_audio_backend_name(), "null") == 0) {
@@ -806,20 +755,19 @@ test_stop_during_a_wait(void) {
         rig_open(&r);
         r.opts->audio_out_type = 0;
         g_frame_ns = 0U;
-        g_sleep_short = 1;
         g_stop_in_sleep = 3;
         rc |= raw ? add_raw(&r, "a.amb", ".amb", 8U, 40)
                   : add_export(&r, "a.mbe", K_DMR("66", "55", "false"), "", K_AMBE_FRAME, 40);
         rc |= expect_ll("wait: no failure", play(&r), 0);
         rc |= expect_ll("wait: no sleep after it", g_sleeps, 3);
-        rc |= expect_ll("wait: no frame after it", g_pumps, 4);
+        rc |= expect_ll("wait: no frame after it", g_pumps, 3);
         rig_close(&r);
     }
     return rc;
 }
 
 /* What is heard is paced by the device alone: no frame it takes waits, so a file played after a silent one fills the
-   device's buffer again as a file played alone does, and the list stays within 200 ms of real time. */
+   device's buffer again as a file played alone does, and the list is ahead of real time by that buffer alone. */
 static int
 test_device_paces_what_is_heard(void) {
     if (strcmp(dsd_audio_backend_name(), "null") == 0) {
@@ -838,33 +786,13 @@ test_device_paces_what_is_heard(void) {
         }
         rc |= add_export(&r, "heard.mbe", K_DMR("77", "56", "false"), "", K_AMBE_FRAME, 50);
         rc |= expect_ll("device: plays", play(&r), 0);
-        /* The silent second less its lead, slept a frame at a time; none for the frames heard. */
-        rc |= expect_ll("device: only silent frames wait", g_sleeps, silent > 0 ? 47 : 0);
+        /* The silent second, slept a frame at a time; none for the frames heard. */
+        rc |= expect_ll("device: only silent frames wait", g_sleeps, silent);
         rc |= expect_ll("device: its buffer fills", (long long)g_device_cushion, 125000000);
         const long long ahead_ms = (long long)(silent + 50) * 20 - (long long)((g_now_ns - K_START_NS) / 1000000U);
-        rc |= expect_true("device: at most 200 ms ahead", ahead_ms > 0 && ahead_ms <= 200);
+        rc |= expect_ll("device: ahead by its buffer", ahead_ms, 125);
         rig_close(&r);
     }
-    return rc;
-}
-
-/* A device that takes what it is given and drops it does not let the list race: it stays 500 ms ahead at most. */
-static int
-test_dropping_device_keeps_the_pace(void) {
-    if (strcmp(dsd_audio_backend_name(), "null") == 0) {
-        return 0;
-    }
-    rig r;
-    int rc = 0;
-    rig_open(&r);
-    r.opts->audio_out_type = 0;
-    g_frame_ns = 0U;
-    g_device_drops = 1;
-    rc |= add_export(&r, "a.mbe", K_DMR("66", "55", "false"), "", K_AMBE_FRAME, 100);
-    rc |= expect_ll("dropping: plays", play(&r), 0);
-    const long long took_ms = (long long)((g_now_ns - K_START_NS) / 1000000U);
-    rc |= expect_true("dropping: 2 s of frames less half a second", took_ms >= 1490 && took_ms <= 1500);
-    rig_close(&r);
     return rc;
 }
 
@@ -955,12 +883,9 @@ main(void) {
     rc |= test_stop_ends_the_file();
     rc |= test_who_takes_commands();
     rc |= test_publish_due();
-    rc |= test_pace_arithmetic();
     rc |= test_unheard_frames_take_their_time();
     rc |= test_stop_during_a_wait();
     rc |= test_device_paces_what_is_heard();
-    rc |= test_dropping_device_keeps_the_pace();
-    rc |= test_pace_keeps_no_debt_of_a_fast_device();
     rc |= test_heard_frames_are_written_one_by_one();
     rc |= test_p25_file();
     rc |= test_real_command_queue();

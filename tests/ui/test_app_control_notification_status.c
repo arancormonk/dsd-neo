@@ -471,6 +471,38 @@ test_playback_protocol_follows_the_reader(void) {
     free(opts);
 }
 
+/* Issue #1093: a file's call offers no Hold, Skip or Lock out, whose commands are refused while files play; the same call
+   live offers all three. */
+static void
+test_playback_call_offers_no_action(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = make_state();
+    assert(opts != NULL);
+    const dsd_call_observation call = {.protocol = DSD_SYNC_DMR_BS_VOICE_POS,
+                                       .slot = 0U,
+                                       .kind = DSD_CALL_KIND_GROUP_VOICE,
+                                       .ota_target_id = 4321U,
+                                       .policy_target_id = 4321U,
+                                       .ota_source_id = 99U};
+    assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    for (int plays = 1; plays >= 0; plays--) {
+        opts->playfiles = plays;
+        dsd_app_notification_publish_opts(opts);
+        dsd_app_notification_publish_state(state);
+        dsd_app_notification_status status;
+        assert(dsd_app_notification_get(&status) == 1);
+        const dsd_app_slot_call* line = &status.slots[0];
+        const uint32_t want = plays ? 0U : 4321U;
+        assert(line->state == DSD_APP_CALL_LINE_ACTIVE && line->tg_id == 4321U);
+        assert(line->hold_id == want && line->skip_target == want && line->lockout_target == want);
+        assert((line->skip_refusal == DSD_APP_CALL_ACTION_FILE) == plays);
+        assert((line->lockout_refusal == DSD_APP_CALL_ACTION_FILE) == plays);
+    }
+    dsd_app_notification_reset();
+    destroy_state(state);
+    free(opts);
+}
+
 /* A call the receive policy withholds names nobody in the record and leads nothing, while it is checked and once an
    edited filter rejects it; admitted in between, it shows. */
 static void
@@ -1941,6 +1973,7 @@ main(void) {
     test_playback_reports_no_radio();
     test_playback_reports_no_trunking();
     test_playback_protocol_follows_the_reader();
+    test_playback_call_offers_no_action();
     test_withheld_call_names_no_target();
     test_opts_only_publish_keeps_the_no_slot_sentinel();
     test_revision_advances_on_each_publish();

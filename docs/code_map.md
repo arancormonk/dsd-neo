@@ -2759,13 +2759,13 @@ suite runs under this compiler.
   row at the record's `frames` member when the file is in SDRTrunk's shape, whose parties all come before it, so
   imported names are staged and the start alert sounds before the first frame; any other file is synced as before,
   before its first member and after its last. It marks media for DMR only, the one protocol whose call with no party is
-  shown by its media. The pacer (`dsd_mbe_playlist_pace_add()`, `_pace_wait_ns()`) has one clock for the list and holds
-  a frame that is not heard to 75 ms ahead of real time. One the device took (`dsd_audio_sink_device_frames()` moved)
-  is paced by the device's blocking writes and can refill the buffer a silent stretch emptied; it waits only 500 ms ahead,
-  which a device that takes frames and drops them reaches (AAudio while it reopens), and counts 0.1 % less than its
-  length, so a device clock that runs fast adds up to no lead. With the
-  125 ms a device buffers, the list runs about 200 ms ahead at most. It runs for a sound device, its stream open or not, and for a run
-  muted on stdout or UDP; never for `-o null`, nor for a sound device in a build with the null backend. A playback's stream
+  shown by its media. The pacer is one rule with nothing carried from frame to frame: a frame of which the sound device
+  took nothing (`dsd_audio_sink_device_frames()` did not move) sleeps its own 20 ms, and every other is paced by the
+  device's blocking writes, which can refill the buffer a silent stretch emptied. So the list runs ahead of what is heard
+  by the device's buffer alone, about 125 ms (160 ms on Android). Limits: a device that takes frames and drops them
+  (AAudio while it reopens) lets the list skip ahead for that long, and a frame that is not heard lasts as long as the
+  platform's sleep, longer on Windows with its default timer. It runs for a sound device, its stream open or not, and for
+  a run muted on stdout or UDP; never for `-o null`, nor for a sound device in a build with the null backend. A playback's stream
   starts with its first block (`dsd_audio_params::start_at_once`), so a file of a frame or two is not held in PulseAudio's
   60 ms cushion behind a silent file after it. The engine drains the sound device
   after the final publication when the list ended on its own, never after a Stop and never another output (flushing a
