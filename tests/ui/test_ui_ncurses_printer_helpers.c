@@ -1385,7 +1385,10 @@ test_mbe_playback_names_the_file_for_every_input(void) {
         opts->playfiles = 1;
         reset_printw_capture();
         ui_render_input_sources_block(opts, state);
-        assert_capture_equals("| MBE File Input: one call.mbe\n");
+        const int keys_off = k_inputs[i].type == AUDIO_IN_STDIN;
+        assert_capture_equals(keys_off ? "| MBE File Input: one call.mbe\n"
+                                         "| STDIN Standard Input: - Menu Disabled when using STDIN!\n"
+                                       : "| MBE File Input: one call.mbe\n");
         for (int compact = 0; compact < 2; compact++) {
             opts->frontend_terminal_display.terminal_compact = compact;
             render_playback_frame(opts, state, DSD_SYNC_NONE);
@@ -1395,7 +1398,9 @@ test_mbe_playback_names_the_file_for_every_input(void) {
             for (size_t k = 0; k < sizeof k_live / sizeof k_live[0]; k++) {
                 assert_capture_lacks(k_live[k]);
             }
-            assert_capture_lacks(k_inputs[i].live);
+            if (!keys_off) {
+                assert_capture_lacks(k_inputs[i].live);
+            }
             assert(strstr(g_label_capture, "Tuner state") == NULL);
         }
         opts->frontend_terminal_display.terminal_compact = 0;
@@ -6300,6 +6305,17 @@ test_identity_lines_read_the_received_record(void) {
     reset_printw_capture();
     ui_render_call_info_m17(state);
     assert_capture_contains("CAN: 00 ");
+
+    /* A packet frame's sync shows the call too, and names its type. */
+    static const int k_packet[] = {DSD_SYNC_M17_PKT_POS, DSD_SYNC_M17_PKT_NEG};
+    state->m17_str_dt = 20;
+    for (size_t i = 0; i < sizeof k_packet / sizeof k_packet[0]; i++) {
+        ncurses_last_synctype = k_packet[i];
+        reset_printw_capture();
+        ui_render_call_info_m17(state);
+        assert_capture_contains("M17: Packet ");
+        assert_capture_contains("CAN: 00 ");
+    }
 
     ncurses_last_synctype = DSD_SYNC_NONE;
     dsd_state_ext_free_all(state);

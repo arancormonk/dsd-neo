@@ -13,6 +13,7 @@
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/config_files.h>
 #include <dsd-neo/app_control/frontend.h>
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/app_control/rtl_device_view.h>
 #include <dsd-neo/app_control/rtl_gain_view.h>
 #include <dsd-neo/app_control/rx_tone_view.h>
@@ -1057,7 +1058,7 @@ act_set_squelch(void* v) {
 static bool
 is_analog_width_editable(const void* v, int kind) {
     const UiCtx* c = (const UiCtx*)v;
-    if (!c || !c->opts || c->opts->playfiles == 1) {
+    if (!c || !c->opts || dsd_app_input_plays_files(c->opts)) {
         return false;
     }
     dsd_frontend_metrics metrics;
@@ -1908,7 +1909,7 @@ act_freq_key(void* v) {
         return;
     }
     const char* why = k_freq_key_needs_rigctl;
-    if (opts && opts->playfiles == 1) {
+    if (dsd_app_input_plays_files(opts)) {
         why = k_freq_key_files;
     } else if (opts && dsd_opts_input_is_iq_replay(opts)) {
         why = k_freq_key_replay;
@@ -1936,7 +1937,8 @@ submit_airspy_setting(void* key, const char* value) {
 bool
 is_airspy_input(const void* v) {
     const UiCtx* c = (const UiCtx*)v;
-    return c && c->opts && c->opts->playfiles != 1 && dsd_opts_audio_in_dev_is_airspy_spec(c->opts->audio_in_dev);
+    return c && c->opts && !dsd_app_input_plays_files(c->opts)
+           && dsd_opts_audio_in_dev_is_airspy_spec(c->opts->audio_in_dev);
 }
 
 bool

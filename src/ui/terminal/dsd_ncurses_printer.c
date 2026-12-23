@@ -29,6 +29,7 @@
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/frontend.h>
 #include <dsd-neo/app_control/history.h>
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/app_control/radio_source_view.h>
 #include <dsd-neo/app_control/receive_view.h>
 #include <dsd-neo/app_control/rx_tone_view.h>
@@ -329,7 +330,7 @@ ui_update_sync_and_edacs_tree(const dsd_state* state) {
    the one played before it, so the latch follows the reader. */
 static void
 ui_update_playback_sync(const dsd_opts* opts, const dsd_state* state) {
-    if (opts->playfiles == 1) {
+    if (dsd_app_input_plays_files(opts)) {
         ncurses_last_synctype = state->synctype;
     }
 }
@@ -458,7 +459,19 @@ ui_row_udp_counters_field(ui_row* row, const dsd_opts* opts) {
 /* `-r`: the run plays MBE files and reads no input, though the options still hold the one that was configured. */
 static int
 ui_plays_mbe_files(const dsd_opts* opts) {
-    return opts->playfiles == 1;
+    return dsd_app_input_plays_files(opts);
+}
+
+/* `-i -`: keys are not read then (ui_read_key_nonblocking()), whatever plays. */
+static void
+ui_render_stdin_input_source(const dsd_opts* opts) {
+    if (opts->audio_in_type != AUDIO_IN_STDIN) {
+        return;
+    }
+    ui_row row;
+    ui_io_row_begin(&row);
+    ui_row_field(&row, "| STDIN Standard Input: - Menu Disabled when using STDIN!");
+    ui_row_end(&row);
 }
 
 /* The file `-r` plays, by its name without folders, as an I/Q replay's row names its capture; a name longer than the
@@ -470,6 +483,7 @@ ui_render_mbe_file_input_source(const dsd_opts* opts) {
     ui_row_field(&row, "| MBE File Input: %s",
                  opts->mbe_in_file[0] != '\0' ? ui_text_path_leaf(opts->mbe_in_file) : "[Waiting]");
     ui_row_end(&row);
+    ui_render_stdin_input_source(opts);
 }
 
 static void
@@ -533,9 +547,7 @@ ui_render_basic_input_sources(dsd_opts* opts, const dsd_state* state) {
     }
 
     if (opts->audio_in_type == AUDIO_IN_STDIN) {
-        ui_io_row_begin(&row);
-        ui_row_field(&row, "| STDIN Standard Input: - Menu Disabled when using STDIN!");
-        ui_row_end(&row);
+        ui_render_stdin_input_source(opts);
         ui_render_channel_row(opts, state);
     }
 }
@@ -2784,6 +2796,7 @@ ui_print_m17_data_type(int dt) {
         case 1: printw("Data "); break;
         case 2: printw("Voice (3200) "); break;
         case 3: printw("Voice (1600) + Data"); break;
+        case 20: printw("Packet "); break; /* packet mode (M17streamDataTypeFromLSF()) */
         default: break;
     }
 }
@@ -2856,7 +2869,8 @@ static void
 ui_render_call_info_m17(dsd_state* state) {
     //M17
     if (ncurses_last_synctype == DSD_SYNC_M17_STR_POS || ncurses_last_synctype == DSD_SYNC_M17_STR_NEG
-        || ncurses_last_synctype == DSD_SYNC_M17_LSF_POS || ncurses_last_synctype == DSD_SYNC_M17_LSF_NEG) {
+        || ncurses_last_synctype == DSD_SYNC_M17_LSF_POS || ncurses_last_synctype == DSD_SYNC_M17_LSF_NEG
+        || ncurses_last_synctype == DSD_SYNC_M17_PKT_POS || ncurses_last_synctype == DSD_SYNC_M17_PKT_NEG) {
 
         printw("| ");
         printw("M17: ");

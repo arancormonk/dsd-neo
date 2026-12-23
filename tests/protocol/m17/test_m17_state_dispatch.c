@@ -2645,6 +2645,7 @@ static int g_pkt_state_publishes;
 static int g_pkt_opts_publishes;
 static int g_pkt_redraws;
 static int g_pkt_active_publishes;
+static int g_pkt_carrier_publishes; /* with the carrier up under the packet sync type */
 
 static void
 pkt_publish_state(const dsd_state* state) {
@@ -2654,6 +2655,7 @@ pkt_publish_state(const dsd_state* state) {
         && call.kind == DSD_CALL_KIND_DATA) {
         g_pkt_active_publishes++;
     }
+    g_pkt_carrier_publishes += state->carrier == 1 && state->synctype == DSD_SYNC_M17_PKT_POS;
 }
 
 static void
@@ -2688,6 +2690,7 @@ test_packet_encoder_publishes_each_frame(void) {
     g_pkt_opts_publishes = 0;
     g_pkt_redraws = 0;
     g_pkt_active_publishes = 0;
+    g_pkt_carrier_publishes = 0;
     const dsd_telemetry_hooks hooks = {pkt_publish_state, pkt_publish_opts, pkt_request_redraw};
     dsd_telemetry_hooks_set(hooks);
     exitflag = 0;
@@ -2699,6 +2702,9 @@ test_packet_encoder_publishes_each_frame(void) {
     err |= expect_int("packet encoder publishes its options once per frame", g_pkt_opts_publishes, 3);
     err |= expect_int("packet encoder asks for a redraw once per frame", g_pkt_redraws, 3);
     err |= expect_int("packet encoder's call is open at every publish", g_pkt_active_publishes, 3);
+    err |= expect_int("packet encoder is on air at every publish", g_pkt_carrier_publishes, 3);
+    err |= expect_int("packet encoder leaves no carrier", state.carrier, 0);
+    err |= expect_int("packet encoder leaves no sync type", state.synctype, DSD_SYNC_NONE);
     dsd_state_ext_free_all(&state);
     return err;
 }

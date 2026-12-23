@@ -13,6 +13,7 @@
 #include <dsd-neo/app_control/crc_policy_view.h>
 #include <dsd-neo/app_control/frontend.h>
 #include <dsd-neo/app_control/history.h>
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/app_control/radio_source_view.h>
 #include <dsd-neo/app_control/rtl_gain_view.h>
 #include <dsd-neo/app_control/rx_tone_view.h>
@@ -88,7 +89,7 @@ onoff(int on) {
    describes the input in force asks this first. */
 static bool
 plays_mbe_files(const dsd_opts* opts) {
-    return opts && opts->playfiles == 1;
+    return dsd_app_input_plays_files(opts) != 0;
 }
 
 bool

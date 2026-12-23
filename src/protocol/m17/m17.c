@@ -4090,6 +4090,9 @@ m17_pkt_send_data_frame(m17_pkt_ctx* ctx) {
     for (int i = 0; i < 26; i++) {
         DSD_FPRINTF(stderr, "%02X", (uint8_t)convert_bits_into_output(&m17_p1[((size_t)i * 8)], 8));
     }
+    /* On air, as the stream encoder says while it is keyed (m17_str_handle_tx_active()); m17_pkt_run() takes it back. */
+    ctx->state->carrier = 1;
+    ctx->state->synctype = DSD_SYNC_M17_PKT_POS;
     encodeM17RF(ctx->opts, ctx->state, m17_p4s, 4);
     /* As the stream encoder does after each frame (m17_str_iter_tail()); ahead of the end's drains, which wait for the
        output to play. No squelch status: this encoder reads no input. */
@@ -4153,6 +4156,8 @@ m17_pkt_run(dsd_opts* opts, dsd_state* state, const m17_tx_prepared* tx) {
     m17_pkt_send_mpkt_if_enabled(&ctx);
     m17_pkt_run_loop(&ctx);
     m17_end_call(opts, state, DSD_CALL_END_EXPLICIT, 1);
+    state->carrier = 0;
+    state->synctype = DSD_SYNC_NONE;
     return 0;
 }
 
