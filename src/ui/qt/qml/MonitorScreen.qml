@@ -821,7 +821,13 @@ Item {
     // is not one (Util.tuneStep). Between these, readings are re-read at most
     // every 5 s.
     readonly property string speechStep: [Util.tuneStep(metrics), metrics.carrierLock, metrics.syncedHere,
-        metrics.syncLabel, heroSlot, heroTgId, heroSrc, otherSlot, otherTgId].join("|")
+        metrics.syncLabel, heroSlot, targetStep(heroTg, heroTgId, heroProtocol), heroSrc, otherSlot,
+        targetStep(otherTg, otherTgId, otherProtocol)].join("|")
+    // A target as a step: its number, or an EDACS all-call's or group 0's
+    // text, which have none to tell them apart (issue #1009).
+    function targetStep(tg, tgId, protocol) {
+        return Util.targetIsEdacsText(tg, tgId, protocol) ? tg : tgId;
+    }
 
     // Issue #936: the receiver's recent RF warning (MetricsModel's input level),
     // which takes the place of a header line that is already there, so the

@@ -81,6 +81,22 @@ Item {
             testContext.resetCommands();
         }
 
+        // Neither an EDACS all-call nor a call to group 0 has a number: one following the other from the same radio is
+        // still a step, heard at once, on the hero and on the second slot (issue #1009).
+        function test_edacs_text_targets_are_speech_steps() {
+            var groupZero = {kind: kindGroup, name: "Group 0", tg: "Group 0", id: 0, src: "1010", protocol: "ProVoice"};
+            var allCall = {kind: kindGroup, name: "All call", tg: "All call", id: 0, src: "1010", protocol: "ProVoice"};
+            setCall(1, groupZero);
+            setCall(2, groupZero);
+            testContext.setMetric("leadSlot", 1);
+            var before = monitor.speechStep;
+            setCall(1, allCall);
+            verify(monitor.speechStep !== before, "the hero's change is a step");
+            before = monitor.speechStep;
+            setCall(2, allCall);
+            verify(monitor.speechStep !== before, "the second slot's change is a step");
+        }
+
         function test_hero_words_the_call_data() {
             return [
                 // A talkgroup call is unchanged.
