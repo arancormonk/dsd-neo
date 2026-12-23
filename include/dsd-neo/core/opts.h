@@ -1199,6 +1199,9 @@ dsd_opts_input_upsample_factor(const dsd_opts* opts) {
  * RTL-family input type appears, whichever site is updated first would otherwise start
  * disagreeing with the others about whether the same session has a tuner.
  *
+ * It reads the input the options name, which MBE playback leaves in place without opening it: a frontend asks through
+ * <dsd-neo/app_control/input_view.h>, which gives a session that plays files no radio.
+ *
  * @param opts Decoder options containing the configured input source.
  * @return 1 for RTL-family input, 0 for everything else and for NULL.
  */

@@ -6,6 +6,7 @@
 #include "input_level_readout.h"
 
 #include <dsd-neo/app_control/input_level_view.h>
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -95,7 +96,7 @@ InputLevelReadout::reset() {
 void
 InputLevelReadout::fillLive(Value& out, const dsd_opts* opts, dsd_app_input_level_presence presence,
                             const dsd_input_level_snapshot& level) {
-    const bool radio = dsd_opts_input_is_radio(opts) != 0;
+    const bool radio = dsd_app_input_is_radio(opts) != 0;
     if (presence == DSD_APP_INPUT_LEVEL_NO_INPUT) {
         out.state = QStringLiteral("noInput");
         out.label = QString::fromUtf8(dsd_input_level_display_label(DSD_INPUT_LEVEL_SOURCE_RTL_CU8));
@@ -198,7 +199,7 @@ InputLevelReadout::update(const dsd_opts* opts, const dsd_state* state, const ds
     dsd_input_level_snapshot level{};
     const dsd_app_input_level_presence presence =
         dsd_app_input_level_present(opts, state, metrics_level, now_ms, &level);
-    const bool radio = dsd_opts_input_is_radio(opts) != 0;
+    const bool radio = dsd_app_input_is_radio(opts) != 0;
 
     dsd_app_input_level_identity identity{};
     identity.run = run;

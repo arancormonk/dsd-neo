@@ -354,6 +354,9 @@ and `p2_voice[2]` (each `{valid,errs_per_frame,samples}`).
   on an I/Q stream (`-i iqtcp:` / `-i iqudp:`) and on a receiver's IF audio
   input (`-i ifaudio`, whose `radio_input` is `true`), whose channel is fixed,
   and on audio input, which has no radio of its own.
+  * While MBE files play (`-r`) no receiver is read, whatever input the command
+    line or the config names: `radio_input` and `tunable` are `false` and
+    `center_freq_hz` is `0`.
   * While `radio_input` is `true` and `tunable` is `false` (a replay or a
     stream), grey out tuning, gain and PPM controls: the decoder refuses those
     commands there.

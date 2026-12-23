@@ -4,6 +4,7 @@
  */
 
 #include <dsd-neo/app_control/call_view.h>
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/app_control/notification_status.h>
 #include <dsd-neo/core/audio_activity.h>
 #include <dsd-neo/core/call_state.h>
@@ -165,8 +166,9 @@ dsd_app_notification_publish_opts(const dsd_opts* opts) {
        applied, and publishing them would put a plausible frequency on a run with no
        tuner. Frontends omit the row rather than render a zero. Through the shared
        predicate so this and dsd_app_frontend_get_metrics() cannot come to disagree about
-       whether a session has a tuner behind it. */
-    const int radio = dsd_opts_input_is_radio(opts);
+       whether a session has a tuner behind it. MBE playback has none, whatever input the
+       options name. */
+    const int radio = dsd_app_input_is_radio(opts);
 
     ensure_mu_init();
     dsd_mutex_lock(&g_mu);
@@ -174,11 +176,12 @@ dsd_app_notification_publish_opts(const dsd_opts* opts) {
     /* The predicate every refusal of a tuner command reads (issue #743): a frontend that greys its tuner views while
        radio_input is set and this is not never offers a command the decoder then turns down. Audio input reads 0
        here too, though a rigctl peer beside it still takes a frequency. */
-    g_status.tunable = dsd_opts_radio_can_tune(opts) ? 1U : 0U;
+    g_status.tunable = dsd_app_input_radio_can_tune(opts) ? 1U : 0U;
     g_status.trunking = (opts->trunk_enable == 1) ? 1U : 0U;
     g_status.trunk_tuned = (opts->trunk_is_tuned == 1) ? 1U : 0U;
-    /* The tuned frequency, which follows an I/Q replay's recorded retunes (issue #575); 0 off a radio input. */
-    g_status.center_freq_hz = (int64_t)dsd_opts_tuned_freq_hz(opts);
+    /* The tuned frequency, which follows an I/Q replay's recorded retunes (issue #575); 0 off a radio input and in
+       MBE playback. */
+    g_status.center_freq_hz = (int64_t)dsd_app_input_tuned_freq_hz(opts);
     g_status.revision++;
     g_have = 1;
     dsd_mutex_unlock(&g_mu);

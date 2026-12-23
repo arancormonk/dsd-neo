@@ -9707,6 +9707,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   a list, refusals, malformed and overlong payloads, queued edits judged apart, the mode alone keeping the list a queued
   edit or config set, a shadowed edit under an nfm row and its save, a P25 row's live acquisition kept, the warning),
   `UI_QT_CONTROLLER` (through the Qt bridge).
+- The radio input a frontend shows (issue #1093): `include/dsd-neo/app_control/input_view.h` and
+  `src/app_control/input_view.c`.
+  `dsd_app_input_is_radio()`, `dsd_app_input_is_iq_replay()`, `dsd_app_input_radio_can_tune()` and
+  `dsd_app_input_tuned_freq_hz()` are the `dsd_opts_*` predicates of `core/opts.h`, except that all of them read none
+  while the session plays MBE files (`dsd_app_input_plays_files()`): `-r` reads no receiver, but the input the command
+  line or the config named stays in `dsd_opts` for a save to write back. The frontend metrics, the notification record
+  (and so the API's status), the input level view, the analog width view and Qt's `MetricsModel` ask these; code that
+  decodes, opens an input, refuses a command or saves settings keeps asking the `dsd_opts_*` ones.
 - Shared display decisions, so no frontend has to restate one: `include/dsd-neo/app_control/call_view.h` and
   `src/app_control/call_view.c` fold the canonical call state into a per-slot line (`dsd_app_slot_call`): the
   headline `name`, the target as decoded (`tg_text`, empty -- never `0` -- when no target decoded) and its own label
@@ -10183,8 +10191,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
 - Android notification record: `include/dsd-neo/app_control/notification_status.h` and
   `src/app_control/notification_status.c`. The snapshot publishers (`ui_snapshot.c`, `ui_opts_snapshot.c`) feed it
   through `dsd_app_notification_publish_state()`/`_publish_opts()`, which stay dormant until a reader has called
-  `dsd_app_notification_get()` once. The struct's `tunable` (issue #743, `dsd_opts_radio_can_tune()`: 0 on an I/Q
-  replay or stream and on audio input; only `radio_input` set with `tunable` clear means the tuner commands are
+  `dsd_app_notification_get()` once. The struct's `tunable` (issue #743, `dsd_app_input_radio_can_tune()`: 0 on an I/Q
+  replay or stream, on audio input and while MBE files play; only `radio_input` set with `tunable` clear means the tuner commands are
   refused, since audio input still tunes a rigctl peer) reaches the API's status JSON (`api_feed.c`, `docs/api.md`)
   only: the `v4` record below does not carry it, and `DecoderStatus.kt` is unchanged (`APP_CONTROL_NOTIFICATION_STATUS`
   pins the header, `API_FEED` the JSON). `dsd_app_notification_encode()` writes one tab-separated record, version `v4`,
@@ -24356,13 +24364,13 @@ Qt Quick frontend (`src/ui/qt`):
       a NAC or frequency scope, a frequency scope's frequency known, EDACS parts 0 or `0x10000 |` the number), and a
       stored `proto` that is no whole number loads as not known. Tests: `UI_QT_CALL_HISTORY_MODEL`,
       `UI_QT_CALL_HISTORY_MERGE`, `UI_QT_CALL_HISTORY_TAP`.
-  - Replay: `MetricsModel::replayInput` (`controlChanged`, beside `tunerControlled`) is `dsd_opts_input_is_iq_replay()`
-    on the snapshot `radioInput` reads, the predicate app-control refuses tunes on. The Spectrum screen is view-only
+  - Replay: `MetricsModel::replayInput` (`controlChanged`, beside `tunerControlled`) is `dsd_app_input_is_iq_replay()`
+    (`dsd_opts_input_is_iq_replay()`, off while MBE files play) on the snapshot `radioInput` reads, the predicate app-control refuses tunes on. The Spectrum screen is view-only
     while it holds, whatever the session's intent, so `tuneTo()`, the tap, the rail, stepping and "Go to" do nothing.
     It hides "Explore from here", closes that button's confirm and an open "Go to" sheet when a replay begins, and
     shows "An I/Q replay cannot retune: it plays the tuning it recorded." in the button's place, the refusal's own
     words.
-  - I/Q stream (issue #743): `MetricsModel::tunable` (same group) is `dsd_opts_radio_can_tune()` on that snapshot.
+  - I/Q stream (issue #743): `MetricsModel::tunable` (same group) is `dsd_app_input_radio_can_tune()` on that snapshot.
     Spectrum's `fixedInput` (`replayInput`, or `radioInput && !tunable`) makes it view-only as a replay does, with the
     stream's reason, "An I/Q stream cannot retune: change the channel in the sending program." (`fixedReason`), and no
     Resume scan or Go to. `RadioSheet` hides its gain, PPM and Airspy rows on a fixed input and says why in their place

@@ -4,6 +4,7 @@
  */
 
 #include <dsd-neo/app_control/input_level_view.h>
+#include <dsd-neo/app_control/input_view.h>
 
 #include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts.h>
@@ -22,7 +23,7 @@ dsd_app_input_level_from_raw(const dsd_opts* opts, const dsd_input_level_snapsho
         return -1;
     }
     DSD_MEMSET(out, 0, sizeof(*out));
-    if (!raw || !dsd_opts_input_is_radio(opts)) {
+    if (!raw || !dsd_app_input_is_radio(opts)) {
         return -1;
     }
     if (dsd_input_level_is_stale(raw, now_ms)) {
@@ -41,7 +42,7 @@ dsd_app_input_level_present(const dsd_opts* opts, const dsd_state* state, const 
         return DSD_APP_INPUT_LEVEL_NONE;
     }
     DSD_MEMSET(out, 0, sizeof(*out));
-    if (dsd_opts_input_is_radio(opts)) {
+    if (dsd_app_input_is_radio(opts)) {
         return dsd_app_input_level_from_raw(opts, raw, now_ms, out) == 1 ? DSD_APP_INPUT_LEVEL_READING
                                                                          : DSD_APP_INPUT_LEVEL_NO_INPUT;
     }

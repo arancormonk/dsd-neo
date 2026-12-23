@@ -391,6 +391,14 @@ test_status_tunable(void) {
     feed_tick();
     expect_status_has("\"radio_input\":false,\"tunable\":false,");
     g_opts->use_rigctl = 0;
+
+    /* MBE playback reads no receiver, whatever radio its options name (issue #1093). */
+    g_opts->audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(g_opts->audio_in_dev, sizeof g_opts->audio_in_dev, "%s", "rtl:0:851.0125M");
+    g_opts->playfiles = 1;
+    feed_tick();
+    expect_status_has("\"center_freq_hz\":0,\"radio_input\":false,\"tunable\":false,");
+    g_opts->playfiles = 0;
     g_opts->audio_in_type = type;
     DSD_SNPRINTF(g_opts->audio_in_dev, sizeof g_opts->audio_in_dev, "%s", dev);
 }

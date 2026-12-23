@@ -2592,6 +2592,42 @@ test_tunable() {
 }
 
 /*
+ * Issue #1093: while `-r` plays MBE files the model reports no radio, whatever radio input the options still name: no
+ * tuner to tune or replay, no source, no frequency, gain, PPM or squelch. The same options report it all again once
+ * nothing plays.
+ */
+static void
+test_playback_has_no_radio() {
+    static dsd_opts opts;
+    static dsd_state state;
+    initOpts(&opts);
+    initState(&state);
+    dsd_qt::MetricsModel model;
+    opts.audio_in_type = AUDIO_IN_RTL;
+    opts.rtlsdr_center_freq = 851012500U;
+    opts.rtl_gain_value = 22;
+    opts.rtlsdr_ppm_error = 3;
+    opts.rtl_squelch_level = 0.001;
+    for (const char* dev : {"rtl:0:851.0125M", "rtltcp:127.0.0.1:1234", "airspy", "iqreplay:capture.iq.json",
+                            "iqtcp:127.0.0.1:1234:240000:cs16"}) {
+        DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", dev);
+        opts.playfiles = 1;
+        model.refresh(&opts, &state);
+        expect(dev, model.optionsKnown() && !model.radioInput() && !model.tunable() && !model.replayInput());
+        expect("playback has no centre", model.centerFreqHz() == 0.0);
+        expect("playback names no source", model.radioSource().isEmpty() && model.airspy().isEmpty());
+        expect("playback has no tuner settings", model.tunerGainDb() == 0 && model.ppm() == 0);
+        expect("playback has no squelch", model.squelchReadout().isEmpty());
+        expect("playback has no level", model.inputLevelState() == QStringLiteral("none"));
+        opts.playfiles = 0;
+        model.refresh(&opts, &state);
+        expect("the radio reads again", model.radioInput() && model.centerFreqHz() > 0.0 && model.tunerGainDb() == 22
+                                            && model.replayInput() == (dsd_opts_input_is_iq_replay(&opts) != 0));
+    }
+    freeState(&state);
+}
+
+/*
  * The receiver the session runs on, in the Qt start path's source names, from the options snapshot: what a Signal
  * search screen reattaching to a running search after Activity recreation restores its receiver from. It notifies
  * the control group, and a cleared model names none.
@@ -4392,6 +4428,7 @@ main(int argc, char** argv) {
     test_input_level_readout_digital_agc();
     test_input_level_metrics_digital_agc();
     test_tunable();
+    test_playback_has_no_radio();
     test_radio_source();
     test_decode_clock_readings();
     test_temporary_lockout_metrics();

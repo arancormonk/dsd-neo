@@ -51,13 +51,13 @@ typedef struct {
      */
     int64_t vc_freq_hz;
     int64_t cc_freq_hz;     /**< Control channel; 0 when none is known. */
-    int64_t center_freq_hz; /**< Tuner centre; 0 unless the input is a radio. */
-    uint8_t radio_input;    /**< Non-zero for RTL-family input only. */
+    int64_t center_freq_hz; /**< Tuner centre; 0 unless the input is a radio, and while MBE files play. */
+    uint8_t radio_input;    /**< Non-zero for RTL-family input only; 0 while MBE files play. */
     /**
-     * Non-zero while DSD-neo can tune the radio feeding it (dsd_opts_radio_can_tune(), issue #743): a live RTL-SDR,
-     * rtl_tcp, SoapySDR or Airspy input. 0 on an I/Q replay or I/Q stream (radio input with fixed tuning) and on audio
-     * input. Only @c radio_input set with this clear means the tuner commands are refused: audio input still tunes a
-     * rigctl peer. Published through the status JSON only; the v4 record does not carry it.
+     * Non-zero while DSD-neo can tune the radio feeding it (dsd_app_input_radio_can_tune(), issue #743): a live
+     * RTL-SDR, rtl_tcp, SoapySDR or Airspy input. 0 on an I/Q replay or I/Q stream (radio input with fixed tuning), on
+     * audio input and while MBE files play. Only @c radio_input set with this clear means the tuner commands are refused:
+     * audio input still tunes a rigctl peer. Published through the status JSON only; the v4 record does not carry it.
      */
     uint8_t tunable;
     uint8_t trunking;    /**< opts->trunk_enable. */

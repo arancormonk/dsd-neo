@@ -5,6 +5,7 @@
 
 #include <dsd-neo/app_control/frontend.h>
 #include <dsd-neo/app_control/input_level_view.h>
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/app_control/snapshot.h>
 #include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts.h>
@@ -54,12 +55,14 @@ frontend_snr_value_is_valid(double snr_db) {
  * whether any of it applies; it is re-parsed per session, so it cannot go stale
  * the way the stream globals do.
  *
- * Shared with the notification publisher through <dsd-neo/core/opts.h> so the two
- * cannot come to disagree about whether a session has a tuner behind it.
+ * MBE playback has no radio below it either, though its options may still name one.
+ *
+ * Shared with the notification publisher through <dsd-neo/app_control/input_view.h> so
+ * the two cannot come to disagree about whether a session has a tuner behind it.
  */
 static int
 frontend_input_is_radio(const dsd_opts* opts) {
-    return dsd_opts_input_is_radio(opts);
+    return dsd_app_input_is_radio(opts);
 }
 
 /*

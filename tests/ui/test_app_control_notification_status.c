@@ -373,6 +373,41 @@ test_publish_opts_carries_tunable(void) {
     free(opts);
 }
 
+/* Issue #1093: MBE playback reads no receiver, yet a radio the command line or the config names stays in the options.
+   The record reports no radio, nothing to tune and no centre while the files play, for every radio input, and the
+   options keep what a save writes back. The same options without playback report the radio again. */
+static void
+test_playback_reports_no_radio(void) {
+    static const char* const devs[] = {
+        "rtl:0:851.0125M", "rtltcp:127.0.0.1:1234", "iqreplay:capture.iq.json", "iqtcp:127.0.0.1:5000:240000:cs16",
+        "airspy",
+    };
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    assert(opts != NULL);
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->rtlsdr_center_freq = 851012500U;
+    for (size_t i = 0; i < sizeof devs / sizeof devs[0]; i++) {
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof(opts->audio_in_dev), "%s", devs[i]);
+        opts->iq_replay_center_freq = dsd_opts_input_is_iq_replay(opts) ? 851500000U : 0U;
+        opts->playfiles = 1;
+        dsd_app_notification_publish_opts(opts);
+
+        dsd_app_notification_status status;
+        assert(dsd_app_notification_get(&status) == 1);
+        assert(status.radio_input == 0U);
+        assert(status.tunable == 0U);
+        assert(status.center_freq_hz == 0);
+        assert(opts->audio_in_type == AUDIO_IN_RTL && opts->rtlsdr_center_freq == 851012500U);
+
+        opts->playfiles = 0;
+        dsd_app_notification_publish_opts(opts);
+        assert(dsd_app_notification_get(&status) == 1);
+        assert(status.radio_input == 1U);
+        assert(status.center_freq_hz == (int64_t)dsd_opts_tuned_freq_hz(opts) && status.center_freq_hz != 0);
+    }
+    free(opts);
+}
+
 /* The record's two halves are published by separate calls, and the opts half is the one
    that runs first -- dsd_telemetry_publish_both_and_redraw() publishes opts, then the whole
    snapshot body, then state. So there is a window at the start of every session in which
@@ -1799,6 +1834,7 @@ main(void) {
     test_non_radio_input_reports_no_centre();
     test_publish_opts_carries_tunable();
     test_replay_reports_the_capture_centre();
+    test_playback_reports_no_radio();
     test_opts_only_publish_keeps_the_no_slot_sentinel();
     test_revision_advances_on_each_publish();
     test_null_arguments_are_safe();

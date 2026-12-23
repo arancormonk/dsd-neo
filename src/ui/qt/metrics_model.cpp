@@ -35,6 +35,7 @@
 #include <dsd-neo/app_control/dmr_ras_view.h>
 #include <dsd-neo/app_control/dmr_t3_view.h>
 #include <dsd-neo/app_control/frontend.h>
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/app_control/receive_view.h>
 #include <dsd-neo/app_control/rtl_gain_view.h>
 #include <dsd-neo/app_control/rx_tone_view.h>
@@ -1291,7 +1292,7 @@ MetricsModel::fillQualityView(View& next, const dsd_state* snapshot, double now_
 QVariantMap
 MetricsModel::airspyView(const dsd_opts* opts_snapshot) {
     QVariantMap native;
-    if (opts_snapshot && opts_snapshot->audio_in_type == AUDIO_IN_RTL
+    if (dsd_app_input_is_radio(opts_snapshot) != 0
         && dsd_opts_audio_in_dev_is_airspy_spec(opts_snapshot->audio_in_dev)) {
         const auto& c = opts_snapshot->airspy;
         const char* modes[] = {"sensitivity", "linearity", "manual"};
@@ -1324,7 +1325,7 @@ MetricsModel::airspyView(const dsd_opts* opts_snapshot) {
 QVariantMap
 MetricsModel::radioSourceView(const dsd_opts* opts_snapshot) {
     QVariantMap source;
-    if (dsd_opts_input_is_radio(opts_snapshot) == 0) {
+    if (dsd_app_input_is_radio(opts_snapshot) == 0) {
         return source;
     }
     const char* dev = opts_snapshot->audio_in_dev;
@@ -1396,8 +1397,8 @@ MetricsModel::refresh(const dsd_opts* opts_snapshot, const dsd_state* snapshot, 
 
     /* Drives whether the tuner-facing rows are shown at all. Taken from the options
      * the running session was configured with, which is the same authority the
-     * metrics fetch above uses to decide whether any of them mean anything. */
-    next.radio_input = dsd_opts_input_is_radio(opts_snapshot) != 0;
+     * metrics fetch above uses: MBE playback has no tuner (input_view.h). */
+    next.radio_input = dsd_app_input_is_radio(opts_snapshot) != 0;
     /* Audio input (Pulse, a file, stdin, TCP, UDP) takes a squelch too: a level, or the noise squelch it learns from
      * the input itself (issue #628). */
     next.squelch_audio_input = dsd_squelch_input_kind(opts_snapshot) == DSD_SQUELCH_INPUT_AUDIO;
@@ -1411,8 +1412,8 @@ MetricsModel::refresh(const dsd_opts* opts_snapshot, const dsd_state* snapshot, 
      * another. Scanner mode counts alongside trunking: it owns the tuner too,
      * stepping the channel map once the hangtime expires. The centre follows an
      * I/Q replay's recorded retunes (issue #575), and reads 0 off a radio input,
-     * as radio_input does (dsd_opts_tuned_freq_hz()). */
-    next.center_freq_hz = static_cast<double>(dsd_opts_tuned_freq_hz(opts_snapshot));
+     * as radio_input does (dsd_app_input_tuned_freq_hz()). */
+    next.center_freq_hz = static_cast<double>(dsd_app_input_tuned_freq_hz(opts_snapshot));
     next.channel_bandwidth_hz = next.radio_input ? metrics.channel_bandwidth_hz : 0;
     fillAnalogChannel(next, opts_snapshot, snapshot, metrics);
     next.trunking_enabled = opts_snapshot->trunk_enable != 0;
@@ -1420,9 +1421,9 @@ MetricsModel::refresh(const dsd_opts* opts_snapshot, const dsd_state* snapshot, 
     /* tuner_controlled joins these with the scan-state view's running scan in fillScanControlView(). */
     /* An I/Q replay refuses every tune and the tuner release (issue #575): the predicate app-control refuses on, read
      * from the same snapshot as radio_input, so a view never offers a tune the command queue then turns down. */
-    next.replay_input = dsd_opts_input_is_iq_replay(opts_snapshot) != 0;
+    next.replay_input = dsd_app_input_is_iq_replay(opts_snapshot) != 0;
     /* An I/Q stream refuses them too, and its sending program sets the gain (issue #743): the tuner predicate. */
-    next.tunable = dsd_opts_radio_can_tune(opts_snapshot) != 0;
+    next.tunable = dsd_app_input_radio_can_tune(opts_snapshot) != 0;
 
     /* Sync is held for a moment after the last synced frame rather than sampled;
      * the hold decays on its own rather than being cleared on a retune (a new scan

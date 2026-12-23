@@ -80,6 +80,12 @@ test_live_reading(dsd_opts* opts, dsd_state* state) {
     assert(dsd_app_input_level_from_raw(opts, &raw, T0, &out) == 1);
     assert(dsd_app_input_level_from_raw(NULL, &raw, T0, &out) == -1);
 
+    /* MBE playback with a radio still named (issue #1093): no receiver, so no level and no "No input". */
+    opts->playfiles = 1;
+    assert(dsd_app_input_level_present(opts, state, &raw, T0, &out) == DSD_APP_INPUT_LEVEL_NONE);
+    assert(dsd_app_input_level_from_raw(opts, &raw, T0, &out) == -1);
+    opts->playfiles = 0;
+
     /* Another input: the decoder's last measurement, whatever the stream holds; nothing before one. */
     opts->audio_in_type = AUDIO_IN_TCP;
     assert(dsd_app_input_level_present(opts, state, &raw, T0, &out) == DSD_APP_INPUT_LEVEL_NONE);

@@ -824,7 +824,7 @@ class MetricsModel : public QObject {
      * @brief Whether a tuner sits under this session.
      *
      * SNR, carrier lock, frequency offset and tuner gain only mean
-     * something when one does. For a PCM feed or a file there is no estimator and no
+     * something when one does. For a PCM feed, a file or MBE playback there is no estimator and no
      * tuner to report, so a frontend should leave those rows out rather than render
      * a row of dashes that reads as a fault.
      */
@@ -1088,7 +1088,7 @@ class MetricsModel : public QObject {
      * A replay plays the tuning its capture recorded and app-control refuses every manual tune and the tuner release
      * during one, so a view offers no tuning at all while this holds. Unlike tunerControlled() there is no way out to
      * offer: nothing can be released. Read from the same options snapshot as radioInput(), through the core predicate
-     * app-control refuses on (dsd_opts_input_is_iq_replay()), so the two never disagree.
+     * app-control refuses on (dsd_opts_input_is_iq_replay()), so the two never disagree; false while MBE files play.
      */
     bool
     replayInput() const {
@@ -1121,9 +1121,10 @@ class MetricsModel : public QObject {
     /**
      * @brief Whether DSD-neo can tune the radio that feeds the session (issue #743): a live RTL-SDR, rtl_tcp, SoapySDR
      * or Airspy input. False on a radio input with fixed tuning, an I/Q replay (replayInput()) or an I/Q stream, whose
-     * sending program picks the channel, and on audio input. Read through the predicate app-control refuses every tuner
-     * command on (dsd_opts_radio_can_tune()), from the same options snapshot as radioInput(), so a view that hides its
-     * tuner controls while radioInput() && !tunable() never offers one the command queue turns down.
+     * sending program picks the channel, on audio input and while MBE files play. Read through the predicate
+     * app-control refuses every tuner command on (dsd_opts_radio_can_tune()), from the same options snapshot as
+     * radioInput(), so a view that hides its tuner controls while radioInput() && !tunable() never offers one the
+     * command queue turns down.
      */
     bool
     tunable() const {

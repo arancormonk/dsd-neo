@@ -412,6 +412,17 @@ test_metrics_ignore_stream_hooks_off_radio(void) {
         assert(metrics.requested_ppm == -3);
     }
 
+    /* Issue #1093: MBE playback runs no stream either, though its options still name the radio, so what an earlier
+     * session's stream left is not its reading. */
+    fill_metric_inputs(&opts, &state);
+    opts.playfiles = 1;
+    reset_snr_hook_fakes(23.5, 19.25, 17.75);
+    assert(dsd_app_frontend_get_metrics_for_snapshot(&opts, &state, &metrics, DSD_FRONTEND_SNR_FALLBACK_ALL) == 0);
+    assert(metrics.output_rate_hz == 0U && metrics.symbol_rate_hz == 0);
+    assert(metrics.snr_c4fm_db == -100.0 && metrics.snr_c4fm_eye_db == -100.0);
+    assert(g_snr_c4fm_eye_calls == 0);
+    opts.playfiles = 0;
+
     /* Same hooks, radio input: the readings come back. This is what proves the
      * assertions above are about the input type and not about a broken hook table. */
     fill_metric_inputs(&opts, &state);

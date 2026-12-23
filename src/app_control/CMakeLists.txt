@@ -30,6 +30,7 @@ target_sources(
         frontend.c
         frontend_snr.c
         input_level_view.c
+        input_view.c
         iq_capture_check.c # Issue #940
         import_files.c
         menu_services.c

@@ -1415,6 +1415,19 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/input_level_view.h
   CXX
 )
+# Issue #1093: the radio input a frontend shows, none while MBE files play.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_input_view
+  HEADERS_PUBLIC_APP_CONTROL_INPUT_VIEW
+  dsd-neo/app_control/input_view.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_input_view_cxx
+  HEADERS_PUBLIC_APP_CONTROL_INPUT_VIEW_CXX
+  dsd-neo/app_control/input_view.h
+  CXX
+)
 # The shared tuner gain readout under --trunk-scan (issue #518 follow-up).
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_rtl_gain_view
@@ -3848,6 +3861,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/dsd_state_p25_bandplan.c
     ${PROJECT_SOURCE_DIR}/src/core/util/bit_packing.c
     ${PROJECT_SOURCE_DIR}/src/app_control/analog_width_view.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/menu_services.c
     ${PROJECT_SOURCE_DIR}/src/app_control/rtl_device_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/next_start_check.c
@@ -3901,6 +3915,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_text.c
         ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
         ${PROJECT_SOURCE_DIR}/src/app_control/analog_width_view.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/radio_source_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/crc_policy_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/rtl_gain_view.c
@@ -3946,6 +3961,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_text.c
         ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
         ${PROJECT_SOURCE_DIR}/src/app_control/analog_width_view.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/radio_source_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/crc_policy_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/rtl_gain_view.c
@@ -4427,6 +4443,7 @@ add_executable(
     dsd-neo_test_app_control_input_level_view
     ui/test_app_control_input_level_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/input_level_view.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
 )
 target_link_libraries(
     dsd-neo_test_app_control_input_level_view
@@ -4479,6 +4496,7 @@ add_executable(
     dsd-neo_test_app_control_analog_width_view
     ui/test_app_control_analog_width_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/analog_width_view.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
 )
 target_link_libraries(
     dsd-neo_test_app_control_analog_width_view
@@ -4514,6 +4532,7 @@ add_executable(
     ui/test_app_control_scan_row_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/scan_row_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/analog_width_view.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
 )
 target_link_libraries(
     dsd-neo_test_app_control_scan_row_view
@@ -4629,6 +4648,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/app_control/scan_row_edit.c
     ${PROJECT_SOURCE_DIR}/src/app_control/scan_row_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/analog_width_view.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/receive_note.c
 )
 target_include_directories(
@@ -4653,6 +4673,7 @@ add_executable(
     dsd-neo_test_app_control_notification_status
     ui/test_app_control_notification_status.c
     ${PROJECT_SOURCE_DIR}/src/app_control/notification_status.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/call_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/dmr_t3_effective.c
     ${PROJECT_SOURCE_DIR}/src/app_control/dmr_t3_view.c
@@ -4780,6 +4801,7 @@ if(DSD_ENABLE_TERMINAL_UI)
             ${PROJECT_SOURCE_DIR}/src/app_control/dmr_ras_view.c
             ${PROJECT_SOURCE_DIR}/src/app_control/dmr_t3_view.c
             ${PROJECT_SOURCE_DIR}/src/app_control/analog_width_view.c
+            ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
             ${PROJECT_SOURCE_DIR}/src/app_control/scan_avoid_view.c
             ${PROJECT_SOURCE_DIR}/src/app_control/scan_list_view.c
             ${PROJECT_SOURCE_DIR}/src/app_control/scan_state_view.c
@@ -4881,6 +4903,7 @@ if(DSD_ENABLE_TERMINAL_UI)
         ${PROJECT_SOURCE_DIR}/src/app_control/scan_state_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/scan_row_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/analog_width_view.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/rtl_gain_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/rx_tone_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/squelch_view.c
@@ -6281,6 +6304,7 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/input_level_readout.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/metrics_model.cpp
         ${PROJECT_SOURCE_DIR}/src/app_control/input_level_view.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
         ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_avoid_list_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_toggle_model.cpp
         ${PROJECT_SOURCE_DIR}/src/app_control/access_code_view.c
@@ -7650,6 +7674,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/unit_activity.c
     ${PROJECT_SOURCE_DIR}/src/app_control/call_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/notification_status.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/telemetry_observers.c
     ${PROJECT_SOURCE_DIR}/src/app_control/ui_snapshot.c
     ${PROJECT_SOURCE_DIR}/src/app_control/dmr_t3_view.c
@@ -7706,6 +7731,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/unit_activity.c
     ${PROJECT_SOURCE_DIR}/src/app_control/call_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/notification_status.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/telemetry_observers.c
     ${PROJECT_SOURCE_DIR}/src/app_control/ui_snapshot.c
     ${PROJECT_SOURCE_DIR}/src/app_control/dmr_t3_view.c
@@ -7761,6 +7787,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/unit_activity.c
     ${PROJECT_SOURCE_DIR}/src/app_control/call_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/notification_status.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/telemetry_observers.c
     ${PROJECT_SOURCE_DIR}/src/app_control/ui_snapshot.c
     ${PROJECT_SOURCE_DIR}/src/app_control/dmr_t3_view.c
@@ -7833,6 +7860,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/app_control/call_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/history_tap.c
     ${PROJECT_SOURCE_DIR}/src/app_control/notification_status.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/recording_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/telemetry_observers.c
     ${PROJECT_SOURCE_DIR}/src/app_control/ui_opts_snapshot.c
@@ -7884,6 +7912,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/file/wav_journal.c
     ${PROJECT_SOURCE_DIR}/src/core/file/wav_recording.c
     ${PROJECT_SOURCE_DIR}/src/app_control/notification_status.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/telemetry_observers.c
     ${PROJECT_SOURCE_DIR}/src/core/util/synctype.c
     ${PROJECT_SOURCE_DIR}/tests/test_support/p25_tick_guard_stub.c
@@ -7930,6 +7959,7 @@ add_executable(
     dsd-neo_test_app_control_frontend_metrics
     ui/test_ui_frontend_metrics.c
     ${PROJECT_SOURCE_DIR}/src/app_control/frontend.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
     ${PROJECT_SOURCE_DIR}/src/app_control/input_level_view.c
     ${PROJECT_SOURCE_DIR}/src/runtime/decode_clock.c
     ${PROJECT_SOURCE_DIR}/src/runtime/input_level.c
