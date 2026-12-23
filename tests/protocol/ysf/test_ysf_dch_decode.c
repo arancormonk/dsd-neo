@@ -114,8 +114,7 @@ static int g_mbe_keep_total;
 /* Set: the calls reach mbelib-neo itself, uncounted. */
 static int g_mbe_real;
 int __real_mbe_processAmbe2450Dataf(float* aout_buf, mbe_process_result* result, const char ambe_d[49],
-                                    mbe_parms* cur_mp, mbe_parms* prev_mp,
-                                    mbe_parms* prev_mp_enhanced); // NOLINT(misc-use-internal-linkage)
+                                    mbe_parms* cur_mp, mbe_parms* prev_mp, mbe_parms* prev_mp_enhanced);
 #endif
 
 static void
@@ -2053,14 +2052,15 @@ append_vd_type2_damaged_frame(const int triplets[5]) {
    counts none, in the total either. */
 static void
 test_process_ysf_vd_type2_shows_the_errors_its_votes_corrected(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
     static const int k_triplets[5] = {0, 4, 9, 27, 16};
 
     InitAllFecFunction();
     for (int fail_at = -1; fail_at < 5; fail_at++) {
-        DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
         DSD_MEMSET(g_dibit_stream, 0, sizeof(g_dibit_stream));
         g_dibit_stream_len = 0U;
         g_dibit_stream_pos = 0U;
@@ -2068,13 +2068,13 @@ test_process_ysf_vd_type2_shows_the_errors_its_votes_corrected(void) {
         g_mbe_keep_total = 1;
         g_mbe_fail_at = fail_at;
         g_mbe_flags[2] = MBE_PROCESS_FLAG_REPEAT;
-        opts.audio_gain = 1.0F;
-        prepare_gain_stage(&state);
+        opts->audio_gain = 1.0F;
+        prepare_gain_stage(state);
         append_vd_type2_damaged_frame(k_triplets);
 
         g_vd2_shown_count = 0;
-        dsd_voice_chain_set_observer_for_test(vd2_shown_observe, &state);
-        processYSF(&opts, &state);
+        dsd_voice_chain_set_observer_for_test(vd2_shown_observe, state);
+        processYSF(opts, state);
         dsd_voice_chain_set_observer_for_test(NULL, NULL);
         g_mbe_keep_total = 0;
         g_mbe_fail_at = -1;
@@ -2103,41 +2103,133 @@ test_process_ysf_vd_type2_shows_the_errors_its_votes_corrected(void) {
             assert(strcmp(g_vd2_shown[block].err_str, marks) == 0);
             total += (uint64_t)want;
         }
-        assert(state.debug_audio_errors == total);
-        dsd_state_ext_free_all(&state);
+        assert(state->debug_audio_errors == total);
+        dsd_state_ext_free_all(state);
     }
+    free(state);
+    free(opts);
 }
 
 /* A block an input interruption cuts is dropped, so the last whole block's counts and marks stay on screen together;
    the counts alone used to go to 0 as the block began. */
 static void
 test_process_ysf_vd_type2_cut_block_keeps_the_last_blocks_status(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
     static const int k_triplets[5] = {1, 9, 3, 3, 3};
 
     InitAllFecFunction();
-    DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
     DSD_MEMSET(g_dibit_stream, 0, sizeof(g_dibit_stream));
     g_dibit_stream_len = 0U;
     g_dibit_stream_pos = 0U;
     g_mbe_call_count = 0;
     g_mbe_keep_total = 1;
-    opts.audio_gain = 1.0F;
-    prepare_gain_stage(&state);
+    opts->audio_gain = 1.0F;
+    prepare_gain_stage(state);
     append_vd_type2_damaged_frame(k_triplets);
     /* Ten dibits into the third block's voice. */
     g_interrupt_at = 100U + (2U * 72U) + 20U + 10U;
-    (void)processYSF(&opts, &state);
+    (void)processYSF(opts, state);
     g_interrupt_at = SIZE_MAX;
     g_mbe_keep_total = 0;
 
     assert(g_mbe_call_count == 2);
-    assert(state.errs == 9 && state.errs2 == 9);
-    assert(strcmp(state.err_str, "=========") == 0);
-    assert(state.debug_audio_errors == 10U);
-    dsd_state_ext_free_all(&state);
+    assert(state->errs == 9 && state->errs2 == 9);
+    assert(strcmp(state->err_str, "=========") == 0);
+    assert(state->debug_audio_errors == 10U);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+}
+
+/* An input that ends inside a frame's voice (a symbol capture, a WAV, an I/Q replay) leaves the reader standing in for
+   the rest of it. A voice channel it cut is dropped, and those behind it, as one an interruption cut: not voiced, not
+   counted. The voice channels before it play, but in V/D type 1, which is read whole first. A frame that ends with the
+   input plays whole. */
+static void
+test_process_ysf_voice_cut_by_the_end_of_the_input_is_not_voiced(void) {
+    enum { VOICE_VD1, VOICE_VD2, VOICE_FULL_RATE };
+
+    static const struct {
+        int layout;
+        size_t end; /* the dibits received */
+        int voiced;
+    } k_cases[] = {
+        {VOICE_VD1, 100U + (4U * 72U) + 36U + 10U, 0},
+        {VOICE_VD1, SIZE_MAX, 5},
+        {VOICE_VD2, 100U + (2U * 72U) + 20U + 10U, 2},
+        {VOICE_VD2, 100U + (3U * 72U) + 5U, 3}, /* in the fourth block's data */
+        {VOICE_VD2, SIZE_MAX, 5},
+        {VOICE_FULL_RATE, 100U + (2U * 72U) + 30U, 2},
+        {VOICE_FULL_RATE, SIZE_MAX, 5},
+    };
+
+    static const int k_triplets[5] = {1, 2, 3, 4, 5};
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    InitAllFecFunction();
+
+    for (size_t c = 0; c < sizeof(k_cases) / sizeof(k_cases[0]); c++) {
+        uint8_t fich_bits[48];
+        uint8_t fich_input[100];
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        DSD_MEMSET(g_dibit_stream, 0, sizeof(g_dibit_stream));
+        g_dibit_stream_len = 0U;
+        g_dibit_stream_pos = 0U;
+        g_mbe_call_count = 0;
+        g_process_mbe_call_count = 0;
+        g_mbe_keep_total = 1;
+        opts->audio_gain = 1.0F;
+        prepare_gain_stage(state);
+        state->synctype = DSD_SYNC_YSF_POS;
+        if (k_cases[c].layout == VOICE_VD2) {
+            append_vd_type2_damaged_frame(k_triplets);
+        } else if (k_cases[c].layout == VOICE_VD1) {
+            uint8_t dch[180];
+            make_fich_bits_for_vd_type1(fich_bits);
+            encode_fich_input(fich_bits, 0, 0, fich_input);
+            encode_dch_payload_to_input("VD1DST0001VD1SRC0002", 20U, dch, 176U, 9U, 0);
+            append_dibits_to_stream(fich_input, 100U);
+            append_vd_type1_blocks(dch, 1U);
+        } else {
+            uint8_t zeros[5 * 72];
+            DSD_MEMSET(zeros, 0, sizeof(zeros));
+            make_fich_bits_for_full_rate_voice(fich_bits);
+            encode_fich_input(fich_bits, 0, 0, fich_input);
+            append_dibits_to_stream(fich_input, 100U);
+            append_dibits_to_stream(zeros, sizeof(zeros));
+        }
+        if (k_cases[c].end != SIZE_MAX) {
+            /* Past the end the reader raises the exit flag and stands in zeros. */
+            g_dibit_stream_len = k_cases[c].end;
+            g_exit_at = k_cases[c].end;
+        }
+        (void)processYSF(opts, state);
+        g_exit_at = SIZE_MAX;
+        dsd_exitflag_store(0);
+        g_mbe_keep_total = 0;
+
+        const int voiced = k_cases[c].layout == VOICE_VD2 ? g_mbe_call_count : g_process_mbe_call_count;
+        if (voiced != k_cases[c].voiced) {
+            DSD_FPRINTF(stderr, "voice cut by the input's end, case %zu: %d voiced, want %d\n", c, voiced,
+                        k_cases[c].voiced);
+        }
+        assert(voiced == k_cases[c].voiced);
+        if (k_cases[c].layout == VOICE_VD2) {
+            uint64_t total = 0U;
+            for (int block = 0; block < voiced; block++) {
+                total += (uint64_t)k_triplets[block];
+            }
+            assert(state->debug_audio_errors == total);
+            assert(state->errs == k_triplets[voiced - 1] && state->errs2 == state->errs);
+        }
+        dsd_state_ext_free_all(state);
+    }
+    free(state);
+    free(opts);
 }
 
 /* What V/D2 tells the voice chain about each frame it decodes itself, the vocoder bypassed: the media mbelib's result
@@ -3158,12 +3250,13 @@ begin_vd2_voice_trace(dsd_opts* opts, dsd_state* state, vd2_voice_trace* trace, 
    bit of @p filler; with @p capture they are saved there (capture_dir_begin()). */
 static void
 decode_vd2_voice(vd2_voice_trace* trace, size_t triplets, uint8_t filler, int past_errors, const char* capture) {
-    static dsd_opts opts;
-    static dsd_state state;
-    begin_vd2_voice_trace(&opts, &state, trace, past_errors);
-    state.synctype = DSD_SYNC_YSF_POS;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    begin_vd2_voice_trace(opts, state, trace, past_errors);
+    state->synctype = DSD_SYNC_YSF_POS;
     if (capture != NULL) {
-        capture_dir_begin(&opts, capture);
+        capture_dir_begin(opts, capture);
     }
     g_mbe_real = 1;
     for (size_t frame = 0; frame < (size_t)VD2_TRACE_BLOCKS / 5U; frame++) {
@@ -3188,14 +3281,16 @@ decode_vd2_voice(vd2_voice_trace* trace, size_t triplets, uint8_t filler, int pa
             append_dibits_to_stream(&dch2[block * 20U], 20U);
             append_type2_vech_bits(vech);
         }
-        processYSF(&opts, &state);
-        assert(state.errs2 == (int)triplets);
+        processYSF(opts, state);
+        assert(state->errs2 == (int)triplets);
     }
     g_mbe_real = 0;
     dsd_voice_chain_set_observer_for_test(NULL, NULL);
-    closeMbeOutFile(&opts, &state);
-    dsd_state_ext_free_all(&state);
+    closeMbeOutFile(opts, state);
+    dsd_state_ext_free_all(state);
     assert(trace->frames == VD2_TRACE_BLOCKS);
+    free(state);
+    free(opts);
 }
 
 static void
@@ -3211,19 +3306,22 @@ assert_same_vd2_voice(const vd2_voice_trace* got, const vd2_voice_trace* want) {
 /* The capture @p name of the capture folder played back as -r plays it, from a fresh speech decoder. */
 static void
 replay_vd2_voice(const char* name, vd2_voice_trace* trace) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
     char path[DSD_TEST_PATH_MAX * 2];
     char program[] = "dsd-neo";
     char* argv[] = {program, path};
     DSD_SNPRINTF(path, sizeof path, "%s%c%s", g_capture_dir, dsd_test_path_sep(), name);
-    begin_vd2_voice_trace(&opts, &state, trace, 0);
-    state.optind = 1;
+    begin_vd2_voice_trace(opts, state, trace, 0);
+    state->optind = 1;
     g_mbe_real = 1;
-    playMbeFiles(&opts, &state, 2, argv);
+    playMbeFiles(opts, state, 2, argv);
     g_mbe_real = 0;
     dsd_voice_chain_set_observer_for_test(NULL, NULL);
-    dsd_state_ext_free_all(&state);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
 }
 
 /* Issue #1122: errors the votes corrected, and an added bit received as 1, change nothing the vocoder plays: a block
@@ -3597,6 +3695,7 @@ main(void) {
     test_process_ysf_vd_type2_routes_dch2_voice_and_audio_errors();
     test_process_ysf_vd_type2_shows_the_errors_its_votes_corrected();
     test_process_ysf_vd_type2_cut_block_keeps_the_last_blocks_status();
+    test_process_ysf_voice_cut_by_the_end_of_the_input_is_not_voiced();
     test_process_ysf_vd_type2_tells_the_chain_each_frame();
     test_process_ysf_terminator_enriches_identity_before_call_end();
     test_process_ysf_verified_terminator_ends_the_instant();

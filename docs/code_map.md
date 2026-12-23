@@ -16002,7 +16002,9 @@ control within the CC grace walks its channel map with the ordinary hunts.
   synthesis, none for one that failed. mbelib-neo is told of no errors: its own code words are not sent in this mode,
   and without C0 context it repeats a frame at 4 errors and mutes by an error rate, so the votes as its count would
   drop frames they repaired. A capture record holds what the vocoder was told (issue #1127), error byte 0. A block cut
-  by an interruption or a carrier boundary changes none of the three status fields. Tests: `YSF_DCH_DECODE`,
+  by an interruption, a carrier boundary or the input's end changes none of the three status fields. The input's end is
+  noted after each voice read, V/D type 1's and full rate's too (`ysf_voice_read_cut()`): the reader stands in zeros
+  past it, which played as voice and counted as errors. Tests: `YSF_DCH_DECODE`,
   `YSF_MBE_CAPTURE` (a damaged block sounds as the clean one, live and replayed), `DECODE_IQ_YSF_VOICE_ERRORS`.
 - YSF repeater callsigns (`src/protocol/ysf/ysf.c`): CSD2 is the downlink repeater's callsign, then the uplink's
   (Yaesu "Amateur Radio Digital Standards" rev 1.02 Table 4-2; V/D type 2 sends the downlink in frame 2 and the uplink

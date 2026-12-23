@@ -613,6 +613,16 @@ ysf_carrier_left(const dsd_state* state, const ysf_fich_info* info) {
     return dsd_state_frame_read_lost(state, info->carrier_seq) != 0 || ysf_fallback_stream_left(state, info);
 }
 
+/* Whether the voice channel just read is not all the frame's: its carrier or stream was left (ysf_carrier_left()), or
+   the input ended inside it, which is noted as ysf_parse_fich() notes it for the FICH. The reader stands in zeros past
+   the end, which played as voice and counted as errors (issue #1122). The data channels need no such check: their
+   CRC-16 judges them. */
+static bool
+ysf_voice_read_cut(dsd_state* state, const ysf_fich_info* info) {
+    dsd_state_note_input_end(state, dsd_exitflag_load() == 1);
+    return ysf_carrier_left(state, info);
+}
+
 /* One payload dibit of the frame @p info lays out. A frame on the fallback layout reads no further once the stream its
    sync was read on changed (issue #1056): what follows is the new stream's, maybe its next sync word, which the hunt
    reads from there; the rest of the payload stands in as 0 and ysf_carrier_left() drops the frame. */
@@ -916,7 +926,7 @@ ysf_handle_vd_type1(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
             vbuf[(i * 36) + j] = (uint8_t)ysf_payload_dibit_soft(opts, state, info, vconf[(i * 36) + j]);
         }
     }
-    if (ysf_carrier_left(state, info)) {
+    if (ysf_voice_read_cut(state, info)) {
         return;
     }
 
@@ -1002,7 +1012,7 @@ ysf_handle_vd_type2(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
         ysf_read_type2_vech_bits(opts, state, info, vech_bits);
         /* A voice block read across the carrier boundary is dropped with the rest of the frame, as V/D1 drops it; the
            last whole block's counts and marks stay up together. */
-        if (ysf_carrier_left(state, info)) {
+        if (ysf_voice_read_cut(state, info)) {
             return;
         }
         const int votes = ysf_build_type2_ambe(vech_bits, temp, ambe_d);
@@ -1090,7 +1100,7 @@ ysf_decode_full_rate_voice_slot(dsd_opts* opts, dsd_state* state, const ysf_fich
 
     ysf_read_full_rate_imbe_raw(opts, state, info, imbe_raw, raw_conf);
     /* A voice slot read across the carrier boundary is dropped with the rest of the frame, as V/D1 drops it. */
-    if (ysf_carrier_left(state, info)) {
+    if (ysf_voice_read_cut(state, info)) {
         return false;
     }
     dsd_ysf_unpack_full_rate_imbe_soft(imbe_raw, raw_conf, imbe_soft);
