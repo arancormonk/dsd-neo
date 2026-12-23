@@ -324,7 +324,9 @@ test_playback_end(void) {
         "\"frames\":[{\"encryption_key_id\":7,\"hex\":\"3ABF032D9ADEE4CB50\"},"
         "{\"encryption_key_id\":7,\"hex\":\"3ABF032D9ADEE4CB50\"}]}";
     char dir[DSD_TEST_PATH_MAX];
-    char path[DSD_TEST_PATH_MAX * 2];
+    /* The state keeps the argument list and the path in it for the length of a run, so neither is on the stack. */
+    static char path[DSD_TEST_PATH_MAX * 2];
+    static char* argv[2] = {"dsd-neo", path};
     assert(dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_playback_end") != NULL);
     assert(dsd_test_path_join(path, sizeof path, dir, "a.mbe") == 0);
     FILE* f = dsd_fopen_private(path, "wb");
@@ -335,7 +337,6 @@ test_playback_end(void) {
         session s = session_open();
         DSD_SNPRINTF(s.opts->audio_out_dev, sizeof s.opts->audio_out_dev, "%s", k_cases[i].out);
         s.opts->playfiles = 1;
-        char* argv[2] = {"dsd-neo", path};
         s.state->cli_argc_effective = 2;
         s.state->cli_argv = argv;
         s.state->optind = 1;
