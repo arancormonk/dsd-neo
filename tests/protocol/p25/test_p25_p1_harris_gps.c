@@ -1237,6 +1237,55 @@ test_live_position_follows_the_talker(void) {
     }
 }
 
+/* Phase 1 names a home in a full SUID of its own: a Source ID Extension (LCO $49) or Tait's Subscriber FQ-SUID. One
+ * showing a radio beside the call's talker puts the talker in doubt, so the position goes and a voice user naming the
+ * address again does not bring it back; one naming no radio, or in a terminator that ended no call, changes nothing. */
+static void
+test_live_position_full_suid(void) {
+    static const struct {
+        const char* tag;
+        uint8_t format, mfid;
+        uint32_t unit;
+        int unbound_terminator, shown;
+    } cases[] = {
+        {"$49 naming another unit", 0x49, 0x00, SRC_B, 0, 0},
+        {"$49 naming the talker's own number", 0x49, 0x00, SRC_A, 0, 0},
+        {"$49 naming no unit", 0x49, 0x00, 0U, 0, 1},
+        {"$49 naming a special address", 0x49, 0x00, 0xFFFFFDU, 0, 1},
+        {"$49 in a terminator that ended no call", 0x49, 0x00, SRC_B, 1, 1},
+        {"Tait FQ-SUID", 0x01, 0xD8, SRC_A, 0, 0},
+        {"Tait FQ-SUID in a terminator that ended no call", 0x01, 0xD8, SRC_B, 1, 1},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        for (int apx = 0; apx <= 1; apx++) {
+            fixture f;
+            fixture_open(&f);
+            send_voice_user(&f, 0x00, 0x00, SRC_A, 0, 0);
+            send_live_report(&f, apx);
+            expect_live(&f, "full SUID: before", apx, 1);
+            /* Octets 2-8 of both: WACN 20 bits, System ID 12 bits, unit 24 bits. */
+            const uint8_t suid[PART_OCTETS] = {0xAB,
+                                               0xCD,
+                                               0xE2,
+                                               0x22,
+                                               (uint8_t)(cases[i].unit >> 16),
+                                               (uint8_t)(cases[i].unit >> 8),
+                                               (uint8_t)cases[i].unit};
+            if (cases[i].unbound_terminator) {
+                const dsd_event_closing_call none = {0};
+                send_terminator_lc(&f, cases[i].format, cases[i].mfid, suid, &none);
+            } else {
+                send_lc(&f, cases[i].format, cases[i].mfid, suid, 0);
+            }
+            expect_live(&f, cases[i].tag, apx, cases[i].shown);
+            send_voice_user(&f, 0x00, 0x00, SRC_A, 0, 0);
+            expect_live(&f, "full SUID: the address named again", apx, cases[i].shown);
+            fixture_close(&f);
+        }
+    }
+}
+
 /* A transmission whose header was missed: the call before it ended, and an LDU2's encryption sync opens the next one
  * with no radio named. The earlier radio's position does not show on it. */
 static void
@@ -1434,6 +1483,7 @@ main(void) {
     test_voice_user_withdraws_evidence();
     test_repeat_grant_withdraws_evidence();
     test_live_position_follows_the_talker();
+    test_live_position_full_suid();
     test_live_position_late_entry();
     test_live_position_terminator();
     test_live_position_anonymous();

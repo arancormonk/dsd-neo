@@ -9,7 +9,8 @@
  * A position an L3Harris or Motorola link control or MAC carried belongs to the call and the radio it was sent on. Its
  * text is kept in dsd_state::p25_live_position with the call, the talker and the reception it was published under, and
  * shows only while the slot still holds that call with that talker (dsd_live_position_text()). A path that opens another
- * call, or gives the call another talker, so hides it with no clear of its own. The history row, the location file and
+ * call, or gives the call another working address, so hides it with no clear of its own; a Phase 2 voice user naming a
+ * home that is not shown to be the sender's clears it (p25p2_voice_home.h). The history row, the location file and
  * the position feed have rules of their own (<dsd-neo/core/events.h>, <dsd-neo/core/position.h>).
  */
 
@@ -31,12 +32,8 @@ struct dsd_gps_report_ctx;
 typedef struct dsd_p25_live_position {
     uint64_t call_epoch; /**< the call it was sent on (dsd_call_snapshot::epoch); 0 = none held */
     uint64_t rx_gen;     /**< the reception generation at publication (dsd_state_reception_generation()) */
-    /* The call's talker at publication. */
+    /* The call's talker at publication. Its home SUID is not kept: the one the call holds may be an earlier talker's. */
     uint64_t source;        /**< dsd_call_snapshot::ota_source_id; 0 = the call named none */
-    uint32_t home_wacn;     /**< the home SUID (dsd_call_snapshot::source_home), when home_valid */
-    uint32_t home_unit;     /**< as home_wacn */
-    uint16_t home_sysid;    /**< as home_wacn */
-    uint8_t home_valid;     /**< 1 when the call named the talker's home */
     uint8_t source_doubted; /**< dsd_call_snapshot::source_doubted */
     char text[128];
 } dsd_p25_live_position;
@@ -68,8 +65,7 @@ int dsd_p25_live_position_bind(dsd_state* state, const struct dsd_gps_report_ctx
  * rule every frontend shows it by, on a snapshot or the live state.
  *
  * A P25 call shows only its own position (dsd_p25_live_position_bind()), and only while it names the talker it named
- * then: the same working address, home SUID and doubt. A home learned later that was named with that same working
- * address is the same radio. Any other call, and a slot with none, shows dsd_state::dmr_embedded_gps.
+ * then: the same working address and doubt. Any other call, and a slot with none, shows dsd_state::dmr_embedded_gps.
  *
  * The reception is not compared here: a snapshot does not carry its generation's counters, so publishing one drops a
  * position of another reception (ui_snapshot.c).

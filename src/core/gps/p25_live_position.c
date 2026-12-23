@@ -69,29 +69,8 @@ dsd_p25_live_position_bind(dsd_state* state, const dsd_gps_report_ctx* ctx, cons
     position->rx_gen = dsd_state_reception_generation(state);
     position->source = call.ota_source_id;
     position->source_doubted = call.source_doubted;
-    if (call.source_home.valid != 0U) {
-        position->home_valid = 1U;
-        position->home_wacn = call.source_home.wacn;
-        position->home_unit = call.source_home.unit;
-        position->home_sysid = call.source_home.sysid;
-    }
     DSD_SNPRINTF(position->text, sizeof position->text, "%s", text);
     return 1;
-}
-
-/* Whether @p call still names the talker @p position was published under. A home the call gained since is that same
- * radio's only when it was named with the same working address. */
-static int
-live_position_same_talker(const dsd_p25_live_position* position, const dsd_call_snapshot* call) {
-    if (call->ota_source_id != position->source || call->source_doubted != position->source_doubted) {
-        return 0;
-    }
-    const dsd_call_source_home* const home = &call->source_home;
-    if (position->home_valid != 0U) {
-        return home->valid != 0U && home->wacn == position->home_wacn && home->unit == position->home_unit
-               && home->sysid == position->home_sysid;
-    }
-    return home->valid == 0U || (position->source != 0U && (uint64_t)home->source == position->source);
 }
 
 const char*
@@ -104,5 +83,6 @@ dsd_live_position_text(const dsd_state* state, uint8_t slot) {
         return state->dmr_embedded_gps[slot];
     }
     const dsd_p25_live_position* const position = &state->p25_live_position[slot];
-    return position->call_epoch == call.epoch && live_position_same_talker(position, &call) ? position->text : "";
+    const int same_talker = call.ota_source_id == position->source && call.source_doubted == position->source_doubted;
+    return position->call_epoch == call.epoch && same_talker ? position->text : "";
 }

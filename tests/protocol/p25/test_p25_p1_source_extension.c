@@ -18,6 +18,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/position_attribution.h>
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/state.h>
@@ -329,6 +330,25 @@ superframe(fixture* f, const uint8_t* requester, int no_ldu2, int ext_offset) {
     lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT);
     ldu1_lc(f, ext, ext_offset, 0);
     return epoch;
+}
+
+/* The live position of a call that names nobody goes when a paired $49 gives the call its talker. */
+static int
+test_paired_extension_ends_an_anonymous_position(void) {
+    fixture f = fixture_open();
+    uint8_t lc[72];
+    lc_group(lc, 1, 0U, TG, 0U);
+    ldu1_lc(&f, lc, 0, 0);
+    const dsd_gps_report_ctx report = {.protocol = DSD_SYNC_P25P1_POS, .pos_verified = 1U};
+    int rc = expect_eq_int("anonymous position bound", dsd_p25_live_position_bind(f.st, &report, "fix"), 1);
+    ldu2(&f, LDU);
+    rc |= expect_eq_int("anonymous position shows", strcmp(dsd_live_position_text(f.st, 0U), "fix"), 0);
+    lc_extension(lc, HOME_WACN, HOME_SYS, HOME_UNIT);
+    ldu1_lc(&f, lc, 2 * LDU, 0);
+    rc |= expect_eq_int("anonymous position: the call filled", (int)slot0(&f).ota_source_id, HOME_UNIT);
+    rc |= expect_eq_int("anonymous position gone", dsd_live_position_text(f.st, 0U)[0], '\0');
+    fixture_close(&f);
+    return rc;
 }
 
 /* A paired $49 fills the call its voice user left with no source: the same call, the unit unchecked (no alias learned
@@ -2406,6 +2426,7 @@ main(void) {
     int rc = 0;
     dsd_decode_clock_use_test(43000000000ULL);
     install_tuning_hooks();
+    rc |= test_paired_extension_ends_an_anonymous_position();
     rc |= test_paired_extension_fills_an_absent_source();
     rc |= test_paired_extension_never_replaces_a_source();
     rc |= test_extension_place();
