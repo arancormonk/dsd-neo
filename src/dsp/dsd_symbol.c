@@ -3748,8 +3748,13 @@ symbol_process_symbol_bin_input(dsd_opts* opts, dsd_state* state, float* symbol_
             state->symbol_replay_header_checked = 0;
             state->symbol_replay_has_soft = 0;
             if (opts->symbolfile == NULL) {
-                DSD_DIAG_FPRINTF(stderr, "Error Opening File %s\n", opts->audio_in_dev);
-                *symbol_out = -1.0f;
+                /* No capture to start over from: the session ends, as at the end of a capture played once, and says why
+                   as dsd_symbol_replay_check_header() does. */
+                const int open_error = errno;
+                LOG_ERROR("Error opening symbol capture %s again: %s\n", opts->audio_in_dev, strerror(open_error));
+                dsd_input_failure_report_open(DSD_INPUT_FAILURE_FILE, open_error);
+                dsd_request_shutdown(opts, state);
+                *symbol_out = 0.0f;
                 return 1;
             }
             /* The capture starts over: its symbols do not follow the last pass's (issue #729). */
