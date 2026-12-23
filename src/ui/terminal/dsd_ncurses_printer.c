@@ -4231,11 +4231,11 @@ ui_render_slot_basic_privacy(const dsd_opts* opts, const dsd_state* state, const
         attroff(COLOR_PAIR(1));
         attron(COLOR_PAIR(3));
     }
-    if (key.words[5] > 0 && slot->dmr_fid == 0x68) {
+    if (dsd_key_hytera_words_present(key.words[1], key.flags[1]) && slot->dmr_fid == 0x68) {
         attron(COLOR_PAIR(1));
         char key_text[17];
         printw("Hytera BP Key: %s ",
-               dsd_secret_format_hex(key_text, sizeof key_text, opts->show_keys, key.words[5], 10U, 0));
+               dsd_secret_format_hex(key_text, sizeof key_text, opts->show_keys, key.words[1], 10U, 0));
         attroff(COLOR_PAIR(1));
         attron(COLOR_PAIR(3));
     }

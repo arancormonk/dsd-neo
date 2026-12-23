@@ -533,6 +533,13 @@ test_hytera_basic_key_output_uses_segment_count(void) {
 
     assert(capture_hytera_basic_key_output(1U, 4U, out, sizeof(out)) == 0);
     assert(strstr(out, "0000000123456789 ABCDEF0123456789 1111111111111111 2222222222222222") != NULL);
+
+    // Three segments are another protocol's 192-bit key in the same words: the voice is not keyed with it, and no key
+    // is printed for the call.
+    for (unsigned int slot = 0U; slot < 2U; slot++) {
+        assert(capture_hytera_basic_key_output(slot, 3U, out, sizeof(out)) == 0);
+        assert(strstr(out, "Key ") == NULL && strstr(out, "0123456789") == NULL);
+    }
 }
 
 // Issue #657: a verified Kirisun LC sets its slot's late-entry mode for the call and leaves the user's setting (it
@@ -1217,6 +1224,7 @@ test_signalling_cleared_by_a_replaced_keystream(void) {
         }
         assert(anytone_bp_key_load_checked(state, "1234", 0) == DSD_KEY_LOAD_OK);
         assert(state->straight_ks == 0 && state->any_bp == 1);
+        assert(*so == 0U && *algid == 0); // the replacement itself brings neither back
         irr = 0;
         dmr_flco(opts, state, bits, 1U, &irr, 3U);
         assert(*so == 0x40U && *algid == 0);

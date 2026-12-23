@@ -4366,9 +4366,8 @@ text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is re
   where its place in the superframe puts it (`-A` and `-S` too). For a call whose checked LC carries the Kenwood
   scrambler signature (PF set, FID 0x20, privacy bit set), the call state marks the call encrypted and, once the
   decoder's live privacy bit for the slot has cleared, decryptable; history, events and exports carry their encrypted
-  flag for it. Decoding itself is unchanged. Limits: under `-F` a header repeat accepted only as RAS after a checked
-  Kenwood header can return the call record to clear, and the Qt app's key details for such a call (key ID shown as 0;
-  after a missed terminator with the keyloader on, "No usable key material") are tracked in #995.
+  flag for it. Limit: under `-F` a header repeat accepted only as RAS after a checked Kenwood header can return the
+  call record to clear.
 - Anytone 16‑bit BP (hex): `-A <hex>`, a hex value from 0 to FFFF (an optional `0x`, leading zeros allowed); a longer
   value is refused, not cut to its low 16 bits
 - Generic keystream (length:hexbytes, optional frame align): `-S <bits:hex[:offset[:step]]>` (e.g., `-S 49:123456789ABC80`, `-S 168:<hex>:0:49`).
@@ -4383,8 +4382,8 @@ text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is re
   the same, and a refused value leaves the key in force as it was. For `-S` on P25 Phase 2 or clear dPMR, where `-9`
   and `-A` do nothing, give `-S` last. Limit: a live load that replaces `-9` or `-S` during a call does not bring back
   what that key had cleared for the call (the encrypted flag; for `-S` the ALG ID too), so the rest of that call can be
-  heard garbled where it would otherwise be muted, until its own signalling says it again: the flag at the next
-  encrypted voice LC after `-S`, or the second in a row after `-9`; the ALG ID at the next PI header or call
+  heard garbled where it would otherwise be muted, until its own signalling says it again: the flag usually within one
+  or two encrypted voice LCs, while the ALG ID can wait for a PI header or the next call
 - For Vertex Std voice ALG `0x07`, prefer `--dmr-vertex-ks-csv` for repeatable key->keystream mapping. Use `-S` for
   one-off manual keystream experiments.
 - M17 stream scrambler: `--m17-scrambler-key <hex>` accepts a nonzero seed of 2, 4 or 6 hex digits (8/16/24 bit).

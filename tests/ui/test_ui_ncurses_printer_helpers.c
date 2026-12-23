@@ -3704,6 +3704,45 @@ test_slot_row_shows_its_own_calls_key(void) {
     assert(rc == 0);
 }
 
+/* An encrypted Hytera call's slot row shows the key its voice is keyed with, by the vocoder's rule: an all-zero key is
+   one, and a 192-bit key of another protocol, in the same words, is none. */
+static void
+test_slot_row_hytera_key_follows_the_vocoder(void) {
+    static dsd_opts opts;
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    opts.show_keys = 1;
+    int rc = 0;
+    for (int slot = 0; slot < 2; slot++) {
+        dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+        assert(state != NULL);
+        open_dmr_basic_privacy_call(state, (uint8_t)slot, 123U);
+        state->dmr_fid = state->dmr_fidR = 0x68U;
+        ui_slot_view view = ui_build_slot_view(&opts, state, slot);
+
+        state->K1 = state->H = 0x1234567890ULL;
+        state->hytera_key_segments = 1U;
+        reset_printw_capture();
+        ui_render_slot_basic_privacy(&opts, state, &view);
+        rc |= capture_check("a 40-bit key is shown", "Hytera BP Key: 1234567890", 1);
+
+        state->K1 = state->H = 0ULL;
+        reset_printw_capture();
+        ui_render_slot_basic_privacy(&opts, state, &view);
+        rc |= capture_check("an all-zero key is shown", "Hytera BP Key: 0000000000", 1);
+
+        state->K1 = state->H = 0x1111111111111111ULL;
+        state->K2 = 0x2222222222222222ULL;
+        state->K3 = 0x3333333333333333ULL;
+        state->hytera_key_segments = 3U;
+        reset_printw_capture();
+        ui_render_slot_basic_privacy(&opts, state, &view);
+        rc |= capture_check("a 192-bit key is not", "Hytera", 0);
+        dsd_state_ext_free_all(state);
+        free(state);
+    }
+    assert(rc == 0);
+}
+
 static void
 test_hytera_key_format_helper(void) {
     static dsd_state state;
@@ -6455,6 +6494,7 @@ main(void) {
     test_history_and_sort_helpers();
     test_history_color_pair_policy();
     test_history_viewport_helpers();
+    test_slot_row_hytera_key_follows_the_vocoder();
     test_hytera_key_format_helper();
     test_loaded_scalar_key_status();
     test_slot_row_shows_its_own_calls_key();

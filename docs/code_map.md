@@ -15576,18 +15576,19 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   flags and `straight_*`, wipes both bit arrays whole and zeroes both counters, so a load leaves what it leaves on a
   fresh state and a refusal changes nothing. `dmr_static_ks_mode()` tells which key is in force and
   `dmr_static_ks_mode_name()` what a message calls it. A take-over does not restore the privacy bit `-9` or `-S`
-  cleared for a call in progress, nor the ALG ID `-S` cleared: the call's own signalling brings them back (the bit at
-  the next encrypted voice LC after `-S`, which left the slot's encrypted classification standing, or at the second
-  consecutive one after `-9`, under which the classification is clear; the ALG ID at a new checked PI or the next call,
-  since a single-burst identifier names no cipher over a checked PI's). Restoring them would take a copy per slot kept
-  right through every call boundary. The TYT Basic key (`-2`) has a field of its own, `tyt_bp_key`, armed by `tyt_bp` and written by
-  `dsd_cli_install_tyt_bp()` alone: it was kept in `H`, the Hytera key's first word, where a key file's unload at the
-  first no-carrier pass (`no_carrier_unload_keys_if_needed()`), `-H`, a key set or a live key replaced it while
+  cleared for a call in progress, nor the ALG ID `-S` cleared: the call's own signalling brings them back. The bit
+  returns as `dmr_enc_class_observe()` takes the call's next encrypted voice LCs: at the first after `-S`, which left the
+  slot's encrypted classification standing; after `-9` at the first header, or at the first embedded LC over a tentative
+  clear classification and the second in a row over an established one. The ALG ID returns at the next checked PI, at a
+  single-burst identifier where no checked PI had named the call's cipher (it names none over a PI's), or with the next
+  call. Restoring them would take a copy per slot kept right through every call boundary. The TYT Basic key (`-2`) has a
+  field of its own, `tyt_bp_key`, armed by `tyt_bp` and written by `dsd_cli_install_tyt_bp()` alone: it was kept in
+  `H`, the Hytera key's first word, where a key file's unload at the first no-carrier pass (`no_carrier_unload_keys_if_needed()`), `-H`, a key set or a live key replaced it while
   `tyt_bp` stayed on. It is no working key of the talkgroup autoload's either, so `-2` leaves the autoload's hold alone.
   The terminal's TYT row follows `tyt_bp`, and its Hytera row and menu label the Hytera key's recorded width alone
   (`ui_dmr_key_hytera_segment_count()`, as `dsd_key_hytera_words_present()` judges it for the vocoder too: an all-zero
   key is a key, and three segments are another protocol's 192-bit key, M17 AES-192 or TDEA, which shares `K1`..`K3`,
-  no Hytera one).
+  no Hytera one). The LC line and the slot row, which show the key a call is keyed with, go by the same rule.
   One decoder session per process.
   Tests: `VENDOR_KEY_GRAMMAR`, `PC4_TYT`, `RC2_RETEVIS`, `RC2_ALLOC_SEAM` (the RC2 allocation made to fail through a
   `DSD_NEO_TEST_HOOKS` seam), `CORE_STRAIGHT_KEYSTREAM_VALIDATION`, `HEADERS_PUBLIC_CRYPTO_VENDOR_*`, and

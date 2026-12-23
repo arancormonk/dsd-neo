@@ -186,7 +186,7 @@ dmr_flco_call_key_of(const dmr_flco_ctx* ctx, dmr_flco_call_key* key) {
 
 static unsigned int
 dmr_flco_hytera_key_segment_count(const dmr_flco_call_key* key) {
-    const int hytera_present = key->flags[1] != 0U || key->words[1] != 0ULL;
+    const int hytera_present = dsd_key_hytera_words_present(key->words[1], key->flags[1]);
     if (!hytera_present && key->words[2] == 0ULL && key->words[3] == 0ULL && key->words[4] == 0ULL) {
         return 0U;
     }
@@ -2068,7 +2068,7 @@ dmr_flco_print_dmr_basic_keys(const dmr_flco_ctx* ctx, const dmr_flco_call_key* 
 
 static void
 dmr_flco_print_hytera_basic_key(const dmr_flco_ctx* ctx, const dmr_flco_call_key* key) {
-    if ((key->flags[1] != 0U || key->words[1] != 0ULL) && ctx->fid == 0x68) {
+    if (dsd_key_hytera_words_present(key->words[1], key->flags[1]) && ctx->fid == 0x68) {
         const unsigned int segment_count = dmr_flco_hytera_key_segment_count(key);
         if (segment_count >= 2U) {
             DSD_FPRINTF(stderr, "\n ");

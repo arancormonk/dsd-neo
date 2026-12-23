@@ -398,6 +398,7 @@ replaced_scrambler_key_waits_for_the_calls_lcs(void) {
 
     assert(anytone_bp_key_load_checked(state, "1234", 0) == DSD_KEY_LOAD_OK);
     assert(state->ken_sc == 0 && state->any_bp == 1);
+    assert(state->dmr_so == 0x00U); // the replacement itself does not bring the bit back
     run_lc(opts, state, 1U, 0x20U, 0x40U, 1U, 0U, LC_EMBEDDED);
     assert(state->dmr_so == 0x00U);
     uint8_t alias[80];
