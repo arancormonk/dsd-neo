@@ -1182,42 +1182,53 @@ test_kirisun_lc_arms_sb_handling(void) {
     }
 }
 
-/* Issue #991: -S clears a call's ALG ID on every frame. Replaced by -A during a call whose checked PI named the cipher,
-   the ID stays cleared: the call's single-burst identifier, which has no CRC, does not name a cipher over a PI's, the
-   same one included. A new checked PI does. */
+/* Issue #991: -S clears the live privacy bit and ALG ID on every frame. Replaced by -A during a call, the bit comes back
+   with the call's next encrypted voice LC (the slot's encrypted classification stood all along); the ALG ID, in a call
+   whose checked PI named the cipher, stays cleared: the call's single-burst identifier, which has no CRC, names no
+   cipher over a PI's, the same one included. A new checked PI does. */
 static void
-test_alg_cleared_by_a_replaced_keystream_waits_for_a_pi(void) {
+test_signalling_cleared_by_a_replaced_keystream(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(opts != NULL && state != NULL);
     for (uint8_t slot = 0; slot < 2; slot++) {
-        static dsd_opts opts;
-        static dsd_state state;
-        DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
-        opts.dmr_le = 1;
-        state.currentslot = slot;
-        unsigned int* so = slot == 0 ? &state.dmr_so : &state.dmr_soR;
-        int* algid = slot == 0 ? &state.payload_algid : &state.payload_algidR;
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        opts->dmr_le = 1;
+        state->currentslot = slot;
+        const unsigned int* so = slot == 0 ? &state->dmr_so : &state->dmr_soR;
+        const int* algid = slot == 0 ? &state->payload_algid : &state->payload_algidR;
         uint8_t bits[80];
         uint32_t irr = 0;
         build_regular_flco(bits, 0x00U, 0x00U, 0x40U, 1001U, 2002U);
-        dmr_flco(&opts, &state, bits, 1U, &irr, 1U);
+        dmr_flco(opts, state, bits, 1U, &irr, 1U);
         uint8_t pi[10] = {0x25, 0x10, 0x44, 0x11, 0x22, 0x33, 0x44, 0x00, 0x00, 0x01};
-        dmr_pi(&opts, &state, pi, 1U, 0U);
-        assert(*algid == 0x25 && state.dmr_crypto_pi_verified[slot] == 1U);
+        dmr_pi(opts, state, pi, 1U, 0U);
+        assert(*so == 0x40U && *algid == 0x25 && state->dmr_crypto_pi_verified[slot] == 1U);
 
         // What a frame under -S leaves (the vocoder clears both), then -A in its place.
-        assert(straight_mod_xor_key_load_checked(&state, "8:F0", 0, NULL) == DSD_KEY_LOAD_OK);
-        *algid = 0;
-        *so = 0U;
-        assert(anytone_bp_key_load_checked(&state, "1234", 0) == DSD_KEY_LOAD_OK);
-        assert(state.straight_ks == 0 && state.any_bp == 1);
-        *so = 0x40U; // the call's voice LCs said the privacy bit again
-        load_single_burst(&state, slot, 0x225U);
-        dmr_sbrc(&opts, &state, 0);
+        assert(straight_mod_xor_key_load_checked(state, "8:F0", 0, NULL) == DSD_KEY_LOAD_OK);
+        if (slot == 0) {
+            state->payload_algid = 0;
+            state->dmr_so = 0U;
+        } else {
+            state->payload_algidR = 0;
+            state->dmr_soR = 0U;
+        }
+        assert(anytone_bp_key_load_checked(state, "1234", 0) == DSD_KEY_LOAD_OK);
+        assert(state->straight_ks == 0 && state->any_bp == 1);
+        irr = 0;
+        dmr_flco(opts, state, bits, 1U, &irr, 3U);
+        assert(*so == 0x40U && *algid == 0);
+        load_single_burst(state, slot, 0x225U);
+        dmr_sbrc(opts, state, 0);
         assert(*algid == 0);
-        dmr_pi(&opts, &state, pi, 1U, 0U);
+        dmr_pi(opts, state, pi, 1U, 0U);
         assert(*algid == 0x25);
-        dsd_state_ext_free_all(&state);
+        dsd_state_ext_free_all(state);
     }
+    free(state);
+    free(opts);
 }
 
 // Issue #657: the vendor late-entry mode lives with its call. A terminator clears it (an unverified one stashes it and
@@ -4753,7 +4764,7 @@ main(void) {
     test_le_vendor_mode_follows_the_call();
     test_epoch_fork_forgets_the_replaced_calls_crypto_continuity();
     test_kirisun_lc_arms_sb_handling();
-    test_alg_cleared_by_a_replaced_keystream_waits_for_a_pi();
+    test_signalling_cleared_by_a_replaced_keystream();
     test_flco_canonical_crypto_uses_algorithm_aware_keys();
     test_unfollowed_grant_frequency_stays_off_the_voice_call();
     test_followed_voice_channel_frequency_reaches_the_voice_call();

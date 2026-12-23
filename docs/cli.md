@@ -4383,8 +4383,8 @@ text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is re
   the same, and a refused value leaves the key in force as it was. For `-S` on P25 Phase 2 or clear dPMR, where `-9`
   and `-A` do nothing, give `-S` last. Limit: a live load that replaces `-9` or `-S` during a call does not bring back
   what that key had cleared for the call (the encrypted flag; for `-S` the ALG ID too), so the rest of that call can be
-  heard garbled where it would otherwise be muted, until its own signalling says it again: the flag at the second
-  encrypted voice LC in a row, the ALG ID at the next PI header or call
+  heard garbled where it would otherwise be muted, until its own signalling says it again: the flag at the next
+  encrypted voice LC after `-S`, or the second in a row after `-9`; the ALG ID at the next PI header or call
 - For Vertex Std voice ALG `0x07`, prefer `--dmr-vertex-ks-csv` for repeatable key->keystream mapping. Use `-S` for
   one-off manual keystream experiments.
 - M17 stream scrambler: `--m17-scrambler-key <hex>` accepts a nonzero seed of 2, 4 or 6 hex digits (8/16/24 bit).

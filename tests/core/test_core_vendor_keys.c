@@ -730,11 +730,12 @@ test_tyt_bp_beside_other_keys(void) {
         return;
     }
     FILE* fp = dsd_fopen_private(csv, "wb");
+    int written = 0;
     if (fp != NULL) {
-        (void)fputs("keyid,value\n7,1234\n", fp);
-        (void)fclose(fp);
+        written = fputs("keyid,value\n7,1234\n", fp) >= 0;
+        written &= fclose(fp) == 0;
     }
-    check(fp != NULL, "a key file");
+    check(written, "a key file");
 
     const struct {
         const char* args[5];

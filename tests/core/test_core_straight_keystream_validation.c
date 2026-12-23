@@ -234,6 +234,9 @@ test_checked_static_loaders(dsd_state* st) {
                         DSD_STATIC_KS_SHAPE);
     rc |= expect_eq_int("xor checked reason offset",
                         (straight_mod_xor_key_load_checked(st, "8:F0:2x:3", 0, &reason), reason), DSD_STATIC_KS_OFFSET);
+    rc |= expect_eq_int("xor checked valid after a refusal",
+                        straight_mod_xor_key_load_checked(st, "8:F0:2:3", 0, &reason), DSD_KEY_LOAD_OK);
+    rc |= expect_eq_int("xor checked valid clears the reason", reason, DSD_STATIC_KS_OK);
 
     return rc;
 }
