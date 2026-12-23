@@ -21862,6 +21862,63 @@ dsd_neo_add_dmr_synth_test(
     MATCH after_fault
     RECOVER immediate
 )
+# The TACT of a call's first burst A miscorrected to the other slot: the bursts just before it say which slot it is, so
+# the call loses nothing. Superframe 0 was lost, and an encrypted call without late entry was muted whole.
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_FIRST_TACT_CLEAR
+    GEN "-t 6 --alg none --corrupt 1:0:1:flip"
+    MAX_MISSING 6
+    HELD "1:0:1 1:0:2"
+    HELD_FORM bs
+)
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_FIRST_TACT_AES256
+    GEN "-t 6 --alg aes256 --no-le --corrupt 1:0:1:flip"
+    DEC "-H '${_DSD_SYNTH_K256}'"
+    MAX_MISSING 6
+    HELD "1:0:1 1:0:2"
+    HELD_FORM bs
+)
+# The same with slot 2's call one burst behind slot 1's: its PI follows slot 1's burst A.
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_FIRST_TACT_STAGGERED
+    GEN "-t 6 --alg aes256 --no-le --s2 voice --s2-delay 1 --corrupt 1:0:1:flip"
+    DEC "-H '${_DSD_SYNTH_K256}'"
+    MAX_MISSING 6
+)
+# With nothing received before the call the TACT decides, and the loop's own rule forgives one disagreement: with both
+# slots' superframes aligned neither a wrong first TACT nor a wrong second one costs more than the voice gate opening a burst later.
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_COLD_FIRST_TACT
+    GEN "-t 6 --alg none --s2 voice --lead 0 --no-hdr --corrupt 1:0:1:flip"
+    MAX_MISSING 9
+)
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_COLD_SECOND_TACT
+    GEN "-t 6 --alg none --s2 voice --lead 0 --no-hdr --corrupt 2:0:1:flip"
+    MAX_MISSING 9
+)
+# Two miscorrected idles just before a call, in the wrong phase together: a TACT that needed no correction is believed
+# over them. The lead is ten bursts a slot, so the bursts before slot 1's A are its ninth and slot 2's ninth.
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_WRONG_IDLES_CLEAN_TACT
+    GEN "-t 6 --alg none --no-hdr --flip-tact 1:9 --flip-tact 2:9"
+    MAX_MISSING 6
+)
+# A data burst inside the other slot's call, its TACT miscorrected: the loop knows whose burst it is. Slot 2's PI went to
+# slot 1's call, which then decrypted with slot 2's MI, and slot 1's terminator ended slot 2's call.
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_PI_TACT
+    GEN "-t 6 --alg aes256 --no-le --s2 voice --s2-delay 9 --flip-tact 2:pi"
+    DEC "-H '${_DSD_SYNTH_K256}'"
+    MAX_MISSING 6
+)
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_TERMINATOR_TACT
+    GEN "-t 6 --alg aes256 --no-le --s2 voice --s2-delay 9 --flip-tact 1:term"
+    DEC "-H '${_DSD_SYNTH_K256}'"
+    MAX_MISSING 6
+)
 # Symbol-clock offset: the BS frame loop keeps its timing through a 20 s call.
 dsd_neo_add_dmr_synth_test(
     DMR_SYNTH_DRIFT_20PPM

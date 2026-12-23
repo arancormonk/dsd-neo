@@ -2595,6 +2595,17 @@ struct dsd_state {
     /* 1 when the slot's MBC header proved content by its own check (or a RAS signature -F accepts): the scan's
      * activity evidence, noted only once the assembled MBC passes the control PDU gate. */
     uint8_t dmr_mbc_header_proven[2];
+    /* The unbroken run of repeater data bursts the hunt read last (src/protocol/dmr/dmr_slot_run.h): how many alternated
+     * slots one burst apart, the last one's slot and colour code, and where it stood: symbol_clock, symbol_clock_epoch,
+     * carrier_seq, rx_tune_seq and polarity. The voice burst right after it is the other slot's. 0 long: none. */
+    uint64_t dmr_slot_run_clock;
+    uint32_t dmr_slot_run_epoch;
+    uint32_t dmr_slot_run_carrier;
+    uint32_t dmr_slot_run_tune;
+    uint8_t dmr_slot_run_len;
+    uint8_t dmr_slot_run_slot;
+    uint8_t dmr_slot_run_color_code;
+    uint8_t dmr_slot_run_inverted;
     uint8_t dmr_pdu_sf
         [2][24 * 128]; //unified pdu 'superframe' //[slot][byte] -- increased capacity to 127(+1) full rate blocks
     uint8_t cap_plus_csbk_bits[2][12 * 8 * 8]; //CSBK Cap+ FL initial and appended block bit storage, by slot

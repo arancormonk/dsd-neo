@@ -2742,6 +2742,10 @@ a real radio; `tools/replay_ab.sh` on real captures remains the evidence for dec
 | `DMR_SYNTH_AES256_BURST_LOSS`, `DMR_SYNTH_RC4_BURST_LOSS` | One burst lost at slot 1 superframe 10 VC3: every later frame decrypts right, and every frame from the next superframe's first opened burst on is decoded. |
 | `DMR_SYNTH_AES256_LOSS_NO_LE` | The same with every later late-entry MI undecodable, so the MI chain has to survive on its own. |
 | `DMR_SYNTH_SLOT_FLIP` | A TACT miscorrected to the other slot mid-call costs at most the flipped burst: no frame after it is muted or garbled on either slot. |
+| `DMR_SYNTH_FIRST_TACT_CLEAR`, `_AES256`, `_STAGGERED` | The first burst A's TACT miscorrected to the other slot costs the call nothing: the data bursts before it name its slot. |
+| `DMR_SYNTH_COLD_FIRST_TACT`, `DMR_SYNTH_COLD_SECOND_TACT` | With nothing received before two aligned calls, one miscorrected burst A costs no more than the voice gate opening a burst later. |
+| `DMR_SYNTH_WRONG_IDLES_CLEAN_TACT` | Two miscorrected idles before a call do not override its first burst's clean TACT. |
+| `DMR_SYNTH_PI_TACT`, `DMR_SYNTH_TERMINATOR_TACT` | A PI header or terminator inside the other slot's call, its TACT miscorrected, stays its own slot's. |
 | `DMR_SYNTH_DRIFT_20PPM`, `DMR_SYNTH_DRIFT_M20PPM` | A 20 s dual-slot clear call at +/-20 ppm and 25 dB SNR: at least 95% of each slot's frames decoded, fewer than 100 AMBE corrections in all, and no BS loop drop-out before the end. |
 | `DMR_SYNTH_PI_FIRST_SUPERFRAME_LOST` | PI header decoded, first superframe faded out: frames may be muted until the MI is known again, never decrypted with a wrong one. |
 | `DMR_SYNTH_RC4_HELD_PAYLOAD`, `DMR_SYNTH_RC4_MS_HELD_PAYLOAD` (and `_NO_KEY`) | Under `-Z` the bursts held at an encrypted call's start (VC1 and VC2 of the first superframe, BS and MS) print as received, after the PI line with its MI; the frames decoded after them are the plaintext with the key and the ciphertext without it. |

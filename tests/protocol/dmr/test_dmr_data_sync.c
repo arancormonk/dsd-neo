@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "dmr_confidence.h"
+#include "dmr_slot_run.h"
 
 static int g_hamming_ok;
 static int g_golay_ok;
@@ -69,10 +70,19 @@ static int g_boundary_at;
 static int g_interrupt_at;
 static int g_confidence_calls;
 static int g_control_confidence_calls;
+/* The colour code the gate's lock moves to on a burst it takes (another system's fourth burst in a row); -1 for none. */
+static int g_relock_to = -1;
+/* Whether the Hamming stub hands back other bits than it was given, as a correction does; the slot is g_decoded_slot either
+   way. The slot the burst was on when the gate noted its colour code. */
+static int g_hamming_corrects = 1;
+static int g_confidence_slot;
 
 static void
 reset_fixture(void) {
     g_interrupt_at = -1;
+    g_relock_to = -1;
+    g_hamming_corrects = 1;
+    g_confidence_slot = -1;
     g_confidence_calls = 0;
     g_control_confidence_calls = 0;
     g_hamming_ok = 1;
@@ -107,6 +117,10 @@ Hamming_7_4_decode(unsigned char* rx_bits) {
     if (g_hamming_ok == 0) {
         return false;
     }
+    if (!g_hamming_corrects) {
+        assert(rx_bits[1] == g_decoded_slot); /* the fixture's own CACH, read whole, names it */
+        return true;
+    }
     DSD_MEMSET(rx_bits, 0, 7U);
     rx_bits[1] = g_decoded_slot;
     return true;
@@ -130,6 +144,9 @@ Golay_20_8_decode(unsigned char* rx_bits) {
     return true;
 }
 
+/* Slot 2's light when the burst's first live dibit, the rest of its slot type, is read. */
+static char g_slot2light_at_live[8];
+
 int
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
@@ -139,6 +156,9 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     }
     if (g_live_dibit_index == g_interrupt_at && state != NULL) {
         state->input_interrupted = 1;
+    }
+    if (g_live_dibit_index == 0 && state != NULL) {
+        DSD_SNPRINTF(g_slot2light_at_live, sizeof(g_slot2light_at_live), "%s", state->slot2light);
     }
     int index = g_live_dibit_index;
     if (index >= (int)(sizeof(g_live_dibits) / sizeof(g_live_dibits[0]))) {
@@ -259,8 +279,11 @@ dmr_confidence_result
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 dmr_confidence_note_data_burst(const dsd_opts* opts, dsd_state* state, unsigned int color_code) {
     (void)opts;
-    (void)state;
     (void)color_code;
+    g_confidence_slot = state->currentslot;
+    if (g_relock_to >= 0) {
+        state->dmr_confidence_color_code = (uint8_t)g_relock_to;
+    }
     g_confidence_calls++;
     return g_confidence_result;
 }
@@ -1219,6 +1242,171 @@ test_mono_burst_copies_no_call_but_a_headers(void) {
     g_handler_observes = 0;
 }
 
+/* A fixture on the heap, its payload and confidences with it. */
+typedef struct {
+    dsd_opts* opts;
+    dsd_state* state;
+    int payload[90];
+    dsd_dibit_soft_t reliab[90];
+} data_fixture;
+
+static data_fixture*
+new_data_fixture(void) {
+    data_fixture* f = calloc(1, sizeof(*f));
+    assert(f != NULL);
+    f->opts = calloc(1, sizeof(*f->opts));
+    f->state = calloc(1, sizeof(*f->state));
+    assert(f->opts != NULL && f->state != NULL);
+    return f;
+}
+
+static void
+free_data_fixture(data_fixture* f) {
+    free(f->state);
+    free(f->opts);
+    free(f);
+}
+
+/* The burst loop's slot goes over a TACT that needed a correction, for the burst's lights, its slot fields, its evidence and
+   its dispatch. A TACT received whole keeps its slot, whatever the loop counted, and so does a burst of another colour code
+   than the locked one, before the gate notes it (the one that moves the lock is search evidence for its slot). */
+static void
+test_loop_slot_goes_over_a_corrected_tact(void) {
+    enum { CORRECTED, WHOLE, OTHER_SYSTEM, CASES };
+
+    data_fixture* f = new_data_fixture();
+    for (int c = 0; c < CASES; c++) {
+        DSD_MEMSET(f->opts, 0, sizeof(*f->opts));
+        prepare_state(f->state, f->payload, f->reliab);
+        reset_fixture();
+        f->state->dmr_confidence_locked = 1U;
+        f->state->dmr_confidence_color_code = c == OTHER_SYSTEM ? 2U : 5U;
+        g_decoded_slot = 1;
+        g_relock_to = c == OTHER_SYSTEM ? 5 : -1;
+        g_hamming_corrects = c != WHOLE;
+        const int slot = c == CORRECTED ? 0 : 1;
+
+        dmr_data_sync_loop_slot(f->opts, f->state, 0U);
+
+        assert(g_handler_calls == 1 && g_cach_calls == 1);
+        assert(g_confidence_slot == slot && g_handler_slot == slot && f->state->currentslot == slot);
+        assert(strcmp(f->state->slot1light, slot ? " slot1 " : "[slot1]") == 0);
+        assert(strcmp(f->state->slot2light, slot ? "[slot2]" : " slot2 ") == 0);
+        assert(f->state->dmrburstL == (slot ? 0U : 7U) && f->state->dmrburstR == (slot ? 7U : 0U));
+    }
+    free_data_fixture(f);
+}
+
+/* One hunt data burst on @p slot, its read-back ending at @p clock. Its slot lights are set with its sync, before the live
+   rest of its slot type is waited for. */
+static void
+hunt_burst(dsd_opts* opts, dsd_state* state, int payload[90], dsd_dibit_soft_t reliab[90], uint8_t slot,
+           uint64_t clock) {
+    state->dmr_stereo = 0;
+    state->synctype = DSD_SYNC_DMR_BS_DATA_POS;
+    state->dmr_payload_p = payload + 90;
+    state->dmr_soft_p = reliab + 90;
+    state->symbol_clock = clock;
+    g_live_dibit_index = 0;
+    g_decoded_slot = slot;
+    g_slot2light_at_live[0] = '\0';
+    dmr_data_sync(opts, state);
+    assert(strcmp(g_slot2light_at_live, slot ? "[slot2]" : " slot2 ") == 0);
+}
+
+/* The slot the run gives a burst at @p clock whose TACT names @p tact. */
+static uint8_t
+slot_by_run(const dsd_opts* opts, dsd_state* state, uint64_t clock, uint8_t tact) {
+    state->symbol_clock = clock;
+    const dmr_slot_run_place at = dmr_slot_run_here(opts, state);
+    return dmr_slot_run_next(state, &at, tact);
+}
+
+/* The hunt's data bursts make a run while each is the next one, on the other slot, of one reception: two of them give the
+   burst right after them its slot, 144 symbols on within the grid's slips, and any burst further on none. */
+static void
+test_hunt_bursts_run_names_the_next_slot(void) {
+    data_fixture* f = new_data_fixture();
+    DSD_MEMSET(f->opts, 0, sizeof(*f->opts));
+    prepare_state(f->state, f->payload, f->reliab);
+    reset_fixture();
+
+    hunt_burst(f->opts, f->state, f->payload, f->reliab, 1U, 1000U);
+    assert(slot_by_run(f->opts, f->state, 1144U, 1U) == 1U); /* one burst says nothing yet */
+    hunt_burst(f->opts, f->state, f->payload, f->reliab, 0U, 1144U);
+    assert(f->state->dmr_slot_run_len == 2U);
+    assert(slot_by_run(f->opts, f->state, 1288U, 0U) == 1U && slot_by_run(f->opts, f->state, 1288U, 1U) == 1U);
+    assert(slot_by_run(f->opts, f->state, 1288U - 12U, 0U) == 1U
+           && slot_by_run(f->opts, f->state, 1288U + 12U, 0U) == 1U);
+    assert(slot_by_run(f->opts, f->state, 1288U - 13U, 0U) == 0U
+           && slot_by_run(f->opts, f->state, 1288U + 13U, 0U) == 0U);
+    assert(slot_by_run(f->opts, f->state, 1144U + 288U, 0U) == 0U
+           && slot_by_run(f->opts, f->state, 1144U + 432U, 0U) == 0U);
+    assert(slot_by_run(f->opts, f->state, 1000U, 0U) == 0U); /* a clock behind the run's */
+
+    /* Another reception or polarity: the run says nothing. */
+    f->state->symbol_clock_epoch++;
+    assert(slot_by_run(f->opts, f->state, 1288U, 0U) == 0U);
+    f->state->symbol_clock_epoch--;
+    f->state->carrier_seq++;
+    assert(slot_by_run(f->opts, f->state, 1288U, 0U) == 0U);
+    f->state->carrier_seq--;
+    f->state->rx_tune_seq++;
+    assert(slot_by_run(f->opts, f->state, 1288U, 0U) == 0U);
+    f->state->rx_tune_seq--;
+    f->opts->inverted_dmr = 1;
+    assert(slot_by_run(f->opts, f->state, 1288U, 0U) == 0U);
+    f->opts->inverted_dmr = 0;
+    assert(slot_by_run(f->opts, f->state, 1288U, 0U) == 1U);
+    free_data_fixture(f);
+}
+
+/* What starts a run over, and what ends it. */
+static void
+test_hunt_bursts_that_break_the_run(void) {
+    data_fixture* f = new_data_fixture();
+
+    enum { SAME_SLOT, GAP, OTHER_CODE, REJECTED, PENDING, BAD_SLOT_TYPE, CUT, RETUNES, IN_THE_LOOP, CASES };
+
+    static const uint8_t want_len[CASES] = {1U, 1U, 1U, 0U, 0U, 0U, 0U, 3U, 2U};
+    for (int c = 0; c < CASES; c++) {
+        DSD_MEMSET(f->opts, 0, sizeof(*f->opts));
+        prepare_state(f->state, f->payload, f->reliab);
+        reset_fixture();
+        g_decoded_burst = 9; /* idle: pending ones are dispatched, and still count for nothing */
+        hunt_burst(f->opts, f->state, f->payload, f->reliab, 1U, 1000U);
+        hunt_burst(f->opts, f->state, f->payload, f->reliab, 0U, 1144U);
+        assert(f->state->dmr_slot_run_len == 2U);
+
+        uint8_t slot = 1U;
+        uint64_t clock = 1288U;
+        switch (c) {
+            case SAME_SLOT: slot = 0U; break;
+            case GAP: clock = 1144U + 288U; break;
+            case OTHER_CODE: g_decoded_color = 6; break;
+            case REJECTED: g_confidence_result = DMR_CONFIDENCE_REJECT; break;
+            case PENDING: g_confidence_result = DMR_CONFIDENCE_PENDING; break;
+            case BAD_SLOT_TYPE: g_golay_ok = 0; break;
+            case CUT: g_interrupt_at = 20; break;
+            case RETUNES: g_handler_moves_receiver = 1; break;
+            default: break;
+        }
+        if (c == IN_THE_LOOP) {
+            f->state->dmr_stereo = 1;
+            dmr_data_sync(f->opts, f->state);
+        } else {
+            hunt_burst(f->opts, f->state, f->payload, f->reliab, slot, clock);
+        }
+        g_handler_moves_receiver = 0;
+        assert(f->state->dmr_slot_run_len == want_len[c]);
+        if (c == RETUNES) {
+            /* the run stays with the reception it was heard on */
+            assert(slot_by_run(f->opts, f->state, clock + 144U, 1U) == 1U);
+        }
+    }
+    free_data_fixture(f);
+}
+
 int
 main(void) {
     test_data_sync_dispatches_burst_and_reliability();
@@ -1243,6 +1431,9 @@ main(void) {
     test_confidence_pending_and_reject_gate_dispatch();
     test_control_bursts_use_the_control_note();
     test_connect_plus_idle_bursts_clear_tuned_sync_times();
+    test_loop_slot_goes_over_a_corrected_tact();
+    test_hunt_bursts_run_names_the_next_slot();
+    test_hunt_bursts_that_break_the_run();
     DSD_FPRINTF(stdout, "DMR_DATA_SYNC: OK\n");
     return 0;
 }

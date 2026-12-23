@@ -31,6 +31,10 @@ void dmrMSBootstrap(dsd_opts* opts, dsd_state* state);
 void dmrMSData(dsd_opts* opts, dsd_state* state);
 
 void dmr_data_sync(dsd_opts* opts, dsd_state* state);
+/* dmr_data_sync() for a data burst of the two-slot burst loop whose alternation is confirmed: a burst whose own TACT needed
+   a correction is @p slot's (0 or 1), whatever it was corrected to. One of another colour code than the locked one, and
+   any whose TACT was received whole, keeps the slot its TACT names. */
+void dmr_data_sync_loop_slot(dsd_opts* opts, dsd_state* state, uint8_t slot);
 void dmr_data_burst_handler(dsd_opts* opts, dsd_state* state, uint8_t info[196], uint8_t databurst,
                             const uint8_t* reliab98);
 
