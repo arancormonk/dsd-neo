@@ -16005,7 +16005,9 @@ control within the CC grace walks its channel map with the ordinary hunts.
   by an interruption, a carrier boundary or the input's end changes none of the three status fields. In every voice
   layout a voice channel the input's end or a stream change cuts is neither voiced nor counted
   (`ysf_voice_read_cut()`): the reader stands in zeros past the end. The rest of the frame goes on, so a data channel
-  received whole before the cut still decodes. Tests: `YSF_DCH_DECODE`,
+  received whole before the cut still decodes. Decided limit: a `-c` symbol capture records the symbols the reader
+  stands in past the end too, as for every protocol, so a replay of it can voice a last block the live decode skipped.
+  Tests: `YSF_DCH_DECODE`,
   `YSF_MBE_CAPTURE` (a damaged block sounds as the clean one, live and replayed), `DECODE_IQ_YSF_VOICE_ERRORS`.
 - YSF repeater callsigns (`src/protocol/ysf/ysf.c`): CSD2 is the downlink repeater's callsign, then the uplink's
   (Yaesu "Amateur Radio Digital Standards" rev 1.02 Table 4-2; V/D type 2 sends the downlink in frame 2 and the uplink
