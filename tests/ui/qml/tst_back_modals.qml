@@ -205,8 +205,8 @@ Item {
             tap(item("confirmActionButton", sheet));
             tryCompare(sheet, "visible", false);
             compare(callHistory.count, 0, "the log is cleared");
-            wait(50);
-            verify(item("safeArea").activeFocus, "the keyboard is the Back owner's, not the list's");
+            // The list drops the row at its next layout, which waits for a frame.
+            tryVerify(function () { return item("safeArea").activeFocus; }, 5000, "the keyboard is the Back owner's, not the list's");
             keyClick(Qt.Key_Escape);
             tryCompare(app, "currentTab", 0, 1000, "Escape goes back to Listen");
         }
