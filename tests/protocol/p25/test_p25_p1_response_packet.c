@@ -365,6 +365,87 @@ test_retry_blocks_are_not_user_data(void) {
     return rc;
 }
 
+/* Who a response names (BAAA-A 6.5). With X (octet 6 bit 7) = 1 it answers an ordinary packet and has one address, the
+   sender's inbound and the destination's outbound. With X = 0 it answers an Enhanced Addressing packet (6.7): octets 3-5
+   are the destination and 7-9 the responding source, whichever way it goes, and neither is a pad count, a sequence
+   number or an offset. A special source address names no radio (issue #1041); the header line prints it as sent. */
+static int
+test_response_addresses(void) {
+    static const struct {
+        const char* tag;
+        uint8_t header[10];
+        uint32_t source;
+        uint32_t target;
+        const char* text;
+        const char* line;
+    } cases[] = {
+        {"X=1 inbound",
+         {0x03, 0x08, 0x00, 0x01, 0x23, 0x45, 0x80, 0x00, 0x00, 0x00},
+         0x012345,
+         0,
+         " LLID: 74565; ",
+         "\n F: 1; Blocks: 00; Pad: 0; NS: 0; FSNF: 0; Offset: 0; MFID: 00; SRC LLID: 74565;"},
+        {"X=1 outbound",
+         {0x23, 0x08, 0x00, 0x01, 0x23, 0x45, 0x80, 0x00, 0x00, 0x00},
+         0,
+         0x012345,
+         " LLID: 74565; ",
+         "\n F: 1; Blocks: 00; Pad: 0; NS: 0; FSNF: 0; Offset: 0; MFID: 00; DST LLID: 74565;"},
+        {"X=0 inbound",
+         {0x03, 0x08, 0x00, 0x01, 0x23, 0x45, 0x00, 0x06, 0x78, 0x9A},
+         0x06789A,
+         0x012345,
+         " SRC: 424090; DST: 74565; ",
+         "\n X: 0; Blocks: 00; MFID: 00; SRC LLID: 424090; DST LLID: 74565;"},
+        {"X=0 outbound",
+         {0x23, 0x08, 0x00, 0x01, 0x23, 0x45, 0x00, 0x06, 0x78, 0x9A},
+         0x06789A,
+         0x012345,
+         " SRC: 424090; DST: 74565; ",
+         "\n X: 0; Blocks: 00; MFID: 00; SRC LLID: 424090; DST LLID: 74565;"},
+        {"X=0 special source",
+         {0x03, 0x08, 0x00, 0x01, 0x23, 0x45, 0x00, 0xFF, 0xFF, 0xFD},
+         0,
+         0x012345,
+         " DST: 74565; ",
+         "\n X: 0; Blocks: 00; MFID: 00; SRC LLID: 16777213; DST LLID: 74565;"},
+        {"X=0 no source",
+         {0x03, 0x08, 0x00, 0x01, 0x23, 0x45, 0x00, 0x00, 0x00, 0x00},
+         0,
+         0x012345,
+         " DST: 74565; ",
+         "\n X: 0; Blocks: 00; MFID: 00; SRC LLID: 0; DST LLID: 74565;"},
+        /* Type %111 status %101 is octet 1 of SAP 61 (trunking control), which a response has none of. */
+        {"X=1 undefined type",
+         {0x03, 0x7D, 0x00, 0x01, 0x23, 0x45, 0x80, 0x00, 0x00, 0x00},
+         0x012345,
+         0,
+         " LLID: 74565; ",
+         "MFID: 00; SRC LLID: 74565;"},
+    };
+
+    static char out[8192];
+    char text[256];
+    int rc = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const run_options options = {0, 0};
+        uint8_t pdu[PDU_BYTES] = {0};
+        DSD_MEMCPY(pdu, cases[i].header, sizeof(cases[i].header));
+        seal_header(pdu);
+        rc |= receive_packet(pdu, 0, options, out, sizeof(out), text, sizeof(text));
+        rc |= expect_int(cases[i].tag, "notices", g_notices, 1);
+        rc |= expect_int(cases[i].tag, "source", (long)g_notice_source, (long)cases[i].source);
+        rc |= expect_int(cases[i].tag, "target", (long)g_notice_target, (long)cases[i].target);
+        rc |= expect_text(cases[i].tag, g_notice_text, "Data Call Response:", 1);
+        rc |= expect_text(cases[i].tag, g_notice_text, cases[i].text, 1);
+        rc |= expect_text(cases[i].tag, g_notice_text, "16777213", 0);
+        rc |= expect_text(cases[i].tag, g_notice_text, "SRC: 0", 0);
+        rc |= expect_int(cases[i].tag, "text is the notice's", strcmp(text, g_notice_text), 0);
+        rc |= expect_text(cases[i].tag, out, cases[i].line, 1);
+    }
+    return rc;
+}
+
 /* An unconfirmed data packet (format 0x15) decodes its blocks as before: a registration (SAP 32) gives its JSON line
    and its one notice; with a failed packet CRC, only under -F. */
 static int
@@ -399,6 +480,7 @@ main(void) {
     rc |= dsd_test_setenv("DSD_NEO_PDU_JSON", "1", 1) != 0;
     dsd_neo_config_init();
     rc |= test_retry_blocks_are_not_user_data();
+    rc |= test_response_addresses();
     rc |= test_unconfirmed_data_still_decodes();
     return rc;
 }

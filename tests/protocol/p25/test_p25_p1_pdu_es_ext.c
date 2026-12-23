@@ -475,6 +475,7 @@ test_p25_pdu_header_state_updates(void) {
     header[3] = 0x00;
     header[4] = 0x01;
     header[5] = 0x23;
+    header[6] = 0x80; // X = 1: one address (an X = 0 response names two, P25_P1_RESPONSE_PACKET)
     reset_watchdog_counters();
     p25_decode_pdu_header(&opts, &st, header);
     rc |= expect_u32("response does not start voice call", (uint32_t)(dsd_call_state_get(&st, 0U, &call) > 0), 0);
