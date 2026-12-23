@@ -4091,6 +4091,11 @@ m17_pkt_send_data_frame(m17_pkt_ctx* ctx) {
         DSD_FPRINTF(stderr, "%02X", (uint8_t)convert_bits_into_output(&m17_p1[((size_t)i * 8)], 8));
     }
     encodeM17RF(ctx->opts, ctx->state, m17_p4s, 4);
+    /* As the stream encoder does after each frame (m17_str_iter_tail()); ahead of the end's drains, which wait for the
+       output to play. No squelch status: this encoder reads no input. */
+    if (dsd_telemetry_is_active()) {
+        dsd_telemetry_publish_both_and_redraw(ctx->opts, ctx->state);
+    }
 
     if (ctx->eot) {
         DSD_MEMSET(ctx->nil, 0, sizeof(ctx->nil));

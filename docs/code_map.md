@@ -11722,7 +11722,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   the low-pass, and the read records whether any sample was heard (`m17_encoder_input::squelch_heard`). A stream's end
   (`m17_str_end_stream()`, and the packet encoder's) drains a local output after the EOT marker, before its dead air,
   and `m17_str_finalize()` drains again at shutdown, whatever ended the last stream: an asynchronous output drops its
-  oldest samples when full, and the engine closes it without a drain. A stream that ends while keyed (a shutdown, or a
+  oldest samples when full, and the engine closes it without a drain. The packet encoder publishes telemetry after each
+  frame it sends (`m17_pkt_send_data_frame()`), the last one ahead of those drains, as the stream encoder does at each
+  iteration's tail (issue #1093). A stream that ends while keyed (a shutdown, or a
   manual unkey while VOX hears a carrier) resets as the idle path's end does, so the next key-up sends a new LSF; a
   monitored stream (`-8`) ends its call there, so the next one begins its own. The analog_voice and analog_audio sources
   keep IEEE semantics under fast-math, which would fold away their non-finite-sample guards. The published

@@ -39,6 +39,7 @@
 #include <dsd-neo/runtime/m17_udp_hooks.h>
 #include <dsd-neo/runtime/net_audio_input_hooks.h>
 #include <dsd-neo/runtime/signal_search_hooks.h>
+#include <dsd-neo/runtime/telemetry.h>
 #ifdef USE_RADIO
 #include <dsd-neo/runtime/rtl_stream_io_hooks.h>
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
@@ -2638,6 +2639,70 @@ test_packet_encoder_monitors_lsf_with_canonical_viterbi(void) {
     return err;
 }
 
+/* What a frontend's hooks see of the packet encoder: how often it published, and whether the call was on air each
+   time. */
+static int g_pkt_state_publishes;
+static int g_pkt_opts_publishes;
+static int g_pkt_redraws;
+static int g_pkt_active_publishes;
+
+static void
+pkt_publish_state(const dsd_state* state) {
+    dsd_call_snapshot call;
+    g_pkt_state_publishes++;
+    if (dsd_call_state_get(state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
+        && call.kind == DSD_CALL_KIND_DATA) {
+        g_pkt_active_publishes++;
+    }
+}
+
+static void
+pkt_publish_opts(const dsd_opts* opts) {
+    g_pkt_opts_publishes += opts != NULL;
+}
+
+static void
+pkt_request_redraw(void) {
+    g_pkt_redraws++;
+}
+
+/* Issue #1093: the packet encoder publishes once per frame it sends, while its call is open, so a frontend shows the
+   transmission as it goes out and not only the state its end leaves. */
+static int
+test_packet_encoder_publishes_each_frame(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static Event_History_I events[2];
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    DSD_MEMSET(&state, 0, sizeof state);
+    DSD_MEMSET(events, 0, sizeof events);
+    for (uint8_t slot = 0U; slot < 2U; slot++) {
+        init_event_history(&events[slot], 0, 255);
+    }
+    state.event_history_s = events;
+    state.m17_can_en = -1;
+    /* 60 characters, the protocol identifier, the terminator and the CRC: 64 bytes, three 25-byte frames. */
+    DSD_SNPRINTF(state.m17sms, sizeof(state.m17sms), "%s",
+                 "123456789 123456789 123456789 123456789 123456789 123456789 ");
+    g_pkt_state_publishes = 0;
+    g_pkt_opts_publishes = 0;
+    g_pkt_redraws = 0;
+    g_pkt_active_publishes = 0;
+    const dsd_telemetry_hooks hooks = {pkt_publish_state, pkt_publish_opts, pkt_request_redraw};
+    dsd_telemetry_hooks_set(hooks);
+    exitflag = 0;
+    int err = expect_int("packet encoder with a frontend completes", encodeM17PKT(&opts, &state), 0);
+    exitflag = 0;
+    const dsd_telemetry_hooks none = {NULL, NULL, NULL};
+    dsd_telemetry_hooks_set(none);
+    err |= expect_int("packet encoder publishes its state once per frame", g_pkt_state_publishes, 3);
+    err |= expect_int("packet encoder publishes its options once per frame", g_pkt_opts_publishes, 3);
+    err |= expect_int("packet encoder asks for a redraw once per frame", g_pkt_redraws, 3);
+    err |= expect_int("packet encoder's call is open at every publish", g_pkt_active_publishes, 3);
+    dsd_state_ext_free_all(&state);
+    return err;
+}
+
 /* A raw PCM16LE stdin stand-in, a temporary file holding @p count samples, read through the stdin input's one reader as
    `-i -` opens it. Returns the open file (the reader does not own its descriptor), or NULL. */
 static FILE*
@@ -4060,9 +4125,18 @@ __wrap_dsd_audio_drain(dsd_audio_stream* stream) {
 
 // NOLINTEND(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
 
+static void
+note_publish_event(const dsd_state* state) {
+    (void)state;
+    if (g_audio_event_count < (int)sizeof(g_audio_events) - 1) {
+        g_audio_events[g_audio_event_count++] = 'P';
+        g_audio_events[g_audio_event_count] = '\0';
+    }
+}
+
 /* Issue #625: the packet encoder's end drains a local output after its EOT marker, before its dead air, and again
    after the dead air, before it returns: an asynchronous output drops its oldest samples when full, and the engine
-   closes it without a drain. */
+   closes it without a drain. The last frame is published as it is written, before the drains wait (issue #1093). */
 static int
 test_packet_encoder_end_drains_on_a_local_output(void) {
     int err = 0;
@@ -4086,12 +4160,16 @@ test_packet_encoder_end_drains_on_a_local_output(void) {
     g_audio_event_count = 0;
     g_audio_events[0] = '\0';
     g_audio_wrap_on = 1;
+    const dsd_telemetry_hooks hooks = {note_publish_event, NULL, NULL};
+    dsd_telemetry_hooks_set(hooks);
     exitflag = 0;
     (void)encodeM17PKT(&popts, &pstate);
     exitflag = 0;
+    const dsd_telemetry_hooks none = {NULL, NULL, NULL};
+    dsd_telemetry_hooks_set(none);
     g_audio_wrap_on = 0;
     popts.audio_raw_out = NULL;
-    static const char want_tail[] = "WWDZZZZZZZZZZZZZZZZZZZZZZZZZD";
+    static const char want_tail[] = "WPWDZZZZZZZZZZZZZZZZZZZZZZZZZD";
     const size_t len = strlen(g_audio_events);
     const int ok =
         len >= sizeof want_tail - 1U && strcmp(g_audio_events + (len - (sizeof want_tail - 1U)), want_tail) == 0;
@@ -8548,6 +8626,7 @@ main(void) {
     err |= test_local_stream_lsf_publishes_canonical_identity();
     err |= test_monitored_stream_call_follows_tx_lifecycle();
     err |= test_packet_encoder_monitors_lsf_with_canonical_viterbi();
+    err |= test_packet_encoder_publishes_each_frame();
     err |= test_stream_encoder_treats_stdin_eof_as_clean_shutdown();
     err |= test_stream_encoder_reads_stdin_samples();
     err |= test_stream_encoder_drops_audio_queued_before_a_rigctl_retune();
