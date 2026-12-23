@@ -16334,7 +16334,9 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   real-shaped stream through the real frame sync, dibit chain, dispatcher and `processP2()`), `FRAME_SYNC_P25P2_ANCHOR`,
   `DECODE_IQ_P25P2_CC_NOISY` (a noisy replay: SACCH MAC PDUs an exact match loses).
 - Burst kind. `dsd_state::p2_is_lcch` is set for an LCCH's MAC PDU only and cleared when it returns, so an LCCH whose
-  decode failed cannot make the next FACCH or SACCH of the window an LCCH (its CRC-16 path rejected valid bursts).
+  decode failed cannot make the next FACCH or SACCH of the window an LCCH (its CRC-16 path rejected valid bursts). The
+  burst's transport (`dsd_state::p2_mac_scrambled`, 1 for a burst the frame descrambled) is set and cleared the same
+  way around each FACCH and SACCH MAC PDU, for the color code check of a MAC_END_PTT or MAC Release.
   The MAC opcode is no service option: no burst writes it into `dmr_so`/`dmr_soR`, which carry the service options
   voice classification reads. DUID 10 (a scrambled data channel burst, DATCH) is a known burst the decoder does not
   read, not a DUID error, so two of them no longer abort a window before its SACCHs.
@@ -18678,10 +18680,84 @@ Private per-protocol modules worth knowing about:
   talkgroup on the same channel seen only through source-less updates is held back until the updates pause for 2 s or
   one validation tune finds voice, at most 10 s. Each of these falls back to the timers, as before: with `-t 0` the
   hangtime's first update lapses the follow, so no teardown record survives it; a companion whose followed traffic
-  predates a lapse of its conversation still bridges the teardown by its last stop; a companion whose crypto
-  classification expired while the other slot talked leaves its call in the call store, which holds the carrier; a
-  regroup call followed under its clear-key override whose hangtime updates name encryption ends its record. Tests:
+  predates a lapse of its conversation still bridges the teardown by its last stop; a regroup call followed under its
+  clear-key override whose hangtime updates name encryption ends its record. Tests:
   `P25_P2_HANGTIME_TEARDOWN`, `P25_SM_UNIFIED_CORE`, `P25_P1_TDULC`, `P25_LCW_CALL_TERM`.
+- P25 Phase 2 voice-channel signalling the release reads (`p25p2_xcch.c`, `p25p2_vpdu.c`, `p25p2_frame.c`,
+  `p25_trunk_sm.c`).
+  - Another system on the channel (TIA-102.BBAD-A 4.10: scrambling, or the color code an unscrambled MAC PDU names). The
+    frame marks each FACCH and SACCH MAC PDU with its burst's transport (`dsd_state::p2_mac_scrambled`, set for the PDU
+    and cleared after it). An unscrambled MAC_END_PTT (both handlers) or MAC Release whose usable color code
+    (0x001-0xFFE) differs from the carrier's proven one (`p2_cc` while `p2_cc_verified` holds and `p2_cc` is usable;
+    `p2_proven_nac` is not read) does nothing and prints "(other system)" (`p25p2_color_code.h`
+    `p25p2_mac_color_code_foreign()`). An END pair binds to one color code (`p25_sm_closed_tx_t::end_cc`,
+    `p25_sm_slot_ctx_t::facch_end_cc`, handed over by `p25_sm_emit_facch_end_call_cc_at()`): an END naming another
+    usable one than the recorded END starts the teardown count, or main's END-first pair while it can still complete
+    (its identity, within its second, no grant since), anew from its own time. "No grant since" is read by the grant
+    sequence recorded with the pair's first END (`p25_sm_slot_ctx_t::facch_end_grant_seq`, against the counter every
+    accepted grant is numbered from), so a grant at the END's own clock reading counts, and one whose assignment a
+    lockout abandoned since, for main's pair completion too. A checked LCCH dispatches MAC_SIGNAL
+    only, its only PDU: another opcode is printed and ignored and ends its logical channel's multi-fragment assembly. A
+    MAC Release inside a MAC_SIGNAL does nothing.
+  - A MAC_SIGNAL voice user (no voice channel PDU, BBAD-A 2.3) acts only on the slot's open Phase 2 call of its kind and
+    target. One the call store's identity rule takes for that call (`dsd_call_snapshot_contradicted_by()` on the
+    observation a live voice user makes, `p25p2_vpdu_voice_observation()`, and an unchanged receive identity, as
+    `dsd_call_state_observe()` reads it) describes it as a live voice user would; one it takes for another call
+    (another talker, a radio on a telephone call, another reception) only withdraws the talker
+    (`p25_sm_withdraw_call_source()`); anything else is ignored, its service options and classification included.
+  - A MAC Release inside a MAC_ACTIVE leaves its slot closed for the rest of that PDU
+    (`dsd_state::p25_p2_pdu_released_slots`, cleared at each VPDU pass): a later voice user and the PDU's own start
+    reopen nothing. The SACCH MAC_ACTIVE still stamps its slot's MAC activity, which the frame's watchdogs read. A
+    Release that ends a transmission the trunk machine did not follow (its start held for its classification) starts
+    the hangtime countdown when no slot is active and none is running, as the held start does, so the carrier keeps a
+    release deadline once the Release's crypto reset ends the classification.
+  - ESS-B belongs to one transmission (`dsd_state::p25_p2_ess_b_stale`, `DSD_P25P2_ESS_B_*`). MAC_END_PTT (whether or
+    not the trunk machine accepts it), MAC_IDLE, MAC_HANGTIME and a MAC Release empty the slot's collection
+    (`p25p2_ess_b_forget_slot()`), as each 2V does: a 2V with every 4V since lost decodes none of the old fragments and
+    steps the crypto sync as a failed decode does (after a MAC_PTT, the MI it set). A 4V that collects a fragment makes
+    it fresh again, and a MAC_PTT restarts the count, as before. A carrier change (issue #575) leaves it stale, also
+    across a closing PDU on the new carrier: a 2V then decodes and steps nothing until the new carrier's first 4V.
+  - An END's 1 s repeat tail speaks only for the transmission that END ended (`p25_sm_slot_ctx_t::end_tail_open`,
+    cleared by the slot's next accepted voice start).
+  - A crypto classification begun after the slot's last stop holds the carrier
+    (`p25_slot_classification_holds_carrier()`, read by `p25_voice_slot_retains_carrier()`, the teardown's companion
+    check, a MAC Release's companion check through `p25_sm_slot_holds_carrier()`, and the frame's DUID fallback release
+    through `p25_sm_slot_classification_holds_carrier()`); a voice user repeating the slot's recent end starts none.
+    "After" is by event order: the attempt keeps the slot's stop count (`p25_sm_slot_ctx_t::stops`,
+    `attempt_stops`), since a stop and the next classification can share one clock reading, and an attempt begun before
+    the slot's latest stop is never resumed: the next transmission's classification, begun by a grant, a held voice
+    start or its encrypted voice, is an attempt of its own (`p25_slot_crypto_attempt_current()`). For a MAC Release's
+    companion, a grant that never carried voice holds nothing once something ended its wait.
+  - Abandoning a slot's assignment (its expiry, a lockout, a policy reject, a receive rejection) ends the slot's call
+    when it is a P25 call (`p25_call_end_slot_p25()`); another protocol's call there stays.
+  - `channel_release` names the slot a release started on: a lockout, a policy reject, a MAC Release
+    (`p25_sm_release_for_slot()`), and the retry after a failed or deferred return (`p25_sm_ctx_t::forced_release_slot`,
+    taken with the latch and restored with it by a refused preemption).
+  - Documented limits, each falling back to the timers as before. A repeat of the held assignment is matched by
+    frequency and target whatever its phase, since a channel's identifier may change class during a call, and an FDMA
+    repeat renews no wait for voice (the standard's FDMA updates name other traffic). A co-channel broadcast naming our
+    control channel frequency while voice-tuned can replace and verify `p2_cc` (the seed rule of issue #802); our own
+    ENDs are then refused and the call ends with its MAC_IDLE or the sync watchdogs. Only MAC_END_PTT and MAC Release
+    are judged by color code: another system's unscrambled PDU otherwise acts by its type and its other messages, and
+    what a checked burst did before its MAC PDU stays (Signal search and scan evidence, the TDMA mark, an LCCH's
+    validated control, the LCCH timeout release). Until a reference is proven, another system's END or MAC Release acts
+    as before (the pair binding and the LCCH and MAC_SIGNAL rules already apply). A transmission that ended between 2Vs
+    with its closing PDU lost leaves its fragments to the next transmission's first 2V when that one's first 4Vs were
+    lost too, its MAC_PTT received or not; within a superframe fragments are placed by count, and a retransmitted
+    MAC_PTT restarts it. After a carrier change a first 2V with its 4Vs lost steps nothing, a MAC_PTT's MI included
+    (issue #575's rule). The
+    CQPSK mode retry (`p25_sm_tick_try_cqpsk_retry()`) clears the slots' stamps and the teardown record. The
+    wait-for-voice deadline holds for no companion, so a classification that begins on the companion after a
+    reused-carrier grant can be ended by it. An END refused for a classifying slot (its start held under lockout) does
+    not end that classification, whose hold lapses with its grant timeout. A MAC_IDLE ends no wait of a grant that never
+    carried voice (main's rule for an IDLE on a granted slot), so such a companion holds the carrier at a MAC Release
+    until its grant timeout; and such an assignment holds a MAC Release whatever its age, as it holds main's END-first
+    pair, so past its grant timeout the carrier is left by the hang timer or the grant timeout instead. An END the trunk machine refuses as an earlier call's, arriving during a later call on the
+    slot, still empties the later call's ESS-B collection: that superframe's 2V steps the crypto sync instead of
+    decoding its ESS. A release whose return failed or was deferred
+    is retried at the next tick whatever started on the carrier since. Tests: `P25_P2_HANGTIME_TEARDOWN`,
+    `P25_P2_VPDU_CORE`, `P25_P2_ESS_CARRIER`, `P25_P2_ACTIVE_PTT_EPOCH`, `P25_P2_RELIABILITY`, `P25_P2_HARRIS_GPS`,
+    `P25_HEARD_TALKGROUP`.
 - P25 verified talkgroup (issue #903, `src/protocol/p25/p25_heard_tg.{c,h}`). The proof comes from the voice
   channel's own checked message for the transmission, never from a TSBK/MBT grant or the SM's `identity_checked`
   verdicts (an addressless start inherits those from the assignment). Phase 1: an LDU1 group voice-user link control
@@ -18825,8 +18901,8 @@ Private per-protocol modules worth knowing about:
   binding it had. A 0xA0 is segmented by its declared length (so the next message starts after it), but it names an
   identity, in the voice-user pass and in the MAC_ACTIVE parse alike, only when it declares the 16 octets of the one
   layout the decoder knows (or 0, the table's 16) and the segment and the span hold them all; its SUID only when it
-  declares 16. Every other voice identity form is read only when the span holds the whole structure (the MAC_ACTIVE pass parses
-  within the LCCH's span on an LCCH, `p25p2_mac_decode_voice_identity_span()`); such an addressless voice user is
+  declares 16. Every other voice identity form is read only when the span holds the whole structure
+  (`p25p2_mac_decode_voice_identity_span()`; an LCCH dispatches no MAC_ACTIVE); such an addressless voice user is
   `source_nonlocal` to the trunk state machine, so a
   working address the call keeps from an earlier talker loses its verdict. A P25 talker alias is learned only for a
   source the state machine's identity record positively checks under the reception now: every publication of that record

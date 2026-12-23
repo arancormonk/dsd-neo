@@ -28,6 +28,7 @@
 #include <dsd-neo/protocol/p25/p25_frequency.h>
 #include <dsd-neo/protocol/p25/p25_sm_ui.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
+#include <dsd-neo/protocol/p25/p25p1_nid_verdict.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/p25_optional_hooks.h>
@@ -54,8 +55,9 @@ static int do_release_for_slot(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* sta
                                int recover_stale_ctx, int diag_slot);
 static void p25_sm_diagf(dsd_opts* opts, const dsd_state* state, const p25_sm_ctx_t* ctx, const char* event,
                          const char* format, ...) DSD_ATTR_FORMAT(printf, 5, 6);
-static void p25_voice_clear_slot_grant(p25_sm_ctx_t* ctx, dsd_state* state, int slot);
+static void p25_voice_clear_slot_grant(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot);
 static int p25_voice_other_slot_active(const p25_sm_ctx_t* ctx, const dsd_state* state, int other);
+static int p25_slot_classification_holds_carrier(const p25_sm_ctx_t* ctx, const dsd_state* state, int slot);
 static void p25_voice_clear_slot_burst(dsd_state* state, int slot);
 static int p25_voice_slot_epoch_active(const p25_sm_slot_ctx_t* slot_ctx);
 static void p25_voice_release_or_preserve_companion(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot,
@@ -81,6 +83,7 @@ static void p25_call_publish_observation(p25_sm_ctx_t* ctx, const dsd_opts* opts
                                          int new_epoch, int allow_coalesce, int continuous_activity,
                                          p25_call_obs_provenance provenance, double observed_m);
 static void p25_call_end_slot(dsd_opts* opts, dsd_state* state, int slot, double observed_m);
+static void p25_call_end_slot_p25(dsd_opts* opts, dsd_state* state, int slot, double observed_m);
 static void p25_sm_cold_start_clear(p25_sm_ctx_t* ctx);
 #ifdef USE_RADIO
 static int p25_sm_hold_release_for_vc_cqpsk_reacquire(p25_sm_ctx_t* ctx, dsd_opts* opts, const dsd_state* state,
@@ -2670,8 +2673,10 @@ p25_grant_preempt_active_call_if_needed(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_s
     // call for a candidate this grant never acquired. A refused preemption keeps the held call: the latch goes back
     // to what it was, and a later repeat of the candidate retries.
     const int prior_force_release = state->p25_sm_force_release;
+    const int prior_forced_slot = ctx->forced_release_slot;
     if (!do_release(ctx, opts, state, "grant-preempt", 0)) {
         state->p25_sm_force_release = prior_force_release;
+        ctx->forced_release_slot = prior_forced_slot;
         p25_sm_diagf(opts, state, ctx, "grant_preempt_release_refused", "target=%u freq=%ld", route->target_id,
                      route->freq_hz);
         return 0;
@@ -2751,6 +2756,7 @@ p25_grant_clear_one_slot_state(p25_sm_ctx_t* ctx, int slot) {
     ctx->slots[slot].facch_end_m = 0.0;
     ctx->slots[slot].facch_end_tg = 0;
     ctx->slots[slot].facch_end_src = 0;
+    ctx->slots[slot].facch_end_cc = 0;
     ctx->slots[slot].last_enc_suppress_m = 0.0;
 }
 
@@ -2850,6 +2856,31 @@ p25_grant_clear_moved_target_slots(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state*
 // Numbers the grant stamps of every slot from one counter that no re-init or snapshot restore winds back, so a grant
 // never repeats a slot's grant_seq that an IDLE observation captured before it (issue #747).
 static uint32_t g_p25_grant_seq;
+
+/* The slot's crypto classification attempt begins (or begins again) at @p now_m, for the transmission after the slot's
+ * latest stop: a stop and the classification after it can share one clock reading, so the attempt keeps the stop count
+ * it began under (p25_slot_classification_holds_carrier()). */
+static void
+p25_slot_stamp_crypto_attempt(p25_sm_slot_ctx_t* slot_ctx, double now_m) {
+    slot_ctx->crypto_attempt_m = now_m;
+    slot_ctx->attempt_stops = slot_ctx->stops;
+}
+
+/* Whether the slot's crypto classification attempt belongs to its current transmission: begun, and no stop since. An
+ * attempt a stop closed is over even while the crypto state stays pending (a MAC_IDLE whose own grant update kept the
+ * assignment): the next transmission's classification begins one of its own, with its own budget. */
+static int
+p25_slot_crypto_attempt_current(const p25_sm_slot_ctx_t* slot_ctx) {
+    return slot_ctx->crypto_attempt_m > 0.0 && slot_ctx->attempt_stops == slot_ctx->stops;
+}
+
+/* The slot's transmission stopped at @p now_m: stamped, and counted for the order of a classification at the same
+ * reading. */
+static void
+p25_slot_note_stop(p25_sm_slot_ctx_t* slot_ctx, double now_m) {
+    slot_ctx->last_stop_m = now_m;
+    slot_ctx->stops++;
+}
 
 static void
 p25_slot_note_grant(p25_sm_slot_ctx_t* slot_ctx, double now_m) {
@@ -3034,8 +3065,11 @@ p25_grant_begin_crypto_classification(p25_sm_ctx_t* ctx, dsd_state* state, const
     const int force_clear = eval_ctx && eval_ctx->enc_override_clear;
     p25_crypto_begin_voice_call(state, ctx->vc_is_tdma ? DSD_P25_CRYPTO_PHASE2 : DSD_P25_CRYPTO_PHASE1, crypto_slot,
                                 ev->svc_bits, force_clear);
-    ctx->slots[crypto_slot].crypto_attempt_m =
-        state->p25_crypto_state[crypto_slot] == DSD_P25_CRYPTO_ENCRYPTED_PENDING ? now_m : 0.0;
+    if (state->p25_crypto_state[crypto_slot] == DSD_P25_CRYPTO_ENCRYPTED_PENDING) {
+        p25_slot_stamp_crypto_attempt(&ctx->slots[crypto_slot], now_m);
+    } else {
+        ctx->slots[crypto_slot].crypto_attempt_m = 0.0;
+    }
 }
 
 static void
@@ -4420,6 +4454,19 @@ p25_call_end_slot(dsd_opts* opts, dsd_state* state, int slot, double observed_m)
     p25_call_end_slot_ex(opts, state, slot, observed_m, DSD_CALL_END_EXPLICIT);
 }
 
+/* The slot's call ends when it is a P25 call. A slot the machine gives up may meanwhile hold another protocol's call in
+ * the call store, which a P25 teardown must leave open (as the crypto publication does, p25_crypto_publish_canonical()):
+ * dsd_call_state_end_ex() itself ends whatever the slot holds. */
+static void
+p25_call_end_slot_p25(dsd_opts* opts, dsd_state* state, int slot, double observed_m) {
+    dsd_call_snapshot call;
+    if (!state || slot < 0 || slot > 1 || dsd_call_state_get(state, (uint8_t)slot, &call) <= 0
+        || !DSD_SYNC_IS_P25(call.protocol)) {
+        return;
+    }
+    p25_call_end_slot(opts, state, slot, observed_m);
+}
+
 static void
 p25_lockout_note_phase1_epoch(dsd_state* state, int slot) {
     // The post-lockout ESS suppression keys off the epoch the lockout ended.
@@ -4666,7 +4713,10 @@ p25_voice_start_follows_completed_epoch(const p25_sm_slot_ctx_t* slot_ctx) {
 // evidence and is never suppressed.
 static int
 p25_voice_end_repeat_tail_active(const p25_sm_slot_ctx_t* slot_ctx, double now_m) {
-    return slot_ctx && slot_ctx->last_end_m > 0.0 && now_m >= slot_ctx->last_end_m
+    // The tail belongs to the transmission the END ended: a whole later transmission inside its second (its own voice
+    // start, then a close that does not restamp the END) ends it. A flag, not a stamp comparison: an END and the next
+    // MAC_PTT can share one clock reading.
+    return slot_ctx && slot_ctx->end_tail_open && slot_ctx->last_end_m > 0.0 && now_m >= slot_ctx->last_end_m
            && (now_m - slot_ctx->last_end_m) <= P25_POST_END_VOICE_USER_REPEAT_S;
 }
 
@@ -5175,8 +5225,8 @@ p25_voice_start_update_crypto(p25_sm_ctx_t* ctx, dsd_state* state, int slot, int
     const int pending_p1_identity = p25_p1_identity_is_pending(ctx, state, slot);
     if (changes->preserve_crypto_classification && !force_clear) {
         if (state && state->p25_p1_crypto_conflict.active) {
-            if (ctx->slots[slot].crypto_attempt_m <= 0.0) {
-                ctx->slots[slot].crypto_attempt_m = now_m;
+            if (!p25_slot_crypto_attempt_current(&ctx->slots[slot])) {
+                p25_slot_stamp_crypto_attempt(&ctx->slots[slot], now_m);
             }
         } else {
             ctx->slots[slot].crypto_attempt_m = 0.0;
@@ -5354,9 +5404,9 @@ p25_voice_start_commit_identity(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* st
  * untouched (p25_voice_release_or_preserve_companion()). */
 static void
 p25_voice_start_release_rejected(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot, double now_m) {
-    p25_call_end_slot(opts, state, slot, now_m);
+    p25_call_end_slot_p25(opts, state, slot, now_m);
     p25_voice_close_slot_media(ctx, opts, state, slot);
-    p25_voice_clear_slot_grant(ctx, state, slot);
+    p25_voice_clear_slot_grant(ctx, opts, state, slot);
     p25_voice_clear_slot_burst(state, slot);
     p25_voice_release_or_preserve_companion(ctx, opts, state, slot, "policy-reject", "policy_reject_slot_only",
                                             "policy-reject-slot-only");
@@ -5507,6 +5557,7 @@ p25_voice_start_clear_facch_end_tracking(p25_sm_ctx_t* ctx) {
     ctx->slots[0].facch_end_m = ctx->slots[1].facch_end_m = 0.0;
     ctx->slots[0].facch_end_tg = ctx->slots[1].facch_end_tg = 0;
     ctx->slots[0].facch_end_src = ctx->slots[1].facch_end_src = 0;
+    ctx->slots[0].facch_end_cc = ctx->slots[1].facch_end_cc = 0;
 }
 
 static void
@@ -5577,8 +5628,8 @@ p25_voice_start_wait_for_classification(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_s
         // release off while this budget runs, so a call that resolves clear is
         // not torn down mid-classification, and p25_sm_tick_crypto_
         // classification() releases the carrier when the budget lapses.
-        if (ctx->slots[slot].crypto_attempt_m <= 0.0) {
-            ctx->slots[slot].crypto_attempt_m = now_m;
+        if (!p25_slot_crypto_attempt_current(&ctx->slots[slot])) {
+            p25_slot_stamp_crypto_attempt(&ctx->slots[slot], now_m);
         }
     } else if (was_active || identity_pending) {
         p25_sm_note_followed_until(ctx, slot, followed_until_m);
@@ -5703,8 +5754,10 @@ handle_voice_start(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const p2
     if (p25_voice_start_suppress_post_end_repeat(ctx, opts, state, s, ev, why, now_m)) {
         return 1;
     }
-    // The slot's next transmission: the teardown of the one its hangtime closed speaks for it no more.
+    // The slot's next transmission: the teardown of the one its hangtime closed speaks for it no more, and neither does
+    // the repeat tail of an END before it.
     p25_closed_tx_clear(&ctx->slots[s]);
+    ctx->slots[s].end_tail_open = 0U;
     int new_epoch = !ctx->slots[s].voice_active;
     if (!p25_voice_start_apply_event(ctx, opts, state, s, ev, now_m, &new_epoch)) {
         return 0;
@@ -5777,7 +5830,12 @@ p25_voice_slot_retains_carrier(const p25_sm_ctx_t* ctx, const dsd_state* state, 
     if (slot_ctx->voice_active || p25_voice_slot_assignment_pending(slot_ctx)) {
         return 1;
     }
-    return state && state->p25_p2_audio_allowed[slot] ? 1 : 0;
+    if (state && state->p25_p2_audio_allowed[slot]) {
+        return 1;
+    }
+    // A transmission whose voice start waits for its crypto classification (encryption lockout holds the ACTIVE) may
+    // still resolve followable.
+    return p25_slot_classification_holds_carrier(ctx, state, slot);
 }
 
 static int
@@ -5946,6 +6004,7 @@ p25_voice_end_record(p25_sm_slot_ctx_t* slot_ctx, int is_explicit_end, int arm_s
     slot_ctx->last_end_m = now_m;
     slot_ctx->last_end_tg = tg;
     slot_ctx->last_end_src = src;
+    slot_ctx->end_tail_open = 1U;
 }
 
 static void
@@ -6059,7 +6118,7 @@ handle_voice_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot, 
         state->p25_p1_identity_pending = 1;
         state->p25_p1_identity_epoch_started = 0;
     }
-    ctx->slots[s].last_stop_m = now_m;
+    p25_slot_note_stop(&ctx->slots[s], now_m);
     ctx->slots[s].acquire_ended = 1;
     ctx->slots[s].closed_tx = closed;
     // This slot followed traffic right up to now: an observation, not a
@@ -6096,6 +6155,13 @@ handle_voice_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot, 
     return 1;
 }
 
+/* Whether an END naming color code @p observed names another system than the recorded END, which named @p recorded: a
+ * usable color code (0x001-0xFFE) other than that one. An END naming none (0x000, 0xFFF) names no other system. */
+static int
+p25_end_names_another_color_code(int recorded, int observed) {
+    return p25p1_nid_nac_usable(observed) && observed != recorded;
+}
+
 static int
 p25_facch_end_identity_matches(const p25_sm_slot_ctx_t* slot_ctx, const p25_sm_event_t* ev) {
     if (!slot_ctx || !ev || slot_ctx->facch_end_m <= 0.0) {
@@ -6130,17 +6196,12 @@ p25_facch_all_slots_inactive(const p25_sm_ctx_t* ctx, const dsd_state* state) {
     return 1;
 }
 
+/* Whether a grant was accepted after the one numbered @p recorded_seq (g_p25_grant_seq when an END was recorded),
+ * whatever became of its assignment since (abandoned by a lockout, released): by the grant sequence, not the stamps,
+ * since a grant and the END before it can share one clock reading. */
 static int
-p25_facch_has_newer_grant(const p25_sm_ctx_t* ctx, double first_end_m) {
-    if (!ctx || first_end_m <= 0.0) {
-        return 0;
-    }
-    for (int slot = 0; slot < 2; slot++) {
-        if (ctx->slots[slot].grant_active && ctx->slots[slot].last_grant_m > first_end_m) {
-            return 1;
-        }
-    }
-    return 0;
+p25_facch_has_newer_grant(uint32_t recorded_seq) {
+    return (int32_t)(g_p25_grant_seq - recorded_seq) > 0;
 }
 
 // Whether the companion slot carries a transmission that encryption lockout is
@@ -6248,7 +6309,7 @@ p25_facch_companion_holds_carrier(const p25_sm_ctx_t* ctx, const dsd_state* stat
     const p25_sm_slot_ctx_t* other_ctx = &ctx->slots[other];
     const double now_m = dsd_decode_now_mono_s();
     return p25_facch_slot_call_pending(ctx, state, other, now_m) || p25_voice_state_slot_call_live(state, other)
-           || p25_slot_crypto_classification_in_flight(ctx, state, other, now_m, ctx->config.grant_timeout_s)
+           || p25_slot_classification_holds_carrier(ctx, state, other)
            || p25_facch_companion_enc_suppressed(ctx, state, slot, now_m)
            || (other_ctx->grant_active && other_ctx->last_followed_m > 0.0
                && p25_voice_companion_gap_within_hangtime(ctx, state, other, now_m));
@@ -6272,10 +6333,13 @@ p25_facch_teardown_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, cons
     if (counted && elapsed < 0.0) {
         return P25_SM_END_IGNORED;
     }
-    if (!counted || elapsed > 1.0) {
+    // An END naming another system's color code than the counted one is no second END of the same teardown: it is the
+    // first again, so a pair binds to one color code.
+    if (!counted || elapsed > 1.0 || p25_end_names_another_color_code(closed->end_cc, ev->color_code)) {
         closed->ends = 1U;
         closed->end_m = observed_m;
         closed->end_seq = slot_ctx->grant_seq;
+        closed->end_cc = ev->color_code;
         p25_sm_diagf(opts, state, ctx, "teardown_end", "phase=p2 freq=%ld slot=%d tg=%d src=%d", ctx->vc_freq_hz,
                      ev->slot, closed->tg, closed->src);
         return P25_SM_END_IGNORED;
@@ -6296,6 +6360,16 @@ p25_facch_teardown_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, cons
                                                                                   : P25_SM_END_IGNORED;
 }
 
+/* Whether a FACCH END (@p ev, observed at @p observed_m) falls in the slot's recorded END-first pair while that pair can
+ * still complete: its identity matches, it falls within the pair's second, and nothing was granted since (a grant voids
+ * the pair whatever END comes next). */
+static int
+p25_facch_end_in_open_pair(const p25_sm_slot_ctx_t* slot_ctx, const p25_sm_event_t* ev, double observed_m) {
+    const double elapsed = observed_m - slot_ctx->facch_end_m;
+    return slot_ctx->facch_end_m > 0.0 && elapsed >= 0.0 && elapsed <= 1.0
+           && !p25_facch_has_newer_grant(slot_ctx->facch_end_grant_seq) && p25_facch_end_identity_matches(slot_ctx, ev);
+}
+
 static int
 handle_facch_voice_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const p25_sm_event_t* ev) {
     if (!ctx || !ev || ev->slot < 0 || ev->slot > 1) {
@@ -6304,8 +6378,19 @@ handle_facch_voice_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, cons
     p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[ev->slot];
     const double observed_m = ev->observed_m > 0.0 ? ev->observed_m : dsd_decode_now_mono_s();
     const double elapsed = observed_m - slot_ctx->facch_end_m;
-    if (elapsed >= 0.0 && elapsed <= 1.0 && !p25_facch_has_newer_grant(ctx, slot_ctx->facch_end_m)
-        && p25_facch_end_identity_matches(slot_ctx, ev) && p25_facch_all_slots_inactive(ctx, state)) {
+    const int in_open_pair = p25_facch_end_in_open_pair(slot_ctx, ev, observed_m);
+    // Another system's END, which names another usable color code than the pair's first: it starts the pair anew from
+    // its own time instead of completing it. Written here, not through handle_voice_end(), which refuses an END for the
+    // slot the first END closed.
+    if (in_open_pair && p25_end_names_another_color_code(slot_ctx->facch_end_cc, ev->color_code)) {
+        p25_sm_diagf(opts, state, ctx, "facch_end_other_cc", "phase=p2 freq=%ld slot=%d cc=%03X recorded_cc=%03X",
+                     ctx->vc_freq_hz, ev->slot, ev->color_code, slot_ctx->facch_end_cc);
+        slot_ctx->facch_end_m = observed_m;
+        slot_ctx->facch_end_cc = ev->color_code;
+        slot_ctx->facch_end_grant_seq = g_p25_grant_seq;
+        return P25_SM_END_IGNORED;
+    }
+    if (in_open_pair && p25_facch_all_slots_inactive(ctx, state)) {
         if (p25_facch_companion_enc_suppressed(ctx, state, ev->slot, observed_m)) {
             p25_sm_diagf(opts, state, ctx, "facch_double_end_enc_hold", "phase=p2 freq=%ld slot=%d other=%d gap=%.3f",
                          ctx->vc_freq_hz, ev->slot, ev->slot ^ 1,
@@ -6330,6 +6415,8 @@ handle_facch_voice_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, cons
     slot_ctx->facch_end_m = observed_m;
     slot_ctx->facch_end_tg = slot_ctx->last_end_tg;
     slot_ctx->facch_end_src = slot_ctx->last_end_src;
+    slot_ctx->facch_end_cc = ev->color_code;
+    slot_ctx->facch_end_grant_seq = g_p25_grant_seq;
     return P25_SM_END_APPLIED;
 }
 
@@ -6393,10 +6480,14 @@ p25_sm_pending_voice_grant_timeout_start_m(const p25_sm_ctx_t* ctx, const dsd_st
 }
 
 static void
-p25_voice_clear_slot_grant(p25_sm_ctx_t* ctx, dsd_state* state, int slot) {
+p25_voice_clear_slot_grant(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot) {
     if (!ctx || !state || slot < 0 || slot > 1) {
         return;
     }
+    // The assignment is abandoned, so is the slot's call: it would otherwise stay live in the call store until the
+    // carrier's release, where the call view, its history end and the teardown's companion check
+    // (p25_facch_companion_holds_carrier()) read it. A caller that ended it first finds it ended, which leaves it so.
+    p25_call_end_slot_p25(opts, state, slot, dsd_decode_now_mono_s());
     p25_ptt_marker_invalidate(ctx, slot);
     ctx->slots[slot].grant_active = 0;
     ctx->slots[slot].judged_src = 0U;
@@ -6475,7 +6566,7 @@ p25_voice_release_or_preserve_companion(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_s
 
     const int other = slot ^ 1;
     if (!p25_voice_other_slot_active(ctx, state, other)) {
-        do_release(ctx, opts, state, release_reason, 0);
+        do_release_for_slot(ctx, opts, state, release_reason, 0, slot);
         return;
     }
 
@@ -6510,8 +6601,10 @@ handle_cc_sync(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state) {
 }
 
 static int
-p25_crypto_pending_deadline_reused(const p25_sm_event_t* ev, dsd_p25_crypto_state previous, double crypto_attempt_m) {
-    return ev && !ev->crypto_new_epoch && previous == DSD_P25_CRYPTO_ENCRYPTED_PENDING && crypto_attempt_m > 0.0;
+p25_crypto_pending_deadline_reused(const p25_sm_event_t* ev, dsd_p25_crypto_state previous,
+                                   const p25_sm_slot_ctx_t* slot_ctx) {
+    return ev && !ev->crypto_new_epoch && previous == DSD_P25_CRYPTO_ENCRYPTED_PENDING
+           && p25_slot_crypto_attempt_current(slot_ctx);
 }
 
 static void
@@ -6541,12 +6634,12 @@ handle_crypto_pending(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const
     }
 
     ctx->slots[slot].voice_active = 0;
-    if (p25_crypto_pending_deadline_reused(ev, previous, ctx->slots[slot].crypto_attempt_m)) {
+    if (p25_crypto_pending_deadline_reused(ev, previous, &ctx->slots[slot])) {
         return;
     }
 
     const double now_m = dsd_decode_now_mono_s();
-    ctx->slots[slot].crypto_attempt_m = now_m;
+    p25_slot_stamp_crypto_attempt(&ctx->slots[slot], now_m);
     if (opts && opts->trunk_tune_enc_calls == 0) {
         // Pending metadata suppresses voice events under lockout. Discard the
         // preceding clear-voice hangtime so this new deadline owns the wait.
@@ -6668,7 +6761,7 @@ handle_enc(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const p25_sm_eve
         p25_emit_enc_lockout_with_ctx(ctx, opts, state, (uint8_t)slot, target, 0x40, is_group, algid, ev->keyid);
     }
 
-    p25_call_end_slot(opts, state, slot, dsd_decode_now_mono_s());
+    p25_call_end_slot_p25(opts, state, slot, dsd_decode_now_mono_s());
 
     // Gate audio for this slot
     state->p25_p2_audio_allowed[slot] = 0;
@@ -6684,7 +6777,7 @@ handle_enc(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const p25_sm_eve
             ctx, slot, ctx->slots[slot].last_active_m > 0.0 ? ctx->slots[slot].last_active_m : dsd_decode_now_mono_s());
     }
     ctx->slots[slot].voice_active = 0;
-    p25_voice_clear_slot_grant(ctx, state, slot);
+    p25_voice_clear_slot_grant(ctx, opts, state, slot);
     p25_voice_clear_slot_burst(state, slot);
     // The locked-out transmission still occupies this slot on the carrier even
     // though the teardown above erased every assignment and audio trace of it.
@@ -6871,6 +6964,7 @@ p25_sm_clear_manual_selection_calls(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state
     ctx->vc_cqpsk_retry_done = 0;
     DSD_MEMSET(ctx->recent_call_ends, 0, sizeof(ctx->recent_call_ends));
     state->p25_sm_force_release = 0;
+    ctx->forced_release_slot = -1;
     state->trunk_sm_force_release = 0;
     state->p25_sm_posthang_start = 0;
     state->p25_sm_posthang_start_m = 0.0;
@@ -6949,6 +7043,8 @@ p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const ch
     int cc_phase = DSD_P25_CC_PHASE_NONE;
     const int had_force_release = p25_release_take_force_request(state);
     const int failed_stale_probe = ctx && ctx->vc_stale_regrant_probe;
+    // The latch is taken: the slot a failed return recorded for it goes with it.
+    ctx->forced_release_slot = -1;
     const char* safe_reason = reason ? reason : "none";
 
     if (!p25_release_should_return_to_cc(ctx, opts)) {
@@ -6978,6 +7074,8 @@ p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const ch
     // can retry through the same state machine instead of pretending the tuner moved.
     if (!p25_release_return_to_cc_accepted(ctx, opts, state, had_force_release, &tune_start_m, &tune_result,
                                            &tune_request_id, &cc_freq, &cc_phase)) {
+        // The latch the failed return armed retries this release: its channel_release line names this slot.
+        ctx->forced_release_slot = released_slot;
         atomic_store(&g_p25_sm_release_lock, 0);
         return 0;
     }
@@ -7535,6 +7633,7 @@ p25_sm_init_ctx(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state) {
 
     DSD_MEMSET(ctx, 0, sizeof(*ctx));
     ctx->vc_stale_regrant_probe_slot = -1;
+    ctx->forced_release_slot = -1;
     p25_p1_identity_clear(state);
     p25_crypto_clear_phase1_lockout_epoch(state);
     p25_sm_init_timers(ctx, opts);
@@ -7727,9 +7826,10 @@ p25_sm_tick_handle_forced_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* 
         return 0;
     }
     if (ctx->state == P25_SM_TUNED) {
-        do_release(ctx, opts, state, "release-forced", 0);
+        do_release_for_slot(ctx, opts, state, "release-forced", 0, ctx->forced_release_slot);
     } else {
         state->p25_sm_force_release = 0;
+        ctx->forced_release_slot = -1;
     }
     return 1;
 }
@@ -8290,7 +8390,7 @@ p25_sm_tick_try_cqpsk_retry(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state,
     for (int slot = 0; slot < slot_count; slot++) {
         if (ctx->slots[slot].grant_active && !ctx->slots[slot].data_call
             && state->p25_crypto_state[slot] == DSD_P25_CRYPTO_ENCRYPTED_PENDING) {
-            ctx->slots[slot].crypto_attempt_m = now_m;
+            p25_slot_stamp_crypto_attempt(&ctx->slots[slot], now_m);
         }
     }
     ctx->t_voice_m = 0.0;
@@ -8393,6 +8493,20 @@ p25_slot_crypto_classification_in_flight(const p25_sm_ctx_t* ctx, const dsd_stat
     return started_m > 0.0 && now_m >= started_m && (now_m - started_m) < grant_timeout;
 }
 
+/* A slot's crypto classification holds the carrier while it is in flight for a transmission that was not closed since:
+ * its call may still resolve followable. A classification that began before the slot's last stop belongs to a
+ * transmission that ended (a MAC_IDLE that kept the grant closed it), so it holds nothing, in follow mode as under
+ * encryption lockout. */
+static int
+p25_slot_classification_holds_carrier(const p25_sm_ctx_t* ctx, const dsd_state* state, int slot) {
+    if (!ctx || slot < 0 || slot > 1) {
+        return 0;
+    }
+    return p25_slot_crypto_attempt_current(&ctx->slots[slot])
+           && p25_slot_crypto_classification_in_flight(ctx, state, slot, dsd_decode_now_mono_s(),
+                                                       ctx->config.grant_timeout_s);
+}
+
 static int
 p25_sm_block_expired_crypto_slot(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot) {
     if (!ctx->vc_is_tdma && slot == 0 && state->p25_p1_crypto_conflict.active) {
@@ -8408,7 +8522,7 @@ p25_sm_block_expired_crypto_slot(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* s
     p25_crypto_expire_pending(state, slot);
     ctx->slots[slot].voice_active = 0;
     if (ctx->vc_is_tdma) {
-        p25_voice_clear_slot_grant(ctx, state, slot);
+        p25_voice_clear_slot_grant(ctx, opts, state, slot);
     }
     p25_sm_diagf(opts, state, ctx, "crypto_classification_timeout", "slot=%d freq=%ld tg=%d", slot, ctx->vc_freq_hz,
                  ctx->vc_tg);
@@ -8527,7 +8641,7 @@ p25_sm_receive_note_carrier(p25_sm_ctx_t* ctx, const dsd_state* state) {
    retired as an ended call is, so its grant and audio no longer hold the carrier and the hangtime counts from now while
    the other slot carries nothing admitted (issue #637). */
 static int
-p25_sm_receive_slot(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state, int slot, double now_m) {
+p25_sm_receive_slot(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot, double now_m) {
     const dsd_receive_verdict verdict =
         dsd_receive_status(opts, state, ctx->vc_is_tdma ? DSD_SYNC_P25P2_POS : DSD_SYNC_P25P1_POS, slot);
     if (verdict == DSD_RECEIVE_OFF || verdict == DSD_RECEIVE_ALLOWED) {
@@ -8536,7 +8650,7 @@ p25_sm_receive_slot(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state, i
     if (verdict == DSD_RECEIVE_REJECTED && ctx->vc_is_tdma
         && (ctx->slots[slot].grant_active || ctx->slots[slot].voice_active)) {
         p25_sm_note_followed_until(ctx, slot, now_m);
-        p25_voice_clear_slot_grant(ctx, state, slot);
+        p25_voice_clear_slot_grant(ctx, opts, state, slot);
         state->p25_p2_audio_allowed[slot] = 0;
     }
     ctx->slots[slot].voice_active = 0;
@@ -8858,6 +8972,31 @@ p25_sm_checked_call_identity(const dsd_state* state, int slot, int report_protoc
     }
     *out = *published;
     return 1;
+}
+
+int
+p25_sm_slot_holds_carrier(const dsd_state* state, int slot) {
+    const p25_sm_ctx_t* ctx = p25_sm_get_ctx();
+    if (slot < 0 || slot > 1 || ctx->state != P25_SM_TUNED || !ctx->vc_is_tdma) {
+        return 0;
+    }
+    const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
+    /* A grant that never carried voice and whose wait something ended (its own MAC Release, an IDLE) is no call the
+       receiver waits on, as the teardown's companion check rules (p25_facch_slot_call_pending()): only its open gate or
+       a classification begun since still holds the carrier. */
+    if (!slot_ctx->voice_active && slot_ctx->last_start_m <= 0.0 && slot_ctx->acquire_ended) {
+        return (state && state->p25_p2_audio_allowed[slot]) || p25_slot_classification_holds_carrier(ctx, state, slot);
+    }
+    return p25_voice_slot_retains_carrier(ctx, state, slot);
+}
+
+int
+p25_sm_slot_classification_holds_carrier(const dsd_state* state, int slot) {
+    const p25_sm_ctx_t* ctx = p25_sm_get_ctx();
+    if (slot < 0 || slot > 1 || ctx->state != P25_SM_TUNED || !ctx->vc_is_tdma) {
+        return 0;
+    }
+    return p25_slot_classification_holds_carrier(ctx, state, slot);
 }
 
 uint32_t
@@ -9374,10 +9513,16 @@ p25_sm_emit_mac_release(dsd_opts* opts, dsd_state* state, int slot, double obser
     if (ctx->slots[slot].voice_active) {
         p25_sm_note_followed_until(ctx, slot,
                                    ctx->slots[slot].last_active_m > 0.0 ? ctx->slots[slot].last_active_m : ended_m);
+    } else if (!ctx->slots[slot ^ 1].voice_active && p25_sm_hangtime_started_m(ctx) <= 0.0) {
+        // A transmission the SM did not follow (its start held for its crypto classification under lockout): the
+        // Release's crypto reset ends that classification and its budget, and the PDU reopens nothing, so with no slot
+        // active and no countdown running the carrier would keep no release deadline. The countdown starts here, once,
+        // as the held start's does (p25_voice_start_wait_for_classification()).
+        p25_sm_note_followed_until(ctx, slot, ended_m);
     }
     ctx->slots[slot].voice_active = 0;
     ctx->slots[slot].last_active_m = 0.0;
-    ctx->slots[slot].last_stop_m = ended_m;
+    p25_slot_note_stop(&ctx->slots[slot], ended_m);
     ctx->slots[slot].acquire_ended = 1;
     p25_closed_tx_clear(&ctx->slots[slot]);
     if (state) {
@@ -9389,6 +9534,12 @@ p25_sm_emit_mac_release(dsd_opts* opts, dsd_state* state, int slot, double obser
 
 int
 p25_sm_emit_facch_end_call_at(dsd_opts* opts, dsd_state* state, int slot, int tg, int src, double observed_m) {
+    return p25_sm_emit_facch_end_call_cc_at(opts, state, slot, tg, src, 0, observed_m);
+}
+
+int
+p25_sm_emit_facch_end_call_cc_at(dsd_opts* opts, dsd_state* state, int slot, int tg, int src, int color_code,
+                                 double observed_m) {
     if (slot < 0 || slot > 1) {
         return P25_SM_END_IGNORED;
     }
@@ -9397,6 +9548,7 @@ p25_sm_emit_facch_end_call_at(dsd_opts* opts, dsd_state* state, int slot, int tg
         p25_sm_init_ctx(ctx, opts, state);
     }
     p25_sm_event_t ev = p25_sm_ev_facch_end_call_at(slot, tg, src, observed_m);
+    ev.color_code = color_code;
     const int trunk_assignment_active = ctx->state == P25_SM_TUNED;
     const int result = handle_facch_voice_end(ctx, opts, state, &ev);
     if (!trunk_assignment_active && result != P25_SM_END_IGNORED) {
@@ -9496,6 +9648,15 @@ p25_sm_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* 
         ctx = p25_sm_get_ctx();
     }
     do_release(ctx, opts, state, reason ? reason : "explicit-release", 1);
+}
+
+void
+p25_sm_release_for_slot(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason, int slot) {
+    if (!ctx) {
+        ctx = p25_sm_get_ctx();
+    }
+    do_release_for_slot(ctx, opts, state, reason ? reason : "explicit-release", 1,
+                        (slot == 0 || slot == 1) ? slot : -1);
 }
 
 int

@@ -391,11 +391,13 @@ reset_mbe_calls(void) {
     g_out_first_sample = 0;
 }
 
+/* The ESS-B the slot's 4V bursts delivered: written as their collection leaves it, the slot no longer stale. */
 static void
 set_ess_algid(dsd_state* st, int slot, uint8_t algid) {
     for (int i = 0; i < 8; i++) {
         st->ess_b[slot][i] = (algid >> (7 - i)) & 1;
     }
+    st->p25_p2_ess_b_stale[slot] = 0U;
 }
 
 static void
@@ -408,6 +410,7 @@ set_ess_metadata(dsd_state* st, int slot, uint8_t algid, uint16_t keyid, uint64_
     for (int i = 0; i < 64; i++) {
         st->ess_b[slot][i + 32] = (int)((essb_hex2 >> (63 - i)) & 1U);
     }
+    st->p25_p2_ess_b_stale[slot] = 0U;
 }
 
 int

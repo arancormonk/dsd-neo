@@ -488,10 +488,10 @@ test_p2_voice_user_then_traffic_proves_group(void) {
     return rc;
 }
 
-/* A Group Voice Channel User - Abbreviated for @p group, straight into the MAC message dispatch as a MAC_SIGNAL of
- * CRC verdict @p crc_ok (-F lets a failed one through, process_MAC_VPDU_crc()). */
+/* A Group Voice Channel User - Abbreviated for @p group, straight into the MAC message dispatch in a MAC PDU of
+ * @p pdu_type and CRC verdict @p crc_ok (-F lets a failed one through, process_MAC_VPDU_crc()). */
 static void
-p2_signal_voice_user(uint8_t slot, uint32_t group, int crc_ok) {
+p2_injected_voice_user(uint8_t slot, uint32_t group, int crc_ok, p25_mac_pdu_type pdu_type) {
     unsigned long long int mac[24] = {0};
     mac[1] = 0x01;
     mac[3] = (group >> 8) & 0xFFU;
@@ -500,20 +500,23 @@ p2_signal_voice_user(uint8_t slot, uint32_t group, int crc_ok) {
     mac[6] = (TEST_SRC >> 8) & 0xFFU;
     mac[7] = TEST_SRC & 0xFFU;
     g_state.currentslot = slot;
-    process_MAC_VPDU_crc(&g_opts, &g_state, 0, P25_MAC_PDU_SIGNAL, mac, crc_ok);
+    process_MAC_VPDU_crc(&g_opts, &g_state, 0, pdu_type, mac, crc_ok);
 }
 
-/* A voice user from a MAC PDU whose CRC failed publishes the call, but its traffic proves nothing; one that passed
- * does. */
+/* A voice user from a MAC PDU whose CRC failed proves nothing by its traffic, one that passed does. In a MAC_SIGNAL, which
+ * only describes a call the slot has open, a failed one with no call open publishes nothing at all; one in a MAC_ACTIVE
+ * (live voice) publishes the call, and its traffic still proves nothing. */
 static int
 test_p2_failed_crc_voice_user_proves_nothing(void) {
     int rc = 0;
     follow_grant(1, TEST_TG);
-    p2_signal_voice_user(0U, TEST_TG, 0);
+    p2_injected_voice_user(0U, TEST_TG, 0, P25_MAC_PDU_SIGNAL);
+    rc |= expect("P2 failed-CRC MAC_SIGNAL voice user with no call open publishes nothing", !active_on(0U, TEST_TG));
+    p2_injected_voice_user(0U, TEST_TG, 0, P25_MAC_PDU_ACTIVE);
     rc |= expect("P2 failed-CRC voice user publishes the call", active_on(0U, TEST_TG));
     p2_traffic(0U);
     rc |= expect("P2 failed-CRC voice user then traffic proves nothing", not_noted(0U));
-    p2_signal_voice_user(0U, TEST_TG, 1);
+    p2_injected_voice_user(0U, TEST_TG, 1, P25_MAC_PDU_ACTIVE);
     p2_traffic(0U);
     rc |= expect("P2 CRC-passed voice user then traffic proves the group", remembered(0U, TEST_TG));
     return rc;
