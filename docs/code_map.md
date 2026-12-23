@@ -15590,7 +15590,8 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   (`ui_dmr_key_hytera_segment_count()`, as `dsd_key_hytera_words_present()` judges it for the vocoder too: an all-zero
   key is a key, and three segments are another protocol's 192-bit key, M17 AES-192 or TDEA, which shares `K1`..`K3`,
   no Hytera one). The LC line and the slot row, which show the key a call is keyed with, go by the same rule,
-  and show none for a call that signals a key ID unless the key is forced, as the vocoder applies it. Limit:
+  and show none for a call that signals a key ID unless the key is forced, as the vocoder applies it. Limits: a
+  terminator's LC line is printed after the slot's ALG ID and key ID are reset, so it can still show the key;
   `hytera_bp_apply_frame49()` takes the width from the words that are not zero, not the recorded one, so a long key
   whose last word is zero is applied as a shorter one while the displays show the recorded width.
   One decoder session per process.
