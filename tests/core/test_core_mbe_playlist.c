@@ -26,6 +26,7 @@
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/receive_policy.h>
 #include <dsd-neo/runtime/telemetry.h>
+#include <dsd-neo/runtime/udp_audio_hooks.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,31 +58,27 @@ typedef struct {
 
 static seen g_seen[MAX_SEEN];
 static int g_seen_n;
-static int g_pumps;          /* control pump calls */
-static int g_command_at;     /* the pump call whose command publishes on its own; 0: none */
-static int g_stop_at;        /* the pump call that raises Stop; 0: none */
-static int g_stop_in_sleep;  /* the sleep that raises Stop; 0: none */
-static int g_sleeps;         /* the pacer's sleeps */
-static int g_sleep_short;    /* a sleep wakes after 1 ms, as an interrupted one can */
-static uint64_t g_slept_max; /* the longest */
-static uint64_t g_now_ns;    /* the playlist's clock */
-static uint64_t g_frame_ns;  /* what a played frame itself takes */
-static int g_beeps;
-static int g_beeps_at_first; /* alerts sounded when the first frame was published */
+static int g_pumps;           /* control pump calls */
+static int g_command_at;      /* the pump call whose command publishes on its own; 0: none */
+static int g_stop_at;         /* the pump call that raises Stop; 0: none */
+static int g_stop_in_sleep;   /* the sleep that raises Stop; 0: none */
+static int g_sleeps;          /* the pacer's sleeps */
+static int g_sleep_short;     /* a sleep wakes after 1 ms, as an interrupted one can */
+static uint64_t g_slept_max;  /* the longest */
+static uint64_t g_now_ns;     /* the playlist's clock */
+static uint64_t g_frame_ns;   /* what a played frame itself takes */
+static int g_blocks;          /* blocks of audio written out */
+static int g_blocks_at_first; /* those written when the first frame had played */
 
-#if defined(DSD_TEST_BEEPER_WRAP)
-void __wrap_beeper(dsd_opts* opts, dsd_state* state, int lr, int id, int len);
-
-void
-__wrap_beeper(dsd_opts* opts, dsd_state* state, int lr, int id, int len) {
+/* The run's audio, on the UDP output (no socket behind it). */
+static void
+on_udp_audio(const dsd_opts* opts, dsd_state* state, size_t nsam, const void* data) {
     (void)opts;
     (void)state;
-    (void)lr;
-    (void)id;
-    (void)len;
-    g_beeps++;
+    (void)nsam;
+    (void)data;
+    g_blocks++;
 }
-#endif
 
 static int
 expect_ll(const char* tag, long long got, long long want) {
@@ -145,14 +142,13 @@ on_publish(const dsd_state* state) {
     s->identityless = line.identityless;
     DSD_SNPRINTF(s->name, sizeof s->name, "%.63s", line.name);
     DSD_SNPRINTF(s->src_label, sizeof s->src_label, "%.63s", line.src_label);
-    if (g_seen_n == 1) {
-        g_beeps_at_first = g_beeps;
-    }
 }
 
 static void
 on_pump(dsd_opts* opts, dsd_state* state) {
-    g_pumps++;
+    if (g_pumps++ == 0) {
+        g_blocks_at_first = g_blocks;
+    }
     advance(g_frame_ns);
     if (g_pumps == g_command_at) {
         dsd_telemetry_publish_both_and_redraw(opts, state);
@@ -179,8 +175,8 @@ rig_open(rig* r) {
     static short out_buf[100 + (160 * 512)];
     DSD_MEMSET(r, 0, sizeof *r);
     DSD_MEMSET(g_seen, 0, sizeof g_seen);
-    g_seen_n = g_pumps = g_command_at = g_stop_at = g_stop_in_sleep = g_sleeps = g_sleep_short = g_beeps =
-        g_beeps_at_first = 0;
+    g_seen_n = g_pumps = g_command_at = g_stop_at = g_stop_in_sleep = g_sleeps = g_sleep_short = g_blocks = 0;
+    g_blocks_at_first = 0;
     g_slept_max = 0U;
     g_now_ns = K_START_NS;
     g_frame_ns = K_FRAME_NS;
@@ -204,6 +200,7 @@ rig_open(rig* r) {
     r->state->audio_out_buf_p = out_buf + 100;
     dsd_telemetry_hooks_set((dsd_telemetry_hooks){.publish_snapshot = on_publish});
     dsd_runtime_set_control_pump(on_pump);
+    dsd_udp_audio_hooks_set((dsd_udp_audio_hooks){.blast = on_udp_audio});
     dsd_mbe_playlist_test_set_clock((dsd_mbe_playlist_test_clock){test_now_ns, test_sleep_ns});
 }
 
@@ -211,6 +208,7 @@ static void
 rig_close(rig* r) {
     dsd_telemetry_hooks_set((dsd_telemetry_hooks){0});
     dsd_runtime_set_control_pump(NULL);
+    dsd_udp_audio_hooks_set((dsd_udp_audio_hooks){0});
     dsd_mbe_playlist_test_set_clock((dsd_mbe_playlist_test_clock){NULL, NULL});
     if (r->state != NULL) {
         r->state->audio_out_buf = r->own_buf;
@@ -328,6 +326,17 @@ test_status_of_an_encrypted_file(void) {
     return rc;
 }
 
+/* The start alert on, and an export encrypted under a key that is not held: none of its frames is heard, so all the
+   audio written is the alert's. */
+static int
+add_alerting_export(rig* r) {
+    r->opts->audio_out_type = 8;
+    r->opts->audio_out = 1;
+    r->opts->call_alert = 1;
+    r->opts->call_alert_events = DSD_CALL_ALERT_EVENT_VOICE_START;
+    return add_export(r, "a.mbe", K_DMR("66", "55", "true"), "\"encryption_key_id\":7,", K_AMBE_FRAME, 10);
+}
+
 /* Imported names are in the first publication, and the start alert has sounded by then, not after the audio. */
 static int
 test_names_and_alert_come_first(void) {
@@ -337,17 +346,13 @@ test_names_and_alert_come_first(void) {
     dsd_tg_policy_entry row;
     rc |= dsd_tg_policy_make_exact_entry(55U, "A", "TALKGROUP A", DSD_TG_POLICY_SOURCE_IMPORTED, &row);
     rc |= dsd_tg_policy_append_exact(r.state, &row);
-    r.opts->call_alert = 1;
-    r.opts->call_alert_events = DSD_CALL_ALERT_EVENT_VOICE_START;
-    rc |= add_export(&r, "a.mbe", K_DMR("66", "55", "false"), "", K_AMBE_FRAME, 10);
+    rc |= add_alerting_export(&r);
     rc |= expect_ll("names: plays", play(&r), 0);
     for (int i = 0; i < g_seen_n; i++) {
         rc |= expect_text("names: talkgroup", g_seen[i].name, "TALKGROUP A");
     }
-#if defined(DSD_TEST_BEEPER_WRAP)
-    rc |= expect_ll("names: alert before the first frame shows", g_beeps_at_first, 1);
-    rc |= expect_ll("names: one alert", g_beeps, 1);
-#endif
+    rc |= expect_true("names: alert by the first frame", g_blocks_at_first > 0);
+    rc |= expect_ll("names: one alert", g_blocks, g_blocks_at_first);
     rig_close(&r);
     return rc;
 }
@@ -360,14 +365,11 @@ test_no_frontend(void) {
     int rc = 0;
     rig_open(&r);
     dsd_telemetry_hooks_set((dsd_telemetry_hooks){0});
-    r.opts->call_alert = 1;
-    r.opts->call_alert_events = DSD_CALL_ALERT_EVENT_VOICE_START;
-    rc |= add_export(&r, "a.mbe", K_DMR("66", "55", "false"), "", K_AMBE_FRAME, 10);
+    rc |= add_alerting_export(&r);
     rc |= expect_ll("headless: plays", play(&r), 0);
     rc |= expect_ll("headless: publishes nothing", g_seen_n, 0);
-#if defined(DSD_TEST_BEEPER_WRAP)
-    rc |= expect_ll("headless: one alert", g_beeps, 1);
-#endif
+    rc |= expect_true("headless: alert by the first frame", g_blocks_at_first > 0);
+    rc |= expect_ll("headless: one alert", g_blocks, g_blocks_at_first);
     rig_close(&r);
     return rc;
 }

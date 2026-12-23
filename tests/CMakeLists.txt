@@ -12246,6 +12246,7 @@ endif()
 add_executable(
     dsd-neo_test_engine_lifecycle_finalize
     engine/test_engine_lifecycle_finalize.c
+    ${PROJECT_SOURCE_DIR}/src/engine/engine.c
 )
 target_include_directories(
     dsd-neo_test_engine_lifecycle_finalize
@@ -12255,19 +12256,13 @@ target_link_libraries(
     dsd-neo_test_engine_lifecycle_finalize
     PRIVATE dsd-neo_engine dsd-neo_app_control ${LIBS} dsd-neo_test_support
 )
-if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
-    target_compile_definitions(
-        dsd-neo_test_engine_lifecycle_finalize
-        PRIVATE DSD_TEST_AUDIO_END_WRAP=1
-    )
-    target_link_options(
-        dsd-neo_test_engine_lifecycle_finalize
-        PRIVATE
-            "LINKER:--wrap=beeper"
-            "LINKER:--wrap=dsd_drain_audio_output"
-            "LINKER:--wrap=closeAudioOutput"
-    )
-endif()
+# engine.c is built here with its drain and its close of the output renamed to the test's, which note their order.
+target_compile_definitions(
+    dsd-neo_test_engine_lifecycle_finalize
+    PRIVATE
+        dsd_drain_audio_output=engine_end_drain_audio
+        closeAudioOutput=engine_end_close_audio
+)
 add_test(
     NAME ENGINE_LIFECYCLE_FINALIZE
     COMMAND dsd-neo_test_engine_lifecycle_finalize
@@ -13448,16 +13443,6 @@ else()
     target_link_libraries(
         dsd-neo_test_core_mbe_playlist
         PRIVATE ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS} dsd-neo_test_support
-    )
-endif()
-if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
-    target_compile_definitions(
-        dsd-neo_test_core_mbe_playlist
-        PRIVATE DSD_TEST_BEEPER_WRAP=1
-    )
-    target_link_options(
-        dsd-neo_test_core_mbe_playlist
-        PRIVATE "LINKER:--wrap=beeper"
     )
 endif()
 add_test(NAME CORE_MBE_PLAYLIST COMMAND dsd-neo_test_core_mbe_playlist)

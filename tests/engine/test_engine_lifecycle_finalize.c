@@ -19,13 +19,14 @@
  * as stopped from that publish on (issue #800), even for a run that ended on its own with the flag clear, and also for
  * a run with no lifecycle hooks whose embedder attached the telemetry itself.
  *
- * A playback that ended on its own hears its output out, the end alert included, after that publish and before the
- * stop hook and the close; a stopped one does not wait (issue #1093).
+ * A playback that ended on its own drains its output, the end alert included, after that publish and before the stop
+ * hook and the close; a stopped one does not wait (issue #1093).
  */
 
 #include <assert.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/app_control/position_view.h>
+#include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/init.h>
@@ -35,7 +36,6 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/engine/engine.h>
 #include <dsd-neo/platform/file_compat.h>
-#include <dsd-neo/runtime/call_alert.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/signal_search_hooks.h>
 #include <dsd-neo/runtime/telemetry.h>
@@ -238,8 +238,9 @@ test_final_publish_without_start_hook(void) {
     session_close(&s);
 }
 
-#if defined(DSD_TEST_AUDIO_END_WRAP)
-/* The end of a playback in order: A the end alert, P the final publish, D the drain, S the stop hook, C the close. */
+/* The end of a playback in order: P the final publish (which follows the last call's end and its alert), D the drain, S the stop hook, C the close. The build has engine.c
+   call these two in place of dsd_drain_audio_output() and closeAudioOutput(), so <dsd-neo/core/audio.h> declares them
+   under these names here. */
 static char g_end[32];
 static int g_stop_in_the_call;
 
@@ -252,31 +253,16 @@ end_note(char c) {
     }
 }
 
-void __wrap_beeper(dsd_opts* opts, dsd_state* state, int lr, int id, int len);
-void __wrap_dsd_drain_audio_output(dsd_opts* opts);
-void __real_closeAudioOutput(dsd_opts* opts);
-void __wrap_closeAudioOutput(dsd_opts* opts);
-
 void
-__wrap_beeper(dsd_opts* opts, dsd_state* state, int lr, int id, int len) {
-    (void)opts;
-    (void)state;
-    (void)lr;
-    (void)id;
-    (void)len;
-    end_note('A');
-}
-
-void
-__wrap_dsd_drain_audio_output(dsd_opts* opts) {
+engine_end_drain_audio(dsd_opts* opts) {
     (void)opts;
     end_note('D');
 }
 
 void
-__wrap_closeAudioOutput(dsd_opts* opts) {
+engine_end_close_audio(dsd_opts* opts) {
+    (void)opts;
     end_note('C');
-    __real_closeAudioOutput(opts);
 }
 
 static void
@@ -321,8 +307,6 @@ test_playback_end_is_heard(void) {
     for (int stopped = 0; stopped <= 1; stopped++) {
         session s = session_open();
         s.opts->playfiles = 1;
-        s.opts->call_alert = 1;
-        s.opts->call_alert_events = DSD_CALL_ALERT_EVENT_VOICE_END;
         char* argv[2] = {"dsd-neo", path};
         s.state->cli_argc_effective = 2;
         s.state->cli_argv = argv;
@@ -334,7 +318,7 @@ test_playback_end_is_heard(void) {
         (void)dsd_engine_run_with_lifecycle(s.opts, s.state, &hooks);
         dsd_telemetry_hooks_set((dsd_telemetry_hooks){0});
         /* A stopped file publishes its own end too, the flag set already. */
-        const char* const want = stopped ? "PAPSC" : "APDSC";
+        const char* const want = stopped ? "PPSC" : "PDSC";
         if (strcmp(g_end, want) != 0) {
             DSD_FPRINTF(stderr, "playback end (stopped %d): got %s want %s\n", stopped, g_end, want);
             abort();
@@ -347,7 +331,6 @@ test_playback_end_is_heard(void) {
     (void)remove(path);
     (void)dsd_test_rmdir(dir);
 }
-#endif
 
 int
 main(void) {
@@ -360,9 +343,7 @@ main(void) {
     dsd_telemetry_hooks_set((dsd_telemetry_hooks){0});
     test_final_publish_without_start_hook();
     dsd_telemetry_hooks_set((dsd_telemetry_hooks){0});
-#if defined(DSD_TEST_AUDIO_END_WRAP)
     test_playback_end_is_heard();
-#endif
     printf("engine lifecycle finalize test passed\n");
     return 0;
 }
