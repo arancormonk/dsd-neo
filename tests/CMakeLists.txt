@@ -15950,6 +15950,24 @@ target_link_libraries(
 )
 add_test(NAME P25_P1_PDU_ES_EXT COMMAND dsd-neo_test_p25_p1_pdu_es_ext)
 
+# P25 P1 response packets received whole: processMPDU() with the real header and data decoders
+add_executable(
+    dsd-neo_test_p25_p1_response_packet
+    protocol/p25/test_p25_p1_response_packet.c
+)
+target_include_directories(
+    dsd-neo_test_p25_p1_response_packet
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_p25_p1_response_packet
+    PRIVATE dsd-neo_proto_p25 dsd-neo_proto_dmr dsd-neo_test_support
+)
+add_test(
+    NAME P25_P1_RESPONSE_PACKET
+    COMMAND dsd-neo_test_p25_p1_response_packet
+)
+
 # P25 P2 VPDU sequence (PTT->ACTIVE->END across calls)
 add_executable(
     dsd-neo_test_p25_p2_vpdu_sequence

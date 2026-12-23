@@ -4646,7 +4646,8 @@ paths; they are not part of RTL-family digital FSK symbol decode.
 
 Misc
 
-- `DSD_NEO_PDU_JSON=1` — emit P25 PDU JSON to stderr
+- `DSD_NEO_PDU_JSON=1` — emit P25 PDU JSON to stderr, one line per data packet (a response packet carries no user data
+  and gives none)
 - `DSD_NEO_RT_SCHED=1` — enable real‑time thread scheduling (requires privileges)
 - `DSD_NEO_RT_PRIO_USB|DSD_NEO_RT_PRIO_DONGLE|DSD_NEO_RT_PRIO_DEMOD=<1..99>` — per-thread RT priority (only used when `DSD_NEO_RT_SCHED=1`)
 - `DSD_NEO_CPU_USB|DSD_NEO_CPU_DONGLE|DSD_NEO_CPU_DEMOD=<cpu>` — per-thread CPU affinity (only used when `DSD_NEO_RT_SCHED=1`)

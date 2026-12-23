@@ -16347,6 +16347,10 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   opcode 0x5D is the obsolete form and prints as such), and TSBK 0x2E Authentication Command (obsolete in AABC-D, no
   Phase 2 message on 0x6E) prints its target SUID.
   Tests: `P25_TSBK_BRIDGE_BOUNDARY`, `P25_MAC_LENGTHS`, `P25_MAC_SEGMENT`.
+- Phase 1 response packets (PDU format 3, TIA-102.BAAA-A 6.5). The header holds the response's class, type and status
+  where a data packet has its SAP, and the blocks that may follow are selective retry flags, so
+  `p25_mpdu_handle_rate12()` checks their CRC-32 and dumps them under `-Z` but never hands them to
+  `p25_decode_pdu_data()`: the header line and its one notice are all a response gives. Test: `P25_P1_RESPONSE_PACKET`.
 - Unit registrations (`p25_aff_*` in `<dsd-neo/protocol/p25/p25_trunk_sm.h>`, `dsd_state::p25_aff_rid` /
   `p25_aff_assoc`). An accepted Unit Registration Response names the unit's home SUID (WACN, System ID, Source ID) and
   the local address the system assigned it (Source Address, the WUID: TIA-102.AABC-D §2.3.27, §6.2.21); the table is

@@ -72,6 +72,7 @@ enum {
     P25_MPDU_HEADER_BITS = 96,
     P25_MPDU_HEADER_LLR = 196,
     P25_MPDU_TSBK_DIBITS = 98,
+    P25_MPDU_FMT_RESPONSE = 0x03, // TIA-102.BAAA-A 6.5
 };
 
 typedef struct {
@@ -663,8 +664,12 @@ p25_mpdu_handle_rate12(dsd_opts* opts, dsd_state* state, P25MpduContext* ctx) {
         ctx->err[1] = 0;
     }
 
+    /* A response packet's blocks are selective retry flags, never user data, and its header has the response's class,
+       type and status where a data packet has its SAP (TIA-102.BAAA-A 6.5): its header line and notice are all of it.
+       The rate 3/4 path takes format 0x16 only, so no response reaches that one. */
+    const int is_response = ctx->fmt == P25_MPDU_FMT_RESPONSE;
     int crc_invalid = ctx->err[0] != 0 || ctx->err[1] != 0;
-    if ((!crc_invalid || opts->aggressive_framesync == 0) && ctx->blks != 0) {
+    if ((!crc_invalid || opts->aggressive_framesync == 0) && ctx->blks != 0 && !is_response) {
         uint8_t saved_crc_invalid = state->event_crc_invalid[0];
         state->event_crc_invalid[0] |= (uint8_t)crc_invalid;
         p25_decode_pdu_data(opts, state, ctx->mpdu_byte, len);
