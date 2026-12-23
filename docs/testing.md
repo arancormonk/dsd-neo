@@ -5475,6 +5475,27 @@ automatic gain, which warns; `IO_NET_IQ_STREAM` checks a stream's published leve
 (a held warning that ages out on a HOT or a CLIP reading under the digital AGC says nothing, one that ages out on an OK
 reading says "RF level OK"), `UI_NCURSES_PRINTER_HELPERS` and the Monitor and Radio sheet QML tests cover the readers.
 
+### PulseAudio against a stand-in server (issues #1058, #1068)
+
+`PLATFORM_AUDIO_PULSE_PLAYBACK_*` run the PulseAudio backend, its pump thread and
+the real libpulse against `tests/test_support/fake_pulse_server.{c,h}`, a small
+server of the native protocol on a Unix socket. A test sets the sinks and sources
+it has, whether it treats names as PipeWire does (a stream for a name nobody has
+plays on the default device), where it attaches or moves a stream, how much audio
+it takes, and at which request it stops answering, hangs up or refuses. Each case
+is a CTest and a process of its own, so the waits for a bound run at the same time:
+
+```sh
+ctest --preset dev-debug -R PULSE_PLAYBACK -j "$(nproc)" --output-on-failure
+```
+
+`tests/CMakeLists.txt` compiles the backend into the test with shorter bounds
+than it ships with. They stay far below the 30 s after which libpulse gives an
+unanswered request up itself, so a case fails when a bound is gone, and far above
+what an answered request takes on a loaded machine. The test points libpulse at
+its own `client.conf`, cookie and runtime directory: it neither reads the user's
+settings nor starts a sound server.
+
 ### RTL-SDR stall emulation (hardware)
 
 The USB stall recovery and the rtl_tcp reconnect run against fakes in CTest (`IO_RTL_USB_IDENTITY`, `IO_RTL_USB_SWAP`,

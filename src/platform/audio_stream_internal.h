@@ -18,16 +18,13 @@
 #include "audio_output_recovery.h"
 #endif
 
-#if defined(DSD_NEO_AUDIO_BACKEND_PULSE)
-#include <pulse/simple.h>
-typedef pa_simple dsd_audio_backend_handle;
-#elif defined(DSD_NEO_AUDIO_BACKEND_PORTAUDIO)
+#if defined(DSD_NEO_AUDIO_BACKEND_PORTAUDIO)
 #include <portaudio.h>
 typedef PaStream dsd_audio_backend_handle;
 #elif defined(DSD_NEO_AUDIO_BACKEND_AAUDIO)
 #include <aaudio/AAudio.h>
 typedef AAudioStream dsd_audio_backend_handle;
-#else
+#elif !defined(DSD_NEO_AUDIO_BACKEND_PULSE)
 typedef void dsd_audio_backend_handle;
 #endif
 
@@ -139,7 +136,11 @@ audio_input_carry_free(struct audio_input_carry* carry) {
 }
 
 struct dsd_audio_stream {
+#if defined(DSD_NEO_AUDIO_BACKEND_PULSE)
+    struct pulse_playback* handle;
+#else
     dsd_audio_backend_handle* handle;
+#endif
     int is_input;
     int route_registered;
     int channels;
@@ -150,8 +151,9 @@ struct dsd_audio_stream {
        the backend's own fields still holds it. */
     struct audio_input_carry* input_carry;
     /* PulseAudio input streams (NULL elsewhere): the record stream (audio_pulse_record.h), which reads what the client
-       holds without waiting, since an input discard must never wait for the source. Output streams use `handle`
-       (pa_simple), inputs this. In the shared part for the same reason as `input_carry`. */
+       holds without waiting, since an input discard must never wait for the source. Output streams use `handle` (the
+       playback device, audio_pulse_playback.h), inputs this. In the shared part for the same reason as
+       `input_carry`. */
     struct pulse_record* record;
 
     /* Async output pump (playback streams only) */
@@ -182,16 +184,26 @@ struct dsd_audio_stream {
     uint64_t drops;
 
 #if defined(DSD_NEO_AUDIO_BACKEND_PULSE) || defined(DSD_NEO_AUDIO_BACKEND_PORTAUDIO)
-    /* Output device recovery (audio_output_recovery.h): what the stream was opened with, so a device whose write
-     * failed can be reopened behind the same handle. `recovery` is read and written under `mu` in async mode and
-     * belongs to the writing thread in sync mode. `handle` in async mode: PulseAudio's pump owns it after open and
-     * closes and reopens it itself; PortAudio's pump only writes it while the device is up, and while it is down the
-     * writer's thread, which opened it, closes and reopens it (the pump touches no handle until `recovery.down`
-     * clears under `mu`). */
+    /* Output device recovery (audio_output_recovery.h): a device whose write failed is reopened behind the same
+     * stream. `recovery` is read and written under `mu` in async mode and belongs to the writing thread in sync mode;
+     * `recovery.down` alone says the device is down. `handle` in async mode: PulseAudio's pump shuts and opens the
+     * device in it, and the handle itself lasts as long as the stream; PortAudio's pump only writes it while the
+     * device is up, and while it is down the writer's thread, which opened it, closes and reopens it (the pump
+     * touches no handle until `recovery.down` clears under `mu`). */
+    dsd_audio_output_recovery recovery;
+#endif
+
+#if defined(DSD_NEO_AUDIO_BACKEND_PULSE)
+    /* After a drain that ran out of time: the samples the device must take before another is waited for. Guarded as
+     * `recovery` is. */
+    uint64_t undrained_samples;
+#endif
+
+#if defined(DSD_NEO_AUDIO_BACKEND_PORTAUDIO)
+    /* What the stream was opened with, for a reopen (PulseAudio's handle keeps its own). */
     char device_name[512];
     int has_device_name;
     char app_name[64];
-    dsd_audio_output_recovery recovery;
 #endif
 
 #ifdef DSD_NEO_AUDIO_BACKEND_AAUDIO

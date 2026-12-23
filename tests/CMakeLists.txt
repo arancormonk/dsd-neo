@@ -11561,6 +11561,17 @@ if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
     )
 endif()
 
+# A device listing that failed exits 1 (found with issue #1068).
+if(DSD_AUDIO_BACKEND STREQUAL "pulse")
+    add_test(
+        NAME CLI_LIST_DEVICES_FAILURE
+        COMMAND
+            ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli_list_devices_failure" -P
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_list_devices_failure_check.cmake"
+    )
+endif()
+
 # Issue #1023: the errors the terminal UI hid while stderr pointed at the null device (a short run's start failures, an
 # API listener that could not bind) are shown once when it closes. Runs dsd-neo -N on a pseudo-terminal.
 if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
@@ -22735,6 +22746,78 @@ if(DSD_AUDIO_BACKEND STREQUAL "pulse")
         NAME PLATFORM_AUDIO_PULSE_HELPERS
         COMMAND dsd-neo_test_platform_audio_pulse_helpers
     )
+
+    # The backend with the real libpulse against a stand-in server (issues #1058, #1068). It is compiled in with bounds
+    # short enough to test, and long enough for a loaded machine to answer within them. One case per process, so that
+    # the waits run at the same time.
+    add_executable(
+        dsd-neo_test_platform_audio_pulse_playback
+        platform/test_platform_audio_pulse_playback.c
+        test_support/fake_pulse_server.c
+        ${PROJECT_SOURCE_DIR}/src/platform/audio_pulse.c
+        ${PROJECT_SOURCE_DIR}/src/platform/audio_pulse_playback.c
+        ${PROJECT_SOURCE_DIR}/src/platform/audio_pulse_record.c
+    )
+    target_compile_definitions(
+        dsd-neo_test_platform_audio_pulse_playback
+        PRIVATE
+            PULSE_PLAYBACK_OPEN_TIMEOUT_MS=3000U
+            DSD_PULSE_OUTPUT_DRAIN_TIMEOUT_MS=1000U
+            DSD_PULSE_OUTPUT_WRITE_TIMEOUT_MS=1500U
+            DSD_PULSE_ENUM_TIMEOUT_MS=1500U
+    )
+    target_include_directories(
+        dsd-neo_test_platform_audio_pulse_playback
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/platform
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_support
+            ${PULSEAUDIO_INCLUDE_DIRS}
+    )
+    find_package(Threads REQUIRED)
+    target_link_libraries(
+        dsd-neo_test_platform_audio_pulse_playback
+        PRIVATE dsd-neo_test_support dsd-neo_platform Threads::Threads
+    )
+    foreach(
+        _pulse_case
+        IN
+        ITEMS
+            default_follows_the_server
+            named_is_pinned
+            missing_fails
+            open_says_what_failed
+            attached_elsewhere_fails
+            unplugged_while_idle
+            drain_finds_it_gone
+            unplugged_and_back
+            index_reopens_by_name
+            moved_off_reopens
+            open_stalled_at_connect
+            open_stalled_at_client_name
+            open_stalled_at_sink_query
+            open_stalled_at_stream
+            open_bound_covers_every_stage
+            close_ends_a_write
+            close_ends_a_drain_and_a_reopen
+            drain_is_bounded_once
+            drain_behind_a_stuck_write
+            blocking_output_is_bounded
+            slow_blocking_write_goes_on
+            listing_is_bounded
+            listing_that_failed
+            input_name_is_no_index
+    )
+        string(TOUPPER "${_pulse_case}" _pulse_case_upper)
+        add_test(
+            NAME PLATFORM_AUDIO_PULSE_PLAYBACK_${_pulse_case_upper}
+            COMMAND dsd-neo_test_platform_audio_pulse_playback ${_pulse_case}
+        )
+        set_tests_properties(
+            PLATFORM_AUDIO_PULSE_PLAYBACK_${_pulse_case_upper}
+            PROPERTIES TIMEOUT 90
+        )
+    endforeach()
 endif()
 
 add_executable(

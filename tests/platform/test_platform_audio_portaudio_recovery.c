@@ -40,6 +40,7 @@ backend_alloc(size_t bytes) {
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "audio_output_recovery.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/platform/atomic_compat.h"
 #include "dsd-neo/platform/audio.h"

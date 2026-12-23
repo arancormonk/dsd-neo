@@ -2579,21 +2579,49 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     one doubles the wait from 250 ms to 4 s, the wait resets only after a reopened device has taken writes for 2 s,
     and an episode counts as recovered only at a write the device took, never one only queued. A failed async device
     drops its queued audio, `dsd_audio_write()` fails without queueing while it is down, and `dsd_audio_drain()`
-    fails at once. PulseAudio async streams: the pump owns `handle` after open, frees a failed one and reopens from
-    its own thread (waiting interruptibly by stop, answering a drain at once), so the decoder never blocks on a
-    reconnect. PortAudio async streams: the pump marks the device down and touches no handle after that; the writer's
+    fails at once. PulseAudio async streams: the pump alone uses the device after open, shuts a failed one and reopens
+    it from its own thread (waiting interruptibly by stop, answering a drain at once), so the decoder never blocks on a
+    reconnect; `handle` itself (`struct pulse_playback`) lasts as long as the stream, and `recovery.down` says the
+    device is down. PortAudio async streams: the pump marks the device down and touches no handle after that; the writer's
     thread, which opened it, closes and reopens it at the next write that finds a reopen due, since host APIs want a
     stream closed where it was made (WASAPI's COM objects). Blocking streams of both reopen on the writer's thread at
     the next write that finds a reopen due; every failure and retry is timed after the blocking call. `dsd_audio_output_health_get()` reports failures, recoveries,
     whether the device is down and the latest reason; AAudio (which recycles a disconnected device itself) and the null
-    backend report zeros. The reopen finds the device by the name the stream was opened with; PortAudio does not
+    backend report zeros. The reopen finds the device by the name the stream was opened with (PulseAudio: by
+    the name of the sink the first open found, so an index is not looked up again); PortAudio does not
     refresh its device list, so it finds the same device again. PortAudio keeps its streams on an unlocked global
     list, so every open, start, stop, abort, close, initialize and terminate takes one process-wide lifecycle lock
     (the pumps stop and restart a stream to drain it). `PLATFORM_AUDIO_PULSE_HELPERS` drives the Pulse recovery over
-    a fake `pa_simple` and a fake clock, and the Pulse input over a fake record stream (threaded mainloop, context and
+    a fake playback device and a fake clock, and the Pulse input over a fake record stream (threaded mainloop, context and
     `pa_stream`); `PLATFORM_AUDIO_PORTAUDIO_RECOVERY` runs the PortAudio pump thread and locks
     over a fake PortAudio (built wherever `portaudio.h` is found) and checks that every open and close runs on the
     opening thread and that no two overlap
+  - Output device named (issue #1058) and bounded (issue #1068): PulseAudio plays through
+    `src/platform/audio_pulse_playback.c`, the counterpart of `audio_pulse_record.c` on libpulse's threaded mainloop. A
+    named output asks the server for the sink (`pa_context_get_sink_info_by_name()`), since PipeWire plays a stream for
+    a sink nobody has on its default one, pin or no pin; the answer must be the sink of that name or index (PipeWire
+    answers `595abc` with sink 595 and `0` with the default); the stream connects by the sink's name with
+    `PA_STREAM_DONT_MOVE`, must be attached to it (name and index) once ready, and fails if it is moved. The pin goes without
+    `PA_STREAM_ADJUST_LATENCY` (the two are no value of the flags enum), so it asks for the buffer an adjusted stream
+    gets (`pulse_playback_pinned_attr()`): the same latency where the sink grants what is asked, a smaller buffer on one
+    with a fixed latency. With no name, or `@DEFAULT_SINK@`, the stream follows the server's default. PortAudio outputs
+    match the whole name (`find_output_device()`), the first of several that share it; inputs keep partial matching.
+    Bounds: an open 5 s over all its stages; a write of a blocking stream 5 s without the server taking anything (a
+    suspended sink included), then the recovery; the pump's writes none, since `dsd_audio_close()` ends any wait of the
+    pump (`pulse_playback_cancel()`, latched, after `stop` is set and the stream's lock is released) and joins it; a
+    drain 3 s for its caller, which then gives the device up under the stream's lock (the queue dropped, the pump's wait
+    ended by `pulse_playback_interrupt()`), so the pump reopens it; any other failed drain is a device failure too. After
+    one that ran out of time no drain is waited for before the device has taken 2 s of audio (`undrained_samples`), so a
+    stalled server or a suspended sink costs the decoder one wait and not one at every retune
+    (an M17 transmission that ends within those 2 s is not waited for either). A
+    listing 5 s, of the direction asked for only. A pump with nothing played yet looks at its device every 500 ms, so
+    one that went is reopened before there is audio for it. The bounds are per stream (a device switch opens two). Outside them, as for an input: what
+    libpulse does inside `pa_context_new()` and `pa_context_connect()` (X11 settings, starting a daemon). Limits: an
+    index is looked up again by each new open (an unmute, a device switch); a
+    sink is known by its name after the first open, so of two that share one (PulseAudio has no such; WirePlumber renames
+    ALSA duplicates) a reopen can take the other; a WirePlumber smart filter in front of a
+    sink takes its streams, so naming the sink fails and the error names the filter's. `PLATFORM_AUDIO_PULSE_PLAYBACK_*`
+    run the backend and the real libpulse against a stand-in server (`tests/test_support/fake_pulse_server.h`)
   - Thread stop signal: on POSIX `dsd_thread_create()` (the inline macro in C and C++, and `dsd_thread_create_impl()`)
     blocks SIGTSTP in the creator around its `pthread_create()` and puts the creator's mask back, so every thread starts
     with Ctrl+Z blocked and the creator keeps its own; `dsd_thread_block_stop_signal()` sets it on the calling thread
@@ -6127,12 +6155,11 @@ suite runs under this compiler.
   each other stream that was open, kept: one that does not reopen is logged and the needed ones play on. The
   input-policy reopen reads no decoder state, so there an open raw stream (an EDACS session's) stays needed. Limits: a
   backend that refuses a second output stream, or the idle stream's format (PortAudio's JACK host API and an 8 kHz
-  digital stream), fails the switch and the old output plays on; a sink name no device has opens on the default sink
-  under PipeWire (issue #1058); an M17 UDP/IP receiver or stream encoder run under an analog preset finds a digital
+  digital stream), fails the switch and the old output plays on; an M17 UDP/IP receiver or stream encoder run under an analog preset finds a digital
   stream for its voice only when one is open (as before); a same-device config stream that fails and then opens on the
   family switch's ensure plays while the load reports the failure (autosave off); the command waits out a held DMR BS
   carrier or an EDACS analog call, as every audio command does (`k_deferred_commands`); a PulseAudio server that stops
-  answering can hold the decoder in an output open or close (issue #1068). Tests: `CORE_AUDIO_SWITCH_OUTPUT`,
+  answering holds the decoder for the opens' bound, 5 s for each stream. Tests: `CORE_AUDIO_SWITCH_OUTPUT`,
   `APP_COMMAND_QUEUE`, `UI_MENU_SERVICES`, `RUNTIME_CONFIG_APPLY`.
 - Runtime input switch (issue #634, `<dsd-neo/core/audio_input_switch.h>`, `src/core/audio/dsd_audio_input_switch.c`):
   `dsd_audio_switch_input()` replaces the running PCM or symbol input with the one a request names (a WAV or headerless
@@ -15295,7 +15322,7 @@ Notes:
   the same rule. No drop waits for audio: a source that stops delivering (suspended during the retune) ends it at
   once, and every read in it takes only what is already held. PulseAudio (Linux, macOS) records input through its own
   record stream on the threaded-mainloop API (`src/platform/audio_pulse_record.c`: `pa_simple`'s context, latency
-  flag, blocking read, liveness check and hole skip, with the stream in reach; output stays on `pa_simple`), because
+  flag, blocking read, liveness check and hole skip, with the stream in reach; output has its own, `audio_pulse_playback.c`), because
   `pa_simple` hides what its client holds and its read waits for the source with no bound. The drop reads what the
   client holds now (`pulse_record_read_held()`: `pa_stream_peek()` until it hands over nothing, never a wait), at most
   2 s of frames at the stream's rate (exact to one read: the cap is checked before each 32-frame read, so up to 31
@@ -15374,7 +15401,7 @@ Notes:
   enum-range check refuses), a pinned stream's source latency is not sized to the 100 ms fragment: the source keeps the
   latency it runs at. The 100 ms fragment is a request for both: the server may settle on another size
   (`pa_stream_get_buffer_attr()` gives the one in force), and the reads take whatever blocks it sends. PortAudio's
-  `find_device_by_name()` takes the whole name only, without its substring fallback (`Receiver` gone and
+  `find_input_device()` takes the whole name only for it, without its substring fallback (`Receiver` gone and
   `Receiver Monitor` present fails the open), and refuses a name two or more inputs share (two receivers of one model;
   the order PortAudio lists them in is no identity). It matches in the device list PortAudio built at `Pa_Initialize()`:
   a host API that renumbers its devices after a hotplug can hand that name to another device, a documented limit. With
@@ -15385,6 +15412,9 @@ Notes:
   no overflow. An exact open of such a name is only as exact as the alias, a documented limit (it is not refused).
   AAudio (which follows the route Android chooses) and the null backend refuse an `exact_device` input, and the null
   backend an input of any device name but `null` (an output there discards whatever device it names).
+- A PulseAudio input name that starts as a number (blanks, a sign, a digit) must be the attached source's name or index
+  (`pulse_record_check_number_locked()`, `PA_ERR_NOENTITY`): PipeWire takes what `atoi()` reads for an index, so it
+  records source 57 for `57abc` or `+57abc`, and the default one for `0`. Another name nobody has fails on PulseAudio and PipeWire alike.
 - A PulseAudio input open waits at most `PULSE_RECORD_OPEN_TIMEOUT_US` (5 s) for the server, where `pa_simple_new()`
   waited without end: a `pa_context_rttime_new()` timer, armed once `pa_context_connect()` returned, wakes the waits for
   the context, a pinned open's default-source query and the stream (`PA_ERR_TIMEOUT`); a deadline that fired wins over

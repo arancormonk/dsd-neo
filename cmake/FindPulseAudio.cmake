@@ -21,24 +21,17 @@ if(PKG_CONFIG_FOUND)
         libpulse-mainloop-glib>=11.0.0
         QUIET
     )
-    pkg_check_modules(PC_PULSEAUDIO_SIMPLE libpulse-simple>=11.0.0 QUIET)
 endif()
 
 find_path(
     PULSEAUDIO_INCLUDE_DIR
-    NAMES pulse/pulseaudio.h pulse/simple.h
+    NAMES pulse/pulseaudio.h
     PATHS ${PC_PULSEAUDIO_INCLUDEDIR} ${PC_PULSEAUDIO_INCLUDE_DIRS}
 )
 
 find_library(
     PULSEAUDIO_LIBRARY
     NAMES pulse libpulse
-    PATHS ${PC_PULSEAUDIO_LIBDIR} ${PC_PULSEAUDIO_LIBRARY_DIRS}
-)
-
-find_library(
-    PULSEAUDIO_SIMPLE_LIBRARY
-    NAMES pulse-simple libpulse-simple
     PATHS ${PC_PULSEAUDIO_LIBDIR} ${PC_PULSEAUDIO_LIBRARY_DIRS}
 )
 
@@ -75,7 +68,6 @@ find_package_handle_standard_args(
     REQUIRED_VARS
         PULSEAUDIO_LIBRARY
         PULSEAUDIO_MAINLOOP_LIBRARY
-        PULSEAUDIO_SIMPLE_LIBRARY
         PULSEAUDIO_INCLUDE_DIR
     VERSION_VAR PULSEAUDIO_VERSION_STRING
 )
@@ -85,7 +77,6 @@ if(PULSEAUDIO_FOUND)
     set(PULSEAUDIO_LIBRARIES
         ${PULSEAUDIO_LIBRARY}
         ${PULSEAUDIO_MAINLOOP_LIBRARY}
-        ${PULSEAUDIO_SIMPLE_LIBRARY}
     )
     set(PULSEAUDIO_DEFINITIONS -DHAS_PULSEAUDIO=1)
 
@@ -113,5 +104,4 @@ mark_as_advanced(
     PULSEAUDIO_INCLUDE_DIR
     PULSEAUDIO_LIBRARY
     PULSEAUDIO_MAINLOOP_LIBRARY
-    PULSEAUDIO_SIMPLE_LIBRARY
 )

@@ -104,6 +104,8 @@ void dsd_audio_cleanup(void);
  * @param inputs    Array to receive input devices (may be NULL).
  * @param outputs   Array to receive output devices (may be NULL).
  * @param max_count Maximum devices per array (typically 16).
+ *
+ * PulseAudio waits at most 5 s for the server, with the exceptions dsd_audio_open_input() lists.
  * @return 0 on success, non-zero on failure. On success every entry after the devices found is zeroed
  *         (`initialized` = 0), so a caller reads up to the first entry not initialized.
  */
@@ -136,6 +138,17 @@ dsd_audio_stream* dsd_audio_open_input(const dsd_audio_params* params);
 
 /**
  * @brief Open an audio output stream.
+ *
+ * On PulseAudio and PortAudio a device named is opened, or the open fails: never another one (issue #1058). A reopen
+ * after a failure keeps to it.
+ * - PulseAudio takes a sink's name or index. It asks the server for the sink first, since a server may play a stream
+ *   for a sink nobody has on its default one, then pins the stream to it and checks the server attached it there. When
+ *   the sink goes, the stream fails and is reopened once it is back; a reopen looks for the sink by its name. With no
+ *   name the server chooses the sink (its default one, but for PULSE_SINK and rules of its own), and with
+ *   "@DEFAULT_SINK@" its default one; it may move either stream. The open gives up after 5 s, with the
+ *   exceptions dsd_audio_open_input() lists.
+ * - PortAudio takes the device's whole name; of several devices with that name, the first listed.
+ * - AAudio ignores the name and follows the route Android chooses; the null backend takes any name and plays nothing.
  *
  * @param params    Stream parameters.
  * @return Stream handle, or NULL on failure.
@@ -253,7 +266,8 @@ int dsd_audio_discard_input(const dsd_audio_stream* stream, uint64_t marked_ns);
  * @param buffer    Samples to write (int16_t).
  * @param frames    Number of frames to write.
  * @return Number of frames written (queued, on an async stream), or negative on error, including while the
- *         stream's device is down and owed a reopen (dsd_audio_output_health_get()).
+ *         stream's device is down and owed a reopen (dsd_audio_output_health_get()). On PulseAudio, a stream that is
+ *         not async fails a write of which the server took nothing for 5 s.
  */
 int dsd_audio_write(dsd_audio_stream* stream, const int16_t* buffer, size_t frames);
 
@@ -283,12 +297,18 @@ int dsd_audio_output_health_get(dsd_audio_stream* stream, dsd_audio_output_healt
 /**
  * @brief Close an audio stream.
  *
+ * What is queued may be lost: drain first for all of it to play. On PulseAudio this never waits for the server.
+ *
  * @param stream    Stream handle (safe to pass NULL).
  */
 void dsd_audio_close(dsd_audio_stream* stream);
 
 /**
  * @brief Flush audio output buffers.
+ *
+ * On PulseAudio this waits at most 3 s. A drain that fails or runs out of time is a device failure: what was not played
+ * is dropped and the device is reopened. A drain fails at once while the device is down, and after one that ran out of
+ * time until the device has taken 2 s of audio.
  *
  * @param stream    Stream handle.
  * @return 0 on success, non-zero on failure.
