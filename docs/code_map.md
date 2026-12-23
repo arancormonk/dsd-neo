@@ -10270,8 +10270,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     #575), and the fingerprint covers the same fields, so a row that learns one in place is sent again. Event rows and
     `call` slots carry `analog_mode` (`nfm`/`am`/`unknown` on an analog call, `""` on any other; issue #667), the
     row's in its fingerprint; the slot's is read off the call snapshot, as `frequency_hz` is. While an authenticated
-    client is connected it also encodes the call/status/system/metrics/quality records every 250 ms (cached for
-    `get`), sampling the decode clock once per update for the call, status, system and quality records (issue #1036:
+    client is connected it also encodes the call/status/system/metrics/quality records every 250 ms, and once per
+    session inside that interval (`feed_end_due()`, issue #1093: the first publish with the exit flag set and no call
+    open on either slot, which carries the ENDED state of the calls the stop closed; every other publish of a shutdown
+    keeps the interval) (cached for `get`), sampling the decode clock once per update for the call, status, system and quality records (issue #1036:
     the clock is read with the copy of the notification record under its lock, `dsd_app_notification_get_sampled()`,
     and the call and quality records are built from the live state at that reading, so neither a freshness boundary
     crossed while the update is built nor another reader expiring the record meanwhile can split them; status is still the notification publisher's last publish
@@ -10340,7 +10342,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   is told `busy` and lingers (bounded, without blocking the accept thread) so the reply is not lost to a reset
 - Tests: `API_JSON`, `API_COMMANDS`, `API_COMMAND_PAYLOADS`, `API_SERVER`, `API_FEED` (`tests/api/`). `API_FEED`
   builds `api_feed.c` with `DSD_NEO_TEST_HOOKS` against stand-ins for the server: one hook parks a scan avoid page
-  reader after it pinned the list (a deterministic swap under a reader), another fails the feed's block allocation
+  reader after it pinned the list (a deterministic swap under a reader), another fails the feed's block allocation,
+  a third runs the update interval on the test's clock
 - Build files: `src/api/CMakeLists.txt`
 
 ## DSP

@@ -48,6 +48,7 @@
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/receive_policy.h>
 #include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
@@ -101,6 +102,11 @@ static int g_pos_test_fail_line = 0; /* decode thread: the n-th next position li
 #endif
 
 static uint64_t g_last_telemetry_ms = 0;
+/* Decode thread: this session's end was sent (feed_end_due()). Armed again while the exit flag is clear. */
+static int g_end_sent = 0;
+#ifdef DSD_NEO_TEST_HOOKS
+static uint64_t g_test_now_ms = 0U; /* decode thread: the update interval's clock (0: the real one) */
+#endif
 /* Decode thread: the cache (g_latest and the scan avoid copy) holds records of this run, refreshed while a client is
    connected, and the state instance they describe. */
 static int g_cache_live = 0;
@@ -218,6 +224,11 @@ dsd_api_feed_test_on_page_pinned(void (*hook)(void)) {
 void
 dsd_api_feed_test_fail_block_allocs(int count) {
     g_sa_test_block_alloc_failures = count;
+}
+
+void
+dsd_api_feed_test_set_now_ms(uint64_t now_ms) {
+    g_test_now_ms = now_ms;
 }
 #endif
 
@@ -1509,6 +1520,38 @@ emit_topic(uint32_t topic, int built) {
     }
 }
 
+/* The clock the update interval runs on: a pace for clients, so real time. */
+static uint64_t
+feed_now_ms(void) {
+#ifdef DSD_NEO_TEST_HOOKS
+    if (g_test_now_ms != 0U) {
+        return g_test_now_ms;
+    }
+#endif
+    return dsd_realtime_mono_ms();
+}
+
+/* Whether either slot's call is still open. By its own phase, whatever a display shows of it: a call the receive policy
+   is still checking has an end to come too. */
+static int
+feed_call_active(const dsd_state* state) {
+    for (int slot = 0; slot < DSD_CALL_STATE_SLOT_COUNT; slot++) {
+        dsd_call_snapshot call;
+        if (dsd_call_state_get(state, (uint8_t)slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Whether this update is the session's end: the first with the exit flag set and no call open. It carries the ENDED
+   state of the calls the stop closed, and nothing publishes after it to send that later, so it does not wait for the
+   interval. Calls open when the stop came are waited for, and every other update of the shutdown keeps the interval. */
+static int
+feed_end_due(const dsd_state* state) {
+    return !g_end_sent && dsd_exitflag_load() && !feed_call_active(state);
+}
+
 static void
 feed_state(const dsd_state* state, void* user) {
     (void)user;
@@ -1517,6 +1560,9 @@ feed_state(const dsd_state* state, void* user) {
     }
     track_events(state);
     track_positions(state);
+    if (!dsd_exitflag_load()) {
+        g_end_sent = 0;
+    }
     if (dsd_api_client_count() <= 0) {
         /* Nothing is refreshed without a client, so nothing is kept that a later client could take for current. */
         if (g_cache_live) {
@@ -1529,9 +1575,13 @@ feed_state(const dsd_state* state, void* user) {
     if (g_cache_live && state->state_instance != g_cache_instance) {
         feed_cache_drop();
     }
-    const uint64_t now = dsd_realtime_mono_ms();
-    if (g_last_telemetry_ms != 0U && now - g_last_telemetry_ms < (uint64_t)DSD_API_TELEMETRY_INTERVAL_MS) {
+    const uint64_t now = feed_now_ms();
+    const int end = feed_end_due(state);
+    if (!end && g_last_telemetry_ms != 0U && now - g_last_telemetry_ms < (uint64_t)DSD_API_TELEMETRY_INTERVAL_MS) {
         return;
+    }
+    if (end) {
+        g_end_sent = 1;
     }
     g_last_telemetry_ms = now;
     g_cache_live = 1;
@@ -1570,6 +1620,7 @@ dsd_api_feed_start(void) {
     g_eh_valid = 0;
     positions_baseline();
     g_last_telemetry_ms = 0U;
+    g_end_sent = 0;
     g_live_opts = NULL;
     g_sa_built_valid = 0;
     g_cache_live = 0;

@@ -131,6 +131,9 @@ void dsd_api_feed_scan_avoids_page(dsd_json_writer* w, uint64_t offset, size_t l
 void dsd_api_feed_test_on_page_pinned(void (*hook)(void));
 /** Fail the feed's next @p count scan avoid block allocations (decode thread). */
 void dsd_api_feed_test_fail_block_allocs(int count);
+/** Run the feed's update interval on @p now_ms from now on (0: the real clock again), so a test decides what falls
+    inside it (decode thread). */
+void dsd_api_feed_test_set_now_ms(uint64_t now_ms);
 /** The JSON object {"row":{...}} the event topic writes for @p e (slot 0, push 1, ring 1) into @p out. 0, or -1 when it
     does not fit or fails. */
 int dsd_api_feed_test_encode_event_row(const Event_History* e, char* out, size_t cap);

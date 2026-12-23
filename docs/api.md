@@ -225,9 +225,10 @@ that update runs at the decoder's next publish.
 
 Subscribed topics stream objects with a `type` and a `seq` that increases by one
 per telemetry line across all topics. `call`, `status`, `system`, `metrics` and
-`quality` are sent at most every 250 ms. `event` lines are sent as rows are
-committed to the event history, and `position` lines (topic `positions`) as
-position reports are kept.
+`quality` are sent at most every 250 ms, except once when the decoder stops: the
+update that carries the end of its last calls is sent at once. `event` lines are
+sent as rows are committed to the event history, and `position` lines (topic
+`positions`) as position reports are kept.
 
 ### `call`: per-slot calls
 
