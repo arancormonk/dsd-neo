@@ -5930,9 +5930,11 @@ dsd_engine_cleanup_print_stats(dsd_state* state) {
         }
     }
     /* Both slots: a two-slot decoder counts its second slot's corrections apart (issue #729). */
-    LOG_INFO("NOTICE: Total audio errors: %i\n", state->debug_audio_errors + state->debug_audio_errorsR);
+    LOG_INFO("NOTICE: Total audio errors: %llu\n",
+             (unsigned long long)(state->debug_audio_errors + state->debug_audio_errorsR));
     if (state->debug_audio_errorsR != 0) {
-        LOG_INFO("NOTICE: Audio errors by slot: %i / %i\n", state->debug_audio_errors, state->debug_audio_errorsR);
+        LOG_INFO("NOTICE: Audio errors by slot: %llu / %llu\n", (unsigned long long)state->debug_audio_errors,
+                 (unsigned long long)state->debug_audio_errorsR);
     }
     LOG_INFO("NOTICE: Total header errors: %i\n", state->debug_header_errors);
     LOG_INFO("NOTICE: Total irrecoverable header errors: %i\n", state->debug_header_critical_errors);
