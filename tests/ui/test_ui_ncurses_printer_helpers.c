@@ -4838,6 +4838,33 @@ test_voice_average_units(void) {
     g_voice_average_valid = 0;
 }
 
+/* Issue #1122: the counts print whole. A frame can count more than 15 errors (27 in a YSF V/D type 2 block, more in a
+   P25 Phase 1 frame), and the row kept a count's last hex digit alone: 16 errors read as none, 27 as 11. */
+static void
+test_voice_error_counts_print_whole(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    state->errs = 16;
+    state->errs2 = 27;
+    state->errsR = 15;
+    state->errs2R = 184;
+
+    reset_printw_capture();
+    ui_render_voice_error_single_slot(opts, state, 0, 0);
+    assert_capture_contains("[10][1B]");
+    reset_printw_capture();
+    ui_render_voice_error_single_slot(opts, state, 0, 1);
+    assert_capture_contains("[F][B8]");
+
+    reset_printw_capture();
+    ui_render_voice_error_dual_slot(opts, state, 0);
+    assert_capture_contains("[10][1B] Slot 1 (1)");
+    assert_capture_contains("[F][B8] Slot 2 (2)");
+    free(state);
+    free(opts);
+}
+
 /* One published stay, stamped the way the decoder stamps it: an absolute monotonic
    deadline, or a negative one when nothing is counting down. */
 static void
@@ -6389,6 +6416,7 @@ main(void) {
     test_basic_privacy_tag_respects_the_forced_algid();
     test_terminal_names_only_the_working_cipher();
     test_voice_average_units();
+    test_voice_error_counts_print_whole();
     test_source_alias_rendering();
     test_target_labels_follow_call_kind();
     test_input_source_helpers();

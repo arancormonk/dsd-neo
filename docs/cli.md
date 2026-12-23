@@ -467,7 +467,9 @@ POSIX shells and PowerShell but are plain text in Windows `cmd.exe` (see "Window
   Each `AMBE <frame> err = [a] [b]` or `IMBE <frame> err = [a] [b]` line gives, in hex, the bit errors the error
   correction reported in the frame's first protected block (`a`) and in all its blocks together (`b`). A frame with
   no separate first-block count shows its total in both: YSF V/D Type 2 frames, `.amb` records that keep only the
-  total, `.imb` records, and P25 IMBE frames whose bits decryption changed. On every other AMBE line the counts
+  total, `.imb` records, and P25 IMBE frames whose bits decryption changed. A YSF V/D Type 2 frame sends 27 of its
+  49 voice bits three times each, and its count is how many of those 27 arrived with copies that disagree (0 to `1B`,
+  27). The other 22 bits are sent once, so an error in them does not show. On every other AMBE line the counts
   include parity bits, so they run higher than in decoders built on the original mbelib, which counted only the
   corrected data bits, and a frame decoded from soft bits counts each error by how reliable the bit was. IMBE lines
   count changed bits as the original mbelib did. On a DMR AMBE frame a first value of 4 means the first block had
@@ -894,10 +896,12 @@ end, and only by a run that started processing its input (see that option).
   the live decode did:
   - `.amb` and `.dmb` records are 8 bytes: an error byte, six bytes of the frame, and a last byte with the frame's
     49th bit in bit 0. An `.amb` error byte packs the C0 and total error counts (high bit set, C0 in bits 6-4, the
-    total in bits 3-0); without the high bit it is a total alone (YSF V/D2, older captures, other tools). A `.dmb`
-    error byte is the total. The last byte's upper bits say how the frame was decoded: 0x80 the record carries these
-    marks, 0x40 it was decoded from soft decisions, 0x20 the decoder did not trust the frame and played it as a lost
-    one. Other decoders read bit 0 alone, and a record without 0x80 replays as it did before the marks existed.
+    total in bits 3-0); without the high bit it is a total alone (YSF V/D2, older captures, other tools). YSF V/D2's
+    is 0: the vocoder is told of no errors in that mode, and those the triple-sent bits corrected show in the live
+    decode only (`-Z`, `--frame-log`). A `.dmb` error byte is the total. The last byte's upper bits say how the frame was
+    decoded: 0x80 the record carries these marks, 0x40 it was decoded from soft decisions, 0x20 the decoder did not
+    trust the frame and played it as a lost one. Other decoders read bit 0 alone, and a record without 0x80 replays
+    as it did before the marks existed.
   - `.imc` records are 13 bytes: the total error count, eleven bytes of the frame, and a context byte (0x80 the C0
     and C4 counts were known, bits 3-0 the C0 count, 0x10 C4 had errors, 0x40 soft decisions, 0x20 a ProVoice frame).
     Earlier versions wrote IMBE captures as `.imb` files of 12-byte records with the total alone. `-r` still plays

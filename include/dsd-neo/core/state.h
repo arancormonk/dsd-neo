@@ -2303,8 +2303,9 @@ struct dsd_state {
     //xl specific, we need to know if the ESS is from HDU, or from LDU2
     int xl_is_hdu;
 
-    unsigned int debug_audio_errors;
-    unsigned int debug_audio_errorsR;
+    /* The session's voice errors by slot, which only grow: 64 bits, past what 32 hold (issue #1122). */
+    uint64_t debug_audio_errors;
+    uint64_t debug_audio_errorsR;
     unsigned int debug_header_errors;
     unsigned int debug_header_critical_errors;
 
