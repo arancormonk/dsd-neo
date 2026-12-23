@@ -99,6 +99,10 @@ size_mul_nonzero(size_t a, size_t b, size_t* result) {
 #define DSD_PULSE_OUTPUT_PREBUF_MS  60
 #define DSD_PULSE_OUTPUT_RING_MS    1000
 #define DSD_PULSE_OUTPUT_CHUNK_MS   20
+/* The longest a blocking drain waits. Longer than any device holds, a network speaker's two seconds included. */
+#ifndef DSD_PULSE_SYNC_DRAIN_MAX_MS
+#define DSD_PULSE_SYNC_DRAIN_MAX_MS 5000U
+#endif
 
 static uint32_t
 ms_to_bytes(int sample_rate, int channels, int ms) {
@@ -1362,6 +1366,115 @@ dsd_audio_close(dsd_audio_stream* stream) {
     free(stream);
 }
 
+/* A blocking drain on a thread of its own: pa_simple_drain() waits for the device to play, which one that is suspended
+   never does, and nothing interrupts it. Shared by the caller and the thread; the last of the two frees it. */
+typedef struct {
+    dsd_mutex_t mu;
+    dsd_cond_t cv;
+    pa_simple* handle;
+    int refs;
+    int done;
+    int abandoned; /* the caller gave up: the thread owns the handle */
+    int rc;
+    int err;
+} pulse_drain_job;
+
+static void
+pulse_drain_job_unref_unlock(pulse_drain_job* job) {
+    const int last = --job->refs == 0;
+    (void)dsd_mutex_unlock(&job->mu);
+    if (last) {
+        (void)dsd_cond_destroy(&job->cv);
+        (void)dsd_mutex_destroy(&job->mu);
+        free(job);
+    }
+}
+
+static DSD_THREAD_RETURN_TYPE
+pulse_drain_thread(void* arg) {
+    pulse_drain_job* const job = (pulse_drain_job*)arg;
+    pa_simple* const handle = job->handle;
+    int err = 0;
+    const int rc = pa_simple_drain(handle, &err);
+    (void)dsd_mutex_lock(&job->mu);
+    job->rc = rc;
+    job->err = err;
+    job->done = 1;
+    const int abandoned = job->abandoned;
+    (void)dsd_cond_signal(&job->cv);
+    pulse_drain_job_unref_unlock(job);
+    if (abandoned) {
+        pa_simple_free(handle);
+    }
+    DSD_THREAD_RETURN;
+}
+
+/* The job for @p handle with its thread started, or NULL. */
+static pulse_drain_job*
+pulse_drain_job_start(pa_simple* handle) {
+    pulse_drain_job* const job = (pulse_drain_job*)malloc(sizeof(*job));
+    if (!job) {
+        return NULL;
+    }
+    DSD_MEMSET(job, 0, sizeof(*job));
+    job->handle = handle;
+    job->refs = 2;
+    if (dsd_mutex_init(&job->mu) != 0) {
+        free(job);
+        return NULL;
+    }
+    if (dsd_cond_init(&job->cv) != 0) {
+        (void)dsd_mutex_destroy(&job->mu);
+        free(job);
+        return NULL;
+    }
+    dsd_thread_t thread;
+    if (dsd_thread_create(&thread, pulse_drain_thread, job) != 0) {
+        (void)dsd_cond_destroy(&job->cv);
+        (void)dsd_mutex_destroy(&job->mu);
+        free(job);
+        return NULL;
+    }
+    (void)dsd_thread_detach(thread);
+    return job;
+}
+
+/* Waits for the blocking output to play out, DSD_PULSE_SYNC_DRAIN_MAX_MS at most: past that the device is not playing,
+   and the stream is given up, as after a failed write, so that its close does not wait either. */
+static int
+pulse_output_sync_drain(dsd_audio_stream* stream) {
+    pulse_drain_job* const job = pulse_drain_job_start(stream->handle);
+    if (!job) {
+        set_error("PulseAudio output drain could not start");
+        return -1;
+    }
+    const uint64_t start_ns = dsd_time_monotonic_ns();
+    (void)dsd_mutex_lock(&job->mu);
+    while (!job->done) {
+        const uint64_t waited_ms = (dsd_time_monotonic_ns() - start_ns) / 1000000U;
+        if (waited_ms >= DSD_PULSE_SYNC_DRAIN_MAX_MS) {
+            break;
+        }
+        (void)dsd_cond_timedwait(&job->cv, &job->mu, (unsigned int)(DSD_PULSE_SYNC_DRAIN_MAX_MS - waited_ms));
+    }
+    const int done = job->done;
+    const int rc = job->rc;
+    const int err = job->err;
+    job->abandoned = !done;
+    pulse_drain_job_unref_unlock(job);
+    if (!done) {
+        stream->handle = NULL;
+        set_error("PulseAudio output drain timed out");
+        audio_recovery_note_device_failed(&stream->recovery, dsd_time_monotonic_ns(), dsd_audio_get_error());
+        return -1;
+    }
+    if (rc < 0) {
+        set_error_pa(err);
+        return -1;
+    }
+    return 0;
+}
+
 int
 dsd_audio_drain(dsd_audio_stream* stream) {
     if (!stream) {
@@ -1374,15 +1487,7 @@ dsd_audio_drain(dsd_audio_stream* stream) {
     }
 
     if (!stream->use_async) {
-        if (!stream->handle) {
-            return -1;
-        }
-        int err = 0;
-        if (pa_simple_drain(stream->handle, &err) < 0) {
-            set_error_pa(err);
-            return -1;
-        }
-        return 0;
+        return stream->handle ? pulse_output_sync_drain(stream) : -1;
     }
 
     dsd_mutex_lock(&stream->mu);

@@ -7,6 +7,8 @@
  */
 
 #include <assert.h>
+#include <errno.h>
+#include <pthread.h>
 #include <pulse/channelmap.h>
 #include <pulse/context.h>
 #include <pulse/def.h>
@@ -24,6 +26,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include <dsd-neo/platform/env.h>
 #include <stdlib.h>
@@ -36,7 +39,10 @@ backend_alloc(size_t bytes) {
     return g_backend_alloc_fails ? NULL : malloc(bytes);
 }
 
-#define malloc(bytes) backend_alloc(bytes)
+/* The blocking drain's longest wait, short enough to wait out here. */
+#define DSD_PULSE_SYNC_DRAIN_MAX_MS 50U
+
+#define malloc(bytes)               backend_alloc(bytes)
 #include "../../src/platform/audio_pulse.c"
 #include "../../src/platform/audio_pulse_record.c"
 #undef malloc
@@ -176,6 +182,11 @@ static int g_pa_simple_write_fail;
 static int g_pa_simple_write_calls;
 static int g_pa_simple_drain_fail;
 static int g_pa_simple_drain_calls;
+/* A device that is suspended: a drain waits until the test lets it go. */
+static pthread_mutex_t g_stall_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_stall_cv = PTHREAD_COND_INITIALIZER;
+static int g_stalled;
+static int g_pa_simple_free_calls;
 
 static void
 reset_pa_simple_fakes(void) {
@@ -277,10 +288,20 @@ dsd_thread_create_stop_release(int rc) {
     return rc;
 }
 
+/* The blocking drain runs on a thread of its own: the lock and the condition are real on that thread, and on the test's
+   while it drains (g_real_sync); not else, since the rest of the test drives the pump inline on streams it never
+   initialized. */
+static int g_real_sync;
+static pthread_t g_main_thread;
+
+static int
+real_sync(void) {
+    return !pthread_equal(pthread_self(), g_main_thread) || g_real_sync;
+}
+
 int
 dsd_mutex_init(dsd_mutex_t* mutex) {
-    (void)mutex;
-    return 0;
+    return real_sync() ? pthread_mutex_init(mutex, NULL) : 0;
 }
 
 void
@@ -290,38 +311,32 @@ dsd_thread_yield(void) {
 
 int
 dsd_mutex_destroy(dsd_mutex_t* mutex) {
-    (void)mutex;
-    return 0;
+    return real_sync() ? pthread_mutex_destroy(mutex) : 0;
 }
 
 int
 dsd_mutex_lock(dsd_mutex_t* mutex) {
-    (void)mutex;
-    return 0;
+    return real_sync() ? pthread_mutex_lock(mutex) : 0;
 }
 
 int
 dsd_mutex_unlock(dsd_mutex_t* mutex) {
-    (void)mutex;
-    return 0;
+    return real_sync() ? pthread_mutex_unlock(mutex) : 0;
 }
 
 int
 dsd_cond_init(dsd_cond_t* cond) {
-    (void)cond;
-    return 0;
+    return real_sync() ? pthread_cond_init(cond, NULL) : 0;
 }
 
 int
 dsd_cond_destroy(dsd_cond_t* cond) {
-    (void)cond;
-    return 0;
+    return real_sync() ? pthread_cond_destroy(cond) : 0;
 }
 
 int
 dsd_cond_signal(dsd_cond_t* cond) {
-    (void)cond;
-    return 0;
+    return real_sync() ? pthread_cond_signal(cond) : 0;
 }
 
 int
@@ -340,8 +355,18 @@ dsd_cond_wait(dsd_cond_t* cond, dsd_mutex_t* mutex) {
 /* A wait with no one to wake it runs its whole timeout: the fake clock moves on by it. */
 int
 dsd_cond_timedwait(dsd_cond_t* cond, dsd_mutex_t* mutex, unsigned int timeout_ms) {
-    (void)cond;
-    (void)mutex;
+    if (real_sync()) {
+        struct timespec until;
+        (void)clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += (long)(timeout_ms % 1000U) * 1000000L;
+        until.tv_sec += (time_t)(timeout_ms / 1000U) + until.tv_nsec / 1000000000L;
+        until.tv_nsec %= 1000000000L;
+        const int rc = pthread_cond_timedwait(cond, mutex, &until);
+        if (rc == ETIMEDOUT) {
+            g_now_ns += (uint64_t)timeout_ms * 1000000ULL;
+        }
+        return rc;
+    }
     g_now_ns += (uint64_t)timeout_ms * 1000000ULL;
     return 0;
 }
@@ -403,6 +428,10 @@ pa_simple_new(const char* server, const char* name, pa_stream_direction_t dir, c
 void
 pa_simple_free(pa_simple* s) {
     (void)s;
+    (void)pthread_mutex_lock(&g_stall_mu);
+    g_pa_simple_free_calls++;
+    (void)pthread_cond_broadcast(&g_stall_cv);
+    (void)pthread_mutex_unlock(&g_stall_mu);
 }
 
 /* ---- The fake record stream (audio_pulse_record.c) ---- */
@@ -858,7 +887,12 @@ pa_stream_unref(pa_stream* s) {
 int
 pa_simple_drain(pa_simple* s, int* error) {
     (void)s;
+    (void)pthread_mutex_lock(&g_stall_mu);
     g_pa_simple_drain_calls++;
+    while (g_stalled) {
+        (void)pthread_cond_wait(&g_stall_cv, &g_stall_mu);
+    }
+    (void)pthread_mutex_unlock(&g_stall_mu);
     if (g_pa_simple_drain_fail) {
         if (error != NULL) {
             *error = g_pa_simple_error;
@@ -1106,10 +1140,40 @@ test_pulse_sync_output_open_uses_blocking_write(void) {
     assert(dsd_audio_write(stream, samples, 4) == 4);
     assert(g_pa_simple_write_calls == 1);
 
+    g_real_sync = 1;
     assert(dsd_audio_drain(stream) == 0);
+    g_real_sync = 0;
     assert(g_pa_simple_drain_calls == 1);
 
     dsd_audio_close(stream);
+}
+
+/* Issue #1093: a blocking drain on a device that does not play gives up and lets go of the stream, so neither it nor the
+   close waits for the device; the thread still in the drain frees the stream once that returns. */
+static void
+test_pulse_sync_drain_gives_up_on_a_stalled_device(void) {
+    dsd_audio_params params = pulse_test_valid_params();
+    params.async_output = 0;
+    reset_pa_simple_fakes();
+    dsd_audio_stream* stream = dsd_audio_open_output(&params);
+    assert(stream != NULL);
+    const int frees = g_pa_simple_free_calls;
+    g_stalled = 1;
+    g_real_sync = 1;
+    assert(dsd_audio_drain(stream) == -1);
+    assert(strstr(dsd_audio_get_error(), "timed out") != NULL);
+    assert(stream->handle == NULL && stream->recovery.down == 1);
+    dsd_audio_close(stream);
+    (void)pthread_mutex_lock(&g_stall_mu);
+    assert(g_pa_simple_free_calls == frees);
+    g_stalled = 0;
+    (void)pthread_cond_broadcast(&g_stall_cv);
+    while (g_pa_simple_free_calls == frees) {
+        (void)pthread_cond_wait(&g_stall_cv, &g_stall_mu);
+    }
+    assert(g_pa_simple_free_calls == frees + 1);
+    (void)pthread_mutex_unlock(&g_stall_mu);
+    g_real_sync = 0;
 }
 
 static void
@@ -1188,7 +1252,9 @@ test_pulse_simple_error_paths(void) {
     stream.use_async = 0;
     g_pa_simple_drain_fail = 1;
     g_pa_simple_error = PA_ERR_TIMEOUT;
+    g_real_sync = 1;
     assert(dsd_audio_drain(&stream) == -1);
+    g_real_sync = 0;
     assert(g_pa_simple_drain_calls == 1);
     assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_TIMEOUT)) == 0);
 }
@@ -2317,12 +2383,14 @@ test_pulse_pinned_move_fails_reads_of_no_frames(void) {
 
 int
 main(void) {
+    g_main_thread = pthread_self();
     test_pulse_keep_moves_only_frames_read();
     test_pulse_size_helpers();
     test_pulse_ring_wrap_read_and_drop();
     test_pulse_output_attr_and_async_buffers();
     test_pulse_async_write_policy();
     test_pulse_sync_output_open_uses_blocking_write();
+    test_pulse_sync_drain_gives_up_on_a_stalled_device();
     test_pulse_simple_error_paths();
     test_pulse_async_error_paths();
     test_pulse_async_device_recovery();

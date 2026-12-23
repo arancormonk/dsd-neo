@@ -174,8 +174,11 @@ typedef struct {
     void* context;
     uint64_t published_ms; /**< when the last publication went out, with @c published */
     uint64_t pace_due_ns;  /**< when the frames played so far end in real time, with @c paced */
-    uint8_t published;     /**< the file playing has been published */
-    uint8_t paced;         /**< the pacer's clock runs */
+    uint64_t played_epoch; /**< the call the last frame played for: its epoch and parties (0: none) */
+    uint64_t played_target;
+    uint64_t played_source;
+    uint8_t published; /**< the file playing has been published */
+    uint8_t paced;     /**< the pacer's clock runs */
 } dsd_mbe_playlist;
 
 /**
@@ -195,7 +198,8 @@ void dsd_mbe_playlist_begin_file(dsd_mbe_playlist* list);
  */
 void dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state);
 
-/** The committed file ended, its last members read and its row synced: published whatever the interval. */
+/** The committed file ended, its last members read and its row synced: published whatever the interval, unless the call
+ *  then open is one no frame of the file played for (a trailing record with none). */
 void dsd_mbe_playlist_end_file(dsd_mbe_playlist* list, const dsd_opts* opts, dsd_state* state);
 
 /** Whether a publication is due at @p now_ms: none yet for the file, or 50 ms since the last. */

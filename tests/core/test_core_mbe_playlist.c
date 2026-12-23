@@ -31,10 +31,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !DSD_PLATFORM_WIN_NATIVE
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include "core/file/mbe_file_internal.h"
 #include "core/file/mbe_playlist_test_support.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "dsd-neo/platform/platform.h"
 #include "test_support.h"
 
 #define K_AMBE_FRAME  "3ABF032D9ADEE4CB50"
@@ -61,6 +66,7 @@ static int g_seen_n;
 static int g_pumps;           /* control pump calls */
 static int g_command_at;      /* the pump call whose command publishes on its own; 0: none */
 static int g_stop_at;         /* the pump call that raises Stop; 0: none */
+static int g_attach_at;       /* the pump call in which a frontend attaches; 0: none */
 static int g_stop_in_sleep;   /* the sleep that raises Stop; 0: none */
 static int g_sleeps;          /* the pacer's sleeps */
 static int g_sleep_short;     /* a sleep wakes after 1 ms, as an interrupted one can */
@@ -150,6 +156,9 @@ on_pump(dsd_opts* opts, dsd_state* state) {
         g_blocks_at_first = g_blocks;
     }
     advance(g_frame_ns);
+    if (g_pumps == g_attach_at) {
+        dsd_telemetry_hooks_set((dsd_telemetry_hooks){.publish_snapshot = on_publish});
+    }
     if (g_pumps == g_command_at) {
         dsd_telemetry_publish_both_and_redraw(opts, state);
     }
@@ -175,7 +184,8 @@ rig_open(rig* r) {
     static short out_buf[100 + (160 * 512)];
     DSD_MEMSET(r, 0, sizeof *r);
     DSD_MEMSET(g_seen, 0, sizeof g_seen);
-    g_seen_n = g_pumps = g_command_at = g_stop_at = g_stop_in_sleep = g_sleeps = g_sleep_short = g_blocks = 0;
+    g_seen_n = g_pumps = g_command_at = g_stop_at = g_attach_at = g_stop_in_sleep = g_sleeps = g_sleep_short =
+        g_blocks = 0;
     g_blocks_at_first = 0;
     g_slept_max = 0U;
     g_now_ns = K_START_NS;
@@ -431,6 +441,107 @@ test_filtered_call_is_never_published(void) {
     }
     return rc;
 }
+
+/* A frontend that attaches in the pump is shown the call judged, its own first publication included. */
+static int
+test_filtered_call_and_a_late_frontend(void) {
+    static const char k_one[] = "[{" K_DMR("66", "55", "false") ",\"frames\":[{\"hex\":\"" K_AMBE_FRAME "\"}]}]";
+    rig r;
+    int rc = 0;
+    rig_open(&r);
+    dsd_telemetry_hooks_set((dsd_telemetry_hooks){0});
+    g_attach_at = 1;
+    rc |= expect_ll("late frontend: filter set",
+                    dsd_receive_edit_parse(&r.opts->receive, DSD_RECEIVE_DCC, 1, "5", "", "", NULL, 0), 0);
+    rc |= add_file(&r, "one.mbe", k_one, strlen(k_one));
+    rc |= expect_ll("late frontend: plays", play(&r), 0);
+    rc |= expect_ll("late frontend: published", g_seen_n, 2);
+    rc |= expect_ll("late frontend: no call shown", count_active(55U, 66U), 0);
+    rig_close(&r);
+    return rc;
+}
+
+#define K_PLAYED "{" K_DMR("66", "55", "false") ",\"frames\":[{\"hex\":\"" K_AMBE_FRAME "\"}]}"
+
+/* A record after the last frame of which nothing plays is never shown as the call being heard, whether it names another
+   talkgroup, only another radio, or holds nothing but malformed frames; a party that the played record itself names
+   after its frames is. */
+static int
+test_unplayed_trailing_record_is_not_published(void) {
+    static const struct {
+        const char* tag;
+        const char* json;
+        int publications;
+    } k_cases[] = {
+        {"another call", "[" K_PLAYED ",{" K_DMR("77", "56", "false") ",\"frames\":[]}]", 1},
+        {"another radio", "[" K_PLAYED ",{\"protocol\":\"DMR\",\"from\":\"77\",\"frames\":[]}]", 1},
+        {"malformed", "[" K_PLAYED ",{" K_DMR("77", "56", "false") ",\"frames\":[{\"hex\":\"00zz\"}]}]", 1},
+        {"late party",
+         "{\"protocol\":\"DMR\",\"to\":\"55\",\"frames\":[{\"hex\":\"" K_AMBE_FRAME "\"}],\"from\":\"66\"}", 2},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        rig r;
+        rig_open(&r);
+        rc |= add_file(&r, "tail.mbe", k_cases[i].json, strlen(k_cases[i].json));
+        rc |= expect_ll(k_cases[i].tag, play(&r), 0);
+        rc |= expect_ll(k_cases[i].tag, g_pumps, 1);
+        rc |= expect_ll(k_cases[i].tag, g_seen_n, k_cases[i].publications);
+        if (g_seen_n > 0) {
+            rc |= expect_ll(k_cases[i].tag, (long long)g_seen[g_seen_n - 1].tg, 55);
+            rc |= expect_ll(k_cases[i].tag, (long long)g_seen[g_seen_n - 1].src, 66);
+        }
+        rig_close(&r);
+    }
+    return rc;
+}
+
+#if !DSD_PLATFORM_WIN_NATIVE
+static const dsd_opts* g_fault_opts; /* the run whose file's reads fail once its first frame has played */
+
+/* The run's file turned into a folder behind its stream, whose next read then fails. */
+static void
+on_pump_break_file(dsd_opts* opts, dsd_state* state) {
+    (void)state;
+    if (g_pumps++ == 0) {
+        const int folder = open("/", O_RDONLY);
+        if (folder >= 0) {
+            (void)dup2(folder, dsd_fileno(opts->mbe_in_f));
+            (void)close(folder);
+        }
+    }
+}
+
+/* A Stop while the end of the file is published. */
+static void
+on_publish_stop_at_the_error(const dsd_state* state) {
+    (void)state;
+    if (g_fault_opts->mbe_in_f != NULL && ferror(g_fault_opts->mbe_in_f)) {
+        dsd_exitflag_store(1);
+    }
+}
+
+/* A raw file whose read failed counts as failed, though Stop comes as its end is published. */
+static int
+test_read_error_is_not_excused_by_a_later_stop(void) {
+    static unsigned char bytes[4 + 8 * 8192]; /* more than a stream buffers, so a read follows the first frame */
+    rig r;
+    int rc = 0;
+    rig_open(&r);
+    DSD_MEMCPY(bytes, ".amb", 4U);
+    rc |= add_file(&r, "a.amb", bytes, sizeof bytes);
+    g_fault_opts = r.opts;
+    dsd_runtime_set_control_pump(on_pump_break_file);
+    dsd_telemetry_hooks_set((dsd_telemetry_hooks){.publish_snapshot = on_publish_stop_at_the_error});
+    rc |= expect_ll("read error: the file failed", play(&r), 1);
+    rc |= expect_true("read error: part of it played", g_pumps > 0 && g_pumps < 8192);
+    rc |= expect_ll("read error: stopped at its end", dsd_exitflag_load(), 1);
+    g_fault_opts = NULL;
+    rig_close(&r);
+    return rc;
+}
+#endif
 
 /* What follows the last frame's "hex" is in the file's last publication. */
 static int
@@ -711,6 +822,11 @@ main(void) {
     rc |= test_no_frontend();
     rc |= test_partyless_dmr_shows();
     rc |= test_filtered_call_is_never_published();
+    rc |= test_filtered_call_and_a_late_frontend();
+    rc |= test_unplayed_trailing_record_is_not_published();
+#if !DSD_PLATFORM_WIN_NATIVE
+    rc |= test_read_error_is_not_excused_by_a_later_stop();
+#endif
     rc |= test_late_metadata_is_published();
     rc |= test_malformed_frames_do_not_tick();
     rc |= test_raw_files();

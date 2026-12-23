@@ -2743,8 +2743,9 @@ play_raw_mbe_file(dsd_opts* opts, dsd_state* state, const dsd_mbe_open* cand, co
         }
         st = dsd_mbe_file_read_record(cand->f, format, &rec);
     }
-    dsd_mbe_playlist_end_file(list, opts, state);
+    /* Judged before the publication: a Stop that comes during it does not excuse a read that had already failed. */
     result.outcome = raw_file_tail(st, &rec, dsd_mbe_record_size(format), name, result.frames_played);
+    dsd_mbe_playlist_end_file(list, opts, state);
     return result;
 }
 

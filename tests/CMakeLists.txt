@@ -12256,12 +12256,14 @@ target_link_libraries(
     dsd-neo_test_engine_lifecycle_finalize
     PRIVATE dsd-neo_engine dsd-neo_app_control ${LIBS} dsd-neo_test_support
 )
-# engine.c is built here with its drain and its close of the output renamed to the test's, which note their order.
+# engine.c is built here with its open, drain and close of the output renamed to the test's: no device is opened, and
+# the order of the other two is noted.
 target_compile_definitions(
     dsd-neo_test_engine_lifecycle_finalize
     PRIVATE
         dsd_drain_audio_output=engine_end_drain_audio
         closeAudioOutput=engine_end_close_audio
+        openAudioOutput=engine_end_open_audio
 )
 add_test(
     NAME ENGINE_LIFECYCLE_FINALIZE

@@ -6433,9 +6433,10 @@ engine_end_decoding(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle
     dsd_exitflag_store(1);
     dsd_engine_finalize_calls(opts, state);
     dsd_telemetry_publish_both_and_redraw(opts, state);
-    if (playback_ran_out) {
-        /* The files ended on their own: what the device still holds is heard, the end alert included, before the close
-           would cut it (issue #1093). A Stop cuts it, as it always has. */
+    if (playback_ran_out && opts->audio_out_type == 0) {
+        /* The files ended on their own: what the sound device still holds is heard, the end alert included, before the
+           close would cut it (issue #1093). A Stop cuts it, as it always has. A pipe is not flushed: that can wait for
+           a reader that is waiting for this run to end. */
         dsd_drain_audio_output(opts);
     }
     if (lifecycle_started->hook_started && hooks && hooks->stop) {

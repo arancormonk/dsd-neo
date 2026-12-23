@@ -2749,11 +2749,12 @@ suite runs under this compiler.
   `ENGINE_OUTPUT_ACTIVATION`, `CLI_OUTPUTS_UNTOUCHED_*`.
 - Invariant (live status in playback, issue #1093; `src/core/file/mbe_playlist.c`): playback runs no frame-sync loop, so
   both readers call `dsd_mbe_playlist_frame_played()` after each frame that plays (never a lost one), with its call
-  already in the call state. The order matters: with a frontend attached, slot 0's receive verdict is refreshed first,
-  so neither a command's own publication nor the playlist's shows a call the receive policy withholds; then the control
+  already in the call state. The order matters: slot 0's receive verdict is refreshed first, with a frontend or
+  without (one can attach in the pump), so neither a command's own publication nor the playlist's shows a call the receive policy withholds; then the control
   pump runs (`opts->playfiles == 1` only; app-control allows few commands there); then the snapshots are published when
   due, at a file's first frame and then every 50 ms, the live decoder's rate; then the pacer waits.
-  `dsd_mbe_playlist_end_file()` publishes once more after the file's last event sync, with what followed its last frame.
+  `dsd_mbe_playlist_end_file()` publishes once more after the file's last event sync, with what followed its last frame,
+  unless the call then open is not the one that frame played for (a trailing record of which nothing plays).
   A reader called with no playlist (`read_sdrtrunk_json_format()`) does none of this. The walk syncs the slot's event
   row at the record's `frames` member when the file is in SDRTrunk's shape, whose parties all come before it, so
   imported names are staged and the start alert sounds before the first frame; any other file is synced as before,
@@ -2761,9 +2762,12 @@ suite runs under this compiler.
   shown by its media. The pacer (`dsd_mbe_playlist_pace_add()`, `_pace_wait_ns()`) has one clock for the list and holds
   it to 200 ms ahead of real time, more than a sound device buffers, so what is heard is paced by the device's writes and
   the pacer only holds back frames that write nothing. It runs for a sound device, its stream open or not, and for a run
-  muted on stdout or UDP; never for `-o null` or a build with the null backend. The engine drains the local output after
-  the final publication when the list ended on its own, never after a Stop. Test: `CORE_MBE_PLAYLIST` (clock seam:
-  `mbe_playlist_test_support.h`), `ENGINE_LIFECYCLE_FINALIZE`.
+  muted on stdout or UDP; never for `-o null` or a build with the null backend. The engine drains the sound device
+  after the final publication when the list ended on its own, never after a Stop and never another output (flushing a
+  pipe can wait for a reader that waits for the run to end). PulseAudio's blocking drain, which playback uses, runs on a
+  thread of its own and is given up after 5 s (`pulse_output_sync_drain()`, `audio_pulse.c`): a suspended device plays
+  nothing, and the stream then belongs to that thread, so the close does not wait either. Test: `CORE_MBE_PLAYLIST` (clock seam:
+  `mbe_playlist_test_support.h`), `ENGINE_LIFECYCLE_FINALIZE`, `PLATFORM_AUDIO_PULSE_HELPERS`.
 - Invariant (symbol capture output, issue #1023; `<dsd-neo/core/file_io.h>`, `dsd_file.c`): `openSymbolOutFile()`
   (manual: `-c` at the run's start, the menu's and API's `symcap_open`) and `open_auto_symbol_out_file()` (automatic:
   `SYMCAP_SAVE` and the hourly rotation, named `YYYYMMDD_HHMMSS_dibit_capture.bin` from the decode clock and opened

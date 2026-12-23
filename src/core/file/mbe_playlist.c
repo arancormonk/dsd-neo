@@ -126,6 +126,29 @@ playlist_publish(dsd_mbe_playlist* list, const dsd_opts* opts, const dsd_state* 
     dsd_telemetry_publish_both_and_redraw(opts, state);
 }
 
+/* The call the frame just played belongs to. */
+static void
+playlist_note_played_call(dsd_mbe_playlist* list, const dsd_state* state) {
+    dsd_call_snapshot call;
+    const int known = dsd_call_state_get(state, 0U, &call) > 0;
+    list->played_epoch = known ? call.epoch : 0U;
+    list->played_target = known ? call.ota_target_id : 0U;
+    list->played_source = known ? call.ota_source_id : 0U;
+}
+
+/* Whether slot 0's open call is not the last one a frame of the file played for: a record after it, of which nothing
+   plays, opened another or gave it other parties. What the played call's own record adds after its last frame, a party
+   it had not named included, leaves it the same call. */
+static int
+playlist_names_unplayed_call(const dsd_mbe_playlist* list, const dsd_state* state) {
+    dsd_call_snapshot call;
+    if (dsd_call_state_get(state, 0U, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE) {
+        return 0;
+    }
+    return call.epoch != list->played_epoch || (list->played_target != 0U && call.ota_target_id != list->played_target)
+           || (list->played_source != 0U && call.ota_source_id != list->played_source);
+}
+
 void
 dsd_mbe_playlist_begin_file(dsd_mbe_playlist* list) {
     if (list != NULL) {
@@ -138,15 +161,14 @@ dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state*
     if (list == NULL) {
         return;
     }
-    /* The receive policy's verdict first: a command's handler publishes too, and a call the policy withholds is never
-       published unjudged. */
-    if (dsd_telemetry_is_active()) {
-        dsd_call_state_refresh_receive(opts, state, 0U);
-    }
+    /* The receive policy's verdict first, with a frontend or without: a command's handler publishes too, a frontend can
+       attach in the pump, and a call the policy withholds is never published unjudged. */
+    dsd_call_state_refresh_receive(opts, state, 0U);
     if (opts->playfiles == 1) {
         dsd_runtime_pump_controls(opts, state);
     }
     if (dsd_telemetry_is_active()) {
+        playlist_note_played_call(list, state);
         const uint64_t now_ms = playlist_now_ns() / 1000000U;
         if (dsd_mbe_playlist_publish_due(list, now_ms)) {
             playlist_publish(list, opts, state, now_ms);
@@ -161,5 +183,8 @@ dsd_mbe_playlist_end_file(dsd_mbe_playlist* list, const dsd_opts* opts, dsd_stat
         return;
     }
     dsd_call_state_refresh_receive(opts, state, 0U);
+    if (playlist_names_unplayed_call(list, state)) {
+        return;
+    }
     playlist_publish(list, opts, state, playlist_now_ns() / 1000000U);
 }
