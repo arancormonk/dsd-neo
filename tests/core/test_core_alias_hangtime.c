@@ -5,7 +5,7 @@
 
 /*
  * Regression: Motorola P25 systems transmit the talker alias during hangtime,
- * after MAC_END_PTT has already ended the call epoch. The alias attach gate
+ * after the transmission ended and with it the call epoch. The alias attach gate
  * must accept the retained ended epoch when the FQ-SUID source matches, or
  * every hangtime alias is deferred and lost (observed live: 21/21 CRC-valid
  * aliases dropped with "current call source mismatch").

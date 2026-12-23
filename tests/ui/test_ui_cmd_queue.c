@@ -1234,7 +1234,7 @@ free_loopback_udp_port(void) {
 /* A decoder fixture for one case, on the heap, never static: *@p opts and *@p state zeroed, or both NULL. Its cases run
    in a radio-off build, and in a radio build with the analog and audio-ensure wraps or the RTL-SDR wraps. */
 #if !defined(USE_RADIO) || (defined(DSD_NEO_TEST_ANALOG_WRAP) && defined(DSD_NEO_TEST_AUDIO_ENSURE_WRAP))              \
-    || defined(DSD_NEO_TEST_RTL_WRAP)
+    || defined(DSD_NEO_TEST_RTL_WRAP) || defined(DSD_NEO_TEST_IO_CONTROL_WRAP)
 static inline int
 heap_fixture_new(dsd_opts** opts, dsd_state** state) {
     *opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
@@ -32894,12 +32894,13 @@ enum {
     NXDN_RELEASE_TYPE_D,       /* the held call names it as Type-D */
     NXDN_RELEASE_TYPE_D_FRAME, /* only the frame being decoded is a Type-D channel's (RTCH2, Type-D layout) */
     NXDN_RELEASE_TYPE_D_ROUTE, /* only the followed route is a Type-D repeater's */
+    NXDN_RELEASE_RANGE_IMPORT, /* the import blocks a talkgroup range the radio's number falls in */
 };
 
-/* An NXDN Type-C talkgroup with no row is admitted by its source's row (nxdn_policy_tune_allowed()), so blocking that
-   row, by a row edit or by an import, releases the call (spec R6). On main every group call was judged by its target
-   alone: under -W such a call counted as blocked already and was never released. A Type-D call is judged by its
-   target alone, as Type-D admission is: its source's row releases nothing. */
+/* An NXDN Type-C call to a talkgroup with no row is refused when its radio's own row is mode B
+   (nxdn_policy_tune_allowed()), so blocking that row, by a row edit or by an import, releases the call (spec R6). A
+   range is a talkgroup row and says nothing about the radio (issue #1008). A Type-D call is judged by its target alone,
+   as Type-D admission is: its source's row releases nothing. */
 static int
 test_nxdn_source_fallback_call_released(int scenario) {
     static dsd_opts opts;
@@ -32907,14 +32908,15 @@ test_nxdn_source_fallback_call_released(int scenario) {
     init_test_context(&opts, &state);
     char path[DSD_TEST_PATH_MAX], blocking[DSD_TEST_PATH_MAX];
     int rc = make_group_file(path, sizeof path, "dsd_r6_list", "id,mode,name\n1234,A,Talker\n");
-    rc |= make_group_file(blocking, sizeof blocking, "dsd_r6_block", "id,mode,name\n1234,B,Talker\n");
+    const int range = scenario == NXDN_RELEASE_RANGE_IMPORT;
+    rc |= make_group_file(blocking, sizeof blocking, "dsd_r6_block",
+                          range ? "id,mode,name\n1200-1299,B,Groups\n" : "id,mode,name\n1234,B,Talker\n");
     if (rc != 0) {
         freeState(&state);
         return 1;
     }
     post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, path);
     rc |= expect_int("R6 import drained", dsd_app_drain_cmds(&opts, &state), 1);
-    opts.trunk_use_allow_list = 1;
     rc |= seed_active_nxdn_call(&opts, &state, 500U, 1234U);
     if (scenario == NXDN_RELEASE_TYPE_D) {
         dsd_call_snapshot call;
@@ -32926,14 +32928,14 @@ test_nxdn_source_fallback_call_released(int scenario) {
         state.nxdn_call.call_epoch = dsd_call_snapshot_transmission(&call);
     } else if (scenario == NXDN_RELEASE_TYPE_D_FRAME) {
         /* An RTCH2 reading in the Type-D layout: one of a value a composite channel shares, with no Type-D evidence,
-           keeps the Type-C layout and is judged by its source (nxdn_receiver_on_type_d()). */
+           keeps the Type-C layout, whose calls their source can refuse (nxdn_receiver_on_type_d()). */
         state.nxdn_frame_channel = (uint8_t)NXDN_FRAME_CHANNEL_TYPE_D;
         state.nxdn_frame_type_d = 1U;
     } else if (scenario == NXDN_RELEASE_TYPE_D_ROUTE) {
         state.nxdn_follow.freq_hz = state.trunk_vc_freq[0];
         state.nxdn_follow.repeater = 3U;
     }
-    if (scenario == NXDN_RELEASE_IMPORT) {
+    if (scenario == NXDN_RELEASE_IMPORT || range) {
         post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, blocking);
     } else {
         dsd_app_tg_row_payload block = {
@@ -32944,12 +32946,48 @@ test_nxdn_source_fallback_call_released(int scenario) {
     }
     rc |= expect_int("R6 command drained", dsd_app_drain_cmds(&opts, &state), 1);
     // The release ends the call (its return tune is the io_control leg's, which a radio-off build does not take).
-    const int type_d = scenario >= NXDN_RELEASE_TYPE_D;
-    rc |= expect_call_phase("R6 call released", &state, 0U, type_d ? DSD_CALL_PHASE_ACTIVE : DSD_CALL_PHASE_ENDED);
+    const int released = scenario == NXDN_RELEASE_ROW_EDIT || scenario == NXDN_RELEASE_IMPORT;
+    rc |= expect_call_phase("R6 call released", &state, 0U, released ? DSD_CALL_PHASE_ENDED : DSD_CALL_PHASE_ACTIVE);
     dsd_app_frontend_runtime_stop();
     freeState(&state);
     (void)remove(path);
     (void)remove(blocking);
+    return rc;
+}
+
+/* Under -W an active Type-C call stays only while its talkgroup is listed: a list that drops the talkgroup releases it,
+   the calling radio's own row notwithstanding (issue #1008). */
+static int
+test_nxdn_unlisted_under_allow_list_released(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    init_test_context(opts, state);
+    char listed[DSD_TEST_PATH_MAX], dropped[DSD_TEST_PATH_MAX];
+    int rc = make_group_file(listed, sizeof listed, "dsd_r6_both", "id,mode,name\n500,A,Group\n1234,A,Talker\n");
+    rc |= make_group_file(dropped, sizeof dropped, "dsd_r6_radio", "id,mode,name\n1234,A,Talker\n");
+    if (rc != 0) {
+        freeState(state);
+        heap_fixture_free(opts, state);
+        return 1;
+    }
+    post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, listed);
+    rc |= expect_int("R6 -W import drained", dsd_app_drain_cmds(opts, state), 1);
+    opts->trunk_use_allow_list = 1;
+    rc |= seed_active_nxdn_call(opts, state, 500U, 1234U);
+    post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, listed);
+    rc |= expect_int("R6 -W same import drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_call_phase("R6 -W a list that keeps the talkgroup keeps the call", state, 0U, DSD_CALL_PHASE_ACTIVE);
+    post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, dropped);
+    rc |= expect_int("R6 -W second import drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_call_phase("R6 -W call released with its talkgroup's row", state, 0U, DSD_CALL_PHASE_ENDED);
+    dsd_app_frontend_runtime_stop();
+    freeState(state);
+    heap_fixture_free(opts, state);
+    (void)remove(listed);
+    (void)remove(dropped);
     return rc;
 }
 
@@ -39462,6 +39500,8 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_TYPE_D);
     rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_TYPE_D_FRAME);
     rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_TYPE_D_ROUTE);
+    rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_RANGE_IMPORT);
+    rc |= test_nxdn_unlisted_under_allow_list_released();
     rc |= test_refused_save_survives_a_failed_return(0);
     rc |= test_refused_save_survives_a_failed_return(1);
 #endif

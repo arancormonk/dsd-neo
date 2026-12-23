@@ -158,15 +158,20 @@ fixture_close(fixture* f) {
 
 /* One MAC PDU (MAC[1..]) on a FACCH (@p type 0) or SACCH (1) of slot 0, with the CRC verdict @p crc_ok. */
 static void
-send_mac(fixture* f, int type, const uint8_t* octets, size_t count, int crc_ok) {
+send_mac_pdu(fixture* f, int type, p25_mac_pdu_type pdu_type, const uint8_t* octets, size_t count, int crc_ok) {
     unsigned long long int mac[24] = {0};
     for (size_t i = 0; i < count && i + 1U < 24U; i++) {
         mac[i + 1U] = octets[i];
     }
     // A SACCH carries the other slot's signalling: currentslot 1 speaks for voice slot 0.
     f->st->currentslot = type == 1 ? 1 : 0;
-    process_MAC_VPDU_crc(f->opts, f->st, type, P25_MAC_PDU_SIGNAL, mac, crc_ok);
+    process_MAC_VPDU_crc(f->opts, f->st, type, pdu_type, mac, crc_ok);
     f->st->currentslot = 0;
+}
+
+static void
+send_mac(fixture* f, int type, const uint8_t* octets, size_t count, int crc_ok) {
+    send_mac_pdu(f, type, P25_MAC_PDU_SIGNAL, octets, count, crc_ok);
 }
 
 /* Group Voice Channel Grant (0x40) of TG_A by @p src on VC_CHANNEL. */
@@ -239,11 +244,12 @@ mac_active(fixture* f, uint32_t tg, uint32_t src) {
     send_facch(f, mac);
 }
 
-/* A SACCH MAC_SIGNAL (opcode 0) for voice slot 0 carrying the MAC message @p octets (MAC octets 1..), with a valid
- * CRC-12, through the real XCCH decoder. */
+/* A SACCH MAC PDU (header octet @p header: 0x00 MAC_SIGNAL, 0x80 MAC_ACTIVE) for voice slot 0 carrying the MAC message
+ * @p octets (MAC octets 1..), with a valid CRC-12, through the real XCCH decoder. */
 static void
-send_sacch_signal(fixture* f, const uint8_t* octets, size_t count) {
+send_sacch_pdu(fixture* f, uint8_t header, const uint8_t* octets, size_t count) {
     uint8_t mac[21] = {0};
+    mac[0] = header;
     for (size_t i = 0; i < count && i + 1U < sizeof mac; i++) {
         mac[i + 1U] = octets[i];
     }
@@ -265,7 +271,14 @@ send_sacch_signal(fixture* f, const uint8_t* octets, size_t count) {
     f->st->currentslot = 0;
 }
 
-/* Group Voice Channel User (abbreviated, clear) of @p tg by @p src. */
+/* A SACCH MAC_SIGNAL (opcode 0) for voice slot 0 carrying the MAC message @p octets. */
+static void
+send_sacch_signal(fixture* f, const uint8_t* octets, size_t count) {
+    send_sacch_pdu(f, 0x00, octets, count);
+}
+
+/* Group Voice Channel User (abbreviated, clear) of @p tg by @p src, in a SACCH MAC_SIGNAL: it describes only a call the
+ * slot has open. */
 static void
 sacch_group_voice_user(fixture* f, uint32_t tg, uint32_t src) {
     const uint8_t msg[] = {
@@ -273,9 +286,18 @@ sacch_group_voice_user(fixture* f, uint32_t tg, uint32_t src) {
     send_sacch_signal(f, msg, sizeof msg);
 }
 
-/* Unit to Unit Voice Channel User (abbreviated, clear) from @p src to @p target. */
+/* The same in a SACCH MAC_ACTIVE: live voice, which may open or name the slot's call. */
 static void
-sacch_private_voice_user(fixture* f, uint32_t target, uint32_t src) {
+sacch_active_group_voice_user(fixture* f, uint32_t tg, uint32_t src) {
+    const uint8_t msg[] = {
+        0x01, 0x00, (uint8_t)(tg >> 8), (uint8_t)tg, (uint8_t)(src >> 16), (uint8_t)(src >> 8), (uint8_t)src};
+    send_sacch_pdu(f, 0x80, msg, sizeof msg);
+}
+
+/* Unit to Unit Voice Channel User (abbreviated, clear) from @p src to @p target, in a SACCH MAC_ACTIVE (@p active) or a
+ * MAC_SIGNAL. */
+static void
+sacch_private_voice_user_in(fixture* f, uint32_t target, uint32_t src, int active) {
     const uint8_t msg[] = {0x02,
                            0x00,
                            (uint8_t)(target >> 16),
@@ -284,7 +306,7 @@ sacch_private_voice_user(fixture* f, uint32_t target, uint32_t src) {
                            (uint8_t)(src >> 16),
                            (uint8_t)(src >> 8),
                            (uint8_t)src};
-    send_sacch_signal(f, msg, sizeof msg);
+    send_sacch_pdu(f, active ? 0x80 : 0x00, msg, sizeof msg);
 }
 
 /* 22°30' N, 45° E at 02:00:00, heading 90.0, quality %01, @p sats satellites. */
@@ -476,7 +498,7 @@ test_epoch_change(void) {
                                   (uint8_t)(SRC_B >> 16),
                                   (uint8_t)(SRC_B >> 8),
                                   (uint8_t)(SRC_B & 0xFFU)};
-    send_mac(&f, 0, voice_user, sizeof voice_user, 0);
+    send_mac_pdu(&f, 0, P25_MAC_PDU_ACTIVE, voice_user, sizeof voice_user, 0);
     expect_true("-F voice user opened its talker's epoch", slot0_call_names(TG_A, SRC_B, f.st));
     send_gps(&f, 0);
     expect_report(&f, "after a -F voice user", 0U, 0U, 0);
@@ -498,7 +520,7 @@ test_epoch_change(void) {
                                  (uint8_t)(SRC_B >> 16),
                                  (uint8_t)(SRC_B >> 8),
                                  (uint8_t)(SRC_B & 0xFFU)};
-    send_mac(&f, 0, same_user, sizeof same_user, 0);
+    send_mac_pdu(&f, 0, P25_MAC_PDU_ACTIVE, same_user, sizeof same_user, 0);
     dsd_call_snapshot after;
     expect_true("-F voice user opened a new epoch", slot0_call_names(TG_A, SRC_B, f.st)
                                                         && dsd_call_state_get(f.st, 0U, &after) > 0
@@ -569,7 +591,7 @@ test_conventional(void) {
                                   (uint8_t)(SRC_B >> 16),
                                   (uint8_t)(SRC_B >> 8),
                                   (uint8_t)(SRC_B & 0xFFU)};
-    send_mac(&f, 0, voice_user, sizeof voice_user, 0);
+    send_mac_pdu(&f, 0, P25_MAC_PDU_ACTIVE, voice_user, sizeof voice_user, 0);
     expect_true("conventional -F voice user", slot0_call_names(TG_A, SRC_B, f.st));
     send_gps(&f, 0);
     expect_report(&f, "conventional after a -F voice user", 0U, 0U, 0);
@@ -805,14 +827,16 @@ test_duplicate_grant_new_talker_resets_call_state(void) {
     fixture_close(&f);
 }
 
-/* A checked voice user naming another talker within the same assignment supersedes the grant's talker: a source-less
- * MAC_ACTIVE that follows keeps the latest talker (with that voice user's verdict), never the grant's. */
+/* A checked voice user (in a MAC_ACTIVE: live voice) naming another talker within the same assignment supersedes the
+ * grant's talker: a source-less MAC_ACTIVE that follows keeps the latest talker (with that voice user's verdict), never
+ * the grant's. In a MAC_SIGNAL, which only describes the call the slot has open, another talker names no one: the call
+ * keeps its talker for display and loses its verdict. */
 static void
 test_voice_user_supersedes_grant_talker(void) {
     fixture f;
     fixture_open(&f);
     group_grant(&f, SRC_A, 1);
-    sacch_group_voice_user(&f, TG_A, SRC_B);
+    sacch_active_group_voice_user(&f, TG_A, SRC_B);
     expect_true("voice user names the next talker", slot0_call_names(TG_A, SRC_B, f.st));
     mac_active(&f, TG_A, 0U);
     expect_true("source-less active keeps the voice user's talker", slot0_call_names(TG_A, SRC_B, f.st));
@@ -824,7 +848,7 @@ test_voice_user_supersedes_grant_talker(void) {
     fixture_open(&f);
     group_grant(&f, SRC_A, 1);
     mac_ptt(&f, TG_A, SRC_A);
-    sacch_group_voice_user(&f, TG_A, SRC_B);
+    sacch_active_group_voice_user(&f, TG_A, SRC_B);
     mac_active(&f, TG_A, 0U);
     expect_true("during voice: source-less active keeps the voice user's talker", slot0_call_names(TG_A, SRC_B, f.st));
     send_gps(&f, 0);
@@ -835,13 +859,22 @@ test_voice_user_supersedes_grant_talker(void) {
     // MAC_ACTIVE of the assignment's talkgroup names no one.
     fixture_open(&f);
     group_grant(&f, SRC_A, 1);
-    sacch_group_voice_user(&f, TG_A + 1U, SRC_B);
+    sacch_active_group_voice_user(&f, TG_A + 1U, SRC_B);
     mac_active(&f, TG_A, 0U);
     dsd_call_snapshot call;
     expect_true("other talkgroup's voice user: the grant's talker is not inherited",
                 dsd_call_state_get(f.st, 0U, &call) > 0 && call.ota_source_id != SRC_A);
     send_gps(&f, 0);
     expect_report(&f, "other talkgroup's voice user, then a source-less active", 0U, 0U, 0);
+    fixture_close(&f);
+
+    fixture_open(&f);
+    group_grant(&f, SRC_A, 1);
+    mac_ptt(&f, TG_A, SRC_A);
+    sacch_group_voice_user(&f, TG_A, SRC_B);
+    expect_true("signal voice user naming another talker: the call stays", slot0_call_names(TG_A, SRC_A, f.st));
+    send_gps(&f, 0);
+    expect_report(&f, "signal voice user naming another talker", 0U, 0U, 0);
     fixture_close(&f);
 }
 
@@ -893,13 +926,18 @@ test_fdma_repeat_replaces_kind(void) {
     }
 }
 
-/* A checked SACCH MAC_SIGNAL voice user that establishes the call on late entry (no MAC_PTT/MAC_ACTIVE) names it. */
+/* A checked SACCH voice user that establishes the call on late entry (no MAC_PTT) names it: in a MAC_ACTIVE, the live
+ * voice PDU; a MAC_SIGNAL voice user describes only a call the slot has open, so it establishes none. */
 static void
 test_sacch_voice_user(void) {
     fixture f;
     fixture_open(&f);
     f.opts->trunk_enable = 0;
     sacch_group_voice_user(&f, TG_A, SRC_A);
+    dsd_call_snapshot none;
+    expect_true("conventional sacch group voice user in a MAC_SIGNAL: no call",
+                dsd_call_state_get(f.st, 0U, &none) <= 0 || none.phase != DSD_CALL_PHASE_ACTIVE);
+    sacch_active_group_voice_user(&f, TG_A, SRC_A);
     expect_true("conventional sacch group voice user open", slot0_call_names(TG_A, SRC_A, f.st));
     send_gps(&f, 0);
     expect_report(&f, "conventional sacch group voice user", SRC_A, TG_A, 1);
@@ -907,7 +945,7 @@ test_sacch_voice_user(void) {
 
     fixture_open(&f);
     f.opts->trunk_enable = 0;
-    sacch_private_voice_user(&f, UNIT_B, SRC_A);
+    sacch_private_voice_user_in(&f, UNIT_B, SRC_A, 1);
     expect_true("conventional sacch private voice user open", slot0_call_names(UNIT_B, SRC_A, f.st));
     send_gps(&f, 0);
     expect_report(&f, "conventional sacch private voice user", SRC_A, UNIT_B, 0);
@@ -916,7 +954,7 @@ test_sacch_voice_user(void) {
     // Trunking on after a -F grant: the checked voice user names all three fields itself.
     fixture_open(&f);
     group_grant(&f, SRC_A, 0);
-    sacch_group_voice_user(&f, TG_A, SRC_A);
+    sacch_active_group_voice_user(&f, TG_A, SRC_A);
     expect_true("trunked sacch group voice user open", slot0_call_names(TG_A, SRC_A, f.st));
     send_gps(&f, 0);
     expect_report(&f, "trunked sacch group voice user after a -F grant", SRC_A, TG_A, 1);
@@ -1067,23 +1105,34 @@ test_phase_change(void) {
     }
 }
 
-/* One call's identity: a checked voice user of another talkgroup takes the slot from the assignment, and an addressless
- * MAC_ACTIVE then starts the assignment's call. Its talker is not the other talkgroup's: the report never pairs that
- * talker with the assignment's talkgroup, a pair no message named. */
+/* One call's identity: the report never pairs a talker with a talkgroup no message named with it. A checked MAC_SIGNAL
+ * voice user of another talkgroup describes no call the slot has open, so it opens none, and an addressless MAC_ACTIVE
+ * starts the assignment's call with its grant's talker. A checked MAC_ACTIVE voice user of another talkgroup is
+ * live voice: it takes the slot from the assignment, and an addressless MAC_ACTIVE continues the other talkgroup's call,
+ * with its talker. */
 static void
 test_addressless_active_after_other_talkgroup(void) {
     fixture f;
     fixture_open(&f);
     group_grant(&f, SRC_A, 1);
     sacch_group_voice_user(&f, TG_A + 1U, SRC_B);
-    expect_true("other talkgroup's call", slot0_call_names(TG_A + 1U, SRC_B, f.st));
-    mac_active_addressless(&f);
     dsd_call_snapshot call;
-    expect_true("addressless active: the assignment's call, no talker",
-                dsd_call_state_get(f.st, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
-                    && call.ota_target_id == TG_A && call.ota_source_id == 0U);
+    expect_true("another talkgroup's signal voice user opens no call",
+                dsd_call_state_get(f.st, 0U, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE);
+    mac_active_addressless(&f);
+    expect_true("addressless active after it: the assignment's call and talker", slot0_call_names(TG_A, SRC_A, f.st));
     send_gps(&f, 0);
-    expect_report(&f, "addressless active after another talkgroup's voice user", 0U, 0U, 0);
+    expect_report(&f, "addressless active after another talkgroup's signal voice user", SRC_A, TG_A, 1);
+    fixture_close(&f);
+
+    fixture_open(&f);
+    group_grant(&f, SRC_A, 1);
+    sacch_active_group_voice_user(&f, TG_A + 1U, SRC_B);
+    expect_true("another talkgroup's live voice user takes the slot", slot0_call_names(TG_A + 1U, SRC_B, f.st));
+    mac_active_addressless(&f);
+    expect_true("addressless active after it: the other talkgroup's call", slot0_call_names(TG_A + 1U, SRC_B, f.st));
+    send_gps(&f, 0);
+    expect_report(&f, "addressless active after another talkgroup's live voice user", SRC_B, TG_A + 1U, 1);
     fixture_close(&f);
 }
 
@@ -1177,14 +1226,14 @@ extended_private_grant(fixture* f, uint32_t wacn, uint16_t sys, uint32_t src) {
 }
 
 /* Group Voice Channel User - Extended (0x21, TIA-102.BBAD-A Fig 20) of TG_A: the working source address @p src and
- * the source SUID @p wacn:@p sys.@p unit, as a SACCH MAC_SIGNAL (@p active 0) or in a FACCH MAC_ACTIVE (1). */
+ * the source SUID @p wacn:@p sys.@p unit, in a SACCH (@p active 0) or a FACCH (1) MAC_ACTIVE. */
 static void
 extended_group_voice_user(fixture* f, uint32_t wacn, uint16_t sys, uint32_t src, uint32_t unit, int active) {
     uint8_t msg[15] = {
         0x21, 0x00, (uint8_t)(TG_A >> 8), (uint8_t)TG_A, (uint8_t)(src >> 16), (uint8_t)(src >> 8), (uint8_t)src};
     put_suid(&msg[7], wacn, sys, unit);
     if (!active) {
-        send_sacch_signal(f, msg, 14U);
+        send_sacch_pdu(f, 0x80, msg, 14U);
         return;
     }
     uint8_t mac[18] = {0x80};
@@ -1193,7 +1242,7 @@ extended_group_voice_user(fixture* f, uint32_t wacn, uint16_t sys, uint32_t src,
 }
 
 /* Unit to Unit Voice Channel User - Extended (0x22, TIA-102.BBAD-A) to UNIT_B: the working source address @p src and
- * the source SUID @p wacn:@p sys.@p unit, as a SACCH MAC_SIGNAL (@p active 0) or in a FACCH MAC_ACTIVE (1). */
+ * the source SUID @p wacn:@p sys.@p unit, in a SACCH (@p active 0) or a FACCH (1) MAC_ACTIVE. */
 static void
 extended_private_voice_user(fixture* f, uint32_t wacn, uint16_t sys, uint32_t src, uint32_t unit, int active) {
     uint8_t msg[15] = {0x22,
@@ -1206,7 +1255,7 @@ extended_private_voice_user(fixture* f, uint32_t wacn, uint16_t sys, uint32_t sr
                        (uint8_t)src};
     put_suid(&msg[8], wacn, sys, unit);
     if (!active) {
-        send_sacch_signal(f, msg, 15U);
+        send_sacch_pdu(f, 0x80, msg, 15U);
         return;
     }
     uint8_t mac[18] = {0x80};
@@ -1321,7 +1370,7 @@ test_reception_change_reuse(void) {
         dsd_rxid_note_p25_network(f.st, 0xBEE00U, 0x1A3U);
         group_grant(&f, SRC_A, 1);
         if (by_voice_user) {
-            sacch_group_voice_user(&f, TG_A, SRC_A);
+            sacch_active_group_voice_user(&f, TG_A, SRC_A);
         } else {
             mac_ptt(&f, TG_A, SRC_A);
         }
@@ -1365,7 +1414,7 @@ test_phase_change_reuse(void) {
         dsd_rxid_note_p25_network(f.st, 0xBEE00U, 0x1A3U);
         group_grant(&f, SRC_A, 1);
         if (by_voice_user) {
-            sacch_group_voice_user(&f, TG_A, SRC_A);
+            sacch_active_group_voice_user(&f, TG_A, SRC_A);
         } else {
             mac_ptt(&f, TG_A, SRC_A);
         }

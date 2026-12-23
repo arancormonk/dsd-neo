@@ -1052,6 +1052,74 @@ test_patch_media_keep_or_resolve(dsd_opts* opts, dsd_state* st) {
     return rc;
 }
 
+/* An NXDN Type-C group call from radio 1001 to talkgroup 2002, which has no row: whether it is followed (the policy
+ * NXDN's grant and held-call paths use) beside whether it plays, for each Hold, -W and row for the radio's number.
+ * Nothing is followed to be muted (issue #1008). */
+static int
+test_type_c_follow_agrees_with_gate(dsd_opts* opts, dsd_state* st) {
+    static const struct {
+        uint32_t hold;
+        int allow_list;
+        int tune;
+        int muted;
+    } cases[] = {
+        {0U, 0, 1, 0},    {0U, 1, 0, 1},    {1001U, 0, 0, 1}, {1001U, 1, 0, 1},
+        {2002U, 0, 1, 0}, {2002U, 1, 0, 0}, {3003U, 0, 0, 1}, {3003U, 1, 0, 1},
+    };
+
+    static const struct {
+        const char* name;
+        uint32_t first;
+        uint32_t last;
+        const char* mode;
+        int refuses;
+    } rows[] = {
+        {"no row", 0U, 0U, NULL, 0},           {"radio A", 1001U, 1001U, "A", 0}, {"radio B", 1001U, 1001U, "B", 1},
+        {"radio DE", 1001U, 1001U, "DE", 1},   {"range A", 1000U, 1999U, "A", 0}, {"range B", 1000U, 1999U, "B", 0},
+        {"another row", 4004U, 4004U, "A", 0},
+    };
+
+    int rc = 0;
+    for (size_t r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            DSD_MEMSET(opts, 0, sizeof(*opts));
+            reset_state(st);
+            opts->trunk_enable = 1;
+            opts->trunk_tune_group_calls = 1;
+            opts->trunk_use_allow_list = cases[c].allow_list;
+            st->tg_hold = cases[c].hold;
+            st->synctype = st->lastsynctype = DSD_SYNC_NXDN_POS;
+            if (rows[r].mode) {
+                dsd_tg_policy_entry row;
+                rc |= expect_eq("type-c row made",
+                                dsd_tg_policy_make_exact_entry(rows[r].first, rows[r].mode, "Row",
+                                                               DSD_TG_POLICY_SOURCE_IMPORTED, &row),
+                                0);
+                row.id_end = rows[r].last;
+                row.kind = rows[r].first == rows[r].last ? DSD_TG_POLICY_ROW_EXACT : DSD_TG_POLICY_ROW_RANGE;
+                rc |= expect_eq("type-c row added",
+                                row.kind == DSD_TG_POLICY_ROW_EXACT ? dsd_tg_policy_append_exact(st, &row)
+                                                                    : dsd_tg_policy_add_range_entry(st, &row),
+                                0);
+            }
+            rc |= expect_eq("type-c call",
+                            seed_call(st, 0U, DSD_SYNC_NXDN_POS, DSD_CALL_KIND_GROUP_VOICE, 2002U, 2002U, 1001U), 1);
+            dsd_tg_policy_decision decision;
+            int muted = -1;
+            rc |= expect_eq("type-c judged",
+                            dsd_tg_policy_evaluate_group_source_fallback(opts, st, 2002U, 1001U, 0, 0, &decision), 0);
+            rc |= expect_eq("type-c gate", dsd_audio_group_gate_mono(opts, st, 2002U, 0, &muted), 0);
+            const int tune = cases[c].tune && !rows[r].refuses;
+            if (decision.tune_allowed != tune || muted != cases[c].muted) {
+                DSD_FPRINTF(stderr, "FAIL: type-c %s hold=%u -W=%d: tune %d want %d, muted %d want %d\n", rows[r].name,
+                            cases[c].hold, cases[c].allow_list, decision.tune_allowed, tune, muted, cases[c].muted);
+                rc = 1;
+            }
+        }
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -1440,6 +1508,7 @@ main(void) {
     rc |= test_midcall_source_mute(opts, st);
     rc |= test_midcall_checked_zero_source(opts, st);
     rc |= test_patch_media_keep_or_resolve(opts, st);
+    rc |= test_type_c_follow_agrees_with_gate(opts, st);
     if (rc == 0) {
         printf("CORE_AUDIO_GROUP_GATE: OK\n");
     }
