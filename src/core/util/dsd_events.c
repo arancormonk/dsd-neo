@@ -2943,6 +2943,10 @@ watchdog_event_current_build_event_text_ids(const watchdog_event_current_ctx* ct
                                             size_t event_size) {
     DSD_SNPRINTF(event_string, event_size, "%s %s %s TGT: %s SRC: %s ", datestr, timestr, sys_string, ctx->tgt_str,
                  ctx->src_str);
+    if (ctx->enc) {
+        /* Neither protocol has encryption on air: a played YSF file that says its call is, and is muted for it. */
+        watchdog_event_str_append(event_string, event_size, "ENC; ");
+    }
 }
 
 static void
@@ -3036,8 +3040,8 @@ watchdog_event_current_build_event_edacs(const watchdog_event_current_ctx* ctx, 
     watchdog_event_build_edacs_sup_str(ctx->svc_opts, 0, sup_str, sizeof(sup_str));
     if ((ctx->env.replay & DSD_CALL_REPLAY_PLAYED) != 0U) {
         /* A played file's call: no channel, site or AFS to name (watchdog_event_current_apply_edacs()). */
-        DSD_SNPRINTF(event_string, event_size, "%s %s %s TGT: %07u; SRC: %07u; %s;", datestr, timestr, sys_string,
-                     (unsigned)ctx->target_id, (unsigned)ctx->source_id, sup_str);
+        DSD_SNPRINTF(event_string, event_size, "%s %s %s TGT: %07u; SRC: %07u; %s; %s", datestr, timestr, sys_string,
+                     (unsigned)ctx->target_id, (unsigned)ctx->source_id, sup_str, ctx->enc ? "ENC; " : "");
         return;
     }
 
