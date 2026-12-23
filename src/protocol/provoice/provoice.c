@@ -55,30 +55,28 @@ provoice_read_raw_bits(provoice_reader* reader, int count) {
     }
 }
 
+/* Who an EDACS voice channel's call is to and from, as its grant said (dsd_call_snapshot::kind): every radio, one radio,
+   or a group, which standard addressing names by its agency, fleet and subfleet. */
 static void
 provoice_print_call_info(const dsd_opts* opts, const dsd_state* state) {
     dsd_call_snapshot call;
-    if (dsd_call_state_get(state, 0U, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE) {
+    if (opts->trunk_enable != 1 || opts->trunk_is_tuned != 1 || (state->ea_mode != 0 && state->ea_mode != 1)
+        || dsd_call_state_get(state, 0U, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE) {
         return;
     }
     const unsigned long long target = (unsigned long long)call.ota_target_id;
     const unsigned long long source = (unsigned long long)call.ota_source_id;
-    if (opts->trunk_enable == 1 && opts->trunk_is_tuned == 1 && state->ea_mode == 1) {
-        DSD_FPRINTF(stderr, "%s", KGRN);
-        if (target > 100000ULL) {
-            DSD_FPRINTF(stderr, " Site: %lld Target: %llu Source: %llu LCN: %d ", state->edacs_site_id,
-                        target - 100000ULL, source, state->edacs_tuned_lcn);
-        } else {
-            DSD_FPRINTF(stderr, " Site: %lld Group: %llu Source: %llu LCN: %d ", state->edacs_site_id, target, source,
-                        state->edacs_tuned_lcn);
-        }
-        DSD_FPRINTF(stderr, "%s", KNRM);
-    } else if (opts->trunk_enable == 1 && opts->trunk_is_tuned == 1 && state->ea_mode == 0) {
-        DSD_FPRINTF(stderr, "%s", KGRN);
-        DSD_FPRINTF(stderr, " Site: %lld AFS: %llu-%llu LCN: %d ", state->edacs_site_id, (target >> 7U) & 0xFULL,
-                    target & 0x7FULL, state->edacs_tuned_lcn);
-        DSD_FPRINTF(stderr, "%s", KNRM);
+    DSD_FPRINTF(stderr, "%s Site: %lld ", KGRN, state->edacs_site_id);
+    if (dsd_call_snapshot_is_edacs_all_call(&call)) {
+        DSD_FPRINTF(stderr, "All-Call Source: %llu ", source);
+    } else if (call.kind == DSD_CALL_KIND_PRIVATE_VOICE) {
+        DSD_FPRINTF(stderr, "Target: %llu Source: %llu ", target, source);
+    } else if (state->ea_mode == 1) {
+        DSD_FPRINTF(stderr, "Group: %llu Source: %llu ", target, source);
+    } else {
+        DSD_FPRINTF(stderr, "AFS: %llu-%llu ", (target >> 7U) & 0xFULL, target & 0x7FULL);
     }
+    DSD_FPRINTF(stderr, "LCN: %d %s", state->edacs_tuned_lcn, KNRM);
 }
 
 static void

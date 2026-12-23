@@ -465,12 +465,17 @@ call_history_protocol_names_by_text(int protocol) {
  * placeholder: only a protocol that names calls by text has one (call_history_protocol_names_by_text()), and M17's
  * `UNKNOWN` source (the broadcast address where a callsign belongs) names nobody. NXDN's text is one too: the only text
  * it writes is an IDAS (Type-D) party's "pp-iiii", its 11-bit number qualified by its home repeater prefix (issue #903),
- * so two prefixes of one number are two parties for the merge, as two callsigns are.
+ * so two prefixes of one number are two parties for the merge, as two callsigns are. So is an EDACS all-call's target
+ * text, the one thing that tells it from a call to group 0 (issue #1009).
  */
 inline bool
 call_history_identity_text_is_raw(int protocol, bool source, const char* text) {
     if (text == nullptr || text[0] == '\0') {
         return false;
+    }
+    if (!source && protocol >= 0 && protocol < static_cast<int>(DSD_POSITION_PROTOCOL_NONE)
+        && dsd_call_text_is_edacs_all_call(protocol, 0U, text) != 0) {
+        return true;
     }
     if (protocol >= 0 && protocol < static_cast<int>(DSD_POSITION_PROTOCOL_NONE) && DSD_SYNC_IS_NXDN(protocol)) {
         return true;

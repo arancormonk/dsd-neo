@@ -3665,7 +3665,8 @@ channel is delayed.
   OTA alias text is unchanged. Radio rules only restrict, and a talkgroup Hold does not lift them. Loads regardless
   of trunking and is allowed with `--trunk-scan`.
 - CSV formats and examples: `docs/csv-formats.md` and `examples/`
-- Use group list as allow/whitelist: `-W`
+- Use group list as allow/whitelist: `-W`. An EDACS system all-call names no talkgroup, so it is followed, heard and
+  recorded without a row of its own; a `0` row with a blocking mode turns all-calls off.
 - Tune controls: `-E` disable group calls, `-p` disable private calls, `-e` enable data calls, `--enc-lockout`
   enable key-aware encryption lockout (P25, DMR, NXDN, TETRA), `--enc-follow` follow encrypted grants without lockout
   (default)

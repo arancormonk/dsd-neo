@@ -4557,7 +4557,7 @@ edacs_grant_name_part(edacs_grant_kind kind) {
     if (kind == EDACS_GRANT_GROUP) {
         return "_TGT_321_";
     }
-    return kind == EDACS_GRANT_ALL_CALL ? "_SRC_LID_1010" : "_TGT_4321_";
+    return kind == EDACS_GRANT_ALL_CALL ? "_SRC_LID_1010" : "_TGT_LID_4321_";
 }
 
 /* A published recording in the rig's folder, read back. */
@@ -4763,10 +4763,9 @@ test_edacs_grant_leaves_owned_audio_to_its_row(void) {
     return rc;
 }
 
-/* An all-call from LID 1010, then a group grant to TG 321 from the same LID on the same LCN: the call state merges the
-   grant into the active all-call, so no orphan audio is left to close, and the analog rotation closes the all-call's
-   segment early from its staged row (no target, source LID 1010). That row names a call, so the segment, all-call
-   audio, is exported under LCN 4's frequency in kHz from LID 1010, pending, and linked by the merged call's commit. */
+/* An all-call from LID 1010, then a group grant to TG 321 from the same LID on the same LCN: two calls (issue #1009; the
+   grant was once merged into the all-call), so the all-call's audio closes under its own row, exported under LCN 4's
+   frequency in kHz from LID 1010, and the group call's under the next one, as talkgroup 321's. */
 static int
 test_edacs_same_lid_group_after_all_call(void) {
     rig r;
@@ -4783,17 +4782,34 @@ test_edacs_same_lid_group_after_all_call(void) {
     const unsigned long long msg1 = ((1010ULL & 0x3F80ULL) << 11U) | (4ULL << 12U) | (1ULL << 11U) | 321ULL;
     const unsigned long long msg2 = (1010ULL & 0x7FULL) << 17U;
     edacs_process_valid_frame(r.opts, r.state, msg1, msg2);
-    rc |= expect_int("same LID: the group grant merged into the all-call", (long long)call_epoch(&r), (long long)epoch);
+    rc |= expect_true("same LID: the group grant is another call", call_epoch(&r) != epoch);
+    char group[64];
+    slot_id(&r, 0, group, sizeof group);
     edacs_grant_incoming_audio(&r, EDACS_GRANT_GROUP);
     clock_at(g_now_s + 2);
     end_call(&r, DSD_CALL_END_EXPLICIT);
 
     reload(&r);
-    const char* pub = publish_of(all_call);
+    const Event_History_I* ring = &r.state->event_history_s[0];
+    const Event_History* all_call_row = &ring->Event_History_Items[2];
+    const Event_History* group_row = &ring->Event_History_Items[1];
+    rc |= expect_true("same LID: the all-call's row", all_call_row->target_id == 0U && all_call_row->source_id == 1010U
+                                                          && all_call_row->gi == 0
+                                                          && strcmp(all_call_row->tgt_str, "All call") == 0);
+    rc |= expect_true("same LID: the group call's row", group_row->target_id == 321U && group_row->source_id == 1010U);
+    const char* pub = publish_of(group);
+    rc |= expect_int("same LID: the group segment holds its own audio", pub ? field_ll(pub, "duration_ms") : -9, 60);
+    rc |=
+        expect_int("same LID: under the group call's row", pub ? field_ll(pub, "row") : -9, (long long)ring->push_seq);
+    rc |= expect_export("same LID group", &r, group, 321U);
+    pub = publish_of(all_call);
     rc |= expect_int("same LID: the all-call segment holds its own audio", pub ? field_ll(pub, "duration_ms") : -9, 60);
     rc |= expect_edacs_all_call_sidecar("same LID", &r, pub, 1010U);
-    rc |= expect_pending_then_linked("same LID", all_call, epoch, &r.state->event_history_s[0],
-                                     r.state->event_history_s[0].push_seq);
+    rc |= expect_int("same LID: under the all-call's row", pub ? field_ll(pub, "row") : -9,
+                     (long long)ring->push_seq - 1);
+    rc |= expect_str("same LID: not pending", pub ? field_s(pub, "pending") : "", "false");
+    rc |= expect_true("same LID: its file is named an all-call's",
+                      pub && strstr(field_s(pub, "file"), "_GROUP_TGT_All_call_SRC_LID_1010") != NULL);
     edacs_grant_rig_close(&r);
     return rc;
 }

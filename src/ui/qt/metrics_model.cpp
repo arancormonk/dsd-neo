@@ -902,41 +902,50 @@ struct DecryptionView {
         return fallback;
     }
 
+    // The policy's decision on a voice call whose target is known, as its protocol's gates judge it.
+    dsd_tg_policy_decision
+    blockPolicy() const {
+        dsd_tg_policy_decision policy = {};
+        const int needs_key = encrypted && call.crypto != DSD_CALL_CRYPTO_DECRYPTABLE;
+        if (call.kind == DSD_CALL_KIND_PRIVATE_VOICE) {
+            dsd_tg_policy_evaluate_private_call(opts, state, static_cast<uint32_t>(call.ota_source_id),
+                                                static_cast<uint32_t>(call.policy_target_id), needs_key, 0, &policy);
+        } else {
+            const uint32_t target = block_label_group_target(call, opts, state);
+            dsd_tg_policy_evaluate_group_call(opts, state, target, static_cast<uint32_t>(call.ota_source_id), needs_key,
+                                              0, &policy);
+            if (call.ota_target_id <= UINT32_MAX) {
+                // A patched call also carries its supergroup's own final blocks.
+                (void)dsd_tg_policy_apply_ota_final_blocks(opts, state, static_cast<uint32_t>(call.ota_target_id),
+                                                           target, static_cast<uint32_t>(call.ota_source_id), &policy);
+            }
+        }
+        if (dsd_call_snapshot_is_edacs_all_call(&call)) {
+            // It names no talkgroup (issue #1009): judged on group 0, and the allow list does not refuse it.
+            dsd_tg_policy_lift_allow_list(&policy);
+        }
+        if (dsd_call_snapshot_source_zero_checked(&call)) {
+            // Its source was checked as the literal 0 (issue #1036): the radio list's exact 0 row judges it.
+            (void)dsd_tg_policy_apply_checked_zero_source(state, &policy);
+        }
+        return policy;
+    }
+
     QString
     block() const {
-        QString block;
-        if ((call.kind == DSD_CALL_KIND_GROUP_VOICE || call.kind == DSD_CALL_KIND_PRIVATE_VOICE)
-            && call.policy_target_id > 0 && call.policy_target_id <= UINT32_MAX && call.ota_source_id <= UINT32_MAX) {
-            dsd_tg_policy_decision policy = {};
-            const int needs_key = encrypted && call.crypto != DSD_CALL_CRYPTO_DECRYPTABLE;
-            if (call.kind == DSD_CALL_KIND_PRIVATE_VOICE) {
-                dsd_tg_policy_evaluate_private_call(opts, state, static_cast<uint32_t>(call.ota_source_id),
-                                                    static_cast<uint32_t>(call.policy_target_id), needs_key, 0,
-                                                    &policy);
-            } else {
-                const uint32_t target = block_label_group_target(call, opts, state);
-                dsd_tg_policy_evaluate_group_call(opts, state, target, static_cast<uint32_t>(call.ota_source_id),
-                                                  needs_key, 0, &policy);
-                if (call.ota_target_id <= UINT32_MAX) {
-                    // A patched call also carries its supergroup's own final blocks.
-                    (void)dsd_tg_policy_apply_ota_final_blocks(opts, state, static_cast<uint32_t>(call.ota_target_id),
-                                                               target, static_cast<uint32_t>(call.ota_source_id),
-                                                               &policy);
-                }
-            }
-            if (dsd_call_snapshot_source_zero_checked(&call)) {
-                // Its source was checked as the literal 0 (issue #1036): the radio list's exact 0 row judges it.
-                (void)dsd_tg_policy_apply_checked_zero_source(state, &policy);
-            }
-            if (policy.block_reasons) {
-                block = QString::fromUtf8(dsd_tg_policy_block_reason_label(policy.block_reasons));
-            }
-        } else if ((call.kind == DSD_CALL_KIND_GROUP_VOICE || call.kind == DSD_CALL_KIND_PRIVATE_VOICE)
-                   && sourceBlocked()) {
-            // Its target is not known yet, but its radio is: the radio list's block applies once the radio is known.
-            block = QString::fromUtf8(dsd_tg_policy_block_reason_label(DSD_TG_POLICY_BLOCK_SOURCE));
+        if (call.kind != DSD_CALL_KIND_GROUP_VOICE && call.kind != DSD_CALL_KIND_PRIVATE_VOICE) {
+            return QString();
         }
-        return block;
+        // An EDACS all-call has no target to wait for.
+        const bool target_known = call.policy_target_id > 0 || dsd_call_snapshot_is_edacs_all_call(&call);
+        uint32_t reasons = 0U;
+        if (target_known && call.policy_target_id <= UINT32_MAX && call.ota_source_id <= UINT32_MAX) {
+            reasons = blockPolicy().block_reasons;
+        } else if (sourceBlocked()) {
+            // Its target is not known yet, but its radio is: the radio list's block applies once the radio is known.
+            reasons = DSD_TG_POLICY_BLOCK_SOURCE;
+        }
+        return reasons != 0U ? QString::fromUtf8(dsd_tg_policy_block_reason_label(reasons)) : QString();
     }
 
     // Whether the radio list blocks the call's known source: a radio by its row, a source checked as the literal 0

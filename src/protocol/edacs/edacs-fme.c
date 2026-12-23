@@ -1069,6 +1069,24 @@ edacs_update_squelch_count(double pwr, double sql, int count) {
     return 5;
 }
 
+/* Whom the analog call on the air is to. An all-call is to every radio and a private call to one, which has no agency,
+   fleet and subfleet: under standard addressing only a group's number has those. */
+static void
+edacs_print_analog_target(const dsd_state* state, int target, unsigned char lcn) {
+    dsd_call_snapshot call;
+    const int have = dsd_call_state_get(state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
+    if (have && dsd_call_snapshot_is_edacs_all_call(&call)) {
+        DSD_FPRINTF(stderr, " TGT [ SYSTEM ] LCN [%02d] All-Call", lcn);
+    } else if (state->ea_mode == 0 && !(have && call.kind == DSD_CALL_KIND_PRIVATE_VOICE)) {
+        int a = (target >> state->edacs_a_shift) & state->edacs_a_mask;
+        int f = (target >> state->edacs_f_shift) & state->edacs_f_mask;
+        int s = target & state->edacs_s_mask;
+        DSD_FPRINTF(stderr, " AFS [%03d] [%02d-%02d%01d] LCN [%02d]", target, a, f, s, lcn);
+    } else {
+        DSD_FPRINTF(stderr, " TGT [%08d] LCN [%02d]", target, lcn);
+    }
+}
+
 static void
 edacs_print_analog_status(const dsd_opts* opts, dsd_state* state, int afs, unsigned char lcn, double pwr, double sql,
                           int sql_kind, int gate_heard) {
@@ -1096,16 +1114,7 @@ edacs_print_analog_status(const dsd_opts* opts, dsd_state* state, int afs, unsig
     (void)dsd_number_text(pwr_text, sizeof pwr_text, pwr_to_dB(pwr), 0, 1, 0);
     DSD_FPRINTF(stderr, " Analog PWR: %s dB SQL: %s", pwr_text, sql_text);
 
-    if (state->ea_mode == 0) {
-        int a = (afs >> state->edacs_a_shift) & state->edacs_a_mask;
-        int f = (afs >> state->edacs_f_shift) & state->edacs_f_mask;
-        int s = afs & state->edacs_s_mask;
-        DSD_FPRINTF(stderr, " AFS [%03d] [%02d-%02d%01d] LCN [%02d]", afs, a, f, s, lcn);
-    } else if (afs == -1) {
-        DSD_FPRINTF(stderr, " TGT [ SYSTEM ] LCN [%02d] All-Call", lcn);
-    } else {
-        DSD_FPRINTF(stderr, " TGT [%08d] LCN [%02d]", afs, lcn);
-    }
+    edacs_print_analog_target(state, afs, lcn);
 
     if (opts->floating_point == 1) {
         DSD_FPRINTF(stderr, "Analog Floating Point Output Not Supported");
@@ -1369,9 +1378,11 @@ edacs_trunk_tick(dsd_opts* opts, dsd_state* state) {
     edacs_grant_tune_failed(opts, state, tune_request);
 }
 
+/* An all-call is a one-to-many call, so a group call: the policy judges it as one on group 0, and it is shown, stored
+   and recorded as one. What tells it from a call to group 0 is its flag (dsd_call_snapshot_is_edacs_all_call()). */
 static dsd_call_kind
 edacs_voice_call_kind(uint16_t call_flags) {
-    if ((call_flags & EDACS_IS_GROUP) != 0) {
+    if ((call_flags & (EDACS_IS_GROUP | EDACS_IS_ALL_CALL)) != 0) {
         return DSD_CALL_KIND_GROUP_VOICE;
     }
     if ((call_flags & EDACS_IS_INDIVIDUAL) != 0) {
@@ -1396,7 +1407,7 @@ edacs_observation_protocol(const dsd_state* state, int is_digital) {
 static dsd_call_observation
 edacs_voice_observation(const dsd_state* state, int lcn, int is_digital, uint64_t target, uint64_t source,
                         dsd_call_kind kind, uint16_t call_flags) {
-    const dsd_call_observation observation = {
+    dsd_call_observation observation = {
         .protocol = edacs_observation_protocol(state, is_digital),
         .slot = 0U,
         .kind = kind,
@@ -1409,6 +1420,10 @@ edacs_voice_observation(const dsd_state* state, int lcn, int is_digital, uint64_
         .emergency = (uint8_t)((call_flags & EDACS_IS_EMERGENCY) != 0),
         .has_service_metadata = 1U,
     };
+    if ((call_flags & EDACS_IS_ALL_CALL) != 0) {
+        DSD_SNPRINTF(observation.target_text, sizeof observation.target_text, "%s",
+                     DSD_CALL_EDACS_ALL_CALL_TARGET_TEXT);
+    }
     return observation;
 }
 
@@ -1416,9 +1431,14 @@ static void
 edacs_publish_voice_grant(dsd_state* state, int lcn, int is_digital, uint64_t target, uint64_t source,
                           dsd_call_kind kind, const dsd_call_observation* observation) {
     char notice[DSD_RECENT_ACTIVITY_TEXT_SIZE];
-    DSD_SNPRINTF(notice, sizeof notice, "%s %s grant TGT %llu SRC %llu", is_digital ? "Digital" : "Analog",
-                 kind == DSD_CALL_KIND_PRIVATE_VOICE ? "private" : "group", (unsigned long long)target,
-                 (unsigned long long)source);
+    const char* mode = is_digital ? "Digital" : "Analog";
+    if ((observation->service_options & EDACS_IS_ALL_CALL) != 0) {
+        DSD_SNPRINTF(notice, sizeof notice, "%s all-call grant SRC %llu", mode, (unsigned long long)source);
+    } else {
+        DSD_SNPRINTF(notice, sizeof notice, "%s %s grant TGT %llu SRC %llu", mode,
+                     kind == DSD_CALL_KIND_PRIVATE_VOICE ? "private" : "group", (unsigned long long)target,
+                     (unsigned long long)source);
+    }
     if (edacs_lcn_names_channel(lcn)) {
         (void)dsd_recent_activity_publish(state, (uint8_t)lcn, observation, notice, 0U);
     }
@@ -1474,9 +1494,7 @@ edacs_try_tune_voice_call(dsd_opts* opts, dsd_state* state, int lcn, int is_digi
        tune flushes it only when it moves the receiver, and the grant's row would otherwise name it, published and
        exported by the analog rotation below or by the digital call's commit. It closes as the ended epoch's that has
        yet to commit, else as no row's, unexported. An active outgoing call keeps it: the commit this observation
-       brings closes it under its row, or, when the call state merges the grant into it (a group grant from an active
-       all-call's LID), the analog rotation below closes it from the all-call's staged row and exports it as that
-       call's. */
+       brings closes it under its row. */
     dsd_event_flush_orphan_recordings(opts, state);
     if (dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_CONTINUE) > 0) {
         dsd_event_sync_slot(opts, state, 0U);
@@ -1497,6 +1515,14 @@ edacs_publish_data_activity(dsd_state* state, int lcn, uint64_t target, uint64_t
     if (edacs_lcn_names_channel(lcn)) {
         (void)dsd_recent_activity_publish(state, (uint8_t)lcn, &observation, notice, 0U);
     }
+}
+
+/* A test call (an individual call with no parties) is the site checking its equipment: no radio made it and nobody
+   speaks. Its channel shows as busy, and that is all: no voice grant and no tune. */
+static void
+edacs_publish_test_call(dsd_state* state, int lcn, int is_update) {
+    edacs_publish_data_activity(state, lcn, 0U, 0U,
+                                is_update ? "EDACS test-call update" : "EDACS test-call assignment");
 }
 
 /* Why no squelch decides an analog call, once each time that starts: the fallback watchdog then releases it. */
@@ -2326,16 +2352,6 @@ edacs_handle_extended_mt1_icall_update(dsd_opts* opts, dsd_state* state, unsigne
     int target = (msg_1 & 0xFFFFF);
     int source = (msg_2 & 0xFFFFF);
 
-    uint16_t call_flags;
-    if (target == 0 && source == 0) {
-        call_flags = EDACS_IS_VOICE | EDACS_IS_TEST_CALL;
-    } else {
-        call_flags = EDACS_IS_VOICE | EDACS_IS_INDIVIDUAL;
-    }
-    if (is_digital == 1) {
-        call_flags |= EDACS_IS_DIGITAL;
-    }
-
     if (target == 0 && source == 0) {
         DSD_FPRINTF(stderr, "%s", KMAG);
         DSD_FPRINTF(stderr, " Test Call");
@@ -2345,25 +2361,30 @@ edacs_handle_extended_mt1_icall_update(dsd_opts* opts, dsd_state* state, unsigne
             DSD_FPRINTF(stderr, " Update");
         }
         DSD_FPRINTF(stderr, " :: LCN [%02d]%s", lcn, edacs_lcn_status_string(lcn));
-        edacs_publish_data_activity(state, lcn, 0U, 0U, "EDACS test-call assignment");
-        lcn = 0;
-    } else {
-        DSD_FPRINTF(stderr, "%s", KCYN);
-        if (is_digital == 0) {
-            DSD_FPRINTF(stderr, " Analog I-Call");
-        } else {
-            DSD_FPRINTF(stderr, " Digital I-Call");
-        }
-        if (is_update == 0) {
-            DSD_FPRINTF(stderr, " Assignment");
-        } else {
-            DSD_FPRINTF(stderr, " Update");
-        }
-
-        DSD_FPRINTF(stderr, " :: Target [%08d] Source [%08d] LCN [%02d]%s", target, source, lcn,
-                    edacs_lcn_status_string(lcn));
+        DSD_FPRINTF(stderr, "%s", KNRM);
+        edacs_publish_test_call(state, lcn, is_update);
+        return;
     }
 
+    uint16_t call_flags = EDACS_IS_VOICE | EDACS_IS_INDIVIDUAL;
+    if (is_digital == 1) {
+        call_flags |= EDACS_IS_DIGITAL;
+    }
+
+    DSD_FPRINTF(stderr, "%s", KCYN);
+    if (is_digital == 0) {
+        DSD_FPRINTF(stderr, " Analog I-Call");
+    } else {
+        DSD_FPRINTF(stderr, " Digital I-Call");
+    }
+    if (is_update == 0) {
+        DSD_FPRINTF(stderr, " Assignment");
+    } else {
+        DSD_FPRINTF(stderr, " Update");
+    }
+
+    DSD_FPRINTF(stderr, " :: Target [%08d] Source [%08d] LCN [%02d]%s", target, source, lcn,
+                edacs_lcn_status_string(lcn));
     DSD_FPRINTF(stderr, "%s", KNRM);
 
     dsd_tg_policy_decision decision;
@@ -2391,7 +2412,7 @@ edacs_handle_extended_mt1_channel_assignment(dsd_state* state, unsigned long lon
 }
 
 /* Whether an all-call from @p source is admitted. An all-call names no talkgroup, so the allow list admits it; that
-   reprieve lifts a refusal for the allow list alone: an explicit row for 0 with a blocking mode, a radio the radio list
+   reprieve (dsd_tg_policy_lift_allow_list(), which the media gates apply too) lifts a refusal for the allow list alone: an explicit row for 0 with a blocking mode, a radio the radio list
    blocks, and a Hold (which no all-call matches: it has no talkgroup, and a group call never matches by its source)
    still refuse it, as the audio gate then mutes it. */
 static int
@@ -2400,15 +2421,8 @@ edacs_all_call_policy_ok(const dsd_opts* opts, const dsd_state* state, int sourc
     if (dsd_tg_policy_evaluate_group_call(opts, state, 0, edacs_call_source(source), 0, 0, &decision) != 0) {
         return 0;
     }
-    if (decision.tune_allowed) {
-        return 1;
-    }
-    // Only a tune refusal for the allow list alone is lifted: a row's mode, a blocked radio or a Hold keep theirs. Media
-    // restrictions (audio, record, stream) deny no tuning and stay in force on the call.
-    const uint32_t media = (uint32_t)DSD_TG_POLICY_BLOCK_AUDIO | (uint32_t)DSD_TG_POLICY_BLOCK_RECORD
-                           | (uint32_t)DSD_TG_POLICY_BLOCK_STREAM;
-    return opts->trunk_use_allow_list == 1
-           && (decision.block_reasons & ~media) == (uint32_t)DSD_TG_POLICY_BLOCK_ALLOWLIST;
+    dsd_tg_policy_lift_allow_list(&decision);
+    return decision.tune_allowed;
 }
 
 static void
@@ -2441,7 +2455,7 @@ edacs_handle_extended_mt1_system_all_call(dsd_opts* opts, dsd_state* state, unsi
     DSD_FPRINTF(stderr, " :: Source [%08d] LCN [%02d]%s", source, lcn, edacs_lcn_status_string(lcn));
     DSD_FPRINTF(stderr, "%s", KNRM);
 
-    edacs_try_tune_voice_call(opts, state, lcn, is_digital, -1, source, call_flags,
+    edacs_try_tune_voice_call(opts, state, lcn, is_digital, 0, source, call_flags,
                               opts->trunk_tune_group_calls == 1 && edacs_all_call_policy_ok(opts, state, source));
 }
 
@@ -2673,16 +2687,13 @@ edacs_handle_standard_mt_b_interconnect_assignment(dsd_opts* opts, dsd_state* st
 }
 
 static uint16_t
-edacs_standard_channel_update_set_call_type(dsd_state* state, int is_individual, int is_test_call, int is_digital,
-                                            int is_emergency, int is_agency_call, int is_fleet_call) {
-    UNUSED(state);
+edacs_standard_channel_update_set_call_type(int is_individual, int is_digital, int is_emergency, int is_agency_call,
+                                            int is_fleet_call) {
     uint16_t call_flags = EDACS_IS_VOICE;
     if (is_individual == 0) {
         call_flags |= EDACS_IS_GROUP;
-    } else if (is_test_call == 0) {
-        call_flags |= EDACS_IS_INDIVIDUAL;
     } else {
-        call_flags |= EDACS_IS_TEST_CALL;
+        call_flags |= EDACS_IS_INDIVIDUAL;
     }
     if (is_digital == 1) {
         call_flags |= EDACS_IS_DIGITAL;
@@ -2698,12 +2709,16 @@ edacs_standard_channel_update_set_call_type(dsd_state* state, int is_individual,
     return call_flags;
 }
 
-/* A group update names no source; an individual one is judged by both of its decoded parties, as its assignment is. */
+/* Whether a channel update's call may be tuned: its kind is followed at all, and the policy allows it. A group update
+   names no source; an individual one is judged by both of its decoded parties, as its assignment is. */
 static int
 edacs_standard_channel_update_policy_ok(const dsd_opts* opts, const dsd_state* state, int is_individual, int target,
                                         int source) {
     dsd_tg_policy_decision decision;
 
+    if ((is_individual == 0 ? opts->trunk_tune_group_calls : opts->trunk_tune_private_calls) != 1) {
+        return 0;
+    }
     if (is_individual == 0) {
         return (dsd_tg_policy_evaluate_group_call(opts, state, (uint32_t)target, 0, 0, 0, &decision) == 0
                 && decision.tune_allowed);
@@ -2761,15 +2776,6 @@ edacs_standard_channel_update_print(int is_individual, int is_test_call, int is_
     DSD_FPRINTF(stderr, "%s", KNRM);
 }
 
-static uint16_t
-edacs_standard_channel_update_set_state(dsd_state* state, int lcn, int target, int is_individual, int is_test_call,
-                                        int is_digital, int is_emergency, int is_agency_call, int is_fleet_call) {
-    UNUSED(target);
-    edacs_update_lcn_count(state, lcn);
-    return edacs_standard_channel_update_set_call_type(state, is_individual, is_test_call, is_digital, is_emergency,
-                                                       is_agency_call, is_fleet_call);
-}
-
 static void
 edacs_handle_standard_mt_b_channel_update(dsd_opts* opts, dsd_state* state, unsigned long long int msg_1,
                                           unsigned long long int msg_2) {
@@ -2783,20 +2789,23 @@ edacs_handle_standard_mt_b_channel_update(dsd_opts* opts, dsd_state* state, unsi
     int is_agency_call = is_individual == 0 && isAgencyCallGroup(group, state);
     int is_fleet_call = is_individual == 0 && isFleetCallGroup(group, state);
     int target = (is_individual == 0) ? group : lid;
-    int is_test_call = (target == 0 && source == 0);
+    /* An individual call with no parties. A group update never names a source, and 0 is a group ID like any other. */
+    int is_test_call = is_individual != 0 && target == 0 && source == 0;
     int is_tx_trunk = (mt_c == 2 || mt_c == 3) ? 1 : 0;
     int is_digital = (mt_c == 1 || mt_c == 3) ? 1 : 0;
 
     edacs_standard_channel_update_print(is_individual, is_test_call, is_digital, is_tx_trunk, is_emergency, target,
                                         source, lcn, is_agency_call, is_fleet_call);
-    uint16_t call_flags = edacs_standard_channel_update_set_state(
-        state, lcn, target, is_individual, is_test_call, is_digital, is_emergency, is_agency_call, is_fleet_call);
+    edacs_update_lcn_count(state, lcn);
+    if (is_test_call) {
+        edacs_publish_test_call(state, lcn, 1);
+        return;
+    }
+    uint16_t call_flags = edacs_standard_channel_update_set_call_type(is_individual, is_digital, is_emergency,
+                                                                      is_agency_call, is_fleet_call);
 
-    int policy_ok = edacs_standard_channel_update_policy_ok(opts, state, is_individual, target, source);
     edacs_try_tune_voice_call(opts, state, lcn, is_digital, target, source, call_flags,
-                              ((is_individual == 0 && opts->trunk_tune_group_calls == 1)
-                               || (is_individual == 1 && opts->trunk_tune_private_calls == 1))
-                                  && policy_ok);
+                              edacs_standard_channel_update_policy_ok(opts, state, is_individual, target, source));
 }
 
 static void
@@ -2822,32 +2831,26 @@ edacs_handle_standard_mt_b_individual_assignment(dsd_opts* opts, dsd_state* stat
         DSD_FPRINTF(stderr, "%s", KMAG);
         DSD_FPRINTF(stderr, " Test Call Channel Assignment ::");
         DSD_FPRINTF(stderr, " LCN [%02d]%s", lcn, edacs_lcn_status_string(lcn));
-
-        edacs_publish_data_activity(state, lcn, 0U, 0U, "EDACS test-call assignment");
-        lcn = 0;
+        DSD_FPRINTF(stderr, "%s", KNRM);
+        edacs_update_lcn_count(state, lcn);
+        edacs_publish_test_call(state, lcn, 0);
+        return;
+    }
+    DSD_FPRINTF(stderr, "%s", KCYN);
+    DSD_FPRINTF(stderr, " Voice Individual Channel Assignment ::");
+    if (is_digital == 0) {
+        DSD_FPRINTF(stderr, " Analog");
     } else {
-        DSD_FPRINTF(stderr, "%s", KCYN);
-        DSD_FPRINTF(stderr, " Voice Individual Channel Assignment ::");
-        if (is_digital == 0) {
-            DSD_FPRINTF(stderr, " Analog");
-        } else {
-            DSD_FPRINTF(stderr, " Digital");
-        }
-        DSD_FPRINTF(stderr, " Callee [%05d] Caller [%05d] LCN [%02d]%s", target, source, lcn,
-                    edacs_lcn_status_string(lcn));
-        if (is_tx_trunk == 0) {
-            DSD_FPRINTF(stderr, " [Message Trunking]");
-        }
+        DSD_FPRINTF(stderr, " Digital");
+    }
+    DSD_FPRINTF(stderr, " Callee [%05d] Caller [%05d] LCN [%02d]%s", target, source, lcn, edacs_lcn_status_string(lcn));
+    if (is_tx_trunk == 0) {
+        DSD_FPRINTF(stderr, " [Message Trunking]");
     }
     DSD_FPRINTF(stderr, "%s", KNRM);
     edacs_update_lcn_count(state, lcn);
 
-    uint16_t call_flags;
-    if (target == 0 && source == 0) {
-        call_flags = EDACS_IS_VOICE | EDACS_IS_TEST_CALL;
-    } else {
-        call_flags = EDACS_IS_VOICE | EDACS_IS_INDIVIDUAL;
-    }
+    uint16_t call_flags = EDACS_IS_VOICE | EDACS_IS_INDIVIDUAL;
     if (is_digital == 1) {
         call_flags |= EDACS_IS_DIGITAL;
     }

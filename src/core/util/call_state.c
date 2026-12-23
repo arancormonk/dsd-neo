@@ -395,16 +395,48 @@ call_state_source_absent_meets_talker(const dsd_call_snapshot* current, const ds
     return (current_absent && observed_talker) || (observed_absent && current_talker);
 }
 
+// The call type an EDACS grant's or channel update's service options state (group, individual, all-call, test); 0 for
+// an observation or a call that is not described by one, such as the vocoder's media mark.
+static uint32_t
+call_state_edacs_call_type(uint8_t has_service_metadata, uint16_t service_options) {
+    const uint32_t types = (uint32_t)(EDACS_IS_GROUP | EDACS_IS_INDIVIDUAL | EDACS_IS_ALL_CALL | EDACS_IS_TEST_CALL);
+    return has_service_metadata != 0U ? (uint32_t)service_options & types : 0U;
+}
+
+// EDACS (issue #1009). Every grant and channel update states its call's type and target in full, so between two of them
+// a type that differs is another call, and so is a target that differs, 0 included: 0 is an all-call's lack of one and
+// a group ID like any other. An analog call and a ProVoice one are two calls whatever described them: one call never
+// changes its voice mode. A missing source, which a standard group update does not carry, stays no change.
+static int
+call_state_edacs_names_another_call(const dsd_call_snapshot* current, const dsd_call_observation* observation) {
+    if (!DSD_SYNC_IS_EDACS(current->protocol) || !DSD_SYNC_IS_EDACS(observation->protocol)) {
+        return 0;
+    }
+    if (DSD_SYNC_IS_EDACS_ONLY(current->protocol) != DSD_SYNC_IS_EDACS_ONLY(observation->protocol)) {
+        return 1;
+    }
+    const uint32_t old_type = call_state_edacs_call_type(current->has_service_metadata, current->service_options);
+    const uint32_t new_type =
+        call_state_edacs_call_type(observation->has_service_metadata, observation->service_options);
+    if (old_type == 0U || new_type == 0U) {
+        return 0;
+    }
+    return old_type != new_type
+           || call_state_effective_target_snapshot(current) != call_state_effective_target_observation(observation);
+}
+
 // True when the observation names a different call than the one the slot holds.
 // An absent field on either side is not a change: protocols fill identity in
 // over several bursts, and a partial re-description must not fork the epoch.
+// EDACS grants are the exception: they describe their call in full (call_state_edacs_names_another_call()).
 static int
 call_state_observation_changes_identity(const dsd_call_snapshot* current, const dsd_call_observation* observation) {
     if (current->protocol != DSD_SYNC_NONE && observation->protocol != DSD_SYNC_NONE
         && dsd_call_state_protocol_family(current->protocol) != dsd_call_state_protocol_family(observation->protocol)) {
         return 1;
     }
-    if (call_state_target_contradicts(current, observation)) {
+    if (call_state_target_contradicts(current, observation)
+        || call_state_edacs_names_another_call(current, observation)) {
         return 1;
     }
     if (call_state_kind_changed(current->kind, observation->kind)) {

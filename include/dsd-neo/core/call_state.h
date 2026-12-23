@@ -17,6 +17,7 @@
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <stddef.h>
 
@@ -216,10 +217,23 @@ dsd_call_is_nxdn_dcr(int protocol, uint64_t numeric_target, const char* target_t
            && strcmp(target_text, DSD_CALL_NXDN_DCR_TARGET_TEXT) == 0;
 }
 
+/** The target text an EDACS system all-call publishes: a call to every radio, which names no talkgroup (issue #1009). */
+#define DSD_CALL_EDACS_ALL_CALL_TARGET_TEXT "All call"
+
+/**
+ * Whether @p target_text, beside @p numeric_target, says that a call of @p protocol is an EDACS all-call: for a history
+ * row, which keeps the text (Event_History::tgt_str). A live call is asked by dsd_call_snapshot_is_edacs_all_call().
+ */
+static inline int
+dsd_call_text_is_edacs_all_call(int protocol, uint64_t numeric_target, const char* target_text) {
+    return DSD_SYNC_IS_EDACS(protocol) && numeric_target == 0U && target_text != NULL
+           && strcmp(target_text, DSD_CALL_EDACS_ALL_CALL_TARGET_TEXT) == 0;
+}
+
 /**
  * Whether a call's target text (dsd_call_snapshot::target_text, Event_History::tgt_str) is the call's own name, ranked
- * above its group list name and the channel it was heard on. It is, for a target of text only (D-STAR, YSF, dPMR: no
- * numeric target) and for a protocol that names a numeric target by text (an M17 callsign, its numeric target the
+ * above its group list name and the channel it was heard on. It is, for a target of text only (D-STAR, YSF, dPMR, an
+ * EDACS all-call: no numeric target) and for a protocol that names a numeric target by text (an M17 callsign, its numeric target the
  * encoded address; an EDACS AFS). An NXDN numeric target's text only spells that number, as an IDAS (Type-D) group
  * "pp-iiii" under its prefix (issue #903): such a call is named, as a bare number is, by its list entry, else its
  * channel, else the text. The Monitor headline and ended-call hold (call_view.c), the Qt history row
@@ -664,6 +678,17 @@ dsd_call_snapshot_shown_algorithm(const dsd_call_snapshot* call, uint8_t* alg) {
 static inline int
 dsd_call_snapshot_source_zero_checked(const dsd_call_snapshot* call) {
     return call != NULL && call->source_zero_checked != 0U && call->ota_source_id == 0U;
+}
+
+/**
+ * Whether @p call is an EDACS system all-call (ProVoice digital or EDACS analog): a call to every radio, which names no
+ * talkgroup, so no Hold matches it and an allow list does not refuse it. Its grant flags it in the service options, whose
+ * bits are EDACS's own, so they are read on an EDACS call only.
+ */
+static inline int
+dsd_call_snapshot_is_edacs_all_call(const dsd_call_snapshot* call) {
+    return call != NULL && DSD_SYNC_IS_EDACS(call->protocol) && call->has_service_metadata != 0U
+           && (call->service_options & EDACS_IS_ALL_CALL) != 0U;
 }
 
 typedef struct {

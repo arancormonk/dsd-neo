@@ -621,6 +621,47 @@ test_dcr_row_is_logged_by_name(void) {
                && model.data(model.index(0), CallHistoryModel::NameRole).toString() == QStringLiteral("JPN DCR"));
 }
 
+/* Issue #1009: an EDACS all-call has no talkgroup but its text "All call", so history keeps the row under that name, over
+ * the channel it was heard on. Its fragments fold; a call to group 0 from the same radio stays another row, also when one
+ * group list row names both, and after a reload. */
+void
+test_edacs_all_call_row_is_its_own(void) {
+    resetStorage();
+    RingFixture ring;
+    const time_t when = 1754500650;
+    {
+        CallHistoryModel model;
+        for (int fragment = 0; fragment < 2; fragment++) {
+            const time_t start = when + static_cast<time_t>(4 * fragment);
+            Event_History* item = ring.commit(0, 0U, 1010U, start, start + 3, "All call", "", "Dispatch");
+            item->systype = DSD_SYNC_PROVOICE_POS;
+            item->gi = 0;
+        }
+        model.refresh(ring.state);
+        expect("all-call fragments are one row", model.count() == 1);
+        expect("all-call row named",
+               model.count() == 1
+                   && model.data(model.index(0), CallHistoryModel::NameRole).toString() == QStringLiteral("All call")
+                   && model.data(model.index(0), CallHistoryModel::HoldIdRole).toULongLong() == 0U);
+    }
+    resetStorage();
+    RingFixture named;
+    {
+        CallHistoryModel model;
+        const char* targets[2] = {"All call", "000_AFS_00_000"};
+        for (int i = 0; i < 2; i++) {
+            const time_t start = when + static_cast<time_t>(4 * i);
+            Event_History* item = named.commit(0, 0U, 1010U, start, start + 3, targets[i], "Everyone");
+            item->systype = DSD_SYNC_PROVOICE_POS;
+            item->gi = 0;
+        }
+        model.refresh(named.state);
+        expect("an all-call and a group 0 call of one list name are two rows", model.count() == 2);
+    }
+    CallHistoryModel reloaded;
+    expect("two rows after a reload", reloaded.count() == 2);
+}
+
 /* Issue #903: a DCR call ("JPN DCR", no numeric party) and an NXDN call that knows a party by number, here only its
  * source, are two calls, as the call layer splits them (call_state_dcr_meets_numbered_party()): two adjacent rows on
  * one named channel stay two rows, each way round. Two DCR rows still fold. */
@@ -8684,6 +8725,7 @@ main(int argc, char** argv) {
     test_channel_label_is_its_own_role();
     test_type_d_text_yields_to_names();
     test_dcr_row_is_logged_by_name();
+    test_edacs_all_call_row_is_its_own();
     test_dcr_and_numbered_rows_stay_apart();
     test_dcr_row_refuses_a_fragment_that_learns_a_source();
     test_type_d_prefixes_do_not_merge();

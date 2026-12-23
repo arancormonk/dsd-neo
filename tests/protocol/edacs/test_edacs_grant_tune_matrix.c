@@ -16,6 +16,7 @@
  * an analog call on a fake RTL stream and check when its squelch ends it.
  */
 
+#include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/audio_activity.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/events.h>
@@ -1377,8 +1378,7 @@ edacs_run_standard_state_cases(void) {
 
     edacs_setup_state_fixture(0);
     edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_channel_update_individual_msg1(0, 9, 0), 0);
-    rc |= edacs_expect_recent_only(9, DSD_CALL_KIND_VOICE, 0U, 0U, EDACS_IS_VOICE | EDACS_IS_TEST_CALL,
-                                   "standard-channel-update-test-call");
+    rc |= edacs_expect_recent_only(9, DSD_CALL_KIND_DATA, 0U, 0U, 0U, "standard-channel-update-test-call");
 
     edacs_setup_state_fixture(0);
     edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_individual_msg1(10, 0, 1), 0);
@@ -1488,7 +1488,7 @@ edacs_run_standard_state_cases(void) {
     edacs_setup_state_fixture(0);
     edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_all_call_msg1(9, 1, 1010),
                               edacs_standard_all_call_msg2(1010));
-    rc |= edacs_expect_recent_only(9, DSD_CALL_KIND_VOICE, 0U, 1010U,
+    rc |= edacs_expect_recent_only(9, DSD_CALL_KIND_GROUP_VOICE, 0U, 1010U,
                                    EDACS_IS_VOICE | EDACS_IS_ALL_CALL | EDACS_IS_DIGITAL, "standard-all-call");
 
     return rc;
@@ -1720,8 +1720,8 @@ edacs_run_tg_hold_tune_cases(void) {
     return rc;
 }
 
-/* An all-call on the channel a private grant just used continues that call's state, which can keep the grant's target:
-   it still offers no hold (dsd_tg_hold_id_of_snapshot()), neither that target nor its sender, as it matches none. */
+/* An all-call on the channel a private grant just used offers no hold (dsd_tg_hold_id_of_snapshot()), neither that
+   grant's target nor its sender, as it matches none. */
 static int
 edacs_run_all_call_offers_no_hold_case(void) {
     int rc = 0;
@@ -1737,6 +1737,259 @@ edacs_run_all_call_offers_no_hold_case(void) {
                        "the channel's call is the all-call");
     rc |= edacs_expect(dsd_tg_hold_id_of_snapshot(&call, g_state.ea_mode) == 0U, "all-call-hold-id", "hold",
                        "an all-call offers no hold");
+    return rc;
+}
+
+/* The calls the identity cases send on LCN 9, all from one radio: standard or extended addressing, all digital. */
+typedef enum {
+    EDACS_CALL_PRIVATE = 0,
+    EDACS_CALL_GROUP,
+    EDACS_CALL_GROUP_ZERO, /* a group call to group 0, a group ID like any other */
+    EDACS_CALL_ALL_CALL,
+    EDACS_CALL_COUNT,
+} edacs_identity_call;
+
+typedef struct {
+    const char* name;
+    dsd_call_kind kind;
+    uint64_t target;
+    uint16_t class_flag;
+    const char* text;
+} edacs_identity_want;
+
+static edacs_identity_want
+edacs_identity_call_want(int ea, edacs_identity_call which) {
+    switch (which) {
+        case EDACS_CALL_PRIVATE:
+            return (edacs_identity_want){"private", DSD_CALL_KIND_PRIVATE_VOICE, ea ? 654321U : 4321U,
+                                         EDACS_IS_INDIVIDUAL, ""};
+        case EDACS_CALL_GROUP:
+            return (edacs_identity_want){"group", DSD_CALL_KIND_GROUP_VOICE, ea ? 0x2222U : 321U, EDACS_IS_GROUP, ""};
+        case EDACS_CALL_GROUP_ZERO:
+            return (edacs_identity_want){"group-0", DSD_CALL_KIND_GROUP_VOICE, 0U, EDACS_IS_GROUP, ""};
+        case EDACS_CALL_ALL_CALL:
+        default: return (edacs_identity_want){"all-call", DSD_CALL_KIND_GROUP_VOICE, 0U, EDACS_IS_ALL_CALL, "All call"};
+    }
+}
+
+static int
+edacs_identity_source(int ea) {
+    return ea ? 0x4567 : 1234;
+}
+
+static void
+edacs_send_identity_call(int ea, edacs_identity_call which) {
+    const int source = edacs_identity_source(ea);
+    const int target = (int)edacs_identity_call_want(ea, which).target;
+    unsigned long long int msg_1 = 0U;
+    unsigned long long int msg_2 = (unsigned long long int)source;
+    if (which == EDACS_CALL_PRIVATE) {
+        msg_1 = ea ? edacs_extended_icall_msg1(target) : edacs_standard_individual_msg1(9, target, 1);
+        msg_2 = ea ? edacs_extended_icall_msg2(9, source) : msg_2;
+    } else if (which == EDACS_CALL_ALL_CALL) {
+        msg_1 = ea ? edacs_extended_all_call_msg1(9, 1, 0) : edacs_standard_all_call_msg1(9, 1, source);
+        msg_2 = ea ? msg_2 : edacs_standard_all_call_msg2(source);
+    } else {
+        msg_1 = ea ? edacs_extended_group_msg1(0x3, 9, target) : edacs_standard_group_msg1(2, 9, target, source);
+        msg_2 = ea ? edacs_extended_group_msg2(source, 0, 1) : edacs_standard_group_msg2(source);
+    }
+    edacs_process_valid_frame(&g_opts, &g_state, msg_1, msg_2);
+}
+
+static void
+edacs_setup_identity_fixture(int ea) {
+    edacs_setup_state_fixture(ea);
+    g_opts.trunk_tune_group_calls = 1;
+    g_opts.trunk_tune_private_calls = 1;
+}
+
+/* The active call holds exactly what message @p which names, nothing of an earlier call. */
+static int
+edacs_expect_identity_call(int ea, edacs_identity_call which, const dsd_call_snapshot* call, const char* test_case,
+                           const char* result) {
+    const edacs_identity_want want = edacs_identity_call_want(ea, which);
+    const uint16_t classes = EDACS_IS_GROUP | EDACS_IS_INDIVIDUAL | EDACS_IS_ALL_CALL | EDACS_IS_TEST_CALL;
+    int rc = 0;
+    rc |= edacs_expect(call->phase == DSD_CALL_PHASE_ACTIVE, test_case, result, "call active");
+    rc |= edacs_expect(call->kind == want.kind, test_case, result, "kind");
+    rc |= edacs_expect(call->ota_target_id == want.target && call->policy_target_id == want.target, test_case, result,
+                       "target");
+    rc |= edacs_expect(call->ota_source_id == (uint64_t)edacs_identity_source(ea), test_case, result, "source");
+    rc |= edacs_expect((call->service_options & classes) == want.class_flag, test_case, result, "call class");
+    rc |= edacs_expect(strcmp(call->target_text, want.text) == 0, test_case, result, "target text");
+    return rc;
+}
+
+/* One call after another on one channel from one radio, the first still active or lost to a fade moments ago. */
+static int
+edacs_run_call_identity_case(int ea, edacs_identity_call first, edacs_identity_call second, int faded) {
+    char name[96];
+    DSD_SNPRINTF(name, sizeof name, "identity-%s-%s-then-%s%s", ea ? "ea" : "standard",
+                 edacs_identity_call_want(ea, first).name, edacs_identity_call_want(ea, second).name,
+                 faded ? "-after-fade" : "");
+    edacs_setup_identity_fixture(ea);
+    dsd_call_snapshot before = {0};
+    dsd_call_snapshot after = {0};
+    int rc = 0;
+    edacs_send_identity_call(ea, first);
+    rc |= edacs_expect(dsd_call_state_get(&g_state, 0U, &before) > 0, name, "first", "call exists");
+    rc |= edacs_expect_identity_call(ea, first, &before, name, "first");
+    if (faded) {
+        rc |= edacs_expect(dsd_call_state_end_ex(&g_state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS) == 1, name, "first",
+                           "call lost");
+    }
+    edacs_send_identity_call(ea, second);
+    rc |= edacs_expect(dsd_call_state_get(&g_state, 0U, &after) > 0, name, "second", "call exists");
+    rc |= edacs_expect_identity_call(ea, second, &after, name, "second");
+    const int same_call = first == second;
+    rc |= edacs_expect((after.epoch == before.epoch) == (same_call && !faded), name, "second",
+                       "only a repeat continues the active call");
+    rc |= edacs_expect((dsd_call_snapshot_transmission(&after) == dsd_call_snapshot_transmission(&before)) == same_call,
+                       name, "second", "only a repeat is the same transmission");
+    return rc;
+}
+
+/* Issue #1009: a grant's message states its call type and target in full, so another type or target on the channel is
+   another call, whichever comes first and whether the first is active or was just lost; a repeat is the same call. */
+static int
+edacs_run_call_identity_cases(void) {
+    int rc = 0;
+    for (int ea = 0; ea <= 1; ea++) {
+        for (int first = 0; first < EDACS_CALL_COUNT; first++) {
+            for (int second = 0; second < EDACS_CALL_COUNT; second++) {
+                rc |= edacs_run_call_identity_case(ea, (edacs_identity_call)first, (edacs_identity_call)second, 0);
+                rc |= edacs_run_call_identity_case(ea, (edacs_identity_call)first, (edacs_identity_call)second, 1);
+            }
+        }
+    }
+
+    /* A standard group update names no source: it repeats the group call, which keeps the one it knows. */
+    dsd_call_snapshot before = {0};
+    dsd_call_snapshot after = {0};
+    edacs_setup_identity_fixture(0);
+    edacs_send_identity_call(0, EDACS_CALL_GROUP);
+    (void)dsd_call_state_get(&g_state, 0U, &before);
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_channel_update_msg1(3, 9, 321, 0), 0U);
+    (void)dsd_call_state_get(&g_state, 0U, &after);
+    rc |= edacs_expect(after.epoch == before.epoch && after.ota_source_id == 1234U, "identity-group-update", "state",
+                       "an update with no source continues the call");
+
+    /* The vocoder's media mark carries no grant's metadata: it continues the all-call it is heard on. */
+    edacs_setup_identity_fixture(0);
+    edacs_send_identity_call(0, EDACS_CALL_ALL_CALL);
+    (void)dsd_call_state_get(&g_state, 0U, &before);
+    const dsd_call_observation media = {.protocol = DSD_SYNC_PROVOICE_POS, .slot = 0U, .kind = DSD_CALL_KIND_VOICE};
+    rc |= edacs_expect(dsd_call_state_observe(&g_state, &media, DSD_CALL_BOUNDARY_CONTINUE) == 0,
+                       "identity-all-call-media", "state", "a media mark continues the all-call");
+    (void)dsd_call_state_get(&g_state, 0U, &after);
+    rc |= edacs_expect(after.epoch == before.epoch, "identity-all-call-media", "state", "one epoch");
+    rc |= edacs_expect_identity_call(0, EDACS_CALL_ALL_CALL, &after, "identity-all-call-media", "state");
+
+    /* What the merge did to the listener: an all-call after a private call on the held radio played under that Hold. */
+    edacs_setup_identity_fixture(0);
+    edacs_send_identity_call(0, EDACS_CALL_PRIVATE);
+    edacs_send_identity_call(0, EDACS_CALL_ALL_CALL);
+    (void)dsd_call_state_get(&g_state, 0U, &after);
+    g_state.tg_hold = 4321U;
+    int muted = -1;
+    rc |= edacs_expect(dsd_audio_group_gate_mono(&g_opts, &g_state, (unsigned long)after.ota_target_id, 0, &muted) == 0
+                           && muted == 1,
+                       "identity-all-call-hold", "audio", "a Hold on the earlier callee mutes the all-call");
+    g_state.tg_hold = 0U;
+    return rc;
+}
+
+/* The audio and recording verdicts on the all-call just tuned. */
+static int
+edacs_expect_all_call_media(const char* test_case, const char* result, int plays, int records) {
+    int muted = -1;
+    int record = -1;
+    int rc = 0;
+    rc |= edacs_expect(dsd_audio_group_gate_mono(&g_opts, &g_state, 0UL, 0, &muted) == 0 && muted == !plays, test_case,
+                       result, plays ? "the all-call plays" : "the all-call is muted");
+    rc |= edacs_expect(dsd_audio_record_policy_gate_slot(&g_opts, &g_state, 0, &record) == 0 && record == records,
+                       test_case, result, records ? "the all-call is recorded" : "the all-call is not recorded");
+    return rc;
+}
+
+/* An allow list (-W) admits an all-call, which names no talkgroup, so it plays and records it too. What else can
+   silence it still does, set here once the call is on: a Hold, a blocking row for 0, its radio's row. */
+static int
+edacs_run_allow_list_all_call_cases(void) {
+    int rc = 0;
+    for (int ea = 0; ea <= 1; ea++) {
+        const char* name = ea ? "allow-list-all-call-ea" : "allow-list-all-call-standard";
+        const uint32_t source = (uint32_t)edacs_identity_source(ea);
+        for (int restriction = 0; restriction < 5; restriction++) {
+            edacs_setup_identity_fixture(ea);
+            g_opts.trunk_use_allow_list = 1;
+            edacs_send_identity_call(ea, EDACS_CALL_ALL_CALL);
+            rc |= edacs_expect(g_vc_tune_count == 1, name, "tune", "the all-call is tuned");
+            rc |= edacs_expect_all_call_media(name, "unrestricted", 1, 1);
+            if (restriction == 1) {
+                g_state.tg_hold = 999U;
+                rc |= edacs_expect_all_call_media(name, "hold", 0, 0);
+                g_state.tg_hold = 0U;
+            } else if (restriction == 2) {
+                rc |= edacs_expect(dsd_tg_policy_set_mode(&g_state, 0U, 0U, "B") == 0, name, "row-0", "row added");
+                rc |= edacs_expect_all_call_media(name, "row-0", 0, 0);
+            } else if (restriction == 3) {
+                rc |= edacs_expect(dsd_test_install_radio_policy(&g_state, source, "B", 0, 0, 0) == 0, name, "radio",
+                                   "radio list");
+                rc |= edacs_expect_all_call_media(name, "blocked-radio", 0, 0);
+            } else if (restriction == 4) {
+                rc |= edacs_expect(dsd_test_install_radio_policy(&g_state, source, "A", 1, 0, 1) == 0, name, "radio",
+                                   "radio list");
+                rc |= edacs_expect_all_call_media(name, "record-off-radio", 1, 0);
+            }
+        }
+        /* The exception is the all-call's alone: a group call to group 0 with no row is refused by the list. */
+        edacs_setup_identity_fixture(ea);
+        edacs_send_identity_call(ea, EDACS_CALL_GROUP_ZERO);
+        g_opts.trunk_use_allow_list = 1;
+        rc |= edacs_expect_all_call_media(name, "group-0", 0, 0);
+    }
+    return rc;
+}
+
+/* A test call is the site checking its equipment: no radio calls and nobody speaks. Each message form shows the channel
+   as busy, tunes nothing, leaves the call on the channel alone and publishes no voice grant (three forms published one
+   on LCN 0, the fourth was tuned). */
+static int
+edacs_run_test_call_cases(void) {
+    static const char* const names[] = {"test-call-standard-assignment", "test-call-standard-update",
+                                        "test-call-ea-assignment"};
+    int rc = 0;
+    for (int form = 0; form < 3; form++) {
+        const int ea = form == 2;
+        edacs_setup_identity_fixture(ea);
+        edacs_send_identity_call(ea, EDACS_CALL_PRIVATE);
+        dsd_call_snapshot before = {0};
+        dsd_call_snapshot after = {0};
+        (void)dsd_call_state_get(&g_state, 0U, &before);
+        rc |= edacs_expect(g_vc_tune_count == 1, names[form], "before", "the private call is tuned");
+        if (form == 0) {
+            edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_individual_msg1(9, 0, 1), 0U);
+        } else if (form == 1) {
+            edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_channel_update_individual_msg1(3, 9, 0), 0U);
+        } else {
+            edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_icall_msg1(0), edacs_extended_icall_msg2(9, 0));
+        }
+        (void)dsd_call_state_get(&g_state, 0U, &after);
+        rc |= edacs_expect(g_vc_tune_count == 1, names[form], "after", "the test call is not tuned");
+        rc |= edacs_expect(after.epoch == before.epoch && after.revision == before.revision, names[form], "after",
+                           "the call on the channel is left alone");
+        rc |= edacs_expect_recent(9, DSD_CALL_KIND_DATA, 0U, 0U, 0U, names[form], "after");
+        dsd_recent_activity_snapshot recent = {0};
+        rc |= edacs_expect(dsd_recent_activity_copy_snapshot(&g_state, &recent) > 0
+                               && recent.entries[0].notice[0] == '\0',
+                           names[form], "after", "no grant on LCN 0");
+    }
+
+    /* A group update to group 0 names no source, so its parties are 0 and 0 too: a call, not a test. */
+    edacs_setup_identity_fixture(0);
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_channel_update_msg1(3, 9, 0, 0), 0U);
+    rc |= edacs_expect(g_vc_tune_count == 1, "test-call-group-0-update", "state", "a group 0 update is tuned");
     return rc;
 }
 
@@ -1818,7 +2071,7 @@ edacs_run_extended_state_cases(void) {
 
     edacs_setup_state_fixture(1);
     edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_all_call_msg1(4, 1, 1), 0xBCDEF);
-    rc |= edacs_expect_recent_only(4, DSD_CALL_KIND_VOICE, 0U, 0xBCDEFU,
+    rc |= edacs_expect_recent_only(4, DSD_CALL_KIND_GROUP_VOICE, 0U, 0xBCDEFU,
                                    EDACS_IS_VOICE | EDACS_IS_ALL_CALL | EDACS_IS_DIGITAL, "extended-all-call");
 
     edacs_setup_state_fixture(1);
@@ -2925,6 +3178,53 @@ edacs_run_analog_call_cases(void) {
         edacs_expect(g_udp_blast_count == 0 && g_opts.input_upsample_len == 0 && g_opts.input_upsample_prev_valid == 0,
                      "analog-633", "staging", "the staging is dropped on a failed read too");
     edacs_reset_audio_hook_state();
+    return rc;
+}
+
+/* What an analog call's status line prints, for a call of @p msg_1 / @p msg_2 on LCN 6. */
+static int
+edacs_capture_analog_status(unsigned long long int msg_1, unsigned long long int msg_2, char* out, size_t out_size) {
+    edacs_reset_audio_hook_state();
+    g_tcp_fail_at = 2 * 2880;
+    (void)edacs_prepare_tcp_analog_call(48000, DSD_TRUNK_TUNE_RESULT_OK);
+    g_state.edacs_a_shift = 7;
+    g_state.edacs_f_shift = 3;
+    g_state.edacs_a_mask = 0xF;
+    g_state.edacs_f_mask = 0xF;
+    g_state.edacs_s_mask = 0x7;
+    dsd_test_capture_stderr cap;
+    if (dsd_test_capture_stderr_begin(&cap, "dsdneo_edacs_status") != 0) {
+        return -1;
+    }
+    edacs_process_valid_frame(&g_opts, &g_state, msg_1, msg_2);
+    (void)dsd_test_capture_stderr_end(&cap);
+    edacs_reset_audio_hook_state();
+    return dsd_test_capture_stderr_read(&cap, out, out_size);
+}
+
+/* The analog status line names an all-call as one under standard addressing, as it does under extended; it printed
+   talkgroup 0. A private call's parties are radios, which have no agency, fleet and subfleet. */
+static int
+edacs_run_analog_status_cases(void) {
+    static char text[65536];
+    int rc = 0;
+    rc |= edacs_expect(edacs_capture_analog_status(edacs_standard_all_call_msg1(6, 0, 1010),
+                                                   edacs_standard_all_call_msg2(1010), text, sizeof text)
+                           == 0,
+                       "analog-status", "all-call", "captured");
+    rc |= edacs_expect(strstr(text, "TGT [ SYSTEM ] LCN [06] All-Call") != NULL && strstr(text, "AFS [") == NULL,
+                       "analog-status", "all-call", "named as an all-call");
+    rc |= edacs_expect(edacs_capture_analog_status(edacs_standard_group_msg1(0, 6, 0x123, 1010),
+                                                   edacs_standard_group_msg2(1010), text, sizeof text)
+                           == 0,
+                       "analog-status", "group", "captured");
+    rc |= edacs_expect(strstr(text, "AFS [291] [02-043] LCN [06]") != NULL, "analog-status", "group",
+                       "named by its agency, fleet and subfleet");
+    rc |= edacs_expect(edacs_capture_analog_status(edacs_standard_individual_msg1(6, 4321, 0), 2345U, text, sizeof text)
+                           == 0,
+                       "analog-status", "private", "captured");
+    rc |= edacs_expect(strstr(text, "TGT [00004321] LCN [06]") != NULL && strstr(text, "AFS [") == NULL,
+                       "analog-status", "private", "named by its radio");
     return rc;
 }
 
@@ -4807,6 +5107,9 @@ main(void) {
     rc |= edacs_run_radio_policy_cases();
     rc |= edacs_run_tg_hold_tune_cases();
     rc |= edacs_run_all_call_offers_no_hold_case();
+    rc |= edacs_run_call_identity_cases();
+    rc |= edacs_run_allow_list_all_call_cases();
+    rc |= edacs_run_test_call_cases();
     rc |= edacs_run_helper_contract_cases();
     rc |= edacs_run_analog_loop_helper_cases();
     rc |= test_edacs_analog_media_honors_talkgroup_policy();
@@ -4816,6 +5119,7 @@ main(void) {
     rc |= edacs_run_analog_sql_helper_cases();
     rc |= edacs_run_converted_collect_cases();
     rc |= edacs_run_analog_call_cases();
+    rc |= edacs_run_analog_status_cases();
     rc |= edacs_run_audio_level_cases();
     rc |= edacs_run_audio_read_failure_cases();
     rc |= edacs_run_analog_retune_cases();

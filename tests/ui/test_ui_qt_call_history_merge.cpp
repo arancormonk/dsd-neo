@@ -35,6 +35,7 @@ using dsd_qt::call_history_freq_known;
 using dsd_qt::call_history_gps_adopts;
 using dsd_qt::call_history_gps_withdraws;
 using dsd_qt::call_history_identity_digest;
+using dsd_qt::call_history_identity_text_is_raw;
 using dsd_qt::call_history_merge_within_window;
 using dsd_qt::call_history_position_class;
 using dsd_qt::call_history_position_digest;
@@ -583,6 +584,17 @@ test_dcr_meets_numbered_party(void) {
            false);
 }
 
+/* Issue #1009: "All call" on an EDACS row is a raw target identity, the AFS and LID labels beside it are not, nor is the
+ * text on another protocol's row or as a source. */
+void
+test_edacs_all_call_text_is_an_identity(void) {
+    expect("all-call target", call_history_identity_text_is_raw(DSD_SYNC_PROVOICE_POS, false, "All call"), true);
+    expect("analog all-call target", call_history_identity_text_is_raw(DSD_SYNC_EDACS_NEG, false, "All call"), true);
+    expect("all-call source", call_history_identity_text_is_raw(DSD_SYNC_PROVOICE_POS, true, "All call"), false);
+    expect("afs label", call_history_identity_text_is_raw(DSD_SYNC_PROVOICE_POS, false, "000_AFS_00_000"), false);
+    expect("another protocol", call_history_identity_text_is_raw(DSD_SYNC_P25P1_POS, false, "All call"), false);
+}
+
 /* A fragment's GPS unit as the fold sees it: its key, its provenance, and a name to tell it by. */
 struct GpsFragment {
     const char* name;
@@ -911,6 +923,7 @@ main(void) {
     test_seen_fill_ratchet();
     test_site_fold_rules();
     test_dcr_meets_numbered_party();
+    test_edacs_all_call_text_is_an_identity();
     test_seen_site_ratchet();
     test_seen_site_text_digest();
     test_site_fold_order_limit();

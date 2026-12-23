@@ -1358,8 +1358,8 @@ dsd_rdio_fallback_tag(const Event_History* event, dsd_rdio_meta_fields* out) {
 /* A numbered call's label: its first name (service, talkgroup name, target text, channel label; "-" is none, B10),
    else PRIVATE for a private call (gi 1), GROUP for a group call (gi 0). Target text that only spells the numeric
    talkgroup, an NXDN Type-D group's "pp-iiii" (dsd_call_target_text_is_name(), issue #903), ranks below the channel
-   label, as a bare number does. A call of no known kind (gi -1: NXDN's other call types, EDACS without a group or
-   individual flag, TETRA before its setup, X2-TDMA) keeps an empty tag, which rdio-scanner ignores as a label: it names
+   label, as a bare number does. A call of no known kind (gi -1: NXDN's other call types, ProVoice outside EDACS,
+   TETRA before its setup, X2-TDMA) keeps an empty tag, which rdio-scanner ignores as a label: it names
    the talkgroup by its number rather than calling every such call private. */
 static const char*
 dsd_rdio_numbered_tag(const Event_History* event) {

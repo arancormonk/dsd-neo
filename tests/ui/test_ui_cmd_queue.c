@@ -32953,6 +32953,52 @@ test_nxdn_source_fallback_call_released(int scenario) {
     return rc;
 }
 
+/* An EDACS all-call names no talkgroup, so an allow list (-W) admits it unlisted (issue #1009). A list change that blocks
+   0 releases it, as admission would now refuse it (it once stayed tuned); one that only leaves 0 out does not. */
+static int
+test_edacs_all_call_follows_a_list_change(int blocks) {
+    static dsd_opts opts;
+    static dsd_state state;
+    init_test_context(&opts, &state);
+    char path[DSD_TEST_PATH_MAX], changed[DSD_TEST_PATH_MAX];
+    int rc = make_group_file(path, sizeof path, "dsd_1009_list", "id,mode,name\n0,A,Everyone\n");
+    rc |= make_group_file(changed, sizeof changed, "dsd_1009_changed",
+                          blocks ? "id,mode,name\n0,B,Everyone\n" : "id,mode,name\n321,A,Other\n");
+    if (rc != 0) {
+        freeState(&state);
+        return 1;
+    }
+    post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, path);
+    rc |= expect_int("all-call import drained", dsd_app_drain_cmds(&opts, &state), 1);
+    opts.audio_in_type = AUDIO_IN_RTL;
+    opts.trunk_enable = 1;
+    opts.trunk_use_allow_list = 1;
+    opts.frame_provoice = 1;
+    opts.trunk_is_tuned = 1;
+    state.trunk_cc_freq = 451000000L;
+    state.trunk_vc_freq[0] = 452000000L;
+    state.synctype = state.lastsynctype = DSD_SYNC_PROVOICE_POS;
+    dsd_call_observation all_call = {.protocol = DSD_SYNC_PROVOICE_POS,
+                                     .kind = DSD_CALL_KIND_GROUP_VOICE,
+                                     .ota_source_id = 1234U,
+                                     .frequency_hz = 452000000L,
+                                     .service_options = EDACS_IS_VOICE | EDACS_IS_DIGITAL | EDACS_IS_ALL_CALL,
+                                     .has_service_metadata = 1U,
+                                     .observed_m = 1.0};
+    DSD_SNPRINTF(all_call.target_text, sizeof all_call.target_text, "%s", DSD_CALL_EDACS_ALL_CALL_TARGET_TEXT);
+    rc |= expect_int("all-call seeded", dsd_call_state_observe(&state, &all_call, DSD_CALL_BOUNDARY_BEGIN), 1);
+    dsd_event_sync_slot(&opts, &state, 0U);
+    post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, changed);
+    rc |= expect_int("all-call list change drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_call_phase(blocks ? "a list blocking 0 releases the all-call" : "a list without 0 keeps the all-call",
+                            &state, 0U, blocks ? DSD_CALL_PHASE_ENDED : DSD_CALL_PHASE_ACTIVE);
+    dsd_app_frontend_runtime_stop();
+    freeState(&state);
+    (void)remove(path);
+    (void)remove(changed);
+    return rc;
+}
+
 /* A save the decoder refused (the group file changed on disk) keeps its toast when the same command's return tune
    fails: the change is in the session only and the receiver is still on the voice channel, and both are said. On main
    the tune failure's toast replaced the refusal, for a row edit and for a lockout. */
@@ -39462,6 +39508,8 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_TYPE_D);
     rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_TYPE_D_FRAME);
     rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_TYPE_D_ROUTE);
+    rc |= test_edacs_all_call_follows_a_list_change(1);
+    rc |= test_edacs_all_call_follows_a_list_change(0);
     rc |= test_refused_save_survives_a_failed_return(0);
     rc |= test_refused_save_survives_a_failed_return(1);
 #endif

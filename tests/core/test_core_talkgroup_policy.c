@@ -4620,6 +4620,68 @@ test_hold_matches_rule(void) {
     return rc;
 }
 
+/* Issue #1009: the allow list's refusal taken out of a decision on a call with no talkgroup leaves every other one. */
+static int
+test_lift_allow_list(void) {
+    static const struct {
+        const char* name;
+        const char* row_zero; /* mode of the group list's row for 0, NULL for none */
+        const char* radio;    /* the caller's radio row (mode, audio, record, stream), NULL for none */
+        uint32_t hold;
+        int group_calls;
+        int tune, tg_tune;
+        uint32_t reasons;
+    } cases[] = {
+        {"allow list alone", NULL, NULL, 0U, 1, 1, 1, 0U},
+        {"hold", NULL, NULL, 999U, 1, 0, 0, DSD_TG_POLICY_BLOCK_HOLD},
+        {"blocking row 0", "B", NULL, 0U, 1, 0, 0, DSD_TG_POLICY_BLOCK_MODE},
+        {"allowing row 0", "A", NULL, 0U, 1, 1, 1, 0U},
+        {"group calls off", NULL, NULL, 0U, 0, 0, 0, DSD_TG_POLICY_BLOCK_GROUP_DISABLED},
+        {"blocked radio", NULL, "B", 0U, 1, 0, 1, DSD_TG_POLICY_BLOCK_SOURCE},
+        {"muted radio", NULL, "A", 0U, 1, 1, 1, DSD_TG_POLICY_BLOCK_AUDIO},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
+        if (!st) {
+            return 1;
+        }
+        static dsd_opts opts;
+        DSD_MEMSET(&opts, 0, sizeof opts);
+        opts.trunk_tune_group_calls = cases[i].group_calls;
+        opts.trunk_use_allow_list = 1;
+        st->tg_hold = cases[i].hold;
+        if (cases[i].row_zero) {
+            rc |= expect_true("lift: row 0", add_exact_row(st, 0U, cases[i].row_zero, "All") == 0);
+        }
+        if (cases[i].radio) {
+            const int blocked = strcmp(cases[i].radio, "B") == 0;
+            rc |= expect_true("lift: radio row",
+                              dsd_test_install_radio_policy(st, 1234U, cases[i].radio, 0, !blocked, !blocked) == 0);
+        }
+        dsd_tg_policy_decision d;
+        dsd_tg_policy_evaluate_group_call(&opts, st, 0U, 1234U, 0, 0, &d);
+        dsd_tg_policy_lift_allow_list(&d);
+        const int ok = d.tune_allowed == cases[i].tune && d.tg_tune_allowed == cases[i].tg_tune
+                       && d.block_reasons == cases[i].reasons;
+        if (!ok) {
+            DSD_FPRINTF(stderr, "lift %s: tune %d tg %d reasons 0x%x\n", cases[i].name, d.tune_allowed,
+                        d.tg_tune_allowed, (unsigned)d.block_reasons);
+        }
+        rc |= expect_true(cases[i].name, ok);
+        /* A decision the allow list did not refuse is left as it is. */
+        dsd_tg_policy_decision again = d;
+        dsd_tg_policy_lift_allow_list(&again);
+        rc |= expect_true("lift: nothing to lift", again.tune_allowed == d.tune_allowed
+                                                       && again.tg_tune_allowed == d.tg_tune_allowed
+                                                       && again.block_reasons == d.block_reasons);
+        free_test_state(st);
+    }
+    dsd_tg_policy_lift_allow_list(NULL);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -4677,6 +4739,7 @@ main(void) {
     rc |= test_radio_policy_matrix();
     rc |= test_no_radio_policy_no_change();
     rc |= test_checked_zero_source_row();
+    rc |= test_lift_allow_list();
     rc |= test_row_token_refuses_stray_pattern_text();
     rc |= test_group_label_from_range_and_pattern();
     rc |= test_alias_never_labels_talkgroup();
