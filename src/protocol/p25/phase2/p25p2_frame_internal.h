@@ -26,6 +26,15 @@ void p25p2_process_facchc(dsd_opts* opts, dsd_state* state, int timeslot_index);
 void p25p2_process_sacchc(dsd_opts* opts, dsd_state* state, int timeslot_index);
 void p25p2_process_isch(const dsd_opts* opts, dsd_state* state, int framing_index);
 void p25p2_process_ess(dsd_opts* opts, dsd_state* state, int defer_rekey);
+/* A 4V burst's ESS-B fragment (@p bits, @p llr: its 24 descrambled bits and their reliabilities) into the burst slot's
+   collection: the superframe's first (count 0) starts the collection over, the collection is fresh, and the count
+   moves on. process_4V() hands over the burst's own bits. */
+void p25p2_ess_b_take_fragment(dsd_state* state, const int bits[24], const int16_t llr[24]);
+/* Slot @p slot's transmission closed (MAC_END_PTT, MAC_IDLE, MAC_HANGTIME, a MAC Release): what its ESS-B collection
+   holds belongs to no transmission on the air. The collection is empty until a 4V burst collects a fragment and starts
+   it over: a 2V before that decodes none of it and steps the crypto sync as a failed decode does. A carrier change's
+   stale mark stays (p25p2_frame_forget_carrier()). */
+void p25p2_ess_b_forget_slot(dsd_state* state, int slot);
 void p25p2_duid_post_timeslot(dsd_opts* opts, dsd_state* state, int timeslot_index, int sacch_status);
 void p25p2_process_duid(dsd_opts* opts, dsd_state* state);
 /* Descramble the buffered superframe with the seed in force (WACN, SYSID, p2_cc), which a burst decoded from it then

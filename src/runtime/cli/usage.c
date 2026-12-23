@@ -520,6 +520,7 @@ dsd_cli_usage_section_advanced_key_options(void) {
     printf("                  Optional frame alignment controls (decimal bits):\n");
     printf("                    -S 168:0123456789ABCDEF0123456789ABCDEF0123456789:0:49\n");
     printf("                  (offset only defaults step to 49 bits per AMBE frame)\n");
+    printf("                  Only one of -9, -A and -S applies at a time: the last one given.\n");
     printf("\n");
     printf("  -k <file>     Import Key List from csv file (Decimal Format) -- Lower Case 'k'.\n");
     printf("                  Only supports NXDN, DMR Basic Privacy (decimal value).\n");

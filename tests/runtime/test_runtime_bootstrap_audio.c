@@ -32,6 +32,7 @@ static int g_enum_rc;
 static dsd_audio_device g_inputs[16];
 static dsd_audio_device g_outputs[16];
 static int g_last_max_count;
+static int g_last_asked; /* 1: inputs, 2: outputs */
 
 void
 dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
@@ -42,6 +43,7 @@ dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
 int
 dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs, int max_count) {
     g_last_max_count = max_count;
+    g_last_asked = (inputs != NULL ? 1 : 0) | (outputs != NULL ? 2 : 0);
     if (g_enum_rc < 0) {
         return g_enum_rc;
     }
@@ -182,6 +184,7 @@ test_output_selection_defaults_and_clamps(void) {
     rc |= with_stdin_text("\n", dsd_bootstrap_choose_audio_output, &opts);
     rc |= expect_str("output-empty-default", opts.audio_out_dev, "pulse");
     rc |= expect_int("output-enum-max", g_last_max_count, 16);
+    rc |= expect_int("output-enum-asks-for-outputs-only", g_last_asked, 2);
 
     reset_devices();
     DSD_MEMSET(&opts, 0, sizeof opts);
@@ -209,6 +212,7 @@ test_input_selection_defaults_and_clamps(void) {
     reset_devices();
     DSD_MEMSET(&opts, 0, sizeof opts);
     rc |= with_stdin_text("1\r\n", dsd_bootstrap_choose_audio_input, &opts);
+    rc |= expect_int("input-enum-asks-for-inputs-only", g_last_asked, 1);
     rc |= expect_str("input-select-first", opts.audio_in_dev, "pulse:input-one");
 
     reset_devices();

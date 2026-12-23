@@ -904,7 +904,9 @@ avoids and call skips, as an import does.
   key and never the value, and other frontends get the same refusal for a value
   past the limit (`... -> longer than <max> characters; key unchanged`) or a
   request that is not one whole value (`... -> malformed request; key unchanged`). A whole value reports its outcome there too:
-  `Applied: <key> loaded`; `Refused: <key> -> must be <what it takes>; key unchanged` for a value the key's grammar
+  `Applied: <key> loaded`, or `Applied: <key> loaded, replacing the <other key>` when the Kenwood, Anytone BP or XOR
+  keystream takes over from another of those three, which share one keystream and so apply one at a time;
+  `Refused: <key> -> must be <what it takes>; key unchanged` for a value the key's grammar
   does not take, the command-line option's (TYT EP: 32 hex digits, spaces and `0x` allowed; TYT AP and Retevis AP:
   32 or 64 hex digits; Kenwood: a whole number from 0 to 32767; Anytone BP: a hex value from 0 to FFFF), and for the
   XOR keystream `Refused: XOR keystream -> <reason>; key unchanged` with the parser's fixed reason; or
@@ -932,6 +934,17 @@ avoids and call skips, as an import does.
   one back, and a channel-map import or clear sets the map at once. An apply
   that fails (an output reconfigure, say) is reported as failed even when it
   also needs a restart.
+
+  A new `[input] digital_resample`, SoapySDR device setting or gain in force
+  restarts a running radio receiver on its channel, unless the `[input]` names
+  another radio input, which opens instead (see
+  [config-system.md](config-system.md)). `digital_resample` needs no source
+  beside it; a SoapySDR setting is read only beside `source = "soapy"`, which
+  restarts the running device when the `soapy_args` it names are that device's
+  and opens another one (the default, with none named) when they are not. While a tune is unanswered
+  a config that restarts or reopens the receiver is refused whole, with
+  nothing changed (`Config not applied: a tune is in progress; load it again`):
+  send it again.
 
   A config whose next start startup would refuse (a global `chan_csv` or
   `p25_bandplan_csv`, or `scanner = true` with trunking off, beside an enabled

@@ -583,32 +583,69 @@ digital_resample_mode_name(int mode) {
     }
 }
 
+namespace {
+
+/* A SoapySDR device setting a config names: its text and the option it sets. Empty text names none. A @c choice is one
+   of a fixed list, read without regard to case, an empty option being its "auto"; anything else is the driver's own text,
+   which only it can read. */
+struct SoapyTextSetting {
+    const char* named;
+    char* option;
+    size_t option_size;
+    bool choice;
+};
+
+enum { SOAPY_TEXT_SETTINGS = 6 };
+
+} // namespace
+
+static void
+soapy_text_settings(const dsdneoUserConfig* cfg, dsd_opts* opts, SoapyTextSetting (&out)[SOAPY_TEXT_SETTINGS]) {
+    out[0] = {cfg->soapy_profile, opts->soapy_profile, sizeof opts->soapy_profile, true};
+    out[1] = {cfg->soapy_stream_format, opts->soapy_stream_format, sizeof opts->soapy_stream_format, true};
+    out[2] = {cfg->soapy_antenna, opts->soapy_antenna, sizeof opts->soapy_antenna, false};
+    out[3] = {cfg->soapy_clock, opts->soapy_clock, sizeof opts->soapy_clock, false};
+    out[4] = {cfg->soapy_settings, opts->soapy_settings, sizeof opts->soapy_settings, false};
+    out[5] = {cfg->soapy_gains, opts->soapy_gains, sizeof opts->soapy_gains, false};
+}
+
 static void
 apply_soapy_tuning_from_config(const dsdneoUserConfig* cfg, dsd_opts* opts) {
     if (!cfg || !opts) {
         return;
     }
-    if (cfg->soapy_profile[0]) {
-        copy_token_string(opts->soapy_profile, sizeof opts->soapy_profile, cfg->soapy_profile);
-    }
-    if (cfg->soapy_stream_format[0]) {
-        copy_token_string(opts->soapy_stream_format, sizeof opts->soapy_stream_format, cfg->soapy_stream_format);
-    }
-    if (cfg->soapy_antenna[0]) {
-        copy_token_string(opts->soapy_antenna, sizeof opts->soapy_antenna, cfg->soapy_antenna);
-    }
-    if (cfg->soapy_clock[0]) {
-        copy_token_string(opts->soapy_clock, sizeof opts->soapy_clock, cfg->soapy_clock);
-    }
-    if (cfg->soapy_settings[0]) {
-        copy_token_string(opts->soapy_settings, sizeof opts->soapy_settings, cfg->soapy_settings);
-    }
-    if (cfg->soapy_gains[0]) {
-        copy_token_string(opts->soapy_gains, sizeof opts->soapy_gains, cfg->soapy_gains);
+    SoapyTextSetting settings[SOAPY_TEXT_SETTINGS];
+    soapy_text_settings(cfg, opts, settings);
+    for (const SoapyTextSetting& setting : settings) {
+        if (setting.named[0]) {
+            copy_token_string(setting.option, setting.option_size, setting.named);
+        }
     }
     if (cfg->soapy_bandwidth_hz_is_set) {
         opts->soapy_bandwidth_hz = cfg->soapy_bandwidth_hz;
     }
+}
+
+int
+dsd_user_config_soapy_settings_change(const dsdneoUserConfig* cfg, const dsd_opts* opts) {
+    if (!cfg || !opts || !cfg->has_input || cfg->input_source != DSDCFG_INPUT_SOAPY) {
+        return 0;
+    }
+    if (cfg->soapy_bandwidth_hz_is_set && cfg->soapy_bandwidth_hz != opts->soapy_bandwidth_hz) {
+        return 1;
+    }
+    /* The one list of the settings names writable options, for the apply; nothing here writes them. */
+    SoapyTextSetting settings[SOAPY_TEXT_SETTINGS];
+    soapy_text_settings(cfg, const_cast<dsd_opts*>(opts), settings);
+    const auto changes = [](const SoapyTextSetting& setting) {
+        if (setting.choice) {
+            return setting.named[0] != '\0'
+                   && dsd_strcasecmp(setting.named, setting.option[0] ? setting.option : "auto") != 0;
+        }
+        /* As far as the option holds it: the apply cuts a longer text there. */
+        return setting.named[0] != '\0' && strncmp(setting.named, setting.option, setting.option_size - 1U) != 0;
+    };
+    return std::any_of(std::begin(settings), std::end(settings), changes) ? 1 : 0;
 }
 
 /* The squelch a save writes: the configured default beneath any scan row's own (--squelch-db, issue #521), whose

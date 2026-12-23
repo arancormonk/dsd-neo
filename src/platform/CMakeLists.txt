@@ -82,11 +82,11 @@ if(DSD_AUDIO_BACKEND STREQUAL "portaudio")
         PUBLIC ${PORTAUDIO_INCLUDE_DIRS}
     )
 elseif(DSD_AUDIO_BACKEND STREQUAL "pulse")
-    target_sources(dsd-neo_platform PRIVATE audio_pulse.c audio_pulse_record.c)
-    target_link_libraries(
+    target_sources(
         dsd-neo_platform
-        PUBLIC ${PULSEAUDIO_LIBRARY} ${PULSEAUDIO_SIMPLE_LIBRARY}
+        PRIVATE audio_pulse.c audio_pulse_playback.c audio_pulse_record.c
     )
+    target_link_libraries(dsd-neo_platform PUBLIC ${PULSEAUDIO_LIBRARY})
     target_include_directories(
         dsd-neo_platform
         PUBLIC ${PULSEAUDIO_INCLUDE_DIRS}

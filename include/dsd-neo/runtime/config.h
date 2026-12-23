@@ -1112,9 +1112,21 @@ void dsd_user_config_drop_if_keys(dsdneoUserConfig* cfg);
  * @brief The digital resample policy (DSD_DIGITAL_RESAMPLE_*) the options hold once @p cfg is applied live
  * (dsd_stage_user_config_to_opts()): its [input]'s digital_resample, or @p current when it names none or has no
  * [input] (issue #1027). The radio stream copies the policy only when it opens, so a live apply that names another one
- * while a fixed-rate stream runs is refused (it takes effect at a restart).
+ * restarts a running live radio (issue #1072), and is refused while a fixed-rate stream runs and goes on (it takes effect
+ * at a restart, or with a config that puts a live radio in a replay's or raw I/Q stream's place).
  */
 int dsd_user_config_digital_resample_after(const dsdneoUserConfig* cfg, int current);
+
+/**
+ * @brief Whether @p cfg applied live (dsd_stage_user_config_to_opts()) changes a SoapySDR device setting @p opts hold
+ * (issue #1072): the profile, stream format, antenna, clock, settings, element gains or hardware bandwidth its SoapySDR
+ * [input] names. The device reads them only when it opens. A key it does not name, or an empty text, keeps the setting; an
+ * empty bandwidth is -1, the profile's own. A profile or stream format compares as the device reads it: in any case, and
+ * "auto" as none set. The other texts are the driver's and compare as written.
+ *
+ * @return 1 when it changes one, else 0 (another source, no [input], or NULL).
+ */
+int dsd_user_config_soapy_settings_change(const dsdneoUserConfig* cfg, const dsd_opts* opts);
 
 /**
  * @brief Name the digital resample policy @p mode (DSD_DIGITAL_RESAMPLE_*) in @p cfg's [input], by its INI name ("auto",

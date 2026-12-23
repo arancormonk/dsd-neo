@@ -668,6 +668,8 @@ set_ess_payload_bits(dsd_state* state, int slot, int algid, int keyid, uint64_t 
     for (int i = 0; i < 64; i++) {
         state->ess_b[slot][32 + i] = (int)((essb_hex2 >> (63 - i)) & 1U);
     }
+    // As the 4V bursts' collection leaves it: the slot is no longer stale (a 2V consumes what it decoded).
+    state->p25_p2_ess_b_stale[slot] = 0U;
 }
 
 static int
@@ -993,6 +995,48 @@ test_ess_decode_failure_refreshes_existing_crypto_state(void) {
     printf("FAIL (err=%u ok=%u lfsrp=%d lfsr128=%d)\n", state.p25_p2_rs_ess_err, state.p25_p2_rs_ess_ok, g_lfsrp_calls,
            g_lfsr128_calls);
     return 1;
+}
+
+/* A superframe whose four 4V bursts were all lost leaves its 2V nothing fresh to decode: the previous 2V used the
+   collection. For an ongoing decryptable call that 2V still steps the call's crypto sync as a failed decode does, so
+   two such 2Vs in a row step it twice; neither decodes the old fragments. */
+static int
+test_ess_empty_collection_still_refreshes(void) {
+    printf("Test 17b: a 2V with no fresh ESS-B still refreshes the crypto state... ");
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        printf("FAIL (alloc)\n");
+        return 1;
+    }
+    prepare_ess_soft_inputs(state);
+    reset_ess_stubs();
+    set_p25p2_threshold(64);
+    state->currentslot = 0;
+    state->payload_algid = 0x81;
+    state->payload_keyid = 0x2468;
+    state->payload_miP = 0x1122334455667788ULL;
+    state->R = 0x0102030405060708ULL;
+    state->p25_crypto_state[0] = DSD_P25_CRYPTO_DECRYPTABLE;
+    state->p25_p2_audio_allowed[0] = 1;
+    g_ess_hard_rc = -1;
+    g_ess_soft_min_success = -1;
+
+    p25p2_process_ess(opts, state, 0);
+    p25p2_process_ess(opts, state, 0);
+
+    int rc = 0;
+    rc |= expect_int("two 2Vs step the crypto sync twice", g_lfsrp_calls, 2);
+    rc |= expect_int("two 2Vs count two failed decodes", (int)state->p25_p2_rs_ess_err, 2);
+    rc |= expect_int("neither decodes", (int)state->p25_p2_rs_ess_ok, 0);
+    rc |= expect_int("the call stays decryptable", state->p25_crypto_state[0], DSD_P25_CRYPTO_DECRYPTABLE);
+    printf(rc == 0 ? "PASS\n" : "FAIL\n");
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
 }
 
 static int
@@ -1652,6 +1696,68 @@ run_reseeded_superframe(dsd_opts* opts, dsd_state* state, const uint8_t duids[4]
     p25p2_process_duid(opts, state);
 }
 
+/* The transport mark each FACCH and SACCH MAC PDU was dispatched with, in order. */
+static uint8_t g_mac_scrambled_seen[8];
+static int g_mac_scrambled_count = 0;
+
+static void
+record_mac_scrambled(dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    if (g_mac_scrambled_count < (int)sizeof g_mac_scrambled_seen) {
+        g_mac_scrambled_seen[g_mac_scrambled_count++] = state->p2_mac_scrambled;
+    }
+}
+
+/* Each MAC PDU carries its burst's transport (p2_mac_scrambled): the frame sets it for the FACCH or SACCH MAC PDU it
+   dispatches, 1 for a burst it descrambled and 0 for one it did not, and clears it after the PDU. A window ends on a
+   scrambled SACCH, another on a scrambled FACCH, so each clear is seen once nothing sets the mark again. */
+static int
+test_mac_pdu_transport_mark(void) {
+    printf("Test 32b: each MAC PDU carries its burst's transport... ");
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        printf("FAIL (alloc)\n");
+        return 1;
+    }
+    /* Unscrambled FACCH (DUID 15), scrambled FACCH (9), unscrambled SACCH (12), scrambled SACCH (3); then the SACCHs
+       first. */
+    static const uint8_t ends_on_sacch[4] = {0xFFU, 0x9AU, 0xC6U, 0x39U};
+    static const uint8_t ends_on_facch[4] = {0xC6U, 0x39U, 0xFFU, 0x9AU};
+    static const uint8_t want[4] = {0U, 1U, 0U, 1U};
+    int rc = 0;
+    for (int window = 0; window < 2; window++) {
+        reset_xcch_stubs();
+        g_mac_scrambled_count = 0;
+        g_facch_mac_hook = record_mac_scrambled;
+        g_sacch_mac_hook = record_mac_scrambled;
+        run_seeded_superframe(opts, state, window == 0 ? ends_on_sacch : ends_on_facch);
+        rc |=
+            expect_int(window == 0 ? "four MAC PDUs dispatched (SACCH last)" : "four MAC PDUs dispatched (FACCH last)",
+                       g_mac_scrambled_count, 4);
+        for (int i = 0; i < 4 && i < g_mac_scrambled_count; i++) {
+            char tag[64];
+            DSD_SNPRINTF(tag, sizeof tag, "window %d, PDU %d: its burst's transport", window, i);
+            rc |= expect_int(tag, g_mac_scrambled_seen[i], want[i]);
+        }
+        rc |= expect_int(window == 0 ? "cleared after the scrambled SACCH's PDU"
+                                     : "cleared after the scrambled FACCH's PDU",
+                         state->p2_mac_scrambled, 0);
+    }
+    reset_xcch_stubs();
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    if (rc == 0) {
+        printf("PASS\n");
+    } else {
+        printf("FAIL\n");
+    }
+    return rc;
+}
+
 /*
  * Issue #575: p2_cc is the NAC a Phase 2 call was heard with only once a burst descrambled with it passed its
  * Reed-Solomon check -- a scrambled FACCH (DUID 9) or SACCH (DUID 3), or an ESS, which bits descrambled with a wrong
@@ -2171,6 +2277,73 @@ test_duid_lcch_release_tears_down_after_vc_grace(void) {
         printf("FAIL\n");
     }
     dsd_state_ext_free_all(&state);
+    return rc;
+}
+
+/* The DUID fallback release judges a slot idle by its audio gate and its MAC signalling. A slot whose crypto
+   classification is in flight holds the carrier too (encryption lockout withholds its voice start, and its MAC stamps
+   can be old): the fallback leaves it (@p classifying 1). With no classification (0) it releases, as before. */
+static int
+test_duid_fallback_keeps_a_classifying_slot(void) {
+    printf("Test 30b: the DUID fallback keeps a classifying slot's carrier... ");
+    int rc = 0;
+    for (int classifying = 1; classifying >= 0; classifying--) {
+        dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1U, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            printf("FAIL (alloc)\n");
+            return 1;
+        }
+        reset_xcch_stubs();
+        reset_playback_stub();
+        p25_p2_frame_reset();
+        for (int i = 0; i < 4; i++) {
+            seed_duid_bits(i, 0xC6U);
+            seed_xcch_opcode(i, 0);
+        }
+        const time_t now = dsd_decode_time();
+        opts->floating_point = 0;
+        opts->pulse_digi_rate_out = 8000;
+        opts->trunk_enable = 1;
+        opts->trunk_is_tuned = 1;
+        opts->trunk_hangtime = 1;
+        opts->trunk_tune_enc_calls = 0;
+        state->currentslot = 0;
+        state->last_vc_sync_time = now - 10;
+        state->p25_last_vc_tune_time = now - 10;
+        state->p25_cc_freq = 851000000;
+        set_p25_vc_grace("0.25");
+        p25_sm_ctx_t* sm = p25_sm_get_ctx();
+        p25_sm_init_ctx(sm, opts, state);
+        sm->state = P25_SM_TUNED;
+        sm->vc_is_tdma = 1;
+        sm->vc_freq_hz = 852000000;
+        sm->slots[1].grant_active = 1;
+        sm->slots[1].freq_hz = sm->vc_freq_hz;
+        sm->slots[1].channel = 0x2001;
+        sm->slots[1].target_id = 5678;
+        sm->slots[1].ota_tg = 5678;
+        sm->slots[1].is_group = 1;
+        if (classifying) {
+            state->p25_crypto_state[1] = DSD_P25_CRYPTO_ENCRYPTED_PENDING;
+            sm->slots[1].crypto_attempt_m = dsd_decode_now_mono_s();
+        }
+
+        p25p2_process_duid(opts, state);
+        set_p25_vc_grace(NULL);
+
+        rc |= expect_int(classifying ? "a classifying slot keeps the carrier"
+                                     : "with no classification the fallback releases",
+                         opts->trunk_is_tuned, classifying ? 1 : 0);
+        p25_sm_init_ctx(sm, opts, state);
+        reset_xcch_stubs();
+        dsd_state_ext_free_all(state);
+        free(state);
+        free(opts);
+    }
+    printf(rc == 0 ? "PASS\n" : "FAIL\n");
     return rc;
 }
 
@@ -2841,6 +3014,7 @@ main(void) {
     failures += test_ess_opens_audio_gate_for_every_burst_hint();
     failures += test_ess_allow_list_blocks_clear_audio_gate();
     failures += test_ess_decode_failure_refreshes_existing_crypto_state();
+    failures += test_ess_empty_collection_still_refreshes();
     failures += test_ess_decode_failure_refreshes_existing_aes_state();
     failures += test_facchc_success_routes_opcode_and_counters();
     failures += test_facchc_failure_preserves_mac_and_counts_error();
@@ -2858,9 +3032,11 @@ main(void) {
     failures += test_duid_abort_resolves_staged_rekey();
     failures += test_duid_lcch_release_defers_during_vc_grace();
     failures += test_duid_lcch_release_tears_down_after_vc_grace();
+    failures += test_duid_fallback_keeps_a_classifying_slot();
     failures += test_retune_inside_dispatch_stops_the_window();
     failures += test_lcch_timeout_reevaluated_after_its_mac_pdu();
     failures += test_seed_proof_needs_a_descrambled_burst();
+    failures += test_mac_pdu_transport_mark();
     failures += test_superframe_split_by_a_carrier_boundary_is_dropped();
     failures += test_window_cut_by_an_input_interruption_is_dropped();
     failures += test_quiet_check_hears_checked_content();

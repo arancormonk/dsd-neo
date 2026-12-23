@@ -55,7 +55,7 @@ dmr_block_load_aes_key(const dsd_state* state, int key_id, unsigned int words, u
     // Manual-key fallback for a key id with nothing imported. Unreachable on the mapped path by
     // construction: dmr_block_alg_key_need() only lets a row apply for alg 4 when cells
     // kid+0x000 and kid+0x101 are present, and for alg 5 when all four are -- exactly the cells
-    // read above. So an explicit --dmr-tg-key-csv row beats -2/-H without the row ever being able
+    // read above. So an explicit --dmr-tg-key-csv row beats -H without the row ever being able
     // to silently substitute an unusable key for a working manual one.
     int present = words != 0U && keyring_kid_aes_segments(state, key_id) >= (int)words;
     if (!present) {

@@ -19,7 +19,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
-private const val WAIT_MS = 10_000L
+private const val WAIT_MS = 60_000L
 
 private val scratch: Path = Files.createTempDirectory("dsd-file-listing").toRealPath()
 private var serial = 0

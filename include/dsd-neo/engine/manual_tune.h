@@ -93,6 +93,11 @@ void dsd_engine_manual_tune_note_walk_judge(uint64_t id, int move_judge, long mo
  * until it lands, fails or is dropped. Decoder thread. */
 int dsd_engine_manual_tune_awaited(void);
 
+/** Whether a timed-out tune is noted that has not landed (issue #1072): no completion came, or a failure whose report
+ * the next poll has yet to take. The options then name a channel the receiver may not be on. One that landed is none,
+ * though it stays noted until the poll, and neither is one asked of a stream that has since stopped. Decoder thread. */
+int dsd_engine_manual_tune_unlanded(void);
+
 /**
  * @brief The row a list tune still awaits on @p state's current list and scan session (dsd_state::lcn_list_rev,
  * dsd_state::lcn_scan_session), or -1 with none: a Next or Previous walk's (DSD_MANUAL_TUNE_LCN_CYCLE) or the untyped

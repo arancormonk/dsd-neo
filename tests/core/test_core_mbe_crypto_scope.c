@@ -16,6 +16,7 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/init.h>
+#include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
@@ -510,6 +511,42 @@ test_slot_path_dmr_transforms_stay_on_dmr(void) {
                 rc |= expect_int("autoload leaves the dmr privacy key alone", (long long)g_state.K, 0);
             }
         }
+    }
+    return rc;
+}
+
+/* An encrypted Hytera Basic Privacy call takes a Hytera key's keystream, never an M17 AES-192 key's: that key fills the
+   same words, and three segments are no width of a Hytera key. */
+static void
+key_hytera_call_words(dsd_state* s, uint8_t segments) {
+    s->K1 = s->H = 0x0123456789ABCDEFULL;
+    s->K2 = 0x1122334455667788ULL;
+    s->K3 = segments > 2U ? 0x99AABBCCDDEEFF00ULL : 0ULL;
+    s->hytera_key_segments = segments;
+    s->dmr_so = s->dmr_soR = 0x40;
+    s->dmr_fid = s->dmr_fidR = 0x68;
+}
+
+static void
+key_hytera_128(dsd_state* s) {
+    key_hytera_call_words(s, 2U);
+}
+
+static void
+key_m17_aes192(dsd_state* s) {
+    key_hytera_call_words(s, 3U);
+}
+
+static int
+test_m17_aes192_key_is_no_hytera_key(void) {
+    int rc = 0;
+    for (int slot = 0; slot < 2; slot++) {
+        rc |= capture_ambe(DSD_SYNC_DMR_BS_VOICE_POS, slot, DSD_VOICE_PROTOCOL_DMR, NULL, 6, &g_base);
+        rc |= capture_ambe(DSD_SYNC_DMR_BS_VOICE_POS, slot, DSD_VOICE_PROTOCOL_DMR, key_hytera_128, 6, &g_trace);
+        rc |= expect_int("a 128-bit hytera key keys its call", traces_all_differ(&g_base, &g_trace), 1);
+        rc |= capture_ambe(DSD_SYNC_DMR_BS_VOICE_POS, slot, DSD_VOICE_PROTOCOL_DMR, key_m17_aes192, 6, &g_trace);
+        rc |= expect_int("an m17 aes-192 key leaves it alone", traces_equal(&g_base, &g_trace), 1);
+        rc |= expect_int("nor does it count as a key for it", dsd_key_hytera_present(&g_state), 0);
     }
     return rc;
 }
@@ -1118,6 +1155,17 @@ test_dmr_des_frames_match_reference(void) {
     return rc;
 }
 
+/* Static keystreams whose period no superframe repeats, continuous and frame-aligned with a step of their own. */
+static void
+key_straight_long(dsd_state* s) {
+    straight_mod_xor_keystream_creation(s, "211:123456789ABCDEF00FEDCBA987654321A5C3F00F5AA5963C1D2E4", 0);
+}
+
+static void
+key_straight_long_framed(dsd_state* s) {
+    straight_mod_xor_keystream_creation(s, "211:123456789ABCDEF00FEDCBA987654321A5C3F00F5AA5963C1D2E4:5:53", 0);
+}
+
 /* A DMR frame decodes at the position in its superframe its reader publishes (issue #729): the bursts before it that
    the voice gate skipped, or that a drop-out lost, do not shift the keystream it reads. Each positional cipher's
    frames 6..17, decoded alone, match the same frames of a superframe decoded whole. */
@@ -1142,7 +1190,11 @@ test_dmr_positioned_frames_skip_lost_bursts(void) {
                                        {"aes128", key_dmr_aes},
                                        {"rc4", key_dmr_rc4},
                                        {"hytera bp", key_forced_hytera},
-                                       {"hytera enhanced", key_dmr_hytera_enhanced}};
+                                       {"hytera enhanced", key_dmr_hytera_enhanced},
+                                       {"kenwood", key_kenwood},
+                                       {"anytone", key_anytone},
+                                       {"straight", key_straight_long},
+                                       {"straight framed", key_straight_long_framed}};
     int rc = 0;
     for (size_t c = 0; c < sizeof(ciphers) / sizeof(ciphers[0]); c++) {
         for (int slot = 0; slot < 2; slot++) {
@@ -1158,6 +1210,157 @@ test_dmr_positioned_frames_skip_lost_bursts(void) {
                                 tail.data[f], whole.data[f + 6]);
                     rc = 1;
                 }
+            }
+        }
+    }
+    return rc;
+}
+
+/* Decode fixture frame @p pos on @p slot, published at that position when @p positioned. */
+static void
+run_dmr_frame_at(int slot, int pos, int positioned) {
+    g_state.dmr_voice_ks_pos[slot] = positioned ? pos + 1 : 0;
+    processMbeFrame(&g_opts, &g_state, DSD_VOICE_PROTOCOL_DMR, NULL, g_ambe_fr[pos % FIXTURE_FRAMES], NULL);
+    g_state.dmr_voice_ks_pos[slot] = 0;
+}
+
+/* The -9, -A and -S keystreams against a superframe decoded with no positions, whose counter advances by itself: the
+   positions name the same keystream bits. Frames of a superframe that lost its first two bursts and one in the middle,
+   then a new superframe's burst A over the counter they left, decode as those of the whole one, and the counter ends
+   where the frame puts it. Frames with no position keep the running counter. */
+static int
+test_static_keystreams_follow_the_superframe(void) {
+    static const struct {
+        const char* name;
+        key_setup_fn setup;
+        int framed;
+    } keys[] = {
+        {"-9", key_kenwood, 0},
+        {"-A", key_anytone, 0},
+        {"-S", key_straight_long, 0},
+        {"-S framed", key_straight_long_framed, 1},
+    };
+
+    static const int seen[] = {6, 7, 8, 12, 13, 14, 15, 16, 17, 0, 1, 2};
+
+    enum { SEEN = sizeof seen / sizeof seen[0] };
+
+    static frame_trace whole;
+    static frame_trace part;
+    int rc = 0;
+    for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
+        const int unit = keys[k].framed ? 1 : 49;
+        for (int slot = 0; slot < 2; slot++) {
+            rc |= capture_ambe(DSD_SYNC_DMR_BS_VOICE_POS, slot, DSD_VOICE_PROTOCOL_DMR, keys[k].setup, 18, &whole);
+            rc |= expect_int("running counter after a superframe", g_state.static_ks_counter[slot], 18LL * unit);
+
+            reset_state(DSD_SYNC_DMR_BS_VOICE_POS, slot);
+            keys[k].setup(&g_state);
+            if (trace_begin() != 0) {
+                return 1;
+            }
+            for (int i = 0; i < SEEN; i++) {
+                run_dmr_frame_at(slot, seen[i], 1);
+                rc |= expect_int("positioned counter", g_state.static_ks_counter[slot], (seen[i] + 1LL) * unit);
+                rc |= expect_int("the other slot's counter", g_state.static_ks_counter[slot ^ 1], 0);
+            }
+            run_dmr_frame_at(slot, 3, 0);
+            rc |= expect_int("unpositioned frame runs on", g_state.static_ks_counter[slot], 4LL * unit);
+            rc |= trace_end(&part);
+            rc |= expect_int("static keystream frames decoded", part.frames, SEEN + 1);
+            for (int i = 0; i <= SEEN && i < part.frames; i++) {
+                const int pos = i < SEEN ? seen[i] : 3;
+                if (strcmp(part.data[i], whole.data[pos]) != 0) {
+                    DSD_FPRINTF(stderr, "%s slot %d position %d got %s want %s\n", keys[k].name, slot + 1, pos,
+                                part.data[i], whole.data[pos]);
+                    rc = 1;
+                }
+            }
+        }
+    }
+    return rc;
+}
+
+/* Issue #991: -9, -A and -S share one keystream, so the last one loaded is the only one in force. Every order of two
+   decodes a superframe as the last key alone does, on both slots, and the counters follow that key alone. */
+static void
+key_straight(dsd_state* s) {
+    straight_mod_xor_keystream_creation(s, "49:123456789ABC80", 0);
+}
+
+/* A window the 16 bits of an Anytone key never reach: the combination that happened not to collide. */
+static void
+key_straight_window(dsd_state* s) {
+    straight_mod_xor_keystream_creation(s, "72:0000A5C3F00F5AA596:16:0", 0);
+}
+
+static key_setup_fn g_pair[2];
+
+static void
+key_pair(dsd_state* s) {
+    g_pair[0](s);
+    g_pair[1](s);
+}
+
+static int
+test_last_shared_key_is_the_only_one(void) {
+    static const key_case keys[] = {{"-9", key_kenwood}, {"-A", key_anytone}, {"-S", key_straight}};
+    static frame_trace alone;
+    static frame_trace pair;
+    int rc = 0;
+    for (int first = 0; first < 3; first++) {
+        for (int last = 0; last < 3; last++) {
+            for (int slot = 0; slot < 2 && first != last; slot++) {
+                char tag[96];
+                rc |=
+                    capture_ambe(DSD_SYNC_DMR_BS_VOICE_POS, slot, DSD_VOICE_PROTOCOL_DMR, keys[last].setup, 18, &alone);
+                const int counter = g_state.static_ks_counter[slot];
+                g_pair[0] = keys[first].setup;
+                g_pair[1] = keys[last].setup;
+                rc |= capture_ambe(DSD_SYNC_DMR_BS_VOICE_POS, slot, DSD_VOICE_PROTOCOL_DMR, key_pair, 18, &pair);
+                DSD_SNPRINTF(tag, sizeof tag, "%s then %s decodes as %s alone, slot %d", keys[first].name,
+                             keys[last].name, keys[last].name, slot + 1);
+                rc |= expect_int(tag, traces_equal(&alone, &pair), 1);
+                rc |= expect_int(tag, g_state.static_ks_counter[slot], counter);
+            }
+        }
+    }
+    return rc;
+}
+
+/* -S alone reaches clear dPMR and P25 Phase 2 voice. A -9 or -A loaded before it leaves it as it is; one loaded after
+   it turns it off there too, also with a window the later key's bits do not touch. */
+static int
+test_shared_key_off_dmr(void) {
+    static const struct {
+        const char* name;
+        int synctype;
+        int slot;
+        dsd_voice_protocol owner;
+    } owners[] = {
+        {"clear dpmr", DSD_SYNC_DPMR_FS2_POS, 0, DSD_VOICE_PROTOCOL_DPMR},
+        {"p25p2 slot 1", DSD_SYNC_P25P2_POS, 0, DSD_VOICE_PROTOCOL_P25P2},
+        {"p25p2 slot 2", DSD_SYNC_P25P2_POS, 1, DSD_VOICE_PROTOCOL_P25P2},
+    };
+
+    static const key_setup_fn dmr_only[] = {key_kenwood, key_anytone};
+    static const key_setup_fn straight[] = {key_straight, key_straight_window};
+    static frame_trace alone;
+    int rc = 0;
+    for (size_t o = 0; o < sizeof(owners) / sizeof(owners[0]); o++) {
+        rc |= capture_ambe(owners[o].synctype, owners[o].slot, owners[o].owner, NULL, 6, &g_base);
+        for (size_t s = 0; s < sizeof(straight) / sizeof(straight[0]); s++) {
+            rc |= capture_ambe(owners[o].synctype, owners[o].slot, owners[o].owner, straight[s], 6, &alone);
+            rc |= expect_int(owners[o].name, traces_all_differ(&g_base, &alone), 1);
+            for (size_t d = 0; d < sizeof(dmr_only) / sizeof(dmr_only[0]); d++) {
+                g_pair[0] = dmr_only[d];
+                g_pair[1] = straight[s];
+                rc |= capture_ambe(owners[o].synctype, owners[o].slot, owners[o].owner, key_pair, 6, &g_trace);
+                rc |= expect_int("-S loaded last is -S alone", traces_equal(&alone, &g_trace), 1);
+                g_pair[0] = straight[s];
+                g_pair[1] = dmr_only[d];
+                rc |= capture_ambe(owners[o].synctype, owners[o].slot, owners[o].owner, key_pair, 6, &g_trace);
+                rc |= expect_int("-S loaded first is off", traces_equal(&g_base, &g_trace), 1);
             }
         }
     }
@@ -1717,6 +1920,7 @@ main(void) {
     rc |= test_ysf_ehr_gets_no_nxdn_cipher();
     rc |= test_slot_path_dmr_transforms_stay_on_dmr();
     rc |= test_slot_path_keeps_each_protocols_ciphers();
+    rc |= test_m17_aes192_key_is_no_hytera_key();
     rc |= test_keyloader_stays_with_signalling_protocols();
     rc |= test_p25p1_superframe_keystream();
     rc |= test_ysf_full_rate_ignores_stale_p25_keystream();
@@ -1724,6 +1928,9 @@ main(void) {
     rc |= test_dmr_keystream_read_is_bounded();
     rc |= test_dmr_des_frames_match_reference();
     rc |= test_dmr_positioned_frames_skip_lost_bursts();
+    rc |= test_static_keystreams_follow_the_superframe();
+    rc |= test_last_shared_key_is_the_only_one();
+    rc |= test_shared_key_off_dmr();
     rc |= test_dmr_hytera_vc6_regenerates_from_the_superframe_mi();
     rc |= test_dmr_direct_key_replacement_regenerates_the_keystream();
     rc |= test_dmr_rc4_decrypts_three_c0_errors();

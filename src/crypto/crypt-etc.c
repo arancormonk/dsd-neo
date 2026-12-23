@@ -93,6 +93,50 @@ dmr_parse_static_keystream_spec(const char* input, uint8_t out_bits[882], int* o
     return 1;
 }
 
+dmr_static_ks_kind
+dmr_static_ks_mode(const dsd_state* state) {
+    if (state == NULL) {
+        return DMR_STATIC_KS_NONE;
+    }
+    if (state->ken_sc == 1) {
+        return DMR_STATIC_KS_KENWOOD;
+    }
+    if (state->any_bp == 1) {
+        return DMR_STATIC_KS_ANYTONE;
+    }
+    return state->straight_ks == 1 ? DMR_STATIC_KS_STRAIGHT : DMR_STATIC_KS_NONE;
+}
+
+const char*
+dmr_static_ks_mode_name(dmr_static_ks_kind kind) {
+    switch (kind) {
+        case DMR_STATIC_KS_KENWOOD: return "Kenwood scrambler keystream";
+        case DMR_STATIC_KS_ANYTONE: return "Anytone BP keystream";
+        case DMR_STATIC_KS_STRAIGHT: return "XOR keystream";
+        default: return "";
+    }
+}
+
+/* Clear the static keystream for @p kind, whose value has parsed: the three keys share its bits and counters and are
+   each forced onto every DMR frame, so a second one left on would decode with bits of both (issue #991). */
+static void
+static_ks_take_over(dsd_state* state, dmr_static_ks_kind kind) {
+    const dmr_static_ks_kind was = dmr_static_ks_mode(state);
+    if (was != DMR_STATIC_KS_NONE && was != kind) {
+        DSD_DIAG_FPRINTF(stderr, "DMR %s replaces the %s: only one of -9, -A and -S applies at a time\n",
+                         dmr_static_ks_mode_name(kind), dmr_static_ks_mode_name(was));
+    }
+    state->ken_sc = 0;
+    state->any_bp = 0;
+    state->straight_ks = 0;
+    state->straight_mod = 0;
+    state->straight_frame_mode = 0;
+    state->straight_frame_off = 0;
+    state->straight_frame_step = 0;
+    DSD_SECURE_ZERO(state->static_ks_bits, sizeof state->static_ks_bits);
+    DSD_MEMSET(state->static_ks_counter, 0, sizeof state->static_ks_counter);
+}
+
 int
 ken_dmr_scrambler_key_load_checked(dsd_state* state, const char* input, int show_keys) {
     /*
@@ -113,6 +157,7 @@ ken_dmr_scrambler_key_load_checked(dsd_state* state, const char* input, int show
     char key_text[16] = {0};
     int rc = DSD_KEY_LOAD_INVALID;
     if (state != NULL && dsd_vendor_key_parse_kenwood(input, &key) == 0) {
+        static_ks_take_over(state, DMR_STATIC_KS_KENWOOD);
         lfsr = (int)key;
         for (int i = 0; i < 882; i++) {
             state->static_ks_bits[0][i] = lfsr & 0x1;
@@ -172,6 +217,7 @@ anytone_bp_key_load_checked(dsd_state* state, const char* input, int show_keys) 
         kperm = (uint16_t)((kperm << 4) | nib3);
         kperm = (uint16_t)((kperm << 4) | nib4);
 
+        static_ks_take_over(state, DMR_STATIC_KS_ANYTONE);
         //load bits into static keystream
         for (int i = 0; i < 16; i++) {
             state->static_ks_bits[0][i] = (kperm >> (15 - i)) & 1;
@@ -269,6 +315,7 @@ straight_mod_xor_key_load_checked(dsd_state* state, const char* input, int show_
         return DSD_KEY_LOAD_INVALID;
     }
 
+    static_ks_take_over(state, DMR_STATIC_KS_STRAIGHT);
     for (int i = 0; i < parsed_mod; i++) {
         state->static_ks_bits[0][i] = parsed_bits[i];
         state->static_ks_bits[1][i] = parsed_bits[i];
@@ -278,7 +325,6 @@ straight_mod_xor_key_load_checked(dsd_state* state, const char* input, int show_
     state->straight_frame_mode = frame_mode;
     state->straight_frame_off = frame_off;
     state->straight_frame_step = frame_step;
-    DSD_MEMSET(state->static_ks_counter, 0, sizeof(state->static_ks_counter));
 
     straight_ks_announce(parsed_bits, parsed_mod, frame_mode, frame_off, frame_step, show_keys);
     DSD_SECURE_ZERO(parsed_bits, sizeof parsed_bits);

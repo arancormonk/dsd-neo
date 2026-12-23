@@ -37,11 +37,11 @@ enum {
  *   - TYT EP: the EP keystream (apart from the AP schedule) and tyt_ep;
  *   - TYT AP: the PC4 key schedule (one copy of a schedule built aside) and tyt_ap;
  *   - Retevis AP: a new RC2 context and retevis_ap;
- *   - Kenwood: both 882-bit static keystreams and ken_sc;
- *   - Anytone BP: the first 16 bits of both static keystreams and any_bp;
- *   - static (XOR): the first bits of both static keystreams, straight_* and both static_ks_counter.
- * Kenwood, Anytone and the static keystream share the static keystream arrays and counters: loading two of them
- * arms both, and the later one's bits overwrite the earlier one's first bits.
+ *   - Kenwood, Anytone BP and static (XOR): the static keystream, whole. It is one keystream with one counter per
+ *     slot, and each of the three keys is forced onto every DMR voice frame, so one of them is in force at a time
+ *     (issue #991): the last one loaded. A load turns the other two off, clears both 882-bit arrays, both
+ *     static_ks_counter and straight_*, then writes its own bits and flag; it says so on stderr, before its load
+ *     notice, when another of the three was in force.
  */
 int tyt_ep_aes_key_load_checked(dsd_state* state, const char* input, int show_keys);
 int tyt_ap_pc4_key_load_checked(dsd_state* state, const char* input, int show_keys);
@@ -50,6 +50,19 @@ int ken_dmr_scrambler_key_load_checked(dsd_state* state, const char* input, int 
 int anytone_bp_key_load_checked(dsd_state* state, const char* input, int show_keys);
 /** As the loaders above; @p reason (may be NULL) receives the refusal's dsd_static_ks_reason, 0 on success. */
 int straight_mod_xor_key_load_checked(dsd_state* state, const char* input, int show_keys, int* reason);
+
+/** Which key holds the static keystream -9, -A and -S share (dmr_static_ks_mode()). */
+typedef enum {
+    DMR_STATIC_KS_NONE = 0,
+    DMR_STATIC_KS_KENWOOD,  /**< -9, ken_sc */
+    DMR_STATIC_KS_ANYTONE,  /**< -A, any_bp */
+    DMR_STATIC_KS_STRAIGHT, /**< -S, straight_ks */
+} dmr_static_ks_kind;
+
+/** The key in force on the shared static keystream; DMR_STATIC_KS_NONE for none or a NULL @p state. */
+dmr_static_ks_kind dmr_static_ks_mode(const dsd_state* state);
+/** What a message calls @p kind's keystream, never its value; "" for DMR_STATIC_KS_NONE. */
+const char* dmr_static_ks_mode_name(dmr_static_ks_kind kind);
 
 /*
  * The legacy loaders: the checked loader, then a refusal's diagnostic on stderr and the failure effect the key has

@@ -204,9 +204,13 @@ test_late_failure_reverts_the_cached_centre(fixture* f) {
     const uint64_t id = enter_frequency(f, ENTRY_A_HZ);
     assert(dsd_engine_manual_tune_poll(f->opts, f->state) == DSD_MANUAL_TUNE_NONE); /* not landed yet */
     assert(f->opts->rtlsdr_center_freq == ENTRY_A_HZ);
+    assert(rtl_stream_tune_outstanding() && dsd_engine_manual_tune_unlanded());
 
     take_request(id, ENTRY_A_HZ);
+    assert(rtl_stream_tune_outstanding() && dsd_engine_manual_tune_unlanded());
     assert(rtl_stream_test_manual_tune_standin_finish(RTL_STREAM_TUNE_FAILED, APPLIED_HZ) == 0);
+    /* The receiver answered, and the cached centre is wrong until the poll. */
+    assert(!rtl_stream_tune_outstanding() && dsd_engine_manual_tune_unlanded());
     /* Gate review: settled under the P25 SM tick guard, so the centre put back is never written over a newer watchdog
        tune's. A poll with nothing noted takes none. */
     const int enters = g_guard_enters;
@@ -218,6 +222,7 @@ test_late_failure_reverts_the_cached_centre(fixture* f) {
     }
     assert(polled == DSD_MANUAL_TUNE_FAILED);
     assert(f->opts->rtlsdr_center_freq == APPLIED_HZ);
+    assert(!dsd_engine_manual_tune_unlanded());
     assert(toast_is(f->state, "Failed: frequency -> 853.000000 MHz"));
 
     /* Consumed: a second poll finds nothing. */
@@ -247,12 +252,35 @@ test_late_success_keeps_the_cached_centre(fixture* f) {
     assert(dsd_engine_manual_tune_awaited());
     assert(rtl_stream_test_manual_tune_standin_finish(RTL_STREAM_TUNE_OK, ENTRY_A_HZ) == 0);
     assert(dsd_engine_manual_tune_awaited());
+    /* It landed, though the poll that settles it may be a while (issue #1072). */
+    assert(!dsd_engine_manual_tune_unlanded() && !rtl_stream_tune_outstanding());
     const int due_before = g_gate_writes_due;
     assert(dsd_engine_manual_tune_poll(f->opts, f->state) == DSD_MANUAL_TUNE_LANDED);
     assert(!dsd_engine_manual_tune_awaited() && g_gate_writes_due == due_before + 1);
     assert(f->opts->rtlsdr_center_freq == ENTRY_A_HZ);
     assert(f->state->ui_msg[0] == '\0');
     assert(dsd_engine_manual_tune_poll(f->opts, f->state) == DSD_MANUAL_TUNE_NONE);
+    fixture_end();
+}
+
+/* Issue #1072: a tune that timed out with no record noted (a UDP retune) is the receiver's alone to tell of: outstanding while queued and while it runs, and over once answered, as is one a stop
+   cancels. A second request coalesced into a queued one is one tune. */
+static void
+test_untracked_tune_is_outstanding(fixture* f) {
+    fixture_begin(f);
+    assert(!rtl_stream_tune_outstanding());
+    assert(rtl_stream_test_manual_tune_standin_tune(f->opts, ENTRY_A_HZ, 0U) == RTL_STREAM_TUNE_TIMEOUT);
+    assert(rtl_stream_test_manual_tune_standin_tune(f->opts, ENTRY_B_HZ, 0U) == RTL_STREAM_TUNE_TIMEOUT);
+    assert(!dsd_engine_manual_tune_awaited() && rtl_stream_tune_outstanding());
+    take_request(0U, ENTRY_B_HZ);
+    assert(rtl_stream_tune_outstanding());
+    assert(rtl_stream_test_manual_tune_standin_finish(RTL_STREAM_TUNE_OK, ENTRY_B_HZ) == 0);
+    assert(!rtl_stream_tune_outstanding());
+
+    assert(rtl_stream_test_manual_tune_standin_tune(f->opts, ENTRY_A_HZ, 0U) == RTL_STREAM_TUNE_TIMEOUT);
+    assert(rtl_stream_tune_outstanding());
+    assert(rtl_stream_test_manual_tune_standin_stop() == 1);
+    assert(!rtl_stream_tune_outstanding());
     fixture_end();
 }
 
@@ -817,6 +845,7 @@ main(void) {
     test_no_record_polls_none(&f);
     test_late_failure_reverts_the_cached_centre(&f);
     test_late_success_keeps_the_cached_centre(&f);
+    test_untracked_tune_is_outstanding(&f);
     test_newer_entry_supersedes_a_late_failure(&f);
     test_second_entry_coalesces_into_a_queued_one(&f);
     test_newer_entry_failing_in_its_wait_reverts_the_cached_centre(&f);

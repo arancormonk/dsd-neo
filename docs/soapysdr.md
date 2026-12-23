@@ -257,6 +257,11 @@ Optional Soapy-specific keys:
   `WARNING: CQPSK cannot time symbols at 16000 Hz (3.333 samples per symbol for 4800 sym/s); use a DSP bandwidth of
   24, 48 or 72 kHz.`
 
+The device reads these settings when it opens. A config loaded while it runs that changes one restarts it on the new
+settings, once for all of them, at the frequency and DSP bandwidth DSD-neo has it on; a config that repeats the running
+ones restarts nothing. That takes a `source = "soapy"` with the running `soapy_args`: another value, or none on a device
+opened with some, opens the device it names instead.
+
 `soapy_settings` is a strict passthrough to the installed Soapy driver. DSD-neo checks reported setting keys and
 option lists when the driver provides metadata, then calls Soapy `writeSetting`. Startup fails for malformed items,
 unknown scopes, missing settings, invalid option values, or write errors.

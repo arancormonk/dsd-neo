@@ -920,10 +920,9 @@ lbl_key_hytera(const void* v, char* b, size_t n) {
     /* The key the user loaded: a talkgroup's key the autoload put in the working key is its call's. */
     ui_dmr_key key;
     ui_dmr_key_loaded(s, &key);
-    const int loaded = (key.words[5] != 0ULL && s->tyt_bp == 0);
     const unsigned int segment_count = ui_dmr_key_hytera_segment_count(&key);
     ui_dmr_key_clear(&key);
-    if (!loaded) {
+    if (segment_count == 0U) {
         DSD_SNPRINTF(b, n, "Hytera privacy key (hex)...");
         return b;
     }

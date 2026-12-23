@@ -401,9 +401,9 @@ static int
 ui_print_p1_voice_err_metric(const dsd_state* state) {
     double avg_errs = 0.0;
     if (compute_p25p1_voice_avg_err(state, &avg_errs)) {
-        printw("| P1 Voice: ERR [%X][%X] Avg errs/frame:%4.1f\n", state->errs & 0xF, state->errs2 & 0xF, avg_errs);
+        printw("| P1 Voice: ERR [%X][%X] Avg errs/frame:%4.1f\n", state->errs, state->errs2, avg_errs);
     } else {
-        printw("| P1: ERR [%X][%X]\n", state->errs & 0xF, state->errs2 & 0xF);
+        printw("| P1: ERR [%X][%X]\n", state->errs, state->errs2);
     }
     return 1;
 }
