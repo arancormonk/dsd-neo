@@ -76,6 +76,30 @@ test_parts_and_reset(void) {
     expect_u("reset valid", id->valid, 0U);
     expect_u("reset family", id->family, DSD_RXID_FAMILY_NONE);
     expect_u("reset epoch", id->epoch, epoch + 1U);
+    expect_u("reset is a move", state->rx_move_seq, 1U);
+    dsd_rxid_note_dmr_rest_lsn(state, 3U);
+    dsd_rxid_restart(state);
+    expect_u("restart valid", id->valid, 0U);
+    dsd_rxid_note_dmr_rest_lsn(state, 3U);
+    dsd_rxid_note_sync(state, DSD_SYNC_NXDN_POS);
+    expect_u("another protocol's sync valid", id->valid, 0U);
+    expect_u("a restart and a sync are no moves", state->rx_move_seq, 1U);
+    /* Another protocol switched off is none; another EDACS addressing mode ends what was read in the last. */
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    if (opts == NULL) {
+        abort();
+    }
+    dsd_rxid_note_dmr_rest_lsn(state, 3U);
+    dsd_rxid_note_decoder_settings(opts, state);
+    expect_u("dmr off valid", id->valid, 0U);
+    expect_u("dmr off is no move", state->rx_move_seq, 1U);
+    opts->frame_provoice = 1;
+    dsd_rxid_note_edacs_site(state, 5U);
+    state->ea_mode = 1;
+    dsd_rxid_note_decoder_settings(opts, state);
+    expect_u("another addressing mode valid", id->valid, 0U);
+    expect_u("another addressing mode ends the reception", state->rx_move_seq, 2U);
+    free(opts);
 
     /* A partial B after the boundary shows only B's parts; an unchanged checked repeat proves its value again. */
     dsd_rxid_note_dmr_rest_lsn(state, 3U);
@@ -190,6 +214,16 @@ test_dependent_invalidation(void) {
     dsd_rxid_note_edacs_cc_lcn(state, 7U);
     dsd_rxid_note_edacs_system(state, 3U);
     expect_u("edacs parts", id->valid, DSD_RXID_EDACS_SITE | DSD_RXID_EDACS_CC_LCN | DSD_RXID_EDACS_SYSTEM);
+    const uint32_t cc_parts = DSD_RXID_EDACS_CC_LCN | DSD_RXID_CC_FREQ;
+    dsd_rxid_note_edacs_area(state, 7U);
+    dsd_rxid_note_edacs_cc_lcn(state, 9U);
+    dsd_rxid_note_cc_freq(state, DSD_RXID_FAMILY_EDACS, 851012500U);
+    dsd_rxid_note_edacs_area(state, 7U);
+    expect_u("edacs same area keeps the control channel", id->valid & cc_parts, cc_parts);
+    dsd_rxid_note_edacs_area(state, 8U);
+    expect_u("edacs another area drops it", id->valid & cc_parts, 0U);
+    expect_u("edacs another area", id->edacs_area, 8U);
+    dsd_rxid_note_edacs_cc_lcn(state, 7U);
     dsd_rxid_note_edacs_site(state, 43U);
     expect_u("edacs site change drops cc", id->valid & DSD_RXID_EDACS_CC_LCN, 0U);
     dsd_rxid_reset(state);

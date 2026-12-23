@@ -217,9 +217,12 @@ Notes:
   holds that LCN's place, also when an EDACS site names that LCN as its control channel (the frequency it is heard on
   is recorded there only with no list imported). Under `-T` that control channel is still learned from the frequency
   it is heard on, so the returns to it work while the list keeps its 0; on audio input with a rigctl peer that
-  frequency is asked of the peer when the site first names the LCN or names another one, so a retune made on the peer
-  itself to another site whose control channel has the same LCN keeps the frequency learned before. Frequencies
-  learned from site broadcasts (with no list imported) are capped at 26, and a `-Y` scan never steps to them.
+  frequency is asked of the peer when the site first names the LCN after DSD-neo moved the receiver, or names another
+  one, so a retune made on the peer itself is noticed once the site names another site ID, system or LCN. Frequencies
+  learned from site broadcasts (with no list imported) are capped at 26, and a `-Y` scan never steps to them. For
+  EDACS they last while DSD-neo stays with the site: following its calls and returning to its control channel keep
+  them, any other move of the receiver, or another site or system naming itself, drops them, and each is learned again
+  when a site names it as its control channel.
 - **DMR Tier III keys.** A Tier III row is keyed by the decimal channel number (LPCN) a grant names, `1..4094`; a
   row keyed `0` seeds the control-channel hunt and names no channel a grant uses. See [DMR Tier III](#dmr-tier-iii)
   below.

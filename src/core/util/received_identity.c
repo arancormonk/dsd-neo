@@ -130,13 +130,28 @@ rxid_copy_text(char* dst, size_t capacity, const char* text) {
     DSD_SNPRINTF(dst, capacity, "%s", text);
 }
 
+static void
+rxid_start_over(dsd_state* state) {
+    rxid_clear(&state->rx_id);
+    state->rx_id_trunk_tune_pending = 0U; /* a retune of the carrier left, whose code is gone with the rest */
+    state->rx_sync_protocol = 0U;         /* nothing heard on the carrier reached yet */
+    state->rx_p25_phase = 0U;             /* rx_phase_seq never goes back: the epoch moved instead */
+}
+
 void
 dsd_rxid_reset(dsd_state* state) {
     if (state != NULL) {
-        rxid_clear(&state->rx_id);
-        state->rx_id_trunk_tune_pending = 0U; /* a retune of the carrier left, whose code is gone with the rest */
-        state->rx_sync_protocol = 0U;         /* nothing heard on the carrier reached yet */
-        state->rx_p25_phase = 0U;             /* rx_phase_seq never goes back: the epoch moved instead */
+        rxid_start_over(state);
+        state->rx_move_seq++;
+        state->rx_returned = 0U;
+    }
+}
+
+void
+dsd_rxid_restart(dsd_state* state) {
+    if (state != NULL) {
+        rxid_start_over(state);
+        state->rx_returned = 1U;
     }
 }
 
@@ -787,6 +802,9 @@ dsd_rxid_note_edacs_area(dsd_state* state, uint16_t area) {
     if (id == NULL) {
         return;
     }
+    if (rxid_has(id, DSD_RXID_EDACS_AREA) && id->edacs_area != area) {
+        rxid_invalidate(id, DSD_RXID_EDACS_AREA | DSD_RXID_EDACS_CC_LCN | DSD_RXID_CC_FREQ); /* another site */
+    }
     id->edacs_area = area;
     rxid_set(id, DSD_RXID_EDACS_AREA);
 }
@@ -929,5 +947,8 @@ dsd_rxid_note_decoder_settings(const dsd_opts* opts, dsd_state* state) {
         id->family == (uint8_t)DSD_RXID_FAMILY_EDACS && id->edacs_ea_mode != (int8_t)state->ea_mode;
     if (!rxid_family_decoded(opts, id->family) || other_reading) {
         rxid_clear(id);
+        if (other_reading) {
+            state->rx_move_seq++; /* what was learned in that mode ends, also when it is put back unread */
+        }
     }
 }

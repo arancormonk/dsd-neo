@@ -4432,13 +4432,14 @@ suite runs under this compiler.
   still waits on its tune (issue #644), and 18 `DSD_STATE_EXT_APP_DMR_T3_VIEW`, set only on the UI snapshots, to the DMR
   Tier III channel record they carry (discussion #900, below); the NXDN module owns 19, also from the ui range since the
   protocol range is full: `DSD_STATE_EXT_PROTO_NXDN_DATA_CALL`, the bound data call header's Type-D prefixes (issue
-  #903, `src/protocol/nxdn/nxdn_data_call.c`); protocols own 24-31, among them 30,
+  #903, `src/protocol/nxdn/nxdn_data_call.c`), and the EDACS decoder 20, likewise, `DSD_STATE_EXT_PROTO_EDACS_RECEPTION`,
+  its reception and the channels learned in it (`src/protocol/edacs/edacs-fme.c`); protocols own 24-31, among them 30,
   `DSD_STATE_EXT_PROTO_DSTAR_SLOW_DATA`, the D-STAR slow-data assemblies and the stream the last D-STAR read ended on
   (`src/protocol/dstar/dstar_sd_state.h`), and
   31, `DSD_STATE_EXT_PROTO_M17_GNSS`, the M17 decoder state no frontend reads (`src/protocol/m17/m17_state_ext.h`
   `m17_state_ext`: the GNSS META repeat state; since issue #890 also the ended network streams, the streams admission
   opened, and the 1600 bit/s arbitrary data and the text META being assembled), both slots issue #800's.
-  `CORE_STATE_EXT` pins these eleven. Slot 25, `DSD_STATE_EXT_PROTO_DMR_RC`, is the DMR module's one extension
+  `CORE_STATE_EXT` pins these twelve. Slot 25, `DSD_STATE_EXT_PROTO_DMR_RC`, is the DMR module's one extension
   (`src/protocol/dmr/dmr_t3_channels_internal.h`): the RC notice dedupe and the Tier III channel record (discussion
   #900): the channel provenance, the missing-channel ledger, the user's channels, the Tier III identity and the control
   channel evidence.
@@ -16136,6 +16137,19 @@ control within the CC grace walks its channel map with the ordinary hunts.
   data (`edacs_lcn_names_channel()`); main published LCNs 26-30 as grants on a 0 Hz channel. This rests on the
   decoder's own reserved-LCN handling; EDACS gets no unit-event semantics (no public spec). Tests:
   `EDACS_GRANT_TUNE_MATRIX` (`edacs_run_status_lcn_cases`).
+- EDACS reception (`edacs_reception`, state extension slot 20, `src/protocol/edacs/edacs-fme.c`): a stay of the
+  receiver at one site, as the site's own messages name it (`edacs_reception_name()`), kept apart from the received
+  identity, which a sync of another protocol starts over. `edacs_follow_reception()`, before each message, ends it
+  when the receiver moved (`dsd_state::rx_move_seq`, every `dsd_rxid_reset()`: not the trunking's own tunes), at a
+  user's Return to CC (`dsd_rxid_restart()`, `rx_returned`) to a site left, or when the addressing mode changed;
+  another system, area or site number ends it too, and so does the end of the state's run (`edacs_reception_free()`).
+  With no list imported, a control channel LCN a site names takes the frequency heard
+  (`edacs_learn_control_channel()`: the applied RTL centre or a replay's, read once per message, else a rigctl query),
+  and the rows learned go with the reception, unless another writer changed them or replaced the list, or a trunk scan
+  runs, whose targets have their own maps. A grant followed with no control channel kept (trunking turned on
+  mid-site), or with one kept at a site left, keeps the one the reception names, or asks where the receiver is before
+  the tune (`edacs_grant_return()`). Tests: `EDACS_GRANT_TUNE_MATRIX`, `CORE_RECEIVED_IDENTITY`, `APP_COMMAND_QUEUE`,
+  `IO_RIGCTL_CONTROL` (a garbled reading is none).
 - YSF and the rdio fallback (issue #888): a YSF row takes the fallback talkgroup only when its call ended on its own
   terminator, decoded by YSF. Its own: the terminator's verified CM is `dsd_state::ysf_call_cm`, the CM the last
   verified header or communications FICH named (set in `ysf_update_call_lifecycle()`, kept through `noCarrier()` so a
@@ -16429,7 +16443,8 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   (`GetCurrentFreq()`), so the next tune there is sent to the rig and counts as a move for the PCM input
   (`dsd_engine_rigctl_peer_before_tune()`, also the engine's reading of the receiver before a tune: the epoch moves,
   the backlog queued meanwhile is dropped, and the tune leaves the carrier for orphan recordings and patch listening).
-  Only a whole decimal reading (a CR before the newline allowed) counts as a contradiction. The DMR machine's reading of
+  Only a whole reading counts as one (`rigctl_parse_freq_reading()`: a decimal frequency, a fraction of a Hz, blanks and a
+  CR allowed), and any other is none at all. The DMR machine's reading of
   the receiver (`dmr_sm_receiver_frequency()`, its manual-move and follow judges) is unknown while the client reports
   the contradiction (`dsd_rigctl_query_hook_sent_freq_unconfirmed()` 1; busy keeps what it knew), and a manual tune
   whose reply was lost marks DMR's receiver unknown whenever a frequency had been sent (`svc_io_control_tune()`). An accepted LCCH ends a run of suppressed repeats, so a later rejection is logged anew; a suppression

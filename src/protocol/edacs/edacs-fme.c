@@ -39,6 +39,7 @@
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/source_alias.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
@@ -57,14 +58,17 @@
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/net_audio_input_hooks.h>
 #include <dsd-neo/runtime/rigctl_query_hooks.h>
+#include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/shutdown.h>
 #include <dsd-neo/runtime/squelch.h>
 #include <dsd-neo/runtime/telemetry.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
+#include <dsd-neo/runtime/tuner_owner.h>
 #include <dsd-neo/runtime/udp_audio_hooks.h>
 #include <sndfile.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -75,7 +79,6 @@
 #include <math.h>
 #ifdef USE_RADIO
 #include <dsd-neo/runtime/rtl_stream_io_hooks.h>
-#include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #endif
 
 /* The per-call recording latches failed at its first short write (issue #708); a static WAV logs each one. */
@@ -1161,6 +1164,8 @@ edacs_print_sql_hit_counter(int count) {
 }
 
 static void edacs_analog(dsd_opts* opts, dsd_state* state, int afs, unsigned char lcn, uint64_t tune_request);
+static uint32_t edacs_radio_frequency(const dsd_opts* opts);
+static long int edacs_heard_frequency(const dsd_opts* opts, uint32_t radio_hz);
 
 void
 edacs_update_lcn_count(dsd_state* state, int lcn) {
@@ -1478,6 +1483,70 @@ edacs_call_source(int call_source) {
     return call_source > 0 && call_source != 999999999 ? (uint32_t)call_source : 0U;
 }
 
+/* What became of the return to the control channel EDACS last kept (edacs_reception::return_state). */
+enum {
+    EDACS_RETURN_SERVES = 0,  /* the control channel named last */
+    EDACS_RETURN_ROTATED = 1, /* the site has named another since */
+    EDACS_RETURN_LEFT = 2,    /* it is of a reception that ended */
+};
+
+/* The EDACS reception (DSD_STATE_EXT_PROTO_EDACS_RECEPTION): a stay of the receiver at one site, as the site's own messages
+   name it. It is kept apart from the received identity (dsd_state::rx_id), which a sync of another protocol, true or not,
+   and a change of settings start over. */
+typedef struct {
+    dsd_state* state;  /* the state it is an extension of */
+    uint32_t move_seq; /* dsd_state::rx_move_seq */
+    int ea_mode;       /* dsd_state::ea_mode */
+    /* What the site named, the number + 1; 0 not yet. */
+    uint32_t system;
+    uint32_t area;
+    uint32_t site;
+    int cc_lcn;           /* its control channel; 0 not yet */
+    uint32_t cc_radio_hz; /* where a radio input heard that; 0 off one */
+    int cc_read_lcn;    /* the control channel an imported list holds at 0 whose frequency a rigctl peer gave; 0 none */
+    long int return_hz; /* the return to the control channel (trunk_cc_freq) EDACS last kept; 0 none */
+    int return_state;   /* EDACS_RETURN_* */
+    uint64_t list_rev;  /* the list learned into (dsd_state::lcn_list_rev) */
+    long int learned_hz[25]; /* what was learned over the air for each of its rows; 0 none */
+} edacs_reception;
+
+static edacs_reception*
+edacs_reception_held(const dsd_state* state) {
+    return DSD_STATE_EXT_GET_AS(edacs_reception, state, DSD_STATE_EXT_PROTO_EDACS_RECEPTION);
+}
+
+/* Keep @p cc as the control channel calls return to. */
+static void
+edacs_keep_return(dsd_state* state, long int cc) {
+    edacs_reception* held = edacs_reception_held(state);
+    if (held != NULL) {
+        held->return_hz = cc;
+        held->return_state = EDACS_RETURN_SERVES;
+    }
+    state->p25_cc_freq = cc;
+    state->trunk_cc_freq = cc;
+}
+
+/* The control channel for a grant's call to return to where the one kept does not serve: none is kept, as for a site heard
+   before trunking was turned on, or the site has left it. The listed frequency of the LCN the site named, else where the
+   receiver is, which reads the grant there: a radio input's, or a rigctl peer's, asked before the tune. 0 to leave the
+   return as it is: the one kept serves, the site named none, or a radio input is no longer where it was named. */
+static long int
+edacs_grant_return(const dsd_opts* opts, const dsd_state* state) {
+    const edacs_reception* held = edacs_reception_held(state);
+    const long int kept = edacs_cc_freq(state);
+    if (held == NULL || (kept != 0 && !(held->return_state != EDACS_RETURN_SERVES && kept == held->return_hz))
+        || held->cc_lcn <= 0 || held->cc_lcn > 25) {
+        return 0L;
+    }
+    const uint32_t radio_hz = edacs_radio_frequency(opts);
+    if (held->cc_radio_hz != 0U && radio_hz != 0U && held->cc_radio_hz != radio_hz) {
+        return 0L;
+    }
+    const long int listed = state->trunk_lcn_freq[held->cc_lcn - 1];
+    return listed != 0 ? listed : edacs_heard_frequency(opts, radio_hz);
+}
+
 static void
 edacs_try_tune_voice_call(dsd_opts* opts, dsd_state* state, int lcn, int is_digital, int call_target, int call_source,
                           uint16_t call_flags, int tune_allowed) {
@@ -1492,11 +1561,15 @@ edacs_try_tune_voice_call(dsd_opts* opts, dsd_state* state, int lcn, int is_digi
         return;
     }
 
+    const long int grant_return = edacs_grant_return(opts, state);
     uint64_t tune_request = 0U;
     edacs_voice_lane_set(opts, is_digital, 1);
     if (!edacs_tune_to_lcn(opts, state, lcn, &tune_request)) {
         edacs_voice_lane_set(opts, is_digital, 0);
         return;
+    }
+    if (grant_return != 0) {
+        edacs_keep_return(state, grant_return);
     }
     /* Audio in the slot file that no active call owns closes before the grant's call is observed (issue #888): the
        tune flushes it only when it moves the receiver, and the grant's row would otherwise name it, published and
@@ -1966,49 +2039,210 @@ edacs_print_unknown_command(const dsd_opts* opts, unsigned long long int msg_1, 
     edacs_print_optional_payload_if_needed(opts, msg_1, msg_2);
 }
 
-/* The frequency the receiver is on: the tuned one, as the received identity reads it (dsd_opts_tuned_freq_hz(), an I/Q
-   replay's recorded retunes included), else the rigctl peer's, which is a query on the decoder thread; 0 with
-   neither. */
-static long int
-edacs_heard_frequency(const dsd_opts* opts) {
+/* The frequency a radio input is on, read without I/O: a replay's centre, else the one the controller last applied, which a
+   retune the options never saw (the UDP retune control) moves too, else the one asked for. 0 off a radio input. The
+   controller can move it at any time, so one message reads it once. */
+static uint32_t
+edacs_radio_frequency(const dsd_opts* opts) {
     const uint32_t tuned_hz = dsd_opts_tuned_freq_hz(opts);
-    if (tuned_hz != 0U) {
-        return (long int)tuned_hz;
+    uint32_t applied_hz = 0U;
+    if (tuned_hz != 0U && opts->iq_replay_center_freq == 0U
+        && dsd_rtl_stream_metrics_hook_applied_center_freq(&applied_hz) == 0 && applied_hz != 0U) {
+        return applied_hz;
     }
-    return (opts->use_rigctl == 1) ? dsd_rigctl_query_hook_get_current_freq_hz(opts) : 0L;
+    return tuned_hz;
 }
 
-static void
-edacs_capture_current_lcn_frequency(const dsd_opts* opts, dsd_state* state, int lcn) {
-    /* An imported list is positional: its 0 is a row skipped or parked on purpose, which the site never fills. */
-    if (lcn <= 0 || lcn > 25 || state->trunk_lcn_freq[lcn - 1] != 0
-        || dsd_state_trunk_lcn_user_list_present(opts, state)) {
-        return;
-    }
-    (void)dsd_state_trunk_lcn_freq_write(state, lcn - 1, edacs_heard_frequency(opts));
+/* The frequency the receiver is on: the radio input's (@p radio_hz, edacs_radio_frequency()), else the rigctl peer's, which
+   is a query on the decoder thread; 0 with neither, or for one no trunking channel can have. */
+static long int
+edacs_heard_frequency(const dsd_opts* opts, uint32_t radio_hz) {
+    const int64_t heard = radio_hz != 0U          ? (int64_t)radio_hz
+                          : opts->use_rigctl == 1 ? (int64_t)dsd_rigctl_query_hook_get_current_freq_hz(opts)
+                                                  : 0;
+    return heard > 0 && heard <= DSD_TRUNK_FREQ_MAX_HZ ? (long int)heard : 0L;
 }
 
-/* The control channel's frequency for the returns to it. @p prev_lcn is the CC LCN before this message named @p lcn. */
+/* Take the channels learned over the air out of the list, as the next site's LCNs number other channels: only the rows
+   that still hold what was learned, as another writer's are not this decoder's to drop. */
 static void
-edacs_update_trunk_cc_frequency(const dsd_opts* opts, dsd_state* state, int lcn, int prev_lcn) {
-    if ((opts->trunk_enable != 1) || lcn <= 0 || lcn > 25) {
-        return;
-    }
-    long int cc = state->trunk_lcn_freq[lcn - 1];
-    if (cc == 0) {
-        /* A control channel an imported list holds at 0 is still the one heard, though the list keeps its 0
-           (edacs_capture_current_lcn_frequency()). Learned once per control channel when only a rigctl query can
-           tell: the same LCN's next messages keep it, so they do no I/O on this thread. */
-        if (lcn == prev_lcn && state->trunk_cc_freq != 0 && dsd_opts_tuned_freq_hz(opts) == 0U) {
-            return;
+edacs_retire_learned(dsd_state* state, edacs_reception* held) {
+    for (int row = 0; row < 25; row++) {
+        if (held->learned_hz[row] != 0 && state->trunk_lcn_freq[row] == held->learned_hz[row]) {
+            (void)dsd_state_trunk_lcn_freq_write(state, row, 0L);
         }
-        cc = edacs_heard_frequency(opts);
+        held->learned_hz[row] = 0;
     }
-    if (cc == 0) {
+}
+
+/* The state lets its extensions go, and can run again: with no reception left to end them, the learned channels go now. */
+static void
+edacs_reception_free(void* reception) {
+    edacs_reception* held = (edacs_reception*)reception;
+    if (held->list_rev == held->state->lcn_list_rev) {
+        edacs_retire_learned(held->state, held);
+    }
+    free(held);
+}
+
+/* The reception held, begun at the first valid message. NULL when it cannot be kept. */
+static edacs_reception*
+edacs_reception_begin(dsd_state* state) {
+    edacs_reception* held = edacs_reception_held(state);
+    if (held != NULL) {
+        return held;
+    }
+    edacs_reception* begun = (edacs_reception*)calloc(1, sizeof(*begun));
+    if (begun == NULL) {
+        return NULL;
+    }
+    begun->state = state;
+    begun->move_seq = state->rx_move_seq;
+    begun->ea_mode = state->ea_mode;
+    begun->list_rev = state->lcn_list_rev;
+    if (dsd_state_ext_set(state, DSD_STATE_EXT_PROTO_EDACS_RECEPTION, begun, edacs_reception_free) != 0) {
+        free(begun);
+        return NULL;
+    }
+    return begun;
+}
+
+/* The receiver left the site of @p held: the channels learned over the air there go, but a trunk-scan target's map is its
+   own. The return kept stands until this decoder knows a better one. */
+static void
+edacs_end_reception(const dsd_opts* opts, dsd_state* state, edacs_reception* held) {
+    held->move_seq = state->rx_move_seq;
+    held->ea_mode = state->ea_mode;
+    held->system = held->area = held->site = 0U;
+    held->cc_lcn = 0;
+    held->cc_radio_hz = 0U;
+    held->cc_read_lcn = 0;
+    held->return_state = held->return_hz != 0 ? EDACS_RETURN_LEFT : EDACS_RETURN_SERVES;
+    if (dsd_trunk_scan_owns_tuner(opts, state)) {
         return;
     }
-    state->p25_cc_freq = cc;
-    state->trunk_cc_freq = cc;
+    edacs_retire_learned(state, held);
+}
+
+/* Follow the reception, before a message is acted on: it ends when the receiver moved, which the trunking's own tunes do
+   not count as (dsd_state::rx_move_seq), or the addressing mode changed. A user's Return to CC ends it where the return
+   kept is not of the control channel it names, but of a site left. A list that replaced the one learned into holds nothing
+   of this decoder's. */
+static void
+edacs_follow_reception(const dsd_opts* opts, dsd_state* state) {
+    edacs_reception* held = edacs_reception_begin(state);
+    if (held == NULL) {
+        return;
+    }
+    if (held->list_rev != state->lcn_list_rev && !dsd_trunk_scan_owns_tuner(opts, state)) {
+        held->list_rev = state->lcn_list_rev;
+        DSD_MEMSET(held->learned_hz, 0, sizeof(held->learned_hz));
+    }
+    const int returned = state->rx_returned != 0U; /* and nothing moved the receiver since */
+    state->rx_returned = 0U;
+    if (held->move_seq != state->rx_move_seq || held->ea_mode != state->ea_mode
+        || (returned && held->return_state == EDACS_RETURN_LEFT)) {
+        edacs_end_reception(opts, state, held);
+    }
+    if (returned) {
+        held->return_state = EDACS_RETURN_SERVES; /* the user chose it, until the site names another */
+    }
+}
+
+/* A site named its @p system, @p area and @p site, each the number + 1, 0 for one the message does not carry: another than
+   the reception's ends it. */
+static void
+edacs_reception_name(const dsd_opts* opts, dsd_state* state, uint32_t system, uint32_t area, uint32_t site) {
+    edacs_reception* held = edacs_reception_held(state);
+    if (held == NULL) {
+        return;
+    }
+    if ((system != 0U && held->system != 0U && system != held->system)
+        || (area != 0U && held->area != 0U && area != held->area)
+        || (site != 0U && held->site != 0U && site != held->site)) {
+        edacs_end_reception(opts, state, held);
+    }
+    held->system = system != 0U ? system : held->system;
+    held->area = area != 0U ? area : held->area;
+    held->site = site != 0U ? site : held->site;
+}
+
+/* The frequency of a control channel an imported list holds at 0: the list is positional, its 0 a row skipped or parked on
+   purpose, which the site never fills, but the channel is still the one heard. Read once per reception, until the control
+   channel is another, when only a rigctl query can tell: the same LCN's next messages do no I/O on this thread. 0 to keep
+   the one in force. */
+static long int
+edacs_unlisted_cc_frequency(const dsd_opts* opts, const dsd_state* state, edacs_reception* held, int lcn,
+                            uint32_t radio_hz) {
+    if (radio_hz == 0U && held->cc_read_lcn == lcn && held->return_state == EDACS_RETURN_SERVES && held->return_hz != 0
+        && state->trunk_cc_freq == held->return_hz) {
+        return 0L;
+    }
+    const long int heard = edacs_heard_frequency(opts, radio_hz);
+    held->cc_read_lcn = heard != 0 ? lcn : 0;
+    return heard;
+}
+
+/* The frequency of the control channel @p lcn with no list imported: its row's, which is learned from the frequency heard.
+   A row that holds one is kept, unless it was learned here and the radio input says it is on another; one that cannot be
+   read is tried again at the next message. */
+static long int
+edacs_learned_cc_frequency(const dsd_opts* opts, dsd_state* state, edacs_reception* held, int lcn, uint32_t radio_hz) {
+    const long int row_hz = state->trunk_lcn_freq[lcn - 1];
+    if (row_hz != 0 && (held->learned_hz[lcn - 1] != row_hz || radio_hz == 0U || (long int)radio_hz == row_hz)) {
+        return row_hz;
+    }
+    const long int heard = edacs_heard_frequency(opts, radio_hz);
+    (void)dsd_state_trunk_lcn_freq_write(state, lcn - 1, heard);
+    if (!dsd_trunk_scan_owns_tuner(opts, state)) {
+        held->learned_hz[lcn - 1] = heard;
+    }
+    return heard;
+}
+
+/* The site of @p held named @p lcn as its control channel, heard with a radio input on @p radio_hz (0 off one). */
+static void
+edacs_reception_name_cc(edacs_reception* held, int lcn, uint32_t radio_hz) {
+    if (held->cc_read_lcn != lcn) {
+        held->cc_read_lcn = 0;
+    }
+    if (held->cc_lcn != lcn || held->cc_radio_hz != radio_hz) {
+        /* The control channel is another, trunking or not. */
+        if (held->return_hz != 0 && held->return_state == EDACS_RETURN_SERVES) {
+            held->return_state = EDACS_RETURN_ROTATED;
+        }
+    }
+    held->cc_lcn = lcn;
+    held->cc_radio_hz = radio_hz;
+}
+
+/* A site named @p lcn as its control channel, heard with a radio input on @p radio_hz: learn its frequency and, trunking,
+   keep it for the returns to it. */
+static void
+edacs_learn_control_channel(const dsd_opts* opts, dsd_state* state, int lcn, uint32_t radio_hz) {
+    if (lcn <= 0 || lcn > 25) {
+        return;
+    }
+    const int trunking = opts->trunk_enable == 1;
+    long int cc = state->trunk_lcn_freq[lcn - 1];
+    edacs_reception* held = edacs_reception_held(state);
+    if (held == NULL) {
+        /* No reception to end what would be learned: the return alone. */
+        cc = cc == 0 && trunking ? edacs_heard_frequency(opts, radio_hz) : cc;
+        if (trunking && cc != 0) {
+            edacs_keep_return(state, cc);
+        }
+        return;
+    }
+    edacs_reception_name_cc(held, lcn, radio_hz);
+    if (!dsd_state_trunk_lcn_user_list_present(opts, state)) {
+        cc = edacs_learned_cc_frequency(opts, state, held, lcn, radio_hz);
+    } else if (cc == 0 && trunking) {
+        cc = edacs_unlisted_cc_frequency(opts, state, held, lcn, radio_hz);
+    }
+    if (trunking && cc != 0) {
+        edacs_keep_return(state, cc);
+    }
 }
 
 static void
@@ -2149,8 +2383,8 @@ edacs_handle_extended_mt2_system_info(const dsd_opts* opts, dsd_state* state, un
             dsd_rxid_note_edacs_system(state, (uint16_t)system);
         }
         dsd_rxid_note_edacs_cc_lcn(state, (uint16_t)lcn);
-        dsd_rxid_note_cc_freq(state, DSD_RXID_FAMILY_EDACS, dsd_opts_tuned_freq_hz(opts));
-        const int prev_cc_lcn = state->edacs_cc_lcn;
+        const uint32_t radio_hz = edacs_radio_frequency(opts);
+        dsd_rxid_note_cc_freq(state, DSD_RXID_FAMILY_EDACS, radio_hz);
         state->edacs_cc_lcn = lcn;
         edacs_update_lcn_count(state, lcn);
         DSD_FPRINTF(stderr, " :: System ID [%04X] CC LCN [%02d]%s", system, state->edacs_cc_lcn,
@@ -2160,14 +2394,14 @@ edacs_handle_extended_mt2_system_info(const dsd_opts* opts, dsd_state* state, un
             state->edacs_sys_id = system;
         }
 
-        edacs_capture_current_lcn_frequency(opts, state, state->edacs_cc_lcn);
-        edacs_update_trunk_cc_frequency(opts, state, state->edacs_cc_lcn, prev_cc_lcn);
+        edacs_reception_name(opts, state, system != 0 ? (uint32_t)system + 1U : 0U, 0U, 0U);
+        edacs_learn_control_channel(opts, state, state->edacs_cc_lcn, radio_hz);
     }
     DSD_FPRINTF(stderr, "%s", KNRM);
 }
 
 static void
-edacs_handle_extended_mt2_site_id(dsd_state* state, unsigned long long int msg_1) {
+edacs_handle_extended_mt2_site_id(const dsd_opts* opts, dsd_state* state, unsigned long long int msg_1) {
     unsigned long long int site_id = ((msg_1 & 0x7000) >> 7) | (msg_1 & 0x1F);
     int area = (msg_1 & 0xFE0) >> 5;
 
@@ -2179,6 +2413,7 @@ edacs_handle_extended_mt2_site_id(dsd_state* state, unsigned long long int msg_1
     state->edacs_area_code = area;
     dsd_rxid_note_edacs_site(state, (uint16_t)site_id);
     dsd_rxid_note_edacs_area(state, (uint16_t)area);
+    edacs_reception_name(opts, state, 0U, (uint32_t)area + 1U, (uint32_t)site_id + 1U);
 }
 
 static void
@@ -2261,7 +2496,7 @@ edacs_handle_extended_mt2(const dsd_opts* opts, dsd_state* state, unsigned long 
         case 0x4: edacs_handle_extended_mt2_status_message(msg_1, msg_2); return 1;
         case 0x7: edacs_handle_extended_mt2_unit_enable_disable(msg_2); return 1;
         case 0x8: edacs_handle_extended_mt2_system_info(opts, state, msg_1, msg_2); return 1;
-        case 0xA: edacs_handle_extended_mt2_site_id(state, msg_1); return 1;
+        case 0xA: edacs_handle_extended_mt2_site_id(opts, state, msg_1); return 1;
         case 0xB: edacs_handle_extended_mt2_regroup_plan_bitmap(opts, msg_1, msg_2); return 1;
         case 0xC: edacs_handle_extended_mt2_dynamic_regroup(msg_1, msg_2); return 1;
         case 0xD: edacs_handle_extended_mt2_serial_number_request(); return 1;
@@ -3003,14 +3238,14 @@ edacs_handle_standard_mt_d_site_id(const dsd_opts* opts, dsd_state* state, unsig
     /* The received identity: the site, with the control channel's LCN and this carrier as that control channel unless
        the message names an auxiliary one, before anything here retunes. */
     dsd_rxid_note_edacs_site(state, (uint16_t)site_id);
+    edacs_reception_name(opts, state, 0U, 0U, (uint32_t)site_id + 1U);
 
     if (is_auxiliary == 0) {
         dsd_rxid_note_edacs_cc_lcn(state, (uint16_t)cc_lcn);
-        dsd_rxid_note_cc_freq(state, DSD_RXID_FAMILY_EDACS, dsd_opts_tuned_freq_hz(opts));
-        const int prev_cc_lcn = state->edacs_cc_lcn;
+        const uint32_t radio_hz = edacs_radio_frequency(opts);
+        dsd_rxid_note_cc_freq(state, DSD_RXID_FAMILY_EDACS, radio_hz);
         state->edacs_cc_lcn = cc_lcn;
-        edacs_capture_current_lcn_frequency(opts, state, cc_lcn);
-        edacs_update_trunk_cc_frequency(opts, state, cc_lcn, prev_cc_lcn);
+        edacs_learn_control_channel(opts, state, cc_lcn, radio_hz);
     }
 }
 
@@ -3218,6 +3453,7 @@ void
 edacs_process_valid_frame(dsd_opts* opts, dsd_state* state, unsigned long long int msg_1,
                           unsigned long long int msg_2) {
     edacs_init_afs_layout(state);
+    edacs_follow_reception(opts, state);
     unsigned long long int fr_esk_mask = ((unsigned long long int)state->esk_mask) << 20;
     msg_1 ^= fr_esk_mask;
     msg_2 ^= fr_esk_mask;

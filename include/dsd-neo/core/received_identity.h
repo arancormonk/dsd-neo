@@ -244,8 +244,11 @@ typedef struct dsd_received_identity {
 /** The family a `DSD_SYNC_*` value belongs to: NONE for no sync, OTHER for a protocol without system identity. */
 dsd_rxid_family dsd_rxid_family_for_sync(int synctype);
 
-/** Forget everything (a carrier boundary, a trunk-scan target switch, a decoder reset). */
+/** Forget everything (a carrier boundary, a trunk-scan target switch, a decoder reset): the receiver moved
+ * (dsd_state::rx_move_seq). */
 void dsd_rxid_reset(dsd_state* state);
+/** Forget everything at a user's return to the control channel the trunking returns to (dsd_state::rx_returned). */
+void dsd_rxid_restart(dsd_state* state);
 /** Frame sync acquired @p synctype: a record of another family is dropped, and a sync of another protocol than the
  * last one's (dsd_state::rx_sync_protocol) moves the epoch even when neither protocol sent any identity (a D-STAR call,
  * then an M17 frame, then D-STAR again: three receptions). Both P25 phases, every DMR burst and both polarities of a
