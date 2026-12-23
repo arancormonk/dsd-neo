@@ -2960,11 +2960,13 @@ documented limit (a Stop raised by the malformed-frame warning ahead of the firs
 earlier call ended); `test_sdrtrunk_json_lost_frame_at_zero` repeats the lost-frame comparison with the lost frame
 first (P25 Phase 1 v1 and v2, DMR RC4, NXDN DES-OFB, DMR AES-128); `test_sdrtrunk_json_capture_waits_for_a_later_protocols_frame`
 plays a two-record export whose first protocol has no frame: one capture, the later protocol's.
-`CORE_SDRTRUNK_PROVOICE_YSF` plays SDRTrunk's ProVoice and YSF exports: golden frames made by SDRTrunk's own classes from
-the symbols of the `provoice` and `ysf` fixtures, and V/D mode 1 and full-rate voice from its test vectors, each checked
-against the parameters JMBE corrects it to and, for the fixtures, the live decode (the comments beside the tables say how
-each was made); muted calls and groups counted on the speaker, `-w`, `-P` and `-d` one at a time, with loaded keys and
-forced algorithms changing no sample or record; the identity and history line of each; and the refused files.
+`CORE_SDRTRUNK_PROVOICE_YSF` plays SDRTrunk's ProVoice and YSF exports: golden frames made by SDRTrunk's own classes
+from the symbols of the `provoice` and `ysf` fixtures, and V/D mode 1 and full-rate voice from its test vectors, each
+checked against the parameters JMBE corrects it to and, for the fixtures, the live decode (the comments beside the
+tables say how each was made); muted calls and groups counted on the speaker, `-w`, `-P` and `-d` one at a time, with
+loaded keys and forced algorithms changing no sample or record; which vectors mute (7 and 8 bits off the clear field,
+malformed ones, and the whole export of the clear `provoice` fixture with its 18 vectors, every frame of which plays);
+the identity and history line of each; and the refused files.
 `ENGINE_EXIT_AUTOSAVE`
 plays playlists through the engine (exit code, autosave, frames in a frame log, the log tap's diagnostic naming its file
 in the same line); where

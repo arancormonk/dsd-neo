@@ -30,6 +30,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "sdrtrunk_provoice_clear_call.h"
 #include "test_support.h"
 
 static int
@@ -184,7 +185,8 @@ static const golden_frame k_golden_ysf_vd1[] = {
 };
 
 /* Voice full rate: the voice of VW_SUB_HEADER and VW_VOICE in the same file (a real transmission's, with its channel
-   errors), cut out by SDRTrunk's YSFMessageFactory and VoiceFullRate. The parameters are JMBE's (CorrectedIMBEFrame). */
+   errors), cut out by SDRTrunk's YSFMessageFactory and VoiceFullRate. The parameters are JMBE's (CorrectedIMBEFrame).
+   */
 static const golden_frame k_golden_ysf_vw[] = {
     {"2051F9C802CC7C3B100B00B6AAE9BFA289ED", "183E92321E4000240B0052"},
     {"A0CECD38C4844125E39040FA8070AEFA8A1B", "A0465A512A720002555AD1"},
@@ -421,7 +423,7 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
         SF_INFO info;
         DSD_MEMSET(&info, 0, sizeof info);
         SNDFILE* f = sf_open(path, SFM_READ, &info);
-        static short pcm[1 << 15];
+        static short pcm[1 << 16];
         const sf_count_t n = f != NULL ? sf_read_short(f, pcm, (sf_count_t)(sizeof pcm / sizeof pcm[0])) : 0;
         total.frames = info.channels > 0 ? (long)(n / info.channels / 160) : 0;
         sum_bytes(&total, (const unsigned char*)pcm, (size_t)n * sizeof(short));
@@ -462,7 +464,7 @@ static const mute_case k_mute_cases[] = {
      DSD_MBE_FILE_PLAYED, 4},
     {"malformed frame in a clear group",
      K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV "," K_HEX(K_PV_SHORT) "," K_PV "," K_PV "]}", DSD_MBE_FILE_PLAYED, 3},
-    /* Any other encryption member marks the group as the vector does: none is one a clear frame carries. */
+    /* An algorithm marks the group as the vector does. */
     {"group marked by an algorithm",
      K_PV_HEAD("GROUP", K_PV_TO, "false") "{\"encryption_algorithm\":1,\"hex\":\"" K_PV_FRAME "\"}," K_PV "," K_PV
                                           "," K_PV "," K_PV_CLEAR "]}",
@@ -527,6 +529,138 @@ test_outputs_take_only_clear_frames(void) {
                 rc |= expect_int(tag, keyed.sum, plain.sum);
             }
         }
+    }
+    return rc;
+}
+
+/* An export of three messages, the middle one's first frame carrying @p mark (members, each with its comma), in a call
+   marked @p encrypted; every frame's audio is its own. */
+static void
+marked_group_json(char* out, size_t cap, const char* encrypted, const char* mark) {
+    size_t len = (size_t)DSD_SNPRINTF(out, cap,
+                                      "{\"protocol\":\"EDACS-PROVOICE-IMBE7100\",\"version\":2,\"call_type\":\"GROUP\","
+                                      "\"encrypted\":%s,\"frames\":[",
+                                      encrypted);
+    for (int i = 0; i < 12 && len < cap; i++) {
+        len += (size_t)DSD_SNPRINTF(out + len, cap - len, "%s{%s\"time\":1700000000000,\"hex\":\"%s\"}",
+                                    i > 0 ? "," : "", i == 4 ? mark : "", k_golden_provoice[i].hex);
+    }
+    if (len < cap) {
+        (void)DSD_SNPRINTF(out + len, cap - len, "]}");
+    }
+}
+
+typedef struct {
+    const char* label;
+    const char* encrypted;
+    const char* mark;
+    long frames; /* of the twelve, those each output takes */
+} mark_case;
+
+#define K_VECTOR(value) "\"encryption_mi\":\"" value "\","
+
+static const mark_case k_mark_cases[] = {
+    /* A clear message's field, and that with 7 and 8 of its first 32 bits inverted: low, high, spread. */
+    {"clear field", "false", K_VECTOR("6969696969696969"), 12},
+    {"7 low bits off", "false", K_VECTOR("6969691669696969"), 12},
+    {"8 low bits off", "false", K_VECTOR("6969699669696969"), 8},
+    {"7 high bits off", "false", K_VECTOR("9769696969696969"), 12},
+    {"8 high bits off", "false", K_VECTOR("9669696969696969"), 8},
+    {"7 spread bits off", "false", K_VECTOR("7878787969696969"), 12},
+    {"8 spread bits off", "false", K_VECTOR("7878787869696969"), 8},
+    /* What follows the first 32 bits says nothing: a clear message's changes too. */
+    {"clear first half, the second half inverted", "false", K_VECTOR("6969696996969696"), 12},
+    {"random first half, clear second half", "false", K_VECTOR("3C5A0FE169696969"), 8},
+    {"a random vector", "false", K_VECTOR("3C5A0FE1B2D47788"), 8},
+    {"lower case", "false", K_VECTOR("3c5a0fe1b2d47788"), 8},
+    /* A value that is no 64-bit field in hex says nothing of a clear one. */
+    {"15 digits", "false", K_VECTOR("696969696969696"), 8},
+    {"17 digits", "false", K_VECTOR("69696969696969696"), 8},
+    {"a 0x prefix", "false", K_VECTOR("0x6969696969696969"), 8},
+    {"16 characters, one no digit", "false", K_VECTOR("696969696969696G"), 8},
+    {"16 characters with a space", "false", K_VECTOR("69696969 9696969"), 8},
+    {"an empty vector", "false", K_VECTOR(""), 8},
+    /* SDRTrunk writes a ProVoice frame no algorithm and no key ID: either marks the group, a clear field or not. */
+    {"an algorithm", "false", "\"encryption_algorithm\":1,", 8},
+    {"a key ID", "false", "\"encryption_key_id\":0,", 8},
+    {"an algorithm, then a clear field", "false", "\"encryption_algorithm\":128," K_VECTOR("6969696969696969"), 8},
+    {"a key ID, then a clear field", "false", "\"encryption_key_id\":7," K_VECTOR("6969696969696969"), 8},
+    /* The call's own mark needs no vector. */
+    {"encrypted call, clear field", "true", K_VECTOR("6969696969696969"), 0},
+    {"encrypted call, no vector", "true", "", 0},
+};
+
+/* Which vectors mute their message's four frames, and those alone, on each output. */
+static int
+test_which_vector_mutes(void) {
+    static char json[4096];
+    int rc = 0;
+    for (size_t c = 0; c < sizeof k_mark_cases / sizeof k_mark_cases[0]; c++) {
+        const mark_case* mc = &k_mark_cases[c];
+        marked_group_json(json, sizeof json, mc->encrypted, mc->mark);
+        for (int out = 0; out < OUT_COUNT; out++) {
+            char tag[200];
+            dsd_mbe_file_outcome outcome = DSD_MBE_FILE_UNOPENED;
+            const capture_total got = play_to(json, (output_kind)out, KEYS_NONE, &outcome);
+            DSD_SNPRINTF(tag, sizeof tag, "%s: frames on %s", mc->label, k_output_names[out]);
+            rc |= expect_int(tag, outcome, DSD_MBE_FILE_PLAYED);
+            rc |= expect_int(tag, got.frames, mc->frames);
+        }
+    }
+    return rc;
+}
+
+/* The muted frames are the vector's own message's: the records left are those of the other eight. */
+static int
+test_vector_mutes_its_own_frames(void) {
+    static char json[4096];
+    play_rig r;
+    rig_open(&r);
+    marked_group_json(json, sizeof json, "false", K_VECTOR("3C5A0FE1B2D47788"));
+    DSD_SNPRINTF(r.opts->mbe_out_dir, sizeof r.opts->mbe_out_dir, "%s", r.dir);
+    rig_play(&r, json);
+    capture_total total = {r.dir, 0, 0U, {0}};
+    (void)dsd_dir_list(r.dir, count_capture, &total);
+    int rc = expect_int("random vector: eight records", total.frames, 8);
+    char last[GOLDEN_PARAMS];
+    for (size_t i = 0; i < 11U; i++) {
+        DSD_SNPRINTF(last + (2U * i), sizeof last - (2U * i), "%02X", total.last[i + 1U]);
+    }
+    rc |= expect_str("random vector: the last record is the last frame's", last, k_golden_provoice[11].params);
+    rig_close(&r);
+    return rc;
+}
+
+/* The export of the clear call whole, as SDRTrunk wrote it, 18 vectors included: every frame of it is heard, recorded
+   and captured, with the same audio as without the vectors, and nothing is said of muting. */
+static int
+test_clear_call_plays_whole(void) {
+    static char with[32768];
+    static char without[32768];
+    int rc = 0;
+    int vectors = 0;
+    char* const texts[2] = {with, without};
+    for (int v = 0; v < 2; v++) {
+        size_t len = (size_t)DSD_SNPRINTF(texts[v], sizeof with, "%s", K_PV_HEAD("GROUP", "", "false"));
+        for (int i = 0; i < 168; i++) {
+            const provoice_export_message* m = &k_provoice_clear_call[i / 4];
+            char mark[64] = "";
+            if (v == 0 && i % 4 == 0 && m->mi != NULL) {
+                DSD_SNPRINTF(mark, sizeof mark, "\"encryption_mi\":\"%s\",", m->mi);
+                vectors++;
+            }
+            len += (size_t)DSD_SNPRINTF(texts[v] + len, sizeof with - len, "%s{%s\"time\":%lld,\"hex\":\"%s\"}",
+                                        i > 0 ? "," : "", mark, 1700000000000LL + (long long)i * 20LL, m->hex[i % 4]);
+        }
+        (void)DSD_SNPRINTF(texts[v] + len, sizeof with - len, "]}");
+    }
+    rc |= expect_int("clear call: its vectors", vectors, 18);
+    for (int out = 0; out < OUT_COUNT; out++) {
+        const capture_total plain = play_to(without, (output_kind)out, KEYS_NONE, NULL);
+        const capture_total got = play_to(with, (output_kind)out, KEYS_NONE, NULL);
+        rc |= expect_int(k_output_names[out], got.frames, 168);
+        rc |= expect_int(k_output_names[out], got.sum, plain.sum);
+        rc |= expect_str("clear call: nothing said", g_last_log, "");
     }
     return rc;
 }
@@ -914,7 +1048,7 @@ test_refused_files_change_nothing(void) {
     return rc;
 }
 
-/* A clear call that loses speech to flagged groups says how much, once for the file. */
+/* A call not marked encrypted that has muted groups says how much of it, once for the file. */
 static int
 test_muted_groups_are_said(void) {
     play_rig r;
@@ -966,6 +1100,9 @@ main(void) {
     dsd_neo_log_set_tap(log_tap, NULL);
     rc |= test_golden_parameters();
     rc |= test_outputs_take_only_clear_frames();
+    rc |= test_which_vector_mutes();
+    rc |= test_vector_mutes_its_own_frames();
+    rc |= test_clear_call_plays_whole();
     rc |= test_forced_algorithm_before_the_protocol();
     rc |= test_provoice_identity();
     rc |= test_live_edacs_line_is_unchanged();

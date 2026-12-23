@@ -55,6 +55,7 @@
 #include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/nonce.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/protocol/p25/p25p1_const.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -866,8 +867,9 @@ dsd_mbe_out_enabled(const dsd_opts* opts, int slot) {
     return opts->mbe_out_dir[0] != 0 || (slot == 1 ? opts->mbe_out_fR : opts->mbe_out_f) != NULL;
 }
 
-/* Set only while a YSF voice frame of a played SDRTrunk export is decoded (sdrtrunk_json_decode_unkeyed_hex()): SDRTrunk
-   wrote it after its own FICH check, and an export carries none for this decoder to verify. Decoder thread only. */
+/* Set only while a YSF voice frame of a played SDRTrunk export is decoded (sdrtrunk_json_decode_unkeyed_hex()):
+   SDRTrunk wrote it after its own FICH check, and an export carries none for this decoder to verify. Decoder thread
+   only. */
 static int s_sdrtrunk_ysf_frame;
 
 /* YSF decodes the payload of a frame whose FICH failed from the last FICH that passed, possibly on an earlier
@@ -3280,8 +3282,8 @@ sdrtrunk_json_protocol_number(dsd_sdrtrunk_proto_id id) {
     }
 }
 
-/* Whether the record is ProVoice or YSF. The generic key, algorithm, key map and forced algorithm code is not theirs: an
-   export says only whether a ProVoice frame was encrypted, and YSF has no encryption, so a loaded key or a forced
+/* Whether the record is ProVoice or YSF. The generic key, algorithm, key map and forced algorithm code is not theirs:
+   an export says only whether a ProVoice frame was encrypted, and YSF has no encryption, so a loaded key or a forced
    algorithm changes neither. They keep their own marks (marked_enc, mute_left). */
 static int
 sdrtrunk_json_unkeyed(const sdrtrunk_json_context* ctx) {
@@ -3915,9 +3917,9 @@ sdrtrunk_json_codec_of(int protocol, size_t len) {
 }
 
 /* Whether @p value is a voice frame as SDRTrunk writes one (BinaryMessage.toHexString()): the frame's bits as hex
-   digits, as many as a frame of its protocol has (sdrtrunk_json_codec_of()). The decoders read that many digits, so any
-   other value (empty, short, long, or with a character that is no hex digit) is a lost frame: it plays nothing but keeps
-   its place (sdrtrunk_json_handle_hex()). */
+   digits, as many as a frame of its protocol has (sdrtrunk_json_codec_of()). The decoders read that many digits, so
+   any other value (empty, short, long, or with a character that is no hex digit) is a lost frame: it plays nothing
+   but keeps its place (sdrtrunk_json_handle_hex()). */
 static int
 sdrtrunk_json_frame_is_valid(int protocol, const char* value, size_t len) {
     if (sdrtrunk_json_codec_of(protocol, len) == SDRTRUNK_CODEC_NONE) {
@@ -3942,9 +3944,41 @@ sdrtrunk_json_frame_plays(int protocol, int standard, const char* value, size_t 
            && sdrtrunk_json_frame_is_valid(protocol, value, len);
 }
 
-/* A ProVoice or YSF frame carries an encryption member. SDRTrunk writes a ProVoice message's vector on the first of its
-   four frames when the message looks encrypted, also in a call it found clear, so the mark covers those four, counted as
-   sent, and nothing after them. YSF has no encryption for a mark to describe: it is taken as the call's. */
+/* The first 32 bits of a clear ProVoice message's vector field, and how many of them must differ for the field to be an
+   encryption vector. */
+#define SDRTRUNK_PROVOICE_CLEAR_FIELD 0x69696969U
+
+enum { SDRTRUNK_PROVOICE_VECTOR_MIN_BITS = 8 };
+
+/* Whether a ProVoice frame's "encryption_mi" (@p len characters at @p value, NULL for none) is a clear message's
+   field. SDRTrunk writes the 64 bits from bit 64 of the message whenever 18 of them differ from 0x69 repeated. On a
+   standard system those are the second half of the vector field, then a link ID and other bits that change in a clear
+   call too, so clear messages are written as well; on an Extended Addressing one they are the whole vector. Their
+   first half belongs to the vector on both: a clear message's is 0x69696969 but for bit errors (0 to 3 on air), an
+   encrypted one's is random, and random bits fall under the limit about once in a thousand (0.105 %, a decided limit:
+   a short encrypted call SDRTrunk did not mark can pass such a group). Anything but 16 hex digits says nothing of a
+   clear message. */
+static int
+sdrtrunk_json_provoice_field_is_clear(const char* value, size_t len) {
+    if (value == NULL || len != 16U) {
+        return 0;
+    }
+    uint32_t first = 0U;
+    for (size_t i = 0U; i < 16U; i++) {
+        const int nibble = dsd_hex_nibble_value((unsigned char)value[i]);
+        if (nibble < 0) {
+            return 0;
+        }
+        if (i < 8U) {
+            first = (first << 4U) | (uint32_t)nibble;
+        }
+    }
+    return dsd_popcount64((uint64_t)(first ^ SDRTRUNK_PROVOICE_CLEAR_FIELD)) < SDRTRUNK_PROVOICE_VECTOR_MIN_BITS;
+}
+
+/* A ProVoice or YSF frame carries an encryption mark (sdrtrunk_json_encryption_member()). SDRTrunk writes a ProVoice
+   message's vector on the first of its four frames, so the mark covers those four, counted as sent, and nothing after
+   them. YSF has no encryption for a mark to describe: it is taken as the call's. */
 static void
 sdrtrunk_json_mark_group(sdrtrunk_json_context* ctx) {
     if (ctx->protocol == SDRTRUNK_NUMBER_PROVOICE) {
@@ -4344,12 +4378,17 @@ sdrtrunk_json_early_member(const dsd_opts* opts, dsd_state* state, sdrtrunk_json
     }
 }
 
-/* An "encryption_algorithm", "encryption_key_id" or "encryption_mi". */
+/* An "encryption_algorithm", "encryption_key_id" or "encryption_mi". Each marks a ProVoice or YSF frame, also an
+   algorithm or a key ID, which SDRTrunk writes on neither; but a ProVoice "encryption_mi" that is a clear message's
+   field (sdrtrunk_json_provoice_field_is_clear()) is no mark, and lifts none. */
 static void
 sdrtrunk_json_encryption_member(const dsd_opts* opts, dsd_state* state, sdrtrunk_json_context* ctx,
                                 const sdrtrunk_json_member* m) {
     if (sdrtrunk_json_unkeyed(ctx)) {
-        sdrtrunk_json_mark_group(ctx);
+        if (ctx->protocol != SDRTRUNK_NUMBER_PROVOICE || m->kind != SDRTRUNK_MEMBER_MI
+            || !sdrtrunk_json_provoice_field_is_clear(m->value, m->value_len)) {
+            sdrtrunk_json_mark_group(ctx);
+        }
     } else if (m->kind == SDRTRUNK_MEMBER_ALG) {
         sdrtrunk_json_handle_alg(opts, m->value, ctx);
     } else if (m->kind == SDRTRUNK_MEMBER_KEY_ID) {
@@ -4376,8 +4415,8 @@ sdrtrunk_json_late_member(dsd_opts* opts, dsd_state* state, sdrtrunk_json_contex
 }
 
 /* One key the walk read (@p m), in the order the reader has always taken a key's steps: the record's own members, the
-   forced algorithm and the key map (neither for ProVoice or YSF, sdrtrunk_json_unkeyed()), the frame's members, then the
-   call's publication. */
+   forced algorithm and the key map (neither for ProVoice or YSF, sdrtrunk_json_unkeyed()), the frame's members, then
+   the call's publication. */
 static void
 sdrtrunk_json_process_member(dsd_opts* opts, dsd_state* state, sdrtrunk_json_context* ctx,
                              const sdrtrunk_json_member* m) {
@@ -4854,8 +4893,9 @@ enum { SDRTRUNK_JSON_STOPPED = -1, SDRTRUNK_JSON_NONSTANDARD = 0, SDRTRUNK_JSON_
    (sdrtrunk_shape_in_layout()), each of its type; "frames" an array of frame objects, their members from the frame's
    table the same way, each with a "hex" of hex digits; strings as the writer writes them (sdrtrunk_shape_char_len())
    and numbers as it writes them (sdrtrunk_shape_integer()); no other object or array; and in a ProVoice record an
-   "encrypted" ahead of the frames (sdrtrunk_shape_value()). Read once, before the file plays, and changes nothing (issue #888). The exit flag is looked at as it starts and ends, and never more than a MiB
-   of the text after the last look (sdrtrunk_shape_stopped()): SDRTRUNK_JSON_STOPPED when Stop came during it. */
+   "encrypted" ahead of the frames (sdrtrunk_shape_value()). Read once, before the file plays, and changes nothing
+   (issue #888). The exit flag is looked at as it starts and ends, and never more than a MiB of the text after the
+   last look (sdrtrunk_shape_stopped()): SDRTRUNK_JSON_STOPPED when Stop came during it. */
 static int
 sdrtrunk_json_shape(const char* text, size_t size) {
     sdrtrunk_shape_scan scan = {text, text, 0U, 0, 0U, 0U, 0U, 0U, 0U};
@@ -5082,7 +5122,7 @@ sdrtrunk_json_note_provoice(const sdrtrunk_json_context* ctx, const char* name) 
             label);
     }
     if (ctx->provoice_muted != 0U) {
-        LOG_WARN("%s: %llu of %llu ProVoice frames carry an encryption vector and are muted\n", label,
+        LOG_WARN("%s: %llu of %llu ProVoice frames are in messages marked encrypted and are muted\n", label,
                  (unsigned long long)ctx->provoice_muted, (unsigned long long)ctx->provoice_frames);
     }
 }

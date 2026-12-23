@@ -2560,8 +2560,8 @@ watchdog_event_edacs_lid_label(uint32_t lid, char* out, size_t out_size) {
     }
 }
 
-// Run after watchdog_event_current_load_system(): the string names the site that loaded. A played file names no site and
-// no addressing mode, so its row has neither, and keeps its IDs as the numbers the file gave.
+// Run after watchdog_event_current_load_system(): the string names the site that loaded. A played file names no site
+// and no addressing mode, so its row has neither, and keeps its IDs as the numbers the file gave.
 static void
 watchdog_event_current_apply_edacs(const dsd_state* state, watchdog_event_current_ctx* ctx) {
     char sup_str[200];
