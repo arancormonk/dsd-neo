@@ -1687,8 +1687,26 @@ test_get_current_freq_forgets_a_contradicted_confirmation(void) {
     assert(RigctlConfirmedFreq(105) == 851012500U);
     /* A malformed reading is no evidence of a move: the confirmation stands, and a CR before the newline is a reading. */
     push_response("852oops\n");
-    (void)GetCurrentFreq(105);
+    assert(GetCurrentFreq(105) == 0L);
+    push_response("851012500 852000000\n");
+    assert(GetCurrentFreq(105) == 0L);
+    push_response_len("852.0\0oops\n", 11U);
+    assert(GetCurrentFreq(105) == 0L);
+    /* The first line is the reading: an empty one is none, and nothing after it counts. */
+    push_response("\n852.");
+    assert(GetCurrentFreq(105) == 0L);
+    push_response_len("851012500\n\0", 11U);
+    assert(GetCurrentFreq(105) == 851012500L);
     assert(RigctlConfirmedFreq(105) == 851012500U);
+    /* A peer that writes a fraction of a Hz is read. */
+    push_response("851012500.000000\n");
+    assert(GetCurrentFreq(105) == 851012500L);
+    assert(RigctlConfirmedFreq(105) == 851012500U);
+    push_response("852000000.5\n");
+    assert(GetCurrentFreq(105) == 852000000L);
+    assert(RigctlConfirmedFreq(105) == 0U);
+    push_response("RPRT 0\n");
+    assert(SetFreq(105, 851012500L));
     push_response("852000000\r\n");
     assert(GetCurrentFreq(105) == 852000000L);
     assert(RigctlConfirmedFreq(105) == 0U);
