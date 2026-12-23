@@ -167,6 +167,7 @@ typedef struct {
     int identity_valid;                                // 1 when PTT/ACTIVE carries a decoded call identity
     int source_absent;                                 // 1 when the message type carries no source by design
     int facch;                                         // 1 when PTT/END was decoded from valid FACCH
+    int color_code;                                    // END: the color code it names (BBAD-A Figure 14), 0 none
     int crypto_new_epoch;                              // 1 when CRYPTO_PENDING must start a fresh deadline
     double observed_m;                                 // Optional monotonic timestamp when the event was observed
     uint8_t ptt_signature[P25_SM_PTT_SIGNATURE_BYTES]; // Optional exact MAC octets 1-17 for PTT
@@ -205,10 +206,30 @@ typedef struct {
  * Per-Slot Activity Context
  * ============================================================================ */
 
+/* The followed transmission of a TDMA slot's group assignment that MAC_HANGTIME closed, kept so that the site's
+ * teardown after the hangtime (FACCH MAC_END_PTT) can be told from an END that speaks for nothing the receiver followed.
+ * It stands until something says the slot moved on: a voice start, a grant that is not a source-less update of the same
+ * call, service options that contradict the transmission's encryption, a lapsed follow, another end, a MAC Release, a
+ * cleared assignment. */
+typedef struct {
+    uint8_t valid;    // 1 while the record stands
+    uint8_t ends;     // 1 once a first FACCH teardown END was counted against it
+    uint8_t crypto;   // dsd_call_crypto_state the call store held for the transmission when it closed
+    uint64_t epoch;   // The call store's epoch of the call whose transmission closed
+    int tg;           // The call's over-the-air talkgroup
+    int src;          // Its talker when it closed, 0 unknown
+    double stop_m;    // When it closed
+    double end_m;     // When the counted END was observed
+    uint32_t end_seq; // The slot's grant_seq when that END was counted: a grant since voids the count
+    int end_cc;       // The color code that END named: an END naming another usable one counts as a first END again
+} p25_sm_closed_tx_t;
+
 typedef struct {
     double last_active_m; // Monotonic timestamp of last activity (PTT/ACTIVE/voice)
     double last_start_m;  // Monotonic timestamp of the last PTT/ACTIVE call-epoch boundary
     double last_stop_m;   // Monotonic timestamp when the last followed epoch transitioned inactive
+    uint32_t stops;       // How many times the slot's transmission stopped: orders a stop against a classification
+                          // that begins at the same clock reading (attempt_stops)
     // Monotonic timestamp this slot last carried traffic the SM was following,
     // 0 when it has carried none on the current carrier. The hangtime deadline
     // is derived from these two per-slot stamps rather than armed
@@ -255,12 +276,20 @@ typedef struct {
                              // after voice restarts it. Bounds how long a voiceless assignment holds the slot against
                              // preemption.
     double crypto_attempt_m; // Monotonic start of the current crypto classification attempt
+    uint32_t attempt_stops;  // stops when that attempt began: one since means its transmission closed
     double last_end_m;       // Monotonic timestamp of the last accepted MAC_END_PTT
     int last_end_tg;         // Talkgroup carried by the last accepted MAC_END_PTT
     int last_end_src;        // Source RID carried by the last accepted MAC_END_PTT
+    uint8_t end_tail_open;   // 1 from an applied END until the slot's next accepted voice start: the END's repeat
+                             // tail (1 s) speaks only for the transmission that END ended
     double facch_end_m;      // Monotonic timestamp of the first qualifying FACCH END_PTT
     int facch_end_tg;        // Identity carried by the qualifying FACCH END_PTT
     int facch_end_src;
+    int facch_end_cc; // Its color code: an END naming another usable one starts the pair anew instead of completing it
+    /* The SM's grant sequence when that END was recorded: any grant since voids the pair, one at the END's own clock
+       reading too, and one whose assignment was abandoned since. */
+    uint32_t facch_end_grant_seq;
+    p25_sm_closed_tx_t closed_tx; // The followed transmission its hangtime closed, for the teardown after it
     uint8_t ptt_signature[P25_SM_PTT_SIGNATURE_BYTES]; // Last accepted raw P25P2 MAC_PTT signature
     int ptt_signature_valid;                           // 1 while no accepted call boundary/replacement intervened
     double ptt_last_seen_m;                            // Last observation of that PTT, including retransmissions
@@ -371,7 +400,9 @@ typedef struct {
     p25_sm_enc_reprobe_memo_t enc_reprobes[P25_SM_ENC_REPROBE_MEMO_MAX];
 
     // Timing
-    double t_tune_m;                // Monotonic time of last VC tune
+    double t_tune_m;         // Monotonic time of last VC tune
+    int forced_release_slot; // Logical slot a failed or deferred return spoke for, named by its retry's channel_release
+    // line; -1 when none (the retry then names the active slot, as other carrier-wide releases)
     double receive_check_started_m; // Repeated grants cannot extend a receive-policy acquisition window
     // The NAC last verified on each voice channel, so a grant to one the receive policy rejects is not followed.
     dsd_receive_carriers receive_carriers;
@@ -798,6 +829,18 @@ double p25_sm_effective_hangtime(const dsd_state* state, double hangtime);
 void p25_sm_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason);
 
 /**
+ * @brief Trigger an explicit release that one TDMA slot's signalling started (a MAC Release), so the release's
+ * channel_release line names that slot.
+ *
+ * @param ctx State machine context (NULL: the global one).
+ * @param opts Decoder options.
+ * @param state Decoder state.
+ * @param reason Log tag for release reason.
+ * @param slot Logical slot (0 or 1) the release speaks for; any other value names the active slot.
+ */
+void p25_sm_release_for_slot(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason, int slot);
+
+/**
  * @brief End the tuned call and come to rest on the control channel WITHOUT tuning.
  *
  * p25_sm_release() minus the return-to-CC tune, for a caller that owns the tuner and is
@@ -872,6 +915,26 @@ int p25_sm_vc_reacquire_hold_active(const p25_sm_ctx_t* ctx, const dsd_opts* opt
  * @return 1 if the global state machine accepted an active grant for the slot since then, 0 otherwise.
  */
 int p25_sm_slot_grant_since(int slot, uint32_t grant_seq);
+
+/**
+ * @brief Whether a TDMA slot still holds the carrier the global state machine follows: its voice, an assignment it
+ * waits on, its open audio gate, or a crypto classification in flight for its current transmission. An assignment that
+ * never carried voice holds nothing once something ended its wait (its own MAC Release, an IDLE). The release paths
+ * outside the machine (a MAC Release) ask it before leaving the carrier for the other slot.
+ *
+ * @param state Decoder state.
+ * @param slot Slot index (0 or 1).
+ * @return 1 when the slot holds the carrier, 0 otherwise (also when the machine follows no TDMA carrier).
+ */
+int p25_sm_slot_holds_carrier(const dsd_state* state, int slot);
+
+/**
+ * @brief Whether TDMA slot @p slot's crypto classification holds the carrier.
+ *
+ * A classification in flight for the transmission the slot carries since its last stop (encryption lockout withholds
+ * its voice start until it resolves): the slot may still carry a followable call. 0 while not tuned to a TDMA carrier.
+ */
+int p25_sm_slot_classification_holds_carrier(const dsd_state* state, int slot);
 
 /**
  * @brief The slot's grant sequence in the global state machine, for p25_sm_slot_grant_since()
@@ -1103,6 +1166,16 @@ enum {
  * inactive. SACCH callers must continue using p25_sm_emit_end_call_at().
  */
 int p25_sm_emit_facch_end_call_at(dsd_opts* opts, dsd_state* state, int slot, int tg, int src, double observed_m);
+
+/**
+ * @brief Emit an identified FACCH END event that names color code @p color_code (0: none read).
+ *
+ * As p25_sm_emit_facch_end_call_at(), and an END pair binds to one color code: with the END-first pair or the teardown
+ * after a hangtime, an END naming another usable color code (0x001-0xFFE) than the recorded END starts the pair anew
+ * instead of completing it (TIA-102.BBAD-A 4.10: the color code tells the system of an interfering voice channel).
+ */
+int p25_sm_emit_facch_end_call_cc_at(dsd_opts* opts, dsd_state* state, int slot, int tg, int src, int color_code,
+                                     double observed_m);
 
 /**
  * @brief Emit IDLE event for a slot.

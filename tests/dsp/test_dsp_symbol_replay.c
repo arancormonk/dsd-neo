@@ -478,6 +478,51 @@ test_debug_replay_reopens_and_reprobes(void) {
     remove(path);
 }
 
+/* A looped replay (-~) whose capture cannot be opened again (removed while it played) ends the session, as the end of a
+   capture does without the loop. It went on without a file, the last dibit standing in for every symbol. */
+static void
+test_debug_replay_that_cannot_reopen_ends_the_session(void) {
+    char path[DSD_TEST_PATH_MAX];
+    int fd = dsd_test_mkstemp(path, sizeof(path), "dsdneo_symbol_replay");
+    assert(fd >= 0);
+    FILE* file = dsd_test_fdopen(fd, "wb");
+    assert(file != NULL);
+    write_soft_header(file);
+    write_soft_record(file, 0, 31, 100, -100, -3.0f);
+    assert(fclose(file) == 0);
+
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    init_symbol_replay_fixture(opts, state);
+    state->debug_mode = 1;
+    g_cleanup_calls = 0;
+    exitflag = 0;
+    opts->symbolfile = dsd_fopen_existing_regular_file(path, "rb");
+    assert(opts->symbolfile != NULL);
+    assert(symbol_level_matches(getSymbol(opts, state, 0), 3U));
+    assert(exitflag == 0);
+    dsd_input_failure_clear();
+
+    /* The name the reopen uses finds nothing (an open file cannot be removed on Windows). */
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof(opts->audio_in_dev), "%s", "missing-symbol.bin");
+    (void)getSymbol(opts, state, 0);
+    assert(opts->symbolfile == NULL);
+    assert(g_cleanup_calls == 1);
+    assert(exitflag == 1);
+    /* The run says why it ended. */
+    dsd_input_failure failure;
+    dsd_input_failure_get(&failure);
+    assert(failure.kind == DSD_INPUT_FAILURE_FILE);
+    dsd_input_failure_clear();
+
+    exitflag = 0;
+    g_cleanup_calls = 0;
+    remove(path);
+    free(state);
+    free(opts);
+}
+
 static void
 test_missing_symbol_file_returns_error_symbol(void) {
     static dsd_opts opts;
@@ -554,7 +599,8 @@ typedef struct {
 static FILE*
 open_capture_fixture(capture_fixture* fixture, const char* mode) {
     const int fd = dsd_test_mkstemp(fixture->path, sizeof(fixture->path), "dsdneo_symbol_probe");
-    if (!probe_check(fd >= 0, "capture fixture: create")) {
+    if (fd < 0) {
+        (void)probe_check(0, "capture fixture: create");
         return NULL;
     }
     FILE* file = dsd_test_fdopen(fd, mode);
@@ -7614,6 +7660,7 @@ main(void) {
     test_ended_legacy_capture_reads_unusable_symbols();
     test_symbol_count_wraps_instead_of_overflowing();
     test_debug_replay_reopens_and_reprobes();
+    test_debug_replay_that_cannot_reopen_ends_the_session();
     test_missing_symbol_file_returns_error_symbol();
     test_unsupported_soft_headers_are_rejected();
     test_replay_header_check_result_is_kept_for_the_stream();

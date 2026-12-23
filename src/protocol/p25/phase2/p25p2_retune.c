@@ -4,15 +4,19 @@
  */
 /**
  * @file
- * @brief P25 Phase 2 retune token: whether the receiver left the channel a superframe was collected on (issue #651).
+ * @brief P25 Phase 2 state the MAC handlers share with the frame decoder: the retune token (whether the receiver left
+ * the channel a superframe was collected on, issue #651), the window's slot proof, and the ESS-B collection a closed
+ * transmission leaves stale.
  *
- * Its own object, so the MAC handlers that check it (xcch, VPDU) do not pull in the frame decoder.
+ * Its own object, so the MAC handlers that use it (xcch, VPDU) do not pull in the frame decoder.
  */
 
+#include <dsd-neo/core/state.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 
 #include <stdint.h>
 
+#include "dsd-neo/core/state_fwd.h"
 #include "p25p2_frame_internal.h"
 
 /* Counts p25_p2_frame_reset() calls. */
@@ -41,6 +45,18 @@ p25p2_retune_token_changed(const p25p2_retune_token* since) {
     const p25p2_retune_token now = p25p2_retune_token_now();
     return now.tune_generation != since->tune_generation || now.pending_request != since->pending_request
            || now.frame_reset_generation != since->frame_reset_generation;
+}
+
+void
+p25p2_ess_b_forget_slot(dsd_state* state, int slot) {
+    if (!state || slot < 0 || slot > 1) {
+        return;
+    }
+    // A carrier change's mark stays (issue #575): before the new carrier's first 4V a 2V has nothing of its own.
+    if (state->p25_p2_ess_b_stale[slot] != DSD_P25P2_ESS_B_STALE) {
+        state->p25_p2_ess_b_stale[slot] = DSD_P25P2_ESS_B_EMPTY;
+    }
+    state->fourv_counter[slot] = 0;
 }
 
 /* Set while a superframe whose position is unproven is dispatched. */

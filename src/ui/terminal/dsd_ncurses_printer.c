@@ -1911,7 +1911,7 @@ ui_render_voice_error_single_slot(const dsd_opts* opts, const dsd_state* state, 
 
     if (!is_p25_active) {
         ui_print_label_pad("Voice Error");
-        printw("[%X][%X]", errs & 0xF, errs2 & 0xF);
+        printw("[%X][%X]", errs, errs2);
         double avgv = 0.0;
         if (compute_p25p1_voice_avg_err(state, &avgv)) {
             printw(" Avg errs/frame:%4.1f", avgv);
@@ -1934,7 +1934,7 @@ static void
 ui_render_voice_error_dual_slot(const dsd_opts* opts, const dsd_state* state, int is_p25_active) {
     if (!is_p25_active) {
         ui_print_label_pad("Voice Error");
-        printw("[%X][%X] Slot 1 (1)", state->errs & 0xF, state->errs2 & 0xF);
+        printw("[%X][%X] Slot 1 (1)", state->errs, state->errs2);
     } else {
         ui_print_label_pad("Slot 1 (1)");
         addch('[');
@@ -1955,7 +1955,7 @@ ui_render_voice_error_dual_slot(const dsd_opts* opts, const dsd_state* state, in
 
     if (!is_p25_active) {
         ui_print_label_pad("Voice Error");
-        printw("[%X][%X] Slot 2 (2)", state->errsR & 0xF, state->errs2R & 0xF);
+        printw("[%X][%X] Slot 2 (2)", state->errsR, state->errs2R);
     } else {
         ui_print_label_pad("Slot 2 (2)");
         addch('[');

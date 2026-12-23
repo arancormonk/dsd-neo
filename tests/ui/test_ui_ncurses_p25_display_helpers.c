@@ -504,14 +504,23 @@ run_voice_quality_labels(void) {
     state.p25_p1_voice_err_hist_sum = 12;
     state.p25_p1_voice_err_hist[0] = 4;
     state.p25_p1_voice_err_hist[1] = 8;
+    state.errs = 16;
+    state.errs2 = 27;
     reset_printw_capture();
     g_percentile_fixture = 1;
     assert(ui_print_p1_voice_err_metric(&state) == 1);
     assert(ui_print_p1_voice_percentile_metric(&state) == 1);
     assert(g_percentile_len == 2);
     assert(strstr(g_printw_capture, "Avg errs/frame: 6.0") != NULL);
+    /* The counts print whole, past one hex digit (issue #1122). */
+    assert(strstr(g_printw_capture, "ERR [10][1B] ") != NULL);
     assert(strstr(g_printw_capture, "P50/P95 errs/frame:  4.0/ 8.0") != NULL);
     assert(strstr(g_printw_capture, "BER") == NULL && strchr(g_printw_capture, '%') == NULL);
+    /* And with no average to show. */
+    state.p25_p1_voice_err_hist_count = 0;
+    reset_printw_capture();
+    assert(ui_print_p1_voice_err_metric(&state) == 1);
+    assert(strstr(g_printw_capture, "| P1: ERR [10][1B]\n") != NULL);
     state.p25_p2_voice_err_hist_len = 50;
     state.p25_p2_voice_err_hist_count[0] = 2;
     state.p25_p2_voice_err_hist_sum[0] = 12;

@@ -2579,21 +2579,49 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     one doubles the wait from 250 ms to 4 s, the wait resets only after a reopened device has taken writes for 2 s,
     and an episode counts as recovered only at a write the device took, never one only queued. A failed async device
     drops its queued audio, `dsd_audio_write()` fails without queueing while it is down, and `dsd_audio_drain()`
-    fails at once. PulseAudio async streams: the pump owns `handle` after open, frees a failed one and reopens from
-    its own thread (waiting interruptibly by stop, answering a drain at once), so the decoder never blocks on a
-    reconnect. PortAudio async streams: the pump marks the device down and touches no handle after that; the writer's
+    fails at once. PulseAudio async streams: the pump alone uses the device after open, shuts a failed one and reopens
+    it from its own thread (waiting interruptibly by stop, answering a drain at once), so the decoder never blocks on a
+    reconnect; `handle` itself (`struct pulse_playback`) lasts as long as the stream, and `recovery.down` says the
+    device is down. PortAudio async streams: the pump marks the device down and touches no handle after that; the writer's
     thread, which opened it, closes and reopens it at the next write that finds a reopen due, since host APIs want a
     stream closed where it was made (WASAPI's COM objects). Blocking streams of both reopen on the writer's thread at
     the next write that finds a reopen due; every failure and retry is timed after the blocking call. `dsd_audio_output_health_get()` reports failures, recoveries,
     whether the device is down and the latest reason; AAudio (which recycles a disconnected device itself) and the null
-    backend report zeros. The reopen finds the device by the name the stream was opened with; PortAudio does not
+    backend report zeros. The reopen finds the device by the name the stream was opened with (PulseAudio: by
+    the name of the sink the first open found, so an index is not looked up again); PortAudio does not
     refresh its device list, so it finds the same device again. PortAudio keeps its streams on an unlocked global
     list, so every open, start, stop, abort, close, initialize and terminate takes one process-wide lifecycle lock
     (the pumps stop and restart a stream to drain it). `PLATFORM_AUDIO_PULSE_HELPERS` drives the Pulse recovery over
-    a fake `pa_simple` and a fake clock, and the Pulse input over a fake record stream (threaded mainloop, context and
+    a fake playback device and a fake clock, and the Pulse input over a fake record stream (threaded mainloop, context and
     `pa_stream`); `PLATFORM_AUDIO_PORTAUDIO_RECOVERY` runs the PortAudio pump thread and locks
     over a fake PortAudio (built wherever `portaudio.h` is found) and checks that every open and close runs on the
     opening thread and that no two overlap
+  - Output device named (issue #1058) and bounded (issue #1068): PulseAudio plays through
+    `src/platform/audio_pulse_playback.c`, the counterpart of `audio_pulse_record.c` on libpulse's threaded mainloop. A
+    named output asks the server for the sink (`pa_context_get_sink_info_by_name()`), since PipeWire plays a stream for
+    a sink nobody has on its default one, pin or no pin; the answer must be the sink of that name or index (PipeWire
+    answers `595abc` with sink 595 and `0` with the default); the stream connects by the sink's name with
+    `PA_STREAM_DONT_MOVE`, must be attached to it (name and index) once ready, and fails if it is moved. The pin goes without
+    `PA_STREAM_ADJUST_LATENCY` (the two are no value of the flags enum), so it asks for the buffer an adjusted stream
+    gets (`pulse_playback_pinned_attr()`): the same latency where the sink grants what is asked, a smaller buffer on one
+    with a fixed latency. With no name, or `@DEFAULT_SINK@`, the stream follows the server's default. PortAudio outputs
+    match the whole name (`find_output_device()`), the first of several that share it; inputs keep partial matching.
+    Bounds: an open 5 s over all its stages; a write of a blocking stream 5 s without the server taking anything (a
+    suspended sink included), then the recovery; the pump's writes none, since `dsd_audio_close()` ends any wait of the
+    pump (`pulse_playback_cancel()`, latched, after `stop` is set and the stream's lock is released) and joins it; a
+    drain 3 s for its caller, which then gives the device up under the stream's lock (the queue dropped, the pump's wait
+    ended by `pulse_playback_interrupt()`), so the pump reopens it; any other failed drain is a device failure too. After
+    one that ran out of time no drain is waited for before the device has taken 2 s of audio (`undrained_samples`), so a
+    stalled server or a suspended sink costs the decoder one wait and not one at every retune
+    (an M17 transmission that ends within those 2 s is not waited for either). A
+    listing 5 s, of the direction asked for only. A pump with nothing played yet looks at its device every 500 ms, so
+    one that went is reopened before there is audio for it. The bounds are per stream (a device switch opens two). Outside them, as for an input: what
+    libpulse does inside `pa_context_new()` and `pa_context_connect()` (X11 settings, starting a daemon). Limits: an
+    index is looked up again by each new open (an unmute, a device switch); a
+    sink is known by its name after the first open, so of two that share one (PulseAudio has no such; WirePlumber renames
+    ALSA duplicates) a reopen can take the other; a WirePlumber smart filter in front of a
+    sink takes its streams, so naming the sink fails and the error names the filter's. `PLATFORM_AUDIO_PULSE_PLAYBACK_*`
+    run the backend and the real libpulse against a stand-in server (`tests/test_support/fake_pulse_server.h`)
   - Thread stop signal: on POSIX `dsd_thread_create()` (the inline macro in C and C++, and `dsd_thread_create_impl()`)
     blocks SIGTSTP in the creator around its `pthread_create()` and puts the creator's mask back, so every thread starts
     with Ctrl+Z blocked and the creator keeps its own; `dsd_thread_block_stop_signal()` sets it on the calling thread
@@ -2825,8 +2853,9 @@ suite runs under this compiler.
   replay writers. `dsd_mbe_out_write()` and `dsd_mbe_out_write_rx()` remain for a caller with counts alone and write
   a record that says nothing of the decode.
   - `.amb` (AMBE 2450): the error byte packs the C0 and total counts behind `DSD_MBE_AMB_ERR_FLAG` when the synthesis
-    had C0 context, and is the total alone when it had none (YSF V/D2; older captures, other tools); replay restores
-    the C0 count as C0 context and the total for mbelib's error rate (`decode_ambe_file_frame()`).
+    had C0 context, and is the total alone when it had none (YSF V/D2, whose total is 0; older captures, other
+    tools); replay restores the C0 count as C0 context and the total for mbelib's error rate
+    (`decode_ambe_file_frame()`).
   - `.dmb` (D-STAR AMBE 2400): the error byte is the total, kept below `DSD_MBE_AMB_ERR_FLAG` (the reader unpacks a
     byte from the flag up in either file type).
   - Both: the last byte holds the frame's 49th bit in bit 0, all that DSD, dsd-fme and dsd-neo read of it, and above
@@ -5213,8 +5242,8 @@ suite runs under this compiler.
     per-frame gates then mute a radio learned mid-call. EDACS all-calls keep their `-W` reprieve for a refusal by the
     allow list alone: a blocking row for 0, a blocked radio or an active Hold still refuse (`edacs_all_call_policy_ok()`).
     App-control's row-edit release (`tg_listen_blocked_slots()`) stays talkgroup-only on purpose (mode and allow-list
-    blocks), judging each call as its protocol admits it: an NXDN Type-C call by the source fallback with the call's
-    source (`nxdn_held_call_policy_source()`, 0 for a Type-D call), every other call by its target.
+    blocks), judging each call as its protocol admits it: an NXDN Type-C call by its target and the source fallback
+    with the call's source (`nxdn_held_call_policy_source()`, 0 for a Type-D call), every other call by its target.
   - P25 judges a talker named mid-call once (issue #1041): `p25_sm_slot_ctx_t::judged_src` is the subscriber the slot's
     continuing assignment was last judged with by a committed decision (`p25_grant_store_slot_context()`, an admitted
     repeat naming one in `p25_grant_duplicate_apply_identity()`, `p25_voice_start_commit_identity()`), never by
@@ -5313,11 +5342,20 @@ suite runs under this compiler.
     `CORE_AUDIO_GROUP_GATE` (`test_hold_keeps_radio_restrictions`, `test_midcall_source_mute`), `CORE_P25P2_PLAYOUT`,
     `P25_SM_UNIFIED_CORE`, `DMR_PREEMPT`, `DMR_GRANT_POLICY`, `NXDN_GRANT_POLICY`, `EDACS_GRANT_TUNE_MATRIX`,
     `TETRA_CALLS`, `ENGINE_SCAN_VOICE_GATE`, `UI_QT_METRICS_MODEL`.
-- Invariant (NXDN Type-C source fallback, `dsd_tg_policy_evaluate_group_source_fallback()`): a group call whose target
-  matches no row is judged by its source's row (admission under `-W`, mode, media, priority), while the target's own
-  final blocks stay in force: session avoid, call skip and encryption lockout (the source's own too), and a Hold on
-  either the target or the source matches. NXDN's grant, held-call and preemption paths all take it
-  (`nxdn_policy_tune_allowed()`). Tests: `NXDN_GRANT_POLICY` (`test_fallback_keeps_target_final_blocks`).
+- Invariant (NXDN Type-C source fallback, `dsd_tg_policy_evaluate_group_source_fallback()`, issue #1008): a group call
+  is judged by its target as every protocol's is (row, `-W`, Hold, session avoid, call skip, encryption lockout,
+  media). When the target matches no row, the calling radio's own exact row (never a range, a digit pattern or an
+  alias) can do two things more: mode `B`/`DE` refuses tuning, and any other row gives the call its priority and
+  preemption. It never admits a call under `-W`, matches the Hold or decides media: the audio gates judge the call by
+  its target, so a call admitted by its radio was followed and then muted. The decision keeps `match` NONE and the
+  target's media fields. Unit IDs and Group IDs are separate number spaces (NXDN TS 1-A 6.5.3 and 6.5.4) and a row does
+  not say which it means, so locking out talkgroup 1001 also refuses radio 1001's calls to unlisted groups; a radio
+  block that names radios only is the radio ID list's. NXDN's grant, held-call and preemption paths all take the
+  fallback (`nxdn_policy_tune_allowed()`), and so does the release after a list edit (`tg_listen_evaluate_call()`).
+  Tests: `CORE_TALKGROUP_POLICY` (`test_type_c_source_fallback`), `CORE_AUDIO_GROUP_GATE`
+  (`test_type_c_follow_agrees_with_gate`), `NXDN_GRANT_POLICY` (`test_fallback_judges_by_the_target`),
+  `NXDN_GRANT_TUNE_MATRIX` (`nxdn_run_type_c_listed_radio_admits_no_group_case`,
+  `nxdn_run_type_c_radio_row_ranks_case`).
 - Invariant (Hold matching, `dsd_tg_policy_hold_matches()` in `<dsd-neo/core/talkgroup_policy.h>`): the one rule for
   whether `dsd_state::tg_hold` matches a call. A private call matches by either party, its caller or its callee; any
   other call by its target alone, so a group call the held radio talks on never matches. The evaluators set
@@ -5327,20 +5365,18 @@ suite runs under this compiler.
   (`dmr_slco_tg_hold_not_on_slot()`), the forced P_CLEAR (`dmr_cspdu_pf0_p_clear_from_hold()`, the clearing slot's own
   call, and none while the companion slot carries a call of the Hold too), the scan Hold check
   (`dsd_scan_tg_hold_call_active()`) and the scan's activity check, which counts a private call of no known callee from
-  the held radio (`scan_activity_numeric_allows()`). The NXDN Type-C source fallback is the evaluators'
-  own, not part of the Hold takeover: NXDN Type-C admission (`nxdn_vcall_assgn_matches_hold()`) and its held call
-  (`nxdn_held_call_matches_hold()`) match the Hold by the call's parties, as the audio gate judges the call. Type-D
-  admission matches a busy message by its target alone (it names no source). EDACS judges an individual call's
-  assignment and channel update with both decoded parties, with the one source its publication carries
-  (`edacs_call_source()`: every caller passes a decoded LID, so 0x800 is radio 2048), and never clears the Hold
-  around a tune decision, so tuning agrees with the audio gate; an all-call names no talkgroup and so matches no
-  Hold, and its `-W` reprieve never lifts one. What a Hold can name is
-  `<dsd-neo/core/tg_hold.h>`: 1 to 16777215 on every writer (`-I`, `TG_HOLD_SET`, the terminal prompt, the
-  frontends), and never a callsign family's call (`dsd_tg_hold_id_of_call()`: an M17 target is a 48-bit address).
-  Decided limit: under a Hold the callsign families are not the held call, so D-STAR and YSF voice, judged as
-  talkgroup 0 by the audio gate, is muted; M17 voice is outside the gate and plays; the scan's activity check counts
-  all three. Tests:
-  `CORE_AUDIO2_HELPERS` (`test_ss3_hold_matches_private_call_by_either_party`), `DMR_FLCO_PRIVACY_MODES`
+  the held radio (`scan_activity_numeric_allows()`). NXDN Type-C follows it like the rest: its admission
+  (`nxdn_vcall_assgn_matches_hold()`) and its held call (`nxdn_held_call_matches_hold()`) match the Hold by the call's
+  parties, as the audio gate judges the call. Type-D admission matches a busy message by its target alone (it names no
+  source). EDACS judges an individual call's assignment and channel update with both decoded parties, with the one
+  source its publication carries (`edacs_call_source()`: every caller passes a decoded LID, so 0x800 is radio 2048), and
+  never clears the Hold around a tune decision, so tuning agrees with the audio gate; an all-call names no talkgroup and
+  so matches no Hold, and its `-W` reprieve never lifts one. What a Hold can name is `<dsd-neo/core/tg_hold.h>`: 1 to
+  16777215 on every writer (`-I`, `TG_HOLD_SET`, the terminal prompt, the frontends), and never a callsign family's call
+  (`dsd_tg_hold_id_of_call()`: an M17 target is a 48-bit address). Decided limit: under a Hold the callsign families are
+  not the held call, so D-STAR and YSF voice, judged as talkgroup 0 by the audio gate, is muted; M17 voice is outside
+  the gate and plays; the scan's activity check counts all three. Tests: `CORE_AUDIO2_HELPERS`
+  (`test_ss3_hold_matches_private_call_by_either_party`), `DMR_FLCO_PRIVACY_MODES`
   (`test_completed_slco_hold_on_slot_by_either_private_party`), `DMR_GRANT_POLICY`
   (`test_p_clear_hold_matches_private_call_by_either_party`), `NXDN_GRANT_TUNE_MATRIX`
   (`type-c-hold-private-either-party`, `type-c-hold-keeps-held-private-call`, and on the real call state
@@ -5431,12 +5467,11 @@ suite runs under this compiler.
   every record gate, MBE capture and the P25 Phase 2 verdict (its `dsd_p25p2_policy_key` carries the switch) follow it
   with today's precedence: a matching Hold still records, avoids and skips block, tuning and playback are untouched. A
   group call is known when a non-alias row (exact, range, or a digit pattern other than the `*` catch-all,
-  `tg_policy_lookup_knows_talkgroup()`) matches the talkgroup the record decision judges (P25: the policy target;
-  NXDN's Type-C source fallback: the row it judges by); radio ID list rows never count; a private call when either
-  radio has an exact non-alias row, each looked up on its own (the private evaluator's chosen row can be the other
-  radio's learned alias). The command is a recording command: it waits while a
-  decoder holds a carrier, is refused during Signal search, retakes the P25 Phase 2 verdicts under the tick guard
-  (`command_changes_call_verdict()`), and the recording view reports it. A row's own Record is
+  `tg_policy_lookup_knows_talkgroup()`) matches the talkgroup the record decision judges (P25: the policy target); radio
+  ID list rows never count; a private call when either radio has an exact non-alias row, each looked up on its own (the
+  private evaluator's chosen row can be the other radio's learned alias). The command is a recording command: it waits
+  while a decoder holds a carrier, is refused during Signal search, retakes the P25 Phase 2 verdicts under the tick
+  guard (`command_changes_call_verdict()`), and the recording view reports it. A row's own Record is
   `DSD_APP_TG_FIELD_RECORD` / `DSD_TG_POLICY_FIELD_RECORD`, applied after a mode change in the same edit; a row that
   blocks or plays no audio keeps record off (D11: Listening off then on sets it on again). Tests:
   `CORE_TALKGROUP_POLICY`, `CORE_AUDIO_GROUP_GATE`, `CORE_P25P2_PLAYOUT`, `CORE_MBE_TRANSFORM_CONTEXT`,
@@ -6127,12 +6162,11 @@ suite runs under this compiler.
   each other stream that was open, kept: one that does not reopen is logged and the needed ones play on. The
   input-policy reopen reads no decoder state, so there an open raw stream (an EDACS session's) stays needed. Limits: a
   backend that refuses a second output stream, or the idle stream's format (PortAudio's JACK host API and an 8 kHz
-  digital stream), fails the switch and the old output plays on; a sink name no device has opens on the default sink
-  under PipeWire (issue #1058); an M17 UDP/IP receiver or stream encoder run under an analog preset finds a digital
+  digital stream), fails the switch and the old output plays on; an M17 UDP/IP receiver or stream encoder run under an analog preset finds a digital
   stream for its voice only when one is open (as before); a same-device config stream that fails and then opens on the
   family switch's ensure plays while the load reports the failure (autosave off); the command waits out a held DMR BS
   carrier or an EDACS analog call, as every audio command does (`k_deferred_commands`); a PulseAudio server that stops
-  answering can hold the decoder in an output open or close (issue #1068). Tests: `CORE_AUDIO_SWITCH_OUTPUT`,
+  answering holds the decoder for the opens' bound, 5 s for each stream. Tests: `CORE_AUDIO_SWITCH_OUTPUT`,
   `APP_COMMAND_QUEUE`, `UI_MENU_SERVICES`, `RUNTIME_CONFIG_APPLY`.
 - Runtime input switch (issue #634, `<dsd-neo/core/audio_input_switch.h>`, `src/core/audio/dsd_audio_input_switch.c`):
   `dsd_audio_switch_input()` replaces the running PCM or symbol input with the one a request names (a WAV or headerless
@@ -9155,7 +9189,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     tune failed` to the command's own. CONFIG_APPLY does not release. `tg_listen_blocked_slots()` judges each call as
     its protocol admits it (`tg_listen_evaluate_call()`; NXDN, see Core "radio policy"). Tests: `APP_COMMAND_QUEUE`
     (`test_group_list_command_releases_blocked_calls`, `test_nxdn_source_fallback_call_released`,
-    `test_refused_save_survives_a_failed_return`).
+    `test_nxdn_unlisted_under_allow_list_released`, `test_refused_save_survives_a_failed_return`).
   - Frontend runtime/control-pump glue and telemetry hook installation
   - Public frontend boundary headers under `<dsd-neo/app_control/...>`
   - RadioReference apply: `include/dsd-neo/app_control/rr_import_apply.h` carries the by-value apply payload
@@ -15297,7 +15331,7 @@ Notes:
   the same rule. No drop waits for audio: a source that stops delivering (suspended during the retune) ends it at
   once, and every read in it takes only what is already held. PulseAudio (Linux, macOS) records input through its own
   record stream on the threaded-mainloop API (`src/platform/audio_pulse_record.c`: `pa_simple`'s context, latency
-  flag, blocking read, liveness check and hole skip, with the stream in reach; output stays on `pa_simple`), because
+  flag, blocking read, liveness check and hole skip, with the stream in reach; output has its own, `audio_pulse_playback.c`), because
   `pa_simple` hides what its client holds and its read waits for the source with no bound. The drop reads what the
   client holds now (`pulse_record_read_held()`: `pa_stream_peek()` until it hands over nothing, never a wait), at most
   2 s of frames at the stream's rate (exact to one read: the cap is checked before each 32-frame read, so up to 31
@@ -15376,7 +15410,7 @@ Notes:
   enum-range check refuses), a pinned stream's source latency is not sized to the 100 ms fragment: the source keeps the
   latency it runs at. The 100 ms fragment is a request for both: the server may settle on another size
   (`pa_stream_get_buffer_attr()` gives the one in force), and the reads take whatever blocks it sends. PortAudio's
-  `find_device_by_name()` takes the whole name only, without its substring fallback (`Receiver` gone and
+  `find_input_device()` takes the whole name only for it, without its substring fallback (`Receiver` gone and
   `Receiver Monitor` present fails the open), and refuses a name two or more inputs share (two receivers of one model;
   the order PortAudio lists them in is no identity). It matches in the device list PortAudio built at `Pa_Initialize()`:
   a host API that renumbers its devices after a hotplug can hand that name to another device, a documented limit. With
@@ -15387,6 +15421,9 @@ Notes:
   no overflow. An exact open of such a name is only as exact as the alias, a documented limit (it is not refused).
   AAudio (which follows the route Android chooses) and the null backend refuse an `exact_device` input, and the null
   backend an input of any device name but `null` (an output there discards whatever device it names).
+- A PulseAudio input name that starts as a number (blanks, a sign, a digit) must be the attached source's name or index
+  (`pulse_record_check_number_locked()`, `PA_ERR_NOENTITY`): PipeWire takes what `atoi()` reads for an index, so it
+  records source 57 for `57abc` or `+57abc`, and the default one for `0`. Another name nobody has fails on PulseAudio and PipeWire alike.
 - A PulseAudio input open waits at most `PULSE_RECORD_OPEN_TIMEOUT_US` (5 s) for the server, where `pa_simple_new()`
   waited without end: a `pa_context_rttime_new()` timer, armed once `pa_context_connect()` returned, wakes the waits for
   the context, a pinned open's default-source query and the stream (`PA_ERR_TIMEOUT`); a deadline that fired wins over
@@ -15849,17 +15886,24 @@ are the decoder's own:
 - The channel's failure is printed once, by the ordinary lookup, when the announcement is first parked. A parked one
   that is announced again and a retry print nothing while the channel still does not resolve
   (`p25_broadcast_channel_freq()`, which is `process_channel_to_freq()` without the lines for a channel that does
-  not resolve, the unknown-TDMA fallback note included; one that resolves prints its frequency line as ever), and a
-  drop prints nothing. The channels a site broadcast names beside the one it announces use the same lookup: CH-R of the explicit
+  not resolve, the unknown-TDMA fallback note included; one that resolves prints its frequency line as ever). The
+  channels a site broadcast names beside the one it announces use the same lookup: CH-R of the explicit
   forms (LC 0x66/0x67, MAC 0xE9/0xFC/0xFE, the bridged 0x69) and the secondary control channel handlers' own lookups
   for the scan-list fallback. Grants, RFSS and network status and every other caller print as before.
+- One that goes unresolved leaves one line, so a saved log tells it from one that resolved
+  (`p25_pending_report_drop()`): `P25 FREQ: dropped neighbor CH 56B4 (iden 5 not defined; SYS 123 RFSS 9 Site 40; idle
+  5m)`. It is printed when the entry's time is up (before the new announcement's own failure line when that is what
+  finds it) and, with `list full`, when a 33rd announcement evicts one still within its time. `not defined` is the
+  identifier's state at that moment, and `idle` runs from the last announcement that did not resolve. Entries that go
+  because the site, system or scan target changed (a secondary of another site, a changed WACN/System ID, a manual
+  control channel selection, a Signal search visit's own, a trunk scan switch or resume) go without a line.
 - A resolved secondary control channel is stored as one row per frequency of its site (`p25_secondary_cc_store()`): a
   row matches an announcement naming its channel or its frequency, takes it, and every other matching row goes, so
   after a remap neither the channel's old row nor another channel's row on its new frequency stays beside it. The old
   frequency stays in the control channel candidate list, which has no removal, until the candidates are reset.
 
 Limits. With trunking off there is no tick: an entry goes at the next retry pass or when it is announced again after
-its time, and with neither it stays, silent, until 32 newer ones evict it; a scan target that is not active has no
+its time, and with neither it stays, silent, until 32 newer ones evict it (its drop line comes then); a scan target that is not active has no
 tick either, and its time away counts. A channel made resolvable by anything but an Identifier Update or a band-plan
 import (a channel-map adoption, band-plan rows seeded at first identification, a scan peer's identifier) is picked up
 when the announcement comes again. A parked entry is not withdrawn when its
@@ -15867,6 +15911,10 @@ announcement resolves another way or a newer announcement of its site resolves: 
 still resolve over the newer frequency, service class or flags, which the site's next announcement puts right; it
 does so for at most 5 minutes after it was last announced, where before it could at any later time. Two parked
 neighbors that differ only in WACN, followed by an announcement without one, refresh the first match.
+The parked copy of an announcement that resolved another way still prints its drop line when its time is up. A trunk
+scan that puts a target's saved list back after a failed retune can bring back an entry already dropped, which is then
+dropped, and printed, again. The line's `SYS` is the System ID the entry is stored under: the explicit link control
+form (0x67) carries none and takes the current system's, a hand-set one included.
 An announcement heard once whose identifier arrives after the 5 minutes has to be announced again. A neighbor's
 identity includes its System ID in every form that carries one: the TSBK Adjacent Status Broadcast (0x3C, decoded as
 the bridged 0x7C) carries it after the C/F/V/A flags (TIA-102.AABC-D Fig. 6.2.2-1), so neighbors of two known systems with
@@ -16019,6 +16067,21 @@ control within the CC grace walks its channel map with the ordinary hunts.
   `test_context_restore_clears_the_own_terminator_mark`; `DECODE_IQ_YSF_RDIO_DIRWATCH_UNKNOWN_TG` (the
   synthetic call has no terminator: never exported, said once a leg) beside `DECODE_IQ_M17_RDIO_DIRWATCH_UNKNOWN_TG`
   (the fallback end to end).
+- YSF V/D type 2 voice errors (`src/protocol/ysf/ysf.c`, issue #1122): a voice block is 104 bits, 27 vocoder bits sent
+  three times each, 22 sent once and an added 0 (Yaesu "Amateur Radio Digital Standards" rev 1.02, 4.5 (3), Figure
+  4-32). `ysf_build_type2_ambe()` settles each triplet by a vote and returns how many disagreed, 0 to 27, as MMDVMHost
+  counts them (`YSFPayload.cpp`); the 22 single bits cannot be checked and the added bit is never read.
+  `ysf_show_type2_errors()` puts that count in `errs`, `errs2`, the `err_str` marks and `debug_audio_errors` after the
+  synthesis, none for one that failed. mbelib-neo is told of no errors: its own code words are not sent in this mode,
+  and without C0 context it repeats a frame at 4 errors and mutes by an error rate, so the votes as its count would
+  drop frames they repaired. A capture record holds what the vocoder was told (issue #1127), error byte 0. A block cut
+  by an interruption, a carrier boundary or the input's end changes none of the three status fields. In every voice
+  layout a voice channel the input's end or a stream change cuts is neither voiced nor counted
+  (`ysf_voice_read_cut()`): the reader stands in zeros past the end. The rest of the frame goes on, so a data channel
+  received whole before the cut still decodes. Decided limit: a `-c` symbol capture records the symbols the reader
+  stands in past the end too, as for every protocol, so a replay of it can voice a last block the live decode skipped.
+  Tests: `YSF_DCH_DECODE`,
+  `YSF_MBE_CAPTURE` (a damaged block sounds as the clean one, live and replayed), `DECODE_IQ_YSF_VOICE_ERRORS`.
 - YSF repeater callsigns (`src/protocol/ysf/ysf.c`): CSD2 is the downlink repeater's callsign, then the uplink's
   (Yaesu "Amateur Radio Digital Standards" rev 1.02 Table 4-2; V/D type 2 sends the downlink in frame 2 and the uplink
   in frame 3, Table 4-4; MMDVMHost `YSFPayload.cpp` and DSDcc `ysf.cpp` read them so). `ysf_dch_decode_csd2()` and
@@ -16349,7 +16412,9 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   real-shaped stream through the real frame sync, dibit chain, dispatcher and `processP2()`), `FRAME_SYNC_P25P2_ANCHOR`,
   `DECODE_IQ_P25P2_CC_NOISY` (a noisy replay: SACCH MAC PDUs an exact match loses).
 - Burst kind. `dsd_state::p2_is_lcch` is set for an LCCH's MAC PDU only and cleared when it returns, so an LCCH whose
-  decode failed cannot make the next FACCH or SACCH of the window an LCCH (its CRC-16 path rejected valid bursts).
+  decode failed cannot make the next FACCH or SACCH of the window an LCCH (its CRC-16 path rejected valid bursts). The
+  burst's transport (`dsd_state::p2_mac_scrambled`, 1 for a burst the frame descrambled) is set and cleared the same
+  way around each FACCH and SACCH MAC PDU, for the color code check of a MAC_END_PTT or MAC Release.
   The MAC opcode is no service option: no burst writes it into `dmr_so`/`dmr_soR`, which carry the service options
   voice classification reads. DUID 10 (a scrambled data channel burst, DATCH) is a known burst the decoder does not
   read, not a DUID error, so two of them no longer abort a window before its SACCHs.
@@ -16801,7 +16866,7 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
     record's source too. The INFO3
     source update that opens another epoch for the same call moves that record to it
     (`nxdn_call_identity_follow_source_update()`), and it travels with a trunk scan target. A VCALL on an RTCH2 reading of a value a composite
-    channel shares, with no Type-D evidence, keeps the Type-C layout's full IDs and names a Type-C call, judged by its
+    channel shares, with no Type-D evidence, keeps the Type-C layout's full IDs and names a Type-C call, judged with its
     source. The live lookup (`nxdn_held_call_policy_source()`) takes the verdict of the held call bound to the
     transmission, Type-D or not, even on a followed Type-D repeater's route, and that call's own verified source, never
     the talker an INFO3 named on the live call since; only a transmission with no verdict of its own is judged by where
@@ -16868,14 +16933,13 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
     Type-D one by its target alone) before `dsd_tg_policy_should_preempt()`, with the candidate's route
     `requires_tuner_retune`; a held call whose identity is not known is never preempted, only displaced by Hold. Hold
     displaces a held call that is not of it: a Type-C candidate matches by its own parties
-    (`nxdn_vcall_assgn_matches_hold()`: a private call by either party, a group by its talkgroup, never by the
-    source-row fallback that admission applies, since the audio gate judges the call by its parties; #1008), a Type-D
-    busy message by its target, and the held call is judged the same way (`nxdn_held_call_matches_hold()`), so a
-    receiver on a private call of the held radio stays for another call of that radio; a duplicate assignment matching
-    Hold reads as an assignment. Limit: an assignment on the same carrier to the same callee repeats the held call,
-    whose caller is left alone until the new transmission's VCALL names it, so for that moment a Hold on the old
-    caller still protects the call. An
-    accepted tune notes the followed call (`nxdn_note_follow()`): a follow that was no preemption first clears the
+    (`nxdn_vcall_assgn_matches_hold()`: a private call by either party, a group by its talkgroup, as the audio gate
+    judges the call; #1008), a Type-D busy message by its target, and the held call is judged the same way
+    (`nxdn_held_call_matches_hold()`), so a receiver on a private call of the held radio stays for another call of that
+    radio; a duplicate assignment matching Hold reads as an assignment. Limit: an assignment on the same carrier to the
+    same callee repeats the held call, whose caller is left alone until the new transmission's VCALL names it, so for
+    that moment a Hold on the old caller still protects the call.
+    An accepted tune notes the followed call (`nxdn_note_follow()`): a follow that was no preemption first clears the
     ledger, so a call left there (the engine's hangtime return) does not read as a takeover; a preemption commits its
     cooldown (`dsd_tg_policy_commit_preemption()`); a Type-D busy message repeated past the voice window for the call
     the receiver still holds (`nxdn_follow_holds_call()`, read before the tune) describes it from its retained
@@ -18644,12 +18708,135 @@ Private per-protocol modules worth knowing about:
   new-transmission handling (the identity-pending wait, Phase 2 post-END retention) is unchanged. Phase 2 needs none
   of it: the MAC_ACTIVE's own observation reopens and classifies the call before the SM sees it. Test:
   `P25_VOICE_RESUME_IDENTITY`.
-- Documented limit (P25 Phase 2 fast release and late aliases, `p25_trunk_sm.c` `handle_facch_voice_end()`): while
-  trunking, two FACCH ENDs for the same call within 1 s, with no newer grant and both slots idle, release the voice
-  channel at once (`facch-double-end`) instead of waiting out hangtime. A Motorola talker alias sent in hangtime after
-  that release is never received, so that call keeps whatever name its row had. The fast release is kept (maintainer
-  decision): it returns the tuner to the control channel early, and an alias sent before the second END, or on a
-  channel the fast release does not close, still names the call (see the Motorola alias invariant under Core).
+- P25 voice-channel release when the site ends the call (`p25_trunk_sm.c` `handle_facch_voice_end()`,
+  `p25_facch_teardown_end()`; `p25_lcw.c` `p25_lcw_handle_call_termination()`). Phase 2: two FACCH MAC_END_PTT for the
+  followed call within 1 s release the voice channel at once (`facch-double-end`); one END alone releases nothing
+  (maintainer decision). A site sends them in one of two orders. Sent while the transmission is live, the first END ends
+  it and the second, with no newer grant and no slot holding the carrier, releases. A site that first holds the slot
+  with MAC_HANGTIME (its hangtime PDUs repeat the call's own grant update and carry the talker alias) sends them after
+  the hangtime: `handle_voice_end()` keeps a record of the followed group transmission MAC_HANGTIME closed
+  (`p25_sm_slot_ctx_t::closed_tx`, with the call store's epoch), and `p25_facch_end_is_teardown()` counts an END for it
+  when nothing is live on the slot, the call store still holds that call ended, and the END names its talkgroup and the
+  network address, no talker or its own talker, observed no earlier than the slot's last grant, activity or start. The
+  second within 1 s with no grant for the slot in between (by `grant_seq`) is the teardown: the carrier is released, or,
+  while the companion slot still holds it (live or audible voice, an open epoch, a voice assignment whose wait for voice
+  no stop, END, IDLE or MAC Release ended, granted within the grant timeout, each grant renewing it as for the hang
+  countdown, or a data assignment granted within that time, a live call in the call store, a crypto classification
+  inside its budget, encryption-lockout suppression, or, for an assignment it still holds and has followed traffic on,
+  its last stop inside the hangtime, all judged at the decision), the slot alone is vacated (`p25_slot_vacate()`, as for
+  a call that moved to another slot; the decoder's active-slot hint moves to the companion) and the companion's own end
+  or the hang countdown from the last followed traffic leaves the carrier later. A companion whose MAC_IDLE kept its own
+  call's grant from the IDLE's payload holds nothing once its hangtime is over, as for the hang countdown (issue #747).
+  The first END changes nothing but the count and the teardown path arms no stale re-grant guard. The record goes with
+  any voice start the receive policy does not refuse, voice whose start is withheld while its crypto classifies
+  (`handle_crypto_pending()`), a repeat whose service options contradict the transmission's encryption as the call store
+  held it at the stop (`p25_closed_tx_svc_contradicts()`: encryption for a clear call, clear for an encrypted one, any
+  for one never resolved), any applied end, an assignment-form or source-bearing repeat, a repeat after a lapse of a
+  whole hangtime or grant timeout (the longer) since the slot's previous grant or the stop the record was taken at,
+  whichever came later, a lapsed follow, a MAC Release and a cleared assignment. `channel_release` names, for a slot
+  whose hangtime closed its transmission, that transmission's talkgroup and talker. A slot counts as awaiting voice
+  while its wait's own flag says so (`p25_voice_slot_assignment_pending()`), so a grant accepted at the clock reading of
+  the stop before it holds the carrier for the end-of-call checks and the hang countdown alike: live decoding reads the
+  clock apart between a stop and the update its MAC_HANGTIME carries, and a replayed capture's clock, which stands still
+  there, is judged the same way. Phase 1: a Call Termination link control releases (`lcw-network-release`) when it names
+  0, $FFFFFD or $FFFFFF, and (`lcw-call-termination`, `p25_sm_release_on_call_termination()`) when it comes in the TDULC
+  that ended the followed call or in that TDULC's back-to-back repeat (`ended_epoch`), was read by a hard Reed-Solomon
+  decode with SF 1, and names that call's checked source (`dsd_call_state_source_learnable()`), with no voice live on
+  the channel, no assignment (voice or data) pending there since, and the channel's assignment still naming that call's
+  destination (a repeat accepted since may name another, as a patch re-resolved on a held member does); anything else
+  ends the transmission only. `--p25-sm-log` names a counted END `teardown_end`, a slot given up `teardown_slot_only`,
+  and the slot a FACCH release speaks for in `channel_release` (read before the return to the control channel clears the
+  decoder's slot hint). Documented limits: the Phase 2 teardown path covers group voice calls whose followed
+  transmission MAC_HANGTIME closed (unit-to-unit and telephone calls, and a transmission MAC_IDLE closed, wait for the
+  timers); a call joined during its hangtime is not released by its teardown; a slot given up while the companion keeps
+  the carrier is followed again from a grant that names it, not from a voice start alone; events are judged in the order
+  the decoder hands them over (an END observed before the slot's last grant, activity or start, or before the END
+  already counted, is refused); the Phase 1 release leaves at the first accepted Call Termination, so alias or GPS link
+  controls later in that terminator run are not received, and it does not ask which transmission of the ended call its
+  checked source came from; a site that sent two ENDs before a hangtime would be left at the start of it and an alias
+  sent in that hangtime would be lost (not observed: the recorded sites send the alias in hangtime and the ENDs after
+  it); after a release for which an END or a Phase 1 terminator armed the stale re-grant guard, a re-grant of the same
+  talkgroup on the same channel seen only through source-less updates is held back until the updates pause for 2 s or
+  one validation tune finds voice, at most 10 s. Each of these falls back to the timers, as before: with `-t 0` the
+  hangtime's first update lapses the follow, so no teardown record survives it; a companion whose followed traffic
+  predates a lapse of its conversation still bridges the teardown by its last stop; a regroup call followed under its
+  clear-key override whose hangtime updates name encryption ends its record. Tests:
+  `P25_P2_HANGTIME_TEARDOWN`, `P25_SM_UNIFIED_CORE`, `P25_P1_TDULC`, `P25_LCW_CALL_TERM`.
+- P25 Phase 2 voice-channel signalling the release reads (`p25p2_xcch.c`, `p25p2_vpdu.c`, `p25p2_frame.c`,
+  `p25_trunk_sm.c`).
+  - Another system on the channel (TIA-102.BBAD-A 4.10: scrambling, or the color code an unscrambled MAC PDU names). The
+    frame marks each FACCH and SACCH MAC PDU with its burst's transport (`dsd_state::p2_mac_scrambled`, set for the PDU
+    and cleared after it). An unscrambled MAC_END_PTT (both handlers) or MAC Release whose usable color code
+    (0x001-0xFFE) differs from the carrier's proven one (`p2_cc` while `p2_cc_verified` holds and `p2_cc` is usable;
+    `p2_proven_nac` is not read) does nothing and prints "(other system)" (`p25p2_color_code.h`
+    `p25p2_mac_color_code_foreign()`). An END pair binds to one color code (`p25_sm_closed_tx_t::end_cc`,
+    `p25_sm_slot_ctx_t::facch_end_cc`, handed over by `p25_sm_emit_facch_end_call_cc_at()`): an END naming another
+    usable one than the recorded END starts the teardown count, or main's END-first pair while it can still complete
+    (its identity, within its second, no grant since), anew from its own time. "No grant since" is read by the grant
+    sequence recorded with the pair's first END (`p25_sm_slot_ctx_t::facch_end_grant_seq`, against the counter every
+    accepted grant is numbered from), so a grant at the END's own clock reading counts, and one whose assignment a
+    lockout abandoned since, for main's pair completion too. A checked LCCH dispatches MAC_SIGNAL
+    only, its only PDU: another opcode is printed and ignored and ends its logical channel's multi-fragment assembly. A
+    MAC Release inside a MAC_SIGNAL does nothing.
+  - A MAC_SIGNAL voice user (no voice channel PDU, BBAD-A 2.3) acts only on the slot's open Phase 2 call of its kind and
+    target. One the call store's identity rule takes for that call (`dsd_call_snapshot_contradicted_by()` on the
+    observation a live voice user makes, `p25p2_vpdu_voice_observation()`, and an unchanged receive identity, as
+    `dsd_call_state_observe()` reads it) describes it as a live voice user would; one it takes for another call
+    (another talker, a radio on a telephone call, another reception) only withdraws the talker
+    (`p25_sm_withdraw_call_source()`); anything else is ignored, its service options and classification included.
+  - A MAC Release inside a MAC_ACTIVE leaves its slot closed for the rest of that PDU
+    (`dsd_state::p25_p2_pdu_released_slots`, cleared at each VPDU pass): a later voice user and the PDU's own start
+    reopen nothing. The SACCH MAC_ACTIVE still stamps its slot's MAC activity, which the frame's watchdogs read. A
+    Release that ends a transmission the trunk machine did not follow (its start held for its classification) starts
+    the hangtime countdown when no slot is active and none is running, as the held start does, so the carrier keeps a
+    release deadline once the Release's crypto reset ends the classification.
+  - ESS-B belongs to one transmission (`dsd_state::p25_p2_ess_b_stale`, `DSD_P25P2_ESS_B_*`). MAC_END_PTT (whether or
+    not the trunk machine accepts it), MAC_IDLE, MAC_HANGTIME and a MAC Release empty the slot's collection
+    (`p25p2_ess_b_forget_slot()`), as each 2V does: a 2V with every 4V since lost decodes none of the old fragments and
+    steps the crypto sync as a failed decode does (after a MAC_PTT, the MI it set). A 4V that collects a fragment makes
+    it fresh again, and a MAC_PTT restarts the count, as before. A carrier change (issue #575) leaves it stale, also
+    across a closing PDU on the new carrier: a 2V then decodes and steps nothing until the new carrier's first 4V.
+  - An END's 1 s repeat tail speaks only for the transmission that END ended (`p25_sm_slot_ctx_t::end_tail_open`,
+    cleared by the slot's next accepted voice start).
+  - A crypto classification begun after the slot's last stop holds the carrier
+    (`p25_slot_classification_holds_carrier()`, read by `p25_voice_slot_retains_carrier()`, the teardown's companion
+    check, a MAC Release's companion check through `p25_sm_slot_holds_carrier()`, and the frame's DUID fallback release
+    through `p25_sm_slot_classification_holds_carrier()`); a voice user repeating the slot's recent end starts none.
+    "After" is by event order: the attempt keeps the slot's stop count (`p25_sm_slot_ctx_t::stops`,
+    `attempt_stops`), since a stop and the next classification can share one clock reading, and an attempt begun before
+    the slot's latest stop is never resumed: the next transmission's classification, begun by a grant, a held voice
+    start or its encrypted voice, is an attempt of its own (`p25_slot_crypto_attempt_current()`). For a MAC Release's
+    companion, a grant that never carried voice holds nothing once something ended its wait.
+  - Abandoning a slot's assignment (its expiry, a lockout, a policy reject, a receive rejection) ends the slot's call
+    when it is a P25 call (`p25_call_end_slot_p25()`); another protocol's call there stays.
+  - `channel_release` names the slot a release started on: a lockout, a policy reject, a MAC Release
+    (`p25_sm_release_for_slot()`), and the retry after a failed or deferred return (`p25_sm_ctx_t::forced_release_slot`,
+    taken with the latch and restored with it by a refused preemption).
+  - Documented limits, each falling back to the timers as before. A repeat of the held assignment is matched by
+    frequency and target whatever its phase, since a channel's identifier may change class during a call, and an FDMA
+    repeat renews no wait for voice (the standard's FDMA updates name other traffic). A co-channel broadcast naming our
+    control channel frequency while voice-tuned can replace and verify `p2_cc` (the seed rule of issue #802); our own
+    ENDs are then refused and the call ends with its MAC_IDLE or the sync watchdogs. Only MAC_END_PTT and MAC Release
+    are judged by color code: another system's unscrambled PDU otherwise acts by its type and its other messages, and
+    what a checked burst did before its MAC PDU stays (Signal search and scan evidence, the TDMA mark, an LCCH's
+    validated control, the LCCH timeout release). Until a reference is proven, another system's END or MAC Release acts
+    as before (the pair binding and the LCCH and MAC_SIGNAL rules already apply). A transmission that ended between 2Vs
+    with its closing PDU lost leaves its fragments to the next transmission's first 2V when that one's first 4Vs were
+    lost too, its MAC_PTT received or not; within a superframe fragments are placed by count, and a retransmitted
+    MAC_PTT restarts it. After a carrier change a first 2V with its 4Vs lost steps nothing, a MAC_PTT's MI included
+    (issue #575's rule). The
+    CQPSK mode retry (`p25_sm_tick_try_cqpsk_retry()`) clears the slots' stamps and the teardown record. The
+    wait-for-voice deadline holds for no companion, so a classification that begins on the companion after a
+    reused-carrier grant can be ended by it. An END refused for a classifying slot (its start held under lockout) does
+    not end that classification, whose hold lapses with its grant timeout. A MAC_IDLE ends no wait of a grant that never
+    carried voice (main's rule for an IDLE on a granted slot), so such a companion holds the carrier at a MAC Release
+    until its grant timeout; and such an assignment holds a MAC Release whatever its age, as it holds main's END-first
+    pair, so past its grant timeout the carrier is left by the hang timer or the grant timeout instead. An END the trunk machine refuses as an earlier call's, arriving during a later call on the
+    slot, still empties the later call's ESS-B collection: that superframe's 2V steps the crypto sync instead of
+    decoding its ESS. A release whose return failed or was deferred
+    is retried at the next tick whatever started on the carrier since. Tests: `P25_P2_HANGTIME_TEARDOWN`,
+    `P25_P2_VPDU_CORE`, `P25_P2_ESS_CARRIER`, `P25_P2_ACTIVE_PTT_EPOCH`, `P25_P2_RELIABILITY`, `P25_P2_HARRIS_GPS`,
+    `P25_HEARD_TALKGROUP`.
 - P25 verified talkgroup (issue #903, `src/protocol/p25/p25_heard_tg.{c,h}`). The proof comes from the voice
   channel's own checked message for the transmission, never from a TSBK/MBT grant or the SM's `identity_checked`
   verdicts (an addressless start inherits those from the assignment). Phase 1: an LDU1 group voice-user link control
@@ -18793,8 +18980,8 @@ Private per-protocol modules worth knowing about:
   binding it had. A 0xA0 is segmented by its declared length (so the next message starts after it), but it names an
   identity, in the voice-user pass and in the MAC_ACTIVE parse alike, only when it declares the 16 octets of the one
   layout the decoder knows (or 0, the table's 16) and the segment and the span hold them all; its SUID only when it
-  declares 16. Every other voice identity form is read only when the span holds the whole structure (the MAC_ACTIVE pass parses
-  within the LCCH's span on an LCCH, `p25p2_mac_decode_voice_identity_span()`); such an addressless voice user is
+  declares 16. Every other voice identity form is read only when the span holds the whole structure
+  (`p25p2_mac_decode_voice_identity_span()`; an LCCH dispatches no MAC_ACTIVE); such an addressless voice user is
   `source_nonlocal` to the trunk state machine, so a
   working address the call keeps from an earlier talker loses its verdict. A P25 talker alias is learned only for a
   source the state machine's identity record positively checks under the reception now: every publication of that record
@@ -19328,8 +19515,9 @@ Private per-protocol modules worth knowing about:
   frame long it is the next transmission's first, which nothing tells apart. A stream change inside any frame's FICH
   stops the read there and drops the frame, so the hunt reads what follows, maybe the next transmission's sync word
   (`ysf_frame_stream_moved()`). An input that ends inside the FICH drops
-  the frame (`dsd_state_note_input_end()`), as an interruption does, so erasures read past the end lay nothing out; a
-  payload the end of input cuts decodes as before. A frame laid out on the fallback layout also stops at a stream
+  the frame (`dsd_state_note_input_end()`), as an interruption does, so erasures read past the end lay nothing out. Of a
+  payload the end of input or, behind a verified FICH, a stream change cuts, the voice channels received whole play
+  (`ysf_voice_read_cut()`, issue #1122) and the data channels are judged by their CRC-16. A frame laid out on the fallback layout also stops at a stream
   change inside its payload: its payload reads (`ysf_payload_dibit()`) stop at the change, so the hunt resumes there,
   and `ysf_carrier_left()` drops the frame, since the layout is the old stream's. A failed FICH that lays nothing out
   returns an unproductive verdict whatever the transmission did before it, so the SPS hunt gives it no credit.

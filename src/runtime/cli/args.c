@@ -4145,8 +4145,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             LOG_INFO("NOTICE: Debug Mode Enabled; \n");                                                                \
             break;                                                                                                     \
         case 'O':                                                                                                      \
-            dsd_audio_list_devices();                                                                                  \
-            cli_set_exit_rc(out_exit_rc, 0);                                                                           \
+            cli_set_exit_rc(out_exit_rc, dsd_audio_list_devices() == 0 ? 0 : 1);                                       \
             return DSD_PARSE_ONE_SHOT;                                                                                 \
         case 'M':                                                                                                      \
             if (!cli_m17_user_data_ok(optarg, sizeof state->m17dat, out_exit_rc)) {                                    \

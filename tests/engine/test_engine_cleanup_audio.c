@@ -15,6 +15,7 @@
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/protocol/nxdn/nxdn_trunk_diag.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/m17_udp_hooks.h>
 #include <math.h>
 #include <sndfile.h>
@@ -478,6 +479,40 @@ test_cleanup_marks_its_sockets_closed(void) {
     return rc;
 }
 
+/* The exit summary's voice error lines. */
+static int g_total_lines;
+static int g_slot_lines;
+
+static void
+count_voice_error_totals(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)level;
+    (void)ctx;
+    g_total_lines += strstr(text, "Total audio errors: 7000000000\n") != NULL;
+    g_slot_lines += strstr(text, "Audio errors by slot: 3000000000 / 4000000000\n") != NULL;
+}
+
+/* Issue #1122: a session counts voice errors for as long as it runs. The totals were 32 bits wide, added at that width
+   and printed as signed numbers: three billion printed as a negative count, and the two slots' sum wrapped. */
+static int
+test_cleanup_prints_long_sessions_voice_errors(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return 1;
+    }
+    state->debug_audio_errors = 3000000000U;
+    state->debug_audio_errorsR = 4000000000U;
+    g_total_lines = 0;
+    g_slot_lines = 0;
+    dsd_neo_log_set_tap(count_voice_error_totals, NULL);
+    dsd_engine_cleanup(opts, state);
+    dsd_neo_log_set_tap(NULL, NULL);
+    free_test_runtime(opts, state);
+    int rc = expect_true("voice-error-total", g_total_lines == 1);
+    rc |= expect_true("voice-errors-by-slot", g_slot_lines == 1);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -562,6 +597,9 @@ main(void) {
 
     // Test 8: the session boundary clears the M17 lost-end fallback (issue #890).
     rc |= test_session_boundary_clears_the_m17_lost_end_fallback();
+
+    // Test 9: the exit summary's voice error totals past 32 bits (issue #1122).
+    rc |= test_cleanup_prints_long_sessions_voice_errors();
 
     if (rc == 0) {
         printf("ENGINE_CLEANUP_AUDIO: OK\n");

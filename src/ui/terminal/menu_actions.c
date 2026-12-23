@@ -1479,9 +1479,10 @@ io_set_pulse_device_common(void* vctx, int is_input, const char* chooser_title, 
     enum { kMaxPulseDevices = 16 };
 
     UiCtx* c = (UiCtx*)vctx;
-    dsd_audio_device outs[kMaxPulseDevices];
-    dsd_audio_device ins[kMaxPulseDevices];
-    if (dsd_audio_enumerate_devices(ins, outs, kMaxPulseDevices) < 0) {
+    dsd_audio_device devices[kMaxPulseDevices];
+    const int listed = is_input ? dsd_audio_enumerate_devices(devices, NULL, kMaxPulseDevices)
+                                : dsd_audio_enumerate_devices(NULL, devices, kMaxPulseDevices);
+    if (listed < 0) {
         ui_statusf("Failed to get audio device list");
         return;
     }
@@ -1498,7 +1499,7 @@ io_set_pulse_device_common(void* vctx, int is_input, const char* chooser_title, 
     }
 
     for (int i = 0; i < kMaxPulseDevices; i++) {
-        const dsd_audio_device* dev = is_input ? &ins[i] : &outs[i];
+        const dsd_audio_device* dev = &devices[i];
         if (!dev->initialized) {
             break;
         }

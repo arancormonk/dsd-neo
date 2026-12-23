@@ -8817,9 +8817,9 @@ tg_listen_row_is_editable(const dsd_tg_policy_entry* entry) {
     return entry->source != DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS && strcmp(entry->mode, "D") != 0;
 }
 
-/* An active group call on @p target judged as its protocol admits it: an NXDN Type-C call whose target matches no row
- * by its source's row (nxdn_held_call_policy_source(), as NXDN's grant and held-call paths judge it), every other call
- * by its target alone. */
+/* An active group call on @p target judged as its protocol admits it: every call by its target, and an NXDN Type-C call
+ * whose target matches no row by its source's blocking row too (nxdn_held_call_policy_source(), as NXDN's grant and
+ * held-call paths judge it). */
 static int
 tg_listen_evaluate_call(const dsd_opts* opts, const dsd_state* state, const dsd_call_snapshot* call, uint32_t target,
                         dsd_tg_policy_decision* decision) {

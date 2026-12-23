@@ -38,6 +38,10 @@ struct pulse_record;
  * open with PA_ERR_KILLED, one back to the source asked for included, and after the open every read from then on
  * returns PA_ERR_KILLED.
  *
+ * Without @p pin, a @p dev that starts as a number (blanks, a sign, a digit) opens the source with that name or that
+ * index, or fails with PA_ERR_NOENTITY: a server may take the number a name starts with for an index, and 0 for its
+ * default source.
+ *
  * Unlike pa_simple_new(), the open gives up after 5 s (PA_ERR_TIMEOUT) when the server does not connect it. The 5 s
  * cover the waits after the context is created and pa_context_connect() returned: libpulse can block before that,
  * outside them (pa_context_new() may ask the X11 display for client settings). A pinned open connects without

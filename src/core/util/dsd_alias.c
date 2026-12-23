@@ -110,9 +110,10 @@ alias_current_call_snapshot(const dsd_state* state, uint8_t slot, uint32_t wacn,
         return 0;
     }
     // Motorola P25 systems transmit the talker alias during hangtime, after the
-    // transmission's MAC_END_PTT has already ended the epoch. The retained ended
-    // epoch still names that talker, and the exact source-id match above keeps a
-    // late alias from landing on a different call.
+    // transmission's end (the hangtime closes it; the site's MAC_END_PTT, where it
+    // sends one, comes after the hangtime) has already ended the epoch. The retained
+    // ended epoch still names that talker, and the exact source-id match above keeps
+    // a late alias from landing on a different call.
     if (out->phase != DSD_CALL_PHASE_ACTIVE && out->phase != DSD_CALL_PHASE_ENDED) {
         return 0;
     }
