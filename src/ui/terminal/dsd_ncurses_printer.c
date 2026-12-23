@@ -2865,12 +2865,24 @@ ui_print_rxid_cc_freq(const dsd_received_identity* id) {
     }
 }
 
+/* The M17 syncs of a transmission with a call to show: its link setup, and the stream or packet frames after it. */
+static int
+ui_m17_sync_has_call(int synctype) {
+    switch (synctype) {
+        case DSD_SYNC_M17_STR_POS:
+        case DSD_SYNC_M17_STR_NEG:
+        case DSD_SYNC_M17_LSF_POS:
+        case DSD_SYNC_M17_LSF_NEG:
+        case DSD_SYNC_M17_PKT_POS:
+        case DSD_SYNC_M17_PKT_NEG: return 1;
+        default: return 0;
+    }
+}
+
 static void
 ui_render_call_info_m17(dsd_state* state) {
     //M17
-    if (ncurses_last_synctype == DSD_SYNC_M17_STR_POS || ncurses_last_synctype == DSD_SYNC_M17_STR_NEG
-        || ncurses_last_synctype == DSD_SYNC_M17_LSF_POS || ncurses_last_synctype == DSD_SYNC_M17_LSF_NEG
-        || ncurses_last_synctype == DSD_SYNC_M17_PKT_POS || ncurses_last_synctype == DSD_SYNC_M17_PKT_NEG) {
+    if (ui_m17_sync_has_call(ncurses_last_synctype)) {
 
         printw("| ");
         printw("M17: ");
