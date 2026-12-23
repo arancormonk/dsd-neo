@@ -727,6 +727,12 @@ test_encryption_labels(void) {
     state.tyt_bp_key = 0xBEEFU;
     rc |= expect_str("hytera zero first word", lbl_key_hytera(&ctx, b, sizeof(b)),
                      "Hytera privacy key (hex)... [256-bit]");
+    /* An all-zero key is a key; three segments are an M17 AES-192 key, no Hytera one. */
+    state.hytera_key_segments = 3;
+    rc |= expect_str("hytera not an m17 key", lbl_key_hytera(&ctx, b, sizeof(b)), "Hytera privacy key (hex)...");
+    state.K2 = state.K3 = state.K4 = 0U;
+    state.hytera_key_segments = 1;
+    rc |= expect_str("hytera all zero", lbl_key_hytera(&ctx, b, sizeof(b)), "Hytera privacy key (hex)... [40-bit]");
     state.tyt_bp = 0;
     state.tyt_bp_key = 0U;
 

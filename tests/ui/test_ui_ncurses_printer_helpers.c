@@ -3591,6 +3591,17 @@ test_loaded_scalar_key_status(void) {
     assert_capture_contains("Forcing Key Priority -- TYT 16-bit Key: BEEF");
     assert_capture_contains("Hytera BP Key Loaded (not forced): 1234567890");
     assert(strstr(g_printw_capture, "RC4/DES") == NULL && strstr(g_printw_capture, "Moto BP") == NULL);
+    /* An all-zero Hytera key is loaded too; an M17 AES-192 key, whose words are the same fields, is no Hytera key. */
+    state->H = state->K1 = 0ULL;
+    reset_printw_capture();
+    ui_render_forced_key_status(state, 1);
+    assert_capture_contains("Hytera BP Key Loaded (not forced): 0000000000");
+    state->H = state->K1 = 0x1111111111111111ULL;
+    state->K3 = 0x3333333333333333ULL;
+    state->hytera_key_segments = 3U;
+    reset_printw_capture();
+    ui_render_forced_key_status(state, 1);
+    assert(strstr(g_printw_capture, "Hytera") == NULL);
     free(state);
 }
 

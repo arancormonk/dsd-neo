@@ -16,6 +16,7 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/init.h>
+#include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
@@ -510,6 +511,42 @@ test_slot_path_dmr_transforms_stay_on_dmr(void) {
                 rc |= expect_int("autoload leaves the dmr privacy key alone", (long long)g_state.K, 0);
             }
         }
+    }
+    return rc;
+}
+
+/* An encrypted Hytera Basic Privacy call takes a Hytera key's keystream, never an M17 AES-192 key's: that key fills the
+   same words, and three segments are no width of a Hytera key. */
+static void
+key_hytera_call_words(dsd_state* s, uint8_t segments) {
+    s->K1 = s->H = 0x0123456789ABCDEFULL;
+    s->K2 = 0x1122334455667788ULL;
+    s->K3 = segments > 2U ? 0x99AABBCCDDEEFF00ULL : 0ULL;
+    s->hytera_key_segments = segments;
+    s->dmr_so = s->dmr_soR = 0x40;
+    s->dmr_fid = s->dmr_fidR = 0x68;
+}
+
+static void
+key_hytera_128(dsd_state* s) {
+    key_hytera_call_words(s, 2U);
+}
+
+static void
+key_m17_aes192(dsd_state* s) {
+    key_hytera_call_words(s, 3U);
+}
+
+static int
+test_m17_aes192_key_is_no_hytera_key(void) {
+    int rc = 0;
+    for (int slot = 0; slot < 2; slot++) {
+        rc |= capture_ambe(DSD_SYNC_DMR_BS_VOICE_POS, slot, DSD_VOICE_PROTOCOL_DMR, NULL, 6, &g_base);
+        rc |= capture_ambe(DSD_SYNC_DMR_BS_VOICE_POS, slot, DSD_VOICE_PROTOCOL_DMR, key_hytera_128, 6, &g_trace);
+        rc |= expect_int("a 128-bit hytera key keys its call", traces_all_differ(&g_base, &g_trace), 1);
+        rc |= capture_ambe(DSD_SYNC_DMR_BS_VOICE_POS, slot, DSD_VOICE_PROTOCOL_DMR, key_m17_aes192, 6, &g_trace);
+        rc |= expect_int("an m17 aes-192 key leaves it alone", traces_equal(&g_base, &g_trace), 1);
+        rc |= expect_int("nor does it count as a key for it", dsd_key_hytera_present(&g_state), 0);
     }
     return rc;
 }
@@ -1883,6 +1920,7 @@ main(void) {
     rc |= test_ysf_ehr_gets_no_nxdn_cipher();
     rc |= test_slot_path_dmr_transforms_stay_on_dmr();
     rc |= test_slot_path_keeps_each_protocols_ciphers();
+    rc |= test_m17_aes192_key_is_no_hytera_key();
     rc |= test_keyloader_stays_with_signalling_protocols();
     rc |= test_p25p1_superframe_keystream();
     rc |= test_ysf_full_rate_ignores_stale_p25_keystream();
