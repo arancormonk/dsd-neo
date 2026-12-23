@@ -553,7 +553,7 @@ discard_counted(dsd_audio_stream* in, uint64_t marked_ns, signed long available)
 static void
 test_input_discard_reads_what_is_available(void) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     g_read_available = 600;
@@ -581,7 +581,7 @@ test_input_discard_reads_what_is_available(void) {
 static void
 test_input_discard_keeps_what_was_captured_before_its_snapshot(void) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     g_read_available = 240;
@@ -608,7 +608,7 @@ test_input_discard_keeps_what_was_captured_before_its_snapshot(void) {
 static void
 input_discard_stops_at_an_overrun(unsigned int real_delay_ms) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     g_available_real_delay_ms = real_delay_ms;
@@ -678,7 +678,7 @@ test_input_discard_stops_at_an_overrun(void) {
 static void
 test_input_discard_without_memory_loses_no_new_audio(void) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     g_read_available = 48000;
@@ -717,7 +717,7 @@ test_input_discard_without_memory_loses_no_new_audio(void) {
 static void
 test_input_discard_never_reads_past_what_is_held(void) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     g_read_available = 1000;
@@ -740,7 +740,7 @@ test_input_discard_never_reads_past_what_is_held(void) {
 static void
 test_input_discard_is_bounded(void) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     g_read_available = 200000;
@@ -771,7 +771,7 @@ test_input_discard_is_bounded(void) {
 static void
 test_held_reads_count_availability_once_per_run(void) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     int16_t frame = 0;
@@ -853,7 +853,7 @@ test_enumeration_never_cuts_a_name(void) {
 static void
 test_input_counts_overflows(void) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     uint64_t n = 99U;
@@ -925,7 +925,7 @@ test_exact_device_never_lands_on_another(void) {
     const PaDeviceInfo input = {2, "Receiver Monitor", 0, 2, 0, 0.01, 0.01, 0.1, 0.1, 48000.0};
     g_devices[1] = input;
     g_device_count = 2;
-    dsd_audio_params params = {48000, 2, 16, "Receiver", "test", 0, 1};
+    dsd_audio_params params = {48000, 2, 16, "Receiver", "test", 0, 1, 0};
     assert(dsd_audio_open_input(&params) == NULL);
     params.exact_device = 0;
     dsd_audio_stream* in = dsd_audio_open_input(&params);
@@ -972,7 +972,7 @@ test_exact_device_without_a_name_opens_the_default(void) {
     g_devices[2].name = "Other Receiver";
     g_device_count = 3;
     g_default_input = 2;
-    dsd_audio_params params = {48000, 2, 16, NULL, "test", 0, 1};
+    dsd_audio_params params = {48000, 2, 16, NULL, "test", 0, 1, 0};
     for (int empty = 0; empty < 2; empty++) {
         params.device = empty ? "" : NULL;
         g_opened_input = paNoDevice;

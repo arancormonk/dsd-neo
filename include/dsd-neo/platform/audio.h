@@ -50,10 +50,6 @@ typedef struct dsd_audio_params {
     const char* device;   /* Device name/identifier, or NULL for default */
     const char* app_name; /* Application name for audio server (optional) */
     int async_output;     /* nonzero enables low-latency async output with overrun drops */
-    /* Output only: nonzero plays from the first block written on, for a writer that runs ahead of real time and can then
-       write nothing for long. PulseAudio otherwise holds what is written until 60 ms are there; the other backends
-       ignore it. */
-    int start_at_once;
     /* Input only (issue #947): nonzero opens exactly the device named, or with none named the system default input as
        it is at the open, and never another. For an input that reopens its device itself, such as a fixed live input.
        Every output open, on every backend, ignores it.
@@ -80,6 +76,10 @@ typedef struct dsd_audio_params {
        - AAudio (which follows the route Android chooses) and the null backend cannot honour it: an input open asking
          for it fails there. The null backend also refuses an input of any device name but its one device's, "null". */
     int exact_device;
+    /* Output only: nonzero plays from the first block written on, for a writer that runs ahead of real time and can then
+       write nothing for long. PulseAudio otherwise holds what is written until 60 ms are there; the other backends
+       ignore it. */
+    int start_at_once;
 } dsd_audio_params;
 
 /** Android output device ID while an AAudio output is open; 0 while idle,
