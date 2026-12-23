@@ -6417,6 +6417,32 @@ engine_run_session_enter_outputs(dsd_opts* opts) {
     dsd_event_log_session_reset();
 }
 
+/* The end of a run that decoded, before its cleanup: its last calls committed and published, what a playback left in
+   the sound device heard, and the frontends stopped. */
+static void
+engine_end_decoding(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks,
+                    const dsd_engine_run_started* lifecycle_started) {
+    const int playback_ran_out = opts->playfiles == 1 && dsd_exitflag_load() != 1;
+    /* The session's last calls are committed and published while the frontends are still attached, so a frontend that
+       records them (the control API's event subscribers) gets the final transmission too. A frontend with no stop hook
+       (Android passes only start) still gets the final publish: its history tap reads the last published rings after
+       the stop, and so does one an embedder attached with no start hook at all. The exit flag is set before that
+       publish: the published position feed's clock sample (app-control's position view, issue #800) takes it as the
+       run's end, so publishing first would leave a stopped run reading as running (ENGINE_LIFECYCLE_FINALIZE pins the
+       order). */
+    dsd_exitflag_store(1);
+    dsd_engine_finalize_calls(opts, state);
+    dsd_telemetry_publish_both_and_redraw(opts, state);
+    if (playback_ran_out) {
+        /* The files ended on their own: what the device still holds is heard, the end alert included, before the close
+           would cut it (issue #1093). A Stop cuts it, as it always has. */
+        dsd_drain_audio_output(opts);
+    }
+    if (lifecycle_started->hook_started && hooks && hooks->stop) {
+        hooks->stop(opts, state, hooks->context);
+    }
+}
+
 static int
 engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks) {
     engine_run_session_reset(state);
@@ -6488,19 +6514,7 @@ ENGINE_OUT:
     /* The run leaves its carrier: nothing it decoded says the receiver is on a two-slot carrier any more. */
     state->tdma_carrier = 0U;
     if (lifecycle_started.decoding) {
-        /* The session's last calls are committed and published while the frontends are still attached, so a
-           frontend that records them (the control API's event subscribers) gets the final transmission too. A
-           frontend with no stop hook (Android passes only start) still gets the final publish: its history tap reads
-           the last published rings after the stop, and so does one an embedder attached with no start hook at all.
-           The exit flag is set before that publish: the published position feed's clock sample (app-control's
-           position view, issue #800) takes it as the run's end, so publishing first would leave a stopped run reading
-           as running (ENGINE_LIFECYCLE_FINALIZE pins the order). */
-        dsd_exitflag_store(1);
-        dsd_engine_finalize_calls(opts, state);
-        dsd_telemetry_publish_both_and_redraw(opts, state);
-        if (lifecycle_started.hook_started && hooks && hooks->stop) {
-            hooks->stop(opts, state, hooks->context);
-        }
+        engine_end_decoding(opts, state, hooks, &lifecycle_started);
     }
     engine_cleanup(opts, state, dsd_input_processing_started());
     /* The watchdog has stopped: what this session published and noted goes with it. */

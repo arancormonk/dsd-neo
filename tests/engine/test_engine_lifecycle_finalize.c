@@ -18,6 +18,9 @@
  * The final publish happens with the exit flag already set: the published position feed's clock sample reads the run
  * as stopped from that publish on (issue #800), even for a run that ended on its own with the flag clear, and also for
  * a run with no lifecycle hooks whose embedder attached the telemetry itself.
+ *
+ * A playback that ended on its own hears its output out, the end alert included, after that publish and before the
+ * stop hook and the close; a stopped one does not wait (issue #1093).
  */
 
 #include <assert.h>
@@ -31,16 +34,20 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/engine/engine.h>
+#include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/runtime/call_alert.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/signal_search_hooks.h>
 #include <dsd-neo/runtime/telemetry.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "test_support.h"
 
 static uint64_t g_push_at_start = 0U;
 static int g_started = 0;
@@ -231,6 +238,117 @@ test_final_publish_without_start_hook(void) {
     session_close(&s);
 }
 
+#if defined(DSD_TEST_AUDIO_END_WRAP)
+/* The end of a playback in order: A the end alert, P the final publish, D the drain, S the stop hook, C the close. */
+static char g_end[32];
+static int g_stop_in_the_call;
+
+static void
+end_note(char c) {
+    const size_t n = strlen(g_end);
+    if (n + 1U < sizeof g_end) {
+        g_end[n] = c;
+        g_end[n + 1U] = '\0';
+    }
+}
+
+void __wrap_beeper(dsd_opts* opts, dsd_state* state, int lr, int id, int len);
+void __wrap_dsd_drain_audio_output(dsd_opts* opts);
+void __real_closeAudioOutput(dsd_opts* opts);
+void __wrap_closeAudioOutput(dsd_opts* opts);
+
+void
+__wrap_beeper(dsd_opts* opts, dsd_state* state, int lr, int id, int len) {
+    (void)opts;
+    (void)state;
+    (void)lr;
+    (void)id;
+    (void)len;
+    end_note('A');
+}
+
+void
+__wrap_dsd_drain_audio_output(dsd_opts* opts) {
+    (void)opts;
+    end_note('D');
+}
+
+void
+__wrap_closeAudioOutput(dsd_opts* opts) {
+    end_note('C');
+    __real_closeAudioOutput(opts);
+}
+
+static void
+end_publish(const dsd_state* state) {
+    dsd_call_snapshot call;
+    if (dsd_exitflag_load() == 1) {
+        end_note('P');
+    } else if (g_stop_in_the_call && dsd_call_state_get(state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE) {
+        dsd_exitflag_store(1);
+    }
+}
+
+static int
+end_start(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    (void)state;
+    (void)context;
+    return 0;
+}
+
+static void
+end_stop(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    (void)state;
+    (void)context;
+    end_note('S');
+}
+
+static void
+test_playback_end_is_heard(void) {
+    static const char k_json[] =
+        "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\",\"encrypted\":false,"
+        "\"frames\":[{\"hex\":\"3ABF032D9ADEE4CB50\"},{\"hex\":\"3ABF032D9ADEE4CB50\"}]}";
+    char dir[DSD_TEST_PATH_MAX];
+    char path[DSD_TEST_PATH_MAX * 2];
+    assert(dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_playback_end") != NULL);
+    assert(dsd_test_path_join(path, sizeof path, dir, "a.mbe") == 0);
+    FILE* f = dsd_fopen_private(path, "wb");
+    assert(f != NULL);
+    assert(fputs(k_json, f) >= 0);
+    assert(fclose(f) == 0);
+    for (int stopped = 0; stopped <= 1; stopped++) {
+        session s = session_open();
+        s.opts->playfiles = 1;
+        s.opts->call_alert = 1;
+        s.opts->call_alert_events = DSD_CALL_ALERT_EVENT_VOICE_END;
+        char* argv[2] = {"dsd-neo", path};
+        s.state->cli_argc_effective = 2;
+        s.state->cli_argv = argv;
+        s.state->optind = 1;
+        g_end[0] = '\0';
+        g_stop_in_the_call = stopped;
+        dsd_telemetry_hooks_set((dsd_telemetry_hooks){.publish_snapshot = end_publish});
+        const dsd_engine_lifecycle_hooks hooks = {.start = end_start, .stop = end_stop};
+        (void)dsd_engine_run_with_lifecycle(s.opts, s.state, &hooks);
+        dsd_telemetry_hooks_set((dsd_telemetry_hooks){0});
+        /* A stopped file publishes its own end too, the flag set already. */
+        const char* const want = stopped ? "PAPSC" : "APDSC";
+        if (strcmp(g_end, want) != 0) {
+            DSD_FPRINTF(stderr, "playback end (stopped %d): got %s want %s\n", stopped, g_end, want);
+            abort();
+        }
+        dsd_exitflag_store(0);
+        s.state->cli_argv = NULL; /* freeState() wipes and frees the arguments it holds; these are the test's */
+        s.state->cli_argc_effective = 0;
+        session_close(&s);
+    }
+    (void)remove(path);
+    (void)dsd_test_rmdir(dir);
+}
+#endif
+
 int
 main(void) {
     dsd_telemetry_hooks_set((dsd_telemetry_hooks){.publish_snapshot = count_publish});
@@ -242,6 +360,9 @@ main(void) {
     dsd_telemetry_hooks_set((dsd_telemetry_hooks){0});
     test_final_publish_without_start_hook();
     dsd_telemetry_hooks_set((dsd_telemetry_hooks){0});
+#if defined(DSD_TEST_AUDIO_END_WRAP)
+    test_playback_end_is_heard();
+#endif
     printf("engine lifecycle finalize test passed\n");
     return 0;
 }
