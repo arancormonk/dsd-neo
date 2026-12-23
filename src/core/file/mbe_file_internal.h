@@ -172,10 +172,11 @@ typedef struct {
 typedef struct {
     dsd_mbe_play_ready_fn ready; /**< NULL when there is none, or once it answered DSD_MBE_PLAY_PROCEED */
     void* context;
-    uint64_t published_ms; /**< when the last publication went out, with @c published */
-    uint64_t pace_due_ns;  /**< when the frames played so far end in real time, with @c paced */
-    uint8_t published;     /**< the file playing has been published */
-    uint8_t paced;         /**< the pacer's clock runs */
+    uint64_t published_ms;  /**< when the last publication went out, with @c published */
+    uint64_t pace_due_ns;   /**< when the frames played so far end in real time, with @c paced */
+    uint64_t device_frames; /**< what the sound device had been given when the last frame had played */
+    uint8_t published;      /**< the file playing has been published */
+    uint8_t paced;          /**< the pacer's clock runs */
 } dsd_mbe_playlist;
 
 /**
@@ -190,8 +191,8 @@ void dsd_mbe_playlist_begin_file(dsd_mbe_playlist* list);
 /**
  * One frame of the committed file played, its call published to the call state. In order: slot 0's receive verdict is
  * refreshed while a frontend listens, the frontends' commands run (opts->playfiles == 1 only), the snapshots are
- * published when due, and a run on a sound device, or one muted on another output but -o null, waits while it is ahead
- * of real time. Nothing without a @p list (a reader called directly).
+ * published when due, and a frame that was not heard, on a sound device or muted on another output but -o null, waits
+ * while the playlist is ahead of real time. Nothing without a @p list (a reader called directly).
  */
 void dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state);
 
@@ -206,7 +207,8 @@ int dsd_mbe_playlist_publish_due(const dsd_mbe_playlist* list, uint64_t now_ms);
  *  playlist fell behind. */
 void dsd_mbe_playlist_pace_add(dsd_mbe_playlist* list, uint64_t now_ns);
 
-/** How long the playlist is to wait at @p now_ns: what it is ahead of real time beyond its lead (200 ms). */
+/** How long the playlist is to wait at @p now_ns after a frame that was not heard: what it is ahead of real time beyond
+ *  its lead (75 ms). */
 uint64_t dsd_mbe_playlist_pace_wait_ns(const dsd_mbe_playlist* list, uint64_t now_ns);
 
 /** Who plays an SDRTrunk export. */

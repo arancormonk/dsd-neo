@@ -128,8 +128,13 @@ test_device_failures_reported_once(void) {
     assert(g_audio_write_calls == 0);
 
     /* A healthy stream: written, nothing logged. */
+    assert(dsd_audio_sink_device_frames(DSD_AUDIO_SINK_DIGITAL) == 0U);
     assert(dsd_audio_sink_write_device(DSD_AUDIO_SINK_DIGITAL, stream_a, samples, 4) == 4);
     assert(g_audio_write_calls == 1);
+    /* What a stream took is counted for it alone (issue #1093). */
+    assert(dsd_audio_sink_device_frames(DSD_AUDIO_SINK_DIGITAL) == 4U);
+    assert(dsd_audio_sink_device_frames(DSD_AUDIO_SINK_RAW) == 0U);
+    assert(dsd_audio_sink_device_frames(DSD_AUDIO_SINK_DEVICE_COUNT) == 0U);
     assert(g_warn_lines + g_info_lines + g_error_lines == 0);
 
     /* The device fails: one warning with the backend's reason, however many writes fail meanwhile. */
@@ -139,6 +144,7 @@ test_device_failures_reported_once(void) {
         assert(dsd_audio_sink_write_device(DSD_AUDIO_SINK_DIGITAL, stream_a, samples, 4) == -1);
         g_now_ms += 20U;
     }
+    assert(dsd_audio_sink_device_frames(DSD_AUDIO_SINK_DIGITAL) == 4U); /* a failed write is not */
     assert(g_warn_lines == 1);
     assert(strstr(g_last_line, "digital device") != NULL);
     assert(strstr(g_last_line, "Connection terminated") != NULL);

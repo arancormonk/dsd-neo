@@ -12,11 +12,12 @@
 extern "C" {
 #endif
 
-/* Test seam (issue #1093); not part of any public header. The clock a playlist publishes and paces by, and its sleep:
-   NULL (the default) for the real ones. */
+/* Test seam (issue #1093); not part of any public header. The clock a playlist publishes and paces by, its sleep, and what
+   the sound device has been given (dsd_audio_sink_device_frames()): NULL (the default) for the real ones. */
 typedef struct {
     uint64_t (*now_ns)(void);
     void (*sleep_ns)(uint64_t ns);
+    uint64_t (*device_frames)(void);
 } dsd_mbe_playlist_test_clock;
 
 void dsd_mbe_playlist_test_set_clock(dsd_mbe_playlist_test_clock clock);

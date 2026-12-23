@@ -2760,8 +2760,9 @@ suite runs under this compiler.
   imported names are staged and the start alert sounds before the first frame; any other file is synced as before,
   before its first member and after its last. It marks media for DMR only, the one protocol whose call with no party is
   shown by its media. The pacer (`dsd_mbe_playlist_pace_add()`, `_pace_wait_ns()`) has one clock for the list and holds
-  it to 200 ms ahead of real time, more than a sound device buffers, so what is heard is paced by the device's writes and
-  the pacer only holds back frames that write nothing. It runs for a sound device, its stream open or not, and for a run
+  a frame that is not heard to 75 ms ahead of real time. One the device took (`dsd_audio_sink_device_frames()` moved)
+  never waits: the device's blocking writes pace it, and it can refill the buffer a silent stretch emptied. With the
+  125 ms a device buffers, the list runs about 200 ms ahead at most. It runs for a sound device, its stream open or not, and for a run
   muted on stdout or UDP; never for `-o null`, nor for a sound device in a build with the null backend. A playback's stream
   starts with its first block (`dsd_audio_params::start_at_once`), so a file of a frame or two is not held in PulseAudio's
   60 ms cushion behind a silent file after it. The engine drains the sound device

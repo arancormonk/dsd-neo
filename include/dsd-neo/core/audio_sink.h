@@ -50,6 +50,13 @@ typedef enum {
 int dsd_audio_sink_write_device(dsd_audio_sink_device which, dsd_audio_stream* stream, const int16_t* samples,
                                 size_t frames);
 
+/**
+ * @brief How many frames dsd_audio_sink_write_device() has got a local device stream to take since the process started.
+ *
+ * Only its changes mean anything: whether something was heard since the last look. Decoder thread, as the writes are.
+ */
+uint64_t dsd_audio_sink_device_frames(dsd_audio_sink_device which);
+
 /** @brief Forget what was reported for the device streams: closeAudioOutput() closed them. */
 void dsd_audio_sink_device_reset(void);
 
