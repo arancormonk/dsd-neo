@@ -1688,7 +1688,7 @@ nxdn_policy_tune_allowed(const dsd_opts* opts, const dsd_state* state, uint32_t 
     if (is_private_call) {
         rc = dsd_tg_policy_evaluate_private_call(opts, state, source, target, 0, data_call, &decision);
     } else if (allow_source_fallback) {
-        // A target with no row is judged by its source's row; the target's final blocks and Hold still apply.
+        // The source's own row can rank or refuse a call whose target has no row; it never admits one.
         rc = dsd_tg_policy_evaluate_group_source_fallback(opts, state, target, source, 0, data_call, &decision);
     } else {
         rc = dsd_tg_policy_evaluate_group_call(opts, state, target, source, 0, data_call, &decision);
@@ -2036,9 +2036,8 @@ nxdn_held_policy_source(const dsd_nxdn_call_identity* cur) {
 }
 
 /* Whether the held call is of the Hold, by its own parties (dsd_tg_policy_hold_matches()): a Type-C private call by
- * either party, any other call by its target; a Type-D call by its target alone (its source comes from INFO3). Not by
- * the Type-C source fallback: the audio gate judges a call by its parties, so a takeover for a call matched only by
- * its source's row would land on a call the gate mutes. */
+ * either party, any other call by its target; a Type-D call by its target alone (its source comes from INFO3). The
+ * audio gate judges the call the same way. */
 static int
 nxdn_held_call_matches_hold(const dsd_state* state, const dsd_nxdn_call_identity* cur) {
     if (cur->type_d) {

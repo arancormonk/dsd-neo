@@ -4620,12 +4620,161 @@ test_hold_matches_rule(void) {
     return rc;
 }
 
+/* The NXDN Type-C source fallback's decision for radio 1001 calling talkgroup 2002, and the plain group decision. */
+static dsd_tg_policy_decision
+eval_type_c(const dsd_opts* opts, const dsd_state* st, dsd_tg_policy_decision* plain) {
+    dsd_tg_policy_decision d;
+    (void)dsd_tg_policy_evaluate_group_call(opts, st, 2002U, 1001U, 0, 0, plain);
+    (void)dsd_tg_policy_evaluate_group_source_fallback(opts, st, 2002U, 1001U, 0, 0, &d);
+    return d;
+}
+
+static int
+add_ranked_row(dsd_state* st, uint32_t id, const char* mode, int priority, uint8_t source) {
+    dsd_tg_policy_entry e;
+    init_entry(&e, id, mode, "Radio", source);
+    e.priority = priority;
+    e.preempt = 1U;
+    e.audio = e.record = e.stream = 0U;
+    return dsd_tg_policy_append_exact(st, &e);
+}
+
+/* A Type-C group call to a talkgroup with no row (issue #1008): the calling radio's exact row gives its priority and
+   preemption, or refuses it (mode B/DE); it never admits, matches the Hold or decides media. */
+static int
+test_type_c_source_row_ranks_or_refuses(const dsd_opts* opts, dsd_state* st) {
+    int rc = 0;
+    dsd_tg_policy_decision plain;
+    rc |= expect_true("type-c radio row", add_ranked_row(st, 1001U, "A", 40, DSD_TG_POLICY_SOURCE_IMPORTED) == 0);
+    dsd_tg_policy_decision d = eval_type_c(opts, st, &plain);
+    rc |= expect_true("type-c radio row ranks the call", d.priority == 40 && d.preempt_requested == 1);
+    rc |= expect_true("type-c radio row leaves media and labels to the talkgroup",
+                      d.tune_allowed && d.audio_allowed && d.record_allowed && d.stream_allowed && d.block_reasons == 0U
+                          && d.match == DSD_TG_POLICY_MATCH_NONE && d.mode[0] == '\0' && d.name[0] == '\0');
+    d.priority = plain.priority;
+    d.preempt_requested = plain.preempt_requested;
+    rc |= expect_true("type-c radio row changes nothing else", decisions_equal(&d, &plain));
+
+    dsd_opts* listed = (dsd_opts*)calloc(1, sizeof(*listed));
+    if (!listed) {
+        return 1;
+    }
+    listed->trunk_tune_group_calls = 1;
+    listed->trunk_use_allow_list = 1;
+    d = eval_type_c(listed, st, &plain);
+    rc |= expect_true("type-c radio row admits nothing under -W",
+                      !d.tune_allowed && d.audio_allowed == plain.audio_allowed
+                          && d.block_reasons == (uint32_t)DSD_TG_POLICY_BLOCK_ALLOWLIST);
+    listed->trunk_use_allow_list = 0;
+    listed->record_unknown_only = 1;
+    d = eval_type_c(listed, st, &plain);
+    rc |= expect_true("type-c radio row does not make the talkgroup known", d.tune_allowed && d.record_allowed);
+    free(listed);
+
+    st->tg_hold = 1001U;
+    d = eval_type_c(opts, st, &plain);
+    rc |= expect_true("type-c hold on the radio does not match its group call",
+                      !d.tg_hold_match && !d.tune_allowed && !d.audio_allowed
+                          && d.block_reasons == (uint32_t)DSD_TG_POLICY_BLOCK_HOLD);
+    st->tg_hold = 0U;
+
+    static const char* const blocking[] = {"B", "DE"};
+    for (size_t i = 0; i < 2; i++) {
+        rc |= expect_true("type-c list cleared", dsd_tg_policy_clear(st) == 0);
+        rc |= expect_true("type-c blocking row",
+                          add_ranked_row(st, 1001U, blocking[i], 100, DSD_TG_POLICY_SOURCE_IMPORTED) == 0);
+        d = eval_type_c(opts, st, &plain);
+        rc |=
+            expect_true("type-c blocking row refuses the call",
+                        !d.tune_allowed && !d.tg_tune_allowed && d.block_reasons == (uint32_t)DSD_TG_POLICY_BLOCK_MODE);
+        rc |= expect_true("type-c blocking row leaves media to the talkgroup",
+                          d.audio_allowed && d.record_allowed && d.stream_allowed);
+        rc |= expect_true("type-c blocking row ranks nothing", d.priority == 0 && d.preempt_requested == 0);
+        rc |= expect_true("type-c blocking row is no radio-list block", !dsd_tg_policy_decision_only_radio_blocks(&d));
+    }
+
+    rc |= expect_true("type-c talkgroup row", add_exact_row(st, 2002U, "A", "Group") == 0);
+    d = eval_type_c(opts, st, &plain);
+    rc |= expect_true("type-c talkgroup's own row decides alone", d.tune_allowed && decisions_equal(&d, &plain));
+    return rc;
+}
+
+/* Rows for talkgroups, and radio aliases, say nothing about the calling radio (issue #1008). */
+static int
+test_type_c_source_ignores_other_rows(const dsd_opts* opts, dsd_state* st) {
+    int rc = 0;
+    static const char* const names[] = {"a range", "a digit pattern", "an imported alias", "a learned alias"};
+    for (int kind = 0; kind < 4; kind++) {
+        rc |= expect_true("type-c list cleared", dsd_tg_policy_clear(st) == 0);
+        int added = -1;
+        switch (kind) {
+            case 0: added = add_range_row(st, 1000U, 1999U, "B", "Range"); break;
+            case 1: added = add_pattern_row(st, "10xx", "B", "Pattern"); break;
+            case 2: added = add_ranked_row(st, 1001U, "D", 90, DSD_TG_POLICY_SOURCE_IMPORTED); break;
+            default: added = add_ranked_row(st, 1001U, "D", 90, DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS); break;
+        }
+        rc |= expect_true("type-c other row", added == 0);
+        dsd_tg_policy_decision plain;
+        const dsd_tg_policy_decision d = eval_type_c(opts, st, &plain);
+        if (!d.tune_allowed || !decisions_equal(&d, &plain)) {
+            DSD_FPRINTF(stderr, "FAIL: type-c radio judged by %s\n", names[kind]);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* The final blocks are talkgroups': the called one's stand, one that shares the radio's number does not (issue #1008). */
+static int
+test_type_c_source_ledgers(const dsd_opts* opts, dsd_state* st) {
+    int rc = 0;
+    rc |= expect_true("type-c list cleared", dsd_tg_policy_clear(st) == 0);
+    rc |= expect_true("type-c radio row", add_exact_row(st, 1001U, "A", "Radio") == 0);
+    for (int called = 0; called < 2; called++) {
+        const uint32_t id = called ? 2002U : 1001U;
+        dsd_tg_policy_decision plain;
+        dsd_tg_policy_decision d;
+        rc |= expect_true("type-c avoid", dsd_tg_policy_session_avoid_add(st, id) == 0);
+        d = eval_type_c(opts, st, &plain);
+        rc |= expect_true("type-c session avoid is the called talkgroup's", d.tune_allowed == !called);
+        dsd_tg_policy_session_avoid_clear(st);
+        rc |= expect_true("type-c skip", dsd_tg_policy_call_skip_arm(st, id, 0U, 0, dsd_decode_now_mono_s()) == 0);
+        d = eval_type_c(opts, st, &plain);
+        rc |= expect_true("type-c call skip is the called talkgroup's", d.tune_allowed == !called);
+        dsd_tg_policy_call_skip_clear(st);
+        (void)dsd_enc_lockout_note(st, id, 1, 0x84, 4);
+        d = eval_type_c(opts, st, &plain);
+        rc |= expect_true("type-c encryption lockout is the called talkgroup's", d.tune_allowed == !called);
+        dsd_enc_lockout_clear_all(st);
+    }
+    return rc;
+}
+
+static int
+test_type_c_source_fallback(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
+    if (!opts || !st) {
+        free_test_state(st);
+        free(opts);
+        return 1;
+    }
+    opts->trunk_tune_group_calls = 1;
+    int rc = test_type_c_source_row_ranks_or_refuses(opts, st);
+    rc |= test_type_c_source_ignores_other_rows(opts, st);
+    rc |= test_type_c_source_ledgers(opts, st);
+    free_test_state(st);
+    free(opts);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
     rc |= test_preempt_env_refuses_non_finite();
     rc |= test_learn_exact();
     rc |= test_hold_matches_rule();
+    rc |= test_type_c_source_fallback();
     rc |= test_snapshot_chain_identity();
     rc |= test_captured_selection();
     rc |= test_set_fields_remove_bounds();

@@ -20304,7 +20304,7 @@ target_include_directories(
 target_link_libraries(dsd-neo_test_dmr_preempt PRIVATE dsd-neo_proto_dmr)
 add_test(NAME DMR_PREEMPT COMMAND dsd-neo_test_dmr_preempt)
 
-# NXDN grant policy behavior (allow-list, private source allow-list, group source fallback)
+# NXDN grant policy behavior (allow-list, private source allow-list, a calling radio's row on an unlisted group)
 add_executable(
     dsd-neo_test_nxdn_grant_policy
     protocol/nxdn/test_nxdn_grant_policy.c

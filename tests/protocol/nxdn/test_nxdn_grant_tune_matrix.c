@@ -1161,9 +1161,8 @@ nxdn_run_type_c_hold_private_either_party_case(void) {
         voice_live();
         g_state.tg_hold = 1001U;
         if (caller >= 2) {
-            /* caller 3: the held radio has a row and the group none, so the Type-C source fallback judges the group
-               by the radio's row. The hold takeover still goes by the call's parties, as the audio gate judges the
-               call: a takeover there would land on a call the gate mutes. */
+            /* caller 3: the held radio has a row and the group none. The Hold still goes by the call's parties, as the
+               audio gate judges the call: a takeover there would land on a call the gate mutes. */
             if (caller == 3) {
                 policy_row(1001U, 0, 0);
             }
@@ -1176,6 +1175,113 @@ nxdn_run_type_c_hold_private_either_party_case(void) {
                               caller ? "caller" : "callee", "the held radio's private call takes the receiver");
         }
         g_state.tg_hold = 0U;
+    }
+    return rc;
+}
+
+/* The row of mode @p mode for IDs @p first to @p last, ranking calls at @p priority with preemption. */
+static void
+policy_row_of_mode(uint32_t first, uint32_t last, const char* mode, int priority) {
+    dsd_tg_policy_entry row;
+    if (dsd_tg_policy_make_exact_entry(first, mode, "test", DSD_TG_POLICY_SOURCE_IMPORTED, &row) != 0) {
+        return;
+    }
+    row.priority = priority;
+    row.preempt = 1U;
+    if (last != first) {
+        row.id_end = last;
+        row.kind = DSD_TG_POLICY_ROW_RANGE;
+        (void)dsd_tg_policy_add_range_entry(&g_state, &row);
+        return;
+    }
+    (void)dsd_tg_policy_upsert_exact(&g_state, &row, DSD_TG_POLICY_UPSERT_REPLACE_FIRST);
+}
+
+/* A listed radio's group call to a talkgroup with no row, on the control channel or past a followed call's hangtime
+ * (issue #1008): a Hold on the radio, or the allow list, refuses it, voice or data, and leaves the key in use alone.
+ * The radio's private calls are still followed under both. */
+static int
+nxdn_run_type_c_listed_radio_admits_no_group_case(void) {
+    static const char* const name = "type-c-listed-radio-admits-no-group";
+
+    static const struct {
+        const char* name;
+        uint8_t message_type;
+        int tuned;
+    } calls[] = {{"voice", 0x04U, 0}, {"data", 0x0DU, 0}, {"duplicate-past-hangtime", 0x05U, 1}};
+
+    int rc = 0;
+    for (int allow_list = 0; allow_list < 2; allow_list++) {
+        for (size_t c = 0; c < sizeof(calls) / sizeof(calls[0]); c++) {
+            type_c_fixture();
+            policy_row(1001U, 0, 0);
+            g_opts.trunk_use_allow_list = allow_list;
+            g_state.tg_hold = allow_list ? 0U : 1001U;
+            g_state.R = 1234U;
+            g_state.nxdn_payload_mi = 77U;
+            if (calls[c].tuned) {
+                g_opts.trunk_is_tuned = 1;
+                g_state.trunk_vc_freq[0] = g_state.trunk_vc_freq[1] = type_c_freq(19U);
+            }
+            send_call_assignment(calls[c].message_type, 1U, 1001U, 2002U, 17U);
+            rc |= nxdn_expect(g_tune_count == 0, name, calls[c].name,
+                              allow_list ? "refused by the allow list" : "refused by the Hold");
+            rc |= nxdn_expect(g_opts.trunk_is_tuned == calls[c].tuned, name, calls[c].name, "the receiver stays put");
+            rc |= nxdn_expect(g_state.R == 1234U && g_state.nxdn_payload_mi == 77U, name, calls[c].name,
+                              "the key in use is left alone");
+            if (calls[c].message_type != 0x0DU) {
+                send_call_assignment(calls[c].message_type, 4U, 1001U, 2002U, 17U);
+                rc |= nxdn_expect(g_tune_count == 1 && g_last_tune_freq == type_c_freq(17U), name, calls[c].name,
+                                  "the radio's private call is followed");
+            }
+        }
+    }
+    g_state.tg_hold = 0U;
+    return rc;
+}
+
+/* A radio's own row ranks its group calls to talkgroups with no row, on both sides of a preemption; a range that
+ * covers its number, or a B row, ranks nothing (issue #1008). */
+static int
+nxdn_run_type_c_radio_row_ranks_case(void) {
+    static const char* const name = "type-c-radio-row-ranks";
+
+    static const struct {
+        const char* name;
+        uint32_t first;
+        uint32_t last;
+        const char* mode;
+        int ranks;
+    } rows[] = {{"radio", 1001U, 1001U, "A", 1}, {"range", 1000U, 1999U, "A", 0}, {"blocked", 1001U, 1001U, "B", 0}};
+
+    int rc = 0;
+    double t0 = 7000.0;
+    for (size_t r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
+        /* The held call is the radio's: its row comes after the follow, which a B row would refuse. */
+        type_c_fixture();
+        policy_row(1200U, 60, 1);
+        at_seconds(t0);
+        send_call_assignment(0x04U, 1U, 1001U, 2002U, 16U);
+        rc |= nxdn_expect(g_tune_count == 1, name, rows[r].name, "the radio's call is followed");
+        policy_row_of_mode(rows[r].first, rows[r].last, rows[r].mode, 100);
+        at_seconds(t0 + 1.0);
+        voice_live();
+        send_assignment(0x05U, 1200U, 17U);
+        rc |= nxdn_expect(g_tune_count == (rows[r].ranks ? 1 : 2), name, rows[r].name,
+                          rows[r].ranks ? "its rank protects the held call" : "nothing protects the held call");
+
+        /* The candidate is the radio's. */
+        type_c_fixture();
+        policy_row(1100U, 10, 0);
+        policy_row_of_mode(rows[r].first, rows[r].last, rows[r].mode, 100);
+        at_seconds(t0 + 100.0);
+        send_assignment(0x04U, 1100U, 16U);
+        at_seconds(t0 + 101.0);
+        voice_live();
+        send_call_assignment(0x05U, 1U, 1001U, 2002U, 17U);
+        rc |= nxdn_expect(g_tune_count == (rows[r].ranks ? 2 : 1), name, rows[r].name,
+                          rows[r].ranks ? "its rank takes the receiver" : "nothing ranks the candidate");
+        t0 += 200.0;
     }
     return rc;
 }
@@ -3422,6 +3528,8 @@ main(void) {
     rc |= nxdn_run_type_c_preemption_case();
     rc |= nxdn_run_type_c_hold_private_either_party_case();
     rc |= nxdn_run_type_c_hold_keeps_held_private_call_case();
+    rc |= nxdn_run_type_c_listed_radio_admits_no_group_case();
+    rc |= nxdn_run_type_c_radio_row_ranks_case();
     rc |= nxdn_run_follow_from_control_channel_is_no_takeover_case();
     rc |= nxdn_run_held_call_reconciled_case();
     rc |= nxdn_run_same_carrier_new_call_case();

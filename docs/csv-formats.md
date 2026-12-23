@@ -915,6 +915,13 @@ Important behavior:
   list, even when its source is checked as `0` on a conventional P25 call. The
   [Source ID List CSV](#source-id-list-csv---src-csv-file--trunking-src_csv) can add restrictions by radio for
   group and private calls alike, and its exact `0` row is the one that can restrict such a call.
+- NXDN Type-C: a group call to a talkgroup that no row matches also looks at the exact row of the radio calling. A
+  `B`/`DE` row there keeps the call from being followed, and any other row gives it that row's `priority` and `preempt`.
+  The radio's row does nothing else: it satisfies no `-W` allow list, a Hold on the radio's number does not match its
+  group calls (its private calls do match), and ranges and patterns are talkgroup rows, so they never apply to the
+  radio. NXDN numbers talkgroups and radios separately, so the two can share a number and a row does not say which it
+  means: a `B` row for talkgroup `1001` also refuses radio 1001's calls to unlisted talkgroups. To block or restrict
+  radios alone, use the [Source ID List CSV](#source-id-list-csv---src-csv-file--trunking-src_csv).
 - A talkgroup Hold overrides this list's restrictions for the held talkgroup, not the source ID list's.
 - Android: **Talkgroups** in the live monitor's session menu (⋯) lists configured talkgroups/ranges/patterns plus voice
   talkgroups heard this session that no listed row covers. A pattern row shows its pattern as its ID, after the
