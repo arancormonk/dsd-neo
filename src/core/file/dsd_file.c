@@ -2896,8 +2896,9 @@ typedef struct {
     // SDRTrunk's order (sdrtrunk_json_judge()). is_enc is their call's mark alone.
     // How many voice frames, from the next "hex" on, a mark on one of them still mutes (sdrtrunk_json_mark_group()).
     uint8_t mute_left;
-    // Whether the last frame was muted, so the next one heard starts a fresh speech decoder.
-    uint8_t unheard;
+    // The sdrtrunk_codec of the last frame, or none when it was muted: a frame heard of another starts a fresh speech
+    // decoder.
+    uint8_t heard_codec;
     // ProVoice frames muted for a mark on their message in a call not marked encrypted.
     uint64_t group_muted;
     // "from" and "to" as text, a YSF call's identity (sdrtrunk_json_copy_text()).
@@ -3102,7 +3103,7 @@ sdrtrunk_json_context_init(sdrtrunk_json_context* ctx) {
     ctx->id_unread = 0U;
     ctx->proto_id = DSD_SDRTRUNK_PROTO_NONE;
     ctx->mute_left = 0U;
-    ctx->unheard = 0U;
+    ctx->heard_codec = 0U; /* SDRTRUNK_CODEC_NONE */
     ctx->group_muted = 0U;
     DSD_MEMSET(ctx->source_text, 0, sizeof(ctx->source_text));
     DSD_MEMSET(ctx->target_text, 0, sizeof(ctx->target_text));
@@ -3974,24 +3975,25 @@ sdrtrunk_json_mark_group(sdrtrunk_json_context* ctx) {
 /* A ProVoice or YSF frame @p value (NULL: a lost one, which plays nothing but counts in its message), of @p len
    digits, that no keystream touches. A muted one is not decoded: its bits are noise, and mbelib-neo would predict the
    frames after it from them, or repeat it in place of a damaged one, on every output. The next frame heard starts
-   afresh, as a file's first does. */
+   afresh, as a file's first does; so does the first of another rate in a YSF call, since the two share one speech
+   decoder, whose errors and model of one say nothing of the other. */
 static void
 sdrtrunk_json_decode_unkeyed_hex(dsd_opts* opts, dsd_state* state, sdrtrunk_json_context* ctx, const char* value,
                                  size_t len) {
     if (ctx->is_enc != 0U || ctx->mute_left != 0U) {
         ctx->group_muted += ctx->is_enc == 0U && value != NULL ? 1U : 0U;
         ctx->mute_left = ctx->mute_left != 0U ? (uint8_t)(ctx->mute_left - 1U) : 0U;
-        ctx->unheard = 1U;
+        ctx->heard_codec = (uint8_t)SDRTRUNK_CODEC_NONE;
         return;
     }
     if (value == NULL) {
         return;
     }
-    if (ctx->unheard != 0U) {
-        ctx->unheard = 0U;
+    const sdrtrunk_codec codec = sdrtrunk_json_codec_of(ctx->protocol, len);
+    if (ctx->heard_codec != (uint8_t)codec) {
+        ctx->heard_codec = (uint8_t)codec;
         mbe_file_start_speech(state);
     }
-    const sdrtrunk_codec codec = sdrtrunk_json_codec_of(ctx->protocol, len);
     if (codec == SDRTRUNK_CODEC_IMBE_7100) {
         provoice_str_to_decode(opts, state, value);
         return;

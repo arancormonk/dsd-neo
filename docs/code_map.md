@@ -3135,7 +3135,9 @@ suite runs under this compiler.
   Invariant: a muted frame is not decoded (`sdrtrunk_json_decode_unkeyed_hex()`), so no speech decoder, filter or gain
   state holds anything of it, and the next frame heard starts a fresh speech decoder and high-pass
   (`mbe_file_start_speech()`, as a file's first does); `CORE_SDRTRUNK_PROVOICE_YSF`
-  `test_muted_frames_shape_no_speech` compares the samples. `sdrtrunk_json_publish_unkeyed()` publishes both with
+  `test_muted_frames_shape_no_speech` and `test_speech_restarts_after_a_mute` compare the samples. A YSF call's first
+  frame of another rate starts them afresh too (`heard_codec`), half and full rate sharing one speech decoder
+  (`test_speech_restarts_at_a_rate_change`). `sdrtrunk_json_publish_unkeyed()` publishes both with
   `dsd_call_observation::replay`: ProVoice under its numeric IDs with the service options of a digital group or
   individual call, and `DSD_CALL_REPLAY_PLAYED` keeps the EDACS row builders (`watchdog_event_current_apply_edacs()`,
   `watchdog_event_current_build_event_edacs()`) from writing a site, an LCN or an AFS the file does not name; YSF

@@ -15,6 +15,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/voice_chain.h>
 #include <dsd-neo/fec/block_codes.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -26,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "core/audio/voice_chain_internal.h"
 #include "core/file/mbe_file_internal.h"
 #include "core/file/sdrtrunk_test_support.h"
 #include "dsd-neo/core/opts_fwd.h"
@@ -339,13 +341,14 @@ typedef enum { OUT_SPEAKER = 0, OUT_STATIC_WAV, OUT_CALL_WAV, OUT_MBE, OUT_COUNT
 
 static const char* const k_output_names[OUT_COUNT] = {"speaker", "-w", "-P", "-d"};
 
-enum { CAPTURE_FILES = 16, CAPTURE_KEPT = 16, CAPTURE_RECORD = 13 };
+enum { CAPTURE_FILES = 16, CAPTURE_KEPT = 16, CAPTURE_RECORD = 13, TAIL_FRAMES = 8 };
 
 typedef struct {
     const char* dir;
     int frames;
-    uint32_t sum; /* of every byte of audio, or of capture_sum()'s files, so two runs' content compares */
-    int files;    /* capture files read, each with a sum of its own */
+    uint32_t sum;  /* of every byte of audio, or of capture_sum()'s files, so two runs' content compares */
+    uint32_t tail; /* of the last TAIL_FRAMES frames of audio alone */
+    int files;     /* capture files read, each with a sum of its own */
     uint32_t file_sums[CAPTURE_FILES];
     unsigned char kept[CAPTURE_KEPT][CAPTURE_RECORD]; /* the records of the file read last, in its order */
 } capture_total;
@@ -411,20 +414,67 @@ read_captures(const char* dir, capture_total* total) {
     total->sum = sum_bytes(2166136261U, total->file_sums, (size_t)total->files * sizeof total->file_sums[0]);
 }
 
+/* The sum of @p n bytes of audio's last TAIL_FRAMES frames of @p frame_bytes each. */
+static uint32_t
+sum_tail(const void* audio, size_t n, size_t frame_bytes) {
+    const size_t tail = TAIL_FRAMES * frame_bytes;
+    const size_t from = n > tail ? n - tail : 0U;
+    return sum_bytes(2166136261U, (const unsigned char*)audio + from, n - from);
+}
+
+/* Set while a test compares one run's last frames with another's: a fixed gain in place of the one the run learned from
+   the frames before, the same noise in every frame, and the digital high-pass on. What still differs is the speech
+   decoder's memory and the filter's. */
+static int g_steady;
+
+static void
+steady_noise(void* ctx, int slot, const float* frame, const dsd_voice_frame_info* info) {
+    (void)ctx;
+    (void)slot;
+    (void)frame;
+    (void)info;
+    mbe_setThreadRngSeed(1U); /* for the next frame's synthesis */
+}
+
 /* Settings a run plays with: none of them may change a ProVoice or YSF call. */
-typedef enum { KEYS_NONE = 0, KEYS_FORCED_RC4, KEYS_FORCED_AES, KEYS_BASIC_PRIVACY, KEYS_COUNT } key_setup;
+typedef enum {
+    KEYS_NONE = 0,
+    KEYS_LOADED,     /* a key list, whose entries only a recording's metadata picks */
+    KEYS_FORCED_RC4, /* and --dmr-force-algid */
+    KEYS_FORCED_AES,
+    KEYS_BASIC_PRIVACY,
+    KEYS_COUNT
+} key_setup;
+
+/* The key ID the loaded list and the marked frames share. */
+#define K_KEY_ID "3"
 
 static void
 load_keys(dsd_state* state, key_setup keys) {
     if (keys == KEYS_NONE) {
         return;
     }
+    /* The list, not the active key, which the reader clears as a file starts: each entry a scalar key (RC4, DES) and with
+       the three offsets after it an AES key, at the frames' key ID and at the call's talkgroup, where a forced algorithm
+       looks. */
+    static const int k_segment[4] = {0x000, 0x101, 0x201, 0x301};
+    static const int k_ids[2] = {3, 1234};
     state->keyloader = 1;
-    state->R = 0x1234567890ULL;
-    state->scalar_key_present[0] = 1;
-    state->K = 42ULL;
-    state->M = keys == KEYS_FORCED_RC4 ? 0x21 : keys == KEYS_FORCED_AES ? 0x25 : 1;
-    state->payload_mi = 0x12345678ULL;
+    for (size_t k = 0; k < 2U; k++) {
+        for (size_t s = 0; s < 4U; s++) {
+            const int index = k_ids[k] + k_segment[s];
+            state->rkey_array[index] = 0xA1A2A3A4A5ULL + (0x0101010101ULL * s);
+            state->rkey_array_loaded[index] = 1U;
+        }
+    }
+    if (keys == KEYS_FORCED_RC4) {
+        state->M = 0x21;
+    } else if (keys == KEYS_FORCED_AES) {
+        state->M = 0x25;
+    } else if (keys == KEYS_BASIC_PRIVACY) {
+        state->K = 42ULL;
+        state->M = 1;
+    }
 }
 
 /* @p json played with only @p out on: the 20 ms frames it took and their sum. Each run is a file of its own. */
@@ -435,6 +485,12 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
     capture_total total;
     DSD_MEMSET(&total, 0, sizeof total);
     load_keys(r.state, keys);
+    if (g_steady) {
+        r.opts->audio_gain = 1.0f;
+        r.opts->audio_gainR = 1.0f;
+        r.opts->use_hpf_d = 1;
+        dsd_voice_chain_set_observer_for_test(steady_noise, NULL);
+    }
     char path[DSD_TEST_PATH_MAX * 2];
     (void)dsd_test_path_join(path, sizeof path, r.dir, out == OUT_SPEAKER ? "speaker.raw" : "voice.wav");
     int fd = -1;
@@ -460,6 +516,7 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
         r.opts->wav_out_f = sf_open(path, SFM_WRITE, &info);
     }
     rig_play(&r, json);
+    dsd_voice_chain_set_observer_for_test(NULL, NULL);
     if (outcome != NULL) {
         *outcome = r.result.outcome;
     }
@@ -475,6 +532,7 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
         (void)remove(path);
         total.frames = (int)(n / (160U * sizeof(short)));
         total.sum = sum_bytes(2166136261U, bytes, n);
+        total.tail = sum_tail(bytes, n, 160U * sizeof(short));
     } else if (out == OUT_MBE) {
         read_captures(r.dir, &total);
     } else {
@@ -487,6 +545,7 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
         const sf_count_t n = f != NULL ? sf_read_short(f, pcm, (sf_count_t)(sizeof pcm / sizeof pcm[0])) : 0;
         total.frames = info.channels > 0 ? (int)(n / info.channels / 160) : 0;
         total.sum = sum_bytes(2166136261U, pcm, (size_t)n * sizeof(short));
+        total.tail = sum_tail(pcm, (size_t)n * sizeof(short), 160U * (size_t)info.channels * sizeof(short));
         if (f != NULL) {
             (void)sf_close(f);
         }
@@ -501,6 +560,12 @@ typedef struct {
     const char* json;
     int frames; /* the frames that reach each output */
 } mute_case;
+
+/* A frame with the metadata of an encrypted one whose key is loaded, and the rest of its message with a clear one. */
+#define K_KEYED(alg, digits)                                                                                           \
+    "{\"encryption_algorithm\":" alg ",\"encryption_key_id\":" K_KEY_ID ",\"encryption_mi\":\"" K_PV_MI                \
+    "\",\"time\":1700000000000,\"hex\":\"" digits "\"}"
+#define K_PV_REST K_PV "," K_PV "," K_PV "," K_PV_CLEAR
 
 static const mute_case k_mute_cases[] = {
     {"clear call", K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR "," K_PV_CLEAR "]}", 8},
@@ -524,6 +589,15 @@ static const mute_case k_mute_cases[] = {
      K_PV_HEAD("GROUP", K_PV_TO, "false") "{\"encryption_algorithm\":1,\"hex\":\"" K_PV_FRAME "\"}," K_PV "," K_PV
                                           "," K_PV "," K_PV_CLEAR "]}",
      4},
+    /* A message whose algorithm, key ID and vector a loaded key would decrypt, were it another protocol's. */
+    {"RC4 metadata of a loaded key", K_PV_HEAD("GROUP", K_PV_TO, "false") K_KEYED("33", K_PV_FRAME) "," K_PV_REST "]}",
+     4},
+    {"DES metadata of a loaded key", K_PV_HEAD("GROUP", K_PV_TO, "false") K_KEYED("129", K_PV_FRAME) "," K_PV_REST "]}",
+     4},
+    {"AES metadata of a loaded key", K_PV_HEAD("GROUP", K_PV_TO, "false") K_KEYED("132", K_PV_FRAME) "," K_PV_REST "]}",
+     4},
+    {"YSF with a loaded key's metadata",
+     K_YSF_HEAD("AMBE+2 HALF RATE", "\"to\":\"1234\",") K_VD "," K_KEYED("33", K_VD_FRAME) "," K_VD "]}", 1},
     {"YSF half rate", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_VD "," K_VD "," K_VD "]}", 3},
     {"YSF full rate", K_YSF_HEAD("IMBE FULL RATE", "") K_VW "," K_VW "]}", 2},
     {"YSF of both rates", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_VD "," K_VW "," K_VD "," K_VW "]}", 4},
@@ -551,7 +625,7 @@ test_outputs_take_only_clear_frames(void) {
             rc |= expect_int(tag, outcome, DSD_MBE_FILE_PLAYED);
             DSD_SNPRINTF(tag, sizeof tag, "%s: frames on %s", mc->label, k_output_names[out]);
             rc |= expect_int(tag, plain.frames, mc->frames);
-            for (int keys = KEYS_FORCED_RC4; keys < KEYS_COUNT; keys++) {
+            for (int keys = KEYS_LOADED; keys < KEYS_COUNT; keys++) {
                 const capture_total keyed = play_to(mc->json, (output_kind)out, (key_setup)keys, NULL);
                 DSD_SNPRINTF(tag, sizeof tag, "%s: keys %d change nothing on %s", mc->label, keys, k_output_names[out]);
                 rc |= expect_int(tag, keyed.frames, plain.frames);
@@ -728,6 +802,101 @@ test_muted_frames_shape_no_speech(void) {
     return rc;
 }
 
+/* The last TAIL_FRAMES frames of @p json, after whatever comes before them, are those of @p alone, the same frames in a
+   file of their own (@p same), or are not. */
+static int
+expect_tail(const char* label, const char* json, const char* alone, int same) {
+    int rc = 0;
+    g_steady = 1;
+    for (int out = OUT_SPEAKER; out <= OUT_CALL_WAV; out++) {
+        const capture_total got = play_to(json, (output_kind)out, KEYS_NONE, NULL);
+        const capture_total want = play_to(alone, (output_kind)out, KEYS_NONE, NULL);
+        char tag[160];
+        DSD_SNPRINTF(tag, sizeof tag, "%s, on %s", label, k_output_names[out]);
+        rc |= expect_int(tag, want.frames, TAIL_FRAMES);
+        rc |= expect_int(tag, got.frames > TAIL_FRAMES, 1);
+        rc |= expect_int(tag, got.tail == want.tail, same);
+    }
+    g_steady = 0;
+    return rc;
+}
+
+/* The speech decoder starts afresh at the first frame heard after a muted message in the middle of a call: four clear
+   frames, four marked ones, then a damaged frame and seven more, whose damaged frame is what a new file's is, not the
+   last clear frame again. */
+static int
+test_speech_restarts_after_a_mute(void) {
+    static char json[4096];
+    static char alone[4096];
+    resumed_json(json, sizeof json, 4, 5, 4, 1, TAIL_FRAMES - 1);
+    resumed_json(alone, sizeof alone, 0, 0, 0, 1, TAIL_FRAMES - 1);
+    int rc = expect_tail("damaged frame after a mid-call mute", json, alone, 1);
+    /* With no message muted between, the damaged frame is concealed from the clear ones, as on air. */
+    resumed_json(json, sizeof json, 4, 0, 0, 1, TAIL_FRAMES - 1);
+    rc |= expect_tail("damaged frame in clear speech", json, alone, 0);
+    return rc;
+}
+
+/* The damaged frame of each YSF rate: mbelib-neo conceals it from the frames before it, and many mute those after. */
+#define K_VD_DAMAGED "0123456789ABCDEF01"
+#define K_VW_DAMAGED "0123456789ABCDEF0123456789ABCDEF0123"
+
+/* A YSF call of @p before frames of @p first, then TAIL_FRAMES more: @p lead (NULL: none), and @p rest's in turn. */
+static void
+two_rate_json(char* out, size_t cap, const char* first, int before, const char* lead, const golden_frame* rest,
+              int count) {
+    size_t len = (size_t)DSD_SNPRINTF(out, cap, "%s", K_YSF_HEAD("AMBE+2 HALF RATE", ""));
+    for (int i = 0; i < before + TAIL_FRAMES && len < cap; i++) {
+        const char* hex = i < before ? first : rest[(i - before) % count].hex;
+        if (i == before && lead != NULL) {
+            hex = lead;
+        }
+        len += (size_t)DSD_SNPRINTF(out + len, cap - len, "%s{\"hex\":\"%s\"}", i > 0 ? "," : "", hex);
+    }
+    if (len < cap) {
+        (void)DSD_SNPRINTF(out + len, cap - len, "]}");
+    }
+}
+
+/* Half and full rate share one speech decoder, and a frame of one says nothing of the other's: where a YSF call changes
+   rate the decoder starts afresh, so frames of one rate neither mute nor stand in for the other's after them. */
+static int
+test_speech_restarts_at_a_rate_change(void) {
+    static char json[8192];
+    static char alone[8192];
+
+    static const struct {
+        const char* label;
+        const char* first;
+        const char* lead;
+        const golden_frame* rest;
+        int count;
+        int same;
+    } k_cases[] = {
+        {"full rate after damaged half rate", K_VD_DAMAGED, NULL, k_golden_ysf_vw, GOLDEN_COUNT(k_golden_ysf_vw), 1},
+        {"full rate after clear half rate", K_VD_FRAME, NULL, k_golden_ysf_vw, GOLDEN_COUNT(k_golden_ysf_vw), 1},
+        {"damaged full rate after clear half rate", K_VD_FRAME, K_VW_DAMAGED, k_golden_ysf_vw,
+         GOLDEN_COUNT(k_golden_ysf_vw), 1},
+        {"half rate after damaged full rate", K_VW_DAMAGED, NULL, k_golden_ysf_vd2, GOLDEN_COUNT(k_golden_ysf_vd2), 1},
+        {"half rate after clear full rate", K_VW_FRAME, NULL, k_golden_ysf_vd2, GOLDEN_COUNT(k_golden_ysf_vd2), 1},
+        {"damaged half rate after clear full rate", K_VW_FRAME, K_VD_DAMAGED, k_golden_ysf_vd2,
+         GOLDEN_COUNT(k_golden_ysf_vd2), 1},
+        /* Frames of one rate go on from each other. */
+        {"damaged half rate after clear half rate", K_VD_FRAME, K_VD_DAMAGED, k_golden_ysf_vd2,
+         GOLDEN_COUNT(k_golden_ysf_vd2), 0},
+        {"damaged full rate after clear full rate", K_VW_FRAME, K_VW_DAMAGED, k_golden_ysf_vw,
+         GOLDEN_COUNT(k_golden_ysf_vw), 0},
+    };
+
+    int rc = 0;
+    for (size_t c = 0; c < sizeof k_cases / sizeof k_cases[0]; c++) {
+        two_rate_json(json, sizeof json, k_cases[c].first, 50, k_cases[c].lead, k_cases[c].rest, k_cases[c].count);
+        two_rate_json(alone, sizeof alone, "", 0, k_cases[c].lead, k_cases[c].rest, k_cases[c].count);
+        rc |= expect_tail(k_cases[c].label, json, alone, k_cases[c].same);
+    }
+    return rc;
+}
+
 /* The export of the clear call whole, as SDRTrunk wrote it, 18 vectors included: every frame of it is heard, recorded
    and captured, with the same audio as without the vectors, and nothing is said of muting. */
 static int
@@ -758,6 +927,25 @@ test_clear_call_plays_whole(void) {
         rc |= expect_int(k_output_names[out], got.frames, 168);
         rc |= expect_int(k_output_names[out], got.sum, plain.sum);
         rc |= expect_str("clear call: nothing said", g_last_log, "");
+    }
+    return rc;
+}
+
+/* The keys load_keys() loads outlast the reader's start and are the metadata's: a P25 call marked with each algorithm is
+   withheld without them and heard with them. */
+static int
+test_loaded_keys_are_usable(void) {
+    static const char* const k_algorithms[] = {"170", "129", "132"}; /* RC4, DES, AES-256 */
+    int rc = 0;
+    for (size_t a = 0; a < sizeof k_algorithms / sizeof k_algorithms[0]; a++) {
+        char json[512];
+        DSD_SNPRINTF(json, sizeof json,
+                     "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"to\":\"1234\","
+                     "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":%s,\"encryption_key_id\":" K_KEY_ID
+                     ",\"encryption_mi\":\"" K_PV_MI "\",\"hex\":\"" K_VW_FRAME "\"},{\"hex\":\"" K_VW_FRAME "\"}]}",
+                     k_algorithms[a]);
+        rc |= expect_int("P25 call, no key", play_to(json, OUT_STATIC_WAV, KEYS_NONE, NULL).frames, 0);
+        rc |= expect_int("P25 call, its key loaded", play_to(json, OUT_STATIC_WAV, KEYS_LOADED, NULL).frames, 2);
     }
     return rc;
 }
@@ -1074,7 +1262,7 @@ test_refused_files_change_nothing(void) {
         const char* json;
         int stop;
         dsd_mbe_file_outcome outcome;
-        const char* said;
+        const char* said; /* NULL: nothing (a Stop) */
     } k_cases[] = {
         {"DMR, then ProVoice", K_DMR_RECORD K_PV_RECORD, 0, K_REFUSED},
         {"DMR, then YSF", K_DMR_RECORD "\n" K_YSF_RECORD, 0, K_REFUSED},
@@ -1121,8 +1309,8 @@ test_refused_files_change_nothing(void) {
         {"malformed YSF", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_HEX("87D0") "," K_HEX(K_PV_FRAME) "]}", 0,
          DSD_MBE_FILE_NO_CONTENT, "holds no voice frame this reader plays"},
         {"Stop in a ProVoice file's check", K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR "]}", 1,
-         DSD_MBE_FILE_STOPPED, ""},
-        {"Stop in a YSF file's check", K_YSF_HEAD("IMBE FULL RATE", "") K_VW "]}", 1, DSD_MBE_FILE_STOPPED, ""},
+         DSD_MBE_FILE_STOPPED, NULL},
+        {"Stop in a YSF file's check", K_YSF_HEAD("IMBE FULL RATE", "") K_VW "]}", 1, DSD_MBE_FILE_STOPPED, NULL},
         /* Only the whole name is a protocol's, and dPMR and D-STAR exports are not read. */
         {"a longer ProVoice name", "{\"protocol\":\"EDACS-PROVOICE-IMBE7100X\",\"frames\":[" K_PV "]}", 0,
          DSD_MBE_FILE_NO_CONTENT, "holds no voice frame this reader plays"},
@@ -1154,7 +1342,7 @@ test_refused_files_change_nothing(void) {
         rc |= expect_int(tag, r.result.outcome, k_cases[c].outcome);
         rc |= expect_int(tag, (long long)r.result.frames_played, 0);
         rc |= expect_int(tag, k_cases[c].stop ? g_stop_calls > 0U : 1, 1);
-        rc |= expect_has(tag, g_last_log, k_cases[c].said, 1);
+        rc |= k_cases[c].stop ? expect_str(tag, g_last_log, "") : expect_has(tag, g_last_log, k_cases[c].said, 1);
         rc |= expect_int(tag, g_ready_calls, 0); /* no output was asked to open */
         capture_total total;
         read_captures(r.dir, &total);
@@ -1243,7 +1431,10 @@ main(void) {
     rc |= test_which_vector_mutes();
     rc |= test_vector_mutes_its_own_frames();
     rc |= test_muted_frames_shape_no_speech();
+    rc |= test_speech_restarts_after_a_mute();
+    rc |= test_speech_restarts_at_a_rate_change();
     rc |= test_clear_call_plays_whole();
+    rc |= test_loaded_keys_are_usable();
     rc |= test_keys_name_no_algorithm();
     rc |= test_provoice_identity();
     rc |= test_live_edacs_line_is_unchanged();
