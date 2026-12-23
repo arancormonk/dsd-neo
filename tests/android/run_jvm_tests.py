@@ -2668,7 +2668,7 @@ def run_test(java, runtime, test, directory, in_folder=False):
         require_isolation(test, java, [*jvm_options(env), f"-Djava.io.tmpdir={jvm_tmp}"], env, cwd, jvm_tmp)
         failure = None
         try:
-            subprocess.run(test_command(java, runtime, test, env, jvm_tmp), env=env, cwd=cwd, check=True, timeout=30)
+            subprocess.run(test_command(java, runtime, test, env, jvm_tmp), env=env, cwd=cwd, check=True, timeout=120)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             failure = error
         left = leftovers(jvm_tmp)

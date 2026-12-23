@@ -737,7 +737,9 @@ p25p2_process_facch(dsd_opts* opts, dsd_state* state, int scrambled) {
         dsd_rtl_stream_metrics_hook_p25p2_err_update(slot, 1, 0, 0, 0, 0);
 #endif
         state->p2_is_lcch = 0;
+        state->p2_mac_scrambled = (uint8_t)(scrambled != 0);
         process_FACCH_MAC_PDU(opts, state, facch[slot]);
+        state->p2_mac_scrambled = 0U;
     } else {
         state->p25_p2_rs_facch_err++;
         DSD_FPRINTF(stderr, "%s", scrambled ? " R-S ERR Fs" : " R-S ERR Fc");
@@ -762,7 +764,8 @@ p25p2_lcch_stream_break(dsd_state* state, int lch) {
 
 /* A SACCH or LCCH of window timeslot ts_counter (a SACCH's MAC belongs to the other slot). The burst's kind holds for
    its MAC PDU only: p2_is_lcch is set for that PDU and cleared after it, so an LCCH whose decode failed cannot make
-   the next burst of the window an LCCH (issue #804). */
+   the next burst of the window an LCCH (issue #804). Its transport (p2_mac_scrambled) is set and cleared the same way,
+   as for a FACCH. */
 static void
 p25p2_process_sacch(dsd_opts* opts, dsd_state* state, int scrambled, p25p2_acch_kind kind) {
     const int slot = state->currentslot;
@@ -785,7 +788,9 @@ p25p2_process_sacch(dsd_opts* opts, dsd_state* state, int scrambled, p25p2_acch_
 #endif
         state->p2_is_lcch = kind == P25P2_ACCH_LCCH;
         s_ts_lcch_checked = kind == P25P2_ACCH_LCCH && verdict.checksum_ok;
+        state->p2_mac_scrambled = (uint8_t)(scrambled != 0);
         process_SACCH_MAC_PDU(opts, state, sacch[slot]);
+        state->p2_mac_scrambled = 0U;
         state->p2_is_lcch = 0;
     } else {
         state->p25_p2_rs_sacch_err++;
@@ -1015,20 +1020,27 @@ p25p2_unpack_voice_frames(int frame_count, dsd_vocoder_soft_bit ambe_soft[4][4][
     }
 }
 
-static void
-p25p2_collect_ess_b_fragment(dsd_state* state) {
+static void p25p2_increment_fourv_counter(dsd_state* state);
+
+void
+p25p2_ess_b_take_fragment(dsd_state* state, const int bits[24], const int16_t llr[24]) {
     int slot = state->currentslot;
     if (state->fourv_counter[slot] == 0) {
         DSD_MEMSET(state->ess_b[slot], 0, sizeof(state->ess_b[slot]));
         DSD_MEMSET(state->ess_b_llr[slot], 0, sizeof(state->ess_b_llr[slot]));
     }
-    state->p25_p2_ess_b_stale[slot] = 0U;
+    state->p25_p2_ess_b_stale[slot] = DSD_P25P2_ESS_B_FRESH;
     for (int i = 0; i < 24; i++) {
         int out = i + (state->fourv_counter[slot] * 24);
-        int in = i + 148 + vc_counter;
-        state->ess_b[slot][out] = p2xbit[in];
-        state->ess_b_llr[slot][out] = p2xllr[in];
+        state->ess_b[slot][out] = bits[i];
+        state->ess_b_llr[slot][out] = llr[i];
     }
+    p25p2_increment_fourv_counter(state);
+}
+
+static void
+p25p2_collect_ess_b_fragment(dsd_state* state) {
+    p25p2_ess_b_take_fragment(state, &p2xbit[148 + vc_counter], &p2xllr[148 + vc_counter]);
 }
 
 static void
@@ -1085,7 +1097,6 @@ process_4V(dsd_opts* opts, dsd_state* state) {
     p25p2_emit_voice_activity(opts, state);
     p25p2_unpack_voice_frames(4, ambe_soft);
     p25p2_collect_ess_b_fragment(state);
-    p25p2_increment_fourv_counter(state);
 
     if (opts->payload == 1) {
         DSD_FPRINTF(stderr, "\n");
@@ -1453,9 +1464,16 @@ p25p2_process_ess(dsd_opts* opts, dsd_state* state, int defer_rekey) {
     if (slot < 0 || slot > 1) {
         return;
     }
-    /* The slot's ESS_B is the carrier left's (p25p2_frame_forget_carrier(), issue #575): nothing to decode until a 4V
-       burst on this carrier collects a fragment. */
-    if (state->p25_p2_ess_b_stale[slot]) {
+    /* The slot's ESS_B belongs to the carrier left (p25p2_frame_forget_carrier(), issue #575): nothing to decode until
+       a 4V burst on this carrier collects a fragment. */
+    if (state->p25_p2_ess_b_stale[slot] == DSD_P25P2_ESS_B_STALE) {
+        return;
+    }
+    /* The previous 2V used the collection, or a MAC PDU closed a transmission, and every 4V since was lost: none of the
+       old fragments is this superframe's, but this 2V is a transmission's voice, so its crypto sync steps the
+       superframe as for a failed decode. */
+    if (state->p25_p2_ess_b_stale[slot] == DSD_P25P2_ESS_B_EMPTY) {
+        p25p2_ess_handle_decode_failure(state, slot);
         return;
     }
     const p25p2_ess_result result = p25p2_ess_decode(state, slot);
@@ -1484,6 +1502,9 @@ p25p2_process_ess(dsd_opts* opts, dsd_state* state, int defer_rekey) {
     }
 
     DSD_FPRINTF(stderr, "%s", KNRM);
+    // The superframe's collection is used, decoded or not: the next 2V decodes only from 4Vs that follow this one (a
+    // failed decode starts again with the next superframe, BBAC-A 5.6.5.1).
+    state->p25_p2_ess_b_stale[slot] = DSD_P25P2_ESS_B_EMPTY;
     state->fourv_counter[slot] = 0;
 }
 
@@ -1854,18 +1875,20 @@ p25p2_duid_post_timeslot(dsd_opts* opts, dsd_state* state, int timeslot_index, i
     }
 }
 
-// A slot still occupies the carrier when its gate is open or its MAC signaling
-// is fresh inside the hold window. The audio gate
+// A slot still occupies the carrier when its gate is open, its MAC signaling
+// is fresh inside the hold window, or the trunk machine holds it for a crypto
+// classification in flight. The audio gate
 // alone cannot say "idle": an encryption-lockout-suppressed transmission
 // keeps its gate closed for its whole life while MAC_PTT/ACTIVE repeats prove
 // the site is still transmitting on the slot -- the same signals the LCCH
 // pending-release check consumes. Latching p25_sm_force_release on a slot the
 // SM is deliberately holding (classification in flight, companion bridging)
 // would bypass every guard the SM applies, because the forced-release tick
-// runs unguarded.
+// runs unguarded. A classifying slot's MAC stamps can be old (its MAC PDU was a
+// MAC Release, or none arrived), so the machine is asked.
 static int
 p25p2_frame_slot_recently_occupied(const dsd_state* state, int slot, double mac_hold_s) {
-    if (state->p25_p2_audio_allowed[slot]) {
+    if (state->p25_p2_audio_allowed[slot] || p25_sm_slot_classification_holds_carrier(state, slot)) {
         return 1;
     }
     return (state->p25_p2_last_mac_active_m[slot] > 0.0)
@@ -1948,7 +1971,7 @@ p25p2_frame_forget_carrier(dsd_state* state) {
            burst on the new carrier collects a fragment. */
         DSD_MEMSET(state->ess_b[slot], 0, sizeof(state->ess_b[slot]));
         DSD_MEMSET(state->ess_b_llr[slot], 0, sizeof(state->ess_b_llr[slot]));
-        state->p25_p2_ess_b_stale[slot] = 1U;
+        state->p25_p2_ess_b_stale[slot] = DSD_P25P2_ESS_B_STALE;
     }
 }
 

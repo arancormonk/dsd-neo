@@ -45,14 +45,16 @@ ui_dmr_key_clear(ui_dmr_key* key) {
     DSD_SECURE_ZERO(key, sizeof(*key));
 }
 
+/* The segments of the Hytera key in @p key, 0 for none, a recorded width judged as dsd_key_hytera_words_present() does.
+   Words with no recorded width are counted by the last one that is not zero. */
 static inline unsigned int
 ui_dmr_key_hytera_segment_count(const ui_dmr_key* key) {
     const unsigned long long int* w = key->words;
+    if (key->flags[1] != 0U) {
+        return dsd_key_hytera_words_present(w[1], key->flags[1]) ? key->flags[1] : 0U;
+    }
     if (w[1] == 0ULL && w[2] == 0ULL && w[3] == 0ULL && w[4] == 0ULL) {
         return 0U;
-    }
-    if (key->flags[1] == 1U || key->flags[1] == 2U || key->flags[1] == 4U) {
-        return key->flags[1];
     }
     if (w[3] != 0ULL || w[4] != 0ULL) {
         return 4U;

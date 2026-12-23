@@ -13,7 +13,8 @@
  *   failure and one recovery;
  * - a drain while the device is down fails at once, and closing a stream whose device is down aborts it;
  * - streams opened and closed on two threads at once never overlap inside PortAudio, which keeps its streams on an
- *   unlocked global list.
+ *   unlocked global list;
+ * - an output named opens on the device with that whole name or fails, at a reopen too (issue #1058).
  */
 
 #define DSD_USE_PORTAUDIO 1
@@ -40,6 +41,7 @@ backend_alloc(size_t bytes) {
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "audio_output_recovery.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/platform/atomic_compat.h"
 #include "dsd-neo/platform/audio.h"
@@ -55,8 +57,9 @@ typedef struct {
 /* The devices PortAudio lists: an output at index 0, and those a case adds after it. */
 static PaDeviceInfo g_devices[4] = {{2, "fake output", 0, 0, 2, 0.01, 0.01, 0.1, 0.1, 48000.0}};
 static int g_device_count = 1;
-/* The device the last open asked for as its input (paNoDevice: an output open). */
+/* The device the last open asked for as its input (paNoDevice: an output open), and as its output. */
 static PaDeviceIndex g_opened_input = paNoDevice;
+static PaDeviceIndex g_opened_output = paNoDevice;
 
 static atomic_int g_in_lifecycle; /* threads inside an open/start/stop/abort/close right now */
 static atomic_int g_lifecycle_overlap;
@@ -230,7 +233,7 @@ Pa_OpenStream(PaStream** stream, const PaStreamParameters* inputParameters, cons
               double sampleRate, unsigned long framesPerBuffer, PaStreamFlags streamFlags,
               PaStreamCallback* streamCallback, void* userData) {
     g_opened_input = inputParameters != NULL ? inputParameters->device : paNoDevice;
-    (void)outputParameters;
+    g_opened_output = outputParameters != NULL ? outputParameters->device : paNoDevice;
     (void)sampleRate;
     (void)framesPerBuffer;
     (void)streamFlags;
@@ -990,6 +993,66 @@ test_exact_device_without_a_name_opens_the_default(void) {
     g_device_count = 1;
 }
 
+/* An output that must not open: nothing is opened, and the error is @p why. */
+static void
+assert_no_output(const char* device, const char* why) {
+    dsd_audio_params params = {48000, 2, 16, device, "test", 0, 0, 0};
+    const int opens = atomic_load(&g_opens);
+    assert(dsd_audio_open_output(&params) == NULL);
+    assert(atomic_load(&g_opens) == opens);
+    assert(strcmp(dsd_audio_get_error(), why) == 0);
+}
+
+/* Issue #1058: an output opens on the device with the whole name asked for, or not at all, at a reopen as at first. A
+   name that is part of one says which. Two devices of one name (Windows lists one for each host API) open the first. */
+static void
+test_output_opens_on_the_device_named(void) {
+    const PaDeviceInfo output = {2, "Speakers (Desk)", 0, 0, 2, 0.01, 0.01, 0.1, 0.1, 48000.0};
+    int16_t block[160 * 2];
+    DSD_MEMSET(block, 0, sizeof(block));
+    g_devices[1] = output;
+    g_devices[2] = output;
+    g_devices[2].name = "Speakers";
+    g_device_count = 2;
+    assert_no_output("Speakers", "No output device is named \"Speakers\" (did you mean \"Speakers (Desk)\"?)");
+    assert_no_output("Headset", "No output device is named \"Headset\"");
+    g_devices[1].maxOutputChannels = 0; /* no hint at a device that is no output */
+    assert_no_output("Speakers", "No output device is named \"Speakers\"");
+    g_devices[1].maxOutputChannels = 2;
+
+    g_device_count = 3;
+    dsd_audio_params params = {48000, 2, 16, "Speakers", "test", 0, 0, 0};
+    dsd_audio_stream* out = dsd_audio_open_output(&params);
+    assert(out != NULL && g_opened_output == 2);
+
+    /* The device goes: the reopen does not take the one whose name contains its own. It is back: it does. */
+    atomic_store(&g_write_fail, 1);
+    assert(dsd_audio_write(out, block, 160) == -1);
+    atomic_store(&g_write_fail, 0);
+    g_device_count = 2;
+    const int opens = atomic_load(&g_opens);
+    assert(dsd_audio_write(out, block, 160) == -1);
+    assert(atomic_load(&g_opens) == opens);
+    assert(strcmp(health_of(out).error, "No output device is named \"Speakers\" (did you mean \"Speakers (Desk)\"?)")
+           == 0);
+    g_device_count = 3;
+    g_opened_output = paNoDevice;
+    sleep_ms(DSD_AUDIO_RECOVERY_BACKOFF_MIN_MS + 50);
+    assert(dsd_audio_write(out, block, 160) == 160);
+    assert(g_opened_output == 2);
+    dsd_audio_close(out);
+
+    g_devices[1].name = "Speakers";
+    out = dsd_audio_open_output(&params);
+    assert(out != NULL && g_opened_output == 1);
+    dsd_audio_close(out);
+    params.device = "";
+    out = dsd_audio_open_output(&params);
+    assert(out != NULL && g_opened_output == 0);
+    dsd_audio_close(out);
+    g_device_count = 1;
+}
+
 static void*
 init_from_a_thread(void* arg) {
     (void)arg;
@@ -1029,6 +1092,7 @@ main(void) {
     test_input_counts_overflows();
     test_exact_device_never_lands_on_another();
     test_exact_device_without_a_name_opens_the_default();
+    test_output_opens_on_the_device_named();
     dsd_audio_cleanup();
     dsd_audio_cleanup();
     assert(atomic_load(&g_pa_terminates) == 1);

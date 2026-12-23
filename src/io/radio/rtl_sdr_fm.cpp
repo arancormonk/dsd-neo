@@ -10368,13 +10368,39 @@ squelch_device_hash(const char* spec) {
     return h;
 }
 
+/* @p h with the text @p text, its end included. */
+static uint32_t
+squelch_device_hash_text(uint32_t h, const char* text) {
+    for (; *text != '\0'; text++) {
+        h = squelch_device_hash_byte(h, (unsigned char)*text);
+    }
+    return squelch_device_hash_byte(h, 0U);
+}
+
 /* The device part of the auto squelch's floor context for the stream @p opts opens: its input spec's key
    (squelch_device_hash()), and for a receiver's IF, an IF recording's replay or an IF audio input (issue #947), also
    the IF, its spectrum and the channel read, which pick another signal out of the same input: a floor learned on one
-   channel is not another's. */
+   channel is not another's. A SoapySDR spec names only the device: the settings that change its noise beside the gain
+   (the profile, named gains, antenna, driver settings and hardware bandwidth) key the floor with it (issue #1072), the
+   profile as the device reads it: in any case, and none as auto. */
 static uint32_t
 squelch_device_key(const dsd_opts* opts) {
     uint32_t h = squelch_device_hash(opts ? opts->audio_in_dev : NULL);
+    if (opts && dsd_opts_audio_in_dev_is_soapy_spec(opts->audio_in_dev)) {
+        char profile[sizeof opts->soapy_profile];
+        DSD_SNPRINTF(profile, sizeof profile, "%s", opts->soapy_profile[0] ? opts->soapy_profile : "auto");
+        for (char* c = profile; *c != '\0'; c++) {
+            *c = (char)dsd_ascii_tolower((unsigned char)*c);
+        }
+        h = squelch_device_hash_byte(h, 0U); /* the spec's end */
+        h = squelch_device_hash_text(h, profile);
+        h = squelch_device_hash_text(h, opts->soapy_gains);
+        h = squelch_device_hash_text(h, opts->soapy_antenna);
+        h = squelch_device_hash_text(h, opts->soapy_settings);
+        char bandwidth[16];
+        DSD_SNPRINTF(bandwidth, sizeof bandwidth, "%d", opts->soapy_bandwidth_hz);
+        return squelch_device_hash_text(h, bandwidth);
+    }
     /* The IF settings stay in the options when the input moves to another receiver; only an IF input reads them. */
     const int real_if = opts
                         && ((opts->iq_replay_real_if && radio_source_is_iq_replay(opts))
@@ -10652,9 +10678,9 @@ stream_open_open_device_soapy(const dsd_opts* opts) {
     soapy_cfg.center_freq_hz = (controller.freq_len > 0) ? controller.freqs[0] : 0U;
     int soapy_cfg_rc = rtl_device_configure_soapy(rtl_device_handle, &soapy_cfg);
     if (soapy_cfg_rc != 0) {
+        /* The device and the pipeline are the failed open's to release (dsd_rtl_stream_open()), as for any other failure
+           past the pipeline's: with the internals gone here it would find nothing to stop, and leave the rings. */
         LOG_ERROR("Failed to apply SoapySDR profile/configuration (rc=%d).\n", soapy_cfg_rc);
-        stream_destroy_device();
-        stream_destroy_internals();
         return -1;
     }
     return 0;
@@ -12941,6 +12967,16 @@ rtl_stream_manual_tune_unanswered(uint64_t token) {
         return 1;
     }
     return (uint32_t)token > controller.taken_token_count_max.load() ? 1 : 0;
+}
+
+extern "C" int
+rtl_stream_tune_outstanding(void) {
+    /* Each request a retune queues takes the next ID, one it coalesces into keeps its own, and each is completed once, in
+       order, cancelled ones too. The queue's end reads both as 0. */
+    return controller.retune_complete_id.load(std::memory_order_acquire)
+                   != controller.retune_request_id.load(std::memory_order_acquire)
+               ? 1
+               : 0;
 }
 
 extern "C" uint64_t

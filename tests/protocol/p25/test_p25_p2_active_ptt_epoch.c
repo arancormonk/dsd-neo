@@ -548,6 +548,81 @@ test_post_end_changed_source_reopens(void) {
     return rc;
 }
 
+enum { NEXT_BY_ANONYMOUS_ACTIVE = 0, NEXT_BY_VOICE_USER = 1 };
+
+/* An END's repeat tail speaks for the transmission the END ended. A whole later transmission inside the tail's second
+ * (a fresh-signature MAC_PTT, closed by MAC_HANGTIME) ends it, so the next transmission's first observation (its own
+ * MAC_PTT lost) starts that transmission: an identity-less ACTIVE, or a voice user naming the same talker. The old END
+ * must not swallow it as a repeat (the VPDU's own repeat check: P25_P2_HANGTIME_TEARDOWN). */
+static int
+test_post_end_tail_ends_with_a_later_transmission(int next_by) {
+    int rc = 0;
+    reset_test_state(1);
+    tune_grant(0x00);
+    event_ticks();
+
+    mac_ptt(0x99U);
+    (void)p25_sm_emit_active_call(&g_opts, &g_state, 0, TEST_TG, 0, TEST_SRC, 1, 0x00);
+    event_ticks();
+    (void)p25_sm_emit_end_call_at(&g_opts, &g_state, 0, TEST_TG, TEST_SRC, dsd_decode_now_mono_s());
+    event_ticks();
+    mac_ptt(0x5AU);
+    event_ticks();
+    rc |= expect("tail: the later transmission starts", slot0_phase_is(DSD_CALL_PHASE_ACTIVE));
+    p25_sm_emit_hangtime(&g_opts, &g_state, 0);
+    event_ticks();
+    const uint64_t closed_epoch = slot0_epoch();
+    rc |= expect("tail: the later transmission closed", slot0_phase_is(DSD_CALL_PHASE_ENDED));
+    rc |= expect("tail: the later transmission ended the old END's tail",
+                 p25_sm_voice_user_repeats_recent_end(0, TEST_TG, TEST_SRC, dsd_decode_now_mono_s()) == 0);
+
+    if (next_by == NEXT_BY_ANONYMOUS_ACTIVE) {
+        (void)p25_sm_emit_active(&g_opts, &g_state, 0);
+    } else {
+        (void)p25_sm_emit_active_call(&g_opts, &g_state, 0, TEST_TG, 0, TEST_SRC, 1, 0x00);
+    }
+    event_ticks();
+    const p25_sm_slot_ctx_t* slot0 = &p25_sm_get_ctx()->slots[0];
+    rc |= expect("tail: the next transmission's first observation starts it",
+                 slot0->last_start_m > slot0->last_stop_m && slot0->closed_tx.valid == 0U);
+    if (next_by == NEXT_BY_VOICE_USER) {
+        rc |= expect("tail: the voice user opens the next transmission's call",
+                     slot0_phase_is(DSD_CALL_PHASE_ACTIVE) && slot0_epoch() != closed_epoch);
+    }
+    return rc;
+}
+
+/* The same, with the END, the later transmission's MAC_PTT and its MAC_HANGTIME at one clock reading (a replay's
+ * window): the tail ends with the transmission itself, not with a clock comparison the shared reading defeats. */
+static int
+test_post_end_tail_ends_at_one_reading(void) {
+    int rc = 0;
+    const uint64_t t0_ns = UINT64_C(1000000000000000000);
+    dsd_decode_clock_use_test(t0_ns);
+    reset_test_state(1);
+    tune_grant(0x00);
+    event_ticks();
+    dsd_decode_clock_test_set_ns(t0_ns + UINT64_C(100000000));
+    mac_ptt(0x99U);
+    (void)p25_sm_emit_active_call(&g_opts, &g_state, 0, TEST_TG, 0, TEST_SRC, 1, 0x00);
+    event_ticks();
+    dsd_decode_clock_test_set_ns(t0_ns + UINT64_C(300000000));
+    (void)p25_sm_emit_end_call_at(&g_opts, &g_state, 0, TEST_TG, TEST_SRC, dsd_decode_now_mono_s());
+    mac_ptt(0x5AU);
+    p25_sm_emit_hangtime(&g_opts, &g_state, 0);
+    event_ticks();
+    dsd_decode_clock_test_set_ns(t0_ns + UINT64_C(500000000));
+    rc |= expect("one reading: the later transmission ended the old END's tail",
+                 p25_sm_voice_user_repeats_recent_end(0, TEST_TG, TEST_SRC, dsd_decode_now_mono_s()) == 0);
+    (void)p25_sm_emit_active(&g_opts, &g_state, 0);
+    event_ticks();
+    const p25_sm_slot_ctx_t* slot0 = &p25_sm_get_ctx()->slots[0];
+    rc |= expect("one reading: the next transmission's first observation starts it",
+                 slot0->last_start_m > slot0->last_stop_m);
+    dsd_decode_clock_use_system();
+    return rc;
+}
+
 /* The suppression helper the VPDU observation path shares with the state
  * machine: same identity inside the tail repeats the ended call; outside the
  * tail, or with a changed source, it is fresh evidence. */
@@ -627,6 +702,9 @@ main(void) {
     rc |= test_late_first_ptt_folds_into_continuous_epoch();
     rc |= test_post_end_changed_source_reopens();
     rc |= test_repeat_helper_windows();
+    rc |= test_post_end_tail_ends_with_a_later_transmission(NEXT_BY_ANONYMOUS_ACTIVE);
+    rc |= test_post_end_tail_ends_with_a_later_transmission(NEXT_BY_VOICE_USER);
+    rc |= test_post_end_tail_ends_at_one_reading();
     rc |= test_unverified_seed_is_no_received_nac();
     rc |= test_ptt_identity_then_crypto_notes_the_call();
 

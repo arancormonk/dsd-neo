@@ -698,7 +698,13 @@ test_scan_keys_and_wipe_leave_no_autoloaded_key(void) {
         dsd_key_set_free(&row);
     }
     seed_autoloaded_key(state, 70ULL);
+    state->tyt_bp = 1;
+    state->tyt_bp_key = 0xBEEFU;
     dsd_key_state_secure_wipe(state);
+    if (state->tyt_bp_key != 0U) {
+        DSD_FPRINTF(stderr, "the secure wipe left the TYT Basic key\n");
+        failed = 1;
+    }
     const unsigned char* bytes = (const unsigned char*)&state->dmr_tg_autoload;
     for (size_t i = 0; i < sizeof(state->dmr_tg_autoload); i++) {
         if (bytes[i] != 0U) {

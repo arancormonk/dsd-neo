@@ -202,8 +202,10 @@ input runs refuses it as the start does: it exits 1 and prints nothing.
   Airspy runs at to the DSP bandwidth (see
   [DSP bandwidth and rates](#dsp-bandwidth-and-rates)).
   Applying a config during a live Airspy session retunes frequency and updates
-  squelch immediately. Bandwidth or monitor-volume changes restart the stream,
-  combined with any serial or sample-rate change in the same restart. A failed
+  squelch and monitor volume immediately. A new bandwidth or `digital_resample`,
+  or a new monitor volume together with a new frequency, gain or bias tee
+  setting, restarts the stream, combined with any serial or sample-rate change
+  in the same restart. A failed
   reopen restores the previous receiver settings; other config changes, including
   audio output, still finish applying and the command reports failure. While a
   `-Y` row or `--trunk-scan` target carries `--squelch-db` or `--squelch`, an applied squelch

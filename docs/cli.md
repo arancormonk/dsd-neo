@@ -179,7 +179,9 @@ it refuses ends with exit code 1 and a message that names the option or the argu
 ## Inputs (`-i`)
 
 - PulseAudio: `-i pulse` (default). List sources/sinks: `-O`.
-- PulseAudio by name/index: `-i pulse:<index|name>` (use `-O` to discover values). Everything after `pulse:` is the
+- PulseAudio by name/index: `-i pulse:<index|name>` (use `-O` to discover values). A value that
+  starts with a number and is neither a source's index nor its whole name (`pulse:57abc`) is refused; some servers would
+  record another source for it. Everything after `pulse:` is the
   name, `:` included (`-i pulse:Receiver:USB` opens `Receiver:USB`). A name may be up to 511 bytes; a longer one is
   refused, here, in a config's `pulse_source`, in the input switch and in the API's `pulse_in_set`, never cut to
   another device's. A device whose own name is longer is listed by `-O` and the terminal's device chooser as one that
@@ -411,10 +413,25 @@ POSIX shells and PowerShell but are plain text in Windows `cmd.exe` (see "Window
   playing where it was, and the status line says `Failed, output unchanged (see log)`. The device chosen is the one a
   save and the exit autosave write as `[output] pulse_sink`. On a held DMR base-station carrier or an EDACS analog
   call the change waits for it to end, as other audio changes do.
-- A sink name no device has: PulseAudio refuses it, but PipeWire's PulseAudio service plays the stream on the default
-  sink instead, so `-o pulse:NAME`, a config's `pulse_sink` or `pulse_out_set` with a misspelled name plays on the
-  default device without an error. PortAudio builds open the first device whose name contains a name no device has
-  whole.
+- With PulseAudio and PortAudio, a device named opens or the output fails: it never plays on another one. (AAudio builds
+  follow the route Android chooses, and a build with no audio backend plays nothing, whatever the name.) A name nobody
+  has fails the start, or leaves a running output where it was, with `No output device is named "..."` in the log, whether
+  it came from `-o`, a config's `pulse_sink` or `pulse_out_set`. With PulseAudio and PipeWire:
+  - The name is a sink's name or its index, as `-O` lists them. An index is looked up when the output opens; list again
+    after a restart of the sound server, which can renumber its devices.
+  - The output stays on that sink: a mixer such as `pavucontrol` cannot move it. When the sink goes (unplugged), the
+    output stops and comes back with it. With no name (`-o pulse`) the sound server chooses the device,
+    its default one unless `PULSE_SINK` or a rule of the server's says otherwise, and may move the output;
+    `@DEFAULT_SINK@` asks for the default one, and may be moved too.
+  - Under PipeWire, a filter that WirePlumber puts in front of a sink takes the sink's streams, so naming that sink
+    fails; the message names the filter's own sink, which can be named instead.
+- PortAudio builds (Windows) take the device's whole name, as `-O` prints it; for a part of a name the error says which
+  device it may have meant. Of several devices with one name, the first one listed opens.
+- A PulseAudio server that stops answering does not hold DSD-neo: an output that opens gives up after 5 s, and so do a
+  device listing and the playback of a file, stdin or symbol capture that the server takes no audio from (the output is
+  then reopened like any that failed; a sink that is suspended counts as one that takes none). Live decoding does not
+  wait for the server, except at a retune for the queued audio to finish: up to 3 s for each open output stream, and
+  not again until that output has played again.
 - These are the only outputs (issue #1037). The kind is read in any case (`-o NULL` is `-o null`), the sink, host and
   port as written. Anything else is refused at once, before a config loads or decoding starts: an unknown name (`-o
   foo.raw`, `-o pulsefoo`, `null:` with anything after it) or a value starting with `-` other than `-` itself (`-o -fs`)
@@ -450,7 +467,9 @@ POSIX shells and PowerShell but are plain text in Windows `cmd.exe` (see "Window
   Each `AMBE <frame> err = [a] [b]` or `IMBE <frame> err = [a] [b]` line gives, in hex, the bit errors the error
   correction reported in the frame's first protected block (`a`) and in all its blocks together (`b`). A frame with
   no separate first-block count shows its total in both: YSF V/D Type 2 frames, `.amb` records that keep only the
-  total, `.imb` records, and P25 IMBE frames whose bits decryption changed. On every other AMBE line the counts
+  total, `.imb` records, and P25 IMBE frames whose bits decryption changed. A YSF V/D Type 2 frame sends 27 of its
+  49 voice bits three times each, and its count is how many of those 27 arrived with copies that disagree (0 to `1B`,
+  27). The other 22 bits are sent once, so an error in them does not show. On every other AMBE line the counts
   include parity bits, so they run higher than in decoders built on the original mbelib, which counted only the
   corrected data bits, and a frame decoded from soft bits counts each error by how reliable the bit was. IMBE lines
   count changed bits as the original mbelib did. On a DMR AMBE frame a first value of 4 means the first block had
@@ -474,7 +493,7 @@ POSIX shells and PowerShell but are plain text in Windows `cmd.exe` (see "Window
   `SDS SRC: 1; TGT: 2; PID: 136 (end-to-end encrypted); TL: TRANSFER; REF: 3; DATA: 648 bits;`.
   Per-frame diagnostics remain on stderr and can be captured with `2> tetra.log`.
 - `--p25-sm-log <file>` Append one-line P25 state-machine decision diagnostics (separate from stdout/stderr, event log, and frame log)
-- `-O` List PulseAudio input sources and output sinks
+- `-O` List the audio input and output devices, and exit (status 1 when they cannot be listed)
 - The terminal input section shows advisory `Input Level`/`RF Level` health when metrics are available. `LOW` uses
   `--input-level-warn-db`; `HOT` means peak at or above `-1.0 dBFS`; `CLIP` means at least `0.1%` clipped or near-rail
   samples. TCP PCM idle/search level advisories are status-only to avoid console spam. These advisories never adjust
@@ -884,10 +903,12 @@ end, and only by a run that started processing its input (see that option).
   the live decode did:
   - `.amb` and `.dmb` records are 8 bytes: an error byte, six bytes of the frame, and a last byte with the frame's
     49th bit in bit 0. An `.amb` error byte packs the C0 and total error counts (high bit set, C0 in bits 6-4, the
-    total in bits 3-0); without the high bit it is a total alone (YSF V/D2, older captures, other tools). A `.dmb`
-    error byte is the total. The last byte's upper bits say how the frame was decoded: 0x80 the record carries these
-    marks, 0x40 it was decoded from soft decisions, 0x20 the decoder did not trust the frame and played it as a lost
-    one. Other decoders read bit 0 alone, and a record without 0x80 replays as it did before the marks existed.
+    total in bits 3-0); without the high bit it is a total alone (YSF V/D2, older captures, other tools). YSF V/D2's
+    is 0: the vocoder is told of no errors in that mode, and those the triple-sent bits corrected show in the live
+    decode only (`-Z`, `--frame-log`). A `.dmb` error byte is the total. The last byte's upper bits say how the frame was
+    decoded: 0x80 the record carries these marks, 0x40 it was decoded from soft decisions, 0x20 the decoder did not
+    trust the frame and played it as a lost one. Other decoders read bit 0 alone, and a record without 0x80 replays
+    as it did before the marks existed.
   - `.imc` records are 13 bytes: the total error count, eleven bytes of the frame, and a context byte (0x80 the C0
     and C4 counts were known, bits 3-0 the C0 count, 0x10 C4 had errors, 0x40 soft decisions, 0x20 a ProVoice frame).
     Earlier versions wrote IMBE captures as `.imb` files of 12-byte records with the total alone. `-r` still plays
@@ -2166,7 +2187,8 @@ visit.
 | `-B` on PCM input with a rigctl peer (Input > `Rigctl setmod bandwidth...`) | While the FM monitor runs with no NFM width in force (a row's own or the configured one), `-B` is the FM passband the peer is asked for: an edit is asked of the peer at once, and one the peer refuses, or whose reply is lost, goes back to the `-B` it replaced, with the message (`Refused: Rigctl setmod BW -> 25000 Hz: the rigctl peer refused the passband`). Anywhere else it is stored for the next tune that asks for it: off the monitor (a digital mode, an RTL-family input) a tune sends it as before (on audio input the peer's own passband is read first, so a later return can put it back), and on the FM monitor with an NFM width in force the tune sends that width instead. |
 | A command that moves the session onto, off or between monitors on PCM input with a rigctl peer (a decode-mode or input switch, a channel-map import, a loaded config's `[mode]` or `[input]`) | The peer is asked for the passband the session then runs at once. One brought by the command (a first rigctl connection, a switch onto PCM input) is asked only for a width, as at start; `-B` and its own passband wait for the next tune. Leaving the monitor for a digital mode puts the peer back on `-B`, or on its own passband with `-B` 0, at once when the monitor ran a passband this client set (a width, or `-B` standing in), best-effort as a tune's `-B` is; a `-B` edit on a digital session still waits for the next tune. A refusal leaves the command's change standing, with a warning in the log and the message (`Rigctl peer refused NFM 9 kHz (see log)`), and so does a refused return to `-B` after a loaded config; a loaded config refused on entering the monitor, its width unchanged, stays applied and fails (`Config applied; the rigctl peer refused NFM 12.5 kHz (see log)`). |
 | Decode mode to or from Analog or AM (`-fA`, `-fM`, the NFM and AM chips, `[mode] decode`) | Live: the front end switches receive family, or between FM and AM, between DSP blocks. A switch to Analog with an explicit NFM width, or to AM with an AM width (its default included), the DSP rate cannot filter is refused, naming both, and the mode stays (under a scan row too); one the front end refuses where it lands (a retune moved the rate) puts the mode back, with the message. A switch made while a scan row runs a digital protocol reaches the front end when the scan stops; should a DSP-menu CQPSK toggle made before the front end took that return decide instead, or the scan go on (a channel map imported with the scanner on leaves the row, and the next row's tune decides, also when it lands before the front end took that return, which then never runs), the mode stays with no message (a refusal only logged), whether the front end stayed on the digital family or on the analog family (where an `-fA` session runs a typed row), and the next return to the monitor the front end refuses while it runs another family or kind, such as CQPSK toggled off or the scanner stopped on an `am` row, puts it back. A switch between FM and AM that a scan stop puts back this way asks the front end for the mode it restores, and when the rate a row's retune left cannot filter that mode's width either (NFM 16 kHz after a switch to AM under an NXDN48 row, left at 7.5 kHz), the width is settled as for any refused scan stop (the NFM or AM width row above): the width a monitor of that kind kept, else the kind's default, which the monitor then runs, and the message says so (`Refused: NFM 16 kHz does not fit the 7.5 kHz DSP rate; the monitor is back on the NFM default`; an AM default that rate cannot filter either leaves the AM width as it was). |
-| DSP bandwidth (`bw`, `rtl_bw_khz`, DSP bandwidth...) | Reopens the device. On an I/Q replay it re-plans the replay's rate chain for the bandwidth and reopens the replay where it stopped, about a chunk later, with the decode clock kept on the capture; the bandwidth asked for is kept as asked (under TETRA the replay runs at 72 kHz and returns to it when TETRA ends), a bandwidth that plans the chain already running reopens nothing, and one no chain reaches is refused with the replay running as before (see "Run-time Re-plan" in `docs/iq-capture-replay.md`). On a radio input (RTL-SDR, rtl_tcp, SoapySDR or Airspy, each of which runs at its DSP bandwidth) a bandwidth the explicit NFM width, or the AM width (its default included), in use cannot run at is refused, naming both, from the DSP bandwidth... row and from a loaded config alike. The width in use is the configured one under `-fA` or `-fM`, the configured width of a kind on any session while the scan has an analog row or target of that kind without a width of its own, and the own width of an analog scan row on air (`DSP BW 12 kHz cannot filter the scan row's NFM 12.5 kHz (max 9.6 kHz); keep a wider DSP bandwidth` from the DSP bandwidth... row). A loaded config is checked at the bandwidth its `[input]` reopens a radio at (its `rtl_bw_khz`, or 48 kHz for a value that is not a DSP bandwidth, as at startup), from whatever input runs now, a SoapySDR or Airspy device included (an Airspy source over a running Airspy reopens it for a new sample rate, serial or DSP bandwidth); one that builds the input already running (an rtl_tcp source without `rtl_freq` for the host and port in use) reopens nothing and changes no rate. An Airspy source that changes only the volume also reopens the running Airspy, but at the rate it runs now, so the running front end checks the width first, as when nothing reopens, and checks the configured width even when the config leaves it as it was, since the reopened stream opens on it (also while a digital scan row runs, which leaves it unused): a width it cannot filter leaves the config unapplied. A bandwidth from the DSP bandwidth... row whose reopen does not start anyway (a device that does not open, or a SoapySDR device with no rate dsd-neo can resample to that bandwidth) puts the bandwidth that ran back and starts the input again, and says why: `Failed: the RTL-SDR input did not start (see log)`; with `--iq-capture` that restart runs without the capture (see IQ Capture And Replay). |
+| DSP bandwidth (`bw`, `rtl_bw_khz`, DSP bandwidth...) | Reopens the device. On an I/Q replay it re-plans the replay's rate chain for the bandwidth and reopens the replay where it stopped, about a chunk later, with the decode clock kept on the capture; the bandwidth asked for is kept as asked (under TETRA the replay runs at 72 kHz and returns to it when TETRA ends), a bandwidth that plans the chain already running reopens nothing, and one no chain reaches is refused with the replay running as before (see "Run-time Re-plan" in `docs/iq-capture-replay.md`). On a radio input (RTL-SDR, rtl_tcp, SoapySDR or Airspy, each of which runs at its DSP bandwidth) a bandwidth the explicit NFM width, or the AM width (its default included), in use cannot run at is refused, naming both, from the DSP bandwidth... row and from a loaded config alike. The width in use is the configured one under `-fA` or `-fM`, the configured width of a kind on any session while the scan has an analog row or target of that kind without a width of its own, and the own width of an analog scan row on air (`DSP BW 12 kHz cannot filter the scan row's NFM 12.5 kHz (max 9.6 kHz); keep a wider DSP bandwidth` from the DSP bandwidth... row). A loaded config is checked at the bandwidth its `[input]` reopens a radio at (its `rtl_bw_khz`, or 48 kHz for a value that is not a DSP bandwidth, as at startup), from whatever input runs now, a SoapySDR or Airspy device included (an Airspy source over a running Airspy reopens it for a new sample rate, serial or DSP bandwidth); one that builds the input already running (an rtl_tcp source without `rtl_freq` for the host and port in use) changes no rate. When such a config restarts the receiver at the rate it runs now (for `digital_resample`, a gain or a SoapySDR device setting, next row), the running front end checks the width first, as when nothing reopens, and checks the configured width even when the config leaves it as it was, since the reopened stream opens on it (also while a digital scan row runs, which leaves it unused): a width it cannot filter leaves the config unapplied. A new volume alone applies to a running Airspy without a reopen. A bandwidth from the DSP bandwidth... row whose reopen does not start anyway (a device that does not open, or a SoapySDR device with no rate dsd-neo can resample to that bandwidth) puts the bandwidth that ran back and starts the input again, and says why: `Failed: the RTL-SDR input did not start (see log)`; with `--iq-capture` that restart runs without the capture (see IQ Capture And Replay). |
+| A loaded config's `digital_resample`, `rtl_gain` (beside a `source` of `rtl`, `rtltcp` or `soapy`) or SoapySDR device setting (beside `source = "soapy"`) | Restarts a running radio receiver on the new value, at the frequency and DSP bandwidth DSD-neo has it on, with a short gap that can lose a call in progress (a gain changes nothing while a `--trunk-scan` target's own is in force); a running I/Q capture ends, its file kept. A config whose `[input]` names another radio input than the one opened opens that one instead. A config that restarts or reopens the receiver, on its channel or not, is refused whole while a tune is unanswered (`Config not applied: a tune is in progress; load it again`). See [docs/config-system.md](config-system.md). |
 | Decode mode switch, or a loaded config's `[mode]` or `[input]` `rtl_bw_khz`, during an I/Q replay | When the new settings plan another rate chain (a switch to TETRA on a 48 kHz replay, or back), the replay reopens at it where it stopped, about a chunk later, with the decode clock kept on the capture, before the new mode runs (`Decoding TETRA: replay resampled to 72 kHz`). A plan no chain reaches is refused: the mode, symbol profile and DSP bandwidth go back and the replay keeps running (`Failed: TETRA -> ...`, `Config not applied: ...`). Otherwise nothing reopens. |
 | A DSP bandwidth, a decode mode switch, or a loaded config's `[mode]` or `[input]` `rtl_bw_khz`, during an I/Q stream (`-i iqtcp:`, `-i iqudp:`) | When the new settings plan another rate chain (a switch to TETRA on a 48 kHz stream, or back), the stream restarts at it: TCP reconnects to the sending program and UDP binds again, which the decoder takes as a gap (`Decoding TETRA: I/Q stream reconnected at 72 kHz`). A plan no chain reaches is refused before anything stops: the mode, symbol profile and DSP bandwidth go back and the stream keeps running. A loaded config's gain or PPM restarts nothing: the sending program runs the radio. Otherwise nothing restarts. |
 | A loaded config whose `[input]` reopens the running radio input | Reopens the device. When the reopened stream does not start (the device does not open, or its start refuses a width), the config is not applied to the receive side: the input and its device settings, the tuning, `[mode]` (the decoders and their timing, the EDACS variant, the extra LRRP ports), `[demod]` and `[analog]` (both widths and the tone filter) go back to what ran, that input is started again, and the message says why (`Config not applied: the rtl_tcp input did not start (see log)`). With `--iq-capture` that restart runs without the capture, which stops for the session, so it never writes over the recording (see IQ Capture And Replay for when the failed start already had). Under a scan row, the reopened stream opens on the configured settings, so its start checks the configured width at its DSP rate even while a digital row runs (the scan stops back onto that monitor), and the input put back after a rollback starts again on what its stream ran, the row's profile (a typed digital row's, whose rate need not fit the configured width); either stream is asked for the row's profile once the row is back. A row's own width the reopen bandwidth cannot filter leaves the config unapplied before anything reopens (see the DSP bandwidth row above); a reopened stream that still cannot run the analog row on air is rolled back the same way, with the message naming the width and the rate. A config that turns the scanner off (`[trunking] scanner = false`) leaves the row instead, so the reopened stream is not held to it. The config's other sections (output, trunking, logging, alerts, recording, DSP, a group list) stay applied. With no stream running before the load, the config's input is still opened; when that start fails there is nothing to put back, so the config stays applied with no input running, and the message says why (`Config applied; no input running: the SoapySDR input did not start (see log)`); an input it opens that cannot run the scan row on air is kept, with the whole config (its `[mode]` and `[analog]` widths too, even the width a row without its own runs and the new input refuses), and the message says so (`Config applied; the scan row cannot run: ...`). |
@@ -2256,7 +2278,8 @@ alone is `auto+10`), so one setting suits every receiver and every channel of a 
   start frequency, `sql` field and volume do not count (nor empty fields at its end), so a new start on another
   frequency, squelch or volume finds the floors learned before; a change to the RTL-SDR device, the rtl_tcp host or
   port, the Airspy serial, the gain, PPM, DSP bandwidth or bias tee keeps them apart, and every other spec (SoapySDR,
-  `--iq-replay`) counts whole. The spec names an RTL-SDR dongle by index or serial: one serial is one device however it
+  `--iq-replay`) counts whole. A SoapySDR device's profile, named gains, antenna, driver settings and hardware bandwidth
+  keep floors apart too. The spec names an RTL-SDR dongle by index or serial: one serial is one device however it
   is written (`rtl:00000001` and `rtl:serial=00000001`); by index, a different dongle at the same index can take a
   floor learned on the one before.
 - Restarts. A retune to another channel starts the windows over and moves to that channel's floor, which gates at once,
@@ -3785,10 +3808,26 @@ channel is delayed.
     calls are matched by their source/target identity because their MI and KID fields do not delimit a call; encrypted
     calls retain exact crypto and identity matching. A later copy or any intervening accepted boundary still opens a
     genuine follow-up epoch.
-  - P25 returns immediately only for an explicit network/channel release, policy or encryption rejection, manual
-    release, or physical carrier/sync loss. Otherwise the configured hang time expires before control-channel return.
-  - `--p25-sm-log` distinguishes `transmission_end`, `traffic_hang`, `traffic_reuse`, `hang_expired`, and
-    `channel_release` events.
+  - P25 returns at once when the site ends the call. On Phase 2: two FACCH MAC_END_PTT for the followed call within 1 s,
+    sent while its transmission is live, or, for a group call, after the site's MAC_HANGTIME closed its transmission,
+    with no grant for the slot between them. On Phase 1: a Call Termination naming the network, or a Call Termination in
+    the terminator that ended the followed call, read without the soft error-recovery retry and naming that call's
+    checked talker, while no other call is awaited on the channel and the channel is still assigned to the call that
+    ended. While the other Phase 2 slot still carries a call the receiver stays: after a teardown that followed a
+    hangtime the ended slot is given up, and its next call is followed from the grant that names it; when the END pair
+    came while the transmission was live, the ended slot keeps its assignment. It also returns at once for an explicit
+    network/channel release, a policy or encryption rejection, and a manual release. A lost carrier is left once the
+    configured hang time has passed since the last voice-channel sync (later while a recovery or an awaited call's
+    acquisition is still allowed). Otherwise the configured hang time expires before control-channel return.
+  - On a Phase 2 voice channel, a MAC_END_PTT or MAC Release sent unscrambled by another system on the same frequency
+    (its color code is not the site's, once a scrambled burst or a checked network status broadcast proved the site's)
+    is ignored and printed as from another system, and an END naming another color code than the first END of a pair
+    starts the pair anew instead of completing it (an END naming none completes it). A MAC Release inside a MAC_SIGNAL,
+    and any LCCH PDU other than a MAC_SIGNAL, ends nothing.
+  - `--p25-sm-log` distinguishes `transmission_end`, `traffic_hang`, `traffic_reuse`, `teardown_end`,
+    `teardown_slot_only`, `hang_expired`, and `channel_release` events. `channel_release` names the slot the release
+    started on: the slot an END pair, a MAC Release, a lockout or a policy rejection ended, also when the release is
+    retried after a return to the control channel failed or was deferred.
   - One receiver can provide uninterrupted follow-up handling only while the accepted traffic stays on its currently
     tuned carrier/slot. Grants on other carriers, control-channel-only grants, simultaneous calls, and RF/USB sample
     loss remain best effort with a single narrowband tuner.
@@ -4110,6 +4149,8 @@ start "West" dsd-neo.exe -fa -i rtl:00000003:853.6625M:30:0:48:0:2 --frontend te
 - `soapy_settings = "key=value[,rx:key=value...]"` writes driver settings through Soapy. For example, SDRplay
   modules may expose `rfnotch_ctrl`, `dabnotch_ctrl`, `biasT_ctrl`, `agc_setpoint`, or `rfgain_sel`.
 - `soapy_gains = "NAME:dB[,NAME:dB...]"` uses named gain stages and takes precedence over aggregate `rtl_gain`.
+- These settings, and `digital_resample` below, reach the device when it opens: a config loaded into a running session
+  that changes one restarts the receiver ([When changes apply](#when-changes-apply)).
 - `digital_resample = "auto|on|off"` controls resampling of the digital FSK stream to the resampler target rate.
   `auto` engages only when the device picked its own rate, which is what devices with a coarse rate grid
   (RX-888/SDDC, Airspy, SDRplay) do, and the rate yields a non-integer samples-per-symbol. `on` resamples whenever the
@@ -4259,11 +4300,14 @@ holds spaces in double quotes, which every shell reads as one argument; Windows 
 text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is refused.
 
 - Basic Privacy key (decimal, 0–255): `-b <dec>`
-- Hytera 10/32/64‑char BP or AES‑128/256 key (hex, groups of 16): `-H "<hex…>"`
+- Hytera 10/32/64‑char BP or AES‑128/256 key (hex, groups of 16): `-H "<hex…>"`. Limit: Hytera BP voice reads the key's
+  width from its last groups that are not all zeros, so a 32- or 64-char key ending in an all-zero group is applied as a
+  shorter one
 - dPMR/NXDN scrambler (decimal, 0–32767): `-R <dec>`
 - RC4/DES key (hex): `-1 <hex>`
 - TYT Basic Privacy (16‑bit, enforced): `-2 <hex>`, a hex value from 0 to FFFF (an optional `0x`, leading zeros
-  allowed); a longer value is refused, not cut to its low 16 bits
+  allowed); a longer value is refused, not cut to its low 16 bits. It is kept apart from every other key, so it applies
+  beside a key file (`-k`/`-K`) and a Hytera key (`-H`)
 - TYT Advanced Privacy PC4 (128/256-bit hex stream, groups of 16): `-! "<hex…>"`, 32 or 64 hex digits
 - Retevis Advanced Privacy RC2 (128/256-bit hex stream, groups of 16): `-@ "<hex…>"`, 32 or 64 hex digits. If its
   key schedule cannot be allocated, the start stops (`-@: out of memory while loading the key`) and a key loaded
@@ -4368,21 +4412,28 @@ text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is re
   so the uplink is heard near them.
 - Kenwood 15‑bit scrambler (decimal): `-9 <dec>`, a whole number from 0 to 32767 (`0` is a key, an all-zero
   keystream). The key is applied to DMR voice whatever a call's LC says, across
-  calls; a silent frame advances the keystream without being changed. For a call whose checked LC carries the Kenwood
+  calls; a silent frame advances the keystream without being changed, and a frame after missed or held bursts reads it
+  where its place in the superframe puts it (`-A` and `-S` too). For a call whose checked LC carries the Kenwood
   scrambler signature (PF set, FID 0x20, privacy bit set), the call state marks the call encrypted and, once the
   decoder's live privacy bit for the slot has cleared, decryptable; history, events and exports carry their encrypted
-  flag for it. Decoding itself is unchanged. Limits: under `-F` a header repeat accepted only as RAS after a checked
-  Kenwood header can return the call record to clear, and the Qt app's key details for such a call (key ID shown as 0;
-  after a missed terminator with the keyloader on, "No usable key material") are tracked in #995.
+  flag for it. Limit: under `-F` a header repeat accepted only as RAS after a checked Kenwood header can return the
+  call record to clear.
 - Anytone 16‑bit BP (hex): `-A <hex>`, a hex value from 0 to FFFF (an optional `0x`, leading zeros allowed); a longer
-  value is refused, not cut to its low 16 bits. `-9` and `-A` share one keystream: `-9 0 -A 2345` arms both, and
-  Anytone's 16 bits overwrite the first 16 of Kenwood's
+  value is refused, not cut to its low 16 bits
 - Generic keystream (length:hexbytes, optional frame align): `-S <bits:hex[:offset[:step]]>` (e.g., `-S 49:123456789ABC80`, `-S 168:<hex>:0:49`).
   `bits` is decimal 1 to 882; `hex` gives at least that many bits (inner spaces allowed, an odd final digit is a high
   nibble, at most 112 bytes); `offset` and `step` are decimal bits (step 49 when only an offset is given). Each `:`
   field may have spaces around it, but a field that is there must hold something: `8::AA:3`, `:8:AA`, `8:AA:` and
   `8:AA::3` are refused (`-S (argument 1): a ':' field is empty (format bits:hex[:offset[:step]])`), and so is a spec
   longer than 511 characters (`longer than 511 characters`), never read as its first 511
+- `-9`, `-A` and `-S` are one keystream, forced onto every DMR voice frame, so one of them applies at a time: the last
+  one given. It turns the one before it off and says so (`DMR Anytone BP keystream replaces the Kenwood scrambler
+  keystream: only one of -9, -A and -S applies at a time`); a live load from the Vendor keystreams menu or the API does
+  the same, and a refused value leaves the key in force as it was. For `-S` on P25 Phase 2 or clear dPMR, where `-9`
+  and `-A` do nothing, give `-S` last. Limit: a live load that replaces `-9` or `-S` during a call does not bring back
+  what that key had cleared for the call (the encrypted flag; for `-S` the ALG ID too), so the rest of that call can be
+  heard garbled where it would otherwise be muted, until its own signalling says it again: the flag usually within one
+  or two encrypted voice LCs, while the ALG ID can wait for a PI header or the next call
 - For Vertex Std voice ALG `0x07`, prefer `--dmr-vertex-ks-csv` for repeatable key->keystream mapping. Use `-S` for
   one-off manual keystream experiments.
 - M17 stream scrambler: `--m17-scrambler-key <hex>` accepts a nonzero seed of 2, 4 or 6 hex digits (8/16/24 bit).

@@ -1206,18 +1206,23 @@ mbe_apply_vendor_tyt_ep(const dsd_state* state, char ambe_d[49]) {
 }
 
 static void
-mbe_apply_vendor_static_scramblers(dsd_state* state, char ambe_d[49]) {
+mbe_apply_vendor_static_scramblers(dsd_state* state, char ambe_d[49], int pos) {
+    if (pos >= 0 && (state->ken_sc == 1 || state->any_bp == 1)) {
+        /* Both restart with the superframe and take 49 bits a frame. The running counter does not see the frames the
+           voice gate held or a drop-out lost (issue #991). */
+        state->static_ks_counter[state->currentslot == 1 ? 1 : 0] = 49 * pos;
+    }
     (void)ken_dmr_scrambler_apply_frame49(state, state->currentslot, ambe_d);
     (void)anytone_bp_apply_frame49(state, state->currentslot, ambe_d);
 }
 
 static void
-mbe_apply_vendor_overlays(dsd_state* state, char ambe_d[49]) {
+mbe_apply_vendor_overlays(dsd_state* state, char ambe_d[49], int pos) {
     mbe_apply_vendor_retevis(state, ambe_d);
     mbe_apply_vendor_tyt_ap(state, ambe_d);
     mbe_apply_vendor_baofeng(state, ambe_d);
     mbe_apply_vendor_tyt_ep(state, ambe_d);
-    mbe_apply_vendor_static_scramblers(state, ambe_d);
+    mbe_apply_vendor_static_scramblers(state, ambe_d, pos);
 }
 
 static int
@@ -2043,7 +2048,7 @@ mbeslot_process_left(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], dsd_
     mbeslot_left_apply_rc4(state, frame_ctx, &ambe_result);
     mbeslot_left_apply_p25p2_rc4(state, frame_ctx);
     if (dmr_owned) {
-        mbe_apply_vendor_overlays(state, frame_ctx->ambe_d);
+        mbe_apply_vendor_overlays(state, frame_ctx->ambe_d, mbe_dmr_frame_pos(state, frame_ctx, 0));
     }
     if (mbe_slot_apply_straight_ks_left(state, frame_ctx->ambe_d, mbe_dmr_frame_pos(state, frame_ctx, 0))) {
         frame_ctx->slot_keyed[0] = 1;
@@ -2083,7 +2088,7 @@ mbeslot_process_right(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], dsd
     mbeslot_right_apply_rc4(state, frame_ctx, &ambe_result);
     mbeslot_right_apply_p25p2_rc4(state, frame_ctx);
     if (dmr_owned) {
-        mbe_apply_vendor_overlays(state, frame_ctx->ambe_d);
+        mbe_apply_vendor_overlays(state, frame_ctx->ambe_d, mbe_dmr_frame_pos(state, frame_ctx, 1));
     }
     if (mbe_slot_apply_straight_ks_right(state, frame_ctx->ambe_d, mbe_dmr_frame_pos(state, frame_ctx, 1))) {
         frame_ctx->slot_keyed[1] = 1;

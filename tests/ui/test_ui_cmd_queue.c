@@ -1236,7 +1236,7 @@ free_loopback_udp_port(void) {
 /* A decoder fixture for one case, on the heap, never static: *@p opts and *@p state zeroed, or both NULL. Its cases run
    in a radio-off build, and in a radio build with the analog and audio-ensure wraps or the RTL-SDR wraps. */
 #if !defined(USE_RADIO) || (defined(DSD_NEO_TEST_ANALOG_WRAP) && defined(DSD_NEO_TEST_AUDIO_ENSURE_WRAP))              \
-    || defined(DSD_NEO_TEST_RTL_WRAP)
+    || defined(DSD_NEO_TEST_RTL_WRAP) || defined(DSD_NEO_TEST_IO_CONTROL_WRAP)
 static inline int
 heap_fixture_new(dsd_opts** opts, dsd_state** state) {
     *opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
@@ -8921,6 +8921,51 @@ test_return_cc_keeps_the_dmr_decode_gate(void) {
     return rc;
 }
 
+/* A return to a control channel that is no P25 one times out and fails late: the decoder follows the tune as it follows a
+   typed frequency's, so the cached frequency goes back to where the receiver is, with a toast, and does not stay on the
+   channel it never reached (issue #1072). */
+static int
+test_return_cc_that_fails_late_puts_the_frequency_back(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+    if (!opts || !state) {
+        free(state);
+        free(opts);
+        return expect_true("return to CC: allocated", 0);
+    }
+    int rc = 0;
+
+    static const struct {
+        const char* name;
+        int result;
+        int polled;
+        uint32_t hz;
+    } k_answers[] = {{"a late failure", RTL_STREAM_TUNE_FAILED, DSD_MANUAL_TUNE_FAILED, 852000000U},
+                     {"a late landing", RTL_STREAM_TUNE_OK, DSD_MANUAL_TUNE_LANDED, 851000000U}};
+
+    for (size_t i = 0; i < sizeof k_answers / sizeof k_answers[0]; i++) {
+        init_radio_context(opts, state, "rtl:0");
+        opts->trunk_enable = 1;
+        opts->rtlsdr_center_freq = 852000000U;
+        state->trunk_cc_freq = 851000000L;
+        arm_manual_leg();
+        manual_leg_script(851000000U, RTL_STREAM_TUNE_TIMEOUT);
+        rc |=
+            expect_int(k_answers[i].name, dsd_app_command_action(DSD_APP_CMD_RETURN_CC), DSD_APP_COMMAND_SUBMIT_QUEUED);
+        rc |= expect_int(k_answers[i].name, dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_int("return to CC: the tune is followed", dsd_engine_manual_tune_unlanded(), 1);
+        dsd_engine_manual_tune_completion(g_manual_leg_pending_id, k_answers[i].result);
+        rc |= expect_int(k_answers[i].name, dsd_engine_manual_tune_poll(opts, state), k_answers[i].polled);
+        rc |= expect_int(k_answers[i].name, opts->rtlsdr_center_freq == k_answers[i].hz, 1);
+        rc |= expect_int("return to CC: settled", dsd_engine_manual_tune_unlanded(), 0);
+        disarm_manual_leg();
+        freeState(state);
+    }
+    free(state);
+    free(opts);
+    return rc;
+}
+
 /* A manual tune through io_control (a return to a control channel whose type gives no P25 symbol rate, here) moves the
    receiver without a trunk-tuning request, so no tuning generation stales the P25 proof and no carrier boundary runs
    under trunking: the tune withdraws it, as every other tune does. A tune the front end refuses moves nothing and
@@ -12503,6 +12548,7 @@ static int g_config_rtl_create_width_hz = -1;
 /* The DSP bandwidth the last create was handed. */
 static int g_config_rtl_create_bw_khz = -1;
 static int g_config_rtl_create_gain = -1;
+static int g_config_rtl_create_gain_before = -1; /* the open before the last */
 static long g_config_rtl_create_freq = -1;
 /* Starts made, and how many of the next ones fail. A start that fails on options that run the analog family records
    a refusal of their width at g_config_rtl_refuse_rate_hz when that is above 0, as the stream's analog channel check
@@ -12683,6 +12729,7 @@ __wrap_rtl_stream_create(dsd_opts* opts, RtlSdrContext** out_ctx) {
     g_config_rtl_create_kind = opts ? opts->analog_demod : -1;
     g_config_rtl_create_width_hz = opts ? dsd_opts_analog_width_hz(opts) : -1;
     g_config_rtl_create_bw_khz = opts ? opts->rtl_dsp_bw_khz : -1;
+    g_config_rtl_create_gain_before = g_config_rtl_create_gain;
     g_config_rtl_create_gain = opts ? opts->rtl_gain_value : -1;
     g_config_rtl_create_freq = opts ? (long)opts->rtlsdr_center_freq : -1;
     g_config_rtl_create_capture = opts ? opts->iq_capture_requested : -1;
@@ -13409,6 +13456,53 @@ test_rtl_gain_commands_edit_the_trunk_scan_default(void) {
     rc |= expect_int("config reopens on the target's gain", g_config_rtl_create_gain, 10);
     rc |= expect_int("config sets the configured gain", state.trunk_scan_configured_gain, 30);
     rc |= expect_int("manual gain reopen leaves autogain off", rtl_stream_get_tuner_autogain(), 0);
+
+    /* A digital resample policy restarts the receiver on the parked target's gain and leaves the configured one, which
+       the config does not name (issue #1072). */
+    static dsdneoUserConfig policy;
+    dsd_user_config_init(&policy);
+    policy.has_input = 1;
+    dsd_user_config_set_digital_resample(&policy, 2);
+    g_config_rtl_creates = 0;
+    g_config_rtl_create_gain = -1;
+    rc |= expect_true("policy config queued", dsd_app_command_apply_config(&policy) > 0);
+    rc |= expect_int("policy config drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("policy config restarts once", g_config_rtl_creates, 1);
+    rc |= expect_int("policy config reopens on the target's gain", g_config_rtl_create_gain, 10);
+    rc |= expect_int("policy config keeps the configured gain", state.trunk_scan_configured_gain, 30);
+    rc |= expect_int("policy config in force", opts.digital_resample_mode, 2);
+
+    /* The two together under the same spec, whose restart fails: the target's gain is in force on both sides, and the
+       configured gain and the policy go back. */
+    policy.input_source = DSDCFG_INPUT_RTL;
+    policy.rtl_gain = 35;
+    policy.rtl_gain_is_set = 1;
+    dsd_user_config_set_digital_resample(&policy, 1);
+    g_config_rtl_creates = 0;
+    g_config_rtl_create_gain = -1;
+    g_config_rtl_fail_starts = 1;
+    rc |= expect_true("failing policy and gain queued", dsd_app_command_apply_config(&policy) > 0);
+    rc |= expect_int("failing policy and gain drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("failing policy and gain: the restart and the recovery", g_config_rtl_creates, 2);
+    rc |= expect_int("failing policy and gain: opens on the target's gain", g_config_rtl_create_gain_before, 10);
+    rc |= expect_int("failing policy and gain: recovers on the target's gain", g_config_rtl_create_gain, 10);
+    rc |= expect_int("failing policy and gain: the configured gain back", state.trunk_scan_configured_gain, 30);
+    rc |= expect_int("failing policy and gain: the policy back", opts.digital_resample_mode, 2);
+    g_config_rtl_fail_starts = 0;
+
+    /* And one that starts keeps both: the target's gain on air, the config's for the targets with none of their own. */
+    g_config_rtl_creates = 0;
+    g_config_rtl_create_gain = -1;
+    rc |= expect_true("policy and gain queued", dsd_app_command_apply_config(&policy) > 0);
+    rc |= expect_int("policy and gain drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("policy and gain: one restart", g_config_rtl_creates, 1);
+    rc |= expect_int("policy and gain: opens on the target's gain", g_config_rtl_create_gain, 10);
+    rc |= expect_int("policy and gain: the configured gain", state.trunk_scan_configured_gain, 35);
+    rc |= expect_int("policy and gain: the policy", opts.digital_resample_mode, 1);
+    policy.rtl_gain = 30;
+    rc |= expect_true("configured gain back queued", dsd_app_command_apply_config(&policy) > 0);
+    rc |= expect_int("configured gain back drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("configured gain back", state.trunk_scan_configured_gain, 30);
 
     /* A rolled-back config puts the configured gain back. */
     DSD_SNPRINTF(cfg.rtl_freq, sizeof(cfg.rtl_freq), "851.025M");
@@ -23734,7 +23828,8 @@ submit_config(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, con
  * lands the device's capture rate on, so the width is held to it up front, as for an RTL-SDR reopen (before, the device
  * was left to deliver a rate such as an Airspy's 78,125 Hz and its start checked the width there). An Airspy source
  * over a running Airspy reopens nothing (it applies live), so the running front end still holds it, as it does for one
- * that reopens the Airspy for its monitor volume alone (issue #578): the device delivers the rate it runs now.
+ * that reopens the Airspy for its digital resample policy alone (issues #578, #1072): the device delivers the rate it
+ * runs now.
  */
 static int
 test_config_apply_holds_a_soapy_or_airspy_reopen_to_its_bandwidth(void) {
@@ -23804,12 +23899,13 @@ test_config_apply_holds_a_soapy_or_airspy_reopen_to_its_bandwidth(void) {
     rc |= expect_int("cfg airspy 12->48 kHz: width applied", opts.analog_nfm_bandwidth_hz, 25000);
     rc |= expect_int("cfg airspy 12->48 kHz: reopened", g_config_rtl_creates == 1 && state.rtl_ctx != NULL, 1);
 
-    /* The issue's own case: a running Airspy at 24 kHz on NFM 12.5 kHz, and a config that changes only the
-       monitor volume with a 25 kHz width. The volume is copied when the stream opens, so the Airspy reopens for it, but
-       at the rate it runs now: the running front end holds the width up front, and nothing is applied. */
+    /* A running Airspy at 24 kHz on NFM 12.5 kHz, and a config that changes only the digital resample policy with a
+       25 kHz width. The policy is copied when the stream opens, so the Airspy reopens for it, but at the rate it runs
+       now: the running front end holds the width up front, and nothing is applied. */
     opts.analog_nfm_bandwidth_hz = 12500;
     opts.rtl_dsp_bw_khz = 24;
     opts.rtl_volume_multiplier = 2;
+    opts.digital_resample_mode = 0;
     state.rtl_ctx = (RtlSdrContext*)fake_ctx;
     reset_rx_family_wrap();
     g_analog_check_result = -1;
@@ -23821,19 +23917,36 @@ test_config_apply_holds_a_soapy_or_airspy_reopen_to_its_bandwidth(void) {
     cfg.input_source = DSDCFG_INPUT_AIRSPY;
     cfg.airspy = opts.airspy;
     cfg.rtl_bw_khz = 24;
-    cfg.rtl_volume = 3;
+    cfg.rtl_volume = 2;
+    dsd_user_config_set_digital_resample(&cfg, 2);
     cfg.has_analog = 1;
     cfg.analog_nfm_bandwidth_hz = 25000;
-    rc |= submit_config(&opts, &state, &cfg, "cfg airspy volume only");
-    rc |= expect_int("cfg airspy volume only: front end asked",
+    rc |= submit_config(&opts, &state, &cfg, "cfg airspy policy only");
+    rc |= expect_int("cfg airspy policy only: front end asked",
                      g_analog_check_calls == 1 && g_analog_check_width_hz == 25000, 1);
-    rc |= expect_int("cfg airspy volume only: failed", dsd_app_command_test_last_failed(), 1);
-    rc |= expect_toast("cfg airspy volume only toast", &state,
+    rc |= expect_int("cfg airspy policy only: failed", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_toast("cfg airspy policy only toast", &state,
                        "Config not applied: NFM 25 kHz does not fit the 24 kHz DSP rate");
-    rc |= expect_int("cfg airspy volume only: nothing reopened", g_config_rtl_creates, 0);
-    rc |= expect_int("cfg airspy volume only: stream kept", state.rtl_ctx == (RtlSdrContext*)fake_ctx, 1);
-    rc |= expect_int("cfg airspy volume only: width kept", opts.analog_nfm_bandwidth_hz, 12500);
-    rc |= expect_int("cfg airspy volume only: volume kept", opts.rtl_volume_multiplier, 2);
+    rc |= expect_int("cfg airspy policy only: nothing reopened", g_config_rtl_creates, 0);
+    rc |= expect_int("cfg airspy policy only: stream kept", state.rtl_ctx == (RtlSdrContext*)fake_ctx, 1);
+    rc |= expect_int("cfg airspy policy only: width kept", opts.analog_nfm_bandwidth_hz, 12500);
+    rc |= expect_int("cfg airspy policy only: policy kept", opts.digital_resample_mode, 0);
+
+    /* The same on a SoapySDR device under its own spec, beside a DSP bandwidth its restart does not take: the running
+       24 kHz holds the width, not the config's 48. */
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "soapy:driver=fake");
+    DSD_SNPRINTF(cfg.soapy_args, sizeof cfg.soapy_args, "%s", "driver=fake");
+    DSD_SNPRINTF(cfg.soapy_antenna, sizeof cfg.soapy_antenna, "%s", "LNAW");
+    cfg.input_source = DSDCFG_INPUT_SOAPY;
+    cfg.rtl_bw_khz = 48;
+    g_analog_check_calls = 0;
+    rc |= submit_config(&opts, &state, &cfg, "cfg soapy antenna and policy");
+    rc |= expect_int("cfg soapy antenna and policy: front end asked",
+                     g_analog_check_calls == 1 && g_analog_check_width_hz == 25000, 1);
+    rc |= expect_int("cfg soapy antenna and policy: failed", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_int("cfg soapy antenna and policy: nothing reopened", g_config_rtl_creates, 0);
+    rc |= expect_str("cfg soapy antenna and policy: antenna kept", opts.soapy_antenna, "");
+    rc |= expect_int("cfg soapy antenna and policy: width kept", opts.analog_nfm_bandwidth_hz, 12500);
 
     reset_config_rtl_wrap();
     g_fake_demod_rate_hz = 0;
@@ -23845,17 +23958,17 @@ test_config_apply_holds_a_soapy_or_airspy_reopen_to_its_bandwidth(void) {
 }
 
 /*
- * Issue #578: an Airspy reopened for its monitor volume alone runs at the rate it runs now, on the configured settings
+ * Issue #578: an Airspy reopened for its digital resample policy alone runs at the rate it runs now, on the configured settings
  * the apply leaves (it runs inside a scan row's suspended scope), so the running front end holds the configured width
  * up front even when the config leaves it unchanged. An Analog-configured Airspy at a 24 kHz DSP bandwidth (24 kHz,
  * issue #806) scans a typed NXDN48 row, whose digital profile the stream runs, with a configured NFM width of 25 kHz
- * that rate cannot filter (the DSP bandwidth was lowered while the row ran). A config that changes the volume and the
+ * that rate cannot filter (the DSP bandwidth was lowered while the row ran). A config that changes the policy and the
  * frequency, with no [analog], would reopen the Airspy on that width, which its start refuses: it is refused first,
  * naming the width and the rate, with nothing applied and nothing reopened. A configured width the running rate filters
- * reopens the Airspy for the new volume as before.
+ * reopens the Airspy for the new policy.
  */
 static int
-test_config_volume_only_reopen_holds_the_unchanged_width(void) {
+test_config_policy_reopen_holds_the_unchanged_width(void) {
     static dsd_opts opts;
     static dsd_state state;
     static void* fake_ctx[2];
@@ -23868,8 +23981,8 @@ test_config_volume_only_reopen_holds_the_unchanged_width(void) {
     opts.rtlsdr_center_freq = 851375000U;
     opts.analog_nfm_bandwidth_hz = 25000;
     opts.scanner_mode = 1;
-    rc |= expect_int("volume only under a row: typed row", dsd_scan_mode_enter(&opts, &state, DSD_SCAN_MODE_NXDN48), 0);
-    rc |= expect_int("volume only under a row: row options", dsd_scan_mode_options(&opts, &state, NULL), 0);
+    rc |= expect_int("policy only under a row: typed row", dsd_scan_mode_enter(&opts, &state, DSD_SCAN_MODE_NXDN48), 0);
+    rc |= expect_int("policy only under a row: row options", dsd_scan_mode_options(&opts, &state, NULL), 0);
     reset_rx_family_wrap();
     g_fake_demod_rate_hz = 24000;
     g_config_rtl_open_ok = 1;
@@ -23881,37 +23994,58 @@ test_config_volume_only_reopen_holds_the_unchanged_width(void) {
     cfg.input_source = DSDCFG_INPUT_AIRSPY;
     cfg.airspy = opts.airspy;
     cfg.rtl_bw_khz = 24;
-    cfg.rtl_volume = 3;
+    cfg.rtl_volume = 2;
+    dsd_user_config_set_digital_resample(&cfg, 2);
     DSD_SNPRINTF(cfg.rtl_freq, sizeof cfg.rtl_freq, "%s", "852.5M");
-    rc |= submit_config(&opts, &state, &cfg, "volume only under a row");
+    rc |= submit_config(&opts, &state, &cfg, "policy only under a row");
     rc |= expect_int(
-        "volume only under a row: the front end asked",
+        "policy only under a row: the front end asked",
         g_analog_check_calls == 1 && g_analog_check_kind == DSD_ANALOG_DEMOD_FM && g_analog_check_width_hz == 25000, 1);
-    rc |= expect_int("volume only under a row: failed", dsd_app_command_test_last_failed(), 1);
-    rc |= expect_toast("volume only under a row: toast", &state,
+    rc |= expect_int("policy only under a row: failed", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_toast("policy only under a row: toast", &state,
                        "Config not applied: NFM 25 kHz does not fit the 24 kHz DSP rate");
-    rc |= expect_int("volume only under a row: nothing reopened", g_config_rtl_creates, 0);
-    rc |= expect_int("volume only under a row: stream kept", state.rtl_ctx == (RtlSdrContext*)fake_ctx, 1);
-    rc |= expect_int("volume only under a row: volume kept", opts.rtl_volume_multiplier, 2);
-    rc |= expect_int("volume only under a row: frequency kept", opts.rtlsdr_center_freq == 851375000U, 1);
-    rc |= expect_int("volume only under a row: the row still on air",
+    rc |= expect_int("policy only under a row: nothing reopened", g_config_rtl_creates, 0);
+    rc |= expect_int("policy only under a row: stream kept", state.rtl_ctx == (RtlSdrContext*)fake_ctx, 1);
+    rc |= expect_int("policy only under a row: policy kept", opts.digital_resample_mode, 0);
+    rc |= expect_int("policy only under a row: frequency kept", opts.rtlsdr_center_freq == 851375000U, 1);
+    rc |= expect_int("policy only under a row: the row still on air",
                      dsd_scan_mode_active(&state) == DSD_SCAN_MODE_NXDN48 && opts.analog_only == 0, 1);
     const dsd_scan_settings* configured = dsd_scan_mode_configured_view(&state);
-    rc |= expect_int("volume only under a row: width kept", configured && configured->analog_nfm_bandwidth_hz == 25000,
+    rc |= expect_int("policy only under a row: width kept", configured && configured->analog_nfm_bandwidth_hz == 25000,
                      1);
 
-    /* A configured 12.5 kHz the running rate filters: the Airspy reopens for the volume. */
+    /* A SoapySDR device under the same row, restarted for its antenna alone: the running rate holds the unchanged width
+       the same way (issue #1072). */
+    static dsdneoUserConfig soapy;
+    dsd_user_config_init(&soapy);
+    soapy.has_input = 1;
+    soapy.input_source = DSDCFG_INPUT_SOAPY;
+    DSD_SNPRINTF(soapy.soapy_args, sizeof soapy.soapy_args, "%s", "driver=fake");
+    DSD_SNPRINTF(soapy.soapy_antenna, sizeof soapy.soapy_antenna, "%s", "LNAW");
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "soapy:driver=fake");
+    g_analog_check_calls = 0;
+    rc |= submit_config(&opts, &state, &soapy, "antenna only under a row");
+    rc |= expect_int("antenna only under a row: the front end asked",
+                     g_analog_check_calls == 1 && g_analog_check_width_hz == 25000, 1);
+    rc |= expect_int("antenna only under a row: failed", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_int("antenna only under a row: nothing reopened", g_config_rtl_creates, 0);
+    rc |= expect_str("antenna only under a row: antenna kept", opts.soapy_antenna, "");
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "airspy");
+
+    /* A configured 12.5 kHz the running rate filters: the Airspy reopens for the policy. */
     (void)dsd_scan_mode_set_configured_analog_width(&opts, &state, DSD_ANALOG_DEMOD_FM, 12500);
     reset_rx_family_wrap();
     g_fake_demod_rate_hz = 24000;
     g_config_rtl_open_ok = 1;
     g_config_rtl_device_rate_hz = 24000;
-    rc |= submit_config(&opts, &state, &cfg, "volume only, width fits");
-    rc |= expect_int("volume only, width fits: the front end asked",
+    rc |= submit_config(&opts, &state, &cfg, "policy only, width fits");
+    rc |= expect_int("policy only, width fits: the front end asked",
                      g_analog_check_calls == 1 && g_analog_check_width_hz == 12500, 1);
-    rc |= expect_int("volume only, width fits: applied", dsd_app_command_test_last_failed(), 0);
-    rc |= expect_int("volume only, width fits: reopened", g_config_rtl_creates == 1 && state.rtl_ctx != NULL, 1);
-    rc |= expect_int("volume only, width fits: volume applied", opts.rtl_volume_multiplier, 3);
+    rc |= expect_int("policy only, width fits: applied", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_int("policy only, width fits: reopened", g_config_rtl_creates == 1 && state.rtl_ctx != NULL, 1);
+    rc |= expect_int("policy only, width fits: policy applied", opts.digital_resample_mode, 2);
+    rc |= expect_int("policy only, width fits: on the frequency the config names",
+                     g_config_rtl_create_freq == 852500000L && opts.rtlsdr_center_freq == 852500000U, 1);
 
     dsd_scan_mode_leave(&opts, &state);
     reset_config_rtl_wrap();
@@ -32896,12 +33030,13 @@ enum {
     NXDN_RELEASE_TYPE_D,       /* the held call names it as Type-D */
     NXDN_RELEASE_TYPE_D_FRAME, /* only the frame being decoded is a Type-D channel's (RTCH2, Type-D layout) */
     NXDN_RELEASE_TYPE_D_ROUTE, /* only the followed route is a Type-D repeater's */
+    NXDN_RELEASE_RANGE_IMPORT, /* the import blocks a talkgroup range the radio's number falls in */
 };
 
-/* An NXDN Type-C talkgroup with no row is admitted by its source's row (nxdn_policy_tune_allowed()), so blocking that
-   row, by a row edit or by an import, releases the call (spec R6). On main every group call was judged by its target
-   alone: under -W such a call counted as blocked already and was never released. A Type-D call is judged by its
-   target alone, as Type-D admission is: its source's row releases nothing. */
+/* An NXDN Type-C call to a talkgroup with no row is refused when its radio's own row is mode B
+   (nxdn_policy_tune_allowed()), so blocking that row, by a row edit or by an import, releases the call (spec R6). A
+   range is a talkgroup row and says nothing about the radio (issue #1008). A Type-D call is judged by its target alone,
+   as Type-D admission is: its source's row releases nothing. */
 static int
 test_nxdn_source_fallback_call_released(int scenario) {
     static dsd_opts opts;
@@ -32909,14 +33044,15 @@ test_nxdn_source_fallback_call_released(int scenario) {
     init_test_context(&opts, &state);
     char path[DSD_TEST_PATH_MAX], blocking[DSD_TEST_PATH_MAX];
     int rc = make_group_file(path, sizeof path, "dsd_r6_list", "id,mode,name\n1234,A,Talker\n");
-    rc |= make_group_file(blocking, sizeof blocking, "dsd_r6_block", "id,mode,name\n1234,B,Talker\n");
+    const int range = scenario == NXDN_RELEASE_RANGE_IMPORT;
+    rc |= make_group_file(blocking, sizeof blocking, "dsd_r6_block",
+                          range ? "id,mode,name\n1200-1299,B,Groups\n" : "id,mode,name\n1234,B,Talker\n");
     if (rc != 0) {
         freeState(&state);
         return 1;
     }
     post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, path);
     rc |= expect_int("R6 import drained", dsd_app_drain_cmds(&opts, &state), 1);
-    opts.trunk_use_allow_list = 1;
     rc |= seed_active_nxdn_call(&opts, &state, 500U, 1234U);
     if (scenario == NXDN_RELEASE_TYPE_D) {
         dsd_call_snapshot call;
@@ -32928,14 +33064,14 @@ test_nxdn_source_fallback_call_released(int scenario) {
         state.nxdn_call.call_epoch = dsd_call_snapshot_transmission(&call);
     } else if (scenario == NXDN_RELEASE_TYPE_D_FRAME) {
         /* An RTCH2 reading in the Type-D layout: one of a value a composite channel shares, with no Type-D evidence,
-           keeps the Type-C layout and is judged by its source (nxdn_receiver_on_type_d()). */
+           keeps the Type-C layout, whose calls their source can refuse (nxdn_receiver_on_type_d()). */
         state.nxdn_frame_channel = (uint8_t)NXDN_FRAME_CHANNEL_TYPE_D;
         state.nxdn_frame_type_d = 1U;
     } else if (scenario == NXDN_RELEASE_TYPE_D_ROUTE) {
         state.nxdn_follow.freq_hz = state.trunk_vc_freq[0];
         state.nxdn_follow.repeater = 3U;
     }
-    if (scenario == NXDN_RELEASE_IMPORT) {
+    if (scenario == NXDN_RELEASE_IMPORT || range) {
         post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, blocking);
     } else {
         dsd_app_tg_row_payload block = {
@@ -32946,12 +33082,48 @@ test_nxdn_source_fallback_call_released(int scenario) {
     }
     rc |= expect_int("R6 command drained", dsd_app_drain_cmds(&opts, &state), 1);
     // The release ends the call (its return tune is the io_control leg's, which a radio-off build does not take).
-    const int type_d = scenario >= NXDN_RELEASE_TYPE_D;
-    rc |= expect_call_phase("R6 call released", &state, 0U, type_d ? DSD_CALL_PHASE_ACTIVE : DSD_CALL_PHASE_ENDED);
+    const int released = scenario == NXDN_RELEASE_ROW_EDIT || scenario == NXDN_RELEASE_IMPORT;
+    rc |= expect_call_phase("R6 call released", &state, 0U, released ? DSD_CALL_PHASE_ENDED : DSD_CALL_PHASE_ACTIVE);
     dsd_app_frontend_runtime_stop();
     freeState(&state);
     (void)remove(path);
     (void)remove(blocking);
+    return rc;
+}
+
+/* Under -W an active Type-C call stays only while its talkgroup is listed: a list that drops the talkgroup releases it,
+   the calling radio's own row notwithstanding (issue #1008). */
+static int
+test_nxdn_unlisted_under_allow_list_released(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    init_test_context(opts, state);
+    char listed[DSD_TEST_PATH_MAX], dropped[DSD_TEST_PATH_MAX];
+    int rc = make_group_file(listed, sizeof listed, "dsd_r6_both", "id,mode,name\n500,A,Group\n1234,A,Talker\n");
+    rc |= make_group_file(dropped, sizeof dropped, "dsd_r6_radio", "id,mode,name\n1234,A,Talker\n");
+    if (rc != 0) {
+        freeState(state);
+        heap_fixture_free(opts, state);
+        return 1;
+    }
+    post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, listed);
+    rc |= expect_int("R6 -W import drained", dsd_app_drain_cmds(opts, state), 1);
+    opts->trunk_use_allow_list = 1;
+    rc |= seed_active_nxdn_call(opts, state, 500U, 1234U);
+    post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, listed);
+    rc |= expect_int("R6 -W same import drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_call_phase("R6 -W a list that keeps the talkgroup keeps the call", state, 0U, DSD_CALL_PHASE_ACTIVE);
+    post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, dropped);
+    rc |= expect_int("R6 -W second import drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_call_phase("R6 -W call released with its talkgroup's row", state, 0U, DSD_CALL_PHASE_ENDED);
+    dsd_app_frontend_runtime_stop();
+    freeState(state);
+    heap_fixture_free(opts, state);
+    (void)remove(listed);
+    (void)remove(dropped);
     return rc;
 }
 
@@ -39800,7 +39972,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_config_apply_holds_nfm_width_to_the_rate_the_reopen_runs_at();
     rc |= test_config_apply_stores_an_unsupported_rtl_bw_as_the_default();
     rc |= test_config_apply_holds_a_soapy_or_airspy_reopen_to_its_bandwidth();
-    rc |= test_config_volume_only_reopen_holds_the_unchanged_width();
+    rc |= test_config_policy_reopen_holds_the_unchanged_width();
     rc |= test_config_reopen_that_fails_keeps_the_running_input();
     rc |= test_config_rollback_keeps_the_iq_capture();
     rc |= test_config_rollback_restores_mode_owned_settings();
@@ -39938,6 +40110,8 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_TYPE_D);
     rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_TYPE_D_FRAME);
     rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_TYPE_D_ROUTE);
+    rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_RANGE_IMPORT);
+    rc |= test_nxdn_unlisted_under_allow_list_released();
     rc |= test_refused_save_survives_a_failed_return(0);
     rc |= test_refused_save_survives_a_failed_return(1);
 #endif
@@ -40139,6 +40313,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_trunked_tune_away_flushes_the_followed_tail_first();
 #endif
     rc |= test_return_cc_keeps_the_dmr_decode_gate();
+    rc |= test_return_cc_that_fails_late_puts_the_frequency_back();
     rc |= test_manual_io_tune_withdraws_p25_proof();
     rc |= test_manual_moves_hand_a_dmr_follow_over();
     rc |= test_return_cc_and_mode_change_hand_tetra_over();

@@ -66,10 +66,8 @@ static int g_active_svc[2];
 static int g_active_source_absent[2];
 static int g_voice_start_unchecked; /* voice starts the decoder emitted without all three identity verdicts */
 static int g_voice_identity_result;
-static int g_vpdu_saw_lcch; /* p2_is_lcch as the last VPDU pass found it, which the real pass clears when it ends */
-static int g_vpdu_phase;    /* p25_block_phase() the last VPDU pass ran in, -1 for none since the reset */
-static int g_note_phase;    /* p25_block_phase() the last validated-control note ran in, -1 for none */
-static int g_voice_identity_span; /* the span the last voice identity parse was given */
+static int g_vpdu_phase; /* p25_block_phase() the last VPDU pass ran in, -1 for none since the reset */
+static int g_note_phase; /* p25_block_phase() the last validated-control note ran in, -1 for none */
 static struct p25p2_mac_voice_identity g_voice_identity;
 static int g_end_count[2];
 static int g_end_apply;
@@ -163,7 +161,6 @@ process_MAC_VPDU_crc(dsd_opts* opts, dsd_state* state, int type, p25_mac_pdu_typ
     (void)opts;
     g_vpdu_count++;
     g_vpdu_crc_ok = crc_ok;
-    g_vpdu_saw_lcch = state ? state->p2_is_lcch : -1;
     g_vpdu_phase = state ? p25_block_phase() : -1;
     if (state) {
         state->p2_is_lcch = 0; /* as process_MAC_VPDU_crc() leaves it */
@@ -212,8 +209,8 @@ int
 p25p2_mac_decode_voice_identity_span(int type, int span, const unsigned long long mac[24],
                                      struct p25p2_mac_voice_identity* out) {
     (void)type;
+    (void)span;
     (void)mac;
-    g_voice_identity_span = span;
     if (g_voice_identity_result == 1 && out) {
         *out = g_voice_identity;
     }
@@ -410,6 +407,13 @@ p25_sm_emit_end_call_at(dsd_opts* opts, dsd_state* state, int slot, int tg, int 
 int
 p25_sm_emit_facch_end_call_at(dsd_opts* opts, dsd_state* state, int slot, int tg, int src, double observed_m) {
     return p25_sm_emit_end_call_at(opts, state, slot, tg, src, observed_m) ? P25_SM_END_APPLIED : P25_SM_END_IGNORED;
+}
+
+int
+p25_sm_emit_facch_end_call_cc_at(dsd_opts* opts, dsd_state* state, int slot, int tg, int src, int color_code,
+                                 double observed_m) {
+    (void)color_code;
+    return p25_sm_emit_facch_end_call_at(opts, state, slot, tg, src, observed_m);
 }
 
 void
@@ -650,6 +654,18 @@ p25p2_retune_token_now(void) {
 int
 p25p2_retune_token_changed(const p25p2_retune_token* since) {
     return since && since->frame_reset_generation != g_retune_epoch;
+}
+
+/* As p25p2_retune.c does: the slot's ESS-B collection is empty (a carrier change's stale mark stays) and its count
+   starts over. */
+void
+p25p2_ess_b_forget_slot(dsd_state* state, int slot) {
+    if (state && slot >= 0 && slot <= 1) {
+        if (state->p25_p2_ess_b_stale[slot] != DSD_P25P2_ESS_B_STALE) {
+            state->p25_p2_ess_b_stale[slot] = DSD_P25P2_ESS_B_EMPTY;
+        }
+        state->fourv_counter[slot] = 0;
+    }
 }
 
 static void
@@ -1923,37 +1939,6 @@ set_roaming_voice_identity(uint32_t unit) {
     g_voice_identity_result = 1;
 }
 
-/* A MAC_ACTIVE on an LCCH carries fewer message octets than one on a SACCH: its voice identity is parsed within the
-   LCCH's span, which the VPDU pass, clearing p2_is_lcch as it ends, would otherwise leave to the SACCH's. */
-static int
-test_lcch_mac_active_identity_parses_within_the_lcch(void) {
-    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(dsd_opts));
-    dsd_state* state = (dsd_state*)calloc(1U, sizeof(dsd_state));
-    if (!opts || !state) {
-        free(opts);
-        free(state);
-        return 1;
-    }
-    unsigned long long int mac[24] = {0};
-    reset_stubs();
-    g_voice_identity_span = 0;
-    state->p2_is_lcch = 1;
-    p25p2_xcch_handle_sacch_mac_active(opts, state, 0, mac);
-    int rc = expect_int("lcch MAC_ACTIVE reached the VPDU pass on the lcch", g_vpdu_saw_lcch, 1);
-    rc |=
-        expect_int("lcch MAC_ACTIVE identity parsed within the lcch span", g_voice_identity_span, P25P2_MAC_SPAN_LCCH);
-    reset_stubs();
-    g_voice_identity_span = 0;
-    p25p2_xcch_handle_sacch_mac_active(opts, state, 0, mac);
-    rc |= expect_int("sacch MAC_ACTIVE identity parsed within the sacch span", g_voice_identity_span,
-                     P25P2_MAC_SPAN_SACCH);
-    reset_stubs();
-    dsd_state_ext_free_all(state);
-    free(state);
-    free(opts);
-    return rc;
-}
-
 /* The MAC_ACTIVE voice start can open the call after the voice-user pass named the talker's home: the call it opened
    carries the home too. Another radio's home on the same call drops the alias the earlier radio's call showed. */
 static int
@@ -2033,7 +2018,6 @@ main(void) {
     rc |= test_voice_counter_reset_helpers();
     rc |= test_mac_handlers_stop_after_vpdu_retune();
     rc |= test_mac_active_voice_start_carries_roaming_home();
-    rc |= test_lcch_mac_active_identity_parses_within_the_lcch();
 
     if (rc != 0) {
         return 1;

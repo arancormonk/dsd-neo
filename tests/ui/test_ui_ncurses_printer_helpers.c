@@ -3786,16 +3786,38 @@ test_loaded_scalar_key_status(void) {
         ui_render_forced_key_status(state, 0);
         assert(strstr(g_printw_capture, "Loaded (not forced)") == NULL);
     }
+    /* A forced ALG ID of 0x16 forces no TYT key: -2 alone does (tyt_bp), and its row shows its own key. */
     state->M = 0x16;
     reset_printw_capture();
     ui_render_forced_key_status(state, 0);
-    assert_capture_contains("Forcing Key Priority -- TYT 16-bit Key");
-    assert(strstr(g_printw_capture, "Loaded (not forced)") == NULL);
+    assert(strstr(g_printw_capture, "TYT") == NULL);
     state->M = 0;
     state->tyt_bp = 1;
+    state->tyt_bp_key = 0xBEEFU;
     reset_printw_capture();
     ui_render_forced_key_status(state, 0);
+    assert_capture_contains("Forcing Key Priority -- TYT 16-bit Key: [redacted]");
+    assert(strstr(g_printw_capture, "BEEF") == NULL);
     assert(strstr(g_printw_capture, "Loaded (not forced)") == NULL);
+    /* A Hytera key loaded beside it (-H) has its own row, and neither shows the other's value. */
+    state->H = state->K1 = 0x1234567890ULL;
+    state->hytera_key_segments = 1U;
+    reset_printw_capture();
+    ui_render_forced_key_status(state, 1);
+    assert_capture_contains("Forcing Key Priority -- TYT 16-bit Key: BEEF");
+    assert_capture_contains("Hytera BP Key Loaded (not forced): 1234567890");
+    assert(strstr(g_printw_capture, "RC4/DES") == NULL && strstr(g_printw_capture, "Moto BP") == NULL);
+    /* An all-zero Hytera key is loaded too; an M17 AES-192 key, whose words are the same fields, is no Hytera key. */
+    state->H = state->K1 = 0ULL;
+    reset_printw_capture();
+    ui_render_forced_key_status(state, 1);
+    assert_capture_contains("Hytera BP Key Loaded (not forced): 0000000000");
+    state->H = state->K1 = 0x1111111111111111ULL;
+    state->K3 = 0x3333333333333333ULL;
+    state->hytera_key_segments = 3U;
+    reset_printw_capture();
+    ui_render_forced_key_status(state, 1);
+    assert(strstr(g_printw_capture, "Hytera") == NULL);
     free(state);
 }
 
@@ -3892,6 +3914,85 @@ test_slot_row_shows_its_own_calls_key(void) {
         rc |= capture_check("the Loaded lines show no Hytera key the user never loaded", "Hytera", 0);
         rc |= capture_check(with_direct ? "the Loaded lines show the key set directly" : "no key is loaded",
                             with_direct ? "Moto BP Key Loaded (not forced): 070" : "Moto BP Key Loaded", with_direct);
+        dsd_state_ext_free_all(state);
+        free(state);
+    }
+    assert(rc == 0);
+}
+
+/* An encrypted Hytera call's slot row shows the key its voice is keyed with, by the vocoder's rule: an all-zero key is
+   one, and a 192-bit key of another protocol, in the same words, is none. */
+static void
+test_slot_row_hytera_key_follows_the_vocoder(void) {
+    static dsd_opts opts;
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    opts.show_keys = 1;
+    int rc = 0;
+    for (int slot = 0; slot < 2; slot++) {
+        dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+        assert(state != NULL);
+        open_dmr_basic_privacy_call(state, (uint8_t)slot, 123U);
+        state->dmr_fid = state->dmr_fidR = 0x68U;
+        ui_slot_view view = ui_build_slot_view(&opts, state, slot);
+
+        state->K1 = state->H = 0x1234567890ULL;
+        state->hytera_key_segments = 1U;
+        reset_printw_capture();
+        ui_render_slot_basic_privacy(&opts, state, &view);
+        rc |= capture_check("a 40-bit key is shown", "Hytera BP Key: 1234567890", 1);
+
+        state->K1 = state->H = 0ULL;
+        reset_printw_capture();
+        ui_render_slot_basic_privacy(&opts, state, &view);
+        rc |= capture_check("an all-zero key is shown", "Hytera BP Key: 0000000000", 1);
+
+        state->K2 = 0x1122334455667788ULL;
+        state->hytera_key_segments = 2U;
+        reset_printw_capture();
+        ui_render_slot_basic_privacy(&opts, state, &view);
+        rc |= capture_check("a 128-bit key is shown whole", "Hytera Key: 0000000000000000 1122334455667788", 1);
+        opts.show_keys = 0;
+        reset_printw_capture();
+        ui_render_slot_basic_privacy(&opts, state, &view);
+        rc |= capture_check("and redacted by default", "Hytera Key: [redacted]", 1);
+        rc |= capture_check("no word of it is shown then", "1122334455667788", 0);
+        opts.show_keys = 1;
+
+        state->K1 = state->H = 0x1111111111111111ULL;
+        state->K2 = 0x2222222222222222ULL;
+        state->K3 = 0x3333333333333333ULL;
+        state->hytera_key_segments = 3U;
+        reset_printw_capture();
+        ui_render_slot_basic_privacy(&opts, state, &view);
+        rc |= capture_check("a 192-bit key is not", "Hytera", 0);
+
+        /* A call that signals a key ID is keyed by neither key, on this slot alone, unless the key is forced. */
+        state->K1 = state->H = 0x1234567890ULL;
+        state->K2 = state->K3 = 0ULL;
+        state->hytera_key_segments = 1U;
+        state->K = 70ULL;
+        state->basic_key_present = 1U;
+        for (int fid = 0; fid < 2; fid++) {
+            const char* const shown = fid ? "Hytera BP Key: 1234567890" : "BP Key: 070";
+            state->dmr_fid = state->dmr_fidR = fid ? 0x68U : 0x10U;
+            state->payload_keyid = slot == 0 ? 0 : 5;
+            state->payload_keyidR = slot == 0 ? 5 : 0;
+            view = ui_build_slot_view(&opts, state, slot);
+            reset_printw_capture();
+            ui_render_slot_basic_privacy(&opts, state, &view);
+            rc |= capture_check("the other slot's key ID hides nothing", shown, 1);
+            state->payload_keyid = state->payload_keyidR = 5;
+            view = ui_build_slot_view(&opts, state, slot);
+            reset_printw_capture();
+            ui_render_slot_basic_privacy(&opts, state, &view);
+            rc |= capture_check("a call with a key ID keeps its tag", "**BP**", 1);
+            rc |= capture_check("and shows no key", "Key:", 0);
+            state->M = 1;
+            reset_printw_capture();
+            ui_render_slot_basic_privacy(&opts, state, &view);
+            rc |= capture_check("a forced key is shown all the same", shown, 1);
+            state->M = 0;
+        }
         dsd_state_ext_free_all(state);
         free(state);
     }
@@ -5059,6 +5160,33 @@ test_voice_average_units(void) {
     assert_capture_contains("Avg errs/frame: 2.5");
     assert(strchr(g_printw_capture, '%') == NULL);
     g_voice_average_valid = 0;
+}
+
+/* Issue #1122: the counts print whole. A frame can count more than 15 errors (27 in a YSF V/D type 2 block, more in a
+   P25 Phase 1 frame), and the row kept a count's last hex digit alone: 16 errors read as none, 27 as 11. */
+static void
+test_voice_error_counts_print_whole(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    state->errs = 16;
+    state->errs2 = 27;
+    state->errsR = 15;
+    state->errs2R = 184;
+
+    reset_printw_capture();
+    ui_render_voice_error_single_slot(opts, state, 0, 0);
+    assert_capture_contains("[10][1B]");
+    reset_printw_capture();
+    ui_render_voice_error_single_slot(opts, state, 0, 1);
+    assert_capture_contains("[F][B8]");
+
+    reset_printw_capture();
+    ui_render_voice_error_dual_slot(opts, state, 0);
+    assert_capture_contains("[10][1B] Slot 1 (1)");
+    assert_capture_contains("[F][B8] Slot 2 (2)");
+    free(state);
+    free(opts);
 }
 
 /* One published stay, stamped the way the decoder stamps it: an absolute monotonic
@@ -6623,6 +6751,7 @@ main(void) {
     test_basic_privacy_tag_respects_the_forced_algid();
     test_terminal_names_only_the_working_cipher();
     test_voice_average_units();
+    test_voice_error_counts_print_whole();
     test_source_alias_rendering();
     test_target_labels_follow_call_kind();
     test_input_source_helpers();
@@ -6671,6 +6800,7 @@ main(void) {
     test_history_and_sort_helpers();
     test_history_color_pair_policy();
     test_history_viewport_helpers();
+    test_slot_row_hytera_key_follows_the_vocoder();
     test_hytera_key_format_helper();
     test_loaded_scalar_key_status();
     test_slot_row_shows_its_own_calls_key();

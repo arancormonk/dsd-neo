@@ -3198,7 +3198,11 @@ cells, cut `.imc` files and the SDRTrunk writers (`CORE_MBE_FILE_IO`) have cases
 When a test needs a frame the soft AMBE decoders reject, flip C0 cells 0, 2, 4 and 5 at one confidence in every cell
 (the word is then level with its neighbour through the top data bit); cells 0 to 3 are the control they accept.
 `YSF_DCH_DECODE` checks
-V/D2's frames from stubbed mbelib results. `test_process_ysf_repeater_call_is_one_row_that_takes_the_fallback` plays a
+V/D2's frames from stubbed mbelib results, and `YSF_MBE_CAPTURE` passes them to mbelib-neo itself (`g_mbe_real`): a
+block with 9 or 27 corrected triplets must sound as the clean one, live, after a history just short of muting, and
+replayed from its capture. To plant such a history, play the vocoder a frame with a large total and
+`MBE_PROCESS_FLAG_C0_VALID`: an `errorRate` written into fresh parameters is cleared with them, since they do not carry
+the AMBE muting threshold yet. `test_process_ysf_repeater_call_is_one_row_that_takes_the_fallback` plays a
 V/D1 call through a repeater (header, frame 0 with CSD1, frame 1 with the repeaters' CSD2, terminator), syncing the
 history after each frame as the frame sync does, on heap fixtures: one epoch and one row, the caller's, which takes
 the fallback talkgroup. `test_process_ysf_call_takes_the_fallback_only_after_a_terminator`: a call ended by a sync
@@ -5490,6 +5494,27 @@ reads what the server received: a register command and the register it leaves, o
 automatic gain, which warns; `IO_NET_IQ_STREAM` checks a stream's published level has none and warns; `APP_CONTROL_INPUT_LEVEL_VIEW`, `UI_QT_METRICS_MODEL`
 (a held warning that ages out on a HOT or a CLIP reading under the digital AGC says nothing, one that ages out on an OK
 reading says "RF level OK"), `UI_NCURSES_PRINTER_HELPERS` and the Monitor and Radio sheet QML tests cover the readers.
+
+### PulseAudio against a stand-in server (issues #1058, #1068)
+
+`PLATFORM_AUDIO_PULSE_PLAYBACK_*` run the PulseAudio backend, its pump thread and
+the real libpulse against `tests/test_support/fake_pulse_server.{c,h}`, a small
+server of the native protocol on a Unix socket. A test sets the sinks and sources
+it has, whether it treats names as PipeWire does (a stream for a name nobody has
+plays on the default device), where it attaches or moves a stream, how much audio
+it takes, and at which request it stops answering, hangs up or refuses. Each case
+is a CTest and a process of its own, so the waits for a bound run at the same time:
+
+```sh
+ctest --preset dev-debug -R PULSE_PLAYBACK -j "$(nproc)" --output-on-failure
+```
+
+`tests/CMakeLists.txt` compiles the backend into the test with shorter bounds
+than it ships with. They stay far below the 30 s after which libpulse gives an
+unanswered request up itself, so a case fails when a bound is gone, and far above
+what an answered request takes on a loaded machine. The test points libpulse at
+its own `client.conf`, cookie and runtime directory: it neither reads the user's
+settings nor starts a sound server.
 
 ### RTL-SDR stall emulation (hardware)
 

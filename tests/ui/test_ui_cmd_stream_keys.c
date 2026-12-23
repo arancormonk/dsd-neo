@@ -112,6 +112,10 @@ typedef struct {
     int any_bp;
     int straight_ks;
     int straight_mod;
+    int straight_frame_mode;
+    int straight_frame_off;
+    int straight_frame_step;
+    int static_ks_counter[2];
     const void* rc2_context; /* compared only for refusals: a successful reload allocates a new context */
     char ap_frame[FRAME_BITS];
     char rc2_frame[FRAME_BITS];
@@ -181,6 +185,10 @@ take_material(Material* m) {
     m->any_bp = g_state->any_bp;
     m->straight_ks = g_state->straight_ks;
     m->straight_mod = g_state->straight_mod;
+    m->straight_frame_mode = g_state->straight_frame_mode;
+    m->straight_frame_off = g_state->straight_frame_off;
+    m->straight_frame_step = g_state->straight_frame_step;
+    DSD_MEMCPY(m->static_ks_counter, g_state->static_ks_counter, sizeof m->static_ks_counter);
     m->rc2_context = g_state->rc2_context;
     /* EP first: an AP frame runs through the PC4 context that holds the EP keystream. Each case starts from a fresh
        state, so only its own key is loaded. */
@@ -198,6 +206,9 @@ static int
 material_same_key(const Material* a, const Material* b) {
     return a->tyt_ap == b->tyt_ap && a->retevis_ap == b->retevis_ap && a->tyt_ep == b->tyt_ep && a->ken_sc == b->ken_sc
            && a->any_bp == b->any_bp && a->straight_ks == b->straight_ks && a->straight_mod == b->straight_mod
+           && a->straight_frame_mode == b->straight_frame_mode && a->straight_frame_off == b->straight_frame_off
+           && a->straight_frame_step == b->straight_frame_step
+           && memcmp(a->static_ks_counter, b->static_ks_counter, sizeof a->static_ks_counter) == 0
            && memcmp(a->ap_frame, b->ap_frame, sizeof a->ap_frame) == 0
            && memcmp(a->rc2_frame, b->rc2_frame, sizeof a->rc2_frame) == 0
            && memcmp(a->ep_frame, b->ep_frame, sizeof a->ep_frame) == 0
@@ -273,12 +284,11 @@ expect_refused(const char* label, const char* toast, const Material* before) {
     return rc;
 }
 
-/* An applied command: completed, the epoch bumped, and its own outcome message published (it replaces an earlier
-   refusal on every frontend). */
+/* An applied command: completed, the epoch bumped, and its own outcome message @p toast published (it replaces an
+   earlier refusal on every frontend). */
 static int
-expect_applied(const char* label, const char* name, const Material* before) {
+expect_applied_toast(const char* label, const char* toast, const Material* before) {
     char row[160];
-    char toast[160];
     Material after;
     take_material(&after);
     int rc = 0;
@@ -286,12 +296,18 @@ expect_applied(const char* label, const char* name, const Material* before) {
     rc |= expect_true(row, dsd_app_command_test_last_completed());
     DSD_SNPRINTF(row, sizeof row, "%s: epoch bumped", label);
     rc |= expect_true(row, after.epoch == before->epoch + 1U);
-    DSD_SNPRINTF(toast, sizeof toast, "Applied: %s loaded", name);
     DSD_SNPRINTF(row, sizeof row, "%s: outcome", label);
     rc |= expect_str(row, g_state->ui_msg, toast);
     DSD_SNPRINTF(row, sizeof row, "%s: outcome published", label);
     rc |= expect_str(row, g_published_msg, toast);
     return rc;
+}
+
+static int
+expect_applied(const char* label, const char* name, const Material* before) {
+    char toast[160];
+    DSD_SNPRINTF(toast, sizeof toast, "Applied: %s loaded", name);
+    return expect_applied_toast(label, toast, before);
 }
 
 static int
@@ -514,6 +530,56 @@ test_stream_keys_leave_the_rest(void) {
     return rc;
 }
 
+/* Issue #991: the Kenwood, Anytone and XOR keys share one keystream, so a live load of one turns another off, leaves
+   what it leaves on a fresh state, and its toast names the key it replaced. Refused over each key in force, with frame
+   settings and counters that are not zero, it changes none of them. A stream key with a keystream of its own replaces
+   nothing. */
+static int
+test_live_replacement(void) {
+    enum { FIRST = 3, KEYS = 3 };
+
+    static const char* const spec[KEYS] = {"12345", "1A2B", "16:A5C3:5:3"};
+    int rc = 0;
+    for (int from = 0; from < KEYS; from++) {
+        for (int to = 0; to < KEYS; to++) {
+            const StreamKeyCase* was = &k_cases[FIRST + from];
+            const StreamKeyCase* now = &k_cases[FIRST + to];
+            char label[128];
+            char toast[192];
+            Material want;
+            Material before;
+            Material after;
+            fresh_state();
+            now->load(g_state, spec[to]);
+            take_material(&want);
+            fresh_state();
+            DSD_SNPRINTF(label, sizeof label, "%s over %s", now->name, was->name);
+            rc |= expect_true(label, send_string(was->id, spec[from]));
+            g_state->static_ks_counter[0] = 147;
+            g_state->static_ks_counter[1] = 294;
+            take_material(&before);
+            rc |= expect_true(label, send_string(now->id, now->bad));
+            DSD_SNPRINTF(toast, sizeof toast, "Refused: %s -> %s; key unchanged", now->name, now->refusal);
+            rc |= expect_refused(label, toast, &before);
+            rc |= expect_true(label, send_string(now->id, spec[to]));
+            if (from == to) {
+                rc |= expect_applied(label, now->name, &before);
+            } else {
+                DSD_SNPRINTF(toast, sizeof toast, "Applied: %s loaded, replacing the %s", now->name, was->name);
+                rc |= expect_applied_toast(label, toast, &before);
+            }
+            take_material(&after);
+            rc |= expect_true(label, material_same_key(&want, &after));
+        }
+    }
+    Material before;
+    take_material(&before);
+    rc |= expect_true("TYT AP beside the XOR keystream", send_string(k_cases[0].id, k_cases[0].working));
+    rc |= expect_applied("TYT AP beside the XOR keystream", k_cases[0].name, &before);
+    rc |= expect_true("the XOR keystream stays", g_state->straight_ks == 1 && g_state->straight_frame_off == 5);
+    return rc;
+}
+
 int
 main(void) {
     g_opts = (dsd_opts*)calloc(1, sizeof *g_opts);
@@ -537,6 +603,7 @@ main(void) {
     rc |= test_outcome_follows_the_value();
     rc |= test_rc2_allocation_failure();
     rc |= test_stream_keys_leave_the_rest();
+    rc |= test_live_replacement();
 
     dsd_app_command_session_set_open(0);
     dsd_telemetry_hooks_set((dsd_telemetry_hooks){NULL, NULL, NULL});

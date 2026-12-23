@@ -7,23 +7,18 @@
  */
 
 #include <assert.h>
-#include <errno.h>
-#include <pthread.h>
 #include <pulse/channelmap.h>
 #include <pulse/context.h>
 #include <pulse/def.h>
 #include <pulse/error.h>
 #include <pulse/introspect.h>
 #include <pulse/mainloop-api.h>
-#include <pulse/mainloop.h>
 #include <pulse/operation.h>
 #include <pulse/rtclock.h>
 #include <pulse/sample.h>
-#include <pulse/simple.h>
 #include <pulse/stream.h>
 #include <pulse/thread-mainloop.h>
 #include <pulse/timeval.h>
-#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -43,7 +38,7 @@ backend_alloc(size_t bytes) {
 #include "../../src/platform/audio_pulse.c"
 #include "../../src/platform/audio_pulse_record.c"
 #undef malloc
-#include "audio_error_internal.h"
+#include "audio_pulse_playback.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/platform/audio.h"
 #include "dsd-neo/platform/audio_concealment.h"
@@ -61,14 +56,14 @@ dsd_env_copy(const char* name, char* buf, size_t cap) {
     return v ? strlen(v) + 1U : 0U;
 }
 
-static int g_pa_simple_new_fail;
-static int g_pa_simple_new_calls;
-static uint64_t g_pa_simple_new_delay_ns; /* how long an open takes on the fake clock */
-static char g_pa_simple_new_dev[64];
-static char g_pa_simple_new_app[64];
-static int g_pa_simple_error;
+static int g_pa_open_fail;
+static int g_pa_open_calls;
+static uint64_t g_pa_open_delay_ns; /* how long an open takes on the fake clock */
+static char g_pa_open_dev[64];
+static char g_pa_open_app[64];
+static int g_pa_error;
 /* The input's record stream (audio_pulse_record.c) over a fake threaded mainloop, context and stream. Its open fails
-   at the connect, with g_pa_simple_error, when g_pa_simple_new_fail; a peek fails with it when g_pa_record_peek_fail;
+   at the connect, with g_pa_error, when g_pa_open_fail; a peek fails with it when g_pa_record_peek_fail;
    the stream reads as failed when g_pa_record_failed. */
 static int g_pa_record_peek_fail;
 static int g_pa_record_failed;
@@ -175,25 +170,20 @@ static pa_context_notify_cb_t g_pa_context_state_cb;
 static void* g_pa_context_state_userdata;
 static pa_stream_notify_cb_t g_pa_stream_state_cb;
 static void* g_pa_stream_state_userdata;
-static int g_pa_simple_write_fail;
-static int g_pa_simple_write_calls;
-static int g_pa_simple_drain_fail;
-static int g_pa_simple_drain_calls;
-static uint32_t g_pa_simple_new_prebuf; /* the last open's */
-/* A device that is suspended: a drain waits until the test lets it go. */
-static pthread_mutex_t g_stall_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_stall_cv = PTHREAD_COND_INITIALIZER;
-static int g_stalled;
-static int g_pa_simple_free_calls;
+static int g_pa_write_fail;
+static int g_pa_write_calls;
+static int g_pa_drain_fail;
+static int g_pa_drain_calls;
+static int g_pa_interrupts;
 
 static void
-reset_pa_simple_fakes(void) {
-    g_pa_simple_new_fail = 0;
-    g_pa_simple_new_calls = 0;
-    g_pa_simple_new_delay_ns = 0;
-    g_pa_simple_new_dev[0] = '\0';
-    g_pa_simple_new_app[0] = '\0';
-    g_pa_simple_error = 0;
+reset_pa_fakes(void) {
+    g_pa_open_fail = 0;
+    g_pa_open_calls = 0;
+    g_pa_open_delay_ns = 0;
+    g_pa_open_dev[0] = '\0';
+    g_pa_open_app[0] = '\0';
+    g_pa_error = 0;
     g_pa_record_peek_fail = 0;
     g_pa_record_failed = 0;
     g_pa_record_peeks = 0;
@@ -253,10 +243,11 @@ reset_pa_simple_fakes(void) {
     g_pa_context_state_userdata = NULL;
     g_pa_stream_state_cb = NULL;
     g_pa_stream_state_userdata = NULL;
-    g_pa_simple_write_fail = 0;
-    g_pa_simple_write_calls = 0;
-    g_pa_simple_drain_fail = 0;
-    g_pa_simple_drain_calls = 0;
+    g_pa_write_fail = 0;
+    g_pa_write_calls = 0;
+    g_pa_drain_fail = 0;
+    g_pa_drain_calls = 0;
+    g_pa_interrupts = 0;
 }
 
 /* The device recovery's clock (audio_output_recovery.h), set by the tests. */
@@ -286,20 +277,10 @@ dsd_thread_create_stop_release(int rc) {
     return rc;
 }
 
-/* The blocking drain runs on a thread of its own: the lock and the condition are real on that thread, and on the test's
-   while it drains (g_real_sync); not else, since the rest of the test drives the pump inline on streams it never
-   initialized. */
-static int g_real_sync;
-static pthread_t g_main_thread;
-
-static int
-real_sync(void) {
-    return !pthread_equal(pthread_self(), g_main_thread) || g_real_sync;
-}
-
 int
 dsd_mutex_init(dsd_mutex_t* mutex) {
-    return real_sync() ? pthread_mutex_init(mutex, NULL) : 0;
+    (void)mutex;
+    return 0;
 }
 
 void
@@ -309,32 +290,38 @@ dsd_thread_yield(void) {
 
 int
 dsd_mutex_destroy(dsd_mutex_t* mutex) {
-    return real_sync() ? pthread_mutex_destroy(mutex) : 0;
+    (void)mutex;
+    return 0;
 }
 
 int
 dsd_mutex_lock(dsd_mutex_t* mutex) {
-    return real_sync() ? pthread_mutex_lock(mutex) : 0;
+    (void)mutex;
+    return 0;
 }
 
 int
 dsd_mutex_unlock(dsd_mutex_t* mutex) {
-    return real_sync() ? pthread_mutex_unlock(mutex) : 0;
+    (void)mutex;
+    return 0;
 }
 
 int
-dsd_cond_init(dsd_cond_t* cond) {
-    return real_sync() ? pthread_cond_init(cond, NULL) : 0;
+dsd_cond_init_monotonic(dsd_cond_t* cond) {
+    (void)cond;
+    return 0;
 }
 
 int
 dsd_cond_destroy(dsd_cond_t* cond) {
-    return real_sync() ? pthread_cond_destroy(cond) : 0;
+    (void)cond;
+    return 0;
 }
 
 int
 dsd_cond_signal(dsd_cond_t* cond) {
-    return real_sync() ? pthread_cond_signal(cond) : 0;
+    (void)cond;
+    return 0;
 }
 
 int
@@ -352,31 +339,13 @@ dsd_cond_wait(dsd_cond_t* cond, dsd_mutex_t* mutex) {
 
 /* A wait with no one to wake it runs its whole timeout: the fake clock moves on by it. */
 int
-dsd_cond_timedwait(dsd_cond_t* cond, dsd_mutex_t* mutex, unsigned int timeout_ms) {
+dsd_cond_timedwait_monotonic(dsd_cond_t* cond, dsd_mutex_t* mutex, uint64_t deadline_ns) {
     (void)cond;
     (void)mutex;
-    g_now_ns += (uint64_t)timeout_ms * 1000000ULL;
-    return 0;
-}
-
-/* The blocking drain's wait. On a device that plays it lasts until the drain ends, however late its thread is scheduled;
-   on one that does not (g_stalled) the deadline passes at once, on the fake clock. */
-int
-dsd_cond_init_monotonic(dsd_cond_t* cond) {
-    return pthread_cond_init(cond, NULL);
-}
-
-int
-dsd_cond_timedwait_monotonic(dsd_cond_t* cond, dsd_mutex_t* mutex, uint64_t deadline_ns) {
-    (void)pthread_mutex_lock(&g_stall_mu);
-    const int stalled = g_stalled;
-    (void)pthread_mutex_unlock(&g_stall_mu);
-    if (!stalled) {
-        return pthread_cond_wait(cond, mutex);
+    if (g_now_ns < deadline_ns) {
+        g_now_ns = deadline_ns;
     }
-    assert(deadline_ns > g_now_ns);
-    g_now_ns = deadline_ns;
-    return ETIMEDOUT;
+    return 0;
 }
 
 int
@@ -408,38 +377,94 @@ audio_conceal_on_underrun(struct audio_conceal_state* cs, int16_t* out, size_t f
     return frames;
 }
 
-pa_simple*
-pa_simple_new(const char* server, const char* name, pa_stream_direction_t dir, const char* dev, const char* stream_name,
-              const pa_sample_spec* ss, const pa_channel_map* map, const pa_buffer_attr* attr, int* error) {
-    (void)server;
-    (void)dir;
-    (void)stream_name;
-    (void)ss;
-    (void)map;
-    g_pa_simple_new_prebuf = attr != NULL ? attr->prebuf : 0U;
-    g_pa_simple_new_calls++;
-    g_now_ns += g_pa_simple_new_delay_ns;
-    DSD_SNPRINTF(g_pa_simple_new_dev, sizeof(g_pa_simple_new_dev), "%s", dev ? dev : "");
-    DSD_SNPRINTF(g_pa_simple_new_app, sizeof(g_pa_simple_new_app), "%s", name ? name : "");
-    if (g_pa_simple_new_fail) {
-        if (error != NULL) {
-            *error = g_pa_simple_error;
-        }
-        return NULL;
-    }
-    if (error != NULL) {
-        *error = 0;
-    }
-    return (pa_simple*)0x1;
+/* The output's playback device (audio_pulse_playback.h), which PLATFORM_AUDIO_PULSE_PLAYBACK tests against a stand-in
+   server: here one device, whose calls fail with g_pa_error when a case says so. */
+struct pulse_playback {
+    int open;
+    char error[256];
+};
+
+static struct pulse_playback g_fake_playback;
+
+static int
+fake_playback_result(struct pulse_playback* pb, int failed) {
+    DSD_SNPRINTF(pb->error, sizeof pb->error, "%s", failed ? pa_strerror(g_pa_error) : "");
+    return failed ? g_pa_error : 0;
+}
+
+struct pulse_playback*
+pulse_playback_create(const char* app, const char* dev, const pa_sample_spec* spec, const pa_buffer_attr* attr) {
+    (void)spec;
+    (void)attr;
+    DSD_SNPRINTF(g_pa_open_dev, sizeof(g_pa_open_dev), "%s", dev ? dev : "");
+    DSD_SNPRINTF(g_pa_open_app, sizeof(g_pa_open_app), "%s", app);
+    return &g_fake_playback;
+}
+
+int
+pulse_playback_open(struct pulse_playback* pb) {
+    g_pa_open_calls++;
+    g_now_ns += g_pa_open_delay_ns;
+    pb->open = !g_pa_open_fail;
+    return fake_playback_result(pb, g_pa_open_fail);
 }
 
 void
-pa_simple_free(pa_simple* s) {
-    (void)s;
-    (void)pthread_mutex_lock(&g_stall_mu);
-    g_pa_simple_free_calls++;
-    (void)pthread_cond_broadcast(&g_stall_cv);
-    (void)pthread_mutex_unlock(&g_stall_mu);
+pulse_playback_shut(struct pulse_playback* pb) {
+    pb->open = 0;
+}
+
+int
+pulse_playback_write(struct pulse_playback* pb, const void* data, size_t bytes, unsigned int limit_ms) {
+    (void)data;
+    (void)bytes;
+    (void)limit_ms;
+    assert(pb->open);
+    g_pa_write_calls++;
+    return fake_playback_result(pb, g_pa_write_fail);
+}
+
+int
+pulse_playback_drain(struct pulse_playback* pb, unsigned int limit_ms) {
+    (void)limit_ms;
+    assert(pb->open);
+    g_pa_drain_calls++;
+    return fake_playback_result(pb, g_pa_drain_fail);
+}
+
+int
+pulse_playback_alive(struct pulse_playback* pb) {
+    return fake_playback_result(pb, !pb->open) == 0;
+}
+
+void
+pulse_playback_interrupt(struct pulse_playback* pb) {
+    (void)pb;
+    g_pa_interrupts++;
+}
+
+void
+pulse_playback_cancel(struct pulse_playback* pb) {
+    (void)pb;
+}
+
+const char*
+pulse_playback_error(const struct pulse_playback* pb) {
+    return pb->error;
+}
+
+void
+pulse_playback_free(struct pulse_playback* pb) {
+    if (pb != NULL) {
+        pb->open = 0;
+    }
+}
+
+/* An open device, for a stream a case sets up itself. */
+static struct pulse_playback*
+fake_open_playback(void) {
+    g_fake_playback.open = 1;
+    return &g_fake_playback;
 }
 
 /* ---- The fake record stream (audio_pulse_record.c) ---- */
@@ -600,7 +625,7 @@ pa_threaded_mainloop_get_api(pa_threaded_mainloop* m) {
 pa_context*
 pa_context_new(pa_mainloop_api* mainloop, const char* name) {
     (void)mainloop;
-    DSD_SNPRINTF(g_pa_simple_new_app, sizeof(g_pa_simple_new_app), "%s", name ? name : "");
+    DSD_SNPRINTF(g_pa_open_app, sizeof(g_pa_open_app), "%s", name ? name : "");
     g_pa_contexts_live++;
     return (pa_context*)&g_fake_context;
 }
@@ -618,8 +643,8 @@ pa_context_connect(pa_context* c, const char* server, pa_context_flags_t flags, 
     (void)server;
     (void)api;
     g_pa_context_connect_flags = flags;
-    g_pa_simple_new_calls++;
-    return g_pa_simple_new_fail ? -1 : 0;
+    g_pa_open_calls++;
+    return g_pa_open_fail ? -1 : 0;
 }
 
 pa_context_state_t
@@ -663,7 +688,7 @@ fake_server_info_reply(void) {
         fake_server_info_answer();
         return;
     }
-    g_pa_simple_error = g_pa_server_info_error;
+    g_pa_error = g_pa_server_info_error;
     g_pa_operation_state = PA_OPERATION_DONE;
     g_fake_server_info_cb((pa_context*)&g_fake_context, NULL, g_fake_server_info_userdata);
 }
@@ -676,7 +701,7 @@ pa_context_get_server_info(pa_context* c, pa_server_info_cb_t cb, void* userdata
     assert(g_pa_lock_depth == 1 && g_pa_operations_live == 0);
     g_pa_server_info_queries++;
     if (g_pa_server_info_unavailable) {
-        g_pa_simple_error = g_pa_server_info_error;
+        g_pa_error = g_pa_server_info_error;
         return NULL;
     }
     g_pa_operations_live++;
@@ -684,11 +709,11 @@ pa_context_get_server_info(pa_context* c, pa_server_info_cb_t cb, void* userdata
     g_fake_server_info_userdata = userdata;
     g_pa_operation_state = PA_OPERATION_RUNNING;
     if (g_pa_server_info_mode == SERVER_INFO_DISCONNECTS) {
-        g_pa_simple_error = g_pa_server_info_error;
+        g_pa_error = g_pa_server_info_error;
         g_pa_context_state = PA_CONTEXT_FAILED;
         g_pa_operation_state = PA_OPERATION_CANCELLED;
     } else if (g_pa_server_info_mode == SERVER_INFO_CANCELLED) {
-        g_pa_simple_error = g_pa_server_info_error;
+        g_pa_error = g_pa_server_info_error;
         g_pa_operation_state = PA_OPERATION_CANCELLED;
     }
     return (pa_operation*)&g_fake_operation;
@@ -732,7 +757,7 @@ pa_context_rttime_new(const pa_context* c, pa_usec_t usec, pa_time_event_cb_t cb
 int
 pa_context_errno(const pa_context* c) {
     (void)c;
-    return g_pa_simple_error;
+    return g_pa_error;
 }
 
 void
@@ -802,7 +827,7 @@ pa_stream_connect_record(pa_stream* s, const char* dev, const pa_buffer_attr* at
     (void)s;
     (void)attr;
     g_pa_connect_flags = flags;
-    DSD_SNPRINTF(g_pa_simple_new_dev, sizeof(g_pa_simple_new_dev), "%s", dev ? dev : "");
+    DSD_SNPRINTF(g_pa_open_dev, sizeof(g_pa_open_dev), "%s", dev ? dev : "");
     g_fake_fragment_out = 0U;
     g_fake_hole_out = 0U;
     return 0;
@@ -814,10 +839,10 @@ pa_stream_get_device_name(const pa_stream* s) {
     assert(g_pa_lock_depth == 1 && g_pa_stream_state == PA_STREAM_READY);
     g_pa_device_name_queries++;
     if (g_pa_attached_unnamed) {
-        g_pa_simple_error = g_pa_attached_error;
+        g_pa_error = g_pa_attached_error;
         return NULL;
     }
-    return g_pa_attached_source != NULL ? g_pa_attached_source : g_pa_simple_new_dev;
+    return g_pa_attached_source != NULL ? g_pa_attached_source : g_pa_open_dev;
 }
 
 pa_stream_state_t
@@ -890,45 +915,6 @@ pa_stream_unref(pa_stream* s) {
     (void)s;
     assert(!g_pa_mainloop_running);
     g_pa_streams_live--;
-}
-
-int
-pa_simple_drain(pa_simple* s, int* error) {
-    (void)s;
-    (void)pthread_mutex_lock(&g_stall_mu);
-    g_pa_simple_drain_calls++;
-    while (g_stalled) {
-        (void)pthread_cond_wait(&g_stall_cv, &g_stall_mu);
-    }
-    (void)pthread_mutex_unlock(&g_stall_mu);
-    if (g_pa_simple_drain_fail) {
-        if (error != NULL) {
-            *error = g_pa_simple_error;
-        }
-        return -1;
-    }
-    if (error != NULL) {
-        *error = 0;
-    }
-    return 0;
-}
-
-int
-pa_simple_write(pa_simple* s, const void* data, size_t bytes, int* error) {
-    (void)s;
-    (void)data;
-    (void)bytes;
-    g_pa_simple_write_calls++;
-    if (g_pa_simple_write_fail) {
-        if (error != NULL) {
-            *error = g_pa_simple_error;
-        }
-        return -1;
-    }
-    if (error != NULL) {
-        *error = 0;
-    }
-    return 0;
 }
 
 static void
@@ -1071,14 +1057,14 @@ test_pulse_async_write_policy(void) {
     int16_t ring[4] = {0};
 
     DSD_MEMSET(&stream, 0, sizeof(stream));
-    stream.handle = (pa_simple*)0x1;
+    stream.handle = fake_open_playback();
     stream.is_input = 0;
     stream.use_async = 1;
     stream.channels = 1;
     stream.ring = ring;
     stream.ring_samples_capacity = 4;
     assert(dsd_mutex_init(&stream.mu) == 0);
-    assert(dsd_cond_init(&stream.cv) == 0);
+    assert(dsd_cond_init_monotonic(&stream.cv) == 0);
 
     assert(dsd_audio_write(&stream, samples, 0) == 0);
     assert(stream.ring_samples_count == 0);
@@ -1143,90 +1129,19 @@ test_pulse_sync_output_open_uses_blocking_write(void) {
     int16_t samples[4] = {1, 2, 3, 4};
 
     params.async_output = 0;
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
 
     dsd_audio_stream* stream = dsd_audio_open_output(&params);
     assert(stream != NULL);
     assert(stream->use_async == 0);
 
     assert(dsd_audio_write(stream, samples, 4) == 4);
-    assert(g_pa_simple_write_calls == 1);
+    assert(g_pa_write_calls == 1);
 
-    g_real_sync = 1;
     assert(dsd_audio_drain(stream) == 0);
-    g_real_sync = 0;
-    assert(g_pa_simple_drain_calls == 1);
+    assert(g_pa_drain_calls == 1);
 
     dsd_audio_close(stream);
-}
-
-/* Issue #1093: a stream asked to start at once starts with its first 20 ms block, also when a write reopens its device;
-   any other waits for 60 ms. */
-static void
-test_pulse_output_start_at_once_reaches_the_device(void) {
-    dsd_audio_params params = pulse_test_valid_params();
-    int16_t samples[4] = {0};
-    params.async_output = 0;
-    const uint32_t block = (uint32_t)params.sample_rate / 50U * (uint32_t)params.channels * (uint32_t)sizeof(int16_t);
-    for (int at_once = 0; at_once <= 1; at_once++) {
-        const uint32_t want = at_once ? block : 3U * block;
-        params.start_at_once = at_once;
-        reset_pa_simple_fakes();
-        dsd_audio_stream* stream = dsd_audio_open_output(&params);
-        assert(stream != NULL);
-        assert(g_pa_simple_new_prebuf == want);
-        g_pa_simple_write_fail = 1;
-        assert(dsd_audio_write(stream, samples, 4) == -1);
-        g_pa_simple_write_fail = 0;
-        g_pa_simple_new_prebuf = 0U;
-        g_now_ns += 60000000000ULL;
-        assert(dsd_audio_write(stream, samples, 4) == 4);
-        assert(g_pa_simple_new_prebuf == want);
-        dsd_audio_close(stream);
-    }
-}
-
-/* Issue #1093: a blocking drain on a device that does not play gives up and lets go of the stream, so neither it nor the
-   close waits for the device; the thread still in the drain frees the stream once that returns. Until then no other
-   drain starts, so such a device never holds more than the one. */
-static void
-test_pulse_sync_drain_gives_up_on_a_stalled_device(void) {
-    dsd_audio_params params = pulse_test_valid_params();
-    params.async_output = 0;
-    reset_pa_simple_fakes();
-    dsd_audio_stream* stream = dsd_audio_open_output(&params);
-    dsd_audio_stream* next = dsd_audio_open_output(&params);
-    assert(stream != NULL && next != NULL);
-    const int frees = g_pa_simple_free_calls;
-    const uint64_t start_ns = g_now_ns;
-    g_stalled = 1;
-    g_real_sync = 1;
-    assert(dsd_audio_drain(stream) == -1);
-    assert(g_now_ns - start_ns == DSD_PULSE_SYNC_DRAIN_MAX_NS);
-    assert(strstr(dsd_audio_get_error(), "timed out") != NULL);
-    assert(stream->handle == NULL && stream->recovery.down == 1);
-    dsd_audio_close(stream);
-    assert(dsd_audio_drain(next) == -1);
-    assert(strstr(dsd_audio_get_error(), "skipped") != NULL);
-    assert(next->handle != NULL);
-    assert(g_now_ns - start_ns == DSD_PULSE_SYNC_DRAIN_MAX_NS);
-    (void)pthread_mutex_lock(&g_stall_mu);
-    assert(g_pa_simple_free_calls == frees);
-    g_stalled = 0;
-    (void)pthread_cond_broadcast(&g_stall_cv);
-    while (g_pa_simple_free_calls == frees) {
-        (void)pthread_cond_wait(&g_stall_cv, &g_stall_mu);
-    }
-    assert(g_pa_simple_free_calls == frees + 1);
-    assert(g_pa_simple_drain_calls == 1);
-    (void)pthread_mutex_unlock(&g_stall_mu);
-    /* The thread allows the next drain just after it frees the stream. */
-    while (dsd_audio_drain(next) != 0) {
-        assert(strstr(dsd_audio_get_error(), "skipped") != NULL);
-        (void)sched_yield();
-    }
-    dsd_audio_close(next);
-    g_real_sync = 0;
 }
 
 static void
@@ -1235,27 +1150,27 @@ test_pulse_simple_error_paths(void) {
     dsd_audio_stream stream;
     int16_t samples[4] = {1, 2, 3, 4};
 
-    reset_pa_simple_fakes();
-    g_pa_simple_new_fail = 1;
-    g_pa_simple_error = PA_ERR_CONNECTIONREFUSED;
+    reset_pa_fakes();
+    g_pa_open_fail = 1;
+    g_pa_error = PA_ERR_CONNECTIONREFUSED;
     assert(dsd_audio_open_input(&params) == NULL);
     assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_CONNECTIONREFUSED)) == 0);
 
-    reset_pa_simple_fakes();
-    g_pa_simple_new_fail = 1;
-    g_pa_simple_error = PA_ERR_ACCESS;
+    reset_pa_fakes();
+    g_pa_open_fail = 1;
+    g_pa_error = PA_ERR_ACCESS;
     assert(dsd_audio_open_output(&params) == NULL);
     assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_ACCESS)) == 0);
 
     /* The input's record stream: a failed peek fails the read with the context's error, and so does a stream that
        failed while the read waited for audio. A discard fails the same way, and an input closes its record stream. */
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
     params.device = "alsa_input.test-source";
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL && in->record != NULL && in->handle == NULL);
-    assert(strcmp(g_pa_simple_new_dev, "alsa_input.test-source") == 0);
+    assert(strcmp(g_pa_open_dev, "alsa_input.test-source") == 0);
     g_pa_record_peek_fail = 1;
-    g_pa_simple_error = PA_ERR_IO;
+    g_pa_error = PA_ERR_IO;
     assert(dsd_audio_read(in, samples, 4) == -1);
     assert(g_pa_record_peeks == 1);
     assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_IO)) == 0);
@@ -1264,7 +1179,7 @@ test_pulse_simple_error_paths(void) {
     g_pa_record_peek_fail = 0;
     g_pa_capture_on = 1;
     g_pa_capture_stopped = 1;
-    g_pa_simple_error = PA_ERR_KILLED;
+    g_pa_error = PA_ERR_KILLED;
     assert(dsd_audio_read(in, samples, 4) == -1);
     assert(g_pa_waits == 1 && strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_KILLED)) == 0);
     assert(g_pa_lock_depth == 0);
@@ -1273,7 +1188,7 @@ test_pulse_simple_error_paths(void) {
     params.device = NULL;
 
     /* A hole in the stream is skipped. */
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
     in = dsd_audio_open_input(&params);
     assert(in != NULL);
     g_pa_capture_on = 1;
@@ -1283,33 +1198,91 @@ test_pulse_simple_error_paths(void) {
     assert(dsd_audio_read(in, samples, 4) == 4 && samples[0] == 40 && samples[3] == 43);
     dsd_audio_close(in);
 
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
     DSD_MEMSET(&stream, 0, sizeof(stream));
-    stream.handle = (pa_simple*)0x1;
+    stream.handle = fake_open_playback();
     stream.is_input = 0;
     stream.use_async = 0;
     stream.channels = 1;
-    g_pa_simple_write_fail = 1;
-    g_pa_simple_error = PA_ERR_INTERNAL;
+    g_pa_write_fail = 1;
+    g_pa_error = PA_ERR_INTERNAL;
     assert(dsd_audio_write(&stream, samples, 4) == -1);
-    assert(g_pa_simple_write_calls == 1);
+    assert(g_pa_write_calls == 1);
     assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_INTERNAL)) == 0);
     /* The failed device is closed and owed a reopen (issue #659). */
-    assert(stream.handle == NULL);
+    assert(!stream.handle->open);
     assert(stream.recovery.down == 1);
 
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
     DSD_MEMSET(&stream, 0, sizeof(stream));
-    stream.handle = (pa_simple*)0x1;
+    stream.handle = fake_open_playback();
     stream.is_input = 0;
     stream.use_async = 0;
-    g_pa_simple_drain_fail = 1;
-    g_pa_simple_error = PA_ERR_TIMEOUT;
-    g_real_sync = 1;
+    g_pa_drain_fail = 1;
+    g_pa_error = PA_ERR_TIMEOUT;
     assert(dsd_audio_drain(&stream) == -1);
-    g_real_sync = 0;
-    assert(g_pa_simple_drain_calls == 1);
+    assert(g_pa_drain_calls == 1);
     assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_TIMEOUT)) == 0);
+}
+
+/* Issue #1068: any drain that fails takes the device down, and a caller that ran out of time gives the device up itself,
+   whatever the pump was doing. */
+static void
+test_pulse_drain_that_fails_or_stalls(void) {
+    dsd_audio_stream stream;
+    int16_t ring[4] = {10, 11, 12, 13};
+
+    reset_pa_fakes();
+    DSD_MEMSET(&stream, 0, sizeof(stream));
+    stream.handle = fake_open_playback();
+    stream.use_async = 1;
+    stream.channels = 1;
+    stream.sample_rate = 8000;
+    stream.ring = ring;
+    stream.ring_samples_capacity = 4;
+    stream.drain_requested = 1;
+    g_pa_drain_fail = 1;
+    g_pa_error = PA_ERR_NOENTITY;
+    assert(pulse_output_handle_drain_locked(&stream) == 0);
+    assert(stream.drain_completed == 1 && stream.drain_failed == 1 && stream.recovery.down == 1);
+    /* Not for want of time: once up again it is drained as before. */
+    g_pa_drain_fail = 0;
+    pulse_output_try_reopen(&stream);
+    assert(pulse_output_worth_draining(&stream));
+
+    /* Nobody answers the drain: its caller waits for its bound and gives the device up. */
+    stream.ring_samples_count = 3;
+    const uint64_t asked_ns = g_now_ns;
+    assert(dsd_audio_drain(&stream) == -1);
+    const uint64_t up_to_ns = asked_ns + DSD_PULSE_OUTPUT_DRAIN_TIMEOUT_MS * 1000000ULL;
+    assert(g_now_ns == up_to_ns && g_pa_interrupts == 1);
+    assert(stream.recovery.down == 1 && stream.drain_requested == 0);
+    assert(stream.ring_samples_count == 0U && stream.drops == 3U);
+    assert(dsd_audio_drain(&stream) == -1 && dsd_audio_write(&stream, ring, 1) == -1);
+    assert(g_now_ns == up_to_ns);
+
+    /* The server's answer reaches the pump just then: too late, the device is reopened all the same. */
+    const uint64_t recoveries = stream.recovery.recoveries;
+    assert(pulse_output_handle_drain_locked(&stream) == 0);
+    pulse_output_note_write_ok(&stream, 4U);
+    assert(stream.recovery.down == 1 && stream.recovery.recoveries == recoveries && stream.drain_completed == 0);
+    /* The pump shuts the device before it waits for the next try, so nothing it still holds plays meanwhile. */
+    assert(stream.handle->open);
+    stream.stop = 1;
+    assert(pulse_output_pump_step(&stream) == -1);
+    assert(!stream.handle->open);
+    stream.stop = 0;
+
+    /* Up again, it is not drained before it took 2 s of audio, however long that takes; a reopen starts that anew. */
+    pulse_output_try_reopen(&stream);
+    pulse_output_note_write_ok(&stream, 15999U);
+    g_now_ns += 60000000000ULL;
+    assert(dsd_audio_drain(&stream) == -1 && stream.drain_requested == 0);
+    pulse_output_try_reopen(&stream);
+    pulse_output_note_write_ok(&stream, 15999U);
+    assert(!pulse_output_worth_draining(&stream));
+    pulse_output_note_write_ok(&stream, 10U);
+    assert(pulse_output_worth_draining(&stream));
 }
 
 static void
@@ -1318,47 +1291,52 @@ test_pulse_async_error_paths(void) {
     int16_t chunk[4] = {0};
     int16_t ring[4] = {10, 11, 12, 13};
 
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
     DSD_MEMSET(&stream, 0, sizeof(stream));
-    stream.handle = (pa_simple*)0x1;
+    stream.handle = fake_open_playback();
     stream.is_input = 0;
     stream.use_async = 1;
     stream.channels = 1;
     stream.chunk = chunk;
     stream.chunk_samples = 4;
     assert(dsd_mutex_init(&stream.mu) == 0);
-    assert(dsd_cond_init(&stream.cv) == 0);
-    g_pa_simple_write_fail = 1;
-    g_pa_simple_error = PA_ERR_CONNECTIONTERMINATED;
+    assert(dsd_cond_init_monotonic(&stream.cv) == 0);
+    g_pa_write_fail = 1;
+    g_pa_error = PA_ERR_CONNECTIONTERMINATED;
     assert(pulse_output_write_chunk(&stream) == -1);
-    assert(g_pa_simple_write_calls == 1);
+    assert(g_pa_write_calls == 1);
     /* A failed device write no longer stops the stream for good (issue #659): the device is closed and owed a reopen. */
     assert(stream.stop == 0);
-    assert(stream.handle == NULL);
+    assert(!stream.handle->open);
     assert(stream.recovery.down == 1);
     assert(stream.recovery.failures == 1U);
     assert(strcmp(stream.recovery.error, pa_strerror(PA_ERR_CONNECTIONTERMINATED)) == 0);
     assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_CONNECTIONTERMINATED)) == 0);
 
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
     DSD_MEMSET(&stream, 0, sizeof(stream));
-    stream.handle = (pa_simple*)0x1;
+    stream.handle = fake_open_playback();
     stream.is_input = 0;
     stream.use_async = 1;
     stream.channels = 1;
     stream.drain_requested = 1;
-    g_pa_simple_drain_fail = 1;
-    g_pa_simple_error = PA_ERR_TIMEOUT;
+    g_pa_drain_fail = 1;
+    g_pa_error = PA_ERR_TIMEOUT;
     assert(pulse_output_handle_drain_locked(&stream) == 0);
-    assert(g_pa_simple_drain_calls == 1);
+    assert(g_pa_drain_calls == 1);
     assert(stream.drain_requested == 0);
     assert(stream.drain_completed == 1);
     assert(stream.drain_failed == 1);
     assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_TIMEOUT)) == 0);
+    /* A drain libpulse gave up (issue #1068) is a server that has not come back: the device is down until one opens, so
+       the next drain does not wait again. One that failed otherwise leaves the device alone. */
+    assert(stream.recovery.down == 1 && !stream.handle->open);
+    assert(dsd_audio_drain(&stream) == -1);
+    assert(g_pa_drain_calls == 1);
 
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
     DSD_MEMSET(&stream, 0, sizeof(stream));
-    stream.handle = (pa_simple*)0x1;
+    stream.handle = fake_open_playback();
     stream.is_input = 0;
     stream.use_async = 1;
     stream.channels = 1;
@@ -1368,10 +1346,10 @@ test_pulse_async_error_paths(void) {
     stream.chunk = chunk;
     stream.chunk_samples = 2;
     stream.drain_requested = 1;
-    g_pa_simple_write_fail = 1;
-    g_pa_simple_error = PA_ERR_IO;
+    g_pa_write_fail = 1;
+    g_pa_error = PA_ERR_IO;
     assert(pulse_output_handle_drain_locked(&stream) == 0);
-    assert(g_pa_simple_write_calls == 1);
+    assert(g_pa_write_calls == 1);
     /* The drain ends, failed, and the device is down; the stream itself goes on. */
     assert(stream.stop == 0);
     assert(stream.drain_requested == 0);
@@ -1395,11 +1373,11 @@ test_pulse_async_device_recovery(void) {
     params.app_name = "dsd-neo-test";
     int16_t samples[4] = {1, 2, 3, 4};
 
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
     /* Opened blocking, then given the async ring with no pump thread: the test runs the pump's passes itself. */
     dsd_audio_stream* stream = dsd_audio_open_output(&params);
     assert(stream != NULL);
-    assert(g_pa_simple_new_calls == 1);
+    assert(g_pa_open_calls == 1);
     stream->use_async = 1;
     assert(pulse_output_init_async_sync(stream) == 1);
     assert(pulse_output_prepare_async_buffers(stream) == 1);
@@ -1410,10 +1388,10 @@ test_pulse_async_device_recovery(void) {
 
     /* The pump's write fails: the device closes and the queue is dropped. */
     assert(dsd_audio_write(stream, samples, 4) == 4);
-    g_pa_simple_write_fail = 1;
-    g_pa_simple_error = PA_ERR_CONNECTIONTERMINATED;
+    g_pa_write_fail = 1;
+    g_pa_error = PA_ERR_CONNECTIONTERMINATED;
     assert(pulse_output_pump_step(stream) == 0);
-    assert(stream->handle == NULL);
+    assert(!stream->handle->open);
     assert(stream->ring_samples_count == 0U);
     assert(dsd_audio_output_health_get(stream, &health) == 0);
     assert(health.failures == 1U && health.recoveries == 0U && health.down == 1);
@@ -1427,15 +1405,15 @@ test_pulse_async_device_recovery(void) {
     assert(stream->drain_requested == 0);
 
     /* The first reopen is tried at once; the server is still away, so the next waits 250 ms. */
-    g_pa_simple_new_fail = 1;
-    g_pa_simple_error = PA_ERR_CONNECTIONREFUSED;
+    g_pa_open_fail = 1;
+    g_pa_error = PA_ERR_CONNECTIONREFUSED;
     const uint64_t t0 = g_now_ns;
     assert(pulse_output_pump_step(stream) == 0);
-    assert(g_pa_simple_new_calls == 2);
+    assert(g_pa_open_calls == 2);
     assert(g_now_ns == t0);
     assert(stream->recovery.retry_at_ns == t0 + 250000000ULL);
     assert(pulse_output_pump_step(stream) == 0);
-    assert(g_pa_simple_new_calls == 3);
+    assert(g_pa_open_calls == 3);
     assert(g_now_ns >= t0 + 250000000ULL);
     /* ...then 500 ms. */
     const uint64_t t1 = g_now_ns;
@@ -1445,13 +1423,13 @@ test_pulse_async_device_recovery(void) {
     assert(strcmp(health.error, pa_strerror(PA_ERR_CONNECTIONREFUSED)) == 0);
 
     /* The server is back: the reopen uses the stream's own device and name, and writes queue again. */
-    g_pa_simple_new_fail = 0;
-    g_pa_simple_write_fail = 0;
+    g_pa_open_fail = 0;
+    g_pa_write_fail = 0;
     assert(pulse_output_pump_step(stream) == 0);
-    assert(g_pa_simple_new_calls == 4);
-    assert(strcmp(g_pa_simple_new_dev, "alsa_output.test-sink") == 0);
-    assert(strcmp(g_pa_simple_new_app, "dsd-neo-test") == 0);
-    assert(stream->handle != NULL);
+    assert(g_pa_open_calls == 4);
+    assert(strcmp(g_pa_open_dev, "alsa_output.test-sink") == 0);
+    assert(strcmp(g_pa_open_app, "dsd-neo-test") == 0);
+    assert(stream->handle->open);
     assert(dsd_audio_output_health_get(stream, &health) == 0);
     assert(health.down == 0);
     /* Reopened is not recovered: only a write the device takes is. */
@@ -1462,7 +1440,7 @@ test_pulse_async_device_recovery(void) {
     assert(health.failures == 1U && health.recoveries == 1U && health.down == 0);
 
     /* A device that fails again before it has stayed healthy is not retried at once. */
-    g_pa_simple_write_fail = 1;
+    g_pa_write_fail = 1;
     assert(dsd_audio_write(stream, samples, 4) == 4);
     assert(pulse_output_pump_step(stream) == 0);
     assert(stream->recovery.down == 1);
@@ -1492,66 +1470,72 @@ test_pulse_sync_device_recovery(void) {
     params.async_output = 0;
     int16_t samples[4] = {1, 2, 3, 4};
 
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
     dsd_audio_stream* stream = dsd_audio_open_output(&params);
     assert(stream != NULL);
     assert(stream->use_async == 0);
 
-    g_pa_simple_write_fail = 1;
-    g_pa_simple_error = PA_ERR_CONNECTIONTERMINATED;
+    g_pa_write_fail = 1;
+    g_pa_error = PA_ERR_CONNECTIONTERMINATED;
     assert(dsd_audio_write(stream, samples, 4) == -1);
-    assert(stream->handle == NULL);
+    assert(!stream->handle->open);
     dsd_audio_output_health health;
     assert(dsd_audio_output_health_get(stream, &health) == 0);
     assert(health.failures == 1U && health.down == 1);
     assert(dsd_audio_drain(stream) == -1);
 
+    /* A write of nothing is none: it reopens nothing and recovers nothing. */
+    g_pa_write_fail = 0;
+    assert(dsd_audio_write(stream, samples, 0) == 0);
+    assert(g_pa_open_calls == 1);
+    assert(dsd_audio_output_health_get(stream, &health) == 0);
+    assert(health.recoveries == 0U && health.down == 1);
+
     /* The first reopen comes with the next write. */
-    g_pa_simple_write_fail = 0;
     assert(dsd_audio_write(stream, samples, 4) == 4);
-    assert(g_pa_simple_new_calls == 2);
+    assert(g_pa_open_calls == 2);
     assert(dsd_audio_output_health_get(stream, &health) == 0);
     assert(health.failures == 1U && health.recoveries == 1U && health.down == 0);
 
     /* Failing again at once: the reopen waits 250 ms, and writes fail without trying it until then. */
-    g_pa_simple_write_fail = 1;
+    g_pa_write_fail = 1;
     assert(dsd_audio_write(stream, samples, 4) == -1);
-    g_pa_simple_write_fail = 0;
+    g_pa_write_fail = 0;
     assert(dsd_audio_write(stream, samples, 4) == -1);
-    assert(g_pa_simple_new_calls == 2);
+    assert(g_pa_open_calls == 2);
     g_now_ns += 250000000ULL;
     assert(dsd_audio_write(stream, samples, 4) == 4);
-    assert(g_pa_simple_new_calls == 3);
+    assert(g_pa_open_calls == 3);
 
     /* After 2 s of writes the device counts as healthy: the next failure is retried at once again. */
     g_now_ns += 2000000000ULL;
     assert(dsd_audio_write(stream, samples, 4) == 4);
     assert(stream->recovery.streak == 0U);
-    g_pa_simple_write_fail = 1;
+    g_pa_write_fail = 1;
     assert(dsd_audio_write(stream, samples, 4) == -1);
-    g_pa_simple_write_fail = 0;
+    g_pa_write_fail = 0;
     assert(dsd_audio_write(stream, samples, 4) == 4);
-    assert(g_pa_simple_new_calls == 4);
+    assert(g_pa_open_calls == 4);
     assert(dsd_audio_output_health_get(stream, &health) == 0);
     assert(health.failures == 3U && health.recoveries == 3U);
 
     /* An open that blocks longer than the wait (a server that does not answer) is timed from when it gave up: the
        next write does not try again at once. */
-    g_pa_simple_write_fail = 1;
+    g_pa_write_fail = 1;
     assert(dsd_audio_write(stream, samples, 4) == -1);
-    assert(stream->handle == NULL);
-    g_pa_simple_write_fail = 0;
+    assert(!stream->handle->open);
+    g_pa_write_fail = 0;
     g_now_ns += 5000000000ULL; /* past any wait */
-    g_pa_simple_new_fail = 1;
-    g_pa_simple_new_delay_ns = 5000000000ULL;
-    const int opens_before = g_pa_simple_new_calls;
+    g_pa_open_fail = 1;
+    g_pa_open_delay_ns = 5000000000ULL;
+    const int opens_before = g_pa_open_calls;
     assert(dsd_audio_write(stream, samples, 4) == -1);
-    assert(g_pa_simple_new_calls == opens_before + 1);
+    assert(g_pa_open_calls == opens_before + 1);
     assert(stream->recovery.retry_at_ns > g_now_ns);
     assert(dsd_audio_write(stream, samples, 4) == -1);
-    assert(g_pa_simple_new_calls == opens_before + 1);
-    g_pa_simple_new_fail = 0;
-    g_pa_simple_new_delay_ns = 0;
+    assert(g_pa_open_calls == opens_before + 1);
+    g_pa_open_fail = 0;
+    g_pa_open_delay_ns = 0;
 
     assert(dsd_audio_output_health_get(NULL, &health) == -1);
     dsd_audio_close(stream);
@@ -1560,10 +1544,9 @@ test_pulse_sync_device_recovery(void) {
 static void
 test_pulse_enum_callbacks_and_guards(void) {
     dsd_audio_device devices[2];
-    enum_context ctx = {devices, 1, 0};
+    enum_context ctx = {devices, 1, 0, 0};
     pa_sink_info sink;
     pa_source_info source;
-    pa_operation* op = (pa_operation*)0x1;
 
     DSD_MEMSET(devices, 0x5A, sizeof(devices));
     pulse_enum_reset_devices(devices, 2);
@@ -1626,74 +1609,19 @@ test_pulse_enum_callbacks_and_guards(void) {
     assert(strcmp(more[1].description, "source description") == 0);
     assert(more[2].name[0] == '\0' && more[2].name_too_long == 1 && more[2].is_output == 1);
 
-    ctx.devices = devices;
-    ctx.max_count = 1;
-    ctx.current = 1;
-
-    assert(pulse_enum_op_done(NULL) == 1);
-    op = (pa_operation*)0x1;
-    enum_context no_outputs = {NULL, 1, 0};
-    enum_context no_inputs = {NULL, 1, 0};
-    assert(pulse_enum_start_query(NULL, &op, 0, &no_outputs, &ctx) == 0);
-    assert(op == NULL);
-    op = (pa_operation*)0x1;
-    assert(pulse_enum_start_query(NULL, &op, 1, &ctx, &no_inputs) == 0);
-    assert(op == NULL);
-    assert(pulse_enum_start_query(NULL, &op, 2, &ctx, &ctx) == -1);
-    assert(op == NULL);
-    assert(strcmp(dsd_audio_get_error(), "Internal error: unexpected enumeration state") == 0);
-}
-
-/* The context state the enumeration's mainloop brings on its next pass, and the passes run. */
-static pa_context_state_t g_enum_state_next;
-static int g_enum_passes;
-
-static void
-enum_state_arrives(pa_mainloop_api* api, pa_defer_event* e, void* userdata) {
-    (void)api;
-    (void)e;
-    (void)userdata;
-    g_enum_passes++;
-    g_pa_context_state = g_enum_state_next;
-}
-
-/* The enumeration reads the context's state after each pass of a real mainloop (a deferred event, always enabled,
-   brings the next state): a context still connecting is waited for, a ready one is listed (here with no lists asked
-   for, so no query is made), and a failed or terminated one fails the enumeration with the reason. */
-static void
-test_pulse_enum_run_loop_follows_the_context_state(void) {
-    static const struct {
-        pa_context_state_t next;
-        int ret;
-    } cases[] = {{PA_CONTEXT_READY, 0}, {PA_CONTEXT_FAILED, -1}, {PA_CONTEXT_TERMINATED, -1}};
-
-    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        pa_mainloop* ml = pa_mainloop_new();
-        assert(ml != NULL);
-        pa_mainloop_api* api = pa_mainloop_get_api(ml);
-        pa_defer_event* e = api->defer_new(api, enum_state_arrives, NULL);
-        assert(e != NULL);
-        g_pa_context_state = PA_CONTEXT_CONNECTING;
-        g_enum_state_next = cases[i].next;
-        g_enum_passes = 0;
-        set_error(NULL);
-        enum_context no_outputs = {NULL, 1, 0};
-        enum_context no_inputs = {NULL, 1, 0};
-        assert(pulse_enum_run_loop(ml, (pa_context*)&g_fake_context, &no_outputs, &no_inputs) == cases[i].ret);
-        assert(g_enum_passes >= 1);
-        if (cases[i].ret != 0) {
-            assert(strcmp(dsd_audio_get_error(), "PulseAudio connection failed") == 0);
-        }
-        api->defer_free(e);
-        pa_mainloop_free(ml);
-    }
-    g_pa_context_state = PA_CONTEXT_READY;
+    /* An answer that is an error marks the list as failed: it is not an empty one. */
+    assert(ctx.failed == 0);
+    pa_sink_enum_cb(NULL, NULL, -1, &ctx);
+    assert(ctx.failed == 1);
+    ctx.failed = 0;
+    pa_source_enum_cb(NULL, NULL, -1, &ctx);
+    assert(ctx.failed == 1);
 }
 
 /* A mono 48 kHz input on the fake record stream, its capture on. */
 static dsd_audio_stream*
 open_capture_input(void) {
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
     dsd_audio_params params;
     DSD_MEMSET(&params, 0, sizeof(params));
     params.sample_rate = 48000;
@@ -1734,7 +1662,7 @@ test_pulse_input_discard_keeps_the_newest(void) {
     assert(dsd_audio_read(in, frames, 1) == 1 && frames[0] == 644);
     assert(g_pa_lock_depth == 0);
     dsd_audio_close(in);
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
 }
 
 /* Issue #834: an input that holds nothing, its drop run at once (no time since the mark): the discard drops nothing
@@ -1747,7 +1675,7 @@ test_pulse_input_discard_of_an_empty_input(void) {
     int16_t frame = 0;
     assert(dsd_audio_read(in, &frame, 1) == 1 && frame == 101 && g_pa_waits == 1);
     dsd_audio_close(in);
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
 }
 
 /* Issue #834: the decoder was descheduled after the retune's mark, before the discard began (its first clock read is
@@ -1767,7 +1695,7 @@ test_pulse_input_discard_keeps_what_came_before_it_began(void) {
     }
     assert(dropped == 240 && frame == 240 && g_pa_waits == 0);
     dsd_audio_close(in);
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
 }
 
 /* Issue #834: memory runs out during a discard. Once it read the client (the late discard above: 240 old frames, 4800
@@ -1791,7 +1719,7 @@ test_pulse_input_discard_without_memory_loses_no_new_audio(void) {
     }
     assert(dropped == 240 && frame == 240);
     dsd_audio_close(in);
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
 
     in = open_capture_input();
     g_pa_capture_held = 300U;
@@ -1805,7 +1733,7 @@ test_pulse_input_discard_without_memory_loses_no_new_audio(void) {
     }
     assert(none == -1 && frame == 0);
     dsd_audio_close(in);
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
 }
 
 /* Issue #834: the server's record queue overruns during the discard. The decoder was preempted for 100 ms before the
@@ -1833,7 +1761,7 @@ test_pulse_input_discard_keeps_what_an_overrun_left(void) {
         assert(frames[i] == (int16_t)(20000 + i));
     }
     dsd_audio_close(in);
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
 }
 
 /* Issue #834: the source stops delivering during a retune (suspended): the discard reads only what is held, never
@@ -1853,7 +1781,7 @@ test_pulse_input_discard_never_waits_on_a_stopped_source(void) {
     int16_t frame = -1;
     assert(dsd_audio_read(in, &frame, 1) == 1 && frame == 760);
     dsd_audio_close(in);
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
 }
 
 /* What a frame of the keep ring's buffer holds before any read writes it: a value no test frame takes. */
@@ -2004,7 +1932,7 @@ test_pulse_input_counts_its_losses(void) {
    included: the server ends it rather than move it. Without exact_device it moves, as every input did. */
 static void
 test_pulse_exact_device_pins_the_stream(void) {
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
     dsd_audio_params params;
     DSD_MEMSET(&params, 0, sizeof(params));
     params.sample_rate = 48000;
@@ -2013,7 +1941,7 @@ test_pulse_exact_device_pins_the_stream(void) {
     params.device = "Receiver";
     params.exact_device = 1;
     dsd_audio_stream* in = dsd_audio_open_input(&params);
-    assert(in != NULL && strcmp(g_pa_simple_new_dev, "Receiver") == 0);
+    assert(in != NULL && strcmp(g_pa_open_dev, "Receiver") == 0);
     assert(g_pa_connect_flags == PA_STREAM_DONT_MOVE);
     /* It connects without autospawn: libpulse starts no daemon inside pa_context_connect() and waits for none there,
        where the open's deadline cannot reach. */
@@ -2025,7 +1953,7 @@ test_pulse_exact_device_pins_the_stream(void) {
     params.device = NULL;
     in = dsd_audio_open_input(&params);
     assert(in != NULL && g_pa_server_info_queries == 1);
-    assert(strcmp(g_pa_simple_new_dev, "fake.default.source") == 0 && g_pa_connect_flags == PA_STREAM_DONT_MOVE);
+    assert(strcmp(g_pa_open_dev, "fake.default.source") == 0 && g_pa_connect_flags == PA_STREAM_DONT_MOVE);
     dsd_audio_close(in);
     /* A server that names no default source fails the pinned open rather than leave the choice to it. */
     g_pa_default_source = NULL;
@@ -2036,7 +1964,7 @@ test_pulse_exact_device_pins_the_stream(void) {
     params.exact_device = 0;
     g_pa_server_info_queries = 0;
     in = dsd_audio_open_input(&params);
-    assert(in != NULL && g_pa_server_info_queries == 0 && g_pa_simple_new_dev[0] == '\0');
+    assert(in != NULL && g_pa_server_info_queries == 0 && g_pa_open_dev[0] == '\0');
     dsd_audio_close(in);
     params.exact_device = 1;
 
@@ -2055,7 +1983,7 @@ test_pulse_exact_device_pins_the_stream(void) {
 static void
 test_pulse_pinned_stream_fails_when_moved(void) {
     for (int pinned = 0; pinned < 2; pinned++) {
-        reset_pa_simple_fakes();
+        reset_pa_fakes();
         dsd_audio_params params;
         DSD_MEMSET(&params, 0, sizeof(params));
         params.sample_rate = 48000;
@@ -2107,7 +2035,7 @@ test_pulse_default_source_query_errors(void) {
     };
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        reset_pa_simple_fakes();
+        reset_pa_fakes();
         g_pa_server_info_mode = cases[i].mode;
         g_pa_server_info_error = cases[i].error;
         dsd_audio_params params;
@@ -2165,7 +2093,7 @@ test_pulse_input_open_is_bounded(void) {
             if (!exact && stalled == 3) {
                 continue; /* an ordinary open of the default asks the server nothing */
             }
-            reset_pa_simple_fakes();
+            reset_pa_fakes();
             g_pa_ready_at_deadline = run >= 4;
             if (stalled == 1) {
                 g_pa_context_state = PA_CONTEXT_CONNECTING;
@@ -2236,7 +2164,7 @@ test_pulse_pinned_open_checks_its_source(void) {
     };
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        reset_pa_simple_fakes();
+        reset_pa_fakes();
         g_pa_attached_source = cases[i].attached;
         g_pa_attached_unnamed = cases[i].unnamed;
         g_pa_attached_error = cases[i].error;
@@ -2249,14 +2177,14 @@ test_pulse_pinned_open_checks_its_source(void) {
 
     /* On the source asked for (by name, or the default named by the server), the pinned open succeeds. */
     for (int named = 0; named < 2; named++) {
-        reset_pa_simple_fakes();
+        reset_pa_fakes();
         const dsd_audio_params params = pinned_params(named ? "Receiver" : NULL, 1);
         dsd_audio_stream* in = dsd_audio_open_input(&params);
         assert(in != NULL && g_pa_device_name_queries == 1);
         dsd_audio_close(in);
     }
 
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
     g_pa_attached_source = "Receiver.filtered";
     const dsd_audio_params params = pinned_params("Receiver", 0);
     dsd_audio_stream* in = dsd_audio_open_input(&params);
@@ -2270,7 +2198,7 @@ test_pulse_pinned_open_checks_its_source(void) {
 static void
 test_pulse_pinned_move_fails_reads_of_kept_audio(void) {
     for (int pinned = 0; pinned < 2; pinned++) {
-        reset_pa_simple_fakes();
+        reset_pa_fakes();
         const dsd_audio_params params = pinned_params("Receiver", pinned);
         dsd_audio_stream* in = dsd_audio_open_input(&params);
         assert(in != NULL);
@@ -2304,7 +2232,7 @@ test_pulse_pinned_move_fails_reads_of_kept_audio(void) {
 static void
 test_pulse_move_wakes_a_waiting_read(void) {
     for (int pinned = 0; pinned < 2; pinned++) {
-        reset_pa_simple_fakes();
+        reset_pa_fakes();
         const dsd_audio_params params = pinned_params("Receiver", pinned);
         dsd_audio_stream* in = dsd_audio_open_input(&params);
         assert(in != NULL);
@@ -2330,7 +2258,7 @@ static void
 test_pulse_open_waits_for_readiness(void) {
     for (int exact = 0; exact < 2; exact++) {
         for (int named = 0; named < 2; named++) {
-            reset_pa_simple_fakes();
+            reset_pa_fakes();
             g_pa_ready_on_wait = 1;
             g_pa_context_state = PA_CONTEXT_CONNECTING;
             g_pa_stream_state = PA_STREAM_CREATING;
@@ -2354,7 +2282,7 @@ static void
 test_pulse_pinned_open_moved_while_waiting(void) {
     for (int pinned = 0; pinned < 2; pinned++) {
         for (int named = 0; named < 2; named++) {
-            reset_pa_simple_fakes();
+            reset_pa_fakes();
             g_pa_ready_on_wait = 1;
             g_pa_move_at_open = 1;
             g_pa_stream_state = PA_STREAM_CREATING;
@@ -2380,7 +2308,7 @@ test_pulse_pinned_open_moved_while_waiting(void) {
 static void
 test_pulse_open_setup_failures(void) {
     for (int exact = 0; exact < 2; exact++) {
-        reset_pa_simple_fakes();
+        reset_pa_fakes();
         g_pa_deadline_unavailable = 1;
         const dsd_audio_params params = pinned_params(NULL, exact);
         assert(dsd_audio_open_input(&params) == NULL);
@@ -2390,7 +2318,7 @@ test_pulse_open_setup_failures(void) {
         assert(g_pa_mainloops_live == 0 && g_pa_contexts_live == 0 && g_pa_streams_live == 0);
     }
 
-    reset_pa_simple_fakes();
+    reset_pa_fakes();
     g_pa_server_info_unavailable = 1;
     g_pa_server_info_error = PA_ERR_CONNECTIONTERMINATED;
     const dsd_audio_params params = pinned_params(NULL, 1);
@@ -2408,7 +2336,7 @@ static void
 test_pulse_pinned_move_fails_reads_of_no_frames(void) {
     for (int pinned = 0; pinned < 2; pinned++) {
         for (int kept = 0; kept < 2; kept++) {
-            reset_pa_simple_fakes();
+            reset_pa_fakes();
             const dsd_audio_params params = pinned_params("Receiver", pinned);
             dsd_audio_stream* in = dsd_audio_open_input(&params);
             assert(in != NULL);
@@ -2436,21 +2364,18 @@ test_pulse_pinned_move_fails_reads_of_no_frames(void) {
 
 int
 main(void) {
-    g_main_thread = pthread_self();
     test_pulse_keep_moves_only_frames_read();
     test_pulse_size_helpers();
     test_pulse_ring_wrap_read_and_drop();
     test_pulse_output_attr_and_async_buffers();
     test_pulse_async_write_policy();
     test_pulse_sync_output_open_uses_blocking_write();
-    test_pulse_output_start_at_once_reaches_the_device();
-    test_pulse_sync_drain_gives_up_on_a_stalled_device();
     test_pulse_simple_error_paths();
     test_pulse_async_error_paths();
+    test_pulse_drain_that_fails_or_stalls();
     test_pulse_async_device_recovery();
     test_pulse_sync_device_recovery();
     test_pulse_enum_callbacks_and_guards();
-    test_pulse_enum_run_loop_follows_the_context_state();
     test_pulse_input_discard_of_an_empty_input();
     test_pulse_input_discard_keeps_the_newest();
     test_pulse_input_discard_keeps_what_came_before_it_began();

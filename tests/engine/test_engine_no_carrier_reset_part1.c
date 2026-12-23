@@ -2816,7 +2816,7 @@ static void
 dmr_hold_tyt_basic_key(dsd_opts* opts, dsd_state* state) {
     dmr_hold_no_key(opts, state);
     state->tyt_bp = 1;
-    state->H = 0x1234ULL;
+    state->tyt_bp_key = 0x1234U;
 }
 
 static void

@@ -80,9 +80,10 @@ void dsd_cli_format_bad_reference(const dsd_cli_argv_check* chk, char* out, size
 void dsd_cli_format_profile_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_size);
 
 /** -2, the TYT Basic Privacy key (tyt_bp_install.c): @p text is parsed first, so a value -2 does not take changes
- * nothing and prints nothing (the caller refuses it). Then, in this order, the talkgroup autoload hands its key back
- * (the working key is the CLI's from now on), H takes the key, tyt_bp arms it and the notice says so (redacted unless
- * @p show_keys); the local copies are wiped on both paths. Returns 1 when loaded, 0 when refused. */
+ * nothing and prints nothing (the caller refuses it). Then dsd_state::tyt_bp_key takes the key, tyt_bp arms it and the
+ * notice says so (redacted unless @p show_keys). No other key field changes: the Hytera key (-H), a key file and the
+ * talkgroup key autoload keep their own words, and none of them writes this one. The local copies are wiped on both
+ * paths. Returns 1 when loaded, 0 when refused. */
 int dsd_cli_install_tyt_bp(const char* text, int show_keys, dsd_state* state);
 
 #ifdef __cplusplus

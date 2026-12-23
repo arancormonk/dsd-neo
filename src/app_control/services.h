@@ -951,6 +951,14 @@ int svc_resume_trunk_scan(dsd_opts* opts, dsd_state* state);
  */
 unsigned int svc_rtl_start_count(void);
 
+/**
+ * @brief Whether a tune is unfinished, so that the options may name a channel the receiver is not on: a correlated one
+ * in flight or failed and not rolled back yet (dsd_trunk_tuning_pending_request()), any retune the receiver holds and
+ * has not answered (rtl_stream_tune_outstanding()), or a manual one that did not land and whose failure is not taken
+ * yet (dsd_engine_manual_tune_unlanded()). Decoder thread only.
+ */
+int svc_tune_in_progress(void);
+
 /** @brief What became of the last analog monitor request (svc_take_monitor_request_outcome()). */
 typedef enum {
     SVC_MONITOR_REQUEST_NONE = 0,   /**< None outstanding, still pending, or its stream is gone. */
@@ -1027,11 +1035,12 @@ int svc_take_monitor_request_outcome(const dsd_opts* opts, const dsd_state* stat
 
 /**
  * @brief Whether applying Airspy settings to a running Airspy reopens it (svc_airspy_apply_config()), rather than
- * applying them live: a new sample rate or serial, or a DSP bandwidth or monitor volume other than the stream opened
- * with. A reopen runs at the rate the device delivers for the new settings.
+ * applying them live: a new sample rate or serial, or a DSP bandwidth other than the stream opened with. A reopen runs
+ * at the rate the device delivers for the new settings. The monitor volume is read from the options as each block
+ * plays, so a new one alone reopens nothing (issue #1072); a config apply decides what one beside other changes does.
  */
 int svc_airspy_settings_reopen(const dsd_airspy_config* previous, const dsd_airspy_config* next, int previous_bw_khz,
-                               int next_bw_khz, int previous_volume, int next_volume);
+                               int next_bw_khz);
 
 /**
  * @brief The DSP menu's CQPSK toggle on a running RTL front end (DSD_APP_DSP_OP_TOGGLE_CQ).

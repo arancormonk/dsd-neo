@@ -123,6 +123,7 @@ static double g_env_double_value = 12.5;
 static int g_reparse_calls;
 static int g_reparse_rc; /* what the re-parse returns: -1 when no config could be published */
 static int g_audio_enum_rc;
+static int g_audio_enum_asked; /* 1: inputs, 2: outputs */
 static dsd_audio_device g_audio_inputs[2];
 static dsd_audio_device g_audio_outputs[2];
 static char g_help[256];
@@ -689,15 +690,15 @@ dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs,
     }
     /* Every entry past the devices found is zeroed, as each backend does: the chooser stops at the first one not
        initialized, and its arrays are uninitialized stack (which MSVC's debug build fills with nonzero bytes). */
-    if (max_count > 0) {
+    const size_t known = max_count > 1 ? 2U : (size_t)(max_count > 0);
+    g_audio_enum_asked = (inputs != NULL ? 1 : 0) | (outputs != NULL ? 2 : 0);
+    if (inputs != NULL && max_count > 0) {
         DSD_MEMSET(inputs, 0, (size_t)max_count * sizeof(dsd_audio_device));
-        DSD_MEMSET(outputs, 0, (size_t)max_count * sizeof(dsd_audio_device));
-        inputs[0] = g_audio_inputs[0];
-        outputs[0] = g_audio_outputs[0];
+        DSD_MEMCPY(inputs, g_audio_inputs, known * sizeof(dsd_audio_device));
     }
-    if (max_count > 1) {
-        inputs[1] = g_audio_inputs[1];
-        outputs[1] = g_audio_outputs[1];
+    if (outputs != NULL && max_count > 0) {
+        DSD_MEMSET(outputs, 0, (size_t)max_count * sizeof(dsd_audio_device));
+        DSD_MEMCPY(outputs, g_audio_outputs, known * sizeof(dsd_audio_device));
     }
     return 0;
 }
@@ -1501,6 +1502,7 @@ test_io_actions_and_choosers(void) {
     DSD_SNPRINTF(g_audio_outputs[0].name, sizeof g_audio_outputs[0].name, "out0");
     DSD_SNPRINTF(g_audio_outputs[0].description, sizeof g_audio_outputs[0].description, "Output Zero");
     io_set_pulse_out(&ctx);
+    assert(g_audio_enum_asked == 2); /* a list not needed cannot fail the one that is */
     rc |= expect_str("pulse out chooser", g_chooser.title, "Select Pulse Output");
     rc |= expect_int("pulse out count", g_chooser.n, 1);
     rc |= expect_int("pulse out label has index", strstr(g_chooser.labels[0], "[3] out0") != NULL, 1);
@@ -1520,6 +1522,7 @@ test_io_actions_and_choosers(void) {
     DSD_SNPRINTF(g_audio_inputs[1].name, sizeof g_audio_inputs[1].name, "in1");
     DSD_SNPRINTF(g_audio_inputs[1].description, sizeof g_audio_inputs[1].description, "Input One");
     io_set_pulse_in(&ctx);
+    assert(g_audio_enum_asked == 1);
     rc |= expect_int("pulse in count", g_chooser.n, 2);
     rc |= expect_str("too-long name marked", g_chooser.labels[0], "[4] Long Receiver (name too long to open)");
     rc |= expect_int("other device listed", strstr(g_chooser.labels[1], "[5] in1") != NULL, 1);

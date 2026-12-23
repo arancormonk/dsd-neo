@@ -156,9 +156,9 @@ int dsd_tg_policy_decision_only_radio_blocks(const dsd_tg_policy_decision* decis
  *
  * The matching rule of the policy evaluators (dsd_tg_policy_decision::tg_hold_match). A path that judges a call
  * without a policy decision (a mixer's slot choice, a trunking hop or release) uses this, so it agrees with them: a
- * private call from the held radio is held, a group call the held radio talks on is not. The NXDN Type-C source
- * fallback (dsd_tg_policy_evaluate_group_source_fallback()) is the evaluators' own and not part of this rule. 0 for
- * hold 0. IDs are compared at full width, so an ID wider than 32 bits never matches.
+ * private call from the held radio is held, a group call the held radio talks on is not, on NXDN Type-C too
+ * (dsd_tg_policy_evaluate_group_source_fallback()). 0 for hold 0. IDs are compared at full width, so an ID wider than
+ * 32 bits never matches.
  */
 static inline int
 dsd_tg_policy_hold_matches(uint32_t hold, int private_call, uint64_t source, uint64_t target) {
@@ -270,11 +270,16 @@ int dsd_tg_policy_evaluate_group_call(const dsd_opts* opts, const dsd_state* sta
 int dsd_tg_policy_evaluate_private_call(const dsd_opts* opts, const dsd_state* state, uint32_t src, uint32_t dst,
                                         int encrypted, int data_call, dsd_tg_policy_decision* out);
 /**
- * @brief NXDN Type-C source fallback: a group call on @p tg judged by its source's row when @p tg matches no row.
+ * @brief NXDN Type-C source fallback: a group call on @p tg that its calling radio's row can also rank or refuse when
+ * @p tg matches no row.
  *
- * When @p tg matches no row and @p src (non-zero, not @p tg) matches one, the source row decides admission (`-W`),
- * mode, media and priority. The target's final blocks still apply (session avoid, call skip, encryption lockout), as
- * do the source's own, and a Hold on either ID matches. Otherwise exactly dsd_tg_policy_evaluate_group_call().
+ * dsd_tg_policy_evaluate_group_call(), plus one thing: when @p tg matches no row and @p src (non-zero, not @p tg) has
+ * an exact row of its own (never a range, a digit pattern or an alias), a B/DE row refuses tuning
+ * (DSD_TG_POLICY_BLOCK_MODE) and any other row gives the call its priority and preemption. The radio's row never
+ * admits the call under `-W`, matches the Hold or decides media, and the avoids, skips and lockouts are @p tg's alone:
+ * the media gates judge the call by its talkgroup, so a call admitted by its radio would be followed and muted. A
+ * group-list row does not say whether its number is a talkgroup or a radio, so a B row meant for talkgroup @p src
+ * refuses the radio of that number here too.
  *
  * @return 0 evaluated, -1 for NULL @p out.
  */

@@ -2785,6 +2785,7 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
         PRIVATE
             -Wl,--wrap=get_dibit_and_analog_signal
             -Wl,--wrap=getDibitSoft
+            -Wl,--wrap=skipDibit
             -Wl,--wrap=processMbeFrame
             -Wl,--wrap=processMbeFrameSoft
             -Wl,--wrap=mbe_processAmbe2450Dataf
@@ -2824,6 +2825,7 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
         PRIVATE
             -Wl,--wrap=get_dibit_and_analog_signal
             -Wl,--wrap=getDibitSoft
+            -Wl,--wrap=skipDibit
             -Wl,--wrap=mbe_processAmbe2450Dataf
             -Wl,--wrap=dsd_symbol_note_walked_sync_anchor
             -Wl,--wrap=dsd_symbol_end_ysf_transmission
@@ -11601,6 +11603,17 @@ if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
     )
 endif()
 
+# A device listing that failed exits 1 (found with issue #1068).
+if(DSD_AUDIO_BACKEND STREQUAL "pulse")
+    add_test(
+        NAME CLI_LIST_DEVICES_FAILURE
+        COMMAND
+            ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli_list_devices_failure" -P
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_list_devices_failure_check.cmake"
+    )
+endif()
+
 # Issue #1023: the errors the terminal UI hid while stderr pointed at the null device (a short run's start failures, an
 # API listener that could not bind) are shown once when it closes. Runs dsd-neo -N on a pseudo-terminal.
 if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
@@ -16483,6 +16496,43 @@ else()
 endif()
 add_test(NAME P25_SM_UNIFIED_CORE COMMAND dsd-neo_test_p25_sm_unified_core)
 
+# A Phase 2 site's teardown after its hangtime: the record of the closed transmission, the END pair counted
+# against it, the release or the slot given up while the companion slot keeps the carrier.
+add_executable(
+    dsd-neo_test_p25_p2_hangtime_teardown
+    protocol/p25/test_p25_p2_hangtime_teardown.c
+)
+target_include_directories(
+    dsd-neo_test_p25_p2_hangtime_teardown
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+# Real XCCH processing also reaches VPDU/core GPS and its proto_dmr text decoder.
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_p25_p2_hangtime_teardown
+        PRIVATE
+            "-Wl,--start-group"
+            dsd-neo_proto_p25
+            dsd-neo_proto_dmr
+            dsd-neo_core
+            "-Wl,--end-group"
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_p25_p2_hangtime_teardown
+        PRIVATE
+            dsd-neo_proto_p25
+            dsd-neo_proto_dmr
+            dsd-neo_core
+            dsd-neo_test_support
+    )
+endif()
+add_test(
+    NAME P25_P2_HANGTIME_TEARDOWN
+    COMMAND dsd-neo_test_p25_p2_hangtime_teardown
+)
+
 # A followed call's talkgroup and radio ID across a mid-call fade (the engine's sync-loss end).
 add_executable(
     dsd-neo_test_p25_voice_resume_identity
@@ -20379,7 +20429,7 @@ target_include_directories(
 target_link_libraries(dsd-neo_test_dmr_preempt PRIVATE dsd-neo_proto_dmr)
 add_test(NAME DMR_PREEMPT COMMAND dsd-neo_test_dmr_preempt)
 
-# NXDN grant policy behavior (allow-list, private source allow-list, group source fallback)
+# NXDN grant policy behavior (allow-list, private source allow-list, a calling radio's row on an unlisted group)
 add_executable(
     dsd-neo_test_nxdn_grant_policy
     protocol/nxdn/test_nxdn_grant_policy.c
@@ -22810,6 +22860,79 @@ if(DSD_AUDIO_BACKEND STREQUAL "pulse")
         NAME PLATFORM_AUDIO_PULSE_HELPERS
         COMMAND dsd-neo_test_platform_audio_pulse_helpers
     )
+
+    # The backend with the real libpulse against a stand-in server (issues #1058, #1068). It is compiled in with bounds
+    # short enough to test, and long enough for a loaded machine to answer within them. One case per process, so that
+    # the waits run at the same time.
+    add_executable(
+        dsd-neo_test_platform_audio_pulse_playback
+        platform/test_platform_audio_pulse_playback.c
+        test_support/fake_pulse_server.c
+        ${PROJECT_SOURCE_DIR}/src/platform/audio_pulse.c
+        ${PROJECT_SOURCE_DIR}/src/platform/audio_pulse_playback.c
+        ${PROJECT_SOURCE_DIR}/src/platform/audio_pulse_record.c
+    )
+    target_compile_definitions(
+        dsd-neo_test_platform_audio_pulse_playback
+        PRIVATE
+            PULSE_PLAYBACK_OPEN_TIMEOUT_MS=3000U
+            DSD_PULSE_OUTPUT_DRAIN_TIMEOUT_MS=1000U
+            DSD_PULSE_OUTPUT_WRITE_TIMEOUT_MS=1500U
+            DSD_PULSE_ENUM_TIMEOUT_MS=1500U
+    )
+    target_include_directories(
+        dsd-neo_test_platform_audio_pulse_playback
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/platform
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_support
+            ${PULSEAUDIO_INCLUDE_DIRS}
+    )
+    find_package(Threads REQUIRED)
+    target_link_libraries(
+        dsd-neo_test_platform_audio_pulse_playback
+        PRIVATE dsd-neo_test_support dsd-neo_platform Threads::Threads
+    )
+    foreach(
+        _pulse_case
+        IN
+        ITEMS
+            default_follows_the_server
+            named_is_pinned
+            start_at_once
+            missing_fails
+            open_says_what_failed
+            attached_elsewhere_fails
+            unplugged_while_idle
+            drain_finds_it_gone
+            unplugged_and_back
+            index_reopens_by_name
+            moved_off_reopens
+            open_stalled_at_connect
+            open_stalled_at_client_name
+            open_stalled_at_sink_query
+            open_stalled_at_stream
+            open_bound_covers_every_stage
+            close_ends_a_write
+            close_ends_a_drain_and_a_reopen
+            drain_is_bounded_once
+            drain_behind_a_stuck_write
+            blocking_output_is_bounded
+            slow_blocking_write_goes_on
+            listing_is_bounded
+            listing_that_failed
+            input_name_is_no_index
+    )
+        string(TOUPPER "${_pulse_case}" _pulse_case_upper)
+        add_test(
+            NAME PLATFORM_AUDIO_PULSE_PLAYBACK_${_pulse_case_upper}
+            COMMAND dsd-neo_test_platform_audio_pulse_playback ${_pulse_case}
+        )
+        set_tests_properties(
+            PLATFORM_AUDIO_PULSE_PLAYBACK_${_pulse_case_upper}
+            PROPERTIES TIMEOUT 90
+        )
+    endforeach()
 endif()
 
 add_executable(
@@ -24006,6 +24129,34 @@ if(DSD_HAS_RADIO)
         NAME IO_RTL_DEVICE_SOAPY_RATE
         COMMAND dsd-neo_test_io_rtl_device_soapy_rate
     )
+
+    # A SoapySDR device that refuses its settings, wrapped: the failed start releases its whole pipeline (issue #1072).
+    # Skips in a build without SoapySDR.
+    if(NOT APPLE AND NOT WIN32 AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+        add_executable(
+            dsd-neo_test_io_soapy_refused_settings
+            io/test_io_soapy_refused_settings.cpp
+        )
+        target_include_directories(
+            dsd-neo_test_io_soapy_refused_settings
+            PRIVATE ${PROJECT_SOURCE_DIR}/src/io/radio
+        )
+        target_link_libraries(
+            dsd-neo_test_io_soapy_refused_settings
+            PRIVATE dsd-neo_io_radio_private_test_support dsd-neo_core ${LIBS}
+        )
+        target_link_options(
+            dsd-neo_test_io_soapy_refused_settings
+            PRIVATE
+                "LINKER:--wrap=rtl_device_create_soapy"
+                "LINKER:--wrap=rtl_device_configure_soapy"
+                "LINKER:--wrap=rtl_device_destroy"
+        )
+        add_test(
+            NAME IO_SOAPY_REFUSED_SETTINGS
+            COMMAND dsd-neo_test_io_soapy_refused_settings
+        )
+    endif()
 
     # The SoapySDR reader's CS16 conversion, grouped fs/4 rotation included, bit for
     # bit against the per-sample rotation. Skips in a build without SoapySDR.
@@ -27804,6 +27955,16 @@ if(DSD_HAS_RADIO)
         ysf
         -fy
         "V/D2 RID Mode Repeater CC"
+    )
+    # Issue #1122: a V/D type 2 frame's error count is the triplets its votes corrected. 43 of the recording's 260 frames
+    # hold some, 97 in all; the count used to be the block's added bit, which two frames received as 1.
+    dsd_neo_add_iq_decode_test(
+        DECODE_IQ_YSF_VOICE_ERRORS
+        ysf
+        "-fy -Z"
+        "AMBE [0-9A-F]+ err = \\[[1-9A-F][0-9A-F]?\\]"
+        ""
+        20
     )
     # Issue #834: 20 clean generated V/D mode 2 frames (ysf_synth, SLICER_SYNTH in tools/build_iq_fixtures.py): the
     # frame sync's seven inner symbols, taken for outer ones, put the slicer's centre a quarter of an outer level off,
@@ -33530,6 +33691,59 @@ if(
         UI_MENU_AIRSPY_CONFIG_SQUELCH_DEFAULT
         PROPERTIES TIMEOUT 120
     )
+endif()
+
+# A config applied over a running live radio (issue #1072): the queue compiled in with its test hooks, over a stream
+# fake that records what each open was handed.
+if(
+    DSD_HAS_RADIO
+    AND NOT APPLE
+    AND NOT WIN32
+    AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+)
+    add_executable(
+        dsd-neo_test_ui_config_live_radio
+        ui/test_ui_config_live_radio.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/app_command_queue.c
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_config_live_radio
+        PRIVATE DSD_NEO_TEST_HOOKS
+    )
+    target_include_directories(
+        dsd-neo_test_ui_config_live_radio
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/app_control
+            ${PROJECT_SOURCE_DIR}/src/engine
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_config_live_radio
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+    target_link_options(
+        dsd-neo_test_ui_config_live_radio
+        PRIVATE
+            "LINKER:--wrap=rtl_stream_create"
+            "LINKER:--wrap=rtl_stream_start_gated"
+            "LINKER:--wrap=rtl_stream_stop"
+            "LINKER:--wrap=rtl_stream_destroy"
+            "LINKER:--wrap=rtl_stream_airspy_controls"
+            "LINKER:--wrap=rtl_stream_airspy_info"
+            "LINKER:--wrap=rtl_stream_output_rate"
+            "LINKER:--wrap=rtl_stream_get_request_rate_hz"
+            "LINKER:--wrap=rtl_stream_tune_outstanding"
+    )
+    add_test(
+        NAME UI_CONFIG_LIVE_RADIO
+        COMMAND dsd-neo_test_ui_config_live_radio
+    )
+    set_tests_properties(UI_CONFIG_LIVE_RADIO PROPERTIES TIMEOUT 60)
 endif()
 
 add_executable(
