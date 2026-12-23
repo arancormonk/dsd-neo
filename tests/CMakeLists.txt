@@ -2772,6 +2772,7 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
         PRIVATE
             -Wl,--wrap=get_dibit_and_analog_signal
             -Wl,--wrap=getDibitSoft
+            -Wl,--wrap=skipDibit
             -Wl,--wrap=processMbeFrame
             -Wl,--wrap=processMbeFrameSoft
             -Wl,--wrap=mbe_processAmbe2450Dataf
@@ -2811,6 +2812,7 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
         PRIVATE
             -Wl,--wrap=get_dibit_and_analog_signal
             -Wl,--wrap=getDibitSoft
+            -Wl,--wrap=skipDibit
             -Wl,--wrap=mbe_processAmbe2450Dataf
             -Wl,--wrap=dsd_symbol_note_walked_sync_anchor
             -Wl,--wrap=dsd_symbol_end_ysf_transmission

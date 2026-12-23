@@ -613,14 +613,13 @@ ysf_carrier_left(const dsd_state* state, const ysf_fich_info* info) {
     return dsd_state_frame_read_lost(state, info->carrier_seq) != 0 || ysf_fallback_stream_left(state, info);
 }
 
-/* Whether the voice channel just read is not all the frame's: its carrier or stream was left (ysf_carrier_left()), or
-   the input ended inside it, which is noted as ysf_parse_fich() notes it for the FICH. The reader stands in zeros past
-   the end, which played as voice and counted as errors (issue #1122). The data channels need no such check: their
-   CRC-16 judges them. */
+/* Whether the voice channel just read is not all the frame's: the input ended inside or before it, or the stream moved
+   on (a symbol capture replayed from its start). The reader stood in zeros, or gave another stream's symbols, which
+   played as voice and counted as errors (issue #1122), so it is neither voiced nor counted. The frame goes on: a data
+   channel received whole before the cut still decodes, and its CRC-16 refuses one that was not. */
 static bool
-ysf_voice_read_cut(dsd_state* state, const ysf_fich_info* info) {
-    dsd_state_note_input_end(state, dsd_exitflag_load() == 1);
-    return ysf_carrier_left(state, info);
+ysf_voice_read_cut(const dsd_state* state, const ysf_fich_info* info) {
+    return dsd_exitflag_load() == 1 || state->input_fallback_pending != 0 || ysf_frame_stream_moved(state, info);
 }
 
 /* One payload dibit of the frame @p info lays out. A frame on the fallback layout reads no further once the stream its
@@ -918,6 +917,7 @@ ysf_handle_vd_type1(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
     DSD_MEMSET(vbuf, 0, sizeof(vbuf));
     DSD_MEMSET(vconf, 0, sizeof(vconf));
 
+    int voice_channels = 0; /* those received whole */
     for (int i = 0; i < YSF_VD1_CHANNEL_PAIRS; i++) {
         for (int j = 0; j < 36; j++) {
             dbuf[(i * 36) + j] = ysf_payload_dibit(opts, state, info);
@@ -925,12 +925,15 @@ ysf_handle_vd_type1(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
         for (int j = 0; j < 36; j++) {
             vbuf[(i * 36) + j] = (uint8_t)ysf_payload_dibit_soft(opts, state, info, vconf[(i * 36) + j]);
         }
+        if (!ysf_voice_read_cut(state, info)) {
+            voice_channels++;
+        }
     }
-    if (ysf_voice_read_cut(state, info)) {
+    if (ysf_carrier_left(state, info)) {
         return;
     }
 
-    ysf_ehr(opts, state, vbuf, vconf, 0, YSF_VD1_CHANNEL_PAIRS);
+    ysf_ehr(opts, state, vbuf, vconf, 0, voice_channels);
     ysf_conv_dch(opts, state, ysf_vd_type1_dch_field(info->fn), info->bt, info->fn, info->ft, info->cm, dbuf);
 }
 
@@ -1012,8 +1015,11 @@ ysf_handle_vd_type2(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
         ysf_read_type2_vech_bits(opts, state, info, vech_bits);
         /* A voice block read across the carrier boundary is dropped with the rest of the frame, as V/D1 drops it; the
            last whole block's counts and marks stay up together. */
-        if (ysf_voice_read_cut(state, info)) {
+        if (ysf_carrier_left(state, info)) {
             return;
+        }
+        if (ysf_voice_read_cut(state, info)) {
+            continue;
         }
         const int votes = ysf_build_type2_ambe(vech_bits, temp, ambe_d);
 
@@ -1088,6 +1094,7 @@ ysf_read_full_rate_imbe_raw(dsd_opts* opts, dsd_state* state, const ysf_fich_inf
     }
 }
 
+/* False when the frame's carrier or stream was left, which ends the frame; a slot the input's end cut is only silent. */
 static bool
 ysf_decode_full_rate_voice_slot(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info) {
     uint8_t imbe_raw[144];
@@ -1100,8 +1107,11 @@ ysf_decode_full_rate_voice_slot(dsd_opts* opts, dsd_state* state, const ysf_fich
 
     ysf_read_full_rate_imbe_raw(opts, state, info, imbe_raw, raw_conf);
     /* A voice slot read across the carrier boundary is dropped with the rest of the frame, as V/D1 drops it. */
-    if (ysf_voice_read_cut(state, info)) {
+    if (ysf_carrier_left(state, info)) {
         return false;
+    }
+    if (ysf_voice_read_cut(state, info)) {
+        return true;
     }
     dsd_ysf_unpack_full_rate_imbe_soft(imbe_raw, raw_conf, imbe_soft);
 

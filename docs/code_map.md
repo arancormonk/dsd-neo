@@ -16002,9 +16002,10 @@ control within the CC grace walks its channel map with the ordinary hunts.
   synthesis, none for one that failed. mbelib-neo is told of no errors: its own code words are not sent in this mode,
   and without C0 context it repeats a frame at 4 errors and mutes by an error rate, so the votes as its count would
   drop frames they repaired. A capture record holds what the vocoder was told (issue #1127), error byte 0. A block cut
-  by an interruption, a carrier boundary or the input's end changes none of the three status fields. The input's end is
-  noted after each voice read, V/D type 1's and full rate's too (`ysf_voice_read_cut()`): the reader stands in zeros
-  past it, which played as voice and counted as errors. Tests: `YSF_DCH_DECODE`,
+  by an interruption, a carrier boundary or the input's end changes none of the three status fields. In every voice
+  layout a voice channel the input's end or a stream change cuts is neither voiced nor counted
+  (`ysf_voice_read_cut()`): the reader stands in zeros past the end. The rest of the frame goes on, so a data channel
+  received whole before the cut still decodes. Tests: `YSF_DCH_DECODE`,
   `YSF_MBE_CAPTURE` (a damaged block sounds as the clean one, live and replayed), `DECODE_IQ_YSF_VOICE_ERRORS`.
 - YSF repeater callsigns (`src/protocol/ysf/ysf.c`): CSD2 is the downlink repeater's callsign, then the uplink's
   (Yaesu "Amateur Radio Digital Standards" rev 1.02 Table 4-2; V/D type 2 sends the downlink in frame 2 and the uplink
@@ -19313,8 +19314,9 @@ Private per-protocol modules worth knowing about:
   frame long it is the next transmission's first, which nothing tells apart. A stream change inside any frame's FICH
   stops the read there and drops the frame, so the hunt reads what follows, maybe the next transmission's sync word
   (`ysf_frame_stream_moved()`). An input that ends inside the FICH drops
-  the frame (`dsd_state_note_input_end()`), as an interruption does, so erasures read past the end lay nothing out; a
-  payload the end of input cuts decodes as before. A frame laid out on the fallback layout also stops at a stream
+  the frame (`dsd_state_note_input_end()`), as an interruption does, so erasures read past the end lay nothing out. Of a
+  payload the end of input or, behind a verified FICH, a stream change cuts, the voice channels received whole play
+  (`ysf_voice_read_cut()`, issue #1122) and the data channels are judged by their CRC-16. A frame laid out on the fallback layout also stops at a stream
   change inside its payload: its payload reads (`ysf_payload_dibit()`) stop at the change, so the hunt resumes there,
   and `ysf_carrier_left()` drops the frame, since the layout is the old stream's. A failed FICH that lays nothing out
   returns an unproductive verdict whatever the transmission did before it, so the SPS hunt gives it no credit.

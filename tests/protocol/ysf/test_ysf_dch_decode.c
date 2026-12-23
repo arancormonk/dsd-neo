@@ -65,6 +65,7 @@ void __wrap_processMbeFrame(dsd_opts* opts, dsd_state* state, dsd_voice_protocol
                             char ambe_fr[4][24], char imbe7100_fr[7][24]); // NOLINT(misc-use-internal-linkage)
 int __wrap_getDibitSoft(dsd_opts* opts, dsd_state* state,
                         dsd_dibit_soft_t* out_soft); // NOLINT(misc-use-internal-linkage)
+void __wrap_skipDibit(dsd_opts* opts, dsd_state* state, int count);
 void __wrap_processMbeFrameSoft(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol,
                                 dsd_vocoder_soft_bit imbe_fr[8][23], dsd_vocoder_soft_bit ambe_fr[4][24],
                                 dsd_vocoder_soft_bit imbe7100_fr[7][24]); // NOLINT(misc-use-internal-linkage)
@@ -196,6 +197,15 @@ __wrap_get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_an
         return 0;
     }
     return g_dibit_stream[g_dibit_stream_pos++];
+}
+
+/* skipDibit() reads within its own file, past the reader's wrapper: the skipped dibits come from the stream too. */
+void
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+__wrap_skipDibit(dsd_opts* opts, dsd_state* state, int count) {
+    for (int i = 0; i < count; i++) {
+        (void)__wrap_get_dibit_and_analog_signal(opts, state, NULL);
+    }
 }
 
 void
@@ -2143,26 +2153,71 @@ test_process_ysf_vd_type2_cut_block_keeps_the_last_blocks_status(void) {
     free(opts);
 }
 
-/* An input that ends inside a frame's voice (a symbol capture, a WAV, an I/Q replay) leaves the reader standing in for
-   the rest of it. A voice channel it cut is dropped, and those behind it, as one an interruption cut: not voiced, not
-   counted. The voice channels before it play, but in V/D type 1, which is read whole first. A frame that ends with the
-   input plays whole. */
-static void
-test_process_ysf_voice_cut_by_the_end_of_the_input_is_not_voiced(void) {
-    enum { VOICE_VD1, VOICE_VD2, VOICE_FULL_RATE };
+static void reset_ysf_stream(void);
 
+/* A frame of a voice layout whose data channel decodes: the call's source in V/D type 1 and 2, text in the full-rate
+   frame that carries CSD3 (two voice slots behind it). V/D type 2's blocks have @p triplets errors to correct. */
+enum { CUT_VD1, CUT_VD2, CUT_FULL_RATE, CUT_FULL_RATE_CSD3 };
+
+static void
+append_frame_to_cut(int layout, const int triplets[5]) {
+    uint8_t fich_bits[48];
+    uint8_t fich_input[100];
+    uint8_t dch[180];
+    uint8_t zeros[5 * 72];
+    DSD_MEMSET(zeros, 0, sizeof(zeros));
+    if (layout == CUT_VD2) {
+        append_vd_type2_damaged_frame(triplets);
+        return;
+    }
+    if (layout == CUT_VD1) {
+        make_fich_bits_for_vd_type1(fich_bits);
+        encode_fich_input(fich_bits, 0, 0, fich_input);
+        encode_dch_payload_to_input("VD1DST0001VD1SRC0002", 20U, dch, 176U, 9U, 0);
+        append_dibits_to_stream(fich_input, 100U);
+        append_vd_type1_blocks(dch, 1U);
+        return;
+    }
+    make_fich_bits_for_full_rate_voice(fich_bits);
+    if (layout == CUT_FULL_RATE_CSD3) {
+        set_bits_msb(fich_bits, 10U, 3U, 0U); /* fn */
+        set_bits_msb(fich_bits, 13U, 3U, 1U); /* ft */
+        append_ysf_crc(fich_bits);
+    }
+    encode_fich_input(fich_bits, 0, 0, fich_input);
+    append_dibits_to_stream(fich_input, 100U);
+    if (layout == CUT_FULL_RATE_CSD3) {
+        encode_dch_payload_to_input("CSD3TEXT01CSD3TEXT02", 20U, dch, 176U, 9U, 0);
+        append_dibits_to_stream(dch, sizeof(dch));
+        append_dibits_to_stream(zeros, 36U + (2U * 72U));
+    } else {
+        append_dibits_to_stream(zeros, sizeof(zeros));
+    }
+}
+
+/* An input that ends inside a frame's voice (a symbol capture, a WAV, an I/Q replay) leaves the reader standing in for
+   the rest of it, and a stream that changes there (a symbol capture replayed from its start) puts another stream's
+   symbols in it. A voice channel so cut, and those behind it, are not voiced and not counted; those before it play. The
+   data channel, whole before the last voice channel, still decodes. A frame that ends with the input plays whole. */
+static void
+test_process_ysf_voice_the_stream_does_not_finish_is_not_voiced(void) {
     static const struct {
         int layout;
-        size_t end; /* the dibits received */
+        size_t at; /* the dibits received whole; SIZE_MAX: all of them */
         int voiced;
+        int data; /* the data channel was received whole */
     } k_cases[] = {
-        {VOICE_VD1, 100U + (4U * 72U) + 36U + 10U, 0},
-        {VOICE_VD1, SIZE_MAX, 5},
-        {VOICE_VD2, 100U + (2U * 72U) + 20U + 10U, 2},
-        {VOICE_VD2, 100U + (3U * 72U) + 5U, 3}, /* in the fourth block's data */
-        {VOICE_VD2, SIZE_MAX, 5},
-        {VOICE_FULL_RATE, 100U + (2U * 72U) + 30U, 2},
-        {VOICE_FULL_RATE, SIZE_MAX, 5},
+        {CUT_VD1, 100U + (2U * 72U) + 36U + 10U, 2, 0},
+        {CUT_VD1, 100U + (4U * 72U) + 36U + 10U, 4, 1},
+        {CUT_VD1, SIZE_MAX, 5, 1},
+        {CUT_VD2, 100U + (2U * 72U) + 20U + 10U, 2, 0},
+        {CUT_VD2, 100U + (3U * 72U) + 5U, 3, 0}, /* in the fourth block's data */
+        {CUT_VD2, 100U + (4U * 72U) + 20U + 42U, 4, 1},
+        {CUT_VD2, SIZE_MAX, 5, 1},
+        {CUT_FULL_RATE, 100U + (2U * 72U) + 30U, 2, 0},
+        {CUT_FULL_RATE, SIZE_MAX, 5, 0},
+        {CUT_FULL_RATE_CSD3, 100U + 216U + 72U + 30U, 1, 1},
+        {CUT_FULL_RATE_CSD3, SIZE_MAX, 2, 1},
     };
 
     static const int k_triplets[5] = {1, 2, 3, 4, 5};
@@ -2171,54 +2226,46 @@ test_process_ysf_voice_cut_by_the_end_of_the_input_is_not_voiced(void) {
     assert(opts != NULL && state != NULL);
     InitAllFecFunction();
 
-    for (size_t c = 0; c < sizeof(k_cases) / sizeof(k_cases[0]); c++) {
-        uint8_t fich_bits[48];
-        uint8_t fich_input[100];
+    /* Each cut twice: the input ends there, and the stream's epoch moves there. */
+    for (size_t k = 0; k < 2U * sizeof(k_cases) / sizeof(k_cases[0]); k++) {
+        const size_t c = k / 2U;
+        const int stream_moves = (int)(k % 2U);
+        const int layout = k_cases[c].layout;
         DSD_MEMSET(opts, 0, sizeof(*opts));
         DSD_MEMSET(state, 0, sizeof(*state));
-        DSD_MEMSET(g_dibit_stream, 0, sizeof(g_dibit_stream));
-        g_dibit_stream_len = 0U;
-        g_dibit_stream_pos = 0U;
-        g_mbe_call_count = 0;
-        g_process_mbe_call_count = 0;
+        reset_ysf_stream();
         g_mbe_keep_total = 1;
         opts->audio_gain = 1.0F;
         prepare_gain_stage(state);
         state->synctype = DSD_SYNC_YSF_POS;
-        if (k_cases[c].layout == VOICE_VD2) {
-            append_vd_type2_damaged_frame(k_triplets);
-        } else if (k_cases[c].layout == VOICE_VD1) {
-            uint8_t dch[180];
-            make_fich_bits_for_vd_type1(fich_bits);
-            encode_fich_input(fich_bits, 0, 0, fich_input);
-            encode_dch_payload_to_input("VD1DST0001VD1SRC0002", 20U, dch, 176U, 9U, 0);
-            append_dibits_to_stream(fich_input, 100U);
-            append_vd_type1_blocks(dch, 1U);
-        } else {
-            uint8_t zeros[5 * 72];
-            DSD_MEMSET(zeros, 0, sizeof(zeros));
-            make_fich_bits_for_full_rate_voice(fich_bits);
-            encode_fich_input(fich_bits, 0, 0, fich_input);
-            append_dibits_to_stream(fich_input, 100U);
-            append_dibits_to_stream(zeros, sizeof(zeros));
-        }
-        if (k_cases[c].end != SIZE_MAX) {
+        append_frame_to_cut(layout, k_triplets);
+        assert(g_dibit_stream_len == 460U); /* a frame less its sync */
+        if (k_cases[c].at != SIZE_MAX && stream_moves) {
+            g_epoch_bump_at = k_cases[c].at;
+        } else if (k_cases[c].at != SIZE_MAX) {
             /* Past the end the reader raises the exit flag and stands in zeros. */
-            g_dibit_stream_len = k_cases[c].end;
-            g_exit_at = k_cases[c].end;
+            g_dibit_stream_len = k_cases[c].at;
+            g_exit_at = k_cases[c].at;
         }
         (void)processYSF(opts, state);
+        g_epoch_bump_at = SIZE_MAX;
         g_exit_at = SIZE_MAX;
         dsd_exitflag_store(0);
         g_mbe_keep_total = 0;
 
-        const int voiced = k_cases[c].layout == VOICE_VD2 ? g_mbe_call_count : g_process_mbe_call_count;
+        const int voiced = layout == CUT_VD2 ? g_mbe_call_count : g_process_mbe_call_count;
         if (voiced != k_cases[c].voiced) {
-            DSD_FPRINTF(stderr, "voice cut by the input's end, case %zu: %d voiced, want %d\n", c, voiced,
+            DSD_FPRINTF(stderr, "cut voice, case %zu, stream moves %d: %d voiced, want %d\n", c, stream_moves, voiced,
                         k_cases[c].voiced);
         }
         assert(voiced == k_cases[c].voiced);
-        if (k_cases[c].layout == VOICE_VD2) {
+        if (k_cases[c].data && layout == CUT_FULL_RATE_CSD3) {
+            assert(memcmp(state->ysf_txt[0], "CSD3TEXT01CSD3TEXT02", 20U) == 0);
+        } else if (k_cases[c].data) {
+            const dsd_call_snapshot call = get_test_ysf_call(state);
+            assert(strcmp(call.source_text, layout == CUT_VD2 ? "VD2SRC4444" : "VD1SRC0002") == 0);
+        }
+        if (layout == CUT_VD2) {
             uint64_t total = 0U;
             for (int block = 0; block < voiced; block++) {
                 total += (uint64_t)k_triplets[block];
@@ -3293,13 +3340,18 @@ decode_vd2_voice(vd2_voice_trace* trace, size_t triplets, uint8_t filler, int pa
     free(opts);
 }
 
+/* The same synthesis from the same inputs: the frame's bytes are compared, not values within a tolerance. */
+static int
+same_vd2_samples(const void* a, const void* b) {
+    return memcmp(a, b, 160U * sizeof(float)) == 0;
+}
+
 static void
 assert_same_vd2_voice(const vd2_voice_trace* got, const vd2_voice_trace* want) {
     assert(got->frames == want->frames);
     for (int i = 0; i < want->frames; i++) {
         assert(got->media[i] == want->media[i]);
-        /* The same synthesis from the same inputs: its bytes, not values within a tolerance. */
-        assert(memcmp(got->samples[i], want->samples[i], 160U * sizeof(float)) == 0);
+        assert(same_vd2_samples(got->samples[i], want->samples[i]));
     }
 }
 
@@ -3695,7 +3747,7 @@ main(void) {
     test_process_ysf_vd_type2_routes_dch2_voice_and_audio_errors();
     test_process_ysf_vd_type2_shows_the_errors_its_votes_corrected();
     test_process_ysf_vd_type2_cut_block_keeps_the_last_blocks_status();
-    test_process_ysf_voice_cut_by_the_end_of_the_input_is_not_voiced();
+    test_process_ysf_voice_the_stream_does_not_finish_is_not_voiced();
     test_process_ysf_vd_type2_tells_the_chain_each_frame();
     test_process_ysf_terminator_enriches_identity_before_call_end();
     test_process_ysf_verified_terminator_ends_the_instant();
