@@ -24224,7 +24224,9 @@ Qt Quick frontend (`src/ui/qt`):
       no talkgroup) apart from a row that knows a party by number, its source alone included
       (`call_history_dcr_meets_numbered_party()`, as the core's `call_state_dcr_meets_numbered_party()`; issue #903; an
       update or rebuild of a fragment already merged applies it too, `fragment_call_compatible()`, so an anonymous
-      fragment that folded into a DCR row and later names a radio gives that row nothing), and
+      fragment that folded into a DCR row and later names a radio gives that row nothing), keeps an analog EDACS row
+      apart from a ProVoice one (`call_history_edacs_voice_modes_differ()`, issue #1009; new merges only: a row an older
+      build stored with both keeps what each fragment gave it), and
       requires compatible protocol families (`call_history_protocol_family()`, the core's `dsd_sync_protocol_family()`
       plus YSF, dPMR and X2-TDMA polarities) and scopes (`call_history_scopes_compatible()`, B5): an unknown scope
       matches any; two scopes of the same strength (`call_history_scope_strength()`: feed-only frequency, then NAC /

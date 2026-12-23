@@ -30,6 +30,7 @@ using dsd_qt::call_history_access_code_known;
 using dsd_qt::call_history_call_channel_known;
 using dsd_qt::call_history_dcr_meets_numbered_party;
 using dsd_qt::call_history_duration_secs;
+using dsd_qt::call_history_edacs_voice_modes_differ;
 using dsd_qt::call_history_fold_adopts;
 using dsd_qt::call_history_freq_known;
 using dsd_qt::call_history_gps_adopts;
@@ -717,8 +718,20 @@ test_identity_compatibility(void) {
            call_history_protocols_compatible(DSD_SYNC_PROVOICE_POS, DSD_SYNC_PROVOICE_NEG), true);
     expect("EDACS analog polarities are one call's",
            call_history_protocols_compatible(DSD_SYNC_EDACS_POS, DSD_SYNC_EDACS_NEG), true);
+    expect("EDACS analog and ProVoice are one family",
+           call_history_protocols_compatible(DSD_SYNC_EDACS_POS, DSD_SYNC_PROVOICE_POS), true);
     expect("EDACS analog and ProVoice are two calls",
-           call_history_protocols_compatible(DSD_SYNC_EDACS_POS, DSD_SYNC_PROVOICE_POS), false);
+           call_history_edacs_voice_modes_differ(DSD_SYNC_EDACS_POS, DSD_SYNC_PROVOICE_POS)
+               && call_history_edacs_voice_modes_differ(DSD_SYNC_PROVOICE_NEG, DSD_SYNC_EDACS_NEG),
+           true);
+    expect("one EDACS voice mode is one call's",
+           call_history_edacs_voice_modes_differ(DSD_SYNC_EDACS_POS, DSD_SYNC_EDACS_NEG)
+               || call_history_edacs_voice_modes_differ(DSD_SYNC_PROVOICE_POS, DSD_SYNC_PROVOICE_NEG),
+           false);
+    expect("an unknown protocol has no voice mode",
+           call_history_edacs_voice_modes_differ(-1, DSD_SYNC_EDACS_POS)
+               || call_history_edacs_voice_modes_differ(DSD_SYNC_PROVOICE_POS, -1),
+           false);
     expect("P25 and DMR are two", call_history_protocols_compatible(DSD_SYNC_P25P1_POS, DSD_SYNC_DMR_BS_VOICE_POS),
            false);
     expect("an unknown protocol is compatible", call_history_protocols_compatible(-1, DSD_SYNC_NXDN_POS), true);

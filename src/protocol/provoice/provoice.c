@@ -76,7 +76,7 @@ provoice_print_call_info(const dsd_opts* opts, const dsd_state* state) {
         DSD_FPRINTF(stderr, "Group: %llu Source: %llu ", target, source);
     } else {
         const int afs = (int)call.ota_target_id;
-        char afs_text[16];
+        char afs_text[DSD_EDACS_AFS_TEXT_SIZE];
         getAfsString(state, afs_text, (afs >> state->edacs_a_shift) & state->edacs_a_mask,
                      (afs >> state->edacs_f_shift) & state->edacs_f_mask, afs & state->edacs_s_mask);
         DSD_FPRINTF(stderr, "AFS: %s ", afs_text);

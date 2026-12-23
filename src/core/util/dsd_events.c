@@ -3015,7 +3015,7 @@ watchdog_event_edacs_target_text(const watchdog_event_current_ctx* ctx, int ea, 
     int a = (afs >> ctx->env.edacs_a_shift) & ctx->env.edacs_a_mask;
     int f = (afs >> ctx->env.edacs_f_shift) & ctx->env.edacs_f_mask;
     int s = afs & ctx->env.edacs_s_mask;
-    char afs_str[8];
+    char afs_str[DSD_EDACS_AFS_TEXT_SIZE];
     getAfsStringFromBits(ctx->env.edacs_a_bits, ctx->env.edacs_f_bits, ctx->env.edacs_s_bits, afs_str, a, f, s);
     DSD_SNPRINTF(out, out_size, "AFS: %s (%04d)", afs_str, afs);
 }

@@ -14,26 +14,7 @@ isCustomAfsBits(int a_bits, int f_bits, int s_bits) {
     return a_bits != 4 || f_bits != 4 || s_bits != 3;
 }
 
-int
-getAfsStringLengthFromBits(int a_bits, int f_bits, int s_bits) {
-    if (!isCustomAfsBits(a_bits, f_bits, s_bits)) {
-        return 6;
-    }
-
-    int length = 0;
-    length += (a_bits + 2) / 3;
-    length += (f_bits + 2) / 3;
-    length += (s_bits + 2) / 3;
-    length += 2;
-
-    return length;
-}
-
-int
-getAfsStringLength(const dsd_state* state) {
-    return getAfsStringLengthFromBits(state->edacs_a_bits, state->edacs_f_bits, state->edacs_s_bits);
-}
-
+/* The digits a field is written with. A field of no bits still shows its one digit, 0. */
 static int
 edacs_digits_for_bits(int bits) {
     if (bits <= 3) {
@@ -43,6 +24,19 @@ edacs_digits_for_bits(int bits) {
         return 2;
     }
     return 3;
+}
+
+int
+getAfsStringLengthFromBits(int a_bits, int f_bits, int s_bits) {
+    if (!isCustomAfsBits(a_bits, f_bits, s_bits)) {
+        return 6;
+    }
+    return edacs_digits_for_bits(a_bits) + edacs_digits_for_bits(f_bits) + edacs_digits_for_bits(s_bits) + 2;
+}
+
+int
+getAfsStringLength(const dsd_state* state) {
+    return getAfsStringLengthFromBits(state->edacs_a_bits, state->edacs_f_bits, state->edacs_s_bits);
 }
 
 static int

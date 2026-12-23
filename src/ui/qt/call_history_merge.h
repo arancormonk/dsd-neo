@@ -509,16 +509,24 @@ call_history_dcr_meets_numbered_party(int protocol_a, uint64_t tg_a, uint64_t sr
     return (dcr_a && (tg_b != 0U || src_b != 0U)) || (dcr_b && (tg_a != 0U || src_a != 0U));
 }
 
-/** @brief Whether two sync types may be one call: the same family, or either not known. An analog EDACS call and a
- * ProVoice one, of one family, are two calls, as the call layer splits them (issue #1009). */
+/** @brief Whether two sync types may be one call: the same family, or either not known. */
 inline bool
 call_history_protocols_compatible(int x, int y) {
     const int fx = call_history_protocol_family(x);
     const int fy = call_history_protocol_family(y);
-    if (fx < 0 || fy < 0) {
-        return true;
-    }
-    return fx == fy && DSD_SYNC_IS_EDACS_ONLY(x) == DSD_SYNC_IS_EDACS_ONLY(y);
+    return fx < 0 || fy < 0 || fx == fy;
+}
+
+/**
+ * @brief Whether one sync type is an analog EDACS call's and the other a ProVoice one's: one family, but two calls, as
+ * the call layer splits them (issue #1009).
+ *
+ * It keeps two rows from merging. It does not judge the fragments one row already holds: an older build stored both
+ * voice modes in one row, and what each gave stays there.
+ */
+inline bool
+call_history_edacs_voice_modes_differ(int x, int y) {
+    return DSD_SYNC_IS_EDACS(x) && DSD_SYNC_IS_EDACS(y) && DSD_SYNC_IS_EDACS_ONLY(x) != DSD_SYNC_IS_EDACS_ONLY(y);
 }
 
 /**
