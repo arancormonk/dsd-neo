@@ -149,6 +149,16 @@ typedef struct {
     uint8_t withdrawn;
 } dsd_call_source_home;
 
+/** What a call played from a file says of itself (dsd_call_observation::replay), as bits. */
+enum {
+    /** Read from a recording that names no site, channel or EDACS addressing mode: its history row shows none, rather
+     *  than the zeros, or the AFS split, those would render as. */
+    DSD_CALL_REPLAY_PLAYED = 1,
+    /** The reader played voice of it: its history row is kept even when the file names no party. A live call must earn
+     *  that by a positive end, since a stray sync opens one too; a file's frames passed their check when recorded. */
+    DSD_CALL_REPLAY_VOICE = 2,
+};
+
 typedef struct {
     int protocol; /**< DSD_SYNC_* value; use DSD_SYNC_NONE when unobserved. */
     uint8_t slot;
@@ -184,6 +194,8 @@ typedef struct {
      * (dsd_call_snapshot::source_absent).
      */
     uint8_t source_absent;
+    /** DSD_CALL_REPLAY_* bits: sticky for the epoch (dsd_call_snapshot::replay). 0, a live call's, says nothing. */
+    uint8_t replay;
     /**
      * dsd_analog_mode (<dsd-neo/core/analog_mode.h>) of an analog (DSD_SYNC_ANALOG) call; 0 (unknown) otherwise.
      * Taken by the observation that begins an epoch; a later observation never changes it.
@@ -490,6 +502,8 @@ typedef struct {
      * call and a telephone call to the same address never merge. Nothing else reads it: the source stays unknown.
      */
     uint8_t source_absent;
+    /** DSD_CALL_REPLAY_* bits this call's observations gave (dsd_call_observation::replay); 0 for a live call. */
+    uint8_t replay;
     /**
      * 1 once this call's transmission showed two radios under one call (a P25 Phase 1 link control naming another
      * radio than its talker), or once its source is a home unit ID (filled from a Source ID Extension, or a $4A
@@ -777,6 +791,8 @@ typedef struct {
      * UNVERIFIED_TERMINATOR). Zero while the call is active, after a bare sync loss, and after
      * an engine retune or teardown -- those end EXPLICIT, which says nothing about the air. */
     uint8_t ended_positively;
+    /* The epoch's DSD_CALL_REPLAY_* bits (dsd_call_snapshot::replay), 0 for a live call. */
+    uint8_t replay;
 } dsd_call_event_render_env;
 
 /** Event bookkeeping paired with one canonical call slot. */

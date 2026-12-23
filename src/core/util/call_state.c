@@ -847,6 +847,7 @@ call_state_apply_observation(dsd_call_snapshot* snapshot, const dsd_call_observa
     if (observation->identity_unread != 0U) {
         snapshot->identity_unread = 1U;
     }
+    snapshot->replay |= observation->replay;
     call_state_apply_source_marks(snapshot, observation);
 }
 

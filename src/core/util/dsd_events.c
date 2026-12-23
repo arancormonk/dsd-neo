@@ -778,14 +778,16 @@ watchdog_event_voice_row_is_identityless(const Event_History* item) {
 
 // The staged epoch's render-time verdicts vouch for a row the field checks above cannot: it
 // named a call in ways the row strings never carry (route text), or it was a real transmission
-// on the air even though nothing named it -- decoded voice media ran and a terminator ended it.
+// on the air even though nothing named it -- decoded voice media ran and a terminator ended it --
+// or a played file's reader vouches for its voice (DSD_CALL_REPLAY_VOICE), a file having no end to show.
 // The media-plus-terminator arm is what keeps audible traffic on systems where link control
 // rarely verifies (a RAS DMR kerchunk whose embedded LC never reassembled) from vanishing
 // without a row, a log line, or an end alert, while a stray-sync noise epoch -- media but no
 // terminator, ended by sync loss or by the engine retuning away -- still drops.
 static int
 watchdog_event_staged_epoch_vouches(const dsd_call_event_render_env* env) {
-    return env->named_call != 0U || (env->saw_media != 0U && env->ended_positively != 0U);
+    return env->named_call != 0U || (env->saw_media != 0U && env->ended_positively != 0U)
+           || (env->replay & DSD_CALL_REPLAY_VOICE) != 0U;
 }
 
 static int
@@ -1030,6 +1032,7 @@ watchdog_event_capture_render_env(const dsd_state* state, uint8_t slot, const ds
     // remember earlier renders itself; the end verdict only exists once the phase is ENDED, and
     // the epoch-boundary memset of the whole env resets all three.
     env->named_call = (uint8_t)(dsd_call_state_snapshot_has_identity(call) != 0);
+    env->replay = call != NULL ? call->replay : 0U;
     env->saw_media = (uint8_t)(env->saw_media != 0U || (call != NULL && call->media_active != 0U));
     // Only the terminator reasons are positive over-the-air evidence a transmission ended.
     // EXPLICIT is deliberately excluded: the engine ends epochs EXPLICIT on every retune and
@@ -2557,11 +2560,16 @@ watchdog_event_edacs_lid_label(uint32_t lid, char* out, size_t out_size) {
     }
 }
 
-// Run after watchdog_event_current_load_system(): the string names the site that loaded.
+// Run after watchdog_event_current_load_system(): the string names the site that loaded. A played file names no site and
+// no addressing mode, so its row has neither, and keeps its IDs as the numbers the file gave.
 static void
 watchdog_event_current_apply_edacs(const dsd_state* state, watchdog_event_current_ctx* ctx) {
     char sup_str[200];
     watchdog_event_build_edacs_sup_str(ctx->svc_opts, 1, sup_str, sizeof(sup_str));
+    if ((ctx->env.replay & DSD_CALL_REPLAY_PLAYED) != 0U) {
+        DSD_SNPRINTF(ctx->sysid_string, sizeof(ctx->sysid_string), "EDACS%s", sup_str);
+        return;
+    }
 
     DSD_SNPRINTF(ctx->sysid_string, sizeof(ctx->sysid_string), "EDACS_SITE_%03u", (unsigned)ctx->sys_id1);
     watchdog_event_str_append(ctx->sysid_string, sizeof(ctx->sysid_string), sup_str);
@@ -3026,6 +3034,12 @@ watchdog_event_current_build_event_edacs(const watchdog_event_current_ctx* ctx, 
                                          size_t event_size) {
     char sup_str[200];
     watchdog_event_build_edacs_sup_str(ctx->svc_opts, 0, sup_str, sizeof(sup_str));
+    if ((ctx->env.replay & DSD_CALL_REPLAY_PLAYED) != 0U) {
+        /* A played file's call: no channel, site or AFS to name (watchdog_event_current_apply_edacs()). */
+        DSD_SNPRINTF(event_string, event_size, "%s %s %s TGT: %07u; SRC: %07u; %s;", datestr, timestr, sys_string,
+                     (unsigned)ctx->target_id, (unsigned)ctx->source_id, sup_str);
+        return;
+    }
 
     /* The addressing mode the site parts were read under, else the decoder's (the record drops its parts when it
        changes). */
