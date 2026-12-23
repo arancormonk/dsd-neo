@@ -10,7 +10,6 @@
 #include <curses.h>
 #include <dsd-neo/app_control/dmr_t3_view.h>
 #include <dsd-neo/app_control/input_view.h>
-#include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/ui/ncurses_p25_display.h>

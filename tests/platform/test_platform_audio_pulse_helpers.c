@@ -24,6 +24,7 @@
 #include <pulse/thread-mainloop.h>
 #include <pulse/timeval.h>
 #include <sched.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
