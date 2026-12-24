@@ -44,6 +44,7 @@ target_sources(
         util/channel_label.c
         util/access_code.c
         util/heard_talkgroup.c
+        util/nxdn_session.c
         util/id_pattern.c
         util/received_identity.c
         util/received_identity_site.c

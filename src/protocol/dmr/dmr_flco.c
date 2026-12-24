@@ -568,15 +568,7 @@ dmr_flco_is_td_lc(const dmr_flco_ctx* ctx) {
 }
 
 static int
-dmr_flco_handle_motorola_or_tait(dmr_flco_ctx* ctx) {
-    if (ctx->fid == 0x10 && (ctx->flco == 0x08 || ctx->flco == 0x28 || ctx->flco == 0x29)) {
-        dmr_flco_print_type_color(ctx->type, KCYN, KCYN, KCYN);
-        dmr_print_slot_tag(ctx->state);
-        DSD_FPRINTF(stderr, " Motorola");
-        ctx->unk = 1;
-        return 1;
-    }
-
+dmr_flco_handle_td_lc_or_tait(dmr_flco_ctx* ctx) {
     // Readable LC required like the alias/GPS branches above: a protected LC hides its own
     // FLCO, so a ciphertext 0x30 must not wipe a live data session's reassembly state; nor may
     // another vendor's FLCO 0x30.
@@ -828,11 +820,40 @@ dmr_flco_handle_irrecoverable_hytera_enhanced(dmr_flco_ctx* ctx) {
     return 1;
 }
 
+/* An LC that is no voice channel user (dmr_flco_opens_voice_call(): an FID 0 FLCO other than 0x00 or 0x03, or a Motorola
+   one not known to be a voice user): it names
+   no call, so no party, call class or service option is read from it through the voice layout. Its FLCO and FID as
+   received and its raw payload are shown instead. */
+static void
+dmr_flco_print_non_voice_lc(const dmr_flco_ctx* ctx) {
+    dmr_flco_print_type_color(ctx->type, KYEL, KYEL, KYEL);
+    dmr_print_slot_tag(ctx->state);
+    DSD_FPRINTF(stderr, " Unknown LC FLCO=0x%02X FID=0x%02X LC:", ctx->raw_flco, ctx->raw_fid);
+    for (size_t i = 0; i < 9U; i++) {
+        DSD_FPRINTF(stderr, " %02X", (unsigned)convert_bits_into_output(&ctx->lc_bits[i * 8U], 8));
+    }
+    DSD_FPRINTF(stderr, "%s ", KNRM);
+}
+
+/* A readable Motorola LC (FID 0x10 still, so not a talker alias or GPS one, dmr_flco_store_flco_and_normalize()) that is
+   no known voice channel user is printed raw and touches nothing else, the followed channel's hold times included. */
+static int
+dmr_flco_handle_motorola_non_voice(const dmr_flco_ctx* ctx) {
+    if (ctx->fid != 0x10U || ctx->voice_user || ctx->protected_lc) {
+        return 0;
+    }
+    dmr_flco_print_non_voice_lc(ctx);
+    return 1;
+}
+
 static int
 dmr_flco_handle_no_error_paths(dmr_flco_ctx* ctx) {
     dmr_flco_store_flco_and_normalize(ctx);
     dmr_flco_handle_alias_gps_capplus(ctx);
-    if (dmr_flco_handle_motorola_or_tait(ctx)) {
+    if (dmr_flco_handle_td_lc_or_tait(ctx)) {
+        return 1;
+    }
+    if (dmr_flco_handle_motorola_non_voice(ctx)) {
         return 1;
     }
     if (ctx->is_xpt == 1) {
@@ -937,8 +958,7 @@ dmr_flco_publish_kirisun_clear(const dmr_flco_ctx* ctx) {
 }
 
 /* A voice LC that passed its check in a shape the decoder reads no privacy from (Tait FID 0x58, an unknown FID, the
-   Motorola and Hytera FLCOs it does not parse: dmr_flco_handle_motorola_or_tait(),
-   dmr_flco_handle_hytera_unknown_or_fid()) says as much as such a call ever says: its voice is judged from then on as
+   Hytera FLCOs it does not parse: dmr_flco_handle_td_lc_or_tait(), dmr_flco_handle_hytera_unknown_or_fid()) says as much as such a call ever says: its voice is judged from then on as
    on a first landing, not held. On a held slot the classification and the live FID and service options came from no
    check of the call's (dmr_flco_sync_active_call_state()), so they go first, as on a first landing. A Kirisun LC (FID
    0x0A) takes that path too, but the decoder reads its privacy bit (dmr_flco_detect_kirisun_le()): the slot is
@@ -985,7 +1005,7 @@ dmr_flco_sync_active_call_state(dmr_flco_ctx* ctx) {
     // before they can flip an established classification.
     ctx->lc_so = ctx->so;
     // Only a voice channel user carries the call's service options: any other LC's byte there (an FID 0 FLCO other
-    // than 0x00 or 0x03) says nothing of the call's encryption, so it neither moves the classification nor ends a hold.
+    // than 0x00 or 0x03, an unknown Motorola one) says nothing of the call's encryption, so it neither moves the classification nor ends a hold.
     if (ctx->voice_slot_known && ctx->voice_user) {
         // A checked LC on a held slot ends the hold (dmr_flco_release_voice_hold()) on its own word: what the slot
         // classified while held is forgotten first, since every checked LC or PI header naming a cipher ends a hold as
@@ -1025,11 +1045,24 @@ dmr_flco_is_capmax_private(const dmr_flco_ctx* ctx) {
     return ctx->fid == 0x10 && ctx->flco == 0x13;
 }
 
-// Motorola (FID 0x10): every FLCO dmr_flco() reads as a call, all but its non-voice LCs (0x08, 0x28, 0x29) and the
-// Capacity Max talker alias and GPS LCs (0x14..0x18, FID 0's 0x04..0x08 with bit 0x10 set).
+// Motorola (FID 0x10): only the FLCOs known to be voice channel users. ETSI leaves a manufacturer FID's opcodes to the
+// manufacturer (TS 102 361-1 clause 9.3.11 and annex H), so an unknown one says nothing of a party or a service option:
+// Capacity Max sites send 0x09, 0x28 and 0x29 inside a call, and 0x21 carries encryption parameters. The known ones are
+// the standard 0x00 and 0x03, Capacity Plus's 0x04 (group) and 0x07 (private), and 0x00 and 0x03 with a RAS marker bit
+// (0x10 or 0x20).
 static int
 dmr_flco_motorola_opens_voice_call(uint8_t flco) {
-    return flco != 0x08U && flco != 0x28U && flco != 0x29U && (flco < 0x14U || flco > 0x18U);
+    switch (flco) {
+        case 0x00U:
+        case 0x03U:
+        case 0x04U:
+        case 0x07U:
+        case 0x10U:
+        case 0x13U:
+        case 0x20U:
+        case 0x23U: return 1;
+        default: return 0;
+    }
 }
 
 // Hytera (FID 0x68): every FLCO dmr_flco() reads as a call, all but Hytera Enhanced privacy (0x02), the talker alias
@@ -2243,20 +2276,6 @@ dmr_flco_handle_voice_user(dmr_flco_ctx* ctx) {
     dmr_flco_print_tg_label(ctx);
     dmr_flco_print_loaded_keys(ctx);
     dmr_flco_print_extended_keys(ctx);
-}
-
-/* An LC that is no voice channel user (an FID 0 FLCO other than 0x00 or 0x03, dmr_flco_opens_voice_call()): it names
-   no call, so no party, call class or service option is read from it through the voice layout. Its FLCO and FID as
-   received and its raw payload are shown instead. */
-static void
-dmr_flco_print_non_voice_lc(const dmr_flco_ctx* ctx) {
-    dmr_flco_print_type_color(ctx->type, KYEL, KYEL, KYEL);
-    dmr_print_slot_tag(ctx->state);
-    DSD_FPRINTF(stderr, " Unknown LC FLCO=0x%02X FID=0x%02X LC:", ctx->raw_flco, ctx->raw_fid);
-    for (size_t i = 0; i < 9U; i++) {
-        DSD_FPRINTF(stderr, " %02X", (unsigned)convert_bits_into_output(&ctx->lc_bits[i * 8U], 8));
-    }
-    DSD_FPRINTF(stderr, "%s ", KNRM);
 }
 
 static void

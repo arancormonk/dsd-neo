@@ -5,6 +5,7 @@
 
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/key_set.h>
+#include <dsd-neo/core/nxdn_session.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <stdint.h>
 #include <string.h>
@@ -111,6 +112,7 @@ dsd_key_state_secure_wipe(dsd_state* state) {
     DSD_SECURE_ZERO(state->ks_octetR, sizeof(state->ks_octetR));
     DSD_SECURE_ZERO(state->ks_bitstreamL, sizeof(state->ks_bitstreamL));
     DSD_SECURE_ZERO(state->ks_bitstreamR, sizeof(state->ks_bitstreamR));
+    dsd_nxdn_session_wipe(state);
 }
 
 static void

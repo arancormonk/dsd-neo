@@ -148,6 +148,7 @@ nxdn_cc_hunt_tune(nxdn_cc_hunt_ctx* ctx, dsd_opts* opts, dsd_state* state, long 
         return 0;
     }
     nxdn_cc_hunt_reset_carrier_evidence(state);
+    nxdn_cipher_leave_carrier(state);
     ctx->probe_freq_hz = freq;
     ctx->rx_freq_hz = 0;
     ctx->rx_valid = 0;
@@ -501,6 +502,11 @@ nxdn_cc_hunt_note_retune(const dsd_opts* opts, dsd_state* state) {
         return;
     }
     nxdn_cc_hunt_reset_carrier_evidence(state); // a trunked channel cycle crosses no carrier boundary
+    if (state->nxdn_session.active == 0U && state->nxdn_session.iv_waits == 0U) {
+        /* Nothing decrypts, so a DES or AES cipher heard before could only silence a clear call here. With a session in
+           progress the move may have been to the same frequency, and the call goes on. */
+        nxdn_cipher_leave_carrier(state);
+    }
     nxdn_cc_hunt_ctx* ctx = nxdn_cc_hunt_peek(state);
     if (!ctx) {
         return;

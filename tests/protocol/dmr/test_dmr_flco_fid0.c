@@ -17,6 +17,8 @@
  *   classification nor ends a voice hold, and the terminal shows no encryption, emergency or service options from it.
  * - The PF bit of an LC whose check failed is unread: the terminal shows no "Protected LC" and no FLCO/FID for it.
  * - A voice LC's target 0 is unknown: the terminal shows no source-list or group-list label beside it.
+ * - Under Motorola's FID 0x10 only the FLCOs known to be voice channel users open a call. Any other one leaves the live
+ *   call, its encryption classification, a voice hold, the scan and the encryption lockout alone.
  */
 
 #include <assert.h>
@@ -205,19 +207,14 @@ opens_voice_call_table(void) {
         assert(dmr_flco_opens_voice_call(0x20U, (uint8_t)flco, 1) == fid0);
         assert(!dmr_flco_opens_voice_call(0x20U, (uint8_t)flco, 0));
     }
-    // Motorola (Capacity Plus, Capacity Max): the voice users stay; its non-voice LCs and the Capacity Max alias/GPS
-    // FLCOs (0x14..0x18, the FID 0 0x04..0x08 with bit 0x10 set) do not open a call.
-    assert(dmr_flco_opens_voice_call(0x10U, 0x04U, 0));
-    assert(dmr_flco_opens_voice_call(0x10U, 0x07U, 0));
-    assert(dmr_flco_opens_voice_call(0x10U, 0x10U, 0));
-    assert(dmr_flco_opens_voice_call(0x10U, 0x13U, 0));
-    assert(dmr_flco_opens_voice_call(0x10U, 0x20U, 0));
-    assert(dmr_flco_opens_voice_call(0x10U, 0x23U, 0));
-    assert(!dmr_flco_opens_voice_call(0x10U, 0x08U, 0));
-    assert(!dmr_flco_opens_voice_call(0x10U, 0x28U, 0));
-    assert(!dmr_flco_opens_voice_call(0x10U, 0x29U, 0));
-    for (uint8_t flco = 0x14U; flco <= 0x18U; flco++) {
-        assert(!dmr_flco_opens_voice_call(0x10U, flco, 0));
+    // Motorola: the standard, Capacity Plus (0x04, 0x07) and RAS-marked (bit 0x10 or 0x20) voice users, no other FLCO.
+    static const uint8_t k_motorola_voice[] = {0x00U, 0x03U, 0x04U, 0x07U, 0x10U, 0x13U, 0x20U, 0x23U};
+    for (unsigned int flco = 0U; flco < 0x40U; flco++) {
+        int voice = 0;
+        for (size_t i = 0; i < sizeof k_motorola_voice / sizeof k_motorola_voice[0]; i++) {
+            voice |= flco == k_motorola_voice[i];
+        }
+        assert(dmr_flco_opens_voice_call(0x10U, (uint8_t)flco, 0) == voice);
     }
     // Hytera: group and private voice users; the XPT alert, Enhanced privacy and the other Hytera LCs do not.
     assert(dmr_flco_opens_voice_call(0x68U, 0x00U, 0));
@@ -233,6 +230,7 @@ opens_voice_call_table(void) {
     assert(!dmr_flco_opens_voice_call(0x68U, 0x2FU, 0));
     assert(!dmr_flco_opens_voice_call(0x68U, 0x31U, 0));
     assert(dmr_flco_opens_voice_call(0x08U, 0x00U, 0));
+    assert(dmr_flco_opens_voice_call(0x08U, 0x05U, 0));
     // FIDs whose LCs dsd-neo does not read as calls (Tait, Kirisun, unknown).
     assert(!dmr_flco_opens_voice_call(0x58U, 0x00U, 0));
     assert(!dmr_flco_opens_voice_call(0x0AU, 0x00U, 0));
@@ -386,6 +384,165 @@ fid0_non_voice_lc_leaves_privacy_and_hold(void) {
     assert(state->dmr_enc_class_held[0] == 1U);
     run_lc(opts, state, 1U, 0x00U, 0x00U);
     assert(state->dmr_enc_class_held[0] == 0U);
+    free_state(state);
+    free(opts);
+}
+
+/* A checked embedded LC on slot 0 from its nine octets. */
+static void
+run_embedded_octets(dsd_opts* opts, dsd_state* state, const uint8_t octets[9]) {
+    uint8_t bits[80];
+    DSD_MEMSET(bits, 0, sizeof bits);
+    for (size_t i = 0; i < 9U; i++) {
+        write_bits(bits, i * 8U, octets[i], 8U);
+    }
+    uint32_t irr = 0;
+    dmr_flco(opts, state, bits, 1U, &irr, 3U);
+}
+
+/* A checked embedded Motorola group voice LC (FLCO 0x10) of talkgroup 0x123, source 0x456, on slot 0. */
+static void
+run_motorola_voice(dsd_opts* opts, dsd_state* state) {
+    static const uint8_t k_voice[9] = {0x10U, 0x10U, 0x00U, 0x00U, 0x01U, 0x23U, 0x00U, 0x04U, 0x56U};
+    run_embedded_octets(opts, state, k_voice);
+}
+
+/* Motorola LCs that are no voice channel user, as Capacity Max sites send them inside a call (FLCO 0x09, 0x28, 0x29),
+   and FLCO 0x08 and 0x21 with the bits that would read as an emergency, encrypted call. */
+static const uint8_t k_motorola_non_voice[][9] = {
+    {0x09U, 0x10U, 0xC3U, 0x85U, 0x1DU, 0x50U, 0x00U, 0x00U, 0x00U},
+    {0x29U, 0x10U, 0xCFU, 0x12U, 0x34U, 0x56U, 0x07U, 0x00U, 0x00U},
+    {0x28U, 0x10U, 0xC0U, 0x12U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U},
+    {0x08U, 0x10U, 0xC1U, 0x12U, 0x34U, 0x56U, 0x00U, 0x00U, 0x00U},
+    {0x21U, 0x10U, 0xC3U, 0x12U, 0x34U, 0x56U, 0x65U, 0x43U, 0x21U},
+};
+
+static uint32_t
+motorola_non_voice_target(const uint8_t octets[9]) {
+    return ((uint32_t)octets[3] << 16U) | ((uint32_t)octets[4] << 8U) | octets[5];
+}
+
+/* Such an LC inside a live clear call changes nothing of the call. */
+static void
+motorola_non_voice_lc_keeps_the_call(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    assert(opts != NULL);
+    for (size_t i = 0; i < sizeof k_motorola_non_voice / sizeof k_motorola_non_voice[0]; i++) {
+        dsd_state* state = new_state();
+        dsd_call_snapshot before;
+        assert(run_header(opts, state, 0x00U, 0x00U, 0x00U, 0x123U, 0x456U, &before));
+        run_motorola_voice(opts, state);
+        assert(dsd_call_state_get(state, 0U, &before) > 0 && before.phase == DSD_CALL_PHASE_ACTIVE);
+
+        for (int copy = 0; copy < 3; copy++) {
+            run_embedded_octets(opts, state, k_motorola_non_voice[i]);
+            dsd_call_snapshot after;
+            assert(dsd_call_state_get(state, 0U, &after) > 0 && after.phase == DSD_CALL_PHASE_ACTIVE);
+            assert(after.epoch == before.epoch);
+            assert(after.ota_target_id == 0x123U && after.ota_source_id == 0x456U);
+            assert(after.emergency == 0U && after.service_options == 0U);
+            assert(dmr_enc_class_established_clear(state, 0U));
+            assert(state->dmr_enc_class_pending[0] == 0U);
+            assert(state->dmr_so == 0U);
+        }
+        run_motorola_voice(opts, state);
+        dsd_call_snapshot after;
+        assert(dsd_call_state_get(state, 0U, &after) > 0 && after.epoch == before.epoch);
+        free_state(state);
+    }
+    free(opts);
+}
+
+/* On a late entry, with encryption lockout on, two such LCs ahead of the call's first voice LC neither open a call, hold
+   the scan nor lock out their own bits or the talkgroup that follows; a voice hold stands until that LC. */
+static void
+motorola_non_voice_lc_before_the_call(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    assert(opts != NULL);
+    opts->trunk_enable = 1;
+    opts->trunk_tune_enc_calls = 0;
+    dsd_trunk_scan_hooks hooks = {0};
+    hooks.dmr_conventional_activity = count_scan_activity;
+    dsd_trunk_scan_hooks_set(&hooks);
+
+    for (size_t i = 0; i < sizeof k_motorola_non_voice / sizeof k_motorola_non_voice[0]; i++) {
+        dsd_state* state = new_state();
+        dmr_enc_class_hold(state);
+        s_scan_activity_calls = 0;
+        for (int copy = 0; copy < 2; copy++) {
+            run_embedded_octets(opts, state, k_motorola_non_voice[i]);
+            dsd_call_snapshot call;
+            assert(dsd_call_state_get(state, 0U, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE);
+            assert(state->dmr_enc_class[0] == 0U && state->dmr_enc_class_est[0] == 0U);
+            assert(state->dmr_enc_class_held[0] == 1U);
+        }
+        assert(s_scan_activity_calls == 0);
+
+        run_motorola_voice(opts, state);
+        dsd_call_snapshot call;
+        assert(dsd_call_state_get(state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE);
+        assert(call.ota_target_id == 0x123U);
+        assert(s_scan_activity_calls == 1);
+        assert(state->dmr_enc_class_held[0] == 0U);
+        assert(!dmr_enc_class_established_enc(state, 0U));
+        assert(!dsd_enc_lockout_lookup(state, 0x123U, 1, NULL));
+        assert(!dsd_enc_lockout_lookup(state, motorola_non_voice_target(k_motorola_non_voice[i]), 1, NULL));
+        free_state(state);
+    }
+    dsd_trunk_scan_hooks_set(NULL);
+    free(opts);
+}
+
+/* Nor does it hold a followed voice channel: only a call's own link control and voice do. */
+static void
+motorola_non_voice_lc_holds_no_channel(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    assert(opts != NULL);
+    opts->trunk_enable = 1;
+    opts->trunk_is_tuned = 1;
+    for (size_t i = 0; i < sizeof k_motorola_non_voice / sizeof k_motorola_non_voice[0]; i++) {
+        dsd_state* state = new_state();
+        run_embedded_octets(opts, state, k_motorola_non_voice[i]);
+        assert(state->last_vc_sync_time == 0 && state->last_cc_sync_time == 0);
+        run_motorola_voice(opts, state);
+        assert(state->last_vc_sync_time != 0);
+        free_state(state);
+    }
+    free(opts);
+}
+
+/* It is shown by its opcode and raw payload, with no party or service option read from it. */
+static void
+motorola_non_voice_lc_prints_raw(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    assert(opts != NULL);
+    dsd_state* state = new_state();
+    char out[2048];
+    dsd_test_capture_stderr cap;
+    assert(dsd_test_capture_stderr_begin(&cap, "dsdneo_dmr_moto_print") == 0);
+    run_embedded_octets(opts, state, k_motorola_non_voice[0]);
+    assert(dsd_test_capture_stderr_end(&cap) == 0);
+    assert(dsd_test_capture_stderr_read(&cap, out, sizeof out) == 0);
+    assert(strstr(out, "Unknown LC FLCO=0x09 FID=0x10 LC: 09 10 C3 85 1D 50 00 00 00") != NULL);
+    assert(strstr(out, "TGT=") == NULL);
+    assert(strstr(out, "Emergency") == NULL);
+    assert(strstr(out, "Encrypted") == NULL);
+    free_state(state);
+    free(opts);
+}
+
+/* FID 0x08 keeps its FLCO 0x05 as a private call: only Motorola's list changed. */
+static void
+fid08_flco_05_stays_private(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    assert(opts != NULL);
+    dsd_state* state = new_state();
+    dsd_call_snapshot call;
+    assert(run_header(opts, state, 0x05U, 0x08U, 0x00U, 0x123U, 0x456U, &call));
+    assert(call.phase == DSD_CALL_PHASE_ACTIVE && call.kind == DSD_CALL_KIND_PRIVATE_VOICE);
+    free_state(state);
+    state = new_state();
+    assert(!run_header(opts, state, 0x05U, 0x10U, 0x00U, 0x123U, 0x456U, &call) || call.phase != DSD_CALL_PHASE_ACTIVE);
     free_state(state);
     free(opts);
 }
@@ -602,6 +759,11 @@ main(void) {
     ras_relaxed_csbk_does_not_brand_xpt();
     fid0_non_voice_lc_leaves_privacy_and_hold();
     fid0_non_voice_lc_prints_no_service_options();
+    motorola_non_voice_lc_keeps_the_call();
+    motorola_non_voice_lc_before_the_call();
+    motorola_non_voice_lc_holds_no_channel();
+    motorola_non_voice_lc_prints_raw();
+    fid08_flco_05_stays_private();
     failed_check_lc_prints_no_protected_label();
     target_zero_prints_no_label();
     printf("DMR FLCO FID 0 gate tests passed.\n");

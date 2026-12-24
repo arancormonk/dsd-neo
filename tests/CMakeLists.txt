@@ -3345,6 +3345,31 @@ add_test(
     COMMAND dsd-neo_test_nxdn_composite_control
 )
 
+# NXDN DES and AES voice from received frames to the vocoder's bits: real frame decoder, elements and vocoder
+add_executable(
+    dsd-neo_test_nxdn_cipher_session
+    protocol/nxdn/test_nxdn_cipher_session.c
+    ${PROJECT_SOURCE_DIR}/src/dsp/frame_sync_profile.c
+)
+target_include_directories(
+    dsd-neo_test_nxdn_cipher_session
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/protocol/nxdn
+        ${_PUBLIC_INCLUDES}
+)
+target_link_libraries(
+    dsd-neo_test_nxdn_cipher_session
+    PRIVATE
+        dsd-neo_proto_nxdn
+        dsd-neo_proto_p25
+        dsd-neo_core
+        dsd-neo_feature_codec2
+        dsd-neo_test_support
+        ${LIBS}
+)
+add_test(NAME NXDN_CIPHER_SESSION COMMAND dsd-neo_test_nxdn_cipher_session)
+
 # LICH 0x48 frames (conventional FACCH2 or DCR) through the whole decoder: nxdn_frame()'s reading and commits are real.
 add_executable(
     dsd-neo_test_nxdn_lich48_frames
@@ -3415,10 +3440,11 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/protocol/nxdn/nxdn_confirm.c
     ${PROJECT_SOURCE_DIR}/src/runtime/signal_search_hooks.c
     ${PROJECT_SOURCE_DIR}/src/runtime/trunk_tuning_hooks.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/nxdn_session.c
 )
 target_link_libraries(
     dsd-neo_test_nxdn_frame_routing
-    PRIVATE dsd-neo_test_receive_support
+    PRIVATE dsd-neo_crypto dsd-neo_test_receive_support
 )
 target_include_directories(
     dsd-neo_test_nxdn_frame_routing
@@ -3437,6 +3463,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/protocol/nxdn/nxdn_confirm.c
     ${PROJECT_SOURCE_DIR}/src/runtime/signal_search_hooks.c
     ${PROJECT_SOURCE_DIR}/src/runtime/trunk_tuning_hooks.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/nxdn_session.c
 )
 target_compile_definitions(
     dsd-neo_test_nxdn_frame_routing_lz
@@ -3444,7 +3471,7 @@ target_compile_definitions(
 )
 target_link_libraries(
     dsd-neo_test_nxdn_frame_routing_lz
-    PRIVATE dsd-neo_test_receive_support
+    PRIVATE dsd-neo_crypto dsd-neo_test_receive_support
 )
 target_include_directories(
     dsd-neo_test_nxdn_frame_routing_lz
@@ -3480,6 +3507,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/protocol/nxdn/nxdn_alias_decode.c
     ${PROJECT_SOURCE_DIR}/src/protocol/nxdn/nxdn_crc.c
     ${PROJECT_SOURCE_DIR}/src/protocol/nxdn/nxdn_confirm.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/nxdn/nxdn_enc_class.c
 )
 target_include_directories(
     dsd-neo_test_nxdn_cc_hunt
@@ -3489,7 +3517,7 @@ target_include_directories(
 )
 target_link_libraries(
     dsd-neo_test_nxdn_cc_hunt
-    PRIVATE dsd-neo_runtime dsd-neo_core dsd-neo_test_support
+    PRIVATE dsd-neo_crypto dsd-neo_runtime dsd-neo_core dsd-neo_test_support
 )
 add_test(NAME NXDN_CC_HUNT COMMAND dsd-neo_test_nxdn_cc_hunt)
 
@@ -3824,6 +3852,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/runtime/decode_mode.c
     ${PROJECT_SOURCE_DIR}/src/runtime/trunk_scan_hooks.c
     ${PROJECT_SOURCE_DIR}/src/runtime/signal_search_hooks.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/nxdn_session.c
 )
 target_include_directories(
     dsd-neo_test_app_control_actions
@@ -3831,7 +3860,10 @@ target_include_directories(
 )
 target_link_libraries(
     dsd-neo_test_app_control_actions
-    PRIVATE dsd-neo_test_call_state_support ${DSD_NEO_TEST_MATH_LIB}
+    PRIVATE
+        dsd-neo_crypto
+        dsd-neo_test_call_state_support
+        ${DSD_NEO_TEST_MATH_LIB}
 )
 target_sources(
     dsd-neo_test_app_control_actions
@@ -3907,6 +3939,7 @@ add_executable(
     # Adopt/clear move and release the per-row key store; the swap consults the lockout epoch.
     ${PROJECT_SOURCE_DIR}/src/core/util/key_set.c
     ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/nxdn_session.c
 )
 target_include_directories(
     dsd-neo_test_ui_menu_services
@@ -3919,7 +3952,7 @@ target_compile_definitions(dsd-neo_test_ui_menu_services PRIVATE USE_RADIO)
 # The squelch contract's dB conversion is a header inline over exp(); the radio-source view parses stream specs.
 target_link_libraries(
     dsd-neo_test_ui_menu_services
-    PRIVATE dsd-neo_io_iq ${DSD_NEO_TEST_MATH_LIB}
+    PRIVATE dsd-neo_crypto dsd-neo_io_iq ${DSD_NEO_TEST_MATH_LIB}
 )
 target_link_libraries(dsd-neo_test_ui_menu_services PRIVATE dsd-neo_runtime)
 target_sources(
@@ -12560,6 +12593,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/runtime/trunk_scan_hooks.c
     # A tune that leaves the carrier breaks the P25 patch table's listening clock.
     ${PROJECT_SOURCE_DIR}/src/core/util/p25_patch_state.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/nxdn_session.c
 )
 target_include_directories(
     dsd-neo_test_engine_trunk_retune_regression
@@ -12567,7 +12601,7 @@ target_include_directories(
 )
 target_link_libraries(
     dsd-neo_test_engine_trunk_retune_regression
-    PRIVATE dsd-neo_feature_radio dsd-neo_platform
+    PRIVATE dsd-neo_crypto dsd-neo_feature_radio dsd-neo_platform
 )
 target_sources(
     dsd-neo_test_engine_trunk_retune_regression
@@ -12601,6 +12635,7 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/dsd_state_lcn_nav.c
     ${PROJECT_SOURCE_DIR}/src/core/util/key_set.c
     ${PROJECT_SOURCE_DIR}/src/core/util/enc_lockout.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/nxdn_session.c
 )
 target_include_directories(
     dsd-neo_test_engine_channel_scan
@@ -12609,6 +12644,7 @@ target_include_directories(
 target_link_libraries(
     dsd-neo_test_engine_channel_scan
     PRIVATE
+        dsd-neo_crypto
         dsd-neo_runtime
         dsd-neo_test_call_state_support
         dsd-neo_test_event_sync_stub
@@ -12701,6 +12737,8 @@ add_executable(
     ${PROJECT_SOURCE_DIR}/src/core/util/source_alias.c
     ${PROJECT_SOURCE_DIR}/src/core/util/id_pattern.c
     ${PROJECT_SOURCE_DIR}/src/app_control/unit_activity_view.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/nxdn_session.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/nxdn/nxdn_enc_class.c
 )
 target_include_directories(
     dsd-neo_test_engine_trunk_scan
@@ -12717,6 +12755,7 @@ target_compile_definitions(
 target_link_libraries(
     dsd-neo_test_engine_trunk_scan
     PRIVATE
+        dsd-neo_crypto
         dsd-neo_runtime
         dsd-neo_test_call_state_support
         dsd-neo_test_event_sync_stub

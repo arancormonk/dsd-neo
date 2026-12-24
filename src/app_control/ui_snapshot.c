@@ -367,6 +367,9 @@ _Static_assert(offsetof(dsd_state, rx_id_trunk_tune_pending) >= UI_SNAPSHOT_FIEL
      && UI_SNAPSHOT_OUTSIDE(field, vertex_ks_count, ui_msg))
 _Static_assert(UI_SNAPSHOT_OUTSIDE_ALL(dmr_hytera_ota_key) && UI_SNAPSHOT_OUTSIDE_ALL(dmr_hytera_ota_key_present),
                "the Hytera OTA key must stay outside every snapshot copy range");
+/* So is the key stream of an NXDN DES or AES call. */
+_Static_assert(UI_SNAPSHOT_OUTSIDE_ALL(nxdn_session),
+               "the NXDN cipher session must stay outside every snapshot copy range");
 
 /* The embedded trunk_lcn_freq[] is a plain array copied by the byte ranges
  * above; the scan-list heap tail past it needs an explicit deep copy.

@@ -14,6 +14,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/nxdn_channel_access.h>
+#include <dsd-neo/core/nxdn_session.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/p25p2_playout.h>
 #include <dsd-neo/core/power.h>
@@ -39,6 +40,7 @@
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_t3_channels.h>
+#include <dsd-neo/protocol/nxdn/nxdn.h>
 #include <dsd-neo/protocol/p25/p25_sm_watchdog.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/tetra/tetra_dmo.h>
@@ -1430,6 +1432,10 @@ test_carrier_boundary_discards_partial_assemblies(void) {
     state->payload_miP = 0x0102030405060708ULL;
     state->nxdn_payload_mi = 0x1122334455667788ULL; /* an NXDN call's received IV */
     state->nxdn_iv_on_air = 1U;
+    state->nxdn_session.active = 1U; /* its session, the IV that waits for the next, and its cipher */
+    DSD_MEMSET(state->nxdn_session.stream, 0x5A, sizeof(state->nxdn_session.stream));
+    dsd_nxdn_session_hold_iv(state, 0x1122334455667788ULL);
+    nxdn_cipher_force(state, 2U);
 
     dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_TUNE, 0);
 
@@ -1483,6 +1489,24 @@ test_carrier_boundary_discards_partial_assemblies(void) {
                       state->payload_algid == 0 && state->payload_keyid == 0 && state->payload_miP == 0ULL);
     rc |= expect_true("assemblies: the boundary drops the NXDN working register and its received IV",
                       state->nxdn_payload_mi == 0ULL && state->nxdn_iv_on_air == 0U);
+    rc |= expect_true("assemblies: the boundary drops the NXDN cipher session and the IV that waits",
+                      state->nxdn_session.active == 0U && state->nxdn_session.iv_waits == 0U);
+    rc |= expect_true("assemblies: the boundary erases the NXDN key stream",
+                      state->nxdn_session.stream[0] == 0U && state->nxdn_session.stream[195] == 0U);
+    rc |= expect_true("assemblies: a DES call's cipher is not the next carrier's",
+                      state->nxdn_cipher_type == 0 && state->nxdn_cipher_class == 0U);
+
+    /* A stream gap drops the session too, but the carrier is the same one: its call's cipher stands. */
+    state->nxdn_session.active = 1U;
+    nxdn_cipher_force(state, 2U);
+    dsd_engine_forget_carrier_decoding(opts, state);
+    rc |= expect_true("assemblies: a gap on the carrier drops the session and keeps the cipher",
+                      state->nxdn_session.active == 0U && state->nxdn_cipher_type == 2);
+
+    /* A scrambled call's cipher needs no IV and stays, as it did. */
+    nxdn_cipher_force(state, 1U);
+    dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_TUNE, 0);
+    rc |= expect_true("assemblies: a scrambled call's cipher stays", state->nxdn_cipher_type == 1);
 
     free_test_runtime(opts, state);
     return rc;

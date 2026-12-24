@@ -539,7 +539,7 @@ main(void) {
     state->nxdn_cipher_type = 3U;
     state->nxdn_key = 9U;
     state->nxdn_pn95_seed = 0x1FFU;
-    state->nxdn_new_iv = 1U;
+    DSD_MEMSET(&state->nxdn_session, 0x5A, sizeof(state->nxdn_session));
     state->aes_key[0] = 0xAAU;
     state->aes_iv[0] = 0xBBU;
     state->aes_ivR[0] = 0xCCU;
@@ -609,7 +609,8 @@ main(void) {
         return 15;
     }
     if (state->dropL != 256 || state->dropR != 256 || state->nxdn_cipher_type != 0U || state->nxdn_key != 0U
-        || state->nxdn_pn95_seed != 228U || state->nxdn_new_iv != 0U) {
+        || state->nxdn_pn95_seed != 228U || state->nxdn_session.iv_waits != 0U || state->nxdn_session.active != 0U
+        || state->nxdn_session.position != 0 || state->nxdn_session.stream[195] != 0U) {
         DSD_FPRINTF(stderr, "initState did not restore crypto counter/cipher defaults\n");
         freeState(state);
         free(state);

@@ -485,7 +485,17 @@ test_live_import_commits_only_on_success(void) {
 
     (void)remove(good);
     (void)remove(bad);
+    DSD_MEMSET(&state->nxdn_session, 0x5A, sizeof(state->nxdn_session));
     dsd_key_state_secure_wipe(state);
+    unsigned int left = 0U;
+    for (size_t i = 0; i < sizeof(state->nxdn_session.stream); i++) {
+        left |= state->nxdn_session.stream[i];
+    }
+    if (left != 0U || state->nxdn_session.iv != 0ULL || state->nxdn_session.active != 0U
+        || state->nxdn_session.iv_waits != 0U) {
+        DSD_FPRINTF(stderr, "the key wipe left an NXDN cipher session\n");
+        failed = 1;
+    }
     free_test_state(state);
     return failed;
 }

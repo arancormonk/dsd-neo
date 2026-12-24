@@ -13,6 +13,7 @@
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/keyring.h>
+#include <dsd-neo/core/nxdn_session.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/safe_api.h>
@@ -25,6 +26,7 @@
 #include <dsd-neo/crypto/aes.h>
 #include <dsd-neo/crypto/des.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
+#include <dsd-neo/crypto/nxdn_keystream.h>
 #include <dsd-neo/dsp/speech_agc.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
@@ -132,29 +134,6 @@ expect_any_nonzero_u8(const char* tag, const uint8_t* got, size_t size) {
 static uint8_t
 bit_from_byte_array(const uint8_t* bytes, size_t bit) {
     return (uint8_t)((bytes[bit / 8U] >> (7U - (bit % 8U))) & 1U);
-}
-
-static int
-expect_bits_match(const char* tag, const uint8_t* got, const uint8_t* bytes, size_t bits) {
-    for (size_t i = 0U; i < bits; i++) {
-        uint8_t want = bit_from_byte_array(bytes, i);
-        if (got[i] != want) {
-            DSD_FPRINTF(stderr, "%s: bit %zu got %u want %u\n", tag, i, (unsigned)got[i], (unsigned)want);
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static int
-expect_bits_differ(const char* tag, const uint8_t* got, const uint8_t* bytes, size_t bits) {
-    for (size_t i = 0U; i < bits; i++) {
-        if (got[i] != bit_from_byte_array(bytes, i)) {
-            return 0;
-        }
-    }
-    DSD_FPRINTF(stderr, "%s: bits unexpectedly matched\n", tag);
-    return 1;
 }
 
 static int
@@ -2087,17 +2066,16 @@ test_process_mbe_frame_nxdn_cipher2_initializes_and_advances_keystream(void) {
     init_mbe_state(&state, &cur, &prev, &prev_enhanced, &cur2, &prev2, &prev_enhanced2);
     state.synctype = DSD_SYNC_NXDN_POS;
     state.nxdn_cipher_type = 0x02;
-    state.nxdn_new_iv = 1;
     state.R = 0x0102030405ULL;
-    state.nxdn_payload_mi = 0x1122334455667788ULL;
+    dsd_nxdn_session_hold_iv(&state, 0x1122334455667788ULL);
 
     processMbeFrame(&opts, &state, owner_of(state.synctype), imbe_fr, ambe_fr, imbe7100_fr);
 
-    rc |= expect_eq_int("nxdn-cipher2 state new-iv", state.nxdn_new_iv, 0);
-    rc |= expect_eq_int("nxdn-cipher2 state bit-counter", state.bit_counterL, 49);
-    rc |= expect_eq_mem("nxdn-cipher2 state octets", state.ks_octetL, expected_keystream, sizeof(expected_keystream));
-    rc |= expect_bits_match("nxdn-cipher2 state offset", state.ks_bitstreamL, expected_keystream + 8U, 49U);
-    rc |= expect_any_nonzero_u8("nxdn-cipher2 state keystream", state.ks_bitstreamL, sizeof(state.ks_bitstreamL));
+    rc |= expect_eq_int("nxdn-cipher2 IV taken", state.nxdn_session.iv_waits, 0);
+    rc |= expect_eq_int("nxdn-cipher2 position", state.nxdn_session.position, 49);
+    rc |= expect_eq_mem("nxdn-cipher2 stream drops the first block", state.nxdn_session.stream, expected_keystream + 8U,
+                        sizeof(state.nxdn_session.stream));
+    rc |= expect_eq_int("nxdn-cipher2 shared position untouched", state.bit_counterL, 0);
     rc |= expect_eq_int("nxdn-cipher2 errs", state.errs, expected_errs);
     rc |= expect_eq_int("nxdn-cipher2 errs2", state.errs2, expected_errs2);
     rc |= expect_eq_int("nxdn-cipher2 status", strcmp(state.err_str, expected_err_str), 0);
@@ -2136,8 +2114,9 @@ test_process_mbe_frame_nxdn_cipher2_mutes_stale_bit_counter(void) {
     state.synctype = DSD_SYNC_NXDN_POS;
     state.nxdn_cipher_type = 0x02;
     state.R = 1U;
-    state.bit_counterL = 2000;
-    DSD_MEMSET(state.ks_bitstreamL, 1, sizeof(state.ks_bitstreamL));
+    state.nxdn_session.active = 1U;
+    state.nxdn_session.position = 2000;
+    DSD_MEMSET(state.nxdn_session.stream, 0xFF, sizeof(state.nxdn_session.stream));
     for (size_t i = 0; i < 160U; i++) {
         state.audio_out_temp_buf[i] = 1000.0f;
         state.s_l[i] = 1000;
@@ -2147,7 +2126,7 @@ test_process_mbe_frame_nxdn_cipher2_mutes_stale_bit_counter(void) {
 
     // An exhausted session cannot reuse its final word. Preserve the exhausted
     // cursor and replace any previous audio with silence until a fresh IV arrives.
-    rc |= expect_eq_int("nxdn-cipher2-exhausted state bit-counter", state.bit_counterL, 2000);
+    rc |= expect_eq_int("nxdn-cipher2-exhausted position", state.nxdn_session.position, 2000);
     rc |= expect_eq_int("nxdn-cipher2-exhausted errs", state.errs, 0);
     rc |= expect_eq_int("nxdn-cipher2-exhausted errs2", state.errs2, 0);
     rc |= expect_eq_int("nxdn-cipher2-exhausted status", state.err_str[0], '\0');
@@ -2187,25 +2166,24 @@ test_process_mbe_frame_nxdn_cipher3_uses_aes_voice_offset(void) {
     init_mbe_state(&state, &cur, &prev, &prev_enhanced, &cur2, &prev2, &prev_enhanced2);
     state.synctype = DSD_SYNC_NXDN_POS;
     state.nxdn_cipher_type = 0x03U;
-    state.nxdn_new_iv = 1U;
     state.nxdn_part_of_frame = 0U;
     state.aes_key_loaded[0] = 1U;
-    for (size_t i = 0U; i < sizeof(state.aes_iv); i++) {
-        state.aes_iv[i] = (uint8_t)(0x10U + i);
-    }
+    dsd_nxdn_session_hold_iv(&state, 0x1011121314151617ULL);
+    uint8_t iv[16];
+    nxdn_lfsr128_expand_iv_from_mi64(0x1011121314151617ULL, iv);
     for (size_t i = 0U; i < sizeof(state.aes_key); i++) {
         state.aes_key[i] = (uint8_t)(0xA0U + (i * 3U));
     }
-    aes_ofb_keystream_output(state.aes_iv, state.aes_key, expected_keystream, DSD_AES_KEY_256, 15);
+    aes_ofb_keystream_output(iv, state.aes_key, expected_keystream, DSD_AES_KEY_256, 15);
 
     processMbeFrame(&opts, &state, owner_of(state.synctype), imbe_fr, ambe_fr, imbe7100_fr);
 
-    rc |= expect_eq_int("nxdn-cipher3 state new-iv", state.nxdn_new_iv, 0);
-    rc |= expect_eq_int("nxdn-cipher3 state bit-counter", state.bit_counterL, 49);
-    rc |= expect_eq_mem("nxdn-cipher3 state octets", state.ks_octetL, expected_keystream, sizeof(expected_keystream));
-    rc |= expect_bits_match("nxdn-cipher3 state voice offset", state.ks_bitstreamL, expected_keystream + 16U,
-                            14U * 16U * 8U);
-    rc |= expect_bits_differ("nxdn-cipher3 rejects old offset", state.ks_bitstreamL, expected_keystream + 8U, 64U);
+    rc |= expect_eq_int("nxdn-cipher3 IV taken", state.nxdn_session.iv_waits, 0);
+    rc |= expect_eq_int("nxdn-cipher3 position", state.nxdn_session.position, 49);
+    rc |= expect_eq_mem("nxdn-cipher3 stream drops the first block", state.nxdn_session.stream,
+                        expected_keystream + 16U, sizeof(state.nxdn_session.stream));
+    rc |= expect_eq_int("nxdn-cipher3 rejects the DES offset",
+                        memcmp(state.nxdn_session.stream, expected_keystream + 8U, 8U) != 0, 1);
 
     return rc;
 }
