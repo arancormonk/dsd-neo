@@ -138,6 +138,8 @@ struct Fake {
     QStringList log; /* "method:id" per request, in order */
     QSet<int> failStates;
     QSet<int> failSids;
+    bool refuseSignIn = false;                      /* every request is answered with the AUTH fault */
+    qsizetype refuseAfter = -1;                     /* and once this many have been answered; negative for never */
     QList<QPair<QByteArray, QByteArray>> siteEdits; /* rewrites of getTrsSites payloads */
     /* A one-shot hold: the first request of this method waits for `proceed` (or its cancellation). */
     QString holdMethod;
@@ -198,6 +200,9 @@ suffix_for_sid(int sid) {
 /** @brief The payload for one request, or empty to fail it. */
 QByteArray
 payload_for(Fake* fake, const QString& method, int sid, int stid) {
+    if (fake->refuseSignIn || (fake->refuseAfter >= 0 && fake->log.size() > fake->refuseAfter)) {
+        return read_fixture(QStringLiteral("fault_auth.xml"));
+    }
     if (method == QLatin1String("getStateInfo")) {
         if (fake->failStates.contains(stid)) {
             return QByteArray();
@@ -592,6 +597,136 @@ test_failed_name_save_is_retried() {
     expect("retry: named at the next resolve", johnson_iowa(place_of(h.systems, 0)));
     expect_int("retry: Iowa asked once", h.fake.count("getStateInfo:19"), 1);
     expect("retry: on disk", johnson_iowa(SavedSystemsModel().get(0).value("place").toMap()));
+}
+
+/* Regression: a refused sign-in was counted as systems that could not be reached, and sent again for each. */
+void
+test_a_refused_sign_in_stops_the_update() {
+    clear_store();
+    Harness h;
+    h.systems.add(site_row("SARA", 6673, 16863, "Johnson Co Simulcast", county_place(836, {19})));
+    h.systems.add(site_row("Other", 12918, 1, "Elsewhere", county_place(1, {17})));
+    const QString first = h.systems.get(0).value("uid").toString();
+    const QString second = h.systems.get(1).value("uid").toString();
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.refuseSignIn = true;
+    }
+    /* What listens to the end of the update may ask for another at once. */
+    int ends = 0;
+    bool restarted = false;
+    const auto again = QObject::connect(&h.service, &RrPlaceService::updateFinished, [&](int, int) {
+        ends++;
+        restarted = h.service.updateFromRadioReference({first}) || restarted;
+    });
+    expect("refused: started", h.service.updateFromRadioReference({first, second}));
+    settle(h);
+    QObject::disconnect(again);
+    expect("refused: ended once, and not restarted", ends == 1 && !restarted);
+    expect("refused: ended", !h.service.updating());
+    expect_int("refused: one request, no more", static_cast<int>(h.fake.requests().size()), 1);
+    expect_str("refused: said so", h.service.summaryText(),
+               QStringLiteral("RadioReference did not accept your sign-in."));
+    expect_int("refused: the form will ask", h.model.accountState(), RadioReferenceModel::AccountRejected);
+    expect("refused: the next Update opens the account screen", !h.service.updateFromRadioReference({first}));
+    h.service.resolveStates({19});
+    settle(h);
+    expect_int("refused: no lookup sends it either", static_cast<int>(h.fake.requests().size()), 1);
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.refuseSignIn = false;
+    }
+    h.model.setPassword(QStringLiteral("another"));
+    expect("refused: an edit clears that", h.service.updateFromRadioReference({first}));
+    settle(h);
+    expect("refused: and the update runs", h.fake.requests().size() > 1);
+}
+
+/* Refused between two name lookups: the list the first one named was updated, and is counted. */
+void
+test_a_refusal_keeps_what_was_updated() {
+    clear_store();
+    Harness h;
+    h.systems.add(site_row("First list", 0, 0, QString(), county_place(836, {19})));
+    h.systems.add(site_row("Second list", 0, 0, QString(), county_place(1, {17})));
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.refuseAfter = 1;
+    }
+    int updated = -1;
+    QObject::connect(&h.service, &RrPlaceService::updateFinished, &h.service,
+                     [&updated](int count, int) { updated = count; });
+    expect("kept: started", h.service.updateFromRadioReference(
+                                {h.systems.get(0).value("uid").toString(), h.systems.get(1).value("uid").toString()}));
+    settle(h);
+    expect_int("kept: two lookups", static_cast<int>(h.fake.requests().size()), 2);
+    expect_int("kept: the first counts", updated, 1);
+    expect_str("kept: and the summary says both", h.service.summaryText(),
+               QStringLiteral("Updated 1 system. RadioReference did not accept your sign-in."));
+}
+
+/* The account check refuses the sign-in while an update runs with it: the update stops there. */
+void
+test_a_refused_check_stops_a_running_update() {
+    clear_store();
+    Harness h;
+    h.systems.add(site_row("SARA", 6673, 16863, "Johnson Co Simulcast", county_place(836, {19})));
+    h.systems.add(site_row("Other", 12918, 1, "Elsewhere", county_place(1, {17})));
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.holdMethod = QStringLiteral("getTrsDetails");
+    }
+    expect("check: started", h.service.updateFromRadioReference(
+                                 {h.systems.get(0).value("uid").toString(), h.systems.get(1).value("uid").toString()}));
+    expect("check: a request is out", await_hold(h.fake));
+    {
+        QMutexLocker lock(&h.modelFake.mutex);
+        h.modelFake.refuseSignIn = true;
+    }
+    h.model.checkAccount();
+    settle(h);
+    expect("check: the update ended", !h.service.updating());
+    expect_str("check: and says why", h.service.summaryText(),
+               QStringLiteral("RadioReference did not accept your sign-in."));
+    h.fake.proceed.release();
+    settle(h);
+    expect_int("check: nothing more was sent", static_cast<int>(h.fake.requests().size()), 1);
+}
+
+/* Credentials that cannot be sent are for the account screen, not a system that could not be reached. */
+void
+test_unsendable_credentials() {
+    clear_store();
+    Harness h;
+    h.systems.add(site_row("SARA", 6673, 16863, "Johnson Co Simulcast", county_place(836, {19})));
+    const QStringList uids{h.systems.get(0).value("uid").toString()};
+    h.model.setPassword(QString(200, QLatin1Char('p')));
+    expect("sendable: refused before it starts", !h.service.updateFromRadioReference(uids));
+    expect("sendable: and nothing sent", h.fake.requests().isEmpty());
+
+    h.model.setPassword(kPassword);
+    expect("sendable: started", h.service.updateFromRadioReference(uids));
+    settle(h);
+    expect("sendable: and asked", !h.fake.requests().isEmpty());
+}
+
+/* A background name lookup that is refused drops a saved password too (#1160). */
+void
+test_a_refused_lookup_drops_a_restored_password() {
+    clear_store();
+    Harness h;
+    h.model.clearPassword();
+    expect("restored: held", h.model.restorePassword(kUsername, kPassword));
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.refuseSignIn = true;
+    }
+    h.service.resolveStates({19, 17});
+    settle(h);
+    expect_int("restored: asked once", static_cast<int>(h.fake.requests().size()), 1);
+    expect("restored: dropped, with the reason kept",
+           !h.model.hasPassword() && h.model.errorIsAuth()
+               && h.model.accountState() == RadioReferenceModel::AccountRejected);
 }
 
 /* Signing out (any credential change) drops what was learned and stops asking. */
@@ -1524,6 +1659,11 @@ main(int argc, char** argv) {
     test_names_whatever_the_order();
     test_failure_recorded_per_state();
     test_failed_name_save_is_retried();
+    test_a_refused_sign_in_stops_the_update();
+    test_a_refusal_keeps_what_was_updated();
+    test_a_refused_check_stops_a_running_update();
+    test_unsendable_credentials();
+    test_a_refused_lookup_drops_a_restored_password();
     test_sign_out_clears_the_cache();
     test_update_refreshes_sites();
     test_update_skips_moved_and_counts_unlisted();

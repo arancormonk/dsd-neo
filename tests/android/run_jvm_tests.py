@@ -236,6 +236,12 @@ def recording_transfer_codes_match():
     return native_enum_matches("RecordingTransferResult", "Transfer", "RecordingExport.kt", names)
 
 
+def saved_password_codes_match():
+    """#1160: the answers about the saved RadioReference password cross JNI as plain ints."""
+    names = ("SAVED", "NOT_SAVED", "LOADED", "NONE", "UNREADABLE", "UNAVAILABLE", "NOT_REMOVED")
+    return native_enum_matches("SavedPasswordOutcome", "SavedPassword", "SavedPasswordVault.kt", names)
+
+
 def recording_transfer_policies_match():
     """#940: a transfer's policy crosses JNI as a plain int, and the capture pair's ZIP limit is the host's."""
     names = ("RECORDINGS", "CAPTURE_PAIR")
@@ -2429,6 +2435,13 @@ SUITES = {
     # SignInAutofill runs it on the main looper against AutofillManager.
     "sign_in_autofill": Suite(
         builds=(Build(sources=("SignInAutofillState.kt",), tests=("SignInAutofillStateTest.kt",)),),
+    ),
+    # The saved RadioReference password (#1160): the record, the order of its loads, saves and forgets, and every array
+    # that held the password. Plain Kotlin with no Android imports, so no stubs, over a software key;
+    # SavedPassword gives it the Android Keystore.
+    "saved_password": Suite(
+        builds=(Build(sources=("SavedPasswordVault.kt",), tests=("SavedPasswordVaultTest.kt",)),),
+        checks=(saved_password_codes_match,),
     ),
     # The main-looper watchdog (#782), the activity trace it reads and the records waiting for the native library:
     # plain Kotlin with no stubs, against a fake clock, watchdog thread and main looper. MainLooperWatchdog and

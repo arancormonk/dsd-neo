@@ -174,6 +174,11 @@ if(
         "DSD_RR_APP_KEY must match ^[A-Za-z0-9._~-]+$ (it is substituted verbatim into a C string literal)."
     )
 endif()
+# dsd_rr_auth::app_key holds 63 characters and a NUL; a longer key would fail every request at run time.
+string(LENGTH "${DSD_RR_APP_KEY}" _dsd_rr_app_key_length)
+if(_dsd_rr_app_key_length GREATER 63)
+    message(FATAL_ERROR "DSD_RR_APP_KEY must be at most 63 characters.")
+endif()
 option(
     DSD_FORCE_RADIO_PIPELINE
     "Build the radio pipeline (rtl_tcp, radio-path IQ replay) without an SDR library"

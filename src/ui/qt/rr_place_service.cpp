@@ -90,6 +90,10 @@ struct RrPlaceService::Reply {
     quint64 generation = 0;
     int key = 0;
     bool ok = false;
+    /* RadioReference refused the credentials; `detail` is the client's credential-free text for it. */
+    bool refused = false;
+    quint64 credRevision = 0;
+    QString detail;
     QString stateName;
     QHash<int, QString> counties;
     QVariantList stateIds;
@@ -100,6 +104,7 @@ struct RrPlaceService::Request {
     QPointer<RrPlaceService> service;
     Fetch kind = FetchState;
     quint64 generation = 0;
+    quint64 credRevision = 0;
     int key = 0;
 };
 
@@ -150,9 +155,7 @@ RrPlaceService::convertResult(Fetch kind, void* result, Reply* reply) {
 
 void
 RrPlaceService::onFetchDone(void* user, dsd_rr_status status, const dsd_rr_error* err, void* result) {
-    /* WORKER THREAD. No member is touched here; the error detail is not kept, so nothing a server echoed can reach a
-     * string. */
-    (void)err;
+    /* WORKER THREAD. No member is touched here. */
     std::unique_ptr<Request> request(static_cast<Request*>(user));
     if (!request) {
         return;
@@ -162,6 +165,11 @@ RrPlaceService::onFetchDone(void* user, dsd_rr_status status, const dsd_rr_error
     reply.generation = request->generation;
     reply.key = request->key;
     reply.ok = status == DSD_RR_OK && result != nullptr;
+    reply.refused = status == DSD_RR_ERR_AUTH;
+    reply.credRevision = request->credRevision;
+    if (reply.refused && err != nullptr) {
+        reply.detail = c_text(err->detail, sizeof(err->detail));
+    }
     if (result != nullptr) {
         convertResult(request->kind, result, &reply);
     }
@@ -206,6 +214,7 @@ RrPlaceService::RrPlaceService(RadioReferenceModel* rr, SavedSystemsModel* syste
         connect(m_rr, &RadioReferenceModel::systemPlaceIdsReady, this, &RrPlaceService::resolveStates,
                 Qt::QueuedConnection);
         connect(m_rr, &RadioReferenceModel::credentialsChanged, this, &RrPlaceService::onCredentialsChanged);
+        connect(m_rr, &RadioReferenceModel::accountStateChanged, this, &RrPlaceService::onAccountStateChanged);
     }
 }
 
@@ -226,7 +235,8 @@ RrPlaceService::setTransportForTests(const dsd_rr_transport* transport) {
 
 bool
 RrPlaceService::signedIn() const {
-    return !m_rr.isNull() && m_rr->credentialsReady();
+    /* A sign-in RadioReference has refused is not sent again; an edit clears the verdict. */
+    return !m_rr.isNull() && m_rr->credentialsSendable() && !refused();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -242,6 +252,7 @@ RrPlaceService::submit(Fetch kind, int key) {
     request->service = this;
     request->kind = kind;
     request->generation = m_generation;
+    request->credRevision = m_rr->credentialRevision();
     request->key = key;
     /* On the stack only for the call: the client copies it into its own job and scrubs that copy itself. */
     dsd_rr_auth auth;
@@ -337,9 +348,18 @@ RrPlaceService::stopUpdateRequests() {
 void
 RrPlaceService::applyReply(const Reply& reply) {
     if (reply.generation != m_generation || m_inFlight == 0U) {
+        if (reply.refused && !m_rr.isNull() && m_rr->passwordRestored()) {
+            /* Nobody waits for the answer, but the saved password it refuses must not go out again. */
+            m_rr->noteRefusal(reply.credRevision, reply.detail);
+        }
         return;
     }
     m_inFlight = 0;
+    if (reply.refused && !m_rr.isNull()) {
+        /* The model marks the account, and onAccountStateChanged() ends the work before anything more goes out. */
+        m_rr->noteRefusal(reply.credRevision, reply.detail);
+        return;
+    }
     switch (reply.kind) {
         case FetchState: applyStateReply(reply); break;
         case FetchDetails:
@@ -353,6 +373,23 @@ RrPlaceService::applyReply(const Reply& reply) {
         case FetchSites: applySitesReply(reply.key, reply.ok, reply.sites); break;
     }
     submitNext();
+}
+
+bool
+RrPlaceService::refused() const {
+    return !m_rr.isNull() && m_rr->accountState() == RadioReferenceModel::AccountRejected;
+}
+
+void
+RrPlaceService::onAccountStateChanged() {
+    if (!refused()) {
+        return;
+    }
+    stopRequests();
+    if (m_updating) {
+        /* The names already looked up were saved, and count. */
+        finishUpdate(m_update.namesPhase);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -693,6 +730,10 @@ RrPlaceService::setSummary(int updated, int unreachable) {
     QString text = updated == 1 ? tr("Updated 1 system.") : tr("Updated %1 systems.").arg(updated);
     if (unreachable > 0) {
         text += QLatin1Char(' ') + tr("%1 could not be reached.").arg(unreachable);
+    }
+    if (refused()) {
+        const QString why = tr("RadioReference did not accept your sign-in.");
+        text = updated > 0 || unreachable > 0 ? text + QLatin1Char(' ') + why : why;
     }
     m_summaryText = std::move(text);
     Q_EMIT summaryTextChanged();

@@ -210,6 +210,10 @@ class RrPlaceService : public QObject {
     static void convertResult(Fetch kind, void* result, Reply* reply);
 
     void applyReply(const Reply& reply);
+    /** @brief The account's verdict changed: once RadioReference has refused it, whoever asked, stop asking with it and
+     *         end the update. */
+    void onAccountStateChanged();
+    bool refused() const;
     void applyStateReply(const Reply& reply);
     void applySitesReply(int sid, bool ok, const QList<SiteRecord>& sites);
     /** @brief Send the next request when none is in flight: the update's systems first, then queued states. */
@@ -229,7 +233,8 @@ class RrPlaceService : public QObject {
     void beginNamesPhase();
     /** @brief A state lookup ended (answered or not); the update ends with the last one it waits for. */
     void noteStateSettled(int stid);
-    /** @brief End the update, counting its rows with no site when @p namesDone, and say so once. */
+    /** @brief End the update, counting its rows with no site when @p namesDone, and say so once, with the
+     *         refusal when RadioReference has not accepted the sign-in. */
     void finishUpdate(bool namesDone);
     /** @brief Stop every request: cancel the one in flight, drop the queue and any late reply. */
     void stopRequests();
