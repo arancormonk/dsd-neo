@@ -167,10 +167,11 @@ rig_play(play_rig* r, const char* json) {
         DSD_FPRINTF(stderr, "rig: input failed\n");
         exit(2);
     }
-    dsd_mbe_play_gate gate = {ready_hook, NULL};
+    dsd_mbe_playlist list;
+    dsd_mbe_playlist_start(&list, ready_hook, NULL);
     g_ready_calls = 0;
     r->opts->mbe_in_f = in;
-    r->result = dsd_sdrtrunk_json_play(r->opts, r->state, in, "call.mbe", DSD_SDRTRUNK_CALLER_DIRECT, &gate);
+    r->result = dsd_sdrtrunk_json_play(r->opts, r->state, in, "call.mbe", DSD_SDRTRUNK_CALLER_DIRECT, &list);
     r->opts->mbe_in_f = NULL;
     (void)fclose(in);
     (void)remove(path);

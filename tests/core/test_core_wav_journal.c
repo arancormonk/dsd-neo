@@ -7521,9 +7521,8 @@ test_playback_anonymous_ysf_then_a_call(void) {
     rig r;
     int rc = rig_open(&r, "dsdneo_journal_playback_ysf_then_call");
     r.opts->audio_out = 0;
-    r.opts->playfiles = 1;
     rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
-    submit(&r, DSD_APP_CMD_WAV_START);
+    start_recorded_playback(&r);
     char first[DSD_TEST_PATH_MAX * 2];
     char next[DSD_TEST_PATH_MAX * 2];
     rc |= expect_int("anonymous YSF then a call: inputs written",
@@ -7558,9 +7557,8 @@ test_playback_refused_file_between_calls(void) {
     rig r;
     int rc = rig_open(&r, "dsdneo_journal_playback_refused_between");
     r.opts->audio_out = 0;
-    r.opts->playfiles = 1;
     rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
-    submit(&r, DSD_APP_CMD_WAV_START);
+    start_recorded_playback(&r);
     char paths[3][DSD_TEST_PATH_MAX * 2];
     rc |= expect_int("refused between calls: inputs written",
                      json_write_leaf(&r, "first.mbe", K_DMR_HEAD K_FOUR_FRAMES "]}", paths[0], sizeof paths[0])
