@@ -1237,7 +1237,8 @@ does.
   the protocols whose encryption the decoder classifies: DMR, P25 (encrypted P25 without a key plays only while
   encrypted calls are followed), NXDN, dPMR and X2-TDMA, in both output formats. YSF, D-STAR and ProVoice are not
   affected. SDRTrunk JSON playback ignores it. WAV recordings and MBE capture (`-d`) follow the same verdict.
-  Keystream exhaustion keeps a frame muted even under reverse mute.
+  Keystream exhaustion keeps a frame muted even under reverse mute, and so does an NXDN DES or AES call with its key
+  loaded until an IV has been received for it.
 
 ### Digital calls with no talkgroup in rdio-scanner
 

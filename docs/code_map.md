@@ -2842,7 +2842,8 @@ suite runs under this compiler.
   written as is. A failed creation is retried once a second (realtime clock) and logged once per run of failures.
   Closes: protocol closers call `dsd_mbe_out_close_protocol()`, which closes only their own protocol's captures (or an
   attached handle): DMR data and finalize (MS data only when trunking does not withhold it), dPMR FS1/3/4, NXDN
-  non-voice, X2-TDMA data, P25 Phase 1 header, terminators and control (both slots), the P25 state machine and Phase 2
+  non-voice (NXDN96 once the decode clock's whole seconds are more than one past the last voice's, or at a checked end),
+  X2-TDMA data, P25 Phase 1 header, terminators and control (both slots), the P25 state machine and Phase 2
   XCCH per slot (naming P25 themselves, since the watchdog runs outside any dispatch), EDACS after a control frame
   checked out on an unchanged carrier, a verified YSF header or terminator, a verified D-STAR header or its end pattern;
   the engine closes both at no-carrier, shutdown and in `dsd_engine_forget_carrier_decoding()` (carrier boundary,
@@ -2872,8 +2873,10 @@ suite runs under this compiler.
   muted like an undecodable one (silence, no MBE capture, `KEYSTREAM_EXHAUSTED` frame-log event; a stereo slot stages
   silence) and the counter stays put; nothing wraps. An armed `-S` keystream still takes over such a slot frame. P25
   Phase 2 applies AES to every ciphertext word, including patterns DMR reserves for clear silence. NXDN cipher 2/3
-  stops after its 32 EHR words (1568 bits) until a fresh IV starts the next encryption session, per NXDN TS 1-D section
-  5.4.4.2; it never repeats the final word or uses the unused cipher-block padding. A P25 Phase 1 frame the decoder
+  decrypts from its own session (`src/core/util/nxdn_session.c`, below), never from these shared buffers: it stops after
+  the session's 32 EHR words (1568 bits) until a fresh IV starts the next one, per NXDN TS 1-D section 5.4.4.2, never
+  repeats the final word or uses the unused cipher-block padding, and a word no received IV covers is muted the same way
+  with an `NXDN_NO_IV` frame-log event. A P25 Phase 1 frame the decoder
   drops before the vocoder (non-standard C0 or the crypto gate) still consumes its keystream position through
   `dsd_mbe_p25p1_skip_voice_frame()`; `dsd_mbe_nxdn_scramble_skip_voice_frame()` steps the Scramble register past one
   NXDN-decoder AMBE frame that is not decoded (dPMR places its scrambler with it) under the same rule a decoded frame
@@ -5723,8 +5726,8 @@ suite runs under this compiler.
 
   What ends a hold: each slot's encryption is unknown until that slot's call says, by
   - an LC that passed its check (`CRCCorrect`, a RAS acceptance under `-F` included, header or embedded) and is a voice
-    channel user (`dmr_flco_opens_voice_call()`: an FID 0 LC other than FLCO 0x00 or 0x03 carries no service options,
-    so it neither ends a hold nor moves the classification);
+    channel user (`dmr_flco_opens_voice_call()`: an FID 0 LC other than FLCO 0x00 or 0x03, or a Motorola one whose FLCO
+    is not a known voice user's, carries no service options, so it neither ends a hold nor moves the classification);
   - a checked LC of a shape the decoder reads no privacy from, such as Tait FID 0x58 or an unknown FID (no voice channel
     user, but taken on its own path, `dmr_flco_release_unread_voice_hold()`), which says as much as such a call ever
     says: on the held slot what was classified and the live FID and service options go first, as on a first landing, and
@@ -15441,7 +15444,8 @@ Notes:
     so a read that finds samples reads no clock, with `DSD_RTL_READ_IDLE`, stream or no stream, a command queued or not
     (the decoder decides what it gives way to). The search's failure (-1) and the idle analog monitor's zero read win
     over it; with no stream a queued command still yields at once, and a reader that asks for both takes
-    `DSD_RTL_READ_NO_STREAM` first. A read that does not ask (frame reads, the EDACS loop, the M17 encoder) is
+    `DSD_RTL_READ_NO_STREAM` first. `rtl_live_read_empty_poll()` checks the missing stream before it reports the hunt's
+    bound, so both hold when a single wait outlasts the 100 ms (a busy host). A read that does not ask (frame reads, the EDACS loop, the M17 encoder) is
     unchanged. A replay's reads (`rtl_stream_read_replay()`) never take it: the replay is paced by the decoder's demand,
     so a slow block is no silent stream. Tests: `IO_RTL_RETUNE_PREPARE` (`test_hunt_live_read_idle_bound()`),
     `IO_RTL_REPLAY_EOF_AND_CF32` (`test_replay_reads_never_come_back_idle()`).
@@ -16342,6 +16346,38 @@ control within the CC grace walks its channel map with the ordinary hunts.
   stands in past the end too, as for every protocol, so a replay of it can voice a last block the live decode skipped.
   Tests: `YSF_DCH_DECODE`,
   `YSF_MBE_CAPTURE` (a damaged block sounds as the clean one, live and replayed), `DECODE_IQ_YSF_VOICE_ERRORS`.
+- Speech decoder between transmissions (`src/core/vocoder/dsd_mbe_purge.c`, `<dsd-neo/core/vocoder.h>`): a slot's speech
+  decoder predicts and conceals from the frames before and mutes while their error rate is high, so each protocol ends
+  its voice (`dsd_mbe_end_voice()`, which restarts the decoder only while it holds that protocol's voice) where a
+  transmission starts or ends. DMR's two-slot decoder: a data burst the colour-code gate took in the BS loop, only while
+  the slot is certain, the loop's order proven (`dmr_bs_loop_slot_holds()`) and the burst's TACT, corrected or not,
+  agreeing (`dmr_data_dispatch_burst()`). No LC does so by itself: its check says nothing of the TACT that named its
+  slot. NXDN, the capture too: a TX_REL or TX_REL_EX read whole and DCR's End on a DCR call (`nxdn_note_voice_end()`),
+  acted on when the frame is read and carries no voice (`nxdn_process_voice_and_mbe()`). Not a header, which only the
+  LICH, with one parity bit, tells from a frame of a running call that repeats the VCALL; not a Type-D SCCH end, whose
+  7-bit CRC a SACCH read in its place can pass; not a DISC, which the encryption lockout also makes up. dPMR: a header
+  that opens a call and a checked end frame; not a colour change, whose code no CRC covers. D-STAR: a header that passed
+  its CRC, the end pattern, a stream break. YSF: a verified header or terminator. EDACS, for ProVoice: a checked control
+  frame and the end sequence (`eot_cc()`). P25 Phase 1 restarts at its header and terminators, P25 Phase 2 through its
+  crypto resets (`dsd_mbe_purge_slot_audio()`); the engine restarts both slots (`dsd_mbe_restart_slot_speech()`) at
+  no-carrier and in `dsd_engine_forget_carrier_decoding()`. Invariant: not at a fade, whose error rate still speaks for
+  the frames behind it (the DMR burst loop's exit closes the captures and ends no voice), and not at a new call epoch,
+  which a caller learned or corrected inside a transmission opens too. `dsd_mbe_begin_voice()`, called by
+  `processMbeFrameInternal()` and by YSF V/D type 2, which hands parameters to mbelib-neo itself, restarts a slot that
+  holds another protocol's or codec's voice (`dsd_state::mbe_voice_held`); the next such producer must call it too.
+  Rule: a bound that is missed leaves the voice as it was, while a restart inside a running transmission cuts it, so
+  where a bound or its slot is in doubt nothing restarts. Decided limits, each going on from the transmission before:
+  two transmissions of one protocol and codec with every bound between them lost; two NXDN ones whose end was lost,
+  whatever header followed; one behind another protocol's voice on the other slot; two in DMR's two-slot decoder whose
+  only bound was heard outside the BS loop or while its slot was in doubt; all in DMR's single-slot reader (`-fr` and
+  `-nm` without trunking, MS and direct mode), where a header or terminator may be the other slot's, but for the carrier
+  that drops behind a simplex one; ProVoice ones off a trunked system, whose end sequence is not acted on; and all of
+  X2-TDMA's, whose bursts name their slot in one unchecked bit. Two rare errors still restart it inside a transmission:
+  an NXDN SACCH message miscorrected into a release under its 6-bit CRCs, which ends the call too, and a DMR data burst
+  whose front an input gap took from the other slot's voice. Tests: `CORE_SPEECH_RESTART`, `YSF_MBE_CAPTURE`
+  `test_process_ysf_transmission_starts_a_fresh_speech_decoder`, `DMR_DATA_SYNC`, `NXDN_FRAME_ROUTING`,
+  `NXDN_DEPERM_PRIMITIVES`, `NXDN_ELEMENT_BOUNDS`, `DPMR_SYNC_DISPATCH`, `DSTAR_PROCESS`, `EDACS_SYNC_DISPATCH`,
+  `EDACS_GRANT_TUNE_MATRIX`, `ENGINE_NO_CARRIER_RESET`.
 - YSF repeater callsigns (`src/protocol/ysf/ysf.c`): CSD2 is the downlink repeater's callsign, then the uplink's
   (Yaesu "Amateur Radio Digital Standards" rev 1.02 Table 4-2; V/D type 2 sends the downlink in frame 2 and the uplink
   in frame 3, Table 4-4; MMDVMHost `YSFPayload.cpp` and DSDcc `ysf.cpp` read them so). `ysf_dch_decode_csd2()` and
@@ -16853,9 +16889,10 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   naming a talker or target while a DCR call is live is likewise another call at the source
   (`nxdn_scch_names_new_call()`): its observation carries neither "JPN DCR" nor the DCR call's service metadata or
   crypto. The cipher applied (`dsd_state::nxdn_cipher_type`) carries across a DCR/numbered call boundary through the
-  classification hysteresis exactly as on main: only main's resets (an NXDN release in `nxdn_message_type()`, a DISC's
-  control channel return, the engine's) forget it, never a DCR Call, a DCR End (whose cipher field is applied as on
-  main) or a numbered call's VCALL, INFO1 or SCCH party. So for a few frames after a DCR boundary the vocoder may still
+  classification hysteresis exactly as on main: only the resets (an NXDN release in `nxdn_message_type()`, a DISC's
+  control channel return, a new transmission's first frame, a DES or AES call's carrier left, the engine's) forget it,
+  never a DCR Call, a DCR End (whose cipher field is applied as on main) or a numbered call's repeated VCALL, INFO1 or
+  SCCH party. So for a few frames after a DCR boundary the vocoder may still
   use the previous call's cipher (a decided limit). An INFO1 heard while the DCR call is still the live call is neither
   that call's (DCR carries no SCCH) nor yet the next call's, which no SCCH has opened: it is neither applied nor kept
   (`nxdn_scch_handle_info1()`), so the DCR call's cipher, key ID and working key stay as they were. An INFO1's or
@@ -18428,8 +18465,11 @@ Private per-protocol modules worth knowing about:
   its FLCO, FID and raw payload (`dmr_flco_print_non_voice_lc()`) (`dmr_flco_opens_voice_call()`, fixed once per LC as
   `voice_user` in `dmr_flco_ctx_init()`, keyed on the raw FID before the Kenwood and Capacity Max normalisation): under
   FID 0 only FLCO 0x00 and 0x03 (TS 102 361-2 Table B.1), and under FID 0x20 the same only for an LC recognised as a
-  Kenwood scrambler LC (any other FID 0x20 LC is unknown); the Motorola and Hytera FIDs keep every FLCO the decoder
-  reads as a call, but their talker alias and GPS FLCOs (Hytera 0x04..0x08, as under FID 0) in any LC type. The Capacity
+  Kenwood scrambler LC (any other FID 0x20 LC is unknown); under Motorola's FID 0x10 only the FLCOs known to be voice
+  users (0x00, 0x03, 0x04, 0x07, 0x10, 0x13, 0x20, 0x23), because ETSI leaves a manufacturer FID's opcodes to the
+  manufacturer and Capacity Max sites send others (0x09, 0x28, 0x29) inside a call, and those leave the followed
+  channel's hold times alone too (`dmr_flco_handle_motorola_non_voice()`); the Hytera FIDs keep every FLCO the
+  decoder reads as a call, but FID 0x68's talker alias and GPS FLCOs (0x04..0x08, as under FID 0) in any LC type. The Capacity
   Max FLCOs 0x14..0x18 under FID 0x10 are its talker alias and GPS LCs (the FID 0 0x04..0x08 with bit 0x10 set), so they
   open no call in any LC type, a header or terminator included: their bits are no group address. The Capacity Plus
   short LC (opcode 0xF, `dmr_slco_handle_cap_plus()`) is a manufacturer-selectable opcode (TS 102 361-4 Table B.2)
@@ -19526,17 +19566,35 @@ Private per-protocol modules worth knowing about:
   `nxdn_published_mi()`); the register a scrambled call loaded from the key and ran on (`nxdn_reset_payload_seed_if_forced()`,
   `LFSRN()`, an assignment's key load, a reset clear the flag) is never one, and the terminal shows the scrambler seed
   only through the key redaction (`test_nxdn_keeps_the_shared_register`, `test_unconfirmed_frame_keeps_the_shared_register`,
-  `test_nxdn_history_mi_only_from_received_iv`, `test_nxdn_encryption_line_redacts_the_seed`). The DES/AES IV, muting and
-  keystream arming are otherwise unchanged: the vocoder starts a session from the working IV at a superframe start
-  after a VCALL_IV (`nxdn_new_iv`), and a call is decryptable once its cipher has a key.
+  `test_nxdn_history_mi_only_from_received_iv`, `test_nxdn_encryption_line_redacts_the_seed`). A call is decryptable
+  once its cipher has a key.
+  Live DES/AES voice decrypts only from a session a received IV keyed (`dsd_state::nxdn_session`,
+  `<dsd-neo/core/nxdn_session.h>`; NXDN's own, so DMR and P25, which overwrite and clear the shared key stream buffers
+  and AES IV, cannot touch it). A VCALL_IV with the key loaded waits (`dsd_nxdn_session_hold_iv()`), and its session
+  starts at the first word decoded in a superframe's first frame; stolen slots step it (`dsd_nxdn_session_skip()`). With no
+  session the voice is silent. The session and an IV that waits end (`dsd_nxdn_session_end()`, which also withdraws the
+  IV as the published MI) with a release or DISC (`nxdn_message_type()`, and `nxdn_vcall_process()` for a whole one with a spare flag set: a TX_REL_EX keeps them,
+  since the channel may go on sending voice, TS 1-C Figure 15.12-1), a Type-D or DCR termination, the first frame of a new
+  transmission (a VCALL naming a call beside a SACCH or SCCH outside the superframe, `nxdn_frame_starts_transmission()`,
+  which also forgets the last one's cipher, as a release does, but not a forced scrambler), no carrier, every carrier
+  boundary, stream gap and released tune. A frame that does not follow the last one read (more than a frame and a half
+  later, `nxdn_frame_note_continuity()`) drops both as well, and the SACCH segments gathered before it: the words' places are not known after a lost frame, and it
+  may be another transmission's. Leaving a carrier (`nxdn_cipher_leave_carrier()`: a boundary, a trunk-scan switch,
+  an accepted NXDN tune elsewhere, a control-channel hunt move, and a manual one while no session decrypts) also forgets a DES, AES or clear cipher heard
+  there, or its classification would hold back the first VCALL of a call of the other kind. A control channel's message 0x03 is a
+  VCALL_CONN_RESP (TS 1-A §6.4.5) and no IV (`nxdn_handle_cac()`). Not covered (issue #1189): a session that starts on a
+  stolen frame, an IV received before any VCALL, a key changed inside a session, and picking a session up again after a
+  lost frame. Tests:
+  `NXDN_CIPHER_SESSION`, `CORE_MBE_CRYPTO_SCOPE`, `NXDN_GRANT_TUNE_MATRIX`, `ENGINE_NO_CARRIER_RESET`.
   Documented limit, DES/AES late entry: TS 1-D §5.4.4.2(4) sends the first IV in the first frame's FACCH1 beside the
   VCALL and then one VCALL_IV in the SACCH of every second superframe, each for the next two-superframe session (8
-  frames, 640 ms; TS 1-A defines DES and AES for Type-C). A receiver that joins a DES/AES call mid-call has no IV for
-  the session in progress, and can play garbled audio until the next IV takes effect: on Type-C the next SACCH
-  VCALL_IV, up to about 0.64 s away (longer if one is lost). Type-D (TS 1-E, TS 1-F) defines no DES/AES and no
+  frames: 640 ms at 4800 bit/s, 320 ms at 9600; TS 1-A defines DES and AES for Type-C). A receiver that joins a DES/AES
+  call mid-call has no IV for the session in progress, and is silent from the VCALL that names the cipher until the next
+  IV takes effect: on Type-C up to one session, and up to 880 or 440 ms when it joins inside a VCALL_IV (longer if one is
+  lost). Voice before that VCALL plays as received, as for any late entry. Type-D (TS 1-E, TS 1-F) defines no DES/AES and no
   VCALL_IV (Table 6.6-31; its message type 0x03 is unassigned): the 22-bit Type-D VCALL_IV decoders read is a FACCH1 message, Type-D has no SACCH
-  superframe to repeat one in and SCCH carries none, so a Type-D DES/AES call joined after its IV went by can stay
-  garbled for the rest of the call. The parsed SCCH diagnostics print the bits some decoders read as IV parts only
+  superframe to repeat one in and SCCH carries none, so a Type-D DES/AES call joined after its IV went by stays
+  silent for the rest of the call. The parsed SCCH diagnostics print the bits some decoders read as IV parts only
   through the key redaction; the `-Z` raw payload dump after them prints all four decoded bytes, which are on-air bits,
   not key material (`test_scch_crc_gates_scrambler_reload`,
   `test_stolen_slots_step_after_the_scch_places_the_register`). The "Type-D" category a valid SCCH names stays with its

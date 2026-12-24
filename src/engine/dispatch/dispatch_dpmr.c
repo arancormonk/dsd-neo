@@ -9,6 +9,7 @@
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/engine/protocol_dispatch.h>
 #include <dsd-neo/protocol/dpmr/dpmr.h>
@@ -129,6 +130,7 @@ dpmr_handle_header_frame(dsd_opts* opts, dsd_state* state) {
         dpmr_end_call(opts, state, DSD_CALL_END_EXPLICIT);
         dpmr_scrambling_reset(state);
         dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_SLOT1, DSD_SYNC_DPMR_FS1_POS);
+        dsd_mbe_end_voice(state, 0, DSD_VOICE_PROTOCOL_DPMR);
     }
     dpmr_process_header(opts, state, &header, continues);
     return dpmr_checked_frame_verdict(state);
@@ -150,6 +152,7 @@ dpmr_handle_end_frame(dsd_opts* opts, dsd_state* state) {
     dpmr_end_call(opts, state, DSD_CALL_END_TERMINATOR);
     dpmr_confirm_reset(state);
     dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_SLOT1, DSD_SYNC_DPMR_FS1_POS);
+    dsd_mbe_end_voice(state, 0, DSD_VOICE_PROTOCOL_DPMR);
     return dpmr_checked_frame_verdict(state);
 }
 

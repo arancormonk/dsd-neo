@@ -11,6 +11,7 @@
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/keyring.h>
+#include <dsd-neo/core/nxdn_session.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/p25_cqpsk_dibit.h>
 #include <dsd-neo/core/p25_patch.h>
@@ -1133,7 +1134,7 @@ init_state_protocol_defaults_b(dsd_state* state) {
     state->xl_is_hdu = 0;
 
     //NXDN, when a new IV has arrived
-    state->nxdn_new_iv = 0;
+    dsd_nxdn_session_wipe(state);
 
     /* Cleared directly rather than through provoice_confirm_reset(): core must not call into
      * protocol modules. */

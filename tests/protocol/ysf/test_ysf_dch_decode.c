@@ -3602,6 +3602,275 @@ test_process_ysf_vd_type1_records_five_frames_to_call_wav(void) {
     (void)remove(wav_path);
     dsd_state_ext_free_all(&state);
 }
+
+/* --- Speech of one transmission after another's --- */
+
+enum { VOICE_VD1, VOICE_VD2, VOICE_FULL_RATE, VOICE_MODES };
+
+enum { NEXT_VOICE_FRAMES = 8, NEXT_VOICE_BLOCKS = NEXT_VOICE_FRAMES * 5 };
+
+/* The voice of a transmission's first frames as it reaches the voice chain; counting starts at @p armed. */
+typedef struct {
+    int armed;
+    int frames;
+    float samples[NEXT_VOICE_BLOCKS][160];
+    int media[NEXT_VOICE_BLOCKS];
+} next_voice_trace;
+
+static void
+next_voice_observe(void* ctx, int slot, const float* frame, const dsd_voice_frame_info* info) {
+    next_voice_trace* trace = (next_voice_trace*)ctx;
+    (void)slot;
+    if (!trace->armed) {
+        return;
+    }
+    assert(trace->frames < NEXT_VOICE_BLOCKS);
+    DSD_MEMCPY(trace->samples[trace->frames], frame, sizeof(trace->samples[0]));
+    trace->media[trace->frames] = info != NULL ? (int)info->media : -1;
+    trace->frames++;
+    mbe_setThreadRngSeed((uint32_t)(VD2_TRACE_SEED + trace->frames));
+}
+
+/* Voice parameters of real calls: the half rate's are those of tests/fixtures/iq/ysf.iq, the full rate's those of the
+   transmission in SDRTrunk's YSFTestVectors.java (GPL-3.0-or-later, Copyright (C) 2014-2026 Dennis Sheirer), as in
+   test_core_sdrtrunk_provoice_ysf.c. */
+static const uint8_t k_half_rate_voice[][7] = {
+    {0xA0, 0x87, 0x5D, 0x7E, 0xCB, 0x57, 0x00}, {0xB0, 0x99, 0x2D, 0x7F, 0xA0, 0x78, 0x00},
+    {0xB0, 0x81, 0x1C, 0x7E, 0x22, 0x73, 0x80}, {0xB1, 0x40, 0x98, 0x31, 0xEB, 0xD7, 0x00},
+    {0x90, 0x95, 0x7D, 0x7E, 0xAC, 0x19, 0x80}, {0x90, 0x8B, 0x5D, 0x7D, 0xA4, 0x50, 0x80},
+};
+static const uint8_t k_full_rate_voice[][11] = {
+    {0x18, 0x3E, 0x92, 0x32, 0x1E, 0x40, 0x00, 0x24, 0x0B, 0x00, 0x52},
+    {0xA0, 0x46, 0x5A, 0x51, 0x2A, 0x72, 0x00, 0x02, 0x55, 0x5A, 0xD1},
+    {0x18, 0x60, 0x3F, 0x5F, 0x7D, 0xCC, 0x04, 0x1F, 0xB2, 0xFE, 0x6A},
+    {0x18, 0x70, 0x0F, 0x1F, 0x7B, 0xDC, 0x04, 0x84, 0x3E, 0xEA, 0x4B},
+    {0x18, 0x51, 0x5D, 0xAD, 0x9F, 0x38, 0x04, 0x2E, 0x5A, 0x01, 0x9A},
+    {0x18, 0x51, 0x5D, 0xCD, 0xB8, 0x04, 0xC5, 0xC3, 0x95, 0xF6, 0x03},
+    {0x18, 0x51, 0xDC, 0x8C, 0xFF, 0x1C, 0x05, 0x55, 0x98, 0x2E, 0x02},
+};
+
+static void
+unpack_voice(const uint8_t* bytes, size_t bits, char* out) {
+    for (size_t i = 0; i < bits; i++) {
+        out[i] = (char)((bytes[i / 8U] >> (7U - (i % 8U))) & 1U);
+    }
+}
+
+/* Voice block @p n in the channel code of mode @p mode. A @p damaged one has the errors of a weak signal, which the code
+   corrects and counts: after some of them the speech decoder mutes. Full rate: three in each Golay word and one in each
+   Hamming word. V/D type 1: three in the first Golay word and five in the second. V/D type 2, whose votes repair them
+   and count for nothing in the speech decoder: nine triplets. */
+static void
+append_voice_block(int mode, size_t n, int damaged) {
+    if (mode == VOICE_FULL_RATE) {
+        char imbe_d[88];
+        char imbe_fr[8][23];
+        uint32_t rows[8] = {0};
+        uint8_t dibits[72];
+        unpack_voice(k_full_rate_voice[n % (sizeof k_full_rate_voice / sizeof k_full_rate_voice[0])], 88U, imbe_d);
+        assert(mbe_encodeImbe7200x4400Frame(imbe_d, imbe_fr) == 0);
+        for (int e = 0; damaged && e < 15; e++) {
+            imbe_fr[e < 12 ? e % 4 : e - 8][11 + (e / 4)] ^= 1; /* data bits: parity bits put right are not counted */
+        }
+        for (int row = 0; row < 8; row++) {
+            const int len = row < 4 ? 23 : (row < 7 ? 15 : 7);
+            for (int col = 0; col < len; col++) {
+                rows[row] |= (uint32_t)(imbe_fr[row][col] & 1) << (22 - col);
+            }
+        }
+        full_rate_slot_dibits(rows, dibits);
+        append_dibits_to_stream(dibits, sizeof(dibits));
+        return;
+    }
+    char ambe_d[49];
+    unpack_voice(k_half_rate_voice[n % (sizeof k_half_rate_voice / sizeof k_half_rate_voice[0])], 49U, ambe_d);
+    if (mode == VOICE_VD2) {
+        uint8_t vech[104];
+        build_type2_vech(ambe_d, vech);
+        damage_type2_triplets(vech, damaged ? 9U : 0U);
+        append_type2_vech_bits(vech);
+        return;
+    }
+    char ambe_fr[4][24];
+    uint8_t voice[DSD_AMBE_2450_DIBITS];
+    assert(mbe_encodeAmbe3600x2450Frame(ambe_d, ambe_fr) == 0);
+    for (int e = 0; damaged && e < 8; e++) {
+        ambe_fr[e < 3 ? 0 : 1][4 + (2 * e)] ^= 1;
+    }
+    for (size_t i = 0; i < DSD_AMBE_2450_DIBITS; i++) {
+        const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[i];
+        voice[i] = (uint8_t)((ambe_fr[map->high_row][map->high_col] << 1) | ambe_fr[map->low_row][map->low_col]);
+    }
+    append_dibits_to_stream(voice, sizeof(voice));
+}
+
+/* What each of a mode's voice frames opens with, encoded once: the CRCs are searched for (append_ysf_crc()). */
+typedef struct {
+    int ready;
+    uint8_t fich[100];
+    uint8_t dch[180];
+} voice_frame_code;
+
+static const voice_frame_code*
+voice_frame_code_of(int mode) {
+    static voice_frame_code codes[VOICE_MODES];
+    static const uint8_t k_dt[VOICE_MODES] = {0U, 2U, 3U};
+    voice_frame_code* code = &codes[mode];
+    if (!code->ready) {
+        uint8_t fich_bits[48];
+        make_ysf_fich(fich_bits, 1U, 0U, 4U, 6U, k_dt[mode]);
+        encode_fich_input(fich_bits, 0, 0, code->fich);
+        if (mode == VOICE_VD2) {
+            encode_dch_payload_to_input("VD2SRC4444", 10U, code->dch, 96U, 5U, 0);
+        } else if (mode == VOICE_VD1) {
+            encode_dch_payload_to_input("VD1DST0001VD1SRC0002", 20U, code->dch, 176U, 9U, 0);
+        }
+        code->ready = 1;
+    }
+    return code;
+}
+
+/* @p count voice frames of a transmission in mode @p mode, each block @p damaged or clean. */
+static void
+play_voice_frames(const ysf_call_rig* rig, int mode, int count, int damaged) {
+    const voice_frame_code* code = voice_frame_code_of(mode);
+    const size_t dch_width = mode == VOICE_FULL_RATE ? 0U : (mode == VOICE_VD2 ? 20U : 36U);
+    for (int i = 0; i < count; i++) {
+        reset_ysf_stream();
+        append_dibits_to_stream(code->fich, sizeof(code->fich));
+        for (size_t block = 0; block < 5U; block++) {
+            append_dibits_to_stream(&code->dch[block * dch_width], dch_width);
+            append_voice_block(mode, ((size_t)i * 5U) + block, damaged);
+        }
+        prepare_gain_stage(rig->state); /* the output played, as between frames of a live decode */
+        processYSF(rig->opts, rig->state);
+        assert(g_dibit_stream_pos == g_dibit_stream_len);
+    }
+}
+
+static void
+play_bound_frame(const ysf_call_rig* rig, uint8_t fi) {
+    static uint8_t codes[3][sizeof(g_dibit_stream)];
+    static size_t lengths[3];
+    reset_ysf_stream();
+    if (lengths[fi] == 0U) {
+        append_ysf_bound_frame(fi, 0U, "ALL       CALLER0001", "                    ");
+        lengths[fi] = g_dibit_stream_len;
+        DSD_MEMCPY(codes[fi], g_dibit_stream, g_dibit_stream_len);
+        reset_ysf_stream();
+    }
+    append_dibits_to_stream(codes[fi], lengths[fi]);
+    prepare_gain_stage(rig->state);
+    processYSF(rig->opts, rig->state);
+    assert(g_dibit_stream_pos == g_dibit_stream_len);
+}
+
+/* What is received between two transmissions. */
+enum { BOUND_NONE = 0, BOUND_TERMINATOR = 1, BOUND_HEADER = 2 };
+
+typedef struct {
+    const char* label;
+    int first;         /* the mode of the transmission before */
+    int first_damaged; /* and whether its blocks are damaged */
+    int bounds;
+    int next;         /* the mode of the one listened to */
+    int lead_damaged; /* and whether its first frame is damaged */
+    int same;         /* it sounds as on a fresh decoder */
+} next_voice_case;
+
+/* The voice of @p c's second transmission, with @p first_frames voice frames of the first before it (0: on a fresh
+   decoder). */
+static void
+trace_next_transmission(next_voice_trace* trace, const next_voice_case* c, int first_frames) {
+    ysf_call_rig rig;
+    ysf_call_rig_open(&rig);
+    begin_real_vocoder_test(rig.opts, rig.state);
+    rig.state->event_history_s = rig.history;
+    rig.opts->audio_gain = -1.0F;
+    rig.opts->audio_gainR = -1.0F;
+    rig.opts->use_hpf_d = 0;
+    rig.state->synctype = DSD_SYNC_YSF_POS;
+    DSD_MEMSET(trace, 0, sizeof(*trace));
+    dsd_voice_chain_set_observer_for_test(next_voice_observe, trace);
+    g_mbe_real = 1;
+    mbe_setThreadRngSeed((uint32_t)VD2_TRACE_SEED);
+    if (first_frames > 0) {
+        play_bound_frame(&rig, 0U);
+        play_voice_frames(&rig, c->first, first_frames, c->first_damaged);
+        if ((c->bounds & BOUND_TERMINATOR) != 0) {
+            play_bound_frame(&rig, 2U);
+        }
+    }
+    if (first_frames == 0 || (c->bounds & BOUND_HEADER) != 0) {
+        play_bound_frame(&rig, 0U);
+    }
+    trace->armed = 1;
+    mbe_setThreadRngSeed((uint32_t)VD2_TRACE_SEED);
+    play_voice_frames(&rig, c->next, 1, c->lead_damaged);
+    play_voice_frames(&rig, c->next, NEXT_VOICE_FRAMES - 1, 0);
+    g_mbe_real = 0;
+    dsd_voice_chain_set_observer_for_test(NULL, NULL);
+    assert(trace->frames == NEXT_VOICE_BLOCKS);
+    ysf_call_rig_close(&rig);
+}
+
+static int
+same_next_voice(const next_voice_trace* a, const next_voice_trace* b) {
+    for (int i = 0; i < NEXT_VOICE_BLOCKS; i++) {
+        if (a->media[i] != b->media[i] || !same_vd2_samples(a->samples[i], b->samples[i])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* A transmission sounds as it does on a fresh speech decoder, whatever was heard before it: a verified terminator or
+   header between the two is enough, and where all were lost, so is the other rate. Before, the errors of a weak
+   transmission muted the start of the one behind it (200 ms of full rate), and a damaged first frame was filled with the
+   last caller's speech. Within a transmission frames still follow on each other, V/D type 1 and 2 alike. */
+static void
+test_process_ysf_transmission_starts_a_fresh_speech_decoder(void) {
+    static const next_voice_case k_cases[] = {
+        {"full rate behind weak V/D1, bounds lost", VOICE_VD1, 1, BOUND_NONE, VOICE_FULL_RATE, 0, 1},
+        {"full rate behind weak V/D1, header", VOICE_VD1, 1, BOUND_HEADER, VOICE_FULL_RATE, 0, 1},
+        {"full rate behind clean V/D2, bounds lost", VOICE_VD2, 0, BOUND_NONE, VOICE_FULL_RATE, 0, 1},
+        {"damaged full rate behind clean V/D2, header", VOICE_VD2, 0, BOUND_HEADER, VOICE_FULL_RATE, 1, 1},
+        {"V/D2 behind weak full rate, bounds lost", VOICE_FULL_RATE, 1, BOUND_NONE, VOICE_VD2, 0, 1},
+        {"V/D1 behind weak V/D1, terminator", VOICE_VD1, 1, BOUND_TERMINATOR, VOICE_VD1, 0, 1},
+        {"V/D1 behind weak V/D1, header", VOICE_VD1, 1, BOUND_HEADER, VOICE_VD1, 0, 1},
+        {"V/D2 behind weak V/D1, header", VOICE_VD1, 1, BOUND_HEADER, VOICE_VD2, 0, 1},
+        {"V/D2 behind clean V/D2, both", VOICE_VD2, 0, BOUND_TERMINATOR | BOUND_HEADER, VOICE_VD2, 0, 1},
+        {"full rate behind weak full rate, terminator", VOICE_FULL_RATE, 1, BOUND_TERMINATOR, VOICE_FULL_RATE, 0, 1},
+        {"full rate behind weak full rate, header", VOICE_FULL_RATE, 1, BOUND_HEADER, VOICE_FULL_RATE, 0, 1},
+        {"damaged full rate behind clean, header", VOICE_FULL_RATE, 0, BOUND_HEADER, VOICE_FULL_RATE, 1, 1},
+        /* One transmission as far as the decoder can tell. */
+        {"V/D1 after damaged V/D1", VOICE_VD1, 1, BOUND_NONE, VOICE_VD1, 0, 0},
+        {"V/D2 after clean V/D1", VOICE_VD1, 0, BOUND_NONE, VOICE_VD2, 0, 0},
+        {"full rate after damaged full rate", VOICE_FULL_RATE, 1, BOUND_NONE, VOICE_FULL_RATE, 0, 0},
+    };
+    static next_voice_trace alone;
+    static next_voice_trace behind;
+    int failed = 0;
+    InitAllFecFunction();
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        const next_voice_case* c = &k_cases[i];
+        trace_next_transmission(&alone, c, 0);
+        trace_next_transmission(&behind, c, 20);
+        for (int n = 5; n < NEXT_VOICE_BLOCKS; n++) {
+            assert(alone.media[n] == (int)DSD_VOICE_MEDIA_SPEECH);
+        }
+        if (same_next_voice(&behind, &alone) != c->same) {
+            DSD_FPRINTF(stderr, "%s: %s\n", c->label, c->same ? "not as on a fresh decoder" : "decoder restarted");
+            failed++;
+        }
+        /* The damage is enough to mute what follows it on the same decoder. */
+        if (!c->same && c->first_damaged && behind.media[0] != (int)DSD_VOICE_MEDIA_CONCEALED) {
+            DSD_FPRINTF(stderr, "%s: not muted\n", c->label);
+            failed++;
+        }
+    }
+    assert(failed == 0);
+}
 #endif
 
 /* One full-rate data or V/D type 1 frame with FICH fields @p fi, @p dt and @p cm (its CRC broken when @p bad_fich),
@@ -3715,6 +3984,7 @@ main(void) {
     test_process_ysf_vd_type1_records_five_frames_to_call_wav();
     test_process_ysf_full_rate_tail_shaped_frames_are_ysf_voice();
     test_process_ysf_vd_type2_votes_leave_the_voice_as_sent();
+    test_process_ysf_transmission_starts_a_fresh_speech_decoder();
     return 0;
 #else
     test_dch_csd1_tracks_destination_and_source();

@@ -31,6 +31,7 @@
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/nxdn_channel_access.h>
+#include <dsd-neo/core/nxdn_session.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/state.h>
@@ -818,7 +819,10 @@ nxdn_handle_cac(dsd_opts* opts, dsd_state* state, const uint8_t* trellis_buf, co
     DSD_FPRINTF(stderr, "%s", KNRM);
     nxdn_update_cac_fail_state(opts, state, crc);
 
-    if (crc == 0) {
+    if (crc == 0 && convert_bits_into_output(&cac_message_buffer[2], 6) == 0x03U) {
+        /* A control channel's 0x03 answers a call's connection (TS 1-A §6.4.5); a traffic channel's is the VCALL_IV. */
+        DSD_FPRINTF(stderr, "%s VCALL_CONN_RESP%s", KYEL, KNRM);
+    } else if (crc == 0) {
         NXDN_Elements_Content_decode(opts, state, cac_message_buffer, sizeof(cac_message_buffer));
     } else {
         /* A CAC carries data call headers and blocks: the failed one may have been a header that replaced the bound
@@ -992,7 +996,11 @@ nxdn_update_sacch2_identity_state(const dsd_opts* opts, dsd_state* state, const 
     } else if (fields->sf_mes == 0x1EU) {
         // Release signaling decoded over the air: positive end evidence, distinguishable from an
         // engine retune, so the event layer can keep an audible identity-less epoch it closed.
+        if (nxdn_live_call_is_dcr(state)) {
+            nxdn_note_voice_end(state); /* another transmission's voice frame reads so when its LICH is misread */
+        }
         (void)nxdn_end_live_call(opts, state, DSD_CALL_END_TERMINATOR);
+        dsd_nxdn_session_end(state);
     }
     if (fields->sf_fb) {
         state->nxdn_payload_mi = 0;
@@ -1591,6 +1599,7 @@ nxdn_message_type(const dsd_opts* opts, dsd_state* state, uint8_t MessageType) {
     if (nxdn_message_type_resets_call(MessageType) && !state->nxdn_frame_foreign && nxdn_confirm_is_confirmed(state)) {
         (void)nxdn_end_live_call(opts, state, DSD_CALL_END_TERMINATOR);
         nxdn_alias_reset(state);
+        dsd_nxdn_session_end(state);
         state->nxdn_cipher_type = 0; // Force will reactivate it if needed during voice tx
         nxdn_cipher_class_reset(state);
         if (state->keyloader == 1) {

@@ -1606,7 +1606,9 @@ int rtl_stream_test_search_live_read_bound(uint64_t search_owner, const dsd_opts
  * of one, rtl_device_has_stream()) it reads by, for a reader that does (@p want_no_stream) or does not take
  * DSD_RTL_READ_NO_STREAM, and does (@p want_idle_bound, the decoder's hunt: issue #834) or does not take
  * DSD_RTL_READ_IDLE, and does (@p want_empty_return, the hunt's first read) or does not take DSD_RTL_READ_EMPTY. After
- * @p event_after_ms the producer calls @p event (when set), then delivers one sample when @p feed is set. */
+ * @p event_after_ms the producer calls @p event (when set), then delivers one sample when @p feed is set. The read
+ * calls @p after_wait (when set) once, on its own thread, after its first wait and before it looks again: a test
+ * stretches that wait there, as a busy host does. */
 typedef struct {
     struct rtl_device* dev;
     uint64_t search_owner;
@@ -1618,6 +1620,7 @@ typedef struct {
     void (*event)(void* ctx);
     void* event_ctx;
     int feed;
+    void (*after_wait)(void);
 } rtl_stream_test_live_read_request;
 
 /* Reports what the read returned (a sample count, -1, 0 for an idle monitor, DSD_RTL_READ_YIELD,

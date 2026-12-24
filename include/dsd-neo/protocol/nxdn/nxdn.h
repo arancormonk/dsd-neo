@@ -106,6 +106,9 @@ uint8_t nxdn_cipher_observe(dsd_state* state, uint8_t cipher, int strong);
 uint8_t nxdn_cipher_observe_keyed(dsd_state* state, uint8_t cipher, uint8_t key_id, int strong);
 void nxdn_cipher_force(dsd_state* state, uint8_t cipher);
 void nxdn_cipher_class_reset(dsd_state* state);
+/** The receiver left the carrier: drop its DES or AES session, waiting IV, cipher and classification (a clear call's
+ * too). The keys, a forced scrambler and a scrambled call's cipher stay. */
+void nxdn_cipher_leave_carrier(dsd_state* state);
 
 /**
  * @brief Forget the CRC evidence gathered for the current NXDN transmission.

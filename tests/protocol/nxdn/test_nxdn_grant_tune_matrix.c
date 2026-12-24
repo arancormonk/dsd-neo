@@ -16,6 +16,7 @@
 
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/enc_lockout.h>
+#include <dsd-neo/core/nxdn_session.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/source_alias.h>
 #include <dsd-neo/core/state.h>
@@ -653,17 +654,37 @@ nxdn_run_scch_termination_case(void) {
         .ota_target_id = termination.scch_id,
     };
     (void)dsd_call_state_observe(&g_state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+    g_state.nxdn_session.active = 1U;
+    dsd_nxdn_session_hold_iv(&g_state, 0x1122334455667788ULL);
 
     nxdn_run_case_decode(&termination);
 
     dsd_call_snapshot call;
     int rc = 0;
+    rc |= nxdn_expect(g_state.nxdn_session.active == 0U && g_state.nxdn_session.iv_waits == 0U, termination.name,
+                      "termination", "the cipher session is dropped");
     rc |= nxdn_expect(dsd_call_state_get(&g_state, 0U, &call) == 1, termination.name, "termination",
                       "canonical call exists");
     rc |= nxdn_expect(call.phase == DSD_CALL_PHASE_ENDED, termination.name, "termination", "canonical call ended");
     rc |= nxdn_expect(dsd_call_state_stub_event_sync_count(0U) == 1U, termination.name, "termination",
                       "ended slot synchronized");
     return rc;
+}
+
+/* An encrypted call in progress: a DES or AES session, the IV received for the next one, and the cipher established. */
+static void
+hold_cipher_session(uint8_t cipher) {
+    g_state.nxdn_session.active = 1U;
+    g_state.nxdn_session.position = 98;
+    dsd_nxdn_session_hold_iv(&g_state, 0x1122334455667788ULL);
+    nxdn_cipher_force(&g_state, cipher);
+}
+
+/* Whether the session and the waiting IV are there (@p kept) or both gone. */
+static int
+expect_cipher_session(const char* name, const char* step, int kept) {
+    return nxdn_expect((g_state.nxdn_session.active != 0U) == kept && (g_state.nxdn_session.iv_waits != 0U) == kept,
+                       name, step, kept ? "the cipher session is kept" : "the cipher session is dropped");
 }
 
 /* Repeater in Use / Go to Repeater 31 ends the sending in an INFO2 as in an INFO4 (TS 2-E Table 5.1-5, "ISM / OSM INFO4
@@ -690,7 +711,11 @@ nxdn_run_scch_info2_termination_returns_case(void) {
         uint8_t message[32];
         build_scch(message, &termination);
         write_bits_u32(message, 0U, info2 ? 2U : 0U, 2U);
+        hold_cipher_session(2U);
         NXDN_decode_scch(&g_opts, &g_state, message, 1);
+        rc |= expect_cipher_session(termination.name, info2 ? "info2" : "info4", 0);
+        rc |= nxdn_expect((g_state.nxdn_cipher_type == 0) == (info2 == 0), termination.name, info2 ? "info2" : "info4",
+                          "only the return to another carrier forgets the cipher");
         dsd_call_snapshot call;
         rc |= nxdn_expect(dsd_call_state_get(&g_state, 0U, &call) == 1 && call.phase == DSD_CALL_PHASE_ENDED,
                           termination.name, info2 ? "info2" : "info4", "the call ended");
@@ -1678,9 +1703,13 @@ nxdn_run_type_c_takeover_ends_left_call_case(void) {
     const unsigned int syncs = dsd_call_state_stub_event_sync_count(0U);
     at_seconds(9500.9);
     voice_live();
+    hold_cipher_session(2U);
     send_assignment(0x05U, 1200U, 17U);
     rc |= nxdn_expect(g_tune_count == 2 && g_last_tune_freq == type_c_freq(17U), name, "preempt", "preempted");
     rc |= expect_left_call_ended(name, a_epoch, 1100U, syncs);
+    rc |= expect_cipher_session(name, "preempt", 0);
+    rc |= nxdn_expect(g_state.nxdn_cipher_type == 0 && g_state.nxdn_cipher_class == 0U, name, "preempt",
+                      "the left call's cipher is not the next call's");
     at_seconds(9501.0);
     voice_live();
     send_vcall(2200U, 1200U);
@@ -1713,11 +1742,13 @@ nxdn_run_type_d_takeover_ends_left_call_case(void) {
 
     at_seconds(9602.0);
     g_state.last_vc_sync_time = dsd_decode_time() - 2; /* past the 1 s voice window */
+    hold_cipher_session(3U);
     nxdn_run_case_decode(&held);
     rc |= nxdn_expect(g_tune_count == 2 && dsd_call_state_get(&g_state, 0U, &call) == 1
                           && call.phase == DSD_CALL_PHASE_ACTIVE && call.epoch == a_epoch
                           && dsd_call_state_stub_event_sync_count(0U) == syncs,
                       name, "repeat", "an in-place repeat keeps the call on the air");
+    rc |= expect_cipher_session(name, "repeat", 1);
 
     nxdn_case other = held;
     other.scch_rep1 = 7U;
@@ -1727,6 +1758,7 @@ nxdn_run_type_d_takeover_ends_left_call_case(void) {
     nxdn_run_case_decode(&other);
     rc |= nxdn_expect(g_tune_count == 3 && g_last_tune_freq == 938512500L, name, "preempt", "preempted");
     rc |= expect_left_call_ended(name, a_epoch, 1400U, syncs);
+    rc |= expect_cipher_session(name, "preempt", 0);
     return rc;
 }
 

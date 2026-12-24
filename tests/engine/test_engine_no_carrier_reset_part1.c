@@ -2696,7 +2696,11 @@ dmr_held_case_run(dmr_held_case c, int release, char frame[4][24]) {
     if (release) {
         state->payload_algid = 0x21;
         state->dmr_so = 0x40U;
+        state->nxdn_session.active = 1U;
+        state->nxdn_session.iv_waits = 1U;
         dsd_engine_release_tuned_call_state(opts, state);
+        rc |= expect_true("a release drops the NXDN cipher session",
+                          state->nxdn_session.active == 0U && state->nxdn_session.iv_waits == 0U);
     } else {
         rc |= dmr_hop_follow_then_leave(opts, state, DMR_HOP_GRANT);
     }

@@ -17,6 +17,7 @@
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/fec/block_codes.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_trunk_sm.h>
@@ -77,8 +78,22 @@ static int g_relock_to = -1;
 static int g_hamming_corrects = 1;
 static int g_confidence_slot;
 
+/* The ends of DMR's voice that the decoder reported (dsd_mbe_end_voice()), and the last one's slot. */
+static int g_voice_ends;
+static int g_voice_end_slot = -1;
+
+void
+dsd_mbe_end_voice(dsd_state* state, int slot, dsd_voice_protocol owner) {
+    (void)state;
+    assert(owner == DSD_VOICE_PROTOCOL_DMR);
+    g_voice_ends++;
+    g_voice_end_slot = slot;
+}
+
 static void
 reset_fixture(void) {
+    g_voice_ends = 0;
+    g_voice_end_slot = -1;
     g_interrupt_at = -1;
     g_relock_to = -1;
     g_hamming_corrects = 1;
@@ -1290,6 +1305,9 @@ test_loop_slot_goes_over_a_corrected_tact(void) {
 
         assert(g_handler_calls == 1 && g_cach_calls == 1);
         assert(g_confidence_slot == slot && g_handler_slot == slot && f->state->currentslot == slot);
+        /* A TACT that names the other slot, corrected or whole, leaves both slots' voice as it is, and so does another
+           system's burst (test_voice_ends_only_where_the_slot_is_certain()). */
+        assert(g_voice_ends == 0);
         assert(strcmp(f->state->slot1light, slot ? " slot1 " : "[slot1]") == 0);
         assert(strcmp(f->state->slot2light, slot ? "[slot2]" : " slot2 ") == 0);
         assert(f->state->dmrburstL == (slot ? 0U : 7U) && f->state->dmrburstR == (slot ? 7U : 0U));
@@ -1407,6 +1425,37 @@ test_hunt_bursts_that_break_the_run(void) {
     free_data_fixture(f);
 }
 
+/* A data burst bounds its slot's voice only in the burst loop, whose order proves the slot, and only once the colour-code
+   gate took it: one the hunt read alone may carry a misread TACT, and one of another colour code is another system's. */
+static void
+test_voice_ends_only_where_the_slot_is_certain(void) {
+    enum { LOOP, HUNT, REJECTED, OTHER_SYSTEM, CASES };
+
+    data_fixture* f = new_data_fixture();
+    for (int c = 0; c < CASES; c++) {
+        for (uint8_t slot = 0; slot < 2U; slot++) {
+            DSD_MEMSET(f->opts, 0, sizeof(*f->opts));
+            prepare_state(f->state, f->payload, f->reliab);
+            reset_fixture();
+            f->state->dmr_confidence_locked = 1U;
+            /* Another system's burst on the loop's slot, which moves the lock to its colour code: its slots are its own. */
+            f->state->dmr_confidence_color_code = c == OTHER_SYSTEM ? 2U : 5U;
+            g_relock_to = c == OTHER_SYSTEM ? 5 : -1;
+            g_decoded_slot = slot;
+            if (c == REJECTED) {
+                g_confidence_result = DMR_CONFIDENCE_REJECT;
+            }
+            if (c == HUNT) {
+                dmr_data_sync(f->opts, f->state);
+            } else {
+                dmr_data_sync_loop_slot(f->opts, f->state, slot);
+            }
+            assert(g_voice_ends == (c == LOOP) && g_voice_end_slot == (c == LOOP ? slot : -1));
+        }
+    }
+    free_data_fixture(f);
+}
+
 int
 main(void) {
     test_data_sync_dispatches_burst_and_reliability();
@@ -1419,6 +1468,7 @@ main(void) {
     test_cach_dropped_when_the_dispatch_moved_the_receiver();
     test_cach_failure_resets_without_dispatch();
     test_golay_failure_resets_and_skips_live_tail();
+    test_voice_ends_only_where_the_slot_is_certain();
     test_burst_not_read_back_whole_decodes_nothing();
     test_live_second_half_reliability_and_debug_output();
     test_read_back_confidences_stay_with_their_dibits();

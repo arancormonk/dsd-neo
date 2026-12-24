@@ -31,6 +31,7 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/core/tg_hold.h>
+#include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/dsp/analog_audio.h>
 #include <dsd-neo/dsp/rate_converter.h>
 #include <dsd-neo/platform/audio.h>
@@ -1252,9 +1253,14 @@ edacs_run_eot_retry_after_reject_case(dsd_trunk_tune_result first_result, const 
     edacs_setup_eot_fixture();
     edacs_install_hooks();
 
+    g_state.mbe_voice_held[0].owner = (uint8_t)DSD_VOICE_PROTOCOL_PROVOICE;
+    g_state.mbe_voice_held[0].codec = (uint8_t)DSD_MBE_CODEC_IMBE_4400;
     eot_cc(&g_opts, &g_state);
 
     int rc = 0;
+    /* Refused or not, the transmission's speech is over. */
+    rc |= edacs_expect(g_state.mbe_voice_held[0].codec == (uint8_t)DSD_MBE_CODEC_NONE, "eot-retry", result_name,
+                       "EOT ended the ProVoice speech");
     rc |= edacs_expect(g_cc_tune_count == 1, "eot-retry", result_name, "rejected CC tune attempted once");
     rc |= edacs_expect(g_opts.trunk_is_tuned == 1, "eot-retry", result_name, "rejected CC tune preserved tuned flags");
     rc |= edacs_expect(g_state.edacs_tuned_lcn == 5, "eot-retry", result_name, "rejected CC tune preserved tuned LCN");

@@ -22,6 +22,7 @@
  * observation this transmission"; cipher 0 (clear) is a real observed value.
  */
 
+#include <dsd-neo/core/nxdn_session.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/protocol/nxdn/nxdn.h>
 #include <stdint.h>
@@ -124,4 +125,17 @@ int
 nxdn_cipher_received_enc(const dsd_state* state) {
     return nxdn_cipher_established_enc(state) && state->nxdn_cipher_rx_est != 0U
            && state->nxdn_cipher_rx_class == state->nxdn_cipher_class;
+}
+
+/* The receiver left the carrier: the session and the IV received there are gone, and what its calls said of
+ * encryption says nothing of the next carrier's. Kept, a DES or AES classification would hold back a clear call's first
+ * VCALL, and its voice would be silent for want of an IV; a clear one would hold back an encrypted call's, and its first IV
+ * would go unused. The keys, a forced scrambler and a scrambled call's cipher stay. */
+void
+nxdn_cipher_leave_carrier(dsd_state* state) {
+    dsd_nxdn_session_end(state);
+    if (state->nxdn_cipher_type != 0x01) {
+        state->nxdn_cipher_type = 0;
+        nxdn_cipher_class_reset(state);
+    }
 }

@@ -7,6 +7,7 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/channel_mode.h>
 #include <dsd-neo/core/events.h>
+#include <dsd-neo/core/nxdn_session.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/p25_patch.h>
 #include <dsd-neo/core/receive.h>
@@ -476,6 +477,7 @@ dsd_engine_release_tuned_call_state(dsd_opts* opts, dsd_state* state) {
     state->payload_miR = 0;
     state->payload_miP = 0;
     state->payload_miN = 0;
+    dsd_nxdn_session_end(state);
     state->nxdn_payload_mi = 0;
     state->nxdn_iv_on_air = 0U;
     state->p25_vc_freq[0] = 0;

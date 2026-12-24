@@ -73,6 +73,19 @@ typedef struct {
  * the two frames looked back over at that rate several times over. kind 0 marks an empty slot. */
 #define DSD_SYNC_HIT_HISTORY_LEN 64
 
+/* The encryption session of live NXDN DES and AES voice (<dsd-neo/core/nxdn_session.h>, which alone writes it): the key
+ * stream of its 32 voice words, packed, and the IV received for the next one. */
+typedef struct {
+    unsigned long long iv; /* the received IV that waits (iv_waits); all zero bits is one too */
+    int position;          /* the next word's first bit in the stream */
+    uint8_t iv_waits;      /* 1: iv keys the session that starts with the next superframe */
+    uint8_t active;        /* 1: stream is the session in progress */
+    uint8_t stream[196];
+    uint8_t frame_read;    /* 1: a frame was read, at frame_symbol of the symbol clock's epoch frame_epoch */
+    uint32_t frame_symbol; /* where the last frame read began (dsd_state::symbolcnt) */
+    uint32_t frame_epoch;  /* dsd_state::symbol_clock_epoch then */
+} dsd_nxdn_cipher_session;
+
 typedef struct {
     uint32_t symbolcnt[DSD_SYNC_HIT_HISTORY_LEN];
     uint8_t kind[DSD_SYNC_HIT_HISTORY_LEN];
@@ -1112,6 +1125,13 @@ typedef struct {
     uint64_t transmission;
     int protocol_family; /* dsd_call_state_protocol_family() of the last frame; 0 before the first. */
 } dsd_voice_hpf_state;
+
+/* Whose voice, in which codec, a slot's speech decoder (cur_mp, prev_mp and prev_mp_enhanced, slot 2 their second set)
+   holds; both 0 when it is fresh. See dsd_mbe_begin_voice(). */
+typedef struct {
+    uint8_t owner; /* dsd_voice_protocol */
+    uint8_t codec; /* dsd_mbe_codec */
+} dsd_mbe_voice_held;
 
 //end new filters
 
@@ -2770,6 +2790,8 @@ struct dsd_state {
     LPFilter RCFilterR;
     /* The digital voice high-pass per slot (0 left, 1 right); see dsd_voice_hpf_state. */
     dsd_voice_hpf_state voice_hpf[2];
+    /* What each slot's speech decoder holds; see dsd_mbe_voice_held. */
+    dsd_mbe_voice_held mbe_voice_held[2];
 
     int dpmr_color_code;
 
@@ -2819,6 +2841,9 @@ struct dsd_state {
     uint8_t ks_octetR[129 * 18];         //arbitary size, but large enough for the largest packed PDUs
     uint8_t ks_bitstreamL[128 * 18 * 8]; //arbitary size, but large enough for the largest PDUs
     uint8_t ks_bitstreamR[129 * 18 * 8]; //arbitary size, but large enough for the largest PDUs
+    /* NXDN's own, which no other protocol's key stream or reset touches. Key material: outside every range a UI
+       snapshot copies, and in no trunk-scan target's snapshot. */
+    dsd_nxdn_cipher_session nxdn_session;
     int octet_counter;
 
     //AES Specific Variables
@@ -2826,8 +2851,6 @@ struct dsd_state {
     uint8_t aes_iv[16];
     uint8_t aes_ivR[16];
 
-    //NXDN DES and AES, signal new VCALL_IV and new IV
-    uint8_t nxdn_new_iv; //1 when a new IV comes in, else 0
     /* NXDN's working register, its own (P25 Phase 2 and DMR keep slot 2's MI in payload_miN, which NXDN once shared):
        the Scramble LFSR (dPMR's too), loaded from the key and run on, or the DES/AES IV a VCALL_IV carried. No other
        protocol reads or writes it, so a key-derived value here never reaches another protocol's metadata. */
@@ -3473,6 +3496,8 @@ struct dsd_state {
      * control channel, dsd_nxdn_control_heard_is_foreign()): they are decoded for the log only, and their checks stamp
      * dsd_nxdn_site_record::foreign_control_m instead of confirming the transmission. */
     uint8_t nxdn_frame_foreign;
+    /* A checked message of the frame being decoded ended its voice transmission (nxdn_note_voice_end()). */
+    uint8_t nxdn_frame_ends_voice;
     /* 1 while the RTCH2 frame being decoded reads the Type-D (IDAS) address layout, as nxdn_frame() classified it
      * before any of its channels acted: its LICH is a value only Type-D has, its own SCCH passed its check, or the
      * carrier's Type-D evidence is fresh (issue #903). Set only while that frame's channels decode, as
