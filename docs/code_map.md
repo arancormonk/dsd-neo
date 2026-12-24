@@ -4344,7 +4344,10 @@ suite runs under this compiler.
   copy range. History rows, `-L` and the position feed do not read it. Decided limits: a position nobody checked the
   sender of, on a call that names a radio (a roaming one named by its home alone included), is in the log and history
   but not on the live line; an anonymous one goes when the call gains a talker; a call reacquired after a fade is a new
-  epoch and starts with none. Tests: `P25_P1_HARRIS_GPS`, `P25_P2_HARRIS_GPS`, `APP_CONTROL_SNAPSHOT_EVENT_HISTORY`,
+  epoch and starts with none. With trunking off, a MAC_PTT with no destination opens no call: one from a special address
+  leaves the open call's talker and position, and after one from another radio on a call that names no talker an
+  anonymous report still shows. Under `-F`, an address a failed CRC put on a roaming radio's call keeps that radio's
+  home and alias when a checked message repeats it. Tests: `P25_P1_HARRIS_GPS`, `P25_P2_HARRIS_GPS`, `APP_CONTROL_SNAPSHOT_EVENT_HISTORY`,
   `UI_NCURSES_PRINTER_HELPERS`, `P25_P1_HDU_HELPERS`.
 - Invariant (Motorola talker alias reassembly, `src/core/util/dsd_alias.c`, `<dsd-neo/core/embedded_alias.h>`): the
   MFID 0x90 alias (Phase 1 LCW 0x15/0x17, Phase 2 MAC 0x91/0x95) assembles in `dsd_state::p25_apx_alias_rx[slot]`

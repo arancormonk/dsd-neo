@@ -2052,6 +2052,9 @@ test_live_position_targetless_ptt(void) {
             const uint64_t epoch = slot0_epoch(f.st);
             send_gps(&f, 0);
             expect_live(&f, "targetless ptt: before", 1);
+            dsd_position_fix fix;
+            DSD_MEMSET(&fix, 0, sizeof fix);
+            expect_true("targetless ptt: the first report is in the feed", feed_next(&f, &fix) && !feed_next(&f, &fix));
             if (c == FAILED_CRC) {
                 uint8_t mac[18] = {0x20};
                 mac[14] = (uint8_t)(SRC_B >> 8);
@@ -2067,11 +2070,9 @@ test_live_position_targetless_ptt(void) {
                         slot0_epoch(f.st) == epoch && slot0_call_names(target, SRC_A, f.st));
             expect_live(&f, tag, c != OTHER);
             send_gps(&f, 0);
-            dsd_position_fix fix;
             DSD_MEMSET(&fix, 0, sizeof fix);
-            while (feed_next(&f, &fix)) {}
             DSD_SNPRINTF(tag, sizeof tag, "%s targetless ptt: the next report's sender", tags[c]);
-            expect_true(tag, fix.source_id == (c == OTHER ? 0U : SRC_A));
+            expect_true(tag, feed_next(&f, &fix) && fix.sats == f.sats && fix.source_id == (c == OTHER ? 0U : SRC_A));
             DSD_SNPRINTF(tag, sizeof tag, "%s targetless ptt: the next report", tags[c]);
             expect_live(&f, tag, c != OTHER);
             fixture_close(&f);
