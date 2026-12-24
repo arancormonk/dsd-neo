@@ -33794,6 +33794,7 @@ if(
         PRIVATE
             ${PROJECT_SOURCE_DIR}/include
             ${PROJECT_SOURCE_DIR}/src/app_control
+            ${PROJECT_SOURCE_DIR}/src/dsp
             ${PROJECT_SOURCE_DIR}/src/engine
     )
     target_link_libraries(
@@ -33814,9 +33815,14 @@ if(
             "LINKER:--wrap=rtl_stream_destroy"
             "LINKER:--wrap=rtl_stream_airspy_controls"
             "LINKER:--wrap=rtl_stream_airspy_info"
+            "LINKER:--wrap=rtl_stream_get_last_applied_freq"
             "LINKER:--wrap=rtl_stream_output_rate"
+            "LINKER:--wrap=rtl_stream_get_cqpsk_status"
+            "LINKER:--wrap=rtl_stream_get_symbol_profile_full"
             "LINKER:--wrap=rtl_stream_get_request_rate_hz"
             "LINKER:--wrap=rtl_stream_tune_outstanding"
+            "LINKER:--wrap=rtl_stream_receive_request_outcome"
+            "LINKER:--wrap=dsd_symbol_note_timing_rate"
     )
     add_test(
         NAME UI_CONFIG_LIVE_RADIO

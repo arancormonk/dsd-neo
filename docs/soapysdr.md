@@ -258,7 +258,7 @@ Optional Soapy-specific keys:
   24, 48 or 72 kHz.`
 
 The device reads these settings when it opens. A config loaded while it runs that changes one restarts it on the new
-settings, once for all of them, at the frequency and DSP bandwidth DSD-neo has it on; a config that repeats the running
+settings, once for all of them, at the frequency and DSP bandwidth it runs; a config that repeats the running
 ones restarts nothing. That takes a `source = "soapy"` with the running `soapy_args`: another value, or none on a device
 opened with some, opens the device it names instead.
 

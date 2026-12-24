@@ -23,6 +23,13 @@ Notes:
 - Under `--trunk-scan` the listener stays closed, with a startup warning: the trunk-scan coordinator owns the tuner
   and refuses manual tuning, and a datagram would retune the receiver under the parked target. Plain `-T` trunking and
   `-Y` scanning still accept UDP retunes.
+- A restart of the receiver (a new gain, DSP bandwidth, dongle or `digital_resample`) opens on the frequency the last UDP
+  retune put it on, as another channel: a call followed on the one it left ends. Not while a rigctl peer holds the tuning
+  (`-U`), while a `-Y` scan runs, which goes back to its row, during a tune of DSD-neo's own, or when an input is chosen,
+  and a
+  config whose `[input]` opens another input than the running one, or an Airspy's with an `rtl_freq`, opens on its own
+  frequency; one that repeats the input as it was opened names no new one. A
+  retune made while a config loads, or still in flight when the receiver stops, may be lost: send it again.
 - There is no authentication. Do not bind to `0.0.0.0` or a LAN address unless the host firewall and network are
   trusted.
 

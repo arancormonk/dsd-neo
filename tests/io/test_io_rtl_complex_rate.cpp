@@ -441,6 +441,67 @@ expect_profile_rotation(int airspy, int mode) {
     return rc;
 }
 
+void
+p25_both_phases(dsd_opts* o) {
+    o->frame_p25p1 = 1;
+    o->frame_p25p2 = 1;
+    o->mod_c4fm = 1;
+}
+
+/* Issue #1072: a stream a restart opens on a P25 Phase 2 call runs, from its first block, what one opened on the options'
+   default comes to run on a live request for that profile: 6000 sym/s on the CQPSK chain with its filter, the TED of the
+   complex rate, no override, and symbols at that rate under any digital_resample. */
+int
+expect_open_on_p25p2(int airspy, int bw_hz, int mode) {
+    const std::unique_ptr<dsd_opts> opts = std::make_unique<dsd_opts>();
+    p25_both_phases(opts.get());
+    opts->digital_resample_mode = mode;
+    const int backend = airspy ? DSD_RATE_PLAN_BACKEND_AIRSPY : DSD_RATE_PLAN_BACKEND_RTL_USB;
+    const uint32_t device_hz = airspy ? 2500000U : 0U;
+    char label[192];
+    DSD_SNPRINTF(label, sizeof label, "%s %d Hz mode %d opened on a Phase 2 call", airspy ? "Airspy" : "RTL-SDR", bw_hz,
+                 mode);
+    rtl_stream_test_profile_step_result r{};
+    int rc = expect_eq(label, rtl_stream_test_live_open_on_p25p2(opts.get(), backend, bw_hz, device_hz, &r), 0);
+    const profile_expect want = {open_ted_sps(bw_hz, 6000), 0, DSD_DEMOD_OUTPUT_SYMBOL_CQPSK, bw_hz};
+    rc |= expect_step(label, r, want, bw_hz);
+    rc |= expect_eq(label, r.symbol_rate_hz, 6000);
+
+    const rtl_stream_test_profile_step step = {1, 6000, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, open_ted_sps(bw_hz, 6000),
+                                               0, 0};
+    rtl_stream_test_live_chain_result open{};
+    rtl_stream_test_profile_step_result asked{};
+    rc |= expect_eq(
+        label, rtl_stream_test_live_chain_profile_steps(opts.get(), backend, bw_hz, device_hz, &step, 1, &open, &asked),
+        0);
+    rc |= expect_eq(label, r.channel_profile, asked.channel_profile);
+    rc |= expect_eq(label, r.output_kind, asked.output_kind);
+    rc |= expect_eq(label, r.ted_sps, asked.ted_sps);
+    return rc;
+}
+
+/* Each policy at a 24 and a 48 kHz bandwidth. The open through the stream's own start, and a profile asked for after it,
+   are IO_RTL_ANALOG_OPEN's. An analog monitor has no symbol clock and stays what it is. */
+int
+test_open_on_p25p2(void) {
+    int rc = 0;
+    static const int kBandwidths[] = {24000, 48000};
+    static const int kModes[] = {DSD_DIGITAL_RESAMPLE_OFF, DSD_DIGITAL_RESAMPLE_ON, DSD_DIGITAL_RESAMPLE_AUTO};
+    for (const int bw : kBandwidths) {
+        for (const int mode : kModes) {
+            rc |= expect_open_on_p25p2(1, bw, mode);
+            rc |= expect_open_on_p25p2(0, bw, mode);
+        }
+    }
+    const std::unique_ptr<dsd_opts> opts = std::make_unique<dsd_opts>();
+    nfm(opts.get());
+    rtl_stream_test_profile_step_result r{};
+    rc |= expect_eq("analog monitor: opens",
+                    rtl_stream_test_live_open_on_p25p2(opts.get(), DSD_RATE_PLAN_BACKEND_RTL_USB, 48000, 0U, &r), 0);
+    rc |= expect_eq("analog monitor: stays the monitor", r.output_kind, DSD_DEMOD_OUTPUT_AUDIO_MONITOR);
+    return rc;
+}
+
 /* A P25 control channel at a 24 kHz Airspy DSP bandwidth: the voice channel's retune carries a Phase 2 TED override
    (6000 sym/s, 4 samples per symbol), which stands; the control channel's snapshot restore, after the voice tune or
    after it failed, republishes the CQPSK profile with the TED the snapshot saved before (10, from a 48 kHz session),
@@ -570,6 +631,7 @@ main(void) {
     int rc = test_post_chain();
     rc |= test_resample_matrix();
     rc |= test_profile_timing();
+    rc |= test_open_on_p25p2();
     if (rc == 0) {
         std::printf("IO_RTL_COMPLEX_RATE: OK\n");
     }

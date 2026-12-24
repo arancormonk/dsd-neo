@@ -1521,6 +1521,24 @@ rtl_demod_open_channel_profile(int landing_cqpsk, int requested_cqpsk, int chann
     return channel_profile;
 }
 
+int
+rtl_demod_open_on_p25p2(struct demod_state* demod) {
+    if (!demod || demod->output_kind == DSD_DEMOD_OUTPUT_AUDIO_MONITOR) {
+        return 0;
+    }
+    demod->cqpsk_enable = 1;
+    demod->ted_enabled = 1;
+    demod->mode_demod = &::qpsk_differential_demod;
+    demod->cqpsk_diff_prev_r = 1.0f;
+    demod->cqpsk_diff_prev_j = 0.0f;
+    demod->output_kind = DSD_DEMOD_OUTPUT_SYMBOL_CQPSK;
+    demod->symbol_rate_hz = 6000;
+    demod->symbol_levels = 4;
+    demod->channel_lpf_profile = rtl_demod_cqpsk_channel_profile(demod->symbol_rate_hz);
+    fsk_modem_apply_config(demod);
+    return 1;
+}
+
 void
 rtl_demod_enter_digital_family(struct demod_state* demod, struct output_state* output, int channel_profile,
                                int cqpsk_enable, int symbol_rate_hz, int rtl_dsp_bw_hz) {

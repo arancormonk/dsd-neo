@@ -1139,6 +1139,13 @@ int rtl_stream_test_live_chain_profile_steps(const dsd_opts* opts, int backend, 
                                              rtl_stream_test_live_chain_result* open_out,
                                              rtl_stream_test_profile_step_result* out);
 
+/* rtl_stream_test_live_rate_chain()'s open for @p opts by a restart during a P25 Phase 2 call
+ * (rtl_stream_start_gate::p25p2, issue #1072), in a stream open's order: what it published for the first block in @p out.
+ * The stream's own state comes back afterwards. Returns -1 for bad arguments or with a stream or device open, -2 when the
+ * open failed. */
+int rtl_stream_test_live_open_on_p25p2(const dsd_opts* opts, int backend, int dsp_bw_hz, uint32_t device_rate_hz,
+                                       rtl_stream_test_profile_step_result* out);
+
 typedef struct {
     int passes;       /* demod_state::downsample_passes */
     int forced;       /* capture_rate_device_forced */

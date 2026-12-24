@@ -11,13 +11,16 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/engine/frame_processing.h>
 #include <dsd-neo/engine/manual_tune.h>
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/io/rtl_stream_fwd.h>
 #include <dsd-neo/platform/env.h>
+#include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_mode.h>
+#include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <math.h>
@@ -28,6 +31,7 @@
 #include "commands_internal.h"
 #include "dsd-neo/app_control/commands.h"
 #include "dsd-neo/app_control/frontend_runtime.h"
+#include "frame_sync_internal.h"
 #include "manual_tune_pending.h"
 
 enum { POLICY_AUTO = 0, POLICY_ON = 1, POLICY_OFF = 2 };
@@ -54,6 +58,7 @@ typedef struct {
     char auto_ppm_env[8];
     int frame_dmr;
     int frame_nxdn48;
+    int p25p2; /* the start's, not the create's */
 } open_record;
 
 static open_record g_opens[MAX_OPENS];
@@ -62,8 +67,18 @@ static int g_fail_starts;
 /* The receiver has a tune it has not answered. */
 static int g_tune_outstanding;
 static int g_stream_token[2];
-/* The rate the receiver delivers. */
-static const unsigned int k_output_rate_hz = 48000U;
+/* The receiver as it runs: where its controller last tuned (0: not known), the rate its output delivers, the rate the
+   next open delivers (0: the same), and the chain it was last asked for. */
+static uint32_t g_applied_hz;
+static unsigned int g_output_rate_hz;
+static unsigned int g_next_output_rate_hz;
+static int g_cqpsk;
+/* The symbol rate and levels it publishes, and what an open on the options' default runs. */
+static int g_published[2];
+static int g_request_pending;
+static const int k_default_open[2] = {4800, 4};
+/* The rate the symbol reader takes the decoder's timing to be at: at any other output rate it rescales it. */
+static int g_reader_rate_hz;
 
 // GNU ld --wrap entry points must keep the reserved __wrap_* symbol name.
 // NOLINTBEGIN(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,misc-use-internal-linkage)
@@ -73,13 +88,25 @@ int __wrap_rtl_stream_stop(RtlSdrContext* ctx);
 int __wrap_rtl_stream_destroy(RtlSdrContext* ctx);
 int __wrap_rtl_stream_airspy_controls(const dsd_airspy_config* config);
 int __wrap_rtl_stream_airspy_info(dsd_airspy_info* info);
+int __wrap_rtl_stream_get_last_applied_freq(uint32_t* out_freq_hz);
 uint32_t __wrap_rtl_stream_output_rate(const RtlSdrContext* ctx);
+int __wrap_rtl_stream_get_cqpsk_status(int* out_cqpsk_enable, int* out_timing_active);
+int __wrap_rtl_stream_get_symbol_profile_full(int* out_symbol_rate_hz, int* out_levels, int* out_channel_profile);
 int __wrap_rtl_stream_get_request_rate_hz(void);
 int __wrap_rtl_stream_tune_outstanding(void);
+int __wrap_rtl_stream_receive_request_outcome(uint32_t seq);
+void __real_dsd_symbol_note_timing_rate(int rate_hz);
+void __wrap_dsd_symbol_note_timing_rate(int rate_hz);
 
 int
 __wrap_rtl_stream_tune_outstanding(void) {
     return g_tune_outstanding;
+}
+
+void
+__wrap_dsd_symbol_note_timing_rate(int rate_hz) {
+    g_reader_rate_hz = rate_hz;
+    __real_dsd_symbol_note_timing_rate(rate_hz);
 }
 
 int
@@ -113,22 +140,73 @@ __wrap_rtl_stream_create(dsd_opts* opts, RtlSdrContext** out_ctx) {
 int
 __wrap_rtl_stream_start_gated(RtlSdrContext* ctx, const rtl_stream_start_gate* start_gate) {
     (void)ctx;
-    (void)start_gate;
+    if (start_gate && g_creates >= 1 && g_creates <= MAX_OPENS) {
+        g_opens[g_creates - 1].p25p2 = start_gate->p25p2;
+    }
     if (g_fail_starts > 0) {
         --g_fail_starts;
         return -1;
+    }
+    if (g_next_output_rate_hz != 0U) {
+        g_output_rate_hz = g_next_output_rate_hz;
+    }
+    DSD_MEMCPY(g_published, k_default_open, sizeof g_published);
+    g_cqpsk = 0;
+    if (start_gate && start_gate->p25p2) {
+        g_cqpsk = 1;
+        g_published[0] = 6000;
     }
     return 0;
 }
 
 int
+__wrap_rtl_stream_get_cqpsk_status(int* out_cqpsk_enable, int* out_timing_active) {
+    if (out_cqpsk_enable) {
+        *out_cqpsk_enable = g_cqpsk;
+    }
+    if (out_timing_active) {
+        *out_timing_active = g_cqpsk;
+    }
+    return 0;
+}
+
+int
+__wrap_rtl_stream_get_symbol_profile_full(int* out_symbol_rate_hz, int* out_levels, int* out_channel_profile) {
+    if (out_symbol_rate_hz) {
+        *out_symbol_rate_hz = g_published[0];
+    }
+    if (out_levels) {
+        *out_levels = g_published[1];
+    }
+    if (out_channel_profile) {
+        *out_channel_profile = g_cqpsk ? RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK : RTL_STREAM_CHANNEL_PROFILE_12K5;
+    }
+    return 0;
+}
+
+int
+__wrap_rtl_stream_receive_request_outcome(uint32_t seq) {
+    (void)seq;
+    return g_request_pending ? RTL_STREAM_RX_REQUEST_PENDING : RTL_STREAM_RX_REQUEST_SETTLED;
+}
+
+int
 __wrap_rtl_stream_get_request_rate_hz(void) {
-    return (int)k_output_rate_hz;
+    return (int)g_output_rate_hz;
+}
+
+int
+__wrap_rtl_stream_get_last_applied_freq(uint32_t* out_freq_hz) {
+    if (g_applied_hz == 0U) {
+        return -1;
+    }
+    *out_freq_hz = g_applied_hz;
+    return 0;
 }
 
 uint32_t
 __wrap_rtl_stream_output_rate(const RtlSdrContext* ctx) {
-    return ctx ? k_output_rate_hz : 0U;
+    return ctx ? g_output_rate_hz : 0U;
 }
 
 int
@@ -224,6 +302,12 @@ session_on(const char* dev) {
     g_opts->iq_capture_requested = 1;
     g_state->rtl_ctx = (RtlSdrContext*)(void*)g_stream_token;
     g_opts->rtl_dev_index = 0;
+    g_applied_hz = 0U;
+    g_output_rate_hz = 48000U;
+    g_reader_rate_hz = 48000;
+    g_next_output_rate_hz = 0U;
+    g_cqpsk = 0;
+    DSD_MEMCPY(g_published, k_default_open, sizeof g_published);
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
     /* Hidden: a variable the caller of the test exported is not part of a case. */
     (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM", NULL);
@@ -271,6 +355,25 @@ apply(void) {
                         DSD_APP_COMMAND_SUBMIT_QUEUED);
     rc |= expect_int("drained", dsd_app_drain_cmds(g_opts, g_state), 1);
     return rc;
+}
+
+static unsigned int
+hook_output_rate_hz(void) {
+    return g_output_rate_hz;
+}
+
+/* What frame sync does before it reads the next symbol: take the enabled profile whose timing the decoder's samples per
+   symbol match at the rate the stream delivers (frame_sync_ensure_enabled_sps_profile()). */
+static int
+expect_next_hunt_entry_keeps(int index) {
+    static dsd_rtl_stream_metrics_hooks hooks;
+    DSD_MEMSET(&hooks, 0, sizeof hooks);
+    hooks.output_rate_hz = hook_output_rate_hz;
+    dsd_rtl_stream_metrics_hooks_set(&hooks);
+    frame_sync_ensure_enabled_sps_profile(g_opts, g_state);
+    DSD_MEMSET(&hooks, 0, sizeof hooks);
+    dsd_rtl_stream_metrics_hooks_set(&hooks);
+    return expect_int("the profile frame sync goes on with", g_state->sps_hunt_idx, index);
 }
 
 static int
@@ -739,6 +842,7 @@ test_tune_in_progress_refuses_every_reopen(void) {
     DSD_SNPRINTF(g_label, sizeof g_label, "%s", "the applied channel during a manual tune");
     session_on(k_rtl);
     g_opts->rtlsdr_center_freq = 852000000U;
+    g_applied_hz = 850100000U;
     dsd_engine_manual_tune_note_pending(g_state, DSD_MANUAL_TUNE_ENTRY, 79U, 852000000U, 850100000U, -1, 0U, 0U);
     config_own_source(k_rtl);
     config_key("rtl_freq", "850100000");
@@ -777,18 +881,329 @@ test_policy_and_mode_restart_together(void) {
     return rc;
 }
 
+static int
+post_empty(int id) {
+    g_state->ui_msg[0] = '\0';
+    int rc = expect_int("queued", dsd_app_command_submit(id, NULL, 0U), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("drained", dsd_app_drain_cmds(g_opts, g_state), 1);
+    return rc;
+}
+
+static int
+post_i32(int id, int32_t value) {
+    g_state->ui_msg[0] = '\0';
+    int rc = expect_int("queued", dsd_app_command_submit(id, &value, sizeof value), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("drained", dsd_app_drain_cmds(g_opts, g_state), 1);
+    return rc;
+}
+
+/* A trunking P25 Phase 1 and 2 session following a Phase 2 call: the grant put the decoder and the receiver on
+   6000 sym/s and the CQPSK chain, which no option names. */
+static int
+session_on_phase2_call(const char* dev) {
+    session_on(dev);
+    const int rc =
+        expect_int("P25 session",
+                   dsd_apply_decode_mode_preset(DSDCFG_MODE_TDMA, DSD_DECODE_PRESET_PROFILE_CLI, g_opts, g_state), 0);
+    g_state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_6000_4;
+    g_state->rf_mod = 1;
+    g_cqpsk = 1;
+    dsd_state_set_symbol_timing(g_state, 8, 3, 6000);
+    g_published[0] = 6000;
+    g_published[1] = 4;
+    g_opts->trunk_enable = 1;
+    g_opts->trunk_is_tuned = 1;
+    g_state->p25_vc_freq[0] = 851012500;
+    g_state->trunk_vc_freq[0] = 851012500;
+    p25_sm_get_ctx()->state = P25_SM_TUNED;
+    p25_sm_get_ctx()->vc_freq_hz = 851012500;
+    p25_sm_get_ctx()->vc_is_tdma = 1;
+    return rc;
+}
+
+static int
+expect_phase2_open(int open) {
+    return expect_int("opened on the Phase 2 call", g_opens[open].p25p2, 1);
+}
+
+static int
+expect_default_open(int open) {
+    int rc = expect_int("a start was made", g_creates > open, 1);
+    rc |= expect_int("opened on the options' default", g_opens[open].p25p2, 0);
+    return rc;
+}
+
+/* D6: a restart during a Phase 2 call goes on with it, whatever restarts the receiver; a config that changes the mode
+   opens on the new mode's own, and when that start fails the input that ran comes back on the call. */
+static int
+test_restart_keeps_a_phase2_call(void) {
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "policy during a Phase 2 call");
+    int rc = session_on_phase2_call(k_rtl);
+    config_input();
+    config_key("digital_resample", "off");
+    rc |= apply();
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_phase2_open(0);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "gain command during a Phase 2 call");
+    rc |= session_on_phase2_call(k_rtl);
+    rc |= post_i32(DSD_APP_CMD_RTL_SET_GAIN, 30);
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_phase2_open(0);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "failed policy during a Phase 2 call");
+    rc |= session_on_phase2_call(k_rtl);
+    config_input();
+    config_key("digital_resample", "off");
+    g_fail_starts = 1;
+    rc |= apply();
+    rc |= expect_int("opens", g_creates, 2);
+    rc |= expect_phase2_open(0);
+    rc |= expect_phase2_open(1);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "policy and mode during a Phase 2 call, failing");
+    rc |= session_on_phase2_call(k_rtl);
+    config_input();
+    config_key("digital_resample", "off");
+    (void)dsd_user_config_apply_section(&g_cfg, "mode");
+    (void)dsd_user_config_apply_key(&g_cfg, "mode", "decode", "dmr");
+    g_fail_starts = 1;
+    rc |= apply();
+    rc |= expect_int("opens", g_creates, 2);
+    rc |= expect_default_open(0);
+    rc |= expect_phase2_open(1);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "another device");
+    rc |= session_on_phase2_call(k_rtl);
+    config_own_source(k_soapy);
+    config_key("rtl_freq", "851012500");
+    rc |= apply();
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_default_open(0);
+    return rc;
+}
+
+/* The call belongs to the receiver, channel and mode it ran on, and to no other start: another dongle, a replay that
+   starts over, or a mode a command switched to. A start that puts the input that ran back is on it again. */
+static int
+test_phase2_call_stays_where_it_ran(void) {
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "RTL_SET_DEV to another dongle");
+    int rc = session_on_phase2_call(k_rtl);
+    rc |= post_i32(DSD_APP_CMD_RTL_SET_DEV, 1);
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_default_open(0);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "RTL_SET_DEV to another dongle that does not start");
+    rc |= session_on_phase2_call(k_rtl);
+    g_fail_starts = 1;
+    rc |= post_i32(DSD_APP_CMD_RTL_SET_DEV, 1);
+    rc |= expect_int("opens", g_creates, 2);
+    rc |= expect_default_open(0);
+    rc |= expect_phase2_open(1);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a config that names another dongle");
+    rc |= session_on_phase2_call(k_rtl);
+    config_own_source(k_rtl);
+    config_key("rtl_device", "1");
+    rc |= apply();
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_default_open(0);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a config that names another frequency, which does not start");
+    rc |= session_on_phase2_call(k_rtl);
+    config_own_source(k_rtl);
+    config_key("rtl_freq", "852012500");
+    g_fail_starts = 1;
+    rc |= apply();
+    rc |= expect_int("opens", g_creates, 2);
+    rc |= expect_int("the frequency it names", (long)g_opens[0].freq_hz, 852012500L);
+    rc |= expect_default_open(0);
+    rc |= expect_phase2_open(1);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a config that writes the same dongle another way");
+    rc |= session_on_phase2_call("rtl::851012500:22:0:48:0:2");
+    config_own_source(k_rtl);
+    config_key("digital_resample", "off");
+    rc |= apply();
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_phase2_open(0);
+
+    /* The preset a config restates resets the decoder's modulation and timing: the call goes on where it was. */
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a config that restates the mode");
+    rc |= session_on_phase2_call(k_rtl);
+    config_input();
+    config_key("digital_resample", "off");
+    (void)dsd_user_config_apply_section(&g_cfg, "mode");
+    (void)dsd_user_config_apply_key(&g_cfg, "mode", "decode", "tdma");
+    rc |= apply();
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_phase2_open(0);
+    rc |= expect_int("the decoder's modulation", g_state->rf_mod, 1);
+    rc |= expect_int("samples per symbol", g_state->samplesPerSymbol, 8);
+
+    return rc;
+}
+
+/* The same for a replay and a raw I/Q stream, and for the radio rows of the input menu. */
+static int
+test_phase2_call_stays_where_it_ran_on_other_inputs(void) {
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "an I/Q replay started over");
+    int rc = session_on_phase2_call("iqreplay:/nowhere/call.json");
+    g_opts->iq_capture_requested = 0;
+    rc |= post_empty(DSD_APP_CMD_RTL_RESTART);
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_default_open(0);
+
+    /* The mode is staged before the stream reconnects at the new mode's rate. */
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "an I/Q stream switched to TETRA");
+    rc |= session_on_phase2_call("iqtcp:127.0.0.1:1234:240000:cs16");
+    g_opts->iq_capture_requested = 0;
+    g_next_output_rate_hz = 72000U;
+    rc |= post_i32(DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_TETRA);
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_default_open(0);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "an I/Q stream whose switch to TETRA fails");
+    rc |= session_on_phase2_call("iqtcp:127.0.0.1:1234:240000:cs16:851012500");
+    g_opts->trunk_enable = 0; /* a stream DSD-neo cannot tune follows no grant */
+    g_opts->trunk_is_tuned = 0;
+    p25_sm_get_ctx()->state = P25_SM_IDLE;
+    g_opts->iq_capture_requested = 0;
+    g_fail_starts = 1;
+    rc |= post_i32(DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_TETRA);
+    rc |= expect_int("opens", g_creates, 2);
+    rc |= expect_default_open(0);
+    rc |= expect_default_open(1);
+
+    /* Choosing an input is a switch, which lets go of the call: nothing is carried over it, a start that puts the input
+       that ran back included. */
+    static const struct {
+        int cmd;
+        int fails;
+    } k_rows[] = {{DSD_APP_CMD_RTL_ENABLE_INPUT, 0}, {DSD_APP_CMD_AIRSPY_ENABLE_INPUT, 1}};
+
+    for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
+        DSD_SNPRINTF(g_label, sizeof g_label, "%s", i == 0 ? "the RTL-SDR row, chosen again" : "a failed Airspy row");
+        rc |= session_on_phase2_call(k_rtl);
+        if (i == 1) {
+            g_applied_hz = 852500000U; /* the first one's call is on the receiver's frequency, to be kept or not */
+        }
+        g_fail_starts = k_rows[i].fails;
+        rc |= post_empty(k_rows[i].cmd);
+        rc |= expect_int("opens", g_creates, 1 + k_rows[i].fails);
+        rc |= expect_default_open(k_rows[i].fails);
+        rc |= expect_int("DSD-neo's frequency", (long)g_opens[k_rows[i].fails].freq_hz, 851012500L);
+        rc |= expect_str("the device that ran", g_opens[k_rows[i].fails].dev, k_rtl);
+    }
+    return rc;
+}
+
+/* What is no settled Phase 2 call opens on the options' default: each case is one but for what it changes. */
+static int
+test_restart_keeps_nothing_else(void) {
+    static const struct {
+        const char* name;
+        int pending;
+        int decoder;
+        int rf_mod;
+        int symbol_rate_hz;
+        int levels;
+        int cqpsk;
+        int p25p2_on;
+        int followed;
+        int tdma;
+        int kept;
+    } k_cases[] = {
+        {"the call", 0, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 1, 6000, 4, 1, 1, 1, 1, 1},
+        {"a receive request waiting", 1, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 1, 6000, 4, 1, 1, 1, 1, 0},
+        {"the decoder on another profile", 0, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 1, 6000, 4, 1, 1, 1, 1, 0},
+        {"the decoder on another modulation", 0, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 0, 6000, 4, 1, 1, 1, 1, 0},
+        {"the receiver on another symbol rate", 0, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 1, 4800, 4, 1, 1, 1, 1, 0},
+        {"the receiver on two levels", 0, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 1, 6000, 2, 1, 1, 1, 1, 0},
+        {"the receiver on the discriminator", 0, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 1, 6000, 4, 0, 1, 1, 1, 0},
+        {"left over in a mode without Phase 2", 0, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 1, 6000, 4, 1, 0, 1, 1, 0},
+        {"a settled Phase 1 channel", 0, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 1, 4800, 4, 1, 1, 1, 1, 0},
+        {"a control channel candidate on Phase 2", 0, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 1, 6000, 4, 1, 1, 0, 1, 0},
+        {"a Phase 1 grant with Phase 2 chosen by hand", 0, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 1, 6000, 4, 1, 1, 1, 0,
+         0},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        DSD_SNPRINTF(g_label, sizeof g_label, "a gain command, %s", k_cases[i].name);
+        rc |= session_on_phase2_call(k_rtl);
+        g_request_pending = k_cases[i].pending;
+        g_state->sps_hunt_idx = k_cases[i].decoder;
+        g_state->rf_mod = k_cases[i].rf_mod;
+        g_published[0] = k_cases[i].symbol_rate_hz;
+        g_published[1] = k_cases[i].levels;
+        g_cqpsk = k_cases[i].cqpsk;
+        g_opts->frame_p25p2 = k_cases[i].p25p2_on;
+        g_opts->trunk_is_tuned = k_cases[i].followed;
+        p25_sm_get_ctx()->vc_is_tdma = k_cases[i].tdma;
+        rc |= post_i32(DSD_APP_CMD_RTL_SET_GAIN, 30);
+        g_request_pending = 0;
+        rc |= expect_int("opens", g_creates, 1);
+        rc |= k_cases[i].kept ? expect_phase2_open(0) : expect_default_open(0);
+    }
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a gain command during a tune");
+    rc |= session_on_phase2_call(k_rtl);
+    g_tune_outstanding = 1;
+    rc |= post_i32(DSD_APP_CMD_RTL_SET_GAIN, 30);
+    g_tune_outstanding = 0;
+    rc |= expect_default_open(0);
+
+    /* A grant the P25 machine let go of, or one for another channel than the receiver is on, is none to go on with: its
+       TDMA flag outlives it, and another protocol's trunking sets the same follow flag. */
+    for (int elsewhere = 0; elsewhere <= 1; elsewhere++) {
+        DSD_SNPRINTF(g_label, sizeof g_label, "a gain command after a grant %s", elsewhere ? "elsewhere" : "let go of");
+        rc |= session_on_phase2_call(k_rtl);
+        if (elsewhere) {
+            p25_sm_get_ctx()->vc_freq_hz = 852500000;
+        } else {
+            p25_sm_get_ctx()->state = P25_SM_ON_CC;
+        }
+        rc |= post_i32(DSD_APP_CMD_RTL_SET_GAIN, 30);
+        rc |= expect_int("opens", g_creates, 1);
+        rc |= expect_default_open(0);
+    }
+
+    /* An untyped -Y list holds no scope. */
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a gain command over an untyped -Y list");
+    rc |= session_on_phase2_call(k_rtl);
+    g_opts->trunk_enable = 0;
+    g_opts->scanner_mode = 1;
+    rc |= post_i32(DSD_APP_CMD_RTL_SET_GAIN, 30);
+    rc |= expect_default_open(0);
+
+    /* A P25 row whose settings are the session's own, on a call: the command publishes the row's profile itself. */
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a gain command over a P25 row");
+    rc |= session_on_phase2_call(k_rtl);
+    g_opts->scanner_mode = 1;
+    rc |= expect_int("row", dsd_scan_mode_enter(g_opts, g_state, DSD_SCAN_MODE_P25), 0);
+    g_opts->frame_p25p2 = 1;
+    g_state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_6000_4;
+    g_state->rf_mod = 1;
+    rc |= post_i32(DSD_APP_CMD_RTL_SET_GAIN, 30);
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_default_open(0);
+    dsd_scan_mode_leave(g_opts, g_state);
+    return rc;
+}
+
 /* Neither the restart nor the start that would put the input back works: the session keeps its settings with no stream,
-   and the command says so. */
+   the command says so, and the next start is not given what this command noted. */
 static int
 test_restart_and_recovery_both_fail(void) {
     DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a restart and a recovery that both fail");
-    session_on(k_soapy);
+    int rc = session_on_phase2_call(k_soapy);
     DSD_SNPRINTF(g_opts->soapy_antenna, sizeof g_opts->soapy_antenna, "%s", "LNAL");
     config_own_source(k_soapy);
     config_key("digital_resample", "off");
     config_key("soapy_antenna", "LNAW");
     g_fail_starts = 2;
-    int rc = apply();
+    rc |= apply();
     rc |= expect_int("failed", dsd_app_command_test_last_failed(), 1);
     rc |= expect_says("Config not applied: ");
     rc |= expect_int("opens", g_creates, 2);
@@ -796,6 +1211,10 @@ test_restart_and_recovery_both_fail(void) {
     rc |= expect_int("no capture", g_opts->iq_capture_requested, 0);
     rc |= expect_int("the session's policy", g_opts->digital_resample_mode, POLICY_AUTO);
     rc |= expect_str("the session's antenna", g_opts->soapy_antenna, "LNAL");
+    count_opens_anew();
+    rc |= post_empty(DSD_APP_CMD_RTL_RESTART);
+    rc |= expect_int("opens later", g_creates, 1);
+    rc |= expect_default_open(0);
     return rc;
 }
 
@@ -852,8 +1271,27 @@ test_tune_states_that_refuse_a_restart(void) {
     return rc;
 }
 
-/* A typed row on air: the restart is made once and the row comes back, or the config is refused with the row untouched
-   while a tune is unanswered. */
+/* An Airspy setting sent to another radio is refused and leaves the session's frequency alone. */
+static int
+test_refused_airspy_setting_moves_no_frequency(void) {
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "an Airspy setting on an RTL-SDR after a UDP tune");
+    session_on(k_rtl);
+    g_applied_hz = 852500000U;
+    dsd_app_airspy_setting_payload edit;
+    DSD_MEMSET(&edit, 0, sizeof edit);
+    DSD_SNPRINTF(edit.key, sizeof edit.key, "%s", "airspy_bias_tee");
+    DSD_SNPRINTF(edit.value, sizeof edit.value, "%s", "true");
+    int rc = expect_int("queued", dsd_app_command_submit(DSD_APP_CMD_AIRSPY_SET, &edit, sizeof edit),
+                        DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("drained", dsd_app_drain_cmds(g_opts, g_state), 1);
+    rc |= expect_says("Failed: Airspy setting");
+    rc |= expect_untouched();
+    rc |= expect_int("frequency", (long)g_opts->rtlsdr_center_freq, 851012500L);
+    return rc;
+}
+
+/* A typed row on air: the restart is made once, under the suspended scope, on the configured settings, whose profile is
+   not the row's; the row comes back, or the config is refused with the row untouched while a tune is unanswered. */
 static int
 test_scan_row_restart_leaves_the_row_on_air(void) {
     DSD_SNPRINTF(g_label, sizeof g_label, "%s", "policy over an NXDN48 row");
@@ -881,10 +1319,12 @@ test_scan_row_restart_leaves_the_row_on_air(void) {
     g_state->trunk_vc_freq[0] = 0;
     dsd_trunk_tuning_request_complete(request, DSD_TRUNK_TUNE_RESULT_OK);
 
+    g_next_output_rate_hz = 24000U;
     rc |= apply();
     rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
     rc |= expect_int("opens", g_creates, 1);
     rc |= expect_int("policy", g_opens[0].policy, POLICY_OFF);
+    rc |= expect_default_open(0);
     rc |= expect_int("the row still on air", dsd_scan_mode_active(g_state), DSD_SCAN_MODE_NXDN48);
     rc |= expect_int("the row's decoder", g_opts->frame_nxdn48 == 1 && g_opts->frame_dmr == 0, 1);
     dsd_scan_mode_leave(g_opts, g_state);
@@ -908,6 +1348,215 @@ test_restart_leaves_a_paused_scan_paused(void) {
     rc |= expect_int("the operator's channel", (long)g_opens[0].freq_hz, 852500000L);
     rc |= expect_int("the gain", g_opens[0].gain, 22);
     rc |= expect_int("still paused", g_state->lcn_scan_paused == 1 && g_opts->scanner_mode == 0, 1);
+    return rc;
+}
+
+/* D6: a tune DSD-neo did not make (--rtl-udp-control) moved the receiver: a restart opens where it is, and so does the
+   input put back after one that fails. Beside rigctl the external radio holds the channel, and DSD-neo's own frequency
+   stays. */
+static int
+test_restart_keeps_the_applied_frequency(void) {
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "policy after a UDP tune");
+    session_on(k_rtl);
+    g_applied_hz = 852500000U;
+    config_own_source(k_rtl);
+    config_key("digital_resample", "off");
+    const uint32_t carrier = g_state->carrier_seq;
+    int rc = apply();
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_int("frequency", (long)g_opens[0].freq_hz, 852500000L);
+    rc |= expect_int("the session's frequency", (long)g_opts->rtlsdr_center_freq, 852500000L);
+    rc |= expect_int("two boundaries, the carrier left and the stream gap", (long)(g_state->carrier_seq - carrier), 2);
+
+    /* What was followed and heard on the channel the tune left is not this one's: by a config that names the new channel
+       or none, and by a command. */
+    static const char* const k_moves[] = {"a config with no frequency", "a config that names it", "a gain command"};
+    for (size_t i = 0; i < sizeof k_moves / sizeof k_moves[0]; i++) {
+        DSD_SNPRINTF(g_label, sizeof g_label, "a Phase 2 call left by a UDP tune, then %s", k_moves[i]);
+        rc |= session_on_phase2_call(k_rtl);
+        g_applied_hz = 852500000U;
+        const uint32_t tuning = g_state->tuning_gen;
+        if (i == 2) {
+            rc |= post_i32(DSD_APP_CMD_RTL_SET_GAIN, 30);
+        } else {
+            config_own_source(k_rtl);
+            if (i == 1) {
+                config_key("rtl_freq", "852500000");
+            }
+            config_key("digital_resample", "off");
+            rc |= apply();
+        }
+        rc |= expect_int("opens", g_creates, 1);
+        rc |= expect_int("where the receiver is", (long)g_opens[0].freq_hz, 852500000L);
+        rc |= expect_default_open(0);
+        rc |= expect_int("the call let go of", g_opts->trunk_is_tuned == 0 && g_state->p25_vc_freq[0] == 0, 1);
+        rc |= expect_int("the tuning moved", g_state->tuning_gen != tuning, 1);
+    }
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "another dongle after a UDP tune");
+    session_on(k_rtl);
+    g_applied_hz = 852500000U;
+    rc |= post_i32(DSD_APP_CMD_RTL_SET_DEV, 1);
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_int("where the one before was", (long)g_opens[0].freq_hz, 852500000L);
+
+    /* A scan stopped on a row, typed or not, takes the receiver back to its row, whose settings and label stand. */
+    for (int typed = 0; typed <= 1; typed++) {
+        DSD_SNPRINTF(g_label, sizeof g_label, "gain command over %s -Y row after a UDP tune",
+                     typed ? "a typed" : "an untyped");
+        session_on(k_rtl);
+        g_opts->scanner_mode = 1;
+        g_state->lcn_scan_hold = 1;
+        if (typed) {
+            rc |= expect_int("row", dsd_scan_mode_enter(g_opts, g_state, DSD_SCAN_MODE_NXDN48), 0);
+        }
+        g_applied_hz = 852500000U;
+        const uint32_t row_carrier = g_state->carrier_seq;
+        rc |= post_i32(DSD_APP_CMD_RTL_SET_GAIN, 30);
+        rc |= expect_int("opens", g_creates, 1);
+        rc |= expect_int("on the row", (long)g_opens[0].freq_hz, 851012500L);
+        rc |= expect_int("one boundary, the stream gap", (long)(g_state->carrier_seq - row_carrier), 1);
+        dsd_scan_mode_leave(g_opts, g_state);
+    }
+
+    /* So does one whose resume tuned its row late: the scan has not taken the landing yet, and the row is still its. */
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "gain command over a -Y resume after a UDP tune");
+    session_on(k_rtl);
+    g_opts->scanner_mode = 0;
+    g_state->lcn_scan_paused = 1;
+    g_state->lcn_scan_resume_pending = 1;
+    g_applied_hz = 852500000U;
+    rc |= post_i32(DSD_APP_CMD_RTL_SET_GAIN, 30);
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_int("on the row", (long)g_opens[0].freq_hz, 851012500L);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "failed policy after a UDP tune");
+    session_on(k_rtl);
+    g_applied_hz = 852500000U;
+    config_input();
+    config_key("digital_resample", "off");
+    g_fail_starts = 1;
+    rc |= apply();
+    rc |= expect_int("opens", g_creates, 2);
+    rc |= expect_int("frequency put back", (long)g_opens[1].freq_hz, 852500000L);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "gain command after a UDP tune");
+    session_on(k_rtl);
+    g_applied_hz = 852500000U;
+    rc |= post_i32(DSD_APP_CMD_RTL_SET_GAIN, 30);
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_int("frequency", (long)g_opens[0].freq_hz, 852500000L);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "failed bandwidth command after a UDP tune");
+    session_on(k_rtl);
+    g_applied_hz = 852500000U;
+    g_fail_starts = 1;
+    const uint32_t bw_carrier = g_state->carrier_seq;
+    rc |= post_i32(DSD_APP_CMD_RTL_SET_BW, 24);
+    rc |= expect_int("opens", g_creates, 2);
+    rc |= expect_int("frequency", (long)g_opens[0].freq_hz, 852500000L);
+    rc |= expect_int("frequency put back", (long)g_opens[1].freq_hz, 852500000L);
+    rc |= expect_int("bandwidth put back", g_opens[1].bw_khz, 48);
+    rc |= expect_int("two boundaries, the carrier left once and the stream gap",
+                     (long)(g_state->carrier_seq - bw_carrier), 2);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a config that names a frequency after a UDP tune");
+    session_on(k_rtl);
+    g_applied_hz = 852500000U;
+    config_own_source(k_rtl);
+    config_key("rtl_gain", "15");
+    rc |= apply();
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_int("the frequency it names", (long)g_opens[0].freq_hz, 851012500L);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "an Airspy config that names a frequency after a UDP tune");
+    session_on(k_airspy);
+    g_applied_hz = 852500000U;
+    config_own_source(k_airspy);
+    config_key("rtl_freq", "851012500");
+    config_key("digital_resample", "off");
+    rc |= apply();
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_int("the frequency it names", (long)g_opens[0].freq_hz, 851012500L);
+
+    /* An input that names no frequency runs on the receiver's own until a tune. */
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "gain command after a UDP tune of an input with no frequency");
+    session_on("rtl:0:0:22:0:48:0:2");
+    g_opts->rtlsdr_center_freq = 0U;
+    g_applied_hz = 852500000U;
+    rc |= post_i32(DSD_APP_CMD_RTL_SET_GAIN, 30);
+    rc |= expect_int("frequency", (long)g_opens[0].freq_hz, 852500000L);
+
+    /* A return to a control channel that timed out, then failed, with nothing following it: the options name the channel
+       the receiver never reached. */
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "policy after a tune nobody followed failed");
+    session_on(k_rtl);
+    g_opts->rtlsdr_center_freq = 853000000U;
+    g_applied_hz = 851012500U;
+    config_input();
+    config_key("digital_resample", "off");
+    g_fail_starts = 1;
+    rc |= apply();
+    rc |= expect_int("opens", g_creates, 2);
+    rc |= expect_int("where the receiver is", (long)g_opens[0].freq_hz, 851012500L);
+    rc |= expect_int("where the receiver was, put back", (long)g_opens[1].freq_hz, 851012500L);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "gain command beside rigctl");
+    session_on(k_rtl);
+    g_applied_hz = 852500000U;
+    g_opts->use_rigctl = 1;
+    rc |= post_i32(DSD_APP_CMD_RTL_SET_GAIN, 30);
+    rc |= expect_int("frequency", (long)g_opens[0].freq_hz, 851012500L);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "gain command during a manual tune");
+    session_on(k_rtl);
+    g_applied_hz = 851012500U;
+    g_opts->rtlsdr_center_freq = 852000000U;
+    dsd_engine_manual_tune_note_pending(g_state, DSD_MANUAL_TUNE_ENTRY, 78U, 852000000U, 851012500U, -1, 0U, 0U);
+    rc |= post_i32(DSD_APP_CMD_RTL_SET_GAIN, 30);
+    rc |= expect_int("the tune's target", (long)g_opens[0].freq_hz, 852000000L);
+    dsd_engine_manual_tune_supersede(g_state);
+    return rc;
+}
+
+/* D6: a restart that moves the output rate times the decoder for the call at once, and tells the symbol reader, which
+   would rescale the new timing again: the old samples per symbol read as another profile's at the new rate. Also when the
+   config restates the mode, whose preset writes a Phase 1 timing for 48 kHz. */
+static int
+test_restart_times_a_phase2_call_for_the_new_rate(void) {
+    static const unsigned int k_rates[][3] = {
+        /* from, to, samples per symbol at 6000 sym/s */
+        {48000U, 24000U, 4U}, {24000U, 48000U, 8U}, {48000U, 48000U, 8U},
+        {24000U, 24000U, 4U}, {16000U, 12000U, 2U}, /* the old 3 samples are 4000 sym/s there, nearest Phase 1's 4800 */
+    };
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_rates / sizeof k_rates[0]; i++) {
+        for (int restated = 0; restated <= 1; restated++) {
+            DSD_SNPRINTF(g_label, sizeof g_label, "output rate %u -> %u, mode %s", k_rates[i][0], k_rates[i][1],
+                         restated ? "restated" : "left");
+            rc |= session_on_phase2_call(k_rtl);
+            g_output_rate_hz = k_rates[i][0];
+            g_reader_rate_hz = (int)k_rates[i][0];
+            g_next_output_rate_hz = k_rates[i][1];
+            const int before = (int)((k_rates[i][0] + 3000U) / 6000U);
+            dsd_state_set_symbol_timing(g_state, before, (before - 1) / 2, 6000);
+            config_input();
+            config_key("digital_resample", "off");
+            if (restated) {
+                (void)dsd_user_config_apply_section(&g_cfg, "mode");
+                (void)dsd_user_config_apply_key(&g_cfg, "mode", "decode", "tdma");
+            }
+            rc |= apply();
+            rc |= expect_int("opens", g_creates, 1);
+            rc |= expect_int("profile", g_state->sps_hunt_idx, DSD_FRAME_SYNC_SPS_PROFILE_6000_4);
+            rc |= expect_int("modulation", g_state->rf_mod, 1);
+            rc |= expect_int("samples per symbol", g_state->samplesPerSymbol, (long)k_rates[i][2]);
+            rc |= expect_int("the symbol rate they stand for", g_state->symbol_timing_symbol_rate_hz, 6000);
+            rc |= expect_int("the rate they are at", g_state->symbol_timing_rate_hz, (long)k_rates[i][1]);
+            rc |= expect_int("the rate the reader takes them at", g_reader_rate_hz, (long)k_rates[i][1]);
+            rc |= expect_next_hunt_entry_keeps(DSD_FRAME_SYNC_SPS_PROFILE_6000_4);
+        }
+    }
     return rc;
 }
 
@@ -1025,6 +1674,13 @@ main(void) {
         test_scan_row_restart_leaves_the_row_on_air,
         test_restart_leaves_a_paused_scan_paused,
         test_policy_and_mode_restart_together,
+        test_restart_keeps_a_phase2_call,
+        test_restart_keeps_the_applied_frequency,
+        test_restart_times_a_phase2_call_for_the_new_rate,
+        test_phase2_call_stays_where_it_ran,
+        test_phase2_call_stays_where_it_ran_on_other_inputs,
+        test_restart_keeps_nothing_else,
+        test_refused_airspy_setting_moves_no_frequency,
         test_restart_and_recovery_both_fail,
     };
     g_opts = (dsd_opts*)calloc(1, sizeof *g_opts);

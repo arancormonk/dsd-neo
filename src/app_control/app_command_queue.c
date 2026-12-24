@@ -12449,7 +12449,11 @@ cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int
     const cfg_scan_owner owner_before = {opts->trunk_enable, opts->scanner_mode};
     ui_stage_analog_entry(opts, state);
 #ifdef USE_RADIO
+    /* A config that reopens the receiver starts from where it is tuned (issue #1072). */
     ui_cfg_rollback rollback;
+    if (cfg_radio_reopen(opts, state, &cfg) != CFG_REOPEN_NONE) {
+        svc_rtl_adopt_receiver_frequency(opts, state); // a config apply holds the guard
+    }
     ui_cfg_capture_rollback(opts, state, &cfg, &rollback);
 #endif
     cfg_recording recording_before;
@@ -13677,6 +13681,17 @@ config_refused_over_running_radio(const dsd_opts* opts, dsd_state* state, const 
     return refused;
 }
 
+#ifdef USE_RADIO
+/* Note what the receiver runs, before the command suspends a scope, stages a mode or writes another input over it.
+   Choosing an input lets go of what was followed and opens where the options say, the running one chosen again too. */
+static void
+command_hold_running_stream(const dsd_opts* opts, const dsd_state* state, const struct dsd_app_command* c) {
+    if (c->id != DSD_APP_CMD_RTL_ENABLE_INPUT && c->id != DSD_APP_CMD_AIRSPY_ENABLE_INPUT) {
+        svc_rtl_hold_running_stream(opts, state);
+    }
+}
+#endif
+
 /* @p codes receives what a DSD_APP_CMD_SCAN_LIST_SET (issue #697) or DSD_APP_CMD_DMR_CHANNEL_SET (discussion #900) did,
    for its retained result: SEARCH when Signal search refuses it, UNAVAILABLE when MBE playback does, the handler's
    answer once it ran, INVALID for anything that stops it before then. */
@@ -13723,7 +13738,13 @@ apply_cmd(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, ui_
        compared across the whole command, so one that restates the chain in force, or a scoped one whose row puts the
        same chain back, keeps the P25 proof. */
     const dsd_frame_sync_chain chain_before = cmd_chain_of(opts, state);
+#ifdef USE_RADIO
+    command_hold_running_stream(opts, state, c);
+#endif
     const int result = apply_cmd_scoped(opts, state, c, guarded, codes);
+#ifdef USE_RADIO
+    svc_rtl_release_running_stream();
+#endif
     dsd_frame_sync_note_chain_change(chain_before, cmd_chain_of(opts, state));
     g_apply_cmd_guard_held = 0;
     if (guarded) {

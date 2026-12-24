@@ -4540,8 +4540,11 @@ carrier_source_key_fixed_stream(const char* dev, char* key, size_t key_size) {
 /* The source a radio stream runs, as a key: the kind of device and which one, never its settings or tuning. A fixed
    live stream (a raw I/Q stream), which DSD-neo cannot tune, is keyed by everything its spec names, its receiver
    frequency included. */
-static uint64_t
-carrier_source_key(const dsd_opts* opts) {
+uint64_t
+dsd_engine_stream_source_key(const dsd_opts* opts) {
+    if (!opts) {
+        return 0U;
+    }
     char key[sizeof opts->audio_in_dev + 32];
     const char* dev = opts->audio_in_dev;
     if (dsd_opts_audio_in_dev_is_fixed_stream_spec(dev)) {
@@ -4615,7 +4618,7 @@ dsd_engine_note_stream_source(dsd_opts* opts, dsd_state* state, int guard_held) 
         return;
     }
     note_iq_stream_started(opts);
-    const uint64_t key = carrier_source_key(opts);
+    const uint64_t key = dsd_engine_stream_source_key(opts);
 #ifdef USE_RADIO
     /* The decoder takes the stream's discontinuity count up at every start: a gap is raised only for samples read
        past it on this stream (issue #518 D5). */
