@@ -395,6 +395,13 @@ if(NOT WIN32)
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
         add_test(
+            NAME TOOLS_SCAN_BUILD_SHARD
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_scan_build_shard.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        add_test(
             NAME TOOLS_INSTALL_LINUX_PACKAGE_FAILURE
             COMMAND
                 ${DSD_NEO_BASH_EXECUTABLE}
