@@ -93,6 +93,7 @@ struct RrPlaceService::Reply {
     /* RadioReference refused the credentials; `detail` is the client's credential-free text for it. */
     bool refused = false;
     quint64 credRevision = 0;
+    QString username;
     QString detail;
     QString stateName;
     QHash<int, QString> counties;
@@ -105,6 +106,7 @@ struct RrPlaceService::Request {
     Fetch kind = FetchState;
     quint64 generation = 0;
     quint64 credRevision = 0;
+    QString username; /* the one it was sent with */
     int key = 0;
 };
 
@@ -167,6 +169,7 @@ RrPlaceService::onFetchDone(void* user, dsd_rr_status status, const dsd_rr_error
     reply.ok = status == DSD_RR_OK && result != nullptr;
     reply.refused = status == DSD_RR_ERR_AUTH;
     reply.credRevision = request->credRevision;
+    reply.username = request->username;
     if (reply.refused && err != nullptr) {
         reply.detail = c_text(err->detail, sizeof(err->detail));
     }
@@ -236,7 +239,7 @@ RrPlaceService::setTransportForTests(const dsd_rr_transport* transport) {
 bool
 RrPlaceService::signedIn() const {
     /* A sign-in RadioReference has refused is not sent again; an edit clears the verdict. */
-    return !m_rr.isNull() && m_rr->credentialsReady() && !refused();
+    return !m_rr.isNull() && m_rr->credentialsSendable() && !refused();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -260,6 +263,7 @@ RrPlaceService::submit(Fetch kind, int key) {
         DSD_SECURE_ZERO(&auth, sizeof(auth));
         return false;
     }
+    request->username = c_text(auth.username, sizeof(auth.username));
     /* The callback owns it once the request is sent; one that was not sent is taken back. */
     Request* const handed = request.release();
     quint64 id = 0;
@@ -351,6 +355,9 @@ RrPlaceService::applyReply(const Reply& reply) {
         return;
     }
     m_inFlight = 0;
+    if (reply.ok && !m_rr.isNull()) {
+        m_rr->noteAccepted(reply.credRevision, reply.username);
+    }
     if (reply.refused && !m_rr.isNull()) {
         /* The model marks the account, and onAccountStateChanged() ends the work before anything more goes out. */
         m_rr->noteRefusal(reply.credRevision, reply.detail);

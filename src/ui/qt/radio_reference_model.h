@@ -425,7 +425,7 @@ class RadioReferenceModel : public QObject {
      * the request itself was sent with - never what the fields hold by then.
      * The model scrubs its copies once the call returns, so a sink that needs
      * them later must copy them. A check whose credentials have since changed
-     * never reaches it, and neither does one whose password does not read back as the one held.
+     * never reaches it.
      *
      * Deliberately not a slot, not Q_INVOKABLE and not a signal: QML must never
      * see a password.
@@ -444,6 +444,16 @@ class RadioReferenceModel : public QObject {
     credentialRevision() const {
         return m_credRevision;
     }
+
+    /** @brief Whether fillAuth() can send the credentials: all there, and none too long or not sendable as entered. */
+    bool
+    credentialsSendable() const {
+        return credentialProblem().isEmpty();
+    }
+
+    /** @brief RadioReference answered a request of RrPlaceService's sent under @p revision as @p username: as for one of
+     *         this model's, the password is that username's alone from now on. */
+    void noteAccepted(quint64 revision, const QString& username);
 
     /**
      * @brief RadioReference refused a request of RrPlaceService's sent under @p revision: as for one of this model's. An

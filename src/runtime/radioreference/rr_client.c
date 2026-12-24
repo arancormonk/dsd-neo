@@ -426,7 +426,9 @@ rr_classify_response(const dsd_rr_response* resp, rr_shape shape, void* sink, ds
     }
 
     if (outcome == RR_PARSE_FAULT) {
-        /* Never the server's own faultstring: frontends show the detail, and that text may repeat what was sent. */
+        /* Never the server's own faultstring: frontends show the detail, and that text may repeat what was sent.
+         * Cleared whole, since callers copy the struct. */
+        rr_secure_zero(err->detail, sizeof(err->detail));
         rr_copy_field(err->detail, sizeof(err->detail),
                       err->status == DSD_RR_ERR_AUTH ? "RadioReference did not accept the sign-in"
                                                      : "RadioReference reported an error");

@@ -43,6 +43,7 @@
 #include "imported_files_model.h"
 #include "input_commit.h"
 #include "key_gate.h"
+#include "qml_gc_policy.h"
 #include "radio_reference_model.h"
 #include "rr_saved_password.h"
 #include "sign_in_autofill.h"
@@ -90,6 +91,15 @@ class VaultHost : public DecoderHost {
     int saves = 0;
     int forgets = 0;
     int commits = 0;
+    QStringList submitted; /* every password asked to be saved */
+    /* Keeps the next save's answer until release(): it was on its way before anything that happens meanwhile. */
+    bool holdAnswer = false;
+
+    void
+    release() {
+        QString none;
+        deliverSavedPassword(m_heldRequest, SavedPasswordSaved, none);
+    }
 
     bool
     isRunning() const override {
@@ -143,6 +153,11 @@ class VaultHost : public DecoderHost {
         saves++;
         const QString user = copied(username);
         const QString kept = copied(password);
+        submitted.append(kept);
+        if (holdAnswer) {
+            m_heldRequest = request;
+            return;
+        }
         later([this, request, user, kept] {
             QString none;
             if (!m_device->unsavable) {
@@ -205,6 +220,7 @@ class VaultHost : public DecoderHost {
     }
 
     Device* m_device;
+    int m_heldRequest = 0;
     int m_epoch = 0;
 };
 
@@ -432,14 +448,15 @@ test_forget_and_off() {
         run.pump();
         expect("nothing is left to send or save", run.fake.requests == requests && device.password.isEmpty());
 
-        /* A save on its way. */
-        run.model.setPassword(kPassword);
-        run.model.checkAccount();
-        expect("the check is answered", wait_until([&run] { return !run.model.busy(); }));
+        /* A save whose "saved" was already on its way. */
+        run.host.holdAnswer = true;
+        run.signIn();
+        expect("a save is out", run.host.submitted.last() == kPassword && !run.saved->recordExists());
         run.saved->forget();
-        run.pump();
-        expect("a save asked for before a forget stays undone",
-               device.password.isEmpty() && !run.saved->recordExists());
+        run.host.release();
+        expect("its answer changes nothing after a forget",
+               !run.saved->recordExists() && !run.saved->inUse() && !run.saved->remember());
+        run.host.holdAnswer = false;
 
         /* A check on its way. */
         run.saved->setRemember(true);
@@ -617,7 +634,7 @@ test_reentrant_handlers() {
     }
 }
 
-/* Accepted, though the subscription is over, or though the password cannot be kept: still that username's alone. */
+/* Accepted, though the subscription is over, or by a search alone: still that username's. */
 void
 test_every_accepted_password_has_an_owner() {
     Device device;
@@ -632,14 +649,16 @@ test_every_accepted_password_has_an_owner() {
     run.prefs.setRrUsername(kBob);
     expect("an expired account's password stays with it", !run.model.hasPassword());
 
+    /* A check that never got through, then a search that did. */
     run.accepts();
     run.prefs.setRrUsername(kAlice);
-    run.model.setPassword(QString(QChar(0xfeff)) + kPassword);
-    run.check();
-    expect("a password that would not read back the same is accepted, not saved",
-           run.model.accountState() == RadioReferenceModel::AccountVerified && run.host.saves == 0);
+    run.model.setPassword(kPassword);
+    run.fake.payload = fixture("county_info.xml");
+    run.model.loadCountySystems(836);
+    run.pump();
+    expect("a search is not what saves it", run.host.saves == 0);
     run.prefs.setRrUsername(kBob);
-    expect("and stays with its name", !run.model.hasPassword());
+    expect("but binds it to its name", !run.model.hasPassword());
 }
 
 void
@@ -770,13 +789,22 @@ test_the_form() {
     QMetaObject::invokeMethod(form, "commitUsername");
     expect("held no more", !run.model.hasPassword());
 
-    /* Remember with a new password still in the field: that one is saved, not an older one. */
+    /* Remember turned on over an older accepted password, with a new one still in the field: only that one is saved. */
     auto* input = qvariant_cast<QQuickItem*>(password->property("input"));
+    run.saved->setRemember(false);
+    run.model.setPassword(kPassword);
+    run.check();
+    run.host.submitted.clear();
+    run.refuses();
     input->forceActiveFocus();
     password->setProperty("text", QString(kNewer));
     QMetaObject::invokeMethod(form, "rememberToggled", Q_ARG(QVariant, true));
     run.pump();
+    expect("a refused new password saves nothing, the older one included", run.host.submitted.isEmpty());
+    run.accepts();
+    run.check();
     expect("what was typed is what is saved", device.password == kNewer && device.username == kAlice);
+    expect("and nothing else was", run.host.submitted == QStringList{QString(kNewer)});
 
     /* Forget with a draft in the field. */
     input->forceActiveFocus();
@@ -796,6 +824,7 @@ test_the_form() {
 
 int
 main(int argc, char** argv) {
+    dsd_qt::applyQmlGcPolicy();
     QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo"));
     QCoreApplication::setApplicationName(QStringLiteral("rr-saved-password-test"));

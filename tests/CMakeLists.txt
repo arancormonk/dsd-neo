@@ -6961,6 +6961,8 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/input_commit.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/radio_reference_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/rr_saved_password.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/settings_recovery.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/text_order.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/location_requests.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
@@ -7136,34 +7138,40 @@ if(DSD_ENABLE_QT_UI)
 
     # The saved RadioReference password (#1160): when it is saved, loaded and
     # forgotten, over a fake host that keeps it and the real model with the
-    # captured replies, then the real relay and sign-in form on top of them.
-    add_executable(
-        dsd-neo_test_ui_qt_rr_saved_password
-        ui/test_ui_qt_rr_saved_password.cpp
-    )
-    target_include_directories(
-        dsd-neo_test_ui_qt_rr_saved_password
-        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
-    )
-    target_link_libraries(
-        dsd-neo_test_ui_qt_rr_saved_password
-        PRIVATE dsd-neo_ui_qt dsd-neo_crypto
-    )
-    target_compile_definitions(
-        dsd-neo_test_ui_qt_rr_saved_password
-        PRIVATE
-            QT_NO_KEYWORDS
-            "DSD_NEO_TEST_RR_FIXTURE_DIR=\"${_DSD_NEO_RR_FIXTURE_DIR}\""
-    )
-    add_test(
-        NAME UI_QT_RR_SAVED_PASSWORD
-        COMMAND dsd-neo_test_ui_qt_rr_saved_password
-    )
-    set_tests_properties(
-        UI_QT_RR_SAVED_PASSWORD
-        PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
-    )
+    # captured replies, then the real relay and sign-in form on top of them. It
+    # reads those replies, so it needs the XML parser.
+    if(DSD_HAS_EXPAT)
+        add_executable(
+            dsd-neo_test_ui_qt_rr_saved_password
+            ui/test_ui_qt_rr_saved_password.cpp
+        )
+        target_include_directories(
+            dsd-neo_test_ui_qt_rr_saved_password
+            PRIVATE
+                ${PROJECT_SOURCE_DIR}/include
+                ${PROJECT_SOURCE_DIR}/src/ui/qt
+        )
+        target_link_libraries(
+            dsd-neo_test_ui_qt_rr_saved_password
+            PRIVATE dsd-neo_ui_qt dsd-neo_crypto
+        )
+        target_compile_definitions(
+            dsd-neo_test_ui_qt_rr_saved_password
+            PRIVATE
+                QT_NO_KEYWORDS
+                "DSD_NEO_TEST_RR_FIXTURE_DIR=\"${_DSD_NEO_RR_FIXTURE_DIR}\""
+        )
+        add_test(
+            NAME UI_QT_RR_SAVED_PASSWORD
+            COMMAND dsd-neo_test_ui_qt_rr_saved_password
+        )
+        set_tests_properties(
+            UI_QT_RR_SAVED_PASSWORD
+            PROPERTIES
+                ENVIRONMENT
+                    "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+        )
+    endif()
 
     # Issue #718: the composing-text commit Save, Cancel, Back and sheet
     # dismissal run before reading a field. A real TextInput gets preedit text

@@ -135,6 +135,20 @@ to_warning_list(const dsd_rr_warning_list& warnings) {
     return out;
 }
 
+/**
+ * @brief Whether @p utf8 stands for @p text exactly, as a C string and read back.
+ *
+ * A NUL would end it early, and half a surrogate pair or a leading byte-order mark (a paste from a file) does not
+ * survive the conversion: something other than what was entered would be sent, compared or kept.
+ */
+bool
+sendable(const QString& text, const QByteArray& utf8) {
+    QString back = QString::fromUtf8(utf8);
+    const bool same = !utf8.contains('\0') && back == text;
+    scrub_qstring(back);
+    return same;
+}
+
 /** @brief Map a runtime status onto the UI's error kinds. */
 int
 error_kind_for(dsd_rr_status status) {
@@ -202,8 +216,8 @@ struct RadioReferenceModel::Reply {
     quint64 credRevision = 0;
     int errorKind = NoError;
     QString errorText;
-    /* An account check only: the username it was sent with. */
-    QString checkedUsername;
+    /* The username it was sent with; empty for the one request that carries no sign-in. */
+    QString sentUsername;
     QVariantList list;
     QVariantMap map;
     std::shared_ptr<dsd_rr_site_list> sites;
@@ -495,8 +509,8 @@ RadioReferenceModel::onFetchDone(void* user, dsd_rr_status status, const dsd_rr_
     } else if (result != nullptr) {
         convertResult(*request, result, &reply);
     }
-    if (request->kind == FetchUserData) {
-        reply.checkedUsername = bounded_field(request->auth.username, sizeof(request->auth.username));
+    if (request->kind != FetchCountries) {
+        reply.sentUsername = bounded_field(request->auth.username, sizeof(request->auth.username));
     }
     if (status == DSD_RR_OK && request->kind == FetchUserData) {
         /* The credentials RadioReference just accepted, copied out before the
@@ -673,19 +687,25 @@ RadioReferenceModel::onUsernameChanged() {
 }
 
 void
+RadioReferenceModel::noteAccepted(quint64 revision, const QString& username) {
+    if (revision == m_credRevision && !username.isEmpty() && !m_password.isEmpty()) {
+        m_passwordOwner = username;
+    }
+}
+
+void
 RadioReferenceModel::noteRefusal(quint64 revision, const QString& detail) {
     if (revision != m_credRevision) {
         return;
     }
-    if (m_accountState == AccountChecking) {
-        retireBatch(QString());
-        if (revision != m_credRevision) {
-            return; /* what that set off changed the credentials */
-        }
-    }
     const bool dropped = dropRefusedPassword();
     const quint64 after = m_credRevision;
+    const bool checking = m_accountState == AccountChecking;
+    /* Before the check is retired, which then leaves the verdict alone: nothing in between says "not checked". */
     setAccountState(AccountRejected);
+    if (checking && after == m_credRevision) {
+        retireBatch(QString());
+    }
     if (after == m_credRevision) {
         setError(AuthError, detail);
     }
@@ -750,18 +770,19 @@ RadioReferenceModel::credentialProblem() const {
         return {};
     }
     const QString username = m_prefs->rrUsername();
-    if (username.contains(QChar(u'\0')) || m_password.contains(QChar(u'\0'))) {
+    QByteArray password = m_password.toUtf8();
+    const bool passwordSendable = sendable(m_password, password);
+    const bool passwordFits = static_cast<size_t>(password.size()) < sizeof(auth.password);
+    scrub_bytes(password);
+    if (!sendable(username, username.toUtf8()) || !passwordSendable) {
         return tr("That RadioReference username or password holds a character that cannot be sent.");
     }
     if (chooseAppKey(dsd_rr_builtin_app_key(), m_prefs->rrAppKey()).contains('\0')) {
         return tr("That RadioReference application key holds a character that cannot be sent.");
     }
-    if (static_cast<size_t>(QStringView(username).toUtf8().size()) >= sizeof(auth.username)) {
+    if (static_cast<size_t>(username.toUtf8().size()) >= sizeof(auth.username)) {
         return tr("That RadioReference username is too long.");
     }
-    QByteArray password = m_password.toUtf8();
-    const bool passwordFits = static_cast<size_t>(password.size()) < sizeof(auth.password);
-    scrub_bytes(password);
     return passwordFits ? tr("That RadioReference application key is too long.")
                         : tr("That RadioReference password is too long.");
 }
@@ -796,8 +817,7 @@ RadioReferenceModel::fillAuth(dsd_rr_auth* auth) const {
      * still finds the user's own key where they left it. */
     const QByteArray key = chooseAppKey(dsd_rr_builtin_app_key(), m_prefs->rrAppKey());
 
-    /* A NUL would end the C string early, and something other than what was entered would go out. */
-    const bool whole = !user.contains('\0') && !password.contains('\0') && !key.contains('\0');
+    const bool whole = sendable(m_prefs->rrUsername(), user) && sendable(m_password, password) && !key.contains('\0');
     const bool fits = whole && static_cast<size_t>(user.size()) < sizeof(auth->username)
                       && static_cast<size_t>(password.size()) < sizeof(auth->password)
                       && static_cast<size_t>(key.size()) < sizeof(auth->app_key);
@@ -1390,18 +1410,13 @@ RadioReferenceModel::applyAccountVerified(const Reply& reply) {
     setStatus(tr("Account verified."));
     /* applyAccountVerdict() has already made the state Verified. */
     if (reply.credentials) {
-        /* Only what reads back as the password held: the conversion from the
-         * request's UTF-8 drops an initial byte-order mark, and nobody should
-         * keep a password that is not the one RadioReference accepted. */
-        if (reply.credentials->password == m_password) {
-            /* A copy, so a sink that replaces or removes itself mid-call does not
-             * destroy the function it is running in. */
-            const std::vector<OwnedSink> sinks = m_verifiedSinks;
-            const bool restored = m_passwordRestored;
-            for (const OwnedSink& entry : sinks) {
-                if (entry.sink) {
-                    entry.sink(reply.credentials->username, reply.credentials->password, restored);
-                }
+        /* A copy, so a sink that replaces or removes itself mid-call does not
+         * destroy the function it is running in. */
+        const std::vector<OwnedSink> sinks = m_verifiedSinks;
+        const bool restored = m_passwordRestored;
+        for (const OwnedSink& entry : sinks) {
+            if (entry.sink) {
+                entry.sink(reply.credentials->username, reply.credentials->password, restored);
             }
         }
         reply.credentials->wipe();
@@ -1472,11 +1487,9 @@ RadioReferenceModel::applyReply(const Reply& reply) {
     }
 
     const bool current = reply.credRevision == m_credRevision;
-    if (current && reply.kind == FetchUserData
-        && (reply.errorKind == NoError || reply.errorKind == SubscriptionError)) {
-        /* RadioReference accepted the pair, an expired subscription included: from before anything is told so, the
-         * password is this username's alone. */
-        m_passwordOwner = reply.checkedUsername;
+    if (reply.errorKind == NoError || reply.errorKind == SubscriptionError) {
+        /* RadioReference accepted the pair, an expired subscription included. Before anything is told so. */
+        noteAccepted(reply.credRevision, reply.sentUsername);
     }
     const bool dropped = current && reply.errorKind == AuthError && dropRefusedPassword();
     const quint64 revision = m_credRevision;

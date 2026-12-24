@@ -72,6 +72,7 @@
 #include "location_requests.h"
 #include "qml_gc_policy.h"
 #include "radio_reference_model.h"
+#include "rr_saved_password.h"
 #include "teardown_trace_capture.h"
 #include "text_order.h"
 
@@ -559,6 +560,9 @@ test_credentials_that_cannot_be_sent(void) {
         {"a long password by bytes", kUsername, QString(64, QChar(0xfc)), kAppKey, false, "password is too long"},
         {"a NUL", kUsername, QStringLiteral("ab") + QChar(u'\0') + QStringLiteral("cd"), kAppKey, false,
          "cannot be sent"},
+        /* A paste from a file can bring its byte-order mark, which would be sent and then read back without it. */
+        {"a byte-order mark", kUsername, QString(QChar(0xfeff)) + kPassword, kAppKey, false, "cannot be sent"},
+        {"half a character", QString(QChar(0xd800)) + QLatin1Char('u'), kPassword, kAppKey, false, "cannot be sent"},
         /* A C string would end at the NUL and send another key. */
         {"a NUL in the key", kUsername, kPassword, QStringLiteral("ab") + QChar(u'\0') + QStringLiteral("cd"), false,
          "application key holds"},
@@ -1298,6 +1302,8 @@ test_add_sites_shows_shared_ids_apart() {
     qmlRegisterSingletonInstance("DsdNeo", 1, 0, "PressGate", dsd_qt::PressGate::instance());
     QQmlEngine engine;
     engine.rootContext()->setContextProperty("radioReference", &h.model);
+    dsd_qt::RrSavedPassword savedPassword(&h.host, &h.model, &h.prefs); /* a host that keeps none */
+    engine.rootContext()->setContextProperty("rrSavedPassword", &savedPassword);
     engine.rootContext()->setContextProperty("prefs", &h.prefs);
     engine.rootContext()->setContextProperty("decoderHost", &h.host);
     dsd_qt::TextOrder textOrder;
@@ -1394,6 +1400,8 @@ test_mixed_simulcast_qml_plan() {
     qmlRegisterSingletonInstance("DsdNeo", 1, 0, "PressGate", dsd_qt::PressGate::instance());
     QQmlEngine engine;
     engine.rootContext()->setContextProperty("radioReference", &h.model);
+    dsd_qt::RrSavedPassword savedPassword(&h.host, &h.model, &h.prefs); /* a host that keeps none */
+    engine.rootContext()->setContextProperty("rrSavedPassword", &savedPassword);
     engine.rootContext()->setContextProperty("prefs", &h.prefs);
     engine.rootContext()->setContextProperty("decoderHost", &h.host);
     QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(DSD_QML_UI_DIR "/RadioReferenceScreen.qml")));
@@ -1427,6 +1435,8 @@ test_batch_screen_with_live_model() {
     qmlRegisterSingletonInstance("DsdNeo", 1, 0, "PressGate", dsd_qt::PressGate::instance());
     QQmlEngine engine;
     engine.rootContext()->setContextProperty("radioReference", &h.model);
+    dsd_qt::RrSavedPassword savedPassword(&h.host, &h.model, &h.prefs); /* a host that keeps none */
+    engine.rootContext()->setContextProperty("rrSavedPassword", &savedPassword);
     engine.rootContext()->setContextProperty("prefs", &h.prefs);
     engine.rootContext()->setContextProperty("decoderHost", &h.host);
     dsd_qt::TextOrder textOrder;
@@ -1509,6 +1519,8 @@ test_add_sites_lone_site_preview() {
     qmlRegisterSingletonInstance("DsdNeo", 1, 0, "PressGate", dsd_qt::PressGate::instance());
     QQmlEngine engine;
     engine.rootContext()->setContextProperty("radioReference", &h.model);
+    dsd_qt::RrSavedPassword savedPassword(&h.host, &h.model, &h.prefs); /* a host that keeps none */
+    engine.rootContext()->setContextProperty("rrSavedPassword", &savedPassword);
     engine.rootContext()->setContextProperty("prefs", &h.prefs);
     engine.rootContext()->setContextProperty("decoderHost", &h.host);
     dsd_qt::TextOrder textOrder;
@@ -3085,6 +3097,23 @@ test_edit_leaves_other_fetches_alone(void) {
     }
 }
 
+/* Any request RadioReference answers proves the pair, not only the account check, which may have failed on the way. */
+void
+test_an_answered_search_binds_the_password(void) {
+    Harness h;
+    h.model.loadStateSystems(20);
+    pump(h.model);
+    expect("answered", h.model.errorKind() == dsd_qt::RadioReferenceModel::NoError);
+    h.prefs.setRrUsername(QStringLiteral("someone_else"));
+    expect("the password stays with the name it was accepted for", !h.model.hasPassword());
+
+    Harness open;
+    open.model.loadCountries();
+    pump(open.model);
+    open.prefs.setRrUsername(QStringLiteral("someone_else"));
+    expect("the country list carries no sign-in and proves nothing", open.model.hasPassword());
+}
+
 /* A refusal from the place lookups lands while a check of the same sign-in is out: one answer, not both. */
 void
 test_a_refusal_elsewhere_retires_the_check(void) {
@@ -3094,8 +3123,13 @@ test_a_refusal_elsewhere_retires_the_check(void) {
     h.model.checkAccount();
     h.model.noteRefusal(h.model.credentialRevision() - 1, QStringLiteral("older"));
     expect("a refusal of older credentials says nothing", h.model.checkingAccount());
+    bool unchecked = false;
+    QObject::connect(&h.model, &dsd_qt::RadioReferenceModel::accountStateChanged, &h.model, [&h, &unchecked] {
+        unchecked = unchecked || h.model.accountState() == dsd_qt::RadioReferenceModel::AccountNone;
+    });
     h.model.noteRefusal(h.model.credentialRevision(), QStringLiteral("refused"));
     pump(h.model);
+    expect("never shown as not checked in between", !unchecked);
     expect_int("rejected", h.model.accountState(), dsd_qt::RadioReferenceModel::AccountRejected);
     expect("with the error beside it", h.model.errorIsAuth());
     expect_int("the check's own answer is dropped", log.calls, 0);
@@ -3231,6 +3265,7 @@ main(int argc, char** argv) {
     test_nearby();
     test_credentials_gate();
     test_credentials_that_cannot_be_sent();
+    test_an_answered_search_binds_the_password();
     test_a_refusal_elsewhere_retires_the_check();
     test_browse_pipeline();
     test_trunked_system();

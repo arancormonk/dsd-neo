@@ -191,7 +191,7 @@ Column {
             return;
         // A saved password makes the sign-in complete before anything was
         // typed: a field only passed through asks nothing.
-        if (!changed && rrSavedPassword.inUse)
+        if (!changed)
             return;
         if (radioReference.credentialsReady && radioReference.accountState === editor.accountNone)
             radioReference.checkAccount();

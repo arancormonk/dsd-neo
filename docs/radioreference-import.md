@@ -130,7 +130,8 @@ has an answer.
 **Check account** work after the app restarts without asking for the password.
 
 - The password is saved only after RadioReference has accepted it: at once when you turn the switch on after a
-  successful check, otherwise at the next one.
+  successful check, otherwise at the next one. The password field reads **Saved on this device** once that is done;
+  an app closed in the moment before keeps what it had.
 - It is encrypted (AES-256-GCM) with a key made in the Android Keystore, which the app cannot read out, and only
   the encrypted form is stored, in the app's private no-backup folder. When the Keystore does not work, the
   password is not saved and the form says so; it is never stored in plain text. Reading it asks for no screen lock

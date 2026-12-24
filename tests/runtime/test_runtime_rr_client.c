@@ -951,11 +951,19 @@ test_fault_text_is_never_the_servers(void) {
     (void)DSD_SNPRINTF(auth.password, sizeof(auth.password), "%s", "pa&ss<w0rd");
     dsd_rr_error err;
     static const char* const k_faults[] = {FAULT("no such login: pa&amp;ss&lt;w0rd"), FAULT("pa&#38;ss&#60;w0rd"),
-                                           FAULT("Service is down")};
+                                           FAULT("Service is down, and has been for some time: pa&amp;ss&lt;w0rd")};
     for (size_t i = 0; i < sizeof(k_faults) / sizeof(k_faults[0]); i++) {
         expect("a fault fails", user_data_from(k_faults[i], 500, &auth, &err) == -1);
         expect_ll("as a fault", (long long)err.status, (long long)DSD_RR_ERR_SOAP_FAULT);
+        const size_t used = strlen(err.detail);
         expect("with fixed text", strcmp(err.detail, "RadioReference reported an error") == 0);
+        /* Callers copy the struct, so nothing of the server's text may stay behind the terminator either. */
+        for (size_t at = used; at < sizeof(err.detail); at++) {
+            if (err.detail[at] != '\0') {
+                expect("and nothing after it", 0);
+                break;
+            }
+        }
     }
 }
 
