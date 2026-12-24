@@ -151,6 +151,22 @@ class R8ArtifactTests(unittest.TestCase):
             with self.subTest(declaration=declaration), self.assertRaisesRegex(ValueError, "DTD/entity"):
                 r8.dex_api(declaration + DEX_XML)
 
+    def test_native_binding_types_must_match_the_definition(self):
+        # The answer about the saved RadioReference password (#1160) and every other export, by its C++ definition.
+        signatures = r8.native_signatures(ROOT)
+        _, downcalls = r8.jni_contract(ROOT)
+        self.assertEqual(downcalls, set(signatures))
+        key = (r8.APP_PACKAGE + "DsdNative", "nativeSavedPassword")
+        native = {"native": "true", "static": "false"}
+        r8.verify_jni(set(), {(*key, "(II[B)V"): native}, {}, set(), set(), set(), (), (), signatures)
+        for wrong in ("(IILjava/lang/String;)V", "(JI[B)V", "(II[B)I"):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "does not match its C"):
+                r8.verify_jni(set(), {(*key, wrong): native}, {}, set(), set(), set(), (), (), signatures)
+        configure = (r8.APP_PACKAGE + "DsdNative", "nativeConfigure")
+        with self.assertRaisesRegex(ValueError, "does not match its C"):
+            r8.verify_jni(set(), {(*configure, "([Ljava/lang/Integer;J)I"): native}, {}, set(), set(), set(), (), (),
+                          signatures)
+
     def test_production_contract_reads_descriptors_and_all_native_exports(self):
         upcalls, downcalls = r8.jni_contract(ROOT)
         self.assertIn(START, upcalls)

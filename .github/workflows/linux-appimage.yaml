@@ -21,10 +21,6 @@ jobs:
   build-appimage:
     name: build-appimage (${{ matrix.arch }})
     runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ matrix.ci_group }}
-      cancel-in-progress: false
-      queue: max
     permissions:
       actions: read
       attestations: write
@@ -33,13 +29,10 @@ jobs:
       id-token: write
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         include:
           - arch: x86_64
-            ci_group: ci-worker-07
           - arch: aarch64
-            ci_group: ci-worker-07
     env:
       APPIMAGE_DEPS_DIR: ${{ github.workspace }}/.deps/appimage-${{ matrix.arch }}
       APPIMAGE_CCACHE_DIR: ${{ github.workspace }}/.ccache/appimage-${{ matrix.arch }}
@@ -625,7 +618,7 @@ jobs:
     needs: build-appimage
     runs-on: ubuntu-latest
     concurrency:
-      group: ${{ matrix.ci_group }}
+      group: release-publish
       cancel-in-progress: false
       queue: max
     if: >-
@@ -638,13 +631,10 @@ jobs:
       contents: write
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         include:
           - arch: x86_64
-            ci_group: ci-fast-2
           - arch: aarch64
-            ci_group: ci-fast-2
     steps:
       - name: Checkout release helpers
         if: startsWith(github.ref, 'refs/tags/v')

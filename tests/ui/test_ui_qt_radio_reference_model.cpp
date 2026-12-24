@@ -72,6 +72,7 @@
 #include "location_requests.h"
 #include "qml_gc_policy.h"
 #include "radio_reference_model.h"
+#include "rr_saved_password.h"
 #include "teardown_trace_capture.h"
 #include "text_order.h"
 
@@ -164,6 +165,8 @@ class TestHost : public dsd_qt::DecoderHost {
 struct Fake {
     int calls = 0;
     bool serveFault = false;
+    /* As serveFault, for this method alone. */
+    QString faultMethod;
     /* Anything but DSD_RR_OK fails the transfer itself with this status, the
      * way a dropped connection does, before any payload is served. */
     dsd_rr_status failWith = DSD_RR_OK;
@@ -340,8 +343,9 @@ fake_perform(void* ctx, const dsd_rr_request* req, dsd_rr_response* resp) {
     }
 
     const QString method = method_of(fake->lastRequest);
-    QByteArray payload = read_fixture(fake->serveFault ? QStringLiteral("fault_auth.xml")
-                                                       : fixture_for(method, sid_of(fake->lastRequest)));
+    const bool fault = fake->serveFault || (!fake->faultMethod.isEmpty() && fake->faultMethod == method);
+    QByteArray payload =
+        read_fixture(fault ? QStringLiteral("fault_auth.xml") : fixture_for(method, sid_of(fake->lastRequest)));
     if (!fake->replaceFrom.isEmpty()) {
         payload.replace(fake->replaceFrom, fake->replaceTo);
     }
@@ -356,7 +360,7 @@ fake_perform(void* ctx, const dsd_rr_request* req, dsd_rr_response* resp) {
 
     /* A fault arrives as HTTP 500 with a text/xml body; classification comes from
      * the faultcode, never from the status. */
-    resp->http_status = fake->serveFault ? 500 : 200;
+    resp->http_status = fault ? 500 : 200;
     resp->body = static_cast<char*>(malloc(static_cast<size_t>(payload.size()) + 1U));
     if (resp->body == nullptr) {
         resp->status = DSD_RR_ERR_NOMEM;
@@ -539,6 +543,53 @@ test_credentials_gate(void) {
     expect("no request runs without credentials", !model.busy());
     expect("missing credentials are reported", model.errorKind() != dsd_qt::RadioReferenceModel::NoError);
     expect("the error names no credential", !model.errorText().contains(kUsername));
+}
+
+/* Regression: a value that did not fit was answered with "Enter your RadioReference username and password first." */
+void
+test_credentials_that_cannot_be_sent(void) {
+    const struct {
+        const char* name;
+        QString username;
+        QString password;
+        QString appKey;
+        bool sent;
+        const char* names; /* what the refusal is about */
+    } rows[] = {
+        {"127 bytes each", QString(127, QLatin1Char('u')), QString(127, QLatin1Char('p')), kAppKey, true, ""},
+        {"a long username", QString(128, QLatin1Char('u')), kPassword, kAppKey, false, "username is too long"},
+        {"a long password", kUsername, QString(128, QLatin1Char('p')), kAppKey, false, "password is too long"},
+        /* Two bytes each in UTF-8: 64 characters are 128 bytes. */
+        {"a long password by bytes", kUsername, QString(64, QChar(0xfc)), kAppKey, false, "password is too long"},
+        {"a NUL", kUsername, QStringLiteral("ab") + QChar(u'\0') + QStringLiteral("cd"), kAppKey, false,
+         "cannot be sent"},
+        /* A paste from a file can bring its byte-order mark, which would be sent and then read back without it. */
+        {"a byte-order mark", kUsername, QString(QChar(0xfeff)) + kPassword, kAppKey, false, "cannot be sent"},
+        {"half a character", QString(QChar(0xd800)) + QLatin1Char('u'), kPassword, kAppKey, false, "cannot be sent"},
+        /* A C string would end at the NUL and send another key. */
+        {"a NUL in the key", kUsername, kPassword, QStringLiteral("ab") + QChar(u'\0') + QStringLiteral("cd"), false,
+         "application key holds"},
+        {"a byte-order mark in the key", kUsername, kPassword, QString(QChar(0xfeff)) + kAppKey, false,
+         "application key holds"},
+        {"a long key", kUsername, kPassword, QString(64, QLatin1Char('k')), false, "application key is too long"},
+    };
+
+    const bool baked = dsd_rr_builtin_app_key()[0] != '\0';
+    for (const auto& row : rows) {
+        if (baked && row.appKey != kAppKey) {
+            continue; /* a stored key is ignored where one is built in */
+        }
+        Harness h;
+        h.prefs.setRrUsername(row.username);
+        h.prefs.setRrAppKey(row.appKey);
+        h.model.setPassword(row.password);
+        h.model.checkAccount();
+        pump(h.model);
+        const bool sent = h.model.accountState() == dsd_qt::RadioReferenceModel::AccountVerified;
+        expect(row.name, sent == row.sent);
+        expect(row.name, row.sent || h.model.errorText().contains(QLatin1String(row.names)));
+        expect("a refusal holds no credential", !h.model.errorText().contains(row.password));
+    }
 }
 
 void
@@ -1256,6 +1307,8 @@ test_add_sites_shows_shared_ids_apart() {
     qmlRegisterSingletonInstance("DsdNeo", 1, 0, "PressGate", dsd_qt::PressGate::instance());
     QQmlEngine engine;
     engine.rootContext()->setContextProperty("radioReference", &h.model);
+    dsd_qt::RrSavedPassword savedPassword(&h.host, &h.model, &h.prefs); /* a host that keeps none */
+    engine.rootContext()->setContextProperty("rrSavedPassword", &savedPassword);
     engine.rootContext()->setContextProperty("prefs", &h.prefs);
     engine.rootContext()->setContextProperty("decoderHost", &h.host);
     dsd_qt::TextOrder textOrder;
@@ -1352,6 +1405,8 @@ test_mixed_simulcast_qml_plan() {
     qmlRegisterSingletonInstance("DsdNeo", 1, 0, "PressGate", dsd_qt::PressGate::instance());
     QQmlEngine engine;
     engine.rootContext()->setContextProperty("radioReference", &h.model);
+    dsd_qt::RrSavedPassword savedPassword(&h.host, &h.model, &h.prefs); /* a host that keeps none */
+    engine.rootContext()->setContextProperty("rrSavedPassword", &savedPassword);
     engine.rootContext()->setContextProperty("prefs", &h.prefs);
     engine.rootContext()->setContextProperty("decoderHost", &h.host);
     QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(DSD_QML_UI_DIR "/RadioReferenceScreen.qml")));
@@ -1385,6 +1440,8 @@ test_batch_screen_with_live_model() {
     qmlRegisterSingletonInstance("DsdNeo", 1, 0, "PressGate", dsd_qt::PressGate::instance());
     QQmlEngine engine;
     engine.rootContext()->setContextProperty("radioReference", &h.model);
+    dsd_qt::RrSavedPassword savedPassword(&h.host, &h.model, &h.prefs); /* a host that keeps none */
+    engine.rootContext()->setContextProperty("rrSavedPassword", &savedPassword);
     engine.rootContext()->setContextProperty("prefs", &h.prefs);
     engine.rootContext()->setContextProperty("decoderHost", &h.host);
     dsd_qt::TextOrder textOrder;
@@ -1467,6 +1524,8 @@ test_add_sites_lone_site_preview() {
     qmlRegisterSingletonInstance("DsdNeo", 1, 0, "PressGate", dsd_qt::PressGate::instance());
     QQmlEngine engine;
     engine.rootContext()->setContextProperty("radioReference", &h.model);
+    dsd_qt::RrSavedPassword savedPassword(&h.host, &h.model, &h.prefs); /* a host that keeps none */
+    engine.rootContext()->setContextProperty("rrSavedPassword", &savedPassword);
     engine.rootContext()->setContextProperty("prefs", &h.prefs);
     engine.rootContext()->setContextProperty("decoderHost", &h.host);
     dsd_qt::TextOrder textOrder;
@@ -2683,7 +2742,8 @@ struct SinkLog {
 void
 install_sink(Harness& h, SinkLog* log) {
     dsd_qt::RadioReferenceModel* model = &h.model;
-    h.model.setVerifiedSink([log, model](const QString& username, const QString& password) {
+    h.model.addVerifiedSink(model, [log, model](const QString& username, const QString& password, bool restored) {
+        (void)restored;
         log->calls++;
         log->stateAtCall = model->accountState();
         /* Deep copies: the model scrubs its own once this returns. */
@@ -2768,7 +2828,7 @@ test_edit_drops_a_late_auth_failure_of_any_fetch(void) {
         const ReplyCounter counter(&h.model);
         h.fake.serveFault = true;
 
-        h.model.loadCountries();
+        h.model.loadStateSystems(20);
         edit.apply(h);
         await_replies(counter, 1);
         expect(edit_label(edit, "a late list refusal never sets errorIsAuth").constData(), !h.model.errorIsAuth());
@@ -2795,7 +2855,7 @@ test_any_refusal_updates_the_verdict(void) {
         pump(h.model);
         expect_int("the check verifies", h.model.accountState(), M::AccountVerified);
         h.fake.serveFault = true;
-        h.model.loadCountries();
+        h.model.loadStateSystems(20);
         pump(h.model);
         expect_int("a refused browse makes it Rejected", h.model.accountState(), M::AccountRejected);
         expect("with errorIsAuth as before", h.model.errorIsAuth());
@@ -2806,18 +2866,18 @@ test_any_refusal_updates_the_verdict(void) {
         h.model.checkAccount();
         pump(h.model);
         h.fake.failWith = DSD_RR_ERR_NETWORK;
-        h.model.loadCountries();
+        h.model.loadStateSystems(20);
         pump(h.model);
         expect_int("a network failure keeps Verified", h.model.accountState(), M::AccountVerified);
         h.fake.failWith = DSD_RR_ERR_HTTP;
-        h.model.loadCountries();
+        h.model.loadStateSystems(20);
         pump(h.model);
         expect_int("and so does a server failure", h.model.accountState(), M::AccountVerified);
     }
     {
         Harness h;
         h.fake.serveFault = true;
-        h.model.loadCountries();
+        h.model.loadStateSystems(20);
         pump(h.model);
         expect_int("a refused browse with no check yet is Rejected too", h.model.accountState(), M::AccountRejected);
         h.fake.serveFault = false;
@@ -3042,6 +3102,182 @@ test_edit_leaves_other_fetches_alone(void) {
     }
 }
 
+/* A password goes out with the username it was entered beside and no other, whatever RadioReference said of it. */
+void
+test_a_password_stays_with_its_username(void) {
+    Harness typed;
+    typed.prefs.setRrUsername(QStringLiteral("someone_else"));
+    expect("changing the name drops one never sent", !typed.model.hasPassword());
+
+    Harness cleared;
+    cleared.prefs.setRrUsername(QString());
+    expect("and so does clearing it", !cleared.model.hasPassword());
+    cleared.model.setPassword(kPassword);
+    cleared.prefs.setRrUsername(kUsername);
+    expect("one entered before there was a name is that name's", cleared.model.credentialsReady());
+    cleared.prefs.setRrUsername(QStringLiteral("someone_else"));
+    expect("and no other's", !cleared.model.hasPassword());
+
+    /* The answer that accepts it is still on its way: nothing waits for it. */
+    Harness pending;
+    pending.model.loadStateSystems(20);
+    pending.prefs.setRrUsername(QStringLiteral("someone_else"));
+    dsd_rr_auth auth;
+    expect("nothing can go out for the new name", !pending.model.fillAuth(&auth) && !pending.model.hasPassword());
+    pump(pending.model);
+}
+
+/** @brief Cancels the model's batch as the first reply reaches it, before the model sees that reply. */
+class CancelAtDelivery : public QObject {
+  public:
+    explicit CancelAtDelivery(dsd_qt::RadioReferenceModel* model) : m_model(model) {
+        m_model->installEventFilter(this);
+    }
+
+    ~CancelAtDelivery() override { m_model->removeEventFilter(this); }
+
+    CancelAtDelivery(const CancelAtDelivery&) = delete;
+    CancelAtDelivery& operator=(const CancelAtDelivery&) = delete;
+
+    bool cancelled = false;
+
+    bool
+    eventFilter(QObject* watched, QEvent* event) override {
+        if (watched == m_model && event->type() == QEvent::MetaCall && !cancelled) {
+            cancelled = true;
+            m_model->cancel();
+        }
+        return false;
+    }
+
+  private:
+    dsd_qt::RadioReferenceModel* m_model;
+};
+
+/* A place lookup refuses the saved password while a system loads: the requests still queued carry it too. */
+void
+test_a_refused_saved_password_stops_the_load(void) {
+    Harness h;
+    h.model.clearPassword();
+    expect("restored", h.model.restorePassword(kUsername, kPassword));
+    const ReplyCounter counter(&h.model);
+    HeldTransfers held(h.fake);
+    h.model.loadSystem(6673);
+    expect("the first request is out", held.waitForTransfer());
+    h.model.noteRefusal(h.model.credentialRevision(), QStringLiteral("refused"));
+    expect("the load is over", !h.model.busy());
+    expect("with the reason kept", h.model.errorIsAuth());
+    held.release();
+    await_replies(counter, 4);
+    expect_int("the three queued behind it were never sent", h.fake.calls, 1);
+}
+
+/* A library refresh the refusal ends reads the reason in its own handler, as ImportsScreen does. */
+void
+test_a_refusal_is_said_before_a_refresh_ends(void) {
+    Harness h;
+    h.model.checkAccount();
+    QString said;
+    QObject::connect(&h.model, &dsd_qt::RadioReferenceModel::busyChanged, &h.model, [&h, &said] {
+        if (!h.model.busy()) {
+            said = h.model.errorText();
+        }
+    });
+    h.model.noteRefusal(h.model.credentialRevision(), QStringLiteral("refused"));
+    expect_str("the error is there as the batch ends", said, QStringLiteral("refused"));
+    pump(h.model);
+}
+
+/* The details answered and the support tables refused, all with one sign-in: refused, not an unsupported system. */
+void
+test_a_refused_support_table_is_a_refusal(void) {
+    Harness h;
+    h.model.clearPassword();
+    expect("restored", h.model.restorePassword(kUsername, kPassword));
+    h.fake.faultMethod = QStringLiteral("getTrsType");
+    h.model.loadSystem(6673);
+    pump(h.model);
+    expect("said as one", h.model.errorIsAuth());
+    expect("and the saved password is asked for again", !h.model.hasPassword());
+}
+
+/* The restored password typed in again is the person's: refused, it stays for another try as any typed one does. */
+void
+test_a_retyped_password_is_no_longer_restored(void) {
+    Harness h;
+    h.model.clearPassword();
+    expect("restored", h.model.restorePassword(kUsername, kPassword));
+    h.model.setPassword(kPassword);
+    h.fake.serveFault = true;
+    h.model.checkAccount();
+    pump(h.model);
+    expect_int("refused", h.model.accountState(), dsd_qt::RadioReferenceModel::AccountRejected);
+    expect("and still held", h.model.hasPassword());
+}
+
+/* Cancelled between the refusal and its delivery: the saved password it refuses still must not go out again. */
+void
+test_a_cancelled_refusal_still_counts(void) {
+    Harness h;
+    h.model.clearPassword();
+    expect("restored", h.model.restorePassword(kUsername, kPassword));
+    h.fake.serveFault = true;
+    const ReplyCounter counter(&h.model);
+    const CancelAtDelivery cancel(&h.model);
+    h.model.loadStateSystems(20);
+    await_replies(counter, 1);
+    expect("cancelled first", cancel.cancelled);
+    expect("the saved password is dropped", !h.model.hasPassword());
+    expect_int("and the form asks", h.model.accountState(), dsd_qt::RadioReferenceModel::AccountRejected);
+}
+
+/* A refusal, then the same sign-in answered: the refusal no longer stands in the way of the place lookups. */
+void
+test_an_answer_ends_an_older_refusal(void) {
+    Harness h;
+    h.model.loadStateSystems(20);
+    h.model.noteRefusal(h.model.credentialRevision(), QStringLiteral("refused"));
+    expect("a typed password leaves the search to go on", h.model.busy() && h.model.errorIsAuth());
+    pump(h.model);
+    expect_int("no longer rejected", h.model.accountState(), dsd_qt::RadioReferenceModel::AccountNone);
+    expect("nor said to be", !h.model.errorIsAuth());
+}
+
+/* The country list carries no sign-in, so a fault that calls itself AUTH there refuses none. */
+void
+test_a_fault_without_a_sign_in_refuses_none(void) {
+    Harness h;
+    h.model.clearPassword();
+    expect("restored", h.model.restorePassword(kUsername, kPassword));
+    h.fake.serveFault = true;
+    h.model.loadCountries();
+    pump(h.model);
+    expect_int("a server error", h.model.errorKind(), dsd_qt::RadioReferenceModel::ServerError);
+    expect("the saved password stays", h.model.hasPassword() && h.model.credentialsReady());
+}
+
+/* A refusal from the place lookups lands while a check of the same sign-in is out: one answer, not both. */
+void
+test_a_refusal_elsewhere_retires_the_check(void) {
+    Harness h;
+    SinkLog log;
+    install_sink(h, &log);
+    h.model.checkAccount();
+    h.model.noteRefusal(h.model.credentialRevision() - 1, QStringLiteral("older"));
+    expect("a refusal of older credentials says nothing", h.model.checkingAccount());
+    bool unchecked = false;
+    QObject::connect(&h.model, &dsd_qt::RadioReferenceModel::accountStateChanged, &h.model, [&h, &unchecked] {
+        unchecked = unchecked || h.model.accountState() == dsd_qt::RadioReferenceModel::AccountNone;
+    });
+    h.model.noteRefusal(h.model.credentialRevision(), QStringLiteral("refused"));
+    pump(h.model);
+    expect("never shown as not checked in between", !unchecked);
+    expect_int("rejected", h.model.accountState(), dsd_qt::RadioReferenceModel::AccountRejected);
+    expect("with the error beside it", h.model.errorIsAuth());
+    expect_int("the check's own answer is dropped", log.calls, 0);
+    expect("a typed password stays for another try", h.model.hasPassword());
+}
+
 void
 test_has_password(void) {
     Harness h;
@@ -3069,21 +3305,31 @@ test_verified_sink_gets_the_checked_credentials(void) {
     install_sink(h, &log);
 
     h.model.checkAccount();
-    /* Behind AppPrefs' back, so nothing retires the check: the sink must still
-     * report what was sent, not what the settings hold when the reply lands. */
-    QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("dsd-neo"), QStringLiteral("dsd-neo-app"))
-        .setValue(QStringLiteral("rr/username"), QStringLiteral("changed_behind_the_check"));
-    expect_str("the settings really changed", h.prefs.rrUsername(), QStringLiteral("changed_behind_the_check"));
     pump(h.model);
     expect_int("the sink is called once", log.calls, 1);
     expect_int("after the state is Verified", log.stateAtCall, dsd_qt::RadioReferenceModel::AccountVerified);
     expect_str("with the username that was checked", log.username, kUsername);
     expect_str("and the password that was checked", log.password, kPassword);
 
-    h.model.setVerifiedSink(nullptr);
+    /* Behind AppPrefs' back, so nothing retires the check: the sink must still
+     * report what was sent, not what the settings hold when the reply lands. */
+    h.model.checkAccount();
+    QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("dsd-neo"), QStringLiteral("dsd-neo-app"))
+        .setValue(QStringLiteral("rr/username"), QStringLiteral("changed_behind_the_check"));
+    expect_str("the settings really changed", h.prefs.rrUsername(), QStringLiteral("changed_behind_the_check"));
+    dsd_rr_auth auth;
+    expect("a password is not sent with a name it was not entered for", !h.model.fillAuth(&auth));
+    expect("and the form asks for one", !h.model.credentialsReady());
+    pump(h.model);
+    expect_int("the sink is called again", log.calls, 2);
+    expect_str("with the username that was sent", log.username, kUsername);
+    h.prefs.setRrUsername(kUsername);
+    h.model.setPassword(kPassword);
+
+    h.model.removeVerifiedSink(&h.model);
     h.model.checkAccount();
     pump(h.model);
-    expect_int("a cleared sink is not called", log.calls, 1);
+    expect_int("a removed sink is not called", log.calls, 2);
     expect_str("and a check still verifies without one", h.model.statusText(), QStringLiteral("Account verified."));
 }
 
@@ -3163,6 +3409,16 @@ main(int argc, char** argv) {
 
     test_nearby();
     test_credentials_gate();
+    test_credentials_that_cannot_be_sent();
+    test_a_password_stays_with_its_username();
+    test_a_refused_saved_password_stops_the_load();
+    test_a_refusal_is_said_before_a_refresh_ends();
+    test_a_refused_support_table_is_a_refusal();
+    test_a_retyped_password_is_no_longer_restored();
+    test_a_cancelled_refusal_still_counts();
+    test_an_answer_ends_an_older_refusal();
+    test_a_fault_without_a_sign_in_refuses_none();
+    test_a_refusal_elsewhere_retires_the_check();
     test_browse_pipeline();
     test_trunked_system();
     test_conventional_system();

@@ -9,7 +9,8 @@
  * (nativeSignInFilled, android/dsdneo_jni.cpp) to the GUI thread's relay.
  *
  * The calls out to SignInAutofill.kt, the signInAutofill*() overrides, are JNI only and live in
- * decoder_host_android.cpp.
+ * decoder_host_android.cpp. The saved password's answers (#1160, nativeSavedPassword) take the same way here from
+ * SavedPassword.kt's thread.
  */
 
 #include <QMetaObject>
@@ -46,7 +47,20 @@ struct SignInFill {
     }
 };
 
-/* The live hosts, newest last, which postSignInFill() reaches. One in the app; the host tests may make several. */
+/** @brief One answer about the saved password on its way to the GUI thread. Scrubbed when it goes, delivered or not. */
+struct SavedPasswordAnswer {
+    int request = 0;
+    int outcome = 0;
+    QString password;
+
+    SavedPasswordAnswer() = default;
+    SavedPasswordAnswer(const SavedPasswordAnswer&) = delete;
+    SavedPasswordAnswer& operator=(const SavedPasswordAnswer&) = delete;
+
+    ~SavedPasswordAnswer() { dsd_qt::scrub_qstring(password); }
+};
+
+/* The live hosts, newest last, which postSignInFill() and postSavedPassword() reach. One in the app; the host tests may make several. */
 std::mutex g_fill_lock;
 
 std::vector<DecoderHostAndroid*>&
@@ -89,6 +103,23 @@ DecoderHostAndroid::postSignInFill(int token, bool hasUsername, QString& usernam
         [host, fill] {
             host->deliverSignInFill(fill->token, fill->hasUsername, fill->username, fill->hasPassword, fill->password);
         },
+        Qt::QueuedConnection);
+}
+
+void
+DecoderHostAndroid::postSavedPassword(int request, int outcome, QString& password) {
+    const auto answer = std::make_shared<SavedPasswordAnswer>();
+    answer->request = request;
+    answer->outcome = outcome;
+    answer->password = std::exchange(password, QString());
+    /* As for a fill: under the lock, and gone with its host when that goes first. */
+    const std::lock_guard<std::mutex> lock(g_fill_lock);
+    if (fill_hosts().empty()) {
+        return;
+    }
+    DecoderHostAndroid* host = fill_hosts().back();
+    QMetaObject::invokeMethod(
+        host, [host, answer] { host->deliverSavedPassword(answer->request, answer->outcome, answer->password); },
         Qt::QueuedConnection);
 }
 

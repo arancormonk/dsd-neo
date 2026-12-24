@@ -16,7 +16,7 @@ export CCACHE_DISABLE=1
 
 usage() {
   cat << 'USAGE'
-Usage: tools/scan_build.sh [--strict] [--jobs N] [--build-dir DIR] [--output-dir DIR] [--target NAME]... [--reuse-build-dir] [--reuse-output-dir] [--cmake-arg ARG]...
+Usage: tools/scan_build.sh [--strict] [--jobs N] [--build-dir DIR] [--output-dir DIR] [--target NAME]... [--shard I/N] [--reuse-build-dir] [--reuse-output-dir] [--cmake-arg ARG]...
 
 Options:
   --strict          Fail on analyzer bugs and enable extra security/portability checkers.
@@ -24,6 +24,9 @@ Options:
   --build-dir DIR   Build directory (default: build/scan-build-debug).
   --output-dir DIR  scan-build report output dir (default: .scan-build.local).
   --target NAME     Build only the specified CMake target (repeatable).
+  --shard I/N       Analyze only part I of N. Every unit is still compiled, and the N parts together analyze each of
+                    them once (tools/lib/scan_build_shard_launcher.sh). The part's build tree, reports and log are
+                    build/scan-build-part-I-of-N, -reports and .out, and it always starts from an empty tree.
   --reuse-build-dir Keep existing build directory instead of deleting it first.
   --reuse-output-dir
                     Keep existing scan-build output directory instead of deleting it first.
@@ -33,10 +36,12 @@ USAGE
 
 STRICT=0
 JOBS=""
-BUILD_DIR="build/scan-build-debug"
-OUTPUT_DIR=".scan-build.local"
+BUILD_DIR=""
+OUTPUT_DIR=""
+LOG_FILE=".scan-build.local.out"
 CMAKE_ARGS=()
 TARGETS=()
+SHARD=""
 REUSE_BUILD_DIR=0
 REUSE_OUTPUT_DIR=0
 
@@ -55,7 +60,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --build-dir)
-      if [[ $# -lt 2 ]]; then
+      if [[ $# -lt 2 || -z "$2" ]]; then
         echo "Missing value for --build-dir" >&2
         exit 2
       fi
@@ -63,7 +68,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --output-dir)
-      if [[ $# -lt 2 ]]; then
+      if [[ $# -lt 2 || -z "$2" ]]; then
         echo "Missing value for --output-dir" >&2
         exit 2
       fi
@@ -76,6 +81,14 @@ while [[ $# -gt 0 ]]; do
         exit 2
       fi
       TARGETS+=("$2")
+      shift 2
+      ;;
+    --shard)
+      if [[ $# -lt 2 || ! "$2" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] || ((BASH_REMATCH[1] > BASH_REMATCH[2])); then
+        echo "--shard needs I/N with 1 <= I <= N <= 99" >&2
+        exit 2
+      fi
+      SHARD="$2"
       shift 2
       ;;
     --reuse-build-dir)
@@ -106,6 +119,20 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -n "$SHARD" ]]; then
+  # A unit another part already built is current, so this part would skip it and still report success.
+  if [[ $REUSE_BUILD_DIR -eq 1 || $REUSE_OUTPUT_DIR -eq 1 ]]; then
+    echo "--shard does not reuse a build or output directory" >&2
+    exit 2
+  fi
+  part="build/scan-build-part-${SHARD%/*}-of-${SHARD#*/}"
+  BUILD_DIR="${BUILD_DIR:-$part}"
+  OUTPUT_DIR="${OUTPUT_DIR:-$part-reports}"
+  LOG_FILE="$part.out"
+fi
+BUILD_DIR="${BUILD_DIR:-build/scan-build-debug}"
+OUTPUT_DIR="${OUTPUT_DIR:-.scan-build.local}"
+
 if ! command -v scan-build > /dev/null 2>&1; then
   echo "scan-build not found. Please install clang-tools." >&2
   exit 1
@@ -134,7 +161,15 @@ if [[ -z "$JOBS" ]]; then
   JOBS=$(nproc 2> /dev/null || sysctl -n hw.ncpu 2> /dev/null || echo 4)
 fi
 
-LOG_FILE=".scan-build.local.out"
+if [[ -n "$SHARD" ]]; then
+  export DSD_SCAN_SHARD_INDEX="${SHARD%/*}" DSD_SCAN_SHARD_COUNT="${SHARD#*/}"
+  # After the caller's arguments, so that nothing else launches the compilers.
+  CMAKE_ARGS+=(
+    "-DCMAKE_C_COMPILER_LAUNCHER=$ROOT_DIR/tools/lib/scan_build_shard_launcher.sh"
+    "-DCMAKE_CXX_COMPILER_LAUNCHER=$ROOT_DIR/tools/lib/scan_build_shard_launcher.sh"
+  )
+fi
+
 SCAN_ARGS=(
   --keep-empty
   -o "$OUTPUT_DIR"
@@ -228,6 +263,7 @@ fi
 if [[ $REUSE_OUTPUT_DIR -eq 0 ]]; then
   rm -rf "$OUTPUT_DIR"
 fi
+mkdir -p "$(dirname "$LOG_FILE")"
 
 BUILD_CMD=(cmake --build "$BUILD_DIR" -j "$JOBS")
 if [[ ${#TARGETS[@]} -gt 0 ]]; then
@@ -251,6 +287,7 @@ set +e
   else
     echo "Scoped build targets: <all>"
   fi
+  echo "Shard: ${SHARD:-<all>}"
   echo "Reuse build dir: $([[ $REUSE_BUILD_DIR -eq 1 ]] && echo yes || echo no)"
   echo "Reuse output dir: $([[ $REUSE_OUTPUT_DIR -eq 1 ]] && echo yes || echo no)"
   echo ""

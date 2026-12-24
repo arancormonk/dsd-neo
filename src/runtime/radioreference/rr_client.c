@@ -27,6 +27,7 @@
 #include <dsd-neo/runtime/radioreference.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #ifdef USE_CURL
 #include <curl/curl.h>
@@ -424,6 +425,16 @@ rr_classify_response(const dsd_rr_response* resp, rr_shape shape, void* sink, ds
         return 0;
     }
 
+    if (outcome == RR_PARSE_FAULT) {
+        /* Never the server's own faultstring: frontends show the detail, and that text may repeat what was sent.
+         * Cleared whole, since callers copy the struct. */
+        rr_secure_zero(err->detail, sizeof(err->detail));
+        rr_copy_field(err->detail, sizeof(err->detail),
+                      err->status == DSD_RR_ERR_AUTH ? "RadioReference did not accept the sign-in"
+                                                     : "RadioReference reported an error");
+        return -1;
+    }
+
     if (outcome == RR_PARSE_NO_RESULT && (resp->http_status < 200 || resp->http_status >= 300)) {
         err->status = DSD_RR_ERR_HTTP;
         rr_copy_field(err->detail, sizeof(err->detail), "server returned an unexpected response");
@@ -539,6 +550,12 @@ rr_execute(dsd_rr_client* client, const dsd_rr_auth* auth, rr_method method, lon
      */
     if (rc == 0 && method == RR_M_USER_DATA) {
         const dsd_rr_user_info* info = (const dsd_rr_user_info*)sink;
+        /* An accepted sign-in names its account. Without that nothing was verified, however well-formed the reply. */
+        if (info->username[strspn(info->username, " \t\r\n")] == '\0') {
+            err->status = DSD_RR_ERR_PARSE;
+            rr_copy_field(err->detail, sizeof(err->detail), "server returned an unexpected response");
+            return -1;
+        }
         if (rr_subscription_expired(info->sub_expire, (long long)dsd_realtime_time())) {
             err->status = DSD_RR_ERR_SUBSCRIPTION;
             rr_copy_field(err->detail, sizeof(err->detail), info->sub_expire);

@@ -26244,7 +26244,7 @@ Qt Quick frontend (`src/ui/qt`):
   (`accountState`: `AccountNone`, `AccountChecking`, `AccountVerified`, `AccountRejected`, `AccountExpired`,
   `AccountFailed`; `accountMessage` holds the Failed text; `checkingAccount`; `hasPassword`) always describes the
   current credentials. Every credential change (AppPrefs `rrUsernameChanged`/`rrAppKeyChanged`, `setPassword()`,
-  `clearPassword()`) goes through `onCredentialEdited()`, which bumps the credential revision, quietly retires an
+  `clearPassword()`, `restorePassword()`) goes through `onCredentialEdited()`, which bumps the credential revision, quietly retires an
   account check still in flight (the `cancel()` steps, with the status cleared instead of "Cancelled."; other fetches
   keep running) and resets the state to None. `checkAccount()` is a no-op while a check is in flight. Any other new
   batch and `cancel()` retire a check in flight (state None); a finished verdict survives them both, so only an edit
@@ -26252,12 +26252,31 @@ Qt Quick frontend (`src/ui/qt`):
   Expired too, so "Account verified." never stands next to a notice that the password was refused; other failures
   leave the verdict alone. A refusal from an older revision (a fetch an edit left running) settles its batch with no
   error, since it blames values that were never sent. The verdict is set before the reply settles `busy`. A verified
-  check calls the C++-only `setVerifiedSink()` callback synchronously with the request's own username and password
-  (copied out of its `dsd_rr_auth`, scrubbed after the call, dropped if the revision moved on); no signal or QML
+  check calls the C++-only verified sinks (`addVerifiedSink(owner, sink)`) synchronously with the request's own username
+  and password (copied out of its `dsd_rr_auth`, scrubbed after the call, dropped if the revision moved on)
+  and whether that password was restored; no signal or QML
   property carries a credential. A QString that held a credential (the model's password and verified copies, a fill in
   `deliverSignInFill()` and on its way from Android) is overwritten before it is dropped by `scrub_qstring()`
   (`qstring_scrub.h`), best effort: a string still shared with another holder detaches, and only the fresh copy is
-  zeroed. Password managers: `sign_in_autofill.{h,cpp}` (`SignInAutofill`, the `signInAutofill` context object, built in
+  zeroed. A password (the form's draft too) belongs to the username it was entered beside (or restored for; one entered with none, to the first one
+  stored after it): `rrUsernameChanged` drops it before `credentialsChanged()`, accepted or not, and `fillAuth()` and
+  `credentialsReady()` refuse the pair when the stored name differs without a signal. An answered request clears an older
+  Rejected. `AUTH` for a restored password drops it before the refusal is published
+  (`dropRefusedPassword()`), with the verdict and error kept, from `RrPlaceService` too (`noteRefusal(revision, detail)`,
+  which also retires a check in flight), and when the batch it came from was cancelled. That service stops its queue and ends an update whenever the account becomes
+  Rejected, whoever asked, and counts a Rejected account as signed out. `credentialProblem()` words what
+  cannot be sent (missing, too long, a NUL, or text that does not survive UTF-8 and back). Remember password (#1160): `rr_saved_password.{h,cpp}`
+  (`RrSavedPassword`, the `rrSavedPassword` context object, built with the model in `qt_ui.cpp`) over `DecoderHost`'s
+  `savedPasswordSupported`/`Exists`, `loadSavedPassword`, `savePassword`, `forgetSavedPassword` virtuals and
+  `setSavedPasswordSink()`/`deliverSavedPassword()` (plain `public:` section; the base host keeps none, Android's is
+  "Saved RadioReference password"). The record is the setting, with no preference: `remember` turns on only when a
+  record opened for the stored username or by `setRemember(true)`. It saves from a verified sink, or at once through
+  `passVerifiedCredentials()` when the held pair is the one last accepted; loads once at construction, applied only if no
+  field took the focus (`fieldTouched()`), nothing was typed, filled, forgotten or renamed since, with no request sent;
+  forgets on `setRemember(false)`, `forget()` (which also clears the held password), `rrUsernameChanged` and a start
+  with no username. On scratch settings it neither loads nor saves, and a username typed there removes nothing. Request ids are unique in the process. QML sees
+  `supported`, `remember`, `recordExists`, `inUse`, `problemText` and `notDeleted`, never a password
+  (`UI_QT_RR_SAVED_PASSWORD`, with the real form). Password managers: `sign_in_autofill.{h,cpp}` (`SignInAutofill`, the `signInAutofill` context object, built in
   `qt_ui.cpp` over the host, the model and AppPrefs) describes the sign-in form to the platform's autofill support
   through `DecoderHost`'s no-op `signInAutofillBegin`/`Field`/`Request`/`Commit`/`End` virtuals (in the plain `public:`
   section, not slots: QML reaches every slot and signal of `decoderHost`; Android implements them, "Sign-in autofill"
@@ -26274,21 +26293,24 @@ Qt Quick frontend (`src/ui/qt`):
   only for a host whose `signInAutofillSupported()` is true (Android); the base host's is false, so on the desktop the
   calls still come but nothing is sampled or awaited. The model's verified sink commits the checked credentials for the
   live token once its form has shown a field (a card hidden since still commits), and only when the check was submitted
-  under that token: the relay records the live token as `checkingAccount` turns true, and a check submitted under an
+  under that token, and never for a restored password: the relay records the live token as `checkingAccount` turns true, and a check submitted under an
   earlier session or none is not committed. A fill comes in through
   `DecoderHost::setSignInFillSink()`/`deliverSignInFill()`, a C++ callback whose strings are scrubbed after it returns:
-  for the live token the relay itself sets `AppPrefs::rrUsername` and calls `RadioReferenceModel::setPassword()` (an
-  empty value fills nothing), then emits the credential-free `filled(token, hasUsername, hasPassword)`, so a filled
+  for the live token the relay emits `filling()`, on which the form stores a username still being edited, then itself sets
+  `AppPrefs::rrUsername` and calls `RadioReferenceModel::setPassword()` (an empty value fills nothing), then emits the
+  credential-free `filled(token, hasUsername, hasPassword)`, so a filled
   password never reaches QML (`UI_QT_SIGN_IN_AUTOFILL`, its window at a 1.5 device pixel ratio). The sign-in form is
   `qml/RadioReferenceAccountEditor.qml`, used whole by the import screen's
   credentials card and by `qml/RadioReferenceAccountScreen.qml` (Settings → Account; the Settings row's subtitle names
   the fields the build asks for): username, password with a `RevealButton` (`finishesEditing: false`, "Show
   password"/"Hide password"), the key heading, field and link only without a baked key, the hint, "Check account"
-  and a result line that reads only `accountState`/`accountMessage` (with a fallback for an empty Failed message; the
+  ("Remember password" and "Forget password" where `rrSavedPassword` offers them; Forget commits nothing, clears the
+  draft and begins a new autofill session) and a result line that reads only `accountState`/`accountMessage` (with a fallback for an empty Failed message; the
   import screen sets `showsFailures: false`, since its notice line reports a failure). The password field is a draft:
   cleared and masked whenever `active` (the screen's visibility) changes, committed by `setPassword()` only when
-  non-empty, its placeholder "Entered for this session" while empty with `hasPassword`, and none otherwise (the
-  label is read once). A field's commit checks the account only while the credentials are ready and unchecked
+  non-empty, cleared once the account check accepts it and when a stored username changes, its placeholder
+  "Entered for this session", or "Saved on this device" for the saved one, while empty with `hasPassword`, and none
+  otherwise (the label is read once). A field's commit checks the account only while the credentials are ready and unchecked
   (`accountState` None), so an untouched field never re-asks; "Check account" (`finishesEditing: false`) moves the
   focus off the field under `checkCommitting` and checks once. Becoming active takes a token (`signInAutofill.begin()`),
   tracks the two inner inputs with the form's visibility and notes the username; a visibility change is reported once
@@ -29473,6 +29495,29 @@ request code (1305) is never used.
     `check_file_access_requests()`, `check_file_access_state()`, `check_file_browser_host_end()`,
     `check_file_reference_round_trip()`: a listed
     `file:` reference names the exact file through `local_document_path()`, decoded once).
+
+#### Saved RadioReference password
+
+`DecoderHostAndroid`'s `savedPassword*` overrides (`decoder_host_android.cpp`, JNI only, exceptions cleared unprinted)
+call `SavedPassword.kt`'s `@JvmStatic` `exists`, `load`, `save` and `forget`, kept by `proguard-rules.pro`, from the Qt
+thread. When they are called is `RrSavedPassword`'s, under UI, Qt.
+
+- `SavedPasswordVault.kt` (plain Kotlin, `ANDROID_SAVED_PASSWORD_JVM`) holds the record: version 1, IV length, 12-byte
+  IV, ciphertext and 16-byte tag, at most 4 KiB, in `noBackupFilesDir/rr_password.bin`. The username is the associated
+  data. Its `Sealer` is `SavedPassword`'s AndroidKeyStore key (`rr_password_v1`, AES-256-GCM, no user authentication);
+  the IV is always the cipher's, and only a save makes a key.
+- `load` and `save` run in order on one daemon thread. `forget` acts on the caller's: under the lock a save holds for
+  its whole file step it raises an epoch taken by each load and save as it was submitted, empties and syncs the record,
+  then deletes it and any temporary file. It answers true only when one of the two worked. The key is deleted on the
+  worker after it.
+- Outcomes (`SavedPasswordVault`, `DecoderHost::SavedPasswordOutcome`; the suite checks they agree): a bad tag or a
+  malformed file removes the record (`UNREADABLE`, or `NOT_REMOVED` when it would not go); a Keystore failure is retried once
+  after 100 ms, and that or a file that cannot be read then keeps it (`UNAVAILABLE`). A save opens what it sealed and compares it before it replaces the file, and replaces a key that failed
+  twice, after removing the record that key sealed. `exists()`, asked at every start, sweeps a leftover temporary file.
+- A password crosses JNI as a UTF-8 `byte[]`. The entry points let no exception out and answer whether they
+  took the call. A saved password is overwritten on every path; a loaded one is overwritten once `DsdNative.nativeSavedPassword` has copied it. The answer is queued to the
+  newest live host (`postSavedPassword()`, `decoder_host_android_sign_in.cpp`) as a fill is. Only fixed outcome lines are
+  logged ("saved sign-in: …").
 
 #### Sign-in autofill (password managers)
 

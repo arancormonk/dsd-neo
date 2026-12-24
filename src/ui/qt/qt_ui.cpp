@@ -62,6 +62,7 @@
 #include "replay_store.h"
 #include "restart_closer.h"
 #include "rr_place_service.h"
+#include "rr_saved_password.h"
 #include "saved_system_cards.h"
 #include "saved_systems_model.h"
 #include "scan_list_starter.h"
@@ -466,12 +467,14 @@ publish_app_context(QQmlContext* context, DecoderHost* host, RadioReferenceModel
     context->setContextProperty(QStringLiteral("storeNotices"), StoreNotices::instance());
 }
 
-/* The RadioReference import, and the service that names the saved systems' places from the same account (created after
-   both, which it follows). */
+/* The RadioReference import, the password the user asked to keep for it (#1160), and the service that names the saved
+   systems' places from the same account (created after both, which it follows). */
 static void
-publish_radio_reference(QQmlContext* context, RadioReferenceModel* radioReference, SavedSystemsModel* systems,
-                        QObject* owner) {
+publish_radio_reference(QQmlContext* context, DecoderHost* host, RadioReferenceModel* radioReference, AppPrefs* prefs,
+                        SavedSystemsModel* systems, QObject* owner) {
     context->setContextProperty(QStringLiteral("radioReference"), radioReference);
+    context->setContextProperty(QStringLiteral("rrSavedPassword"),
+                                new RrSavedPassword(host, radioReference, prefs, owner));
     context->setContextProperty(QStringLiteral("rrPlaces"), new RrPlaceService(radioReference, systems, owner));
 }
 
@@ -661,7 +664,7 @@ ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     context->setContextProperty(QStringLiteral("scanListStarter"), scanListStarter);
     context->setContextProperty(QStringLiteral("importedFiles"), importedFiles);
     context->setContextProperty(QStringLiteral("replayFiles"), replays);
-    publish_radio_reference(context, radioReference, systems, &engine);
+    publish_radio_reference(context, host, radioReference, prefs, systems, &engine);
     publish_history_context(context, history, historyExport, host, &engine);
     publish_recording_context(context, recordings, recordingStatus);
     publish_unit_activity(context, controller, &engine);

@@ -120,9 +120,44 @@ def jni_contract(source_root):
     return upcalls, downcalls
 
 
+# What each JNI C type of an exported native can be in a Java descriptor.
+JNI_TYPES = {
+    "void": "V", "jboolean": "Z", "jint": "I", "jlong": "J", "jfloat": "F", "jdouble": "D",
+    "jstring": "Ljava/lang/String;", "jbyteArray": r"\[B", "jintArray": r"\[I", "jlongArray": r"\[J",
+    "jobject": "L[^;]+;",
+    # Every array of objects the app passes is one of strings; the C++ side casts each element to jstring.
+    "jobjectArray": r"\[Ljava/lang/String;",
+}
+
+
+def native_signatures(source_root):
+    """A pattern for the Java descriptor of each exported DsdNative native, from its C++ definition.
+
+    JNI finds an exported native by name alone, so a Kotlin declaration whose types differ still links and then reads
+    its arguments wrong.
+    """
+    definition = re.compile(
+        r'JNIEXPORT\s+(\w+)\s+JNICALL\s+Java_io_github_arancormonk_dsdneo_DsdNative_(\w+)\s*\(([^)]*)\)\s*\{')
+    signatures = {}
+    for path in (source_root / "android").glob("*.cpp"):
+        source = re.sub(r'/\*.*?\*/|//[^\n]*', '', path.read_text(), flags=re.S)
+        for result, name, parameters in definition.findall(source):
+            types = [parameter.split()[0] for parameter in parameters.split(",")][2:]
+            unknown = [java for java in (*types, result) if java not in JNI_TYPES]
+            if unknown:
+                raise ValueError(f"Unrecognized JNI type {unknown[0]} in {name}; extend the artifact check")
+            signatures[(APP_PACKAGE + "DsdNative", name)] = (
+                r"\(" + "".join(JNI_TYPES[java] for java in types) + r"\)" + JNI_TYPES[result])
+    return signatures
+
+
 def verify_jni(classes, methods, fields, upcalls, downcalls, qt_classes,
-               qt_calls=QT_CALLS, qt_fields=QT_FIELDS):
+               qt_calls=QT_CALLS, qt_fields=QT_FIELDS, signatures=None):
     errors = []
+    for (owner, name, signature), attrs in methods.items():
+        wanted = (signatures or {}).get((owner, name))
+        if wanted and attrs.get("native") == "true" and not re.fullmatch(wanted, signature):
+            errors.append(f"Native JNI binding does not match its C++ definition: {(owner, name, signature)}")
     for key in sorted(upcalls):
         if key not in methods or methods[key].get("static") != "true":
             errors.append(f"Missing static JNI entry point: {key}")
@@ -200,7 +235,8 @@ def inspect_artifact(artifact, dexdump, source_root, mapping_path=None):
         if mapping_path is not None:
             verify_mapping(mapping_path.read_text())
     upcalls, downcalls = jni_contract(source_root)
-    verify_jni(classes, methods, fields, upcalls, downcalls, qt_classes)
+    verify_jni(classes, methods, fields, upcalls, downcalls, qt_classes,
+               signatures=native_signatures(source_root))
     print(f"R8 OK: {len(upcalls)} app upcalls, {len(downcalls)} native bindings, "
           f"{len(QT_CALLS)} Qt upcalls, {len(QT_FIELDS)} Qt JNI fields, {len(qt_classes)} Qt JNI classes; "
           f"{dex_bytes:,} uncompressed DEX bytes "

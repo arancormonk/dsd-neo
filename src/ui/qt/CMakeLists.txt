@@ -107,6 +107,7 @@ target_sources(
         session_args.cpp
         settings_recovery.cpp # Issue #828
         store_notices.cpp # Issue #828
+        rr_saved_password.cpp
         sign_in_autofill.cpp
         talkgroup_filter_model.cpp
         talkgroup_list_model.cpp

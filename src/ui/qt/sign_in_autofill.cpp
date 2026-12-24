@@ -52,8 +52,9 @@ SignInAutofill::SignInAutofill(DecoderHost* host, RadioReferenceModel* model, Ap
     if (m_model) {
         connect(m_model, &RadioReferenceModel::accountStateChanged, this, &SignInAutofill::onAccountStateChanged);
         /* Used during the call only: the model scrubs these once it returns. */
-        m_model->setVerifiedSink(
-            [this](const QString& username, const QString& password) { onVerified(username, password); });
+        m_model->addVerifiedSink(this, [this](const QString& username, const QString& password, bool restored) {
+            onVerified(username, password, restored);
+        });
     }
     if (m_host) {
         m_host->setSignInFillSink(
@@ -65,7 +66,7 @@ SignInAutofill::SignInAutofill(DecoderHost* host, RadioReferenceModel* model, Ap
 
 SignInAutofill::~SignInAutofill() {
     if (m_model) {
-        m_model->setVerifiedSink(nullptr);
+        m_model->removeVerifiedSink(this);
     }
     if (m_host) {
         m_host->setSignInFillSink(nullptr);
@@ -298,7 +299,12 @@ SignInAutofill::onAccountStateChanged() {
 }
 
 void
-SignInAutofill::onVerified(const QString& username, const QString& password) {
+SignInAutofill::onVerified(const QString& username, const QString& password, bool restored) {
+    /* The password DSD-neo saved itself (#1160) was entered by nobody here, so it is not the password manager's to
+     * offer to save. */
+    if (restored) {
+        return;
+    }
     /* A check submitted under another form's session (left and come back, or another screen) is not this form's. */
     if (m_token == 0 || m_checkToken != m_token || !m_formShown || !m_host) {
         return;
@@ -316,6 +322,10 @@ SignInAutofill::onFill(int token, bool hasUsername, const QString& username, boo
     const bool applyUsername = hasUsername && !username.isEmpty() && m_prefs;
     const bool applyPassword = hasPassword && !password.isEmpty() && m_model;
     if (!applyUsername && !applyPassword) {
+        return;
+    }
+    Q_EMIT filling(token, applyUsername, applyPassword);
+    if (!isLive(token)) {
         return;
     }
     if (applyUsername) {

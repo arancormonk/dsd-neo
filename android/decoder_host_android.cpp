@@ -66,6 +66,7 @@ constexpr const char* kIncomingClass = "io/github/arancormonk/dsdneo/IncomingDoc
 constexpr const char* kDownloadsClass = "io/github/arancormonk/dsdneo/DownloadsSave";
 constexpr const char* kFileBrowserClass = "io/github/arancormonk/dsdneo/FileBrowser";
 constexpr const char* kSignInClass = "io/github/arancormonk/dsdneo/SignInAutofill";
+constexpr const char* kSavedPasswordClass = "io/github/arancormonk/dsdneo/SavedPassword";
 
 /* The Qt-free phase enum and the Q_ENUM QML binds to have to stay in lockstep; the
  * mapping below hands one straight to the other. */
@@ -1416,6 +1417,75 @@ DecoderHostAndroid::signInAutofillEnd(int token) {
     QJniEnvironment env;
     QJniObject::callStaticMethod<void>(kSignInClass, "end", "(I)V", static_cast<jint>(token));
     env.checkAndClearExceptions();
+}
+
+/* The saved RadioReference password (#1160). Each must match SavedPassword.kt's @JvmStatic entry point of that name. No
+ * exception leaves those: QJniObject would print and clear it here, so each answers whether it did what was asked. */
+bool
+DecoderHostAndroid::savedPasswordSupported() const {
+    return android_context().isValid();
+}
+
+bool
+DecoderHostAndroid::savedPasswordExists() const {
+    const auto context = android_context();
+    return QJniObject::callStaticMethod<jboolean>(kSavedPasswordClass, "exists", "(Landroid/content/Context;)Z",
+                                                  context.object())
+           == JNI_TRUE;
+}
+
+void
+DecoderHostAndroid::loadSavedPassword(int request, const QString& username) {
+    const auto context = android_context();
+    const QJniObject user = QJniObject::fromString(username);
+    const jboolean taken = QJniObject::callStaticMethod<jboolean>(
+        kSavedPasswordClass, "load", "(Landroid/content/Context;ILjava/lang/String;)Z", context.object(),
+        static_cast<jint>(request), user.object<jstring>());
+    if (taken != JNI_TRUE) {
+        QString none;
+        postSavedPassword(request, SavedPasswordUnavailable, none);
+    }
+}
+
+void
+DecoderHostAndroid::savePassword(int request, const QString& username, const QString& password) {
+    const auto context = android_context();
+    QJniEnvironment env;
+    QByteArray bytes = password.toUtf8();
+    const jsize length = static_cast<jsize>(bytes.size());
+    jbyteArray array = env->NewByteArray(length);
+    if (array != nullptr) {
+        env->SetByteArrayRegion(array, 0, length, reinterpret_cast<const jbyte*>(bytes.constData()));
+    }
+    DSD_SECURE_ZERO(bytes.data(), static_cast<size_t>(bytes.size()));
+    jboolean taken = JNI_FALSE;
+    if (!env.checkAndClearExceptions(QJniEnvironment::OutputMode::Silent) && array != nullptr) {
+        const QJniObject user = QJniObject::fromString(username);
+        /* Once taken the array is the vault's: it lives until the worker has used it, and is overwritten there. */
+        taken = QJniObject::callStaticMethod<jboolean>(
+            kSavedPasswordClass, "save", "(Landroid/content/Context;ILjava/lang/String;[B)Z", context.object(),
+            static_cast<jint>(request), user.object<jstring>(), array);
+    }
+    if (taken != JNI_TRUE) {
+        if (array != nullptr) {
+            /* `bytes` is all zeros by now. */
+            env->SetByteArrayRegion(array, 0, length, reinterpret_cast<const jbyte*>(bytes.constData()));
+            env.checkAndClearExceptions(QJniEnvironment::OutputMode::Silent);
+        }
+        QString none;
+        postSavedPassword(request, SavedPasswordNotSaved, none);
+    }
+    if (array != nullptr) {
+        env->DeleteLocalRef(array);
+    }
+}
+
+bool
+DecoderHostAndroid::forgetSavedPassword() {
+    const auto context = android_context();
+    return QJniObject::callStaticMethod<jboolean>(kSavedPasswordClass, "forget", "(Landroid/content/Context;)Z",
+                                                  context.object())
+           == JNI_TRUE;
 }
 
 void

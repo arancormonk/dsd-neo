@@ -38,6 +38,7 @@ Item {
             prefs.chooseFilesInApp = false;
             testContext.setFileBrowserSupported(false);
             testContext.useRadioReferenceModel(null);
+            rrSavedPassword.reset();
             testContext.setRadioReference("accountState", 0);
             testContext.setRadioReference("accountMessage", "");
             testContext.setRadioReference("statusText", "");
@@ -255,6 +256,128 @@ Item {
             verify(findChild(account, "radioReferenceCheckAccountButton").visible);
             compare(findChild(account, "radioReferencePasswordHint").text,
                     "DSD-neo keeps your password only until the app closes and never saves it. A RadioReference premium subscription is required.");
+        }
+
+        // Remember password (issue #1160): offered only where the platform
+        // keeps one, with the hint saying what becomes of the password.
+        function test_remember_password_follows_the_platform_data() {
+            var subscription = "A RadioReference premium subscription is required.";
+            return [
+                {tag: "not offered", state: {}, row: false, forget: false,
+                    hint: "DSD-neo keeps your password only until the app closes and never saves it. " + subscription},
+                {tag: "off", state: {supported: true}, row: true, forget: false,
+                    hint: "DSD-neo keeps your password only until the app closes. " + subscription},
+                {tag: "on, nothing accepted yet", state: {supported: true, remember: true}, row: true, forget: false, hint: subscription},
+                {tag: "saved", state: {supported: true, remember: true, recordExists: true, inUse: true}, row: true, forget: true, hint: subscription},
+                {tag: "saved but not read", state: {supported: true, recordExists: true, problemText: "Could not be read."}, row: true, forget: true,
+                    hint: "A password saved earlier is still on this device. " + subscription},
+                {tag: "settings on a scratch copy", state: {recordExists: true}, row: false, forget: true,
+                    hint: "A password saved earlier is still on this device. " + subscription}
+            ];
+        }
+        function test_remember_password_follows_the_platform(data) {
+            rrSavedPassword.reset();
+            rrSavedPassword.put(data.state);
+            var account = openAccount();
+            var row = findChild(account, "radioReferenceRememberRow");
+            var problem = findChild(account, "radioReferenceSavedPasswordProblem");
+            compare(row.visible, data.row);
+            compare(row.checked, data.state.remember === true);
+            compare(findChild(account, "radioReferenceForgetPasswordButton").visible, data.forget);
+            compare(findChild(account, "radioReferencePasswordHint").text, data.hint);
+            compare(problem.visible, data.state.problemText !== undefined);
+            compare(problem.text, data.state.problemText !== undefined ? data.state.problemText : "");
+            if (data.row) {
+                // In line with the fields, inside the card, and as tall as a touch needs.
+                var password = findChild(account, "radioReferencePasswordField");
+                compare(row.mapToItem(account, Ui.Theme.cardPadding, 0).x, password.mapToItem(account, 0, 0).x);
+                verify(row.height >= Ui.Theme.minimumTouchSize);
+                compare(row.Accessible.name, "Remember password");
+            }
+            rrSavedPassword.reset();
+        }
+
+        // The answer to an earlier check empties the field, but not under a
+        // word being composed in it since.
+        function test_a_late_verdict_leaves_a_composing_word() {
+            testContext.useLifecycleHost(true);
+            fakeAccount.resetAccount();
+            testContext.useRadioReferenceModel(fakeAccount);
+            var account = openAccount();
+            var password = findChild(account, "radioReferencePasswordField");
+            tryVerify(function () {
+                password.input.forceActiveFocus();
+                return password.input.activeFocus;
+            });
+            typeInto(password, "session-secret");
+            password.input.focus = false;
+            compare(fakeAccount.sessionPassword, "session-secret");
+            compare(fakeAccount.accountState, 1);
+            password.input.forceActiveFocus();
+            verify(testContext.composeText("next"), "the password field took no composing word");
+            fakeAccount.settle(2);
+            compare(password.input.preeditText, "next");
+            compare(password.text, "session-secret");
+            password.text = "";
+        }
+
+        // Regression: at 200 % text Show broke in two ("Sho/w").
+        function test_show_password_keeps_its_word_whole() {
+            var account = openAccount();
+            var reveal = findChild(account, "radioReferencePasswordReveal");
+            compare(reveal.width, 82);
+            Ui.Theme.fontScale = 2;
+            tryVerify(function () { return reveal.width >= reveal.implicitWidth + 10; });
+            verify(reveal.width > 82, "the label got no more room");
+            var password = findChild(account, "radioReferencePasswordField");
+            verify(password.mapToItem(account, password.width, 0).x <= reveal.mapToItem(account, 0, 0).x, "the field runs under the button");
+            Ui.Theme.resetFontScale();
+        }
+
+        // The switch acts through the saver, and finishes the field first.
+        function test_remember_password_switch_and_forget() {
+            fakeAccount.resetAccount();
+            testContext.useRadioReferenceModel(fakeAccount);
+            rrSavedPassword.reset();
+            rrSavedPassword.put({supported: true});
+            var account = openAccount();
+            var password = findChild(account, "radioReferencePasswordField");
+            var row = findChild(account, "radioReferenceRememberRow");
+            // The screen takes the focus itself once its layer has settled.
+            tryVerify(function () {
+                password.input.forceActiveFocus();
+                return password.input.activeFocus;
+            });
+            typeInto(password, "session-secret");
+            verify(rrSavedPassword.calls().indexOf("touched") >= 0, "a field in use did not hold off a late load");
+            compare(fakeAccount.accountChecks, 0);
+            row.activate();
+            compare(fakeAccount.sessionPassword, "session-secret", "the switch left the typed password behind");
+            compare(fakeAccount.accountChecks, 1);
+            verify(rrSavedPassword.remember);
+            fakeAccount.settle(2);
+            rrSavedPassword.put({recordExists: true, inUse: true});
+            password.text = "";
+            compare(password.placeholderText, "Saved on this device");
+
+            // Forget commits nothing of a draft, and takes a session of its own.
+            var commits = fakeAccount.passwordCommits;
+            var checks = fakeAccount.accountChecks;
+            var token = signInAutofill.liveToken();
+            typeInto(password, "half-typed");
+            findChild(account, "radioReferenceForgetPasswordButton").activate();
+            compare(password.text, "");
+            compare(password.input.echoMode, TextInput.Password);
+            compare(fakeAccount.passwordCommits, commits, "forgetting committed the draft");
+            compare(fakeAccount.accountChecks, checks, "forgetting checked the draft");
+            compare(rrSavedPassword.calls().filter(function (c) { return c === "forget"; }).length, 1);
+            verify(signInAutofill.liveToken() > token, "the password manager's session outlived the forget");
+            verify(!row.checked);
+            row.activate();
+            row.activate();
+            compare(rrSavedPassword.calls().slice(-1)[0], "off");
+            rrSavedPassword.reset();
+            testContext.useRadioReferenceModel(null);
         }
 
         // The Settings form's result line reads the account check alone: an

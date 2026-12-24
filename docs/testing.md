@@ -5736,49 +5736,42 @@ SDR-backend combinations — `both`, `rtl_only`, `soapy_only`, `airspy_only` and
 `neither` — on pull requests as well as pushes, so the radio-off build is proven
 before a merge rather than after one.
 
-### Runner budget and change classification
+### Job scheduling and change classification
 
-All runner jobs share an 18-slot repository budget, including PRs, primary-branch
-pushes, tags and scheduled/manual runs. Workflow-level concurrency still cancels
-superseded runs of the same workflow and PR/ref. Job-level concurrency uses fixed
-groups with `cancel-in-progress: false` and `queue: max`: unrelated checks wait
-instead of replacing each other. GitHub's [concurrency queues][ci-concurrency]
-permit up to 100 pending jobs per group; additional jobs are canceled if that
-queue fills. These slots cover this
-repository's workflows, not other repositories or GitHub-generated workflows.
-Existing runs from before the change are not retroactively budgeted.
+GitHub schedules the jobs. The repository adds no limit of its own, so once a job's
+dependencies are done it waits only for a runner within the account's limit (40
+concurrent jobs on GitHub Pro, 5 of them macOS, by GitHub's
+[published limits][ci-limits]), which the account's other repositories share.
+In the build and check workflows, workflow-level concurrency cancels superseded runs of
+the same workflow, event and PR/ref; a push and a manual dispatch do not cancel each
+other. A tag release run in progress is not canceled by a later one.
 
-[ci-concurrency]: https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency#example-queueing-multiple-pending-runs
+A job-level concurrency group makes its jobs run one at a time across every branch
+and PR, so only jobs that write the same published thing have one:
 
-| Shared group | Work |
+| Lock | Jobs |
 |---|---|
-| `ci-worker-01` | all-backend x86 Linux tests, Android CLI, fuzzing |
-| `ci-worker-02` | Soapy-only Linux tests, APK/AAB build, IWYU |
-| `ci-worker-03` | RTL-only Linux tests, host Qt UI tests, C/C++ CodeQL |
-| `ci-worker-04` | radio-off Linux tests, optimized GCC tests, gcc-fanalyzer |
-| `ci-worker-05` | Airspy-only Linux tests, optimized Clang tests, clang-tidy |
-| `ci-worker-06` | native arm64 backend and Android-shape tests |
-| `ci-worker-07` | x86 Android-shape tests, AppImage builds |
-| `ci-worker-08` | ASan/UBSan, Linux release build, warnings build |
-| `ci-worker-09` | TSan |
-| `ci-worker-10` | scan-build |
-| `ci-worker-11` | cppcheck |
-| `ci-worker-12` | Windows builds and tests, including cache seeding |
-| `ci-worker-13` | macOS builds and tests, AVX-512 link check, Clang radio-off build |
-| `ci-fast-1`, `ci-fast-2` | classification, short checks, non-C/C++ CodeQL, publishing, Scorecard |
-| `aur-dsd-neo-git`, `aur-dsd-neo` | existing per-package AUR locks |
-| `ci-control` | closed-PR cleanup and release metadata creation |
+| `release-publish` | the APK, AppImage, DMG and MSVC ZIP publishers, the nightly tag update |
+| `aur-dsd-neo-git`, `aur-dsd-neo` | the updates of each AUR package |
 
-Release metadata has a separate slot from publishers that wait for it, so those
-waits cannot block the job that satisfies them. All six backend matrix entries
-may enter their fixed slots: a smaller matrix limit counted entries waiting on
-Android/Qt against the limit and left other backend slots idle in the first
-live run. The shared groups still enforce the same 18-runner budget. Retune the
-assignments using job queue and execution times; the fixed groups can leave a
-slot idle while another has a queue. `tools/check_ci_concurrency.py`, run by
-`tools/workflow_lint.sh`, rejects unbudgeted runner jobs, variable per-ref slots,
-and replacing queues. Until actionlint supports `queue`, the wrapper suppresses
-only its unknown-queue diagnostic after this stricter check has passed.
+Locks use `cancel-in-progress: false` and `queue: max`, so a waiting publisher is
+not replaced by the next one; GitHub's [concurrency queues][ci-concurrency] hold
+up to 100 pending jobs per group and cancel the rest. The job that creates a tag's
+release takes no lock, because the publishers wait for that release while they hold
+theirs. Builds can finish out of order, so the AUR release update never replaces a
+newer version with an older one. A manual run on `main` that is still building when a
+merge's own build has published can put the older nightly files back; the next merge
+replaces them.
+
+`tools/check_ci_concurrency.py`, run by `tools/workflow_lint.sh`, holds the table of
+jobs and locks. It rejects any other job-level group, a `max-parallel` limit, a job
+with write access to the repository's contents that is not in the table, and a YAML
+layout it does not read. It does not recognize a step that publishes with a token of
+its own. Until actionlint supports `queue`, the wrapper
+suppresses only its unknown-queue diagnostic after this stricter check has passed.
+
+[ci-limits]: https://docs.github.com/en/actions/reference/limits
+[ci-concurrency]: https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency#example-queueing-multiple-pending-runs
 
 `ci-changes.yml` classifies a PR once per calling workflow before expensive jobs
 are admitted. Standalone tools whose existing target sets are empty are skipped
@@ -5787,11 +5780,13 @@ before runner allocation. Native builds skip only known prose-only changes
 unknown paths, fixtures, deletions/renames of sources, dependencies and CI inputs
 retain native coverage. A failed classifier or missing output runs the checks.
 Push/tag/scheduled/manual coverage is unchanged. CodeQL continues to run so its
-separate required app check is always reported.
+separate required app check is always reported. Its results are filed under the language
+alone (`category: /language:...`), so changing the job's matrix does not separate them
+from main's earlier ones.
 
 Required matrices always expand, because a job condition is evaluated before
 matrix expansion and could otherwise omit the individual required check names.
-Irrelevant matrix entries briefly acquire a budgeted runner and report success
+Irrelevant matrix entries briefly acquire a runner and report success
 without installing or building. Required standalone jobs retain their names and
 report skipped only for proven irrelevant changes. No branch-protection or
 ruleset changes are needed.

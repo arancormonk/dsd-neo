@@ -32,12 +32,16 @@ execution, or unsafe release behavior.
 - DSD-neo does not provide encrypted transport for UDP/TCP audio, M17 UDP, or
   local control channels. Use a trusted local network, VPN, SSH tunnel, TLS
   proxy, or equivalent transport protection when crossing trust boundaries.
-- DSD-neo does not provide secure secret storage. User-supplied radio keys,
+- DSD-neo does not provide secure secret storage, with one exception, the
+  RadioReference password on Android (below). User-supplied radio keys,
   keystream CSVs, rdio API keys, and RadioReference credentials remain local
   files, command-line arguments, or process memory controlled by the user. A
   RadioReference username and application-key override are stored in plain
   application settings; the account password is held in process memory for one
-  app session and is never written to disk. The application key a build is
+  app session. It is written to disk only by the Android app, only when the user
+  turns on Remember password, and only encrypted under an Android Keystore key,
+  with no plain-text fallback. That key asks for no screen lock, so code running
+  as the app can use it. The application key a build is
   compiled with is extractable from the shipped binary with `strings` and is not
   treated as a secret. The Qt/Android app's configuration backup (see
   Cryptography and Credentials) carries these settings and the saved radio
@@ -102,7 +106,8 @@ used as a basis for new systems or new confidentiality designs.
 
 The project does not:
 
-- generate cryptographic keys or nonces for users
+- generate cryptographic keys or nonces for users, apart from the Android
+  Keystore key that protects a remembered RadioReference password
 - store passwords for authenticating external users
 - provide key exchange or perfect-forward-secrecy protocols
 - implement TLS
@@ -113,8 +118,9 @@ passing sensitive keys through shared shell history, and prefer encrypted
 transport when using remote rdio API or network audio endpoints. Rdio API
 uploads do not follow redirects; configure the final trusted endpoint directly.
 
-Only a backup the user exports is encrypted; the configuration at rest in the
-app's private storage is not. The Qt/Android app can export its configuration,
+A backup the user exports is encrypted; the configuration at rest in the
+app's private storage is not, apart from a remembered RadioReference password
+on Android. The Qt/Android app can export its configuration,
 saved radio keys included, as a passphrase-encrypted backup file written where
 the user chooses (`android/README.md`, "Backup and restore";
 `<dsd-neo/crypto/backup_seal.h>`):

@@ -4821,6 +4821,100 @@ class RadioReferenceRecorder : public QQmlPropertyMap {
 };
 
 /**
+ * @brief The `rrSavedPassword` context object (#1160): the readings are a case's to set with put(), and the calls the
+ * form makes are logged by name. reset() is a host that keeps no password, as on the desktop.
+ */
+class RrSavedPasswordFake : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool supported READ supported NOTIFY changed)
+    Q_PROPERTY(bool remember READ remember NOTIFY changed)
+    Q_PROPERTY(bool recordExists READ recordExists NOTIFY changed)
+    Q_PROPERTY(bool inUse READ inUse NOTIFY changed)
+    Q_PROPERTY(QString problemText READ problemText NOTIFY changed)
+    Q_PROPERTY(bool notDeleted READ notDeleted NOTIFY changed)
+
+  public:
+    using QObject::QObject;
+
+    bool
+    supported() const {
+        return m_state.value(QStringLiteral("supported")).toBool();
+    }
+
+    bool
+    remember() const {
+        return m_state.value(QStringLiteral("remember")).toBool();
+    }
+
+    bool
+    recordExists() const {
+        return m_state.value(QStringLiteral("recordExists")).toBool();
+    }
+
+    bool
+    inUse() const {
+        return m_state.value(QStringLiteral("inUse")).toBool();
+    }
+
+    QString
+    problemText() const {
+        return m_state.value(QStringLiteral("problemText")).toString();
+    }
+
+    bool
+    notDeleted() const {
+        return m_state.value(QStringLiteral("notDeleted")).toBool();
+    }
+
+    Q_INVOKABLE void
+    setRemember(bool on) {
+        m_calls.append(on ? QStringLiteral("on") : QStringLiteral("off"));
+        put({{QStringLiteral("remember"), on}});
+    }
+
+    Q_INVOKABLE void
+    forget() {
+        m_calls.append(QStringLiteral("forget"));
+        put({{QStringLiteral("remember"), false},
+             {QStringLiteral("recordExists"), false},
+             {QStringLiteral("inUse"), false}});
+    }
+
+    Q_INVOKABLE void
+    fieldTouched() {
+        m_calls.append(QStringLiteral("touched"));
+    }
+
+    /** @brief Set the readings @p values names. */
+    Q_INVOKABLE void
+    put(const QVariantMap& values) {
+        for (auto it = values.cbegin(); it != values.cend(); ++it) {
+            m_state.insert(it.key(), it.value());
+        }
+        Q_EMIT changed();
+    }
+
+    Q_INVOKABLE void
+    reset() {
+        m_state.clear();
+        m_calls.clear();
+        Q_EMIT changed();
+    }
+
+    Q_INVOKABLE QStringList
+    calls() const {
+        return m_calls;
+    }
+
+  Q_SIGNALS:
+    void changed();
+
+  private:
+    QVariantMap m_state;
+    QStringList m_calls;
+};
+
+/**
  * @brief The `signInAutofill` context object: records what the sign-in forms ask of the relay.
  *
  * Tokens grow from 1 and begin() retires the live one, as SignInAutofill's do. Every call is logged as a map with its
@@ -4889,7 +4983,14 @@ class SignInAutofillRecorder : public QObject {
         Q_EMIT filled(token, hasUsername, hasPassword);
     }
 
+    /** @brief The relay's word before it applies one, which fill() announces after. */
+    Q_INVOKABLE void
+    announceFill(int token, bool hasUsername, bool hasPassword) {
+        Q_EMIT filling(token, hasUsername, hasPassword);
+    }
+
   Q_SIGNALS:
+    void filling(int token, bool hasUsername, bool hasPassword);
     void filled(int token, bool hasUsername, bool hasPassword);
 
   private:
@@ -8226,16 +8327,17 @@ class Setup : public QObject {
             {QStringLiteral("radioReference"), m_radio_reference},
             {QStringLiteral("backup"), backupKeys},
             {QStringLiteral("rrPlaces"), propertyKeys(RrPlacesFake::staticMetaObject)},
+            {QStringLiteral("rrSavedPassword"), propertyKeys(RrSavedPasswordFake::staticMetaObject)},
             {QStringLiteral("savedSystemCards"), propertyKeys(dsd_qt::SavedSystemCards::staticMetaObject)},
             {QStringLiteral("siteRoaming"), propertyKeys(dsd_qt::SiteRoaming::staticMetaObject)},
             {QStringLiteral("recordings"), RecordingsFake::rest()},
             {QStringLiteral("recordingStatus"), m_recording_status}};
         /* Group 3 captures the "(" that marks a call rather than a read. The name must not follow a "." or a word
          * character: `model.recordings.length` is a role's length, not a read of the `recordings` store. */
-        static const QRegularExpression read(
-            QStringLiteral("(?<![.\\w])(metrics|prefs|decoderHost|radioReference|backup|rrPlaces|savedSystemCards|"
-                           "siteRoaming|recordings|recordingStatus)"
-                           "\\.([A-Za-z_][A-Za-z0-9_]*)\\s*(\\()?"));
+        static const QRegularExpression read(QStringLiteral(
+            "(?<![.\\w])(metrics|prefs|decoderHost|radioReference|backup|rrPlaces|rrSavedPassword|savedSystemCards|"
+            "siteRoaming|recordings|recordingStatus)"
+            "\\.([A-Za-z_][A-Za-z0-9_]*)\\s*(\\()?"));
 
         QStringList missing;
         for (const QString& name : qmlFiles) {
@@ -8998,6 +9100,7 @@ class Setup : public QObject {
         ctx->setContextProperty(QStringLiteral("radioReference"), m_radio_reference_recorder);
         /* The password-manager relay the sign-in forms drive; see SignInAutofillRecorder. */
         ctx->setContextProperty(QStringLiteral("signInAutofill"), new SignInAutofillRecorder(engine));
+        ctx->setContextProperty(QStringLiteral("rrSavedPassword"), new RrSavedPasswordFake(engine));
 
         /* The real SpectrumModel over the canned getter in qml_spectrum_stub.cpp:
          * the polling, viewport and tap-snapping under test are the production

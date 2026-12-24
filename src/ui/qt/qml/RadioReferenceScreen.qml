@@ -113,6 +113,9 @@ Item {
     // Transient outcome line under the header; magenta when it reports a problem.
     property string notice: ""
     property bool noticeIsProblem: false
+    // A saved password that could not be kept, read or removed: the form says
+    // so itself while it is up, and it hides once a sign-in is accepted.
+    readonly property string savedPasswordNotice: credentialsCard.visible ? "" : rrSavedPassword.problemText
 
     readonly property bool systemLoaded: radioReference.systemDetails.sid !== undefined && radioReference.systemDetails.sid > 0
 
@@ -961,10 +964,10 @@ Item {
         // same set the form offers: a build that bakes the application key in,
         // with no override stored, leaves username and password as the two
         // possible culprits.
-        text: radioReference.errorIsSubscription ? qsTr("This account's RadioReference premium subscription has expired.") : radioReference.errorIsAuth ? (screen.offersAppKey ? qsTr("RadioReference did not accept that username, password or application key.") : qsTr("RadioReference did not accept that username or password.")) : radioReference.errorText.length > 0 ? radioReference.errorText : screen.notice
+        text: radioReference.errorIsSubscription ? qsTr("This account's RadioReference premium subscription has expired.") : radioReference.errorIsAuth ? (screen.offersAppKey ? qsTr("RadioReference did not accept that username, password or application key.") : qsTr("RadioReference did not accept that username or password.")) : radioReference.errorText.length > 0 ? radioReference.errorText : screen.notice.length > 0 ? screen.notice : screen.savedPasswordNotice
         font.family: Theme.sans
         font.pixelSize: Theme.fontSize(13)
-        color: (radioReference.errorText.length > 0 || screen.noticeIsProblem) ? Theme.magenta : Theme.textSubdued
+        color: (radioReference.errorText.length > 0 || screen.noticeIsProblem || (screen.notice.length === 0 && screen.savedPasswordNotice.length > 0)) ? Theme.magenta : Theme.textSubdued
         wrapMode: Text.Wrap
     }
 
@@ -999,11 +1002,12 @@ Item {
 
             // ---- Credentials gate ----
             // Every user authenticates with their own RadioReference account and
-            // needs their own premium subscription; nothing is pooled. DSD-neo
-            // writes the password nowhere: it lives in the model for the app
-            // session only. A password manager the user runs may offer to save
-            // it once RadioReference accepts it (signInAutofill), and that copy
-            // is the password manager's.
+            // needs their own premium subscription; nothing is pooled. The
+            // password lives in the model for the app session, and on Android
+            // also encrypted on the device once the user turns Remember
+            // password on (rrSavedPassword, issue #1160). A password manager
+            // the user runs may offer to save it once RadioReference accepts it
+            // (signInAutofill), and that copy is the password manager's.
             DisclosureRow {
                 objectName: "radioReferenceChangeAccount"
                 width: parent.width
@@ -1029,14 +1033,14 @@ Item {
 
                 width: parent.width
                 // credentialsReady means the fields are FILLED, not accepted —
-                // so an account failure reopens the form, or the session-only
-                // password would have nowhere left to be retyped. Both account
+                // so an account failure reopens the form, or the password
+                // would have nowhere left to be retyped. Both account
                 // errors qualify: auth wants a correction, an expired
                 // subscription wants a different account. The form also stays
                 // up through the check itself, so a password manager watching
                 // the fields sees them until the verdict, and hides once
                 // RadioReference has accepted them.
-                visible: screen.accountEditorOpen || !radioReference.credentialsReady || radioReference.checkingAccount || radioReference.errorIsAuth || radioReference.errorIsSubscription
+                visible: screen.accountEditorOpen || !radioReference.credentialsReady || radioReference.checkingAccount || radioReference.errorIsAuth || radioReference.errorIsSubscription || rrSavedPassword.notDeleted
                 height: credentialsColumn.height + 2 * Theme.cardPadding
 
                 Column {

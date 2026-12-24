@@ -1,6 +1,6 @@
 # DSD-neo Privacy Policy
 
-**Effective date: November 22, 2026**
+**Effective date: December 24, 2026**
 
 This policy covers the DSD-neo Android app (package `io.github.arancormonk.dsdneo`)
 distributed on Google Play. The same practices apply to the side-loaded Android APK and the
@@ -73,8 +73,14 @@ system's details, and the app builds its channel and talkgroup files on your dev
 RadioReference handles this data under its own privacy policy.
 
 The app saves your username (and an application key you entered) on your device. It keeps
-your password in memory only, while the app runs, and never writes it to storage or to its
-logs. On Android, the sign-in fields are offered to your device's autofill service, so a
+your password in memory while the app runs, and never writes it to its logs. On Android you
+can turn on **Remember password**, which is off by default. The app then saves the password
+on your device once RadioReference has accepted it, encrypted with a key held in Android's
+Keystore, and never in plain text. It deletes the saved password when you turn that off, tap
+**Forget password**, change or clear the username, or uninstall the app. The saved password
+is not part of the app's backup file, of Android's backup or of a phone-to-phone transfer,
+and it is sent only to RadioReference, as above. The desktop builds never write the password
+to storage. On Android, the sign-in fields are offered to your device's autofill service, so a
 password manager you use can fill them in and save them under its own terms.
 
 ## Map
@@ -177,12 +183,14 @@ That configuration includes things you enter that are sensitive: your saved syst
 decryption keys you add to them, the rdio-scanner API key, your RadioReference username and
 any application key you entered. On desktop these are in DSD-neo's configuration files. The
 app stores them as they are, protected by your device's app sandbox or your account's file
-permissions rather than by a passphrase. They stay until you delete them in the app or
+permissions rather than by a passphrase. (A RadioReference password you asked the Android app
+to remember is encrypted; see [RadioReference](#radioreference).) They stay until you delete them in the app or
 uninstall it.
 
 Android's automatic cloud backup is turned off for this app (`allowBackup` is off), so this
 data does not go into your Google backups. Some Android 12 and newer devices can still copy
-app data during a phone-to-phone transfer, which the app cannot prevent. Uninstalling the app
+app data during a phone-to-phone transfer, which the app cannot prevent; a saved
+RadioReference password is kept out of it. Uninstalling the app
 removes its private data.
 
 In the Android app you can export its configuration yourself (Settings → Backup) as a file
