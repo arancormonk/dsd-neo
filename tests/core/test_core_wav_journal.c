@@ -7398,12 +7398,26 @@ expect_played_row(const rig* r, const char* label, const char* line_part, const 
     rc |= expect_str(tag, row->src_str, src);
     DSD_SNPRINTF(tag, sizeof tag, "%s: the row's target", label);
     rc |= expect_str(tag, row->tgt_str, tgt);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: the committed row is marked played", label);
+    rc |= expect_true(tag, (row->replay & DSD_CALL_REPLAY_PLAYED) != 0U);
     const char* pub = record(&g_j, "publish", 0);
     if (pub != NULL) {
         DSD_SNPRINTF(tag, sizeof tag, "%s: the recording is the row's", label);
         rc |= expect_int(tag, field_ll(pub, "row"), (long long)history->push_seq);
     }
     return rc;
+}
+
+/* The one recording's name ends in @p end ("": none was made). */
+static int
+expect_wav_name_end(const char* label, const char* end) {
+    const char* pub = record(&g_j, "publish", 0);
+    const char* file = pub != NULL ? field_s(pub, "file") : "";
+    const size_t have = strlen(file);
+    const size_t want = strlen(end);
+    char tag[200];
+    DSD_SNPRINTF(tag, sizeof tag, "%s: the WAV's name", label);
+    return want == 0U ? expect_str(tag, file, "") : expect_str(tag, have > want ? file + have - want : file, end);
 }
 
 /* -P -r of a ProVoice export: recorded under a digital group or individual call's row, and exported as any played
@@ -7418,6 +7432,7 @@ test_playback_provoice_call(void) {
         const char* json;
         const char* tag;  /* the sidecar's talkgroup_tag */
         const char* line; /* part of the row's event line */
+        const char* file; /* the end of the WAV's name: a party the file leaves out is not there, never 0 */
         int frames;
         unsigned tg;
         unsigned src;
@@ -7427,6 +7442,7 @@ test_playback_provoice_call(void) {
          k_group,
          "GROUP",
          "TGT: 0001234; SRC: 0005678; Digital Group Voice Call;",
+         "_GROUP_TGT_1234_SRC_5678.wav",
          3,
          1234U,
          5678U,
@@ -7435,6 +7451,7 @@ test_playback_provoice_call(void) {
          K_PV_CALL("INDIVIDUAL", "\"from\":\"5678\",\"to\":\"1234\","),
          "PRIVATE",
          "TGT: 0001234; SRC: 0005678; Digital I Voice Call;",
+         "_PRIVATE_TGT_1234_SRC_5678.wav",
          3,
          1234U,
          5678U,
@@ -7443,6 +7460,7 @@ test_playback_provoice_call(void) {
          K_PV_CALL("GROUP", "\"from\":\"5678\","),
          "ProVoice",
          "TGT: __UNK; SRC: 0005678; Digital Group Voice Call;",
+         "_GROUP_TGT__SRC_5678.wav",
          3,
          4242U,
          5678U,
@@ -7451,13 +7469,30 @@ test_playback_provoice_call(void) {
          K_PV_CALL("GROUP", ""),
          "ProVoice",
          "TGT: __UNK; SRC: __UNK; Digital Group Voice Call;",
+         "_GROUP_TGT__SRC_.wav",
          3,
          4242U,
          0U,
          {0}},
-        {"ProVoice, talkgroup record=off", k_group, "", "TGT: 0001234;", 0, 0U, 0U, {0, 1, 1234U, 0, 1}},
-        {"ProVoice, talkgroup stream=off", k_group, "", "TGT: 0001234;", 3, 0U, 0U, {0, 1, 1234U, 1, 0}},
-        {"ProVoice, radio stream=off", k_group, "", "TGT: 0001234;", 3, 0U, 0U, {2, 0, 0U, 0, 0}},
+        {"ProVoice, talkgroup record=off", k_group, "", "TGT: 0001234;", "", 0, 0U, 0U, {0, 1, 1234U, 0, 1}},
+        {"ProVoice, talkgroup stream=off",
+         k_group,
+         "",
+         "TGT: 0001234;",
+         "_GROUP_TGT_1234_SRC_5678.wav",
+         3,
+         0U,
+         0U,
+         {0, 1, 1234U, 1, 0}},
+        {"ProVoice, radio stream=off",
+         k_group,
+         "",
+         "TGT: 0001234;",
+         "_GROUP_TGT_1234_SRC_5678.wav",
+         3,
+         0U,
+         0U,
+         {2, 0, 0U, 0, 0}},
     };
 
     int rc = 0;
@@ -7470,6 +7505,7 @@ test_playback_provoice_call(void) {
         rc |= playback_json_run(&r, "provoice.mbe", k_cases[c].json);
         rc |= expect_played_file(&r, k_cases[c].label, k_cases[c].frames, k_cases[c].tg, k_cases[c].src);
         rc |= expect_played_row(&r, k_cases[c].label, k_cases[c].line, "", "");
+        rc |= expect_wav_name_end(k_cases[c].label, k_cases[c].file);
         if (k_cases[c].tg != 0U) {
             static char body[4096];
             read_sidecar_of(&r, record(&g_j, "publish", 0), body, sizeof body);
@@ -7492,13 +7528,16 @@ test_playback_ysf_call(void) {
         const char* json;
         const char* src;
         const char* tgt;
+        const char* file; /* the end of the WAV's name */
     } k_cases[] = {
-        {"YSF callsigns", K_YSF_CALL("\"from\":\"N0CALL\",\"to\":\"N0CALL/R\","), "N0CALL", "N0CALL/R"},
-        {"YSF numeric callsigns", K_YSF_CALL("\"from\":\"5678\",\"to\":\"1234\","), "5678", "1234"},
-        {"YSF DG-ID alone", K_YSF_CALL("\"to\":\"21\","), "", "21"},
-        {"YSF with no identity", K_YSF_CALL(""), "", ""},
+        {"YSF callsigns", K_YSF_CALL("\"from\":\"N0CALL\",\"to\":\"N0CALL/R\","), "N0CALL", "N0CALL/R",
+         "_TGT_N0CALL_R_SRC_N0CALL.wav"},
+        {"YSF numeric callsigns", K_YSF_CALL("\"from\":\"5678\",\"to\":\"1234\","), "5678", "1234",
+         "_TGT_1234_SRC_5678.wav"},
+        {"YSF DG-ID alone", K_YSF_CALL("\"to\":\"21\","), "", "21", "_TGT_21_SRC_.wav"},
+        {"YSF with no identity", K_YSF_CALL(""), "", "", "_TGT__SRC_.wav"},
         /* The WAV's name takes neither character; the row keeps both. */
-        {"YSF quote and backslash", K_YSF_CALL("\"from\":\"N0\\\"C\\\\L\","), "N0\"C\\L", ""},
+        {"YSF quote and backslash", K_YSF_CALL("\"from\":\"N0\\\"C\\\\L\","), "N0\"C\\L", "", "_TGT__SRC_N0_C_L.wav"},
     };
 
     int rc = 0;
@@ -7508,6 +7547,7 @@ test_playback_ysf_call(void) {
         rc |= playback_json_run(&r, "ysf.mbe", k_cases[c].json);
         rc |= expect_played_file(&r, k_cases[c].label, 3, 0U, 0U);
         rc |= expect_played_row(&r, k_cases[c].label, "YSF", k_cases[c].src, k_cases[c].tgt);
+        rc |= expect_wav_name_end(k_cases[c].label, k_cases[c].file);
         rdio_fallback_off(&r);
         rig_close(&r);
     }

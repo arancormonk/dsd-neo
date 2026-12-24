@@ -1465,6 +1465,15 @@ wav_journal_identity(char* out, size_t out_size, const char* text, uint32_t id) 
     }
 }
 
+/* Whether each endpoint of @p row is named as the history shows it: its text, else its number, else nothing. With text
+   on either one it is (issue #888 B9), and for a played ProVoice or YSF call that names no target or no source: its file
+   left it out, and does not say it is 0. Any other wholly numeric row keeps TGT_<n>_SRC_<n>. */
+static int
+wav_rename_names_each_party(const Event_History* row) {
+    return row->src_str[0] != '\0' || row->tgt_str[0] != '\0'
+           || (row->replay != 0U && (row->source_id == 0U || row->target_id == 0U));
+}
+
 /* Names the file from @p event_item, its row; without a row from @p analog_name, the analog call's own parts (its
    teardown, issue #668), or else as no row's. */
 static void
@@ -1495,9 +1504,7 @@ wav_rename_build_metadata(const Event_History* event_item, const dsd_analog_wav_
     int8_t gi = event_item ? event_item->gi : 0;
     if (event_item) {
         DSD_SNPRINTF(metadata->sys_str, sizeof(metadata->sys_str), "%s", event_item->sysid_string);
-        /* With text on either endpoint, each is named as the history shows it: its text, else its number, else nothing
-           (issue #888 B9). A wholly numeric row keeps TGT_<n>_SRC_<n>. */
-        metadata->is_string = (event_item->src_str[0] != '\0' || event_item->tgt_str[0] != '\0') ? 1 : 0;
+        metadata->is_string = (uint8_t)wav_rename_names_each_party(event_item);
         if (metadata->is_string) {
             wav_journal_identity(metadata->src_str, sizeof(metadata->src_str), event_item->src_str,
                                  event_item->source_id);

@@ -138,6 +138,7 @@ init_event_history(Event_History_I* event_struct, uint8_t start, uint8_t stop) {
         event_struct->Event_History_Items[i].stream_blocked = 0U;
         event_struct->Event_History_Items[i].fallback_blocked = 0U;
         event_struct->Event_History_Items[i].source_zero_checked = 0U;
+        event_struct->Event_History_Items[i].replay = 0U;
         event_struct->Event_History_Items[i].operator_tuned = 0;
         event_struct->Event_History_Items[i].scan_member = 0;
         event_struct->Event_History_Items[i].tuning_moved = 0U;
@@ -237,6 +238,7 @@ event_history_copy_row(Event_History* dst, const Event_History* src) {
     dst->stream_blocked = src->stream_blocked;
     dst->fallback_blocked = src->fallback_blocked;
     dst->source_zero_checked = src->source_zero_checked;
+    dst->replay = src->replay;
     watchdog_event_copy_tuner_stamps(dst, src);
     watchdog_event_copy_proof(dst, src);
     dst->channel = src->channel;
@@ -2917,6 +2919,7 @@ watchdog_event_current_update_item(const dsd_opts* opts, dsd_state* state, uint8
     item->stream_blocked = ctx->stream_blocked;
     item->fallback_blocked = ctx->fallback_blocked;
     item->source_zero_checked = ctx->source_zero_checked;
+    item->replay = ctx->env.replay;
     item->channel = ctx->channel;
     item->call_channel_kind = ctx->channel_kind;
     item->analog_mode = ctx->analog_mode;

@@ -940,6 +940,11 @@ typedef struct {
     // #1036): the source 0 is that call's own, so a merged reacquisition never fills another source into the row. Set
     // by each render from the call; 0 for a row never rendered. Bookkeeping as stream_blocked is.
     uint8_t source_zero_checked;
+    // The DSD_CALL_REPLAY_* bits (<dsd-neo/core/call_state.h>) of the row's call: non-zero for one played from an
+    // SDRTrunk ProVoice or YSF export, whose reader vouches for it, so it is a call whoever it names, and an ID of 0 or
+    // an empty text is one its file left out; 0 for a live call and any other played one. Set by each render from the
+    // call. Bookkeeping as stream_blocked is.
+    uint8_t replay;
     // Who held the tuner when this row's call was first rendered; frozen with channel_label, so a
     // call a later release or resume ends keeps the identity it began with. operator_tuned: the
     // operator held the receiver (a paused scan, a tuner release, a manual tune). scan_member: a scan was running,
