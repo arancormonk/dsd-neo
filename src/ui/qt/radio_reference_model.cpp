@@ -214,11 +214,8 @@ struct RadioReferenceModel::Reply {
     Fetch kind = FetchUserData;
     quint64 generation = 0;
     quint64 credRevision = 0;
-    quint64 passwordRevision = 0;
     int errorKind = NoError;
     QString errorText;
-    /* The username it was sent with; empty for the one request that carries no sign-in. */
-    QString sentUsername;
     QVariantList list;
     QVariantMap map;
     std::shared_ptr<dsd_rr_site_list> sites;
@@ -237,7 +234,6 @@ struct RadioReferenceModel::Request {
     Fetch kind = FetchUserData;
     quint64 generation = 0;
     quint64 credRevision = 0;
-    quint64 passwordRevision = 0;
     dsd_rr_auth auth{};
 
     ~Request() { scrub_auth(&auth); }
@@ -503,7 +499,6 @@ RadioReferenceModel::onFetchDone(void* user, dsd_rr_status status, const dsd_rr_
     reply.kind = request->kind;
     reply.generation = request->generation;
     reply.credRevision = request->credRevision;
-    reply.passwordRevision = request->passwordRevision;
     reply.errorKind = error_kind_for(status);
     if (status != DSD_RR_OK) {
         /* Server text only. dsd_rr_error::detail is sanitized by the client and
@@ -512,9 +507,7 @@ RadioReferenceModel::onFetchDone(void* user, dsd_rr_status status, const dsd_rr_
     } else if (result != nullptr) {
         convertResult(*request, result, &reply);
     }
-    if (request->kind != FetchCountries) {
-        reply.sentUsername = bounded_field(request->auth.username, sizeof(request->auth.username));
-    } else if (reply.errorKind == AuthError) {
+    if (request->kind == FetchCountries && reply.errorKind == AuthError) {
         /* The one request that carries no sign-in: whatever this is, it is no refusal of one. */
         reply.errorKind = ServerError;
         reply.errorText = tr("RadioReference reported an error");
@@ -634,9 +627,8 @@ bool
 RadioReferenceModel::wipePassword() {
     const bool held = !m_password.isEmpty();
     scrub_qstring(m_password);
-    m_passwordRevision++;
     m_passwordRestored = false;
-    setPasswordOwner(QString());
+    m_passwordOwner.clear();
     return held;
 }
 
@@ -647,6 +639,7 @@ RadioReferenceModel::setPassword(const QString& password) {
     }
     (void)wipePassword();
     m_password = password;
+    m_passwordOwner = m_prefs != nullptr ? m_prefs->rrUsername() : QString();
     onCredentialEdited();
     Q_EMIT passwordChanged();
 }
@@ -659,9 +652,8 @@ RadioReferenceModel::restorePassword(const QString& username, const QString& pas
     }
     /* A deep copy: the caller scrubs its own, and a shared buffer would detach instead. */
     m_password = QString(password.constData(), password.size());
-    m_passwordRevision++;
     m_passwordRestored = true;
-    setPasswordOwner(username);
+    m_passwordOwner = username;
     onCredentialEdited();
     Q_EMIT passwordChanged();
     return true;
@@ -688,32 +680,13 @@ RadioReferenceModel::dropRefusedPassword() {
 
 void
 RadioReferenceModel::onUsernameChanged() {
+    if (m_passwordOwner.isEmpty() && !m_password.isEmpty()) {
+        m_passwordOwner = m_prefs->rrUsername();
+    }
     const bool dropped = !passwordFitsUsername() && wipePassword();
     onCredentialEdited();
     if (dropped) {
         Q_EMIT passwordChanged();
-    }
-}
-
-void
-RadioReferenceModel::setPasswordOwner(const QString& username) {
-    const bool was = passwordAccepted();
-    m_passwordOwner = username;
-    if (was != passwordAccepted()) {
-        Q_EMIT passwordAcceptedChanged();
-    }
-}
-
-void
-RadioReferenceModel::noteAccepted(quint64 passwordRevision, const QString& username) {
-    if (passwordRevision != m_passwordRevision || username.isEmpty() || m_password.isEmpty()) {
-        return;
-    }
-    setPasswordOwner(username);
-    if (!passwordFitsUsername()) {
-        onUsernameChanged(); /* it did, while the request was out */
-    } else if (m_accountState == AccountRejected) {
-        setAccountState(AccountNone);
     }
 }
 
@@ -945,7 +918,6 @@ RadioReferenceModel::beginFetch(Fetch kind) {
     request->kind = kind;
     request->generation = m_generation;
     request->credRevision = m_credRevision;
-    request->passwordRevision = m_passwordRevision;
     if (!fillAuth(&request->auth)) {
         delete request;
         setError(ConfigError, credentialProblem());
@@ -1468,6 +1440,9 @@ RadioReferenceModel::applyAccountVerdict(const Reply& reply, bool current) {
             setAccountState(AccountRejected);
         } else if (reply.errorKind == SubscriptionError) {
             setAccountState(AccountExpired);
+        } else if (reply.errorKind == NoError && reply.kind != FetchCountries && m_accountState == AccountRejected) {
+            /* Answered with the very sign-in refused before: that refusal no longer stands. */
+            setAccountState(AccountNone);
         }
         return;
     }
@@ -1512,13 +1487,12 @@ RadioReferenceModel::applyFailure(const Reply& reply, bool stillCurrent, bool dr
 
 void
 RadioReferenceModel::applyReply(const Reply& reply) {
-    if (reply.errorKind == NoError || reply.errorKind == SubscriptionError) {
-        /* RadioReference accepted the pair, an expired subscription included. Before anything is told so, and whether
-         * or not anyone still waits for this reply. */
-        noteAccepted(reply.passwordRevision, reply.sentUsername);
-    }
     if (reply.generation != m_generation) {
-        /* The user moved on; a stale reply must not overwrite fresh state. */
+        /* The user moved on; a stale reply must not overwrite fresh state. A refusal of the saved password still held is
+         * no matter of what they moved on to: it must not go out again. */
+        if (reply.errorKind == AuthError && m_passwordRestored) {
+            noteRefusal(reply.credRevision, reply.errorText);
+        }
         return;
     }
 

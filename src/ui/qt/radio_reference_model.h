@@ -87,8 +87,6 @@ class RadioReferenceModel : public QObject {
      * because it is decided at compile time. */
     Q_PROPERTY(bool buildHasAppKey READ buildHasAppKey CONSTANT)
     Q_PROPERTY(bool credentialsReady READ credentialsReady NOTIFY credentialsChanged)
-    /* RadioReference has accepted the held password, whichever request it answered. */
-    Q_PROPERTY(bool passwordAccepted READ passwordAccepted NOTIFY passwordAcceptedChanged)
     /* Whether a session password is held. Never the password itself. */
     Q_PROPERTY(bool hasPassword READ hasPassword NOTIFY credentialsChanged)
     /* The account check's verdict for the CURRENT credentials, as an AccountState
@@ -172,12 +170,6 @@ class RadioReferenceModel : public QObject {
     bool
     hasPassword() const {
         return !m_password.isEmpty();
-    }
-
-    /** @brief Whether the held password has an owner: RadioReference accepted it, now or in the run it is from. */
-    bool
-    passwordAccepted() const {
-        return !m_passwordOwner.isEmpty();
     }
 
     /** @brief Whether the held password came from restorePassword(). */
@@ -459,21 +451,6 @@ class RadioReferenceModel : public QObject {
         return credentialProblem().isEmpty();
     }
 
-    /** @brief Which password a request sent now would carry; unlike credentialRevision(), a username edit leaves it. */
-    quint64
-    passwordRevision() const {
-        return m_passwordRevision;
-    }
-
-    /**
-     * @brief RadioReference answered a request, this model's or RrPlaceService's, that carried @p username and the
-     *        password of @p passwordRevision.
-     *
-     * While that password is still held it is that username's alone from now on, and it goes at once when the username
-     * was changed meanwhile. A refusal it contradicts no longer stands.
-     */
-    void noteAccepted(quint64 passwordRevision, const QString& username);
-
     /**
      * @brief RadioReference refused a request of RrPlaceService's sent under @p revision: as for one of this model's. An
      *        account check still in flight for the same credentials is retired, so it cannot land beside the refusal.
@@ -484,7 +461,7 @@ class RadioReferenceModel : public QObject {
      * @brief Fill @p auth from prefs and the held password; false (and @p auth zeroed) when the credentials are not
      *        ready or cannot be sent as they are (credentialProblem() says which). The caller scrubs it.
      *
-     * A password RadioReference accepted, or that was restored, goes out with the username it belongs to and no other.
+     * A password goes out with the username it was entered beside, or restored for, and no other.
      *
      * Public for RrPlaceService, which sends its own requests with the same account and key choice. Not Q_INVOKABLE:
      * the struct carries the password, which QML must never see.
@@ -493,7 +470,6 @@ class RadioReferenceModel : public QObject {
 
   Q_SIGNALS:
     void credentialsChanged();
-    void passwordAcceptedChanged();
     /** @brief The held password was replaced or dropped. Carries nothing: no signal ever does. */
     void passwordChanged();
     void accountStateChanged();
@@ -598,11 +574,9 @@ class RadioReferenceModel : public QObject {
      */
     void onCredentialEdited();
 
-    /** @brief The stored username changed: a password that belongs to the old one goes before anything can use it. */
+    /** @brief The stored username changed: the password goes with the old one, before anything can use it. One entered
+     *         before there was any username now belongs to this one. */
     void onUsernameChanged();
-
-    /** @brief Set whose the held password is; empty for nobody's yet. */
-    void setPasswordOwner(const QString& username);
 
     /** @brief Whether the held password may go out with the username stored now. */
     bool passwordFitsUsername() const;
@@ -706,11 +680,9 @@ class RadioReferenceModel : public QObject {
 
     /* Never persisted here, never shown. */
     QString m_password;
-    /* The username it belongs to, once RadioReference accepted the pair or it was restored; empty for one only typed,
-     * which survives correcting a mistyped username. */
+    /* The username it was entered beside, or the first one stored after it was entered with none; empty while there is
+     * none. It goes out with that one and no other. */
     QString m_passwordOwner;
-    /* Bumped whenever another password, or none, is held. */
-    quint64 m_passwordRevision = 0;
     /* It came from restorePassword(). */
     bool m_passwordRestored = false;
     /* Bumped by every credential edit. A request records the revision it was

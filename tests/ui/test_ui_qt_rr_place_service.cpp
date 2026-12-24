@@ -669,10 +669,9 @@ test_a_refused_check_stops_a_running_update() {
     expect_int("check: nothing more was sent", static_cast<int>(h.fake.requests().size()), 1);
 }
 
-/* Credentials that cannot be sent are for the account screen, not a system that could not be reached; and an answered
- * lookup binds the password to its username, as the model's own requests do. */
+/* Credentials that cannot be sent are for the account screen, not a system that could not be reached. */
 void
-test_sendable_and_accepted_credentials() {
+test_unsendable_credentials() {
     clear_store();
     Harness h;
     h.systems.add(site_row("SARA", 6673, 16863, "Johnson Co Simulcast", county_place(836, {19})));
@@ -682,10 +681,9 @@ test_sendable_and_accepted_credentials() {
     expect("sendable: and nothing sent", h.fake.requests().isEmpty());
 
     h.model.setPassword(kPassword);
-    expect("accepted: started", h.service.updateFromRadioReference(uids));
+    expect("sendable: started", h.service.updateFromRadioReference(uids));
     settle(h);
-    h.prefs.setRrUsername(QStringLiteral("someone_else"));
-    expect("accepted: the password stays with its name", !h.model.hasPassword());
+    expect("sendable: and asked", !h.fake.requests().isEmpty());
 }
 
 /* A background name lookup that is refused drops a saved password too (#1160). */
@@ -1639,7 +1637,7 @@ main(int argc, char** argv) {
     test_failed_name_save_is_retried();
     test_a_refused_sign_in_stops_the_update();
     test_a_refused_check_stops_a_running_update();
-    test_sendable_and_accepted_credentials();
+    test_unsendable_credentials();
     test_a_refused_lookup_drops_a_restored_password();
     test_sign_out_clears_the_cache();
     test_update_refreshes_sites();

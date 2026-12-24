@@ -15,6 +15,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QIODevice>
 #include <QLatin1String>
@@ -46,6 +47,7 @@
 #include "qml_gc_policy.h"
 #include "radio_reference_model.h"
 #include "rr_saved_password.h"
+#include "settings_recovery.h"
 #include "sign_in_autofill.h"
 
 #ifndef DSD_NEO_TEST_RR_FIXTURE_DIR
@@ -497,7 +499,8 @@ test_a_password_stays_with_its_username() {
 
         run.model.setPassword(kNewer);
         run.prefs.setRrUsername(kAlice);
-        expect("one not accepted yet survives correcting the name", run.model.hasPassword());
+        expect("one not accepted yet goes as well", !run.model.hasPassword());
+        run.model.setPassword(kNewer);
         run.check();
         expect("and is saved for the name it was accepted with",
                device.username == kAlice && device.password == kNewer);
@@ -634,9 +637,41 @@ test_reentrant_handlers() {
     }
 }
 
-/* Accepted, though the subscription is over, or by a search alone: still that username's. */
+/* Settings on a scratch copy (#828) start empty: typing the account in again is no change of it. */
 void
-test_every_accepted_password_has_an_owner() {
+test_scratch_settings_keep_the_record() {
+    Device device;
+    start_over(&device);
+    {
+        Run run(&device);
+        run.signIn();
+    }
+    const QString root = QFileInfo(QFileInfo(QSettings(QSettings::IniFormat, QSettings::UserScope,
+                                                       QStringLiteral("dsd-neo"), QStringLiteral("dsd-neo-app"))
+                                                 .fileName())
+                                       .path())
+                             .path();
+    dsd_qt::SettingsRecoveryEnv unreadable;
+    unreadable.readFailsAfter = [](const QString&) { return 3; };
+    unreadable.writeFails = [](const char*, const QString&) { return true; };
+    dsd_qt::recover_settings_files(unreadable);
+    expect("the settings are on a scratch copy", dsd_qt::settings_recovery_scratch());
+    Run run(&device);
+    run.pump();
+    expect("nothing is loaded or offered", !run.saved->supported() && !run.model.hasPassword());
+    run.prefs.setRrUsername(kBob);
+    run.prefs.setRrUsername(kAlice);
+    expect("typing a name there removes nothing", device.password == kPassword && run.saved->recordExists());
+    run.saved->forget();
+    expect("Forget still does", device.password.isEmpty() && !run.saved->recordExists());
+    /* As the next start finds them. */
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, root);
+    dsd_qt::recover_settings_files();
+}
+
+/* An expired subscription is a sign-in accepted, but not one to keep. */
+void
+test_an_expired_account_is_not_saved() {
     Device device;
     start_over(&device);
     Run run(&device);
@@ -646,19 +681,6 @@ test_every_accepted_password_has_an_owner() {
     run.check();
     expect("expired, and not saved",
            run.model.accountState() == RadioReferenceModel::AccountExpired && run.host.saves == 0);
-    run.prefs.setRrUsername(kBob);
-    expect("an expired account's password stays with it", !run.model.hasPassword());
-
-    /* A check that never got through, then a search that did. */
-    run.accepts();
-    run.prefs.setRrUsername(kAlice);
-    run.model.setPassword(kPassword);
-    run.fake.payload = fixture("county_info.xml");
-    run.model.loadCountySystems(836);
-    run.pump();
-    expect("a search is not what saves it", run.host.saves == 0);
-    run.prefs.setRrUsername(kBob);
-    expect("but binds it to its name", !run.model.hasPassword());
 }
 
 void
@@ -806,26 +828,27 @@ test_the_form() {
     expect("what was typed is what is saved", device.password == kNewer && device.username == kAlice);
     expect("and nothing else was", run.host.submitted == QStringList{QString(kNewer)});
 
-    /* A check cancelled, the field passed through, then a search with the same sign-in. */
-    run.saved->setRemember(false);
+    /* The held password, already accepted, typed once more and shown: it is not left standing in the field. */
     input->forceActiveFocus();
-    password->setProperty("text", QString(kPassword));
+    password->setProperty("text", QString(kNewer));
     form->setProperty("revealed", true);
     nameInput->forceActiveFocus();
-    run.model.cancel();
+    expect("a password retyped goes from the field too",
+           password->property("text").toString().isEmpty() && !form->property("revealed").toBool());
+
+    /* A check that did not get through leaves the draft; passing over it asks nothing more. */
+    run.fake.payload = QByteArray();
+    input->forceActiveFocus();
+    password->setProperty("text", QString(kPassword));
+    nameInput->forceActiveFocus();
     run.pump();
-    const int cancelled = run.fake.requests;
+    expect("not accepted, so it stays", password->property("text").toString() == QString(kPassword));
+    const int failed = run.fake.requests;
     input->forceActiveFocus();
     nameInput->forceActiveFocus();
     run.pump();
-    expect("a committed password only passed through is not checked again", run.fake.requests == cancelled);
-    run.fake.payload = fixture("county_info.xml");
-    run.model.loadCountySystems(836);
-    run.pump();
-    expect("a password a search proved does not stay in the field",
-           password->property("text").toString().isEmpty() && !form->property("revealed").toBool());
+    expect("and is not checked again by being passed over", run.fake.requests == failed);
     run.accepts();
-    run.saved->setRemember(true);
     run.check();
 
     /* Forget with a draft in the field. */
@@ -860,7 +883,8 @@ main(int argc, char** argv) {
     test_a_late_load_stays_out_of_a_form_in_use();
     test_a_refused_saved_password_is_asked_for_again();
     test_reentrant_handlers();
-    test_every_accepted_password_has_an_owner();
+    test_scratch_settings_keep_the_record();
+    test_an_expired_account_is_not_saved();
     test_problems_are_said_and_nothing_is_lost();
     test_a_host_that_keeps_none();
     test_an_answer_outlives_no_one();

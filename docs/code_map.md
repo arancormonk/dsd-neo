@@ -26235,21 +26235,19 @@ Qt Quick frontend (`src/ui/qt`):
   leave the verdict alone. A refusal from an older revision (a fetch an edit left running) settles its batch with no
   error, since it blames values that were never sent. The verdict is set before the reply settles `busy`. A verified
   check calls the C++-only verified sinks (`addVerifiedSink(owner, sink)`) synchronously with the request's own username
-  and password (copied out of its `dsd_rr_auth`, scrubbed after the call, dropped if the revision moved on or the
-  password does not read back as the one held) and whether that password was restored; no signal or QML
+  and password (copied out of its `dsd_rr_auth`, scrubbed after the call, dropped if the revision moved on)
+  and whether that password was restored; no signal or QML
   property carries a credential. A QString that held a credential (the model's password and verified copies, a fill in
   `deliverSignInFill()` and on its way from Android) is overwritten before it is dropped by `scrub_qstring()`
   (`qstring_scrub.h`), best effort: a string still shared with another holder detaches, and only the fresh copy is
-  zeroed. An accepted or restored password belongs to its username: `rrUsernameChanged` drops it before
-  `credentialsChanged()`, and `fillAuth()` and `credentialsReady()` refuse the pair when the stored name differs without
-  a signal; one only typed survives a username edit. The owner is set by any answered
-  request that carried the sign-in (`noteAccepted(passwordRevision, username)`, place lookups and late replies included,
-  an expired subscription too), before a verdict is published; when the username changed meanwhile the password goes
-  then. `passwordAccepted` says it has one. `AUTH` for a restored password drops it before the refusal is published
+  zeroed. A password belongs to the username it was entered beside (or restored for; one entered with none, to the first one
+  stored after it): `rrUsernameChanged` drops it before `credentialsChanged()`, accepted or not, and `fillAuth()` and
+  `credentialsReady()` refuse the pair when the stored name differs without a signal. An answered request clears an older
+  Rejected. `AUTH` for a restored password drops it before the refusal is published
   (`dropRefusedPassword()`), with the verdict and error kept, from `RrPlaceService` too (`noteRefusal(revision, detail)`,
-  which also retires a check in flight). That service stops its queue and ends an update whenever the account becomes
+  which also retires a check in flight), and when the batch it came from was cancelled. That service stops its queue and ends an update whenever the account becomes
   Rejected, whoever asked, and counts a Rejected account as signed out. `credentialProblem()` words what
-  cannot be sent (missing, too long, a NUL). Remember password (#1160): `rr_saved_password.{h,cpp}`
+  cannot be sent (missing, too long, a NUL, or text that does not survive UTF-8 and back). Remember password (#1160): `rr_saved_password.{h,cpp}`
   (`RrSavedPassword`, the `rrSavedPassword` context object, built with the model in `qt_ui.cpp`) over `DecoderHost`'s
   `savedPasswordSupported`/`Exists`, `loadSavedPassword`, `savePassword`, `forgetSavedPassword` virtuals and
   `setSavedPasswordSink()`/`deliverSavedPassword()` (plain `public:` section; the base host keeps none, Android's is
@@ -26258,7 +26256,7 @@ Qt Quick frontend (`src/ui/qt`):
   `passVerifiedCredentials()` when the held pair is the one last accepted; loads once at construction, applied only if no
   field took the focus (`fieldTouched()`), nothing was typed, filled, forgotten or renamed since, with no request sent;
   forgets on `setRemember(false)`, `forget()` (which also clears the held password), `rrUsernameChanged` and a start
-  with no username. On scratch settings it neither loads nor saves. Request ids are unique in the process. QML sees
+  with no username. On scratch settings it neither loads nor saves, and a username typed there removes nothing. Request ids are unique in the process. QML sees
   `supported`, `remember`, `recordExists`, `inUse`, `problemText` and `notDeleted`, never a password
   (`UI_QT_RR_SAVED_PASSWORD`, with the real form). Password managers: `sign_in_autofill.{h,cpp}` (`SignInAutofill`, the `signInAutofill` context object, built in
   `qt_ui.cpp` over the host, the model and AppPrefs) describes the sign-in form to the platform's autofill support
@@ -26291,7 +26289,7 @@ Qt Quick frontend (`src/ui/qt`):
   draft and begins a new autofill session) and a result line that reads only `accountState`/`accountMessage` (with a fallback for an empty Failed message; the
   import screen sets `showsFailures: false`, since its notice line reports a failure). The password field is a draft:
   cleared and masked whenever `active` (the screen's visibility) changes, committed by `setPassword()` only when
-  non-empty, cleared once RadioReference accepts it, dropped with the password it repeats when the model drops that
+  non-empty, cleared once the account check accepts it, dropped with the password it repeats when the model drops that
   (`draftCommitted`), its placeholder
   "Entered for this session", or "Saved on this device" for the saved one, while empty with `hasPassword`, and none
   otherwise (the label is read once). A field's commit checks the account only while the credentials are ready and unchecked

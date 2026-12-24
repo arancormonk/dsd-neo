@@ -93,8 +93,6 @@ struct RrPlaceService::Reply {
     /* RadioReference refused the credentials; `detail` is the client's credential-free text for it. */
     bool refused = false;
     quint64 credRevision = 0;
-    quint64 passwordRevision = 0;
-    QString username;
     QString detail;
     QString stateName;
     QHash<int, QString> counties;
@@ -107,8 +105,6 @@ struct RrPlaceService::Request {
     Fetch kind = FetchState;
     quint64 generation = 0;
     quint64 credRevision = 0;
-    quint64 passwordRevision = 0;
-    QString username; /* the one it was sent with */
     int key = 0;
 };
 
@@ -171,8 +167,6 @@ RrPlaceService::onFetchDone(void* user, dsd_rr_status status, const dsd_rr_error
     reply.ok = status == DSD_RR_OK && result != nullptr;
     reply.refused = status == DSD_RR_ERR_AUTH;
     reply.credRevision = request->credRevision;
-    reply.passwordRevision = request->passwordRevision;
-    reply.username = request->username;
     if (reply.refused && err != nullptr) {
         reply.detail = c_text(err->detail, sizeof(err->detail));
     }
@@ -259,7 +253,6 @@ RrPlaceService::submit(Fetch kind, int key) {
     request->kind = kind;
     request->generation = m_generation;
     request->credRevision = m_rr->credentialRevision();
-    request->passwordRevision = m_rr->passwordRevision();
     request->key = key;
     /* On the stack only for the call: the client copies it into its own job and scrubs that copy itself. */
     dsd_rr_auth auth;
@@ -267,7 +260,6 @@ RrPlaceService::submit(Fetch kind, int key) {
         DSD_SECURE_ZERO(&auth, sizeof(auth));
         return false;
     }
-    request->username = c_text(auth.username, sizeof(auth.username));
     /* The callback owns it once the request is sent; one that was not sent is taken back. */
     Request* const handed = request.release();
     quint64 id = 0;
@@ -355,11 +347,11 @@ RrPlaceService::stopUpdateRequests() {
 
 void
 RrPlaceService::applyReply(const Reply& reply) {
-    if (reply.ok && !m_rr.isNull()) {
-        /* Whoever still waits for the answer. */
-        m_rr->noteAccepted(reply.passwordRevision, reply.username);
-    }
     if (reply.generation != m_generation || m_inFlight == 0U) {
+        if (reply.refused && !m_rr.isNull() && m_rr->passwordRestored()) {
+            /* Nobody waits for the answer, but the saved password it refuses must not go out again. */
+            m_rr->noteRefusal(reply.credRevision, reply.detail);
+        }
         return;
     }
     m_inFlight = 0;

@@ -107,13 +107,13 @@ form: username, password (with **Show**), the application key only in a build wi
 
 Both forms share one held password, which the app keeps and neither form shows:
 
-- The password field starts empty each time its screen opens and is cleared and masked again when RadioReference
-  accepts the password and when the screen closes. While it is empty and a password is held, it reads **Entered for this session**, or **Saved on
+- The password field starts empty each time its screen opens and is cleared and masked again when the account check accepts the password and when the
+  screen closes. While it is empty and a password is held, it reads **Entered for this session**, or **Saved on
   this device** for a remembered one.
 - Leaving the field empty keeps the held password; typing a new one replaces it. **Check account**
   with the field empty checks the held password.
-- A password RadioReference has accepted belongs to its username: changing the username drops it, so it is never
-  sent with another name. One that has not been accepted yet stays while you correct a mistyped username.
+- A password belongs to the username it was entered with: changing the username drops it, so it is never sent with
+  another name. After correcting a mistyped username, type the password again. One typed before any username stays.
 - **Show** reveals what you typed and keeps you in the field; it never submits a check.
 
 The account is checked (`getUserData`) when a field you finish makes the sign-in complete, or when you

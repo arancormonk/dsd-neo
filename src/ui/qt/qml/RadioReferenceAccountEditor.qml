@@ -47,11 +47,11 @@ Column {
     // model then drops that password (another username, Forget password), the
     // draft that repeats it goes as well; one typed since stays.
     property bool draftCommitted: false
-    // One RadioReference accepted needs no draft either: the placeholder then
-    // says which password is held.
-    readonly property bool passwordAccepted: radioReference.passwordAccepted
-    onPasswordAcceptedChanged: {
-        if (editor.passwordAccepted && editor.draftCommitted)
+    // One the account check accepted needs no draft either: the placeholder
+    // then says which password is held.
+    readonly property bool accountAccepted: radioReference.accountState === editor.accountVerified || radioReference.accountState === editor.accountExpired
+    onAccountAcceptedChanged: {
+        if (editor.accountAccepted && editor.draftCommitted)
             editor.resetDraft();
     }
     readonly property bool passwordHeld: radioReference.hasPassword
@@ -177,6 +177,9 @@ Column {
             return;
         editor.draftCommitted = true;
         radioReference.setPassword(passwordField.text);
+        // The very password already accepted, typed once more.
+        if (editor.accountAccepted)
+            editor.resetDraft();
     }
 
     /**

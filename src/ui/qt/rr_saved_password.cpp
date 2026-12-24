@@ -218,6 +218,10 @@ RrSavedPassword::onPasswordChanged() {
 
 void
 RrSavedPassword::onUsernameChanged() {
+    if (!m_supported) {
+        /* Typed into a scratch copy of the settings (#828): the account the record is for has not changed. */
+        return;
+    }
     /* Asked of the host even with no record known: a save may be on its way. */
     removeRecord();
     Q_EMIT changed();

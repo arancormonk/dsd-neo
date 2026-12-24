@@ -3099,41 +3099,72 @@ test_edit_leaves_other_fetches_alone(void) {
     }
 }
 
-/* Any request RadioReference answers proves the pair, not only the account check, which may have failed on the way. */
+/* A password goes out with the username it was entered beside and no other, whatever RadioReference said of it. */
 void
-test_an_answered_search_binds_the_password(void) {
-    Harness h;
-    h.model.loadStateSystems(20);
-    pump(h.model);
-    expect("answered", h.model.errorKind() == dsd_qt::RadioReferenceModel::NoError);
-    h.prefs.setRrUsername(QStringLiteral("someone_else"));
-    expect("the password stays with the name it was accepted for", !h.model.hasPassword());
+test_a_password_stays_with_its_username(void) {
+    Harness typed;
+    typed.prefs.setRrUsername(QStringLiteral("someone_else"));
+    expect("changing the name drops one never sent", !typed.model.hasPassword());
 
-    Harness open;
-    open.model.loadCountries();
-    pump(open.model);
-    open.prefs.setRrUsername(QStringLiteral("someone_else"));
-    expect("the country list carries no sign-in and proves nothing", open.model.hasPassword());
+    Harness cleared;
+    cleared.prefs.setRrUsername(QString());
+    expect("and so does clearing it", !cleared.model.hasPassword());
+    cleared.model.setPassword(kPassword);
+    cleared.prefs.setRrUsername(kUsername);
+    expect("one entered before there was a name is that name's", cleared.model.credentialsReady());
+    cleared.prefs.setRrUsername(QStringLiteral("someone_else"));
+    expect("and no other's", !cleared.model.hasPassword());
+
+    /* The answer that accepts it is still on its way: nothing waits for it. */
+    Harness pending;
+    pending.model.loadStateSystems(20);
+    pending.prefs.setRrUsername(QStringLiteral("someone_else"));
+    dsd_rr_auth auth;
+    expect("nothing can go out for the new name", !pending.model.fillAuth(&auth) && !pending.model.hasPassword());
+    pump(pending.model);
 }
 
-/* The name changed while the request that proves the password was out: it was accepted for the old one. */
-void
-test_an_answer_after_a_rename_drops_the_password(void) {
-    Harness h;
-    h.model.loadStateSystems(20);
-    h.prefs.setRrUsername(QString());
-    expect("one not accepted yet survives the edit", h.model.hasPassword());
-    pump(h.model);
-    expect("the answer is still awaited", !h.model.systems().isEmpty());
-    expect("and takes the password with the old name", !h.model.hasPassword());
+/** @brief Cancels the model's batch as the first reply reaches it, before the model sees that reply. */
+class CancelAtDelivery : public QObject {
+  public:
+    explicit CancelAtDelivery(dsd_qt::RadioReferenceModel* model) : m_model(model) {
+        m_model->installEventFilter(this);
+    }
 
-    /* Another password typed meanwhile is not the one that was accepted. */
-    Harness typed;
-    typed.model.loadStateSystems(20);
-    typed.model.setPassword(QStringLiteral("another_password"));
-    pump(typed.model);
-    typed.prefs.setRrUsername(QStringLiteral("someone_else"));
-    expect("a newer one is still nobody's", typed.model.hasPassword());
+    ~CancelAtDelivery() override { m_model->removeEventFilter(this); }
+
+    CancelAtDelivery(const CancelAtDelivery&) = delete;
+    CancelAtDelivery& operator=(const CancelAtDelivery&) = delete;
+
+    bool cancelled = false;
+
+    bool
+    eventFilter(QObject* watched, QEvent* event) override {
+        if (watched == m_model && event->type() == QEvent::MetaCall && !cancelled) {
+            cancelled = true;
+            m_model->cancel();
+        }
+        return false;
+    }
+
+  private:
+    dsd_qt::RadioReferenceModel* m_model;
+};
+
+/* Cancelled between the refusal and its delivery: the saved password it refuses still must not go out again. */
+void
+test_a_cancelled_refusal_still_counts(void) {
+    Harness h;
+    h.model.clearPassword();
+    expect("restored", h.model.restorePassword(kUsername, kPassword));
+    h.fake.serveFault = true;
+    const ReplyCounter counter(&h.model);
+    const CancelAtDelivery cancel(&h.model);
+    h.model.loadStateSystems(20);
+    await_replies(counter, 1);
+    expect("cancelled first", cancel.cancelled);
+    expect("the saved password is dropped", !h.model.hasPassword());
+    expect_int("and the form asks", h.model.accountState(), dsd_qt::RadioReferenceModel::AccountRejected);
 }
 
 /* A refusal, then the same sign-in answered: the refusal no longer stands in the way of the place lookups. */
@@ -3214,23 +3245,25 @@ test_verified_sink_gets_the_checked_credentials(void) {
     expect_str("with the username that was checked", log.username, kUsername);
     expect_str("and the password that was checked", log.password, kPassword);
 
-    /* Behind AppPrefs' back, so nothing retires the check: the answer is for a pair the settings no longer hold. */
+    /* Behind AppPrefs' back, so nothing retires the check: the sink must still
+     * report what was sent, not what the settings hold when the reply lands. */
     h.model.checkAccount();
     QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("dsd-neo"), QStringLiteral("dsd-neo-app"))
         .setValue(QStringLiteral("rr/username"), QStringLiteral("changed_behind_the_check"));
     expect_str("the settings really changed", h.prefs.rrUsername(), QStringLiteral("changed_behind_the_check"));
     dsd_rr_auth auth;
-    expect("an accepted password is not sent with another name", !h.model.fillAuth(&auth));
+    expect("a password is not sent with a name it was not entered for", !h.model.fillAuth(&auth));
+    expect("and the form asks for one", !h.model.credentialsReady());
     pump(h.model);
-    expect_int("no sink hears of it", log.calls, 1);
-    expect("and the form asks for the password", !h.model.hasPassword() && !h.model.credentialsReady());
+    expect_int("the sink is called again", log.calls, 2);
+    expect_str("with the username that was sent", log.username, kUsername);
     h.prefs.setRrUsername(kUsername);
     h.model.setPassword(kPassword);
 
     h.model.removeVerifiedSink(&h.model);
     h.model.checkAccount();
     pump(h.model);
-    expect_int("a removed sink is not called", log.calls, 1);
+    expect_int("a removed sink is not called", log.calls, 2);
     expect_str("and a check still verifies without one", h.model.statusText(), QStringLiteral("Account verified."));
 }
 
@@ -3311,8 +3344,8 @@ main(int argc, char** argv) {
     test_nearby();
     test_credentials_gate();
     test_credentials_that_cannot_be_sent();
-    test_an_answered_search_binds_the_password();
-    test_an_answer_after_a_rename_drops_the_password();
+    test_a_password_stays_with_its_username();
+    test_a_cancelled_refusal_still_counts();
     test_an_answer_ends_an_older_refusal();
     test_a_fault_without_a_sign_in_refuses_none();
     test_a_refusal_elsewhere_retires_the_check();
