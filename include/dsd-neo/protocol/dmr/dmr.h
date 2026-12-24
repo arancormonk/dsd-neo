@@ -153,10 +153,10 @@ void dmr_flco(dsd_opts* opts, dsd_state* state, uint8_t lc_bits[], uint32_t CRCC
  * channel user, which opens a call and carries service options. Under FID 0 only FLCO 0x00 (group) and 0x03 (unit to
  * unit) are (TS 102 361-2 Table B.1). Raw FID 0x20 takes the FID 0 rule only when @p kenwood_sc is non-zero: the LC
  * was recognised as a Kenwood scrambler LC (its check passed, PF set, the SO privacy bit set), which dmr_flco() reads
- * as a standard LC; any other FID 0x20 LC is an unknown LC and opens no call. The Motorola (0x10) and Hytera (0x68,
- * 0x08) FIDs keep the voice FLCOs dmr_flco() reads as calls: every one but their non-voice LCs, the talker alias and
- * GPS FLCOs (0x10: the Capacity Max 0x14..0x18; 0x68: 0x04..0x08, as under FID 0), in any LC type. No other FID opens a
- * call; @p kenwood_sc is ignored for any FID but 0x20. */
+ * as a standard LC; any other FID 0x20 LC is an unknown LC and opens no call. Motorola's FID 0x10 has a list of its known
+ * voice FLCOs: 0x00, 0x03, 0x04, 0x07, 0x10, 0x13, 0x20 and 0x23. The Hytera FIDs (0x68, 0x08) keep the voice FLCOs
+ * dmr_flco() reads as calls: every one but their non-voice LCs and, under 0x68, the talker alias and GPS FLCOs
+ * 0x04..0x08, in any LC type. No other FID opens a call; @p kenwood_sc is ignored for any FID but 0x20. */
 int dmr_flco_opens_voice_call(uint8_t raw_fid, uint8_t flco, int kenwood_sc);
 /** Hands a burst's CACH (TACT then the short LC fragment, 25 bits) to the short LC assembler. The first CACH handed
  * over after the stream timeline moved (dsd_state::symbol_clock_epoch) is dropped with the fragments held. */

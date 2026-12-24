@@ -5723,8 +5723,8 @@ suite runs under this compiler.
 
   What ends a hold: each slot's encryption is unknown until that slot's call says, by
   - an LC that passed its check (`CRCCorrect`, a RAS acceptance under `-F` included, header or embedded) and is a voice
-    channel user (`dmr_flco_opens_voice_call()`: an FID 0 LC other than FLCO 0x00 or 0x03 carries no service options,
-    so it neither ends a hold nor moves the classification);
+    channel user (`dmr_flco_opens_voice_call()`: an FID 0 LC other than FLCO 0x00 or 0x03, or a Motorola one whose FLCO
+    is not a known voice user's, carries no service options, so it neither ends a hold nor moves the classification);
   - a checked LC of a shape the decoder reads no privacy from, such as Tait FID 0x58 or an unknown FID (no voice channel
     user, but taken on its own path, `dmr_flco_release_unread_voice_hold()`), which says as much as such a call ever
     says: on the held slot what was classified and the live FID and service options go first, as on a first landing, and
@@ -18410,8 +18410,11 @@ Private per-protocol modules worth knowing about:
   its FLCO, FID and raw payload (`dmr_flco_print_non_voice_lc()`) (`dmr_flco_opens_voice_call()`, fixed once per LC as
   `voice_user` in `dmr_flco_ctx_init()`, keyed on the raw FID before the Kenwood and Capacity Max normalisation): under
   FID 0 only FLCO 0x00 and 0x03 (TS 102 361-2 Table B.1), and under FID 0x20 the same only for an LC recognised as a
-  Kenwood scrambler LC (any other FID 0x20 LC is unknown); the Motorola and Hytera FIDs keep every FLCO the decoder
-  reads as a call, but their talker alias and GPS FLCOs (Hytera 0x04..0x08, as under FID 0) in any LC type. The Capacity
+  Kenwood scrambler LC (any other FID 0x20 LC is unknown); under Motorola's FID 0x10 only the FLCOs known to be voice
+  users (0x00, 0x03, 0x04, 0x07, 0x10, 0x13, 0x20, 0x23), because ETSI leaves a manufacturer FID's opcodes to the
+  manufacturer and Capacity Max sites send others (0x09, 0x28, 0x29) inside a call, and those leave the followed
+  channel's hold times alone too (`dmr_flco_handle_motorola_non_voice()`); the Hytera FIDs keep every FLCO the
+  decoder reads as a call, but FID 0x68's talker alias and GPS FLCOs (0x04..0x08, as under FID 0) in any LC type. The Capacity
   Max FLCOs 0x14..0x18 under FID 0x10 are its talker alias and GPS LCs (the FID 0 0x04..0x08 with bit 0x10 set), so they
   open no call in any LC type, a header or terminator included: their bits are no group address. The Capacity Plus
   short LC (opcode 0xF, `dmr_slco_handle_cap_plus()`) is a manufacturer-selectable opcode (TS 102 361-4 Table B.2)
