@@ -241,13 +241,21 @@ p25p2_xcch_emit_active(dsd_opts* opts, dsd_state* state, int type, int span, int
 
 /* The working address @p source a MAC_PTT named, once the call it started or continued on @p slot holds it: a home,
  * with its alias, that an earlier talker left on that call goes, as when a voice user names the address and no home
- * (p25p2_note_voice_home()). A PTT that names no radio leaves them. */
+ * (p25p2_note_voice_home()). A PTT that names no radio leaves them. One naming another radio than the open call still
+ * does published no call of its own (an individual PTT has no destination, and with trunking off nothing else gives
+ * one): the call goes on with its address, but its talker is withdrawn, live position included
+ * (p25_sm_withdraw_call_source()). */
 static void
 p25p2_xcch_note_ptt_address(const dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t source) {
     dsd_call_snapshot call;
-    if (p25_source_id_is_subscriber(source) && dsd_call_state_get(state, slot, &call) > 0
-        && call.phase == DSD_CALL_PHASE_ACTIVE && call.ota_source_id == (uint64_t)source) {
+    if (!p25_source_id_is_subscriber(source) || dsd_call_state_get(state, slot, &call) <= 0
+        || call.phase != DSD_CALL_PHASE_ACTIVE || !DSD_SYNC_IS_P25P2(call.protocol)) {
+        return;
+    }
+    if (call.ota_source_id == (uint64_t)source) {
         p25p2_note_voice_home(opts, state, slot, source, NULL);
+    } else if (call.ota_target_id <= UINT32_MAX) {
+        p25_sm_withdraw_call_source(state, slot, (uint32_t)call.ota_target_id, call.kind == DSD_CALL_KIND_GROUP_VOICE);
     }
 }
 

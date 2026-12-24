@@ -436,6 +436,14 @@ p25_sm_emit_idle_at(dsd_opts* opts, dsd_state* state, int slot, double observed_
 }
 
 void
+p25_sm_withdraw_call_source(dsd_state* state, int slot, uint32_t target, int is_group) {
+    (void)state;
+    (void)slot;
+    (void)target;
+    (void)is_group;
+}
+
+void
 p25_sm_emit_hangtime(dsd_opts* opts, dsd_state* state, int slot) {
     (void)opts;
     (void)state;

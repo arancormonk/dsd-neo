@@ -206,9 +206,9 @@ private_grant(fixture* f, uint32_t src, int crc_ok) {
     send_mac(f, 0, grant, sizeof grant, crc_ok);
 }
 
-/* A FACCH MAC PDU of slot 0 (MAC octets 0-17) with a valid CRC-12, through the real XCCH decoder. */
+/* A FACCH MAC PDU of slot 0 (MAC octets 0-17) with a valid CRC-12, or a wrong one, through the real XCCH decoder. */
 static void
-send_facch(fixture* f, const uint8_t mac[18]) {
+send_facch_crc(fixture* f, const uint8_t mac[18], int crc_ok) {
     int payload[156] = {0};
     for (int i = 0; i < 144; i++) {
         payload[i] = (mac[i / 8] >> (7 - (i % 8))) & 1;
@@ -221,8 +221,14 @@ send_facch(fixture* f, const uint8_t mac[18]) {
             break;
         }
     }
+    payload[155] ^= crc_ok ? 0 : 1;
     f->st->currentslot = 0;
     process_FACCH_MAC_PDU(f->opts, f->st, payload);
+}
+
+static void
+send_facch(fixture* f, const uint8_t mac[18]) {
+    send_facch_crc(f, mac, 1);
 }
 
 /* MAC_PTT (opcode 1): the source in octets 13-15 and the group address field in 16-17. */
@@ -2023,6 +2029,56 @@ test_live_position_withdrawn_by_a_message(void) {
     fixture_close(&f);
 }
 
+/* A MAC_PTT of an individual call (group address 0) has no destination. With trunking off and the last call's end
+ * missed it opens no call, and the addressless MAC_ACTIVE after it goes on with the old one, whose radio it still
+ * shows. Another radio's PTT withdraws that radio: its position goes, and the other radio's own report names nobody and
+ * does not show beside it. The same radio's PTT, or one that names no radio, keeps the position. */
+static void
+test_live_position_targetless_ptt(void) {
+    enum { OTHER, SAME, NO_SOURCE, FAILED_CRC, CASES };
+
+    static const char* const tags[CASES] = {"another radio's", "the same radio's", "no radio's", "a failed"};
+    for (int group = 0; group <= 1; group++) {
+        for (int c = 0; c < CASES; c++) {
+            fixture f;
+            fixture_open(&f);
+            f.opts->trunk_enable = 0;
+            const uint32_t target = group ? TG_A : UNIT_B;
+            if (group) {
+                sacch_active_group_voice_user(&f, TG_A, SRC_A);
+            } else {
+                sacch_private_voice_user_in(&f, UNIT_B, SRC_A, 1);
+            }
+            const uint64_t epoch = slot0_epoch(f.st);
+            send_gps(&f, 0);
+            expect_live(&f, "targetless ptt: before", 1);
+            if (c == FAILED_CRC) {
+                uint8_t mac[18] = {0x20};
+                mac[14] = (uint8_t)(SRC_B >> 8);
+                mac[15] = (uint8_t)(SRC_B & 0xFFU);
+                send_facch_crc(&f, mac, 0);
+            } else {
+                mac_ptt(&f, 0U, c == OTHER ? SRC_B : (c == SAME ? SRC_A : 0U));
+            }
+            mac_active_addressless(&f);
+            char tag[128];
+            DSD_SNPRINTF(tag, sizeof tag, "%s targetless ptt on a %s call", tags[c], group ? "group" : "private");
+            expect_true("targetless ptt: the old call goes on",
+                        slot0_epoch(f.st) == epoch && slot0_call_names(target, SRC_A, f.st));
+            expect_live(&f, tag, c != OTHER);
+            send_gps(&f, 0);
+            dsd_position_fix fix;
+            DSD_MEMSET(&fix, 0, sizeof fix);
+            while (feed_next(&f, &fix)) {}
+            DSD_SNPRINTF(tag, sizeof tag, "%s targetless ptt: the next report's sender", tags[c]);
+            expect_true(tag, fix.source_id == (c == OTHER ? 0U : SRC_A));
+            DSD_SNPRINTF(tag, sizeof tag, "%s targetless ptt: the next report", tags[c]);
+            expect_live(&f, tag, c != OTHER);
+            fixture_close(&f);
+        }
+    }
+}
+
 /* A call that ends keeps its talker's position beside it until the slot's next call, however it ended: a MAC Release
  * inside a MAC_ACTIVE, whose own later voice user and ACTIVE type start nothing, or the trunk state machine giving the
  * slot up (an encryption lockout). MAC_END_PTT clears it, and the next transmission inside that END's repeat tail starts
@@ -2176,6 +2232,7 @@ main(void) {
     test_live_position_withdrawn_talker();
     test_live_position_home_changes();
     test_live_position_withdrawn_by_a_message();
+    test_live_position_targetless_ptt();
     test_live_position_call_ends();
     test_live_position_keeps_to_its_phase();
     test_live_position_not_a_packets();
