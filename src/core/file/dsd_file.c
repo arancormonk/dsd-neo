@@ -3433,11 +3433,12 @@ sdrtrunk_json_parse_id(const char* value, size_t len, int patch_group, uint32_t*
 static void
 sdrtrunk_json_copy_text(char out[DSD_CALL_IDENTITY_TEXT_SIZE], const char* value) {
     size_t n = 0U;
-    for (; *value != '\0' && n + 1U < (size_t)DSD_CALL_IDENTITY_TEXT_SIZE; value++) {
-        if (*value == '\\' && value[1] != '\0') {
-            value++;
+    while (*value != '\0' && n + 1U < (size_t)DSD_CALL_IDENTITY_TEXT_SIZE) {
+        char c = *value++;
+        if (c == '\\' && *value != '\0') {
+            c = *value++;
         }
-        out[n++] = *value >= 0x20 && *value < 0x7F ? *value : '_';
+        out[n++] = c >= 0x20 && c < 0x7F ? c : '_';
     }
     out[n] = '\0';
 }
