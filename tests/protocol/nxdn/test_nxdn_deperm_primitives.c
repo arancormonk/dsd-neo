@@ -804,9 +804,11 @@ test_sacch2_state_update(void) {
     rc |= expect_int("sacch2-single-enc-lockout", state.dmr_encL, 1);
 
     const uint64_t call_epoch = call.epoch;
+    state.nxdn_frame_ends_voice = 0U;
     state.nxdn_session.active = 1U;
     make_sacch2_trellis(trellis, 1U, 2U, 0x1EU);
     nxdn_handle_sacch2(&opts, &state, trellis, m_data, 0x15U, 0x15U);
+    rc |= expect_int("sacch2-end-ends-the-voice", state.nxdn_frame_ends_voice, 1);
     rc |= expect_int("sacch2-end-drops-the-cipher-session", state.nxdn_session.active, 0);
     rc |= expect_u8_at("sacch2-end-message-type", 0U, state.nxdn_dcr_sf_message_type, 0x1EU);
     rc |= expect_int("sacch2-end-canonical", dsd_call_state_get(&state, 0U, &call), 1);
@@ -1037,6 +1039,41 @@ test_cac_fail_run_on_conventional_scan_keeps_anchor(void) {
     rc |= expect_int("cac-fail-trunked-pushes-the-anchor", cac_fail_run_moves_anchor(0, 1), 1);
     rc |= expect_int("cac-fail-trunked-y-pushes-the-anchor", cac_fail_run_moves_anchor(1, 1), 1);
     rc |= expect_int("cac-fail-conventional-pushes-the-anchor", cac_fail_run_moves_anchor(0, 0), 1);
+    return rc;
+}
+
+/* A voice frame of a named NXDN call whose LICH was misread can read as DCR's End, its RAN taken for the message: the voice
+   of that call is not DCR's to end. */
+static int
+test_dcr_end_leaves_a_named_calls_voice(void) {
+    static const uint8_t m_data[5] = {0};
+    static Event_History_I histories[2];
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    uint8_t trellis[32];
+    if (alloc_fixture(&opts, &state) != 0) {
+        return 1;
+    }
+    init_sacch2_state(state, histories);
+    const dsd_call_observation named = {
+        .protocol = DSD_SYNC_NXDN_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = 500U,
+        .policy_target_id = 500U,
+        .ota_source_id = 123U,
+    };
+    (void)dsd_call_state_observe(state, &named, DSD_CALL_BOUNDARY_BEGIN);
+    state->nxdn_confirmed = 1;
+    make_sacch2_trellis(trellis, 1U, 2U, 0x1EU);
+    nxdn_handle_sacch2(opts, state, trellis, m_data, 0x15U, 0x15U);
+    int rc = expect_int("dcr-end-named-voice", state->nxdn_frame_ends_voice, 0);
+    /* The End was acted on: it ended the call, as before. */
+    dsd_call_snapshot call;
+    rc |= expect_int("dcr-end-named-call", dsd_call_state_get(state, 0U, &call), 1);
+    rc |= expect_int("dcr-end-named-call-ended", call.phase, DSD_CALL_PHASE_ENDED);
+    dsd_state_ext_free_all(state);
+    free_fixture(opts, state);
     return rc;
 }
 
@@ -4416,6 +4453,7 @@ main(void) {
     rc |= test_cac_crc_failure_reset();
     rc |= test_cac_fail_run_on_conventional_scan_keeps_anchor();
     rc |= test_pich_tch_dcr_csm_alias_state();
+    rc |= test_dcr_end_leaves_a_named_calls_voice();
     rc |= test_facch1_crc_gates_element_decode();
     rc |= test_facch1_copy_that_confirms_publishes();
     rc |= test_facch2_udch_crc_state_update();

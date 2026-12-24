@@ -37,6 +37,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/dsp/symbol_anchor.h>
 #include <dsd-neo/dsp/sync_calibration.h>
@@ -1007,6 +1008,11 @@ nxdn_process_voice_and_mbe(dsd_opts* opts, dsd_state* state, const nxdn_frame_ct
         return;
     }
     nxdn_step_withheld_voice(state, ctx);
+    if (!ctx->voice && state->nxdn_frame_ends_voice != 0U) {
+        /* The capture ends with the speech, on NXDN96 too, so that a replay starts where this decoder does. */
+        dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_SLOT1, DSD_SYNC_NXDN_POS);
+        dsd_mbe_end_voice(state, 0, DSD_VOICE_PROTOCOL_NXDN);
+    }
 
     if (opts->mbe_out_f == NULL) {
         return;
@@ -1175,6 +1181,7 @@ nxdn_frame_commit_classification(dsd_state* state, const nxdn_frame_ctx* ctx) {
    cipher slots of a frame that carries no position (nxdn_step_cipher_before_signalling()). */
 static void
 nxdn_frame_before_channels(dsd_state* state, const nxdn_frame_ctx* ctx) {
+    state->nxdn_frame_ends_voice = 0U;
     nxdn_update_sacch_mode(state, ctx->lich);
     nxdn_print_voice_or_data(ctx);
     nxdn_step_cipher_before_signalling(state, ctx);

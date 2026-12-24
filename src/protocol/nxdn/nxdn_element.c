@@ -3726,25 +3726,37 @@ nxdn_vcall_note_confirmed(dsd_opts* opts, dsd_state* state, const struct nxdn_vc
     nxdn_call_identity_reconcile(opts, state, msg_private, info->idas != 0U);
 }
 
+/* A message of the VCALL family that ends the call: the voice, the canonical call, its identity and its cipher. */
+static void
+nxdn_vcall_process_end(const dsd_opts* opts, dsd_state* state, const struct nxdn_vcall_info* info) {
+    // A release reaching here was CRC-verified by the channel decoder that handed it over, so
+    // it is positive end evidence decoded over the air -- the terminator reason lets the event
+    // layer keep an audible epoch whose call identity never decoded, where EXPLICIT reads as a
+    // retune and drops the row.
+    const dsd_call_end_reason reason =
+        nxdn_vcall_message_type_is_release(info->message_type) ? DSD_CALL_END_TERMINATOR : DSD_CALL_END_EXPLICIT;
+    /* The voice ends at a TX_REL or TX_REL_EX, read whole (nxdn_element_has_bits()). Not at a DISC, which the encryption
+       lockout also makes up for a transmission that may go on; a received one takes the receiver off the channel. */
+    if ((info->message_type == 0x07U || info->message_type == 0x08U) && !state->nxdn_frame_foreign
+        && nxdn_confirm_is_confirmed(state)) {
+        nxdn_note_voice_end(state);
+    }
+    (void)nxdn_end_live_call(opts, state, reason);
+    nxdn_call_identity_end(opts, state);
+    if (info->message_type != 0x07U && (state->NxdnElementsContent.F1 != 0U || state->NxdnElementsContent.F2 != 0U)
+        && nxdn_confirm_is_confirmed(state)) {
+        /* A whole TX_REL or DISC with a flag bit set, which is spare in both and ignored on reception (TS 1-A clause
+           9.1), releases as nxdn_message_type() has one without release. */
+        dsd_nxdn_session_end(state);
+        state->nxdn_cipher_type = 0;
+        nxdn_cipher_class_reset(state);
+    }
+}
+
 static void
 nxdn_vcall_process(dsd_opts* opts, dsd_state* state, const struct nxdn_vcall_info* info) {
     if (info->message_type != 0x01U) {
-        // A release reaching here was CRC-verified by the channel decoder that handed it over, so
-        // it is positive end evidence decoded over the air -- the terminator reason lets the event
-        // layer keep an audible epoch whose call identity never decoded, where EXPLICIT reads as a
-        // retune and drops the row.
-        const dsd_call_end_reason reason =
-            nxdn_vcall_message_type_is_release(info->message_type) ? DSD_CALL_END_TERMINATOR : DSD_CALL_END_EXPLICIT;
-        (void)nxdn_end_live_call(opts, state, reason);
-        nxdn_call_identity_end(opts, state);
-        if (info->message_type != 0x07U && (state->NxdnElementsContent.F1 != 0U || state->NxdnElementsContent.F2 != 0U)
-            && nxdn_confirm_is_confirmed(state)) {
-            /* A whole TX_REL or DISC with a flag bit set, which is spare in both and ignored on reception (TS 1-A clause
-               9.1), releases as nxdn_message_type() has one without release. */
-            dsd_nxdn_session_end(state);
-            state->nxdn_cipher_type = 0;
-            nxdn_cipher_class_reset(state);
-        }
+        nxdn_vcall_process_end(opts, state, info);
     }
     nxdn_vcall_print_summary(state, info);
     if (info->message_type == 0x01U && !nxdn_call_type_opens_call(info->call_type)) {

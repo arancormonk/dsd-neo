@@ -146,6 +146,38 @@ dsd_mbe_float_to_pcm16_scale(float* samples) {
     }
 }
 
+/** The codecs that share a slot's speech decoder, whose model of one codec's voice says nothing of another's. */
+typedef enum {
+    DSD_MBE_CODEC_NONE = 0,
+    DSD_MBE_CODEC_AMBE_2400, /**< D-STAR */
+    DSD_MBE_CODEC_AMBE_2450, /**< DMR, P25 Phase 2, NXDN, dPMR, X2-TDMA, YSF half rate */
+    DSD_MBE_CODEC_IMBE_4400, /**< P25 Phase 1, YSF full rate, ProVoice */
+} dsd_mbe_codec;
+
+/** Restart the speech decoder of one logical voice slot (0 or 1): the next frame follows on none before it, neither
+ * predicted from their speech nor muted for their errors. The audio already decoded stays. */
+void dsd_mbe_restart_slot_speech(dsd_state* state, int slot);
+
+/**
+ * @brief A transmission of @p owner on logical voice slot @p slot (0 or 1) starts or ended: restart the slot's speech
+ * decoder if it holds @p owner's voice.
+ *
+ * The decoder predicts a frame from those before it, repeats them in place of a damaged one and mutes while their error
+ * rate is high, which holds within one transmission alone. Each protocol calls this where a header, a terminator or a
+ * data burst bounds a transmission; not where a signal fades, whose error rate still speaks for what follows, nor where
+ * a call merely learns whose it is, nor on a slot in doubt, where it would cut a running call.
+ */
+void dsd_mbe_end_voice(dsd_state* state, int slot, dsd_voice_protocol owner);
+
+/**
+ * @brief Slot @p slot's speech decoder is about to decode a frame of @p owner in @p codec.
+ *
+ * Restarts it when it holds another protocol's voice or another codec's: what bounded the transmissions was lost then.
+ * processMbeFrame() and processMbeFrameSoft() call it; a producer that hands parameters to mbelib-neo itself does so
+ * before each frame. Decoder thread only.
+ */
+void dsd_mbe_begin_voice(dsd_state* state, int slot, dsd_voice_protocol owner, dsd_mbe_codec codec);
+
 /** Purge queued/working audio and vocoder history for one logical voice slot. */
 void dsd_mbe_purge_slot_audio(dsd_state* state, int slot);
 

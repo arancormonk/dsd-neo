@@ -765,10 +765,17 @@ test_release_ends_call_with_terminator_reason(void) {
         assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) == 1);
         dsd_call_snapshot before;
         assert(dsd_call_state_get(state, 0U, &before) == 1);
+        state->nxdn_confirmed = 1;
 
         DSD_MEMSET(bits, 0, sizeof(bits));
         set_message_type(bits, release_types[i]);
+        state->nxdn_frame_ends_voice = 0U;
+        /* A fragment of the length a non-superframe SACCH carries names the type, but is no release to end the voice by. */
+        NXDN_Elements_Content_decode(opts, state, bits, 26U);
+        rc |= expect_int("release-fragment-leaves-the-voice", state->nxdn_frame_ends_voice, 0);
         NXDN_Elements_Content_decode(opts, state, bits, sizeof(bits));
+        /* A DISC ends the call alone: the encryption lockout makes one up for a transmission that may go on. */
+        rc |= expect_int("release-ends-the-voice", state->nxdn_frame_ends_voice, release_types[i] != 0x11U);
 
         dsd_call_snapshot after;
         rc |= expect_int("release-terminator-call-present", dsd_call_state_get(state, 0U, &after), 1);
@@ -4690,7 +4697,10 @@ test_type_d_info2_eot_ends_the_call(void) {
         return 1;
     }
     write_scch_identity(message, 2U, 31U, 1U, 0x0456U, 0U);
+    state->nxdn_frame_ends_voice = 0U;
     NXDN_decode_scch(opts, state, message, 1U);
+    /* The SCCH has a 7-bit CRC and shares its place with a SACCH: it ends the call, not the voice. */
+    rc |= expect_int("info2-eot-leaves-the-voice", state->nxdn_frame_ends_voice, 0);
     rc |= expect_int("info2-eot-call", dsd_call_state_get(state, 0U, &call), 1);
     rc |= expect_int("info2-eot-ended", call.phase, DSD_CALL_PHASE_ENDED);
     type_d_call_on_repeater_5_free(opts, state);

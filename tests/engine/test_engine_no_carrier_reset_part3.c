@@ -58,6 +58,7 @@
 #include <dsd-neo/runtime/udp_audio_hooks.h>
 
 #include <math.h>
+#include <mbelib-neo/mbelib.h>
 #include <sndfile.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1184,9 +1185,14 @@ test_carrier_boundary_restarts_the_evidence(void) {
     state->tdma_carrier = 1U;
     state->x2tdma_corroborated = 1U;
     const uint32_t carrier_seq = state->carrier_seq;
+    /* The speech decoders' error rate stands for what they hold of the carrier left's voice. */
+    state->prev_mp->errorRate = 0.5F;
+    state->prev_mp2->errorRate = 0.5F;
 
     dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_TUNE, 0);
 
+    rc |= expect_true("speech: the boundary restarts both slots' decoders",
+                      state->prev_mp->errorRate < 0.1F && state->prev_mp2->errorRate < 0.1F);
     rc |= expect_true("evidence: the boundary restarts the NXDN gate",
                       state->nxdn_confirmed == 0 && state->nxdn_confirm_weak_streak == 0);
     rc |= expect_true("evidence: the boundary restarts the dPMR gate and its CCH evidence",

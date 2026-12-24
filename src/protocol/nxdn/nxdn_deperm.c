@@ -996,6 +996,9 @@ nxdn_update_sacch2_identity_state(const dsd_opts* opts, dsd_state* state, const 
     } else if (fields->sf_mes == 0x1EU) {
         // Release signaling decoded over the air: positive end evidence, distinguishable from an
         // engine retune, so the event layer can keep an audible identity-less epoch it closed.
+        if (nxdn_live_call_is_dcr(state)) {
+            nxdn_note_voice_end(state); /* another transmission's voice frame reads so when its LICH is misread */
+        }
         (void)nxdn_end_live_call(opts, state, DSD_CALL_END_TERMINATOR);
         dsd_nxdn_session_end(state);
     }

@@ -3,6 +3,7 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -16,6 +17,7 @@
 #include <dsd-neo/io/iq_types.h>
 #include <dsd-neo/io/rtl_device.h>
 #include <dsd-neo/io/rtl_stream_c.h>
+#include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/control_pump.h>
@@ -1986,6 +1988,69 @@ hunt_read(struct rtl_device* dev, uint64_t search_owner, const dsd_opts* live_op
     return rtl_stream_test_live_read(&req, got, waited_ms);
 }
 
+/* A read's first wait that lasts past the 100 ms bound, as on a host too busy to run the reader. */
+static void
+outlast_idle_bound(void) {
+    const uint64_t until_ms = dsd_realtime_mono_ms() + 150U;
+    while (dsd_realtime_mono_ms() < until_ms) {
+        dsd_sleep_ms(1);
+    }
+}
+
+static void
+outlast_idle_bound_and_queue_command(void) {
+    outlast_idle_bound();
+    g_live_commands_pending.store(1);
+}
+
+/* One wait of a read on a device with no stream outlasts the idle bound, so the next poll finds both. The missing
+ * stream is reported first: DSD_RTL_READ_NO_STREAM to a reader that asks for both, and a command queued meanwhile
+ * yields. With neither, or on a stream, the hunt read comes back idle; a search's and an analog monitor's own bounds
+ * still win. Leaves the device with no stream and no command queued. */
+static int
+test_no_stream_read_outlasting_idle_bound(struct rtl_device* dev, const dsd_opts* digital, const dsd_opts* nfm) {
+    struct outlast_case {
+        const char* label;
+        const dsd_opts* live_opts;
+        uint64_t search_owner;
+        int no_stream;
+        int want_no_stream;
+        void (*after_wait)(void);
+        int want;
+    };
+
+    const std::array<outlast_case, 6> cases = {{
+        {"a long wait, no stream, a reader that asks for both", digital, 0U, 1, 1, outlast_idle_bound,
+         DSD_RTL_READ_NO_STREAM},
+        {"a long wait, no stream, a command queued during it", digital, 0U, 1, 0, outlast_idle_bound_and_queue_command,
+         DSD_RTL_READ_YIELD},
+        {"a long wait, no stream, no command", digital, 0U, 1, 0, outlast_idle_bound, DSD_RTL_READ_IDLE},
+        {"a long wait on a stream, a reader that asks for both", digital, 0U, 0, 1, outlast_idle_bound,
+         DSD_RTL_READ_IDLE},
+        {"a long wait, no stream, a search's read", digital, 7U, 1, 1, outlast_idle_bound, -1},
+        {"a long wait, no stream, an analog monitor's read", nfm, 0U, 1, 1, outlast_idle_bound, 0},
+    }};
+    int failed = 0;
+    for (const outlast_case& c : cases) {
+        rtl_device_test_set_recovering(dev, c.no_stream);
+        rtl_stream_test_live_read_request req = {};
+        req.dev = dev;
+        req.search_owner = c.search_owner;
+        req.live_opts = c.live_opts;
+        req.want_no_stream = c.want_no_stream;
+        req.want_idle_bound = 1;
+        req.event_after_ms = 60000;
+        req.after_wait = c.after_wait;
+        int got = 1;
+        uint64_t waited_ms = 0U;
+        failed |= expect_int_eq(c.label, rtl_stream_test_live_read(&req, &got, &waited_ms), 0);
+        failed |= expect_int_eq(c.label, got, c.want);
+        g_live_commands_pending.store(0);
+    }
+    rtl_device_test_set_recovering(dev, 1);
+    return failed;
+}
+
 /* Issue #834 (B2): a connected stream that stops delivering held the decoder's hunt read for as long as the stream
  * lasted, so neither queued commands nor a scan's service ran. A hunt read asks for the idle bound: after 100 ms with
  * no samples it returns DSD_RTL_READ_IDLE, the stream still running, a command queued or not (the decoder decides what
@@ -2056,6 +2121,7 @@ test_hunt_live_read_idle_bound(void) {
     failed |= expect_int_eq("no-stream reader's hunt read", hunt_read(dev, 0U, &digital, 1, 3000, &got, &waited_ms), 0);
     failed |=
         expect_int_eq("a reader that asks for both gets DSD_RTL_READ_NO_STREAM first", got, DSD_RTL_READ_NO_STREAM);
+    failed |= test_no_stream_read_outlasting_idle_bound(dev, &digital, &nfm);
 
     /* The hunt's first read also asks to hear of an empty output before it waits (DSD_RTL_READ_EMPTY), to service a
        P25 watchdog beat. A queued command keeps its priority over that while the device has no stream: the read

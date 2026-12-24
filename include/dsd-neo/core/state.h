@@ -1126,6 +1126,13 @@ typedef struct {
     int protocol_family; /* dsd_call_state_protocol_family() of the last frame; 0 before the first. */
 } dsd_voice_hpf_state;
 
+/* Whose voice, in which codec, a slot's speech decoder (cur_mp, prev_mp and prev_mp_enhanced, slot 2 their second set)
+   holds; both 0 when it is fresh. See dsd_mbe_begin_voice(). */
+typedef struct {
+    uint8_t owner; /* dsd_voice_protocol */
+    uint8_t codec; /* dsd_mbe_codec */
+} dsd_mbe_voice_held;
+
 //end new filters
 
 /**
@@ -2783,6 +2790,8 @@ struct dsd_state {
     LPFilter RCFilterR;
     /* The digital voice high-pass per slot (0 left, 1 right); see dsd_voice_hpf_state. */
     dsd_voice_hpf_state voice_hpf[2];
+    /* What each slot's speech decoder holds; see dsd_mbe_voice_held. */
+    dsd_mbe_voice_held mbe_voice_held[2];
 
     int dpmr_color_code;
 
@@ -3487,6 +3496,8 @@ struct dsd_state {
      * control channel, dsd_nxdn_control_heard_is_foreign()): they are decoded for the log only, and their checks stamp
      * dsd_nxdn_site_record::foreign_control_m instead of confirming the transmission. */
     uint8_t nxdn_frame_foreign;
+    /* A checked message of the frame being decoded ended its voice transmission (nxdn_note_voice_end()). */
+    uint8_t nxdn_frame_ends_voice;
     /* 1 while the RTCH2 frame being decoded reads the Type-D (IDAS) address layout, as nxdn_frame() classified it
      * before any of its channels acted: its LICH is a value only Type-D has, its own SCCH passed its check, or the
      * carrier's Type-D evidence is fresh (issue #903). Set only while that frame's channels decode, as

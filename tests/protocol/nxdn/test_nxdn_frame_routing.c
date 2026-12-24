@@ -10,6 +10,7 @@
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/dsp/symbol_anchor.h>
 #include <dsd-neo/dsp/sync_calibration.h>
@@ -477,6 +478,18 @@ nxdn_deperm_cac_soft(dsd_opts* opts, dsd_state* state, uint8_t bits[300], const 
     g_last_cac_reliab = reliab[0];
 }
 
+/* The ends of NXDN's voice that the frame decoder reported (dsd_mbe_end_voice()). */
+static int g_voice_ends;
+
+void
+dsd_mbe_end_voice(dsd_state* state, int slot, dsd_voice_protocol owner) {
+    (void)state;
+    g_voice_ends += slot == 0 && owner == DSD_VOICE_PROTOCOL_NXDN;
+}
+
+/* The stub's checked FACCH1 is a release (nxdn_note_voice_end()). */
+static int g_stub_facch_releases;
+
 nxdn_facch1_decode
 nxdn_facch1_decode_soft(const uint8_t bits[144], const uint8_t reliab[144]) {
     nxdn_facch1_decode out;
@@ -515,6 +528,9 @@ nxdn_handle_facch1(dsd_opts* opts, dsd_state* state, const uint8_t* trellis_buf,
     }
     if (ok && g_stub_facch_loads_key != 0ULL) {
         state->R = g_stub_facch_loads_key;
+    }
+    if (ok && g_stub_facch_releases) {
+        nxdn_note_voice_end(state);
     }
     if (ok && g_stub_facch_notes_type_c) {
         /* dsd_nxdn_note_type_c(): the site is Type-C, and the SCCH's "Type-D" layout goes. */
@@ -717,6 +733,41 @@ route_frame(uint8_t lich) {
     prepare_frame_stream(lich, 0);
     nxdn_frame(&g_opts, &g_state);
     return g_state.carrier != 0 ? 1 : 0;
+}
+
+/* A release ends the voice and its capture, on NXDN96 however recent the last voice, once its frame is read whole. Beside
+   voice it ends nothing: that frame's own voice would follow it. A frame that carries none leaves both, also behind one
+   that did. */
+static int
+test_release_ends_the_voice(void) {
+    static const struct {
+        const char* tag;
+        uint8_t lich;
+        int releases;
+        int ends;
+    } k_cases[] = {
+        {"release", 0x20U, 1, 1},
+        {"no release behind it", 0x20U, 0, 0},
+        {"release beside voice", 0x32U, 1, 0},
+        {"no release behind that", 0x20U, 0, 0},
+    };
+
+    int rc = 0;
+    reset_state();
+    g_opts.frame_nxdn96 = 1;
+    g_active_nxdn_variant = DSD_NXDN_VARIANT_96;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        g_voice_ends = 0;
+        g_opts.mbe_out_f = stdout;
+        g_state.last_vc_sync_time = dsd_decode_time();
+        g_stub_facch_releases = k_cases[i].releases;
+        (void)route_frame(k_cases[i].lich);
+        rc |= expect_int(k_cases[i].tag, g_voice_ends, k_cases[i].ends);
+        rc |= expect_int(k_cases[i].tag, g_opts.mbe_out_f == NULL, k_cases[i].ends);
+    }
+    g_stub_facch_releases = 0;
+    reset_state();
+    return rc;
 }
 
 static int
@@ -2033,6 +2084,7 @@ main(void) {
     /* Decode time, in whole seconds past the stamps the cases seed (1000 s). */
     dsd_decode_clock_use_test(1042000000000ULL);
     rc |= test_control_channel_routes_and_reliability();
+    rc |= test_release_ends_the_voice();
     rc |= test_voice_takes_each_bit_confidence();
     rc |= test_lich48_reads_by_its_checked_content();
     rc |= test_bad_frame_and_filter_gates();

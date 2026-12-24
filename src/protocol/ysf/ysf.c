@@ -1024,6 +1024,7 @@ ysf_handle_vd_type2(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
         const int votes = ysf_build_type2_ambe(vech_bits, temp, ambe_d);
 
         (void)dsd_call_state_update_media(state, 0U, 1, 0.0);
+        dsd_mbe_begin_voice(state, 0, DSD_VOICE_PROTOCOL_YSF, DSD_MBE_CODEC_AMBE_2450);
         /* The vocoder is told of no errors (issue #1122): the votes repaired those they saw, and the vocoder's own code
            words are not sent in this mode. Given the votes as its error count it would repeat, then mute, frames that
            play as they were sent. */
@@ -1300,9 +1301,10 @@ processYSF(dsd_opts* opts, dsd_state* state) {
            below reads the flag as before. */
         state->ysf_fich_confirmed = 1;
         /* A verified header or terminator bounds the transmission: its capture ends here, even when the terminator
-           of the one before it was lost. */
+           of the one before it was lost, and no voice behind it follows on the voice before. */
         if (info.fi == 0U || info.fi == 2U) {
             dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_SLOT1, DSD_SYNC_YSF_POS);
+            dsd_mbe_end_voice(state, 0, DSD_VOICE_PROTOCOL_YSF);
         }
     }
 

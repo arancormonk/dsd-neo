@@ -43,6 +43,7 @@
 #include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
+#include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/dsp/analog_audio.h>
 #include <dsd-neo/dsp/analog_rx.h>
 #include <dsd-neo/dsp/frame_sync.h>
@@ -3575,6 +3576,9 @@ eot_cc(dsd_opts* opts, dsd_state* state) {
     state->lastsynctype = DSD_SYNC_EDACS_NEG;
     (void)dsd_call_state_end_ex(state, 0U, nowm, DSD_CALL_END_TERMINATOR);
     dsd_event_sync_slot(opts, state, 0);
+    /* Its ProVoice capture and speech end here too: the return below may be refused, and another transmission follow. */
+    dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_SLOT1, DSD_SYNC_EDACS_POS);
+    dsd_mbe_end_voice(state, 0, DSD_VOICE_PROTOCOL_PROVOICE);
 
     //jump back to CC here
     if (edacs_return_to_cc(opts, state) == EDACS_CC_RETURN_REFUSED) {
