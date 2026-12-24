@@ -1277,7 +1277,7 @@ jobs:
               "semgrep 1.185.0 has requirement opentelemetry-api~=1.37.0, but you have opentelemetry-api 1.45.2.",
               "semgrep 1.185.0 has requirement opentelemetry-exporter-otlp-proto-http~=1.37.0, but you have opentelemetry-exporter-otlp-proto-http 1.45.2.",
               "semgrep 1.185.0 has requirement opentelemetry-sdk~=1.37.0, but you have opentelemetry-sdk 1.45.2.",
-              "semgrep 1.185.0 has requirement wcmatch~=8.3, but you have wcmatch 12.0.3.",
+              "semgrep 1.185.0 has requirement wcmatch~=8.3, but you have wcmatch 13.0.2.",
           ])
           if check.returncode != 1 or sorted(check.stdout.splitlines()) != expected or check.stderr:
               sys.exit(f"Unexpected Semgrep dependency check: {check.stdout}{check.stderr}")
