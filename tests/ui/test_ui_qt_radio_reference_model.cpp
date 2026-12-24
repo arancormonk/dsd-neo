@@ -3201,6 +3201,20 @@ test_a_refused_support_table_is_a_refusal(void) {
     expect("and the saved password is asked for again", !h.model.hasPassword());
 }
 
+/* The restored password typed in again is the person's: refused, it stays for another try as any typed one does. */
+void
+test_a_retyped_password_is_no_longer_restored(void) {
+    Harness h;
+    h.model.clearPassword();
+    expect("restored", h.model.restorePassword(kUsername, kPassword));
+    h.model.setPassword(kPassword);
+    h.fake.serveFault = true;
+    h.model.checkAccount();
+    pump(h.model);
+    expect_int("refused", h.model.accountState(), dsd_qt::RadioReferenceModel::AccountRejected);
+    expect("and still held", h.model.hasPassword());
+}
+
 /* Cancelled between the refusal and its delivery: the saved password it refuses still must not go out again. */
 void
 test_a_cancelled_refusal_still_counts(void) {
@@ -3400,6 +3414,7 @@ main(int argc, char** argv) {
     test_a_refused_saved_password_stops_the_load();
     test_a_refusal_is_said_before_a_refresh_ends();
     test_a_refused_support_table_is_a_refusal();
+    test_a_retyped_password_is_no_longer_restored();
     test_a_cancelled_refusal_still_counts();
     test_an_answer_ends_an_older_refusal();
     test_a_fault_without_a_sign_in_refuses_none();

@@ -58,8 +58,9 @@ Column {
     // One the account check accepted needs no draft either: the placeholder
     // then says which password is held.
     readonly property bool accountAccepted: radioReference.accountState === editor.accountVerified || radioReference.accountState === editor.accountExpired
+    // Not under a word being composed there: that is the next one.
     onAccountAcceptedChanged: {
-        if (editor.accountAccepted && editor.draftCommitted)
+        if (editor.accountAccepted && editor.draftCommitted && passwordField.input.preeditText.length === 0)
             editor.resetDraft();
     }
     spacing: 10

@@ -297,13 +297,37 @@ Item {
             rrSavedPassword.reset();
         }
 
+        // The answer to an earlier check empties the field, but not under a
+        // word being composed in it since.
+        function test_a_late_verdict_leaves_a_composing_word() {
+            testContext.useLifecycleHost(true);
+            fakeAccount.resetAccount();
+            testContext.useRadioReferenceModel(fakeAccount);
+            var account = openAccount();
+            var password = findChild(account, "radioReferencePasswordField");
+            tryVerify(function () {
+                password.input.forceActiveFocus();
+                return password.input.activeFocus;
+            });
+            typeInto(password, "session-secret");
+            password.input.focus = false;
+            compare(fakeAccount.sessionPassword, "session-secret");
+            compare(fakeAccount.accountState, 1);
+            password.input.forceActiveFocus();
+            verify(testContext.composeText("next"), "the password field took no composing word");
+            fakeAccount.settle(2);
+            compare(password.input.preeditText, "next");
+            compare(password.text, "session-secret");
+            password.text = "";
+        }
+
         // Regression: at 200 % text Show broke in two ("Sho/w").
         function test_show_password_keeps_its_word_whole() {
             var account = openAccount();
             var reveal = findChild(account, "radioReferencePasswordReveal");
             compare(reveal.width, 82);
             Ui.Theme.fontScale = 2;
-            tryVerify(function () { return reveal.width >= reveal.implicitWidth; });
+            tryVerify(function () { return reveal.width >= reveal.implicitWidth + 10; });
             verify(reveal.width > 82, "the label got no more room");
             var password = findChild(account, "radioReferencePasswordField");
             verify(password.mapToItem(account, password.width, 0).x <= reveal.mapToItem(account, 0, 0).x, "the field runs under the button");

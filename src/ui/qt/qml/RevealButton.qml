@@ -10,8 +10,9 @@ OutlineButton {
     // What a screen reader hears, naming what is shown or hidden.
     property string revealedName: qsTr("Hide key")
     property string hiddenName: qsTr("Show key")
-    // Wider when large text needs it: the word never breaks in two.
-    width: Math.max(82, implicitWidth)
+    // Wider when large text needs it: the word neither breaks in two nor runs
+    // under the eye.
+    width: Math.max(82, implicitWidth + 10)
     text: revealed ? qsTr("Hide") : qsTr("Show")
     accessibleName: revealed ? control.revealedName : control.hiddenName
     Canvas {

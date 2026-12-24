@@ -643,6 +643,8 @@ RadioReferenceModel::wipePassword() {
 void
 RadioReferenceModel::setPassword(const QString& password) {
     if (m_password == password) {
+        /* Typed or filled, even if it is the restored one again: from now on it is the person's, kept as theirs is. */
+        m_passwordRestored = false;
         return;
     }
     (void)wipePassword();
