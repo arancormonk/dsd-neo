@@ -82,13 +82,16 @@ call_names_no_party(const dsd_call_snapshot* call) {
  * no PDU named, not noise. A direct mode call of security class DM-2-C, which encrypts
  * every identity (EN 300 396-3), publishes no party either.
  *
- * So is a played file's call whose reader vouches for its voice (DSD_CALL_REPLAY_VOICE): a frame
- * of it has played, so a YSF recording that names no one is no bare sync.
+ * A played ProVoice or YSF file's call is judged by its reader's word instead: once a frame of it
+ * has played (DSD_CALL_REPLAY_VOICE) it is a call, whoever it names, and before that it is none.
  */
 static int
 call_has_no_identity(const dsd_call_snapshot* call) {
+    if (call->replay != 0U) {
+        return (call->replay & DSD_CALL_REPLAY_VOICE) == 0U && call_names_no_party(call);
+    }
     if (DSD_SYNC_IS_X2TDMA(call->protocol) || DSD_SYNC_IS_PROVOICE(call->protocol) || call->protocol == DSD_SYNC_ANALOG
-        || DSD_SYNC_IS_TETRA(call->protocol) || (call->replay & DSD_CALL_REPLAY_VOICE) != 0U) {
+        || DSD_SYNC_IS_TETRA(call->protocol)) {
         return 0;
     }
     return call_names_no_party(call);
@@ -246,6 +249,10 @@ slot_call_name(const dsd_state* state, uint8_t slot, const dsd_call_snapshot* ca
         (!dsd_call_target_text_is_name(call->protocol, out->tg_id, call->target_text) && out->channel[0] != '\0')
             ? out->channel
             : out->tg_text;
+    /* A played call whose file names no target has its history's name; the target stays empty. */
+    if (fallback[0] == '\0' && call->replay != 0U) {
+        fallback = dsd_call_played_fallback_name(call->protocol, call->kind == DSD_CALL_KIND_PRIVATE_VOICE);
+    }
     DSD_SNPRINTF(out->name, sizeof(out->name), "%s", fallback);
 }
 

@@ -1350,14 +1350,10 @@ row_take_heard(CallHistoryModel::Row& row, const Event_History* item) {
     row.liveInput = item->live_input != 0U;
 }
 
-/** @brief The name of a played recording's call that names no target: the Monitor's for one to no one known
- * (Util.callHeadline()), its protocol's or, a private one, "Private call". */
+/** @brief The name of a played recording's call that names no target: the live view's (call_view.c). */
 QString
 played_fallback_name(const CallHistoryModel::Row& row) {
-    if (row.gi == 1) {
-        return QStringLiteral("Private call");
-    }
-    return DSD_SYNC_IS_YSF(row.protocol) ? QStringLiteral("YSF call") : QStringLiteral("ProVoice call");
+    return QString::fromLatin1(dsd_call_played_fallback_name(row.protocol, row.gi == 1 ? 1 : 0));
 }
 
 /** @brief The name of a row with no other: who it was to, a talkgroup, a radio (a private call), or, not knowing which,

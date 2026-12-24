@@ -412,22 +412,28 @@ test_anonymous_voice_needs_dmr_media(void) {
 
 /* identityless marks a shown line naming no party: the fresh DMR call above, and the X2-TDMA, ProVoice and TETRA
    calls shown on their own exemptions; a named call and an analog call (named by its channel or mode) read 0. */
-/* A YSF recording that names no one is shown while it is the call, once a frame of it has played, however long ago its
-   last one was; before that, and on air, a YSF call that names no one reads idle. */
+/* A recording that names no one is shown while it is the call, once a frame of it has played, however long ago its last
+   one was; before that it reads idle, as a YSF call that names no one does on air. A live ProVoice one is shown. */
 static void
-test_played_anonymous_ysf_shows_once_heard(void) {
+test_played_anonymous_call_shows_once_heard(void) {
     static const struct {
+        int protocol;
         uint8_t replay;
         int state;
+        const char* name;
     } cases[] = {
-        {0U, DSD_APP_CALL_LINE_IDLE},
-        {DSD_CALL_REPLAY_PLAYED, DSD_APP_CALL_LINE_IDLE},
-        {DSD_CALL_REPLAY_PLAYED | DSD_CALL_REPLAY_VOICE, DSD_APP_CALL_LINE_ACTIVE},
+        {DSD_SYNC_YSF_POS, 0U, DSD_APP_CALL_LINE_IDLE, ""},
+        {DSD_SYNC_YSF_POS, DSD_CALL_REPLAY_PLAYED, DSD_APP_CALL_LINE_IDLE, ""},
+        {DSD_SYNC_YSF_POS, DSD_CALL_REPLAY_PLAYED | DSD_CALL_REPLAY_VOICE, DSD_APP_CALL_LINE_ACTIVE, "YSF call"},
+        {DSD_SYNC_PROVOICE_POS, 0U, DSD_APP_CALL_LINE_ACTIVE, ""},
+        {DSD_SYNC_PROVOICE_POS, DSD_CALL_REPLAY_PLAYED, DSD_APP_CALL_LINE_IDLE, ""},
+        {DSD_SYNC_PROVOICE_POS, DSD_CALL_REPLAY_PLAYED | DSD_CALL_REPLAY_VOICE, DSD_APP_CALL_LINE_ACTIVE,
+         "ProVoice call"},
     };
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         dsd_state* state = make_state();
-        dsd_call_observation observation = dsd_call_observation_data(DSD_SYNC_YSF_POS, 0U, 0U, 0U);
+        dsd_call_observation observation = dsd_call_observation_data(cases[i].protocol, 0U, 0U, 0U);
         observation.kind = DSD_CALL_KIND_VOICE;
         observation.replay = cases[i].replay;
         observation.observed_m = 10.0;
@@ -436,6 +442,50 @@ test_played_anonymous_ysf_shows_once_heard(void) {
         dsd_app_slot_call_view(state, 0U, 20.0, &view);
         assert(view.state == cases[i].state);
         assert(view.identityless == (view.state == DSD_APP_CALL_LINE_ACTIVE ? 1U : 0U));
+        assert(strcmp(view.name, cases[i].name) == 0);
+        destroy_state(state);
+    }
+}
+
+/* A recording with a source and no target has the name its history row has, on air as after it; its target stays empty.
+   A target the file names is its name, and a live call with none has no name, as before. */
+static void
+test_played_call_with_no_target_has_its_historys_name(void) {
+    static const struct {
+        int protocol;
+        dsd_call_kind kind;
+        uint8_t replay;
+        uint32_t target;
+        const char* name;
+    } cases[] = {
+        {DSD_SYNC_YSF_POS, DSD_CALL_KIND_VOICE, DSD_CALL_REPLAY_PLAYED | DSD_CALL_REPLAY_VOICE, 0U, "YSF call"},
+        {DSD_SYNC_PROVOICE_POS, DSD_CALL_KIND_GROUP_VOICE, DSD_CALL_REPLAY_PLAYED, 0U, "ProVoice call"},
+        {DSD_SYNC_PROVOICE_POS, DSD_CALL_KIND_PRIVATE_VOICE, DSD_CALL_REPLAY_PLAYED, 0U, "Private call"},
+        {DSD_SYNC_PROVOICE_POS, DSD_CALL_KIND_GROUP_VOICE, DSD_CALL_REPLAY_PLAYED, 1234U, "1234"},
+        {DSD_SYNC_PROVOICE_POS, DSD_CALL_KIND_GROUP_VOICE, 0U, 0U, ""},
+        {DSD_SYNC_YSF_POS, DSD_CALL_KIND_VOICE, 0U, 0U, ""},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_state* state = make_state();
+        dsd_call_observation observation = dsd_call_observation_data(cases[i].protocol, 0U, 0U, cases[i].target);
+        observation.kind = cases[i].kind;
+        observation.replay = cases[i].replay;
+        observation.observed_m = 10.0;
+        DSD_SNPRINTF(observation.source_text, sizeof(observation.source_text), "%s", "N0CALL");
+        assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        for (int ended = 0; ended <= 1; ended++) {
+            if (ended) {
+                assert(dsd_call_state_end(state, 0U, 11.0) == 1);
+            }
+            dsd_app_slot_call view;
+            dsd_app_slot_call_view(state, 0U, 11.0, &view);
+            assert(view.state == (ended ? DSD_APP_CALL_LINE_ENDED : DSD_APP_CALL_LINE_ACTIVE));
+            assert(strcmp(view.name, cases[i].name) == 0);
+            assert(strcmp(view.src_text, "N0CALL") == 0 && view.identityless == 0U);
+            assert(view.tg_id == cases[i].target && (view.tg_text[0] == '\0') == (cases[i].target == 0U));
+            assert(view.tg_label[0] == '\0');
+        }
         destroy_state(state);
     }
 }
@@ -1935,7 +1985,8 @@ main(void) {
     test_anonymous_dmr_voice_shows_while_fresh();
     test_anonymous_voice_needs_dmr_media();
     test_identityless_marks_lines_naming_no_party();
-    test_played_anonymous_ysf_shows_once_heard();
+    test_played_anonymous_call_shows_once_heard();
+    test_played_call_with_no_target_has_its_historys_name();
     test_view_expiry_deadlines();
     test_lead_slot_ranks_named_calls_before_identityless();
     test_live_and_cached_boundaries_agree();
