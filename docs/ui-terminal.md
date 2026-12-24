@@ -729,6 +729,12 @@ toggles, TG HOLD, key rows, file outputs, External RTL Tuning, M17 UDP and Rever
 only while that file is open, and the MBE folder row only once the folder is there, not when either was only asked
 for.
 
+While `-r` plays MBE files, one row names the file being played in place of the configured input's rows, since nothing
+reads that input: `| MBE File Input: <file>` (`[Waiting]` until the first file plays; a name longer than the row is
+cut). The tuner state, scan, trunking and Visual Aids rows are not shown then either. The Input menu's source line reads
+`Source: MBE file <file>`, and `Frequency...`, `Squelch...`, the channel widths and the radio submenus are hidden. A raw
+`.amb`, `.imb`, `.imc` or `.dmb` file carries no protocol, so Call Info shows no protocol header for it.
+
 ## DSP Status
 
 The DSP status panel shows the radio front end's DSP loop state in any build with the radio pipeline, whichever SDR
@@ -1413,7 +1419,8 @@ no old identity. A part not received yet prints dashes in its column:
 
 - P25: NAC, WACN, SYS, RFSS/SITE and the `Site:` line's LRA as received. A Phase 2 seed set by hand (`-X`, or the
   menu) shows apart as `Seed: WACN.SYS.NAC (set)`; it is configuration, not what the carrier sent. The Phase 2
-  parameter warnings still read the seed, as the descrambler does.
+  parameter warnings still read the seed, as the descrambler does. Neither shows while `-r` plays a recording, which
+  needs no descrambling.
 - DMR: the trunking brand, Tier III/Connect Plus/XPT site, the Hytera XPT site's free channel (`Free LCN: 4;`) and
   Capacity Plus rest LSN as received (the rest LSN's frequency is the channel map's); a Tier III system code alone shows
   as `SYS: 119B;`. A carrier that uses Motorola RAS (Restricted Access to System) shows `RAS;` after the colour code

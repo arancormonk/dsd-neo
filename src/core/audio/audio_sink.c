@@ -95,6 +95,14 @@ dsd_audio_sink_report_device(dsd_audio_sink_device which, const dsd_audio_stream
     }
 }
 
+/* Frames each local stream has taken (dsd_audio_sink_device_frames()). */
+static uint64_t g_device_frames[DSD_AUDIO_SINK_DEVICE_COUNT];
+
+uint64_t
+dsd_audio_sink_device_frames(dsd_audio_sink_device which) {
+    return ((int)which >= 0 && which < DSD_AUDIO_SINK_DEVICE_COUNT) ? g_device_frames[which] : 0U;
+}
+
 int
 dsd_audio_sink_write_device(dsd_audio_sink_device which, dsd_audio_stream* stream, const int16_t* samples,
                             size_t frames) {
@@ -102,6 +110,9 @@ dsd_audio_sink_write_device(dsd_audio_sink_device which, dsd_audio_stream* strea
         return 0;
     }
     const int rc = dsd_audio_write(stream, samples, frames);
+    if (rc > 0) {
+        g_device_frames[which] += (uint64_t)rc;
+    }
     dsd_audio_output_health health;
     if (dsd_audio_output_health_get(stream, &health) == 0) {
         dsd_audio_sink_report_device(which, stream, &health);

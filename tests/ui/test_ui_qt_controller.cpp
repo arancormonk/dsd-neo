@@ -2992,13 +2992,25 @@ test_dmr_channel_bridge() {
     tick();
     check(channels.dmrDecoding() && channels.editable() && !channels.channels().isEmpty());
 
+    /* While MBE files play no receiver runs: refused with its own key, kept nowhere. */
+    opts.playfiles = 1;
+    check(bridge.setDmrChannel(12, DSD_UI_DMR_T3_OP_RESTORE, 0, 451137500, DSD_UI_DMR_T3_ORIGIN_USER,
+                               channels.generation(), siteA));
+    check(dsd_app_drain_cmds(&opts, &state) == 1);
+    opts.playfiles = 0;
+    tick();
+    check(answers.size() == 8 && answers.value(7).value("result").toString() == "unavailable"
+          && answers.value(7).value("code").toInt() == DSD_APP_DMR_CHANNEL_SET_UNAVAILABLE
+          && !answers.value(7).value("saved").toBool());
+    check(systems.dmrChannels(siteA) == QVariantList({entry(12, 451137500)}));
+
     /* Queued and never applied: the stop drops it, and the stop's edge reports that. */
     check(bridge.setDmrChannel(12, DSD_UI_DMR_T3_OP_RESTORE, 0, 451137500, DSD_UI_DMR_T3_ORIGIN_USER, generation));
     dsd_app_frontend_runtime_stop();
     host.setPhase(Host::Idle);
-    check(answers.size() == 8 && answers.value(7).value("result").toString() == "dropped"
-          && answers.value(7).value("op").toInt() == DSD_UI_DMR_T3_OP_RESTORE
-          && !answers.value(7).value("saved").toBool());
+    check(answers.size() == 9 && answers.value(8).value("result").toString() == "dropped"
+          && answers.value(8).value("op").toInt() == DSD_UI_DMR_T3_OP_RESTORE
+          && !answers.value(8).value("saved").toBool());
     check(channels.channels().isEmpty()); // a stopped session lists nothing
     while (systems.count() > 0 && systems.remove(0)) {}
     freeState(&state);

@@ -24,6 +24,7 @@
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/source_alias.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -183,6 +184,7 @@ typedef enum {
     DSD_APP_CALL_ACTION_NO_TALKGROUP = 3, /**< The call has no talkgroup number (or none within 32 bits). */
     DSD_APP_CALL_ACTION_PRIVATE = 4,      /**< Lock out only: a private call's target is a radio, not a talkgroup. */
     DSD_APP_CALL_ACTION_CALLSIGN = 5,     /**< Addressed by callsign (M17, D-STAR, YSF): its number is no talkgroup. */
+    DSD_APP_CALL_ACTION_FILE = 6, /**< The call plays from a file (-r), where the decoder takes no such action. */
 } dsd_app_call_action_refusal;
 
 /**
@@ -196,12 +198,33 @@ typedef enum {
 uint32_t dsd_app_call_skip_target(const dsd_call_snapshot* call, int* why);
 
 /**
+ * @brief Offer no Hold, Skip or Lock out of the call on @p line, which plays from a file (dsd_app_input_plays_files()):
+ * the targets go to 0 and an open call's refusals to DSD_APP_CALL_ACTION_FILE.
+ */
+void dsd_app_slot_call_from_file(dsd_app_slot_call* line);
+
+/**
  * @brief The talkgroup a Lock out (Avoid TG) of @p call acts on, or 0 with the reason in @p why (may be NULL).
  *
  * As dsd_app_call_skip_target(), without the source condition, and refusing a private call, whose target is a radio
  * (DSD_APP_CALL_ACTION_PRIVATE).
  */
 uint32_t dsd_app_call_lockout_target(const dsd_call_snapshot* call, int* why);
+
+/**
+ * @brief Whether the receive policy withholds @p call from every display (issue #637): its filters reject the call, or
+ * are still checking the code it carries.
+ *
+ * The line reads such a call as idle (dsd_app_call_line_state()). A frontend that reads a canonical snapshot itself asks
+ * this before it shows any of it: a withheld call names no party, key or policy anywhere.
+ */
+static inline int
+dsd_app_call_withheld(const dsd_call_snapshot* call) {
+    return (call != NULL
+            && (call->receive_verdict == DSD_RECEIVE_CHECKING || call->receive_verdict == DSD_RECEIVE_REJECTED))
+               ? 1
+               : 0;
+}
 
 /**
  * @brief Fold a call-state lookup into what the line should show.

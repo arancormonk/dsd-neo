@@ -329,8 +329,8 @@ Item {
         // no shorter: each retune blocks the engine thread for up to half a
         // second, so a fast sweep spends its time stopping and starting.
         //
-        // It must also outlast metrics' sync hold (kSyncHoldSeconds, 3 s in
-        // metrics_model.cpp), which decays rather than clearing on a retune: a
+        // It must also outlast metrics' sync hold (DSD_APP_SYNC_HOLD_S, 3 s in
+        // call_view.h), which decays rather than clearing on a retune: a
         // lock the decoder found just before the previous step still reads as
         // locked for that long, and a shorter dwell stops the sweep on the
         // frequency it has already moved to and reports that one as the find.

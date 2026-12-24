@@ -619,6 +619,8 @@ dsd_audio_output_params_init(const dsd_opts* opts, dsd_audio_params* params) {
     params->device = (opts->pa_output_idx[0] != '\0') ? opts->pa_output_idx : NULL;
     params->app_name = "DSD-neo";
     params->async_output = dsd_audio_should_use_async_output(opts);
+    /* A file with a frame or two of voice is heard then, not after the silent file that follows it (issue #1093). */
+    params->start_at_once = opts->playfiles == 1;
     params->bits_per_sample = 16;
 }
 
@@ -1035,6 +1037,13 @@ dsd_drain_audio_output(dsd_opts* opts) {
             (void)dsd_fsync(opts->audio_out_fd);
         }
         return;
+    }
+}
+
+void
+dsd_drain_digital_output(dsd_opts* opts) {
+    if (opts && opts->audio_out == 1 && opts->audio_out_type == 0 && opts->audio_out_stream) {
+        (void)dsd_audio_drain(opts->audio_out_stream);
     }
 }
 

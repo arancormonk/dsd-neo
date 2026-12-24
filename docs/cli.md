@@ -794,6 +794,13 @@ end, and only by a run that started processing its input (see that option).
   so a list in which no file plays, or a Stop before the reader accepts one, leaves them all as they were. A Stop
   while they open lets them all open (see Recording & Files), then ends the run with no file played; an MBE capture
   file (`-d`) is created only by a frame played.
+  The terminal, the Qt and Android apps and the control API show the call as its file plays: its talkgroup and radio
+  with their imported names, and its encryption. A call the receive filters withhold is not shown. A raw file names no
+  call, and an export that is not in SDRTrunk's shape (below) shows imported names only after it has played. On a sound device a file takes its real length even when nothing of it is heard (the output is muted, or the
+  call is encrypted and its key is not held); with `-o null`, `-o -` and `-o udp` files play as fast as they decode or
+  their output is read, and a run muted on `-o -` or `-o udp` goes on at real speed until it is unmuted. While files
+  play, a frontend can quit, mute (not on `-o null`), change the gain, clear messages and change what is displayed;
+  anything else is refused with `Not available while files play`.
   SDRTrunk JSON exports support P25, DMR, and NXDN enhanced-half-rate voice. NXDN playback accepts clear voice,
   the 15-bit scrambler, DES-OFB, and AES-256-OFB; use `-R`, `-1`, or `-H`, respectively, or a key CSV indexed by
   the recorded key ID. For an encrypted NXDN scrambler export without algorithm metadata, use `-4 -R <key>`.

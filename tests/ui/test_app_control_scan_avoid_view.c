@@ -132,6 +132,30 @@ test_kind_and_offers(dsd_opts* opts, dsd_state* state) {
     assert(s.session == 77U && s.revision == state->trunk_scan_avoid_rev && s.list_rev == 0U);
 }
 
+/* MBE playback (issue #1093): no scan and no control-channel hunt reads a list, so none is shown or managed, whichever
+   store the options point at, and nothing is collected from it. */
+static void
+test_playback_has_no_avoids(dsd_opts* opts, dsd_state* state) {
+    static const uint32_t kinds[] = {DSD_APP_SCAN_AVOID_KIND_LCN, DSD_APP_SCAN_AVOID_KIND_LCN,
+                                     DSD_APP_SCAN_AVOID_KIND_TRUNK_SCAN};
+    const dsd_trunk_scan_avoid_entry entry = {.ordinal = 2U, .frequency_hz = 852000000U, .id = "b", .label = ""};
+    reset(opts, state);
+    seed_rows(state, 3);
+    assert(dsd_state_trunk_lcn_avoid_set(state, 0U, 1) == 0);
+    assert(dsd_state_trunk_scan_avoids_set(state, &entry, 1U) == 0);
+    for (int i = 0; i < 3; i++) { /* a list left behind, -Y, --trunk-scan */
+        opts->scanner_mode = i == 1;
+        opts->trunk_scan_enabled = i == 2;
+        opts->playfiles = 1;
+        expect_summary("playback", opts, state, DSD_APP_SCAN_AVOID_KIND_NONE, 1, 0U, 0, 0);
+        dsd_app_scan_avoid_list list;
+        assert(dsd_app_scan_avoid_list_build(opts, state, &list) == 0 && list.count == 0U && list.entries == NULL);
+        dsd_app_scan_avoid_list_free(&list);
+        opts->playfiles = 0;
+        expect_summary("no playback", opts, state, kinds[i], 1, 1U, i > 0, 1);
+    }
+}
+
 /* An incomplete copy (a failed snapshot allocation) or a trunk-scan list the coordinator could not allocate: the total
    is unknown, no entries are listed, and the list row and Clear stay reachable (R7). */
 static void
@@ -408,6 +432,7 @@ main(void) {
     assert(opts != NULL && state != NULL);
     test_null_arguments(opts, state);
     test_kind_and_offers(opts, state);
+    test_playback_has_no_avoids(opts, state);
     test_unavailable_keeps_manage(opts, state);
     test_lcn_list_and_labels(opts, state);
     test_trunk_scan_list_and_labels(opts, state);

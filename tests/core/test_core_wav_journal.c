@@ -416,6 +416,14 @@ submit(rig* r, int id) {
     (void)dsd_app_drain_cmds(r->opts, r->state);
 }
 
+/* A playback run (-P -r): the recordings start first, as the command line starts them, since playback refuses the
+   recording commands. */
+static void
+start_recorded_playback(rig* r) {
+    submit(r, DSD_APP_CMD_WAV_START);
+    r->opts->playfiles = 1;
+}
+
 static void
 reload(const rig* r) {
     read_journal(r->journal, &g_j);
@@ -5432,10 +5440,9 @@ test_playback_files_record_apart(void) {
         rig r;
         rc |= rig_open_ex(&r, "dsdneo_journal_playback", with_journal);
         r.opts->audio_out = 0;
-        r.opts->playfiles = 1;
         r.opts->rdio_mode = DSD_RDIO_MODE_DIRWATCH;
         r.opts->rdio_system_id = 48;
-        submit(&r, DSD_APP_CMD_WAV_START);
+        start_recorded_playback(&r);
         char paths[PLAYBACK_FILES][DSD_TEST_PATH_MAX * 2];
         char* argv[PLAYBACK_FILES + 1] = {"dsd-neo"};
         for (int n = 0; n < PLAYBACK_FILES; n++) {
@@ -5563,10 +5570,9 @@ test_playback_export_starts_at_its_first_frame(void) {
     rig r;
     rc |= rig_open(&r, "dsdneo_journal_playback_start");
     r.opts->audio_out = 0;
-    r.opts->playfiles = 1;
     r.opts->rdio_mode = DSD_RDIO_MODE_DIRWATCH;
     r.opts->rdio_system_id = 48;
-    submit(&r, DSD_APP_CMD_WAV_START);
+    start_recorded_playback(&r);
     char path[DSD_TEST_PATH_MAX * 2];
     rc |= expect_int(
         "-r export start: input written",
@@ -5617,14 +5623,13 @@ test_playback_unnumbered_call_export(void) {
         rig r;
         rc |= rig_open(&r, "dsdneo_journal_playback_unnumbered");
         r.opts->audio_out = 0;
-        r.opts->playfiles = 1;
         r.opts->audio_in_type = AUDIO_IN_RTL;
         r.opts->rtlsdr_center_freq = 452312500U;
         r.state->dmr_color_code = 3U;
         r.opts->rdio_mode = DSD_RDIO_MODE_DIRWATCH;
         r.opts->rdio_system_id = 48;
         r.opts->rdio_unknown_talkgroup = with_option ? 4242 : 0;
-        submit(&r, DSD_APP_CMD_WAV_START);
+        start_recorded_playback(&r);
         char path[DSD_TEST_PATH_MAX * 2];
         DSD_SNPRINTF(tag, sizeof tag, "%s: input written", leg);
         rc |= expect_int(
@@ -5751,9 +5756,8 @@ publish_of_duration(long long ms, int* count) {
 static int
 playback_records_run(rig* r, const char* leaf, const playback_record* recs, int n) {
     r->opts->audio_out = 0;
-    r->opts->playfiles = 1;
     rdio_fallback_on(r, DSD_RDIO_MODE_DIRWATCH);
-    submit(r, DSD_APP_CMD_WAV_START);
+    start_recorded_playback(r);
     char path[DSD_TEST_PATH_MAX * 2];
     const int rc =
         expect_int("records: input written",
@@ -5848,9 +5852,8 @@ test_playback_record_reads_only_its_own_members(void) {
         rig r;
         rc |= rig_open(&r, "dsdneo_journal_playback_members");
         r.opts->audio_out = 0;
-        r.opts->playfiles = 1;
         rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
-        submit(&r, DSD_APP_CMD_WAV_START);
+        start_recorded_playback(&r);
         char path[DSD_TEST_PATH_MAX * 2];
         DSD_SNPRINTF(tag, sizeof tag, "%s: input written", label);
         rc |= expect_int(tag,
@@ -6048,9 +6051,8 @@ test_playback_long_export_plays_once(void) {
         rig r;
         rc |= rig_open(&r, "dsdneo_journal_playback_long");
         r.opts->audio_out = 0;
-        r.opts->playfiles = 1;
         rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
-        submit(&r, DSD_APP_CMD_WAV_START);
+        start_recorded_playback(&r);
         char path[DSD_TEST_PATH_MAX * 2];
         rc |= expect_int("long export: input written",
                          dsd_test_path_join(path, sizeof path, r.dir, "long.mbe") == 0
@@ -6073,9 +6075,8 @@ test_playback_long_export_plays_once(void) {
         rig r;
         rc |= rig_open(&r, "dsdneo_journal_playback_over_cap");
         r.opts->audio_out = 0;
-        r.opts->playfiles = 1;
         rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
-        submit(&r, DSD_APP_CMD_WAV_START);
+        start_recorded_playback(&r);
         char path[DSD_TEST_PATH_MAX * 2];
         rc |= expect_int("over-cap export: input written",
                          dsd_test_path_join(path, sizeof path, r.dir, "over_cap.mbe") == 0
@@ -6102,9 +6103,8 @@ test_playback_long_export_plays_once(void) {
 static int
 playback_json_run(rig* r, const char* leaf, const char* json) {
     r->opts->audio_out = 0;
-    r->opts->playfiles = 1;
     rdio_fallback_on(r, DSD_RDIO_MODE_DIRWATCH);
-    submit(r, DSD_APP_CMD_WAV_START);
+    start_recorded_playback(r);
     char path[DSD_TEST_PATH_MAX * 2];
     int rc = dsd_test_path_join(path, sizeof path, r->dir, leaf) != 0 ? 1 : 0;
     FILE* f = rc == 0 ? dsd_fopen_private(path, "wb") : NULL;
@@ -6694,9 +6694,8 @@ playback_unread_ids_then_a_call(void) {
     rig r;
     int rc = rig_open(&r, "dsdneo_journal_playback_unread_then_call");
     r.opts->audio_out = 0;
-    r.opts->playfiles = 1;
     rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
-    submit(&r, DSD_APP_CMD_WAV_START);
+    start_recorded_playback(&r);
     char unread[DSD_TEST_PATH_MAX * 2];
     char next[DSD_TEST_PATH_MAX * 2];
     rc |= expect_int("unread then a call: inputs written",
@@ -6887,9 +6886,8 @@ test_playback_empty_file_leaves_the_next_recording(void) {
         rig r;
         rc |= rig_open(&r, "dsdneo_journal_playback_empty_first");
         r.opts->audio_out = 0;
-        r.opts->playfiles = 1;
         rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
-        submit(&r, DSD_APP_CMD_WAV_START);
+        start_recorded_playback(&r);
         char first[DSD_TEST_PATH_MAX * 2];
         char second[DSD_TEST_PATH_MAX * 2];
         rc |= expect_int("empty first: inputs written",
@@ -7075,9 +7073,8 @@ test_playback_next_file_takes_no_earlier_stamp(void) {
     rig r;
     int rc = rig_open(&r, "dsdneo_journal_playback_next_file");
     r.opts->audio_out = 0;
-    r.opts->playfiles = 1;
     rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
-    submit(&r, DSD_APP_CMD_WAV_START);
+    start_recorded_playback(&r);
     char first[DSD_TEST_PATH_MAX * 2];
     char second[DSD_TEST_PATH_MAX * 2];
     rc |= expect_int("next file: inputs written",
@@ -7151,9 +7148,8 @@ test_playback_file_with_no_voice_files_no_call(void) {
         rig r;
         rc |= rig_open(&r, "dsdneo_journal_playback_no_voice");
         r.opts->audio_out = 0;
-        r.opts->playfiles = 1;
         rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
-        submit(&r, DSD_APP_CMD_WAV_START);
+        start_recorded_playback(&r);
         char first[DSD_TEST_PATH_MAX * 2];
         char second[DSD_TEST_PATH_MAX * 2];
         int written = json_write_leaf(&r, "good.mbe", K_DMR_HEAD K_THREE_FRAMES "]}", first, sizeof first);
@@ -7276,9 +7272,8 @@ test_playback_seeded_stamp_is_not_the_calls(void) {
     rig r;
     int rc = rig_open(&r, "dsdneo_journal_playback_seeded_stamp");
     r.opts->audio_out = 0;
-    r.opts->playfiles = 1;
     rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
-    submit(&r, DSD_APP_CMD_WAV_START);
+    start_recorded_playback(&r);
     char path[DSD_TEST_PATH_MAX * 2];
     rc |= expect_int("seeded stamp: input written",
                      json_write_leaf(&r, "unstamped.mbe", K_DMR_HEAD K_THREE_FRAMES "]}", path, sizeof path), 0);
@@ -7321,9 +7316,8 @@ test_playback_silent_files_leave_the_next_recording(void) {
         rig r;
         rc |= rig_open(&r, "dsdneo_journal_playback_silent_first");
         r.opts->audio_out = 0;
-        r.opts->playfiles = 1;
         rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
-        submit(&r, DSD_APP_CMD_WAV_START);
+        start_recorded_playback(&r);
         char first[DSD_TEST_PATH_MAX * 2];
         char second[DSD_TEST_PATH_MAX * 2];
         rc |= expect_int("silent first: inputs written",
@@ -7350,9 +7344,8 @@ test_playback_unrecorded_warning_waits_for_a_played_file(void) {
     rig r;
     int rc = rig_open(&r, "dsdneo_journal_playback_unrecorded_warning");
     r.opts->audio_out = 0;
-    r.opts->playfiles = 1;
     rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
-    submit(&r, DSD_APP_CMD_WAV_START);
+    start_recorded_playback(&r);
     char first[DSD_TEST_PATH_MAX * 2];
     char second[DSD_TEST_PATH_MAX * 2];
     rc |= expect_int("unrecorded warning: inputs written",

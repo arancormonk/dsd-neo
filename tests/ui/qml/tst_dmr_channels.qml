@@ -278,6 +278,7 @@ Item {
                 {result: "search", text: "Channels can't be changed while Signal search is running."},
                 {result: "other-system", text: "This channel belongs to another system now, so it can't be changed here."},
                 {result: "no-dmr", text: "This session isn't decoding DMR now, so channels can't be changed."},
+                {result: "unavailable", text: "Channels can't be changed while files are playing."},
                 {result: "unknown", text: "dsd-neo did not make the change. Try again."}
             ];
             openSheet(view({}));

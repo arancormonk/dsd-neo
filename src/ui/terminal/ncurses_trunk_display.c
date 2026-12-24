@@ -9,7 +9,7 @@
 
 #include <curses.h>
 #include <dsd-neo/app_control/dmr_t3_view.h>
-#include <dsd-neo/core/opts.h>
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/ui/ncurses_p25_display.h>
@@ -337,7 +337,7 @@ ui_print_learned_lcns(const dsd_opts* opts, const dsd_state* state) {
     /* Tier III channels granted without a frequency open the panel with trunking off too (monitor mode). */
     const dsd_ui_dmr_t3_view* t3 = dsd_app_dmr_t3_view(state);
     const size_t missing = dsd_app_dmr_t3_view_missing_shown(t3);
-    if (opts->trunk_enable != 1 && missing == 0U) {
+    if (!dsd_app_input_trunking(opts) && missing == 0U) {
         return;
     }
 

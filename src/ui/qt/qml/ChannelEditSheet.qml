@@ -151,6 +151,8 @@ ModalSheet {
             return qsTr("This channel belongs to another system now, so it can't be changed here.");
         case "no-dmr":
             return qsTr("This session isn't decoding DMR now, so channels can't be changed.");
+        case "unavailable":
+            return qsTr("Channels can't be changed while files are playing.");
         }
         return qsTr("dsd-neo did not make the change. Try again.");
     }

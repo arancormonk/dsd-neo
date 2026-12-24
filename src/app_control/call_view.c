@@ -8,7 +8,6 @@
 #include <dsd-neo/core/call_channel.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/events.h>
-#include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
@@ -277,7 +276,7 @@ dsd_app_call_line_state(int lookup, const dsd_call_snapshot* call, double now_m,
     if (lookup <= 0 || call == NULL) {
         return DSD_APP_CALL_LINE_NONE;
     }
-    if (call->receive_verdict == DSD_RECEIVE_CHECKING || call->receive_verdict == DSD_RECEIVE_REJECTED) {
+    if (dsd_app_call_withheld(call)) {
         return DSD_APP_CALL_LINE_IDLE;
     }
     if (call->phase == DSD_CALL_PHASE_ACTIVE) {
@@ -332,6 +331,20 @@ dsd_app_call_skip_target(const dsd_call_snapshot* call, int* why) {
         return call_action_refuse(why, DSD_APP_CALL_ACTION_NO_TALKGROUP);
     }
     return target;
+}
+
+void
+dsd_app_slot_call_from_file(dsd_app_slot_call* line) {
+    if (line == NULL) {
+        return;
+    }
+    line->hold_id = 0U;
+    line->skip_target = 0U;
+    line->lockout_target = 0U;
+    if (line->state == DSD_APP_CALL_LINE_ACTIVE) {
+        line->skip_refusal = (uint8_t)DSD_APP_CALL_ACTION_FILE;
+        line->lockout_refusal = (uint8_t)DSD_APP_CALL_ACTION_FILE;
+    }
 }
 
 uint32_t

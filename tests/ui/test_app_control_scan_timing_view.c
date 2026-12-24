@@ -699,6 +699,28 @@ test_inactive_without_a_scanner(void) {
     free(state);
 }
 
+/* Issue #1093: no scan runs while MBE files play, whichever one the options configure, so a publication shows no
+   countdown. */
+static void
+test_inactive_during_playback(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = make_state();
+    dsd_app_scan_timing view;
+    assert(opts != NULL);
+    publish(state, DSD_SCAN_STAY_IDLE_DWELL, 1U, 101.8, 3000U, 3000U, 2000U);
+    for (int trunk_scan = 0; trunk_scan < 2; trunk_scan++) {
+        opts->scanner_mode = !trunk_scan;
+        opts->trunk_scan_enabled = trunk_scan;
+        opts->playfiles = 1;
+        assert(dsd_app_scan_timing_view(opts, state, 100.0, &view) == 0);
+        assert(view.active == 0U && view.phrase == NULL && view.remaining_ms == 0U);
+        opts->playfiles = 0;
+        assert(dsd_app_scan_timing_view(opts, state, 100.0, &view) == 1);
+    }
+    free(state);
+    free(opts);
+}
+
 /* Nothing holds the row and nothing is published: the surface renders no row at all
    rather than a phrase for reason zero. */
 static void
@@ -873,6 +895,7 @@ main(void) {
     test_visit_cap_suspended_is_not_live();
     test_visit_cap_applies_to_every_reason();
     test_inactive_without_a_scanner();
+    test_inactive_during_playback();
     test_inactive_when_reason_is_none();
     test_null_arguments_are_safe();
     printf("APP_CONTROL_SCAN_TIMING_VIEW ok\n");

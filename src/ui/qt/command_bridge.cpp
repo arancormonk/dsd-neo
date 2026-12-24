@@ -1379,6 +1379,7 @@ CommandBridge::dmrChannelResultKey(int code) {
         case DSD_APP_DMR_CHANNEL_SET_DROPPED: return QStringLiteral("dropped");
         case DSD_APP_DMR_CHANNEL_SET_OTHER_SYSTEM: return QStringLiteral("other-system");
         case DSD_APP_DMR_CHANNEL_SET_NO_DMR: return QStringLiteral("no-dmr");
+        case DSD_APP_DMR_CHANNEL_SET_UNAVAILABLE: return QStringLiteral("unavailable");
         default: return QStringLiteral("unknown");
     }
 }

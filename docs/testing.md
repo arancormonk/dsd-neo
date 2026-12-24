@@ -229,6 +229,15 @@ admitted anonymous under a strict header sequence and document layout, and every
 terminator keyed under the default access key: credited to its radio in both modes, anonymous when the IPv4 source is
 another radio, `Position suppressed (RAS)` behind another key's header, withheld on a failed CRC-9 or CRC-32.
 
+### Commands during MBE playback
+
+`APP_COMMAND_QUEUE` (`test_playback_*`, `test_refused_requests_are_answered`) sets `playfiles` 1 and walks every command
+id up to 2000: all but the test's own list must be refused with `Not available while files play` and leave the options
+and the state as they were, so a new command that playback should take is added to that list as well as to
+`k_playback_command_ids`. Each listed command is checked to apply, and each retained result is checked for a refusal
+under playback and under Signal search. A test that records what `-r` plays starts the recording before it sets
+`playfiles` (`start_recorded_playback()` in `CORE_WAV_JOURNAL`).
+
 ### Known-key MBE playback
 
 `CORE_KEY_DIRECT` also checks recovered AMBE plaintext for all-zero RC4, AES-128 and AES-256 keys through CLI,
@@ -2926,6 +2935,13 @@ row, and the speech decoder as `first.mbe` alone leaves it; with no Stop, `next.
 `test_sdrtrunk_json_refused_file_leaves_the_earlier_call` reads a sparse export one byte over
 `DSD_SDRTRUNK_JSON_MAX_BYTES`: the reader refuses it and the earlier call on the slot is still active, its row not
 committed, and the borrowed stream is still open.
+Live status in playback (issue #1093): `CORE_MBE_PLAYLIST` plays files through `dsd_mbe_play_files()` with a telemetry
+hook that reads each publication through the shared call view (`dsd_app_slot_call_view()`), as the frontends do, and a
+control pump that counts the frames played, so a case states after which frame each publication went out and what it
+showed. `dsd_mbe_playlist_test_set_clock()` replaces the clock the playlist publishes and paces by, and its sleep: the
+pacing cases measure the scripted clock and wait for nothing. A sound device is not paced on the backend named "null", so those cases
+ask `dsd_audio_backend_name()` what to expect.
+
 The outcome of a played file (issue #1037 part 2): `CORE_MBE_FILE_IO` `test_mbe_file_read_record_tells_the_ends_apart`
 reads records whole, at the end and cut short on `tmpfile()`, and, where glibc's `fopencookie()` is there
 (`DSD_TEST_STREAM_FAULTS`), from streams that fail at a chosen offset (a read error at once, after a whole record, after
@@ -4131,7 +4147,7 @@ where it had 2.
 | `EDACS_GRANT_TUNE_MATRIX` disturbance cases | A 20 or 40 ms open burst in the tail restarts the hold; a 20 or 40 ms closed blip inside the call never ends it. A stream whose status says no gate runs ends nothing on its flags (the watchdog's case). |
 | `EDACS_GRANT_TUNE_MATRIX` real-tracker case | Flags the C tracker made on a carrier dropping at every 2 ms phase of its windows, while learning, end the call within the time of the same call under the level squelch, at 48 kHz and on an unresampled 125 kHz replay, which EDACS converts to 48 kHz (issue #633). The call's first, closed window does not end it. |
 | `M17_STATE_DISPATCH` VOX cases | `encodeM17STR()` on a fake RTL stream with both reader hooks and positive power: open flags for 3 reads, then closed. VOX unkeys at read 19 under AUTO and NOISE (11 closed reads, then the LICH boundary). The RF, decoded from the symbol capture, carries the EOS bit on the 19th and last stream frame only, then the EOT marker, with no dead air after it; IP sends its EOTX. Codec2 hears silence once the gate closed. Open flags hold it keyed; a level twin unkeys at 19 too. A manual unkey while VOX still hears a carrier ends that stream with its dead air, and VOX keys a second, well-formed transmission with its own LSF and its own monitored call (two EOS frames and two EOTX on IP). |
-| `M17_STATE_DISPATCH` end-of-stream cases | A keyed exit, a keyed input end, and a manual unkey followed by the input ending each end the stream once, with the EOS frame, the EOT marker and 25 frames of dead air in the decoded RF. On a local output (the audio writes and drains recorded through linker wraps, GNU and Clang off Apple) the end drains after the marker and again after the dead air, and the packet encoder's end does too; a VOX unkey drains nothing then, but the input ending right after it drains once before the output closes. An encoder that never keyed sends no end. |
+| `M17_STATE_DISPATCH` end-of-stream cases | A keyed exit, a keyed input end, and a manual unkey followed by the input ending each end the stream once, with the EOS frame, the EOT marker and 25 frames of dead air in the decoded RF. On a local output (the audio writes and drains recorded through linker wraps, GNU and Clang off Apple) the end drains after the marker and again after the dead air, and the packet encoder's end does too, its last frame published before the first drain; a VOX unkey drains nothing then, but the input ending right after it drains once before the output closes. An encoder that never keyed sends no end. |
 | `M17_STATE_DISPATCH` reader case | Closed samples fade to exact silence, and a read is heard while any sample is. LEVEL ignores the flags; with no gate running the flags are not read. |
 | `IO_RTL_DEMOD_CONFIG`, `IO_RTL_ANALOG_OPEN` | A real `-fZ` session (default frame flags, `-mq`, `DSD_NEO_CQPSK=1`) opens FM with de-emphasis on the WIDE channel and runs the tracker there. A CQPSK toggle each way and a published DMR profile change neither. |
 | `DSP_SQUELCH_AUTO_DEMOD` | The 9600/2 FSK path runs the tracker: PROVOICE at 24 and 48 kHz, no filter at 12 and 16 kHz. Its flags match a reference tracker, NOISE gives the same flags, and the FSK output is unchanged. Other FSK profiles run none. The encoder's monitor runs it; the gate closes within `DSD_SQUELCH_CLOSE_DELAY_MS` at every window phase (72 ms at worst there). |

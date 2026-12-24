@@ -15,6 +15,7 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/parse.h>
+#include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
@@ -370,6 +371,176 @@ test_publish_opts_carries_tunable(void) {
             assert(strcmp(record, first) == 0);
         }
     }
+    free(opts);
+}
+
+/* Issue #1093: MBE playback reads no receiver, yet a radio the command line or the config names stays in the options.
+   The record reports no radio, nothing to tune and no centre while the files play, for every radio input, and the
+   options keep what a save writes back. The same options without playback report the radio again. */
+static void
+test_playback_reports_no_radio(void) {
+    static const char* const devs[] = {
+        "rtl:0:851.0125M", "rtltcp:127.0.0.1:1234", "iqreplay:capture.iq.json", "iqtcp:127.0.0.1:5000:240000:cs16",
+        "airspy",
+    };
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    assert(opts != NULL);
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->rtlsdr_center_freq = 851012500U;
+    for (size_t i = 0; i < sizeof devs / sizeof devs[0]; i++) {
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof(opts->audio_in_dev), "%s", devs[i]);
+        opts->iq_replay_center_freq = dsd_opts_input_is_iq_replay(opts) ? 851500000U : 0U;
+        opts->playfiles = 1;
+        dsd_app_notification_publish_opts(opts);
+
+        dsd_app_notification_status status;
+        assert(dsd_app_notification_get(&status) == 1);
+        assert(status.radio_input == 0U);
+        assert(status.tunable == 0U);
+        assert(status.center_freq_hz == 0);
+        assert(opts->audio_in_type == AUDIO_IN_RTL && opts->rtlsdr_center_freq == 851012500U);
+
+        opts->playfiles = 0;
+        dsd_app_notification_publish_opts(opts);
+        assert(dsd_app_notification_get(&status) == 1);
+        assert(status.radio_input == 1U);
+        assert(status.center_freq_hz == (int64_t)dsd_opts_tuned_freq_hz(opts) && status.center_freq_hz != 0);
+    }
+    free(opts);
+}
+
+/* Issue #1093: MBE playback trunks nothing and follows no voice channel, on audio input too, whatever the options
+   configure or an earlier follow left. */
+static void
+test_playback_reports_no_trunking(void) {
+    static const int types[] = {AUDIO_IN_PULSE, AUDIO_IN_RTL};
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    assert(opts != NULL);
+    opts->trunk_enable = 1;
+    opts->trunk_is_tuned = 1;
+    for (size_t i = 0; i < sizeof types / sizeof types[0]; i++) {
+        opts->audio_in_type = types[i];
+        for (int plays = 1; plays >= 0; plays--) {
+            opts->playfiles = plays;
+            dsd_app_notification_publish_opts(opts);
+            dsd_app_notification_status status;
+            assert(dsd_app_notification_get(&status) == 1);
+            assert(status.trunking == (plays ? 0U : 1U) && status.trunk_tuned == (plays ? 0U : 1U));
+        }
+    }
+    free(opts);
+}
+
+/* Issue #1093: a raw file after an SDRTrunk recording names no protocol, and the recording's is not held over it: no
+   carrier faded. Live, the same gap keeps the label, and so does the first session after a playback. */
+static void
+test_playback_protocol_follows_the_reader(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = make_state();
+    assert(opts != NULL);
+    state->p25_cc_freq = 851012500;
+    state->p25_vc_freq[0] = 852012500;
+    for (int plays = 1; plays >= 0; plays--) {
+        dsd_app_notification_reset();
+        opts->playfiles = plays;
+        dsd_app_notification_status status;
+        static const int syncs[] = {DSD_SYNC_P25P2_POS, DSD_SYNC_NONE, DSD_SYNC_DMR_BS_VOICE_POS};
+        const char* want[] = {"P25p2", plays ? "" : "P25p2", "DMR"};
+        for (size_t i = 0; i < sizeof syncs / sizeof syncs[0]; i++) {
+            state->synctype = syncs[i];
+            dsd_app_notification_publish_opts(opts);
+            dsd_app_notification_publish_state(state);
+            assert(dsd_app_notification_get(&status) == 1);
+            assert(strcmp(status.protocol, want[i]) == 0);
+            /* Nor is a file heard on the frequencies an earlier session left in the state. */
+            assert(status.vc_freq_hz == (plays ? 0 : 852012500) && status.cc_freq_hz == (plays ? 0 : 851012500));
+        }
+    }
+    /* The reset forgets the playback before the next session's options are published. */
+    opts->playfiles = 1;
+    dsd_app_notification_publish_opts(opts);
+    dsd_app_notification_reset();
+    state->synctype = DSD_SYNC_P25P2_POS;
+    dsd_app_notification_publish_state(state);
+    state->synctype = DSD_SYNC_NONE;
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_status held;
+    assert(dsd_app_notification_get(&held) == 1 && strcmp(held.protocol, "P25p2") == 0);
+    dsd_app_notification_reset();
+    destroy_state(state);
+    free(opts);
+}
+
+/* Issue #1093: a file's call offers no Hold, Skip or Lock out, whose commands are refused while files play; the same call
+   live offers all three. */
+static void
+test_playback_call_offers_no_action(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = make_state();
+    assert(opts != NULL);
+    const dsd_call_observation call = {.protocol = DSD_SYNC_DMR_BS_VOICE_POS,
+                                       .slot = 0U,
+                                       .kind = DSD_CALL_KIND_GROUP_VOICE,
+                                       .ota_target_id = 4321U,
+                                       .policy_target_id = 4321U,
+                                       .ota_source_id = 99U};
+    assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    for (int plays = 1; plays >= 0; plays--) {
+        opts->playfiles = plays;
+        dsd_app_notification_publish_opts(opts);
+        dsd_app_notification_publish_state(state);
+        dsd_app_notification_status status;
+        assert(dsd_app_notification_get(&status) == 1);
+        const dsd_app_slot_call* line = &status.slots[0];
+        const uint32_t want = plays ? 0U : 4321U;
+        assert(line->state == DSD_APP_CALL_LINE_ACTIVE && line->tg_id == 4321U);
+        assert(line->hold_id == want && line->skip_target == want && line->lockout_target == want);
+        assert((line->skip_refusal == DSD_APP_CALL_ACTION_FILE) == plays);
+        assert((line->lockout_refusal == DSD_APP_CALL_ACTION_FILE) == plays);
+    }
+    dsd_app_notification_reset();
+    destroy_state(state);
+    free(opts);
+}
+
+/* A call the receive policy withholds names nobody in the record and leads nothing, while it is checked and once an
+   edited filter rejects it; admitted in between, it shows. */
+static void
+test_withheld_call_names_no_target(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = make_state();
+    assert(opts != NULL);
+    dsd_receive_filter* dcc = &opts->receive.filters[DSD_RECEIVE_DCC];
+    dcc->enabled = 1;
+    dcc->allow.bits[0] = UINT64_C(1) << 7;
+    state->dmr_color_code = 16; /* none verified yet */
+    const dsd_call_observation call = {.protocol = DSD_SYNC_DMR_BS_VOICE_POS,
+                                       .slot = 0U,
+                                       .kind = DSD_CALL_KIND_GROUP_VOICE,
+                                       .ota_target_id = 4321U,
+                                       .policy_target_id = 4321U,
+                                       .ota_source_id = 99U};
+    assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+
+    dsd_app_notification_status status;
+    for (int step = 0; step < 3; step++) {
+        const int admitted = step == 1;
+        if (step > 0) {
+            state->dmr_color_code = 7;
+        }
+        if (step == 2) {
+            dcc->allow.bits[0] = 0U;
+            dcc->block.bits[0] = UINT64_C(1) << 7;
+        }
+        dsd_call_state_refresh_receive(opts, state, 0U);
+        dsd_app_notification_publish_state(state);
+        assert(dsd_app_notification_get(&status) == 1);
+        assert(status.slots[0].state == (admitted ? DSD_APP_CALL_LINE_ACTIVE : DSD_APP_CALL_LINE_IDLE));
+        assert(status.slots[0].tg_id == (admitted ? 4321U : 0U));
+        assert((status.slots[0].name[0] != '\0') == admitted && (status.slots[0].src_text[0] != '\0') == admitted);
+        assert(status.lead_slot == (admitted ? 0 : -1));
+    }
+    destroy_state(state);
     free(opts);
 }
 
@@ -1799,6 +1970,11 @@ main(void) {
     test_non_radio_input_reports_no_centre();
     test_publish_opts_carries_tunable();
     test_replay_reports_the_capture_centre();
+    test_playback_reports_no_radio();
+    test_playback_reports_no_trunking();
+    test_playback_protocol_follows_the_reader();
+    test_playback_call_offers_no_action();
+    test_withheld_call_names_no_target();
     test_opts_only_publish_keeps_the_no_slot_sentinel();
     test_revision_advances_on_each_publish();
     test_null_arguments_are_safe();

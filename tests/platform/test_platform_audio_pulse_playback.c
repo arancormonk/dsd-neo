@@ -193,6 +193,30 @@ case_named_is_pinned(void) {
     }
 }
 
+/* Issue #1093: an output asked to start at once starts with its first 20 ms block, on the default sink and on one named,
+   also when its device is reopened; any other waits for 60 ms (the two cases above). */
+static void
+case_start_at_once(void) {
+    static const char* const names[] = {NULL, "headset"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        for (int async_output = 0; async_output < 2; async_output++) {
+            dsd_audio_params params = params_for(names[i], async_output);
+            params.start_at_once = 1;
+            dsd_audio_stream* stream = dsd_audio_open_output(&params);
+            assert(stream != NULL);
+            const fake_pulse_seen first = fake_pulse_look();
+            assert(first.prebuf == CHUNK * sizeof(int16_t) && first.tlength == (names[i] != NULL ? 7920U : 12000U));
+            fake_pulse_kill_stream();
+            feed_until_failed(stream, 1U);
+            feed_until_up(stream);
+            const fake_pulse_seen again = fake_pulse_look();
+            assert(again.connections > first.connections);
+            assert(again.prebuf == first.prebuf && again.tlength == first.tlength);
+            dsd_audio_close(stream);
+        }
+    }
+}
+
 /* A sink nobody has fails the open, also on a server that would play the stream on its default sink. */
 static void
 case_missing_fails(void) {
@@ -631,6 +655,7 @@ static const struct {
 } k_cases[] = {
     {"default_follows_the_server", case_default_follows_the_server},
     {"named_is_pinned", case_named_is_pinned},
+    {"start_at_once", case_start_at_once},
     {"missing_fails", case_missing_fails},
     {"open_says_what_failed", case_open_says_what_failed},
     {"attached_elsewhere_fails", case_attached_elsewhere_fails},

@@ -37,7 +37,7 @@
    one. */
 static int
 apply_config_cmd(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* cmd) {
-    ui_cmd_result_codes codes = {0, 0};
+    ui_cmd_result_codes codes = {0, 0, 0};
     return apply_cmd(opts, state, cmd, &codes);
 }
 

@@ -274,6 +274,8 @@ Item {
             return qsTr("the call has no talkgroup number");
         case 5:
             return qsTr("the call is addressed by callsign");
+        case 6:
+            return qsTr("the call plays from a file");
         default:
             return "";
         }

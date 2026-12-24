@@ -167,18 +167,42 @@ typedef struct {
     dsd_sdrtrunk_proto_id protocol;
 } dsd_sdrtrunk_check_result;
 
-/** A playlist's readiness function (dsd_mbe_play_files_when_ready()) as the readers carry it: @c ready is NULL when
- *  there is none, or once it answered DSD_MBE_PLAY_PROCEED. */
+/** One run of dsd_mbe_play_files_when_ready() as the readers carry it (mbe_playlist.c): its readiness function, when it
+ *  last published and what the sound device had been given. dsd_mbe_playlist_start() sets it. */
 typedef struct {
-    dsd_mbe_play_ready_fn ready;
+    dsd_mbe_play_ready_fn ready; /**< NULL when there is none, or once it answered DSD_MBE_PLAY_PROCEED */
     void* context;
-} dsd_mbe_play_gate;
+    uint64_t published_ms;  /**< when the last publication went out, with @c published */
+    uint64_t device_frames; /**< what the sound device had been given when the last frame had played */
+    uint8_t published;      /**< the file playing has been published */
+} dsd_mbe_playlist;
+
+/** Starts @p list for a run, with nothing published. What an earlier session gave the sound device is no frame of it. */
+void dsd_mbe_playlist_start(dsd_mbe_playlist* list, dsd_mbe_play_ready_fn ready, void* context);
 
 /**
- * A file's commit boundary: 1 when it may commit (no @p gate, no function, or the function answered
+ * A file's commit boundary: 1 when it may commit (no @p list, no readiness function, or the function answered
  * DSD_MBE_PLAY_PROCEED, after which it is cleared), 0 when the function answered DSD_MBE_PLAY_STOPPED.
  */
-int dsd_mbe_play_gate_pass(dsd_mbe_play_gate* gate, dsd_opts* opts, dsd_state* state);
+int dsd_mbe_playlist_ready(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state);
+
+/** A file committed: its first played frame publishes at once. */
+void dsd_mbe_playlist_begin_file(dsd_mbe_playlist* list);
+
+/**
+ * One frame of the committed file played, its call published to the call state. In order: slot 0's receive verdict is
+ * refreshed while a frontend listens, the frontends' commands run (opts->playfiles == 1 only), the snapshots are
+ * published when due, and a frame that was not heard, on a sound device or muted on another output but -o null, waits
+ * its own 20 ms. Nothing without a @p list (a reader called directly).
+ */
+void dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state);
+
+/** The committed file ended, its last members read and its row synced: published whatever the interval. For a raw file
+ *  or one in SDRTrunk's shape, whose one call is then the one that played. */
+void dsd_mbe_playlist_end_file(dsd_mbe_playlist* list, const dsd_opts* opts, dsd_state* state);
+
+/** Whether a publication is due at @p now_ms: none yet for the file, or 50 ms since the last. */
+int dsd_mbe_playlist_publish_due(const dsd_mbe_playlist* list, uint64_t now_ms);
 
 /** Who plays an SDRTrunk export. */
 typedef enum {
@@ -189,13 +213,13 @@ typedef enum {
 
 /**
  * Plays the SDRTrunk export open at @p f, named @p name, from its start: read whole, its shape checked, then checked
- * for a frame the reader plays (each Stop-aware); then @p gate's readiness (NULL: none; DSD_MBE_PLAY_STOPPED ends it
+ * for a frame the reader plays (each Stop-aware); then @p list's readiness (NULL: none; DSD_MBE_PLAY_STOPPED ends it
  * stopped there); then the commit (the identity, for the playlist; the "playing" line; the earlier file's call ended)
  * and the walk, Stop honoured at each member. Borrows @p f: never closes it. A file that does not commit changes nothing
  * and logs why (named; "the MBE input" for an empty name), except Stop.
  */
 dsd_mbe_file_result dsd_sdrtrunk_json_play(dsd_opts* opts, dsd_state* state, FILE* f, const char* name,
-                                           dsd_sdrtrunk_caller caller, dsd_mbe_play_gate* gate);
+                                           dsd_sdrtrunk_caller caller, dsd_mbe_playlist* list);
 
 /** The check pass alone, on @p size bytes of NUL-terminated @p text, which it reads and never writes (tests). */
 dsd_sdrtrunk_check_result dsd_sdrtrunk_json_check_text(char* text, size_t size);

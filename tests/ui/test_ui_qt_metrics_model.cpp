@@ -1304,6 +1304,17 @@ test_slot_hold_id_is_the_holdable_id() {
                && model.slot2SkipRefusal() == DSD_APP_CALL_ACTION_CALLSIGN
                && model.slot2LockoutRefusal() == DSD_APP_CALL_ACTION_CALLSIGN);
 
+    /* The same call played from a file offers none of them (issue #1093): the decoder would refuse each. */
+    opts->playfiles = 1;
+    model.refresh(opts.get(), state.get());
+    expect("a file's call is shown", model.slot1TgId() == 4242U);
+    expect("a file's call offers no action", model.slot1HoldId() == 0U && model.slot1SkipTarget() == 0U
+                                                 && model.slot1LockoutTarget() == 0U
+                                                 && model.slot1SkipRefusal() == DSD_APP_CALL_ACTION_FILE
+                                                 && model.slot1LockoutRefusal() == DSD_APP_CALL_ACTION_FILE);
+    opts->playfiles = 0;
+    model.refresh(opts.get(), state.get());
+
     // A change of the admitted ID alone (the shown target kept) is a change of the slot: it notifies.
     int slot1Signals = 0;
     QObject::connect(&model, &dsd_qt::MetricsModel::slot1Changed, [&slot1Signals]() { ++slot1Signals; });
@@ -1969,6 +1980,64 @@ test_decryption_metadata() {
     dsd_state_ext_free_all(&state);
 }
 
+/* A call the receive policy withholds is on no surface: the key sheet lists no slot for it, so it names no talkgroup,
+   key or listening policy, as the call line beside it reads idle. Its slot appears once the policy admits the call,
+   goes when an edited filter rejects it, and stays away after that call ends. The other slot's call is untouched. */
+static void
+test_withheld_call_has_no_decryption_slot() {
+    auto opts_holder = std::make_unique<dsd_opts>();
+    auto state_holder = std::make_unique<dsd_state>();
+    dsd_opts& opts = *opts_holder;
+    dsd_state& state = *state_holder;
+    dsd_receive_filter& dcc = opts.receive.filters[DSD_RECEIVE_DCC];
+    dcc.enabled = 1;
+    dcc.allow.bits[0] = UINT64_C(1) << 7;
+    state.synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    state.dmr_color_code = 16; // none verified yet
+    dsd_qt::MetricsModel model;
+
+    dsd_call_observation call = {};
+    call.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    call.slot = 0U;
+    call.kind = DSD_CALL_KIND_GROUP_VOICE;
+    call.ota_target_id = 4321;
+    call.policy_target_id = 4321;
+    call.ota_source_id = 99;
+    call.observed_m = dsd_decode_now_mono_s();
+    dsd_call_state_observe(&state, &call, DSD_CALL_BOUNDARY_BEGIN);
+    dsd_call_state_refresh_receive(&opts, &state, 0U);
+    model.refresh(&opts, &state);
+    expect("a call being checked reads idle", model.slot1CallState() == DSD_APP_CALL_LINE_IDLE);
+    expect("a call being checked has no decryption slot", model.decryptionSlots().isEmpty());
+
+    state.dmr_color_code = 7;
+    dsd_call_state_refresh_receive(&opts, &state, 0U);
+    model.refresh(&opts, &state);
+    expect("an admitted call is shown", model.slot1CallState() == DSD_APP_CALL_LINE_ACTIVE);
+    expect("an admitted call has its slot", model.decryptionSlots().size() == 1
+                                                && model.decryptionSlots()[0].toMap().value("slot").toInt() == 1
+                                                && model.decryptionSlots()[0].toMap().value("targetId") == "4321");
+
+    // A second call on the other slot, never judged by a filter it passes, beside the first one's rejection.
+    call.slot = 1U;
+    call.ota_target_id = 8765;
+    call.policy_target_id = 8765;
+    dsd_call_state_observe(&state, &call, DSD_CALL_BOUNDARY_BEGIN);
+    dcc.allow.bits[0] = 0U;
+    dcc.block.bits[0] = UINT64_C(1) << 7;
+    dsd_call_state_refresh_receive(&opts, &state, 0U);
+    model.refresh(&opts, &state);
+    expect("a rejected call reads idle", model.slot1CallState() == DSD_APP_CALL_LINE_IDLE);
+    expect("only the rejected call's slot goes", model.decryptionSlots().size() == 1
+                                                     && model.decryptionSlots()[0].toMap().value("slot").toInt() == 2
+                                                     && model.decryptionSlots()[0].toMap().value("targetId") == "8765");
+
+    expect("the rejected call ends", dsd_call_state_end(&state, 0U, call.observed_m + 1.0) == 1);
+    model.refresh(&opts, &state);
+    expect("an ended call that was rejected stays away", model.decryptionSlots().size() == 1);
+    dsd_state_ext_free_all(&state);
+}
+
 /* Issue #995: the key sheet shows the key ID the call's own messages named, never the decoder's working value, and
    describes a key choice only for that key ID; the Kenwood scrambler verdict says the -9 key, not the keyring, decrypts
    the call. The call card's tag shows the algorithm and the key ID independently. */
@@ -2588,6 +2657,136 @@ test_tunable() {
     expect("leaving the stream notifies it too", controls > before && model.tunable());
     model.clear();
     expect("a cleared model reports nothing tunable", !model.tunable());
+    freeState(&state);
+}
+
+/*
+ * Issue #1093: while `-r` plays MBE files the model reports no radio, whatever radio input the options still name: no
+ * tuner to tune or replay, no source, no frequency, gain, PPM or squelch. The same options report it all again once
+ * nothing plays.
+ */
+static void
+test_playback_has_no_radio() {
+    auto opts_holder = std::make_unique<dsd_opts>();
+    auto state_holder = std::make_unique<dsd_state>();
+    dsd_opts& opts = *opts_holder;
+    dsd_state& state = *state_holder;
+    initOpts(&opts);
+    initState(&state);
+    dsd_qt::MetricsModel model;
+    opts.audio_in_type = AUDIO_IN_RTL;
+    opts.rtlsdr_center_freq = 851012500U;
+    opts.rtl_gain_value = 22;
+    opts.rtlsdr_ppm_error = 3;
+    opts.rtl_squelch_level = 0.001;
+    for (const char* dev : {"rtl:0:851.0125M", "rtltcp:127.0.0.1:1234", "airspy", "iqreplay:capture.iq.json",
+                            "iqtcp:127.0.0.1:1234:240000:cs16"}) {
+        DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", dev);
+        opts.playfiles = 1;
+        model.refresh(&opts, &state);
+        expect(dev, model.optionsKnown() && !model.radioInput() && !model.tunable() && !model.replayInput());
+        expect("playback has no centre", std::fabs(model.centerFreqHz()) < 0.5);
+        expect("playback names no source", model.radioSource().isEmpty() && model.airspy().isEmpty());
+        expect("playback has no tuner settings", model.tunerGainDb() == 0 && model.ppm() == 0);
+        expect("playback has no squelch", model.squelchReadout().isEmpty());
+        expect("playback has no level", model.inputLevelState() == QStringLiteral("none"));
+        opts.playfiles = 0;
+        model.refresh(&opts, &state);
+        expect("the radio reads again", model.radioInput() && model.centerFreqHz() > 0.0 && model.tunerGainDb() == 22
+                                            && model.replayInput() == (dsd_opts_input_is_iq_replay(&opts) != 0));
+    }
+    freeState(&state);
+}
+
+/*
+ * Issue #1093: `-r` with -Y, a trunk scan or trunking configured, on audio and radio input. Nothing scans, trunks or
+ * holds the tuner while the files play, no list, avoid, row or timer of the scan shows, and the squelch of an input
+ * nothing reads is not offered. The same options without playback show them all again.
+ */
+static void
+test_playback_has_no_scan_or_squelch() {
+    auto opts_holder = std::make_unique<dsd_opts>();
+    auto state_holder = std::make_unique<dsd_state>();
+    dsd_opts& opts = *opts_holder;
+    dsd_state& state = *state_holder;
+    initOpts(&opts);
+    initState(&state);
+    seed_lcn_rows(&state, 4);
+    expect("an avoid flag is set", dsd_state_trunk_lcn_avoid_set(&state, 1U, 1) == 0);
+    state.lcn_scan_hold = 1;
+    state.lcn_scan_entry_hold = 1;
+    state.trunk_scan_hold = 1;
+    state.trunk_scan_target_count = 3;
+    state.trunk_scan_active_ordinal = 2;
+    DSD_SNPRINTF(state.trunk_scan_active_id, sizeof state.trunk_scan_active_id, "%s", "dispatch");
+    state.scan_row_session = 5U;
+    state.scan_row_index = 1;
+    opts.trunk_is_tuned = 1;
+    opts.rtl_squelch_level = 0.001;
+    dsd_qt::MetricsModel model;
+
+    enum { kChannelScan, kTrunkScan, kTrunking };
+
+    for (const dsd_audio_in_type type : {AUDIO_IN_PULSE, AUDIO_IN_RTL}) {
+        opts.audio_in_type = type;
+        for (const int mode : {kChannelScan, kTrunkScan, kTrunking}) {
+            opts.scanner_mode = mode == kChannelScan;
+            opts.trunk_scan_enabled = mode == kTrunkScan;
+            opts.trunk_enable = mode != kChannelScan;
+            state.scan_row_scanner = static_cast<uint8_t>(mode == kChannelScan ? DSD_SCAN_ROW_SCANNER_CHANNEL_SCAN
+                                                                               : DSD_SCAN_ROW_SCANNER_TRUNK_SCAN);
+            opts.playfiles = 1;
+            model.refresh(&opts, &state);
+            expect("playback runs no scan", !model.scanRotationActive() && !model.scanPaused() && !model.scannerMode()
+                                                && model.scanKind() == DSD_APP_SCAN_KIND_NONE);
+            expect("playback holds no tuner",
+                   !model.tunerControlled() && !model.trunkingEnabled() && !model.callBusy());
+            expect("playback holds no scan row", !model.scanHold() && !model.scanEntryHold() && !model.scanRowActive());
+            expect("playback has no scan target",
+                   model.scanTargetId().isEmpty() && model.scanTargetCount() == 0 && !model.scanTargetAvoided());
+            expect("playback manages no avoids", model.scanAvoidCount() == 0 && !model.scanAvoidsManageable());
+            expect("playback offers no squelch",
+                   !model.squelchAudioInput() && model.squelchReadout().isEmpty() && !model.squelchNoiseOffered());
+
+            opts.playfiles = 0;
+            model.refresh(&opts, &state);
+            expect("the scan or trunking owns the tuner again", model.tunerControlled());
+            expect("the scan reads again", model.scanRotationActive() == (mode != kTrunking));
+            expect("trunking reads again", model.trunkingEnabled() == (mode != kChannelScan));
+            expect("the audio squelch reads again", model.squelchAudioInput() == (type == AUDIO_IN_PULSE));
+            expect("a squelch reads again", !model.squelchReadout().isEmpty());
+        }
+    }
+    freeState(&state);
+}
+
+/*
+ * Issue #1093: a raw file after an SDRTrunk recording has no protocol, and shows none at once: the hold that rides out
+ * a live signal's gaps would keep the recording's name on it. A file's protocol is no system trunking could follow.
+ */
+static void
+test_playback_sync_follows_the_reader() {
+    auto opts_holder = std::make_unique<dsd_opts>();
+    auto state_holder = std::make_unique<dsd_state>();
+    dsd_opts& opts = *opts_holder;
+    dsd_state& state = *state_holder;
+    initOpts(&opts);
+    initState(&state);
+    for (const dsd_audio_in_type type : {AUDIO_IN_PULSE, AUDIO_IN_RTL}) {
+        opts.audio_in_type = type;
+        for (const bool plays : {true, false}) {
+            opts.playfiles = plays ? 1 : 0;
+            dsd_qt::MetricsModel model;
+            state.synctype = DSD_SYNC_P25P1_POS;
+            model.refresh(&opts, &state);
+            expect("the recording's protocol shows", model.syncedHere() && model.syncLabel().contains("P25"));
+            expect("only a live system can be followed", model.trunkableSync() == !plays);
+            state.synctype = DSD_SYNC_NONE;
+            model.refresh(&opts, &state);
+            expect("a raw file names no protocol, a live gap keeps it", model.syncedHere() == !plays);
+            expect("the label follows", model.syncLabel().isEmpty() == plays);
+        }
+    }
     freeState(&state);
 }
 
@@ -4467,6 +4666,9 @@ main(int argc, char** argv) {
     test_input_level_readout_digital_agc();
     test_input_level_metrics_digital_agc();
     test_tunable();
+    test_playback_has_no_radio();
+    test_playback_has_no_scan_or_squelch();
+    test_playback_sync_follows_the_reader();
     test_radio_source();
     test_decode_clock_readings();
     test_temporary_lockout_metrics();
@@ -4479,6 +4681,7 @@ main(int argc, char** argv) {
     test_squelch_answer_from_the_state_publication();
     test_direct_key_presence();
     test_decryption_metadata();
+    test_withheld_call_has_no_decryption_slot();
     test_decryption_key_id_provenance();
     test_decryption_reevaluation();
     test_block_label_radio_blocked();

@@ -652,18 +652,6 @@ dsd_mbe_file_outcome_failed(dsd_mbe_file_outcome outcome) {
     return outcome == DSD_MBE_FILE_UNOPENED || outcome == DSD_MBE_FILE_UNREADABLE || outcome == DSD_MBE_FILE_NO_CONTENT;
 }
 
-int
-dsd_mbe_play_gate_pass(dsd_mbe_play_gate* gate, dsd_opts* opts, dsd_state* state) {
-    if (gate == NULL || gate->ready == NULL) {
-        return 1;
-    }
-    if (gate->ready(opts, state, gate->context) != DSD_MBE_PLAY_PROCEED) {
-        return 0;
-    }
-    gate->ready = NULL;
-    return 1;
-}
-
 /* Whether the exit flag ends an operation of @p stop's: only the playlist's ever read it. */
 static int
 mbe_open_stopped(dsd_mbe_stop_policy stop) {
@@ -4833,13 +4821,44 @@ dsd_mbe_file_end_replayed_call(dsd_opts* opts, dsd_state* state) {
     dsd_voice_level_reset(state, -1);
 }
 
+/* A voice frame of the export played, its call published: a DMR call that names no party is shown while its voice is
+   fresh (dsd_call_snapshot_anonymous_voice()), so its media is marked; then what @p list does between frames. No other
+   protocol's call is shown by its media, and this reader leaves theirs unmarked. */
+static void
+sdrtrunk_json_frame_played(dsd_opts* opts, dsd_state* state, dsd_mbe_playlist* list) {
+    if (DSD_SYNC_IS_DMR(state->synctype)) {
+        (void)dsd_call_state_update_media(state, 0U, 1, 0.0);
+    }
+    dsd_mbe_playlist_frame_played(list, opts, state);
+}
+
+/* One member the walk read (@p m) taken, and what follows it: the row staged as the frames begin, and a frame played. */
+static void
+sdrtrunk_json_walk_member(dsd_opts* opts, dsd_state* state, sdrtrunk_json_context* ctx, const sdrtrunk_json_member* m,
+                          int shape, dsd_mbe_playlist* list) {
+    const uint64_t frames_before = ctx->frames_played;
+    sdrtrunk_json_process_member(opts, state, ctx, m);
+    if (ctx->is_enc == 0) {
+        ctx->ks_idx = 0;
+    }
+    if (m->kind == SDRTRUNK_MEMBER_FRAMES && shape == SDRTRUNK_JSON_STANDARD) {
+        /* SDRTrunk names the call's parties before its frames: the row is staged with them, and the start alert
+           sounds, before the first frame plays (issue #1093). */
+        dsd_event_sync_slot(opts, state, 0);
+    }
+    if (ctx->frames_played != frames_before) {
+        sdrtrunk_json_frame_played(opts, state, list);
+    }
+}
+
 /* The walk over a committed export's @p size bytes of @p text: the earlier file's call ended, the reader's state set up
    as for a fresh -r run, then every member read and taken in order (sdrtrunk_json_process_member()), Stop honoured at
    each, as it always has; the frames it played, the first one's offset and protocol, and the outcome into @p result. */
 static void
 sdrtrunk_json_walk(dsd_opts* opts, dsd_state* state, char* text, size_t size, int shape, const char* name,
-                   dsd_mbe_file_result* result) {
+                   dsd_mbe_playlist* list, dsd_mbe_file_result* result) {
     dsd_mbe_file_end_replayed_call(opts, state);
+    dsd_mbe_playlist_begin_file(list);
     sdrtrunk_json_context ctx;
     sdrtrunk_json_context_init(&ctx);
     sdrtrunk_json_reset_event_state(state);
@@ -4872,14 +4891,16 @@ sdrtrunk_json_walk(dsd_opts* opts, dsd_state* state, char* text, size_t size, in
         if (m.kind == SDRTRUNK_MEMBER_NONE) {
             continue;
         }
-        sdrtrunk_json_process_member(opts, state, &ctx, &m);
-        if (ctx.is_enc == 0) {
-            ctx.ks_idx = 0;
-        }
+        sdrtrunk_json_walk_member(opts, state, &ctx, &m, shape, list);
     }
     s_sdrtrunk_per_call_off = 0;
 
     dsd_event_sync_slot(opts, state, 0);
+    if (shape == SDRTRUNK_JSON_STANDARD && ctx.frames_played > 0U) {
+        /* A call of which nothing played is not shown as the one heard: a Stop can come before the first frame, and any
+           other file can end on a record with none. */
+        dsd_mbe_playlist_end_file(list, opts, state);
+    }
     if (opts->mbe_out_f != NULL) {
         closeMbeOutFile(opts, state);
     }
@@ -4899,7 +4920,7 @@ sdrtrunk_json_walk(dsd_opts* opts, dsd_state* state, char* text, size_t size, in
 
 dsd_mbe_file_result
 dsd_sdrtrunk_json_play(dsd_opts* opts, dsd_state* state, FILE* f, const char* name, dsd_sdrtrunk_caller caller,
-                       dsd_mbe_play_gate* gate) {
+                       dsd_mbe_playlist* list) {
     dsd_mbe_file_result result = {DSD_MBE_FILE_NO_CONTENT, 0U, -1, (int)DSD_SDRTRUNK_PROTO_NONE};
     char* text = NULL;
     size_t size = 0;
@@ -4933,7 +4954,7 @@ dsd_sdrtrunk_json_play(dsd_opts* opts, dsd_state* state, FILE* f, const char* na
     }
     /* The playlist's readiness, before anything of the file is committed (issue #1023): a run that stops there leaves
        the earlier file's call as it was. */
-    if (!dsd_mbe_play_gate_pass(gate, opts, state)) {
+    if (!dsd_mbe_playlist_ready(list, opts, state)) {
         result.outcome = DSD_MBE_FILE_STOPPED;
         free(text);
         return result;
@@ -4948,7 +4969,7 @@ dsd_sdrtrunk_json_play(dsd_opts* opts, dsd_state* state, FILE* f, const char* na
         state->mbe_file_type = 3;
         DSD_FPRINTF(stderr, "\n playing %s\n", mbe_input_name(name));
     }
-    sdrtrunk_json_walk(opts, state, text, size, shape, name, &result);
+    sdrtrunk_json_walk(opts, state, text, size, shape, name, list, &result);
     free(text);
     return result;
 }

@@ -10,6 +10,7 @@
 #include <curses.h>
 #include <dsd-neo/app_control/call_view.h>
 #include <dsd-neo/app_control/frontend.h>
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/app_control/p25_metrics.h>
 #include <dsd-neo/core/constants.h>
 #include <dsd-neo/core/opts.h>
@@ -649,7 +650,7 @@ ui_print_p2_soft_fec_metric(const dsd_state* state) {
 
 static int
 ui_print_p25p2_metrics(const dsd_opts* opts, const dsd_state* state, int is_p25p1, int is_p25p2) {
-    if (!is_p25p2 && !(is_p25p1 && opts && opts->trunk_enable == 1)) {
+    if (!is_p25p2 && !(is_p25p1 && dsd_app_input_trunking(opts))) {
         return 0;
     }
     int lines = 0;
@@ -982,7 +983,7 @@ ui_print_p25_service_metric(const dsd_state* state) {
 
 static int
 ui_print_p25_trunk_metrics(const dsd_opts* opts, const dsd_state* state) {
-    if (!opts || opts->trunk_enable != 1) {
+    if (!dsd_app_input_trunking(opts)) {
         return 0;
     }
     int lines = 0;
@@ -1086,7 +1087,7 @@ ui_print_p25p1_policy_metric(const dsd_opts* opts) {
 
 static int
 ui_print_p25p1_sm_metrics(const dsd_opts* opts, const dsd_state* state, int is_p25p1) {
-    if (!is_p25p1 || !opts || opts->trunk_enable != 1) {
+    if (!is_p25p1 || !dsd_app_input_trunking(opts)) {
         return 0;
     }
     int lines = 0;
@@ -1133,7 +1134,7 @@ ui_print_p25_cc_candidates(const dsd_opts* opts, const dsd_state* state) {
     if (!opts || !state) {
         return;
     }
-    if (opts->trunk_enable != 1) {
+    if (!dsd_app_input_trunking(opts)) {
         return;
     }
     const dsd_trunk_cc_candidates* cc = dsd_trunk_cc_candidates_peek(state);
@@ -1170,7 +1171,7 @@ ui_print_p25_secondary_ccs(const dsd_opts* opts, const dsd_state* state) {
     if (!opts || !state) {
         return;
     }
-    if (opts->trunk_enable != 1) {
+    if (!dsd_app_input_trunking(opts)) {
         return;
     }
     if (state->p25_secondary_cc_count <= 0) {

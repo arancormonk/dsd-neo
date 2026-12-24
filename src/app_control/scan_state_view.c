@@ -3,6 +3,7 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/app_control/scan_state_view.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -40,6 +41,10 @@ dsd_app_scan_state_view_get(const dsd_opts* opts, const dsd_state* state, dsd_ap
     }
     if (!opts || !state || !out) {
         return -1;
+    }
+    if (dsd_app_input_plays_files(opts)) {
+        /* No scan runs, and none waits to resume, whatever the options configure. */
+        return 0;
     }
     out->operator_tuned = state->operator_tuned ? 1U : 0U;
     if (opts->trunk_scan_enabled == 1) {

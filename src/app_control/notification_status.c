@@ -4,6 +4,7 @@
  */
 
 #include <dsd-neo/app_control/call_view.h>
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/app_control/notification_status.h>
 #include <dsd-neo/core/audio_activity.h>
 #include <dsd-neo/core/call_state.h>
@@ -49,14 +50,15 @@ static atomic_int g_wanted = 0;
    rather than in it: dsd_app_notification_status is public, and the deadlines are this cache's own. */
 static dsd_app_slot_call_expiry g_expiry[DSD_CALL_STATE_SLOT_COUNT];
 
-/* The sync-hold decay, sharing DSD_APP_SYNC_HOLD_S and the real-time clock with the Qt panel
+/* The sync hold, sharing dsd_app_shown_sync_update() and the real-time clock with the Qt panel
    so the two surfaces cannot come to disagree about when a session stops reading as locked.
    It only smooths what a display shows, so it is real time even though the record beside it
    ages decoded calls on the decode clock. Guarded by g_mu with the record itself, because
    dsd_app_notification_reset() clears them together and can be called from a thread other
    than the publisher's. */
-static int g_sync_type = DSD_SYNC_NONE;
-static double g_sync_seen_m = 0.0;
+static dsd_app_shown_sync g_sync = {DSD_SYNC_NONE, 0.0};
+/* From the options half, which every publish of both halves writes first: the state half has no options of its own. */
+static int g_plays_files = 0;
 
 /* Same lazy-init shape as ui_snapshot.c's and ui_opts_snapshot.c's ensure_mu_init():
    the publisher can be reached before any explicit setup, and app-control has no start
@@ -120,13 +122,8 @@ dsd_app_notification_publish_state(const dsd_state* state) {
        is most of them. Published raw, the label blinks on and off between polls -- and
        because that changes the encoded record, the service re-posts the notification at
        the full poll rate on a channel carrying no traffic at all. Real time, as in the Qt
-       panel: the hold is display smoothing, not a decode decision. */
-    if (synctype != DSD_SYNC_NONE) {
-        g_sync_type = synctype;
-        g_sync_seen_m = hold_now_m;
-    } else if (g_sync_type != DSD_SYNC_NONE && (hold_now_m - g_sync_seen_m) > DSD_APP_SYNC_HOLD_S) {
-        g_sync_type = DSD_SYNC_NONE;
-    }
+       panel: the hold is display smoothing, not a decode decision. MBE playback holds nothing. */
+    dsd_app_shown_sync_update(&g_sync, synctype, g_plays_files, hold_now_m);
 
     /* Zeroed rather than just NUL-terminated at [0]: the whole buffer is copied into
        the published record below, and a partial DSD_SNPRINTF() only overwrites the
@@ -138,17 +135,22 @@ dsd_app_notification_publish_state(const dsd_state* state) {
        in synctype.c, where renaming a label is a display-only change nobody would expect
        to reach app-control. UNKNOWN has no sentinel of its own -- it is what the table
        returns for an id it does not map -- so that half still has to be a string test. */
-    const char* label = (g_sync_type != DSD_SYNC_NONE) ? dsd_synctype_to_string(g_sync_type) : NULL;
+    const char* label = (g_sync.type != DSD_SYNC_NONE) ? dsd_synctype_to_string(g_sync.type) : NULL;
     if (label != NULL && strcmp(label, "UNKNOWN") != 0) {
         DSD_SNPRINTF(protocol, sizeof(protocol), "%s", label);
     }
 
+    /* Nothing is held, skipped or locked out of a file, as in the Qt metrics. */
+    for (int slot = 0; g_plays_files && slot < DSD_CALL_STATE_SLOT_COUNT; slot++) {
+        dsd_app_slot_call_from_file(&slots[slot]);
+    }
     DSD_MEMCPY(g_status.slots, slots, sizeof(slots));
     DSD_MEMCPY(g_expiry, expiry, sizeof(expiry));
     DSD_MEMCPY(g_status.protocol, protocol, sizeof(protocol));
     g_status.lead_slot = lead;
-    g_status.vc_freq_hz = (int64_t)vc;
-    g_status.cc_freq_hz = (int64_t)cc;
+    /* A file is heard on no frequency, though the state may still hold a session's before it. */
+    g_status.vc_freq_hz = g_plays_files ? 0 : (int64_t)vc;
+    g_status.cc_freq_hz = g_plays_files ? 0 : (int64_t)cc;
     g_status.revision++;
     g_have = 1;
     dsd_mutex_unlock(&g_mu);
@@ -165,8 +167,9 @@ dsd_app_notification_publish_opts(const dsd_opts* opts) {
        applied, and publishing them would put a plausible frequency on a run with no
        tuner. Frontends omit the row rather than render a zero. Through the shared
        predicate so this and dsd_app_frontend_get_metrics() cannot come to disagree about
-       whether a session has a tuner behind it. */
-    const int radio = dsd_opts_input_is_radio(opts);
+       whether a session has a tuner behind it. MBE playback has none, whatever input the
+       options name. */
+    const int radio = dsd_app_input_is_radio(opts);
 
     ensure_mu_init();
     dsd_mutex_lock(&g_mu);
@@ -174,11 +177,14 @@ dsd_app_notification_publish_opts(const dsd_opts* opts) {
     /* The predicate every refusal of a tuner command reads (issue #743): a frontend that greys its tuner views while
        radio_input is set and this is not never offers a command the decoder then turns down. Audio input reads 0
        here too, though a rigctl peer beside it still takes a frequency. */
-    g_status.tunable = dsd_opts_radio_can_tune(opts) ? 1U : 0U;
-    g_status.trunking = (opts->trunk_enable == 1) ? 1U : 0U;
-    g_status.trunk_tuned = (opts->trunk_is_tuned == 1) ? 1U : 0U;
-    /* The tuned frequency, which follows an I/Q replay's recorded retunes (issue #575); 0 off a radio input. */
-    g_status.center_freq_hz = (int64_t)dsd_opts_tuned_freq_hz(opts);
+    g_status.tunable = dsd_app_input_radio_can_tune(opts) ? 1U : 0U;
+    /* Neither trunks nor follows anything while MBE files play, whatever the options configure. */
+    g_status.trunking = dsd_app_input_trunking(opts) ? 1U : 0U;
+    g_status.trunk_tuned = (opts->trunk_is_tuned == 1 && !dsd_app_input_plays_files(opts)) ? 1U : 0U;
+    g_plays_files = dsd_app_input_plays_files(opts);
+    /* The tuned frequency, which follows an I/Q replay's recorded retunes (issue #575); 0 off a radio input and in
+       MBE playback. */
+    g_status.center_freq_hz = (int64_t)dsd_app_input_tuned_freq_hz(opts);
     g_status.revision++;
     g_have = 1;
     dsd_mutex_unlock(&g_mu);
@@ -304,8 +310,8 @@ dsd_app_notification_reset(void) {
     DSD_MEMSET(g_expiry, 0, sizeof(g_expiry));
     /* The sync hold goes with the record: carried across, it would let the next session's
        first frames publish the previous one's protocol label. */
-    g_sync_type = DSD_SYNC_NONE;
-    g_sync_seen_m = 0.0;
+    dsd_app_shown_sync_reset(&g_sync);
+    g_plays_files = 0;
     g_have = 0;
     dsd_mutex_unlock(&g_mu);
     /* The audible-audio stamp goes with the session as well: left set, the next session's first records would report

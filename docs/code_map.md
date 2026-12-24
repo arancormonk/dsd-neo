@@ -531,7 +531,7 @@ Generated (do not edit/commit):
     reports `DSD_TRUNK_TUNE_RESULT_DEFERRED` apart from a failure.
   - Previous channel (`DSD_APP_CMD_CHANNEL_CYCLE_PREV` = 220, API `channel_cycle_prev`; issue #666) is Next
     (`CHANNEL_CYCLE`) walked backward through the same list, and `apply_cmd_channel_cycle()` takes both ids with the
-    same refusals in the same order: an I/Q replay, Signal search (`command_allowed_during_search()`), a paused scan,
+    same refusals in the same order: an I/Q replay, Signal search (`command_refusal()`), a paused scan,
     then no tuner (neither rigctl nor `AUDIO_IN_RTL`: `No tuner to change channel: use a radio input or a rigctl peer`,
     a failed command, for both ids; it used to do nothing silently). Under `--trunk-scan` it posts RETREAT. One step per
     press; the rotation, Next and a resume carry on forward from where it lands, since a landing writes `roll = row + 1`
@@ -2764,17 +2764,45 @@ suite runs under this compiler.
   outputs"). Test: `CORE_STAGED_TEXT` (seam: `staged_text_test_support.h`).
 - Invariant (playback readiness, issue #1023; `<dsd-neo/core/vocoder.h>`): `dsd_mbe_play_files_when_ready()` is
   `dsd_mbe_play_files()` with a readiness function (`dsd_mbe_play_ready_fn`), carried to the readers as a
-  `dsd_mbe_play_gate` (`mbe_file_internal.h`, `dsd_mbe_play_gate_pass()`). The first file a reader accepts asks it once,
+  `dsd_mbe_playlist` (`mbe_file_internal.h`, `dsd_mbe_playlist_ready()`). The first file a reader accepts asks it once,
   at its commit boundary: the raw reader (`play_raw_mbe_file()`, `dsd_mbe.c`) after the first whole record and its
   Stop and error checks, the SDRTrunk reader (`dsd_sdrtrunk_json_play()`) after the read, shape check and check pass;
   both before the file becomes the run's, is announced or ends the earlier file's call. DSD_MBE_PLAY_PROCEED lets it
-  commit and the gate is cleared, so later files never ask; DSD_MBE_PLAY_STOPPED ends that file stopped (no failure)
+  commit and the function is cleared, so later files never ask; DSD_MBE_PLAY_STOPPED ends that file stopped (no failure)
   with nothing committed. A file refused, unreadable or stopped before its boundary does not ask. The engine's
   playlist passes `engine_playback_ready()`, which opens the run's outputs (Engine, "Session outputs") and answers
   STOPPED when the exit flag kept them closed or is set once they opened; `dsd_mbe_play_files()`, `playMbeFiles()` and
-  the direct SDRTrunk reader pass none and proceed. `want_static_wav` is read per raw file after the gate, so a static
+  the direct SDRTrunk reader pass none and proceed. `want_static_wav` is read per raw file after it, so a static
   WAV the readiness opened takes that file's audio. Tests: `CORE_MBE_FILE_IO` (`test_playback_readiness_*`),
   `ENGINE_OUTPUT_ACTIVATION`, `CLI_OUTPUTS_UNTOUCHED_*`.
+- Invariant (live status in playback, issue #1093; `src/core/file/mbe_playlist.c`): playback runs no frame-sync loop, so
+  both readers call `dsd_mbe_playlist_frame_played()` after each frame that plays (never a lost one), with its call
+  already in the call state. The order matters: slot 0's receive verdict is refreshed first, with a frontend or
+  without (one can attach in the pump), so neither a command's own publication nor the playlist's shows a call the receive policy withholds; then the control
+  pump runs (`opts->playfiles == 1` only; app-control allows few commands there); then the snapshots are published when
+  due, at a file's first frame and then every 50 ms, the live decoder's rate; then the pacer waits.
+  `dsd_mbe_playlist_end_file()` publishes once more after the file's last event sync, with what followed its last frame;
+  a file not in SDRTrunk's shape gets none, since it can end on a record of which nothing played.
+  A reader called with no playlist (`read_sdrtrunk_json_format()`) does none of this. The walk syncs the slot's event
+  row at the record's `frames` member when the file is in SDRTrunk's shape, whose parties all come before it, so
+  imported names are staged and the start alert sounds before the first frame; any other file is synced as before,
+  before its first member and after its last. It marks media for DMR only, the one protocol whose call with no party is
+  shown by its media. The pacer is one rule with nothing carried from frame to frame: a frame of which the sound device
+  took nothing (`dsd_audio_sink_device_frames()` did not move) sleeps its own 20 ms, and every other is paced by the
+  device's blocking writes, which can refill the buffer a silent stretch emptied. So the list runs ahead of what is heard
+  by the device's buffer alone, about 125 ms (160 ms on Android). Limits: silence that follows heard audio is
+  shorter by what the device still plays while it is waited out, up to that buffer at each such change; the first frame after a start
+  alert counts as heard, the alert having written to the same device; a device that takes frames and drops them (AAudio
+  while it reopens) lets the list skip ahead for that long; and a frame that is not heard lasts as long as the platform's
+  sleep, longer on Windows with its default timer. It runs for a sound device, its stream open or not, and for
+  a run muted on stdout or UDP; never for `-o null`, nor for a sound device in a build with the null backend. A playback's stream
+  starts with its first block (`dsd_audio_params::start_at_once`), so a file of a frame or two is not held in PulseAudio's
+  60 ms cushion behind a silent file after it. The engine drains the sound device's digital stream (`dsd_drain_digital_output()`, the only one playback writes)
+  after the final publication when the list ended on its own, never after a Stop and never another output (flushing a
+  pipe can wait for a reader that waits for the run to end). A suspended PulseAudio device plays nothing, and
+  holds neither that drain (3 s) nor the close (issue #1068, "Output device named" above). Test: `CORE_MBE_PLAYLIST`
+  (clock seam: `mbe_playlist_test_support.h`), `ENGINE_LIFECYCLE_FINALIZE`, `PLATFORM_AUDIO_PULSE_HELPERS`,
+  `PLATFORM_AUDIO_PULSE_PLAYBACK_START_AT_ONCE`.
 - Invariant (symbol capture output, issue #1023; `<dsd-neo/core/file_io.h>`, `dsd_file.c`): `openSymbolOutFile()`
   (manual: `-c` at the run's start, the menu's and API's `symcap_open`) and `open_auto_symbol_out_file()` (automatic:
   `SYMCAP_SAVE` and the hourly rotation, named `YYYYMMDD_HHMMSS_dibit_capture.bin` from the decode clock and opened
@@ -3151,8 +3179,8 @@ suite runs under this compiler.
   `playMbeFiles()`), through the test seam `dsd_sdrtrunk_test_set_shape_poll_hook()` in
   `src/core/file/sdrtrunk_test_support.h`). A STANDARD file is recorded and exported as its policies allow, a Stop
   part-way included: its call is complete before any audio, and the policy does not change while a file is read (the
-  decoder thread is in the reader and drains no commands), so the row's own record and stream verdicts judge all its
-  audio. Any other file (NONSTANDARD) plays, makes its history rows, and writes the static WAV and MBE captures, but
+  commands the reader takes between frames, issue #1093, are app-control's playback list, which holds no policy, key,
+  mode, input or recording command), so the row's own record and stream verdicts judge all its audio. Any other file (NONSTANDARD) plays, makes its history rows, and writes the static WAV and MBE captures, but
   `s_sdrtrunk_per_call_off` keeps every frame out of the per-call segment (`run_decode_audio_output_path()`, one compare
   a frame), so the segment stays empty and its close discards it as any empty one: nothing is marked, so nothing can
   reach the next file's recording (`CORE_WAV_JOURNAL` `test_playback_empty_file_leaves_the_next_recording`). One line a
@@ -3869,9 +3897,9 @@ suite runs under this compiler.
   `<dsd-neo/app_control/recording_view.h>` is the frontends' view
   (`dsd_app_recording_view_get()`, any thread, readable after the session stops): mode, open slot files, the counts and
   last error kind, and the last recording command's state. The queue counts recording commands as it admits them and as
-  they leave it (applied, failed, refused while Signal search runs, dropped), a config apply among them when it carries
-  [recording] (`recording_command_id()`; the queue reports through `src/app_control/recording_view_internal.h`:
-  `dsd_app_recording_command_submitted()`/`_resolved()`, and `dsd_app_recording_view_publish()`), whose outcome is its
+  they leave it (applied, failed, refused while Signal search or MBE playback runs, dropped), a config apply among them
+  when it carries [recording] (`recording_command_id()`; the queue reports through
+  `src/app_control/recording_view_internal.h`: `dsd_app_recording_command_submitted()`/`_resolved()`, and `dsd_app_recording_view_publish()`), whose outcome is its
   recording transition's, whatever else in the config failed or needs a restart;
   `dsd_app_telemetry_publish_opts_snapshot()` publishes the view with each options snapshot, so a command reads PENDING
   until a view built after it shows its outcome with the mode it left (a dropped one shows at once). `unknown_only` is
@@ -8846,6 +8874,18 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     radio list's import and clear (`DSD_APP_CMD_IMPORT_SRC_LIST`, `_CLEAR`) are on that list: its policy rows judge
     calls too. Every other radio-list install is pre-start (engine start, `--src-csv`); a config apply only sets the
     path. Tests: `ENGINE_P25_POLICY_STORE_GUARD` (`test_radio_list_reload_during_playout`, TSan preset).
+  - Commands refused before their handler (`command_refusal()` in `app_command_queue.c`): while Signal search runs,
+    every receiver command; while MBE files play (`dsd_opts::playfiles`, issue #1093), every command not in
+    `k_playback_command_ids`, so a new command is refused until it is listed. The file reader keeps a record's
+    protocol, keys and call across its frames, and the commands run between two of them: list only a command that
+    changes none of these, and opens no input or receiver. Mute is refused too while the output is null. A listed
+    command runs its handler alone (`apply_cmd_unscoped()`), without the receiver follow-ups of `apply_cmd_scoped()`,
+    one of which changes the mode for an input playback never reads. Both refusals go through `ui_cmd_refuse()`, which
+    answers every retained result: scan list `SEARCH` or `UNAVAILABLE`, DMR channel `SEARCH` or `UNAVAILABLE`,
+    recording `REFUSED`, a tagged squelch as refused, decryption `DSD_APP_KEY_UNAVAILABLE`, an export failed with
+    `tuning_moved` set (it never ran); a loaded config keeps its ticket unsettled, so the exit autosave stays held. A
+    new command with a retained result needs its answer there. Tests: `APP_COMMAND_QUEUE` (`test_playback_*`, one of
+    which walks every command id).
   - Talkgroup row tokens (issue #773): `TG_LISTEN_SET`, `TG_ROW_SET` and `TG_ROW_REMOVE` payloads carry `table_index`,
     `kind` (`DSD_APP_TG_ROW_EXACT`/`_RANGE`/`_PATTERN`, pinned to `dsd_tg_policy_row_kind` by a `_Static_assert` in
     `app_command_queue.c`) and `pattern` (`DSD_ID_PATTERN_TEXT_MAX`, which is why `commands.h` includes
@@ -9742,6 +9782,24 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   a list, refusals, malformed and overlong payloads, queued edits judged apart, the mode alone keeping the list a queued
   edit or config set, a shadowed edit under an nfm row and its save, a P25 row's live acquisition kept, the warning),
   `UI_QT_CONTROLLER` (through the Qt bridge).
+- The radio input a frontend shows (issue #1093): `include/dsd-neo/app_control/input_view.h` and
+  `src/app_control/input_view.c`.
+  `dsd_app_input_is_radio()`, `dsd_app_input_is_iq_replay()`, `dsd_app_input_radio_can_tune()` and
+  `dsd_app_input_tuned_freq_hz()` are the `dsd_opts_*` predicates of `core/opts.h`, except that all of them read none
+  while the session plays MBE files (`dsd_app_input_plays_files()`): `-r` reads no receiver, but the input the command
+  line or the config named stays in `dsd_opts` for a save to write back. The frontend metrics, the notification record
+  (and so the API's status), the input level view, the analog width view (a rigctl peer's passband included) and Qt's
+  `MetricsModel` ask these; code that decodes, opens an input, refuses a command or saves settings keeps asking the
+  `dsd_opts_*` ones. Scans and trunking follow: `dsd_app_input_trunking()` is `trunk_enable`, off during playback; the
+  scan state view reports no scan then, so the list view, the entry eligibility, the API's `scan` and Qt's rotation,
+  hold and `tunerControlled` do too, and the scan timing, row and avoid views (`-T`'s leftover `-Y` list included) and
+  the received-tone view ask `dsd_app_input_plays_files()` themselves. Qt offers no audio squelch
+  (`squelchAudioInput`) and no "Follow this system" (`trunkableSync`) for a file. `dsd_app_shown_sync_update()` is the
+  one rule for the sync a display shows: held `DSD_APP_SYNC_HOLD_S` of real time over a live input's gaps, the reader's
+  `dsd_state::synctype` at once during playback, so a raw file does not carry the protocol of the recording before it.
+  `MetricsModel` and the notification record (which takes the playback flag from its options half, published first) use
+  it. Tests: `APP_SCAN_STATE_VIEW`, `APP_CONTROL_SCAN_{LIST,ROW,TIMING,AVOID}_VIEW`, `APP_CONTROL_RX_TONE_VIEW`,
+  `APP_CONTROL_ANALOG_WIDTH_VIEW`, `APP_CONTROL_NOTIFICATION_STATUS`, `API_FEED`, `UI_QT_METRICS_MODEL`.
 - Shared display decisions, so no frontend has to restate one: `include/dsd-neo/app_control/call_view.h` and
   `src/app_control/call_view.c` fold the canonical call state into a per-slot line (`dsd_app_slot_call`): the
   headline `name`, the target as decoded (`tg_text`, empty -- never `0` -- when no target decoded) and its own label
@@ -9750,7 +9808,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   decoded; `src_id`, `src_label` alone), the call `kind`, `protocol_label` (the protocol's display name from
   `dsd_synctype_to_string()`, with its frame-type and family names spelled as the protocol: `X2-TDMA`, `ProVoice`,
   `EDACS`, `D-STAR`, `M17`; empty for analog and the generic digital sync), crypto and service
-  metadata, with the 3 s ended hold. An analog call no service or channel names is named by its `analog_mode`
+  metadata, with the 3 s ended hold. A call the receive policy withholds (rejected, or still being checked;
+  `dsd_app_call_withheld()`) reads idle; a frontend that reads a canonical snapshot itself asks the same helper before
+  it shows any of it (Qt's `decryptionSlots` and `observedDecryption()`, issue #1093). An analog call no service or channel names is named by its `analog_mode`
   (`NFM`, `AM`, or `Analog` when unknown on audio input; issue #667), every analog call alike. An epoch with no
   identity reads idle, except on the
   protocols whose identity-less voice is a real transmission: X2-TDMA, ProVoice, analog, and TETRA, which publishes a
@@ -9832,8 +9892,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `svc_rtl_set_sql_setting()`) sets a whole setting on the configured default as `RTL_SET_SQL_DB` sets a level (it
   coalesces only with a queued request of the same mode, so an AUTO request's margin and a LEVEL one's level both land;
   a nonzero `request_id` is written to `dsd_state::squelch_request_answered`, and whether the handler applied or refused
-  it to `dsd_state::squelch_request_applied`, once the handler has run, or as refused when Signal search refuses the
-  request before its handler (`ui_cmd_answer_refused_squelch_request()`): the state snapshot carries both with the scan
+  it to `dsd_state::squelch_request_applied`, once the handler has run, or as refused when Signal search or MBE playback
+  refuses the request before its handler (`ui_cmd_answer_refused_squelch_request()`): the state snapshot carries both with the scan
   scope's configured squelch, so a frontend confirms an edit of any scope from one publication -- Qt
   `configuredSquelchRequestAnswered`/`configuredSquelchRequestApplied`, issue #899),
   and a scan row edit carries `squelch_mode`/`squelch_margin_db` (AUTO on an nfm or am row only; a level edit without a
@@ -10218,8 +10278,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
 - Android notification record: `include/dsd-neo/app_control/notification_status.h` and
   `src/app_control/notification_status.c`. The snapshot publishers (`ui_snapshot.c`, `ui_opts_snapshot.c`) feed it
   through `dsd_app_notification_publish_state()`/`_publish_opts()`, which stay dormant until a reader has called
-  `dsd_app_notification_get()` once. The struct's `tunable` (issue #743, `dsd_opts_radio_can_tune()`: 0 on an I/Q
-  replay or stream and on audio input; only `radio_input` set with `tunable` clear means the tuner commands are
+  `dsd_app_notification_get()` once. The struct's `tunable` (issue #743, `dsd_app_input_radio_can_tune()`: 0 on an I/Q
+  replay or stream, on audio input and while MBE files play; only `radio_input` set with `tunable` clear means the tuner commands are
   refused, since audio input still tunes a rigctl peer) reaches the API's status JSON (`api_feed.c`, `docs/api.md`)
   only: the `v4` record below does not carry it, and `DecoderStatus.kt` is unchanged (`APP_CONTROL_NOTIFICATION_STATUS`
   pins the header, `API_FEED` the JSON). `dsd_app_notification_encode()` writes one tab-separated record, version `v4`,
@@ -10295,8 +10355,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     #575), and the fingerprint covers the same fields, so a row that learns one in place is sent again. Event rows and
     `call` slots carry `analog_mode` (`nfm`/`am`/`unknown` on an analog call, `""` on any other; issue #667), the
     row's in its fingerprint; the slot's is read off the call snapshot, as `frequency_hz` is. While an authenticated
-    client is connected it also encodes the call/status/system/metrics/quality records every 250 ms (cached for
-    `get`), sampling the decode clock once per update for the call, status, system and quality records (issue #1036:
+    client is connected it also encodes the call/status/system/metrics/quality records every 250 ms, and once per
+    session inside that interval (`feed_end_due()`, issue #1093: the first publish with the exit flag set and no call
+    open on either slot, which carries the ENDED state of the calls the stop closed; every other publish of a shutdown
+    keeps the interval) (cached for `get`), sampling the decode clock once per update for the call, status, system and quality records (issue #1036:
     the clock is read with the copy of the notification record under its lock, `dsd_app_notification_get_sampled()`,
     and the call and quality records are built from the live state at that reading, so neither a freshness boundary
     crossed while the update is built nor another reader expiring the record meanwhile can split them; status is still the notification publisher's last publish
@@ -10365,7 +10427,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   is told `busy` and lingers (bounded, without blocking the accept thread) so the reply is not lost to a reset
 - Tests: `API_JSON`, `API_COMMANDS`, `API_COMMAND_PAYLOADS`, `API_SERVER`, `API_FEED` (`tests/api/`). `API_FEED`
   builds `api_feed.c` with `DSD_NEO_TEST_HOOKS` against stand-ins for the server: one hook parks a scan avoid page
-  reader after it pinned the list (a deterministic swap under a reader), another fails the feed's block allocation
+  reader after it pinned the list (a deterministic swap under a reader), another fails the feed's block allocation,
+  a third runs the update interval on the test's clock
 - Build files: `src/api/CMakeLists.txt`
 
 ## DSP
@@ -11744,7 +11807,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   the low-pass, and the read records whether any sample was heard (`m17_encoder_input::squelch_heard`). A stream's end
   (`m17_str_end_stream()`, and the packet encoder's) drains a local output after the EOT marker, before its dead air,
   and `m17_str_finalize()` drains again at shutdown, whatever ended the last stream: an asynchronous output drops its
-  oldest samples when full, and the engine closes it without a drain. A stream that ends while keyed (a shutdown, or a
+  oldest samples when full, and the engine closes it without a drain. The packet encoder publishes telemetry after each
+  frame it sends (`m17_pkt_send_data_frame()`), the last one ahead of those drains, as the stream encoder does at each
+  iteration's tail (issue #1093). A stream that ends while keyed (a shutdown, or a
   manual unkey while VOX hears a carrier) resets as the idle path's end does, so the next key-up sends a new LSF; a
   monitored stream (`-8`) ends its call there, so the next one begins its own. The analog_voice and analog_audio sources
   keep IEEE semantics under fast-math, which would fold away their non-finite-sample guards. The published
@@ -21483,6 +21548,14 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     folder row only once the run made or found the `-d` folder (`mbe_out_dir_ready`), never from the paths alone
     (issue #1023). Tests: `UI_ROW` (real `newterm`), `UI_NCURSES_PRINTER_HELPERS` (+ `_RADIO`),
     `UI_DSP_DISPLAY_RENDER`.
+  - File playback (`-r`, issue #1093): the options keep the configured input in `audio_in_type`, so whatever describes
+    the input asks `dsd_opts::playfiles` first. The printer (`ui_plays_mbe_files()`) draws `| MBE File Input: NAME`
+    (`mbe_in_file` without its folders, `[Waiting]` before a file plays) in place of every input row, and leaves out the
+    Visual Aids, tuner state, channel power, trunking toggles, scan rows and, for P25, the hand-set seed and the Phase 2
+    parameter status. `ui_update_playback_sync()` makes the `ncurses_last_synctype` latch follow `dsd_state::synctype`
+    there, `NONE` included, so a raw `.amb`/`.imb` file does not keep the header of the recording before it. In the menu,
+    `lbl_current_input()` reads `Source: MBE file NAME`, and the frequency, squelch, channel width, RTL-SDR and Airspy
+    rows are hidden; `=` says why. Tests: `UI_NCURSES_PRINTER_HELPERS{,_RADIO}`, `UI_MENU_LABELS`, `UI_MENU_ACTIONS`.
   - Ctrl+Z / `fg` belongs to the UI thread (`ui_async.c`): ncurses' SIGTSTP handler calls `endwin()`, stops, and at the
     resume calls `doupdate()`, and every `doupdate()` sets SIGTSTP to `SIG_IGN` for its length and then restores the
     action it saved in one static. The kernel hands the signal to any thread that does not block it, so a handler run
@@ -24588,13 +24661,13 @@ Qt Quick frontend (`src/ui/qt`):
       a NAC or frequency scope, a frequency scope's frequency known, EDACS parts 0 or `0x10000 |` the number), and a
       stored `proto` that is no whole number loads as not known. Tests: `UI_QT_CALL_HISTORY_MODEL`,
       `UI_QT_CALL_HISTORY_MERGE`, `UI_QT_CALL_HISTORY_TAP`.
-  - Replay: `MetricsModel::replayInput` (`controlChanged`, beside `tunerControlled`) is `dsd_opts_input_is_iq_replay()`
-    on the snapshot `radioInput` reads, the predicate app-control refuses tunes on. The Spectrum screen is view-only
+  - Replay: `MetricsModel::replayInput` (`controlChanged`, beside `tunerControlled`) is `dsd_app_input_is_iq_replay()`
+    (`dsd_opts_input_is_iq_replay()`, off while MBE files play) on the snapshot `radioInput` reads, the predicate app-control refuses tunes on. The Spectrum screen is view-only
     while it holds, whatever the session's intent, so `tuneTo()`, the tap, the rail, stepping and "Go to" do nothing.
     It hides "Explore from here", closes that button's confirm and an open "Go to" sheet when a replay begins, and
     shows "An I/Q replay cannot retune: it plays the tuning it recorded." in the button's place, the refusal's own
     words.
-  - I/Q stream (issue #743): `MetricsModel::tunable` (same group) is `dsd_opts_radio_can_tune()` on that snapshot.
+  - I/Q stream (issue #743): `MetricsModel::tunable` (same group) is `dsd_app_input_radio_can_tune()` on that snapshot.
     Spectrum's `fixedInput` (`replayInput`, or `radioInput && !tunable`) makes it view-only as a replay does, with the
     stream's reason, "An I/Q stream cannot retune: change the channel in the sending program." (`fixedReason`), and no
     Resume scan or Go to. `RadioSheet` hides its gain, PPM and Airspy rows on a fixed input and says why in their place
@@ -24786,9 +24859,9 @@ Qt Quick frontend (`src/ui/qt`):
   `dmr_decoding` says the session no longer decodes DMR (`noFreqCount` is `dsd_app_dmr_t3_view_missing_shown()`, which
   the terminal's Channels panel reads too). `CommandBridge::setDmrChannel()` sends `DSD_APP_CMD_DMR_CHANNEL_SET`
   against the row as read, capturing the saved system (result keys `dmrChannelResultKey()`, `OTHER_SYSTEM` as
-  `other-system`, `NO_DMR` as `no-dmr`); `pollDmrChannelResults()` (each tick, `UiController::pollCommandResults()`, and
-  at `QCoreApplication::aboutToQuit`, so an edit applied just before Android's activity teardown exits the loop is kept
-  while the bridge and the saved systems are still alive) reads the retained results and, for an OK edit, keeps it on
+  `other-system`, `NO_DMR` as `no-dmr`, `UNAVAILABLE` as `unavailable`); `pollDmrChannelResults()` (each tick,
+  `UiController::pollCommandResults()`, and at `QCoreApplication::aboutToQuit`, so an edit applied just before Android's
+  activity teardown exits the loop is kept while the bridge and the saved systems are still alive) reads the retained results and, for an OK edit, keeps it on
   that system with `SavedSystemsModel::applyDmrChannelEdit()` (persisted first; never the channel map file or the
   RadioReference provenance) before `dmrChannelResultReceived()`; `saveDmrChannelEdit()` runs that save again for a
   captured uid. On Android, an edit still queued when the app quits is applied by the service but not saved to the
@@ -26733,7 +26806,8 @@ Qt Quick frontend (`src/ui/qt`):
     show while it is off. `observedDecryption()` is kept per viewed owner: a call's encryption goes to the owner it was
     first seen active under (`cryptoOwnerOf()`, per slot by the ring and call epoch), an ended call keeps that owner (a
     release to manual tuning ends the calls but keeps their snapshots), and an ended call never seen active is
-    recorded nowhere. Per owner and talkgroup it keeps the newest call (issue #995): the same call refreshes it, another
+    recorded nowhere. Nor is one the receive policy withholds (`dsd_app_call_withheld()`); admitted later, it is still
+    the owner's it was first active under. Per owner and talkgroup it keeps the newest call (issue #995): the same call refreshes it, another
     replaces it when it started later (on one instant: the newer epoch of the same ring and slot, else the active one,
     else the lower slot), so an older call on the other slot never takes it back; a call whose encryption is UNKNOWN
     is kept too and the sheet shows no line for it. Its `algorithm`/`keyId`/`protocol`/`materialKind` come from

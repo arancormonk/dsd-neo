@@ -496,6 +496,7 @@ replay_records(const char* cookie, const unsigned char* records, size_t len, int
     DSD_MEMSET(&g_opts, 0, sizeof(g_opts));
     pass_through_voice_chain(&g_opts);
     g_opts.floating_point = 1;
+    g_opts.audio_out_type = 9; /* -o null: what is decoded is checked, not when */
     init_vocoder_state(&g_state, &g_storage);
     g_state.optind = 1;
     DSD_MEMSET(replayed, 0, sizeof(*replayed));

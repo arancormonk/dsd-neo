@@ -321,10 +321,13 @@ static int g_config_recording_applied;
 
 /* What a command with a retained result did, handed back along apply_cmd() for the drain to publish: scan_list for a
    DSD_APP_CMD_SCAN_LIST_SET (dsd_app_scan_list_set_code), dmr_channel for a DSD_APP_CMD_DMR_CHANNEL_SET
-   (dsd_app_dmr_channel_set_code). Other commands leave both as apply_cmd() set them. */
+   (dsd_app_dmr_channel_set_code). Other commands leave both as apply_cmd() set them. refused is 1 for a command
+   refused before its handler ran (ui_cmd_refuse()): a decryption request is then answered unavailable, and an export as
+   one that never ran. */
 typedef struct {
     int32_t scan_list;
     int32_t dmr_channel;
+    int32_t refused;
 } ui_cmd_result_codes;
 
 void
@@ -13482,32 +13485,92 @@ command_touches_wav_outputs(const struct dsd_app_command* c) {
                || c->id == DSD_APP_CMD_WAV_STATIC_OPEN || c->id == DSD_APP_CMD_WAV_RAW_OPEN);
 }
 
+/* Why a command is refused before its handler runs. */
+typedef enum {
+    UI_CMD_REFUSAL_NONE = 0,
+    UI_CMD_REFUSAL_SEARCH,   /* Signal search owns the receiver */
+    UI_CMD_REFUSAL_PLAYBACK, /* MBE files play (-r) */
+} ui_cmd_refusal;
+
 static int
-command_allowed_during_search(dsd_state* state, const struct dsd_app_command* c) {
-    if (dsd_engine_signal_search_active(state)) {
-        switch (c->id) {
-            case DSD_APP_CMD_SIGNAL_SEARCH_START:
-            case DSD_APP_CMD_SIGNAL_SEARCH_CONTROL:
-            case DSD_APP_CMD_QUIT:
-            case DSD_APP_CMD_TOGGLE_MUTE:
-            case DSD_APP_CMD_GAIN_SET:
-            case DSD_APP_CMD_GAIN_DELTA:
-            case DSD_APP_CMD_AGAIN_SET:
-            case DSD_APP_CMD_AGAIN_DELTA:
-            case DSD_APP_CMD_UI_MSG_CLEAR:
-            case DSD_APP_CMD_RUNTIME_CONFIG_APPLY:
-            /* Names the file the session autosaves to, no receiver setting: a Save as made during a search lands, and
-               releases the loads it wrote over (issue #1024). */
-            case DSD_APP_CMD_CONFIG_METADATA_SET: break;
-            default: ui_set_toast(state, 4, "Stop Signal search before changing receiver settings"); return 0;
-        }
+command_allowed_during_search(const struct dsd_app_command* c) {
+    switch (c->id) {
+        case DSD_APP_CMD_SIGNAL_SEARCH_START:
+        case DSD_APP_CMD_SIGNAL_SEARCH_CONTROL:
+        case DSD_APP_CMD_QUIT:
+        case DSD_APP_CMD_TOGGLE_MUTE:
+        case DSD_APP_CMD_GAIN_SET:
+        case DSD_APP_CMD_GAIN_DELTA:
+        case DSD_APP_CMD_AGAIN_SET:
+        case DSD_APP_CMD_AGAIN_DELTA:
+        case DSD_APP_CMD_UI_MSG_CLEAR:
+        case DSD_APP_CMD_RUNTIME_CONFIG_APPLY:
+        /* Names the file the session autosaves to, no receiver setting: a Save as made during a search lands, and
+           releases the loads it wrote over (issue #1024). */
+        case DSD_APP_CMD_CONFIG_METADATA_SET: return 1;
+        default: return 0;
     }
-    return 1;
 }
 
-/* A tagged squelch request refused before its handler runs (command_allowed_during_search()) is answered as refused,
-   as one its handler refuses is (ui_cmd_handle_rtl_set_sql_setting()), so the sender settles it from the state
-   snapshot instead of waiting on a request it cannot tell from one still queued (issue #899). */
+/* The commands taken while MBE files play (-r). The file reader keeps a record's protocol, keys and call across its
+   frames and the commands run between two of them, so only those that change none of these, and open no input or
+   receiver, are listed; any other is refused, a new one too until it is added here. */
+static const int k_playback_command_ids[] = {
+    DSD_APP_CMD_QUIT,
+    DSD_APP_CMD_TOGGLE_MUTE,
+    DSD_APP_CMD_GAIN_SET,
+    DSD_APP_CMD_GAIN_DELTA,
+    DSD_APP_CMD_AGAIN_SET,
+    DSD_APP_CMD_AGAIN_DELTA,
+    DSD_APP_CMD_UI_MSG_CLEAR,
+    DSD_APP_CMD_CONFIG_METADATA_SET,
+    DSD_APP_CMD_RUNTIME_CONFIG_APPLY,
+    DSD_APP_CMD_TOGGLE_COMPACT,
+    DSD_APP_CMD_PAYLOAD_TOGGLE,
+    DSD_APP_CMD_HISTORY_CYCLE,
+    DSD_APP_CMD_EH_NEXT,
+    DSD_APP_CMD_EH_PREV,
+    DSD_APP_CMD_EH_TOGGLE_SLOT,
+    DSD_APP_CMD_UI_SHOW_DSP_PANEL_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_P25_METRICS_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_P25_AFFIL_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_P25_NEIGHBORS_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_P25_IDEN_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_P25_CCC_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_CHANNELS_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_P25_CALLSIGN_TOGGLE,
+    DSD_APP_CMD_UI_SHOW_UNIT_ACTIVITY_TOGGLE,
+};
+
+static int
+command_allowed_during_playback(const dsd_opts* opts, const struct dsd_app_command* c) {
+    /* The null output (audio_out_type 9) plays nothing: an unmute would only say "Output: On". */
+    if (c->id == DSD_APP_CMD_TOGGLE_MUTE && opts->audio_out_type == 9) {
+        return 0;
+    }
+    return ui_cmd_id_in_list(c->id, k_playback_command_ids,
+                             sizeof k_playback_command_ids / sizeof k_playback_command_ids[0]);
+}
+
+static int
+command_during_playback(const dsd_opts* opts) {
+    return opts && opts->playfiles == 1;
+}
+
+static ui_cmd_refusal
+command_refusal(const dsd_opts* opts, const dsd_state* state, const struct dsd_app_command* c) {
+    if (dsd_engine_signal_search_active(state) && !command_allowed_during_search(c)) {
+        return UI_CMD_REFUSAL_SEARCH;
+    }
+    if (command_during_playback(opts) && !command_allowed_during_playback(opts, c)) {
+        return UI_CMD_REFUSAL_PLAYBACK;
+    }
+    return UI_CMD_REFUSAL_NONE;
+}
+
+/* A tagged squelch request refused before its handler runs (command_refusal()) is answered as refused, as one its
+   handler refuses is (ui_cmd_handle_rtl_set_sql_setting()), so the sender settles it from the state snapshot instead of
+   waiting on a request it cannot tell from one still queued (issue #899). */
 static void
 ui_cmd_answer_refused_squelch_request(dsd_state* state, const struct dsd_app_command* c) {
     dsd_app_squelch_setting_payload payload;
@@ -13519,6 +13582,22 @@ ui_cmd_answer_refused_squelch_request(dsd_state* state, const struct dsd_app_com
         state->squelch_request_answered = payload.request_id;
         state->squelch_request_applied = 0U;
     }
+}
+
+/* Refuse @p c before anything of it applies: the toast, and what every command with a retained result answers. A
+   decryption request and an export are answered by the drain, which publishes theirs (ui_cmd_result_codes::refused). A
+   loaded config keeps its ticket unsettled, so the exit autosave stays held (cfg_finish_config_command()). */
+static int
+ui_cmd_refuse(dsd_state* state, const struct dsd_app_command* c, ui_cmd_refusal why, ui_cmd_result_codes* codes) {
+    const int search = why == UI_CMD_REFUSAL_SEARCH;
+    ui_set_toast(state, 4, "%s",
+                 search ? "Stop Signal search before changing receiver settings" : "Not available while files play");
+    codes->scan_list = search ? DSD_APP_SCAN_LIST_SET_SEARCH : DSD_APP_SCAN_LIST_SET_UNAVAILABLE;
+    codes->dmr_channel = search ? DSD_APP_DMR_CHANNEL_SET_SEARCH : DSD_APP_DMR_CHANNEL_SET_UNAVAILABLE;
+    codes->refused = 1;
+    dsd_app_recording_command_resolved(recording_command_id(c), DSD_APP_RECORDING_COMMAND_REFUSED);
+    ui_cmd_answer_refused_squelch_request(state, c);
+    return UI_CMD_APPLY_FAILED;
 }
 
 /* How an applied command left the queue, for the recording view (issue #708). A config apply's is its recording's: the
@@ -13599,18 +13678,22 @@ config_refused_over_running_radio(const dsd_opts* opts, dsd_state* state, const 
 }
 
 /* @p codes receives what a DSD_APP_CMD_SCAN_LIST_SET (issue #697) or DSD_APP_CMD_DMR_CHANNEL_SET (discussion #900) did,
-   for its retained result: SEARCH when Signal search refuses it, the handler's answer once it ran, INVALID for anything
-   that stops it before then. */
+   for its retained result: SEARCH when Signal search refuses it, UNAVAILABLE when MBE playback does, the handler's
+   answer once it ran, INVALID for anything that stops it before then. */
 static int
 apply_cmd(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, ui_cmd_result_codes* codes) {
     codes->scan_list = DSD_APP_SCAN_LIST_SET_INVALID;
     codes->dmr_channel = DSD_APP_DMR_CHANNEL_SET_INVALID;
-    if (!command_allowed_during_search(state, c)) {
-        codes->scan_list = DSD_APP_SCAN_LIST_SET_SEARCH;
-        codes->dmr_channel = DSD_APP_DMR_CHANNEL_SET_SEARCH;
-        dsd_app_recording_command_resolved(recording_command_id(c), DSD_APP_RECORDING_COMMAND_REFUSED);
-        ui_cmd_answer_refused_squelch_request(state, c);
-        return UI_CMD_APPLY_FAILED;
+    codes->refused = 0;
+    const ui_cmd_refusal refusal = command_refusal(opts, state, c);
+    if (refusal != UI_CMD_REFUSAL_NONE) {
+        return ui_cmd_refuse(state, c, refusal, codes);
+    }
+    if (command_during_playback(opts)) {
+        /* The handler alone. No listed command records, moves the receiver or edits a scan row's settings, and what
+           follows a command below may change the mode for an input that playback never reads
+           (apply_cmd_fall_back_from_am_on_pcm()). */
+        return apply_cmd_unscoped(opts, state, c, codes);
     }
     if (config_refused_over_running_radio(opts, state, c)) {
         /* Resolved here, not through recording_command_outcome(): its config answer is the [recording] result this
@@ -14238,6 +14321,19 @@ ui_cmd_drop_invalid(const dsd_opts* opts, dsd_state* state, struct dsd_app_comma
     DSD_SECURE_ZERO(cmd, sizeof *cmd);
 }
 
+/* Controls can change visits or hold state inside a long input wait: refresh the -Y gate and its publication before
+   exposing the command. While MBE files play no scan runs, so there is no visit to time or show. */
+static void
+ui_tick_scan_after_command(const dsd_opts* opts, dsd_state* state) {
+    if (!opts || !state || opts->scanner_mode != 1 || opts->trunk_scan_enabled == 1 || command_during_playback(opts)) {
+        return;
+    }
+    const double now_m = dsd_decode_now_mono_s();
+    dsd_scan_voice_gate_tick(opts, state, 0, now_m);
+    dsd_engine_scan_visit_tick(opts, state, now_m);
+    dsd_engine_scan_y_timing_tick(opts, state, now_m, dsd_decode_now_realtime_s());
+}
+
 int
 dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
     int n_applied = 0;
@@ -14282,7 +14378,7 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
             n_applied++;
             continue;
         }
-        ui_cmd_result_codes codes = {DSD_APP_SCAN_LIST_SET_INVALID, DSD_APP_DMR_CHANNEL_SET_INVALID};
+        ui_cmd_result_codes codes = {DSD_APP_SCAN_LIST_SET_INVALID, DSD_APP_DMR_CHANNEL_SET_INVALID, 0};
         const uint32_t msg_seq_before = cfg_begin_config_command(state);
         /* The receiver hears the gate the command leaves once it has run, whole (issue #899). */
         dsd_engine_receiver_gate_hold(1);
@@ -14296,21 +14392,14 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
 #ifdef DSD_NEO_TEST_HOOKS
         g_test_last_result = result;
 #endif
-        tg_export_publish_result(&cmd, result, state);
-        dsd_app_publish_decryption_result(&cmd, result);
+        tg_export_publish_result(&cmd, result, codes.refused ? NULL : state);
+        dsd_app_publish_decryption_result(&cmd, codes.refused ? DSD_APP_KEY_UNAVAILABLE : result);
         dsd_app_scan_list_publish_result(&cmd, codes.scan_list, state);
         dsd_app_dmr_channel_publish_result(&cmd, codes.dmr_channel, state);
         DSD_SECURE_ZERO(&cmd, sizeof cmd);
         // After applying a command, publish updated snapshots so the UI can
         // render consistent opts/state without racing live structures.
-        if (opts && state && opts->scanner_mode == 1 && opts->trunk_scan_enabled != 1) {
-            const double now_m = dsd_decode_now_mono_s();
-            // Controls can change visits or hold state inside a long input wait.
-            // Refresh the gate and its publication before exposing that command.
-            dsd_scan_voice_gate_tick(opts, state, 0, now_m);
-            dsd_engine_scan_visit_tick(opts, state, now_m);
-            dsd_engine_scan_y_timing_tick(opts, state, now_m, dsd_decode_now_realtime_s());
-        }
+        ui_tick_scan_after_command(opts, state);
         dsd_telemetry_publish_opts_snapshot(opts);
         if (state) {
             dsd_telemetry_publish_snapshot(state);

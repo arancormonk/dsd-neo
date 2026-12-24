@@ -19,7 +19,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/** Command identifiers used by the async UI command queue. */
+/** Command identifiers used by the async UI command queue. While MBE files play (-r) the decoder takes only quit, mute,
+ * the output gains, the status line's clear, the autosave's file, the runtime config and the display toggles, and
+ * refuses every other command, a new one included (k_playback_command_ids, app_command_queue.c). */
 enum dsd_app_command_id {
     DSD_APP_CMD_TOGGLE_MUTE = 1,
     DSD_APP_CMD_TOGGLE_COMPACT = 2,
@@ -412,10 +414,10 @@ enum dsd_app_command_id {
 
 /* DSD_APP_CMD_RTL_SET_SQL_SETTING: mode is dsd_squelch_mode (core/power.h); level the LEVEL threshold in mean-power
    units (0 = off), margin_db the AUTO margin or the NOISE quieting in whole dB (3..30). request_id, when nonzero, is
-   the sender's tag for this request: once the decoder has handled it, or refused it unhandled while Signal search runs,
-   dsd_state's squelch_request_answered holds it and squelch_request_applied says whether it was applied (1) or refused
-   (0), so a state snapshot that shows the tag was taken after the request and tells its outcome (issue #899). 0 tags
-   nothing and leaves both fields as they were. */
+   the sender's tag for this request: once the decoder has handled it, or refused it unhandled while Signal search runs
+   or MBE files play, dsd_state's squelch_request_answered holds it and squelch_request_applied says whether it was
+   applied (1) or refused (0), so a state snapshot that shows the tag was taken after the request and tells its outcome
+   (issue #899). 0 tags nothing and leaves both fields as they were. */
 typedef struct {
     int32_t mode;
     int32_t margin_db;
@@ -766,7 +768,7 @@ typedef enum {
     DSD_APP_SCAN_LIST_SET_UNCHANGED = 1,     /**< It already was (every list, for DSD_APP_SCAN_LIST_ALL) */
     DSD_APP_SCAN_LIST_SET_REFUSED_LAST = -1, /**< Switching it off would leave nothing to scan */
     DSD_APP_SCAN_LIST_SET_BUSY = -2,         /**< The coordinator was busy; try again */
-    DSD_APP_SCAN_LIST_SET_UNAVAILABLE = -3,  /**< No trunk scan runs */
+    DSD_APP_SCAN_LIST_SET_UNAVAILABLE = -3,  /**< No trunk scan runs (while MBE files play, none does) */
     DSD_APP_SCAN_LIST_SET_PAUSED = -4,       /**< The scan is paused: resume it first */
     DSD_APP_SCAN_LIST_SET_STALE = -5,        /**< The session is not this scan's, or it has no such list */
     DSD_APP_SCAN_LIST_SET_INVALID = -6,      /**< The decoder could not take the payload */
@@ -831,6 +833,7 @@ typedef enum {
     /** The session no longer decodes DMR (dsd_opts::frame_dmr off after a mode change; the view's dmr_decoding 0): no
         Tier III lookup reads the user's channels, so no edit applies */
     DSD_APP_DMR_CHANNEL_SET_NO_DMR = 8,
+    DSD_APP_DMR_CHANNEL_SET_UNAVAILABLE = 9, /**< MBE files play (-r): no receiver runs, so no edit applies */
 } dsd_app_dmr_channel_set_code;
 
 /** The retained outcome of one DSD_APP_CMD_DMR_CHANNEL_SET: the request as submitted and what it did. @c sequence is

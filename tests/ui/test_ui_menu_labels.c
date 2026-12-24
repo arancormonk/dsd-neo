@@ -34,6 +34,7 @@
 #include <math.h>
 #include <sndfile.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../test_support/scan_mode_label_stubs.h"
@@ -196,6 +197,73 @@ reset_fixture(dsd_opts* opts, dsd_state* state, UiCtx* ctx) {
     dsd_test_scan_labels_frame(opts, state);
     ctx->opts = opts;
     ctx->state = state;
+}
+
+/* Issue #1093: while -r plays files the Input menu names the playback, whatever input is configured, and offers nothing
+   that tunes, squelches or sets up that input. */
+static int
+test_mbe_playback_rows(void) {
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    if (opts == NULL || state == NULL) {
+        free(state);
+        free(opts);
+        return 1;
+    }
+    UiCtx ctx;
+    char b[160];
+    reset_fixture(opts, state, &ctx);
+    g_unicode_wanted = 0;
+
+    static const struct {
+        int type;
+        const char* dev;
+    } k_inputs[] = {
+        {AUDIO_IN_PULSE, "pulse"},   {AUDIO_IN_TCP, "tcp"}, {AUDIO_IN_UDP, "udp"},
+        {AUDIO_IN_WAV, "voice.wav"}, {AUDIO_IN_STDIN, "-"}, {AUDIO_IN_RTL, "rtl:0:851012500"},
+    };
+
+    DSD_SNPRINTF(opts->tcp_hostname, sizeof opts->tcp_hostname, "%s", "tcp.example");
+    opts->tcp_portno = 7355;
+    opts->tcp_in_ctx = (tcp_input_ctx*)0x1;
+    opts->rtlsdr_center_freq = 851012500U;
+    opts->use_rigctl = 1;
+    opts->rigctl_sockfd = (dsd_socket_t)5;
+    opts->rigctl_sent_freq_hz = 851012500U;
+    opts->trunk_enable = 1;
+    for (size_t i = 0; i < sizeof k_inputs / sizeof k_inputs[0]; i++) {
+        opts->audio_in_type = k_inputs[i].type;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", k_inputs[i].dev);
+        const char* tag = k_inputs[i].dev;
+        opts->playfiles = 0;
+        rc |= expect_int(tag, trunk_enabled(&ctx), 1);
+        rc |= expect_str(tag, lbl_trunk(&ctx, b, sizeof b), "Trunking [On]");
+        rc |= expect_int(tag, input_freq_offered(&ctx), 1);
+        rc |= expect_str(tag, lbl_input_freq(&ctx, b, sizeof b), "Frequency... [851.012500 MHz]");
+        opts->playfiles = 1;
+        opts->mbe_in_file[0] = '\0';
+        rc |= expect_int(tag, trunk_enabled(&ctx), 0);
+        rc |= expect_str(tag, lbl_trunk(&ctx, b, sizeof b), "Trunking [Off]");
+        rc |= expect_str(tag, lbl_current_input(&ctx, b, sizeof b), "Source: MBE file");
+        DSD_SNPRINTF(opts->mbe_in_file, sizeof opts->mbe_in_file, "%s", "/data/calls/one.mbe");
+        rc |= expect_str(tag, lbl_current_input(&ctx, b, sizeof b), "Source: MBE file one.mbe");
+        rc |= expect_int(tag, input_freq_offered(&ctx), 0);
+        rc |= expect_str(tag, lbl_input_freq(&ctx, b, sizeof b), "Frequency... [-]");
+        rc |= expect_int(tag, io_rtl_active(&ctx), 0);
+        rc |= expect_int(tag, io_squelch_offered(&ctx), 0);
+        rc |= expect_str(tag, lbl_tcp(&ctx, b, sizeof b), "TCP audio: tcp.example:7355 [Off]");
+        rc |= expect_str(tag, lbl_stop_symbol_playback(&ctx, b, sizeof b), "Stop replay [Off]");
+    }
+    DSD_SNPRINTF(opts->mbe_in_file, sizeof opts->mbe_in_file, "%s", "calls/20240101_120000_Example\x1b_TO_1234.mbe");
+    rc |= expect_str("a long file name is cut", lbl_current_input(&ctx, b, sizeof b),
+                     "Source: MBE file 20240101_120000_Examp...");
+    DSD_SNPRINTF(opts->mbe_in_file, sizeof opts->mbe_in_file, "%s", "calls/a\x1b[2J.mbe");
+    rc |= expect_str("an undrawable byte is a ?", lbl_current_input(&ctx, b, sizeof b), "Source: MBE file a?[2J.mbe");
+    dsd_test_scan_labels_frame(NULL, NULL);
+    free(state);
+    free(opts);
+    return rc;
 }
 
 static int
@@ -1657,6 +1725,7 @@ int
 main(void) {
     int rc = 0;
     rc |= test_predicates();
+    rc |= test_mbe_playback_rows();
     rc |= test_scan_lists_row();
     rc |= test_decoder_labels();
     rc |= test_trunking_labels();

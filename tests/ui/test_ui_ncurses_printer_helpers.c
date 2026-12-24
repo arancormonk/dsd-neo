@@ -104,12 +104,15 @@ WINDOW* stdscr;
 
 static char g_printw_capture[4096];
 static size_t g_printw_capture_len;
+/* The field labels, which go through addstr() and not printw(), one per line. */
+static char g_label_capture[2048];
 static int g_voice_average_valid;
 
 static void
 reset_printw_capture(void) {
     DSD_MEMSET(g_printw_capture, 0, sizeof(g_printw_capture));
     g_printw_capture_len = 0U;
+    g_label_capture[0] = '\0';
 }
 
 static void append_printw_capture(const char* fmt, va_list ap) DSD_ATTR_FORMAT(printf, 1, 0);
@@ -189,8 +192,9 @@ waddch(WINDOW* win, const chtype ch) { // NOLINT(misc-use-internal-linkage)
 static int
 waddnstr(WINDOW* win, const char* str, int n) { // NOLINT(misc-use-internal-linkage)
     (void)win;
-    (void)str;
     (void)n;
+    const size_t used = strlen(g_label_capture);
+    DSD_SNPRINTF(g_label_capture + used, sizeof(g_label_capture) - used, "%s\n", str);
     return 0;
 }
 
@@ -1321,6 +1325,210 @@ test_basic_input_source_rendering(void) {
                           "| SQL: off;\n");
     g_stub_max_x = 80;
     g_unicode_stub = 1;
+}
+
+/* The dashboard as a playback run draws it: @p proto the protocol the reader is at. */
+static void
+render_playback_frame(dsd_opts* opts, dsd_state* state, int proto) {
+    state->synctype = proto;
+    state->lastsynctype = proto;
+    reset_printw_capture();
+    dsd_terminal_render(opts, state);
+}
+
+static void
+assert_capture_lacks(const char* needle) {
+    if (strstr(g_printw_capture, needle) != NULL) {
+        DSD_FPRINTF(stderr, "capture:\n%s\nholds: '%s'\n", g_printw_capture, needle);
+        assert(0);
+    }
+}
+
+/* Issue #1093: while -r plays files, one row names the file in place of the configured input's rows, whatever that input
+   is, and nothing else on the dashboard describes a receiver. */
+static void
+test_mbe_playback_names_the_file_for_every_input(void) {
+    g_unicode_stub = 0;
+    g_stub_max_x = 80;
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+
+    static const struct {
+        int type;
+        const char* dev;
+        const char* live; /* what the input's own row starts with */
+    } k_inputs[] = {
+        {AUDIO_IN_PULSE, "pulse", "| Pulse Signal Input:"},
+        {AUDIO_IN_TCP, "tcp", "| TCP Signal Input:"},
+        {AUDIO_IN_UDP, "udp", "| UDP Signal Input:"},
+        {AUDIO_IN_WAV, "capture.wav", "| WAV Audio Input:"},
+        {AUDIO_IN_STDIN, "-", "| STDIN Standard Input:"},
+        {AUDIO_IN_SYMBOL_BIN, "symbols.bin", "| Dibit Bin Input:"},
+        {AUDIO_IN_RTL, "rtl", "| RTL: 0;"},
+        {AUDIO_IN_RTL, "rtltcp:radio.example:1234", "| rtl_tcp:"},
+        {AUDIO_IN_RTL, "iqreplay:capture.iq.json", "| I/Q replay:"},
+    };
+
+    DSD_SNPRINTF(opts->mbe_in_file, sizeof opts->mbe_in_file, "%s", "/data/calls/one call.mbe");
+    DSD_SNPRINTF(opts->output_name, sizeof opts->output_name, "%s", "MBE Playback");
+    opts->rtlsdr_center_freq = 851012500;
+    opts->pulse_digi_rate_in = 48000;
+    opts->wav_sample_rate = 48000;
+    opts->trunk_enable = 1;
+    opts->scanner_mode = 1;
+    opts->frame_provoice = 1;
+    opts->trunk_hangtime = 2.0F;
+    opts->monitor_input_audio = 1;
+    for (size_t i = 0; i < sizeof k_inputs / sizeof k_inputs[0]; i++) {
+        opts->audio_in_type = k_inputs[i].type;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", k_inputs[i].dev);
+        opts->playfiles = 1;
+        reset_printw_capture();
+        ui_render_input_sources_block(opts, state);
+        const int keys_off = k_inputs[i].type == AUDIO_IN_STDIN;
+        assert_capture_equals(keys_off ? "| MBE File Input: one call.mbe\n"
+                                         "| STDIN Standard Input: - Menu Disabled when using STDIN!\n"
+                                       : "| MBE File Input: one call.mbe\n");
+        for (int compact = 0; compact < 2; compact++) {
+            opts->frontend_terminal_display.terminal_compact = compact;
+            render_playback_frame(opts, state, DSD_SYNC_NONE);
+            static const char* const k_live[] = {"FRQ:",        "PPM",       "SQL:",       "G:  ",       "Tuner",
+                                                 "PWR:",        "RF Level:", "Scan Mode:", "Trunking -", "EDACS -",
+                                                 "Const View:", " MHz;",     "851.0125",   "In ["};
+            for (size_t k = 0; k < sizeof k_live / sizeof k_live[0]; k++) {
+                assert_capture_lacks(k_live[k]);
+            }
+            if (!keys_off) {
+                assert_capture_lacks(k_inputs[i].live);
+            }
+            assert(strstr(g_label_capture, "Tuner state") == NULL);
+            assert(strstr(g_label_capture, "In Level") == NULL);
+        }
+        opts->frontend_terminal_display.terminal_compact = 0;
+        /* The same options without -r: the input's own rows. */
+        opts->playfiles = 0;
+        render_playback_frame(opts, state, DSD_SYNC_NONE);
+        assert_capture_contains(k_inputs[i].live);
+        assert_capture_contains("Scan Mode:");
+        assert_capture_contains("EDACS -");
+        assert(strstr(g_label_capture, "Tuner state") != NULL);
+        assert_capture_lacks("MBE File Input");
+    }
+    ncurses_last_synctype = DSD_SYNC_NONE;
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    g_unicode_stub = 1;
+}
+
+/* The name itself: none yet, a Windows path, bytes a terminal cannot draw, and one longer than the row, which is cut
+   inside the name with the marker and never wraps. */
+static void
+test_mbe_playback_file_name(void) {
+    g_unicode_stub = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    assert(opts != NULL);
+    opts->playfiles = 1;
+    g_stub_max_x = 80;
+    reset_printw_capture();
+    ui_render_mbe_file_input_source(opts);
+    assert_capture_equals("| MBE File Input: [Waiting]\n");
+
+    DSD_SNPRINTF(opts->mbe_in_file, sizeof opts->mbe_in_file, "%s", "C:\\calls\\one.imb");
+    reset_printw_capture();
+    ui_render_mbe_file_input_source(opts);
+    assert_capture_equals("| MBE File Input: one.imb\n");
+
+    DSD_SNPRINTF(opts->mbe_in_file, sizeof opts->mbe_in_file, "%s", "calls/a\x1b[2J\n\xff%s.amb");
+    reset_printw_capture();
+    ui_render_mbe_file_input_source(opts);
+    assert_capture_equals("| MBE File Input: a?[2J??%s.amb\n");
+
+    g_stub_max_x = 40;
+    DSD_SNPRINTF(opts->mbe_in_file, sizeof opts->mbe_in_file, "%s",
+                 "calls/20240101_120000_Example_TO_1234_FROM_5678.mbe");
+    reset_printw_capture();
+    ui_render_mbe_file_input_source(opts);
+    /* 39 cells: the last column is never written. */
+    assert_capture_equals("| MBE File Input: 20240101_120000_Ex...\n");
+    g_stub_max_x = 80;
+    g_unicode_stub = 1;
+    free(opts);
+}
+
+/* A P25 Phase 2 recording holds descrambled frames: neither the seed set by hand nor the parameters live descrambling
+   lacks is shown for one, and both still are for a live Phase 2 signal. */
+static void
+test_mbe_playback_hides_the_phase2_seed(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    opts->audio_in_type = AUDIO_IN_PULSE;
+    static const char k_bare[] = "| P25p2  - WACN: ----- SYS: --- NAC: ---; RFSS: -- SITE: -- ";
+    for (int seeded = 0; seeded < 3; seeded++) {
+        state->p2_hardset = seeded != 0 ? 1U : 0U;
+        state->p2_wacn = seeded == 0 ? 0ULL : (seeded == 1 ? 0xBEE00ULL : 0xFFFFFULL);
+        state->p2_sysid = seeded == 0 ? 0ULL : 0x123ULL;
+        state->p2_cc = seeded == 0 ? 0ULL : 0x293ULL;
+        opts->playfiles = 1;
+        render_playback_frame(opts, state, DSD_SYNC_P25P2_POS);
+        assert_capture_contains(k_bare);
+        assert_capture_lacks("Parameters");
+        assert_capture_lacks("Seed:");
+        opts->playfiles = 0;
+        render_playback_frame(opts, state, DSD_SYNC_P25P2_POS);
+        if (seeded != 1) {
+            assert_capture_contains(seeded == 0 ? "Phase 2 Missing Parameters" : "Phase 2 Invalid Parameters");
+        }
+        if (seeded != 0) {
+            assert_capture_contains("Seed: ");
+        }
+    }
+    ncurses_last_synctype = DSD_SYNC_NONE;
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+}
+
+/* A raw .amb or .imb file names no protocol: the header of the recording played before it goes, and so does that
+   recording's P25 error average. Live, a carrier that fades keeps the header. */
+static void
+test_mbe_playback_raw_file_drops_the_last_header(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    opts->audio_in_type = AUDIO_IN_PULSE;
+
+    static const struct {
+        int proto;
+        const char* header;
+    } k_files[] = {
+        {DSD_SYNC_DMR_BS_DATA_POS, "| DMR BS - "},
+        {DSD_SYNC_P25P1_POS, "| P25p1  - "},
+        {DSD_SYNC_P25P2_POS, "| P25p2  - "},
+        {DSD_SYNC_NXDN_POS, "NXDN"},
+    };
+
+    g_voice_average_valid = 1;
+    for (size_t i = 0; i < sizeof k_files / sizeof k_files[0]; i++) {
+        opts->playfiles = 1;
+        ncurses_last_synctype = DSD_SYNC_NONE;
+        render_playback_frame(opts, state, k_files[i].proto);
+        assert_capture_contains(k_files[i].header);
+        render_playback_frame(opts, state, DSD_SYNC_NONE);
+        assert_capture_lacks(k_files[i].header);
+        assert_capture_lacks("Avg errs/frame");
+        opts->playfiles = 0;
+        render_playback_frame(opts, state, k_files[i].proto);
+        render_playback_frame(opts, state, DSD_SYNC_NONE);
+        assert_capture_contains(k_files[i].header);
+    }
+    g_voice_average_valid = 0;
+    ncurses_last_synctype = DSD_SYNC_NONE;
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
 }
 
 /*
@@ -2463,6 +2671,14 @@ test_compact_status_section_rendering(void) {
     assert_capture_contains("Out (x) [On]");
     assert_capture_contains("S1 (1) [On]");
     assert_capture_contains("S2 (2) [Off]");
+
+    /* The M17 packet encoder reads no input to have a level (issue #1093) */
+    opts.m17encoderpkt = 1;
+    reset_printw_capture();
+    ui_render_compact_status_section(&opts, &state, 42);
+    assert_capture_lacks("In [");
+    assert_capture_contains("Out (x) [On]");
+    opts.m17encoderpkt = 0;
 
     /* Trunking not tuned: Tuner [Free] */
     opts.trunk_is_tuned = 0;
@@ -4155,6 +4371,13 @@ test_lock_and_protocol_helpers(void) {
     reset_printw_capture();
     ui_render_nxdn_monitor_line(&opts, &state, ui_nxdn_is_idas(&state));
     assert_capture_contains("Monitoring RCCH Channel");
+    /* A recording monitors no channel, trunking configured or not (issue #1093). */
+    opts.playfiles = 1;
+    reset_printw_capture();
+    ui_render_nxdn_monitor_line(&opts, &state, ui_nxdn_is_idas(&state));
+    ui_render_p25_dmr_tuned_freq_line(&opts, &state);
+    assert_capture_equals("");
+    opts.playfiles = 0;
     dsd_nxdn_note_type_d_layout(&state);
     assert(ui_nxdn_is_idas(&state) == 1);
     opts.trunk_enable = 0;
@@ -6230,6 +6453,17 @@ test_identity_lines_read_the_received_record(void) {
     ui_render_call_info_m17(state);
     assert_capture_contains("CAN: 00 ");
 
+    /* A packet frame's sync shows the call too, and names its type. */
+    static const int k_packet[] = {DSD_SYNC_M17_PKT_POS, DSD_SYNC_M17_PKT_NEG};
+    state->m17_str_dt = 20;
+    for (size_t i = 0; i < sizeof k_packet / sizeof k_packet[0]; i++) {
+        ncurses_last_synctype = k_packet[i];
+        reset_printw_capture();
+        ui_render_call_info_m17(state);
+        assert_capture_contains("M17: Packet ");
+        assert_capture_contains("CAN: 00 ");
+    }
+
     ncurses_last_synctype = DSD_SYNC_NONE;
     dsd_state_ext_free_all(state);
     free(state);
@@ -6528,6 +6762,10 @@ main(void) {
     test_dmr_mono_override_terminal_reporting();
     test_file_outputs_named_only_when_open();
     test_basic_input_source_rendering();
+    test_mbe_playback_names_the_file_for_every_input();
+    test_mbe_playback_file_name();
+    test_mbe_playback_hides_the_phase2_seed();
+    test_mbe_playback_raw_file_drops_the_last_header();
     test_peer_passband_status_rendering();
     test_rtl_and_soapy_input_source_rendering();
     test_analog_channel_status_rendering();

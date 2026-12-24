@@ -297,6 +297,12 @@ test_peer_passband_readings(dsd_opts* opts, dsd_state* state) {
         opts->audio_in_type = pcm_inputs[i];
         assert(dsd_app_analog_width_view_get(opts, state, NULL, &view) == 0);
         assert(view.peer_passband && view.width_hz == 12500);
+        /* MBE playback hears no peer (issue #1093): no passband to show or offer. */
+        opts->playfiles = 1;
+        assert(dsd_app_analog_width_view_get(opts, state, NULL, &view) == 0);
+        assert(!view.peer_passband && !view.passband_in_force && view.width_hz == 0);
+        assert(dsd_app_analog_width_offered(opts, state, &view, DSD_ANALOG_DEMOD_FM) == 0);
+        opts->playfiles = 0;
     }
     const int no_peer_inputs[] = {AUDIO_IN_SYMBOL_BIN, AUDIO_IN_SYMBOL_FLT, AUDIO_IN_NULL};
     for (size_t i = 0; i < sizeof no_peer_inputs / sizeof no_peer_inputs[0]; i++) {
@@ -331,6 +337,13 @@ test_peer_passband_readings(dsd_opts* opts, dsd_state* state) {
     assert(view.unset_hz == DSD_ANALOG_NFM_WIDTH_DEFAULT_HZ && view.passband_source == DSD_RIGCTL_PASSBAND_FOLLOW);
     assert(dsd_app_analog_width_unset_hz(&view, DSD_ANALOG_DEMOD_FM) == DSD_ANALOG_NFM_WIDTH_DEFAULT_HZ);
     assert(dsd_app_analog_width_unset_hz(&view, DSD_ANALOG_DEMOD_AM) == DSD_ANALOG_AM_WIDTH_DEFAULT_HZ);
+    /* MBE playback with a radio still named (issue #1093): no channel filter, and no width to offer. */
+    opts->playfiles = 1;
+    dsd_app_analog_width_view playback;
+    assert(dsd_app_analog_width_view_get(opts, state, NULL, &playback) == 0);
+    assert(!playback.radio_input && !playback.peer_passband && playback.max_hz == 0 && playback.width_hz == 0);
+    assert(dsd_app_analog_width_offered(opts, state, &playback, DSD_ANALOG_DEMOD_FM) == 0);
+    opts->playfiles = 0;
     /* No view reads as no peer session; no analog demodulator has no width. */
     assert(dsd_app_analog_width_unset_hz(NULL, DSD_ANALOG_DEMOD_FM) == DSD_ANALOG_NFM_WIDTH_DEFAULT_HZ);
     assert(dsd_app_analog_width_unset_hz(NULL, DSD_ANALOG_DEMOD_AM) == DSD_ANALOG_AM_WIDTH_DEFAULT_HZ);

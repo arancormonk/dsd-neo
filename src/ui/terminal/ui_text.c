@@ -125,6 +125,17 @@ ui_text_unicode_output(void) {
 }
 
 const char*
+ui_text_path_leaf(const char* path) {
+    const char* leaf = path;
+    for (const char* p = path; *p != '\0'; p++) {
+        if (*p == '/' || *p == '\\') {
+            leaf = p + 1;
+        }
+    }
+    return (*leaf != '\0') ? leaf : path;
+}
+
+const char*
 ui_text_marker(int unicode) {
     return unicode ? k_marker_utf8 : k_marker_ascii;
 }

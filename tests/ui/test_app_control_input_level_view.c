@@ -80,6 +80,12 @@ test_live_reading(dsd_opts* opts, dsd_state* state) {
     assert(dsd_app_input_level_from_raw(opts, &raw, T0, &out) == 1);
     assert(dsd_app_input_level_from_raw(NULL, &raw, T0, &out) == -1);
 
+    /* MBE playback with a radio still named (issue #1093): no receiver, so no level and no "No input". */
+    opts->playfiles = 1;
+    assert(dsd_app_input_level_present(opts, state, &raw, T0, &out) == DSD_APP_INPUT_LEVEL_NONE);
+    assert(dsd_app_input_level_from_raw(opts, &raw, T0, &out) == -1);
+    opts->playfiles = 0;
+
     /* Another input: the decoder's last measurement, whatever the stream holds; nothing before one. */
     opts->audio_in_type = AUDIO_IN_TCP;
     assert(dsd_app_input_level_present(opts, state, &raw, T0, &out) == DSD_APP_INPUT_LEVEL_NONE);
@@ -88,6 +94,10 @@ test_live_reading(dsd_opts* opts, dsd_state* state) {
     state->input_level.status = DSD_INPUT_LEVEL_CLIPPING;
     assert(dsd_app_input_level_present(opts, state, NULL, T0 + 60000U, &out) == DSD_APP_INPUT_LEVEL_READING);
     assert(out.source == DSD_INPUT_LEVEL_SOURCE_PCM && out.status == DSD_INPUT_LEVEL_CLIPPING);
+    /* Nor is it a file's, though the state still holds it. */
+    opts->playfiles = 1;
+    assert(dsd_app_input_level_present(opts, state, NULL, T0 + 60000U, &out) == DSD_APP_INPUT_LEVEL_NONE);
+    opts->playfiles = 0;
     /* The decoder's publisher stamps an audio measurement with the input it measured: shown for that input, not for
        the next one (its PCM stream generation moved) while the state still holds it. */
     opts->pcm_input_generation = 5U;

@@ -29,6 +29,7 @@
 #include <QtGlobal>
 #include <cmath>
 #include <dsd-neo/app_control/frontend.h>
+#include <dsd-neo/app_control/input_view.h>
 #include <dsd-neo/app_control/p25_metrics.h>
 #include <dsd-neo/app_control/scan_avoid_view.h>
 #include <dsd-neo/app_control/scan_list_view.h>
@@ -824,7 +825,7 @@ class MetricsModel : public QObject {
      * @brief Whether a tuner sits under this session.
      *
      * SNR, carrier lock, frequency offset and tuner gain only mean
-     * something when one does. For a PCM feed or a file there is no estimator and no
+     * something when one does. For a PCM feed, a file or MBE playback there is no estimator and no
      * tuner to report, so a frontend should leave those rows out rather than render
      * a row of dashes that reads as a fault.
      */
@@ -1088,7 +1089,7 @@ class MetricsModel : public QObject {
      * A replay plays the tuning its capture recorded and app-control refuses every manual tune and the tuner release
      * during one, so a view offers no tuning at all while this holds. Unlike tunerControlled() there is no way out to
      * offer: nothing can be released. Read from the same options snapshot as radioInput(), through the core predicate
-     * app-control refuses on (dsd_opts_input_is_iq_replay()), so the two never disagree.
+     * app-control refuses on (dsd_opts_input_is_iq_replay()), so the two never disagree; false while MBE files play.
      */
     bool
     replayInput() const {
@@ -1121,9 +1122,10 @@ class MetricsModel : public QObject {
     /**
      * @brief Whether DSD-neo can tune the radio that feeds the session (issue #743): a live RTL-SDR, rtl_tcp, SoapySDR
      * or Airspy input. False on a radio input with fixed tuning, an I/Q replay (replayInput()) or an I/Q stream, whose
-     * sending program picks the channel, and on audio input. Read through the predicate app-control refuses every tuner
-     * command on (dsd_opts_radio_can_tune()), from the same options snapshot as radioInput(), so a view that hides its
-     * tuner controls while radioInput() && !tunable() never offers one the command queue turns down.
+     * sending program picks the channel, on audio input and while MBE files play. Read through the predicate
+     * app-control refuses every tuner command on (dsd_opts_radio_can_tune()), from the same options snapshot as
+     * radioInput(), so a view that hides its tuner controls while radioInput() && !tunable() never offers one the
+     * command queue turns down.
      */
     bool
     tunable() const {
@@ -1155,7 +1157,7 @@ class MetricsModel : public QObject {
      * Held rather than sampled, because sync drops and returns between the 250 ms
      * polls and an instantaneous reading flickers; and held rather than latched,
      * because a lock that outlives the thing that produced it is worse than one
-     * that flickers -- see kSyncHoldSeconds.
+     * that flickers -- see dsd_app_shown_sync_update().
      *
      * Deliberately not call activity: a control channel carries no calls, and an
      * accepted retune ends both call slots anyway, so anything watching those
@@ -3148,13 +3150,13 @@ class MetricsModel : public QObject {
     static void fillFamilySite(SiteView& site, uint8_t family, const dsd_state* snapshot);
     static void fillSiteView(View& next, const dsd_state* snapshot);
     static void fillCrcPolicy(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot);
-    void fillSlotCalls(View& next, const dsd_state* snapshot, double now_m) const;
+    void fillSlotCalls(View& next, const dsd_state* snapshot, double now_m, bool plays_files) const;
     /** @brief callBusy from the options snapshot and the slot calls fillSlotCalls() just built. */
     static void fillCallBusy(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot);
     static void fillQualityView(View& next, const dsd_state* snapshot, double now_m);
 
     /** @brief Build one slot's structured call identity from the snapshot. */
-    static SlotCall slotCallView(const dsd_state* snapshot, quint8 slot, double now_m);
+    static SlotCall slotCallView(const dsd_state* snapshot, quint8 slot, double now_m, bool plays_files);
 
     /** @brief Fill in sync state and the live decoder/front-end settings. */
     void fillDecoderView(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot, double now_m);
@@ -3215,14 +3217,14 @@ class MetricsModel : public QObject {
   public:
 #ifdef DSD_NEO_TEST_HOOKS
     /**
-     * @brief Age the sync hold out, as if kSyncHoldSeconds had passed.
+     * @brief Age the sync hold out, as if DSD_APP_SYNC_HOLD_S had passed.
      *
      * The expiry is the part worth testing and the only part a test cannot reach,
      * short of sleeping for it in a suite that runs in milliseconds.
      */
     void
     expireSyncForTest() {
-        m_sync_seen_m = 0.0;
+        m_shown_sync.seen_m = 0.0;
     }
 
     /** @brief Fail the next @p builds avoid-list builds, as an allocation failure would (issue #672). */
@@ -3242,8 +3244,7 @@ class MetricsModel : public QObject {
      * which is not the question. The hold decays on its own rather than being
      * cleared on a retune or a mode change — fillDecoderView() documents why a
      * one-shot reset was a race. See syncedHere(). */
-    int m_sync_type_here = DSD_SYNC_NONE;
-    double m_sync_seen_m = 0.0;
+    dsd_app_shown_sync m_shown_sync = {DSD_SYNC_NONE, 0.0};
     /* Issue #672: the avoid list, and the view's key of the last build that succeeded. A failed build leaves
        m_scanAvoidsBuilt false, so the next refresh tries again even at the same key. */
     ScanAvoidListModel m_scanAvoidModel;

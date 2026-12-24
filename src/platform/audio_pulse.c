@@ -829,7 +829,8 @@ pulse_output_init_attr(const dsd_audio_params* params, pa_buffer_attr* attr) {
     attr->maxlength = (uint32_t)-1;
     attr->fragsize = (uint32_t)-1;
     attr->tlength = ms_to_bytes(params->sample_rate, params->channels, DSD_PULSE_OUTPUT_TLENGTH_MS);
-    attr->prebuf = ms_to_bytes(params->sample_rate, params->channels, DSD_PULSE_OUTPUT_PREBUF_MS);
+    attr->prebuf = ms_to_bytes(params->sample_rate, params->channels,
+                               params->start_at_once ? DSD_PULSE_OUTPUT_CHUNK_MS : DSD_PULSE_OUTPUT_PREBUF_MS);
     attr->minreq = ms_to_bytes(params->sample_rate, params->channels, DSD_PULSE_OUTPUT_CHUNK_MS);
     if (attr->minreq > attr->tlength) {
         attr->minreq = attr->tlength;

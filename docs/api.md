@@ -74,6 +74,12 @@ decoding without it, as it does for the RTL UDP retune control.
   state machine (for example `scanner_toggle`, `scan_resume`, `tuner_release`,
   `rtl_set_freq` and `config_apply`) waits for the frame or watchdog step it is
   working on rather than run beside it.
+* While MBE files play (`-r`) the decoder takes `quit`, `toggle_mute` (not with
+  `-o null`), `gain_set`, `gain_delta`, `again_set`, `again_delta`,
+  `ui_msg_clear`, `config_metadata_set`, `toggle_compact`, `payload_toggle`,
+  `history_cycle`, `eh_next`, `eh_prev`, `eh_toggle_slot` and the `ui_show_*`
+  toggles. It refuses every other command with the notice
+  `Not available while files play` and changes nothing.
 * A publication that meets a P25 watchdog step is put off, never dropped, and
   goes out at the next decoder pass with the state as it is then. On a silent
   UDP or RTL input that comes shortly after the step ends; on a connected TCP
@@ -225,9 +231,10 @@ that update runs at the decoder's next publish.
 
 Subscribed topics stream objects with a `type` and a `seq` that increases by one
 per telemetry line across all topics. `call`, `status`, `system`, `metrics` and
-`quality` are sent at most every 250 ms. `event` lines are sent as rows are
-committed to the event history, and `position` lines (topic `positions`) as
-position reports are kept.
+`quality` are sent at most every 250 ms, except once when the decoder stops: the
+update that carries the end of its last calls is sent at once. `event` lines are
+sent as rows are committed to the event history, and `position` lines (topic
+`positions`) as position reports are kept.
 
 ### `call`: per-slot calls
 
@@ -354,6 +361,12 @@ and `p2_voice[2]` (each `{valid,errs_per_frame,samples}`).
   on an I/Q stream (`-i iqtcp:` / `-i iqudp:`) and on a receiver's IF audio
   input (`-i ifaudio`, whose `radio_input` is `true`), whose channel is fixed,
   and on audio input, which has no radio of its own.
+  * While MBE files play (`-r`) no receiver is read, whatever input the command
+    line or the config names: `radio_input` and `tunable` are `false` and
+    `center_freq_hz` is `0`. Nothing trunks or scans either: `trunking` and
+    `trunk_tuned` are `false`, `scan.kind` and `scan_avoids.kind` are `none` and
+    `scan_row` is `null`, and `protocol` is the playing file's own, empty for a
+    raw `.amb` or `.imb`.
   * While `radio_input` is `true` and `tunable` is `false` (a replay or a
     stream), grey out tuning, gain and PPM controls: the decoder refuses those
     commands there.
@@ -1211,7 +1224,7 @@ never written to the list files or the config.
   | `unchanged` | It already was (every list, for `"all"`). |
   | `refused_last` | Switching it off would leave nothing to scan. |
   | `busy` | The scan was busy; try again. |
-  | `unavailable` | No trunk scan runs. |
+  | `unavailable` | No trunk scan runs, or MBE files play (`-r`). |
   | `paused` | The scan is paused; resume it first. |
   | `stale` | The session is not this scan's, or it has no such list. |
   | `invalid` | The decoder could not take the request. |

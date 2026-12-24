@@ -62,6 +62,7 @@ target_sources(
         util/unit_activity_reason.c
         util/synctype.c
         file/dsd_file.c
+        file/mbe_playlist.c
         file/managed_file.c
         file/wav_journal.c
         file/wav_recording.c

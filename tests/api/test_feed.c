@@ -8,10 +8,12 @@
  * held between pinning the list and reading it while the decode thread swaps in a new list, and a failed collection of
  * a -Y list followed by a retry at the same key, and the cached records and copy dropped when no client is connected
  * and replaced at a decoder restart; the status record's tunable for each kind of input (issue #743); event rows'
- * positions and the positions topic (issue #800).
+ * positions and the positions topic (issue #800); the last update of a session, sent inside the update interval
+ * (issue #1093).
  */
 
 #include <assert.h>
+#include <dsd-neo/app_control/call_view.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/app_control/notification_status.h>
 #include <dsd-neo/core/call_state.h>
@@ -21,10 +23,12 @@
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/telemetry.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -54,6 +58,10 @@ static uint64_t g_advance_clock_after_call_ns = 0U;
    notification record was published and before the feed samples the clock. */
 static uint64_t g_advance_clock_in_client_count_ns = 0U;
 
+/* The call lines broadcast, and the last one. */
+static int g_call_lines = 0;
+static char g_last_call_line[8192];
+
 int
 dsd_api_client_count(void) {
     if (g_advance_clock_in_client_count_ns != 0U) {
@@ -70,9 +78,13 @@ dsd_api_topic_interest(uint32_t topic) {
 
 void
 dsd_api_broadcast(const char* line, size_t len, uint32_t topic) {
-    (void)line;
-    (void)len;
     assert(topic != DSD_API_TOPIC_POSITIONS); /* positions go through dsd_api_broadcast_positions() */
+    if (topic == DSD_API_TOPIC_CALL) {
+        assert(len < sizeof g_last_call_line);
+        DSD_MEMCPY(g_last_call_line, line, len);
+        g_last_call_line[len] = '\0';
+        g_call_lines++;
+    }
     if (topic == DSD_API_TOPIC_CALL && g_advance_clock_after_call_ns != 0U) {
         dsd_decode_clock_test_set_ns(g_advance_clock_after_call_ns);
         g_advance_clock_after_call_ns = 0U;
@@ -391,6 +403,32 @@ test_status_tunable(void) {
     feed_tick();
     expect_status_has("\"radio_input\":false,\"tunable\":false,");
     g_opts->use_rigctl = 0;
+
+    /* MBE playback reads no receiver, whatever radio its options name (issue #1093). */
+    g_opts->audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(g_opts->audio_in_dev, sizeof g_opts->audio_in_dev, "%s", "rtl:0:851.0125M");
+    g_opts->playfiles = 1;
+    feed_tick();
+    expect_status_has("\"center_freq_hz\":0,\"radio_input\":false,\"tunable\":false,");
+    /* Nor does it scan or trunk, on that input or the default one. */
+    for (int input = 0; input < 2; input++) {
+        g_opts->audio_in_type = input ? AUDIO_IN_RTL : AUDIO_IN_PULSE;
+        g_opts->trunk_enable = 1;
+        g_opts->trunk_is_tuned = 1;
+        g_opts->scanner_mode = 1;
+        for (int trunk_scan = 0; trunk_scan < 2; trunk_scan++) {
+            g_opts->trunk_scan_enabled = trunk_scan;
+            feed_tick();
+            expect_status_has("\"trunking\":false,\"trunk_tuned\":false,");
+            expect_status_has("\"scan\":{\"kind\":\"none\",\"state\":\"off\",\"targets\":0,\"hold\":false,");
+            expect_status_has("\"scan_avoids\":{\"available\":true,\"kind\":\"none\",\"total\":0,");
+        }
+    }
+    g_opts->trunk_enable = 0;
+    g_opts->trunk_is_tuned = 0;
+    g_opts->scanner_mode = 0;
+    g_opts->trunk_scan_enabled = 0;
+    g_opts->playfiles = 0;
     g_opts->audio_in_type = type;
     DSD_SNPRINTF(g_opts->audio_in_dev, sizeof g_opts->audio_in_dev, "%s", dev);
 }
@@ -709,6 +747,194 @@ test_followed_channel_status_agrees_at_the_deadline(void) {
     dsd_decode_clock_use_system();
 }
 
+/*============================================================================
+ * The session's end inside the update interval (issue #1093)
+ *============================================================================*/
+
+static uint64_t g_feed_now_ms = 0U;
+
+/* One publish @p step_ms after the last, on the interval's own clock; returns how many call lines it sent. */
+static int
+publish_after(uint64_t step_ms) {
+    g_feed_now_ms += step_ms;
+    dsd_api_feed_test_set_now_ms(g_feed_now_ms);
+    const int before = g_call_lines;
+    dsd_telemetry_publish_both_and_redraw(g_opts, g_state);
+    return g_call_lines - before;
+}
+
+static void
+begin_call(uint8_t slot, uint32_t target) {
+    const dsd_call_observation call = {.protocol = DSD_SYNC_DMR_BS_VOICE_POS,
+                                       .slot = slot,
+                                       .kind = DSD_CALL_KIND_GROUP_VOICE,
+                                       .ota_target_id = target,
+                                       .policy_target_id = target,
+                                       .ota_source_id = 42U};
+    assert(dsd_call_state_observe(g_state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+}
+
+static void
+end_call(uint8_t slot) {
+    assert(dsd_call_state_end(g_state, slot, 0.0) == 1);
+}
+
+/* The last call line sent shows @p slot in @p line_state. */
+static void
+expect_call_line(int slot, int line_state) {
+    char want[48];
+    DSD_SNPRINTF(want, sizeof want, "{\"slot\":%d,\"state\":%d,", slot, line_state);
+    if (strstr(g_last_call_line, want) == NULL) {
+        DSD_FPRINTF(stderr, "call line lacks %s: %s\n", want, g_last_call_line);
+        assert(0);
+    }
+}
+
+/* A running session's update, then the stop: the interval has just begun. */
+static void
+stop_after_an_update(void) {
+    dsd_exitflag_store(0);
+    assert(publish_after(1000U) == 1);
+    dsd_exitflag_store(1);
+}
+
+/* A call on the air when the stop comes: the publishes that still show it open keep the interval, and the one that
+   carries its end is sent inside it, once. What follows keeps the interval again. */
+static void
+test_end_of_open_call_is_sent_once(void) {
+    begin_call(0U, 100U);
+    stop_after_an_update();
+    expect_call_line(0, DSD_APP_CALL_LINE_ACTIVE);
+    for (int i = 0; i < 5; i++) {
+        assert(publish_after(10U) == 0);
+    }
+    end_call(0U);
+    assert(publish_after(10U) == 1);
+    expect_call_line(0, DSD_APP_CALL_LINE_ENDED);
+    for (int i = 0; i < 5; i++) {
+        assert(publish_after(10U) == 0);
+    }
+    assert(publish_after(250U) == 1); /* the interval, as ever */
+}
+
+/* The end of a running session's call keeps the interval: only a stop skips it. */
+static void
+test_running_session_keeps_the_interval(void) {
+    dsd_exitflag_store(0);
+    begin_call(0U, 101U);
+    assert(publish_after(1000U) == 1);
+    end_call(0U);
+    assert(publish_after(10U) == 0);
+    assert(publish_after(239U) == 0);
+    assert(publish_after(1U) == 1);
+    expect_call_line(0, DSD_APP_CALL_LINE_ENDED);
+}
+
+/* A call that opened since the last update, which showed the slot idle, and ended with the stop. */
+static void
+test_end_after_an_idle_update_is_sent(void) {
+    dsd_exitflag_store(0);
+    dsd_state_ext_free_all(g_state); /* no call at all */
+    assert(publish_after(1000U) == 1);
+    begin_call(1U, 102U);
+    dsd_exitflag_store(1);
+    assert(publish_after(10U) == 0);
+    end_call(1U);
+    assert(publish_after(10U) == 1);
+    expect_call_line(1, DSD_APP_CALL_LINE_ENDED);
+}
+
+/* Two calls on the air, on either slot: the end of the first is not the session's, the end of the second carries
+   both. */
+static void
+test_both_slots_end_together(void) {
+    for (uint8_t first = 0U; first < 2U; first++) {
+        begin_call(0U, 103U);
+        begin_call(1U, 104U);
+        stop_after_an_update();
+        end_call(first);
+        assert(publish_after(10U) == 0);
+        end_call((uint8_t)(1U - first));
+        assert(publish_after(10U) == 1);
+        expect_call_line(0, DSD_APP_CALL_LINE_ENDED);
+        expect_call_line(1, DSD_APP_CALL_LINE_ENDED);
+        assert(publish_after(10U) == 0);
+    }
+}
+
+/* A call the receive filter is still checking shows as idle, but its end is still to come: the stop's first publish
+   is not the session's end, and the call's own is, admitted by then. */
+static void
+test_withheld_call_is_waited_for(void) {
+    dsd_receive_filter* dcc = &g_opts->receive.filters[DSD_RECEIVE_DCC];
+    dcc->enabled = 1;
+    dcc->allow.bits[0] = UINT64_C(1) << 7;
+    g_state->dmr_color_code = 16; /* none verified yet */
+    begin_call(0U, 105U);
+    dsd_call_state_refresh_receive(g_opts, g_state, 0U);
+    stop_after_an_update();
+    expect_call_line(0, DSD_APP_CALL_LINE_IDLE);
+    assert(publish_after(10U) == 0);
+    g_state->dmr_color_code = 7;
+    dsd_call_state_refresh_receive(g_opts, g_state, 0U);
+    end_call(0U);
+    assert(publish_after(10U) == 1);
+    expect_call_line(0, DSD_APP_CALL_LINE_ENDED);
+    g_state->dmr_color_code = 16;
+    dcc->enabled = 0;
+    dcc->allow.bits[0] = 0U;
+}
+
+/* Each session sends its own end, on the same decoder state and feed as on restarted ones; with no client there is
+   nothing to send, and one that connects during the shutdown still gets the end. */
+static void
+test_each_session_sends_its_end(void) {
+    for (int session = 0; session < 3; session++) {
+        begin_call(0U, 106U);
+        stop_after_an_update();
+        if (session == 1) {
+            g_clients = 0;
+            assert(publish_after(10U) == 0);
+            g_clients = 1;
+            assert(publish_after(10U) == 1); /* the first update for a new client, the call still open */
+            expect_call_line(0, DSD_APP_CALL_LINE_ACTIVE);
+        }
+        end_call(0U);
+        assert(publish_after(10U) == 1);
+        expect_call_line(0, DSD_APP_CALL_LINE_ENDED);
+        assert(publish_after(10U) == 0);
+        if (session == 1) {
+            dsd_api_feed_stop();
+            dsd_api_feed_start();
+        }
+    }
+}
+
+/* The interval's clock from here on: the test's at @p now_ms, or the real one for 0. The feed is restarted around the
+   change, so no update stamped on the one clock is measured against the other. */
+static void
+switch_feed_clock(uint64_t now_ms) {
+    dsd_api_feed_stop();
+    dsd_api_feed_test_set_now_ms(now_ms);
+    dsd_api_feed_start();
+}
+
+static void
+test_session_end_skips_the_interval(void) {
+    g_interest = DSD_API_TOPIC_CALL;
+    g_feed_now_ms = UINT64_C(1000000);
+    switch_feed_clock(g_feed_now_ms);
+    test_end_of_open_call_is_sent_once();
+    test_running_session_keeps_the_interval();
+    test_end_after_an_idle_update_is_sent();
+    test_both_slots_end_together();
+    test_withheld_call_is_waited_for();
+    test_each_session_sends_its_end();
+    dsd_exitflag_store(0);
+    switch_feed_clock(0U);
+    g_interest = 0U;
+}
+
 int
 main(void) {
     g_opts = (dsd_opts*)calloc(1U, sizeof(*g_opts));
@@ -728,6 +954,7 @@ main(void) {
     test_positions_failed_line();
     test_update_samples_the_clock_once();
     test_followed_channel_status_agrees_at_the_deadline();
+    test_session_end_skips_the_interval();
 
     dsd_api_feed_stop();
     dsd_app_frontend_runtime_stop();

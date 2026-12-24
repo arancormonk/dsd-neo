@@ -57,6 +57,11 @@ test_view_follows_the_published_row(dsd_opts* opts, dsd_state* state) {
     assert(view.mode == DSD_SCAN_MODE_AM && strcmp(view.label, "tower-am") == 0);
     assert(strcmp(view.target_id, "tower-am") == 0);
     assert(view.listed == DSD_SCAN_ROW_FIELD_WIDTH && view.edited == DSD_SCAN_ROW_FIELD_SQUELCH);
+    /* No row is on air while MBE files play (issue #1093). */
+    dsd_app_scan_row_view playback;
+    opts->playfiles = 1;
+    assert(dsd_app_scan_row_view_get(opts, state, &playback) == 0 && !playback.active && playback.row == -1);
+    opts->playfiles = 0;
     assert(dsd_app_scan_row_view_offers(&view, DSD_SCAN_ROW_FIELD_WIDTH));
     assert(!dsd_app_scan_row_view_offers(&view, DSD_SCAN_ROW_FIELD_TONE));
     assert(!dsd_app_scan_row_view_offers(&view, 0U));
@@ -92,6 +97,9 @@ test_view_follows_the_published_row(dsd_opts* opts, dsd_state* state) {
     state->trunk_lcn_freq[1] = 154430000L;
     assert(dsd_app_scan_row_view_get(opts, state, &view) == 0 && view.active && view.target_id[0] == '\0');
     assert(strcmp(view.label, "Ch 2 (154.430000 MHz)") == 0);
+    opts->playfiles = 1;
+    assert(dsd_app_scan_row_view_get(opts, state, &view) == 0 && !view.active && view.row == -1);
+    opts->playfiles = 0;
     assert(dsd_state_trunk_lcn_name_set(state, 1, "Fire Dispatch") == 0);
     assert(dsd_app_scan_row_view_get(opts, state, &view) == 0 && strcmp(view.label, "Fire Dispatch") == 0);
     state->scan_row_session = 0U;

@@ -9,9 +9,9 @@
  *
  * The decoder publishes this view with each options snapshot: the recording mode, whether the recording command a
  * frontend submitted last has been applied (WAV commands and the unknown-only switch wait while a decoder holds a
- * carrier in a loop of its own, and are refused while Signal search runs), and what failed this decoder run. A frontend
- * shows "applying" while @c command_state is PENDING and the outcome after, and says that call recordings are failing
- * when a count moves, instead of the files just not appearing.
+ * carrier in a loop of its own, and are refused while Signal search runs or MBE files play), and what failed this
+ * decoder run. A frontend shows "applying" while @c command_state is PENDING and the outcome after, and says that call
+ * recordings are failing when a count moves, instead of the files just not appearing.
  */
 
 #ifndef DSD_NEO_INCLUDE_DSD_NEO_APP_CONTROL_RECORDING_VIEW_H_
@@ -39,7 +39,7 @@ enum {
     DSD_APP_RECORDING_COMMAND_APPLIED = 2,
     /** applied, and it failed (a file did not open, or the config carrying it was refused); nothing changed */
     DSD_APP_RECORDING_COMMAND_FAILED = 3,
-    DSD_APP_RECORDING_COMMAND_REFUSED = 4, /**< not applied: refused (Signal search runs, or not supported here) */
+    DSD_APP_RECORDING_COMMAND_REFUSED = 4, /**< not applied: refused (a search or MBE files run, or unsupported) */
     DSD_APP_RECORDING_COMMAND_DROPPED = 5, /**< not applied: dropped from a full queue, or the session ended first */
 };
 

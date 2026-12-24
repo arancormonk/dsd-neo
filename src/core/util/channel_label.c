@@ -24,10 +24,11 @@
  * the returned pointer stays valid for the caller's copy and is bounded by that
  * size even if a writer ever fills one to the brim.
  */
-/* Whether the active --trunk-scan target names the channel; it outranks the -Y scan list. */
+/* Whether the active --trunk-scan target names the channel; it outranks the -Y scan list. None does while MBE files
+   play: no scan runs then, whatever is configured, and a reused state can still hold the last one's. */
 static int
 channel_label_trunk_scan_names(const dsd_opts* opts, const dsd_state* state) {
-    return dsd_trunk_scan_owns_tuner(opts, state) && state->trunk_scan_active_id[0] != '\0';
+    return opts->playfiles != 1 && dsd_trunk_scan_owns_tuner(opts, state) && state->trunk_scan_active_id[0] != '\0';
 }
 
 static const char*
@@ -44,7 +45,7 @@ channel_label_pick(const dsd_opts* opts, const dsd_state* state, dsd_channel_lab
      * skipped over, or none after a wrap. A row whose frequency is 0 -- the placeholder an importer writes to keep the
      * file's numbering -- is stepped over without a retune, so the receiver is still on the row heard for that whole
      * hangtime and the placeholder's name would credit the wrong channel. */
-    const int heard = opts->scanner_mode == 1 ? dsd_state_lcn_heard_row(state) : -1;
+    const int heard = dsd_channel_label_scan_list_row(opts, state);
     if (heard >= 0) {
         const char* name = dsd_state_trunk_lcn_name_get(state, (size_t)heard);
         if (name && name[0] != '\0') {
@@ -57,7 +58,8 @@ channel_label_pick(const dsd_opts* opts, const dsd_state* state, dsd_channel_lab
 
 int
 dsd_channel_label_scan_list_row(const dsd_opts* opts, const dsd_state* state) {
-    if (!opts || !state || channel_label_trunk_scan_names(opts, state) || opts->scanner_mode != 1) {
+    if (!opts || !state || opts->playfiles == 1 || channel_label_trunk_scan_names(opts, state)
+        || opts->scanner_mode != 1) {
         return -1;
     }
     return dsd_state_lcn_heard_row(state);
