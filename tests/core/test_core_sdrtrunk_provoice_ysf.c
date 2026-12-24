@@ -8,6 +8,8 @@
  * how the call is named, and which files are refused. Their recordings, journal and exports are in CORE_WAV_JOURNAL. */
 
 #include <dsd-neo/app_control/call_view.h>
+#include <dsd-neo/app_control/commands.h>
+#include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
@@ -186,7 +188,8 @@ rig_play(play_rig* r, const char* json) {
 /* One publication, as the frontends read it through the shared call view, and the staged row beside it. */
 typedef struct {
     dsd_app_slot_call line;
-    int steps; /* the frames gone by when it went out */
+    int steps; /* how often the playlist had taken commands when it went out */
+    int waits; /* the frames' waits before it */
     uint32_t row_target;
     uint32_t row_source;
     int row_enc;
@@ -197,17 +200,19 @@ enum { MAX_SEEN = 32 };
 
 static seen g_seen[MAX_SEEN];
 static int g_seen_n;
-static int g_steps;     /* how often the playlist took commands: once for each frame gone by */
-static int g_stop_at;   /* the step whose command is a Stop; 0: none */
-static int g_sleeps;    /* the pacer's waits */
+static int g_steps;     /* how often the playlist took commands: once for each frame from the first played on */
+static int g_sleeps;    /* the pacer's waits, one for each frame */
+static int g_stop_at;   /* the wait a Stop comes in; 0: none */
+static int g_attach_at; /* the wait a frontend attaches in; 0: none */
 static uint64_t g_ns;   /* what they came to */
-static seen g_at_step1; /* the state as the first step found it */
+static seen g_at_wait1; /* the state in the first frame's wait */
 
 static void
 look(const dsd_state* state, seen* s) {
     const Event_History* row = &state->event_history_s[0].Event_History_Items[0];
     dsd_app_slot_call_view(state, 0U, dsd_decode_now_mono_s(), &s->line);
     s->steps = g_steps;
+    s->waits = g_sleeps;
     s->row_target = row->target_id;
     s->row_source = row->source_id;
     s->row_enc = row->enc;
@@ -224,13 +229,11 @@ on_publish(const dsd_state* state) {
 static void
 on_pump(dsd_opts* opts, dsd_state* state) {
     (void)opts;
-    if (g_steps++ == 0) {
-        look(state, &g_at_step1);
-    }
-    if (g_steps == g_stop_at) {
-        dsd_exitflag_store(1);
-    }
+    (void)state;
+    g_steps++;
 }
+
+static const dsd_state* g_watched;
 
 static uint64_t
 watch_now_ns(void) {
@@ -239,7 +242,15 @@ watch_now_ns(void) {
 
 static void
 watch_sleep_ns(uint64_t ns) {
-    g_sleeps++;
+    if (g_sleeps++ == 0) {
+        look(g_watched, &g_at_wait1);
+    }
+    if (g_sleeps == g_attach_at) {
+        dsd_telemetry_hooks_set((dsd_telemetry_hooks){.publish_snapshot = on_publish});
+    }
+    if (g_sleeps == g_stop_at) {
+        dsd_exitflag_store(1);
+    }
     g_ns += ns;
 }
 
@@ -251,10 +262,11 @@ watch_device_frames(void) {
 /* From here a frontend is attached, and a muted output that is written to no one keeps real time on any build. */
 static void
 watch_start(const play_rig* r) {
-    g_seen_n = g_steps = g_stop_at = g_sleeps = 0;
+    g_seen_n = g_steps = g_stop_at = g_attach_at = g_sleeps = 0;
+    g_watched = r->state;
     g_ns = 0U;
     DSD_MEMSET(g_seen, 0, sizeof g_seen);
-    DSD_MEMSET(&g_at_step1, 0, sizeof g_at_step1);
+    DSD_MEMSET(&g_at_wait1, 0, sizeof g_at_wait1);
     r->opts->audio_out_type = 8;
     dsd_telemetry_hooks_set((dsd_telemetry_hooks){.publish_snapshot = on_publish});
     dsd_runtime_set_control_pump(on_pump);
@@ -1327,16 +1339,16 @@ test_ysf_row_is_kept(void) {
 
 /* --- During playback --- */
 
-/* Each frame of an export takes its 20 ms of a real-time output and a step of the playlist (commands, status), whether
-   it is heard, muted, of an encrypted call or lost; and what the frontends are shown meanwhile is the file's call, from
-   its first frame that is not lost. */
+/* Each frame of an export takes its 20 ms of a real-time output, whether it is heard, muted, of an encrypted call or
+   lost. From the first that is not lost on, each is a step of the playlist too (commands, status), and what the
+   frontends are shown is the file's call. */
 static int
 test_frames_take_their_time(void) {
     static const struct {
         const char* label;
         const char* json;
         int frames;
-        int first; /* the frame the first publication goes out with */
+        int first; /* the first frame not lost, which the first publication goes out with */
         int enc;
         int nameless;
         uint32_t target; /* the row's */
@@ -1379,11 +1391,12 @@ test_frames_take_their_time(void) {
         rig_play(&r, k_cases[c].json);
         watch_end();
         rc |= expect_int(tag, r.result.outcome, DSD_MBE_FILE_PLAYED);
-        rc |= expect_int(tag, g_steps, k_cases[c].frames);
+        rc |= expect_int(tag, g_steps, k_cases[c].frames - k_cases[c].first + 1);
         rc |= expect_int(tag, g_sleeps, k_cases[c].frames);
         rc |= expect_int(tag, (long long)(g_ns / 1000000U), k_cases[c].frames * 20LL);
         rc |= expect_int(tag, g_seen_n >= 2, 1); /* the first frame's and the file's end */
-        rc |= expect_int(tag, g_seen[0].steps, k_cases[c].first);
+        rc |= expect_int(tag, g_seen[0].steps, 1);
+        rc |= expect_int(tag, g_seen[0].waits, k_cases[c].first - 1);
         for (int i = 0; i < g_seen_n; i++) {
             rc |= expect_int(tag, g_seen[i].line.state, DSD_APP_CALL_LINE_ACTIVE);
             rc |= expect_int(tag, g_seen[i].line.enc, k_cases[c].enc);
@@ -1391,11 +1404,11 @@ test_frames_take_their_time(void) {
             rc |= expect_int(tag, g_seen[i].line.alg_known | g_seen[i].line.kid_known, 0);
             rc |= expect_int(tag, (long long)g_seen[i].line.tg_id, k_cases[c].target);
         }
-        /* The row is staged before the first frame: whole at the first step, a lost frame's included. */
-        rc |= expect_int(tag, g_at_step1.row_target, k_cases[c].target);
-        rc |= expect_int(tag, g_at_step1.row_source, k_cases[c].target != 0U ? 5678 : 0);
-        rc |= expect_int(tag, g_at_step1.row_enc, k_cases[c].enc);
-        rc |= expect_has(tag, g_at_step1.row_line, k_cases[c].line, 1);
+        /* The row is staged before the first frame: whole in the first wait, a lost frame's included. */
+        rc |= expect_int(tag, g_at_wait1.row_target, k_cases[c].target);
+        rc |= expect_int(tag, g_at_wait1.row_source, k_cases[c].target != 0U ? 5678 : 0);
+        rc |= expect_int(tag, g_at_wait1.row_enc, k_cases[c].enc);
+        rc |= expect_has(tag, g_at_wait1.row_line, k_cases[c].line, 1);
         rc |= expect_int(tag, (long long)rows_after_end(&r), 1);
         rig_close(&r);
     }
@@ -1414,10 +1427,90 @@ test_stop_before_the_voice(void) {
     watch_end();
     dsd_exitflag_store(0);
     int rc = expect_int("stopped before the voice", r.result.outcome, DSD_MBE_FILE_STOPPED);
-    rc |= expect_int("stopped before the voice: two steps", g_steps, 2);
+    rc |= expect_int("stopped before the voice: two waits", g_sleeps, 2);
+    rc |= expect_int("stopped before the voice: no step", g_steps, 0);
     rc |= expect_int("stopped before the voice: nothing shown", g_seen_n, 0);
     rc |= expect_int("stopped before the voice: no row", (long long)rows_after_end(&r), 0);
     rig_close(&r);
+    return rc;
+}
+
+/* Lost frames refresh the status as played ones do: due 50 ms after the last, so with the fourth and the seventh frame
+   of 20 ms; and at once when a frontend attaches among them, though it was there for no played one. */
+static int
+test_lost_frames_refresh_the_status(void) {
+    static const char* const k_json[] = {
+        K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV "," K_HEX(K_PV_SHORT) "," K_HEX(K_PV_SHORT) "," K_HEX(
+            K_PV_SHORT) "," K_HEX(K_PV_SHORT) "," K_HEX(K_PV_SHORT) "," K_HEX(K_PV_SHORT) "]}",
+        K_YSF_HEAD("AMBE+2 HALF RATE", "\"from\":\"N0CALL\",") K_VD "," K_HEX("87D0") "," K_HEX("87D0") "," K_HEX(
+            "87D0") "," K_HEX("87D0") "," K_HEX("87D0") "," K_HEX("87D0") "]}",
+    };
+    static const int k_from_start[] = {0, 3, 6, 7}; /* the waits before each publication, the last the file's end */
+    static const int k_attached[] = {2, 5, 7};
+
+    int rc = 0;
+    for (int late = 0; late < 2; late++) {
+        const int* want = late ? k_attached : k_from_start;
+        const int n = late ? 3 : 4;
+        for (size_t c = 0; c < sizeof k_json / sizeof k_json[0]; c++) {
+            play_rig r;
+            rig_open(&r);
+            watch_start(&r);
+            if (late) {
+                dsd_telemetry_hooks_set((dsd_telemetry_hooks){0});
+                g_attach_at = 2;
+            }
+            rig_play(&r, k_json[c]);
+            watch_end();
+            rc |= expect_int("lost frames: publications", g_seen_n, n);
+            for (int i = 0; i < n; i++) {
+                rc |= expect_int("lost frames: waits before one", g_seen[i].waits, want[i]);
+                rc |= expect_int("lost frames: the call", g_seen[i].line.state, DSD_APP_CALL_LINE_ACTIVE);
+            }
+            rig_close(&r);
+        }
+    }
+    return rc;
+}
+
+/* The frontends' own queue, whose drain publishes after each command: a command sent before the file waits while the
+   frames ahead of the first played one are lost, so a call stopped there is never shown, and runs with that one. */
+static int
+test_commands_wait_for_the_first_played_frame(void) {
+    static const char* const k_json[] = {
+        K_PV_HEAD("GROUP", K_PV_TO, "false") K_HEX(K_PV_SHORT) "," K_HEX(K_PV_SHORT) "," K_PV "]}",
+        K_YSF_HEAD("AMBE+2 HALF RATE", "\"from\":\"N0CALL\",") K_HEX("87D0") "," K_HEX("87D0") "," K_VD "]}",
+    };
+
+    int rc = 0;
+    for (int stop = 0; stop <= 2; stop++) {
+        for (size_t c = 0; c < sizeof k_json / sizeof k_json[0]; c++) {
+            play_rig r;
+            rig_open(&r);
+            watch_start(&r);
+            dsd_app_frontend_runtime_start(r.opts, r.state);
+            dsd_telemetry_hooks_set((dsd_telemetry_hooks){.publish_snapshot = on_publish});
+            (void)dsd_app_command_submit(DSD_APP_CMD_TOGGLE_MUTE, NULL, 0);
+            g_stop_at = stop;
+            rig_play(&r, k_json[c]);
+            const int unmuted = r.opts->audio_out == 1;
+            dsd_app_frontend_runtime_stop();
+            watch_end();
+            dsd_exitflag_store(0);
+            if (stop != 0) {
+                rc |= expect_int("commands: stopped", r.result.outcome, DSD_MBE_FILE_STOPPED);
+                rc |= expect_int("commands: no wait after the Stop", g_sleeps, stop);
+                rc |= expect_int("commands: the call never shown", g_seen_n, 0);
+                rc |= expect_int("commands: none taken", unmuted, 0);
+            } else {
+                rc |= expect_int("commands: played", r.result.outcome, DSD_MBE_FILE_PLAYED);
+                rc |= expect_int("commands: taken with the first played frame", unmuted, 1);
+                rc |= expect_int("commands: shown", g_seen_n >= 2, 1);
+                rc |= expect_int("commands: not before that frame", g_seen[0].waits, 2);
+            }
+            rig_close(&r);
+        }
+    }
     return rc;
 }
 
@@ -1668,6 +1761,8 @@ main(void) {
     rc |= test_ysf_row_is_kept();
     rc |= test_frames_take_their_time();
     rc |= test_stop_before_the_voice();
+    rc |= test_lost_frames_refresh_the_status();
+    rc |= test_commands_wait_for_the_first_played_frame();
     rc |= test_live_fich_gate_stays();
     rc |= test_provoice_capture_is_marked();
     rc |= test_refused_files_change_nothing();

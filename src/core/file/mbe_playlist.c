@@ -121,22 +121,23 @@ void
 dsd_mbe_playlist_begin_file(dsd_mbe_playlist* list) {
     if (list != NULL) {
         list->published = 0U;
+        list->played = 0U;
     }
 }
 
-/* What follows one frame's time, @p played or lost: the commands, the status when it is due, and the pace. */
-static void
-playlist_frame(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state, int played) {
+void
+dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state) {
     if (list == NULL) {
         return;
     }
+    list->played = 1U;
     /* The receive policy's verdict first, with a frontend or without: a command's handler publishes too, a frontend can
        attach in the pump, and a call the policy withholds is never published unjudged. */
     dsd_call_state_refresh_receive(opts, state, 0U);
     if (opts->playfiles == 1) {
         dsd_runtime_pump_controls(opts, state);
     }
-    if (dsd_telemetry_is_active() && (played || list->published != 0U)) {
+    if (dsd_telemetry_is_active()) {
         const uint64_t now_ms = playlist_now_ns() / 1000000U;
         if (dsd_mbe_playlist_publish_due(list, now_ms)) {
             playlist_publish(list, opts, state, now_ms);
@@ -146,13 +147,15 @@ playlist_frame(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state, int pla
 }
 
 void
-dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state) {
-    playlist_frame(list, opts, state, 1);
-}
-
-void
 dsd_mbe_playlist_frame_lost(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state) {
-    playlist_frame(list, opts, state, 0);
+    if (list == NULL) {
+        return;
+    }
+    if (list->played != 0U) {
+        dsd_mbe_playlist_frame_played(list, opts, state);
+    } else {
+        playlist_pace(list, opts);
+    }
 }
 
 void

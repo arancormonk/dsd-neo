@@ -177,6 +177,7 @@ typedef struct {
     uint64_t published_ms;  /**< when the last publication went out, with @c published */
     uint64_t device_frames; /**< what the sound device had been given when the last frame had played */
     uint8_t published;      /**< the file playing has been published */
+    uint8_t played;         /**< a frame of the file has played, whether a frontend was there or not */
 } dsd_mbe_playlist;
 
 /** Starts @p list for a run, with nothing published. What an earlier session gave the sound device is no frame of it. */
@@ -200,9 +201,9 @@ void dsd_mbe_playlist_begin_file(dsd_mbe_playlist* list);
 void dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state);
 
 /**
- * One frame of the committed file was lost: it takes its time and the commands as an unheard one does, and publishes
- * when due once a frame of the file has. Before that it shows nothing, since the call may yet be stopped with nothing
- * played.
+ * One frame of the committed file was lost. Once a frame of the file has played it is what an unheard one is to
+ * dsd_mbe_playlist_frame_played(). Before that it only takes its time, ended by a Stop: the call may yet be stopped
+ * with nothing of it played and is not to be shown, and a command's handler publishes too, so the commands wait.
  */
 void dsd_mbe_playlist_frame_lost(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state);
 
