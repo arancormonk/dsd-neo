@@ -4357,11 +4357,17 @@ demod_log_retune_diag_block(const struct demod_state* d, int got, const DemodRet
                 d->ted_state.mu, d->ted_state.omega, rtl_stream_get_carrier_lock());
 }
 
-static DemodAutogainState&
-demod_autogain_state(void) {
-    static DemodAutogainState state = {
+/* The supervisor before its first block: its settings unread, no gain it steps from. */
+static DemodAutogainState
+demod_autogain_fresh_state(void) {
+    return {
         0, 0, 0, 0, 180, 0, dsd_realtime_mono_ns(), 0U, 0U, 0U, 0U, 3000, 300, 6.0, 0.60, 30, 2, 0,
     };
+}
+
+static DemodAutogainState&
+demod_autogain_state(void) {
+    static DemodAutogainState state = demod_autogain_fresh_state();
     return state;
 }
 
@@ -10566,6 +10572,9 @@ stream_open_enable_default_autogain(const dsd_opts* opts, RadioSourceKind source
     const int capable = !(radio_source_has_fixed_tuning(source_kind)
                           || (opts && dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev)));
     rtl_stream_open_tuner_autogain(capable);
+    /* It steps from the gain this stream opens on. The target it had walked an earlier stream to, in this session or
+       another, would move the gain the wrong way at the first correction. */
+    demod_autogain_state() = demod_autogain_fresh_state();
 }
 
 static int
@@ -18767,6 +18776,18 @@ rtl_stream_test_autogain_first_block_keeps_flag(int flag, int* out_autogain_on) 
     *out_autogain_on = g_tuner_autogain_on.load(std::memory_order_relaxed);
     st.initialized = was_initialized ? 1 : st.initialized;
     return 0;
+}
+
+/* Whether a stream open forgets the gain target (@p target_tenth_db) the supervisor walked an earlier stream to, so the
+   next correction starts from the device's own gain. */
+extern "C" int
+rtl_stream_test_open_forgets_autogain_target(int target_tenth_db) {
+    DemodAutogainState& st = demod_autogain_state();
+    st.manual_target = target_tenth_db;
+    st.target_initialized = 1;
+    st.high = 3;
+    stream_open_enable_default_autogain(NULL, RADIO_SOURCE_RTL_USB);
+    return st.target_initialized == 0 && st.manual_target != target_tenth_db && st.high == 0;
 }
 
 /* rtl_stream_open_tuner_autogain() for a source that can (@p capable) or cannot run the supervisor: the flag it leaves

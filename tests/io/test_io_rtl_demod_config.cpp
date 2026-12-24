@@ -980,6 +980,8 @@ expect_rtl_metrics_exports_and_toggles(void) {
     }
     (void)dsd_test_unsetenv("DSD_NEO_TUNER_AUTOGAIN");
     dsd_neo_config_init();
+    rc |= expect_int_eq("RTL tuner autogain steps from the gain a stream opens on",
+                        rtl_stream_test_open_forgets_autogain_target(400), 1);
     rtl_stream_test_reset_tuner_autogain();
 
     int enabled = -1;
