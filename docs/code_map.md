@@ -2792,8 +2792,8 @@ suite runs under this compiler.
   row at the record's `frames` member when the file is in SDRTrunk's shape, whose parties all come before it, so
   imported names are staged and the start alert sounds before the first frame; any other file is synced as before,
   before its first member and after its last. It marks media for DMR only, the one protocol whose call with no party is
-  shown by its media (a YSF one is by `DSD_CALL_REPLAY_VOICE`, `call_view.c`). The pacer is one rule with nothing
-  carried from frame to frame: a frame of which the sound device
+  shown by its media (a ProVoice or YSF one is by `DSD_CALL_REPLAY_VOICE`, `call_view.c`). The pacer is one rule with
+  nothing carried from frame to frame: a frame of which the sound device
   took nothing (`dsd_audio_sink_device_frames()` did not move) sleeps its own 20 ms, and every other is paced by the
   device's blocking writes, which can refill the buffer a silent stretch emptied. So the list runs ahead of what is heard
   by the device's buffer alone, about 125 ms (160 ms on Android). Limits: silence that follows heard audio is
@@ -3143,28 +3143,34 @@ suite runs under this compiler.
   (`mbe_file_start_speech()`, as a file's first does); `CORE_SDRTRUNK_PROVOICE_YSF`
   `test_muted_frames_shape_no_speech` and `test_speech_restarts_after_a_mute` compare the samples. A YSF call's first
   frame of another rate starts them afresh too (`heard_codec`), half and full rate sharing one speech decoder
-  (`test_speech_restarts_at_a_rate_change`). `sdrtrunk_json_publish_unkeyed()` publishes both with
-  `dsd_call_observation::replay`: ProVoice under its numeric IDs with the service options of a digital voice call, and
-  `DSD_CALL_REPLAY_PLAYED` keeps the EDACS row builders (`watchdog_event_current_apply_edacs()`,
+  (`test_speech_restarts_at_a_rate_change`). The `-d` capture closes there with them, since `-r` starts each capture
+  afresh, so its replay is what was heard (`test_captures_replay_as_heard`). `sdrtrunk_json_publish_unkeyed()` publishes
+  both with `dsd_call_observation::replay`: ProVoice under its numeric IDs with the service options of a digital voice
+  call, and `DSD_CALL_REPLAY_PLAYED` keeps the EDACS row builders (`watchdog_event_current_apply_edacs()`,
   `watchdog_event_current_build_event_edacs()`) from writing a site, an LCN or an AFS the file does not name. Its type
   is the call's kind alone, never `EDACS_IS_GROUP` or `EDACS_IS_INDIVIDUAL`: with a type an EDACS observation states
   its target in full (`dsd_call_edacs_options_name_target()`, `call_state_edacs_names_another_call()`), so a "to" the
-  file leaves out would be group 0, and one read after `call_type` would open a second call. The row's text takes the
-  type from the kind (`watchdog_event_edacs_options()`) and writes `__UNK` for a missing ID. The terminal shows the
-  call on a line of its own (`ui_render_edacs_played_call()`), no LCN row being its, with both imported names. The
-  row keeps the mark (`Event_History::replay`, the committed row too; no store writes it): with it a 0 ID or an empty
-  text is one the file left out, so the per-call WAV's name leaves the party out (`wav_rename_build_metadata()`,
-  `TGT__SRC_5678`), and the Qt and Android history logs a call with no target (`ring_item_display_kind()`, which
-  drops a live one as noise), named as the Monitor would (`played_fallback_name()`: `YSF call`, `ProVoice call`,
-  `Private call`), a placeholder and no destination when rows merge (`row_textual_destination()`). YSF
-  under `from` and `to` as text (`sdrtrunk_json_copy_text()`, which decodes the writer's `\"` and `\\`, the two
-  escapes the shape allows there), with no numeric ID, plain voice kind and `identity_unread`, so it is never
-  exported, and with `DSD_CALL_REPLAY_VOICE` once a voice frame of it played, which keeps its row whoever it names
-  (`watchdog_event_staged_epoch_vouches()`; a live call's rule is unchanged). A call marked encrypted has `ENC; ` in
-  its event line. Tests: `CORE_SDRTRUNK_PROVOICE_YSF`, and the recordings, rows and exports in `CORE_WAV_JOURNAL`
-  (`test_playback_provoice_call`, `test_playback_ysf_call`, `test_playback_anonymous_ysf_then_a_call`,
-  `test_playback_refused_file_between_calls`), and the history in `UI_QT_CALL_HISTORY_MODEL`
-  (`test_played_call_with_no_target_is_logged`).
+  file leaves out would be group 0, and one read after `call_type` would open a second call. A played call whose
+  target is not known (`dsd_call_snapshot_played_target_left_out()`, on `dsd_call_snapshot_target_is_known()`) is
+  judged as a group no row lists, by the `*` row alone (`dsd_tg_policy_evaluate_unlisted_group_call()`), in the audio,
+  record and export gates (`dsd_audio_gate.c`) and the Qt block label (`metrics_model.cpp`), its radio as any call's
+  (`test_missing_target_against_the_policy`); live group 0, all-call and undecoded targets are judged as before. The
+  row's text takes the type from the kind (`watchdog_event_edacs_options()`) and writes `__UNK` for a missing ID. The
+  terminal shows the call on a line of its own (`ui_render_edacs_played_call()`), no LCN row being its, with both
+  imported names. The row keeps the mark (`Event_History::replay`, the committed row too; no store writes it): with it a
+  0 ID or an empty text is one the file left out, so the per-call WAV's name leaves the party out
+  (`wav_rename_build_metadata()`, `TGT__SRC_5678`), and the Qt and Android history logs a call with no target
+  (`ring_item_display_kind()`, which drops a live one as noise), named as the live view names it
+  (`dsd_call_played_fallback_name()`: `YSF call`, `ProVoice call`, `Private call`), a placeholder and no destination
+  when rows merge (`row_textual_destination()`). YSF under `from` and `to` as text (`sdrtrunk_json_copy_text()`, which
+  decodes the writer's `\"` and `\\`, the two escapes the shape allows there), with no numeric ID, plain voice kind and
+  `identity_unread`, so it is never exported. Both have `DSD_CALL_REPLAY_VOICE` once a voice frame of them played, and a
+  call that names no one keeps its row by that alone (`watchdog_event_voice_row_is_identityless()`,
+  `watchdog_event_staged_epoch_vouches()`), ProVoice's exemption and the file's encryption mark aside; a live call's
+  rule is unchanged. A call marked encrypted has `ENC; ` in its event line. Tests: `CORE_SDRTRUNK_PROVOICE_YSF`, and the
+  recordings, rows and exports in `CORE_WAV_JOURNAL` (`test_playback_provoice_call`, `test_playback_ysf_call`,
+  `test_playback_anonymous_ysf_then_a_call`, `test_playback_refused_file_between_calls`), and the history in
+  `UI_QT_CALL_HISTORY_MODEL` (`test_played_call_with_no_target_is_logged`).
   The check pass and the commit (issue #1037 part 2): after the read and the shape check, `sdrtrunk_json_check()` runs
   the member reader from the text's start with a protocol of its own, writing nothing (not the text, a context, opts or
   state), running no handler and printing nothing, until the first `hex` whose value is a frame the walk plays
@@ -9883,9 +9889,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   voice reaches the vocoder only through the colour-code voice gate (`dmr_confidence_voice_slot_open()`), and the
   vocoder marks the media before muting, so a held-class muted frame counts and a receive-refused one opens nothing.
   Stale, or ended for any reason, it reads idle: no ended hold. `identityless` marks a shown line naming no party
-  (that call and the exemptions above; analog reads 0). A played file's call that names no one (YSF) is exempt too once
-  a frame of it has played (`DSD_CALL_REPLAY_VOICE`), its reader vouching for the voice. Decided limits: after a missed
-  terminator a later
+  (that call and the exemptions above; analog reads 0). A played ProVoice or YSF file's call that names no one is
+  shown once a frame of it has played (`DSD_CALL_REPLAY_VOICE`), and idle before; one that names no target takes its
+  history's name as its `name` (`dsd_call_played_fallback_name()`), its target fields empty. Decided limits: after a
+  missed terminator a later
   identity-less transmission on the slot reuses the stale epoch and shows its earlier start (history merges the same
   way); a false voice sync on a still-open gate, or burst F voice decoded after its own LC sent the receiver back to
   the control channel, shows "DMR call" for that burst plus at most 0.5 s; media carries no protocol, so another

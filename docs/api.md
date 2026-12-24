@@ -257,7 +257,9 @@ alone; `tg_label` is the target's own label (a private call's: the other radio's
 whatever `name` headlines. `protocol_label` is the protocol's display name (`TETRA`,
 `ProVoice`, `X2-TDMA`, `P25p2`, `DMR`, ...; empty for analog), what a client can
 headline a call no party named with; a DMR call whose IDs could not be read is shown
-that way (`state` `2`, empty texts, `tg_id` `0`) while its voice is heard. The decision
+that way (`state` `2`, empty texts, `tg_id` `0`) while its voice is heard. A played
+ProVoice or YSF recording that names no target has the `name` `ProVoice call`,
+`YSF call` or `Private call`, its `tg_text` empty and `tg_id` `0`. The decision
 is made when a telemetry update is built: the first update more than half a second of
 decode time after the call's last voice frame reports it idle, and one after the call
 ended reports it idle at once. The `call` topic is rebuilt only while the decoder runs,

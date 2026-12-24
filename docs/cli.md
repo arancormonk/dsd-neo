@@ -812,16 +812,17 @@ end, and only by a run that started processing its input (see that option).
   NXDN full-rate voice is not supported by this reader.
   ProVoice exports (`EDACS-PROVOICE-IMBE7100`) are named by their numeric `from` and `to`, as group or individual
   calls; the file names no site, channel or AFS, so the history row shows none. SDRTrunk leaves out an ID of 0 as well
-  as one it has not heard, so a missing one reads `__UNK` there, not group 0 or an all-call. Encrypted ProVoice is never
-  decrypted: a call marked `encrypted` is muted whole, and its row says `ENC`; in any other call a frame with an
-  encryption vector (`encryption_mi`) mutes itself and the three after it (one ProVoice message). Muted frames reach no
-  output: not the speaker, `-w`, `-P` or `-d`. They are not decoded either, and the speech after them starts afresh, so
-  nothing of them is in it. SDRTrunk also writes that member for many clear messages, whose field starts with
-  `69696969`, so it counts as a vector only when 8 or more of its first 32 bits differ from that. A value that is not
-  16 hex digits, and an `encryption_algorithm` or `encryption_key_id`, mute the message too. One line in the log says
-  how many frames of a call not marked `encrypted` were muted (`4 of 12 ProVoice frames are in messages marked
-  encrypted and are muted`). Limit: in a short encrypted call that SDRTrunk did not mark, about one message in a
-  thousand has a vector that passes for a clear field, and its 80 ms play as noise.
+  as one it has not heard, so a missing one reads `__UNK` there, not group 0 or an all-call. The talkgroup list judges a
+  group call with no `to`, and a YSF call, as one to a talkgroup it does not list: by its `*` row, never by a row for
+  `0`. Encrypted ProVoice is never decrypted: a call marked `encrypted` is muted whole, and its row says `ENC`; in any
+  other call a frame with an encryption vector (`encryption_mi`) mutes itself and the three after it (one ProVoice
+  message). Muted frames reach no output: not the speaker, `-w`, `-P` or `-d`. They are not decoded either, and the
+  speech after them starts afresh, so nothing of them is in it. SDRTrunk also writes that member for many clear
+  messages, whose field starts with `69696969`, so it counts as a vector only when 8 or more of its first 32 bits differ
+  from that. A value that is not 16 hex digits, and an `encryption_algorithm` or `encryption_key_id`, mute the message
+  too. One line in the log says how many frames of a call not marked `encrypted` were muted (`4 of 12 ProVoice frames
+  are in messages marked encrypted and are muted`). Limit: in a short encrypted call that SDRTrunk did not mark, about
+  one message in a thousand has a vector that passes for a clear field, and its 80 ms play as noise.
   YSF exports play V/D mode 1 and 2 (AMBE+2 half rate) and voice full rate (IMBE), each frame by its own length. Their
   `from` and `to` are kept as text, digits included, since the file does not say whether `21` is a callsign or a
   DG-ID. A played YSF call is recorded and has a history row, also when it names no one (the apps' history names a
@@ -945,7 +946,8 @@ end, and only by a run that started processing its input (see that option).
     with it, and a ProVoice frame plays as a P25 one. Older dsd-neo versions and other decoders do not know `.imc`
     and play nothing of such a file.
   Files are capture segments: a frame of another protocol or format, a call end the protocol signals, a lost
-  carrier, a retune and a trunk-scan switch each end the open capture, and the next frame starts another. Two-slot
+  carrier, a retune, a trunk-scan switch and a muted message of a played ProVoice call each end the open capture, and
+  the next frame starts another. Two-slot
   protocols write one file per slot (`_S1`, `_S2`); X2-TDMA writes both slots into one. Each frame is saved by its
   own verdict, not the previous frame's, the one that decides its audio and its per-call WAV: encryption judged by the
   protocol that owns the call (DMR, P25 Phase 1 and Phase 2, NXDN, dPMR, X2-TDMA), the encrypted-audio mute and reverse
