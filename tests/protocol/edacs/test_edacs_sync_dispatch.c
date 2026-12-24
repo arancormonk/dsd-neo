@@ -13,6 +13,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/engine/protocol_dispatch.h>
 #include <dsd-neo/protocol/edacs/edacs.h>
 #include <stdio.h>
@@ -28,9 +29,24 @@ static int edacs_moves_carrier = 0;
 /* A Signal search's yield (or a stalled live read) interrupts the input while edacs() reads the frame. */
 static int edacs_interrupts = 0;
 
+/* The ends of the protocol's voice that the decoder reported (dsd_mbe_end_voice()), and the last one's slot. */
+static int g_voice_ends;
+static int g_voice_end_slot = -1;
+
+void
+dsd_mbe_end_voice(dsd_state* state, int slot, dsd_voice_protocol owner) {
+    (void)state;
+    if (owner != DSD_VOICE_PROTOCOL_PROVOICE) {
+        return;
+    }
+    g_voice_ends++;
+    g_voice_end_slot = slot;
+}
+
 static void
 reset_calls(void) {
     close_calls = 0;
+    g_voice_ends = 0;
     close_protocol_synctype = DSD_SYNC_NONE;
     edacs_calls = 0;
     edacs_moves_carrier = 0;
@@ -113,7 +129,9 @@ test_edacs_dispatch_closes_mbe_output(void) {
     assert(dsd_dispatch_handle_edacs(&opts, &state) == DSD_FRAME_VERDICT_PRODUCTIVE);
 
     assert(close_calls == 1);
+    assert(g_voice_ends == 1);
     assert(DSD_SYNC_IS_EDACS(close_protocol_synctype));
+    assert(g_voice_end_slot == 0);
     assert(edacs_calls == 1);
     assert(opts.mbe_out_f == NULL);
 }
@@ -134,11 +152,13 @@ test_edacs_dispatch_keeps_capture_on_rejected_frame(void) {
     assert(dsd_dispatch_handle_edacs(&opts, &state) == DSD_FRAME_VERDICT_UNPRODUCTIVE);
     edacs_decoded = 1;
     assert(close_calls == 0);
+    assert(g_voice_ends == 0);
     assert(opts.mbe_out_f == stdout);
 
     edacs_moves_carrier = 1;
     assert(dsd_dispatch_handle_edacs(&opts, &state) == DSD_FRAME_VERDICT_PRODUCTIVE);
     assert(close_calls == 0);
+    assert(g_voice_ends == 0);
     assert(opts.mbe_out_f == stdout);
 
     /* Nor does a frame an input interruption cut (a Signal search's yield, or a stalled live read), whatever the
@@ -147,6 +167,7 @@ test_edacs_dispatch_keeps_capture_on_rejected_frame(void) {
     edacs_interrupts = 1;
     (void)dsd_dispatch_handle_edacs(&opts, &state);
     assert(close_calls == 0);
+    assert(g_voice_ends == 0);
     assert(opts.mbe_out_f == stdout);
 }
 
@@ -161,6 +182,7 @@ test_edacs_dispatch_without_mbe_output(void) {
     assert(dsd_dispatch_handle_edacs(&opts, &state) == DSD_FRAME_VERDICT_PRODUCTIVE);
 
     assert(close_calls == 0);
+    assert(g_voice_ends == 1); /* with no capture open too */
     assert(edacs_calls == 1);
 }
 

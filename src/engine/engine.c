@@ -125,7 +125,6 @@
 #include <dsd-neo/runtime/tuner_owner.h>
 #include <errno.h>
 #include <limits.h>
-#include <mbelib-neo/mbelib.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -3680,8 +3679,8 @@ no_carrier_reset_voice_and_audio_metrics(dsd_state* state) {
     state->firstframe = 0;
     set_underscores(state->algid, 8);
     set_underscores(state->keyid, 16);
-    mbe_initMbeParms(state->cur_mp, state->prev_mp, state->prev_mp_enhanced);
-    mbe_initMbeParms(state->cur_mp2, state->prev_mp2, state->prev_mp_enhanced2);
+    dsd_mbe_restart_slot_speech(state, 0);
+    dsd_mbe_restart_slot_speech(state, 1);
 }
 
 /* The DMR slots' superframe chains, late-entry assemblies, checked identifiers and polarity evidence (issue #729) are
@@ -4345,6 +4344,9 @@ dsd_engine_forget_carrier_decoding(dsd_opts* opts, dsd_state* state) {
     no_carrier_close_mbe_outputs_if_needed(opts, state);
     // Nor does the digital voice high-pass's memory (issue #653).
     dsd_voice_hpf_reset(state, -1);
+    // Nor the speech decoders', which would predict the next carrier's voice from this one's, or mute it for its errors.
+    dsd_mbe_restart_slot_speech(state, 0);
+    dsd_mbe_restart_slot_speech(state, 1);
     // Nor TETRA decoding: its partial TM-SDUs, its TDMA clock and its speech in progress (the codec's decoder state, the
     // speech's integrity and its unplayed samples).
     tetra_forget_carrier(state);

@@ -3733,6 +3733,12 @@ nxdn_vcall_process(dsd_opts* opts, dsd_state* state, const struct nxdn_vcall_inf
         // retune and drops the row.
         const dsd_call_end_reason reason =
             nxdn_vcall_message_type_is_release(info->message_type) ? DSD_CALL_END_TERMINATOR : DSD_CALL_END_EXPLICIT;
+        /* The voice ends at a TX_REL or TX_REL_EX, read whole (nxdn_element_has_bits()). Not at a DISC, which the encryption
+           lockout also makes up for a transmission that may go on; a received one takes the receiver off the channel. */
+        if ((info->message_type == 0x07U || info->message_type == 0x08U) && !state->nxdn_frame_foreign
+            && nxdn_confirm_is_confirmed(state)) {
+            nxdn_note_voice_end(state);
+        }
         (void)nxdn_end_live_call(opts, state, reason);
         nxdn_call_identity_end(opts, state);
     }

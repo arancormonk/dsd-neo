@@ -246,6 +246,15 @@ nxdn_scch_content_valid(const uint8_t* bits, uint8_t direction) {
     return nxdn_scch_content_problem(bits, direction) == NULL;
 }
 
+/* A checked message of the frame ended the voice transmission. The frame acts on it once it is read whole, when it carries
+   no voice (nxdn_process_voice_and_mbe()): a release comes in such a frame, and a misread one beside voice ends nothing.
+   Its end alone is told: only the LICH, with one parity bit, tells a transmission's first frame from a frame of a running
+   one that repeats the VCALL. */
+static inline void
+nxdn_note_voice_end(dsd_state* state) {
+    state->nxdn_frame_ends_voice = 1U;
+}
+
 /* End the canonical call on slot 0 for NXDN end signalling, an NXDN call only, and sync its event row; returns whether
    a call ended. */
 static inline int

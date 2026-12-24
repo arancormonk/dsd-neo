@@ -332,6 +332,20 @@ processMbeFrameSoft(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protoco
     mbe_frame_calls++;
 }
 
+/* The ends of the protocol's voice that the decoder reported (dsd_mbe_end_voice()), and the last one's slot. */
+static int g_voice_ends;
+static int g_voice_end_slot = -1;
+
+void
+dsd_mbe_end_voice(dsd_state* state, int slot, dsd_voice_protocol owner) {
+    (void)state;
+    if (owner != DSD_VOICE_PROTOCOL_DSTAR) {
+        return;
+    }
+    g_voice_ends++;
+    g_voice_end_slot = slot;
+}
+
 /* A verified header ends the capture of the transmission before it (issue #661). */
 static int capture_close_calls;
 static int capture_close_voice_frames_before = -1;
@@ -703,6 +717,7 @@ test_passing_header_confirms_the_voice_frame_behind_it(void) {
     reset_counters();
 
     capture_close_calls = 0;
+    g_voice_ends = 0;
     capture_close_voice_frames_before = -1;
     state.synctype = DSD_SYNC_DSTAR_HD_NEG;
     header_decode_soft_result = 1;
@@ -710,8 +725,10 @@ test_passing_header_confirms_the_voice_frame_behind_it(void) {
     assert(state.dstar_confirmed == 1);
     /* It also ends the capture before any voice frame of its own superframe is written (issue #661). */
     assert(capture_close_calls == 1);
+    assert(g_voice_ends == capture_close_calls);
     assert(capture_close_voice_frames_before == 0);
     assert(DSD_SYNC_IS_DSTAR(capture_close_synctype));
+    assert(g_voice_end_slot == 0);
 }
 
 /* A failed header leaves the transmission unproved: the superframe it consumed anyway is weak evidence only, and only
@@ -732,12 +749,14 @@ test_failed_header_leaves_the_transmission_pending(void) {
         }
 
         capture_close_calls = 0;
+        g_voice_ends = 0;
         header_decode_soft_result = 0;
         assert(processDSTAR_HD(&opts, &state) == 0);
         assert(state.dstar_confirmed == 0);
         assert(state.dstar_confirm_weak_streak == (uint8_t)word);
         /* A header that fails its CRC bounds nothing: the capture goes on. */
         assert(capture_close_calls == 0);
+        assert(g_voice_ends == capture_close_calls);
         header_decode_soft_result = 1;
     }
 }
@@ -828,6 +847,7 @@ test_header_cut_by_an_input_interruption_decodes_nothing(void) {
     opts.pulse_digi_out_channels = 1;
     reset_counters();
     capture_close_calls = 0;
+    g_voice_ends = 0;
     header_decode_soft_result = 1;
     state.synctype = DSD_SYNC_DSTAR_HD_POS;
     interrupt_at = 400;
@@ -836,6 +856,7 @@ test_header_cut_by_an_input_interruption_decodes_nothing(void) {
 
     assert(header_decode_soft_calls == 0);
     assert(capture_close_calls == 0);
+    assert(g_voice_ends == capture_close_calls);
     assert(state.dstar_confirmed == 0);
     assert(state.dstar_confirm_weak_streak == 0);
     assert(soft_symbol_calls == DSD_DSTAR_HEADER_CODED_BITS);
@@ -855,6 +876,7 @@ test_header_split_by_a_carrier_boundary_decodes_nothing(void) {
     opts.pulse_digi_out_channels = 1;
     reset_counters();
     capture_close_calls = 0;
+    g_voice_ends = 0;
     header_decode_soft_result = 1;
     state.synctype = DSD_SYNC_DSTAR_HD_POS;
     interrupt_at = -1;
@@ -866,6 +888,7 @@ test_header_split_by_a_carrier_boundary_decodes_nothing(void) {
     assert(state.input_interrupted == 0);
     assert(header_decode_soft_calls == 0);
     assert(capture_close_calls == 0);
+    assert(g_voice_ends == capture_close_calls);
     assert(state.dstar_confirmed == 0);
     assert(mbe_frame_calls == 0);
     assert(voice_play_calls == 0);
@@ -950,6 +973,7 @@ assert_ended_at(const dsd_state* state, int pattern_end, uint32_t tx_before) {
     assert(call_end_calls == 1);
     assert(call_end_reason == (int)DSD_CALL_END_TERMINATOR);
     assert(capture_close_calls >= 1);
+    assert(g_voice_ends == capture_close_calls);
     assert(state->dstar_tx_seq == tx_before + 1U);
     assert(hand_back_calls == 0);
 }
@@ -978,6 +1002,7 @@ test_end_pattern_ends_the_call_at_an_ordinary_position(void) {
         opts.pulse_digi_out_channels = 1;
         reset_counters();
         capture_close_calls = 0;
+        g_voice_ends = 0;
         state.dstar_confirmed = 1; // a confirmed transmission: its voice plays up to the end
         state.dstar_tx_seq = 5U;
         script_end_pattern(starts[c], -1);
@@ -1035,6 +1060,7 @@ test_end_pattern_within_three_bits_ends_the_call(void) {
         opts->pulse_digi_out_channels = 1;
         reset_counters();
         capture_close_calls = 0;
+        g_voice_ends = 0;
         state->dstar_confirmed = 1;
         script_end_pattern_with_flips(at, flips, count);
 
@@ -1067,6 +1093,7 @@ test_end_pattern_within_three_bits_ends_the_call(void) {
             state_reset(state);
             reset_counters();
             capture_close_calls = 0;
+            g_voice_ends = 0;
             state->dstar_confirmed = 1;
             script_end_pattern(starts[c], bit);
             assert(processDSTAR(opts, state) == 1);
@@ -1111,6 +1138,7 @@ test_end_pattern_ends_the_call_behind_a_header(void) {
         opts.pulse_digi_out_channels = 1;
         reset_counters();
         capture_close_calls = 0;
+        g_voice_ends = 0;
         header_decode_soft_result = 1;
         script_end_pattern(starts[c], -1);
 
@@ -1160,6 +1188,7 @@ test_end_pattern_at_the_hand_back_position(void) {
         state_reset(&state);
         reset_counters();
         capture_close_calls = 0;
+        g_voice_ends = 0;
         state.dstar_confirmed = 1;
         script_end_pattern(after ? slot : slot - 24, -1);
         assert(processDSTAR(&opts, &state) == 1);
@@ -1192,6 +1221,7 @@ test_wrong_bits_in_an_end_on_the_hand_back_frame(void) {
         state_reset(&state);
         reset_counters();
         capture_close_calls = 0;
+        g_voice_ends = 0;
         state.dstar_confirmed = 1;
         script_end_pattern_with_flips(slot - 24, on_slot_flips[f], count);
         assert(processDSTAR(&opts, &state) == 1);
@@ -1287,6 +1317,7 @@ test_end_pattern_within_three_bits_ends_the_call_behind_a_header(void) {
         opts->pulse_digi_out_channels = 1;
         reset_counters();
         capture_close_calls = 0;
+        g_voice_ends = 0;
         header_decode_soft_result = 1;
         script_end_pattern_with_flips(at, flips, count);
 
@@ -1456,6 +1487,7 @@ test_coasted_superframe_plays_and_proves_nothing(void) {
         state_reset(state);
         reset_counters();
         capture_close_calls = 0;
+        g_voice_ends = 0;
         state->dstar_confirmed = 1;
         state->dstar_resync_kind = (uint8_t)(coasted ? DSD_DSTAR_RESYNC_MISSED : DSD_DSTAR_RESYNC_EXACT);
         script_end_pattern(DSTAR_SLOW_DATA_FRAMES * DSTAR_FRAME_DIBITS, -1);
@@ -1729,6 +1761,7 @@ test_read_across_a_stream_break_is_dropped_and_retires_the_transmission(void) {
             opts->pulse_digi_out_channels = 1;
             reset_counters();
             capture_close_calls = 0;
+            g_voice_ends = 0;
             state->dstar_confirmed = (uint8_t)confirmed;
             state->dstar_tx_seq = 7U;
             script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
@@ -1747,6 +1780,7 @@ test_read_across_a_stream_break_is_dropped_and_retires_the_transmission(void) {
                closes: what the new stream plays is neither's. */
             assert(call_end_calls == 1 && call_end_reason == (int)DSD_CALL_END_EXPLICIT);
             assert(capture_close_calls == 1);
+            assert(g_voice_ends == capture_close_calls);
             assert(state->dstar_confirmed == 0 && state->dstar_confirm_weak_streak == 0);
             assert(state->dstar_tx_seq == 8U);
 
@@ -1803,6 +1837,7 @@ test_read_that_begins_on_another_stream_retires_the_transmission(void) {
         /* The same stream: the transmission goes on. */
         reset_counters();
         capture_close_calls = 0;
+        g_voice_ends = 0;
         script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
         assert(processDSTAR(opts, state) == 1);
         assert(call_end_calls == 0 && state->dstar_tx_seq == tx);
@@ -1811,6 +1846,7 @@ test_read_that_begins_on_another_stream_retires_the_transmission(void) {
         state->symbol_clock_epoch++;
         reset_counters();
         capture_close_calls = 0;
+        g_voice_ends = 0;
         header_decode_soft_result = 0;
         if (header) {
             script_bits(DSTAR_HEADER_DIBITS + DSTAR_VOICE_DIBITS_PER_FRAME, RESYNC_WORD, 24);
@@ -1822,6 +1858,7 @@ test_read_that_begins_on_another_stream_retires_the_transmission(void) {
         }
         assert(call_end_calls == 1 && call_end_reason == (int)DSD_CALL_END_EXPLICIT);
         assert(capture_close_calls == 1);
+        assert(g_voice_ends == capture_close_calls);
         assert(mbe_frame_calls == 0 && voice_play_calls == 0);
         assert(state->dstar_confirmed == 0 && state->dstar_confirm_weak_streak == 1);
         /* Behind its exact word the place of the next is known, and nothing is coasted. */
@@ -1848,6 +1885,7 @@ test_read_that_begins_on_another_stream_retires_the_transmission(void) {
         state->symbol_clock_epoch++;
         reset_counters();
         capture_close_calls = 0;
+        g_voice_ends = 0;
         header_decode_soft_result = 0;
         if (header) {
             script_bits(DSTAR_HEADER_DIBITS + DSTAR_VOICE_DIBITS_PER_FRAME, RESYNC_WORD, 24);
@@ -2008,6 +2046,7 @@ test_stream_break_with_an_interruption_is_left_to_the_engine_first(void) {
 
         reset_counters();
         capture_close_calls = 0;
+        g_voice_ends = 0;
         script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
         stream_break_at = (5 * DSTAR_FRAME_DIBITS) + 30;
         interrupt_at = stream_break_at;
@@ -2023,6 +2062,7 @@ test_stream_break_with_an_interruption_is_left_to_the_engine_first(void) {
         }
         reset_counters();
         capture_close_calls = 0;
+        g_voice_ends = 0;
         script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
         assert(processDSTAR(opts, state) == 0);
         if (engine_forgot) {
@@ -2048,6 +2088,7 @@ test_stream_break_with_an_interruption_is_left_to_the_engine_first(void) {
     opts->pulse_digi_out_channels = 1;
     reset_counters();
     capture_close_calls = 0;
+    g_voice_ends = 0;
     header_decode_soft_result = 1;
     stream_break_at = DSTAR_HEADER_DIBITS + 30;
     interrupt_at = stream_break_at;

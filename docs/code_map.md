@@ -2842,7 +2842,8 @@ suite runs under this compiler.
   written as is. A failed creation is retried once a second (realtime clock) and logged once per run of failures.
   Closes: protocol closers call `dsd_mbe_out_close_protocol()`, which closes only their own protocol's captures (or an
   attached handle): DMR data and finalize (MS data only when trunking does not withhold it), dPMR FS1/3/4, NXDN
-  non-voice, X2-TDMA data, P25 Phase 1 header, terminators and control (both slots), the P25 state machine and Phase 2
+  non-voice (NXDN96 once the decode clock's whole seconds are more than one past the last voice's, or at a checked end),
+  X2-TDMA data, P25 Phase 1 header, terminators and control (both slots), the P25 state machine and Phase 2
   XCCH per slot (naming P25 themselves, since the watchdog runs outside any dispatch), EDACS after a control frame
   checked out on an unchanged carrier, a verified YSF header or terminator, a verified D-STAR header or its end pattern;
   the engine closes both at no-carrier, shutdown and in `dsd_engine_forget_carrier_decoding()` (carrier boundary,
@@ -16324,6 +16325,36 @@ control within the CC grace walks its channel map with the ordinary hunts.
   stands in past the end too, as for every protocol, so a replay of it can voice a last block the live decode skipped.
   Tests: `YSF_DCH_DECODE`,
   `YSF_MBE_CAPTURE` (a damaged block sounds as the clean one, live and replayed), `DECODE_IQ_YSF_VOICE_ERRORS`.
+- Speech decoder between transmissions (`src/core/vocoder/dsd_mbe_purge.c`, `<dsd-neo/core/vocoder.h>`): a slot's speech
+  decoder predicts and conceals from the frames before and mutes while their error rate is high, so each protocol ends
+  its voice (`dsd_mbe_end_voice()`, which restarts the decoder only while it holds that protocol's voice) where a
+  transmission starts or ends. DMR's two-slot decoder: a data burst the colour-code gate took in the BS loop, only while
+  the slot is certain, the loop's order proven (`dmr_bs_loop_slot_holds()`) and the burst's TACT, corrected or not,
+  agreeing (`dmr_data_dispatch_burst()`). No LC does so by itself: its check says nothing of the TACT that named its
+  slot. NXDN, the capture too: a TX_REL or TX_REL_EX read whole and DCR's End on a DCR call (`nxdn_note_voice_end()`),
+  acted on when the frame is read and carries no voice (`nxdn_process_voice_and_mbe()`). Not a header, which only the
+  LICH, with one parity bit, tells from a frame of a running call that repeats the VCALL; not a Type-D SCCH end, whose
+  7-bit CRC a SACCH read in its place can pass; not a DISC, which the encryption lockout also makes up. dPMR: a header
+  that opens a call and a checked end frame; not a colour change, whose code no CRC covers. D-STAR: a header that passed
+  its CRC, the end pattern, a stream break. YSF: a verified header or terminator. EDACS, for ProVoice: a checked control
+  frame and the end sequence (`eot_cc()`). P25 Phase 1 restarts at its header and terminators, P25 Phase 2 through its
+  crypto resets (`dsd_mbe_purge_slot_audio()`); the engine restarts both slots (`dsd_mbe_restart_slot_speech()`) at
+  no-carrier and in `dsd_engine_forget_carrier_decoding()`. Invariant: not at a fade, whose error rate still speaks for
+  the frames behind it (the DMR burst loop's exit closes the captures and ends no voice), and not at a new call epoch,
+  which a caller learned or corrected inside a transmission opens too. `dsd_mbe_begin_voice()`, called by
+  `processMbeFrameInternal()` and by YSF V/D type 2, which hands parameters to mbelib-neo itself, restarts a slot that
+  holds another protocol's or codec's voice (`dsd_state::mbe_voice_held`); the next such producer must call it too.
+  Rule: a bound that is missed leaves the voice as it was, while a restart inside a running transmission cuts it, so
+  where a bound or its slot is in doubt nothing restarts. Decided limits, each going on from the transmission before:
+  two transmissions of one protocol and codec with every bound between them lost; two NXDN ones whose end was lost,
+  whatever header followed; one behind another protocol's voice on the other slot; two in DMR's two-slot decoder whose
+  only bound was heard outside the BS loop or while its slot was in doubt; all in DMR's single-slot reader (`-fr`,
+  `-nm`, MS and direct mode), where a header or terminator may be the other slot's, but for the carrier that drops
+  behind a simplex one; ProVoice ones off a trunked system, whose end sequence is not acted on; and all of X2-TDMA's,
+  whose bursts name their slot in one unchecked bit. Tests: `CORE_SPEECH_RESTART`, `YSF_MBE_CAPTURE`
+  `test_process_ysf_transmission_starts_a_fresh_speech_decoder`, `DMR_DATA_SYNC`, `NXDN_FRAME_ROUTING`,
+  `NXDN_DEPERM_PRIMITIVES`, `NXDN_ELEMENT_BOUNDS`, `DPMR_SYNC_DISPATCH`, `DSTAR_PROCESS`, `EDACS_SYNC_DISPATCH`,
+  `EDACS_GRANT_TUNE_MATRIX`, `ENGINE_NO_CARRIER_RESET`.
 - YSF repeater callsigns (`src/protocol/ysf/ysf.c`): CSD2 is the downlink repeater's callsign, then the uplink's
   (Yaesu "Amateur Radio Digital Standards" rev 1.02 Table 4-2; V/D type 2 sends the downlink in frame 2 and the uplink
   in frame 3, Table 4-4; MMDVMHost `YSFPayload.cpp` and DSDcc `ysf.cpp` read them so). `ysf_dch_decode_csd2()` and

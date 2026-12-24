@@ -8,12 +8,17 @@
 #include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/core/voice_chain.h>
 #include <mbelib-neo/mbelib.h>
+#include <stdint.h>
 
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 
-static void
-dsd_mbe_reset_slot_parameters(dsd_state* state, int slot) {
+void
+dsd_mbe_restart_slot_speech(dsd_state* state, int slot) {
+    if (!state || slot < 0 || slot > 1) {
+        return;
+    }
+    DSD_MEMSET(&state->mbe_voice_held[slot], 0, sizeof(state->mbe_voice_held[slot]));
     if (slot == 0) {
         if (state->cur_mp && state->prev_mp && state->prev_mp_enhanced) {
             mbe_initMbeParms(state->cur_mp, state->prev_mp, state->prev_mp_enhanced);
@@ -26,12 +31,35 @@ dsd_mbe_reset_slot_parameters(dsd_state* state, int slot) {
 }
 
 void
+dsd_mbe_end_voice(dsd_state* state, int slot, dsd_voice_protocol owner) {
+    if (!state || slot < 0 || slot > 1 || state->mbe_voice_held[slot].codec == (uint8_t)DSD_MBE_CODEC_NONE
+        || state->mbe_voice_held[slot].owner != (uint8_t)owner) {
+        return;
+    }
+    dsd_mbe_restart_slot_speech(state, slot);
+}
+
+void
+dsd_mbe_begin_voice(dsd_state* state, int slot, dsd_voice_protocol owner, dsd_mbe_codec codec) {
+    if (!state || slot < 0 || slot > 1) {
+        return;
+    }
+    dsd_mbe_voice_held* held = &state->mbe_voice_held[slot];
+    if (held->codec != (uint8_t)DSD_MBE_CODEC_NONE
+        && (held->owner != (uint8_t)owner || held->codec != (uint8_t)codec)) {
+        dsd_mbe_restart_slot_speech(state, slot);
+    }
+    held->owner = (uint8_t)owner;
+    held->codec = (uint8_t)codec;
+}
+
+void
 dsd_mbe_purge_slot_audio(dsd_state* state, int slot) {
     if (!state || slot < 0 || slot > 1) {
         return;
     }
 
-    dsd_mbe_reset_slot_parameters(state, slot);
+    dsd_mbe_restart_slot_speech(state, slot);
     dsd_audio_dmr_mix_media_discard(slot);
     dsd_voice_hpf_reset(state, slot);
 

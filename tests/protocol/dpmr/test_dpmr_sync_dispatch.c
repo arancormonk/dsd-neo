@@ -19,6 +19,7 @@ DSD_TEST_SCAN_ACTIVITY_DEFINE_HOOK()
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/engine/protocol_dispatch.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
 #include <stdint.h>
@@ -59,6 +60,20 @@ openMbeOutFile(dsd_opts* opts, dsd_state* state) {
     (void)opts;
     (void)state;
     g_open_calls++;
+}
+
+/* The ends of the protocol's voice that the decoder reported (dsd_mbe_end_voice()), and the last one's slot. */
+static int g_voice_ends;
+static int g_voice_end_slot = -1;
+
+void
+dsd_mbe_end_voice(dsd_state* state, int slot, dsd_voice_protocol owner) {
+    (void)state;
+    if (owner != DSD_VOICE_PROTOCOL_DPMR) {
+        return;
+    }
+    g_voice_ends++;
+    g_voice_end_slot = slot;
 }
 
 /* dPMR closes only its own capture (issue #661); the owner filter is tested in CORE_MBE_FILE_IO. This records the
@@ -177,6 +192,7 @@ test_dispatch_close_only_syncs(void) {
     DSD_MEMSET(opts, 0, sizeof(*opts));
     DSD_MEMSET(state, 0, sizeof(*state));
     g_close_calls = 0;
+    g_voice_ends = 0;
 
     opts->mbe_out_f = stdout;
     state->synctype = DSD_SYNC_DPMR_FS1_POS;
@@ -185,27 +201,34 @@ test_dispatch_close_only_syncs(void) {
     dsd_dispatch_handle_dpmr(opts, state);
     assert(state->currentslot == 0);
     assert(g_close_calls == 0);
+    assert(g_voice_ends == 0);
 
     plant_checked_header(state, 0x2U /* Disconnect_Request */, 0U, 0U);
     dsd_dispatch_handle_dpmr(opts, state);
     assert(g_close_calls == 0);
+    assert(g_voice_ends == 0);
 
     plant_checked_header(state, 0x0U, 0U, 0U);
     dsd_dispatch_handle_dpmr(opts, state);
     assert(g_close_calls == 1);
+    assert(g_voice_ends == 1);
     assert(DSD_SYNC_IS_DPMR(g_close_protocol_synctype));
+    assert(g_voice_end_slot == 0);
     assert(g_voice_calls == 0);
 
     state->synctype = DSD_SYNC_DPMR_FS3_NEG;
     dsd_dispatch_handle_dpmr(opts, state);
     assert(g_close_calls == 1);
+    assert(g_voice_ends == 1);
     plant_checked_end(state);
     dsd_dispatch_handle_dpmr(opts, state);
     assert(g_close_calls == 2);
+    assert(g_voice_ends == 2);
 
     state->synctype = DSD_SYNC_DPMR_FS4_POS;
     dsd_dispatch_handle_dpmr(opts, state);
     assert(g_close_calls == 2);
+    assert(g_voice_ends == 2);
 }
 
 /* Issue #890 (B19): the dispatcher publishes nothing before the frame's CCH is read; the frame publishes what its
@@ -573,6 +596,7 @@ test_dispatch_powersave_headers_open_one_call(void) {
     opts->mbe_out_f = stdout;
     state->dpmr_color_code = -1;
     g_close_calls = 0;
+    g_voice_ends = 0;
     uint64_t epoch = 0U;
     for (int h = 0; h < 9; h++) {
         state->symbol_clock = 1000U + (192U * (uint64_t)h);
@@ -586,6 +610,7 @@ test_dispatch_powersave_headers_open_one_call(void) {
         }
         assert(call.epoch == epoch);
         assert(g_close_calls == 1);
+        assert(g_voice_ends == 1);
     }
 
     /* One frame on, another caller: a call of its own. */
@@ -604,6 +629,7 @@ test_dispatch_powersave_headers_open_one_call(void) {
     (void)dsd_dispatch_handle_dpmr(opts, state);
     assert(dsd_call_state_get(state, 0U, &call) > 0 && call.epoch != epoch);
     assert(g_close_calls == 3);
+    assert(g_voice_ends == 3);
 }
 
 /* The powersave run with headers lost (FS1 is an exact 24-symbol word: one symbol error drops a header): each header
@@ -619,6 +645,7 @@ run_powersave_headers_with_losses(unsigned lost) {
     opts->mbe_out_f = stdout;
     state->dpmr_color_code = -1;
     g_close_calls = 0;
+    g_voice_ends = 0;
     uint64_t epoch = 0U;
     int received = 0;
     for (int h = 0; h < 9; h++) {
@@ -637,6 +664,7 @@ run_powersave_headers_with_losses(unsigned lost) {
         assert(call.epoch == epoch);
     }
     assert(g_close_calls == 1);
+    assert(g_voice_ends == 1);
 }
 
 /* Issue #890: a lost header in the run does not split the call; the bound is the last received header's WU. After a

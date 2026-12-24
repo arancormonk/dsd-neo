@@ -202,6 +202,7 @@ dstar_read_lost(const dsd_state* state, const dstar_read_start* start, const dst
 static void
 dstar_retire_transmission(dsd_opts* opts, dsd_state* state) {
     dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_SLOT1, DSD_SYNC_DSTAR_HD_POS);
+    dsd_mbe_end_voice(state, 0, DSD_VOICE_PROTOCOL_DSTAR);
     dsd_call_snapshot call;
     if (dsd_call_state_get(state, 0U, &call) > 0 && DSD_SYNC_IS_DSTAR(call.protocol)
         && dsd_call_state_end_ex(state, 0U, 0.0, DSD_CALL_END_EXPLICIT) > 0) {
@@ -572,6 +573,7 @@ static void
 dstar_transmission_ended(dsd_opts* opts, dsd_state* state) {
     DSD_FPRINTF(stderr, " END");
     dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_SLOT1, DSD_SYNC_DSTAR_HD_POS);
+    dsd_mbe_end_voice(state, 0, DSD_VOICE_PROTOCOL_DSTAR);
     dsd_call_snapshot call;
     if (dsd_call_state_get(state, 0U, &call) > 0 && DSD_SYNC_IS_DSTAR(call.protocol)
         && dsd_call_state_end_ex(state, 0U, 0.0, DSD_CALL_END_TERMINATOR) > 0) {
@@ -721,6 +723,7 @@ processDSTAR_HD(dsd_opts* opts, dsd_state* state) {
         dstar_report_scan_activity(opts, state, 1, header_data);
         /* The capture of the transmission before it ends here (issue #661). */
         dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_SLOT1, DSD_SYNC_DSTAR_HD_POS);
+        dsd_mbe_end_voice(state, 0, DSD_VOICE_PROTOCOL_DSTAR);
     }
     /* The voice frame and the word behind the header are read here, so the superframe that follows starts at voice
        frame 1 with its slow data aligned, as behind a resynchronization word the hunt matched: its first data frame is

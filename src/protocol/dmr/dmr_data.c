@@ -26,6 +26,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/fec/block_codes.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_trunk_sm.h>
@@ -326,7 +327,11 @@ static void
 dmr_data_leave_loop_slot_of_another_system(dmr_data_sync_ctx* ctx) {
     dsd_state* state = ctx->state;
     if (ctx->loop_slot < 0 || state->dmr_confidence_locked == 0U
-        || state->dmr_confidence_color_code == (uint8_t)state->color_code || state->currentslot == ctx->tact_slot) {
+        || state->dmr_confidence_color_code == (uint8_t)state->color_code) {
+        return;
+    }
+    ctx->loop_slot = -1; /* the order proved the slots of the system it was counted on */
+    if (state->currentslot == ctx->tact_slot) {
         return;
     }
     state->currentslot = ctx->tact_slot;
@@ -421,6 +426,13 @@ dmr_data_dispatch_burst(dmr_data_sync_ctx* ctx) {
     if (ctx->confidence_pending != 0) {
         DSD_FPRINTF(stderr, "\n");
         return;
+    }
+
+    /* A data burst in the burst loop bounds the voice of its slot, where that slot is certain: the loop's order names it
+       (dmr_bs_loop_slot_holds()), and the burst's TACT, corrected or not, names it too. The colour-code gate took the
+       burst. */
+    if (ctx->loop_slot >= 0 && ctx->state->currentslot == ctx->loop_slot && ctx->tact_slot == ctx->loop_slot) {
+        dsd_mbe_end_voice(ctx->state, ctx->loop_slot, DSD_VOICE_PROTOCOL_DMR);
     }
 
     /* The burst's CACH is handed over after its dispatch, which may move the receiver

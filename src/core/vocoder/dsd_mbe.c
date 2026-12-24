@@ -2965,6 +2965,22 @@ receive_vocoder_context(dsd_state* state, dsd_voice_protocol protocol) {
     return dsd_receive_context_begin(state, sync);
 }
 
+/* A frame of @p owner reaches the slot's speech decoder that takes the current synctype's codec: the branches are
+   processMbeFrameInternal()'s. */
+static void
+mbe_begin_voice(dsd_state* state, dsd_voice_protocol owner) {
+    int slot = 0;
+    dsd_mbe_codec codec = DSD_MBE_CODEC_AMBE_2450;
+    if (DSD_SYNC_IS_P25P1(state->synctype) || DSD_SYNC_IS_PROVOICE(state->synctype)) {
+        codec = DSD_MBE_CODEC_IMBE_4400;
+    } else if (DSD_SYNC_IS_DSTAR(state->synctype)) {
+        codec = DSD_MBE_CODEC_AMBE_2400;
+    } else if (!DSD_SYNC_IS_NXDN(state->synctype)) {
+        slot = state->currentslot;
+    }
+    dsd_mbe_begin_voice(state, slot, owner, codec);
+}
+
 static void
 processMbeFrameInternal(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, char imbe_fr[8][23],
                         char ambe_fr[4][24], char imbe7100_fr[7][24], dsd_vocoder_soft_bit imbe_soft_fr[8][23],
@@ -2975,6 +2991,7 @@ processMbeFrameInternal(dsd_opts* opts, dsd_state* state, dsd_voice_protocol pro
 
     const int have_call = mark_vocoder_call_media(opts, state, &call);
     mbe_prepare_frame_state(state, &frame_ctx, have_call ? &call : NULL, protocol);
+    mbe_begin_voice(state, protocol);
 
     // Every decode below writes its frame, speech or silence, into the buffer named here, on every path.
     frame_ctx.synth = state->audio_out_temp_buf;
