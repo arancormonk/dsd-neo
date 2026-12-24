@@ -33,6 +33,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "dsd-neo/core/vocoder.h"
 #include "sdrtrunk_provoice_clear_call.h"
 #include "test_support.h"
 
@@ -61,6 +62,18 @@ expect_has(const char* tag, const char* text, const char* part, int want) {
         return 1;
     }
     return 0;
+}
+
+/* What a run wrote that could not be read back whole, which main() fails on: a count of nothing would else pass where
+   nothing is expected. */
+static int g_unread;
+
+static void
+expect_read(const char* what, int whole) {
+    if (!whole) {
+        DSD_FPRINTF(stderr, "%s: not read back whole\n", what);
+        g_unread = 1;
+    }
 }
 
 /* --- One playback --- */
@@ -283,10 +296,13 @@ static void
 read_text(const char* path, char* out, size_t cap) {
     out[0] = '\0';
     FILE* f = dsd_fopen_existing_regular_file(path, "rb");
+    size_t n = 0U;
     if (f != NULL) {
-        out[fread(out, 1, cap - 1U, f)] = '\0';
+        n = fread(out, 1, cap - 1U, f);
+        out[n] = '\0';
         (void)fclose(f);
     }
+    expect_read(path, n > 0U && n < cap - 1U);
 }
 
 static int
@@ -371,23 +387,29 @@ count_capture(const char* name, void* user) {
     const size_t record = strcmp(ext, ".imc") == 0 ? 13U : strcmp(ext, ".amb") == 0 ? 8U : 0U;
     char path[DSD_TEST_PATH_MAX * 2];
     FILE* f = NULL;
-    if (record != 0U && dsd_test_path_join(path, sizeof path, total->dir, name) == 0) {
+    if (record == 0U) {
+        return 0;
+    }
+    if (dsd_test_path_join(path, sizeof path, total->dir, name) == 0) {
         f = dsd_fopen_existing_regular_file(path, "rb");
     }
+    expect_read(name, f != NULL);
     if (f == NULL) {
         return 0;
     }
     unsigned char bytes[CAPTURE_RECORD];
     int records = 0;
     uint32_t sum = sum_bytes(2166136261U, ext, 4U);
-    (void)fread(bytes, 1, 4U, f);
-    while (fread(bytes, 1, record, f) == record) {
+    expect_read(name, fread(bytes, 1, 4U, f) == 4U && memcmp(bytes, ext, 4U) == 0);
+    size_t n = 0U;
+    while ((n = fread(bytes, 1, record, f)) == record) {
         sum = sum_bytes(sum, bytes, record);
         if (records < CAPTURE_KEPT) {
             DSD_MEMCPY(total->kept[records], bytes, record);
         }
         records++;
     }
+    expect_read(name, n == 0U && ferror(f) == 0); /* whole records to the end */
     (void)fclose(f);
     total->frames += records;
     if (total->files < CAPTURE_FILES) {
@@ -497,6 +519,7 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
     if (out == OUT_SPEAKER) {
         char raw[DSD_TEST_PATH_MAX];
         fd = dsd_test_mkstemp(raw, sizeof raw, "dsdneo_pv_speaker");
+        expect_read(raw, fd >= 0);
         DSD_SNPRINTF(path, sizeof path, "%s", raw);
         r.opts->audio_out = 1;
         r.opts->audio_out_type = 1;
@@ -514,6 +537,7 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
         r.opts->static_wav_file = out == OUT_STATIC_WAV ? 1 : 0;
         r.opts->dmr_stereo_wav = out == OUT_CALL_WAV ? 1 : 0;
         r.opts->wav_out_f = sf_open(path, SFM_WRITE, &info);
+        expect_read(path, r.opts->wav_out_f != NULL);
     }
     rig_play(&r, json);
     dsd_voice_chain_set_observer_for_test(NULL, NULL);
@@ -526,6 +550,7 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
         static unsigned char bytes[1 << 16];
         FILE* f = dsd_fopen_existing_regular_file(path, "rb");
         const size_t n = f != NULL ? fread(bytes, 1, sizeof bytes, f) : 0U;
+        expect_read(path, f != NULL && ferror(f) == 0 && n < sizeof bytes && n % (160U * sizeof(short)) == 0U);
         if (f != NULL) {
             (void)fclose(f);
         }
@@ -543,6 +568,7 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
         SNDFILE* f = sf_open(path, SFM_READ, &info);
         static short pcm[1 << 16];
         const sf_count_t n = f != NULL ? sf_read_short(f, pcm, (sf_count_t)(sizeof pcm / sizeof pcm[0])) : 0;
+        expect_read(path, f != NULL && n == info.frames * info.channels && n % (160 * info.channels) == 0);
         total.frames = info.channels > 0 ? (int)(n / info.channels / 160) : 0;
         total.sum = sum_bytes(2166136261U, pcm, (size_t)n * sizeof(short));
         total.tail = sum_tail(pcm, (size_t)n * sizeof(short), 160U * (size_t)info.channels * sizeof(short));
@@ -1447,5 +1473,5 @@ main(void) {
     rc |= test_other_mixed_files_play();
     rc |= test_muted_groups_are_said();
     rc |= test_check_pass_agrees();
-    return rc;
+    return rc | g_unread;
 }
