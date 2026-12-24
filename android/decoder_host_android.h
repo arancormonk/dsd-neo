@@ -482,6 +482,23 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
      */
     static void postSignInFill(int token, bool hasUsername, QString& username, bool hasPassword, QString& password);
 
+    /*
+     * The saved RadioReference password (#1160): each call goes to SavedPassword.kt, JNI only, in
+     * decoder_host_android.cpp. The password crosses as a byte array that the Kotlin side owns and overwrites once it
+     * took it. A call it did not take is answered as one the store refused.
+     */
+    bool savedPasswordSupported() const override;
+    bool savedPasswordExists() const override;
+    void loadSavedPassword(int request, const QString& username) override;
+    void savePassword(int request, const QString& username, const QString& password) override;
+    bool forgetSavedPassword() override;
+
+    /**
+     * @brief SavedPassword.kt's answer, from its own thread (DsdNative.nativeSavedPassword()), queued to the newest
+     *        live host's deliverSavedPassword(); taken and scrubbed as postSignInFill() does. Any thread.
+     */
+    static void postSavedPassword(int request, int outcome, QString& password);
+
     /** @brief Whether running transfer @p id's selection still stands (its token): RecordingExport asks over JNI
      * (DsdNative.nativeRecordingSelectionCurrent()) before it reads the first recording and before it keeps the
      * document. False for an id no transfer runs under. Any thread. */

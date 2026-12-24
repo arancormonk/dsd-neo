@@ -26,10 +26,6 @@ jobs:
   test-msvc-debug-seed:
     name: Windows • Debug • ctest (MSVC x64, cache seed)
     runs-on: windows-latest
-    concurrency:
-      group: ci-worker-12
-      cancel-in-progress: false
-      queue: max
     timeout-minutes: 180
     permissions:
       actions: read

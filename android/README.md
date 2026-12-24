@@ -1433,7 +1433,8 @@ detection history, diagnostics, the last location fix, whether GPS roaming is on
 Listen tab the phone opens on and the order Listen sorts saved systems in (each phone remembers its own, and a restore
 keeps them), the receiver the running session started on (the phone's own record, which a restore keeps), the Map
 settings, age filter and saved map area (a tile server address can hold a key; a restore keeps the phone's own) and
-first-run state. The RadioReference password is never saved, so it is never in a backup.
+first-run state. A remembered RadioReference password ([Remembered RadioReference
+password](#remembered-radioreference-password)) is no setting and stays on the phone, so it is never in a backup.
 Generated scan-list CSVs and compiled decryption files are not carried either; the restoring phone makes them again,
 and neither are temporary files an import left behind in a bundle folder (only when nothing uses them). An imported
 file is carried whatever it is called. A
@@ -1558,6 +1559,17 @@ fields as its virtual children, with `SignInAutofillState.kt` deciding what the 
 request whose structure has that second window. The C++ side is `DecoderHostAndroid`'s `signInAutofill*` overrides,
 and a fill comes back through `DsdNative.nativeSignInFilled`. No value is logged on the way; `docs/code_map.md`
 "Sign-in autofill" has the contract.
+
+## Remembered RadioReference password
+
+**Remember password** on the RadioReference sign-in forms keeps an accepted password for the next start; what the user
+sees is in [RadioReference import](../docs/radioreference-import.md) "Remember password (Android)". `SavedPassword.kt`
+seals it with an AES-256-GCM key in the Android Keystore (alias `rr_password_v1`, no user authentication, no StrongBox)
+and `SavedPasswordVault.kt`, plain Kotlin that runs on the JVM, holds the record and its rules. The record is
+`rr_password.bin` in the no-backup folder, which Android's backup and its phone-to-phone transfer always leave out;
+`allowBackup="false"` alone does not stop the transfer on Android 12 and later. The C++ side is `DecoderHostAndroid`'s
+`savedPassword*` overrides, answers come back through `DsdNative.nativeSavedPassword`, and `docs/code_map.md` "Saved
+RadioReference password" has the contract.
 
 ## Build
 

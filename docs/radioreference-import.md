@@ -91,8 +91,10 @@ with their own premium credentials, is squarely the sanctioned case.
   them in its own settings store (`Settings → Account → RadioReference`); the terminal UI keeps them in the
   config file under `[radioreference]` (`docs/config-system.md`). The key row is offered only where the
   user is the one who has to supply a key — see [The application key](#the-application-key).
-- The **password is held in memory only**, for the app session. dsd-neo never writes it to disk, never
-  logs it, and it never reaches a status line or an error message. Clearing it is best effort: the
+- The **password is held in memory** for the app session, and dsd-neo keeps it no longer unless you turn on
+  [Remember password](#remember-password-android) in the Android app. The desktop app and the terminal UI never
+  write it to disk. It is never logged, and never reaches a status line or an error message. Clearing it from
+  memory is best effort: the
   app scrubs the native copies it owns, but the copies Qt and the Android runtime make on the way
   (QML and Java strings) cannot be wiped on demand and go when the runtime frees them.
 
@@ -103,12 +105,15 @@ form: username, password (with **Show**), the application key only in a build wi
 **Check account**, and a result line under it. The Settings row names the fields that build asks for:
 "Username and password", or "Username, password and application key".
 
-Both forms share one session password, which the app keeps and neither form shows:
+Both forms share one held password, which the app keeps and neither form shows:
 
-- The password field starts empty each time its screen opens and is cleared and masked again when the
-  screen closes. While it is empty and a password is held, it reads **Entered for this session**.
-- Leaving the field empty keeps the session password; typing a new one replaces it. **Check account**
-  with the field empty checks the session password.
+- The password field starts empty each time its screen opens and is cleared and masked again when the account check accepts the password and when the
+  screen closes. While it is empty and a password is held, it reads **Entered for this session**, or **Saved on
+  this device** for a remembered one.
+- Leaving the field empty keeps the held password; typing a new one replaces it. **Check account**
+  with the field empty checks the held password.
+- A password belongs to the username it was entered with: changing the username drops it, so it is never sent with
+  another name. After correcting a mistyped username, type the password again. One typed before any username stays.
 - **Show** reveals what you typed and keeps you in the field; it never submits a check.
 
 The account is checked (`getUserData`) when a field you finish makes the sign-in complete, or when you
@@ -118,6 +123,33 @@ The result line shows only the verdict for the current username and password (it
 changes, and a later search that RadioReference refuses changes it too); on the import screen a failure
 is reported in the notice line at the top instead, and the credentials card stays open until the check
 has an answer.
+
+### Remember password (Android)
+
+**Remember password** on the sign-in form is off until you turn it on. With it on, an import, a refresh and
+**Check account** work after the app restarts without asking for the password.
+
+- The password is saved only after RadioReference has accepted it: at once when you turn the switch on after a
+  successful check, otherwise at the next one. The password field reads **Saved on this device** once that is done;
+  an app closed in the moment before keeps what it had.
+- It is encrypted (AES-256-GCM) with a key made in the Android Keystore, which the app cannot read out, and only
+  the encrypted form is stored, in the app's private no-backup folder. When the Keystore does not work, the
+  password is not saved and the form says so; it is never stored in plain text. Reading it asks for no screen lock
+  or fingerprint, so what protects it is the phone's own lock and app sandbox.
+- It is bound to the username it was accepted for and opens for no other.
+- Turning the switch off, **Forget password**, and changing or clearing the username delete it at once.
+  **Forget password** also drops the password held for this run. If the file cannot be deleted, the form says so and
+  keeps offering **Forget password**.
+- It is in no backup: not the app's own, not Android's, and not a phone-to-phone transfer. After moving to
+  another phone, or restoring a backup made with another username, the switch is off and the form asks again.
+- A saved password that cannot be opened at a start is left alone when the fault may pass, with a note in the
+  form, and removed when it is damaged or another account's. Either way the switch reads off. One that was left alone
+  is tried again at the next start, and the switch comes back on when it opens; otherwise turn it on again.
+- When RadioReference refuses the saved password, the app stops using it and the form asks for a new one. The
+  saved copy stays until a sign-in is accepted or you forget it, since a rejected application key may be answered in
+  the same words.
+
+The desktop app has no such switch: it keeps the password for the session only.
 
 ### Password managers (Android)
 
@@ -130,7 +162,8 @@ not been proven yet.
 - Tap the username or password field and the service offers its saved logins. Picking one fills both
   fields and checks the account once.
 - After RadioReference accepts a sign-in the service may offer to save it, or to update a saved one. That
-  copy is the password manager's, kept under its own rules; dsd-neo still writes nothing.
+  copy is the password manager's, kept under its own rules, and separate from **Remember password**. A password
+  dsd-neo itself had saved is not offered to it.
 - The suggestions appear in the service's own dropdown, not as chips in the keyboard: the keyboard only
   offers suggestions for the field it is typing into, and Qt's text input is not one Android can
   describe to it.

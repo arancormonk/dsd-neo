@@ -64,7 +64,7 @@ fi
 
 LOG_FILE=".actionlint.local.out"
 # actionlint 1.7.12 predates GitHub's queue: max support (upstream #654).
-# Validate every runner slot first, including the exact queue value and its
+# Validate every job lock first, including the exact queue value and its
 # cancel-in-progress setting, then ignore only that obsolete syntax diagnostic.
 python3 tools/check_ci_concurrency.py
 set +e

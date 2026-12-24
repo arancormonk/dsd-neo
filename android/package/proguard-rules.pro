@@ -175,6 +175,15 @@
     public static void end(int);
 }
 
+# The saved RadioReference password (#1160): DecoderHostAndroid's savedPassword*
+# overrides.
+-keep,allowoptimization class io.github.arancormonk.dsdneo.SavedPassword {
+    public static boolean exists(android.content.Context);
+    public static boolean load(android.content.Context, int, java.lang.String);
+    public static boolean save(android.content.Context, int, java.lang.String, byte[]);
+    public static boolean forget(android.content.Context);
+}
+
 # The exported Java_io_github_arancormonk_dsdneo_DsdNative_* symbols use these
 # names. This also keeps any native entry point not reached from Kotlin today.
 -keep,includedescriptorclasses class io.github.arancormonk.dsdneo.DsdNative {

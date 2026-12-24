@@ -1,10 +1,10 @@
 codec2 (https://github.com/arancormonk/codec2, a fork of https://github.com/drowe67/codec2)
 copyright notices for the codec2 library dsd-neo carries in the Windows ZIP (codec2.dll), the
-Android app, the Linux AppImage and the macOS DMG, all built from commit ad5e23bfdf93896a7344e06a5ff65aa76bcc5a44
-(release 1.2.0; archive
-https://github.com/arancormonk/codec2/archive/ad5e23bfdf93896a7344e06a5ff65aa76bcc5a44.tar.gz,
+Android app, the Linux AppImage and the macOS DMG, all built from commit 8445b53a14c9b19a7f847acfe0c9a38f51a8d555
+(release 1.3.0; archive
+https://github.com/arancormonk/codec2/archive/8445b53a14c9b19a7f847acfe0c9a38f51a8d555.tar.gz,
 SHA512
-57ccdacb2f6b7716fab642b3a401399f84b982b4a5edbd644931a4db6588e1f1ba2ea033537eebd5938a163c6c98522213ab6a987a1c3ed5c3c36fdab87773a7)
+895d3c7e5378b425a56f87bb7c482d2b6ec3fc328f55f03e24f6662bf90212629077760f7a44ab9347984b701ca65e455e332ef7463a96cbf0cd71813b848c76)
 with LPCNet off. The holder lines of every source in src/CMakeLists.txt's CODEC2_SRCS and of the
 src/ headers they include follow, then the license notices of the files whose terms are not codec2's
 own GNU Lesser General Public License 2.1, reproduced unmodified from the lines named. codec2's
@@ -188,7 +188,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
    NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
    SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
------ src/mpdecode_core.c, lines 683-701 (LGPL-2.1-or-later) -----
+----- src/mpdecode_core.c, lines 722-740 (LGPL-2.1-or-later) -----
 
    Copyright (C) 2006, Matthew C. Valenti
 

@@ -72,8 +72,8 @@ enum Key {
     kBandwidthKhz,
     kBiasTee,
     kExtraArgs,
-    // RadioReference account. There is deliberately no password key: the password is
-    // held in memory for the session and re-prompted next launch.
+    // RadioReference account. There is deliberately no password key, and none that says whether
+    // one is remembered: RrSavedPassword (#1160) keeps it encrypted elsewhere, and its record is the setting.
     kRrUsername,
     kRrAppKey,
     // Where the last explore session was pointed, so the next one resumes there

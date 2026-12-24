@@ -135,6 +135,20 @@ to_warning_list(const dsd_rr_warning_list& warnings) {
     return out;
 }
 
+/**
+ * @brief Whether @p utf8 stands for @p text exactly, as a C string and read back.
+ *
+ * A NUL would end it early, and half a surrogate pair or a leading byte-order mark (a paste from a file) does not
+ * survive the conversion: something other than what was entered would be sent, compared or kept.
+ */
+bool
+sendable(const QString& text, const QByteArray& utf8) {
+    QString back = QString::fromUtf8(utf8);
+    const bool same = !utf8.contains('\0') && back == text;
+    scrub_qstring(back);
+    return same;
+}
+
 /** @brief Map a runtime status onto the UI's error kinds. */
 int
 error_kind_for(dsd_rr_status status) {
@@ -340,7 +354,7 @@ take_user_info(void* result) {
  * cache against the very worker that fills it.
  */
 QVariantMap
-take_details(void* result, dsd_rr_client* client, const dsd_rr_auth* auth) {
+take_details(void* result, dsd_rr_client* client, const dsd_rr_auth* auth, dsd_rr_error* err) {
     auto* details = static_cast<dsd_rr_trs_details*>(result);
     QVariantMap map;
     /* Straight field copies, read from the record rather than from the resolved
@@ -371,9 +385,7 @@ take_details(void* result, dsd_rr_client* client, const dsd_rr_auth* auth) {
     /* DSD_MEMSET leaves DSD_RR_PROTO_P25 here: UNSUPPORTED is the LAST
      * enumerator of dsd_rr_protocol, not the first. */
     info.protocol = DSD_RR_PROTO_UNSUPPORTED;
-    dsd_rr_error err;
-    DSD_MEMSET(&err, 0, sizeof(err));
-    if (dsd_rr_system_info_resolve(client, auth, details, &info, &err) == 0) {
+    if (dsd_rr_system_info_resolve(client, auth, details, &info, err) == 0) {
         map.insert(QStringLiteral("typeDescr"), field(info.type_descr));
         map.insert(QStringLiteral("flavorDescr"), field(info.flavor_descr));
         map.insert(QStringLiteral("voiceDescr"), field(info.voice_descr));
@@ -445,7 +457,17 @@ RadioReferenceModel::convertResult(const Request& request, void* result, Reply* 
         case FetchStates: reply->list = take_states(result); break;
         case FetchCounties: reply->list = take_counties(result); break;
         case FetchSystems: reply->list = take_systems(result); break;
-        case FetchDetails: reply->map = take_details(result, request.client, &request.auth); break;
+        case FetchDetails: {
+            dsd_rr_error support;
+            DSD_MEMSET(&support, 0, sizeof(support));
+            reply->map = take_details(result, request.client, &request.auth, &support);
+            if (support.status == DSD_RR_ERR_AUTH) {
+                /* The support tables are asked for with the same sign-in, and their refusal is one. */
+                reply->errorKind = AuthError;
+                reply->errorText = field(support.detail);
+            }
+            break;
+        }
         case FetchTalkgroupCats:
             reply->categories = std::shared_ptr<dsd_rr_talkgroup_cat_list>(
                 static_cast<dsd_rr_talkgroup_cat_list*>(result), [](dsd_rr_talkgroup_cat_list* p) {
@@ -493,6 +515,11 @@ RadioReferenceModel::onFetchDone(void* user, dsd_rr_status status, const dsd_rr_
     } else if (result != nullptr) {
         convertResult(*request, result, &reply);
     }
+    if (request->kind == FetchCountries && reply.errorKind == AuthError) {
+        /* The one request that carries no sign-in: whatever this is, it is no refusal of one. */
+        reply.errorKind = ServerError;
+        reply.errorText = tr("RadioReference reported an error");
+    }
     if (status == DSD_RR_OK && request->kind == FetchUserData) {
         /* The credentials RadioReference just accepted, copied out before the
          * request - and its auth - is scrubbed and freed below. Whatever the
@@ -537,7 +564,7 @@ RadioReferenceModel::RadioReferenceModel(AppPrefs* prefs, ImportedFilesModel* im
     }
 
     if (m_prefs != nullptr) {
-        connect(m_prefs, &AppPrefs::rrUsernameChanged, this, &RadioReferenceModel::onCredentialEdited);
+        connect(m_prefs, &AppPrefs::rrUsernameChanged, this, &RadioReferenceModel::onUsernameChanged);
         connect(m_prefs, &AppPrefs::rrAppKeyChanged, this, &RadioReferenceModel::onCredentialEdited);
     }
 }
@@ -580,7 +607,9 @@ RadioReferenceModel::chooseAppKey(const char* builtin, const QString& override) 
     /* Named local, not a temporary: dsd_rr_choose_app_key() returns one of its
      * two arguments, so the chosen key can point into `stored`. */
     const QByteArray stored = override.toUtf8();
-    return QByteArray(dsd_rr_choose_app_key(builtin, stored.constData()));
+    const char* chosen = dsd_rr_choose_app_key(builtin, stored.constData());
+    /* The stored one whole, a NUL in it included, so fillAuth() can refuse what a C string would cut short. */
+    return chosen == stored.constData() ? stored : QByteArray(chosen);
 }
 
 bool
@@ -594,26 +623,105 @@ RadioReferenceModel::hasAppKey() const {
 bool
 RadioReferenceModel::credentialsReady() const {
     const bool haveUser = (m_prefs != nullptr) && !m_prefs->rrUsername().isEmpty();
-    return haveUser && !m_password.isEmpty() && hasAppKey();
+    return haveUser && !m_password.isEmpty() && passwordFitsUsername() && hasAppKey();
+}
+
+bool
+RadioReferenceModel::passwordFitsUsername() const {
+    return m_passwordOwner.isEmpty() || (m_prefs != nullptr && m_prefs->rrUsername() == m_passwordOwner);
+}
+
+bool
+RadioReferenceModel::wipePassword() {
+    const bool held = !m_password.isEmpty();
+    scrub_qstring(m_password);
+    m_passwordRestored = false;
+    m_passwordOwner.clear();
+    return held;
 }
 
 void
 RadioReferenceModel::setPassword(const QString& password) {
     if (m_password == password) {
+        /* Typed or filled, even if it is the restored one again: from now on it is the person's, kept as theirs is. */
+        m_passwordRestored = false;
         return;
     }
-    scrub_qstring(m_password);
+    (void)wipePassword();
     m_password = password;
+    m_passwordOwner = m_prefs != nullptr ? m_prefs->rrUsername() : QString();
     onCredentialEdited();
+    Q_EMIT passwordChanged();
+}
+
+bool
+RadioReferenceModel::restorePassword(const QString& username, const QString& password) {
+    if (password.isEmpty() || !m_password.isEmpty() || m_prefs == nullptr || username.isEmpty()
+        || m_prefs->rrUsername() != username) {
+        return false;
+    }
+    /* A deep copy: the caller scrubs its own, and a shared buffer would detach instead. */
+    m_password = QString(password.constData(), password.size());
+    m_passwordRestored = true;
+    m_passwordOwner = username;
+    onCredentialEdited();
+    Q_EMIT passwordChanged();
+    return true;
 }
 
 void
 RadioReferenceModel::clearPassword() {
-    if (m_password.isEmpty()) {
+    if (!wipePassword()) {
         return;
     }
-    scrub_qstring(m_password);
     onCredentialEdited();
+    Q_EMIT passwordChanged();
+}
+
+bool
+RadioReferenceModel::dropRefusedPassword() {
+    if (!m_passwordRestored) {
+        return false;
+    }
+    (void)wipePassword();
+    m_credRevision++;
+    return true;
+}
+
+void
+RadioReferenceModel::onUsernameChanged() {
+    if (m_passwordOwner.isEmpty() && !m_password.isEmpty()) {
+        m_passwordOwner = m_prefs->rrUsername();
+    }
+    const bool dropped = !passwordFitsUsername() && wipePassword();
+    onCredentialEdited();
+    if (dropped) {
+        Q_EMIT passwordChanged();
+    }
+}
+
+void
+RadioReferenceModel::noteRefusal(quint64 revision, const QString& detail) {
+    if (revision != m_credRevision) {
+        return;
+    }
+    const bool dropped = dropRefusedPassword();
+    const quint64 after = m_credRevision;
+    const bool checking = m_accountState == AccountChecking;
+    /* Before the check is retired, which then leaves the verdict alone: nothing in between says "not checked". */
+    setAccountState(AccountRejected);
+    /* Before the batch goes too: a library refresh it ends reads why from the error. */
+    if (after == m_credRevision) {
+        setError(AuthError, detail);
+    }
+    if ((checking || (dropped && m_outstanding > 0)) && after == m_credRevision) {
+        /* Requests already queued carry the refused password, which the model itself no longer holds. */
+        retireBatch(QString());
+    }
+    if (dropped) {
+        Q_EMIT credentialsChanged();
+        Q_EMIT passwordChanged();
+    }
 }
 
 void
@@ -631,8 +739,67 @@ RadioReferenceModel::onCredentialEdited() {
 }
 
 void
-RadioReferenceModel::setVerifiedSink(VerifiedSink sink) {
-    m_verifiedSink = std::move(sink);
+RadioReferenceModel::addVerifiedSink(const QObject* owner, VerifiedSink sink) {
+    removeVerifiedSink(owner);
+    m_verifiedSinks.push_back(OwnedSink{owner, std::move(sink)});
+}
+
+void
+RadioReferenceModel::removeVerifiedSink(const QObject* owner) {
+    m_verifiedSinks.erase(std::remove_if(m_verifiedSinks.begin(), m_verifiedSinks.end(),
+                                         [owner](const OwnedSink& entry) { return entry.owner == owner; }),
+                          m_verifiedSinks.end());
+}
+
+void
+RadioReferenceModel::passVerifiedCredentials(const VerifiedSink& sink) const {
+    if (m_accountState != AccountVerified || m_password.isEmpty() || m_passwordOwner.isEmpty()
+        || !passwordFitsUsername()) {
+        return;
+    }
+    VerifiedCredentials held;
+    held.username = QString(m_passwordOwner.constData(), m_passwordOwner.size());
+    held.password = QString(m_password.constData(), m_password.size());
+    sink(held.username, held.password, m_passwordRestored);
+}
+
+bool
+RadioReferenceModel::appKeySendable() const {
+    /* A built-in key is checked when the build is configured, and the stored one is not sent then. */
+    return buildHasAppKey() || sendable(m_prefs->rrAppKey(), m_prefs->rrAppKey().toUtf8());
+}
+
+QString
+RadioReferenceModel::credentialProblem() const {
+    if (m_prefs == nullptr || !credentialsReady()) {
+        /* Names only what can actually be missing. A key in force - baked in
+         * or stored as an override - is never the gap, and a keyed build
+         * offers no field to supply one, so naming it sends the user hunting
+         * for something they cannot enter. */
+        return hasAppKey() ? tr("Enter your RadioReference username and password first.")
+                           : tr("Enter your RadioReference username, password and application key first.");
+    }
+    dsd_rr_auth auth;
+    if (fillAuth(&auth)) {
+        scrub_auth(&auth);
+        return {};
+    }
+    const QString username = m_prefs->rrUsername();
+    QByteArray password = m_password.toUtf8();
+    const bool passwordSendable = sendable(m_password, password);
+    const bool passwordFits = static_cast<size_t>(password.size()) < sizeof(auth.password);
+    scrub_bytes(password);
+    if (!sendable(username, username.toUtf8()) || !passwordSendable) {
+        return tr("That RadioReference username or password holds a character that cannot be sent.");
+    }
+    if (!appKeySendable()) {
+        return tr("That RadioReference application key holds a character that cannot be sent.");
+    }
+    if (static_cast<size_t>(username.toUtf8().size()) >= sizeof(auth.username)) {
+        return tr("That RadioReference username is too long.");
+    }
+    return passwordFits ? tr("That RadioReference application key is too long.")
+                        : tr("That RadioReference password is too long.");
 }
 
 void
@@ -665,7 +832,8 @@ RadioReferenceModel::fillAuth(dsd_rr_auth* auth) const {
      * still finds the user's own key where they left it. */
     const QByteArray key = chooseAppKey(dsd_rr_builtin_app_key(), m_prefs->rrAppKey());
 
-    const bool fits = static_cast<size_t>(user.size()) < sizeof(auth->username)
+    const bool whole = sendable(m_prefs->rrUsername(), user) && sendable(m_password, password) && appKeySendable();
+    const bool fits = whole && static_cast<size_t>(user.size()) < sizeof(auth->username)
                       && static_cast<size_t>(password.size()) < sizeof(auth->password)
                       && static_cast<size_t>(key.size()) < sizeof(auth->app_key);
     if (fits) {
@@ -764,13 +932,7 @@ RadioReferenceModel::beginFetch(Fetch kind) {
     request->credRevision = m_credRevision;
     if (!fillAuth(&request->auth)) {
         delete request;
-        /* Names only what can actually be missing. A key in force - baked in
-         * or stored as an override - is never the gap, and a keyed build
-         * offers no field to supply one, so naming it sends the user hunting
-         * for something they cannot enter. */
-        setError(ConfigError, hasAppKey()
-                                  ? tr("Enter your RadioReference username and password first.")
-                                  : tr("Enter your RadioReference username, password and application key first."));
+        setError(ConfigError, credentialProblem());
         return nullptr;
     }
     return request;
@@ -1263,19 +1425,22 @@ RadioReferenceModel::applyAccountVerified(const Reply& reply) {
     setStatus(tr("Account verified."));
     /* applyAccountVerdict() has already made the state Verified. */
     if (reply.credentials) {
-        /* A copy, so a sink that replaces or clears itself mid-call does not
+        /* A copy, so a sink that replaces or removes itself mid-call does not
          * destroy the function it is running in. */
-        const VerifiedSink sink = m_verifiedSink;
-        if (sink) {
-            sink(reply.credentials->username, reply.credentials->password);
+        const std::vector<OwnedSink> sinks = m_verifiedSinks;
+        const bool restored = m_passwordRestored;
+        for (const OwnedSink& entry : sinks) {
+            if (entry.sink) {
+                entry.sink(reply.credentials->username, reply.credentials->password, restored);
+            }
         }
         reply.credentials->wipe();
     }
 }
 
 void
-RadioReferenceModel::applyAccountVerdict(const Reply& reply) {
-    if (reply.credRevision != m_credRevision) {
+RadioReferenceModel::applyAccountVerdict(const Reply& reply, bool current) {
+    if (!current) {
         return;
     }
     if (reply.kind != FetchUserData) {
@@ -1287,6 +1452,12 @@ RadioReferenceModel::applyAccountVerdict(const Reply& reply) {
             setAccountState(AccountRejected);
         } else if (reply.errorKind == SubscriptionError) {
             setAccountState(AccountExpired);
+        } else if (reply.errorKind == NoError && reply.kind != FetchCountries && m_accountState == AccountRejected) {
+            /* Answered with the very sign-in refused before: that refusal no longer stands. */
+            setAccountState(AccountNone);
+            if (m_errorKind == AuthError) {
+                setError(NoError, QString());
+            }
         }
         return;
     }
@@ -1299,15 +1470,54 @@ RadioReferenceModel::applyAccountVerdict(const Reply& reply) {
 }
 
 void
+RadioReferenceModel::applyFailure(const Reply& reply, bool stillCurrent, bool dropped) {
+    /* One failure retires the whole batch. Its siblings are still in flight
+     * and carry this generation, so applySystemReply() would run
+     * finishSystemLoad() once for each of them - m_systemPending is already
+     * zero, so its "the last one landed" test passes every time - publishing
+     * a system assembled from whatever happened to arrive on top of the
+     * error. Bump the generation to drop them, and settle the busy state
+     * here because the decrements that would have done it never run. */
+    dropBatchReplies();
+    /* A refusal of credentials since edited (a fetch an edit left running)
+     * blames values that were never sent with the new ones: it settles the
+     * batch and says nothing. */
+    if (!is_refusal(reply.errorKind) || stillCurrent) {
+        setError(reply.errorKind, reply.errorText);
+    }
+    setStatus(QString());
+    if (dropped) {
+        Q_EMIT credentialsChanged();
+        Q_EMIT passwordChanged();
+    }
+    if (m_refreshRow >= 0) {
+        /* finishSystemLoad() will never run for this batch, so the caller
+         * would otherwise wait for an answer that never comes. */
+        QVariantMap result;
+        result.insert(QStringLiteral("ok"), false);
+        result.insert(QStringLiteral("error"), QStringLiteral("open"));
+        endRefresh(result);
+    }
+}
+
+void
 RadioReferenceModel::applyReply(const Reply& reply) {
     if (reply.generation != m_generation) {
-        /* The user moved on; a stale reply must not overwrite fresh state. */
+        /* The user moved on; a stale reply must not overwrite fresh state. A refusal of the saved password still held is
+         * no matter of what they moved on to: it must not go out again. */
+        if (reply.errorKind == AuthError && m_passwordRestored) {
+            noteRefusal(reply.credRevision, reply.errorText);
+        }
         return;
     }
 
+    const bool current = reply.credRevision == m_credRevision;
+    const bool dropped = current && reply.errorKind == AuthError && dropRefusedPassword();
+    const quint64 revision = m_credRevision;
+
     /* Before busy settles, so nothing that reacts to busy going false ever
      * finds the check still Checking. */
-    applyAccountVerdict(reply);
+    applyAccountVerdict(reply, current);
 
     if (m_outstanding > 0) {
         m_outstanding--;
@@ -1318,29 +1528,7 @@ RadioReferenceModel::applyReply(const Reply& reply) {
     }
 
     if (reply.errorKind != NoError) {
-        /* One failure retires the whole batch. Its siblings are still in flight
-         * and carry this generation, so applySystemReply() would run
-         * finishSystemLoad() once for each of them - m_systemPending is already
-         * zero, so its "the last one landed" test passes every time - publishing
-         * a system assembled from whatever happened to arrive on top of the
-         * error. Bump the generation to drop them, and settle the busy state
-         * here because the decrements that would have done it never run. */
-        dropBatchReplies();
-        /* A refusal of credentials since edited (a fetch an edit left running)
-         * blames values that were never sent with the new ones: it settles the
-         * batch and says nothing. */
-        if (!is_refusal(reply.errorKind) || reply.credRevision == m_credRevision) {
-            setError(reply.errorKind, reply.errorText);
-        }
-        setStatus(QString());
-        if (m_refreshRow >= 0) {
-            /* finishSystemLoad() will never run for this batch, so the caller
-             * would otherwise wait for an answer that never comes. */
-            QVariantMap result;
-            result.insert(QStringLiteral("ok"), false);
-            result.insert(QStringLiteral("error"), QStringLiteral("open"));
-            endRefresh(result);
-        }
+        applyFailure(reply, current && revision == m_credRevision, dropped);
         return;
     }
 
@@ -2149,13 +2337,7 @@ RadioReferenceModel::refreshRow(int row) {
         return false;
     }
     if (!credentialsReady()) {
-        /* Names only what can actually be missing. A key in force - baked in
-         * or stored as an override - is never the gap, and a keyed build
-         * offers no field to supply one, so naming it sends the user hunting
-         * for something they cannot enter. */
-        setError(ConfigError, hasAppKey()
-                                  ? tr("Enter your RadioReference username and password first.")
-                                  : tr("Enter your RadioReference username, password and application key first."));
+        setError(ConfigError, credentialProblem());
         return false;
     }
 

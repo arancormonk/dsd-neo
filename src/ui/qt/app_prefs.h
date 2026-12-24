@@ -99,9 +99,9 @@ class AppPrefs : public QObject {
      * N 3..30; --squelch-analog-default); "noise+10" unless chosen. Portable. */
     Q_PROPERTY(QString squelch READ squelch WRITE setSquelch NOTIFY squelchChanged)
     Q_PROPERTY(QString extraArgs READ extraArgs WRITE setExtraArgs NOTIFY extraArgsChanged)
-    /* RadioReference account. The password is deliberately absent: it is held in
-     * memory for the session only and re-prompted next launch, so it can never
-     * reach a settings file, a backup or a log. */
+    /* RadioReference account. The password is deliberately absent, so it can never
+     * reach a settings file, a backup or a log: it is held in memory, and one the
+     * user asked to remember is RrSavedPassword's (#1160), encrypted elsewhere. */
     Q_PROPERTY(QString rrUsername READ rrUsername WRITE setRrUsername NOTIFY rrUsernameChanged)
     Q_PROPERTY(QString rrAppKey READ rrAppKey WRITE setRrAppKey NOTIFY rrAppKeyChanged)
     /* Where exploring was left off. One signal for all four: they are written
