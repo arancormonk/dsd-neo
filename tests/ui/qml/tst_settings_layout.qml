@@ -297,6 +297,19 @@ Item {
             rrSavedPassword.reset();
         }
 
+        // Regression: at 200 % text Show broke in two ("Sho/w").
+        function test_show_password_keeps_its_word_whole() {
+            var account = openAccount();
+            var reveal = findChild(account, "radioReferencePasswordReveal");
+            compare(reveal.width, 82);
+            Ui.Theme.fontScale = 2;
+            tryVerify(function () { return reveal.width >= reveal.implicitWidth; });
+            verify(reveal.width > 82, "the label got no more room");
+            var password = findChild(account, "radioReferencePasswordField");
+            verify(password.mapToItem(account, password.width, 0).x <= reveal.mapToItem(account, 0, 0).x, "the field runs under the button");
+            Ui.Theme.resetFontScale();
+        }
+
         // The switch acts through the saver, and finishes the field first.
         function test_remember_password_switch_and_forget() {
             fakeAccount.resetAccount();
@@ -306,6 +319,11 @@ Item {
             var account = openAccount();
             var password = findChild(account, "radioReferencePasswordField");
             var row = findChild(account, "radioReferenceRememberRow");
+            // The screen takes the focus itself once its layer has settled.
+            tryVerify(function () {
+                password.input.forceActiveFocus();
+                return password.input.activeFocus;
+            });
             typeInto(password, "session-secret");
             verify(rrSavedPassword.calls().indexOf("touched") >= 0, "a field in use did not hold off a late load");
             compare(fakeAccount.accountChecks, 0);

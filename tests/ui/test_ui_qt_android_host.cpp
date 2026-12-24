@@ -5622,6 +5622,7 @@ check_sign_in_fill_reaches_the_live_host() {
 static void
 check_saved_password_answers_reach_the_live_host() {
     using dsd_android::DecoderHostAndroid;
+    using dsd_qt::DecoderHost;
 
     struct Answers {
         int calls = 0;
