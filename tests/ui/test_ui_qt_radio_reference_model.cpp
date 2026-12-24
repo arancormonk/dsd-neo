@@ -165,6 +165,8 @@ class TestHost : public dsd_qt::DecoderHost {
 struct Fake {
     int calls = 0;
     bool serveFault = false;
+    /* As serveFault, for this method alone. */
+    QString faultMethod;
     /* Anything but DSD_RR_OK fails the transfer itself with this status, the
      * way a dropped connection does, before any payload is served. */
     dsd_rr_status failWith = DSD_RR_OK;
@@ -341,8 +343,9 @@ fake_perform(void* ctx, const dsd_rr_request* req, dsd_rr_response* resp) {
     }
 
     const QString method = method_of(fake->lastRequest);
-    QByteArray payload = read_fixture(fake->serveFault ? QStringLiteral("fault_auth.xml")
-                                                       : fixture_for(method, sid_of(fake->lastRequest)));
+    const bool fault = fake->serveFault || (!fake->faultMethod.isEmpty() && fake->faultMethod == method);
+    QByteArray payload =
+        read_fixture(fault ? QStringLiteral("fault_auth.xml") : fixture_for(method, sid_of(fake->lastRequest)));
     if (!fake->replaceFrom.isEmpty()) {
         payload.replace(fake->replaceFrom, fake->replaceTo);
     }
@@ -357,7 +360,7 @@ fake_perform(void* ctx, const dsd_rr_request* req, dsd_rr_response* resp) {
 
     /* A fault arrives as HTTP 500 with a text/xml body; classification comes from
      * the faultcode, never from the status. */
-    resp->http_status = fake->serveFault ? 500 : 200;
+    resp->http_status = fault ? 500 : 200;
     resp->body = static_cast<char*>(malloc(static_cast<size_t>(payload.size()) + 1U));
     if (resp->body == nullptr) {
         resp->status = DSD_RR_ERR_NOMEM;
@@ -3157,22 +3160,45 @@ test_a_refused_saved_password_stops_the_load(void) {
     Harness h;
     h.model.clearPassword();
     expect("restored", h.model.restorePassword(kUsername, kPassword));
-    {
-        const std::lock_guard<std::mutex> lock(h.fake.gate);
-        h.fake.held = true;
-    }
+    const ReplyCounter counter(&h.model);
+    HeldTransfers held(h.fake);
     h.model.loadSystem(6673);
+    expect("the first request is out", held.waitForTransfer());
     h.model.noteRefusal(h.model.credentialRevision(), QStringLiteral("refused"));
     expect("the load is over", !h.model.busy());
     expect("with the reason kept", h.model.errorIsAuth());
-    {
-        const std::lock_guard<std::mutex> lock(h.fake.gate);
-        h.fake.held = false;
-    }
-    h.fake.gateChanged.notify_all();
-    const ReplyCounter counter(&h.model);
-    await_replies(counter, 1);
-    expect("at most the one already out was sent", h.fake.calls <= 1);
+    held.release();
+    await_replies(counter, 4);
+    expect_int("the three queued behind it were never sent", h.fake.calls, 1);
+}
+
+/* A library refresh the refusal ends reads the reason in its own handler, as ImportsScreen does. */
+void
+test_a_refusal_is_said_before_a_refresh_ends(void) {
+    Harness h;
+    h.model.checkAccount();
+    QString said;
+    QObject::connect(&h.model, &dsd_qt::RadioReferenceModel::busyChanged, &h.model, [&h, &said] {
+        if (!h.model.busy()) {
+            said = h.model.errorText();
+        }
+    });
+    h.model.noteRefusal(h.model.credentialRevision(), QStringLiteral("refused"));
+    expect_str("the error is there as the batch ends", said, QStringLiteral("refused"));
+    pump(h.model);
+}
+
+/* The details answered and the support tables refused, all with one sign-in: refused, not an unsupported system. */
+void
+test_a_refused_support_table_is_a_refusal(void) {
+    Harness h;
+    h.model.clearPassword();
+    expect("restored", h.model.restorePassword(kUsername, kPassword));
+    h.fake.faultMethod = QStringLiteral("getTrsType");
+    h.model.loadSystem(6673);
+    pump(h.model);
+    expect("said as one", h.model.errorIsAuth());
+    expect("and the saved password is asked for again", !h.model.hasPassword());
 }
 
 /* Cancelled between the refusal and its delivery: the saved password it refuses still must not go out again. */
@@ -3372,6 +3398,8 @@ main(int argc, char** argv) {
     test_credentials_that_cannot_be_sent();
     test_a_password_stays_with_its_username();
     test_a_refused_saved_password_stops_the_load();
+    test_a_refusal_is_said_before_a_refresh_ends();
+    test_a_refused_support_table_is_a_refusal();
     test_a_cancelled_refusal_still_counts();
     test_an_answer_ends_an_older_refusal();
     test_a_fault_without_a_sign_in_refuses_none();

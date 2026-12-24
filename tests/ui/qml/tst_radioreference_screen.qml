@@ -1974,6 +1974,27 @@ Item {
             testContext.setPrefs("rrUsername", oldUsername);
         }
 
+        // ...a word the keyboard is still composing included: it is finished
+        // before a username alone is filled, so it goes with the old name.
+        function test_47_a_composing_password_does_not_follow_a_filled_username() {
+            useFakeAccount();
+            testContext.useLifecycleHost(true);
+            var oldUsername = prefs.rrUsername;
+            testContext.setPrefs("rrUsername", "first-user");
+            var password = findChild(tc.screen, "radioReferencePasswordField");
+            password.input.forceActiveFocus();
+            verify(testContext.composeText("half-typed"), "the password field took no composing word");
+            var token = signInAutofill.liveToken();
+            signInAutofill.announceFill(token, true, false);
+            testContext.setPrefs("rrUsername", "second-user");
+            signInAutofill.fill(token, true, false);
+            compare(password.text, "");
+            compare(password.input.preeditText, "");
+            compare(fakeAccount.sessionPassword, "", "the first name's draft was handed over for the second");
+            compare(fakeAccount.accountChecks, 0);
+            testContext.setPrefs("rrUsername", oldUsername);
+        }
+
         // A fill for a token this form no longer holds is not for it.
         function test_42_a_stale_fill_is_ignored() {
             useFakeAccount();

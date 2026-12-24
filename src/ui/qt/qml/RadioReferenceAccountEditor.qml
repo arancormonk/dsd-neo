@@ -292,10 +292,14 @@ Column {
     Connections {
         target: signInAutofill
         function onFilling(token, hasUsername, hasPassword) {
-            if (token <= 0 || token !== editor.autofillToken || hasUsername)
+            if (token <= 0 || token !== editor.autofillToken)
+                return;
+            // First any word still composing, in either field: a password's
+            // is part of the draft a new username takes away.
+            Navigation.commitComposing(false);
+            if (hasUsername)
                 return;
             editor.fillApplying = true;
-            Navigation.commitComposing(false);
             editor.commitUsername();
             editor.fillApplying = false;
         }

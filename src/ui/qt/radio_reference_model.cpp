@@ -354,7 +354,7 @@ take_user_info(void* result) {
  * cache against the very worker that fills it.
  */
 QVariantMap
-take_details(void* result, dsd_rr_client* client, const dsd_rr_auth* auth) {
+take_details(void* result, dsd_rr_client* client, const dsd_rr_auth* auth, dsd_rr_error* err) {
     auto* details = static_cast<dsd_rr_trs_details*>(result);
     QVariantMap map;
     /* Straight field copies, read from the record rather than from the resolved
@@ -385,9 +385,7 @@ take_details(void* result, dsd_rr_client* client, const dsd_rr_auth* auth) {
     /* DSD_MEMSET leaves DSD_RR_PROTO_P25 here: UNSUPPORTED is the LAST
      * enumerator of dsd_rr_protocol, not the first. */
     info.protocol = DSD_RR_PROTO_UNSUPPORTED;
-    dsd_rr_error err;
-    DSD_MEMSET(&err, 0, sizeof(err));
-    if (dsd_rr_system_info_resolve(client, auth, details, &info, &err) == 0) {
+    if (dsd_rr_system_info_resolve(client, auth, details, &info, err) == 0) {
         map.insert(QStringLiteral("typeDescr"), field(info.type_descr));
         map.insert(QStringLiteral("flavorDescr"), field(info.flavor_descr));
         map.insert(QStringLiteral("voiceDescr"), field(info.voice_descr));
@@ -459,7 +457,17 @@ RadioReferenceModel::convertResult(const Request& request, void* result, Reply* 
         case FetchStates: reply->list = take_states(result); break;
         case FetchCounties: reply->list = take_counties(result); break;
         case FetchSystems: reply->list = take_systems(result); break;
-        case FetchDetails: reply->map = take_details(result, request.client, &request.auth); break;
+        case FetchDetails: {
+            dsd_rr_error support;
+            DSD_MEMSET(&support, 0, sizeof(support));
+            reply->map = take_details(result, request.client, &request.auth, &support);
+            if (support.status == DSD_RR_ERR_AUTH) {
+                /* The support tables are asked for with the same sign-in, and their refusal is one. */
+                reply->errorKind = AuthError;
+                reply->errorText = field(support.detail);
+            }
+            break;
+        }
         case FetchTalkgroupCats:
             reply->categories = std::shared_ptr<dsd_rr_talkgroup_cat_list>(
                 static_cast<dsd_rr_talkgroup_cat_list*>(result), [](dsd_rr_talkgroup_cat_list* p) {
@@ -700,12 +708,13 @@ RadioReferenceModel::noteRefusal(quint64 revision, const QString& detail) {
     const bool checking = m_accountState == AccountChecking;
     /* Before the check is retired, which then leaves the verdict alone: nothing in between says "not checked". */
     setAccountState(AccountRejected);
+    /* Before the batch goes too: a library refresh it ends reads why from the error. */
+    if (after == m_credRevision) {
+        setError(AuthError, detail);
+    }
     if ((checking || (dropped && m_outstanding > 0)) && after == m_credRevision) {
         /* Requests already queued carry the refused password, which the model itself no longer holds. */
         retireBatch(QString());
-    }
-    if (after == m_credRevision) {
-        setError(AuthError, detail);
     }
     if (dropped) {
         Q_EMIT credentialsChanged();
