@@ -27,10 +27,6 @@ jobs:
          github.event.workflow_run.head_sha == github.sha &&
          github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-fast-2
-      cancel-in-progress: false
-      queue: max
     timeout-minutes: 10
     permissions:
       checks: read

@@ -20,26 +20,18 @@ jobs:
   analyze:
     name: analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ matrix.ci_group }}
-      cancel-in-progress: false
-      queue: max
     permissions:
       contents: read
       security-events: write
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         include:
           - language: c-cpp
-            ci_group: ci-worker-03
             build-mode: manual
           - language: actions
-            ci_group: ci-fast-2
             build-mode: ""
           - language: python
-            ci_group: ci-fast-1
             build-mode: ""
 
     steps:
@@ -113,6 +105,7 @@ jobs:
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
+          category: /language:${{ matrix.language }}
           upload: failure-only
           output: ${{ runner.temp }}/codeql-sarif
 
@@ -124,4 +117,5 @@ jobs:
       - name: Upload CodeQL results
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
+          category: /language:${{ matrix.language }}
           sarif_file: ${{ runner.temp }}/codeql-sarif
