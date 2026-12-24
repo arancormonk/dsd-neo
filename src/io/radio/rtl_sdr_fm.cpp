@@ -1724,12 +1724,24 @@ static std::atomic<uint64_t> g_test_live_decoder_idle_published{0U};
             g_test_live_decoder_idle_published.store(live_test_published, std::memory_order_release);                  \
         }                                                                                                              \
     } while (0)
+/* What a test runs on the reader's own thread after a live read's first wait (rtl_stream_test_live_read()'s
+   after_wait), before the read looks again; one shot. */
+static thread_local void (*g_test_live_read_after_wait)(void) = nullptr;
+#define RTL_LIVE_TEST_READ_WAITED()                                                                                    \
+    do {                                                                                                               \
+        if (g_test_live_read_after_wait) {                                                                             \
+            void (*const after_wait)(void) = g_test_live_read_after_wait;                                              \
+            g_test_live_read_after_wait = nullptr;                                                                     \
+            after_wait();                                                                                              \
+        }                                                                                                              \
+    } while (0)
 #else
 #define RTL_LIVE_TEST_DEMOD_IDLE()                    ((void)0)
 #define RTL_LIVE_TEST_BLOCK_TAKEN(replay)             ((void)0)
 #define RTL_LIVE_TEST_PUBLISHED(replay_pull, written) ((void)0)
 #define RTL_LIVE_TEST_READ_START()                    ((void)0)
 #define RTL_LIVE_TEST_DECODER_IDLE()                  ((void)0)
+#define RTL_LIVE_TEST_READ_WAITED()                   ((void)0)
 #endif
 
 #if defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
@@ -12344,13 +12356,19 @@ rtl_live_read_no_stream(rtl_live_read_idle* idle, int* result) {
     return 0;
 }
 
-/* One empty poll of a live read, in priority order: the idle bound (rtl_live_read_idle_expired()), the device with no
-   stream, whose queued command yields first (rtl_live_read_no_stream()), then a reader that services its own waiters
-   (the decoder's hunt) hearing of the empty output before any wait, to read again to wait. Returns 1 when the read
-   ends, with its result in @p *result. */
+/* One empty poll of a live read, in priority order: a search's or an analog monitor's own bound
+   (rtl_live_read_idle_expired()), the device with no stream, whose queued command yields first
+   (rtl_live_read_no_stream()), a hunt read's idle bound, then a reader that services its own waiters (the decoder's
+   hunt) hearing of the empty output before any wait, to read again to wait. The hunt's bound comes after the missing
+   stream because one wait can outlast it (a descheduled reader), and the poll after that wait then has both to report.
+   Returns 1 when the read ends, with its result in @p *result. */
 static int
 rtl_live_read_empty_poll(rtl_live_read_idle* idle, int* result) {
-    if (rtl_live_read_idle_expired(idle, result) || rtl_live_read_no_stream(idle, result)) {
+    const int expired = rtl_live_read_idle_expired(idle, result);
+    if (expired && *result != DSD_RTL_READ_IDLE) {
+        return 1;
+    }
+    if (rtl_live_read_no_stream(idle, result) || expired) {
         return 1;
     }
     if (idle->want_empty) {
@@ -12412,6 +12430,7 @@ rtl_stream_read_live_samples(float* out, float* voice, uint8_t* flags, size_t co
         if (wait_rc != 0) {
             output.read_timeouts.fetch_add(1, std::memory_order_relaxed);
         }
+        RTL_LIVE_TEST_READ_WAITED();
     }
 }
 
@@ -20276,8 +20295,11 @@ rtl_stream_test_live_read(const rtl_stream_test_live_read_request* req, int* out
     const int wants = (req->want_no_stream ? DSD_RTL_READ_WANT_NO_STREAM : 0)
                       | (req->want_idle_bound ? DSD_RTL_READ_WANT_IDLE_BOUND : 0)
                       | (req->want_empty_return ? DSD_RTL_READ_WANT_EMPTY_RETURN : 0);
-    return rtl_stream_test_run_live_read(req->dev, req->search_owner, req->live_opts, wants, &feeder, out_got,
-                                         out_waited_ms);
+    g_test_live_read_after_wait = req->after_wait;
+    const int rc = rtl_stream_test_run_live_read(req->dev, req->search_owner, req->live_opts, wants, &feeder, out_got,
+                                                 out_waited_ms);
+    g_test_live_read_after_wait = nullptr;
+    return rc;
 }
 
 static int

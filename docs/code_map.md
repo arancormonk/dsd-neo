@@ -15424,7 +15424,8 @@ Notes:
     so a read that finds samples reads no clock, with `DSD_RTL_READ_IDLE`, stream or no stream, a command queued or not
     (the decoder decides what it gives way to). The search's failure (-1) and the idle analog monitor's zero read win
     over it; with no stream a queued command still yields at once, and a reader that asks for both takes
-    `DSD_RTL_READ_NO_STREAM` first. A read that does not ask (frame reads, the EDACS loop, the M17 encoder) is
+    `DSD_RTL_READ_NO_STREAM` first. `rtl_live_read_empty_poll()` checks the missing stream before it reports the hunt's
+    bound, so both hold when a single wait outlasts the 100 ms (a busy host). A read that does not ask (frame reads, the EDACS loop, the M17 encoder) is
     unchanged. A replay's reads (`rtl_stream_read_replay()`) never take it: the replay is paced by the decoder's demand,
     so a slow block is no silent stream. Tests: `IO_RTL_RETUNE_PREPARE` (`test_hunt_live_read_idle_bound()`),
     `IO_RTL_REPLAY_EOF_AND_CF32` (`test_replay_reads_never_come_back_idle()`).
