@@ -1466,8 +1466,8 @@ wav_journal_identity(char* out, size_t out_size, const char* text, uint32_t id) 
 }
 
 /* Whether each endpoint of @p row is named as the history shows it: its text, else its number, else nothing. With text
-   on either one it is (issue #888 B9), and for a played ProVoice or YSF call that names no target or no source: its file
-   left it out, and does not say it is 0. Any other wholly numeric row keeps TGT_<n>_SRC_<n>. */
+   on either one it is (issue #888 B9), and for a played ProVoice or YSF call that names no target or no source: its
+   file left it out, and does not say it is 0. Any other wholly numeric row keeps TGT_<n>_SRC_<n>. */
 static int
 wav_rename_names_each_party(const Event_History* row) {
     return row->src_str[0] != '\0' || row->tgt_str[0] != '\0'
@@ -4000,6 +4000,11 @@ sdrtrunk_json_decode_unkeyed_hex(dsd_opts* opts, dsd_state* state, sdrtrunk_json
     if (ctx->heard_codec != (uint8_t)codec) {
         ctx->heard_codec = (uint8_t)codec;
         mbe_file_start_speech(state);
+        /* -r starts each capture afresh, so the capture restarts with the speech, or replayed it would conceal a
+           damaged frame from what was heard before. A handle a caller attached stays. */
+        if (opts->mbe_out_owner != 0) {
+            closeMbeOutFile(opts, state);
+        }
     }
     if (codec == SDRTRUNK_CODEC_IMBE_7100) {
         provoice_str_to_decode(opts, state, value);
@@ -4157,18 +4162,18 @@ sdrtrunk_json_kid_evidence(const dsd_state* state, const sdrtrunk_json_context* 
    that a "to" the file leaves out would be group 0 (dsd_call_edacs_options_name_target()), and one read after
    "call_type" another call's. The file names no site, channel or addressing mode (DSD_CALL_REPLAY_PLAYED).
    YSF: "from" and "to" as text, of no kind but voice, and never the fallback talkgroup: a played call has no terminator
-   of its own. Once a voice frame of it played, its row is kept, whoever it names (DSD_CALL_REPLAY_VOICE). */
+   of its own.
+   Once a voice frame of either played, its row is kept, whoever it names (DSD_CALL_REPLAY_VOICE). */
 static void
 sdrtrunk_json_publish_unkeyed(dsd_state* state, sdrtrunk_json_context* ctx) {
     dsd_call_observation observation = {
         .protocol = state->synctype,
         .slot = 0U,
-        .replay = DSD_CALL_REPLAY_PLAYED,
+        .replay = (uint8_t)(DSD_CALL_REPLAY_PLAYED | (ctx->frames_played != 0U ? DSD_CALL_REPLAY_VOICE : 0)),
     };
     if (ctx->protocol == SDRTRUNK_NUMBER_YSF) {
         observation.kind = DSD_CALL_KIND_VOICE;
         observation.identity_unread = 1U;
-        observation.replay |= ctx->frames_played != 0U ? DSD_CALL_REPLAY_VOICE : 0U;
         DSD_MEMCPY(observation.source_text, ctx->source_text, sizeof(observation.source_text));
         DSD_MEMCPY(observation.target_text, ctx->target_text, sizeof(observation.target_text));
     } else {

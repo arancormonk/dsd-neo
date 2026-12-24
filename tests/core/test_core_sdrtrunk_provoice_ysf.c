@@ -18,6 +18,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/core/voice_chain.h>
 #include <dsd-neo/fec/block_codes.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -40,6 +41,7 @@
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/core/vocoder.h"
+#include "radio_policy_test.h"
 #include "sdrtrunk_provoice_clear_call.h"
 #include "test_support.h"
 
@@ -603,6 +605,18 @@ load_keys(dsd_state* state, key_setup keys) {
     }
 }
 
+/* Captures of a run, in the order they were made: a run set to them plays them (-r) in place of its export. */
+typedef struct {
+    int files;
+    char path[CAPTURE_FILES][DSD_TEST_PATH_MAX * 2];
+    char* argv[CAPTURE_FILES + 1];
+} replay_list;
+
+static replay_list* g_replay;
+
+/* What a run is set up with beside its keys (talkgroup rows, options); NULL: nothing. */
+static void (*g_run_policy)(play_rig* r);
+
 /* @p json played with only @p out on: the 20 ms frames it took and their sum. Each run is a file of its own. */
 static capture_total
 play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome* outcome) {
@@ -616,6 +630,9 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
         r.opts->audio_gainR = 1.0f;
         r.opts->use_hpf_d = 1;
         dsd_voice_chain_set_observer_for_test(steady_noise, NULL);
+    }
+    if (g_run_policy != NULL) {
+        g_run_policy(&r);
     }
     char path[DSD_TEST_PATH_MAX * 2];
     (void)dsd_test_path_join(path, sizeof path, r.dir, out == OUT_SPEAKER ? "speaker.raw" : "voice.wav");
@@ -643,7 +660,12 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
         r.opts->wav_out_f = sf_open(path, SFM_WRITE, &info);
         expect_read(path, r.opts->wav_out_f != NULL);
     }
-    rig_play(&r, json);
+    if (g_replay != NULL) {
+        r.state->optind = 1;
+        expect_read("captures replayed", dsd_mbe_play_files(r.opts, r.state, g_replay->files + 1, g_replay->argv) == 0);
+    } else {
+        rig_play(&r, json);
+    }
     dsd_voice_chain_set_observer_for_test(NULL, NULL);
     if (outcome != NULL) {
         *outcome = r.result.outcome;
@@ -854,10 +876,17 @@ test_vector_mutes_its_own_frames(void) {
     rig_play(&r, json);
     capture_total total;
     read_captures(r.dir, &total);
-    int rc = expect_int("random vector: one capture", total.files, 1);
+    /* Four frames before the message and four after it, where speech starts afresh: a capture each. */
+    int rc = expect_int("random vector: a capture before it and one after it", total.files, 2);
     rc |= expect_int("random vector: eight records", total.frames, 8);
-    for (int k = 0; k < 8; k++) {
-        const int frame = k < 4 ? k : k + 4;
+    /* The records of the file read last, whichever of the two it was. */
+    char first[GOLDEN_PARAMS];
+    for (size_t i = 0; i < 11U; i++) {
+        DSD_SNPRINTF(first + (2U * i), sizeof first - (2U * i), "%02X", total.kept[0][i + 1U]);
+    }
+    const int from = strcmp(first, k_golden_provoice[0].params) == 0 ? 0 : 8;
+    for (int k = 0; k < 4; k++) {
+        const int frame = from + k;
         char tag[96];
         char got[GOLDEN_PARAMS];
         for (size_t i = 0; i < 11U; i++) {
@@ -1024,6 +1053,221 @@ test_speech_restarts_at_a_rate_change(void) {
         two_rate_json(alone, sizeof alone, "", 0, k_cases[c].lead, k_cases[c].rest, k_cases[c].count);
         rc |= expect_tail(k_cases[c].label, json, alone, k_cases[c].same);
     }
+    return rc;
+}
+
+/* The captures one run made. */
+static replay_list g_made;
+
+static int
+add_made_capture(const char* name, void* user) {
+    const size_t len = strlen(name);
+    const char* ext = len > 4U ? name + len - 4U : "";
+    if ((strcmp(ext, ".imc") != 0 && strcmp(ext, ".amb") != 0) || g_made.files >= CAPTURE_FILES) {
+        return 0;
+    }
+    expect_read(name,
+                dsd_test_path_join(g_made.path[g_made.files], sizeof g_made.path[0], (const char*)user, name) == 0);
+    g_made.files++;
+    return 0;
+}
+
+/* The bytes in @p path, which a test's captures are told apart by. */
+static long
+file_bytes(const char* path) {
+    FILE* f = dsd_fopen_existing_regular_file(path, "rb");
+    long n = -1;
+    if (f != NULL) {
+        n = fseek(f, 0L, SEEK_END) == 0 ? ftell(f) : -1;
+        (void)fclose(f);
+    }
+    expect_read(path, n > 0);
+    return n;
+}
+
+static int
+compare_paths_by_size(const void* a, const void* b) {
+    const long x = file_bytes((const char*)a);
+    const long y = file_bytes((const char*)b);
+    return (x > y) - (x < y);
+}
+
+/* @p json played, captured with -d, and its captures replayed in their order sound the same, sample for sample. Each
+   segment of @p json is longer than the one before it, so their sizes give the order. */
+static int
+round_trip_case(const char* label, const char* json, int segments) {
+    char tag[160];
+    int rc = 0;
+    g_steady = 1;
+    const capture_total heard = play_to(json, OUT_SPEAKER, KEYS_NONE, NULL);
+    play_rig r;
+    rig_open(&r);
+    r.opts->audio_gain = 1.0f;
+    r.opts->use_hpf_d = 1;
+    DSD_SNPRINTF(r.opts->mbe_out_dir, sizeof r.opts->mbe_out_dir, "%s", r.dir);
+    dsd_voice_chain_set_observer_for_test(steady_noise, NULL);
+    rig_play(&r, json);
+    dsd_voice_chain_set_observer_for_test(NULL, NULL);
+    DSD_MEMSET(&g_made, 0, sizeof g_made);
+    (void)dsd_dir_list(r.dir, add_made_capture, r.dir);
+    qsort(g_made.path, (size_t)g_made.files, sizeof g_made.path[0], compare_paths_by_size);
+    static char program[] = "dsd-neo";
+    g_made.argv[0] = program;
+    for (int i = 0; i < g_made.files; i++) {
+        g_made.argv[i + 1] = g_made.path[i];
+    }
+    DSD_SNPRINTF(tag, sizeof tag, "%s: captures", label);
+    rc |= expect_int(tag, g_made.files, segments);
+    g_replay = &g_made;
+    const capture_total replayed = play_to(NULL, OUT_SPEAKER, KEYS_NONE, NULL);
+    g_replay = NULL;
+    g_steady = 0;
+    rig_close(&r);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: frames replayed", label);
+    rc |= expect_int(tag, replayed.frames, heard.frames);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: the same samples", label);
+    rc |= expect_int(tag, replayed.sum, heard.sum);
+    return rc;
+}
+
+/* A capture ends where speech starts afresh inside a file, after a muted message or at a change of rate, since -r
+   starts each capture afresh: what is replayed is what was heard, a damaged frame first after the restart included. */
+static int
+test_captures_replay_as_heard(void) {
+    static char json[8192];
+    resumed_json(json, sizeof json, 4, 5, 4, 1, 7);
+    int rc = round_trip_case("speech after a mute", json, 2);
+    resumed_json(json, sizeof json, 4, 0, 0, 1, 7);
+    rc |= round_trip_case("speech with no mute", json, 1);
+    two_rate_json(json, sizeof json, K_VD_FRAME, 3, K_VW_DAMAGED, k_golden_ysf_vw, GOLDEN_COUNT(k_golden_ysf_vw));
+    rc |= round_trip_case("a change of rate", json, 2);
+    return rc;
+}
+
+/* --- A target the file leaves out, against the talkgroup policy --- */
+
+static void
+add_group_row(play_rig* r, const char* pattern, const char* mode, int record) {
+    dsd_tg_policy_entry row;
+    int rc = dsd_tg_policy_make_exact_entry(0U, mode, "ROW", DSD_TG_POLICY_SOURCE_IMPORTED, &row);
+    row.record = record ? row.record : 0U;
+    if (rc == 0 && pattern != NULL) {
+        row.kind = DSD_TG_POLICY_ROW_PATTERN;
+        DSD_SNPRINTF(row.pattern, sizeof row.pattern, "%s", pattern);
+        rc = dsd_tg_policy_add_pattern_entry(r->state, &row);
+    } else if (rc == 0) {
+        rc = dsd_tg_policy_append_exact(r->state, &row);
+    }
+    expect_read("a policy row", rc == 0);
+}
+
+static void
+zero_blocked(play_rig* r) {
+    add_group_row(r, NULL, "B", 1);
+}
+
+static void
+zero_not_recorded(play_rig* r) {
+    add_group_row(r, NULL, "A", 0);
+}
+
+static void
+one_digit_blocked(play_rig* r) {
+    add_group_row(r, "x", "B", 1);
+}
+
+static void
+others_blocked(play_rig* r) {
+    add_group_row(r, "*", "B", 1);
+}
+
+static void
+zero_listed_allow_list(play_rig* r) {
+    add_group_row(r, NULL, "A", 1);
+    r->opts->trunk_use_allow_list = 1;
+}
+
+static void
+others_listed_allow_list(play_rig* r) {
+    add_group_row(r, "*", "A", 1);
+    r->opts->trunk_use_allow_list = 1;
+}
+
+static void
+zero_listed_unknown_only(play_rig* r) {
+    add_group_row(r, NULL, "A", 1);
+    r->opts->record_unknown_only = 1;
+}
+
+static void
+radio_blocked(play_rig* r) {
+    expect_read("a radio row", dsd_test_install_radio_policy(r->state, 5678U, "B", 1, 1, 1) == 0);
+}
+
+/* A played call that names no target is of a talkgroup no row lists, never of group 0: a `0` row, or a pattern that
+   takes 0 for its number, neither blocks, admits nor knows it; the `*` row, every other talkgroup's, does decide it,
+   and so does the radio list, its source being known. A private call's callee is no talkgroup. */
+static int
+test_missing_target_against_the_policy(void) {
+    static const struct {
+        const char* label;
+        void (*policy)(play_rig* r);
+        int heard;
+        int recorded;
+    } k_rows[] = {
+        {"0 blocked", zero_blocked, 1, 1},
+        {"0 record=off", zero_not_recorded, 1, 1},
+        {"x blocked", one_digit_blocked, 1, 1},
+        {"* blocked", others_blocked, 0, 0},
+        {"0 on the allow list", zero_listed_allow_list, 0, 0},
+        {"* on the allow list", others_listed_allow_list, 1, 1},
+        {"0 known, record unknown only", zero_listed_unknown_only, 1, 1},
+        {"the radio blocked", radio_blocked, 0, 0},
+    };
+
+    static const struct {
+        const char* label;
+        const char* json;
+        int priv;
+    } k_calls[] = {
+        {"group", K_PV_HEAD("GROUP", "\"from\":\"5678\",", "false") K_PV_CLEAR "]}", 0},
+        {"private", K_PV_HEAD("INDIVIDUAL", "\"from\":\"5678\",", "false") K_PV_CLEAR "]}", 1},
+        {"YSF", K_YSF_HEAD("AMBE+2 HALF RATE", "\"from\":\"N0CALL\",") K_VD "," K_VD "," K_VD "," K_VD "]}", 0},
+    };
+
+    int rc = 0;
+    for (size_t p = 0; p < sizeof k_rows / sizeof k_rows[0]; p++) {
+        g_run_policy = k_rows[p].policy;
+        for (size_t c = 0; c < sizeof k_calls / sizeof k_calls[0]; c++) {
+            const int by_radio = k_rows[p].policy == radio_blocked;
+            int heard = k_rows[p].heard;
+            int recorded = k_rows[p].recorded;
+            if (by_radio && c == 2U) {
+                heard = recorded = 1; /* a callsign is on no radio list */
+            } else if (k_calls[c].priv && !by_radio) {
+                /* Talkgroup patterns are not a private call's, and an allow list with neither radio refuses it. */
+                heard = recorded =
+                    k_rows[p].policy != zero_listed_allow_list && k_rows[p].policy != others_listed_allow_list;
+            }
+            for (int out = 0; out < OUT_COUNT; out++) {
+                char tag[200];
+                const capture_total got = play_to(k_calls[c].json, (output_kind)out, KEYS_NONE, NULL);
+                DSD_SNPRINTF(tag, sizeof tag, "%s with no target, %s, on %s", k_calls[c].label, k_rows[p].label,
+                             k_output_names[out]);
+                rc |= expect_int(tag, got.frames, (out == OUT_SPEAKER ? heard : recorded) ? 4 : 0);
+            }
+            /* What the row's export verdict is judged on: the same call. */
+            play_rig r;
+            rig_open(&r);
+            k_rows[p].policy(&r);
+            rig_play(&r, k_calls[c].json);
+            char tag[200];
+            DSD_SNPRINTF(tag, sizeof tag, "%s with no target, %s: the export", k_calls[c].label, k_rows[p].label);
+            rc |= expect_int(tag, r.state->event_history_s[0].Event_History_Items[0].stream_blocked, heard == 0);
+            rig_close(&r);
+        }
+    }
+    g_run_policy = NULL;
     return rc;
 }
 
@@ -1416,22 +1660,49 @@ test_frames_take_their_time(void) {
 }
 
 /* A Stop while the frames ahead of the first voice are lost: the call nothing played of was never shown, and an
-   anonymous one leaves no row. */
+   anonymous one leaves no row, encrypted or not; one that names a party keeps its. A frame played, muted or
+   not, does. */
 static int
 test_stop_before_the_voice(void) {
-    play_rig r;
-    rig_open(&r);
-    watch_start(&r);
-    g_stop_at = 2;
-    rig_play(&r, K_YSF_HEAD("AMBE+2 HALF RATE", "") K_HEX("87D0") "," K_HEX("87D0") "," K_VD "]}");
-    watch_end();
-    dsd_exitflag_store(0);
-    int rc = expect_int("stopped before the voice", r.result.outcome, DSD_MBE_FILE_STOPPED);
-    rc |= expect_int("stopped before the voice: two waits", g_sleeps, 2);
-    rc |= expect_int("stopped before the voice: no step", g_steps, 0);
-    rc |= expect_int("stopped before the voice: nothing shown", g_seen_n, 0);
-    rc |= expect_int("stopped before the voice: no row", (long long)rows_after_end(&r), 0);
-    rig_close(&r);
+    static const struct {
+        const char* label;
+        const char* json;
+        int rows;
+    } k_cases[] = {
+        {"YSF", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_HEX("87D0") "," K_HEX("87D0") "," K_VD "]}", 0},
+        {"ProVoice", K_PV_HEAD("GROUP", "", "false") K_HEX(K_PV_SHORT) "," K_HEX(K_PV_SHORT) "," K_PV "]}", 0},
+        {"private ProVoice", K_PV_HEAD("INDIVIDUAL", "", "false") K_HEX(K_PV_SHORT) "," K_HEX(K_PV_SHORT) "," K_PV "]}",
+         0},
+        {"encrypted ProVoice", K_PV_HEAD("GROUP", "", "true") K_HEX(K_PV_SHORT) "," K_HEX(K_PV_SHORT) "," K_PV "]}", 0},
+        {"encrypted YSF",
+         "{\"protocol\":\"YSF\",\"version\":2,\"encrypted\":true,\"frames\":[" K_HEX("87D0") "," K_HEX("87D0") "," K_VD
+                                                                                                               "]}",
+         0},
+        {"ProVoice with a source",
+         K_PV_HEAD("GROUP", "\"from\":\"5678\",", "false") K_HEX(K_PV_SHORT) "," K_HEX(K_PV_SHORT) "," K_PV "]}", 1},
+        {"ProVoice after a frame", K_PV_HEAD("GROUP", "", "false") K_PV "," K_HEX(K_PV_SHORT) "," K_PV "]}", 1},
+        {"encrypted ProVoice after a frame", K_PV_HEAD("GROUP", "", "true") K_PV "," K_HEX(K_PV_SHORT) "," K_PV "]}",
+         1},
+    };
+
+    int rc = 0;
+    for (size_t c = 0; c < sizeof k_cases / sizeof k_cases[0]; c++) {
+        const char* tag = k_cases[c].label;
+        const int played = strstr(tag, "after a frame") != NULL;
+        play_rig r;
+        rig_open(&r);
+        watch_start(&r);
+        g_stop_at = 2;
+        rig_play(&r, k_cases[c].json);
+        watch_end();
+        dsd_exitflag_store(0);
+        rc |= expect_int(tag, r.result.outcome, DSD_MBE_FILE_STOPPED);
+        rc |= expect_int(tag, g_sleeps, 2);
+        rc |= expect_int(tag, g_steps, played ? 2 : 0);
+        rc |= expect_int(tag, g_seen_n > 0, played);
+        rc |= expect_int(tag, (long long)rows_after_end(&r), k_cases[c].rows);
+        rig_close(&r);
+    }
     return rc;
 }
 
@@ -1751,6 +2022,8 @@ main(void) {
     rc |= test_muted_frames_shape_no_speech();
     rc |= test_speech_restarts_after_a_mute();
     rc |= test_speech_restarts_at_a_rate_change();
+    rc |= test_captures_replay_as_heard();
+    rc |= test_missing_target_against_the_policy();
     rc |= test_clear_call_plays_whole();
     rc |= test_loaded_keys_are_usable();
     rc |= test_keys_name_no_algorithm();

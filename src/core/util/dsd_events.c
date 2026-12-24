@@ -768,6 +768,11 @@ watchdog_event_voice_row_is_identityless(const Event_History* item) {
     if (item == NULL || item->category != DSD_EVENT_CATEGORY_VOICE) {
         return 0;
     }
+    // A played ProVoice or YSF call that names no one is kept by its reader's word alone that a frame of it played
+    // (watchdog_event_staged_epoch_vouches()), whatever its protocol does on air or its file says of encryption.
+    if (item->replay != 0U) {
+        return !watchdog_event_row_names_call(item);
+    }
     // Protocols whose voice traffic never carries identity keep their all-zero rows; the
     // capability list lives in the canonical layer beside the identity notion it qualifies.
     if (dsd_call_state_protocol_voice_is_anonymous(item->systype)) {
