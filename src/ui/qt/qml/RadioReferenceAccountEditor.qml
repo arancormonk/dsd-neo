@@ -47,6 +47,13 @@ Column {
     // model then drops that password (another username, Forget password), the
     // draft that repeats it goes as well; one typed since stays.
     property bool draftCommitted: false
+    // One RadioReference accepted needs no draft either: the placeholder then
+    // says which password is held.
+    readonly property bool accountAccepted: radioReference.accountState === editor.accountVerified || radioReference.accountState === editor.accountExpired
+    onAccountAcceptedChanged: {
+        if (editor.accountAccepted && editor.draftCommitted)
+            editor.resetDraft();
+    }
     readonly property bool passwordHeld: radioReference.hasPassword
     onPasswordHeldChanged: {
         if (!editor.passwordHeld && editor.draftCommitted)
@@ -178,9 +185,13 @@ Column {
      * none, so a commit that changed nothing (focus leaving an untouched field,
      * the card hiding) starts no request. Check account always asks.
      */
-    function fieldCommitted() {
+    function fieldCommitted(changed) {
         editor.missingNotice = "";
         if (editor.fillApplying || editor.checkCommitting)
+            return;
+        // A saved password makes the sign-in complete before anything was
+        // typed: a field only passed through asks nothing.
+        if (!changed && rrSavedPassword.inUse)
             return;
         if (radioReference.credentialsReady && radioReference.accountState === editor.accountNone)
             radioReference.checkAccount();
@@ -311,8 +322,9 @@ Column {
         placeholderText: qsTr("radioreference.com username")
         inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
         onEditingFinished: {
+            var changed = usernameField.text !== prefs.rrUsername;
             editor.commitUsername();
-            editor.fieldCommitted();
+            editor.fieldCommitted(changed);
         }
     }
 
@@ -335,7 +347,7 @@ Column {
                 if (passwordField.text.length === 0)
                     return;
                 editor.commitPassword();
-                editor.fieldCommitted();
+                editor.fieldCommitted(true);
             }
         }
 
@@ -421,8 +433,9 @@ Column {
         placeholderText: qsTr("application key")
         inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
         onEditingFinished: {
+            var changed = text !== prefs.rrAppKey;
             prefs.rrAppKey = text;
-            editor.fieldCommitted();
+            editor.fieldCommitted(changed);
         }
     }
 

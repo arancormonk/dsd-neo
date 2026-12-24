@@ -130,6 +130,7 @@ RrSavedPassword::removeRecord() {
     m_saveRequest = 0;
     m_loadWanted = false;
     m_savingHeld = false;
+    m_restoring = false;
     m_inUse = false;
     const bool gone = m_host.isNull() || m_host->forgetSavedPassword();
     m_recordExists = !gone;
@@ -171,12 +172,19 @@ RrSavedPassword::onLoaded(int outcome, const QString& password) {
     if (outcome == DecoderHost::SavedPasswordLoaded) {
         if (wanted && m_model) {
             m_restoring = true;
-            m_inUse = m_model->restorePassword(m_loadUsername, password);
+            const bool restored = m_model->restorePassword(m_loadUsername, password);
+            /* What restoring set off may already have forgotten or replaced it. */
+            const bool stands = m_restoring && restored && m_model && m_model->passwordRestored();
             m_restoring = false;
-            m_remember = m_remember || m_inUse;
+            if (stands) {
+                m_inUse = true;
+                m_remember = true;
+            }
         }
     } else if (outcome == DecoderHost::SavedPasswordUnavailable) {
         m_problem = NotRead;
+    } else if (outcome == DecoderHost::SavedPasswordNotRemoved) {
+        m_problem = NotDeleted;
     } else {
         m_recordExists = m_host && m_host->savedPasswordExists();
     }

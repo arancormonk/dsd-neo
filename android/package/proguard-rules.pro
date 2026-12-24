@@ -179,8 +179,8 @@
 # overrides.
 -keep,allowoptimization class io.github.arancormonk.dsdneo.SavedPassword {
     public static boolean exists(android.content.Context);
-    public static void load(android.content.Context, int, java.lang.String);
-    public static void save(android.content.Context, int, java.lang.String, byte[]);
+    public static boolean load(android.content.Context, int, java.lang.String);
+    public static boolean save(android.content.Context, int, java.lang.String, byte[]);
     public static boolean forget(android.content.Context);
 }
 

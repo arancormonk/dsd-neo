@@ -58,7 +58,8 @@ typedef enum {
 /**
  * @brief Failure detail for a request.
  *
- * `detail` holds a sanitized faultstring or curl error message for display. It
+ * `detail` holds a fixed description or a curl error message for display, never
+ * the text of a server's fault. It
  * MUST NEVER contain credentials and MUST NEVER echo the request body.
  */
 typedef struct {

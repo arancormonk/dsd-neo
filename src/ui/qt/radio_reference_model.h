@@ -172,6 +172,12 @@ class RadioReferenceModel : public QObject {
         return !m_password.isEmpty();
     }
 
+    /** @brief Whether the held password came from restorePassword(). */
+    bool
+    passwordRestored() const {
+        return m_passwordRestored;
+    }
+
     int
     accountState() const {
         return m_accountState;
@@ -439,7 +445,10 @@ class RadioReferenceModel : public QObject {
         return m_credRevision;
     }
 
-    /** @brief RadioReference refused a request of RrPlaceService's sent under @p revision: as for one of this model's. */
+    /**
+     * @brief RadioReference refused a request of RrPlaceService's sent under @p revision: as for one of this model's. An
+     *        account check still in flight for the same credentials is retired, so it cannot land beside the refusal.
+     */
     void noteRefusal(quint64 revision, const QString& detail);
 
     /**
@@ -515,9 +524,9 @@ class RadioReferenceModel : public QObject {
      * @brief Set accountState from an account check's outcome.
      *
      * No-op for any other fetch, and for a check whose credentials have since
-     * changed. Runs before the reply settles busy.
+     * changed (@p current is false). Runs before the reply settles busy.
      */
-    void applyAccountVerdict(const Reply& reply);
+    void applyAccountVerdict(const Reply& reply, bool current);
 
     /** @brief Apply one of loadSystem()'s four completions. @return true when it was one. */
     bool applySystemReply(const Reply& reply);
@@ -562,8 +571,12 @@ class RadioReferenceModel : public QObject {
     /** @brief Overwrite the held password and forget whose it was. @return whether one was held. */
     bool wipePassword();
 
-    /** @brief A restored password was refused: drop it, keeping the verdict and the error that say so. */
-    void dropRefusedPassword();
+    /**
+     * @brief A refusal of the current credentials: drop a restored password, with no signal yet. Before the refusal is
+     *        published, so nothing it sets off can send that password again. @return whether one was dropped; the caller
+     *        then emits credentialsChanged() and passwordChanged() once the verdict and the error say why.
+     */
+    bool dropRefusedPassword();
 
     /** @brief Why fillAuth() cannot send the credentials, for the person; empty when it can. */
     QString credentialProblem() const;
@@ -663,7 +676,7 @@ class RadioReferenceModel : public QObject {
     QString m_accountMessage;
 
     struct OwnedSink {
-        const QObject* owner;
+        const QObject* owner = nullptr;
         VerifiedSink sink;
     };
 

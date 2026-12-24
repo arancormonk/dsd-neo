@@ -559,6 +559,9 @@ test_credentials_that_cannot_be_sent(void) {
         {"a long password by bytes", kUsername, QString(64, QChar(0xfc)), kAppKey, false, "password is too long"},
         {"a NUL", kUsername, QStringLiteral("ab") + QChar(u'\0') + QStringLiteral("cd"), kAppKey, false,
          "cannot be sent"},
+        /* A C string would end at the NUL and send another key. */
+        {"a NUL in the key", kUsername, kPassword, QStringLiteral("ab") + QChar(u'\0') + QStringLiteral("cd"), false,
+         "application key holds"},
         {"a long key", kUsername, kPassword, QString(64, QLatin1Char('k')), false, "application key is too long"},
     };
 
@@ -3082,6 +3085,23 @@ test_edit_leaves_other_fetches_alone(void) {
     }
 }
 
+/* A refusal from the place lookups lands while a check of the same sign-in is out: one answer, not both. */
+void
+test_a_refusal_elsewhere_retires_the_check(void) {
+    Harness h;
+    SinkLog log;
+    install_sink(h, &log);
+    h.model.checkAccount();
+    h.model.noteRefusal(h.model.credentialRevision() - 1, QStringLiteral("older"));
+    expect("a refusal of older credentials says nothing", h.model.checkingAccount());
+    h.model.noteRefusal(h.model.credentialRevision(), QStringLiteral("refused"));
+    pump(h.model);
+    expect_int("rejected", h.model.accountState(), dsd_qt::RadioReferenceModel::AccountRejected);
+    expect("with the error beside it", h.model.errorIsAuth());
+    expect_int("the check's own answer is dropped", log.calls, 0);
+    expect("a typed password stays for another try", h.model.hasPassword());
+}
+
 void
 test_has_password(void) {
     Harness h;
@@ -3211,6 +3231,7 @@ main(int argc, char** argv) {
     test_nearby();
     test_credentials_gate();
     test_credentials_that_cannot_be_sent();
+    test_a_refusal_elsewhere_retires_the_check();
     test_browse_pipeline();
     test_trunked_system();
     test_conventional_system();

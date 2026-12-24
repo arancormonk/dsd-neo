@@ -1419,8 +1419,8 @@ DecoderHostAndroid::signInAutofillEnd(int token) {
     env.checkAndClearExceptions();
 }
 
-/* The saved RadioReference password (#1160). Each must match SavedPassword.kt's @JvmStatic entry point of that name.
- * Exceptions are cleared silently here: this path logs outcomes only. */
+/* The saved RadioReference password (#1160). Each must match SavedPassword.kt's @JvmStatic entry point of that name. No
+ * exception leaves those: QJniObject would print and clear it here, so each answers whether it did what was asked. */
 bool
 DecoderHostAndroid::savedPasswordSupported() const {
     return android_context().isValid();
@@ -1429,21 +1429,19 @@ DecoderHostAndroid::savedPasswordSupported() const {
 bool
 DecoderHostAndroid::savedPasswordExists() const {
     const auto context = android_context();
-    QJniEnvironment env;
-    const jboolean there = QJniObject::callStaticMethod<jboolean>(kSavedPasswordClass, "exists",
-                                                                  "(Landroid/content/Context;)Z", context.object());
-    /* A failed look leaves it possible, so Forget stays on offer. */
-    return env.checkAndClearExceptions(QJniEnvironment::OutputMode::Silent) || there == JNI_TRUE;
+    return QJniObject::callStaticMethod<jboolean>(kSavedPasswordClass, "exists", "(Landroid/content/Context;)Z",
+                                                  context.object())
+           == JNI_TRUE;
 }
 
 void
 DecoderHostAndroid::loadSavedPassword(int request, const QString& username) {
     const auto context = android_context();
-    QJniEnvironment env;
     const QJniObject user = QJniObject::fromString(username);
-    QJniObject::callStaticMethod<void>(kSavedPasswordClass, "load", "(Landroid/content/Context;ILjava/lang/String;)V",
-                                       context.object(), static_cast<jint>(request), user.object<jstring>());
-    if (env.checkAndClearExceptions(QJniEnvironment::OutputMode::Silent)) {
+    const jboolean taken = QJniObject::callStaticMethod<jboolean>(
+        kSavedPasswordClass, "load", "(Landroid/content/Context;ILjava/lang/String;)Z", context.object(),
+        static_cast<jint>(request), user.object<jstring>());
+    if (taken != JNI_TRUE) {
         QString none;
         postSavedPassword(request, SavedPasswordUnavailable, none);
     }
@@ -1460,31 +1458,34 @@ DecoderHostAndroid::savePassword(int request, const QString& username, const QSt
         env->SetByteArrayRegion(array, 0, length, reinterpret_cast<const jbyte*>(bytes.constData()));
     }
     DSD_SECURE_ZERO(bytes.data(), static_cast<size_t>(bytes.size()));
-    bool failed = env.checkAndClearExceptions(QJniEnvironment::OutputMode::Silent) || array == nullptr;
-    if (!failed) {
+    jboolean taken = JNI_FALSE;
+    if (!env.checkAndClearExceptions(QJniEnvironment::OutputMode::Silent) && array != nullptr) {
         const QJniObject user = QJniObject::fromString(username);
-        /* The array is the vault's from here on: it lives until the worker has used it, and is overwritten there. */
-        QJniObject::callStaticMethod<void>(kSavedPasswordClass, "save",
-                                           "(Landroid/content/Context;ILjava/lang/String;[B)V", context.object(),
-                                           static_cast<jint>(request), user.object<jstring>(), array);
-        failed = env.checkAndClearExceptions(QJniEnvironment::OutputMode::Silent);
+        /* Once taken the array is the vault's: it lives until the worker has used it, and is overwritten there. */
+        taken = QJniObject::callStaticMethod<jboolean>(
+            kSavedPasswordClass, "save", "(Landroid/content/Context;ILjava/lang/String;[B)Z", context.object(),
+            static_cast<jint>(request), user.object<jstring>(), array);
+    }
+    if (taken != JNI_TRUE) {
+        if (array != nullptr) {
+            /* `bytes` is all zeros by now. */
+            env->SetByteArrayRegion(array, 0, length, reinterpret_cast<const jbyte*>(bytes.constData()));
+            env.checkAndClearExceptions(QJniEnvironment::OutputMode::Silent);
+        }
+        QString none;
+        postSavedPassword(request, SavedPasswordNotSaved, none);
     }
     if (array != nullptr) {
         env->DeleteLocalRef(array);
-    }
-    if (failed) {
-        QString none;
-        postSavedPassword(request, SavedPasswordNotSaved, none);
     }
 }
 
 bool
 DecoderHostAndroid::forgetSavedPassword() {
     const auto context = android_context();
-    QJniEnvironment env;
-    const jboolean gone = QJniObject::callStaticMethod<jboolean>(kSavedPasswordClass, "forget",
-                                                                 "(Landroid/content/Context;)Z", context.object());
-    return !env.checkAndClearExceptions(QJniEnvironment::OutputMode::Silent) && gone == JNI_TRUE;
+    return QJniObject::callStaticMethod<jboolean>(kSavedPasswordClass, "forget", "(Landroid/content/Context;)Z",
+                                                  context.object())
+           == JNI_TRUE;
 }
 
 void

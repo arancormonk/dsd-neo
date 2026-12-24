@@ -484,8 +484,8 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
 
     /*
      * The saved RadioReference password (#1160): each call goes to SavedPassword.kt, JNI only, in
-     * decoder_host_android.cpp. The password crosses as a byte array that the Kotlin side owns and overwrites. A call
-     * that fails is answered as one the store refused, and its Java exception is cleared unprinted.
+     * decoder_host_android.cpp. The password crosses as a byte array that the Kotlin side owns and overwrites once it
+     * took it. A call it did not take is answered as one the store refused.
      */
     bool savedPasswordSupported() const override;
     bool savedPasswordExists() const override;

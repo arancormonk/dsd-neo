@@ -107,8 +107,8 @@ form: username, password (with **Show**), the application key only in a build wi
 
 Both forms share one held password, which the app keeps and neither form shows:
 
-- The password field starts empty each time its screen opens and is cleared and masked again when the
-  screen closes. While it is empty and a password is held, it reads **Entered for this session**, or **Saved on
+- The password field starts empty each time its screen opens and is cleared and masked again when RadioReference
+  accepts the password and when the screen closes. While it is empty and a password is held, it reads **Entered for this session**, or **Saved on
   this device** for a remembered one.
 - Leaving the field empty keeps the held password; typing a new one replaces it. **Check account**
   with the field empty checks the held password.
@@ -142,8 +142,8 @@ has an answer.
 - It is in no backup: not the app's own, not Android's, and not a phone-to-phone transfer. After moving to
   another phone, or restoring a backup made with another username, the switch is off and the form asks again.
 - A saved password that cannot be opened at a start is left alone when the fault may pass, with a note in the
-  form, and removed when it is damaged or another account's. Either way the switch is off until you turn it on
-  again.
+  form, and removed when it is damaged or another account's. Either way the switch reads off. One that was left alone
+  is tried again at the next start, and the switch comes back on when it opens; otherwise turn it on again.
 - When RadioReference refuses the saved password, the app stops using it and the form asks for a new one. The
   saved copy stays until a sign-in is accepted or you forget it, since a rejected application key may be answered in
   the same words.

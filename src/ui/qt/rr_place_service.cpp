@@ -214,6 +214,7 @@ RrPlaceService::RrPlaceService(RadioReferenceModel* rr, SavedSystemsModel* syste
         connect(m_rr, &RadioReferenceModel::systemPlaceIdsReady, this, &RrPlaceService::resolveStates,
                 Qt::QueuedConnection);
         connect(m_rr, &RadioReferenceModel::credentialsChanged, this, &RrPlaceService::onCredentialsChanged);
+        connect(m_rr, &RadioReferenceModel::accountStateChanged, this, &RrPlaceService::onAccountStateChanged);
     }
 }
 
@@ -235,7 +236,7 @@ RrPlaceService::setTransportForTests(const dsd_rr_transport* transport) {
 bool
 RrPlaceService::signedIn() const {
     /* A sign-in RadioReference has refused is not sent again; an edit clears the verdict. */
-    return !m_rr.isNull() && m_rr->credentialsReady() && m_rr->accountState() != RadioReferenceModel::AccountRejected;
+    return !m_rr.isNull() && m_rr->credentialsReady() && !refused();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -350,8 +351,9 @@ RrPlaceService::applyReply(const Reply& reply) {
         return;
     }
     m_inFlight = 0;
-    if (reply.refused) {
-        applyRefusal(reply);
+    if (reply.refused && !m_rr.isNull()) {
+        /* The model marks the account, and onAccountStateChanged() ends the work before anything more goes out. */
+        m_rr->noteRefusal(reply.credRevision, reply.detail);
         return;
     }
     switch (reply.kind) {
@@ -369,15 +371,19 @@ RrPlaceService::applyReply(const Reply& reply) {
     submitNext();
 }
 
+bool
+RrPlaceService::refused() const {
+    return !m_rr.isNull() && m_rr->accountState() == RadioReferenceModel::AccountRejected;
+}
+
 void
-RrPlaceService::applyRefusal(const Reply& reply) {
+RrPlaceService::onAccountStateChanged() {
+    if (!refused()) {
+        return;
+    }
     stopRequests();
     if (m_updating) {
-        finishUpdate(false, true);
-    }
-    /* Last: it may drop the password, and what that sets off ends up in onCredentialsChanged(). */
-    if (!m_rr.isNull()) {
-        m_rr->noteRefusal(reply.credRevision, reply.detail);
+        finishUpdate(false);
     }
 }
 
@@ -678,7 +684,7 @@ RrPlaceService::noteStateSettled(int stid) {
 }
 
 void
-RrPlaceService::finishUpdate(bool namesDone, bool refused) {
+RrPlaceService::finishUpdate(bool namesDone) {
     if (namesDone && !m_systems.isNull()) {
         /* A row with no site counts once this update looked up or applied one of its states: unreachable when any of
          * them failed, its lookup or the save of its names (the row is then as it was), else updated. A row it named
@@ -709,18 +715,18 @@ RrPlaceService::finishUpdate(bool namesDone, bool refused) {
     m_updating = false;
     setProgress();
     Q_EMIT updatingChanged();
-    setSummary(updated, unreachable, refused);
+    setSummary(updated, unreachable);
     recountUnplaced();
     Q_EMIT updateFinished(updated, unreachable);
 }
 
 void
-RrPlaceService::setSummary(int updated, int unreachable, bool refused) {
+RrPlaceService::setSummary(int updated, int unreachable) {
     QString text = updated == 1 ? tr("Updated 1 system.") : tr("Updated %1 systems.").arg(updated);
     if (unreachable > 0) {
         text += QLatin1Char(' ') + tr("%1 could not be reached.").arg(unreachable);
     }
-    if (refused) {
+    if (refused()) {
         const QString why = tr("RadioReference did not accept your sign-in.");
         text = updated > 0 || unreachable > 0 ? text + QLatin1Char(' ') + why : why;
     }

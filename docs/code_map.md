@@ -26242,9 +26242,11 @@ Qt Quick frontend (`src/ui/qt`):
   (`qstring_scrub.h`), best effort: a string still shared with another holder detaches, and only the fresh copy is
   zeroed. An accepted or restored password belongs to its username: `rrUsernameChanged` drops it before
   `credentialsChanged()`, and `fillAuth()` and `credentialsReady()` refuse the pair when the stored name differs without
-  a signal; one only typed survives a username edit. `AUTH` for a restored password drops it with the verdict and error
-  kept (`dropRefusedPassword()`), from `RrPlaceService` too (`noteRefusal(revision, detail)`), which stops its queue and
-  ends an update at the first refusal and counts a Rejected account as signed out. `credentialProblem()` words what
+  a signal; one only typed survives a username edit. The owner is set before the verdict is published, an expired
+  subscription included. `AUTH` for a restored password drops it before the refusal is published
+  (`dropRefusedPassword()`), with the verdict and error kept, from `RrPlaceService` too (`noteRefusal(revision, detail)`,
+  which also retires a check in flight). That service stops its queue and ends an update whenever the account becomes
+  Rejected, whoever asked, and counts a Rejected account as signed out. `credentialProblem()` words what
   cannot be sent (missing, too long, a NUL). Remember password (#1160): `rr_saved_password.{h,cpp}`
   (`RrSavedPassword`, the `rrSavedPassword` context object, built with the model in `qt_ui.cpp`) over `DecoderHost`'s
   `savedPasswordSupported`/`Exists`, `loadSavedPassword`, `savePassword`, `forgetSavedPassword` virtuals and
@@ -26287,7 +26289,8 @@ Qt Quick frontend (`src/ui/qt`):
   draft and begins a new autofill session) and a result line that reads only `accountState`/`accountMessage` (with a fallback for an empty Failed message; the
   import screen sets `showsFailures: false`, since its notice line reports a failure). The password field is a draft:
   cleared and masked whenever `active` (the screen's visibility) changes, committed by `setPassword()` only when
-  non-empty, dropped with the password it repeats when the model drops that (`draftCommitted`), its placeholder
+  non-empty, cleared once RadioReference accepts it, dropped with the password it repeats when the model drops that
+  (`draftCommitted`), its placeholder
   "Entered for this session", or "Saved on this device" for the saved one, while empty with `hasPassword`, and none
   otherwise (the label is read once). A field's commit checks the account only while the credentials are ready and unchecked
   (`accountState` None), so an untouched field never re-asks; "Check account" (`finishesEditing: false`) moves the
@@ -29490,11 +29493,11 @@ thread. When they are called is `RrSavedPassword`'s, under UI, Qt.
   then deletes it and any temporary file. It answers true only when one of the two worked. The key is deleted on the
   worker after it.
 - Outcomes (`SavedPasswordVault`, `DecoderHost::SavedPasswordOutcome`; the suite checks they agree): a bad tag or a
-  malformed file removes the record (`UNREADABLE`); any other failure is retried once after 100 ms and then keeps it
+  malformed file removes the record (`UNREADABLE`, or `NOT_REMOVED` when it would not go); any other failure is retried once after 100 ms and then keeps it
   (`UNAVAILABLE`). A save opens what it sealed and compares it before it replaces the file, and replaces a key that failed
-  twice.
-- A password crosses JNI as a UTF-8 `byte[]`. A saved one is the vault's from the call on and is overwritten on every
-  path; a loaded one is overwritten once `DsdNative.nativeSavedPassword` has copied it. The answer is queued to the
+  twice, after removing the record that key sealed. `exists()`, asked at every start, sweeps a leftover temporary file.
+- A password crosses JNI as a UTF-8 `byte[]`. The entry points let no exception out and answer whether they
+  took the call. A saved password is overwritten on every path; a loaded one is overwritten once `DsdNative.nativeSavedPassword` has copied it. The answer is queued to the
   newest live host (`postSavedPassword()`, `decoder_host_android_sign_in.cpp`) as a fill is. Only fixed outcome lines are
   logged ("saved sign-in: …").
 

@@ -31,26 +31,49 @@ object SavedPassword {
     }
     private var vault: SavedPasswordVault? = null
 
-    @JvmStatic
-    fun exists(context: Context): Boolean = vaultFor(context).exists()
+    // No exception leaves these four: Qt would print it, and answers a failed call with false or nothing at all.
 
+    /** True when it cannot tell, so Forget stays on offer. */
     @JvmStatic
-    fun load(context: Context, request: Int, username: String) = vaultFor(context).load(request, username)
+    fun exists(context: Context): Boolean = try {
+        vaultFor(context).exists()
+    } catch (_: Exception) {
+        true
+    }
 
-    /** [password] is UTF-8 and belongs to the vault from this call on, which overwrites it. */
+    /** False when the load was not taken, and no answer will come. */
     @JvmStatic
-    fun save(context: Context, request: Int, username: String, password: ByteArray) =
+    fun load(context: Context, request: Int, username: String): Boolean = try {
+        vaultFor(context).load(request, username)
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * False when the save was not taken, and no answer will come. [password] is UTF-8 and is overwritten here either way:
+     * once used, or at once.
+     */
+    @JvmStatic
+    fun save(context: Context, request: Int, username: String, password: ByteArray): Boolean = try {
         vaultFor(context).save(request, username, password)
+        true
+    } catch (_: Exception) {
+        password.fill(0)
+        false
+    }
 
     @JvmStatic
-    fun forget(context: Context): Boolean {
+    fun forget(context: Context): Boolean = try {
         val store = vaultFor(context)
         val had = store.exists()
         val gone = store.forget()
         if (had || !gone) {
             HostDiagnostics.submit(if (gone) "saved sign-in: removed" else "saved sign-in: could not be removed")
         }
-        return gone
+        gone
+    } catch (_: Exception) {
+        false
     }
 
     @Synchronized
@@ -63,6 +86,7 @@ object SavedPassword {
             SavedPasswordVault.SAVED -> HostDiagnostics.submit("saved sign-in: stored")
             SavedPasswordVault.NOT_SAVED -> HostDiagnostics.submit("saved sign-in: could not be stored")
             SavedPasswordVault.UNREADABLE -> HostDiagnostics.submit("saved sign-in: not this account's or damaged, removed")
+            SavedPasswordVault.NOT_REMOVED -> HostDiagnostics.submit("saved sign-in: could not be removed")
             SavedPasswordVault.UNAVAILABLE -> HostDiagnostics.submit("saved sign-in: could not be read now")
         }
         try {
@@ -102,9 +126,13 @@ object SavedPassword {
             }
         }
 
+        // The IV cannot repeat: seal() gives none, so the Keystore makes a random one for each encryption, and it refuses
+        // a caller's (KeyGenParameterSpec's randomized encryption, on by default).
+        // nosemgrep: kotlin.lang.security.gcm-detection.gcm-detection
+        private fun gcm(): Cipher = Cipher.getInstance(TRANSFORMATION)
+
         override fun seal(plain: ByteArray, bound: ByteArray): SavedPasswordVault.Sealer.Sealed {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            // No IV given: the Keystore makes a random one for every seal and refuses a caller's.
+            val cipher = gcm()
             cipher.init(Cipher.ENCRYPT_MODE, key() ?: newKey())
             cipher.updateAAD(bound)
             val text = cipher.doFinal(plain)
@@ -113,7 +141,9 @@ object SavedPassword {
 
         override fun open(sealed: SavedPasswordVault.Sealer.Sealed, bound: ByteArray): ByteArray {
             val key = key() ?: throw UnrecoverableKeyException()
-            val cipher = Cipher.getInstance(TRANSFORMATION)
+            val cipher = gcm()
+            // The IV read back from the record, to decrypt only.
+            // nosemgrep: kotlin.lang.security.gcm-detection.gcm-detection
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, sealed.iv))
             cipher.updateAAD(bound)
             return cipher.doFinal(sealed.text)

@@ -192,7 +192,7 @@ class VaultHost : public DecoderHost {
   private:
     template <typename Work>
     void
-    later(Work work) {
+    later(const Work& work) {
         const int submitted = m_epoch;
         QMetaObject::invokeMethod(
             this,
@@ -389,7 +389,8 @@ test_a_restart_restores_it_without_a_request() {
     expect("remembered", run.saved->remember() && run.saved->inUse() && run.model.credentialsReady());
     expect("with no request sent",
            run.fake.requests == 0 && run.model.accountState() == RadioReferenceModel::AccountNone);
-    run.relay.track(run.relay.begin(), 2, nullptr, true);
+    QQuickItem input;
+    run.relay.track(run.relay.begin(), 2, &input, true);
     run.check();
     expect("the saved password goes out", run.fake.last.contains(kPassword.latin1()));
     expect("and is not saved again", run.host.saves == 0);
@@ -561,6 +562,86 @@ test_a_refused_saved_password_is_asked_for_again() {
     expect("which an accepted one does", device.password == kNewer && run.saved->inUse());
 }
 
+/* What the model's signals set off comes back in while it is still telling: the outcome must be the later wish. */
+void
+test_reentrant_handlers() {
+    Device device;
+    start_over(&device);
+    {
+        Run run(&device);
+        run.signIn();
+    }
+    {
+        /* Forgotten the moment it appears. */
+        Run run(&device);
+        const auto once = QObject::connect(&run.model, &RadioReferenceModel::credentialsChanged, [&run] {
+            if (run.model.hasPassword()) {
+                run.saved->forget();
+            }
+        });
+        run.pump();
+        QObject::disconnect(once);
+        expect("a forget during the restore stands",
+               !run.saved->remember() && !run.saved->inUse() && !run.model.hasPassword() && device.password.isEmpty());
+        run.model.setPassword(kNewer);
+        run.check();
+        expect("and nothing is saved after it", run.host.saves == 0);
+        run.signIn(kPassword);
+    }
+    {
+        /* Asked again the moment it is refused. */
+        Run run(&device);
+        run.pump();
+        run.refuses();
+        QObject::connect(&run.model, &RadioReferenceModel::accountStateChanged, &run.model, [&run] {
+            if (run.model.accountState() == RadioReferenceModel::AccountRejected) {
+                run.model.checkAccount();
+            }
+        });
+        run.check();
+        expect("a refused saved password is not sent twice", run.fake.requests == 1);
+        expect("and no check is left hanging", !run.model.checkingAccount() && !run.model.busy());
+    }
+    {
+        /* Renamed the moment it is accepted. */
+        Run run(&device, kAlice, false);
+        run.model.setPassword(kPassword);
+        QObject::connect(&run.model, &RadioReferenceModel::accountStateChanged, &run.model, [&run] {
+            if (run.model.accountState() == RadioReferenceModel::AccountVerified) {
+                run.prefs.setRrUsername(kBob);
+            }
+        });
+        run.check();
+        dsd_rr_auth auth;
+        expect("an accepted password does not follow a new name", !run.model.fillAuth(&auth));
+    }
+}
+
+/* Accepted, though the subscription is over, or though the password cannot be kept: still that username's alone. */
+void
+test_every_accepted_password_has_an_owner() {
+    Device device;
+    start_over(&device);
+    Run run(&device);
+    run.fake.payload.replace("11-24-2999", "11-24-2001");
+    run.model.setPassword(kPassword);
+    run.saved->setRemember(true);
+    run.check();
+    expect("expired, and not saved",
+           run.model.accountState() == RadioReferenceModel::AccountExpired && run.host.saves == 0);
+    run.prefs.setRrUsername(kBob);
+    expect("an expired account's password stays with it", !run.model.hasPassword());
+
+    run.accepts();
+    run.prefs.setRrUsername(kAlice);
+    run.model.setPassword(QString(QChar(0xfeff)) + kPassword);
+    run.check();
+    expect("a password that would not read back the same is accepted, not saved",
+           run.model.accountState() == RadioReferenceModel::AccountVerified && run.host.saves == 0);
+    run.prefs.setRrUsername(kBob);
+    expect("and stays with its name", !run.model.hasPassword());
+}
+
 void
 test_problems_are_said_and_nothing_is_lost() {
     Device device;
@@ -662,6 +743,15 @@ test_the_form() {
     expect("and never shown", password->property("text").toString().isEmpty());
     expect("Forget is on offer", forget->property("visible").toBool());
 
+    /* Passing through the fields of a sign-in that is already complete asks nothing. */
+    auto* nameInput = qvariant_cast<QQuickItem*>(username->property("input"));
+    auto* passInput = qvariant_cast<QQuickItem*>(password->property("input"));
+    nameInput->forceActiveFocus();
+    passInput->forceActiveFocus();
+    nameInput->forceActiveFocus();
+    run.pump();
+    expect("a field only visited checks nothing", run.fake.requests == 0);
+
     /* A manager's fill of the username alone: the saved password does not follow it. */
     const int requests = run.fake.requests;
     run.host.fill(form->property("autofillToken").toInt(), kBob, QString());
@@ -673,9 +763,11 @@ test_the_form() {
     expect("the draft is committed", QMetaObject::invokeMethod(form, "commitPassword"));
     run.check();
     expect("accepted for Bob", run.model.accountState() == RadioReferenceModel::AccountVerified);
+    expect("its draft is not kept in the field", password->property("text").toString().isEmpty());
+    expect("which names what is held",
+           password->property("placeholderText").toString() == QStringLiteral("Saved on this device"));
     username->setProperty("text", QString(kAlice));
     QMetaObject::invokeMethod(form, "commitUsername");
-    expect("the accepted draft goes with its name", password->property("text").toString().isEmpty());
     expect("held no more", !run.model.hasPassword());
 
     /* Remember with a new password still in the field: that one is saved, not an older one. */
@@ -716,6 +808,8 @@ main(int argc, char** argv) {
     test_a_password_stays_with_its_username();
     test_a_late_load_stays_out_of_a_form_in_use();
     test_a_refused_saved_password_is_asked_for_again();
+    test_reentrant_handlers();
+    test_every_accepted_password_has_an_owner();
     test_problems_are_said_and_nothing_is_lost();
     test_a_host_that_keeps_none();
     test_an_answer_outlives_no_one();

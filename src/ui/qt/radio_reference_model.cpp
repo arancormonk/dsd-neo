@@ -202,6 +202,8 @@ struct RadioReferenceModel::Reply {
     quint64 credRevision = 0;
     int errorKind = NoError;
     QString errorText;
+    /* An account check only: the username it was sent with. */
+    QString checkedUsername;
     QVariantList list;
     QVariantMap map;
     std::shared_ptr<dsd_rr_site_list> sites;
@@ -493,6 +495,9 @@ RadioReferenceModel::onFetchDone(void* user, dsd_rr_status status, const dsd_rr_
     } else if (result != nullptr) {
         convertResult(*request, result, &reply);
     }
+    if (request->kind == FetchUserData) {
+        reply.checkedUsername = bounded_field(request->auth.username, sizeof(request->auth.username));
+    }
     if (status == DSD_RR_OK && request->kind == FetchUserData) {
         /* The credentials RadioReference just accepted, copied out before the
          * request - and its auth - is scrubbed and freed below. Whatever the
@@ -580,7 +585,9 @@ RadioReferenceModel::chooseAppKey(const char* builtin, const QString& override) 
     /* Named local, not a temporary: dsd_rr_choose_app_key() returns one of its
      * two arguments, so the chosen key can point into `stored`. */
     const QByteArray stored = override.toUtf8();
-    return QByteArray(dsd_rr_choose_app_key(builtin, stored.constData()));
+    const char* chosen = dsd_rr_choose_app_key(builtin, stored.constData());
+    /* The stored one whole, a NUL in it included, so fillAuth() can refuse what a C string would cut short. */
+    return chosen == stored.constData() ? stored : QByteArray(chosen);
 }
 
 bool
@@ -646,16 +653,14 @@ RadioReferenceModel::clearPassword() {
     Q_EMIT passwordChanged();
 }
 
-void
+bool
 RadioReferenceModel::dropRefusedPassword() {
     if (!m_passwordRestored) {
-        return;
+        return false;
     }
     (void)wipePassword();
-    /* The verdict stands: it is about what was just dropped, and it is why the form asks again. */
     m_credRevision++;
-    Q_EMIT credentialsChanged();
-    Q_EMIT passwordChanged();
+    return true;
 }
 
 void
@@ -672,9 +677,22 @@ RadioReferenceModel::noteRefusal(quint64 revision, const QString& detail) {
     if (revision != m_credRevision) {
         return;
     }
+    if (m_accountState == AccountChecking) {
+        retireBatch(QString());
+        if (revision != m_credRevision) {
+            return; /* what that set off changed the credentials */
+        }
+    }
+    const bool dropped = dropRefusedPassword();
+    const quint64 after = m_credRevision;
     setAccountState(AccountRejected);
-    setError(AuthError, detail);
-    dropRefusedPassword();
+    if (after == m_credRevision) {
+        setError(AuthError, detail);
+    }
+    if (dropped) {
+        Q_EMIT credentialsChanged();
+        Q_EMIT passwordChanged();
+    }
 }
 
 void
@@ -734,6 +752,9 @@ RadioReferenceModel::credentialProblem() const {
     const QString username = m_prefs->rrUsername();
     if (username.contains(QChar(u'\0')) || m_password.contains(QChar(u'\0'))) {
         return tr("That RadioReference username or password holds a character that cannot be sent.");
+    }
+    if (chooseAppKey(dsd_rr_builtin_app_key(), m_prefs->rrAppKey()).contains('\0')) {
+        return tr("That RadioReference application key holds a character that cannot be sent.");
     }
     if (static_cast<size_t>(QStringView(username).toUtf8().size()) >= sizeof(auth.username)) {
         return tr("That RadioReference username is too long.");
@@ -1373,7 +1394,6 @@ RadioReferenceModel::applyAccountVerified(const Reply& reply) {
          * request's UTF-8 drops an initial byte-order mark, and nobody should
          * keep a password that is not the one RadioReference accepted. */
         if (reply.credentials->password == m_password) {
-            m_passwordOwner = QString(reply.credentials->username.constData(), reply.credentials->username.size());
             /* A copy, so a sink that replaces or removes itself mid-call does not
              * destroy the function it is running in. */
             const std::vector<OwnedSink> sinks = m_verifiedSinks;
@@ -1389,8 +1409,8 @@ RadioReferenceModel::applyAccountVerified(const Reply& reply) {
 }
 
 void
-RadioReferenceModel::applyAccountVerdict(const Reply& reply) {
-    if (reply.credRevision != m_credRevision) {
+RadioReferenceModel::applyAccountVerdict(const Reply& reply, bool current) {
+    if (!current) {
         return;
     }
     if (reply.kind != FetchUserData) {
@@ -1420,9 +1440,19 @@ RadioReferenceModel::applyReply(const Reply& reply) {
         return;
     }
 
+    const bool current = reply.credRevision == m_credRevision;
+    if (current && reply.kind == FetchUserData
+        && (reply.errorKind == NoError || reply.errorKind == SubscriptionError)) {
+        /* RadioReference accepted the pair, an expired subscription included: from before anything is told so, the
+         * password is this username's alone. */
+        m_passwordOwner = reply.checkedUsername;
+    }
+    const bool dropped = current && reply.errorKind == AuthError && dropRefusedPassword();
+    const quint64 revision = m_credRevision;
+
     /* Before busy settles, so nothing that reacts to busy going false ever
      * finds the check still Checking. */
-    applyAccountVerdict(reply);
+    applyAccountVerdict(reply, current);
 
     if (m_outstanding > 0) {
         m_outstanding--;
@@ -1444,13 +1474,13 @@ RadioReferenceModel::applyReply(const Reply& reply) {
         /* A refusal of credentials since edited (a fetch an edit left running)
          * blames values that were never sent with the new ones: it settles the
          * batch and says nothing. */
-        const bool current = reply.credRevision == m_credRevision;
-        if (!is_refusal(reply.errorKind) || current) {
+        if (!is_refusal(reply.errorKind) || (current && revision == m_credRevision)) {
             setError(reply.errorKind, reply.errorText);
         }
         setStatus(QString());
-        if (current && reply.errorKind == AuthError) {
-            dropRefusedPassword();
+        if (dropped) {
+            Q_EMIT credentialsChanged();
+            Q_EMIT passwordChanged();
         }
         if (m_refreshRow >= 0) {
             /* finishSystemLoad() will never run for this batch, so the caller

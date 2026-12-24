@@ -357,7 +357,7 @@ test_status_mapping(void) {
         expect("fault reports failure", dsd_rr_get_user_data(client, &auth, &info, &err) != 0);
         expect_ll("HTTP 500 fault classifies as AUTH", (long long)err.status, (long long)DSD_RR_ERR_AUTH);
         expect_ll("http_status captured", err.http_status, 500);
-        expect("faultstring surfaced", strstr(err.detail, "Invalid Username or Password") != NULL);
+        expect("worded here", strcmp(err.detail, "RadioReference did not accept the sign-in") == 0);
         expect_no_credentials("auth fault", &err);
         /* An auth failure is not transient and must not be replayed. */
         expect_ll("auth fault not retried", fake.calls, 1);
@@ -907,13 +907,13 @@ user_data_from(const char* body, long http_status, const dsd_rr_auth* auth, dsd_
     fake.body = body;
     fake.body_len = strlen(body);
     fake.http_status = http_status;
+    DSD_MEMSET(err, 0, sizeof(*err));
     dsd_rr_client* client = make_fake_client(&fake);
     if (client == NULL) {
         return -2;
     }
     dsd_rr_user_info info;
     DSD_MEMSET(&info, 0, sizeof(info));
-    DSD_MEMSET(err, 0, sizeof(*err));
     const int rc = dsd_rr_get_user_data(client, auth, &info, err);
     dsd_rr_client_destroy(client);
     return rc;
@@ -930,6 +930,7 @@ test_user_data_must_name_an_account(void) {
     fill_auth(&auth, "user");
     dsd_rr_error err;
     static const char* const k_unproven[] = {USER_DATA(""), USER_DATA("<username></username>"),
+                                             USER_DATA("<username>  </username>"),
                                              USER_DATA("<subExpireDate>11-24-2999</subExpireDate>")};
     for (size_t i = 0; i < sizeof(k_unproven) / sizeof(k_unproven[0]); i++) {
         expect("a reply with no username fails", user_data_from(k_unproven[i], 200, &auth, &err) == -1);
@@ -941,27 +942,21 @@ test_user_data_must_name_an_account(void) {
 #define FAULT(text)                                                                                                    \
     "<E:Envelope xmlns:E=\"http://schemas.xmlsoap.org/soap/envelope/\"><E:Body><E:Fault>"                              \
     "<faultcode>SERVER</faultcode><faultstring>" text "</faultstring></E:Fault></E:Body></E:Envelope>"
-#define A64 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-/* Regression: a faultstring was shown as sent, whatever it repeated. */
+/* Regression: a faultstring was shown as sent, whatever it repeated and however it was encoded. */
 static void
-test_fault_text_carries_no_credentials(void) {
+test_fault_text_is_never_the_servers(void) {
     dsd_rr_auth auth;
     fill_auth(&auth, "user");
     (void)DSD_SNPRINTF(auth.password, sizeof(auth.password), "%s", "pa&ss<w0rd");
-    (void)DSD_SNPRINTF(auth.app_key, sizeof(auth.app_key), "%s", "key-5a7");
     dsd_rr_error err;
-    static const char* const k_echoes[] = {
-        FAULT("no such login: pa&amp;ss&lt;w0rd"), FAULT("bad key key-5a7"),
-        /* The detail is cut inside the password, where no whole match is left. */
-        FAULT(A64 A64 A64 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa pa&amp;ss&lt;w0rd")};
-    for (size_t i = 0; i < sizeof(k_echoes) / sizeof(k_echoes[0]); i++) {
-        expect("a fault fails", user_data_from(k_echoes[i], 500, &auth, &err) == -1);
+    static const char* const k_faults[] = {FAULT("no such login: pa&amp;ss&lt;w0rd"), FAULT("pa&#38;ss&#60;w0rd"),
+                                           FAULT("Service is down")};
+    for (size_t i = 0; i < sizeof(k_faults) / sizeof(k_faults[0]); i++) {
+        expect("a fault fails", user_data_from(k_faults[i], 500, &auth, &err) == -1);
         expect_ll("as a fault", (long long)err.status, (long long)DSD_RR_ERR_SOAP_FAULT);
         expect("with fixed text", strcmp(err.detail, "RadioReference reported an error") == 0);
     }
-    expect("other text stays", user_data_from(FAULT("Service is down"), 500, &auth, &err) == -1
-                                   && strcmp(err.detail, "Service is down") == 0);
 }
 
 /**
@@ -1568,7 +1563,7 @@ main(void) {
     test_availability_and_arguments();
     test_subscription_expiry();
     test_user_data_must_name_an_account();
-    test_fault_text_carries_no_credentials();
+    test_fault_text_is_never_the_servers();
     test_user_data_subscription_verdict();
     test_request_shape();
     test_talkgroups_send_zero_filters();

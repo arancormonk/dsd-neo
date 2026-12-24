@@ -611,8 +611,17 @@ test_a_refused_sign_in_stops_the_update() {
         QMutexLocker lock(&h.fake.mutex);
         h.fake.refuseSignIn = true;
     }
+    /* What listens to the end of the update may ask for another at once. */
+    int ends = 0;
+    bool restarted = false;
+    const auto again = QObject::connect(&h.service, &RrPlaceService::updateFinished, [&](int, int) {
+        ends++;
+        restarted = h.service.updateFromRadioReference({first}) || restarted;
+    });
     expect("refused: started", h.service.updateFromRadioReference({first, second}));
     settle(h);
+    QObject::disconnect(again);
+    expect("refused: ended once, and not restarted", ends == 1 && !restarted);
     expect("refused: ended", !h.service.updating());
     expect_int("refused: one request, no more", static_cast<int>(h.fake.requests().size()), 1);
     expect_str("refused: said so", h.service.summaryText(),
@@ -630,6 +639,34 @@ test_a_refused_sign_in_stops_the_update() {
     expect("refused: an edit clears that", h.service.updateFromRadioReference({first}));
     settle(h);
     expect("refused: and the update runs", h.fake.requests().size() > 1);
+}
+
+/* The account check refuses the sign-in while an update runs with it: the update stops there. */
+void
+test_a_refused_check_stops_a_running_update() {
+    clear_store();
+    Harness h;
+    h.systems.add(site_row("SARA", 6673, 16863, "Johnson Co Simulcast", county_place(836, {19})));
+    h.systems.add(site_row("Other", 12918, 1, "Elsewhere", county_place(1, {17})));
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.holdMethod = QStringLiteral("getTrsDetails");
+    }
+    expect("check: started", h.service.updateFromRadioReference(
+                                 {h.systems.get(0).value("uid").toString(), h.systems.get(1).value("uid").toString()}));
+    expect("check: a request is out", await_hold(h.fake));
+    {
+        QMutexLocker lock(&h.modelFake.mutex);
+        h.modelFake.refuseSignIn = true;
+    }
+    h.model.checkAccount();
+    settle(h);
+    expect("check: the update ended", !h.service.updating());
+    expect_str("check: and says why", h.service.summaryText(),
+               QStringLiteral("RadioReference did not accept your sign-in."));
+    h.fake.proceed.release();
+    settle(h);
+    expect_int("check: nothing more was sent", static_cast<int>(h.fake.requests().size()), 1);
 }
 
 /* A background name lookup that is refused drops a saved password too (#1160). */
@@ -1582,6 +1619,7 @@ main(int argc, char** argv) {
     test_failure_recorded_per_state();
     test_failed_name_save_is_retried();
     test_a_refused_sign_in_stops_the_update();
+    test_a_refused_check_stops_a_running_update();
     test_a_refused_lookup_drops_a_restored_password();
     test_sign_out_clears_the_cache();
     test_update_refreshes_sites();

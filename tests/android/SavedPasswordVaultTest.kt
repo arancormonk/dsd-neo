@@ -3,6 +3,7 @@ package io.github.arancormonk.dsdneo
 
 import io.github.arancormonk.dsdneo.SavedPasswordVault.Companion.LOADED
 import io.github.arancormonk.dsdneo.SavedPasswordVault.Companion.NONE
+import io.github.arancormonk.dsdneo.SavedPasswordVault.Companion.NOT_REMOVED
 import io.github.arancormonk.dsdneo.SavedPasswordVault.Companion.NOT_SAVED
 import io.github.arancormonk.dsdneo.SavedPasswordVault.Companion.RECORD_FILE
 import io.github.arancormonk.dsdneo.SavedPasswordVault.Companion.RECORD_LIMIT
@@ -19,11 +20,11 @@ import java.util.concurrent.RejectedExecutionException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.IvParameterSpec
 
 private const val PASSWORD = "correct horse \u00fc\u6f22"
 
-/** A software AES-GCM key standing in for the Keystore's, which fails [failures] times first. */
+/** A software key with a 12-byte IV and a 16-byte tag, as the Keystore's has, which fails [failures] times first. */
 private class SoftSealer : SavedPasswordVault.Sealer {
     var key: SecretKey? = null
     var failures = 0
@@ -43,14 +44,14 @@ private class SoftSealer : SavedPasswordVault.Sealer {
 
     override fun seal(plain: ByteArray, bound: ByteArray): SavedPasswordVault.Sealer.Sealed {
         use()
-        val made = key ?: KeyGenerator.getInstance("AES").run {
+        val made = key ?: KeyGenerator.getInstance("ChaCha20").run {
             init(256)
             generateKey()
         }.also {
             key = it
             keysMade++
         }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val cipher = Cipher.getInstance("ChaCha20-Poly1305")
         cipher.init(Cipher.ENCRYPT_MODE, made)
         cipher.updateAAD(bound)
         val text = cipher.doFinal(plain)
@@ -61,8 +62,8 @@ private class SoftSealer : SavedPasswordVault.Sealer {
     override fun open(sealed: SavedPasswordVault.Sealer.Sealed, bound: ByteArray): ByteArray {
         use()
         val held = key ?: throw InvalidKeyException("no key")
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, held, GCMParameterSpec(128, sealed.iv))
+        val cipher = Cipher.getInstance("ChaCha20-Poly1305")
+        cipher.init(Cipher.DECRYPT_MODE, held, IvParameterSpec(sealed.iv))
         cipher.updateAAD(bound)
         val plain = cipher.doFinal(sealed.text)
         if (lies) {
@@ -223,6 +224,14 @@ private fun anotherAccountsOrDamagedRecordIsRemoved() {
     }
 }
 
+private fun aRecordThatWouldNotGoIsSaidToBeThere() {
+    val rig = Rig().saved("alice")
+    rig.disk.failEmpty = true
+    rig.disk.failDelete = true
+    check(rig.load(username = "bob") == Answer(9, NOT_REMOVED, null)) { "not reported as removed" }
+    check(rig.vault.exists())
+}
+
 private fun aPassingFaultKeepsTheRecord() {
     val once = Rig().saved()
     once.sealer.failures = 1
@@ -255,6 +264,22 @@ private fun aSaveThatCannotBeSealedKeepsNothing() {
         "is replaced once"
     }
     check(replaced.load() == Answer(9, LOADED, PASSWORD))
+
+    // The new key cannot open what the old one sealed, so a failed write must not leave that behind as a record.
+    val halfway = Rig().saved()
+    halfway.sealer.failures = 2
+    halfway.disk.failMove = true
+    halfway.save(2)
+    check(halfway.answer("a new key and a failed write") == Answer(2, NOT_SAVED, null))
+    check(!halfway.vault.exists()) { "no record that nothing can open" }
+
+    val kept = Rig().saved()
+    kept.sealer.failures = 2
+    kept.disk.failEmpty = true
+    kept.disk.failDelete = true
+    kept.save(2)
+    check(kept.answer("an old record that would not go") == Answer(2, NOT_SAVED, null))
+    check(kept.sealer.keysMade == 1) { "keeps its key" }
 
     val broken = Rig()
     broken.sealer.failures = 99
@@ -344,6 +369,16 @@ private fun forgetSaysWhenItCannot() {
 }
 
 private fun aLeftoverTemporaryFileGoes() {
+    // The first save ever was cut short: there is no record beside it to make the app look.
+    val first = Rig()
+    first.temporary.writeBytes(byteArrayOf(1, 2, 3))
+    check(!first.vault.exists()) { "no record" }
+    first.noFiles("and the start's look removes it")
+    first.temporary.writeBytes(byteArrayOf(1, 2, 3))
+    first.disk.failDelete = true
+    first.disk.failEmpty = true
+    check(first.vault.exists()) { "one that will not go can still be forgotten" }
+
     val rig = Rig().saved()
     rig.temporary.writeBytes(byteArrayOf(1, 2, 3))
     check(rig.load() == Answer(9, LOADED, PASSWORD) && !rig.temporary.exists()) { "at the next load" }
@@ -356,6 +391,7 @@ fun main() {
     aSavedPasswordComesBackAfterARestart()
     nothingSavedIsNone()
     anotherAccountsOrDamagedRecordIsRemoved()
+    aRecordThatWouldNotGoIsSaidToBeThere()
     aPassingFaultKeepsTheRecord()
     aSaveThatCannotBeSealedKeepsNothing()
     aFailedWriteLeavesTheOldRecord()

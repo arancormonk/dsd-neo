@@ -1223,9 +1223,10 @@ class DecoderHost : public QObject {
         SavedPasswordSaved = 1,
         SavedPasswordNotSaved = 2,
         SavedPasswordLoaded = 3,
-        SavedPasswordNone = 4,       /**< No record. */
-        SavedPasswordUnreadable = 5, /**< Damaged, or another account's: removed. */
-        SavedPasswordUnavailable = 6 /**< Could not be opened now; the record is still there. */
+        SavedPasswordNone = 4,        /**< No record. */
+        SavedPasswordUnreadable = 5,  /**< Damaged, or another account's: removed. */
+        SavedPasswordUnavailable = 6, /**< Could not be opened now; the record is still there. */
+        SavedPasswordNotRemoved = 7   /**< As Unreadable, but it could not be removed. */
     };
 
     /** @brief Whether this host can keep a password safely. */

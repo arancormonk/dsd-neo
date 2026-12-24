@@ -238,7 +238,7 @@ def recording_transfer_codes_match():
 
 def saved_password_codes_match():
     """#1160: the answers about the saved RadioReference password cross JNI as plain ints."""
-    names = ("SAVED", "NOT_SAVED", "LOADED", "NONE", "UNREADABLE", "UNAVAILABLE")
+    names = ("SAVED", "NOT_SAVED", "LOADED", "NONE", "UNREADABLE", "UNAVAILABLE", "NOT_REMOVED")
     return native_enum_matches("SavedPasswordOutcome", "SavedPassword", "SavedPasswordVault.kt", names)
 
 
@@ -2437,7 +2437,7 @@ SUITES = {
         builds=(Build(sources=("SignInAutofillState.kt",), tests=("SignInAutofillStateTest.kt",)),),
     ),
     # The saved RadioReference password (#1160): the record, the order of its loads, saves and forgets, and every array
-    # that held the password. Plain Kotlin with no Android imports, so no stubs, over a software AES-GCM key;
+    # that held the password. Plain Kotlin with no Android imports, so no stubs, over a software key;
     # SavedPassword gives it the Android Keystore.
     "saved_password": Suite(
         builds=(Build(sources=("SavedPasswordVault.kt",), tests=("SavedPasswordVaultTest.kt",)),),

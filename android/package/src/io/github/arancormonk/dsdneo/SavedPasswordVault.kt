@@ -119,9 +119,19 @@ class SavedPasswordVault(
     private val lock = Any()
     private var epoch = 0L
 
-    fun exists(): Boolean = disk.mayExist(record)
+    /**
+     * Whether there is a record, or could be. Asked at every start, so it also removes the temporary file a process that
+     * ended during a save left behind; one that will not go counts as a record, for [forget] to try again.
+     */
+    fun exists(): Boolean = synchronized(lock) {
+        remove(temporary)
+        disk.mayExist(record) || disk.mayExist(temporary)
+    }
 
-    /** Answers [LOADED] with the password, or [NONE], [UNREADABLE] (and the record is gone) or [UNAVAILABLE]. */
+    /**
+     * Answers [LOADED] with the password, or [NONE], [UNREADABLE] (and the record is gone), [NOT_REMOVED] (it should be,
+     * and is not) or [UNAVAILABLE].
+     */
     fun load(request: Int, username: String) {
         val submitted = synchronized(lock) { epoch }
         submit({ loadNow(request, username, submitted) }) { deliver(request, UNAVAILABLE, null) }
@@ -212,7 +222,7 @@ class SavedPasswordVault(
         }
         val sealed = parse(bytes)
         var password: ByteArray? = null
-        val outcome = if (sealed == null) {
+        var outcome = if (sealed == null) {
             UNREADABLE
         } else {
             try {
@@ -226,8 +236,8 @@ class SavedPasswordVault(
         }
         try {
             val current = synchronized(lock) {
-                if (epoch == submitted && outcome == UNREADABLE) {
-                    remove(record)
+                if (epoch == submitted && outcome == UNREADABLE && !remove(record)) {
+                    outcome = NOT_REMOVED
                 }
                 epoch == submitted
             }
@@ -244,7 +254,7 @@ class SavedPasswordVault(
             return
         }
         val bytes = try {
-            encode(sealAndCheck(password, bound(username)))
+            encode(sealAndCheck(password, bound(username), submitted))
         } catch (_: Exception) {
             null
         }
@@ -268,8 +278,11 @@ class SavedPasswordVault(
         return done
     }
 
-    /** Sealed, and opened again to the same bytes. A key that fails twice is replaced once: only a save makes keys. */
-    private fun sealAndCheck(password: ByteArray, bound: ByteArray): Sealer.Sealed = try {
+    /**
+     * Sealed, and opened again to the same bytes. A key that fails twice is replaced once: only a save makes keys. The
+     * record that key sealed goes first, since nothing could open it afterwards; it is the one being replaced.
+     */
+    private fun sealAndCheck(password: ByteArray, bound: ByteArray, submitted: Long): Sealer.Sealed = try {
         try {
             sealOnce(password, bound)
         } catch (_: Exception) {
@@ -277,6 +290,9 @@ class SavedPasswordVault(
             sealOnce(password, bound)
         }
     } catch (_: Exception) {
+        synchronized(lock) {
+            check(epoch == submitted && remove(record)) { "forgotten meanwhile, or the old record would not go" }
+        }
         sealer.deleteKey()
         sealOnce(password, bound)
     }
@@ -310,6 +326,7 @@ class SavedPasswordVault(
         const val NONE = 4
         const val UNREADABLE = 5
         const val UNAVAILABLE = 6
+        const val NOT_REMOVED = 7
 
         const val RECORD_FILE = "rr_password.bin"
         const val RECORD_LIMIT = 4096
