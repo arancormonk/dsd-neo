@@ -124,8 +124,9 @@ dsd_mbe_playlist_begin_file(dsd_mbe_playlist* list) {
     }
 }
 
-void
-dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state) {
+/* What follows one frame's time, @p played or lost: the commands, the status when it is due, and the pace. */
+static void
+playlist_frame(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state, int played) {
     if (list == NULL) {
         return;
     }
@@ -135,13 +136,23 @@ dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state*
     if (opts->playfiles == 1) {
         dsd_runtime_pump_controls(opts, state);
     }
-    if (dsd_telemetry_is_active()) {
+    if (dsd_telemetry_is_active() && (played || list->published != 0U)) {
         const uint64_t now_ms = playlist_now_ns() / 1000000U;
         if (dsd_mbe_playlist_publish_due(list, now_ms)) {
             playlist_publish(list, opts, state, now_ms);
         }
     }
     playlist_pace(list, opts);
+}
+
+void
+dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state) {
+    playlist_frame(list, opts, state, 1);
+}
+
+void
+dsd_mbe_playlist_frame_lost(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state) {
+    playlist_frame(list, opts, state, 0);
 }
 
 void

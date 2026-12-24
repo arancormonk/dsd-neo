@@ -7,6 +7,7 @@
  * and YSF (AMBE+2 half rate, 18, or IMBE full rate, 36). What each frame decodes to, which frames each output takes,
  * how the call is named, and which files are refused. Their recordings, journal and exports are in CORE_WAV_JOURNAL. */
 
+#include <dsd-neo/app_control/call_view.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
@@ -18,9 +19,11 @@
 #include <dsd-neo/core/voice_chain.h>
 #include <dsd-neo/fec/block_codes.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/runtime/control_pump.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/telemetry.h>
 #include <mbelib-neo/mbelib.h>
 #include <sndfile.h>
 #include <stdint.h>
@@ -29,6 +32,7 @@
 #include <string.h>
 #include "core/audio/voice_chain_internal.h"
 #include "core/file/mbe_file_internal.h"
+#include "core/file/mbe_playlist_test_support.h"
 #include "core/file/sdrtrunk_test_support.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -175,6 +179,93 @@ rig_play(play_rig* r, const char* json) {
     r->opts->mbe_in_f = NULL;
     (void)fclose(in);
     (void)remove(path);
+}
+
+/* --- What a frontend sees, and the pace --- */
+
+/* One publication, as the frontends read it through the shared call view, and the staged row beside it. */
+typedef struct {
+    int steps; /* the frames gone by when it went out */
+    dsd_app_slot_call line;
+    uint32_t row_target;
+    uint32_t row_source;
+    int row_enc;
+    char row_line[256];
+} seen;
+
+enum { MAX_SEEN = 32 };
+
+static seen g_seen[MAX_SEEN];
+static int g_seen_n;
+static int g_steps;     /* how often the playlist took commands: once for each frame gone by */
+static int g_stop_at;   /* the step whose command is a Stop; 0: none */
+static int g_sleeps;    /* the pacer's waits */
+static uint64_t g_ns;   /* what they came to */
+static seen g_at_step1; /* the state as the first step found it */
+
+static void
+look(const dsd_state* state, seen* s) {
+    const Event_History* row = &state->event_history_s[0].Event_History_Items[0];
+    dsd_app_slot_call_view(state, 0U, dsd_decode_now_mono_s(), &s->line);
+    s->steps = g_steps;
+    s->row_target = row->target_id;
+    s->row_source = row->source_id;
+    s->row_enc = row->enc;
+    DSD_SNPRINTF(s->row_line, sizeof s->row_line, "%.255s", row->event_string);
+}
+
+static void
+on_publish(const dsd_state* state) {
+    if (g_seen_n < MAX_SEEN) {
+        look(state, &g_seen[g_seen_n++]);
+    }
+}
+
+static void
+on_pump(dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    if (g_steps++ == 0) {
+        look(state, &g_at_step1);
+    }
+    if (g_steps == g_stop_at) {
+        dsd_exitflag_store(1);
+    }
+}
+
+static uint64_t
+watch_now_ns(void) {
+    return 1000000000ULL + g_ns;
+}
+
+static void
+watch_sleep_ns(uint64_t ns) {
+    g_sleeps++;
+    g_ns += ns;
+}
+
+static uint64_t
+watch_device_frames(void) {
+    return 0U;
+}
+
+/* From here a frontend is attached, and a muted output that is written to no one keeps real time on any build. */
+static void
+watch_start(const play_rig* r) {
+    g_seen_n = g_steps = g_stop_at = g_sleeps = 0;
+    g_ns = 0U;
+    DSD_MEMSET(g_seen, 0, sizeof g_seen);
+    DSD_MEMSET(&g_at_step1, 0, sizeof g_at_step1);
+    r->opts->audio_out_type = 8;
+    dsd_telemetry_hooks_set((dsd_telemetry_hooks){.publish_snapshot = on_publish});
+    dsd_runtime_set_control_pump(on_pump);
+    dsd_mbe_playlist_test_set_clock((dsd_mbe_playlist_test_clock){watch_now_ns, watch_sleep_ns, watch_device_frames});
+}
+
+static void
+watch_end(void) {
+    dsd_telemetry_hooks_set((dsd_telemetry_hooks){0});
+    dsd_runtime_set_control_pump(NULL);
+    dsd_mbe_playlist_test_set_clock((dsd_mbe_playlist_test_clock){NULL, NULL, NULL});
 }
 
 /* --- Golden vectors --- */
@@ -477,9 +568,9 @@ load_keys(dsd_state* state, key_setup keys) {
     if (keys == KEYS_NONE) {
         return;
     }
-    /* The list, not the active key, which the reader clears as a file starts: each entry a scalar key (RC4, DES) and with
-       the three offsets after it an AES key, at the frames' key ID and at the call's talkgroup, where a forced algorithm
-       looks. */
+    /* The list, not the active key, which the reader clears as a file starts: each entry a scalar key (RC4, DES) and,
+       with the three offsets after it, an AES key, at the frames' key ID and at the call's talkgroup, where a forced
+       algorithm looks. */
     static const int k_segment[4] = {0x000, 0x101, 0x201, 0x301};
     static const int k_ids[2] = {3, 1234};
     state->keyloader = 1;
@@ -958,8 +1049,8 @@ test_clear_call_plays_whole(void) {
     return rc;
 }
 
-/* The keys load_keys() loads outlast the reader's start and are the metadata's: a P25 call marked with each algorithm is
-   withheld without them and heard with them. */
+/* The keys load_keys() loads outlast the reader's start and are the metadata's: a P25 call marked with each algorithm
+   is withheld without them and heard with them. */
 static int
 test_loaded_keys_are_usable(void) {
     static const char* const k_algorithms[] = {"170", "129", "132"}; /* RC4, DES, AES-256 */
@@ -1031,10 +1122,15 @@ provoice_identity_case(const char* type, const char* ids, int ea_mode, dsd_call_
     rc |= expect_int(tag, call.has_service_metadata, 1);
     rc |= expect_int(tag, call.service_options, flags);
     rc |= expect_int(tag, call.identity_unread, 0);
+    /* One call, whose target is known only when the file gives it: a missing "to" is no group 0 and no all-call. */
+    rc |= expect_int(tag, (long long)call.epoch, 1);
+    rc |= expect_int(tag, dsd_call_snapshot_target_is_known(&call), target != 0U);
+    rc |= expect_int(tag, dsd_call_snapshot_is_edacs_all_call(&call), 0);
+    rc |= expect_str(tag, call.target_text, "");
     /* The file names no site, channel or addressing, so neither does its line. */
     const Event_History* row = &r.state->event_history_s[0].Event_History_Items[0];
     rc |= expect_has(tag, row->event_string, line, 1);
-    static const char* const k_absent[] = {"Analog", "AFS", "ite", "ITE", "LCN", "LID"};
+    static const char* const k_absent[] = {"Analog", "AFS", "ite", "ITE", "LCN", "LID", "All", "Group 0"};
     for (size_t i = 0; i < sizeof k_absent / sizeof k_absent[0]; i++) {
         rc |= expect_has(tag, row->event_string, k_absent[i], 0);
         rc |= expect_has(tag, row->sysid_string, k_absent[i], 0);
@@ -1049,18 +1145,21 @@ provoice_identity_case(const char* type, const char* ids, int ea_mode, dsd_call_
 
 static int
 test_provoice_identity(void) {
-    const unsigned group = EDACS_IS_VOICE | EDACS_IS_DIGITAL | EDACS_IS_GROUP;
-    const unsigned individual = EDACS_IS_VOICE | EDACS_IS_DIGITAL | EDACS_IS_INDIVIDUAL;
+    const unsigned options = EDACS_IS_VOICE | EDACS_IS_DIGITAL;
     int rc = 0;
     /* No addressing set, standard, extended: the line is the same. */
     for (int ea_mode = -1; ea_mode <= 1; ea_mode++) {
-        rc |= provoice_identity_case("GROUP", K_PV_TO, ea_mode, DSD_CALL_KIND_GROUP_VOICE, 1234U, 5678U, group,
+        rc |= provoice_identity_case("GROUP", K_PV_TO, ea_mode, DSD_CALL_KIND_GROUP_VOICE, 1234U, 5678U, options,
                                      "TGT: 0001234; SRC: 0005678; Digital Group Voice Call;");
-        rc |= provoice_identity_case("INDIVIDUAL", K_PV_TO, ea_mode, DSD_CALL_KIND_PRIVATE_VOICE, 1234U, 5678U,
-                                     individual, "TGT: 0001234; SRC: 0005678; Digital I Voice Call;");
-        /* SDRTrunk leaves out an ID it has not heard, and "0", the system all-call. */
-        rc |= provoice_identity_case("GROUP", "", ea_mode, DSD_CALL_KIND_GROUP_VOICE, 0U, 0U, group,
-                                     "TGT: 0000000; SRC: 0000000; Digital Group Voice Call;");
+        rc |= provoice_identity_case("INDIVIDUAL", K_PV_TO, ea_mode, DSD_CALL_KIND_PRIVATE_VOICE, 1234U, 5678U, options,
+                                     "TGT: 0001234; SRC: 0005678; Digital I Voice Call;");
+        /* SDRTrunk leaves out an ID it has not heard, and "0", the system all-call: the file does not say which. */
+        rc |= provoice_identity_case("GROUP", "", ea_mode, DSD_CALL_KIND_GROUP_VOICE, 0U, 0U, options,
+                                     "TGT: __UNK; SRC: __UNK; Digital Group Voice Call;");
+        rc |= provoice_identity_case("GROUP", "\"from\":\"5678\",", ea_mode, DSD_CALL_KIND_GROUP_VOICE, 0U, 5678U,
+                                     options, "TGT: __UNK; SRC: 0005678; Digital Group Voice Call;");
+        rc |= provoice_identity_case("INDIVIDUAL", "\"to\":\"1234\",", ea_mode, DSD_CALL_KIND_PRIVATE_VOICE, 1234U, 0U,
+                                     options, "TGT: 0001234; SRC: __UNK; Digital I Voice Call;");
     }
     return rc;
 }
@@ -1226,6 +1325,102 @@ test_ysf_row_is_kept(void) {
     return rc;
 }
 
+/* --- During playback --- */
+
+/* Each frame of an export takes its 20 ms of a real-time output and a step of the playlist (commands, status), whether
+   it is heard, muted, of an encrypted call or lost; and what the frontends are shown meanwhile is the file's call, from
+   its first frame that is not lost. */
+static int
+test_frames_take_their_time(void) {
+    static const struct {
+        const char* label;
+        const char* json;
+        int frames;
+        int first; /* the frame the first publication goes out with */
+        int enc;
+        int nameless;
+        uint32_t target; /* the row's */
+        const char* line;
+    } k_cases[] = {
+        {"clear ProVoice", K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_CLEAR "]}", 4, 1, 0, 0, 1234U,
+         "TGT: 0001234; SRC: 0005678; Digital Group Voice Call;"},
+        {"a muted message, then a clear one", K_PV_HEAD("GROUP", K_PV_TO, "false") K_PV_FLAGGED "," K_PV_CLEAR "]}", 8,
+         1, 0, 0, 1234U, "TGT: 0001234; SRC: 0005678; Digital Group Voice Call;"},
+        {"encrypted ProVoice", K_PV_HEAD("INDIVIDUAL", K_PV_TO, "true") K_PV_CLEAR "]}", 4, 1, 1, 0, 1234U,
+         "TGT: 0001234; SRC: 0005678; Digital I Voice Call; ENC;"},
+        {"ProVoice with frames lost",
+         K_PV_HEAD("GROUP", K_PV_TO, "false")
+             K_HEX(K_PV_SHORT) "," K_HEX(K_VD_FRAME) "," K_PV "," K_HEX(K_PV_SHORT) "," K_PV "," K_HEX(K_PV_SHORT) "]}",
+         6, 3, 0, 0, 1234U, "TGT: 0001234; SRC: 0005678; Digital Group Voice Call;"},
+        {"encrypted ProVoice with frames lost",
+         K_PV_HEAD("GROUP", K_PV_TO, "true") K_HEX(K_PV_SHORT) "," K_PV "," K_HEX(K_PV_SHORT) "]}", 3, 2, 1, 0, 1234U,
+         "ENC;"},
+        {"ProVoice that names no one", K_PV_HEAD("GROUP", "", "false") K_PV_CLEAR "]}", 4, 1, 0, 1, 0U,
+         "TGT: __UNK; SRC: __UNK;"},
+        {"YSF at both rates with a frame lost",
+         K_YSF_HEAD("AMBE+2 HALF RATE", "\"from\":\"N0CALL\",") K_VD "," K_HEX("87D0") "," K_VW "]}", 3, 1, 0, 0, 0U,
+         "SRC: N0CALL"},
+        {"YSF that names no one", K_YSF_HEAD("AMBE+2 HALF RATE", "") K_HEX("87D0") "," K_VD "," K_VD "," K_VD "]}", 4,
+         2, 0, 1, 0U, "YSF"},
+        {"encrypted YSF",
+         "{\"protocol\":\"YSF\",\"version\":2,\"from\":\"N0CALL\",\"encrypted\":true,\"frames\":[" K_VD "," K_VD "]}",
+         2, 1, 1, 0, 0U, "ENC;"},
+        {"encrypted YSF that names no one",
+         "{\"protocol\":\"YSF\",\"version\":2,\"encrypted\":true,\"frames\":[" K_VD "," K_VD "]}", 2, 1, 1, 1, 0U,
+         "ENC;"},
+    };
+
+    int rc = 0;
+    for (size_t c = 0; c < sizeof k_cases / sizeof k_cases[0]; c++) {
+        const char* tag = k_cases[c].label;
+        play_rig r;
+        rig_open(&r);
+        watch_start(&r);
+        rig_play(&r, k_cases[c].json);
+        watch_end();
+        rc |= expect_int(tag, r.result.outcome, DSD_MBE_FILE_PLAYED);
+        rc |= expect_int(tag, g_steps, k_cases[c].frames);
+        rc |= expect_int(tag, g_sleeps, k_cases[c].frames);
+        rc |= expect_int(tag, (long long)(g_ns / 1000000U), k_cases[c].frames * 20LL);
+        rc |= expect_int(tag, g_seen_n >= 2, 1); /* the first frame's and the file's end */
+        rc |= expect_int(tag, g_seen[0].steps, k_cases[c].first);
+        for (int i = 0; i < g_seen_n; i++) {
+            rc |= expect_int(tag, g_seen[i].line.state, DSD_APP_CALL_LINE_ACTIVE);
+            rc |= expect_int(tag, g_seen[i].line.enc, k_cases[c].enc);
+            rc |= expect_int(tag, g_seen[i].line.identityless, k_cases[c].nameless);
+            rc |= expect_int(tag, g_seen[i].line.alg_known | g_seen[i].line.kid_known, 0);
+            rc |= expect_int(tag, (long long)g_seen[i].line.tg_id, k_cases[c].target);
+        }
+        /* The row is staged before the first frame: whole at the first step, a lost frame's included. */
+        rc |= expect_int(tag, g_at_step1.row_target, k_cases[c].target);
+        rc |= expect_int(tag, g_at_step1.row_source, k_cases[c].target != 0U ? 5678 : 0);
+        rc |= expect_int(tag, g_at_step1.row_enc, k_cases[c].enc);
+        rc |= expect_has(tag, g_at_step1.row_line, k_cases[c].line, 1);
+        rc |= expect_int(tag, (long long)rows_after_end(&r), 1);
+        rig_close(&r);
+    }
+    return rc;
+}
+
+/* A Stop while the frames ahead of the first voice are lost: the call nothing played of was never shown, and an
+   anonymous one leaves no row. */
+static int
+test_stop_before_the_voice(void) {
+    play_rig r;
+    rig_open(&r);
+    watch_start(&r);
+    g_stop_at = 2;
+    rig_play(&r, K_YSF_HEAD("AMBE+2 HALF RATE", "") K_HEX("87D0") "," K_HEX("87D0") "," K_VD "]}");
+    watch_end();
+    dsd_exitflag_store(0);
+    int rc = expect_int("stopped before the voice", r.result.outcome, DSD_MBE_FILE_STOPPED);
+    rc |= expect_int("stopped before the voice: two steps", g_steps, 2);
+    rc |= expect_int("stopped before the voice: nothing shown", g_seen_n, 0);
+    rc |= expect_int("stopped before the voice: no row", (long long)rows_after_end(&r), 0);
+    rig_close(&r);
+    return rc;
+}
+
 /* Playback captures YSF frames without a FICH; the live capture still waits for a verified one, during and after. */
 static int
 test_live_fich_gate_stays(void) {
@@ -1363,14 +1558,17 @@ test_refused_files_change_nothing(void) {
             g_stop_calls = 0U;
             dsd_sdrtrunk_test_set_check_hook(stop_hook);
         }
+        watch_start(&r);
         rig_play(&r, k_cases[c].json);
+        watch_end();
         dsd_sdrtrunk_test_set_check_hook(NULL);
         dsd_exitflag_store(0);
         rc |= expect_int(tag, r.result.outcome, k_cases[c].outcome);
         rc |= expect_int(tag, (long long)r.result.frames_played, 0);
         rc |= expect_int(tag, k_cases[c].stop ? g_stop_calls > 0U : 1, 1);
         rc |= k_cases[c].stop ? expect_str(tag, g_last_log, "") : expect_has(tag, g_last_log, k_cases[c].said, 1);
-        rc |= expect_int(tag, g_ready_calls, 0); /* no output was asked to open */
+        rc |= expect_int(tag, g_ready_calls, 0);                 /* no output was asked to open */
+        rc |= expect_int(tag, g_seen_n + g_steps + g_sleeps, 0); /* and no frontend heard of it, nor did it take time */
         capture_total total;
         read_captures(r.dir, &total);
         rc |= expect_int(tag, total.files, 0);
@@ -1468,6 +1666,8 @@ main(void) {
     rc |= test_encryption_shown();
     rc |= test_ysf_identity();
     rc |= test_ysf_row_is_kept();
+    rc |= test_frames_take_their_time();
+    rc |= test_stop_before_the_voice();
     rc |= test_live_fich_gate_stays();
     rc |= test_provoice_capture_is_marked();
     rc |= test_refused_files_change_nothing();

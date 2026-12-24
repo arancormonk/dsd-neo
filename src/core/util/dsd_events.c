@@ -60,6 +60,7 @@
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_ext.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "dsd-neo/core/sync_patterns.h"
 #include "dsd-neo/runtime/call_alert.h"
 #include "dsd_event_staging.h"
 
@@ -2560,12 +2561,35 @@ watchdog_event_edacs_lid_label(uint32_t lid, char* out, size_t out_size) {
     }
 }
 
+// The options the row's text names. A played file's call has no grant to state its type: its kind, the file's
+// "call_type", says group or individual.
+static uint16_t
+watchdog_event_edacs_options(const watchdog_event_current_ctx* ctx) {
+    if ((ctx->env.replay & DSD_CALL_REPLAY_PLAYED) == 0U) {
+        return ctx->svc_opts;
+    }
+    const uint16_t type = ctx->kind == DSD_CALL_KIND_GROUP_VOICE     ? EDACS_IS_GROUP
+                          : ctx->kind == DSD_CALL_KIND_PRIVATE_VOICE ? EDACS_IS_INDIVIDUAL
+                                                                     : 0U;
+    return (uint16_t)(ctx->svc_opts | type);
+}
+
+// An ID of a played file's call, or "__UNK" for one the file leaves out: never group 0, which it does not say.
+static void
+watchdog_event_edacs_played_id(uint32_t id, char* out, size_t out_size) {
+    if (id != 0U) {
+        DSD_SNPRINTF(out, out_size, "%07u", id);
+    } else {
+        DSD_SNPRINTF(out, out_size, "__UNK");
+    }
+}
+
 // Run after watchdog_event_current_load_system(): the string names the site that loaded. A played file names no site
 // and no addressing mode, so its row has neither, and keeps its IDs as the numbers the file gave.
 static void
 watchdog_event_current_apply_edacs(const dsd_state* state, watchdog_event_current_ctx* ctx) {
     char sup_str[200];
-    watchdog_event_build_edacs_sup_str(ctx->svc_opts, 1, sup_str, sizeof(sup_str));
+    watchdog_event_build_edacs_sup_str(watchdog_event_edacs_options(ctx), 1, sup_str, sizeof(sup_str));
     if ((ctx->env.replay & DSD_CALL_REPLAY_PLAYED) != 0U) {
         DSD_SNPRINTF(ctx->sysid_string, sizeof(ctx->sysid_string), "EDACS%s", sup_str);
         return;
@@ -3037,11 +3061,15 @@ watchdog_event_current_build_event_edacs(const watchdog_event_current_ctx* ctx, 
                                          const char* timestr, const char* sys_string, char* event_string,
                                          size_t event_size) {
     char sup_str[200];
-    watchdog_event_build_edacs_sup_str(ctx->svc_opts, 0, sup_str, sizeof(sup_str));
+    watchdog_event_build_edacs_sup_str(watchdog_event_edacs_options(ctx), 0, sup_str, sizeof(sup_str));
     if ((ctx->env.replay & DSD_CALL_REPLAY_PLAYED) != 0U) {
         /* A played file's call: no channel, site or AFS to name (watchdog_event_current_apply_edacs()). */
-        DSD_SNPRINTF(event_string, event_size, "%s %s %s TGT: %07u; SRC: %07u; %s; %s", datestr, timestr, sys_string,
-                     (unsigned)ctx->target_id, (unsigned)ctx->source_id, sup_str, ctx->enc ? "ENC; " : "");
+        char target_str[16];
+        char source_str[16];
+        watchdog_event_edacs_played_id(ctx->target_id, target_str, sizeof target_str);
+        watchdog_event_edacs_played_id(ctx->source_id, source_str, sizeof source_str);
+        DSD_SNPRINTF(event_string, event_size, "%s %s %s TGT: %s; SRC: %s; %s; %s", datestr, timestr, sys_string,
+                     target_str, source_str, sup_str, ctx->enc ? "ENC; " : "");
         return;
     }
 

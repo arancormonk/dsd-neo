@@ -4145,8 +4145,10 @@ sdrtrunk_json_kid_evidence(const dsd_state* state, const sdrtrunk_json_context* 
 
 /* A ProVoice or YSF call published: from the record's own members alone, with no algorithm, key ID or vector, since the
    file names none that means anything to a key.
-   ProVoice: numeric IDs, and the service options of a digital voice call, group or individual, without which its row
-   would say "Analog". The file names no site, channel or addressing mode (DSD_CALL_REPLAY_PLAYED).
+   ProVoice: numeric IDs, and the service options of a digital voice call, without which its row would say "Analog".
+   Group or individual is the call's kind alone: as an option it would state the target in full, as a grant does, so
+   that a "to" the file leaves out would be group 0 (dsd_call_edacs_options_name_target()), and one read after
+   "call_type" another call's. The file names no site, channel or addressing mode (DSD_CALL_REPLAY_PLAYED).
    YSF: "from" and "to" as text, of no kind but voice, and never the fallback talkgroup: a played call has no terminator
    of its own. Once a voice frame of it played, its row is kept, whoever it names (DSD_CALL_REPLAY_VOICE). */
 static void
@@ -4170,11 +4172,6 @@ sdrtrunk_json_publish_unkeyed(dsd_state* state, sdrtrunk_json_context* ctx) {
         observation.identity_unread = ctx->id_unread;
         observation.has_service_metadata = 1U;
         observation.service_options = EDACS_IS_VOICE | EDACS_IS_DIGITAL;
-        if (ctx->kind == DSD_CALL_KIND_GROUP_VOICE) {
-            observation.service_options |= EDACS_IS_GROUP;
-        } else if (ctx->kind == DSD_CALL_KIND_PRIVATE_VOICE) {
-            observation.service_options |= EDACS_IS_INDIVIDUAL;
-        }
     }
     if (dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_CONTINUE) > 0) {
         sdrtrunk_json_call_opened(state, ctx);
@@ -5200,7 +5197,8 @@ sdrtrunk_json_frame_played(dsd_opts* opts, dsd_state* state, dsd_mbe_playlist* l
     dsd_mbe_playlist_frame_played(list, opts, state);
 }
 
-/* One member the walk read (@p m) taken, and what follows it: the row staged as the frames begin, and a frame played. */
+/* One member the walk read (@p m) taken, and what follows it: the row staged as the frames begin, and a frame played,
+   or a ProVoice or YSF one lost. */
 static void
 sdrtrunk_json_walk_member(dsd_opts* opts, dsd_state* state, sdrtrunk_json_context* ctx, const sdrtrunk_json_member* m,
                           int shape, dsd_mbe_playlist* list) {
@@ -5216,6 +5214,8 @@ sdrtrunk_json_walk_member(dsd_opts* opts, dsd_state* state, sdrtrunk_json_contex
     }
     if (ctx->frames_played != frames_before) {
         sdrtrunk_json_frame_played(opts, state, list);
+    } else if (m->kind == SDRTRUNK_MEMBER_HEX && sdrtrunk_json_unkeyed(ctx)) {
+        dsd_mbe_playlist_frame_lost(list, opts, state);
     }
 }
 

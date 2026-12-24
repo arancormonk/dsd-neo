@@ -199,6 +199,13 @@ void dsd_mbe_playlist_begin_file(dsd_mbe_playlist* list);
  */
 void dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state);
 
+/**
+ * One frame of the committed file was lost: it takes its time and the commands as an unheard one does, and publishes
+ * when due once a frame of the file has. Before that it shows nothing, since the call may yet be stopped with nothing
+ * played.
+ */
+void dsd_mbe_playlist_frame_lost(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state);
+
 /** The committed file ended, its last members read and its row synced: published whatever the interval. For a raw file
  *  or one in SDRTrunk's shape, whose one call is then the one that played. */
 void dsd_mbe_playlist_end_file(dsd_mbe_playlist* list, const dsd_opts* opts, dsd_state* state);

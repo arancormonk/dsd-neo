@@ -10871,6 +10871,8 @@ if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
         dsd-neo_test_core_sdrtrunk_provoice_ysf
         PRIVATE
             "-Wl,--start-group"
+            dsd-neo_app_control
+            dsd-neo_engine
             ${_DSD_RUNTIME_CLI_PARSE_LIBS}
             "-Wl,--end-group"
             ${LIBS}
@@ -10881,6 +10883,8 @@ else()
     target_link_libraries(
         dsd-neo_test_core_sdrtrunk_provoice_ysf
         PRIVATE
+            dsd-neo_app_control
+            dsd-neo_engine
             ${_DSD_RUNTIME_CLI_PARSE_LIBS}
             ${LIBS}
             dsd-neo_fec
