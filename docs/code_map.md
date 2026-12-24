@@ -16348,10 +16348,12 @@ control within the CC grace walks its channel map with the ordinary hunts.
   where a bound or its slot is in doubt nothing restarts. Decided limits, each going on from the transmission before:
   two transmissions of one protocol and codec with every bound between them lost; two NXDN ones whose end was lost,
   whatever header followed; one behind another protocol's voice on the other slot; two in DMR's two-slot decoder whose
-  only bound was heard outside the BS loop or while its slot was in doubt; all in DMR's single-slot reader (`-fr`,
-  `-nm`, MS and direct mode), where a header or terminator may be the other slot's, but for the carrier that drops
-  behind a simplex one; ProVoice ones off a trunked system, whose end sequence is not acted on; and all of X2-TDMA's,
-  whose bursts name their slot in one unchecked bit. Tests: `CORE_SPEECH_RESTART`, `YSF_MBE_CAPTURE`
+  only bound was heard outside the BS loop or while its slot was in doubt; all in DMR's single-slot reader (`-fr` and
+  `-nm` without trunking, MS and direct mode), where a header or terminator may be the other slot's, but for the carrier
+  that drops behind a simplex one; ProVoice ones off a trunked system, whose end sequence is not acted on; and all of
+  X2-TDMA's, whose bursts name their slot in one unchecked bit. Two rare errors still restart it inside a transmission:
+  an NXDN SACCH message miscorrected into a release under its 6-bit CRCs, which ends the call too, and a DMR data burst
+  whose front an input gap took from the other slot's voice. Tests: `CORE_SPEECH_RESTART`, `YSF_MBE_CAPTURE`
   `test_process_ysf_transmission_starts_a_fresh_speech_decoder`, `DMR_DATA_SYNC`, `NXDN_FRAME_ROUTING`,
   `NXDN_DEPERM_PRIMITIVES`, `NXDN_ELEMENT_BOUNDS`, `DPMR_SYNC_DISPATCH`, `DSTAR_PROCESS`, `EDACS_SYNC_DISPATCH`,
   `EDACS_GRANT_TUNE_MATRIX`, `ENGINE_NO_CARRIER_RESET`.
