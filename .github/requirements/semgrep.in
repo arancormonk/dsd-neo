@@ -9,6 +9,6 @@ opentelemetry-sdk==1.45.2
 opentelemetry-exporter-otlp-proto-http==1.45.2
 opentelemetry-instrumentation-requests==0.66b2
 opentelemetry-instrumentation-threading==0.66b2
-# GHSA-53pm-wgxf-c6qf: override Semgrep's wcmatch~=8.3 pin, which holds wcmatch
-# below the fixed 11.2.
-wcmatch==12.0.3
+# GHSA-53pm-wgxf-c6qf, GHSA-5fhc-4v76-7q52: override Semgrep's wcmatch~=8.3 pin,
+# which holds wcmatch below the fixed 13.0.
+wcmatch==13.0.2

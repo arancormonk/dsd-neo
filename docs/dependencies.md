@@ -162,9 +162,10 @@ Semgrep 1.185.0 pins three vulnerable dependency ranges:
   the fix for [GHSA-xcq7-p3pf-p88h](https://github.com/advisories/GHSA-xcq7-p3pf-p88h).
   The Semgrep requirements override the OpenTelemetry packages Semgrep names
   with 1.45.2 and 0.66b2, so the family stays in step.
-- `wcmatch~=8.3`, which holds `wcmatch` below the fix for
-  [GHSA-53pm-wgxf-c6qf](https://github.com/advisories/GHSA-53pm-wgxf-c6qf) (11.2).
-  The Semgrep requirements override it with `wcmatch==12.0.3`.
+- `wcmatch~=8.3`, which holds `wcmatch` below the fixes for
+  [GHSA-53pm-wgxf-c6qf](https://github.com/advisories/GHSA-53pm-wgxf-c6qf) (11.2)
+  and [GHSA-5fhc-4v76-7q52](https://github.com/advisories/GHSA-5fhc-4v76-7q52) (13.0).
+  The Semgrep requirements override it with `wcmatch==13.0.2`.
 
 Regenerate the complete hashed lockfile with the command in its header, including
 `--override .github/requirements/semgrep.in`. Install it with
