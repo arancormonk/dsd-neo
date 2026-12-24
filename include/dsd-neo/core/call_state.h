@@ -149,6 +149,17 @@ typedef struct {
     uint8_t withdrawn;
 } dsd_call_source_home;
 
+/** What a call played from a file says of itself (dsd_call_observation::replay), as bits. */
+enum {
+    /** Read from a recording that names no site, channel or EDACS addressing mode: its history row shows none, rather
+     *  than the zeros, or the AFS split, those would render as. */
+    DSD_CALL_REPLAY_PLAYED = 1,
+    /** A voice frame of it has played, muted or not: only then is a call that names no party kept in the history and
+     *  shown. A live call must earn that by a positive end, since a stray sync opens one too; a file's frames passed
+     *  their check when recorded. */
+    DSD_CALL_REPLAY_VOICE = 2,
+};
+
 typedef struct {
     int protocol; /**< DSD_SYNC_* value; use DSD_SYNC_NONE when unobserved. */
     uint8_t slot;
@@ -184,6 +195,8 @@ typedef struct {
      * (dsd_call_snapshot::source_absent).
      */
     uint8_t source_absent;
+    /** DSD_CALL_REPLAY_* bits: sticky for the epoch (dsd_call_snapshot::replay). 0, a live call's, says nothing. */
+    uint8_t replay;
     /**
      * dsd_analog_mode (<dsd-neo/core/analog_mode.h>) of an analog (DSD_SYNC_ANALOG) call; 0 (unknown) otherwise.
      * Taken by the observation that begins an epoch; a later observation never changes it.
@@ -490,6 +503,8 @@ typedef struct {
      * call and a telephone call to the same address never merge. Nothing else reads it: the source stays unknown.
      */
     uint8_t source_absent;
+    /** DSD_CALL_REPLAY_* bits this call's observations gave (dsd_call_observation::replay); 0 for a live call. */
+    uint8_t replay;
     /**
      * 1 once this call's transmission showed two radios under one call (a P25 Phase 1 link control naming another
      * radio than its talker), or once its source is a home unit ID (filled from a Source ID Extension, or a $4A
@@ -724,6 +739,28 @@ dsd_call_snapshot_target_is_known(const dsd_call_snapshot* call) {
                    && dsd_call_edacs_options_name_target(call->protocol, call->service_options)));
 }
 
+/**
+ * Whether @p call is played from a file that names no target the policy could judge (DSD_CALL_REPLAY_PLAYED). Unlike a
+ * live call's, it will not decode later, and it is not group 0: the file does not say so. The gates judge such a group
+ * call as one to a talkgroup no row lists (dsd_tg_policy_evaluate_unlisted_group_call()).
+ */
+static inline int
+dsd_call_snapshot_played_target_left_out(const dsd_call_snapshot* call) {
+    return call != NULL && (call->replay & DSD_CALL_REPLAY_PLAYED) != 0U && !dsd_call_snapshot_target_is_known(call);
+}
+
+/**
+ * What a played call that names no target is called, in the live view and in the history: "Private call", or by its
+ * protocol, "YSF call" or "ProVoice call", the two a reader marks (dsd_call_observation::replay).
+ */
+static inline const char*
+dsd_call_played_fallback_name(int protocol, int private_call) {
+    if (private_call) {
+        return "Private call";
+    }
+    return DSD_SYNC_IS_YSF(protocol) ? "YSF call" : "ProVoice call";
+}
+
 typedef struct {
     uint64_t revision;
     dsd_call_snapshot slots[DSD_CALL_STATE_SLOT_COUNT];
@@ -777,6 +814,8 @@ typedef struct {
      * UNVERIFIED_TERMINATOR). Zero while the call is active, after a bare sync loss, and after
      * an engine retune or teardown -- those end EXPLICIT, which says nothing about the air. */
     uint8_t ended_positively;
+    /* The epoch's DSD_CALL_REPLAY_* bits (dsd_call_snapshot::replay), 0 for a live call. */
+    uint8_t replay;
 } dsd_call_event_render_env;
 
 /** Event bookkeeping paired with one canonical call slot. */

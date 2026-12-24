@@ -36,6 +36,7 @@
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/dmr_t3_view.h>
 #include <dsd-neo/app_control/frontend.h>
+#include <dsd-neo/app_control/input_level_view.h>
 #include <dsd-neo/app_control/rtl_gain_view.h>
 #include <dsd-neo/app_control/rx_tone_view.h>
 #include <dsd-neo/app_control/scan_list_view.h>
@@ -57,6 +58,7 @@ extern "C" {
 #include <dsd-neo/core/state.h>
 }
 #include <dsd-neo/core/state_ext.h>
+#include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/core/tetra_publication.h>
@@ -3942,6 +3944,64 @@ test_block_label_edacs_all_call() {
     }
 }
 
+/* A played ProVoice or YSF call whose file names no target is labelled as the gates judge it: as one to a talkgroup no
+ * row lists, not to group 0. A YSF call is of no kind but voice. A live call with no target yet is labelled by its radio
+ * alone, and a live YSF call not at all. */
+void
+test_block_label_played_call_with_no_target() {
+    struct Case {
+        const char* what;
+        const char* row; // the 0 row's mode, or none
+        int allow_list;
+        uint8_t replay;
+        const char* label;
+        int protocol;
+        dsd_call_kind kind;
+    };
+
+    const Case cases[] = {
+        {"a blocking row for 0 is not a played call's", "B", 0, DSD_CALL_REPLAY_PLAYED, "", DSD_SYNC_PROVOICE_POS,
+         DSD_CALL_KIND_GROUP_VOICE},
+        {"an allow list that lists 0 refuses it", "A", 1, DSD_CALL_REPLAY_PLAYED, "allow list", DSD_SYNC_PROVOICE_POS,
+         DSD_CALL_KIND_GROUP_VOICE},
+        {"a live call with no target is not labelled", "B", 1, 0U, "", DSD_SYNC_PROVOICE_POS,
+         DSD_CALL_KIND_GROUP_VOICE},
+        {"a blocking row for 0 is not a played YSF call's", "B", 0, DSD_CALL_REPLAY_PLAYED, "", DSD_SYNC_YSF_POS,
+         DSD_CALL_KIND_VOICE},
+        {"an allow list that lists 0 refuses a played YSF call", "A", 1, DSD_CALL_REPLAY_PLAYED, "allow list",
+         DSD_SYNC_YSF_POS, DSD_CALL_KIND_VOICE},
+        {"a live YSF call is not labelled", "A", 1, 0U, "", DSD_SYNC_YSF_POS, DSD_CALL_KIND_VOICE},
+    };
+    for (const Case& c : cases) {
+        const auto state_storage = std::make_unique<dsd_state>();
+        const auto opts_storage = std::make_unique<dsd_opts>();
+        dsd_state& state = *state_storage;
+        dsd_opts& opts = *opts_storage;
+        opts.trunk_tune_group_calls = 1;
+        opts.trunk_use_allow_list = c.allow_list;
+        expect("row 0 installed", dsd_tg_policy_set_mode(&state, 0U, 0U, c.row) == 0);
+        dsd_call_observation observation = {};
+        observation.protocol = c.protocol;
+        observation.kind = c.kind;
+        observation.ota_source_id = 1234U;
+        observation.service_options = EDACS_IS_VOICE | EDACS_IS_DIGITAL;
+        observation.has_service_metadata = 1U;
+        observation.replay = c.replay;
+        observation.observed_m = 4.0;
+        dsd_call_state_observe(&state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+        dsd_qt::MetricsModel model;
+        model.refresh(&opts, &state);
+        const auto slots = model.decryptionSlots();
+        const QString label =
+            slots.isEmpty() ? QStringLiteral("none") : slots[0].toMap().value("blockReason").toString();
+        expect(c.what,
+               c.label[0] == '\0'
+                   ? label.isEmpty()
+                   : label == QString::fromUtf8(dsd_tg_policy_block_reason_label(DSD_TG_POLICY_BLOCK_ALLOWLIST)));
+        dsd_state_ext_free_all(&state);
+    }
+}
+
 /* A call with no policy target yet is judged on its over-the-air one, as the audio gate judges it: a list that names it
    gives no label, one that does not gives one. */
 static void
@@ -4686,6 +4746,7 @@ main(int argc, char** argv) {
     test_decryption_reevaluation();
     test_block_label_radio_blocked();
     test_block_label_edacs_all_call();
+    test_block_label_played_call_with_no_target();
     test_block_label_ota_only_target();
     test_block_label_checked_zero_source();
     test_block_label_patched_call();

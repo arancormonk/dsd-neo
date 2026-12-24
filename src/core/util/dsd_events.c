@@ -60,6 +60,7 @@
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_ext.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "dsd-neo/core/sync_patterns.h"
 #include "dsd-neo/runtime/call_alert.h"
 #include "dsd_event_staging.h"
 
@@ -137,6 +138,7 @@ init_event_history(Event_History_I* event_struct, uint8_t start, uint8_t stop) {
         event_struct->Event_History_Items[i].stream_blocked = 0U;
         event_struct->Event_History_Items[i].fallback_blocked = 0U;
         event_struct->Event_History_Items[i].source_zero_checked = 0U;
+        event_struct->Event_History_Items[i].replay = 0U;
         event_struct->Event_History_Items[i].operator_tuned = 0;
         event_struct->Event_History_Items[i].scan_member = 0;
         event_struct->Event_History_Items[i].tuning_moved = 0U;
@@ -236,6 +238,7 @@ event_history_copy_row(Event_History* dst, const Event_History* src) {
     dst->stream_blocked = src->stream_blocked;
     dst->fallback_blocked = src->fallback_blocked;
     dst->source_zero_checked = src->source_zero_checked;
+    dst->replay = src->replay;
     watchdog_event_copy_tuner_stamps(dst, src);
     watchdog_event_copy_proof(dst, src);
     dst->channel = src->channel;
@@ -765,6 +768,11 @@ watchdog_event_voice_row_is_identityless(const Event_History* item) {
     if (item == NULL || item->category != DSD_EVENT_CATEGORY_VOICE) {
         return 0;
     }
+    // A played ProVoice or YSF call that names no one is kept by its reader's word alone that a frame of it played
+    // (watchdog_event_staged_epoch_vouches()), whatever its protocol does on air or its file says of encryption.
+    if (item->replay != 0U) {
+        return !watchdog_event_row_names_call(item);
+    }
     // Protocols whose voice traffic never carries identity keep their all-zero rows; the
     // capability list lives in the canonical layer beside the identity notion it qualifies.
     if (dsd_call_state_protocol_voice_is_anonymous(item->systype)) {
@@ -778,14 +786,16 @@ watchdog_event_voice_row_is_identityless(const Event_History* item) {
 
 // The staged epoch's render-time verdicts vouch for a row the field checks above cannot: it
 // named a call in ways the row strings never carry (route text), or it was a real transmission
-// on the air even though nothing named it -- decoded voice media ran and a terminator ended it.
+// on the air even though nothing named it -- decoded voice media ran and a terminator ended it --
+// or a played file's reader vouches for its voice (DSD_CALL_REPLAY_VOICE), a file having no end to show.
 // The media-plus-terminator arm is what keeps audible traffic on systems where link control
 // rarely verifies (a RAS DMR kerchunk whose embedded LC never reassembled) from vanishing
 // without a row, a log line, or an end alert, while a stray-sync noise epoch -- media but no
 // terminator, ended by sync loss or by the engine retuning away -- still drops.
 static int
 watchdog_event_staged_epoch_vouches(const dsd_call_event_render_env* env) {
-    return env->named_call != 0U || (env->saw_media != 0U && env->ended_positively != 0U);
+    return env->named_call != 0U || (env->saw_media != 0U && env->ended_positively != 0U)
+           || (env->replay & DSD_CALL_REPLAY_VOICE) != 0U;
 }
 
 static int
@@ -1030,6 +1040,7 @@ watchdog_event_capture_render_env(const dsd_state* state, uint8_t slot, const ds
     // remember earlier renders itself; the end verdict only exists once the phase is ENDED, and
     // the epoch-boundary memset of the whole env resets all three.
     env->named_call = (uint8_t)(dsd_call_state_snapshot_has_identity(call) != 0);
+    env->replay = call != NULL ? call->replay : 0U;
     env->saw_media = (uint8_t)(env->saw_media != 0U || (call != NULL && call->media_active != 0U));
     // Only the terminator reasons are positive over-the-air evidence a transmission ended.
     // EXPLICIT is deliberately excluded: the engine ends epochs EXPLICIT on every retune and
@@ -2557,11 +2568,39 @@ watchdog_event_edacs_lid_label(uint32_t lid, char* out, size_t out_size) {
     }
 }
 
-// Run after watchdog_event_current_load_system(): the string names the site that loaded.
+// The options the row's text names. A played file's call has no grant to state its type: its kind, the file's
+// "call_type", says group or individual.
+static uint16_t
+watchdog_event_edacs_options(const watchdog_event_current_ctx* ctx) {
+    if ((ctx->env.replay & DSD_CALL_REPLAY_PLAYED) == 0U) {
+        return ctx->svc_opts;
+    }
+    const uint16_t type = ctx->kind == DSD_CALL_KIND_GROUP_VOICE     ? EDACS_IS_GROUP
+                          : ctx->kind == DSD_CALL_KIND_PRIVATE_VOICE ? EDACS_IS_INDIVIDUAL
+                                                                     : 0U;
+    return (uint16_t)(ctx->svc_opts | type);
+}
+
+// An ID of a played file's call, or "__UNK" for one the file leaves out: never group 0, which it does not say.
+static void
+watchdog_event_edacs_played_id(uint32_t id, char* out, size_t out_size) {
+    if (id != 0U) {
+        DSD_SNPRINTF(out, out_size, "%07u", id);
+    } else {
+        DSD_SNPRINTF(out, out_size, "__UNK");
+    }
+}
+
+// Run after watchdog_event_current_load_system(): the string names the site that loaded. A played file names no site
+// and no addressing mode, so its row has neither, and keeps its IDs as the numbers the file gave.
 static void
 watchdog_event_current_apply_edacs(const dsd_state* state, watchdog_event_current_ctx* ctx) {
     char sup_str[200];
-    watchdog_event_build_edacs_sup_str(ctx->svc_opts, 1, sup_str, sizeof(sup_str));
+    watchdog_event_build_edacs_sup_str(watchdog_event_edacs_options(ctx), 1, sup_str, sizeof(sup_str));
+    if ((ctx->env.replay & DSD_CALL_REPLAY_PLAYED) != 0U) {
+        DSD_SNPRINTF(ctx->sysid_string, sizeof(ctx->sysid_string), "EDACS%s", sup_str);
+        return;
+    }
 
     DSD_SNPRINTF(ctx->sysid_string, sizeof(ctx->sysid_string), "EDACS_SITE_%03u", (unsigned)ctx->sys_id1);
     watchdog_event_str_append(ctx->sysid_string, sizeof(ctx->sysid_string), sup_str);
@@ -2885,6 +2924,7 @@ watchdog_event_current_update_item(const dsd_opts* opts, dsd_state* state, uint8
     item->stream_blocked = ctx->stream_blocked;
     item->fallback_blocked = ctx->fallback_blocked;
     item->source_zero_checked = ctx->source_zero_checked;
+    item->replay = ctx->env.replay;
     item->channel = ctx->channel;
     item->call_channel_kind = ctx->channel_kind;
     item->analog_mode = ctx->analog_mode;
@@ -2935,6 +2975,10 @@ watchdog_event_current_build_event_text_ids(const watchdog_event_current_ctx* ct
                                             size_t event_size) {
     DSD_SNPRINTF(event_string, event_size, "%s %s %s TGT: %s SRC: %s ", datestr, timestr, sys_string, ctx->tgt_str,
                  ctx->src_str);
+    if (ctx->enc) {
+        /* Neither protocol has encryption on air: a played YSF file that says its call is, and is muted for it. */
+        watchdog_event_str_append(event_string, event_size, "ENC; ");
+    }
 }
 
 static void
@@ -3025,7 +3069,17 @@ watchdog_event_current_build_event_edacs(const watchdog_event_current_ctx* ctx, 
                                          const char* timestr, const char* sys_string, char* event_string,
                                          size_t event_size) {
     char sup_str[200];
-    watchdog_event_build_edacs_sup_str(ctx->svc_opts, 0, sup_str, sizeof(sup_str));
+    watchdog_event_build_edacs_sup_str(watchdog_event_edacs_options(ctx), 0, sup_str, sizeof(sup_str));
+    if ((ctx->env.replay & DSD_CALL_REPLAY_PLAYED) != 0U) {
+        /* A played file's call: no channel, site or AFS to name (watchdog_event_current_apply_edacs()). */
+        char target_str[16];
+        char source_str[16];
+        watchdog_event_edacs_played_id(ctx->target_id, target_str, sizeof target_str);
+        watchdog_event_edacs_played_id(ctx->source_id, source_str, sizeof source_str);
+        DSD_SNPRINTF(event_string, event_size, "%s %s %s TGT: %s; SRC: %s; %s; %s", datestr, timestr, sys_string,
+                     target_str, source_str, sup_str, ctx->enc ? "ENC; " : "");
+        return;
+    }
 
     /* The addressing mode the site parts were read under, else the decoder's (the record drops its parts when it
        changes). */

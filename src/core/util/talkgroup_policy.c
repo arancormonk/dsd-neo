@@ -1727,6 +1727,23 @@ tg_policy_lookup_group_in_ctx(const dsd_tg_policy_context* ctx, uint32_t tg, dsd
     return tg_policy_lookup_span_in_ctx(ctx, tg, out);
 }
 
+/* The row of a talkgroup no other row matches: the `*` pattern, the last one (as ties are decided). */
+static int
+tg_policy_lookup_unlisted_in_ctx(const dsd_tg_policy_context* ctx, dsd_tg_policy_lookup* out) {
+    if (!ctx || ctx->table.pattern_count == 0) {
+        return 0;
+    }
+    for (size_t i = ctx->table.count; i-- > 0U;) {
+        const tg_policy_row_key* k = &ctx->table.keys[i];
+        if (k->kind == DSD_TG_POLICY_ROW_PATTERN && !k->alias && strcmp(ctx->table.entries[i].pattern, "*") == 0) {
+            out->match = DSD_TG_POLICY_MATCH_PATTERN;
+            out->entry = ctx->table.entries[i];
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void
 tg_policy_refresh_active_priorities(dsd_tg_policy_context* ctx) {
     for (int slot = 0; slot < 2; ++slot) {
@@ -2188,9 +2205,9 @@ tg_policy_lookup_knows_talkgroup(const dsd_tg_policy_lookup* lookup) {
 }
 
 static void DSD_ATTR_USED
-tg_policy_group_apply_lookup(const dsd_opts* opts, const dsd_state* state, uint32_t tg, dsd_tg_policy_decision* out,
-                             int* mode_blocking, int* explicit_audio_block, int* explicit_record_block,
-                             int* explicit_stream_block) {
+tg_policy_group_apply_lookup(const dsd_opts* opts, const dsd_state* state, uint32_t tg, int unlisted,
+                             dsd_tg_policy_decision* out, int* mode_blocking, int* explicit_audio_block,
+                             int* explicit_record_block, int* explicit_stream_block) {
     dsd_tg_policy_lookup lookup;
     int local_mode_blocking = 0;
     int local_audio_block = 0;
@@ -2198,7 +2215,8 @@ tg_policy_group_apply_lookup(const dsd_opts* opts, const dsd_state* state, uint3
     int local_stream_block = 0;
 
     DSD_MEMSET(&lookup, 0, sizeof(lookup));
-    if (tg_policy_lookup_group_in_ctx(tg_policy_ctx_get_const(state), tg, &lookup)) {
+    const dsd_tg_policy_context* ctx = tg_policy_ctx_get_const(state);
+    if (unlisted ? tg_policy_lookup_unlisted_in_ctx(ctx, &lookup) : tg_policy_lookup_group_in_ctx(ctx, tg, &lookup)) {
         tg_policy_decision_apply_entry(out, &lookup.entry, lookup.match);
         local_mode_blocking = dsd_tg_policy_mode_blocks(lookup.entry.mode);
         local_audio_block = (!local_mode_blocking && lookup.entry.audio == 0u);
@@ -2351,10 +2369,11 @@ tg_policy_private_mode_is_blocking(int src_match, const dsd_tg_policy_entry* src
 }
 
 /* A group call's talkgroup part: @p tg judged by its row, its final blocks (encryption lockout, session avoid, call
- * skip) and the Hold. The caller adds the radio parts (tg_policy_apply_radio_parts()) last. */
+ * skip) and the Hold. With @p unlisted, and @p tg 0, it is a talkgroup no row lists; no avoid, skip or Hold is ever
+ * of 0. The caller adds the radio parts (tg_policy_apply_radio_parts()) last. */
 static void
-tg_policy_evaluate_group_target(const dsd_opts* opts, const dsd_state* state, uint32_t tg, uint32_t src, int encrypted,
-                                int data_call, dsd_tg_policy_decision* out) {
+tg_policy_evaluate_group_target(const dsd_opts* opts, const dsd_state* state, uint32_t tg, int unlisted, uint32_t src,
+                                int encrypted, int data_call, dsd_tg_policy_decision* out) {
     int mode_blocking = 0;
     int explicit_audio_block = 0;
     int explicit_record_block = 0;
@@ -2363,8 +2382,8 @@ tg_policy_evaluate_group_target(const dsd_opts* opts, const dsd_state* state, ui
 
     tg_policy_init_decision(out, tg, src, encrypted, data_call);
 
-    tg_policy_group_apply_lookup(opts, state, tg, out, &mode_blocking, &explicit_audio_block, &explicit_record_block,
-                                 &explicit_stream_block);
+    tg_policy_group_apply_lookup(opts, state, tg, unlisted, out, &mode_blocking, &explicit_audio_block,
+                                 &explicit_record_block, &explicit_stream_block);
     tg_policy_group_set_hold_state(state, tg, out, &hold_mismatch);
     tg_policy_apply_group_tune_blocks(opts, encrypted, data_call, out);
     tg_policy_apply_enc_lockout_block(opts, state, tg, 1, data_call, out);
@@ -2393,7 +2412,18 @@ dsd_tg_policy_evaluate_group_call(const dsd_opts* opts, const dsd_state* state, 
     if (!out) {
         return -1;
     }
-    tg_policy_evaluate_group_target(opts, state, tg, src, encrypted, data_call, out);
+    tg_policy_evaluate_group_target(opts, state, tg, 0, src, encrypted, data_call, out);
+    tg_policy_apply_radio_parts(state, src, src, out);
+    return 0;
+}
+
+int
+dsd_tg_policy_evaluate_unlisted_group_call(const dsd_opts* opts, const dsd_state* state, uint32_t src, int encrypted,
+                                           int data_call, dsd_tg_policy_decision* out) {
+    if (!out) {
+        return -1;
+    }
+    tg_policy_evaluate_group_target(opts, state, 0U, 1, src, encrypted, data_call, out);
     tg_policy_apply_radio_parts(state, src, src, out);
     return 0;
 }
@@ -2404,7 +2434,7 @@ dsd_tg_policy_evaluate_group_source_fallback(const dsd_opts* opts, const dsd_sta
     if (!out) {
         return -1;
     }
-    tg_policy_evaluate_group_target(opts, state, tg, src, encrypted, data_call, out);
+    tg_policy_evaluate_group_target(opts, state, tg, 0, src, encrypted, data_call, out);
     dsd_tg_policy_lookup radio;
     if (out->match == DSD_TG_POLICY_MATCH_NONE && src != 0U && src != tg
         && tg_policy_lookup_exact_in_ctx_kind(tg_policy_ctx_get_const(state), src, 0, NULL, &radio)) {

@@ -876,7 +876,8 @@ Important behavior:
   - Range rows are policy entries that match IDs within the configured range.
   - Pattern rows match the talkgroup IDs whose decimal digits fit the pattern. A talkgroup is decided by its exact
     row, else the narrowest range, else the most specific pattern, so `*` is a catch-all for every talkgroup no
-    other row matches.
+    other row matches. A played ProVoice or YSF recording that names no talkgroup is decided by `*` alone, not by a
+    row for `0`.
   - A talkgroup is labelled by the row that decides it: its exact row, else the narrowest range, else the most
     specific pattern, with that row's `name` and `mode` (`TName:`/`Mode:` in history, the terminal and the frontends).
     A deciding row with an empty `name` labels nothing; no wider row lends it a name. A private call's target is a

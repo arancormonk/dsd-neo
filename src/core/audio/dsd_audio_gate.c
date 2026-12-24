@@ -574,6 +574,9 @@ dsd_audio_group_gate_decide(const dsd_opts* opts, const dsd_state* state, const 
         return dsd_tg_policy_evaluate_private_call(opts, state, source_id, (uint32_t)call->ota_target_id, 0, 0,
                                                    decision);
     }
+    if (dsd_call_snapshot_played_target_left_out(call)) {
+        return dsd_tg_policy_evaluate_unlisted_group_call(opts, state, source_id, 0, 0, decision);
+    }
     if (judged && judged->decided && judged->target == policy_tg && judged->source == source_id && call
         && call->ota_target_id == ota_tg) {
         *decision = judged->decision;
@@ -691,6 +694,9 @@ dsd_audio_record_policy_decide(const dsd_opts* opts, const dsd_state* state, con
                                const dsd_audio_judged_call* judged, dsd_tg_policy_decision* decision) {
     if (call->kind == DSD_CALL_KIND_PRIVATE_VOICE) {
         return dsd_tg_policy_evaluate_private_call(opts, state, source_id, ota_target, 0, 0, decision);
+    }
+    if (dsd_call_snapshot_played_target_left_out(call)) {
+        return dsd_tg_policy_evaluate_unlisted_group_call(opts, state, source_id, 0, 0, decision);
     }
     if (judged && judged->decided && judged->target == policy_target && judged->source == source_id) {
         *decision = judged->decision;

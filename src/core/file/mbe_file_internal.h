@@ -132,6 +132,8 @@ typedef enum {
     DSD_SDRTRUNK_PROTO_P25P2,
     DSD_SDRTRUNK_PROTO_DMR,
     DSD_SDRTRUNK_PROTO_NXDN,
+    DSD_SDRTRUNK_PROTO_PROVOICE, /**< EDACS-PROVOICE-IMBE7100 */
+    DSD_SDRTRUNK_PROTO_YSF,
 } dsd_sdrtrunk_proto_id;
 
 /** How one file of a playlist ended. */
@@ -175,6 +177,7 @@ typedef struct {
     uint64_t published_ms;  /**< when the last publication went out, with @c published */
     uint64_t device_frames; /**< what the sound device had been given when the last frame had played */
     uint8_t published;      /**< the file playing has been published */
+    uint8_t played;         /**< a frame of the file has played, whether a frontend was there or not */
 } dsd_mbe_playlist;
 
 /** Starts @p list for a run, with nothing published. What an earlier session gave the sound device is no frame of it. */
@@ -196,6 +199,13 @@ void dsd_mbe_playlist_begin_file(dsd_mbe_playlist* list);
  * its own 20 ms. Nothing without a @p list (a reader called directly).
  */
 void dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state);
+
+/**
+ * One frame of the committed file was lost. Once a frame of the file has played it is what an unheard one is to
+ * dsd_mbe_playlist_frame_played(). Before that it only takes its time, ended by a Stop: the call may yet be stopped
+ * with nothing of it played and is not to be shown, and a command's handler publishes too, so the commands wait.
+ */
+void dsd_mbe_playlist_frame_lost(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state);
 
 /** The committed file ended, its last members read and its row synced: published whatever the interval. For a raw file
  *  or one in SDRTrunk's shape, whose one call is then the one that played. */

@@ -9,7 +9,6 @@
 #include <dsd-neo/app_control/p25_metrics.h>
 #include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/core/call_state.h>
-#include <dsd-neo/core/key_material.h>
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/received_identity.h>
 #include <stdint.h>
@@ -47,7 +46,6 @@
 #include <dsd-neo/app_control/site_identity_view.h>
 #include <dsd-neo/app_control/squelch_view.h>
 #include <dsd-neo/app_control/tetra_view.h>
-#include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/enc_lockout.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/p25_patch_policy.h>
@@ -905,7 +903,8 @@ struct DecryptionView {
         return call.policy_target_id != 0U ? call.policy_target_id : call.ota_target_id;
     }
 
-    // The policy's decision on a voice call whose target is known, as its protocol's gates judge it.
+    // The policy's decision on a voice call whose target is known, or left out of the file it plays from, as its
+    // protocol's gates judge it.
     dsd_tg_policy_decision
     blockPolicy() const {
         dsd_tg_policy_decision policy = {};
@@ -913,6 +912,9 @@ struct DecryptionView {
         if (call.kind == DSD_CALL_KIND_PRIVATE_VOICE) {
             dsd_tg_policy_evaluate_private_call(opts, state, static_cast<uint32_t>(call.ota_source_id),
                                                 static_cast<uint32_t>(effectiveTarget()), needs_key, 0, &policy);
+        } else if (dsd_call_snapshot_played_target_left_out(&call)) {
+            dsd_tg_policy_evaluate_unlisted_group_call(opts, state, static_cast<uint32_t>(call.ota_source_id),
+                                                       needs_key, 0, &policy);
         } else {
             const uint32_t target =
                 block_label_group_target(call, static_cast<uint32_t>(effectiveTarget()), opts, state);
@@ -937,11 +939,14 @@ struct DecryptionView {
 
     QString
     block() const {
-        if (call.kind != DSD_CALL_KIND_GROUP_VOICE && call.kind != DSD_CALL_KIND_PRIVATE_VOICE) {
+        // A played recording's missing target is no longer to be decoded, so its call is judged as the gates judge it,
+        // a YSF one's too, which is of no kind but voice.
+        const bool target_left_out = dsd_call_snapshot_played_target_left_out(&call) != 0;
+        if (call.kind != DSD_CALL_KIND_GROUP_VOICE && call.kind != DSD_CALL_KIND_PRIVATE_VOICE && !target_left_out) {
             return QString();
         }
         uint32_t reasons = 0U;
-        if (dsd_call_snapshot_target_is_known(&call) && effectiveTarget() <= UINT32_MAX
+        if ((dsd_call_snapshot_target_is_known(&call) || target_left_out) && effectiveTarget() <= UINT32_MAX
             && call.ota_source_id <= UINT32_MAX) {
             reasons = blockPolicy().block_reasons;
         } else if (sourceBlocked()) {

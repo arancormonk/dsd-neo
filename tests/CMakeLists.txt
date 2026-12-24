@@ -10869,6 +10869,48 @@ if(DSD_TEST_PLAYBACK_FAULTS)
 endif()
 add_test(NAME CORE_MBE_FILE_IO COMMAND dsd-neo_test_core_mbe_file_io)
 
+# -r of SDRTrunk's EDACS ProVoice and YSF exports: golden parameters, muted frames, identity, refused files.
+add_executable(
+    dsd-neo_test_core_sdrtrunk_provoice_ysf
+    core/test_core_sdrtrunk_provoice_ysf.c
+)
+target_include_directories(
+    dsd-neo_test_core_sdrtrunk_provoice_ysf
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src
+        ${PROJECT_SOURCE_DIR}/tests/test_support
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_core_sdrtrunk_provoice_ysf
+        PRIVATE
+            "-Wl,--start-group"
+            dsd-neo_app_control
+            dsd-neo_engine
+            ${_DSD_RUNTIME_CLI_PARSE_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_fec
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_core_sdrtrunk_provoice_ysf
+        PRIVATE
+            dsd-neo_app_control
+            dsd-neo_engine
+            ${_DSD_RUNTIME_CLI_PARSE_LIBS}
+            ${LIBS}
+            dsd-neo_fec
+            dsd-neo_test_support
+    )
+endif()
+add_test(
+    NAME CORE_SDRTRUNK_PROVOICE_YSF
+    COMMAND dsd-neo_test_core_sdrtrunk_provoice_ysf
+)
+
 # Issue #888: the per-call WAV size probe measures a recording past 2 GiB (a sparse file) as its real 64-bit size. It
 # exists for Windows, where long is 32 bits; the sparse case exits 77 (skipped) where the filesystem cannot make one.
 add_executable(dsd-neo_test_core_wav_size_probe core/test_core_wav_size_probe.c)

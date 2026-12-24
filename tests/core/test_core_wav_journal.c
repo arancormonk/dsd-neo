@@ -7370,6 +7370,266 @@ test_playback_unrecorded_warning_waits_for_a_played_file(void) {
     return rc;
 }
 
+/* --- SDRTrunk's ProVoice and YSF exports --- */
+
+#define K_PV_FRAMES                                                                                                    \
+    "\"frames\":[{\"hex\":\"26A640E07B9448CAC411D4F8849E0040900047F3CC\"},"                                            \
+    "{\"hex\":\"F1BE40A847265E90126D8C38BEAC00CD320005B490\"},"                                                        \
+    "{\"hex\":\"26A6405E47E3104044E745F4849E00595800554644\"}]}"
+#define K_PV_CALL(type, ids)                                                                                           \
+    "{\"protocol\":\"EDACS-PROVOICE-IMBE7100\",\"version\":2,\"call_type\":\"" type "\"," ids                          \
+    "\"encrypted\":false," K_PV_FRAMES
+#define K_YSF_CALL(ids)                                                                                                \
+    "{\"protocol\":\"YSF\",\"version\":2,\"call_type\":\"AMBE+2 HALF RATE\"," ids                                      \
+    "\"encrypted\":false,\"frames\":[{\"hex\":\"87D06741F010BEB3BE\"},{\"hex\":\"938D0204E079376EA2\"},"               \
+    "{\"hex\":\"E2CD4421E211F62F3B\"}]}"
+
+/* The played call's history row, the one its recording is published under. */
+static int
+expect_played_row(const rig* r, const char* label, const char* line_part, const char* src, const char* tgt) {
+    char tag[200];
+    const Event_History_I* history = &r->state->event_history_s[0];
+    DSD_SNPRINTF(tag, sizeof tag, "%s: one row", label);
+    int rc = expect_int(tag, (long long)history->push_seq, 1);
+    const Event_History* row = &history->Event_History_Items[1];
+    DSD_SNPRINTF(tag, sizeof tag, "%s: the row's line (%s)", label, row->event_string);
+    rc |= expect_true(tag, strstr(row->event_string, line_part) != NULL);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: the row's source", label);
+    rc |= expect_str(tag, row->src_str, src);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: the row's target", label);
+    rc |= expect_str(tag, row->tgt_str, tgt);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: the committed row is marked played", label);
+    rc |= expect_true(tag, (row->replay & DSD_CALL_REPLAY_PLAYED) != 0U);
+    const char* pub = record(&g_j, "publish", 0);
+    if (pub != NULL) {
+        DSD_SNPRINTF(tag, sizeof tag, "%s: the recording is the row's", label);
+        rc |= expect_int(tag, field_ll(pub, "row"), (long long)history->push_seq);
+    }
+    return rc;
+}
+
+/* The one recording's name ends in @p end ("": none was made). */
+static int
+expect_wav_name_end(const char* label, const char* end) {
+    const char* pub = record(&g_j, "publish", 0);
+    const char* file = pub != NULL ? field_s(pub, "file") : "";
+    const size_t have = strlen(file);
+    const size_t want = strlen(end);
+    char tag[200];
+    DSD_SNPRINTF(tag, sizeof tag, "%s: the WAV's name", label);
+    return want == 0U ? expect_str(tag, file, "") : expect_str(tag, have > want ? file + have - want : file, end);
+}
+
+/* -P -r of a ProVoice export: recorded under a digital group or individual call's row, and exported as any played
+   call's: under its talkgroup, or --rdio-unknown-talkgroup when the file names none ("0", the system all-call, is one
+   SDRTrunk leaves out). A record=off or stream=off row, by talkgroup or radio, applies. */
+static int
+test_playback_provoice_call(void) {
+    static const char k_group[] = K_PV_CALL("GROUP", "\"from\":\"5678\",\"to\":\"1234\",");
+
+    static const struct {
+        const char* label;
+        const char* json;
+        const char* tag;  /* the sidecar's talkgroup_tag */
+        const char* line; /* part of the row's event line */
+        const char* file; /* the end of the WAV's name: a party the file leaves out is not there, never 0 */
+        int frames;
+        unsigned tg;
+        unsigned src;
+        played_policy policy;
+    } k_cases[] = {
+        {"ProVoice group",
+         k_group,
+         "GROUP",
+         "TGT: 0001234; SRC: 0005678; Digital Group Voice Call;",
+         "_GROUP_TGT_1234_SRC_5678.wav",
+         3,
+         1234U,
+         5678U,
+         {0}},
+        {"ProVoice individual",
+         K_PV_CALL("INDIVIDUAL", "\"from\":\"5678\",\"to\":\"1234\","),
+         "PRIVATE",
+         "TGT: 0001234; SRC: 0005678; Digital I Voice Call;",
+         "_PRIVATE_TGT_1234_SRC_5678.wav",
+         3,
+         1234U,
+         5678U,
+         {0}},
+        {"ProVoice with no talkgroup",
+         K_PV_CALL("GROUP", "\"from\":\"5678\","),
+         "ProVoice",
+         "TGT: __UNK; SRC: 0005678; Digital Group Voice Call;",
+         "_GROUP_TGT__SRC_5678.wav",
+         3,
+         4242U,
+         5678U,
+         {0}},
+        {"ProVoice with no identity",
+         K_PV_CALL("GROUP", ""),
+         "ProVoice",
+         "TGT: __UNK; SRC: __UNK; Digital Group Voice Call;",
+         "_GROUP_TGT__SRC_.wav",
+         3,
+         4242U,
+         0U,
+         {0}},
+        {"ProVoice, talkgroup record=off", k_group, "", "TGT: 0001234;", "", 0, 0U, 0U, {0, 1, 1234U, 0, 1}},
+        {"ProVoice, talkgroup stream=off",
+         k_group,
+         "",
+         "TGT: 0001234;",
+         "_GROUP_TGT_1234_SRC_5678.wav",
+         3,
+         0U,
+         0U,
+         {0, 1, 1234U, 1, 0}},
+        {"ProVoice, radio stream=off",
+         k_group,
+         "",
+         "TGT: 0001234;",
+         "_GROUP_TGT_1234_SRC_5678.wav",
+         3,
+         0U,
+         0U,
+         {2, 0, 0U, 0, 0}},
+    };
+
+    int rc = 0;
+    for (size_t c = 0; c < sizeof k_cases / sizeof k_cases[0]; c++) {
+        rig r;
+        rc |= rig_open(&r, "dsdneo_journal_playback_provoice");
+        rc |= install_played_policy(&r, &k_cases[c].policy);
+        /* Standard addressing set in the decoder: the file does not say the call used it. */
+        r.state->ea_mode = 0;
+        rc |= playback_json_run(&r, "provoice.mbe", k_cases[c].json);
+        rc |= expect_played_file(&r, k_cases[c].label, k_cases[c].frames, k_cases[c].tg, k_cases[c].src);
+        rc |= expect_played_row(&r, k_cases[c].label, k_cases[c].line, "", "");
+        rc |= expect_wav_name_end(k_cases[c].label, k_cases[c].file);
+        if (k_cases[c].tg != 0U) {
+            static char body[4096];
+            read_sidecar_of(&r, record(&g_j, "publish", 0), body, sizeof body);
+            char want[96];
+            DSD_SNPRINTF(want, sizeof want, "\"talkgroup_tag\": \"%s\",", k_cases[c].tag);
+            rc |= expect_true(k_cases[c].label, strstr(body, want) != NULL && strstr(body, "\"freq\": 0,") != NULL);
+        }
+        rdio_fallback_off(&r);
+        rig_close(&r);
+    }
+    return rc;
+}
+
+/* -P -r of a YSF export: recorded under its row, whoever the file names or no one, and never exported: its "to" is a
+   callsign or a DG-ID, no talkgroup, and a played call has no terminator to vouch for the fallback one. */
+static int
+test_playback_ysf_call(void) {
+    static const struct {
+        const char* label;
+        const char* json;
+        const char* src;
+        const char* tgt;
+        const char* file; /* the end of the WAV's name */
+    } k_cases[] = {
+        {"YSF callsigns", K_YSF_CALL("\"from\":\"N0CALL\",\"to\":\"N0CALL/R\","), "N0CALL", "N0CALL/R",
+         "_TGT_N0CALL_R_SRC_N0CALL.wav"},
+        {"YSF numeric callsigns", K_YSF_CALL("\"from\":\"5678\",\"to\":\"1234\","), "5678", "1234",
+         "_TGT_1234_SRC_5678.wav"},
+        {"YSF DG-ID alone", K_YSF_CALL("\"to\":\"21\","), "", "21", "_TGT_21_SRC_.wav"},
+        {"YSF with no identity", K_YSF_CALL(""), "", "", "_TGT__SRC_.wav"},
+        /* The WAV's name takes neither character; the row keeps both. */
+        {"YSF quote and backslash", K_YSF_CALL("\"from\":\"N0\\\"C\\\\L\","), "N0\"C\\L", "", "_TGT__SRC_N0_C_L.wav"},
+    };
+
+    int rc = 0;
+    for (size_t c = 0; c < sizeof k_cases / sizeof k_cases[0]; c++) {
+        rig r;
+        rc |= rig_open(&r, "dsdneo_journal_playback_ysf");
+        rc |= playback_json_run(&r, "ysf.mbe", k_cases[c].json);
+        rc |= expect_played_file(&r, k_cases[c].label, 3, 0U, 0U);
+        rc |= expect_played_row(&r, k_cases[c].label, "YSF", k_cases[c].src, k_cases[c].tgt);
+        rc |= expect_wav_name_end(k_cases[c].label, k_cases[c].file);
+        rdio_fallback_off(&r);
+        rig_close(&r);
+    }
+    return rc;
+}
+
+/* -P -r anonymous.mbe next.mbe: a YSF call that names no one keeps its row and its own recording when the next file
+   ends it, and the next file's call has its own. */
+static int
+test_playback_anonymous_ysf_then_a_call(void) {
+    rig r;
+    int rc = rig_open(&r, "dsdneo_journal_playback_ysf_then_call");
+    r.opts->audio_out = 0;
+    rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
+    start_recorded_playback(&r);
+    char first[DSD_TEST_PATH_MAX * 2];
+    char next[DSD_TEST_PATH_MAX * 2];
+    rc |= expect_int("anonymous YSF then a call: inputs written",
+                     json_write_leaf(&r, "anonymous.mbe", K_YSF_CALL(""), first, sizeof first)
+                         | json_write_leaf(&r, "next.mbe", K_DMR_HEAD K_FOUR_FRAMES "]}", next, sizeof next),
+                     0);
+    char* argv[3] = {"dsd-neo", first, next};
+    r.state->optind = 1;
+    playMbeFiles(r.opts, r.state, 3, argv);
+    playback_end_run(&r);
+    reload(&r);
+    rc |= expect_int("anonymous YSF then a call: two rows", (long long)r.state->event_history_s[0].push_seq, 2);
+    int count = 0;
+    const char* pub = publish_of_duration(3LL * 20, &count);
+    rc |= expect_int("anonymous YSF then a call: its recording", count, 1);
+    rc |= expect_int("anonymous YSF then a call: under its row", pub ? field_ll(pub, "row") : -1, 1);
+    static char body[4096];
+    read_sidecar_of(&r, pub, body, sizeof body);
+    rc |= expect_str("anonymous YSF then a call: kept local", body, "");
+    pub = publish_of_duration(4LL * 20, &count);
+    rc |= expect_int("anonymous YSF then a call: the next call's recording", count, 1);
+    rc |= expect_int("anonymous YSF then a call: under its own row", pub ? field_ll(pub, "row") : -1, 2);
+    rdio_fallback_off(&r);
+    rig_close(&r);
+    return rc;
+}
+
+/* -P -r first.mbe refused.mbe next.mbe: a file of a DMR and a ProVoice record is refused whole, so it leaves no row, no
+   recording and no export, and the calls of the files around it are recorded and exported as without it. */
+static int
+test_playback_refused_file_between_calls(void) {
+    rig r;
+    int rc = rig_open(&r, "dsdneo_journal_playback_refused_between");
+    r.opts->audio_out = 0;
+    rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
+    start_recorded_playback(&r);
+    char paths[3][DSD_TEST_PATH_MAX * 2];
+    rc |= expect_int("refused between calls: inputs written",
+                     json_write_leaf(&r, "first.mbe", K_DMR_HEAD K_FOUR_FRAMES "]}", paths[0], sizeof paths[0])
+                         | json_write_leaf(&r, "refused.mbe",
+                                           K_DMR_HEAD K_GOOD_FRAME
+                                           "]}" K_PV_CALL("GROUP", "\"from\":\"5678\",\"to\":\"1234\","),
+                                           paths[1], sizeof paths[1])
+                         | json_write_leaf(&r, "next.mbe", K_PV_CALL("GROUP", "\"from\":\"5678\",\"to\":\"1234\","),
+                                           paths[2], sizeof paths[2]),
+                     0);
+    char* argv[4] = {"dsd-neo", paths[0], paths[1], paths[2]};
+    r.state->optind = 1;
+    rc |= expect_int("refused between calls: one file fails", dsd_mbe_play_files(r.opts, r.state, 4, argv), 1);
+    playback_end_run(&r);
+    reload(&r);
+    rc |= expect_int("refused between calls: two rows", (long long)r.state->event_history_s[0].push_seq, 2);
+    rc |= expect_int("refused between calls: two recordings", count_records(&g_j, "publish"), 2);
+    for (int i = 0; i < 2; i++) {
+        int count = 0;
+        const char* pub = publish_of_duration((i == 0 ? 4LL : 3LL) * 20, &count);
+        rc |= expect_int("refused between calls: each whole", count, 1);
+        rc |= expect_int("refused between calls: each under its row", pub ? field_ll(pub, "row") : -1, i + 1);
+        static char body[4096];
+        read_sidecar_of(&r, pub, body, sizeof body);
+        rc |= expect_true("refused between calls: each exported", strstr(body, "\"talkgroup\": 1234,") != NULL);
+    }
+    rdio_fallback_off(&r);
+    rig_close(&r);
+    return rc;
+}
+
 int
 main(void) {
     dsd_neo_config_init();
@@ -7471,6 +7731,10 @@ main(void) {
     rc |= test_playback_silent_files_leave_the_next_recording();
     rc |= test_playback_unrecorded_warning_waits_for_a_played_file();
     rc |= test_playback_long_export_plays_once();
+    rc |= test_playback_provoice_call();
+    rc |= test_playback_ysf_call();
+    rc |= test_playback_anonymous_ysf_then_a_call();
+    rc |= test_playback_refused_file_between_calls();
     if (rc == 0) {
         printf("CORE_WAV_JOURNAL: OK\n");
     }

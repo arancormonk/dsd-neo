@@ -87,6 +87,7 @@
 #include <dsd-neo/core/access_code.h>
 #include <dsd-neo/core/analog_mode.h>
 #include <dsd-neo/core/call_channel.h>
+#include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/crc_provenance.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -3599,6 +3600,82 @@ test_unconfirmed_fragment_joins_named_service(void) {
                            : "the merged row is named by the confirmed service (batched)",
                model.data(model.index(0), CallHistoryModel::NameRole) == "Hospital");
     }
+}
+
+/** Commit a call as an SDRTrunk ProVoice or YSF recording's: with its reader's mark, or without (@p replay 0). */
+Event_History*
+commit_played(RingFixture& ring, int systype, int gi, uint8_t replay, uint32_t src, time_t when, const char* src_str,
+              const char* tgt_str = "") {
+    Event_History* item = ring.commit(0, 0U, src, 0, when, tgt_str);
+    item->systype = static_cast<int8_t>(systype);
+    item->gi = static_cast<int8_t>(gi);
+    item->replay = replay;
+    DSD_SNPRINTF(item->src_str, sizeof(item->src_str), "%s", src_str);
+    return item;
+}
+
+QStringList
+row_names(const CallHistoryModel& model) {
+    QStringList names;
+    for (int i = 0; i < model.count(); i++) {
+        names.append(model.data(model.index(i), CallHistoryModel::NameRole).toString());
+    }
+    return names;
+}
+
+/* A recording played whose reader vouches for it is a call in the log also when it names no target, named as the
+   Monitor names a call to no one known: by its protocol, or "Private call". The same row of a live call is noise. */
+void
+test_played_call_with_no_target_is_logged(void) {
+    resetStorage();
+    RingFixture ring;
+    const uint8_t played = DSD_CALL_REPLAY_PLAYED;
+    const uint8_t voice = DSD_CALL_REPLAY_PLAYED | DSD_CALL_REPLAY_VOICE;
+    const time_t when = kCaptureStart + 320;
+    const QStringList names{"YSF call", "Private call", "ProVoice call", "ProVoice call", "YSF call"};
+    {
+        CallHistoryModel model;
+        commit_played(ring, DSD_SYNC_YSF_POS, -1, voice, 0U, when, "N0CALL");
+        commit_played(ring, DSD_SYNC_PROVOICE_POS, 0, played, 5678U, when + 100, "");
+        commit_played(ring, DSD_SYNC_PROVOICE_POS, 0, played, 0U, when + 200, "");
+        commit_played(ring, DSD_SYNC_PROVOICE_POS, 1, played, 5678U, when + 300, "");
+        commit_played(ring, DSD_SYNC_YSF_POS, -1, voice, 0U, when + 400, "");
+        commit_played(ring, DSD_SYNC_YSF_POS, -1, 0U, 0U, when + 500, "N0CALL");
+        commit_played(ring, DSD_SYNC_PROVOICE_POS, 0, 0U, 5678U, when + 600, "");
+        model.refresh(ring.state);
+        expect("the played calls are logged, the live ones are not", row_names(model) == names);
+        expect("a played call with no target has its source",
+               model.data(model.index(4), CallHistoryModel::SourceNameRole) == "N0CALL"
+                   && model.data(model.index(3), CallHistoryModel::SrcRole).toULongLong() == 5678U);
+        const QList<CallHistoryModel::ExportRow> exported = model.exportRows({4});
+        expect("its export names it and its source, and no target",
+               exported.size() == 1 && exported.at(0).name == "YSF call" && exported.at(0).tg == 0U
+                   && exported.at(0).sourceName == "N0CALL");
+        CallHistoryFilterModel view;
+        view.setSourceModel(&model);
+        view.setFilterText(QStringLiteral("N0CALL"));
+        expect("a search finds it by its source", view.rowCount() == 1);
+        view.setFilterText(QStringLiteral("ysf call"));
+        expect("a search finds it by its name", view.rowCount() == 2);
+    }
+    CallHistoryModel restored;
+    restored.refresh(ring.state);
+    expect("the played calls survive a reload, each once", row_names(restored) == names);
+}
+
+/* The placeholder name is no destination: a recording that names no target and one of the same caller that does are
+   merged as a live call's two fragments are, and the row takes the target's name. */
+void
+test_played_placeholder_is_no_destination(void) {
+    const uint8_t voice = DSD_CALL_REPLAY_PLAYED | DSD_CALL_REPLAY_VOICE;
+    const time_t when = kCaptureStart + 340;
+    resetStorage();
+    RingFixture ring;
+    CallHistoryModel model;
+    commit_played(ring, DSD_SYNC_YSF_POS, -1, voice, 0U, when, "N0CALL");
+    commit_played(ring, DSD_SYNC_YSF_POS, -1, voice, 0U, when + 1, "N0CALL", "N0CALL/R");
+    model.refresh(ring.state);
+    expect("a placeholder and a named target of one caller are one call", row_names(model) == QStringList{"N0CALL/R"});
 }
 
 /* Issue #637: the single-slot DMR decoder proves the over-the-air slot apart from the colour code. A fragment whose slot
@@ -8856,6 +8933,8 @@ main(int argc, char** argv) {
     test_slot_proof_merges_independently_of_code();
     test_receive_only_updates_and_label_renames();
     test_unconfirmed_fragment_joins_named_service();
+    test_played_call_with_no_target_is_logged();
+    test_played_placeholder_is_no_destination();
     test_analog_receptions_never_fold();
     test_received_tone_reads_as_its_label();
     test_search_by_frequency();

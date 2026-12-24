@@ -121,6 +121,7 @@ void
 dsd_mbe_playlist_begin_file(dsd_mbe_playlist* list) {
     if (list != NULL) {
         list->published = 0U;
+        list->played = 0U;
     }
 }
 
@@ -129,6 +130,7 @@ dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state*
     if (list == NULL) {
         return;
     }
+    list->played = 1U;
     /* The receive policy's verdict first, with a frontend or without: a command's handler publishes too, a frontend can
        attach in the pump, and a call the policy withholds is never published unjudged. */
     dsd_call_state_refresh_receive(opts, state, 0U);
@@ -142,6 +144,18 @@ dsd_mbe_playlist_frame_played(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state*
         }
     }
     playlist_pace(list, opts);
+}
+
+void
+dsd_mbe_playlist_frame_lost(dsd_mbe_playlist* list, dsd_opts* opts, dsd_state* state) {
+    if (list == NULL) {
+        return;
+    }
+    if (list->played != 0U) {
+        dsd_mbe_playlist_frame_played(list, opts, state);
+    } else {
+        playlist_pace(list, opts);
+    }
 }
 
 void

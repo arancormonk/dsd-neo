@@ -2959,7 +2959,24 @@ Stop before a commit leaves the processed-input marker clear; `test_sdrtrunk_jso
 documented limit (a Stop raised by the malformed-frame warning ahead of the first good frame: STOPPED, no frame, the
 earlier call ended); `test_sdrtrunk_json_lost_frame_at_zero` repeats the lost-frame comparison with the lost frame
 first (P25 Phase 1 v1 and v2, DMR RC4, NXDN DES-OFB, DMR AES-128); `test_sdrtrunk_json_capture_waits_for_a_later_protocols_frame`
-plays a two-record export whose first protocol has no frame: one capture, the later protocol's. `ENGINE_EXIT_AUTOSAVE`
+plays a two-record export whose first protocol has no frame: one capture, the later protocol's.
+`CORE_SDRTRUNK_PROVOICE_YSF` plays SDRTrunk's ProVoice and YSF exports: golden frames made by SDRTrunk's own classes
+from the symbols of the `provoice` and `ysf` fixtures, and V/D mode 1 and full-rate voice from its test vectors, each
+checked against the parameters JMBE corrects it to and, for the fixtures, the live decode (the comments beside the
+tables say how each was made); muted calls and groups counted on the speaker, `-w`, `-P` and `-d` one at a time, with
+loaded keys and forced algorithms changing no sample or record; which vectors mute (7 and 8 bits off the clear field,
+malformed ones, and the whole export of the clear `provoice` fixture with its 18 vectors, every frame of which plays);
+that other content in the muted frames changes no sample after them, damaged frames included (each run seeds
+mbelib-neo's comfort noise, `mbe_setThreadRngSeed()`), and that speech after a mute, or after a YSF call's change of
+rate, is sample for sample a new file's (`expect_tail()`: the last eight frames, at a fixed gain, with the high-pass
+on and the noise seeded at every frame); that a `-d` capture of either replays the samples heard; a missing target
+against the talkgroup and radio lists on every output; the identity and history line of each; what a frontend is shown
+meanwhile and the 20 ms each frame takes, heard, muted or lost, on the playlist's test clock, with the real command
+drain while the first frames are lost and a frontend that attaches later; and the refused files, among them
+every kind of file that names either protocol outside SDRTrunk's shape: no frame, capture, row, readiness call,
+publication or wait, the earlier call untouched. Capture folders are compared by the sorted sums of their files, since
+the names are random and a folder's order is the platform's.
+`ENGINE_EXIT_AUTOSAVE`
 plays playlists through the engine (exit code, autosave, frames in a frame log, the log tap's diagnostic naming its file
 in the same line); where
 the opener can be wrapped (`dsd_neo_test_wrap_condition()` and glibc's `fopencookie()`), `--wrap

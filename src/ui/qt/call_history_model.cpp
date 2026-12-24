@@ -1191,8 +1191,9 @@ ring_item_display_kind(const Event_History* item) {
         // (M17/D-STAR callsigns), an imported label alone — a row whose only
         // identity is its CSV name is still a call the operator heard — or the
         // scan channel it was heard on, which is the only name encrypted
-        // traffic on a conventional list ever gets.
-        if (item->target_id == 0U && item->tgt_str[0] == '\0' && item->t_name[0] == '\0'
+        // traffic on a conventional list ever gets. A played recording's call
+        // needs none: its reader vouches for it (Event_History::replay).
+        if (item->replay == 0U && item->target_id == 0U && item->tgt_str[0] == '\0' && item->t_name[0] == '\0'
             && item->channel_label[0] == '\0' && item->service_label[0] == '\0' && item->systype != DSD_SYNC_ANALOG) {
             return -1;
         }
@@ -1349,7 +1350,12 @@ row_take_heard(CallHistoryModel::Row& row, const Event_History* item) {
     row.liveInput = item->live_input != 0U;
 }
 
-/** @brief One committed ring item as a display row. */
+/** @brief The name of a played recording's call that names no target: the live view's (call_view.c). */
+QString
+played_fallback_name(const CallHistoryModel::Row& row) {
+    return QString::fromLatin1(dsd_call_played_fallback_name(row.protocol, row.gi == 1 ? 1 : 0));
+}
+
 /** @brief The name of a row with no other: who it was to, a talkgroup, a radio (a private call), or, not knowing which,
  * the number (issue #800). */
 QString
@@ -1387,12 +1393,15 @@ row_take_name(CallHistoryModel::Row& row, const Event_History* item) {
         row.name = QString::fromUtf8(item->channel_label);
     } else if (item->tgt_str[0] != '\0') {
         row.name = QString::fromUtf8(item->tgt_str);
+    } else if (item->replay != 0U && item->target_id == 0U) {
+        row.name = played_fallback_name(row);
     } else {
         row.name =
             item->systype == DSD_SYNC_ANALOG ? analog_fallback_name(item->analog_mode) : target_fallback_name(row);
     }
 }
 
+/** @brief One committed ring item as a display row. */
 CallHistoryModel::Row
 row_from_item(const Event_History* item, const QString& sessionLabel, const QString& systemUid, int slot,
               qulonglong seq) {
@@ -1817,7 +1826,7 @@ receive_adopt_identity(CallHistoryModel::Row& existing, const CallHistoryModel::
 QString
 row_textual_destination(const CallHistoryModel::Row& row) {
     if ((!row.service.isEmpty() && row.name == row.service) || (!row.channel.isEmpty() && row.name == row.channel)
-        || row.name == QStringLiteral("Talkgroup 0")) {
+        || row.name == QStringLiteral("Talkgroup 0") || (row.tg == 0U && row.name == played_fallback_name(row))) {
         return QString();
     }
     return row.name;
