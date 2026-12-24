@@ -46,7 +46,6 @@
 #include "test_support.h"
 
 #ifdef USE_RADIO
-#include <dsd-neo/io/rtl_stream_c.h>
 #include "../../src/app_control/services.h"
 #endif
 
@@ -223,7 +222,7 @@ write_text_file(const char* path, const char* text) {
 
 /* ---- RUNTIME_ENV_NO_PROCESS_WRITES ---- */
 
-/* A config apply's [dsp] on the decoder thread: the INI's value applies when nothing else set the variable. */
+/* A config apply's [dsp] on the decoder thread: the values are the options', and no variable's (issue #1072). */
 static int
 config_apply_writes_nothing(const env_snapshot* before) {
     dsd_opts* opts = NULL;
@@ -241,14 +240,16 @@ config_apply_writes_nothing(const env_snapshot* before) {
                                                      == DSD_APP_COMMAND_SUBMIT_QUEUED);
     (void)dsd_app_drain_cmds(opts, state);
     dsd_app_frontend_runtime_stop();
+    rc |= expect_true("config apply [dsp]: iq balance", opts->rtl_iq_balance == 1);
+    rc |= expect_true("config apply [dsp]: iq dc block", opts->rtl_iq_dc_block == 1);
     free_session(opts, state);
     rc |= snapshot_differs("config apply [dsp]", before);
-    rc |= expect_value("config apply [dsp]", "DSD_NEO_IQ_BALANCE", "1");
-    rc |= expect_value("config apply [dsp]", "DSD_NEO_IQ_DC_BLOCK", "1");
+    rc |= expect_true("config apply [dsp] sets no variable", dsd_env_copy("DSD_NEO_IQ_BALANCE", NULL, 0) == 0
+                                                                 && dsd_env_copy("DSD_NEO_IQ_DC_BLOCK", NULL, 0) == 0);
     return rc;
 }
 
-/* Every option that sets a variable, and an INI whose [dsp] and RTL [input] set three more. */
+/* Every option that sets a variable, beside an INI whose [dsp] and RTL [input] set none. */
 static int
 bootstrap_writes_nothing(const env_snapshot* before, const char* ini) {
     char* argv[] = {"dsd-neo",
@@ -305,8 +306,8 @@ bootstrap_writes_nothing(const env_snapshot* before, const char* ini) {
     rc |= expect_near("p25p1 err hold s", c->p25p1_err_hold_s, 6.0);
     rc |= expect_true("input volume", c->input_volume_is_set && c->input_volume_multiplier == 3);
     rc |= expect_near("input warn db", c->input_warn_db, -30.0);
-    rc |= expect_true("iq dc block (INI)", c->iq_dc_block_is_set && c->iq_dc_block_enable == 1);
-    rc |= expect_value("iq balance (INI)", "DSD_NEO_IQ_BALANCE", "1");
+    rc |= expect_true("iq dc block (INI) sets no variable", c->iq_dc_block_is_set == 0);
+    rc |= expect_true("iq balance (INI) sets no variable", c->iq_balance_is_set == 0);
     return rc;
 }
 
@@ -365,11 +366,6 @@ radio_services_write_nothing(const env_snapshot* before) {
     int rc = expect_true("auto ppm service", svc_rtl_set_auto_ppm(opts, NULL, 0) == 0);
     rc |= expect_true("autotune service", svc_rtltcp_set_autotune(opts, NULL, 0) == 0);
     rc |= snapshot_differs("RTL services", before);
-    rc |= expect_value("auto ppm service", "DSD_NEO_AUTO_PPM", "0");
-    rc |= expect_value("autotune service", "DSD_NEO_TCP_AUTOTUNE", "0");
-
-    rtl_stream_toggle_iq_balance(0);
-    rtl_stream_set_iq_dc(0, -1);
     dsd_app_dsp_payload dsp;
     DSD_MEMSET(&dsp, 0, sizeof dsp);
     dsp.op = DSD_APP_DSP_OP_TOGGLE_IQBAL;
@@ -378,8 +374,8 @@ radio_services_write_nothing(const env_snapshot* before) {
     (void)dsd_app_command_submit(DSD_APP_CMD_DSP_OP, &dsp, sizeof dsp);
     rc |= expect_true("the DSP toggles drain", dsd_app_drain_cmds(opts, state) == 2);
     rc |= snapshot_differs("DSP toggles", before);
-    rc |= expect_value("iq balance toggle", "DSD_NEO_IQ_BALANCE", "1");
-    rc |= expect_value("iq dc toggle", "DSD_NEO_IQ_DC_BLOCK", "1");
+    rc |= expect_true("iq balance toggle", opts->rtl_iq_balance == 1);
+    rc |= expect_true("iq dc toggle", opts->rtl_iq_dc_block == 1);
     dsd_app_frontend_runtime_stop();
     free_session(opts, state);
     return rc;
@@ -461,6 +457,144 @@ run_no_process_writes(void) {
 
 /* ---- RUNTIME_SESSION_OVERRIDES_RESET ---- */
 
+/* The six front-end settings a start resolves (issue #1072): an option, then an exported variable, then the config key,
+   then the default. @p exported and @p key are "0", "1" or NULL for none. */
+static int
+start_order_case(const char* ini, const char* exported, const char* key, int option) {
+    static const char* const kVars[] = {"DSD_NEO_AUTO_PPM", "DSD_NEO_IQ_BALANCE", "DSD_NEO_IQ_DC_BLOCK",
+                                        "DSD_NEO_TCP_AUTOTUNE"};
+    char label[96];
+    DSD_SNPRINTF(label, sizeof label, "start: exported %s, key %s, option %d", exported ? exported : "-",
+                 key ? key : "-", option);
+    for (size_t i = 0; i < sizeof kVars / sizeof kVars[0]; i++) {
+        const int set = exported ? dsd_test_setenv(kVars[i], exported, 1) : dsd_test_unsetenv(kVars[i]);
+        if (set != 0) {
+            return expect_true(label, 0);
+        }
+    }
+    char text[256];
+    const char* named = key == NULL ? "" : (key[0] == '1' ? "true" : "false");
+    if (key) {
+        DSD_SNPRINTF(text, sizeof text,
+                     "[input]\nsource = \"rtl\"\nauto_ppm = %s\n[dsp]\niq_balance = %s\niq_dc_block = %s\n", named,
+                     named, named);
+    } else {
+        DSD_SNPRINTF(text, sizeof text, "%s", "[input]\nsource = \"rtl\"\n[dsp]\n");
+    }
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (write_text_file(ini, text) != 0 || new_session(&opts, &state) != 0) {
+        return expect_true(label, 0);
+    }
+    char* argv[] = {"dsd-neo", "--config", (char*)ini, "--auto-ppm", "--rtltcp-autotune", NULL};
+    int exit_rc = 0;
+    int rc = expect_true(label, dsd_runtime_bootstrap(option ? 5 : 3, argv, opts, state, NULL, &exit_rc)
+                                    == DSD_BOOTSTRAP_CONTINUE);
+    const int below = exported ? exported[0] == '1' : (key != NULL && key[0] == '1');
+    rc |= expect_true(label, opts->rtl_auto_ppm == (option ? 1 : below));
+    rc |= expect_true(label, opts->rtl_iq_balance == below);
+    rc |= expect_true(label, opts->rtl_iq_dc_block == below);
+    rc |= expect_true(label, opts->rtltcp_autotune == (option || (exported && exported[0] == '1')));
+    rc |= expect_true(label, opts->rtl_iq_dc_shift == 0 && dsd_opts_iq_dc_shift(opts) == 11);
+    free_session(opts, state);
+    for (size_t i = 0; i < sizeof kVars / sizeof kVars[0]; i++) {
+        (void)dsd_test_unsetenv(kVars[i]);
+    }
+    return rc;
+}
+
+/* A session started with --auto-ppm and an exported I/Q balance, then a config that names both off: the config's word
+   stands, also when the runtime config is parsed again (a terminal edit of another variable), and a save says so. */
+static int
+session_goes_on_from_its_start(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (dsd_test_setenv("DSD_NEO_IQ_BALANCE", "1", 1) != 0 || new_session(&opts, &state) != 0) {
+        return expect_true("alloc", 0);
+    }
+    char* argv[] = {"dsd-neo", "--auto-ppm", NULL};
+    int exit_rc = 0;
+    int rc = expect_true("start with overrides",
+                         dsd_runtime_bootstrap(2, argv, opts, state, NULL, &exit_rc) == DSD_BOOTSTRAP_CONTINUE);
+    rc |= expect_true("the start's settings", opts->rtl_auto_ppm == 1 && opts->rtl_iq_balance == 1);
+    static dsdneoUserConfig cfg;
+    dsd_user_config_init(&cfg);
+    (void)dsd_user_config_apply_key(&cfg, "input", "source", "rtl");
+    (void)dsd_user_config_apply_key(&cfg, "input", "auto_ppm", "false");
+    (void)dsd_user_config_apply_key(&cfg, "dsp", "iq_balance", "false");
+    dsd_stage_user_config_to_opts(&cfg, opts, state);
+    rc |= expect_true("the config's settings", opts->rtl_auto_ppm == 0 && opts->rtl_iq_balance == 0);
+    dsd_neo_config_init();
+    dsd_apply_runtime_config_to_opts(dsd_neo_get_config(), opts, state);
+    rc |= expect_true("a refresh leaves them", opts->rtl_auto_ppm == 0 && opts->rtl_iq_balance == 0);
+    static dsdneoUserConfig saved;
+    dsd_snapshot_opts_to_user_config(opts, state, &saved);
+    rc |= expect_true("a save names I/Q balance off", saved.iq_balance_is_set && saved.iq_balance == 0);
+
+    /* The next session on the same options starts from its own defaults. */
+    (void)dsd_test_unsetenv("DSD_NEO_IQ_BALANCE");
+    opts->rtl_auto_ppm = 1;
+    opts->rtl_iq_balance = 1;
+    opts->rtl_iq_dc_block = 1;
+    opts->rtl_iq_dc_shift = 15;
+    opts->rtl_ted_gain = 0.15f;
+    opts->rtltcp_autotune = 1;
+    rc |= expect_true("a second session on the same options",
+                      dsd_runtime_bootstrap(1, argv, opts, state, NULL, &exit_rc) == DSD_BOOTSTRAP_CONTINUE);
+    rc |= expect_true("it starts from the defaults", opts->rtl_auto_ppm == 0 && opts->rtl_iq_balance == 0
+                                                         && opts->rtl_iq_dc_block == 0 && opts->rtl_iq_dc_shift == 0
+                                                         && !(opts->rtl_ted_gain > 0.0f) && opts->rtltcp_autotune == 0);
+    free_session(opts, state);
+    return rc;
+}
+
+static int
+run_start_order(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char ini[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_start_order") || dsd_test_path_join(ini, sizeof ini, dir, "c.ini")) {
+        return expect_true("temp paths", 0);
+    }
+    static const char* const kValues[] = {NULL, "0", "1"};
+    static const char* const kFrontEnd[] = {"DSD_NEO_AUTO_PPM",    "DSD_NEO_IQ_BALANCE", "DSD_NEO_IQ_DC_BLOCK",
+                                            "DSD_NEO_IQ_DC_SHIFT", "DSD_NEO_TED_GAIN",   "DSD_NEO_TCP_AUTOTUNE"};
+    for (size_t i = 0; i < sizeof kFrontEnd / sizeof kFrontEnd[0]; i++) {
+        (void)dsd_test_unsetenv(kFrontEnd[i]);
+    }
+    int rc = session_goes_on_from_its_start();
+    for (size_t e = 0; e < 3; e++) {
+        for (size_t k = 0; k < 3; k++) {
+            rc |= start_order_case(ini, kValues[e], kValues[k], 0);
+            rc |= start_order_case(ini, kValues[e], kValues[k], 1);
+        }
+    }
+    static const char* const kFiles[] = {"c.ini", NULL};
+    rc |= expect_true("temp dir removed", dsd_test_remove_temp_dir(dir, kFiles) == 0);
+
+    /* The two with a number, kept in the range they run in. */
+    if (dsd_test_setenv("DSD_NEO_IQ_DC_SHIFT", "99", 1) != 0 || dsd_test_setenv("DSD_NEO_TED_GAIN", "0.06", 1) != 0) {
+        return expect_true("export", 0);
+    }
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (new_session(&opts, &state) != 0) {
+        return expect_true("alloc", 0);
+    }
+    char* argv[] = {"dsd-neo", NULL};
+    int exit_rc = 0;
+    rc |= expect_true("start with a shift and a gain",
+                      dsd_runtime_bootstrap(1, argv, opts, state, NULL, &exit_rc) == DSD_BOOTSTRAP_CONTINUE);
+    rc |= expect_true("exported shift", opts->rtl_iq_dc_shift == 15);
+    rc |= expect_near("exported gain", (double)opts->rtl_ted_gain, (double)0.06f);
+    free_session(opts, state);
+    (void)dsd_test_unsetenv("DSD_NEO_IQ_DC_SHIFT");
+    (void)dsd_test_unsetenv("DSD_NEO_TED_GAIN");
+
+    rc |= expect_true("a start's variable names its row", dsd_start_environment_setting("DSD_NEO_IQ_DC_SHIFT") != NULL);
+    rc |= expect_true("another variable has none", dsd_start_environment_setting("DSD_NEO_AUTO_PPM_SNR_DB") == NULL);
+    return rc;
+}
+
 static int
 run_session_reset(void) {
     /* An exported calculator CSV would make every bootstrap here the calculator's one-shot. */
@@ -511,6 +645,7 @@ run_session_reset(void) {
     rc |= expect_true("the host override never reached the environment", getenv("DSD_NEO_NO_SIGNAL_HANDLERS") == NULL);
     dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
     (void)dsd_test_unsetenv("DSD_NEO_INPUT_VOLUME");
+    rc |= run_start_order();
     return rc;
 }
 

@@ -1744,12 +1744,8 @@ lbl_rtl_rtltcp_autotune(const void* v, char* b, size_t n) {
 const char*
 lbl_rtl_auto_ppm(const void* v, char* b, size_t n) {
     const UiCtx* c = (const UiCtx*)v;
-    int on = (c && c->opts && c->opts->rtl_auto_ppm) ? 1 : 0;
-    if (c && c->state && c->state->rtl_ctx) {
-        dsd_frontend_metrics metrics = menu_frontend_metrics(v);
-        on = metrics.auto_ppm_enabled;
-    }
-    DSD_SNPRINTF(b, n, "Auto-PPM [%s]", onoff(on));
+    /* The setting, which the row's click flips; whether the receiver can be corrected is the status display's. */
+    DSD_SNPRINTF(b, n, "Auto-PPM [%s]", onoff(c && c->opts && c->opts->rtl_auto_ppm));
     return b;
 }
 

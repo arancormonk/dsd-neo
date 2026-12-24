@@ -2503,32 +2503,15 @@ act_decode_mode(void* v) {
 #ifdef USE_RADIO
 // ---- RTL DSP values entered as a number rather than stepped ----
 
-/* The DSP layer only offers a DELTA op for k, so an absolute value typed into the
-   prompt has to be turned into one. The baseline is read here, in the callback,
-   rather than snapshotted when the prompt opened: the prompt is modeless, and the
-   queue handler applies the delta to whatever k is live by the time it runs, so a
-   stale baseline (a stream restart or a config apply in between) lands on a k the
-   operator never typed. */
+/* The number typed goes to the decoder as it is: a difference would be from the shift this frame shows, not from the one
+   in force when the command runs (issue #1072). */
 static void
 cb_iq_dc_k(void* u, int ok, int k) {
-    const UiCtx* c = ui_ctx_from_action(u);
-    if (!ok || !c) {
+    UNUSED(u);
+    if (!ok) {
         return;
     }
-    if (k < 6) {
-        k = 6;
-    }
-    if (k > 15) {
-        k = 15;
-    }
-    /* The frame this answer arrives in (the menu's context). */
-    dsd_frontend_metrics metrics;
-    (void)dsd_app_frontend_get_metrics_for_snapshot(c->opts, c->state, &metrics, 0U);
-    const int delta = k - metrics.iq_dc_shift_k;
-    if (delta == 0) {
-        return;
-    }
-    dsd_app_dsp_payload p = {.op = DSD_APP_DSP_OP_IQ_DC_K_DELTA, .a = delta};
+    dsd_app_dsp_payload p = {.op = DSD_APP_DSP_OP_IQ_DC_K_SET, .a = dsd_iq_dc_shift_clamp(k)};
     (void)dsd_app_command_dsp_op(&p);
 }
 
@@ -2538,9 +2521,7 @@ act_iq_dc_k_prompt(void* v) {
     if (!c) {
         return;
     }
-    dsd_frontend_metrics metrics;
-    (void)dsd_app_frontend_get_metrics_for_snapshot(c->opts, c->state, &metrics, 0U);
-    ui_prompt_open_int_async("IQ DC shift k (6..15)", metrics.iq_dc_shift_k, cb_iq_dc_k, v);
+    ui_prompt_open_int_async("IQ DC shift k (6..15)", dsd_opts_iq_dc_shift(c->opts), cb_iq_dc_k, NULL);
 }
 
 /* 10, not 1: DSD_APP_DSP_OP_TED_GAIN_SET clamps there, so a lower bound of 1 in
@@ -2567,9 +2548,7 @@ act_ted_gain_prompt(void* v) {
     if (!c) {
         return;
     }
-    dsd_frontend_metrics metrics;
-    (void)dsd_app_frontend_get_metrics_for_snapshot(c->opts, c->state, &metrics, 0U);
-    const int milli = (int)(metrics.ted_gain * 1000.0f + 0.5f);
+    const int milli = (int)(dsd_opts_ted_gain(c->opts) * 1000.0f + 0.5f);
     ui_prompt_open_int_async("CQPSK timing gain (x0.001, 10..500)", milli, cb_ted_gain, NULL);
 }
 #endif /* USE_RADIO */

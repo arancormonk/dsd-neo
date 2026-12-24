@@ -14,7 +14,6 @@
 
 #include <atomic>
 #include <dsd-neo/core/opts.h>
-#include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/dsp/demod_pipeline.h>
 #include <dsd-neo/dsp/demod_state.h>
@@ -22,7 +21,6 @@
 #include <dsd-neo/dsp/resampler.h>
 #include <dsd-neo/dsp/ted.h>
 #include <dsd-neo/io/rtl_demod_config.h>
-#include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/log.h>
@@ -30,7 +28,6 @@
 #include <dsd-neo/runtime/ring.h>
 #include <dsd-neo/runtime/squelch.h>
 #include <dsd-neo/runtime/tetra_rate.h>
-#include <limits.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -469,10 +466,10 @@ demod_reset_costas_loop(struct demod_state* demod) {
 }
 
 static void
-demod_apply_ted_defaults(struct demod_state* demod, const dsdneoRuntimeConfig* cfg) {
+demod_apply_ted_defaults(struct demod_state* demod, const dsd_opts* opts) {
     demod->ted_enabled = 0;
-    demod->ted_gain = cfg->ted_gain_is_set ? cfg->ted_gain : 0.025f;
-    demod->ted_gain_is_set = cfg->ted_gain_is_set ? 1 : 0;
+    demod->ted_gain = dsd_opts_ted_gain(opts);
+    demod->ted_gain_is_set = opts->rtl_ted_gain > 0.0f ? 1 : 0;
     demod->ted_effective_gain = demod->ted_gain;
     demod->ted_sps = 10;
     demod->ted_mu = 0.0f;
@@ -499,16 +496,12 @@ demod_apply_cqpsk_defaults(struct demod_state* demod, const dsd_opts* opts) {
 }
 
 static void
-demod_apply_iq_defaults(struct demod_state* demod, const dsdneoRuntimeConfig* cfg) {
-    demod->iq_dc_block_enable = cfg->iq_dc_block_is_set ? (cfg->iq_dc_block_enable != 0) : 0;
-    demod->iq_dc_shift = cfg->iq_dc_shift_is_set ? cfg->iq_dc_shift : 11;
+demod_apply_iq_defaults(struct demod_state* demod, const dsd_opts* opts) {
+    demod->iq_dc_block_enable = opts->rtl_iq_dc_block ? 1 : 0;
+    demod->iq_dc_shift = dsd_opts_iq_dc_shift(opts);
     demod->iq_dc_avg_r = demod->iq_dc_avg_i = 0;
-    const dsd_env_value iqb_value("DSD_NEO_IQ_BALANCE");
-    const char* iqb = iqb_value.c_str();
-    if (iqb && *iqb) {
-        int parsed = 0;
-        demod->iqbal_enable = (dsd_parse_int_strict(iqb, 10, INT_MIN, INT_MAX, &parsed) == 0 && parsed != 0) ? 1 : 0;
-    }
+    demod->iq_dc_start = 0;
+    demod->iqbal_enable = opts->rtl_iq_balance ? 1 : 0;
 }
 
 /* The historical channel-LPF enable rule: DSD_NEO_CHANNEL_LPF when set, otherwise on from a 20 kHz rate_in. */
@@ -657,9 +650,9 @@ rtl_demod_config_from_env_and_opts(struct demod_state* demod, const dsd_opts* op
     demod_apply_resampler_target_defaults(demod, cfg);
     demod->digital_resample_mode = opts->digital_resample_mode;
     demod_reset_costas_loop(demod);
-    demod_apply_ted_defaults(demod, cfg);
+    demod_apply_ted_defaults(demod, opts);
     demod_apply_cqpsk_defaults(demod, opts);
-    demod_apply_iq_defaults(demod, cfg);
+    demod_apply_iq_defaults(demod, opts);
     demod_apply_channel_lpf_defaults(demod, opts, cfg);
     demod_finalize_runtime_profile(demod, opts);
     demod_note_am_input_bypasses(demod);
@@ -838,14 +831,9 @@ rtl_demod_select_defaults_for_mode(struct demod_state* demod, const dsd_opts* op
     if (!demod || !opts || !output) {
         return;
     }
-    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-    if (!cfg) {
-        return;
-    }
 
-    int ted_gain_is_set = (demod->ted_gain_is_set || cfg->ted_gain_is_set) ? 1 : 0;
     if (dsd_opts_has_digital_decode_mode(opts)) {
-        rtl_demod_apply_digital_default_tracking(demod, opts, output, ted_gain_is_set);
+        rtl_demod_apply_digital_default_tracking(demod, opts, output, demod->ted_gain_is_set);
     }
 }
 

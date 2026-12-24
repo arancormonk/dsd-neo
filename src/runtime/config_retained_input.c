@@ -340,8 +340,8 @@ typedef struct {
 #define INPUT_FLAGGED_KEY(field, flag)                                                                                 \
     {offsetof(dsdneoUserConfig, field), sizeof(((dsdneoUserConfig*)0)->field), offsetof(dsdneoUserConfig, flag)}
 
-/* Every [input] field but has_input, the flags (merged with their keys), the RTL-SDR selector and airspy with its serial's
-   refusal (each merged whole, below) and input_unholdable (a patch's marks make the merge unstartable, below). */
+/* Every [input] field but has_input, the flags (merged with their keys), rtl_auto_ppm (merge_input_keys()), the RTL-SDR
+   selector and airspy with its serial's refusal (each merged whole, below) and input_unholdable (a patch's marks make the merge unstartable, below). */
 static const input_key k_input_keys[] = {
     INPUT_KEY(input_source),
     INPUT_KEY(pulse_input),
@@ -358,7 +358,6 @@ static const input_key k_input_keys[] = {
     /* So does the note that the analog default was in force: a patch naming a squelch key clears it. */
     INPUT_FLAGGED_KEY(rtl_sql_analog_default, rtl_sql_is_set),
     INPUT_KEY(rtl_volume),
-    INPUT_KEY(rtl_auto_ppm),
     INPUT_KEY(rtltcp_host),
     INPUT_KEY(rtltcp_port),
     INPUT_KEY(soapy_args),
@@ -495,6 +494,13 @@ merge_input_keys(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const 
        the merge an [input] no config can start (input_is_unstartable()), and the copy held stays. */
     merged->input_unholdable |= patch->input_unholdable;
     merge_key_table(merged, patch, defaults, k_input_keys, sizeof k_input_keys / sizeof k_input_keys[0]);
+    /* auto_ppm comes from a patch that names an RTL-SDR or rtl_tcp source only, as the running session takes it (issue
+       #1072). */
+    if (dsd_user_config_auto_ppm_is_set(patch)
+        && (patch->input_source == DSDCFG_INPUT_RTL || patch->input_source == DSDCFG_INPUT_RTLTCP)) {
+        merged->rtl_auto_ppm = patch->rtl_auto_ppm;
+        merged->rtl_auto_ppm_is_set = 1;
+    }
     if (patch->input_source == DSDCFG_INPUT_IFAUDIO) {
         merge_key_table(merged, patch, defaults, k_if_input_keys, sizeof k_if_input_keys / sizeof k_if_input_keys[0]);
     }

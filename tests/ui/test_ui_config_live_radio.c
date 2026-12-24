@@ -16,7 +16,6 @@
 #include <dsd-neo/engine/manual_tune.h>
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/io/rtl_stream_fwd.h>
-#include <dsd-neo/platform/env.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_mode.h>
@@ -30,6 +29,7 @@
 #include <string.h>
 #include "commands_internal.h"
 #include "dsd-neo/app_control/commands.h"
+#include "dsd-neo/app_control/frontend.h"
 #include "dsd-neo/app_control/frontend_runtime.h"
 #include "frame_sync_internal.h"
 #include "manual_tune_pending.h"
@@ -55,7 +55,9 @@ typedef struct {
     int volume;
     int bias_tee;
     int capture;
-    char auto_ppm_env[8];
+    int auto_ppm;
+    int iq_dc_shift;
+    int ted_gain_milli;
     int frame_dmr;
     int frame_nxdn48;
     int p25p2; /* the start's, not the create's */
@@ -130,7 +132,9 @@ __wrap_rtl_stream_create(dsd_opts* opts, RtlSdrContext** out_ctx) {
         made->capture = opts->iq_capture_requested;
         made->frame_dmr = opts->frame_dmr;
         made->frame_nxdn48 = opts->frame_nxdn48;
-        (void)dsd_env_copy("DSD_NEO_AUTO_PPM", made->auto_ppm_env, sizeof made->auto_ppm_env);
+        made->auto_ppm = opts->rtl_auto_ppm;
+        made->iq_dc_shift = opts->rtl_iq_dc_shift;
+        made->ted_gain_milli = (int)lroundf(opts->rtl_ted_gain * 1000.0f);
     }
     ++g_creates;
     *out_ctx = (RtlSdrContext*)(void*)g_stream_token;
@@ -308,9 +312,10 @@ session_on(const char* dev) {
     g_next_output_rate_hz = 0U;
     g_cqpsk = 0;
     DSD_MEMCPY(g_published, k_default_open, sizeof g_published);
-    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
-    /* Hidden: a variable the caller of the test exported is not part of a case. */
-    (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM", NULL);
+    /* What the fake stream runs: a real open takes these from the options. */
+    rtl_stream_set_auto_ppm(0);
+    rtl_stream_toggle_iq_balance(0);
+    rtl_stream_set_iq_dc(0, -1);
     dsd_engine_note_stream_source(g_opts, g_state, 0);
     count_opens_anew();
 }
@@ -1560,8 +1565,8 @@ test_restart_times_a_phase2_call_for_the_new_rate(void) {
     return rc;
 }
 
-/* A config that turns auto_ppm on and whose restart fails leaves it off for the input it puts back: the session variable
-   the staging set goes with it, before that input opens. */
+/* A config that turns auto_ppm on and whose restart fails leaves it off for the input it puts back, before that input
+   opens. */
 static int
 test_failed_restart_leaves_auto_ppm_off(void) {
     DSD_SNPRINTF(g_label, sizeof g_label, "%s", "failed restart with auto_ppm");
@@ -1572,8 +1577,8 @@ test_failed_restart_leaves_auto_ppm_off(void) {
     g_fail_starts = 1;
     int rc = apply();
     rc |= expect_int("opens", g_creates, 2);
-    rc |= expect_str("the candidate's auto-PPM", g_opens[0].auto_ppm_env, "1");
-    rc |= expect_str("the auto-PPM put back", g_opens[1].auto_ppm_env, "");
+    rc |= expect_int("the candidate's auto-PPM", g_opens[0].auto_ppm, 1);
+    rc |= expect_int("the auto-PPM put back", g_opens[1].auto_ppm, 0);
     rc |= expect_int("the session's auto-PPM", g_opts->rtl_auto_ppm, 0);
 
     /* A raw I/Q stream's re-plan puts its settings back itself. */
@@ -1590,7 +1595,7 @@ test_failed_restart_leaves_auto_ppm_off(void) {
     g_fail_starts = 1;
     rc |= apply();
     rc |= expect_int("opens", g_creates, 2);
-    rc |= expect_str("the auto-PPM put back", g_opens[1].auto_ppm_env, "");
+    rc |= expect_int("the auto-PPM put back", g_opens[1].auto_ppm, 0);
     rc |= expect_int("the session's auto-PPM", g_opts->rtl_auto_ppm, 0);
     rc |= expect_int("the level it warned below", fabs(g_opts->input_warn_db + 50.5) < 1e-9, 1);
     rc |= expect_int("the rate of the file staged for later", g_opts->staged_file_sample_rate, 96000);
@@ -1614,16 +1619,16 @@ test_failed_restart_leaves_auto_ppm_off(void) {
     rc |= expect_int("the volume put back", g_opens[1].volume, 2);
     rc |= expect_int("the session's volume", g_opts->rtl_volume_multiplier, 2);
 
-    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "failed restart over a session variable");
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "failed restart that would switch auto_ppm off");
     session_on(k_rtl);
-    (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM", "0");
+    g_opts->rtl_auto_ppm = 1;
     config_own_source(k_rtl);
     config_key("digital_resample", "off");
-    config_key("auto_ppm", "true");
+    config_key("auto_ppm", "false");
     g_fail_starts = 1;
     rc |= apply();
-    rc |= expect_str("the variable that stood", g_opens[1].auto_ppm_env, "0");
-    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    rc |= expect_int("the candidate's auto-PPM", g_opens[0].auto_ppm, 0);
+    rc |= expect_int("the auto-PPM put back", g_opens[1].auto_ppm, 1);
     return rc;
 }
 
@@ -1655,6 +1660,191 @@ test_stopped_airspy_holds_the_width_it_opens_on(void) {
     return rc;
 }
 
+static int
+apply_dsp_key(const char* key, const char* value) {
+    dsd_user_config_init(&g_cfg);
+    (void)dsd_user_config_apply_section(&g_cfg, "dsp");
+    if (key) {
+        (void)dsd_user_config_apply_key(&g_cfg, "dsp", key, value);
+    }
+    return apply();
+}
+
+static int
+apply_auto_ppm(const char* value) {
+    config_own_source(k_rtl);
+    if (value) {
+        config_key("auto_ppm", value);
+    }
+    return apply();
+}
+
+/* What the running stream was asked for, and what a save of the session writes. */
+static int
+expect_front_end(int auto_ppm, int iq_balance, int iq_dc_block) {
+    static dsdneoUserConfig saved;
+    dsd_snapshot_opts_to_user_config(g_opts, g_state, &saved);
+    int rc = expect_int("the session's auto-PPM", g_opts->rtl_auto_ppm, auto_ppm);
+    rc |= expect_int("the stream's auto-PPM", rtl_stream_get_auto_ppm(), auto_ppm);
+    rc |= expect_int("the stream's I/Q balance", rtl_stream_get_iq_balance(), iq_balance);
+    rc |= expect_int("the stream's DC blocker", rtl_stream_get_iq_dc(NULL), iq_dc_block);
+    /* Named whichever they are: a key left out would not switch it off when the file is loaded. */
+    rc |= expect_int("a save names all three",
+                     saved.rtl_auto_ppm_is_set && saved.iq_balance_is_set && saved.iq_dc_block_is_set, 1);
+    rc |= expect_int("a save's auto_ppm", saved.rtl_auto_ppm, auto_ppm);
+    rc |= expect_int("a save's iq_balance", saved.iq_balance, iq_balance);
+    rc |= expect_int("a save's iq_dc_block", saved.iq_dc_block, iq_dc_block);
+    return rc;
+}
+
+/* A config reaches the stream that runs, every time one is loaded, and restarts nothing for it. */
+static int
+test_front_end_keys_reach_the_running_stream(void) {
+    int rc = 0;
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "auto_ppm, config after config");
+    session_on(k_rtl);
+    rc |= apply_auto_ppm("false");
+    rc |= expect_front_end(0, 0, 0);
+    rc |= apply_auto_ppm("true");
+    rc |= expect_front_end(1, 0, 0);
+    rc |= apply_auto_ppm("false");
+    rc |= expect_front_end(0, 0, 0);
+    rc |= expect_untouched();
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "[dsp], config after config");
+    session_on(k_rtl);
+    rc |= apply_dsp_key("iq_balance", "true");
+    rc |= expect_front_end(0, 1, 0);
+    rc |= apply_dsp_key("iq_dc_block", "true");
+    rc |= expect_front_end(0, 1, 1);
+    rc |= apply_dsp_key("iq_balance", "false");
+    rc |= expect_front_end(0, 0, 1);
+    rc |= apply_dsp_key("iq_dc_block", "false");
+    rc |= expect_front_end(0, 0, 0);
+    rc |= expect_untouched();
+    return rc;
+}
+
+/* A key a config does not name keeps what runs. */
+static int
+test_front_end_keys_not_named_keep_what_runs(void) {
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "keys not named");
+    session_on(k_rtl);
+    int rc = apply_auto_ppm("true");
+    rc |= apply_dsp_key("iq_balance", "true");
+    rc |= apply_dsp_key("iq_dc_block", "true");
+    rc |= apply_auto_ppm(NULL);
+    rc |= expect_front_end(1, 1, 1);
+    rc |= apply_dsp_key(NULL, NULL);
+    rc |= expect_front_end(1, 1, 1);
+    config_input();
+    config_key("auto_ppm", "false"); /* read under an RTL-SDR or rtl_tcp source only */
+    rc |= apply();
+    rc |= expect_front_end(1, 1, 1);
+    return rc;
+}
+
+static int
+menu_dsp_op(int op, int a) {
+    const dsd_app_dsp_payload p = {.op = op, .a = a};
+    int rc =
+        expect_int("queued", dsd_app_command_submit(DSD_APP_CMD_DSP_OP, &p, sizeof p), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("drained", dsd_app_drain_cmds(g_opts, g_state), 1);
+    return rc;
+}
+
+static int
+menu_auto_ppm(int32_t on) {
+    int rc = expect_int("queued", dsd_app_command_submit(DSD_APP_CMD_RTL_SET_AUTO_PPM, &on, sizeof on),
+                        DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("drained", dsd_app_drain_cmds(g_opts, g_state), 1);
+    return rc;
+}
+
+/* While the program runs, the last thing done wins: a menu choice over a config, and a config over a menu choice. */
+static int
+test_the_last_front_end_choice_wins(void) {
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "menu and config in turn");
+    session_on(k_rtl);
+    int rc = menu_auto_ppm(1);
+    rc |= menu_dsp_op(DSD_APP_DSP_OP_TOGGLE_IQBAL, 0);
+    rc |= menu_dsp_op(DSD_APP_DSP_OP_IQ_DC_TOGGLE, 0);
+    rc |= expect_front_end(1, 1, 1);
+    rc |= apply_auto_ppm("false");
+    rc |= apply_dsp_key("iq_balance", "false");
+    rc |= apply_dsp_key("iq_dc_block", "false");
+    rc |= expect_front_end(0, 0, 0);
+    rc |= menu_auto_ppm(1);
+    rc |= menu_dsp_op(DSD_APP_DSP_OP_TOGGLE_IQBAL, 0);
+    rc |= expect_front_end(1, 1, 0);
+    return rc;
+}
+
+/* With no stream there is nobody to ask: the options take the choice, whatever the last stream left published, and the
+   next open starts on it. */
+static int
+test_front_end_choices_without_a_stream(void) {
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "choices with no stream");
+    session_on(k_rtl);
+    rtl_stream_toggle_iq_balance(1); /* the stream that stopped ran it, by an earlier session's choice */
+    g_state->rtl_ctx = NULL;
+    int rc = menu_dsp_op(DSD_APP_DSP_OP_TOGGLE_IQBAL, 0);
+    rc |= expect_int("the session's I/Q balance", g_opts->rtl_iq_balance, 1);
+    rc |= menu_dsp_op(DSD_APP_DSP_OP_TOGGLE_IQBAL, 0);
+    rc |= expect_int("the session's I/Q balance, off again", g_opts->rtl_iq_balance, 0);
+    rc |= expect_int("nobody asked", rtl_stream_get_iq_balance(), 1);
+    rc |= menu_dsp_op(DSD_APP_DSP_OP_IQ_DC_K_SET, 13);
+    rc |= menu_dsp_op(DSD_APP_DSP_OP_TED_GAIN_SET, 40);
+    rc |= expect_int("the session's shift", g_opts->rtl_iq_dc_shift, 13);
+    rc |= expect_int("the session's timing gain", (long)lroundf(g_opts->rtl_ted_gain * 1000.0f), 40);
+    /* What a frontend shows is the settings, not what the stopped stream left. */
+    dsd_frontend_metrics shown;
+    DSD_MEMSET(&shown, 0, sizeof shown);
+    rc |= expect_int("the metrics", dsd_app_frontend_get_metrics_for_snapshot(g_opts, g_state, &shown, 0U), 0);
+    rc |= expect_int("the I/Q balance shown", shown.iq_balance, 0);
+    rc |= expect_int("the DC blocker shown", shown.iq_dc_enabled, 0);
+    rc |= expect_int("the shift shown", shown.iq_dc_shift_k, 13);
+    rc |= expect_int("the timing gain shown", (long)lroundf(shown.ted_gain * 1000.0f), 40);
+    return rc;
+}
+
+/* The shift and the timing gain chosen from the menu survive a restart: the stream opens on them. */
+static int
+test_menu_shift_and_gain_survive_a_restart(void) {
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "shift and gain over a restart");
+    session_on(k_rtl);
+    int rc = menu_dsp_op(DSD_APP_DSP_OP_IQ_DC_K_DELTA, 2);
+    rc |= menu_dsp_op(DSD_APP_DSP_OP_TED_GAIN_SET, 40);
+    int shift = 0;
+    (void)rtl_stream_get_iq_dc(&shift);
+    rc |= expect_int("the running stream's shift", shift, 13);
+    rc |= expect_int("the running stream's timing gain", (long)lroundf(rtl_stream_get_ted_gain() * 1000.0f), 40);
+    config_own_source(k_rtl);
+    config_key("digital_resample", "off");
+    rc |= apply();
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_int("the shift it opens on", g_opens[0].iq_dc_shift, 13);
+    rc |= expect_int("the timing gain it opens on", g_opens[0].ted_gain_milli, 40);
+    return rc;
+}
+
+/* [dsp] stays applied when the input a config names does not start, and reaches the stream that came back. */
+static int
+test_dsp_keys_survive_a_failed_restart(void) {
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "[dsp] beside a failed restart");
+    session_on(k_rtl);
+    config_own_source(k_rtl);
+    config_key("digital_resample", "off");
+    config_key("auto_ppm", "true");
+    (void)dsd_user_config_apply_section(&g_cfg, "dsp");
+    (void)dsd_user_config_apply_key(&g_cfg, "dsp", "iq_balance", "true");
+    g_fail_starts = 1;
+    int rc = apply();
+    rc |= expect_int("opens", g_creates, 2);
+    rc |= expect_front_end(0, 1, 0);
+    return rc;
+}
+
 int
 main(void) {
     static int (*const k_cases[])(void) = {
@@ -1682,6 +1872,12 @@ main(void) {
         test_restart_keeps_nothing_else,
         test_refused_airspy_setting_moves_no_frequency,
         test_restart_and_recovery_both_fail,
+        test_front_end_keys_reach_the_running_stream,
+        test_front_end_keys_not_named_keep_what_runs,
+        test_the_last_front_end_choice_wins,
+        test_front_end_choices_without_a_stream,
+        test_menu_shift_and_gain_survive_a_restart,
+        test_dsp_keys_survive_a_failed_restart,
     };
     g_opts = (dsd_opts*)calloc(1, sizeof *g_opts);
     g_state = (dsd_state*)calloc(1, sizeof *g_state);

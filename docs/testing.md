@@ -5304,7 +5304,7 @@ dsd_decode_clock_use_system(); /* on every return path */
 
 ### Environment variables in tests
 
-Production code never writes the process environment (#782): an option, an INI key or a menu sets a session
+Production code never writes the process environment (#782): an option or a menu edit sets a session
 override in `<dsd-neo/platform/env.h>`, and every reader copies values out through `dsd_env_read()` or
 `dsd_env_value`. A test that needs a user's exported variable seeds the real environment with `dsd_test_setenv()`/
 `dsd_test_unsetenv()` from `tests/test_support/test_env.h` (every test target can include it), before it starts a

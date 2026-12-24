@@ -37,7 +37,12 @@ void rtl_stream_land_retune_autogain(int onoff, int only_if_current, uint32_t se
 void rtl_stream_open_tuner_autogain(int capable);
 
 extern std::atomic<int> g_auto_ppm_enabled;
-extern std::atomic<int> g_auto_ppm_user_en;
+/* Auto-PPM as asked for: the options' setting at the stream's open, then rtl_stream_set_auto_ppm()'s. The status below
+   is what the controller makes of it. */
+extern std::atomic<int> g_auto_ppm_requested;
+/* It was switched off since the controller last ran, so the controller starts over. Decoder thread. */
+extern std::atomic<int> g_auto_ppm_start_over;
+void rtl_stream_auto_ppm_clear_status(void);
 extern std::atomic<int> g_auto_ppm_locked;
 extern std::atomic<int> g_auto_ppm_training;
 extern std::atomic<int> g_auto_ppm_lock_ppm;

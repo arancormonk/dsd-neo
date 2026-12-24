@@ -40,7 +40,6 @@
 #include <dsd-neo/io/rtl_stream_c.h>
 #endif
 #include <dsd-neo/io/udp_input.h>
-#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/analog_tones.h>
@@ -2800,57 +2799,55 @@ test_ui_dsp_op_commands_dispatch_through_queue(void) {
     rc |= expect_int_eq("DSP CQPSK toggle command drains", applied, 1);
     rc |= expect_int_eq("DSP CQPSK toggle enables mode", cq, 1);
 
-    rtl_stream_toggle_iq_balance(0);
-    (void)dsd_test_unsetenv("DSD_NEO_IQ_BALANCE");
+    opts->rtl_iq_balance = 0;
     dsp.op = DSD_APP_DSP_OP_TOGGLE_IQBAL;
     dsd_app_command_submit(DSD_APP_CMD_DSP_OP, &dsp, sizeof dsp);
     applied = dsd_app_drain_cmds(opts, state);
     rc |= expect_int_eq("DSP IQ balance command drains", applied, 1);
-    rc |= expect_int_eq("DSP IQ balance toggles on", rtl_stream_get_iq_balance(), 1);
-    char env_text[8];
-    const char* iq_balance = dsd_env_read("DSD_NEO_IQ_BALANCE", env_text, sizeof env_text);
-    rc |= expect_true("DSP IQ balance publishes env", iq_balance != NULL && strcmp(iq_balance, "1") == 0);
+    rc |= expect_int_eq("DSP IQ balance toggles on", opts->rtl_iq_balance, 1);
 
-    rtl_stream_set_iq_dc(0, 4);
-    int dc_shift = 0;
-    (void)rtl_stream_get_iq_dc(&dc_shift);
-    int dc_shift_before_toggle = dc_shift;
-    (void)dsd_test_unsetenv("DSD_NEO_IQ_DC_BLOCK");
+    opts->rtl_iq_dc_block = 0;
+    opts->rtl_iq_dc_shift = 0; /* the default */
+    int dc_shift_before_toggle = dsd_opts_iq_dc_shift(opts);
+    rc |= expect_int_eq("DSP IQ DC default shift", dc_shift_before_toggle, 11);
     dsp.op = DSD_APP_DSP_OP_IQ_DC_TOGGLE;
     dsd_app_command_submit(DSD_APP_CMD_DSP_OP, &dsp, sizeof dsp);
     applied = dsd_app_drain_cmds(opts, state);
     rc |= expect_int_eq("DSP IQ DC command drains", applied, 1);
-    rc |= expect_int_eq("DSP IQ DC toggles on", rtl_stream_get_iq_dc(&dc_shift), 1);
-    rc |= expect_int_eq("DSP IQ DC toggle preserves shift", dc_shift, dc_shift_before_toggle);
-    const char* iq_dc = dsd_env_read("DSD_NEO_IQ_DC_BLOCK", env_text, sizeof env_text);
-    rc |= expect_true("DSP IQ DC publishes env", iq_dc != NULL && strcmp(iq_dc, "1") == 0);
+    rc |= expect_int_eq("DSP IQ DC toggles on", opts->rtl_iq_dc_block, 1);
+    rc |= expect_int_eq("DSP IQ DC toggle preserves shift", dsd_opts_iq_dc_shift(opts), dc_shift_before_toggle);
 
     dsp.op = DSD_APP_DSP_OP_IQ_DC_K_DELTA;
     dsp.a = 3;
     dsd_app_command_submit(DSD_APP_CMD_DSP_OP, &dsp, sizeof dsp);
     applied = dsd_app_drain_cmds(opts, state);
-    (void)rtl_stream_get_iq_dc(&dc_shift);
     rc |= expect_int_eq("DSP IQ DC shift command drains", applied, 1);
-    rc |= expect_int_eq("DSP IQ DC shift applies delta", dc_shift, dc_shift_before_toggle + 3);
+    rc |= expect_int_eq("DSP IQ DC shift applies delta", opts->rtl_iq_dc_shift, dc_shift_before_toggle + 3);
     /* Any int32 delta clamps to the shift's range without overflowing on the way (the control API can send one). */
     dsp.a = INT32_MAX;
     dsd_app_command_submit(DSD_APP_CMD_DSP_OP, &dsp, sizeof dsp);
     (void)dsd_app_drain_cmds(opts, state);
-    (void)rtl_stream_get_iq_dc(&dc_shift);
-    rc |= expect_int_eq("DSP IQ DC shift INT32_MAX clamps high", dc_shift, 15);
+    rc |= expect_int_eq("DSP IQ DC shift INT32_MAX clamps high", opts->rtl_iq_dc_shift, 15);
     dsp.a = INT32_MIN;
     dsd_app_command_submit(DSD_APP_CMD_DSP_OP, &dsp, sizeof dsp);
     (void)dsd_app_drain_cmds(opts, state);
-    (void)rtl_stream_get_iq_dc(&dc_shift);
-    rc |= expect_int_eq("DSP IQ DC shift INT32_MIN clamps low", dc_shift, 6);
+    rc |= expect_int_eq("DSP IQ DC shift INT32_MIN clamps low", opts->rtl_iq_dc_shift, 6);
+    dsp.op = DSD_APP_DSP_OP_IQ_DC_K_SET;
+    dsp.a = 12;
+    dsd_app_command_submit(DSD_APP_CMD_DSP_OP, &dsp, sizeof dsp);
+    (void)dsd_app_drain_cmds(opts, state);
+    rc |= expect_int_eq("DSP IQ DC shift set", opts->rtl_iq_dc_shift, 12);
+    dsp.a = 99;
+    dsd_app_command_submit(DSD_APP_CMD_DSP_OP, &dsp, sizeof dsp);
+    (void)dsd_app_drain_cmds(opts, state);
+    rc |= expect_int_eq("DSP IQ DC shift set clamps", opts->rtl_iq_dc_shift, 15);
 
-    rtl_stream_set_ted_gain(0.1f);
     dsp.op = DSD_APP_DSP_OP_TED_GAIN_SET;
     dsp.a = 999;
     dsd_app_command_submit(DSD_APP_CMD_DSP_OP, &dsp, sizeof dsp);
     applied = dsd_app_drain_cmds(opts, state);
     rc |= expect_int_eq("DSP TED gain command drains", applied, 1);
-    rc |= expect_float_near("DSP TED gain command clamps high", rtl_stream_get_ted_gain(), 0.5f, 0.0001f);
+    rc |= expect_float_near("DSP TED gain command clamps high", opts->rtl_ted_gain, 0.5f, 0.0001f);
 
     rtl_stream_set_tuner_autogain(0);
     dsp.op = DSD_APP_DSP_OP_TUNER_AUTOGAIN_TOGGLE;
@@ -2859,15 +2856,13 @@ test_ui_dsp_op_commands_dispatch_through_queue(void) {
     rc |= expect_int_eq("DSP tuner autogain command drains", applied, 1);
     rc |= expect_int_eq("DSP tuner autogain toggles on", rtl_stream_get_tuner_autogain(), 1);
 
-    rtl_stream_toggle_iq_balance(1);
+    opts->rtl_iq_balance = 1;
     uint8_t short_payload[1] = {0U};
     dsd_app_command_submit(DSD_APP_CMD_DSP_OP, short_payload, sizeof short_payload);
     applied = dsd_app_drain_cmds(opts, state);
     rc |= expect_int_eq("short DSP command still drains", applied, 1);
-    rc |= expect_int_eq("short DSP command preserves IQ balance", rtl_stream_get_iq_balance(), 1);
+    rc |= expect_int_eq("short DSP command preserves IQ balance", opts->rtl_iq_balance, 1);
 
-    (void)dsd_test_unsetenv("DSD_NEO_IQ_BALANCE");
-    (void)dsd_test_unsetenv("DSD_NEO_IQ_DC_BLOCK");
     free_test_runtime(&runtime);
     return rc;
 }

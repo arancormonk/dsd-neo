@@ -685,6 +685,7 @@ apply_input_rtl_keys(dsdneoUserConfig* cfg, const char* key_lc, const char* val,
         int b = 0;
         if (user_config_parse_bool_value(val, &b) == 0) {
             cfg->rtl_auto_ppm = b;
+            cfg->rtl_auto_ppm_is_set = 1;
         }
     } else {
         return 0;
@@ -1487,11 +1488,13 @@ apply_dsp_section_key(dsdneoUserConfig* cfg, const char* key_lc, const char* val
         int b = 0;
         if (user_config_parse_bool_value(val, &b) == 0) {
             cfg->iq_balance = b;
+            cfg->iq_balance_is_set = 1;
         }
     } else if (strcmp(key_lc, "iq_dc_block") == 0) {
         int b = 0;
         if (user_config_parse_bool_value(val, &b) == 0) {
             cfg->iq_dc_block = b;
+            cfg->iq_dc_block_is_set = 1;
         }
     }
 }

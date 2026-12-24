@@ -1173,7 +1173,7 @@ validate_fixed_stream_unused_keys(const dsdneoUserConfig* cfg, const char* secti
     } k_unused[] = {
         {"rtl_gain", cfg->rtl_gain_is_set != 0, false},
         {"rtl_ppm", cfg->rtl_ppm_is_set != 0, false},
-        {"auto_ppm", cfg->rtl_auto_ppm != 0, false},
+        {"auto_ppm", dsd_user_config_auto_ppm_is_set(cfg) != 0, false},
         {"rtl_freq", cfg->rtl_freq[0] != '\0', true},
     };
 

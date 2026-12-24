@@ -4549,10 +4549,13 @@ text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is re
 These environment variables provide fine‑grained control for power users.
 
 Export them before starting `dsd-neo`. An option that sets one of them (`--auto-ppm`, `--input-volume`, the P25
-timing options and others below), an `[input] auto_ppm` or `[dsp]` config key, and the terminal menus' toggles and
-environment editor override the variable inside the process only, for the rest of that session; they never change
+timing options and others below) and the terminal menus' environment
+editor override the variable inside the process only, for the rest of that session; they never change
 the process environment, so a child process or `/proc/self/environ` still shows what was exported. An option wins over
-an exported variable; an exported variable wins over the config keys. A host that runs one session after another in
+an exported variable. `DSD_NEO_AUTO_PPM`, `DSD_NEO_IQ_BALANCE`, `DSD_NEO_IQ_DC_BLOCK`, `DSD_NEO_IQ_DC_SHIFT`,
+`DSD_NEO_TED_GAIN` and `DSD_NEO_TCP_AUTOTUNE` give only the value a session starts with, over the config file's; from
+there on the menu rows and the control API change the setting (a loaded config too, for the first three), a restart of the
+receiver keeps it, and the environment editor refuses these names. A host that runs one session after another in
 one process (the Android app) starts each session from the exported values, without the last session's overrides.
 A numeric variable reads as unset, and its default applies, when its value is not a number inside its range; `nan`
 and `inf` are never inside one.
@@ -4614,7 +4617,8 @@ Gardner/Costas/FLL-band-edge symbol chain.
   The terminal's CQPSK timing gain menu row and the DSP panel's `g:` show the gain set, or 0.025 when none is, also
   while the loop runs a post-lock gain or the TETRA chain runs 0.07
 - `DSD_NEO_IQ_DC_BLOCK=1` — enable DC blocker
-- `DSD_NEO_IQ_DC_SHIFT=<k>` — DC shift coefficient
+- `DSD_NEO_IQ_DC_SHIFT=<k>` — DC shift coefficient, 6 to 15 (default 11; a value outside is brought to the nearest)
+- `DSD_NEO_IQ_BALANCE=1` — enable I/Q balance (image suppression)
 
 Digital SNR squelch
 

@@ -1444,12 +1444,15 @@ int svc_rtl_set_bias_tee(dsd_opts* opts, const dsd_state* state, int on);
  * @return The reason, or NULL when the receiver is not the cause.
  */
 const char* svc_radio_control_unavailable_text(int device_rc);
-/** @brief Toggle RTL-TCP adaptive networking and propagate to env/stream. DSD_ERR_NOT_SUPPORTED, with nothing changed,
+/** @brief Set rtl_tcp adaptive buffering in the options and on a running rtl_tcp stream. DSD_ERR_NOT_SUPPORTED, with nothing changed,
  * on an input with fixed tuning (dsd_opts_input_has_fixed_tuning()). */
 int svc_rtltcp_set_autotune(dsd_opts* opts, const dsd_state* state, int on);
-/** @brief Toggle carrier/error-based auto PPM and propagate to env/stream. DSD_ERR_NOT_SUPPORTED, with nothing changed,
+/** @brief Set carrier/error-based auto PPM in the options and on a running stream. DSD_ERR_NOT_SUPPORTED, with nothing changed,
  * on an input with fixed tuning (dsd_opts_input_has_fixed_tuning()). */
 int svc_rtl_set_auto_ppm(dsd_opts* opts, const dsd_state* state, int on);
+/** @brief Hand the running stream the front-end settings a config can name (auto_ppm, iq_balance, iq_dc_block) as @p opts
+ * hold them (issue #1072). One it runs already changes nothing; no stream takes them at its open. Decoder thread. */
+void svc_rtl_hand_over_front_end(const dsd_opts* opts, const dsd_state* state);
 #endif
 
 /**

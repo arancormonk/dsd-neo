@@ -523,6 +523,7 @@ struct demod_state {
     int iq_dc_shift;        /* shift k for dc += (x-dc)>>k; typical 10..14 */
     float iq_dc_avg_r;      /* running DC estimate for I */
     float iq_dc_avg_i;      /* running DC estimate for Q */
+    int iq_dc_start;        /* 1: switched on since it last ran, so the next block it filters starts the estimate */
 
     /* Post-demod audio polyphase decimator (M>2) */
     int post_polydecim_enabled;   /* 0/1 gate for audio polyphase decimator */

@@ -431,6 +431,10 @@ typedef struct dsdneoRuntimeConfig {
     int snr_sql_is_set;
     int snr_sql_db; /* integer dB threshold */
 
+    /* I/Q balance (image suppression) */
+    int iq_balance_is_set;
+    int iq_balance_enable;
+
     /* Complex DC blocker */
     int iq_dc_block_is_set;
     int iq_dc_block_enable;
@@ -512,6 +516,26 @@ const dsdneoRuntimeConfig* dsd_neo_get_config(void);
  * @param state Decoder state to mutate (may be NULL).
  */
 void dsd_apply_runtime_config_to_opts(const dsdneoRuntimeConfig* cfg, dsd_opts* opts, dsd_state* state);
+
+/**
+ * @brief Give the options the front-end settings the environment sets, once, at the start (issue #1072).
+ *
+ * DSD_NEO_AUTO_PPM, DSD_NEO_IQ_BALANCE, DSD_NEO_IQ_DC_BLOCK, DSD_NEO_IQ_DC_SHIFT, DSD_NEO_TED_GAIN and
+ * DSD_NEO_TCP_AUTOTUNE: a variable that is set, exported or by an option of this session, replaces what the config file
+ * named. Called after the command line; from there on the options hold the settings, and no setting is taken from these
+ * variables again, though a refresh still parses them. Not part of dsd_apply_runtime_config_to_opts(), which also runs when the terminal changes another variable: it
+ * would put a start's value back over what a menu or a config chose since.
+ *
+ * @param cfg Runtime config snapshot (may be NULL).
+ * @param opts Decoder options to mutate (may be NULL).
+ */
+void dsd_apply_start_environment_to_opts(const dsdneoRuntimeConfig* cfg, dsd_opts* opts);
+
+/**
+ * @brief The variable @p name is one dsd_apply_start_environment_to_opts() reads: a change of it while the program runs
+ * reaches nothing. Returns what the terminal calls the setting, or NULL for any other variable.
+ */
+const char* dsd_start_environment_setting(const char* name);
 
 /*
  * User configuration (INI file)
@@ -632,8 +656,9 @@ typedef struct dsdneoUserConfig {
        dsd_squelch_analog_default_pending(), issue #899): a render writes no squelch key for any source, as a config
        that never set one, so the next start keeps the default. 0 in a loaded config. */
     int rtl_sql_analog_default;
-    int rtl_volume;   /* monitor/non-symbol gain; does not scale symbol streams */
-    int rtl_auto_ppm; /* bool */
+    int rtl_volume;          /* monitor/non-symbol gain; does not scale symbol streams */
+    int rtl_auto_ppm;        /* bool */
+    int rtl_auto_ppm_is_set; /* distinguish explicit false from omitted; see dsd_user_config_auto_ppm_is_set() */
     char rtltcp_host[128];
     int rtltcp_port;
     dsd_airspy_config airspy;
@@ -823,8 +848,10 @@ typedef struct dsdneoUserConfig {
 
     /* [dsp] */
     int has_dsp;
-    int iq_balance;  /* bool */
-    int iq_dc_block; /* bool */
+    int iq_balance;        /* bool */
+    int iq_dc_block;       /* bool */
+    int iq_balance_is_set; /* distinguish explicit false from omitted, as for rtl_auto_ppm_is_set */
+    int iq_dc_block_is_set;
 
     /* [analog] (runtime/analog_channel.h). A width is the full RF channel-filter width in Hz; 0 is the kind's
        default (the key left out), which a save does not write. The loader refuses a value outside the kind's range
@@ -1203,6 +1230,25 @@ void dsd_config_composition_judge_start(const dsd_opts* opts, dsd_state* state);
 static inline int
 dsd_user_config_rtl_gain_is_set(const dsdneoUserConfig* cfg) {
     return cfg && (cfg->rtl_gain_is_set || cfg->rtl_gain != 0);
+}
+
+/** @brief Whether @p cfg names `auto_ppm`: a key that was read (false included), or true set in code. An omitted key
+ * leaves the setting the session runs, as for the two [dsp] keys below. */
+static inline int
+dsd_user_config_auto_ppm_is_set(const dsdneoUserConfig* cfg) {
+    return cfg && (cfg->rtl_auto_ppm_is_set || cfg->rtl_auto_ppm != 0);
+}
+
+/** @brief Whether @p cfg names `iq_balance` (dsd_user_config_auto_ppm_is_set()). */
+static inline int
+dsd_user_config_iq_balance_is_set(const dsdneoUserConfig* cfg) {
+    return cfg && (cfg->iq_balance_is_set || cfg->iq_balance != 0);
+}
+
+/** @brief Whether @p cfg names `iq_dc_block` (dsd_user_config_auto_ppm_is_set()). */
+static inline int
+dsd_user_config_iq_dc_block_is_set(const dsdneoUserConfig* cfg) {
+    return cfg && (cfg->iq_dc_block_is_set || cfg->iq_dc_block != 0);
 }
 
 /**

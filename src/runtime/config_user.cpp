@@ -299,6 +299,7 @@ user_cfg_reset(dsdneoUserConfig* cfg) {
     cfg->trunk_scan_voice_hold_ms = 2000;
     cfg->trunk_scan_max_visit_ms = 0;
     cfg->rtl_auto_ppm = 0;
+    cfg->rtl_auto_ppm_is_set = 0;
     dsd_airspy_config_defaults(&cfg->airspy);
     cfg->soapy_bandwidth_hz = -1;
     cfg->soapy_bandwidth_hz_is_set = 0;
@@ -332,6 +333,8 @@ user_cfg_reset(dsdneoUserConfig* cfg) {
     // DSP defaults (match runtime defaults)
     cfg->iq_balance = 0;
     cfg->iq_dc_block = 0;
+    cfg->iq_balance_is_set = 0;
+    cfg->iq_dc_block_is_set = 0;
 }
 
 static void
@@ -1830,7 +1833,7 @@ render_input_rtl_common(FILE* out, const dsdneoUserConfig* cfg, int include_auto
     if (cfg->rtl_volume) {
         DSD_FPRINTF(out, "rtl_volume = %d\n", cfg->rtl_volume);
     }
-    if (include_auto_ppm) {
+    if (include_auto_ppm && dsd_user_config_auto_ppm_is_set(cfg)) {
         DSD_FPRINTF(out, "auto_ppm = %s\n", ini_bool(cfg->rtl_auto_ppm));
     }
 }
@@ -2301,9 +2304,15 @@ render_recording_section(FILE* out, const dsdneoUserConfig* cfg) {
 
 static void
 render_dsp_section(FILE* out, const dsdneoUserConfig* cfg) {
+    /* The keys named: one left out keeps what runs when the file is loaded live, which false would switch off. A
+       session's snapshot names both. */
     DSD_FPRINTF(out, "[dsp]\n");
-    DSD_FPRINTF(out, "iq_balance = %s\n", ini_bool(cfg->iq_balance));
-    DSD_FPRINTF(out, "iq_dc_block = %s\n", ini_bool(cfg->iq_dc_block));
+    if (dsd_user_config_iq_balance_is_set(cfg)) {
+        DSD_FPRINTF(out, "iq_balance = %s\n", ini_bool(cfg->iq_balance));
+    }
+    if (dsd_user_config_iq_dc_block_is_set(cfg)) {
+        DSD_FPRINTF(out, "iq_dc_block = %s\n", ini_bool(cfg->iq_dc_block));
+    }
     DSD_FPRINTF(out, "\n");
 }
 
@@ -2785,26 +2794,15 @@ apply_input_source_udp(const dsdneoUserConfig* cfg, dsd_opts* opts) {
     }
 }
 
-/* An INI key's session override, set only when the variable reads as unset (#782). A refused one is logged: the key
-   would otherwise not reach the config that reads the variable. */
-static void
-ini_override_if_unset(const char* name, const char* value) {
-    if (dsd_env_set_if_unset(DSD_ENV_LAYER_SESSION, name, value) != 0) {
-        LOG_WARN("Config: could not set %s for this session; the key may not take effect\n", name);
-    }
-}
-
 static void
 apply_input_rtl_auto_ppm(const dsdneoUserConfig* cfg, dsd_opts* opts) {
-    if (!cfg || !opts) {
-        return;
-    }
-    if (cfg->input_source != DSDCFG_INPUT_RTL && cfg->input_source != DSDCFG_INPUT_RTLTCP) {
+    /* Named only (issue #1072): a config without the key leaves the setting that runs. At the start an exported
+       DSD_NEO_AUTO_PPM and --auto-ppm still win (dsd_apply_start_environment_to_opts()). */
+    if (!cfg || !opts || !dsd_user_config_auto_ppm_is_set(cfg)
+        || (cfg->input_source != DSDCFG_INPUT_RTL && cfg->input_source != DSDCFG_INPUT_RTLTCP)) {
         return;
     }
     opts->rtl_auto_ppm = cfg->rtl_auto_ppm ? 1 : 0;
-    /* An exported DSD_NEO_AUTO_PPM, or one this session already set, wins over the INI key. */
-    ini_override_if_unset("DSD_NEO_AUTO_PPM", opts->rtl_auto_ppm ? "1" : "0");
 }
 
 /* A PCM source's squelch keys (issue #628), when the config names them: the noise squelch runs on audio input, and a
@@ -3230,13 +3228,17 @@ apply_recording_config(const dsdneoUserConfig* cfg, dsd_opts* opts) {
 }
 
 static void
-apply_dsp_config(const dsdneoUserConfig* cfg) {
-    if (!cfg || !cfg->has_dsp) {
+apply_dsp_config(const dsdneoUserConfig* cfg, dsd_opts* opts) {
+    if (!cfg || !opts || !cfg->has_dsp) {
         return;
     }
-    /* An exported variable, or one this session already set, wins over the INI key. */
-    ini_override_if_unset("DSD_NEO_IQ_BALANCE", cfg->iq_balance ? "1" : "0");
-    ini_override_if_unset("DSD_NEO_IQ_DC_BLOCK", cfg->iq_dc_block ? "1" : "0");
+    /* The keys named, as for auto_ppm (apply_input_rtl_auto_ppm()). */
+    if (dsd_user_config_iq_balance_is_set(cfg)) {
+        opts->rtl_iq_balance = cfg->iq_balance ? 1 : 0;
+    }
+    if (dsd_user_config_iq_dc_block_is_set(cfg)) {
+        opts->rtl_iq_dc_block = cfg->iq_dc_block ? 1 : 0;
+    }
 }
 
 /* A section that is present sets every key it owns: a width left out is the default (0). The loader only stores
@@ -3313,7 +3315,7 @@ dsd_apply_user_config_to_opts_impl(const dsdneoUserConfig* cfg, dsd_opts* opts, 
     apply_logging_config(cfg, opts);
     apply_alerts_config(cfg, opts);
     apply_recording_config(cfg, opts);
-    apply_dsp_config(cfg);
+    apply_dsp_config(cfg, opts);
     apply_analog_config(cfg, opts);
     if (cfg->has_receive && !cfg->receive_refused) {
         (void)dsd_scan_mode_set_configured_receive(opts, state, &cfg->receive);
@@ -3513,6 +3515,7 @@ snapshot_other_input_config(const dsd_opts* opts, const dsd_state* state, dsdneo
     }
     if (cfg->input_source == DSDCFG_INPUT_RTL || cfg->input_source == DSDCFG_INPUT_RTLTCP) {
         cfg->rtl_auto_ppm = opts->rtl_auto_ppm ? 1 : 0;
+        cfg->rtl_auto_ppm_is_set = 1;
     }
 }
 
@@ -3771,16 +3774,12 @@ snapshot_recording_config(const dsd_opts* opts, dsdneoUserConfig* cfg) {
 }
 
 static void
-snapshot_dsp_config(dsdneoUserConfig* cfg) {
+snapshot_dsp_config(const dsd_opts* opts, dsdneoUserConfig* cfg) {
     cfg->has_dsp = 1;
-    const dsd_env_value iqb_value("DSD_NEO_IQ_BALANCE");
-    const char* iqb = iqb_value.c_str();
-    int parsed = 0;
-    cfg->iq_balance = (dsd_parse_int_strict(iqb, 10, INT_MIN, INT_MAX, &parsed) == 0 && parsed != 0) ? 1 : 0;
-    const dsd_env_value dcb_value("DSD_NEO_IQ_DC_BLOCK");
-    const char* dcb = dcb_value.c_str();
-    parsed = 0;
-    cfg->iq_dc_block = (dsd_parse_int_strict(dcb, 10, INT_MIN, INT_MAX, &parsed) == 0 && parsed != 0) ? 1 : 0;
+    cfg->iq_balance = opts->rtl_iq_balance ? 1 : 0;
+    cfg->iq_balance_is_set = 1;
+    cfg->iq_dc_block = opts->rtl_iq_dc_block ? 1 : 0;
+    cfg->iq_dc_block_is_set = 1;
 }
 
 /* The configured widths, 0 when the default is in force. A scan row's own width (issue #526), an nfm row's
@@ -3862,7 +3861,7 @@ dsd_snapshot_opts_to_user_config_as_run(const dsd_opts* opts, const dsd_state* s
     snapshot_logging_config(opts, cfg);
     snapshot_alerts_config(opts, cfg);
     snapshot_recording_config(opts, cfg);
-    snapshot_dsp_config(cfg);
+    snapshot_dsp_config(opts, cfg);
     snapshot_analog_config(opts, state, cfg);
     snapshot_next_start_config(opts, cfg);
 }

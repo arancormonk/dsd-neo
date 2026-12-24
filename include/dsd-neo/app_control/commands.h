@@ -437,6 +437,7 @@ enum dsd_app_dsp_op {
     DSD_APP_DSP_OP_TOGGLE_IQBAL = 5,
     DSD_APP_DSP_OP_IQ_DC_TOGGLE = 6,
     DSD_APP_DSP_OP_IQ_DC_K_DELTA = 7, // a: delta (+/-)
+    DSD_APP_DSP_OP_IQ_DC_K_SET = 8,   // a: the shift itself (6..15)
     DSD_APP_DSP_OP_TED_GAIN_SET = 9,  // a: CQPSK timing gain
     DSD_APP_DSP_OP_TUNER_AUTOGAIN_TOGGLE = 18,
 };

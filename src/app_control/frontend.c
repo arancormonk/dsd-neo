@@ -204,12 +204,12 @@ frontend_metrics_add_snr_fallbacks(dsd_frontend_metrics* out, unsigned int snr_f
  */
 static void
 frontend_metrics_from_radio(const dsd_opts* opts, dsd_frontend_metrics* out) {
-    int iq_dc_k = 0;
-    out->iq_balance = rtl_stream_get_iq_balance();
-    out->iq_dc_enabled = rtl_stream_get_iq_dc(&iq_dc_k);
-    out->iq_dc_shift_k = iq_dc_k;
+    /* The settings, from the options (issue #1072): a stopped stream leaves its last published ones behind. */
+    out->iq_balance = opts->rtl_iq_balance ? 1 : 0;
+    out->iq_dc_enabled = opts->rtl_iq_dc_block ? 1 : 0;
+    out->iq_dc_shift_k = dsd_opts_iq_dc_shift(opts);
+    out->ted_gain = dsd_opts_ted_gain(opts);
     out->ted_sps = rtl_stream_get_ted_sps();
-    out->ted_gain = rtl_stream_get_ted_gain();
     out->cfo_hz = rtl_stream_get_cfo_hz();
     out->carrier_lock = rtl_stream_get_carrier_lock();
     out->costas_err_q14 = rtl_stream_get_costas_err_q14();
@@ -225,7 +225,6 @@ frontend_metrics_from_radio(const dsd_opts* opts, dsd_frontend_metrics* out) {
     out->snr_bias_c4fm = rtl_stream_get_snr_bias_c4fm();
     out->requested_ppm = rtl_stream_get_requested_ppm(opts);
     out->tuner_gain_valid = (rtl_stream_get_gain(&out->tuner_gain_tenth_db, &out->tuner_gain_is_auto) == 0) ? 1 : 0;
-    out->auto_ppm_enabled = rtl_stream_get_auto_ppm();
     out->tuner_autogain = rtl_stream_get_tuner_autogain();
 
     rtl_stream_costas_metrics cm;

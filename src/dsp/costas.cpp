@@ -290,12 +290,7 @@ gardner_locked(float lock_accum, int lock_count) {
 static float
 op25_gardner_gain_mu_for_lock(const demod_state* d, float lock_accum, int lock_count, bool p25_proven) {
     const float requested = (d && d->ted_gain > 0.0f) ? d->ted_gain : 0.025f;
-    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-    if (!cfg) {
-        dsd_neo_config_init();
-        cfg = dsd_neo_get_config();
-    }
-    if ((d && d->ted_gain_is_set) || (cfg && cfg->ted_gain_is_set)) {
+    if (d && d->ted_gain_is_set) { /* the setting, however it was made (dsd_opts::rtl_ted_gain) */
         return requested;
     }
     if (d && d->tetra_chain) {

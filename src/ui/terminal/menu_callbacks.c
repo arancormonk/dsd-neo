@@ -31,6 +31,7 @@
 #include <string.h>
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "dsd-neo/runtime/config.h"
 #include "dsd-neo/ui/menu_core.h"
 #include "menu_actions.h"
 #include "menu_env.h"
@@ -1358,6 +1359,12 @@ cb_env_edit_name(void* u, const char* name) {
     }
     if (strchr(name, '=') != NULL) {
         ui_statusf("Variable name cannot contain =");
+        return;
+    }
+    /* Read at the start only: an edit would reach nothing (issue #1072). */
+    const char* setting = dsd_start_environment_setting(name);
+    if (setting != NULL) {
+        ui_statusf("%s not changed: the menu row \"%s\" sets it", name, setting);
         return;
     }
     /* Taken from the name prompt and handed to the value prompt, which disposes it when it completes. */
