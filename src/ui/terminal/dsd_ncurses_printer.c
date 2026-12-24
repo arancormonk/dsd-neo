@@ -2997,6 +2997,11 @@ ui_render_call_info_ysf(const dsd_state* state) {
     printw(" ");
     ui_print_ysf_call_mode(state->ysf_cm);
     ui_print_ysf_frame_information(state->ysf_fi);
+    /* No YSF call is encrypted on air: a file played can say its call is, and it is muted for it. */
+    dsd_call_snapshot call;
+    if (ui_active_call_snapshot(state, 0U, &call) && call.crypto >= DSD_CALL_CRYPTO_ENCRYPTED_PENDING) {
+        printw("Encrypted ");
+    }
     printw("\n");
     ui_print_ysf_call_routes(state);
     ui_print_ysf_remarks(state);
@@ -3514,6 +3519,36 @@ ui_render_edacs_lcn_row(const dsd_opts* opts, const dsd_state* state, int lcn,
     printw("\n");
 }
 
+/* A ProVoice call played from a file, laid out as a slot line. A live one is on the row of its LCN; a file names none.
+   An ID the file leaves out is blank: it may be group 0 or one not heard. */
+static void
+ui_render_edacs_played_call(const dsd_state* state) {
+    dsd_call_snapshot call;
+    if (!ui_active_call_snapshot(state, 0U, &call) || (call.replay & DSD_CALL_REPLAY_PLAYED) == 0U) {
+        return;
+    }
+    const dsd_call_observation parties = {
+        .kind = call.kind,
+        .ota_target_id = call.ota_target_id,
+        .ota_source_id = call.ota_source_id,
+    };
+    char target[24] = "";
+    char source[24] = "";
+    if (call.ota_target_id != 0U) {
+        DSD_SNPRINTF(target, sizeof target, "%llu", (unsigned long long)call.ota_target_id);
+    }
+    if (call.ota_source_id != 0U) {
+        DSD_SNPRINTF(source, sizeof source, "%llu", (unsigned long long)call.ota_source_id);
+    }
+    printw("| ProVoice - TGT: [%8s] SRC: [%8s] %s%s", target, source,
+           call.kind == DSD_CALL_KIND_GROUP_VOICE     ? "Group"
+           : call.kind == DSD_CALL_KIND_PRIVATE_VOICE ? "Private"
+                                                      : "Voice",
+           call.crypto >= DSD_CALL_CRYPTO_ENCRYPTED_PENDING ? " Encrypted" : "");
+    ui_render_edacs_channel_label(state, &parties);
+    printw("\n");
+}
+
 static void
 ui_render_call_info_edacs(const dsd_opts* opts, dsd_state* state) {
     //EDACS and ProVoice
@@ -3529,6 +3564,7 @@ ui_render_call_info_edacs(const dsd_opts* opts, dsd_state* state) {
     for (int i = 1; i <= state->edacs_lcn_count; i++) {
         ui_render_edacs_lcn_row(opts, state, i, &recent);
     }
+    ui_render_edacs_played_call(state);
     if (state->carrier == 1) {
         attron(COLOR_PAIR(3));
     }

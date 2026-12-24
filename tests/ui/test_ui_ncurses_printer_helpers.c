@@ -4071,6 +4071,76 @@ test_edacs_tree_update_helpers(void) {
     dsd_state_ext_free_all(&state);
 }
 
+/* A ProVoice or YSF call played from a file: who it is from and to, and that it is encrypted; a live call's rows are as
+   they were. */
+static void
+test_played_provoice_and_ysf_call_rows(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts && state);
+    dsd_call_observation observation = {
+        .protocol = DSD_SYNC_PROVOICE_POS,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = 1234U,
+        .policy_target_id = 1234U,
+        .ota_source_id = 5678U,
+        .observed_m = 1.0,
+        .replay = DSD_CALL_REPLAY_PLAYED,
+    };
+    assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    ncurses_last_synctype = DSD_SYNC_PROVOICE_POS;
+    reset_printw_capture();
+    ui_render_call_info_edacs(opts, state);
+    assert_capture_contains("| ProVoice - TGT: [    1234] SRC: [    5678] Group [Dispatch][A]\n");
+
+    const dsd_call_crypto_update encrypted = {.classification = DSD_CALL_CRYPTO_ENCRYPTED};
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_PROVOICE_POS, &encrypted) >= 0);
+    reset_printw_capture();
+    ui_render_call_info_edacs(opts, state);
+    assert_capture_contains("| ProVoice - TGT: [    1234] SRC: [    5678] Group Encrypted [Dispatch][A]\n");
+
+    /* An ID the file leaves out is not 0. */
+    observation.kind = DSD_CALL_KIND_PRIVATE_VOICE;
+    observation.ota_target_id = observation.policy_target_id = 0U;
+    observation.observed_m = 2.0;
+    assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    reset_printw_capture();
+    ui_render_call_info_edacs(opts, state);
+    assert_capture_contains("| ProVoice - TGT: [        ] SRC: [    5678] Private\n");
+
+    observation.replay = 0U;
+    observation.observed_m = 3.0;
+    assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    reset_printw_capture();
+    ui_render_call_info_edacs(opts, state);
+    assert(strstr(g_printw_capture, "ProVoice") == NULL);
+
+    dsd_call_observation ysf = {
+        .protocol = DSD_SYNC_YSF_POS,
+        .kind = DSD_CALL_KIND_VOICE,
+        .observed_m = 4.0,
+        .replay = DSD_CALL_REPLAY_PLAYED,
+    };
+    DSD_SNPRINTF(ysf.source_text, sizeof(ysf.source_text), "%s", "N0CALL");
+    assert(dsd_call_state_observe(state, &ysf, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    state->ysf_dt = state->ysf_cm = state->ysf_fi = 9U; /* no FICH, as at start */
+    ncurses_last_synctype = DSD_SYNC_YSF_POS;
+    reset_printw_capture();
+    ui_render_call_info_ysf(state);
+    assert_capture_contains("SRC: N0CALL");
+    assert(strstr(g_printw_capture, "Encrypted") == NULL);
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_YSF_POS, &encrypted) >= 0);
+    reset_printw_capture();
+    ui_render_call_info_ysf(state);
+    assert_capture_contains("| Fusion - ");
+    assert_capture_contains("Encrypted");
+    assert_capture_contains("SRC: N0CALL");
+
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+}
+
 static void
 test_sync_tree_follows_scan_class(void) {
     dsd_opts* opts = calloc(1, sizeof(*opts));
@@ -6805,6 +6875,7 @@ main(void) {
     test_loaded_scalar_key_status();
     test_slot_row_shows_its_own_calls_key();
     test_edacs_tree_update_helpers();
+    test_played_provoice_and_ysf_call_rows();
     test_sync_tree_follows_scan_class();
     test_history_merged_slot_tags();
     test_patch_and_slot_helpers();

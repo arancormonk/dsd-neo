@@ -412,6 +412,34 @@ test_anonymous_voice_needs_dmr_media(void) {
 
 /* identityless marks a shown line naming no party: the fresh DMR call above, and the X2-TDMA, ProVoice and TETRA
    calls shown on their own exemptions; a named call and an analog call (named by its channel or mode) read 0. */
+/* A YSF recording that names no one is shown while it is the call, once a frame of it has played, however long ago its
+   last one was; before that, and on air, a YSF call that names no one reads idle. */
+static void
+test_played_anonymous_ysf_shows_once_heard(void) {
+    static const struct {
+        uint8_t replay;
+        int state;
+    } cases[] = {
+        {0U, DSD_APP_CALL_LINE_IDLE},
+        {DSD_CALL_REPLAY_PLAYED, DSD_APP_CALL_LINE_IDLE},
+        {DSD_CALL_REPLAY_PLAYED | DSD_CALL_REPLAY_VOICE, DSD_APP_CALL_LINE_ACTIVE},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_state* state = make_state();
+        dsd_call_observation observation = dsd_call_observation_data(DSD_SYNC_YSF_POS, 0U, 0U, 0U);
+        observation.kind = DSD_CALL_KIND_VOICE;
+        observation.replay = cases[i].replay;
+        observation.observed_m = 10.0;
+        assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        dsd_app_slot_call view;
+        dsd_app_slot_call_view(state, 0U, 20.0, &view);
+        assert(view.state == cases[i].state);
+        assert(view.identityless == (view.state == DSD_APP_CALL_LINE_ACTIVE ? 1U : 0U));
+        destroy_state(state);
+    }
+}
+
 static void
 test_identityless_marks_lines_naming_no_party(void) {
     static const struct {
@@ -1907,6 +1935,7 @@ main(void) {
     test_anonymous_dmr_voice_shows_while_fresh();
     test_anonymous_voice_needs_dmr_media();
     test_identityless_marks_lines_naming_no_party();
+    test_played_anonymous_ysf_shows_once_heard();
     test_view_expiry_deadlines();
     test_lead_slot_ranks_named_calls_before_identityless();
     test_live_and_cached_boundaries_agree();

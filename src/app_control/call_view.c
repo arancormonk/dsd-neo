@@ -81,11 +81,14 @@ call_names_no_party(const dsd_call_snapshot* call) {
  * named a party is published as a voice call with no identity -- a real transmission that
  * no PDU named, not noise. A direct mode call of security class DM-2-C, which encrypts
  * every identity (EN 300 396-3), publishes no party either.
+ *
+ * So is a played file's call whose reader vouches for its voice (DSD_CALL_REPLAY_VOICE): a frame
+ * of it has played, so a YSF recording that names no one is no bare sync.
  */
 static int
 call_has_no_identity(const dsd_call_snapshot* call) {
     if (DSD_SYNC_IS_X2TDMA(call->protocol) || DSD_SYNC_IS_PROVOICE(call->protocol) || call->protocol == DSD_SYNC_ANALOG
-        || DSD_SYNC_IS_TETRA(call->protocol)) {
+        || DSD_SYNC_IS_TETRA(call->protocol) || (call->replay & DSD_CALL_REPLAY_VOICE) != 0U) {
         return 0;
     }
     return call_names_no_party(call);
