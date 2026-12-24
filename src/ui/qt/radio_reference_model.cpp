@@ -1434,6 +1434,37 @@ RadioReferenceModel::applyAccountVerdict(const Reply& reply, bool current) {
 }
 
 void
+RadioReferenceModel::applyFailure(const Reply& reply, bool stillCurrent, bool dropped) {
+    /* One failure retires the whole batch. Its siblings are still in flight
+     * and carry this generation, so applySystemReply() would run
+     * finishSystemLoad() once for each of them - m_systemPending is already
+     * zero, so its "the last one landed" test passes every time - publishing
+     * a system assembled from whatever happened to arrive on top of the
+     * error. Bump the generation to drop them, and settle the busy state
+     * here because the decrements that would have done it never run. */
+    dropBatchReplies();
+    /* A refusal of credentials since edited (a fetch an edit left running)
+     * blames values that were never sent with the new ones: it settles the
+     * batch and says nothing. */
+    if (!is_refusal(reply.errorKind) || stillCurrent) {
+        setError(reply.errorKind, reply.errorText);
+    }
+    setStatus(QString());
+    if (dropped) {
+        Q_EMIT credentialsChanged();
+        Q_EMIT passwordChanged();
+    }
+    if (m_refreshRow >= 0) {
+        /* finishSystemLoad() will never run for this batch, so the caller
+         * would otherwise wait for an answer that never comes. */
+        QVariantMap result;
+        result.insert(QStringLiteral("ok"), false);
+        result.insert(QStringLiteral("error"), QStringLiteral("open"));
+        endRefresh(result);
+    }
+}
+
+void
 RadioReferenceModel::applyReply(const Reply& reply) {
     if (reply.generation != m_generation) {
         /* The user moved on; a stale reply must not overwrite fresh state. */
@@ -1463,33 +1494,7 @@ RadioReferenceModel::applyReply(const Reply& reply) {
     }
 
     if (reply.errorKind != NoError) {
-        /* One failure retires the whole batch. Its siblings are still in flight
-         * and carry this generation, so applySystemReply() would run
-         * finishSystemLoad() once for each of them - m_systemPending is already
-         * zero, so its "the last one landed" test passes every time - publishing
-         * a system assembled from whatever happened to arrive on top of the
-         * error. Bump the generation to drop them, and settle the busy state
-         * here because the decrements that would have done it never run. */
-        dropBatchReplies();
-        /* A refusal of credentials since edited (a fetch an edit left running)
-         * blames values that were never sent with the new ones: it settles the
-         * batch and says nothing. */
-        if (!is_refusal(reply.errorKind) || (current && revision == m_credRevision)) {
-            setError(reply.errorKind, reply.errorText);
-        }
-        setStatus(QString());
-        if (dropped) {
-            Q_EMIT credentialsChanged();
-            Q_EMIT passwordChanged();
-        }
-        if (m_refreshRow >= 0) {
-            /* finishSystemLoad() will never run for this batch, so the caller
-             * would otherwise wait for an answer that never comes. */
-            QVariantMap result;
-            result.insert(QStringLiteral("ok"), false);
-            result.insert(QStringLiteral("error"), QStringLiteral("open"));
-            endRefresh(result);
-        }
+        applyFailure(reply, current && revision == m_credRevision, dropped);
         return;
     }
 

@@ -135,7 +135,7 @@ class RrSavedPassword : public QObject {
     bool m_loadWanted = false;
     /* The password being saved is still the one held. */
     bool m_savingHeld = false;
-    /* restorePassword() is running: its passwordChanged() is this object's own. A removal meanwhile clears it. */
+    /* restorePassword() is running: its passwordChanged() is this object's own. */
     bool m_restoring = false;
 };
 

@@ -514,6 +514,12 @@ class RadioReferenceModel : public QObject {
     /** @brief Apply one completion. GUI thread only. */
     void applyReply(const Reply& reply);
 
+    /**
+     * @brief The failed half of applyReply(): retire the batch, show the error (a refusal only while its credentials are
+     *        @p stillCurrent), and say that a restored password was @p dropped.
+     */
+    void applyFailure(const Reply& reply, bool stillCurrent, bool dropped);
+
     /** @brief Apply a browse-list completion. @return true when it was one. */
     bool applyListReply(const Reply& reply);
 
