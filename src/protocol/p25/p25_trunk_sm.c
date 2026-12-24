@@ -4405,19 +4405,26 @@ p25_sm_note_published_identity(p25_sm_slot_ctx_t* slot_ctx, dsd_state* state, co
     p25_sm_merge_published_identity(&slot_ctx->published, state, observation->slot, &claim);
 }
 
-/* The source slot @p slot's ACTIVE call names; 0 for none. */
+/* The source slot @p slot's call names, open or ended (a reacquired call goes on from it); 0 for none. */
 static uint64_t
-p25_call_active_source(const dsd_state* state, int slot) {
+p25_call_held_source(const dsd_state* state, int slot) {
     dsd_call_snapshot call;
-    return dsd_call_state_get(state, (uint8_t)slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
-               ? call.ota_source_id
-               : 0U;
+    return dsd_call_state_get(state, (uint8_t)slot, &call) > 0 ? call.ota_source_id : 0U;
 }
 
-/* An observation that gave the open Phase 2 call a working address it did not name (@p source_before) takes the home,
- * with its alias, an earlier talker left on the call, as a voice user naming only the address does
- * (p25p2_note_voice_home()): a grant repeat names the talker so, on its own or through the next voice start. Only for a
- * checked address: a talker named by its home alone withdraws the verdict of the one the assignment holds. */
+/* Whether slot @p slot's call goes on with a transmission an earlier call of the slot began: an ended call taken up
+ * again after a sync loss, whose home the new one was seeded with. */
+static int
+p25_call_is_reacquired(const dsd_state* state, int slot) {
+    dsd_call_snapshot call;
+    return dsd_call_state_get(state, (uint8_t)slot, &call) > 0 && dsd_call_snapshot_transmission(&call) != call.epoch;
+}
+
+/* An observation that gave the open Phase 2 call, or the ended one it took up again, a working address that call did
+ * not name (@p source_before) takes the home, with its alias, an earlier talker left on the call, as a voice user
+ * naming only the address does (p25p2_note_voice_home()): a grant repeat names the talker so, on its own or through the
+ * next voice start. Only for a checked address: a talker named by its home alone withdraws the verdict of the one the
+ * assignment holds. */
 static void
 p25_call_note_filled_address(const dsd_opts* opts, dsd_state* state, const p25_sm_slot_ctx_t* slot_ctx,
                              const dsd_call_observation* observation, uint64_t source_before) {
@@ -4464,9 +4471,9 @@ p25_call_publish_observation(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state*
     }
     const dsd_call_boundary boundary = p25_call_publish_boundary(ctx, opts, state, slot, new_epoch, allow_coalesce,
                                                                  continuous_activity, &observation, observed_m);
-    const uint64_t source_before = p25_call_active_source(state, slot);
+    const uint64_t source_before = p25_call_held_source(state, slot);
     const int began = dsd_call_state_observe(state, &observation, boundary);
-    if (began == 0) {
+    if (began == 0 || (began > 0 && p25_call_is_reacquired(state, slot))) {
         p25_call_note_filled_address(opts, state, slot_ctx, &observation, source_before);
     }
     if (began >= 0) {

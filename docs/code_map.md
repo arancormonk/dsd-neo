@@ -4315,8 +4315,9 @@ suite runs under this compiler.
   (`p25_lcw_drop_alias_unless_continued()`). Dropping it at every LDU1 made a Phase 1 alias flash on and off. Phase 2
   drops it when a voice user begins a new epoch, when another roaming radio's home replaces the call's
   (`p25p2_note_voice_home()`), or when a voice user, a MAC_PTT (`p25p2_xcch_note_ptt_address()`) or a checked grant
-  repeat that gives the call its working address (`p25_call_note_filled_address()`) names an address the call's home was
-  not named with, which takes that home off the call too; the trunk state machine drops it when a slot's media closes.
+  repeat that gives the call its working address (`p25_call_note_filled_address()`, a call taken up again after a sync
+  loss included) names an address the call's home was not named with, which takes that home off the call too; the trunk
+  state machine drops it when a slot's media closes.
   The terminal UI shows an alias only on the call it was published for, and on a P25 call never an untagged one; the
   NXDN line shows NXDN's untagged text, and tagged text only on its own call. A decoder that sets the text outside call
   enrichment (NXDN) sets the tag to 0. Decided limits: a grant repeat of the address the call already names leaves a home
@@ -4335,15 +4336,16 @@ suite runs under this compiler.
   the text with no clear of its own; an HDU, `p25_lcw_doubt_talker()`, MAC_END_PTT and a carrier loss clear it. A Phase
   2 voice user naming a home clears it too, unless the home is bound to the address the call names and that address had
   no other (`p25p2_note_voice_home()`). So does any message that withdraws the talker while the call keeps its address
-  for display (`p25_sm_withdraw_live_position()`: a special address, a MAC_SIGNAL voice user of another talker), but not
-  a voice user naming the same radio by its home alone. A call that ends any other way than by MAC_END_PTT (a
-  terminator, a MAC Release, a lockout) keeps it until the slot's next call. The reception is compared only when the
-  live state is published (`ui_snapshot_drop_stale_positions()`), never on the consumer's copy: the counters behind the
-  generation are in no copy range. History rows, `-L` and the position feed do not read it. Decided limits: a position
-  nobody checked the sender of, on a call that names a radio (a roaming one named by its home alone included), is in the
-  log and history but not on the live line; an anonymous one goes when the call gains a talker; a call reacquired after
-  a fade is a new epoch and starts with none. Tests: `P25_P1_HARRIS_GPS`, `P25_P2_HARRIS_GPS`,
-  `APP_CONTROL_SNAPSHOT_EVENT_HISTORY`, `UI_NCURSES_PRINTER_HELPERS`, `P25_P1_HDU_HELPERS`.
+  for display (`p25_sm_withdraw_live_position()`: a special address, a MAC_SIGNAL voice user of another talker, a
+  MAC_PTT naming another radio than a call it did not replace), but not a voice user naming the same radio by its home
+  alone. A call that ends any other way than by MAC_END_PTT (a terminator, a MAC Release, a lockout) keeps it until the
+  slot's next call. The reception is compared only when the live state is published
+  (`ui_snapshot_drop_stale_positions()`), never on the consumer's copy: the counters behind the generation are in no
+  copy range. History rows, `-L` and the position feed do not read it. Decided limits: a position nobody checked the
+  sender of, on a call that names a radio (a roaming one named by its home alone included), is in the log and history
+  but not on the live line; an anonymous one goes when the call gains a talker; a call reacquired after a fade is a new
+  epoch and starts with none. Tests: `P25_P1_HARRIS_GPS`, `P25_P2_HARRIS_GPS`, `APP_CONTROL_SNAPSHOT_EVENT_HISTORY`,
+  `UI_NCURSES_PRINTER_HELPERS`, `P25_P1_HDU_HELPERS`.
 - Invariant (Motorola talker alias reassembly, `src/core/util/dsd_alias.c`, `<dsd-neo/core/embedded_alias.h>`): the
   MFID 0x90 alias (Phase 1 LCW 0x15/0x17, Phase 2 MAC 0x91/0x95) assembles in `dsd_state::p25_apx_alias_rx[slot]`
   (`p25_apx_alias_rx_state_t`), which owns its header copy, block bitmap and record store; it never touches the

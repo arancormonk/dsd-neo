@@ -1253,6 +1253,63 @@ test_home_on_the_voice_channels_other_paths(void) {
     trunked_fixture_close(&f);
 }
 
+/* A short sync loss ends the roamer's call and keeps the assignment, and a grant repeat takes the transmission up again
+ * in a new call, seeded with the lost one's home. Naming a radio the lost call did not, it ends the home and alias as
+ * it does on an open call; naming no radio, or the address the lost call already had, it changes nothing. */
+static void
+test_grant_repeat_after_a_sync_loss(void) {
+    static const struct {
+        const char* tag;
+        uint32_t home_src, grant_src;
+        int keeps;
+    } cases[] = {
+        {"names the radio", 0U, HOME_RADIO, 0},
+        {"names no radio", 0U, 0U, 1},
+        {"names the address the home was named with", HOME_RADIO, HOME_RADIO, 1},
+        {"names the assignment's own talker", 0U, HOME_RADIO, 1},
+    };
+
+    alias_record radios;
+    build_record_ascii(&radios, HOME_RADIO, "OWN");
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const int granted =
+            i == 3U; /* the assignment named the radio, whose call the roamer's home alone then came on */
+        fixture f;
+        trunked_fixture_open(&f);
+        home_grant(&f, HOME_CHANNEL, HOME_TG, granted ? HOME_RADIO : 0U, 1);
+        home_voice_user(&f, 0, cases[i].home_src);
+        p2_send_harris(f.opts, f.st, 1, "ROAMER1", 1);
+        dsd_call_snapshot lost;
+        expect_true("sync loss: the roamer's call and home", dsd_call_state_get(f.st, 0U, &lost) > 0
+                                                                 && lost.source_home.valid == 1U
+                                                                 && history_has_alias(f.st, 0U, "ROAMER1"));
+        expect_true("sync loss: the call ends",
+                    dsd_call_state_end_ex(f.st, 0U, dsd_decode_now_mono_s(), DSD_CALL_END_SYNC_LOSS) > 0);
+        dsd_event_sync_slot(f.opts, f.st, 0U);
+        home_grant(&f, HOME_CHANNEL, HOME_TG, cases[i].grant_src, 1);
+        dsd_call_snapshot call;
+        char label[160];
+        DSD_SNPRINTF(label, sizeof label, "sync loss, the repeat %s: the transmission goes on", cases[i].tag);
+        const int reopened = dsd_call_state_get(f.st, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
+                             && call.epoch != lost.epoch
+                             && dsd_call_snapshot_transmission(&call) == dsd_call_snapshot_transmission(&lost);
+        /* A repeat that names no radio does not reopen an ended call. */
+        expect_true(label, cases[i].grant_src != 0U ? reopened : call.epoch == lost.epoch);
+        DSD_SNPRINTF(label, sizeof label, "sync loss, the repeat %s: the home", cases[i].tag);
+        expect_true(label, (call.source_home.valid == 1U) == (cases[i].keeps != 0));
+        if (!cases[i].keeps) {
+            p2_send_record(f.opts, f.st, 1, &radios, 0x3U);
+            expect_true("sync loss: the radio's own alias is learned", policy_name_is(f.st, HOME_RADIO, "OWN"));
+        }
+        if (cases[i].grant_src != 0U) {
+            end_call_and_commit(&f, 0U);
+        }
+        DSD_SNPRINTF(label, sizeof label, "sync loss, the repeat %s: the roamer's alias on the row", cases[i].tag);
+        expect_true(label, history_has_alias(f.st, 0U, "ROAMER1") == (cases[i].keeps != 0));
+        trunked_fixture_close(&f);
+    }
+}
+
 /* Phase 1 names no home on a call, and nothing there takes one away: on a followed Phase 1 call that names no radio, a
  * grant repeat that names one keeps the alias, and even a home put on the call by hand. */
 static void
@@ -1309,6 +1366,7 @@ main(void) {
     test_home_kept_without_another_radio();
     test_address_named_again_or_before_the_start();
     test_home_on_the_voice_channels_other_paths();
+    test_grant_repeat_after_a_sync_loss();
     test_phase1_grant_repeat_leaves_the_alias();
     if (g_fail) {
         return 1;
