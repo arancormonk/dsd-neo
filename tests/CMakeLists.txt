@@ -2548,6 +2548,7 @@ add_executable(
     dsd-neo_test_provoice_process
     protocol/provoice/test_provoice_process.c
     test_support/call_state_stubs.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/edacs_afs.c
     ${PROJECT_SOURCE_DIR}/src/protocol/provoice/provoice.c
     ${PROJECT_SOURCE_DIR}/src/protocol/provoice/provoice_confirm.c
     ${PROJECT_SOURCE_DIR}/src/runtime/signal_search_hooks.c

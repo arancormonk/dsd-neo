@@ -1320,6 +1320,8 @@ test_device_view_stays_off_disk(const QString& root) {
     const MapTileKey b = key(8, 2, 1);
     h.worker->requestTiles({b}, kByHand);
     expect("a tile viewed by hand is written", wait_for([&] { return QFileInfo::exists(paths.pathFor(b)); }));
+    /* Its file is there before its delivery, which the next case must not count as its own. */
+    expect("and delivered", wait_for([&h] { return h.tiles.size() == 2U; }));
     expect("that view is not memory only", !h.worker->memoryOnlyForTest());
 
     /* A fetch begun by hand that a device-placed view keeps in flight answers that view: memory only. */

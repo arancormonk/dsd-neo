@@ -81,6 +81,22 @@ Item {
             testContext.resetCommands();
         }
 
+        // Neither an EDACS all-call nor a call to group 0 has a number: one following the other from the same radio is
+        // still a step, heard at once, on the hero and on the second slot (issue #1009).
+        function test_edacs_text_targets_are_speech_steps() {
+            var groupZero = {kind: kindGroup, name: "Group 0", tg: "Group 0", id: 0, src: "1010", protocol: "ProVoice"};
+            var allCall = {kind: kindGroup, name: "All call", tg: "All call", id: 0, src: "1010", protocol: "ProVoice"};
+            setCall(1, groupZero);
+            setCall(2, groupZero);
+            testContext.setMetric("leadSlot", 1);
+            var before = monitor.speechStep;
+            setCall(1, allCall);
+            verify(monitor.speechStep !== before, "the hero's change is a step");
+            before = monitor.speechStep;
+            setCall(2, allCall);
+            verify(monitor.speechStep !== before, "the second slot's change is a step");
+        }
+
         function test_hero_words_the_call_data() {
             return [
                 // A talkgroup call is unchanged.
@@ -88,6 +104,11 @@ Item {
                     headline: "Fire Dispatch", ids: "TG 100601 · SRC Engine 21 (100702)", privateTag: false, note: ""},
                 {tag: "group-unlisted", call: {kind: kindGroup, name: "100601", tg: "100601", id: 100601, src: "100702", protocol: "TETRA"},
                     headline: "TG 100601", ids: "SRC 100702", privateTag: false, note: ""},
+                // An EDACS all-call is to every radio: its name is no talkgroup's, and is said once (issue #1009).
+                {tag: "edacs-all-call", call: {kind: kindGroup, name: "All call", tg: "All call", id: 0, src: "1010", protocol: "ProVoice"},
+                    headline: "All call", ids: "SRC 1010", privateTag: false, note: ""},
+                {tag: "edacs-group-zero", call: {kind: kindGroup, name: "Group 0", tg: "Group 0", id: 0, src: "1010", protocol: "EDACS"},
+                    headline: "Group 0", ids: "SRC 1010", privateTag: false, note: ""},
                 // A private call: the other party, never "TG", and the talker stays visible.
                 {tag: "private-labelled", call: {kind: kindPrivate, name: "Dispatcher 7", tg: "2001234", id: 2001234, tgLabel: "Dispatcher 7", src: "Engine 21 (100702)", protocol: "TETRA"},
                     headline: "Dispatcher 7", ids: "SRC Engine 21 (100702)", privateTag: true, note: ""},
@@ -589,6 +610,10 @@ Item {
             return [
                 {tag: "group", call: {kind: kindGroup, name: "Fireground", tg: "1234567", id: 1234567, src: "7001", protocol: "DMR"},
                     identity: "Fireground · TG 1234567", privateTag: false},
+                {tag: "group-unlisted", call: {kind: kindGroup, name: "1234567", tg: "1234567", id: 1234567, src: "7001", protocol: "DMR"},
+                    identity: "TG 1234567", privateTag: false},
+                {tag: "edacs-all-call", call: {kind: kindGroup, name: "All call", tg: "All call", id: 0, src: "1010", protocol: "EDACS"},
+                    identity: "All call", privateTag: false},
                 {tag: "private-labelled", call: {kind: kindPrivate, name: "Dispatcher 7", tg: "2001234", id: 2001234, tgLabel: "Dispatcher 7", src: "7001", protocol: "DMR"},
                     identity: "Dispatcher 7", privateTag: true},
                 {tag: "private-numeric", call: {kind: kindPrivate, name: "2001234", tg: "2001234", id: 2001234, src: "7001", protocol: "DMR"},

@@ -10,15 +10,21 @@
 
 #include <assert.h>
 #include <dsd-neo/core/audio.h>
+#include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/sync_patterns.h>
+#include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/protocol/provoice/provoice.h>
 #include <dsd-neo/protocol/provoice/provoice_const.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "test_support.h"
 
 enum {
     PROVOICE_EXPECTED_HEADER_BITS = 64 + 16 + 64,
@@ -276,6 +282,84 @@ test_voice_frame_cut_by_an_input_interruption_plays_nothing_after_the_cut(void) 
     }
 }
 
+/* The status line of a followed EDACS voice channel names the call by its grant's kind: every radio, one radio or a
+   group. An all-call read as group 0, and a private call as a group (as one 100000 lower past that number). */
+static void
+test_status_line_names_the_call(void) {
+    static const struct {
+        int ea_mode;
+        dsd_call_kind kind;
+        uint16_t call_type;
+        uint32_t target;
+        const char* want;
+        int protocol;
+    } cases[] = {
+        {1, DSD_CALL_KIND_GROUP_VOICE, EDACS_IS_ALL_CALL, 0U, " Site: 7 All-Call Source: 1010 LCN: 4 ",
+         DSD_SYNC_PROVOICE_POS},
+        {0, DSD_CALL_KIND_GROUP_VOICE, EDACS_IS_ALL_CALL, 0U, " Site: 7 All-Call Source: 1010 LCN: 4 ",
+         DSD_SYNC_PROVOICE_POS},
+        {1, DSD_CALL_KIND_PRIVATE_VOICE, EDACS_IS_INDIVIDUAL, 654321U, " Site: 7 Target: 654321 Source: 1010 LCN: 4 ",
+         DSD_SYNC_PROVOICE_POS},
+        {1, DSD_CALL_KIND_PRIVATE_VOICE, EDACS_IS_INDIVIDUAL, 4321U, " Site: 7 Target: 4321 Source: 1010 LCN: 4 ",
+         DSD_SYNC_PROVOICE_POS},
+        {0, DSD_CALL_KIND_PRIVATE_VOICE, EDACS_IS_INDIVIDUAL, 4321U, " Site: 7 Target: 4321 Source: 1010 LCN: 4 ",
+         DSD_SYNC_PROVOICE_POS},
+        {1, DSD_CALL_KIND_GROUP_VOICE, EDACS_IS_GROUP, 8738U, " Site: 7 Group: 8738 Source: 1010 LCN: 4 ",
+         DSD_SYNC_PROVOICE_POS},
+        {0, DSD_CALL_KIND_GROUP_VOICE, EDACS_IS_GROUP, 291U, " Site: 7 AFS: 02-043 LCN: 4 ", DSD_SYNC_PROVOICE_POS},
+        /* An analog call still open on the channel, and a call no grant described: neither names this transmission. */
+        {0, DSD_CALL_KIND_GROUP_VOICE, EDACS_IS_ALL_CALL, 0U, NULL, DSD_SYNC_EDACS_POS},
+        {0, DSD_CALL_KIND_VOICE, 0U, 0U, NULL, DSD_SYNC_PROVOICE_POS},
+    };
+
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    static char text[8192];
+    assert(opts != NULL && state != NULL);
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        opts->trunk_enable = 1;
+        opts->trunk_is_tuned = 1;
+        state->ea_mode = cases[i].ea_mode;
+        state->edacs_site_id = 7;
+        state->edacs_tuned_lcn = 4;
+        state->edacs_a_bits = 4;
+        state->edacs_f_bits = 4;
+        state->edacs_s_bits = 3;
+        state->edacs_a_shift = 7;
+        state->edacs_f_shift = 3;
+        state->edacs_a_mask = 0xF;
+        state->edacs_f_mask = 0xF;
+        state->edacs_s_mask = 0x7;
+        const dsd_call_observation call = {
+            .protocol = cases[i].protocol,
+            .kind = cases[i].kind,
+            .ota_target_id = cases[i].target,
+            .policy_target_id = cases[i].target,
+            .ota_source_id = 1010U,
+            .service_options =
+                cases[i].call_type != 0U ? (uint16_t)(EDACS_IS_VOICE | EDACS_IS_DIGITAL | cases[i].call_type) : 0U,
+            .has_service_metadata = cases[i].call_type != 0U ? 1U : 0U,
+        };
+        assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) >= 0);
+        reset_counters();
+        dsd_test_capture_stderr cap;
+        assert(dsd_test_capture_stderr_begin(&cap, "dsdneo_provoice_status") == 0);
+        (void)processProVoice(opts, state);
+        assert(dsd_test_capture_stderr_end(&cap) == 0);
+        assert(dsd_test_capture_stderr_read(&cap, text, sizeof text) == 0);
+        const int named = strstr(text, cases[i].want != NULL ? cases[i].want : " Site: ") != NULL;
+        if (named != (cases[i].want != NULL)) {
+            DSD_FPRINTF(stderr, "status line %zu: want \"%s\" in \"%s\"\n", i,
+                        cases[i].want != NULL ? cases[i].want : "no call", text);
+            assert(0);
+        }
+    }
+    free(state);
+    free(opts);
+}
+
 int
 main(void) {
     test_process_voice_integer_playback();
@@ -283,6 +367,7 @@ main(void) {
     test_voice_process_confirms_on_the_second_frame();
     test_unconfirmed_frames_play_nothing();
     test_voice_frame_cut_by_an_input_interruption_plays_nothing_after_the_cut();
+    test_status_line_names_the_call();
     printf("PROVOICE_PROCESS: OK\n");
     return 0;
 }

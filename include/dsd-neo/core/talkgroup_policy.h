@@ -151,6 +151,17 @@ typedef struct {
 int dsd_tg_policy_decision_only_radio_blocks(const dsd_tg_policy_decision* decision);
 
 /**
+ * @brief Take the allow list's refusal (-W, DSD_TG_POLICY_BLOCK_ALLOWLIST) out of a finished decision on a call that
+ * names no talkgroup, which no list can hold: an EDACS all-call (dsd_call_snapshot_is_edacs_all_call()).
+ *
+ * Every other reason stands: a Hold, a `0` row of the group list that blocks it, a session avoid, the radio list's
+ * rows and the media flags. Tuning is allowed again only when none of those denies it (the talkgroup part by its own
+ * reasons, the combined answer by a blocked radio's too). Admission, the audio, record and export gates, the release
+ * after a list edit and the frontends' block label all apply it, so an all-call that is tuned is also heard.
+ */
+void dsd_tg_policy_lift_allow_list(dsd_tg_policy_decision* decision);
+
+/**
  * @brief Whether Hold @p hold (dsd_state::tg_hold) matches a call: a private call by either party (@p source or
  * @p target), any other call by its target alone.
  *

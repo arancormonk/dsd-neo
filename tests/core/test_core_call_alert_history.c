@@ -22,6 +22,7 @@
 #include <dsd-neo/core/source_alias.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
+#include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/core/tetra_publication.h>
@@ -2351,6 +2352,136 @@ test_edacs_ea_mode_current_event_and_unknown_lid(void) {
     rc |= expect_has_substr("edacs ea target", item->event_string, "TGT: 0088002; SRC: 0077001;");
     rc |= expect_has_substr("edacs ea site", item->event_string, "SITE: 7:2.1234;");
     rc |= expect_has_substr("edacs ea flags", item->event_string, "Analog Group INTER Call;");
+    return rc;
+}
+
+static void
+set_edacs_afs_layout(dsd_state* state) {
+    state->edacs_a_bits = 4;
+    state->edacs_f_bits = 4;
+    state->edacs_s_bits = 3;
+    state->edacs_a_shift = 7;
+    state->edacs_f_shift = 3;
+    state->edacs_a_mask = 0x0F;
+    state->edacs_f_mask = 0x0F;
+    state->edacs_s_mask = 0x07;
+}
+
+/* The grant of an EDACS call, digital, from LID @p source_id on LCN 7. */
+static int
+observe_edacs_grant(dsd_state* state, uint16_t call_type, uint64_t target_id, uint64_t source_id) {
+    dsd_call_observation observation = {
+        .protocol = DSD_SYNC_PROVOICE_POS,
+        .kind = call_type == EDACS_IS_INDIVIDUAL ? DSD_CALL_KIND_PRIVATE_VOICE : DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = target_id,
+        .policy_target_id = target_id,
+        .ota_source_id = source_id,
+        .channel = 7U,
+        .service_options = (uint16_t)(EDACS_IS_VOICE | EDACS_IS_DIGITAL | call_type),
+        .has_service_metadata = 1U,
+        .observed_m = g_observed_m,
+    };
+    if (call_type == EDACS_IS_ALL_CALL) {
+        DSD_SNPRINTF(observation.target_text, sizeof observation.target_text, "%s",
+                     DSD_CALL_EDACS_ALL_CALL_TARGET_TEXT);
+    } else if (target_id == 0U) {
+        DSD_SNPRINTF(observation.target_text, sizeof observation.target_text, "%s",
+                     DSD_CALL_EDACS_GROUP_ZERO_TARGET_TEXT);
+    }
+    g_observed_m += 0.1;
+    return dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_CONTINUE);
+}
+
+/* Issue #1009: a private call, an all-call and a call to group 0 from one radio on one channel are three rows, each
+   naming whom its own call was to. Under -W, which refuses none of the all-call, only the all-call's is exported. */
+static int
+test_edacs_rows_name_their_own_target(void) {
+    static const struct {
+        uint16_t call_type;
+        uint32_t target_id;
+        const char* target_std;
+        const char* target_ea;
+        const char* line_std;
+        const char* line_ea;
+        int gi;
+        int blocked;
+    } calls[] = {
+        {EDACS_IS_INDIVIDUAL, 4321U, "LID_4321", "", "TGT: 04321; LID: 01201;", "TGT: 0004321; SRC: 0001201;", 1, 1},
+        {EDACS_IS_ALL_CALL, 0U, "All call", "All call", "TGT: All call; LID: 01201;", "TGT: All call; SRC: 0001201;", 0,
+         0},
+        {EDACS_IS_GROUP, 0U, "000_AFS_00_000", "Group 0", "AFS: 00-000 (0000); LID: 01201;",
+         "TGT: 0000000; SRC: 0001201;", 0, 1},
+    };
+
+    enum { CALLS = sizeof calls / sizeof calls[0] };
+
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    Event_History_I* event_history = (Event_History_I*)calloc(2U, sizeof(*event_history));
+    assert(opts != NULL && state != NULL && event_history != NULL);
+    int rc = 0;
+    for (int ea = 0; ea <= 1; ea++) {
+        reset_fixture(opts, state, event_history);
+        opts->trunk_is_tuned = 1;
+        opts->trunk_tune_group_calls = 1;
+        opts->trunk_tune_private_calls = 1;
+        opts->trunk_use_allow_list = 1;
+        state->lastsynctype = DSD_SYNC_PROVOICE_POS;
+        state->ea_mode = ea;
+        set_edacs_afs_layout(state);
+        for (int i = 0; i < CALLS; i++) {
+            rc |= expect_int("edacs grant opens a call",
+                             observe_edacs_grant(state, calls[i].call_type, calls[i].target_id, 1201U), 1);
+            dsd_event_sync_slot(opts, state, 0U);
+        }
+        assert(dsd_call_state_end(state, 0U, g_observed_m) == 1);
+        dsd_event_sync_slot(opts, state, 0U);
+        for (int i = 0; i < CALLS; i++) {
+            const Event_History* item = &event_history[0].Event_History_Items[CALLS - i];
+            const char* target = ea ? calls[i].target_ea : calls[i].target_std;
+            rc |= expect_int("edacs row target", (int)item->target_id, (int)calls[i].target_id);
+            rc |= expect_int("edacs row source", (int)item->source_id, 1201);
+            rc |= expect_int("edacs row gi", item->gi, calls[i].gi);
+            rc |= expect_int("edacs row target text", strcmp(item->tgt_str, target), 0);
+            rc |= expect_int("edacs row export verdict", item->stream_blocked, calls[i].blocked);
+            rc |= expect_has_substr("edacs event line", item->event_string, ea ? calls[i].line_ea : calls[i].line_std);
+        }
+    }
+    dsd_state_ext_free_all(state);
+    free(event_history);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+/* A standard all-call whose caller was not known fades, and its repeat names the caller: one row, whose source text
+   follows the number it renders ("LID_UNK" stayed beside the learned LID). */
+static int
+test_edacs_reacquired_row_learns_its_source(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    Event_History_I* event_history = (Event_History_I*)calloc(2U, sizeof(*event_history));
+    assert(opts != NULL && state != NULL && event_history != NULL);
+    reset_fixture(opts, state, event_history);
+    set_edacs_afs_layout(state);
+    int rc = 0;
+    rc |= expect_int("all-call with no source", observe_edacs_grant(state, EDACS_IS_ALL_CALL, 0U, 0U), 1);
+    dsd_event_sync_slot(opts, state, 0U);
+    assert(end_test_call(state, 0U, DSD_CALL_END_SYNC_LOSS) == 1);
+    dsd_event_sync_slot(opts, state, 0U);
+    rc |= expect_int("its repeat reopens it", observe_edacs_grant(state, EDACS_IS_ALL_CALL, 0U, 1201U), 1);
+    dsd_event_sync_slot(opts, state, 0U);
+    assert(end_test_call(state, 0U, DSD_CALL_END_EXPLICIT) == 1);
+    dsd_event_sync_slot(opts, state, 0U);
+    const Event_History* item = &event_history[0].Event_History_Items[1];
+    rc |= expect_int("one row", (int)event_history[0].push_seq, 1);
+    rc |= expect_int("the learned source", (int)item->source_id, 1201);
+    rc |= expect_int("its text", strcmp(item->src_str, "LID_1201"), 0);
+    rc |= expect_has_substr("its event line", item->event_string, "TGT: All call; LID: 01201;");
+    dsd_state_ext_free_all(state);
+    free(event_history);
+    free(state);
+    free(opts);
     return rc;
 }
 
@@ -10121,6 +10252,8 @@ main(void) {
     rc |= test_m17_dstar_dpmr_current_strings();
     rc |= test_nxdn_current_includes_channel_encryption_and_policy_labels();
     rc |= test_edacs_ea_mode_current_event_and_unknown_lid();
+    rc |= test_edacs_rows_name_their_own_target();
+    rc |= test_edacs_reacquired_row_learns_its_source();
     rc |= test_p25_and_dmr_current_append_security_flags();
     rc |= test_scanner_mode_row_carries_channel_label();
     rc |= test_trunk_scan_row_carries_target_id();

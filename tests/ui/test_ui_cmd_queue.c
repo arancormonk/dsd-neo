@@ -14718,6 +14718,111 @@ test_provoice_toggle_closes_nfm_recording_named(void) {
     return rc | expect_named_nfm_recording("nfm call ended by the provoice toggle", &state, dir);
 }
 
+static int
+observe_edacs_private_grant(dsd_opts* opts, dsd_state* state, double observed_m) {
+    const dsd_call_observation call = {.protocol = DSD_SYNC_PROVOICE_POS,
+                                       .kind = DSD_CALL_KIND_PRIVATE_VOICE,
+                                       .ota_target_id = 4321U,
+                                       .policy_target_id = 4321U,
+                                       .ota_source_id = 1201U,
+                                       .observed_m = observed_m,
+                                       .service_options =
+                                           (uint16_t)(EDACS_IS_VOICE | EDACS_IS_DIGITAL | EDACS_IS_INDIVIDUAL),
+                                       .has_service_metadata = 1U};
+    const int began = dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_CONTINUE);
+    dsd_event_sync_slot(opts, state, 0U);
+    return began;
+}
+
+/* Issue #1009: the addressing mode toggle ends the call on air before the mode changes, so its row names its parties as
+   they were read. What follows is another call, also when the first had just faded and its repeat would have continued
+   it. */
+static int
+test_provoice_toggle_names_the_ended_call_as_heard(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    int rc = 0;
+    for (int i = 0; i < 4; i++) {
+        const int ea = i & 1;
+        const int fades = (i & 2) != 0;
+        init_decode_mode_context(opts, state);
+        rc |= expect_int("edacs session",
+                         dsd_apply_decode_mode_preset(DSDCFG_MODE_EDACS_PV, DSD_DECODE_PRESET_PROFILE_CLI, opts, state),
+                         0);
+        state->ea_mode = ea;
+        const double now_m = dsd_decode_now_mono_s();
+        rc |= expect_int("edacs grant opens a call", observe_edacs_private_grant(opts, state, now_m), 1);
+        if (fades) {
+            rc |= expect_int("edacs call fades", dsd_call_state_end_ex(state, 0U, now_m, DSD_CALL_END_SYNC_LOSS), 1);
+            dsd_event_sync_slot(opts, state, 0U);
+        }
+        post_empty(DSD_APP_CMD_PROVOICE_MODE_TOGGLE);
+        rc |= expect_int("toggle drained", dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_int("addressing changed", state->ea_mode, !ea);
+        dsd_call_snapshot call;
+        rc |= expect_int("the call is over",
+                         dsd_call_state_get(state, 0U, &call) == 1 && call.phase == DSD_CALL_PHASE_ENDED
+                             && dsd_call_snapshot_may_reacquire(&call, now_m) == 0,
+                         1);
+        rc |= expect_int("one row", (int)state->event_history_s[0].push_seq, 1);
+        const Event_History* row = &state->event_history_s[0].Event_History_Items[1];
+        rc |= expect_str("the row's target as it was read", row->tgt_str, ea ? "" : "LID_4321");
+        rc |= expect_str("the row's source as it was read", row->src_str, ea ? "" : "LID_1201");
+        rc |= expect_true("the row's line as it was read",
+                          strstr(row->event_string, ea ? "TGT: 0004321; SRC: 0001201;" : "TGT: 04321; LID: 01201;")
+                              != NULL);
+        rc |= expect_int("a repeat after the toggle is another call",
+                         observe_edacs_private_grant(opts, state, dsd_decode_now_mono_s()), 1);
+        freeState(state);
+    }
+    free(state);
+    free(opts);
+    return rc;
+}
+
+/* A config that changes only the EDACS addressing leaves the call on air as it is: ended, the rest of its transmission
+   would open a call with no IDs, which the group list's rules (a group not to be recorded) no longer cover. */
+static int
+test_edacs_addressing_config_keeps_the_call(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof *cfg);
+    if (!opts || !state || !cfg) {
+        free(opts);
+        free(state);
+        free(cfg);
+        return 1;
+    }
+    int rc = 0;
+    init_decode_mode_context(opts, state);
+    rc |= expect_int("edacs session",
+                     dsd_apply_decode_mode_preset(DSDCFG_MODE_EDACS_PV, DSD_DECODE_PRESET_PROFILE_CLI, opts, state), 0);
+    rc |= expect_int("edacs grant opens a call", observe_edacs_private_grant(opts, state, dsd_decode_now_mono_s()), 1);
+    dsd_call_snapshot before;
+    rc |= expect_int("the call is held", dsd_call_state_get(state, 0U, &before), 1);
+    cfg->has_edacs_variant = 1;
+    cfg->edacs_ea = 1;
+    (void)dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, cfg, sizeof *cfg);
+    rc |= expect_int("addressing config drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("addressing changed", state->ea_mode, 1);
+    dsd_call_snapshot call;
+    rc |= expect_int("the call goes on",
+                     dsd_call_state_get(state, 0U, &call) == 1 && call.phase == DSD_CALL_PHASE_ACTIVE
+                         && call.epoch == before.epoch,
+                     1);
+    rc |= expect_int("with the target the policy judges", (int)call.policy_target_id, 4321);
+    freeState(state);
+    free(cfg);
+    free(state);
+    free(opts);
+    return rc;
+}
+
 /* The commands that forget or reinterpret a site's identity forget the received identity record with it, so no frontend
    keeps showing what they dropped: the DMR reset (the DMR trunking site and the NXDN location and RAN; the DMR colour
    code, which the reset keeps, stays), the EDACS addressing mode toggle (the site, area, system and control channel LCN
@@ -33091,6 +33196,65 @@ test_nxdn_source_fallback_call_released(int scenario) {
     return rc;
 }
 
+/* An EDACS all-call names no talkgroup, so an allow list (-W) admits it unlisted (issue #1009). A list change that blocks
+   0 releases it, as admission would now refuse it (it once stayed tuned); one that only leaves 0 out does not. A call to
+   group 0 is any other group's call: either change releases it. */
+static int
+test_edacs_target_zero_follows_a_list_change(int group_call, int blocks) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    if (opts == NULL || state == NULL) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    init_test_context(opts, state);
+    char path[DSD_TEST_PATH_MAX], changed[DSD_TEST_PATH_MAX];
+    int rc = make_group_file(path, sizeof path, "dsd_1009_list", "id,mode,name\n0,A,Everyone\n");
+    rc |= make_group_file(changed, sizeof changed, "dsd_1009_changed",
+                          blocks ? "id,mode,name\n0,B,Everyone\n" : "id,mode,name\n321,A,Other\n");
+    if (rc != 0) {
+        freeState(state);
+        free(state);
+        free(opts);
+        return 1;
+    }
+    post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, path);
+    rc |= expect_int("all-call import drained", dsd_app_drain_cmds(opts, state), 1);
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->trunk_enable = 1;
+    opts->trunk_use_allow_list = 1;
+    opts->frame_provoice = 1;
+    opts->trunk_is_tuned = 1;
+    state->trunk_cc_freq = 451000000L;
+    state->trunk_vc_freq[0] = 452000000L;
+    state->synctype = state->lastsynctype = DSD_SYNC_PROVOICE_POS;
+    dsd_call_observation call = {.protocol = DSD_SYNC_PROVOICE_POS,
+                                 .kind = DSD_CALL_KIND_GROUP_VOICE,
+                                 .ota_source_id = 1234U,
+                                 .frequency_hz = 452000000L,
+                                 .service_options = (uint16_t)(EDACS_IS_VOICE | EDACS_IS_DIGITAL
+                                                               | (group_call ? EDACS_IS_GROUP : EDACS_IS_ALL_CALL)),
+                                 .has_service_metadata = 1U,
+                                 .observed_m = 1.0};
+    DSD_SNPRINTF(call.target_text, sizeof call.target_text, "%s",
+                 group_call ? DSD_CALL_EDACS_GROUP_ZERO_TARGET_TEXT : DSD_CALL_EDACS_ALL_CALL_TARGET_TEXT);
+    rc |= expect_int("all-call seeded", dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN), 1);
+    dsd_event_sync_slot(opts, state, 0U);
+    post_string(DSD_APP_CMD_IMPORT_GROUP_LIST, changed);
+    rc |= expect_int("all-call list change drained", dsd_app_drain_cmds(opts, state), 1);
+    const int released = group_call || blocks;
+    rc |= expect_call_phase(blocks ? "a list blocking 0" : "a list without 0", state, 0U,
+                            released ? DSD_CALL_PHASE_ENDED : DSD_CALL_PHASE_ACTIVE);
+    dsd_app_frontend_runtime_stop();
+    freeState(state);
+    free(state);
+    free(opts);
+    (void)remove(path);
+    (void)remove(changed);
+    return rc;
+}
+
 /* Under -W an active Type-C call stays only while its talkgroup is listed: a list that drops the talkgroup releases it,
    the calling radio's own row notwithstanding (issue #1008). */
 static int
@@ -39872,6 +40036,8 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_config_mode_without_demod_keeps_the_modulation_lock();
     rc |= test_decode_mode_set_closes_nfm_recording_named();
     rc |= test_provoice_toggle_closes_nfm_recording_named();
+    rc |= test_provoice_toggle_names_the_ended_call_as_heard();
+    rc |= test_edacs_addressing_config_keeps_the_call();
     rc |= test_identity_forgetting_commands_clear_the_record();
     rc |= test_user_moves_while_trunking_forget_the_record();
     rc |= test_config_apply_keeps_session_output_layout();
@@ -40110,6 +40276,10 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_TYPE_D);
     rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_TYPE_D_FRAME);
     rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_TYPE_D_ROUTE);
+    for (int group_call = 0; group_call <= 1; group_call++) {
+        rc |= test_edacs_target_zero_follows_a_list_change(group_call, 1);
+        rc |= test_edacs_target_zero_follows_a_list_change(group_call, 0);
+    }
     rc |= test_nxdn_source_fallback_call_released(NXDN_RELEASE_RANGE_IMPORT);
     rc |= test_nxdn_unlisted_under_allow_list_released();
     rc |= test_refused_save_survives_a_failed_return(0);

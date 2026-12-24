@@ -2104,6 +2104,17 @@ dsd_tg_policy_decision_only_radio_blocks(const dsd_tg_policy_decision* decision)
            && (decision->block_reasons & TG_POLICY_TUNE_DENY_REASONS & ~(uint32_t)DSD_TG_POLICY_BLOCK_SOURCE) == 0U;
 }
 
+void
+dsd_tg_policy_lift_allow_list(dsd_tg_policy_decision* decision) {
+    if (!decision || (decision->block_reasons & (uint32_t)DSD_TG_POLICY_BLOCK_ALLOWLIST) == 0U) {
+        return;
+    }
+    decision->block_reasons &= ~(uint32_t)DSD_TG_POLICY_BLOCK_ALLOWLIST;
+    const uint32_t tune_denials = decision->block_reasons & TG_POLICY_TUNE_DENY_REASONS;
+    decision->tg_tune_allowed = (tune_denials & ~(uint32_t)DSD_TG_POLICY_BLOCK_SOURCE) == 0U ? 1 : 0;
+    decision->tune_allowed = tune_denials == 0U ? 1 : 0;
+}
+
 int
 dsd_tg_policy_radio_blocked(const dsd_state* state, uint32_t radio_id) {
     dsd_source_policy_match m;

@@ -465,12 +465,17 @@ call_history_protocol_names_by_text(int protocol) {
  * placeholder: only a protocol that names calls by text has one (call_history_protocol_names_by_text()), and M17's
  * `UNKNOWN` source (the broadcast address where a callsign belongs) names nobody. NXDN's text is one too: the only text
  * it writes is an IDAS (Type-D) party's "pp-iiii", its 11-bit number qualified by its home repeater prefix (issue #903),
- * so two prefixes of one number are two parties for the merge, as two callsigns are.
+ * so two prefixes of one number are two parties for the merge, as two callsigns are. So is the target text of an EDACS
+ * all-call and of a call to group 0, which no number tells apart (issue #1009).
  */
 inline bool
 call_history_identity_text_is_raw(int protocol, bool source, const char* text) {
     if (text == nullptr || text[0] == '\0') {
         return false;
+    }
+    if (!source && protocol >= 0 && protocol < static_cast<int>(DSD_POSITION_PROTOCOL_NONE)
+        && dsd_call_text_is_edacs_zero_target(protocol, 0U, text) != 0) {
+        return true;
     }
     if (protocol >= 0 && protocol < static_cast<int>(DSD_POSITION_PROTOCOL_NONE) && DSD_SYNC_IS_NXDN(protocol)) {
         return true;
@@ -510,6 +515,18 @@ call_history_protocols_compatible(int x, int y) {
     const int fx = call_history_protocol_family(x);
     const int fy = call_history_protocol_family(y);
     return fx < 0 || fy < 0 || fx == fy;
+}
+
+/**
+ * @brief Whether one sync type is an analog EDACS call's and the other a ProVoice one's: one family, but two calls, as
+ * the call layer splits them (issue #1009).
+ *
+ * It keeps two rows from merging. It does not judge the fragments one row already holds: an older build stored both
+ * voice modes in one row, and what each gave stays there.
+ */
+inline bool
+call_history_edacs_voice_modes_differ(int x, int y) {
+    return DSD_SYNC_IS_EDACS(x) && DSD_SYNC_IS_EDACS(y) && DSD_SYNC_IS_EDACS_ONLY(x) != DSD_SYNC_IS_EDACS_ONLY(y);
 }
 
 /**

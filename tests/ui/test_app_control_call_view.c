@@ -1546,6 +1546,35 @@ test_dcr_call_is_shown_by_name(void) {
     }
 }
 
+/* Issue #1009: an EDACS all-call names no talkgroup, so its own text heads it on every live surface, on air and in the
+ * ended hold, over the channel it is heard on. */
+static void
+test_edacs_all_call_is_shown_by_name(void) {
+    Event_History_I* history = NULL;
+    dsd_state* state = make_state_with_history(&history);
+    dsd_call_observation observation = dsd_call_observation_data(DSD_SYNC_PROVOICE_POS, 0U, 1010U, 0U);
+    observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+    observation.service_options = EDACS_IS_VOICE | EDACS_IS_DIGITAL | EDACS_IS_ALL_CALL;
+    observation.has_service_metadata = 1U;
+    observation.observed_m = 10.0;
+    DSD_SNPRINTF(observation.target_text, sizeof(observation.target_text), "%s", DSD_CALL_EDACS_ALL_CALL_TARGET_TEXT);
+    assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+    stage_channel_label(history, 0U, "Fire Dispatch");
+    for (int ended = 0; ended <= 1; ended++) {
+        if (ended) {
+            assert(dsd_call_state_end(state, 0U, 11.0) == 1);
+        }
+        dsd_app_slot_call view;
+        dsd_app_slot_call_view(state, 0U, 11.0, &view);
+        assert(view.state == (ended ? DSD_APP_CALL_LINE_ENDED : DSD_APP_CALL_LINE_ACTIVE));
+        assert(strcmp(view.name, "All call") == 0 && strcmp(view.tg_text, "All call") == 0);
+        assert(strcmp(view.channel, "Fire Dispatch") == 0);
+        assert(view.tg_id == 0U && view.hold_id == 0U && view.src_id == 1010U);
+        assert(view.kind == DSD_CALL_KIND_GROUP_VOICE);
+    }
+    destroy_state(state);
+}
+
 /* Issue #773: the view carries the call's kind for a frontend to word it (a private call is not a talkgroup). */
 static void
 test_view_carries_call_kind(void) {
@@ -1824,6 +1853,7 @@ main(void) {
     test_target_label_independent_of_headline();
     test_type_d_text_yields_to_names();
     test_dcr_call_is_shown_by_name();
+    test_edacs_all_call_is_shown_by_name();
     test_unknown_numeric_target_has_no_text();
     test_tetra_identityless_epoch_still_shows();
     test_source_labels_keep_identity();

@@ -657,12 +657,14 @@ raw_texts_differ(const QString& a, const QString& b) {
  * sender system (B5: two conventional systems on two frequencies, or two channels of one NAC, are two calls; a trunked
  * call on two voice channels is one), one source text (B3: two callsign callers to one destination are two calls,
  * whatever their display names) and one raw target text (B4, as an update is checked: fragment_call_compatible()), and
- * never a DCR call against a numbered party (call_history_dcr_meets_numbered_party(), issue #903). An identity either
+ * never a DCR call against a numbered party (call_history_dcr_meets_numbered_party(), issue #903) or an analog EDACS
+ * call against a ProVoice one (call_history_edacs_voice_modes_differ(), issue #1009). An identity either
  * row does not know is no conflict, which keeps the merge older rows always had.
  */
 bool
 rows_identity_compatible(const CallHistoryModel::Row& existing, const CallHistoryModel::Row& row) {
     return !call_kinds_differ(existing.gi, row.gi) && call_history_protocols_compatible(existing.protocol, row.protocol)
+           && !call_history_edacs_voice_modes_differ(existing.protocol, row.protocol)
            && call_history_scopes_compatible(existing.rxScope, row.rxScope)
            && call_history_scopes_compatible(existing.sourceScope, row.sourceScope)
            && !raw_texts_differ(existing.sourceText, row.sourceText)
