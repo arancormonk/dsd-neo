@@ -27,10 +27,6 @@ jobs:
   repository-guardrails:
     name: repository guardrails
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-fast-1
-      cancel-in-progress: false
-      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -52,10 +48,6 @@ jobs:
   script-lint:
     name: shell/workflow lint
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-fast-2
-      cancel-in-progress: false
-      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -112,10 +104,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.cmake_format_files != '0') }}
     name: cmake format
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-fast-2
-      cancel-in-progress: false
-      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -169,10 +157,6 @@ jobs:
   gitleaks:
     name: gitleaks
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-fast-2
-      cancel-in-progress: false
-      queue: max
     permissions:
       contents: read
       security-events: write
@@ -207,10 +191,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.workflow_security_targets != '0') }}
     name: zizmor
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-fast-2
-      cancel-in-progress: false
-      queue: max
     permissions:
       contents: read
       security-events: write
@@ -281,10 +261,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.dependency_scan_targets != '0') }}
     name: osv scan
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-fast-1
-      cancel-in-progress: false
-      queue: max
     permissions:
       contents: read
       security-events: write
@@ -335,10 +311,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     name: warnings as errors
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-worker-08
-      cancel-in-progress: false
-      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -387,10 +359,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     name: fuzz smoke
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-worker-01
-      cancel-in-progress: false
-      queue: max
     env:
       CC: clang
       CXX: clang++
@@ -442,10 +410,6 @@ jobs:
   fuzz-extended:
     name: fuzz extended
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-worker-01
-      cancel-in-progress: false
-      queue: max
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     env:
       CC: clang

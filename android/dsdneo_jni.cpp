@@ -1063,6 +1063,40 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeSignInFilled(JNIEnv* env, jcla
                                                     hasPass == JNI_TRUE && passRead, password);
 }
 
+/**
+ * @brief The answer to a load or save of the RadioReference password (SavedPassword.kt, on its own thread).
+ *
+ * The UTF-8 bytes are copied out and queued to the Qt thread (DecoderHostAndroid::postSavedPassword()); the Kotlin side
+ * overwrites its array once this returns. A loaded record whose bytes cannot be read counts as one that could not be
+ * opened now. No exception is printed: this path logs outcomes only.
+ */
+JNIEXPORT void JNICALL
+Java_io_github_arancormonk_dsdneo_DsdNative_nativeSavedPassword(JNIEnv* env, jclass clazz, jint request, jint outcome,
+                                                                jbyteArray password) {
+    (void)clazz;
+    QString text;
+    int told = static_cast<int>(outcome);
+    if (told == dsd_qt::DecoderHost::SavedPasswordLoaded) {
+        const jsize length = password != nullptr ? env->GetArrayLength(password) : 0;
+        std::vector<jbyte> bytes(static_cast<size_t>(length > 0 ? length : 0));
+        if (!bytes.empty()) {
+            env->GetByteArrayRegion(password, 0, length, bytes.data());
+        }
+        if (env->ExceptionCheck() != JNI_FALSE) {
+            env->ExceptionClear();
+        } else if (!bytes.empty()) {
+            text = QString::fromUtf8(reinterpret_cast<const char*>(bytes.data()), static_cast<qsizetype>(length));
+        }
+        if (!bytes.empty()) {
+            DSD_SECURE_ZERO(bytes.data(), bytes.size());
+        }
+        if (text.isEmpty()) {
+            told = dsd_qt::DecoderHost::SavedPasswordUnavailable;
+        }
+    }
+    dsd_android::DecoderHostAndroid::postSavedPassword(static_cast<int>(request), told, text);
+}
+
 JNIEXPORT jstring JNICALL
 Java_io_github_arancormonk_dsdneo_DsdNative_nativeNotificationStatus(JNIEnv* env, jclass clazz) {
     (void)clazz;

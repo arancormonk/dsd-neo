@@ -357,7 +357,7 @@ test_status_mapping(void) {
         expect("fault reports failure", dsd_rr_get_user_data(client, &auth, &info, &err) != 0);
         expect_ll("HTTP 500 fault classifies as AUTH", (long long)err.status, (long long)DSD_RR_ERR_AUTH);
         expect_ll("http_status captured", err.http_status, 500);
-        expect("faultstring surfaced", strstr(err.detail, "Invalid Username or Password") != NULL);
+        expect("worded here", strcmp(err.detail, "RadioReference did not accept the sign-in") == 0);
         expect_no_credentials("auth fault", &err);
         /* An auth failure is not transient and must not be replayed. */
         expect_ll("auth fault not retried", fake.calls, 1);
@@ -895,6 +895,74 @@ test_subscription_expiry(void) {
         if (rr_subscription_expired(months[i].last_day, well_after) != 1) {
             DSD_FPRINTF(stderr, "FAIL: %s: three days past the end did not read as expired\n", months[i].why);
             g_failures++;
+        }
+    }
+}
+
+/** @brief getUserData answered with @p body: the getter's return value, or -2 when the client could not be made. */
+static int
+user_data_from(const char* body, long http_status, const dsd_rr_auth* auth, dsd_rr_error* err) {
+    fake_ctx fake;
+    DSD_MEMSET(&fake, 0, sizeof(fake));
+    fake.body = body;
+    fake.body_len = strlen(body);
+    fake.http_status = http_status;
+    DSD_MEMSET(err, 0, sizeof(*err));
+    dsd_rr_client* client = make_fake_client(&fake);
+    if (client == NULL) {
+        return -2;
+    }
+    dsd_rr_user_info info;
+    DSD_MEMSET(&info, 0, sizeof(info));
+    const int rc = dsd_rr_get_user_data(client, auth, &info, err);
+    dsd_rr_client_destroy(client);
+    return rc;
+}
+
+#define USER_DATA(inner)                                                                                               \
+    "<E:Envelope xmlns:E=\"http://schemas.xmlsoap.org/soap/envelope/\"><E:Body>"                                       \
+    "<getUserDataResponse><return>" inner "</return></getUserDataResponse></E:Body></E:Envelope>"
+
+/* Regression: a well-formed reply that named no account read as an accepted sign-in. */
+static void
+test_user_data_must_name_an_account(void) {
+    dsd_rr_auth auth;
+    fill_auth(&auth, "user");
+    dsd_rr_error err;
+    static const char* const k_unproven[] = {USER_DATA(""), USER_DATA("<username></username>"),
+                                             USER_DATA("<username>  </username>"),
+                                             USER_DATA("<subExpireDate>11-24-2999</subExpireDate>")};
+    for (size_t i = 0; i < sizeof(k_unproven) / sizeof(k_unproven[0]); i++) {
+        expect("a reply with no username fails", user_data_from(k_unproven[i], 200, &auth, &err) == -1);
+        expect_ll("as an unexpected one", (long long)err.status, (long long)DSD_RR_ERR_PARSE);
+    }
+    expect("a username is enough", user_data_from(USER_DATA("<username>user</username>"), 200, &auth, &err) == 0);
+}
+
+#define FAULT(text)                                                                                                    \
+    "<E:Envelope xmlns:E=\"http://schemas.xmlsoap.org/soap/envelope/\"><E:Body><E:Fault>"                              \
+    "<faultcode>SERVER</faultcode><faultstring>" text "</faultstring></E:Fault></E:Body></E:Envelope>"
+
+/* Regression: a faultstring was shown as sent, whatever it repeated and however it was encoded. */
+static void
+test_fault_text_is_never_the_servers(void) {
+    dsd_rr_auth auth;
+    fill_auth(&auth, "user");
+    (void)DSD_SNPRINTF(auth.password, sizeof(auth.password), "%s", "pa&ss<w0rd");
+    dsd_rr_error err;
+    static const char* const k_faults[] = {FAULT("no such login: pa&amp;ss&lt;w0rd"), FAULT("pa&#38;ss&#60;w0rd"),
+                                           FAULT("Service is down, and has been for some time: pa&amp;ss&lt;w0rd")};
+    for (size_t i = 0; i < sizeof(k_faults) / sizeof(k_faults[0]); i++) {
+        expect("a fault fails", user_data_from(k_faults[i], 500, &auth, &err) == -1);
+        expect_ll("as a fault", (long long)err.status, (long long)DSD_RR_ERR_SOAP_FAULT);
+        const size_t used = strlen(err.detail);
+        expect("with fixed text", strcmp(err.detail, "RadioReference reported an error") == 0);
+        /* Callers copy the struct, so nothing of the server's text may stay behind the terminator either. */
+        for (size_t at = used; at < sizeof(err.detail); at++) {
+            if (err.detail[at] != '\0') {
+                expect("and nothing after it", 0);
+                break;
+            }
         }
     }
 }
@@ -1502,6 +1570,8 @@ int
 main(void) {
     test_availability_and_arguments();
     test_subscription_expiry();
+    test_user_data_must_name_an_account();
+    test_fault_text_is_never_the_servers();
     test_user_data_subscription_verdict();
     test_request_shape();
     test_talkgroups_send_zero_filters();

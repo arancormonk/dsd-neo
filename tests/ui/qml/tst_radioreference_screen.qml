@@ -457,6 +457,7 @@ Item {
             findChild(tc.screen, "radioReferencePasswordField").text = "";
             testContext.useLifecycleHost(false);
             testContext.useRadioReferenceModel(null);
+            rrSavedPassword.reset();
             testContext.setPrefs("rrUsername", previousRrUsername);
             screenLoader.z = 0;
             settingsLoader.active = false;
@@ -1919,6 +1920,79 @@ Item {
             prefs.rrUsername = "later-user";
             compare(username.text, "later-user", "the username field stopped following prefs");
             prefs.rrUsername = oldUsername;
+        }
+
+        // Issue #1160: the card hides once a sign-in is accepted, so what
+        // became of saving it shows in the notice line then; a record that
+        // could not be removed keeps the form, and Forget password, in reach.
+        function test_45_a_saved_password_problem_stays_in_sight() {
+            useFakeAccount();
+            rrSavedPassword.reset();
+            rrSavedPassword.put({supported: true, remember: true});
+            var credentials = findChild(tc.screen, "radioReferenceCredentials");
+            var notice = findChild(tc.screen, "radioReferenceNotice");
+            var password = findChild(tc.screen, "radioReferencePasswordField");
+            typeInto(password, "session-secret");
+            password.input.focus = false;
+            rrSavedPassword.put({problemText: "Not saved."});
+            compare(notice.text, "", "said twice while the form is up");
+            fakeAccount.settle(2);
+            tryCompare(credentials, "visible", false);
+            compare(notice.text, "Not saved.");
+            verify(notice.visible);
+            verify(!Qt.colorEqual(notice.color, findChild(tc.screen, "radioReferencePasswordHint").color), "a problem reads as a plain note");
+            rrSavedPassword.put({problemText: "Not deleted.", notDeleted: true, recordExists: true});
+            verify(credentials.visible);
+            verify(findChild(tc.screen, "radioReferenceForgetPasswordButton").visible);
+            compare(notice.text, "");
+            rrSavedPassword.reset();
+        }
+
+        // A draft belongs to the username it was typed beside, handed over or
+        // not; one typed before there was any username stays for the first.
+        function test_46_a_draft_stays_with_its_username_data() {
+            return [{tag: "committed", stored: "first-user", commit: true, stays: false},
+                    {tag: "still in the field", stored: "first-user", commit: false, stays: false},
+                    {tag: "typed before any username", stored: "", commit: false, stays: true}];
+        }
+        function test_46_a_draft_stays_with_its_username(data) {
+            useFakeAccount();
+            var oldUsername = prefs.rrUsername;
+            testContext.setPrefs("rrUsername", "");
+            testContext.setPrefs("rrUsername", data.stored);
+            var password = findChild(tc.screen, "radioReferencePasswordField");
+            typeInto(password, "session-secret");
+            if (data.commit) {
+                keyClick(Qt.Key_Return);
+                compare(fakeAccount.sessionPassword, "session-secret");
+                fakeAccount.settle(3); // refused: the form stays up with its draft
+            }
+            compare(password.text, "session-secret");
+            testContext.setPrefs("rrUsername", "second-user");
+            compare(password.text, data.stays ? "session-secret" : "");
+            password.text = "";
+            testContext.setPrefs("rrUsername", oldUsername);
+        }
+
+        // ...a word the keyboard is still composing included: it is finished
+        // before a username alone is filled, so it goes with the old name.
+        function test_47_a_composing_password_does_not_follow_a_filled_username() {
+            useFakeAccount();
+            testContext.useLifecycleHost(true);
+            var oldUsername = prefs.rrUsername;
+            testContext.setPrefs("rrUsername", "first-user");
+            var password = findChild(tc.screen, "radioReferencePasswordField");
+            password.input.forceActiveFocus();
+            verify(testContext.composeText("half-typed"), "the password field took no composing word");
+            var token = signInAutofill.liveToken();
+            signInAutofill.announceFill(token, true, false);
+            testContext.setPrefs("rrUsername", "second-user");
+            signInAutofill.fill(token, true, false);
+            compare(password.text, "");
+            compare(password.input.preeditText, "");
+            compare(fakeAccount.sessionPassword, "", "the first name's draft was handed over for the second");
+            compare(fakeAccount.accountChecks, 0);
+            testContext.setPrefs("rrUsername", oldUsername);
         }
 
         // A fill for a token this form no longer holds is not for it.

@@ -1209,6 +1209,70 @@ class DecoderHost : public QObject {
 
     /** @} */
 
+    /**
+     * @name Saved RadioReference password (#1160)
+     *
+     * One password, kept by the platform encrypted under a key of the device's own and bound to a username, for
+     * RrSavedPassword. The base host keeps none and answers nothing. Out of the slots section, and no signal carries
+     * it: QML reaches every slot and signal here.
+     * @{
+     */
+
+    /** @brief What became of a load or a save; SavedPasswordVault.kt has the same values. */
+    enum SavedPasswordOutcome {
+        SavedPasswordSaved = 1,
+        SavedPasswordNotSaved = 2,
+        SavedPasswordLoaded = 3,
+        SavedPasswordNone = 4,        /**< No record. */
+        SavedPasswordUnreadable = 5,  /**< Damaged, or another account's: removed. */
+        SavedPasswordUnavailable = 6, /**< Could not be opened now; the record is still there. */
+        SavedPasswordNotRemoved = 7   /**< As Unreadable, but it could not be removed. */
+    };
+
+    /** @brief Whether this host can keep a password safely. */
+    virtual bool
+    savedPasswordSupported() const {
+        return false;
+    }
+
+    /** @brief Whether a record is there, or could not be told to be absent. */
+    virtual bool
+    savedPasswordExists() const {
+        return false;
+    }
+
+    /** @brief Open the record for @p username; the answer comes to the sink under @p request, unless forgotten first. */
+    virtual void
+    loadSavedPassword(int request, const QString& username) {
+        (void)request;
+        (void)username;
+    }
+
+    /** @brief Keep @p password for @p username, replacing the record; answered as loadSavedPassword() is. */
+    virtual void
+    savePassword(int request, const QString& username, const QString& password) {
+        (void)request;
+        (void)username;
+        (void)password;
+    }
+
+    /**
+     * @brief Remove the record at once; a load or save asked for before does nothing more.
+     * @return Whether nothing readable is left for certain.
+     */
+    virtual bool
+    forgetSavedPassword() {
+        return true;
+    }
+
+    /** @brief Receives an answer: its request, a SavedPasswordOutcome, and the password of a loaded record. */
+    using SavedPasswordSink = std::function<void(int request, int outcome, const QString& password)>;
+
+    /** @brief Where deliverSavedPassword() hands an answer (RrSavedPassword). A plain C++ callback, never a signal. */
+    void setSavedPasswordSink(SavedPasswordSink sink);
+
+    /** @} */
+
   public Q_SLOTS:
 
     /** Unsupported hosts still answer, so a caller cannot wait forever for a fix. */
@@ -1774,6 +1838,9 @@ class DecoderHost : public QObject {
      */
     void deliverSignInFill(int token, bool hasUsername, QString& username, bool hasPassword, QString& password) const;
 
+    /** @brief Hand an answer about the saved password to its sink, on the GUI thread; scrubbed as a fill is. */
+    void deliverSavedPassword(int request, int outcome, QString& password) const;
+
     /**
      * @brief The base host's copyFileToDocument() (copy_file_to_local_document()), stopped before any chunk once
      * @p aborted is set; it touches no host state, so a platform's worker job may run it on its own flag.
@@ -1860,6 +1927,7 @@ class DecoderHost : public QObject {
     std::function<void(int)> m_recordingRelease;
     std::function<bool(int, CaptureTransferFiles*)> m_captureLookup;
     SignInFillSink m_signInFill;
+    SavedPasswordSink m_savedPasswordSink;
 };
 
 } // namespace dsd_qt

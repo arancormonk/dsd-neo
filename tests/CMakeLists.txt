@@ -395,6 +395,13 @@ if(NOT WIN32)
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
         add_test(
+            NAME TOOLS_SCAN_BUILD_SHARD
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_scan_build_shard.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        add_test(
             NAME TOOLS_INSTALL_LINUX_PACKAGE_FAILURE
             COMMAND
                 ${DSD_NEO_BASH_EXECUTABLE}
@@ -6994,6 +7001,8 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/input_commit.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/radio_reference_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/rr_saved_password.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/settings_recovery.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/text_order.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/location_requests.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
@@ -7166,6 +7175,43 @@ if(DSD_ENABLE_QT_UI)
         PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
     )
+
+    # The saved RadioReference password (#1160): when it is saved, loaded and
+    # forgotten, over a fake host that keeps it and the real model with the
+    # captured replies, then the real relay and sign-in form on top of them. It
+    # reads those replies, so it needs the XML parser.
+    if(DSD_HAS_EXPAT)
+        add_executable(
+            dsd-neo_test_ui_qt_rr_saved_password
+            ui/test_ui_qt_rr_saved_password.cpp
+        )
+        target_include_directories(
+            dsd-neo_test_ui_qt_rr_saved_password
+            PRIVATE
+                ${PROJECT_SOURCE_DIR}/include
+                ${PROJECT_SOURCE_DIR}/src/ui/qt
+        )
+        target_link_libraries(
+            dsd-neo_test_ui_qt_rr_saved_password
+            PRIVATE dsd-neo_ui_qt dsd-neo_crypto
+        )
+        target_compile_definitions(
+            dsd-neo_test_ui_qt_rr_saved_password
+            PRIVATE
+                QT_NO_KEYWORDS
+                "DSD_NEO_TEST_RR_FIXTURE_DIR=\"${_DSD_NEO_RR_FIXTURE_DIR}\""
+        )
+        add_test(
+            NAME UI_QT_RR_SAVED_PASSWORD
+            COMMAND dsd-neo_test_ui_qt_rr_saved_password
+        )
+        set_tests_properties(
+            UI_QT_RR_SAVED_PASSWORD
+            PROPERTIES
+                ENVIRONMENT
+                    "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+        )
+    endif()
 
     # Issue #718: the composing-text commit Save, Cancel, Back and sheet
     # dismissal run before reading a field. A real TextInput gets preedit text
@@ -13312,6 +13358,7 @@ foreach(
     dsd-neo_test_ui_qt_rr_place_service
     dsd-neo_test_ui_qt_saved_system_cards
     dsd-neo_test_ui_qt_sign_in_autofill
+    dsd-neo_test_ui_qt_rr_saved_password
     dsd-neo_test_ui_qt_backup_archive
     dsd-neo_test_ui_qt_backup_apply
     dsd-neo_test_ui_qt_backup_model
@@ -32668,6 +32715,13 @@ if(Python3_Interpreter_FOUND)
             sign_in_autofill
     )
     add_test(
+        NAME ANDROID_SAVED_PASSWORD_JVM
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/android/run_jvm_tests.py --suite
+            saved_password
+    )
+    add_test(
         NAME ANDROID_INCOMING_DOCUMENT_JVM
         COMMAND
             ${Python3_EXECUTABLE}
@@ -32705,6 +32759,7 @@ if(Python3_Interpreter_FOUND)
         ANDROID_RECORDING_SHARE_JVM
         ANDROID_A11Y_BRIDGE_JVM
         ANDROID_SIGN_IN_AUTOFILL_JVM
+        ANDROID_SAVED_PASSWORD_JVM
         ANDROID_INCOMING_DOCUMENT_JVM
         ANDROID_INTENT_EXTRAS_JVM
         ANDROID_FILE_BROWSER_JVM

@@ -32,10 +32,6 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     runs-on: windows-latest
-    concurrency:
-      group: ci-worker-12
-      cancel-in-progress: false
-      queue: max
     permissions:
       actions: read
       contents: read
@@ -154,10 +150,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     name: Windows • Debug • ctest (MSVC x64)
     runs-on: windows-latest
-    concurrency:
-      group: ci-worker-12
-      cancel-in-progress: false
-      queue: max
     timeout-minutes: 180
     permissions:
       actions: read

@@ -14,10 +14,6 @@ jobs:
     name: Cancel closed PR checks
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    concurrency:
-      group: ci-control
-      cancel-in-progress: false
-      queue: max
     permissions:
       actions: write
       contents: read

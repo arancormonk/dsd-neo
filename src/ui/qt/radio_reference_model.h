@@ -18,10 +18,12 @@
  *    compile without those defines; a conditional member would be an ODR violation that
  *    links cleanly and crashes at run time. Availability is answered at run time
  *    by dsd_rr_available().
- * 2. The password lives in a plain member for the process lifetime and is never
- *    persisted, never logged, and never bound into a QML property. No credential
- *    may reach statusText, errorText, or any other user-visible string, and no
- *    signal carries one: the only way out is the C++ setVerifiedSink().
+ * 2. The password lives in a plain member for the process lifetime. This model
+ *    never persists it, never logs it, and never binds it into a QML property.
+ *    No credential may reach statusText, errorText, or any other user-visible
+ *    string, and no signal carries one: the only ways out are the C++ verified
+ *    sinks and passVerifiedCredentials(). RrSavedPassword (#1160) is the one
+ *    that may keep it, encrypted by the platform, when the user asked for that.
  */
 
 #ifndef DSD_NEO_SRC_UI_QT_RADIO_REFERENCE_MODEL_H_
@@ -147,8 +149,11 @@ class RadioReferenceModel : public QObject {
     };
     Q_ENUM(AccountState)
 
-    /** @brief Receives the credentials of a verified account check. */
-    using VerifiedSink = std::function<void(const QString& username, const QString& password)>;
+    /**
+     * @brief Receives credentials RadioReference accepted; @p restored when the password came from restorePassword()
+     *        rather than from the person or a password manager.
+     */
+    using VerifiedSink = std::function<void(const QString& username, const QString& password, bool restored)>;
 
     RadioReferenceModel(AppPrefs* prefs, ImportedFilesModel* importedFiles, DecoderHost* host,
                         QObject* parent = nullptr);
@@ -165,6 +170,12 @@ class RadioReferenceModel : public QObject {
     bool
     hasPassword() const {
         return !m_password.isEmpty();
+    }
+
+    /** @brief Whether the held password came from restorePassword(). */
+    bool
+    passwordRestored() const {
+        return m_passwordRestored;
     }
 
     int
@@ -276,8 +287,17 @@ class RadioReferenceModel : public QObject {
         return dsd_rr_protocol_is_trunked(m_protocol) != 0;
     }
 
-    /** @brief Hold the account password for this process only. Never persisted. */
+    /** @brief Hold the account password for this process only. Not persisted here. */
     Q_INVOKABLE void setPassword(const QString& password);
+
+    /**
+     * @brief Hold a password kept from an earlier run for @p username; nothing is sent for it.
+     *
+     * It is that username's alone (see fillAuth()), and one RadioReference refuses is dropped, so the form asks for a
+     * new one. Not Q_INVOKABLE. @return false, holding nothing new, when a password is already held or the stored
+     * username is another.
+     */
+    bool restorePassword(const QString& username, const QString& password);
 
     /** @brief Overwrite and drop the held password. */
     Q_INVOKABLE void clearPassword();
@@ -398,23 +418,50 @@ class RadioReferenceModel : public QObject {
     void setTransportForTests(const dsd_rr_transport* transport);
 
     /**
-     * @brief Hand each verified account check's credentials to C++.
+     * @brief Hand each verified account check's credentials to C++, under @p owner; a second call replaces its sink.
      *
      * Called synchronously on the GUI thread when a check succeeds, after
      * accountState has become AccountVerified, with the username and password
      * the request itself was sent with - never what the fields hold by then.
      * The model scrubs its copies once the call returns, so a sink that needs
      * them later must copy them. A check whose credentials have since changed
-     * never reaches it. An empty function clears the sink.
+     * never reaches it.
      *
      * Deliberately not a slot, not Q_INVOKABLE and not a signal: QML must never
      * see a password.
      */
-    void setVerifiedSink(VerifiedSink sink);
+    void addVerifiedSink(const QObject* owner, VerifiedSink sink);
+    void removeVerifiedSink(const QObject* owner);
+
+    /**
+     * @brief Hand @p sink the held credentials now if RadioReference accepted exactly them (accountState is
+     *        AccountVerified, for the username still stored); else do nothing. Scrubbed as for a verified sink.
+     */
+    void passVerifiedCredentials(const VerifiedSink& sink) const;
+
+    /** @brief Which credentials a request sent now would carry; grows with every edit. For noteRefusal(). */
+    quint64
+    credentialRevision() const {
+        return m_credRevision;
+    }
+
+    /** @brief Whether fillAuth() can send the credentials: all there, and none too long or not sendable as entered. */
+    bool
+    credentialsSendable() const {
+        return credentialProblem().isEmpty();
+    }
+
+    /**
+     * @brief RadioReference refused a request of RrPlaceService's sent under @p revision: as for one of this model's. An
+     *        account check still in flight for the same credentials is retired, so it cannot land beside the refusal.
+     */
+    void noteRefusal(quint64 revision, const QString& detail);
 
     /**
      * @brief Fill @p auth from prefs and the held password; false (and @p auth zeroed) when the credentials are not
-     *        ready or do not fit. The caller scrubs it.
+     *        ready or cannot be sent as they are (credentialProblem() says which). The caller scrubs it.
+     *
+     * A password goes out with the username it was entered beside, or restored for, and no other.
      *
      * Public for RrPlaceService, which sends its own requests with the same account and key choice. Not Q_INVOKABLE:
      * the struct carries the password, which QML must never see.
@@ -423,6 +470,8 @@ class RadioReferenceModel : public QObject {
 
   Q_SIGNALS:
     void credentialsChanged();
+    /** @brief The held password was replaced or dropped. Carries nothing: no signal ever does. */
+    void passwordChanged();
     void accountStateChanged();
     void busyChanged();
     void statusChanged();
@@ -471,6 +520,12 @@ class RadioReferenceModel : public QObject {
     /** @brief Apply one completion. GUI thread only. */
     void applyReply(const Reply& reply);
 
+    /**
+     * @brief The failed half of applyReply(): retire the batch, show the error (a refusal only while its credentials are
+     *        @p stillCurrent), and say that a restored password was @p dropped.
+     */
+    void applyFailure(const Reply& reply, bool stillCurrent, bool dropped);
+
     /** @brief Apply a browse-list completion. @return true when it was one. */
     bool applyListReply(const Reply& reply);
 
@@ -481,9 +536,9 @@ class RadioReferenceModel : public QObject {
      * @brief Set accountState from an account check's outcome.
      *
      * No-op for any other fetch, and for a check whose credentials have since
-     * changed. Runs before the reply settles busy.
+     * changed (@p current is false). Runs before the reply settles busy.
      */
-    void applyAccountVerdict(const Reply& reply);
+    void applyAccountVerdict(const Reply& reply, bool current);
 
     /** @brief Apply one of loadSystem()'s four completions. @return true when it was one. */
     bool applySystemReply(const Reply& reply);
@@ -518,6 +573,29 @@ class RadioReferenceModel : public QObject {
      * alone: they do not report on the credentials.
      */
     void onCredentialEdited();
+
+    /** @brief The stored username changed: the password goes with the old one, before anything can use it. One entered
+     *         before there was any username now belongs to this one. */
+    void onUsernameChanged();
+
+    /** @brief Whether the held password may go out with the username stored now. */
+    bool passwordFitsUsername() const;
+
+    /** @brief Overwrite the held password and forget whose it was. @return whether one was held. */
+    bool wipePassword();
+
+    /**
+     * @brief A refusal of the current credentials: drop a restored password, with no signal yet. Before the refusal is
+     *        published, so nothing it sets off can send that password again. @return whether one was dropped; the caller
+     *        then emits credentialsChanged() and passwordChanged() once the verdict and the error say why.
+     */
+    bool dropRefusedPassword();
+
+    /** @brief Whether the application key a request would carry can go out as it was entered. */
+    bool appKeySendable() const;
+
+    /** @brief Why fillAuth() cannot send the credentials, for the person; empty when it can. */
+    QString credentialProblem() const;
 
     void setAccountState(int state, const QString& message = QString());
 
@@ -600,14 +678,25 @@ class RadioReferenceModel : public QObject {
     QPointer<LocationRequests> m_locationRequests;
     dsd_rr_client* m_client = nullptr;
 
-    /* Session-only, never persisted, never shown. */
+    /* Never persisted here, never shown. */
     QString m_password;
+    /* The username it was entered beside, or the first one stored after it was entered with none; empty while there is
+     * none. It goes out with that one and no other. */
+    QString m_passwordOwner;
+    /* It came from restorePassword(). */
+    bool m_passwordRestored = false;
     /* Bumped by every credential edit. A request records the revision it was
      * sent under, so a verdict for older credentials is recognisable as such. */
     quint64 m_credRevision = 0;
     int m_accountState = AccountNone;
     QString m_accountMessage;
-    VerifiedSink m_verifiedSink;
+
+    struct OwnedSink {
+        const QObject* owner = nullptr;
+        VerifiedSink sink;
+    };
+
+    std::vector<OwnedSink> m_verifiedSinks;
 
     QString m_statusText;
     QString m_errorText;

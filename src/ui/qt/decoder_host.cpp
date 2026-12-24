@@ -1164,6 +1164,21 @@ DecoderHost::setSignInFillSink(SignInFillSink sink) {
 }
 
 void
+DecoderHost::setSavedPasswordSink(SavedPasswordSink sink) {
+    m_savedPasswordSink = std::move(sink);
+}
+
+void
+DecoderHost::deliverSavedPassword(int request, int outcome, QString& password) const {
+    /* A copy, so a sink that clears itself during the call outlives it. */
+    const SavedPasswordSink sink = m_savedPasswordSink;
+    if (sink) {
+        sink(request, outcome, password);
+    }
+    scrub_qstring(password);
+}
+
+void
 DecoderHost::deliverSignInFill(int token, bool hasUsername, QString& username, bool hasPassword,
                                QString& password) const {
     /* A copy: a sink that replaces or clears itself mid-call must not destroy the function running. */

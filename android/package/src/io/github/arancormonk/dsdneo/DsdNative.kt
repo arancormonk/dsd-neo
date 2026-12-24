@@ -175,4 +175,10 @@ object DsdNative {
      * any other token; the native copies are cleared once used. Main thread.
      */
     external fun nativeSignInFilled(token: Int, hasUser: Boolean, user: String?, hasPass: Boolean, pass: String?)
+
+    /**
+     * [SavedPassword]'s answer to [request]: an outcome of [SavedPasswordVault], with the password (UTF-8) only for a
+     * record that opened. The array is copied before this returns and never kept. The store's own thread.
+     */
+    external fun nativeSavedPassword(request: Int, outcome: Int, password: ByteArray?)
 }

@@ -34,10 +34,6 @@ jobs:
     runs-on: ubuntu-latest
     # Room for the ripgrep install step's apt retries when a source is slow.
     timeout-minutes: 10
-    concurrency:
-      group: ci-fast-1
-      cancel-in-progress: false
-      queue: max
     outputs:
       native_needed: ${{ steps.changes.outputs.native_needed }}
       format_files: ${{ steps.changes.outputs.format_files }}
