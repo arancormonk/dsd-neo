@@ -439,7 +439,7 @@ read_captures(const char* dir, capture_total* total) {
 /* The sum of @p n bytes of audio's last TAIL_FRAMES frames of @p frame_bytes each. */
 static uint32_t
 sum_tail(const void* audio, size_t n, size_t frame_bytes) {
-    const size_t tail = TAIL_FRAMES * frame_bytes;
+    const size_t tail = (size_t)TAIL_FRAMES * frame_bytes;
     const size_t from = n > tail ? n - tail : 0U;
     return sum_bytes(2166136261U, (const unsigned char*)audio + from, n - from);
 }
@@ -568,7 +568,7 @@ play_to(const char* json, output_kind out, key_setup keys, dsd_mbe_file_outcome*
         SNDFILE* f = sf_open(path, SFM_READ, &info);
         static short pcm[1 << 16];
         const sf_count_t n = f != NULL ? sf_read_short(f, pcm, (sf_count_t)(sizeof pcm / sizeof pcm[0])) : 0;
-        expect_read(path, f != NULL && n == info.frames * info.channels && n % (160 * info.channels) == 0);
+        expect_read(path, f != NULL && n == info.frames * info.channels && n % ((sf_count_t)160 * info.channels) == 0);
         total.frames = info.channels > 0 ? (int)(n / info.channels / 160) : 0;
         total.sum = sum_bytes(2166136261U, pcm, (size_t)n * sizeof(short));
         total.tail = sum_tail(pcm, (size_t)n * sizeof(short), 160U * (size_t)info.channels * sizeof(short));
