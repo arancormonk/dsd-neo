@@ -4915,7 +4915,8 @@ test_both_mode_refused_upload_leaves_no_private_inputs(void) {
         free(opts);
         return 1;
     }
-    rdio_cancel_opts(opts, api_url, 30000, 1);
+    // As in the holds case above: one attempt that outlasts filling the queue, on a loaded machine too. The cancel ends it.
+    rdio_cancel_opts(opts, api_url, 600000, 1);
     opts->rdio_mode = DSD_RDIO_MODE_BOTH;
     hist->Event_History_Items[0].target_id = 1201;
     int rc = 0;
