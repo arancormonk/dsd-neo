@@ -1705,8 +1705,9 @@ wav_close_discard(const char* path, const char* dir, const wav_close_journal* jo
    which the event layer has kept; an early close's only when the event layer is known to keep it: the row names a
    call, as a number or text, or its protocol's voice never carries identity (X2-TDMA, standalone ProVoice), whose
    identity-less rows are always kept. An EDACS row (an EDACS sync, or ProVoice with a grant's LCN: an EDACS call, not
-   standalone ProVoice) names its call by its decoded IDs alone: standard addressing renders placeholders
-   ("LID_UNK", "000_AFS_00_000") into its strings for parties it does not know. Any other identity-less row vouches
+   standalone ProVoice) names its call by its decoded IDs or by a grant that says an all-call or a group, 0 included
+   (dsd_call_edacs_options_name_target()), never by its strings: standard addressing renders placeholders ("LID_UNK",
+   "000_AFS_00_000") into them for parties it does not know. Any other identity-less row vouches
    for itself only by media and a positive end, a verdict not known before its commit. The naming test is the twin of
    watchdog_event_row_names_call() (dsd_events.c), the event layer's keep rescue: the two must agree on what names a
    call, except that the rescue keeps EDACS rows by those placeholders, for history, and an early export does not. */
@@ -1722,7 +1723,7 @@ wav_close_allows_fallback(int export_mode, const Event_History* row) {
         return 1;
     }
     if (DSD_SYNC_IS_EDACS_ONLY(row->systype) || (DSD_SYNC_IS_PROVOICE(row->systype) && row->channel != 0U)) {
-        return 0;
+        return dsd_call_edacs_options_name_target(row->systype, row->svc);
     }
     return row->src_str[0] != '\0' || row->tgt_str[0] != '\0'
            || dsd_call_state_protocol_voice_is_anonymous(row->systype);

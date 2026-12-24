@@ -3967,9 +3967,7 @@ suite runs under this compiler.
     granted call, whatever its tune moved (issue #888): the grant's row would otherwise name the audio no call owns, and
     the analog rotation after the sync (or a ProVoice call's commit) would publish and export it as the granted call's.
     An outgoing call still active keeps its file: the commit that the incoming observation brings closes it under its
-    row, or, when the call state merges the grant into it (a group grant from the LID of an active all-call), the analog
-    rotation closes it early from its staged row (no target, the LID), which names a call, so that all-call audio is
-    exported under the kHz fallback, pending, and linked by the merged call's commit. A TETRA call admitted on a slot
+    row (a grant of another type or target is always another call, "EDACS identity"). A TETRA call admitted on a slot
     with no active call (`calls_publish()` in `tetra_calls.c`: the anonymous call once signalling proves the carrier, a
     call record's or the direct-mode call's first publication) runs the flush before it observes the call (issue #888),
     so the speech that reached the slot file before (ahead of the proof or the DM-SETUP, or trailing an ended call)
@@ -4074,7 +4072,7 @@ suite runs under this compiler.
   call, an analog all-call and a ProVoice call, journal on and off: the earlier audio published once as no row's and
   unexported, the granted call's recording only its own, an all-call's exported under its LCN's kHz with its label and
   LID; an outgoing call still active keeps its audio under its row, exported; a group grant from an active all-call's
-  LID merges into it, and the all-call segment is exported under the kHz fallback from its LID, pending and linked),
+  LID is another call, each recording under its own row, the all-call's exported under the kHz fallback from its LID),
   and at the first TETRA call admitted after speech its file took with no call (an anonymous call once the carrier is
   proven, a direct-mode call once named, through the real speech path, journal on and off: the earlier speech one
   recording of no row's, unexported, the call's only its own under its row; a faded identity-less call held for its
@@ -4121,7 +4119,8 @@ suite runs under this compiler.
   source, number or text; the twin of `watchdog_event_row_names_call()`) or whose protocol's voice is anonymous
   (`dsd_call_state_protocol_voice_is_anonymous()`: X2-TDMA, standalone ProVoice, whose rows are always kept; a ProVoice
   row carrying an EDACS grant's LCN is an EDACS call, not standalone, and needs a name like any other; an EDACS row,
-  that or an EDACS sync's, is named by its decoded IDs only, since standard addressing writes `LID_UNK` and
+  that or an EDACS sync's, is named by its decoded IDs or by a grant that says an all-call or a group, 0 included
+  (`dsd_call_edacs_options_name_target()`), never by its strings, since standard addressing writes `LID_UNK` and
   `000_AFS_00_000` placeholders into its strings for unknown parties, which the event layer's rescue still keeps for
   history): any other
   identity-less row's keep verdict (media plus a positive end) is not known before its commit, so a WAV stop mid-call, a
@@ -5239,8 +5238,12 @@ suite runs under this compiler.
     (`dsd_tg_policy_decision_only_radio_blocks()`): P25 `p25_voice_start_apply_identity()` (the companion slot is
     untouched) and DMR resident members. TETRA never re-judges the call it follows, and
     NXDN only refuses (never releases) on a repeat. A new grant naming a blocked radio is refused everywhere; the
-    per-frame gates then mute a radio learned mid-call. EDACS all-calls keep their `-W` reprieve for a refusal by the
-    allow list alone: a blocking row for 0, a blocked radio or an active Hold still refuse (`edacs_all_call_policy_ok()`).
+    per-frame gates then mute a radio learned mid-call. An EDACS all-call names no talkgroup, so `-W` does not refuse it
+    (issue #1009): `dsd_tg_policy_lift_allow_list()` takes that one reason out of its decision, and a blocking row for 0,
+    a blocked radio, an active Hold and media rows still apply. Whatever judges such a call applies it, so what is tuned
+    is also heard: admission (`edacs_all_call_policy_ok()`), the audio, record and export gates
+    (`dsd_audio_finish_decision()`), the release after a list change (`tg_listen_judge_call()`) and the Qt block label
+    (`metrics_model.cpp` `block()`), each for the call `dsd_call_snapshot_is_edacs_all_call()` names.
     App-control's row-edit release (`tg_listen_blocked_slots()`) stays talkgroup-only on purpose (mode and allow-list
     blocks), judging each call as its protocol admits it: an NXDN Type-C call by its target and the source fallback
     with the call's source (`nxdn_held_call_policy_source()`, 0 for a Type-D call), every other call by its target.
@@ -16039,6 +16042,29 @@ control within the CC grace walks its channel map with the ordinary hunts.
 - Tests: `CORE_TRUNK_COLD_START`, `RUNTIME_TRUNK_SCAN_HOOKS`, `P25_SM_COLD_START`, `P25_MBT_DECODE`,
   `ENGINE_DMR_CC_RECOVERY`, `ENGINE_COLD_START_HUNT`, `APP_COMMAND_QUEUE`, `DMR_CONFIDENCE_GATE`,
   `ENGINE_TRUNK_RETUNE_REGRESSION`, `RUNTIME_FRAME_SYNC_HOOKS`, `FRAME_SYNC_POLICY`, `FRAME_SYNC_INTERNAL_HELPERS`.
+- EDACS identity (issue #1009). A grant or channel update states its call's type (group, individual, all-call) and
+  target in full, so between two of them another type or another target, 0 included, is another call: whichever comes
+  first, whether the call is active or was just lost to a fade, analog or digital, in both addressing modes
+  (`call_state_edacs_names_another_call()` in `call_state_observation_changes_identity()`). A repeat, or an update with
+  no source, is the same call, and so is the vocoder's media mark, which states no type. An analog call and a ProVoice
+  one are always two calls. A system all-call is a group call (`DSD_CALL_KIND_GROUP_VOICE`) with no numeric target,
+  flagged in its service options (`dsd_call_snapshot_is_edacs_all_call()`), and its target text "All call"
+  (`DSD_CALL_EDACS_ALL_CALL_TARGET_TEXT`) names it on the Monitor, in the notification, the history, the event line and
+  the recording's name, and in the recent-activity notice. Group 0 is a group ID like any other, so a call to it is
+  another call, named "Group 0" (`DSD_CALL_EDACS_GROUP_ZERO_TARGET_TEXT`; a standard row keeps its AFS), and a grant's
+  0 is a known target wherever a list judges a followed call (`dsd_call_snapshot_target_is_known()`). rdio-scanner still
+  gets both under their frequency, at an early close too (`dsd_call_edacs_options_name_target()`). No Hold matches a system all-call and `-W` does not refuse it (Core "radio
+  policy"); a call to group 0 is judged as any group's. The addressing
+  mode toggle ends the calls before the mode changes, so their rows are written in the mode they were heard under. A
+  config that changes only the addressing leaves a followed call its identity and its policy, and a decode mode change
+  or an import ends the calls once the mode has changed: such a call's row may show its IDs in the new mode's form. A test call (an
+  individual message with no parties: the site checking its equipment) publishes its channel's data activity alone, in
+  all three message forms: no voice grant, no tune (`edacs_publish_test_call()`). The status lines
+  (`edacs_print_analog_target()`, `provoice_print_call_info()`) and the row's target text and event line name a call by
+  its kind: only a group has an agency, fleet and subfleet; a standard private call is to a radio (`LID_<id>`). Tests:
+  `EDACS_GRANT_TUNE_MATRIX`, `CORE_CALL_STATE`, `CORE_CALL_ALERT_HISTORY`, `CORE_WAV_JOURNAL`, `CORE_TALKGROUP_POLICY`,
+  `APP_COMMAND_QUEUE`, `APP_CONTROL_CALL_VIEW`, `PROVOICE_PROCESS`, `UI_QT_CALL_HISTORY_MODEL`,
+  `UI_QT_METRICS_MODEL`.
 - EDACS status LCNs (`src/protocol/edacs/edacs-fme.c`): an assignment's LCN field names a channel only below 26;
   26-31 are status values (reserved, convert to callee, call queued, system busy, call denied:
   `edacs_lcn_status_string()`). Such an assignment is printed with its status and gets no recent-activity row, voice or
@@ -24424,7 +24450,8 @@ Qt Quick frontend (`src/ui/qt`):
       texts with ` · `; a row an older build stored keeps its one text as `legacyDetail`.
     - Identity: `Row` keeps the raw identity apart from display names: `protocol` (the sync type), `sourceText` and
       `targetText` (raw `src_str`/`tgt_str`, kept only for protocols that name calls by text -- M17, D-STAR, YSF,
-      dPMR -- by `call_history_identity_text_is_raw()`: the EDACS `LID_<id>`, `LID_UNK` and AFS labels render a number
+      dPMR -- and for an EDACS all-call's "All call" and group 0's "Group 0", which no number tells apart, by
+      `call_history_identity_text_is_raw()`: the EDACS `LID_<id>`, `LID_UNK` and AFS labels render a number
       or its absence, and M17's `UNKNOWN` source names nobody), `sourceScope` (`pos.scope` and its discriminator, set
       with or without a position) and `rxScope` (`rx_scope`). Merging (`rows_mergeable()`) treats two different known raw source texts as
       two calls whatever their aliases (B3), compares the raw target text before a name (`row_destination()`, B4; two known raw target texts
@@ -24432,7 +24459,9 @@ Qt Quick frontend (`src/ui/qt`):
       no talkgroup) apart from a row that knows a party by number, its source alone included
       (`call_history_dcr_meets_numbered_party()`, as the core's `call_state_dcr_meets_numbered_party()`; issue #903; an
       update or rebuild of a fragment already merged applies it too, `fragment_call_compatible()`, so an anonymous
-      fragment that folded into a DCR row and later names a radio gives that row nothing), and
+      fragment that folded into a DCR row and later names a radio gives that row nothing), keeps an analog EDACS row
+      apart from a ProVoice one (`call_history_edacs_voice_modes_differ()`, issue #1009; new merges only: a row an older
+      build stored with both keeps what each fragment gave it), and
       requires compatible protocol families (`call_history_protocol_family()`, the core's `dsd_sync_protocol_family()`
       plus YSF, dPMR and X2-TDMA polarities) and scopes (`call_history_scopes_compatible()`, B5): an unknown scope
       matches any; two scopes of the same strength (`call_history_scope_strength()`: feed-only frequency, then NAC /

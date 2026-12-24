@@ -748,7 +748,7 @@ watchdog_event_row_records_crypto(const Event_History* item) {
 // Its twin is wav_close_allows_fallback() (dsd_file.c), which gives an early-closed recording the rdio-scanner fallback
 // talkgroup only for a row this would keep (issue #888 D7): the two must agree on what names a call. One difference:
 // an EDACS row's strings hold placeholders for unknown parties ("LID_UNK", "000_AFS_00_000" with standard addressing),
-// which keep the row here, for history, while an early export counts an EDACS row's decoded IDs only.
+// which keep the row here, for history, while an early export counts an EDACS row's decoded IDs and grant only.
 static int
 watchdog_event_row_names_call(const Event_History* item) {
     return item->target_id != 0U || item->source_id != 0U || item->src_str[0] != '\0' || item->tgt_str[0] != '\0';
@@ -1423,6 +1423,10 @@ watchdog_event_merge_source_fields(Event_History* retained, const Event_History*
     }
     if (retained->source_id == 0U && staged->source_id != 0U) {
         retained->source_id = staged->source_id;
+        if (DSD_SYNC_IS_EDACS(retained->systype)) {
+            /* An EDACS row's source text renders its number, or that it is not known ("LID_UNK"): it follows the number. */
+            DSD_SNPRINTF(retained->src_str, sizeof(retained->src_str), "%s", staged->src_str);
+        }
     }
     watchdog_event_merge_text(retained->src_str, staged->src_str, sizeof(retained->src_str));
     watchdog_event_merge_text(retained->s_name, staged->s_name, sizeof(retained->s_name));
@@ -2537,6 +2541,22 @@ watchdog_event_current_apply_code_identity(watchdog_event_current_ctx* ctx) {
     }
 }
 
+// Whether the row is an EDACS all-call's, by the text its call published: a row rebuilt from the ring knows it too.
+static int
+watchdog_event_is_edacs_all_call(const watchdog_event_current_ctx* ctx) {
+    return dsd_call_text_is_edacs_all_call(ctx->protocol, ctx->target_id, ctx->tgt_str);
+}
+
+// A radio ID under standard addressing, a private call's callee or any call's caller: "LID_1234", "LID_UNK" when unknown.
+static void
+watchdog_event_edacs_lid_label(uint32_t lid, char* out, size_t out_size) {
+    if (lid != 0U) {
+        DSD_SNPRINTF(out, out_size, "LID_%u", lid);
+    } else {
+        DSD_SNPRINTF(out, out_size, "LID_UNK");
+    }
+}
+
 // Run after watchdog_event_current_load_system(): the string names the site that loaded.
 static void
 watchdog_event_current_apply_edacs(const dsd_state* state, watchdog_event_current_ctx* ctx) {
@@ -2547,17 +2567,18 @@ watchdog_event_current_apply_edacs(const dsd_state* state, watchdog_event_curren
     watchdog_event_str_append(ctx->sysid_string, sizeof(ctx->sysid_string), sup_str);
 
     if (state->ea_mode == 0) {
-        int afs = (int)ctx->target_id;
-        int a = (afs >> state->edacs_a_shift) & state->edacs_a_mask;
-        int f = (afs >> state->edacs_f_shift) & state->edacs_f_mask;
-        int s = afs & state->edacs_s_mask;
-
-        DSD_SNPRINTF(ctx->tgt_str, sizeof(ctx->tgt_str), "%03d_AFS_%02d_%02d%01d", afs, a, f, s);
-        if (ctx->source_id != 0U) {
-            DSD_SNPRINTF(ctx->src_str, sizeof(ctx->src_str), "LID_%u", ctx->source_id);
-        } else {
-            DSD_SNPRINTF(ctx->src_str, sizeof(ctx->src_str), "LID_UNK");
+        /* Only a group number has an agency, fleet and subfleet: an all-call keeps its own text, and a private call is
+           to a radio (issue #1009). */
+        if (ctx->kind == DSD_CALL_KIND_PRIVATE_VOICE) {
+            watchdog_event_edacs_lid_label(ctx->target_id, ctx->tgt_str, sizeof(ctx->tgt_str));
+        } else if (!watchdog_event_is_edacs_all_call(ctx)) {
+            int afs = (int)ctx->target_id;
+            int a = (afs >> state->edacs_a_shift) & state->edacs_a_mask;
+            int f = (afs >> state->edacs_f_shift) & state->edacs_f_mask;
+            int s = afs & state->edacs_s_mask;
+            DSD_SNPRINTF(ctx->tgt_str, sizeof(ctx->tgt_str), "%03d_AFS_%02d_%02d%01d", afs, a, f, s);
         }
+        watchdog_event_edacs_lid_label(ctx->source_id, ctx->src_str, sizeof(ctx->src_str));
     }
 }
 
@@ -2974,6 +2995,31 @@ watchdog_event_edacs_site_text(const watchdog_event_current_ctx* ctx, int ea, ch
     }
 }
 
+// Whom the row's call is to: "TGT: All call", the number in extended addressing, and in standard the radio of a private
+// call or the AFS of a group.
+static void
+watchdog_event_edacs_target_text(const watchdog_event_current_ctx* ctx, int ea, char* out, size_t out_size) {
+    if (watchdog_event_is_edacs_all_call(ctx)) {
+        DSD_SNPRINTF(out, out_size, "TGT: %s", ctx->tgt_str);
+        return;
+    }
+    if (ea) {
+        DSD_SNPRINTF(out, out_size, "TGT: %07u", (unsigned)ctx->target_id);
+        return;
+    }
+    if (ctx->kind == DSD_CALL_KIND_PRIVATE_VOICE) {
+        DSD_SNPRINTF(out, out_size, "TGT: %05u", (unsigned)ctx->target_id);
+        return;
+    }
+    int afs = (int)ctx->target_id;
+    int a = (afs >> ctx->env.edacs_a_shift) & ctx->env.edacs_a_mask;
+    int f = (afs >> ctx->env.edacs_f_shift) & ctx->env.edacs_f_mask;
+    int s = afs & ctx->env.edacs_s_mask;
+    char afs_str[DSD_EDACS_AFS_TEXT_SIZE];
+    getAfsStringFromBits(ctx->env.edacs_a_bits, ctx->env.edacs_f_bits, ctx->env.edacs_s_bits, afs_str, a, f, s);
+    DSD_SNPRINTF(out, out_size, "AFS: %s (%04d)", afs_str, afs);
+}
+
 static void
 watchdog_event_current_build_event_edacs(const watchdog_event_current_ctx* ctx, const char* datestr,
                                          const char* timestr, const char* sys_string, char* event_string,
@@ -2988,18 +3034,13 @@ watchdog_event_current_build_event_edacs(const watchdog_event_current_ctx* ctx, 
                        : ctx->env.ea_mode == 1;
     char site_str[64];
     watchdog_event_edacs_site_text(ctx, ea, site_str, sizeof(site_str));
+    char target_str[48];
+    watchdog_event_edacs_target_text(ctx, ea, target_str, sizeof(target_str));
     if (ea) {
-        DSD_SNPRINTF(event_string, event_size, "%s %s %s TGT: %07u; SRC: %07u; LCN: %02d; %s%s;", datestr, timestr,
-                     sys_string, (unsigned)ctx->target_id, (unsigned)ctx->source_id, ctx->channel, site_str, sup_str);
+        DSD_SNPRINTF(event_string, event_size, "%s %s %s %s; SRC: %07u; LCN: %02d; %s%s;", datestr, timestr, sys_string,
+                     target_str, (unsigned)ctx->source_id, ctx->channel, site_str, sup_str);
         return;
     }
-
-    int afs = (int)ctx->target_id;
-    int a = (afs >> ctx->env.edacs_a_shift) & ctx->env.edacs_a_mask;
-    int f = (afs >> ctx->env.edacs_f_shift) & ctx->env.edacs_f_mask;
-    int s = afs & ctx->env.edacs_s_mask;
-    char afs_str[8];
-    getAfsStringFromBits(ctx->env.edacs_a_bits, ctx->env.edacs_f_bits, ctx->env.edacs_s_bits, afs_str, a, f, s);
 
     char lid_str[20];
     DSD_MEMSET(lid_str, 0, sizeof(lid_str));
@@ -3009,8 +3050,8 @@ watchdog_event_current_build_event_edacs(const watchdog_event_current_ctx* ctx, 
         DSD_SNPRINTF(lid_str, sizeof(lid_str), "LID: __UNK;");
     }
 
-    DSD_SNPRINTF(event_string, event_size, "%s %s %s AFS: %s (%04d); %s LCN: %02d; %s%s; ", datestr, timestr,
-                 sys_string, afs_str, afs, lid_str, ctx->channel, site_str, sup_str);
+    DSD_SNPRINTF(event_string, event_size, "%s %s %s %s; %s LCN: %02d; %s%s; ", datestr, timestr, sys_string,
+                 target_str, lid_str, ctx->channel, site_str, sup_str);
 }
 
 // The Group/Private annotation, shared by every builder that renders one. Kept in one place so a

@@ -621,6 +621,110 @@ test_dcr_row_is_logged_by_name(void) {
                && model.data(model.index(0), CallHistoryModel::NameRole).toString() == QStringLiteral("JPN DCR"));
 }
 
+/* Issue #1009: an EDACS all-call has no talkgroup but its text "All call", so history keeps the row under that name, over
+ * the channel it was heard on. Its fragments fold; a call to group 0 from the same radio, and an all-call in the other
+ * voice mode, stay rows of their own, also after a reload. */
+void
+test_edacs_all_call_row_is_its_own(void) {
+    resetStorage();
+    RingFixture ring;
+    const time_t when = 1754500650;
+    {
+        CallHistoryModel model;
+        for (int fragment = 0; fragment < 2; fragment++) {
+            const time_t start = when + static_cast<time_t>(4 * fragment);
+            Event_History* item = ring.commit(0, 0U, 1010U, start, start + 3, "All call", "", "Dispatch");
+            item->systype = DSD_SYNC_PROVOICE_POS;
+            item->gi = 0;
+        }
+        model.refresh(ring.state);
+        expect("all-call fragments are one row", model.count() == 1);
+        expect("all-call row named",
+               model.count() == 1
+                   && model.data(model.index(0), CallHistoryModel::NameRole).toString() == QStringLiteral("All call")
+                   && model.data(model.index(0), CallHistoryModel::HoldIdRole).toULongLong() == 0U);
+    }
+
+    /* Beside an all-call from the same radio: a call to group 0 as each addressing mode writes its row, on a channel that
+       names both, and an analog all-call after a digital one. */
+    static const struct {
+        const char* name;
+        const char* target;
+        int protocol;
+    } others[] = {
+        {"standard group 0", "000_AFS_00_000", DSD_SYNC_PROVOICE_POS},
+        {"extended group 0", "Group 0", DSD_SYNC_PROVOICE_POS},
+        {"analog all-call", "All call", DSD_SYNC_EDACS_POS},
+    };
+
+    for (const auto& other : others) {
+        resetStorage();
+        RingFixture pair;
+        {
+            CallHistoryModel model;
+            Event_History* first = pair.commit(0, 0U, 1010U, when, when + 3, "All call", "", "Dispatch");
+            first->systype = DSD_SYNC_PROVOICE_POS;
+            first->gi = 0;
+            Event_History* second = pair.commit(0, 0U, 1010U, when + 4, when + 7, other.target, "", "Dispatch");
+            second->systype = static_cast<int8_t>(other.protocol);
+            second->gi = 0;
+            model.refresh(pair.state);
+            expect(other.name, model.count() == 2);
+        }
+        CallHistoryModel reloaded;
+        expect(other.name, reloaded.count() == 2);
+    }
+}
+
+/* Issue #1009: an older build could log an analog EDACS call and a ProVoice one as one row. This build starts no such row,
+ * but it keeps what each fragment gave a stored one: a later reading of one fragment does not drop the other's. */
+void
+test_stored_row_of_both_edacs_voice_modes_keeps_its_fragments(void) {
+    resetStorage();
+    RingFixture ring;
+    const time_t when = 1754501650;
+    {
+        CallHistoryModel model;
+        ring.commit(0, 1201U, 1010U, when, when + 3)->systype = DSD_SYNC_PROVOICE_POS;
+        Event_History* digital = ring.commit(0, 1201U, 1010U, when + 4, when + 7);
+        digital->systype = DSD_SYNC_PROVOICE_POS;
+        digital->emergency = 1;
+        model.refresh(ring.state);
+        expect("two fragments of one call are one row", model.count() == 1);
+    } // destructor flushes the stores
+    // As the older build stored it: the row and its first fragment analog, the second ProVoice.
+    QJsonArray rows = dsd_qt::json_store_load_array("call_history.json");
+    QJsonObject row = rows.at(0).toObject();
+    QJsonArray parts = row.value(QLatin1String("fp")).toArray();
+    int analogParts = 0;
+    for (int i = 0; i < parts.size(); i++) {
+        QJsonObject part = parts.at(i).toObject();
+        if (part.value(QLatin1String("when")).toInteger() == when) {
+            part.insert(QLatin1String("proto"), static_cast<int>(DSD_SYNC_EDACS_POS));
+            parts.replace(i, part);
+            analogParts++;
+        }
+    }
+    expect("the row is stored as two parts", parts.size() == 2 && analogParts == 1);
+    row.insert(QLatin1String("fp"), parts);
+    row.insert(QLatin1String("proto"), static_cast<int>(DSD_SYNC_EDACS_POS));
+    rows.replace(0, row);
+    expect("an older build's history saved", dsd_qt::json_store_save_array("call_history.json", rows));
+
+    CallHistoryModel restored;
+    Event_History* analog = &ring.rings[0].Event_History_Items[2];
+    analog->systype = DSD_SYNC_EDACS_POS;
+    DSD_SNPRINTF(analog->s_name, sizeof(analog->s_name), "%s", "Engine 5");
+    ring.touchCommitted(0);
+    restored.refresh(ring.state);
+    expect("the update adds no row", restored.count() == 1);
+    expect("the updated fragment names its radio",
+           restored.data(restored.index(0), CallHistoryModel::SourceNameRole).toString() == QStringLiteral("Engine 5"));
+    expect("the other fragment keeps its span",
+           restored.data(restored.index(0), CallHistoryModel::DurationSecsRole).toInt() == 7);
+    expect("and its emergency", restored.data(restored.index(0), CallHistoryModel::EmergencyRole).toBool());
+}
+
 /* Issue #903: a DCR call ("JPN DCR", no numeric party) and an NXDN call that knows a party by number, here only its
  * source, are two calls, as the call layer splits them (call_state_dcr_meets_numbered_party()): two adjacent rows on
  * one named channel stay two rows, each way round. Two DCR rows still fold. */
@@ -8684,6 +8788,8 @@ main(int argc, char** argv) {
     test_channel_label_is_its_own_role();
     test_type_d_text_yields_to_names();
     test_dcr_row_is_logged_by_name();
+    test_edacs_all_call_row_is_its_own();
+    test_stored_row_of_both_edacs_voice_modes_keeps_its_fragments();
     test_dcr_and_numbered_rows_stay_apart();
     test_dcr_row_refuses_a_fragment_that_learns_a_source();
     test_type_d_prefixes_do_not_merge();

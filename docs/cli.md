@@ -1217,8 +1217,9 @@ Which calls get a number:
 - Voice calls only. A call is exported once its history row is kept, as any call is. A recording that closes before
   that (a WAV stop in the middle of a call, the last close when dsd-neo stops) is exported only when the call names a
   radio or a talkgroup (a number or a callsign), or when its protocol never names one (X2-TDMA, ProVoice on its own;
-  not a ProVoice call an EDACS grant named). An EDACS call counts only by a decoded radio or talkgroup number, not by
-  the `LID_UNK` or `000_AFS_00_000` shown for a party it does not know.
+  not a ProVoice call an EDACS grant named). An EDACS call counts by a decoded radio or talkgroup number, or by a grant
+  that says a system all-call or a call to group 0, not by the `LID_UNK` or `000_AFS_00_000` shown for a party it does
+  not know.
   So a WAV stop in the middle of a call heard with no identity at all does not export that recording. Audio no call
   owns, a call whose row was cleared from the history, and a faded call that is held and then dropped are never
   exported.
@@ -3688,7 +3689,8 @@ channel is delayed.
   OTA alias text is unchanged. Radio rules only restrict, and a talkgroup Hold does not lift them. Loads regardless
   of trunking and is allowed with `--trunk-scan`.
 - CSV formats and examples: `docs/csv-formats.md` and `examples/`
-- Use group list as allow/whitelist: `-W`
+- Use group list as allow/whitelist: `-W`. An EDACS system all-call names no talkgroup, so it is followed, heard and
+  recorded without a row of its own; a `0` row with a blocking mode turns all-calls off.
 - Tune controls: `-E` disable group calls, `-p` disable private calls, `-e` enable data calls, `--enc-lockout`
   enable key-aware encryption lockout (P25, DMR, NXDN, TETRA), `--enc-follow` follow encrypted grants without lockout
   (default)

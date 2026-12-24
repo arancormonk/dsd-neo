@@ -8920,7 +8920,7 @@ tg_listen_judge_call(const dsd_opts* opts, const dsd_state* state, const dsd_cal
         return 0;
     }
     const uint64_t target = call->policy_target_id ? call->policy_target_id : call->ota_target_id;
-    if (target == 0U || target > UINT32_MAX) {
+    if (!dsd_call_snapshot_target_is_known(call) || target > UINT32_MAX) {
         return -1;
     }
     if (tg_listen_evaluate_call(opts, state, call, (uint32_t)target, decision) != 0) {
@@ -8929,6 +8929,11 @@ tg_listen_judge_call(const dsd_opts* opts, const dsd_state* state, const dsd_cal
     if (call->ota_target_id <= UINT32_MAX) {
         (void)dsd_tg_policy_apply_ota_final_blocks(opts, state, (uint32_t)call->ota_target_id, (uint32_t)target, 0,
                                                    decision);
+    }
+    if (dsd_call_snapshot_is_edacs_all_call(call)) {
+        /* Judged on group 0 without the allow list's refusal, as its admission and the audio gate judge it (issue
+           #1009): a list that blocks 0 releases it and one that leaves 0 out does not. */
+        dsd_tg_policy_lift_allow_list(decision);
     }
     return 0;
 }
@@ -9606,6 +9611,9 @@ apply_cmd_provoice_mode_toggle(dsd_opts* opts, dsd_state* state) {
     /* The first toggle under plain Auto selects EDACS addressing (-1 -> 0), and with it an EDACS session: what session
        start gives one, the trunked UDP -8 override and the raw sink (or UDP port + 2), it gets now. */
     const int was_edacs_session = dsd_edacs_session(opts, state);
+    /* The calls end before the mode changes, so their rows and recordings are named in the mode they were heard under
+       (issue #1009). */
+    ui_end_calls(opts, state);
     state->ea_mode = (state->ea_mode == 0) ? 1 : 0;
     if (!was_edacs_session && dsd_edacs_session(opts, state)) {
         (void)dsd_edacs_session_trunked_monitor_off(opts, state);
@@ -9618,9 +9626,8 @@ apply_cmd_provoice_mode_toggle(dsd_opts* opts, dsd_state* state) {
     state->p25_cc_freq = 0;
     state->trunk_cc_freq = 0;
     opts->trunk_is_tuned = 0;
-    ui_end_calls(opts, state);
     /* The site and control channel LCN the received identity holds were read under the other addressing mode; the
-       calls just ended keep the site they ended with. */
+       calls ended above keep the site they ended with. */
     const int taken = ui_rxid_guard_enter(g_apply_cmd_guard_held);
     dsd_rxid_note_decoder_settings(opts, state);
     ui_rxid_guard_leave(taken);

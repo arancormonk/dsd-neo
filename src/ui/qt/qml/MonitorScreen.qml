@@ -146,7 +146,9 @@ Item {
     readonly property string heroProtocol: heroSlot === 1 ? metrics.slot1ProtocolLabel : heroSlot === 2 ? metrics.slot2ProtocolLabel : ""
     readonly property bool heroPrivate: heroSlot !== 0 && Util.callIsPrivate(heroKind)
     readonly property bool heroAnonymous: heroSlot !== 0 && !heroPrivate && Util.callIsAnonymous(heroTg, heroTgId, heroSrc, heroProtocol)
-    readonly property bool heroDuplicate: heroTgId > 0 && heroName === heroTg
+    // The headline is the target itself, by number or by an EDACS all-call's
+    // text, so the subline does not repeat it.
+    readonly property bool heroDuplicate: heroName === heroTg && (heroTgId > 0 || Util.targetIsEdacsText(heroTg, heroTgId, heroProtocol))
     readonly property string heroHeadline: Util.callHeadline(heroKind, heroName, heroTg, heroTgId, heroTgLabel, heroSrc, heroProtocol)
     readonly property bool heroEmergency: heroSlot === 1 ? metrics.slot1CallEmergency : heroSlot === 2 ? metrics.slot2CallEmergency : false
     readonly property bool otherEmergency: otherSlot === 1 ? metrics.slot1CallEmergency : otherSlot === 2 ? metrics.slot2CallEmergency : false
@@ -233,7 +235,7 @@ Item {
         var protocol = metrics[p + "ProtocolLabel"];
         if (Util.callIsPrivate(kind) || Util.callIsAnonymous(tg, tgId, src, protocol))
             return Util.callHeadline(kind, name, tg, tgId, tgLabel, src, protocol);
-        if (tgId > 0 && name === tg)
+        if (name === tg && (tgId > 0 || Util.targetIsEdacsText(tg, tgId, protocol)))
             return Util.talkgroupHeadline(name, tg, tgId);
         if (tg.length === 0)
             return name;
@@ -819,7 +821,13 @@ Item {
     // is not one (Util.tuneStep). Between these, readings are re-read at most
     // every 5 s.
     readonly property string speechStep: [Util.tuneStep(metrics), metrics.carrierLock, metrics.syncedHere,
-        metrics.syncLabel, heroSlot, heroTgId, heroSrc, otherSlot, otherTgId].join("|")
+        metrics.syncLabel, heroSlot, targetStep(heroTg, heroTgId, heroProtocol), heroSrc, otherSlot,
+        targetStep(otherTg, otherTgId, otherProtocol)].join("|")
+    // A target as a step: its number, or an EDACS all-call's or group 0's
+    // text, which have none to tell them apart (issue #1009).
+    function targetStep(tg, tgId, protocol) {
+        return Util.targetIsEdacsText(tg, tgId, protocol) ? tg : tgId;
+    }
 
     // Issue #936: the receiver's recent RF warning (MetricsModel's input level),
     // which takes the place of a header line that is already there, so the

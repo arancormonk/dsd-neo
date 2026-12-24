@@ -65,6 +65,16 @@ dsd_audio_apply_checked_zero_source(const dsd_state* state, const dsd_call_snaps
     }
 }
 
+// What a gate's finished decision still owes the call itself. An EDACS all-call (issue #1009) names no talkgroup, so the
+// allow list that let it be tuned (edacs_all_call_policy_ok()) does not mute it; every other restriction stays.
+static void
+dsd_audio_finish_decision(const dsd_state* state, const dsd_call_snapshot* call, dsd_tg_policy_decision* decision) {
+    if (dsd_call_snapshot_is_edacs_all_call(call)) {
+        dsd_tg_policy_lift_allow_list(decision);
+    }
+    dsd_audio_apply_checked_zero_source(state, call, decision);
+}
+
 // How an active P25 group call on @p ota_target is judged, from one snapshot of the call: its stored policy target while
 // that may play (the supergroup on its own decision, or a current patch member), else the patch resolver's answer for
 // media (dsd_p25_patch_media_resolve()). @p ota_target, undecided, when it is no current patch's supergroup.
@@ -583,7 +593,7 @@ dsd_audio_group_gate_decision(const dsd_opts* opts, const dsd_state* state, cons
                               dsd_tg_policy_decision* decision) {
     const int rc = dsd_audio_group_gate_decide(opts, state, call, ota_tg, policy_tg, judged, decision);
     if (rc == 0) {
-        dsd_audio_apply_checked_zero_source(state, call, decision);
+        dsd_audio_finish_decision(state, call, decision);
     }
     return rc;
 }
@@ -702,7 +712,7 @@ dsd_audio_record_policy_evaluate(const dsd_opts* opts, const dsd_state* state, c
     const int rc =
         dsd_audio_record_policy_decide(opts, state, call, ota_target, policy_target, source_id, judged, decision);
     if (rc == 0) {
-        dsd_audio_apply_checked_zero_source(state, call, decision);
+        dsd_audio_finish_decision(state, call, decision);
     }
     return rc;
 }

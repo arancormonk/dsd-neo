@@ -5,6 +5,7 @@
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
+#include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/runtime/decode_clock.h>
 
@@ -736,7 +737,7 @@ test_explicit_identity_specializes_provisional_voice(void) {
         {DSD_SYNC_DSTAR_VOICE_POS, DSD_SYNC_DSTAR_HD_NEG},
         {DSD_SYNC_M17_STR_POS, DSD_SYNC_M17_LSF_NEG},
         {DSD_SYNC_DMR_BS_VOICE_POS, DSD_SYNC_DMR_BS_VOICE_NEG},
-        {DSD_SYNC_PROVOICE_POS, DSD_SYNC_EDACS_NEG},
+        {DSD_SYNC_PROVOICE_POS, DSD_SYNC_PROVOICE_NEG},
         {DSD_SYNC_DPMR_FS1_POS, DSD_SYNC_DPMR_FS4_NEG},
         {DSD_SYNC_NXDN_POS, DSD_SYNC_NXDN_NEG},
         {DSD_SYNC_YSF_POS, DSD_SYNC_YSF_NEG},
@@ -903,7 +904,9 @@ test_64bit_text_and_protocol_family_continuity(void) {
     assert(dsd_call_state_get(state, 0U, &snapshot) == 1);
     assert(snapshot.epoch == dmr_epoch);
 
-    observation.protocol = DSD_SYNC_EDACS_POS;
+    /* EDACS and ProVoice are one family, so either polarity continues a call (its voice mode is another matter:
+       test_edacs_analog_and_provoice_are_two_calls()). */
+    observation.protocol = DSD_SYNC_PROVOICE_POS;
     observation.observed_m = 4.0;
     assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) == 1);
     assert(dsd_call_state_get(state, 0U, &snapshot) == 1);
@@ -1883,6 +1886,133 @@ test_source_zero_checked_belongs_to_the_call(void) {
     free(state);
 }
 
+/* The transmission slot 0's call belongs to: a reacquired epoch keeps the ended one's. */
+static uint64_t
+slot0_transmission(dsd_state* state) {
+    const dsd_call_snapshot call = slot0(state);
+    return dsd_call_snapshot_transmission(&call);
+}
+
+/* An EDACS grant's observation: digital, all the grant's fields known (issue #1009). */
+static dsd_call_observation
+edacs_grant(int protocol, dsd_call_kind kind, uint16_t call_type, uint64_t target, uint64_t source, double observed_m) {
+    dsd_call_observation observation = {
+        .protocol = protocol,
+        .kind = kind,
+        .ota_target_id = target,
+        .policy_target_id = target,
+        .ota_source_id = source,
+        .service_options = (uint16_t)(EDACS_IS_VOICE | call_type),
+        .has_service_metadata = 1U,
+        .observed_m = observed_m,
+    };
+    if (call_type == EDACS_IS_ALL_CALL) {
+        DSD_SNPRINTF(observation.target_text, sizeof observation.target_text, "%s",
+                     DSD_CALL_EDACS_ALL_CALL_TARGET_TEXT);
+    }
+    return observation;
+}
+
+/* Issue #1009: whether one EDACS grant names another call than the one before it, by its type and target alone (0 is a
+   target like any other); a missing source, another emergency state and observations without a grant's metadata do not. */
+static void
+test_edacs_grants_describe_their_call_in_full(void) {
+    enum { OBSERVE_SAME = 0, OBSERVE_OTHER = 1 };
+
+    const int pv = DSD_SYNC_PROVOICE_POS;
+    const dsd_call_kind group = DSD_CALL_KIND_GROUP_VOICE;
+    const dsd_call_kind private_voice = DSD_CALL_KIND_PRIVATE_VOICE;
+
+    const struct {
+        dsd_call_observation first;
+        dsd_call_observation second;
+        int other;
+    } cases[] = {
+        {edacs_grant(pv, private_voice, EDACS_IS_INDIVIDUAL, 4321U, 1234U, 1.0),
+         edacs_grant(pv, group, EDACS_IS_ALL_CALL, 0U, 1234U, 1.1), OBSERVE_OTHER},
+        {edacs_grant(pv, group, EDACS_IS_ALL_CALL, 0U, 1234U, 1.0),
+         edacs_grant(pv, private_voice, EDACS_IS_INDIVIDUAL, 4321U, 1234U, 1.1), OBSERVE_OTHER},
+        {edacs_grant(pv, group, EDACS_IS_GROUP, 0U, 1234U, 1.0),
+         edacs_grant(pv, group, EDACS_IS_ALL_CALL, 0U, 1234U, 1.1), OBSERVE_OTHER},
+        {edacs_grant(pv, group, EDACS_IS_GROUP, 321U, 1234U, 1.0),
+         edacs_grant(pv, group, EDACS_IS_GROUP, 0U, 1234U, 1.1), OBSERVE_OTHER},
+        {edacs_grant(pv, group, EDACS_IS_GROUP, 0U, 1234U, 1.0),
+         edacs_grant(pv, group, EDACS_IS_GROUP, 321U, 1234U, 1.1), OBSERVE_OTHER},
+        {edacs_grant(pv, private_voice, EDACS_IS_INDIVIDUAL, 0U, 1234U, 1.0),
+         edacs_grant(pv, private_voice, EDACS_IS_INDIVIDUAL, 4321U, 1234U, 1.1), OBSERVE_OTHER},
+        {edacs_grant(pv, group, EDACS_IS_ALL_CALL, 0U, 1234U, 1.0),
+         edacs_grant(pv, group, EDACS_IS_ALL_CALL, 0U, 1234U, 1.1), OBSERVE_SAME},
+        {edacs_grant(pv, group, EDACS_IS_ALL_CALL, 0U, 1234U, 1.0),
+         edacs_grant(pv, group, EDACS_IS_ALL_CALL, 0U, 1235U, 1.1), OBSERVE_OTHER},
+        {edacs_grant(pv, group, EDACS_IS_GROUP, 321U, 1234U, 1.0),
+         edacs_grant(pv, group, EDACS_IS_GROUP | EDACS_IS_EMERGENCY, 321U, 0U, 1.1), OBSERVE_SAME},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        for (int faded = 0; faded <= 1; faded++) {
+            dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+            assert(state != NULL);
+            assert(dsd_call_state_observe(state, &cases[i].first, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+            const uint64_t transmission = slot0_transmission(state);
+            if (faded) {
+                assert(dsd_call_state_end_ex(state, 0U, 1.05, DSD_CALL_END_SYNC_LOSS) == 1);
+            }
+            const int began = dsd_call_state_observe(state, &cases[i].second, DSD_CALL_BOUNDARY_CONTINUE);
+            assert(began == (cases[i].other || faded));
+            assert((slot0_transmission(state) != transmission) == cases[i].other);
+            const dsd_call_snapshot call = slot0(state);
+            if (cases[i].other) {
+                assert(call.kind == cases[i].second.kind && call.ota_target_id == cases[i].second.ota_target_id);
+                assert(strcmp(call.target_text, cases[i].second.target_text) == 0);
+            }
+            dsd_state_ext_free_all(state);
+            free(state);
+        }
+    }
+
+    /* The bits are EDACS's own: another protocol's service options that differ in them say nothing about the call. */
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(state != NULL);
+    dsd_call_observation other = group_call(0U, 100U, 200U, 1.0);
+    other.service_options = EDACS_IS_GROUP;
+    other.has_service_metadata = 1U;
+    assert(dsd_call_state_observe(state, &other, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    other.service_options = EDACS_IS_ALL_CALL;
+    other.observed_m = 1.1;
+    assert(dsd_call_state_observe(state, &other, DSD_CALL_BOUNDARY_CONTINUE) == 0);
+    const dsd_call_snapshot call = slot0(state);
+    assert(dsd_call_snapshot_is_edacs_all_call(&call) == 0);
+    assert(dsd_call_snapshot_is_edacs_all_call(NULL) == 0);
+    dsd_state_ext_free_all(state);
+    free(state);
+}
+
+/* An analog EDACS call and a ProVoice one are two calls, a grant's metadata or none: a ProVoice frame soon after an
+   analog all-call faded opens a call of its own, with nothing of the all-call's (issue #1009). */
+static void
+test_edacs_analog_and_provoice_are_two_calls(void) {
+    for (int faded = 0; faded <= 1; faded++) {
+        dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+        assert(state != NULL);
+        const dsd_call_observation analog =
+            edacs_grant(DSD_SYNC_EDACS_POS, DSD_CALL_KIND_GROUP_VOICE, EDACS_IS_ALL_CALL, 0U, 1234U, 1.0);
+        assert(dsd_call_state_observe(state, &analog, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+        const uint64_t transmission = slot0_transmission(state);
+        if (faded) {
+            assert(dsd_call_state_end_ex(state, 0U, 1.05, DSD_CALL_END_SYNC_LOSS) == 1);
+        }
+        const dsd_call_observation media = {
+            .protocol = DSD_SYNC_PROVOICE_POS, .kind = DSD_CALL_KIND_VOICE, .observed_m = 1.1};
+        assert(dsd_call_state_observe(state, &media, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+        const dsd_call_snapshot call = slot0(state);
+        assert(slot0_transmission(state) != transmission);
+        assert(call.ota_source_id == 0U && call.target_text[0] == '\0');
+        assert(dsd_call_snapshot_is_edacs_all_call(&call) == 0);
+        dsd_state_ext_free_all(state);
+        free(state);
+    }
+}
+
 static void
 test_forget_on_a_state_with_no_call_yet(void) {
     dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
@@ -1941,6 +2071,8 @@ main(void) {
     test_reacquire_channel_only_t3_then_conplus_refused();
     test_source_zero_checked_belongs_to_the_call();
     test_source_absent_is_another_call_than_a_radio();
+    test_edacs_grants_describe_their_call_in_full();
+    test_edacs_analog_and_provoice_are_two_calls();
     dsd_state_ext_free_all(state);
     free(state);
     return 0;

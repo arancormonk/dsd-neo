@@ -1122,7 +1122,7 @@ ui_render_edacs_tg_hold(dsd_state* state) {
         return;
     }
 
-    char afs_str[8];
+    char afs_str[DSD_EDACS_AFS_TEXT_SIZE];
     getAfsString(state, afs_str, a, f, s);
     printw("\n|  \\TG HOLD: %d [%s]; ", state->tg_hold, afs_str);
 }

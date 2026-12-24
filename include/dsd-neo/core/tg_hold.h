@@ -17,7 +17,6 @@
 #define DSD_NEO_INCLUDE_DSD_NEO_CORE_TG_HOLD_H_
 
 #include <dsd-neo/core/call_state.h>
-#include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
 
 #include <stdint.h>
@@ -75,11 +74,8 @@ dsd_tg_hold_id_of_snapshot(const dsd_call_snapshot* call, int ea_mode) {
     if (!call) {
         return 0U;
     }
-    /* An EDACS all-call (ProVoice digital or EDACS analog, flagged in its service options) names no talkgroup and
-       matches no Hold, so it offers none: neither its sender nor a target a previous grant on the channel left in
-       the call's state. The flag is EDACS's own, so it is read on EDACS calls only. */
-    if (DSD_SYNC_IS_EDACS(call->protocol) && call->has_service_metadata != 0U
-        && (call->service_options & EDACS_IS_ALL_CALL) != 0U) {
+    /* An EDACS all-call names no talkgroup and matches no Hold, so it offers none, its sender included. */
+    if (dsd_call_snapshot_is_edacs_all_call(call)) {
         return 0U;
     }
     const uint64_t target = call->policy_target_id != 0U ? call->policy_target_id : call->ota_target_id;
