@@ -32,6 +32,7 @@ LOCKS = {
 }
 # The publishers wait for this job's release while they hold the lock.
 UNLOCKED_WRITERS = {"release.yml": {"create-release-metadata"}}
+NAMES_AUR = re.compile(r"\baur\.archlinux\.org\b")
 CHANGES_WORKFLOW = "./.github/workflows/ci-changes.yml"
 
 
@@ -141,7 +142,7 @@ def check_workflow(text, locks=None, unlocked_writers=()):
     header = entries(settings, 0, "workflow")
     if "permissions" in header and writes_contents(header["permissions"], "workflow"):
         raise ValueError("only a job may be given write access to the contents")
-    if "aur.archlinux.org" in head:
+    if NAMES_AUR.search(head):
         raise ValueError("only a job with its package's lock may name the AUR")
     if re.search(r"^\s*(?:- )?(?:<<|[\w-]+): +[&*]\w|^\s*- [&*]\w", body, re.MULTILINE):
         raise ValueError("anchors and aliases are not supported")
@@ -168,7 +169,7 @@ def check_workflow(text, locks=None, unlocked_writers=()):
             raise ValueError(
                 f"{name}: may write a release or tag, so it needs the {RELEASE_LOCK} lock"
             )
-        if "aur.archlinux.org" in source and not (lock or "").startswith("aur-"):
+        if NAMES_AUR.search(source) and not (lock or "").startswith("aur-"):
             raise ValueError(f"{name}: uses the AUR, so it needs its package's lock")
         if "strategy" in job:
             check_matrix(name, job)
