@@ -34,10 +34,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     name: arm64 CLI (NDK cross build)
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-worker-01
-      cancel-in-progress: false
-      queue: max
     env:
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-archives
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -189,10 +185,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     name: Qt UI tests (host Qt)
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-worker-03
-      cancel-in-progress: false
-      queue: max
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
     steps:
@@ -468,10 +460,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     name: APK (Qt Quick app)
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-worker-02
-      cancel-in-progress: false
-      queue: max
     permissions:
       actions: read
       attestations: write
@@ -1401,10 +1389,6 @@ jobs:
     # as its own red check instead of vanishing.
     needs: [build-apk]
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-fast-1
-      cancel-in-progress: false
-      queue: max
     if: ${{ !cancelled() && needs.build-apk.result == 'success' && needs.build-apk.outputs.publishable == 'true' }}
     steps:
       - name: Fail when the AAB pipeline failed
@@ -1428,7 +1412,7 @@ jobs:
     needs: [build-apk, qt-ui-tests]
     runs-on: ubuntu-latest
     concurrency:
-      group: ci-fast-2
+      group: release-publish
       cancel-in-progress: false
       queue: max
     # An unsigned APK cannot be installed, so a build that could not sign

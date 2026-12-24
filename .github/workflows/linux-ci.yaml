@@ -51,21 +51,13 @@ jobs:
       CI_RUN_CHECK: ${{ (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     name: backend-matrix (${{ matrix.variant }}${{ matrix.name_suffix }})
     runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
-    concurrency:
-      group: ${{ matrix.ci_group }}
-      cancel-in-progress: false
-      queue: max
     # The full ctest run takes 20-29 minutes on a hosted runner; 45 leaves a slow runner room and still ends a hang.
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      # Each variant already has a fixed worker slot. Admit all six so entries
-      # waiting on Android/Qt do not keep other, available slots idle.
-      max-parallel: 6
       matrix:
         include:
           - variant: both
-            ci_group: ci-worker-01
             cmake_flags: -DDSD_ENABLE_RTLSDR=ON -DDSD_REQUIRE_RTLSDR=ON -DDSD_ENABLE_SOAPYSDR=ON -DDSD_REQUIRE_SOAPYSDR=ON -DDSD_ENABLE_AIRSPY=ON -DDSD_REQUIRE_AIRSPY=ON
             airspy_enabled: ON
             airspy_available: ON
@@ -75,7 +67,6 @@ jobs:
             soapy_available: ON
             radio_available: ON
           - variant: soapy_only
-            ci_group: ci-worker-02
             cmake_flags: -DDSD_ENABLE_RTLSDR=OFF -DDSD_ENABLE_SOAPYSDR=ON -DDSD_REQUIRE_SOAPYSDR=ON -DDSD_ENABLE_AIRSPY=OFF
             airspy_enabled: OFF
             airspy_available: OFF
@@ -85,7 +76,6 @@ jobs:
             soapy_available: ON
             radio_available: ON
           - variant: rtl_only
-            ci_group: ci-worker-03
             cmake_flags: -DDSD_ENABLE_RTLSDR=ON -DDSD_REQUIRE_RTLSDR=ON -DDSD_ENABLE_SOAPYSDR=OFF -DDSD_ENABLE_AIRSPY=OFF
             airspy_enabled: OFF
             airspy_available: OFF
@@ -95,7 +85,6 @@ jobs:
             soapy_available: OFF
             radio_available: ON
           - variant: neither
-            ci_group: ci-worker-04
             cmake_flags: -DDSD_ENABLE_RTLSDR=OFF -DDSD_ENABLE_SOAPYSDR=OFF -DDSD_ENABLE_AIRSPY=OFF
             airspy_enabled: OFF
             airspy_available: OFF
@@ -105,7 +94,6 @@ jobs:
             soapy_available: OFF
             radio_available: OFF
           - variant: airspy_only
-            ci_group: ci-worker-05
             cmake_flags: -DDSD_ENABLE_RTLSDR=OFF -DDSD_ENABLE_SOAPYSDR=OFF -DDSD_ENABLE_AIRSPY=ON -DDSD_REQUIRE_AIRSPY=ON
             airspy_enabled: ON
             airspy_available: ON
@@ -115,7 +103,6 @@ jobs:
             soapy_available: OFF
             radio_available: ON
           - variant: both
-            ci_group: ci-worker-06
             name_suffix: ", arm64"
             runner: ubuntu-24.04-arm
             cmake_flags: -DDSD_ENABLE_RTLSDR=ON -DDSD_REQUIRE_RTLSDR=ON -DDSD_ENABLE_SOAPYSDR=ON -DDSD_REQUIRE_SOAPYSDR=ON -DDSD_ENABLE_AIRSPY=ON -DDSD_REQUIRE_AIRSPY=ON
@@ -249,10 +236,6 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.dsp_bench
     name: dsp-bench (arm64, manual)
     runs-on: ubuntu-24.04-arm
-    concurrency:
-      group: ci-worker-06
-      cancel-in-progress: false
-      queue: max
     timeout-minutes: 90
     steps:
       - name: Checkout repository
@@ -363,21 +346,14 @@ jobs:
       CI_RUN_CHECK: ${{ (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     name: android shape (${{ matrix.name_prefix }}headless, forced radio pipeline)
     runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
-    concurrency:
-      group: ${{ matrix.ci_group }}
-      cancel-in-progress: false
-      queue: max
     # The full ctest run takes 20-29 minutes on a hosted runner; 45 leaves a slow runner room and still ends a hang.
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         include:
           - arch: x86_64
-            ci_group: ci-worker-07
           - arch: arm64
-            ci_group: ci-worker-06
             name_prefix: "arm64, "
             runner: ubuntu-24.04-arm
     steps:
@@ -498,10 +474,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     name: Linux • RelWithDebInfo • ctest (x86-64-v3, fast-math)
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-worker-04
-      cancel-in-progress: false
-      queue: max
     # The full ctest run takes 20-29 minutes on a hosted runner; 45 leaves a slow runner room and still ends a hang.
     timeout-minutes: 45
     steps:
@@ -592,10 +564,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     name: Linux • RelWithDebInfo • ctest (x86-64-v3, fast-math, clang)
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-worker-05
-      cancel-in-progress: false
-      queue: max
     # The full ctest run takes 20-29 minutes on a hosted runner; 45 leaves a slow runner room and still ends a hang.
     timeout-minutes: 45
     steps:
@@ -696,10 +664,6 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-worker-08
-      cancel-in-progress: false
-      queue: max
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -940,10 +904,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     name: scan-build
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-worker-10
-      cancel-in-progress: false
-      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1019,10 +979,6 @@ jobs:
     # Dependabot or fork PR.
     name: gcc lto link (x86-64-v4)
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-worker-13
-      cancel-in-progress: false
-      queue: max
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1108,10 +1064,6 @@ jobs:
     # target leaves out (EXCLUDE_FROM_ALL).
     name: Linux • Debug • build (radio off, clang)
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-worker-13
-      cancel-in-progress: false
-      queue: max
     timeout-minutes: 45
     steps:
       - name: Checkout repository
@@ -1229,10 +1181,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.semgrep_targets != '0' || needs.changes.outputs.semgrep_full_scan != '0') }}
     name: semgrep
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-fast-1
-      cancel-in-progress: false
-      queue: max
     permissions:
       contents: read
       security-events: write
@@ -1320,10 +1268,6 @@ jobs:
   lizard:
     name: lizard
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-fast-1
-      cancel-in-progress: false
-      queue: max
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1350,10 +1294,6 @@ jobs:
     name: Validate release tag
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-fast-2
-      cancel-in-progress: false
-      queue: max
     outputs:
       version: ${{ steps.verify.outputs.version }}
       archive_prefix: ${{ steps.verify.outputs.archive_prefix }}
@@ -1374,7 +1314,7 @@ jobs:
     needs: [build-linux]
     runs-on: ubuntu-latest
     concurrency:
-      group: ci-fast-2
+      group: release-publish
       cancel-in-progress: false
       queue: max
     if: >-
@@ -1812,7 +1752,13 @@ jobs:
         if: steps.aur_up.outputs.available == 'true'
         run: |
           cd aur-package
-          current_pkgver=$(sed -n 's/^pkgver=//p' PKGBUILD | head -n1)
+          # The version the AUR shows, whatever PKGBUILD computes it from. A new package has none.
+          current_pkgver=0
+          if [ -f .SRCINFO ]; then
+            current_pkgver=$(sed -n 's/^[[:space:]]*pkgver = //p' .SRCINFO | head -n1)
+            [ -n "$current_pkgver" ] || { echo "No pkgver in .SRCINFO" >&2; exit 1; }
+          fi
+          echo "current_pkgver=$current_pkgver" >> "$GITHUB_OUTPUT"
           current_sha256=$(sed -n "s/^sha256sums=('\\([0-9a-f]\\{64\\}\\)').*/\\1/p" PKGBUILD | head -n1)
           echo "Current pkgver: $current_pkgver"
           echo "Current sha256: $current_sha256"
@@ -1822,6 +1768,11 @@ jobs:
              [ "$current_sha256" = "${{ steps.release_meta.outputs.sha256 }}" ] && git diff --quiet -- PKGBUILD; then
             echo "needs_update=false" >> "$GITHUB_OUTPUT"
             echo "No update needed"
+          elif [ "$current_pkgver" != "${{ steps.release_meta.outputs.pkgver }}" ] &&
+             [ "$(printf '%s\n' "$current_pkgver" "${{ steps.release_meta.outputs.pkgver }}" | sort -V | tail -n1)" = "$current_pkgver" ]; then
+            # An older tag's run that finishes late must not take the package back.
+            echo "needs_update=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=AUR release update skipped::The AUR already has the newer $current_pkgver"
           else
             echo "needs_update=true" >> "$GITHUB_OUTPUT"
             echo "Update needed"
@@ -1829,12 +1780,13 @@ jobs:
 
       - name: Update PKGBUILD
         if: steps.aur_up.outputs.available == 'true' && steps.check.outputs.needs_update == 'true'
+        env:
+          CURRENT_PKGVER: ${{ steps.check.outputs.current_pkgver }}
         run: |
           set -euo pipefail
           cd aur-package
-          current_pkgver=$(sed -n 's/^pkgver=//p' PKGBUILD | head -n1)
           next_pkgrel=1
-          if [ "$current_pkgver" = "${{ steps.release_meta.outputs.pkgver }}" ]; then
+          if [ "$CURRENT_PKGVER" = "${{ steps.release_meta.outputs.pkgver }}" ]; then
             current_pkgrel=$(sed -n 's/^pkgrel=//p' PKGBUILD | head -n1)
             next_pkgrel=$((current_pkgrel + 1))
           fi
@@ -1870,22 +1822,15 @@ jobs:
       CI_RUN_CHECK: ${{ (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     name: Linux • Debug • sanitizer (${{ matrix.name }})
     runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ matrix.ci_group }}
-      cancel-in-progress: false
-      queue: max
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         include:
           - name: asan-ubsan
-            ci_group: ci-worker-08
             preset: asan-ubsan-debug
             cc: gcc
             cxx: g++
           - name: tsan
-            ci_group: ci-worker-09
             preset: tsan-debug
             cc: clang
             cxx: clang++
@@ -2139,10 +2084,6 @@ jobs:
   cmake-install-rules:
     name: cmake install rules
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-fast-2
-      cancel-in-progress: false
-      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check install(TARGETS) runtime destinations
@@ -2153,10 +2094,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.format_files != '0') }}
     name: clang-format
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-fast-1
-      cancel-in-progress: false
-      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2242,10 +2179,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.cppcheck_sources != '0' || needs.changes.outputs.analysis_full_scan != '0') }}
     name: cppcheck
     runs-on: ubuntu-latest
-    concurrency:
-      group: ci-worker-11
-      cancel-in-progress: false
-      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2338,17 +2271,11 @@ jobs:
       CI_RUN_CHECK: ${{ (needs.changes.result != 'success' || needs.changes.outputs.analysis_tus != '0' || needs.changes.outputs.analysis_full_scan != '0') }}
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ matrix.ci_group }}
-      cancel-in-progress: false
-      queue: max
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         include:
           - name: clang-tidy
-            ci_group: ci-worker-05
             run_cmd: tools/clang_tidy.sh
             tus_file: analysis_tus.txt
             artifact_name: clang-tidy-report
@@ -2356,13 +2283,11 @@ jobs:
           # IWYU takes every includer of a changed header (iwyu_tus.txt); the
           # capped analysis_tus.txt sample is for the slower analyzers.
           - name: iwyu
-            ci_group: ci-worker-02
             run_cmd: tools/iwyu.sh --strict
             tus_file: iwyu_tus.txt
             artifact_name: iwyu-report
             artifact_path: .iwyu.local.out
           - name: gcc-fanalyzer
-            ci_group: ci-worker-04
             run_cmd: tools/gcc_fanalyzer.sh --strict
             tus_file: analysis_tus.txt
             artifact_name: gcc-fanalyzer-report

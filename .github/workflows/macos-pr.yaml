@@ -31,10 +31,6 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     runs-on: macos-latest
-    concurrency:
-      group: ci-worker-13
-      cancel-in-progress: false
-      queue: max
     permissions:
       actions: read
       contents: read

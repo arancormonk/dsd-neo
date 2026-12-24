@@ -35,10 +35,6 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
     name: macOS • Debug • ctest (arm64)
     runs-on: macos-latest
-    concurrency:
-      group: ci-worker-13
-      cancel-in-progress: false
-      queue: max
     timeout-minutes: 45
     permissions:
       contents: read
@@ -318,10 +314,6 @@ jobs:
   package-portable-dmg:
     name: Package portable DMG
     runs-on: macos-latest
-    concurrency:
-      group: ci-worker-13
-      cancel-in-progress: false
-      queue: max
     if: github.event_name != 'pull_request'
     permissions:
       actions: read
@@ -1076,7 +1068,7 @@ jobs:
     needs: package-portable-dmg
     runs-on: ubuntu-latest
     concurrency:
-      group: ci-fast-2
+      group: release-publish
       cancel-in-progress: false
       queue: max
     if: >-

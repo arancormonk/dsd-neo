@@ -23,10 +23,6 @@ jobs:
   package-native-msvc:
     name: Package native MSVC ZIP
     runs-on: windows-latest
-    concurrency:
-      group: ci-worker-12
-      cancel-in-progress: false
-      queue: max
     if: github.event_name != 'pull_request'
     permissions:
       actions: read
@@ -251,7 +247,7 @@ jobs:
     needs: package-native-msvc
     runs-on: ubuntu-latest
     concurrency:
-      group: ci-fast-2
+      group: release-publish
       cancel-in-progress: false
       queue: max
     if: >-
