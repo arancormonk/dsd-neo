@@ -3527,11 +3527,6 @@ ui_render_edacs_played_call(const dsd_state* state) {
     if (!ui_active_call_snapshot(state, 0U, &call) || (call.replay & DSD_CALL_REPLAY_PLAYED) == 0U) {
         return;
     }
-    const dsd_call_observation parties = {
-        .kind = call.kind,
-        .ota_target_id = call.ota_target_id,
-        .ota_source_id = call.ota_source_id,
-    };
     char target[24] = "";
     char source[24] = "";
     if (call.ota_target_id != 0U) {
@@ -3545,7 +3540,19 @@ ui_render_edacs_played_call(const dsd_state* state) {
            : call.kind == DSD_CALL_KIND_PRIVATE_VOICE ? "Private"
                                                       : "Voice",
            call.crypto >= DSD_CALL_CRYPTO_ENCRYPTED_PENDING ? " Encrypted" : "");
-    ui_render_edacs_channel_label(state, &parties);
+    /* Both imported names, as on a slot line: an LCN row has room for one. */
+    char mode[8];
+    char name[DSD_SOURCE_ALIAS_NAME_MAX];
+    if (ui_lookup_target_label(state, call.kind, (unsigned long)call.ota_target_id, mode, sizeof mode, name,
+                               sizeof name)) {
+        printw(" [%s]", name);
+        if (mode[0] != '\0') {
+            printw("[%s]", mode);
+        }
+    }
+    if (ui_lookup_source_label(state, (unsigned long)call.ota_source_id, NULL, 0U, name, sizeof name)) {
+        printw(" SRC: [%s]", name);
+    }
     printw("\n");
 }
 

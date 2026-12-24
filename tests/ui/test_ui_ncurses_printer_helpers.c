@@ -4093,6 +4093,25 @@ test_played_provoice_and_ysf_call_rows(void) {
     ui_render_call_info_edacs(opts, state);
     assert_capture_contains("| ProVoice - TGT: [    1234] SRC: [    5678] Group [Dispatch][A]\n");
 
+    /* The talkgroup's imported name and the radio's, both. */
+    dsd_call_observation named = observation;
+    named.ota_source_id = 1234U;
+    named.observed_m = 1.5;
+    g_source_alias_stub = "Radio 1234";
+    assert(dsd_call_state_observe(state, &named, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    reset_printw_capture();
+    ui_render_call_info_edacs(opts, state);
+    assert_capture_contains("| ProVoice - TGT: [    1234] SRC: [    1234] Group [Dispatch][A] SRC: [Radio 1234]\n");
+    named.ota_target_id = named.policy_target_id = 0U;
+    named.observed_m = 1.6;
+    assert(dsd_call_state_observe(state, &named, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    reset_printw_capture();
+    ui_render_call_info_edacs(opts, state);
+    assert_capture_contains("| ProVoice - TGT: [        ] SRC: [    1234] Group SRC: [Radio 1234]\n");
+    g_source_alias_stub = NULL;
+    observation.observed_m = 1.7;
+    assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) == 1);
+
     const dsd_call_crypto_update encrypted = {.classification = DSD_CALL_CRYPTO_ENCRYPTED};
     assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_PROVOICE_POS, &encrypted) >= 0);
     reset_printw_capture();
