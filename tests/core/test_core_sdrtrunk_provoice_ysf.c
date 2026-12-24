@@ -567,9 +567,9 @@ steady_noise(void* ctx, int slot, const float* frame, const dsd_voice_frame_info
 /* Settings a run plays with: none of them may change a ProVoice or YSF call. */
 typedef enum {
     KEYS_NONE = 0,
-    KEYS_LOADED,     /* a key list, whose entries only a recording's metadata picks */
-    KEYS_FORCED_RC4, /* and --dmr-force-algid */
-    KEYS_FORCED_AES,
+    KEYS_LOADED,        /* a key list, whose entries only a recording's metadata picks */
+    KEYS_FORCED_STREAM, /* and --dmr-force-algid, with a stream cipher's algorithm ID */
+    KEYS_FORCED_BLOCK,  /* the same with a block cipher's */
     KEYS_BASIC_PRIVACY,
     KEYS_COUNT
 } key_setup;
@@ -595,9 +595,9 @@ load_keys(dsd_state* state, key_setup keys) {
             state->rkey_array_loaded[index] = 1U;
         }
     }
-    if (keys == KEYS_FORCED_RC4) {
+    if (keys == KEYS_FORCED_STREAM) {
         state->M = 0x21;
-    } else if (keys == KEYS_FORCED_AES) {
+    } else if (keys == KEYS_FORCED_BLOCK) {
         state->M = 0x25;
     } else if (keys == KEYS_BASIC_PRIVACY) {
         state->K = 42ULL;
@@ -1333,7 +1333,7 @@ test_keys_name_no_algorithm(void) {
     for (size_t c = 0; c < sizeof k_json / sizeof k_json[0]; c++) {
         play_rig r;
         rig_open(&r);
-        load_keys(r.state, KEYS_FORCED_RC4);
+        load_keys(r.state, KEYS_FORCED_STREAM);
         rig_play(&r, k_json[c]);
         dsd_call_snapshot call;
         rc |= expect_int("forced algorithm: a call", dsd_call_state_get(r.state, 0U, &call), 1);
