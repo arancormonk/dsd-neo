@@ -1509,6 +1509,74 @@ test_ms_held_bursts_log_their_frames_under_payload(void) {
     }
 }
 
+/* What dmrMSBootstrap() (@p data 0) or dmrMSData() prints for a burst whose sync word named direct mode's slot
+   @p dm_slot (1 or 2; 0 for an ordinary MS sync word, dsd_state::dmr_dm_sync_slot). @p known gives the colour code. */
+static void
+run_ms_sync_lines(int dm_slot, int known, int payload, int data, char* out, size_t out_size) {
+    static int burst[90];
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    reset_fixture();
+    prepare_state(state, burst);
+    load_voice_stream();
+    opts->pulse_digi_out_channels = 1;
+    opts->payload = payload;
+    state->dmr_dm_sync_slot = (uint8_t)dm_slot;
+    if (known) {
+        /* Two data bursts lock colour code 1, and the voice gate still holds bursts A and B. */
+        (void)dmr_confidence_note_data_burst(NULL, state, 1U);
+        (void)dmr_confidence_note_data_burst(NULL, state, 1U);
+    }
+
+    dsd_test_capture_stderr cap;
+    assert(dsd_test_capture_stderr_begin(&cap, "dmr_ms_lines") == 0);
+    if (data) {
+        dmrMSData(opts, state);
+    } else {
+        dmrMSBootstrap(opts, state);
+    }
+    assert(dsd_test_capture_stderr_end(&cap) == 0);
+    assert(dsd_test_capture_stderr_read(&cap, out, out_size) == 0);
+    free(state);
+    free(opts);
+}
+
+/* A direct mode sync word names its slot (ETSI TS 102 361-1 table 9.2), and the three MS/DM sync lines say it after the
+   colour code: burst A's, a held burst's under -Z and a data burst's. An ordinary MS sync word names none, and its lines
+   carry no label. */
+static void
+test_ms_sync_lines_name_the_direct_mode_slot(void) {
+    static char out[16384];
+    static const char* const labels[3] = {"", "| DM TS1 ", "| DM TS2 "};
+    for (int run = 0; run < 6; run++) {
+        const int dm_slot = run % 3;
+        const int known = run / 3;
+        const char* code = known ? "01" : "XX";
+        char want[128];
+
+        run_ms_sync_lines(dm_slot, known, 0, 0, out, sizeof(out));
+        DSD_SNPRINTF(want, sizeof(want), "00:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=%s %s| VC* \n", code,
+                     labels[dm_slot]);
+        assert(strncmp(out, want, strlen(want)) == 0);
+        assert(count_text(out, "DM TS") == (dm_slot != 0 ? 1U : 0U));
+
+        run_ms_sync_lines(dm_slot, known, 1, 0, out, sizeof(out));
+        DSD_SNPRINTF(want, sizeof(want), "00:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=%s %s| VC* (held) \n", code,
+                     labels[dm_slot]);
+        assert(strncmp(out, want, strlen(want)) == 0);
+        DSD_SNPRINTF(want, sizeof(want), "00:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=%s %s| VC2 (held)\n", code,
+                     labels[dm_slot]);
+        assert(count_text(out, want) == 1U);
+        assert(count_text(out, "DM TS") == (dm_slot != 0 ? 2U : 0U));
+
+        run_ms_sync_lines(dm_slot, known, 0, 1, out, sizeof(out));
+        DSD_SNPRINTF(want, sizeof(want), "00:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=%s %s", code,
+                     labels[dm_slot]);
+        assert(strcmp(out, want) == 0);
+    }
+}
+
 /* A held burst A whose read-back was not all the stream's: only the frames it holds are logged, and its line says
    which (dmr_ms_process_audio_frames_after()'s boundaries: 12, 48 and 90 dibits). Burst B, held too (no header), logs
    its three. */
@@ -1939,6 +2007,7 @@ main(void) {
     test_ms_headers_open_the_gate();
     test_ms_call_plays_from_its_second_agreeing_emb();
     test_ms_held_bursts_log_their_frames_under_payload();
+    test_ms_sync_lines_name_the_direct_mode_slot();
     test_ms_held_bootstrap_logs_only_the_frames_read_back();
     test_ms_burst_f_line_ends_between_the_embedded_lc_and_the_sbrc();
     test_ms_burst_f_with_a_rejected_colour_code_hands_sbrc_no_power();

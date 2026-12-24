@@ -12,9 +12,11 @@
 #include <dsd-neo/core/call_channel.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/events.h>
+#include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/source_alias.h>
@@ -27,6 +29,7 @@
 #include <dsd-neo/protocol/dmr/dmr_t3_grant.h>
 #include <dsd-neo/protocol/p25/p25_sm_watchdog.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/decode_mode.h>
 #include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/trunk_cc_candidates.h>
@@ -1019,6 +1022,64 @@ test_history_copy_keys_on_the_ring_instance(void) {
     free_session_state(st);
 }
 
+/* An admitted, checked position of radio @p src on slot 0's P25 Phase 2 call. */
+static void
+bind_live_position(dsd_state* st, uint32_t src, const char* text) {
+    const dsd_gps_report_ctx ctx = {
+        .source_id = src, .protocol = DSD_SYNC_P25P2_POS, .pos_verified = 1U, .source_verified = 1U};
+    assert(dsd_p25_live_position_bind(st, &ctx, text) == 1);
+}
+
+/* The live position a frontend reads after a publication: through both copies, decoder to published to consumer. */
+static const char*
+published_live_position(const dsd_state* st) {
+    dsd_app_telemetry_publish_snapshot(st);
+    const dsd_state* snap = dsd_app_get_latest_snapshot();
+    assert(snap != NULL);
+    return dsd_live_position_text(snap, 0U);
+}
+
+/* A P25 live position shows under the reception it was sent on: a retune, another network named or a change of P25
+ * phase drops it though the call goes on. One sent after such a change reaches the consumer, whose own copy cannot tell
+ * the reception (the counters behind it are not copied). */
+static void
+test_live_position_reception(void) {
+    enum { RADIO = 3001U };
+
+    for (int change = 0; change < 3; change++) {
+        dsd_state* st = new_session_state();
+        dsd_rxid_note_sync(st, DSD_SYNC_P25P2_POS);
+        dsd_rxid_note_p25_network(st, 0xBEE00U, 0x1A3U);
+        dsd_call_observation obs = {0};
+        obs.protocol = DSD_SYNC_P25P2_POS;
+        obs.kind = DSD_CALL_KIND_GROUP_VOICE;
+        obs.ota_target_id = 100U;
+        obs.policy_target_id = 100U;
+        obs.ota_source_id = RADIO;
+        obs.observed_m = 1.0;
+        assert(dsd_call_state_observe(st, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+        bind_live_position(st, RADIO, "(1.000000, 2.000000)");
+        assert(strcmp(published_live_position(st), "(1.000000, 2.000000)") == 0);
+
+        const uint64_t before = dsd_state_reception_generation(st);
+        if (change == 0) {
+            dsd_rxid_trunk_tune(st);
+        } else if (change == 1) {
+            dsd_rxid_note_p25_network(st, 0xBEE00U, 0x1A4U);
+        } else {
+            dsd_rxid_note_sync(st, DSD_SYNC_P25P1_POS);
+            dsd_rxid_note_sync(st, DSD_SYNC_P25P2_POS);
+        }
+        assert(dsd_state_reception_generation(st) != before);
+        assert(published_live_position(st)[0] == '\0');
+
+        bind_live_position(st, RADIO, "(3.000000, 4.000000)");
+        assert(strcmp(published_live_position(st), "(3.000000, 4.000000)") == 0);
+        assert(strcmp(published_live_position(st), "(3.000000, 4.000000)") == 0);
+        free_session_state(st);
+    }
+}
+
 /* One field of the config_autosave_enabled..last_dibit copy range: where it sits, its size and its type's alignment. */
 typedef struct {
     const char* name;
@@ -1112,6 +1173,8 @@ test_render_range_carries_every_field(void) {
 
 int
 main(void) {
+    /* A fixed decode clock: recent activity ages by it, never by how long the machine takes. */
+    dsd_decode_clock_use_test(UINT64_C(1767261600000000000));
     dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
     Event_History_I* history = (Event_History_I*)calloc(2U, sizeof(*history));
     Event_History_I* replacement = (Event_History_I*)calloc(2U, sizeof(*replacement));
@@ -1524,6 +1587,7 @@ main(void) {
     test_chan_map_gate_keys_on_the_session();
     test_history_copy_keys_on_the_ring_instance();
     test_render_range_carries_every_field();
+    test_live_position_reception();
     note_dmr_session();
     test_dmr_t3_view_carries_the_record();
     test_dmr_t3_view_idle_refresh_copies_nothing();
@@ -1542,5 +1606,6 @@ main(void) {
     free(replacement);
     free(history);
     free(state);
+    dsd_decode_clock_use_system();
     return 0;
 }

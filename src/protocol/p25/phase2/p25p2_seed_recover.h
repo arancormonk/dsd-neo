@@ -22,11 +22,12 @@ extern "C" {
 
 /*
  * processP2() calls this once per window, after the window is positioned and before it is descrambled, with whether
- * the window's own channel-1 I-ISCH located it and whether that ISCH contradicted continuity. On a carrier whose code
- * is unproven, not hand-set and not trunked, the window's scrambled FACCH and SACCH bursts that fail under the code in
- * force are tried against the candidate waiting for confirmation, the Signal search session's learned codes and a
- * code solved from the burst itself. A candidate is confirmed by a burst of another window its own I-ISCH located, at
- * another superframe slot; the code is then committed (p2_wacn, p2_sysid, p2_cc) and this window descrambles with it.
+ * an I-ISCH of the window's own says where it starts (channel 1's, or without one channel 0's, also where continuity
+ * agrees) and whether that ISCH contradicted continuity. On a carrier whose code is unproven, not hand-set and not
+ * trunked, the window's scrambled FACCH and SACCH bursts that fail under the code in force are tried against the
+ * candidate waiting for confirmation, the Signal search session's learned codes and a code solved from the burst
+ * itself. A candidate is confirmed by a burst of another window its own I-ISCH located, at another superframe slot; the
+ * code is then committed (p2_wacn, p2_sysid, p2_cc) and this window descrambles with it.
  * Nothing else of the decoder's state changes before then.
  */
 void p25p2_seed_recover_window(const dsd_opts* opts, dsd_state* state, int isch_located, int position_contradicted);

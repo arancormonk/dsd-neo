@@ -10,6 +10,7 @@
 
 #include <dsd-neo/fec/ez.h>
 #include <dsd-neo/fec/p25p2_isch.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <stdint.h>
 
 enum {
@@ -136,6 +137,53 @@ p25p2_window_isch_offset(int decoded, int fc) {
 }
 
 int
+p25p2_window_isch_ch0_start(int decoded, int fc) {
+    if (decoded < 0 || ((decoded >> 5) & 3) != 0 || fc < 0 || fc >= P25P2_WINDOW_ISCHS) {
+        return -1;
+    }
+    const int loc = (decoded >> 3) & 3;
+    if (loc > 2) {
+        return -1;
+    }
+    /* Channel 0's I-ISCHs are ahead of superframe timeslots 0, 4 and 8, and collected ISCH fc is ahead of start + fc +
+       1. A sync, an S-ISCH, is ahead of a timeslot at 2 or 3 of a group of four. */
+    const int start = p25p2_timeslot_mod12((4 * loc) - 1 - fc);
+    return (start & 3) >= 2 ? start : -1;
+}
+
+/* Whether collected ISCH @p fc rules out a window start one channel-0 word alone names. p25p2_window_isch_check() calls
+   an S-ISCH 4 bits off a match but no contradiction: here it counts over that whole reach against a start that has an
+   I-ISCH there. */
+static int
+p25p2_window_isch_vetoes(const int* bits, int start, int fc) {
+    if (p25p2_window_isch_check(bits, start, fc) == P25P2_ISCH_CONTRA) {
+        return 1;
+    }
+    int chan = 0;
+    int loc = 0;
+    return p25p2_window_isch_expected(start, fc, &chan, &loc)
+           && dsd_popcount64(p25p2_window_isch_word(bits, fc) ^ DSD_P25P2_S_ISCH) <= P25P2_S_ISCH_EVIDENCE_MAX_BITS;
+}
+
+int
+p25p2_window_ch0_start(const int* bits, const int16_t* llr) {
+    int start = -1;
+    for (int fc = 0; fc < P25P2_WINDOW_ISCHS; fc++) {
+        const int named = p25p2_window_isch_ch0_start(p25p2_window_isch_soft_decode(bits, llr, fc), fc);
+        if (named >= 0 && start >= 0 && named != start) {
+            return -1;
+        }
+        start = named >= 0 ? named : start;
+    }
+    for (int fc = 0; start >= 0 && fc < P25P2_WINDOW_ISCHS; fc++) {
+        if (p25p2_window_isch_vetoes(bits, start, fc)) {
+            return -1;
+        }
+    }
+    return start;
+}
+
+int
 p25p2_window_soft_offset(const int* bits, const int16_t* llr) {
     int offset = -1;
     for (int fc = 0; fc < P25P2_WINDOW_ISCHS; fc++) {
@@ -173,10 +221,11 @@ p25p2_tolerant_window_verdict(const int* bits, const int16_t* llr, int start, in
     if (evidence.contradictions > 0) {
         return P25P2_WINDOW_FAIL_CONTRADICTED;
     }
-    /* The soft read processP2() positions an exact window by reaches further: a start it would locate elsewhere is a
-       contradiction too. */
+    /* The soft read processP2() positions an exact window by, channel 1's or without it channel 0's, reaches further: a
+       start it would locate elsewhere is a contradiction too. */
     const int soft = p25p2_window_soft_offset(bits, llr);
-    if (soft >= 0 && p25p2_timeslot_mod12(soft) != p25p2_timeslot_mod12(start)) {
+    const int named = soft >= 0 ? p25p2_timeslot_mod12(soft) : p25p2_window_ch0_start(bits, llr);
+    if (named >= 0 && named != p25p2_timeslot_mod12(start)) {
         return P25P2_WINDOW_FAIL_CONTRADICTED;
     }
     if (evidence.i_isch_matches + evidence.s_isch_matches == 0) {

@@ -47,6 +47,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/nxdn_channel_access.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/p25_patch.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/received_identity.h>
@@ -3656,6 +3657,7 @@ typedef struct {
     const char* embedded_gps;
     const char* lrrp_gps;
     const char* talker_alias;
+    int decoded_data_hidden; /* the receive policy withholds the three above */
     int aes_loaded;
     unsigned long long aes_a2;
     unsigned long long aes_a4;
@@ -3692,7 +3694,7 @@ ui_fill_slot_decoder_state(const dsd_state* state, int slot_idx, ui_slot_view* s
         slot->dmr_fid = state->dmr_fidR;
         slot->rc4_key = state->RR;
     }
-    slot->embedded_gps = state->dmr_embedded_gps[slot_idx];
+    slot->embedded_gps = "";
     slot->lrrp_gps = state->dmr_lrrp_gps[slot_idx];
     slot->talker_alias = state->generic_talker_alias[slot_idx];
     slot->aes_loaded = state->aes_key_loaded[slot_idx];
@@ -3776,6 +3778,7 @@ ui_slot_hide_decoded_data(ui_slot_view* slot) {
     slot->embedded_gps = "";
     slot->lrrp_gps = "";
     slot->talker_alias = "";
+    slot->decoded_data_hidden = 1;
 }
 
 static ui_slot_view
@@ -3802,6 +3805,9 @@ ui_build_slot_view(const dsd_opts* opts, const dsd_state* state, int slot_idx) {
                 ui_apply_canonical_call_slot(&slot, call);
             }
         }
+    }
+    if (!slot.decoded_data_hidden) {
+        slot.embedded_gps = dsd_live_position_text(state, (uint8_t)slot_idx);
     }
     if (slot.talker_alias[0] != '\0') {
         slot.talker_alias = ui_live_alias_for_call(state, slot_idx, &slot.call);

@@ -19,6 +19,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/state.h>
@@ -26,6 +27,7 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
+#include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/protocol/p25/p25_lcw.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
@@ -204,9 +206,9 @@ private_grant(fixture* f, uint32_t src, int crc_ok) {
     send_mac(f, 0, grant, sizeof grant, crc_ok);
 }
 
-/* A FACCH MAC PDU of slot 0 (MAC octets 0-17) with a valid CRC-12, through the real XCCH decoder. */
+/* A FACCH MAC PDU of slot 0 (MAC octets 0-17) with a valid CRC-12, or a wrong one, through the real XCCH decoder. */
 static void
-send_facch(fixture* f, const uint8_t mac[18]) {
+send_facch_crc(fixture* f, const uint8_t mac[18], int crc_ok) {
     int payload[156] = {0};
     for (int i = 0; i < 144; i++) {
         payload[i] = (mac[i / 8] >> (7 - (i % 8))) & 1;
@@ -219,8 +221,14 @@ send_facch(fixture* f, const uint8_t mac[18]) {
             break;
         }
     }
+    payload[155] ^= crc_ok ? 0 : 1;
     f->st->currentslot = 0;
     process_FACCH_MAC_PDU(f->opts, f->st, payload);
+}
+
+static void
+send_facch(fixture* f, const uint8_t mac[18]) {
+    send_facch_crc(f, mac, 1);
 }
 
 /* MAC_PTT (opcode 1): the source in octets 13-15 and the group address field in 16-17. */
@@ -1529,8 +1537,8 @@ test_every_grant_kind(void) {
         {"group update multiple 0x05",
          {0x05, 0x00, 0x10, 0x0A, 0x00, 0x64, 0x00, 0x10, 0x0A, 0x00, 0x64, 0x00, 0x10, 0x0A, 0x00, 0x64},
          16},
-        // SNDCP Data Channel Grant - Explicit (DSO, CHAN-T, CHAN-R, target)
-        {"data grant 0x54", {0x54, 0x00, 0x10, 0x0A, 0x10, 0x0A, 0x00, 0x0F, 0xA2}, 9},
+        // SNDCP Data Channel Grant - Explicit (DSO with NSAPI 1, CHAN-T, CHAN-R, target)
+        {"data grant 0x54", {0x54, 0x01, 0x10, 0x0A, 0x10, 0x0A, 0x00, 0x0F, 0xA2}, 9},
         // Group Voice Channel Grant Update - Explicit (SVC, reserved, CHAN-T, CHAN-R, group)
         {"group update explicit 0x43", {0x43, 0x00, 0x00, 0x10, 0x0A, 0x10, 0x0A, 0x00, 0x64}, 9},
         // Group Voice Channel Grant Update - Explicit (SVC, CHAN-T, CHAN-R, group)
@@ -1588,6 +1596,608 @@ test_every_grant_kind(void) {
     fixture_close(&f);
 }
 
+/* MAC_END_PTT (opcode 2) of @p src on @p tg. */
+static void
+mac_end_ptt(fixture* f, uint32_t tg, uint32_t src) {
+    uint8_t mac[18] = {0};
+    mac[0] = 0x40;
+    mac[13] = (uint8_t)(src >> 16);
+    mac[14] = (uint8_t)(src >> 8);
+    mac[15] = (uint8_t)src;
+    mac[16] = (uint8_t)(tg >> 8);
+    mac[17] = (uint8_t)tg;
+    send_facch(f, mac);
+}
+
+/* The text a frontend shows beside slot 0's call: the position (@p shown 1) or nothing (0); slot 1 never shows it. */
+static void
+expect_live(const fixture* f, const char* tag, int shown) {
+    const char* text = dsd_live_position_text(f->st, 0U);
+    const int ok = shown ? strstr(text, "22.500000") != NULL : text[0] == '\0';
+    if (!ok || dsd_live_position_text(f->st, 1U)[0] != '\0') {
+        DSD_FPRINTF(stderr, "FAIL: %s: live text \"%s\", want %s\n", tag, text, shown ? "the position" : "none");
+        g_fail = 1;
+    }
+}
+
+/* The live position belongs to its call and radio. Conventional: SRC_A's end is missed and SRC_B starts with a
+ * MAC_PTT, which opens its call in the trunk state machine; neither the addressless MAC_ACTIVE after it nor a voice
+ * user naming SRC_B brings SRC_A's position back. A repeat of the PTT, and a voice user with no source, are the same
+ * call and keep its own. */
+static void
+test_live_position_ptt(void) {
+    fixture f;
+    fixture_open(&f);
+    f.opts->trunk_enable = 0;
+    mac_ptt(&f, TG_A, SRC_A);
+    send_gps(&f, 0);
+    expect_live(&f, "live: its own call", 1);
+    mac_ptt(&f, TG_A, SRC_A);
+    expect_live(&f, "live: a repeat of the PTT", 1);
+    mac_active(&f, TG_A, SRC_A);
+    expect_live(&f, "live: the same radio's voice user", 1);
+    sacch_group_voice_user(&f, TG_A, 0U);
+    expect_live(&f, "live: a voice user with no source", 1);
+    mac_ptt(&f, TG_A, SRC_B);
+    expect_live(&f, "live: another radio's PTT", 0);
+    mac_active_addressless(&f);
+    expect_live(&f, "live: the addressless active after it", 0);
+    mac_active(&f, TG_A, SRC_B);
+    expect_true("live: the other radio's call", slot0_call_names(TG_A, SRC_B, f.st));
+    expect_live(&f, "live: the other radio's voice user", 0);
+    send_gps(&f, 0);
+    expect_live(&f, "live: the other radio's own position", 1);
+    mac_end_ptt(&f, TG_A, SRC_B);
+    expect_live(&f, "live: MAC_END_PTT", 0);
+    fixture_close(&f);
+}
+
+/* An anonymous position on a call that names nobody goes once a talker appears, by its working address or its home. A
+ * home named with the working address the position was sent under is the same radio. */
+static void
+test_live_position_identity_fills(void) {
+    for (int by_home = 0; by_home <= 1; by_home++) {
+        fixture f;
+        fixture_open(&f);
+        f.opts->trunk_enable = 0;
+        sacch_active_group_voice_user(&f, TG_A, 0U);
+        const uint64_t epoch = slot0_epoch(f.st);
+        send_gps(&f, 0);
+        expect_live(&f, "anonymous: a call naming nobody", 1);
+        if (by_home) {
+            extended_group_voice_user(&f, FOREIGN_WACN, FOREIGN_SYS, 0U, SRC_B, 0);
+        } else {
+            sacch_active_group_voice_user(&f, TG_A, SRC_B);
+        }
+        expect_true("anonymous: the same call", slot0_epoch(f.st) == epoch);
+        expect_live(&f, by_home ? "anonymous: a home named" : "anonymous: a working address named", 0);
+        send_gps(&f, 0);
+        expect_live(&f, "after the fill: only the talker's own", !by_home);
+        fixture_close(&f);
+    }
+
+    fixture f;
+    fixture_open(&f);
+    f.opts->trunk_enable = 0;
+    sacch_active_group_voice_user(&f, TG_A, SRC_A);
+    send_gps(&f, 0);
+    extended_group_voice_user(&f, FOREIGN_WACN, FOREIGN_SYS, SRC_A, SRC_B, 0);
+    expect_live(&f, "the same working address, now with its home", 1);
+    send_gps(&f, 0);
+    extended_group_voice_user(&f, FOREIGN_WACN, FOREIGN_SYS, 0U, SRC_B, 0);
+    expect_live(&f, "the same home, its working address left out", 1);
+    fixture_close(&f);
+}
+
+/* A withdrawn talker: another radio named by its home alone takes the call over, while the call keeps SRC_A's working
+ * address for display. SRC_A's position goes, and the other radio's anonymous one does not show beside SRC_A, whether
+ * or not SRC_A's own home was known. A reception change withdraws the talker's verdict the same way. */
+static void
+test_live_position_withdrawn_talker(void) {
+    for (int known_home = 0; known_home <= 1; known_home++) {
+        fixture f;
+        fixture_open(&f);
+        f.opts->trunk_enable = 0;
+        if (known_home) {
+            extended_group_voice_user(&f, HOME_WACN, (uint16_t)HOME_SYS, SRC_A, SRC_A, 0);
+        } else {
+            sacch_active_group_voice_user(&f, TG_A, SRC_A);
+        }
+        send_gps(&f, 0);
+        expect_live(&f, "withdrawn: before", 1);
+        extended_group_voice_user(&f, FOREIGN_WACN, FOREIGN_SYS, 0U, SRC_B, 0);
+        expect_true("withdrawn: the call keeps the address", slot0_call_names(TG_A, SRC_A, f.st));
+        expect_live(&f, "withdrawn: another radio's home", 0);
+        send_gps(&f, 0);
+        expect_live(&f, "withdrawn: the other radio's anonymous report", 0);
+        fixture_close(&f);
+    }
+
+    fixture f;
+    fixture_open(&f);
+    f.opts->trunk_enable = 0;
+    dsd_rxid_note_p25_network(f.st, 0xBEE00U, 0x1A3U);
+    mac_ptt(&f, TG_A, SRC_A);
+    network_status(&f, 0x1A4U);
+    mac_active_addressless(&f);
+    send_gps(&f, 0);
+    expect_live(&f, "withdrawn: an anonymous report on another network", 0);
+    fixture_close(&f);
+
+    /* A home names a talker too: the position of a radio named by its home alone has no checked sender. */
+    fixture_open(&f);
+    f.opts->trunk_enable = 0;
+    extended_group_voice_user(&f, FOREIGN_WACN, FOREIGN_SYS, 0U, SRC_B, 0);
+    send_gps(&f, 0);
+    expect_live(&f, "a roaming radio's unverified report", 0);
+    fixture_close(&f);
+}
+
+/* The voice user messages that name a talker's home: the standard group and private extended ones and the Motorola
+ * regroup one. */
+enum { HOME_KIND_GROUP = 0, HOME_KIND_PRIVATE = 1, HOME_KIND_REGROUP = 2, HOME_KIND_COUNT = 3 };
+
+/* The PDUs that carry one: a MAC_ACTIVE on either channel, or a SACCH MAC_SIGNAL, which describes only an open call. */
+enum { HOME_IN_SACCH_ACTIVE = 0, HOME_IN_FACCH_ACTIVE = 1, HOME_IN_SACCH_SIGNAL = 2, HOME_IN_COUNT = 3 };
+
+/* A checked voice user of @p kind's call in @p carrier, naming the working address @p src (0 = none) and the home unit
+ * @p unit on the foreign system; with @p unit 0 the abbreviated message, which has no home field. */
+static void
+home_voice_user(fixture* f, int kind, int carrier, uint32_t src, uint32_t unit) {
+    uint8_t mac[18] = {0};
+    size_t n = 1U;
+    if (kind == HOME_KIND_REGROUP && unit != 0U) {
+        /* Group Regroup Voice Channel User - Extended (MFID $90 $A0, 16 octets). */
+        mac[n++] = 0xA0;
+        mac[n++] = 0x90;
+        mac[n++] = 0x10;
+    } else {
+        mac[n++] = (uint8_t)((kind == HOME_KIND_PRIVATE ? 0x02 : 0x01) | (unit != 0U ? 0x20 : 0x00));
+    }
+    mac[n++] = 0x00; /* service options */
+    if (kind == HOME_KIND_PRIVATE) {
+        mac[n++] = (uint8_t)(UNIT_B >> 16);
+        mac[n++] = (uint8_t)(UNIT_B >> 8);
+        mac[n++] = (uint8_t)(UNIT_B & 0xFFU);
+    } else {
+        mac[n++] = (uint8_t)(TG_A >> 8);
+        mac[n++] = (uint8_t)TG_A;
+    }
+    mac[n++] = (uint8_t)(src >> 16);
+    mac[n++] = (uint8_t)(src >> 8);
+    mac[n++] = (uint8_t)src;
+    if (unit != 0U) {
+        put_suid(&mac[n], FOREIGN_WACN, FOREIGN_SYS, unit);
+        n += 7U;
+    }
+    if (carrier == HOME_IN_FACCH_ACTIVE) {
+        mac[0] = 0x80;
+        send_facch(f, mac);
+    } else {
+        send_sacch_pdu(f, carrier == HOME_IN_SACCH_ACTIVE ? 0x80 : 0x00, &mac[1], n - 1U);
+    }
+}
+
+/* One step after the call began: a voice user naming a working address and a home, or (@c report 1) the talker's own new
+ * position; then whether slot 0 shows a position. */
+typedef struct {
+    uint32_t src;
+    uint32_t unit;
+    int report;
+    int shown;
+} home_step;
+
+#define HOME_STEPS 5
+
+/* A call's home identity can change under one working address and one epoch. A home learned later for the address the
+ * position was sent under, repeated, or left out by a voice user naming that address, is the same radio, whose position
+ * stays. Another home is another radio: the position goes with the alias and does not come back when the first radio is
+ * named again, as after another radio's call; nor does one a home named alone took away. Every message that names a home
+ * follows it, in every PDU that carries it, on its own slot; a MAC_SIGNAL opens no call, so there the call is a
+ * MAC_ACTIVE's. */
+static void
+test_live_position_home_changes(void) {
+    enum { HOME_1 = 3102, HOME_2 = 3103, SPECIAL = 0xFFFFFC };
+
+    static const struct {
+        const char* tag;
+        home_step first; /* the voice user the position is sent under */
+        home_step then[HOME_STEPS];
+        size_t count;
+    } cases[] = {
+        {"home learned, then another",
+         {SRC_A, 0U, 0, 1},
+         {{SRC_A, HOME_1, 0, 1},
+          {SRC_A, HOME_1, 0, 1},
+          {SRC_A, HOME_2, 0, 0},
+          {SRC_A, HOME_1, 0, 0},
+          {SRC_A, 0U, 0, 0}},
+         5U},
+        {"another home's own position",
+         {SRC_A, 0U, 0, 1},
+         {{SRC_A, HOME_1, 0, 1}, {SRC_A, HOME_2, 0, 0}, {0U, 0U, 1, 1}, {SRC_A, HOME_2, 0, 1}, {SRC_A, 0U, 0, 1}},
+         5U},
+        {"home learned, then left out",
+         {SRC_A, 0U, 0, 1},
+         {{SRC_A, HOME_1, 0, 1}, {0U, HOME_1, 0, 1}, {SRC_A, 0U, 0, 1}, {0U, 0U, 0, 1}, {SRC_A, HOME_1, 0, 1}},
+         5U},
+        {"home learned, then another alone",
+         {SRC_A, 0U, 0, 1},
+         {{SRC_A, HOME_1, 0, 1}, {0U, HOME_2, 0, 0}, {SRC_A, 0U, 0, 0}},
+         3U},
+        {"home alone, then withdrawn", {SRC_A, 0U, 0, 1}, {{0U, HOME_2, 0, 0}, {SRC_A, 0U, 0, 0}}, 2U},
+        {"home alone, then named with the address",
+         {SRC_A, 0U, 0, 1},
+         {{0U, HOME_1, 0, 0}, {SRC_A, HOME_1, 0, 0}, {0U, 0U, 1, 1}, {0U, HOME_1, 0, 1}},
+         4U},
+        {"known home, then left out",
+         {SRC_A, HOME_1, 0, 1},
+         {{SRC_A, 0U, 0, 1}, {0U, HOME_1, 0, 1}, {SRC_A, HOME_1, 0, 1}},
+         3U},
+        {"known home, then another", {SRC_A, HOME_1, 0, 1}, {{SRC_A, HOME_2, 0, 0}, {SRC_A, HOME_1, 0, 0}}, 2U},
+        {"known home, then another alone",
+         {SRC_A, HOME_1, 0, 1},
+         {{0U, HOME_2, 0, 0}, {SRC_A, 0U, 0, 0}, {SRC_A, HOME_1, 0, 0}},
+         3U},
+        {"a home that names no radio",
+         {SRC_A, 0U, 0, 1},
+         {{SRC_A, SPECIAL, 0, 1}, {SRC_A, HOME_1, 0, 1}, {SRC_A, SPECIAL, 0, 1}},
+         3U},
+    };
+
+    for (size_t c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+        for (int form = 0; form < HOME_KIND_COUNT * HOME_IN_COUNT; form++) {
+            const int kind = form / HOME_IN_COUNT;
+            const int carrier = form % HOME_IN_COUNT;
+            fixture f;
+            fixture_open(&f);
+            f.opts->trunk_enable = 0;
+            f.st->p25_live_position[1].call_epoch = 77U;
+            home_voice_user(&f, kind, carrier == HOME_IN_SACCH_SIGNAL ? HOME_IN_SACCH_ACTIVE : carrier,
+                            cases[c].first.src, cases[c].first.unit);
+            const uint64_t epoch = slot0_epoch(f.st);
+            send_gps(&f, 0);
+            char tag[160];
+            DSD_SNPRINTF(tag, sizeof tag, "%s, form %d: before", cases[c].tag, form);
+            expect_live(&f, tag, cases[c].first.shown);
+            for (size_t s = 0; s < cases[c].count; s++) {
+                const home_step* const step = &cases[c].then[s];
+                if (step->report) {
+                    send_gps(&f, 0);
+                } else {
+                    home_voice_user(&f, kind, carrier, step->src, step->unit);
+                }
+                DSD_SNPRINTF(tag, sizeof tag, "%s, form %d: step %u", cases[c].tag, form, (unsigned)s + 1U);
+                expect_live(&f, tag, step->shown);
+                expect_true("home change: one call and one address",
+                            slot0_epoch(f.st) == epoch
+                                && slot0_call_names(kind == HOME_KIND_PRIVATE ? UNIT_B : TG_A, SRC_A, f.st));
+            }
+            expect_true("home change: the other slot's record untouched", f.st->p25_live_position[1].call_epoch == 77U);
+            fixture_close(&f);
+        }
+    }
+
+    /* A roaming radio named by its home alone opens the call, then a MAC_PTT or a grant repeat names SRC_A on it, which
+       takes the roaming radio's home away. SRC_A's position stays when a voice user names SRC_A, with or without a
+       home of its own, and goes when the roaming radio is named again. */
+    static const struct {
+        const char* tag;
+        uint32_t src, unit;
+        int shown;
+    } after[] = {
+        {"the address", SRC_A, 0U, 1},
+        {"the address and its home", SRC_A, HOME_2, 1},
+        {"the address and the earlier home", SRC_A, HOME_1, 1},
+        {"the earlier home alone", 0U, HOME_1, 0},
+        {"a third radio's home alone", 0U, HOME_2, 0},
+    };
+
+    for (size_t i = 0; i < 2U * (sizeof after / sizeof after[0]); i++) {
+        const size_t a = i / 2U;
+        const int by_grant = (int)(i & 1U);
+        fixture held;
+        fixture_open(&held);
+        group_grant(&held, 0U, 1);
+        extended_group_voice_user(&held, FOREIGN_WACN, FOREIGN_SYS, 0U, HOME_1, 1);
+        const uint64_t epoch = slot0_epoch(held.st);
+        if (by_grant) {
+            group_grant(&held, SRC_A, 1);
+        } else {
+            mac_ptt(&held, TG_A, SRC_A);
+        }
+        dsd_call_snapshot call;
+        expect_true("held home: the same call names the address",
+                    dsd_call_state_get(held.st, 0U, &call) > 0 && call.epoch == epoch && call.ota_source_id == SRC_A
+                        && call.source_home.valid == 0U && call.source_home.withdrawn == 1U);
+        send_gps(&held, 0);
+        char tag[160];
+        DSD_SNPRINTF(tag, sizeof tag, "held home (%s), then %s", by_grant ? "grant" : "ptt", after[a].tag);
+        expect_live(&held, "held home: the address's own position", 1);
+        home_voice_user(&held, HOME_KIND_GROUP, HOME_IN_FACCH_ACTIVE, after[a].src, after[a].unit);
+        expect_live(&held, tag, after[a].shown);
+        fixture_close(&held);
+    }
+
+    /* A voice user whose MAC failed its CRC (-F) names no home, so it takes no position away. */
+    fixture f;
+    fixture_open(&f);
+    f.opts->trunk_enable = 0;
+    extended_group_voice_user(&f, FOREIGN_WACN, FOREIGN_SYS, SRC_A, HOME_1, 0);
+    send_gps(&f, 0);
+    uint8_t failed[14] = {0x21,
+                          0x00,
+                          (uint8_t)(TG_A >> 8),
+                          (uint8_t)TG_A,
+                          (uint8_t)(SRC_A >> 16),
+                          (uint8_t)(SRC_A >> 8),
+                          (uint8_t)(SRC_A & 0xFFU)};
+    put_suid(&failed[7], FOREIGN_WACN, FOREIGN_SYS, HOME_2);
+    send_mac_pdu(&f, 1, P25_MAC_PDU_ACTIVE, failed, sizeof failed, 0);
+    expect_live(&f, "a failed MAC's home", 1);
+    fixture_close(&f);
+}
+
+/* A message that withdraws the call's talker takes its position off the line, though the call keeps the talker's address
+ * for display: a MAC_SIGNAL voice user of another talker, or a special address in a voice user, a MAC_PTT or a grant
+ * repeat. It does not come back when the talker is named again; the next report shows. A message that names the same
+ * radio, no source, or another call than the slot has open keeps it. */
+static void
+test_live_position_withdrawn_by_a_message(void) {
+    enum { HOME_1 = 3102, HOME_2 = 3103, SPECIAL = 0xFFFFFD };
+
+    enum { BY_VOICE_USER, BY_PTT, BY_GRANT, BY_OTHER_GROUP, BY_PRIVATE_USER };
+
+    static const struct {
+        const char* tag;
+        uint32_t home; /* the home the talker is named with; 0: none */
+        int by, carrier;
+        uint32_t src, unit;
+        int trunked; /* 1: only on an assignment, 0: with trunking on and off */
+        int shown;
+    } cases[] = {
+        {"signal voice user, another talker", 0U, BY_VOICE_USER, HOME_IN_SACCH_SIGNAL, SRC_B, 0U, 0, 0},
+        {"signal voice user, another talker and home", HOME_1, BY_VOICE_USER, HOME_IN_SACCH_SIGNAL, SRC_B, HOME_2, 0,
+         0},
+        {"signal voice user, another talker, home known", HOME_1, BY_VOICE_USER, HOME_IN_SACCH_SIGNAL, SRC_B, 0U, 0, 0},
+        {"signal voice user, special address", 0U, BY_VOICE_USER, HOME_IN_SACCH_SIGNAL, SPECIAL, 0U, 0, 0},
+        {"signal voice user, special address, home known", HOME_1, BY_VOICE_USER, HOME_IN_SACCH_SIGNAL, SPECIAL, 0U, 0,
+         0},
+        {"sacch active, special address", 0U, BY_VOICE_USER, HOME_IN_SACCH_ACTIVE, SPECIAL, 0U, 0, 0},
+        {"facch active, special address", HOME_1, BY_VOICE_USER, HOME_IN_FACCH_ACTIVE, SPECIAL, 0U, 0, 0},
+        {"facch active, a special address with the home", HOME_1, BY_VOICE_USER, HOME_IN_FACCH_ACTIVE, SPECIAL, HOME_1,
+         0, 0},
+        {"signal voice user, a special address with the home", HOME_1, BY_VOICE_USER, HOME_IN_SACCH_SIGNAL, SPECIAL,
+         HOME_1, 0, 0},
+        {"grant repeat, special address", 0U, BY_GRANT, 0, SPECIAL, 0U, 1, 0},
+        {"mac_ptt, special address", 0U, BY_PTT, 0, SPECIAL, 0U, 1, 0},
+        {"signal voice user, same talker", 0U, BY_VOICE_USER, HOME_IN_SACCH_SIGNAL, SRC_A, 0U, 0, 1},
+        {"signal voice user, no source", 0U, BY_VOICE_USER, HOME_IN_SACCH_SIGNAL, 0U, 0U, 0, 1},
+        {"signal voice user, the talker's home alone", HOME_1, BY_VOICE_USER, HOME_IN_SACCH_SIGNAL, 0U, HOME_1, 0, 1},
+        {"sacch active, the talker's home alone", HOME_1, BY_VOICE_USER, HOME_IN_SACCH_ACTIVE, 0U, HOME_1, 0, 1},
+        {"facch active, the talker's home alone", HOME_1, BY_VOICE_USER, HOME_IN_FACCH_ACTIVE, 0U, HOME_1, 0, 1},
+        {"signal voice user, another talkgroup", 0U, BY_OTHER_GROUP, 0, SRC_B, 0U, 0, 1},
+        {"signal voice user, a private call", 0U, BY_PRIVATE_USER, 0, SRC_B, 0U, 0, 1},
+        {"grant repeat, same talker", 0U, BY_GRANT, 0, SRC_A, 0U, 1, 1},
+        {"grant repeat, no source", 0U, BY_GRANT, 0, 0U, 0U, 1, 1},
+    };
+
+    for (size_t c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+        for (int trunked = cases[c].trunked; trunked <= 1; trunked++) {
+            fixture f;
+            fixture_open(&f);
+            f.opts->trunk_enable = trunked;
+            f.st->p25_live_position[1].call_epoch = 77U;
+            if (trunked) {
+                group_grant(&f, SRC_A, 1);
+            }
+            home_voice_user(&f, HOME_KIND_GROUP, HOME_IN_FACCH_ACTIVE, SRC_A, cases[c].home);
+            const uint64_t epoch = slot0_epoch(f.st);
+            send_gps(&f, 0);
+            char tag[160];
+            DSD_SNPRINTF(tag, sizeof tag, "%s, %s", cases[c].tag, trunked ? "trunked" : "conventional");
+            expect_live(&f, "withdrawn by a message: before", 1);
+            switch (cases[c].by) {
+                case BY_PTT: mac_ptt(&f, TG_A, cases[c].src); break;
+                case BY_GRANT: group_grant(&f, cases[c].src, 1); break;
+                case BY_OTHER_GROUP: sacch_group_voice_user(&f, TG_A + 1U, cases[c].src); break;
+                case BY_PRIVATE_USER: sacch_private_voice_user_in(&f, UNIT_B, cases[c].src, 0); break;
+                default: home_voice_user(&f, HOME_KIND_GROUP, cases[c].carrier, cases[c].src, cases[c].unit); break;
+            }
+            expect_live(&f, tag, cases[c].shown);
+            expect_true("withdrawn by a message: the same call keeps the address",
+                        slot0_epoch(f.st) == epoch && slot0_call_names(TG_A, SRC_A, f.st));
+            home_voice_user(&f, HOME_KIND_GROUP, HOME_IN_FACCH_ACTIVE, SRC_A, 0U);
+            expect_live(&f, "withdrawn by a message: the talker named again", cases[c].shown);
+            send_gps(&f, 0);
+            expect_live(&f, "withdrawn by a message: its next report", 1);
+            expect_true("withdrawn by a message: the other slot's record untouched",
+                        f.st->p25_live_position[1].call_epoch == 77U);
+            fixture_close(&f);
+        }
+    }
+
+    /* On a call that names nobody a special address says who talks now is no radio: the anonymous position goes. */
+    fixture f;
+    fixture_open(&f);
+    f.opts->trunk_enable = 0;
+    sacch_active_group_voice_user(&f, TG_A, 0U);
+    send_gps(&f, 0);
+    expect_live(&f, "anonymous, before a special address", 1);
+    sacch_group_voice_user(&f, TG_A, SPECIAL);
+    expect_live(&f, "anonymous, then a special address", 0);
+    fixture_close(&f);
+}
+
+/* A MAC_PTT of an individual call (group address 0) has no destination. With trunking off and the last call's end
+ * missed it opens no call, and the addressless MAC_ACTIVE after it goes on with the old one, whose radio it still
+ * shows. Another radio's PTT withdraws that radio: its position goes, and the other radio's own report names nobody and
+ * does not show beside it. The same radio's PTT, or one that names no radio, keeps the position. */
+static void
+test_live_position_targetless_ptt(void) {
+    enum { OTHER, SAME, NO_SOURCE, FAILED_CRC, CASES };
+
+    static const char* const tags[CASES] = {"another radio's", "the same radio's", "no radio's", "a failed"};
+    for (int group = 0; group <= 1; group++) {
+        for (int c = 0; c < CASES; c++) {
+            fixture f;
+            fixture_open(&f);
+            f.opts->trunk_enable = 0;
+            const uint32_t target = group ? TG_A : UNIT_B;
+            if (group) {
+                sacch_active_group_voice_user(&f, TG_A, SRC_A);
+            } else {
+                sacch_private_voice_user_in(&f, UNIT_B, SRC_A, 1);
+            }
+            const uint64_t epoch = slot0_epoch(f.st);
+            send_gps(&f, 0);
+            expect_live(&f, "targetless ptt: before", 1);
+            dsd_position_fix fix;
+            DSD_MEMSET(&fix, 0, sizeof fix);
+            expect_true("targetless ptt: the first report is in the feed", feed_next(&f, &fix) && !feed_next(&f, &fix));
+            if (c == FAILED_CRC) {
+                uint8_t mac[18] = {0x20};
+                mac[14] = (uint8_t)(SRC_B >> 8);
+                mac[15] = (uint8_t)(SRC_B & 0xFFU);
+                send_facch_crc(&f, mac, 0);
+            } else {
+                mac_ptt(&f, 0U, c == OTHER ? SRC_B : (c == SAME ? SRC_A : 0U));
+            }
+            mac_active_addressless(&f);
+            char tag[128];
+            DSD_SNPRINTF(tag, sizeof tag, "%s targetless ptt on a %s call", tags[c], group ? "group" : "private");
+            expect_true("targetless ptt: the old call goes on",
+                        slot0_epoch(f.st) == epoch && slot0_call_names(target, SRC_A, f.st));
+            expect_live(&f, tag, c != OTHER);
+            send_gps(&f, 0);
+            DSD_MEMSET(&fix, 0, sizeof fix);
+            DSD_SNPRINTF(tag, sizeof tag, "%s targetless ptt: the next report's sender", tags[c]);
+            expect_true(tag, feed_next(&f, &fix) && fix.sats == f.sats && fix.source_id == (c == OTHER ? 0U : SRC_A));
+            DSD_SNPRINTF(tag, sizeof tag, "%s targetless ptt: the next report", tags[c]);
+            expect_live(&f, tag, c != OTHER);
+            fixture_close(&f);
+        }
+    }
+}
+
+/* A call that ends keeps its talker's position beside it until the slot's next call, however it ended: a MAC Release
+ * inside a MAC_ACTIVE, whose own later voice user and ACTIVE type start nothing, or the trunk state machine giving the
+ * slot up (an encryption lockout). MAC_END_PTT clears it, and the next transmission inside that END's repeat tail starts
+ * with none, whichever radio it is. */
+static void
+test_live_position_call_ends(void) {
+    for (int lockout = 0; lockout <= 1; lockout++) {
+        for (int same = 0; same <= 1; same++) {
+            fixture f;
+            fixture_open(&f);
+            group_grant(&f, SRC_A, 1);
+            f.st->p25_last_vc_tune_time_m = dsd_decode_now_mono_s(); /* the Release is inside the tune's grace */
+            if (lockout) {
+                mac_ptt_encrypted(&f, SRC_A, 0x84, 0x1234);
+            } else {
+                mac_ptt(&f, TG_A, SRC_A);
+            }
+            send_gps(&f, 0);
+            expect_live(&f, "call ends: before", 1);
+            if (lockout) {
+                /* The user stops following encrypted calls: the next encryption sync locks the slot out. */
+                f.opts->trunk_tune_enc_calls = 0;
+                (void)p25_crypto_resolve(f.opts, f.st, DSD_P25_CRYPTO_PHASE2, 0, 0x84, 0x1234,
+                                         UINT64_C(0x1122334455667788), (int)TG_A);
+            } else {
+                /* MAC Release (forced), then a voice user naming the released call. */
+                const uint8_t mac[18] = {0x80,
+                                         0x31,
+                                         0x80,
+                                         0x00,
+                                         0x00,
+                                         (uint8_t)TG_A,
+                                         0x02,
+                                         0x93,
+                                         0x01,
+                                         0x00,
+                                         (uint8_t)(TG_A >> 8),
+                                         (uint8_t)TG_A,
+                                         (uint8_t)(SRC_A >> 16),
+                                         (uint8_t)(SRC_A >> 8),
+                                         (uint8_t)(SRC_A & 0xFFU)};
+                send_facch(&f, mac);
+            }
+            dsd_call_snapshot call;
+            expect_true(lockout ? "lockout: the call ended" : "release: the call ended",
+                        dsd_call_state_get(f.st, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED);
+            expect_live(&f, lockout ? "lockout: beside the ended call" : "release: beside the ended call", 1);
+            f.opts->trunk_enable = 0;
+            mac_ptt(&f, TG_A, same ? SRC_A : SRC_B);
+            expect_true("call ends: the next call", slot0_call_names(TG_A, same ? SRC_A : SRC_B, f.st));
+            expect_live(&f, lockout ? "lockout: the next call" : "release: the next call", 0);
+            fixture_close(&f);
+        }
+    }
+
+    fixture f;
+    fixture_open(&f);
+    group_grant(&f, SRC_A, 1);
+    mac_ptt(&f, TG_A, SRC_A);
+    send_gps(&f, 0);
+    mac_end_ptt(&f, TG_A, SRC_A);
+    expect_live(&f, "repeat tail: after the END", 0);
+    sacch_active_group_voice_user(&f, TG_A, SRC_A);
+    expect_live(&f, "repeat tail: a repeat of the ended call", 0);
+    mac_ptt(&f, TG_A, SRC_B);
+    const uint8_t hangtime[18] = {0xC0};
+    send_facch(&f, hangtime);
+    sacch_active_group_voice_user(&f, TG_A, SRC_A);
+    expect_true("repeat tail: the next transmission is a call", slot0_call_names(TG_A, SRC_A, f.st));
+    expect_live(&f, "repeat tail: the next transmission", 0);
+    send_gps(&f, 0);
+    expect_live(&f, "repeat tail: its own position", 1);
+    fixture_close(&f);
+}
+
+/* A report never shows on a call of the other P25 phase, though the call names nobody and is the slot's ACTIVE one. */
+static void
+test_live_position_keeps_to_its_phase(void) {
+    fixture f;
+    fixture_open(&f);
+    f.opts->trunk_enable = 0;
+    p1_group_voice_user(&f, (uint16_t)TG_A, 0U);
+    send_gps(&f, 0);
+    expect_live(&f, "phase 2 report beside a phase 1 call", 0);
+    fixture_close(&f);
+
+    fixture_open(&f);
+    f.opts->trunk_enable = 0;
+    sacch_active_group_voice_user(&f, TG_A, 0U);
+    uint8_t body[BODY_OCTETS];
+    make_body(body, 5U);
+    const dsd_gps_report_ctx phase1 = {.protocol = DSD_SYNC_P25P1_POS, .pos_verified = 1U};
+    expect_true("phase 1 report admitted", nmea_harris(f.opts, f.st, body, &phase1) != 0);
+    expect_live(&f, "phase 1 report beside a phase 2 call", 0);
+    const dsd_gps_report_ctx phase2 = {.protocol = DSD_SYNC_P25P2_POS, .pos_verified = 1U};
+    make_body(body, 6U);
+    expect_true("phase 2 report admitted", nmea_harris(f.opts, f.st, body, &phase2) != 0);
+    expect_live(&f, "phase 2 report beside a phase 2 call", 1);
+    fixture_close(&f);
+}
+
+/* A LIP report a data packet left on the slot never shows beside a P25 call. */
+static void
+test_live_position_not_a_packets(void) {
+    fixture f;
+    fixture_open(&f);
+    f.opts->trunk_enable = 0;
+    DSD_SNPRINTF(f.st->dmr_embedded_gps[0], sizeof f.st->dmr_embedded_gps[0], "%s", "LIP: 10.00000N 20.00000E");
+    expect_true("no call: the packet's text shows",
+                strcmp(dsd_live_position_text(f.st, 0U), "LIP: 10.00000N 20.00000E") == 0);
+    mac_ptt(&f, TG_A, SRC_A);
+    expect_live(&f, "packet text beside a P25 call", 0);
+    send_gps(&f, 0);
+    expect_live(&f, "the call's own position over the packet's", 1);
+    expect_true("the packet's text is left alone", strcmp(f.st->dmr_embedded_gps[0], "LIP: 10.00000N 20.00000E") == 0);
+    fixture_close(&f);
+}
+
 int
 main(void) {
     test_checked_call_both_forms();
@@ -1618,6 +2228,15 @@ main(void) {
     test_special_address_voice_user();
     test_foreign_home_id();
     test_anonymous_phase2_report_stays_off_phase1_row();
+    test_live_position_ptt();
+    test_live_position_identity_fills();
+    test_live_position_withdrawn_talker();
+    test_live_position_home_changes();
+    test_live_position_withdrawn_by_a_message();
+    test_live_position_targetless_ptt();
+    test_live_position_call_ends();
+    test_live_position_keeps_to_its_phase();
+    test_live_position_not_a_packets();
     dsd_decode_clock_use_system();
     if (g_fail) {
         return 1;

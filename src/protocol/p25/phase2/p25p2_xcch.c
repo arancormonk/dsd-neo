@@ -14,6 +14,7 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/protocol/p25/p25_block_phase.h>
@@ -238,6 +239,26 @@ p25p2_xcch_emit_active(dsd_opts* opts, dsd_state* state, int type, int span, int
     return p25_sm_emit_active(opts, state, slot);
 }
 
+/* The working address @p source a MAC_PTT named, once the call it started or continued on @p slot holds it: a home,
+ * with its alias, that an earlier talker left on that call goes, as when a voice user names the address and no home
+ * (p25p2_note_voice_home()). A PTT that names no radio leaves them. One naming another radio than the open call still
+ * does published no call of its own (an individual PTT has no destination, and with trunking off nothing else gives
+ * one): the call goes on with its address, but its talker is withdrawn, live position included
+ * (p25_sm_withdraw_call_source()). */
+static void
+p25p2_xcch_note_ptt_address(const dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t source) {
+    dsd_call_snapshot call;
+    if (!p25_source_id_is_subscriber(source) || dsd_call_state_get(state, slot, &call) <= 0
+        || call.phase != DSD_CALL_PHASE_ACTIVE || !DSD_SYNC_IS_P25P2(call.protocol)) {
+        return;
+    }
+    if (call.ota_source_id == (uint64_t)source) {
+        p25p2_note_voice_home(opts, state, slot, source, NULL);
+    } else if (call.ota_target_id <= UINT32_MAX) {
+        p25_sm_withdraw_call_source(state, slot, (uint32_t)call.ota_target_id, call.kind == DSD_CALL_KIND_GROUP_VOICE);
+    }
+}
+
 /* MAC_PTT: the group address field and the source, with the raw octets that coalesce SACCH/FACCH retransmissions. The
  * call it started or continued is the slot's own transmission, whose group it proves (issue #903); group address 0
  * names an individual call (TIA-102.BBAC §7.3.1). */
@@ -251,6 +272,9 @@ p25p2_xcch_emit_ptt(dsd_opts* opts, dsd_state* state, uint8_t slot, const unsign
     ev.observed_m = observed_m;
     ev.facch = facch ? 1 : 0;
     const int accepted = p25p2_xcch_emit_checked_voice_start(opts, state, &ev);
+    if (accepted) {
+        p25p2_xcch_note_ptt_address(opts, state, slot, (uint32_t)ev.src);
+    }
     if (accepted && tg > 0) {
         p25p2_heard_tg_ptt(opts, state, slot, (uint32_t)tg);
     }
@@ -331,9 +355,11 @@ p25p2_xcch_clear_slot_gps(dsd_state* state, int slot) {
     }
     if (slot == 0) {
         state->dmr_embedded_gps[0][0] = '\0';
+        dsd_p25_live_position_clear(&state->p25_live_position[0]);
         state->dmr_lrrp_gps[0][0] = '\0';
     } else if (slot == 1) {
         state->dmr_embedded_gps[1][0] = '\0';
+        dsd_p25_live_position_clear(&state->p25_live_position[1]);
         state->dmr_lrrp_gps[1][0] = '\0';
     }
 }

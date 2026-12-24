@@ -2242,7 +2242,11 @@ p25p2_vpdu_iter_block_11(p25p2_vpdu_ctx* ctx) {
                                          target);
         }
 
-        const int dispatch = p25p2_vpdu_can_dispatch_grant(opts, state, freq);
+        /* NSAPI 0 names no packet data context: a radio sets it when it asks for access to set one up (TIA-102.AABC-D
+           §2.3.12). The receiver does not leave the control channel for such a grant; what is sent on that channel is
+           not heard. A tuning rule only: everything else here is done for it as for any data grant. */
+        const int dispatch =
+            (dso & P25_DSO_NSAPI_MASK) != 0 ? p25p2_vpdu_can_dispatch_grant(opts, state, freq) : P25P2_DISPATCH_NONE;
         if (dispatch != P25P2_DISPATCH_NONE) {
             /* The DSO's Protected bit says whether the data is encrypted (TIA-102.AABC-D §2.3.12): with encrypted
                tuning off, a clear data grant is still followed and a protected one is not. */

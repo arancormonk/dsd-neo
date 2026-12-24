@@ -19,8 +19,10 @@
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/channel_label.h>
+#include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/nxdn_channel_access.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/receive_types.h>
@@ -4722,6 +4724,83 @@ test_nxdn_line_alias_belongs_to_an_nxdn_call(void) {
     free(opts);
 }
 
+/* Slot @p slot's D XTRA line, as rendered. */
+static void
+capture_dxtra_line(const dsd_opts* opts, const dsd_state* state, int slot) {
+    const ui_slot_view view = ui_build_slot_view(opts, state, slot);
+    reset_printw_capture();
+    ui_render_slot_dxtra_line(state, &view, 0);
+}
+
+/* The D XTRA line shows a P25 call's own live position, on its own slot and only on that call: never the text a data
+   packet left there, never while the receive policy withholds the call. A DMR call shows the slot's decoded text as
+   before. */
+static void
+test_dxtra_line_live_position(void) {
+    static dsd_opts opts;
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(state != NULL);
+    state->synctype = DSD_SYNC_P25P2_POS;
+    state->lastsynctype = DSD_SYNC_P25P2_POS;
+    state->dmrburstL = 21;
+    state->dmrburstR = 21;
+    for (int slot = 0; slot < 2; slot++) {
+        DSD_SNPRINTF(state->dmr_embedded_gps[slot], sizeof state->dmr_embedded_gps[slot], "%s", "LIP: packet");
+    }
+    dsd_call_observation obs = {0};
+    obs.protocol = DSD_SYNC_P25P2_POS;
+    obs.kind = DSD_CALL_KIND_GROUP_VOICE;
+    obs.ota_target_id = 1201U;
+    obs.policy_target_id = 1201U;
+    obs.ota_source_id = 404U;
+    obs.observed_m = 1.0;
+    for (uint8_t slot = 0U; slot < 2U; slot++) {
+        obs.slot = slot;
+        assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    }
+    capture_dxtra_line(&opts, state, 0);
+    assert(strstr(g_printw_capture, "LIP") == NULL);
+
+    const dsd_gps_report_ctx report = {
+        .source_id = 404U, .protocol = DSD_SYNC_P25P2_POS, .pos_verified = 1U, .source_verified = 1U};
+    assert(dsd_p25_live_position_bind(state, &report, "(22.500000, 45.000000)") == 1);
+    capture_dxtra_line(&opts, state, 0);
+    assert_capture_contains("| D XTRA | (22.500000, 45.000000) ");
+    capture_dxtra_line(&opts, state, 1);
+    assert(strstr(g_printw_capture, "22.5") == NULL && strstr(g_printw_capture, "LIP") == NULL);
+
+    /* A call the receive policy rejects shows none of it. */
+    static dsd_opts rejecting;
+    DSD_MEMSET(&rejecting, 0, sizeof rejecting);
+    assert(dsd_receive_edit_parse(&rejecting.receive, DSD_RECEIVE_NAC, 1, "", "293", "", NULL, 0) == 0);
+    state->p2_cc = 0x293;
+    state->p2_cc_verified = 1U;
+    state->p2_proven_nac = 0x293;
+    dsd_call_state_refresh_receive(&rejecting, state, 0U);
+    capture_dxtra_line(&rejecting, state, 0);
+    assert(strstr(g_printw_capture, "22.5") == NULL && strstr(g_printw_capture, "LIP") == NULL);
+    dsd_call_state_refresh_receive(&opts, state, 0U);
+    capture_dxtra_line(&opts, state, 0);
+    assert_capture_contains("(22.500000, 45.000000)");
+
+    /* The next radio's call, then a DMR call. */
+    obs.slot = 0U;
+    obs.ota_source_id = 405U;
+    obs.observed_m = 2.0;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    capture_dxtra_line(&opts, state, 0);
+    assert(strstr(g_printw_capture, "22.5") == NULL);
+    obs.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    obs.observed_m = 3.0;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    state->dmrburstL = 16;
+    capture_dxtra_line(&opts, state, 0);
+    assert_capture_contains("| D XTRA | LIP: packet ");
+    dsd_state_ext_free_all(state);
+    free(state);
+}
+
 static void
 test_slot_header_id_highlight_is_balanced(void) {
     dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
@@ -6735,6 +6814,8 @@ test_terminal_names_only_the_working_cipher(void) {
 
 int
 main(void) {
+    /* A fixed decode clock: activity rows and call holds age by it, never by how long the machine takes. */
+    dsd_decode_clock_use_test(UINT64_C(1767261600000000000));
     test_unit_activity_section();
     test_tetra_rows_follow_the_view();
     test_tetra_call_block();
@@ -6813,11 +6894,13 @@ main(void) {
     test_canonical_p25_slot_and_recent_activity();
     test_slot_header_burst_column_is_fixed();
     test_nxdn_line_alias_belongs_to_an_nxdn_call();
+    test_dxtra_line_live_position();
     test_slot_header_id_highlight_is_balanced();
     test_live_protocol_panels_ignore_ended_call_identity();
     test_colour_code_sentinels_print_as_unknown();
     test_identity_lines_read_the_received_record();
     test_lockout_suppressed_companion_slot_renders_idle();
+    dsd_decode_clock_use_system();
     return 0;
 }
 

@@ -11,6 +11,7 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/opts_fwd.h>
+#include <dsd-neo/core/p25_live_position.h>
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/source_alias.h>
@@ -211,6 +212,10 @@ _Static_assert(offsetof(dsd_state, aout_gain) >= offsetof(dsd_state, config_auto
                    && offsetof(dsd_state, aout_gain) < offsetof(dsd_state, aout_gainR)
                    && offsetof(dsd_state, aout_gainR) < offsetof(dsd_state, aout_gainA),
                "the gain readouts must ride the config_autosave_enabled..last_dibit copy range");
+/* The live P25 positions carry their call and talker, so they reach a frontend whole. */
+_Static_assert(offsetof(dsd_state, p25_live_position) >= offsetof(dsd_state, dmr_alias_format)
+                   && UI_SNAPSHOT_FIELD_END(p25_live_position) <= UI_SNAPSHOT_FIELD_END(DMRvcR),
+               "p25_live_position must ride the dmr_alias_format..DMRvcR copy range");
 /* The heap tail must stay outside every UI_SNAPSHOT_COPY_RANGE: a raw byte copy of the
  * pointer would alias the decoder's live buffer into g_pub/g_consume, and the next
  * reserve() on the snapshot would realloc the decoder's memory out from under it. */
@@ -654,11 +659,26 @@ ui_snapshot_eh_ring_replaced(const Event_History_I* source) {
            || g_pub_eh[1].instance != source[1].instance;
 }
 
+/* A P25 live position of another reception than the decoder's now (a retune, another system named, a change of P25
+ * phase) is not published. Only here, on the copy from the live state: the counters behind the reception generation
+ * (rx_tune_seq, rx_phase_seq) are in no copy range, so a snapshot cannot tell its own, and the consumer copies what was
+ * published. */
+static void
+ui_snapshot_drop_stale_positions(dsd_state* snap, const dsd_state* live) {
+    const uint64_t rx_gen = dsd_state_reception_generation(live);
+    for (size_t slot = 0; slot < 2U; slot++) {
+        if (snap->p25_live_position[slot].rx_gen != rx_gen) {
+            dsd_p25_live_position_clear(&snap->p25_live_position[slot]);
+        }
+    }
+}
+
 static void
 ui_snapshot_publish(const dsd_state* state) {
     ensure_mu_init();
     dsd_mutex_lock(&g_mu);
     ui_snapshot_copy_render_state(&g_pub, &g_pub_marks, state, &k_live_marks);
+    ui_snapshot_drop_stale_positions(&g_pub, state);
     dsd_scan_mode_copy_snapshot(&g_pub, state);
     (void)dsd_user_config_copy_retained_input(&g_pub, state); /* a failure marks the snapshot unsavable */
     ui_snapshot_copy_trunk_cc_candidates(&g_pub, state, &g_pub_cc_candidates);

@@ -18,6 +18,7 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/fec/ez.h>
+#include <dsd-neo/fec/p25p2_isch.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/protocol/p25/p25.h>
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
@@ -1116,6 +1117,95 @@ test_continuity_alone_neither_solves_nor_confirms(void) {
     return rc;
 }
 
+/* Collected ISCH @p fc of the built window in place of what was sent: the I-ISCH of @p chan and @p loc. */
+static void
+set_i_isch(int fc, int chan, int loc) {
+    const uint64_t word = dsd_p25p2_i_isch_codewords[(chan << 5) | (loc << 3)];
+    for (int i = 0; i < 40; i++) {
+        const int bit = 320 + (360 * fc) + i;
+        g_bits[bit] = (uint8_t)((word >> (39 - i)) & 1U);
+        g_llr[bit] = (int16_t)(g_bits[bit] ? STRONG_LLR : -STRONG_LLR);
+    }
+}
+
+/* Collected ISCH @p fc of the built window lost: the all-zero word decodes to nothing. */
+static void
+lose_isch(int fc) {
+    for (int i = 0; i < 40; i++) {
+        g_bits[320 + (360 * fc) + i] = 0U;
+    }
+}
+
+/* One scrambled burst in a window whose only ISCH is a channel-0 one after timeslot 1, naming @p loc: the window it is
+   read in starts at 4 * loc - 2. */
+static void
+channel_zero_window(int t0, int ts, int duid, int salt, int loc) {
+    one_burst_window(TEST_CODE, t0, ts, duid, salt);
+    drop_isch();
+    set_i_isch(1, 0, loc);
+}
+
+/* A window's own channel-0 I-ISCH is a second observation of its position, as channel 1's is: it lets the window solve
+   and confirm, whether it alone places the window or agrees with continuity. */
+static int
+test_channel_zero_solves_and_confirms(void) {
+    int rc = 0;
+    for (int contiguous = 0; contiguous <= 1; contiguous++) {
+        fresh_decoder(0);
+        channel_zero_window(6, 0, DUID_FACCH_S, 1, 2);
+        feed(GAP_INDEPENDENT);
+        rc |= expect("a window channel 0 places gives a code", pending_code() == TEST_CODE);
+        rc |= expect("one window confirms nothing", code_in_force() == 0U);
+        channel_zero_window(10, 1, DUID_SACCH_S, 2, 0);
+        feed(contiguous ? GAP_CONTIGUOUS : GAP_INDEPENDENT);
+        rc |= expect("another confirms it", code_in_force() == TEST_CODE);
+        rc |= expect("and proves it", g_state->p2_cc_verified == 1U);
+    }
+    return rc;
+}
+
+/* A window channel 0 misplaces (it starts at 6, read as 2) solves to a shifted code, and continuity carries the
+   misplacement on. The next window's channel-0 I-ISCH names its real start: playout stays on continuity, but one of
+   the two positions is wrong, so the candidate goes and a later window with the first displacement confirms nothing.
+   Channel-0 evidence the window's S-ISCH contradicts, or two that disagree, is none: it drops no candidate. */
+static int
+test_channel_zero_contradiction_drops_pending(void) {
+    fresh_decoder(0);
+    channel_zero_window(6, 0, DUID_FACCH_S, 1, 1);
+    feed(GAP_INDEPENDENT);
+    const uint64_t shifted = pending_code();
+    int rc = expect("the misplaced window gives a shifted code", shifted != 0U && shifted != TEST_CODE);
+    channel_zero_window(10, 1, DUID_SACCH_S, 2, 0);
+    feed(GAP_CONTIGUOUS);
+    rc |= expect("continuity places the next", g_state->p2_scramble_offset % 12 == 6);
+    rc |= expect("a contradicting channel 0 drops the candidate", pending_code() == 0U);
+    channel_zero_window(6, 1, DUID_SACCH_S, 3, 1);
+    feed(GAP_INDEPENDENT);
+    rc |= expect("the same displacement later confirms nothing", code_in_force() == 0U && g_code_notes == 0);
+
+    for (int which = 0; which < 2; which++) {
+        fresh_decoder(0);
+        one_burst_window(TEST_CODE, 7, 0, DUID_FACCH_S, 1);
+        feed(GAP_INDEPENDENT);
+        p25p2_bb_slot slots[4];
+        data_slots(slots);
+        idle_slot(&slots[1], DUID_SACCH_S, 2);
+        build(TEST_CODE, 11, slots);
+        if (which == 0) {
+            /* The second names a start at 2, where the window's own third, the S-ISCH, cannot be. */
+            lose_isch(0);
+        } else {
+            set_i_isch(0, 0, 1);
+            lose_isch(2);
+        }
+        set_i_isch(1, 0, 1);
+        feed(GAP_CONTIGUOUS);
+        rc |= expect("unusable channel-0 evidence drops no candidate", pending_code() == TEST_CODE);
+        rc |= expect("and confirms none", code_in_force() == 0U);
+    }
+    return rc;
+}
+
 /* A burst whose RS passes and whose CRC fails gives no code and confirms none, under -F as without it. */
 static int
 test_relaxed_crc_never_recovers(void) {
@@ -1217,6 +1307,8 @@ main(void) {
     rc |= test_hardset_and_trunking_skip();
     rc |= test_boundary_drops_pending();
     rc |= test_continuity_alone_neither_solves_nor_confirms();
+    rc |= test_channel_zero_solves_and_confirms();
+    rc |= test_channel_zero_contradiction_drops_pending();
     rc |= test_relaxed_crc_never_recovers();
     rc |= test_invalid_fields_rejected();
     dsd_signal_search_p25p2_codes_set(NULL);

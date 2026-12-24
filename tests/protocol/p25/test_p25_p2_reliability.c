@@ -8,6 +8,7 @@
 #include <assert.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
+#include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/p25p2_playout.h>
@@ -242,7 +243,7 @@ watchdog_event_history(dsd_opts* opts, dsd_state* state, uint8_t slot) {
 
 void
 // NOLINTNEXTLINE(misc-use-internal-linkage)
-watchdog_event_current(dsd_opts* opts, dsd_state* state, uint8_t slot) {
+watchdog_event_current(const dsd_opts* opts, dsd_state* state, uint8_t slot) {
     (void)opts;
     (void)state;
     (void)slot;
@@ -295,6 +296,18 @@ dsd_event_emit_call_notice_nonfinalizing(dsd_opts* opts, dsd_state* state, uint8
     (void)slot;
     (void)call;
     (void)detail;
+    return 0;
+}
+
+int
+dsd_event_enrich_alias_ex(const dsd_opts* opts, dsd_state* state, uint8_t slot, int protocol, uint64_t epoch,
+                          const char* alias) {
+    (void)opts;
+    (void)state;
+    (void)slot;
+    (void)protocol;
+    (void)epoch;
+    (void)alias;
     return 0;
 }
 
@@ -2196,7 +2209,7 @@ test_duid_lcch_release_defers_during_vc_grace(void) {
     reset_xcch_stubs();
     prepare_lcch_release_duids();
 
-    time_t now = time(NULL);
+    time_t now = dsd_decode_time();
     opts.floating_point = 0;
     opts.pulse_digi_rate_out = 8000;
     opts.trunk_enable = 1;
@@ -2242,7 +2255,7 @@ test_duid_lcch_release_tears_down_after_vc_grace(void) {
     reset_playback_stub();
     prepare_lcch_release_duids();
 
-    time_t now = time(NULL);
+    time_t now = dsd_decode_time();
     opts.floating_point = 0;
     opts.pulse_digi_rate_out = 8000;
     opts.trunk_enable = 1;
@@ -2422,7 +2435,7 @@ test_lcch_timeout_reevaluated_after_its_mac_pdu(void) {
         reset_playback_stub();
         prepare_lcch_release_duids();
 
-        time_t now = time(NULL);
+        time_t now = dsd_decode_time();
         opts.floating_point = 0;
         opts.pulse_digi_rate_out = 8000;
         opts.trunk_enable = 1;
@@ -2587,7 +2600,7 @@ test_lcch_timeout_refused_return_keeps_the_channel(void) {
     reset_playback_stub();
     prepare_lcch_release_duids();
 
-    time_t now = time(NULL);
+    time_t now = dsd_decode_time();
     opts.floating_point = 0;
     opts.pulse_digi_rate_out = 8000;
     opts.trunk_enable = 1;
@@ -2895,6 +2908,8 @@ test_quiet_check_hears_checked_content(void) {
 int
 main(void) {
     int failures = 0;
+    /* A fixed decode clock: the grace, hold and classification windows never depend on how long the machine takes. */
+    dsd_decode_clock_use_test(UINT64_C(1767261600000000000));
     install_trunk_tuning_hooks();
     reset_ess_stubs();
     set_p25p2_threshold(64);
@@ -3051,6 +3066,7 @@ main(void) {
 
     printf("\n%d test(s) failed\n", failures);
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
+    dsd_decode_clock_use_system();
     return failures > 0 ? 1 : 0;
 }
 #if defined(__GNUC__) && !defined(__cplusplus)

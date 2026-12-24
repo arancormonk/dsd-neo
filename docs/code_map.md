@@ -4313,13 +4313,42 @@ suite runs under this compiler.
   `p25_p1_voice_user_source` / `_transmission` / `_local`, kept by call transmission so a sync-loss reacquire still
   compares it), an alias from an earlier call or set outside enrichment
   (`p25_lcw_drop_alias_unless_continued()`). Dropping it at every LDU1 made a Phase 1 alias flash on and off. Phase 2
-  drops it when a voice user begins a new epoch, or when another roaming radio's home replaces the call's
-  (`p25p2_note_voice_home()`); the trunk state machine drops it when a slot's media closes. The terminal UI shows an
-  alias only on the call it was published for, and on a P25 call never an untagged one; the NXDN line shows NXDN's
-  untagged text, and tagged text only on its own call. A decoder that sets the text outside call enrichment (NXDN) sets
-  the tag to 0. Decided limits: a reception change inside one call epoch drops the alias at the next voice-user link
+  drops it when a voice user begins a new epoch, when another roaming radio's home replaces the call's
+  (`p25p2_note_voice_home()`), or when a voice user, a MAC_PTT (`p25p2_xcch_note_ptt_address()`) or a checked grant
+  repeat that gives the call its working address (`p25_call_note_filled_address()`, a call taken up again after a sync
+  loss included) names an address the call's home was not named with, which takes that home off the call too; the trunk
+  state machine drops it when a slot's media closes.
+  The terminal UI shows an alias only on the call it was published for, and on a P25 call never an untagged one; the
+  NXDN line shows NXDN's untagged text, and tagged text only on its own call. A decoder that sets the text outside call
+  enrichment (NXDN) sets the tag to 0. Decided limits: a grant repeat of the address the call already names leaves a home
+  named alone since, which may be that radio's own; a reception change inside one call epoch drops the alias at the next voice-user link
   control, not at once; Harris and Motorola alias fragments that straddle a reception change are assembled as before.
-  Tests: `P25_P1_LCW_GATING`, `CORE_ALIAS_HANGTIME`.
+  Tests: `P25_P1_LCW_GATING`, `CORE_ALIAS_HANGTIME`, `P25_MOTOROLA_ALIAS`.
+- Invariant (live P25 position, `<dsd-neo/core/p25_live_position.h>`, `src/core/gps/p25_live_position.c`): the text of
+  an L3Harris or Motorola position beside a P25 voice call is kept per slot in `dsd_state::p25_live_position`, with the
+  call epoch, the call's talker (working address, doubt mark) and the reception generation it was published under.
+  `dsd_p25_live_position_bind()` alone writes it: to the call the report's terminator ended, else the call the report
+  names, else the slot's ACTIVE call, and only a voice call of the report's own P25 phase. A report with a checked
+  source binds only to a call naming that source; an unchecked one only to a call that names no talker (no working
+  address, no home) and has had none withdrawn. `dsd_live_position_text()` is the one rule a frontend shows it by: a P25
+  call shows only its own position, while the epoch and the talker are the recorded ones; any other call, or none, shows
+  `dmr_embedded_gps`, so a LIP packet's text never stands beside a P25 call. Another call or working address thus hides
+  the text with no clear of its own; an HDU, `p25_lcw_doubt_talker()`, MAC_END_PTT and a carrier loss clear it. A Phase
+  2 voice user naming a home clears it too, unless the home is bound to the address the call names and that address had
+  no other (`p25p2_note_voice_home()`). So does any message that withdraws the talker while the call keeps its address
+  for display (`p25_sm_withdraw_live_position()`: a special address, a MAC_SIGNAL voice user of another talker, a
+  MAC_PTT naming another radio than a call it did not replace), but not a voice user naming the same radio by its home
+  alone. A call that ends any other way than by MAC_END_PTT (a terminator, a MAC Release, a lockout) keeps it until the
+  slot's next call. The reception is compared only when the live state is published
+  (`ui_snapshot_drop_stale_positions()`), never on the consumer's copy: the counters behind the generation are in no
+  copy range. History rows, `-L` and the position feed do not read it. Decided limits: a position nobody checked the
+  sender of, on a call that names a radio (a roaming one named by its home alone included), is in the log and history
+  but not on the live line; an anonymous one goes when the call gains a talker; a call reacquired after a fade is a new
+  epoch and starts with none. With trunking off, a MAC_PTT with no destination opens no call: one from a special address
+  leaves the open call's talker and position, and after one from another radio on a call that names no talker an
+  anonymous report still shows. Under `-F`, an address a failed CRC put on a roaming radio's call keeps that radio's
+  home and alias when a checked message repeats it. Tests: `P25_P1_HARRIS_GPS`, `P25_P2_HARRIS_GPS`, `APP_CONTROL_SNAPSHOT_EVENT_HISTORY`,
+  `UI_NCURSES_PRINTER_HELPERS`, `P25_P1_HDU_HELPERS`.
 - Invariant (Motorola talker alias reassembly, `src/core/util/dsd_alias.c`, `<dsd-neo/core/embedded_alias.h>`): the
   MFID 0x90 alias (Phase 1 LCW 0x15/0x17, Phase 2 MAC 0x91/0x95) assembles in `dsd_state::p25_apx_alias_rx[slot]`
   (`p25_apx_alias_rx_state_t`), which owns its header copy, block bitmap and record store; it never touches the
@@ -16257,7 +16286,17 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   plus whole timeslots is a missed sync that skipped them (the start advances and the skipped timeslots retire as lost
   through `p25p2_retire_timeslots()`; 12 or more close the voice streams instead). A decoded channel-1 I-ISCH wins over
   continuity, and a disagreement closes the streams. Without one, continuity sets the descrambler offset, which a
-  window with no I-ISCH used to keep from the previous window, 4 timeslots stale. A window that closes the streams
+  window with no I-ISCH used to keep from the previous window, 4 timeslots stale. Without either (the first window
+  after a tune or an unexplained displacement, its channel-1 I-ISCH lost), a decoded channel-0 I-ISCH places the window
+  (`p25p2_window_isch_ch0_start()`: start = 4 * location - 1 - fc mod 12, locations 0-2, starts at 2 or 3 mod 4 only),
+  and it becomes the next window's reference as any proven one. It counts (`p25p2_window_ch0_start()`, computed only when
+  channel 1 locates nothing) only when no second channel-0 I-ISCH names another start, no collected ISCH contradicts the
+  start (`p25p2_window_isch_check()`), and none lies within 4 bits of the S-ISCH (the reach it is matched with, one more
+  than that check contradicts with) where the start has an I-ISCH: one misread word would otherwise
+  move the window to the other slot against its own S-ISCH. An I-ISCH of another channel decoded 4 to 7 bits off is no
+  veto: noise gives such words beside good ones. Beside continuity a channel-0 start changes neither the position nor
+  the playout; it only tells code recovery (below) whether the window's own ISCH agrees. Tests:
+  `P25_P2_WINDOW_VERDICT` (the arithmetic), `P25_P2_TOLERANT_WINDOW` (`test_channel_zero_*`). A window that closes the streams
   this way (unproven windows included) breaks the playout's timeline (`dsd_p25p2_playout_break()`: tails still queued
   play, and what follows starts a later pair, so a stream opening beside such a tail waits behind it), and promotes a
   deferred rekey before its bursts decode: the pair it waited for will not complete.
@@ -16268,7 +16307,7 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   t mod 4 and location t / 4 when t mod 4 is 0 or 1, the S-ISCH (the sync word) when it is 2 or 3; a window a sync opens
   starts at 2 or 3 mod 4. The I-ISCH code (`<dsd-neo/fec/p25p2_isch.h>`, the 128 codewords and the S-ISCH, which
   `isch_lookup()` reads too) has a minimum distance of 14.
-- A window nothing locates (no I-ISCH and no continuity, the first after a tune included) is unproven: its 4V/2V,
+- A window nothing locates (no usable I-ISCH and no continuity, the first after a tune included) is unproven: its 4V/2V,
   FACCH and SACCH bursts are not dispatched, since a CRC proves a MAC payload, not which slot it belongs to. LCCH
   (DUID 13/4) still is, but both slots' pending MAC assemblies are discarded and the VPDU drops the window's fragment
   segments (`p25p2_window_slot_unproven()`).
@@ -16339,14 +16378,25 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   Update) print octets 2-9 raw: no Phase 2 handler runs, so none writes a network table.
   An unprotected standard opcode 0x14 is bridged as the SNDCP Data Channel Grant, and admitted for tuning by its Data
   Service Options' Protected bit (`P25_DSO_PROTECTED`, `src/protocol/p25/p25_dso.h`), never by the encrypted-tuning
-  switch alone. Documented limit: an inbound SNDCP Reconnect Request heard directly (opcode 0x14, unprotected) is read
-  as an outbound data grant, as before (the P bit is the TSBK's protection mode, not its direction). A protected TSBK's
-  service options are not decoded: its content is not known to be plaintext.
+  switch alone. That grant and the native 0x54 are not followed with NSAPI 0 (`P25_DSO_NSAPI_MASK`), which a radio sets
+  when it asks for access to set up a context (TIA-102.AABC-D 2.3.12). Only the dispatch is skipped: the print, the
+  activity row, the learned channel and the trunking-off display frequency stay, and L3Harris data grants have no NSAPI.
+  Test: `P25_P2_VPDU_GRANTS`. Documented limit: an inbound SNDCP Reconnect Request heard directly (opcode 0x14,
+  unprotected) is read as an outbound data grant, as before (the P bit is the TSBK's protection mode, not its
+  direction). A protected TSBK's service options are not decoded: its content is not known to be plaintext.
   Native lengths follow TIA-102.BBAD-A where sdrtrunk differs: 0x45 / 0xC5 are 8 / 12, 0x4A is 9 (`p25p2_mac_tables.c`).
   TSBK 0x1D Radio Unit Monitor Command reads its Phase 1 layout (TX Time, SM, TX Multiplier, Source, Target; its Phase 2
   opcode 0x5D is the obsolete form and prints as such), and TSBK 0x2E Authentication Command (obsolete in AABC-D, no
   Phase 2 message on 0x6E) prints its target SUID.
   Tests: `P25_TSBK_BRIDGE_BOUNDARY`, `P25_MAC_LENGTHS`, `P25_MAC_SEGMENT`.
+- Phase 1 response packets (PDU format 3, TIA-102.BAAA-A 6.5). The header holds the response's class, type and status
+  where a data packet has its SAP, and the blocks that may follow are selective retry flags, so
+  `p25_mpdu_handle_rate12()` checks their CRC-32 and dumps them under `-Z` but never hands them to
+  `p25_decode_pdu_data()`: the header line and its one notice are all a response gives. With X (octet 6 bit 7) set it
+  has one address, the sender's inbound and the destination's outbound; with X clear it answers an Enhanced Addressing
+  packet (6.7), and octets 3-5 are the destination and 7-9 the responding source in both directions
+  (`p25_read_pdu_response_addresses()`), in the header line, the notice and its text. A special source address names no
+  radio in the notice. Test: `P25_P1_RESPONSE_PACKET`.
 - Unit registrations (`p25_aff_*` in `<dsd-neo/protocol/p25/p25_trunk_sm.h>`, `dsd_state::p25_aff_rid` /
   `p25_aff_assoc`). An accepted Unit Registration Response names the unit's home SUID (WACN, System ID, Source ID) and
   the local address the system assigned it (Source Address, the WUID: TIA-102.AABC-D §2.3.27, §6.2.21); the table is
@@ -16438,7 +16488,8 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
 - Scrambling code recovery (`p25p2_seed_recover.c`, issue #804). On a carrier whose code is not proven
   (`p2_cc_verified == 0`), not hand-set (`p2_hardset == 0`) and not trunked (`trunk_enable == 0`), `processP2()` hands
   each window to `p25p2_seed_recover_window()` after `p25p2_window_position()` and before the descrambler, with
-  whether the window's own channel-1 I-ISCH located it and whether that I-ISCH contradicted continuity. Each scrambled
+  whether an I-ISCH of the window's own says where it starts (channel 1's, or without one a usable channel-0 one that
+  placed the window or agrees with continuity) and whether that I-ISCH contradicted continuity. Each scrambled
   FACCH (DUID 9) or SACCH (DUID 3) of a located window is tried in turn under the code in force (a burst that passes it
   ends the window and drops any candidate: the normal path proves the code; a burst the normal path decodes only with
   soft erasures proves nothing, so recovery still tries it), the candidate waiting for confirmation, the Signal search
@@ -16476,8 +16527,9 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   `p2bit`/`p2llr`): it passes only when its sync-time context still holds and continuity (`s_prev_window`, the window
   20 dibits back) predicts the same start, no collected ISCH contradicts the start (an I-ISCH within 3 bits of a
   codeword of another channel or location, or of the S-ISCH where an I-ISCH belongs, or the reverse; nor would the soft
-  read the exact path positions by locate it elsewhere), at least one matches it (an I-ISCH within 3 bits of the
-  predicted channel and location, or the S-ISCH inside the window within 4), and at most one of its four DUIDs is one
+  read the exact path positions by, channel 1's or without it a usable channel-0 one, locate it elsewhere), at least
+  one matches it (an I-ISCH within 3 bits of the predicted channel and location, or the S-ISCH inside the window within
+  4), and at most one of its four DUIDs is one
   the dispatch does not handle (`p25p2_window_duid_dispatches()`, the predicate `p25p2_duid_dispatch()` counts DUID
   errors by), so a passing window cannot abort midway. The sync that opened it, continuity, DUIDs and MAC CRCs are never corroboration.
   A passing window notes the channel activity its sync did not (`dsd_frame_sync_p25p2_note_sync_activity()`: the VC-sync
@@ -31092,7 +31144,8 @@ passbands. The scan-list, Home and Monitor QML cases run in `UI_QT_QML_CALL_LIST
   control channel's (`receive_codes_fresh`, set by every tune through `dsd_engine_update_vc_tune_state()`). A P25 voice
   start while Checking is accepted for its PTT crypto fields but marks no activity; a followed TDMA slot the policy
   rejects is retired (grant, Phase 2 audio permission) and starts the hangtime. A direct-mode DMR sync word names its
-  slot (`dsd_state::dmr_dm_sync_slot`); other MS-sourced bursts stay Checking under a slot filter. Legacy `-Y` judges a
+  slot (`dsd_state::dmr_dm_sync_slot`), which the three MS/DM sync lines print as `| DM TS1` / `| DM TS2`
+  (`dmr_ms_print_sync_head()`); other MS-sourced bursts stay Checking under a slot filter. Legacy `-Y` judges a
   two-slot carrier on both lanes, and `dsd_engine_trunk_scan_receive_expired()` lets the frame loop yield on a
   conventional trunk-scan target the policy rejects. A standalone DMR data burst is judged by its own CACH slot
   (`dmr_data_sync()` sets the mono proof aside for it), an MS-mode data burst takes its lane's slot as its voice does,

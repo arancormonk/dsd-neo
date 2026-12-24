@@ -1095,8 +1095,8 @@ p25_aff_assigned_for_home(const dsd_state* state, const p25_home_id* home, uint3
 
 /* An unprotected standard opcode 0x14, CRC-good and alone in its TSDU with only status symbol 10 (no direction evidence
    either way), is the SNDCP Data Channel Grant, as it always was: processTSBK() bridges it to the MAC handlers as MAC
-   0x54 with no vote on its direction. (P25_P2_VPDU_GRANTS takes the bridged 0x54 with a clear DSO and data tuning on
-   to the trunk state machine's grant.) */
+   0x54 with no vote on its direction. (P25_P2_VPDU_GRANTS takes the bridged 0x54 with a clear DSO, an NSAPI and
+   data tuning on to the trunk state machine's grant.) */
 static int
 test_unprotected_0x14_bridged_as_the_grant(void) {
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));

@@ -13,7 +13,9 @@
 # re-anchored to the superframe whose expected frames the burst matches best
 # when a run of bursts went missing unseen. An MS transmission (--ms, issue
 # #834) prints one "DMR MS/DM MODE/MONO ... | VC*" line per superframe, at
-# burst A; its frames are slot 1's, VC1 to VC6 in order, three per burst.
+# burst A; its frames are slot 1's, VC1 to VC6 in order, three per burst. A
+# direct mode sync word's line has "| DM TS1" or "| DM TS2" after the colour
+# code.
 #
 # Held bursts (discussion #958): a burst the voice gate holds is printed under
 # -Z as received, after a line marked "(held)": BS "| VC1* (held)" (the
@@ -406,6 +408,10 @@ set(_ln 0)
 set(_last_ambe_ln 0)
 set(_dropout_lns)
 set(_pending_lines)
+# An MS/DM line up to its burst: the colour code, then direct mode's slot when the sync word named one.
+set(_ms_head
+    "DMR MS/DM MODE/MONO \\| Color Code=(XX|[0-9][0-9]) (\\| DM TS[12] )?"
+)
 foreach(_line IN LISTS _lines)
     math(EXPR _ln "${_ln} + 1")
     # A held mark counts only on a DMR voice burst's line, in a form the decoder prints: BS "VC1* (held)" (the
@@ -420,10 +426,8 @@ foreach(_line IN LISTS _lines)
                 "Sync: [+-]DMR .*<SLOT[12]>.*\\| VC(1\\*|[1-6]) \\(held\\)$"
             OR _line
                 MATCHES
-                "Sync: [+-]DMR MS/DM MODE/MONO .*\\| VC\\* \\(held(, frames 2-3|, frame 3)?\\) $"
-            OR _line
-                MATCHES
-                "Sync: [+-]DMR MS/DM MODE/MONO .*\\| VC[2-6] \\(held\\)$"
+                "Sync: [+-]${_ms_head}\\| VC\\* \\(held(, frames 2-3|, frame 3)?\\) $"
+            OR _line MATCHES "Sync: [+-]${_ms_head}\\| VC[2-6] \\(held\\)$"
         )
             set(_held_line 1)
             if("${_first_held_ln}" STREQUAL "")
@@ -500,7 +504,7 @@ foreach(_line IN LISTS _lines)
         set(_cur_vc ${CMAKE_MATCH_1})
         math(EXPR _ms_vc "${CMAKE_MATCH_1} + 1")
         set(_cur_held 1)
-    elseif(_line MATCHES "DMR MS/DM MODE/MONO .*\\| VC\\*")
+    elseif(_line MATCHES "${_ms_head}\\| VC\\*")
         _dmr_synth_flush()
         set(_cur_slot 1)
         set(_cur_vc 1)

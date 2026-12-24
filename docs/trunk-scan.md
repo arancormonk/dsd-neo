@@ -1602,6 +1602,8 @@ value; the data-call label under Trunking > Follow and the encrypted-call label 
 `(target: On)` or `(target: Off)` when the parked row's effective value differs.
 Targets without these switches inherit that edited baseline.
 Saving configuration while parked also records the global data/encrypted-call baseline, not the row's overrides.
+With data calls on, a P25 trunk target does not follow a packet data grant with NSAPI 0, as without trunk scan (see the
+tune controls under [Trunking & Scanning](cli.md#trunking--scanning)).
 
 Group policies and keys are preloaded and isolated between targets. Re-parking, failed-tune recovery and shutdown
 restore the associated options with the target. Conventional voice-gate switches are accepted on digital conventional

@@ -1499,6 +1499,7 @@ init_state_nxdn_and_dmr_defaults(dsd_state* state) {
     DSD_MEMSET(state->dmr_alias_char_size, 0, sizeof(state->dmr_alias_char_size));
     DSD_MEMSET(state->dmr_alias_block_segment, 0, sizeof(state->dmr_alias_block_segment));
     DSD_MEMSET(state->dmr_embedded_gps, 0, sizeof(state->dmr_embedded_gps));
+    DSD_MEMSET(state->p25_live_position, 0, sizeof(state->p25_live_position));
     DSD_MEMSET(state->dmr_lrrp_gps, 0, sizeof(state->dmr_lrrp_gps));
 }
 

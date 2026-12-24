@@ -464,6 +464,9 @@ POSIX shells and PowerShell but are plain text in Windows `cmd.exe` (see "Window
   are the frames of the call's first superframe. They are not decoded, decrypted or played, and they print to the console
   only (never to `--frame-log`). Without `-Z` neither the `(held)` lines nor their frames print (an MS burst A still
   prints its usual `| VC*` line, unmarked), so an unmarked line does not mean the burst decoded.
+  An MS/DM line (`DMR MS/DM MODE/MONO`), with or without `-Z`, names the time slot of a TDMA direct mode transmission
+  after the colour code: `| DM TS1` or `| DM TS2`. The burst's sync word says it; an ordinary MS sync word names no slot,
+  and its line carries no label.
   Each `AMBE <frame> err = [a] [b]` or `IMBE <frame> err = [a] [b]` line gives, in hex, the bit errors the error
   correction reported in the frame's first protected block (`a`) and in all its blocks together (`b`). A frame with
   no separate first-block count shows its total in both: YSF V/D Type 2 frames, `.amb` records that keep only the
@@ -3701,6 +3704,11 @@ channel is delayed.
 - Tune controls: `-E` disable group calls, `-p` disable private calls, `-e` enable data calls, `--enc-lockout`
   enable key-aware encryption lockout (P25, DMR, NXDN, TETRA), `--enc-follow` follow encrypted grants without lockout
   (default)
+  - With `-e`, a P25 packet data (SNDCP) channel grant with NSAPI 0 is not followed. A radio sets NSAPI 0 when it asks
+    for a channel to set up its data connection, and following each such grant takes the receiver off the control
+    channel. The cost: the standard does not promise that only the setup is sent there, so whatever is sent on a
+    channel granted that way (IP packets or location reports, for example) is not heard. These grants still print and
+    show in the activity list. Grants with NSAPI 1 to 15 and L3Harris data grants are followed as before.
   - With `--enc-lockout`, otherwise allowed P25 voice grants whose encryption is set or not yet known are tuned briefly
     as silent classification probes. Voice is not decoded, played, recorded, or streamed during classification.
   - HDU/LDU2 (Phase 1) or MAC_PTT/ESS (Phase 2) metadata confirms whether the call is clear or has a matching,
@@ -4646,7 +4654,8 @@ paths; they are not part of RTL-family digital FSK symbol decode.
 
 Misc
 
-- `DSD_NEO_PDU_JSON=1` — emit P25 PDU JSON to stderr
+- `DSD_NEO_PDU_JSON=1` — emit P25 PDU JSON to stderr, one line per data packet (a response packet carries no user data
+  and gives none)
 - `DSD_NEO_RT_SCHED=1` — enable real‑time thread scheduling (requires privileges)
 - `DSD_NEO_RT_PRIO_USB|DSD_NEO_RT_PRIO_DONGLE|DSD_NEO_RT_PRIO_DEMOD=<1..99>` — per-thread RT priority (only used when `DSD_NEO_RT_SCHED=1`)
 - `DSD_NEO_CPU_USB|DSD_NEO_CPU_DONGLE|DSD_NEO_CPU_DEMOD=<cpu>` — per-thread CPU affinity (only used when `DSD_NEO_RT_SCHED=1`)

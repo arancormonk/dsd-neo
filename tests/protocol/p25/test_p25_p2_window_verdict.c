@@ -343,10 +343,113 @@ test_fourth_isch_never_read(void) {
     check(p25p2_window_soft_offset(g_bits, g_llr) % 12 == 3, "fourth ISCH moves nothing", 0, 0);
 }
 
+/* The start a channel-0 I-ISCH names (TIA-102.BBAC-A 5.5.1.5: channel 0's I-ISCHs are ahead of superframe timeslots 0, 4
+   and 8), for every channel, location and position. A sync opens windows at 2 or 3 mod 4 only, so the third collected
+   ISCH, which would name 9, 1 or 5, names nothing; nor do the reserved location 3 and the other channels. */
+static void
+test_channel_zero_starts(void) {
+    static const int starts[3][3] = {{11, 10, -1}, {3, 2, -1}, {7, 6, -1}};
+    for (int info = 0; info < DSD_P25P2_I_ISCH_CODEWORDS; info++) {
+        const int chan = (info >> 5) & 3;
+        const int loc = (info >> 3) & 3;
+        for (int fc = -1; fc <= 3; fc++) {
+            const int named = chan == 0 && loc < 3 && fc >= 0 && fc < 3;
+            check(p25p2_window_isch_ch0_start(info, fc) == (named ? starts[loc][fc] : -1), "channel-0 start", info, fc);
+        }
+    }
+    check(p25p2_window_isch_ch0_start(-2, 0) == -1, "nothing decoded names no start", -2, 0);
+    /* Each window the builder sends carries one, which names its start. */
+    for (size_t s = 0; s < 6; s++) {
+        build(k_starts[s]);
+        int named = 0;
+        for (int fc = 0; fc < 3; fc++) {
+            const int start = p25p2_window_isch_ch0_start(p25p2_window_isch_soft_decode(g_bits, g_llr, fc), fc);
+            if (start >= 0) {
+                named++;
+                check(start == k_starts[s], "channel 0 names the built window's start", k_starts[s], start);
+            }
+        }
+        check(named == 1, "one channel-0 I-ISCH a window", k_starts[s], named);
+    }
+}
+
+/* The start a window's channel-0 I-ISCH gives it when channel 1's is lost: no other ISCH may contradict it, an
+   S-ISCH over the 4 bits it is matched within, though the evidence against a start keeps its 3 bits. */
+static void
+test_channel_zero_window_start(void) {
+    for (size_t s = 0; s < 6; s++) {
+        const int start = k_starts[s];
+        const int s_fc = (start & 1) ? 2 : 0;
+        const int ch0_fc = (start & 1) ? 0 : 1;
+        const int ch1_fc = (start & 1) ? 1 : 2;
+        const int loc = ((start + ch0_fc + 1) % 12) / 4;
+        const uint64_t word = i_isch(0, loc);
+
+        build(start);
+        erase_isch(ch1_fc);
+        check(p25p2_window_ch0_start(g_bits, g_llr) == start, "channel 0 gives the start", start, 0);
+        set_isch(ch0_fc, flip_bits(word, 6, 1));
+        check(p25p2_window_ch0_start(g_bits, g_llr) == start, "6 bits off too", start, 0);
+        erase_isch(s_fc);
+        check(p25p2_window_ch0_start(g_bits, g_llr) == start, "with nothing else read too", start, 0);
+        erase_isch(ch0_fc);
+        check(p25p2_window_ch0_start(g_bits, g_llr) == -1, "no channel-0 I-ISCH", start, 0);
+
+        /* The S-ISCH where the start has channel 1's I-ISCH. */
+        set_isch(ch0_fc, word);
+        for (int errors = 0; errors <= 5; errors++) {
+            set_isch(ch1_fc, flip_bits(DSD_P25P2_S_ISCH, errors, 2));
+            check(p25p2_window_ch0_start(g_bits, g_llr) == (errors <= 4 ? -1 : start), "a misplaced S-ISCH", start,
+                  errors);
+            check(p25p2_window_isch_check(g_bits, start, ch1_fc) == (errors <= 3 ? P25P2_ISCH_CONTRA : P25P2_ISCH_NONE),
+                  "the evidence keeps its reach", start, errors);
+        }
+        /* An I-ISCH the start does not have there: a clean one contradicts it, a weak one is noise beside a good
+           channel-0 word. */
+        set_isch(ch1_fc, i_isch(2, loc));
+        check(p25p2_window_ch0_start(g_bits, g_llr) == -1, "a clean I-ISCH of another channel", start, 0);
+        set_isch(ch1_fc, flip_bits(i_isch(2, loc), 6, 3));
+        check(p25p2_window_isch_soft_decode(g_bits, g_llr, ch1_fc) >= 0, "a weak one decodes", start, 0);
+        check(p25p2_window_ch0_start(g_bits, g_llr) == start, "a weak one is no veto", start, 0);
+        erase_isch(ch1_fc);
+        /* A second weak channel-0 one that names another start. */
+        set_isch(1 - ch0_fc, flip_bits(i_isch(0, loc), 5, 3));
+        check(p25p2_window_ch0_start(g_bits, g_llr) == -1, "a second channel-0 I-ISCH", start, 0);
+    }
+}
+
+/* A tolerant window whose channel-0 I-ISCH, past the 3 bits of hard evidence, names another start than the anchor's
+   fails, whatever its S-ISCH matches; unless a channel-1 one locates it where the anchor says. */
+static void
+test_channel_zero_verdicts(void) {
+    for (size_t s = 0; s < 6; s++) {
+        const int start = k_starts[s];
+        const int ch0_fc = (start & 1) ? 0 : 1;
+        const int ch1_fc = (start & 1) ? 1 : 2;
+        const int loc = ((start + ch0_fc + 1) % 12) / 4;
+        build(start);
+        set_isch(ch0_fc, flip_bits(i_isch(0, loc), 4, 1));
+        erase_isch(ch1_fc);
+        check(verdict(start) == P25P2_WINDOW_PASS, "channel 0 agreeing passes", start, 0);
+        for (int other = 1; other <= 2; other++) {
+            set_isch(ch0_fc, flip_bits(i_isch(0, (loc + other) % 3), 4, 1));
+            check(p25p2_window_isch_check(g_bits, start, ch0_fc) == P25P2_ISCH_NONE, "4 bits off is no hard evidence",
+                  start, other);
+            check(verdict(start) == P25P2_WINDOW_FAIL_CONTRADICTED, "channel 0 naming another start fails", start,
+                  other);
+        }
+        set_isch(ch1_fc, i_isch(1, ((start + ch1_fc + 1) % 12) / 4));
+        check(verdict(start) == P25P2_WINDOW_PASS, "channel 1 locating it there passes", start, 0);
+    }
+}
+
 int
 main(void) {
     test_isch_code();
     test_layout();
+    test_channel_zero_starts();
+    test_channel_zero_window_start();
+    test_channel_zero_verdicts();
     test_verdicts();
     test_misread_windows();
     test_fourth_isch_never_read();

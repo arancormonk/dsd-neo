@@ -76,6 +76,7 @@ target_sources(
         file/staged_text_activate.c
         gps/dsd_gps.c
         gps/nmea_sentence.c
+        gps/p25_live_position.c
         gps/position_attribution.c
         gps/position_feed.c
 )

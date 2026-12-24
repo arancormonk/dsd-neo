@@ -733,12 +733,32 @@ p25_decode_pdu_header_strings(const P25PduHeaderFields* h, char* sap_string, siz
     }
 }
 
+/* Who a response packet (format 3) names, as sent. With X (octet 6 bit 7) = 1 it answers an ordinary packet and has one
+   address in octets 3-5, the sender's inbound and the destination's outbound; octets 7-9 are null. With X = 0 it answers
+   an Enhanced Addressing packet: octets 3-5 are the destination and 7-9 the responding source (TIA-102.BAAA-A 6.5). */
+typedef struct {
+    uint8_t enhanced;
+    uint32_t source;
+    uint32_t target;
+} P25PduResponseAddresses;
+
+static P25PduResponseAddresses
+p25_read_pdu_response_addresses(const uint8_t* input, const P25PduHeaderFields* h) {
+    P25PduResponseAddresses a = {0U, 0U, 0U};
+    if (h->fmf == 0U) {
+        a.enhanced = 1U;
+        a.source = ((uint32_t)input[7] << 16) | ((uint32_t)input[8] << 8) | input[9];
+        a.target = h->address;
+    } else if (h->io != 0U) {
+        a.target = h->address;
+    } else {
+        a.source = h->address;
+    }
+    return a;
+}
+
 static void
 p25_log_pdu_header_fields(const P25PduHeaderFields* h) {
-    if (p25_sap_is_trunking_control(h->sap)) {
-        return;
-    }
-
     DSD_FPRINTF(stderr, "\n F: %d; Blocks: %02X; Pad: %d; NS: %d; FSNF: %d; Offset: %d; MFID: %02X;", h->fmf, h->blks,
                 h->pad, h->ns, h->fsnf, h->offset, h->mfid);
     if (h->io == 1) {
@@ -749,29 +769,30 @@ p25_log_pdu_header_fields(const P25PduHeaderFields* h) {
 }
 
 static void
-p25_update_pdu_header_state(dsd_opts* opts, dsd_state* state, const P25PduHeaderFields* h, const char* sap_string,
-                            const char* rsp_string) {
-    if (p25_sap_is_trunking_control(h->sap)) {
-        return;
+p25_handle_pdu_response(dsd_opts* opts, dsd_state* state, const P25PduHeaderFields* h, const P25PduResponseAddresses* a,
+                        const char* rsp_string) {
+    if (a->enhanced) {
+        DSD_FPRINTF(stderr, "\n X: 0; Blocks: %02X; MFID: %02X; SRC LLID: %u; DST LLID: %u;", h->blks, h->mfid,
+                    a->source, a->target);
+    } else {
+        p25_log_pdu_header_fields(h);
     }
 
-    if (h->fmt != 3) {
-        DSD_SNPRINTF(state->dmr_lrrp_gps[0], sizeof(state->dmr_lrrp_gps[0]), "Data Call:%s SAP:%02X; LLID: %d; ",
-                     sap_string, h->sap, h->address);
-    } else {
-        /* An inbound response's LLID is its sender: a special address names no radio, in the row and in its text
-           (issue #1041). An outbound one names its destination as sent. */
-        const uint32_t sender = h->io ? 0U : p25_source_id_subscriber_or_zero((uint32_t)h->address);
-        if (h->io || sender != 0U) {
-            DSD_SNPRINTF(state->dmr_lrrp_gps[0], sizeof(state->dmr_lrrp_gps[0]), "Data Call Response:%s LLID: %d; ",
-                         rsp_string, h->address);
-        } else {
-            DSD_SNPRINTF(state->dmr_lrrp_gps[0], sizeof(state->dmr_lrrp_gps[0]), "Data Call Response:%s ", rsp_string);
-        }
-        const dsd_call_observation observation =
-            dsd_call_observation_data(state->lastsynctype, 0U, sender, h->io ? h->address : 0U);
-        (void)dsd_event_emit_data_notice(opts, state, 0U, &observation, state->dmr_lrrp_gps[0]);
+    /* A special source address names no radio, in the row and in its text (issue #1041). A destination is named as
+       sent. */
+    const uint32_t sender = p25_source_id_subscriber_or_zero(a->source);
+    char names[48];
+    names[0] = '\0';
+    if (a->enhanced && sender != 0U) {
+        DSD_SNPRINTF(names, sizeof(names), "SRC: %u; DST: %u; ", sender, a->target);
+    } else if (a->enhanced) {
+        DSD_SNPRINTF(names, sizeof(names), "DST: %u; ", a->target);
+    } else if (h->io != 0U || sender != 0U) {
+        DSD_SNPRINTF(names, sizeof(names), "LLID: %u; ", h->address);
     }
+    DSD_SNPRINTF(state->dmr_lrrp_gps[0], sizeof(state->dmr_lrrp_gps[0]), "Data Call Response:%s %s", rsp_string, names);
+    const dsd_call_observation observation = dsd_call_observation_data(state->lastsynctype, 0U, sender, a->target);
+    (void)dsd_event_emit_data_notice(opts, state, 0U, &observation, state->dmr_lrrp_gps[0]);
 }
 
 //PDU Format Header Decode
@@ -784,8 +805,14 @@ p25_decode_pdu_header(dsd_opts* opts, dsd_state* state, const uint8_t* input) {
     char sap_string[40];
     char rsp_string[40];
     p25_decode_pdu_header_strings(&h, sap_string, sizeof sap_string, rsp_string, sizeof rsp_string);
-    p25_log_pdu_header_fields(&h);
-    p25_update_pdu_header_state(opts, state, &h, sap_string, rsp_string);
+    if (h.fmt == 3) {
+        const P25PduResponseAddresses addresses = p25_read_pdu_response_addresses(input, &h);
+        p25_handle_pdu_response(opts, state, &h, &addresses, rsp_string);
+    } else if (!p25_sap_is_trunking_control(h.sap)) {
+        p25_log_pdu_header_fields(&h);
+        DSD_SNPRINTF(state->dmr_lrrp_gps[0], sizeof(state->dmr_lrrp_gps[0]), "Data Call:%s SAP:%02X; LLID: %d; ",
+                     sap_string, h.sap, h.address);
+    }
 }
 
 typedef struct {
