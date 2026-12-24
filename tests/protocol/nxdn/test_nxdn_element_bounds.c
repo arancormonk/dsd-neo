@@ -2174,7 +2174,7 @@ test_vcall_des_keyloader_and_iv_signal(void) {
     write_vcall_iv_fields(iv_bits, iv);
     NXDN_Elements_Content_decode(opts, state, iv_bits, sizeof(iv_bits));
     rc |= expect_u64("vcall-des-iv", (uint64_t)state->nxdn_payload_mi, iv);
-    rc |= expect_int("vcall-des-new-iv", state->nxdn_new_iv, 1);
+    rc |= expect_int("vcall-des-new-iv", state->nxdn_session.iv_waits, 1);
 
     dsd_state_ext_free_all(state);
     free(state);
@@ -2266,7 +2266,7 @@ test_vcall_aes_keyloader_and_iv_signal(void) {
     write_vcall_iv_fields(iv_bits, iv);
     NXDN_Elements_Content_decode(opts, state, iv_bits, sizeof(iv_bits));
     rc |= expect_u64("vcall-aes-iv", (uint64_t)state->nxdn_payload_mi, iv);
-    rc |= expect_int("vcall-aes-new-iv", state->nxdn_new_iv, 1);
+    rc |= expect_int("vcall-aes-new-iv", state->nxdn_session.iv_waits, 1);
     dsd_call_snapshot call;
     rc |= expect_int("vcall-aes-canonical", dsd_call_state_get(state, 0U, &call), 1);
     rc |= expect_int("vcall-aes-canonical-decryptable", call.crypto, DSD_CALL_CRYPTO_DECRYPTABLE);
@@ -4468,7 +4468,7 @@ test_type_d_scch_publishes_no_register_mi(void) {
  * Cipher Types 10 and 11 are reserved on Type-D (NXDN TS 1-E Table 6.6-31), shown as DES and AES. A call option naming
  * one is kept as any other: the call decryptable with a key loaded, pending without.
  * Its MI is only an IV received over the air: none while the working register holds the key a followed assignment
- * loaded, the VCALL_IV's once one comes, which also arms the keystream (nxdn_new_iv).
+ * loaded, the VCALL_IV's once one comes, which also arms the keystream (nxdn_session.iv_waits).
  */
 static int
 test_type_d_scch_reserved_cipher_mi_is_received(void) {
@@ -4498,7 +4498,7 @@ test_type_d_scch_reserved_cipher_mi_is_received(void) {
     write_vcall_iv_fields(iv_bits, 0x1122334455667788ULL);
     state->nxdn_location_category[0] = '\0'; /* the 64-bit form */
     NXDN_Elements_Content_decode(opts, state, iv_bits, sizeof(iv_bits));
-    rc |= expect_int("scch-des-iv-armed", state->nxdn_new_iv, 1);
+    rc |= expect_int("scch-des-iv-armed", state->nxdn_session.iv_waits, 1);
     rc |= expect_int("scch-des-iv-call", dsd_call_state_get(state, 0U, &call), 1);
     rc |= expect_u64("scch-des-iv-mi", call.mi, 0x1122334455667788ULL);
     type_d_scch_free(opts, state);

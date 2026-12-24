@@ -656,6 +656,16 @@ nxdn_cipher_force(dsd_state* state, uint8_t cipher) {
     state->nxdn_cipher_type = cipher;
 }
 
+int
+nxdn_call_type_opens_call(uint8_t call_type) {
+    return call_type != 2U;
+}
+
+void
+nxdn_cipher_class_reset(dsd_state* state) {
+    state->nxdn_cipher_class = 0U;
+}
+
 void
 dsd_rxid_forget_nxdn_type_d(dsd_state* state) {
     (void)state;
@@ -969,7 +979,7 @@ test_lfsr_and_scanner_state(void) {
     reset_state();
     g_state.nxdn_cipher_type = 0x2;
     rc |= expect_int("data aes accepted", route_frame(0x01U), 1);
-    rc |= expect_u64("data aes bit counter", (unsigned long long)g_state.bit_counterL, 196ULL);
+    rc |= expect_int("data frame steps the DES session", g_state.nxdn_session.position, 196);
 
     reset_state();
     g_state.M = 1;
@@ -982,7 +992,7 @@ test_lfsr_and_scanner_state(void) {
     reset_state();
     g_state.nxdn_cipher_type = 0x2;
     rc |= expect_int("post voice facch2 accepted", route_frame(0x34U), 1);
-    rc |= expect_u64("post voice facch2 bit counter", (unsigned long long)g_state.bit_counterL, 98ULL);
+    rc |= expect_int("post voice FACCH1 steps the DES session", g_state.nxdn_session.position, 98);
 
     reset_state();
     DSD_SNPRINTF(g_opts.mbe_out_dir, sizeof(g_opts.mbe_out_dir), "%s", "mbe");

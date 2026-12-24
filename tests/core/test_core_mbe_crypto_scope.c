@@ -17,6 +17,7 @@
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/key_presence.h>
+#include <dsd-neo/core/nxdn_session.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
@@ -27,6 +28,7 @@
 #include <dsd-neo/crypto/aes.h>
 #include <dsd-neo/crypto/des.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
+#include <dsd-neo/crypto/nxdn_keystream.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/udp_audio_hooks.h>
 #include <mbelib-neo/mbelib.h>
@@ -278,22 +280,21 @@ key_nxdn_cipher1(dsd_state* s) {
 static void
 key_nxdn_cipher2(dsd_state* s) {
     s->nxdn_cipher_type = 0x02;
-    s->nxdn_new_iv = 1;
     s->nxdn_payload_mi = 0x0102030405060708ULL;
+    dsd_nxdn_session_hold_iv(s, s->nxdn_payload_mi);
     s->R = 0x0123456789ABCDULL;
 }
 
 static void
 key_nxdn_cipher3(dsd_state* s) {
     s->nxdn_cipher_type = 0x03;
-    s->nxdn_new_iv = 1;
+    s->nxdn_payload_mi = 0xA0A1A2A3A4A5A6A7ULL;
+    dsd_nxdn_session_hold_iv(s, s->nxdn_payload_mi);
     s->aes_key_loaded[0] = 1;
     for (int i = 0; i < 32; i++) {
         s->aes_key[i] = (uint8_t)(0x11U * (unsigned)(i + 1));
     }
-    for (int i = 0; i < 16; i++) {
-        s->aes_iv[i] = (uint8_t)(0xA0U + (unsigned)i);
-    }
+    nxdn_lfsr128_expand_iv_from_mi64(s->nxdn_payload_mi, s->aes_iv);
 }
 
 static void
@@ -1049,9 +1050,10 @@ check_fdma_exhaustion_outputs(key_setup_fn setup, int p25, int stereo, int float
         if (phase == 1) {
             g_state.octet_counter = 240;
             g_state.bit_counterL = 1568;
+            g_state.nxdn_session.position = 1568;
         } else if (phase == 2) {
             g_state.p25vc = 0;
-            g_state.nxdn_new_iv = 1;
+            dsd_nxdn_session_hold_iv(&g_state, g_state.nxdn_payload_mi);
         }
         const int audible = phase != 1;
         const sf_count_t before = sf_seek(wav, 0, SEEK_CUR);
@@ -1658,7 +1660,7 @@ test_nxdn_cipher23_session_exhaustion(void) {
         rc |= trace_end(&g_trace);
         rc |= expect_int("nxdn session frames", g_trace.frames, 32);
         rc |= expect_int("nxdn exhausted frames", g_trace.exhausted, 8);
-        rc |= expect_int("nxdn exhausted position stays put", g_state.bit_counterL, 1568);
+        rc |= expect_int("nxdn exhausted position stays put", g_state.nxdn_session.position, 1568);
         for (int f = 0; f < 32 && f < g_trace.frames; f++) {
             char plain[49];
             for (int b = 0; b < 49; b++) {
@@ -1675,7 +1677,7 @@ test_nxdn_cipher23_session_exhaustion(void) {
                              g_state.audio_out_temp_buf[i] < 1e-6f && g_state.audio_out_temp_buf[i] > -1e-6f, 1);
         }
 
-        g_state.nxdn_new_iv = 1;
+        dsd_nxdn_session_hold_iv(&g_state, g_state.nxdn_payload_mi);
         if (trace_begin() != 0) {
             return 1;
         }
@@ -1683,11 +1685,11 @@ test_nxdn_cipher23_session_exhaustion(void) {
         rc |= trace_end(&g_trace);
         rc |= expect_int("nxdn IV refresh recovers", g_trace.frames, 2);
         rc |= expect_int("nxdn IV refresh not exhausted", g_trace.exhausted, 0);
-        rc |= expect_int("nxdn IV refresh position", g_state.bit_counterL, 98);
+        rc |= expect_int("nxdn IV refresh position", g_state.nxdn_session.position, 98);
 
-        static const long bad_positions[] = {-1, 1520, 1568, 100000};
+        static const int bad_positions[] = {-1, 1520, 1568, 100000};
         for (size_t p = 0; p < sizeof(bad_positions) / sizeof(bad_positions[0]); p++) {
-            g_state.bit_counterL = bad_positions[p];
+            g_state.nxdn_session.position = bad_positions[p];
             if (trace_begin() != 0) {
                 return 1;
             }
@@ -1695,7 +1697,7 @@ test_nxdn_cipher23_session_exhaustion(void) {
             rc |= trace_end(&g_trace);
             rc |= expect_int("nxdn invalid position mutes", g_trace.exhausted, 1);
             rc |= expect_int("nxdn invalid position does not synthesize", g_trace.frames, 0);
-            rc |= expect_int("nxdn invalid position stays put", g_state.bit_counterL, bad_positions[p]);
+            rc |= expect_int("nxdn invalid position stays put", g_state.nxdn_session.position, bad_positions[p]);
         }
     }
     return rc;
@@ -1907,7 +1909,8 @@ test_nxdn_scramble_skip_matches_a_decoded_frame(void) {
     key_nxdn_cipher2(&g_state);
     const unsigned long long des_mi = g_state.nxdn_payload_mi;
     dsd_mbe_nxdn_scramble_skip_voice_frame(&g_state);
-    rc |= expect_int("scramble skip under des", g_state.nxdn_payload_mi == des_mi && g_state.bit_counterL == 0, 1);
+    rc |= expect_int("scramble skip under des", g_state.nxdn_payload_mi == des_mi && g_state.nxdn_session.position == 0,
+                     1);
     return rc;
 }
 

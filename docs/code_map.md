@@ -2872,8 +2872,10 @@ suite runs under this compiler.
   muted like an undecodable one (silence, no MBE capture, `KEYSTREAM_EXHAUSTED` frame-log event; a stereo slot stages
   silence) and the counter stays put; nothing wraps. An armed `-S` keystream still takes over such a slot frame. P25
   Phase 2 applies AES to every ciphertext word, including patterns DMR reserves for clear silence. NXDN cipher 2/3
-  stops after its 32 EHR words (1568 bits) until a fresh IV starts the next encryption session, per NXDN TS 1-D section
-  5.4.4.2; it never repeats the final word or uses the unused cipher-block padding. A P25 Phase 1 frame the decoder
+  decrypts from its own session (`src/core/util/nxdn_session.c`, below), never from these shared buffers: it stops after
+  the session's 32 EHR words (1568 bits) until a fresh IV starts the next one, per NXDN TS 1-D section 5.4.4.2, never
+  repeats the final word or uses the unused cipher-block padding, and a word no received IV covers is muted the same way
+  with an `NXDN_NO_IV` frame-log event. A P25 Phase 1 frame the decoder
   drops before the vocoder (non-standard C0 or the crypto gate) still consumes its keystream position through
   `dsd_mbe_p25p1_skip_voice_frame()`; `dsd_mbe_nxdn_scramble_skip_voice_frame()` steps the Scramble register past one
   NXDN-decoder AMBE frame that is not decoded (dPMR places its scrambler with it) under the same rule a decoded frame
@@ -16835,9 +16837,10 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   naming a talker or target while a DCR call is live is likewise another call at the source
   (`nxdn_scch_names_new_call()`): its observation carries neither "JPN DCR" nor the DCR call's service metadata or
   crypto. The cipher applied (`dsd_state::nxdn_cipher_type`) carries across a DCR/numbered call boundary through the
-  classification hysteresis exactly as on main: only main's resets (an NXDN release in `nxdn_message_type()`, a DISC's
-  control channel return, the engine's) forget it, never a DCR Call, a DCR End (whose cipher field is applied as on
-  main) or a numbered call's VCALL, INFO1 or SCCH party. So for a few frames after a DCR boundary the vocoder may still
+  classification hysteresis exactly as on main: only the resets (an NXDN release in `nxdn_message_type()`, a DISC's
+  control channel return, a new transmission's first frame, a DES or AES call's carrier left, the engine's) forget it,
+  never a DCR Call, a DCR End (whose cipher field is applied as on main) or a numbered call's repeated VCALL, INFO1 or
+  SCCH party. So for a few frames after a DCR boundary the vocoder may still
   use the previous call's cipher (a decided limit). An INFO1 heard while the DCR call is still the live call is neither
   that call's (DCR carries no SCCH) nor yet the next call's, which no SCCH has opened: it is neither applied nor kept
   (`nxdn_scch_handle_info1()`), so the DCR call's cipher, key ID and working key stay as they were. An INFO1's or
@@ -19511,17 +19514,35 @@ Private per-protocol modules worth knowing about:
   `nxdn_published_mi()`); the register a scrambled call loaded from the key and ran on (`nxdn_reset_payload_seed_if_forced()`,
   `LFSRN()`, an assignment's key load, a reset clear the flag) is never one, and the terminal shows the scrambler seed
   only through the key redaction (`test_nxdn_keeps_the_shared_register`, `test_unconfirmed_frame_keeps_the_shared_register`,
-  `test_nxdn_history_mi_only_from_received_iv`, `test_nxdn_encryption_line_redacts_the_seed`). The DES/AES IV, muting and
-  keystream arming are otherwise unchanged: the vocoder starts a session from the working IV at a superframe start
-  after a VCALL_IV (`nxdn_new_iv`), and a call is decryptable once its cipher has a key.
+  `test_nxdn_history_mi_only_from_received_iv`, `test_nxdn_encryption_line_redacts_the_seed`). A call is decryptable
+  once its cipher has a key.
+  Live DES/AES voice decrypts only from a session a received IV keyed (`dsd_state::nxdn_session`,
+  `<dsd-neo/core/nxdn_session.h>`; NXDN's own, so DMR and P25, which overwrite and clear the shared key stream buffers
+  and AES IV, cannot touch it). A VCALL_IV with the key loaded waits (`dsd_nxdn_session_hold_iv()`), and its session
+  starts at the first word decoded in a superframe's first frame; stolen slots step it (`dsd_nxdn_session_skip()`). With no
+  session the voice is silent. The session and an IV that waits end (`dsd_nxdn_session_end()`, which also withdraws the
+  IV as the published MI) with a release or DISC (`nxdn_message_type()`, and `nxdn_vcall_process()` for a whole one with a spare flag set: a TX_REL_EX keeps them,
+  since the channel may go on sending voice, TS 1-C Figure 15.12-1), a Type-D or DCR termination, the first frame of a new
+  transmission (a VCALL naming a call beside a SACCH or SCCH outside the superframe, `nxdn_frame_starts_transmission()`,
+  which also forgets the last one's cipher, as a release does, but not a forced scrambler), no carrier, every carrier
+  boundary, stream gap and released tune. A frame that does not follow the last one read (more than a frame and a half
+  later, `nxdn_frame_note_continuity()`) drops both as well, and the SACCH segments gathered before it: the words' places are not known after a lost frame, and it
+  may be another transmission's. Leaving a carrier (`nxdn_cipher_leave_carrier()`: a boundary, a trunk-scan switch,
+  an accepted NXDN tune elsewhere, a control-channel hunt move, and a manual one while no session decrypts) also forgets a DES, AES or clear cipher heard
+  there, or its classification would hold back the first VCALL of a call of the other kind. A control channel's message 0x03 is a
+  VCALL_CONN_RESP (TS 1-A §6.4.5) and no IV (`nxdn_handle_cac()`). Not covered (issue #1189): a session that starts on a
+  stolen frame, an IV received before any VCALL, a key changed inside a session, and picking a session up again after a
+  lost frame. Tests:
+  `NXDN_CIPHER_SESSION`, `CORE_MBE_CRYPTO_SCOPE`, `NXDN_GRANT_TUNE_MATRIX`, `ENGINE_NO_CARRIER_RESET`.
   Documented limit, DES/AES late entry: TS 1-D §5.4.4.2(4) sends the first IV in the first frame's FACCH1 beside the
   VCALL and then one VCALL_IV in the SACCH of every second superframe, each for the next two-superframe session (8
-  frames, 640 ms; TS 1-A defines DES and AES for Type-C). A receiver that joins a DES/AES call mid-call has no IV for
-  the session in progress, and can play garbled audio until the next IV takes effect: on Type-C the next SACCH
-  VCALL_IV, up to about 0.64 s away (longer if one is lost). Type-D (TS 1-E, TS 1-F) defines no DES/AES and no
+  frames: 640 ms at 4800 bit/s, 320 ms at 9600; TS 1-A defines DES and AES for Type-C). A receiver that joins a DES/AES
+  call mid-call has no IV for the session in progress, and is silent from the VCALL that names the cipher until the next
+  IV takes effect: on Type-C up to one session, and up to 880 or 440 ms when it joins inside a VCALL_IV (longer if one is
+  lost). Voice before that VCALL plays as received, as for any late entry. Type-D (TS 1-E, TS 1-F) defines no DES/AES and no
   VCALL_IV (Table 6.6-31; its message type 0x03 is unassigned): the 22-bit Type-D VCALL_IV decoders read is a FACCH1 message, Type-D has no SACCH
-  superframe to repeat one in and SCCH carries none, so a Type-D DES/AES call joined after its IV went by can stay
-  garbled for the rest of the call. The parsed SCCH diagnostics print the bits some decoders read as IV parts only
+  superframe to repeat one in and SCCH carries none, so a Type-D DES/AES call joined after its IV went by stays
+  silent for the rest of the call. The parsed SCCH diagnostics print the bits some decoders read as IV parts only
   through the key redaction; the `-Z` raw payload dump after them prints all four decoded bytes, which are on-air bits,
   not key material (`test_scch_crc_gates_scrambler_reload`,
   `test_stolen_slots_step_after_the_scch_places_the_register`). The "Type-D" category a valid SCCH names stays with its
