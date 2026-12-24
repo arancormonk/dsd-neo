@@ -18059,8 +18059,24 @@ Private per-protocol modules worth knowing about:
   `DMR_VCRYPT_CONTINUITY`, `DMR_LE_INFER_ALGID`, `DMR_BS_ALG_REFRESH_ERROR`, `CORE_MBE_CRYPTO_SCOPE`, `DMR_SYNTH_*`.
 - Slot and polarity evidence in the BS loop (`dmr_bs.c`, `dmr_data.c`, `dmr_ms.c`, issue #729). Bursts alternate
   slots, so the slot follows alternation from the bootstrap's burst, not the Hamming(7,4) TACT bit (a perfect code
-  that miscorrects silently); until two TACTs agree with it, two in a row against it re-anchor it (a wrong start costs
-  one burst), and once confirmed no TACT moves it.
+  that miscorrects silently); until two TACTs agree with it, two in a row against it re-anchor it, and once confirmed
+  no TACT moves it. A re-anchor moves the slot alone: the bootstrap's burst A has already started the wrong slot's
+  superframe, so unless both slots' superframes are aligned a wrong start costs the call that superframe, and the rest of
+  it under a cipher keyed by a PI header alone. So the bootstrap does not go by a corrected TACT when it can do better (`dmr_slot_run.h`): the hunt's repeater
+  data bursts leave a run (`dsd_state::dmr_slot_run_*`), each whole, taken by the colour-code gate, 144 symbols
+  (+/-12) after the last and on the other slot, under one carrier, tune, symbol epoch, polarity and colour code; the
+  voice burst right after two or more of them is the other slot's. A TACT received as a whole codeword is always
+  believed, and so is any TACT with no such run before it (the first burst after tuning in, or after a gap): there a
+  miscorrected one still costs what it did. An input that loses the burst just before the call unseen misleads the run,
+  and with it a rightly corrected TACT. A data burst inside the loop whose TACT needed a correction goes to the
+  loop's slot (`dmr_data_sync_loop_slot()`): the wrong TACT handed a terminator or a PI to the other slot's call. That
+  takes two voice bursts of the system the colour-code gate is locked on that agreed with the confirmed alternation, since
+  a burst the gate rejects may be another system's, in another slot phase. A data burst whose TACT was received whole
+  keeps the slot it names, and once such a TACT contradicts the confirmed order (an input that lost a burst unseen leaves
+  the count a burst off) no data burst goes by the loop any more. One of another colour code than the locked one keeps its
+  own slot too, and so does every one after a retune (`rx_tune_seq`) or a break in the stream's timeline
+  (`symbol_clock_epoch`) under the loop (`dmr_bs_loop_slot_holds()`). The loop's own slot order and VC counts run on over
+  both.
   A BS voice sync is an inverted data sync: voice syncs on four adjacent bursts (one burst apart on the symbol clock,
   the bootstrap's included; a lost burst breaks the run) with no voice gate open (data at the wrong polarity), two failed data bursts whose first AMBE frame passes FEC at the other polarity (a
   call at the wrong polarity), or two MS voice syncs after burst A each take the other polarity for the session
@@ -18072,6 +18088,7 @@ Private per-protocol modules worth knowing about:
   state alone decides it (the sync field's EMB positions once decoded to some colour code about one time in three).
   Burst F's SB/RC (`dmr_sbrc()`) is read with F's own EMB power and pre-emption bit, or 9 (none) when F's EMB missed
   (it did not decode, or the colour-code check rejected it); MS does the same (`dmr_ms_decode_embedded_color_code()`). Tests: `DMR_SYNTH_SLOT_FLIP`,
+  `DMR_SYNTH_FIRST_TACT_*`, `DMR_SYNTH_COLD_*_TACT`, `DMR_SYNTH_PI_TACT`, `DMR_SYNTH_TERMINATOR_TACT`, `DMR_DATA_SYNC`,
   `DMR_SYNTH_INVERTED_*`, `DMR_BS_SYNC_TIMES`, `DECODE_IQ_DMR_T3_CC`, `DECODE_IQ_DMR_POLARITY_AUTO`.
 - Tier III channel provenance (`dmr_t3_channels.c`, `dmr_t3_chan_learn.c`, `<dsd-neo/protocol/dmr/dmr_t3_channels.h>`,
   discussion #900 F2). The aggregate lives in the DMR module's one state extension (slot 25,

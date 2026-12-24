@@ -38,6 +38,7 @@
 #include "dmr_cach_assembly.h"
 #include "dmr_confidence.h"
 #include "dmr_mono_slot.h"
+#include "dmr_slot_run.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -58,6 +59,16 @@ typedef struct dmr_data_sync_ctx_s {
     int cach_okay;
     int confidence_pending;
     int confidence_reject;
+    /* The colour-code gate is locked on this burst's colour code. */
+    int confidence_locked;
+    /* The slot the burst's own TACT names, and the one the burst loop knows it by (dmr_data_sync_loop_slot()), -1 when
+       it does not. */
+    uint8_t tact_slot;
+    int loop_slot;
+    /* The burst went to the loop's slot, its TACT having needed a correction. */
+    int by_loop;
+    /* The burst went on the hunt's run of bursts, or began one (dmr_data_note_slot_run()). */
+    int on_slot_run;
     /* The carrier count (state->carrier_seq) the burst began on (issue #575). */
     uint32_t carrier_seq;
     /* The slot (DSD_DMR_MONO_RX_TS1/TS2) a checked TACT names for a standalone burst the single-slot decoder folds onto
@@ -76,7 +87,7 @@ typedef struct dmr_data_sync_ctx_s {
 } dmr_data_sync_ctx;
 
 static void
-dmr_data_sync_init_ctx(dmr_data_sync_ctx* ctx, dsd_opts* opts, dsd_state* state) {
+dmr_data_sync_init_ctx(dmr_data_sync_ctx* ctx, dsd_opts* opts, dsd_state* state, int loop_slot) {
     DSD_MEMSET(ctx, 0, sizeof(*ctx));
     ctx->opts = opts;
     ctx->state = state;
@@ -86,6 +97,7 @@ dmr_data_sync_init_ctx(dmr_data_sync_ctx* ctx, dsd_opts* opts, dsd_state* state)
         ctx->soft_p = state->dmr_soft_p - 90;
     }
     ctx->cach_okay = -1;
+    ctx->loop_slot = loop_slot;
     ctx->carrier_seq = state->carrier_seq;
 }
 
@@ -168,7 +180,10 @@ dmr_data_collect_cach(dmr_data_sync_ctx* ctx) {
     }
 
     ctx->cach_okay = 1;
-    ctx->state->currentslot = tact_bits[1];
+    ctx->tact_slot = tact_bits[1];
+    /* A TACT received whole is believed over the loop: the loop's count is a burst off when the input lost one unseen. */
+    ctx->by_loop = ctx->loop_slot >= 0 && dmr_tact_was_corrected(tact_bits, ctx->cachdata);
+    ctx->state->currentslot = ctx->by_loop ? ctx->loop_slot : (int)ctx->tact_slot;
     if (ctx->state->dmr_ms_mode == 1) {
         /* The single-slot decoder's one lane keeps the burst's own slot for the receive policy (issue #637). */
         dmr_mono_slot_note(ctx->state, 1, tact_bits[1]);
@@ -256,7 +271,21 @@ dmr_data_collect_sync(dmr_data_sync_ctx* ctx) {
     }
     ctx->sync[24] = 0;
     ctx->origin = dmr_data_sync_origin(ctx->sync);
+    /* A direct-mode sync word names its slot. */
+    if (ctx->origin == DMR_BURST_ORIGIN_DIRECT_TS1) {
+        ctx->state->currentslot = 0;
+    } else if (ctx->origin == DMR_BURST_ORIGIN_DIRECT_TS2) {
+        ctx->state->currentslot = 1;
+    }
+}
 
+/* The slot lights the burst's line prints, with its sync; for a burst on the loop's slot after its slot type, whose colour
+   code may give it back to its own TACT's (dmr_data_leave_loop_slot_of_another_system()). */
+static void
+dmr_data_print_slot(const dmr_data_sync_ctx* ctx, int after_slot_type) {
+    if (ctx->by_loop != after_slot_type) {
+        return;
+    }
     if (strcmp(ctx->sync, DMR_BS_DATA_SYNC) == 0) {
         if (ctx->state->currentslot == 0) {
             DSD_SNPRINTF(ctx->state->slot1light, sizeof(ctx->state->slot1light), "[slot1]");
@@ -266,11 +295,9 @@ dmr_data_collect_sync(dmr_data_sync_ctx* ctx) {
             DSD_SNPRINTF(ctx->state->slot2light, sizeof(ctx->state->slot2light), "[slot2]");
         }
     } else if (strcmp(ctx->sync, DMR_DIRECT_MODE_TS1_DATA_SYNC) == 0) {
-        ctx->state->currentslot = 0;
         DSD_SNPRINTF(ctx->state->slot1light, sizeof(ctx->state->slot1light), "[sLoT1]");
         DSD_SNPRINTF(ctx->state->slot2light, sizeof(ctx->state->slot2light), "[DMODE]");
     } else if (strcmp(ctx->sync, DMR_DIRECT_MODE_TS2_DATA_SYNC) == 0) {
-        ctx->state->currentslot = 1;
         DSD_SNPRINTF(ctx->state->slot1light, sizeof(ctx->state->slot1light), "[DMODE]");
         DSD_SNPRINTF(ctx->state->slot2light, sizeof(ctx->state->slot2light), "[sLoT2]");
     }
@@ -290,6 +317,20 @@ dmr_data_note_confidence(const dmr_data_sync_ctx* ctx) {
         return dmr_confidence_note_control_burst(ctx->opts, ctx->state, color_code);
     }
     return dmr_confidence_note_data_burst(ctx->opts, ctx->state, color_code);
+}
+
+/* The burst loop's slot holds for the system it was counted on. A burst of another colour code than the locked one is
+   another system's, in whatever slot phase that one has: its own TACT names its slot. Before the gate notes it: the one
+   that moves the lock is search evidence for its slot, and is dispatched. */
+static void
+dmr_data_leave_loop_slot_of_another_system(dmr_data_sync_ctx* ctx) {
+    dsd_state* state = ctx->state;
+    if (ctx->loop_slot < 0 || state->dmr_confidence_locked == 0U
+        || state->dmr_confidence_color_code == (uint8_t)state->color_code || state->currentslot == ctx->tact_slot) {
+        return;
+    }
+    state->currentslot = ctx->tact_slot;
+    dmr_note_burst_lane(ctx->opts, state);
 }
 
 static int
@@ -324,7 +365,9 @@ dmr_data_collect_slot_type_suffix(dmr_data_sync_ctx* ctx) {
         (uint8_t)((ctx->SlotType[4] << 3) + (ctx->SlotType[5] << 2) + (ctx->SlotType[6] << 1) + ctx->SlotType[7]);
 
     if (ctx->state->dmr_ms_mode == 0) {
+        dmr_data_leave_loop_slot_of_another_system(ctx);
         dmr_confidence_result confidence = dmr_data_note_confidence(ctx);
+        ctx->confidence_locked = confidence == DMR_CONFIDENCE_LOCKED;
         if (confidence == DMR_CONFIDENCE_REJECT) {
             ctx->confidence_reject = 1;
         } else if (confidence != DMR_CONFIDENCE_LOCKED && ctx->burst != 9U) {
@@ -556,8 +599,23 @@ dmr_data_note_cach(const dsd_opts* opts, dsd_state* state, int repeater_burst, i
     }
 }
 
-void
-dmr_data_sync(dsd_opts* opts, dsd_state* state) {
+/* A repeater's burst the hunt read whole, for the run of bursts the next voice burst takes its slot from
+   (dmr_slot_run.h): only one the colour-code gate took, on one stream timeline, goes on it; any other breaks the run
+   (dmr_data_sync_run()). Before the burst's dispatch, which may move the receiver: the run then stays with the reception it
+   was heard on. */
+static void
+dmr_data_note_slot_run(dmr_data_sync_ctx* ctx, const dmr_slot_run_place* at) {
+    dsd_state* state = ctx->state;
+    if (state->dmr_stereo != 0 || ctx->confidence_locked == 0 || ctx->origin != DMR_BURST_ORIGIN_BS
+        || state->symbol_clock_epoch != at->epoch) {
+        return;
+    }
+    dmr_slot_run_note(state, at, ctx->tact_slot, (uint8_t)state->color_code);
+    ctx->on_slot_run = 1;
+}
+
+static void
+dmr_data_sync_run(dsd_opts* opts, dsd_state* state, int loop_slot) {
     const int repeater_burst = dmr_data_note_unread(opts, state);
     /* A read-back not all the stream's (dsd_state_sync_readback_invalid(): a cold start or an acquisition reset left no
        soft history to re-read what noCarrier() cleared) holds the burst's CACH, then the first half of its payload and
@@ -568,10 +626,12 @@ dmr_data_sync(dsd_opts* opts, dsd_state* state) {
             skipDibit(opts, state, 12 + 49 + 5);
         }
         DSD_FPRINTF(stderr, "\n");
+        dmr_slot_run_clear(state);
         return;
     }
+    const dmr_slot_run_place at = dmr_slot_run_here(opts, state);
     dmr_data_sync_ctx ctx;
-    dmr_data_sync_init_ctx(&ctx, opts, state);
+    dmr_data_sync_init_ctx(&ctx, opts, state, loop_slot);
     char debug_line[192];
     debug_line[0] = '\0';
     /* The receive slot (issue #637). A standalone data burst is decoded as a two-slot burst, by its CACH's own slot, so
@@ -593,7 +653,10 @@ dmr_data_sync(dsd_opts* opts, dsd_state* state) {
         dmr_data_collect_first_half(&ctx);
         dmr_data_collect_slot_type_prefix(&ctx);
         dmr_data_collect_sync(&ctx);
-        if (dmr_data_collect_slot_type_suffix(&ctx)) {
+        dmr_data_print_slot(&ctx, 0);
+        const int slot_type_read = dmr_data_collect_slot_type_suffix(&ctx);
+        dmr_data_print_slot(&ctx, 1);
+        if (slot_type_read) {
             dmr_data_collect_second_half(&ctx);
             if (dmr_data_carrier_left(&ctx)) {
                 /* The carrier boundary moved while the burst's live half was read (issue #575): the CACH read before
@@ -603,6 +666,7 @@ dmr_data_sync(dsd_opts* opts, dsd_state* state) {
                    is a burst FEC error. */
                 dmr_reset_blocks(opts, state);
             } else {
+                dmr_data_note_slot_run(&ctx, &at);
                 if (opts->dmr_debug_burst != 0) {
                     (void)dmr_debug_format_burst(debug_line, sizeof(debug_line), state, state->currentslot, ctx.burst);
                 }
@@ -614,6 +678,9 @@ dmr_data_sync(dsd_opts* opts, dsd_state* state) {
         }
     }
 
+    if (ctx.on_slot_run == 0 && state->dmr_stereo == 0) {
+        dmr_slot_run_clear(state);
+    }
     dmr_data_finalize(opts, state, ctx.SlotTypeOk, ctx.cach_okay);
     dmr_data_note_polarity_evidence(opts, state, &ctx);
     if (standalone) {
@@ -622,4 +689,14 @@ dmr_data_sync(dsd_opts* opts, dsd_state* state) {
     if (debug_line[0] != '\0') {
         DSD_FPRINTF(stderr, "%s\n", debug_line);
     }
+}
+
+void
+dmr_data_sync(dsd_opts* opts, dsd_state* state) {
+    dmr_data_sync_run(opts, state, -1);
+}
+
+void
+dmr_data_sync_loop_slot(dsd_opts* opts, dsd_state* state, uint8_t slot) {
+    dmr_data_sync_run(opts, state, slot & 1U);
 }

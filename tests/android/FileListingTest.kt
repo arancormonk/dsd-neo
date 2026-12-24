@@ -108,7 +108,7 @@ private class GatedFs : BrowserFs {
 private class Harness(
     val fs: BrowserFs = NioFs(),
     maxWorkers: Int = 3,
-    watchdogMs: Long = 15_000,
+    watchdogMs: Long = WAIT_MS,
     snapshotIdleMs: Long = 120_000,
 ) {
     var now = 0L

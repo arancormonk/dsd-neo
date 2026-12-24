@@ -3863,6 +3863,8 @@ no_carrier_reset_dmr_misc_state(dsd_state* state) {
     /* An MBC is consecutive bursts on one carrier: a sync loss ends the one being assembled, as dmr_reset_blocks()
        does. */
     DSD_MEMSET(state->dmr_mbc_armed, 0, sizeof(state->dmr_mbc_armed));
+    /* Nor does a run of bursts go on across it (src/protocol/dmr/dmr_slot_run.h). */
+    state->dmr_slot_run_len = 0U;
     DSD_MEMSET(state->cap_plus_csbk_bits, 0, sizeof(state->cap_plus_csbk_bits));
     DSD_MEMSET(state->cap_plus_block_num, 0, sizeof(state->cap_plus_block_num));
     DSD_MEMSET(state->cap_plus_csbk_crc_invalid, 0, sizeof(state->cap_plus_csbk_crc_invalid));

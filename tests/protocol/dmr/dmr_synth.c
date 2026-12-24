@@ -68,6 +68,13 @@
  *                      cc    a valid EMB carrying colour code cc^1
  *                      flip  a 2-bit error in the CACH TACT that Hamming(7,4) miscorrects to the other slot (AT
  *                            kept, LCSS may change); the burst itself is intact
+ *   --flip-tact S:WHICH
+ *                      the same TACT error on a data burst of slot S (repeatable): vlc, pi or term for its first voice
+ *                      LC header, its first PI header or its terminator, or N for its Nth burst from the start of the
+ *                      signal (0 the first), whatever that is
+ *   --s2-delay N       slot 2's call starts N of its bursts after slot 1's (default 0), so the slots' superframes are
+ *                      staggered, its headers fall in slot 1's voice and slot 1's terminator in slot 2's; both calls
+ *                      keep the same number of superframes
  *   --lose-first N     replace the whole of every voice slot's first N superframes with random dibits (a fade
  *                      right after the headers)
  *   --lead SEC         idle bursts on both slots before the calls (default 0.6)
@@ -366,6 +373,12 @@ typedef struct {
     int slot, sf_first, sf_last, mode;
 } le_fault_t;
 
+/* --flip-tact: the slot's first burst of schedule type @p type, or its burst number @p index when that is not below 0. */
+typedef struct {
+    int slot, type, index;
+    int sent; /* its burst went out */
+} tact_flip_t;
+
 #define MAX_CC_CHANGES 8
 
 typedef struct {
@@ -397,6 +410,9 @@ typedef struct {
     int ota;
     uint8_t ota_key[16];
     int lose_first;
+    int s2_delay;
+    tact_flip_t tact_flips[MAX_FAULTS];
+    int ntact_flips;
     uint64_t seed;
     fault_t faults[MAX_FAULTS];
     int nfaults;
@@ -1225,6 +1241,26 @@ find_fault(int slot, int sf, int vc) {
     return -1;
 }
 
+/* Whether --flip-tact names burst @p index of @p slot's schedule @p sched. */
+static int
+tact_flipped(int slot, const burst_desc* sched, int index) {
+    int hit = 0;
+    for (int i = 0; i < cfg.ntact_flips; i++) {
+        tact_flip_t* f = &cfg.tact_flips[i];
+        if (f->slot != slot) {
+            continue;
+        }
+        if (f->index >= 0) {
+            f->sent |= f->index == index;
+            hit |= f->index == index;
+        } else if (sched[index].type == f->type && (index == 0 || sched[index - 1].type != f->type)) {
+            f->sent = 1;
+            hit = 1;
+        }
+    }
+    return hit;
+}
+
 static burst_desc*
 build_schedule(int slot, int per_slot, int lead_b, int nsf) {
     burst_desc* sched = calloc((size_t)per_slot, sizeof(burst_desc));
@@ -1232,7 +1268,7 @@ build_schedule(int slot, int per_slot, int lead_b, int nsf) {
         die("out of memory");
     }
     int k = 0;
-    for (int i = 0; i < lead_b && k < per_slot; i++) {
+    for (int i = 0; i < lead_b + (slot == 1 ? cfg.s2_delay : 0) && k < per_slot; i++) {
         sched[k++].type = B_IDLE;
     }
     if (cfg.voice[slot]) {
@@ -1532,6 +1568,35 @@ parse_fault(const char* arg) {
 }
 
 static void
+parse_tact_flip(const char* arg) {
+    if (cfg.ntact_flips >= MAX_FAULTS) {
+        die("too many --flip-tact");
+    }
+    char buf[64];
+    char* fld[2];
+    const char* colon = strchr(arg, ':');
+    if (strlen(arg) >= sizeof buf || colon == NULL || strchr(colon + 1, ':') != NULL) {
+        usage(); /* S:WHICH whole, not the S:SF:VC of --corrupt read in part */
+    }
+    DSD_SNPRINTF(buf, sizeof buf, "%s", arg);
+    if (split_fields(buf, fld, 2) != 2) {
+        usage();
+    }
+    tact_flip_t* f = &cfg.tact_flips[cfg.ntact_flips++];
+    f->slot = parse_int_arg(fld[0], 1, 2) - 1;
+    f->index = -1;
+    if (strcmp(fld[1], "vlc") == 0) {
+        f->type = B_VLC;
+    } else if (strcmp(fld[1], "pi") == 0) {
+        f->type = B_PI;
+    } else if (strcmp(fld[1], "term") == 0) {
+        f->type = B_TLC;
+    } else {
+        f->index = parse_int_arg(fld[1], 0, 100000);
+    }
+}
+
+static void
 parse_cc_change(const char* arg) {
     if (cfg.ncc_changes >= MAX_CC_CHANGES) {
         die("too many --cc-change");
@@ -1709,6 +1774,10 @@ parse_args(int argc, char** argv, int* have_key) {
             parse_le_fault(next_arg(argc, argv, &i));
         } else if (strcmp(a, "--corrupt") == 0) {
             parse_fault(next_arg(argc, argv, &i));
+        } else if (strcmp(a, "--flip-tact") == 0) {
+            parse_tact_flip(next_arg(argc, argv, &i));
+        } else if (strcmp(a, "--s2-delay") == 0) {
+            cfg.s2_delay = parse_int_arg(next_arg(argc, argv, &i), 0, 1000);
         } else if (strcmp(a, "--lose-first") == 0) {
             cfg.lose_first = parse_int_arg(next_arg(argc, argv, &i), 0, 100000);
         } else if (strcmp(a, "--lead") == 0) {
@@ -1817,6 +1886,12 @@ main(int argc, char** argv) {
     if (cfg.ms && cfg.slc_on) {
         die("--ms sends no CACH; drop --slc");
     }
+    if (cfg.ms && (cfg.ntact_flips > 0 || cfg.s2_delay > 0)) {
+        die("--ms sends no CACH and no slot 2; drop --flip-tact and --s2-delay");
+    }
+    if (cfg.s2_delay > 0 && !cfg.voice[1]) {
+        die("--s2-delay needs --s2 voice");
+    }
     if (cfg.ota) {
         ota_selftest();
     }
@@ -1866,7 +1941,9 @@ main(int argc, char** argv) {
     const int lead_b = (int)(cfg.lead / 0.060);
     const int tail_b = (int)(cfg.tail / 0.060);
     const int hdr_b = cfg.no_hdr ? 0 : cfg.hdr_repeat * (alg_has_pi(cfg.alg) ? 2 : 1);
-    const int nsf = (per_slot - lead_b - tail_b - hdr_b - (cfg.term ? 1 : 0)) / 6;
+    /* A delayed call ends with slot 2's last burst sent, one fewer than its schedule holds. */
+    const int room = cfg.s2_delay > 0 ? periods / 2 : per_slot;
+    const int nsf = (room - lead_b - cfg.s2_delay - tail_b - hdr_b - (cfg.term ? 1 : 0)) / 6;
     if (nsf < 1) {
         die("duration too short");
     }
@@ -1922,8 +1999,10 @@ main(int argc, char** argv) {
     for (int p = 0; p < periods; p++) {
         const int slot = p & 1;
         burst_desc bd = {B_IDLE, 0, 0};
+        int flip = 0;
         if (idx[slot] < per_slot) {
             bd = sched[slot][idx[slot]];
+            flip = tact_flipped(slot, sched[slot], idx[slot]);
         }
         idx[slot]++;
         if (bd.type == B_VOICE) {
@@ -1961,6 +2040,9 @@ main(int argc, char** argv) {
                 build_data_burst(slot, g_cc, 9, d96, 0, out);
                 break;
         }
+        if (flip) {
+            put_flipped_cach(slot, out);
+        }
         if (cfg.ms) {
             /* No CACH, and an MS keys up only for its own bursts: slot 2 and the idle periods carry nothing. */
             const int keep_from = (slot == 0 && bd.type != B_IDLE) ? 12 : SYMBOLS_PER_SLOT;
@@ -1969,6 +2051,11 @@ main(int argc, char** argv) {
             }
         }
         kpos += SYMBOLS_PER_SLOT;
+    }
+    for (int i = 0; i < cfg.ntact_flips; i++) {
+        if (!cfg.tact_flips[i].sent) {
+            die("--flip-tact names a burst the signal does not reach");
+        }
     }
     for (; kpos < nsym; kpos++) {
         sym[kpos] = cfg.ms ? DIBIT_SILENT : rand_dibit();

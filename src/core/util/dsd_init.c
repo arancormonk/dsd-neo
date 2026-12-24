@@ -985,9 +985,11 @@ init_state_nxdn_defaults(dsd_state* state) {
     state->nxdn_iv_on_air = 0U;
 }
 
-/* DMR voice crypto continuity and polarity evidence (issue #729): nothing known, every frame unpositioned. */
+/* DMR voice crypto continuity and polarity evidence (issue #729): nothing known, every frame unpositioned, and no run of
+   bursts to place the next one by. */
 static void
 init_state_dmr_voice_crypto_continuity(dsd_state* state) {
+    state->dmr_slot_run_len = 0U;
     for (int slot = 0; slot < 2; slot++) {
         state->dmr_vc_ref_state[slot] = 0U;
         state->dmr_vc_ref_clock[slot] = 0U;

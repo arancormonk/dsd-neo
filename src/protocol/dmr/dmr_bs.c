@@ -44,6 +44,7 @@
 #include "dmr_cach_assembly.h"
 #include "dmr_confidence.h"
 #include "dmr_mono_slot.h"
+#include "dmr_slot_run.h"
 #include "dmr_vcrypt.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -86,6 +87,17 @@ typedef struct {
     int8_t prev_slot;
     uint8_t tact_disagree;
     uint8_t tact_agree;
+    /* A TACT received whole named the other slot than the confirmed alternation: the input may have lost a burst unseen, and
+       the loop's slot goes over no data burst's TACT any more. */
+    uint8_t clean_tact_disagreed;
+    /* Voice bursts of one colour code, none rejected by the gate, whose TACT agreed with the alternation once it was
+       confirmed, and that colour code: a rejected burst may be another system's, in another slot phase. */
+    uint8_t order_agree;
+    uint8_t order_color_code;
+    /* What the loop began under (dsd_state::rx_tune_seq, symbol_clock_epoch): the alternation confirmed on it says nothing of
+       a burst received under another. */
+    uint32_t tune;
+    uint32_t epoch;
     char timestr[9];
 } dmr_bs_ctx;
 
@@ -115,6 +127,8 @@ typedef struct {
 static void DSD_ATTR_USED
 init_dmr_bs_ctx(const dsd_state* state, dmr_bs_ctx* ctx, int bootstrap_slot_known) {
     DSD_MEMSET(ctx, 0, sizeof(*ctx));
+    ctx->tune = state->rx_tune_seq;
+    ctx->epoch = state->symbol_clock_epoch;
     ctx->cc = 25;
     ctx->power = 9;
     ctx->vc1 = 7;
@@ -275,12 +289,19 @@ extract_dmr_bs_sync_from_payload(const dsd_state* state, int payload_offset, cha
     sync[24] = 0;
 }
 
+/* Once two TACTs confirmed the alternation. */
+static int
+dmr_bs_slot_is_confirmed(const dmr_bs_ctx* ctx) {
+    return ctx->tact_agree >= 2U;
+}
+
 /* A base station's bursts alternate slots, and the loop reads every one of them in turn. The TACT's slot bit is only
    Hamming(7,4)-protected, a perfect code that decodes two bit errors into a wrong codeword without a word, which would
    hand the burst to the other slot and leave this slot's VC count a burst behind -- its VC6 then never runs, nor the MI
    step and late entry with it. Alternation decides, from the burst the bootstrap read. Until two TACTs agree with it,
-   two in a row against it say the start was wrong (the bootstrap's own TACT miscorrected) and move it, so a wrong
-   start costs one burst; once confirmed, TACTs no longer move it, and miscorrections cost nothing. */
+   two in a row against it say the start was wrong (the bootstrap's own TACT miscorrected) and move it: the slot
+   alone, not the superframe burst A began on the wrong one, so dmrBSBootstrap() avoids a wrong start where it can. Once
+   confirmed, TACTs no longer move it, and miscorrections cost nothing. */
 static uint8_t
 dmr_bs_next_slot(dmr_bs_ctx* ctx) {
     const uint8_t tact_slot = ctx->tact_bits[1] != 0U ? 1U : 0U;
@@ -295,7 +316,7 @@ dmr_bs_next_slot(dmr_bs_ctx* ctx) {
         }
         return expected;
     }
-    if (ctx->tact_agree >= 2U || ++ctx->tact_disagree < 2U) {
+    if (dmr_bs_slot_is_confirmed(ctx) || ++ctx->tact_disagree < 2U) {
         return expected;
     }
     ctx->tact_disagree = 0;
@@ -324,6 +345,10 @@ collect_dmr_bs_cach_and_tact(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) 
     }
 
     ctx->internalslot = dmr_bs_next_slot(ctx);
+    if (dmr_bs_slot_is_confirmed(ctx) && ctx->tact_bits[1] != ctx->internalslot
+        && !dmr_tact_was_corrected(ctx->tact_bits, ctx->cachdata)) {
+        ctx->clean_tact_disagreed = 1U;
+    }
     ctx->prev_slot = (int8_t)ctx->internalslot;
     state->currentslot = ctx->internalslot;
     dmr_note_burst_lane(opts, state);
@@ -398,6 +423,17 @@ increment_dmr_bs_slot_vc(dmr_bs_ctx* ctx) {
     }
 }
 
+/* Whether the loop knows a data burst's slot better than a TACT that needed a correction: two voice bursts of the system
+   the colour-code gate is locked on agreed with the confirmed alternation, no TACT received whole contradicted it, and the
+   receiver neither moved nor had its timeline broken (a replay starting over) since the loop began, the burst's own first
+   half included. */
+static int
+dmr_bs_loop_slot_holds(const dsd_state* state, const dmr_bs_ctx* ctx) {
+    return ctx->order_agree >= 2U && state->dmr_confidence_locked != 0U
+           && state->dmr_confidence_color_code == ctx->order_color_code && ctx->clean_tact_disagreed == 0U
+           && ctx->tune == state->rx_tune_seq && ctx->epoch == state->symbol_clock_epoch;
+}
+
 static dmr_bs_action
 handle_dmr_bs_data_sync(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     if (strcmp(ctx->sync, DMR_BS_DATA_SYNC) != 0) {
@@ -416,7 +452,11 @@ handle_dmr_bs_data_sync(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
         dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_SLOT2, DSD_SYNC_DMR_BS_DATA_POS);
     }
 
-    dmr_data_sync(opts, state);
+    if (dmr_bs_loop_slot_holds(state, ctx)) {
+        dmr_data_sync_loop_slot(opts, state, ctx->internalslot);
+    } else {
+        dmr_data_sync(opts, state);
+    }
     ctx->skipcount++;
     return DMR_BS_ACTION_SKIP;
 }
@@ -541,6 +581,22 @@ skip_dmr_bs_closed_gate_burst(const dsd_opts* opts, dsd_state* state, dmr_bs_ctx
     return DMR_BS_ACTION_SKIP;
 }
 
+/* A voice burst whose EMB the colour-code gate did not reject, for dmr_bs_loop_slot_holds(). Another colour code is another
+   system, whose bursts are counted from the first. */
+static void
+dmr_bs_note_order_evidence(dmr_bs_ctx* ctx) {
+    if (!dmr_bs_slot_is_confirmed(ctx)) {
+        return;
+    }
+    if (ctx->order_color_code != ctx->cc) {
+        ctx->order_color_code = ctx->cc;
+        ctx->order_agree = 0;
+    }
+    if (ctx->tact_bits[1] == ctx->internalslot && ctx->order_agree < 2U) {
+        ctx->order_agree++;
+    }
+}
+
 static dmr_bs_action
 check_dmr_bs_emb_and_confidence(const dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     /* Burst A carries the voice sync where bursts B to F carry their EMB (TS 102 361-1 clause 5.1.2.1): it has no EMB
@@ -579,6 +635,7 @@ check_dmr_bs_emb_and_confidence(const dsd_opts* opts, dsd_state* state, dmr_bs_c
         } else {
             /* Only an EMB the colour-code check accepted ends a miss streak. */
             state->dmr_emb_err[ctx->internalslot] = 0;
+            dmr_bs_note_order_evidence(ctx);
         }
         voice_gate_open = dmr_confidence_voice_slot_open(state, ctx->internalslot);
     }
@@ -911,7 +968,7 @@ seed_dmr_bs_bootstrap_payload(const dsd_opts* opts, dsd_state* state, dmr_bs_boo
 }
 
 static int
-decode_dmr_bs_bootstrap_cach_and_tact(dsd_state* state, dmr_bs_bootstrap_ctx* ctx) {
+decode_dmr_bs_bootstrap_cach_and_tact(const dsd_opts* opts, dsd_state* state, dmr_bs_bootstrap_ctx* ctx) {
     for (int i = 0; i < 12; i++) {
         int dibit = state->dmr_stereo_payload[i];
         ctx->cachdata[dmr_cach_interleave[((size_t)i * 2)]] = (1 & (dibit >> 1));
@@ -932,6 +989,13 @@ decode_dmr_bs_bootstrap_cach_and_tact(dsd_state* state, dmr_bs_bootstrap_ctx* ct
     }
 
     ctx->internalslot = ctx->tact_bits[1];
+    /* A TACT that needed a correction may be a miscorrected one, and a wrong start can cost the call its first superframe
+       and, under a cipher keyed by a PI header alone, the rest of it: the unbroken run of bursts just before this one says whose
+       it is. A codeword received whole is believed. */
+    if (dmr_tact_was_corrected(ctx->tact_bits, ctx->cachdata)) {
+        const dmr_slot_run_place at = dmr_slot_run_here(opts, state);
+        ctx->internalslot = dmr_slot_run_next(state, &at, ctx->internalslot);
+    }
     state->currentslot = ctx->internalslot;
     /* A voice burst on the slot ends any MBC being assembled there (dsd_state::dmr_mbc_armed). */
     state->dmr_mbc_armed[ctx->internalslot & 1U] = 0;
@@ -1171,7 +1235,7 @@ dmrBSBootstrap(dsd_opts* opts, dsd_state* state) {
 
     seed_dmr_bs_bootstrap_payload(opts, state, &ctx);
 
-    if (!decode_dmr_bs_bootstrap_cach_and_tact(state, &ctx)) {
+    if (!decode_dmr_bs_bootstrap_cach_and_tact(opts, state, &ctx)) {
         goto END;
     }
 
