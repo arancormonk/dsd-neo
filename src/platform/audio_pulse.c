@@ -607,20 +607,23 @@ pulse_enum_connect(pa_mainloop** ml_out, pa_context** ctx_out) {
     return 0;
 }
 
+/* The listing's time is up: its mainloop (@p userdata) quits, which pulse_enum_step() reads, so the timer holds no
+   pointer into the listing. */
 static void
 pulse_enum_deadline_cb(pa_mainloop_api* api, pa_time_event* event, const struct timeval* tv, void* userdata) {
     (void)api;
     (void)event;
     (void)tv;
-    *(int*)userdata = 1;
+    pa_mainloop_quit((pa_mainloop*)userdata, 1);
 }
 
 /* Run the mainloop, which runs every callback, once: it blocks until something happened. -1 with the reason set when
    the listing cannot go on: its time is up, or the connection or the mainloop failed. The context's state is read
    after each pass, so no state callback holds a pointer into the listing. */
 static int
-pulse_enum_step(pa_mainloop* ml, const pa_context* ctx, const int* timed_out) {
-    if (pa_mainloop_iterate(ml, 1, NULL) < 0) {
+pulse_enum_step(pa_mainloop* ml, const pa_context* ctx) {
+    int time_is_up = 0;
+    if (pa_mainloop_iterate(ml, 1, &time_is_up) < 0 && !time_is_up) {
         set_error("PulseAudio mainloop failed");
         return -1;
     }
@@ -628,7 +631,7 @@ pulse_enum_step(pa_mainloop* ml, const pa_context* ctx, const int* timed_out) {
         set_error("PulseAudio connection failed");
         return -1;
     }
-    if (*timed_out) {
+    if (time_is_up) {
         set_error_pa(PA_ERR_TIMEOUT);
         return -1;
     }
@@ -638,15 +641,14 @@ pulse_enum_step(pa_mainloop* ml, const pa_context* ctx, const int* timed_out) {
 /* Wait for the list @p op brings into @p list, and release it (cancelled if it has not come, so its callback never runs
    later). 0 or -1 with the reason set. */
 static int
-pulse_enum_finish(pa_mainloop* ml, const pa_context* ctx, pa_operation* op, const enum_context* list,
-                  const int* timed_out) {
+pulse_enum_finish(pa_mainloop* ml, const pa_context* ctx, pa_operation* op, const enum_context* list) {
     if (!op) {
         set_error_pa(pa_context_errno(ctx));
         return -1;
     }
     int rc = 0;
     while (rc == 0 && pa_operation_get_state(op) == PA_OPERATION_RUNNING) {
-        rc = pulse_enum_step(ml, ctx, timed_out);
+        rc = pulse_enum_step(ml, ctx);
     }
     if (rc != 0) {
         pa_operation_cancel(op);
@@ -661,25 +663,21 @@ pulse_enum_finish(pa_mainloop* ml, const pa_context* ctx, pa_operation* op, cons
 /* Connect, then list what was asked for, all within DSD_PULSE_ENUM_TIMEOUT_MS. 0 or -1 with the reason set. */
 static int
 pulse_enum_run(pa_mainloop* ml, pa_context* ctx, enum_context* out_ctx, enum_context* in_ctx) {
-    int timed_out = 0;
-    pa_time_event* deadline =
-        pa_context_rttime_new(ctx, pa_rtclock_now() + (pa_usec_t)DSD_PULSE_ENUM_TIMEOUT_MS * PA_USEC_PER_MSEC,
-                              pulse_enum_deadline_cb, &timed_out);
+    pa_time_event* deadline = pa_context_rttime_new(
+        ctx, pa_rtclock_now() + (pa_usec_t)DSD_PULSE_ENUM_TIMEOUT_MS * PA_USEC_PER_MSEC, pulse_enum_deadline_cb, ml);
     if (!deadline) {
         set_error("Failed to create PulseAudio timer");
         return -1;
     }
     int rc = 0;
     while (rc == 0 && pa_context_get_state(ctx) != PA_CONTEXT_READY) {
-        rc = pulse_enum_step(ml, ctx, &timed_out);
+        rc = pulse_enum_step(ml, ctx);
     }
     if (rc == 0 && out_ctx->devices) {
-        rc = pulse_enum_finish(ml, ctx, pa_context_get_sink_info_list(ctx, pa_sink_enum_cb, out_ctx), out_ctx,
-                               &timed_out);
+        rc = pulse_enum_finish(ml, ctx, pa_context_get_sink_info_list(ctx, pa_sink_enum_cb, out_ctx), out_ctx);
     }
     if (rc == 0 && in_ctx->devices) {
-        rc = pulse_enum_finish(ml, ctx, pa_context_get_source_info_list(ctx, pa_source_enum_cb, in_ctx), in_ctx,
-                               &timed_out);
+        rc = pulse_enum_finish(ml, ctx, pa_context_get_source_info_list(ctx, pa_source_enum_cb, in_ctx), in_ctx);
     }
     const pa_mainloop_api* api = pa_mainloop_get_api(ml);
     api->time_free(deadline);
