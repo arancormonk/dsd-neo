@@ -10625,14 +10625,8 @@ stream_open_fill_replay_eof_state(struct rtl_replay_eof_state* eof_state) {
 
 static int
 stream_open_open_device_rtltcp(const dsd_opts* opts) {
-    int autotune = opts->rtltcp_autotune;
-    if (!autotune) {
-        const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-        if (cfg && cfg->tcp_autotune_enable) {
-            autotune = 1;
-        }
-    }
-    rtl_device_handle = rtl_device_create_tcp(opts->rtltcp_hostname, opts->rtltcp_portno, &input_ring, autotune);
+    rtl_device_handle =
+        rtl_device_create_tcp(opts->rtltcp_hostname, opts->rtltcp_portno, &input_ring, opts->rtltcp_autotune);
     if (!rtl_device_handle) {
         LOG_ERROR("Failed to connect rtl_tcp at %s:%d.\n", opts->rtltcp_hostname, opts->rtltcp_portno);
         return -1;
