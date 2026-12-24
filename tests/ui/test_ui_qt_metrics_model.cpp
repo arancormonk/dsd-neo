@@ -3944,8 +3944,9 @@ test_block_label_edacs_all_call() {
     }
 }
 
-/* A played ProVoice call whose file names no target is labelled as the gates judge it: as one to a talkgroup no row
- * lists, not to group 0. A live call with no target yet is labelled by its radio alone. */
+/* A played ProVoice or YSF call whose file names no target is labelled as the gates judge it: as one to a talkgroup no
+ * row lists, not to group 0. A YSF call is of no kind but voice. A live call with no target yet is labelled by its radio
+ * alone, and a live YSF call not at all. */
 void
 test_block_label_played_call_with_no_target() {
     struct Case {
@@ -3954,12 +3955,22 @@ test_block_label_played_call_with_no_target() {
         int allow_list;
         uint8_t replay;
         const char* label;
+        int protocol;
+        dsd_call_kind kind;
     };
 
     const Case cases[] = {
-        {"a blocking row for 0 is not a played call's", "B", 0, DSD_CALL_REPLAY_PLAYED, ""},
-        {"an allow list that lists 0 refuses it", "A", 1, DSD_CALL_REPLAY_PLAYED, "allow list"},
-        {"a live call with no target is not labelled", "B", 1, 0U, ""},
+        {"a blocking row for 0 is not a played call's", "B", 0, DSD_CALL_REPLAY_PLAYED, "", DSD_SYNC_PROVOICE_POS,
+         DSD_CALL_KIND_GROUP_VOICE},
+        {"an allow list that lists 0 refuses it", "A", 1, DSD_CALL_REPLAY_PLAYED, "allow list", DSD_SYNC_PROVOICE_POS,
+         DSD_CALL_KIND_GROUP_VOICE},
+        {"a live call with no target is not labelled", "B", 1, 0U, "", DSD_SYNC_PROVOICE_POS,
+         DSD_CALL_KIND_GROUP_VOICE},
+        {"a blocking row for 0 is not a played YSF call's", "B", 0, DSD_CALL_REPLAY_PLAYED, "", DSD_SYNC_YSF_POS,
+         DSD_CALL_KIND_VOICE},
+        {"an allow list that lists 0 refuses a played YSF call", "A", 1, DSD_CALL_REPLAY_PLAYED, "allow list",
+         DSD_SYNC_YSF_POS, DSD_CALL_KIND_VOICE},
+        {"a live YSF call is not labelled", "A", 1, 0U, "", DSD_SYNC_YSF_POS, DSD_CALL_KIND_VOICE},
     };
     for (const Case& c : cases) {
         const auto state_storage = std::make_unique<dsd_state>();
@@ -3970,8 +3981,8 @@ test_block_label_played_call_with_no_target() {
         opts.trunk_use_allow_list = c.allow_list;
         expect("row 0 installed", dsd_tg_policy_set_mode(&state, 0U, 0U, c.row) == 0);
         dsd_call_observation observation = {};
-        observation.protocol = DSD_SYNC_PROVOICE_POS;
-        observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+        observation.protocol = c.protocol;
+        observation.kind = c.kind;
         observation.ota_source_id = 1234U;
         observation.service_options = EDACS_IS_VOICE | EDACS_IS_DIGITAL;
         observation.has_service_metadata = 1U;

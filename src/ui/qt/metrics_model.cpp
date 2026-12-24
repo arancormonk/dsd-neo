@@ -939,13 +939,15 @@ struct DecryptionView {
 
     QString
     block() const {
-        if (call.kind != DSD_CALL_KIND_GROUP_VOICE && call.kind != DSD_CALL_KIND_PRIVATE_VOICE) {
+        // A played recording's missing target is no longer to be decoded, so its call is judged as the gates judge it,
+        // a YSF one's too, which is of no kind but voice.
+        const bool target_left_out = dsd_call_snapshot_played_target_left_out(&call) != 0;
+        if (call.kind != DSD_CALL_KIND_GROUP_VOICE && call.kind != DSD_CALL_KIND_PRIVATE_VOICE && !target_left_out) {
             return QString();
         }
         uint32_t reasons = 0U;
-        // A played recording's missing target is no longer to be decoded, so its call is judged as the gates judge it.
-        if ((dsd_call_snapshot_target_is_known(&call) || dsd_call_snapshot_played_target_left_out(&call))
-            && effectiveTarget() <= UINT32_MAX && call.ota_source_id <= UINT32_MAX) {
+        if ((dsd_call_snapshot_target_is_known(&call) || target_left_out) && effectiveTarget() <= UINT32_MAX
+            && call.ota_source_id <= UINT32_MAX) {
             reasons = blockPolicy().block_reasons;
         } else if (sourceBlocked()) {
             // Its target is not known yet, but its radio is: the radio list's block applies once the radio is known.
