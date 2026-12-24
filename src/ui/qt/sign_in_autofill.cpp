@@ -324,6 +324,10 @@ SignInAutofill::onFill(int token, bool hasUsername, const QString& username, boo
     if (!applyUsername && !applyPassword) {
         return;
     }
+    Q_EMIT filling(token, applyUsername, applyPassword);
+    if (!isLive(token)) {
+        return;
+    }
     if (applyUsername) {
         m_prefs->setRrUsername(username);
         /* What that change set off may have ended the session. */

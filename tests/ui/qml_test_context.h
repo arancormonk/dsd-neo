@@ -4983,7 +4983,14 @@ class SignInAutofillRecorder : public QObject {
         Q_EMIT filled(token, hasUsername, hasPassword);
     }
 
+    /** @brief The relay's word before it applies one, which fill() announces after. */
+    Q_INVOKABLE void
+    announceFill(int token, bool hasUsername, bool hasPassword) {
+        Q_EMIT filling(token, hasUsername, hasPassword);
+    }
+
   Q_SIGNALS:
+    void filling(int token, bool hasUsername, bool hasPassword);
     void filled(int token, bool hasUsername, bool hasPassword);
 
   private:

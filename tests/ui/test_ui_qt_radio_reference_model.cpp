@@ -3151,6 +3151,30 @@ class CancelAtDelivery : public QObject {
     dsd_qt::RadioReferenceModel* m_model;
 };
 
+/* A place lookup refuses the saved password while a system loads: the requests still queued carry it too. */
+void
+test_a_refused_saved_password_stops_the_load(void) {
+    Harness h;
+    h.model.clearPassword();
+    expect("restored", h.model.restorePassword(kUsername, kPassword));
+    {
+        const std::lock_guard<std::mutex> lock(h.fake.gate);
+        h.fake.held = true;
+    }
+    h.model.loadSystem(6673);
+    h.model.noteRefusal(h.model.credentialRevision(), QStringLiteral("refused"));
+    expect("the load is over", !h.model.busy());
+    expect("with the reason kept", h.model.errorIsAuth());
+    {
+        const std::lock_guard<std::mutex> lock(h.fake.gate);
+        h.fake.held = false;
+    }
+    h.fake.gateChanged.notify_all();
+    const ReplyCounter counter(&h.model);
+    await_replies(counter, 1);
+    expect("at most the one already out was sent", h.fake.calls <= 1);
+}
+
 /* Cancelled between the refusal and its delivery: the saved password it refuses still must not go out again. */
 void
 test_a_cancelled_refusal_still_counts(void) {
@@ -3171,10 +3195,12 @@ test_a_cancelled_refusal_still_counts(void) {
 void
 test_an_answer_ends_an_older_refusal(void) {
     Harness h;
-    h.model.noteRefusal(h.model.credentialRevision(), QStringLiteral("refused"));
     h.model.loadStateSystems(20);
+    h.model.noteRefusal(h.model.credentialRevision(), QStringLiteral("refused"));
+    expect("a typed password leaves the search to go on", h.model.busy() && h.model.errorIsAuth());
     pump(h.model);
     expect_int("no longer rejected", h.model.accountState(), dsd_qt::RadioReferenceModel::AccountNone);
+    expect("nor said to be", !h.model.errorIsAuth());
 }
 
 /* The country list carries no sign-in, so a fault that calls itself AUTH there refuses none. */
@@ -3345,6 +3371,7 @@ main(int argc, char** argv) {
     test_credentials_gate();
     test_credentials_that_cannot_be_sent();
     test_a_password_stays_with_its_username();
+    test_a_refused_saved_password_stops_the_load();
     test_a_cancelled_refusal_still_counts();
     test_an_answer_ends_an_older_refusal();
     test_a_fault_without_a_sign_in_refuses_none();

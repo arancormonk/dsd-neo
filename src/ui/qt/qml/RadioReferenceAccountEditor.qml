@@ -43,21 +43,24 @@ Column {
     property bool checkCommitting: false
     // "Check account" found a field empty; cleared by the next check or edit.
     property string missingNotice: ""
-    // What the password field shows has been handed to the model. When the
-    // model then drops that password (another username, Forget password), the
-    // draft that repeats it goes as well; one typed since stays.
+    // What the password field shows has been handed to the model.
     property bool draftCommitted: false
+    // A draft belongs to the username it was typed beside, as the password the
+    // model holds does: another one takes it away. One typed before there was
+    // any username stays.
+    readonly property string storedUsername: prefs.rrUsername
+    property string draftUsername: ""
+    onStoredUsernameChanged: {
+        if (editor.draftUsername.length > 0)
+            editor.resetDraft();
+        editor.draftUsername = editor.storedUsername;
+    }
     // One the account check accepted needs no draft either: the placeholder
     // then says which password is held.
     readonly property bool accountAccepted: radioReference.accountState === editor.accountVerified || radioReference.accountState === editor.accountExpired
     onAccountAcceptedChanged: {
         if (editor.accountAccepted && editor.draftCommitted)
             editor.resetDraft();
-    }
-    readonly property bool passwordHeld: radioReference.hasPassword
-    onPasswordHeldChanged: {
-        if (!editor.passwordHeld && editor.draftCommitted)
-            passwordField.text = "";
     }
     spacing: 10
 
@@ -131,6 +134,7 @@ Column {
             editor.endSession();
     }
     Component.onCompleted: {
+        editor.draftUsername = prefs.rrUsername;
         if (editor.active)
             editor.startSession();
     }
@@ -287,6 +291,14 @@ Column {
 
     Connections {
         target: signInAutofill
+        function onFilling(token, hasUsername, hasPassword) {
+            if (token <= 0 || token !== editor.autofillToken || hasUsername)
+                return;
+            editor.fillApplying = true;
+            Navigation.commitComposing(false);
+            editor.commitUsername();
+            editor.fillApplying = false;
+        }
         function onFilled(token, hasUsername, hasPassword) {
             if (token > 0 && token === editor.autofillToken)
                 editor.applyFill(hasUsername, hasPassword);

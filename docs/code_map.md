@@ -26240,7 +26240,7 @@ Qt Quick frontend (`src/ui/qt`):
   property carries a credential. A QString that held a credential (the model's password and verified copies, a fill in
   `deliverSignInFill()` and on its way from Android) is overwritten before it is dropped by `scrub_qstring()`
   (`qstring_scrub.h`), best effort: a string still shared with another holder detaches, and only the fresh copy is
-  zeroed. A password belongs to the username it was entered beside (or restored for; one entered with none, to the first one
+  zeroed. A password (the form's draft too) belongs to the username it was entered beside (or restored for; one entered with none, to the first one
   stored after it): `rrUsernameChanged` drops it before `credentialsChanged()`, accepted or not, and `fillAuth()` and
   `credentialsReady()` refuse the pair when the stored name differs without a signal. An answered request clears an older
   Rejected. `AUTH` for a restored password drops it before the refusal is published
@@ -26278,8 +26278,9 @@ Qt Quick frontend (`src/ui/qt`):
   under that token, and never for a restored password: the relay records the live token as `checkingAccount` turns true, and a check submitted under an
   earlier session or none is not committed. A fill comes in through
   `DecoderHost::setSignInFillSink()`/`deliverSignInFill()`, a C++ callback whose strings are scrubbed after it returns:
-  for the live token the relay itself sets `AppPrefs::rrUsername` and calls `RadioReferenceModel::setPassword()` (an
-  empty value fills nothing), then emits the credential-free `filled(token, hasUsername, hasPassword)`, so a filled
+  for the live token the relay emits `filling()`, on which the form stores a username still being edited, then itself sets
+  `AppPrefs::rrUsername` and calls `RadioReferenceModel::setPassword()` (an empty value fills nothing), then emits the
+  credential-free `filled(token, hasUsername, hasPassword)`, so a filled
   password never reaches QML (`UI_QT_SIGN_IN_AUTOFILL`, its window at a 1.5 device pixel ratio). The sign-in form is
   `qml/RadioReferenceAccountEditor.qml`, used whole by the import screen's
   credentials card and by `qml/RadioReferenceAccountScreen.qml` (Settings → Account; the Settings row's subtitle names
@@ -26289,8 +26290,7 @@ Qt Quick frontend (`src/ui/qt`):
   draft and begins a new autofill session) and a result line that reads only `accountState`/`accountMessage` (with a fallback for an empty Failed message; the
   import screen sets `showsFailures: false`, since its notice line reports a failure). The password field is a draft:
   cleared and masked whenever `active` (the screen's visibility) changes, committed by `setPassword()` only when
-  non-empty, cleared once the account check accepts it, dropped with the password it repeats when the model drops that
-  (`draftCommitted`), its placeholder
+  non-empty, cleared once the account check accepts it and when a stored username changes, its placeholder
   "Entered for this session", or "Saved on this device" for the saved one, while empty with `hasPassword`, and none
   otherwise (the label is read once). A field's commit checks the account only while the credentials are ready and unchecked
   (`accountState` None), so an untouched field never re-asks; "Check account" (`finishesEditing: false`) moves the

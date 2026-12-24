@@ -100,6 +100,11 @@ class SignInAutofill : public QObject {
 
   Q_SIGNALS:
     /**
+     * @brief A fill for the live session @p token is about to be applied: the form stores a username still being edited,
+     *        so that a password filled alone is held for the name on screen.
+     */
+    void filling(int token, bool hasUsername, bool hasPassword);
+    /**
      * @brief A fill for the live session @p token was applied: the username to AppPrefs, the password to the model.
      *
      * Credential-free by design; the filled values never reach QML.

@@ -139,6 +139,7 @@ struct Fake {
     QSet<int> failStates;
     QSet<int> failSids;
     bool refuseSignIn = false;                      /* every request is answered with the AUTH fault */
+    qsizetype refuseAfter = -1;                     /* and once this many have been answered; negative for never */
     QList<QPair<QByteArray, QByteArray>> siteEdits; /* rewrites of getTrsSites payloads */
     /* A one-shot hold: the first request of this method waits for `proceed` (or its cancellation). */
     QString holdMethod;
@@ -199,7 +200,7 @@ suffix_for_sid(int sid) {
 /** @brief The payload for one request, or empty to fail it. */
 QByteArray
 payload_for(Fake* fake, const QString& method, int sid, int stid) {
-    if (fake->refuseSignIn) {
+    if (fake->refuseSignIn || (fake->refuseAfter >= 0 && fake->log.size() > fake->refuseAfter)) {
         return read_fixture(QStringLiteral("fault_auth.xml"));
     }
     if (method == QLatin1String("getStateInfo")) {
@@ -639,6 +640,29 @@ test_a_refused_sign_in_stops_the_update() {
     expect("refused: an edit clears that", h.service.updateFromRadioReference({first}));
     settle(h);
     expect("refused: and the update runs", h.fake.requests().size() > 1);
+}
+
+/* Refused between two name lookups: the list the first one named was updated, and is counted. */
+void
+test_a_refusal_keeps_what_was_updated() {
+    clear_store();
+    Harness h;
+    h.systems.add(site_row("First list", 0, 0, QString(), county_place(836, {19})));
+    h.systems.add(site_row("Second list", 0, 0, QString(), county_place(1, {17})));
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.refuseAfter = 1;
+    }
+    int updated = -1;
+    QObject::connect(&h.service, &RrPlaceService::updateFinished, &h.service,
+                     [&updated](int count, int) { updated = count; });
+    expect("kept: started", h.service.updateFromRadioReference(
+                                {h.systems.get(0).value("uid").toString(), h.systems.get(1).value("uid").toString()}));
+    settle(h);
+    expect_int("kept: two lookups", static_cast<int>(h.fake.requests().size()), 2);
+    expect_int("kept: the first counts", updated, 1);
+    expect_str("kept: and the summary says both", h.service.summaryText(),
+               QStringLiteral("Updated 1 system. RadioReference did not accept your sign-in."));
 }
 
 /* The account check refuses the sign-in while an update runs with it: the update stops there. */
@@ -1636,6 +1660,7 @@ main(int argc, char** argv) {
     test_failure_recorded_per_state();
     test_failed_name_save_is_retried();
     test_a_refused_sign_in_stops_the_update();
+    test_a_refusal_keeps_what_was_updated();
     test_a_refused_check_stops_a_running_update();
     test_unsendable_credentials();
     test_a_refused_lookup_drops_a_restored_password();

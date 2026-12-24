@@ -851,6 +851,27 @@ test_the_form() {
     run.accepts();
     run.check();
 
+    /* A manager's fill of the password alone, with a new username typed and not left yet: held for the new one. */
+    nameInput->forceActiveFocus();
+    username->setProperty("text", QString(kBob));
+    run.host.fill(form->property("autofillToken").toInt(), QString(), kNewer);
+    run.pump();
+    expect("the pair on screen is what was checked", run.prefs.rrUsername() == kBob
+                                                         && run.fake.last.contains(kBob.latin1())
+                                                         && run.fake.last.contains(kNewer.latin1()));
+    expect("and accepted", run.model.accountState() == RadioReferenceModel::AccountVerified);
+
+    /* And of the username alone, over a password typed for Bob and not left yet. */
+    run.host.submitted.clear();
+    input->forceActiveFocus();
+    password->setProperty("text", QStringLiteral("SENTINEL_for_bob"));
+    const int beforeRename = run.fake.requests;
+    run.host.fill(form->property("autofillToken").toInt(), kAlice, QString());
+    run.pump();
+    expect("Bob's draft is not sent or saved for Alice", run.fake.requests == beforeRename
+                                                             && run.host.submitted.isEmpty()
+                                                             && password->property("text").toString().isEmpty());
+
     /* Forget with a draft in the field. */
     input->forceActiveFocus();
     password->setProperty("text", QStringLiteral("SENTINEL_draft"));

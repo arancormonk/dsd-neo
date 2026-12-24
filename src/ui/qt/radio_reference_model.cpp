@@ -700,7 +700,8 @@ RadioReferenceModel::noteRefusal(quint64 revision, const QString& detail) {
     const bool checking = m_accountState == AccountChecking;
     /* Before the check is retired, which then leaves the verdict alone: nothing in between says "not checked". */
     setAccountState(AccountRejected);
-    if (checking && after == m_credRevision) {
+    if ((checking || (dropped && m_outstanding > 0)) && after == m_credRevision) {
+        /* Requests already queued carry the refused password, which the model itself no longer holds. */
         retireBatch(QString());
     }
     if (after == m_credRevision) {
@@ -1443,6 +1444,9 @@ RadioReferenceModel::applyAccountVerdict(const Reply& reply, bool current) {
         } else if (reply.errorKind == NoError && reply.kind != FetchCountries && m_accountState == AccountRejected) {
             /* Answered with the very sign-in refused before: that refusal no longer stands. */
             setAccountState(AccountNone);
+            if (m_errorKind == AuthError) {
+                setError(NoError, QString());
+            }
         }
         return;
     }

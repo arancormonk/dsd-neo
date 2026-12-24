@@ -1948,26 +1948,30 @@ Item {
             rrSavedPassword.reset();
         }
 
-        // Another username's password goes from the model, and a draft that
-        // only repeats it goes along; one typed since is the person's.
-        function test_46_a_dropped_password_takes_its_draft_data() {
-            return [{tag: "repeated", edit: false}, {tag: "typed since", edit: true}];
+        // A draft belongs to the username it was typed beside, handed over or
+        // not; one typed before there was any username stays for the first.
+        function test_46_a_draft_stays_with_its_username_data() {
+            return [{tag: "committed", stored: "first-user", commit: true, stays: false},
+                    {tag: "still in the field", stored: "first-user", commit: false, stays: false},
+                    {tag: "typed before any username", stored: "", commit: false, stays: true}];
         }
-        function test_46_a_dropped_password_takes_its_draft(data) {
+        function test_46_a_draft_stays_with_its_username(data) {
             useFakeAccount();
+            var oldUsername = prefs.rrUsername;
+            testContext.setPrefs("rrUsername", "");
+            testContext.setPrefs("rrUsername", data.stored);
             var password = findChild(tc.screen, "radioReferencePasswordField");
             typeInto(password, "session-secret");
-            keyClick(Qt.Key_Return);
-            compare(fakeAccount.sessionPassword, "session-secret");
-            fakeAccount.settle(3); // refused: the form stays up with its draft
-            if (data.edit) {
-                password.input.forceActiveFocus();
-                keyClick("x");
-                compare(password.text, "session-secretx");
+            if (data.commit) {
+                keyClick(Qt.Key_Return);
+                compare(fakeAccount.sessionPassword, "session-secret");
+                fakeAccount.settle(3); // refused: the form stays up with its draft
             }
-            fakeAccount.sessionPassword = "";
-            compare(password.text, data.edit ? "session-secretx" : "");
+            compare(password.text, "session-secret");
+            testContext.setPrefs("rrUsername", "second-user");
+            compare(password.text, data.stays ? "session-secret" : "");
             password.text = "";
+            testContext.setPrefs("rrUsername", oldUsername);
         }
 
         // A fill for a token this form no longer holds is not for it.

@@ -387,7 +387,8 @@ RrPlaceService::onAccountStateChanged() {
     }
     stopRequests();
     if (m_updating) {
-        finishUpdate(false);
+        /* The names already looked up were saved, and count. */
+        finishUpdate(m_update.namesPhase);
     }
 }
 
