@@ -705,6 +705,15 @@ rtl_stream_open_tuner_autogain(int capable) {
 }
 
 extern "C" void
+rtl_stream_session_reset_tuner_autogain(void) {
+    const int env_default = tuner_autogain_env_default();
+    std::lock_guard<std::mutex> lock(g_tuner_autogain_mutex);
+    g_tuner_autogain_requested = -1;
+    g_tuner_autogain_requested_env = -1;
+    g_tuner_autogain_on.store(env_default, std::memory_order_relaxed);
+}
+
+extern "C" void
 rtl_stream_test_reset_tuner_autogain(void) {
     std::lock_guard<std::mutex> lock(g_tuner_autogain_mutex);
     g_tuner_autogain_requested = -1;

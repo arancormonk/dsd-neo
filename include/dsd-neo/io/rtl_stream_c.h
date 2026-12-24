@@ -1513,6 +1513,11 @@ int rtl_stream_get_tuner_autogain(void);
  */
 void rtl_stream_set_tuner_autogain(int onoff);
 /**
+ * @brief A session begins: the supervisor's flag is the environment default again (DSD_NEO_TUNER_AUTOGAIN), whatever an
+ * earlier session in this process set (rtl_stream_set_tuner_autogain()). Before any stream opens.
+ */
+void rtl_stream_session_reset_tuner_autogain(void);
+/**
  * @brief Put the supervisory tuner autogain flag in force for a scan, without making it the operator's setting.
  *
  * Like rtl_stream_set_tuner_autogain() for the stream (and for a retune profile built before it), but a later stream
