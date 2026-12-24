@@ -682,8 +682,9 @@ still save; **Skip** never saves or changes the list. See [Skip lifetimes](cli.m
 | `username` | STRING | RadioReference account username | (empty) |
 | `app_key` | STRING | RadioReference application key (ignored when a key is baked into the build) | (empty) |
 
-The password has no key here and never will: it is asked once per program run and held in memory
-only. See `docs/radioreference-import.md`.
+The password has no key here and never will: the terminal UI asks for it once per program run and holds it in
+memory only. The Qt and Android app does not read this section; it keeps its own settings, and on Android it can keep
+the password encrypted, outside any settings file. See `docs/radioreference-import.md`.
 
 **[logging] section:**
 | Key | Type | Description | Default |
@@ -1471,11 +1472,12 @@ Older releases also wrote per-system P25 control-channel candidate files under
 loader and both environment variables after the cache support window ends or a
 migration imports the saved frequencies into current channel-map inputs.
 
-The RadioReference import (`docs/radioreference-import.md`) persists exactly two
-keys, `[radioreference] username` and `[radioreference] app_key`, shared by the
-terminal wizard and the Qt frontend. The **password is never persisted**: it is
-held in wizard memory for one program run, and there is no schema row, no
-`dsdneoUserConfig` field and no `dsd_opts` field for it. A build that bakes in an
+The terminal UI's RadioReference import (`docs/radioreference-import.md`) persists
+exactly two keys here, `[radioreference] username` and `[radioreference] app_key`.
+The Qt frontend keeps the same two in its own settings store instead. The
+**password never goes into this file**: it is held in wizard memory for one
+program run, and there is no schema row, no `dsdneoUserConfig` field and no
+`dsd_opts` field for it. A build that bakes in an
 application key (`DSD_RR_APP_KEY`) ignores a stored `app_key` outright, and the
 key row is not offered.
 

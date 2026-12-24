@@ -6,11 +6,16 @@ import QtQuick
 // application key where this build needs one, "Check account" and the
 // account check's verdict.
 //
-// The password is the session's, held by the model only (hasPassword). The
-// field is a local draft: cleared and masked again whenever the screen shows
-// or leaves, committed only when it holds something, so the two forms never
-// disagree and tapping in and out never clears the session password. With the
-// draft empty and a session password held, the placeholder says so.
+// The password is held by the model only (hasPassword). The field is a local
+// draft: cleared and masked again whenever the screen shows or leaves,
+// committed only when it holds something, so the two forms never disagree and
+// tapping in and out never clears the held password. With the draft empty and
+// a password held, the placeholder says whether it is the session's or the one
+// saved on the device.
+//
+// "Remember password" (issue #1160) is there only where the platform can keep
+// one encrypted (rrSavedPassword, which QML asks for actions and never for the
+// password). It acts at once, off included, so it is a switch.
 //
 // While `active` the form is the one a password manager fills: it takes a
 // signInAutofill token, tracks its two inputs (never the application key) and
@@ -38,6 +43,15 @@ Column {
     property bool checkCommitting: false
     // "Check account" found a field empty; cleared by the next check or edit.
     property string missingNotice: ""
+    // What the password field shows has been handed to the model. When the
+    // model then drops that password (another username, Forget password), the
+    // draft that repeats it goes as well; one typed since stays.
+    property bool draftCommitted: false
+    readonly property bool passwordHeld: radioReference.hasPassword
+    onPasswordHeldChanged: {
+        if (!editor.passwordHeld && editor.draftCommitted)
+            passwordField.text = "";
+    }
     spacing: 10
 
     // RadioReferenceModel::AccountState, which QML sees only as an int.
@@ -74,6 +88,7 @@ Column {
 
     function resetDraft() {
         passwordField.text = "";
+        editor.draftCommitted = false;
         editor.revealed = false;
     }
 
@@ -151,8 +166,10 @@ Column {
 
     /** Password editingFinished: an empty draft keeps the session password. */
     function commitPassword() {
-        if (passwordField.text.length > 0)
-            radioReference.setPassword(passwordField.text);
+        if (passwordField.text.length === 0)
+            return;
+        editor.draftCommitted = true;
+        radioReference.setPassword(passwordField.text);
     }
 
     /**
@@ -189,6 +206,37 @@ Column {
     }
 
     /**
+     * "Remember password" turned on or off. What is still being typed is
+     * finished first, as leaving the field would (which checks a complete
+     * sign-in): on then saves the password shown, never one it replaces.
+     */
+    function rememberToggled(on) {
+        if (on) {
+            editor.forceActiveFocus();
+            Qt.inputMethod.hide();
+        }
+        rrSavedPassword.setRemember(on);
+    }
+
+    /**
+     * "Forget password". Nothing typed is committed on the way: the draft goes
+     * with what is forgotten, and a new form session retires the password
+     * manager's, so a fill made for the old one cannot bring it back.
+     */
+    function forgetTapped() {
+        editor.resetDraft();
+        rrSavedPassword.forget();
+        if (editor.active)
+            editor.startSession();
+    }
+
+    /** A field took the focus: a saved password still loading stays out of a form in use. */
+    function fieldFocused(input) {
+        if (input.activeFocus)
+            rrSavedPassword.fieldTouched();
+    }
+
+    /**
      * A password manager filled this form. The relay has already stored what it
      * filled (the username through prefs, which the field's binding shows; the
      * password in the model, never here). A field it left alone commits what it
@@ -202,6 +250,7 @@ Column {
      */
     function applyFill(hasUsername, hasPassword) {
         editor.fillApplying = true;
+        rrSavedPassword.fieldTouched();
         // A word still composing in a field the fill left alone belongs to
         // what is checked, and one in a filled field must not land after it.
         Navigation.commitComposing(false);
@@ -227,6 +276,28 @@ Column {
         function onFilled(token, hasUsername, hasPassword) {
             if (token > 0 && token === editor.autofillToken)
                 editor.applyFill(hasUsername, hasPassword);
+        }
+    }
+
+    Connections {
+        target: usernameField.input
+        function onActiveFocusChanged() {
+            editor.fieldFocused(usernameField.input);
+        }
+    }
+    Connections {
+        target: passwordField.input
+        function onActiveFocusChanged() {
+            editor.fieldFocused(passwordField.input);
+        }
+        function onTextEdited() {
+            editor.draftCommitted = false;
+        }
+    }
+    Connections {
+        target: appKeyField.input
+        function onActiveFocusChanged() {
+            editor.fieldFocused(appKeyField.input);
         }
     }
 
@@ -256,8 +327,8 @@ Column {
             label: qsTr("Password")
             input.echoMode: editor.revealed ? TextInput.Normal : TextInput.Password
             // No example: under the label it would only repeat the word. With
-            // the draft empty and a session password held, it says so.
-            placeholderText: passwordField.text.length === 0 && radioReference.hasPassword ? qsTr("Entered for this session") : ""
+            // the draft empty and a password held, it says which one.
+            placeholderText: passwordField.text.length > 0 || !radioReference.hasPassword ? "" : rrSavedPassword.inUse ? qsTr("Saved on this device") : qsTr("Entered for this session")
             inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhSensitiveData
             // Commits on Enter or focus loss, never per keystroke.
             onEditingFinished: {
@@ -283,10 +354,46 @@ Column {
         }
     }
 
+    // Across the whole card, as every switch row is: the row brings its own
+    // card padding, which puts its words in line with the fields.
+    ToggleRow {
+        objectName: "radioReferenceRememberRow"
+        x: -Theme.cardPadding
+        width: parent.width + 2 * Theme.cardPadding
+        visible: rrSavedPassword.supported
+        title: qsTr("Remember password")
+        subtitle: qsTr("Saved encrypted on this device once RadioReference accepts it")
+        checked: rrSavedPassword.remember
+        onToggled: function (on) {
+            editor.rememberToggled(on);
+        }
+    }
+
+    ReadableText {
+        objectName: "radioReferenceSavedPasswordProblem"
+        width: parent.width
+        visible: text.length > 0
+        text: rrSavedPassword.problemText
+        font.family: Theme.sans
+        font.pixelSize: Theme.fontSize(13)
+        color: Theme.magenta
+        wrapMode: Text.Wrap
+    }
+
     ReadableText {
         objectName: "radioReferencePasswordHint"
         width: parent.width
-        text: qsTr("DSD-neo keeps your password only until the app closes and never saves it. A RadioReference premium subscription is required.")
+        // What becomes of the password, unless the switch above says it.
+        text: {
+            var subscription = qsTr("A RadioReference premium subscription is required.");
+            if (rrSavedPassword.remember)
+                return subscription;
+            if (rrSavedPassword.recordExists)
+                return qsTr("A password saved earlier is still on this device.") + " " + subscription;
+            if (rrSavedPassword.supported)
+                return qsTr("DSD-neo keeps your password only until the app closes.") + " " + subscription;
+            return qsTr("DSD-neo keeps your password only until the app closes and never saves it.") + " " + subscription;
+        }
         font.family: Theme.sans
         font.pixelSize: Theme.fontSize(12)
         color: Theme.textSubdued
@@ -304,6 +411,7 @@ Column {
     }
 
     PlexTextField {
+        id: appKeyField
         objectName: "radioReferenceAppKeyField"
         width: parent.width
         visible: !radioReference.buildHasAppKey
@@ -377,5 +485,16 @@ Column {
         font.pixelSize: Theme.fontSize(13)
         color: editor.resultIsProblem ? Theme.magenta : Theme.textSubdued
         wrapMode: Text.Wrap
+    }
+
+    // No confirmation: typing the password once more undoes it.
+    OutlineButton {
+        objectName: "radioReferenceForgetPasswordButton"
+        width: parent.width
+        visible: rrSavedPassword.recordExists
+        // It commits nothing: what the field holds is discarded with the rest.
+        finishesEditing: false
+        text: qsTr("Forget password")
+        onClicked: editor.forgetTapped()
     }
 }

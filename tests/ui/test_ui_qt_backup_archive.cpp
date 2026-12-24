@@ -794,6 +794,10 @@ test_round_trip(const Fixture& f) {
     expect("snapshot holds the five stores", snapshot.stores.keys().size() == 5);
     expect("snapshot portable settings", snapshot.prefs.value("rr/username").toString() == "scanner"
                                              && !snapshot.prefs.contains("ui/onboardingDone"));
+    /* #1160: a saved RadioReference password is no setting, and no rr/ key may come to carry one. */
+    expect("the RadioReference settings carried are the username and the key",
+           dsd_qt::AppPrefs::portableKeys().filter(QStringLiteral("rr/"))
+               == QStringList({QStringLiteral("rr/username"), QStringLiteral("rr/appKey")}));
     expect("the Listen tab stays on the device",
            dsd_qt::AppPrefs().listenSection() == "explore" && !snapshot.prefs.contains("listen/section"));
     expect("the saved-systems sort stays on the device",

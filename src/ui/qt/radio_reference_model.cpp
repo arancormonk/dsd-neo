@@ -537,7 +537,7 @@ RadioReferenceModel::RadioReferenceModel(AppPrefs* prefs, ImportedFilesModel* im
     }
 
     if (m_prefs != nullptr) {
-        connect(m_prefs, &AppPrefs::rrUsernameChanged, this, &RadioReferenceModel::onCredentialEdited);
+        connect(m_prefs, &AppPrefs::rrUsernameChanged, this, &RadioReferenceModel::onUsernameChanged);
         connect(m_prefs, &AppPrefs::rrAppKeyChanged, this, &RadioReferenceModel::onCredentialEdited);
     }
 }
@@ -594,7 +594,21 @@ RadioReferenceModel::hasAppKey() const {
 bool
 RadioReferenceModel::credentialsReady() const {
     const bool haveUser = (m_prefs != nullptr) && !m_prefs->rrUsername().isEmpty();
-    return haveUser && !m_password.isEmpty() && hasAppKey();
+    return haveUser && !m_password.isEmpty() && passwordFitsUsername() && hasAppKey();
+}
+
+bool
+RadioReferenceModel::passwordFitsUsername() const {
+    return m_passwordOwner.isEmpty() || (m_prefs != nullptr && m_prefs->rrUsername() == m_passwordOwner);
+}
+
+bool
+RadioReferenceModel::wipePassword() {
+    const bool held = !m_password.isEmpty();
+    scrub_qstring(m_password);
+    m_passwordOwner.clear();
+    m_passwordRestored = false;
+    return held;
 }
 
 void
@@ -602,18 +616,65 @@ RadioReferenceModel::setPassword(const QString& password) {
     if (m_password == password) {
         return;
     }
-    scrub_qstring(m_password);
+    (void)wipePassword();
     m_password = password;
     onCredentialEdited();
+    Q_EMIT passwordChanged();
+}
+
+bool
+RadioReferenceModel::restorePassword(const QString& username, const QString& password) {
+    if (password.isEmpty() || !m_password.isEmpty() || m_prefs == nullptr || username.isEmpty()
+        || m_prefs->rrUsername() != username) {
+        return false;
+    }
+    /* A deep copy: the caller scrubs its own, and a shared buffer would detach instead. */
+    m_password = QString(password.constData(), password.size());
+    m_passwordOwner = username;
+    m_passwordRestored = true;
+    onCredentialEdited();
+    Q_EMIT passwordChanged();
+    return true;
 }
 
 void
 RadioReferenceModel::clearPassword() {
-    if (m_password.isEmpty()) {
+    if (!wipePassword()) {
         return;
     }
-    scrub_qstring(m_password);
     onCredentialEdited();
+    Q_EMIT passwordChanged();
+}
+
+void
+RadioReferenceModel::dropRefusedPassword() {
+    if (!m_passwordRestored) {
+        return;
+    }
+    (void)wipePassword();
+    /* The verdict stands: it is about what was just dropped, and it is why the form asks again. */
+    m_credRevision++;
+    Q_EMIT credentialsChanged();
+    Q_EMIT passwordChanged();
+}
+
+void
+RadioReferenceModel::onUsernameChanged() {
+    const bool dropped = !passwordFitsUsername() && wipePassword();
+    onCredentialEdited();
+    if (dropped) {
+        Q_EMIT passwordChanged();
+    }
+}
+
+void
+RadioReferenceModel::noteRefusal(quint64 revision, const QString& detail) {
+    if (revision != m_credRevision) {
+        return;
+    }
+    setAccountState(AccountRejected);
+    setError(AuthError, detail);
+    dropRefusedPassword();
 }
 
 void
@@ -631,8 +692,57 @@ RadioReferenceModel::onCredentialEdited() {
 }
 
 void
-RadioReferenceModel::setVerifiedSink(VerifiedSink sink) {
-    m_verifiedSink = std::move(sink);
+RadioReferenceModel::addVerifiedSink(const QObject* owner, VerifiedSink sink) {
+    removeVerifiedSink(owner);
+    m_verifiedSinks.push_back(OwnedSink{owner, std::move(sink)});
+}
+
+void
+RadioReferenceModel::removeVerifiedSink(const QObject* owner) {
+    m_verifiedSinks.erase(std::remove_if(m_verifiedSinks.begin(), m_verifiedSinks.end(),
+                                         [owner](const OwnedSink& entry) { return entry.owner == owner; }),
+                          m_verifiedSinks.end());
+}
+
+void
+RadioReferenceModel::passVerifiedCredentials(const VerifiedSink& sink) const {
+    if (m_accountState != AccountVerified || m_password.isEmpty() || m_passwordOwner.isEmpty()
+        || !passwordFitsUsername()) {
+        return;
+    }
+    VerifiedCredentials held;
+    held.username = QString(m_passwordOwner.constData(), m_passwordOwner.size());
+    held.password = QString(m_password.constData(), m_password.size());
+    sink(held.username, held.password, m_passwordRestored);
+}
+
+QString
+RadioReferenceModel::credentialProblem() const {
+    if (m_prefs == nullptr || !credentialsReady()) {
+        /* Names only what can actually be missing. A key in force - baked in
+         * or stored as an override - is never the gap, and a keyed build
+         * offers no field to supply one, so naming it sends the user hunting
+         * for something they cannot enter. */
+        return hasAppKey() ? tr("Enter your RadioReference username and password first.")
+                           : tr("Enter your RadioReference username, password and application key first.");
+    }
+    dsd_rr_auth auth;
+    if (fillAuth(&auth)) {
+        scrub_auth(&auth);
+        return {};
+    }
+    const QString username = m_prefs->rrUsername();
+    if (username.contains(QChar(u'\0')) || m_password.contains(QChar(u'\0'))) {
+        return tr("That RadioReference username or password holds a character that cannot be sent.");
+    }
+    if (static_cast<size_t>(QStringView(username).toUtf8().size()) >= sizeof(auth.username)) {
+        return tr("That RadioReference username is too long.");
+    }
+    QByteArray password = m_password.toUtf8();
+    const bool passwordFits = static_cast<size_t>(password.size()) < sizeof(auth.password);
+    scrub_bytes(password);
+    return passwordFits ? tr("That RadioReference application key is too long.")
+                        : tr("That RadioReference password is too long.");
 }
 
 void
@@ -665,7 +775,9 @@ RadioReferenceModel::fillAuth(dsd_rr_auth* auth) const {
      * still finds the user's own key where they left it. */
     const QByteArray key = chooseAppKey(dsd_rr_builtin_app_key(), m_prefs->rrAppKey());
 
-    const bool fits = static_cast<size_t>(user.size()) < sizeof(auth->username)
+    /* A NUL would end the C string early, and something other than what was entered would go out. */
+    const bool whole = !user.contains('\0') && !password.contains('\0') && !key.contains('\0');
+    const bool fits = whole && static_cast<size_t>(user.size()) < sizeof(auth->username)
                       && static_cast<size_t>(password.size()) < sizeof(auth->password)
                       && static_cast<size_t>(key.size()) < sizeof(auth->app_key);
     if (fits) {
@@ -764,13 +876,7 @@ RadioReferenceModel::beginFetch(Fetch kind) {
     request->credRevision = m_credRevision;
     if (!fillAuth(&request->auth)) {
         delete request;
-        /* Names only what can actually be missing. A key in force - baked in
-         * or stored as an override - is never the gap, and a keyed build
-         * offers no field to supply one, so naming it sends the user hunting
-         * for something they cannot enter. */
-        setError(ConfigError, hasAppKey()
-                                  ? tr("Enter your RadioReference username and password first.")
-                                  : tr("Enter your RadioReference username, password and application key first."));
+        setError(ConfigError, credentialProblem());
         return nullptr;
     }
     return request;
@@ -1263,11 +1369,20 @@ RadioReferenceModel::applyAccountVerified(const Reply& reply) {
     setStatus(tr("Account verified."));
     /* applyAccountVerdict() has already made the state Verified. */
     if (reply.credentials) {
-        /* A copy, so a sink that replaces or clears itself mid-call does not
-         * destroy the function it is running in. */
-        const VerifiedSink sink = m_verifiedSink;
-        if (sink) {
-            sink(reply.credentials->username, reply.credentials->password);
+        /* Only what reads back as the password held: the conversion from the
+         * request's UTF-8 drops an initial byte-order mark, and nobody should
+         * keep a password that is not the one RadioReference accepted. */
+        if (reply.credentials->password == m_password) {
+            m_passwordOwner = QString(reply.credentials->username.constData(), reply.credentials->username.size());
+            /* A copy, so a sink that replaces or removes itself mid-call does not
+             * destroy the function it is running in. */
+            const std::vector<OwnedSink> sinks = m_verifiedSinks;
+            const bool restored = m_passwordRestored;
+            for (const OwnedSink& entry : sinks) {
+                if (entry.sink) {
+                    entry.sink(reply.credentials->username, reply.credentials->password, restored);
+                }
+            }
         }
         reply.credentials->wipe();
     }
@@ -1329,10 +1444,14 @@ RadioReferenceModel::applyReply(const Reply& reply) {
         /* A refusal of credentials since edited (a fetch an edit left running)
          * blames values that were never sent with the new ones: it settles the
          * batch and says nothing. */
-        if (!is_refusal(reply.errorKind) || reply.credRevision == m_credRevision) {
+        const bool current = reply.credRevision == m_credRevision;
+        if (!is_refusal(reply.errorKind) || current) {
             setError(reply.errorKind, reply.errorText);
         }
         setStatus(QString());
+        if (current && reply.errorKind == AuthError) {
+            dropRefusedPassword();
+        }
         if (m_refreshRow >= 0) {
             /* finishSystemLoad() will never run for this batch, so the caller
              * would otherwise wait for an answer that never comes. */
@@ -2149,13 +2268,7 @@ RadioReferenceModel::refreshRow(int row) {
         return false;
     }
     if (!credentialsReady()) {
-        /* Names only what can actually be missing. A key in force - baked in
-         * or stored as an override - is never the gap, and a keyed build
-         * offers no field to supply one, so naming it sends the user hunting
-         * for something they cannot enter. */
-        setError(ConfigError, hasAppKey()
-                                  ? tr("Enter your RadioReference username and password first.")
-                                  : tr("Enter your RadioReference username, password and application key first."));
+        setError(ConfigError, credentialProblem());
         return false;
     }
 

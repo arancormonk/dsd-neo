@@ -7134,6 +7134,37 @@ if(DSD_ENABLE_QT_UI)
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
     )
 
+    # The saved RadioReference password (#1160): when it is saved, loaded and
+    # forgotten, over a fake host that keeps it and the real model with the
+    # captured replies, then the real relay and sign-in form on top of them.
+    add_executable(
+        dsd-neo_test_ui_qt_rr_saved_password
+        ui/test_ui_qt_rr_saved_password.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_rr_saved_password
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_rr_saved_password
+        PRIVATE dsd-neo_ui_qt dsd-neo_crypto
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_rr_saved_password
+        PRIVATE
+            QT_NO_KEYWORDS
+            "DSD_NEO_TEST_RR_FIXTURE_DIR=\"${_DSD_NEO_RR_FIXTURE_DIR}\""
+    )
+    add_test(
+        NAME UI_QT_RR_SAVED_PASSWORD
+        COMMAND dsd-neo_test_ui_qt_rr_saved_password
+    )
+    set_tests_properties(
+        UI_QT_RR_SAVED_PASSWORD
+        PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+    )
+
     # Issue #718: the composing-text commit Save, Cancel, Back and sheet
     # dismissal run before reading a field. A real TextInput gets preedit text
     # the way an Android keyboard sends it mid-word; offscreen has no input
@@ -13273,6 +13304,7 @@ foreach(
     dsd-neo_test_ui_qt_rr_place_service
     dsd-neo_test_ui_qt_saved_system_cards
     dsd-neo_test_ui_qt_sign_in_autofill
+    dsd-neo_test_ui_qt_rr_saved_password
     dsd-neo_test_ui_qt_backup_archive
     dsd-neo_test_ui_qt_backup_apply
     dsd-neo_test_ui_qt_backup_model
@@ -32629,6 +32661,13 @@ if(Python3_Interpreter_FOUND)
             sign_in_autofill
     )
     add_test(
+        NAME ANDROID_SAVED_PASSWORD_JVM
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/android/run_jvm_tests.py --suite
+            saved_password
+    )
+    add_test(
         NAME ANDROID_INCOMING_DOCUMENT_JVM
         COMMAND
             ${Python3_EXECUTABLE}
@@ -32666,6 +32705,7 @@ if(Python3_Interpreter_FOUND)
         ANDROID_RECORDING_SHARE_JVM
         ANDROID_A11Y_BRIDGE_JVM
         ANDROID_SIGN_IN_AUTOFILL_JVM
+        ANDROID_SAVED_PASSWORD_JVM
         ANDROID_INCOMING_DOCUMENT_JVM
         ANDROID_INTENT_EXTRAS_JVM
         ANDROID_FILE_BROWSER_JVM

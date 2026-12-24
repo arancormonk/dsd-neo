@@ -27,15 +27,18 @@
 #include <dsd-neo/runtime/radioreference.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #ifdef USE_CURL
 #include <curl/curl.h>
 #include <curl/system.h>
 #endif
 
-#define RR_QUEUE_MAX      128U
-#define RR_BODY_CAP_BYTES ((size_t)32U * 1024U * 1024U)
-#define RR_RETRY_DELAY_MS 500U
+#define RR_QUEUE_MAX          128U
+#define RR_BODY_CAP_BYTES     ((size_t)32U * 1024U * 1024U)
+#define RR_RETRY_DELAY_MS     500U
+/* The longest credential with every byte escaped to six, and its NUL. */
+#define RR_ESCAPED_SECRET_MAX (128U * 6U + 1U)
 
 struct dsd_rr_cancel_token {
     atomic_int flag;
@@ -431,12 +434,49 @@ rr_classify_response(const dsd_rr_response* resp, rr_shape shape, void* sink, ds
     return -1;
 }
 
+/** @brief Whether the @p len bytes at @p body hold @p secret, as it is or as XML escapes it. An empty one is nowhere. */
+static int
+rr_body_holds(const char* body, size_t len, const char* secret) {
+    char escaped[RR_ESCAPED_SECRET_MAX];
+    const char* forms[2] = {secret, escaped};
+    if (secret[0] == '\0' || rr_xml_escape(secret, escaped, sizeof(escaped)) != 0) {
+        return 0;
+    }
+    int found = 0;
+    for (size_t f = 0; f < 2 && !found; f++) {
+        const size_t n = strlen(forms[f]);
+        for (size_t at = 0; !found && at + n <= len; at++) {
+            found = memcmp(body + at, forms[f], n) == 0;
+        }
+    }
+    rr_secure_zero(escaped, sizeof(escaped));
+    return found;
+}
+
+/**
+ * @brief Keep credentials out of a failure's detail, which frontends show.
+ *
+ * A faultstring is the server's text. Judged on the whole reply rather than on the detail cut from it, so a cut
+ * cannot leave part of a password that no longer matches.
+ */
+static void
+rr_guard_detail(const dsd_rr_response* resp, const dsd_rr_auth* auth, dsd_rr_error* err) {
+    if (auth == NULL || resp->body == NULL || err->detail[0] == '\0') {
+        return;
+    }
+    if (rr_body_holds(resp->body, resp->body_len, auth->password)
+        || rr_body_holds(resp->body, resp->body_len, auth->app_key)) {
+        rr_copy_field(err->detail, sizeof(err->detail), "RadioReference reported an error");
+    }
+}
+
 /**
  * @brief Perform one request attempt, without retry.
  *
  * @param client Client.
  * @param body   Envelope bytes.
  * @param len    Envelope length.
+ * @param auth   Credentials the envelope carries, or NULL.
  * @param cancel Cancellation token, or NULL.
  * @param shape  Expected response shape.
  * @param sink   Destination struct.
@@ -444,8 +484,8 @@ rr_classify_response(const dsd_rr_response* resp, rr_shape shape, void* sink, ds
  * @return 0 on success, -1 on failure.
  */
 static int
-rr_attempt(dsd_rr_client* client, const char* body, size_t len, const dsd_rr_cancel_token* cancel, rr_shape shape,
-           void* sink, dsd_rr_error* err) {
+rr_attempt(dsd_rr_client* client, const char* body, size_t len, const dsd_rr_auth* auth,
+           const dsd_rr_cancel_token* cancel, rr_shape shape, void* sink, dsd_rr_error* err) {
     dsd_rr_request req;
     DSD_MEMSET(&req, 0, sizeof(req));
     req.config = &client->config;
@@ -473,6 +513,9 @@ rr_attempt(dsd_rr_client* client, const char* body, size_t len, const dsd_rr_can
     }
 
     const int classified = rr_classify_response(&resp, shape, sink, err);
+    if (classified != 0) {
+        rr_guard_detail(&resp, auth, err);
+    }
     free(resp.body);
     return classified;
 }
@@ -517,7 +560,7 @@ rr_execute(dsd_rr_client* client, const dsd_rr_auth* auth, rr_method method, lon
             rr_copy_field(err->detail, sizeof(err->detail), "cancelled");
             break;
         }
-        rc = rr_attempt(client, body, len, cancel, def->shape, sink, err);
+        rc = rr_attempt(client, body, len, def->needs_auth ? auth : NULL, cancel, def->shape, sink, err);
         /* Only the NETWORK class is transient; cancellation and an oversized
          * response must never be replayed. */
         if (rc == 0 || err->status != DSD_RR_ERR_NETWORK || i + 1 >= attempts) {
@@ -539,6 +582,12 @@ rr_execute(dsd_rr_client* client, const dsd_rr_auth* auth, rr_method method, lon
      */
     if (rc == 0 && method == RR_M_USER_DATA) {
         const dsd_rr_user_info* info = (const dsd_rr_user_info*)sink;
+        /* An accepted sign-in names its account. Without that nothing was verified, however well-formed the reply. */
+        if (info->username[0] == '\0') {
+            err->status = DSD_RR_ERR_PARSE;
+            rr_copy_field(err->detail, sizeof(err->detail), "server returned an unexpected response");
+            return -1;
+        }
         if (rr_subscription_expired(info->sub_expire, (long long)dsd_realtime_time())) {
             err->status = DSD_RR_ERR_SUBSCRIPTION;
             rr_copy_field(err->detail, sizeof(err->detail), info->sub_expire);

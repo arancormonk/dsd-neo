@@ -993,6 +993,28 @@ DecoderHostAndroid::signInAutofillCommit(int, const QString&, const QString&) {}
 
 void
 DecoderHostAndroid::signInAutofillEnd(int) {}
+
+/* So are the saved password's (#1160), and the way its answers come back in is real as well. */
+bool
+DecoderHostAndroid::savedPasswordSupported() const {
+    return false;
+}
+
+bool
+DecoderHostAndroid::savedPasswordExists() const {
+    return false;
+}
+
+void
+DecoderHostAndroid::loadSavedPassword(int, const QString&) {}
+
+void
+DecoderHostAndroid::savePassword(int, const QString&, const QString&) {}
+
+bool
+DecoderHostAndroid::forgetSavedPassword() {
+    return true;
+}
 } // namespace dsd_android
 
 static int failures;
@@ -5596,6 +5618,59 @@ check_sign_in_fill_reaches_the_live_host() {
     host.setSignInFillSink(nullptr);
 }
 
+/* An answer about the saved password (#1160) takes a fill's way in: queued to the newest live host's GUI thread. */
+static void
+check_saved_password_answers_reach_the_live_host() {
+    using dsd_android::DecoderHostAndroid;
+
+    struct Answers {
+        int calls = 0;
+        int request = 0;
+        int outcome = 0;
+        QString password;
+        bool onGuiThread = false;
+    } answers;
+
+    const auto post = [](int request, int outcome, const QString& text) {
+        bool emptied = false;
+        std::thread poster([&]() {
+            QString password = text;
+            DecoderHostAndroid::postSavedPassword(request, outcome, password);
+            emptied = password.isEmpty();
+        });
+        poster.join();
+        return emptied;
+    };
+    check(post(1, DecoderHost::SavedPasswordLoaded, QStringLiteral("s3cret")), "an answer with no host is dropped");
+    QCoreApplication::processEvents();
+
+    DecoderHostAndroid host;
+    host.setSavedPasswordSink([&answers](int request, int outcome, const QString& password) {
+        ++answers.calls;
+        answers.request = request;
+        answers.outcome = outcome;
+        answers.password = QString(password.constData(), password.size());
+        answers.onGuiThread = QThread::currentThread() == QCoreApplication::instance()->thread();
+    });
+    check(post(2, DecoderHost::SavedPasswordLoaded, QStringLiteral("s3cret")), "the poster's password is taken");
+    check(answers.calls == 0, "an answer is queued, not run on the store's thread");
+    QCoreApplication::processEvents();
+    check(answers.calls == 1 && answers.onGuiThread && answers.request == 2
+              && answers.outcome == DecoderHost::SavedPasswordLoaded && answers.password == QStringLiteral("s3cret"),
+          "it reaches the sink once, whole, on the GUI thread");
+    {
+        DecoderHostAndroid newer;
+        post(3, DecoderHost::SavedPasswordSaved, QString());
+        /* Gone before the queued call runs: it goes with the host, unrun. */
+    }
+    QCoreApplication::processEvents();
+    check(answers.calls == 1, "an answer queued to a host that went is dropped");
+    host.setSavedPasswordSink(nullptr);
+    post(4, DecoderHost::SavedPasswordSaved, QString());
+    QCoreApplication::processEvents();
+    check(answers.calls == 1, "and so is one with no sink");
+}
+
 namespace {
 /* The Android host, keeping each file browser answer (#830) with its signal, id and map; it counts access changes. */
 class FileHost : public dsd_android::DecoderHostAndroid {
@@ -6367,6 +6442,7 @@ main(int argc, char** argv) {
     check_capture_share();
     check_queued_share_holds_its_recording();
     check_sign_in_fill_reaches_the_live_host();
+    check_saved_password_answers_reach_the_live_host();
     check_file_browser_requests();
     check_file_browser_retirement();
     check_file_access_requests();

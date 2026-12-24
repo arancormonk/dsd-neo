@@ -457,6 +457,7 @@ Item {
             findChild(tc.screen, "radioReferencePasswordField").text = "";
             testContext.useLifecycleHost(false);
             testContext.useRadioReferenceModel(null);
+            rrSavedPassword.reset();
             testContext.setPrefs("rrUsername", previousRrUsername);
             screenLoader.z = 0;
             settingsLoader.active = false;
@@ -1919,6 +1920,54 @@ Item {
             prefs.rrUsername = "later-user";
             compare(username.text, "later-user", "the username field stopped following prefs");
             prefs.rrUsername = oldUsername;
+        }
+
+        // Issue #1160: the card hides once a sign-in is accepted, so what
+        // became of saving it shows in the notice line then; a record that
+        // could not be removed keeps the form, and Forget password, in reach.
+        function test_45_a_saved_password_problem_stays_in_sight() {
+            useFakeAccount();
+            rrSavedPassword.reset();
+            rrSavedPassword.put({supported: true, remember: true});
+            var credentials = findChild(tc.screen, "radioReferenceCredentials");
+            var notice = findChild(tc.screen, "radioReferenceNotice");
+            var password = findChild(tc.screen, "radioReferencePasswordField");
+            typeInto(password, "session-secret");
+            password.input.focus = false;
+            rrSavedPassword.put({problemText: "Not saved."});
+            compare(notice.text, "", "said twice while the form is up");
+            fakeAccount.settle(2);
+            tryCompare(credentials, "visible", false);
+            compare(notice.text, "Not saved.");
+            verify(notice.visible);
+            verify(!Qt.colorEqual(notice.color, findChild(tc.screen, "radioReferencePasswordHint").color), "a problem reads as a plain note");
+            rrSavedPassword.put({problemText: "Not deleted.", notDeleted: true, recordExists: true});
+            verify(credentials.visible);
+            verify(findChild(tc.screen, "radioReferenceForgetPasswordButton").visible);
+            compare(notice.text, "");
+            rrSavedPassword.reset();
+        }
+
+        // Another username's password goes from the model, and a draft that
+        // only repeats it goes along; one typed since is the person's.
+        function test_46_a_dropped_password_takes_its_draft_data() {
+            return [{tag: "repeated", edit: false}, {tag: "typed since", edit: true}];
+        }
+        function test_46_a_dropped_password_takes_its_draft(data) {
+            useFakeAccount();
+            var password = findChild(tc.screen, "radioReferencePasswordField");
+            typeInto(password, "session-secret");
+            keyClick(Qt.Key_Return);
+            compare(fakeAccount.sessionPassword, "session-secret");
+            fakeAccount.settle(3); // refused: the form stays up with its draft
+            if (data.edit) {
+                password.input.forceActiveFocus();
+                keyClick("x");
+                compare(password.text, "session-secretx");
+            }
+            fakeAccount.sessionPassword = "";
+            compare(password.text, data.edit ? "session-secretx" : "");
+            password.text = "";
         }
 
         // A fill for a token this form no longer holds is not for it.

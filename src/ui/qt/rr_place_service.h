@@ -210,6 +210,8 @@ class RrPlaceService : public QObject {
     static void convertResult(Fetch kind, void* result, Reply* reply);
 
     void applyReply(const Reply& reply);
+    /** @brief RadioReference refused the sign-in a request went out with: stop asking with it, and end the update. */
+    void applyRefusal(const Reply& reply);
     void applyStateReply(const Reply& reply);
     void applySitesReply(int sid, bool ok, const QList<SiteRecord>& sites);
     /** @brief Send the next request when none is in flight: the update's systems first, then queued states. */
@@ -229,13 +231,14 @@ class RrPlaceService : public QObject {
     void beginNamesPhase();
     /** @brief A state lookup ended (answered or not); the update ends with the last one it waits for. */
     void noteStateSettled(int stid);
-    /** @brief End the update, counting its rows with no site when @p namesDone, and say so once. */
-    void finishUpdate(bool namesDone);
+    /** @brief End the update, counting its rows with no site when @p namesDone, and say so once; @p refused when it
+     *         ends because RadioReference did not accept the sign-in, which the summary then says. */
+    void finishUpdate(bool namesDone, bool refused = false);
     /** @brief Stop every request: cancel the one in flight, drop the queue and any late reply. */
     void stopRequests();
     /** @brief Stop only the running update's requests: its system reads and the states no load asked for. */
     void stopUpdateRequests();
-    void setSummary(int updated, int unreachable);
+    void setSummary(int updated, int unreachable, bool refused = false);
     void onCredentialsChanged();
     /** @brief The cards (card_key()) with a row an update could place that shows no place. */
     QSet<QString> unplacedCards() const;

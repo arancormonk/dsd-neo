@@ -138,6 +138,7 @@ struct Fake {
     QStringList log; /* "method:id" per request, in order */
     QSet<int> failStates;
     QSet<int> failSids;
+    bool refuseSignIn = false;                      /* every request is answered with the AUTH fault */
     QList<QPair<QByteArray, QByteArray>> siteEdits; /* rewrites of getTrsSites payloads */
     /* A one-shot hold: the first request of this method waits for `proceed` (or its cancellation). */
     QString holdMethod;
@@ -198,6 +199,9 @@ suffix_for_sid(int sid) {
 /** @brief The payload for one request, or empty to fail it. */
 QByteArray
 payload_for(Fake* fake, const QString& method, int sid, int stid) {
+    if (fake->refuseSignIn) {
+        return read_fixture(QStringLiteral("fault_auth.xml"));
+    }
     if (method == QLatin1String("getStateInfo")) {
         if (fake->failStates.contains(stid)) {
             return QByteArray();
@@ -592,6 +596,59 @@ test_failed_name_save_is_retried() {
     expect("retry: named at the next resolve", johnson_iowa(place_of(h.systems, 0)));
     expect_int("retry: Iowa asked once", h.fake.count("getStateInfo:19"), 1);
     expect("retry: on disk", johnson_iowa(SavedSystemsModel().get(0).value("place").toMap()));
+}
+
+/* Regression: a refused sign-in was counted as systems that could not be reached, and sent again for each. */
+void
+test_a_refused_sign_in_stops_the_update() {
+    clear_store();
+    Harness h;
+    h.systems.add(site_row("SARA", 6673, 16863, "Johnson Co Simulcast", county_place(836, {19})));
+    h.systems.add(site_row("Other", 12918, 1, "Elsewhere", county_place(1, {17})));
+    const QString first = h.systems.get(0).value("uid").toString();
+    const QString second = h.systems.get(1).value("uid").toString();
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.refuseSignIn = true;
+    }
+    expect("refused: started", h.service.updateFromRadioReference({first, second}));
+    settle(h);
+    expect("refused: ended", !h.service.updating());
+    expect_int("refused: one request, no more", static_cast<int>(h.fake.requests().size()), 1);
+    expect_str("refused: said so", h.service.summaryText(),
+               QStringLiteral("RadioReference did not accept your sign-in."));
+    expect_int("refused: the form will ask", h.model.accountState(), RadioReferenceModel::AccountRejected);
+    expect("refused: the next Update opens the account screen", !h.service.updateFromRadioReference({first}));
+    h.service.resolveStates({19});
+    settle(h);
+    expect_int("refused: no lookup sends it either", static_cast<int>(h.fake.requests().size()), 1);
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.refuseSignIn = false;
+    }
+    h.model.setPassword(QStringLiteral("another"));
+    expect("refused: an edit clears that", h.service.updateFromRadioReference({first}));
+    settle(h);
+    expect("refused: and the update runs", h.fake.requests().size() > 1);
+}
+
+/* A background name lookup that is refused drops a saved password too (#1160). */
+void
+test_a_refused_lookup_drops_a_restored_password() {
+    clear_store();
+    Harness h;
+    h.model.clearPassword();
+    expect("restored: held", h.model.restorePassword(kUsername, kPassword));
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.refuseSignIn = true;
+    }
+    h.service.resolveStates({19, 17});
+    settle(h);
+    expect_int("restored: asked once", static_cast<int>(h.fake.requests().size()), 1);
+    expect("restored: dropped, with the reason kept",
+           !h.model.hasPassword() && h.model.errorIsAuth()
+               && h.model.accountState() == RadioReferenceModel::AccountRejected);
 }
 
 /* Signing out (any credential change) drops what was learned and stops asking. */
@@ -1524,6 +1581,8 @@ main(int argc, char** argv) {
     test_names_whatever_the_order();
     test_failure_recorded_per_state();
     test_failed_name_save_is_retried();
+    test_a_refused_sign_in_stops_the_update();
+    test_a_refused_lookup_drops_a_restored_password();
     test_sign_out_clears_the_cache();
     test_update_refreshes_sites();
     test_update_skips_moved_and_counts_unlisted();

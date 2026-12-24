@@ -19,7 +19,7 @@
  * Every session has a token; every call carries it, and a call or fill for any
  * other token is dropped. Credentials never pass through QML: a commit carries
  * the credentials RadioReferenceModel actually verified (its C++ verified
- * sink), and a fill is applied here, to AppPrefs and the model, with QML told
+ * sink), except a password DSD-neo had saved itself, which nobody entered; and a fill is applied here, to AppPrefs and the model, with QML told
  * only which fields were filled.
  */
 
@@ -61,8 +61,8 @@ class SignInAutofill : public QObject {
     static constexpr int kSettleMs = 300;
 
     /**
-     * Installs itself as @p model's verified sink and as @p host's fill sink; the destructor clears both. None of
-     * the three is owned. Each holds one sink, so the app makes exactly one relay.
+     * Installs a verified sink with @p model and itself as @p host's fill sink; the destructor clears both. None of
+     * the three is owned. The host holds one fill sink, so the app makes exactly one relay.
      */
     SignInAutofill(DecoderHost* host, RadioReferenceModel* model, AppPrefs* prefs, QObject* parent = nullptr);
     ~SignInAutofill() override;
@@ -140,7 +140,7 @@ class SignInAutofill : public QObject {
     void sample();
     void settled();
     void onAccountStateChanged();
-    void onVerified(const QString& username, const QString& password);
+    void onVerified(const QString& username, const QString& password, bool restored);
     void onFill(int token, bool hasUsername, const QString& username, bool hasPassword, const QString& password);
 
     QPointer<DecoderHost> m_host;

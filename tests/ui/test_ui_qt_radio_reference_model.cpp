@@ -541,6 +541,45 @@ test_credentials_gate(void) {
     expect("the error names no credential", !model.errorText().contains(kUsername));
 }
 
+/* Regression: a value that did not fit was answered with "Enter your RadioReference username and password first." */
+void
+test_credentials_that_cannot_be_sent(void) {
+    const struct {
+        const char* name;
+        QString username;
+        QString password;
+        QString appKey;
+        bool sent;
+        const char* names; /* what the refusal is about */
+    } rows[] = {
+        {"127 bytes each", QString(127, QLatin1Char('u')), QString(127, QLatin1Char('p')), kAppKey, true, ""},
+        {"a long username", QString(128, QLatin1Char('u')), kPassword, kAppKey, false, "username is too long"},
+        {"a long password", kUsername, QString(128, QLatin1Char('p')), kAppKey, false, "password is too long"},
+        /* Two bytes each in UTF-8: 64 characters are 128 bytes. */
+        {"a long password by bytes", kUsername, QString(64, QChar(0xfc)), kAppKey, false, "password is too long"},
+        {"a NUL", kUsername, QStringLiteral("ab") + QChar(u'\0') + QStringLiteral("cd"), kAppKey, false,
+         "cannot be sent"},
+        {"a long key", kUsername, kPassword, QString(64, QLatin1Char('k')), false, "application key is too long"},
+    };
+
+    const bool baked = dsd_rr_builtin_app_key()[0] != '\0';
+    for (const auto& row : rows) {
+        if (baked && row.appKey != kAppKey) {
+            continue; /* a stored key is ignored where one is built in */
+        }
+        Harness h;
+        h.prefs.setRrUsername(row.username);
+        h.prefs.setRrAppKey(row.appKey);
+        h.model.setPassword(row.password);
+        h.model.checkAccount();
+        pump(h.model);
+        const bool sent = h.model.accountState() == dsd_qt::RadioReferenceModel::AccountVerified;
+        expect(row.name, sent == row.sent);
+        expect(row.name, row.sent || h.model.errorText().contains(QLatin1String(row.names)));
+        expect("a refusal holds no credential", !h.model.errorText().contains(row.password));
+    }
+}
+
 void
 test_browse_pipeline(void) {
     Harness h;
@@ -2683,7 +2722,8 @@ struct SinkLog {
 void
 install_sink(Harness& h, SinkLog* log) {
     dsd_qt::RadioReferenceModel* model = &h.model;
-    h.model.setVerifiedSink([log, model](const QString& username, const QString& password) {
+    h.model.addVerifiedSink(model, [log, model](const QString& username, const QString& password, bool restored) {
+        (void)restored;
         log->calls++;
         log->stateAtCall = model->accountState();
         /* Deep copies: the model scrubs its own once this returns. */
@@ -3080,10 +3120,17 @@ test_verified_sink_gets_the_checked_credentials(void) {
     expect_str("with the username that was checked", log.username, kUsername);
     expect_str("and the password that was checked", log.password, kPassword);
 
-    h.model.setVerifiedSink(nullptr);
+    /* That name was never accepted with this password, so nothing goes out for the two of them. */
+    dsd_rr_auth auth;
+    expect("an accepted password is not sent with another name", !h.model.fillAuth(&auth));
+    expect("and the form asks for one", !h.model.credentialsReady());
+    h.prefs.setRrUsername(kUsername);
+    h.model.setPassword(kPassword);
+
+    h.model.removeVerifiedSink(&h.model);
     h.model.checkAccount();
     pump(h.model);
-    expect_int("a cleared sink is not called", log.calls, 1);
+    expect_int("a removed sink is not called", log.calls, 1);
     expect_str("and a check still verifies without one", h.model.statusText(), QStringLiteral("Account verified."));
 }
 
@@ -3163,6 +3210,7 @@ main(int argc, char** argv) {
 
     test_nearby();
     test_credentials_gate();
+    test_credentials_that_cannot_be_sent();
     test_browse_pipeline();
     test_trunked_system();
     test_conventional_system();

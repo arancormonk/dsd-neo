@@ -899,6 +899,71 @@ test_subscription_expiry(void) {
     }
 }
 
+/** @brief getUserData answered with @p body: the getter's return value, or -2 when the client could not be made. */
+static int
+user_data_from(const char* body, long http_status, const dsd_rr_auth* auth, dsd_rr_error* err) {
+    fake_ctx fake;
+    DSD_MEMSET(&fake, 0, sizeof(fake));
+    fake.body = body;
+    fake.body_len = strlen(body);
+    fake.http_status = http_status;
+    dsd_rr_client* client = make_fake_client(&fake);
+    if (client == NULL) {
+        return -2;
+    }
+    dsd_rr_user_info info;
+    DSD_MEMSET(&info, 0, sizeof(info));
+    DSD_MEMSET(err, 0, sizeof(*err));
+    const int rc = dsd_rr_get_user_data(client, auth, &info, err);
+    dsd_rr_client_destroy(client);
+    return rc;
+}
+
+#define USER_DATA(inner)                                                                                               \
+    "<E:Envelope xmlns:E=\"http://schemas.xmlsoap.org/soap/envelope/\"><E:Body>"                                       \
+    "<getUserDataResponse><return>" inner "</return></getUserDataResponse></E:Body></E:Envelope>"
+
+/* Regression: a well-formed reply that named no account read as an accepted sign-in. */
+static void
+test_user_data_must_name_an_account(void) {
+    dsd_rr_auth auth;
+    fill_auth(&auth, "user");
+    dsd_rr_error err;
+    static const char* const k_unproven[] = {USER_DATA(""), USER_DATA("<username></username>"),
+                                             USER_DATA("<subExpireDate>11-24-2999</subExpireDate>")};
+    for (size_t i = 0; i < sizeof(k_unproven) / sizeof(k_unproven[0]); i++) {
+        expect("a reply with no username fails", user_data_from(k_unproven[i], 200, &auth, &err) == -1);
+        expect_ll("as an unexpected one", (long long)err.status, (long long)DSD_RR_ERR_PARSE);
+    }
+    expect("a username is enough", user_data_from(USER_DATA("<username>user</username>"), 200, &auth, &err) == 0);
+}
+
+#define FAULT(text)                                                                                                    \
+    "<E:Envelope xmlns:E=\"http://schemas.xmlsoap.org/soap/envelope/\"><E:Body><E:Fault>"                              \
+    "<faultcode>SERVER</faultcode><faultstring>" text "</faultstring></E:Fault></E:Body></E:Envelope>"
+#define A64 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+/* Regression: a faultstring was shown as sent, whatever it repeated. */
+static void
+test_fault_text_carries_no_credentials(void) {
+    dsd_rr_auth auth;
+    fill_auth(&auth, "user");
+    (void)DSD_SNPRINTF(auth.password, sizeof(auth.password), "%s", "pa&ss<w0rd");
+    (void)DSD_SNPRINTF(auth.app_key, sizeof(auth.app_key), "%s", "key-5a7");
+    dsd_rr_error err;
+    static const char* const k_echoes[] = {
+        FAULT("no such login: pa&amp;ss&lt;w0rd"), FAULT("bad key key-5a7"),
+        /* The detail is cut inside the password, where no whole match is left. */
+        FAULT(A64 A64 A64 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa pa&amp;ss&lt;w0rd")};
+    for (size_t i = 0; i < sizeof(k_echoes) / sizeof(k_echoes[0]); i++) {
+        expect("a fault fails", user_data_from(k_echoes[i], 500, &auth, &err) == -1);
+        expect_ll("as a fault", (long long)err.status, (long long)DSD_RR_ERR_SOAP_FAULT);
+        expect("with fixed text", strcmp(err.detail, "RadioReference reported an error") == 0);
+    }
+    expect("other text stays", user_data_from(FAULT("Service is down"), 500, &auth, &err) == -1
+                                   && strcmp(err.detail, "Service is down") == 0);
+}
+
 /**
  * @brief Run getUserData against user_data.xml with its subExpireDate replaced.
  *
@@ -1502,6 +1567,8 @@ int
 main(void) {
     test_availability_and_arguments();
     test_subscription_expiry();
+    test_user_data_must_name_an_account();
+    test_fault_text_carries_no_credentials();
     test_user_data_subscription_verdict();
     test_request_shape();
     test_talkgroups_send_zero_filters();
