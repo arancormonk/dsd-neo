@@ -12257,7 +12257,10 @@ auto_ppm_maybe_adjust(dsd_opts* opts, const dsd_state* state) {
 #if defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
 extern "C" void
 rtl_stream_test_auto_ppm_read(dsd_opts* opts) {
+    /* A stream's open makes the controller, whose lock the step takes; a zeroed one is no lock on Windows. */
+    controller_init(&controller);
     auto_ppm_maybe_adjust(opts, NULL);
+    controller_cleanup(&controller);
 }
 #endif
 
