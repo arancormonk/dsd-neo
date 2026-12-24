@@ -278,6 +278,16 @@ int dsd_tg_policy_lookup_group_label(const dsd_state* state, uint32_t tg, char* 
 int dsd_tg_policy_copy_snapshot(dsd_state* dst, const dsd_state* src);
 int dsd_tg_policy_evaluate_group_call(const dsd_opts* opts, const dsd_state* state, uint32_t tg, uint32_t src,
                                       int encrypted, int data_call, dsd_tg_policy_decision* out);
+/**
+ * @brief dsd_tg_policy_evaluate_group_call() for a call whose talkgroup is not known and never will be: a played
+ * recording that leaves it out (dsd_call_snapshot_played_target_left_out()).
+ *
+ * It is judged as a talkgroup no row lists: by the `*` pattern, every other talkgroup's row, alone, never by group 0's
+ * row or a range or pattern that takes 0. An allow list with no `*` row refuses it, any Hold misses it, and @p src is
+ * judged as in any group call. Returns 0, or -1 for a NULL @p out.
+ */
+int dsd_tg_policy_evaluate_unlisted_group_call(const dsd_opts* opts, const dsd_state* state, uint32_t src,
+                                               int encrypted, int data_call, dsd_tg_policy_decision* out);
 int dsd_tg_policy_evaluate_private_call(const dsd_opts* opts, const dsd_state* state, uint32_t src, uint32_t dst,
                                         int encrypted, int data_call, dsd_tg_policy_decision* out);
 /**

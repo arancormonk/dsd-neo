@@ -2697,6 +2697,75 @@ test_record_unknown_only_patterns(void) {
     return rc;
 }
 
+/* A call whose talkgroup a played file leaves out is one no row lists: no exact row, range or pattern that takes 0
+   decides it, but the `*` row does (the last of two), a Hold misses it, and an allow list
+   with no `*` row refuses it. Its radio is judged as any call's. A call to group 0 is still judged by 0's row. */
+static int
+test_unlisted_group_call(void) {
+    dsd_state* state = calloc(1, sizeof(*state));
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    if (!state || !opts) {
+        free(state);
+        free(opts);
+        return 1;
+    }
+    opts->trunk_tune_group_calls = 1;
+    int rc = 0;
+    dsd_tg_policy_entry entry;
+    init_entry(&entry, 0, "B", "Zero", DSD_TG_POLICY_SOURCE_IMPORTED);
+    rc |= expect_true("unlisted seed 0", dsd_tg_policy_append_exact(state, &entry) == 0);
+    init_entry(&entry, 0, "B", "One digit", DSD_TG_POLICY_SOURCE_IMPORTED);
+    entry.kind = DSD_TG_POLICY_ROW_PATTERN;
+    DSD_SNPRINTF(entry.pattern, sizeof entry.pattern, "%s", "x");
+    rc |= expect_true("unlisted seed x", dsd_tg_policy_add_pattern_entry(state, &entry) == 0);
+
+    dsd_tg_policy_decision d;
+    rc |= expect_true("unlisted: evaluated",
+                      dsd_tg_policy_evaluate_unlisted_group_call(opts, state, 1234U, 0, 0, &d) == 0);
+    rc |= expect_true("unlisted: no row that takes 0 is its", d.match == DSD_TG_POLICY_MATCH_NONE
+                                                                  && d.block_reasons == 0U && d.audio_allowed
+                                                                  && d.record_allowed && d.stream_allowed);
+    (void)dsd_tg_policy_evaluate_group_call(opts, state, 0U, 1234U, 0, 0, &d);
+    rc |= expect_true("group 0 is judged by its row", d.match == DSD_TG_POLICY_MATCH_EXACT && !d.audio_allowed);
+
+    opts->trunk_use_allow_list = 1;
+    (void)dsd_tg_policy_evaluate_unlisted_group_call(opts, state, 1234U, 0, 0, &d);
+    rc |= expect_true("unlisted: an allow list refuses it", d.block_reasons == DSD_TG_POLICY_BLOCK_ALLOWLIST);
+    static const char* const k_names[] = {"Others before", "Others"};
+    for (size_t i = 0; i < 2U; i++) {
+        init_entry(&entry, 0, i == 0U ? "B" : "A", k_names[i], DSD_TG_POLICY_SOURCE_IMPORTED);
+        entry.kind = DSD_TG_POLICY_ROW_PATTERN;
+        DSD_SNPRINTF(entry.pattern, sizeof entry.pattern, "%s", "*");
+        rc |= expect_true("unlisted seed catch-all", dsd_tg_policy_add_pattern_entry(state, &entry) == 0);
+    }
+    opts->record_unknown_only = 1;
+    (void)dsd_tg_policy_evaluate_unlisted_group_call(opts, state, 1234U, 0, 0, &d);
+    rc |= expect_true("unlisted: the last catch-all row is its row, and knows it not",
+                      d.match == DSD_TG_POLICY_MATCH_PATTERN && strcmp(d.name, "Others") == 0 && d.block_reasons == 0U
+                          && d.record_allowed);
+    dsd_tg_policy_decision group;
+    (void)dsd_tg_policy_evaluate_group_call(opts, state, 999U, 1234U, 0, 0, &group);
+    rc |= expect_true("unlisted: judged as a talkgroup no other row lists",
+                      group.match == d.match && strcmp(group.name, d.name) == 0
+                          && group.block_reasons == d.block_reasons);
+
+    state->tg_hold = 4321U;
+    (void)dsd_tg_policy_evaluate_unlisted_group_call(opts, state, 1234U, 0, 0, &d);
+    rc |= expect_true("unlisted: a Hold misses it", (d.block_reasons & DSD_TG_POLICY_BLOCK_HOLD) != 0U);
+    state->tg_hold = 0U;
+    rc |=
+        expect_true("unlisted: a radio row installed", dsd_test_install_radio_policy(state, 1234U, "B", 1, 1, 1) == 0);
+    (void)dsd_tg_policy_evaluate_unlisted_group_call(opts, state, 1234U, 0, 0, &d);
+    rc |= expect_true("unlisted: its radio is judged",
+                      d.block_reasons == DSD_TG_POLICY_BLOCK_SOURCE && d.tg_audio_allowed && !d.audio_allowed);
+    rc |= expect_true("unlisted: no decision to write",
+                      dsd_tg_policy_evaluate_unlisted_group_call(opts, state, 1234U, 0, 0, NULL) == -1);
+
+    free_test_state(state);
+    free(opts);
+    return rc;
+}
+
 /* A Record edit (issue #708) lands after a mode change in the same edit, and a row that does not listen records
    nothing whatever was asked. */
 static int
@@ -4872,6 +4941,7 @@ main(void) {
     rc |= test_session_avoids();
     rc |= test_call_skips();
     rc |= test_ota_final_blocks();
+    rc |= test_unlisted_group_call();
     rc |= test_ota_final_reasons_catch_all();
     rc |= test_record_unknown_only();
     rc |= test_record_unknown_only_patterns();

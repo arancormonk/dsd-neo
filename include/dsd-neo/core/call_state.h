@@ -154,8 +154,9 @@ enum {
     /** Read from a recording that names no site, channel or EDACS addressing mode: its history row shows none, rather
      *  than the zeros, or the AFS split, those would render as. */
     DSD_CALL_REPLAY_PLAYED = 1,
-    /** The reader played voice of it: its history row is kept even when the file names no party. A live call must earn
-     *  that by a positive end, since a stray sync opens one too; a file's frames passed their check when recorded. */
+    /** A voice frame of it has played, muted or not: only then is a call that names no party kept in the history and
+     *  shown. A live call must earn that by a positive end, since a stray sync opens one too; a file's frames passed
+     *  their check when recorded. */
     DSD_CALL_REPLAY_VOICE = 2,
 };
 
@@ -736,6 +737,28 @@ dsd_call_snapshot_target_is_known(const dsd_call_snapshot* call) {
            && (call->policy_target_id != 0U || call->ota_target_id != 0U
                || (call->has_service_metadata != 0U
                    && dsd_call_edacs_options_name_target(call->protocol, call->service_options)));
+}
+
+/**
+ * Whether @p call is played from a file that names no target the policy could judge (DSD_CALL_REPLAY_PLAYED). Unlike a
+ * live call's, it will not decode later, and it is not group 0: the file does not say so. The gates judge such a group
+ * call as one to a talkgroup no row lists (dsd_tg_policy_evaluate_unlisted_group_call()).
+ */
+static inline int
+dsd_call_snapshot_played_target_left_out(const dsd_call_snapshot* call) {
+    return call != NULL && (call->replay & DSD_CALL_REPLAY_PLAYED) != 0U && !dsd_call_snapshot_target_is_known(call);
+}
+
+/**
+ * What a played call that names no target is called, in the live view and in the history: "Private call", or by its
+ * protocol, "YSF call" or "ProVoice call", the two a reader marks (dsd_call_observation::replay).
+ */
+static inline const char*
+dsd_call_played_fallback_name(int protocol, int private_call) {
+    if (private_call) {
+        return "Private call";
+    }
+    return DSD_SYNC_IS_YSF(protocol) ? "YSF call" : "ProVoice call";
 }
 
 typedef struct {

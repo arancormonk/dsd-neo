@@ -905,7 +905,8 @@ struct DecryptionView {
         return call.policy_target_id != 0U ? call.policy_target_id : call.ota_target_id;
     }
 
-    // The policy's decision on a voice call whose target is known, as its protocol's gates judge it.
+    // The policy's decision on a voice call whose target is known, or left out of the file it plays from, as its
+    // protocol's gates judge it.
     dsd_tg_policy_decision
     blockPolicy() const {
         dsd_tg_policy_decision policy = {};
@@ -913,6 +914,9 @@ struct DecryptionView {
         if (call.kind == DSD_CALL_KIND_PRIVATE_VOICE) {
             dsd_tg_policy_evaluate_private_call(opts, state, static_cast<uint32_t>(call.ota_source_id),
                                                 static_cast<uint32_t>(effectiveTarget()), needs_key, 0, &policy);
+        } else if (dsd_call_snapshot_played_target_left_out(&call)) {
+            dsd_tg_policy_evaluate_unlisted_group_call(opts, state, static_cast<uint32_t>(call.ota_source_id),
+                                                       needs_key, 0, &policy);
         } else {
             const uint32_t target =
                 block_label_group_target(call, static_cast<uint32_t>(effectiveTarget()), opts, state);
@@ -941,8 +945,9 @@ struct DecryptionView {
             return QString();
         }
         uint32_t reasons = 0U;
-        if (dsd_call_snapshot_target_is_known(&call) && effectiveTarget() <= UINT32_MAX
-            && call.ota_source_id <= UINT32_MAX) {
+        // A played recording's missing target is no longer to be decoded, so its call is judged as the gates judge it.
+        if ((dsd_call_snapshot_target_is_known(&call) || dsd_call_snapshot_played_target_left_out(&call))
+            && effectiveTarget() <= UINT32_MAX && call.ota_source_id <= UINT32_MAX) {
             reasons = blockPolicy().block_reasons;
         } else if (sourceBlocked()) {
             // Its target is not known yet, but its radio is: the radio list's block applies once the radio is known.
