@@ -1896,7 +1896,7 @@ render_input_rtl_selector(FILE* out, const dsdneoUserConfig* cfg) {
 static void
 render_input_rtl(FILE* out, const dsdneoUserConfig* cfg) {
     render_input_rtl_selector(out, cfg);
-    render_input_rtl_common(out, cfg, 1);
+    render_input_rtl_common(out, cfg, cfg->input_source != DSDCFG_INPUT_AIRSPY); /* an Airspy's does not read it */
 }
 
 /* An Airspy [input]'s keys. A selection the loader refused (airspy_invalid: the serial named was refused, and the one

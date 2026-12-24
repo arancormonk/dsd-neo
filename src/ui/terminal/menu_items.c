@@ -64,7 +64,7 @@ static const NcMenuItem RTL_TUNING_ADV_ITEMS[] = {
      .on_select = act_auto_ppm_zerohz_prompt},
     {.id = "rtl.adv.ap_freeze",
      .label_fn = lbl_auto_ppm_freeze,
-     .help = "Hold the current auto-PPM correction and stop tracking until turned off.",
+     .help = "Hold retunes while auto-PPM trains on a carrier.",
      .on_select = act_auto_ppm_freeze},
     {.id = "rtl.adv.sep", .kind = NC_ITEM_SEPARATOR},
     {.id = "rtl.rtltcp_autotune",
