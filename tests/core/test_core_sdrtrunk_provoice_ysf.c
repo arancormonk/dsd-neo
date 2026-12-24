@@ -185,8 +185,8 @@ rig_play(play_rig* r, const char* json) {
 
 /* One publication, as the frontends read it through the shared call view, and the staged row beside it. */
 typedef struct {
-    int steps; /* the frames gone by when it went out */
     dsd_app_slot_call line;
+    int steps; /* the frames gone by when it went out */
     uint32_t row_target;
     uint32_t row_source;
     int row_enc;
