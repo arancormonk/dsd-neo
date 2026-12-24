@@ -25,6 +25,7 @@
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/keyring.h>
 #include <dsd-neo/core/nxdn_channel_access.h>
+#include <dsd-neo/core/nxdn_session.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/received_identity_site.h>
@@ -2110,9 +2111,10 @@ nxdn_tune_leaves_carrier(const dsd_opts* opts, dsd_state* state, long int freq) 
 /* An accepted tune left the carrier the canonical call was heard on (a call a takeover displaced, or one left from an
  * earlier follow): that call is over (EXPLICIT, synchronized, as DMR's dmr_sm_end_left_calls()), so voice heard on the
  * new carrier opens the followed call's own epoch instead of continuing it under its identity and policy, and a sync
- * loss there can never reacquire it. */
+ * loss there can never reacquire it. Its DES or AES session and cipher stay behind too. */
 static void
 nxdn_end_left_call(dsd_opts* opts, dsd_state* state) {
+    nxdn_cipher_leave_carrier(state);
     if (dsd_call_state_end_ex(state, 0U, dsd_decode_now_mono_s(), DSD_CALL_END_EXPLICIT) > 0) {
         dsd_event_sync_slot(opts, state, 0U);
     }
@@ -3741,6 +3743,14 @@ nxdn_vcall_process(dsd_opts* opts, dsd_state* state, const struct nxdn_vcall_inf
         }
         (void)nxdn_end_live_call(opts, state, reason);
         nxdn_call_identity_end(opts, state);
+        if (info->message_type != 0x07U && (state->NxdnElementsContent.F1 != 0U || state->NxdnElementsContent.F2 != 0U)
+            && nxdn_confirm_is_confirmed(state)) {
+            /* A whole TX_REL or DISC with a flag bit set, which is spare in both and ignored on reception (TS 1-A clause
+               9.1), releases as nxdn_message_type() has one without release. */
+            dsd_nxdn_session_end(state);
+            state->nxdn_cipher_type = 0;
+            nxdn_cipher_class_reset(state);
+        }
     }
     nxdn_vcall_print_summary(state, info);
     if (info->message_type == 0x01U && !nxdn_call_type_opens_call(info->call_type)) {
@@ -3789,11 +3799,9 @@ nxdn_vcall_iv_prepare_cipher(dsd_state* state) {
     if (state->nxdn_cipher_type == 0x03) {
         LFSR128n(state);
     }
-    if (state->nxdn_cipher_type == 0x02 && dsd_key_scalar_present(state, 0)) {
-        state->nxdn_new_iv = 1;
-    }
-    if (state->nxdn_cipher_type == 0x03 && dsd_key_aes_slot_complete(state, 0, 4U)) {
-        state->nxdn_new_iv = 1;
+    if ((state->nxdn_cipher_type == 0x02 && dsd_key_scalar_present(state, 0))
+        || (state->nxdn_cipher_type == 0x03 && dsd_key_aes_slot_complete(state, 0, 4U))) {
+        dsd_nxdn_session_hold_iv(state, state->nxdn_payload_mi);
     }
     return loaded;
 }
@@ -4078,13 +4086,15 @@ nxdn_scch_follow_busy(dsd_opts* opts, dsd_state* state, const struct nxdn_scch_i
                       const dsd_tg_policy_decision* decision, int preempted) {
     const int is_private_call = (info->gu == 1U) ? 1 : 0;
     const int held = nxdn_follow_holds_call(opts, state, info->id, is_private_call, freq);
-    const int leaves = info->rep1 != 31U && nxdn_tune_leaves_carrier(opts, state, freq);
+    const int leaves = nxdn_tune_leaves_carrier(opts, state, freq);
     dsd_trunk_tune_result tune_result = dsd_trunk_tuning_hook_tune_to_freq(opts, state, freq, 0, NULL);
     if (!dsd_trunk_tune_result_is_ok(tune_result)) {
         return;
     }
-    if (leaves) {
+    if (leaves && info->rep1 != 31U) {
         nxdn_end_left_call(opts, state);
+    } else if (leaves) {
+        nxdn_cipher_leave_carrier(state); // the termination ended the call
     }
     const nxdn_follow_how how = preempted ? NXDN_FOLLOW_PREEMPT : (held ? NXDN_FOLLOW_HELD : NXDN_FOLLOW_NEW);
     nxdn_scch_busy_tuned(state, info, freq, is_private_call, decision, how);
@@ -4154,6 +4164,7 @@ nxdn_scch_update_busy_display(const dsd_opts* opts, dsd_state* state, const stru
     if (info->rep1 == 31U) {
         // Channel-update termination signaling: positive over-the-air end evidence, for an NXDN call.
         (void)nxdn_end_live_call(opts, state, DSD_CALL_END_TERMINATOR);
+        dsd_nxdn_session_end(state);
         nxdn_call_identity_end(opts, state);
     } else if (info->rep1 != 0U && info->id != 0U) {
         /* ID 0 is the Null ID (TS 1-E Tables 6.6-5, 6.6-6): no destination, so no activity to note. */

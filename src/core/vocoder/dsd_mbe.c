@@ -27,6 +27,7 @@
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/keyring.h>
+#include <dsd-neo/core/nxdn_session.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/receive.h>
@@ -1144,45 +1145,19 @@ mbe_apply_nxdn_cipher1(dsd_state* state, char ambe_d[49]) {
     LFSRN(ambe_temp, ambe_d, state);
 }
 
-static void
-mbe_init_nxdn_cipher23_keystream(dsd_state* state) {
-    if (state->nxdn_cipher_type == 0x02 && state->nxdn_new_iv == 1 && state->nxdn_part_of_frame == 0) {
-        DSD_MEMSET(state->ks_octetL, 0, sizeof(state->ks_octetL));
-        DSD_MEMSET(state->ks_bitstreamL, 0, sizeof(state->ks_bitstreamL));
-        des_ofb_keystream_output(state->nxdn_payload_mi, state->R, state->ks_octetL, 26);
-        state->bit_counterL = 0;
-        dsd_unpack_bytes_to_bits(state->ks_octetL + 8, sizeof(state->ks_octetL) - 8U, state->ks_bitstreamL,
-                                 sizeof(state->ks_bitstreamL), (size_t)26U * 8U);
-        state->nxdn_new_iv = 0;
-    }
-
-    if (state->nxdn_cipher_type == 0x03 && state->nxdn_new_iv == 1 && state->nxdn_part_of_frame == 0) {
-        DSD_MEMSET(state->ks_octetL, 0, sizeof(state->ks_octetL));
-        DSD_MEMSET(state->ks_bitstreamL, 0, sizeof(state->ks_bitstreamL));
-        aes_ofb_keystream_output(state->aes_iv, state->aes_key, state->ks_octetL, DSD_AES_KEY_256, 15);
-        state->bit_counterL = 0;
-        dsd_unpack_bytes_to_bits(state->ks_octetL + 16, sizeof(state->ks_octetL) - 16U, state->ks_bitstreamL,
-                                 sizeof(state->ks_bitstreamL), (size_t)14U * 16U);
-        state->nxdn_new_iv = 0;
-    }
-}
-
-/* NXDN TS 1-D section 5.4.4.2: one DES/AES encryption session contains 32 EHR voice words of 49 bits. A missing
-   replacement IV cannot extend that session by repeating its final word. */
-#define MBE_NXDN_VOICE_KS_BITS ((size_t)32U * 49U)
-
-static int
+/* Decrypt one NXDN DES or AES word with the call's session (<dsd-neo/core/nxdn_session.h>), which starts at the first
+   word decoded in a superframe's first frame when an IV waits. Returns NULL, or why the word must be silent: no IV was
+   received for it, or its session's 32 words (NXDN TS 1-D section 5.4.4.2) are used up. */
+static const char*
 mbe_apply_nxdn_cipher23(dsd_state* state, char ambe_d[49]) {
-    mbe_init_nxdn_cipher23_keystream(state);
-
-    if (state->bit_counterL < 0 || (size_t)state->bit_counterL > MBE_NXDN_VOICE_KS_BITS - 49U) {
-        return -1;
+    if (state->nxdn_part_of_frame == 0) {
+        dsd_nxdn_session_start(state, state->nxdn_cipher_type);
     }
-
-    for (int i = 0; i < 49; i++) {
-        ambe_d[i] ^= (char)(state->ks_bitstreamL[state->bit_counterL++] & 1U);
+    const int decrypted = dsd_nxdn_session_decrypt(state, ambe_d);
+    if (decrypted > 0) {
+        return NULL;
     }
-    return 1;
+    return decrypted == 0 ? "NXDN_NO_IV" : "KEYSTREAM_EXHAUSTED";
 }
 
 static void
@@ -1324,12 +1299,13 @@ mbe_process_nxdn(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], dsd_voco
         mbe_apply_nxdn_cipher1(state, frame_ctx->ambe_d);
     }
 
-    //NXDN Generic Cipher 2 and Cipher 3 Keystream Application (to be tested)
-    else if (nxdn_crypto
+    // NXDN's DES and AES, with the key loaded: a word no received IV covers is never synthesized.
+    else if (frame_ctx->protocol == DSD_VOICE_PROTOCOL_NXDN
              && ((state->nxdn_cipher_type == 0x02 && dsd_key_scalar_present(state, 0))
                  || (state->nxdn_cipher_type == 0x03 && dsd_key_aes_slot_complete(state, 0, 4U)))) {
-        if (mbe_apply_nxdn_cipher23(state, frame_ctx->ambe_d) < 0) {
-            mbe_mute_exhausted_frame(opts, state, 0, frame_ctx);
+        const char* const silent = mbe_apply_nxdn_cipher23(state, frame_ctx->ambe_d);
+        if (silent != NULL) {
+            mbe_mute_crypto_frame(opts, state, 0, frame_ctx, silent);
             return;
         }
     }

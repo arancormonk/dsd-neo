@@ -73,6 +73,19 @@ typedef struct {
  * the two frames looked back over at that rate several times over. kind 0 marks an empty slot. */
 #define DSD_SYNC_HIT_HISTORY_LEN 64
 
+/* The encryption session of live NXDN DES and AES voice (<dsd-neo/core/nxdn_session.h>, which alone writes it): the key
+ * stream of its 32 voice words, packed, and the IV received for the next one. */
+typedef struct {
+    unsigned long long iv; /* the received IV that waits (iv_waits); all zero bits is one too */
+    int position;          /* the next word's first bit in the stream */
+    uint8_t iv_waits;      /* 1: iv keys the session that starts with the next superframe */
+    uint8_t active;        /* 1: stream is the session in progress */
+    uint8_t stream[196];
+    uint8_t frame_read;    /* 1: a frame was read, at frame_symbol of the symbol clock's epoch frame_epoch */
+    uint32_t frame_symbol; /* where the last frame read began (dsd_state::symbolcnt) */
+    uint32_t frame_epoch;  /* dsd_state::symbol_clock_epoch then */
+} dsd_nxdn_cipher_session;
+
 typedef struct {
     uint32_t symbolcnt[DSD_SYNC_HIT_HISTORY_LEN];
     uint8_t kind[DSD_SYNC_HIT_HISTORY_LEN];
@@ -2828,6 +2841,9 @@ struct dsd_state {
     uint8_t ks_octetR[129 * 18];         //arbitary size, but large enough for the largest packed PDUs
     uint8_t ks_bitstreamL[128 * 18 * 8]; //arbitary size, but large enough for the largest PDUs
     uint8_t ks_bitstreamR[129 * 18 * 8]; //arbitary size, but large enough for the largest PDUs
+    /* NXDN's own, which no other protocol's key stream or reset touches. Key material: outside every range a UI
+       snapshot copies, and in no trunk-scan target's snapshot. */
+    dsd_nxdn_cipher_session nxdn_session;
     int octet_counter;
 
     //AES Specific Variables
@@ -2835,8 +2851,6 @@ struct dsd_state {
     uint8_t aes_iv[16];
     uint8_t aes_ivR[16];
 
-    //NXDN DES and AES, signal new VCALL_IV and new IV
-    uint8_t nxdn_new_iv; //1 when a new IV comes in, else 0
     /* NXDN's working register, its own (P25 Phase 2 and DMR keep slot 2's MI in payload_miN, which NXDN once shared):
        the Scramble LFSR (dPMR's too), loaded from the key and run on, or the DES/AES IV a VCALL_IV carried. No other
        protocol reads or writes it, so a key-derived value here never reaches another protocol's metadata. */

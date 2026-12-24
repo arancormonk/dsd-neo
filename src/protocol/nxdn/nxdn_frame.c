@@ -31,6 +31,7 @@
 #include <dsd-neo/core/constants.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/file_io.h>
+#include <dsd-neo/core/nxdn_session.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/receive.h>
 #include <dsd-neo/core/state.h>
@@ -574,7 +575,7 @@ nxdn_apply_data_frame_lfsr(dsd_state* state) {
     }
 
     if (state->nxdn_cipher_type == 0x2 || state->nxdn_cipher_type == 0x3) {
-        state->bit_counterL += 49L * 4;
+        dsd_nxdn_session_skip(state, 4);
     }
 }
 
@@ -587,9 +588,12 @@ nxdn_apply_pre_voice_facch1_lfsr(dsd_state* state) {
         nxdn_roll_voice_lfsr(state, 2);
     }
     if (state->nxdn_cipher_type == 0x2 || state->nxdn_cipher_type == 0x3) {
-        state->bit_counterL += 49L * 2;
+        dsd_nxdn_session_skip(state, 2);
     }
 }
+
+/* A frame that begins more than a frame and a half after the last one read does not follow it: one between was lost. */
+#define NXDN_SESSION_FRAME_REACH 288U
 
 /* Whether the frame is a frame of the voice superframe that can carry its own position: a Type-D RTCH2 frame whose
    LICH names the superframe structure (USC 1x, NXDN TS 1-E Table 5.2-1) with its SCCH, or a Type-C frame with a
@@ -883,10 +887,51 @@ nxdn_decode_sacch2_channels(dsd_opts* opts, dsd_state* state, const nxdn_frame_c
     }
 }
 
+/* Whether the frame is a transmission's first (NXDN TS 1-B clauses 4.1.1 and 4.1.5, TS 1-F clause 11.9.1): a checked VCALL
+   that names a call, on a FACCH1 beside a SACCH or SCCH outside the superframe. A VCALL repeated inside the call comes with
+   the superframe's. */
+static int
+nxdn_frame_starts_transmission(const dsd_state* state, const nxdn_frame_ctx* ctx) {
+    const int outside_superframe = (ctx->sacch && state->nxdn_sacch_non_superframe != 0)
+                                   || (ctx->scch && !nxdn_frame_steps_after_signalling(state, ctx));
+    if (ctx->foreign || !outside_superframe) {
+        return 0;
+    }
+    for (int half = 0; half < 2; half++) {
+        const nxdn_facch1_decode* const facch1 = &ctx->facch1[half];
+        if ((ctx->facch & (1 << half)) == 0 || facch1->crc != facch1->check) {
+            continue;
+        }
+        /* The ARIB VCALL carries its call type an octet later. */
+        const int arib = convert_bits_into_output(&facch1->trellis[0], 8) == 0xE1U;
+        const uint8_t call_type = (uint8_t)convert_bits_into_output(&facch1->trellis[arib ? 24 : 16], 3);
+        if ((arib || convert_bits_into_output(&facch1->trellis[2], 6) == 0x01U)
+            && nxdn_call_type_opens_call(call_type)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The last transmission's release may have been missed: its IV keys nothing of this one, and its cipher, however well
+   established, holds back nothing this one's VCALL names (as at a release, nxdn_message_type()). A forced scrambler (-4)
+   is the user's and stays. */
+static void
+nxdn_forget_last_transmission(dsd_state* state) {
+    dsd_nxdn_session_end(state);
+    if (state->M != 1 || !dsd_key_scalar_present(state, 0)) {
+        state->nxdn_cipher_type = 0;
+        nxdn_cipher_class_reset(state);
+    }
+}
+
 static void
 nxdn_decode_facch_channels(dsd_opts* opts, dsd_state* state, const nxdn_frame_ctx* ctx) {
     const nxdn_facch1_decode* const a = &ctx->facch1[0];
     const nxdn_facch1_decode* const b = &ctx->facch1[1];
+    if (nxdn_frame_starts_transmission(state, ctx)) {
+        nxdn_forget_last_transmission(state);
+    }
     if (ctx->facch & 1) {
         nxdn_handle_facch1(opts, state, a->trellis, a->m_data, a->crc, a->check, ctx->facch == 3 ? 1U : 0U);
     }
@@ -993,7 +1038,7 @@ nxdn_handle_post_voice_facch2_lfsr(dsd_state* state, const nxdn_frame_ctx* ctx) 
     }
 
     if (state->nxdn_cipher_type == 0x2 || state->nxdn_cipher_type == 0x3) {
-        state->bit_counterL += 49L * 2;
+        dsd_nxdn_session_skip(state, 2);
     }
 }
 
@@ -1074,6 +1119,17 @@ nxdn_settle_fsw_anchor(const dsd_opts* opts, dsd_state* state, int lich_ok) {
     }
 }
 
+/* A frame of the followed channel that began at @p frame_symbol is about to act. When it does not follow the last one read,
+   the cipher session goes (dsd_nxdn_session_note_frame()), and so do the segments of a SACCH message gathered before the
+   gap: a VCALL_IV made of two messages would key a session with an IV nobody sent. */
+static void
+nxdn_frame_note_continuity(dsd_state* state, uint32_t frame_symbol) {
+    if (state->nxdn_frame_foreign == 0U
+        && !dsd_nxdn_session_note_frame(state, frame_symbol, NXDN_SESSION_FRAME_REACH)) {
+        nxdn_sacch_break_superframe(state);
+    }
+}
+
 /* Open the frame's evidence accounting for a frame that began at @p frame_symbol. NXDN96's accept needs a hit one
    frame before; NXDN48's takes two at any distance, so an NXDN48 frame runs on only from a frame read one frame
    before it, and its strong checks hold at once only when its sync word followed another one frame before it
@@ -1081,6 +1137,7 @@ nxdn_settle_fsw_anchor(const dsd_opts* opts, dsd_state* state, int lich_ok) {
 static void
 nxdn_frame_begin_evidence(const dsd_opts* opts, dsd_state* state, uint32_t frame_symbol) {
     const int nxdn48 = dsd_frame_sync_active_nxdn_variant(opts, state) == DSD_NXDN_VARIANT_48;
+    nxdn_frame_note_continuity(state, frame_symbol);
     nxdn_confirm_note_frame_start(state, frame_symbol, !nxdn48, nxdn48 && state->nxdn48_accept_corroborated);
     nxdn_confirm_begin_frame(state);
 }

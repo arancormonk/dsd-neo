@@ -20,6 +20,7 @@
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/nxdn_channel_access.h>
+#include <dsd-neo/core/nxdn_session.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/p25_patch.h>
@@ -3746,7 +3747,7 @@ no_carrier_reset_payload_and_keystream_state(dsd_state* state) {
     state->bit_counterL = 0;
     state->bit_counterR = 0;
     state->xl_is_hdu = 0;
-    state->nxdn_new_iv = 0;
+    dsd_nxdn_session_wipe(state);
 }
 
 static void
@@ -4325,7 +4326,9 @@ carrier_boundary_forget_assemblies(dsd_opts* opts, dsd_state* state) {
     p25_crypto_reset_slot(state, 0);
     p25_crypto_reset_slot(state, 1);
     /* NXDN: its own working register (the Scramble LFSR, or the IV a VCALL_IV carried), which the P25 slot reset above
-       cleared too while the two shared one register: the next carrier's call loads or receives its own. */
+       cleared too while the two shared one register: the next carrier's call loads or receives its own. So does its
+       DES or AES session, key stream and all. */
+    dsd_nxdn_session_wipe(state);
     state->nxdn_payload_mi = 0;
     state->nxdn_iv_on_air = 0U;
 }
@@ -4470,6 +4473,7 @@ dsd_engine_carrier_boundary(dsd_opts* opts, dsd_state* state, dsd_carrier_bounda
        the run's first landing (dsd_state::run_landed). */
     dmr_forget_call_privacy(state);
     dsd_engine_boundary_holds_dmr_voice(state);
+    nxdn_cipher_leave_carrier(state);
     /* The digital voice level starts the next carrier's reception at its start gain (issue #518). Not in the forget
        above, which a stream gap runs too: that is the same carrier, whose transmissions decide. */
     dsd_voice_level_reset(state, -1);

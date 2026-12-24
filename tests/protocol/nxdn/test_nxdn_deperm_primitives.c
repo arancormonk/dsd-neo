@@ -805,9 +805,11 @@ test_sacch2_state_update(void) {
 
     const uint64_t call_epoch = call.epoch;
     state.nxdn_frame_ends_voice = 0U;
+    state.nxdn_session.active = 1U;
     make_sacch2_trellis(trellis, 1U, 2U, 0x1EU);
     nxdn_handle_sacch2(&opts, &state, trellis, m_data, 0x15U, 0x15U);
     rc |= expect_int("sacch2-end-ends-the-voice", state.nxdn_frame_ends_voice, 1);
+    rc |= expect_int("sacch2-end-drops-the-cipher-session", state.nxdn_session.active, 0);
     rc |= expect_u8_at("sacch2-end-message-type", 0U, state.nxdn_dcr_sf_message_type, 0x1EU);
     rc |= expect_int("sacch2-end-canonical", dsd_call_state_get(&state, 0U, &call), 1);
     rc |= expect_int("sacch2-end-phase", call.phase, DSD_CALL_PHASE_ENDED);
@@ -2777,7 +2779,7 @@ test_nxdn_history_mi_only_from_received_iv(void) {
     rc |= expect_int("history-mi-des-iv-event-mi",
                      histories[0].Event_History_Items[0].mi == 0x1122334455667788ULL ? 1 : 0, 1);
     rc |= expect_int("history-mi-des-iv-published-decryptable", call.crypto, DSD_CALL_CRYPTO_DECRYPTABLE);
-    rc |= expect_int("history-mi-des-iv-armed", state->nxdn_new_iv, 1);
+    rc |= expect_int("history-mi-des-iv-armed", state->nxdn_session.iv_waits, 1);
     free_fixture(opts, state);
 
     /* A scrambled call ran its register on (LFSRN()); the call's cipher then reads DES: that key stream is no MI. */

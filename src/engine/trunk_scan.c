@@ -54,6 +54,7 @@
 #include <dsd-neo/engine/trunk_tuning.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/protocol/dmr/dmr_trunk_sm.h>
+#include <dsd-neo/protocol/nxdn/nxdn.h>
 #include <dsd-neo/protocol/nxdn/nxdn_trunk_diag.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_sm_watchdog.h>
@@ -4195,6 +4196,7 @@ static void
 trunk_scan_leave_carrier(dsd_opts* opts, dsd_state* state) {
     dsd_event_flush_orphan_recordings(opts, state);
     dsd_engine_forget_carrier_decoding(opts, state);
+    nxdn_cipher_leave_carrier(state);
     dsd_voice_level_reset(state, -1);
     dsd_rxid_reset(state);
     dmr_ras_reset(state);
