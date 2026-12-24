@@ -214,6 +214,7 @@ struct RadioReferenceModel::Reply {
     Fetch kind = FetchUserData;
     quint64 generation = 0;
     quint64 credRevision = 0;
+    quint64 passwordRevision = 0;
     int errorKind = NoError;
     QString errorText;
     /* The username it was sent with; empty for the one request that carries no sign-in. */
@@ -236,6 +237,7 @@ struct RadioReferenceModel::Request {
     Fetch kind = FetchUserData;
     quint64 generation = 0;
     quint64 credRevision = 0;
+    quint64 passwordRevision = 0;
     dsd_rr_auth auth{};
 
     ~Request() { scrub_auth(&auth); }
@@ -501,6 +503,7 @@ RadioReferenceModel::onFetchDone(void* user, dsd_rr_status status, const dsd_rr_
     reply.kind = request->kind;
     reply.generation = request->generation;
     reply.credRevision = request->credRevision;
+    reply.passwordRevision = request->passwordRevision;
     reply.errorKind = error_kind_for(status);
     if (status != DSD_RR_OK) {
         /* Server text only. dsd_rr_error::detail is sanitized by the client and
@@ -511,6 +514,10 @@ RadioReferenceModel::onFetchDone(void* user, dsd_rr_status status, const dsd_rr_
     }
     if (request->kind != FetchCountries) {
         reply.sentUsername = bounded_field(request->auth.username, sizeof(request->auth.username));
+    } else if (reply.errorKind == AuthError) {
+        /* The one request that carries no sign-in: whatever this is, it is no refusal of one. */
+        reply.errorKind = ServerError;
+        reply.errorText = tr("RadioReference reported an error");
     }
     if (status == DSD_RR_OK && request->kind == FetchUserData) {
         /* The credentials RadioReference just accepted, copied out before the
@@ -627,8 +634,9 @@ bool
 RadioReferenceModel::wipePassword() {
     const bool held = !m_password.isEmpty();
     scrub_qstring(m_password);
-    m_passwordOwner.clear();
+    m_passwordRevision++;
     m_passwordRestored = false;
+    setPasswordOwner(QString());
     return held;
 }
 
@@ -651,8 +659,9 @@ RadioReferenceModel::restorePassword(const QString& username, const QString& pas
     }
     /* A deep copy: the caller scrubs its own, and a shared buffer would detach instead. */
     m_password = QString(password.constData(), password.size());
-    m_passwordOwner = username;
+    m_passwordRevision++;
     m_passwordRestored = true;
+    setPasswordOwner(username);
     onCredentialEdited();
     Q_EMIT passwordChanged();
     return true;
@@ -687,9 +696,24 @@ RadioReferenceModel::onUsernameChanged() {
 }
 
 void
-RadioReferenceModel::noteAccepted(quint64 revision, const QString& username) {
-    if (revision == m_credRevision && !username.isEmpty() && !m_password.isEmpty()) {
-        m_passwordOwner = username;
+RadioReferenceModel::setPasswordOwner(const QString& username) {
+    const bool was = passwordAccepted();
+    m_passwordOwner = username;
+    if (was != passwordAccepted()) {
+        Q_EMIT passwordAcceptedChanged();
+    }
+}
+
+void
+RadioReferenceModel::noteAccepted(quint64 passwordRevision, const QString& username) {
+    if (passwordRevision != m_passwordRevision || username.isEmpty() || m_password.isEmpty()) {
+        return;
+    }
+    setPasswordOwner(username);
+    if (!passwordFitsUsername()) {
+        onUsernameChanged(); /* it did, while the request was out */
+    } else if (m_accountState == AccountRejected) {
+        setAccountState(AccountNone);
     }
 }
 
@@ -754,6 +778,12 @@ RadioReferenceModel::passVerifiedCredentials(const VerifiedSink& sink) const {
     sink(held.username, held.password, m_passwordRestored);
 }
 
+bool
+RadioReferenceModel::appKeySendable() const {
+    /* A built-in key is checked when the build is configured, and the stored one is not sent then. */
+    return buildHasAppKey() || sendable(m_prefs->rrAppKey(), m_prefs->rrAppKey().toUtf8());
+}
+
 QString
 RadioReferenceModel::credentialProblem() const {
     if (m_prefs == nullptr || !credentialsReady()) {
@@ -777,7 +807,7 @@ RadioReferenceModel::credentialProblem() const {
     if (!sendable(username, username.toUtf8()) || !passwordSendable) {
         return tr("That RadioReference username or password holds a character that cannot be sent.");
     }
-    if (chooseAppKey(dsd_rr_builtin_app_key(), m_prefs->rrAppKey()).contains('\0')) {
+    if (!appKeySendable()) {
         return tr("That RadioReference application key holds a character that cannot be sent.");
     }
     if (static_cast<size_t>(username.toUtf8().size()) >= sizeof(auth.username)) {
@@ -817,7 +847,7 @@ RadioReferenceModel::fillAuth(dsd_rr_auth* auth) const {
      * still finds the user's own key where they left it. */
     const QByteArray key = chooseAppKey(dsd_rr_builtin_app_key(), m_prefs->rrAppKey());
 
-    const bool whole = sendable(m_prefs->rrUsername(), user) && sendable(m_password, password) && !key.contains('\0');
+    const bool whole = sendable(m_prefs->rrUsername(), user) && sendable(m_password, password) && appKeySendable();
     const bool fits = whole && static_cast<size_t>(user.size()) < sizeof(auth->username)
                       && static_cast<size_t>(password.size()) < sizeof(auth->password)
                       && static_cast<size_t>(key.size()) < sizeof(auth->app_key);
@@ -915,6 +945,7 @@ RadioReferenceModel::beginFetch(Fetch kind) {
     request->kind = kind;
     request->generation = m_generation;
     request->credRevision = m_credRevision;
+    request->passwordRevision = m_passwordRevision;
     if (!fillAuth(&request->auth)) {
         delete request;
         setError(ConfigError, credentialProblem());
@@ -1481,16 +1512,17 @@ RadioReferenceModel::applyFailure(const Reply& reply, bool stillCurrent, bool dr
 
 void
 RadioReferenceModel::applyReply(const Reply& reply) {
+    if (reply.errorKind == NoError || reply.errorKind == SubscriptionError) {
+        /* RadioReference accepted the pair, an expired subscription included. Before anything is told so, and whether
+         * or not anyone still waits for this reply. */
+        noteAccepted(reply.passwordRevision, reply.sentUsername);
+    }
     if (reply.generation != m_generation) {
         /* The user moved on; a stale reply must not overwrite fresh state. */
         return;
     }
 
     const bool current = reply.credRevision == m_credRevision;
-    if (reply.errorKind == NoError || reply.errorKind == SubscriptionError) {
-        /* RadioReference accepted the pair, an expired subscription included. Before anything is told so. */
-        noteAccepted(reply.credRevision, reply.sentUsername);
-    }
     const bool dropped = current && reply.errorKind == AuthError && dropRefusedPassword();
     const quint64 revision = m_credRevision;
 

@@ -34,6 +34,7 @@ QtObject {
     property var talkgroupSummary: ({})
     property string sessionPassword: ""
     readonly property bool hasPassword: sessionPassword.length > 0
+    property bool passwordAccepted: false
     property int accountState: 0
     property string accountMessage: ""
     readonly property bool checkingAccount: accountState === 1
@@ -50,6 +51,7 @@ QtObject {
         passwordCommits++;
         if (value === sessionPassword)
             return;
+        passwordAccepted = false;
         sessionPassword = value;
         credentialsReady = value.length > 0;
         accountState = 0;
@@ -74,10 +76,12 @@ QtObject {
         errorIsSubscription = state === 4;
         errorText = state >= 3 ? (state === 5 && message !== undefined ? message : "Account check failed") : "";
         accountState = state;
+        passwordAccepted = passwordAccepted || state === 2 || state === 4;
     }
     function resetAccount() {
         buildHasAppKey = true;
         sessionPassword = "";
+        passwordAccepted = false;
         credentialsReady = false;
         accountState = 0;
         accountMessage = "";

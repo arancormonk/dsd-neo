@@ -566,6 +566,8 @@ test_credentials_that_cannot_be_sent(void) {
         /* A C string would end at the NUL and send another key. */
         {"a NUL in the key", kUsername, kPassword, QStringLiteral("ab") + QChar(u'\0') + QStringLiteral("cd"), false,
          "application key holds"},
+        {"a byte-order mark in the key", kUsername, kPassword, QString(QChar(0xfeff)) + kAppKey, false,
+         "application key holds"},
         {"a long key", kUsername, kPassword, QString(64, QLatin1Char('k')), false, "application key is too long"},
     };
 
@@ -2823,7 +2825,7 @@ test_edit_drops_a_late_auth_failure_of_any_fetch(void) {
         const ReplyCounter counter(&h.model);
         h.fake.serveFault = true;
 
-        h.model.loadCountries();
+        h.model.loadStateSystems(20);
         edit.apply(h);
         await_replies(counter, 1);
         expect(edit_label(edit, "a late list refusal never sets errorIsAuth").constData(), !h.model.errorIsAuth());
@@ -2850,7 +2852,7 @@ test_any_refusal_updates_the_verdict(void) {
         pump(h.model);
         expect_int("the check verifies", h.model.accountState(), M::AccountVerified);
         h.fake.serveFault = true;
-        h.model.loadCountries();
+        h.model.loadStateSystems(20);
         pump(h.model);
         expect_int("a refused browse makes it Rejected", h.model.accountState(), M::AccountRejected);
         expect("with errorIsAuth as before", h.model.errorIsAuth());
@@ -2861,18 +2863,18 @@ test_any_refusal_updates_the_verdict(void) {
         h.model.checkAccount();
         pump(h.model);
         h.fake.failWith = DSD_RR_ERR_NETWORK;
-        h.model.loadCountries();
+        h.model.loadStateSystems(20);
         pump(h.model);
         expect_int("a network failure keeps Verified", h.model.accountState(), M::AccountVerified);
         h.fake.failWith = DSD_RR_ERR_HTTP;
-        h.model.loadCountries();
+        h.model.loadStateSystems(20);
         pump(h.model);
         expect_int("and so does a server failure", h.model.accountState(), M::AccountVerified);
     }
     {
         Harness h;
         h.fake.serveFault = true;
-        h.model.loadCountries();
+        h.model.loadStateSystems(20);
         pump(h.model);
         expect_int("a refused browse with no check yet is Rejected too", h.model.accountState(), M::AccountRejected);
         h.fake.serveFault = false;
@@ -3114,6 +3116,49 @@ test_an_answered_search_binds_the_password(void) {
     expect("the country list carries no sign-in and proves nothing", open.model.hasPassword());
 }
 
+/* The name changed while the request that proves the password was out: it was accepted for the old one. */
+void
+test_an_answer_after_a_rename_drops_the_password(void) {
+    Harness h;
+    h.model.loadStateSystems(20);
+    h.prefs.setRrUsername(QString());
+    expect("one not accepted yet survives the edit", h.model.hasPassword());
+    pump(h.model);
+    expect("the answer is still awaited", !h.model.systems().isEmpty());
+    expect("and takes the password with the old name", !h.model.hasPassword());
+
+    /* Another password typed meanwhile is not the one that was accepted. */
+    Harness typed;
+    typed.model.loadStateSystems(20);
+    typed.model.setPassword(QStringLiteral("another_password"));
+    pump(typed.model);
+    typed.prefs.setRrUsername(QStringLiteral("someone_else"));
+    expect("a newer one is still nobody's", typed.model.hasPassword());
+}
+
+/* A refusal, then the same sign-in answered: the refusal no longer stands in the way of the place lookups. */
+void
+test_an_answer_ends_an_older_refusal(void) {
+    Harness h;
+    h.model.noteRefusal(h.model.credentialRevision(), QStringLiteral("refused"));
+    h.model.loadStateSystems(20);
+    pump(h.model);
+    expect_int("no longer rejected", h.model.accountState(), dsd_qt::RadioReferenceModel::AccountNone);
+}
+
+/* The country list carries no sign-in, so a fault that calls itself AUTH there refuses none. */
+void
+test_a_fault_without_a_sign_in_refuses_none(void) {
+    Harness h;
+    h.model.clearPassword();
+    expect("restored", h.model.restorePassword(kUsername, kPassword));
+    h.fake.serveFault = true;
+    h.model.loadCountries();
+    pump(h.model);
+    expect_int("a server error", h.model.errorKind(), dsd_qt::RadioReferenceModel::ServerError);
+    expect("the saved password stays", h.model.hasPassword() && h.model.credentialsReady());
+}
+
 /* A refusal from the place lookups lands while a check of the same sign-in is out: one answer, not both. */
 void
 test_a_refusal_elsewhere_retires_the_check(void) {
@@ -3163,21 +3208,22 @@ test_verified_sink_gets_the_checked_credentials(void) {
     install_sink(h, &log);
 
     h.model.checkAccount();
-    /* Behind AppPrefs' back, so nothing retires the check: the sink must still
-     * report what was sent, not what the settings hold when the reply lands. */
-    QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("dsd-neo"), QStringLiteral("dsd-neo-app"))
-        .setValue(QStringLiteral("rr/username"), QStringLiteral("changed_behind_the_check"));
-    expect_str("the settings really changed", h.prefs.rrUsername(), QStringLiteral("changed_behind_the_check"));
     pump(h.model);
     expect_int("the sink is called once", log.calls, 1);
     expect_int("after the state is Verified", log.stateAtCall, dsd_qt::RadioReferenceModel::AccountVerified);
     expect_str("with the username that was checked", log.username, kUsername);
     expect_str("and the password that was checked", log.password, kPassword);
 
-    /* That name was never accepted with this password, so nothing goes out for the two of them. */
+    /* Behind AppPrefs' back, so nothing retires the check: the answer is for a pair the settings no longer hold. */
+    h.model.checkAccount();
+    QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("dsd-neo"), QStringLiteral("dsd-neo-app"))
+        .setValue(QStringLiteral("rr/username"), QStringLiteral("changed_behind_the_check"));
+    expect_str("the settings really changed", h.prefs.rrUsername(), QStringLiteral("changed_behind_the_check"));
     dsd_rr_auth auth;
     expect("an accepted password is not sent with another name", !h.model.fillAuth(&auth));
-    expect("and the form asks for one", !h.model.credentialsReady());
+    pump(h.model);
+    expect_int("no sink hears of it", log.calls, 1);
+    expect("and the form asks for the password", !h.model.hasPassword() && !h.model.credentialsReady());
     h.prefs.setRrUsername(kUsername);
     h.model.setPassword(kPassword);
 
@@ -3266,6 +3312,9 @@ main(int argc, char** argv) {
     test_credentials_gate();
     test_credentials_that_cannot_be_sent();
     test_an_answered_search_binds_the_password();
+    test_an_answer_after_a_rename_drops_the_password();
+    test_an_answer_ends_an_older_refusal();
+    test_a_fault_without_a_sign_in_refuses_none();
     test_a_refusal_elsewhere_retires_the_check();
     test_browse_pipeline();
     test_trunked_system();

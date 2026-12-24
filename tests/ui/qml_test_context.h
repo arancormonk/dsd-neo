@@ -9070,6 +9070,7 @@ class Setup : public QObject {
         rr[QStringLiteral("errorIsSubscription")] = false;
         /* The account check, at rest: no session password, nothing checked (AccountNone). */
         rr[QStringLiteral("hasPassword")] = false;
+        rr[QStringLiteral("passwordAccepted")] = false;
         rr[QStringLiteral("accountState")] = 0;
         rr[QStringLiteral("accountMessage")] = QString();
         rr[QStringLiteral("checkingAccount")] = false;

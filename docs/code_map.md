@@ -26242,8 +26242,10 @@ Qt Quick frontend (`src/ui/qt`):
   (`qstring_scrub.h`), best effort: a string still shared with another holder detaches, and only the fresh copy is
   zeroed. An accepted or restored password belongs to its username: `rrUsernameChanged` drops it before
   `credentialsChanged()`, and `fillAuth()` and `credentialsReady()` refuse the pair when the stored name differs without
-  a signal; one only typed survives a username edit. The owner is set before the verdict is published, an expired
-  subscription included. `AUTH` for a restored password drops it before the refusal is published
+  a signal; one only typed survives a username edit. The owner is set by any answered
+  request that carried the sign-in (`noteAccepted(passwordRevision, username)`, place lookups and late replies included,
+  an expired subscription too), before a verdict is published; when the username changed meanwhile the password goes
+  then. `passwordAccepted` says it has one. `AUTH` for a restored password drops it before the refusal is published
   (`dropRefusedPassword()`), with the verdict and error kept, from `RrPlaceService` too (`noteRefusal(revision, detail)`,
   which also retires a check in flight). That service stops its queue and ends an update whenever the account becomes
   Rejected, whoever asked, and counts a Rejected account as signed out. `credentialProblem()` words what
@@ -29493,8 +29495,8 @@ thread. When they are called is `RrSavedPassword`'s, under UI, Qt.
   then deletes it and any temporary file. It answers true only when one of the two worked. The key is deleted on the
   worker after it.
 - Outcomes (`SavedPasswordVault`, `DecoderHost::SavedPasswordOutcome`; the suite checks they agree): a bad tag or a
-  malformed file removes the record (`UNREADABLE`, or `NOT_REMOVED` when it would not go); any other failure is retried once after 100 ms and then keeps it
-  (`UNAVAILABLE`). A save opens what it sealed and compares it before it replaces the file, and replaces a key that failed
+  malformed file removes the record (`UNREADABLE`, or `NOT_REMOVED` when it would not go); a Keystore failure is retried once
+  after 100 ms, and that or a file that cannot be read then keeps it (`UNAVAILABLE`). A save opens what it sealed and compares it before it replaces the file, and replaces a key that failed
   twice, after removing the record that key sealed. `exists()`, asked at every start, sweeps a leftover temporary file.
 - A password crosses JNI as a UTF-8 `byte[]`. The entry points let no exception out and answer whether they
   took the call. A saved password is overwritten on every path; a loaded one is overwritten once `DsdNative.nativeSavedPassword` has copied it. The answer is queued to the

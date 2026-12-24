@@ -806,6 +806,28 @@ test_the_form() {
     expect("what was typed is what is saved", device.password == kNewer && device.username == kAlice);
     expect("and nothing else was", run.host.submitted == QStringList{QString(kNewer)});
 
+    /* A check cancelled, the field passed through, then a search with the same sign-in. */
+    run.saved->setRemember(false);
+    input->forceActiveFocus();
+    password->setProperty("text", QString(kPassword));
+    form->setProperty("revealed", true);
+    nameInput->forceActiveFocus();
+    run.model.cancel();
+    run.pump();
+    const int cancelled = run.fake.requests;
+    input->forceActiveFocus();
+    nameInput->forceActiveFocus();
+    run.pump();
+    expect("a committed password only passed through is not checked again", run.fake.requests == cancelled);
+    run.fake.payload = fixture("county_info.xml");
+    run.model.loadCountySystems(836);
+    run.pump();
+    expect("a password a search proved does not stay in the field",
+           password->property("text").toString().isEmpty() && !form->property("revealed").toBool());
+    run.accepts();
+    run.saved->setRemember(true);
+    run.check();
+
     /* Forget with a draft in the field. */
     input->forceActiveFocus();
     password->setProperty("text", QStringLiteral("SENTINEL_draft"));

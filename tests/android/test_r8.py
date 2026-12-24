@@ -162,6 +162,10 @@ class R8ArtifactTests(unittest.TestCase):
         for wrong in ("(IILjava/lang/String;)V", "(JI[B)V", "(II[B)I"):
             with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "does not match its C"):
                 r8.verify_jni(set(), {(*key, wrong): native}, {}, set(), set(), set(), (), (), signatures)
+        configure = (r8.APP_PACKAGE + "DsdNative", "nativeConfigure")
+        with self.assertRaisesRegex(ValueError, "does not match its C"):
+            r8.verify_jni(set(), {(*configure, "([Ljava/lang/Integer;J)I"): native}, {}, set(), set(), set(), (), (),
+                          signatures)
 
     def test_production_contract_reads_descriptors_and_all_native_exports(self):
         upcalls, downcalls = r8.jni_contract(ROOT)

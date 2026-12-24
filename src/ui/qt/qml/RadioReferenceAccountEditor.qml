@@ -49,9 +49,9 @@ Column {
     property bool draftCommitted: false
     // One RadioReference accepted needs no draft either: the placeholder then
     // says which password is held.
-    readonly property bool accountAccepted: radioReference.accountState === editor.accountVerified || radioReference.accountState === editor.accountExpired
-    onAccountAcceptedChanged: {
-        if (editor.accountAccepted && editor.draftCommitted)
+    readonly property bool passwordAccepted: radioReference.passwordAccepted
+    onPasswordAcceptedChanged: {
+        if (editor.passwordAccepted && editor.draftCommitted)
             editor.resetDraft();
     }
     readonly property bool passwordHeld: radioReference.hasPassword
@@ -346,8 +346,9 @@ Column {
             onEditingFinished: {
                 if (passwordField.text.length === 0)
                     return;
+                var changed = !editor.draftCommitted;
                 editor.commitPassword();
-                editor.fieldCommitted(true);
+                editor.fieldCommitted(changed);
             }
         }
 

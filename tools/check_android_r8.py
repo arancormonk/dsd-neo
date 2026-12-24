@@ -124,7 +124,9 @@ def jni_contract(source_root):
 JNI_TYPES = {
     "void": "V", "jboolean": "Z", "jint": "I", "jlong": "J", "jfloat": "F", "jdouble": "D",
     "jstring": "Ljava/lang/String;", "jbyteArray": r"\[B", "jintArray": r"\[I", "jlongArray": r"\[J",
-    "jobject": "L[^;]+;", "jobjectArray": r"\[L[^;]+;",
+    "jobject": "L[^;]+;",
+    # Every array of objects the app passes is one of strings; the C++ side casts each element to jstring.
+    "jobjectArray": r"\[Ljava/lang/String;",
 }
 
 

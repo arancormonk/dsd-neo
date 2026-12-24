@@ -87,6 +87,8 @@ class RadioReferenceModel : public QObject {
      * because it is decided at compile time. */
     Q_PROPERTY(bool buildHasAppKey READ buildHasAppKey CONSTANT)
     Q_PROPERTY(bool credentialsReady READ credentialsReady NOTIFY credentialsChanged)
+    /* RadioReference has accepted the held password, whichever request it answered. */
+    Q_PROPERTY(bool passwordAccepted READ passwordAccepted NOTIFY passwordAcceptedChanged)
     /* Whether a session password is held. Never the password itself. */
     Q_PROPERTY(bool hasPassword READ hasPassword NOTIFY credentialsChanged)
     /* The account check's verdict for the CURRENT credentials, as an AccountState
@@ -170,6 +172,12 @@ class RadioReferenceModel : public QObject {
     bool
     hasPassword() const {
         return !m_password.isEmpty();
+    }
+
+    /** @brief Whether the held password has an owner: RadioReference accepted it, now or in the run it is from. */
+    bool
+    passwordAccepted() const {
+        return !m_passwordOwner.isEmpty();
     }
 
     /** @brief Whether the held password came from restorePassword(). */
@@ -451,9 +459,20 @@ class RadioReferenceModel : public QObject {
         return credentialProblem().isEmpty();
     }
 
-    /** @brief RadioReference answered a request of RrPlaceService's sent under @p revision as @p username: as for one of
-     *         this model's, the password is that username's alone from now on. */
-    void noteAccepted(quint64 revision, const QString& username);
+    /** @brief Which password a request sent now would carry; unlike credentialRevision(), a username edit leaves it. */
+    quint64
+    passwordRevision() const {
+        return m_passwordRevision;
+    }
+
+    /**
+     * @brief RadioReference answered a request, this model's or RrPlaceService's, that carried @p username and the
+     *        password of @p passwordRevision.
+     *
+     * While that password is still held it is that username's alone from now on, and it goes at once when the username
+     * was changed meanwhile. A refusal it contradicts no longer stands.
+     */
+    void noteAccepted(quint64 passwordRevision, const QString& username);
 
     /**
      * @brief RadioReference refused a request of RrPlaceService's sent under @p revision: as for one of this model's. An
@@ -474,6 +493,7 @@ class RadioReferenceModel : public QObject {
 
   Q_SIGNALS:
     void credentialsChanged();
+    void passwordAcceptedChanged();
     /** @brief The held password was replaced or dropped. Carries nothing: no signal ever does. */
     void passwordChanged();
     void accountStateChanged();
@@ -581,6 +601,9 @@ class RadioReferenceModel : public QObject {
     /** @brief The stored username changed: a password that belongs to the old one goes before anything can use it. */
     void onUsernameChanged();
 
+    /** @brief Set whose the held password is; empty for nobody's yet. */
+    void setPasswordOwner(const QString& username);
+
     /** @brief Whether the held password may go out with the username stored now. */
     bool passwordFitsUsername() const;
 
@@ -593,6 +616,9 @@ class RadioReferenceModel : public QObject {
      *        then emits credentialsChanged() and passwordChanged() once the verdict and the error say why.
      */
     bool dropRefusedPassword();
+
+    /** @brief Whether the application key a request would carry can go out as it was entered. */
+    bool appKeySendable() const;
 
     /** @brief Why fillAuth() cannot send the credentials, for the person; empty when it can. */
     QString credentialProblem() const;
@@ -683,6 +709,8 @@ class RadioReferenceModel : public QObject {
     /* The username it belongs to, once RadioReference accepted the pair or it was restored; empty for one only typed,
      * which survives correcting a mistyped username. */
     QString m_passwordOwner;
+    /* Bumped whenever another password, or none, is held. */
+    quint64 m_passwordRevision = 0;
     /* It came from restorePassword(). */
     bool m_passwordRestored = false;
     /* Bumped by every credential edit. A request records the revision it was
