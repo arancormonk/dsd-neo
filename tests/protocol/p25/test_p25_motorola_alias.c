@@ -167,6 +167,29 @@ p1_send_call_termination(dsd_opts* opts, dsd_state* st, uint32_t tgt) {
     p25_lcw(opts, st, lcw, 0);
 }
 
+/* ---- The decode clock -------------------------------------------------------------------------------------- */
+
+/* The clock every decoder read sees in a fixture, whatever the machine does: each case starts at TEST_T0_NS
+ * (2026-01-01T10:00:00Z), and only a Phase 2 MAC PDU moves it, by the 30 ms a voice slot's bursts are apart. A case
+ * stays inside the windows the decoder measures (a call start's coalescing, an END's repeat tail, a tune's grace, the
+ * hang time) as it would on the air. */
+#define TEST_T0_NS UINT64_C(1767261600000000000)
+#define MAC_PDU_NS UINT64_C(30000000)
+
+static uint64_t g_now_ns = TEST_T0_NS;
+
+static void
+clock_start(void) {
+    g_now_ns = TEST_T0_NS;
+    dsd_decode_clock_use_test(g_now_ns);
+}
+
+static void
+clock_next_mac_pdu(void) {
+    g_now_ns += MAC_PDU_NS;
+    dsd_decode_clock_test_set_ns(g_now_ns);
+}
+
 /* ---- Phase 2: MAC messages through process_MAC_VPDU_crc() ------------------------------------------------- */
 
 static void
@@ -176,6 +199,7 @@ p2_send_pdu(dsd_opts* opts, dsd_state* st, int currentslot, p25_mac_pdu_type pdu
     for (size_t j = 0; j < octets && (1U + j) < 24U; j++) {
         mac[1U + j] = convert_bits_into_output(&msg_bits[j * 8U], 8);
     }
+    clock_next_mac_pdu();
     st->currentslot = currentslot;
     process_MAC_VPDU_crc(opts, st, 1, pdu_type, mac, crc_ok);
 }
@@ -280,6 +304,7 @@ temp_path(char* out, size_t out_size, const char* prefix) {
 static void
 fixture_open(fixture* f) {
     DSD_MEMSET(f, 0, sizeof(*f));
+    clock_start();
     f->opts = (dsd_opts*)calloc(1, sizeof(*f->opts));
     f->st = (dsd_state*)calloc(1, sizeof(*f->st));
     Event_History_I* history = (Event_History_I*)calloc(2U, sizeof(Event_History_I));
@@ -298,6 +323,7 @@ fixture_open(fixture* f) {
 
 static void
 fixture_close(fixture* f) {
+    dsd_decode_clock_use_system();
     dsd_state_ext_free_all(f->st);
     free(f->st->event_history_s);
     free(f->st);
@@ -955,6 +981,7 @@ send_facch(fixture* f, int slot, const uint8_t mac[18], int crc_ok) {
         }
     }
     payload[155] ^= crc_ok ? 0 : 1;
+    clock_next_mac_pdu();
     f->st->currentslot = slot;
     process_FACCH_MAC_PDU(f->opts, f->st, payload);
     f->st->currentslot = 0;

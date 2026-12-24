@@ -2209,7 +2209,7 @@ test_duid_lcch_release_defers_during_vc_grace(void) {
     reset_xcch_stubs();
     prepare_lcch_release_duids();
 
-    time_t now = time(NULL);
+    time_t now = dsd_decode_time();
     opts.floating_point = 0;
     opts.pulse_digi_rate_out = 8000;
     opts.trunk_enable = 1;
@@ -2255,7 +2255,7 @@ test_duid_lcch_release_tears_down_after_vc_grace(void) {
     reset_playback_stub();
     prepare_lcch_release_duids();
 
-    time_t now = time(NULL);
+    time_t now = dsd_decode_time();
     opts.floating_point = 0;
     opts.pulse_digi_rate_out = 8000;
     opts.trunk_enable = 1;
@@ -2435,7 +2435,7 @@ test_lcch_timeout_reevaluated_after_its_mac_pdu(void) {
         reset_playback_stub();
         prepare_lcch_release_duids();
 
-        time_t now = time(NULL);
+        time_t now = dsd_decode_time();
         opts.floating_point = 0;
         opts.pulse_digi_rate_out = 8000;
         opts.trunk_enable = 1;
@@ -2600,7 +2600,7 @@ test_lcch_timeout_refused_return_keeps_the_channel(void) {
     reset_playback_stub();
     prepare_lcch_release_duids();
 
-    time_t now = time(NULL);
+    time_t now = dsd_decode_time();
     opts.floating_point = 0;
     opts.pulse_digi_rate_out = 8000;
     opts.trunk_enable = 1;
@@ -2908,6 +2908,8 @@ test_quiet_check_hears_checked_content(void) {
 int
 main(void) {
     int failures = 0;
+    /* A fixed decode clock: the grace, hold and classification windows never depend on how long the machine takes. */
+    dsd_decode_clock_use_test(UINT64_C(1767261600000000000));
     install_trunk_tuning_hooks();
     reset_ess_stubs();
     set_p25p2_threshold(64);
@@ -3064,6 +3066,7 @@ main(void) {
 
     printf("\n%d test(s) failed\n", failures);
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
+    dsd_decode_clock_use_system();
     return failures > 0 ? 1 : 0;
 }
 #if defined(__GNUC__) && !defined(__cplusplus)

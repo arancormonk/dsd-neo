@@ -29,6 +29,7 @@
 #include <dsd-neo/protocol/dmr/dmr_t3_grant.h>
 #include <dsd-neo/protocol/p25/p25_sm_watchdog.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/decode_mode.h>
 #include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/trunk_cc_candidates.h>
@@ -1172,6 +1173,8 @@ test_render_range_carries_every_field(void) {
 
 int
 main(void) {
+    /* A fixed decode clock: recent activity ages by it, never by how long the machine takes. */
+    dsd_decode_clock_use_test(UINT64_C(1767261600000000000));
     dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
     Event_History_I* history = (Event_History_I*)calloc(2U, sizeof(*history));
     Event_History_I* replacement = (Event_History_I*)calloc(2U, sizeof(*replacement));
@@ -1603,5 +1606,6 @@ main(void) {
     free(replacement);
     free(history);
     free(state);
+    dsd_decode_clock_use_system();
     return 0;
 }

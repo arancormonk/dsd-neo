@@ -6814,6 +6814,8 @@ test_terminal_names_only_the_working_cipher(void) {
 
 int
 main(void) {
+    /* A fixed decode clock: activity rows and call holds age by it, never by how long the machine takes. */
+    dsd_decode_clock_use_test(UINT64_C(1767261600000000000));
     test_unit_activity_section();
     test_tetra_rows_follow_the_view();
     test_tetra_call_block();
@@ -6898,6 +6900,7 @@ main(void) {
     test_colour_code_sentinels_print_as_unknown();
     test_identity_lines_read_the_received_record();
     test_lockout_suppressed_companion_slot_renders_idle();
+    dsd_decode_clock_use_system();
     return 0;
 }
 
