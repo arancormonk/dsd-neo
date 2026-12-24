@@ -899,16 +899,33 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
-  scan-build:
+  # One full strict pass takes about 90 minutes on a hosted runner. Each part compiles
+  # the whole tree and analyzes a third of it; the scan-build job below reports the result.
+  scan-build-part:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
-    name: scan-build
+    if: ${{ !cancelled() }}
+    env:
+      CI_RUN_CHECK: ${{ (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
+    name: scan-build part (${{ matrix.shard }} of 3)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+          - shard: 2
+          - shard: 3
     steps:
+      - name: No relevant changes
+        if: env.CI_RUN_CHECK != 'true'
+        run: echo "No relevant changes for this check."
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.CI_RUN_CHECK == 'true'
 
       - name: Check Docker Hub credentials
         id: dockerhub
+        if: env.CI_RUN_CHECK == 'true'
         # Dependabot and fork PRs get no Docker Hub secrets. The login is then skipped
         # and the pull goes out anonymously.
         env:
@@ -935,8 +952,11 @@ jobs:
           username: ${{ env.DOCKERHUB_USERNAME }}
           password: ${{ env.DOCKERHUB_TOKEN }}
       - name: Run scan-build under Arch toolchain
+        if: env.CI_RUN_CHECK == 'true'
+        env:
+          CI_SCAN_SHARD: ${{ matrix.shard }}/3
         run: |
-          bash tools/ci_arch_toolchain.sh bash -lc '
+          bash tools/ci_arch_toolchain.sh env CI_SCAN_SHARD="$CI_SCAN_SHARD" bash -lc '
             set -euxo pipefail
             source tools/ci-dependency-pins.env
             tools/fetch-pinned-git.sh https://github.com/arancormonk/mbelib-neo "$MBELIB_NEO_SHA" /tmp/mbelib-neo
@@ -946,21 +966,35 @@ jobs:
               -DCMAKE_INSTALL_PREFIX="$DEPS_PREFIX"
             cmake --build /tmp/mbelib-neo/build -j
             cmake --install /tmp/mbelib-neo/build
-            tools/scan_build.sh --strict \
+            tools/scan_build.sh --strict --shard "$CI_SCAN_SHARD" \
               --cmake-arg -DDSD_REQUIRE_RTLSDR=ON \
               --cmake-arg -DDSD_REQUIRE_SOAPYSDR=ON
           '
 
       - name: Upload scan-build output
-        if: always()
+        if: always() && env.CI_RUN_CHECK == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: scan-build-report
+          name: scan-build-report-${{ matrix.shard }}
           path: |
-            .scan-build.local.out
-            .scan-build.local
-          include-hidden-files: true
+            build/scan-build-part-*.out
+            build/scan-build-part-*-reports
           retention-days: 7
+
+  # The required check. It always runs: a skipped job would count as passed.
+  scan-build:
+    needs: scan-build-part
+    if: ${{ always() }}
+    name: scan-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every part
+        env:
+          PARTS_RESULT: ${{ needs.scan-build-part.result }}
+        run: |
+          echo "scan-build parts: $PARTS_RESULT"
+          test "$PARTS_RESULT" = success
 
   avx512-lto-link:
     needs: changes

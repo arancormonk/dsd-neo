@@ -61,6 +61,9 @@ Run the smallest useful set before opening a PR, then broaden it when the change
     a report only by the file its bug ends in, so `--strict` also leaves out a report that ends in Clang's own headers
     with every step in an excluded dependency source (`tools/lib/scan_build_reports.sh`, tested by
     `TOOLS_SCAN_BUILD_REPORTS`); a report with any step in project code still fails the run.
+    `--shard I/N` analyzes one part of the build: every part compiles the whole tree, and together they analyze each unit
+    once (`tools/lib/scan_build_shard_launcher.sh`, tested by `TOOLS_SCAN_BUILD_SHARD`). linux-ci runs three parts at
+    once; its `scan-build` job, the required check, passes only when all of them do.
   - `tools/semgrep.sh` (additional SAST and project guardrail rules; use `--strict` to fail on findings; excludes
     `src/third_party`).
   - `tools/shell_lint.sh` (ShellCheck plus `shfmt -d` for shell scripts and hooks).
