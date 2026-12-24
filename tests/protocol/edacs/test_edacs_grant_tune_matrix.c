@@ -42,12 +42,13 @@
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/net_audio_input_hooks.h>
 #include <dsd-neo/runtime/rigctl_query_hooks.h>
+#include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
+#include <dsd-neo/runtime/tuner_owner.h>
 #include <dsd-neo/runtime/udp_audio_hooks.h>
 #ifdef USE_RADIO
 #include <dsd-neo/dsp/squelch_floor.h>
 #include <dsd-neo/runtime/rtl_stream_io_hooks.h>
-#include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <stdlib.h>
 #endif
 #include <math.h>
@@ -1322,6 +1323,656 @@ edacs_run_retune_after_eot_case(const edacs_grant_case* test_case) {
         edacs_expect(g_opts.trunk_is_tuned == 1, test_case->name, "retune-after-eot", "post-EOT grant set tuned flags");
     rc |= edacs_expect(g_state.edacs_tuned_lcn == test_case->lcn, test_case->name, "retune-after-eot",
                        "post-EOT grant set tuned LCN");
+    return rc;
+}
+
+/* The site of the fixture names its control channel, heard with trunking off. */
+static void
+edacs_name_fixture_cc(const edacs_grant_case* test_case) {
+    const int trunking = g_opts.trunk_enable;
+    const int lcn = g_state.edacs_cc_lcn;
+    g_opts.trunk_enable = 0;
+    if (test_case->ea_mode == 1) {
+        edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_system_info_msg1(0x1234), (unsigned int)lcn);
+    } else {
+        edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_site_id_msg1(lcn, 1, 5, 0), 0);
+    }
+    g_opts.trunk_enable = trunking;
+}
+
+/* A site heard with trunking off names its control channel LCN and leaves no frequency to return to. With trunking then
+   turned on, a grant read before the site names itself again keeps the LCN's, and the call's end returns there. An LCN
+   left by a site the receiver has moved from (not @p named) is no return, nor is a readback. */
+static int
+edacs_run_trunking_started_mid_site_case(const edacs_grant_case* test_case, int named, const char* name) {
+    g_vc_result = DSD_TRUNK_TUNE_RESULT_OK;
+    g_cc_result = DSD_TRUNK_TUNE_RESULT_OK;
+    edacs_setup_fixture(test_case);
+    edacs_install_hooks();
+    g_state.p25_cc_freq = 0;
+    g_state.trunk_cc_freq = 0;
+    g_opts.use_rigctl = 1;
+    g_rigctl_current_freq = 852L;
+    edacs_name_fixture_cc(test_case);
+    if (!named) {
+        dsd_rxid_reset(&g_state);
+    }
+    const long want = named ? g_state.trunk_lcn_freq[g_state.edacs_cc_lcn - 1] : 0L;
+
+    edacs_process_valid_frame(&g_opts, &g_state, test_case->msg_1, test_case->msg_2);
+    int rc = edacs_expect(g_vc_tune_count == 1, test_case->name, name, "the grant tuned");
+    eot_cc(&g_opts, &g_state);
+    rc |= edacs_expect(g_cc_tune_count == named && g_last_cc_freq == want, test_case->name, name,
+                       "the call's end returned to the control channel");
+    rc |= edacs_expect(g_opts.trunk_is_tuned == !named, test_case->name, name,
+                       "the call's end cleared the tuned flag with a return");
+    return rc;
+}
+
+/* An extended site that differs in its area alone is another: the control channel the last one named is no return there,
+   though an imported list still holds its frequency. */
+static int
+edacs_run_another_area_is_no_return_case(void) {
+    int rc = 0;
+    for (int area = 1; area <= 2; area++) {
+        const char* name = area == 1 ? "same-area" : "another-area";
+        edacs_setup_state_fixture(1);
+        DSD_SNPRINTF(g_opts.chan_in_file, sizeof g_opts.chan_in_file, "%s", "site.csv");
+        g_opts.trunk_enable = 0;
+        g_opts.trunk_tune_group_calls = 1;
+        g_state.p25_cc_freq = 0;
+        g_state.trunk_cc_freq = 0;
+        edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_site_id_msg1(5, 1), 0);
+        edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_system_info_msg1(0x1234), 4);
+        edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_site_id_msg1(5, area), 0);
+        g_opts.trunk_enable = 1;
+        edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_all_call_msg1(9, 1, 0), 1010U);
+        rc |= edacs_expect(g_vc_tune_count == 1, "mid-site", name, "the grant tuned");
+        rc |= edacs_expect(g_state.trunk_cc_freq == (area == 1 ? 852762500L : 0L), "mid-site", name,
+                           "the return is this site's or none");
+    }
+    return rc;
+}
+
+static void
+edacs_hear_all_call(int ea, int lcn) {
+    if (ea) {
+        edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_all_call_msg1(lcn, 1, 0), 1010U);
+    } else {
+        edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_all_call_msg1(lcn, 1, 1010),
+                                  edacs_standard_all_call_msg2(1010));
+    }
+}
+
+/* A grant names a return only where none is kept: a kept one stands, and a refused grant keeps none. */
+static int
+edacs_run_grant_keeps_the_return_case(const edacs_grant_case* test_case, dsd_trunk_tune_result result, long kept_hz,
+                                      const char* name) {
+    g_vc_result = result;
+    g_cc_result = DSD_TRUNK_TUNE_RESULT_OK;
+    edacs_setup_fixture(test_case);
+    edacs_install_hooks();
+    g_state.p25_cc_freq = kept_hz;
+    g_state.trunk_cc_freq = kept_hz;
+    edacs_name_fixture_cc(test_case); /* what the grant could keep */
+
+    edacs_process_valid_frame(&g_opts, &g_state, test_case->msg_1, test_case->msg_2);
+    int rc = edacs_expect(g_vc_tune_count == 1, test_case->name, name, "the grant asked for a tune");
+    rc |= edacs_expect(g_state.trunk_cc_freq == kept_hz && g_state.p25_cc_freq == kept_hz, test_case->name, name,
+                       "the return stays as it was");
+    return rc;
+}
+
+static uint32_t g_applied_center_hz = 0U;
+
+/* What every read after the first adds: a retune landing while a message is acted on. */
+static uint32_t g_applied_center_step_hz = 0U;
+
+static int
+edacs_fake_applied_center_freq(uint32_t* out_freq_hz) {
+    *out_freq_hz = g_applied_center_hz;
+    g_applied_center_hz += g_applied_center_step_hz;
+    return 0;
+}
+
+/* Hear a site's name on @p hz, on a rigctl peer: a standard site ID, or with @p system an extended system message. */
+static void
+edacs_hear_site(int cc_lcn, int site, int system, long hz) {
+    g_rigctl_current_freq = hz;
+    if (system != 0) {
+        edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_system_info_msg1(system), (unsigned int)cc_lcn);
+    } else {
+        edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_site_id_msg1(cc_lcn, 1, site, 0), 0);
+    }
+}
+
+static void
+edacs_setup_learning_fixture(int ea_mode) {
+    edacs_setup_state_fixture(ea_mode);
+    DSD_MEMSET(g_state.trunk_lcn_freq, 0, sizeof(g_state.trunk_lcn_freq));
+    g_state.edacs_cc_lcn = 0;
+    g_state.p25_cc_freq = 0;
+    g_state.trunk_cc_freq = 0;
+    g_opts.use_rigctl = 1;
+}
+
+/* With no list imported, a control channel's frequency is learned at the first message that names it since the receiver
+   came to the site, with one query. A move (the received identity starts over) ends it, whatever the next site names, and a
+   frequency that cannot be read is asked for again, never taken from the site left. */
+static int
+edacs_run_learned_lcn_ends_with_the_move_cases(void) {
+    const long first_hz = 855012500L;
+    const long next_hz = 857012500L;
+    int rc = 0;
+
+    edacs_setup_learning_fixture(0);
+    g_opts.trunk_enable = 0;
+    edacs_hear_site(13, 5, 0, first_hz);
+    edacs_hear_site(13, 5, 0, first_hz);
+    rc |= edacs_expect(g_state.trunk_lcn_freq[12] == first_hz && g_rigctl_freq_queries == 1, "learned-lcn", "first",
+                       "learned at one query");
+    dsd_rxid_reset(&g_state); /* a move */
+    edacs_hear_site(13, 5, 0, 0);
+    rc |= edacs_expect(g_state.trunk_lcn_freq[12] == 0, "learned-lcn", "unread", "none with no reading");
+    g_opts.trunk_enable = 1;
+    g_rigctl_freq_queries = 0;
+    edacs_hear_site(13, 5, 0, 0);
+    rc |= edacs_expect(g_rigctl_freq_queries == 1, "learned-lcn", "unread", "one query for a message");
+    g_rigctl_freq_queries = 0;
+    edacs_hear_site(13, 5, 0, next_hz);
+    edacs_hear_site(13, 5, 0, next_hz);
+    rc |= edacs_expect(g_state.trunk_lcn_freq[12] == next_hz && g_rigctl_freq_queries == 1, "learned-lcn", "moved",
+                       "learned again at one query");
+    return rc;
+}
+
+/* The channels learned at a site go when another site or system names itself with no move seen (a peer retuned by its own
+   controls), site 0 included; the same site's stay while its control channel rotates, and an imported list's always do. */
+static int
+edacs_run_left_site_channels_cases(void) {
+    static const struct {
+        const char* name;
+        int ea;
+        int site[2];
+        int system[2];
+    } cases[] = {{"site", 0, {5, 6}, {0, 0}},
+                 {"from-site-0", 0, {0, 6}, {0, 0}},
+                 {"to-site-0", 0, {6, 0}, {0, 0}},
+                 {"system", 1, {0, 0}, {0x1234, 0x4321}}};
+
+    int rc = 0;
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        for (int listed = 0; listed < 2; listed++) {
+            edacs_setup_learning_fixture(cases[c].ea);
+            if (listed) {
+                DSD_SNPRINTF(g_opts.chan_in_file, sizeof g_opts.chan_in_file, "%s", "site.csv");
+                g_state.trunk_lcn_freq[3] = 852762500L;
+            }
+            edacs_hear_site(4, cases[c].site[0], cases[c].system[0], 852762500L);
+            edacs_hear_site(9, cases[c].site[0], cases[c].system[0], 854012500L);
+            rc |= edacs_expect(g_state.trunk_lcn_freq[3] == 852762500L, "left-site", cases[c].name,
+                               "the same site's stay");
+            edacs_hear_site(9, cases[c].site[1], cases[c].system[1], 857012500L);
+            rc |= edacs_expect(g_state.trunk_lcn_freq[3] == (listed ? 852762500L : 0L), "left-site", cases[c].name,
+                               "another's learned ones go, a list's stay");
+            rc |= edacs_expect(g_state.trunk_cc_freq == 857012500L, "left-site", cases[c].name,
+                               "the control channel heard");
+        }
+    }
+
+    /* So do they when only the area of an extended site, or the addressing mode, is another. */
+    for (int mode = 0; mode < 2; mode++) {
+        edacs_setup_learning_fixture(!mode);
+        if (mode) {
+            edacs_hear_site(4, 5, 0, 852762500L);
+            g_state.ea_mode = 1;
+        } else {
+            edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_site_id_msg1(5, 1), 0);
+            edacs_hear_site(4, 0, 0x1234, 852762500L);
+        }
+        edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_site_id_msg1(5, 2), 0);
+        rc |= edacs_expect(g_state.trunk_lcn_freq[3] == 0, "left-site", mode ? "addressing-mode" : "area",
+                           "another's learned ones go");
+    }
+
+    /* An extended system message with no system ID still says which addressing mode it was read in: the standard site's
+       channels go before it is learned from, and its own stays when the site message follows. */
+    edacs_setup_learning_fixture(0);
+    edacs_hear_site(4, 5, 0, 852762500L);
+    g_state.ea_mode = 1;
+    g_rigctl_current_freq = 854012500L;
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_system_info_msg1(0), 9);
+    rc |= edacs_expect(g_state.trunk_lcn_freq[3] == 0, "left-site", "mode-by-lcn", "the standard site's go");
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_site_id_msg1(5, 1), 0);
+    rc |= edacs_expect(g_state.trunk_lcn_freq[8] == 854012500L, "left-site", "mode-by-lcn", "its own stays");
+
+    /* A list that replaced the one learned into is its writer's, also where it holds the same frequency. */
+    for (int imported = 0; imported < 2; imported++) {
+        edacs_setup_learning_fixture(0);
+        edacs_hear_site(4, 5, 0, 852762500L);
+        dsd_state_trunk_lcn_replace_begin(&g_state);
+        (void)dsd_state_trunk_lcn_freq_write(&g_state, 3, 852762500L);
+        if (imported) {
+            DSD_SNPRINTF(g_opts.chan_in_file, sizeof g_opts.chan_in_file, "%s", "site.csv");
+        }
+        edacs_hear_site(9, 6, 0, 857012500L);
+        rc |= edacs_expect(g_state.trunk_lcn_freq[3] == 852762500L, "left-site",
+                           imported ? "imported-since" : "replaced-since", "the new list's row stays");
+    }
+
+    /* An extended system message names the next system's control channel before the site message that follows. */
+    edacs_setup_learning_fixture(1);
+    edacs_hear_site(4, 0, 0x1234, 852762500L);
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_site_id_msg1(1, 1), 0);
+    edacs_hear_site(9, 0, 0x5678, 857012500L);
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_site_id_msg1(2, 1), 0);
+    rc |= edacs_expect(g_state.trunk_lcn_freq[8] == 857012500L && g_state.trunk_lcn_freq[3] == 0, "left-site",
+                       "system-then-site", "the next system's own channel stays");
+
+    /* A grant heard before the next site names itself tunes none of the channels of the site left. */
+    for (int moved = 0; moved < 2; moved++) {
+        edacs_setup_learning_fixture(0);
+        g_opts.trunk_tune_group_calls = 1;
+        edacs_hear_site(9, 5, 0, 854012500L);
+        edacs_hear_site(4, 5, 0, 852762500L);
+        if (moved) {
+            dsd_rxid_reset(&g_state);
+        }
+        edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_all_call_msg1(9, 1, 1010),
+                                  edacs_standard_all_call_msg2(1010));
+        rc |= edacs_expect(g_vc_tune_count == !moved, "left-site", moved ? "grant-after-a-move" : "grant",
+                           "tuned at its own site only");
+    }
+
+    /* Another protocol's sync on the same carrier, which a weak word can fake, is no move. */
+    edacs_setup_learning_fixture(0);
+    edacs_hear_site(4, 5, 0, 852762500L);
+    dsd_rxid_note_sync(&g_state, DSD_SYNC_NXDN_POS);
+    edacs_hear_site(9, 5, 0, 854012500L);
+    rc |= edacs_expect(g_state.trunk_lcn_freq[3] == 852762500L, "left-site", "false-sync", "the learned ones stay");
+
+    /* Another site that named itself in a message with no control channel is known also when such a sync follows it. */
+    for (int ea = 0; ea < 2; ea++) {
+        edacs_setup_learning_fixture(ea);
+        g_opts.trunk_tune_group_calls = 1;
+        if (ea) {
+            edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_site_id_msg1(1, 1), 0);
+        }
+        edacs_hear_site(9, 5, ea ? 0x1234 : 0, 854012500L);
+        edacs_hear_site(4, 5, ea ? 0x1234 : 0, 852762500L);
+        edacs_process_valid_frame(&g_opts, &g_state,
+                                  ea ? edacs_extended_site_id_msg1(2, 1) : edacs_standard_site_id_msg1(7, 1, 6, 1), 0);
+        dsd_rxid_note_sync(&g_state, DSD_SYNC_NXDN_POS);
+        dsd_rxid_note_sync(&g_state, DSD_SYNC_EDACS_POS);
+        rc |= edacs_expect(g_state.trunk_lcn_freq[8] == 0 && g_state.trunk_lcn_freq[3] == 0, "left-site",
+                           ea ? "extended-site-then-sync" : "auxiliary-site-then-sync", "the site left's go");
+    }
+
+    /* A row another protocol wrote since is not dropped. */
+    edacs_setup_learning_fixture(0);
+    edacs_hear_site(1, 5, 0, 852762500L);
+    (void)dsd_state_trunk_lcn_freq_write(&g_state, 0, 453012500L);
+    dsd_rxid_reset(&g_state);
+    edacs_hear_site(9, 6, 0, 854012500L);
+    rc |= edacs_expect(g_state.trunk_lcn_freq[0] == 453012500L, "left-site", "other-writer", "its row stays");
+    return rc;
+}
+
+/* An imported list that holds the control channel's LCN at 0: its frequency is read once per reception, asked for again
+   until it is read, so a call never returns to the site left once the receiver can say where it is. */
+static int
+edacs_run_listed_zero_cc_cases(void) {
+    int rc = 0;
+    edacs_setup_learning_fixture(0);
+    DSD_SNPRINTF(g_opts.chan_in_file, sizeof g_opts.chan_in_file, "%s", "site.csv");
+    edacs_hear_site(9, 5, 0, 854012500L);
+    dsd_rxid_reset(&g_state);
+    edacs_hear_site(9, 5, 0, 0);
+    g_rigctl_freq_queries = 0;
+    edacs_hear_site(9, 5, 0, 857012500L);
+    edacs_hear_site(9, 5, 0, 857012500L);
+    rc |= edacs_expect(g_state.trunk_cc_freq == 857012500L && g_rigctl_freq_queries == 1, "listed-zero",
+                       "unread-then-read", "read again, once");
+    rc |= edacs_expect(g_state.trunk_lcn_freq[8] == 0, "listed-zero", "unread-then-read", "the list keeps its 0");
+
+    /* The control channel rotates to an LCN the list holds and back: the one read has to be read again. */
+    edacs_setup_learning_fixture(0);
+    DSD_SNPRINTF(g_opts.chan_in_file, sizeof g_opts.chan_in_file, "%s", "site.csv");
+    g_state.trunk_lcn_freq[3] = 852762500L;
+    edacs_hear_site(9, 5, 0, 854012500L);
+    edacs_hear_site(4, 5, 0, 852762500L);
+    rc |= edacs_expect(g_state.trunk_cc_freq == 852762500L, "listed-zero", "rotation", "the listed one");
+    edacs_hear_site(9, 5, 0, 854012500L);
+    rc |= edacs_expect(g_state.trunk_cc_freq == 854012500L && g_rigctl_freq_queries == 2, "listed-zero", "rotation",
+                       "the one heard again");
+
+    /* The same with trunking off while it was another. */
+    edacs_setup_learning_fixture(0);
+    DSD_SNPRINTF(g_opts.chan_in_file, sizeof g_opts.chan_in_file, "%s", "site.csv");
+    edacs_hear_site(9, 5, 0, 854012500L);
+    g_opts.trunk_enable = 0;
+    edacs_hear_site(4, 5, 0, 852762500L);
+    g_opts.trunk_enable = 1;
+    edacs_hear_site(9, 5, 0, 857012500L);
+    rc |= edacs_expect(g_state.trunk_cc_freq == 857012500L, "listed-zero", "rotation-trunking-off",
+                       "the one heard again");
+    return rc;
+}
+
+/* Trunk scan gives each target its own map: a target switch, which starts the received identity over, drops none of it. */
+static int
+edacs_run_trunk_scan_keeps_its_map_case(void) {
+    edacs_setup_learning_fixture(0);
+    edacs_hear_site(4, 5, 0, 852762500L);
+    g_opts.trunk_scan_enabled = 1;
+    if (!dsd_trunk_scan_owns_tuner(&g_opts, &g_state)) {
+        return edacs_expect(0, "left-site", "trunk-scan", "the scan owns the tuner");
+    }
+    dsd_rxid_reset(&g_state);
+    edacs_hear_site(9, 6, 0, 854012500L);
+    return edacs_expect(g_state.trunk_lcn_freq[3] == 852762500L, "left-site", "trunk-scan", "the map is the target's");
+}
+
+/* On an RTL input the frequency heard is the one the radio controller applied, which a retune the options never saw
+   (the UDP retune control) moves, also between messages of one site; the received control channel frequency is the same. */
+static int
+edacs_run_learned_lcn_applied_center_case(void) {
+    int rc = 0;
+    edacs_setup_learning_fixture(0);
+    g_opts.use_rigctl = 0;
+    g_opts.audio_in_type = AUDIO_IN_RTL;
+    g_opts.rtlsdr_center_freq = 855012500U;
+    dsd_rtl_stream_metrics_hooks hooks;
+    DSD_MEMSET(&hooks, 0, sizeof(hooks));
+    hooks.applied_center_freq = edacs_fake_applied_center_freq;
+    dsd_rtl_stream_metrics_hooks_set(&hooks);
+    for (uint32_t hz = 857012500U; hz <= 858012500U; hz += 1000000U) {
+        g_applied_center_hz = hz;
+        edacs_hear_site(13, 5, 0, 0);
+        rc |= edacs_expect(g_state.trunk_lcn_freq[12] == (long)hz && g_state.trunk_cc_freq == (long)hz
+                               && g_state.rx_id.cc_freq_hz == hz,
+                           "learned-lcn", "applied-center", "the frequency applied, not the one asked for");
+    }
+
+    /* One message is one reading. */
+    for (int ea = 0; ea < 2; ea++) {
+        edacs_setup_learning_fixture(ea);
+        g_opts.use_rigctl = 0;
+        g_opts.audio_in_type = AUDIO_IN_RTL;
+        g_opts.rtlsdr_center_freq = 855012500U;
+        g_applied_center_hz = 857012500U;
+        g_applied_center_step_hz = 1000000U;
+        edacs_hear_site(13, 5, ea ? 0x1234 : 0, 0);
+        g_applied_center_step_hz = 0U;
+        rc |= edacs_expect(g_state.rx_id.cc_freq_hz == 857012500U && g_state.trunk_lcn_freq[12] == 857012500L
+                               && g_state.trunk_cc_freq == 857012500L,
+                           "learned-lcn", ea ? "one-reading-extended" : "one-reading", "the same frequency throughout");
+    }
+
+    /* Trunking turned on, and a grant heard where the radio was moved to unseen: the site left is no return. */
+    for (int moved = 0; moved < 2; moved++) {
+        edacs_setup_learning_fixture(0);
+        g_opts.trunk_enable = 0;
+        g_opts.trunk_tune_group_calls = 1;
+        g_opts.use_rigctl = 0;
+        g_opts.audio_in_type = AUDIO_IN_RTL;
+        g_opts.rtlsdr_center_freq = 855012500U;
+        g_applied_center_hz = 854012500U;
+        edacs_hear_site(9, 5, 0, 0);
+        g_applied_center_hz = 852762500U;
+        edacs_hear_site(4, 5, 0, 0);
+        g_opts.trunk_enable = 1;
+        g_applied_center_hz = moved ? 857012500U : 852762500U;
+        edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_all_call_msg1(9, 1, 1010),
+                                  edacs_standard_all_call_msg2(1010));
+        rc |= edacs_expect(g_vc_tune_count == 1 && g_state.trunk_cc_freq == (moved ? 0L : 852762500L), "learned-lcn",
+                           moved ? "grant-after-an-unseen-move" : "grant", "the return is the site heard or none");
+    }
+    dsd_rtl_stream_metrics_hooks_set(NULL);
+    return rc;
+}
+
+/* What a reception holds is its own: a return kept at a site left gives way to the control channel the next one named, a
+   sync of another protocol takes nothing away, and nor does a change of settings add to it. */
+static int
+edacs_run_reception_holds_its_own_cases(void) {
+    int rc = 0;
+
+    /* A return kept mid-site, then a move with trunking off to a site that names another control channel. */
+    edacs_setup_state_fixture(0);
+    DSD_SNPRINTF(g_opts.chan_in_file, sizeof g_opts.chan_in_file, "%s", "site.csv");
+    g_opts.trunk_tune_group_calls = 1;
+    g_opts.trunk_enable = 0;
+    g_state.p25_cc_freq = 0;
+    g_state.trunk_cc_freq = 0;
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_site_id_msg1(4, 1, 5, 0), 0);
+    g_opts.trunk_enable = 1;
+    edacs_hear_all_call(0, 9);
+    eot_cc(&g_opts, &g_state);
+    rc |= edacs_expect(g_last_cc_freq == 852762500L, "reception", "return", "the first site's");
+    g_opts.trunk_enable = 0;
+    dsd_rxid_reset(&g_state);
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_site_id_msg1(1, 1, 6, 0), 0);
+    g_opts.trunk_enable = 1;
+    edacs_hear_all_call(0, 9);
+    eot_cc(&g_opts, &g_state);
+    rc |= edacs_expect(g_last_cc_freq == 851012500L, "reception", "return", "the next site's");
+
+    /* A control channel an imported list holds at 0, heard by a radio with trunking off. */
+    edacs_setup_state_fixture(0);
+    DSD_SNPRINTF(g_opts.chan_in_file, sizeof g_opts.chan_in_file, "%s", "site.csv");
+    g_opts.audio_in_type = AUDIO_IN_RTL;
+    g_opts.rtlsdr_center_freq = 856012500U;
+    g_opts.trunk_tune_group_calls = 1;
+    g_opts.trunk_enable = 0;
+    g_state.p25_cc_freq = 0;
+    g_state.trunk_cc_freq = 0;
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_site_id_msg1(13, 1, 5, 0), 0);
+    g_opts.trunk_enable = 1;
+    edacs_hear_all_call(0, 9);
+    eot_cc(&g_opts, &g_state);
+    rc |= edacs_expect(g_cc_tune_count == 1 && g_last_cc_freq == 856012500L && g_state.trunk_lcn_freq[12] == 0,
+                       "reception", "listed-zero", "the return is where it was heard");
+
+    /* The addressing mode changed by a setting, which forgets the received identity: no grant tunes the other mode's. */
+    edacs_setup_learning_fixture(0);
+    g_opts.trunk_tune_group_calls = 1;
+    edacs_hear_site(9, 5, 0, 854012500L);
+    edacs_hear_site(4, 5, 0, 852762500L);
+    g_state.ea_mode = 1;
+    dsd_rxid_restart(&g_state);
+    edacs_hear_all_call(1, 9);
+    rc |=
+        edacs_expect(g_vc_tune_count == 0, "reception", "addressing-setting", "the other mode's channel is not tuned");
+
+    /* A sync of another protocol between a site's messages: the site named first is still known when another follows. */
+    edacs_setup_learning_fixture(1);
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_site_id_msg1(5, 1), 0);
+    dsd_rxid_note_sync(&g_state, DSD_SYNC_NXDN_POS);
+    edacs_hear_site(4, 0, 0x1234, 852762500L);
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_site_id_msg1(6, 1), 0);
+    rc |= edacs_expect(g_state.trunk_lcn_freq[3] == 0, "reception", "site-first", "the site left's go");
+
+    /* So is its area, and the control channel it named is no return at the next. */
+    edacs_setup_state_fixture(1);
+    DSD_SNPRINTF(g_opts.chan_in_file, sizeof g_opts.chan_in_file, "%s", "site.csv");
+    g_opts.trunk_tune_group_calls = 1;
+    g_opts.trunk_enable = 0;
+    g_state.p25_cc_freq = 0;
+    g_state.trunk_cc_freq = 0;
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_site_id_msg1(5, 1), 0);
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_system_info_msg1(0x1234), 4);
+    dsd_rxid_note_sync(&g_state, DSD_SYNC_NXDN_POS);
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_system_info_msg1(0x1234), 4);
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_site_id_msg1(5, 2), 0);
+    g_opts.trunk_enable = 1;
+    edacs_hear_all_call(1, 9);
+    rc |= edacs_expect(g_vc_tune_count == 1 && g_state.trunk_cc_freq == 0, "reception", "area-after-sync",
+                       "no return to the site left");
+    return rc;
+}
+
+/* A return EDACS kept gives way once the site has moved its control channel, trunking or not, and one whose frequency could
+   not be read is asked for once more by the grant, while the receiver is still on the control channel. */
+static int
+edacs_run_return_at_the_grant_cases(void) {
+    int rc = 0;
+
+    /* The control channel rotates while trunking is off. */
+    edacs_setup_state_fixture(0);
+    DSD_SNPRINTF(g_opts.chan_in_file, sizeof g_opts.chan_in_file, "%s", "site.csv");
+    g_opts.trunk_tune_group_calls = 1;
+    g_state.p25_cc_freq = 0;
+    g_state.trunk_cc_freq = 0;
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_site_id_msg1(1, 1, 5, 0), 0);
+    g_opts.trunk_enable = 0;
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_site_id_msg1(4, 1, 5, 0), 0);
+    g_opts.trunk_enable = 1;
+    edacs_hear_all_call(0, 9);
+    eot_cc(&g_opts, &g_state);
+    rc |= edacs_expect(g_last_cc_freq == 852762500L, "grant-return", "rotation", "the control channel named last");
+
+    /* A user's Return to CC, trunking on again, to the site left: the control channel named elsewhere since is not its. */
+    edacs_setup_learning_fixture(0);
+    DSD_SNPRINTF(g_opts.chan_in_file, sizeof g_opts.chan_in_file, "%s", "site.csv");
+    g_opts.trunk_tune_group_calls = 1;
+    g_state.trunk_lcn_freq[0] = 851012500L;
+    g_state.trunk_lcn_freq[3] = 852762500L;
+    g_state.trunk_lcn_freq[8] = 854012500L;
+    edacs_hear_site(1, 5, 0, 851012500L);
+    g_opts.trunk_enable = 0;
+    dsd_rxid_reset(&g_state);
+    edacs_hear_site(4, 6, 0, 852762500L);
+    g_opts.trunk_enable = 1;
+    dsd_rxid_restart(&g_state);
+    edacs_hear_all_call(0, 9);
+    eot_cc(&g_opts, &g_state);
+    rc |= edacs_expect(g_last_cc_freq == 851012500L, "grant-return", "return-to-cc", "the return the user chose");
+
+    /* With no list, what the other site taught ends with it: a grant at the site returned to tunes none of it. The same
+       when the user first returned and then moved there, before anything was heard. */
+    for (int before = 0; before < 2; before++) {
+        const char* name = before ? "return-move-return" : "return-from-another-site";
+        edacs_setup_learning_fixture(0);
+        g_opts.trunk_tune_group_calls = 1;
+        edacs_hear_site(1, 5, 0, 851012500L);
+        if (before) {
+            dsd_rxid_restart(&g_state);
+        }
+        g_opts.trunk_enable = 0;
+        dsd_rxid_reset(&g_state);
+        edacs_hear_site(9, 6, 0, 854012500L);
+        g_opts.trunk_enable = 1;
+        dsd_rxid_restart(&g_state);
+        edacs_hear_all_call(0, 9);
+        rc |= edacs_expect(g_vc_tune_count == 0 && g_state.trunk_cc_freq == 851012500L, "grant-return", name,
+                           "the site left's channel is not tuned");
+    }
+
+    /* One at the site itself keeps what it taught. */
+    edacs_setup_learning_fixture(0);
+    edacs_hear_site(9, 5, 0, 854012500L);
+    edacs_hear_site(4, 5, 0, 852762500L);
+    dsd_rxid_restart(&g_state);
+    edacs_hear_site(4, 5, 0, 852762500L);
+    rc |=
+        edacs_expect(g_state.trunk_lcn_freq[8] == 854012500L, "grant-return", "return-to-cc", "the learned ones stay");
+
+    /* So does one after the site's control channel rotated with trunking off and came back, whether the site has named it
+       since or the user alone knows. */
+    for (int i = 0; i < 4; i++) {
+        const int ea = i & 1;
+        const int named = (i & 2) != 0;
+        const int system = ea ? 0x1234 : 0;
+        const char* name = named ? "rotated-and-back" : "rotated-and-back-unnamed";
+        edacs_setup_learning_fixture(ea);
+        g_opts.trunk_tune_group_calls = 1;
+        edacs_hear_site(4, 5, system, 852762500L);
+        g_opts.trunk_enable = 0;
+        edacs_hear_site(9, 5, system, 854012500L);
+        if (named) {
+            edacs_hear_site(4, 5, system, 852762500L);
+        }
+        g_opts.trunk_enable = 1;
+        dsd_rxid_restart(&g_state);
+        edacs_hear_all_call(ea, 9);
+        rc |= edacs_expect(g_vc_tune_count == 1 && g_last_vc_freq == 854012500L, "grant-return", name,
+                           "the learned channel is tuned");
+        eot_cc(&g_opts, &g_state);
+        rc |= edacs_expect(g_last_cc_freq == 852762500L, "grant-return", name, "and its call returns");
+    }
+
+    /* A radio moved unseen, trunking off, to where the same site and LCN are named. */
+    edacs_setup_learning_fixture(0);
+    g_opts.trunk_tune_group_calls = 1;
+    g_opts.use_rigctl = 0;
+    g_opts.audio_in_type = AUDIO_IN_RTL;
+    g_opts.rtlsdr_center_freq = 852762500U;
+    g_state.trunk_lcn_freq[8] = 854012500L;
+    edacs_hear_site(4, 5, 0, 0);
+    g_opts.trunk_enable = 0;
+    g_opts.rtlsdr_center_freq = 857012500U;
+    edacs_hear_site(4, 5, 0, 0);
+    g_opts.trunk_enable = 1;
+    edacs_hear_all_call(0, 9);
+    eot_cc(&g_opts, &g_state);
+    rc |= edacs_expect(g_last_cc_freq == 857012500L, "grant-return", "frequency", "where it was named last");
+
+    /* Not read when the site named it, or not asked for with trunking off. */
+    for (int listed = 0; listed < 2; listed++) {
+        edacs_setup_learning_fixture(0);
+        g_opts.trunk_tune_group_calls = 1;
+        g_state.trunk_lcn_freq[8] = 854012500L;
+        if (listed) {
+            DSD_SNPRINTF(g_opts.chan_in_file, sizeof g_opts.chan_in_file, "%s", "site.csv");
+            g_opts.trunk_enable = 0;
+        }
+        edacs_hear_site(12, 5, 0, 0);
+        g_opts.trunk_enable = 1;
+        g_rigctl_current_freq = 856012500L;
+        g_rigctl_freq_queries = 0;
+        edacs_hear_all_call(0, 9);
+        rc |= edacs_expect(g_rigctl_freq_queries == 1, "grant-return", listed ? "listed-zero" : "unread", "asked once");
+        eot_cc(&g_opts, &g_state);
+        rc |= edacs_expect(g_cc_tune_count == 1 && g_last_cc_freq == 856012500L, "grant-return",
+                           listed ? "listed-zero" : "unread", "the channel the grant was heard on");
+    }
+    return rc;
+}
+
+/* What ends the learned channels when no message or move does. */
+static int
+edacs_run_learned_channels_end_cases(void) {
+    int rc = 0;
+
+    /* A state its host runs again: the extension goes with the run, and the channels with it. */
+    edacs_setup_learning_fixture(0);
+    edacs_hear_site(4, 5, 0, 852762500L);
+    dsd_state_ext_free_all(&g_state);
+    rc |= edacs_expect(g_state.trunk_lcn_freq[3] == 0, "learned-lcn", "state-reused", "gone with the run");
+    edacs_hear_site(4, 6, 0, 857012500L);
+    rc |= edacs_expect(g_state.trunk_lcn_freq[3] == 857012500L, "learned-lcn", "state-reused", "the next run's own");
+
+    /* The addressing mode changed and put back between two messages. */
+    edacs_setup_learning_fixture(0);
+    g_opts.frame_provoice = 1;
+    edacs_hear_site(4, 5, 0, 852762500L);
+    g_state.ea_mode = 1;
+    dsd_rxid_note_decoder_settings(&g_opts, &g_state);
+    g_state.ea_mode = 0;
+    dsd_rxid_note_decoder_settings(&g_opts, &g_state);
+    edacs_hear_all_call(0, 4);
+    rc |= edacs_expect(g_state.trunk_lcn_freq[3] == 0, "learned-lcn", "addressing-and-back", "gone with the change");
+
+    /* A reading past any trunking frequency is none, and is asked for again. */
+    if (sizeof(long) > 4U) {
+        edacs_setup_learning_fixture(0);
+        edacs_hear_site(4, 5, 0, (long)(8570125000LL));
+        rc |= edacs_expect(g_state.trunk_lcn_freq[3] == 0 && g_state.trunk_cc_freq == 0, "learned-lcn",
+                           "past-the-limit", "not learned");
+        edacs_hear_site(4, 5, 0, 857012500L);
+        rc |= edacs_expect(g_state.trunk_lcn_freq[3] == 857012500L, "learned-lcn", "past-the-limit", "asked again");
+    }
     return rc;
 }
 
@@ -5146,7 +5797,20 @@ main(void) {
     rc |= edacs_run_eot_retry_after_reject_case(DSD_TRUNK_TUNE_RESULT_TIMEOUT, "timeout-then-ok");
     rc |= edacs_run_eot_wav_rotation_case();
     rc |= edacs_run_retune_after_eot_case(&cases[3]);
+    rc |= edacs_run_trunking_started_mid_site_case(&cases[3], 1, "mid-site");
+    rc |= edacs_run_trunking_started_mid_site_case(&cases[3], 0, "mid-site-after-a-move");
+    rc |= edacs_run_grant_keeps_the_return_case(&cases[3], DSD_TRUNK_TUNE_RESULT_OK, 855262500L, "return-kept");
+    rc |= edacs_run_grant_keeps_the_return_case(&cases[3], DSD_TRUNK_TUNE_RESULT_FAILED, 0L, "return-refused-grant");
     rc |= edacs_run_standard_state_cases();
+    rc |= edacs_run_learned_lcn_ends_with_the_move_cases();
+    rc |= edacs_run_left_site_channels_cases();
+    rc |= edacs_run_listed_zero_cc_cases();
+    rc |= edacs_run_another_area_is_no_return_case();
+    rc |= edacs_run_reception_holds_its_own_cases();
+    rc |= edacs_run_return_at_the_grant_cases();
+    rc |= edacs_run_learned_channels_end_cases();
+    rc |= edacs_run_trunk_scan_keeps_its_map_case();
+    rc |= edacs_run_learned_lcn_applied_center_case();
     rc |= edacs_run_lcn_capture_stamp_cases();
     rc |= edacs_run_extended_state_cases();
     rc |= edacs_run_status_lcn_cases();

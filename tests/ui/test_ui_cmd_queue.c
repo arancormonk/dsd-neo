@@ -8800,7 +8800,10 @@ test_manual_moves_hand_a_dmr_follow_over(void) {
         rc |= expect_int("manual move queued", dsd_app_command_action(cmd), DSD_APP_COMMAND_SUBMIT_QUEUED);
         g_ledger_clear_calls = 0;
         g_ledger_clear_unguarded = 0;
+        const uint32_t moves_before = state.rx_move_seq;
         rc |= expect_int("manual move drained", dsd_app_drain_cmds(&opts, &state), 1);
+        rc |= expect_true("a channel cycle leaves the reception, a Return to CC does not",
+                          (state.rx_move_seq != moves_before) == (cycle != 0));
         rc |= expect_true("giving the followed call up clears the followed-call ledger under the tick guard",
                           g_ledger_clear_calls > 0 && g_ledger_clear_unguarded == 0);
         rc |= expect_true("manual move tunes", g_io_control_tune_freq == (cycle ? 853000000L : 851000000L));

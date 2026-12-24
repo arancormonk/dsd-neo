@@ -1690,14 +1690,19 @@ ui_note_tuning_change(dsd_state* state) {
    the calls the move ended took theirs, and what the frame sync holds buffered from the channel left heads no frame.
    The P25 patch table follows ui_manual_move_patches() (@p same_system). The move reports to the tuning generation as
    @p why (issue #903): a return to the system's control channel or its own candidate hunt stays on the system, any
-   other move does not. Under the tick guard, which the caller holds when @p guard_held. */
+   other move does not. With @p returns the receiver goes to the control channel the trunking returns to, which is no move
+   away from its site (dsd_rxid_restart()). Under the tick guard, which the caller holds when @p guard_held. */
 static void ui_manual_move_patches(dsd_state* state, int same_system);
 
 static void
-ui_user_move_forgets_identity(dsd_state* state, int guard_held, int same_system, dsd_tuning_move why) {
+ui_user_move_forgets_identity(dsd_state* state, int guard_held, int same_system, dsd_tuning_move why, int returns) {
     const int taken = ui_rxid_guard_enter(guard_held);
     dsd_state_note_tuning_move(state, why);
-    dsd_rxid_reset(state);
+    if (returns) {
+        dsd_rxid_restart(state);
+    } else {
+        dsd_rxid_reset(state);
+    }
     dmr_ras_reset(state);
     ui_manual_move_patches(state, same_system);
     dsd_state_note_carrier_change(state);
@@ -1710,7 +1715,7 @@ ui_user_move_forgets_identity(dsd_state* state, int guard_held, int same_system,
    back to the same network and keeps them. */
 static void
 ui_user_move_leaves_network(dsd_opts* opts, dsd_state* state, int guard_held, int same_system, dsd_tuning_move why) {
-    ui_user_move_forgets_identity(state, guard_held, same_system, why);
+    ui_user_move_forgets_identity(state, guard_held, same_system, why, 0);
     if (!same_system) {
         dmr_t3_chan_network_changed(opts, state);
     }
@@ -4616,7 +4621,7 @@ apply_manual_return_to_cc_locked(dsd_opts* opts, dsd_state* state, int p25_live)
     }
     reset_call_tracking(opts, state, 1);
     manual_move_judge_after(opts, state, &judge, freq);
-    ui_user_move_forgets_identity(state, p25_live, same_system, DSD_TUNING_MOVE_TRUNK_FOLLOW);
+    ui_user_move_forgets_identity(state, p25_live, same_system, DSD_TUNING_MOVE_TRUNK_FOLLOW, 1);
     mark_cc_sync(state, 1);
     set_cc_symbol_timing(opts, state, sym_rate);
     if (p25_live) {

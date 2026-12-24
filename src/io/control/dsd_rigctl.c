@@ -14,7 +14,6 @@
 
 #include <dsd-neo/core/channel_mode.h>
 #include <dsd-neo/core/opts.h>
-#include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/io/control.h>
 #include <dsd-neo/io/rigctl_client.h>
@@ -22,7 +21,6 @@
 #include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/platform/input_backlog.h>
 #include <dsd-neo/platform/platform.h>
-#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/config.h>
@@ -334,22 +332,24 @@ rigctl_recv_line(dsd_socket_t sockfd, char* buf, size_t* len) {
 static dsd_socket_t s_last_sockfd = DSD_INVALID_SOCKET;
 static uint32_t s_last_freq = 0U;
 
-/* Whether a frequency reading's line (its newline already cut) is a whole decimal frequency and nothing else, a CR
-   before the newline allowed: only such a reading says the peer moved. "852oops" is no reading. */
-static int
-rigctl_freq_reading_is_whole(const char* token) {
-    char digits[32];
-    size_t n = strlen(token);
-    if (n > 0U && token[n - 1U] == '\r') {
-        n--;
-    }
-    if (n == 0U || n >= sizeof digits) {
+/* A frequency reading's line (its newline already cut) in Hz: a decimal frequency, with a fraction of a Hz (dropped) or
+   blanks and a CR after it allowed, and nothing else. "852oops" is no reading: 0, as for one that does not fit. */
+static long int
+rigctl_parse_freq_reading(const char* token) {
+    char* end = NULL;
+    /* strtol() clamps an overflow to LONG_MAX, which on Windows (32-bit long) is itself a frequency; a reading that
+       does not fit is unknown, not 2147483647 Hz. */
+    errno = 0;
+    const long int freq = strtol(token, &end, 10);
+    if (end == token || errno != 0 || freq < 0) {
         return 0;
     }
-    DSD_MEMCPY(digits, token, n);
-    digits[n] = '\0';
-    long value = 0;
-    return dsd_parse_long_strict(digits, 10, 1L, LONG_MAX, &value) == 0;
+    if (*end == '.') {
+        end++;
+        end += strspn(end, "0123456789");
+    }
+    end += strspn(end, " \t\r");
+    return *end == '\0' ? freq : 0;
 }
 
 /**
@@ -364,11 +364,7 @@ rigctl_freq_reading_is_whole(const char* token) {
  */
 long int
 GetCurrentFreq(dsd_socket_t sockfd) {
-    long int freq = 0;
     char buf[BUFSIZE + 1]; /* rigctl_recv_line() terminates a full BUFSIZE-byte reply */
-    char* ptr;
-    const char* token;
-    char* saveptr = NULL;
     size_t len = 0U;
 
     /* The whole first line (rigctl_recv_line()): a reading split over two reads is read whole, not taken short with
@@ -376,24 +372,14 @@ GetCurrentFreq(dsd_socket_t sockfd) {
     if (!Send(sockfd, "f\n") || !rigctl_recv_line(sockfd, buf, &len)) {
         return 0;
     }
-
-    if (strncmp(buf, "RPRT ", 5) == 0) {
-        return freq;
-    }
-
-    token = dsd_strtok_r(buf, "\n", &saveptr);
-    if (token == NULL) {
+    /* That line alone, an empty one included: a NUL in it would hide its rest from the parse. */
+    char* const newline = memchr(buf, '\n', len);
+    if (newline == NULL || memchr(buf, '\0', (size_t)(newline - buf)) != NULL) {
         return 0;
     }
-    /* strtol() clamps an overflow to LONG_MAX, which on Windows (32-bit long) is itself a frequency; a reading that
-       does not fit is unknown, not 2147483647 Hz. */
-    errno = 0;
-    freq = strtol(token, &ptr, 10);
-    if (ptr == token || errno != 0 || freq < 0) {
-        return 0;
-    }
-    if (freq > 0 && sockfd == s_last_sockfd && (unsigned long)freq != (unsigned long)s_last_freq
-        && rigctl_freq_reading_is_whole(token)) {
+    *newline = '\0';
+    const long int freq = strncmp(buf, "RPRT ", 5) == 0 ? 0 : rigctl_parse_freq_reading(buf);
+    if (freq > 0 && sockfd == s_last_sockfd && (unsigned long)freq != (unsigned long)s_last_freq) {
         s_last_sockfd = DSD_INVALID_SOCKET;
         s_last_freq = 0U;
     }

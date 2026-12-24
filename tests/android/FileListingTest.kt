@@ -419,7 +419,8 @@ private fun pagesOf500() {
 private fun tooMany() {
     val root = folder()
     val fs = GatedFs().apply { synthetic = 50_001 }
-    val harness = Harness(fs)
+    // Not about the watchdog, whose 15 s a loaded machine can take to list this many.
+    val harness = Harness(fs, watchdogMs = WAIT_MS)
     harness.list(root).expect("tooMany", "50,001 entries")
     fs.synthetic = 50_000
     val record = harness.list(root).expect("ok", "50,000 entries")

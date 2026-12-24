@@ -4079,6 +4079,13 @@ struct dsd_state {
        back: the other part of the reception generation that is not rx_id's epoch, which such a retune keeps (only the
        access code goes). Decoder thread; outside every snapshot copy range. */
     uint32_t rx_tune_seq;
+    /* Moves with every dsd_rxid_reset(), and when the EDACS addressing mode what was received was read under changes
+       (dsd_rxid_note_decoder_settings()), never back: the receiver came to another carrier by a move that is not the
+       trunking's own, nor a user's Return to CC (dsd_rxid_restart(), which sets rx_returned until
+       the next move or the EDACS reception takes it). Unlike rx_id's epoch, no sync
+       moves it, as a weak one is no evidence of a move. Decoder thread; outside every snapshot copy range. */
+    uint32_t rx_move_seq;
+    uint8_t rx_returned;
     /* What a tune off the decoder thread (the P25 watchdog's) that left a carrier asks the decoder thread to forget of
        the DMR calls' decryption, and hold their voice for (dsd_engine_apply_dmr_leave()): 0 nothing, else
        DSD_DMR_LEAVE_* bits. The decoder thread writes those fields in its frames and in the no-carrier pass, which runs

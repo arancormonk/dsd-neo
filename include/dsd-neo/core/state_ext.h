@@ -99,6 +99,9 @@ typedef enum DSD_ATTR_PACKED dsd_state_ext_id {
     /* The NXDN data call header's Type-D Home Repeater / Prefixes (src/protocol/nxdn/nxdn_data_call.c, issue #903),
      * kept with the header bound to the data call's assembly. Decoder-thread private. */
     DSD_STATE_EXT_PROTO_NXDN_DATA_CALL = 19,
+    /* The EDACS reception and the channels learned over the air in it (src/protocol/edacs/edacs-fme.c), from the ui range
+     * since the protocol range is full. Decoder-thread private. */
+    DSD_STATE_EXT_PROTO_EDACS_RECEPTION = 20,
     DSD_STATE_EXT_PROTO_NXDN_TRUNK_DIAG = 24,
     /* The DMR module's extension (src/protocol/dmr/dmr_t3_channels_internal.h): the Reverse Channel notice dedupe and
      * the Tier III channel provenance (<dsd-neo/protocol/dmr/dmr_t3_channels.h>, discussion #900). Decoder-thread
