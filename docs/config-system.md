@@ -556,11 +556,12 @@ For the keys covered by this user config system:
 
 Environment variables are separate advanced runtime knobs (some CLI flags set
 `DSD_NEO_*` variables). Most are not persisted in the user config file, but a
-small subset is exposed as config keys for convenience (for example
-`[input] auto_ppm`, `[dsp] iq_balance`, `[dsp] iq_dc_block`). Those keys apply
-only when the variable is not exported and no option set it. Options, these
-keys and the terminal menus set the variable inside the process for the rest of
-the session; they never write the process environment.
+small subset is exposed as config keys for convenience: `[input] auto_ppm`,
+`[dsp] iq_balance` and `[dsp] iq_dc_block`. At the start an option wins over an
+exported variable, and either wins over the key. While DSD-neo runs, the last
+change wins: a config loaded then sets each of these keys it names, over a menu
+choice, an option or an exported variable, and the running receiver takes it
+without a restart. A key the config does not name keeps the setting that runs.
 
 ---
 
@@ -582,7 +583,7 @@ the session; they never write the process environment.
 | `rtl_sql_mode` | ENUM (`level`, `auto`, `noise`) | `level` gates on `rtl_sql`; `auto` is the [auto squelch](cli.md#auto-squelch---squelch-auto), which opens `rtl_sql_margin_db` over the noise floor the demodulator learns on each analog channel; `noise` is the [noise squelch](cli.md#noise-squelch---squelch-noise), which opens an FM channel at `rtl_sql_margin_db` of quieting (as auto on AM). Auto runs on radio inputs; noise runs on radio inputs and, from a reference it learns, on audio input ([noise squelch on audio input](cli.md#noise-squelch-on-audio-input)). Both are off on digital channels. Written only when it is not `level`; `--squelch` and a spec's `sql` field win over it. A section that sets any of the three squelch keys is an explicit squelch, which ends `--squelch-analog-default` for the session; that option has no key, and a save never writes the analog default: while it stands (no squelch set this session) the save writes none of the three keys, for any source, so the next start runs it again; once a squelch was set (an Off included) it writes the session's own ([cli.md](cli.md#analog-default-squelch---squelch-analog-default)) | `level` |
 | `rtl_sql_margin_db` | INT (3-30) | The auto squelch's margin over the learned noise floor, or the noise squelch's quieting, in dB; written with `rtl_sql_mode = auto` or `noise` | `10` |
 | `rtl_volume` | INT (1-3) | RTL monitor/non-symbol gain multiplier | `2` |
-| `auto_ppm` | BOOL | Enable carrier/error-based RTL auto-PPM correction | `false` |
+| `auto_ppm` | BOOL | Enable carrier/error-based RTL auto-PPM correction. Read under an `rtl` or `rtltcp` source; a config loaded while DSD-neo runs that names none keeps the setting | `false` |
 | `rtl_auto_ppm` | BOOL | Deprecated read alias for `auto_ppm` | `false` |
 | `rtltcp_host` | STRING | RTL-TCP hostname | `127.0.0.1` |
 | `rtltcp_port` | INT (1-65535) | RTL-TCP port | `1234` |
@@ -766,7 +767,7 @@ Rdio API uploads do not follow HTTP redirects. Configure `rdio_api_url` as the f
 **[dsp] section:**
 | Key | Type | Description | Default |
 |-----|------|-------------|---------|
-| `iq_balance` | BOOL | Enable RTL IQ balance (image suppression; kept off while AM runs: it would cancel a carrier at 0 Hz) | `false` |
+| `iq_balance` | BOOL | Enable RTL IQ balance (image suppression; kept off while AM runs: it would cancel a carrier at 0 Hz). A config loaded while DSD-neo runs that names neither key of this section keeps both settings, and one that names one changes that one | `false` |
 | `iq_dc_block` | BOOL | Enable RTL I/Q DC blocker (kept off while AM runs: it would remove a carrier at 0 Hz) | `false` |
 
 **[receive] section:**

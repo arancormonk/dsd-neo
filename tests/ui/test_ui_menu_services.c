@@ -1187,9 +1187,19 @@ rtl_stream_set_rtltcp_autotune(int onoff) {
     return g_rtltcp_autotune_result;
 }
 
+static int g_auto_ppm_asked = -1;
+static int g_iq_balance_asked = -1;
+static int g_iq_dc_asked = -1;
+
 void
 rtl_stream_set_auto_ppm(int onoff) {
-    (void)onoff;
+    g_auto_ppm_asked = onoff;
+}
+
+void
+rtl_stream_set_iq_front_end(int iq_balance, int iq_dc_block) {
+    g_iq_balance_asked = iq_balance;
+    g_iq_dc_asked = iq_dc_block;
 }
 
 /* The front-end calls the NFM width services make (issue #525), answered and recorded here: the running front end's
@@ -2903,6 +2913,18 @@ test_rtl_service_option_contracts(void) {
     rc |= expect_int("rtltcp autotune stored", opts.rtltcp_autotune, 1);
     rc |= expect_int("rtl auto ppm live apply", svc_rtl_set_auto_ppm(&opts, &state, 0), 0);
     rc |= expect_int("rtl auto ppm stored", opts.rtl_auto_ppm, 0);
+    opts.rtl_auto_ppm = 1;
+    opts.rtl_iq_balance = 1;
+    opts.rtl_iq_dc_block = 1;
+    svc_rtl_hand_over_front_end(&opts, &state);
+    rc |= expect_int("handed over: auto ppm", g_auto_ppm_asked, 1);
+    rc |= expect_int("handed over: iq balance", g_iq_balance_asked, 1);
+    rc |= expect_int("handed over: iq dc block", g_iq_dc_asked, 1);
+    state.rtl_ctx = NULL;
+    opts.rtl_auto_ppm = 0;
+    svc_rtl_hand_over_front_end(&opts, &state);
+    rc |= expect_int("no stream, nothing handed over", g_auto_ppm_asked, 1);
+    state.rtl_ctx = (RtlSdrContext*)&state;
 
     return rc;
 }

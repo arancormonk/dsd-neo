@@ -6422,6 +6422,10 @@ engine_run_session_reset(dsd_state* state) {
     /* No Signal search visit is on the air before this session lands one (issue #809). */
     dsd_signal_search_visit_clear();
     reset_device_io_caches();
+#ifdef USE_RADIO
+    /* Nor is a tuner autogain chosen from the menu in an earlier session this one's (issue #1072). */
+    rtl_stream_session_reset_tuner_autogain();
+#endif
     /* A manual tune an earlier session in this process left noted is not this one's (issue #644): it must not own the
        tuner, defer the trunk scan's first park or report a drop here. */
     dsd_engine_manual_tune_session_reset(state);

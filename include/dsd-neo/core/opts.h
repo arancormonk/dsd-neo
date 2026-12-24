@@ -343,8 +343,15 @@ struct dsd_opts {
     /* Mark when RTL-SDR stream must be destroyed/recreated to apply changes
        that cannot be updated live (e.g., device index, bandwidth, manual gain). */
     int rtl_needs_restart;
-    /* Carrier/tracking-based RTL auto-PPM enable (0=off, 1=on). Mirrors DSD_NEO_AUTO_PPM. */
-    int rtl_auto_ppm;
+    /* The front-end settings (issue #1072). An environment variable gives each its value at the start
+       (dsd_apply_start_environment_to_opts()); from there on these fields are the setting, which a stream takes at its
+       open, the menu shows and changes, and a restart keeps. A config also names, and a save writes, the first three;
+       the shift and the gain last for the session. */
+    int rtl_auto_ppm;    /* carrier/tracking-based auto-PPM (0=off, 1=on) */
+    int rtl_iq_balance;  /* I/Q image suppression (0=off, 1=on) */
+    int rtl_iq_dc_block; /* I/Q DC blocker (0=off, 1=on) */
+    int rtl_iq_dc_shift; /* the DC blocker's shift k, 6..15; 0 is the default (dsd_opts_iq_dc_shift()) */
+    float rtl_ted_gain;  /* CQPSK timing loop gain, 0.01..0.5; 0 leaves it automatic (dsd_opts_ted_gain()) */
     int monitor_input_audio;
     int analog_only;
     /* Analog demodulator kind (dsd_analog_demod): set by the decode presets (and restored with the scan-settings
@@ -777,6 +784,24 @@ dsd_opts_is_analog_family(const dsd_opts* opts) {
 static inline int
 dsd_opts_runs_m17_encoder(const dsd_opts* opts) {
     return (opts && opts->m17encoder == 1) ? 1 : 0;
+}
+
+/** @brief The I/Q DC blocker's shift in the range it runs, 6..15 (6 averages over 64 samples, 15 over 32768). */
+static inline int
+dsd_iq_dc_shift_clamp(int shift_k) {
+    return shift_k < 6 ? 6 : (shift_k > 15 ? 15 : shift_k);
+}
+
+/** @brief The I/Q DC blocker's shift in force: the one set, or the default, 11. */
+static inline int
+dsd_opts_iq_dc_shift(const dsd_opts* opts) {
+    return (opts && opts->rtl_iq_dc_shift != 0) ? dsd_iq_dc_shift_clamp(opts->rtl_iq_dc_shift) : 11;
+}
+
+/** @brief The CQPSK timing loop gain in force: the one set, or 0.025, where the automatic gain starts. */
+static inline float
+dsd_opts_ted_gain(const dsd_opts* opts) {
+    return (opts && opts->rtl_ted_gain > 0.0f) ? opts->rtl_ted_gain : 0.025f;
 }
 
 /** @brief Explicit channel width configured for the active analog demodulator in Hz; 0 selects its default. */

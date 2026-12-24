@@ -29,9 +29,11 @@
 #include <mutex>
 #include <stdint.h>
 #include <string>
+#include <thread>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "rtl_stream_shared.hpp"
 #include "rtl_stream_test_support.h"
 #include "test_env.h"
 
@@ -938,8 +940,49 @@ expect_rtl_metrics_exports_and_toggles(void) {
 
     rtl_stream_set_auto_ppm(1);
     rc |= expect_int_eq("RTL auto PPM user enable", rtl_stream_get_auto_ppm(), 1);
+    /* Switched off, its training and its lock end with it, before another read (issue #1072). */
+    g_auto_ppm_enabled.store(1, std::memory_order_relaxed);
+    g_auto_ppm_training.store(1, std::memory_order_relaxed);
+    g_auto_ppm_locked.store(1, std::memory_order_relaxed);
+    rtl_stream_set_auto_ppm(1);
+    rc |= expect_int_eq("RTL auto PPM asked for again keeps its lock", g_auto_ppm_locked.load(), 1);
     rtl_stream_set_auto_ppm(0);
     rc |= expect_int_eq("RTL auto PPM user disable", rtl_stream_get_auto_ppm(), 0);
+    rc |= expect_int_eq("RTL auto PPM disabled is not locked", g_auto_ppm_locked.load(), 0);
+    rc |= expect_int_eq("RTL auto PPM disabled is not training", g_auto_ppm_training.load(), 0);
+    rc |= expect_int_eq("RTL auto PPM disabled does not run", g_auto_ppm_enabled.load(), 0);
+    /* Off and on again before the next read: the controller starts over. DSD_NEO_AUTO_PPM decides nothing any more. */
+    static dsd_opts ppm_opts;
+    DSD_MEMSET(&ppm_opts, 0, sizeof(ppm_opts));
+    rtl_stream_set_auto_ppm(1);
+    rc |= expect_int_eq("RTL auto PPM starts over", g_auto_ppm_start_over.load(), 1);
+    rtl_stream_test_auto_ppm_read(&ppm_opts);
+    rc |= expect_int_eq("RTL auto PPM started over", g_auto_ppm_start_over.load(), 0);
+    rc |= expect_int_eq("RTL auto PPM runs", g_auto_ppm_enabled.load(), 1);
+    rtl_stream_set_auto_ppm(0);
+    (void)dsd_test_setenv("DSD_NEO_AUTO_PPM", "1", 1);
+    dsd_neo_config_init();
+    ppm_opts.rtl_auto_ppm = 1;
+    rtl_stream_test_auto_ppm_read(&ppm_opts);
+    rc |= expect_int_eq("RTL auto PPM switched off stays off", g_auto_ppm_enabled.load(), 0);
+    (void)dsd_test_unsetenv("DSD_NEO_AUTO_PPM");
+    dsd_neo_config_init();
+
+    /* An earlier session's menu choice is not this one's, whichever way DSD_NEO_TUNER_AUTOGAIN's default goes. */
+    for (int env_default = 0; env_default < 2; env_default++) {
+        (void)dsd_test_setenv("DSD_NEO_TUNER_AUTOGAIN", env_default ? "1" : "0", 1);
+        dsd_neo_config_init();
+        rtl_stream_set_tuner_autogain(!env_default);
+        rtl_stream_session_reset_tuner_autogain();
+        rc |= expect_int_eq("RTL tuner autogain in a new session", rtl_stream_get_tuner_autogain(), env_default);
+        rtl_stream_open_tuner_autogain(1);
+        rc |= expect_int_eq("RTL tuner autogain at its first open", rtl_stream_get_tuner_autogain(), env_default);
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_TUNER_AUTOGAIN");
+    dsd_neo_config_init();
+    rc |= expect_int_eq("RTL tuner autogain steps from the gain a stream opens on",
+                        rtl_stream_test_open_forgets_autogain_target(400), 1);
+    rtl_stream_test_reset_tuner_autogain();
 
     int enabled = -1;
     double snr_db = 0.0;
@@ -959,6 +1002,76 @@ expect_rtl_metrics_exports_and_toggles(void) {
     rc |= expect_int_eq("RTL auto PPM lock snapshot", rtl_stream_auto_ppm_get_lock(&ppm, &snr_db, &df_hz), 0);
     rc |= expect_int_eq("RTL auto PPM accepts null lock outputs",
                         rtl_stream_auto_ppm_get_lock(nullptr, nullptr, nullptr), 0);
+    return rc;
+}
+
+/* The decoder thread asks while the demod thread takes: whatever block each request lands on, the last one is what the
+   demod ends on, and nothing of it is torn or lost (issue #1072). */
+static int
+expect_front_end_requests_under_way(void) {
+    DSD_MEMSET(&demod, 0, sizeof(demod));
+    demod.iq_dc_shift = 11;
+    demod.ted_gain = 0.025f;
+    rtl_stream_test_seed_front_end();
+    int rc = 0;
+    for (int round = 0; round < 200 && rc == 0; round++) {
+        std::atomic<int> asked{0};
+        std::thread asking([&] {
+            for (int i = 0; i < 50 + round; i++) { /* so each round ends on other values than the one before */
+                rtl_stream_toggle_iq_balance(i & 1);
+                rtl_stream_set_iq_dc((i >> 1) & 1, 6 + (i % 10));
+                rtl_stream_set_ted_gain(0.02f + 0.001f * (float)i);
+            }
+            asked.store(1, std::memory_order_release);
+        });
+        while (asked.load(std::memory_order_acquire) == 0) {
+            rtl_stream_test_take_front_end();
+        }
+        asking.join();
+        rtl_stream_test_take_front_end();
+        rc |= expect_int_eq("nothing waits after the last take", rtl_stream_test_front_end_waiting(), 0);
+        rc |= expect_int_eq("the last I/Q balance", demod.iqbal_enable, (49 + round) & 1);
+        rc |= expect_int_eq("the last DC blocker", demod.iq_dc_block_enable, ((49 + round) >> 1) & 1);
+        rc |= expect_int_eq("the last DC shift", demod.iq_dc_shift, 6 + ((49 + round) % 10));
+        rc |= expect_double_near("the last timing gain", demod.ted_gain, 0.02 + 0.001 * (double)(49 + round), 1e-5);
+    }
+    DSD_MEMSET(&demod, 0, sizeof(demod));
+    rtl_stream_test_seed_front_end();
+    return rc;
+}
+
+/* A start takes the shift, the timing gain and the two toggles from the options, whatever an exported variable says. */
+static int
+expect_front_end_of_the_options(void) {
+    (void)dsd_test_setenv("DSD_NEO_IQ_DC_SHIFT", "7", 1);
+    (void)dsd_test_setenv("DSD_NEO_TED_GAIN", "0.3", 1);
+    (void)dsd_test_setenv("DSD_NEO_IQ_DC_BLOCK", "1", 1);
+    (void)dsd_test_setenv("DSD_NEO_IQ_BALANCE", "1", 1);
+    int rc = 0;
+    for (int set = 0; set < 2; set++) {
+        demod_state* d = alloc_zeroed_demod();
+        if (!d) {
+            return 1;
+        }
+        static dsd_opts opts;
+        DSD_MEMSET(&opts, 0, sizeof opts);
+        opts.frame_tetra = 1;
+        opts.mod_qpsk = 1;
+        opts.rtl_iq_dc_shift = set ? 13 : 0;
+        opts.rtl_ted_gain = set ? 0.04f : 0.0f;
+        rtl_demod_config_from_env_and_opts(d, &opts);
+        rc |= expect_int_eq("the options' DC shift", d->iq_dc_shift, set ? 13 : 11);
+        rc |= expect_double_near("the options' timing gain", d->ted_gain, set ? 0.04 : 0.025, 1e-6);
+        rc |= expect_int_eq("a timing gain is set only by the options", d->ted_gain_is_set, set);
+        rc |= expect_int_eq("the options' DC blocker", d->iq_dc_block_enable, 0);
+        rc |= expect_int_eq("the options' I/Q balance", d->iqbal_enable, 0);
+        rtl_demod_cleanup(d);
+        dsd_neo_aligned_free(d);
+    }
+    for (const char* name : {"DSD_NEO_IQ_DC_SHIFT", "DSD_NEO_TED_GAIN", "DSD_NEO_IQ_DC_BLOCK", "DSD_NEO_IQ_BALANCE"}) {
+        (void)dsd_test_unsetenv(name);
+    }
+    dsd_neo_config_init();
     return rc;
 }
 
@@ -1041,28 +1154,58 @@ expect_public_control_wrapper_contracts(void) {
     rtl_stream_set_ted_gain(1.0f);
     rc |= expect_double_near("RTL TED gain clamps high", rtl_stream_get_ted_gain(), 0.50, 1e-6);
 
-    // IQ DC setup precharges from buffered samples and clamps shift configuration.
+    // The front-end settings answer at once and reach the demodulator before its next block, whole (issue #1072).
     DSD_MEMSET(&demod, 0, sizeof(demod));
-    static float lowpassed[] = {1.0f, -3.0f, 5.0f, 7.0f};
-    demod.lowpassed = lowpassed;
+    demod.iq_dc_shift = 11;
+    demod.ted_gain = 0.025f;
+    static float at_hand[] = {1.0f, -3.0f, 5.0f, 7.0f};
+    demod.lowpassed = at_hand;
     demod.lp_len = 4;
+    rtl_stream_test_seed_front_end();
     int shift = -1;
     rtl_stream_set_iq_dc(1, 3);
-    rc |= expect_int_eq("RTL IQ DC enables", rtl_stream_get_iq_dc(&shift), 1);
-    rc |= expect_int_eq("RTL IQ DC shift clamps low", shift, 6);
-    rc |= expect_double_near("RTL IQ DC precharges I average", demod.iq_dc_avg_r, 3.0, 1e-6);
-    rc |= expect_double_near("RTL IQ DC precharges Q average", demod.iq_dc_avg_i, 2.0, 1e-6);
-    rtl_stream_set_iq_dc(-1, 99);
+    rtl_stream_set_iq_dc(-1, 99); /* a second change before the block keeps the first */
+    rtl_stream_toggle_iq_balance(1);
     rc |= expect_int_eq("RTL IQ DC negative enable keeps state", rtl_stream_get_iq_dc(&shift), 1);
     rc |= expect_int_eq("RTL IQ DC shift clamps high", shift, 15);
-    rtl_stream_set_iq_dc(0, -1);
-    rc |= expect_int_eq("RTL IQ DC disables without changing shift", rtl_stream_get_iq_dc(&shift), 0);
-    rc |= expect_int_eq("RTL IQ DC disabled shift snapshot", shift, 15);
-
-    rtl_stream_toggle_iq_balance(1);
     rc |= expect_int_eq("RTL IQ balance enables", rtl_stream_get_iq_balance(), 1);
-    rtl_stream_toggle_iq_balance(0);
+    rc |= expect_int_eq("the demod's DC blocker waits for its block", demod.iq_dc_block_enable, 0);
+    rc |= expect_int_eq("the demod's DC shift waits for its block", demod.iq_dc_shift, 11);
+    rc |= expect_int_eq("the demod's IQ balance waits for its block", demod.iqbal_enable, 0);
+    rtl_stream_test_take_front_end();
+    rc |= expect_int_eq("the demod takes the DC blocker", demod.iq_dc_block_enable, 1);
+    rc |= expect_int_eq("the demod starts the DC estimate over", demod.iq_dc_start, 1);
+    /* Not from the block at hand, which is neither decimated nor filtered yet and may be dropped. */
+    rc |= expect_double_near("the block at hand gives no DC estimate", demod.iq_dc_avg_r, 0.0, 1e-9);
+    rc |= expect_int_eq("the demod takes the DC shift", demod.iq_dc_shift, 15);
+    rc |= expect_int_eq("the demod takes IQ balance", demod.iqbal_enable, 1);
+    rc |= expect_int_eq("a gain nobody set stays automatic", demod.ted_gain_is_set, 0);
+    demod.iq_dc_start = 0; /* as the first block it filters leaves it */
+    rtl_stream_set_iq_dc(1, 3);
+    rc |= expect_int_eq("RTL IQ DC shift clamps low", (rtl_stream_get_iq_dc(&shift), shift), 6);
+    rtl_stream_test_take_front_end();
+    rc |= expect_int_eq("a new shift keeps the estimate", demod.iq_dc_start, 0);
+    rtl_stream_set_ted_gain(0.04f);
+    rc |= expect_int_eq("the demod's gain waits for its block", demod.ted_gain_is_set, 0);
+    rtl_stream_test_take_front_end();
+    rc |= expect_int_eq("the demod takes the set gain", demod.ted_gain_is_set, 1);
+    rc |= expect_double_near("the gain it takes", demod.ted_gain, 0.04, 1e-6);
+    rtl_stream_set_iq_front_end(0, 0); /* both at once, as a config names them */
+    rc |= expect_int_eq("RTL IQ DC disables without changing shift", rtl_stream_get_iq_dc(&shift), 0);
+    rc |= expect_int_eq("RTL IQ DC disabled shift snapshot", shift, 6);
     rc |= expect_int_eq("RTL IQ balance disables", rtl_stream_get_iq_balance(), 0);
+    /* A stream that opens before the request was taken runs what it opened on. */
+    demod.iq_dc_block_enable = 1;
+    demod.iq_dc_shift = 12;
+    demod.iqbal_enable = 1;
+    rtl_stream_test_seed_front_end();
+    rtl_stream_test_take_front_end();
+    rc |= expect_int_eq("a new stream drops a waiting DC request", demod.iq_dc_block_enable, 1);
+    rc |= expect_int_eq("a new stream drops a waiting IQ request", demod.iqbal_enable, 1);
+    rc |= expect_int_eq("the getters follow the new stream", rtl_stream_get_iq_dc(&shift), 1);
+    rc |= expect_int_eq("the shift getter follows the new stream", shift, 12);
+    DSD_MEMSET(&demod, 0, sizeof(demod));
+    rtl_stream_test_seed_front_end();
 
     // Decode health stays invalid while the stream is inactive even after error updates.
     rtl_stream_decode_health health = {};
@@ -2548,26 +2691,6 @@ expect_analog_open_ignores_cqpsk(void) {
     return rc;
 }
 
-static void
-set_iq_dc_block_env(const char* value) {
-    if (value) {
-        (void)dsd_test_setenv("DSD_NEO_IQ_DC_BLOCK", value, 1);
-    } else {
-        (void)dsd_test_unsetenv("DSD_NEO_IQ_DC_BLOCK");
-    }
-    dsd_neo_config_init();
-}
-
-/* I/Q balance as DSD_NEO_IQ_BALANCE configures it for the next start (NULL: unset). */
-static void
-set_iq_balance_env(const char* value) {
-    if (value) {
-        (void)dsd_test_setenv("DSD_NEO_IQ_BALANCE", value, 1);
-    } else {
-        (void)dsd_test_unsetenv("DSD_NEO_IQ_BALANCE");
-    }
-}
-
 /* The notes the log tap has seen that a configured I/Q DC blocker, or I/Q balance, is bypassed for AM, the stream
    start's warnings that TETRA cannot run at its DSP rate, and every warning's text since the last take_warnings().
    The tap is installed once, by main()'s first test. */
@@ -2869,17 +2992,15 @@ expect_low_dsp_bw_warnings(void) {
 static int
 expect_family_entry_notes_am_iq_dc_bypass(void) {
     dsd_neo_log_set_tap(count_iq_dc_bypass_notes, NULL);
-    set_iq_dc_block_env("1");
-    set_iq_balance_env("1");
     demod_state* demod = alloc_zeroed_demod();
     if (!demod) {
-        set_iq_dc_block_env(NULL);
-        set_iq_balance_env(NULL);
         return 1;
     }
     static dsd_opts dmr;
     DSD_MEMSET(&dmr, 0, sizeof dmr);
     dmr.frame_dmr = 1;
+    dmr.rtl_iq_dc_block = 1;
+    dmr.rtl_iq_balance = 1;
     char err[256];
     int rc = expect_int_eq("digital start with the I/Q DC blocker",
                            configure_and_finalize(demod, &dmr, 48000, err, sizeof err), 0);
@@ -2899,8 +3020,6 @@ expect_family_entry_notes_am_iq_dc_bypass(void) {
                         g_iq_balance_bypass_notes.load(std::memory_order_relaxed), 1);
     rtl_demod_cleanup(demod);
     dsd_neo_aligned_free(demod);
-    set_iq_dc_block_env(NULL);
-    set_iq_balance_env(NULL);
     return rc;
 }
 
@@ -2995,12 +3114,10 @@ expect_analog_am_open(void) {
     dsd_neo_aligned_free(demod);
 
     /* The configured I/Q DC blocker and I/Q balance are kept (they come back for FM) but bypassed while AM runs. */
-    set_iq_dc_block_env("1");
-    set_iq_balance_env("1");
+    opts.rtl_iq_dc_block = 1;
+    opts.rtl_iq_balance = 1;
     demod = alloc_zeroed_demod();
     if (!demod) {
-        set_iq_dc_block_env(NULL);
-        set_iq_balance_env(NULL);
         return 1;
     }
     rc |= expect_int_eq("AM start with the I/Q DC blocker and I/Q balance",
@@ -3022,8 +3139,6 @@ expect_analog_am_open(void) {
                         rtl_demod_note_am_iq_balance_bypass(demod->iqbal_enable, dsd_demod_am_active(demod)), 0);
     rtl_demod_cleanup(demod);
     dsd_neo_aligned_free(demod);
-    set_iq_dc_block_env(NULL);
-    set_iq_balance_env(NULL);
     return rc;
 }
 
@@ -3537,6 +3652,8 @@ main(void) {
     rc |= expect_rtl_metrics_exports_and_toggles();
     rc |= expect_rtl_metrics_combined_cfo();
     rc |= expect_public_control_wrapper_contracts();
+    rc |= expect_front_end_requests_under_way();
+    rc |= expect_front_end_of_the_options();
     rc |= expect_fsk_snr_sps_uses_active_profile();
     rc |= expect_retune_preserves_active_profile();
     rc |= expect_retune_keeps_tetra_filter();

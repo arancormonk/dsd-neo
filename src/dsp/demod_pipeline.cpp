@@ -1946,6 +1946,18 @@ iq_dc_block(struct demod_state* d) {
     }
     float* iq = d->lowpassed;
     const int pairs = d->lp_len >> 1;
+    if (d->iq_dc_start) {
+        /* Switched on while the stream runs: from this block's mean, rather than converging from a stale estimate. */
+        d->iq_dc_start = 0;
+        double sum_i = 0.0;
+        double sum_q = 0.0;
+        for (int n = 0; n < pairs; n++) {
+            sum_i += (double)iq[(size_t)(n << 1) + 0];
+            sum_q += (double)iq[(size_t)(n << 1) + 1];
+        }
+        d->iq_dc_avg_r = (float)(sum_i / (double)pairs);
+        d->iq_dc_avg_i = (float)(sum_q / (double)pairs);
+    }
     float dcI = d->iq_dc_avg_r;
     float dcQ = d->iq_dc_avg_i;
     float alpha = 1.0f / (float)(1 << k);

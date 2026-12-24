@@ -269,27 +269,6 @@ dsd_env_set(dsd_env_layer layer, const char* name, const char* value) {
     return rc;
 }
 
-int
-dsd_env_set_if_unset(dsd_env_layer layer, const char* name, const char* value) {
-    if (!env_layer_valid(layer) || !env_name_valid(name) || value == NULL) {
-        errno = EINVAL;
-        return -1;
-    }
-    env_lock();
-    const env_slot* slot = env_find_locked(name);
-    const int top = env_top_layer_below_locked(slot, DSD_ENV_LAYER_COUNT);
-    int is_set = 0;
-    if (slot != NULL && top >= 0) {
-        is_set = slot->value[top] != NULL;
-    } else {
-        /* Under the lock, so no override of this name can land between the check and the write. */
-        is_set = getenv(name) != NULL;
-    }
-    const int rc = is_set ? 0 : env_store_locked(layer, name, value);
-    env_unlock();
-    return rc;
-}
-
 void
 dsd_env_clear_layer(dsd_env_layer layer) {
     if (!env_layer_valid(layer)) {

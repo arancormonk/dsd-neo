@@ -386,6 +386,12 @@ dsd_env_set(dsd_env_layer layer, const char* name, const char* value) {
     return 0;
 }
 
+/* The start's variables (runtime/config.cpp), one of them. */
+const char*
+dsd_start_environment_setting(const char* name) {
+    return strcmp(name, "DSD_NEO_AUTO_PPM") == 0 ? "Auto-PPM" : NULL;
+}
+
 size_t
 dsd_env_copy(const char* name, char* buf, size_t cap) {
     (void)name;
@@ -1634,6 +1640,17 @@ test_env_editor_and_protocol_callbacks(void) {
     answer_owned_prompt(cb_env_edit_name, equals, env_edit_ctx_dispose, "DSD_NEO_X=1");
     rc |= expect_int("env name with = no prompt", g_prompt.calls, 0);
     rc |= expect_str("env name with = status", g_status, "Variable name cannot contain =");
+
+    /* One the start alone reads: an edit would reach nothing, so the row that sets it is named (issue #1072). */
+    reset_capture();
+    EnvEditCtx* start_only = (EnvEditCtx*)calloc(1, sizeof *start_only);
+    assert(start_only != NULL);
+    start_only->c = &ctx;
+    answer_owned_prompt(cb_env_edit_name, start_only, env_edit_ctx_dispose, "DSD_NEO_AUTO_PPM");
+    rc |= expect_int("a start's variable no prompt", g_prompt.calls, 0);
+    rc |= expect_int("a start's variable not set", g_env_set_calls, 0);
+    rc |= expect_str("a start's variable status", g_status,
+                     "DSD_NEO_AUTO_PPM not changed: the menu row \"Auto-PPM\" sets it");
 
     reset_capture();
     cb_lr_custom(&ctx, "lrrp.txt");

@@ -73,7 +73,6 @@
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/platform/audio.h>
-#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/sockets.h>
@@ -1158,62 +1157,57 @@ apply_dsp_op_cqpsk_toggle(const dsd_app_dsp_payload* p, const dsd_opts* opts) {
     return 1;
 }
 
-/* A DSP toggle's session override (#782), so a stream restart and a saved config keep it. A refused one is logged. */
-static void
-dsp_env_override(const char* name, const char* value) {
-    if (dsd_env_set(DSD_ENV_LAYER_SESSION, name, value) != 0) {
-        LOG_WARN("Could not set %s for this session; a restart may not keep the toggle\n", name);
+/* The I/Q controls and the CQPSK timing gain. The options hold the setting (issue #1072): a restart opens on it and the
+   menu shows it (a save writes the two toggles); a running stream is asked for it too. The toggles flip the setting, not what the
+   stream last published, which a stopped one leaves behind. */
+static int
+apply_dsp_op_iq_toggle(const dsd_app_dsp_payload* p, dsd_opts* opts, int running) {
+    if (p->op == DSD_APP_DSP_OP_TOGGLE_IQBAL) {
+        opts->rtl_iq_balance = opts->rtl_iq_balance ? 0 : 1;
+        if (running) {
+            rtl_stream_toggle_iq_balance(opts->rtl_iq_balance);
+        }
+        return 1;
     }
+    if (p->op == DSD_APP_DSP_OP_IQ_DC_TOGGLE) {
+        opts->rtl_iq_dc_block = opts->rtl_iq_dc_block ? 0 : 1;
+        if (running) {
+            rtl_stream_set_iq_dc(opts->rtl_iq_dc_block, -1);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* @p value within @p lo and @p hi, in 64 bits: a value can be any int32 (the control API sends what its client asked
+   for), and a step is added to one. */
+static int
+dsp_op_value(int64_t value, int lo, int hi) {
+    return value < lo ? lo : (value > hi ? hi : (int)value);
 }
 
 static int
-apply_dsp_op_iq_and_ted(const dsd_app_dsp_payload* p) {
-    if (!p) {
+apply_dsp_op_iq_and_ted(const dsd_app_dsp_payload* p, dsd_opts* opts, const dsd_state* state) {
+    if (!p || !opts) {
         return 0;
     }
-    switch (p->op) {
-        case DSD_APP_DSP_OP_TOGGLE_IQBAL: {
-            int on = rtl_stream_get_iq_balance();
-            int new_on = on ? 0 : 1;
-            rtl_stream_toggle_iq_balance(new_on);
-            dsp_env_override("DSD_NEO_IQ_BALANCE", new_on ? "1" : "0");
-            return 1;
+    const int running = state && state->rtl_ctx;
+    if (p->op == DSD_APP_DSP_OP_IQ_DC_K_DELTA || p->op == DSD_APP_DSP_OP_IQ_DC_K_SET) {
+        const int from = p->op == DSD_APP_DSP_OP_IQ_DC_K_DELTA ? dsd_opts_iq_dc_shift(opts) : 0;
+        opts->rtl_iq_dc_shift = dsp_op_value((int64_t)from + p->a, 6, 15);
+        if (running) {
+            rtl_stream_set_iq_dc(-1, opts->rtl_iq_dc_shift);
         }
-        case DSD_APP_DSP_OP_IQ_DC_TOGGLE: {
-            int k = 0;
-            int on = rtl_stream_get_iq_dc(&k);
-            int new_on = on ? 0 : 1;
-            rtl_stream_set_iq_dc(new_on, -1);
-            dsp_env_override("DSD_NEO_IQ_DC_BLOCK", new_on ? "1" : "0");
-            return 1;
-        }
-        case DSD_APP_DSP_OP_IQ_DC_K_DELTA: {
-            int k = 0;
-            (void)rtl_stream_get_iq_dc(&k);
-            /* In 64 bits, saturated: a delta can be any int32 (the control API sends what its client asked for). Not
-               below 0, which the setter reads as "keep the shift"; it clamps the rest to its own range. */
-            int64_t next = (int64_t)k + p->a;
-            if (next > INT32_MAX) {
-                next = INT32_MAX;
-            } else if (next < 0) {
-                next = 0;
-            }
-            rtl_stream_set_iq_dc(-1, (int)next);
-            return 1;
-        }
-        case DSD_APP_DSP_OP_TED_GAIN_SET: {
-            int g_milli = p->a;
-            if (g_milli < 10) {
-                g_milli = 10;
-            }
-            if (g_milli > 500) {
-                g_milli = 500;
-            }
-            rtl_stream_set_ted_gain((float)g_milli * 0.001f);
-            return 1;
-        }
-        default: return 0;
+        return 1;
     }
+    if (p->op == DSD_APP_DSP_OP_TED_GAIN_SET) {
+        opts->rtl_ted_gain = (float)dsp_op_value(p->a, 10, 500) * 0.001f;
+        if (running) {
+            rtl_stream_set_ted_gain(opts->rtl_ted_gain);
+        }
+        return 1;
+    }
+    return apply_dsp_op_iq_toggle(p, opts, running);
 }
 
 /* The tuner autogain toggle. Under --trunk-scan it flips the configured setting the scan puts back at every retune,
@@ -1254,14 +1248,14 @@ apply_dsp_op_frontend_gain(const dsd_app_dsp_payload* p, const dsd_opts* opts, d
 }
 
 static void
-apply_dsp_op(const dsd_app_dsp_payload* p, const dsd_opts* opts, dsd_state* state) {
+apply_dsp_op(const dsd_app_dsp_payload* p, dsd_opts* opts, dsd_state* state) {
     if (!p) {
         return;
     }
     if (apply_dsp_op_cqpsk_toggle(p, opts)) {
         return;
     }
-    if (apply_dsp_op_iq_and_ted(p)) {
+    if (apply_dsp_op_iq_and_ted(p, opts, state)) {
         return;
     }
     (void)apply_dsp_op_frontend_gain(p, opts, state);
@@ -2002,9 +1996,7 @@ ui_cfg_restore_mode_extras(dsd_opts* opts, dsd_state* state, const ui_cfg_mode_e
    which, with @c scanner_after, the scanner setting the config leaves (decided at the end of the apply, so the live
    flag still says what runs while the input is reopened: cfg_take_scan_owner()), decides whether the scope resumes
    (ui_cmd_leaves_scanner_scope()). @c open_settings_change says whether the config changes a setting the running radio
-   reads only when it opens (cfg_changes_open_settings(), issue #1072), asked before the staging writes the options.
-   @c had_auto_ppm_env says whether DSD_NEO_AUTO_PPM read set: staging sets it for the session when it reads unset, and
-   a stream reads it as it opens. */
+   reads only when it opens (cfg_changes_open_settings(), issue #1072), asked before the staging writes the options. */
 typedef struct {
     ui_radio_input input;
     dsd_scan_settings receive;
@@ -2012,12 +2004,9 @@ typedef struct {
     int was_scanner;
     int scanner_after;
     int open_settings_change;
-    int had_auto_ppm_env;
 } ui_cfg_rollback;
 
 static int cfg_changes_open_settings(const dsd_opts* opts, const dsd_state* state, const dsdneoUserConfig* cfg);
-
-static const char k_auto_ppm_env[] = "DSD_NEO_AUTO_PPM";
 
 static void
 ui_cfg_capture_rollback(const dsd_opts* opts, const dsd_state* state, const dsdneoUserConfig* cfg,
@@ -2029,16 +2018,6 @@ ui_cfg_capture_rollback(const dsd_opts* opts, const dsd_state* state, const dsdn
     out->was_scanner = opts->scanner_mode == 1;
     out->scanner_after = opts->scanner_mode;
     out->open_settings_change = cfg_changes_open_settings(opts, state, cfg);
-    out->had_auto_ppm_env = dsd_env_copy(k_auto_ppm_env, NULL, 0U) != 0U;
-}
-
-/* An apply that puts the input back takes the DSD_NEO_AUTO_PPM its staging set with it. The staging sets it only when it
-   reads unset, so one that read set is as it was. */
-static void
-ui_cfg_restore_auto_ppm_env(const ui_cfg_rollback* before) {
-    if (!before->had_auto_ppm_env) {
-        (void)dsd_env_set(DSD_ENV_LAYER_SESSION, k_auto_ppm_env, NULL);
-    }
 }
 
 /* The analog monitor the scan row on air runs once its suspended scope resumes (issue #578): the kind an nfm or am row
@@ -2089,8 +2068,7 @@ ui_scan_row_resumed_monitor(const dsd_opts* opts, const dsd_state* state, const 
  * settings the suspended scope's options hold, which the old rate need not run), without the I/Q capture and with the
  * input failure the session had latched before the apply (svc_rtl_restart_recovery_locked()), and the toast says why
  * ("Config not applied: ..."). Returns -1 then, and the caller fails the apply. The rest of the config stays applied
- * (its output, trunking, logging, alerts, recording and DSP sections, the group list it imported, the environment
- * defaults it set, but for a DSD_NEO_AUTO_PPM of its own, ui_cfg_restore_auto_ppm_env()). With no stream running before the apply there is no input to put back: the config stays applied,
+ * (its output, trunking, logging, alerts, recording and DSP sections, the group list it imported). With no stream running before the apply there is no input to put back: the config stays applied,
  * and the toast says why the input it opened did not start ("Config applied; no input running: ..."), returning -1 all
  * the same, failing the apply as a failed start fails Input > Switch source, or, when that input runs but refuses the
  * scan row, says so ("Config applied; the scan row cannot run: ...") and returns 1, which fails the apply with the new
@@ -2123,7 +2101,6 @@ ui_cfg_settle_reopen(dsd_opts* opts, dsd_state* state, int rc, const ui_cfg_roll
     ui_restore_receive_settings(opts, state, &before->receive);
     ui_cfg_restore_mode_extras(opts, state, &before->mode);
     ui_restore_radio_input(opts, &before->input);
-    ui_cfg_restore_auto_ppm_env(before);
     if (config_ended) {
         dsd_squelch_analog_default_end(opts);
     }
@@ -4172,7 +4149,7 @@ apply_cmd_io_and_import(dsd_opts* opts, dsd_state* state, const struct dsd_app_c
 
 #ifdef USE_RADIO
 static int
-apply_cmd_dsp(const struct dsd_app_command* c, const dsd_opts* opts, dsd_state* state) {
+apply_cmd_dsp(const struct dsd_app_command* c, dsd_opts* opts, dsd_state* state) {
     if (!c || c->id != DSD_APP_CMD_DSP_OP) {
         return 0;
     }
@@ -5882,15 +5859,14 @@ apply_cfg_replay_restore(dsd_opts* opts, dsd_state* state, const void* ctx) {
     ui_restore_receive_settings(opts, state, &before->receive);
     ui_cfg_restore_mode_extras(opts, state, &before->mode);
     dsd_opts_set_rtl_dsp_bw(opts, before->input.rtl_dsp_bw_khz, before->input.rtl_dsp_bw_source);
-    /* And the IF settings the input or the replay ran (issue #947): the restore restarts it with those. And the auto-PPM
-       the staging set, which that start would read (issue #1072). */
+    /* And the IF settings the input or the replay ran (issue #947) and its auto-PPM (issue #1072): the restore restarts it
+       with those. */
     opts->real_if = before->input.real_if;
     opts->rtl_auto_ppm = before->input.rtl_auto_ppm;
     /* And what else of [input] the staging wrote, as ui_restore_radio_input() puts it back. */
     opts->rtl_volume_multiplier = before->input.rtl_volume_multiplier;
     opts->input_warn_db = before->input.input_warn_db;
     opts->staged_file_sample_rate = before->input.staged_file_sample_rate;
-    ui_cfg_restore_auto_ppm_env(before);
 }
 
 /* A config applied during an I/Q replay it leaves running (issue #701): its RTL-family [input]'s rtl_bw_khz is a
@@ -12419,6 +12395,22 @@ cfg_keep_session_audio_layout(dsd_opts* opts, int channels, int rate_hz) {
     opts->pulse_digi_rate_out = rate_hz;
 }
 
+#ifdef USE_RADIO
+/* The radio input a config leaves: its [input], a replay's re-plan, and the front-end settings the stream that runs then
+   takes with no restart. Whatever became of the input, the options hold them by now: a rollback has put its own back.
+   Returns 0, or non-zero when the input did not run as the config asks (apply_cfg_radio_input()). */
+static int
+apply_cfg_radio_side(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, const ui_cfg_rollback* before) {
+    apply_cfg_keep_replay_if(opts, before); /* nothing before this reads the IF settings the staging wrote */
+    int rc = apply_cfg_radio_input(opts, state, cfg, before);
+    if (rc == 0) {
+        rc = apply_cfg_replay_replan(opts, state, cfg, before);
+    }
+    svc_rtl_hand_over_front_end(opts, state);
+    return rc;
+}
+#endif
+
 /* Apply the config @p c carries; @p kept is set when the config stays applied, the outcomes a "Config applied" toast (or
    none) reports, and "Config ... except its input" (*@p input_outcome then not CFG_INPUT_OPENED): a "Config not
    applied: ..." refusal or rollback leaves it 0. */
@@ -12482,14 +12474,10 @@ cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int
     cfg_store_configured_trunking(opts, state, &cfg);
 #ifdef USE_RADIO
     rollback.scanner_after = owner.scanner_mode;
-    apply_cfg_keep_replay_if(opts, &rollback); /* nothing above reads the IF settings the staging wrote */
     /* A reopen whose start fails puts the receive side back (ui_cfg_settle_reopen()), so everything below sees the
        input, mode and widths the session ran, and publishes nothing for the settings the start refused; with no stream
        running before it there is nothing to put back, and no stream to publish to. */
-    int radio_rc = apply_cfg_radio_input(opts, state, &cfg, &rollback);
-    if (radio_rc == 0) {
-        radio_rc = apply_cfg_replay_replan(opts, state, &cfg, &rollback);
-    }
+    const int radio_rc = apply_cfg_radio_side(opts, state, &cfg, &rollback);
 #endif
     const cfg_input_before input_before = {old_audio_in_dev, old_audio_in_type, old_wav_sample_rate,
                                            old_effective_input_rate, old_staged_file_sample_rate};
@@ -12715,6 +12703,28 @@ cfg_finish_config_command(dsd_state* state, const struct dsd_app_command* c, uin
     }
 }
 
+/* Whether @p cfg's source reads auto_ppm (apply_input_rtl_auto_ppm()). */
+static int
+cfg_source_reads_auto_ppm(const dsdneoUserConfig* cfg) {
+    return cfg->input_source == DSDCFG_INPUT_RTL || cfg->input_source == DSDCFG_INPUT_RTLTCP;
+}
+
+/* An applied [input] that names no digital resample policy, or no auto_ppm where its source reads one, left the running
+   setting in force (a live apply keeps it). The section retained names it where nothing held does, so the save holds what
+   runs (review round 3, issue #1072): a loaded file's replaces the one held whole, and so does a patch's when none is
+   held; a patch merged into one that names a setting keeps that one's. */
+static void
+cfg_name_kept_settings(dsdneoUserConfig* applied, const dsd_opts* opts, const dsdneoUserConfig* held) {
+    if (!held && applied->digital_resample[0] == '\0') {
+        dsd_user_config_set_digital_resample(applied, opts->digital_resample_mode);
+    }
+    const int held_names_it = held && cfg_source_reads_auto_ppm(held) && dsd_user_config_auto_ppm_is_set(held);
+    if (cfg_source_reads_auto_ppm(applied) && !dsd_user_config_auto_ppm_is_set(applied) && !held_names_it) {
+        applied->rtl_auto_ppm = opts->rtl_auto_ppm ? 1 : 0;
+        applied->rtl_auto_ppm_is_set = 1;
+    }
+}
+
 /*
  * The [input] a replay session saves (issue #743), after an apply whose own [input] stays applied while the replay
  * keeps running: a loaded file's [input] is a whole section, which the session saves from now on; a patch (the control
@@ -12735,19 +12745,17 @@ cfg_settle_retained_input(const dsd_opts* opts, dsd_state* state, const struct d
         return 0;
     }
     /* The payload bytes carry no alignment: the config is read from an aligned copy. */
-    dsdneoUserConfig* applied = (dsdneoUserConfig*)malloc(sizeof *applied);
-    if (!applied) {
+    dsdneoUserConfig* pair = (dsdneoUserConfig*)calloc(2, sizeof *pair);
+    if (!pair) {
         LOG_WARN("Config: out of memory keeping the applied [input]; a save keeps the one before.\n");
         return -1;
     }
+    dsdneoUserConfig* applied = &pair[0];
     DSD_MEMCPY(applied, c->data, sizeof *applied);
     /* Only a load's payload has the fields after the config (cfg_adopt_loaded_autosave()). */
     const int loaded_file = c->n >= sizeof(dsd_app_config_load_payload);
-    if (loaded_file && applied->has_input && applied->digital_resample[0] == '\0') {
-        /* A loaded [input] that names no policy left the running one in force (a live apply keeps it): the section
-           that replaces the retained one names it, so the save holds what runs (review round 3). */
-        dsd_user_config_set_digital_resample(applied, opts->digital_resample_mode);
-    }
+    const int merges = !loaded_file && dsd_user_config_retained_input(state, &pair[1]) == 1;
+    cfg_name_kept_settings(applied, opts, merges ? &pair[1] : NULL);
     char why[DSD_USER_CONFIG_INPUT_REASON_MAX];
     const int retain_rc = loaded_file ? dsd_user_config_retain_input_checked(state, applied, why, sizeof why)
                                       : dsd_user_config_merge_retained_input_checked(state, applied, why, sizeof why);
@@ -12759,8 +12767,8 @@ cfg_settle_retained_input(const dsd_opts* opts, dsd_state* state, const struct d
         LOG_WARN("Config: the applied [input] is not kept for the replay's save, which keeps the one before: %s.\n",
                  why);
     }
-    DSD_SECURE_ZERO(applied, sizeof *applied);
-    free(applied);
+    DSD_SECURE_ZERO(pair, 2U * sizeof *pair);
+    free(pair);
     return retain_rc != DSD_RETAIN_INPUT_KEPT ? -1 : 0;
 }
 
@@ -14024,8 +14032,8 @@ command_dsp_op_deferred(const struct dsd_app_command* c) {
     dsd_app_dsp_payload op;
     DSD_MEMCPY(&op, c->data, sizeof(op));
     return op.op == DSD_APP_DSP_OP_TOGGLE_IQBAL || op.op == DSD_APP_DSP_OP_IQ_DC_TOGGLE
-           || op.op == DSD_APP_DSP_OP_IQ_DC_K_DELTA || op.op == DSD_APP_DSP_OP_TED_GAIN_SET
-           || op.op == DSD_APP_DSP_OP_TUNER_AUTOGAIN_TOGGLE;
+           || op.op == DSD_APP_DSP_OP_IQ_DC_K_DELTA || op.op == DSD_APP_DSP_OP_IQ_DC_K_SET
+           || op.op == DSD_APP_DSP_OP_TED_GAIN_SET || op.op == DSD_APP_DSP_OP_TUNER_AUTOGAIN_TOGGLE;
 }
 
 /* Whether the trunk-scan target on air of scan @p session owes a departure (issue #697): it is out of the rotation,

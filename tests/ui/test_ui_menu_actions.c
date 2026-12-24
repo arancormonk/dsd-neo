@@ -3571,6 +3571,33 @@ test_scan_avoid_list_chooser(void) {
 
 /* A menu action reads the frame's context it is handed, and one handed none opens nothing and reads nothing (each
    used to dereference it, unlike the other context readers). */
+#ifdef USE_RADIO
+/* The DC shift prompt opens on the setting and sends the number typed, held to the shift's range: a difference would be
+   from the shift this frame shows, not from the one in force when the command runs (issue #1072). */
+static int
+test_iq_dc_shift_prompt_sends_the_number(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    UiCtx ctx = {.opts = &opts, .state = &state};
+    static const int k_typed[][2] = {{13, 13}, {11, 11}, {99, 15}, {1, 6}};
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_typed / sizeof k_typed[0]; i++) {
+        reset_capture();
+        act_iq_dc_k_prompt(&ctx);
+        rc |= expect_int("DC shift prompt starts at the setting", g_prompt.initial_int, 11);
+        g_prompt.int_cb(g_prompt.user, 1, k_typed[i][0]);
+        dsd_app_dsp_payload sent;
+        DSD_MEMSET(&sent, 0, sizeof sent);
+        rc |= expect_int("DC shift prompt command", g_cmd.id, DSD_APP_CMD_DSP_OP);
+        DSD_MEMCPY(&sent, g_cmd.data, sizeof sent);
+        rc |= expect_int("DC shift prompt operation", sent.op, DSD_APP_DSP_OP_IQ_DC_K_SET);
+        rc |= expect_int("DC shift prompt value", sent.a, k_typed[i][1]);
+    }
+    return rc;
+}
+#endif
+
 static int
 test_context_actions_without_a_context(void) {
     int rc = 0;
@@ -3690,6 +3717,9 @@ main(void) {
     rc |= test_signal_chain_rows();
     rc |= test_config_and_pulse_failure_variants();
     rc |= test_context_actions_without_a_context();
+#ifdef USE_RADIO
+    rc |= test_iq_dc_shift_prompt_sends_the_number();
+#endif
     rc |= test_tuner_rows_follow_tunability();
 #if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
     rc |= expect_int("menu actions leave FTZ/DAZ as it was", (int)(_mm_getcsr() & DSD_RUNTIME_FP_MODE_FTZ_DAZ_BITS),

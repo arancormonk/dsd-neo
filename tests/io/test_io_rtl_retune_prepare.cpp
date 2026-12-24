@@ -2166,10 +2166,12 @@ test_signal_search_drop_forgets_uplink_lookahead(void) {
     int failed = 0;
     int dropped = -1;
     int live = -1;
-    rtl_stream_test_signal_search_drop(1, &dropped, &live);
+    int dc_start = -1;
+    rtl_stream_test_signal_search_drop(1, &dropped, &live, &dc_start);
+    failed |= expect_int_eq("signal search drop: the DC blocker still waits for a block it filters", dc_start, 1);
     failed |= expect_int_eq("signal search drop: block dropped", dropped, 1);
     failed |= expect_int_eq("signal search drop: uplink look-ahead forgotten", live, 0);
-    rtl_stream_test_signal_search_drop(0, &dropped, &live);
+    rtl_stream_test_signal_search_drop(0, &dropped, &live, &dc_start);
     failed |= expect_int_eq("no signal search: block kept", dropped, 0);
     failed |= expect_int_eq("no signal search: uplink look-ahead kept", live, 1);
     return failed;

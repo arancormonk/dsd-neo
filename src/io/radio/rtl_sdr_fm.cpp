@@ -3368,19 +3368,82 @@ static std::atomic<int> g_pub_channel_lpf_default{-1};
 static std::atomic<int> g_pub_resamp_target_hz{0};
 static std::atomic<int> g_pub_digital_resample_mode{0};
 static std::atomic<int> g_pub_capture_rate_forced{0};
-/* The IQ front-end controls and the TED gain as last set (rtl_stream_publish_iq_controls()). The decoder thread is the
- * only writer of the demod fields behind them (stream open, the setters) and publishes after each write. */
+/* The IQ front-end controls and the TED gain as last asked for: the ones the stream opened on
+ * (rtl_stream_seed_front_end()), then each setter's. */
 static std::atomic<int> g_pub_iq_balance{0};
 static std::atomic<int> g_pub_iq_dc_enable{0};
 static std::atomic<int> g_pub_iq_dc_shift{0};
 static std::atomic<float> g_pub_ted_gain{0.0f};
 
+/* The same settings on their way to the demod thread, which owns the demod fields they drive (issue #1072): a setter
+ * merges its part in, and the demod takes the whole before its next block (rtl_stream_take_front_end_request()). Kept
+ * apart from the profile requests, so a retune neither retires nor repeats it. g_front_end_m is a leaf: nothing else is
+ * locked, waited for or called into under it. */
+namespace {
+struct FrontEndRequest {
+    int iq_balance;
+    int iq_dc_enable;
+    int iq_dc_shift;
+    float ted_gain;
+    int ted_gain_asked; /* a set gain ends the automatic one; without it the demod's gain is left alone */
+};
+} // namespace
+
+static std::mutex g_front_end_m;
+static FrontEndRequest g_front_end = {};        /* guarded by g_front_end_m */
+static std::atomic<int> g_front_end_waiting{0}; /* written under g_front_end_m; read alone once per block */
+
+/* What the stream opens on, before its workers start. A request the stream before it never took goes: the options, which
+ * the open just read, hold what it asked for. */
 static void
-rtl_stream_publish_iq_controls(void) {
-    g_pub_iq_balance.store(demod.iqbal_enable ? 1 : 0, std::memory_order_relaxed);
-    g_pub_iq_dc_enable.store(demod.iq_dc_block_enable ? 1 : 0, std::memory_order_relaxed);
-    g_pub_iq_dc_shift.store(demod.iq_dc_shift, std::memory_order_relaxed);
-    g_pub_ted_gain.store(demod.ted_gain, std::memory_order_relaxed);
+rtl_stream_seed_front_end(void) {
+    std::lock_guard<std::mutex> lock(g_front_end_m);
+    g_front_end = {demod.iqbal_enable ? 1 : 0, demod.iq_dc_block_enable ? 1 : 0, demod.iq_dc_shift, demod.ted_gain, 0};
+    g_front_end_waiting.store(0, std::memory_order_relaxed);
+    g_pub_iq_balance.store(g_front_end.iq_balance, std::memory_order_relaxed);
+    g_pub_iq_dc_enable.store(g_front_end.iq_dc_enable, std::memory_order_relaxed);
+    g_pub_iq_dc_shift.store(g_front_end.iq_dc_shift, std::memory_order_relaxed);
+    g_pub_ted_gain.store(g_front_end.ted_gain, std::memory_order_relaxed);
+}
+
+/* The request, whole; nothing waits after it but what is asked from here on. */
+static FrontEndRequest
+rtl_stream_claim_front_end_request(void) {
+    std::lock_guard<std::mutex> lock(g_front_end_m);
+    const FrontEndRequest claimed = g_front_end;
+    g_front_end.ted_gain_asked = 0;
+    g_front_end_waiting.store(0, std::memory_order_relaxed);
+    return claimed;
+}
+
+/* Demod thread, before a block. The DC blocker's estimate starts over when it is switched on, from the first block it
+ * filters (demod_state::iq_dc_start): the one at hand has not been decimated or filtered yet, and may be dropped. */
+static void
+rtl_stream_take_front_end_request(struct demod_state* d) {
+    if (g_front_end_waiting.load(std::memory_order_acquire) == 0) {
+        return;
+    }
+    const FrontEndRequest take = rtl_stream_claim_front_end_request();
+    /* One switched on under AM, which bypasses both, is noted here, where the detector in force is known; one already on
+       when AM comes in is noted by the switch to it. */
+    const int am_active = dsd_demod_am_active(d);
+    if (take.iq_balance && !d->iqbal_enable) {
+        (void)rtl_demod_note_am_iq_balance_bypass(1, am_active);
+    }
+    if (take.iq_dc_enable && !d->iq_dc_block_enable) {
+        (void)rtl_demod_note_am_iq_dc_bypass(1, am_active);
+    }
+    d->iqbal_enable = take.iq_balance;
+    if (take.iq_dc_enable != d->iq_dc_block_enable) {
+        d->iq_dc_start = take.iq_dc_enable;
+    }
+    d->iq_dc_block_enable = take.iq_dc_enable;
+    d->iq_dc_shift = take.iq_dc_shift;
+    if (take.ted_gain_asked) {
+        d->ted_gain = take.ted_gain;
+        d->ted_gain_is_set = 1;
+        d->ted_effective_gain = take.ted_gain;
+    }
 }
 
 static void rtl_stream_publish_demod_profile_snapshot(void);
@@ -4306,11 +4369,17 @@ demod_log_retune_diag_block(const struct demod_state* d, int got, const DemodRet
                 d->ted_state.mu, d->ted_state.omega, rtl_stream_get_carrier_lock());
 }
 
-static DemodAutogainState&
-demod_autogain_state(void) {
-    static DemodAutogainState state = {
+/* The supervisor before its first block: its settings unread, no gain it steps from. */
+static DemodAutogainState
+demod_autogain_fresh_state(void) {
+    return {
         0, 0, 0, 0, 180, 0, dsd_realtime_mono_ns(), 0U, 0U, 0U, 0U, 3000, 300, 6.0, 0.60, 30, 2, 0,
     };
+}
+
+static DemodAutogainState&
+demod_autogain_state(void) {
+    static DemodAutogainState state = demod_autogain_fresh_state();
     return state;
 }
 
@@ -5969,6 +6038,7 @@ demod_replay_flush_uplink(struct demod_state* d, struct output_state* o) {
 /* The profile, modem and reacquire requests queued for the demodulator, taken before its next block. */
 static void
 demod_consume_pending_requests(struct demod_state* d) {
+    rtl_stream_take_front_end_request(d);
     rtl_stream_consume_demod_profile_request();
     (void)rtl_stream_consume_fsk_modem_config_pending(d);
     (void)rtl_stream_consume_cqpsk_reacquire_pending(d);
@@ -5996,10 +6066,12 @@ demod_drop_signal_search_block(struct demod_state* d, DemodInputSpan* span, int 
 
 #if defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
 extern "C" void
-rtl_stream_test_signal_search_drop(int bypass, int* out_dropped, int* out_lookahead_live) {
+rtl_stream_test_signal_search_drop(int bypass, int* out_dropped, int* out_lookahead_live, int* out_iq_dc_start) {
     static struct demod_state test_demod;
     DSD_MEMSET(&test_demod, 0, sizeof(test_demod));
     test_demod.ted_state.ul_lookahead_live = 1;
+    test_demod.iq_dc_block_enable = 1;
+    test_demod.iq_dc_start = 1;
     DemodInputSpan span = {};
     const int was_bypassed = rtl_signal_search_bypassed();
     rtl_signal_search_bypass(bypass);
@@ -6010,6 +6082,9 @@ rtl_stream_test_signal_search_drop(int bypass, int* out_dropped, int* out_lookah
     }
     if (out_lookahead_live) {
         *out_lookahead_live = test_demod.ted_state.ul_lookahead_live;
+    }
+    if (out_iq_dc_start) {
+        *out_iq_dc_start = test_demod.iq_dc_start;
     }
 }
 #endif
@@ -10221,17 +10296,9 @@ stream_open_reset_auto_ppm_state(const dsd_opts* opts) {
         return;
     }
     g_auto_ppm_controller.reset(load_dongle_ppm_error(), opts->rtlsdr_center_freq);
-    g_auto_ppm_enabled.store(0, std::memory_order_relaxed);
-    g_auto_ppm_locked.store(0, std::memory_order_relaxed);
-    g_auto_ppm_training.store(0, std::memory_order_relaxed);
-    g_auto_ppm_lock_ppm.store(0, std::memory_order_relaxed);
-    g_auto_ppm_lock_snr_db.store(-100.0, std::memory_order_relaxed);
-    g_auto_ppm_lock_df_hz.store(0.0, std::memory_order_relaxed);
-    g_auto_ppm_snr_db.store(-100.0, std::memory_order_relaxed);
-    g_auto_ppm_df_hz.store(0.0, std::memory_order_relaxed);
-    g_auto_ppm_est_ppm.store(0.0, std::memory_order_relaxed);
-    g_auto_ppm_last_dir.store(0, std::memory_order_relaxed);
-    g_auto_ppm_cooldown.store(0, std::memory_order_relaxed);
+    g_auto_ppm_requested.store(opts->rtl_auto_ppm ? 1 : 0, std::memory_order_relaxed);
+    g_auto_ppm_start_over.store(0, std::memory_order_relaxed);
+    rtl_stream_auto_ppm_clear_status();
 }
 
 /* The DSP rate the last TETRA rate warning named (stream_open_warn_tetra_dsp_rate()), 0 for none. */
@@ -10517,6 +10584,9 @@ stream_open_enable_default_autogain(const dsd_opts* opts, RadioSourceKind source
     const int capable = !(radio_source_has_fixed_tuning(source_kind)
                           || (opts && dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev)));
     rtl_stream_open_tuner_autogain(capable);
+    /* It steps from the gain this stream opens on. The target it had walked an earlier stream to, in this session or
+       another, would move the gain the wrong way at the first correction. */
+    demod_autogain_state() = demod_autogain_fresh_state();
 }
 
 static int
@@ -10576,14 +10646,8 @@ stream_open_fill_replay_eof_state(struct rtl_replay_eof_state* eof_state) {
 
 static int
 stream_open_open_device_rtltcp(const dsd_opts* opts) {
-    int autotune = opts->rtltcp_autotune;
-    if (!autotune) {
-        const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-        if (cfg && cfg->tcp_autotune_enable) {
-            autotune = 1;
-        }
-    }
-    rtl_device_handle = rtl_device_create_tcp(opts->rtltcp_hostname, opts->rtltcp_portno, &input_ring, autotune);
+    rtl_device_handle =
+        rtl_device_create_tcp(opts->rtltcp_hostname, opts->rtltcp_portno, &input_ring, opts->rtltcp_autotune);
     if (!rtl_device_handle) {
         LOG_ERROR("Failed to connect rtl_tcp at %s:%d.\n", opts->rtltcp_hostname, opts->rtltcp_portno);
         return -1;
@@ -11814,7 +11878,7 @@ dsd_rtl_stream_open(dsd_opts* opts, const rtl_stream_start_gate* start_gate) {
      * profile on the demod thread's first block. */
     rtl_stream_clear_demod_profile_request();
     rtl_stream_seed_open_profile();
-    rtl_stream_publish_iq_controls();
+    rtl_stream_seed_front_end();
     if (stream_open_start_io_pipeline(opts, source_kind) != 0) {
         // Pipeline initialization succeeded, so all teardown primitives exist.
         // Release the backend too: the orchestrator does not own a failed open.
@@ -11905,6 +11969,8 @@ dsd_rtl_stream_soft_stop(void) {
         stream_set_lifecycle_flag(g_stream->demod_thread_started, 0);
     }
     rtl_stream_retire_stopped_stream_requests();
+    /* Nor does anything it was correcting go on: a stopped receiver is neither locked nor training. */
+    rtl_stream_auto_ppm_clear_status();
     /* No block of this stream reaches the search tap any more. Left there, its capture would outlive it: a search
        started on the next stream before that stream's first block would take the time since this one's last block for
        a stalled input. */
@@ -12060,24 +12126,11 @@ auto_ppm_pick_demod_snr_db(uint64_t now_ms) {
     return gate_snr_db;
 }
 
+/* What was asked for (the options' setting at the open, rtl_stream_set_auto_ppm() since), on a source it can correct. */
 static int
-auto_ppm_effective_enabled(const dsd_opts* opts) {
-    if (!g_ppm_control_supported.load(std::memory_order_relaxed)) {
-        return 0;
-    }
-    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-    int enabled = (cfg && cfg->auto_ppm_enable) ? 1 : 0;
-    int user = g_auto_ppm_user_en.load(std::memory_order_relaxed);
-    if (user == 0) {
-        return 0;
-    }
-    if (user == 1) {
-        return 1;
-    }
-    if (opts && opts->rtl_auto_ppm) {
-        return 1;
-    }
-    return enabled;
+auto_ppm_effective_enabled(void) {
+    return g_ppm_control_supported.load(std::memory_order_relaxed)
+           && g_auto_ppm_requested.load(std::memory_order_relaxed);
 }
 
 /* The controller's settings, from the published runtime config alone (issue #1037 D4): --auto-ppm-snr and every other
@@ -12151,9 +12204,14 @@ auto_ppm_maybe_adjust(dsd_opts* opts, const dsd_state* state) {
         return;
     }
 
-    int enabled = auto_ppm_effective_enabled(opts);
+    int enabled = auto_ppm_effective_enabled();
     int applied_ppm = load_dongle_ppm_error();
     uint32_t applied_freq_hz = controller.last_applied_freq_hz.load(std::memory_order_acquire);
+    if (g_auto_ppm_start_over.load(std::memory_order_relaxed)) {
+        /* Switched off since the last read, and perhaps on again: what it had learned went with the off. */
+        g_auto_ppm_start_over.store(0, std::memory_order_relaxed);
+        g_auto_ppm_controller.reset(applied_ppm, applied_freq_hz);
+    }
     dsd::io::radio::RtlAutoPpmInputs inputs = {};
     inputs.enabled = enabled;
     inputs.current_ppm = applied_ppm;
@@ -12207,6 +12265,16 @@ auto_ppm_maybe_adjust(dsd_opts* opts, const dsd_state* state) {
         (void)publish_requested_ppm(opts, update.new_ppm);
     }
 }
+
+#if defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
+extern "C" void
+rtl_stream_test_auto_ppm_read(dsd_opts* opts) {
+    /* A stream's open makes the controller, whose lock the step takes; a zeroed one is no lock on Windows. */
+    controller_init(&controller);
+    auto_ppm_maybe_adjust(opts, NULL);
+    controller_cleanup(&controller);
+}
+#endif
 
 static int
 rtl_stream_replay_should_exit_now(int replay_active) {
@@ -12789,6 +12857,21 @@ rtl_stream_test_publish_demod_snapshot(void) {
     rtl_stream_publish_demod_profile_snapshot();
     rtl_stream_publish_ted_bias();
 }
+
+extern "C" void
+rtl_stream_test_seed_front_end(void) {
+    rtl_stream_seed_front_end();
+}
+
+extern "C" void
+rtl_stream_test_take_front_end(void) {
+    demod_consume_pending_requests(&demod);
+}
+
+extern "C" int
+rtl_stream_test_front_end_waiting(void) {
+    return g_front_end_waiting.load(std::memory_order_acquire);
+}
 #endif
 
 /* Width the analog channel actually has when the width-driven filter is not what bounds it: the legacy WIDE plan (an
@@ -13258,10 +13341,11 @@ rtl_stream_set_ted_gain(float gain) {
     if (gain > 0.5f) {
         gain = 0.5f;
     }
-    demod.ted_gain = gain;
-    demod.ted_gain_is_set = 1;
-    demod.ted_effective_gain = gain;
-    rtl_stream_publish_iq_controls();
+    std::lock_guard<std::mutex> lock(g_front_end_m);
+    g_front_end.ted_gain = gain;
+    g_front_end.ted_gain_asked = 1;
+    g_pub_ted_gain.store(gain, std::memory_order_relaxed);
+    g_front_end_waiting.store(1, std::memory_order_release);
 }
 
 extern "C" float
@@ -13308,52 +13392,29 @@ rtl_stream_get_iq_dc(int* out_shift_k) {
     return g_pub_iq_dc_enable.load(std::memory_order_relaxed);
 }
 
-static int
-iq_dc_clamp_shift_k(int shift_k) {
-    if (shift_k < 6) {
-        return 6;
-    }
-    if (shift_k > 15) {
-        return 15;
-    }
-    return shift_k;
-}
-
+/* Ask for the I/Q settings given, a negative one staying as it was last asked for: one request, so the demod never runs a
+ * block on half of it. Nothing new asks for nothing. */
 static void
-iq_dc_precharge(void) {
-    if (!demod.lowpassed || demod.lp_len < 2) {
+front_end_ask_iq(int iq_balance, int iq_dc_enable, int iq_dc_shift) {
+    std::lock_guard<std::mutex> lock(g_front_end_m);
+    const int balance = iq_balance < 0 ? g_front_end.iq_balance : iq_balance;
+    const int dc = iq_dc_enable < 0 ? g_front_end.iq_dc_enable : iq_dc_enable;
+    const int shift = iq_dc_shift < 0 ? g_front_end.iq_dc_shift : dsd_iq_dc_shift_clamp(iq_dc_shift);
+    if (g_front_end.iq_balance == balance && g_front_end.iq_dc_enable == dc && g_front_end.iq_dc_shift == shift) {
         return;
     }
-    const int pairs = demod.lp_len >> 1;
-    double sumI = 0.0;
-    double sumQ = 0.0;
-    for (int n = 0; n < pairs; n++) {
-        sumI += (double)demod.lowpassed[(size_t)(n << 1) + 0];
-        sumQ += (double)demod.lowpassed[(size_t)(n << 1) + 1];
-    }
-    float meanI = (pairs > 0) ? (float)(sumI / (double)pairs) : 0.0f;
-    float meanQ = (pairs > 0) ? (float)(sumQ / (double)pairs) : 0.0f;
-    demod.iq_dc_avg_r = meanI;
-    demod.iq_dc_avg_i = meanQ;
+    g_front_end.iq_balance = balance;
+    g_front_end.iq_dc_enable = dc;
+    g_front_end.iq_dc_shift = shift;
+    g_pub_iq_balance.store(balance, std::memory_order_relaxed);
+    g_pub_iq_dc_enable.store(dc, std::memory_order_relaxed);
+    g_pub_iq_dc_shift.store(shift, std::memory_order_relaxed);
+    g_front_end_waiting.store(1, std::memory_order_release);
 }
 
 extern "C" void
 rtl_stream_set_iq_dc(int enable, int shift_k) {
-    int was = demod.iq_dc_block_enable ? 1 : 0;
-    if (enable >= 0) {
-        demod.iq_dc_block_enable = enable ? 1 : 0;
-    }
-    if (shift_k >= 0) {
-        demod.iq_dc_shift = iq_dc_clamp_shift_k(shift_k);
-    }
-    rtl_stream_publish_iq_controls();
-    /* If enabling now, precharge DC estimate to the current block mean. */
-    if (!was && demod.iq_dc_block_enable) {
-        iq_dc_precharge();
-        int kind = DSD_ANALOG_DEMOD_FM;
-        const int analog = rtl_stream_get_analog_profile(&kind, NULL, NULL);
-        (void)rtl_demod_note_am_iq_dc_bypass(1, analog == 1 && kind == DSD_ANALOG_DEMOD_AM);
-    }
+    front_end_ask_iq(-1, enable < 0 ? -1 : (enable ? 1 : 0), shift_k);
 }
 
 /* Runtime DSP tuning entrypoints (C API) */
@@ -13455,17 +13516,15 @@ rtl_stream_get_decode_health(rtl_stream_decode_health* out) {
     return 0;
 }
 
-/* Toggle generic IQ balance prefilter. Kept as set under AM, which bypasses it: switched on there, the bypass is noted. */
+/* Toggle generic IQ balance prefilter. Kept as set under AM, which bypasses it. */
 extern "C" void
 rtl_stream_toggle_iq_balance(int onoff) {
-    const int was = demod.iqbal_enable ? 1 : 0;
-    demod.iqbal_enable = onoff ? 1 : 0;
-    rtl_stream_publish_iq_controls();
-    if (!was && demod.iqbal_enable) {
-        int kind = DSD_ANALOG_DEMOD_FM;
-        const int analog = rtl_stream_get_analog_profile(&kind, NULL, NULL);
-        (void)rtl_demod_note_am_iq_balance_bypass(1, analog == 1 && kind == DSD_ANALOG_DEMOD_AM);
-    }
+    front_end_ask_iq(onoff ? 1 : 0, -1, -1);
+}
+
+extern "C" void
+rtl_stream_set_iq_front_end(int iq_balance, int iq_dc_block) {
+    front_end_ask_iq(iq_balance ? 1 : 0, iq_dc_block ? 1 : 0, -1);
 }
 
 extern "C" int
@@ -18739,6 +18798,18 @@ rtl_stream_test_autogain_first_block_keeps_flag(int flag, int* out_autogain_on) 
     *out_autogain_on = g_tuner_autogain_on.load(std::memory_order_relaxed);
     st.initialized = was_initialized ? 1 : st.initialized;
     return 0;
+}
+
+/* Whether a stream open forgets the gain target (@p target_tenth_db) the supervisor walked an earlier stream to, so the
+   next correction starts from the device's own gain. */
+extern "C" int
+rtl_stream_test_open_forgets_autogain_target(int target_tenth_db) {
+    DemodAutogainState& st = demod_autogain_state();
+    st.manual_target = target_tenth_db;
+    st.target_initialized = 1;
+    st.high = 3;
+    stream_open_enable_default_autogain(NULL, RADIO_SOURCE_RTL_USB);
+    return st.target_initialized == 0 && st.manual_target != target_tenth_db && st.high == 0;
 }
 
 /* rtl_stream_open_tuner_autogain() for a source that can (@p capable) or cannot run the supervisor: the flag it leaves

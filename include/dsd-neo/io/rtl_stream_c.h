@@ -1513,6 +1513,11 @@ int rtl_stream_get_tuner_autogain(void);
  */
 void rtl_stream_set_tuner_autogain(int onoff);
 /**
+ * @brief A session begins: the supervisor's flag is the environment default again (DSD_NEO_TUNER_AUTOGAIN), whatever an
+ * earlier session in this process set (rtl_stream_set_tuner_autogain()). Before any stream opens.
+ */
+void rtl_stream_session_reset_tuner_autogain(void);
+/**
  * @brief Put the supervisory tuner autogain flag in force for a scan, without making it the operator's setting.
  *
  * Like rtl_stream_set_tuner_autogain() for the stream (and for a retune profile built before it), but a later stream
@@ -1546,24 +1551,29 @@ int rtl_stream_auto_ppm_get_status(int* enabled, double* snr_db, double* df_hz, 
  */
 int rtl_stream_auto_ppm_get_lock(int* ppm, double* snr_db, double* df_hz);
 /**
- * @brief Runtime toggle for auto-PPM (0/1).
+ * @brief Ask the running stream for auto-PPM (0/1). A stream opens on dsd_opts::rtl_auto_ppm.
  *
  * @param onoff Non-zero to enable; zero to disable.
  */
 void rtl_stream_set_auto_ppm(int onoff);
 /**
- * @brief Return the current runtime auto-PPM toggle value (0/1).
+ * @brief Auto-PPM as last asked for (0/1); rtl_stream_auto_ppm_get_status() says whether it runs.
  *
- * @return 1 when auto-PPM is enabled; 0 when disabled.
+ * @return 1 when asked for; 0 otherwise.
  */
 int rtl_stream_get_auto_ppm(void);
 
 /**
  * @brief Toggle generic IQ balance prefilter (mode-aware image cancel).
  *
+ * This, rtl_stream_set_iq_dc() and rtl_stream_set_ted_gain() ask the demod thread, which takes the setting before its
+ * next block; the getters return what was asked for. A stream opens on the dsd_opts settings (issue #1072).
+ *
  * @param onoff Non-zero to enable; zero to disable.
  */
 void rtl_stream_toggle_iq_balance(int onoff);
+/** Set the I/Q balance prefilter and the I/Q DC blocker (0/1 each) in one request, as a loaded config does. */
+void rtl_stream_set_iq_front_end(int iq_balance, int iq_dc_block);
 /** Get generic IQ balance prefilter state; returns 1 if enabled. */
 int rtl_stream_get_iq_balance(void);
 /**

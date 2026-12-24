@@ -11,6 +11,7 @@
  * an immutable accessor. Intended to be called early during application init.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <cfloat>
 #include <cmath>
@@ -22,6 +23,7 @@
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/config.h>
 #include <errno.h>
+#include <iterator>
 #include <limits.h>
 #include <limits>
 #include <mutex>
@@ -308,6 +310,8 @@ config_snapshot_equals_block_d(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(pdu_json_enable);
     CONFIG_EQ_FIELD(snr_sql_is_set);
     CONFIG_EQ_FIELD(snr_sql_db);
+    CONFIG_EQ_FIELD(iq_balance_is_set);
+    CONFIG_EQ_FIELD(iq_balance_enable);
     CONFIG_EQ_FIELD(iq_dc_block_is_set);
     CONFIG_EQ_FIELD(iq_dc_block_enable);
     CONFIG_EQ_FIELD(iq_dc_shift_is_set);
@@ -1416,6 +1420,15 @@ config_init_tcpin_window_pdu_snr(dsdneoRuntimeConfig& c) {
 
 static void
 config_init_iq_and_channel_lpf(dsdneoRuntimeConfig& c) {
+    const dsd_env_value iqb_value("DSD_NEO_IQ_BALANCE");
+    const char* iqb = iqb_value.c_str();
+    c.iq_balance_is_set = env_is_set(iqb);
+    c.iq_balance_enable = 0;
+    if (c.iq_balance_is_set) {
+        int v = 0;
+        c.iq_balance_enable = env_parse_int_strict(iqb, &v) ? (v != 0) : 0;
+    }
+
     /* Complex DC blocker */
     const dsd_env_value dcb_value("DSD_NEO_IQ_DC_BLOCK");
     const char* dcb = dcb_value.c_str();
@@ -1553,4 +1566,53 @@ dsd_apply_runtime_config_to_opts(const dsdneoRuntimeConfig* cfg, dsd_opts* opts,
     if (cfg->p25_afc_status_gate_is_set) {
         opts->p25_afc_status_gate_enable = cfg->p25_afc_status_gate_enable ? 1 : 0;
     }
+}
+
+extern "C" void
+dsd_apply_start_environment_to_opts(const dsdneoRuntimeConfig* cfg, dsd_opts* opts) {
+    if (!cfg || !opts) {
+        return;
+    }
+    if (cfg->auto_ppm_is_set) {
+        opts->rtl_auto_ppm = cfg->auto_ppm_enable ? 1 : 0;
+    }
+    if (cfg->iq_balance_is_set) {
+        opts->rtl_iq_balance = cfg->iq_balance_enable ? 1 : 0;
+    }
+    if (cfg->iq_dc_block_is_set) {
+        opts->rtl_iq_dc_block = cfg->iq_dc_block_enable ? 1 : 0;
+    }
+    if (cfg->iq_dc_shift_is_set) {
+        opts->rtl_iq_dc_shift = dsd_iq_dc_shift_clamp(cfg->iq_dc_shift);
+    }
+    if (cfg->ted_gain_is_set) {
+        opts->rtl_ted_gain = cfg->ted_gain;
+    }
+    if (cfg->tcp_autotune_is_set) {
+        opts->rtltcp_autotune = cfg->tcp_autotune_enable ? 1 : 0;
+    }
+}
+
+namespace {
+struct StartVariable {
+    const char* name;
+    const char* setting; /* the menu row's name for it */
+};
+} // namespace
+
+extern "C" const char*
+dsd_start_environment_setting(const char* name) {
+    static const StartVariable k_variables[] = {
+        {"DSD_NEO_AUTO_PPM", "Auto-PPM"},          {"DSD_NEO_IQ_BALANCE", "IQ balance"},
+        {"DSD_NEO_IQ_DC_BLOCK", "IQ DC block"},    {"DSD_NEO_IQ_DC_SHIFT", "IQ DC shift k"},
+        {"DSD_NEO_TED_GAIN", "CQPSK timing gain"}, {"DSD_NEO_TCP_AUTOTUNE", "rtl_tcp adaptive buffering"},
+    };
+
+    if (name == nullptr) {
+        return nullptr;
+    }
+    /* Without regard to case, as the name is read on Windows. */
+    const auto* found = std::find_if(std::begin(k_variables), std::end(k_variables),
+                                     [name](const StartVariable& v) { return dsd_strcasecmp(name, v.name) == 0; });
+    return found != std::end(k_variables) ? found->setting : nullptr;
 }

@@ -2432,10 +2432,10 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     `dsd_env_copy()`, `dsd_env_read()` (a caller's buffer; too long reads as unset with ERANGE) and the C++
     `dsd_env_value` copy the session layer's value, else the host layer's, else the process environment's, so an
     exported variable is still an input. No reader holds a pointer into the store, and names match as the platform's
-    environment matches them (without case on native Windows). `dsd_env_set()` sets a name in one layer or hides it (`NULL`: reads as unset), and `dsd_env_set_if_unset()` is `setenv(..., 0)` checked under the
-    store's lock; both fail with EINVAL or ENOMEM, and every caller logs or reports a refusal. The host layer is the
+    environment matches them (without case on native Windows). `dsd_env_set()` sets a name in one layer or hides it (`NULL`: reads as unset); it
+    fails with EINVAL or ENOMEM, and every caller logs or reports a refusal. The host layer is the
     embedding host's for the life of the process (Android's `nativeInit`); the session layer is one session's
-    options, INI keys and menu toggles, and `dsd_runtime_bootstrap()` clears it. A replaced, hidden or cleared value
+    options and menu edits, and `dsd_runtime_bootstrap()` clears it. A replaced, hidden or cleared value
     is zeroed (`DSD_SECURE_ZERO`) and freed at once, and a name with no override left frees its place, so the
     256-name table counts live names. One mutex; read at cold sites (config init, a stream start or close, a menu
     redraw, a talkgroup preempt that would displace a call), and the per-line Unicode check caches its
@@ -6702,10 +6702,8 @@ suite runs under this compiler.
       `IO_RTL_TCP_RECONNECT` `fp_mode_applied_on_stream_threads` (stream reopen), `P25_SM_WATCHDOG_START`, and
       `UI_MENU_TREE_AUDIT` (the row is a read-only status row).
       `DSD_NEO_MT` and its idle two-thread worker pool were removed (#672 B13); the variable is ignored.
-    - Environment overrides (#782): the CLI parser, the INI loader (`[input] auto_ppm`, `[dsp] iq_balance` and
-      `iq_dc_block`, each set only when unset, so an exported variable or an earlier option wins),
-      `--interactive-setup` (hides `DSD_NEO_NO_BOOTSTRAP`), the RTL services, the I/Q DSP toggles and the terminal
-      menus set session overrides (`<dsd-neo/platform/env.h>`), never the process environment; a refused one is
+    - Environment overrides (#782): the CLI parser, `--interactive-setup` (hides `DSD_NEO_NO_BOOTSTRAP`) and the
+      terminal menus set session overrides (`<dsd-neo/platform/env.h>`), never the process environment; a refused one is
       logged, or reported on the terminal's status line. `dsd_neo_config_init()`, the user-config snapshot and every
       other reader copy values out of the store. `dsd_runtime_bootstrap()` clears the session layer (never the host
       layer) before anything else, so a host's next session (the Android service's next Start) starts from the
@@ -9808,9 +9806,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   stream, and its own width is not held up front either (`cfg_leaves_scanner_scope()`). A reopen whose new
   stream refuses the row anyway fails as a failed start does, rolled back with `Config not
   applied: <why>`, rather than leave the decoder on the row's monitor over a front end on the configured settings. The
-  rest of the config (output, trunking, logging, alerts, recording and DSP, an imported group list, the session
-  overrides it set) stays applied, but for a `DSD_NEO_AUTO_PPM` the config's own `auto_ppm` set where none stood, which
-  the input put back must not open with (issue #1072). The configured PPM never outlives a rollback: an RTL-SDR or rtl_tcp reopen
+  rest of the config (output, trunking, logging, alerts, recording and DSP, an imported group list) stays applied; the
+  config's `auto_ppm` belongs to its `[input]` and goes back with it (issue #1072). The configured PPM never outlives a rollback: an RTL-SDR or rtl_tcp reopen
   opens with the request made before it, which the rollback puts back with the input, and the Airspy path requests it
   only once the reopened Airspy runs. With no stream running before the apply the config's input is still opened (the
   hot restart, or an Airspy source over a stopped Airspy through `svc_airspy_reopen_locked()` rather than the Airspy
@@ -12844,7 +12841,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     once the input level monitor's warning, which reports per read, is set aside. Test: `DSP_TETRA_CHAIN`
     (`test_block_partitions()`).
   - Symbol loops on the chain. The Gardner's gain is `kTetraGardnerGain` (0.07) unless one was set (`ted_gain_is_set`,
-    `DSD_NEO_TED_GAIN`, the menu): OP25's 0.025 is a P25 gain, and behind the matched filter it recovered timing too
+    from `dsd_opts::rtl_ted_gain`): OP25's 0.025 is a P25 gain, and behind the matched filter it recovered timing too
     slowly from a fast pull-in and on captures with a sample clock error, losing identities at every rate (the 54 kHz
     SCBS capture, 250 ppm slow: 73 at 0.025, 79 at 0.07). The Costas loop after the differential detector keeps its
     phase within +-pi/2 by stepping a quarter turn back past the rail (`costas_loop_context_t::rail_step`), the same
@@ -13006,7 +13003,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     that buffer's capacity. Only its adaptive gain is decided per block, and not on the TETRA chain, which keeps one
     gain (TETRA receive chain above). Test: `DSP_COSTAS` (1-, 2- and 3-pair blocks, warm and cold, from
     each buffer, bit-exact against the whole stream).
-  - The Gardner gain rule (`op25_gardner_gain_mu_for_lock()`): a set gain (`ted_gain_is_set`, `DSD_NEO_TED_GAIN`) holds;
+  - The Gardner gain rule (`op25_gardner_gain_mu_for_lock()`): a set gain (`ted_gain_is_set`) holds;
     the TETRA chain runs `kTetraGardnerGain`; otherwise 0.025 until the lock condition holds: 240 processed symbols
     whose lock metric (`lock_accum` over `lock_count`) averages 0.05 or more, accumulated since the TED last started
     over (a retune, a reset), not 240 consecutive locked symbols, so a fade after a long lock is judged against that
@@ -13089,6 +13086,27 @@ Runtime controls (via `include/dsd-neo/io/rtl_stream_c.h`):
 - Spectral/diagnostics: constellation/eye/spectrum getters, spectrum FFT size set/get, SNR getters/estimates for
   C4FM/CQPSK/GFSK.
 - Front-end assists: tuner autogain get/set, IQ balance toggle/get, and auto-PPM query/lock/toggle.
+- Front-end settings (issue #1072): `dsd_opts` holds auto-PPM, I/Q balance, the I/Q DC blocker and its shift, the CQPSK
+  timing gain (`rtl_auto_ppm`, `rtl_iq_balance`, `rtl_iq_dc_block`, `rtl_iq_dc_shift`, `rtl_ted_gain`) and rtl_tcp adaptive
+  buffering (`rtltcp_autotune`). `dsd_apply_start_environment_to_opts()` gives them the variables' values once, after the
+  command line, over what the config file named; a later refresh of the runtime config still parses them, but no setting
+  is taken from it, and the terminal's environment editor refuses them (`dsd_start_environment_setting()`). It is not part of `dsd_apply_runtime_config_to_opts()`, which
+  runs at every terminal edit and would undo later choices. A config sets a key it names (`_is_set`, or a non-zero value
+  set in code), a menu or API command its own; a stream opens on the options, and `svc_rtl_hand_over_front_end()` hands a
+  running one the three a config can name once the apply has settled its input, a rolled-back one included. The setters
+  `rtl_stream_toggle_iq_balance()`, `rtl_stream_set_iq_dc()`, `rtl_stream_set_iq_front_end()` (a config's two at once)
+  and `rtl_stream_set_ted_gain()` merge into one request
+  (`FrontEndRequest`, under the leaf mutex `g_front_end_m`), which the demod thread takes before its next block
+  (`rtl_stream_take_front_end_request()`); an open seeds it and drops one never taken, and a retune leaves it alone. The DC
+  estimate of a blocker switched on starts from the first block it filters (`demod_state::iq_dc_start`), since the block
+  at hand when the request is taken is not decimated yet and may be dropped. One switched on under AM is noted there too
+  (`rtl_demod_note_am_iq_dc_bypass()`), where the detector in force is known. `g_auto_ppm_requested` is what auto-PPM was
+  asked for and the `g_auto_ppm_*` status what the controller makes of it; switched off or stopped, the status clears at
+  once, so a retune is not held for a training that is over. A tuner autogain chosen from the menu lasts its session
+  (`rtl_stream_session_reset_tuner_autogain()`), and the supervisor steps from the gain each stream opens on
+  (`stream_open_enable_default_autogain()`). Tests: `UI_CONFIG_LIVE_RADIO`, `RUNTIME_SESSION_OVERRIDES_RESET`
+  (`run_start_order()`), `IO_RTL_DEMOD_CONFIG`, `DSP_IQ_DC_BLOCK`, `IO_RTL_TCP_RECONNECT`
+  (`front_end_settings_are_the_opens`), `APP_COMMAND_QUEUE` (a replay's saved `[input]`), `UI_MENU_CALLBACKS`.
 
 ## IO
 

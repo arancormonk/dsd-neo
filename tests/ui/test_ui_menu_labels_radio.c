@@ -381,12 +381,14 @@ test_radio_config_labels(void) {
     reset_fixture(&opts, &state, &ctx);
 
     opts.rtl_auto_ppm = 1;
-    rc |= expect_str("auto ppm opts fallback", lbl_rtl_auto_ppm(&ctx, b, sizeof(b)), "Auto-PPM [On]");
+    rc |= expect_str("auto ppm with no stream", lbl_rtl_auto_ppm(&ctx, b, sizeof(b)), "Auto-PPM [On]");
+    /* The row is the setting its click flips, also where the receiver cannot be corrected (issue #1072). */
     state.rtl_ctx = (RtlSdrContext*)0x1;
     g_rtl_auto_ppm = 0;
-    rc |= expect_str("auto ppm live off", lbl_rtl_auto_ppm(&ctx, b, sizeof(b)), "Auto-PPM [Off]");
+    rc |= expect_str("auto ppm set, not running", lbl_rtl_auto_ppm(&ctx, b, sizeof(b)), "Auto-PPM [On]");
+    opts.rtl_auto_ppm = 0;
     g_rtl_auto_ppm = 1;
-    rc |= expect_str("auto ppm live on", lbl_rtl_auto_ppm(&ctx, b, sizeof(b)), "Auto-PPM [On]");
+    rc |= expect_str("auto ppm not set", lbl_rtl_auto_ppm(&ctx, b, sizeof(b)), "Auto-PPM [Off]");
 
     state.rtl_ctx = NULL;
     g_cfg.tuner_autogain_enable = 1;

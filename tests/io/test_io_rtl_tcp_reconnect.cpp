@@ -43,6 +43,7 @@
 #include <dsd-neo/runtime/input_ring.h>
 #include <dsd-neo/runtime/rtl_stream_io_hooks.h>
 #include <errno.h>
+#include <math.h>
 #include <memory>
 #include <mutex>
 #include <stdint.h>
@@ -56,6 +57,7 @@
 #include "dsd-neo/io/rtl_stream_fwd.h"
 #include "dsd-neo/platform/platform.h"
 #include "fake_getaddrinfo.h"
+#include "rtl_stream_shared.hpp"
 #include "rtl_stream_test_support.h"
 #include "test_env.h"
 #include "test_support.h"
@@ -3477,12 +3479,74 @@ test_socket_failure_after_cancel_in_its_child(void) {
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+/* Issue #1072: a stream opens on its options' front-end settings, whatever is exported (the start has read that), and is
+ * asked for others while its threads run. Stopped, it is neither locked nor training; the next session's stream opens
+ * on that session's own. */
+void
+test_front_end_settings_are_the_opens(void) {
+    static const char* const kExported[][2] = {{"DSD_NEO_TCP_AUTOTUNE", "1"},
+                                               {"DSD_NEO_AUTO_PPM", "1"},
+                                               {"DSD_NEO_IQ_DC_SHIFT", "7"},
+                                               {"DSD_NEO_TED_GAIN", "0.3"}};
+    for (int pass = 0; pass < 3; pass++) {
+        /* The last pass opens with both switches on over exported zeros. */
+        const int on = pass == 2 ? 1 : 0;
+        for (const auto& e : kExported) {
+            assert(dsd_test_setenv(e[0], on && e[1][1] == '\0' && e[1][0] == '1' ? "0" : e[1], 1) == 0);
+        }
+        dsd_neo_config_init();
+        stream_rig r{};
+        stream_opts(r, 0);
+        r.opts->rtl_iq_dc_shift = 13 - pass;
+        r.opts->rtl_ted_gain = 0.04f;
+        r.opts->rtl_auto_ppm = on;
+        r.opts->rtltcp_autotune = on;
+        dsd_input_failure_clear();
+        dsd_exitflag_store(0);
+        assert(rtl_stream_create(r.opts.get(), &r.ctx) == 0 && r.ctx != nullptr);
+        assert(rtl_stream_start(r.ctx) == 0);
+        r.dev = rtl_stream_test_device();
+        r.reader.ctx = r.ctx;
+        start_thread(&r.reader.thread, read_output, &r.reader);
+        r.reader.started = 1;
+        int shift = 0;
+        assert(rtl_stream_get_auto_ppm() == on); /* the pass before left it on */
+        assert(rtl_stream_get_iq_balance() == 0 && rtl_stream_get_iq_dc(&shift) == 0);
+        assert(shift == 13 - pass);
+        assert(lroundf(rtl_stream_get_ted_gain() * 1000.0f) == 40);
+
+        /* A block through the demod: the receive thread runs its loop, past where it once took the variable. */
+        rtl_stream_toggle_iq_balance(1);
+        assert(wait_until([] { return rtl_stream_test_front_end_waiting() == 0; }, kWaitMs));
+        assert(rtl_device_test_tcp_autotune(r.dev) == on);
+        assert(rtl_stream_set_rtltcp_autotune(on ? 0 : 1) == 0);
+        rtl_stream_set_iq_dc(1, 9);
+        rtl_stream_set_ted_gain(0.05f);
+        assert(wait_until([] { return rtl_stream_test_front_end_waiting() == 0; }, kWaitMs));
+        assert(rtl_device_test_tcp_autotune(r.dev) == (on ? 0 : 1));
+
+        stop_reader(r); /* its reads run the auto-PPM controller */
+        rtl_stream_set_auto_ppm(1);
+        g_auto_ppm_enabled.store(1);
+        g_auto_ppm_training.store(1);
+        g_auto_ppm_locked.store(1);
+        (void)rtl_stream_stop(r.ctx);
+        assert(g_auto_ppm_enabled.load() == 0 && g_auto_ppm_training.load() == 0 && g_auto_ppm_locked.load() == 0);
+        stream_close(r);
+    }
+    for (const auto& e : kExported) {
+        assert(dsd_test_unsetenv(e[0]) == 0);
+    }
+    dsd_neo_config_init();
+}
+
 struct named_test {
     const char* name;
     void (*run)(void);
 };
 
 const named_test kTests[] = {
+    {"front_end_settings_are_the_opens", test_front_end_settings_are_the_opens},
     {"read_buffer_failure_fails_start", test_read_buffer_failure_fails_start},
     {"connected_silent_server_is_ready", test_connected_silent_server_is_ready},
     {"gain_send_replaced_before_commit", test_gain_send_replaced_before_commit},

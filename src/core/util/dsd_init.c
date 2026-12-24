@@ -223,6 +223,10 @@ init_opts_radio_input_defaults(dsd_opts* opts) {
     opts->rtl_pwr = 0;      // mean power approximation level on rtl input signal
     opts->rtl_bias_tee = 0; // bias tee disabled by default
     opts->rtl_auto_ppm = 0; // auto PPM disabled by default
+    opts->rtl_iq_balance = 0;
+    opts->rtl_iq_dc_block = 0;
+    opts->rtl_iq_dc_shift = 0;
+    opts->rtl_ted_gain = 0.0f;
     //end RTL user options
 }
 

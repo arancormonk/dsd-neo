@@ -106,7 +106,7 @@ writer_step(int i) {
         case 1: (void)dsd_env_set(DSD_ENV_LAYER_SESSION, kName, NULL); break;
         case 2: dsd_env_clear_layer(DSD_ENV_LAYER_SESSION); break;
         case 3: (void)dsd_env_set(DSD_ENV_LAYER_HOST, kName, "host"); break;
-        case 4: (void)dsd_env_set_if_unset(DSD_ENV_LAYER_SESSION, kName, "ini"); break;
+        case 4: (void)dsd_env_set(DSD_ENV_LAYER_SESSION, kName, "ini"); break;
         case 5: dsd_env_clear_layer(DSD_ENV_LAYER_HOST); break;
         default: {
             char extra[48];

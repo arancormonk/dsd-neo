@@ -1005,8 +1005,8 @@ expect_gardner_gain(const gardner_gain_case& c) {
  * Test: once locked (240 processed symbols whose lock metric averages 0.05 or more) the Gardner steps to 0.01 at 4800
  * and 6000 sym/s while the decoder has proven P25 on the current tune. Without that proof, or with a stale one (another
  * tuning generation), it keeps the gains it had before the proof existed: 0.025 at 4800, 0.018 at 6000 once locked.
- * Acquisition (before the lock condition) keeps 0.025 with the proof. A set gain (the demod's, or DSD_NEO_TED_GAIN)
- * holds with it, and so does every TETRA gain: the chain's 0.07 and a fallback stream's 0.018 at 18000 sym/s (TETRA never
+ * Acquisition (before the lock condition) keeps 0.025 with the proof. A set gain (the demod's
+ * alone: DSD_NEO_TED_GAIN reaches it through the options, at the start) holds with it, and so does every TETRA gain: the chain's 0.07 and a fallback stream's 0.018 at 18000 sym/s (TETRA never
  * proves P25, but a proof left over must not reach it).
  */
 static int
@@ -1026,7 +1026,8 @@ test_gardner_p25_proven_lock_gain(void) {
         {"P25p2 proven, metric below 0.05", 6000, 8, 1000, 49.0f, 0.025f, 0, NULL, 0, P25_PROOF_CURRENT, 0.025f},
         {"P25p1 proven, set gain", 4800, 10, 240, 24.0f, 0.031f, 1, NULL, 0, P25_PROOF_CURRENT, 0.031f},
         {"P25p2 proven, set gain", 6000, 8, 240, 24.0f, 0.031f, 1, NULL, 0, P25_PROOF_CURRENT, 0.031f},
-        {"P25p2 proven, DSD_NEO_TED_GAIN", 6000, 8, 240, 24.0f, 0.04f, 0, "0.04", 0, P25_PROOF_CURRENT, 0.04f},
+        {"P25p2 proven, a variable the start did not take", 6000, 8, 240, 24.0f, 0.025f, 0, "0.04", 0,
+         P25_PROOF_CURRENT, 0.01f},
         {"TETRA chain proven", 18000, 4, 240, 24.0f, 0.025f, 0, NULL, 1, P25_PROOF_CURRENT, 0.07f},
         {"TETRA chain proven, set gain", 18000, 4, 240, 24.0f, 0.031f, 1, NULL, 1, P25_PROOF_CURRENT, 0.031f},
         {"TETRA fallback proven", 18000, 4, 240, 24.0f, 0.025f, 0, NULL, 0, P25_PROOF_CURRENT, 0.018f},

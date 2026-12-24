@@ -950,6 +950,7 @@ bootstrap_apply_runtime_config_after_cli(dsd_opts* opts, dsd_state* state, int* 
         return -1;
     }
     dsd_apply_runtime_config_to_opts(dsd_neo_get_config(), opts, state);
+    dsd_apply_start_environment_to_opts(dsd_neo_get_config(), opts);
     return 0;
 }
 
@@ -1309,6 +1310,18 @@ bootstrap_reset_output_requests(dsd_opts* opts) {
     dsd_event_log_session_reset();
 }
 
+/* The front-end settings a config, an option or a variable gives a session (dsd_apply_start_environment_to_opts()): a
+   host that runs the next session on the same options starts it from the defaults (issue #1072). */
+static void
+bootstrap_reset_front_end(dsd_opts* opts) {
+    opts->rtl_auto_ppm = 0;
+    opts->rtl_iq_balance = 0;
+    opts->rtl_iq_dc_block = 0;
+    opts->rtl_iq_dc_shift = 0;
+    opts->rtl_ted_gain = 0.0f;
+    opts->rtltcp_autotune = 0;
+}
+
 /* A lone .ini argument (bootstrap_apply_positional_ini_shortcut()) as the `--config PATH` it stands for, into
    @p out (4 elements, NULL-terminated): it is checked as that option's value is, never as an operand. */
 static void
@@ -1480,6 +1493,7 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
     }
     if (opts != NULL) {
         bootstrap_reset_output_requests(opts);
+        bootstrap_reset_front_end(opts);
     }
     const int rc = bootstrap_run(argc, argv, opts, state, out_argc_effective, out_exit_rc);
     if (rc != DSD_BOOTSTRAP_CONTINUE) {

@@ -122,7 +122,8 @@ tuner_autogain_env_default(void) {
 /* Auto-PPM status. */
 std::atomic<int> g_auto_ppm_enabled{0};
 /* User override for auto-PPM: -1 = follow env/opts; 0 = force off; 1 = force on. */
-std::atomic<int> g_auto_ppm_user_en{-1};
+std::atomic<int> g_auto_ppm_requested{0};
+std::atomic<int> g_auto_ppm_start_over{0};
 std::atomic<int> g_auto_ppm_locked{0};
 std::atomic<int> g_auto_ppm_training{0};
 std::atomic<int> g_auto_ppm_lock_ppm{0};
@@ -705,6 +706,15 @@ rtl_stream_open_tuner_autogain(int capable) {
 }
 
 extern "C" void
+rtl_stream_session_reset_tuner_autogain(void) {
+    const int env_default = tuner_autogain_env_default();
+    std::lock_guard<std::mutex> lock(g_tuner_autogain_mutex);
+    g_tuner_autogain_requested = -1;
+    g_tuner_autogain_requested_env = -1;
+    g_tuner_autogain_on.store(env_default, std::memory_order_relaxed);
+}
+
+extern "C" void
 rtl_stream_test_reset_tuner_autogain(void) {
     std::lock_guard<std::mutex> lock(g_tuner_autogain_mutex);
     g_tuner_autogain_requested = -1;
@@ -791,29 +801,46 @@ rtl_stream_auto_ppm_get_lock(int* ppm, double* snr_db, double* df_hz) {
     return 0;
 }
 
+/** @brief Publish the status of a controller that does nothing: off, no lock, no training, no estimate. */
+void
+rtl_stream_auto_ppm_clear_status(void) {
+    g_auto_ppm_enabled.store(0, std::memory_order_relaxed);
+    g_auto_ppm_locked.store(0, std::memory_order_relaxed);
+    g_auto_ppm_training.store(0, std::memory_order_relaxed);
+    g_auto_ppm_lock_ppm.store(0, std::memory_order_relaxed);
+    g_auto_ppm_lock_snr_db.store(-100.0, std::memory_order_relaxed);
+    g_auto_ppm_lock_df_hz.store(0.0, std::memory_order_relaxed);
+    g_auto_ppm_snr_db.store(-100.0, std::memory_order_relaxed);
+    g_auto_ppm_df_hz.store(0.0, std::memory_order_relaxed);
+    g_auto_ppm_est_ppm.store(0.0, std::memory_order_relaxed);
+    g_auto_ppm_last_dir.store(0, std::memory_order_relaxed);
+    g_auto_ppm_cooldown.store(0, std::memory_order_relaxed);
+}
+
 /**
- * @brief Force-enable or disable auto-PPM (user override).
+ * @brief Ask the running stream for auto-PPM or for none. Decoder thread, as the reads that run the controller are.
+ *
+ * Switched off, its lock and training end at once, so a retune that follows is not held for a training that is over.
+ *
  * @param onoff Non-zero to enable; zero to disable.
  */
 void
 rtl_stream_set_auto_ppm(int onoff) {
-    g_auto_ppm_user_en.store(onoff ? 1 : 0, std::memory_order_relaxed);
+    const int on = onoff ? 1 : 0;
+    if (g_auto_ppm_requested.exchange(on, std::memory_order_relaxed) == on || on) {
+        return;
+    }
+    g_auto_ppm_start_over.store(1, std::memory_order_relaxed);
+    rtl_stream_auto_ppm_clear_status();
 }
 
 /**
- * @brief Get the effective auto-PPM enable flag after user overrides.
- * @return 1 when enabled, 0 when disabled.
+ * @brief Auto-PPM as the stream was asked for it; rtl_stream_auto_ppm_get_status() says whether it runs.
+ * @return 1 when asked for, 0 otherwise.
  */
 int
 rtl_stream_get_auto_ppm(void) {
-    int u = g_auto_ppm_user_en.load(std::memory_order_relaxed);
-    if (u == 0) {
-        return 0;
-    }
-    if (u == 1) {
-        return 1;
-    }
-    return g_auto_ppm_enabled.load(std::memory_order_relaxed) ? 1 : 0;
+    return g_auto_ppm_requested.load(std::memory_order_relaxed);
 }
 
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS

@@ -90,46 +90,15 @@ test_hide(void) {
     assert(dsd_test_unsetenv(name) == 0);
 }
 
+/* An empty value is set, as for setenv(). */
 static void
-test_set_if_unset(void) {
-    const char* name = "DSD_NEO_TEST_ENV_IF_UNSET";
+test_empty_value(void) {
+    const char* name = "DSD_NEO_TEST_ENV_EMPTY";
     assert(dsd_test_unsetenv(name) == 0);
-
-    /* An exported variable wins, as setenv(..., 0) leaves it. */
-    assert(dsd_test_setenv(name, "process", 1) == 0);
-    assert(dsd_env_set_if_unset(DSD_ENV_LAYER_SESSION, name, "ini") == 0);
-    assert(streq(get(name), "process"));
-    assert(dsd_test_unsetenv(name) == 0);
-    assert(get(name) == NULL); /* nothing was stored */
-
-    /* Unset everywhere: written. */
-    assert(dsd_env_set_if_unset(DSD_ENV_LAYER_SESSION, name, "ini") == 0);
-    assert(streq(get(name), "ini"));
-    assert(getenv(name) == NULL);
-
-    /* An override of either layer wins. */
-    assert(dsd_env_set_if_unset(DSD_ENV_LAYER_SESSION, name, "other") == 0);
-    assert(streq(get(name), "ini"));
-    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
-    assert(dsd_env_set(DSD_ENV_LAYER_HOST, name, "host") == 0);
-    assert(dsd_env_set_if_unset(DSD_ENV_LAYER_SESSION, name, "ini") == 0);
-    assert(streq(get(name), "host"));
-
-    /* A hidden name reads as unset, so it is written. */
-    assert(dsd_env_set(DSD_ENV_LAYER_SESSION, name, NULL) == 0);
-    assert(dsd_env_set_if_unset(DSD_ENV_LAYER_SESSION, name, "ini") == 0);
-    assert(streq(get(name), "ini"));
-
-    /* An empty value is set, as for setenv(). */
-    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
-    dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
     assert(dsd_env_set(DSD_ENV_LAYER_SESSION, name, "") == 0);
     assert(streq(get(name), ""));
-    assert(dsd_env_set_if_unset(DSD_ENV_LAYER_SESSION, name, "ini") == 0);
-    assert(streq(get(name), ""));
-
-    assert(dsd_env_set_if_unset(DSD_ENV_LAYER_SESSION, name, NULL) == -1);
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    assert(get(name) == NULL);
 }
 
 static void
@@ -175,7 +144,6 @@ test_invalid_arguments(void) {
     assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_TEST=X", "x") == -1);
     /* DSD_ENV_LAYER_COUNT counts the layers; it is no layer. */
     assert(dsd_env_set(DSD_ENV_LAYER_COUNT, "DSD_NEO_TEST_ENV_BAD", "x") == -1);
-    assert(dsd_env_set_if_unset(DSD_ENV_LAYER_COUNT, "DSD_NEO_TEST_ENV_BAD", "x") == -1);
     assert(get("DSD_NEO_TEST_ENV_BAD") == NULL);
     dsd_env_clear_layer(DSD_ENV_LAYER_COUNT); /* ignored */
 }
@@ -199,7 +167,6 @@ test_full_table(void) {
     /* Every earlier test cleared its overrides, so the whole table was free. */
     assert(stored == DSD_ENV_MAX_NAMES);
     assert(refused == 8);
-    assert(dsd_env_set_if_unset(DSD_ENV_LAYER_SESSION, "DSD_NEO_TEST_ENV_FILL_NEW", "v") == -1);
 
     /* A name that already has a slot still takes new values and hides. */
     assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_TEST_ENV_FILL_0", "w") == 0);
@@ -283,7 +250,7 @@ main(void) {
     test_layer_order();
     test_hide();
     test_copy_below();
-    test_set_if_unset();
+    test_empty_value();
     test_copies();
     test_invalid_arguments();
     test_name_case();

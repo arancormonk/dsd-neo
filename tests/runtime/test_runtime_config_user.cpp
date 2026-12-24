@@ -1703,6 +1703,30 @@ test_render_input_variants_and_save_atomic(void) {
     rc |= expect_contains("render rtltcp source", rendered, "source = \"rtltcp\"\n");
     rc |= expect_contains("render rtltcp host", rendered, "rtltcp_host = \"127.0.0.1\"\n");
     rc |= expect_contains("render rtltcp port", rendered, "rtltcp_port = 1234\n");
+    rc |= expect_contains("render rtltcp auto_ppm", rendered, "auto_ppm = true\n");
+
+    /* A key nobody named is not written: loaded live, false would switch off what a missing key keeps (issue #1072). */
+    cfg.rtl_auto_ppm = 0;
+    cfg.iq_balance = 0;
+    cfg.iq_dc_block_is_set = 1;
+    cfg.iq_dc_block = 0;
+    if (render_config_to_buffer(&cfg, rendered, sizeof rendered) != 0) {
+        return 1;
+    }
+    rc |= expect_absent_quiet("render auto_ppm not named", rendered, "auto_ppm");
+    rc |= expect_absent_quiet("render iq_balance not named", rendered, "iq_balance");
+    rc |= expect_contains("render iq_dc_block named false", rendered, "iq_dc_block = false\n");
+    cfg.rtl_auto_ppm = 1;
+    cfg.iq_balance = 1;
+    cfg.iq_dc_block = 1;
+
+    /* An Airspy's [input] does not read auto_ppm, so it is not written there (issue #1072). */
+    cfg.input_source = DSDCFG_INPUT_AIRSPY;
+    if (render_config_to_buffer(&cfg, rendered, sizeof rendered) != 0) {
+        return 1;
+    }
+    rc |= expect_contains("render airspy source", rendered, "source = \"airspy\"\n");
+    rc |= expect_absent_quiet("render airspy without auto_ppm", rendered, "auto_ppm");
 
     cfg.input_source = DSDCFG_INPUT_FILE;
     DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "/tmp/input.wav");

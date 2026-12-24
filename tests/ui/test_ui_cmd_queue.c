@@ -11717,6 +11717,8 @@ test_commands_that_need_the_frame_loop(void) {
     const int value = 0;
     const dsd_app_dsp_payload cq = {.op = DSD_APP_DSP_OP_TOGGLE_CQ};
     const dsd_app_dsp_payload iqbal = {.op = DSD_APP_DSP_OP_TOGGLE_IQBAL};
+    const dsd_app_dsp_payload dc_step = {.op = DSD_APP_DSP_OP_IQ_DC_K_DELTA, .a = 1};
+    const dsd_app_dsp_payload dc_shift = {.op = DSD_APP_DSP_OP_IQ_DC_K_SET, .a = 11};
     state.trunk_scan_session = 1U;
     state.trunk_scan_list_count = 2U;
     state.trunk_scan_lists[0].enabled = 1U;
@@ -11771,6 +11773,8 @@ test_commands_that_need_the_frame_loop(void) {
         {&value, sizeof value, "quit", DSD_APP_CMD_QUIT, 1},
         {&cq, sizeof cq, "CQPSK toggle", DSD_APP_CMD_DSP_OP, 1},
         {&iqbal, sizeof iqbal, "IQ balance toggle", DSD_APP_CMD_DSP_OP, 0},
+        {&dc_step, sizeof dc_step, "DC shift step", DSD_APP_CMD_DSP_OP, 0},
+        {&dc_shift, sizeof dc_shift, "DC shift", DSD_APP_CMD_DSP_OP, 0},
         {&serial, sizeof serial, "Airspy serial", DSD_APP_CMD_AIRSPY_SET, 1},
         {&lna, sizeof lna, "Airspy LNA gain", DSD_APP_CMD_AIRSPY_SET, 0},
         {&value, sizeof value, "mute", DSD_APP_CMD_TOGGLE_MUTE, 0},
@@ -17334,9 +17338,21 @@ test_replay_config_apply_replans(void) {
     cfg.rtl_gain_is_set = 0;
     cfg.rtl_bw_khz = 24;
 
+    /* Beside the bandwidth, the front-end settings (issue #1072): auto_ppm goes back with the [input], [dsp] stays. */
+    cfg.rtl_auto_ppm = 1;
+    cfg.rtl_auto_ppm_is_set = 1;
+    cfg.has_dsp = 1;
+    cfg.iq_balance = 1;
+    cfg.iq_balance_is_set = 1;
     init_replay_replan_context(&opts, &state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rtl_stream_set_auto_ppm(0);
+    rtl_stream_toggle_iq_balance(0);
     g_fake_replay.refuse_all = 1;
     rc |= submit_config(&opts, &state, &cfg, "config bw refused");
+    rc |= expect_int("config bw refused: auto-PPM is back", opts.rtl_auto_ppm, 0);
+    rc |= expect_int("config bw refused: the replay is not asked for auto-PPM", rtl_stream_get_auto_ppm(), 0);
+    rc |= expect_int("config bw refused: I/Q balance stays", opts.rtl_iq_balance, 1);
+    rc |= expect_int("config bw refused: the replay runs it", rtl_stream_get_iq_balance(), 1);
     rc |= expect_int("config bw refused: nothing reopened", g_config_rtl_creates, 0);
     rc |= expect_true("config bw refused: the request and its source are back",
                       opts.rtl_dsp_bw_khz == 48 && opts.rtl_dsp_bw_source == DSD_RTL_DSP_BW_SOURCE_DEFAULT);
@@ -17345,8 +17361,15 @@ test_replay_config_apply_replans(void) {
     freeState(&state);
 
     init_replay_replan_context(&opts, &state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rtl_stream_set_auto_ppm(0);
+    rtl_stream_toggle_iq_balance(0);
     g_config_rtl_fail_starts = 2;
     rc |= submit_config(&opts, &state, &cfg, "config bw starts fail");
+    rc |= expect_int("config bw starts fail: auto-PPM is back", opts.rtl_auto_ppm, 0);
+    rc |= expect_int("config bw starts fail: the replay is not asked for auto-PPM", rtl_stream_get_auto_ppm(), 0);
+    rc |= expect_int("config bw starts fail: I/Q balance stays", opts.rtl_iq_balance, 1);
+    rc |= expect_int("config bw starts fail: the replay runs it", rtl_stream_get_iq_balance(), 1);
+    rtl_stream_toggle_iq_balance(0);
     rc |= expect_int("config bw starts fail: three starts", g_config_rtl_creates, 3);
     rc |= expect_true("config bw starts fail: the request and its source are back",
                       opts.rtl_dsp_bw_khz == 48 && opts.rtl_dsp_bw_source == DSD_RTL_DSP_BW_SOURCE_DEFAULT);
@@ -20630,6 +20653,90 @@ test_replay_saves_digital_resample_it_runs(void) {
     reset_rx_family_wrap();
     dsd_decode_clock_use_system();
     heap_fixture_free(opts, state);
+    return rc;
+}
+
+/*
+ * Issue #1072: during a replay the auto-PPM setting and the one its saved [input] names are the same. A loaded file whose
+ * RTL-SDR [input] names none keeps the setting, and the section it replaces the saved one with names it; so does a patch
+ * that is the first [input] the replay saves. A patch counts only under an RTL-SDR or rtl_tcp source, a false included,
+ * and one naming none keeps what the saved [input] says.
+ */
+static int
+test_replay_saves_auto_ppm_it_runs(void) {
+    static const struct {
+        const char* label;
+        int load;           /* a loaded file, else a patch */
+        const char* source; /* NULL: none */
+        const char* value;  /* NULL: auto_ppm is not named */
+        int want;           /* the setting that runs, and the one saved */
+        int kept; /* the saved [input] before: 1 names true, 0 none is held, -1 an I/Q stream naming none, -2 an
+                               Airspy naming false, which its source does not read */
+    } k_cases[] = {
+        {"a file naming none", 1, "rtl", NULL, 1, 1},
+        {"a file naming false", 1, "rtl", "false", 0, 1},
+        {"a patch naming none", 0, "rtl", NULL, 1, 1},
+        {"a patch naming false", 0, "rtl", "false", 0, 1},
+        {"a patch with no source", 0, NULL, "false", 1, 1},
+        {"a first patch naming none", 0, "rtl", NULL, 1, 0},
+        {"a first patch naming false", 0, "rtl", "false", 0, 0},
+        {"a patch that leaves an I/Q stream", 0, "rtl", NULL, 1, -1},
+        {"a patch that leaves an Airspy", 0, "rtl", NULL, 1, -2},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        dsd_opts* opts = NULL;
+        dsd_state* state = NULL;
+        if (heap_fixture_new(&opts, &state) != 0) {
+            return 1;
+        }
+        static void* fake_ctx[2];
+        static dsdneoUserConfig kept;
+        static dsdneoUserConfig held;
+        static dsd_app_config_load_payload load;
+        init_replay_replan_context(opts, state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+        opts->rtl_auto_ppm = 1;
+        dsd_user_config_init(&kept);
+        kept.has_input = 1;
+        kept.input_source = DSDCFG_INPUT_RTL;
+        kept.rtl_auto_ppm = 1;
+        kept.rtl_auto_ppm_is_set = 1;
+        if (k_cases[i].kept == -1) {
+            stream_input_config(&kept, "240k", "cs16");
+        } else if (k_cases[i].kept == -2) {
+            kept.input_source = DSDCFG_INPUT_AIRSPY;
+            kept.rtl_auto_ppm = 0;
+        }
+        if (k_cases[i].kept != 0) {
+            rc |= expect_int(k_cases[i].label, dsd_user_config_retain_input(state, &kept), 0);
+        }
+        DSD_MEMSET(&load, 0, sizeof load);
+        dsd_user_config_init(&load.config);
+        (void)dsd_user_config_apply_section(&load.config, "input");
+        if (k_cases[i].source) {
+            (void)dsd_user_config_apply_key(&load.config, "input", "source", k_cases[i].source);
+        }
+        (void)dsd_user_config_apply_key(&load.config, "input", "input_warn_db", "-31");
+        if (k_cases[i].value) {
+            (void)dsd_user_config_apply_key(&load.config, "input", "auto_ppm", k_cases[i].value);
+        }
+        if (k_cases[i].load) {
+            rc |= expect_true(k_cases[i].label, dsd_app_command_load_config(&load) > 0);
+            rc |= expect_int(k_cases[i].label, dsd_app_drain_cmds(opts, state), 1);
+        } else {
+            rc |= submit_config(opts, state, &load.config, k_cases[i].label);
+        }
+        rc |= expect_int(k_cases[i].label, opts->rtl_auto_ppm, k_cases[i].want);
+        DSD_MEMSET(&held, 0, sizeof held);
+        rc |= expect_int(k_cases[i].label, dsd_user_config_retained_input(state, &held), 1);
+        rc |= expect_int(k_cases[i].label, held.rtl_auto_ppm, k_cases[i].want);
+        state->rtl_ctx = NULL;
+        freeState(state);
+        reset_rx_family_wrap();
+        dsd_decode_clock_use_system();
+        heap_fixture_free(opts, state);
+    }
     return rc;
 }
 
@@ -40118,6 +40225,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_replay_with_a_saved_stream_runs_trunking_and_scans();
     rc |= test_replay_input_switches_keep_a_saved_input();
     rc |= test_replay_saves_digital_resample_it_runs();
+    rc |= test_replay_saves_auto_ppm_it_runs();
     rc |= test_replay_return_keeps_an_unholdable_input_refused();
     rc |= test_replay_return_refused_when_its_copy_cannot_be_made();
     rc |= test_snapshot_without_its_retained_input_is_not_saved();

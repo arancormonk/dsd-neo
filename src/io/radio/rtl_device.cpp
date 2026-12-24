@@ -653,7 +653,8 @@ struct rtl_device {
     int monitor_sync_inited = 0;
     int agc_mode = 0; /* cached for TCP backend */
     int bias_tee_on = 0;
-    int tcp_autotune = 0; /* adaptive recv/buffering */
+    std::atomic<int> tcp_autotune{
+        0}; /* adaptive recv/buffering: set by the decoder thread, read by the receive thread */
     int stats_enabled = 0;
     int tcp_metrics_lock_inited = 0;
     /* Extra driver state for reconnect replay */
@@ -4082,6 +4083,11 @@ rtl_device_test_set_owed_clear_hook(void (*hook)(const struct rtl_device*, void*
     g_test_owed_clear_hook.set(hook, ctx);
 }
 
+extern "C" int
+rtl_device_test_tcp_autotune(const struct rtl_device* dev) {
+    return dev->tcp_autotune.load(std::memory_order_relaxed);
+}
+
 extern "C" void
 rtl_device_test_pause_next_verdict_ms(uint32_t ms) {
     g_test_verdict_pause_ms.store(ms, std::memory_order_release);
@@ -7505,14 +7511,6 @@ rtl_tcp_cfg_waitall(const struct rtl_device* s, const dsdneoRuntimeConfig* cfg) 
 }
 
 static inline void
-rtl_tcp_maybe_enable_autotune(struct rtl_device* s, const dsdneoRuntimeConfig* cfg) {
-    if (!s || s->tcp_autotune || !cfg || !cfg->tcp_autotune_enable) {
-        return;
-    }
-    s->tcp_autotune = 1;
-}
-
-static inline void
 rtl_tcp_init_adaptive_state(struct rtl_device* s, const dsdneoRuntimeConfig* cfg, struct rtl_tcp_loop_state* st) {
     if (!s || !st) {
         return;
@@ -7541,14 +7539,13 @@ rtl_tcp_init_loop_state(struct rtl_device* s, const dsdneoRuntimeConfig* cfg, st
     }
     st->waitall = rtl_tcp_cfg_waitall(s, cfg);
     st->recv_timeout_ms = (cfg && cfg->tcp_rcvtimeo_ms > 0) ? (unsigned int)cfg->tcp_rcvtimeo_ms : 2000U;
-    rtl_tcp_maybe_enable_autotune(s, cfg);
     rtl_tcp_init_adaptive_state(s, cfg, st);
     return 1;
 }
 
 static inline void
 rtl_tcp_apply_backpressure_if_needed(const struct rtl_device* s) {
-    if (!s || !s->input_ring || !s->tcp_autotune) {
+    if (!s || !s->input_ring || !s->tcp_autotune.load(std::memory_order_relaxed)) {
         return;
     }
     const size_t slice = (s->buf_len > 0 ? (size_t)s->buf_len : 16384U);
@@ -8354,7 +8351,7 @@ rtl_tcp_autotune_on_quiet(struct rtl_tcp_loop_state* st) {
 
 static void
 rtl_tcp_autotune_if_due(struct rtl_device* s, struct rtl_tcp_loop_state* st, uint64_t now_ns) {
-    if (!s || !st || !s->tcp_autotune) {
+    if (!s || !st || !s->tcp_autotune.load(std::memory_order_relaxed)) {
         return;
     }
     uint64_t auto_dt_ns = now_ns - st->auto_last_ns;
@@ -11073,7 +11070,7 @@ rtl_device_create_tcp(const char* host, int port, struct input_ring_state* input
     dev->gain = RTL_AUTO_GAIN;
     dev->gain_request = RTL_AUTO_GAIN;
     dev->digital_agc_wanted = env_agc_want();
-    dev->tcp_autotune = autotune_enabled ? 1 : 0;
+    dev->tcp_autotune.store(autotune_enabled ? 1 : 0, std::memory_order_relaxed);
     dev->offset_took = 0;
     dev->tcp_pending = NULL;
     dev->tcp_pending_len = 0;
@@ -11109,13 +11106,6 @@ rtl_device_create_tcp(const char* host, int port, struct input_ring_state* input
     }
     /* Initialize TCP connection quality metrics (lag resilience). */
     rtl_tcp_metrics_reset_device(dev, dev->rate);
-    /* Initialize autotune from env if not already enabled by caller */
-    if (!dev->tcp_autotune) {
-        const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-        if (cfg && cfg->tcp_autotune_enable) {
-            dev->tcp_autotune = 1;
-        }
-    }
     return dev;
 }
 
@@ -15454,7 +15444,7 @@ rtl_device_set_tcp_autotune(struct rtl_device* dev, int onoff) {
     if (dev->backend != RTL_BACKEND_TCP) {
         return DSD_ERR_NOT_SUPPORTED;
     }
-    dev->tcp_autotune = onoff ? 1 : 0;
+    dev->tcp_autotune.store(onoff ? 1 : 0, std::memory_order_relaxed);
     return 0;
 }
 

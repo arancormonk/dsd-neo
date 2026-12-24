@@ -24,13 +24,23 @@ int dsd_rtl_stream_test_request_retune(long int frequency, int timeout_ms);
 /* Republish the cross-thread demod profile/TED mirrors after a test mutates
  * demod fields directly; public getters read the mirrors, not the fields. */
 void rtl_stream_test_publish_demod_snapshot(void);
+/* The front-end settings (rtl_stream_toggle_iq_balance(), rtl_stream_set_iq_dc(), rtl_stream_set_ted_gain()) as a stream
+ * open seeds them from the demod state, as the demod thread takes every pending request before a block
+ * (demod_consume_pending_requests()), and whether one still waits. */
+void rtl_stream_test_seed_front_end(void);
+void rtl_stream_test_take_front_end(void);
+int rtl_stream_test_front_end_waiting(void);
+/* The auto-PPM step a live read runs first (auto_ppm_maybe_adjust()). */
+void rtl_stream_test_auto_ppm_read(dsd_opts* opts);
 /* Seed the profile mirrors as dsd_rtl_stream_open() does once the demod state is configured, before any thread
  * starts. */
 void rtl_stream_test_seed_open_profile(void);
 /* The signal search's block drop (demod_drop_signal_search_block()) on a demod whose TETRA uplink look-ahead is live,
    with the search's bypass set to @p bypass for the call: whether the block was dropped, and whether the look-ahead
-   is still live after it. */
-void rtl_stream_test_signal_search_drop(int bypass, int* out_dropped, int* out_lookahead_live);
+   is still live after it and a DC blocker just switched on still waits for its first filtered block. */
+void rtl_stream_test_signal_search_drop(int bypass, int* out_dropped, int* out_lookahead_live, int* out_iq_dc_start);
+/* Whether a stream open forgets the gain the tuner autogain supervisor walked an earlier stream to. */
+int rtl_stream_test_open_forgets_autogain_target(int target_tenth_db);
 
 /* One stage's gain text from DSD_NEO_RTL_IF_GAINS, as the stream's open reads it: 0 with its tenths of a dB in
    @p out_tenth_db, or -1 when the text is not a gain (the open skips that stage). */
@@ -386,6 +396,8 @@ void rtl_device_test_set_progress_period_ms(uint32_t period_ms);
 /* The next receiver verdict that passed its checks waits @p ms before it claims the report, so that a racing verdict
  * passes its own checks meanwhile. One-shot. */
 void rtl_device_test_pause_next_verdict_ms(uint32_t ms);
+/* Whether rtl_tcp adaptive buffering runs on @p dev. */
+int rtl_device_test_tcp_autotune(const struct rtl_device* dev);
 /* How many receiver verdicts began that pause, ever: a test polls it to know which verdict took it. */
 unsigned int rtl_device_test_verdicts_paused(void);
 /* While set, the RTL-SDR's or SoapySDR device's progress monitor thread fails to start, as a refused thread creation

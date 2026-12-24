@@ -12,14 +12,14 @@
  *
  * The process environment is not thread-safe: on Android's bionic, adding a variable can reallocate and free the
  * `environ` array another thread's getenv() is walking, and every localtime_r() there reads TZ (#782). So no code
- * writes the process environment once threads run. A CLI option, an INI key, a menu toggle or an embedding host
+ * writes the process environment once threads run. A CLI option, a menu edit or an embedding host
  * that wants a variable to read differently sets an override here instead, and every in-process reader copies the
  * value out through dsd_env_read() (or dsd_env_value in C++), which falls back to the process environment, so
  * exported variables keep working as inputs.
  *
  * Two layers, searched session first:
  * - DSD_ENV_LAYER_HOST: what an embedding host sets for the life of the process (Android's nativeInit).
- * - DSD_ENV_LAYER_SESSION: what one session's options, config and menus set. dsd_runtime_bootstrap() clears it, so
+ * - DSD_ENV_LAYER_SESSION: what one session's options and menus set. dsd_runtime_bootstrap() clears it, so
  *   a session never inherits the previous session's values in a long-lived process.
  *
  * Every function is thread-safe. A reader always gets a copy, never a pointer into the store, so the store owns its
@@ -92,16 +92,6 @@ const char* dsd_env_read(const char* name, char* buf, size_t cap);
  *         (DSD_ENV_MAX_NAMES) or no memory. On failure the name reads as it did.
  */
 int dsd_env_set(dsd_env_layer layer, const char* name, const char* value);
-
-/**
- * @brief Set a variable in one layer only when it reads as unset, as setenv(name, value, 0) does.
- *
- * Checks every layer and the process environment under the store's lock, so a reader never sees a value this call
- * should not have replaced. A name an override hides reads as unset and is written.
- *
- * @return 0 when written or when the name was already set; -1 as for dsd_env_set() (EINVAL also for a NULL value).
- */
-int dsd_env_set_if_unset(dsd_env_layer layer, const char* name, const char* value);
 
 /** @brief Drop every override in one layer, so each name reads from the layers below and the process environment. */
 void dsd_env_clear_layer(dsd_env_layer layer);
