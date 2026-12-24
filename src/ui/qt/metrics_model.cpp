@@ -9,7 +9,6 @@
 #include <dsd-neo/app_control/p25_metrics.h>
 #include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/core/call_state.h>
-#include <dsd-neo/core/key_material.h>
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/received_identity.h>
 #include <stdint.h>
@@ -47,7 +46,6 @@
 #include <dsd-neo/app_control/site_identity_view.h>
 #include <dsd-neo/app_control/squelch_view.h>
 #include <dsd-neo/app_control/tetra_view.h>
-#include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/enc_lockout.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/p25_patch_policy.h>
