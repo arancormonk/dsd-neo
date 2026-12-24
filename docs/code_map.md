@@ -2778,9 +2778,11 @@ suite runs under this compiler.
 - Invariant (live status in playback, issue #1093; `src/core/file/mbe_playlist.c`): playback runs no frame-sync loop, so
   both readers call `dsd_mbe_playlist_frame_played()` after each frame that plays, with its call already in the call
   state. A lost frame does none of this, but for one of a ProVoice or YSF export: `dsd_mbe_playlist_frame_lost()` does
-  the same, except that it publishes only once a frame of the file has, so a call stopped before any of it played was
-  never shown. Their muted frames, and those of a call marked encrypted, count as played. The order matters: slot 0's
-  receive verdict is refreshed first, with a frontend or
+  the same once a frame of the file has played (`dsd_mbe_playlist::played`, apart from `published`: a frontend can
+  attach later). Before that it only waits its 20 ms, with no commands, whose drain publishes on its own
+  (`dsd_app_drain_cmds()`): a call stopped before any of it played was never shown. Their muted frames, and those of a
+  call marked encrypted, count as played. The order matters: slot 0's receive verdict is refreshed first, with a
+  frontend or
   without (one can attach in the pump), so neither a command's own publication nor the playlist's shows a call the receive policy withholds; then the control
   pump runs (`opts->playfiles == 1` only; app-control allows few commands there); then the snapshots are published when
   due, at a file's first frame and then every 50 ms, the live decoder's rate; then the pacer waits.
@@ -3149,14 +3151,20 @@ suite runs under this compiler.
   its target in full (`dsd_call_edacs_options_name_target()`, `call_state_edacs_names_another_call()`), so a "to" the
   file leaves out would be group 0, and one read after `call_type` would open a second call. The row's text takes the
   type from the kind (`watchdog_event_edacs_options()`) and writes `__UNK` for a missing ID. The terminal shows the
-  call on a line of its own (`ui_render_edacs_played_call()`), no LCN row being its. YSF
+  call on a line of its own (`ui_render_edacs_played_call()`), no LCN row being its, with both imported names. The
+  row keeps the mark (`Event_History::replay`, the committed row too; no store writes it): with it a 0 ID or an empty
+  text is one the file left out, so the per-call WAV's name leaves the party out (`wav_rename_build_metadata()`,
+  `TGT__SRC_5678`), and the Qt and Android history logs a call with no target (`ring_item_display_kind()`, which
+  drops a live one as noise), named as the Monitor would (`played_fallback_name()`: `YSF call`, `ProVoice call`,
+  `Private call`), a placeholder and no destination when rows merge (`row_textual_destination()`). YSF
   under `from` and `to` as text (`sdrtrunk_json_copy_text()`, which decodes the writer's `\"` and `\\`, the two
   escapes the shape allows there), with no numeric ID, plain voice kind and `identity_unread`, so it is never
   exported, and with `DSD_CALL_REPLAY_VOICE` once a voice frame of it played, which keeps its row whoever it names
   (`watchdog_event_staged_epoch_vouches()`; a live call's rule is unchanged). A call marked encrypted has `ENC; ` in
   its event line. Tests: `CORE_SDRTRUNK_PROVOICE_YSF`, and the recordings, rows and exports in `CORE_WAV_JOURNAL`
   (`test_playback_provoice_call`, `test_playback_ysf_call`, `test_playback_anonymous_ysf_then_a_call`,
-  `test_playback_refused_file_between_calls`).
+  `test_playback_refused_file_between_calls`), and the history in `UI_QT_CALL_HISTORY_MODEL`
+  (`test_played_call_with_no_target_is_logged`).
   The check pass and the commit (issue #1037 part 2): after the read and the shape check, `sdrtrunk_json_check()` runs
   the member reader from the text's start with a protocol of its own, writing nothing (not the text, a context, opts or
   state), running no handler and printing nothing, until the first `hex` whose value is a frame the walk plays

@@ -660,7 +660,8 @@ end, and only by a run that started processing its input (see that option).
   history and rdio-scanner metadata keep them as received. An NXDN Type-D (IDAS) call names its group and radio
   under their home repeater prefix, `TGT_03-0005_SRC_03-0100` for group 5 and radio 100 under prefix 3, as the call
   history shows them. Each party is named by its text where it has one, by its number otherwise, and by nothing when
-  it has neither, so a Type-D call whose source never decoded is `TGT_03-0005_SRC_`.
+  it has neither, so a Type-D call whose source never decoded is `TGT_03-0005_SRC_`, and a played ProVoice recording
+  that names no talkgroup is `TGT__SRC_5678`.
   A recording whose write falls short (a full disk) ends there and is published with what it holds;
   one that does not close cleanly keeps its `TEMP_` name. A slot file that fails to open opens again at the slot's
   next call end. Each kind of failure (open, write, close, rename) is logged the first time in a run and counted after.
@@ -823,9 +824,11 @@ end, and only by a run that started processing its input (see that option).
   thousand has a vector that passes for a clear field, and its 80 ms play as noise.
   YSF exports play V/D mode 1 and 2 (AMBE+2 half rate) and voice full rate (IMBE), each frame by its own length. Their
   `from` and `to` are kept as text, digits included, since the file does not say whether `21` is a callsign or a
-  DG-ID. A played YSF call is recorded and has a history row, also when it names no one, but is never exported to
+  DG-ID. A played YSF call is recorded and has a history row, also when it names no one (the apps' history names a
+  recording with no `to` `YSF call`, `ProVoice call` or `Private call`), but is never exported to
   rdio-scanner. Loaded keys and forced algorithms change neither protocol. Where a file takes its real length (above),
-  a muted frame and a lost one (below) of either protocol take their 20 ms too.
+  a muted frame and a lost one (below) of either protocol take their 20 ms too. While the frames ahead of the first
+  that plays are lost, the call is not shown yet and commands wait for that frame; Stop does not.
   A file in which any record names ProVoice or YSF plays only in the shape SDRTrunk writes (below); SDRTrunk writes
   one call a file, so its own files are all in it. Any other, such as one of several records, with its members in
   another order, cut off, or a ProVoice call with no `encrypted` before its frames, is refused whole, with one line in

@@ -2970,7 +2970,8 @@ that other content in the muted frames changes no sample after them, damaged fra
 mbelib-neo's comfort noise, `mbe_setThreadRngSeed()`), and that speech after a mute, or after a YSF call's change of
 rate, is sample for sample a new file's (`expect_tail()`: the last eight frames, at a fixed gain, with the high-pass
 on and the noise seeded at every frame); the identity and history line of each; what a frontend is shown meanwhile and
-the 20 ms each frame takes, heard, muted or lost, on the playlist's test clock; and the refused files, among them
+the 20 ms each frame takes, heard, muted or lost, on the playlist's test clock, with the real command drain while
+the first frames are lost and a frontend that attaches later; and the refused files, among them
 every kind of file that names either protocol outside SDRTrunk's shape: no frame, capture, row, readiness call,
 publication or wait, the earlier call untouched. Capture folders are compared by the sorted sums of their files, since
 the names are random and a folder's order is the platform's.
