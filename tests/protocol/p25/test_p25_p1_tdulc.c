@@ -72,6 +72,7 @@ install_trunk_tuning_hooks(void) {
 }
 
 void processTDULC(dsd_opts* opts, dsd_state* state);
+void read_zeros(dsd_opts* opts, dsd_state* state, unsigned int length, int* status_count);
 void processTDU(dsd_opts* opts, dsd_state* state);
 
 static int g_rs_hard_result = 0;
@@ -208,9 +209,13 @@ p25p1_rs_24_12_13_soft_reliability(char* data, const char* parity, const uint8_t
     return g_rs_soft_result;
 }
 
+/* Dibits read one at a time: the padding, and the status symbols in and behind it. */
+static int g_dibit_reads = 0;
+
 int
 getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     (void)opts;
+    g_dibit_reads++;
     if (g_boundary_in_tail && state != NULL) {
         state->carrier_seq++;
         g_boundary_in_tail = 0;
@@ -1106,10 +1111,42 @@ test_call_termination_conventional(void) {
     return rc;
 }
 
+/* The unit's end: its padding, the status symbol that falls in it where the count says, and the one behind it. A dibit
+   too few or too many here shifts the frame that follows. */
+static int
+test_tail_reads_the_padding_and_its_status_symbols(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (!alloc_fixture(&opts, &state)) {
+        return 1;
+    }
+    int rc = 0;
+
+    int status_count = 21;
+    g_dibit_reads = 0;
+    read_zeros(opts, state, 20, &status_count);
+    rc |= expect_eq_int("padding between two status symbols", g_dibit_reads, 10);
+    rc |= expect_eq_int("its status count", status_count, 31);
+    status_count = 33;
+    g_dibit_reads = 0;
+    read_zeros(opts, state, 10, &status_count);
+    rc |= expect_eq_int("padding across a status symbol", g_dibit_reads, 5 + 1);
+    rc |= expect_eq_int("its status count starts over", status_count, 3);
+
+    build_lcw_words(0x44, 0x00, 0x00, 0x3333, 0x100A, 0x5678);
+    g_dibit_reads = 0;
+    processTDULC(opts, state);
+    rc |= expect_eq_int("tdulc reads its padding and the last status symbol", g_dibit_reads, 10 + 1);
+    dsd_state_ext_free_all(state);
+    free_fixture(opts, state);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
     install_trunk_tuning_hooks();
+    rc |= test_tail_reads_the_padding_and_its_status_symbols();
 
     // Case 1: Retune enabled (baseline)
     build_lcw_words(0x44, 0x00, 0x00, 0x4567, 0x100A, 0x0000);

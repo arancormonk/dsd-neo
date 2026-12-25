@@ -26,8 +26,6 @@
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/real_if_settings.h>
-#include <dsd-neo/core/state.h>
-#include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/dsp/costas.h>
 #include <dsd-neo/dsp/demod_pipeline.h>
 #include <dsd-neo/dsp/demod_state.h>
@@ -94,7 +92,6 @@
 #include <utility>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
-#include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/dsp/fsk_modem.h"
 #include "rtl_auto_ppm.h"
 #include "rtl_finite.h"
@@ -12223,7 +12220,7 @@ auto_ppm_publish_status(int enabled, const dsd::io::radio::RtlAutoPpmUpdate& upd
 }
 
 static void
-auto_ppm_maybe_adjust(dsd_opts* opts, const dsd_state* state) {
+auto_ppm_maybe_adjust(dsd_opts* opts) {
     if (!opts) {
         return;
     }
@@ -12272,14 +12269,6 @@ auto_ppm_maybe_adjust(dsd_opts* opts, const dsd_state* state) {
         inputs.estimate = dsd::io::radio::rtl_auto_ppm_select_estimate(metrics);
     }
 
-    /* P25 status-symbol classification is advisory by default; only enforce it
-     * when explicitly enabled because status-derived direction is unreliable on
-     * some systems. */
-    if (enabled && state && opts->p25_afc_status_gate_enable && DSD_SYNC_IS_P25P1(state->synctype)
-        && state->p25_afc_gate_valid && !state->p25_afc_gate_allow) {
-        return;
-    }
-
     dsd::io::radio::RtlAutoPpmUpdate update = g_auto_ppm_controller.update(config, inputs);
     auto_ppm_publish_status(enabled, update);
     if (update.apply_ppm) {
@@ -12295,7 +12284,7 @@ extern "C" void
 rtl_stream_test_auto_ppm_read(dsd_opts* opts) {
     /* A stream's open makes the controller, whose lock the step takes; a zeroed one is no lock on Windows. */
     controller_init(&controller);
-    auto_ppm_maybe_adjust(opts, NULL);
+    auto_ppm_maybe_adjust(opts);
     controller_cleanup(&controller);
 }
 #endif
@@ -12528,10 +12517,10 @@ rtl_stream_read_live_samples(float* out, float* voice, uint8_t* flags, size_t co
 
 static int
 rtl_stream_read_live(float* out, float* voice, uint8_t* flags, size_t count, dsd_opts* opts, const dsd_opts* live_opts,
-                     const dsd_state* state, int wants) {
+                     int wants) {
     sync_requested_ppm_after_failed_apply(opts);
     if (!rtl_signal_search_bypassed()) {
-        auto_ppm_maybe_adjust(opts, state);
+        auto_ppm_maybe_adjust(opts);
     }
     sync_requested_ppm_to_controller(opts);
 
@@ -12749,7 +12738,6 @@ rtl_stream_read_replay(float* out, float* voice, uint8_t* flags, size_t count) {
  * @param opts  Decoder options (must not be NULL; used for runtime PPM changes).
  * @param live_opts The decoder's own options, which a live receive-mode switch changes (the orchestrator reads with a
  *                  copy taken at its start), read on the decoder thread; NULL reads @p opts.
- * @param state Decoder state (unused).
  * @param wants What the reader asks of a live read (DSD_RTL_READ_WANT_* bits): DSD_RTL_READ_NO_STREAM (the EDACS
  *                  analog call loop) in place of DSD_RTL_READ_YIELD, DSD_RTL_READ_IDLE (the decoder's hunt, issue
  *                  #834), DSD_RTL_READ_EMPTY at once on an empty output (the decoder's hunt, before it waits). An I/Q
@@ -12761,7 +12749,7 @@ rtl_stream_read_replay(float* out, float* voice, uint8_t* flags, size_t count) {
  */
 extern "C" int
 dsd_rtl_stream_read_ex(float* out, float* voice, uint8_t* flags, size_t count, dsd_opts* opts,
-                       const dsd_opts* live_opts, const dsd_state* state, int wants) {
+                       const dsd_opts* live_opts, int wants) {
     if (count == 0) {
         return 0;
     }
@@ -12776,15 +12764,9 @@ dsd_rtl_stream_read_ex(float* out, float* voice, uint8_t* flags, size_t count, d
         return -1;
     }
     if (!replay_active) {
-        return rtl_stream_read_live(out, voice, flags, count, opts, live_opts, state, wants);
+        return rtl_stream_read_live(out, voice, flags, count, opts, live_opts, wants);
     }
     return rtl_stream_read_replay(out, voice, flags, count);
-}
-
-/* dsd_rtl_stream_read_ex() without the voice lane or the flags. */
-extern "C" int
-dsd_rtl_stream_read(float* out, size_t count, dsd_opts* opts, const dsd_state* state) {
-    return dsd_rtl_stream_read_ex(out, NULL, NULL, count, opts, NULL, state, 0);
 }
 
 extern "C" int

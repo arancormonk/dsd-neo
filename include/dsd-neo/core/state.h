@@ -40,7 +40,6 @@
 #include <dsd-neo/core/trunk_scan_lists.h>
 
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 
 /* Buffer size for a human-readable channel label. Sized to hold a trunk-scan
  * target id (dsd_trunk_scan_target.id[64]) unchanged; a channel-map CSV name is
@@ -3154,34 +3153,6 @@ struct dsd_state {
     uint64_t p25_p1_accepted_corrections;
     uint64_t p25_p1_suppressed_tail_frames;
     uint64_t p25_p1_excluded_tail_corrections;
-
-    /*
-     * P25 status symbol classification.
-     *
-     * Accumulates 2-bit status symbol values during P25 Phase 1 frame
-     * processing and produces a classification (infrastructure vs subscriber)
-     * for diagnostics and optional auto-PPM gating. Status-derived direction is
-     * advisory by default because some systems do not emit reliable direction
-     * hints. See <dsd-neo/protocol/p25/p25_status_symbol.h> for the accumulator
-     * API.
-     */
-
-    /** Accumulated status symbol values for the current data unit (2-bit each). */
-    uint8_t p25_ss_buf[P25_STATUS_ACCUM_MAX];
-    /** Number of status symbols collected so far in current data unit. */
-    uint8_t p25_ss_count;
-    /** Current data unit has an active accumulator; preserves NID status handoff from dispatcher. */
-    uint8_t p25_ss_frame_active;
-    /** Classification of the most recently completed data unit (p25_ss_classification_t). */
-    uint8_t p25_ss_classification;
-    /** Advisory AFC gate decision: 1 = allow PPM update, 0 = suppress if opt-in gate is enabled. */
-    uint8_t p25_afc_gate_allow;
-    /** A completed data unit has populated the advisory AFC gate decision. */
-    uint8_t p25_afc_gate_valid;
-    /** Count of frames classified as AFC-allowable (infrastructure). */
-    unsigned int p25_afc_allowed_count;
-    /** Count of frames classified as AFC-suppressible (subscriber/unknown). */
-    unsigned int p25_afc_suppressed_count;
 
     /*
      * P25 Protection Parameter state (from TSBK 0x3F, LCW 0x65)

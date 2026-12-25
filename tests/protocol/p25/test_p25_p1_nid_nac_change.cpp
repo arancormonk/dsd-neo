@@ -37,7 +37,6 @@ extern "C" {
 #include <dsd-neo/engine/protocol_dispatch.h>
 #include <dsd-neo/io/control.h>
 #include <dsd-neo/protocol/p25/p25.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25p1_check_nid.h>
 #include <dsd-neo/protocol/p25/p25p1_nid_verdict.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
@@ -800,44 +799,6 @@ mbe_initMbeParms(mbe_parms* cur_mp, mbe_parms* prev_mp, mbe_parms* prev_mp_enhan
     (void)cur_mp;
     (void)prev_mp;
     (void)prev_mp_enhanced;
-}
-
-void
-p25_status_accum_reset(dsd_state* state) {
-    (void)state;
-}
-
-void
-p25_status_accum_reset_provisional(dsd_state* state) {
-    (void)state;
-}
-
-void
-p25_status_accum_withdraw_gate(dsd_state* state) {
-    (void)state;
-}
-
-void
-p25_status_accum_save(const dsd_state* state, p25_status_accum_snapshot* out) {
-    (void)state;
-    (void)out;
-}
-
-void
-p25_status_accum_restore(dsd_state* state, const p25_status_accum_snapshot* saved) {
-    (void)state;
-    (void)saved;
-}
-
-void
-p25_status_accum_add(dsd_state* state, int dibit_value) {
-    (void)state;
-    (void)dibit_value;
-}
-
-void
-p25_status_accum_classify(dsd_state* state) {
-    (void)state;
 }
 
 void

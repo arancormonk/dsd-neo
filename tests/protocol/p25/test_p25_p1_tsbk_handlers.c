@@ -26,7 +26,6 @@
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
 #include <dsd-neo/protocol/p25/p25_frequency.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -379,25 +378,6 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
         out_soft->llr[1] = -100;
     }
     return 0;
-}
-
-void
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-p25_status_accum_ensure_started(dsd_state* state) {
-    (void)state;
-}
-
-void
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-p25_status_accum_add(dsd_state* state, int dibit_value) {
-    (void)state;
-    (void)dibit_value;
-}
-
-void
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-p25_status_accum_classify(dsd_state* state) {
-    (void)state;
 }
 
 int

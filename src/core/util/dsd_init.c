@@ -86,8 +86,7 @@ init_opts_display_and_audio_defaults(dsd_opts* opts) {
     opts->frontend_display.show_p25_cc_candidates = 0;   // hide P25 CC Candidates by default
     opts->frontend_display.show_p25_callsign_decode = 0; // hide P25 callsign decode by default (many false positives)
     opts->show_keys = 0;                                 // redact radio keys/keystreams unless CLI explicitly opts in
-    opts->p25_afc_status_gate_enable = 0;     // advisory by default; status-derived direction is not always reliable
-    opts->frontend_display.show_channels = 0; // hide Channels section by default
+    opts->frontend_display.show_channels = 0;            // hide Channels section by default
     opts->verbose = 2;
     opts->p25enc = 0;
     opts->p25lc = 0;

@@ -6725,8 +6725,8 @@ suite runs under this compiler.
       `dsd_neo_config_init_checked()` publishes an immutable copy; -1, said on the status line, when it cannot, and
       then nothing is submitted) and submits the internal `DSD_APP_CMD_RUNTIME_CONFIG_APPLY` (no payload, not in the
       control API catalog, admitted during Signal search), whose handler applies `dsd_apply_runtime_config_to_opts()`
-      (`dmr_t3_heuristic_fill`, `p25_afc_status_gate_enable`) on the decoder thread: the menu never writes `dsd_opts`
-      (#672 B10). Both are read where used, so the command is deferred (`k_deferred_commands`) and an Audio LPF or
+      (`dmr_t3_heuristic_fill`) on the decoder thread: the menu never writes `dsd_opts`
+      (#672 B10). It is read where used, so the command is deferred (`k_deferred_commands`) and an Audio LPF or
       de-emphasis edit never ends a DMR repeater loop (the demod thread follows those two itself, issue #1183). The numeric rows (P25 VC grace and Phase 1 error hold, the four
       auto-PPM settings, the rtl_tcp prebuffer, SO_RCVBUF and SO_RCVTIMEO, whose 0 clears the variable and which
       restart a running rtl_tcp stream once applied) go through `env_edit_double()`/`env_edit_int()`: one table there holds each variable's range
@@ -17549,13 +17549,7 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
     next symbol replaces the levels anyway; the lock, `lastsynctype`, the frame span the CQPSK accept closes, the slot 2
     fields, `ftype`, the map and the frame NAC are what the hold keeps there); its hunt starts over behind a dropped
     word, as behind any frame (the carry is the C4FM hunt's sign history). The identity and voice gate rules hold for it
-    too. The status accumulator and the advisory AFC gate it publishes (`p25_ss_*`, `p25_afc_gate_valid`/`_allow`, which
-    auto-PPM reads on the radio thread under `p25_afc_status_gate_enable`) stand through a provisional NID on either
-    chain: `dsd_dispatch_handle_p25p1()` saves them (`p25_status_accum_save()`), starts the unit's accumulator without
-    withdrawing the gate (`p25_status_accum_reset_provisional()`), withdraws it once the NID passes
-    (`p25_status_accum_withdraw_gate()`, as an exact unit's start does) and puts everything back when the NID fails or
-    is cut (`p25_status_accum_restore()`), so auto-PPM never trains on a subscriber the gate excludes because a word
-    that was no frame was read. An input interruption that cuts the NID (a queued command's yield, a Signal search, a
+    too. An input interruption that cuts the NID (a queued command's yield, a Signal search, a
     stream gap, the input's end: a stop, every input that ends the run and a file, TCP or symbol input that falls back
     to Pulse count as cut once the NID is read, `dsd_state_note_input_end()`, since the stand-ins past the end can pass
     the strict BCH a few dibits short) drops the frame as a failed NID does, behind an exact word too, its verdict
@@ -17579,8 +17573,7 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
     YSF, M17 under `-fa`) is lost to a dropped P25 word between them, and that protocol's next frame arms it again.
     Reading the NID on the hunt's filter instead would read a real acquisition word's NID unfiltered. Tests:
     `P25_P1_TOLERANT_NID` (a rejected candidate of either kind on either chain leaves the decoder's lock, levels, frame
-    fields, identity, NAC, NID counters, status accumulator and AFC gate exactly as before, and the gate the NID reads
-    find is the one published before; a passing NID withdraws it).
+    fields, identity, NAC and NID counters exactly as before).
   - C4FM hunt-wide (`frame_sync_try_acquisition_p25p1()`, after the anchor's try): with no anchor waiting (a waiting one
     scores its own position and its first window spends it), anywhere on the C4FM chain's 4800/4 hunt, a window within
     `DSD_P25P1_ACQUISITION_MAX_SIGN_ERRORS` (1 of 24) sign of either polarity's word is an acquisition candidate

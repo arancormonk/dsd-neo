@@ -5,7 +5,6 @@
 #include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/fec/block_codes.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25p1_const.h>
 #include <dsd-neo/protocol/p25/p25p1_hdu.h>
 #include <dsd-neo/protocol/p25/p25p1_ldu.h>
@@ -25,12 +24,8 @@ soft_abs_i16(int16_t v) {
 static void
 maybe_read_midframe_status_symbol(dsd_opts* opts, dsd_state* state, int* status_count) {
     if (*status_count == 35) {
-        // Record the mid-frame status symbol for advisory source classification.
-        {
-            dsd_dibit_soft_t status_soft;
-            int ss = getDibitSoft(opts, state, &status_soft);
-            p25_status_accum_add(state, ss);
-        }
+        dsd_dibit_soft_t status_soft;
+        (void)getDibitSoft(opts, state, &status_soft);
         *status_count = 1;
         return;
     }

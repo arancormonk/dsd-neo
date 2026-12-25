@@ -7,7 +7,6 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/protocol/p25/p25.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25p1_hdu.h>
 #include <dsd-neo/runtime/colors.h>
@@ -23,9 +22,6 @@
 void
 processTDU(dsd_opts* opts, dsd_state* state) {
     state->p25_p1_duid_tdu++;
-
-    // Start status-symbol collection unless the dispatcher already did so for this data unit.
-    p25_status_accum_ensure_started(state);
 
     //push current slot to 0, just in case swapping p2 to p1
     //or stale slot value from p2 and then decoding a pdu
@@ -56,8 +52,7 @@ processTDU(dsd_opts* opts, dsd_state* state) {
     // trailing status symbol
     {
         dsd_dibit_soft_t status_soft;
-        int ss = getDibitSoft(opts, state, &status_soft);
-        p25_status_accum_add(state, ss);
+        (void)getDibitSoft(opts, state, &status_soft);
     }
 
     //reset some strings -- since its a tdu, blank out any call strings, only want during actual call
@@ -70,9 +65,6 @@ processTDU(dsd_opts* opts, dsd_state* state) {
     state->payload_miP = 0;
     state->payload_algid = 0; // unknown → treated as encrypted by IMBE path
     state->payload_keyid = 0;
-
-    // Classify accumulated status symbols and set advisory AFC gate flag.
-    p25_status_accum_classify(state);
 
     // SM event: TDU (P1 terminator)
     p25_sm_emit_tdu(opts, state);

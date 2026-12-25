@@ -44,7 +44,6 @@ extern "C" {
 #include <dsd-neo/engine/protocol_dispatch.h>
 #include <dsd-neo/io/control.h>
 #include <dsd-neo/protocol/p25/p25.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25p1_check_nid.h>
 #include <dsd-neo/protocol/p25/p25p1_nid_verdict.h>
 #include <dsd-neo/runtime/exitflag.h>
@@ -59,11 +58,6 @@ static int g_failures;
 static int g_carried_symbols = -1;
 /* The pass position it handed with them. */
 static int g_carried_pass = -1;
-/* The advisory AFC gate every NID read is expected to find published (auto-PPM reads it on the radio thread), and
-   whether one found another. */
-static uint8_t g_gate_valid_seen;
-static uint8_t g_gate_allow_seen;
-static int g_gate_moved_in_read;
 /* The tolerant C4FM words the frame sync marked in the seam's history at their accept, and those it measured. */
 static int g_grid_marks;
 static int g_grid_measures;
@@ -610,8 +604,7 @@ test_acquisition_needs_a_strict_nid(void) {
 
 /* What a tolerant accept and the NID read behind it may write before the strict check speaks, as one value: the lock,
    the slicer levels, the frame label and slot 2 fields, the sync type the engine records, the frame span, the map, the
-   frame NAC, the identity and the carrier's NAC, the NID counters, and the status accumulator with the advisory AFC
-   gate it publishes. */
+   frame NAC, the identity and the carrier's NAC, and the NID counters. */
 namespace {
 
 struct provisional_view {
@@ -623,9 +616,6 @@ struct provisional_view {
     uint32_t c4fm_frame_symbolcnt;
     uint8_t c4fm_frame_valid, map_idx, frame_nac_valid, sync_levels, rx_family;
     uint16_t rx_access;
-    uint8_t ss_buf[P25_STATUS_ACCUM_MAX];
-    uint8_t ss_count, ss_active, ss_class, gate_allow, gate_valid;
-    unsigned int afc_allowed, afc_suppressed;
 };
 
 } // namespace
@@ -658,14 +648,6 @@ provisional_view_of(const dsd_state* state) {
     v.sync_levels = state->p25_p1_c4fm_sync_levels;
     v.rx_family = state->rx_id.family;
     v.rx_access = state->rx_id.access;
-    std::memcpy(v.ss_buf, state->p25_ss_buf, sizeof(v.ss_buf));
-    v.ss_count = state->p25_ss_count;
-    v.ss_active = state->p25_ss_frame_active;
-    v.ss_class = state->p25_ss_classification;
-    v.gate_allow = state->p25_afc_gate_allow;
-    v.gate_valid = state->p25_afc_gate_valid;
-    v.afc_allowed = state->p25_afc_allowed_count;
-    v.afc_suppressed = state->p25_afc_suppressed_count;
     return v;
 }
 
@@ -684,15 +666,10 @@ provisional_view_equal(const provisional_view* a, const provisional_view* b) {
            && a->dmr_stereo == b->dmr_stereo && std::memcmp(a->ftype, b->ftype, sizeof(a->ftype)) == 0
            && a->c4fm_frame_symbolcnt == b->c4fm_frame_symbolcnt && a->c4fm_frame_valid == b->c4fm_frame_valid
            && a->map_idx == b->map_idx && a->frame_nac_valid == b->frame_nac_valid && a->sync_levels == b->sync_levels
-           && a->rx_family == b->rx_family && a->rx_access == b->rx_access
-           && std::memcmp(a->ss_buf, b->ss_buf, sizeof(a->ss_buf)) == 0 && a->ss_count == b->ss_count
-           && a->ss_active == b->ss_active && a->ss_class == b->ss_class && a->gate_allow == b->gate_allow
-           && a->gate_valid == b->gate_valid && a->afc_allowed == b->afc_allowed
-           && a->afc_suppressed == b->afc_suppressed;
+           && a->rx_family == b->rx_family && a->rx_access == b->rx_access;
 }
 
-/* The decoder as a subscriber's data unit left it (opt-in AFC gate: valid, not allowing), with its own levels and
-   frame fields, set apart from what an accept writes. */
+/* The decoder as an earlier data unit left it, with its own levels and frame fields, set apart from what an accept writes. */
 static void
 mark_published_state(dsd_state* state) {
     state->max = 7.0f;
@@ -715,22 +692,10 @@ mark_published_state(dsd_state* state) {
     state->p25_cqpsk_dibit_map_idx = 2U;
     state->p25_frame_nac_valid = 1U;
     state->p25_p1_c4fm_sync_levels = 0U;
-    p25_status_accum_reset(state);
-    p25_status_accum_add(state, 0);
-    p25_status_accum_add(state, 2);
-    p25_status_accum_add(state, 0);
-    p25_status_accum_classify(state);
-    CHECK(state->p25_afc_gate_valid == 1U && state->p25_afc_gate_allow == 0U);
-    CHECK(state->p25_ss_classification == (uint8_t)P25_SS_CLASS_SUBSCRIBER);
-    g_gate_valid_seen = state->p25_afc_gate_valid;
-    g_gate_allow_seen = state->p25_afc_gate_allow;
-    g_gate_moved_in_read = 0;
 }
 
-/* Whatever chain and kind, a candidate whose NID fails leaves the decoder exactly as it found it, the advisory AFC gate
-   included: the gate the last data unit published stands through the NID read too (auto-PPM must not train on the
-   subscriber the gate excludes while the NID is provisional). A candidate whose NID passes withdraws the gate as an
-   exact data unit's start does, once it passed; behind an exact word the read finds it withdrawn, as before. */
+/* Whatever chain and kind, a candidate whose NID fails leaves the decoder exactly as it found it; one whose NID
+   passes decodes. */
 static void
 test_rejected_candidate_leaves_the_state_as_it_was(void) {
     for (int rf_mod = 0; rf_mod <= 1; rf_mod++) {
@@ -748,7 +713,6 @@ test_rejected_candidate_leaves_the_state_as_it_was(void) {
             CHECK(dispatch_held_candidate(opts, state, &noise, sync_kind, anchor_nac)
                   == DSD_FRAME_VERDICT_UNPRODUCTIVE);
             CHECK(g_frames == 0);
-            CHECK(g_gate_moved_in_read == 0);
             const provisional_view after = provisional_view_of(state);
             if (!provisional_view_equal(&before, &after)) {
                 DSD_FPRINTF(stderr, "  (rf_mod %d, kind %d: the state moved)\n", rf_mod, sync_kind);
@@ -759,8 +723,6 @@ test_rejected_candidate_leaves_the_state_as_it_was(void) {
             const nid_air clean = nid_with_errors(NAC, DUID_LDU1, 0);
             CHECK(dispatch_held_candidate(opts, state, &clean, sync_kind, anchor_nac)
                   == DSD_FRAME_VERDICT_PROFILE_PROVEN);
-            CHECK(g_gate_moved_in_read == 0);
-            CHECK(state->p25_afc_gate_valid == 0U && state->p25_afc_gate_allow == 0U);
             free(state);
             free(opts);
         }
@@ -879,9 +841,6 @@ extern "C" {
 int
 getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     (void)opts;
-    if (state->p25_afc_gate_valid != g_gate_valid_seen || state->p25_afc_gate_allow != g_gate_allow_seen) {
-        g_gate_moved_in_read = 1;
-    }
     if (g_dibit_reads == g_interrupt_at_nid_read) {
         state->input_interrupted = 1;
         state->input_interrupt_reason = DSD_INTERRUPT_YIELD;

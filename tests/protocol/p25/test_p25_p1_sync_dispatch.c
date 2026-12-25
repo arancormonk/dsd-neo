@@ -24,7 +24,6 @@
 #include <dsd-neo/engine/protocol_dispatch.h>
 #include <dsd-neo/io/control.h>
 #include <dsd-neo/protocol/p25/p25.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25p1_check_nid.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
@@ -52,7 +51,6 @@ static int g_open_mbe_calls;
 static int g_close_mbe_calls;
 static int g_close_mbe_r_calls;
 static int g_resume_calls;
-static int g_status_classify_calls;
 static int g_dibit_reads;
 static int g_nid_decode_calls;
 /* The NID read a Signal search's yield (or a stalled live read) interrupts: getSymbol() records the interruption there
@@ -102,7 +100,6 @@ reset_stub_state(void) {
     g_close_mbe_calls = 0;
     g_close_mbe_r_calls = 0;
     g_resume_calls = 0;
-    g_status_classify_calls = 0;
     g_p25_proofs = 0;
     g_p25_proof_generation = 0U;
     g_tsbk_tunes = 0;
@@ -273,45 +270,6 @@ mbe_initMbeParms(mbe_parms* cur_mp, mbe_parms* prev_mp, mbe_parms* prev_mp_enhan
     (void)cur_mp;
     (void)prev_mp;
     (void)prev_mp_enhanced;
-}
-
-void
-p25_status_accum_reset(dsd_state* state) {
-    (void)state;
-}
-
-void
-p25_status_accum_reset_provisional(dsd_state* state) {
-    (void)state;
-}
-
-void
-p25_status_accum_withdraw_gate(dsd_state* state) {
-    (void)state;
-}
-
-void
-p25_status_accum_save(const dsd_state* state, p25_status_accum_snapshot* out) {
-    (void)state;
-    (void)out;
-}
-
-void
-p25_status_accum_restore(dsd_state* state, const p25_status_accum_snapshot* saved) {
-    (void)state;
-    (void)saved;
-}
-
-void
-p25_status_accum_add(dsd_state* state, int dibit_value) {
-    (void)state;
-    (void)dibit_value;
-}
-
-void
-p25_status_accum_classify(dsd_state* state) {
-    (void)state;
-    ++g_status_classify_calls;
 }
 
 void
@@ -606,7 +564,6 @@ test_p25p1_nid_correction_and_failure_state(void) {
     assert(state.debug_header_critical_errors == 1U);
     assert(state.lastp25type == 0);
     assert(strcmp(state.fsubtype, "              ") == 0);
-    assert(g_status_classify_calls == 1);
     assert(state.rx_id.valid == 0U); /* a failed NID names no NAC */
 }
 

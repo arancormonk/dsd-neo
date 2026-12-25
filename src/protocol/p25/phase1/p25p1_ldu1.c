@@ -32,7 +32,6 @@
 #include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/protocol/p25/p25_lcw.h>
 #include <dsd-neo/protocol/p25/p25_lsd.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25p1_check_ldu.h>
 #include <dsd-neo/protocol/p25/p25p1_hdu.h>
@@ -232,14 +231,9 @@ p25p1_ldu1_collect_voice_and_data(dsd_opts* opts, dsd_state* state, ldu1_decode_
 }
 
 static void
-p25p1_ldu1_finalize_status(dsd_opts* opts, dsd_state* state) {
-    // Trailing status symbol: feed to accumulator for advisory source classification.
+p25p1_ldu1_consume_trailing_status(dsd_opts* opts, dsd_state* state) {
     dsd_dibit_soft_t status_soft;
-    int ss = getDibitSoft(opts, state, &status_soft);
-    p25_status_accum_add(state, ss);
-
-    // Classify accumulated status symbols and set advisory AFC gate flag.
-    p25_status_accum_classify(state);
+    (void)getDibitSoft(opts, state, &status_soft);
 }
 
 static int
@@ -473,9 +467,6 @@ processLDU1(dsd_opts* opts, dsd_state* state) {
     p25p1_ldu1_refresh_vc_hysteresis(opts, state);
     // Do not refresh last_vc_sync_time again until FEC passes below.
 
-    // Start status-symbol collection unless dispatcher already did so.
-    p25_status_accum_ensure_started(state);
-
     // Keep slot index sane when swapping protocol contexts.
     state->currentslot = 0;
 
@@ -493,7 +484,7 @@ processLDU1(dsd_opts* opts, dsd_state* state) {
         DSD_FPRINTF(stderr, "lsd1: %s lsd2: %s\n", ctx.lsd1, ctx.lsd2);
     }
 
-    p25p1_ldu1_finalize_status(opts, state);
+    p25p1_ldu1_consume_trailing_status(opts, state);
     if (dsd_state_frame_read_lost(state, carrier_seq)) {
         /* The carrier boundary moved the carrier count while the LDU was read (issue #575). The link control is read
            whole by the seventh voice frame but decodes only now, so it would publish the carrier left's call after the

@@ -28,7 +28,6 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
-#include "dsd-neo/protocol/p25/p25_status_symbol.h"
 #include "dsd-neo/protocol/p25/p25p1_soft.h"
 
 #define SOFTID 1
@@ -72,8 +71,6 @@ static int g_soft_dibit_value;
 static int g_get_dibit_soft_calls;
 static int g_read_dibit_soft_calls;
 static int g_read_dibit_soft_values[16];
-static int g_status_add_calls;
-static int g_status_classify_calls;
 static int g_audio_play_calls;
 static int g_active_calls;
 static int g_imbe_calls;
@@ -85,7 +82,6 @@ static int g_boundary_at_imbe = -1;
 /* The IMBE frame a Signal search's yield (or a stalled live read) cuts: getSymbol() records the interruption there and
    stands erasures in for the rest, so process_IMBE() drops that frame and every one after it; -1 for none. */
 static int g_interrupt_at_imbe = -1;
-static int g_last_status_dibit;
 static uint32_t g_last_policy_id;
 static uint8_t g_last_policy_source;
 static char g_last_policy_mode[8];
@@ -168,26 +164,6 @@ read_dibit_soft(dsd_opts* opts, dsd_state* state, char* output, int* status_coun
         soft_dibit->llr[1] = (int16_t)(-50 - call);
     }
     return dibit;
-}
-
-void
-p25_status_accum_add(dsd_state* state, int dibit_value) {
-    (void)state;
-    g_status_add_calls++;
-    g_last_status_dibit = dibit_value;
-}
-
-void
-p25_status_accum_classify(dsd_state* state) {
-    g_status_classify_calls++;
-    if (state != NULL) {
-        state->p25_ss_classification = P25_SS_CLASS_INFRASTRUCTURE;
-    }
-}
-
-void
-p25_status_accum_ensure_started(dsd_state* state) {
-    (void)state;
 }
 
 int
@@ -312,15 +288,12 @@ reset_hook_counters(void) {
     g_get_dibit_soft_calls = 0;
     g_read_dibit_soft_calls = 0;
     DSD_MEMSET(g_read_dibit_soft_values, 0, sizeof(g_read_dibit_soft_values));
-    g_status_add_calls = 0;
-    g_status_classify_calls = 0;
     g_audio_play_calls = 0;
     g_active_calls = 0;
     g_imbe_calls = 0;
     g_imbe_dispatched = 1;
     g_boundary_at_imbe = -1;
     g_interrupt_at_imbe = -1;
-    g_last_status_dibit = -1;
     g_last_policy_id = 0U;
     g_last_policy_source = 0U;
     g_last_policy_mode[0] = '\0';
@@ -615,7 +588,7 @@ test_ldu1_lcw_output_dispatch(void) {
 }
 
 static int
-test_ldu1_finalize_status_feeds_trailing_symbol(void) {
+test_ldu1_consumes_the_trailing_status_symbol(void) {
     static dsd_opts opts;
     static dsd_state state;
     int rc = 0;
@@ -625,13 +598,9 @@ test_ldu1_finalize_status_feeds_trailing_symbol(void) {
     reset_hook_counters();
     g_soft_dibit_value = 3;
 
-    p25p1_ldu1_finalize_status(&opts, &state);
+    p25p1_ldu1_consume_trailing_status(&opts, &state);
 
     rc |= expect_int("status getDibitSoft calls", g_get_dibit_soft_calls, 1);
-    rc |= expect_int("status add calls", g_status_add_calls, 1);
-    rc |= expect_int("status trailing dibit", g_last_status_dibit, 3);
-    rc |= expect_int("status classify calls", g_status_classify_calls, 1);
-    rc |= expect_int("status classification side effect", state.p25_ss_classification, P25_SS_CLASS_INFRASTRUCTURE);
     return rc;
 }
 
@@ -982,7 +951,7 @@ main(void) {
     rc |= test_ldu1_activity_is_independent_of_media_gate();
     rc |= test_ldu1_hold_hysteresis_refreshes_only_recent_activity();
     rc |= test_ldu1_lcw_output_dispatch();
-    rc |= test_ldu1_finalize_status_feeds_trailing_symbol();
+    rc |= test_ldu1_consumes_the_trailing_status_symbol();
     rc |= test_ldu1_collect_lsd_stores_soft_bits_and_counters();
     rc |= test_ldu1_lsd_correction_respects_encryption();
     rc |= test_ldu1_softid_alias_state();

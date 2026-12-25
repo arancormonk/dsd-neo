@@ -32,7 +32,6 @@
 #include <dsd-neo/protocol/p25/p25.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/protocol/p25/p25_lfsr.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25p1_check_hdu.h>
 #include <dsd-neo/protocol/p25/p25p1_hdu.h>
@@ -60,8 +59,7 @@ read_dibit_soft(dsd_opts* opts, dsd_state* state, char* output, int* status_coun
     if (*status_count == 35) {
 
         dsd_dibit_soft_t status_soft;
-        int status_dibit = getDibitSoft(opts, state, &status_soft);
-        p25_status_accum_add(state, status_dibit);
+        (void)getDibitSoft(opts, state, &status_soft);
         *status_count = 1;
     } else {
         (*status_count)++;
@@ -246,8 +244,7 @@ hdu_consume_trailing_dibits_and_status(dsd_opts* opts, dsd_state* state) {
     }
 
     dsd_dibit_soft_t status_soft;
-    int ss = getDibitSoft(opts, state, &status_soft);
-    p25_status_accum_add(state, ss);
+    (void)getDibitSoft(opts, state, &status_soft);
 }
 
 static int
@@ -383,9 +380,6 @@ void
 processHDU(dsd_opts* opts, dsd_state* state) {
     state->p25_p1_duid_hdu++;
 
-    // Start status-symbol collection unless the dispatcher already did so for this data unit.
-    p25_status_accum_ensure_started(state);
-
     // Defer last_vc_sync_time refresh until after FEC success to avoid
     // extending hangtime due to false HDU decodes during signal loss.
 
@@ -425,7 +419,6 @@ processHDU(dsd_opts* opts, dsd_state* state) {
            trailing symbols but publish only after them, so a header read whole before the move would label the carrier
            left's call after the boundary ended it: nothing of it is published, as on a sync loss. Nor is a header an
            input interruption cut, whose rest is erasures the reader stood in. */
-        p25_status_accum_classify(state);
         return;
     }
 
@@ -469,7 +462,4 @@ processHDU(dsd_opts* opts, dsd_state* state) {
         DSD_FPRINTF(stderr, " HDU FEC ERR \n");
         DSD_FPRINTF(stderr, "%s", KNRM);
     }
-
-    // Classify accumulated status symbols and set advisory AFC gate flag.
-    p25_status_accum_classify(state);
 }

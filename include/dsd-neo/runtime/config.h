@@ -270,10 +270,6 @@ typedef struct dsdneoRuntimeConfig {
     int p25p1_err_hold_pct_is_set;
     int p25p1_err_hold_s_is_set;
 
-    /* P25 status-symbol AFC gate. Off by default because status-derived direction is advisory. */
-    int p25_afc_status_gate_is_set;
-    int p25_afc_status_gate_enable;
-
     /* P25 soft-decision recovery knobs. */
     int p25_soft_erasure_threshold_is_set;
     int p25_soft_erasure_threshold;
