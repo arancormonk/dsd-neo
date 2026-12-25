@@ -1840,16 +1840,26 @@ deemph_gain_at_1khz(float alpha, int rate_hz) {
    de-emphasis while it runs (full_demod_handle_fsk_output()). */
 double
 dsd_demod_deemph_compensation(const struct demod_state* d) {
-    if (d && d->output_kind == DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR) {
-        return (d->voice_lane_enabled && d->voice_lane_deemph_a > 0.0f && d->complex_rate > 0)
-                   ? deemph_gain_at_1khz(d->voice_lane_deemph_a, d->complex_rate)
-                   : 1.0;
-    }
-    if (!d || d->output_kind != DSD_DEMOD_OUTPUT_AUDIO_MONITOR || d->cqpsk_enable || d->mode_demod == &raw_demod
-        || !d->deemph || !(d->deemph_a > 0.0f) || d->rate_out <= 0) {
+    if (!d) {
         return 1.0;
     }
-    return deemph_gain_at_1khz(d->deemph_a, d->rate_out);
+    float alpha = 0.0f;
+    int rate_hz = 0;
+    if (d->output_kind == DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR) {
+        if (!d->voice_lane_enabled) {
+            return 1.0;
+        }
+        alpha = d->voice_lane_deemph_a;
+        rate_hz = d->complex_rate;
+    } else {
+        if (d->output_kind != DSD_DEMOD_OUTPUT_AUDIO_MONITOR || d->cqpsk_enable || d->mode_demod == &raw_demod) {
+            return 1.0;
+        }
+        alpha = d->deemph ? d->deemph_a : 0.0f;
+        rate_hz = d->rate_out;
+    }
+    const double gain = (alpha > 0.0f && rate_hz > 0) ? deemph_gain_at_1khz(alpha, rate_hz) : 1.0;
+    return d->deemph_scale > 0.0 ? gain / d->deemph_scale : gain;
 }
 
 /**
@@ -2991,8 +3001,8 @@ full_demod_apply_iq_balance(struct demod_state* d) {
 
 /* The voice lane's de-emphasis coefficient for the rate the discriminator runs at and the time constant asked for,
    made again only when either moved. */
-static void
-voice_lane_track_coefficient(struct demod_state* d) {
+void
+dsd_demod_voice_lane_track_coefficient(struct demod_state* d) {
     if (d->voice_lane_coef_rate_hz == d->complex_rate && d->voice_lane_coef_tau_us == d->voice_lane_tau_us) {
         return;
     }
@@ -3012,7 +3022,8 @@ static void
 voice_lane_run(struct demod_state* d, const dsd_fsk_modem_state* modem) {
     const int rate_hz = d->complex_rate > 0 ? d->complex_rate : 48000;
     const float scale =
-        (float)(DSD_DEMOD_MONITOR_OUTPUT_SCALE * ((double)rate_hz / DSD_DEMOD_MONITOR_SCALE_REFERENCE_HZ));
+        (float)(DSD_DEMOD_MONITOR_OUTPUT_SCALE * ((double)rate_hz / DSD_DEMOD_MONITOR_SCALE_REFERENCE_HZ)
+                * (d->deemph_scale > 0.0 ? d->deemph_scale : 1.0));
     const float alpha = d->voice_lane_deemph_a < 1.0f ? d->voice_lane_deemph_a : 1.0f;
     const int deemph = alpha > 0.0f;
     const float* iq = d->lowpassed;
@@ -3055,7 +3066,7 @@ full_demod_handle_fsk_output(struct demod_state* d) {
     d->voice_lane_active = d->voice_lane_enabled ? 1 : 0;
     if (d->voice_lane_active) {
         /* On a squelched block too: the compensation the block publishes is the coefficient's at this rate. */
-        voice_lane_track_coefficient(d);
+        dsd_demod_voice_lane_track_coefficient(d);
     }
     int in_pairs = d->lp_len >> 1;
     if (d->channel_squelched) {
@@ -3287,6 +3298,16 @@ full_demod_apply_post_audio_decimation(struct demod_state* d) {
     post_decim_run_fallback(d, decim);
 }
 
+/* demod_state::deemph_scale over the block, behind the filters and the DC blocker, which so run as an open leaves them. */
+static void
+full_demod_apply_deemph_scale(struct demod_state* d) {
+    const float scale = (float)d->deemph_scale;
+    float* res = assume_aligned_ptr(d->result, DSD_NEO_ALIGN);
+    for (int i = 0; i < d->result_len; i++) {
+        res[i] *= scale;
+    }
+}
+
 static void
 full_demod_apply_audio_post_filters(struct demod_state* d) {
     if (!d->cqpsk_enable) {
@@ -3296,6 +3317,9 @@ full_demod_apply_audio_post_filters(struct demod_state* d) {
         audio_lpf_filter(d);
         if (d->dc_block) {
             dc_block_filter(d);
+        }
+        if (d->deemph_scale > 0.0) {
+            full_demod_apply_deemph_scale(d);
         }
         if (d->rate_out2 > 0) {
             low_pass_real(d);

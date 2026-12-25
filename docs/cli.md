@@ -4677,12 +4677,15 @@ Tuner autogain (experimental)
 
 Audio/DSP helpers
 
-`DSD_NEO_DEEMPH` and `DSD_NEO_AUDIO_LPF` are monitor/non-symbol audio helpers for the RTL path and non-RTL sample-window
-paths; they are not part of RTL-family digital FSK symbol decode.
+`DSD_NEO_DEEMPH` and `DSD_NEO_AUDIO_LPF` shape monitor audio on a radio input (an I/Q replay or stream included):
+neither acts on PCM input, and digital decoding runs neither (EDACS analog voice runs the de-emphasis, and a digital row
+of an analog scan both as last loaded, unless it runs CQPSK). The terminal's Deemphasis and Audio low-pass rows set them
+for the session, and the channel being received follows at once.
 
 - `DSD_NEO_DEEMPH=off|50|75|nfm` — deemphasis curve; the analog gain makes up its loss at 1 kHz, so `-n` levels stay
   the same with any curve
-- `DSD_NEO_AUDIO_LPF=<Hz>|off` — audio low‑pass filter cutoff (or disable)
+- `DSD_NEO_AUDIO_LPF=<Hz>|off` — audio low‑pass filter cutoff on FM and AM audio, 100 Hz or more (1 to 99 runs at
+  100); `off` or `0` disables it
 - `DSD_NEO_CHANNEL_LPF=0|1` — channel LPF enable/disable (auto-enabled at RTL DSP rates >=20 kHz; mode passbands protect nominal channel edges). An explicit analog width (`--nfm-bandwidth-hz`, `--am-bandwidth-hz`) and AM (`-fM`, its default width included) always run the filter, and `0` with either is an error
 - `DSD_NEO_WINDOW_FREEZE=1` — freeze symbol‑center window timing for debugging
 - `DSD_NEO_CQPSK=1` — enable CQPSK demodulation (`0` forces the FSK discriminator) for digital modes; the analog monitor always demodulates FM (`-fA`) or AM (`-fM`). A `--trunk-scan` target that names its own `modulation` (`auto`, `c4fm`, `cqpsk`) keeps it, and a DMR or NXDN target keeps the FSK discriminator, whatever this says, after an analog target as after a digital one

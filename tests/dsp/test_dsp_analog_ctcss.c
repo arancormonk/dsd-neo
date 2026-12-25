@@ -2091,6 +2091,31 @@ test_carrier_hangover(void) {
     assert(after.generation != before.generation);
 }
 
+/* What the carrier reads over a block at @p mean_square, by the level its filter gives, that the stream scaled by @p
+   scale since its de-emphasis changed. */
+static int
+carrier_at(double mean_square, double scale) {
+    static float block[960];
+    for (int i = 0; i < 960; i++) {
+        block[i] = (float)(sqrt(mean_square) * scale * ((i & 1) != 0 ? -1.0 : 1.0));
+    }
+    dsd_analog_rx_core_init(&g_core);
+    g_core.level_scale = scale;
+    assert(dsd_analog_rx_core_process(&g_core, block, 960, 48000, 1) >= 0);
+    return observe(&g_core).carrier;
+}
+
+/* Issue #1183: a de-emphasis changed on the running stream scales the monitor up or down; the silence floor goes with
+   it, so an empty channel is no carrier and a quiet one stays one. */
+static void
+test_carrier_floor_follows_the_deemph_scale(void) {
+    static const double k_scales[] = {1.0, 4.3562, 0.2078};
+    for (size_t i = 0; i < sizeof(k_scales) / sizeof(k_scales[0]); i++) {
+        assert(carrier_at(0.5 * DSD_ANALOG_RX_FLOOR_MEAN_SQUARE, k_scales[i]) == 0);
+        assert(carrier_at(2.0 * DSD_ANALOG_RX_FLOOR_MEAN_SQUARE, k_scales[i]) == 1);
+    }
+}
+
 /* The lock a publication shows, as one number: 0 for none, a CTCSS tone's tenths, or -1 for a DCS lock. */
 static int
 published_lock(const dsd_analog_rx_publication* pub) {
@@ -2238,6 +2263,7 @@ main(void) {
     test_silent_window_is_defined_and_rejected();
     test_unusable_rate();
     test_carrier_hangover();
+    test_carrier_floor_follows_the_deemph_scale();
     test_lock_epoch_counts_each_lock();
     test_block_size_does_not_move_the_verdict();
     test_scale_invariance();

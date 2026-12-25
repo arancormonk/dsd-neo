@@ -2013,11 +2013,24 @@ typedef struct rtl_stream_test_output_scale_result {
 int rtl_stream_test_monitor_output_scale(const dsd_opts* opts, int rate_hz, int forced_rate_out_hz,
                                          rtl_stream_test_output_scale_result* out);
 
+/* What else a stretch does: its carrier is unmodulated and 3.6 kHz off the centre; it starts at a gap in the input, whose
+ * reset leaves the output alone; or it is a typed digital scan row's (4800 sym/s, 4 levels), its profile queued with the
+ * stretch's settings, the monitor coming back after it. */
+#define RTL_STREAM_TEST_TONE_OFF_CENTRE 0x1
+#define RTL_STREAM_TEST_TONE_INPUT_GAP  0x2
+#define RTL_STREAM_TEST_TONE_DIGITAL    0x4
+/* The decoder asks for the FSK voice lane from this stretch on, which the monitor cannot run. */
+#define RTL_STREAM_TEST_TONE_LANE       0x8
+
 /* A stretch of rtl_stream_test_monitor_tone(): the analog kind the monitor runs (dsd_analog_demod) and how many
  * 10 ms blocks of the reference signal it demodulates. */
 typedef struct rtl_stream_test_tone_segment {
     int kind;
     int blocks;
+    const char* deemph; /* DSD_NEO_DEEMPH for the session from this stretch on, as the menu sets it; NULL leaves it */
+    const char* lpf;    /* ... and DSD_NEO_AUDIO_LPF */
+    int unread;         /* its last blocks stay in the output ring until the next stretch's first read */
+    int flags;          /* RTL_STREAM_TEST_TONE_* */
 } rtl_stream_test_tone_segment;
 
 /* What one block put in the output ring, as the decoder reads it back. */
@@ -2025,7 +2038,9 @@ typedef struct rtl_stream_test_tone_block {
     int segment;          /* index of its segment */
     const float* samples; /* the monitor audio (valid during the sink call only) */
     int count;
-    int rate_hz; /* the output rate */
+    int rate_hz;       /* the output rate */
+    int deemph_tau_us; /* the de-emphasis the monitor ran, 0 for none, and its coefficient */
+    float deemph_a;
 } rtl_stream_test_tone_block;
 
 typedef struct rtl_stream_test_tone_result {
@@ -2040,8 +2055,9 @@ typedef struct rtl_stream_test_tone_result {
  * @p replay_post > 0 as an I/Q replay of a capture at @p rate_hz x @p replay_post that decimates by @p replay_post
  * after the demodulator), then run @p segments: the reference signal (1 kHz at 3 kHz deviation under FM, at 50% under
  * AM) as I/Q at the input rate through full_demod() and demod_write_output_block() into the output ring, each block
- * read back and handed to @p sink(block, @p ctx). A segment of another kind than the last lands first as a live FM <->
- * AM request does. The de-emphasis is the runtime config's (DSD_NEO_DEEMPH). The stream's state comes back afterwards.
+ * read back and handed to @p sink(block, @p ctx). The demod follows the audio settings before each block, as its thread
+ * does. A segment of another kind than the last lands first as a live FM <-> AM request does. The de-emphasis is the
+ * runtime config's (DSD_NEO_DEEMPH). The stream's state comes back afterwards.
  * Returns 0, or negative when the open failed or a stream or device is open. */
 int rtl_stream_test_monitor_tone(const dsd_opts* opts, int rate_hz, int forced_rate_out_hz, uint32_t replay_post,
                                  const rtl_stream_test_tone_segment* segments, int count,

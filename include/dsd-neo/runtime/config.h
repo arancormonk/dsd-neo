@@ -72,7 +72,7 @@ extern "C" {
  *     Post-demod deemphasis time constant. Applies only when the active demod preset enables deemphasis.
  *     Values: "75" (75µs, default), "50" (50µs), "nfm" (~750µs), "off" (disable).
  * - DSD_NEO_AUDIO_LPF
- *     Optional one-pole low-pass filter after demod. Approximate cutoff in Hz.
+ *     Optional one-pole low-pass filter after demod. Approximate cutoff in Hz, 100 or more (a lower one reads as 100).
  *     Values: "off" or "0" to disable; integer (e.g., 3000, 5000) to enable. Default: off.
  *
  * Complex DC offset removal (baseband)

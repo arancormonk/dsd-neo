@@ -2236,6 +2236,15 @@ test_dsp_misc_env(void) {
      * The expected result for these cases is either a disabled override or the
      * documented default value in the runtime config.
      */
+    /* Under the lowest cutoff the filter runs: the one it runs. */
+    setenv("DSD_NEO_AUDIO_LPF", "50", 1);
+    dsd_neo_config_init();
+    cfg = dsd_neo_get_config();
+    rc = expect_int_eq(cfg->audio_lpf_cutoff_hz, 100, 1654, "audio_lpf_cutoff_hz (50)");
+    if (rc != 0) {
+        return rc;
+    }
+
     setenv("DSD_NEO_RESAMP", "off", 1);
     setenv("DSD_NEO_AUDIO_LPF", "off", 1);
     dsd_neo_config_init();

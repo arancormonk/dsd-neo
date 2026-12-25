@@ -46,6 +46,7 @@
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/io/rtl_device.h>
 #include <dsd-neo/io/rtl_stream_c.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/mem.h>
@@ -254,13 +255,24 @@ struct Run {
     int lane_after_stop = -1;
 };
 
-/* Whether the lane is asked for while the demod makes batch @p k: never, always, or on, off and on again. */
-enum LanePlan { kLaneNever, kLaneAlways, kLaneToggled };
+/* Whether the lane is asked for while the demod makes batch @p k: never, always, on, off and on again, or always with
+   the de-emphasis changed on the way (kDeemphs). */
+enum LanePlan { kLaneNever, kLaneAlways, kLaneToggled, kLaneDeemphs };
+
+/* DSD_NEO_DEEMPH from sample @c at of a run on, as the menu sets it during a call. */
+struct DeemphAt {
+    size_t at;
+    const char* value;
+    int tau_us;
+};
+
+const DeemphAt kDeemphs[] = {{0U, "75", 75}, {12000U, "nfm", 750}, {24000U, "off", 0}, {36000U, "50", 50}};
 
 int
 lane_wanted(LanePlan plan, size_t k) {
     switch (plan) {
-        case kLaneAlways: return 1;
+        case kLaneAlways:
+        case kLaneDeemphs: return 1;
         case kLaneToggled: return (k >= 2U && k < 9U) || k >= 13U;
         case kLaneNever:
         default: return 0;
@@ -360,9 +372,16 @@ replay_stream(const char* meta, const StreamCfg& cfg, LanePlan plan, Run* out) {
         static float voice[65536];
         static uint8_t flags[65536];
         const uint64_t start_ns = dsd_time_monotonic_ns();
+        size_t deemphs = 0U;
         for (size_t k = cfg.first_read; cfg.stop_after == 0U || k < cfg.first_read + cfg.stop_after; k++) {
             const int lane = lane_wanted(plan, k);
             rtl_stream_set_voice_lane(lane);
+            if (plan == kLaneDeemphs && deemphs < sizeof kDeemphs / sizeof kDeemphs[0]
+                && out->norm.size() >= kDeemphs[deemphs].at) {
+                /* As the menu does: the process environment is never written under a running stream. */
+                (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_DEEMPH", kDeemphs[deemphs++].value);
+                dsd_neo_config_init();
+            }
             int got = 0;
             if (rtl_stream_read_lanes(ctx, norm, voice, flags, sizeof(norm) / sizeof(norm[0]), &got, 0) != 0) {
                 break;
@@ -644,9 +663,9 @@ check_alignment(const Spec& spec) {
     }
 }
 
-/* The lane's de-emphasis gain at 1 kHz for the default 75 us at @p rate_hz, as the demod computes it. */
+/* The lane's de-emphasis gain at 1 kHz for @p tau_us at @p rate_hz, as the demod computes it. */
 double
-default_lane_gain(int rate_hz) {
+lane_gain(int rate_hz, int tau_us) {
     /* demod_state carries 64-byte-aligned members, so it needs the aligned allocator. */
     demod_state* d = static_cast<demod_state*>(dsd_neo_aligned_malloc(sizeof(demod_state)));
     if (!d) {
@@ -656,10 +675,102 @@ default_lane_gain(int rate_hz) {
     d->output_kind = DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR;
     d->complex_rate = rate_hz;
     d->voice_lane_enabled = 1;
-    d->voice_lane_deemph_a = dsd_demod_deemph_alpha(rate_hz, 75);
+    d->voice_lane_deemph_a = dsd_demod_deemph_alpha(rate_hz, tau_us);
     const double g = dsd_demod_deemph_compensation(d);
     dsd_neo_aligned_free(d);
     return g;
+}
+
+/* ... for the default 75 us. */
+double
+default_lane_gain(int rate_hz) {
+    return lane_gain(rate_hz, 75);
+}
+
+/* RMS of what is high in the band in @p n samples at 48 kHz from @p at: the 1 kHz tone cancelled against itself one cycle
+   before, then the second difference. */
+double
+hiss_rms(const std::vector<float>& y, size_t at, size_t n) {
+    const size_t cycle = 48U;
+    double sum_sq = 0.0;
+    size_t count = 0U;
+    for (size_t k = at + cycle + 2U; k < at + n; k++) {
+        const double e0 = (double)y[k] - (double)y[k - cycle];
+        const double e1 = (double)y[k - 1U] - (double)y[k - 1U - cycle];
+        const double e2 = (double)y[k - 2U] - (double)y[k - 2U - cycle];
+        const double d = e0 - (2.0 * e1) + e2;
+        sum_sq += d * d;
+        count++;
+    }
+    return count > 0U ? std::sqrt(sum_sq / (double)count) : 0.0;
+}
+
+/* DSD_NEO_DEEMPH changed during a call (issue #1183): the lane runs each value from the next block on, told by the
+   noise above the tone, with the gain and the reference's level as they were, and the FSK
+   samples stay as they are without the lane. */
+void
+check_deemph_changes(void) {
+    static const Segment kSteady[] = {{1.2, 3000.0, 0U, kTone}};
+    char meta[DSD_TEST_PATH_MAX];
+    if (write_capture("dsdneo_voice_lane", 48000U, next_center_hz(), kSteady, 1U, meta, sizeof meta) != 0) {
+        expect("de-emphasis changes: the capture is written", false);
+        return;
+    }
+    Run never;
+    Run run;
+    expect("de-emphasis changes: replay without the lane",
+           replay_meta(meta, "provoice", DSD_DIGITAL_RESAMPLE_OFF, 0, kLaneNever, &never) == 0);
+    expect("de-emphasis changes: replay with them",
+           replay_meta(meta, "provoice", DSD_DIGITAL_RESAMPLE_OFF, 0, kLaneDeemphs, &run) == 0);
+    expect("de-emphasis changes: a stopped stream leaves no scale",
+           std::fabs(rtl_stream_monitor_deemph_scale() - 1.0) < 1e-6);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    expect("de-emphasis changes: the FSK samples and flags are the same",
+           !never.norm.empty() && same_bits(never.norm, run.norm) && never.flags == run.flags);
+    /* The next stream, asked for a lane from its first block on, starts it from silence, not on the last one's. */
+    Run next;
+    rtl_stream_set_voice_lane(1);
+    const StreamCfg cfg = {"provoice", DSD_DIGITAL_RESAMPLE_OFF, 0, 0, nullptr, 0U, 0U};
+    expect("de-emphasis changes: the next stream runs", replay_stream(meta, cfg, kLaneAlways, &next) == 0);
+    rtl_stream_set_voice_lane(0);
+    expect("de-emphasis changes: ... its lane from silence",
+           next.voice.size() >= 5760U && std::fabs(next.voice[0]) < 1e-9f
+               && std::fabs(next.batches[0].gain - default_lane_gain(48000)) < 1e-4
+               && tone_peak(next.voice, 4800U, 960U, 48000U) > 0.5 * kReferencePeak);
+    int gains_ok = 1;
+    int levels_ok = 1;
+    int judged = 0;
+    const double first_gain = lane_gain(48000, kDeemphs[0].tau_us);
+    double hiss[sizeof kDeemphs / sizeof kDeemphs[0]] = {}; /* mean over each value's batches */
+    int batches[sizeof kDeemphs / sizeof kDeemphs[0]] = {};
+    size_t set = 0U;
+    size_t since = 0U;
+    for (const Batch& b : run.batches) {
+        if (set + 1U < sizeof kDeemphs / sizeof kDeemphs[0] && b.at >= kDeemphs[set + 1U].at) {
+            set++;
+            since = b.at;
+        }
+        gains_ok &= std::fabs(b.gain - first_gain) < 1e-4 ? 1 : 0;
+        /* Past the time a filter or the modem's centring takes to settle. */
+        if (b.at >= since + 4800U && b.n >= 192U) {
+            const double level = tone_peak(run.voice, b.at, b.n, 48000U) * b.gain;
+            levels_ok &= std::fabs(level - kReferencePeak) < 0.03 * kReferencePeak ? 1 : 0;
+            batches[set]++;
+            hiss[set] += (hiss_rms(run.voice, b.at, b.n) - hiss[set]) / (double)batches[set];
+            judged++;
+        }
+    }
+    expect("de-emphasis changes: each value was reached", set + 1U == sizeof kDeemphs / sizeof kDeemphs[0]);
+    expect("de-emphasis changes: the gain stays the first value's", gains_ok != 0);
+    /* 75 us, 750 us, none, 50 us: the longer the time constant, the less of what is above the tone is left. */
+    const int filters_ok = hiss[1] < 0.8 * hiss[0] && hiss[0] < 0.9 * hiss[3] && hiss[3] < 0.8 * hiss[2] ? 1 : 0;
+    expect("de-emphasis changes: the lane ran each value", filters_ok != 0);
+    if (!filters_ok) {
+        DSD_FPRINTF(stderr, "  above the tone: 75 us %.5f (%d), nfm %.5f (%d), off %.5f (%d), 50 us %.5f (%d)\n",
+                    hiss[0], batches[0], hiss[1], batches[1], hiss[2], batches[2], hiss[3], batches[3]);
+    }
+    expect("de-emphasis changes: the reference keeps its level", judged > 4 && levels_ok != 0);
 }
 
 /* The closest a replay comes to a rate change in one stream: a replay holds one rate chain per stream (a RETUNE at
@@ -762,6 +873,7 @@ main(int argc, char** argv) {
         check_alignment(spec);
     }
     check_resumed();
+    check_deemph_changes();
     for (const std::string& dir : g_dirs) {
         static const char* const kFiles[] = {"capture.iq", "capture.iq.json", nullptr};
         (void)dsd_test_remove_temp_dir(dir.c_str(), kFiles);

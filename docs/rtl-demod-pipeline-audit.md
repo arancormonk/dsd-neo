@@ -403,7 +403,8 @@ filter's taps.
 - De-emphasis and audio-LPF coefficients are recomputed from stored settings
   (`deemph_tau_us`, `audio_lpf_cutoff_hz`) every time the rate chain is
   finalized, so they follow the rate the device actually delivers. At unforced
-  rates this is bit-identical.
+  rates this is bit-identical. A change of either setting while the stream runs
+  is taken before a block.
 - A retune on any `AUDIO_MONITOR` stream resets the de-emphasis, DC, audio-LPF
   and squelch-envelope state, the channel, half-band and resampler histories
   and a replay's post-demod decimator to their fresh-open values.

@@ -437,6 +437,9 @@ typedef struct {
     dsd_analog_subaudible_fe fe;
     dsd_analog_ctcss ctcss;
     dsd_analog_dcs dcs;
+    /** What the blocks handed in were multiplied by (issue #1183), which the carrier's silence floor stands against;
+        0 or less for nothing. Set by the tap's glue before each read. */
+    double level_scale;
     int carrier_open; /**< 1 from the first open block until the hangover expires */
     /** 1 when the last block the core was handed read the carrier itself, not only its hangover (issue #668). */
     int carrier_now;

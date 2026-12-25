@@ -1327,7 +1327,15 @@ typedef struct {
     unsigned int rate_hz;
     float value;
     int settle;
+    double deemph_scale; /* what a de-emphasis changed on the running stream left on the audio; 0 for no hook's word */
 } raw_wav_level_case;
+
+static double g_deemph_scale = 0.0;
+
+static double
+fake_deemph_scale(void) {
+    return g_deemph_scale;
+}
 
 /* Runs @p c: RAW_WAV_LEVEL_BLOCKS blocks of @p c->value samples, the -6 WAV recording them, then reads it back. */
 static void
@@ -1343,6 +1351,7 @@ run_raw_wav_level(dsd_opts* opts, dsd_state* state, void* rtl_context, const raw
     g_monitor_published = monitor;
     g_constant_samples = 1;
     g_constant_value = c->value;
+    g_deemph_scale = c->deemph_scale;
     /* The monitor output is read one sample at a time; the discriminator output fills the symbol cache four at a
        time. */
     g_batch_samples = monitor ? 1 : 4;
@@ -1384,6 +1393,7 @@ run_raw_wav_level(dsd_opts* opts, dsd_state* state, void* rtl_context, const raw
     }
     expect_int(c->label, "frames off the level", bad, 0);
     g_constant_samples = 0;
+    g_deemph_scale = 0.0;
 }
 
 /*
@@ -1400,12 +1410,16 @@ run_raw_wav_level(dsd_opts* opts, dsd_state* state, void* rtl_context, const raw
 static void
 test_rtl_raw_wav_level(dsd_opts* opts, dsd_state* state, void* rtl_context) {
     static const raw_wav_level_case cases[] = {
-        {"rtl-643 monitor at 48 kHz", 4116L, 41L, 0L, RTL_STREAM_OUTPUT_AUDIO_MONITOR, 48000U, 0.125f, 0},
-        {"rtl-643 monitor at 24 kHz", 4116L, 41L, 5145L, RTL_STREAM_OUTPUT_AUDIO_MONITOR, 24000U, 0.125f, 30},
+        {"rtl-643 monitor at 48 kHz", 4116L, 41L, 0L, RTL_STREAM_OUTPUT_AUDIO_MONITOR, 48000U, 0.125f, 0, 0.0},
+        {"rtl-643 monitor at 24 kHz", 4116L, 41L, 5145L, RTL_STREAM_OUTPUT_AUDIO_MONITOR, 24000U, 0.125f, 30, 0.0},
         {"rtl-643 FSK discriminator at 48 kHz", 12000L, 0L, 0L, RTL_STREAM_OUTPUT_FSK_DISCRIMINATOR, 48000U, 12000.25f,
-         0},
+         0, 4.0},
         {"rtl-643 FSK discriminator at 24 kHz", 12000L, 120L, 15000L, RTL_STREAM_OUTPUT_FSK_DISCRIMINATOR, 24000U,
-         12000.25f, 30},
+         12000.25f, 30, 4.0},
+        /* A de-emphasis changed on the air scales the monitor four times up: the WAV keeps the filter's own level. */
+        {"rtl-1183 monitor scaled at 48 kHz", 4116L, 41L, 0L, RTL_STREAM_OUTPUT_AUDIO_MONITOR, 48000U, 0.5f, 0, 4.0},
+        {"rtl-1183 monitor scaled at 24 kHz", 4116L, 41L, 5145L, RTL_STREAM_OUTPUT_AUDIO_MONITOR, 24000U, 0.5f, 30,
+         4.0},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         run_raw_wav_level(opts, state, rtl_context, &cases[i]);
@@ -1434,6 +1448,7 @@ install_metrics_hooks(int with_bias) {
         .analog_family_active = fake_analog_family_active,
         .replay_batch = fake_replay_batch,
         .cqpsk_timing_bias = with_bias ? fake_cqpsk_timing_bias : NULL,
+        .monitor_deemph_scale = fake_deemph_scale,
     };
     dsd_rtl_stream_metrics_hooks_set(&hooks);
 }
@@ -1524,6 +1539,7 @@ main(void) {
         .analog_profile = fake_analog_profile,
         .analog_family_active = fake_analog_family_active,
         .replay_batch = fake_replay_batch,
+        .monitor_deemph_scale = fake_deemph_scale,
     };
     dsd_rtl_stream_metrics_hooks_set(&metrics_hooks);
 

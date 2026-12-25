@@ -22,6 +22,7 @@
 
 #include <assert.h>
 #include <atomic>
+#include <cmath>
 #include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
@@ -30,6 +31,7 @@
 #include <dsd-neo/io/iq_types.h>
 #include <dsd-neo/io/rtl_device.h>
 #include <dsd-neo/io/rtl_stream_c.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/platform/threading.h>
@@ -43,7 +45,6 @@
 #include <dsd-neo/runtime/input_ring.h>
 #include <dsd-neo/runtime/rtl_stream_io_hooks.h>
 #include <errno.h>
-#include <math.h>
 #include <memory>
 #include <mutex>
 #include <stdint.h>
@@ -56,6 +57,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/io/rtl_stream_fwd.h"
 #include "dsd-neo/platform/platform.h"
+#include "dsd-neo/runtime/analog_channel.h"
 #include "fake_getaddrinfo.h"
 #include "rtl_stream_shared.hpp"
 #include "rtl_stream_test_support.h"
@@ -3199,6 +3201,57 @@ test_stop_waits_for_demod_block_before_retune(void) {
     assert(g_idle_wait_end.load() == RTL_STREAM_TEST_DEMOD_IDLE_WAIT_END_IDLE);
 }
 
+/* stop_leaves_no_deemph_scale (issue #1183): a block that was under way as a stop began publishes its de-emphasis gain
+ * and scale after the session's reset; the stop clears them again once the demod thread has joined. */
+void
+test_stop_leaves_no_deemph_scale(void) {
+    server_reset(default_script());
+    g_hold_demod_block.store(0);
+    g_demod_block_held.store(0);
+    g_release_demod_block.store(0);
+    rtl_stream_test_set_replay_stage_hook(hold_demod_block, nullptr);
+    stream_rig r;
+    stream_opts(r, 0);
+    r.opts->frame_dmr = 0;
+    r.opts->analog_only = 1;
+    r.opts->monitor_input_audio = 1;
+    r.opts->analog_demod = DSD_ANALOG_DEMOD_FM;
+    dsd_input_failure_clear();
+    dsd_exitflag_store(0);
+    assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_DEEMPH", "75") == 0);
+    dsd_neo_config_init();
+    assert(rtl_stream_create(r.opts.get(), &r.ctx) == 0 && r.ctx != nullptr);
+    assert(rtl_stream_start(r.ctx) == 0);
+    /* A block of the 75 us it opened on, then the change. */
+    assert(wait_until([] { return rtl_stream_monitor_deemph_gain() > 1.01; }, kWaitMs));
+    assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_DEEMPH", "nfm") == 0);
+    dsd_neo_config_init();
+    assert(wait_until([] { return rtl_stream_monitor_deemph_scale() > 2.0; }, kWaitMs));
+    g_hold_demod_block.store(1);
+    assert(wait_until([] { return g_demod_block_held.load() != 0; }, kWaitMs));
+    const uint32_t session = rtl_stream_session_generation();
+    g_stop_ctx = r.ctx;
+    g_stop_done.store(0);
+    start_thread(&g_stream_stopper, stream_stopper, nullptr);
+    /* The session's own reset is through, both values of it, before the block goes on. */
+    assert(wait_until(
+        [&] {
+            return rtl_stream_session_generation() != session && rtl_stream_monitor_deemph_gain() < 1.0 + 1e-6
+                   && rtl_stream_monitor_deemph_scale() < 1.0 + 1e-6;
+        },
+        kWaitMs));
+    g_release_demod_block.store(1);
+    assert(wait_until([] { return g_stop_done.load() != 0; }, kWaitMs));
+    dsd_thread_join(g_stream_stopper);
+    assert(std::fabs(rtl_stream_monitor_deemph_scale() - 1.0) < 1e-6);
+    assert(std::fabs(rtl_stream_monitor_deemph_gain() - 1.0) < 1e-6);
+    (void)rtl_stream_destroy(r.ctx);
+    r.ctx = nullptr;
+    rtl_stream_test_set_replay_stage_hook(nullptr, nullptr);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+}
+
 /* full_output_write_gives_up_on_stop: a stop wakes the demod's output write, and with no decoder left to read a full
  * ring the write gives up instead of waiting for room, so the stop's join of the demod thread returns. */
 void
@@ -3600,6 +3653,7 @@ const named_test kTests[] = {
     {"restart_without_capture_keeps_the_file", test_restart_without_capture_keeps_the_file},
     {"stop_with_handoff_queued_and_claimed", test_stop_with_handoff_queued_and_claimed},
     {"stop_waits_for_demod_block_before_retune", test_stop_waits_for_demod_block_before_retune},
+    {"stop_leaves_no_deemph_scale", test_stop_leaves_no_deemph_scale},
     {"full_output_write_gives_up_on_stop", test_full_output_write_gives_up_on_stop},
     {"controller_create_failure_fails_start", test_controller_create_failure_fails_start},
     {"quit_during_outage_exits", test_quit_during_outage_exits},

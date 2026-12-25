@@ -1308,7 +1308,8 @@ config_init_audio_lpf(dsdneoRuntimeConfig& c) {
         } else {
             int cutoff = 0;
             if (env_parse_int_strict(alpf, &cutoff) && cutoff > 0) {
-                c.audio_lpf_cutoff_hz = cutoff;
+                /* The lowest cutoff the filter runs, so the menu row shows what it does. */
+                c.audio_lpf_cutoff_hz = std::max(cutoff, 100);
             }
         }
     }

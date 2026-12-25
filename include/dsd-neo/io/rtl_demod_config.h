@@ -170,12 +170,21 @@ int rtl_demod_refresh_analog_channel_for_rate(struct demod_state* demod, char* e
 int rtl_demod_finalize_analog_channel(struct demod_state* demod, const dsd_opts* opts, char* err, size_t err_size);
 
 /**
- * Load de-emphasis (when @p demod->deemph is set) and the audio LPF from the runtime config, then compute their
- * coefficients for the current rate_out. DSD_NEO_DEEMPH=off clears deemph.
+ * Load de-emphasis (when @p demod->deemph_wanted is set) and the audio LPF from the runtime config, then compute their
+ * coefficients for the current rate_out. DSD_NEO_DEEMPH=off clears deemph and leaves deemph_wanted.
  *
  * @return 1 when the audio LPF is enabled.
  */
 int rtl_demod_apply_audio_filters_from_config(struct demod_state* demod);
+
+/**
+ * Take the runtime config's audio filters on a running stream, before a block (issue #1183); nothing changed changes
+ * nothing. A filter that stays on keeps its state, one switched on starts from the level the audio stands at. A changed
+ * de-emphasis keeps the gain dsd_demod_deemph_compensation() gives and scales the audio instead
+ * (demod_state::deemph_scale), but on the M17 encoder's monitor, which is read without that gain. A digital scan row on the analog family's monitor output runs the filters last loaded
+ * (rtl_demod_apply_audio_filters_from_config()), and CQPSK leaves them as they are.
+ */
+void rtl_demod_follow_audio_config(struct demod_state* demod);
 
 /** Recompute the de-emphasis and audio-LPF coefficients for @p demod->rate_out. */
 void rtl_demod_refresh_audio_coefficients(struct demod_state* demod);

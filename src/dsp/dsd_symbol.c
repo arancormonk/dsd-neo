@@ -1746,7 +1746,8 @@ symbol_raw_wav_sink_write(const void* ctx, const short* samples, size_t count) {
 /* The -6 raw WAV gets each block at the analog sink rate (issue #633): as it is when the block already runs at that
    rate, converted otherwise, and not at all when the block mixes two rates (@p block_hz 0). It is written at int16
    scale (issue #643): RTL monitor audio, at the monitor's 1/pi output scale, is scaled to the level a PCM input at the
-   reference has, and the FSK discriminator output and PCM input are written as they are. The block itself is not
+   reference has, less what the stream scaled it by since its de-emphasis changed (issue #1183), and the FSK
+   discriminator output and PCM input are written as they are. The block itself is not
    touched: received-tone detection and the monitor read it after. */
 static inline void
 symbol_write_raw_wav_block(const dsd_opts* opts, dsd_state* state, unsigned int count, int block_hz) {
@@ -1756,7 +1757,13 @@ symbol_write_raw_wav_block(const dsd_opts* opts, dsd_state* state, unsigned int 
     }
     const int sink_hz = dsd_opts_analog_sink_rate_hz(opts);
     const symbol_raw_wav_sink sink = {opts->wav_out_raw};
-    const double gain = dsd_analog_audio_int16_scale(symbol_analog_audio_source(opts, state));
+    const dsd_analog_audio_source source = symbol_analog_audio_source(opts, state);
+    double gain = dsd_analog_audio_int16_scale(source);
+#ifdef USE_RADIO
+    if (source == DSD_ANALOG_AUDIO_SOURCE_RTL_MONITOR) {
+        gain /= dsd_rtl_stream_metrics_hook_monitor_deemph_scale();
+    }
+#endif
     if (block_hz == sink_hz
         || dsd_analog_sink_write(opts, state, DSD_ANALOG_SINK_RAW_WAV, state->analog_out_f, count, gain, block_hz,
                                  sink_hz, symbol_raw_wav_sink_write, &sink)
