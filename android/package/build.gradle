@@ -114,10 +114,11 @@ android {
         }
     }
 
-    // DSD-NEO: a lint error fails the build; Qt's template lets every one pass.
+    // DSD-NEO: a lint finding fails the build; Qt's template lets every one pass.
     // tools/android_lint.sh runs lintRelease and prints the text report.
     lint {
         abortOnError = true
+        warningsAsErrors = true
         textReport = true
     }
 
