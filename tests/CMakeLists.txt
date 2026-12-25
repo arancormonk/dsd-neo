@@ -433,6 +433,13 @@ if(NOT WIN32)
             )
         endif()
         add_test(
+            NAME TOOLS_ANALYZE_UNITS
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_analyze_units.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        add_test(
             NAME TOOLS_ANALYSIS_DB
             COMMAND
                 ${DSD_NEO_BASH_EXECUTABLE}

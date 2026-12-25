@@ -79,6 +79,13 @@ jobs:
             echo "QT_HOST_ROOT=$RUNNER_TEMP/qt/$ANDROID_QT_VERSION/gcc_64"
           } >> "$GITHUB_ENV"
 
+      # The interpreter the aqtinstall lock was resolved for: an older one needs packages it does not list.
+      - name: Set up Python for the Qt installer
+        if: matrix.language == 'c-cpp'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
       - name: Restore Qt
         id: qt-cache
         if: matrix.language == 'c-cpp'
@@ -91,7 +98,7 @@ jobs:
         if: matrix.language == 'c-cpp' && steps.qt-cache.outputs.cache-hit != 'true'
         run: |
           set -euxo pipefail
-          python3 -m venv "$RUNNER_TEMP/aqt"
+          python -m venv "$RUNNER_TEMP/aqt"
           "$RUNNER_TEMP/aqt/bin/pip" install --require-hashes -r .github/requirements/aqtinstall.txt
           "$RUNNER_TEMP/aqt/bin/aqt" install-qt linux desktop "$ANDROID_QT_VERSION" linux_gcc_64 -O "$QT_INSTALL_ROOT"
 

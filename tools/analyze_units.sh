@@ -15,8 +15,10 @@ Usage: tools/analyze_units.sh --tool <clang-tidy|iwyu|gcc-fanalyzer> [options] [
 Options:
   --configs LIST  Comma-separated configurations to run (default: every one the
                   files need). Files that belong to others are left to them.
-  --without-qt    The machine has no Qt 6: analyze what build/analysis-noqt compiles
-                  and name the rest in a note.
+  --without-qt    The machine has no Qt 6: read build/analysis-noqt for host. What
+                  it leaves out is named in a note.
+  --build-dir DIR Read this build tree, configured already, for the one
+                  configuration --configs names.
   --no-prepare    The databases are ready; do not configure them.
   --files-from F  The changed files, one per line, from F. An empty list analyzes
                   nothing and still verifies the configurations; no list and no
@@ -37,11 +39,12 @@ CONFIGS=""
 PREPARE=1
 WITHOUT_QT=0
 FILES_FROM=""
+BUILD_DIR=""
 JOBS_ARGS=()
 FILES=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --tool | --configs | --jobs | --files-from)
+    --tool | --configs | --jobs | --files-from | --build-dir)
       if [[ $# -lt 2 ]]; then
         echo "Missing value for $1" >&2
         exit 2
@@ -51,6 +54,7 @@ while [[ $# -gt 0 ]]; do
         --configs) CONFIGS="$2" ;;
         --jobs) JOBS_ARGS=(--jobs "$2") ;;
         --files-from) FILES_FROM="$2" ;;
+        --build-dir) BUILD_DIR="$2" ;;
       esac
       shift 2
       ;;
@@ -96,6 +100,11 @@ esac
 
 VERIFY_ONLY=0
 if [[ -n "$FILES_FROM" ]]; then
+  # mapfile reads a directory as an empty list.
+  if [[ -d "$FILES_FROM" || ! -r "$FILES_FROM" ]]; then
+    echo "Cannot read the list of changed files: $FILES_FROM" >&2
+    exit 2
+  fi
   mapfile -t listed_files < "$FILES_FROM"
   FILES+=("${listed_files[@]}")
   if [[ ${#FILES[@]} -eq 0 ]]; then
@@ -113,9 +122,13 @@ else
   [[ -z "$listed" ]] || mapfile -t configs <<< "$listed"
 fi
 
+if [[ -n "$BUILD_DIR" && ${#configs[@]} -ne 1 ]]; then
+  echo "--build-dir needs --configs with one configuration" >&2
+  exit 2
+fi
+
 rc=0
 for config in "${configs[@]}"; do
-  select_args=()
   prepare_args=()
   verify_args=()
   # CI has every library, so its builds may leave nothing out.
@@ -123,10 +136,10 @@ for config in "${configs[@]}"; do
     verify_args=(--require-all)
   fi
   case "$config" in
-    host) dir="${DSD_ANALYSIS_BUILD_DIR:-build/analysis}" tag="" ;;
+    host) dir=build/analysis tag="" ;;
     headless) dir=build/analysis-headless tag=headless ;;
-    fuzz) dir=build/fuzz-asan-debug tag=fuzz ;;
-    ndk) dir=build/android-app tag=ndk ;;
+    fuzz) dir=build/analysis-fuzz tag=fuzz ;;
+    ndk) dir=build/analysis-ndk tag=ndk ;;
     *)
       echo "Unknown configuration: $config" >&2
       exit 2
@@ -134,9 +147,9 @@ for config in "${configs[@]}"; do
   esac
   if [[ "$config" == host && $WITHOUT_QT -eq 1 ]]; then
     dir=build/analysis-noqt
-    select_args=(--compiled-by "$dir")
     prepare_args=(--without-qt)
   fi
+  dir="${BUILD_DIR:-$dir}"
   echo "==> ${TOOL}: ${config} configuration (${dir})"
   if [[ $PREPARE -eq 1 ]]; then
     tools/analysis_db.sh "${JOBS_ARGS[@]}" "${prepare_args[@]}" "$config" || {
@@ -144,15 +157,12 @@ for config in "${configs[@]}"; do
       continue
     }
   fi
-  if [[ ${#select_args[@]} -eq 0 ]]; then
-    python3 tools/analysis/units.py verify --config "$config" --build-dir "$dir" "${verify_args[@]}" || rc=1
-    select_args=(--build-dir "$dir")
-  fi
+  python3 tools/analysis/units.py verify --config "$config" --build-dir "$dir" "${verify_args[@]}" || rc=1
   if [[ $VERIFY_ONLY -eq 1 ]]; then
     echo "${TOOL}: no changed files; the ${config} configuration was only verified."
     continue
   fi
-  selected=$(python3 tools/analysis/units.py select --tool "$TOOL" --config "$config" "${select_args[@]}" -- "${FILES[@]}")
+  selected=$(python3 tools/analysis/units.py select --tool "$TOOL" --config "$config" --build-dir "$dir" -- "${FILES[@]}")
   if [[ -z "$selected" ]]; then
     echo "${TOOL}: no changed translation unit belongs to the ${config} configuration."
     continue

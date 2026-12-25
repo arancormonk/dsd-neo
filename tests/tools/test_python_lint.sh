@@ -126,13 +126,14 @@ if [[ $rc -ne 0 ]]; then
   fail "a deleted file in the list failed the run"
 fi
 
-# A tree with no tracked Python file means the listing went wrong.
-git -C "$REPO" rm -q --cached clean.py
+# A tree with no Python file means the listing went wrong.
+mkdir "$WORK/aside"
+mv "$REPO/clean.py" "$REPO/finding.py" "$WORK/aside/"
 run_lint "$fake_path"
-if [[ $rc -eq 0 ]]; then
-  fail "a run that found no file passed"
+if [[ $rc -eq 0 ]] || ! grep -q "No Python files" "$WORK/out"; then
+  fail "a run that found no file passed, or failed for another reason"
 fi
-git -C "$REPO" add clean.py
+mv "$WORK/aside/clean.py" "$REPO/clean.py"
 
 finish() {
   if [[ $failures -ne 0 ]]; then

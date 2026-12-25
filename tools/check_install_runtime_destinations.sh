@@ -24,11 +24,13 @@ cd "$repo_root"
 
 # A pathspec without a wildcard matches one path only, so the root CMakeLists.txt
 # and the nested ones each need their own.
+# NUL-separated: git quotes a name with other than plain characters in it, and the
+# quoted name is no file.
 list_cmake_files() {
   if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
-    git ls-files -- 'CMakeLists.txt' '*/CMakeLists.txt' '*.cmake'
+    git ls-files -z -- 'CMakeLists.txt' '*/CMakeLists.txt' '*.cmake'
   else
-    find . -type f \( -name 'CMakeLists.txt' -o -name '*.cmake' \) | sed 's#^\./##' | sort
+    find . -type f \( -name 'CMakeLists.txt' -o -name '*.cmake' \) -print0
   fi
 }
 
@@ -36,7 +38,11 @@ cmake_files=()
 if [[ $# -gt 0 ]]; then
   cmake_files=("$@")
 else
-  while IFS= read -r f; do
+  listing=$(mktemp)
+  trap 'rm -f "$listing"' EXIT
+  list_cmake_files > "$listing"
+  while IFS= read -r -d '' f; do
+    f=${f#./}
     # The vendored snapshots .githooks/pre-push drops. android/third_party/CMakeLists.txt
     # beside them is the project's own.
     case "$f" in
@@ -44,7 +50,7 @@ else
       android/third_party/libusb/* | android/third_party/librtlsdr/* | android/third_party/libairspy/*) continue ;;
     esac
     cmake_files+=("$f")
-  done < <(list_cmake_files)
+  done < "$listing"
 fi
 
 if [[ ${#cmake_files[@]} -eq 0 ]]; then

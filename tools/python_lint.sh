@@ -45,7 +45,12 @@ if ! command -v ruff > /dev/null 2>&1; then
 fi
 
 if [[ ${#FILES[@]} -eq 0 ]]; then
-  mapfile -d '' -t FILES < <(git ls-files -z --cached --others --exclude-standard -- '*.py')
+  # Git lists a file deleted and not staged, too.
+  while IFS= read -r -d '' f; do
+    if [[ -f "$f" ]]; then
+      FILES+=("$f")
+    fi
+  done < <(git ls-files -z --cached --others --exclude-standard -- '*.py')
   if [[ ${#FILES[@]} -eq 0 ]]; then
     echo "No Python files found in $ROOT_DIR." >&2
     exit 1

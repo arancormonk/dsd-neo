@@ -204,11 +204,9 @@ for p in "${changed_paths[@]}"; do
     docs/*.md | README.md | CHANGELOG.md | CONTRIBUTING.md | SECURITY.md | AGENTS.md) ;;
     *) native_needed=true ;;
   esac
-  case "$p" in
-    .github/dependabot.yml | .github/requirements/* | vcpkg.json | vcpkg-configuration.json | vcpkg-ports/* | vcpkg-triplets/* | tools/osv_scan.sh | tools/ci-dependency-pins.env | cmake/Pffft.cmake | tools/update_pffft.py | tools/update_aur_pffft.py | tools/pffft_metadata.py | cmake/TetraCrypto.cmake | tools/update_tetra_crypto.py | tools/update_aur_tetra_crypto.py | tools/tetra_crypto_metadata.py | android/package/build.gradle | legal/android-runtime-lock.json | tools/android_osv_packages.py | CMakeLists.txt)
-      dependency_scan_targets+=("$p")
-      ;;
-  esac
+  if is_dependency_scan_input "$p"; then
+    dependency_scan_targets+=("$p")
+  fi
   # Matched before the vendored snapshots are dropped below.
   if is_dependency_input "$p"; then
     analysis_full_scan=1

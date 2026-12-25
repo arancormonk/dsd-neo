@@ -2494,7 +2494,7 @@ jobs:
               echo "updated=$(date -u +%FT%TZ)"
             } > "$mf"
 
-            rm -rf build/analysis build/analysis-headless build/fuzz-asan-debug
+            rm -rf build/analysis build/analysis-headless build/analysis-fuzz
             args=(--tool "${{ matrix.name }}" --configs "${{ matrix.configs }}")
             if [[ "$1" == "changed" ]]; then
               args+=(--files-from ".ci/changed-files/${{ matrix.tus_file }}")

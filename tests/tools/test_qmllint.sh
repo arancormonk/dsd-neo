@@ -124,6 +124,9 @@ git -C "$REPO" add src/ui/qt/qml
 run fail "default selection" tools/qmllint.sh
 says "Broken.js"
 says "on 2 file(s)"
+# A file deleted and not staged is still in git's list.
+rm "$REPO/src/ui/qt/qml/Broken.js"
+run pass "unstaged deletion" tools/qmllint.sh
 rm -r "$REPO/src/ui/qt/qml"
 mv "$WORK/held/qml" "$REPO/src/ui/qt/qml"
 

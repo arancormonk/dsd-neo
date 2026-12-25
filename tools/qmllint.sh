@@ -65,7 +65,10 @@ done
 
 if [[ ${#FILES[@]} -eq 0 ]]; then
   while IFS= read -r -d '' file; do
-    FILES+=("$file")
+    # Git lists a file deleted and not staged, too.
+    if [[ -f "$file" ]]; then
+      FILES+=("$file")
+    fi
   done < <(git ls-files -z --cached --others --exclude-standard -- 'src/ui/qt/*.qml' 'src/ui/qt/*.js')
   if [[ ${#FILES[@]} -eq 0 ]]; then
     echo "qmllint: no tracked QML or JavaScript files under src/ui/qt." >&2

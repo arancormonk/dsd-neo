@@ -77,7 +77,8 @@ check pass android/decoder_host_android.cpp '#include <QJniObject>'
 check pass android/dsdneo_jni.cpp '#include <android/log.h>'
 check refuse android/decoder_host_android_files.cpp '#include <QJniObject>'
 check refuse android/location_record.h '#include <jni.h>'
-for header in QtCore/QJniObject QtCore/qjniobject.h qjnienvironment.h QtCore/qcoreapplication_platform.h; do
+for header in QtCore/QJniObject QtCore/qjniobject.h qjnienvironment.h QtCore/qcoreapplication_platform.h \
+  QtCore/QtJniTypes QtCore/qjnitypes_impl.h; do
   check pass android/main.cpp "#include <$header>"
   check refuse android/decoder_host_android_files.cpp "#include <$header>"
 done

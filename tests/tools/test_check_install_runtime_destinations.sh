@@ -59,7 +59,7 @@ elif ! grep -qF 'Checked 3 CMake file(s)' "$WORK/out"; then
 fi
 
 for path in CMakeLists.txt apps/demo/CMakeLists.txt vcpkg-ports/demo/CMakeLists.txt cmake/Demo.cmake \
-  android/third_party/CMakeLists.txt; do
+  android/third_party/CMakeLists.txt "apps/caf$(printf '\303\251') two/CMakeLists.txt"; do
   run_case "$path"
   if [[ $rc -eq 0 ]]; then
     fail "a rule without RUNTIME DESTINATION in $path passed"

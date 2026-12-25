@@ -14,7 +14,8 @@ PLACEHOLDER = re.compile(r"-- %%INSERT_\w+%% --")
 # androiddeployqt drops the comment that marks where its feature list would go.
 DROPPED = re.compile(r"\s*<!-- %%INSERT_\w+ -->\s*")
 MANIFEST = "AndroidManifest.xml"
-COPIED_FOLDERS = ("src", "res", "sideload")
+# build.gradle registers each of the source roots, whether or not the tree has one now.
+COPIED_FOLDERS = ("src", "java", "kotlin", "aidl", "resources", "res", "sideload")
 # What androiddeployqt and Qt's template add to the copied folders.
 ADDED = {"res/values/libs.xml", "res/xml/qtprovider_paths.xml"}
 

@@ -726,7 +726,7 @@ jobs:
       - name: Run clang-tidy over the Android sources
         run: |
           clang-tidy --version
-          tools/analyze_units.sh --tool clang-tidy --configs ndk --no-prepare
+          tools/analyze_units.sh --tool clang-tidy --configs ndk --no-prepare --build-dir build/android-app
 
       - name: Upload clang-tidy output
         if: always()

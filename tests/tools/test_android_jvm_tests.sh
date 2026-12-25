@@ -72,6 +72,11 @@ groups=$(wc -l < "$FAKE_LOG")
 grep -q '9 suites passed' "$WORK/out" || fail "no count of what passed"
 
 # Fewer suites than groups: no empty group, which the runner would read as every suite.
+run 0 --jobs 1
+[[ $(wc -l < "$FAKE_LOG") -eq 1 ]] || fail "--jobs 1 ran more than one group"
+[[ $(suites_run) == "a b c d e f g h i " ]] || fail "--jobs 1 left suites out: $(suites_run)"
+run 2 --jobs 0
+
 FAKE_SUITES="a b" run 0
 [[ $(suites_run) == "a b " ]] || fail "two suites ran as: $(suites_run)"
 

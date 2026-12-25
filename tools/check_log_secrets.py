@@ -15,7 +15,7 @@ whole, over as many lines as it takes, and refuses one when
 
 A name that says something about a key and not the key itself passes: its ID, its
 count, its file, whether there is one (NOT_THE_SECRET, PREDICATES). So does a value
-that goes through dsd_secret_format_*().
+that goes through dsd_secret_format_*(), and a labelled one whose own argument does.
 
 A limit: only names tell a secret here. One held in a variable called `text` is
 not seen; DiagnosticsLog::redact() is what stands behind this check at run time.
@@ -60,6 +60,8 @@ LABEL = re.compile(
     re.IGNORECASE,
 )
 FORMATTER = re.compile(r"\bdsd_secret_format_\w+\s*(?=\()")
+# A printf conversion; its letter may come from a macro after the literal ("%" PRIx64). Not Qt's %1.
+CONVERSION = re.compile(r"%(?:%|(?!\d+(?![\d.*]*[a-zA-Z]))[-#0 +]*(?:\*|\d+)?(?:\.(?:\*|\d+)?)?(?:hh?|ll?|[jztL])?(?:[a-zA-Z]|(?=\Z|[^a-zA-Z])))")
 NUMBER = re.compile(r"\d(?:[\w.]|'(?=\w))*")
 RAW_STRING = re.compile(r'R"([^\s()\\]{0,16})\((.*?)\)\1"', re.DOTALL)
 
@@ -192,6 +194,40 @@ def calls(source):
         yield match.end(), len(masked) if end < 0 else end
 
 
+def arguments(masked, start, end):
+    """The (start, end) of each argument of the call whose parentheses are at `start` and before `end`."""
+    depth, begin = 0, start + 1
+    for index in range(start, end):
+        char = masked[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        if (char == "," and depth == 1) or (index == end - 1 and index > start):
+            yield begin, index
+            begin = index + 1
+
+
+def unprotected_labels(source, start, end):
+    """The labels in the call's text ("key: %s") whose own value does not come from a formatter."""
+    spans = list(arguments(source.masked, start, end)) if source.masked[start:start + 1] == "(" else [(start, end)]
+    for number, (begin, stop) in enumerate(spans):
+        text = "".join(literal for at, literal in source.literals if begin <= at < stop)
+        # The value of each conversion, by where it starts. A * takes an argument of its own first.
+        values, following = {}, number + 1
+        for conversion in CONVERSION.finditer(text):
+            if conversion.group(0) != "%%":
+                following += conversion.group(0).count("*")
+                values[conversion.start()] = following
+                following += 1
+        for label in LABEL.finditer(text):
+            value = values.get(label.end() - 1)
+            # Anything but a printf conversion (a stream, "key: " + text, Qt's %1) has its value in the same argument.
+            span = spans[value] if value is not None and value < len(spans) else (begin, stop)
+            if not FORMATTER.search(source.masked, *span):
+                yield label.group(0).strip()
+
+
 def findings(path, text):
     source = Source(text, path.suffix in KOTLIN_SUFFIXES)
     for start, end in calls(source):
@@ -204,11 +240,8 @@ def findings(path, text):
         for name in dict.fromkeys(IDENTIFIER.findall("".join(code))):
             if names_secret(name):
                 yield line, f"the value '{name}' is named after a secret"
-        # "Key: %s" with a formatter's text is what the formatters are for: each answers for one such value.
-        labels = [label.group(0).strip() for at, literal in source.literals if start <= at < end
-                  for label in LABEL.finditer(literal)]
-        if len(labels) > len(formatters):
-            yield line, f"the text puts a value after {', '.join(repr(label) for label in labels)}"
+        for label in unprotected_labels(source, start, end):
+            yield line, f"the text puts a value after '{label}'"
 
 
 def sources(roots):

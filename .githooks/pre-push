@@ -151,6 +151,11 @@ shell_lint_targets=()
 workflow_lint_targets=()
 workflow_security_targets=()
 dependency_scan_targets=()
+for p in "${deleted_paths[@]}"; do
+  if is_dependency_scan_input "$p"; then
+    dependency_scan_targets+=("$p")
+  fi
+done
 missing_worktree_paths=()
 skipped_missing_paths=()
 for p in "${changed_paths[@]}"; do
@@ -196,11 +201,9 @@ for p in "${changed_paths[@]}"; do
       ;;
   esac
 
-  case "$p" in
-    .github/dependabot.yml | .github/requirements/* | vcpkg.json | vcpkg-configuration.json | vcpkg-ports/* | vcpkg-triplets/* | tools/osv_scan.sh | tools/ci-dependency-pins.env | cmake/Pffft.cmake | tools/update_pffft.py | tools/update_aur_pffft.py | tools/pffft_metadata.py | cmake/TetraCrypto.cmake | tools/update_tetra_crypto.py | tools/update_aur_tetra_crypto.py | tools/tetra_crypto_metadata.py | android/package/build.gradle | legal/android-runtime-lock.json | tools/android_osv_packages.py | CMakeLists.txt)
-      dependency_scan_targets+=("$p")
-      ;;
-  esac
+  if is_dependency_scan_input "$p"; then
+    dependency_scan_targets+=("$p")
+  fi
 
   track_c_family=0
   case "$p" in
@@ -405,6 +408,17 @@ analyzer_share() {
   printf '%s\n' "$share"
 }
 
+# A group of Kotlin suites keeps two or three cores busy and over a gigabyte. Outside
+# serial mode they run beside the analyzers, on the small share of a linter.
+if [[ "$RUNNER_SERIAL" == "1" ]]; then
+  jobs_jvm=$((JOBS / 3))
+else
+  jobs_jvm=$((JOBS / 8))
+fi
+if [[ $jobs_jvm -lt 1 ]]; then
+  jobs_jvm=1
+fi
+
 jobs_cppcheck=0
 if [[ "$RUNNER_SERIAL" == "1" ]]; then
   # Nothing runs beside a check in serial mode, so every tool gets the whole
@@ -558,7 +572,7 @@ lane_scan() {
     if [[ $jvm_rc -eq 77 ]]; then
       mark_missing_tool "java/kotlinc" "Android Kotlin tests"
     else
-      run_check "Android Kotlin tests" tools/android_jvm_tests.sh
+      run_check "Android Kotlin tests" tools/android_jvm_tests.sh --jobs "$jobs_jvm"
     fi
   fi
 

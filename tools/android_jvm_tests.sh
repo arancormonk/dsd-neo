@@ -21,16 +21,27 @@ MB_PER_GROUP=1200
 
 usage() {
   cat << 'USAGE'
-Usage: tools/android_jvm_tests.sh
+Usage: tools/android_jvm_tests.sh [--jobs N]
 
 Runs all suites of tests/android/run_jvm_tests.py in four parallel groups (fewer
 when memory is short), waits for every group, and prints the output of each one
-that failed. Fails when Java or the Kotlin compiler is missing.
+that failed. Fails when Java or the Kotlin compiler is missing. --jobs N runs at
+most N groups at once.
 USAGE
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --jobs)
+      if [[ ! "${2:-}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "--jobs needs a number of groups" >&2
+        exit 2
+      fi
+      if [[ $2 -lt $GROUPS_WANTED ]]; then
+        GROUPS_WANTED=$2
+      fi
+      shift 2
+      ;;
     -h | --help)
       usage
       exit 0

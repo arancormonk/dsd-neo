@@ -61,8 +61,10 @@ def main():
     if len(files) != 1:
         print(f"codeql-kotlin: expected one SARIF file in {args.directory}, found {len(files)}", file=sys.stderr)
         return 1
-    expected = subprocess.run(["git", "-C", str(ROOT), "ls-files", "--", PACKAGE + "src/*.kt"], check=True,
-                              stdout=subprocess.PIPE, text=True).stdout.split()
+    # Anywhere in the package: build.gradle registers a kotlin/ folder beside src/.
+    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", PACKAGE + "*.kt"], check=True,
+                            stdout=subprocess.PIPE).stdout.decode("utf-8", "surrogateescape")
+    expected = [name for name in listed.split("\0") if name]
     sarif = json.loads(files[0].read_text(encoding="utf-8"))
     missing = repair(sarif, expected)
     if missing or not expected:

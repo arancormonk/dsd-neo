@@ -19,7 +19,7 @@ the side-loaded APK and once for the Play bundle, and prints the findings.
 
 Options:
   --build     Configure build/android-app and build the APK first. Exits 77 when
-              this machine lacks the Android toolchain (tools/analysis_db.sh).
+              this machine lacks the Android toolchain.
 
 Arguments:
   build-dir   The android-app build tree. Default: build/android-app
@@ -36,9 +36,15 @@ if [[ "${1:-}" == "--build" ]]; then
     echo "--build always uses $BUILD_DIR." >&2
     exit 2
   fi
-  tools/analysis_db.sh ndk
-  # As there: the build may configure again, and these break vcpkg's compiler checks.
-  unset CMAKE_TOOLCHAIN_FILE CMAKE_PREFIX_PATH
+  # shellcheck source=tools/lib/android_env.sh
+  source tools/lib/android_env.sh
+  dsd_android_env || {
+    echo "not found; the app cannot be built here." >&2
+    exit 77
+  }
+  if [[ ! -f "$BUILD_DIR/CMakeCache.txt" ]]; then
+    cmake --preset android-app
+  fi
   # The preset names the APK target, which generates the Gradle project; the default one does not.
   cmake --build --preset android-app
 fi

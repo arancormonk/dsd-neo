@@ -222,6 +222,20 @@ run_full_hook "$(git rev-parse HEAD)" "$base"
 called '^units verify --config host ' || fail "a deletion skipped the verification: $(show)"
 echo "PASS a push that only deletes a source verifies the databases"
 
+# Deleting what the OSV scan reads starts it, so it can say what is gone.
+git checkout -q -f --detach "$base"
+mkdir -p legal
+printf '{}\n' > legal/android-runtime-lock.json
+commit_change 'a lock'
+with_lock=$(git rev-parse HEAD)
+git rm -q legal/android-runtime-lock.json
+git commit -q -m 'no lock'
+printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/osv-scanner"
+chmod +x "$WORK/bin/osv-scanner"
+run_full_hook "$(git rev-parse HEAD)" "$with_lock"
+grep -q -- '--> OSV dependency scan' "$WORK/out" || fail "a deleted lock skipped the OSV scan: $(show)"
+echo "PASS deleting an input of the OSV scan starts it"
+
 # Without Qt the ordinary files are still analyzed, and the run says what was not.
 git checkout -q -f --detach "$base"
 printf 'int noqt;\n' > base.c

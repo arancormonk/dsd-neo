@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "analysis"))
@@ -92,15 +93,35 @@ class UnitsTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             self.run_units("verify", "--config", "host")
         self.assertNotIn(raised.exception.code, (0, None))
+        # Every file is named in a CMake file, so each by itself would only be left out here.
+        self.write("CMakeLists.txt", "add_library(all a.c b.cpp session.cpp shared.c test_shared.c)\n")
         self.database("build/analysis", [])
-        self.assertEqual(self.run_units("verify", "--config", "host")[0], 1)
+        status, _out, err = self.run_units("verify", "--config", "host")
+        self.assertEqual(status, 1)
+        self.assertIn("compiles none of the 5", err)
 
-    def test_without_qt_the_rest_is_selected_and_the_gap_named(self):
-        self.database("build/analysis-noqt", ["src/core/a.c"])
-        _status, out, err = self.run_units("select", "--tool", "clang-tidy", "--config", "host", "--compiled-by",
-                                           "build/analysis-noqt", "--", "src/core/a.c", "src/ui/qt/b.cpp")
-        self.assertEqual(out, ["src/core/a.c"])
-        self.assertIn("clang-tidy: NOTE: 1 file(s) were not analyzed, this machine has no Qt 6: src/ui/qt/b.cpp", err)
+    def test_a_build_without_qt_names_what_it_leaves_out_and_still_finds_orphans(self):
+        self.write("src/CMakeLists.txt", "add_library(qt ui/qt/b.cpp)\n")
+        self.database("build/analysis-noqt", [f for f in self.select("clang-tidy", "host") if "/qt/" not in f])
+        status, _out, err = self.run_units("verify", "--config", "host", "--build-dir", "build/analysis-noqt")
+        self.assertEqual(status, 0)
+        self.assertRegex(err, r"NOTE: 1 file\(s\) were not analyzed, .*: src/ui/qt/b.cpp")
+        self.write("src/core/orphan.c", "int o;\n")
+        self.assertEqual(self.run_units("verify", "--config", "host", "--build-dir", "build/analysis-noqt")[0], 1)
+
+    def test_cmake_s_own_probes_in_any_build_tree_are_no_sources(self):
+        self.write("cmake-build-debug/CMakeFiles/4.5/CompilerIdC/CMakeCCompilerId.c", "int main;\n")
+        self.assertNotIn("CMakeCCompilerId", " ".join(self.select("clang-tidy", "host")))
+
+    def test_another_system_only_gets_notes(self):
+        # tests/CMakeLists.txt makes some Linux-only names from variables.
+        held = self.select("clang-tidy", "host")
+        self.write("tests/io/test_vendored_x_real_libusb.c", "int u;\n")
+        self.database("build/analysis", held)
+        self.assertEqual(self.run_units("verify", "--config", "host")[0], 1)
+        with mock.patch.object(sys, "platform", "darwin"):
+            self.assertEqual(self.run_units("verify", "--config", "host")[0], 0)
+            self.assertEqual(self.run_units("verify", "--config", "host", "--require-all")[0], 1)
 
     def test_what_this_machine_leaves_out_is_named_and_fails_in_ci(self):
         # A CMake file names the source, so a target has it where the library is installed; an orphan is in none.

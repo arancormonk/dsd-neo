@@ -165,16 +165,19 @@ C and C++ file to a configuration:
 |---|---|---|
 | `host` | `build/analysis`, `dev-debug` with the Qt frontend | everything no rule names |
 | `headless` | `build/analysis-headless`, no audio backend and no expat | the null audio backend and the tests of builds without them |
-| `fuzz` | `build/fuzz-asan-debug` | `tests/fuzz` |
-| `ndk` | `build/android-app` | the Android app's own files, NEON, AAudio, and the shared sources with code for Android only |
+| `fuzz` | `build/analysis-fuzz`, `fuzz-asan-debug` | `tests/fuzz` |
+| `ndk` | `build/analysis-ndk`, `android-app` | the Android app's own files, NEON, AAudio, and the shared sources with code for Android only |
 
-- `tools/analysis_db.sh <configuration>` makes or updates one database. It exits 77 when the machine lacks what it needs
-  (Qt 6; the NDK, vcpkg and Qt for Android). The hook then reports the analysis as not run and does the rest.
-- `units.py verify` fails when a configuration's build does not compile a file that belongs to it, so a new source that
-  no target builds is caught. `EXCEPTIONS` in the same file lists the files no configuration here can compile, each with
-  its reason. Adding one needs the same agreement as a suppression.
-- A few tests compile only with an optional library (libairspy, PortAudio). A machine without it gets a note naming them;
-  CI installs both and fails instead (`OPTIONAL_LIBRARIES`).
+- `tools/analysis_db.sh <configuration>` makes one database. The `build/analysis*` trees are its own: it applies the
+  settings on every run, and removes a tree that was made from others. It exits 77 when the machine lacks what a
+  configuration needs (Qt 6; the NDK, vcpkg and Qt for Android). The hook then reports the analysis as not run and does
+  the rest.
+- `units.py verify` fails when a configuration's build does not compile a file that belongs to it. Locally, a file that a
+  CMake file names is one this machine's build leaves out (a library or processor it does not have), and gets a note; a
+  file no CMake file names is an orphan and fails. CI has every library and requires every file (`--require-all`). Two
+  limits outside CI: an orphan with the name of a compiled file, or on another system than Linux, only gets the note.
+- `EXCEPTIONS` in `units.py` lists the files no configuration here can compile, each with its reason. Adding one needs the
+  same agreement as a suppression.
 - IWYU does not run in `ndk` (it has no mapping for the NDK's libc++), and GCC's analyzer takes C in `host` and
   `headless` only.
 - linux-ci runs `host`, `headless` and `fuzz`; android-ci's APK job runs `ndk`. The hook runs what the changed files need.

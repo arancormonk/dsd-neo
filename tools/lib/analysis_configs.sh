@@ -8,7 +8,7 @@
 # was made without Qt, and the host's build tree.
 analysis_configs=()
 analysis_without_qt=0
-analysis_build_dir="${DSD_ANALYSIS_BUILD_DIR:-build/analysis}"
+analysis_build_dir=build/analysis
 
 # prepare_config CONFIG JOBS REFRESH: makes the database, again when REFRESH is 1. Leaves "ready", "noqt" or "unavailable" in the state file.
 prepare_config() {
@@ -68,9 +68,6 @@ verify_configs() {
   local config="" rc=0
   python3 tools/analysis/units.py inventory || rc=1
   for config in "${analysis_configs[@]}"; do
-    if [[ "$config" == host && $analysis_without_qt -eq 1 ]]; then
-      continue
-    fi
     if [[ "$config" == host ]]; then
       python3 tools/analysis/units.py verify --config host --build-dir "$analysis_build_dir" || rc=1
     else

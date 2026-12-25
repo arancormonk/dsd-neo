@@ -39,7 +39,7 @@ run_case() {
     cat "$WORK/out" >&2
     exit 1
   }
-  sed '1,/^--template=/d' "$WORK/args" | sort | paste -sd ' ' > "$WORK/targets"
+  sed '1,/^--template=/d' "$WORK/args" | sort | paste -sd ' ' - > "$WORK/targets"
 }
 
 failures=0

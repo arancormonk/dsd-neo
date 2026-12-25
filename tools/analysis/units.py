@@ -9,7 +9,8 @@ reason. Each configuration is verified against its own database, so a job needs 
 
 What a build compiles also depends on the machine: the libraries it has (expat, libairspy, a radio backend) and its
 processor. A file the database lacks but a CMake file names is one this machine's build left out, and is named in a note;
-one that no CMake file names is an orphan and fails. With --require-all, which CI passes, both fail.
+one that no CMake file names is an orphan and fails. On another system than Linux both are notes: some of the names are
+put together there. With --require-all, which CI passes, both fail.
 
   units.py select --tool clang-tidy --config host [files...]   the files the tool takes there (all when none is given)
   units.py configs --tool clang-tidy [files...]                the configurations those files need
@@ -33,8 +34,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 BUILD_DIRS = {
     "host": "build/analysis",  # dev-debug with the Qt frontend
     "headless": "build/analysis-headless",  # no audio backend, no expat, no terminal UI
-    "fuzz": "build/fuzz-asan-debug",  # libFuzzer targets; Clang only
-    "ndk": "build/android-app",  # the Android app, arm64
+    "fuzz": "build/analysis-fuzz",  # libFuzzer targets; Clang only
+    "ndk": "build/analysis-ndk",  # the Android app, arm64
 }
 
 # The first rule that matches a file names its configuration.
@@ -82,7 +83,7 @@ def tracked_units(root):
     names = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                            check=True, stdout=subprocess.PIPE).stdout.decode("utf-8", "surrogateescape").split("\0")
     return sorted({n for n in names if n and compile_db.is_translation_unit(n) and not compile_db.is_vendored(n)
-                   and not n.startswith("build/") and (root / n).is_file()})
+                   and not n.startswith("build/") and "/CMakeFiles/" not in n and (root / n).is_file()})
 
 
 def configs_of(root, rel):
@@ -127,8 +128,8 @@ def note_left_out(tool, files, why):
 def left_out_here(root, files, db):
     """Those of @p files the database lacks and a CMake file names: a target this machine's build does not have."""
     missing = [rel for rel in files if rel not in db.entries]
-    if not missing:
-        return []
+    if not missing or sys.platform != "linux":
+        return missing
     names = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
                             "CMakeLists.txt", "*/CMakeLists.txt", "*.cmake"], check=True, stdout=subprocess.PIPE)
     text = "\n".join((root / n).read_text(encoding="utf-8", errors="replace")
@@ -139,11 +140,7 @@ def left_out_here(root, files, db):
 def cmd_select(args):
     units = [rel for rel in requested_units(args.root, args.files)
              if args.config in configs_of(args.root, rel) and eligible(args.tool, args.config, rel)]
-    if args.compiled_by:
-        db = compile_db.CompileDb(args.root / args.compiled_by / "compile_commands.json", args.root)
-        note_left_out(args.tool, [rel for rel in units if rel not in db.entries], "this machine has no Qt 6")
-        units = [rel for rel in units if rel in db.entries]
-    elif args.build_dir:
+    if args.build_dir:
         db = compile_db.CompileDb(args.root / args.build_dir / "compile_commands.json", args.root)
         absent = set(left_out_here(args.root, units, db))
         units = [rel for rel in units if rel not in absent]
@@ -166,6 +163,10 @@ def cmd_verify(args):
     db = compile_db.CompileDb(args.root / build_dir / "compile_commands.json", args.root)
     expected = [rel for rel in tracked_units(args.root) if args.config in configs_of(args.root, rel)]
     missing = [rel for rel in expected if rel not in db.entries]
+    if len(missing) == len(expected):
+        print(f"analysis-units: ERROR: {build_dir} compiles none of the {len(expected)} translation unit(s) of the "
+              f"'{args.config}' configuration", file=sys.stderr)
+        return 1
     if not args.require_all:
         absent = left_out_here(args.root, missing, db)
         note_left_out("analysis-units", absent, f"this machine's {args.config} build leaves them out (a library or processor "
@@ -203,7 +204,6 @@ def main(argv):
     select = commands.add_parser("select")
     select.add_argument("--tool", choices=TOOL_CONFIGS, required=True)
     select.add_argument("--config", choices=BUILD_DIRS, required=True)
-    select.add_argument("--compiled-by", metavar="DIR", help="leave out, with a note, what DIR's database lacks")
     select.add_argument("--build-dir", help="leave out what this machine's build does")
     select.add_argument("files", nargs="*")
     select.set_defaults(run=cmd_select)
