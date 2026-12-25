@@ -117,6 +117,11 @@ rc=0
 for config in "${configs[@]}"; do
   select_args=()
   prepare_args=()
+  verify_args=()
+  # CI installs every optional library, so nothing may be left out there.
+  if [[ "${CI:-}" == true ]]; then
+    verify_args=(--require-optional)
+  fi
   case "$config" in
     host) dir="${DSD_ANALYSIS_BUILD_DIR:-build/analysis}" tag="" ;;
     headless) dir=build/analysis-headless tag=headless ;;
@@ -140,7 +145,8 @@ for config in "${configs[@]}"; do
     }
   fi
   if [[ ${#select_args[@]} -eq 0 ]]; then
-    python3 tools/analysis/units.py verify --config "$config" --build-dir "$dir" || rc=1
+    python3 tools/analysis/units.py verify --config "$config" --build-dir "$dir" "${verify_args[@]}" || rc=1
+    select_args=(--build-dir "$dir")
   fi
   if [[ $VERIFY_ONLY -eq 1 ]]; then
     echo "${TOOL}: no changed files; the ${config} configuration was only verified."

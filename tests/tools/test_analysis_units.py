@@ -100,7 +100,20 @@ class UnitsTest(unittest.TestCase):
         _status, out, err = self.run_units("select", "--tool", "clang-tidy", "--config", "host", "--compiled-by",
                                            "build/analysis-noqt", "--", "src/core/a.c", "src/ui/qt/b.cpp")
         self.assertEqual(out, ["src/core/a.c"])
-        self.assertIn("clang-tidy: NOTE: 1 file(s) need Qt 6 and were not analyzed: src/ui/qt/b.cpp", err)
+        self.assertIn("clang-tidy: NOTE: 1 file(s) were not analyzed, this machine has no Qt 6: src/ui/qt/b.cpp", err)
+
+    def test_a_missing_optional_library_is_named_and_fails_in_ci(self):
+        name = "tests/io/test_io_airspy_signal_tap.cpp"
+        held = self.select("clang-tidy", "host")
+        self.write(name, "int z;\n")
+        self.database("build/analysis", held)
+        status, _out, err = self.run_units("verify", "--config", "host")
+        self.assertEqual(status, 0)
+        self.assertIn(f"analysis-units: NOTE: 1 file(s) were not analyzed, libairspy not installed: {name}", err)
+        self.assertEqual(self.run_units("verify", "--config", "host", "--require-optional")[0], 1)
+        chosen = self.run_units("select", "--tool", "clang-tidy", "--config", "host", "--build-dir", "build/analysis",
+                                "--", name, "src/core/a.c")[1]
+        self.assertEqual(chosen, ["src/core/a.c"])
 
     def test_stale_rules_fail_and_this_checkout_has_none(self):
         self.assertEqual(self.run_units("inventory")[0], 1)

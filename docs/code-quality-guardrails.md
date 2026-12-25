@@ -168,6 +168,8 @@ C and C++ file to a configuration:
 - `units.py verify` fails when a configuration's build does not compile a file that belongs to it, so a new source that
   no target builds is caught. `EXCEPTIONS` in the same file lists the files no configuration here can compile, each with
   its reason. Adding one needs the same agreement as a suppression.
+- A few tests compile only with an optional library (libairspy, PortAudio). A machine without it gets a note naming them;
+  CI installs both and fails instead (`OPTIONAL_LIBRARIES`).
 - IWYU does not run in `ndk` (it has no mapping for the NDK's libc++), and GCC's analyzer takes C in `host` and
   `headless` only.
 - linux-ci runs `host`, `headless` and `fuzz`; android-ci's APK job runs `ndk`. The hook runs what the changed files need.

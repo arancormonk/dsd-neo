@@ -2443,8 +2443,9 @@ jobs:
           CI_ARCH_IWYU_SHA: ${{ steps.dep-shas.outputs.iwyu_sha }}
           ANALYSIS_FULL_SCAN: ${{ steps.changed.outputs.analysis_full_scan }}
           ANALYSIS_POLICY_SCAN: ${{ steps.changed.outputs.analysis_policy_scan }}
-          # The host configuration compiles the Qt frontend.
-          CI_ARCH_EXTRA_PACKAGES: qt6-base qt6-declarative
+          # The host configuration compiles the Qt frontend and the tests of the
+          # optional libraries (tools/analysis/units.py).
+          CI_ARCH_EXTRA_PACKAGES: qt6-base qt6-declarative airspy portaudio
         run: |
           # A changed dependency can move a finding into a file the PR did not touch,
           # and so can a change to the analyzers' own configuration, so a pull request

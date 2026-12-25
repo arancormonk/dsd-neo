@@ -61,6 +61,16 @@ EXCEPTIONS = {
     "tools/squelch_model_taps.cpp": "tools/squelch_model.py compiles it by itself",
 }
 
+# Tests the host configuration compiles only when an optional library is installed. A machine without it is told what it
+# left out; with --require-optional, which CI passes, that fails like any other gap.
+OPTIONAL_LIBRARIES = {
+    "tests/engine/test_engine_airspy_forced_rate.cpp": "libairspy",
+    "tests/io/test_io_airspy_signal_tap.cpp": "libairspy",
+    "tests/platform/test_platform_audio_portaudio_recovery.c": "PortAudio",
+    "tests/ui/test_ui_airspy_menu_shadow.cpp": "libairspy",
+    "tests/ui/test_ui_airspy_symbol_clash.c": "libairspy",
+}
+
 # A shared source with Android-only code is analyzed in the NDK configuration too: the host's drops those lines.
 ANDROID_CODE = re.compile(r"^[ \t]*#.*\b(?:__ANDROID__|__ANDROID_API__|__BIONIC__)\b", re.MULTILINE)
 ALSO_NDK_TREES = ("src/", "android/")
@@ -106,16 +116,29 @@ def requested_units(root, files):
     return [rel for rel in units if rel in wanted]
 
 
+def note_left_out(tool, files, why):
+    """One line that carries the runner's note marker, names included: it drops continuation lines."""
+    if files:
+        shown = ", ".join(files[:5]) + (f", and {len(files) - 5} more" if len(files) > 5 else "")
+        print(f"{tool}: NOTE: {len(files)} file(s) were not analyzed, {why}: {shown}", file=sys.stderr)
+
+
+def without_library(files, db):
+    """Those of @p files whose optional library the build of @p db did not have."""
+    return [rel for rel in files if rel in OPTIONAL_LIBRARIES and rel not in db.entries]
+
+
 def cmd_select(args):
     units = [rel for rel in requested_units(args.root, args.files)
              if args.config in configs_of(args.root, rel) and eligible(args.tool, args.config, rel)]
     if args.compiled_by:
         db = compile_db.CompileDb(args.root / args.compiled_by / "compile_commands.json", args.root)
-        left_out = [rel for rel in units if rel not in db.entries]
-        if left_out:
-            shown = ", ".join(left_out[:5]) + (f", and {len(left_out) - 5} more" if len(left_out) > 5 else "")
-            print(f"{args.tool}: NOTE: {len(left_out)} file(s) need Qt 6 and were not analyzed: {shown}", file=sys.stderr)
+        note_left_out(args.tool, [rel for rel in units if rel not in db.entries], "this machine has no Qt 6")
         units = [rel for rel in units if rel in db.entries]
+    elif args.build_dir:
+        db = compile_db.CompileDb(args.root / args.build_dir / "compile_commands.json", args.root)
+        absent = set(without_library(units, db))
+        units = [rel for rel in units if rel not in absent]
     for rel in units:
         print(rel)
     return 0
@@ -135,6 +158,11 @@ def cmd_verify(args):
     db = compile_db.CompileDb(args.root / build_dir / "compile_commands.json", args.root)
     expected = [rel for rel in tracked_units(args.root) if args.config in configs_of(args.root, rel)]
     missing = [rel for rel in expected if rel not in db.entries]
+    if not args.require_optional:
+        absent = without_library(missing, db)
+        libraries = " and ".join(sorted({OPTIONAL_LIBRARIES[rel] for rel in absent}))
+        note_left_out("analysis-units", absent, f"{libraries} not installed")
+        missing = [rel for rel in missing if rel not in absent]
     if missing:
         print(f"analysis-units: ERROR: {len(missing)} translation unit(s) belong to the '{args.config}' configuration "
               f"and {build_dir} does not compile them, so no analyzer would read them:", file=sys.stderr)
@@ -142,13 +170,16 @@ def cmd_verify(args):
             print(f"  {rel}", file=sys.stderr)
         print("Add the file to a target, or give it a rule or an exception in tools/analysis/units.py.", file=sys.stderr)
         return 1
-    print(f"analysis-units: {args.config}: {len(expected)} translation unit(s), all in {build_dir}")
+    held = sum(rel in db.entries for rel in expected)
+    print(f"analysis-units: {args.config}: {held} of {len(expected)} translation unit(s) in {build_dir}")
     return 0
 
 
 def cmd_inventory(args):
     units = tracked_units(args.root)
     problems = [f"the exception {name} is not a tracked translation unit" for name in EXCEPTIONS if name not in units]
+    problems += [f"the optional file {name} is not a tracked translation unit" for name in OPTIONAL_LIBRARIES
+                 if name not in units]
     problems += [f"the rule {pattern} ({config}) matches no tracked translation unit" for pattern, config in RULES
                  if not any(fnmatch.fnmatchcase(rel, pattern) for rel in units)]
     for problem in problems:
@@ -167,6 +198,7 @@ def main(argv):
     select.add_argument("--tool", choices=TOOL_CONFIGS, required=True)
     select.add_argument("--config", choices=BUILD_DIRS, required=True)
     select.add_argument("--compiled-by", metavar="DIR", help="leave out, with a note, what DIR's database lacks")
+    select.add_argument("--build-dir", help="leave out what an optional library this build lacks would compile")
     select.add_argument("files", nargs="*")
     select.set_defaults(run=cmd_select)
     configs = commands.add_parser("configs")
@@ -176,6 +208,7 @@ def main(argv):
     verify = commands.add_parser("verify")
     verify.add_argument("--config", choices=BUILD_DIRS, required=True)
     verify.add_argument("--build-dir")
+    verify.add_argument("--require-optional", action="store_true", help="fail on a missing optional library too")
     verify.set_defaults(run=cmd_verify)
     commands.add_parser("inventory").set_defaults(run=cmd_inventory)
     args = parser.parse_args(argv)

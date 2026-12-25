@@ -78,6 +78,7 @@ ENV_ARGS=(
   --env "CI_ARCH_IWYU_SHA=${CI_ARCH_IWYU_SHA:-}"
   --env "CI_ARCH_TOOLCHAIN_PREFIX=$ARCH_TOOLCHAIN_PREFIX"
   --env "HOME=/home/ci"
+  --env "CI=${CI:-}"
   --env "GITHUB_WORKSPACE=/workspace"
   --env "DEPS_PREFIX=/workspace/.deps"
   --env "PKG_CONFIG_PATH=/workspace/.deps/lib/pkgconfig:/workspace/.deps/lib64/pkgconfig:${PKG_CONFIG_PATH:-}"
