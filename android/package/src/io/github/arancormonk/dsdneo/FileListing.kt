@@ -435,23 +435,20 @@ internal class FileListing(
         return Read(entries, unnamed)
     }
 
-    private fun checkHandoff(root: Path, file: Path): Outcome = try {
-        if (!fs.attributes(file).isRegularFile) {
-            failure(HANDOFF, NOT_FILE)
-        } else {
+    private fun checkHandoff(root: Path, file: Path): Outcome {
+        try {
+            if (!fs.attributes(file).isRegularFile) return failure(HANDOFF, NOT_FILE)
             val rootReal = fs.realPath(root)
             val real = fs.realPath(file)
-            val shown = if (inside(rootReal, real)) root.resolve(rootReal.relativize(real)) else null
-            when {
-                shown == null -> failure(HANDOFF, OUTSIDE)
-                // Never listed (see collect); a reference made up for one would open nothing on the host's side.
-                !readsAsText(shown) -> failure(HANDOFF, NOT_FILE)
-                else -> Answer(mapOf("ok" to true, "reference" to shown.toUri().toASCIIString(),
-                    "name" to shown.fileName.toString(), "reason" to ""))
-            }
+            if (!inside(rootReal, real)) return failure(HANDOFF, OUTSIDE)
+            val shown = root.resolve(rootReal.relativize(real))
+            // Never listed (see collect); a reference made up for one would open nothing on the host's side.
+            if (!readsAsText(shown)) return failure(HANDOFF, NOT_FILE)
+            return Answer(mapOf("ok" to true, "reference" to shown.toUri().toASCIIString(),
+                "name" to shown.fileName.toString(), "reason" to ""))
+        } catch (e: IOException) {
+            return failure(HANDOFF, if (readFailure(e) == GONE) GONE else FAILED)
         }
-    } catch (e: IOException) {
-        failure(HANDOFF, if (readFailure(e) == GONE) GONE else FAILED)
     }
 
     internal companion object {

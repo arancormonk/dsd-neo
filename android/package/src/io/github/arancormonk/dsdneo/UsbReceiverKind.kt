@@ -247,19 +247,24 @@ internal object UsbReceiverKind {
         while (index < args.size) {
             val arg = args[index]
             if (arg == "--") return false
-            if (arg == IQ_REPLAY || arg.startsWith("$IQ_REPLAY=") || arg == IQ_INFO || arg.startsWith("$IQ_INFO=") ||
-                arg == IQ_REPLAY_IF || arg in RECORDING_VALUES || RECORDING_VALUES.any { arg.startsWith("$it=") }
-            ) {
-                return true
-            }
-            val takesValue = arg !in PRESCAN_BOOTSTRAP_ONLY && (
-                arg in LONG_NEXT_ANY || arg in LONG_NEXT_PRESENT || arg in LONG_FREE_VALUE ||
-                    arg in LONG_NEXT_NON_OPTION
-                )
-            index += if (takesValue && index + 1 < args.size) 2 else 1
+            if (asksForReplay(arg)) return true
+            index += if (prescanTakesValue(arg) && index + 1 < args.size) 2 else 1
         }
         return false
     }
+
+    /** Whether [arg] is an option that makes a recording the input, alone or with its value after "=". */
+    private fun asksForReplay(arg: String): Boolean =
+        arg == IQ_REPLAY_IF || namesOption(arg, IQ_REPLAY) || namesOption(arg, IQ_INFO) ||
+            RECORDING_VALUES.any { namesOption(arg, it) }
+
+    private fun namesOption(arg: String, option: String): Boolean = arg == option || arg.startsWith("$option=")
+
+    /** Whether the pre-scan reads the argument after [arg] as [arg]'s value. */
+    private fun prescanTakesValue(arg: String): Boolean =
+        arg !in PRESCAN_BOOTSTRAP_ONLY && (
+            arg in LONG_NEXT_ANY || arg in LONG_NEXT_PRESENT || arg in LONG_FREE_VALUE || arg in LONG_NEXT_NON_OPTION
+            )
 
     /** What dsd_cli_compact_args() leaves for getopt: [args] without the long options it knows and their values. */
     private fun longOptionsRemoved(args: Array<String>): List<String> {

@@ -278,26 +278,7 @@ object RecordingExport {
         request: Request,
         missing: MutableList<String>,
     ): Int {
-        val paths = request.paths
-        val zip = request.zip
-        val pair = request.pair
-        val selected = selections(paths, request.selected)
-        if (paths.isEmpty() || (if (zip) request.names.size != paths.size else paths.size != 1) || selected == null) {
-            return FAILED
-        }
-        val files = paths.zip(selected).toMap()
-        val open: (String) -> InputStream? =
-            if (pair != null) pair::open else { path -> inputOpener(path, files.getValue(path)) }
-        val steps = object : DocumentTransfer.Steps {
-            override fun check() {
-                if (DocumentTransfer.isAborted) throw IOException("document transfers were aborted")
-                transfer.signal.throwIfCanceled()
-            }
-
-            override fun copied(count: Int) {
-                transfer.bytes += count
-            }
-        }
+        val selected = selectedFiles(request) ?: return FAILED
         // Before the document is opened for replacement: a transfer already known stale never truncates, or deletes, a
         // document the user picked. A pending Download-folder row made for it goes as for any other end (settled()).
         if (!selectionCurrent(transfer.id)) {
@@ -307,7 +288,7 @@ object RecordingExport {
         // A capture's two files are opened, and their baseline taken, before the document is touched: a pair already
         // gone or changed leaves the document the user picked as it was.
         try {
-            pair?.openBoth()
+            request.pair?.openBoth()
         } catch (e: CapturePair.Broken) {
             Log.w(TAG, "an I/Q capture file went or changed before it was saved; the document is left as it was", e)
             missing += e.path
@@ -319,56 +300,123 @@ object RecordingExport {
             Log.w(TAG, "could not open the document for call recordings", e)
             return if (transfer.signal.isCanceled) CANCELLED else FAILED
         }
-        val counted = CountingOutputStream(write.output, if (pair != null) pairZipLimit else Long.MAX_VALUE)
-        // A failed write's result. The document counts as written once it is open ("wt" may have cut it): a capture
-        // pair's document the provider would not delete is INCOMPLETE. A failure before the open leaves it as it was.
-        val failed = { cause: Throwable, result: Int -> unlessLeft(write.fail(cause) || pair == null, result) }
         return try {
-            // Again once the provider's open (which may wait) is done, before the first recording is read.
-            if (!selectionCurrent(transfer.id)) throw SelectionStaleException()
-            val written = if (zip) {
-                writeZip(counted, paths.toList(), request.names.toList(), steps, open, missing) { pair?.entryDone(it) }
+            if (writeFiles(write, transfer, request, selected, missing)) {
+                DONE
             } else {
-                writeOne(counted, paths[0], steps, open, missing)
-            }
-            if (written == 0) {
                 // Every recording went while the transfer ran: nothing to keep.
-                return failed(FileNotFoundException("every recording is gone"), MISSING)
+                abandon(write, request, FileNotFoundException("every recording is gone"), MISSING)
             }
-            // Read again while it was written: the store may have given a path it named to another recording. Asked
-            // again once the document is synced (that can wait), before it is closed as good; a capture's two files
-            // are checked together each time.
-            if (!selectionCurrent(transfer.id)) throw SelectionStaleException()
-            pair?.verifyBoth()
-            write.finish(counted.count) {
-                if (!selectionCurrent(transfer.id)) throw SelectionStaleException()
-                if (pair != null) {
-                    pair.verifyBoth()
-                    steps.check() // last before the close: a capture's Save cancelled until here keeps nothing
-                }
-            }
-            DONE
-        } catch (e: CapturePair.Broken) {
-            Log.w(TAG, "an I/Q capture file went or changed while it was saved; nothing is kept", e)
-            missing += e.path
-            failed(e, if (e.gone) MISSING else CHANGED)
-        } catch (e: ZipTooLargeException) {
-            Log.w(TAG, "an I/Q capture is too large for one ZIP without Zip64; nothing is kept", e)
-            failed(e, TOO_LARGE)
-        } catch (e: SelectionStaleException) {
-            Log.w(TAG, "call recordings were read again since they were selected; nothing is kept", e)
-            failed(e, CHANGED)
-        } catch (e: RecordingChangedException) {
-            Log.w(TAG, "a call recording changed since it was selected; nothing is kept", e)
-            missing += e.path // the store looks at it again, so the next export takes what is there now
-            failed(e, CHANGED)
         } catch (e: Exception) {
-            Log.w(TAG, "could not write call recordings into a document", e)
-            failed(e, if (transfer.signal.isCanceled) CANCELLED else FAILED)
+            abandon(write, request, e, failureOf(e, transfer, missing))
         } catch (e: Throwable) {
             // An Error still closes the document and leaves the transfers in flight, then goes on up.
             write.fail(e)
             throw e
+        }
+    }
+
+    /** The files [request] writes, each as it was selected; null when it does not describe a ZIP or one file whole. */
+    private fun selectedFiles(request: Request): Map<String, Selected>? {
+        val paths = request.paths
+        val described = if (request.zip) request.names.size == paths.size else paths.size == 1
+        if (paths.isEmpty() || !described) {
+            return null
+        }
+        return selections(paths, request.selected)?.let { paths.zip(it).toMap() }
+    }
+
+    /**
+     * Writes [request]'s files into the open document [write] and closes it as good; false, with the document still
+     * open, when every one of them was gone.
+     */
+    private fun writeFiles(
+        write: DocumentCopies.DocumentWrite,
+        transfer: Transfer,
+        request: Request,
+        selected: Map<String, Selected>,
+        missing: MutableList<String>,
+    ): Boolean {
+        val pair = request.pair
+        val steps = TransferSteps(transfer)
+        val open: (String) -> InputStream? =
+            if (pair != null) pair::open else { path -> inputOpener(path, selected.getValue(path)) }
+        val counted = CountingOutputStream(write.output, if (pair != null) pairZipLimit else Long.MAX_VALUE)
+        // Again once the provider's open (which may wait) is done, before the first recording is read.
+        requireCurrent(transfer)
+        val written = if (request.zip) {
+            writeZip(counted, request.paths.toList(), request.names.toList(), steps, open, missing) {
+                pair?.entryDone(it)
+            }
+        } else {
+            writeOne(counted, request.paths[0], steps, open, missing)
+        }
+        if (written == 0) {
+            return false
+        }
+        // Read again while it was written: the store may have given a path it named to another recording. Asked
+        // again once the document is synced (that can wait), before it is closed as good; a capture's two files
+        // are checked together each time.
+        requireCurrent(transfer)
+        pair?.verifyBoth()
+        write.finish(counted.count) {
+            requireCurrent(transfer)
+            if (pair != null) {
+                pair.verifyBoth()
+                steps.check() // last before the close: a capture's Save cancelled until here keeps nothing
+            }
+        }
+        return true
+    }
+
+    private fun requireCurrent(transfer: Transfer) {
+        if (!selectionCurrent(transfer.id)) throw SelectionStaleException()
+    }
+
+    /** What a copy asks and tells [transfer] between chunks. */
+    private class TransferSteps(private val transfer: Transfer) : DocumentTransfer.Steps {
+        override fun check() {
+            if (DocumentTransfer.isAborted) throw IOException("document transfers were aborted")
+            transfer.signal.throwIfCanceled()
+        }
+
+        override fun copied(count: Int) {
+            transfer.bytes += count
+        }
+    }
+
+    /**
+     * A failed write's result. The document counts as written once it is open ("wt" may have cut it): a capture
+     * pair's document the provider would not delete is INCOMPLETE. A failure before the open leaves it as it was.
+     */
+    private fun abandon(write: DocumentCopies.DocumentWrite, request: Request, cause: Throwable, result: Int): Int =
+        unlessLeft(write.fail(cause) || request.pair == null, result)
+
+    /** The result code of a write that failed with [e], logged; a file it names goes in [missing]. */
+    private fun failureOf(e: Exception, transfer: Transfer, missing: MutableList<String>): Int {
+        when (e) {
+            is CapturePair.Broken -> {
+                Log.w(TAG, "an I/Q capture file went or changed while it was saved; nothing is kept", e)
+                missing += e.path
+                return if (e.gone) MISSING else CHANGED
+            }
+            is ZipTooLargeException -> {
+                Log.w(TAG, "an I/Q capture is too large for one ZIP without Zip64; nothing is kept", e)
+                return TOO_LARGE
+            }
+            is SelectionStaleException -> {
+                Log.w(TAG, "call recordings were read again since they were selected; nothing is kept", e)
+                return CHANGED
+            }
+            is RecordingChangedException -> {
+                Log.w(TAG, "a call recording changed since it was selected; nothing is kept", e)
+                missing += e.path // the store looks at it again, so the next export takes what is there now
+                return CHANGED
+            }
+            else -> {
+                Log.w(TAG, "could not write call recordings into a document", e)
+                return if (transfer.signal.isCanceled) CANCELLED else FAILED
+            }
         }
     }
 

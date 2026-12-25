@@ -1473,14 +1473,25 @@ class RecordingPlayer(
             return
         }
         if (gap) {
-            if (ensureFocus()) {
-                if (!interrupted && gapSinceMs < 0) {
-                    runGap()
-                }
-                publish()
-            }
+            advanceGap()
             return
         }
+        advanceItem()
+    }
+
+    /** [advance] in the gap between two calls: it runs once the play has the focus. */
+    private fun advanceGap() {
+        if (!ensureFocus()) {
+            return
+        }
+        if (!interrupted && gapSinceMs < 0) {
+            runGap()
+        }
+        publish()
+    }
+
+    /** [advance] on a recording: it starts once it is prepared and the play has the focus. */
+    private fun advanceItem() {
         val current = player
         if (current == null || !prepared || playing || startPending != 0L) {
             publish()

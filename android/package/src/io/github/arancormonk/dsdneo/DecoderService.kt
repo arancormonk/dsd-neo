@@ -82,12 +82,14 @@ class DecoderService : Service() {
             ACTION_START -> {
                 val args = intent.getStringArrayExtra(EXTRA_ARGS) ?: emptyArray()
                 startDecoding(
-                    args,
-                    startId,
-                    intent.getLongExtra(EXTRA_ATTEMPT, 0L),
-                    intent.getLongExtra(EXTRA_PROCESS, 0L),
-                    intent.getLongExtra(EXTRA_EXPECTED_STOP_GENERATION, NO_STOP_EXPECTATION),
-                    intent.getLongExtra(EXTRA_EXPECTED_FOREGROUND_EPOCH, NO_FOREGROUND_EXPECTATION)
+                    StartRequest(
+                        args,
+                        startId,
+                        intent.getLongExtra(EXTRA_ATTEMPT, 0L),
+                        intent.getLongExtra(EXTRA_PROCESS, 0L),
+                        intent.getLongExtra(EXTRA_EXPECTED_STOP_GENERATION, NO_STOP_EXPECTATION),
+                        intent.getLongExtra(EXTRA_EXPECTED_FOREGROUND_EPOCH, NO_FOREGROUND_EXPECTATION)
+                    )
                 )
             }
             ACTION_STOP -> {
@@ -188,7 +190,7 @@ class DecoderService : Service() {
     }
 
     /**
-     * Runs one start on the main thread. [attempt] is the host's id for it (0: a start without one): the host retires
+     * One START as it was delivered. [attempt] is the host's id for it (0: a start without one): the host retires
      * an attempt it has given up on (retireAttempts()), and a retired or superseded attempt never runs (#782).
      * [process] is the [processToken] of the process that sent it. [expectedStopGeneration] is the
      * [userStopGeneration] its sender last read, or [NO_STOP_EXPECTATION]: a user stop since then wins over the
@@ -196,98 +198,51 @@ class DecoderService : Service() {
      * published (#786). [expectedForegroundEpoch] is the [ForegroundEpoch] its sender's switch was decided in, or
      * [NO_FOREGROUND_EXPECTATION]: leaving the foreground since then wins the same way.
      */
-    private fun startDecoding(
-        args: Array<String>,
-        startId: Int,
-        attempt: Long,
-        process: Long,
-        expectedStopGeneration: Long,
-        expectedForegroundEpoch: Long
-    ) {
-        var rejectedIn: State? = null
-        var foreign = false
-        var supersededWhileBusy: StartEnd? = null
-        var supersededAtAcceptance: StartEnd? = null
-        val session = synchronized(lock) {
-            // Publish the id with the decision to start or reject. Doing this before
-            // foreground promotion lets an old worker take a new run's id while the
-            // main thread is still in the notification binder call.
-            lastStart = DeliveredStart(serial, startId)
-            // First: a dead process's START, which the platform redelivers into this one, belongs to a host that no
-            // longer exists, and its attempt id means nothing next to this process's own, which count from 1 again.
-            if ((attempt != 0L || process != 0L) && process != processToken) {
-                foreign = true
-                rejectedIn = state
-                return@synchronized 0L
-            }
-            // Before the busy check: a start the host has given up on is nothing to the run that holds the service.
-            if (attempt != 0L && (attempt <= retiredThrough || attempt <= newestAttempt)) {
-                rejectedIn = state
-                return@synchronized 0L
-            }
-            // Before the busy check too (#786): a start the user's Stop or leaving the foreground superseded is no
-            // failure of the run that holds the service, so it is turned away silently, as a retired one is. Found
-            // IDLE, it is decided below.
-            if (state != State.IDLE) {
-                supersededWhileBusy = supersededEnd(expectedStopGeneration, expectedForegroundEpoch)
-            }
-            if (supersededWhileBusy != null) {
-                rejectedIn = state
-                return@synchronized 0L
-            }
-            if (state != State.IDLE) {
-                // Not a terminal failure: the run that holds the service keeps its
-                // notification and its polling, which onStartCommand re-arms below.
-                lastError = getString(R.string.error_busy)
-                Log.w(TAG, "start rejected in state $state")
+    private class StartRequest(
+        val args: Array<String>,
+        val startId: Int,
+        val attempt: Long,
+        val process: Long,
+        val expectedStopGeneration: Long,
+        val expectedForegroundEpoch: Long
+    )
+
+    /** What [admit] decided about a start. */
+    private sealed class Admission {
+        /** The service is STARTING [session] for it. */
+        class Accepted(val session: Long) : Admission()
+
+        /** Another run holds the service and keeps its notification and its polling: no terminal failure. */
+        object Busy : Admission()
+
+        /** Superseded as it was accepted: its session's record says so, and nothing ran. */
+        class Superseded(val end: StartEnd) : Admission()
+
+        /** Turned away in state [found] with no session of its own; [why] ends the diagnostic. */
+        class Rejected(val found: State, val why: String) : Admission()
+    }
+
+    /** Runs one start on the main thread, up to its engine thread. */
+    private fun startDecoding(request: StartRequest) {
+        val attempt = request.attempt
+        val session = when (val admission = synchronized(lock) { admit(request) }) {
+            is Admission.Accepted -> admission.session
+            Admission.Busy -> return
+            is Admission.Superseded -> {
+                DsdNative.nativeHostDiagnostic(
+                    "service: start attempt $attempt ${admission.end.wording} before it was accepted; nothing ran"
+                )
+                stopIfIdle()
                 return
             }
-            state = State.STARTING
-            sessionId += 1
-            terminalReason = DsdNative.RUN_PENDING
-            deviceError = 0
-            lastError = ""
-            attemptId = attempt
-            if (attempt != 0L) {
-                newestAttempt = attempt
+            is Admission.Rejected -> {
+                // The host already shows what became of it, and a later attempt may own the screen.
+                DsdNative.nativeHostDiagnostic(
+                    "service: start attempt $attempt rejected${admission.why} (state ${admission.found})"
+                )
+                stopIfIdle()
+                return
             }
-            cancelRequested = false
-            attemptRan = false
-            failureKind = ""
-            receiverTake = UsbSessionTake()
-            stopExpectation = expectedStopGeneration
-            epochExpectation = expectedForegroundEpoch
-            superseded = false
-            // A session of its own, so the record the host reads names the attempt and why it never ran (#786).
-            supersededAtAcceptance = supersededEnd(stopExpectation, epochExpectation)
-            if (supersededAtAcceptance != null) {
-                superseded = true
-                terminalReason = DsdNative.RUN_CANCELLED
-                state = State.IDLE
-                return@synchronized 0L
-            }
-            sessionId
-        }
-        supersededAtAcceptance?.let { end ->
-            DsdNative.nativeHostDiagnostic(
-                "service: start attempt $attempt ${end.wording} before it was accepted; nothing ran"
-            )
-            stopIfIdle()
-            return
-        }
-        rejectedIn?.let { found ->
-            // The host already shows what became of it, and a later attempt may own the screen.
-            DsdNative.nativeHostDiagnostic(
-                if (foreign) {
-                    "service: start attempt $attempt rejected: sent by an earlier process (state $found)"
-                } else if (supersededWhileBusy != null) {
-                    "service: start attempt $attempt rejected: ${supersededWhileBusy?.wording} (state $found)"
-                } else {
-                    "service: start attempt $attempt rejected as retired or superseded (state $found)"
-                }
-            )
-            stopIfIdle()
-            return
         }
 
         // The device is about to be opened: keep the diagnostics start window open through it.
@@ -295,26 +250,7 @@ class DecoderService : Service() {
         updateNotification(getString(R.string.decoder_starting))
         acquireWakeLock(this)
 
-        if (!initialized) {
-            val rc = DsdNative.nativeInit(filesDir.absolutePath)
-            if (rc != DsdNative.STATUS_OK) {
-                failStart("nativeInit failed ($rc)", getString(R.string.error_init_failed, rc))
-                return
-            }
-            initialized = true
-        }
-
-        // The arguments' structure as the bootstrap checks it first (#1037): a start it refuses (an option where a value
-        // belongs, a stray word) takes no receiver and configures nothing. The reason, which names an option and can
-        // name a key's (--rdio-api-key), goes on the start card only, never into the log.
-        val refusal = arrayOfNulls<String>(1)
-        if (DsdNative.nativeCheckArgv(args, refusal) != DsdNative.STATUS_OK) {
-            val why = refusal[0] ?: "the start's arguments could not be read"
-            failStart(
-                "start refused before configure: its arguments were refused",
-                getString(R.string.error_command_line_refused, why),
-                FAILURE_CONFIGURATION
-            )
+        if (!initializeEngine() || !argumentsAccepted(request.args)) {
             return
         }
         // A retirement that landed since IDLE->STARTING, the check above included, ends the start here, before it
@@ -322,23 +258,127 @@ class DecoderService : Service() {
         if (cancelledBeforeConfigure(attempt)) {
             return
         }
-        // The start's local receiver gets a connection of its own: the first session takes the one opened for it,
-        // and every later one reopens the device (#782). Here, on the main thread with the USB broadcasts, so no
-        // detach or access request lands in the middle; the engine is idle, since the service was IDLE.
-        val receiver = UsbReceiverKind.sourceOfArgs(args)
-        if (receiver.isNotEmpty()) {
-            // The serial the arguments name, not the one the saved system asked for: an Advanced -i wins.
-            val take = UsbSourceManager.takeForSession(this, receiver, UsbReceiverKind.rtlSerialOfArgs(args))
-            if (take.failureKind.isNotEmpty()) {
-                failStart(take.reason, take.message.ifEmpty { receiverFailureText(take.failureKind) }, take.failureKind)
-                return
-            }
-            synchronized(lock) { receiverTake = take }
-            if (cancelledBeforeConfigure(attempt)) {
-                return
-            }
+        if (!takeReceiver(request) || !configureEngine(request.args, session)) {
+            return
         }
+        runConfigured(attempt, session)
+        // Polling is armed by onStartCommand() once the state settles; see the note there.
+    }
 
+    /** Under [lock]: accepts [request], or says why it will not run. */
+    private fun admit(request: StartRequest): Admission {
+        val attempt = request.attempt
+        // Publish the id with the decision to start or reject. Doing this before
+        // foreground promotion lets an old worker take a new run's id while the
+        // main thread is still in the notification binder call.
+        lastStart = DeliveredStart(serial, request.startId)
+        // First: a dead process's START, which the platform redelivers into this one, belongs to a host that no
+        // longer exists, and its attempt id means nothing next to this process's own, which count from 1 again.
+        if ((attempt != 0L || request.process != 0L) && request.process != processToken) {
+            return Admission.Rejected(state, ": sent by an earlier process")
+        }
+        // Before the busy check: a start the host has given up on is nothing to the run that holds the service.
+        if (attempt != 0L && (attempt <= retiredThrough || attempt <= newestAttempt)) {
+            return Admission.Rejected(state, " as retired or superseded")
+        }
+        if (state == State.IDLE) {
+            return accept(request)
+        }
+        // Before the busy answer too (#786): a start the user's Stop or leaving the foreground superseded is no
+        // failure of the run that holds the service, so it is turned away silently, as a retired one is. Found
+        // IDLE, it is decided in accept().
+        supersededEnd(request.expectedStopGeneration, request.expectedForegroundEpoch)?.let { end ->
+            return Admission.Rejected(state, ": ${end.wording}")
+        }
+        // Not a terminal failure: the run that holds the service keeps its
+        // notification and its polling, which onStartCommand re-arms below.
+        lastError = getString(R.string.error_busy)
+        Log.w(TAG, "start rejected in state $state")
+        return Admission.Busy
+    }
+
+    /** Under [lock], with the service IDLE: [request] gets a session, which is STARTING unless it is superseded now. */
+    private fun accept(request: StartRequest): Admission {
+        state = State.STARTING
+        sessionId += 1
+        terminalReason = DsdNative.RUN_PENDING
+        deviceError = 0
+        lastError = ""
+        attemptId = request.attempt
+        if (request.attempt != 0L) {
+            newestAttempt = request.attempt
+        }
+        cancelRequested = false
+        attemptRan = false
+        failureKind = ""
+        receiverTake = UsbSessionTake()
+        stopExpectation = request.expectedStopGeneration
+        epochExpectation = request.expectedForegroundEpoch
+        superseded = false
+        // A session of its own, so the record the host reads names the attempt and why it never ran (#786).
+        val end = supersededEnd(stopExpectation, epochExpectation) ?: return Admission.Accepted(sessionId)
+        superseded = true
+        terminalReason = DsdNative.RUN_CANCELLED
+        state = State.IDLE
+        return Admission.Superseded(end)
+    }
+
+    /** The native side's one-time setup; false when it failed, which ended the start. */
+    private fun initializeEngine(): Boolean {
+        if (initialized) {
+            return true
+        }
+        val rc = DsdNative.nativeInit(filesDir.absolutePath)
+        if (rc != DsdNative.STATUS_OK) {
+            failStart("nativeInit failed ($rc)", getString(R.string.error_init_failed, rc))
+            return false
+        }
+        initialized = true
+        return true
+    }
+
+    /**
+     * The arguments' structure as the bootstrap checks it first (#1037): a start it refuses (an option where a value
+     * belongs, a stray word) takes no receiver and configures nothing, and ends here (false). The reason, which names
+     * an option and can name a key's (--rdio-api-key), goes on the start card only, never into the log.
+     */
+    private fun argumentsAccepted(args: Array<String>): Boolean {
+        val refusal = arrayOfNulls<String>(1)
+        if (DsdNative.nativeCheckArgv(args, refusal) == DsdNative.STATUS_OK) {
+            return true
+        }
+        val why = refusal[0] ?: "the start's arguments could not be read"
+        failStart(
+            "start refused before configure: its arguments were refused",
+            getString(R.string.error_command_line_refused, why),
+            FAILURE_CONFIGURATION
+        )
+        return false
+    }
+
+    /**
+     * The start's local receiver gets a connection of its own: the first session takes the one opened for it,
+     * and every later one reopens the device (#782). Here, on the main thread with the USB broadcasts, so no
+     * detach or access request lands in the middle; the engine is idle, since the service was IDLE. False when the
+     * start ended here.
+     */
+    private fun takeReceiver(request: StartRequest): Boolean {
+        val receiver = UsbReceiverKind.sourceOfArgs(request.args)
+        if (receiver.isEmpty()) {
+            return true
+        }
+        // The serial the arguments name, not the one the saved system asked for: an Advanced -i wins.
+        val take = UsbSourceManager.takeForSession(this, receiver, UsbReceiverKind.rtlSerialOfArgs(request.args))
+        if (take.failureKind.isNotEmpty()) {
+            failStart(take.reason, take.message.ifEmpty { receiverFailureText(take.failureKind) }, take.failureKind)
+            return false
+        }
+        synchronized(lock) { receiverTake = take }
+        return !cancelledBeforeConfigure(request.attempt)
+    }
+
+    /** Configures [session]'s run; false when there is none to start: a one-shot option that is done, or a failure. */
+    private fun configureEngine(args: Array<String>, session: Long): Boolean {
         DsdNative.nativeHostDiagnostic("service: configuring the engine")
         // On the main thread, as is the USB receiver: a detach is handled only once this returns, when the native
         // record already names the session's receiver (nativeSessionUsesLocalReceiver(), #647).
@@ -353,50 +393,21 @@ class DecoderService : Service() {
                 state = State.IDLE
             }
             finishIdle()
-            return
+            return false
         }
         if (configureRc != DsdNative.STATUS_OK) {
             failStart(
                 "nativeConfigure failed ($configureRc)",
                 getString(R.string.error_configure_failed, configureRc)
             )
-            return
+            return false
         }
-        val thread = Thread({
-            DsdNative.nativeHostDiagnostic("service: engine run starting")
-            val rc = DsdNative.nativeRun()
-            Log.i(TAG, "engine run returned $rc")
-            DsdNative.nativeHostDiagnostic("engine run returned $rc")
-            // A stall can leave the RTL-SDR owing a USB reset before its next open; the broker keeps that on the
-            // attachment, across processes too (#782).
-            UsbSourceManager.noteSessionEnded()
-            // Released before the state drops to IDLE. acquireWakeLock is a no-op while
-            // a lock is held, so a start that observes IDLE first would find the lock
-            // still ours and decode with nothing keeping the CPU awake.
-            releaseWakeLock()
-            val completedStart = synchronized(lock) {
-                val result = DsdNative.nativeLifecycleStatus()
-                if (result != null && result.size >= 5 && result[0] == sessionId) {
-                    terminalReason = result[2].toInt()
-                    deviceError = result[4].toInt()
-                }
-                if (terminalReason == DsdNative.RUN_FAILED || rc != DsdNative.STATUS_OK && terminalReason == DsdNative.RUN_PENDING) {
-                    terminalReason = DsdNative.RUN_FAILED
-                    // Codes only: raw configuration/argv text can contain keys.
-                    lastError = "Decoder run failed ($rc)" + if (deviceError != 0) "; USB open/claim error $deviceError" else ""
-                }
-                state = State.IDLE
-                // Only if it is still ours: a start that raced a timed-out join has
-                // already installed its own thread here.
-                if (engineThread === Thread.currentThread()) {
-                    engineThread = null
-                }
-                // Capture before publishing IDLE to another start. Reading lastStart later
-                // could stop the new run instead of the one this worker just finished.
-                lastStart
-            }
-            routeSessionEnd(session, completedStart)
-        }, "dsd-neo-engine")
+        return true
+    }
+
+    /** Publishes the configured [session] RUNNING and starts its engine thread, unless [attempt] ended meanwhile. */
+    private fun runConfigured(attempt: Long, session: Long) {
+        val thread = Thread({ runEngine(session) }, "dsd-neo-engine")
         // Atomic with the host's retirement: a retireAttempts() that found this attempt STARTING latched the
         // cancellation, and one that comes after this block finds it RUNNING and leaves it running. The latch is
         // not the native stop flag, which nativeConfigure() clears. Atomic with a user stop too (#786): one counted
@@ -416,7 +427,48 @@ class DecoderService : Service() {
         }
         updateNotification(getString(R.string.decoder_running))
         thread.start()
-        // Polling is armed by onStartCommand() once the state settles; see the note there.
+    }
+
+    /** The engine thread's body: [session]'s run, from the first frame to the session's end. */
+    private fun runEngine(session: Long) {
+        DsdNative.nativeHostDiagnostic("service: engine run starting")
+        val rc = DsdNative.nativeRun()
+        Log.i(TAG, "engine run returned $rc")
+        DsdNative.nativeHostDiagnostic("engine run returned $rc")
+        // A stall can leave the RTL-SDR owing a USB reset before its next open; the broker keeps that on the
+        // attachment, across processes too (#782).
+        UsbSourceManager.noteSessionEnded()
+        // Released before the state drops to IDLE. acquireWakeLock is a no-op while
+        // a lock is held, so a start that observes IDLE first would find the lock
+        // still ours and decode with nothing keeping the CPU awake.
+        releaseWakeLock()
+        val completedStart = synchronized(lock) {
+            recordRunEnd(rc)
+            state = State.IDLE
+            // Only if it is still ours: a start that raced a timed-out join has
+            // already installed its own thread here.
+            if (engineThread === Thread.currentThread()) {
+                engineThread = null
+            }
+            // Capture before publishing IDLE to another start. Reading lastStart later
+            // could stop the new run instead of the one this worker just finished.
+            lastStart
+        }
+        routeSessionEnd(session, completedStart)
+    }
+
+    /** Under [lock]: how the run that returned [rc] ended, from the native record when that is this session's. */
+    private fun recordRunEnd(rc: Int) {
+        val result = DsdNative.nativeLifecycleStatus()
+        if (result != null && result.size >= 5 && result[0] == sessionId) {
+            terminalReason = result[2].toInt()
+            deviceError = result[4].toInt()
+        }
+        if (terminalReason == DsdNative.RUN_FAILED || rc != DsdNative.STATUS_OK && terminalReason == DsdNative.RUN_PENDING) {
+            terminalReason = DsdNative.RUN_FAILED
+            // Codes only: raw configuration/argv text can contain keys.
+            lastError = "Decoder run failed ($rc)" + if (deviceError != 0) "; USB open/claim error $deviceError" else ""
+        }
     }
 
     /**
@@ -1376,7 +1428,7 @@ class DecoderService : Service() {
                 }
             }
             if (!published) {
-                fresh.release()
+                letGo(fresh)
             }
         }
 
@@ -1386,8 +1438,14 @@ class DecoderService : Service() {
                 wakeLock = null
                 current
             }
-            if (held != null && held.isHeld) {
-                held.release()
+            if (held != null) {
+                letGo(held)
+            }
+        }
+
+        private fun letGo(lock: PowerManager.WakeLock) {
+            if (lock.isHeld) {
+                lock.release()
             }
         }
 
@@ -1527,34 +1585,56 @@ class DecoderService : Service() {
             }
         }
 
-        /** One coherent lifecycle record for the UI's existing tick. Reading the
-         * native record here uses its short-held status lock, never the configure
-         * lock or the single-consumer decoder snapshot. */
-        @JvmStatic
-        fun lifecycleStatus(): String = synchronized(lock) {
-            val native = DsdNative.nativeLifecycleStatus()
-            val fields = native?.takeIf { it.size >= 5 } ?: LongArray(5)
-            val matches = fields.size >= 5 && fields[0] == sessionId && sessionId != 0L
+        /**
+         * The native lifecycle record beside the service's own state. [current]: it is the service's session's, so its
+         * fields count; another run's, or none, reads as 0 in every field.
+         */
+        private class NativeRun(record: LongArray?, session: Long) {
+            private val fields = record?.takeIf { it.size >= 5 } ?: LongArray(5)
+            val current = fields[0] == session && session != 0L
+            /** The run's own result code, whichever session's it is. */
+            val result = fields[3]
+
+            /** Field [index] of a current record that has at least [size] fields, else 0. */
+            fun field(index: Int, size: Int): Int = if (current && fields.size >= size) fields[index].toInt() else 0
+        }
+
+        /** Under [lock]: why the session ended, or [DsdNative.RUN_PENDING]. */
+        private fun reasonOf(run: NativeRun): Int = when {
+            terminalReason != DsdNative.RUN_PENDING -> terminalReason
             // A native result may arrive before the worker releases its wake lock
             // and publishes IDLE. Preserve it beside the actual service state;
             // the host must keep restart disabled until that state becomes IDLE.
             // Not while STARTING (#786): a configure that failed is not yet the start's outcome, which the service
             // decides next (a failure, or a cancelled start that was retired or superseded meanwhile).
-            val reason = if (terminalReason != DsdNative.RUN_PENDING) terminalReason
-                         else if (matches && state != State.STARTING) fields[2].toInt() else DsdNative.RUN_PENDING
-            val usbError = if (matches) fields[4].toInt() else deviceError
-            val error = if (lastError.isNotEmpty()) lastError
-                        else if (reason == DsdNative.RUN_FAILED) "Decoder run failed (${fields[3]})" +
-                            if (usbError != 0) "; USB open/claim error $usbError" else ""
-                        else ""
+            run.current && state != State.STARTING -> run.field(2, 5)
+            else -> DsdNative.RUN_PENDING
+        }
+
+        /** Under [lock]: the start's own error, else what a failed run says of itself, else "". */
+        private fun errorOf(run: NativeRun, reason: Int, usbError: Int): String = when {
+            lastError.isNotEmpty() -> lastError
+            reason == DsdNative.RUN_FAILED ->
+                "Decoder run failed (${run.result})" + if (usbError != 0) "; USB open/claim error $usbError" else ""
+            else -> ""
+        }
+
+        /** One coherent lifecycle record for the UI's existing tick. Reading the
+         * native record here uses its short-held status lock, never the configure
+         * lock or the single-consumer decoder snapshot. */
+        @JvmStatic
+        fun lifecycleStatus(): String = synchronized(lock) {
+            val run = NativeRun(DsdNative.nativeLifecycleStatus(), sessionId)
+            val reason = reasonOf(run)
+            val usbError = if (run.current) run.field(4, 5) else deviceError
             JSONObject().put("sessionId", sessionId).put("state", state.name)
-                .put("initialized", matches && fields[1] != 0L)
-                .put("reason", reason).put("deviceError", usbError).put("lastError", error)
-                .put("inputFailure", if (matches && fields.size >= 7) fields[5].toInt() else 0)
-                .put("inputError", if (matches && fields.size >= 7) fields[6].toInt() else 0)
+                .put("initialized", run.field(1, 5) != 0)
+                .put("reason", reason).put("deviceError", usbError).put("lastError", errorOf(run, reason, usbError))
+                .put("inputFailure", run.field(5, 7))
+                .put("inputError", run.field(6, 7))
                 // #647: why the session ended and its receiver, published while its cleanup still runs.
-                .put("endCause", if (matches && fields.size >= 9) fields[7].toInt() else 0)
-                .put("receiverSource", if (matches && fields.size >= 9) fields[8].toInt() else 0)
+                .put("endCause", run.field(7, 9))
+                .put("receiverSource", run.field(8, 9))
                 .put("endingAcknowledged", endingAcknowledged)
                 // #782: the attempt this session was started for, and its attempt-scoped failure.
                 .put("attemptId", attemptId).put("failureKind", failureKind)

@@ -1325,10 +1325,16 @@ def usb_broker_contract():
     if not re.search(r"requests\.onReply\(\s*intent\.getIntExtra\(EXTRA_GENERATION,", manager):
         return f"{where}: a permission reply must be matched to its request by generation"
     # #647 B8: a detach stops the engine only for a session that uses the local receiver, and always releases.
-    detach = re.search(r"UsbManager\.ACTION_USB_DEVICE_DETACHED ->(.*?)UsbManager\.ACTION_USB_DEVICE_ATTACHED ->", manager, re.S)
+    detach = method_body(manager, "private fun endDetachedConnection()") or ""
+    detached = method_body(manager, "private fun deviceDetached(") or ""
+    if (
+        "UsbManager.ACTION_USB_DEVICE_DETACHED -> deviceDetached(context, intent)" not in manager
+        or detached.count("endDetachedConnection()") != 1
+    ):
+        return f"{where}: a detach broadcast must go through deviceDetached() to endDetachedConnection()"
     owner = r"ownsSession = DsdNative\.nativeSessionUsesLocalReceiver\(\) \|\|\s*DsdNative\.nativeIsUsbFdInUse\(\)\n"
     stop = r"if \(ownsSession\) \{[^}]*EngineStop\.request\(StopCause\.DEVICE_DETACHED,[^}]*\}(\s*else \{[^}]*\})?\s*release\(\)"
-    if not detach or not re.search(owner, detach.group(1)) or not re.search(stop, detach.group(1)):
+    if not re.search(owner, detach) or not re.search(stop, detach):
         return (
             f"{where}: a detach must stop the engine only when nativeSessionUsesLocalReceiver() or nativeIsUsbFdInUse() "
             "says the session uses it, and release the connection either way"
