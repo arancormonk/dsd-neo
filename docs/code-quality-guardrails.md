@@ -71,7 +71,8 @@ Run the smallest useful set before opening a PR, then broaden it when the change
   - `tools/shell_lint.sh` (ShellCheck plus `shfmt -d` for shell scripts and hooks).
   - `tools/workflow_lint.sh` (actionlint for GitHub Actions workflows).
   - `tools/zizmor.sh` (GitHub Actions security analysis with SARIF support).
-  - `tools/osv_scan.sh` (OSV dependency and vendored C/C++ vulnerability scanning).
+  - `tools/osv_scan.sh` (OSV dependency and vendored C/C++ vulnerability scanning, with the Android app's resolved Maven
+    packages from `tools/android_osv_packages.py`).
   - `tools/cmake_format_check.sh` (CMake formatting with gersemi; use `--fix` to rewrite).
   - `tools/gitleaks.sh` (secret scanning with SARIF output for GitHub code scanning).
   - `tools/lizard.sh` (function complexity and length of the C, C++ and Kotlin in `src`, `include`, `apps` and `android`;

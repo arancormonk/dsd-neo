@@ -32544,6 +32544,20 @@ if(Python3_Interpreter_FOUND)
             ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_android_runtime_lock.py
     )
+    # The locked Gradle runtime classpath and the Gradle plugin as OSV-Scanner input,
+    # and tools/osv_scan.sh with a fake scanner.
+    add_test(
+        NAME TOOLS_ANDROID_OSV_PACKAGES
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_android_osv_packages.py
+    )
+    if(DSD_NEO_BASH_EXECUTABLE)
+        set_tests_properties(
+            TOOLS_ANDROID_OSV_PACKAGES
+            PROPERTIES ENVIRONMENT "DSD_TEST_BASH=${DSD_NEO_BASH_EXECUTABLE}"
+        )
+    endif()
     # The directions to Qt's source that go beside every APK: generated from the
     # Qt kit the build used, published with the APK and in a release's notes.
     add_test(
