@@ -69,28 +69,45 @@ check pass android/demo.cpp <<< '__android_log_print(ANDROID_LOG_INFO, kLogTag, 
 check pass android/third_party/libusb/demo.c <<< '__android_log_write(ANDROID_LOG_INFO, "usb", key);'
 
 # Kotlin: Log, HostDiagnostics, the native entry point and the wrappers.
-# shellcheck disable=SC2016 # Kotlin templates, not shell expansions.
-{
-  check refuse "$kt" <<< 'Log.i(TAG, "signed in with $password")'
-  check refuse "$kt" <<< 'Log.w(TAG, "signed in with ${vault.password.trim()}", e)'
-  check refuse "$kt" <<< 'Log.d(TAG, "key: " + text)'
-  check refuse "$kt" <<< 'Log.e(TAG, "password=$text")'
-  check refuse "$kt" <<< 'HostDiagnostics.submit("start: ${describe(encryptionKey)}")'
-  check refuse "$kt" <<< 'DsdNative.nativeHostDiagnostic("start: $apiToken")'
-  check refuse "$kt" <<< 'println(passphrase)'
-  check refuse "$kt" << 'EOF_CASE'
+check refuse "$kt" << 'EOF_CASE'
+Log.i(TAG, "signed in with $password")
+EOF_CASE
+check refuse "$kt" << 'EOF_CASE'
+Log.w(TAG, "signed in with ${vault.password.trim()}", e)
+EOF_CASE
+check refuse "$kt" <<< 'Log.d(TAG, "key: " + text)'
+check refuse "$kt" << 'EOF_CASE'
+Log.e(TAG, "password=$text")
+EOF_CASE
+check refuse "$kt" << 'EOF_CASE'
+HostDiagnostics.submit("start: ${describe(encryptionKey)}")
+EOF_CASE
+check refuse "$kt" << 'EOF_CASE'
+DsdNative.nativeHostDiagnostic("start: $apiToken")
+EOF_CASE
+check refuse "$kt" <<< 'println(passphrase)'
+check refuse "$kt" << 'EOF_CASE'
 HostDiagnostics.submit(
     if (ok) "stored"
     else "refused: ${"for ${user(password)}"}"
 )
 EOF_CASE
-  check pass "$kt" <<< 'Log.i(TAG, "encrypted, key ID $keyId, ALG $algId")'
-  check pass "$kt" <<< 'Log.i(TAG, "saved password ${if (hasPassword) "stored" else "none"}")'
-  check pass "$kt" <<< 'HostDiagnostics.submit("saved sign-in: password removed")'
-  check pass "$kt" <<< 'Log.i(TAG, "ready") // never logs $password'
-  check pass "$kt" <<< 'Log.w(TAG, "media key ${event.keyCode} ignored"); store(password)'
-  check pass "$kt" <<< 'Log.i(TAG, "a literal \$password")'
-}
+check pass "$kt" << 'EOF_CASE'
+Log.i(TAG, "encrypted, key ID $keyId, ALG $algId")
+EOF_CASE
+check pass "$kt" << 'EOF_CASE'
+Log.i(TAG, "saved password ${if (hasPassword) "stored" else "none"}")
+EOF_CASE
+check pass "$kt" <<< 'HostDiagnostics.submit("saved sign-in: password removed")'
+check pass "$kt" << 'EOF_CASE'
+Log.i(TAG, "ready") // never logs $password
+EOF_CASE
+check pass "$kt" << 'EOF_CASE'
+Log.w(TAG, "media key ${event.keyCode} ignored"); store(password)
+EOF_CASE
+check pass "$kt" << 'EOF_CASE'
+Log.i(TAG, "a literal \$password")
+EOF_CASE
 
 # Qt's message functions and streams, and the diagnostics log.
 qt=src/ui/qt/demo.cpp
