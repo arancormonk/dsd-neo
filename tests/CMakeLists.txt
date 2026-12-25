@@ -423,6 +423,13 @@ if(NOT WIN32)
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
         add_test(
+            NAME TOOLS_QMLLINT
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_qmllint.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        add_test(
             NAME TOOLS_PYTHON_LINT
             COMMAND
                 ${DSD_NEO_BASH_EXECUTABLE}

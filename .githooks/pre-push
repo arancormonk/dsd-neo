@@ -55,9 +55,13 @@ analysis_full_scan=0
 analysis_policy_scan=0
 analysis_inventory=0
 android_jvm_changed=0
+qml_changed=0
 note_analysis_scope() {
   if is_android_jvm_input "$1"; then
     android_jvm_changed=1
+  fi
+  if is_qml_input "$1"; then
+    qml_changed=1
   fi
   if is_dependency_input "$1"; then
     analysis_full_scan=1
@@ -524,6 +528,17 @@ lane_lint() {
     run_check "Lizard complexity (src/include/apps/android)" tools/lizard.sh --strict --jobs "$jobs_lizard"
   else
     mark_missing_tool "lizard" "Lizard complexity analysis"
+  fi
+
+  if [[ $qml_changed -eq 1 ]]; then
+    # 77: no qmllint of a Qt 6 on this machine.
+    local qml_rc=0
+    tools/qmllint.sh --check-tools > /dev/null 2>&1 || qml_rc=$?
+    if [[ $qml_rc -eq 77 ]]; then
+      mark_missing_tool "qmllint" "QML lint"
+    else
+      run_check "QML lint (src/ui/qt)" tools/qmllint.sh
+    fi
   fi
 
   # The whole tree takes under a second.

@@ -20,10 +20,11 @@ cd "$ROOT_DIR"
 
 usage() {
   cat << 'USAGE'
-Usage: tools/qmllint.sh [--] [files...]
+Usage: tools/qmllint.sh [--check-tools] [--] [files...]
 
 Lints QML and QML's JavaScript files, any finding failing the run. Without
-files, every tracked .qml and .js file under src/ui/qt is checked.
+files, every tracked .qml and .js file under src/ui/qt is checked. --check-tools
+only says whether a qmllint can be found (exit 77: no).
 
 qmllint is taken from the first of these that applies:
   DSD_QT_HOST_ROOT, QT_HOST_ROOT   a desktop Qt kit (the directory above bin/)
@@ -34,11 +35,16 @@ USAGE
 }
 
 FILES=()
+CHECK_TOOLS=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h | --help)
       usage
       exit 0
+      ;;
+    --check-tools)
+      CHECK_TOOLS=1
+      shift
       ;;
     --)
       shift
@@ -93,7 +99,14 @@ else
       break
     fi
   done
+  if [[ -z "$QMLLINT" && $CHECK_TOOLS -eq 1 ]]; then
+    exit 77
+  fi
   [[ -n "$QMLLINT" ]] || fail "qmllint not found. Install Qt $PINNED_VERSION (desktop) or set DSD_QT_HOST_ROOT."
+fi
+
+if [[ $CHECK_TOOLS -eq 1 ]]; then
+  exit 0
 fi
 
 VERSION=$("$QMLLINT" --version) || fail "$QMLLINT --version failed."

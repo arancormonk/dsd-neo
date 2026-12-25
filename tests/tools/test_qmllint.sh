@@ -74,6 +74,13 @@ done
 run fail "no Qt at all" env -u DSD_QT_HOST_ROOT -u QT_HOST_ROOT HOME="$WORK/home" PATH="$WORK/bin" \
   bash tools/qmllint.sh -- "$WORK/Clean.qml"
 says "qmllint not found"
+# The hook asks first, and records a missing tool instead of a failure.
+rc=0
+env -u DSD_QT_HOST_ROOT -u QT_HOST_ROOT HOME="$WORK/home" PATH="$WORK/bin" bash tools/qmllint.sh --check-tools || rc=$?
+if [[ $rc -ne 77 ]]; then
+  echo "FAIL: --check-tools without a qmllint exits $rc, not 77" >&2
+  exit 1
+fi
 
 run pass "help" tools/qmllint.sh --help
 

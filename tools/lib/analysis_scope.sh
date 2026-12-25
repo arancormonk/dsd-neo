@@ -39,6 +39,16 @@ is_build_input() {
   return 1
 }
 
+# What qmllint reads: the screens, their JavaScript, and the C++ that names or
+# registers the types they use.
+is_qml_input() {
+  case "$1" in
+    src/ui/qt/*.qml | src/ui/qt/*.js | src/ui/qt/*/qmldir | src/ui/qt/*.h | src/ui/qt/*.cpp) return 0 ;;
+    tools/qmllint.sh | tools/ci-dependency-pins.env) return 0 ;;
+  esac
+  return 1
+}
+
 # What the app's Kotlin tests run or read: they check the native side's half of each
 # contract in its source, so C++ they never compile can fail them.
 is_android_jvm_input() {

@@ -293,6 +293,12 @@ jobs:
           test -x "$QT_HOST_ROOT/bin/qmake"
           test -f "$QT_HOST_ROOT/lib/cmake/Qt6QuickTest/Qt6QuickTestConfig.cmake"
 
+      - name: Lint the QML
+        if: env.CI_RUN_CHECK == 'true' && matrix.preset == 'dev-debug'
+        run: |
+          tools/qmllint.sh
+          bash tests/tools/test_qmllint.sh
+
       - name: Prepare the local dependency environment
         if: env.CI_RUN_CHECK == 'true'
         shell: bash
