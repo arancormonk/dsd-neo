@@ -2782,7 +2782,11 @@ def main():
         dest="suites",
         help="run this suite; repeat for several (default: all)",
     )
+    parser.add_argument("--list-suites", action="store_true", help="print the suites' names, one per line, and stop")
     args = parser.parse_args()
+    if args.list_suites:
+        print("\n".join(SUITES))
+        return 0
     selected = list(dict.fromkeys(args.suites or SUITES))
     # Before the tool lookup, so a failed source check fails the run even where the compiler is missing.
     for name in selected:

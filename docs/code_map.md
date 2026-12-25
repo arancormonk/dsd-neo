@@ -29575,7 +29575,7 @@ request code (1305) is never used.
     `READ_EXTERNAL_STORAGE` up to API 29 with `requestLegacyExternalStorage`, in every build. The overlay
     `android/package/sideload/AndroidManifest.xml` adds `MANAGE_EXTERNAL_STORAGE` and raises READ to API 32
     (`tools:replace`); `build.gradle` merges it into the debug and release build types unless the invocation builds a
-    bundle (`bundleBuild`, the same switch as the native library packaging), so the Play bundle never declares All
+    bundle or passes `-PplayPackage` (`bundleBuild`, the same switch as the native library packaging), so the Play bundle never declares All
     files access and the APK of an `aab` build lacks it too. android-ci checks both artifacts.
   - Tests: `ANDROID_FILE_BROWSER_JVM` (`docs/testing.md`), with the `file_browser_wiring` source check of the
     activity's forwarding and `storage_permissions_policy` of the manifests and the overlay switch;

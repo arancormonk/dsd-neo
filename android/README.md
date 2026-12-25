@@ -1652,7 +1652,17 @@ keep line numbers (`-keepattributes SourceFile,LineNumberTable`, with every sour
 file name replaced by `SourceFile`), which at minSdk 29 costs no DEX size.
 
 A Kotlin compiler warning in the app's sources fails the build (`allWarningsAsErrors`
-in `android/package/build.gradle`).
+in `android/package/build.gradle`). Android lint is a run of its own, after an APK
+build; `lint {}` in the same file says which findings fail it:
+
+```sh
+tools/android_lint.sh            # or: tools/android_lint.sh <android-app build dir>
+```
+
+It runs `lintRelease` in the generated Gradle project twice, for the side-loaded APK
+and, with `-PplayPackage`, for the Play bundle, whose manifest differs, and prints
+what it finds. It refuses a project made from other sources than `android/package`
+holds now.
 CI saves the mapping and other R8 reports as `<APK artifact name>.r8` before building
 the AAB (90 days for tags, 30 otherwise); archive release mappings before expiry.
 An AAB includes its own mapping at
