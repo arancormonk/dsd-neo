@@ -102,7 +102,6 @@ static int g_rtl_ted_sps = 5;
  * digital_resample does between a C4FM control channel and a CQPSK voice channel. */
 static uint32_t g_rtl_output_rate_hz = 48000U;
 static uint32_t g_rtl_landing_output_rate_hz = 0U;
-static int g_rtl_ted_sps_override = 0;
 static int g_drain_audio_calls = 0;
 static int g_rtl_tune_calls = 0;
 static int g_forget_codes_calls = 0;
@@ -150,7 +149,6 @@ static int g_rtl_pending_symbol_rate_hz = 0;
 static int g_rtl_pending_symbol_levels = 0;
 static int g_rtl_pending_channel_profile = -1;
 static int g_rtl_pending_ted_sps = 0;
-static int g_rtl_pending_ted_override = 0;
 #ifdef USE_RADIO
 static int g_rtl_pending_tuner_gain_is_set = 0;
 static int g_rtl_pending_tuner_gain_tenth_db = 0;
@@ -751,7 +749,6 @@ apply_pending_retune_profile(uint32_t target_freq_hz) {
     }
     if (g_rtl_pending_ted_sps > 0) {
         g_rtl_ted_sps = g_rtl_pending_ted_sps;
-        g_rtl_ted_sps_override = g_rtl_pending_ted_override ? g_rtl_pending_ted_sps : 0;
     }
     if (g_rtl_landing_output_rate_hz != 0U) {
         g_rtl_output_rate_hz = g_rtl_landing_output_rate_hz;
@@ -885,14 +882,12 @@ rtl_stream_set_symbol_profile(int symbol_rate_hz, int levels, int channel_profil
 void
 rtl_stream_prepare_retune_profile_for_target_with_gain(uint32_t target_freq_hz, int cqpsk_enable, int symbol_rate_hz,
                                                        int levels, int channel_profile, int ted_sps,
-                                                       int persist_ted_override,
                                                        const rtl_stream_retune_gain_profile* gain_profile) {
     g_rtl_pending_cqpsk = cqpsk_enable;
     g_rtl_pending_symbol_rate_hz = symbol_rate_hz;
     g_rtl_pending_symbol_levels = levels;
     g_rtl_pending_channel_profile = channel_profile;
     g_rtl_pending_ted_sps = ted_sps;
-    g_rtl_pending_ted_override = persist_ted_override ? 1 : 0;
     g_rtl_pending_tuner_gain_is_set = gain_profile ? gain_profile->tuner_gain_is_set : 0;
     g_rtl_pending_tuner_gain_tenth_db = gain_profile ? gain_profile->tuner_gain_tenth_db : 0;
     g_rtl_pending_tuner_gain_is_auto = gain_profile ? gain_profile->tuner_gain_is_auto : 0;
@@ -972,23 +967,8 @@ rtl_stream_get_ted_sps(void) {
     return g_rtl_ted_sps;
 }
 
-int
-rtl_stream_get_ted_sps_override(void) {
-    return g_rtl_ted_sps_override;
-}
-
 void
 rtl_stream_set_ted_sps(int sps) {
-    g_rtl_ted_sps_override = sps;
-}
-
-void
-rtl_stream_clear_ted_sps_override(void) {
-    g_rtl_ted_sps_override = 0;
-}
-
-void
-rtl_stream_set_ted_sps_no_override(int sps) {
     g_rtl_ted_sps = sps;
 }
 
@@ -1111,26 +1091,15 @@ dsd_scan_mode_take_timed_digital_family(const dsd_state* state) {
 /* Model the queued profile request as an immediate apply (the real demod
  * thread consumes it between blocks with the same ordering). */
 int
-rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile, int ted_sps,
-                                 int ted_sps_is_override) {
+rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile, int ted_sps) {
     if (symbol_rate_hz > 0 && levels != 2 && levels != 4) {
-        return -1;
-    }
-    if (ted_sps_is_override && ted_sps <= 0) {
         return -1;
     }
     if (cqpsk_enable >= 0) {
         rtl_stream_toggle_cqpsk(cqpsk_enable);
     }
-    if (ted_sps >= 0) {
-        rtl_stream_clear_ted_sps_override();
-        if (ted_sps > 0) {
-            if (ted_sps_is_override) {
-                rtl_stream_set_ted_sps(ted_sps);
-            } else {
-                rtl_stream_set_ted_sps_no_override(ted_sps);
-            }
-        }
+    if (ted_sps > 0) {
+        rtl_stream_set_ted_sps(ted_sps);
     }
     if (symbol_rate_hz > 0) {
         (void)rtl_stream_set_symbol_profile(symbol_rate_hz, levels, channel_profile);
@@ -1194,7 +1163,6 @@ test_simplex_targets_queue_their_landing_chain(dsd_opts* opts, dsd_state* state)
             park_landing(targets[i].mode, targets[i].rate, targets[i].levels, targets[i].cqpsk, targets[i].profile);
             state->rf_mod = targets[i].rf_mod;
             g_rtl_pending_active = 0;
-            g_rtl_ted_sps_override = 0;
             g_rtl_analog_prepare_calls = 0;
             DSD_MEMSET(&g_rtl_analog_prepared, 0, sizeof(g_rtl_analog_prepared));
             const int decoder_sps = dsd_opts_compute_sps_rate(opts, targets[i].rate, 48000);
@@ -1203,12 +1171,10 @@ test_simplex_targets_queue_their_landing_chain(dsd_opts* opts, dsd_state* state)
             if (g_rtl_cqpsk_enable != targets[i].cqpsk || g_rtl_symbol_rate_hz != targets[i].rate
                 || g_rtl_symbol_levels != targets[i].levels || g_rtl_channel_profile != targets[i].profile
                 || g_rtl_ted_sps != dsd_opts_compute_sps_rate(opts, targets[i].rate, 72000)
-                || g_rtl_ted_sps_override != 0 || state->rf_mod != targets[i].rf_mod) {
-                DSD_FPRINTF(stderr,
-                            "landing %zu (class %d): cqpsk %d rate %d levels %d profile %d ted %d override %d rf_mod "
-                            "%d\n",
+                || state->rf_mod != targets[i].rf_mod) {
+                DSD_FPRINTF(stderr, "landing %zu (class %d): cqpsk %d rate %d levels %d profile %d ted %d rf_mod %d\n",
                             i, (int)targets[i].mode, g_rtl_cqpsk_enable, g_rtl_symbol_rate_hz, g_rtl_symbol_levels,
-                            g_rtl_channel_profile, g_rtl_ted_sps, g_rtl_ted_sps_override, state->rf_mod);
+                            g_rtl_channel_profile, g_rtl_ted_sps, state->rf_mod);
                 assert(0);
             }
             if (after_analog) {
@@ -2208,7 +2174,7 @@ tune_scan_row(dsd_opts* opts, dsd_state* state, long int freq_hz, int stale_symb
     rtl_stream_clear_pending_retune_profile();
     if (stale_symbol_profile) {
         rtl_stream_prepare_retune_profile_for_target_with_gain((uint32_t)freq_hz, 0, 4800, 4,
-                                                               RTL_STREAM_CHANNEL_PROFILE_P25_C4FM, 10, 0, NULL);
+                                                               RTL_STREAM_CHANNEL_PROFILE_P25_C4FM, 10, NULL);
     }
     g_rtl_analog_prepare_calls = 0;
     DSD_MEMSET(&g_rtl_analog_prepared, 0, sizeof(g_rtl_analog_prepared));
@@ -3774,15 +3740,19 @@ check_p25_grant_landing(dsd_opts* opts, dsd_state* state, int slot, uint32_t bef
     g_rtl_tune_result = tune_result;
     g_rtl_output_rate_hz = before_hz;
     g_rtl_landing_output_rate_hz = after_hz;
-    g_rtl_ted_sps_override = 0;
     g_rtl_pending_active = 0;
     g_p25p2_frame_reset_calls = 0;
     const int hint = dsd_opts_compute_sps_rate(opts, symbol_rate_hz, (int)before_hz);
-    assert(dsd_trunk_tune_result_is_ok(dsd_engine_trunk_tune_to_freq_request(opts, state, 855000000, hint, 0U)));
+    g_rtl_pending_symbol_rate_hz = -1;
+    g_rtl_pending_cqpsk = -2;
+    g_rtl_pending_ted_sps = -1;
+    const int in_flight = tune_result == RTL_STREAM_TUNE_TIMEOUT;
+    assert(dsd_engine_trunk_tune_to_freq_request(opts, state, 855000000, hint, 0U)
+           == (in_flight ? DSD_TRUNK_TUNE_RESULT_PENDING : DSD_TRUNK_TUNE_RESULT_OK));
+    assert(g_rtl_pending_active == in_flight);
     assert(g_rtl_pending_symbol_rate_hz == symbol_rate_hz);
     assert(g_rtl_pending_cqpsk == (slot >= 0 ? 1 : 0));
     assert(g_rtl_pending_ted_sps > 0);
-    assert(g_rtl_pending_ted_override == 0);
     assert(g_p25p2_frame_reset_calls == (slot >= 0 ? 1 : 0));
     g_rtl_pending_active = 0;
     g_rtl_output_rate_hz = 48000U;
@@ -4236,7 +4206,6 @@ main(void) {
     g_rtl_symbol_levels = 4;
     g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_P25_C4FM;
     g_rtl_ted_sps = 5;
-    g_rtl_ted_sps_override = 0;
     g_rtl_pending_active = 0;
     assert(dsd_engine_trunk_tune_to_freq_request(opts, state, 853750000, 8, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
     assert(g_setfreq_calls == 1);
@@ -4247,7 +4216,6 @@ main(void) {
     assert(g_rtl_symbol_rate_hz == 6000);
     assert(g_rtl_channel_profile == RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK);
     assert(g_rtl_ted_sps == 8);
-    assert(g_rtl_ted_sps_override == 0);
     assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_6000_4);
     assert(state->sps_hunt_counter == 0);
 #endif
@@ -4295,7 +4263,6 @@ main(void) {
     g_rtl_symbol_levels = 4;
     g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK;
     g_rtl_ted_sps = 8;
-    g_rtl_ted_sps_override = 8;
     g_rtl_pending_active = 0;
     assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 452000000, 10, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
     assert(state->trunk_cc_freq == 452000000);
@@ -4305,7 +4272,6 @@ main(void) {
     assert(g_rtl_symbol_levels == 4);
     assert(g_rtl_channel_profile == RTL_STREAM_CHANNEL_PROFILE_12K5);
     assert(g_rtl_ted_sps == 10);
-    assert(g_rtl_ted_sps_override == 0);
 
     /* A parked nxdn48-conventional scan target runs 2400 sym/s in a 6.25 kHz channel. rf_mod == 2
      * is true for every GFSK-family target, so only the coordinator's own answer separates it from
@@ -4325,7 +4291,6 @@ main(void) {
     g_rtl_symbol_levels = 4;
     g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_12K5;
     g_rtl_ted_sps = 10;
-    g_rtl_ted_sps_override = 10;
     g_rtl_pending_active = 0;
     assert(dsd_engine_scan_tune_to_freq(opts, state, 461556250, 20, 0, NULL) == DSD_TRUNK_TUNE_RESULT_OK);
     assert(g_rtl_pending_active == 0);
@@ -4334,7 +4299,6 @@ main(void) {
     assert(g_rtl_symbol_levels == 4);
     assert(g_rtl_channel_profile == RTL_STREAM_CHANNEL_PROFILE_6K25);
     assert(g_rtl_ted_sps == 20); /* 48000 / 2400 from the stubbed RTL output rate */
-    assert(g_rtl_ted_sps_override == 0);
 
     /* An nxdn48-trunk target anchors p25_cc_freq like nxdn-trunk, so its return to the control channel goes
      * through dsd_engine_compute_cc_sps(), which only knows P25 rates. The RTL chain must still come back as
@@ -4427,7 +4391,6 @@ main(void) {
     g_rtl_symbol_levels = 4;
     g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_6K25;
     g_rtl_ted_sps = 20;
-    g_rtl_ted_sps_override = 0;
     g_rtl_pending_active = 0;
     assert(dsd_engine_scan_tune_to_freq(opts, state, 461112500, 10, 0, NULL) == DSD_TRUNK_TUNE_RESULT_OK);
     assert(g_rtl_cqpsk_enable == 0);
@@ -4435,7 +4398,6 @@ main(void) {
     assert(g_rtl_symbol_levels == 4);
     assert(g_rtl_channel_profile == RTL_STREAM_CHANNEL_PROFILE_12K5);
     assert(g_rtl_ted_sps == 10);
-    assert(g_rtl_ted_sps_override == 0);
     /* The chain follows the parked target; the lock keeps owning symbol slicing. */
     assert(state->rf_mod == 0);
     rtl_stream_clear_pending_retune_profile();
@@ -4458,7 +4420,6 @@ main(void) {
     g_rtl_symbol_levels = 4;
     g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK;
     g_rtl_ted_sps = 10;
-    g_rtl_ted_sps_override = 0;
     g_rtl_pending_active = 0;
     assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 452000000, 10, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
     assert(g_rtl_cqpsk_enable == 0);
@@ -4485,7 +4446,6 @@ main(void) {
     g_rtl_symbol_levels = 4;
     g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_P25_C4FM;
     g_rtl_ted_sps = 8;
-    g_rtl_ted_sps_override = 0;
     g_rtl_pending_active = 0;
     assert(dsd_engine_scan_tune_to_freq(opts, state, 461112500, 10, 0, NULL) == DSD_TRUNK_TUNE_RESULT_OK);
     assert(g_rtl_cqpsk_enable == 0);
@@ -4575,7 +4535,6 @@ main(void) {
     g_rtl_symbol_levels = 4;
     g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_P25_C4FM;
     g_rtl_ted_sps = 5;
-    g_rtl_ted_sps_override = 0;
     g_rtl_pending_active = 0;
     g_frame_sync_reset_calls = 0;
     g_p25p2_frame_reset_calls = 0;
@@ -4587,7 +4546,6 @@ main(void) {
     assert(g_rtl_symbol_rate_hz == 4800);
     assert(g_rtl_channel_profile == RTL_STREAM_CHANNEL_PROFILE_P25_C4FM);
     assert(g_rtl_ted_sps == 5);
-    assert(g_rtl_ted_sps_override == 0);
     assert(g_rtl_pending_active == 0);
     assert(g_frame_sync_reset_calls == 0);
     assert(g_p25p2_frame_reset_calls == 0);
@@ -4611,7 +4569,6 @@ main(void) {
     g_rtl_symbol_levels = 4;
     g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_P25_C4FM;
     g_rtl_ted_sps = 5;
-    g_rtl_ted_sps_override = 0;
     g_rtl_pending_active = 0;
     g_frame_sync_reset_calls = 0;
     g_p25p2_frame_reset_calls = 0;
@@ -4631,13 +4588,11 @@ main(void) {
     assert(g_rtl_symbol_rate_hz == 4800);
     assert(g_rtl_channel_profile == RTL_STREAM_CHANNEL_PROFILE_P25_C4FM);
     assert(g_rtl_ted_sps == 5);
-    assert(g_rtl_ted_sps_override == 0);
     assert(g_rtl_pending_active == 1);
     assert(g_rtl_pending_cqpsk == 1);
     assert(g_rtl_pending_symbol_rate_hz == 6000);
     assert(g_rtl_pending_channel_profile == RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK);
     assert(g_rtl_pending_ted_sps == 8);
-    assert(g_rtl_pending_ted_override == 0);
     assert(g_frame_sync_reset_calls == 1);
     assert(g_p25p2_frame_reset_calls == 1);
 
@@ -4659,7 +4614,6 @@ main(void) {
     g_rtl_symbol_levels = 4;
     g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_P25_C4FM;
     g_rtl_ted_sps = 5;
-    g_rtl_ted_sps_override = 0;
     g_rtl_pending_active = 0;
     g_frame_sync_reset_calls = 0;
     const uint64_t cc_request_id = UINT64_C(0x8877665544332211);
@@ -4677,13 +4631,11 @@ main(void) {
     assert(g_rtl_symbol_rate_hz == 4800);
     assert(g_rtl_channel_profile == RTL_STREAM_CHANNEL_PROFILE_P25_C4FM);
     assert(g_rtl_ted_sps == 5);
-    assert(g_rtl_ted_sps_override == 0);
     assert(g_rtl_pending_active == 1);
     assert(g_rtl_pending_cqpsk == 1);
     assert(g_rtl_pending_symbol_rate_hz == 6000);
     assert(g_rtl_pending_channel_profile == RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK);
     assert(g_rtl_pending_ted_sps == 4);
-    assert(g_rtl_pending_ted_override == 0);
     assert(g_frame_sync_reset_calls == 1);
 
     /* Empty trunk-scan modulation preserves the explicit runtime CQPSK mode. */
@@ -4825,7 +4777,6 @@ main(void) {
     g_rtl_symbol_levels = 4;
     g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK;
     g_rtl_ted_sps = 8;
-    g_rtl_ted_sps_override = 8;
     g_rtl_pending_active = 0;
     g_frame_sync_reset_calls = 0;
     assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
@@ -4839,7 +4790,6 @@ main(void) {
     assert(g_rtl_symbol_rate_hz == 4800);
     assert(g_rtl_channel_profile == RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK);
     assert(g_rtl_ted_sps == 10);
-    assert(g_rtl_ted_sps_override == 0);
     assert(g_frame_sync_reset_calls == 1);
 
     /* Issue #423: under AUTO an FDMA control channel was pinned to C4FM on every tune, so a
@@ -4864,7 +4814,6 @@ main(void) {
     g_rtl_symbol_levels = 4;
     g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK;
     g_rtl_ted_sps = 8;
-    g_rtl_ted_sps_override = 8;
     g_rtl_pending_active = 0;
     assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
     assert(state->rf_mod == 1);

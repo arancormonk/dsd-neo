@@ -122,7 +122,7 @@ expect_generation_changed(const char* label, uint32_t before, uint32_t after) {
 }
 
 static int
-expect_sps(const char* label, const dsd_opts& opts, int rate_hz, int override_sps, int want_sps, int want_profile) {
+expect_sps(const char* label, const dsd_opts& opts, int rate_hz, int want_sps, int want_profile) {
     static demod_state demod;
     output_state output;
     DSD_MEMSET(&demod, 0, sizeof(demod));
@@ -130,7 +130,6 @@ expect_sps(const char* label, const dsd_opts& opts, int rate_hz, int override_sp
     demod.cqpsk_enable = opts.mod_qpsk ? 1 : 0;
     demod.rate_out = rate_hz;
     demod.complex_rate = rate_hz;
-    demod.ted_sps_override = override_sps;
     output.rate = static_cast<unsigned int>(rate_hz);
 
     rtl_demod_maybe_refresh_ted_sps_after_rate_change(&demod, &opts, &output, /*preserve_active_profile=*/0);
@@ -153,7 +152,7 @@ expect_sps(const char* label, const dsd_opts& opts, int rate_hz, int override_sp
  */
 static int
 expect_preserved_profile(const char* label, const dsd_opts* opts, int rate_hz, int seed_rate, int seed_levels,
-                         int override_sps, int want_rate, int want_levels, int want_sps) {
+                         int want_rate, int want_levels, int want_sps) {
     static demod_state demod;
     output_state output;
     DSD_MEMSET(&demod, 0, sizeof(demod));
@@ -163,7 +162,6 @@ expect_preserved_profile(const char* label, const dsd_opts* opts, int rate_hz, i
     demod.complex_rate = rate_hz;
     demod.symbol_rate_hz = seed_rate;
     demod.symbol_levels = seed_levels;
-    demod.ted_sps_override = override_sps;
     output.rate = static_cast<unsigned int>(rate_hz);
 
     rtl_demod_maybe_refresh_ted_sps_after_rate_change(&demod, opts, &output, /*preserve_active_profile=*/1);
@@ -186,35 +184,30 @@ expect_retune_preserves_active_profile(void) {
     fa_opts.frame_dmr = 1;
     fa_opts.frame_nxdn48 = 1;
 
-    rc |= expect_preserved_profile("retune keeps hunt profile 2400/4", &fa_opts, 48000, 2400, 4, 0, 2400, 4, 20);
-    rc |= expect_preserved_profile("retune keeps hunt profile at 24 kHz", &fa_opts, 24000, 2400, 4, 0, 2400, 4, 10);
-    rc |= expect_preserved_profile("retune keeps two-level profile", &fa_opts, 48000, 4800, 2, 0, 4800, 2, 10);
+    rc |= expect_preserved_profile("retune keeps hunt profile 2400/4", &fa_opts, 48000, 2400, 4, 2400, 4, 20);
+    rc |= expect_preserved_profile("retune keeps hunt profile at 24 kHz", &fa_opts, 24000, 2400, 4, 2400, 4, 10);
+    rc |= expect_preserved_profile("retune keeps two-level profile", &fa_opts, 48000, 4800, 2, 4800, 2, 10);
 
     static dsd_opts fa_provoice;
     DSD_MEMSET(&fa_provoice, 0, sizeof(fa_provoice));
     fa_provoice.frame_dmr = 1;
     fa_provoice.frame_provoice = 1;
-    rc |= expect_preserved_profile("retune keeps ProVoice 9600/2", &fa_provoice, 48000, 9600, 2, 0, 9600, 2, 5);
+    rc |= expect_preserved_profile("retune keeps ProVoice 9600/2", &fa_provoice, 48000, 9600, 2, 9600, 2, 5);
 
     /* The mod_qpsk snap to 4800 belongs to stream open only. */
     static dsd_opts p25p1_qpsk_opts;
     DSD_MEMSET(&p25p1_qpsk_opts, 0, sizeof(p25p1_qpsk_opts));
     p25p1_qpsk_opts.frame_p25p1 = 1;
     p25p1_qpsk_opts.mod_qpsk = 1;
-    rc |=
-        expect_preserved_profile("retune does not snap QPSK to 4800", &p25p1_qpsk_opts, 48000, 2400, 4, 0, 2400, 4, 20);
+    rc |= expect_preserved_profile("retune does not snap QPSK to 4800", &p25p1_qpsk_opts, 48000, 2400, 4, 2400, 4, 20);
 
     /* Replay RESET events reach the refresh with no opts at all. */
-    rc |= expect_preserved_profile("replay reset keeps 9600/2 without opts", NULL, 48000, 9600, 2, 0, 9600, 2, 5);
-    rc |= expect_preserved_profile("replay reset keeps 2400/4 without opts", NULL, 48000, 2400, 4, 0, 2400, 4, 20);
+    rc |= expect_preserved_profile("replay reset keeps 9600/2 without opts", NULL, 48000, 9600, 2, 9600, 2, 5);
+    rc |= expect_preserved_profile("replay reset keeps 2400/4 without opts", NULL, 48000, 2400, 4, 2400, 4, 20);
 
     /* An unset profile still falls back to the opts-derived default. */
-    rc |= expect_preserved_profile("unset profile falls back to opts", &fa_opts, 48000, 0, 0, 0, 4800, 4, 10);
-    rc |=
-        expect_preserved_profile("unset profile without opts falls back to 4800/4", NULL, 48000, 0, 0, 0, 4800, 4, 10);
-
-    /* A manual TED SPS override still wins over the recomputed value. */
-    rc |= expect_preserved_profile("ted_sps override still wins", &fa_opts, 48000, 2400, 4, 8, 2400, 4, 8);
+    rc |= expect_preserved_profile("unset profile falls back to opts", &fa_opts, 48000, 0, 0, 4800, 4, 10);
+    rc |= expect_preserved_profile("unset profile without opts falls back to 4800/4", NULL, 48000, 0, 0, 4800, 4, 10);
 
     return rc;
 }
@@ -346,7 +339,6 @@ expect_finalize_rate_chain_preserves_profile(void) {
     rc |= expect_int_eq("retune finalize keeps 2400 sym/s", result.symbol_rate_hz, 2400);
     rc |= expect_int_eq("retune finalize keeps four levels", result.symbol_levels, 4);
     rc |= expect_int_eq("retune finalize keeps ted_sps 20", result.ted_sps, 20);
-    rc |= expect_int_eq("retune finalize leaves override clear", result.ted_sps_override, 0);
     rc |= expect_int_eq("retune finalize keeps integer sps flag", result.sps_is_integer, 1);
     rc |= expect_int_eq("retune finalize keeps channel profile", result.channel_lpf_profile, DSD_CH_LPF_PROFILE_6K25);
 
@@ -669,7 +661,7 @@ expect_cqpsk_toggle_restores_fsk_channel_profile(void) {
     return rc;
 }
 
-/* The CQPSK installs (the CQPSK toggle, both TED setters) give TETRA's symbol rate the TETRA profile, and every other
+/* The CQPSK installs (the CQPSK toggle, the TED setter) give TETRA's symbol rate the TETRA profile, and every other
  * rate the P25 CQPSK one, as before; CQPSK off from TETRA's profile returns to WIDE, the filter TETRA runs on the FSK
  * discriminator, and the symbol-profile setter never stores the TETRA profile there. */
 static int
@@ -697,15 +689,11 @@ expect_tetra_cqpsk_installs(void) {
     demod.rate_out = 72000;
     demod.complex_rate = 72000;
     demod.ted_sps = 4;
-    rtl_stream_set_ted_sps_no_override(4);
+    rtl_stream_set_ted_sps(4);
     rc |= expect_int_eq("TETRA: TED sps 4 at 72 kHz keeps the TETRA profile", demod.channel_lpf_profile,
                         DSD_CH_LPF_PROFILE_TETRA);
-    rtl_stream_set_ted_sps(4);
-    rc |= expect_int_eq("TETRA: TED override 4 at 72 kHz keeps the TETRA profile", demod.channel_lpf_profile,
-                        DSD_CH_LPF_PROFILE_TETRA);
-    rtl_stream_clear_ted_sps_override();
     demod.channel_lpf_profile = DSD_CH_LPF_PROFILE_P25_CQPSK;
-    rtl_stream_set_ted_sps_no_override(4);
+    rtl_stream_set_ted_sps(4);
     rc |= expect_int_eq("TETRA: TED sps 4 at 72 kHz installs the TETRA profile", demod.channel_lpf_profile,
                         DSD_CH_LPF_PROFILE_TETRA);
 
@@ -717,14 +705,13 @@ expect_tetra_cqpsk_installs(void) {
     demod.symbol_levels = 4;
     demod.rate_out = 48000;
     demod.complex_rate = 48000;
-    rtl_stream_set_ted_sps_no_override(10);
+    rtl_stream_set_ted_sps(10);
     rc |= expect_int_eq("P25: TED sps 10 at 48 kHz installs the P25 CQPSK profile", demod.channel_lpf_profile,
                         DSD_CH_LPF_PROFILE_P25_CQPSK);
     demod.channel_lpf_profile = DSD_CH_LPF_PROFILE_12K5;
     rtl_stream_set_ted_sps(8);
-    rc |= expect_int_eq("P25: TED override 8 at 48 kHz installs the P25 CQPSK profile", demod.channel_lpf_profile,
+    rc |= expect_int_eq("P25: TED sps 8 at 48 kHz installs the P25 CQPSK profile", demod.channel_lpf_profile,
                         DSD_CH_LPF_PROFILE_P25_CQPSK);
-    rtl_stream_clear_ted_sps_override();
     DSD_MEMSET(&demod, 0, sizeof(demod));
     demod.output_kind = DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR;
     demod.channel_lpf_profile = DSD_CH_LPF_PROFILE_12K5;
@@ -1129,7 +1116,7 @@ expect_public_control_wrapper_contracts(void) {
                         rtl_stream_get_symbol_profile_full(nullptr, nullptr, &channel_profile), 0);
     rc |= expect_int_eq("RTL retained channel profile", channel_profile, DSD_CH_LPF_PROFILE_6K25);
 
-    // TED controls clamp override and active SPS paths independently.
+    // The TED control clamps the samples per symbol.
     DSD_MEMSET(&demod, 0, sizeof(demod));
     demod.rate_out = 48000;
     demod.complex_rate = 48000;
@@ -1138,16 +1125,10 @@ expect_public_control_wrapper_contracts(void) {
     demod.ted_sps = 10;
     demod.cqpsk_enable = 1;
     rtl_stream_set_ted_sps(1);
-    rc |= expect_int_eq("RTL TED SPS clamps low override", rtl_stream_get_ted_sps_override(), 2);
+    rc |= expect_int_eq("RTL TED SPS clamps low", rtl_stream_get_ted_sps(), 2);
     rc |= expect_int_eq("RTL TED SPS selects CQPSK LPF", demod.channel_lpf_profile, DSD_CH_LPF_PROFILE_P25_CQPSK);
-    rtl_stream_clear_ted_sps_override();
-    rc |= expect_int_eq("RTL TED SPS override clears", rtl_stream_get_ted_sps_override(), 0);
     rtl_stream_set_ted_sps(99);
-    rc |= expect_int_eq("RTL TED SPS clamps high override", rtl_stream_get_ted_sps_override(), 64);
-    rtl_stream_set_ted_sps_no_override(99);
-    rc |= expect_int_eq("RTL TED SPS no-override clamps active SPS", rtl_stream_get_ted_sps(), 64);
-    rc |= expect_int_eq("RTL TED SPS no-override leaves override", rtl_stream_get_ted_sps_override(), 64);
-    rtl_stream_clear_ted_sps_override();
+    rc |= expect_int_eq("RTL TED SPS clamps high", rtl_stream_get_ted_sps(), 64);
 
     rtl_stream_set_ted_gain(-1.0f);
     rc |= expect_double_near("RTL TED gain clamps low", rtl_stream_get_ted_gain(), 0.01, 1e-6);
@@ -1330,7 +1311,7 @@ expect_capture_plan_for_every_dsp_bandwidth(void) {
     tetra_fsk.mod_c4fm = 1;
     rc |= expect_configured_mode("TETRA on the FSK discriminator at 72 kHz", tetra_fsk, 72000,
                                  DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, 18000, 4, DSD_CH_LPF_PROFILE_WIDE);
-    rc |= expect_sps("TETRA times 4 samples per symbol at 72 kHz", tetra, 72000, 0, 4, DSD_CH_LPF_PROFILE_WIDE);
+    rc |= expect_sps("TETRA times 4 samples per symbol at 72 kHz", tetra, 72000, 4, DSD_CH_LPF_PROFILE_WIDE);
     rc |=
         expect_int_eq("NFM 25 kHz fits 72 kHz", dsd_analog_width_check(DSD_ANALOG_DEMOD_FM, 25000, 72000, NULL, 0U), 0);
     rc |=
@@ -3582,23 +3563,22 @@ main(void) {
     DSD_MEMSET(&p25p2_qpsk, 0, sizeof(p25p2_qpsk));
     p25p2_qpsk.frame_p25p2 = 1;
     p25p2_qpsk.mod_qpsk = 1;
-    rc |= expect_sps("P25P2-only QPSK uses 6 ksps", p25p2_qpsk, 48000, 0, 8, DSD_CH_LPF_PROFILE_P25_CQPSK);
-    rc |= expect_sps("P25P2-only QPSK uses 6 ksps at 24 kHz", p25p2_qpsk, 24000, 0, 4, DSD_CH_LPF_PROFILE_P25_CQPSK);
+    rc |= expect_sps("P25P2-only QPSK uses 6 ksps", p25p2_qpsk, 48000, 8, DSD_CH_LPF_PROFILE_P25_CQPSK);
+    rc |= expect_sps("P25P2-only QPSK uses 6 ksps at 24 kHz", p25p2_qpsk, 24000, 4, DSD_CH_LPF_PROFILE_P25_CQPSK);
 
     static dsd_opts p25p1_qpsk;
     DSD_MEMSET(&p25p1_qpsk, 0, sizeof(p25p1_qpsk));
     p25p1_qpsk.frame_p25p1 = 1;
     p25p1_qpsk.mod_qpsk = 1;
-    rc |= expect_sps("P25P1 QPSK uses 4.8 ksps", p25p1_qpsk, 48000, 0, 10, DSD_CH_LPF_PROFILE_P25_CQPSK);
-    rc |= expect_sps("P25P1 QPSK uses 4.8 ksps at 24 kHz", p25p1_qpsk, 24000, 0, 5, DSD_CH_LPF_PROFILE_P25_CQPSK);
+    rc |= expect_sps("P25P1 QPSK uses 4.8 ksps", p25p1_qpsk, 48000, 10, DSD_CH_LPF_PROFILE_P25_CQPSK);
+    rc |= expect_sps("P25P1 QPSK uses 4.8 ksps at 24 kHz", p25p1_qpsk, 24000, 5, DSD_CH_LPF_PROFILE_P25_CQPSK);
 
     static dsd_opts p25_trunk_qpsk;
     DSD_MEMSET(&p25_trunk_qpsk, 0, sizeof(p25_trunk_qpsk));
     p25_trunk_qpsk.frame_p25p1 = 1;
     p25_trunk_qpsk.frame_p25p2 = 1;
     p25_trunk_qpsk.mod_qpsk = 1;
-    rc |= expect_sps("P25 trunk QPSK defaults to CC rate", p25_trunk_qpsk, 48000, 0, 10, DSD_CH_LPF_PROFILE_P25_CQPSK);
-    rc |= expect_sps("P25 trunk TDMA override wins", p25_trunk_qpsk, 48000, 8, 8, DSD_CH_LPF_PROFILE_P25_CQPSK);
+    rc |= expect_sps("P25 trunk QPSK defaults to CC rate", p25_trunk_qpsk, 48000, 10, DSD_CH_LPF_PROFILE_P25_CQPSK);
 
     static dsd_opts p25_c4fm;
     DSD_MEMSET(&p25_c4fm, 0, sizeof(p25_c4fm));

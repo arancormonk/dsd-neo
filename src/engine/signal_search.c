@@ -105,9 +105,6 @@ typedef struct {
     void* user;
     uint32_t saved_frequency;
     int saved_gain, saved_gain_auto, saved_autogain;
-    /* The front end's TED samples-per-symbol override at Start (0: none): every visit's retune replaces it, and Stop's
-       restore tune puts it back (issue #748 B16). */
-    int saved_ted_override;
     dsd_airspy_config saved_airspy;
     /* The frequencies this pass suppressed, each with the kinds it is suppressed for (SEARCH_SUPPRESS_*). */
     uint32_t suppressed[DSD_SEARCH_MAX_CHANNELS];
@@ -445,7 +442,7 @@ search_stage_gain(const search_coord* c, const dsd_opts* opts, const dsd_state* 
     rtl_stream_prepare_retune_profile_for_target_with_gain(
         target, state->rf_mod == 1, profile.symbol_rate_hz, profile.levels,
         dsd_rtl_channel_profile_for(opts, profile.symbol_rate_hz, profile.levels, state->rf_mod),
-        search_retune_ted_sps(opts, state, mode), 0, &gain);
+        search_retune_ted_sps(opts, state, mode), &gain);
 }
 
 static int
@@ -729,8 +726,8 @@ search_reception_phase(const search_coord* c) {
 /* Why @p config's TETRA ranges cannot be identified on this session (issue #748), in @p why; 0 when they can or there
    are none. The static causes only: a DSP rate the stream published that TETRA cannot run at (for a paused search's
    Resume, which keeps the rate it started at, how to get one), the channel filter forced off, --tetra-uplink, and a TED
-   timing a published TETRA profile applies that is not the rate's (its override or, with none, the TED's own: the
-   landed row check, which reads no timing of another profile). A rate not published yet is none: a visit that lands
+   timing a published TETRA profile applies that is not the rate's (the landed row check, which reads no timing of another
+   profile). A rate not published yet is none: a visit that lands
    where TETRA cannot run hears nothing and ends unresolved. */
 static int
 search_tetra_refusal(const dsd_opts* opts, const dsd_state* state, const dsd_signal_search_config* config, int resume,
@@ -1008,7 +1005,6 @@ search_commit_start(search_coord* c, dsd_opts* opts, dsd_state* state, dsd_scan_
     dsd_scan_settings_capture(opts, state, &c->saved);
     (void)rtl_stream_get_gain(&c->saved_gain, &c->saved_gain_auto);
     c->saved_autogain = rtl_stream_get_tuner_autogain();
-    c->saved_ted_override = rtl_stream_get_ted_sps_override();
     c->saved_airspy = opts->airspy;
     /* Explicit Auto is the session baseline; ranges constrain it to existing receive classes. The CONFIG profile leaves
        the DMR dispatch flags as the session had them, and a mono preset (-f1) turns both off, which reads no direct-mode
@@ -1991,15 +1987,13 @@ search_restore_tune(search_coord* c, dsd_opts* opts, dsd_state* state) {
     /* The session comes back on a new channel the restore tune lands (issue #899). */
     dsd_engine_receiver_gate_hold(1);
     search_restore(c, opts, state);
-    /* The profile the restored decoder runs, with the session's TED override, which the visits' retunes replaced, kept
-       as one (issue #748 B16). */
+    /* The profile the restored decoder runs (issue #748 B16), which the stream times where it lands. */
     const dsd_decode_mode_profile profile = search_session_profile(opts, state);
-    const int ted_override = c->saved_ted_override > 0;
     rtl_stream_retune_gain_profile gain = {1, c->saved_gain, c->saved_gain_auto, 1, c->saved_autogain};
     rtl_stream_prepare_retune_profile_for_target_with_gain(
         c->saved_frequency, state->rf_mod == 1, profile.symbol_rate_hz, profile.levels,
         dsd_rtl_channel_profile_for(opts, profile.symbol_rate_hz, profile.levels, state->rf_mod),
-        ted_override ? c->saved_ted_override : state->samplesPerSymbol, ted_override, &gain);
+        state->samplesPerSymbol, &gain);
     /* The retune carries the session's receive family, as each visit's does: search_restore() also requests it live,
        but a retune landing first retires that older request, which would leave an analog session on the digital family
        the search last used. */

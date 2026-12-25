@@ -302,16 +302,16 @@ void rtl_demod_maybe_update_resampler_after_rate_change(struct demod_state* demo
                                                         int rtl_dsp_bw_hz);
 
 /**
- * Refresh TED SPS after rate changes unless explicitly overridden by
- * runtime configuration.
+ * Refresh the TED SPS after a rate change, for the complex rate the
+ * demodulator runs at (demod_state::complex_rate).
  *
  * @param demod                  Demodulator state.
  * @param opts                   Decoder options (mode flags); may be NULL.
- * @param output                 Output state (current sink rate).
+ * @param output                 Output state; its rate stands in while no demodulator rate is set.
  * @param preserve_active_profile Non-zero keeps the symbol rate and level count the front end is
  *                               already on (set by the SPS hunt, the trunking engine, or the
  *                               operator) and recomputes only the timing SPS for the current
- *                               output rate; zero seeds the profile from @p opts, which is the
+ *                               complex rate; zero seeds the profile from @p opts, which is the
  *                               stream-open default.
  */
 void rtl_demod_maybe_refresh_ted_sps_after_rate_change(struct demod_state* demod, const dsd_opts* opts,

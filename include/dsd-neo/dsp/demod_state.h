@@ -469,8 +469,7 @@ struct demod_state {
        (op25_gardner_cc()), and a proof of another generation counts as none. */
     std::atomic<uint64_t> p25_timing_proof;
     int ted_sps;              /* nominal samples per symbol at complex_rate */
-    int ted_sps_override;     /* >0 = manual override (used during P25P2 VC tunes) */
-    int costas_reset_pending; /* 1 = reset Costas loop on next retune (set when SPS override changes) */
+    int costas_reset_pending; /* 1 = reset Costas loop on next retune (set when the SPS changes) */
     float ted_mu;             /* fractional phase [0.0, 1.0) */
 
     /* Non-integer SPS detection: set when Fs/sym_rate doesn't divide evenly.

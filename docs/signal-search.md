@@ -430,8 +430,8 @@ run:
 - the session already decodes TETRA: **Stop TETRA decoding before Signal search**;
 - the DSP bandwidth is not one of those rates (the message names 72 kHz, the
   rate the app uses), `--tetra-uplink` is on, the channel filter is off
-  (`DSD_NEO_CHANNEL_LPF=0`), or the symbol timing the receiver runs for TETRA (a
-  timing override, or the timing it applied itself) does not match the rate;
+  (`DSD_NEO_CHANNEL_LPF=0`), or the symbol timing the receiver runs for TETRA
+  does not match the rate;
 - a paused 48 kHz search whose edited ranges now enable TETRA cannot take it on
   at **Resume**: **To identify TETRA, stop the search and start it again (this
   clears the session's avoids and learned Phase 2 codes)**.

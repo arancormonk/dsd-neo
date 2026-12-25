@@ -318,7 +318,7 @@ listenerStop(dsd_opts* opts, dsd_state* state, void* context) {
     if (g_queueAtStop) {
         /* A frame-sync hunt's symbol request, as the decoder makes one: the replay is at its end, so the demod thread
            takes no block before the stop. */
-        (void)rtl_stream_request_demod_profile(0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 10, 0);
+        (void)rtl_stream_request_demod_profile(0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 10);
         g_stopQueuedPending =
             rtl_stream_receive_request_outcome(rtl_stream_receive_request_seq()) == RTL_STREAM_RX_REQUEST_PENDING ? 1
                                                                                                                   : 0;

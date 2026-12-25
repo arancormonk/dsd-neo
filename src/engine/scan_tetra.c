@@ -22,16 +22,6 @@
 #include "scan_analog_internal.h"
 #include "scan_tetra_internal.h"
 
-/* The DSP's TED rule for the TETRA chain (dsd_demod_tetra_chain_wanted(), the landing predicate
-   dsd_trunk_scan_landing_ted_agrees()): the effective samples per symbol (an override, else the TED's own) and the
-   TED's own must both be the rate's; 0 for none, judged by what there is. */
-static int
-scan_tetra_ted_agrees(int rate_hz, int override_sps, int applied_sps) {
-    const int sps = rate_hz / DSD_TETRA_SYMBOL_RATE_HZ;
-    const int effective = override_sps > 0 ? override_sps : applied_sps;
-    return (effective <= 0 || effective == sps) && (applied_sps <= 0 || applied_sps == sps);
-}
-
 dsd_engine_tetra_row
 dsd_engine_scan_tetra_row_check(const dsd_opts* opts, const dsd_state* state, int rate_hz, int landed) {
     /* A radio DSD-neo tunes delivers the I/Q TETRA's chain runs on; audio input (a rigctl peer's included) never does,
@@ -55,10 +45,9 @@ dsd_engine_scan_tetra_row_check(const dsd_opts* opts, const dsd_state* state, in
         if (dsd_engine_scan_tetra_chain_settled_other(opts, state)) {
             return DSD_ENGINE_TETRA_ROW_CHAIN;
         }
-        int override_sps = 0;
-        int applied_sps = 0;
-        dsd_engine_scan_tetra_ted_sps(opts, state, &override_sps, &applied_sps);
-        if (!scan_tetra_ted_agrees(rate_hz, override_sps, applied_sps)) {
+        /* The DSP's TED rule for the TETRA chain (dsd_demod_tetra_chain_wanted()); no timing published yet passes. */
+        const int applied_sps = dsd_engine_scan_tetra_ted_sps(opts, state);
+        if (applied_sps > 0 && applied_sps != rate_hz / DSD_TETRA_SYMBOL_RATE_HZ) {
             return DSD_ENGINE_TETRA_ROW_TED;
         }
     }

@@ -454,7 +454,7 @@ test_fa_start_switches_to_digital_through_the_stream(void) {
     rc |= expect_int("digital family request",
                      rtl_stream_request_analog_profile(DSD_RX_FAMILY_DIGITAL, DSD_ANALOG_DEMOD_FM, 0), 0);
     rc |= expect_int("DMR symbol profile request",
-                     rtl_stream_request_demod_profile(0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_12K5, 10, 0), 0);
+                     rtl_stream_request_demod_profile(0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_12K5, 10), 0);
     rc |= expect_int("DMR profile lands", read_until(ctx, digital_dmr_profile_published), 0);
     rc |=
         expect_int("DMR runs the FSK discriminator", rtl_stream_get_output_kind(), RTL_STREAM_OUTPUT_FSK_DISCRIMINATOR);
@@ -543,7 +543,7 @@ expect_gated_start_on_p25p2(const char* tag, const ReplayRate& rate, int policy,
     }
     rc |= expect_int("a start on a Phase 2 call: it stays on it", phase2_profile_running(), 1);
     rc |= expect_int("a start on a Phase 2 call: C4FM asked for",
-                     rtl_stream_request_demod_profile(0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_P25_C4FM, 10, 0), 0);
+                     rtl_stream_request_demod_profile(0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_P25_C4FM, 10), 0);
     rc |= expect_int("a start on a Phase 2 call: C4FM lands", read_until(ctx, c4fm_4800_running), 0);
     rc |= expect_int("a start on a Phase 2 call: C4FM output rate", (int)rtl_stream_output_rate(ctx), (int)fsk_rate_hz);
     (void)rtl_stream_stop(ctx);
@@ -564,7 +564,7 @@ test_gated_start_on_p25p2(void) {
 /* Issue #834 R5: every queued receive request is numbered, but only one that may change the receive chain moves the
  * change number (rtl_stream_receive_change_seq()), which the scan quiet check snapshots. The frame-sync hunt re-asks for
  * the symbol profile the stream runs about once a visit: that repeat, of the published profile or of the one still
- * queued, is numbered, queued and applied as before and leaves the change number alone. A new profile, a TED override
+ * queued, is numbered, queued and applied as before and leaves the change number alone. A new profile, another TED
  * and a family request each move it. */
 static int
 test_repeated_symbol_profile_moves_no_change_number(void) {
@@ -589,32 +589,32 @@ test_repeated_symbol_profile_moves_no_change_number(void) {
         return 1;
     }
     (void)rtl_stream_request_analog_profile(DSD_RX_FAMILY_DIGITAL, DSD_ANALOG_DEMOD_FM, 0);
-    (void)rtl_stream_request_demod_profile(0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_12K5, 10, 0);
+    (void)rtl_stream_request_demod_profile(0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_12K5, 10);
     int rc = expect_int("DMR profile lands", read_until(ctx, digital_dmr_profile_published), 0);
     rc |= expect_int("and settles", read_until(ctx, receive_requests_settled), 0);
     const uint32_t req0 = rtl_stream_receive_request_seq();
     const uint32_t chg0 = rtl_stream_receive_change_seq();
 
-    (void)rtl_stream_request_demod_profile(0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_12K5, 10, 0);
+    (void)rtl_stream_request_demod_profile(0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_12K5, 10);
     rc |=
         expect_int("a repeat of the published profile is numbered", (int)(rtl_stream_receive_request_seq() - req0), 1);
     rc |= expect_int("and moves no change number", (int)(rtl_stream_receive_change_seq() - chg0), 0);
     rc |= expect_int("it settles", read_until(ctx, receive_requests_settled), 0);
     rc |= expect_int("the DMR profile still runs", digital_dmr_profile_published(), 1);
 
-    (void)rtl_stream_request_demod_profile(0, 2400, 4, RTL_STREAM_CHANNEL_PROFILE_6K25, 20, 0);
+    (void)rtl_stream_request_demod_profile(0, 2400, 4, RTL_STREAM_CHANNEL_PROFILE_6K25, 20);
     rc |= expect_int("a new profile moves the change number", (int)(rtl_stream_receive_change_seq() - chg0), 1);
-    (void)rtl_stream_request_demod_profile(0, 2400, 4, RTL_STREAM_CHANNEL_PROFILE_6K25, 20, 0);
+    (void)rtl_stream_request_demod_profile(0, 2400, 4, RTL_STREAM_CHANNEL_PROFILE_6K25, 20);
     rc |= expect_int("a repeat of the queued one is numbered", (int)(rtl_stream_receive_request_seq() - req0), 3);
     rc |= expect_int("and moves no change number", (int)(rtl_stream_receive_change_seq() - chg0), 1);
     rc |= expect_int("the NXDN48 profile lands and settles", read_until(ctx, nxdn48_profile_settled), 0);
-    (void)rtl_stream_request_demod_profile(0, 2400, 4, RTL_STREAM_CHANNEL_PROFILE_6K25, 20, 0);
+    (void)rtl_stream_request_demod_profile(0, 2400, 4, RTL_STREAM_CHANNEL_PROFILE_6K25, 20);
     rc |= expect_int("a repeat once it runs moves no change number", (int)(rtl_stream_receive_change_seq() - chg0), 1);
     rc |= expect_int("repeats settle", read_until(ctx, receive_requests_settled), 0);
 
-    (void)rtl_stream_request_demod_profile(0, 2400, 4, RTL_STREAM_CHANNEL_PROFILE_6K25, 20, 1);
-    rc |= expect_int("a TED override moves it", (int)(rtl_stream_receive_change_seq() - chg0), 2);
-    rc |= expect_int("override settles", read_until(ctx, receive_requests_settled), 0);
+    (void)rtl_stream_request_demod_profile(0, 2400, 4, RTL_STREAM_CHANNEL_PROFILE_6K25, 10);
+    rc |= expect_int("another TED moves it", (int)(rtl_stream_receive_change_seq() - chg0), 2);
+    rc |= expect_int("it settles too", read_until(ctx, receive_requests_settled), 0);
     (void)rtl_stream_request_analog_profile(DSD_RX_FAMILY_ANALOG, DSD_ANALOG_DEMOD_FM, 0);
     rc |= expect_int("a family request moves it", (int)(rtl_stream_receive_change_seq() - chg0), 3);
     rc |= expect_int("every request numbered", (int)(rtl_stream_receive_request_seq() - req0), 6);
@@ -677,7 +677,7 @@ test_fz_start_keeps_the_encoder_front_end(void) {
     rc |= expect_int("-fZ runs the auto squelch's tracker", read_until(ctx, encoder_squelch_active), 0);
 
     rc |= expect_int("DMR symbol profile request",
-                     rtl_stream_request_demod_profile(0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_12K5, 10, 0), 0);
+                     rtl_stream_request_demod_profile(0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_12K5, 10), 0);
     float block[256];
     for (int i = 0; i < 400; i++) {
         int got = 0;

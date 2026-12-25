@@ -26,12 +26,9 @@ rtl_stream_metrics_apply_demod_profile(int cqpsk_enable, int cqpsk_explicit, int
     /* Queue for the demod thread instead of touching demod state from the
      * decode thread; a user cqpsk override (-1) leaves the family unchanged
      * for an automatic request, while a scan row's own choice stands over it
-     * (issue #890), as the row's retune lands it.
-     * ted_sps<=0 maps to 0 (clear the override without applying a value),
-     * matching the previous synchronous behavior of this hook. */
+     * (issue #890), as the row's retune lands it. */
     const int cqpsk = (cqpsk_explicit || !cfg || !cfg->cqpsk_is_set) ? (cqpsk_enable ? 1 : 0) : -1;
-    return rtl_stream_request_demod_profile(cqpsk, symbol_rate_hz, levels, channel_profile, ted_sps > 0 ? ted_sps : 0,
-                                            0);
+    return rtl_stream_request_demod_profile(cqpsk, symbol_rate_hz, levels, channel_profile, ted_sps);
 }
 
 /* Whether the newest receive request is still unsettled: requests settle in order, so none is then (issue #899). */

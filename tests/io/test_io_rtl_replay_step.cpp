@@ -307,32 +307,27 @@ test_filter_domain_input(void) {
     DSD_MEMSET(&opts, 0, sizeof opts);
     tetra(&opts);
     rc |= expect_eq("TETRA at 144 kHz: its own filter, no ceiling",
-                    rtl_stream_test_replay_filter_domain_hz(&opts, &cc144, 0), 0);
-    rc |= expect_eq("TETRA at 144 kHz with a 4 sps override: the digital ceiling",
-                    rtl_stream_test_replay_filter_domain_hz(&opts, &cc144, 4), digital);
-    rc |= expect_eq("TETRA at 144 kHz with an 8 sps override: no ceiling",
-                    rtl_stream_test_replay_filter_domain_hz(&opts, &cc144, 8), 0);
+                    rtl_stream_test_replay_filter_domain_hz(&opts, &cc144), 0);
     const dsd_iq_replay_config cc144_off = sidecar(144010U, 1U, 1U, 144);
     rc |= expect_eq("TETRA at 144010 Hz (in tolerance of 144 kHz): its own filter",
-                    rtl_stream_test_replay_filter_domain_hz(&opts, &cc144_off, 0), 0);
-    rc |= expect_eq("TETRA at 72 kHz with a 4 sps override: no ceiling",
-                    rtl_stream_test_replay_filter_domain_hz(&opts, &cc72, 4), 0);
+                    rtl_stream_test_replay_filter_domain_hz(&opts, &cc144_off), 0);
+    rc |= expect_eq("TETRA at 72 kHz: no ceiling", rtl_stream_test_replay_filter_domain_hz(&opts, &cc72), 0);
     opts.tetra_uplink = 1;
-    rc |= expect_eq("TETRA uplink: an override does not reach its filter",
-                    rtl_stream_test_replay_filter_domain_hz(&opts, &cc144, 4), 0);
+    rc |= expect_eq("TETRA uplink at 144 kHz: its own filter, no ceiling",
+                    rtl_stream_test_replay_filter_domain_hz(&opts, &cc144), 0);
     opts.tetra_uplink = 0;
     (void)dsd_test_setenv("DSD_NEO_CHANNEL_LPF", "0", 1);
     dsd_neo_config_init();
     rc |= expect_eq("TETRA with the channel filter off: the digital ceiling",
-                    rtl_stream_test_replay_filter_domain_hz(&opts, &cc144, 0), digital);
+                    rtl_stream_test_replay_filter_domain_hz(&opts, &cc144), digital);
     (void)dsd_test_unsetenv("DSD_NEO_CHANNEL_LPF");
     dsd_neo_config_init();
     DSD_MEMSET(&opts, 0, sizeof opts);
     p25_cqpsk(&opts);
-    rc |= expect_eq("P25: the digital ceiling", rtl_stream_test_replay_filter_domain_hz(&opts, &cc144, 0), digital);
+    rc |= expect_eq("P25: the digital ceiling", rtl_stream_test_replay_filter_domain_hz(&opts, &cc144), digital);
     DSD_MEMSET(&opts, 0, sizeof opts);
     nfm(&opts);
-    rc |= expect_eq("the analog monitor: no ceiling", rtl_stream_test_replay_filter_domain_hz(&opts, &cc144, 0), 0);
+    rc |= expect_eq("the analog monitor: no ceiling", rtl_stream_test_replay_filter_domain_hz(&opts, &cc144), 0);
 
     /* Planned and run: P25 on the 144 kHz capture folds a pass to 72 kHz; TETRA keeps 144 kHz. */
     dsd_iq_replay_rate_plan plan;

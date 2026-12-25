@@ -510,7 +510,6 @@ typedef struct {
     int rtl_symbol_levels;
     int rtl_channel_profile;
     int rtl_ted_sps;
-    int rtl_ted_sps_override;
 } dsd_engine_rtl_profile_snapshot;
 
 /* The tenths of a dB a manual gain (@p gain_db above 0, in whole dB) asks the tuner for, held at INT_MAX (the tuner's
@@ -551,11 +550,10 @@ dsd_engine_trunk_scan_gain_profile(const dsd_opts* opts, const dsd_state* state)
 static void
 dsd_engine_prepare_retune_profile_for_target(const dsd_opts* opts, const dsd_state* state, uint32_t target_freq_hz,
                                              int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile,
-                                             int ted_sps, int persist_ted_override) {
+                                             int ted_sps) {
     rtl_stream_retune_gain_profile gain_profile = dsd_engine_trunk_scan_gain_profile(opts, state);
     rtl_stream_prepare_retune_profile_for_target_with_gain(target_freq_hz, cqpsk_enable, symbol_rate_hz, levels,
-                                                           channel_profile, ted_sps, persist_ted_override,
-                                                           &gain_profile);
+                                                           channel_profile, ted_sps, &gain_profile);
     if (symbol_rate_hz > 0 || cqpsk_enable >= 0) {
         /* The engine retunes with a symbol profile only for a digital channel (a typed digital row or target, a
            trunked control or voice channel): one that may take an analog family's monitor away (issue #899). An analog
@@ -582,7 +580,6 @@ dsd_engine_rtl_profile_snapshot_capture(const dsd_opts* opts, const dsd_state* s
     (void)rtl_stream_get_symbol_profile_full(&snapshot->rtl_symbol_rate_hz, &snapshot->rtl_symbol_levels,
                                              &snapshot->rtl_channel_profile);
     snapshot->rtl_ted_sps = rtl_stream_get_ted_sps();
-    snapshot->rtl_ted_sps_override = rtl_stream_get_ted_sps_override();
 }
 
 static void
@@ -600,21 +597,12 @@ dsd_engine_rtl_profile_snapshot_restore(dsd_state* state, const dsd_engine_rtl_p
         return;
     }
     /* Queue the restore for the demod thread instead of mutating demod state
-     * from this thread. A saved override wins over the plain TED SPS; with
-     * neither saved, ted_sps=0 clears any override left behind. */
-    int ted_sps = 0;
-    int ted_sps_is_override = 0;
-    if (snapshot->rtl_ted_sps_override > 0) {
-        ted_sps = snapshot->rtl_ted_sps_override;
-        ted_sps_is_override = 1;
-    } else if (snapshot->rtl_ted_sps > 0) {
-        ted_sps = snapshot->rtl_ted_sps;
-    }
+     * from this thread. */
     const int profile_valid =
         snapshot->rtl_symbol_rate_hz > 0 && (snapshot->rtl_symbol_levels == 2 || snapshot->rtl_symbol_levels == 4);
     (void)rtl_stream_request_demod_profile(
         snapshot->rtl_cqpsk_enable ? 1 : 0, profile_valid ? snapshot->rtl_symbol_rate_hz : 0,
-        profile_valid ? snapshot->rtl_symbol_levels : 0, snapshot->rtl_channel_profile, ted_sps, ted_sps_is_override);
+        profile_valid ? snapshot->rtl_symbol_levels : 0, snapshot->rtl_channel_profile, snapshot->rtl_ted_sps);
 }
 
 static void
@@ -633,7 +621,7 @@ dsd_engine_prepare_p25_cc_rtl_chain(const dsd_opts* opts, dsd_state* state, long
     const int sym_rate = is_tdma ? 6000 : 4800;
     const int profile = want_cqpsk ? RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK : RTL_STREAM_CHANNEL_PROFILE_P25_C4FM;
     dsd_engine_prepare_retune_profile_for_target(opts, state, (uint32_t)target_freq_hz, cqpsk_request, sym_rate, 4,
-                                                 profile, ted_sps, 0);
+                                                 profile, ted_sps);
 }
 
 /* Whether a digital retune carries the digital family, which lands it where the digital family's prediction says
@@ -709,7 +697,7 @@ dsd_engine_trunk_scan_cqpsk_explicit(const dsd_state* state) {
  * The TED is the front end's own timing, at the complex rate the discriminator runs at (issue #806), not at the
  * decoder's output rate: the digital family a retune lands, or digital_resample, resamples only the output, and a TED
  * for that rate would pair the wrong samples per symbol with the complex rate. The value is advisory: the stream
- * times every profile without an override for the complex rate it lands at (rtl_stream_landing_ted_sps()). It is kept
+ * times every profile for the complex rate it lands at (rtl_stream_landing_ted_sps()). It is kept
  * so the queued request names the timing the landing runs, which the engine's retune tests check without a stream.
  */
 static void
@@ -722,7 +710,7 @@ dsd_engine_prepare_landing_rtl_chain(const dsd_opts* opts, const dsd_state* stat
     }
     dsd_engine_prepare_retune_profile_for_target(opts, state, (uint32_t)target_freq_hz, landing->cqpsk ? 1 : 0,
                                                  landing->symbol_rate_hz, landing->levels, landing->channel_profile,
-                                                 retune_ted_sps, 0);
+                                                 retune_ted_sps);
 }
 
 /*
@@ -762,7 +750,7 @@ dsd_engine_prepare_current_cc_rtl_chain(const dsd_opts* opts, const dsd_state* s
         int channel_profile = RTL_STREAM_CHANNEL_PROFILE_WIDE;
         (void)rtl_stream_get_symbol_profile_full(&symbol_rate_hz, &levels, &channel_profile);
         dsd_engine_prepare_retune_profile_for_target(opts, state, (uint32_t)target_freq_hz, -1, symbol_rate_hz, levels,
-                                                     channel_profile, ted_sps, 0);
+                                                     channel_profile, ted_sps);
     } else {
         rtl_stream_clear_pending_retune_profile();
     }
@@ -790,7 +778,7 @@ dsd_engine_prepare_scan_analog_profile(const dsd_opts* opts, const dsd_state* st
         return -1;
     }
     dsd_engine_prepare_retune_profile_for_target(opts, state, (uint32_t)freq, -1, 0, 4, RTL_STREAM_CHANNEL_PROFILE_WIDE,
-                                                 0, 0);
+                                                 0);
     const rtl_stream_retune_analog_profile analog = {DSD_RX_FAMILY_ANALOG, opts->analog_demod, width_hz, 0};
     return rtl_stream_prepare_retune_analog_profile_for_target((uint32_t)freq, &analog);
 }
@@ -1317,18 +1305,18 @@ dsd_engine_prepare_vc_rtl_chain(const dsd_opts* opts, dsd_state* state, long int
     int cqpsk_request = (has_trunk_scan_cqpsk_request || !cfg || !cfg->cqpsk_is_set) ? want_cqpsk : -1;
     const int sym_rate = (state->p25_p2_active_slot != -1) ? 6000 : 4800;
     const int profile = want_cqpsk ? RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK : RTL_STREAM_CHANNEL_PROFILE_P25_C4FM;
-    /* No override: the grant's TED is for the output rate of the channel being left, which digital_resample can run at
-       another rate than the voice channel's chain. The stream times the profile for the rate it lands at
+    /* The grant's TED is for the output rate of the channel being left, which digital_resample can run at another rate
+       than the voice channel's chain. The stream times the profile for the rate it lands at
        (rtl_stream_landing_ted_sps()), as a control channel's. */
     dsd_engine_prepare_retune_profile_for_target(opts, state, (uint32_t)target_freq_hz, cqpsk_request, sym_rate, 4,
-                                                 profile, ted_sps, 0);
+                                                 profile, ted_sps);
 
     /* One-shot override is consumed by this tune attempt. */
     state->p25_vc_cqpsk_override = -1;
 }
 
 static void
-dsd_engine_log_queued_ted_override(const dsd_opts* opts, const dsd_state* state, long int freq, int ted_sps) {
+dsd_engine_log_queued_vc_timing(const dsd_opts* opts, const dsd_state* state, long int freq, int ted_sps) {
     if (opts->audio_in_type != AUDIO_IN_RTL || ted_sps <= 0) {
         return;
     }
@@ -1506,7 +1494,7 @@ dsd_engine_return_to_cc_request(dsd_opts* opts, dsd_state* state, uint64_t reque
  * @param opts Decoder options with tuning configuration.
  * @param state Decoder state to update.
  * @param freq Target frequency in Hz.
- * @param ted_sps TED samples-per-symbol to set (0 = no override).
+ * @param ted_sps TED samples-per-symbol of a P25 grant (0 = not a P25 one); the stream times the landing itself.
  */
 static dsd_trunk_tune_result
 engine_trunk_tune_to_freq_request_once(dsd_opts* opts, dsd_state* state, long int freq, int ted_sps,
@@ -1558,7 +1546,7 @@ engine_trunk_tune_to_freq_request_once(dsd_opts* opts, dsd_state* state, long in
     // with the RTL controller above. They are applied after the hardware retune
     // completes so old-frequency samples are never processed with new-channel timing.
 #ifdef USE_RADIO
-    dsd_engine_log_queued_ted_override(opts, state, freq, ted_sps);
+    dsd_engine_log_queued_vc_timing(opts, state, freq, ted_sps);
 #endif
 
     dsd_engine_maybe_drain_audio(opts, state);
@@ -1756,7 +1744,7 @@ dsd_engine_prepare_scan_profile(const dsd_opts* opts, dsd_state* state, long int
             const int rf_mod = row_explicit ? (class_cqpsk ? 1 : 0) : state->rf_mod;
             dsd_engine_prepare_retune_profile_for_target(opts, state, (uint32_t)freq, rf_mod == 1, rate, levels,
                                                          dsd_rtl_channel_profile_for(opts, rate, levels, rf_mod),
-                                                         ted_sps, 0);
+                                                         ted_sps);
         } else {
             dsd_engine_prepare_cc_rtl_chain(opts, state, freq, ted_sps);
         }
@@ -1782,17 +1770,11 @@ dsd_engine_scan_dsp_rate_hz(const dsd_opts* opts, const dsd_state* state) {
     return 0;
 }
 
-void
-dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state, int* override_sps, int* applied_sps) {
-    if (override_sps) {
-        *override_sps = 0;
-    }
-    if (applied_sps) {
-        *applied_sps = 0;
-    }
+int
+dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state) {
 #ifdef USE_RADIO
     if (!opts || !state || opts->audio_in_type != AUDIO_IN_RTL || !state->rtl_ctx) {
-        return;
+        return 0;
     }
     int symbol_rate_hz = 0;
     int channel_profile = 0;
@@ -1800,22 +1782,16 @@ dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state, int*
     (void)rtl_stream_get_symbol_profile_full(&symbol_rate_hz, NULL, &channel_profile);
     (void)rtl_stream_get_cqpsk_status(&cqpsk, NULL);
     /* The TED timing is the TETRA landing's only once the stream publishes the TETRA profile it came with, which sets
-       the TED and sets or clears the override; before that both are the last profile's, which say nothing about this
-       landing. */
+       the TED; before that it is the last profile's, which says nothing about this landing. */
     if (!cqpsk || symbol_rate_hz != DSD_TETRA_SYMBOL_RATE_HZ || channel_profile != RTL_STREAM_CHANNEL_PROFILE_TETRA) {
-        return;
+        return 0;
     }
-    const int override = rtl_stream_get_ted_sps_override();
     const int applied = rtl_stream_get_ted_sps();
-    if (override_sps && override > 0) {
-        *override_sps = override;
-    }
-    if (applied_sps && applied > 0) {
-        *applied_sps = applied;
-    }
+    return applied > 0 ? applied : 0;
 #else
     (void)opts;
     (void)state;
+    return 0;
 #endif
 }
 

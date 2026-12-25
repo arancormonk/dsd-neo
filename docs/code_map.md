@@ -204,8 +204,8 @@ Generated (do not edit/commit):
     its landings and starts it cold at every departure, after the boundary and before the session's P25 site returns
     (`dsd_engine_scan_tetra_landing()`), and lets it go at the end (`dsd_engine_scan_tetra_release()`). A start with an
     enabled TETRA range is refused, before anything changes, for a published DSP rate TETRA cannot run at, the channel
-    filter forced off, `--tetra-uplink` or a TED that is not the rate's (#890's landed row check: a published TETRA
-    profile's override, or with none its applied timing; another profile's timing is not read); a paused 48 kHz search
+    filter forced off, `--tetra-uplink` or a TED that is not the rate's (#890's landed row check: the timing a published
+    TETRA profile applied; another profile's timing is not read); a paused 48 kHz search
     whose Resume adds one is told to stop and start again; and any fresh start on a session that decodes TETRA is
     refused.
     The first TETRA mode a visit confirms names its detection ("TETRA" or "TETRA DMO"): a later report of the other
@@ -407,9 +407,8 @@ Generated (do not edit/commit):
     (`rtl_stream_prepare_retune_analog_profile_for_target()`), since a retune landing first
     retires the older live family request the restore also makes. Its symbol profile is the one the restored decoder
     runs (`search_session_profile()`: an Auto or custom session's hunt profile, a `-m2` pin's 6000/4, else its preset's,
-    so a `-m2` session no longer queues its Auto preset's 4800/4), with the front end's TED override from Start put back
-    as one, since every visit's retune replaced it (issue #748 B16, `ENGINE_SIGNAL_SEARCH`). The engine loop runs no
-    `noCarrier()`
+    so a `-m2` session no longer queues its Auto preset's 4800/4; issue #748 B16, `ENGINE_SIGNAL_SEARCH`). The engine loop
+    runs no `noCarrier()`
     while a search is paused or failed, so the first tick that finds it PAUSED or ERROR runs
     them too, once per landing (`search_end_reception()`, re-armed by `search_queue_tune()`):
     a call heard on the channel ends at the Pause, the input stall or any other failure rather
@@ -1271,9 +1270,8 @@ the CLI/config options live in `docs/trunk-scan.md`; `include/dsd-neo/engine/tru
   (`scan_scope_cqpsk_choice()`), and the republish asks for the same chain (`svc_publish_symbol_profile()`).
   `dsd_trunk_scan_type_landing()` gives the class part for any type with no live state (rates 0), for a prospective
   check. `dsd_trunk_scan_landing_ted_agrees()` is the TETRA chain's TED rule (issue #890 F5, the DSP's
-  `dsd_demod_tetra_chain_wanted()`): the effective TED samples per symbol (an explicit override, else the applied ones)
-  and the applied ones must equal the landing's `ted_sps`; an override that gives the rate's samples per symbol is
-  honoured, and an unknown or inexact complex rate never agrees. The eligibility of a TETRA DMO target (below) applies
+  `dsd_demod_tetra_chain_wanted()`): the TED samples per symbol the stream applied must equal the landing's `ted_sps`
+  (none applied yet agrees), and an unknown or inexact complex rate never agrees. The eligibility of a TETRA DMO target (below) applies
   the same TED rule.
 - TETRA DMO eligibility (issue #890 D3, D5; `src/engine/scan_tetra.c`, `scan_tetra_internal.h`): one rule for a
   `tetra-dmo-conventional` target and a typed `tetra-dmo` `-Y` row, `dsd_engine_scan_tetra_row_check()`, the DSP's own
@@ -1282,19 +1280,19 @@ the CLI/config options live in `docs/trunk-scan.md`; `include/dsd-neo/engine/tru
   (`UPLINK`), the channel filter not forced off (`LPF`), a known DSP rate (`dsd_engine_scan_dsp_rate_hz()`; none
   published yet, a stream opening or reopening: `RATE_UNKNOWN`, which recovers on its own) in TETRA's domain
   (`dsd_tetra_dsp_rate_runs()`: `RATE`), and, once the row has landed, the TED timing the stream applied for it
-  (`dsd_engine_scan_tetra_ted_sps()` in `trunk_tuning.c`: the override and the TED's own samples per symbol, read only
-  once the published profile is the TETRA one the landing came with, since until then both are the last profile's)
+  (`dsd_engine_scan_tetra_ted_sps()` in `trunk_tuning.c`: the TED's samples per symbol, read only once the published
+  profile is the TETRA one the landing came with, since until then they are the last profile's)
   equal to the rate over 18000 (`TED`), and, landed, the TETRA chain itself
   (`dsd_engine_scan_tetra_chain_settled_other()`: no receive request still pending, and the stream publishes
   another profile than the CQPSK chain at 18000 symbols/s with the TETRA filter: `CHAIN`, which
   `dsd_engine_scan_tetra_ted_sps()` cannot see, since it reads a non-TETRA profile as no timing). Prospectively (a candidate walk while another family is on air) the TED is not
-  judged: the landing sets its own and clears the override another family's tune left. It reads nothing of the row's
+  judged: the landing sets its own. It reads nothing of the row's
   own, so it is one answer for every TETRA row of the session. Document validation stays hardware-independent. In the
   trunk scan, `trunk_scan_target_skipped()` (the analog width skip or the TETRA rule, `trunk_scan_target_tetra_skip()`:
   the target on air by its landed verdict) feeds every candidate walk and count (rotation, Next/Previous, the visit
   cap's alternate, the departure, the resume walk, avoid's and a toggle's last-usable counts, so a list toggle or an
   avoid never counts as usable a target on air the scan is leaving for its TED or chain), `trunk_scan_entry_reason()` (go-to, `--trunk-scan-hold`, the published entry reasons, whose cache
-  also keys on the rule's answer, `entry_tetra`, so a TED override or `--tetra-uplink` republishes at the next tick),
+  also keys on the rule's answer, `entry_tetra`, so a TED timing or `--tetra-uplink` republishes at the next tick),
   the start park and the retune itself (`trunk_scan_retune_active()` refuses such a target before any backend moves,
   without a "retune failed" line). The target on air is judged again at its landing and every tick
   (`trunk_scan_judge_tetra_on_air()`: landed, against the applied TED; a park in flight waits for its landing): a cause
@@ -1968,7 +1966,7 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   receive work, and it queues analog work only for an analog row, with no row on air, or at a leave, and a retune that
   carries the digital family only as a row's or control channel's own retune). The GFSK chain's TED is the front
   end's own, for the published complex rate (`rtl_stream_get_complex_rate_hz()`), whatever family lands, and the
-  stream re-derives every non-override TED there anyway (issue #806, X11). A later retune of the row that no
+  stream re-derives every TED there anyway (issue #806, X11). A later retune of the row that no
   timing preceded (a parked trunked target's control channel hunt) decides by the stream's answer, as a retune outside
   a scan does, and a later timing of the row while its retune is outstanding (a resume after a scoped command) finds
   that retune in the stream's answer. The resume times the row once it runs the modulation it keeps: the row's
@@ -7674,8 +7672,8 @@ suite runs under this compiler.
     it: on a radio input, `frame_sync_sps_profile_matching_timing()`, at each search's start, keeps the hunt's profile
     when the record names its symbol rate. A radio's output rate can change under the pair (digital_resample
     resamples a C4FM channel's output and not a CQPSK one's, so a P25 grant, a return or a scan park between them moves
-    it, at once or when a tune still in flight lands), and samples per symbol for one rate divided by the other can
-    name another protocol's profile: a Phase 2 grant's 8, set at 48 kHz, read as ProVoice at 72 kHz. Any other timing
+    it, at once or when a tune still in flight lands), and samples per symbol set at one rate can equal another
+    protocol's at the other: a Phase 2 grant's 8, set at 48 kHz, is what ProVoice's 9600 symbols/s round to at 72 kHz. Any other timing
     is matched by its samples per symbol, and so is the locked hunt's step, which rotates between profiles of equal
     timing. The changes of sample rate, mode
     or output under a running session, where it would be read, are known limits: `docs/cli.md` describes them beside
@@ -12811,8 +12809,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     after the half-band decimation and before the mixer, and `dsd_rtl_stream_open()` runs it once the open's
     configuration is final, so a TETRA open publishes the TETRA profile before any block and the first block runs no
     transition. Setters never evaluate it. It reads `dsd_demod_tetra_chain_wanted()`: the TETRA profile on CQPSK at
-    18 ksym/s, not an uplink session, an effective TED sps (the override when set) and `ted_sps` itself (what the
-    Gardner TED and the FLL run at, `dsd_cqpsk_timing_sps()`, ted_sps or 5) both exactly complex_rate / 18000, a rate in
+    18 ksym/s, not an uplink session, `ted_sps` (what the Gardner TED and the FLL run at,
+    `dsd_cqpsk_timing_sps()`, ted_sps or 5) exactly complex_rate / 18000, a rate in
     the 36-144 kHz domain (`dsd_tetra_dsp_rate_runs()`), the channel LPF on, and a TETRA channel design for the rate
     (checked for the rate, not read from the installed plan, and memoized by rate in
     `tetra_design_rate_out`/`tetra_design_ok`, which the block boundary refreshes, so no block designs the filter to
@@ -12859,7 +12857,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     `DECODE_IQ_TETRA_REAL_AIR_SCBS_COUNT`.
   - Fallback. A TETRA profile on CQPSK whose chain cannot run warns once per stream per cause (`TETRA receive chain
     inactive: ...`: the rate out of the domain, `TETRA cannot decode at %d Hz` with the 72 kHz fix, which alone is
-    said there; at a rate of the domain a TED override that does not match it, or `DSD_NEO_CHANNEL_LPF=0`) and runs the
+    said there; at a rate of the domain `DSD_NEO_CHANNEL_LPF=0`) and runs the
     generic CQPSK path exactly (the WIDE plan, AGC 0.45, FLL 0.2 x1). That path decodes no TETRA off the domain (no
     whole samples per symbol), so the warning never promises it does.
   - Uplink. A trunked mode uplink session (`--tetra-uplink`, `demod_state::tetra_uplink`, which
@@ -12867,8 +12865,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     bursts the generic path decoded. Its predicate is false, and the stream keeps the generic path with the TETRA
     channel filter in place of WIDE wherever the rate domain admits the rate and the channel LPF is on
     (`dsd_demod_tetra_channel_runs()`); where either fails it warns once per stream per cause
-    (`TETRA uplink channel filter inactive: ...`), and a TED override, which the uplink's filter does not depend on, is
-    not warned about. On that stage (`dsd_demod_tetra_uplink_timing_runs()`, sps 2 to 8) the Gardner and Costas loops
+    (`TETRA uplink channel filter inactive: ...`). On that stage (`dsd_demod_tetra_uplink_timing_runs()`, sps 2 to 8) the Gardner and Costas loops
     take each burst's timing and carrier phase from its training sequence (`include/dsd-neo/dsp/tetra_uplink_timing.h`,
     `src/dsp/tetra_uplink_timing.c`): both loops free-run on noise between bursts and pull in too slowly for a 103- or
     231-symbol burst. The Gardner input passes through a 128-symbol look-ahead that correlates every sample's
@@ -12937,7 +12934,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     and runs on the TETRA profile: the mode mapping (`dsd_rtl_channel_profile_for()`) gives 18000 sym/s the TETRA
     profile with CQPSK (rf_mod 1) and WIDE for an FSK request, an open on CQPSK takes
     `rtl_demod_cqpsk_channel_profile()` (TETRA at 18000 sym/s, P25 CQPSK otherwise), and so do the CQPSK installs (the
-    CQPSK toggle and both TED setters), so none puts the P25 CQPSK filter on a TETRA stream. The TETRA profile only
+    CQPSK toggle and the TED setter), so none puts the P25 CQPSK filter on a TETRA stream. The TETRA profile only
     goes with CQPSK: CQPSK off returns it to WIDE, and the symbol-profile setter stores WIDE for it on the FSK
     discriminator.
   - Tests: `DSP_TETRA_CHAIN` (predicate table, the design memo, transitions, warnings, the WIDE-identical fallback,
@@ -13866,7 +13863,7 @@ Key public headers:
     configured from the post-divided `rate_out` under a replay's `post_downsample`). They differ only on a replay whose
     sidecar decimates after the demodulator. Test: `IO_RTL_COMPLEX_RATE` (FSK, CQPSK and NFM x post 1-4: configured
     and landed rates, prediction, emitted sample counts; the bandwidth x symbol rate x digital_resample matrix, Airspy
-    against RTL-SDR; the TED and output chain an SPS hunt, retune profiles, a P25 voice override and a control-channel
+    against RTL-SDR; the TED and output chain an SPS hunt, retune profiles, P25 grants, returns and a control-channel
     restore land on, a TED-only retune, `rtl_stream_test_live_chain_profile_steps()`,
     `rtl_stream_test_replay_post_chain()` with the metrics hooks read through `rtl_stream_test_set_post_chain_probe()`;
     a `-Y` NFM/DMR walk on a forced chain under auto/on/off, `rtl_stream_test_retune_profile_sequence_mode()`),
@@ -14589,7 +14586,7 @@ Key public headers:
     `src/io/iq/iq_rate_chain.c`, which the capture writer runs too before it writes the scalars). The caller's filter
     domain is `replay_max_complex_rate_hz()` in `rtl_sdr_fm.cpp`: none for the analog monitor and for TETRA where its
     own filter would run at the recorded rate (`replay_tetra_channel_runs()`: TETRA's domain, the channel filter not
-    forced off, an override that times that rate, or the uplink), else `DSD_DIGITAL_CHANNEL_MAX_RATE_HZ`;
+    forced off), else `DSD_DIGITAL_CHANNEL_MAX_RATE_HZ`;
     `rtl_stream_replay_request::analog_family` carries the family a pending mode change will run. The plan refuses a
     capture below 8 kHz, an upsample past 9x and a capture at 2 x 2^10 x D or faster; a raw I/Q stream
     (`DSD_IQ_PLAN_SOURCE_STREAM`) above `DSD_IQ_NET_MAX_RATE_HZ` (3.2 MS/s, the live capture ceiling
@@ -15154,7 +15151,7 @@ Notes:
     the output generation; a width-only change redesigns the filter and keeps its histories and the half-band cascade's,
     so the edit is seamless while the channel filter stays on (see Channel LPF). A switch to digital also
     keeps the open's floor of two samples per symbol for the TED, which the symbol-profile setter it applies does not
-    (ProVoice at a 12 kHz DSP rate). Every symbol profile it does not override, by a switch, a live request or a retune
+    (ProVoice at a 12 kHz DSP rate). Every symbol profile, by a switch, a live request or a retune
     profile with a family or without, is timed for the complex rate it lands on, as an open does, not with the TED the
     decoder queued for the output rate it read (issue #806, X11; `rtl_stream_landing_ted_sps()`): a retune can settle
     the device on another rate in between, digital_resample moves the FSK output off the complex rate, and `ted_sps` is

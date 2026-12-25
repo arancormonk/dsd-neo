@@ -2757,20 +2757,19 @@ test_typed_goto_refused_by_rigctl_keeps_the_frames(void) {
 }
 
 /* --- Issue #890 D5: a typed tetra-dmo -Y row whose TETRA chain stops being able to run while it is on air (a TED
-   override that disagrees with the rate, the DSP rate moved off TETRA's) leaves at once, under its carrier and under an
+   timing that disagrees with the rate, the DSP rate moved off TETRA's) leaves at once, under its carrier and under an
    operator hold, which stays and keeps the row the step lands on. A rate the reopening radio has not published yet
    keeps it. --- */
 
 /* What the fake stream publishes once a TETRA landing applied: the CQPSK chain at 18000 symbols/s with the TETRA
-   channel profile, its TED at @p ted_sps and the override @p override (0: none). */
+   channel profile, its TED at @p ted_sps. */
 void
-y_tetra_published(int ted_sps, int override) {
+y_tetra_published(int ted_sps) {
     g_rtl_cqpsk_enable = 1;
     g_rtl_symbol_rate_hz = 18000;
     g_rtl_symbol_levels = 4;
     g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_TETRA;
     g_rtl_ted_sps = ted_sps;
-    g_rtl_ted_sps_override = override;
 }
 
 /* How many times @p needle occurs in @p text. */
@@ -2839,10 +2838,10 @@ y_tetra_finish(dsd_opts* opts, dsd_state* state) {
     reset_rtl_profile_fakes();
 }
 
-/* @p cause 0: a TED override of 5 samples per symbol at the 72 kHz rate; 1: the rate moved to 48 kHz. */
+/* @p cause 0: a TED timing of 5 samples per symbol at the 72 kHz rate; 1: the rate moved to 48 kHz. */
 static int
 y_tetra_on_air_case(int held, int cause) {
-    const char* what = cause == 0 ? (held ? "held -Y TETRA row, a TED override" : "-Y TETRA row, a TED override")
+    const char* what = cause == 0 ? (held ? "held -Y TETRA row, a TED timing" : "-Y TETRA row, a TED timing")
                                   : (held ? "held -Y TETRA row, the rate moved" : "-Y TETRA row, the rate moved");
     dsd_opts* opts = NULL;
     dsd_state* state = NULL;
@@ -2852,10 +2851,10 @@ y_tetra_on_air_case(int held, int cause) {
     int rc = y_tetra_start(opts, state, what);
     /* What the stream applied for the landing is what it is judged by: a TED of 5 at 72 kHz owes the departure, the
        rate's own 4 does not (the fake stream's own timing for the row is replaced on both sides). */
-    y_tetra_published(5, 0);
+    y_tetra_published(5);
     dsd_engine_channel_scan_tetra_judge(opts, state);
     rc |= expect_case(what, "an applied TED that disagrees", dsd_engine_channel_scan_on_departing_row(state));
-    y_tetra_published(4, 0);
+    y_tetra_published(4);
     dsd_engine_channel_scan_tetra_judge(opts, state);
     rc |= expect_case(what, "the rate's own TED", !dsd_engine_channel_scan_on_departing_row(state));
     /* The operator hold (`Y`), as the command sets it. */
@@ -2866,7 +2865,7 @@ y_tetra_on_air_case(int held, int cause) {
     rc |= expect_case(what, "the rate not known yet keeps it", carrier_frames(opts, state, 20) == 21);
     g_rtl_request_rate_hz = 72000;
     if (cause == 0) {
-        g_rtl_ted_sps_override = 5;
+        g_rtl_ted_sps = 5;
     } else {
         g_rtl_request_rate_hz = 48000;
     }
@@ -2897,7 +2896,7 @@ y_tetra_rate_change_named_once_case(void) {
         return 1;
     }
     int rc = y_tetra_start(opts, state, name);
-    y_tetra_published(4, 0);
+    y_tetra_published(4);
     dsd_engine_channel_scan_tetra_judge(opts, state);
     dsd_test_capture_stderr cap;
     char log[16384] = {0};
@@ -3045,7 +3044,7 @@ y_tetra_warned_once_case(void) {
     char log[16384] = {0};
     const int captured = dsd_test_capture_stderr_begin(&cap, "ytetraonce") == 0;
     int rc = y_tetra_start(opts, state, name);
-    y_tetra_published(5, 0);
+    y_tetra_published(5);
     dsd_engine_channel_scan_tetra_judge(opts, state);
     /* Every landing from here runs the 72 kHz chain's own timing, so the return to the TETRA row is healthy from its
        first judgement (the one its landing makes). */
@@ -3058,7 +3057,7 @@ y_tetra_warned_once_case(void) {
         dsd_engine_channel_scan_tetra_judge(opts, state);
     }
     g_rtl_force_ted_sps = 0;
-    y_tetra_published(5, 0);
+    y_tetra_published(5);
     dsd_engine_channel_scan_tetra_judge(opts, state);
     if (captured) {
         (void)dsd_test_capture_stderr_end(&cap);
@@ -3089,7 +3088,6 @@ y_tetra_settled_other_case(void) {
     g_rtl_symbol_levels = 4;
     g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_WIDE;
     g_rtl_ted_sps = 0;
-    g_rtl_ted_sps_override = 0;
     g_rtl_rx_request_seq = 7U;
     g_rtl_rx_request_outcome = RTL_STREAM_RX_REQUEST_PENDING;
     dsd_engine_channel_scan_tetra_judge(opts, state);
@@ -3114,7 +3112,7 @@ y_tetra_entry_reads_the_on_air_verdict_case(void) {
         return 1;
     }
     int rc = y_tetra_start(opts, state, name);
-    y_tetra_published(5, 0);
+    y_tetra_published(5);
     dsd_engine_channel_scan_tetra_judge(opts, state);
     dsd_scan_entry_match_t match;
     DSD_MEMSET(&match, 0, sizeof match);
@@ -3126,7 +3124,7 @@ y_tetra_entry_reads_the_on_air_verdict_case(void) {
     const dsd_scan_goto_result go = dsd_engine_channel_scan_goto_row(opts, state, 1);
     DSD_SNPRINTF(detail, sizeof detail, "and its go-to is no hold (result %d)", (int)go);
     rc |= expect_case(name, detail, go != DSD_SCAN_GOTO_HOLDING && !state->lcn_scan_entry_hold);
-    y_tetra_published(4, 0);
+    y_tetra_published(4);
     dsd_engine_channel_scan_tetra_judge(opts, state);
     DSD_MEMSET(&match, 0, sizeof match);
     rc |= expect_case(name, "the timing right: the row on air",
@@ -3147,12 +3145,12 @@ y_tetra_late_failure_case(void) {
         return 1;
     }
     int rc = y_tetra_start(opts, state, what);
-    y_tetra_published(4, 0);
+    y_tetra_published(4);
     dsd_engine_channel_scan_tetra_judge(opts, state);
     dsd_test_capture_stderr cap;
     char log[8192] = {0};
     const int captured = dsd_test_capture_stderr_begin(&cap, "ytetralatefailure") == 0;
-    g_rtl_ted_sps_override = 5;
+    g_rtl_ted_sps = 5;
     rc |= expect_case(what, "the carrier yields", carrier_frames(opts, state, 20) == 1);
     g_rtl_tune_result = RTL_STREAM_TUNE_TIMEOUT;
     state->last_cc_sync_time -= 11;
@@ -3204,7 +3202,7 @@ y_tetra_late_failure_case(void) {
     return rc;
 }
 
-/* A paused -Y scan on its TETRA row judges nothing: a TED override and a rate change there log nothing and add no
+/* A paused -Y scan on its TETRA row judges nothing: a TED timing and a rate change there log nothing and add no
    status line; the manual session decodes on. */
 static int
 y_tetra_paused_case(void) {
@@ -3215,7 +3213,7 @@ y_tetra_paused_case(void) {
         return 1;
     }
     int rc = y_tetra_start(opts, state, what);
-    y_tetra_published(4, 0);
+    y_tetra_published(4);
     dsd_engine_channel_scan_tetra_judge(opts, state);
     (void)dsd_engine_channel_scan_pause(opts, state, 1);
     rc |= expect_case(what, "paused", state->lcn_scan_paused == 1U && opts->scanner_mode == 0);
@@ -3223,7 +3221,7 @@ y_tetra_paused_case(void) {
     dsd_test_capture_stderr cap;
     char log[8192] = {0};
     const int captured = dsd_test_capture_stderr_begin(&cap, "ytetrapaused") == 0;
-    g_rtl_ted_sps_override = 5;
+    g_rtl_ted_sps = 5;
     dsd_engine_channel_scan_tetra_judge(opts, state);
     (void)dsd_engine_channel_scan_departure_due(opts, state, dsd_decode_now_mono_s());
     (void)carrier_frames(opts, state, 5);

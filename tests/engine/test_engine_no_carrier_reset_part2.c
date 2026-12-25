@@ -2640,7 +2640,6 @@ run_nfm_retune_fails_after_the_target_was_timed(const failed_after_timing_case* 
     g_rtl_output_rate = 78125;
     g_rtl_cqpsk_enable = 1;
     g_rtl_ted_sps = 16;
-    g_rtl_ted_sps_override = 0;
     g_rtl_digital_landing_rate = 48000;
     g_rtl_tune_result = RTL_STREAM_TUNE_OK;
     g_fail_in_flight_at_tune_snapshot = 1;
@@ -2715,7 +2714,6 @@ run_resume_behind_an_outstanding_digital_family_retune(const resume_behind_digit
     g_rtl_output_rate = 78125;
     g_rtl_cqpsk_enable = 1;
     g_rtl_ted_sps = 16;
-    g_rtl_ted_sps_override = 0;
     g_rtl_digital_landing_rate = 48000;
     g_fail_in_flight_at_tune_snapshot = c->in_flight;
     rc |= expect_case(c->label, "advance to the p25 target",

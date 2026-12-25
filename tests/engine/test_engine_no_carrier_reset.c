@@ -1075,7 +1075,7 @@ main(void) {
                       state->p25_cc_freq == 769868750 && state->trunk_cc_freq == 769868750);
     rc |= expect_true("p25-rtl-nocarrier-cc-profile-rate", g_rtl_symbol_rate_hz == 4800);
     rc |= expect_true("p25-rtl-nocarrier-cc-profile-cqpsk", g_rtl_cqpsk_enable == 1);
-    rc |= expect_true("p25-rtl-nocarrier-cc-profile-ted", g_rtl_ted_sps == 20 && g_rtl_ted_sps_override == 0);
+    rc |= expect_true("p25-rtl-nocarrier-cc-profile-ted", g_rtl_ted_sps == 20);
     rc |= expect_true("p25-rtl-nocarrier-dynamic-symbol-timing",
                       state->samplesPerSymbol == 20 && state->symbolCenter == 9);
     rc |= expect_true("p25-rtl-nocarrier-records-cc-symbol-rate", state->symbol_timing_symbol_rate_hz == 4800);

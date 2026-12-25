@@ -201,16 +201,11 @@ dsd_engine_scan_dsp_rate_hz(const dsd_opts* opts, const dsd_state* state) {
 }
 
 /* The TED timing a TETRA DMO row's chain is verified against (trunk_tuning.c, issue #890): none published here. */
-void
-dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state, int* override_sps, int* applied_sps) {
+int
+dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state) {
     (void)opts;
     (void)state;
-    if (override_sps) {
-        *override_sps = 0;
-    }
-    if (applied_sps) {
-        *applied_sps = 0;
-    }
+    return 0;
 }
 
 /* Whether the stream settled on another receive profile than TETRA's (trunk_tuning.c, issue #890): what a test sets. */

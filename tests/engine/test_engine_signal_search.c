@@ -326,30 +326,20 @@ rtl_stream_prepare_retune_analog_profile_for_target(uint32_t hz, const rtl_strea
     return 0;
 }
 
-/* The symbol profile the latest retune queued: its target, CQPSK, symbol rate, levels, channel filter, TED and whether
-   the TED is kept as an override. */
+/* The symbol profile the latest retune queued: its target, CQPSK, symbol rate, levels, channel filter and TED. */
 static struct {
     uint32_t hz;
-    int cq, rate, levels, profile, sps, persist;
+    int cq, rate, levels, profile, sps;
 } queued_profile;
-
-/* The front end's TED samples-per-symbol override (0: none). */
-static int ted_override;
-
-int
-rtl_stream_get_ted_sps_override(void) {
-    return ted_override;
-}
 
 void
 rtl_stream_prepare_retune_profile_for_target_with_gain(uint32_t hz, int cq, int rate, int levels, int profile, int sps,
-                                                       int persist, const rtl_stream_retune_gain_profile* g) {
+                                                       const rtl_stream_retune_gain_profile* g) {
     queued_profile.hz = hz;
     queued_profile.cq = cq;
     queued_profile.rate = rate;
     queued_profile.levels = levels;
     queued_profile.sps = sps;
-    queued_profile.persist = persist;
     queued_profile.profile = profile;
     gain_value = g->tuner_gain_tenth_db;
     gain_auto = g->tuner_gain_is_auto;
@@ -448,7 +438,7 @@ tetra_scan_visit_reset(dsd_opts* opts, dsd_state* state) {
 
 /* The DSP rate the stream publishes (0: not yet), and the TED timing it applied for a TETRA profile it publishes. */
 static int dsp_rate_hz;
-static int tetra_ted_override, tetra_ted_applied;
+static int tetra_ted_applied;
 
 int
 dsd_engine_scan_dsp_rate_hz(const dsd_opts* opts, const dsd_state* state) {
@@ -457,16 +447,11 @@ dsd_engine_scan_dsp_rate_hz(const dsd_opts* opts, const dsd_state* state) {
     return dsp_rate_hz;
 }
 
-void
-dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state, int* override_sps, int* applied_sps) {
+int
+dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state) {
     (void)opts;
     (void)state;
-    if (override_sps) {
-        *override_sps = tetra_ted_override;
-    }
-    if (applied_sps) {
-        *applied_sps = tetra_ted_applied;
-    }
+    return tetra_ted_applied;
 }
 
 /* Whether the stream settled on another receive profile than TETRA's (trunk_tuning.c, issue #890): what a case sets. */
@@ -3292,20 +3277,19 @@ test_locked_tuple_timed_for_its_landing(dsd_opts* o, dsd_state* s, const dsd_sig
     put_timing(s, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 10, 4, 0);
 }
 
-/* Issue #748 B16: Stop tunes back with the radio profile the restored decoder runs, the session's TED override
-   included. A -m2 session (6000/4 CQPSK, the P25 Phase 2 profile pinned) used to queue the Auto preset's 4800/4 for
+/* Issue #748 B16: Stop tunes back with the radio profile the restored decoder runs.
+   A -m2 session (6000/4 CQPSK, the P25 Phase 2 profile pinned) used to queue the Auto preset's 4800/4 for
    the radio while its decoder went back to 6000/4; a -mc session (4800/4 C4FM) queued its own by chance. */
 static void
 test_stop_queues_restored_profile(dsd_opts* o, dsd_state* s, const dsd_signal_search_config* config) {
-    /* -mc and -m2: C4FM, CQPSK, P25 Phase 2 pin; profile, sps, center, rf_mod; symbol rate; the TED override. */
+    /* -mc and -m2: C4FM, CQPSK, P25 Phase 2 pin; profile, sps, center, rf_mod; symbol rate. */
     static const struct {
         int c4fm, qpsk, p2_lock;
         int timing[4];
-        int rate, override;
+        int rate;
     } locked[] = {
-        {1, 0, 0, {DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 10, 4, 0}, 4800, 0},
-        {0, 1, 1, {DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 8, 3, 1}, 6000, 0},
-        {0, 1, 1, {DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 8, 3, 1}, 6000, 8},
+        {1, 0, 0, {DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 10, 4, 0}, 4800},
+        {0, 1, 1, {DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 8, 3, 1}, 6000},
     };
 
     const int c4fm = o->mod_c4fm;
@@ -3318,23 +3302,15 @@ test_stop_queues_restored_profile(dsd_opts* o, dsd_state* s, const dsd_signal_se
         o->mod_p25p2_profile_lock = locked[i].p2_lock;
         const int* t = locked[i].timing;
         put_timing(s, t[0], t[1], t[2], t[3]);
-        ted_override = locked[i].override;
         start_tag_session(o, s, &one);
         visit_strongest(o, s);
-        // A visit's retune replaces the front end's TED override (it queues none).
-        ted_override = 0;
         put_timing(s, DSD_FRAME_SYNC_SPS_PROFILE_2400_4, 20, 9, 0);
         stop_tag_session(o, s);
         assert(timing_is(s, t[0], t[1], t[2], t[3]));
         assert(queued_profile.hz == 100000000 && queued_profile.rate == locked[i].rate && queued_profile.levels == 4);
         assert(queued_profile.cq == (t[3] == 1));
-        if (locked[i].override) {
-            assert(queued_profile.sps == locked[i].override && queued_profile.persist);
-        } else {
-            assert(queued_profile.sps == t[1] && !queued_profile.persist);
-        }
+        assert(queued_profile.sps == t[1]);
     }
-    ted_override = 0;
     o->mod_cli_lock = o->mod_qpsk = o->mod_p25p2_profile_lock = 0;
     o->mod_c4fm = c4fm;
 
@@ -3351,7 +3327,7 @@ test_stop_queues_restored_profile(dsd_opts* o, dsd_state* s, const dsd_signal_se
     stop_tag_session(o, s);
     assert(timing_is(s, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 20, 9, 0));
     assert(queued_profile.hz == 100000000 && queued_profile.rate == 2400 && queued_profile.levels == 4);
-    assert(queued_profile.sps == 20 && !queued_profile.cq && !queued_profile.persist);
+    assert(queued_profile.sps == 20 && !queued_profile.cq);
     DSD_MEMCPY(o, saved, sizeof(*o));
     free(saved);
     put_timing(s, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 10, 4, 0);
@@ -5327,17 +5303,9 @@ test_tetra_start_checks(dsd_opts* o, dsd_state* s, const dsd_signal_search_confi
     start_refused(o, s, &tetra, "Identifying TETRA needs the channel filter, which DSD_NEO_CHANNEL_LPF=0 turns off");
     (void)dsd_test_unsetenv("DSD_NEO_CHANNEL_LPF");
     dsd_neo_config_init();
-    tetra_ted_override = 3;
-    start_refused(o, s, &tetra,
-                  "Identifying TETRA needs the TED timed at the DSP rate over 18000 symbols/s, and the stream runs "
-                  "another timing");
-    /* An override the rate's own is no refusal, and a rate the stream has not published yet is none either. */
-    tetra_ted_override = 4;
+    /* The TED timing the published TETRA profile applied: 3 at 72 kHz is refused, the rate's own 4 is not, and neither is
+       a rate the stream has not published yet. */
     char error[192] = "";
-    assert(dsd_engine_signal_search_start_refused(o, s, &tetra, error, sizeof(error)) == 0 && error[0] == '\0');
-    tetra_ted_override = 0;
-    /* The TED timing the published TETRA profile applied counts as well, with no override: 3 at 72 kHz is refused,
-       the rate's own 4 is not. */
     tetra_ted_applied = 3;
     start_refused(o, s, &tetra,
                   "Identifying TETRA needs the TED timed at the DSP rate over 18000 symbols/s, and the stream runs "
