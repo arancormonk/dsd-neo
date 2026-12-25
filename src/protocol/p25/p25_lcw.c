@@ -409,7 +409,8 @@ p25_lcw_doubt_talker(dsd_state* state, const dsd_call_snapshot* call) {
     }
     dsd_p25_live_position_clear(&state->p25_live_position[0]);
     DSD_MEMSET(&state->p25_p1_harris_part_a, 0, sizeof(state->p25_p1_harris_part_a));
-    DSD_MEMSET(&state->p25_l3h_alias_phase1[0], 0, sizeof(state->p25_l3h_alias_phase1[0]));
+    dsd_p25_l3h_alias_break(state, 0U);
+    dsd_p25_l3h_alias_forget_talker(state, 0U);
     DSD_MEMSET(&state->p25_apx_alias_rx[0], 0, sizeof(state->p25_apx_alias_rx[0]));
     p25p1_forget_soft_id_alias(state);
 }
@@ -431,7 +432,7 @@ p25_lcw_note_voice_user_naming(const p25_lcw_ctx* ctx, const dsd_call_snapshot* 
 static void
 p25_lcw_forget_other_radio(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call) {
     p25_lcw_doubt_talker(ctx->state, call);
-    (void)dsd_event_enrich_alias_ex(ctx->opts, ctx->state, 0U, DSD_SYNC_P25P1_POS, call->epoch, "");
+    (void)dsd_event_withdraw_alias(ctx->opts, ctx->state, 0U, DSD_SYNC_P25P1_POS, call->epoch);
 }
 
 /* A talker alias belongs to its call. The voice user repeats in every LDU1 of a transmission while the alias is sent
@@ -458,6 +459,9 @@ p25_lcw_drop_alias_unless_continued(const p25_lcw_ctx* ctx, const dsd_call_snaps
     }
     if (locality_flipped) {
         p25_lcw_forget_other_radio(ctx, call);
+    }
+    if (own && ctx->lc_hard && source_local && p25_source_id_is_subscriber(source)) {
+        dsd_p25_l3h_alias_talker_named(ctx->opts, state, 0U, source);
     }
 }
 
@@ -1745,6 +1749,24 @@ p25_lcw_harris_gps_part_b(p25_lcw_ctx* ctx, uint8_t even) {
     (void)nmea_harris(ctx->opts, ctx->state, body, &report);
 }
 
+/* One L3Harris alias block, joined only to blocks of its own transmission (issue #1102). A terminator speaks for the
+ * call it ended or for none (p25_lcw_call()), and its first block opens no alias: nothing of its transmission follows.
+ * An LDU1's with no call open belongs to a transmission not named yet, never to the ended call's blocks. */
+static void
+p25_lcw_harris_alias_block(const p25_lcw_ctx* ctx) {
+    dsd_call_snapshot call;
+    const int own = p25_lcw_call(ctx, &call);
+    const int terminator = !ctx->allow_voice_start;
+    if (terminator && (!own || ctx->lc_opcode == 0x32)) {
+        dsd_p25_l3h_alias_break(ctx->state, 0U);
+        return;
+    }
+    if (!own && ctx->state->p25_l3h_alias_phase1[0].transmission != 0U) {
+        dsd_p25_l3h_alias_break(ctx->state, 0U);
+    }
+    l3h_embedded_alias_blocks_phase1(ctx->opts, ctx->state, 0, ctx->bits);
+}
+
 static int
 p25_lcw_dispatch_mfid_a4(p25_lcw_ctx* ctx) {
     if (ctx->lc_opcode > 0x31 && ctx->lc_opcode < 0x36) {
@@ -1760,7 +1782,7 @@ p25_lcw_dispatch_mfid_a4(p25_lcw_ctx* ctx) {
             DSD_MEMSET(&ctx->state->p25_l3h_alias_phase1[0], 0, sizeof(ctx->state->p25_l3h_alias_phase1[0]));
             return 1;
         }
-        l3h_embedded_alias_blocks_phase1(ctx->opts, ctx->state, 0, ctx->bits);
+        p25_lcw_harris_alias_block(ctx);
         return 1;
     }
 

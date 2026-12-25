@@ -4616,6 +4616,51 @@ dsd_event_enrich_alias_ex(const dsd_opts* opts, dsd_state* state, uint8_t slot, 
 }
 
 int
+dsd_event_withdraw_alias(const dsd_opts* opts, dsd_state* state, uint8_t slot, int protocol, uint64_t epoch) {
+    if (!state || !state->event_history_s || slot >= DSD_CALL_STATE_SLOT_COUNT || protocol == DSD_SYNC_NONE
+        || epoch == 0U) {
+        return -1;
+    }
+    dsd_call_state_ext* ext = dsd_call_state_ext_get(state, 0);
+    if (!ext) {
+        return 0;
+    }
+    events_ext_lock(ext);
+    dsd_call_snapshot* call = &ext->calls.slots[slot];
+    if (call->epoch != epoch || !dsd_call_state_update_is_protocols(call, protocol)) {
+        events_ext_unlock(ext);
+        return 0;
+    }
+    const int held = call->receive_verdict == DSD_RECEIVE_CHECKING || call->receive_verdict == DSD_RECEIVE_REJECTED;
+    uint8_t history_index = 0U;
+    const dsd_event_enrich_target target =
+        dsd_event_enrich_find_row(state, slot, epoch, &ext->events[slot], &history_index);
+    if (target != DSD_EVENT_ENRICH_TARGET_ROW) {
+        if (held) {
+            dsd_event_set_live_alias(state, slot, epoch, "");
+        } else if (target == DSD_EVENT_ENRICH_TARGET_UNOPENED) {
+            dsd_event_enrich_unopened(state, slot, ext, call, "", DSD_EVENT_ENRICH_ALIAS);
+        }
+        events_ext_unlock(ext);
+        return 0;
+    }
+    Event_History_I* history = &state->event_history_s[slot];
+    if (held) {
+        // Nothing the call names now may reach the row: the alias goes and the rest stays as it was admitted.
+        history->Event_History_Items[history_index].alias[0] = '\0';
+        dsd_event_set_live_alias(state, slot, epoch, "");
+        if (history_index != 0U) {
+            history->commit_rev++;
+        }
+        dsd_event_history_mark_dirty(history);
+    } else {
+        dsd_event_enrich_row_locked(opts, state, slot, ext, call, epoch, history_index, "", DSD_EVENT_ENRICH_ALIAS);
+    }
+    events_ext_unlock(ext);
+    return 1;
+}
+
+int
 dsd_event_enrich_gps(dsd_state* state, uint8_t slot, int protocol, uint64_t epoch, const char* gps) {
     return dsd_event_enrich_epoch(NULL, state, slot, protocol, epoch, gps, DSD_EVENT_ENRICH_GPS);
 }

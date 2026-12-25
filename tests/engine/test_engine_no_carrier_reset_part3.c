@@ -1421,6 +1421,7 @@ test_carrier_boundary_discards_partial_assemblies(void) {
     DSD_MEMSET(state->p25_mac_frag, 0x5A, sizeof(state->p25_mac_frag));
     DSD_MEMSET(state->p25_apx_alias_rx, 0x5A, sizeof(state->p25_apx_alias_rx));
     DSD_MEMSET(state->p25_l3h_alias_phase1, 0x5A, sizeof(state->p25_l3h_alias_phase1));
+    DSD_MEMSET(state->p25_l3h_alias_talker, 0x5A, sizeof(state->p25_l3h_alias_talker));
     opts->dPMR_next_part_of_superframe = 2;
     state->m17_lsf[0] = 1;
     state->m17_pkt[0] = 1;
@@ -1480,7 +1481,8 @@ test_carrier_boundary_discards_partial_assemblies(void) {
     const unsigned char* apx = (const unsigned char*)state->p25_apx_alias_rx;
     const unsigned char* l3h = (const unsigned char*)state->p25_l3h_alias_phase1;
     rc |= expect_true("assemblies: the boundary drops the P25 MAC fragments and talker aliases",
-                      mac[0] == 0 && apx[0] == 0 && l3h[0] == 0);
+                      mac[0] == 0 && apx[0] == 0 && l3h[0] == 0 && state->p25_l3h_alias_talker[0].transmission == 0U
+                          && state->p25_l3h_alias_talker[1].confirmed[0] == '\0');
     rc |=
         expect_true("assemblies: the boundary drops the dPMR superframe part", opts->dPMR_next_part_of_superframe == 0);
     rc |= expect_true("assemblies: the boundary drops the M17 LSF chunks, packet and signature",

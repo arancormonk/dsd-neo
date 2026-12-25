@@ -36,6 +36,7 @@
 #include <dsd-neo/core/enc_lockout.h>
 #include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/received_identity.h>
+#include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/tetra_publication.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
 
@@ -810,7 +811,26 @@ typedef struct {
     uint32_t tg;
     uint64_t epoch; //call epoch that was ACTIVE when block 0 keyed this fragment set; 0 when none was
     uint8_t fragment[4][8];
+    /* The call transmission (dsd_call_snapshot_transmission()) the set belongs to; 0 while no ACTIVE call has claimed it.
+       A block under another one never joins it (issue #1102). */
+    uint64_t transmission;
+    uint64_t rx_gen; /* the reception generation of its block 0: a set that spans two is shown, never learned */
+    int8_t named;    /* 1: a checked voice user named the set's source after its block 0; -1: shown, never learned: no
+                     ACTIVE call with a checked source was there at block 0, the call was withheld, or its talker was
+                     withdrawn since */
 } p25_l3h_alias_phase1_state_t;
+
+/* Whose the P25 L3Harris talker aliases of a slot's call are. The alias names no radio, and a site can send the next
+ * talker's before anything ends the call or names that talker, so an alias is the call's talker's only once a checked
+ * message named that talker after it (dsd_p25_l3h_alias_talker_named()). It outlives the live display text. Decoder
+ * thread. */
+typedef struct {
+    uint64_t transmission; /* the call transmission it is about (dsd_call_snapshot_transmission()); 0: none */
+    uint64_t rx_gen;       /* the reception generation it is about (dsd_state_reception_generation()) */
+    uint32_t source;       /* that call's source */
+    char confirmed[40];    /* the talker's alias; another one is not applied to the call */
+    char pending[40];      /* the last Phase 2 alias shown on the call since its talker was named */
+} p25_l3h_alias_talker_t;
 
 typedef enum DSD_ATTR_PACKED {
     DSD_EVENT_SEVERITY_UNKNOWN = 0,
@@ -3271,6 +3291,7 @@ struct dsd_state {
     // P25 OTA alias receive sequencing, kept with decoder state to avoid cross-instance mixing.
     p25_apx_alias_rx_state_t p25_apx_alias_rx[2];
     p25_l3h_alias_phase1_state_t p25_l3h_alias_phase1[2];
+    p25_l3h_alias_talker_t p25_l3h_alias_talker[2];
 
     //experimental symbol file capture read throttle
     int use_throttle;                        //only use throttle if set to 1
@@ -4242,6 +4263,24 @@ dsd_state_p25p1_forget_talker_marks(dsd_state* state) {
     state->p25_p1_suid_wacn = 0U;
     state->p25_p1_suid_unit = 0U;
     state->p25_p1_suid_sysid = 0U;
+}
+
+/** The talker of slot @p slot's P25 call is withdrawn or replaced: no L3Harris alias heard so far is known to be the
+ * talker's (dsd_state::p25_l3h_alias_talker). Decoder thread. */
+static inline void
+dsd_p25_l3h_alias_forget_talker(dsd_state* state, uint8_t slot) {
+    DSD_MEMSET(&state->p25_l3h_alias_talker[slot & 1U], 0, sizeof(state->p25_l3h_alias_talker[0]));
+    /* The blocks stay: every voice user of a roaming radio withdraws the local talker, and its alias is assembled
+       between them. */
+    state->p25_l3h_alias_phase1[slot & 1U].named = -1;
+}
+
+/** Reception of slot @p slot broke or another transmission begins: the L3Harris alias parts and an alias nothing has
+ * confirmed go; the confirmed one stays with its call, which may go on. Decoder thread. */
+static inline void
+dsd_p25_l3h_alias_break(dsd_state* state, uint8_t slot) {
+    DSD_MEMSET(&state->p25_l3h_alias_phase1[slot & 1U], 0, sizeof(state->p25_l3h_alias_phase1[0]));
+    state->p25_l3h_alias_talker[slot & 1U].pending[0] = '\0';
 }
 
 /** Drops the P25 Phase 1 Source ID Extension request (dsd_state::p25_p1_sidext). Decoder thread. */

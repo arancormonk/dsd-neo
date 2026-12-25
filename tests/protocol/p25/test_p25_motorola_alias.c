@@ -27,6 +27,7 @@
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
+#include <dsd-neo/protocol/p25/p25_lcw.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
 #include <dsd-neo/protocol/p25/p25_xcch.h>
@@ -509,6 +510,7 @@ test_phase2_harris_failed_crc_publishes_nothing(void) {
     expect_true("failed-CRC Harris alias learns no policy", !policy_has_exact(f.st, rid));
     expect_true("failed-CRC Harris alias writes no group file row", file_count(f.group_path, "GARBLED") == 0);
     p2_send_harris(f.opts, f.st, 1, "CHECKED", 1);
+    dsd_p25_l3h_alias_talker_named(f.opts, f.st, 0U, rid);
     expect_true("checked Harris alias reaches the event row", history_has_alias(f.st, 0U, "CHECKED"));
     expect_true("checked Harris alias learns the policy", policy_name_is(f.st, rid, "CHECKED"));
 
@@ -1346,6 +1348,254 @@ test_phase1_grant_repeat_leaves_the_alias(void) {
     trunked_fixture_close(&f);
 }
 
+/* ---- Whose an L3Harris alias is: the alias names no radio, the messages around it do ------------------------ */
+
+enum { OTHER_RADIO = 3002 };
+
+/* MAC_ACTIVE on @p slot with an abbreviated Group Voice Channel User (0x01) naming @p src, and, with @p alias, the
+ * L3Harris alias in the same PDU after it. */
+static void
+local_voice_user(fixture* f, int slot, uint32_t src, const char* alias) {
+    uint8_t mac[18] = {0x80,
+                       0x01,
+                       0x00,
+                       (uint8_t)(HOME_TG >> 8),
+                       (uint8_t)(HOME_TG & 0xFF),
+                       (uint8_t)(src >> 16),
+                       (uint8_t)(src >> 8),
+                       (uint8_t)src};
+    if (alias != NULL) {
+        mac[8] = 0xA8U;
+        mac[9] = 0xA4U;
+        mac[10] = 10U;
+        DSD_MEMCPY(&mac[11], alias, 7U);
+    }
+    send_facch(f, slot, mac, 1);
+}
+
+/* A MAC_ACTIVE with the L3Harris alias alone. */
+static void
+alias_alone(fixture* f, int slot, const char alias[7]) {
+    uint8_t mac[18] = {0x80, 0xA8U, 0xA4U, 10U};
+    DSD_MEMCPY(&mac[4], alias, 7U);
+    send_facch(f, slot, mac, 1);
+}
+
+static void
+talker_fixture_open(fixture* f, int trunked) {
+    if (trunked) {
+        trunked_fixture_open(f);
+        home_grant(f, HOME_CHANNEL, HOME_TG, HOME_RADIO, 1);
+    } else {
+        fixture_open(f);
+        f->st->synctype = DSD_SYNC_P25P2_POS;
+        f->st->lastsynctype = DSD_SYNC_P25P2_POS;
+        p25_sm_init_ctx(p25_sm_get_ctx(), f->opts, f->st);
+    }
+}
+
+/* The slot 0 call's alias on the live line and on its row, and the name @p id has. */
+static int
+talker_alias_is(const fixture* f, const char* want) {
+    return strcmp(f->st->generic_talker_alias[0], want) == 0
+           && strcmp(f->st->event_history_s[0].Event_History_Items[0].alias, want) == 0;
+}
+
+/* The order a site was recorded sending: the radio's alias, the radio named, then a console's alias on the same slot
+ * just before the END. The call, its row and the radio's name keep the radio's alias; the group file gets one row. */
+static void
+test_harris_next_talkers_alias_on_the_air(void) {
+    for (int trunked = 0; trunked <= 1; trunked++) {
+        fixture f;
+        talker_fixture_open(&f, trunked);
+        local_voice_user(&f, 0, HOME_RADIO, NULL);
+        alias_alone(&f, 0, "PORT 03");
+        expect_true("harris alias shows at once", talker_alias_is(&f, "PORT 03"));
+        expect_true("a MAC_ACTIVE with the alias alone names nobody", !policy_has_exact(f.st, HOME_RADIO));
+        home_ptt(&f, 0, 0U, 1);
+        expect_true("a MAC_PTT with no source names nobody", !policy_has_exact(f.st, HOME_RADIO));
+        /* With trunking off the PTT opened a call with no source, which the voice user fills. */
+        local_voice_user(&f, 0, HOME_RADIO, NULL);
+        alias_alone(&f, 0, "PORT 03");
+        local_voice_user(&f, 0, HOME_RADIO, NULL);
+        expect_true("the voice user after it makes it the radio's", policy_name_is(f.st, HOME_RADIO, "PORT 03"));
+        alias_alone(&f, 0, "CONSOLE");
+        expect_true("a console's alias does not show on the radio's call", !history_has_alias(f.st, 0U, "CONSOLE"));
+        expect_true("a console's alias does not rename the radio", policy_name_is(f.st, HOME_RADIO, "PORT 03"));
+        expect_true("the group file has the radio's row alone",
+                    file_count(f.group_path, "PORT 03") == 1 && file_count(f.group_path, "CONSOLE") == 0);
+        local_voice_user(&f, 0, OTHER_RADIO, NULL);
+        alias_alone(&f, 0, "CONSOLE");
+        local_voice_user(&f, 0, OTHER_RADIO, NULL);
+        expect_true("the console's own call takes it", policy_name_is(f.st, OTHER_RADIO, "CONSOLE"));
+        trunked_fixture_close(&f);
+    }
+}
+
+/* The other messages that name a talker, or take one away. */
+static void
+test_harris_alias_and_the_other_messages(void) {
+    fixture f;
+    /* A roaming radio named by its home alone talks on the call: its alias shows, and the local radio never gets it. */
+    talker_fixture_open(&f, 1);
+    local_voice_user(&f, 0, HOME_RADIO, NULL);
+    alias_alone(&f, 0, "PORT 03");
+    local_voice_user(&f, 0, HOME_RADIO, NULL);
+    home_voice_user(&f, 0, 0U);
+    alias_alone(&f, 0, "ROAMER1");
+    expect_true("a roaming radio's alias shows on the call it took", talker_alias_is(&f, "ROAMER1"));
+    local_voice_user(&f, 0, HOME_RADIO, NULL);
+    expect_true("a roaming radio's alias is not the local radio's", policy_name_is(f.st, HOME_RADIO, "PORT 03"));
+    trunked_fixture_close(&f);
+
+    /* A MAC_SIGNAL naming another radio withdraws the talker, and the alias nothing had confirmed with it. */
+    talker_fixture_open(&f, 1);
+    local_voice_user(&f, 0, HOME_RADIO, NULL);
+    alias_alone(&f, 0, "CONSOLE");
+    uint8_t user[56] = {0};
+    set_bits(user, 0, 8, 0x01U);
+    set_bits(user, 16, 16, HOME_TG);
+    set_bits(user, 32, 24, OTHER_RADIO);
+    p2_send_bits(f.opts, f.st, 1, user, 7U, 1);
+    local_voice_user(&f, 0, HOME_RADIO, NULL);
+    expect_true("a withdrawn talker's alias is not learned when the radio is named again",
+                !policy_has_exact(f.st, HOME_RADIO));
+    trunked_fixture_close(&f);
+
+    /* An individual PTT of another radio or a dispatcher, which with no destination starts no call, still says who
+       talks. */
+    static const uint32_t others[2] = {OTHER_RADIO, 0xFFFFFEU};
+    for (int k = 0; k <= 1; k++) {
+        talker_fixture_open(&f, 1);
+        local_voice_user(&f, 0, HOME_RADIO, NULL);
+        alias_alone(&f, 0, "CONSOLE");
+        const uint8_t individual[18] = {[0] = 0x20,
+                                        [13] = (uint8_t)(others[k] >> 16),
+                                        [14] = (uint8_t)((others[k] >> 8) & 0xFFU),
+                                        [15] = (uint8_t)(others[k] & 0xFFU)};
+        send_facch(&f, 0, individual, 1);
+        alias_alone(&f, 0, "CONSOLE");
+        set_bits(user, 32, 24, HOME_RADIO);
+        p2_send_bits(f.opts, f.st, 1, user, 7U, 1);
+        expect_true("an alias around another talker's PTT is not learned", !policy_has_exact(f.st, HOME_RADIO));
+        trunked_fixture_close(&f);
+    }
+
+    /* A voice user with no source names nobody, and takes nothing away; nor does an alias cut off by its MAC. */
+    for (int trunked = 0; trunked <= 1; trunked++) {
+        talker_fixture_open(&f, trunked);
+        local_voice_user(&f, 0, HOME_RADIO, NULL);
+        alias_alone(&f, 0, "PORT 03");
+        uint8_t oversized[18] = {0x80, 0xA8U, 0xA4U, 19U, 'C', 'U', 'T', ' ', 'O',
+                                 'F',  'F',   ' ',   'A', 'L', 'I', 'A', 'S', '!'};
+        send_facch(&f, 0, oversized, 1);
+        expect_true("an alias longer than its MAC is not applied", talker_alias_is(&f, "PORT 03"));
+        local_voice_user(&f, 0, 0U, NULL);
+        expect_true("a voice user with no source names nobody", !policy_has_exact(f.st, HOME_RADIO));
+        local_voice_user(&f, 0, HOME_RADIO, NULL);
+        expect_true("the alias waits past it", policy_name_is(f.st, HOME_RADIO, "PORT 03"));
+        trunked_fixture_close(&f);
+    }
+
+    /* A MAC that failed its CRC names nobody. */
+    talker_fixture_open(&f, 1);
+    local_voice_user(&f, 0, HOME_RADIO, NULL);
+    alias_alone(&f, 0, "PORT 03");
+    set_bits(user, 32, 24, HOME_RADIO);
+    p2_send_bits(f.opts, f.st, 1, user, 7U, 0);
+    expect_true("a failed MAC names nobody", !policy_has_exact(f.st, HOME_RADIO));
+    p2_send_bits(f.opts, f.st, 1, user, 7U, 1);
+    expect_true("a checked MAC_SIGNAL of the call names its talker", policy_name_is(f.st, HOME_RADIO, "PORT 03"));
+    trunked_fixture_close(&f);
+}
+
+/* An L3Harris Phase 1 alias block (LCO 0x32 + @p block), in an LDU1's or a TDULC's link control. */
+static void
+p1_send_harris_block(fixture* f, unsigned block, const char text[7], int tdulc, uint64_t ended_epoch) {
+    uint8_t lcw[72];
+    DSD_MEMSET(lcw, 0, sizeof lcw);
+    set_bits(lcw, 0, 8, 0x32U + block);
+    set_bits(lcw, 8, 8, 0xA4U);
+    for (size_t i = 0; i < 7U; i++) {
+        set_bits(lcw, 16U + (i * 8U), 8, (uint8_t)text[i]);
+    }
+    if (tdulc) {
+        p25_lcw_from_tdulc(f->opts, f->st, lcw, 0, NULL, ended_epoch);
+    } else {
+        p25_lcw(f->opts, f->st, lcw, 0);
+    }
+}
+
+/* A Phase 1 Group Voice Channel User (LCO 0) naming @p src, its RS decode hard or @p soft. */
+static void
+p1_voice_user(fixture* f, uint32_t src, int soft) {
+    uint8_t lcw[72];
+    DSD_MEMSET(lcw, 0, sizeof lcw);
+    set_bits(lcw, 32, 16, HOME_TG);
+    set_bits(lcw, 48, 24, src);
+    f->st->p25_p1_lcw_soft = (uint8_t)soft;
+    p25_lcw(f->opts, f->st, lcw, 0);
+    f->st->p25_p1_lcw_soft = 0U;
+}
+
+/* Phase 1: blocks and voice users take turns in the LDU1s. */
+static void
+test_harris_phase1_alias_on_the_air(void) {
+    static const char* const own[4] = {"UNIT-07", "       ", "UNIT-07", "       "};
+    fixture f;
+    fixture_open(&f);
+    f.st->synctype = DSD_SYNC_P25P1_POS;
+    f.st->lastsynctype = DSD_SYNC_P25P1_POS;
+    p25_sm_init_ctx(p25_sm_get_ctx(), f.opts, f.st);
+    p1_voice_user(&f, HOME_RADIO, 0);
+    for (unsigned i = 0; i < 4U; i++) {
+        p1_send_harris_block(&f, i, own[i], 0, 0U);
+        if (i == 1U) {
+            p1_voice_user(&f, HOME_RADIO, 1);
+        }
+    }
+    expect_true("phase 1 alias shows", history_has_alias(f.st, 0U, "UNIT-07"));
+    expect_true("a soft-decoded voice user names nobody", !policy_has_exact(f.st, HOME_RADIO));
+    for (unsigned i = 0; i < 4U; i++) {
+        p1_send_harris_block(&f, i, own[i], 0, 0U);
+        p1_voice_user(&f, HOME_RADIO, 0);
+    }
+    expect_true("the voice users in the next one make it the radio's", policy_name_is(f.st, HOME_RADIO, "UNIT-07"));
+    p1_send_harris_block(&f, 0U, "CONSOLE", 0, 0U);
+    p1_send_harris_block(&f, 1U, "1      ", 0, 0U);
+    expect_true("another talker's blocks do not show", !history_has_alias(f.st, 0U, "CONSOLE"));
+
+    /* A terminator's block 0 never heads the next transmission's alias. */
+    dsd_call_snapshot call;
+    (void)dsd_call_state_get(f.st, 0U, &call);
+    end_call_and_commit(&f, 0U);
+    p1_send_harris_block(&f, 0U, "TERMINA", 1, call.epoch);
+    p1_voice_user(&f, HOME_RADIO, 0);
+    p1_send_harris_block(&f, 1U, "TOR    ", 0, 0U);
+    expect_true("a terminator's block heads no alias", !history_has_alias(f.st, 0U, "TERMINATOR"));
+    fixture_close(&f);
+
+    /* After the call: its own terminator completes its alias; an LDU1's block, or a terminator's of no call, does not. */
+    for (int k = 0; k < 3; k++) {
+        fixture_open(&f);
+        f.st->synctype = DSD_SYNC_P25P1_POS;
+        f.st->lastsynctype = DSD_SYNC_P25P1_POS;
+        p25_sm_init_ctx(p25_sm_get_ctx(), f.opts, f.st);
+        p1_voice_user(&f, HOME_RADIO, 0);
+        for (unsigned i = 0; i < 3U; i++) {
+            p1_send_harris_block(&f, i, own[i], 0, 0U);
+            p1_voice_user(&f, HOME_RADIO, 0);
+        }
+        (void)dsd_call_state_get(f.st, 0U, &call);
+        end_call_and_commit(&f, 0U);
+        p1_send_harris_block(&f, 3U, k == 0 ? "END    " : "CONSOLE", k != 1, k == 0 ? call.epoch : 0U);
+        expect_true("a block after the call joins it only from its own terminator",
+                    k == 0 ? policy_name_is(f.st, HOME_RADIO, "UNIT-07END") : !policy_has_exact(f.st, HOME_RADIO));
+        expect_true("another transmission's block stays off the row", !history_has_alias(f.st, 0U, "CONSOLE"));
+        fixture_close(&f);
+    }
+}
+
 int
 main(void) {
     test_phase2_sacch_alias_uses_voice_slot();
@@ -1368,6 +1618,9 @@ main(void) {
     test_home_on_the_voice_channels_other_paths();
     test_grant_repeat_after_a_sync_loss();
     test_phase1_grant_repeat_leaves_the_alias();
+    test_harris_next_talkers_alias_on_the_air();
+    test_harris_alias_and_the_other_messages();
+    test_harris_phase1_alias_on_the_air();
     if (g_fail) {
         return 1;
     }

@@ -5478,6 +5478,111 @@ test_reacq_merge_keeps_an_alias_written_after_the_withdrawal(void) {
     return rc;
 }
 
+/* The receive policy checks (@p blocked 0) or rejects (1) slot 0's P25 Phase 2 call from now on. */
+static void
+hold_or_reject_call(dsd_opts* opts, dsd_state* state, int blocked) {
+    char error[160];
+    assert(dsd_receive_edit_parse(&opts->receive, DSD_RECEIVE_NAC, 1, blocked ? "" : "293", blocked ? "293" : "", "",
+                                  error, sizeof error)
+           == 0);
+    state->p2_cc = 0x293;
+    state->p2_cc_verified = blocked ? 1 : 0;
+    state->p2_proven_nac = blocked ? 0x293 : -1;
+    dsd_call_state_refresh_receive(opts, state, 0U);
+    dsd_call_snapshot call;
+    assert(dsd_call_state_get(state, 0U, &call) == 1 && call.phase == DSD_CALL_PHASE_ACTIVE);
+    assert(call.receive_verdict == (blocked ? DSD_RECEIVE_REJECTED : DSD_RECEIVE_CHECKING));
+}
+
+/* Another radio talks on a call the receive policy is checking or rejects (issue #1102): the earlier talker's alias
+ * leaves the call's row, staged (@p committed 0) or committed by a notice, and nothing else of the row or the event log
+ * changes. An alias is still refused. */
+static int
+withdraw_alias_while_held(int blocked, int committed) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(dsd_state));
+    Event_History_I* event_history = (Event_History_I*)calloc(2U, sizeof(Event_History_I));
+    assert(opts != NULL && state != NULL && event_history != NULL);
+    reset_fixture(opts, state, event_history);
+    char path[DSD_TEST_PATH_MAX];
+    int fd = dsd_test_mkstemp(path, sizeof path, "dsd-neo-held-withdrawal");
+    assert(fd >= 0);
+    close(fd);
+    remove(path);
+    DSD_SNPRINTF(opts->event_out_file, sizeof opts->event_out_file, "%s", path);
+    state->nac = 0x293;
+    note_p25_site(state);
+    assert(observe_roaming_call_unit(state, DSD_CALL_BOUNDARY_BEGIN, 1234567U) == 1);
+    dsd_event_sync_slot(opts, state, 0U);
+    dsd_call_snapshot call;
+    assert(dsd_call_state_get(state, 0U, &call) == 1);
+    assert(dsd_event_enrich_alias(state, 0U, DSD_SYNC_P25P2_POS, call.epoch, "FIRSTRADIO") == 1);
+    if (committed) {
+        assert(dsd_event_emit_call_notice_nonfinalizing(opts, state, 0U, &call, "NOTICE") == 1);
+    }
+    const int at = committed ? 1 : 0;
+    Event_History* row = &event_history[0].Event_History_Items[at];
+    int rc = expect_int("the row starts with the earlier alias", strcmp(row->alias, "FIRSTRADIO"), 0);
+    hold_or_reject_call(opts, state, blocked);
+    char log_before[8192] = {0};
+    (void)read_event_log(path, log_before, sizeof log_before);
+    Event_History want = *row;
+    const uint64_t revision = event_history[0].revision;
+    const uint64_t commit_rev = event_history[0].commit_rev;
+    rc |= expect_int("an alias is refused while held",
+                     dsd_event_enrich_alias(state, 0U, DSD_SYNC_P25P2_POS, call.epoch, "SECOND"), 0);
+    rc |= expect_int("another call's epoch is refused",
+                     dsd_event_withdraw_alias(opts, state, 0U, DSD_SYNC_P25P2_POS, call.epoch + 1U), 0);
+    rc |= expect_int("another protocol is refused",
+                     dsd_event_withdraw_alias(opts, state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch), 0);
+    rc |= expect_int("the refused calls leave the row", strcmp(row->alias, "FIRSTRADIO"), 0);
+    /* The radio that talks now is named on the withheld call, and its MAC failed a check: none of it may reach the row. */
+    const dsd_call_observation second = {
+        .protocol = DSD_SYNC_P25P2_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = 100U,
+        .policy_target_id = 100U,
+        .ota_source_id = 3002U,
+        .has_service_metadata = 1U,
+        .observed_m = g_observed_m,
+    };
+    g_observed_m += 0.1;
+    assert(dsd_call_state_observe(state, &second, DSD_CALL_BOUNDARY_CONTINUE) == 0);
+    int dropped = 0;
+    assert(dsd_call_state_note_source_address(state, 0U, DSD_SYNC_P25P2_POS, 3002U, &dropped) == 1 && dropped == 1);
+    state->event_crc_invalid[0] = DSD_CRC_FAILED;
+    rc |= expect_int("a withdrawal is served while held",
+                     dsd_event_withdraw_alias(opts, state, 0U, DSD_SYNC_P25P2_POS, call.epoch), 1);
+    rc |= expect_int("the earlier alias leaves the row", row->alias[0], '\0');
+    rc |= expect_int("the earlier alias leaves the live line", state->generic_talker_alias[0][0], '\0');
+    rc |= expect_int("the change is announced", event_history[0].revision != revision, 1);
+    rc |= expect_int("a committed row's change is counted", event_history[0].commit_rev != commit_rev, committed);
+    rc |= expect_int("the row keeps its line", strcmp(row->event_string, want.event_string), 0);
+    rc |= expect_int("the row keeps its source and home",
+                     row->source_id == want.source_id && row->src_home_key == want.src_home_key
+                         && strcmp(row->s_name, want.s_name) == 0 && row->crc_invalid == want.crc_invalid,
+                     1);
+    char log_after[8192] = {0};
+    (void)read_event_log(path, log_after, sizeof log_after);
+    rc |= expect_int("nothing is logged", strcmp(log_before, log_after), 0);
+    remove(path);
+    dsd_state_ext_free_all(state);
+    free(event_history);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+static int
+test_alias_withdrawal_reaches_a_held_call(void) {
+    int rc = 0;
+    for (int k = 0; k < 4; k++) {
+        rc |= withdraw_alias_while_held(k & 1, k >> 1);
+    }
+    return rc;
+}
+
 // A replacement roaming radio whose home differs only by WACN (the same `unit@system` text) is still another radio:
 // the merged row takes its alias, not the first radio's, and the event log reports the new alias.
 static int
@@ -10294,6 +10399,7 @@ main(void) {
     rc |= test_reacq_merge_takes_the_replacement_home();
     rc |= test_reacq_merge_carries_a_withdrawn_home();
     rc |= test_reacq_merge_keeps_an_alias_written_after_the_withdrawal();
+    rc |= test_alias_withdrawal_reaches_a_held_call();
     rc |= test_reacq_merge_logs_the_replacement_alias();
     rc |= test_reacq_merge_refuses_conflict();
     rc |= test_row_channel_fill_only_with_kind();

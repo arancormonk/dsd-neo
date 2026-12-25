@@ -496,6 +496,11 @@ dsd_event_enrich_alias_ex(const dsd_opts* opts, dsd_state* state, uint8_t slot, 
 }
 
 int
+dsd_event_withdraw_alias(const dsd_opts* opts, dsd_state* state, uint8_t slot, int protocol, uint64_t epoch) {
+    return dsd_event_enrich_alias_ex(opts, state, slot, protocol, epoch, "");
+}
+
+int
 dsd_event_enrich_gps(dsd_state* state, uint8_t slot, int protocol, uint64_t epoch, const char* gps) {
     (void)protocol;
     dsd_call_snapshot call;

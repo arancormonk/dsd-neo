@@ -2144,6 +2144,7 @@ p25_sm_withdraw_live_position(dsd_state* state, int slot, const p25_sm_identity_
                            && (uint64_t)call->source_home.source == call->ota_source_id;
     if (claim->source_placeholder && !same_radio) {
         dsd_p25_live_position_clear(&state->p25_live_position[slot]);
+        dsd_p25_l3h_alias_forget_talker(state, (uint8_t)slot);
     }
 }
 

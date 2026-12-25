@@ -221,6 +221,7 @@ test_harris_l3h_alias_state(dsd_opts* opts, dsd_state* st) {
         rc = 1;
     }
 
+    dsd_p25_l3h_alias_talker_named(opts, st, 0, 700003U);
     rc |= expect_policy_name(st, 700003U, "BOB. ", "l3h runtime alias policy");
 
     DSD_MEMSET(input, 0, sizeof input);
@@ -237,6 +238,7 @@ test_harris_l3h_alias_state(dsd_opts* opts, dsd_state* st) {
 
     rc |= expect_str(st->event_history_s[1].Event_History_Items[0].alias, "RO. 2", "l3h slot1 event alias");
     rc |= expect_u8(st->dmr_pdu_sf[1][0], 0U, "l3h slot1 clears storage");
+    dsd_p25_l3h_alias_talker_named(opts, st, 1, 700004U);
     rc |= expect_policy_name(st, 700004U, "RO. 2", "l3h slot1 runtime alias policy");
 
     return rc;
@@ -285,6 +287,7 @@ test_harris_l3h_phase1_block_assembly(dsd_opts* opts, dsd_state* st) {
     rc |= expect_no_policy(st, 710001U, "l3h block1+2+3 no policy");
 
     build_l3h_alias_lcw(lcw, 0x35U, "7      ");
+    dsd_p25_l3h_alias_talker_named(opts, st, 0, 710001U);
     l3h_embedded_alias_blocks_phase1(opts, st, 0, lcw);
     rc |= expect_str(st->event_history_s[0].Event_History_Items[0].alias, "ALPHAUNIT7", "l3h unique block4");
     rc |= expect_policy_name(st, 710001U, "ALPHAUNIT7", "l3h complete policy");
@@ -301,6 +304,7 @@ test_harris_l3h_phase1_block_assembly(dsd_opts* opts, dsd_state* st) {
     build_l3h_alias_lcw(lcw, 0x34U, "ECHO   ");
     l3h_embedded_alias_blocks_phase1(opts, st, 0, lcw);
     build_l3h_alias_lcw(lcw, 0x35U, "ONE    ");
+    dsd_p25_l3h_alias_talker_named(opts, st, 0, 710004U);
     l3h_embedded_alias_blocks_phase1(opts, st, 0, lcw);
     rc |= expect_str(st->event_history_s[0].Event_History_Items[0].alias, "ECHOONE", "l3h repeated complete alias");
     rc |= expect_policy_name(st, 710004U, "ECHOONE", "l3h repeated complete policy");
@@ -317,6 +321,7 @@ test_harris_l3h_phase1_block_assembly(dsd_opts* opts, dsd_state* st) {
     build_l3h_alias_lcw(lcw, 0x34U, "ALPHA  ");
     l3h_embedded_alias_blocks_phase1(opts, st, 0, lcw);
     build_l3h_alias_lcw(lcw, 0x35U, "A      ");
+    dsd_p25_l3h_alias_talker_named(opts, st, 0, 710005U);
     l3h_embedded_alias_blocks_phase1(opts, st, 0, lcw);
     rc |= expect_str(st->event_history_s[0].Event_History_Items[0].alias, "ALPHAA",
                      "l3h contained fragment repeated complete alias");
