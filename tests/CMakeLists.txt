@@ -380,6 +380,14 @@ if(NOT WIN32)
                 ${PROJECT_SOURCE_DIR}/tests/tools/test_check_workflow_download_pins.sh
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
+        # tools/fuzz_smoke.sh over fake fuzz targets: a crash in any of them fails it.
+        add_test(
+            NAME TOOLS_FUZZ_SMOKE
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_fuzz_smoke.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
         add_test(
             NAME TOOLS_IWYU
             COMMAND
