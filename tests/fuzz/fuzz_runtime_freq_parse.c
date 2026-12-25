@@ -3,8 +3,10 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/freq_parse.h>
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 

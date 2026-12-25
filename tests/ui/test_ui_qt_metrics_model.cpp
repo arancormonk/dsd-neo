@@ -3947,7 +3947,7 @@ test_block_label_edacs_all_call() {
 /* A played ProVoice or YSF call whose file names no target is labelled as the gates judge it: as one to a talkgroup no
  * row lists, not to group 0. A YSF call is of no kind but voice. A live call with no target yet is labelled by its radio
  * alone, and a live YSF call not at all. */
-void
+static void
 test_block_label_played_call_with_no_target() {
     struct Case {
         const char* what;

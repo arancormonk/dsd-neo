@@ -9,8 +9,10 @@
  * cheap; dsd_backup_open() is deliberately not called here, since it would run scrypt on every accepted header.
  */
 
+#include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/crypto/backup_seal.h>
 
+#include <stdint.h>
 #include <stdlib.h>
 
 #include "fuzz_support.h"

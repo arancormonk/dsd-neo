@@ -12,13 +12,16 @@
 
 #include <QBuffer>
 #include <QByteArray>
-#include <QColor>
 #include <QIODevice>
 #include <QImage>
+#include <Qt>
 #include <atomic>
 #include <cstdlib>
+#include <dsd-neo/app_control/position_view.h>
+#include <dsd-neo/core/position.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/tile_fetch.h>
 #include <mutex>
 #include <vector>
 

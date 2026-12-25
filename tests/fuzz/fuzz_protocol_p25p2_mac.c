@@ -12,7 +12,10 @@
  * a malformed length reaches the same code an over-the-air frame would.
  */
 
+#include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/protocol/p25/p25p2_mac_parse.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #include "fuzz_support.h"
 #include "p25_test_shim.h"

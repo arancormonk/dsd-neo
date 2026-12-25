@@ -3,7 +3,8 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-#pragma once
+#ifndef DSD_NEO_TESTS_TEST_SUPPORT_RADIO_POLICY_TEST_H_
+#define DSD_NEO_TESTS_TEST_SUPPORT_RADIO_POLICY_TEST_H_
 
 /*
  * Radio ID list rows for tests: build a store from rows and install it on a state, as an import of a file with
@@ -102,3 +103,5 @@ dsd_test_install_radio_csv(dsd_state* state, const char* csv) {
 #ifdef __cplusplus
 }
 #endif
+
+#endif /* DSD_NEO_TESTS_TEST_SUPPORT_RADIO_POLICY_TEST_H_ */

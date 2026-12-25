@@ -3,7 +3,8 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-#pragma once
+#ifndef DSD_NEO_TESTS_TEST_SUPPORT_SPARSE_FILE_H_
+#define DSD_NEO_TESTS_TEST_SUPPORT_SPARSE_FILE_H_
 
 /*
  * Large sparse files for tests of 64-bit file sizes and offsets. Kept out of test_support.h so that only the tests
@@ -167,3 +168,5 @@ dsd_test_grow_sparse(int fd, int64_t size) {
 #ifdef __cplusplus
 }
 #endif
+
+#endif /* DSD_NEO_TESTS_TEST_SUPPORT_SPARSE_FILE_H_ */

@@ -8,10 +8,15 @@
  * sizes the input picks (a read smaller than one cf32 frame included), with a seek and a rewind.
  */
 
+#include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/io/iq_replay.h>
+#include <dsd-neo/io/iq_types.h>
 #include <dsd-neo/io/iq_wav.h>
+#include <stdint.h>
+#include <stdio.h>
 
 #include "fuzz_support.h"
+#include "test_support.h"
 
 static int
 make_temp_wav_path(char* out_path, size_t out_path_size) {

@@ -3,9 +3,13 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/io/iq_replay.h>
+#include <stdint.h>
+#include <stdio.h>
 
 #include "fuzz_support.h"
+#include "test_support.h"
 
 int
 LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {

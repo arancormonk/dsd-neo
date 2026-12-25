@@ -11,6 +11,8 @@
  * of it, finds that frequency, as does every dotted prefix of the six-decimal text the
  * Site sheet prints. */
 
+#include <QByteArray>
+#include <QChar>
 #include <QCoreApplication>
 #include <QFile>
 #include <QIODevice>
@@ -20,6 +22,7 @@
 #include <QList>
 #include <QString>
 #include <QtGlobal>
+#include <initializer_list>
 #include <limits>
 #include <stdio.h>
 

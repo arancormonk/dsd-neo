@@ -4304,6 +4304,8 @@ test_target_detached_copy() {
     model.remove(row);
 }
 
+namespace {
+
 /* A session override of the environment variable @p name for one scope; the name reads as it did once it goes. */
 class SessionEnv {
   public:
@@ -4383,6 +4385,8 @@ class OpenWatch {
     bool m_ok = false;
 };
 #endif
+
+} // namespace
 
 /* The labels (the paths as the CSV writes them) of the companions @p result still asks for. */
 static QStringList

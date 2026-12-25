@@ -6,12 +6,18 @@
 #include <dsd-neo/core/csv_import.h>
 #include <dsd-neo/core/dmr_chan_overrides_csv.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/opts_fwd.h>
+#include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
+#include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 
 #include "fuzz_support.h"
+#include "test_support.h"
 
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 /* Take every row the DMR channel overrides reader accepts, and check it is in the documented range. */

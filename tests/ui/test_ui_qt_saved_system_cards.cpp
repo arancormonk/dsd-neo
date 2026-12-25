@@ -18,12 +18,14 @@
  */
 
 #include <QAbstractItemModel>
+#include <QByteArray>
 #include <QChar>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QHash>
 #include <QIODevice>
 #include <QJsonArray>
 #include <QJsonObject>

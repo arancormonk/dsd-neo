@@ -11,6 +11,7 @@
  * last case puts the real sign-in form on top of them. */
 
 #include <QByteArray>
+#include <QChar>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -19,7 +20,8 @@
 #include <QGuiApplication>
 #include <QIODevice>
 #include <QLatin1String>
-#include <QMetaObject>
+#include <QList>
+#include <QMetaType>
 #include <QObject>
 #include <QQmlComponent>
 #include <QQmlContext>
@@ -30,11 +32,15 @@
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+#include <QVariant>
 #include <Qt>
+#include <QtGlobal>
 #include <atomic>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/radioreference.h>
+#include <functional>
 #include <memory>
+#include <qqml.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "../test_support/qt_test_paths.h"

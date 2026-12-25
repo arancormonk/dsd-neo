@@ -4,8 +4,12 @@
  */
 
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/config_schema.h>
+#include <stdint.h>
+#include <stdio.h>
 
 #include "fuzz_support.h"
+#include "test_support.h"
 
 extern "C" int
 LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {

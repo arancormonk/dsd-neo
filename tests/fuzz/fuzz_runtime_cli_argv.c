@@ -8,8 +8,10 @@
  * message may carry an argument's text or anything but printable ASCII.
  */
 
+#include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/cli.h>
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 

@@ -9,13 +9,14 @@
  * the switched row held to the start check as saved, with its own private key and decryption profile. Called from
  * test_ui_qt_session_args.cpp's main. */
 
+#include <QLatin1String>
+#include <QMap>
+#include <QMetaType>
 #include <QString>
-#include <QStringList>
 #include <QVariant>
-#include <QVariantList>
 #include <QVariantMap>
-#include <QtGlobal>
 #include <stdio.h>
+#include <utility>
 #include "app_prefs.h"
 #include "decryption_profile_provider.h"
 #include "saved_systems_model.h"

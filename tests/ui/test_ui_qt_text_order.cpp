@@ -8,8 +8,10 @@
  * @brief text_order: the ICU-free fold and natural name order the saved-systems and RadioReference lists use.
  */
 
+#include <QList>
 #include <QString>
 #include <QStringList>
+#include <QStringView>
 #include <cstdio>
 #include <cstdlib>
 

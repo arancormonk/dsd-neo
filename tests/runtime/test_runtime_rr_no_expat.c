@@ -20,12 +20,11 @@
  */
 
 #include "rr_soap.h"
-#include "test_support.h"
 
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/radioreference.h>
 
-#include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 static int g_failures = 0;
