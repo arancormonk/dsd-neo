@@ -302,6 +302,26 @@ file(
     EXCLUDE
 )
 
+# file(COPY) never removes, and neither does androiddeployqt when it copies the stage into
+# the Gradle project it generates, so what android/package/ dropped would stay in the
+# next APK of the same build tree. Gradle's outputs go with it: its incremental resource
+# merge loses a resource that moved between two folders it treats as one (mipmap-anydpi-v26
+# to mipmap-anydpi, with minSdk above 26), and the build then fails.
+_dsd_glob_tree(_staged "${_stage}" true)
+foreach(_entry IN LISTS _staged)
+    if(
+        NOT _entry MATCHES "^assets(/doc(/dsd-neo(/.*)?)?)?$"
+        AND NOT EXISTS "${_source}/${_entry}"
+    )
+        file(
+            REMOVE_RECURSE
+            "${_stage}/${_entry}"
+            "${BUILD_DIR}/android/android-build/${_entry}"
+        )
+        file(REMOVE_RECURSE "${BUILD_DIR}/android/android-build/build")
+    endif()
+endforeach()
+
 # A folder of a name nothing beside the package has yet, so the run removes only its own.
 get_filename_component(_stage_parent "${_stage}" DIRECTORY)
 get_filename_component(_stage_name "${_stage}" NAME)

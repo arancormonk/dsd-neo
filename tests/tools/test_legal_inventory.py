@@ -733,6 +733,32 @@ class NoticeStagingTests(unittest.TestCase):
                 ROOT / "cmake/stage_android_package.cmake"]
         return build, share, stage / "assets/doc/dsd-neo", args
 
+    def test_a_file_the_package_dropped_leaves_the_stage_and_the_gradle_project(self):
+        build, _share, docs, args = self.android_fixture()
+        package, stage = self.work / "package", self.work / "stage"
+        project = build / "android/android-build"
+        for name in ("res/values/kept.xml", "res/mipmap-hdpi/dropped.png"):
+            for root in (package, project):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(name, encoding="utf-8")
+        # What only the generated project has is Gradle's or androiddeployqt's.
+        (project / "gradle.properties").write_text("generated\n", encoding="utf-8")
+        merged = project / "build/intermediates/merged.txt"
+        merged.parent.mkdir(parents=True)
+        merged.write_text("incremental state\n", encoding="utf-8")
+        self.assertEqual(self.run_cmake(*args).returncode, 0)
+        self.assertTrue(merged.is_file(), "a build that dropped nothing keeps Gradle's outputs")
+        self.assertTrue((stage / "res/mipmap-hdpi/dropped.png").is_file())
+        shutil.rmtree(package / "res/mipmap-hdpi")
+        result = self.run_cmake(*args)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for root in (stage, project):
+            self.assertFalse((root / "res/mipmap-hdpi").exists(), "an empty resource folder is a lint finding")
+            self.assertTrue((root / "res/values/kept.xml").is_file())
+        self.assertFalse(merged.exists())
+        self.assertTrue((project / "gradle.properties").is_file())
+        self.assertTrue((docs / "notice-index.txt").is_file())
+
     def test_installed_notices_leave_out_the_other_fft_notice_tree(self):
         # Selected by name at the notice root, whatever the override's spelling (here a trailing slash).
         for name in MBE_FORK_NOTICES:
