@@ -20081,7 +20081,9 @@ add_test(NAME CORE_GPS_DESTINATION COMMAND dsd-neo_test_core_gps_destination)
 add_executable(
     dsd-neo_test_dmr_talker_alias_header_len
     protocol/dmr/test_dmr_talker_alias_header_len.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/alias_learn.c
     ${PROJECT_SOURCE_DIR}/src/core/util/dsd_alias.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/p25_l3h_alias_talker.c
     ${PROJECT_SOURCE_DIR}/src/core/util/talkgroup_policy.c
     ${PROJECT_SOURCE_DIR}/src/core/util/source_alias.c
     ${PROJECT_SOURCE_DIR}/src/core/util/id_pattern.c
@@ -20107,7 +20109,9 @@ add_test(
 add_executable(
     dsd-neo_test_dmr_talker_alias_utf16
     protocol/dmr/test_dmr_talker_alias_utf16.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/alias_learn.c
     ${PROJECT_SOURCE_DIR}/src/core/util/dsd_alias.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/p25_l3h_alias_talker.c
     ${PROJECT_SOURCE_DIR}/src/core/util/talkgroup_policy.c
     ${PROJECT_SOURCE_DIR}/src/core/util/source_alias.c
     ${PROJECT_SOURCE_DIR}/src/core/util/id_pattern.c
@@ -20133,7 +20137,9 @@ add_test(
 add_executable(
     dsd-neo_test_dmr_talker_alias_utf8
     protocol/dmr/test_dmr_talker_alias_utf8.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/alias_learn.c
     ${PROJECT_SOURCE_DIR}/src/core/util/dsd_alias.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/p25_l3h_alias_talker.c
     ${PROJECT_SOURCE_DIR}/src/core/util/talkgroup_policy.c
     ${PROJECT_SOURCE_DIR}/src/core/util/source_alias.c
     ${PROJECT_SOURCE_DIR}/src/core/util/id_pattern.c
@@ -20156,7 +20162,9 @@ add_test(NAME DMR_TALKER_ALIAS_UTF8 COMMAND dsd-neo_test_dmr_talker_alias_utf8)
 add_executable(
     dsd-neo_test_core_apx_embedded_alias_utf16
     core/test_core_apx_embedded_alias_utf16.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/alias_learn.c
     ${PROJECT_SOURCE_DIR}/src/core/util/dsd_alias.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/p25_l3h_alias_talker.c
     ${PROJECT_SOURCE_DIR}/src/core/util/talkgroup_policy.c
     ${PROJECT_SOURCE_DIR}/src/core/util/source_alias.c
     ${PROJECT_SOURCE_DIR}/src/core/util/id_pattern.c

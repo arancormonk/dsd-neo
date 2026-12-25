@@ -56,7 +56,9 @@ target_sources(
         util/dsd_event_staging.c
         util/call_state.c
         util/edacs_afs.c
+        util/alias_learn.c
         util/dsd_alias.c
+        util/p25_l3h_alias_talker.c
         util/talkgroup_policy.c
         util/source_alias.c
         util/unit_activity.c

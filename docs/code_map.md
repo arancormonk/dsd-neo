@@ -4391,6 +4391,37 @@ suite runs under this compiler.
   named alone since, which may be that radio's own; a reception change inside one call epoch drops the alias at the next voice-user link
   control, not at once; Harris and Motorola alias fragments that straddle a reception change are assembled as before.
   Tests: `P25_P1_LCW_GATING`, `CORE_ALIAS_HANGTIME`, `P25_MOTOROLA_ALIAS`.
+- Invariant (whose an L3Harris talker alias is, `src/core/util/p25_l3h_alias_talker.c`, `dsd_state::p25_l3h_alias_talker`,
+  issue #1102): the alias (Phase 2 MAC 0xA8, Phase 1 LCO 0x32..0x35 under MFID 0xA4) names no radio, and a site sends the
+  next talker's before anything ends the call or names that talker (recorded: a console's alias on the slot just before the
+  END of a radio's call). So an alias shows on the slot's ACTIVE call at once, but is that call's talker's, and learned, only
+  once a checked voice user of the call names the talker after it began: `dsd_p25_l3h_alias_talker_named()`, called by the
+  decoders (Phase 2 from a CRC-passed MAC; Phase 1 from a hard RS decode in an LDU1), never for an inherited source, a
+  source field of 0, a grant or a MAC_PTT. A Phase 2 alias waits for that voice user; a Phase 1 one needs it between its
+  blocks, where the sites send it. From then on another alias is not applied to the call at all: no row, live text or name.
+  The record is keyed by the call's logical transmission, its source and the reception generation and outlives the live
+  text, so a call reacquired after a sync loss keeps it. A withdrawn or replaced talker drops it
+  (`dsd_p25_l3h_alias_forget_talker()`: a claim that takes the talker's live position in `p25_sm_withdraw_live_position()`, so
+  not one that names the same radio by its home alone, `p25p2_drop_voice_alias()`, `p25_lcw_doubt_talker()`); a sync loss and an HDU drop only what is not confirmed
+  (`dsd_p25_l3h_alias_break()`), a carrier boundary everything. A CRC-passed MAC_PTT that names another talker than the open
+  call's withdraws that talker, its live position and GPS attribution included, also when its voice start is refused
+  (`p25p2_xcch_note_ptt_address()`; test `P25_P2_HARRIS_GPS`). Phase 1 blocks join
+  only within one call transmission (`p25_lcw_harris_alias_block()`), and a set can be shown but is never learned
+  (`p25_l3h_alias_phase1_state_t::named` -1) when at its block 0 only an
+  ended call of the same source was there, or an ACTIVE one whose source was not checked then, when the set spans two
+  reception generations, when the call was withheld, or when its talker was withdrawn in it (every voice user of a roaming radio is such a claim). A Phase 2 alias longer than its
+  MAC is not applied. Decided limits: before a call has a confirmed alias, another talker's can show on it until that talker
+  is named, but is not learned; an alias after which no voice user of that call names the talker is shown, not learned
+  (with trunking off a MAC_PTT opens a new call, so one heard only before it is not); a roaming radio
+  named by its home alone never confirms one, so the last alias heard shows; a row merged across a sync loss keeps the
+  longer of two aliases, confirmed or not; the Tait alias and the Phase 1 Soft ID, which name no radio either, are
+  attributed to the open call as before. No P25 alias is learned from a call the receive policy checks or rejects
+  (`dsd_call_snapshot_withheld()`). Tests: `CORE_ALIAS_HANGTIME`, `CORE_SCOPED_ALIAS`, `P25_MOTOROLA_ALIAS`,
+  `P25_P1_HDU_HELPERS`, `ENGINE_NO_CARRIER_RESET`.
+- Invariant (alias withdrawal, `dsd_event_withdraw_alias()`, issue #1102): when another radio talks on a call, the earlier
+  alias leaves the call's own row and the live text even while the receive policy checks or rejects the call. There only the
+  alias text goes; no other field, re-render or log line, since the call may name nothing yet. The row of the segment before
+  a sync loss keeps its alias while it still names that segment's radio. Tests: `CORE_CALL_ALERT_HISTORY`.
 - Invariant (live P25 position, `<dsd-neo/core/p25_live_position.h>`, `src/core/gps/p25_live_position.c`): the text of
   an L3Harris or Motorola position beside a P25 voice call is kept per slot in `dsd_state::p25_live_position`, with the
   call epoch, the call's talker (working address, doubt mark) and the reception generation it was published under.
@@ -5193,8 +5224,8 @@ suite runs under this compiler.
   Tests: `CORE_TALKGROUP_POLICY`, `CORE_TG_POLICY_ALLOC_FAIL`, `APP_COMMAND_QUEUE`, `UI_QT_TALKGROUP_LIST_MODEL`.
 - Invariant (learned alias rows, `<dsd-neo/core/talkgroup_policy.h>`, `<dsd-neo/core/alias_learn.h>`): every
   over-the-air alias publisher learns its row in mode `D` (an encrypted radio is locked out by the encryption ledger,
-  never by its alias row): Motorola, Harris, Tait and the DMR standard talker alias in `dsd_alias.c` and the NXDN
-  Kenwood alias in `nxdn_alias_decode.c` through `dsd_alias_learn_radio()`, the P25
+  never by its alias row): Motorola, Tait and the DMR standard talker alias in `dsd_alias.c`, Harris in `p25_l3h_alias_talker.c` and the NXDN
+  Kenwood alias in `nxdn_alias_decode.c` through `dsd_alias_learn_radio()` (`alias_learn.c`), the P25
   Phase 1 LSD soft ID in `p25p1_ldu1.c`/`p25p1_ldu2.c` through `dsd_tg_policy_learn_exact()`. A talkgroup/user row
   for the ID wins, a learned row is replaced only when its normalised name changed, and a repeat changes nothing, so
   the policy generation (and every frontend's snapshot copy keyed on it) stays put while a radio keeps sending the same
@@ -19416,15 +19447,14 @@ Private per-protocol modules worth knowing about:
   its home beside a working address (whose multipart GPS and aliases are therefore lost; main's per-`$49` call split
   already broke their pairing), one after a missed voice user; every Tait FQ-SUID counts as one; and, as on main whenever no `$49` naming another unit came between, the call stays one call: a position
   the earlier radio already completed stays on the call's row, its encryption classification stays until the next
-  encryption sync (an LDU2's) is decoded, and merging a row segment from before a sync loss can bring its alias back
-  on the row. Two related paths are filed as #1102: L3Harris Phase 1 alias fragments keyed by source and group alone
-  complete across transmissions, and an alias withdrawal made while receive admission is checking does not reach the
-  row. The doubt follows the call through a sync-loss reacquire but not yet through the other lifecycle transitions,
+  encryption sync (an LDU2's) is decoded, and merging a row segment from before a sync loss can bring its alias back on
+  the row. The doubt follows the call through a sync-loss reacquire but not yet through the other lifecycle transitions,
   filed as #1105: an encryption sync that opens a second anonymous epoch, a locality change or Soft ID heard while a
   sync loss has ended the call, a conflicting voice user in a TDULC, and a trunked fade past the reacquire window
   (which suppresses a valid fill). Tests: `P25_P1_SOURCE_EXTENSION`,
   `P25_LCW_SRC_ZERO_GUARD`, `P25_P1_LDU1_HELPERS`, `P25_P1_LDU2_HELPERS`, `P25_P1_SYNC_DISPATCH`. A Harris alias
-  (0xA8, which names no radio) attaches to the call's talker, a working address or a home identity; a Motorola alias
+  (0xA8, which names no radio) attaches to the call's talker, a working address or a home identity, under the rule "whose
+  an L3Harris talker alias is" above; a Motorola alias
   names a fully qualified SUID and matches a call with a home identity only by that whole SUID, any other call by its
   working address, and is learned only when that checked address is the alias's unit ID (`alias_call_names_suid()`).
   Decided limits (display only, Phase 2's home model): a radio named only by its home SUID cannot be allowed, blocked or named through the
@@ -19433,8 +19463,7 @@ Private per-protocol modules worth knowing about:
   the row's `source_id` and source text, CSV, WAV names and app History merging carry no home identity, while display
   text (the history line, the call view's `src_text`, and the JSON fields that carry them) shows it; a long home ID may
   shorten the call window's status banner; on a call that keeps an earlier radio's working address, a roaming radio
-  named only by its home shows that working address (its verdict withdrawn, nothing learned); an alias clear made while
-  a live slot filter withholds the call does not reach the staged row.
+  named only by its home shows that working address (its verdict withdrawn, nothing learned).
   A foreign unit's home ID alone therefore never names a report's sender, a sender scope or a local radio-list label.
   The
   verdicts are bound to their reception: a claim applied after the reception generation moved (another access code

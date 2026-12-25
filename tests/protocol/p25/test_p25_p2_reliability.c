@@ -311,6 +311,16 @@ dsd_event_enrich_alias_ex(const dsd_opts* opts, dsd_state* state, uint8_t slot, 
     return 0;
 }
 
+int
+dsd_event_withdraw_alias(const dsd_opts* opts, dsd_state* state, uint8_t slot, int protocol, uint64_t epoch) {
+    (void)opts;
+    (void)state;
+    (void)slot;
+    (void)protocol;
+    (void)epoch;
+    return 0;
+}
+
 void
 processMbeFrame(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, char imbe_fr[8][23], char ambe_fr[4][24],
                 char imbe7100_fr[7][24]) {

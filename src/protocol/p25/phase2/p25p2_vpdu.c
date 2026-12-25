@@ -304,6 +304,10 @@ p25p2_vpdu_note_voice_user(const dsd_opts* opts, dsd_state* state, int slot, dsd
     const uint8_t home_only = (uint8_t)(home != NULL && home->valid != 0U && !p25_source_id_is_subscriber(source));
     p25_sm_note_call_identity(state, slot, (uint32_t)source, (uint32_t)target, kind == DSD_CALL_KIND_GROUP_VOICE,
                               crc_ok ? (uint8_t)P25_SM_IDENTITY_CHECKED_ALL : 0U, home_only);
+    /* A source field of 0 names nobody, and a special address or a home alone withdrew the talker just above. */
+    if (crc_ok && p25_source_id_is_subscriber(source)) {
+        dsd_p25_l3h_alias_talker_named(opts, state, (uint8_t)slot, (uint32_t)source);
+    }
 }
 
 /* A CRC-passed group voice user that observed the slot's call (dsd_call_state_observe() returned @p began >= 0) waits
@@ -2737,10 +2741,35 @@ p25p2_vpdu_dump_segment_octets(const unsigned long long int* MAC, int len_a, int
     return i;
 }
 
+/* L3Harris "Talker" Alias (0xA8) of @p len octets. It carries no check of its own: text from a MAC that failed its CRC
+ * (-F) would reach the event row, the learned policy and the group file. Nor is one longer than its MAC applied (an
+ * oversized first segment): its last characters would be the transport's CRC, or nothing received. */
+static void
+p25p2_vpdu_harris_alias(const p25p2_vpdu_ctx* ctx, int len) {
+    const unsigned long long int* MAC = ctx->mac;
+    const int len_a = ctx->len_a;
+    DSD_FPRINTF(stderr, "\n MFID A4 (Harris); VCH %d;", ctx->slot);
+    if (!ctx->crc_ok) {
+        DSD_FPRINTF(stderr, " Talker Alias (CRC failed; not applied)");
+        return;
+    }
+    if (len_a + len > ctx->mac_res->span) {
+        DSD_FPRINTF(stderr, " Talker Alias (longer than its MAC; not applied)");
+        return;
+    }
+    uint8_t bytes[24];
+    DSD_MEMSET(bytes, 0, sizeof(bytes));
+    for (int bi = 0; bi < 24 && (len_a + bi) < 24; bi++) {
+        bytes[bi] = (uint8_t)MAC[len_a + bi];
+    }
+    // The decoder's len is the last readable index, not a count, so cap it at the
+    // last element of bytes rather than at its size.
+    const int16_t alias_last = (len > (int)(sizeof(bytes) - 1U)) ? (int16_t)(sizeof(bytes) - 1U) : (int16_t)len;
+    l3h_embedded_alias_decode(ctx->opts, ctx->state, (uint8_t)ctx->slot, alias_last, bytes);
+}
+
 static void
 p25p2_vpdu_iter_block_24(p25p2_vpdu_ctx* ctx) {
-    const dsd_opts* opts VPDU_MAYBE_UNUSED = ctx->opts;
-    dsd_state* state VPDU_MAYBE_UNUSED = ctx->state;
     int type = ctx->type;
     const unsigned long long int* MAC = ctx->mac;
     struct p25p2_mac_result mac_res VPDU_MAYBE_UNUSED = *ctx->mac_res;
@@ -2761,22 +2790,8 @@ p25p2_vpdu_iter_block_24(p25p2_vpdu_ctx* ctx) {
             len = 24; //should never exceed this len, but just in case it does
         }
 
-        //Harris "Talker" Alias
-        if (MAC[1 + len_a] == 0xA8 && !ctx->crc_ok) {
-            // The Harris alias carries no check of its own: text from a MAC that failed its CRC (-F) would reach
-            // the event row, the learned policy and the group file.
-            DSD_FPRINTF(stderr, "\n MFID A4 (Harris); VCH %d; Talker Alias (CRC failed; not applied)", slot);
-        } else if (MAC[1 + len_a] == 0xA8) {
-            DSD_FPRINTF(stderr, "\n MFID A4 (Harris); VCH %d;", slot);
-            uint8_t bytes[24];
-            DSD_MEMSET(bytes, 0, sizeof(bytes));
-            for (int bi = 0; bi < 24 && (len_a + bi) < 24; bi++) {
-                bytes[bi] = (uint8_t)MAC[len_a + bi];
-            }
-            // The decoder's len is the last readable index, not a count, so cap it at the
-            // last element of bytes rather than at its size.
-            const int16_t alias_last = (len > (int)(sizeof(bytes) - 1U)) ? (int16_t)(sizeof(bytes) - 1U) : (int16_t)len;
-            l3h_embedded_alias_decode(opts, state, slot, alias_last, bytes);
+        if (MAC[1 + len_a] == 0xA8) {
+            p25p2_vpdu_harris_alias(ctx, len);
         }
 
         else if (MAC[1 + len_a]

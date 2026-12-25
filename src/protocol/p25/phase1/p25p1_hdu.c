@@ -434,6 +434,8 @@ processHDU(dsd_opts* opts, dsd_state* state) {
     dsd_state_p25p1_forget_talker_marks(state);
     dsd_p25_live_position_clear(&state->p25_live_position[0]);
     state->generic_talker_alias[0][0] = '\0';
+    /* L3Harris alias blocks name no radio: those of the last transmission never join the new one's (issue #1102). */
+    dsd_p25_l3h_alias_break(state, 0U);
 
     // Now put the corrected data on the DSD structures
 

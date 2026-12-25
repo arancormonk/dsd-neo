@@ -985,6 +985,11 @@ test_hdu_forgets_the_checked_identity(void) {
         state.p25_p1_voice_user_transmission = 5U;
         state.p25_p1_voice_user_source = 1001U;
         DSD_SNPRINTF(state.generic_talker_alias[0], sizeof state.generic_talker_alias[0], "%s", "LAST TALKER");
+        state.p25_l3h_alias_phase1[0].mask = 1U; /* issue #1102: the last transmission's L3Harris alias parts */
+        state.p25_l3h_alias_talker[0].transmission = 5U;
+        DSD_SNPRINTF(state.p25_l3h_alias_talker[0].pending, sizeof state.p25_l3h_alias_talker[0].pending, "%s", "NEXT");
+        DSD_SNPRINTF(state.p25_l3h_alias_talker[0].confirmed, sizeof state.p25_l3h_alias_talker[0].confirmed, "%s",
+                     "TALKER");
         const dsd_call_observation doubted = {
             .protocol = DSD_SYNC_P25P1_POS,
             .slot = 0U,
@@ -1005,6 +1010,11 @@ test_hdu_forgets_the_checked_identity(void) {
         rc |= expect_int("HDU forgets the checked identity",
                          state.p25_p1_lc_attribution.call_epoch == 0U && state.p25_p1_lc_attribution.source == 0U, 1);
         rc |= expect_int("HDU forgets the Part A", state.p25_p1_harris_part_a.valid, 0);
+        rc |= expect_int("HDU forgets the L3Harris alias parts", state.p25_l3h_alias_phase1[0].mask, 0);
+        rc |=
+            expect_int("HDU forgets an L3Harris alias nothing confirmed", state.p25_l3h_alias_talker[0].pending[0], 0);
+        rc |= expect_int("HDU leaves the continued call its talker's alias",
+                         strcmp(state.p25_l3h_alias_talker[0].confirmed, "TALKER"), 0);
         dsd_call_snapshot after;
         (void)dsd_call_state_get(&state, 0U, &after);
         rc |= expect_int("HDU leaves the continued call's doubt mark", after.source_doubted, 1);

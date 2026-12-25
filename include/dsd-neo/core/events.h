@@ -346,6 +346,12 @@ int dsd_event_enrich_alias(dsd_state* state, uint8_t slot, int protocol, uint64_
  */
 int dsd_event_enrich_alias_ex(const dsd_opts* opts, dsd_state* state, uint8_t slot, int protocol, uint64_t epoch,
                               const char* alias);
+/**
+ * Another radio talks on call epoch @p epoch: the alias an earlier talker left on its row and on the live display goes. A
+ * call the receive policy is checking or rejects is served as well, since a withdrawal publishes nothing: there only the
+ * alias text goes, with no other field, re-render or log line (issue #1102). Returns as dsd_event_enrich_alias() does.
+ */
+int dsd_event_withdraw_alias(const dsd_opts* opts, dsd_state* state, uint8_t slot, int protocol, uint64_t epoch);
 /** Text-only GPS enrichment of the epoch's row (no structured position): the row's position, if it had one, is
  * dropped with the text it replaces. Producers of position reports use dsd_event_enrich_position(). */
 int dsd_event_enrich_gps(dsd_state* state, uint8_t slot, int protocol, uint64_t epoch, const char* gps);

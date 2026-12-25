@@ -203,9 +203,23 @@ main(void) {
     for (int slot = 0; slot < 2; slot++) {
         state->p25_live_position[slot].call_epoch = 1U;
         DSD_SNPRINTF(state->p25_live_position[slot].text, sizeof state->p25_live_position[slot].text, "%s", "fix");
+        // So are the parts of an L3Harris alias and one nothing confirmed; the confirmed one is its call's, which a
+        // reacquisition takes up again.
+        state->p25_l3h_alias_phase1[slot].mask = 1U;
+        state->p25_l3h_alias_talker[slot].transmission = 1U;
+        state->p25_l3h_alias_talker[slot].pending[0] = 'P';
+        state->p25_l3h_alias_talker[slot].confirmed[0] = 'C';
     }
 
     noCarrier(opts, state);
+
+    for (int slot = 0; slot < 2; slot++) {
+        rc |= expect_true("l3harris-alias-parts-reset", state->p25_l3h_alias_phase1[slot].mask == 0U
+                                                            && state->p25_l3h_alias_talker[slot].pending[0] == '\0');
+        rc |= expect_true("l3harris-alias-of-the-talker-kept",
+                          state->p25_l3h_alias_talker[slot].transmission == 1U
+                              && state->p25_l3h_alias_talker[slot].confirmed[0] == 'C');
+    }
 
     rc |= expect_true("live-position-reset", state->p25_live_position[0].call_epoch == 0U
                                                  && state->p25_live_position[0].text[0] == '\0'

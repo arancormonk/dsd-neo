@@ -21,7 +21,6 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/string_utils.h>
 #include <dsd-neo/core/synctype_ids.h>
-#include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/core/utf16.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <dsd-neo/runtime/unicode.h>
@@ -31,42 +30,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
-
-/**
- * Learn an over-the-air alias as the source's policy row of the reception's scope, and give a new scoped row its
- * group file line (<dsd-neo/core/alias_learn.h>).
- *
- * An imported row for the source wins, a repeat of the learned name changes nothing, and a renamed radio's alias
- * replaces the learned one of its scope (dsd_tg_policy_learn_exact()). Only a first-learned row is appended to the
- * group file: the file is append-only and its first row for an ID and scope is the one a reload keeps, so a rename
- * stays session-only. A row learned with no scope is appended as a plain row, as every learned row was before scopes.
- */
-int
-dsd_alias_learn_radio(const dsd_opts* opts, dsd_state* state, const dsd_alias_scope* scope, uint32_t rid,
-                      const char* utf8_name, const char* metadata) {
-    dsd_tg_policy_entry entry;
-    char name[sizeof(entry.name)];
-    if (!state || rid == 0 || !utf8_name) {
-        return DSD_TG_POLICY_LEARN_FAILED;
-    }
-    const size_t len = dsd_utf8_whole_prefix_len(utf8_name, strlen(utf8_name), sizeof name - 1U);
-    DSD_MEMCPY(name, utf8_name, len);
-    name[len] = '\0';
-    if (dsd_tg_policy_make_exact_entry(rid, "D", name, DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS, &entry) != 0) {
-        return DSD_TG_POLICY_LEARN_FAILED;
-    }
-    if (scope && scope->valid && scope->kind > DSD_ALIAS_SCOPE_NONE && scope->kind <= DSD_ALIAS_SCOPE_LAST) {
-        entry.scope = *scope;
-    } else {
-        (void)dsd_alias_scope_current(state, &entry.scope);
-    }
-    const dsd_tg_policy_learn_result learned = dsd_tg_policy_learn_exact(state, &entry);
-    // The append refuses an incomplete list's file (dsd_tg_policy_incomplete()) and keeps the list's baseline in step.
-    if (learned == DSD_TG_POLICY_LEARN_ADDED) {
-        (void)dsd_tg_policy_append_group_file_row(opts, state, &entry, metadata);
-    }
-    return (int)learned;
-}
+#include "p25_l3h_alias_talker.h"
 
 static void
 alias_append(char* dst, size_t dst_sz, const char* src) {
@@ -651,7 +615,8 @@ apx_embedded_alias_dump(const dsd_opts* opts, dsd_state* state, uint8_t slot, ui
         /* Learned only for a talker whose checked local working address is the alias's unit ID
            (dsd_call_state_source_learnable()). A roaming radio matched by its home SUID, or a source that is no checked
            local radio, is shown on its call only. */
-        if (call.ota_source_id == rid && dsd_call_state_source_learnable(state, &call)) {
+        if (call.ota_source_id == rid && dsd_call_state_source_learnable(state, &call)
+            && !dsd_call_snapshot_withheld(&call)) {
             char metadata[128];
             DSD_SNPRINTF(metadata, sizeof(metadata), "FQS:%05X.%03X.%06X(%d),Moto", wacn, sys, rid, rid);
             (void)dsd_alias_learn_radio(opts, state, NULL, rid, str, metadata);
@@ -668,7 +633,7 @@ apx_embedded_alias_dump(const dsd_opts* opts, dsd_state* state, uint8_t slot, ui
 
 static uint8_t l3h_alias_sanitize_char(uint8_t value);
 static int l3h_embedded_alias_decode_internal(const dsd_opts* opts, dsd_state* state, uint8_t slot, int16_t len,
-                                              const uint8_t* input, int save_policy, uint64_t required_epoch);
+                                              const uint8_t* input, int complete, int named, uint64_t required_epoch);
 static int l3h_alias_resolve_call(const dsd_state* state, uint8_t slot, dsd_call_snapshot* out);
 static int l3h_alias_attach_target(const dsd_state* state, uint8_t slot, uint64_t required_epoch,
                                    dsd_call_snapshot* out);
@@ -700,6 +665,8 @@ l3h_alias_phase1_clear_fragments(dsd_state* state, uint8_t slot) {
     rx->src = 0;
     rx->tg = 0;
     rx->epoch = 0;
+    rx->transmission = 0;
+    rx->named = 0;
     DSD_MEMSET(rx->fragment, 0, sizeof(rx->fragment));
 }
 
@@ -846,10 +813,11 @@ l3h_alias_phase1_maybe_decode(const dsd_opts* opts, dsd_state* state, uint8_t sl
     uint8_t input[44];
     size_t alias_len = l3h_alias_phase1_make_input(alias, input, sizeof(input));
 
+    const int named = rx->rx_gen == dsd_state_reception_generation(state) ? rx->named : L3H_ALIAS_NOBODYS;
     dsd_call_snapshot call;
     if (!l3h_alias_attach_target(state, slot, rx->epoch, &call)) {
-        (void)l3h_embedded_alias_decode_internal(opts, state, slot, (int16_t)(4U + alias_len - 1U), input,
-                                                 /*save_policy*/ is_complete, rx->epoch);
+        (void)l3h_embedded_alias_decode_internal(opts, state, slot, (int16_t)(4U + alias_len - 1U), input, is_complete,
+                                                 named, rx->epoch);
         l3h_alias_phase1_clear_fragments(state, slot);
         return;
     }
@@ -862,9 +830,29 @@ l3h_alias_phase1_maybe_decode(const dsd_opts* opts, dsd_state* state, uint8_t sl
         DSD_SNPRINTF(rx->last_alias, sizeof(rx->last_alias), "%s", alias);
     }
     int saved = l3h_embedded_alias_decode_internal(opts, state, slot, (int16_t)(4U + alias_len - 1U), input,
-                                                   /*save_policy*/ is_complete, rx->epoch);
+                                                   is_complete, named, rx->epoch);
     if (saved) {
         DSD_SNPRINTF(rx->last_saved_alias, sizeof(rx->last_saved_alias), "%s", alias);
+    }
+}
+
+/* Block 0 begins fragment set @p rx for the slot's call @p call (NULL: none). A call that only shows an earlier talker's
+ * source (another one was named since, a dispatcher's special address) has no talker to learn an alias for. */
+static void
+l3h_alias_phase1_begin(const dsd_state* state, p25_l3h_alias_phase1_state_t* rx, uint32_t src, uint32_t tg,
+                       const dsd_call_snapshot* call) {
+    // The epoch is only recorded while the keyed call is ACTIVE: it is the proof that
+    // this fragment set started inside that transmission, which is what later allows
+    // the assembled alias to attach after the same epoch has ended (hangtime straddle).
+    // A fragment set keyed against an already-ended epoch carries no such proof -- it
+    // may belong to a talker whose grant has not been observed yet -- so it can only
+    // attach once a matching ACTIVE call exists, and is never learned.
+    const int active = call != NULL && call->phase == DSD_CALL_PHASE_ACTIVE;
+    l3h_alias_phase1_set_key(rx, src, tg, active ? call->epoch : 0U);
+    rx->rx_gen = dsd_state_reception_generation(state);
+    rx->named = active && dsd_call_state_source_learnable(state, call) ? L3H_ALIAS_NOT_NAMED : L3H_ALIAS_NOBODYS;
+    if (active) {
+        (void)dsd_p25_l3h_alias_claim_fragments(rx, call);
     }
 }
 
@@ -893,25 +881,16 @@ l3h_embedded_alias_blocks_phase1(const dsd_opts* opts, dsd_state* state, uint8_t
     int have_call = l3h_alias_resolve_call(state, slot, &key_call);
     if (have_call) {
         tsrc = (uint32_t)key_call.ota_source_id;
-        uint64_t target = key_call.policy_target_id != 0U ? key_call.policy_target_id : key_call.ota_target_id;
-        if (target <= UINT32_MAX) {
-            ttg = (uint32_t)target;
-        }
+        ttg = dsd_p25_l3h_alias_call_target(&key_call);
     }
     if (ptr == 0U) {
         l3h_alias_phase1_reset(state, slot);
         rx = l3h_alias_phase1_state_for(state, slot);
-        // The epoch is only recorded while the keyed call is ACTIVE: it is the proof that
-        // this fragment set started inside that transmission, which is what later allows
-        // the assembled alias to attach after the same epoch has ended (hangtime straddle).
-        // A fragment set keyed against an already-ended epoch carries no such proof -- it
-        // may belong to a talker whose grant has not been observed yet -- so it can only
-        // attach once a matching ACTIVE call exists.
-        uint64_t key_epoch = have_call && key_call.phase == DSD_CALL_PHASE_ACTIVE ? key_call.epoch : 0U;
-        l3h_alias_phase1_set_key(rx, tsrc, ttg, key_epoch);
+        l3h_alias_phase1_begin(state, rx, tsrc, ttg, have_call ? &key_call : NULL);
     } else if ((rx->mask & 0x01U) == 0U) {
         return;
-    } else if (!l3h_alias_phase1_key_matches(rx, tsrc, ttg)) {
+    } else if (!have_call || !l3h_alias_phase1_key_matches(rx, tsrc, ttg)
+               || !dsd_p25_l3h_alias_claim_fragments(rx, &key_call)) {
         l3h_alias_phase1_clear_fragments(state, slot);
         DSD_MEMSET(state->dmr_pdu_sf[slot_idx], 0, sizeof(state->dmr_pdu_sf[slot_idx]));
         return;
@@ -985,17 +964,9 @@ l3h_alias_sanitize_char(uint8_t value) {
     return value == 0 ? 0 : 0x20;
 }
 
-static void
-l3h_alias_append_policy_row(const dsd_opts* opts, dsd_state* state, uint32_t tsrc, uint32_t ttg, const char* alias) {
-    char metadata[160];
-    DSD_SNPRINTF(metadata, sizeof(metadata), "TG:%d,SYS:%03llX,RFSS:%lld,SITE:%lld,Harris", ttg, state->p2_sysid,
-                 state->p2_rfssid, state->p2_siteid);
-    (void)dsd_alias_learn_radio(opts, state, NULL, tsrc, alias, metadata);
-}
-
 static int
 l3h_embedded_alias_decode_internal(const dsd_opts* opts, dsd_state* state, uint8_t slot, int16_t len,
-                                   const uint8_t* input, int save_policy, uint64_t required_epoch) {
+                                   const uint8_t* input, int complete, int named, uint64_t required_epoch) {
 
     //storage info for storing to groupName, if not available
     char str[40];
@@ -1008,10 +979,7 @@ l3h_embedded_alias_decode_internal(const dsd_opts* opts, dsd_state* state, uint8
     uint32_t ttg = 0;
     if (attach) {
         tsrc = (uint32_t)call.ota_source_id;
-        uint64_t target = call.policy_target_id != 0U ? call.policy_target_id : call.ota_target_id;
-        if (target <= UINT32_MAX) {
-            ttg = (uint32_t)target;
-        }
+        ttg = dsd_p25_l3h_alias_call_target(&call);
     }
 
     int8_t ptr = 0;
@@ -1033,20 +1001,15 @@ l3h_embedded_alias_decode_internal(const dsd_opts* opts, dsd_state* state, uint8
     DSD_SNPRINTF(str, ptr + 1, "%s", ttemp);
 
     uint8_t slot_idx = alias_slot_index(slot);
-    if (attach) {
-        /* Learned only for a checked local working address (dsd_call_state_source_learnable()): a roaming radio named
-           by its home identity, or a source that is no checked local radio, is shown, never learned. */
-        if (save_policy && dsd_call_state_source_learnable(state, &call)) {
-            // The Duke Energy system may relay two src values, may be a good idea to pick one and stick with it
-            l3h_alias_append_policy_row(opts, state, tsrc, ttg, str);
-        }
-        (void)dsd_event_enrich_alias_ex(opts, state, slot_idx, DSD_SYNC_P25P1_POS, call.epoch, str);
-    } else {
+    int saved = 0;
+    if (!attach) {
         DSD_FPRINTF(stderr, " Alias Deferred: no attributable call for this slot;");
+    } else if (str[strspn(str, " ")] != '\0') { /* a blank one names nobody, and takes no alias away */
+        saved = dsd_p25_l3h_alias_apply(opts, state, slot_idx, &call, str, complete, named);
     }
 
     DSD_MEMSET(state->dmr_pdu_sf[slot_idx], 0, sizeof(state->dmr_pdu_sf[slot_idx]));
-    return attach && save_policy;
+    return saved;
 }
 
 void
@@ -1055,7 +1018,8 @@ l3h_embedded_alias_decode(const dsd_opts* opts, dsd_state* state, uint8_t slot, 
     // key to anchor it to an epoch, so it may only attach to an ACTIVE call
     // (required_epoch 0). Harris repeats the alias throughout the transmission, so
     // dropping the copies sent during hangtime loses nothing.
-    (void)l3h_embedded_alias_decode_internal(opts, state, slot, len, input, /*save_policy*/ 1, /*required_epoch*/ 0U);
+    (void)l3h_embedded_alias_decode_internal(opts, state, slot, len, input, /*complete*/ 1, L3H_ALIAS_WAITS,
+                                             /*required_epoch*/ 0U);
 }
 
 void
@@ -1087,7 +1051,7 @@ tait_iso7_embedded_alias_decode(const dsd_opts* opts, dsd_state* state, uint8_t 
         char metadata[64];
         DSD_SNPRINTF(metadata, sizeof(metadata), "%03X,Tait", nac);
         /* Learned only for a checked local working address (dsd_call_state_source_learnable()); shown either way. */
-        if (dsd_call_state_source_learnable(state, &call)) {
+        if (dsd_call_state_source_learnable(state, &call) && !dsd_call_snapshot_withheld(&call)) {
             (void)dsd_alias_learn_radio(opts, state, NULL, rid, (const char*)alias, metadata);
         }
         (void)dsd_event_enrich_alias_ex(opts, state, slot_idx, DSD_SYNC_P25P1_POS, call.epoch, (const char*)alias);

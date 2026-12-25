@@ -651,6 +651,14 @@ typedef struct {
     uint32_t heard_id;
 } dsd_call_snapshot;
 
+/** Whether the receive policy withholds @p call (it checks or rejects it): nothing the call says is shown, logged or
+ * learned. */
+static inline int
+dsd_call_snapshot_withheld(const dsd_call_snapshot* call) {
+    return call->receive_verdict == (uint8_t)DSD_RECEIVE_CHECKING
+           || call->receive_verdict == (uint8_t)DSD_RECEIVE_REJECTED;
+}
+
 /** The logical transmission @p call belongs to (dsd_call_snapshot::transmission_epoch, else its own epoch); 0 none. */
 static inline uint64_t
 dsd_call_snapshot_transmission(const dsd_call_snapshot* call) {
@@ -1101,7 +1109,7 @@ int dsd_call_state_note_source_verdict(dsd_state* state, uint8_t slot, uint64_t 
 int dsd_call_state_note_source_doubt(dsd_state* state, uint8_t slot, uint64_t epoch, int doubted);
 /** Whether a talker alias may be learned for @p call's P25 source: its mirrored verdict (source_checked) names that
  * source under the reception @p state is in now, and its transmission is not in doubt (source_doubted). Other
- * protocols' calls: 1 for a nonzero source. */
+ * protocols' calls: 1 for a nonzero source. A P25 learner also needs dsd_call_snapshot_withheld() to say 0. */
 int dsd_call_state_source_learnable(const dsd_state* state, const dsd_call_snapshot* call);
 /** The display-only source of a P25 call with no working address whose extended voice user named the talker's home
  * SUID (a roaming radio): `unit@system`, the decimal unit ID and the hex home System ID, into @p out. Returns 1 when

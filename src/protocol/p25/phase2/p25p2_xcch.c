@@ -244,16 +244,19 @@ p25p2_xcch_emit_active(dsd_opts* opts, dsd_state* state, int type, int span, int
  * (p25p2_note_voice_home()). A PTT that names no radio leaves them. One naming another radio than the open call still
  * does published no call of its own (an individual PTT has no destination, and with trunking off nothing else gives
  * one): the call goes on with its address, but its talker is withdrawn, live position included
- * (p25_sm_withdraw_call_source()). */
+ * (p25_sm_withdraw_call_source()). So is it when the start was not @p accepted, which says nothing else of the call;
+ * then a special address counts as another talker too (an accepted start told the trunk state machine itself). */
 static void
-p25p2_xcch_note_ptt_address(const dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t source) {
+p25p2_xcch_note_ptt_address(const dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t source, int accepted) {
     dsd_call_snapshot call;
-    if (!p25_source_id_is_subscriber(source) || dsd_call_state_get(state, slot, &call) <= 0
-        || call.phase != DSD_CALL_PHASE_ACTIVE || !DSD_SYNC_IS_P25P2(call.protocol)) {
+    if (source == 0U || dsd_call_state_get(state, slot, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE
+        || !DSD_SYNC_IS_P25P2(call.protocol) || (accepted && !p25_source_id_is_subscriber(source))) {
         return;
     }
     if (call.ota_source_id == (uint64_t)source) {
-        p25p2_note_voice_home(opts, state, slot, source, NULL);
+        if (accepted) {
+            p25p2_note_voice_home(opts, state, slot, source, NULL);
+        }
     } else if (call.ota_target_id <= UINT32_MAX) {
         p25_sm_withdraw_call_source(state, slot, (uint32_t)call.ota_target_id, call.kind == DSD_CALL_KIND_GROUP_VOICE);
     }
@@ -272,9 +275,7 @@ p25p2_xcch_emit_ptt(dsd_opts* opts, dsd_state* state, uint8_t slot, const unsign
     ev.observed_m = observed_m;
     ev.facch = facch ? 1 : 0;
     const int accepted = p25p2_xcch_emit_checked_voice_start(opts, state, &ev);
-    if (accepted) {
-        p25p2_xcch_note_ptt_address(opts, state, slot, (uint32_t)ev.src);
-    }
+    p25p2_xcch_note_ptt_address(opts, state, slot, (uint32_t)ev.src, accepted);
     if (accepted && tg > 0) {
         p25p2_heard_tg_ptt(opts, state, slot, (uint32_t)tg);
     }

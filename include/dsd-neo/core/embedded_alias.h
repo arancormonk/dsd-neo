@@ -66,6 +66,15 @@ void l3h_embedded_alias_blocks_phase1(const dsd_opts* opts, dsd_state* state, ui
  * @param input Alias octets; must span at least @p len + 1 elements.
  */
 void l3h_embedded_alias_decode(const dsd_opts* opts, dsd_state* state, uint8_t slot, int16_t len, const uint8_t* input);
+/**
+ * @brief A checked message names the talker of slot @p slot's P25 call: @p source, a local working address.
+ *
+ * Called by the decoders once the call holds what the message named. When it is the ACTIVE call's own source, a whole
+ * L3Harris Phase 2 alias heard for that call before it is the talker's: learned, and kept against another talker's alias
+ * that arrives while the call is still open. A Phase 1 alias is so when its last block comes, if the talker was named
+ * after its first; one already whole is not. Any other source drops an alias that waits.
+ */
+void dsd_p25_l3h_alias_talker_named(const dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t source);
 void tait_iso7_embedded_alias_decode(const dsd_opts* opts, dsd_state* state, uint8_t slot, int16_t len,
                                      const uint8_t* input);
 

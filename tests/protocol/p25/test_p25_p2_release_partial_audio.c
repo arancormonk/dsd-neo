@@ -139,6 +139,16 @@ dsd_event_enrich_alias_ex(const dsd_opts* opts, dsd_state* state, uint8_t slot, 
     return 0;
 }
 
+int
+dsd_event_withdraw_alias(const dsd_opts* opts, dsd_state* state, uint8_t slot, int protocol, uint64_t epoch) {
+    (void)opts;
+    (void)state;
+    (void)slot;
+    (void)protocol;
+    (void)epoch;
+    return 0;
+}
+
 static dsd_trunk_tune_result
 test_tune_request(dsd_opts* opts, dsd_state* state, long int freq, int ted_sps, uint64_t request_id) {
     (void)opts;
