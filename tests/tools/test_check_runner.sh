@@ -342,8 +342,10 @@ expect_split() {
   fi
 }
 expect_split "16 1 3 2" 22 33:1800 31:50 5:1800 3:1800
-expect_split "6 6 1 1" 14 33:74 31:74 5:74 3:74
-expect_split "2 1 2 1" 28 33:2 31:1 5:2 3:2
+expect_split "7 5 1 1" 14 33:74 31:74 5:74 3:74
+expect_split "2 1 2 2" 28 33:2 31:1 5:2 3:2
+expect_split "1 1 1 1" 4 33:74 31:74 5:74 3:74
+expect_split "2 1 1 1" 5 33:74 31:74 5:74 3:74
 expect_split "0 0 0 7" 7 33:0 31:0 5:0 3:40
 expect_split "0 0" 7 33:0 31:0
 expect_split "1 1" -3 33:9 31:9

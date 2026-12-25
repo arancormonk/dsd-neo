@@ -20,7 +20,7 @@ remote_url="${2:-}"
 # - DSD_HOOK_JOBS: N (default: detected CPU count)
 #   worker budget for the whole run, split between the checks that fan out.
 #   Every check that runs keeps at least one worker, so values below the number
-#   of concurrent checks (six) do not reduce the run further; use
+#   of concurrent checks (five) do not reduce the run further; use
 #   DSD_HOOK_SERIAL=1 for that.
 # - DSD_HOOK_SERIAL: 1|0 (default: 0)
 #   when 1, run the checks one after another with streaming output and stop
@@ -389,7 +389,8 @@ if [[ $analysis_full_scan -eq 1 || $analysis_policy_scan -eq 1 ]]; then
   analysis_scope="full tree; what the analyzers run with changed"
   if [[ $analysis_full_scan -eq 1 ]]; then
     analysis_scope="full tree; a dependency changed"
-    cppcheck_count=$tu_count
+    # It takes src/, apps/ and android/, not the tests.
+    cppcheck_count=$(printf '%s\n' "${project_tus[@]}" | grep -cv '^tests/' || true)
     cppcheck_files=()
     cppcheck_scope=$analysis_scope
   fi
@@ -471,14 +472,6 @@ lane_guardrails() {
     mark_missing_tool "rg" "repository security guardrails"
   fi
 
-  if [[ ${#format_files[@]} -gt 0 ]]; then
-    if command -v clang-format > /dev/null 2>&1; then
-      run_check "clang-format check (${#format_files[@]} file(s))" run_clang_format_check "${format_files[@]}"
-    else
-      mark_missing_tool "clang-format" "format check"
-    fi
-  fi
-
   if [[ ${#cmake_format_files[@]} -gt 0 ]]; then
     if command -v gersemi > /dev/null 2>&1; then
       run_check "gersemi check (${#cmake_format_files[@]} file(s))" tools/cmake_format_check.sh -- "${cmake_format_files[@]}"
@@ -490,6 +483,14 @@ lane_guardrails() {
 
 # shellcheck disable=SC2329 # Started through runner_spawn.
 lane_lint() {
+  if [[ ${#format_files[@]} -gt 0 ]]; then
+    if command -v clang-format > /dev/null 2>&1; then
+      run_check "clang-format check (${#format_files[@]} file(s))" run_clang_format_check "${format_files[@]}"
+    else
+      mark_missing_tool "clang-format" "format check"
+    fi
+  fi
+
   if [[ ${#shell_lint_targets[@]} -gt 0 ]]; then
     if command -v shellcheck > /dev/null 2>&1 && command -v shfmt > /dev/null 2>&1; then
       run_check "shell lint (${#shell_lint_targets[@]} file(s))" tools/shell_lint.sh -- "${shell_lint_targets[@]}"
