@@ -32559,6 +32559,13 @@ if(Python3_Interpreter_FOUND)
             ${CMAKE_CXX_COMPILER} "--cc-arg1=${CMAKE_C_COMPILER_ARG1}"
             "--cxx-arg1=${CMAKE_CXX_COMPILER_ARG1}"
     )
+    # Which build configuration analyzes each translation unit, and that none is left out.
+    add_test(
+        NAME TOOLS_ANALYSIS_UNITS
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_analysis_units.py
+    )
     add_test(
         NAME TOOLS_PFFFT_METADATA
         COMMAND

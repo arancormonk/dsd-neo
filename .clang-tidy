@@ -45,7 +45,7 @@ WarningsAsErrors: 'clang-analyzer-*,security-*,bugprone-*,performance-*,portabil
 # The android/ arm matches only headers sitting directly in android/ (the JNI and
 # host glue). llvm::Regex has no lookahead, so vendored android/third_party/ is kept
 # out by requiring no further '/' rather than by a negative assertion.
-HeaderFilterRegex: '(^|.*/)(include|apps|src/(core|crypto|dsp|fec|io|platform|protocol|runtime|ui))/|(^|.*/)android/[^/]*\.h$'
+HeaderFilterRegex: '(^|.*/)(include/dsd-neo|apps|tests|src/(api|app_control|core|crypto|dsp|engine|fec|io|platform|protocol|runtime|ui))/|(^|.*/)android/[^/]*\.h$'
 FormatStyle: none
 CheckOptions:
   - key: bugprone-branch-clone.MinLines
