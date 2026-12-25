@@ -102,18 +102,34 @@ class UnitsTest(unittest.TestCase):
         self.assertEqual(out, ["src/core/a.c"])
         self.assertIn("clang-tidy: NOTE: 1 file(s) were not analyzed, this machine has no Qt 6: src/ui/qt/b.cpp", err)
 
-    def test_a_missing_optional_library_is_named_and_fails_in_ci(self):
-        name = "tests/io/test_io_airspy_signal_tap.cpp"
+    def test_what_this_machine_leaves_out_is_named_and_fails_in_ci(self):
+        # A CMake file names the source, so a target has it where the library is installed; an orphan is in none.
+        name, orphan = "tests/io/test_io_radio.cpp", "src/core/orphan.c"
         held = self.select("clang-tidy", "host")
         self.write(name, "int z;\n")
+        self.write("tests/CMakeLists.txt", "if(HAVE_RADIO)\n  add_executable(t io/test_io_radio.cpp)\nendif()\n")
         self.database("build/analysis", held)
         status, _out, err = self.run_units("verify", "--config", "host")
         self.assertEqual(status, 0)
-        self.assertIn(f"analysis-units: NOTE: 1 file(s) were not analyzed, libairspy not installed: {name}", err)
-        self.assertEqual(self.run_units("verify", "--config", "host", "--require-optional")[0], 1)
+        self.assertRegex(err, rf"analysis-units: NOTE: 1 file\(s\) were not analyzed, .*: {name}")
+        self.assertEqual(self.run_units("verify", "--config", "host", "--require-all")[0], 1)
         chosen = self.run_units("select", "--tool", "clang-tidy", "--config", "host", "--build-dir", "build/analysis",
                                 "--", name, "src/core/a.c")[1]
         self.assertEqual(chosen, ["src/core/a.c"])
+        self.write(orphan, "int o;\n")
+        self.write("src/CMakeLists.txt", "add_library(core core/not_orphan.c)\n")
+        status, _out, err = self.run_units("verify", "--config", "host")
+        self.assertEqual(status, 1)
+        self.assertIn(f"  {orphan}\n", err)
+        # Selected all the same, so the wrapper's --strict refuses it too.
+        self.assertIn(orphan, self.run_units("select", "--tool", "clang-tidy", "--config", "host", "--build-dir",
+                                             "build/analysis", "--", orphan)[1])
+
+    def test_a_requested_path_may_be_absolute_or_have_parents(self):
+        for path in (str(self.root / "android/main.cpp"), "src/../android/main.cpp", "./android/main.cpp"):
+            with self.subTest(path=path):
+                self.assertEqual(self.run_units("configs", "--tool", "clang-tidy", "--", path)[1], ["ndk"])
+        self.assertEqual(self.run_units("configs", "--tool", "clang-tidy", "--", "/etc/hosts")[1], [])
 
     def test_stale_rules_fail_and_this_checkout_has_none(self):
         self.assertEqual(self.run_units("inventory")[0], 1)

@@ -422,11 +422,21 @@ if(NOT WIN32)
                 ${PROJECT_SOURCE_DIR}/tests/tools/test_fuzz_smoke.sh
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
+        # Its real cases need a Qt kit, which only the builds with the frontend have.
+        if(DSD_ENABLE_QT_UI)
+            add_test(
+                NAME TOOLS_QMLLINT
+                COMMAND
+                    ${DSD_NEO_BASH_EXECUTABLE}
+                    ${PROJECT_SOURCE_DIR}/tests/tools/test_qmllint.sh
+                WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+            )
+        endif()
         add_test(
-            NAME TOOLS_QMLLINT
+            NAME TOOLS_ANALYSIS_DB
             COMMAND
                 ${DSD_NEO_BASH_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_qmllint.sh
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_analysis_db.sh
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
         add_test(

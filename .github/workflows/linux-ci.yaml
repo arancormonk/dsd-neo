@@ -2441,6 +2441,8 @@ jobs:
         shell: bash
         env:
           CI_ARCH_IWYU_SHA: ${{ steps.dep-shas.outputs.iwyu_sha }}
+          # The command below names no tool the wrapper could recognize.
+          CI_ARCH_ENABLE_IWYU: ${{ matrix.name == 'iwyu' && '1' || '0' }}
           ANALYSIS_FULL_SCAN: ${{ steps.changed.outputs.analysis_full_scan }}
           ANALYSIS_POLICY_SCAN: ${{ steps.changed.outputs.analysis_policy_scan }}
           # The host configuration compiles the Qt frontend and the tests of the

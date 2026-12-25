@@ -118,9 +118,9 @@ for config in "${configs[@]}"; do
   select_args=()
   prepare_args=()
   verify_args=()
-  # CI installs every optional library, so nothing may be left out there.
+  # CI has every library, so its builds may leave nothing out.
   if [[ "${CI:-}" == true ]]; then
-    verify_args=(--require-optional)
+    verify_args=(--require-all)
   fi
   case "$config" in
     host) dir="${DSD_ANALYSIS_BUILD_DIR:-build/analysis}" tag="" ;;

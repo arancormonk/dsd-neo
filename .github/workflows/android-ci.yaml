@@ -192,12 +192,12 @@ jobs:
         include:
           - name: Qt UI tests (host Qt)
             preset: dev-debug
-            exclude: "^$"
+            exclude_label: none
           # linux-ci's sanitizer jobs build without Qt. The QML suites are left out: they
           # drive the same C++ through the QML engine and take several times as long.
           - name: Qt UI tests (host Qt, asan-ubsan)
             preset: asan-ubsan-debug
-            exclude: ^UI_QT_QML_
+            exclude_label: qml
     env:
       CI_RUN_CHECK: ${{ (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -445,7 +445,7 @@ jobs:
         run: |
           # The leftover check runs whatever ctest returned; the step fails with the ctest status, else the check status.
           ctest_status=0
-          ctest --preset ${{ matrix.preset }} -R '^(UI_QT_|ENGINE_TRUNK_SCAN_SCAN_LIST$|ENGINE_TRUNK_SCAN_RUNNING_RECEIVER(_LEVEL)?$)' -E '${{ matrix.exclude }}' --parallel 2 --output-on-failure || ctest_status=$?
+          ctest --preset ${{ matrix.preset }} -R '^(UI_QT_|ENGINE_TRUNK_SCAN_SCAN_LIST$|ENGINE_TRUNK_SCAN_RUNNING_RECEIVER(_LEVEL)?$)' -LE '^${{ matrix.exclude_label }}$' --parallel 2 --output-on-failure || ctest_status=$?
           check_status=0
           tools/check_test_tmp_leftovers.sh build/${{ matrix.preset }} || check_status=$?
           if [ "$ctest_status" -ne 0 ]; then exit "$ctest_status"; fi

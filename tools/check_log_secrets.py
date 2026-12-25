@@ -204,11 +204,11 @@ def findings(path, text):
         for name in dict.fromkeys(IDENTIFIER.findall("".join(code))):
             if names_secret(name):
                 yield line, f"the value '{name}' is named after a secret"
-        # "Key: %s" with a formatter's text is what the formatters are for.
-        for at, literal in [] if formatters else source.literals:
-            label = LABEL.search(literal) if start <= at < end else None
-            if label:
-                yield line, f"the text puts a value after '{label.group(0).strip()}'"
+        # "Key: %s" with a formatter's text is what the formatters are for: each answers for one such value.
+        labels = [label.group(0).strip() for at, literal in source.literals if start <= at < end
+                  for label in LABEL.finditer(literal)]
+        if len(labels) > len(formatters):
+            yield line, f"the text puts a value after {', '.join(repr(label) for label in labels)}"
 
 
 def sources(roots):

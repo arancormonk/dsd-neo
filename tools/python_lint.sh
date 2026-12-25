@@ -11,7 +11,7 @@ usage() {
 Usage: tools/python_lint.sh [--] [files...]
 
 Runs Ruff over the project's Python files with the rules and excludes in ruff.toml.
-When no files are supplied, every tracked .py file is checked.
+When no files are supplied, every .py file git does not ignore is checked.
 USAGE
 }
 
@@ -45,9 +45,9 @@ if ! command -v ruff > /dev/null 2>&1; then
 fi
 
 if [[ ${#FILES[@]} -eq 0 ]]; then
-  mapfile -d '' -t FILES < <(git ls-files -z -- '*.py')
+  mapfile -d '' -t FILES < <(git ls-files -z --cached --others --exclude-standard -- '*.py')
   if [[ ${#FILES[@]} -eq 0 ]]; then
-    echo "No tracked Python files found in $ROOT_DIR." >&2
+    echo "No Python files found in $ROOT_DIR." >&2
     exit 1
   fi
 fi

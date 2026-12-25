@@ -7,6 +7,10 @@ hold used to be skipped with a pass, which is how the Qt frontend and most of an
 translation unit belongs to one configuration by rule (`host` unless a rule says otherwise) or is an exception with a
 reason. Each configuration is verified against its own database, so a job needs no other job's build.
 
+What a build compiles also depends on the machine: the libraries it has (expat, libairspy, a radio backend) and its
+processor. A file the database lacks but a CMake file names is one this machine's build left out, and is named in a note;
+one that no CMake file names is an orphan and fails. With --require-all, which CI passes, both fail.
+
   units.py select --tool clang-tidy --config host [files...]   the files the tool takes there (all when none is given)
   units.py configs --tool clang-tidy [files...]                the configurations those files need
   units.py verify --config host --build-dir DIR                fail when the database lacks a file it should hold
@@ -14,6 +18,7 @@ reason. Each configuration is verified against its own database, so a job needs 
 """
 
 import argparse
+import contextlib
 import fnmatch
 import pathlib
 import re
@@ -61,16 +66,6 @@ EXCEPTIONS = {
     "tools/squelch_model_taps.cpp": "tools/squelch_model.py compiles it by itself",
 }
 
-# Tests the host configuration compiles only when an optional library is installed. A machine without it is told what it
-# left out; with --require-optional, which CI passes, that fails like any other gap.
-OPTIONAL_LIBRARIES = {
-    "tests/engine/test_engine_airspy_forced_rate.cpp": "libairspy",
-    "tests/io/test_io_airspy_signal_tap.cpp": "libairspy",
-    "tests/platform/test_platform_audio_portaudio_recovery.c": "PortAudio",
-    "tests/ui/test_ui_airspy_menu_shadow.cpp": "libairspy",
-    "tests/ui/test_ui_airspy_symbol_clash.c": "libairspy",
-}
-
 # A shared source with Android-only code is analyzed in the NDK configuration too: the host's drops those lines.
 ANDROID_CODE = re.compile(r"^[ \t]*#.*\b(?:__ANDROID__|__ANDROID_API__|__BIONIC__)\b", re.MULTILINE)
 ALSO_NDK_TREES = ("src/", "android/")
@@ -112,7 +107,13 @@ def requested_units(root, files):
     units = tracked_units(root)
     if not files:
         return units
-    wanted = {pathlib.PurePosixPath(f).as_posix() for f in files}
+    # As CompileDb.select() reads them: relative to the checkout, absolute, or with "..".
+    wanted = set()
+    for name in files:
+        path = pathlib.Path(name)
+        path = path if path.is_absolute() else root / path
+        with contextlib.suppress(ValueError):
+            wanted.add(path.resolve().relative_to(root).as_posix())
     return [rel for rel in units if rel in wanted]
 
 
@@ -123,9 +124,16 @@ def note_left_out(tool, files, why):
         print(f"{tool}: NOTE: {len(files)} file(s) were not analyzed, {why}: {shown}", file=sys.stderr)
 
 
-def without_library(files, db):
-    """Those of @p files whose optional library the build of @p db did not have."""
-    return [rel for rel in files if rel in OPTIONAL_LIBRARIES and rel not in db.entries]
+def left_out_here(root, files, db):
+    """Those of @p files the database lacks and a CMake file names: a target this machine's build does not have."""
+    missing = [rel for rel in files if rel not in db.entries]
+    if not missing:
+        return []
+    names = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+                            "CMakeLists.txt", "*/CMakeLists.txt", "*.cmake"], check=True, stdout=subprocess.PIPE)
+    text = "\n".join((root / n).read_text(encoding="utf-8", errors="replace")
+                     for n in names.stdout.decode("utf-8", "surrogateescape").split("\0") if n and (root / n).is_file())
+    return [rel for rel in missing if re.search(rf"(?<![\w.-]){re.escape(pathlib.PurePosixPath(rel).name)}(?![\w.-])", text)]
 
 
 def cmd_select(args):
@@ -137,7 +145,7 @@ def cmd_select(args):
         units = [rel for rel in units if rel in db.entries]
     elif args.build_dir:
         db = compile_db.CompileDb(args.root / args.build_dir / "compile_commands.json", args.root)
-        absent = set(without_library(units, db))
+        absent = set(left_out_here(args.root, units, db))
         units = [rel for rel in units if rel not in absent]
     for rel in units:
         print(rel)
@@ -158,10 +166,10 @@ def cmd_verify(args):
     db = compile_db.CompileDb(args.root / build_dir / "compile_commands.json", args.root)
     expected = [rel for rel in tracked_units(args.root) if args.config in configs_of(args.root, rel)]
     missing = [rel for rel in expected if rel not in db.entries]
-    if not args.require_optional:
-        absent = without_library(missing, db)
-        libraries = " and ".join(sorted({OPTIONAL_LIBRARIES[rel] for rel in absent}))
-        note_left_out("analysis-units", absent, f"{libraries} not installed")
+    if not args.require_all:
+        absent = left_out_here(args.root, missing, db)
+        note_left_out("analysis-units", absent, f"this machine's {args.config} build leaves them out (a library or processor "
+                      "it does not have)")
         missing = [rel for rel in missing if rel not in absent]
     if missing:
         print(f"analysis-units: ERROR: {len(missing)} translation unit(s) belong to the '{args.config}' configuration "
@@ -178,8 +186,6 @@ def cmd_verify(args):
 def cmd_inventory(args):
     units = tracked_units(args.root)
     problems = [f"the exception {name} is not a tracked translation unit" for name in EXCEPTIONS if name not in units]
-    problems += [f"the optional file {name} is not a tracked translation unit" for name in OPTIONAL_LIBRARIES
-                 if name not in units]
     problems += [f"the rule {pattern} ({config}) matches no tracked translation unit" for pattern, config in RULES
                  if not any(fnmatch.fnmatchcase(rel, pattern) for rel in units)]
     for problem in problems:
@@ -198,7 +204,7 @@ def main(argv):
     select.add_argument("--tool", choices=TOOL_CONFIGS, required=True)
     select.add_argument("--config", choices=BUILD_DIRS, required=True)
     select.add_argument("--compiled-by", metavar="DIR", help="leave out, with a note, what DIR's database lacks")
-    select.add_argument("--build-dir", help="leave out what an optional library this build lacks would compile")
+    select.add_argument("--build-dir", help="leave out what this machine's build does")
     select.add_argument("files", nargs="*")
     select.set_defaults(run=cmd_select)
     configs = commands.add_parser("configs")
@@ -208,7 +214,7 @@ def main(argv):
     verify = commands.add_parser("verify")
     verify.add_argument("--config", choices=BUILD_DIRS, required=True)
     verify.add_argument("--build-dir")
-    verify.add_argument("--require-optional", action="store_true", help="fail on a missing optional library too")
+    verify.add_argument("--require-all", action="store_true", help="fail on what this machine's build leaves out too")
     verify.set_defaults(run=cmd_verify)
     commands.add_parser("inventory").set_defaults(run=cmd_inventory)
     args = parser.parse_args(argv)

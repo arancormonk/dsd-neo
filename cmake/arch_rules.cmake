@@ -507,7 +507,7 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
             )
             AND _ARCH_RULES_HEADER
                 MATCHES
-                "^(jni[.]h$|android/|QJni[A-Za-z]*$|qcoreapplication_platform[.]h$)"
+                "^(jni[.]h$|android/|(Qt[A-Za-z]*/)?(QJni[A-Za-z]*$|qjni[a-z]*[.]h$|qcoreapplication_platform[.]h$))"
         )
             message(
                 SEND_ERROR

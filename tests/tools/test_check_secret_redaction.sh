@@ -121,6 +121,8 @@ check refuse "$qt" <<< 'DiagnosticsLog::submitHostDiagnostic(QStringLiteral("sta
 check refuse "$qt" <<< 'DiagnosticsLog::instance().submit(source, level, password);'
 check refuse "$qt" <<< 'm_host->hostDiagnostic(QStringLiteral("password: %1").arg(text));'
 check refuse "$qt" <<< 'LOG_WARN("Profile not saved: %s\n", qUtf8Printable(entry.key));'
+check refuse "$qt" <<< 'qInfo("key: %s keystream: %s", dsd_secret_format_hex(buf, sizeof buf, show, key, n), text);'
+check pass "$qt" <<< 'qInfo("key: %s keystream: %s", dsd_secret_format_hex(a, 9, show, x, n), dsd_secret_format_hex(b, 9, show, y, n));'
 check pass "$qt" <<< 'LOG_WARN("Profile %s: key ID %s\n", name, qUtf8Printable(entry.keyId));'
 check pass "$qt" <<< 'qWarning("the key file could not be read (%d keys expected)", keyCount);'
 check pass "$qt" <<< 'qDebug() << "kid" << kid << "algid" << algid; m_key = key;'

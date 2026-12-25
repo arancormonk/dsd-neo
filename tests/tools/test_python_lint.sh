@@ -172,8 +172,15 @@ syntax.py syntax
 zip.py B905
 CASES
 
+# A whole-tree run takes in a file git does not track yet: the preflight checks those.
+run_lint "$PATH"
+if [[ $rc -eq 0 ]]; then
+  fail "a whole-tree run passed over untracked files"
+fi
+
 # Vendored code is left out, found or named.
-cp "$REPO/unused.py" "$REPO/src/third_party/vendored.py"
+mv "$REPO/unused.py" "$REPO/src/third_party/vendored.py"
+rm "$REPO/syntax.py" "$REPO/zip.py"
 git -C "$REPO" add src/third_party/vendored.py
 run_lint "$PATH"
 if [[ $rc -ne 0 ]]; then

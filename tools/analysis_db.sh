@@ -105,18 +105,25 @@ quiet() {
   fi
 }
 
-# configure DIR ARGS...: an existing Ninja tree checks its own inputs, so a CMake
-# file changed since the last run configures it again; otherwise configure.
+# configure DIR ARGS...: configures DIR, again when what it was configured from is
+# not what it would be now: the arguments, the presets, the dependency pins or this
+# script (a build tree keeps the cache values of its first configure). Otherwise the
+# tree brings itself up to date with its CMake files. A tree someone configured with
+# another generator (fuzz_smoke.sh, android/README.md) keeps it.
 configure() {
-  local dir="$1"
+  local dir="$1" inputs="" generator=()
   shift
-  if [[ $REFRESH -eq 0 && -f "$dir/compile_commands.json" ]]; then
-    if [[ -f "$dir/build.ninja" ]]; then
-      quiet ninja -C "$dir" build.ninja
-    fi
+  local stamp="$dir/.dsd-analysis-inputs"
+  inputs=$(printf '%s\n' "$@" | cat - CMakePresets.json tools/ci-dependency-pins.env tools/analysis_db.sh | cksum)
+  if [[ $REFRESH -eq 0 && -f "$dir/compile_commands.json" && -f "$stamp" && "$(< "$stamp")" == "$inputs" ]]; then
+    quiet cmake -S . -B "$dir"
     return
   fi
-  quiet cmake "$@" -B "$dir" -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+  if [[ ! -f "$dir/CMakeCache.txt" ]]; then
+    generator=(-G Ninja)
+  fi
+  quiet cmake "$@" -B "$dir" "${generator[@]}" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON || return $?
+  printf '%s\n' "$inputs" > "$stamp"
 }
 
 # moc_headers DIR [TARGET]: the generated headers of one target, or of every one.
@@ -125,11 +132,14 @@ moc_headers() {
   local targets=()
   if [[ $# -gt 1 ]]; then
     targets=("$2")
+  elif [[ ! -f "$dir/build.ninja" ]]; then
+    echo "analysis-db: $dir was not configured with Ninja, which lists the generated headers: remove it or name another tree." >&2
+    return 1
   else
     mapfile -t targets < <(ninja -C "$dir" -t targets all | sed -n 's/^\([^ :/]*_autogen\): phony.*/\1/p' | sort -u)
   fi
   if [[ ${#targets[@]} -gt 0 ]]; then
-    quiet ninja -C "$dir" -j "$JOBS" "${targets[@]}"
+    quiet cmake --build "$dir" --parallel "$JOBS" --target "${targets[@]}"
   fi
 }
 
@@ -141,8 +151,8 @@ case "$CONFIG" in
     fi
     dir="${DSD_ANALYSIS_BUILD_DIR:-build/analysis}"
     configure "$dir" --preset dev-debug -DDSD_ENABLE_QT_UI=ON || {
-      # Only Qt may be missing: any other failure is one.
-      if grep -qE 'Could not find a (package configuration file provided by|configuration file for package) "Qt6' "$LOG"; then
+      # Only Qt may be missing, whole or one of its modules: any other failure is one.
+      if grep -qE 'Could not find a (package configuration file provided by|configuration file for package) "Qt6|Failed to find (required )?Qt component|Qt6[A-Za-z]*_FOUND to FALSE' "$LOG"; then
         unavailable "Qt 6 (qt6-base and qt6-declarative with their development files)"
       fi
       exit 1

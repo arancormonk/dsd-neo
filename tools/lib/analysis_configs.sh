@@ -30,8 +30,14 @@ prepare_config() {
   runner_note_skipped "the changed files of the ${config} configuration: ${out}"
   echo unavailable > "$state"
   if [[ "$config" == host ]]; then
-    tools/analysis_db.sh "${args[@]}" --without-qt host || return $?
-    echo noqt > "$state"
+    # CMake or Ninja may be what is missing, and then this is unavailable too.
+    rc=0
+    tools/analysis_db.sh "${args[@]}" --without-qt host || rc=$?
+    case $rc in
+      0) echo noqt > "$state" ;;
+      77) ;;
+      *) return "$rc" ;;
+    esac
   fi
 }
 

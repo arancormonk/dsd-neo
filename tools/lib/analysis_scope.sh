@@ -55,10 +55,10 @@ is_android_jvm_input() {
   case "$1" in
     android/third_party/*) return 1 ;;
     android/* | tests/android/* | tools/ci-dependency-pins.env | tools/android_jvm_tests.sh | tools/lib/jobs.sh) return 0 ;;
-    src/ui/qt/decoder_host.* | src/ui/qt/capture_store.h | src/ui/qt/capture_zip.h) return 0 ;;
+    src/ui/qt/*.h | src/ui/qt/*.cpp) return 0 ;;
     src/crypto/backup_seal.c | include/dsd-neo/crypto/backup_seal.h) return 0 ;;
     src/runtime/cli/* | src/runtime/bootstrap/bootstrap.c | src/runtime/receive_policy.c | src/io/iq/iq_net_spec.c) return 0 ;;
-    tests/ui/test_ui_qt_*) return 0 ;;
+    tests/ui/*.c | tests/ui/*.cpp) return 0 ;;
   esac
   return 1
 }

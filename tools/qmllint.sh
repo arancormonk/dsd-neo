@@ -23,7 +23,7 @@ usage() {
 Usage: tools/qmllint.sh [--check-tools] [--] [files...]
 
 Lints QML and QML's JavaScript files, any finding failing the run. Without
-files, every tracked .qml and .js file under src/ui/qt is checked. --check-tools
+files, every .qml and .js file under src/ui/qt that git does not ignore is checked. --check-tools
 only says whether a qmllint can be found (exit 77: no).
 
 qmllint is taken from the first of these that applies:
@@ -66,7 +66,7 @@ done
 if [[ ${#FILES[@]} -eq 0 ]]; then
   while IFS= read -r -d '' file; do
     FILES+=("$file")
-  done < <(git ls-files -z -- 'src/ui/qt/*.qml' 'src/ui/qt/*.js')
+  done < <(git ls-files -z --cached --others --exclude-standard -- 'src/ui/qt/*.qml' 'src/ui/qt/*.js')
   if [[ ${#FILES[@]} -eq 0 ]]; then
     echo "qmllint: no tracked QML or JavaScript files under src/ui/qt." >&2
     exit 1

@@ -461,8 +461,12 @@ private fun anUnreadableDeviceExtraIsNoDevice(sdk: Int) {
 // permission prompt. ContextCompat's flag closes that on every API level.
 private fun theReceiverIsNeverExported(sdk: Int) {
     Build.VERSION.SDK_INT = sdk
+    ContextCompat.compatRegistrations.clear()
     val rig = Rig()
     UsbSourceManager.requestAccess(rig.context)
+    check(ContextCompat.compatRegistrations == listOf(ContextCompat.RECEIVER_NOT_EXPORTED)) {
+        "API $sdk: registered through ContextCompat, which protects it below 33: ${ContextCompat.compatRegistrations}"
+    }
     check(rig.context.receiverFlags == listOf(ContextCompat.RECEIVER_NOT_EXPORTED)) {
         "API $sdk: registered once, not exported: ${rig.context.receiverFlags}"
     }

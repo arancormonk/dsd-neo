@@ -17,6 +17,8 @@ ROOT_DIR=$(git rev-parse --show-toplevel)
 # The default-tree cases must not inherit the caller's analysis tree; the one case
 # that needs another sets it itself.
 unset DSD_ANALYSIS_BUILD_DIR
+# Nor its lane settings: serial mode stops at the first check, and none of them passes here.
+unset DSD_HOOK_SERIAL DSD_HOOK_JOBS DSD_HOOK_FAIL_ON_MISSING_TOOLS DSD_HOOK_RUN_SCAN_BUILD
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -137,7 +139,7 @@ cat > tools/analysis_db.sh << 'STUB'
 #!/usr/bin/env bash
 printf 'db %s\n' "$*" >> "$CALLS"
 for config in ${UNAVAILABLE:-}; do
-  if [[ " $* " == *" $config "* && " $* " != *" --without-qt "* ]]; then
+  if [[ " $* " == *" $config "* && (" $* " != *" --without-qt "* || -n "${NO_NINJA:-}") ]]; then
     echo "analysis-db: the $config configuration needs something"
     exit 77
   fi
@@ -149,6 +151,13 @@ cat > tools/analyze_units.sh << 'STUB'
 printf 'analyze %s\n' "$*" >> "$CALLS"
 STUB
 chmod +x tools/analysis_db.sh tools/analyze_units.sh
+# The hook asks for each analyzer before it starts one; whether this machine has them
+# is not what these cases test.
+mkdir -p "$WORK/bin"
+for tool in clang-tidy include-what-you-use gcc cppcheck; do
+  printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/$tool"
+  chmod +x "$WORK/bin/$tool"
+done
 git add -A tools
 git commit -q -m 'stand-ins'
 base=$(git rev-parse HEAD)
@@ -158,7 +167,7 @@ base=$(git rev-parse HEAD)
 run_full_hook() {
   : > "$WORK/calls"
   printf 'refs/heads/topic %s refs/heads/topic %s\n' "$1" "$2" |
-    CALLS="$WORK/calls" TMPDIR="$hook_tmp" bash .githooks/pre-push origin > "$WORK/out" 2>&1 || true
+    PATH="$WORK/bin:$PATH" CALLS="$WORK/calls" TMPDIR="$hook_tmp" bash .githooks/pre-push origin > "$WORK/out" 2>&1 || true
 }
 # commit_change MESSAGE: what the case changed, on top of the base.
 commit_change() {
@@ -221,6 +230,11 @@ UNAVAILABLE=host run_full_hook "$(git rev-parse HEAD)" "$base"
 called '^db --jobs [0-9]+ --without-qt host$' || fail "no fallback without Qt: $(show)"
 called '^analyze --tool clang-tidy --configs host .*--without-qt -- base\.c$' || fail "ordinary files went unanalyzed without Qt: $(show)"
 grep -q 'analyses that did not run:' "$WORK/out" || fail "the missing Qt was not reported as skipped: $(show)"
+# Without CMake or Ninja there is no fallback either: still a skip, which the hook's
+# missing-tools setting judges, and not a failed check.
+NO_NINJA=1 UNAVAILABLE=host run_full_hook "$(git rev-parse HEAD)" "$base"
+grep -q 'analyses that did not run:' "$WORK/out" || fail "a missing Ninja was not reported as skipped: $(show)"
+grep -q 'FAIL  compilation database (host)' "$WORK/out" && fail "a missing Ninja failed the push: $(show)"
 # An Android configuration this machine lacks is a skip, a broken one a failure.
 git checkout -q -f --detach "$base"
 mkdir -p android
@@ -247,3 +261,20 @@ git commit -q -am 'header change'
 run_full_hook "$(git rev-parse HEAD)" "$with_header"
 grep -q 'headers=1 tus=1 iwyu=1' "$WORK/out" || fail "an android/ includer of a changed header was missed: $(cat "$WORK/out")"
 echo "PASS a changed header selects its includer in android/"
+
+# What starts the Kotlin tests and the QML lint, by path: the first group reads its
+# contracts in C++ it never compiles.
+# shellcheck source=tools/lib/analysis_scope.sh
+source "$ROOT_DIR/tools/lib/analysis_scope.sh"
+for path in android/start_status.h android/package/src/x.kt tests/android/XTest.kt tools/ci-dependency-pins.env \
+  src/ui/qt/qml_gc_policy.h src/ui/qt/decoder_host.cpp tests/ui/test_app_control_notification_status.c src/runtime/cli/args.c; do
+  is_android_jvm_input "$path" || fail "$path does not start the Kotlin tests"
+done
+for path in android/third_party/libusb/core.c src/dsp/costas.cpp docs/testing.md; do
+  is_android_jvm_input "$path" && fail "$path starts the Kotlin tests"
+done
+for path in src/ui/qt/qml/Main.qml src/ui/qt/qml/Util.js src/ui/qt/qml/qmldir src/ui/qt/key_gate.h tools/qmllint.sh; do
+  is_qml_input "$path" || fail "$path does not start the QML lint"
+done
+is_qml_input src/ui/terminal/menus.c && fail "a terminal source starts the QML lint"
+echo "PASS the Kotlin tests and the QML lint start for what they read"
