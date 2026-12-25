@@ -21,9 +21,12 @@ report_violation() {
   fi
 }
 
+# The AppImage runtime has no newer dated release, so its "continuous" build is allowed
+# where the same command checks it against a pinned SHA256.
 continuous_downloads=$(
   rg -n 'releases/download/continuous' .github/workflows tools \
-    --glob '!tools/check_workflow_download_pins.sh' ||
+    --glob '!tools/check_workflow_download_pins.sh' |
+    grep -Ev '^[^:]+:[0-9]+:[[:space:]]*/work/tools/fetch-pinned-file[.]sh "https://github[.]com/AppImage/type2-runtime/releases/download/continuous/runtime-[$]arch" "[$][{]!runtimePin[}]" /tmp/appimage-runtime$' ||
     true
 )
 report_violation "Mutable GitHub release download URL detected:" "$continuous_downloads"
@@ -669,7 +672,8 @@ PY
 report_violation "Job pulls its container with credentials yet can run on a pull request, where Dependabot and forks have no secrets (or cannot be read to tell):" \
   "$pr_job_credentials"
 
-for var in CMAKE_LINUX_X86_64_SHA256 CMAKE_LINUX_AARCH64_SHA256 KOTLIN_COMPILER_SHA256; do
+for var in CMAKE_LINUX_X86_64_SHA256 CMAKE_LINUX_AARCH64_SHA256 KOTLIN_COMPILER_SHA256 \
+  APPIMAGE_EXCLUDELIST_SHA256 APPIMAGE_RUNTIME_X86_64_SHA256 APPIMAGE_RUNTIME_AARCH64_SHA256; do
   value=${!var:-}
   if [[ ! "$value" =~ ^[0-9a-f]{64}$ ]]; then
     echo "${var} must be a SHA256 digest; got '${value}'." >&2
@@ -680,6 +684,11 @@ done
 if rg -q 'cmake-[0-9][^[:space:]]+-linux-[^[:space:]]+[.]sh' .github/workflows/linux-appimage.yaml &&
   ! rg -q 'sha256sum[[:space:]]+-c[[:space:]]+-' .github/workflows/linux-appimage.yaml; then
   echo "CMake installer download in linux-appimage workflow must be verified with sha256sum -c - before execution." >&2
+  failed=1
+fi
+
+if [[ ! "${APPIMAGE_EXCLUDELIST_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "APPIMAGE_EXCLUDELIST_SHA must be a full commit SHA; got '${APPIMAGE_EXCLUDELIST_SHA:-}'." >&2
   failed=1
 fi
 
