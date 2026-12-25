@@ -306,7 +306,7 @@ def visits(tunes, end, rows):
     last one runs to the run's end (end, a (scene s, monotonic) pair) and has a None end s. A retune to the channel on
     air (a rate change) goes on with its visit; one off every channel is a visit of None."""
     out = []
-    for i, (t, wall, centre, _rate) in enumerate(tunes):
+    for t, wall, centre, _rate in tunes:
         row = min(rows, key=lambda r: abs(r.frequency - centre))
         if abs(row.frequency - centre) >= SPACING_HZ / 2:
             row = None

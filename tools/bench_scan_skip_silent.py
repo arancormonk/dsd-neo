@@ -806,7 +806,7 @@ def left_mid_call(record, channels):
     out = {}
     scored = visits(record, channels)
     lead = next((i for i, (c, _v0, _v1) in enumerate(scored) if c is not None), len(scored))
-    for c, v0, v1 in scored[lead + 1 : -1]:
+    for c, _v0, v1 in scored[lead + 1 : -1]:
         if c is None or c.kind == "silent":
             continue
         start = c.call_at(v1)  # the call keyed on air when the visit left, if any

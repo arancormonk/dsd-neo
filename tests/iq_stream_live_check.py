@@ -74,10 +74,10 @@ def stop(process, output):
     process.send_signal(signal.SIGINT)
     try:
         process.wait(timeout=DEADLINE_S)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as expired:
         process.kill()
         process.wait()
-        raise AssertionError("the decoder did not stop on SIGINT:\n" + output.text())
+        raise AssertionError("the decoder did not stop on SIGINT:\n" + output.text()) from expired
     output.thread.join()
     log = output.text()
     assert not SANITIZER.search(log), log

@@ -770,12 +770,12 @@ class NoticeStagingTests(unittest.TestCase):
         for component in inventory["components"]:
             for notice, source in component.get("android_release", {}).get("notices", {}).items():
                 kind, _, rest = source.partition(":")
-                expected = {"repo": lambda: ROOT / rest, "build": lambda: build / rest,
-                            "vcpkg": lambda: share / rest / "copyright"}.get(kind)
+                expected = {"repo": ROOT / rest, "build": build / rest,
+                            "vcpkg": share / rest / "copyright"}.get(kind)
                 with self.subTest(notice=notice):
                     self.assertTrue((docs / notice).is_file())
                     if expected is not None:
-                        self.assertEqual((docs / notice).read_bytes(), expected().read_bytes())
+                        self.assertEqual((docs / notice).read_bytes(), expected.read_bytes())
                     staged += 1
         self.assertGreater(staged, 40)
         for name in MBE_NOTICES:
