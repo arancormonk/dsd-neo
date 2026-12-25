@@ -388,6 +388,14 @@ if(NOT WIN32)
                 ${PROJECT_SOURCE_DIR}/tests/tools/test_check_workflow_download_pins.sh
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
+        # tools/cppcheck.sh over the whole tree names every production source tree.
+        add_test(
+            NAME TOOLS_CPPCHECK_TARGETS
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_cppcheck_targets.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
         # tools/fuzz_smoke.sh over fake fuzz targets: a crash in any of them fails it.
         add_test(
             NAME TOOLS_FUZZ_SMOKE

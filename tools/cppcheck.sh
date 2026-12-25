@@ -27,7 +27,7 @@ Options:
 
 Arguments:
   files...    Optional list of translation units to analyze (e.g., src/foo.c).
-              When omitted, analyzes the src/ and include/ trees.
+              When omitted, analyzes the src/, include/, android/ and apps/ trees.
 
 Environment:
   CPPCHECK_BUILD_DIR   Build/cache directory used by cppcheck
@@ -250,12 +250,12 @@ if [[ ${#REQUESTED_FILES[@]} -gt 0 ]]; then
   mapfile -t FILES < <(printf '%s\n' "${FILES[@]}" | sort -u)
   echo "Analyzing ${#FILES[@]} file(s) with cppcheck..."
 else
-  echo "Analyzing src/, include/ and android/ directories..."
+  echo "Analyzing src/, include/, android/ and apps/ directories..."
 fi
 echo ""
 
 # Select analysis targets.
-CPPCHECK_TARGETS=(src/ include/ android/)
+CPPCHECK_TARGETS=(src/ include/ android/ apps/)
 if [[ ${#FILES[@]} -gt 0 ]]; then
   CPPCHECK_TARGETS=("${FILES[@]}")
 fi

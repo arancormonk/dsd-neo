@@ -69,6 +69,7 @@ api_take_config(dsd_opts* opts, dsd_api_config* cfg) {
 }
 #endif
 
+#if DSD_CLI_HAS_TERMINAL_UI || DSD_CLI_HAS_API
 /* One start/stop pair drives the terminal frontend and/or the API server. Both need the app-control frontend
  * runtime (command session and telemetry hooks) open for the run; the terminal opens it itself, and the API opens it
  * here when it runs without the terminal. */
@@ -134,6 +135,13 @@ dsd_cli_run_stop(dsd_opts* opts, dsd_state* state, void* context) {
     (void)state;
 }
 
+static const dsd_engine_lifecycle_hooks g_run_hooks = {
+    .start = dsd_cli_run_start,
+    .stop = dsd_cli_run_stop,
+    .context = NULL,
+};
+#endif
+
 int
 dsd_cli_frontend_run(dsd_opts* opts, dsd_state* state) {
     if (!opts) {
@@ -141,8 +149,6 @@ dsd_cli_frontend_run(dsd_opts* opts, dsd_state* state) {
     }
 
     const dsd_engine_lifecycle_hooks* run_hooks = NULL;
-    dsd_engine_lifecycle_hooks lifecycle_hooks = {0};
-    int have_hooks = 0;
 
     if (dsd_opts_frontend_active(opts)) {
         if (!dsd_opts_frontend_is_terminal(opts)) {
@@ -155,7 +161,7 @@ dsd_cli_frontend_run(dsd_opts* opts, dsd_state* state) {
                             "DSD_ENABLE_TERMINAL_UI=OFF\n");
         return 1;
 #else
-        have_hooks = 1;
+        run_hooks = &g_run_hooks;
         /* Ctrl+Z belongs to the terminal UI thread, the one thread that leaves SIGTSTP unblocked (ui_async.c). Blocked
            here, before the run opens its input and outputs, it stays blocked in every thread this one or a library
            starts from it (an audio server's, a USB event thread), and a stop never runs curses' handler beside the UI
@@ -168,7 +174,7 @@ dsd_cli_frontend_run(dsd_opts* opts, dsd_state* state) {
     api_take_config(opts, &g_api_cfg);
     g_api_enabled = (g_api_cfg.port > 0);
     if (g_api_enabled) {
-        have_hooks = 1;
+        run_hooks = &g_run_hooks;
     }
 #else
     if (opts->api_port > 0) {
@@ -177,15 +183,6 @@ dsd_cli_frontend_run(dsd_opts* opts, dsd_state* state) {
         return 1;
     }
 #endif
-
-    if (have_hooks) {
-        lifecycle_hooks = (dsd_engine_lifecycle_hooks){
-            .start = dsd_cli_run_start,
-            .stop = dsd_cli_run_stop,
-            .context = NULL,
-        };
-        run_hooks = &lifecycle_hooks;
-    }
 
     return dsd_engine_run_with_lifecycle(opts, state, run_hooks);
 }
