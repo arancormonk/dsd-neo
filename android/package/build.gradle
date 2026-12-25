@@ -145,6 +145,8 @@ android {
         resConfig "en"
         minSdkVersion qtMinSdkVersion
         targetSdkVersion qtTargetSdkVersion
+        // DSD-NEO: the app ships for arm64 only, so there is no x86_64 build for ChromeOS.
+        //noinspection ChromeOsAbiSupport
         ndk.abiFilters = qtTargetAbiList.split(",")
     }
 }

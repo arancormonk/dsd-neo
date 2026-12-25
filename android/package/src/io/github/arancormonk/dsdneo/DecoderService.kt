@@ -1418,6 +1418,8 @@ class DecoderService : Service() {
             val power = context.applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager
             val fresh = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dsd-neo:decode")
             fresh.setReferenceCounted(false)
+            // No timeout: the lock lasts as long as the run, and one that ran out would stop decoding with the screen off.
+            //noinspection WakelockTimeout
             fresh.acquire()
             val published = synchronized(lock) {
                 if (wakeLock == null) {

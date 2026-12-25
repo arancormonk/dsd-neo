@@ -234,6 +234,8 @@ class DsdNeoActivity : QtActivity() {
     // playlist is paused (#909). With no playlist open they stay with Qt.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) ScreenSupport.userInteraction(this)
+        // Android 10-12 send Back only as this key; from 13 on it goes to the callback onCreate registers.
+        //noinspection GestureBackNavigation
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) AppSupport.requestBack()
             return true

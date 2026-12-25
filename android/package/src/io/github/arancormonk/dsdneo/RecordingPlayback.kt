@@ -473,6 +473,8 @@ object RecordingPlayback {
         val power = application?.getSystemService(PowerManager::class.java) ?: return
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dsd-neo:playback").apply {
             setReferenceCounted(false)
+            // No timeout: the lock lasts as long as the play, and one that ran out would stop it with the screen off.
+            //noinspection WakelockTimeout
             acquire()
         }
     }
