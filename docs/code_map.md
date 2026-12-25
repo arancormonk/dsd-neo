@@ -30224,6 +30224,18 @@ keeps a `QV4_GC_TIMELIMIT` that Qt parses as an integer.
 Preserve each file's existing QML formatting and use focused manual edits. Do not
 run whole-file `qmlformat` during a functional change; no automatic QML formatting
 settings are prescribed. MonitorScreen's existing expanded style is retained.
+
+`tools/qmllint.sh` keeps the QML free of qmllint findings, all but `unqualified` (context properties are read by name).
+What it needs of the code:
+- An item reached through an untyped getter (`Repeater.itemAt()`, `ListView.itemAtIndex()`, `Loader.item`) is cast to
+  its type before a member of its own is read: `(rows.itemAt(i) as PinRow).unpin`. A delegate read this way is a named
+  inline component, declared where it is used.
+- A dependency a binding reads only to follow it is its own statement, `void sheet.revision;`, not a comma expression.
+- A C++ type registered in `register_qml_types()` (`qt_ui.cpp`, module `DsdNeo`) names itself in its class with
+  `QML_NAMED_ELEMENT`, under the same name; a type QML only holds as a property has the class info `"QML.Element",
+  "anonymous"`. The script describes the module from those headers on each run and fails when the two sets of names
+  differ. moc then wants the types in that class's methods whole (`Q_MOC_INCLUDE`).
+
 Text sizes use `Theme.fontSize(pixels)`, with the platform scale bounded to 1–1.6.
 Text that can show a typed, imported (CSV, RadioReference, backup) or received string, or an error quoting one, is
 `Text.PlainText`, because Qt's default AutoText draws a first line holding a tag (`<b>`) or `&lt;` as markup (issue

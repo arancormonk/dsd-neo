@@ -117,6 +117,7 @@ Additional focused checks:
 - Cross-module includes or new headers: `tools/check_arch_rules.sh`
 - CMake changes: `tools/cmake_format_check.sh`
 - Python changes: `tools/python_lint.sh`
+- QML changes, and the C++ types QML names (`src/ui/qt`): `tools/qmllint.sh`
 - Workflow changes: `tools/workflow_lint.sh` and `tools/zizmor.sh`
 - Dependency input changes: `tools/osv_scan.sh`
 - License, provenance or packaging changes: `python3 tools/legal_inventory.py`
