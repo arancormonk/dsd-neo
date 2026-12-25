@@ -89,7 +89,7 @@ def golden_records_match():
     if encoded == parsed:
         return None
     left, right = encoded.split("\t"), parsed.split("\t")
-    field = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
+    field = next((i for i, (a, b) in enumerate(zip(left, right, strict=False)) if a != b), min(len(left), len(right)))
     first = left[field] if field < len(left) else "<none>"
     second = right[field] if field < len(right) else "<none>"
     return (

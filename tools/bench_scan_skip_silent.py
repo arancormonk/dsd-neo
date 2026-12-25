@@ -74,6 +74,7 @@ import argparse
 import bisect
 import collections
 import csv
+import itertools
 import json
 import math
 import os
@@ -501,7 +502,7 @@ def visits(record, channels):
     by_centre = {}
     out = []
     tunes = record["tunes"]
-    for (t, _wall, centre, _rate), nxt in zip(tunes, tunes[1:] + [(record["end_s"], 0, 0, 0)]):
+    for (t, _wall, centre, _rate), nxt in itertools.pairwise([*tunes, (record["end_s"], 0, 0, 0)]):
         channel = by_centre.get(centre)
         if channel is None:
             near = min(channels, key=lambda c: abs(c.frequency - centre))
@@ -767,7 +768,7 @@ def silent_by_mode(record, channels, skips):
     untyped = record.get("scan_variant", record["scan"]) == "untyped"
     tunes = record["tunes"]
     spans = []  # (channel, start mono s, end mono s), the visits() order and bounds
-    for (_t, mono, centre, _rate), nxt in zip(tunes, tunes[1:] + [(0, None, 0, 0)]):
+    for (_t, mono, centre, _rate), nxt in itertools.pairwise([*tunes, (0, None, 0, 0)]):
         near = min(channels, key=lambda c: abs(c.frequency - centre))
         end = nxt[1] if nxt[1] is not None else record["scene_started"] + record["wall_s"]
         spans.append((near if abs(near.frequency - centre) < SPACING_HZ / 2 else None, mono, end))
@@ -824,7 +825,7 @@ def perf_summary(path):
         return {"demod_busy_pct": None, "input_drops": None}
     with open(path, encoding="ascii") as handle:
         header = handle.readline().strip().split(",")
-        rows = [dict(zip(header, line.strip().split(","))) for line in handle if line.strip()]
+        rows = [dict(zip(header, line.strip().split(","), strict=False)) for line in handle if line.strip()]
     rows = rows[1:]  # the first window holds the prebuffer
     if len(rows) < 2:
         return {"demod_busy_pct": None, "input_drops": None}

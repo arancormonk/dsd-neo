@@ -61,7 +61,7 @@ def hash_stream(stream):
         for digest in hashes:
             digest.update(chunk)
     return [{"algorithm": algorithm, "checksumValue": digest.hexdigest()}
-            for algorithm, digest in zip(ALGORITHMS, hashes)]
+            for algorithm, digest in zip(ALGORITHMS, hashes, strict=True)]
 
 
 def shipped_digests(asset, members, path):
@@ -131,7 +131,7 @@ def bind_files(document, asset):
         owners[path] = label
         bound.append((record, path))
     result = json.loads(json.dumps(document))
-    for (record, path), target in zip(bound, result["files"]):
+    for (record, path), target in zip(bound, result["files"], strict=True):
         target["checksums"] = checked_checksums(owners[path], record, path, shipped_digests(asset, members, path))
         target["fileName"] = path
     return result

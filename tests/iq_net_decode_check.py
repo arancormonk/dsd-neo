@@ -85,7 +85,7 @@ def cs16_halve_rate(data):
     for first in range(0, len(i_in) - taps + 1, 2):
         for channel in (i_in, q_in):
             window = channel[first:first + taps]
-            value = round(sum(k * v for k, v in zip(kernel, window)))
+            value = round(sum(k * v for k, v in zip(kernel, window, strict=True)))
             out.append(max(-32768, min(32767, value)))
     if sys.byteorder == "big":
         out.byteswap()

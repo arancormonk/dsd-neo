@@ -62,7 +62,7 @@ def elliptic_prototype():
     if len(zeros) != HP_ORDER // 2 or len(poles) != HP_ORDER // 2:
         raise SystemExit("expected an even order with conjugate pairs only")
     sections = []
-    for zz, pp in zip(zeros, poles):
+    for zz, pp in zip(zeros, poles, strict=True):
         sections.append((abs(zz) ** 2, -2.0 * pp.real, abs(pp) ** 2))
     # Each section is scaled to unity at DC; the product of the raw sections' DC gains times k is the prototype's.
     dc = k

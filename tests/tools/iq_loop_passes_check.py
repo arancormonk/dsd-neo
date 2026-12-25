@@ -111,7 +111,7 @@ def main() -> int:
     for k in range(2, len(done)):
         if done[k] != done[1]:
             print(f"iq_loop_passes_check: pass {k + 1} decoded differently from pass 2", file=sys.stderr)
-            for a, b in zip(done[1], done[k]):
+            for a, b in zip(done[1], done[k], strict=False):
                 if a != b:
                     print(f"  pass 2: {a}\n  pass {k + 1}: {b}", file=sys.stderr)
                     break

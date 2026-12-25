@@ -126,8 +126,8 @@ def main():
                                               ("level step", None, 0, 2)):
             syncs, frames, decoded = case(binary, directory, name, 8, gap_after=gap_after, gap=gap, step_at=step_at)
             assert syncs == 8 and frames == 7 * FRAMES_PER_SUPERFRAME, f"{name}: {syncs} syncs, {frames} frames"
-            wrong = [(n + FRAMES_PER_SUPERFRAME, got, want) for n, (got, want) in enumerate(zip(decoded, sent))
-                     if got != want]
+            wrong = [(n + FRAMES_PER_SUPERFRAME, got, want)
+                     for n, (got, want) in enumerate(zip(decoded, sent, strict=True)) if got != want]
             assert not wrong, f"{name}: frames decoded other than sent (frame, decoded, sent): {wrong}"
     print("X2TDMA_DIRECT_MODE: OK")
 

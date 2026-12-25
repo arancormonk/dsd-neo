@@ -154,7 +154,7 @@ def run_case(host, fixtures, out_dir, name, skip, hangtime, decoder_set="typed")
     if not call:
         return ["no sync in the call"], {}
     last_sync = call[-1][0]
-    proven_times = [t for (t, p, _q), (_t0, p0, _q0) in zip(call[1:], call[:-1]) if p > p0]
+    proven_times = [t for (t, p, _q), (_t0, p0, _q0) in zip(call[1:], call[:-1], strict=True) if p > p0]
     info = {
         "call_s": call_s,
         "syncs": len(call),
@@ -242,7 +242,8 @@ def main():
             return run_case(args.host, fixtures, out_dir, name, skip, hangtime, decoder_set)
 
         with ThreadPoolExecutor(max_workers=4) as pool:
-            for (name, skip, hangtime, decoder_set), (failures, info) in zip(cases, pool.map(run, cases)):
+            results = pool.map(run, cases)
+            for (name, skip, hangtime, decoder_set), (failures, info) in zip(cases, results, strict=True):
                 label = f"{name} {decoder_set} -t {hangtime} skip-silent {'on' if skip else 'off'}"
                 status = "FAIL" if failures else "ok"
                 summary = {key: value for key, value in info.items() if key not in ("steps", "proven_at")}

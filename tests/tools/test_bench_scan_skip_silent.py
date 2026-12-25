@@ -412,7 +412,7 @@ class SavedRunReport(unittest.TestCase):
         self.assertEqual(record["scan"], "frontend")
         self.assertEqual(record["scan_variant"], "untyped")
         channels = [bench.Channel(i, "silent") for i in range(4)]
-        for c, mode in zip(channels, ("nfm", "dmr", "p25", "nxdn48")):
+        for c, mode in zip(channels, ("nfm", "dmr", "p25", "nxdn48"), strict=True):
             c.mode = mode  # what the saved typed.csv would give them
         record.update(visits_record("frontend", record["silent_modes"], channels))
         out = bench.silent_by_mode(record, channels, [])

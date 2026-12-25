@@ -83,7 +83,7 @@ def read_rows(path: Path) -> list[dict[str, str]]:
         for line in handle:
             parts = line.rstrip("\n").split("\t")
             if len(parts) >= 6:
-                rows.append(dict(zip(header, parts)))
+                rows.append(dict(zip(header, parts, strict=False)))
     return rows
 
 
