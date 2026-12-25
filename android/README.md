@@ -1738,7 +1738,7 @@ changes:
 tools/gen_android_icons.sh
 ```
 
-The hand-written pieces live alongside them: `mipmap-anydpi-v26/ic_launcher.xml`
+The hand-written pieces live alongside them: `mipmap-anydpi/ic_launcher.xml`
 (the adaptive icon, including the Android 13 `<monochrome>` layer),
 `values/colors.xml` (the one near-black backdrop the transparent logo is drawn
 on), `drawable/splash.xml` and `values{,-v31}/themes.xml`.

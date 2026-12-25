@@ -22,10 +22,6 @@ densities=(mdpi hdpi xhdpi xxhdpi xxxhdpi)
 # Adaptive-icon layers live on a 108dp canvas.
 adaptive_px=(108 162 216 324 432)
 
-# Legacy square launcher icons are 48dp. minSdk 29 means mipmap-anydpi-v26 always
-# wins and these never render, but aapt badging and store tooling expect a bitmap.
-legacy_px=(48 72 96 144 192)
-
 # Status-bar notification icons are 24dp.
 notification_px=(24 36 48 72 96)
 
@@ -35,14 +31,9 @@ splash_px=(160 240 320 480 640)
 # Fraction of the canvas width the ink is allowed to occupy. The adaptive-icon
 # safe zone is a 66dp circle inside the 108dp canvas; at 56% the outermost ink of
 # this logo (the waveform tails and the "1010" corner) sits just inside that
-# circle, so no launcher mask clips it. Legacy icons are full-bleed instead.
+# circle, so no launcher mask clips it.
 adaptive_fill=56
-legacy_fill=80
 notification_fill=92
-
-# Backdrop for the opaque layers. The logo is drawn for a dark background: near
-# black is what makes the cyan/magenta neon read at launcher size.
-background='#0E1116'
 
 # Threshold applied to the logo's alpha before it becomes a single-colour layer.
 # Themed icons and notification icons are tinted by the system, so only alpha
@@ -80,18 +71,13 @@ art=$tmp_dir/art.png
 mono=$tmp_dir/mono.png
 "$magick_bin" "$art" -alpha extract -threshold "$alpha_threshold" -transparent black "$mono"
 
-# emit_square <input> <canvas-px> <fill-percent> <background|none> <output>
+# emit_square <input> <canvas-px> <fill-percent> <output>
 emit_square() {
-  local input=$1 canvas=$2 fill=$3 bg=$4 out=$5
+  local input=$1 canvas=$2 fill=$3 out=$4
   local width=$((canvas * fill / 100))
   mkdir -p "${out%/*}"
-  if [[ "$bg" == "none" ]]; then
-    "$magick_bin" "$input" -resize "${width}x" -background none -gravity center \
-      -extent "${canvas}x${canvas}" -strip PNG32:"$out"
-  else
-    "$magick_bin" "$input" -resize "${width}x" -background "$bg" -gravity center \
-      -extent "${canvas}x${canvas}" -alpha remove -alpha off -strip "$out"
-  fi
+  "$magick_bin" "$input" -resize "${width}x" -background none -gravity center \
+    -extent "${canvas}x${canvas}" -strip PNG32:"$out"
 }
 
 # emit_wide <input> <width-px> <output>
@@ -112,13 +98,11 @@ for i in "${!densities[@]}"; do
   mipmap_dir=$res_dir/mipmap-$density
   drawable_dir=$res_dir/drawable-$density
 
-  emit_square "$art" "${adaptive_px[$i]}" "$adaptive_fill" none \
+  emit_square "$art" "${adaptive_px[$i]}" "$adaptive_fill" \
     "$mipmap_dir/ic_launcher_foreground.png"
-  emit_square "$mono" "${adaptive_px[$i]}" "$adaptive_fill" none \
+  emit_square "$mono" "${adaptive_px[$i]}" "$adaptive_fill" \
     "$mipmap_dir/ic_launcher_monochrome.png"
-  emit_square "$art" "${legacy_px[$i]}" "$legacy_fill" "$background" \
-    "$mipmap_dir/ic_launcher.png"
-  emit_square "$mono" "${notification_px[$i]}" "$notification_fill" none \
+  emit_square "$mono" "${notification_px[$i]}" "$notification_fill" \
     "$drawable_dir/ic_stat_dsdneo.png"
   emit_wide "$art" "${splash_px[$i]}" "$drawable_dir/splash_logo.png"
 

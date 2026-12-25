@@ -28,6 +28,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 
 /**
@@ -181,7 +182,7 @@ object UsbSourceManager {
                     val device = usbDeviceExtra(intent)
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     // Only the outstanding prompt's own answer counts: a reply to an older prompt, for another
-                    // device, or replayed (below API 33 this receiver is exported) changes nothing (#647 B9).
+                    // device, or delivered twice changes nothing (#647 B9).
                     val reply = synchronized(lock) {
                         requests.onReply(intent.getIntExtra(EXTRA_GENERATION, 0), device?.deviceName.orEmpty(), granted)
                     }
@@ -606,8 +607,7 @@ object UsbSourceManager {
 
         // Claim the slot before touching the framework. This path runs again for a
         // device we already hold — the re-prompt in requestAccess racing a late first
-        // dialog result, or, below API 33, a replayed ACTION_USB_PERMISSION, which is
-        // not a protected broadcast. Opening a second connection there leaks the first
+        // dialog result. Opening a second connection there leaks the first
         // descriptor for the life of the process and hands the engine a new fd while
         // libusb is still transferring on the old one; repeat it and the process runs
         // out of descriptors. hasPermission above cannot catch this: permission
@@ -1128,11 +1128,9 @@ object UsbSourceManager {
                 addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
             }
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-                } else {
-                    context.registerReceiver(receiver, filter)
-                }
+                // Not exported on every API level: below 33, where the platform has no such flag, ContextCompat asks
+                // each sender for a permission only this app holds. The system's own broadcasts pass either way.
+                ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             } catch (e: RuntimeException) {
                 // Marking it registered anyway would be permanent: every later
                 // requestAccess would skip registration, so no permission result and no
@@ -1204,10 +1202,10 @@ object UsbSourceManager {
         DsdNative.nativeHostDiagnostic("usb: $text")
     }
 
-    // Any app can start the exported activity with a USB_DEVICE_ATTACHED intent; to the receiver only the app's own
-    // permission reply can be forged (below API 33, where it is exported), since ATTACHED and DETACHED are protected
-    // broadcasts. An extra that cannot be unparcelled throws here, on API 33+ past IntentExtras' probe, since values
-    // unparcel one at a time there; that is no device, never a crash of the running decoder (#831 B9).
+    // Any app can start the exported activity with a USB_DEVICE_ATTACHED intent; the receiver is not exported, and
+    // ATTACHED and DETACHED are protected broadcasts. An extra that cannot be unparcelled throws here, on API 33+ past
+    // IntentExtras' probe, since values unparcel one at a time there; that is no device, never a crash of the running
+    // decoder (#831 B9).
     @Suppress("DEPRECATION")
     private fun usbDeviceExtra(intent: Intent): UsbDevice? = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

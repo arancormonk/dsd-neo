@@ -278,6 +278,9 @@ object LocationSupport {
     /** A request ending without a fix: [error], unless the device's location was switched off meanwhile. */
     private fun noFix(request: Request, error: String) = if (locationOff(request.manager)) LOCATION_OFF_ERROR else error
 
+    /** The platform's fused provider, public from API 31. */
+    private fun isFused(provider: String) = Build.VERSION.SDK_INT >= 31 && provider == LocationManager.FUSED_PROVIDER
+
     private fun gpsEnabled(manager: LocationManager): Boolean =
         try { manager.isProviderEnabled(LocationManager.GPS_PROVIDER) } catch (_: Exception) { false }
 
@@ -304,7 +307,7 @@ object LocationSupport {
                 && location!!.accuracy <= SITE_TARGET_ACCURACY_M) {
                 // A new measurement settles at once. It beats a fused answer that only claimed to be more accurate
                 // (see GPS_GRACE_MS), but not a more accurate network measurement still fresh.
-                val measured = request.answers.filterKeys { it != LocationManager.FUSED_PROVIDER }.values
+                val measured = request.answers.filterKeys { !isFused(it) }.values
                     .filter { usableFix(it, true) }.minWithOrNull(BETTER_FIX)
                 if (measured != null) {
                     gotFix(request, measured)

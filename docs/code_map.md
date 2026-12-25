@@ -29775,8 +29775,9 @@ stays as it is, with no cleanup fallback. The app prevents it and records what s
 - USB extra read (#831 B9). Any app can start the exported activity with a `USB_DEVICE_ATTACHED` intent whose
   `EXTRA_DEVICE` no class loader knows; on API 33+ the typed getter then throws `BadParcelableException`, which
   crashed the running decoder from `onCreate` or `onNewIntent`. The receiver is not reachable this way: ATTACHED and
-  DETACHED are protected broadcasts on every API level, and below API 33 only the app's own permission reply can be
-  sent to it (an unreadable device there names no request, so the reply is ignored).
+  DETACHED are protected broadcasts on every API level, and no other app can send it a permission reply, since it is
+  registered not exported (below API 33 through `ContextCompat`, which asks the sender for a permission only this app
+  holds).
   `UsbSourceManager.usbDeviceExtra()` now reads it inside a `RuntimeException` catch, and an unreadable extra is no
   device: an attach reports nothing, and a detach is one with no device extra, which (the existing rule) counts as the
   connected receiver's. Test: `ANDROID_USB_BROKER_JVM` cases `unreadable_device_extra_30`/`_33`/`_36`.

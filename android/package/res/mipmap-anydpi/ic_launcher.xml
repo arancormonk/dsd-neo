@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- minSdk is 29, so this always wins over the mipmap-*dpi bitmaps; those exist
-     only so aapt badging and store tooling still find a plain icon.
+<!-- The only launcher icon: minSdk is 29, and adaptive icons draw from API 26 on.
      <monochrome> feeds Android 13+ themed icons and is ignored below API 33. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/dsdneo_background" />

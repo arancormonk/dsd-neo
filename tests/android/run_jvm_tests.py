@@ -2285,6 +2285,7 @@ SUITES = {
                 tests=("UsbSourceManagerTest.kt",),
                 stubs=(
                     "UsbContext.kt",
+                    "UsbContextCompat.kt",
                     "UsbHardware.kt",
                     "UsbPendingIntent.kt",
                     "UsbOs.kt",
@@ -2409,6 +2410,7 @@ SUITES = {
                 sources=("FileListing.kt", "FileBrowser.kt", "SettingsScreens.kt"),
                 tests=("FileBrowserTest.kt",),
                 stubs=(
+                    "ApiLevelAnnotations.kt",
                     "AssetFileDescriptor.kt",
                     "ContentResolver.kt",
                     "ContentUris.kt",

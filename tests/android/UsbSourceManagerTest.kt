@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import java.io.File
 import java.net.URLClassLoader
 import java.util.concurrent.CountDownLatch
@@ -453,6 +454,17 @@ private fun anUnreadableDeviceExtraIsNoDevice(sdk: Int) {
     rig.context.broadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putUnreadableExtra(UsbManager.EXTRA_DEVICE))
     check(DsdNative.stopCauses == listOf("detached") && !rig.record().optBoolean("ready")) {
         "API $sdk: read as a detach with no device: ${DsdNative.stopCauses}"
+    }
+}
+
+// Below API 33 the platform registers a receiver exported unless it is told otherwise, and any app could then answer a
+// permission prompt. ContextCompat's flag closes that on every API level.
+private fun theReceiverIsNeverExported(sdk: Int) {
+    Build.VERSION.SDK_INT = sdk
+    val rig = Rig()
+    UsbSourceManager.requestAccess(rig.context)
+    check(rig.context.receiverFlags == listOf(ContextCompat.RECEIVER_NOT_EXPORTED)) {
+        "API $sdk: registered once, not exported: ${rig.context.receiverFlags}"
     }
 }
 
@@ -1515,6 +1527,8 @@ private val CASES = linkedMapOf<String, () -> Unit>(
     "unreadable_device_extra_30" to { anUnreadableDeviceExtraIsNoDevice(30) },
     "unreadable_device_extra_33" to { anUnreadableDeviceExtraIsNoDevice(33) },
     "unreadable_device_extra_36" to { anUnreadableDeviceExtraIsNoDevice(36) },
+    "receiver_not_exported_30" to { theReceiverIsNeverExported(30) },
+    "receiver_not_exported_33" to { theReceiverIsNeverExported(33) },
     "swap_second_session" to ::aSecondSessionGetsAFreshDescriptor,
     "swap_gone" to ::aDeviceGoneMidSwapFailsTheStart,
     "swap_permission" to ::aRevokedPermissionFailsTheStart,
