@@ -230,7 +230,7 @@ Rectangle {
             moved = false;
         }
         onPositionChanged: function (mouse) {
-            if (Math.abs(mouse.x - pressX) > Qt.styleHints.startDragDistance || Math.abs(mouse.y - pressY) > Qt.styleHints.startDragDistance)
+            if (Math.abs(mouse.x - pressX) > Application.styleHints.startDragDistance || Math.abs(mouse.y - pressY) > Application.styleHints.startDragDistance)
                 moved = true;
         }
         onCanceled: pressedOutside = false
@@ -242,7 +242,7 @@ Rectangle {
             sheet.requestDismiss();
             // A sheet dismissed with a field still focused leaves the soft
             // keyboard standing over the screen it went back to.
-            Qt.inputMethod.hide();
+            InputMethod.hide();
         }
     }
 

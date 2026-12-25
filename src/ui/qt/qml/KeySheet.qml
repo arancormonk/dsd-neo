@@ -168,7 +168,7 @@ ModalSheet {
             replaceProfile.visible = false;
             editor.reset();
             notice = "";
-            Qt.inputMethod.hide();
+            InputMethod.hide();
         }
     }
     /**

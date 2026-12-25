@@ -29,7 +29,7 @@ Rectangle {
     function shareLabelSize() {
         var size = 0;
         for (var i = 0; i < tabs.count; ++i) {
-            var item = tabs.itemAt(i);
+            var item = tabs.itemAt(i) as ListenTab;
             if (item && (size <= 0 || item.fitPixelSize < size))
                 size = item.fitPixelSize;
         }
@@ -38,7 +38,7 @@ Rectangle {
     function measureLabels() {
         var measured = 0;
         for (var i = 0; i < tabs.count; ++i) {
-            var item = tabs.itemAt(i);
+            var item = tabs.itemAt(i) as ListenTab;
             if (item)
                 measured = Math.max(measured, item.textHeight);
         }
@@ -50,7 +50,7 @@ Rectangle {
     }
     function focusedTab() {
         for (var i = 0; i < tabs.count; ++i) {
-            var item = tabs.itemAt(i);
+            var item = tabs.itemAt(i) as ListenTab;
             if (item && item.activeFocus)
                 return item;
         }
@@ -61,7 +61,7 @@ Rectangle {
     // a tab's `active` can still hold the old answer.
     function focusCurrent() {
         for (var i = 0; i < tabs.count; ++i) {
-            var item = tabs.itemAt(i);
+            var item = tabs.itemAt(i) as ListenTab;
             if (item && item.tabId === currentId) {
                 if (!item.canChoose())
                     return false;
@@ -105,7 +105,7 @@ Rectangle {
                 strip.measureLabels();
             }
 
-            Item {
+            component ListenTab: Item {
                 id: tab
                 // Issue #902: its reach for the keyboard (PressGate).
                 readonly property bool inReach: Navigation.allows(tab) && tab.visible
@@ -255,6 +255,7 @@ Rectangle {
                     onAllowedTap: tab.choose()
                 }
             }
+            ListenTab {}
         }
     }
 }

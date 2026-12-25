@@ -163,7 +163,7 @@ ComboBox {
     // release there chooses nothing. Only the option last pressed is kept.
     property Item pressedOption: null
     function letGoOfOption() {
-        var option = pressedOption;
+        var option = pressedOption as ItemDelegate;
         pressedOption = null;
         if (option && option.pressed)
             PressGate.cancelPress(option);

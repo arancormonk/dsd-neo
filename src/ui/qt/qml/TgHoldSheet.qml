@@ -75,7 +75,7 @@ ModalSheet {
             say(qsTr("No running session to send the hold to."));
             return;
         }
-        Qt.inputMethod.hide();
+        InputMethod.hide();
         visible = false;
     }
     function submit() {

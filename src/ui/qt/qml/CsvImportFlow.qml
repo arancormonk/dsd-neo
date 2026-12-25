@@ -430,14 +430,14 @@ Item {
                     OutlineButton {
                         required property var modelData
                         required property int index
-                        readonly property bool checked: flow.companions[slot.modelData] === modelData.path
+                        readonly property bool chosen: flow.companions[slot.modelData] === modelData.path
                         objectName: "csvLibraryChoice_" + slot.index + "_" + index
                         width: parent.width
                         accessibleName: Util.fill(modelData.accepted === 1 ? qsTr("Use imported %1 (%2, %3 row)") : qsTr("Use imported %1 (%2, %3 rows)"), [modelData.name, modelData.kind, modelData.accepted])
-                        text: (checked ? "● " : "○ ") + accessibleName
+                        text: (chosen ? "● " : "○ ") + accessibleName
                         Accessible.role: Accessible.RadioButton
                         Accessible.checkable: true
-                        Accessible.checked: checked
+                        Accessible.checked: chosen
                         // A change would not reach the copy running now.
                         enabled: !flow.copying
                         onClicked: flow.selectCompanion(slot.modelData, modelData.path, modelData.name)

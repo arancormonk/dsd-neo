@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
-import QtQuick.Controls
 
 Column {
     id: panel
@@ -18,7 +17,7 @@ Column {
     readonly property bool valid: serialValid && gainsValid
     readonly property bool serialValid: {
         for (var i = 0; i < textFields.count; ++i) {
-            var row = textFields.itemAt(i);
+            var row = textFields.itemAt(i) as SettingRow;
             if (row && row.key === "serial" && !row.fieldValid)
                 return false;
         }
@@ -26,7 +25,7 @@ Column {
     }
     readonly property bool gainsValid: {
         for (var i = 0; i < gainFields.count; ++i) {
-            var row = gainFields.itemAt(i);
+            var row = gainFields.itemAt(i) as GainRow;
             if (row && row.shown && !row.input.acceptableInput)
                 return false;
         }
@@ -127,7 +126,7 @@ Column {
     function pendingSettings() {
         var next = Object.assign({}, settings);
         for (var i = 0; i < textFields.count; ++i) {
-            var row = textFields.itemAt(i);
+            var row = textFields.itemAt(i) as SettingRow;
             if (!row)
                 continue;
             // Gate r5f, r5m: a serial stored as an exact whole number is
@@ -143,7 +142,7 @@ Column {
         if (settings && settings.gain_mode !== undefined && ["sensitivity", "linearity", "manual"].indexOf(gainMode) >= 0)
             next.gain_mode = gainMode;
         for (var j = 0; j < gainFields.count; ++j) {
-            var gain = gainFields.itemAt(j);
+            var gain = gainFields.itemAt(j) as GainRow;
             if (!gain || !gain.input.acceptableInput)
                 continue;
             var ascii = panel.asciiGain(gain.input);
@@ -183,7 +182,7 @@ Column {
             "value": "auto"
         }]
 
-        delegate: Column {
+        component SettingRow: Column {
             id: textRow
             required property var modelData
             readonly property string key: modelData.key
@@ -254,6 +253,7 @@ Column {
             }
 
         }
+        delegate: SettingRow {}
 
     }
 
@@ -310,7 +310,7 @@ Column {
             "value": 5
         }]
 
-        delegate: Column {
+        component GainRow: Column {
             required property var modelData
             readonly property string key: modelData.key
             property alias input: gainField
@@ -364,6 +364,7 @@ Column {
             }
 
         }
+        delegate: GainRow {}
 
     }
 

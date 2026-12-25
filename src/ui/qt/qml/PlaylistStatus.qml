@@ -44,7 +44,7 @@ QtObject {
     // The application is in the foreground and active. Followed from the
     // signal's own state: the host acts on the same signal first (a return
     // reads the platform before anything here is said).
-    property bool appActive: Qt.application.state === Qt.ApplicationActive
+    property bool appActive: Application.state === Qt.ApplicationActive
 
     readonly property bool shown: generation > 0
     readonly property bool live: generation > 0 && ended === null

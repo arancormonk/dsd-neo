@@ -567,7 +567,11 @@ Item {
     readonly property var addableRows: screen.shownRows.filter(function (row) {
         return !screen.siteUnavailable(row.index) && !screen.siteSelected(row.index);
     })
-    readonly property int eligibleSites: (screen.siteList, screen.addTarget, screen.countEligibleSites())
+    readonly property int eligibleSites: {
+        void screen.siteList;
+        void screen.addTarget;
+        return screen.countEligibleSites();
+    }
     // Counted directly where a handler needs it: a siteList handler runs before the binding above follows the list.
     function countEligibleSites() {
         var count = 0;
@@ -625,14 +629,14 @@ Item {
 
     function findByZip() {
         screen.clearNotice();
-        Qt.inputMethod.hide();
+        InputMethod.hide();
         if (screen.rrLive())
             radioReference.lookupZip(zipField.text);
     }
 
     function findBySid() {
         screen.clearNotice();
-        Qt.inputMethod.hide();
+        InputMethod.hide();
         var sid = parseInt(sidField.text, 10);
         if (!isNaN(sid) && sid > 0 && screen.rrLive())
             radioReference.loadSystem(sid);
@@ -1553,6 +1557,10 @@ Item {
                         wrapMode: Text.Wrap
                     }
 
+                    // What a row reads of its node: the height of the site's lines in it.
+                    component SiteNode: Item {
+                        property real linesHeight: 0
+                    }
                     Repeater {
                         model: screen.shownRows
 
@@ -1574,10 +1582,10 @@ Item {
                             // site Add sites does not offer. Only the one that applies exists, so
                             // a row that takes no pick carries no press or toggle action, which Qt
                             // offers for any item with the handler whatever its role.
-                            readonly property Item node: siteNode.item
+                            readonly property Item node: siteNode.item as Item
 
                             width: sitesColumn.width
-                            height: Math.max(Theme.minimumTouchSize, (siteNode.item ? siteNode.item.linesHeight : 0) + 24)
+                            height: Math.max(Theme.minimumTouchSize, (siteNode.item ? (siteNode.item as SiteNode).linesHeight : 0) + 24)
                             // The root gates itself too, as CallRow does: covered, nothing of it is in the tree.
                             Accessible.ignored: !navigationAllowed || !visible
                             // A focus given to the row is passed on to its node.
@@ -1662,13 +1670,13 @@ Item {
                             Component {
                                 id: selectableSiteNode
 
-                                Item {
+                                SiteNode {
                                     id: pickNode
                                     objectName: "radioReferenceSiteNode"
 
                                     // The row the node stands for (tests reach a row's state through it).
                                     readonly property Item row: siteRow
-                                    readonly property real linesHeight: pickLines.item ? pickLines.item.implicitHeight : 0
+                                    linesHeight: pickLines.item ? (pickLines.item as Item).implicitHeight : 0
                                     readonly property bool navigationAllowed: Navigation.allows(pickNode)
                                     // Issue #902: its reach for the keyboard (PressGate).
                                     readonly property bool inReach: navigationAllowed && visible
@@ -1732,13 +1740,13 @@ Item {
                             Component {
                                 id: unavailableSiteNode
 
-                                Item {
+                                SiteNode {
                                     id: readNode
                                     objectName: "radioReferenceSiteNode"
 
                                     // The row the node stands for (tests reach a row's state through it).
                                     readonly property Item row: siteRow
-                                    readonly property real linesHeight: readLines.item ? readLines.item.implicitHeight : 0
+                                    linesHeight: readLines.item ? (readLines.item as Item).implicitHeight : 0
                                     readonly property bool navigationAllowed: Navigation.allows(readNode)
                                     readonly property bool inReach: navigationAllowed && visible
 

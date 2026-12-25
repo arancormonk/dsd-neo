@@ -172,7 +172,7 @@ ModalSheet {
             say(qsTr("Couldn't send the change. Try again."));
             return;
         }
-        Qt.inputMethod.hide();
+        InputMethod.hide();
     }
     // The Channels sheet's call for a refusal of this editor's edit (a stale
     // one closes the editor instead).

@@ -412,7 +412,7 @@ ModalSheet {
     }
     function channelRowFor(lpcn) {
         for (var i = 0; i < channelRows.live; ++i) {
-            var row = channelRepeater.itemAt(i);
+            var row = channelRepeater.itemAt(i) as ChannelRow;
             if (row && row.channel === lpcn)
                 return row;
         }
@@ -504,8 +504,9 @@ ModalSheet {
         required property string key
         required property string line
         property var rows: null
-        property Item list: null
         signal activated(int lpcn)
+        // Its place or height changed: its list measures itself again.
+        signal relaid
         readonly property var parts: JSON.parse(line)
         readonly property int channel: Number(key)
         readonly property string words: parts[2]
@@ -522,14 +523,8 @@ ModalSheet {
         color: tap.pressed && acts ? Qt.alpha(Theme.cyan, 0.08) : Theme.panel
         border.width: 1
         border.color: Theme.controlBorder
-        onYChanged: {
-            if (list)
-                list.place();
-        }
-        onHeightChanged: {
-            if (list)
-                list.place();
-        }
+        onYChanged: relaid()
+        onHeightChanged: relaid()
         // A read-only row (a trunk scan, a save owed) still takes the
         // keyboard's focus, so the list can be read through by keyboard; it
         // only does not open the editor.
@@ -734,7 +729,7 @@ ModalSheet {
             ChannelRow {
                 objectName: "channelsMissingRow"
                 rows: missingRows
-                list: missingList
+                onRelaid: missingList.place()
                 onActivated: function (lpcn) {
                     sheet.openEditor(lpcn, false);
                 }
@@ -793,7 +788,7 @@ ModalSheet {
             ChannelRow {
                 objectName: "channelsChannelRow"
                 rows: channelRows
-                list: channelList
+                onRelaid: channelList.place()
                 onActivated: function (lpcn) {
                     sheet.openEditor(lpcn, true);
                 }

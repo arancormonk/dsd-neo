@@ -130,7 +130,7 @@ Rectangle {
                 if (!control.keepsFocusOnEnter)
                     focus = false;
                 if (control.hidesKeyboardOnEnter)
-                    Qt.inputMethod.hide();
+                    InputMethod.hide();
             }
         }
         onEditingFinished: control.editingFinished()

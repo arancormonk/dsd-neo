@@ -19,7 +19,9 @@ UiPanel {
     // The list the card shows: the app's `storeNotices`; a test may hand it
     // another object with the same `notices`, dismiss() and takeUnheard().
     property QtObject source: typeof storeNotices !== "undefined" ? storeNotices : null
-    readonly property var notices: source ? source.notices : []
+    // The same object with no type of its own: a test's list shares none with the app's.
+    readonly property var list: source
+    readonly property var notices: list ? list.notices : []
     readonly property string speech: notices.map(spoken).join(" ")
     property int announcements: 0
 
@@ -67,9 +69,9 @@ UiPanel {
     // Not while a sheet covers Home: nothing is taken or said under it, and
     // what arrived meanwhile is read out once Home is reachable again.
     function announceNew() {
-        if (!visible || !source || !navigationAllowed)
+        if (!visible || !list || !navigationAllowed)
             return;
-        var fresh = source.takeUnheard();
+        var fresh = list.takeUnheard();
         if (!fresh.length)
             return;
         announcements++;
@@ -82,7 +84,7 @@ UiPanel {
             return notice.file;
         });
         for (var file of files)
-            source.dismiss(file);
+            list.dismiss(file);
     }
     // Once every binding has the new list; a Timer, which dies with the card,
     // rather than Qt.callLater, whose call would outlive it.

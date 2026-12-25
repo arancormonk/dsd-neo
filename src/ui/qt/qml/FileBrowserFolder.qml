@@ -12,10 +12,10 @@ Item {
 
     // The FileBrowserScreen this view belongs to, and its state.
     required property Item browser
-    readonly property QtObject d: browser.internals
+    readonly property FileBrowserState d: (browser as FileBrowserScreen).internals
     readonly property Item stateLine: stateText
     // In the list's footer, which the list makes; null until it has.
-    readonly property Item pageProblemLine: entryList.footerItem ? entryList.footerItem.problemLine : null
+    readonly property Item pageProblemLine: entryList.footerItem ? (entryList.footerItem as PageFooter).problemLine : null
 
     // The first row of the folder, for the focus a new listing gives.
     function firstRow() {
@@ -320,7 +320,7 @@ Item {
             }
         }
 
-        footer: Column {
+        component PageFooter: Column {
             readonly property Item problemLine: pageProblem
             width: ListView.view ? ListView.view.width : 0
             topPadding: d.more || d.pageProblem.length ? Theme.gap : 0
@@ -347,5 +347,6 @@ Item {
                 text: d.pageProblem
             }
         }
+        footer: PageFooter {}
     }
 }

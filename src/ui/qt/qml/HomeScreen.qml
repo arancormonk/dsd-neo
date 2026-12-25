@@ -80,7 +80,7 @@ Item {
         if (row < 0 || !recentList.model)
             return null;
         recentList.positionViewAtIndex(row, ListView.Contain);
-        var item = recentList.itemAtIndex(row);
+        var item = recentList.itemAtIndex(row) as CallRow;
         return item ? item.node : null;
     }
     // The receiver a tap on the Explore card starts on. Main binds it to the
@@ -681,7 +681,7 @@ Item {
         if (!systemsFocusOwed || Navigation.topModal)
             return;
         systemsFocusOwed = false;
-        var row = systemsFocusRow;
+        var row = systemsFocusRow as SavedSystemEntry;
         systemsFocusRow = null;
         var window = screen.Window.window;
         if (!window || !visible || !focusLost(window.activeFocusItem))
@@ -1388,7 +1388,7 @@ Item {
                         screen.noteCardRemoved(item);
                     }
 
-                    Column {
+                    component SavedSystemEntry: Column {
                         id: entry
 
                         objectName: "savedSystemEntry"
@@ -1529,7 +1529,10 @@ Item {
                                 return part.length > 0;
                             }).join(" · ")
                             // heardTick forces the minute-by-minute refresh.
-                            readonly property string metaText: (entry.keyConfigured ? qsTr("key configured") + " · " : "") + (screen.heardTick, Util.heardText(entry.lastHeard, savedSystems.realtimeNowMs()))
+                            readonly property string metaText: {
+                                void screen.heardTick;
+                                return (entry.keyConfigured ? qsTr("key configured") + " · " : "") + Util.heardText(entry.lastHeard, savedSystems.realtimeNowMs());
+                            }
                             // D8: what compact does not draw (the place, unless the title is
                             // shared, the key and when last heard), which the title's
                             // description reads instead.
@@ -1808,6 +1811,7 @@ Item {
                             }
                         }
                     }
+                    SavedSystemEntry {}
                 }
             }
 

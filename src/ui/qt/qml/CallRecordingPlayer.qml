@@ -577,7 +577,7 @@ Column {
     // the signal's own state as PlaylistStatus follows it: a refusal is read
     // only then, so one polled while the app is inactive (a notification's
     // Resume refused, the sheet still visible) waits, as the bar's does.
-    property bool appActive: Qt.application.state === Qt.ApplicationActive
+    property bool appActive: Application.state === Qt.ApplicationActive
     Connections {
         target: Qt.application
         function onStateChanged(state) {

@@ -31,7 +31,7 @@ Item {
         logToStart.stop();
         settleListLayout();
         logList.positionViewAtIndex(row, ListView.Contain);
-        var item = logList.itemAtIndex(row);
+        var item = logList.itemAtIndex(row) as CallRow;
         return item ? item.node : null;
     }
     // The list's place and rows as the next frame shows them, for a row to be

@@ -27,7 +27,8 @@ Rectangle {
     // "12 min ago", "just now"; a time ahead of the decode clock (a replay of an older capture) by its time, with its
     // date when not today (MapText.clockText() on savedSystems.localDay).
     function heardAgo() {
-        var now = (card.ageTick, metrics.decodeNowMs);
+        void card.ageTick;
+        var now = metrics.decodeNowMs;
         var age = now / 1000 - card.lastHeard;
         return MapText.agoText(age < 0 ? -1 : Math.floor(age / 60) * 60, MapText.clockText(card.lastHeard, savedSystems.localDay));
     }

@@ -53,25 +53,26 @@ Item {
     onProblemTextChanged: announceProblem()
 
     function stateProblem() {
-        if (!restoreFlow && kind !== "unreadable")
+        var restore = restoreFlow as BackupFlow;
+        if (!restore && kind !== "unreadable")
             return "";
         switch (backupState) {
         case "session":
-            return restoreFlow.errorText("SessionActive", "inspect");
+            return restore.errorText("SessionActive", "inspect");
         case "busy":
-            return restoreFlow.errorText("Busy", "inspect");
+            return restore.errorText("Busy", "inspect");
         case "pending":
-            return restoreFlow.errorText("RestorePending", "inspect");
+            return restore.errorText("RestorePending", "inspect");
         case "pendingFixed":
             return Util.restorePartWayText();
         }
         switch (kind) {
         case "newerBackup":
-            return restoreFlow.errorText("NewerVersion", "inspect");
+            return restore.errorText("NewerVersion", "inspect");
         case "damagedBackup":
-            return restoreFlow.errorText("Damaged", "inspect");
+            return restore.errorText("Damaged", "inspect");
         case "tooLargeBackup":
-            return restoreFlow.errorText("TooLarge", "inspect");
+            return restore.errorText("TooLarge", "inspect");
         case "unreadable":
             return qsTr("Couldn't read that file. Open it again from the other app.");
         }

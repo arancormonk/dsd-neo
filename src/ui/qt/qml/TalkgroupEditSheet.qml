@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
-import QtQuick.Controls
 import "Util.js" as Util
 
 ModalSheet {
@@ -143,7 +142,7 @@ ModalSheet {
             // A submitted edit can advance generation; reopen from fresh model state.
             submitted = true;
             visible = false;
-            Qt.inputMethod.hide();
+            InputMethod.hide();
         }
     }
 
@@ -283,7 +282,7 @@ ModalSheet {
             if (ok) {
                 sheet.submitted = true;
                 sheet.visible = false;
-                Qt.inputMethod.hide();
+                InputMethod.hide();
             }
         }
     }
@@ -314,7 +313,7 @@ ModalSheet {
             }
             sheet.submitted = true;
             sheet.visible = false;
-            Qt.inputMethod.hide();
+            InputMethod.hide();
         }
     }
     ReadableText {

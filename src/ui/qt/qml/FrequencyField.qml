@@ -81,7 +81,7 @@ Column {
             onAccepted: {
                 root.accepted();
                 focus = false;
-                Qt.inputMethod.hide();
+                InputMethod.hide();
             }
         }
 

@@ -53,7 +53,7 @@ ModalSheet {
     function unpinRow(index, key, focused) {
         if (focused) {
             var neighbour = index + 1 < rows.shown ? rowRepeater.itemAt(index + 1) : index > 0 ? rowRepeater.itemAt(index - 1) : null;
-            (neighbour ? neighbour.unpin : doneButton).forceActiveFocus();
+            (neighbour ? (neighbour as PinRow).unpin : doneButton).forceActiveFocus();
         }
         listenPins.unpinKey(key);
     }
@@ -118,7 +118,7 @@ ModalSheet {
                                            sheet.unpinName(entry), entry.found]);
                 }
             }
-            Item {
+            component PinRow: Item {
                 id: pinRow
                 required property int index
                 required property string key
@@ -168,6 +168,7 @@ ModalSheet {
                     onClicked: sheet.unpinRow(pinRow.index, pinRow.key, activeFocus)
                 }
             }
+            PinRow {}
         }
     }
 

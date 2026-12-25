@@ -13,7 +13,7 @@ PlexFlickable {
 
     // The FileBrowserScreen this view belongs to, and its state.
     required property Item browser
-    readonly property QtObject d: browser.internals
+    readonly property FileBrowserState d: (browser as FileBrowserScreen).internals
     // How far the rows start below the view's top (see rootsColumn).
     readonly property real contentInset: rootsColumn.y
     readonly property Item problemLine: rootsProblemLine
@@ -21,7 +21,7 @@ PlexFlickable {
     // The first control of the locations, for the focus a new answer gives.
     function firstRow() {
         for (var i = 0; i < rootRepeater.count; ++i) {
-            var row = rootRepeater.itemAt(i);
+            var row = rootRepeater.itemAt(i) as LocationRow;
             if (row && row.focusTarget)
                 return row.focusTarget;
         }
@@ -33,7 +33,7 @@ PlexFlickable {
         Theme.revealFocus(rootsScroll, rootsColumn, focus);
     }
 
-    accessibleName: browser.request ? browser.request.title : ""
+    accessibleName: (browser as FileBrowserScreen).request ? (browser as FileBrowserScreen).request.title : ""
     visible: d.view === "roots"
     clip: true
     contentWidth: width
@@ -85,7 +85,7 @@ PlexFlickable {
                             return [root.state, browser.rootTitle(root), browser.rootSubtitle(root)].join("\n");
                         }
                     }
-                    Item {
+                    component LocationRow: Item {
                         id: rootItem
                         required property int index
                         required property string key
@@ -171,6 +171,7 @@ PlexFlickable {
                             color: Theme.divider
                         }
                     }
+                    LocationRow {}
                 }
 
                 // Device storage and drives, before access is given.

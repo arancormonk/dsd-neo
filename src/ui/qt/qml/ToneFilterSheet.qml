@@ -65,11 +65,11 @@ ModalSheet {
         if (visible && policyValue() !== openedPolicy)
             discard.ask(function () {
                 sheet.visible = false;
-                Qt.inputMethod.hide();
+                InputMethod.hide();
             });
         else {
             visible = false;
-            Qt.inputMethod.hide();
+            InputMethod.hide();
         }
     }
     dismissHandler: requestClose
@@ -81,7 +81,7 @@ ModalSheet {
         if (sheet.bridge.editScanRow(rowContext, sheet.bridge.scanRowFieldTone, action,
                                      {"toneMode": mode, "toneList": listField.text})) {
             visible = false;
-            Qt.inputMethod.hide();
+            InputMethod.hide();
         } else {
             localMessage = qsTr("Not sent: the decoder is not running.");
         }
@@ -95,7 +95,7 @@ ModalSheet {
         }
         if (bridge.setToneFilter(mode, listField.text)) {
             visible = false;
-            Qt.inputMethod.hide();
+            InputMethod.hide();
         } else {
             localMessage = qsTr("Not sent: the decoder is not running.");
         }

@@ -28287,7 +28287,7 @@ Qt Quick frontend (`src/ui/qt`):
   pick goes on; a `noPicker` answer to it reopens the browser without the action, and a pick from it is accepted. Test:
   `UI_QT_QML_DOCUMENT_PICKER`.
 - `qml/FileBrowserScreen.qml` (issue #830) serves the live `FileBrowser.request`; it owns every request and the browse
-  state (`internals`), which its views read: `FileBrowserLocations.qml` (the places, access and restart rows, Choose
+  state (`internals`, a `FileBrowserState.qml`), which its views read: `FileBrowserLocations.qml` (the places, access and restart rows, Choose
   with another app) and `FileBrowserFolder.qml` (a folder's rows, Show more, and its state, Try again and the inbox
   help), with `FileBrowserLine.qml` (a hint or problem line) and `FileBrowserCommand.qml` (text to type on a computer,
   one block per line, one Copy). It is one Main-level screen (`z` 30, above `BackupFlow`, over `safeArea`), opaque

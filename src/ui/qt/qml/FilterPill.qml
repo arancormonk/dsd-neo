@@ -87,33 +87,34 @@ Rectangle {
         // Built only for a wrapping pill.
         Loader {
             id: wrapped
-            readonly property real lineWidth: item ? item.lineWidth : 0
-            readonly property int lineCount: item ? item.lineCount : 0
+            readonly property real lineWidth: item ? (item as WrappedLabel).lineWidth : 0
+            readonly property int lineCount: item ? (item as WrappedLabel).lineCount : 0
             active: control.wrapLabel
             visible: active
             anchors.verticalCenter: parent.verticalCenter
-            sourceComponent: Component {
-                WholeWordLabel {
-                    objectName: "filterPillLabel"
-                    readonly property real lineWidth: Math.ceil(oneLine.advanceWidth) + 1
-                    width: Math.max(0, Math.min(lineWidth, control.width - 30 - control.caretSpace))
-                    horizontalAlignment: Text.AlignHCenter
-                    text: control.text
-                    textFormat: Text.PlainText
-                    basePixelSize: 13
-                    measureWeight: Font.DemiBold
-                    font.weight: Font.DemiBold
-                    color: label.color
+            component WrappedLabel: WholeWordLabel {
+                objectName: "filterPillLabel"
+                readonly property real lineWidth: Math.ceil(oneLine.advanceWidth) + 1
+                width: Math.max(0, Math.min(lineWidth, control.width - 30 - control.caretSpace))
+                horizontalAlignment: Text.AlignHCenter
+                text: control.text
+                textFormat: Text.PlainText
+                basePixelSize: 13
+                measureWeight: Font.DemiBold
+                font.weight: Font.DemiBold
+                color: label.color
 
-                    // At the whole size a Text draws the full text size at.
-                    TextMetrics {
-                        id: oneLine
-                        font.family: Theme.sans
-                        font.pixelSize: Math.round(Theme.fontSize(13))
-                        font.weight: Font.DemiBold
-                        text: control.text
-                    }
+                // At the whole size a Text draws the full text size at.
+                TextMetrics {
+                    id: oneLine
+                    font.family: Theme.sans
+                    font.pixelSize: Math.round(Theme.fontSize(13))
+                    font.weight: Font.DemiBold
+                    text: control.text
                 }
+            }
+            sourceComponent: Component {
+                WrappedLabel {}
             }
         }
 

@@ -88,7 +88,7 @@ Item {
                 readonly property double whenS: !list.pin ? 0 : pinRow.position.receivedTime > 0 ? pinRow.position.receivedTime : (list.pin.when || 0)
                 readonly property string when: whenS > 0 ? Qt.formatDateTime(new Date(whenS * 1000), "yyyy-MM-dd hh:mm") : ""
                 readonly property string whenFull: whenS > 0 ? Qt.formatDateTime(new Date(whenS * 1000), "yyyy-MM-dd hh:mm:ss") : ""
-                readonly property string states: MapText.stateWords(pinRow.position).join(" · ")
+                readonly property string stateText: MapText.stateWords(pinRow.position).join(" · ")
 
                 visible: list.pin !== null
                 width: parent.width
@@ -97,7 +97,7 @@ Item {
                 activeFocusOnTab: (navigationAllowed && visible) || activeFocus
                 Accessible.role: Accessible.Button
                 Accessible.name: navigationAllowed && visible ? qsTr("Saved position from History: %1").arg(name) : ""
-                Accessible.description: navigationAllowed && visible ? [whenFull.length > 0 ? qsTr("received %1").arg(whenFull) : "", pinRow.position.kindText || "", states].filter(function (part) {
+                Accessible.description: navigationAllowed && visible ? [whenFull.length > 0 ? qsTr("received %1").arg(whenFull) : "", pinRow.position.kindText || "", stateText].filter(function (part) {
                     return part.length > 0;
                 }).join(", ") : ""
                 readonly property bool navigationAllowed: Navigation.allows(pinRow)
@@ -169,7 +169,7 @@ Item {
                     Text {
                         width: parent.width
                         visible: text.length > 0
-                        text: pinRow.states
+                        text: pinRow.stateText
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         font.family: Theme.sans
@@ -345,7 +345,7 @@ Item {
             // shown fix's, the track's source, then the ring's beside it.
             // A LIP report up to 5 or 30 minutes old when sent says so: the
             // row's age is only when it arrived.
-            readonly property var states: gap ? [] : MapText.fixWords(shownFix).concat(shownFix.ageAtSendMaxSeconds >= 300 ? [MapText.sentAgeText(shownFix.ageAtSendMaxSeconds)] : [])
+            readonly property var stateWords: gap ? [] : MapText.fixWords(shownFix).concat(shownFix.ageAtSendMaxSeconds >= 300 ? [MapText.sentAgeText(shownFix.ageAtSendMaxSeconds)] : [])
                 .concat(model.anonymous ? [qsTr("Radio not confirmed")] : [])
                 .concat(currentDrawn && ringDrawn ? [MapText.ringWords(model.unknownFix)] : [])
             readonly property string gapClock: !gap ? "" : MapText.clockText(model.receivedTime, savedSystems.localDay) || model.timeText || ""
@@ -407,7 +407,7 @@ Item {
                 readonly property bool reachable: row.navigationAllowed && row.visible
                 Accessible.role: !reachable ? Accessible.Pane : (row.gap ? Accessible.StaticText : Accessible.Button)
                 Accessible.name: reachable ? pacer.spoken : ""
-                Accessible.description: reachable ? (row.gap ? row.gapDetail : [row.model.emergency ? qsTr("Emergency") : "", row.what].concat(row.states).concat([row.selected ? qsTr("selected") : "", row.followed ? qsTr("followed on the map") : ""]).filter(function (part) {
+                Accessible.description: reachable ? (row.gap ? row.gapDetail : [row.model.emergency ? qsTr("Emergency") : "", row.what].concat(row.stateWords).concat([row.selected ? qsTr("selected") : "", row.followed ? qsTr("followed on the map") : ""]).filter(function (part) {
                     return part.length > 0;
                 }).join(", ")) : ""
                 Accessible.focusable: reachable
@@ -507,7 +507,7 @@ Item {
                         objectName: "mapRowStates"
                         width: parent.width
                         visible: text.length > 0
-                        text: row.states.join(" · ")
+                        text: row.stateWords.join(" · ")
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         font.family: Theme.sans

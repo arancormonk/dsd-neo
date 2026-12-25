@@ -147,6 +147,7 @@ qt_add_resources(
         qml/FileBrowserLocations.qml
         qml/FileBrowserFolder.qml
         qml/FileBrowserLine.qml
+        qml/FileBrowserState.qml
         qml/FileBrowserCommand.qml
         qml/HistoryDetailSheet.qml
         qml/CallRecordingPlayer.qml
