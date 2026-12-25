@@ -55,6 +55,7 @@
 #include <QObject>
 #include <QString>
 #include <QtGlobal>
+#include <QtQmlIntegration/qqmlintegration.h>
 #include <dsd-neo/runtime/tile_fetch.h>
 #include <functional>
 #include <memory>
@@ -68,6 +69,7 @@ namespace dsd_qt {
 
 class MapTileWorker : public QObject {
     Q_OBJECT
+    QML_NAMED_ELEMENT(MapTileSource)
     Q_PROPERTY(bool enabled READ enabled WRITE setEnabled NOTIFY enabledChanged)
     Q_PROPERTY(QString urlTemplate READ urlTemplate WRITE setUrlTemplate NOTIFY urlTemplateChanged)
     Q_PROPERTY(State state READ state NOTIFY stateChanged)

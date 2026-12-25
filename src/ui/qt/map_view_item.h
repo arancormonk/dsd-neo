@@ -58,6 +58,7 @@
 #include <QVariantList>
 #include <Qt>
 #include <QtGlobal>
+#include <QtQmlIntegration/qqmlintegration.h>
 #include <cstdint>
 #include <vector>
 
@@ -80,6 +81,7 @@ struct StrokeVertex;
 
 class MapViewItem : public QQuickItem {
     Q_OBJECT
+    QML_NAMED_ELEMENT(MapView)
     /** The tracks (the `positions` context property). */
     Q_PROPERTY(dsd_qt::PositionModel* model READ model WRITE setModel NOTIFY modelChanged)
     /** Where tiles come from; null or off: the plain grid. */

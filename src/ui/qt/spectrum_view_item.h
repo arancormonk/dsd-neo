@@ -43,6 +43,7 @@
 #include <QQuickItem>
 #include <QQuickPaintedItem>
 #include <QtGlobal>
+#include <QtQmlIntegration/qqmlintegration.h>
 #include <qrgb.h>
 #include <vector>
 
@@ -62,6 +63,7 @@ namespace dsd_qt {
  */
 class SpectrumTraceItem : public QQuickItem {
     Q_OBJECT
+    QML_NAMED_ELEMENT(SpectrumTrace)
     Q_PROPERTY(dsd_qt::SpectrumModel* model READ model WRITE setModel NOTIFY modelChanged)
     Q_PROPERTY(QColor lineColor READ lineColor WRITE setLineColor NOTIFY colorsChanged)
     Q_PROPERTY(QColor areaColor READ areaColor WRITE setAreaColor NOTIFY colorsChanged)
@@ -165,6 +167,7 @@ class SpectrumTraceItem : public QQuickItem {
 /** @brief Scrolling history of the spectrum, newest row at the top. */
 class WaterfallItem : public QQuickPaintedItem {
     Q_OBJECT
+    QML_NAMED_ELEMENT(Waterfall)
     Q_PROPERTY(dsd_qt::SpectrumModel* model READ model WRITE setModel NOTIFY modelChanged)
     Q_PROPERTY(QColor coldColor READ coldColor WRITE setColdColor NOTIFY colorsChanged)
     Q_PROPERTY(QColor midColor READ midColor WRITE setMidColor NOTIFY colorsChanged)

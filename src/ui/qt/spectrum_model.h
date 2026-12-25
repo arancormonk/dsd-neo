@@ -34,6 +34,8 @@ namespace dsd_qt {
 
 class SpectrumModel : public QObject {
     Q_OBJECT
+    // For tools/qmllint.sh: a type QML only holds (QML_ANONYMOUS's own class info).
+    Q_CLASSINFO("QML.Element", "anonymous")
 
     /* Two groups, for the same reason MetricsModel splits its signals: a new
      * frame arrives ~15x a second and must repaint the trace, but it must not
