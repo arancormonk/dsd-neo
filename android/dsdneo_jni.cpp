@@ -623,11 +623,8 @@ read_utf16_arg(JNIEnv* env, jstring item, dsd_android::Utf16Arg* out) {
     }
     static_assert(sizeof(jchar) == sizeof(uint16_t), "jchar is a UTF-16 code unit");
     *out = dsd_android::Utf16Arg{units, static_cast<size_t>(length), true};
-    if (length > 0) {
-        env->GetStringRegion(item, 0, length, reinterpret_cast<jchar*>(units));
-        return !clear_pending_exception(env);
-    }
-    return true;
+    env->GetStringRegion(item, 0, length, reinterpret_cast<jchar*>(units));
+    return !clear_pending_exception(env);
 }
 
 /** @brief Reads the @p count elements of @p args into @p items; false at the first that is null or unreadable. */

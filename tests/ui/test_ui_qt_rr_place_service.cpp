@@ -11,6 +11,7 @@
  * House style, as test_ui_qt_radio_reference_model.cpp: no Qt6::Test; signals are counted with plain lambdas and the
  * queued marshalling from the clients' worker threads is pumped against a deadline. */
 
+#include <QAbstractListModel>
 #include <QByteArray>
 #include <QChar>
 #include <QCoreApplication>

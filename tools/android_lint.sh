@@ -37,7 +37,8 @@ if [[ "${1:-}" == "--build" ]]; then
     exit 2
   fi
   tools/analysis_db.sh ndk
-  cmake --build "$BUILD_DIR"
+  # The preset names the APK target, which generates the Gradle project; the default one does not.
+  cmake --build --preset android-app
 fi
 case "${1:-}" in
   -h | --help)

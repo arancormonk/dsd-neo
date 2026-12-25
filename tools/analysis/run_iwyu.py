@@ -89,6 +89,9 @@ suggest_add_remove = re.compile(r"should (add|remove) these lines:", re.IGNORECA
 compile_error = re.compile(r"^(?:\S.*?:\d+(?::\d+)?: )?(?:fatal )?error: ", re.MULTILINE)
 
 
+android_headers = sorted((root / "android").glob("*.h"))
+
+
 def run_iwyu(rel, entry):
     tokens = compile_db.tokens_for_entry(entry, compile_db.GCC_ONLY_ARGS)
     if not tokens:
@@ -125,10 +128,12 @@ def run_iwyu(rel, entry):
                 f"--check_also={root / 'src/*/*.h'}",
                 "-Xiwyu",
                 f"--check_also={root / 'src/*/*/*.h'}",
-                "-Xiwyu",
-                f"--check_also={root / 'android/*.h'}",
             ]
         )
+
+        # One by one: a * in these patterns matches a / too, which would take in android/third_party.
+        for header in android_headers:
+            cmd.extend(["-Xiwyu", f"--check_also={header}"])
 
     try:
         proc = subprocess.run(
