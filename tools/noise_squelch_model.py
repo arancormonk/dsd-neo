@@ -534,12 +534,16 @@ def run_plan(job: dict) -> dict:
     long_ref = {name: (long_sum[name] / long_n).tolist() for name in plan.filters}
 
     def worst_db(a_refs, names) -> float:
-        return max(abs(10.0 * math.log10(a / b)) for name in names for a, b in zip(a_refs[name], long_ref[name]))
+        return max(
+            abs(10.0 * math.log10(a / b)) for name in names for a, b in zip(a_refs[name], long_ref[name], strict=True)
+        )
 
     out["pref_error_db"] = {
         "c_2s": worst_db(refs, [chosen_group]),
         "tool_2s": worst_db({**refs, chosen_group: tool_refs}, plan.filters),
-        "decoder_vs_tool": max(abs(10.0 * math.log10(a / b)) for a, b in zip(refs[chosen_group], tool_refs)),
+        "decoder_vs_tool": max(
+            abs(10.0 * math.log10(a / b)) for a, b in zip(refs[chosen_group], tool_refs, strict=True)
+        ),
         "2s_no_hb": worst_db(refs_nohb, plan.filters),
     }
     tilt_q = {}

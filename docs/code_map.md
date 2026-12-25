@@ -23701,7 +23701,7 @@ Qt Quick frontend (`src/ui/qt`):
       (`size` must be a number from 0, `mtimeSec` a number and `mtimeNanos` one from 0 to 999,999,999, R75, on both
       sides) (each of these, `call` and the part numbering a whole number, read in 64 bits before it is narrowed,
       decimal text strictly: R80) as any invalid one, returning 0 with what plays left playing;
-      `RecordingPlayback.play()` refuses a negative size again (`RecordingPlayer.identified()`), and every request is
+      `RecordingPlayback.play()` refuses a negative size again (`RecordingPlayer.validRequest()`), and every request is
       checked before it replaces what plays, on both sides (R63): the host refuses a part numbered outside its count
       (`partOrdinal` and `partCount` default to 1 when absent or holding no value, the check and the sent request
       reading every key alike, M4, so a SINGLE named by path alone is part 1 of 1, as `RecordingPlayer.Item(path)` is,
@@ -28316,7 +28316,7 @@ Qt Quick frontend (`src/ui/qt`):
   pick goes on; a `noPicker` answer to it reopens the browser without the action, and a pick from it is accepted. Test:
   `UI_QT_QML_DOCUMENT_PICKER`.
 - `qml/FileBrowserScreen.qml` (issue #830) serves the live `FileBrowser.request`; it owns every request and the browse
-  state (`internals`), which its views read: `FileBrowserLocations.qml` (the places, access and restart rows, Choose
+  state (`internals`, a `FileBrowserState.qml`), which its views read: `FileBrowserLocations.qml` (the places, access and restart rows, Choose
   with another app) and `FileBrowserFolder.qml` (a folder's rows, Show more, and its state, Try again and the inbox
   help), with `FileBrowserLine.qml` (a hint or problem line) and `FileBrowserCommand.qml` (text to type on a computer,
   one block per line, one Copy). It is one Main-level screen (`z` 30, above `BackupFlow`, over `safeArea`), opaque
@@ -28443,7 +28443,14 @@ Qt Quick frontend (`src/ui/qt`):
   wide as its word (`max(96, implicitWidth)`), so large text never splits it, and the Replay file field takes the rest
   of the row. Tests: `tst_wizard_browse.qml` and `tst_wizard_replay_import.qml` in `UI_QT_QML_CALL_LISTS`.
 - Backend code must never include Qt headers; `cmake/arch_rules.cmake` enforces both directions
-  (`tools/check_arch_rules.sh`, run by the pre-push hook and the CI guardrails job).
+  (`tools/check_arch_rules.sh`, run by the pre-push hook and the CI guardrails job). The same rules cover the two
+  programs that host the engine, `apps/` and `android/` (vendored code aside). Of the backend they may include the
+  engine's host API (`engine/engine.h`) and the receiver's device calls (`io/rtl_device.h`, `io/rtl_device_select.h`),
+  and nothing else from `engine/`, `io/`, `dsp/`, `protocol/` or `fec/`; `rtl_stream_*` is refused in every frontend. In
+  `android/`, JNI and NDK headers stay in the three sources no host test compiles (`dsdneo_jni.cpp`,
+  `decoder_host_android.cpp`, `main.cpp`), Qt stays out of `run_status`, `session_objects`, `session_state_map`,
+  `start_argv`, `start_status` and `teardown_receiver`, and the terminal UI's headers are refused. Test:
+  `TOOLS_ARCH_RULES`.
 
 Build files: `src/ui/CMakeLists.txt`, `src/ui/terminal/CMakeLists.txt`, `src/ui/qt/CMakeLists.txt`
 
@@ -29597,7 +29604,7 @@ request code (1305) is never used.
     `READ_EXTERNAL_STORAGE` up to API 29 with `requestLegacyExternalStorage`, in every build. The overlay
     `android/package/sideload/AndroidManifest.xml` adds `MANAGE_EXTERNAL_STORAGE` and raises READ to API 32
     (`tools:replace`); `build.gradle` merges it into the debug and release build types unless the invocation builds a
-    bundle (`bundleBuild`, the same switch as the native library packaging), so the Play bundle never declares All
+    bundle or passes `-PplayPackage` (`bundleBuild`, the same switch as the native library packaging), so the Play bundle never declares All
     files access and the APK of an `aab` build lacks it too. android-ci checks both artifacts.
   - Tests: `ANDROID_FILE_BROWSER_JVM` (`docs/testing.md`), with the `file_browser_wiring` source check of the
     activity's forwarding and `storage_permissions_policy` of the manifests and the overlay switch;
@@ -29797,8 +29804,9 @@ stays as it is, with no cleanup fallback. The app prevents it and records what s
 - USB extra read (#831 B9). Any app can start the exported activity with a `USB_DEVICE_ATTACHED` intent whose
   `EXTRA_DEVICE` no class loader knows; on API 33+ the typed getter then throws `BadParcelableException`, which
   crashed the running decoder from `onCreate` or `onNewIntent`. The receiver is not reachable this way: ATTACHED and
-  DETACHED are protected broadcasts on every API level, and below API 33 only the app's own permission reply can be
-  sent to it (an unreadable device there names no request, so the reply is ignored).
+  DETACHED are protected broadcasts on every API level, and no other app can send it a permission reply, since it is
+  registered not exported (below API 33 through `ContextCompat`, which asks the sender for a permission only this app
+  holds).
   `UsbSourceManager.usbDeviceExtra()` now reads it inside a `RuntimeException` catch, and an unreadable extra is no
   device: an attach reports nothing, and a detach is one with no device extra, which (the existing rule) counts as the
   connected receiver's. Test: `ANDROID_USB_BROKER_JVM` cases `unreadable_device_extra_30`/`_33`/`_36`.
@@ -30245,6 +30253,18 @@ keeps a `QV4_GC_TIMELIMIT` that Qt parses as an integer.
 Preserve each file's existing QML formatting and use focused manual edits. Do not
 run whole-file `qmlformat` during a functional change; no automatic QML formatting
 settings are prescribed. MonitorScreen's existing expanded style is retained.
+
+`tools/qmllint.sh` keeps the QML free of qmllint findings, all but `unqualified` (context properties are read by name).
+What it needs of the code:
+- An item reached through an untyped getter (`Repeater.itemAt()`, `ListView.itemAtIndex()`, `Loader.item`) is cast to
+  its type before a member of its own is read: `(rows.itemAt(i) as PinRow).unpin`. A delegate read this way is a named
+  inline component, declared where it is used.
+- A dependency a binding reads only to follow it is its own statement, `void sheet.revision;`, not a comma expression.
+- A C++ type registered in `register_qml_types()` (`qt_ui.cpp`, module `DsdNeo`) names itself in its class with
+  `QML_NAMED_ELEMENT`, under the same name; a type QML only holds as a property has the class info `"QML.Element",
+  "anonymous"`. The script describes the module from those headers on each run and fails when the two sets of names
+  differ. moc then wants the types in that class's methods whole (`Q_MOC_INCLUDE`).
+
 Text sizes use `Theme.fontSize(pixels)`, with the platform scale bounded to 1–1.6.
 Text that can show a typed, imported (CSV, RadioReference, backup) or received string, or an error quoting one, is
 `Text.PlainText`, because Qt's default AutoText draws a first line holding a tag (`<b>`) or `&lt;` as markup (issue

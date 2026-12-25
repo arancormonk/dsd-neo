@@ -1619,7 +1619,7 @@ Window {
         // gives it to Session options.
         mapReturn = {focus: mainRoot.activeFocusItem};
         if (mapLoader.item)
-            mapLoader.item.clearPin();
+            (mapLoader.item as MapScreen).clearPin();
         mapOpen = true;
     }
     function openMapFor(record, sheet) {
@@ -1627,7 +1627,7 @@ Window {
         mapReturn = {uid: record.uid, sheet: sheet, focus: sheet.mapOpener};
         mapOpen = true;
         if (mapLoader.item)
-            mapLoader.item.showPin(record);
+            (mapLoader.item as MapScreen).showPin(record);
     }
     // @p returning: Back from a "Show on map" opens its row's sheet again
     // when the row is still logged and its screen shows, else the focus goes
@@ -1639,7 +1639,7 @@ Window {
             return;
         mapOpen = false;
         if (mapLoader.item)
-            mapLoader.item.clearPin();
+            (mapLoader.item as MapScreen).clearPin();
         if (returning && back)
             Qt.callLater(mainRoot.returnFromMap, back);
     }
@@ -2222,7 +2222,7 @@ Window {
         if (monitorMode) {
             // The frequency field usually still holds focus; the keyboard would
             // cover the session that just appeared.
-            Qt.inputMethod.hide();
+            InputMethod.hide();
             // The recent-calls pane and the heard talkgroups show the running
             // session's calls. A start has set this already. A UI reattaching to
             // a session it did not start (the service survived an Activity
@@ -2937,7 +2937,7 @@ Window {
             return;
         }
         mainRoot.radioReferenceOpen = false;
-        Qt.inputMethod.hide();
+        InputMethod.hide();
         mainRoot.openSiteChooser(savedSystems.rowForUid(target.leadUid));
         // After openFor(), which clears the chooser's notice.
         siteChooser.notice = added.count === 1 ? qsTr("Added 1 site.") : qsTr("Added %1 sites.").arg(added.count);
@@ -3501,7 +3501,7 @@ Window {
 
         onClosed: {
             mainRoot.talkgroupsOpen = false;
-            Qt.inputMethod.hide();
+            InputMethod.hide();
         }
     }
 
@@ -3605,7 +3605,7 @@ Window {
             mainRoot.wizardOpen = false;
             // Over a session the monitor comes back underneath; without this it
             // returns behind the keyboard the name field was still holding.
-            Qt.inputMethod.hide();
+            InputMethod.hide();
         }
         onOpenRadioReference: mainRoot.openRadioReference(true)
         onSaved: function (row) {
@@ -3675,7 +3675,7 @@ Window {
             homeScreen.showSection("systems");
             mainRoot.wizardOpen = false;
             mainRoot.currentTab = 0;
-            Qt.inputMethod.hide();
+            InputMethod.hide();
         }
     }
 
@@ -4030,7 +4030,7 @@ Window {
 
         onClosed: {
             mainRoot.radioReferenceOpen = false;
-            Qt.inputMethod.hide();
+            InputMethod.hide();
         }
         // The wizard is the single writer of a saved system, so the generated
         // files and the tune answers go to it rather than to savedSystems.add().
@@ -4039,7 +4039,7 @@ Window {
             // Session tools appear later in this file than the wizard, so they
             // can cover it. Retire their navigation layer before the handoff.
             mainRoot.sessionDestination = "";
-            Qt.inputMethod.hide();
+            InputMethod.hide();
             if (!mainRoot.radioReferenceFromWizard) {
                 // Opened from Home, Settings or the library: the source, gain and name
                 // are still unanswered, so the wizard asks for them.

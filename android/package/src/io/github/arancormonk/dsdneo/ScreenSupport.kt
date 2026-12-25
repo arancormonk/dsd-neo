@@ -24,6 +24,7 @@ import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import androidx.core.content.ContextCompat
+import java.lang.ref.WeakReference
 import kotlin.math.abs
 
 /**
@@ -140,7 +141,10 @@ object ScreenSupport {
     }, HostDiagnostics::submit)
 
     /** The pre-draw and draw listeners on one activity's window, which tell the trace a traversal or a draw came. */
-    private class DrawWatch(val activity: Activity) {
+    private class DrawWatch(activity: Activity) {
+        // Weak: the watch only needs the window while the activity has one.
+        private val activity = WeakReference(activity)
+
         private val preDraw = ViewTreeObserver.OnPreDrawListener {
             trace.preDraw()
             true // Never cancels the draw.
@@ -149,14 +153,16 @@ object ScreenSupport {
             trace.draw(MainLooperWatchdog.activities.snapshot.window)
         }
 
+        private fun observer() = activity.get()?.window?.decorView?.viewTreeObserver
+
         fun install() {
-            val observer = activity.window.decorView.viewTreeObserver
+            val observer = observer() ?: return
             observer.addOnPreDrawListener(preDraw)
             observer.addOnDrawListener(draw)
         }
 
         fun remove() {
-            val observer = activity.window.decorView.viewTreeObserver
+            val observer = observer() ?: return
             if (observer.isAlive) {
                 observer.removeOnPreDrawListener(preDraw)
                 observer.removeOnDrawListener(draw)

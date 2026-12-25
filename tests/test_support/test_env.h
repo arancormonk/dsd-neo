@@ -3,7 +3,8 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-#pragma once
+#ifndef DSD_NEO_TESTS_TEST_SUPPORT_TEST_ENV_H_
+#define DSD_NEO_TESTS_TEST_SUPPORT_TEST_ENV_H_
 
 /*
  * Process-environment writers for tests only (#782).
@@ -143,3 +144,5 @@ dsd_test_isolate_env(const char* home) {
 #ifdef __cplusplus
 }
 #endif
+
+#endif /* DSD_NEO_TESTS_TEST_SUPPORT_TEST_ENV_H_ */

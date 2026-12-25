@@ -270,6 +270,15 @@ if ! grep -qE "IWYU summary: analyzed=6 suggested=1 compile_errors=4 fatal=5" "$
   cat "$WORK/all.out" >&2
 fi
 
+# A requested file the database does not hold fails --strict instead of being
+# skipped with a pass.
+: > "$REPO/absent.c"
+run_case absent --strict -- clean.c absent.c
+if [[ $rc -eq 0 ]] || ! grep -q "iwyu: ERROR: 1 requested file(s) .*absent\.c" "$WORK/absent.out"; then
+  fail "--strict passed over a file the database does not hold"
+  cat "$WORK/absent.out" >&2
+fi
+
 if [[ $failures -ne 0 ]]; then
   echo "TOOLS_IWYU: $failures failure(s)" >&2
   exit 1

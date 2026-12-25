@@ -9,7 +9,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
-#include <QThreadPool>
+#include <QThreadPool> // IWYU pragma: keep -- the constructor makes, and on a throw destroys, the transfer worker.
 #include <QVariant>
 #include <QVariantMap>
 #include <QtGlobal>
@@ -178,6 +178,101 @@ DecoderHostAndroid::recordOfOtherAttempt(const QJsonObject& status) const {
 }
 
 void
+DecoderHostAndroid::foldRunResult(const QJsonObject& status, uint64_t session, RunReason reason) {
+    const int input_failure = status.value(QStringLiteral("inputFailure")).toInt();
+    const int input_error = status.value(QStringLiteral("inputError")).toInt();
+    // A record that could not be read says nothing about the last session's receiver.
+    if (!status.isEmpty()) {
+        m_health_session = session;
+        m_end_cause = status.value(QStringLiteral("endCause")).toInt();
+        m_receiver_source = status.value(QStringLiteral("receiverSource")).toInt();
+        // An ending a previous host (an Activity since recreated) acknowledged stays acknowledged here.
+        m_health_cleared_session =
+            qMax(m_health_cleared_session,
+                 static_cast<uint64_t>(status.value(QStringLiteral("endingAcknowledged")).toInteger()));
+    }
+    const bool health_changed = updateReceiverHealth();
+    if (m_input_failure != input_failure || m_input_error != input_error || m_terminal_reason != reason
+        || health_changed) {
+        m_input_failure = input_failure;
+        m_input_error = input_error;
+        m_terminal_reason = reason;
+        Q_EMIT runResultChanged();
+    }
+}
+
+void
+DecoderHostAndroid::adoptFirstRecord(const QByteArray& service_state, uint64_t session) {
+    m_initialized_session = session;
+    if (service_state == "IDLE") {
+        m_adopted_idle_session = session;
+    }
+}
+
+void
+DecoderHostAndroid::foldAttemptOutcome(const QJsonObject& status) {
+    const auto record_attempt = static_cast<uint64_t>(status.value(QStringLiteral("attemptId")).toInteger());
+    if (m_attempt == 0 || record_attempt != m_attempt) {
+        return;
+    }
+    // The service's own failure of the attempt on screen, before its configure (#782). Older records never set one.
+    const AttemptFailureKind service_kind =
+        attempt_failure_from_wire(status.value(QStringLiteral("failureKind")).toString().toUtf8().constData());
+    if (!m_attempt_failed && service_kind != kAttemptNone) {
+        setAttemptFailure(service_kind, status.value(QStringLiteral("lastError")).toString());
+    }
+    // #786: a user stop superseded the attempt on screen, which ends unrun and is no failure. Set before the phase is
+    // published, so the Idle it goes back to already reads as superseded. A failure's handler can dismiss the attempt.
+    if (m_attempt == record_attempt && status.value(QStringLiteral("superseded")).toBool()) {
+        setStartSuperseded(true);
+    }
+}
+
+SessionPhase
+DecoderHostAndroid::foldPhase(const QJsonObject& status, const QByteArray& service_state, bool running,
+                              uint64_t session, RunReason reason, uint64_t now_ms) {
+    SessionPhase phase = status.isEmpty() ? m_phase.update(service_state.constData(), running, now_ms)
+                                          : m_phase.update(service_state.constData(), running, session, reason, now_ms);
+    if (noteStartExpiry(service_state, now_ms)) {
+        phase = m_phase.phase();
+    }
+    foldAttemptOutcome(status);
+    // #647: the receiver ended this session; it is winding down, whatever the service still says.
+    const int end_cause = status.value(QStringLiteral("endCause")).toInt();
+    if (!status.isEmpty() && (end_cause == kEndDetached || end_cause == kEndReceiverFailed)
+        && status.value(QStringLiteral("receiverSource")).toInt() != kReceiverNone
+        && m_phase.note_receiver_end(session)) {
+        phase = m_phase.phase();
+    }
+    return phase;
+}
+
+void
+DecoderHostAndroid::foldDeviceError(const QJsonObject& status, uint64_t session, bool adopted_idle) {
+    m_device_error_session = session;
+    const int device_error =
+        adopted_idle || session == m_retried_device_session ? 0 : status.value(QStringLiteral("deviceError")).toInt();
+    bool device_changed = m_device_error != device_error;
+    m_device_error = device_error;
+    if (device_error != 0 && (device_changed || m_device_error_owner != session)) {
+        // B11: the error belongs to the session's receiver, which is the connection ready while it ran.
+        const QString source = receiver_source_name(status.value(QStringLiteral("receiverSource")).toInt());
+        m_device_error_owner = session;
+        m_device_error_source = source.isEmpty() ? m_usb.source : source;
+        m_device_error_serial = m_usb.source == m_device_error_source ? m_usb.serial : QString();
+        // #782: the connection the session took, from its own record; a result arriving after a replacement
+        // connection keeps naming the old one.
+        m_device_error_device = status.value(QStringLiteral("usbDevice")).toString();
+        m_device_error_epoch = status.value(QStringLiteral("usbEpoch")).toInteger();
+        m_device_error_connection = status.value(QStringLiteral("usbConnection")).toInteger();
+        device_changed = true;
+    }
+    if (device_changed) {
+        Q_EMIT localDeviceChanged();
+    }
+}
+
+void
 DecoderHostAndroid::applyLifecycleStatus(const QJsonObject& status, bool running) {
     const bool first_poll = !m_primed;
     if (running != m_running) {
@@ -205,78 +300,13 @@ DecoderHostAndroid::applyLifecycleStatus(const QJsonObject& status, bool running
     }
 
     const auto reason = static_cast<RunReason>(status.value(QStringLiteral("reason")).toInt());
-    const int input_failure = status.value(QStringLiteral("inputFailure")).toInt();
-    const int input_error = status.value(QStringLiteral("inputError")).toInt();
-    const int end_cause = status.value(QStringLiteral("endCause")).toInt();
-    const int receiver_source = status.value(QStringLiteral("receiverSource")).toInt();
-    // A record that could not be read says nothing about the last session's receiver.
-    if (!status.isEmpty()) {
-        m_health_session = session;
-        m_end_cause = end_cause;
-        m_receiver_source = receiver_source;
-        // An ending a previous host (an Activity since recreated) acknowledged stays acknowledged here.
-        m_health_cleared_session =
-            qMax(m_health_cleared_session,
-                 static_cast<uint64_t>(status.value(QStringLiteral("endingAcknowledged")).toInteger()));
-    }
-    const bool health_changed = updateReceiverHealth();
-    if (m_input_failure != input_failure || m_input_error != input_error || m_terminal_reason != reason
-        || health_changed) {
-        m_input_failure = input_failure;
-        m_input_error = input_error;
-        m_terminal_reason = reason;
-        Q_EMIT runResultChanged();
-    }
+    foldRunResult(status, session, reason);
     if (first_poll) {
-        m_initialized_session = session;
-        if (name == "IDLE") {
-            m_adopted_idle_session = session;
-        }
+        adoptFirstRecord(name, session);
     }
-    SessionPhase phase = status.isEmpty() ? m_phase.update(name.constData(), running, now_ms)
-                                          : m_phase.update(name.constData(), running, session, reason, now_ms);
-    if (noteStartExpiry(name, now_ms)) {
-        phase = m_phase.phase();
-    }
-    // The service's own failure of the attempt on screen, before its configure (#782). Older records never set one.
-    const auto record_attempt = static_cast<uint64_t>(status.value(QStringLiteral("attemptId")).toInteger());
-    const AttemptFailureKind service_kind =
-        attempt_failure_from_wire(status.value(QStringLiteral("failureKind")).toString().toUtf8().constData());
-    if (!m_attempt_failed && m_attempt != 0 && record_attempt == m_attempt && service_kind != kAttemptNone) {
-        setAttemptFailure(service_kind, status.value(QStringLiteral("lastError")).toString());
-    }
-    // #786: a user stop superseded the attempt on screen, which ends unrun and is no failure. Set before the phase is
-    // published, so the Idle it goes back to already reads as superseded.
-    if (m_attempt != 0 && record_attempt == m_attempt && status.value(QStringLiteral("superseded")).toBool()) {
-        setStartSuperseded(true);
-    }
-    // #647: the receiver ended this session; it is winding down, whatever the service still says.
-    if (!status.isEmpty() && (end_cause == kEndDetached || end_cause == kEndReceiverFailed)
-        && receiver_source != kReceiverNone && m_phase.note_receiver_end(session)) {
-        phase = m_phase.phase();
-    }
+    const SessionPhase phase = foldPhase(status, name, running, session, reason, now_ms);
     const bool adopted_idle = session != 0 && session == m_adopted_idle_session;
-    m_device_error_session = session;
-    const int device_error =
-        adopted_idle || session == m_retried_device_session ? 0 : status.value(QStringLiteral("deviceError")).toInt();
-    bool device_changed = m_device_error != device_error;
-    m_device_error = device_error;
-    if (device_error != 0 && (device_changed || m_device_error_owner != session)) {
-        // B11: the error belongs to the session's receiver, which is the connection ready while it ran.
-        const QString source = receiver_source_name(receiver_source);
-        m_device_error_owner = session;
-        m_device_error_source = source.isEmpty() ? m_usb.source : source;
-        m_device_error_serial = m_usb.source == m_device_error_source ? m_usb.serial : QString();
-        // #782: the connection the session took, from its own record; a result arriving after a replacement
-        // connection keeps naming the old one.
-        m_device_error_device = status.value(QStringLiteral("usbDevice")).toString();
-        m_device_error_epoch = status.value(QStringLiteral("usbEpoch")).toInteger();
-        m_device_error_connection = status.value(QStringLiteral("usbConnection")).toInteger();
-        device_changed = true;
-    }
-    if (device_changed) {
-        Q_EMIT localDeviceChanged();
-    }
+    foldDeviceError(status, session, adopted_idle);
     if (!first_poll && status.value(QStringLiteral("initialized")).toBool() && session > m_initialized_session) {
         m_initialized_session = session;
         Q_EMIT sessionInitialized();

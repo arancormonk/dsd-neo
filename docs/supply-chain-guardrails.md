@@ -143,6 +143,11 @@ everywhere (`.gitattributes`), so the digests agree on Windows.
 ## Vulnerability Scanning
 
 - `tools/osv_scan.sh` runs OSV-Scanner source scanning for lockfiles, manifests, and vendored C/C++ dependency fingerprints.
+- The Android app's Maven packages are scanned too: `tools/android_osv_packages.py` writes the release runtime classpath
+  recorded in `legal/android-runtime-lock.json`, which android-ci holds the build to, and the Android Gradle Plugin
+  named in `android/package/build.gradle`, as scanner input. A library `build.gradle` asks for at a version the lock does
+  not have stops the scan. What the Gradle plugin itself depends on is not scanned.
+- A scan that finds no packages fails: the pinned and Android inputs always name some.
 - PR CI runs OSV only when dependency inputs change; scheduled guardrails run a full repository scan.
 - If OSV reports a vulnerability that is not exploitable in DSD-neo, add the narrowest possible `osv-scanner.toml` ignore with a reason and expiry date.
 

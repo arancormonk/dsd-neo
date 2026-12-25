@@ -47,6 +47,11 @@ TETRA_COLUMNS = ["wanted_bsch", "other_bsch", "unknown_bsch", "tch_ok", "tch_bad
 TETRA_SUMMARY_COLUMNS = SUMMARY_COLUMNS + TETRA_COLUMNS
 
 
+def summary_dicts(lines, columns=SUMMARY_COLUMNS):
+    """The rows replay_ab.sh wrote to summary.tsv, each a dict by column: a row has every column."""
+    return [dict(zip(columns, line.split("\t"), strict=True)) for line in lines]
+
+
 def tetra_row(build, rep, wanted=0, other=0, unknown=0, ok=0, bad=0, aach=0, first="NA", completed="1",
               samples="468000", rc="0", ident="228/8889/0x01"):
     return [build, "cap.json-fast", str(rep), "NA", "0", "0"] + ["NA"] * 12 + [rc, "0", "0"] + [
@@ -555,7 +560,7 @@ class ReplayAbAnalogMetric(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         lines = (out / "summary.tsv").read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[0].split("\t"), SUMMARY_COLUMNS)
-        rows = [dict(zip(SUMMARY_COLUMNS, line.split("\t"))) for line in lines[1:]]
+        rows = summary_dicts(lines[1:])
         self.assertEqual(len(rows), 4)
         by_variant = {(row["variant"], row["rep"]): row for row in rows}
         self.assertEqual(by_variant[("host.main", "1")]["tone_snr_db"], "25.00")
@@ -594,7 +599,7 @@ class ReplayAbAnalogMetric(unittest.TestCase):
         self.assertIn("(exit 139)", result.stdout)
         self.assertIn("(off the monitor path)", result.stdout)
         lines = (out / "summary.tsv").read_text(encoding="utf-8").splitlines()
-        rows = {(row["variant"], row["rep"]): row for row in (dict(zip(COLUMNS, line.split("\t"))) for line in lines[1:])}
+        rows = {(row["variant"], row["rep"]): row for row in summary_dicts(lines[1:])}
         for rep in ("1", "2"):
             self.assertEqual((rows[("host.main", rep)]["rc"], rows[("host.main", rep)]["off_path"]), ("0", "0"))
             self.assertEqual((rows[("host.crash", rep)]["rc"], rows[("host.crash", rep)]["off_path"]), ("139", "0"))
@@ -622,7 +627,7 @@ class ReplayAbAnalogMetric(unittest.TestCase):
         result = self.replay_ab("--metric", "analog", "--reps", "2", "--out", str(out), str(self.host), str(toned))
         self.assertEqual(result.returncode, 0, result.stdout)
         lines = (out / "summary.tsv").read_text(encoding="utf-8").splitlines()
-        rows = {(row["variant"], row["rep"]): row for row in (dict(zip(COLUMNS, line.split("\t"))) for line in lines[1:])}
+        rows = {(row["variant"], row["rep"]): row for row in summary_dicts(lines[1:])}
         self.assertEqual(rows[("host.tone", "1")]["tone"], "D023N/D047I")
         self.assertEqual(rows[("host.tone", "2")]["tone_lock_ms"], "312.50")
         self.assertEqual(rows[("host.main", "1")]["tone"], "NA")
@@ -727,7 +732,7 @@ class ReplayAbDigitalMetric(unittest.TestCase):
                       "--reps", "1", "--out", str(out), str(self.host), str(wrapper)], cwd=str(ROOT), env=env)
         self.assertEqual(result.returncode, 0, result.stdout)
         lines = (out / "summary.tsv").read_text(encoding="utf-8").splitlines()
-        return {row["variant"]: row for row in (dict(zip(COLUMNS, line.split("\t"))) for line in lines[1:])}
+        return {row["variant"]: row for row in summary_dicts(lines[1:])}
 
     def test_provoice_voice_frames_are_counted_and_startup_notices_are_not(self):
         # ProVoice prints " VOICE" after its sync, trunked or conventional; the two startup notices that mention
@@ -853,7 +858,7 @@ class ReplayAbRealizations(unittest.TestCase):
     def summary_rows(self):
         lines = (self.out / "summary.tsv").read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[0].split("\t"), SUMMARY_COLUMNS)
-        return [dict(zip(SUMMARY_COLUMNS, line.split("\t"))) for line in lines[1:]]
+        return summary_dicts(lines[1:])
 
     def replayed(self, build, rep):
         log = (self.out / f"{build}__r{rep}.log").read_text(encoding="utf-8")
@@ -869,7 +874,7 @@ class ReplayAbRealizations(unittest.TestCase):
         summary.tsv records shifts[r-1]."""
         rows = self.summary_rows()
         self.assertEqual(len(rows), 2 * len(shifts))
-        for rep, (shift, rep_offsets) in enumerate(zip(shifts, offsets), start=1):
+        for rep, (shift, rep_offsets) in enumerate(zip(shifts, offsets, strict=True), start=1):
             copy_path = str(self.out / "realizations" / f"r{rep}.json")
             for build in ("host.main", "host.copy"):
                 self.assertEqual(self.replayed(build, rep), [copy_path])
@@ -882,7 +887,7 @@ class ReplayAbRealizations(unittest.TestCase):
             self.assertEqual([event["byte_offset"] for event in copy["events"]], rep_offsets)
             expected = json.loads(json.dumps(original))
             expected["data_file"] = copy["data_file"]
-            for event, offset in zip(expected["events"], rep_offsets):
+            for event, offset in zip(expected["events"], rep_offsets, strict=True):
                 event["byte_offset"] = offset
             self.assertEqual(copy, expected)
 
@@ -1195,8 +1200,7 @@ class ReplayAbTetraMetric(unittest.TestCase):
         lines = (self.tmp / "out" / "summary.tsv").read_text(encoding="utf-8").splitlines()
         header = lines[0].split("\t")
         self.assertEqual(header, TETRA_SUMMARY_COLUMNS)
-        rows = (dict(zip(header, line.split("\t"))) for line in lines[1:])
-        return {(row["variant"], row["rep"]): row for row in rows}
+        return {(row["variant"], row["rep"]): row for row in summary_dicts(lines[1:], header)}
 
     def test_accepted_log_is_counted_by_class(self):
         log = (bsch("00:00:03") + bsch("00:00:04") + bsch("00:00:04", mcc=250, mnc=13, cc="0x2c")

@@ -10,6 +10,7 @@ import android.location.LocationManager
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import java.lang.ref.WeakReference
 
 /**
  * The app's one runtime location prompt, shared by the one-shot requests ([LocationSupport]) and GPS roaming
@@ -24,7 +25,8 @@ import android.provider.Settings
 object LocationPermission {
     const val REQUEST_CODE = 4303
     private val main = Handler(Looper.getMainLooper())
-    private var promptActivity: Activity? = null
+    // The activity whose prompt is open, or null with none; weak, since only its identity counts.
+    private var promptActivity: WeakReference<Activity>? = null
     private var promptPermissions = emptyList<String>()
     private var roamingId: Long? = null
     private val waiters = linkedMapOf<Asker, (Activity, IntArray) -> Unit>()
@@ -63,7 +65,7 @@ object LocationPermission {
         waiters.remove(asker)
         waiters[asker] = answer
         if (promptActivity != null) return promptPermissions
-        promptActivity = activity
+        promptActivity = WeakReference(activity)
         promptPermissions = permissions.toList()
         try {
             activity.requestPermissions(permissions, REQUEST_CODE)
@@ -110,7 +112,7 @@ object LocationPermission {
     /** Claims [REQUEST_CODE]. An answer for another activity's prompt, or for one forgotten in [onDestroy], is dropped. */
     @JvmStatic fun onRequestPermissionsResult(activity: Activity, code: Int, grants: IntArray): Boolean {
         if (code != REQUEST_CODE) return false
-        if (promptActivity !== activity) return true
+        if (promptActivity?.get() !== activity) return true
         promptActivity = null
         settle(activity, grants)
         return true
@@ -130,7 +132,7 @@ object LocationPermission {
 
     /** Forgets [activity]'s open prompt and who waits for it. */
     @JvmStatic fun onDestroy(activity: Activity) {
-        if (promptActivity !== activity) return
+        if (promptActivity?.get() !== activity) return
         promptActivity = null
         waiters.clear()
     }

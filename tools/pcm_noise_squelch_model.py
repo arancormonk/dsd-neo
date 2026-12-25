@@ -1293,7 +1293,7 @@ def run_chain(job: dict) -> dict:
     for plan in plans:
         grid = [DEFAULT_PARAMS]
         if job.get("grid") == plan.label:
-            grid = [dict(zip(GRID, v)) for v in itertools.product(*GRID.values())]
+            grid = [dict(zip(GRID, v, strict=True)) for v in itertools.product(*GRID.values())]
         for params in grid:
             pkey = (
                 f"{plan.label}:m{params['m']}:x{params['step']:g}:g{params['gain']:g}:r{params['ratio']:g}"
@@ -1347,12 +1347,12 @@ def evaluate(plan: SquelchPlan, chain: Chain, params: dict, meas: dict, spans: d
     # Wanted modulation, each chunk against the reference learned from its leading noise.
     worst = (math.inf, "")
     lead = int(WANTED_LEAD_S * HALF_PER_S) - 1
-    for w, (labels, sp) in zip(meas["wanted"], spans["wanted"]):
+    for w, (labels, sp) in zip(meas["wanted"], spans["wanted"], strict=True):
         ref, part = learned_ref(plan, lead_windows(w, lead), params)
         if ref is None:
             continue
         q = window_q(plan, ref, w["P"], part)
-        for label, (a, b) in zip(labels, sp[1:]):
+        for label, (a, b) in zip(labels, sp[1:], strict=True):
             idx = span_windows(w, a, b, int(0.08 * fs))
             if len(idx):
                 p1 = float(np.percentile(q[idx], 1))
@@ -1419,9 +1419,9 @@ def chain_verdict(chain: Chain, res: dict) -> dict:
                 why.append(f"{name}: no band on noise")
         for kind, med in res["cnr"].items():
             m = [x for x in med if not math.isnan(x)]
-            if any(b < a - 0.5 for a, b in zip(m, m[1:])):
+            if any(b < a - 0.5 for a, b in itertools.pairwise(m)):
                 why.append(f"{kind} quieting not monotone in CNR")
-        for cnr, qt, qd in zip(CNRS_DB, res["cnr"]["tone"], res["cnr"]["dead"]):
+        for cnr, qt, qd in zip(CNRS_DB, res["cnr"]["tone"], res["cnr"]["dead"], strict=True):
             if chain.width < AGREE_MIN_WIDTH_HZ:
                 break
             if CNR_AGREE_DB[0] <= cnr <= CNR_AGREE_DB[1] and abs(qt - qd) > AGREE_DB:
@@ -1433,7 +1433,7 @@ def chain_verdict(chain: Chain, res: dict) -> dict:
             for vol, med in lev.items():
                 if res.get("level_clipped", {}).get(vol):
                     continue
-                if any(abs(a - b) > LEVEL_TOL_DB for a, b in zip(med, base)):
+                if any(abs(a - b) > LEVEL_TOL_DB for a, b in zip(med, base, strict=True)):
                     why.append(f"level {vol} dBFS moves Q by more than {LEVEL_TOL_DB} dB")
         return {"pass": not why, "why": "; ".join(why)}
     # Low-passed: NO_BAND within the target, shut on noise until then.

@@ -121,8 +121,10 @@ object RecordingShare {
         } catch (e: Exception) {
             Log.w(TAG, "could not share a call recording", e)
             if (isShareCopy(file, shareFolder(context))) {
-                madeHere.remove(file.parentFile.name)
-                file.parentFile.deleteRecursively()
+                file.parentFile?.let { folder ->
+                    madeHere.remove(folder.name)
+                    folder.deleteRecursively()
+                }
             }
             failures.add(path)
             return false

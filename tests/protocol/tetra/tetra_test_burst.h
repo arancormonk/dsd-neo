@@ -78,8 +78,9 @@ ttb_scramble_to_dibits(const uint8_t* bits, int count, uint32_t seed, uint8_t* d
     assert(count % 2 == 0);
     ttb_scrambling_sequence(seed, count, pn);
     for (int i = 0; i < count / 2; i++) {
-        const uint8_t b0 = (uint8_t)((bits[2 * i] ^ pn[2 * i]) & 1u);
-        const uint8_t b1 = (uint8_t)((bits[(2 * i) + 1] ^ pn[(2 * i) + 1]) & 1u);
+        const size_t at = (size_t)i * 2u;
+        const uint8_t b0 = (uint8_t)((bits[at] ^ pn[at]) & 1u);
+        const uint8_t b1 = (uint8_t)((bits[at + 1u] ^ pn[at + 1u]) & 1u);
         dibits[i] = (uint8_t)((b0 << 1) | b1);
     }
 }
@@ -231,7 +232,7 @@ ttb_encode_tch_fs(const uint8_t* speech, uint32_t seed, uint8_t* dibits) {
     }
     int n = tetra_rcpc_puncture_by_id(TETRA_RCPC_PUNCT_SPEECH_8_12, mother, CLASS1 * 3, type3 + CLASS0, C1_CODED);
     assert(n == C1_CODED);
-    n = tetra_rcpc_puncture_by_id(TETRA_RCPC_PUNCT_SPEECH_8_18, mother + (CLASS1 * 3), (CODED_IN - CLASS1) * 3,
+    n = tetra_rcpc_puncture_by_id(TETRA_RCPC_PUNCT_SPEECH_8_18, &mother[(size_t)CLASS1 * 3u], (CODED_IN - CLASS1) * 3,
                                   type3 + CLASS0 + C1_CODED, TTB_CODED_MAX - CLASS0 - C1_CODED);
     assert(n == TTB_CODED_MAX - CLASS0 - C1_CODED);
     /* Clause 5.5.3: the 432 bits written into a matrix of 24 lines and 18 columns line by line, read column by

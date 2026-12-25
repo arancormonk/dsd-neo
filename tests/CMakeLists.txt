@@ -373,11 +373,84 @@ if(NOT WIN32)
                 ${PROJECT_SOURCE_DIR}/tests/tools/test_gcc_fanalyzer.sh
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
+        # The architecture rules, one line of source at a time, over the trees they
+        # cover (ARCH_RULES runs them over the repository itself).
+        add_test(
+            NAME TOOLS_ARCH_RULES
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_arch_rules.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        # The redaction check over one log call at a time: printf-style, logcat, Kotlin,
+        # Qt and the diagnostics log.
+        add_test(
+            NAME TOOLS_CHECK_SECRET_REDACTION
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_check_secret_redaction.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        # The install-rule check reaches every project-owned CMake file, nested ones too.
+        add_test(
+            NAME TOOLS_CHECK_INSTALL_RUNTIME_DESTINATIONS
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_check_install_runtime_destinations.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
         add_test(
             NAME TOOLS_CHECK_WORKFLOW_DOWNLOAD_PINS
             COMMAND
                 ${DSD_NEO_BASH_EXECUTABLE}
                 ${PROJECT_SOURCE_DIR}/tests/tools/test_check_workflow_download_pins.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        # tools/cppcheck.sh over the whole tree names every production source tree.
+        add_test(
+            NAME TOOLS_CPPCHECK_TARGETS
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_cppcheck_targets.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        # tools/fuzz_smoke.sh over fake fuzz targets: a crash in any of them fails it.
+        add_test(
+            NAME TOOLS_FUZZ_SMOKE
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_fuzz_smoke.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        # Its real cases need a Qt kit, which only the builds with the frontend have.
+        if(DSD_ENABLE_QT_UI)
+            add_test(
+                NAME TOOLS_QMLLINT
+                COMMAND
+                    ${DSD_NEO_BASH_EXECUTABLE}
+                    ${PROJECT_SOURCE_DIR}/tests/tools/test_qmllint.sh
+                WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+            )
+        endif()
+        add_test(
+            NAME TOOLS_ANALYZE_UNITS
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_analyze_units.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        add_test(
+            NAME TOOLS_ANALYSIS_DB
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_analysis_db.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        add_test(
+            NAME TOOLS_PYTHON_LINT
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_python_lint.sh
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
         add_test(
@@ -392,6 +465,20 @@ if(NOT WIN32)
             COMMAND
                 ${DSD_NEO_BASH_EXECUTABLE}
                 ${PROJECT_SOURCE_DIR}/tests/tools/test_scan_build_reports.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        add_test(
+            NAME TOOLS_ANDROID_LINT
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_android_lint.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        add_test(
+            NAME TOOLS_ANDROID_JVM_TESTS
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_android_jvm_tests.sh
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
         add_test(
@@ -7592,7 +7679,7 @@ if(DSD_ENABLE_QT_UI)
         )
         set_tests_properties(
             UI_QT_QML_ACTION_MENU
-            PROPERTIES ENVIRONMENT "${_dsd_qml_test_env}"
+            PROPERTIES LABELS qml ENVIRONMENT "${_dsd_qml_test_env}"
         )
         add_test(
             NAME UI_QT_QML_MODAL_INPUT
@@ -7602,7 +7689,7 @@ if(DSD_ENABLE_QT_UI)
         )
         set_tests_properties(
             UI_QT_QML_MODAL_INPUT
-            PROPERTIES ENVIRONMENT "${_dsd_qml_test_env}"
+            PROPERTIES LABELS qml ENVIRONMENT "${_dsd_qml_test_env}"
         )
         add_test(
             NAME UI_QT_QML_CSV_IMPORT_FLOW
@@ -7612,7 +7699,7 @@ if(DSD_ENABLE_QT_UI)
         )
         set_tests_properties(
             UI_QT_QML_CSV_IMPORT_FLOW
-            PROPERTIES ENVIRONMENT "${_dsd_qml_test_env}"
+            PROPERTIES LABELS qml ENVIRONMENT "${_dsd_qml_test_env}"
         )
         add_test(
             NAME UI_QT_QML_BACK_MODALS
@@ -7622,7 +7709,7 @@ if(DSD_ENABLE_QT_UI)
         )
         set_tests_properties(
             UI_QT_QML_BACK_MODALS
-            PROPERTIES ENVIRONMENT "${_dsd_qml_test_env}"
+            PROPERTIES LABELS qml ENVIRONMENT "${_dsd_qml_test_env}"
         )
         add_test(
             NAME UI_QT_QML_SESSION_TOOLS
@@ -7632,7 +7719,7 @@ if(DSD_ENABLE_QT_UI)
         )
         set_tests_properties(
             UI_QT_QML_SESSION_TOOLS
-            PROPERTIES ENVIRONMENT "${_dsd_qml_test_env}"
+            PROPERTIES LABELS qml ENVIRONMENT "${_dsd_qml_test_env}"
         )
         foreach(
             _case
@@ -7668,7 +7755,7 @@ if(DSD_ENABLE_QT_UI)
             )
             set_tests_properties(
                 UI_QT_QML_${_case_upper}
-                PROPERTIES ENVIRONMENT "${_dsd_qml_test_env}"
+                PROPERTIES LABELS qml ENVIRONMENT "${_dsd_qml_test_env}"
             )
         endforeach()
         # Issue #782: accessibility event churn. Its own directory and run,
@@ -32510,6 +32597,20 @@ if(Python3_Interpreter_FOUND)
             ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_android_runtime_lock.py
     )
+    # The locked Gradle runtime classpath and the Gradle plugin as OSV-Scanner input,
+    # and tools/osv_scan.sh with a fake scanner.
+    add_test(
+        NAME TOOLS_ANDROID_OSV_PACKAGES
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_android_osv_packages.py
+    )
+    if(DSD_NEO_BASH_EXECUTABLE)
+        set_tests_properties(
+            TOOLS_ANDROID_OSV_PACKAGES
+            PROPERTIES ENVIRONMENT "DSD_TEST_BASH=${DSD_NEO_BASH_EXECUTABLE}"
+        )
+    endif()
     # The directions to Qt's source that go beside every APK: generated from the
     # Qt kit the build used, published with the APK and in a release's notes.
     add_test(
@@ -32566,6 +32667,19 @@ if(Python3_Interpreter_FOUND)
             ${CMAKE_COMMAND} --cc ${CMAKE_C_COMPILER} --cxx
             ${CMAKE_CXX_COMPILER} "--cc-arg1=${CMAKE_C_COMPILER_ARG1}"
             "--cxx-arg1=${CMAKE_CXX_COMPILER_ARG1}"
+    )
+    # Which build configuration analyzes each translation unit, and that none is left out.
+    add_test(
+        NAME TOOLS_ANALYSIS_UNITS
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_analysis_units.py
+    )
+    add_test(
+        NAME TOOLS_CODEQL_KOTLIN_SARIF
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_codeql_kotlin_sarif.py
     )
     add_test(
         NAME TOOLS_PFFFT_METADATA

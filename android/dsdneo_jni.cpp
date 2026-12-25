@@ -112,7 +112,7 @@ std::atomic<bool> g_teardown{false};
 void*
 // cppcheck-suppress constParameterCallback -- pthread_create entry point signature
 log_pump_thread(void* arg) {
-    const int read_fd = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+    const int read_fd = *static_cast<const int*>(arg);
     dsd_qt::DiagnosticsLog::StreamCapture records(dsd_qt::DiagnosticsLog::instance(), QStringLiteral("stderr"));
     char buf[512];
 
@@ -171,8 +171,11 @@ start_log_pump(void) {
     (void)setvbuf(stdout, nullptr, _IONBF, 0);
     (void)setvbuf(stderr, nullptr, _IONBF, 0);
 
+    /* Outlives this call for the thread to read; the pump starts once per process, so nothing writes it again. */
+    static int read_fd;
+    read_fd = fds[0];
     pthread_t tid;
-    if (pthread_create(&tid, nullptr, log_pump_thread, reinterpret_cast<void*>(static_cast<intptr_t>(fds[0]))) != 0) {
+    if (pthread_create(&tid, nullptr, log_pump_thread, &read_fd) != 0) {
         /* Put the process's own streams back before the unread pipe can fill. */
         if (saved_out >= 0) {
             (void)dup2(saved_out, STDOUT_FILENO);
@@ -360,12 +363,12 @@ free_argv(cli_argv* cli) {
             }
             free(cli->owned[i]);
         }
-        free(cli->owned);
+        free(static_cast<void*>(cli->owned));
         cli->owned = nullptr;
     }
     free(cli->owned_sizes);
     cli->owned_sizes = nullptr;
-    free(cli->argv);
+    free(static_cast<void*>(cli->argv));
     cli->argv = nullptr;
     cli->argc = 0;
 }
@@ -607,6 +610,67 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeInit(JNIEnv* env, jclass clazz
     return kStatusOk;
 }
 
+/** @brief Copies @p item's UTF-16 units into @p out, in a buffer erase_utf16_args() frees; false when it cannot. */
+static bool
+read_utf16_arg(JNIEnv* env, jstring item, dsd_android::Utf16Arg* out) {
+    const jsize length = env->GetStringLength(item);
+    if (clear_pending_exception(env) || length < 0) {
+        return false;
+    }
+    auto* units = static_cast<uint16_t*>(calloc(static_cast<size_t>(length) + 1U, sizeof(uint16_t)));
+    if (units == nullptr) {
+        return false;
+    }
+    static_assert(sizeof(jchar) == sizeof(uint16_t), "jchar is a UTF-16 code unit");
+    *out = dsd_android::Utf16Arg{units, static_cast<size_t>(length), true};
+    env->GetStringRegion(item, 0, length, reinterpret_cast<jchar*>(units));
+    return !clear_pending_exception(env);
+}
+
+/** @brief Reads the @p count elements of @p args into @p items; false at the first that is null or unreadable. */
+static bool
+read_utf16_args(JNIEnv* env, jobjectArray args, jsize count, dsd_android::Utf16Arg* items) {
+    for (jsize i = 0; i < count; i++) {
+        auto item = static_cast<jstring>(env->GetObjectArrayElement(args, i));
+        /* a null element is unreadable, never "" */
+        const bool readable = !clear_pending_exception(env) && item != nullptr && read_utf16_arg(env, item, &items[i]);
+        if (item != nullptr) {
+            env->DeleteLocalRef(item);
+        }
+        if (!readable) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** @brief Erases and frees what read_utf16_args() copied, and @p items itself (null allowed). */
+static void
+erase_utf16_args(dsd_android::Utf16Arg* items, jsize count) {
+    for (jsize i = 0; items != nullptr && i < count; i++) {
+        if (items[i].units != nullptr) {
+            auto* units = const_cast<uint16_t*>(items[i].units);
+            DSD_SECURE_ZERO(units, (items[i].length + 1U) * sizeof(uint16_t));
+            free(units);
+        }
+    }
+    free(items);
+}
+
+/** @brief Stores @p text in @p message[0], when there is one and the string can be made. */
+static void
+store_message(JNIEnv* env, jobjectArray message, const char* text) {
+    if (message == nullptr || env->GetArrayLength(message) <= 0) {
+        return;
+    }
+    jstring made = env->NewStringUTF(text);
+    if (made != nullptr) {
+        env->SetObjectArrayElement(message, 0, made);
+        env->DeleteLocalRef(made);
+    }
+    (void)clear_pending_exception(env);
+}
+
 /**
  * The start's arguments checked as the bootstrap checks them first (issue #1037), before the service takes a receiver:
  * DSD_STATUS_OK when their structure is sound, kStatusError when it is refused, in which case @p message[0] holds the
@@ -625,28 +689,7 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeCheckArgv(JNIEnv* env, jclass 
        across the JNI boundary. */
     auto* items = static_cast<dsd_android::Utf16Arg*>(
         calloc(static_cast<size_t>(count > 0 ? count : 1), sizeof(dsd_android::Utf16Arg)));
-    bool readable = args != nullptr && count >= 0 && items != nullptr;
-    for (jsize i = 0; readable && i < count; i++) {
-        auto item = static_cast<jstring>(env->GetObjectArrayElement(args, i));
-        readable = !clear_pending_exception(env) && item != nullptr; /* a null element is unreadable, never "" */
-        const jsize length = readable ? env->GetStringLength(item) : 0;
-        readable = readable && !clear_pending_exception(env) && length >= 0;
-        uint16_t* units =
-            readable ? static_cast<uint16_t*>(calloc(static_cast<size_t>(length) + 1U, sizeof(uint16_t))) : nullptr;
-        if (units != nullptr) {
-            static_assert(sizeof(jchar) == sizeof(uint16_t), "jchar is a UTF-16 code unit");
-            items[i] = dsd_android::Utf16Arg{units, static_cast<size_t>(length), true};
-            if (length > 0) {
-                env->GetStringRegion(item, 0, length, reinterpret_cast<jchar*>(units));
-                readable = !clear_pending_exception(env);
-            }
-        } else {
-            readable = false;
-        }
-        if (item != nullptr) {
-            env->DeleteLocalRef(item);
-        }
-    }
+    const bool readable = args != nullptr && count >= 0 && items != nullptr && read_utf16_args(env, args, count, items);
     int refused = 1;
     if (readable) {
         /* Refusing, it always words why: the structural reason, or that the arguments could not be read. */
@@ -654,22 +697,10 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeCheckArgv(JNIEnv* env, jclass 
     } else {
         DSD_SNPRINTF(msg, sizeof msg, "%s", k_unreadable);
     }
-    for (jsize i = 0; items != nullptr && i < count; i++) {
-        if (items[i].units != nullptr) {
-            auto* units = const_cast<uint16_t*>(items[i].units);
-            DSD_SECURE_ZERO(units, (items[i].length + 1U) * sizeof(uint16_t));
-            free(units);
-        }
-    }
-    free(items);
-    if (refused && message != nullptr && env->GetArrayLength(message) > 0) {
+    erase_utf16_args(items, count);
+    if (refused) {
         /* The message is printable ASCII (dsd_cli_format_argv_refusal()), so valid modified UTF-8. */
-        jstring text = env->NewStringUTF(msg);
-        if (text != nullptr) {
-            env->SetObjectArrayElement(message, 0, text);
-            env->DeleteLocalRef(text);
-        }
-        (void)clear_pending_exception(env);
+        store_message(env, message, msg);
     }
     return refused ? kStatusError : kStatusOk;
 }

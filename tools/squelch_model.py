@@ -2180,7 +2180,7 @@ def frozen_report(out_dir: Path, meta: dict, combos: list[dict], verdicts: dict,
         ),
         "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
-    for ck, c in unique.items():
+    for c in unique.values():
         if not c["plan"].reader:
             continue
         m, d = c["model_plan"], c["decoder_plan"]

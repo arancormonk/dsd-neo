@@ -107,7 +107,7 @@ def matches(pcm, reference):
     if len(a) != len(b) or not a:
         return False
     energy = math.sqrt(sum(x * x for x in a) * sum(y * y for y in b))
-    return energy > 0 and sum(x * y for x, y in zip(a, b)) / energy >= MIN_CORRELATION
+    return energy > 0 and sum(x * y for x, y in zip(a, b, strict=True)) / energy >= MIN_CORRELATION
 
 
 def envelope(pcm):
@@ -127,7 +127,7 @@ def envelope_matches(pcm, reference):
     ma, mb = sum(a) / len(a), sum(b) / len(b)
     da, db = [x - ma for x in a], [y - mb for y in b]
     energy = math.sqrt(sum(x * x for x in da) * sum(y * y for y in db))
-    return energy > 0 and sum(x * y for x, y in zip(da, db)) / energy >= ENVELOPE_CORRELATION
+    return energy > 0 and sum(x * y for x, y in zip(da, db, strict=True)) / energy >= ENVELOPE_CORRELATION
 
 
 def place(pcm, reference, first, last):
@@ -196,7 +196,7 @@ def colour_code_change(runner):
     assert sorted(recordings) == ["Hospital", "Mall", "Municipality"], [r[0] for r in recordings.values()]
     start = 0
     ends = [sf * SUPERFRAME - lead for sf, _ in CHANGES] + [len(reference) // 2]
-    for name, end in zip(("Mall", "Hospital", "Municipality"), ends):
+    for name, end in zip(("Mall", "Hospital", "Municipality"), ends, strict=True):
         path, pcm = recordings[name]
         count = len(pcm) // 2
         offset = place(pcm, reference, start, start + 6 * BURST)
@@ -243,7 +243,7 @@ def slot_change(runner):
             silence = b"\0\0" * int(params.framerate * gap_s)
             lines, recordings, history = runner.decode(case, params, silence.join(generated), names, key, decoder)
             assert len(lines) == len(calls), f"{case}: {len(lines)} rows for {len(calls)} calls\n{history}"
-            for line, (name, slot, tg, _, _) in zip(lines, calls):
+            for line, (name, slot, tg, _, _) in zip(lines, calls, strict=True):
                 on_air = tg + slot - 1
                 assert f"[{name}] DMR TGT: {on_air:08d};" in line and line.rstrip().endswith(f"Slot {slot};"), \
                     f"{case}: {line!r} is not {name}'s TG {on_air} on slot {slot}\n{history}"

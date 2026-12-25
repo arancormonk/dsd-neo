@@ -3,9 +3,12 @@
 #define DSD_NEO_UI_QT_KEY_GATE_H_
 #include <QObject>
 #include <QPointer>
+#include <QtQmlIntegration/qqmlintegration.h>
 
 class QEvent;
 class QQuickItem;
+// moc needs the whole type for the methods of a class QML names.
+Q_MOC_INCLUDE(<QQuickItem>)
 
 namespace dsd_qt {
 /*
@@ -38,6 +41,9 @@ namespace dsd_qt {
  */
 class PressGate : public QObject {
     Q_OBJECT
+    QML_NAMED_ELEMENT(PressGate)
+    // QML_SINGLETON's own class info, for tools/qmllint.sh.
+    Q_CLASSINFO("QML.Singleton", "true")
     /* Whether the focus ring is drawn: false after a pointer press, true after a key press (a modifier alone aside), true
      * until either. */
     Q_PROPERTY(bool focusVisible READ focusVisible NOTIFY focusVisibleChanged)

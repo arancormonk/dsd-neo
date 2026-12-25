@@ -27,7 +27,7 @@ Options:
 
 Arguments:
   files...    Optional list of translation units to analyze (e.g., src/foo.c).
-              When omitted, analyzes the src/ and include/ trees.
+              When omitted, analyzes the src/, include/, android/ and apps/ trees.
 
 Environment:
   CPPCHECK_BUILD_DIR   Build/cache directory used by cppcheck
@@ -129,6 +129,8 @@ CPPCHECK_ARGS=(
   "-DQ_OBJECT="
   "-DQ_PROPERTY(x)="
   "-DQ_MOC_INCLUDE(x)="
+  "-DQ_CLASSINFO(x,y)="
+  "-DQML_NAMED_ELEMENT(x)="
   "-DQ_DECLARE_INTERFACE(x,y)="
   "-DQ_ENUM(x)="
   "-DQ_SIGNALS=public"
@@ -174,6 +176,8 @@ if [[ $STRICT -eq 1 ]]; then
     "-DQ_OBJECT="
     "-DQ_PROPERTY(x)="
     "-DQ_MOC_INCLUDE(x)="
+    "-DQ_CLASSINFO(x,y)="
+    "-DQML_NAMED_ELEMENT(x)="
     "-DQ_DECLARE_INTERFACE(x,y)="
     "-DQ_ENUM(x)="
     "-DQ_SIGNALS=public"
@@ -250,12 +254,12 @@ if [[ ${#REQUESTED_FILES[@]} -gt 0 ]]; then
   mapfile -t FILES < <(printf '%s\n' "${FILES[@]}" | sort -u)
   echo "Analyzing ${#FILES[@]} file(s) with cppcheck..."
 else
-  echo "Analyzing src/, include/ and android/ directories..."
+  echo "Analyzing src/, include/, android/ and apps/ directories..."
 fi
 echo ""
 
 # Select analysis targets.
-CPPCHECK_TARGETS=(src/ include/ android/)
+CPPCHECK_TARGETS=(src/ include/ android/ apps/)
 if [[ ${#FILES[@]} -gt 0 ]]; then
   CPPCHECK_TARGETS=("${FILES[@]}")
 fi

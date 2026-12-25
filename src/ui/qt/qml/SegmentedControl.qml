@@ -45,7 +45,7 @@ Rectangle {
     function shareLabelSize() {
         var size = 0;
         for (var i = 0; i < segments.count; ++i) {
-            var item = segments.itemAt(i);
+            var item = segments.itemAt(i) as Segment;
             if (item && (size <= 0 || item.fitPixelSize < size))
                 size = item.fitPixelSize;
         }
@@ -54,7 +54,7 @@ Rectangle {
     function measureLabels() {
         var measured = 0;
         for (var i = 0; i < segments.count; ++i) {
-            var item = segments.itemAt(i);
+            var item = segments.itemAt(i) as Segment;
             if (item)
                 measured = Math.max(measured, item.textHeight);
         }
@@ -82,7 +82,7 @@ Rectangle {
                 Qt.callLater(control.measureLabels);
             }
 
-            Rectangle {
+            component Segment: Rectangle {
                 id: segment
                 // Issue #902: its reach for the keyboard (PressGate).
                 readonly property bool inReach: Navigation.allows(segment) && segment.visible
@@ -148,6 +148,7 @@ Rectangle {
                     onAllowedTap: choose()
                 }
             }
+            Segment {}
         }
     }
 }

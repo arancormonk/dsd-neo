@@ -1072,7 +1072,7 @@ DiagnosticsLog::publish(DiagnosticsLog& log) {
 }
 
 void
-DiagnosticsLog::setPlatformFactsProvider(PlatformFactsProvider provider, PlatformLinesLogged logged) {
+DiagnosticsLog::setPlatformFactsProvider(PlatformFactsProvider provider, PlatformLinesLogged logged) noexcept {
     auto& host = hostDiagnostics();
     std::lock_guard<std::mutex> lock(host.mutex);
     host.provider = provider;

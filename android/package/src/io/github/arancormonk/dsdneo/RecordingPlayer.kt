@@ -331,7 +331,7 @@ class RecordingPlayer(
 
     /**
      * One recording of a play. [size], [mtimeSec] and [mtimeNanos] are the file's identity as the store listed it, a
-     * size from 0, for PARTS and PLAYLIST, whose items all carry one ([identified]); SINGLE has none (size -1).
+     * size from 0, for PARTS and PLAYLIST, whose items all carry one ([validRequest]); SINGLE has none (size -1).
      * [call] is the 0-based call it belongs to (non-decreasing along the items, starting at 0, never skipping one);
      * [partOrdinal] is its 1-based place among all its call's parts and [partCount] their number, both as listed
      * (failed or away parts included). [key], [title] and [line] are carried for the service's notification.
@@ -551,11 +551,40 @@ class RecordingPlayer(
         private val tokens = AtomicLong()
 
         /**
-         * Whether a play's items carry what [mode] needs: every PARTS or PLAYLIST item its listed identity (the
-         * store lists one for every recording, so a negative size is a malformed request); SINGLE needs none.
-         * RecordingPlayback refuses a play without it before accepting it, so what plays plays on.
+         * The items a play's arrays list, one per path: [identities] holds three numbers for each (the file's size, and
+         * its modification time in seconds and nanoseconds), [places] three (its call, its part and its call's part
+         * count), and [titles], [lines] and [keys] one each. Null when a length does not fit the paths.
          */
-        fun identified(mode: Int, sizes: LongArray): Boolean = mode == MODE_SINGLE || sizes.all { it >= 0 }
+        fun itemsOf(
+            paths: Array<String>,
+            identities: LongArray,
+            places: IntArray,
+            titles: Array<String>,
+            lines: Array<String>,
+            keys: Array<String>,
+        ): List<Item>? {
+            val count = paths.size
+            if (identities.size != count * 3 || places.size != count * 3) {
+                return null
+            }
+            if (titles.size != count || lines.size != count || keys.size != count) {
+                return null
+            }
+            return List(count) { i ->
+                Item(
+                    path = paths[i],
+                    size = identities[i * 3],
+                    mtimeSec = identities[i * 3 + 1],
+                    mtimeNanos = identities[i * 3 + 2].toInt(),
+                    call = places[i * 3],
+                    partOrdinal = places[i * 3 + 1],
+                    partCount = places[i * 3 + 2],
+                    key = keys[i],
+                    title = titles[i],
+                    line = lines[i],
+                )
+            }
+        }
 
         /**
          * Whether [items] from [start] in [mode] is a request [play] takes (R63, R70: what the host admits): a mode,
@@ -1473,14 +1502,25 @@ class RecordingPlayer(
             return
         }
         if (gap) {
-            if (ensureFocus()) {
-                if (!interrupted && gapSinceMs < 0) {
-                    runGap()
-                }
-                publish()
-            }
+            advanceGap()
             return
         }
+        advanceItem()
+    }
+
+    /** [advance] in the gap between two calls: it runs once the play has the focus. */
+    private fun advanceGap() {
+        if (!ensureFocus()) {
+            return
+        }
+        if (!interrupted && gapSinceMs < 0) {
+            runGap()
+        }
+        publish()
+    }
+
+    /** [advance] on a recording: it starts once it is prepared and the play has the focus. */
+    private fun advanceItem() {
         val current = player
         if (current == null || !prepared || playing || startPending != 0L) {
             publish()

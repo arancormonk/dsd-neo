@@ -1868,7 +1868,7 @@ def m17_frame_dibits(sync_word, payload_bits):
     for i, bit in enumerate(payload_bits):
         interleaved[(45 * i + 92 * i * i) % 368] = bit
     randomizer = m17_bytes_bits(M17_RANDOMIZER)
-    bits = m17_bits(sync_word, 16) + [bit ^ mask for bit, mask in zip(interleaved, randomizer)]
+    bits = m17_bits(sync_word, 16) + [bit ^ mask for bit, mask in zip(interleaved, randomizer, strict=True)]
     return [2 * bits[i] + bits[i + 1] for i in range(0, len(bits), 2)]
 
 
@@ -2123,7 +2123,7 @@ def ysf_csd_dibits(text):
     data = [b for ch in text.encode("ascii") for b in msb_bits(ch, 8)]
     if len(data) != 160:
         raise ValueError("a YSF callsign block is 20 characters")
-    data = [a ^ b for a, b in zip(data, ysf_pn_bits(160))]
+    data = [a ^ b for a, b in zip(data, ysf_pn_bits(160), strict=True)]
     coded = k5_convolve(data + msb_bits(crc16_ccitt_inverted(data), 16) + [0, 0, 0, 0])
     dibits = [2 * coded[2 * i] + coded[2 * i + 1] for i in range(180)]
     sent = [0] * 180
@@ -2305,7 +2305,7 @@ def rs64_encode(data, parity):
     root = 1
     for _ in range(parity):
         root = gf64_mul(root, 2)
-        generator = [gf64_mul(a, root) ^ b for a, b in zip(generator + [0], [0] + generator)]
+        generator = [gf64_mul(a, root) ^ b for a, b in zip(generator + [0], [0] + generator, strict=True)]
     generator = generator[::-1]
     remainder = list(data) + [0] * parity
     for i in range(len(data)):
@@ -2342,7 +2342,7 @@ def p25_nid_bits(duid):
     """NAC and DUID, BCH (63,16) parity (tests/test_support/p25_nid_generator.hpp), then the parity bit LDUs set."""
     info = msb_bits(P25_NAC, 12) + msb_bits(duid, 4)
     packed = 0
-    for bit, row in zip(info, P25_NID_PARITY_ROWS):
+    for bit, row in zip(info, P25_NID_PARITY_ROWS, strict=True):
         if bit:
             packed ^= row >> 1
     packed |= int("".join(map(str, info)), 2) << 47
@@ -2771,7 +2771,7 @@ def ysf_timed_samples(segments, symbol_rate=4800, outer_hz=2700.0, alpha=0.2):
     flat = np.concatenate(flat)
     count = int(math.ceil(at))
     freq_hz = np.zeros(count)
-    for centre, period, level in zip(centres, periods, flat):
+    for centre, period, level in zip(centres, periods, flat, strict=True):
         lo = max(0, int(math.floor(centre - SHAPER_SPAN_SYMBOLS * period)))
         hi = min(count, int(math.ceil(centre + SHAPER_SPAN_SYMBOLS * period)) + 1)
         n = np.arange(lo, hi, dtype=np.float64)

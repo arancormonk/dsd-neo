@@ -24,6 +24,8 @@ import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
 import android.provider.MediaStore
 import android.provider.Settings
+import androidx.annotation.ChecksSdkIntAtLeast
+import androidx.annotation.RequiresApi
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -316,14 +318,18 @@ internal class BrowserCore(private val platform: BrowserPlatform, private val li
 
     private fun declared() = platform.declares(broadPermission())
 
-    private fun granted() = if (platform.apiLevel >= 30) {
+    /** Whether this Android has All files access (11 and later); before it, the storage permission is the way. */
+    @get:ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
+    private val hasAllFilesAccess get() = platform.apiLevel >= Build.VERSION_CODES.R
+
+    private fun granted() = if (hasAllFilesAccess) {
         platform.allFilesAccess()
     } else {
         platform.holds(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
     /** All files access from Android 11; before that the legacy view of shared storage, through READ. */
-    private fun broadPermission() = if (platform.apiLevel >= 30) {
+    private fun broadPermission() = if (hasAllFilesAccess) {
         Manifest.permission.MANAGE_EXTERNAL_STORAGE
     } else {
         Manifest.permission.READ_EXTERNAL_STORAGE
@@ -331,7 +337,7 @@ internal class BrowserCore(private val platform: BrowserPlatform, private val li
 
     private fun route(declared: Boolean) = when {
         !declared -> "none"
-        platform.apiLevel >= 30 -> "settings"
+        hasAllFilesAccess -> "settings"
         else -> "permission"
     }
 
@@ -505,7 +511,7 @@ internal class BrowserCore(private val platform: BrowserPlatform, private val li
         access?.let { settleAccess(it, CANCELLED) }
         when {
             !declared() -> addAccessRecord(id, NO_ROUTE)
-            platform.apiLevel >= 30 -> addAccessRecord(id, openAllFilesSettings(activity))
+            hasAllFilesAccess -> addAccessRecord(id, openAllFilesSettings(activity))
             else -> askForRead(activity, id)
         }
     }
@@ -516,6 +522,7 @@ internal class BrowserCore(private val platform: BrowserPlatform, private val li
      * requests a storage permission too (the sideload manifest's READ_EXTERNAL_STORAGE up to API 32), so a head unit
      * without either Settings screen still has a way.
      */
+    @RequiresApi(Build.VERSION_CODES.R)
     private fun openAllFilesSettings(activity: Activity): String {
         val app = Uri.parse("package:${platform.packageName}")
         val launches = mutableListOf(

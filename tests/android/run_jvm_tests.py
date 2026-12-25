@@ -89,7 +89,7 @@ def golden_records_match():
     if encoded == parsed:
         return None
     left, right = encoded.split("\t"), parsed.split("\t")
-    field = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
+    field = next((i for i, (a, b) in enumerate(zip(left, right, strict=False)) if a != b), min(len(left), len(right)))
     first = left[field] if field < len(left) else "<none>"
     second = right[field] if field < len(right) else "<none>"
     return (
@@ -1325,10 +1325,16 @@ def usb_broker_contract():
     if not re.search(r"requests\.onReply\(\s*intent\.getIntExtra\(EXTRA_GENERATION,", manager):
         return f"{where}: a permission reply must be matched to its request by generation"
     # #647 B8: a detach stops the engine only for a session that uses the local receiver, and always releases.
-    detach = re.search(r"UsbManager\.ACTION_USB_DEVICE_DETACHED ->(.*?)UsbManager\.ACTION_USB_DEVICE_ATTACHED ->", manager, re.S)
+    detach = method_body(manager, "private fun endDetachedConnection()") or ""
+    detached = method_body(manager, "private fun deviceDetached(") or ""
+    if (
+        "UsbManager.ACTION_USB_DEVICE_DETACHED -> deviceDetached(context, intent)" not in manager
+        or detached.count("endDetachedConnection()") != 1
+    ):
+        return f"{where}: a detach broadcast must go through deviceDetached() to endDetachedConnection()"
     owner = r"ownsSession = DsdNative\.nativeSessionUsesLocalReceiver\(\) \|\|\s*DsdNative\.nativeIsUsbFdInUse\(\)\n"
     stop = r"if \(ownsSession\) \{[^}]*EngineStop\.request\(StopCause\.DEVICE_DETACHED,[^}]*\}(\s*else \{[^}]*\})?\s*release\(\)"
-    if not detach or not re.search(owner, detach.group(1)) or not re.search(stop, detach.group(1)):
+    if not re.search(owner, detach) or not re.search(stop, detach):
         return (
             f"{where}: a detach must stop the engine only when nativeSessionUsesLocalReceiver() or nativeIsUsbFdInUse() "
             "says the session uses it, and release the connection either way"
@@ -1354,7 +1360,7 @@ def usb_broker_contract():
     for kind in sorted(kinds):
         if f'QStringLiteral("{kind}")' not in record:
             return f"android/local_device_state.h: UsbSourceManager writes kind \"{kind}\", which the record never maps"
-    if not re.search(r'QStringLiteral\("refused"\)\s*\?\s*dsd_qt::DecoderHost::NoDeviceFailure', record):
+    if not re.search(r'== QStringLiteral\("refused"\)\) \{\s*return dsd_qt::DecoderHost::NoDeviceFailure;', record):
         return "android/local_device_state.h: kind \"refused\" must map to NoDeviceFailure"
     return None
 
@@ -2285,6 +2291,7 @@ SUITES = {
                 tests=("UsbSourceManagerTest.kt",),
                 stubs=(
                     "UsbContext.kt",
+                    "UsbContextCompat.kt",
                     "UsbHardware.kt",
                     "UsbPendingIntent.kt",
                     "UsbOs.kt",
@@ -2409,6 +2416,7 @@ SUITES = {
                 sources=("FileListing.kt", "FileBrowser.kt", "SettingsScreens.kt"),
                 tests=("FileBrowserTest.kt",),
                 stubs=(
+                    "ApiLevelAnnotations.kt",
                     "AssetFileDescriptor.kt",
                     "ContentResolver.kt",
                     "ContentUris.kt",
@@ -2767,6 +2775,7 @@ def run_suite(name, suite, java, kotlinc, cached):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-tools", action="store_true")
+    parser.add_argument("--check-tools", action="store_true", help="only say whether the tools are here (77: no)")
     parser.add_argument(
         "--suite",
         action="append",
@@ -2774,7 +2783,11 @@ def main():
         dest="suites",
         help="run this suite; repeat for several (default: all)",
     )
+    parser.add_argument("--list-suites", action="store_true", help="print the suites' names, one per line, and stop")
     args = parser.parse_args()
+    if args.list_suites:
+        print("\n".join(SUITES))
+        return 0
     selected = list(dict.fromkeys(args.suites or SUITES))
     # Before the tool lookup, so a failed source check fails the run even where the compiler is missing.
     for name in selected:
@@ -2793,7 +2806,9 @@ def main():
     cached = cached_compiler() if not kotlinc else None
     if not java or (not kotlinc and not cached):
         print("Android JVM tests need Java and kotlinc, or the Kotlin compiler in the Gradle cache.")
-        return 1 if require_tools else 77
+        return 1 if require_tools and not args.check_tools else 77
+    if args.check_tools:
+        return 0
     for name in selected:
         run_suite(name, SUITES[name], java, kotlinc, cached)
     return 0

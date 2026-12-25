@@ -10,10 +10,14 @@
  * the check itself on the row's own receiver, never the app receiver. Called from test_ui_qt_session_args.cpp's
  * main. */
 
+#include <QByteArray>
+#include <QChar>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
 #include <QLatin1String>
+#include <QList>
+#include <QMap>
 #include <QSettings>
 #include <QString>
 #include <QStringList>
@@ -22,6 +26,7 @@
 #include <QVariantMap>
 #include <QtGlobal>
 #include <stdio.h>
+#include <utility>
 #include "app_prefs.h"
 #include "decryption_profile_provider.h"
 #include "json_store.h"

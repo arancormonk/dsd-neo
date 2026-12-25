@@ -1500,7 +1500,7 @@ Item {
             if (isNaN(mhz) || !(mhz > 0))
                 return;
             goToSheet.visible = false;
-            Qt.inputMethod.hide();
+            InputMethod.hide();
             screen.stopSweep();
             // The field's validator accepts up to 99999 MHz and goTo() refuses
             // anything past its own uint bound, so a number this sheet took can

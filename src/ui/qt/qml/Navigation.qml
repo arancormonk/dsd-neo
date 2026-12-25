@@ -229,7 +229,7 @@ QtObject {
         if (item.focus)
             item.focus = false;
         if (active && edits)
-            Qt.inputMethod.hide();
+            InputMethod.hide();
     }
     // The control with the keyboard was destroyed with it (a row a
     // confirmation's action took away, after the hand-back gave it the
@@ -448,11 +448,11 @@ QtObject {
         commitComposing(false);
         if (window && window.activeFocusItem)
             window.activeFocusItem.focus = false;
-        Qt.inputMethod.hide();
+        InputMethod.hide();
     }
     function back(window) {
         commitComposing(false);
-        if (Qt.inputMethod.visible) {
+        if (InputMethod.visible) {
             clearInput(window);
             return true;
         }

@@ -320,7 +320,7 @@ Item {
             compare(choice.Accessible.role, Accessible.RadioButton);
             verify(choice.Accessible.checkable);
             verify(choice.Accessible.checked);
-            verify(choice.checked);
+            verify(choice.chosen);
             compare(flow.companions[flow.requiredFiles[0]], stored);
             // Issue #718: "Choose a file…" keeps the current companion until the
             // picker hands back a replacement; a rejected picker leaves it.
@@ -354,7 +354,7 @@ Item {
             addKeys("other.csv", "keysDec");
             openSheet();
             verify(!flow.companions[flow.requiredFiles[0]]);
-            verify(!item("csvLibraryChoice_0_0").checked);
+            verify(!item("csvLibraryChoice_0_0").chosen);
         }
         function test_mismatched_key_type_explained() {
             addKeys("wanted.csv", "keysHex");

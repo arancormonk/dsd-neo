@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.FutureTask
 import java.util.concurrent.RejectedExecutionException
@@ -95,8 +96,11 @@ object LocationSupport {
     }
 
     /** [forSites]: coordinates only (no postal code), as fresh and accurate as the providers give. */
-    private class Request(val activity: Activity, val id: Long, val forSites: Boolean, val prompt: Prompt) {
-        val manager = activity.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    private class Request(activity: Activity, val id: Long, val forSites: Boolean, val prompt: Prompt) {
+        // Only which activity asked: everything the request does goes through the application, so it keeps none alive.
+        private val asker = WeakReference(activity)
+        val applicationContext: Context = activity.applicationContext
+        val manager = applicationContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val signals = mutableListOf<CancellationSignal>()
         val listeners = mutableListOf<LocationListener>()
         val pendingProviders = mutableSetOf<String>()
@@ -107,6 +111,8 @@ object LocationSupport {
         var gpsGrace: Runnable? = null
         var graceOver = false
         var geocodeTask: FutureTask<Unit>? = null
+
+        fun askedBy(activity: Activity) = asker.get() === activity
     }
 
     @JvmStatic fun requestCurrentLocation(activity: Activity, id: Long) = request(activity, id, false, Prompt.IF_NONE)
@@ -171,7 +177,7 @@ object LocationSupport {
 
     /** The answer to the prompt: it resumes [request] only while it is the active one and asked [activity]. */
     private fun permissionAnswered(request: Request, activity: Activity, grants: IntArray) {
-        if (active !== request || request.activity !== activity) return
+        if (active !== request || !request.askedBy(activity)) return
         when {
             // An interrupted prompt comes back with no answers, and Android says to treat it as a cancellation: the
             // launcher icon or the notification brings the singleTask activity forward and closes the prompt (#782).
@@ -182,41 +188,16 @@ object LocationSupport {
         }
     }
 
-    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     private fun locate(request: Request) {
         if (active !== request) return
         armTimeout(request, "Location request timed out; use Browse.")
-        // Both providers honor coarse permission. The platform fused provider is public
-        // from API 31; it does not require a Google Play Services dependency.
-        val candidates = mutableListOf<String>()
-        val fine = request.activity.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (Build.VERSION.SDK_INT >= 31) candidates.add(LocationManager.FUSED_PROVIDER)
-        candidates.add(LocationManager.NETWORK_PROVIDER)
-        if (request.forSites && fine) candidates.add(LocationManager.GPS_PROVIDER)
-        val providers = candidates.filter { provider ->
-            try { request.manager.isProviderEnabled(provider) } catch (_: Exception) { false }
-        }
+        val fine = LocationPermission.granted(request.applicationContext, Manifest.permission.ACCESS_FINE_LOCATION)
+        val providers = enabledProviders(request, fine)
         if (providers.isEmpty()) {
-            // Location switched off for the whole device, or on with no provider this access may use (approximate
-            // access on Android 10-11 with the network provider off): the map sends each to its own settings.
-            finish(request, false, "", "", when {
-                locationOff(request.manager) -> LOCATION_OFF_ERROR
-                // Approximate access on Android 10-11 asks the network provider only; GPS is there, for precise access.
-                !fine && gpsEnabled(request.manager) -> PRECISE_NEEDED_ERROR
-                else -> PROVIDER_ERROR
-            })
+            finish(request, false, "", "", noProviderError(request, fine))
             return
         }
-        // With GPS asked, only its own cache is a measurement: the fused provider's last location can be the position
-        // it handed an earlier request, stamped as new.
-        val cacheProviders = if (LocationManager.GPS_PROVIDER in providers) listOf(LocationManager.GPS_PROVIDER) else providers
-        val cached = cacheProviders.mapNotNull { provider ->
-            try { request.manager.getLastKnownLocation(provider) } catch (_: Exception) { null }
-        }.filter { usableFix(it, request.forSites) }
-            .let { fixes ->
-                if (request.forSites) fixes.minByOrNull { it.accuracy }
-                else fixes.maxByOrNull { it.elapsedRealtimeNanos }
-            }
+        val cached = cachedFix(request, providers)
         if (cached != null && (!request.forSites || cached.accuracy <= SITE_TARGET_ACCURACY_M)) {
             gotFix(request, cached)
             return
@@ -224,46 +205,99 @@ object LocationSupport {
         // Register all candidates before any callback can arrive. A silent or failed
         // provider must not prevent another provider from satisfying the request.
         request.pendingProviders.addAll(providers)
-        if (request.forSites && LocationManager.GPS_PROVIDER in providers) {
-            request.gpsGrace = Runnable {
-                request.gpsGrace = null
-                request.graceOver = true
-                settleSite(request)
-            }.also { main.postDelayed(it, GPS_GRACE_MS) }
-        }
+        if (request.forSites && LocationManager.GPS_PROVIDER in providers) startGpsGrace(request)
         for (provider in providers) {
             if (active !== request || request.fix != null) break
-            try {
-                if (Build.VERSION.SDK_INT >= 31) {
-                    val signal = CancellationSignal()
-                    request.signals.add(signal)
-                    // High accuracy when precise location is allowed, so the fused provider measures (GPS included)
-                    // rather than answering from what it holds; approximate location gets the balanced default.
-                    val quality = if (request.forSites && fine) LocationRequest.QUALITY_HIGH_ACCURACY
-                        else LocationRequest.QUALITY_BALANCED_POWER_ACCURACY
-                    val current = LocationRequest.Builder(0L).setQuality(quality).setDurationMillis(TIMEOUT_MS).build()
-                    request.manager.getCurrentLocation(provider, current, signal, request.activity.mainExecutor) { location ->
-                        providerResult(request, provider, location)
-                    }
-                } else if (Build.VERSION.SDK_INT >= 30) {
-                    val signal = CancellationSignal()
-                    request.signals.add(signal)
-                    request.manager.getCurrentLocation(provider, signal, request.activity.mainExecutor) { location ->
-                        providerResult(request, provider, location)
-                    }
-                } else {
-                    val listener = object : LocationListener {
-                        override fun onLocationChanged(location: Location) { providerResult(request, provider, location) }
-                        override fun onProviderDisabled(provider: String) { providerResult(request, provider, null) }
-                        override fun onProviderEnabled(provider: String) {}
-                        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
-                    }
-                    request.listeners.add(listener)
-                    request.manager.requestSingleUpdate(provider, listener, Looper.getMainLooper())
+            askProvider(request, provider, fine)
+        }
+    }
+
+    /** The providers [request] may ask that are turned on; [fine]: precise location is allowed. */
+    private fun enabledProviders(request: Request, fine: Boolean): List<String> {
+        // Both providers honor coarse permission. The platform fused provider is public
+        // from API 31; it does not require a Google Play Services dependency.
+        val candidates = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= 31) candidates.add(LocationManager.FUSED_PROVIDER)
+        candidates.add(LocationManager.NETWORK_PROVIDER)
+        if (request.forSites && fine) candidates.add(LocationManager.GPS_PROVIDER)
+        return candidates.filter { provider ->
+            try { request.manager.isProviderEnabled(provider) } catch (_: Exception) { false }
+        }
+    }
+
+    /**
+     * Why no provider can answer: location switched off for the whole device, or on with no provider this access may
+     * use (approximate access on Android 10-11 with the network provider off). The map sends each to its own settings.
+     */
+    private fun noProviderError(request: Request, fine: Boolean): String = when {
+        locationOff(request.manager) -> LOCATION_OFF_ERROR
+        // Approximate access on Android 10-11 asks the network provider only; GPS is there, for precise access.
+        !fine && gpsEnabled(request.manager) -> PRECISE_NEEDED_ERROR
+        else -> PROVIDER_ERROR
+    }
+
+    /** The best usable fix the providers already hold: a site request's most accurate, any other's newest; or null. */
+    private fun cachedFix(request: Request, providers: List<String>): Location? {
+        // With GPS asked, only its own cache is a measurement: the fused provider's last location can be the position
+        // it handed an earlier request, stamped as new.
+        val holders = if (LocationManager.GPS_PROVIDER in providers) listOf(LocationManager.GPS_PROVIDER) else providers
+        val fixes = holders.mapNotNull { lastKnown(request.manager, it) }.filter { usableFix(it, request.forSites) }
+        return if (request.forSites) fixes.minByOrNull { it.accuracy } else fixes.maxByOrNull { it.elapsedRealtimeNanos }
+    }
+
+    private fun lastKnown(manager: LocationManager, provider: String): Location? = try {
+        manager.getLastKnownLocation(provider)
+    } catch (_: SecurityException) {
+        null // Access was taken back since the request read it.
+    } catch (_: Exception) {
+        null
+    }
+
+    /** A site request waits up to [GPS_GRACE_MS] for GPS before another provider's answer may settle it. */
+    private fun startGpsGrace(request: Request) {
+        request.gpsGrace = Runnable {
+            request.gpsGrace = null
+            request.graceOver = true
+            settleSite(request)
+        }.also { main.postDelayed(it, GPS_GRACE_MS) }
+    }
+
+    /** Asks [provider] for one location, in the form this Android has; one that cannot be asked has answered null. */
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    private fun askProvider(request: Request, provider: String, fine: Boolean) {
+        val executor = request.applicationContext.mainExecutor
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                val signal = CancellationSignal()
+                request.signals.add(signal)
+                // High accuracy when precise location is allowed, so the fused provider measures (GPS included)
+                // rather than answering from what it holds; approximate location gets the balanced default.
+                val quality = if (request.forSites && fine) LocationRequest.QUALITY_HIGH_ACCURACY
+                    else LocationRequest.QUALITY_BALANCED_POWER_ACCURACY
+                val current = LocationRequest.Builder(0L).setQuality(quality).setDurationMillis(TIMEOUT_MS).build()
+                request.manager.getCurrentLocation(provider, current, signal, executor) { location ->
+                    providerResult(request, provider, location)
                 }
-            } catch (_: Exception) {
-                providerResult(request, provider, null)
+            } else if (Build.VERSION.SDK_INT >= 30) {
+                val signal = CancellationSignal()
+                request.signals.add(signal)
+                request.manager.getCurrentLocation(provider, signal, executor) { location ->
+                    providerResult(request, provider, location)
+                }
+            } else {
+                val listener = object : LocationListener {
+                    override fun onLocationChanged(location: Location) { providerResult(request, provider, location) }
+                    override fun onProviderDisabled(provider: String) { providerResult(request, provider, null) }
+                    override fun onProviderEnabled(provider: String) {}
+                    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                }
+                request.listeners.add(listener)
+                request.manager.requestSingleUpdate(provider, listener, Looper.getMainLooper())
             }
+        } catch (_: SecurityException) {
+            providerResult(request, provider, null) // Access was taken back since the request read it.
+        } catch (_: Exception) {
+            providerResult(request, provider, null)
         }
     }
 
@@ -277,6 +311,9 @@ object LocationSupport {
 
     /** A request ending without a fix: [error], unless the device's location was switched off meanwhile. */
     private fun noFix(request: Request, error: String) = if (locationOff(request.manager)) LOCATION_OFF_ERROR else error
+
+    /** The platform's fused provider, public from API 31. */
+    private fun isFused(provider: String) = Build.VERSION.SDK_INT >= 31 && provider == LocationManager.FUSED_PROVIDER
 
     private fun gpsEnabled(manager: LocationManager): Boolean =
         try { manager.isProviderEnabled(LocationManager.GPS_PROVIDER) } catch (_: Exception) { false }
@@ -304,7 +341,7 @@ object LocationSupport {
                 && location!!.accuracy <= SITE_TARGET_ACCURACY_M) {
                 // A new measurement settles at once. It beats a fused answer that only claimed to be more accurate
                 // (see GPS_GRACE_MS), but not a more accurate network measurement still fresh.
-                val measured = request.answers.filterKeys { it != LocationManager.FUSED_PROVIDER }.values
+                val measured = request.answers.filterKeys { !isFused(it) }.values
                     .filter { usableFix(it, true) }.minWithOrNull(BETTER_FIX)
                 if (measured != null) {
                     gotFix(request, measured)
@@ -362,7 +399,7 @@ object LocationSupport {
         }
         armTimeout(request, "Geocoding timed out; use Browse.")
         // Capture only application context and coordinates; an abandoned geocoder must not retain an Activity.
-        val context = request.activity.applicationContext
+        val context = request.applicationContext
         val latitude = location.latitude
         val longitude = location.longitude
         val id = request.id
@@ -437,7 +474,7 @@ object LocationSupport {
     }
 
     @JvmStatic fun onDestroy(activity: Activity) {
-        active?.takeIf { it.activity === activity }?.let {
+        active?.takeIf { it.askedBy(activity) }?.let {
             finish(it, false, "", "", "Location request cancelled; use Browse.")
         }
         LocationPermission.onDestroy(activity)

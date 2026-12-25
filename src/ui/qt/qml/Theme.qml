@@ -25,7 +25,7 @@ QtObject {
         var revision = fontRevision;
         if (typeof decoderHost !== "undefined" && decoderHost && decoderHost.usesPlatformFontScaling === true)
             return decoderHost.fontPixelSize(16) / 16;
-        return Math.min(1.6, Math.max(1, Qt.application.font.pixelSize / 16));
+        return Math.min(1.6, Math.max(1, Application.font.pixelSize / 16));
     }
     // Whether the on-screen keyboard is shown, decided by the host first: a
     // keyboard top it reports (0 or more) is the answer, and a host that
@@ -41,15 +41,15 @@ QtObject {
             return true;
         if (host && host.reportsKeyboard === true)
             return false;
-        var method = input || Qt.inputMethod;
+        var method = input || InputMethod;
         return method.visible === true && method.keyboardRectangle.height > 0;
     }
     function keyboardTop(item) {
         var host = typeof decoderHost !== "undefined" ? decoderHost : null;
         if (host && typeof host.keyboardTop === "number" && host.keyboardTop >= 0)
             return Math.min(item.height, item.mapFromItem(null, 0, host.keyboardTop).y);
-        var keyboard = Qt.inputMethod.keyboardRectangle;
-        return Qt.inputMethod.visible && keyboard.height > 0 ? Math.min(item.height, item.mapFromItem(null, 0, keyboard.y).y) : item.height;
+        var keyboard = InputMethod.keyboardRectangle;
+        return InputMethod.visible && keyboard.height > 0 ? Math.min(item.height, item.mapFromItem(null, 0, keyboard.y).y) : item.height;
     }
     readonly property int fontRevision: (typeof decoderHost !== "undefined" && decoderHost && decoderHost.fontRevision !== undefined) ? decoderHost.fontRevision : 0
     function fontSize(pixels) {

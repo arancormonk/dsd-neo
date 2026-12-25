@@ -164,7 +164,7 @@ ModalSheet {
     }
     function focusSelected() {
         for (var i = 0; i < rowRepeater.count; i++) {
-            var row = rowRepeater.itemAt(i);
+            var row = rowRepeater.itemAt(i) as RecordingRow;
             if (row && row.key === selectedId) {
                 row.forceActiveFocus();
                 return;
@@ -310,7 +310,7 @@ ModalSheet {
                     return sheet.rowLine(recording);
                 }
             }
-            Rectangle {
+            component RecordingRow: Rectangle {
                 id: row
                 // Issue #902: its reach for the keyboard (PressGate).
                 readonly property bool inReach: Navigation.allows(row) && row.visible && row.live
@@ -413,6 +413,7 @@ ModalSheet {
                     }
                 }
             }
+            RecordingRow {}
         }
     }
     OutlineButton {

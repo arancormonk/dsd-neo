@@ -164,7 +164,7 @@ def main():
     out.append("")
     out.append("/* Bytes 0x80 to 0xFF of schemes 2 to 25, in scheme order; 0x00 to 0x7F is ASCII in all of them. */")
     out.append(f"static const uint16_t k_upper_halves[{len(uppers)}][128] = {{")
-    for scheme, upper in zip(sorted(SCHEMES), uppers):
+    for scheme, upper in zip(sorted(SCHEMES), uppers, strict=True):
         out.append(f"    /* {scheme}: {SCHEMES[scheme][2]} */")
         out.append("    {")
         out.append(c_rows(upper, indent="        "))

@@ -1,0 +1,6 @@
+name: "DSD-neo CodeQL config for Kotlin"
+
+# The security queries. The quality ones report calls that Android versions the app
+# supports still need, and variables the compiler makes, which no change can clear.
+queries:
+  - uses: security-extended

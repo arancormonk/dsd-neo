@@ -8,8 +8,9 @@ Usage: tools/check_install_runtime_destinations.sh [cmake-file...]
 Validate that install(TARGETS ...) rules with LIBRARY/ARCHIVE destinations
 also specify a RUNTIME destination (needed for DLL installs on Windows).
 
-When no files are passed, scans tracked CMake files in the repository,
-excluding src/third_party/.
+When no files are passed, scans every tracked CMakeLists.txt and *.cmake file
+in the repository, excluding the vendored sources under src/third_party/ and
+android/third_party/.
 USAGE
 }
 
@@ -21,25 +22,35 @@ fi
 repo_root="$(git rev-parse --show-toplevel 2> /dev/null || pwd)"
 cd "$repo_root"
 
+# A pathspec without a wildcard matches one path only, so the root CMakeLists.txt
+# and the nested ones each need their own.
+# NUL-separated: git quotes a name with other than plain characters in it, and the
+# quoted name is no file.
+list_cmake_files() {
+  if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+    git ls-files -z -- 'CMakeLists.txt' '*/CMakeLists.txt' '*.cmake'
+  else
+    find . -type f \( -name 'CMakeLists.txt' -o -name '*.cmake' \) -print0
+  fi
+}
+
 cmake_files=()
 if [[ $# -gt 0 ]]; then
   cmake_files=("$@")
 else
-  if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
-    while IFS= read -r f; do
-      case "$f" in
-        src/third_party/*) continue ;;
-      esac
-      cmake_files+=("$f")
-    done < <(git ls-files -- 'CMakeLists.txt' '*.cmake')
-  else
-    while IFS= read -r f; do
-      case "$f" in
-        src/third_party/*) continue ;;
-      esac
-      cmake_files+=("$f")
-    done < <(find . -type f \( -name 'CMakeLists.txt' -o -name '*.cmake' \) | sed 's#^\./##' | sort)
-  fi
+  listing=$(mktemp)
+  trap 'rm -f "$listing"' EXIT
+  list_cmake_files > "$listing"
+  while IFS= read -r -d '' f; do
+    f=${f#./}
+    # The vendored snapshots .githooks/pre-push drops. android/third_party/CMakeLists.txt
+    # beside them is the project's own.
+    case "$f" in
+      build/* | src/third_party/*) continue ;;
+      android/third_party/libusb/* | android/third_party/librtlsdr/* | android/third_party/libairspy/*) continue ;;
+    esac
+    cmake_files+=("$f")
+  done < "$listing"
 fi
 
 if [[ ${#cmake_files[@]} -eq 0 ]]; then

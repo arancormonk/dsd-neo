@@ -50,7 +50,7 @@ def best_lag(got, sent, first=0, last=MAX_LAG, start=0, limit=None):
         window = got[lag + start : lag + start + align]
         if len(window) < align:
             break
-        agree = sum(1 for a, b in zip(window, part) if a == b)
+        agree = sum(1 for a, b in zip(window, part, strict=False) if a == b)
         if best is None or agree > best[0]:
             best = (agree, lag)
     if best is None:

@@ -7,12 +7,14 @@
 #include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
+#include <QtQmlIntegration/qqmlintegration.h>
 #include <functional>
 
 namespace dsd_qt {
 // Observe input without consuming it, so any intervening gesture cancels a queued restart.
 class SiteInteractionGuard : public QObject {
     Q_OBJECT
+    QML_NAMED_ELEMENT(SiteInteractionGuard)
   public:
     explicit SiteInteractionGuard(QObject* parent = nullptr);
   Q_SIGNALS:

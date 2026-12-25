@@ -13,6 +13,7 @@ set -euo pipefail
 #      runs in the background. Those tools may already have run scoped inside
 #      the hook, so they wait for it to finish rather than share its log files.
 #   3. The fuzz smoke pass, if the build in phase 2 produced binaries to smoke.
+#   4. The APK and Android lint over it.
 # Every failure is reported at the end. DSD_HOOK_SERIAL=1 runs everything one
 # after another in the foreground and stops at the first failure.
 #
@@ -83,6 +84,9 @@ else
   echo "quality-preflight: skipping the fuzz smoke pass (the fuzz build failed)." >&2
   runner_note_skipped "fuzz smoke pass: the fuzz build failed"
 fi
+
+# Phase 4: lint reads the Gradle project the APK build generates.
+run_check --stream "Android app build and lint (tools/android_lint.sh --build)" tools/android_lint.sh --build
 
 # The pre-push checks run here with DSD_HOOK_FAIL_ON_MISSING_TOOLS=1 (exported
 # above), so a tool missing inside them arrives as a failed check. The gaps this

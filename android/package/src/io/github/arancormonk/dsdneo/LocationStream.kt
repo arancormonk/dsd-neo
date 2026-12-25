@@ -57,7 +57,7 @@ object LocationStream {
     private var lastGeneration = 0L
 
     /** A start asked for in foreground epoch [epoch] that waits for the app to be visible. */
-    private class Deferred(val context: Context, val call: Long, val epoch: Long)
+    private class Deferred(val applicationContext: Context, val call: Long, val epoch: Long)
 
     /** One provider's fix, as the poll needs it. */
     private class Fix(val provider: String, val lat: Double, val lon: Double, val accuracyM: Float, val elapsedNs: Long)
@@ -67,7 +67,7 @@ object LocationStream {
         fun with(state: String, fixes: List<Fix> = this.fixes) = Snapshot(generation, state, fixes)
     }
 
-    private class Subscription(val generation: Long, var serial: Long, val context: Context, var snapshot: Snapshot) {
+    private class Subscription(val generation: Long, var serial: Long, val applicationContext: Context, var snapshot: Snapshot) {
         var manager: LocationManager? = null
         val listeners = mutableListOf<LocationListener>()
         val enabled = mutableSetOf<String>()
@@ -138,7 +138,7 @@ object LocationStream {
         visible = true
         val waiting = deferred ?: return
         deferred = null
-        if (waiting.epoch == ForegroundEpoch.current()) start(waiting.context, waiting.call)
+        if (waiting.epoch == ForegroundEpoch.current()) start(waiting.applicationContext, waiting.call)
     }
 
     /** Activity `onStop`, on the main looper: the foreground is gone, so the feed stops before Qt's thread freezes. */
@@ -169,7 +169,7 @@ object LocationStream {
      */
     internal fun permissionAnswered() {
         val subscription = current ?: return
-        if (subscription.listeners.isEmpty()) start(subscription.context, subscription.serial, renew = true)
+        if (subscription.listeners.isEmpty()) start(subscription.applicationContext, subscription.serial, renew = true)
     }
 
     private fun withdraw() {
@@ -204,7 +204,7 @@ object LocationStream {
 
     /** Registers every present provider, enabled or not (a disabled one starts when location is turned on). */
     private fun register(subscription: Subscription): String {
-        val manager = subscription.context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val manager = subscription.applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             ?: return PROVIDER_UNAVAILABLE
         subscription.manager = manager
         val present = try { manager.allProviders } catch (_: Exception) { emptyList<String>() }
@@ -218,10 +218,12 @@ object LocationStream {
                 if (Build.VERSION.SDK_INT >= 31) {
                     val request = LocationRequest.Builder(INTERVAL_MS).setMinUpdateIntervalMillis(INTERVAL_MS)
                         .setMinUpdateDistanceMeters(0f).setQuality(LocationRequest.QUALITY_HIGH_ACCURACY).build()
-                    manager.requestLocationUpdates(provider, request, subscription.context.mainExecutor, feed)
+                    manager.requestLocationUpdates(provider, request, subscription.applicationContext.mainExecutor, feed)
                 } else {
                     manager.requestLocationUpdates(provider, INTERVAL_MS, 0f, feed, Looper.getMainLooper())
                 }
+            } catch (_: SecurityException) {
+                continue // Precise access was taken back since start() read it.
             } catch (_: Exception) {
                 continue
             }

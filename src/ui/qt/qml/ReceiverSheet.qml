@@ -158,7 +158,7 @@ ModalSheet {
     }
     function closeEditor() {
         visible = false;
-        Qt.inputMethod.hide();
+        InputMethod.hide();
     }
     function requestClose() {
         if (visible && value() !== openedValue)

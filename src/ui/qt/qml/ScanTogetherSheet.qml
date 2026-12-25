@@ -20,11 +20,18 @@ ModalSheet {
 
     // The card's list, by uid: rows can move while the sheet is open.
     property string primaryUid: ""
-    readonly property var primary: (revision, scanLists.getByUid(primaryUid))
+    readonly property var primary: {
+        void revision;
+        return scanLists.getByUid(primaryUid);
+    }
     // The other ready lists, each {uid, name, entryCount, reason}, in Home order. A reason is
     // judged with the lists already switched on (issue #890: a TETRA DMO target in any of them
     // sets the whole session's bandwidth), so it follows the choice.
-    readonly property var others: (revision, chosen, otherLists())
+    readonly property var others: {
+        void revision;
+        void chosen;
+        return otherLists();
+    }
     // The uids switched on here, in Home order.
     property var chosen: []
     readonly property int listCount: 1 + chosen.length

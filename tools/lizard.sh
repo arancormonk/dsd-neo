@@ -22,7 +22,8 @@ Options:
                  report ask for workers explicitly.
 
 Arguments:
-  paths...       Optional paths to scan. Default: src include apps
+  paths...       Optional paths to scan. Default: src include apps android, C/C++
+                 and Kotlin.
 USAGE
 }
 
@@ -112,7 +113,7 @@ if ! command -v lizard > /dev/null 2>&1; then
 fi
 
 if [[ ${#TARGETS[@]} -eq 0 ]]; then
-  TARGETS=(src include apps)
+  TARGETS=(src include apps android)
 fi
 
 # Lizard switches its pool from map to imap_unordered as soon as -t is above 1,
@@ -129,6 +130,7 @@ fi
 LOG_FILE=".lizard.local.out"
 ARGS=(
   -l cpp
+  -l kotlin
   -t "$JOBS"
   -C "$CCN"
   -L "$LENGTH"
@@ -137,6 +139,8 @@ ARGS=(
   -x "./build/*"
   -x "src/third_party/*"
   -x "./src/third_party/*"
+  -x "android/third_party/*"
+  -x "./android/third_party/*"
 )
 
 if [[ $STRICT -eq 0 ]]; then

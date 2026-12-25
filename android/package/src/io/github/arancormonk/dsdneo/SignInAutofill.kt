@@ -12,13 +12,13 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.util.SparseArray
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewStructure
 import android.view.ViewTreeObserver
 import android.view.autofill.AutofillManager
 import android.view.autofill.AutofillValue
+import java.lang.ref.WeakReference
 import io.github.arancormonk.dsdneo.SignInAutofillState.Companion.PASSWORD
 import io.github.arancormonk.dsdneo.SignInAutofillState.Companion.USERNAME
 import io.github.arancormonk.dsdneo.SignInAutofillState.Effect
@@ -69,7 +69,8 @@ object SignInAutofill {
     private val slot = ActivitySlot<Activity>()
     private val state = SignInAutofillState()
     private var host: Host? = null
-    private var qtWindow: View? = null
+    // Both views below are the window's, which holds them while they matter; a weak reference never outlives it.
+    private var qtWindow: WeakReference<View>? = null
     private val qtWindowLayout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> guarded { originChanged() } }
 
     /** Any layout pass in the window may be the one that lays the Qt window out: a held request retries then. */
@@ -98,7 +99,7 @@ object SignInAutofill {
 
     /** The host's place on screen as last reported to the state; null when none was. */
     private var reportedScreen: SignInAutofillState.Offset? = null
-    private var preDrawWatched: View? = null
+    private var preDrawWatched: WeakReference<View>? = null
 
     private val settle = Runnable {
         guarded {
@@ -228,7 +229,7 @@ object SignInAutofill {
     /** The pre-draw watch on the host runs exactly while the state follows a shown fill UI. */
     private fun watchHostWhileShown() {
         val view = host?.takeIf { state.fillUiShown }
-        val watched = preDrawWatched
+        val watched = preDrawWatched?.get()
         if (watched === view) {
             return
         }
@@ -236,7 +237,7 @@ object SignInAutofill {
             watched.viewTreeObserver.removeOnPreDrawListener(hostPreDraw)
         }
         view?.viewTreeObserver?.addOnPreDrawListener(hostPreDraw)
-        preDrawWatched = view
+        preDrawWatched = view?.let { WeakReference(it) }
     }
 
     private fun enabledManager(view: View): AutofillManager? =
@@ -245,7 +246,7 @@ object SignInAutofill {
     private fun apply(manager: AutofillManager, view: View, effect: Effect) {
         when (effect) {
             is Effect.Request -> manager.requestAutofill(view, effect.vid, onScreen(view, effect.rect))
-            Effect.HideTextHandle -> QtCursorHandle.hide(qtWindow, HostDiagnostics::submit)
+            Effect.HideTextHandle -> QtCursorHandle.hide(qtWindow?.get(), HostDiagnostics::submit)
             is Effect.Enter -> manager.notifyViewEntered(view, effect.vid, onScreen(view, effect.rect))
             is Effect.Exit -> manager.notifyViewExited(view, effect.vid)
             is Effect.Held -> HostDiagnostics.submit("sign-in autofill: request held until the Qt window is laid out")
@@ -314,7 +315,7 @@ object SignInAutofill {
 
     /** The cached Qt window view, or the largest visible one under Qt's root layout once that left the window. */
     private fun qtWindowView(view: Host): View? {
-        qtWindow?.let { cached ->
+        qtWindow?.get()?.let { cached ->
             if (cached.isAttachedToWindow && cached.isShown) {
                 return cached
             }
@@ -335,19 +336,19 @@ object SignInAutofill {
             }
         }
         best?.addOnLayoutChangeListener(qtWindowLayout)
-        qtWindow = best
+        qtWindow = best?.let { WeakReference(it) }
         return best
     }
 
     private fun forgetQtWindow() {
-        qtWindow?.removeOnLayoutChangeListener(qtWindowLayout)
+        qtWindow?.get()?.removeOnLayoutChangeListener(qtWindowLayout)
         qtWindow = null
     }
 
     private fun removeHost() {
         forgetQtWindow()
         main.removeCallbacks(settle)
-        preDrawWatched?.let { if (it.viewTreeObserver.isAlive) it.viewTreeObserver.removeOnPreDrawListener(hostPreDraw) }
+        preDrawWatched?.get()?.let { if (it.viewTreeObserver.isAlive) it.viewTreeObserver.removeOnPreDrawListener(hostPreDraw) }
         preDrawWatched = null
         reportedScreen = null
         callbackManager?.unregisterCallback(fillUiEvents)
@@ -416,6 +417,7 @@ object SignInAutofill {
     /** The virtual form's host view; see [SignInAutofill]. */
     private class Host(context: Context) : View(context) {
         init {
+            // Not clickable in any way, so View.onTouchEvent() takes no touch and each goes on to Qt.
             isFocusable = false
             isFocusableInTouchMode = false
             isClickable = false
@@ -424,8 +426,6 @@ object SignInAutofill {
             importantForAutofill = IMPORTANT_FOR_AUTOFILL_YES
             setWillNotDraw(true)
         }
-
-        override fun onTouchEvent(event: MotionEvent): Boolean = false
 
         override fun onProvideAutofillVirtualStructure(structure: ViewStructure, flags: Int) {
             guarded { provideStructure(this, structure) }

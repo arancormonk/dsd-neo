@@ -484,7 +484,7 @@ Item {
         if (kind === "avoids")
             return avoidsExportLine;
         var loader = sessionDetections.item ? sessionDetections : idleDetections;
-        return loader.item ? loader.item.exportLine : null;
+        return loader.item ? (loader.item as RecentDetections).exportLine : null;
     }
     // Each message is read out once, as StoreNoticeCard.announceNew() reads
     // its notices: only while its line is on the visible screen with nothing
@@ -1399,129 +1399,130 @@ Item {
     }
     // Recent detections: after Now while a search runs, after the ranges while
     // idle. Five, then Show more adds the next 25.
-    Component {
-        id: recentDetections
-        Column {
-            spacing: Theme.gap
-            // The export result line, for the screen's announceExport().
-            readonly property Item exportLine: detectionsExportLine
-            ReadableText { heading: true; text: qsTr("Recent detections"); color: Theme.textPrimary; font.family: Theme.sans; font.pixelSize: Theme.fontSize(17); font.weight: Font.DemiBold }
-            ReadableText {
+    component RecentDetections: Column {
+        spacing: Theme.gap
+        // The export result line, for the screen's announceExport().
+        readonly property Item exportLine: detectionsExportLine
+        ReadableText { heading: true; text: qsTr("Recent detections"); color: Theme.textPrimary; font.family: Theme.sans; font.pixelSize: Theme.fontSize(17); font.weight: Font.DemiBold }
+        ReadableText {
+            width: parent.width
+            visible: !searchModel || searchModel.history.length === 0
+            text: qsTr("Detections appear here even when no digital content is decoded.")
+            color: Theme.textSecondary
+            wrapMode: Text.Wrap
+            font.family: Theme.sans
+            font.pixelSize: Theme.fontSize(14)
+        }
+        // Issue #826 B1: the screen is hidden, never destroyed, while a
+        // search runs on: a hidden screen builds and destroys no rows (each
+        // one an accessibility event on Android). The rows keep their last
+        // model while hidden rather than an empty one, so the page keeps its
+        // height and the reader's place; they follow the history again on
+        // show, and a shrink resetView() made on hide lands then. A Loader
+        // item made while hidden starts with no rows and fills on show.
+        Binding {
+            target: historyRows
+            property: "model"
+            value: searchModel ? searchModel.history.slice(0, screen.historyLimit) : []
+            when: screen.listsLive
+            restoreMode: Binding.RestoreNone
+        }
+        Repeater {
+            id: historyRows
+            Column {
+                required property var modelData
+                objectName: "searchHistoryRow"
                 width: parent.width
-                visible: !searchModel || searchModel.history.length === 0
-                text: qsTr("Detections appear here even when no digital content is decoded.")
-                color: Theme.textSecondary
-                wrapMode: Text.Wrap
-                font.family: Theme.sans
-                font.pixelSize: Theme.fontSize(14)
-            }
-            // Issue #826 B1: the screen is hidden, never destroyed, while a
-            // search runs on: a hidden screen builds and destroys no rows (each
-            // one an accessibility event on Android). The rows keep their last
-            // model while hidden rather than an empty one, so the page keeps its
-            // height and the reader's place; they follow the history again on
-            // show, and a shrink resetView() made on hide lands then. A Loader
-            // item made while hidden starts with no rows and fills on show.
-            Binding {
-                target: historyRows
-                property: "model"
-                value: searchModel ? searchModel.history.slice(0, screen.historyLimit) : []
-                when: screen.listsLive
-                restoreMode: Binding.RestoreNone
-            }
-            Repeater {
-                id: historyRows
-                Column {
-                    required property var modelData
-                    objectName: "searchHistoryRow"
+                spacing: 5
+                Item {
                     width: parent.width
-                    spacing: 5
-                    Item {
-                        width: parent.width
-                        height: Math.max(rowText.height, rowActions.height)
-                        Column {
-                            id: rowText
-                            width: parent.width - rowActions.width - 8
-                            spacing: 5
-                            ReadableText { objectName: "searchHistoryReading"; width: parent.width; text: screen.keepValues(modelData.freqMHz + " MHz · " + Util.fixed(modelData.power, 1) + " dBFS"); color: Theme.textPrimary; font.family: Theme.mono; font.pixelSize: Theme.fontSize(15); wrapMode: Text.Wrap }
-                            Text {
-                                id: historyDetail
-                                // Issue #902: its reach for the keyboard (PressGate).
-                                readonly property bool inReach: historyDetail.Accessible.focusable
-                                width: parent.width
-                                objectName: "searchHistoryDetail"
-                                // Under its verdict, the site, access code,
-                                // tone and encryption the detection last had,
-                                // in the Now panel's order without the call
-                                // (issue #802), then its saved names and how
-                                // many recordings it kept (issue #809).
-                                readonly property string details: [modelData.site || "", modelData.access || "", modelData.tone || "", modelData.crypt || ""].filter(function (s) { return s.length > 0; }).join(" · ")
-                                readonly property int recordingCount: screen.recordingCount(modelData)
-                                // Issue #902: when the search found it,
-                                // leading the verdict: a clock time today,
-                                // with its date on any other day.
-                                readonly property string foundText: Util.clockText(modelData.started, screen.shownDay)
-                                readonly property string fullText: (foundText ? foundText + " · " : "") + (modelData.confirmed ? modelData.protocol + qsTr(" · confirmed") : qsTr("RF only")) + (modelData.ended ? qsTr(" · ended") : "") + (details ? "\n" + details : "") + (modelData.knownLabel ? "\n" + modelData.knownLabel : "") + (recordingCount > 0 ? "\n" + screen.recordingCountText(recordingCount) : "")
-                                text: {
-                                    // advanceWidth() is a call, which a binding does not
-                                    // track: reading the font re-measures on a scale change.
-                                    var font = historyMetrics.font;
-                                    return screen.keepValues(fullText, width, historyMetrics);
-                                }
-                                // The first line is the fixed verdict, so AutoText
-                                // would draw the names after it as written; plain
-                                // text keeps that should a value ever lead the row.
-                                textFormat: Text.PlainText
-                                // Gated as every node a screen reader reaches
-                                // is (ReadableText): behind an open sheet it
-                                // leaves the tree, and holds no name there.
-                                Accessible.role: !navigationAllowed || !visible ? Accessible.Pane : Accessible.StaticText
-                                readonly property bool navigationAllowed: Navigation.allows(historyDetail)
-                                Accessible.ignored: !navigationAllowed || !visible
-                                Accessible.focusable: navigationAllowed && visible
-                                Accessible.name: !navigationAllowed || !visible ? "" : fullText.replace(/\n/g, " · ")
-                                color: Theme.textSecondary
-                                font.family: Theme.sans
-                                font.pixelSize: Theme.fontSize(13)
-                                wrapMode: Text.Wrap
-                            }
-                        }
-                        IconButton {
-                            id: rowActions
-                            objectName: "searchHistoryActions"
-                            anchors.right: parent.right
-                            icon: "more"
+                    height: Math.max(rowText.height, rowActions.height)
+                    Column {
+                        id: rowText
+                        width: parent.width - rowActions.width - 8
+                        spacing: 5
+                        ReadableText { objectName: "searchHistoryReading"; width: parent.width; text: screen.keepValues(modelData.freqMHz + " MHz · " + Util.fixed(modelData.power, 1) + " dBFS"); color: Theme.textPrimary; font.family: Theme.mono; font.pixelSize: Theme.fontSize(15); wrapMode: Text.Wrap }
+                        Text {
+                            id: historyDetail
+                            // Issue #902: its reach for the keyboard (PressGate).
+                            readonly property bool inReach: historyDetail.Accessible.focusable
+                            width: parent.width
+                            objectName: "searchHistoryDetail"
+                            // Under its verdict, the site, access code,
+                            // tone and encryption the detection last had,
+                            // in the Now panel's order without the call
+                            // (issue #802), then its saved names and how
+                            // many recordings it kept (issue #809).
+                            readonly property string details: [modelData.site || "", modelData.access || "", modelData.tone || "", modelData.crypt || ""].filter(function (s) { return s.length > 0; }).join(" · ")
+                            readonly property int recordingCount: screen.recordingCount(modelData)
+                            // Issue #902: when the search found it,
+                            // leading the verdict: a clock time today,
+                            // with its date on any other day.
                             readonly property string foundText: Util.clockText(modelData.started, screen.shownDay)
-                            accessibleName: foundText.length > 0 ? Util.fill(qsTr("Actions for %1 MHz, %2"), [Util.mhzText(screen.hitHz(modelData)), foundText]) : qsTr("Actions for %1 MHz").arg(Util.mhzText(screen.hitHz(modelData)))
-                            onClicked: screen.openDetectionMenu(modelData, true)
+                            readonly property string fullText: (foundText ? foundText + " · " : "") + (modelData.confirmed ? modelData.protocol + qsTr(" · confirmed") : qsTr("RF only")) + (modelData.ended ? qsTr(" · ended") : "") + (details ? "\n" + details : "") + (modelData.knownLabel ? "\n" + modelData.knownLabel : "") + (recordingCount > 0 ? "\n" + screen.recordingCountText(recordingCount) : "")
+                            text: {
+                                // advanceWidth() is a call, which a binding does not
+                                // track: reading the font re-measures on a scale change.
+                                var font = historyMetrics.font;
+                                return screen.keepValues(fullText, width, historyMetrics);
+                            }
+                            // The first line is the fixed verdict, so AutoText
+                            // would draw the names after it as written; plain
+                            // text keeps that should a value ever lead the row.
+                            textFormat: Text.PlainText
+                            // Gated as every node a screen reader reaches
+                            // is (ReadableText): behind an open sheet it
+                            // leaves the tree, and holds no name there.
+                            Accessible.role: !navigationAllowed || !visible ? Accessible.Pane : Accessible.StaticText
+                            readonly property bool navigationAllowed: Navigation.allows(historyDetail)
+                            Accessible.ignored: !navigationAllowed || !visible
+                            Accessible.focusable: navigationAllowed && visible
+                            Accessible.name: !navigationAllowed || !visible ? "" : fullText.replace(/\n/g, " · ")
+                            color: Theme.textSecondary
+                            font.family: Theme.sans
+                            font.pixelSize: Theme.fontSize(13)
+                            wrapMode: Text.Wrap
                         }
                     }
-                    Rectangle { width: parent.width; height: 1; color: Theme.panelBorder }
+                    IconButton {
+                        id: rowActions
+                        objectName: "searchHistoryActions"
+                        anchors.right: parent.right
+                        icon: "more"
+                        readonly property string foundText: Util.clockText(modelData.started, screen.shownDay)
+                        accessibleName: foundText.length > 0 ? Util.fill(qsTr("Actions for %1 MHz, %2"), [Util.mhzText(screen.hitHz(modelData)), foundText]) : qsTr("Actions for %1 MHz").arg(Util.mhzText(screen.hitHz(modelData)))
+                        onClicked: screen.openDetectionMenu(modelData, true)
+                    }
                 }
-            }
-            OutlineButton { objectName: "searchShowMore"; text: qsTr("Show more"); visible: !!searchModel && searchModel.history.length > screen.historyLimit; onClicked: screen.historyLimit += 25 }
-            // Issue #826: every stored detection, not only the rows shown. The
-            // export's state is the screen's, so a Loader swap keeps it.
-            Column {
-                readonly property bool buttonShown: !!searchModel && searchModel.history.length > 0
-                width: parent.width
-                spacing: 8
-                visible: buttonShown || detectionsExportLine.text.length > 0
-                OutlineButton {
-                    objectName: "searchExportDetections"
-                    width: parent.width
-                    visible: parent.buttonShown
-                    enabled: !screen.exportPending
-                    text: qsTr("Export detections…")
-                    onClicked: screen.beginExport("detections")
-                }
-                ExportMessage {
-                    id: detectionsExportLine
-                    objectName: "searchExportDetectionsMessage"
-                    message: screen.detectionsExportMessage
-                }
+                Rectangle { width: parent.width; height: 1; color: Theme.panelBorder }
             }
         }
+        OutlineButton { objectName: "searchShowMore"; text: qsTr("Show more"); visible: !!searchModel && searchModel.history.length > screen.historyLimit; onClicked: screen.historyLimit += 25 }
+        // Issue #826: every stored detection, not only the rows shown. The
+        // export's state is the screen's, so a Loader swap keeps it.
+        Column {
+            readonly property bool buttonShown: !!searchModel && searchModel.history.length > 0
+            width: parent.width
+            spacing: 8
+            visible: buttonShown || detectionsExportLine.text.length > 0
+            OutlineButton {
+                objectName: "searchExportDetections"
+                width: parent.width
+                visible: parent.buttonShown
+                enabled: !screen.exportPending
+                text: qsTr("Export detections…")
+                onClicked: screen.beginExport("detections")
+            }
+            ExportMessage {
+                id: detectionsExportLine
+                objectName: "searchExportDetectionsMessage"
+                message: screen.detectionsExportMessage
+            }
+        }
+    }
+    Component {
+        id: recentDetections
+        RecentDetections {}
     }
     Row {
         id: footer

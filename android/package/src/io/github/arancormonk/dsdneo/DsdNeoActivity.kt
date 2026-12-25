@@ -222,8 +222,10 @@ class DsdNeoActivity : QtActivity() {
     }
 
     // Qt also translates hardware Back into a key/close event. Consume that
-    // path here so each physical press reaches the shell exactly once. Gesture
-    // Back uses the dispatcher above; QML dismisses the IME before navigation.
+    // path here so each physical press reaches the shell exactly once. On API
+    // 29-32 a Back gesture is that key too, so onBackPressed(), which the key's
+    // default handling calls, is never reached. From API 33 on Back goes to the
+    // callback onCreate registers. QML dismisses the IME before navigation.
     // While a History playlist's session is open, media keys (a headset's
     // button, Bluetooth or car controls) skip Qt, which would consume them,
     // and go to that playlist's own session through a controller on its
@@ -232,6 +234,8 @@ class DsdNeoActivity : QtActivity() {
     // playlist is paused (#909). With no playlist open they stay with Qt.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) ScreenSupport.userInteraction(this)
+        // Android 10-12 send Back only as this key; from 13 on it goes to the callback onCreate registers.
+        //noinspection GestureBackNavigation
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) AppSupport.requestBack()
             return true
@@ -243,10 +247,6 @@ class DsdNeoActivity : QtActivity() {
         }
         return super.dispatchKeyEvent(event)
     }
-
-    @Deprecated("Legacy Back dispatch for API 29–32")
-    override fun onBackPressed() { ScreenSupport.userInteraction(this); AppSupport.requestBack() }
-
 
     // WP-D3: location permission and Activity lifetime. The file browser's Android 10 storage requests (#830) come first:
     // it claims its own codes, a late answer to a cancelled request included.

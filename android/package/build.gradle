@@ -45,8 +45,9 @@ dependencies {
 // Gradle invocation: "assembleRelease" for the apk target and "assembleRelease
 // bundle" for the aab target, so the requested task names are the only
 // per-artifact signal this file sees. An aab build's incidental APK is therefore
-// Play-shaped too.
-def bundleBuild = gradle.startParameter.taskNames.any {
+// Play-shaped too. A lint run builds neither, so -PplayPackage asks for the bundle's
+// shape by name (tools/android_lint.sh checks both).
+def bundleBuild = project.hasProperty('playPackage') || gradle.startParameter.taskNames.any {
     it.tokenize(':').last().startsWith('bundle')
 }
 
@@ -113,8 +114,12 @@ android {
         }
     }
 
-    lintOptions {
-        abortOnError = false
+    // DSD-NEO: a lint finding fails the build; Qt's template lets every one pass.
+    // tools/android_lint.sh runs lintRelease and prints the text report.
+    lint {
+        abortOnError = true
+        warningsAsErrors = true
+        textReport = true
     }
 
     aaptOptions {
@@ -140,6 +145,16 @@ android {
         resConfig "en"
         minSdkVersion qtMinSdkVersion
         targetSdkVersion qtTargetSdkVersion
+        // DSD-NEO: the app ships for arm64 only, so there is no x86_64 build for ChromeOS.
+        //noinspection ChromeOsAbiSupport
         ndk.abiFilters = qtTargetAbiList.split(",")
+    }
+}
+
+// DSD-NEO: the app's Kotlin compiles without warnings. Qt's sources in this project are
+// Java, which this leaves as they are.
+kotlin {
+    compilerOptions {
+        allWarningsAsErrors = true
     }
 }

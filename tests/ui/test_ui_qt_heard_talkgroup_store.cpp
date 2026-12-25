@@ -13,7 +13,10 @@
  * write is one more write, of the newest state; going off screen and quitting write what is owed. Registered only when the Qt
  * frontend is enabled (DSD_ENABLE_QT_UI). */
 
+#include <QByteArray>
+#include <QByteArrayView>
 #include <QCoreApplication>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -23,14 +26,17 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QLatin1String>
+#include <QList>
 #include <QObject>
 #include <QSemaphore>
 #include <QSet>
 #include <QStandardPaths>
 #include <QString>
 #include <QTimer>
-#include <QVector>
 #include <Qt>
+#include <QtEnvironmentVariables>
+#include <QtGlobal>
 #include <algorithm>
 #include <atomic>
 #include <dsd-neo/core/safe_api.h>
@@ -57,9 +63,9 @@ expect(const char* what, bool ok) {
     }
 }
 
-const QString kOwnerA = QStringLiteral("00000000-0000-4000-8000-00000000000a");
-const QString kOwnerB = QStringLiteral("00000000-0000-4000-8000-00000000000b");
-const QString kOwnerC = QStringLiteral("00000000-0000-4000-8000-00000000000c");
+constexpr QLatin1String kOwnerA("00000000-0000-4000-8000-00000000000a");
+constexpr QLatin1String kOwnerB("00000000-0000-4000-8000-00000000000b");
+constexpr QLatin1String kOwnerC("00000000-0000-4000-8000-00000000000c");
 
 bool
 allow_all(const QString&) {
@@ -96,7 +102,7 @@ stored_has(const QString& name, const QString& owner, quint32 id) {
 }
 
 const HeardTalkgroupStore::Entry*
-find(const QVector<HeardTalkgroupStore::Entry>& entries, int variant, quint32 id) {
+find(const QList<HeardTalkgroupStore::Entry>& entries, int variant, quint32 id) {
     const auto it = std::find_if(entries.cbegin(), entries.cend(), [&](const HeardTalkgroupStore::Entry& entry) {
         return entry.variant == variant && entry.id == id;
     });
@@ -231,11 +237,11 @@ void
 test_unknown_kept() {
     const QString name = QStringLiteral("heard_unknown.json");
     fresh(name);
-    const QByteArray fixture = "[{\"v\":2,\"owner\":\"" + kOwnerA.toUtf8()
+    const QByteArray fixture = "[{\"v\":2,\"owner\":\"" + QByteArray(kOwnerA.data())
                                + "\",\"tg\":\"x\",\"extra\":[1,2]},\"text\",7,"
                                  "{\"owner\":\"o\",\"id\":3},"
                                  "{\"v\":1,\"owner\":\""
-                               + kOwnerA.toUtf8()
+                               + QByteArray(kOwnerA.data())
                                + "\",\"variant\":1,\"id\":9,\"first\":10,\"last\":20},"
                                  "{\"v\":1,\"owner\":\"\",\"variant\":1,\"id\":9,\"first\":10,\"last\":20},"
                                  "{\"v\":1,\"owner\":\"p\",\"variant\":1,\"id\":9,\"first\":30,\"last\":20}]";
@@ -349,7 +355,7 @@ test_flush_interval() {
     HeardTalkgroupStore store(name);
     store.setOwnerPolicy(allow_all);
     const qint64 start = 100000;
-    QVector<qint64> writeTimes;
+    QList<qint64> writeTimes;
     int lastCount = 0;
     for (qint64 now = start; now <= start + 120000; now += 250) {
         if ((now - start) % 1000 == 0) {
@@ -590,7 +596,7 @@ test_before_edit_hook() {
     store.observe(kOwnerA, 1, 100, 10);
     store.observe(kOwnerA, 1, 200, 20);
     store.forget(kOwnerA, 100);
-    QVector<HeardTalkgroupStore::Entry> left = store.entriesFor(kOwnerA);
+    QList<HeardTalkgroupStore::Entry> left = store.entriesFor(kOwnerA);
     expect("before edit: forget runs the hook once, first", runs == 1);
     expect("before edit: what the hook observed of the id goes with the forget",
            left.size() == 2 && std::none_of(left.cbegin(), left.cend(), [](const HeardTalkgroupStore::Entry& e) {

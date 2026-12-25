@@ -248,9 +248,9 @@ apply_directive(map_tile_http::CacheControl* cc, const QByteArray& name, bool ha
         cc->mustRevalidate = true;
     } else if (name == "max-age") {
         qint64 value = 0;
-        if (!hasArg || !argOk || !map_tile_http::parseDeltaSeconds(arg, &value)) {
-            cc->maxAgeMalformed = true;
-        } else if (cc->hasMaxAge && cc->maxAge != value) {
+        const bool parsed = hasArg && argOk && map_tile_http::parseDeltaSeconds(arg, &value);
+        // Unreadable, or a second max-age that contradicts the first.
+        if (!parsed || (cc->hasMaxAge && cc->maxAge != value)) {
             cc->maxAgeMalformed = true;
         } else {
             cc->hasMaxAge = true;

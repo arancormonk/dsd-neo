@@ -36,7 +36,7 @@ QtObject {
     }
     function letGo() {
         var item = held;
-        if (!enabled || !item || item.cursorPosition !== undefined)
+        if (!enabled || !item || "cursorPosition" in item)
             return;
         item.focus = false;
         held = null;

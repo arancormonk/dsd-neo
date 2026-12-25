@@ -6,7 +6,6 @@
 #include <QLatin1String>
 #include <QList>
 #include <QMap>
-#include <QPair>
 #include <QSet>
 #include <QString>
 #include <QStringList>

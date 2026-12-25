@@ -72,7 +72,7 @@ Item {
         Theme.settlePositioners(liveActions);
         recentList.forceLayout();
         recentList.positionViewAtIndex(row, ListView.Contain);
-        var item = recentList.itemAtIndex(row);
+        var item = recentList.itemAtIndex(row) as CallRow;
         return item ? item.node : null;
     }
     // Issue #644: what the channel the operator tuned to can be started as,
@@ -878,7 +878,7 @@ Item {
     // otherwise is not said later: the header shows the warning once the
     // Monitor is back (a documented limit), and nothing read late can describe
     // an input that has since changed.
-    property bool rfAppActive: Qt.application.state === Qt.ApplicationActive
+    property bool rfAppActive: Application.state === Qt.ApplicationActive
     Connections {
         target: Qt.application
         function onStateChanged(state) {
@@ -2527,7 +2527,10 @@ Item {
             }
             // Aged on the decode clock the row's when is stamped on. ageTick
             // forces the minute-by-minute refresh while the decoder is quiet.
-            rightText: (screen.ageTick, Util.shortAge(model.when, metrics.decodeNowMs))
+            rightText: {
+                void screen.ageTick;
+                return Util.shortAge(model.when, metrics.decodeNowMs);
+            }
             enc: model.enc
             // A call's meta line says "encrypted" (a notice's does not); the
             // tag and the age are said by the row (r2 C2).

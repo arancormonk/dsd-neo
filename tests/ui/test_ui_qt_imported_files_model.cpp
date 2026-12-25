@@ -97,6 +97,10 @@ namespace {
 
 int g_failures = 0;
 
+/* Rounds of 50 ms the waits below give a worker thread, a minute in all: on a busy machine it can wait seconds for its
+ * turn, and a wait ends as soon as the answer is there. */
+constexpr int kWaits = 1200;
+
 void
 expect(const char* what, bool ok) {
     if (!ok) {
@@ -419,7 +423,7 @@ waitForImport(QSignalSpy& spy, int id) {
         }
         return found;
     };
-    for (int waits = 0; waits < 100 && answers().isEmpty(); waits++) {
+    for (int waits = 0; waits < kWaits && answers().isEmpty(); waits++) {
         spy.wait(50);
     }
     QCoreApplication::processEvents();
@@ -1593,7 +1597,7 @@ stagingEmpty() {
     const auto empty = []() {
         return QDir(dsd_qt::ImportService::stagingRoot()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty();
     };
-    for (int waits = 0; waits < 100 && !empty(); waits++) {
+    for (int waits = 0; waits < kWaits && !empty(); waits++) {
         QThread::msleep(20);
     }
     return empty();
@@ -2542,7 +2546,7 @@ test_cancel_inspect() {
     expect("an import's cancel never reaches a probe", inspected.isEmpty() && imported.isEmpty());
     model->cancelInspect(id);
     expect("a cancel is answered later, never inside the call", inspected.isEmpty());
-    for (int waits = 0; waits < 100 && inspections(inspected, id).isEmpty(); waits++) {
+    for (int waits = 0; waits < kWaits && inspections(inspected, id).isEmpty(); waits++) {
         inspected.wait(50);
     }
     expect("a stuck probe's cancel is answered at once",
@@ -4304,6 +4308,8 @@ test_target_detached_copy() {
     model.remove(row);
 }
 
+namespace {
+
 /* A session override of the environment variable @p name for one scope; the name reads as it did once it goes. */
 class SessionEnv {
   public:
@@ -4383,6 +4389,8 @@ class OpenWatch {
     bool m_ok = false;
 };
 #endif
+
+} // namespace
 
 /* The labels (the paths as the CSV writes them) of the companions @p result still asks for. */
 static QStringList

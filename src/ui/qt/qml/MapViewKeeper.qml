@@ -24,7 +24,7 @@ Item {
     property bool restoring: false
 
     function save() {
-        if (screen.visible && screen.cameraPlaced && !restoring && !map.cameraUsedDevicePosition)
+        if (screen.visible && (screen as MapScreen).cameraPlaced && !restoring && !map.cameraUsedDevicePosition)
             prefs.mapViewport = {latitude: map.centerLatitude, longitude: map.centerLongitude, zoom: map.zoom};
     }
     // The saved view, at once; false when none is saved.

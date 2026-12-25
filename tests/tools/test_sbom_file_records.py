@@ -469,7 +469,7 @@ def check_wiring(source):
                     ok = all(words == by_interpreter[words[0]] for words in calls) and all(
                         "tools/sbom_file_records.py" in words for words in by_interpreter.values())
                     for words in calls:
-                        arguments = dict(zip(words[2::2], words[3::2]))
+                        arguments = dict(zip(words[2::2], words[3::2], strict=True))
                         ok = ok and resolve(arguments.get("--spdx", ""), env) == output
                         ok = ok and resolve(arguments.get("--asset", ""), env) == asset
                     if not ok:

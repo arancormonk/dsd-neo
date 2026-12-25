@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#pragma once
+#ifndef DSD_NEO_TESTS_TEST_SUPPORT_P25_NID_GENERATOR_HPP_
+#define DSD_NEO_TESTS_TEST_SUPPORT_P25_NID_GENERATOR_HPP_
 
 #include <cstdint>
 
@@ -30,3 +31,5 @@ p25_test_generate_nid_codeword(const char info[16], char codeword[63]) {
         codeword[bit] = (char)((packed >> (62 - bit)) & UINT64_C(1));
     }
 }
+
+#endif /* DSD_NEO_TESTS_TEST_SUPPORT_P25_NID_GENERATOR_HPP_ */

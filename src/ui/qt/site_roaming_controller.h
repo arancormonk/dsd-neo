@@ -48,6 +48,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
+#include <QtQmlIntegration/qqmlintegration.h>
 #include <functional>
 #include <type_traits> // IWYU pragma: keep -- QPointer's conversion checks.
 #include <vector>
@@ -62,6 +63,10 @@ class SavedSystemsModel;
 
 class SiteRoaming : public QObject {
     Q_OBJECT
+    QML_NAMED_ELEMENT(SiteRoaming)
+    // QML_UNCREATABLE's own class info, for tools/qmllint.sh.
+    Q_CLASSINFO("QML.Creatable", "false")
+    Q_CLASSINFO("QML.UncreatableReason", "siteRoaming is the app's one roaming executor")
     /* The roaming switch (AppPrefs::roamingEnabled); change it with setEnabledByUser(). */
     Q_PROPERTY(bool enabled READ enabled NOTIFY enabledChanged)
     /* Whether this platform can roam at all (a host with a location feed); without it the feature is hidden. */

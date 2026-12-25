@@ -145,7 +145,7 @@ object AppSupport {
      */
     @JvmStatic
     fun ensureNotificationPermission(activity: Activity) {
-        if (!notificationPermissionNeeded(activity)) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !notificationPermissionNeeded(activity)) return
         activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
     }
 

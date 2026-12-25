@@ -182,16 +182,36 @@ jobs:
   # they do not link the decoder, so this stays a short job.
   qt-ui-tests:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
-    name: Qt UI tests (host Qt)
+    # Expand even an irrelevant matrix, so every required check name is reported.
+    if: ${{ !cancelled() }}
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Qt UI tests (host Qt)
+            preset: dev-debug
+            exclude_label: none
+          # linux-ci's sanitizer jobs build without Qt. The QML suites are left out: they
+          # drive the same C++ through the QML engine and take several times as long.
+          - name: Qt UI tests (host Qt, asan-ubsan)
+            preset: asan-ubsan-debug
+            exclude_label: qml
     env:
+      CI_RUN_CHECK: ${{ (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
       CCACHE_DIR: ${{ github.workspace }}/.ccache
     steps:
+      - name: No relevant changes
+        if: env.CI_RUN_CHECK != 'true'
+        run: echo "No relevant changes; this matrix check is satisfied."
+
       - name: Checkout
+        if: env.CI_RUN_CHECK == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Read pinned toolchain versions
+        if: env.CI_RUN_CHECK == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -202,6 +222,7 @@ jobs:
       # Qt Gui links even when the platform plugin is offscreen. libxkbcommon-dev:
       # Qt6GuiPrivate needs XKB::XKB at configure time (UI_QT_DISPLAY_SCALE).
       - name: Install build dependencies
+        if: env.CI_RUN_CHECK == 'true'
         shell: bash
         run: |
           set -euxo pipefail
@@ -214,6 +235,7 @@ jobs:
             libgl1-mesa-dev libegl1 libxkbcommon0 libxkbcommon-dev libfontconfig1 libdbus-1-3
 
       - name: Build and install mbelib-neo
+        if: env.CI_RUN_CHECK == 'true'
         shell: bash
         run: |
           set -euxo pipefail
@@ -229,6 +251,7 @@ jobs:
       # action used here must be hash-pinned, transitively, and the available
       # actions are not.
       - name: Set up Python
+        if: env.CI_RUN_CHECK == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
@@ -236,6 +259,7 @@ jobs:
           cache-dependency-path: .github/requirements/aqtinstall.txt
 
       - name: Record the Qt location
+        if: env.CI_RUN_CHECK == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -246,6 +270,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Restore Qt
+        if: env.CI_RUN_CHECK == 'true'
         id: qt-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -253,7 +278,7 @@ jobs:
           key: qt-host-${{ env.ANDROID_QT_VERSION }}-linux-aqt3.3.0
 
       - name: Install Qt (host kit)
-        if: steps.qt-cache.outputs.cache-hit != 'true'
+        if: env.CI_RUN_CHECK == 'true' && steps.qt-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euxo pipefail
@@ -261,13 +286,21 @@ jobs:
           aqt install-qt linux desktop "$ANDROID_QT_VERSION" linux_gcc_64 -O "$QT_INSTALL_ROOT"
 
       - name: Verify the Qt kit
+        if: env.CI_RUN_CHECK == 'true'
         shell: bash
         run: |
           set -euxo pipefail
           test -x "$QT_HOST_ROOT/bin/qmake"
           test -f "$QT_HOST_ROOT/lib/cmake/Qt6QuickTest/Qt6QuickTestConfig.cmake"
 
+      - name: Lint the QML
+        if: env.CI_RUN_CHECK == 'true' && matrix.preset == 'dev-debug'
+        run: |
+          tools/qmllint.sh
+          bash tests/tools/test_qmllint.sh
+
       - name: Prepare the local dependency environment
+        if: env.CI_RUN_CHECK == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -278,15 +311,17 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Restore ccache
+        if: env.CI_RUN_CHECK == 'true'
         id: ccache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-qt-ui-tests-${{ env.ANDROID_QT_VERSION }}-${{ github.sha }}
+          key: ccache-qt-ui-tests-${{ matrix.preset }}-${{ env.ANDROID_QT_VERSION }}-${{ github.sha }}
           restore-keys: |
-            ccache-qt-ui-tests-${{ env.ANDROID_QT_VERSION }}-
+            ccache-qt-ui-tests-${{ matrix.preset }}-${{ env.ANDROID_QT_VERSION }}-
 
       - name: Initialize ccache
+        if: env.CI_RUN_CHECK == 'true'
         shell: bash
         run: |
           set -euxo pipefail
@@ -294,11 +329,12 @@ jobs:
           ccache --set-config=max_size=200M
           ccache --set-config=compression=true
 
-      - name: Configure (dev-debug, Qt frontend on)
+      - name: Configure (${{ matrix.preset }}, Qt frontend on)
+        if: env.CI_RUN_CHECK == 'true'
         shell: bash
         run: |
           set -euxo pipefail
-          cmake --preset dev-debug \
+          cmake --preset ${{ matrix.preset }} \
             -DDSD_ENABLE_QT_UI=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
@@ -306,16 +342,17 @@ jobs:
       # A Qt frontend that stops registering its tests would otherwise read as a
       # green run with nothing in it.
       - name: Verify the Qt UI tests are registered
+        if: env.CI_RUN_CHECK == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          ctest --preset dev-debug -N -L qml | grep -F "UI_QT_QML_CALL_LISTS"
+          ctest --preset ${{ matrix.preset }} -N -L qml | grep -F "UI_QT_QML_CALL_LISTS"
           # A floor, not an exact count. publish-apk gates on this job, so pinning
           # the count would fail the release for the act of adding a UI test —
           # and fail it saying only that a grep matched nothing. Registration
           # going backwards, which is what this guards, still fails here.
           min=10
-          registered=$(ctest --preset dev-debug -N -R '^UI_QT_' | sed -n 's/^Total Tests: *//p')
+          registered=$(ctest --preset ${{ matrix.preset }} -N -R '^UI_QT_' | sed -n 's/^Total Tests: *//p')
           echo "UI_QT_* tests registered: ${registered:-none} (floor $min)"
           if [ "${registered:-0}" -lt "$min" ]; then
             echo "::error::expected at least $min UI_QT_* tests, found ${registered:-0}"
@@ -326,10 +363,11 @@ jobs:
       # name pattern: registering one and forgetting it here fails the job with
       # "Could not find executable", not with anything about the test.
       - name: Build the Qt UI test targets
+        if: env.CI_RUN_CHECK == 'true'
         shell: bash
         run: |
           set -euxo pipefail
-          cmake --build --preset dev-debug -j "$(nproc)" \
+          cmake --build --preset ${{ matrix.preset }} -j "$(nproc)" \
             --target dsd-neo_test_ui_qt_qml \
             dsd-neo_test_ui_qt_site_groups \
             dsd-neo_test_ui_qt_site_roaming \
@@ -402,13 +440,14 @@ jobs:
       # software renderer) in the CTest registration, so there is nothing to set
       # here — a developer running ctest locally gets the same run.
       - name: Test
+        if: env.CI_RUN_CHECK == 'true'
         shell: bash
         run: |
           # The leftover check runs whatever ctest returned; the step fails with the ctest status, else the check status.
           ctest_status=0
-          ctest --preset dev-debug -R '^(UI_QT_|ENGINE_TRUNK_SCAN_SCAN_LIST$|ENGINE_TRUNK_SCAN_RUNNING_RECEIVER(_LEVEL)?$)' --parallel 2 --output-on-failure || ctest_status=$?
+          ctest --preset ${{ matrix.preset }} -R '^(UI_QT_|ENGINE_TRUNK_SCAN_SCAN_LIST$|ENGINE_TRUNK_SCAN_RUNNING_RECEIVER(_LEVEL)?$)' -LE '^${{ matrix.exclude_label }}$' --parallel 2 --output-on-failure || ctest_status=$?
           check_status=0
-          tools/check_test_tmp_leftovers.sh build/dev-debug || check_status=$?
+          tools/check_test_tmp_leftovers.sh build/${{ matrix.preset }} || check_status=$?
           if [ "$ctest_status" -ne 0 ]; then exit "$ctest_status"; fi
           exit "$check_status"
 
@@ -423,6 +462,7 @@ jobs:
       # deliberately NOT the repository secret, so this step stays meaningful on
       # a fork with no secrets configured.
       - name: Re-test the RadioReference model as a keyed build
+        if: env.CI_RUN_CHECK == 'true' && matrix.preset == 'dev-debug'
         shell: bash
         env:
           DSD_RR_APP_KEY: CI_DUMMY_KEY_not_a_real_credential
@@ -443,6 +483,7 @@ jobs:
           exit "$check_status"
 
       - name: Show ccache stats
+        if: env.CI_RUN_CHECK == 'true'
         shell: bash
         run: ccache --show-stats
 
@@ -450,7 +491,7 @@ jobs:
       # cache per pull-request push filled the 10 GB repository limit and evicted
       # main's caches, so every run started cold.
       - name: Save ccache
-        if: github.event_name != 'pull_request' && steps.ccache.outputs.cache-hit != 'true'
+        if: env.CI_RUN_CHECK == 'true' && github.event_name != 'pull_request' && steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
@@ -467,6 +508,7 @@ jobs:
       artifact-metadata: write
       contents: read
       id-token: write
+      security-events: write
     outputs:
       signed: ${{ steps.sign.outputs.SIGNED }}
       art_name: ${{ steps.names.outputs.ART_NAME }}
@@ -669,8 +711,35 @@ jobs:
         shell: bash
         run: cmake --build --preset android-app -j
 
+      # The files only this configuration compiles, and the shared ones with code for
+      # Android alone (tools/analysis/units.py): linux-ci's analyzers cannot read them.
+      # All of them, whatever changed: there are few. The clang-tidy is the release
+      # linux-ci and the pre-push hook run, not the NDK's older one.
+      - name: Install clang-tidy
+        run: |
+          tools/ci_apt_update.sh
+          sudo apt-get install -y --no-install-recommends ripgrep
+          python -m venv "$RUNNER_TEMP/clang-tidy"
+          "$RUNNER_TEMP/clang-tidy/bin/pip" install --require-hashes -r .github/requirements/clang-tidy.txt
+          echo "$RUNNER_TEMP/clang-tidy/bin" >> "$GITHUB_PATH"
+
+      - name: Run clang-tidy over the Android sources
+        run: |
+          clang-tidy --version
+          tools/analyze_units.sh --tool clang-tidy --configs ndk --no-prepare --build-dir build/android-app
+
+      - name: Upload clang-tidy output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clang-tidy-android-report
+          path: .clang-tidy*.local.out
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Test the app's pure Kotlin on the JVM
-        run: python3 tests/android/run_jvm_tests.py --require-tools
+        run: tools/android_jvm_tests.sh
 
       - name: Test the R8 artifact checker
         run: python3 tests/android/test_r8.py
@@ -704,6 +773,11 @@ jobs:
           python3 tools/check_android_r8.py "$APK_PATH" \
             --dexdump "$ANDROID_SDK_ROOT/build-tools/$ANDROID_BUILD_TOOLS_VERSION/dexdump" \
             --mapping build/android-app/android/android-build/build/outputs/mapping/release/mapping.txt
+
+      # Both shapes build.gradle makes, the side-loaded APK's and the Play bundle's. Before
+      # the bundle is built, whose build changes the generated project's outputs.
+      - name: Run Android lint
+        run: tools/android_lint.sh
 
       # The qt, ndk-runtime, androidx and kotlin records were reviewed for one Qt kit,
       # one NDK, one Gradle release runtime classpath (with the Java libraries the
@@ -1368,6 +1442,40 @@ jobs:
         env:
           KEYSTORE_PATH: ${{ steps.keystore.outputs.KEYSTORE_PATH }}
         run: rm -f "${KEYSTORE_PATH}"
+
+      # CodeQL for the app's Kotlin, which the codeql workflow cannot build. Last, on the
+      # Gradle project the APK came from, so the tracing touches no shipped artifact. The
+      # compiler must run inside Gradle's own process for CodeQL to see it.
+      - name: Initialize CodeQL (Kotlin)
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: java-kotlin
+          build-mode: manual
+          source-root: build/android-app/android/android-build
+          config-file: ./.github/codeql/codeql-kotlin-config.yml
+
+      - name: Compile the Kotlin for CodeQL
+        shell: bash
+        run: |
+          cd build/android-app/android/android-build
+          ./gradlew --no-daemon --rerun-tasks -Pkotlin.compiler.execution.strategy=in-process \
+            -Pkotlin.compiler.runViaBuildToolsApi=false compileReleaseKotlin
+
+      - name: Perform CodeQL Analysis (Kotlin)
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:java-kotlin
+          upload: failure-only
+          output: ${{ runner.temp }}/codeql-kotlin
+
+      - name: Require every Kotlin source in the results
+        run: python3 tools/codeql_kotlin_sarif.py "$RUNNER_TEMP/codeql-kotlin"
+
+      - name: Upload CodeQL results (Kotlin)
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:java-kotlin
+          sarif_file: ${{ runner.temp }}/codeql-kotlin
 
       - name: Show ccache stats
         shell: bash

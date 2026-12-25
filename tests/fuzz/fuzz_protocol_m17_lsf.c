@@ -3,7 +3,10 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/protocol/m17/m17_parse.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #include "fuzz_support.h"
 

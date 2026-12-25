@@ -28,6 +28,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 
 /**
@@ -95,8 +96,8 @@ object UsbSourceManager {
     private var reopening: String? = null
     private var attachedName: String? = null
     private var status: String = ""
-    // WP-S2: application context only; never retain the Activity.
-    private var attachmentContext: Context? = null
+    /** WP-S2: the application, from the first Activity on; never the Activity. */
+    private var applicationContext: Context? = null
     // WP-D5: Android openDevice supplies no claim-owner information.
     private var failureKind: String = ""
     private var deviceLabel: String = "RTL-SDR"
@@ -177,76 +178,94 @@ object UsbSourceManager {
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
-                ACTION_USB_PERMISSION -> {
-                    val device = usbDeviceExtra(intent)
-                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    // Only the outstanding prompt's own answer counts: a reply to an older prompt, for another
-                    // device, or replayed (below API 33 this receiver is exported) changes nothing (#647 B9).
-                    val reply = synchronized(lock) {
-                        requests.onReply(intent.getIntExtra(EXTRA_GENERATION, 0), device?.deviceName.orEmpty(), granted)
-                    }
-                    when (reply) {
-                        UsbRequestState.Reply.IGNORED -> Log.i(TAG, "usb: ignoring a permission reply for another request")
-                        // A matched reply names the requested device, so it is never null here.
-                        UsbRequestState.Reply.GRANTED -> if (device != null) open(context, device)
-                        // Declined USB permission does not prevent using rtl_tcp.
-                        UsbRequestState.Reply.DENIED -> setStatus("USB permission denied", "permission")
-                    }
-                }
-                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                    val device = usbDeviceExtra(intent)
-                    // Listed before the state change, never under the lock: the listing is a binder call (#782).
-                    val current = currentDevices(context)
-                    val (attached, requestedGone) = synchronized(lock) {
-                        // The requested device going before it was opened retires its prompt, so Connect prompts
-                        // again at once after a re-plug instead of waiting out the old one (B9).
-                        val unopened = device != null && requests.device == device.deviceName && attachedName != device.deviceName
-                        if (device != null) {
-                            UsbAttachmentTracker.detach(identity(device))
-                            requests.onDetach(device.deviceName)
-                            attachEpochs.remove(device.deviceName)
-                        }
-                        UsbAttachmentTracker.reconcile(current)
-                        events += 1
-                        attachedName to unopened
-                    }
-                    // The filter sees every device on the bus, so an unresolvable
-                    // EXTRA_DEVICE counts as ours only when there is an "ours" to lose.
-                    // Without that, unplugging an unrelated accessory would stop an
-                    // rtl_tcp, UDP or file session that never touched USB at all.
-                    if (attached != null && (device == null || device.deviceName == attached)) {
-                        // A connection outlives the sessions that used it, so holding one is not enough: the
-                        // session must actually use the local receiver, or the engine have the descriptor wrapped
-                        // (#647 B8). A session being configured is not asked about: configure runs on this main
-                        // thread too, so the detach lands after it, once the native record names the receiver.
-                        val ownsSession = DsdNative.nativeSessionUsesLocalReceiver() ||
-                            DsdNative.nativeIsUsbFdInUse()
-                        if (ownsSession) {
-                            Log.i(TAG, "SDR detached; stopping the engine")
-                            // The engine is mid-transfer on a descriptor that just went
-                            // away: ask it to stop, and let release() close the connection
-                            // once it has actually unwound. A normal end, so pending rdio uploads
-                            // still drain (#718 D4).
-                            EngineStop.request(StopCause.DEVICE_DETACHED, DsdNative::nativeStop)
-                        } else {
-                            Log.i(TAG, "SDR detached; no session is using it")
-                        }
-                        release()
-                        setStatus("Device detached", "detached")
-                    } else if (device != null && requestedGone) {
-                        setStatus("Device detached: ${describe(device)}", "detached")
-                    }
-                    // Whatever the detached device owed went with it: it comes back as a new enumeration (#782).
-                    if (device != null && synchronized(lock) { resetObligations.detach(device.deviceName) }) {
-                        logStatus("${describe(device)} was detached; it no longer owes a USB reset")
-                        saveResetObligations()
-                    }
-                }
-                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
-                    reportAttachment(context, intent)
-                }
+                ACTION_USB_PERMISSION -> permissionAnswered(context, intent)
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> deviceDetached(context, intent)
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> reportAttachment(context, intent)
             }
         }
+    }
+
+    /** The user's answer to a permission prompt, on the main thread. */
+    private fun permissionAnswered(context: Context, intent: Intent) {
+        val device = usbDeviceExtra(intent)
+        val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+        // Only the outstanding prompt's own answer counts: a reply to an older prompt, for another
+        // device, or delivered twice changes nothing (#647 B9).
+        val reply = synchronized(lock) {
+            requests.onReply(intent.getIntExtra(EXTRA_GENERATION, 0), device?.deviceName.orEmpty(), granted)
+        }
+        when (reply) {
+            UsbRequestState.Reply.IGNORED -> Log.i(TAG, "usb: ignoring a permission reply for another request")
+            // A matched reply names the requested device, so it is never null here.
+            UsbRequestState.Reply.GRANTED -> if (device != null) open(context, device)
+            // Declined USB permission does not prevent using rtl_tcp.
+            UsbRequestState.Reply.DENIED -> setStatus("USB permission denied", "permission")
+        }
+    }
+
+    /** A device left the bus, on the main thread: ours or any other. */
+    private fun deviceDetached(context: Context, intent: Intent) {
+        val device = usbDeviceExtra(intent)
+        // Listed before the state change, never under the lock: the listing is a binder call (#782).
+        val current = currentDevices(context)
+        val (attached, requestedGone) = synchronized(lock) { recordDetach(device, current) }
+        // The filter sees every device on the bus, so an unresolvable
+        // EXTRA_DEVICE counts as ours only when there is an "ours" to lose.
+        // Without that, unplugging an unrelated accessory would stop an
+        // rtl_tcp, UDP or file session that never touched USB at all.
+        if (attached != null && (device == null || device.deviceName == attached)) {
+            endDetachedConnection()
+        } else if (device != null && requestedGone) {
+            setStatus("Device detached: ${describe(device)}", "detached")
+        }
+        // Whatever the detached device owed went with it: it comes back as a new enumeration (#782).
+        if (device != null && synchronized(lock) { resetObligations.detach(device.deviceName) }) {
+            logStatus("${describe(device)} was detached; it no longer owes a USB reset")
+            saveResetObligations()
+        }
+    }
+
+    /**
+     * Under [lock]: [device] is gone and [current] is the bus without it. Returns the connected device's name, and
+     * whether [device] is one that was asked for and not opened yet.
+     */
+    private fun recordDetach(
+        device: UsbDevice?,
+        current: Set<UsbAttachmentTracker.Identity>,
+    ): Pair<String?, Boolean> {
+        // The requested device going before it was opened retires its prompt, so Connect prompts
+        // again at once after a re-plug instead of waiting out the old one (B9).
+        val unopened = device != null && requests.device == device.deviceName && attachedName != device.deviceName
+        if (device != null) {
+            UsbAttachmentTracker.detach(identity(device))
+            requests.onDetach(device.deviceName)
+            attachEpochs.remove(device.deviceName)
+        }
+        UsbAttachmentTracker.reconcile(current)
+        events += 1
+        return attachedName to unopened
+    }
+
+    /** The connected receiver is gone: the session that uses it stops, and the connection is let go of either way. */
+    private fun endDetachedConnection() {
+        // A connection outlives the sessions that used it, so holding one is not enough: the
+        // session must actually use the local receiver, or the engine have the descriptor wrapped
+        // (#647 B8). A session being configured is not asked about: configure runs on this main
+        // thread too, so the detach lands after it, once the native record names the receiver.
+        val ownsSession = DsdNative.nativeSessionUsesLocalReceiver() ||
+            DsdNative.nativeIsUsbFdInUse()
+        if (ownsSession) {
+            Log.i(TAG, "SDR detached; stopping the engine")
+            // The engine is mid-transfer on a descriptor that just went
+            // away: ask it to stop, and let release() close the connection
+            // once it has actually unwound. A normal end, so pending rdio uploads
+            // still drain (#718 D4).
+            EngineStop.request(StopCause.DEVICE_DETACHED, DsdNative::nativeStop)
+        } else {
+            Log.i(TAG, "SDR detached; no session is using it")
+        }
+        release()
+        setStatus("Device detached", "detached")
     }
 
     /** Short human-readable attachment/permission state for the UI. */
@@ -256,7 +275,7 @@ object UsbSourceManager {
     // WP-S2: Activity intents and broadcasts share validation and dedupe.
     fun initializeAttachments(context: Context) {
         val app = context.applicationContext
-        synchronized(lock) { attachmentContext = app }
+        synchronized(lock) { applicationContext = app }
         ensureReceiver(app)
         startLoadingResetObligations(app)
     }
@@ -326,7 +345,7 @@ object UsbSourceManager {
      */
     @JvmStatic
     fun attachedSource(): String {
-        val context = synchronized(lock) { attachmentContext } ?: return ""
+        val context = synchronized(lock) { applicationContext } ?: return ""
         val manager = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return ""
         return UsbReceiverKind.attachedKind(manager.deviceList.values.map { it.vendorId to it.productId })
     }
@@ -342,7 +361,7 @@ object UsbSourceManager {
         // The Qt thread's poll: the bus is listed outside the lock, and a listing older than an attach or detach
         // applied meanwhile is dropped rather than applied, so it can never clear a newer pending edge (#782). The
         // next poll, 250 ms later, lists again.
-        val (context, seen) = synchronized(lock) { attachmentContext to events }
+        val (context, seen) = synchronized(lock) { applicationContext to events }
         if (context == null) return ""
         val current = currentDevices(context)
         return synchronized(lock) { if (events != seen) "" else UsbAttachmentTracker.take(current) }
@@ -391,21 +410,7 @@ object UsbSourceManager {
      */
     private fun requestDevice(context: Context, source: String, serial: String, hop: Boolean) {
         if (source != "usb" && source != "airspy") return
-        // A configured session owns its receiver before it runs (#782), as the detach and the swap ask too.
-        val owned = DsdNative.nativeIsRunning() || DsdNative.nativeSessionUsesLocalReceiver() ||
-            DsdNative.nativeIsUsbFdInUse()
-        val switch = synchronized(lock) {
-            UsbRequestState.switchFor(if (connection != null) connectedSource else "", connectedSerial, source, serial, owned)
-        }
-        when (switch) {
-            UsbRequestState.Switch.REFUSE -> {
-                // The connection works; this is an answer to the request, not a device failure (#647 B11).
-                setStatus("Stop the current receiver before switching USB devices", UsbRequestState.REFUSED)
-                return
-            }
-            UsbRequestState.Switch.RELEASE -> release()
-            UsbRequestState.Switch.KEEP -> {}
-        }
+        if (!releaseForSwitch(source, serial)) return
         synchronized(lock) { requests.select(source, serial) }
 
         val appContext = context.applicationContext
@@ -421,15 +426,7 @@ object UsbSourceManager {
             return
         }
 
-        val candidates = manager.deviceList.values.filter { isKnown(it) && sourceOf(it) == source }
-        // Without a serial, a receiver the app may already use opens before another is prompted for: the bus order is
-        // arbitrary on a phone, and the user has already allowed that one.
-        val device = if (serial.isEmpty()) {
-            candidates.firstOrNull { manager.hasPermission(it) } ?: candidates.firstOrNull()
-        } else {
-            candidates.firstOrNull { manager.hasPermission(it) && matchesSerial(it, serial) } ?:
-                candidates.firstOrNull { !manager.hasPermission(it) }
-        }
+        val device = candidate(manager, source, serial)
         if (device == null) {
             setStatus(notFoundText(source, serial), "detached")
             return
@@ -441,20 +438,63 @@ object UsbSourceManager {
             return
         }
 
+        val generation = synchronized(lock) { promptGeneration(source, serial, device, hop) } ?: return
+        prompt(appContext, manager, device, generation)
+    }
+
+    /**
+     * Lets go of the connection when a request for [source] and [serial] needs another receiver; false, with the
+     * request answered, while a session owns the one it has.
+     */
+    private fun releaseForSwitch(source: String, serial: String): Boolean {
+        // A configured session owns its receiver before it runs (#782), as the detach and the swap ask too.
+        val owned = DsdNative.nativeIsRunning() || DsdNative.nativeSessionUsesLocalReceiver() ||
+            DsdNative.nativeIsUsbFdInUse()
+        val switch = synchronized(lock) {
+            UsbRequestState.switchFor(if (connection != null) connectedSource else "", connectedSerial, source, serial, owned)
+        }
+        when (switch) {
+            UsbRequestState.Switch.REFUSE -> {
+                // The connection works; this is an answer to the request, not a device failure (#647 B11).
+                setStatus("Stop the current receiver before switching USB devices", UsbRequestState.REFUSED)
+                return false
+            }
+            UsbRequestState.Switch.RELEASE -> release()
+            UsbRequestState.Switch.KEEP -> {}
+        }
+        return true
+    }
+
+    /** The attached receiver a request for [source] and [serial] opens or prompts for, or null with none. */
+    private fun candidate(manager: UsbManager, source: String, serial: String): UsbDevice? {
+        val candidates = manager.deviceList.values.filter { isKnown(it) && sourceOf(it) == source }
+        // Without a serial, a receiver the app may already use opens before another is prompted for: the bus order is
+        // arbitrary on a phone, and the user has already allowed that one.
+        if (serial.isEmpty()) {
+            return candidates.firstOrNull { manager.hasPermission(it) } ?: candidates.firstOrNull()
+        }
+        return candidates.firstOrNull { manager.hasPermission(it) && matchesSerial(it, serial) } ?:
+            candidates.firstOrNull { !manager.hasPermission(it) }
+    }
+
+    /** Under [lock]: the generation to prompt for [device] under, or null when a prompt is up and none is due. */
+    private fun promptGeneration(source: String, serial: String, device: UsbDevice, hop: Boolean): Int? {
         // The permission broadcast can go missing — the dialog is dismissed by a
         // configuration change, or the process is backgrounded while it is up. A prompt
         // still inside its wait is not repeated; one past it has already been retired by
         // the deviceStatus() poll, so this Connect asks afresh.
-        val generation = synchronized(lock) {
-            requests.expireIfStale()
-            when {
-                // A Connect may already have prompted for this device between the granted reply and here.
-                hop && requests.pending && requests.device == device.deviceName -> return
-                hop -> requests.hop(device.deviceName)
-                requests.pending -> return
-                else -> requests.begin(source, serial, device.deviceName)
-            }
+        requests.expireIfStale()
+        return when {
+            // A Connect may already have prompted for this device between the granted reply and here.
+            hop && requests.pending && requests.device == device.deviceName -> null
+            hop -> requests.hop(device.deviceName)
+            requests.pending -> null
+            else -> requests.begin(source, serial, device.deviceName)
         }
+    }
+
+    /** Puts Android's permission prompt for [device] up; [permissionAnswered] gets the answer. */
+    private fun prompt(appContext: Context, manager: UsbManager, device: UsbDevice, generation: Int) {
         setStatus("Requesting permission for ${describe(device)}")
         // One PendingIntent identity per request: the generation is both the request code and the extra the reply
         // carries back. FLAG_CANCEL_CURRENT retires a leftover with the same code (from an earlier process) rather
@@ -606,8 +646,7 @@ object UsbSourceManager {
 
         // Claim the slot before touching the framework. This path runs again for a
         // device we already hold — the re-prompt in requestAccess racing a late first
-        // dialog result, or, below API 33, a replayed ACTION_USB_PERMISSION, which is
-        // not a protected broadcast. Opening a second connection there leaks the first
+        // dialog result. Opening a second connection there leaks the first
         // descriptor for the life of the process and hands the engine a new fd while
         // libusb is still transferring on the old one; repeat it and the process runs
         // out of descriptors. hasPermission above cannot catch this: permission
@@ -815,7 +854,7 @@ object UsbSourceManager {
         val held = heldOf(source) ?: return
         if (!isRetired(source, held.fd)) return
         if (DsdNative.nativeSessionUsesLocalReceiver() || DsdNative.nativeIsUsbFdInUse()) return
-        val context = synchronized(lock) { attachmentContext } ?: return
+        val context = synchronized(lock) { applicationContext } ?: return
         logStatus("${held.label} stopped completing USB transfers; replacing its connection")
         reopen(context, source, held, forSession = false)
     }
@@ -862,7 +901,7 @@ object UsbSourceManager {
             Thread.currentThread().interrupt()
             return
         }
-        val app = synchronized(lock) { attachmentContext } ?: return
+        val app = synchronized(lock) { applicationContext } ?: return
         val manager = app.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return
         // The listing is a binder call: outside the lock.
         val attached = manager.deviceList.values.associate { it.deviceName to (it.vendorId to it.productId) }
@@ -887,7 +926,7 @@ object UsbSourceManager {
     private fun saveResetObligations() {
         val (app, text) = synchronized(lock) {
             if (!resetObligationsLoaded) return
-            attachmentContext to resetObligations.encode()
+            applicationContext to resetObligations.encode()
         }
         val file = obligationsFile(app ?: return)
         storage().execute {
@@ -963,7 +1002,7 @@ object UsbSourceManager {
         if (retired) {
             logStatus("${held.label} stopped completing USB transfers; replacing its connection")
         }
-        return reopen((synchronized(lock) { attachmentContext } ?: context.applicationContext), source, held, forSession = true)
+        return reopen((synchronized(lock) { applicationContext } ?: context.applicationContext), source, held, forSession = true)
     }
 
     /**
@@ -972,7 +1011,7 @@ object UsbSourceManager {
      * connection is left as the request leaves it, so Connect or Retry continues from there.
      */
     private fun takeBySerial(context: Context, source: String, serial: String): UsbSessionTake? {
-        val app = synchronized(lock) { attachmentContext } ?: context.applicationContext
+        val app = synchronized(lock) { applicationContext } ?: context.applicationContext
         val manager = app.getSystemService(Context.USB_SERVICE) as UsbManager
         if (refusedTwins(manager, source, serial)) {
             return UsbSessionTake.failed(
@@ -1064,31 +1103,57 @@ object UsbSourceManager {
         } catch (_: SecurityException) {
             null
         }
-        if (opened == null) {
-            // As openClaimed() rechecks: a detach or a revocation can race the open.
-            return when {
-                !manager.deviceList.containsKey(device.deviceName) -> {
-                    setStatus("Device detached: ${describe(device)}", "detached")
-                    UsbSessionTake.failed(UsbSessionTake.USB_GONE, "usb: $label went away while it was reopened")
-                }
-                !manager.hasPermission(device) -> {
-                    setStatus("No permission for ${describe(device)}", "permission")
-                    UsbSessionTake.failed(UsbSessionTake.USB_PERMISSION, "usb: no permission to reopen $label")
-                }
-                else -> {
-                    setStatus("Android could not open ${describe(device)} (open_failed).", "open_failed")
-                    UsbSessionTake.failed(UsbSessionTake.USB_OPEN_FAILED, "usb: Android could not reopen $label")
-                }
-            }
+        if (opened == null) return reopenFailed(manager, device, label)
+        val reset = installReopened(source, held, device, opened, forSession)
+        if (reset == null) {
+            opened.close()
+            setStatus("No descriptor for ${describe(device)} (open_failed)", "open_failed")
+            return UsbSessionTake.failed(UsbSessionTake.USB_OPEN_FAILED, "usb: no usable descriptor for $label")
         }
+        val id = synchronized(lock) { connectionId }
+        noteResetCheck(reset, held.label)
+        DsdNative.nativeHostDiagnostic(
+            if (forSession) "usb: the session takes $label (connection $id, reopened)" else "usb: $label reopened (connection $id)"
+        )
+        return UsbSessionTake(device = device.deviceName, epoch = held.epoch, connection = id)
+    }
+
+    /** Why Android would not reopen [device]. As openClaimed() rechecks: a detach or a revocation can race the open. */
+    private fun reopenFailed(manager: UsbManager, device: UsbDevice, label: String): UsbSessionTake = when {
+        !manager.deviceList.containsKey(device.deviceName) -> {
+            setStatus("Device detached: ${describe(device)}", "detached")
+            UsbSessionTake.failed(UsbSessionTake.USB_GONE, "usb: $label went away while it was reopened")
+        }
+        !manager.hasPermission(device) -> {
+            setStatus("No permission for ${describe(device)}", "permission")
+            UsbSessionTake.failed(UsbSessionTake.USB_PERMISSION, "usb: no permission to reopen $label")
+        }
+        else -> {
+            setStatus("Android could not open ${describe(device)} (open_failed).", "open_failed")
+            UsbSessionTake.failed(UsbSessionTake.USB_OPEN_FAILED, "usb: Android could not reopen $label")
+        }
+    }
+
+    /**
+     * Publishes the reopened connection's descriptor and makes it the connection, in one locked step; returns what
+     * its attachment owed, or null when the engine has no usable descriptor from it.
+     */
+    private fun installReopened(
+        source: String,
+        held: Held,
+        device: UsbDevice,
+        opened: UsbDeviceConnection,
+        forSession: Boolean,
+    ): ResetCheck? {
         val fd = opened.fileDescriptor
         applyResetObligations()
-        var reset = ResetCheck(owes = false, dropped = false)
-        val installed = fd >= 0 && synchronized(lock) {
+        if (fd < 0) return null
+        return synchronized(lock) {
             // The obligation the session just ended left travels to the new descriptor (#782).
-            reset = owesReset(device, held.serial)
-            val rc = publish(source, fd, reset.owes)
-            if (rc == DsdNative.STATUS_OK) {
+            val reset = owesReset(device, held.serial)
+            if (publish(source, fd, reset.owes) != DsdNative.STATUS_OK) {
+                null
+            } else {
                 connection = opened
                 attachedName = device.deviceName
                 connectedSource = source
@@ -1101,20 +1166,9 @@ object UsbSourceManager {
                 connectedEpoch = held.epoch
                 sessionsTaken = if (forSession) 1 else 0
                 connectedResetKnown = resetObligationsLoaded || reset.owes
+                reset
             }
-            rc == DsdNative.STATUS_OK
         }
-        if (!installed) {
-            opened.close()
-            setStatus("No descriptor for ${describe(device)} (open_failed)", "open_failed")
-            return UsbSessionTake.failed(UsbSessionTake.USB_OPEN_FAILED, "usb: no usable descriptor for $label")
-        }
-        val id = synchronized(lock) { connectionId }
-        noteResetCheck(reset, held.label)
-        DsdNative.nativeHostDiagnostic(
-            if (forSession) "usb: the session takes $label (connection $id, reopened)" else "usb: $label reopened (connection $id)"
-        )
-        return UsbSessionTake(device = device.deviceName, epoch = held.epoch, connection = id)
     }
 
     private fun ensureReceiver(context: Context) {
@@ -1128,11 +1182,9 @@ object UsbSourceManager {
                 addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
             }
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-                } else {
-                    context.registerReceiver(receiver, filter)
-                }
+                // Not exported on every API level: below 33, where the platform has no such flag, ContextCompat asks
+                // each sender for a permission only this app holds. The system's own broadcasts pass either way.
+                ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             } catch (e: RuntimeException) {
                 // Marking it registered anyway would be permanent: every later
                 // requestAccess would skip registration, so no permission result and no
@@ -1204,10 +1256,10 @@ object UsbSourceManager {
         DsdNative.nativeHostDiagnostic("usb: $text")
     }
 
-    // Any app can start the exported activity with a USB_DEVICE_ATTACHED intent; to the receiver only the app's own
-    // permission reply can be forged (below API 33, where it is exported), since ATTACHED and DETACHED are protected
-    // broadcasts. An extra that cannot be unparcelled throws here, on API 33+ past IntentExtras' probe, since values
-    // unparcel one at a time there; that is no device, never a crash of the running decoder (#831 B9).
+    // Any app can start the exported activity with a USB_DEVICE_ATTACHED intent; the receiver is not exported, and
+    // ATTACHED and DETACHED are protected broadcasts. An extra that cannot be unparcelled throws here, on API 33+ past
+    // IntentExtras' probe, since values unparcel one at a time there; that is no device, never a crash of the running
+    // decoder (#831 B9).
     @Suppress("DEPRECATION")
     private fun usbDeviceExtra(intent: Intent): UsbDevice? = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

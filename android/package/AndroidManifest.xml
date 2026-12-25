@@ -1,6 +1,7 @@
 <?xml version="1.0"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:installLocation="auto"
     android:versionCode="-- %%INSERT_VERSION_CODE%% --"
     android:versionName="-- %%INSERT_VERSION_NAME%% --">
@@ -52,16 +53,22 @@
     <!-- allowBackup is off deliberately: a full-data backup binds a backup agent into
          this process and tears it down again, which killed a 28-minute decode session on
          device. The app's own encrypted backup (Settings → Backup, issue #580) moves a
-         setup to another phone instead, and runs only when the user asks for it. -->
+         setup to another phone instead, and runs only when the user asks for it.
+         dataExtractionRules says the same to Android 12 and later, which read allowBackup for
+         the cloud backup only, and fullBackupContent to the versions before it.
+         targetApi is for lint: Android 13 to 15 need enableOnBackInvokedCallback, and the
+         versions before 13 ignore it. -->
     <application
+        tools:targetApi="33"
         android:name="org.qtproject.qt.android.bindings.QtApplication"
         android:hardwareAccelerated="true"
         android:label="-- %%INSERT_APP_NAME%% --"
         android:icon="-- %%INSERT_APP_ICON%% --"
-        android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/Theme.DsdNeo"
         android:enableOnBackInvokedCallback="true"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
         android:fullBackupOnly="false"
         android:requestLegacyExternalStorage="true">
 
@@ -98,9 +105,7 @@
         <activity
             android:name="io.github.arancormonk.dsdneo.DsdNeoActivity"
             android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection|colorMode|grammaticalGender|fontScale|fontWeightAdjustment|assetsPaths"
-            android:label="-- %%INSERT_APP_NAME%% --"
             android:launchMode="singleTask"
-            android:screenOrientation="unspecified"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

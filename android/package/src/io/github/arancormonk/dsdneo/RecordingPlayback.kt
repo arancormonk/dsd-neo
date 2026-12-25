@@ -125,54 +125,26 @@ object RecordingPlayback {
     }
 
     /**
-     * Play the items the arrays list, one entry per recording, from [start] in [mode] (RecordingPlayer.MODE_*),
-     * replacing what plays: the play's positive generation once accepted, also when its service could not be started
-     * (that generation then reads FAILED, ended "start"). 0 only for a refusal before acceptance, which leaves what
-     * plays untouched: arrays of different lengths, no items, [start] or [mode] out of range, a PARTS or PLAYLIST item
-     * with no identity (a negative size, [RecordingPlayer.identified]; the host refuses one first), any other request
+     * Play the items the arrays list ([RecordingPlayer.itemsOf]), one entry per recording, from [start] in [mode]
+     * (RecordingPlayer.MODE_*), replacing what plays: the play's positive generation once accepted, also when its
+     * service could not be started (that generation then reads FAILED, ended "start"). 0 only for a refusal before
+     * acceptance, which leaves what plays untouched: arrays of different lengths, no items, [start] or [mode] out of
+     * range, a PARTS or PLAYLIST item with no identity (a negative size; the host refuses one first), any other request
      * [RecordingPlayer.validRequest] refuses (calls out of order, a part outside its call's count), or the app ending.
      */
     @JvmStatic
     fun play(
         context: Context,
         paths: Array<String>,
-        sizes: LongArray,
-        mtimeSecs: LongArray,
-        mtimeNanos: IntArray,
-        calls: IntArray,
-        partOrdinals: IntArray,
-        partCounts: IntArray,
+        identities: LongArray,
+        places: IntArray,
         titles: Array<String>,
         lines: Array<String>,
         keys: Array<String>,
         start: Int,
         mode: Int,
     ): Int {
-        val count = paths.size
-        val lengths = intArrayOf(
-            sizes.size, mtimeSecs.size, mtimeNanos.size, calls.size, partOrdinals.size, partCounts.size, titles.size,
-            lines.size, keys.size,
-        )
-        if (count == 0 || lengths.any { it != count } || start !in 0 until count ||
-            mode !in RecordingPlayer.MODE_SINGLE..RecordingPlayer.MODE_PLAYLIST ||
-            !RecordingPlayer.identified(mode, sizes)
-        ) {
-            return 0
-        }
-        val items = List(count) { i ->
-            RecordingPlayer.Item(
-                path = paths[i],
-                size = sizes[i],
-                mtimeSec = mtimeSecs[i],
-                mtimeNanos = mtimeNanos[i],
-                call = calls[i],
-                partOrdinal = partOrdinals[i],
-                partCount = partCounts[i],
-                key = keys[i],
-                title = titles[i],
-                line = lines[i],
-            )
-        }
+        val items = RecordingPlayer.itemsOf(paths, identities, places, titles, lines, keys) ?: return 0
         // Refused before it is accepted, so what plays plays on (R63): the machine would refuse it anyway, but only
         // after the service's request and ownership had moved to it.
         if (!RecordingPlayer.validRequest(mode, items, start)) {
@@ -492,19 +464,26 @@ object RecordingPlayback {
         }
     }
 
-    private fun keepAwake(awake: Boolean) {
-        val held = wakeLock
-        if (awake && held == null) {
-            val power = application?.getSystemService(PowerManager::class.java) ?: return
-            wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dsd-neo:playback").apply {
-                setReferenceCounted(false)
-                acquire()
-            }
-        } else if (!awake && held != null) {
-            wakeLock = null
-            if (held.isHeld) {
-                held.release()
-            }
+    private fun keepAwake(awake: Boolean) = if (awake) takeWakeLock() else dropWakeLock()
+
+    private fun takeWakeLock() {
+        if (wakeLock != null) {
+            return
+        }
+        val power = application?.getSystemService(PowerManager::class.java) ?: return
+        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dsd-neo:playback").apply {
+            setReferenceCounted(false)
+            // No timeout: the lock lasts as long as the play, and one that ran out would stop it with the screen off.
+            //noinspection WakelockTimeout
+            acquire()
+        }
+    }
+
+    private fun dropWakeLock() {
+        val held = wakeLock ?: return
+        wakeLock = null
+        if (held.isHeld) {
+            held.release()
         }
     }
 

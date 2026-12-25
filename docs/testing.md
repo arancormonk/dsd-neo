@@ -660,7 +660,11 @@ compiles its own files, each build in a suite its own set, and the CTest entries
 compiles never run at once. `DecoderStatusTest.kt` parses the same golden v4 record literal that
 `APP_CONTROL_NOTIFICATION_STATUS` makes the C encoder write; the `decoder_status` suite reads both literals before
 compiling (and before looking for the tools) and fails when they differ. The runner uses `kotlinc` or a cached Gradle
-Kotlin compiler plus Java; missing tools skip the CTest entries. Android CI runs
+Kotlin compiler plus Java; missing tools skip the CTest entries. `tools/android_jvm_tests.sh` runs every suite in up to
+four parallel groups, as many as memory allows, and fails without the tools; it reads the suites from the runner
+(`--list-suites`). `tests/tools/test_android_jvm_tests.sh` checks it with a stand-in runner, and
+`tests/tools/test_android_lint.sh` checks `tools/android_lint.sh` ([android/README.md](../android/README.md)) with a
+stand-in Gradle project. Android CI runs
 `python3 tests/android/run_jvm_tests.py --require-tools` after its APK build, when the compiler is cached. Qt
 persistence tests use disposable directories and do not require a writable home on Linux.
 

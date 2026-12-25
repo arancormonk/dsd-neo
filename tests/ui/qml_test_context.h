@@ -6891,7 +6891,7 @@ class Setup : public QObject {
         if (!dir.mkpath(QStringLiteral("."))) {
             return QString();
         }
-        const QString path = dir.filePath(name);
+        QString path = dir.filePath(name);
         QFile file(path);
         if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             return QString();
@@ -6906,7 +6906,7 @@ class Setup : public QObject {
     /** @brief A disposable fixture of @p bytes zero bytes (sparse where it can be), for the import size limits. */
     Q_INVOKABLE QString
     writeSizedFixture(const QString& name, double bytes) const {
-        const QString path = writeFixtureCsv(name, QString());
+        QString path = writeFixtureCsv(name, QString());
         QFile file(path);
         if (path.isEmpty() || !file.open(QIODevice::ReadWrite) || !file.resize(static_cast<qint64>(bytes))) {
             return QString();

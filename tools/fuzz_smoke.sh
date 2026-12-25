@@ -54,6 +54,10 @@ fi
 mapfile -t FUZZERS < <(
   find "$BUILD_DIR/tests/fuzz" -maxdepth 1 -type f -perm -111 -name 'dsd-neo_fuzz_*' | sort
 )
+wait "$!" || {
+  echo "The fuzz targets under $BUILD_DIR/tests/fuzz could not be listed." >&2
+  exit 1
+}
 
 if [[ ${#FUZZERS[@]} -eq 0 ]]; then
   echo "No fuzz targets found under $BUILD_DIR/tests/fuzz" >&2
@@ -68,8 +72,11 @@ LOG_FILE=".fuzz-smoke.local.out"
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/dsd-neo-fuzz-smoke.XXXXXX")
 trap 'rm -rf "$WORK_DIR"' EXIT
 
+# The group runs in a subshell of the pipe: it reports each failing target, runs
+# the rest, and its own exit status carries the verdict out through PIPESTATUS.
 set +e
 {
+  failed=()
   echo "fuzzers: ${#FUZZERS[@]}"
   for fuzzer in "${FUZZERS[@]}"; do
     name=$(basename "$fuzzer")
@@ -84,7 +91,15 @@ set +e
       "$fuzzer" "-runs=$RUNS" "-max_len=$MAX_LEN" "-timeout=$TIMEOUT" "-rss_limit_mb=$RSS_LIMIT_MB" \
         "$output_corpus"
     fi
+    target_rc=$?
+    if [[ $target_rc -ne 0 ]]; then
+      failed+=("$name (exit status $target_rc)")
+    fi
   done
+  if [[ ${#failed[@]} -gt 0 ]]; then
+    printf 'FAILED: %s\n' "${failed[@]}"
+    exit 1
+  fi
 } 2>&1 | tee "$LOG_FILE"
 rc=${PIPESTATUS[0]}
 set -e

@@ -3,7 +3,8 @@
  * Copyright (C) 2025 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-#pragma once
+#ifndef DSD_NEO_TESTS_TEST_SUPPORT_TEST_SUPPORT_H_
+#define DSD_NEO_TESTS_TEST_SUPPORT_TEST_SUPPORT_H_
 
 /*
  * Small helpers for making unit tests portable across Linux/macOS/Windows.
@@ -524,3 +525,5 @@ dsd_test_nfm_recording_name_is(const char* name, const char* freq, const char* t
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
+
+#endif /* DSD_NEO_TESTS_TEST_SUPPORT_TEST_SUPPORT_H_ */

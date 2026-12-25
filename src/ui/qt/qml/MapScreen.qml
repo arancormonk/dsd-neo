@@ -57,7 +57,7 @@ Item {
     // while the app is hidden, so the live position and the age clock follow
     // the application's state, not only `visible`. Inactive (a dialog on top)
     // still counts as foreground, as the location feed reads it.
-    property bool appForeground: Qt.application.state !== Qt.ApplicationHidden && Qt.application.state !== Qt.ApplicationSuspended
+    property bool appForeground: Application.state !== Qt.ApplicationHidden && Application.state !== Qt.ApplicationSuspended
     Connections {
         target: Qt.application
         function onStateChanged(state) {

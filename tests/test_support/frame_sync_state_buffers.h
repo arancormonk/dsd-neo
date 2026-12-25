@@ -13,7 +13,8 @@
  * partial allocation failure, where the caller sees a half-built state.
  */
 
-#pragma once
+#ifndef DSD_NEO_TESTS_TEST_SUPPORT_FRAME_SYNC_STATE_BUFFERS_H_
+#define DSD_NEO_TESTS_TEST_SUPPORT_FRAME_SYNC_STATE_BUFFERS_H_
 
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/state.h>
@@ -53,3 +54,5 @@ init_state_buffers(dsd_state* state) {
     state->symbol_history_count = 0;
     return 1;
 }
+
+#endif /* DSD_NEO_TESTS_TEST_SUPPORT_FRAME_SYNC_STATE_BUFFERS_H_ */

@@ -214,7 +214,7 @@ Column {
     function checkTapped() {
         editor.checkCommitting = true;
         editor.forceActiveFocus();
-        Qt.inputMethod.hide();
+        InputMethod.hide();
         editor.checkCommitting = false;
         if (!radioReference.credentialsReady) {
             editor.missingNotice = qsTr("Fill in every field above first.");
@@ -232,7 +232,7 @@ Column {
     function rememberToggled(on) {
         if (on) {
             editor.forceActiveFocus();
-            Qt.inputMethod.hide();
+            InputMethod.hide();
         }
         rrSavedPassword.setRemember(on);
     }

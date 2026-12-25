@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Window
 import "ReceiverText.js" as ReceiverText
 import "Util.js" as Util
@@ -67,7 +66,12 @@ Rectangle {
     // list's and each entry's): the list's own tuner or the app receiver it
     // starts on is an RTL tuner.
     readonly property bool gainShown: draft.sourceType !== "airspy" || effectiveSourceType !== "airspy"
-    readonly property bool tetraTargets: (entriesRevision, entries, draft, scanListStarter.hasTetraTargets(selectedDraft()))
+    readonly property bool tetraTargets: {
+        void entriesRevision;
+        void entries;
+        void draft;
+        return scanListStarter.hasTetraTargets(selectedDraft());
+    }
 
     // Match the wizard's ASCII checks and explicit fallback values. Locale-aware
     // validators accept digits/grouping that JavaScript's Number cannot parse.
@@ -501,8 +505,9 @@ Rectangle {
         else if (draft.sourceType !== "airspy" && ppmSet && ppmField.error.length)
             field = ppmField;
         for (var i = 0; !field && i < timingFields.count; ++i) {
-            if (timingFields.itemAt(i).field.error.length)
-                field = timingFields.itemAt(i).field;
+            var timing = timingFields.itemAt(i) as TimingRow;
+            if (timing.field.error.length)
+                field = timing.field;
         }
         if (field)
             advancedOpen = true;
@@ -525,7 +530,7 @@ Rectangle {
     function validateEntrySettings() {
         if (!csvMode) {
             for (var i = 0; i < entryEditors.count; ++i) {
-                if (entryEditors.itemAt(i).inputError) {
+                if ((entryEditors.itemAt(i) as ScanEntryRow).inputError) {
                     showValidation(qsTr("Check the highlighted entry settings."));
                     return false;
                 }
@@ -890,7 +895,10 @@ Rectangle {
 
                 PlexComboBox {
                     id: targetCsvPicker
-                    property var files: (importedFiles.revision, importedFiles.entriesForType("trunkTargets"))
+                    property var files: {
+                        void importedFiles.revision;
+                        return importedFiles.entriesForType("trunkTargets");
+                    }
 
                     objectName: "scanTargetCsvPicker"
                     width: parent.width
@@ -1275,9 +1283,12 @@ Rectangle {
                         value: screen.bandwidthSet ? Number(screen.bandwidthText) : -1
                         // With a TETRA DMO target, App default runs the list at the 72 kHz TETRA decodes at.
                         // On the receiver the list starts on (issue #924).
-                        inheritNote: screen.tetraTargets
-                            ? qsTr("App default · %1 kHz, which the TETRA DMO targets need").arg((screen.appReceiver, scanListStarter.bandwidthKhz(Object.assign({}, screen.selectedDraft(), {bandwidthKhz: -1}))))
-                            : qsTr("App default · %1 kHz").arg(sessionArgs.effectiveBandwidthKhz("", screen.effectiveSourceType, prefs.bandwidthKhz))
+                        inheritNote: {
+                            if (!screen.tetraTargets)
+                                return qsTr("App default · %1 kHz").arg(sessionArgs.effectiveBandwidthKhz("", screen.effectiveSourceType, prefs.bandwidthKhz));
+                            void screen.appReceiver;
+                            return qsTr("App default · %1 kHz, which the TETRA DMO targets need").arg(scanListStarter.bandwidthKhz(Object.assign({}, screen.selectedDraft(), {bandwidthKhz: -1})));
+                        }
                         onChosen: function (khz) {
                             screen.bandwidthSet = khz > 0;
                             screen.bandwidthText = khz > 0 ? String(khz) : "";
@@ -1291,7 +1302,12 @@ Rectangle {
                         objectName: "scanTetraRateNote"
                         width: parent.width
                         visible: text.length > 0
-                        text: screen.tetraTargets ? (screen.appReceiver, scanListStarter.rateError(screen.selectedDraft())) : ""
+                        text: {
+                            if (!screen.tetraTargets)
+                                return "";
+                            void screen.appReceiver;
+                            return scanListStarter.rateError(screen.selectedDraft());
+                        }
                         wrapMode: Text.Wrap
                         font.family: Theme.sans
                         font.pixelSize: Theme.fontSize(13)
@@ -1364,7 +1380,7 @@ Rectangle {
                             {"key": "defaultDwellMs", "label": qsTr("Default dwell")},
                             {"key": "defaultHoldMs", "label": qsTr("Default hold")}
                         ]
-                        Column {
+                        component TimingRow: Column {
                             required property var modelData
                             property alias field: timingField
                             width: advBody.width
@@ -1394,6 +1410,7 @@ Rectangle {
                                 }
                             }
                         }
+                        TimingRow {}
                     }
                     Repeater {
                         model: [
@@ -1410,7 +1427,10 @@ Rectangle {
                                 wrapMode: Text.Wrap
                             }
                             PlexComboBox {
-                                property var files: (importedFiles.revision, importedFiles.entriesForType(modelData.type))
+                                property var files: {
+                                    void importedFiles.revision;
+                                    return importedFiles.entriesForType(modelData.type);
+                                }
                                 objectName: "scanFile_" + modelData.key
                                 width: parent.width
                                 accessibleName: modelData.label

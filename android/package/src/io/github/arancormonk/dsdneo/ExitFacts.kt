@@ -49,26 +49,27 @@ object ExitFacts {
     fun unlogged(records: List<Record>, logged: Set<String>): List<Record> = records.filter { key(it) !in logged }
 
     /** `ApplicationExitInfo.REASON_*`, by value; a reason newer than this table prints as its number. */
-    fun reasonName(reason: Int): String = when (reason) {
-        0 -> "UNKNOWN"
-        1 -> "EXIT_SELF"
-        2 -> "SIGNALED"
-        3 -> "LOW_MEMORY"
-        4 -> "CRASH"
-        5 -> "CRASH_NATIVE"
-        6 -> "ANR"
-        7 -> "INITIALIZATION_FAILURE"
-        8 -> "PERMISSION_CHANGE"
-        9 -> "EXCESSIVE_RESOURCE_USAGE"
-        10 -> "USER_REQUESTED"
-        11 -> "USER_STOPPED"
-        12 -> "DEPENDENCY_DIED"
-        13 -> "OTHER"
-        14 -> "FREEZER"
-        15 -> "PACKAGE_STATE_CHANGE"
-        16 -> "PACKAGE_UPDATED"
-        else -> "REASON_$reason"
-    }
+    fun reasonName(reason: Int): String = REASONS.getOrNull(reason) ?: "REASON_$reason"
+
+    private val REASONS = listOf(
+        "UNKNOWN",
+        "EXIT_SELF",
+        "SIGNALED",
+        "LOW_MEMORY",
+        "CRASH",
+        "CRASH_NATIVE",
+        "ANR",
+        "INITIALIZATION_FAILURE",
+        "PERMISSION_CHANGE",
+        "EXCESSIVE_RESOURCE_USAGE",
+        "USER_REQUESTED",
+        "USER_STOPPED",
+        "DEPENDENCY_DIED",
+        "OTHER",
+        "FREEZER",
+        "PACKAGE_STATE_CHANGE",
+        "PACKAGE_UPDATED",
+    )
 
     /** The newest [MAX_LINES] records, newest first, with [formatTime] rendering the timestamps. */
     fun lines(records: List<Record>, formatTime: (Long) -> String): List<String> =

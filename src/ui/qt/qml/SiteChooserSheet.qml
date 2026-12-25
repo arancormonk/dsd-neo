@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
-import QtQuick.Controls
 import DsdNeo 1.0
 import "Util.js" as Util
 
@@ -26,7 +25,10 @@ ModalSheet {
     // The group's sites in row order, each {row, uid, avoid, distance} with
     // its distance from the fix measured once here (-1 without a fix or a
     // position); every binding below reads it from here.
-    readonly property var measured: (revision, measure())
+    readonly property var measured: {
+        void revision;
+        return measure();
+    }
     // The order the sites are shown in, by uid: nearest first while a fix
     // is there (open sites first, measured before the rest). While GPS
     // roaming supplies fixes (#786) it stays as it was when the sheet opened
@@ -68,7 +70,10 @@ ModalSheet {
     // change can rebuild the rows.
     property string avoidFailedUid: ""
     property bool avoidFailedWanted: false
-    readonly property int groupRow: (revision, savedSystems.rowForUid(groupUid))
+    readonly property int groupRow: {
+        void revision;
+        return savedSystems.rowForUid(groupUid);
+    }
     // The nearest open, measured site, whatever the order shown.
     readonly property var nearestEntry: {
         var best = null;
@@ -79,10 +84,16 @@ ModalSheet {
         return best;
     }
     readonly property int nearest: nearestEntry ? nearestEntry.row : -1
-    readonly property var nearestSite: (revision, savedSystems.get(nearest))
+    readonly property var nearestSite: {
+        void revision;
+        return savedSystems.get(nearest);
+    }
     // The nearest site as the rows name it: with its receiver where the card
     // holds its name twice.
-    readonly property string nearestName: (revision, nearestSite.uid ? savedSystems.siteLabel(nearestSite.uid) : "")
+    readonly property string nearestName: {
+        void revision;
+        return nearestSite.uid ? savedSystems.siteLabel(nearestSite.uid) : "";
+    }
     readonly property real nearestDistance: nearestEntry ? nearestEntry.distance : -1
     readonly property bool listeningToNearest: sessionState === 2 && !!nearestSite.uid && nearestSite.uid === currentSiteUid
     readonly property string accuracyText: accuracyFor(activeFix ? activeFix.accuracyM : 0)
@@ -124,14 +135,23 @@ ModalSheet {
     // site it runs is one of these. It moves only between sites saved on one
     // receiver: the running session's, else the one holding the most of this
     // card's sites (siteRoaming.roamingSites()).
-    readonly property var roamingSites: (revision, sessionState, siteRoaming.state, siteRoaming.reason, siteRoaming.currentUid,
-                                         groupRow >= 0 ? siteRoaming.roamingSites(groupRow) : ({count: 0, rows: []}))
+    readonly property var roamingSites: {
+        void revision;
+        void sessionState;
+        void siteRoaming.state;
+        void siteRoaming.reason;
+        void siteRoaming.currentUid;
+        return groupRow >= 0 ? siteRoaming.roamingSites(groupRow) : ({count: 0, rows: []});
+    }
     readonly property int roamableCount: roamingSites.count || 0
     // How many receivers this card's sites are saved on.
-    readonly property int receiverCount: (revision, rows.reduce(function (seen, row) {
-        var receiver = savedSystems.receiverIdentity(row);
-        return seen.indexOf(receiver) < 0 ? seen.concat([receiver]) : seen;
-    }, []).length)
+    readonly property int receiverCount: {
+        void revision;
+        return rows.reduce(function (seen, row) {
+            var receiver = savedSystems.receiverIdentity(row);
+            return seen.indexOf(receiver) < 0 ? seen.concat([receiver]) : seen;
+        }, []).length;
+    }
     // Roaming also needs the extra options in Settings to be empty.
     readonly property bool globalExtraArgs: String(prefs.extraArgs || "").trim().length > 0
     // Why roaming cannot be switched on for this card; empty when it can. The
@@ -218,13 +238,19 @@ ModalSheet {
     signal addSites(int row)
     // A site with no coordinates: Update from RadioReference reads the sites
     // again (re-importing one used to add a second copy of it).
-    readonly property bool missingPositions: (revision, rows.some(function (row) {
-        return !savedSystems.get(row).hasSitePos;
-    }))
+    readonly property bool missingPositions: {
+        void revision;
+        return rows.some(function (row) {
+            return !savedSystems.get(row).hasSitePos;
+        });
+    }
     // Add sites (#962): RadioReference built in, and the card a site group
     // whose lead row (the first of the group) trunks.
-    readonly property bool addSitesOffered: (revision, radioReference.available && groupRow >= 0 && savedSystems.siteGroupKey(groupRow).length > 0
-                                             && savedSystems.get(savedSystems.siblingRows(groupRow)[0]).trunking === true)
+    readonly property bool addSitesOffered: {
+        void revision;
+        return radioReference.available && groupRow >= 0 && savedSystems.siteGroupKey(groupRow).length > 0
+            && savedSystems.get(savedSystems.siblingRows(groupRow)[0]).trunking === true;
+    }
     // An update this sheet started, whose summary it then shows.
     property bool rrUpdateStarted: false
     // Where the keyboard is in this sheet, kept as it moves: a site's row (by
@@ -330,7 +356,7 @@ ModalSheet {
         // before lost its own, and reveal() lays out only the sheet's column.
         var refused = null;
         for (var i = 0; i < siteRows.count; ++i) {
-            var item = siteRows.itemAt(i);
+            var item = siteRows.itemAt(i) as SiteRow;
             if (!item)
                 continue;
             item.forceLayout();
@@ -455,7 +481,7 @@ ModalSheet {
     }
     function siteRowFor(uid) {
         for (var i = 0; i < siteRows.count; ++i) {
-            var row = siteRows.itemAt(i);
+            var row = siteRows.itemAt(i) as SiteRow;
             if (row && row.siteUid === uid)
                 return row;
         }
@@ -779,21 +805,33 @@ ModalSheet {
         // One row per site uid, in the order shown: a fix that only moves
         // the distances leaves every row as it is (#786).
         model: sheet.order
-        Column {
+        component SiteRow: Column {
             id: siteRow
             required property var modelData
             readonly property bool isSiteRow: true
             readonly property string siteUid: modelData
             readonly property Item switchRefusalLine: rowRefusal
-            readonly property int row: (sheet.revision, savedSystems.rowForUid(modelData))
+            readonly property int row: {
+                void sheet.revision;
+                return savedSystems.rowForUid(modelData);
+            }
             width: parent.width
             spacing: 6
-            property var site: (sheet.revision, savedSystems.getByUid(modelData))
+            property var site: {
+                void sheet.revision;
+                return savedSystems.getByUid(modelData);
+            }
             readonly property real distance: sheet.distanceOf(modelData)
             readonly property string distanceText: Util.fmtDistanceKm(distance, prefs.metricUnits)
             // With its receiver where the card holds its name twice.
-            readonly property string name: (sheet.revision, savedSystems.siteLabel(modelData))
-            readonly property string receiverText: (sheet.revision, savedSystems.receiverLabel(modelData))
+            readonly property string name: {
+                void sheet.revision;
+                return savedSystems.siteLabel(modelData);
+            }
+            readonly property string receiverText: {
+                void sheet.revision;
+                return savedSystems.receiverLabel(modelData);
+            }
             // RTL-SDR, RTL-TCP and Airspy sites switch receivers here; others in their editor.
             readonly property bool receiverEditable: ["usb", "rtltcp", "airspy"].indexOf(site.sourceType) >= 0
             readonly property string title: name + (distanceText.length > 0 ? " · " + distanceText : "")
@@ -887,7 +925,10 @@ ModalSheet {
             OutlineButton {
                 id: sitePin
                 objectName: "sitePin" + siteRow.row
-                readonly property var action: (listenPins.revision, listenPins.action("site", siteRow.site.uid || ""))
+                readonly property var action: {
+                    void listenPins.revision;
+                    return listenPins.action("site", siteRow.site.uid || "");
+                }
                 width: parent.width
                 text: action.text
                 accessibleName: action.accessibleName
@@ -959,6 +1000,7 @@ ModalSheet {
                 onClicked: sheet.askRemove(siteRow.siteUid)
             }
         }
+        SiteRow {}
     }
     // #962: more sites of this system, from RadioReference, under the ones
     // saved; the dashed shape Home's Add a system uses.

@@ -3,7 +3,8 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-#pragma once
+#ifndef DSD_NEO_TESTS_TEST_SUPPORT_FAKE_GETADDRINFO_H_
+#define DSD_NEO_TESTS_TEST_SUPPORT_FAKE_GETADDRINFO_H_
 
 /*
  * A system resolver a POSIX test executable puts in place of the C library's (issue #743 B18).
@@ -55,3 +56,5 @@ int dsd_fake_resolver_held(void);
 #ifdef __cplusplus
 }
 #endif
+
+#endif /* DSD_NEO_TESTS_TEST_SUPPORT_FAKE_GETADDRINFO_H_ */

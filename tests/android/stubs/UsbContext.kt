@@ -51,7 +51,6 @@ fun usbTestDir(prefix: String): java.io.File {
 open class Context {
     companion object {
         const val USB_SERVICE = "usb"
-        const val RECEIVER_NOT_EXPORTED = 4
     }
     val usb = UsbManager()
     val receivers = mutableListOf<BroadcastReceiver>()
@@ -60,7 +59,12 @@ open class Context {
     open val applicationContext: Context get() = this
     val packageName = "io.github.arancormonk.dsdneo"
     fun getSystemService(name: String): Any? = if (name == USB_SERVICE) usb else null
-    fun registerReceiver(receiver: BroadcastReceiver, filter: IntentFilter): Intent? { receivers += receiver; return null }
-    fun registerReceiver(receiver: BroadcastReceiver, filter: IntentFilter, flags: Int): Intent? = registerReceiver(receiver, filter)
+    /** The export flag of each registration, in order. */
+    val receiverFlags = mutableListOf<Int>()
+    fun registerReceiver(receiver: BroadcastReceiver, filter: IntentFilter, flags: Int): Intent? {
+        receivers += receiver
+        receiverFlags += flags
+        return null
+    }
     fun broadcast(intent: Intent) { receivers.toList().forEach { it.onReceive(this, intent) } }
 }

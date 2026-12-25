@@ -43,6 +43,7 @@ Run the smallest useful set before opening a PR, then broaden it when the change
 - Fuzz-facing changes: `tools/fuzz_smoke.sh`.
 - Cross-module includes or new headers: `tools/check_arch_rules.sh` (also run by pre-push and CI).
 - CMake changes: `tools/cmake_format_check.sh`.
+- Python changes: `tools/python_lint.sh`.
 - Workflow changes: `tools/workflow_lint.sh` and `tools/zizmor.sh`.
 - Dependency input changes: `tools/osv_scan.sh`.
 - Repository security guardrails: `tools/check_secret_redaction.sh`, `tools/check_workflow_git_pins.sh`, and `tools/check_workflow_download_pins.sh`.
@@ -51,6 +52,8 @@ Run the smallest useful set before opening a PR, then broaden it when the change
 
 - Format: `tools/format.sh` (requires `clang-format`; see `.clang-format`).
 - Static analysis:
+  - `tools/analyze_units.sh --tool <clang-tidy|iwyu|gcc-fanalyzer> [files...]` runs one of the three per-file analyzers
+    on each file in the configuration that compiles it (see "Analysis configurations"). The hook and CI call it.
   - `tools/clang_tidy.sh` (promotes broad bugprone/performance/portability findings; targeted TUs supported).
   - `tools/cppcheck.sh` (use `--strict` for broader checks).
   - `tools/iwyu.sh` (include hygiene via include-what-you-use; excludes `src/third_party`).
@@ -67,16 +70,25 @@ Run the smallest useful set before opening a PR, then broaden it when the change
   - `tools/semgrep.sh` (additional SAST and project guardrail rules; use `--strict` to fail on findings; excludes
     `src/third_party`).
   - `tools/shell_lint.sh` (ShellCheck plus `shfmt -d` for shell scripts and hooks).
+  - `tools/python_lint.sh` (Ruff over the tracked Python files, or the ones named: Pyflakes, syntax errors and
+    flake8-bugbear, set in `ruff.toml`; tested by `TOOLS_PYTHON_LINT`). The scripts run on Python 3.10 and later. A
+    `zip()` says what a length mismatch means: `strict=True` where the lengths must agree, `strict=False` where the
+    shorter one ends it. CI's Ruff is pinned in `.github/requirements/ruff.txt`.
   - `tools/workflow_lint.sh` (actionlint for GitHub Actions workflows).
   - `tools/zizmor.sh` (GitHub Actions security analysis with SARIF support).
-  - `tools/osv_scan.sh` (OSV dependency and vendored C/C++ vulnerability scanning).
+  - `tools/osv_scan.sh` (OSV dependency and vendored C/C++ vulnerability scanning, with the Android app's resolved Maven
+    packages from `tools/android_osv_packages.py`).
   - `tools/cmake_format_check.sh` (CMake formatting with gersemi; use `--fix` to rewrite).
   - `tools/gitleaks.sh` (secret scanning with SARIF output for GitHub code scanning).
-  - `tools/lizard.sh` (function complexity and length; `--strict` fails at CCN 15 or 100 lines).
+  - `tools/lizard.sh` (function complexity and length of the C, C++ and Kotlin in `src`, `include`, `apps` and `android`;
+    `--strict` fails above CCN 15, 100 lines or 10 parameters).
 - Security guardrails:
-  - `tools/check_arch_rules.sh` (module include boundaries and forbidden constructs from `cmake/arch_rules.cmake`; see
-    `docs/code_map.md`).
-  - `tools/check_secret_redaction.sh` (blocks formatted key/keystream output outside the redaction formatter helpers).
+  - `tools/check_arch_rules.sh` (module include boundaries and forbidden constructs from `cmake/arch_rules.cmake`, over
+    `src/`, `include/dsd-neo/`, `android/` and `apps/`; see `docs/code_map.md`).
+  - `tools/check_secret_redaction.sh` (blocks formatted key/keystream output outside the redaction formatter helpers in
+    `src/`, `include/`, `apps/` and `android/`, and, through `tools/check_log_secrets.py`, a frontend log call handed a
+    value named after a key, a password or a token: Qt's message functions, logcat, Kotlin's `Log` and
+    `HostDiagnostics`, the diagnostics log and `LOG_*`. Key IDs and algorithm IDs pass.)
   - `tools/check_workflow_git_pins.sh` (blocks floating public GitHub source checkouts in workflows and CI helper
     scripts).
   - `tools/check_workflow_download_pins.sh` (blocks mutable release helper downloads and digestless AppImage container
@@ -108,7 +120,7 @@ Run the smallest useful set before opening a PR, then broaden it when the change
 - Git hooks: `tools/install-git-hooks.sh` enables auto-format on commit and a CI-aligned pre-push analysis pass
   (architecture rules, security guardrails including workflow source/download pins and vcpkg overlay pins,
   install-destination checks,
-  clang-format, CMake format, clang-tidy, cppcheck, IWYU, GCC fanalyzer, Lizard, Semgrep, zizmor, OSV scan, and
+  clang-format, CMake format, clang-tidy, cppcheck, IWYU, GCC fanalyzer, Lizard, Ruff, qmllint, the Kotlin tests, Semgrep, zizmor, OSV scan, and
   shell/workflow lint) on changed paths. The checks run in concurrent lanes sized to the machine's core count and every
   failure is reported at the end; `DSD_HOOK_JOBS=N` sets the worker budget shared out across the whole run (each check
   that runs keeps at least one worker, so a budget below the number of concurrent checks does not shrink it further)
@@ -142,7 +154,37 @@ to the verdict, and a change to any local check should use them rather than prin
 existed, so the pre-push lane and the CI leg both reported a clean run over an empty analysis.
 `tests/tools/test_gcc_fanalyzer.sh` seeds a double free and fails if the script stops reporting or counting it.
 
-Two scope decisions keep that check worth reading:
+### Analysis configurations
+
+clang-tidy, IWYU and GCC's analyzer read a compilation database, and no single build compiles every file. For a long
+time they read one made with Qt off and skipped what it did not hold with a pass, so nearly all of `src/ui/qt` and
+`android/` went unanalyzed while the hook and CI reported success. `tools/analysis/units.py` now assigns every tracked
+C and C++ file to a configuration:
+
+| Configuration | Build | Files |
+|---|---|---|
+| `host` | `build/analysis`, `dev-debug` with the Qt frontend | everything no rule names |
+| `headless` | `build/analysis-headless`, no audio backend and no expat | the null audio backend and the tests of builds without them |
+| `fuzz` | `build/analysis-fuzz`, `fuzz-asan-debug` | `tests/fuzz` |
+| `ndk` | `build/analysis-ndk`, `android-app` | the Android app's own files, NEON, AAudio, and the shared sources with code for Android only |
+
+- `tools/analysis_db.sh <configuration>` makes one database. The `build/analysis*` trees are its own, and it configures
+  them without a cache on every run, so no setting of an earlier run stays. It looks for `mbe-neo` in `$HOME/.local`
+  too, unless `CMAKE_PREFIX_PATH` is set. It exits 77 when the machine lacks what a configuration needs (Qt 6; the NDK,
+  vcpkg and Qt for Android). The hook then reports the analysis as not run and does the rest. `host` is made with the
+  default audio backend and the terminal UI, so a machine that builds only without them needs their development packages
+  too.
+- `units.py verify` fails when a configuration's build does not compile a file that belongs to it. What `host` compiles
+  depends on the machine's libraries and processor, so there a file its build leaves out is named in a note. CI has every
+  library and requires every file (`--require-all`): a new file in no target fails there, and is only named here.
+- `EXCEPTIONS` in `units.py` lists the files no configuration here can compile, each with its reason. Adding one needs the
+  same agreement as a suppression.
+- IWYU does not run in `ndk` (it has no mapping for the NDK's libc++), and GCC's analyzer takes C in `host` and
+  `headless` only.
+- linux-ci runs `host`, `headless` and `fuzz`; android-ci's APK job runs `ndk`. The hook runs what the changed files need.
+- `tests/tools/test_analysis_units.py` and `tests/tools/test_pre_push_paths.sh` cover the assignment and the hook.
+
+Two scope decisions keep the GCC analyzer worth reading:
 
 - **C only.** GCC's manual says the analyzer "is only suitable for use on C code in this release"; on C++ it walks
   exception-unwind edges out of `extern "C"` callees that cannot throw and reports leaks no execution reaches. C++ units

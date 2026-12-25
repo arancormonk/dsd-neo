@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QChar>
 #include <QLatin1String>
+#include <Qt>
 #include <algorithm>
 #include <dsd-neo/core/parse.h>
 #include <utility>

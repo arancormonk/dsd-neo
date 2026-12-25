@@ -256,7 +256,7 @@ ModalSheet {
         // A History pin's receive time (Unix s): said as a date; -1 for a live fix.
         property double receivedWhen: -1
         readonly property bool hasFix: fix.latitude !== undefined
-        readonly property var states: MapText.fixWords(fix)
+        readonly property var stateWords: MapText.fixWords(fix)
         readonly property string away: hasFix && sheet.deviceKnown ? MapText.lengthText(MapText.distanceMetres(sheet.deviceLatitude, sheet.deviceLongitude, fix.latitude, fix.longitude), sheet.metric) : ""
         readonly property var lines: [fix.kindText && fix.kindText.length > 0 ? qsTr("Report type %1").arg(fix.kindText) : "",
             hasFix ? recipient : "",
@@ -288,7 +288,7 @@ ModalSheet {
                 objectName: block.objectName + "State" + index
                 width: block.width
                 visible: text.length > 0
-                text: block.states[index] || ""
+                text: block.stateWords[index] || ""
                 wrapMode: Text.Wrap
                 font.family: Theme.sans
                 font.pixelSize: Theme.fontSize(15)

@@ -63,6 +63,8 @@ namespace dsd_qt {
  */
 class PositionModel : public QAbstractListModel {
     Q_OBJECT
+    // For tools/qmllint.sh: a type QML only holds (QML_ANONYMOUS's own class info).
+    Q_CLASSINFO("QML.Element", "anonymous")
     /** Tracks held (the gap row not counted). */
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     /** The most tracks held. */

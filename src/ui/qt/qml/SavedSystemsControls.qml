@@ -319,7 +319,10 @@ Column {
         var fixAt = hasFix ? prefsStore.lastFixAt : 0;
         return fixAt > 0 ? qsTr("Using your location from %1").arg(fixAgeText(fixAt, savedSystems.realtimeNowMs())) : qsTr("Nearest needs your location");
     }
-    readonly property string locationText: (heardTick, locationLine())
+    readonly property string locationText: {
+        void heardTick;
+        return locationLine();
+    }
 
     // Update from RadioReference (a card's menu and the place notice, which
     // updates only the systems it counts): signed out, the account screen

@@ -1,0 +1,20 @@
+#
+# Hashes locked with pip-compile and Python 3.14
+# by the following command:
+#
+#    uv tool run --python 3.14 --from pip-tools pip-compile --generate-hashes --no-emit-index-url --no-emit-trusted-host --output-file=.github/requirements/clang-tidy.txt --strip-extras --upgrade .github/requirements/clang-tidy.in
+#
+clang-tidy==23.1.7 \
+    --hash=sha256:04ce31e945ae76aff482c3344c2496a217bd9ac4245bec35a90aa4f45234a651 \
+    --hash=sha256:214aa1dc4a7ddb08b526b12019dea94735b1ed965663b05919f2ad73da1a67ed \
+    --hash=sha256:405421964d77dd1070e6078c686f1a16e0bf2d6567aba076e6ef695df6c9a7fb \
+    --hash=sha256:70648c5a8a452bceb6f063d8a5f14bff2dd03ab79b13bbb331909ece9044ec3c \
+    --hash=sha256:8451f76fbda8efe0623b90615ba45f88e8676c109169e6b7bd3569f6d615eca0 \
+    --hash=sha256:86314492bb85505022c0ce734b19cfb1e85e0c3337974a93e8d6eed7200cf36d \
+    --hash=sha256:9ca6cec29c794174b9c3ac805edd83f15fd570564c4c76fd57baf1001df80045 \
+    --hash=sha256:c51d5edae9c4656e0620846f019f927fbc83fce8bafb4d25a1b6dee4609e553c \
+    --hash=sha256:c74bcd3cc490c777dce5ea3176907f19a5ff7b0fb106c5bdfbb45a2d2bb7fbe1 \
+    --hash=sha256:cd9a68bfb9ca2cd829edb6ee683a7e03949671dc4c9495eafd3c278fb9d9e638 \
+    --hash=sha256:f6ad739b85557f3e0c29de2248ebcc952f5bdd37683d0ac73ee8c57fc6506db1 \
+    --hash=sha256:f9d8200f7eff62b9f66aea9efbb6641ae96d54a55ba1f2a3aee0f21113d3db88
+    # via -r .github/requirements/clang-tidy.in

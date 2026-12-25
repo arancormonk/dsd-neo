@@ -9,7 +9,6 @@
  * activeChanged, delivered on the object's thread. */
 
 #include <QAccessible>
-#include <QCoreApplication>
 #include <QEventLoop>
 #include <QGuiApplication>
 #include <QObject>

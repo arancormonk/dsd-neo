@@ -192,7 +192,7 @@ QtObject {
         }
 
         function openDialog() {
-            var dialog = desktop.object;
+            var dialog = desktop.object as FileDialog;
             dismissBrowse();
             closeDialog();
             if (dialog) {
@@ -213,13 +213,15 @@ QtObject {
         }
         function closeDialog() {
             dialogPending = false;
-            if (desktop.object)
-                desktop.object.close();
+            var dialog = desktop.object as FileDialog;
+            if (dialog)
+                dialog.close();
         }
         // A dialog that could not open never answers; say so, after open()
         // returns as a host answer would.
         function reportDialogFailure() {
-            if (!dialogPending || (desktop.object && desktop.object.visible))
+            var dialog = desktop.object as FileDialog;
+            if (!dialogPending || (dialog && dialog.visible))
                 return;
             dialogPending = false;
             picker.unavailable("failed", picker.messageFor("failed"));

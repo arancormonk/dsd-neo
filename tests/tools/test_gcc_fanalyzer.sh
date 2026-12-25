@@ -152,6 +152,20 @@ if ! grep -q "gcc-fanalyzer: NOTE: .*unit\.cpp" "$WORK/cxx.out"; then
   fail "the note did not name the skipped unit"
 fi
 
+# A requested file the database does not hold is not analyzed. --strict, which the
+# hook and CI pass, fails on it; it used to be skipped with a pass, which is how
+# whole directories went unanalyzed.
+printf 'int absent;\n' > "$REPO/absent.c"
+run_case absent_strict --strict -- clean.c absent.c
+if [[ $rc -eq 0 ]] || ! grep -q "gcc-fanalyzer: ERROR: 1 requested file(s) .*absent\.c" "$WORK/absent_strict.out"; then
+  fail "--strict passed over a file the database does not hold"
+  cat "$WORK/absent_strict.out" >&2
+fi
+run_case absent -- clean.c absent.c
+if [[ $rc -ne 0 ]] || ! grep -q "gcc-fanalyzer: NOTE: 1 requested file(s) .*absent\.c" "$WORK/absent.out"; then
+  fail "a file the database does not hold was not noted"
+fi
+
 if [[ $failures -ne 0 ]]; then
   echo "TOOLS_GCC_FANALYZER: $failures failure(s)" >&2
   exit 1

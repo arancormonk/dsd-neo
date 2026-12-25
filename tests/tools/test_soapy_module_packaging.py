@@ -1392,7 +1392,7 @@ class SoapyReleaseScripts(unittest.TestCase):
         (self.crt / "MSVCP140.dll").unlink()
         rc, output, _ = self.stage(tools, build, installed, windows)
         self.assertEqual(rc, 1, output)
-        self.assertIn(f"MSVCP140.dll (imported by", output)
+        self.assertIn("MSVCP140.dll (imported by", output)
         self.assertIn(f"not in the Visual C++ runtime folder {self.crt}", output)
 
 
@@ -1958,7 +1958,7 @@ class SoapyReleaseScripts(unittest.TestCase):
         self.assertEqual(rc, 0, output)
         # Another text than the one staged.
         record.write_text("Visual C++ runtime terms\n")
-        self.assert_verify_refuses(tools, root, windows, f"{record}: SHA-256", f"not the staged")
+        self.assert_verify_refuses(tools, root, windows, f"{record}: SHA-256", "not the staged")
         record.unlink()
         self.assert_verify_refuses(tools, root, windows, f"MSVCP140.dll (msvc-runtime): {record}",
                                    f"VCRUNTIME140.dll (msvc-runtime): {record}")

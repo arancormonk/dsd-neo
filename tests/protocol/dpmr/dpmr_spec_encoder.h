@@ -115,7 +115,7 @@ dpmr_spec_encode_mi_crc(const uint8_t* info72, uint32_t crc, uint8_t* wire120) {
     DSD_MEMCPY(data, info72, 72);
     dpmr_spec_put(data, 72, 8, crc);
     for (int w = 0; w < 10; w++) {
-        dpmr_spec_hamming(data + (w * 8), coded + (w * 12));
+        dpmr_spec_hamming(&data[(size_t)w * 8U], &coded[(size_t)w * 12U]);
     }
     dpmr_spec_keystream(key, 120);
     /* Written down the 12 rows column by column, sent row by row. */
@@ -141,7 +141,7 @@ dpmr_spec_encode_end_crc(const uint8_t* info17, uint32_t crc, int key_offset, ui
     dpmr_spec_put(data, 17, 7, crc);
     dpmr_spec_keystream(key, 72);
     for (int w = 0; w < 3; w++) {
-        dpmr_spec_hamming(data + (w * 8), wire36 + (w * 12));
+        dpmr_spec_hamming(&data[(size_t)w * 8U], &wire36[(size_t)w * 12U]);
     }
     for (int i = 0; i < 36; i++) {
         wire36[i] ^= key[key_offset + i];
@@ -177,7 +177,8 @@ dpmr_spec_header_bits(const dpmr_spec_header* h, uint8_t* info72) {
 static inline void
 dpmr_spec_dibits(const uint8_t* bits, int nbits, uint8_t* dibits) {
     for (int i = 0; i < nbits / 2; i++) {
-        dibits[i] = (uint8_t)((bits[2 * i] << 1) | bits[(2 * i) + 1]);
+        const uint8_t* pair = &bits[(size_t)i * 2U];
+        dibits[i] = (uint8_t)((pair[0] << 1) | pair[1]);
     }
 }
 
