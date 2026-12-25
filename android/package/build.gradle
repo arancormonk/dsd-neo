@@ -143,3 +143,11 @@ android {
         ndk.abiFilters = qtTargetAbiList.split(",")
     }
 }
+
+// DSD-NEO: the app's Kotlin compiles without warnings. Qt's sources in this project are
+// Java, which this leaves as they are.
+kotlin {
+    compilerOptions {
+        allWarningsAsErrors = true
+    }
+}

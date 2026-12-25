@@ -1650,6 +1650,9 @@ Keep `mapping.txt` from each distributed APK to retrace Java/Kotlin crash report
 and the main-thread stacks in diagnostics ("Main-thread watchdog"). Release builds
 keep line numbers (`-keepattributes SourceFile,LineNumberTable`, with every source
 file name replaced by `SourceFile`), which at minSdk 29 costs no DEX size.
+
+A Kotlin compiler warning in the app's sources fails the build (`allWarningsAsErrors`
+in `android/package/build.gradle`).
 CI saves the mapping and other R8 reports as `<APK artifact name>.r8` before building
 the AAB (90 days for tags, 30 otherwise); archive release mappings before expiry.
 An AAB includes its own mapping at
