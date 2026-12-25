@@ -323,6 +323,31 @@ expect_out notes "analyzed nothing at all" "a passing check's NOTE was discarded
 expect_out notes "downgrading check" "the note was not attributed to the check that printed it"
 refute_out notes "ordinary output" "a passing check's ordinary output leaked into the report"
 
+# --- Workers follow the work. ---
+#
+# Fixed shares gave cppcheck a third of the machine for the few files it had while the
+# other analyzers read the whole tree on what was left.
+# expect_split WORKERS BUDGET COST:COUNT...
+expect_split() {
+  local expected="$1" got=""
+  shift
+  got=$(
+    # shellcheck source=tools/lib/check_runner.sh
+    source "$ROOT_DIR/tools/lib/check_runner.sh"
+    runner_split_workers "$@"
+  )
+  if [[ "$got" != "$expected" ]]; then
+    echo "FAIL: the split of $* is '$got', not '$expected'" >&2
+    failures=$((failures + 1))
+  fi
+}
+expect_split "16 1 3 2" 22 33:1800 31:50 5:1800 3:1800
+expect_split "6 6 1 1" 14 33:74 31:74 5:74 3:74
+expect_split "2 1 2 1" 28 33:2 31:1 5:2 3:2
+expect_split "0 0 0 7" 7 33:0 31:0 5:0 3:40
+expect_split "0 0" 7 33:0 31:0
+expect_split "1 1" -3 33:9 31:9
+
 if [[ $failures -ne 0 ]]; then
   echo "check_runner: ${failures} assertion(s) failed" >&2
   exit 1

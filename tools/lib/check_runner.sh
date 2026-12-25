@@ -72,6 +72,50 @@ runner_detect_jobs() {
   printf '%s\n' "$jobs"
 }
 
+# runner_split_workers BUDGET COST:COUNT...: the workers of each check that runs beside
+# the others, on one line, so that all end at about the same time. Its work is COUNT
+# files of COST each. A check with files gets at least one worker and at most one a
+# file, one without gets none. The one with the most work takes what rounding and the
+# limits leave.
+runner_split_workers() {
+  local budget="$1" spec="" total=0 most=0 largest=-1 index=0 used=0 share=0
+  local works=() counts=() split=()
+  shift
+  for spec in "$@"; do
+    counts+=("${spec#*:}")
+    works+=($((${spec%%:*} * ${spec#*:})))
+    total=$((total + works[index]))
+    if [[ ${works[index]} -gt $most ]]; then
+      most=${works[index]}
+      largest=$index
+    fi
+    index=$((index + 1))
+  done
+  for index in "${!works[@]}"; do
+    share=0
+    if [[ ${works[index]} -gt 0 && $index -ne $largest ]]; then
+      share=$(((2 * budget * works[index] + total) / (2 * total)))
+      if [[ $share -lt 1 ]]; then
+        share=1
+      elif [[ $share -gt ${counts[index]} ]]; then
+        share=${counts[index]}
+      fi
+    fi
+    split+=("$share")
+    used=$((used + share))
+  done
+  if [[ $largest -ge 0 ]]; then
+    share=$((budget - used))
+    if [[ $share -lt 1 ]]; then
+      share=1
+    elif [[ $share -gt ${counts[largest]} ]]; then
+      share=${counts[largest]}
+    fi
+    split[largest]=$share
+  fi
+  printf '%s\n' "${split[*]}"
+}
+
 # The recorded failures are the verdict. If the directory holding them is gone,
 # an empty failed.txt would read as "nothing failed", so say so and fail.
 runner_require_dir() {

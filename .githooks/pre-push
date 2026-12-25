@@ -343,26 +343,27 @@ mark_missing_tool() {
   runner_note_missing "$tool"
 }
 
-# Worker budget. The four per-TU analyzer lanes and the two fan-out linters
-# (lizard and clang-format) all run at the same time, so JOBS is split once, up
+# Worker budget. The four per-TU analyzer lanes and the lane of the two fan-out
+# linters (lizard and clang-format) run at the same time, so JOBS is split once, up
 # front, rather than each tool helping itself to the whole machine: unsplit,
 # a 64-core box ran roughly 190 concurrent processes and clang-tidy alone held
 # more than 10 GB. DSD_HOOK_JOBS is therefore shared out across the run rather
 # than taken by each consumer. It is a share-out, not a hard cap: every check
-# that runs keeps at least one worker, so six of them (the four analyzers,
-# lizard and clang-format) is the floor and a budget below that buys nothing.
+# that runs keeps at least one worker, so five of them (the four analyzers and
+# the linters' lane) is the floor and a budget below that buys nothing.
 # DSD_HOOK_SERIAL=1 is what actually bounds a small machine.
 #
-# The two linters take a small fixed reservation each. The rest is shared
-# between the analyzers by their measured cost per translation unit (clang-tidy
-# ~4.2 s, cppcheck strict ~4 s, GCC -fanalyzer ~1.3 s, IWYU ~0.2 s). That ratio
-# does not change with the size of the change, so it is written as fixed shares
-# rather than recomputed from the TU count; what the size of the change does
-# decide is the clamp, since no analyzer can use more workers than it has
-# translation units. clang-tidy, the largest, takes what rounding and the
-# clamps leave over. With 74 TUs that is 6/4/1/1 on 16 cores and 22/19/6/1 on
-# 64. Serial mode lets every tool use the whole machine, since nothing else
-# runs beside it.
+# clang-format and lizard run one after the other in one lane, so they reserve one
+# small share between them, and the Kotlin tests theirs when they run. The analyzers
+# share the rest by the work each has: its translation units times the measured cost of
+# one, in tenths of a second. The counts differ a lot. When the analyzers' own set-up
+# changes, clang-tidy, GCC -fanalyzer and IWYU read the whole tree and cppcheck only the
+# changed files. No analyzer gets more workers than it has translation units. Serial
+# mode lets every tool use the whole machine, since nothing else runs beside it.
+cost_tidy=33
+cost_cppcheck=31
+cost_fanalyzer=5
+cost_iwyu=3
 tu_count=${#analysis_tus[@]}
 iwyu_count=${#iwyu_tus[@]}
 cppcheck_count=${#cppcheck_sources[@]}
@@ -395,21 +396,6 @@ if [[ $analysis_full_scan -eq 1 || $analysis_policy_scan -eq 1 ]]; then
   iwyu_scope=$analysis_scope
 fi
 
-# analyzer_share BUDGET PERMILLE CAP -> workers, at least 1, at most CAP (0: uncapped)
-analyzer_share() {
-  local budget="$1"
-  local permille="$2"
-  local cap="$3"
-  local share=$((budget * permille / 1000))
-  if [[ $share -lt 1 ]]; then
-    share=1
-  fi
-  if [[ $cap -gt 0 && $share -gt $cap ]]; then
-    share=$cap
-  fi
-  printf '%s\n' "$share"
-}
-
 # A group of Kotlin suites keeps about three cores busy and takes over a gigabyte.
 # Outside serial mode they run beside the analyzers, on a quarter of the workers.
 jobs_jvm=$((JOBS / 3))
@@ -426,41 +412,24 @@ if [[ $android_jvm_changed -eq 1 ]]; then
   workers_jvm=$((jobs_jvm * 3))
 fi
 
-jobs_cppcheck=0
 if [[ "$RUNNER_SERIAL" == "1" ]]; then
   # Nothing runs beside a check in serial mode, so every tool gets the whole
   # machine, clamped only by the work it has.
   jobs_lizard=$JOBS
-  jobs_format=$JOBS
-  jobs_tidy=$(analyzer_share "$JOBS" 1000 "$tu_count")
-  jobs_fanalyzer=$(analyzer_share "$JOBS" 1000 "$tu_count")
-  jobs_iwyu=$(analyzer_share "$JOBS" 1000 "$iwyu_count")
-  if [[ $cppcheck_count -gt 0 ]]; then
-    jobs_cppcheck=$(analyzer_share "$JOBS" 1000 "$cppcheck_count")
-  fi
+  jobs_tidy=$(runner_split_workers "$JOBS" "$cost_tidy:$tu_count")
+  jobs_cppcheck=$(runner_split_workers "$JOBS" "$cost_cppcheck:$cppcheck_count")
+  jobs_fanalyzer=$(runner_split_workers "$JOBS" "$cost_fanalyzer:$tu_count")
+  jobs_iwyu=$(runner_split_workers "$JOBS" "$cost_iwyu:$iwyu_count")
 else
   jobs_lizard=$((JOBS / 8))
   if [[ $jobs_lizard -lt 1 ]]; then
     jobs_lizard=1
   fi
-  jobs_format=$jobs_lizard
-  analyzer_budget=$((JOBS - jobs_lizard - jobs_format - workers_jvm))
-  if [[ $analyzer_budget -lt 1 ]]; then
-    analyzer_budget=1
-  fi
-  if [[ $cppcheck_count -gt 0 ]]; then
-    jobs_cppcheck=$(analyzer_share "$analyzer_budget" 410 "$cppcheck_count")
-  fi
-  jobs_fanalyzer=$(analyzer_share "$analyzer_budget" 130 "$tu_count")
-  jobs_iwyu=$(analyzer_share "$analyzer_budget" 30 "$iwyu_count")
-  jobs_tidy=$((analyzer_budget - jobs_cppcheck - jobs_fanalyzer - jobs_iwyu))
-  if [[ $jobs_tidy -lt 1 ]]; then
-    jobs_tidy=1
-  fi
-  if [[ $tu_count -gt 0 && $jobs_tidy -gt $tu_count ]]; then
-    jobs_tidy=$tu_count
-  fi
+  shares=$(runner_split_workers "$((JOBS - jobs_lizard - workers_jvm))" "$cost_tidy:$tu_count" \
+    "$cost_cppcheck:$cppcheck_count" "$cost_fanalyzer:$tu_count" "$cost_iwyu:$iwyu_count")
+  read -r jobs_tidy jobs_cppcheck jobs_fanalyzer jobs_iwyu <<< "$shares"
 fi
+jobs_format=$jobs_lizard
 
 # shellcheck disable=SC2329 # Invoked indirectly via run_check callback dispatch.
 run_clang_format_check() {
