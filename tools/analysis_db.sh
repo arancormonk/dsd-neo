@@ -13,14 +13,13 @@ UNAVAILABLE=77
 
 usage() {
   cat << 'USAGE'
-Usage: tools/analysis_db.sh [--refresh] [--without-qt] [--jobs N] <host|headless|fuzz|ndk>
+Usage: tools/analysis_db.sh [--without-qt] [--jobs N] <host|headless|fuzz|ndk>
 
-Configures the configuration's build tree and makes the generated headers. The
-trees (build/analysis*) are this script's own: nothing else configures them, and
-one made from other settings than today's is removed and made again.
+Configures the configuration's build tree from nothing and makes the generated
+headers. The trees (build/analysis*) are this script's own: nothing else configures
+them, and no setting of an earlier run stays in one.
 
 Options:
-  --refresh  Make the tree again from nothing.
   --without-qt
              The host configuration without the Qt frontend, in
              build/analysis-noqt, for a machine that has no Qt 6.
@@ -36,16 +35,11 @@ Environment:
 USAGE
 }
 
-REFRESH=0
 WITHOUT_QT=0
 JOBS=""
 CONFIG=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --refresh)
-      REFRESH=1
-      shift
-      ;;
     --without-qt)
       WITHOUT_QT=1
       shift
@@ -102,26 +96,13 @@ quiet() {
   fi
 }
 
-# configure DIR ARGS...: every run applies the settings again, which costs a few
-# seconds. That does not take away a setting an earlier run left in the cache, so a
-# tree made from other settings goes first: the arguments, the presets, the pins, this
-# script, and what the presets and CMake read from the environment.
+# configure DIR ARGS...: --fresh drops the cache, so the settings, the defaults in the
+# CMake files and the environment are today's. What was fetched and generated stays, and
+# makes this take seconds.
 configure() {
-  local dir="$1" inputs=""
+  local dir="$1"
   shift
-  local stamp="$dir/.dsd-analysis-inputs"
-  inputs=$(
-    {
-      printf '%s\n' "$@"
-      env | grep -E '^(CC|CXX|CFLAGS|CXXFLAGS|CMAKE_[A-Z_]+|VCPKG_ROOT|ANDROID_[A-Z_]+|QT_[A-Z_]+ROOT|PKG_CONFIG_PATH)=' | sort || true
-      cat CMakePresets.json tools/ci-dependency-pins.env tools/analysis_db.sh
-    } | cksum
-  )
-  if [[ $REFRESH -eq 1 || ! -f "$stamp" || "$(< "$stamp")" != "$inputs" ]]; then
-    rm -rf "$dir"
-  fi
-  quiet cmake "$@" -B "$dir" -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON || return $?
-  printf '%s\n' "$inputs" > "$stamp"
+  quiet cmake --fresh "$@" -B "$dir" -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 }
 
 # moc_headers DIR [TARGET]: the generated headers of one target, or of every one.

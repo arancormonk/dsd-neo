@@ -76,6 +76,12 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no version of it"):
             self.tool.packages(self.lock, added)
 
+    def test_a_group_of_one_word_is_read(self):
+        plugin = next(iter(self.tool.declared_packages(self.gradle)[0].items()))
+        line = f"classpath '{plugin[0]}:{plugin[1]}'"
+        found = self.tool.packages(self.lock, self.edited(line, f"{line}\n        classpath 'commons-io:commons-io:2.18.0'"))
+        self.assertIn(("commons-io:commons-io", "2.18.0"), found)
+
     def test_an_inexact_or_unread_declaration_is_refused(self):
         for declaration in (
             "implementation 'org.example:new:1.+'",

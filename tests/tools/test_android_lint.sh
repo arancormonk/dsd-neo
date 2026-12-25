@@ -51,6 +51,7 @@ generate() {
   mkdir -p "$PROJECT/res/xml"
   echo '<resources/>' > "$PROJECT/res/values/libs.xml"
   echo '<paths/>' > "$PROJECT/res/xml/qtprovider_paths.xml"
+  touch "$PROJECT/gradle.properties" "$PROJECT/local.properties" "$PROJECT/dsd-neo-app.apk" "$PROJECT/dsd-neo-app.d"
   cat > "$PROJECT/AndroidManifest.xml" << 'EOF_XML'
 <manifest android:versionName="1.2.3">
     <application android:label="@string/app_name" android:allowBackup="false" />
@@ -141,6 +142,14 @@ rm "$PACKAGE/src/app/New.kt"
 stale "a removed source" "src/app/New.kt: no longer in the tree"
 echo '// newer' >> "$PACKAGE/build.gradle"
 stale "a changed build.gradle" "build.gradle: not the tree's version"
+mv "$PACKAGE/build.gradle" "$WORK/build.gradle"
+stale "a removed build.gradle" "build.gradle: no longer in the tree"
+mv "$WORK/build.gradle" "$PACKAGE/build.gradle"
+generate
+echo '<lint/>' > "$PACKAGE/lint.xml"
+generate
+rm "$PACKAGE/lint.xml"
+stale "a removed lint.xml" "lint.xml: no longer in the tree"
 echo '-dontwarn' >> "$PACKAGE/proguard-rules.pro"
 stale "changed keep rules" "proguard-rules.pro: not the tree's version"
 echo '<!-- newer -->' >> "$PACKAGE/res/values/strings.xml"
@@ -154,6 +163,17 @@ stale "a manifest with a line fewer" "AndroidManifest.xml: not the tree's versio
 
 CASE="the project made again"
 run 0
+
+# What the stand-in decides for itself above, the real build.gradle must decide so.
+GRADLE=$ROOT_DIR/android/package/build.gradle
+lint_block=$(sed -n '/^    lint {$/,/^    }$/p' "$GRADLE")
+overlay_block=$(sed -n '/^        if (!bundleBuild) {$/,/^        }$/p' "$GRADLE")
+for setting in 'abortOnError = true' 'warningsAsErrors = true' 'textReport = true'; do
+  grep -qE "^ +$setting\$" <<< "$lint_block" || fail "build.gradle's lint block lacks: $setting"
+done
+grep -qF "def bundleBuild = project.hasProperty('playPackage') ||" "$GRADLE" || fail "build.gradle does not take -PplayPackage"
+grep -qF "release.manifest.srcFile 'sideload/AndroidManifest.xml'" <<< "$overlay_block" ||
+  fail "build.gradle does not keep the sideload overlay out of the bundle's shape"
 
 CASE="arguments"
 run 2 --unknown

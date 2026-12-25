@@ -15,6 +15,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PACKAGE = "android/package/"
@@ -36,7 +37,8 @@ def artifact_locations(node):
 
 def extracted_files(run):
     notices = [n for i in run.get("invocations", []) for n in i.get("toolExecutionNotifications", [])]
-    return {location["uri"] for notice in notices if notice.get("descriptor", {}).get("id") == EXTRACTED
+    # A URI encodes a space and the like; the names it is compared with are Git's.
+    return {urllib.parse.unquote(location["uri"]) for notice in notices if notice.get("descriptor", {}).get("id") == EXTRACTED
             for location in artifact_locations(notice.get("locations", []))}
 
 

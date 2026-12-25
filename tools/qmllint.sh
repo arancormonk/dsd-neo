@@ -70,6 +70,10 @@ if [[ ${#FILES[@]} -eq 0 ]]; then
       FILES+=("$file")
     fi
   done < <(git ls-files -z --cached --others --exclude-standard -- 'src/ui/qt/*.qml' 'src/ui/qt/*.js')
+  wait "$!" || {
+    echo "qmllint: git could not list the files." >&2
+    exit 1
+  }
   if [[ ${#FILES[@]} -eq 0 ]]; then
     echo "qmllint: no tracked QML or JavaScript files under src/ui/qt." >&2
     exit 1
@@ -156,6 +160,7 @@ while IFS= read -r header; do
     fail "moc failed on $header."
   METATYPES+=("$moc_out.json")
 done < <(grep -lE '^[[:space:]]*(QML_NAMED_ELEMENT\(|Q_CLASSINFO\("QML\.Element")' src/ui/qt/*.h)
+wait "$!" || fail "the headers that register QML types could not be searched."
 "$QT_LIBEXEC/qmltyperegistrar" --generate-qmltypes="$MODULE_DIR/dsdneo.qmltypes" --import-name=DsdNeo \
   --major-version=1 --minor-version=0 --foreign-types="$FOREIGN_TYPES" -o "$WORK_DIR/registrations.cpp" \
   "${METATYPES[@]}" || fail "qmltyperegistrar failed."

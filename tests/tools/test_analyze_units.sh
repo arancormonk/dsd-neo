@@ -66,3 +66,16 @@ rm -r "$repo/build/analysis"
 run --configs host --files-from "$WORK/none"
 [[ $rc -ne 0 ]] || fail "no database, and the configuration was called verified"
 echo "PASS an empty list verifies only, and an unreadable one fails"
+
+# A tree that is given is read as it is: the configuration's own is not made for it.
+cat > "$repo/tools/analysis_db.sh" << 'STUB'
+#!/usr/bin/env bash
+echo prepared >> "$CALLS"
+exit 1
+STUB
+chmod +x "$repo/tools/analysis_db.sh"
+: > "$WORK/calls"
+(cd "$repo" && CALLS="$WORK/calls" tools/analyze_units.sh --tool clang-tidy --configs ndk --build-dir build/android-app) \
+  > "$WORK/out" 2>&1 || fail "--build-dir alone failed: $(cat "$WORK/out")"
+grep -q prepared "$WORK/calls" && fail "--build-dir made another tree"
+echo "PASS --build-dir prepares nothing"

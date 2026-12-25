@@ -135,6 +135,22 @@ if [[ $rc -eq 0 ]] || ! grep -q "No Python files" "$WORK/out"; then
 fi
 mv "$WORK/aside/clean.py" "$REPO/clean.py"
 
+# A listing that breaks off is not the list.
+mkdir "$WORK/broken-git"
+cat > "$WORK/broken-git/git" << FAKE
+#!$BASH
+if [[ "\$1" == ls-files ]]; then
+  printf 'clean.py\\0'
+  exit 1
+fi
+exec "$(command -v git)" "\$@"
+FAKE
+chmod +x "$WORK/broken-git/git"
+run_lint "$WORK/broken-git:$fake_path"
+if [[ $rc -eq 0 ]] || ! grep -q "could not list" "$WORK/out"; then
+  fail "a listing that failed halfway passed"
+fi
+
 finish() {
   if [[ $failures -ne 0 ]]; then
     echo "TOOLS_PYTHON_LINT: $failures failure(s)" >&2

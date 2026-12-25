@@ -54,6 +54,10 @@ fi
 mapfile -t FUZZERS < <(
   find "$BUILD_DIR/tests/fuzz" -maxdepth 1 -type f -perm -111 -name 'dsd-neo_fuzz_*' | sort
 )
+wait "$!" || {
+  echo "The fuzz targets under $BUILD_DIR/tests/fuzz could not be listed." >&2
+  exit 1
+}
 
 if [[ ${#FUZZERS[@]} -eq 0 ]]; then
   echo "No fuzz targets found under $BUILD_DIR/tests/fuzz" >&2

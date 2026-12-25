@@ -188,14 +188,14 @@ done
 grep -q 'analysis_full=0 analysis_policy=0 analysis_inventory=0' "$WORK/out" || fail "wrong scope: $(show)"
 echo "PASS a source change is analyzed in the configuration it belongs to"
 
-# A pin is fetched again, over the whole tree: no file list, and every database refreshed.
+# A changed pin takes the whole tree: no file list, and every database.
 git checkout -q -f --detach "$base"
 printf 'PFFFT_SHA=changed\n' > tools/ci-dependency-pins.env
 commit_change 'pin change'
 run_full_hook "$(git rev-parse HEAD)" "$base"
-called '^db --jobs [0-9]+ --refresh host$' || fail "a pin change kept the old database: $(show)"
+called '^db --jobs [0-9]+ host$' || fail "a pin change made no database: $(show)"
 called '^analyze --tool clang-tidy --configs host,ndk --no-prepare --jobs [0-9]+$' || fail "a pin change did not take the whole tree: $(show)"
-echo "PASS a dependency change refreshes the databases and analyzes the whole tree"
+echo "PASS a dependency change makes the databases and analyzes the whole tree"
 
 # So does what the analyzers are configured with; a build file has the databases
 # verified and runs no analyzer.
@@ -221,6 +221,26 @@ git commit -q -m 'delete a source'
 run_full_hook "$(git rev-parse HEAD)" "$base"
 called '^units verify --config host ' || fail "a deletion skipped the verification: $(show)"
 echo "PASS a push that only deletes a source verifies the databases"
+
+# cppcheck reads the dependencies' headers in the host's analysis tree, also when the
+# change needs only the Android one, and never in a tree the caller names.
+git checkout -q -f --detach "$base"
+sed -i.bak 's/^    print("host")$/    print("host") if not files or any(not f.startswith("android\/") for f in files) else None/' tools/analysis/units.py
+rm tools/analysis/units.py.bak
+cat > tools/cppcheck.sh << 'STUB'
+#!/usr/bin/env bash
+printf 'cppcheck %s\n' "${DSD_ANALYSIS_BUILD_DIR:-}" >> "$CALLS"
+STUB
+chmod +x tools/cppcheck.sh
+commit_change 'stand-ins for an Android-only change'
+android_base=$(git rev-parse HEAD)
+mkdir -p android
+printf 'int main_android;\n' > android/main.cpp
+commit_change 'Android-only change'
+DSD_ANALYSIS_BUILD_DIR=build/android-app run_full_hook "$(git rev-parse HEAD)" "$android_base"
+called '^db --jobs [0-9]+ host$' || fail "cppcheck got no tree of its own: $(show)"
+called '^cppcheck build/analysis$' || fail "cppcheck read another tree: $(show)"
+echo "PASS cppcheck reads the host's analysis tree"
 
 # Deleting what the OSV scan reads starts it, so it can say what is gone.
 git checkout -q -f --detach "$base"

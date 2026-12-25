@@ -51,6 +51,10 @@ if [[ ${#FILES[@]} -eq 0 ]]; then
       FILES+=("$f")
     fi
   done < <(git ls-files -z --cached --others --exclude-standard -- '*.py')
+  wait "$!" || {
+    echo "python-lint: git could not list the files." >&2
+    exit 1
+  }
   if [[ ${#FILES[@]} -eq 0 ]]; then
     echo "No Python files found in $ROOT_DIR." >&2
     exit 1

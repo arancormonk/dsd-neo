@@ -15,7 +15,8 @@ whole, over as many lines as it takes, and refuses one when
 
 A name that says something about a key and not the key itself passes: its ID, its
 count, its file, whether there is one (NOT_THE_SECRET, PREDICATES). So does a value
-that goes through dsd_secret_format_*(), and a labelled one whose own argument does.
+that goes through dsd_secret_format_*(), and a labelled one whose own value does. With
+Qt's %1 every .arg() must then, as this check does not work out which one fills it.
 
 A limit: only names tell a secret here. One held in a variable called `text` is
 not seen; DiagnosticsLog::redact() is what stands behind this check at run time.
@@ -62,6 +63,8 @@ LABEL = re.compile(
 FORMATTER = re.compile(r"\bdsd_secret_format_\w+\s*(?=\()")
 # A printf conversion; its letter may come from a macro after the literal ("%" PRIx64). Not Qt's %1.
 CONVERSION = re.compile(r"%(?:%|(?!\d+(?![\d.*]*[a-zA-Z]))[-#0 +]*(?:\*|\d+)?(?:\.(?:\*|\d+)?)?(?:hh?|ll?|[jztL])?(?:[a-zA-Z]|(?=\Z|[^a-zA-Z])))")
+# What may stand between two literals the compiler joins: "%" PRIx64 " bits".
+MACROS = re.compile(r"\s*(?:[A-Z]\w*\s*)*")
 NUMBER = re.compile(r"\d(?:[\w.]|'(?=\w))*")
 RAW_STRING = re.compile(r'R"([^\s()\\]{0,16})\((.*?)\)\1"', re.DOTALL)
 
@@ -114,7 +117,7 @@ class Source:
             token = IDENTIFIER.match(text, at) or NUMBER.match(text, at)
             raw = None if self.kotlin else RAW_STRING.match(text, at)
             if raw:
-                self.literals.append((at, raw.group(2)))
+                self.literals.append((at, raw.end(), raw.group(2)))
                 at = raw.end()
             elif char in "\"'":
                 at = self._literal(at)
@@ -144,8 +147,9 @@ class Source:
                 break
             shown.append(text[at])
             at += 1
-        self.literals.append((start, "".join(shown)))
-        return at + len(quote) if text.startswith(quote, at) else at
+        end = at + len(quote) if text.startswith(quote, at) else at
+        self.literals.append((start, end, "".join(shown)))
+        return end
 
     def _template(self, at):
         """Keeps the expression of the Kotlin template at `at` as code; the index after it, or None for a bare $."""
@@ -208,24 +212,59 @@ def arguments(masked, start, end):
             begin = index + 1
 
 
+def texts(source, begin, stop):
+    """The texts in one argument as (text, end, next): literals the compiler joins are one, with macros between them."""
+    joined = []
+    for start, end, text in sorted(source.literals):
+        if not begin <= start < stop:
+            continue
+        if joined and MACROS.fullmatch(source.masked, joined[-1][1], start):
+            joined[-1][0] += text
+            joined[-1][1] = end
+        else:
+            if joined:
+                joined[-1][2] = start
+            joined.append([text, end, stop])
+    return joined
+
+
+def qt_arguments(source, begin, stop):
+    """The (start, end) of what each .arg() in one argument is given."""
+    for match in re.compile(r"\.\s*arg\s*(?=\()").finditer(source.masked, begin, stop):
+        yield from arguments(source.masked, match.end(), min(closing(source.masked, match.end()), stop))
+
+
 def unprotected_labels(source, start, end):
     """The labels in the call's text ("key: %s") whose own value does not come from a formatter."""
+
+    def formatted(span):
+        return FORMATTER.search(source.masked, *span) is not None
+
     spans = list(arguments(source.masked, start, end)) if source.masked[start:start + 1] == "(" else [(start, end)]
     for number, (begin, stop) in enumerate(spans):
-        text = "".join(literal for at, literal in source.literals if begin <= at < stop)
-        # The value of each conversion, by where it starts. A * takes an argument of its own first.
-        values, following = {}, number + 1
-        for conversion in CONVERSION.finditer(text):
-            if conversion.group(0) != "%%":
-                following += conversion.group(0).count("*")
-                values[conversion.start()] = following
-                following += 1
-        for label in LABEL.finditer(text):
-            value = values.get(label.end() - 1)
-            # Anything but a printf conversion (a stream, "key: " + text, Qt's %1) has its value in the same argument.
-            span = spans[value] if value is not None and value < len(spans) else (begin, stop)
-            if not FORMATTER.search(source.masked, *span):
-                yield label.group(0).strip()
+        following = number + 1
+        for text, text_end, text_next in texts(source, begin, stop):
+            # The value of each conversion, by where it starts. A * takes an argument of its own first.
+            values = {}
+            for conversion in CONVERSION.finditer(text):
+                if conversion.group(0) != "%%":
+                    following += conversion.group(0).count("*")
+                    values[conversion.start()] = following
+                    following += 1
+            for label in LABEL.finditer(text):
+                last = label.end() - 1
+                if text[last:label.end()] == "%" and last in values:
+                    safe = values[last] < len(spans) and formatted(spans[values[last]])
+                elif text[last:label.end()] == "%":
+                    # Qt's %1: which .arg() fills it is not worked out, so each one must be safe.
+                    given = list(qt_arguments(source, begin, stop))
+                    safe = bool(given) and all(map(formatted, given))
+                elif text[last:label.end()] == "$":
+                    safe = False  # a Kotlin template, and Kotlin has no formatter
+                else:
+                    safe = formatted((text_end, text_next))  # a stream, or "key: " + text
+                if not safe:
+                    yield label.group(0).strip()
 
 
 def findings(path, text):

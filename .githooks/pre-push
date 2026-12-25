@@ -379,6 +379,8 @@ cppcheck_scope="${cppcheck_count} TU(s)"
 if [[ $analysis_full_scan -eq 1 || $analysis_policy_scan -eq 1 ]]; then
   mapfile -t project_tus < <(git ls-files -- '*.c' '*.cc' '*.cpp' '*.cxx' \
     ':!:build/*' ':!:src/third_party/*' ':!:android/third_party/*')
+  # A failed listing would size the analyzers at nothing, and start none.
+  wait "$!"
   tu_count=${#project_tus[@]}
   iwyu_count=$tu_count
   analysis_files=()
@@ -408,15 +410,20 @@ analyzer_share() {
   printf '%s\n' "$share"
 }
 
-# A group of Kotlin suites keeps two or three cores busy and over a gigabyte. Outside
-# serial mode they run beside the analyzers, on the small share of a linter.
-if [[ "$RUNNER_SERIAL" == "1" ]]; then
-  jobs_jvm=$((JOBS / 3))
-else
-  jobs_jvm=$((JOBS / 8))
+# A group of Kotlin suites keeps about three cores busy and takes over a gigabyte.
+# Outside serial mode they run beside the analyzers, on a quarter of the workers.
+jobs_jvm=$((JOBS / 3))
+workers_jvm=0
+if [[ "$RUNNER_SERIAL" != "1" ]]; then
+  jobs_jvm=$((JOBS / 12))
 fi
 if [[ $jobs_jvm -lt 1 ]]; then
   jobs_jvm=1
+elif [[ $jobs_jvm -gt 4 ]]; then
+  jobs_jvm=4
+fi
+if [[ $android_jvm_changed -eq 1 ]]; then
+  workers_jvm=$((jobs_jvm * 3))
 fi
 
 jobs_cppcheck=0
@@ -437,7 +444,7 @@ else
     jobs_lizard=1
   fi
   jobs_format=$jobs_lizard
-  analyzer_budget=$((JOBS - jobs_lizard - jobs_format))
+  analyzer_budget=$((JOBS - jobs_lizard - jobs_format - workers_jvm))
   if [[ $analyzer_budget -lt 1 ]]; then
     analyzer_budget=1
   fi
@@ -666,8 +673,13 @@ elif [[ $iwyu_count -gt 0 || $analysis_inventory -eq 1 ]]; then
   mark_missing_tool "python3" "per-TU analyzers"
   runner_note_skipped "clang-tidy, IWYU and GCC -fanalyzer over ${iwyu_count} translation unit(s): python3 not found"
 fi
+# cppcheck reads the fetched dependencies' headers in the host's tree, whatever changed.
+if [[ $cppcheck_count -gt 0 && " ${wanted_configs//$'\n'/ } " != *" host "* ]]; then
+  wanted_configs="host $wanted_configs"
+fi
+unset DSD_ANALYSIS_BUILD_DIR
 for config in $wanted_configs; do
-  run_check "compilation database (${config})" prepare_config "$config" "$JOBS" "$analysis_full_scan"
+  run_check "compilation database (${config})" prepare_config "$config" "$JOBS"
   case "$(cat "${RUNNER_DIR}/config-${config}" 2> /dev/null || true)" in
     ready) analysis_configs+=("$config") ;;
     noqt)

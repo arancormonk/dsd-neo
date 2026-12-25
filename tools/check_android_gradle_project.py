@@ -18,6 +18,9 @@ MANIFEST = "AndroidManifest.xml"
 COPIED_FOLDERS = ("src", "java", "kotlin", "aidl", "resources", "res", "sideload")
 # What androiddeployqt and Qt's template add to the copied folders.
 ADDED = {"res/values/libs.xml", "res/xml/qtprovider_paths.xml"}
+# And what they and a build add beside the copied files. Anything else there is one the tree no longer has.
+ADDED_BESIDE = {"gradle.properties", "gradlew", "gradlew.bat", "local.properties"}
+BUILT = {".apk", ".aab", ".d"}
 
 
 def files_below(root, folder):
@@ -40,7 +43,8 @@ def manifest_matches(source, generated):
 def differences(package, project):
     """The files, by name, that make @p project another version of @p package."""
     names = {path.name for path in package.iterdir() if path.is_file()} - {MANIFEST}
-    leftovers = set()
+    leftovers = {path.name for path in project.iterdir() if path.is_file() and path.suffix not in BUILT}
+    leftovers -= names | ADDED_BESIDE | {MANIFEST}
     for folder in COPIED_FOLDERS:
         wanted = files_below(package, folder)
         names |= wanted

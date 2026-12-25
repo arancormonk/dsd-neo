@@ -11,7 +11,9 @@ dsd_android_env() {
   source tools/ci-dependency-pins.env
   export VCPKG_ROOT="${VCPKG_ROOT:-$HOME/vcpkg}"
   export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/opt/android-sdk}}"
-  export ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-$ANDROID_SDK_ROOT/ndk/$ANDROID_NDK_VERSION}"
+  # Qt reads the first, vcpkg the second.
+  export ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-$ANDROID_SDK_ROOT/ndk/$ANDROID_NDK_VERSION}}"
+  export ANDROID_NDK_HOME="$ANDROID_NDK_ROOT"
   export QT_ANDROID_ROOT="${QT_ANDROID_ROOT:-$HOME/Qt/$ANDROID_QT_VERSION/android_arm64_v8a}"
   export QT_HOST_ROOT="${QT_HOST_ROOT:-$HOME/Qt/$ANDROID_QT_VERSION/gcc_64}"
   # A host-wide toolchain file or prefix breaks vcpkg's compiler checks.

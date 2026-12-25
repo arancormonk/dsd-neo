@@ -168,14 +168,13 @@ C and C++ file to a configuration:
 | `fuzz` | `build/analysis-fuzz`, `fuzz-asan-debug` | `tests/fuzz` |
 | `ndk` | `build/analysis-ndk`, `android-app` | the Android app's own files, NEON, AAudio, and the shared sources with code for Android only |
 
-- `tools/analysis_db.sh <configuration>` makes one database. The `build/analysis*` trees are its own: it applies the
-  settings on every run, and removes a tree that was made from others. It exits 77 when the machine lacks what a
-  configuration needs (Qt 6; the NDK, vcpkg and Qt for Android). The hook then reports the analysis as not run and does
-  the rest.
-- `units.py verify` fails when a configuration's build does not compile a file that belongs to it. Locally, a file that a
-  CMake file names is one this machine's build leaves out (a library or processor it does not have), and gets a note; a
-  file no CMake file names is an orphan and fails. CI has every library and requires every file (`--require-all`). Two
-  limits outside CI: an orphan with the name of a compiled file, or on another system than Linux, only gets the note.
+- `tools/analysis_db.sh <configuration>` makes one database. The `build/analysis*` trees are its own, and it configures
+  them from nothing on every run (`cmake --fresh`), so no setting of an earlier run stays. It exits 77 when the machine
+  lacks what a configuration needs (Qt 6; the NDK, vcpkg and Qt for Android). The hook then reports the analysis as not
+  run and does the rest.
+- `units.py verify` fails when a configuration's build does not compile a file that belongs to it. What `host` compiles
+  depends on the machine's libraries and processor, so there a file its build leaves out is named in a note. CI has every
+  library and requires every file (`--require-all`): a new file in no target fails there, and is only named here.
 - `EXCEPTIONS` in `units.py` lists the files no configuration here can compile, each with its reason. Adding one needs the
   same agreement as a suppression.
 - IWYU does not run in `ndk` (it has no mapping for the NDK's libc++), and GCC's analyzer takes C in `host` and

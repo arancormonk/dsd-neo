@@ -54,7 +54,10 @@ while [[ $# -gt 0 ]]; do
         --configs) CONFIGS="$2" ;;
         --jobs) JOBS_ARGS=(--jobs "$2") ;;
         --files-from) FILES_FROM="$2" ;;
-        --build-dir) BUILD_DIR="$2" ;;
+        --build-dir)
+          BUILD_DIR="$2"
+          PREPARE=0
+          ;;
       esac
       shift 2
       ;;
@@ -100,13 +103,15 @@ esac
 
 VERIFY_ONLY=0
 if [[ -n "$FILES_FROM" ]]; then
-  # mapfile reads a directory as an empty list.
-  if [[ -d "$FILES_FROM" || ! -r "$FILES_FROM" ]]; then
+  # Not mapfile on the file: it takes one it cannot read for an empty list.
+  if ! listed=$(cat -- "$FILES_FROM"); then
     echo "Cannot read the list of changed files: $FILES_FROM" >&2
     exit 2
   fi
-  mapfile -t listed_files < "$FILES_FROM"
-  FILES+=("${listed_files[@]}")
+  if [[ -n "$listed" ]]; then
+    mapfile -t listed_files <<< "$listed"
+    FILES+=("${listed_files[@]}")
+  fi
   if [[ ${#FILES[@]} -eq 0 ]]; then
     VERIFY_ONLY=1
   fi

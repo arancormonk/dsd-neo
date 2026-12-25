@@ -14,7 +14,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "analysis"))
@@ -75,76 +74,54 @@ class UnitsTest(unittest.TestCase):
         self.assertEqual(self.run_units("configs", "--tool", "iwyu", "--", *changed)[1], [])
         self.assertEqual(self.run_units("configs", "--tool", "clang-tidy")[1], ["host", "headless", "fuzz", "ndk"])
 
-    def test_a_database_that_lacks_a_file_fails(self):
-        held = ["android/session.cpp", "src/core/a.c", "src/runtime/shared.c", "tests/runtime/test_shared.c"]
+    def test_a_database_that_lacks_a_file_fails_in_ci_and_is_named_here(self):
+        held = [f for f in self.select("clang-tidy", "host") if "/qt/" not in f]
         self.database("build/analysis", held)
-        status, _out, err = self.run_units("verify", "--config", "host")
+        status, _out, err = self.run_units("verify", "--config", "host", "--require-all")
         self.assertEqual(status, 1)
         self.assertIn("  src/ui/qt/b.cpp\n", err)
+        status, _out, err = self.run_units("verify", "--config", "host")
+        self.assertEqual(status, 0)
+        self.assertRegex(err, r"analysis-units: NOTE: 1 file\(s\) were not analyzed, .*: src/ui/qt/b.cpp")
         self.database("build/analysis", [*held, "src/ui/qt/b.cpp"])
-        self.assertEqual(self.run_units("verify", "--config", "host")[0], 0)
+        self.assertEqual(self.run_units("verify", "--config", "host", "--require-all")[0], 0)
+
+    def test_a_changed_file_the_host_build_leaves_out_is_named(self):
+        self.database("build/analysis", ["src/core/a.c"])
+        status, out, err = self.run_units("select", "--tool", "clang-tidy", "--config", "host", "--build-dir",
+                                          "build/analysis", "--", "src/ui/qt/b.cpp", "src/core/a.c")
+        self.assertEqual((status, out), (0, ["src/core/a.c"]))
+        self.assertRegex(err, r"clang-tidy: NOTE: 1 file\(s\) were not analyzed, .*: src/ui/qt/b.cpp")
+
+    def test_only_the_host_build_may_leave_files_out(self):
+        # A desktop database holds the shared sources, and says nothing about the Android app.
+        self.database("build/dev-debug", ["src/core/a.c", "src/runtime/shared.c"])
+        status, _out, err = self.run_units("verify", "--config", "ndk", "--build-dir", "build/dev-debug")
+        self.assertEqual(status, 1)
+        self.assertIn("  android/main.cpp\n", err)
+        # Selected all the same, so the wrapper's --strict refuses it too.
+        self.assertEqual(self.run_units("select", "--tool", "clang-tidy", "--config", "ndk", "--build-dir",
+                                        "build/dev-debug", "--", "android/main.cpp")[1], ["android/main.cpp"])
 
     def test_an_untracked_new_file_counts(self):
         self.database("build/analysis", self.select("clang-tidy", "host"))
         self.write("src/core/new.c", "int y;\n")
-        self.assertIn("  src/core/new.c\n", self.run_units("verify", "--config", "host")[2])
+        self.assertIn("  src/core/new.c\n", self.run_units("verify", "--config", "host", "--require-all")[2])
+
+    def test_what_a_build_tree_generates_is_no_source(self):
+        self.write("cmake-build-debug/CMakeCache.txt", "")
+        self.write("cmake-build-debug/CMakeFiles/4.5/CompilerIdC/CMakeCCompilerId.c", "int main;\n")
+        self.write("cmake-build-debug/tests/public_header_smoke/HEADERS_PUBLIC_A.c", "int h;\n")
+        self.assertNotIn("cmake-build-debug", " ".join(self.select("clang-tidy", "host")))
 
     def test_a_missing_or_empty_database_fails(self):
         with self.assertRaises(SystemExit) as raised:
             self.run_units("verify", "--config", "host")
         self.assertNotIn(raised.exception.code, (0, None))
-        # Every file is named in a CMake file, so each by itself would only be left out here.
-        self.write("CMakeLists.txt", "add_library(all a.c b.cpp session.cpp shared.c test_shared.c)\n")
         self.database("build/analysis", [])
         status, _out, err = self.run_units("verify", "--config", "host")
         self.assertEqual(status, 1)
         self.assertIn("compiles none of the 5", err)
-
-    def test_a_build_without_qt_names_what_it_leaves_out_and_still_finds_orphans(self):
-        self.write("src/CMakeLists.txt", "add_library(qt ui/qt/b.cpp)\n")
-        self.database("build/analysis-noqt", [f for f in self.select("clang-tidy", "host") if "/qt/" not in f])
-        status, _out, err = self.run_units("verify", "--config", "host", "--build-dir", "build/analysis-noqt")
-        self.assertEqual(status, 0)
-        self.assertRegex(err, r"NOTE: 1 file\(s\) were not analyzed, .*: src/ui/qt/b.cpp")
-        self.write("src/core/orphan.c", "int o;\n")
-        self.assertEqual(self.run_units("verify", "--config", "host", "--build-dir", "build/analysis-noqt")[0], 1)
-
-    def test_cmake_s_own_probes_in_any_build_tree_are_no_sources(self):
-        self.write("cmake-build-debug/CMakeFiles/4.5/CompilerIdC/CMakeCCompilerId.c", "int main;\n")
-        self.assertNotIn("CMakeCCompilerId", " ".join(self.select("clang-tidy", "host")))
-
-    def test_another_system_only_gets_notes(self):
-        # tests/CMakeLists.txt makes some Linux-only names from variables.
-        held = self.select("clang-tidy", "host")
-        self.write("tests/io/test_vendored_x_real_libusb.c", "int u;\n")
-        self.database("build/analysis", held)
-        self.assertEqual(self.run_units("verify", "--config", "host")[0], 1)
-        with mock.patch.object(sys, "platform", "darwin"):
-            self.assertEqual(self.run_units("verify", "--config", "host")[0], 0)
-            self.assertEqual(self.run_units("verify", "--config", "host", "--require-all")[0], 1)
-
-    def test_what_this_machine_leaves_out_is_named_and_fails_in_ci(self):
-        # A CMake file names the source, so a target has it where the library is installed; an orphan is in none.
-        name, orphan = "tests/io/test_io_radio.cpp", "src/core/orphan.c"
-        held = self.select("clang-tidy", "host")
-        self.write(name, "int z;\n")
-        self.write("tests/CMakeLists.txt", "if(HAVE_RADIO)\n  add_executable(t io/test_io_radio.cpp)\nendif()\n")
-        self.database("build/analysis", held)
-        status, _out, err = self.run_units("verify", "--config", "host")
-        self.assertEqual(status, 0)
-        self.assertRegex(err, rf"analysis-units: NOTE: 1 file\(s\) were not analyzed, .*: {name}")
-        self.assertEqual(self.run_units("verify", "--config", "host", "--require-all")[0], 1)
-        chosen = self.run_units("select", "--tool", "clang-tidy", "--config", "host", "--build-dir", "build/analysis",
-                                "--", name, "src/core/a.c")[1]
-        self.assertEqual(chosen, ["src/core/a.c"])
-        self.write(orphan, "int o;\n")
-        self.write("src/CMakeLists.txt", "add_library(core core/not_orphan.c)\n")
-        status, _out, err = self.run_units("verify", "--config", "host")
-        self.assertEqual(status, 1)
-        self.assertIn(f"  {orphan}\n", err)
-        # Selected all the same, so the wrapper's --strict refuses it too.
-        self.assertIn(orphan, self.run_units("select", "--tool", "clang-tidy", "--config", "host", "--build-dir",
-                                             "build/analysis", "--", orphan)[1])
 
     def test_a_requested_path_may_be_absolute_or_have_parents(self):
         for path in (str(self.root / "android/main.cpp"), "src/../android/main.cpp", "./android/main.cpp"):
@@ -152,8 +129,11 @@ class UnitsTest(unittest.TestCase):
                 self.assertEqual(self.run_units("configs", "--tool", "clang-tidy", "--", path)[1], ["ndk"])
         self.assertEqual(self.run_units("configs", "--tool", "clang-tidy", "--", "/etc/hosts")[1], [])
 
-    def test_stale_rules_fail_and_this_checkout_has_none(self):
+    def test_stale_rules_fail(self):
         self.assertEqual(self.run_units("inventory")[0], 1)
+
+    @unittest.skipUnless((ROOT / ".git").exists(), "a source archive has no list of tracked files")
+    def test_this_checkout_has_no_stale_rules(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(units.main(["--root", str(ROOT), "inventory"]), 0)
 

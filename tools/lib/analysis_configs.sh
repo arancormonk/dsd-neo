@@ -10,14 +10,11 @@ analysis_configs=()
 analysis_without_qt=0
 analysis_build_dir=build/analysis
 
-# prepare_config CONFIG JOBS REFRESH: makes the database, again when REFRESH is 1. Leaves "ready", "noqt" or "unavailable" in the state file.
+# prepare_config CONFIG JOBS: makes the database. Leaves "ready", "noqt" or "unavailable" in the state file.
 prepare_config() {
-  local config="$1" jobs="$2" refresh="$3" out="" rc=0
+  local config="$1" jobs="$2" out="" rc=0
   local state="${RUNNER_DIR}/config-${config}"
   local args=(--jobs "$jobs")
-  if [[ $refresh -eq 1 ]]; then
-    args+=(--refresh)
-  fi
   out=$(tools/analysis_db.sh "${args[@]}" "$config" 2>&1) || rc=$?
   if [[ $rc -eq 0 ]]; then
     echo ready > "$state"

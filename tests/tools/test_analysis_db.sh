@@ -28,6 +28,9 @@ printf '{}\n' > "$repo/CMakePresets.json"
 cat > "$WORK/bin/cmake" << 'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
+if [[ "$*" == *analysis-ndk* ]]; then
+  printf 'ndk %s %s\n' "$ANDROID_NDK_ROOT" "$ANDROID_NDK_HOME" >> "$CALLS"
+fi
 if [[ -n "${CMAKE_SAYS:-}" && "$*" == *"$FAILS_ON"* ]]; then
   echo "$CMAKE_SAYS" >&2
   exit 1
@@ -56,32 +59,33 @@ run() {
 }
 configured() { grep -qE -- "$1" "$WORK/calls"; }
 
-tree="$repo/build/analysis-fuzz"
-run fuzz
-[[ $rc -eq 0 ]] || fail "a first configure failed: $(cat "$WORK/out")"
-configured '--preset fuzz-asan-debug -B build/analysis-fuzz -G Ninja' || fail "wrong configure: $(cat "$WORK/calls")"
-: > "$tree/kept"
-run fuzz
-configured '--preset fuzz-asan-debug' || fail "the settings were not applied again: $(cat "$WORK/calls")"
-[[ -f "$tree/kept" ]] || fail "an unchanged tree was made again"
-echo "PASS an unchanged tree is kept, with the settings applied again"
-
-# A setting an earlier configure left in the cache stays there, so a tree made from
-# other settings goes.
-made_again() {
-  run "${@:2}"
-  [[ $rc -eq 0 && ! -f "$tree/kept" ]] || fail "$1 kept the old tree"
-  : > "$tree/kept"
-}
-for input in CMakePresets.json tools/ci-dependency-pins.env tools/analysis_db.sh; do
-  printf '# changed\n' >> "$repo/$input"
-  made_again "a change to $input" fuzz
+# Every run starts from an empty cache: the presets, the defaults in the CMake files
+# and the environment may all have changed since the last one.
+for _ in 1 2; do
+  run fuzz
+  [[ $rc -eq 0 ]] || fail "a configure failed: $(cat "$WORK/out")"
+  configured '^--fresh --preset fuzz-asan-debug -B build/analysis-fuzz -G Ninja' || fail "wrong configure: $(cat "$WORK/calls")"
 done
-CC=other-cc made_again "another compiler in the environment" fuzz
-rm "$tree/.dsd-analysis-inputs"
-made_again "a tree this script did not finish" fuzz
-made_again "--refresh" --refresh fuzz
-echo "PASS a tree made from other settings is made again"
+run headless
+configured '^--fresh .*-B build/analysis-headless' || fail "wrong configure: $(cat "$WORK/calls")"
+echo "PASS every run configures its tree from nothing"
+
+# The Android toolchain in one place: Qt reads ANDROID_NDK_ROOT, vcpkg ANDROID_NDK_HOME.
+mkdir -p "$repo/tools/lib" "$WORK/sdk/ndk/1.2/toolchains" "$WORK/vcpkg/scripts/buildsystems" \
+  "$WORK/qt/lib/cmake/Qt6" "$WORK/other-ndk/toolchains"
+cp "$ROOT_DIR/tools/lib/android_env.sh" "$repo/tools/lib/"
+printf 'ANDROID_NDK_VERSION=1.2\n' >> "$repo/tools/ci-dependency-pins.env"
+: > "$WORK/vcpkg/scripts/buildsystems/vcpkg.cmake"
+unset ANDROID_NDK_ROOT ANDROID_NDK_HOME ANDROID_HOME
+export ANDROID_SDK_ROOT="$WORK/sdk" VCPKG_ROOT="$WORK/vcpkg" QT_ANDROID_ROOT="$WORK/qt" QT_HOST_ROOT="$WORK/qt"
+run ndk
+[[ $rc -eq 0 ]] || fail "the ndk configuration failed: $(cat "$WORK/out")"
+grep -qx "ndk $WORK/sdk/ndk/1.2 $WORK/sdk/ndk/1.2" "$WORK/calls" || fail "the NDK was not exported: $(cat "$WORK/calls")"
+ANDROID_NDK_HOME="$WORK/other-ndk" run ndk
+grep -qx "ndk $WORK/other-ndk $WORK/other-ndk" "$WORK/calls" || fail "ANDROID_NDK_HOME was not followed: $(cat "$WORK/calls")"
+QT_ANDROID_ROOT="$WORK/none" run ndk
+[[ $rc -eq 77 ]] || fail "a machine without Qt for Android exits $rc"
+echo "PASS the Android toolchain is found, exported for Qt and vcpkg, or named as missing"
 
 # The developer's own trees are left alone.
 mkdir -p "$repo/build/android-app" "$repo/build/fuzz-asan-debug" "$repo/build/dev-debug"

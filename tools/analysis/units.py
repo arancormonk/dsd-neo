@@ -7,10 +7,9 @@ hold used to be skipped with a pass, which is how the Qt frontend and most of an
 translation unit belongs to one configuration by rule (`host` unless a rule says otherwise) or is an exception with a
 reason. Each configuration is verified against its own database, so a job needs no other job's build.
 
-What a build compiles also depends on the machine: the libraries it has (expat, libairspy, a radio backend) and its
-processor. A file the database lacks but a CMake file names is one this machine's build left out, and is named in a note;
-one that no CMake file names is an orphan and fails. On another system than Linux both are notes: some of the names are
-put together there. With --require-all, which CI passes, both fail.
+What the host build compiles also depends on the machine: the libraries it has (Qt, expat, libairspy, a radio backend) and
+its processor. A file its database lacks is named in a note there, and fails with --require-all, which CI passes because
+it has every library. The other configurations hold only files that every machine's build of them compiles.
 
   units.py select --tool clang-tidy --config host [files...]   the files the tool takes there (all when none is given)
   units.py configs --tool clang-tidy [files...]                the configurations those files need
@@ -79,11 +78,23 @@ TOOL_CONFIGS = {
 }
 
 
+def listed(root, *options):
+    names = subprocess.run(["git", "-C", str(root), "ls-files", "-z", *options], check=True, stdout=subprocess.PIPE)
+    return [n for n in names.stdout.decode("utf-8", "surrogateescape").split("\0") if n]
+
+
+def in_build_tree(root, rel):
+    """Whether a folder above @p rel is a CMake build tree, whose sources are generated."""
+    return any((root / parent / "CMakeCache.txt").is_file() for parent in pathlib.PurePosixPath(rel).parents
+               if parent.name)
+
+
 def tracked_units(root):
-    names = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                           check=True, stdout=subprocess.PIPE).stdout.decode("utf-8", "surrogateescape").split("\0")
-    return sorted({n for n in names if n and compile_db.is_translation_unit(n) and not compile_db.is_vendored(n)
-                   and not n.startswith("build/") and "/CMakeFiles/" not in n and (root / n).is_file()})
+    """The checkout's translation units, new ones that are not added yet included."""
+    names = {n for n in listed(root, "--cached") if compile_db.is_translation_unit(n)}
+    names |= {n for n in listed(root, "--others", "--exclude-standard")
+              if compile_db.is_translation_unit(n) and not in_build_tree(root, n)}
+    return sorted(n for n in names if not compile_db.is_vendored(n) and not n.startswith("build/") and (root / n).is_file())
 
 
 def configs_of(root, rel):
@@ -118,6 +129,9 @@ def requested_units(root, files):
     return [rel for rel in units if rel in wanted]
 
 
+NOT_BUILT = "this machine's build does not compile them (a library or processor it does not have, or no target names them)"
+
+
 def note_left_out(tool, files, why):
     """One line that carries the runner's note marker, names included: it drops continuation lines."""
     if files:
@@ -125,25 +139,14 @@ def note_left_out(tool, files, why):
         print(f"{tool}: NOTE: {len(files)} file(s) were not analyzed, {why}: {shown}", file=sys.stderr)
 
 
-def left_out_here(root, files, db):
-    """Those of @p files the database lacks and a CMake file names: a target this machine's build does not have."""
-    missing = [rel for rel in files if rel not in db.entries]
-    if not missing or sys.platform != "linux":
-        return missing
-    names = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
-                            "CMakeLists.txt", "*/CMakeLists.txt", "*.cmake"], check=True, stdout=subprocess.PIPE)
-    text = "\n".join((root / n).read_text(encoding="utf-8", errors="replace")
-                     for n in names.stdout.decode("utf-8", "surrogateescape").split("\0") if n and (root / n).is_file())
-    return [rel for rel in missing if re.search(rf"(?<![\w.-]){re.escape(pathlib.PurePosixPath(rel).name)}(?![\w.-])", text)]
-
-
 def cmd_select(args):
     units = [rel for rel in requested_units(args.root, args.files)
              if args.config in configs_of(args.root, rel) and eligible(args.tool, args.config, rel)]
-    if args.build_dir:
+    if args.build_dir and args.config == "host":
         db = compile_db.CompileDb(args.root / args.build_dir / "compile_commands.json", args.root)
-        absent = set(left_out_here(args.root, units, db))
-        units = [rel for rel in units if rel not in absent]
+        if args.files:
+            note_left_out(args.tool, [rel for rel in units if rel not in db.entries], NOT_BUILT)
+        units = [rel for rel in units if rel in db.entries]
     for rel in units:
         print(rel)
     return 0
@@ -167,11 +170,9 @@ def cmd_verify(args):
         print(f"analysis-units: ERROR: {build_dir} compiles none of the {len(expected)} translation unit(s) of the "
               f"'{args.config}' configuration", file=sys.stderr)
         return 1
-    if not args.require_all:
-        absent = left_out_here(args.root, missing, db)
-        note_left_out("analysis-units", absent, f"this machine's {args.config} build leaves them out (a library or processor "
-                      "it does not have)")
-        missing = [rel for rel in missing if rel not in absent]
+    if args.config == "host" and not args.require_all:
+        note_left_out("analysis-units", missing, NOT_BUILT)
+        missing = []
     if missing:
         print(f"analysis-units: ERROR: {len(missing)} translation unit(s) belong to the '{args.config}' configuration "
               f"and {build_dir} does not compile them, so no analyzer would read them:", file=sys.stderr)
@@ -204,7 +205,7 @@ def main(argv):
     select = commands.add_parser("select")
     select.add_argument("--tool", choices=TOOL_CONFIGS, required=True)
     select.add_argument("--config", choices=BUILD_DIRS, required=True)
-    select.add_argument("--build-dir", help="leave out what this machine's build does")
+    select.add_argument("--build-dir", help="leave out, with a note, what this host build does not compile")
     select.add_argument("files", nargs="*")
     select.set_defaults(run=cmd_select)
     configs = commands.add_parser("configs")
@@ -214,7 +215,7 @@ def main(argv):
     verify = commands.add_parser("verify")
     verify.add_argument("--config", choices=BUILD_DIRS, required=True)
     verify.add_argument("--build-dir")
-    verify.add_argument("--require-all", action="store_true", help="fail on what this machine's build leaves out too")
+    verify.add_argument("--require-all", action="store_true", help="fail on what this machine's host build leaves out too")
     verify.set_defaults(run=cmd_verify)
     commands.add_parser("inventory").set_defaults(run=cmd_inventory)
     args = parser.parse_args(argv)

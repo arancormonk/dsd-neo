@@ -29,7 +29,7 @@ COMMENT = re.compile(r"/\*.*?\*/|(?<!:)//[^\n]*", re.DOTALL)
 # A quoted Maven coordinate, with the configuration it is declared in when it is a plain declaration.
 COORDINATE = re.compile(
     r"""(?:(?P<configuration>\b\w+)[ \t]*\(?[ \t]*)?(?P<quote>['"])"""
-    r"""(?P<name>[A-Za-z][\w-]*(?:\.[\w-]+)+:[\w.-]+)(?::(?P<version>[^'"]*))?(?P=quote)"""
+    r"""(?P<name>[A-Za-z][\w.-]*:[\w.-]+)(?::(?P<version>[^'"]*))?(?P=quote)"""
 )
 VERSION = re.compile(r"\d[\w.-]*")
 
