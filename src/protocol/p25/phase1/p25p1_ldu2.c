@@ -450,7 +450,7 @@ ldu2_maybe_finalize_lsd_alias(dsd_state* state) {
         // encryption ledger, and a DE row would read as a talkgroup lockout once the list is saved and reloaded.
         /* Learned only for a checked local working address (dsd_call_state_source_learnable()); shown either way. */
         dsd_tg_policy_entry alias_entry;
-        if (dsd_call_state_source_learnable(state, &call)
+        if (dsd_call_state_source_learnable(state, &call) && !dsd_call_snapshot_withheld(&call)
             && dsd_tg_policy_make_exact_entry((uint32_t)tsrc, "D", str, DSD_TG_POLICY_SOURCE_RUNTIME_ALIAS,
                                               &alias_entry)
                    == 0) {

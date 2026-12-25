@@ -2029,8 +2029,8 @@ test_live_position_withdrawn_by_a_message(void) {
     fixture_close(&f);
 }
 
-/* A MAC_PTT of an individual call (group address 0) has no destination. With trunking off and the last call's end
- * missed it opens no call, and the addressless MAC_ACTIVE after it goes on with the old one, whose radio it still
+/* A MAC_PTT of an individual call (group address 0) has no destination. With the last call's end missed it opens no
+ * call with trunking off, and is refused under an assignment (issue #1102), and the addressless MAC_ACTIVE after it goes on with the old one, whose radio it still
  * shows. Another radio's PTT withdraws that radio: its position goes, and the other radio's own report names nobody and
  * does not show beside it. The same radio's PTT, or one that names no radio, keeps the position. */
 static void
@@ -2038,12 +2038,19 @@ test_live_position_targetless_ptt(void) {
     enum { OTHER, SAME, NO_SOURCE, FAILED_CRC, CASES };
 
     static const char* const tags[CASES] = {"another radio's", "the same radio's", "no radio's", "a failed"};
-    for (int group = 0; group <= 1; group++) {
+    /* A private and a group call, then a group call under an assignment. Under a private one the PTT takes the
+       assignment's destination and opens its own call. */
+    for (int mode = 0; mode < 3; mode++) {
+        const int group = mode != 0;
+        const int trunked = mode == 2;
         for (int c = 0; c < CASES; c++) {
             fixture f;
             fixture_open(&f);
-            f.opts->trunk_enable = 0;
+            f.opts->trunk_enable = trunked;
             const uint32_t target = group ? TG_A : UNIT_B;
+            if (trunked) {
+                group_grant(&f, SRC_A, 1);
+            }
             if (group) {
                 sacch_active_group_voice_user(&f, TG_A, SRC_A);
             } else {
@@ -2065,7 +2072,8 @@ test_live_position_targetless_ptt(void) {
             }
             mac_active_addressless(&f);
             char tag[128];
-            DSD_SNPRINTF(tag, sizeof tag, "%s targetless ptt on a %s call", tags[c], group ? "group" : "private");
+            DSD_SNPRINTF(tag, sizeof tag, "%s targetless ptt on a %s call%s", tags[c], group ? "group" : "private",
+                         trunked ? ", trunked" : "");
             expect_true("targetless ptt: the old call goes on",
                         slot0_epoch(f.st) == epoch && slot0_call_names(target, SRC_A, f.st));
             expect_live(&f, tag, c != OTHER);

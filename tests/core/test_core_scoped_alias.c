@@ -476,12 +476,38 @@ test_scope_comes_from_reception(void) {
 
     begin_call(&f, DSD_SYNC_P25P2_POS, 301U, RID);
     p2_send_harris(f.opts, f.st, "HARRIS7");
+    dsd_p25_l3h_alias_talker_named(f.opts, f.st, 0U, RID);
     expect_true("Harris alias learned on B", radio_name_is(f.st, RID, "HARRIS7"));
     expect_true("Harris row appended with the reception's scope",
                 file_count(f.group_path, "scope=p25:BEE00:456\n") == 1);
     end_call(&f);
     tune_system(f.st, WACN_A, SYS_A);
     expect_true("Harris alias does not rename A's radio", radio_name_is(f.st, RID, "TAITUNIT"));
+    fixture_close(&f);
+}
+
+/* A carrier that names another system while one call goes on, with no alias heard on the system in between: the alias
+ * confirmed before does not keep the radio with the same number there from its own. */
+static void
+test_harris_alias_ends_with_its_system(void) {
+    fixture f;
+    fixture_open(&f, 0);
+    tune_conventional(f.st, 0x293U);
+    begin_call(&f, DSD_SYNC_P25P2_POS, 301U, RID);
+    p2_send_harris(f.opts, f.st, "ONSYS A");
+    dsd_p25_l3h_alias_talker_named(f.opts, f.st, 0U, RID);
+    p2_send_harris(f.opts, f.st, "ONSYS B");
+    expect_true("the talker's alias stays on its system", strcmp(f.st->generic_talker_alias[0], "ONSYS A") == 0);
+    dsd_rxid_note_p25_network(f.st, WACN_A, SYS_A);
+    dsd_rxid_note_p25_network(f.st, WACN_B, SYS_B);
+    dsd_call_snapshot call;
+    (void)dsd_call_state_get(f.st, 0U, &call);
+    (void)dsd_call_state_note_source_verdict(f.st, 0U, call.epoch, RID, 1, dsd_state_reception_generation(f.st));
+    p2_send_harris(f.opts, f.st, "ONSYS B");
+    dsd_p25_l3h_alias_talker_named(f.opts, f.st, 0U, RID);
+    expect_true("another system's radio takes its own alias",
+                strcmp(f.st->generic_talker_alias[0], "ONSYS B") == 0 && radio_name_is(f.st, RID, "ONSYS B"));
+    end_call(&f);
     fixture_close(&f);
 }
 
@@ -951,6 +977,7 @@ test_soft_harris_block_drops_the_assembly(void) {
     expect_true("no Harris alias put on the call", f.st->generic_talker_alias[0][0] == '\0');
 
     p1_send_harris_block(f.opts, f.st, 0U, "HARDHEA", 0);
+    dsd_p25_l3h_alias_talker_named(f.opts, f.st, 0U, RID);
     p1_send_harris_block(f.opts, f.st, 1U, "DHARDTA", 0);
     p1_send_harris_block(f.opts, f.st, 2U, "ILTHREE", 0);
     p1_send_harris_block(f.opts, f.st, 3U, "FOURXXX", 0);
@@ -967,6 +994,7 @@ main(void) {
     test_scoped_alias_reload();
     test_user_rows_keep_precedence();
     test_scope_comes_from_reception();
+    test_harris_alias_ends_with_its_system();
     test_unknown_reception_like_main();
     test_conventional_nac_scope();
     test_learn_api();

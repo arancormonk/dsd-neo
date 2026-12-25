@@ -19,9 +19,10 @@
 static inline void
 p25p2_drop_voice_alias(const dsd_opts* opts, dsd_state* state, int slot) {
     state->generic_talker_alias[slot][0] = '\0';
+    dsd_p25_l3h_alias_forget_talker(state, (uint8_t)slot);
     dsd_call_snapshot call;
     if (dsd_call_state_get(state, (uint8_t)slot, &call) > 0) {
-        (void)dsd_event_enrich_alias_ex(opts, state, (uint8_t)slot, DSD_SYNC_P25P2_POS, call.epoch, "");
+        (void)dsd_event_withdraw_alias(opts, state, (uint8_t)slot, DSD_SYNC_P25P2_POS, call.epoch);
     }
 }
 

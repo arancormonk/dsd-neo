@@ -3856,7 +3856,9 @@ no_carrier_reset_dmr_misc_state(dsd_state* state) {
     DSD_MEMSET(state->dmr_pdu_sf, 0, sizeof(state->dmr_pdu_sf));
     DSD_MEMSET(state->p25_mac_frag, 0, sizeof(state->p25_mac_frag));
     DSD_MEMSET(state->p25_apx_alias_rx, 0, sizeof(state->p25_apx_alias_rx));
-    DSD_MEMSET(state->p25_l3h_alias_phase1, 0, sizeof(state->p25_l3h_alias_phase1));
+    /* A call taken up again after the loss keeps its talker's confirmed alias. */
+    dsd_p25_l3h_alias_break(state, 0U);
+    dsd_p25_l3h_alias_break(state, 1U);
     DSD_MEMSET(state->data_header_valid, 0, sizeof(state->data_header_valid));
     DSD_MEMSET(state->data_header_crc_invalid, 0, sizeof(state->data_header_crc_invalid));
     DSD_MEMSET(state->dmr_mnis_header_seq, 0, sizeof(state->dmr_mnis_header_seq));
@@ -4313,6 +4315,7 @@ carrier_boundary_forget_assemblies(dsd_opts* opts, dsd_state* state) {
     DSD_MEMSET(state->p25_mac_frag, 0, sizeof(state->p25_mac_frag));
     DSD_MEMSET(state->p25_apx_alias_rx, 0, sizeof(state->p25_apx_alias_rx));
     DSD_MEMSET(state->p25_l3h_alias_phase1, 0, sizeof(state->p25_l3h_alias_phase1));
+    DSD_MEMSET(state->p25_l3h_alias_talker, 0, sizeof(state->p25_l3h_alias_talker));
     /* dPMR: the superframe part the next frame's identity half is read against. */
     opts->dPMR_next_part_of_superframe = 0;
     /* M17: the LSF from LICH chunks, the packet, the signature and the texts went in carrier_boundary_forget_evidence()

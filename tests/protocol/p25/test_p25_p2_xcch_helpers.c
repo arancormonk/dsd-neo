@@ -8,6 +8,7 @@
 
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>
+#include <dsd-neo/core/embedded_alias.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
@@ -441,6 +442,14 @@ p25_sm_withdraw_call_source(dsd_state* state, int slot, uint32_t target, int is_
     (void)slot;
     (void)target;
     (void)is_group;
+}
+
+void
+dsd_p25_l3h_alias_talker_named(const dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t source) {
+    (void)opts;
+    (void)state;
+    (void)slot;
+    (void)source;
 }
 
 void

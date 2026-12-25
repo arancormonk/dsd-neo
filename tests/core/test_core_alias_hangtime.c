@@ -22,11 +22,13 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/protocol/dmr/dmr_utf8_text.h>
+#include <dsd-neo/runtime/receive_policy.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "dsd-neo/core/opts_fwd.h"
+#include "dsd-neo/core/receive_types.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 
@@ -477,6 +479,7 @@ test_alias_learned_only_for_a_checked_source(dsd_opts* opts) {
         }
         l3h_embedded_alias_decode(opts, state, 0U, 10, l3h_msg);
         expect_true("harris alias shows", strstr(state->generic_talker_alias[0], "FOREIGN") != NULL);
+        dsd_p25_l3h_alias_talker_named(opts, state, 0U, 3001U);
         expect_true(verdict == 1 ? "harris alias of a checked source learned"
                                  : "harris alias without a verdict not learned",
                     alias_learned_for(state, 3001U) == (verdict == 1));
@@ -517,6 +520,448 @@ test_roaming_radio_row_source(dsd_opts* opts) {
     expect_true("working address row keeps the number",
                 strstr(state->event_history_s[0].Event_History_Items[0].event_string, "SRC: 00003002;") != NULL);
     free_fixture(state);
+}
+
+/* ---- Whose an L3Harris alias is (issue #1102): the alias names no radio ------------------------------------- */
+
+enum { L3H_TG = 2101, L3H_A = 810001, L3H_B = 810002 };
+
+/* An open Phase 2 call of radio @p src whose source the trunk state machine checked. */
+static dsd_state*
+l3h_call_fixture(dsd_opts* opts, int protocol, uint32_t src) {
+    dsd_state* state = foreign_call_fixture(opts, protocol, 0U, L3H_TG, src);
+    if (!state) {
+        abort();
+    }
+    dsd_call_snapshot call;
+    (void)dsd_call_state_get(state, 0U, &call);
+    (void)dsd_call_state_note_source_verdict(state, 0U, call.epoch, src, 1, dsd_state_reception_generation(state));
+    return state;
+}
+
+static void
+l3h_next_call(dsd_opts* opts, dsd_state* state, uint32_t src, double at) {
+    (void)observe_call(state, L3H_TG, src, at, DSD_CALL_BOUNDARY_BEGIN);
+    dsd_call_snapshot call;
+    (void)dsd_call_state_get(state, 0U, &call);
+    (void)dsd_call_state_note_source_verdict(state, 0U, call.epoch, src, 1, dsd_state_reception_generation(state));
+    dsd_event_sync_slot(opts, state, 0U);
+}
+
+/* A whole Phase 2 alias of up to 20 characters. */
+static void
+l3h_hear(dsd_opts* opts, dsd_state* state, const char* text) {
+    uint8_t msg[24];
+    DSD_MEMSET(msg, 0, sizeof msg);
+    DSD_MEMCPY(msg + 4, text, strlen(text));
+    l3h_embedded_alias_decode(opts, state, 0U, (int16_t)(3U + strlen(text)), msg);
+}
+
+static void
+l3h_hear_block(dsd_opts* opts, dsd_state* state, uint8_t opcode, const char* text) {
+    uint8_t lcw[72];
+    build_l3h_block(lcw, sizeof(lcw), opcode, text);
+    l3h_embedded_alias_blocks_phase1(opts, state, 0U, lcw);
+}
+
+static int
+l3h_shows(const dsd_state* state, const char* text) {
+    return strcmp(state->generic_talker_alias[0], text) == 0
+           && strcmp(state->event_history_s[0].Event_History_Items[0].alias, text) == 0;
+}
+
+static int
+l3h_learned(dsd_state* state, uint32_t id, const char* name) {
+    dsd_tg_policy_lookup lookup;
+    const int found = dsd_tg_policy_lookup_id(state, id, &lookup) == 0 && lookup.match != DSD_TG_POLICY_MATCH_NONE;
+    return name == NULL ? !found : (found && strcmp(lookup.entry.name, name) == 0);
+}
+
+/* The next talker's alias on a call nothing ended: as recorded from a site (the radio's alias, the radio named, then a
+ * console's alias just before the END), and with the call's end lost. */
+static void
+test_l3h_next_talkers_alias_leaves_the_call(dsd_opts* opts) {
+    dsd_state* state = l3h_call_fixture(opts, DSD_SYNC_P25P2_POS, L3H_A);
+    l3h_hear(opts, state, "PORT 03");
+    expect_true("an alias shows at once", l3h_shows(state, "PORT 03"));
+    expect_true("an alias is not learned before its talker is named", l3h_learned(state, L3H_A, NULL));
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    expect_true("naming the talker learns the alias heard before", l3h_learned(state, L3H_A, "PORT 03"));
+    l3h_hear(opts, state, "CONSOLE");
+    expect_true("another talker's alias does not replace the talker's", l3h_shows(state, "PORT 03"));
+    expect_true("another talker's alias does not rename the radio", l3h_learned(state, L3H_A, "PORT 03"));
+    l3h_hear(opts, state, "PORT 03");
+    expect_true("the talker's alias stays", l3h_shows(state, "PORT 03"));
+    l3h_next_call(opts, state, L3H_B, 6.0);
+    l3h_hear(opts, state, "CONSOLE");
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_B);
+    expect_true("the next call takes its own talker's alias",
+                l3h_shows(state, "CONSOLE") && l3h_learned(state, L3H_B, "CONSOLE"));
+    expect_true("the first radio keeps its name", l3h_learned(state, L3H_A, "PORT 03"));
+    free_fixture(state);
+
+    /* The first radio's own alias was never heard, or never confirmed: the wrong one may show, and is not learned. */
+    for (int own_heard = 0; own_heard <= 1; own_heard++) {
+        state = l3h_call_fixture(opts, DSD_SYNC_P25P2_POS, L3H_A);
+        if (own_heard) {
+            l3h_hear(opts, state, "PORT 03");
+        }
+        l3h_hear(opts, state, "CONSOLE");
+        l3h_hear(opts, state, "CONSOLE");
+        l3h_next_call(opts, state, L3H_B, 6.0);
+        dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_B);
+        expect_true("an alias heard on another call is nobody's",
+                    l3h_learned(state, L3H_A, NULL) && l3h_learned(state, L3H_B, NULL));
+        free_fixture(state);
+    }
+
+    /* A first alias that was wrong gives way to the talker's. */
+    state = l3h_call_fixture(opts, DSD_SYNC_P25P2_POS, L3H_A);
+    l3h_hear(opts, state, "EARLIER");
+    l3h_hear(opts, state, "PORT 03");
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    expect_true("the last alias before the naming is the talker's",
+                l3h_shows(state, "PORT 03") && l3h_learned(state, L3H_A, "PORT 03"));
+    free_fixture(state);
+}
+
+/* An alias that may not be learned still supersedes the one that waits, and neither a call the policy has not judged yet
+ * nor a repeat heard while it was withheld teaches anything. */
+static void
+test_l3h_alias_waits_only_while_it_is_the_last(dsd_opts* opts) {
+    dsd_state* state = l3h_call_fixture(opts, DSD_SYNC_P25P2_POS, L3H_A);
+    dsd_call_snapshot call;
+    (void)dsd_call_state_get(state, 0U, &call);
+    l3h_hear(opts, state, "EARLIER");
+    (void)dsd_call_state_note_source_verdict(state, 0U, call.epoch, 0U, 0, dsd_state_reception_generation(state));
+    l3h_hear(opts, state, "PORT 03");
+    (void)dsd_call_state_note_source_verdict(state, 0U, call.epoch, L3H_A, 1, dsd_state_reception_generation(state));
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    expect_true("a superseded alias is not learned", l3h_learned(state, L3H_A, NULL) && l3h_shows(state, "PORT 03"));
+    free_fixture(state);
+
+    char error[160];
+    if (dsd_receive_edit_parse(&opts->receive, DSD_RECEIVE_NAC, 1, "293", "", "", error, sizeof error) != 0) {
+        abort();
+    }
+    state = l3h_call_fixture(opts, DSD_SYNC_P25P2_POS, L3H_A);
+    state->p2_cc = 0x293;
+    state->p2_proven_nac = -1;
+    l3h_next_call(opts, state, L3H_B, 6.0);
+    (void)observe_call(state, L3H_TG, L3H_A, 9.0, DSD_CALL_BOUNDARY_BEGIN); /* no event sync has judged it */
+    (void)dsd_call_state_get(state, 0U, &call);
+    (void)dsd_call_state_note_source_verdict(state, 0U, call.epoch, L3H_A, 1, dsd_state_reception_generation(state));
+    expect_true("the new call has no verdict yet", !dsd_call_snapshot_withheld(&call));
+    l3h_hear(opts, state, "CONSOLE");
+    state->p2_cc_verified = 1;
+    state->p2_proven_nac = 0x293;
+    dsd_call_state_refresh_receive(opts, state, 0U);
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    expect_true("an alias heard before the call was judged is not learned", l3h_learned(state, L3H_A, NULL));
+    free_fixture(state);
+    if (dsd_receive_edit_parse(&opts->receive, DSD_RECEIVE_NAC, 0, "", "", "", error, sizeof error) != 0) {
+        abort();
+    }
+
+    /* The repeat of a confirmed alias, its talker withdrawn from the set: shown, and not learned again. */
+    state = l3h_call_fixture(opts, DSD_SYNC_P25P1_POS, L3H_A);
+    static const char* const own[4] = {"RADIO10", "1      ", "RADIO10", "1      "};
+    for (int round = 0; round <= 1; round++) {
+        if (round == 1) {
+            (void)dsd_tg_policy_clear(state);
+        }
+        for (uint8_t i = 0; i < 4U; i++) {
+            l3h_hear_block(opts, state, (uint8_t)(0x32U + i), own[i]);
+            if (round == 0) {
+                dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+            } else {
+                state->p25_l3h_alias_phase1[0].named = -1;
+            }
+        }
+        expect_true("the repeat shows", l3h_shows(state, "RADIO101"));
+        expect_true(round ? "a set marked nobody's teaches nothing" : "the first one is learned",
+                    l3h_learned(state, L3H_A, round ? NULL : "RADIO101"));
+    }
+    free_fixture(state);
+}
+
+/* What does not make a heard alias the talker's, and what ends the talker's hold on the call. */
+static void
+test_l3h_alias_needs_its_talker_named(dsd_opts* opts) {
+    for (int k = 0; k < 6; k++) {
+        static const char* const tags[] = {"another source", "no source",    "another reception",
+                                           "a lost carrier", "a withdrawal", "an unchecked source"};
+        dsd_state* state = l3h_call_fixture(opts, DSD_SYNC_P25P2_POS, L3H_A);
+        dsd_call_snapshot call;
+        (void)dsd_call_state_get(state, 0U, &call);
+        if (k == 5) {
+            (void)dsd_call_state_note_source_verdict(state, 0U, call.epoch, 0U, 0,
+                                                     dsd_state_reception_generation(state));
+        }
+        l3h_hear(opts, state, "PORT 03");
+        switch (k) {
+            case 0: dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_B); break;
+            case 1: dsd_p25_l3h_alias_talker_named(opts, state, 0U, 0U); break;
+            case 2: state->rx_id.epoch++; break;
+            case 3: dsd_p25_l3h_alias_break(state, 0U); break;
+            case 4: dsd_p25_l3h_alias_forget_talker(state, 0U); break;
+            default: break;
+        }
+        (void)dsd_call_state_note_source_verdict(state, 0U, call.epoch, L3H_A, 1,
+                                                 dsd_state_reception_generation(state));
+        dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+        expect_true(tags[k], l3h_learned(state, L3H_A, NULL));
+        l3h_hear(opts, state, "PORT 03");
+        dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+        expect_true("the alias heard again is learned", l3h_learned(state, L3H_A, "PORT 03"));
+        free_fixture(state);
+    }
+
+    dsd_state* state = l3h_call_fixture(opts, DSD_SYNC_P25P2_POS, L3H_A);
+    l3h_hear(opts, state, "PORT 03");
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    uint8_t blank[24];
+    DSD_MEMSET(blank, 0, sizeof blank);
+    l3h_embedded_alias_decode(opts, state, 0U, 10, blank);
+    l3h_hear(opts, state, "       ");
+    expect_true("a blank alias takes nothing away", l3h_shows(state, "PORT 03"));
+    dsd_p25_l3h_alias_forget_talker(state, 0U);
+    l3h_hear(opts, state, "CONSOLE");
+    expect_true("a withdrawn talker's alias gives way", l3h_shows(state, "CONSOLE"));
+    free_fixture(state);
+
+    /* A sync loss takes the live alias and the verdict; the call taken up again still has its talker's alias. */
+    state = l3h_call_fixture(opts, DSD_SYNC_P25P2_POS, L3H_A);
+    l3h_hear(opts, state, "PORT 3");
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    (void)dsd_call_state_end_ex(state, 0U, 1.2, DSD_CALL_END_SYNC_LOSS);
+    dsd_event_sync_slot(opts, state, 0U);
+    state->generic_talker_alias[0][0] = '\0';
+    dsd_p25_l3h_alias_break(state, 0U);
+    dsd_call_snapshot before;
+    dsd_call_snapshot after;
+    (void)dsd_call_state_get(state, 0U, &before);
+    (void)observe_call(state, L3H_TG, L3H_A, 1.5, DSD_CALL_BOUNDARY_CONTINUE);
+    (void)dsd_call_state_get(state, 0U, &after);
+    dsd_event_sync_slot(opts, state, 0U);
+    expect_true("the call was taken up again",
+                after.epoch != before.epoch
+                    && dsd_call_snapshot_transmission(&after) == dsd_call_snapshot_transmission(&before));
+    l3h_hear(opts, state, "LONG CONSOLE");
+    expect_true("another alias does not take a call taken up again", !history_has_alias(state, "LONG CONSOLE"));
+    l3h_hear(opts, state, "PORT 3");
+    expect_true("the talker's alias shows again", l3h_shows(state, "PORT 3"));
+    free_fixture(state);
+}
+
+/* Phase 1: the alias in four blocks, the talker named between them. */
+static void
+test_l3h_phase1_alias_of_the_talker(dsd_opts* opts) {
+    dsd_state* state = l3h_call_fixture(opts, DSD_SYNC_P25P1_POS, L3H_A);
+    l3h_hear_block(opts, state, 0x32U, "ENGINE ");
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    l3h_hear_block(opts, state, 0x33U, "51     ");
+    expect_true("a partial alias shows", l3h_shows(state, "ENGINE51"));
+    l3h_hear_block(opts, state, 0x34U, "STATION");
+    l3h_hear_block(opts, state, 0x35U, "9      ");
+    expect_true("an alias its talker was named in is learned when whole",
+                l3h_shows(state, "ENGINE51STATION9") && l3h_learned(state, L3H_A, "ENGINE51STATION9"));
+    l3h_hear_block(opts, state, 0x32U, "ENGINE ");
+    l3h_hear_block(opts, state, 0x33U, "51     ");
+    expect_true("its repeat does not shorten it", l3h_shows(state, "ENGINE51STATION9"));
+    l3h_hear_block(opts, state, 0x35U, "9      ");
+    expect_true("a repeat with a block missing changes nothing", l3h_shows(state, "ENGINE51STATION9"));
+    state->generic_talker_alias[0][0] = '\0';
+    dsd_p25_l3h_alias_break(state, 0U);
+    l3h_hear_block(opts, state, 0x32U, "ENGINE ");
+    l3h_hear_block(opts, state, 0x33U, "51     ");
+    expect_true("its first blocks bring the alias back", l3h_shows(state, "ENGINE51STATION9"));
+    l3h_hear_block(opts, state, 0x32U, "DISPATC");
+    l3h_hear_block(opts, state, 0x33U, "H      ");
+    expect_true("another talker's first blocks do not show", l3h_shows(state, "ENGINE51STATION9"));
+    free_fixture(state);
+
+    /* A set no voice user came into is shown, and the next one is learned. */
+    state = l3h_call_fixture(opts, DSD_SYNC_P25P1_POS, L3H_A);
+    static const char* const parts[4] = {"ENGINE ", "51     ", "STATION", "9      "};
+    for (int round = 0; round <= 1; round++) {
+        for (uint8_t i = 0; i < 4U; i++) {
+            l3h_hear_block(opts, state, (uint8_t)(0x32U + i), parts[i]);
+            if (round == 1) {
+                dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+            }
+        }
+        expect_true("a whole alias shows", l3h_shows(state, "ENGINE51STATION9"));
+        dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+        expect_true(round ? "one the talker was named in is learned" : "one nobody was named in is not learned",
+                    l3h_learned(state, L3H_A, round ? "ENGINE51STATION9" : NULL));
+    }
+    free_fixture(state);
+}
+
+/* Blocks of two transmissions make no alias, though both name one source and group (issue #1102). */
+static void
+test_l3h_phase1_blocks_stay_in_their_transmission(dsd_opts* opts) {
+    dsd_state* state = l3h_call_fixture(opts, DSD_SYNC_P25P1_POS, L3H_A);
+    l3h_hear_block(opts, state, 0x32U, "FIRST  ");
+    (void)dsd_call_state_end_ex(state, 0U, 2.0, DSD_CALL_END_TERMINATOR);
+    dsd_event_sync_slot(opts, state, 0U);
+    l3h_next_call(opts, state, L3H_A, 6.0);
+    l3h_hear_block(opts, state, 0x33U, "SECOND ");
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    l3h_hear_block(opts, state, 0x34U, "THIRD  ");
+    l3h_hear_block(opts, state, 0x35U, "FOURTH ");
+    expect_true("no alias of two transmissions shows", !history_has_alias(state, "SECOND"));
+    expect_true("no alias of two transmissions is learned", l3h_learned(state, L3H_A, NULL));
+
+    /* A block 0 that came while only the ended call was held joins the call that opens then, and only that one. */
+    (void)dsd_call_state_end_ex(state, 0U, 7.0, DSD_CALL_END_TERMINATOR);
+    dsd_event_sync_slot(opts, state, 0U);
+    l3h_hear_block(opts, state, 0x32U, "LATE   ");
+    l3h_next_call(opts, state, L3H_A, 12.0);
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    (void)dsd_call_state_end_ex(state, 0U, 13.0, DSD_CALL_END_TERMINATOR);
+    dsd_event_sync_slot(opts, state, 0U);
+    l3h_next_call(opts, state, L3H_A, 18.0);
+    l3h_hear_block(opts, state, 0x33U, "WRONG  ");
+    expect_true("a set its call claimed stays with that call", !history_has_alias(state, "LATEWRONG"));
+    (void)dsd_call_state_end_ex(state, 0U, 19.0, DSD_CALL_END_TERMINATOR);
+    dsd_event_sync_slot(opts, state, 0U);
+    l3h_hear_block(opts, state, 0x32U, "LATE   ");
+    l3h_next_call(opts, state, L3H_A, 24.0);
+    l3h_hear_block(opts, state, 0x33U, "ENTRY  ");
+    expect_true("a late entry's alias still shows", l3h_shows(state, "LATEENTRY"));
+    free_fixture(state);
+}
+
+/* Phase 1 blocks teach an alias only when the whole set and the voice user in it are one talker's. */
+static void
+test_l3h_phase1_blocks_of_one_talker(dsd_opts* opts) {
+    dsd_state* state = l3h_call_fixture(opts, DSD_SYNC_P25P1_POS, L3H_A);
+    static const char* const old_alias[4] = {"OLDALIA", "S      ", "       ", "       "};
+    for (uint8_t i = 0; i < 4U; i++) {
+        l3h_hear_block(opts, state, (uint8_t)(0x32U + i), old_alias[i]);
+    }
+    expect_true("an unconfirmed alias shows", l3h_shows(state, "OLDALIAS"));
+    l3h_hear_block(opts, state, 0x32U, "RADIO10");
+    l3h_hear_block(opts, state, 0x33U, "1      ");
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    expect_true("a superseded alias is not learned", l3h_learned(state, L3H_A, NULL) && l3h_shows(state, "RADIO101"));
+    l3h_hear_block(opts, state, 0x34U, "       ");
+    l3h_hear_block(opts, state, 0x35U, "       ");
+    expect_true("the alias named in between is learned", l3h_learned(state, L3H_A, "RADIO101"));
+    free_fixture(state);
+
+    state = l3h_call_fixture(opts, DSD_SYNC_P25P1_POS, L3H_A);
+    l3h_hear_block(opts, state, 0x32U, "RADIO10");
+    l3h_hear_block(opts, state, 0x33U, "1      ");
+    dsd_p25_l3h_alias_forget_talker(state, 0U);
+    l3h_hear_block(opts, state, 0x34U, "CONSOLE");
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    l3h_hear_block(opts, state, 0x35U, "9      ");
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    expect_true("an alias its talker was withdrawn in is not learned", l3h_learned(state, L3H_A, NULL));
+    static const char* const own[4] = {"RADIO10", "1      ", "RADIO10", "1      "};
+    /* Nor one that began while the call only showed its source, or one that spans two receptions. */
+    for (int k = 0; k <= 1; k++) {
+        dsd_call_snapshot call;
+        (void)dsd_call_state_get(state, 0U, &call);
+        if (k == 0) {
+            (void)dsd_call_state_note_source_verdict(state, 0U, call.epoch, 0U, 0,
+                                                     dsd_state_reception_generation(state));
+        }
+        for (uint8_t i = 0; i < 4U; i++) {
+            l3h_hear_block(opts, state, (uint8_t)(0x32U + i), i == 0U ? "CONSOLE" : "       ");
+            if (i == 0U) {
+                state->rx_id.epoch += (uint32_t)k;
+                (void)dsd_call_state_note_source_verdict(state, 0U, call.epoch, L3H_A, 1,
+                                                         dsd_state_reception_generation(state));
+            }
+            dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+        }
+        expect_true(k ? "a set of two receptions is not learned" : "a set begun with no checked talker is not learned",
+                    l3h_learned(state, L3H_A, NULL));
+    }
+    for (uint8_t i = 0; i < 4U; i++) {
+        l3h_hear_block(opts, state, (uint8_t)(0x32U + i), own[i]);
+        dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    }
+    expect_true("the talker's own alias after it is",
+                l3h_shows(state, "RADIO101") && l3h_learned(state, L3H_A, "RADIO101"));
+    free_fixture(state);
+
+    /* A block 0 heard while A's ended call was held may be B's: B named drops it, and with nobody named it can show on
+       A's next call but is never learned. */
+    for (int named = 0; named <= 1; named++) {
+        state = l3h_call_fixture(opts, DSD_SYNC_P25P1_POS, L3H_A);
+        (void)dsd_call_state_end_ex(state, 0U, 2.0, DSD_CALL_END_TERMINATOR);
+        dsd_event_sync_slot(opts, state, 0U);
+        l3h_hear_block(opts, state, 0x32U, "CONSOLE");
+        if (named) {
+            l3h_next_call(opts, state, L3H_B, 7.0);
+            dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_B);
+            (void)dsd_call_state_end_ex(state, 0U, 8.0, DSD_CALL_END_TERMINATOR);
+            dsd_event_sync_slot(opts, state, 0U);
+        }
+        l3h_next_call(opts, state, L3H_A, 13.0);
+        dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+        l3h_hear_block(opts, state, 0x33U, "1      ");
+        l3h_hear_block(opts, state, 0x34U, "       ");
+        l3h_hear_block(opts, state, 0x35U, "       ");
+        expect_true("a block 0 from before the call teaches nothing", l3h_learned(state, L3H_A, NULL));
+        expect_true("another radio's block 0 goes when it is named", !named || !history_has_alias(state, "CONSOLE"));
+        free_fixture(state);
+    }
+}
+
+/* A call the receive policy checks teaches no alias, and one heard then is not held against the talker's own once the
+ * call is admitted. */
+static void
+test_l3h_withheld_call_teaches_nothing(dsd_opts* opts) {
+    char error[160];
+    if (dsd_receive_edit_parse(&opts->receive, DSD_RECEIVE_NAC, 1, "293", "", "", error, sizeof error) != 0) {
+        abort();
+    }
+    dsd_state* state = l3h_call_fixture(opts, DSD_SYNC_P25P2_POS, L3H_A);
+    state->p2_cc = 0x293;
+    state->p2_proven_nac = -1;
+    dsd_call_state_refresh_receive(opts, state, 0U);
+    dsd_call_snapshot call;
+    (void)dsd_call_state_get(state, 0U, &call);
+    expect_true("the call is being checked", call.receive_verdict == DSD_RECEIVE_CHECKING);
+    l3h_hear(opts, state, "CONSOLE");
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    uint8_t input[3200];
+    uint8_t decoded[200];
+    build_alias_input(input, sizeof(input), 0x12345U, 0x111U, L3H_A);
+    const uint16_t num_bytes = build_alias_decoded(decoded, sizeof(decoded), "APX UNIT");
+    apx_embedded_alias_dump(opts, state, 0U, num_bytes, input, decoded);
+    uint8_t tait[72];
+    DSD_MEMSET(tait, 0, sizeof tait);
+    for (int i = 0; i < 8; i++) {
+        set_bits(tait, 16 + (i * 7), 7, (uint8_t)"TAITUNIT"[i]);
+    }
+    tait_iso7_embedded_alias_decode(opts, state, 0U, 8, tait);
+    expect_true("a withheld call teaches no alias", l3h_learned(state, L3H_A, NULL));
+    l3h_hear_block(opts, state, 0x32U, "REJECTE");
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    l3h_hear_block(opts, state, 0x33U, "D      ");
+    state->p2_cc_verified = 1;
+    state->p2_proven_nac = 0x293;
+    dsd_call_state_refresh_receive(opts, state, 0U);
+    (void)dsd_call_state_note_source_verdict(state, 0U, call.epoch, L3H_A, 1, dsd_state_reception_generation(state));
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    l3h_hear_block(opts, state, 0x34U, "       ");
+    l3h_hear_block(opts, state, 0x35U, "       ");
+    expect_true("blocks heard while withheld teach nothing later", l3h_learned(state, L3H_A, NULL));
+    l3h_hear(opts, state, "PORT 03");
+    dsd_p25_l3h_alias_talker_named(opts, state, 0U, L3H_A);
+    expect_true("the admitted call takes its talker's alias",
+                state->generic_talker_alias[0][0] == 'P' && l3h_learned(state, L3H_A, "PORT 03"));
+    free_fixture(state);
+    if (dsd_receive_edit_parse(&opts->receive, DSD_RECEIVE_NAC, 0, "", "", "", error, sizeof error) != 0) {
+        abort();
+    }
 }
 
 int
@@ -644,6 +1089,13 @@ main(void) {
     test_roaming_radio_alias_is_shown_not_learned(opts);
     test_roaming_radio_row_source(opts);
     test_alias_learned_only_for_a_checked_source(opts);
+    test_l3h_next_talkers_alias_leaves_the_call(opts);
+    test_l3h_alias_needs_its_talker_named(opts);
+    test_l3h_alias_waits_only_while_it_is_the_last(opts);
+    test_l3h_phase1_alias_of_the_talker(opts);
+    test_l3h_phase1_blocks_stay_in_their_transmission(opts);
+    test_l3h_phase1_blocks_of_one_talker(opts);
+    test_l3h_withheld_call_teaches_nothing(opts);
     free(opts);
     return g_fail;
 }
