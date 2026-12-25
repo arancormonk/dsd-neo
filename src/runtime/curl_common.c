@@ -119,8 +119,8 @@ dsd_curl_android_ca_path(void) {
  */
 #if LIBCURL_VERSION_NUM >= 0x074D00 /* CURLOPT_CAINFO_BLOB landed in 7.77.0 */
 
-#define DSD_CA_FILE_MAX (128U * 1024U)
-#define DSD_CA_BLOB_MAX (4U * 1024U * 1024U)
+#define DSD_CA_FILE_MAX ((size_t)128U * 1024U)
+#define DSD_CA_BLOB_MAX ((size_t)4U * 1024U * 1024U)
 
 static const char k_pem_begin[] = "-----BEGIN CERTIFICATE-----";
 static const char k_pem_end[] = "-----END CERTIFICATE-----";
