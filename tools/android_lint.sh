@@ -37,6 +37,8 @@ if [[ "${1:-}" == "--build" ]]; then
     exit 2
   fi
   tools/analysis_db.sh ndk
+  # As there: the build may configure again, and these break vcpkg's compiler checks.
+  unset CMAKE_TOOLCHAIN_FILE CMAKE_PREFIX_PATH
   # The preset names the APK target, which generates the Gradle project; the default one does not.
   cmake --build --preset android-app
 fi

@@ -178,6 +178,35 @@ add_custom_target(
 
 add_dependencies(dsd-neo-app dsd-neo-app_stage_package)
 
+# Qt's APK rule depends on the app library and on the staged files, and the build looks at
+# those before the step above updates them: an edit under package/ then reached the APK only
+# on the second build. So the library is linked again when a file there changes, or when the
+# list of them does, which is what a deletion changes.
+file(
+    GLOB_RECURSE dsd_neo_android_package_files
+    CONFIGURE_DEPENDS
+    LIST_DIRECTORIES false
+    "${CMAKE_CURRENT_SOURCE_DIR}/package/*"
+)
+list(JOIN dsd_neo_android_package_files "\n" dsd_neo_android_package_list)
+set(dsd_neo_android_package_stamp
+    "${CMAKE_CURRENT_BINARY_DIR}/package-files.txt"
+)
+file(
+    CONFIGURE
+    OUTPUT "${dsd_neo_android_package_stamp}"
+    CONTENT "${dsd_neo_android_package_list}\n"
+    @ONLY
+)
+set_property(
+    TARGET dsd-neo-app
+    APPEND
+    PROPERTY
+        LINK_DEPENDS
+            ${dsd_neo_android_package_files}
+            "${dsd_neo_android_package_stamp}"
+)
+
 set_property(
     TARGET dsd-neo-app
     PROPERTY QT_ANDROID_PACKAGE_SOURCE_DIR "${dsd_neo_android_package_dir}"
