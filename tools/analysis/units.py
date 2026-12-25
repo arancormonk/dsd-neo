@@ -100,12 +100,12 @@ def tracked_units(root):
 def configs_of(root, rel):
     """The configurations that analyze @p rel; none for an exception."""
     if rel in EXCEPTIONS:
-        return ()
+        return []
     primary = next((config for pattern, config in RULES if fnmatch.fnmatchcase(rel, pattern)), "host")
     if primary == "ndk" or not rel.startswith(ALSO_NDK_TREES):
-        return (primary,)
+        return [primary]
     text = (root / rel).read_text(encoding="utf-8", errors="replace")
-    return (primary, "ndk") if ANDROID_CODE.search(text) else (primary,)
+    return [primary, "ndk"] if ANDROID_CODE.search(text) else [primary]
 
 
 def eligible(tool, config, rel):
