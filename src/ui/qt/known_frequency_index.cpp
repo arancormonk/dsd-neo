@@ -339,13 +339,16 @@ engineLabelText(const QString& cell, bool wrapped) {
     if (!wrapped) {
         return cell;
     }
-    for (qsizetype i = 0; i < cell.size(); ++i) {
-        if (cell[i] == QLatin1Char('"')) {
-            if (i + 1 >= cell.size() || cell[i + 1] != QLatin1Char('"')) {
-                return cell;
-            }
+    qsizetype i = 0;
+    while (i < cell.size()) {
+        if (cell[i] != QLatin1Char('"')) {
             ++i;
+            continue;
         }
+        if (i + 1 >= cell.size() || cell[i + 1] != QLatin1Char('"')) {
+            return cell;
+        }
+        i += 2;
     }
     QString text = cell;
     return text.replace(QStringLiteral("\"\""), QStringLiteral("\""));

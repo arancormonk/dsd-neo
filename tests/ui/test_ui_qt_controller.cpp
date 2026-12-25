@@ -301,6 +301,7 @@ static void
 test_history_handoff_after_resume_without_redraw() {
     auto opts = std::make_unique<dsd_opts>();
     auto* state = static_cast<dsd_state*>(calloc(1, sizeof(dsd_state)));
+    check(state != nullptr);
     initOpts(opts.get());
     initState(state);
     for (int slot = 0; slot < 2; ++slot) {

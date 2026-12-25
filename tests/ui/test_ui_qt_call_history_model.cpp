@@ -172,6 +172,9 @@ struct RingFixture {
         nextInstance++;
         state = static_cast<dsd_state*>(calloc(1, sizeof(dsd_state)));
         rings = static_cast<Event_History_I*>(calloc(2, sizeof(Event_History_I)));
+        if (state == nullptr || rings == nullptr) {
+            abort();
+        }
         state->event_history_s = rings;
         for (int slot = 0; slot < 2; slot++) {
             rings[slot].revision = 1U;

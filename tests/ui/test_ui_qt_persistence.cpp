@@ -473,13 +473,14 @@ test_json_store_marks_across_threads(void) {
     }
     std::atomic<int> saved{0};
     std::vector<std::thread> workers;
+    const auto saveOne = [&rows, &saved](const QString& name) {
+        if (json_store_save_array(name, rows)) {
+            saved.fetch_add(1);
+        }
+        (void)json_store_notices();
+    };
     for (const QString& name : names) {
-        workers.emplace_back([name, &rows, &saved] {
-            if (json_store_save_array(name, rows)) {
-                saved.fetch_add(1);
-            }
-            (void)json_store_notices();
-        });
+        workers.emplace_back(saveOne, name);
     }
     QStringList others;
     for (int i = 0; i < 4; ++i) {
@@ -542,7 +543,7 @@ test_private_key_store() {
     struct stat info = {};
     expect("new key store is owner read/write only",
            stat(path.constData(), &info) == 0 && (info.st_mode & 0777) == 0600);
-    expect("public replacement fixture prepared", chmod(path.constData(), 0666) == 0);
+    expect("public replacement fixture prepared", chmod(path.constData(), 0664) == 0);
     expect("replacement private key store saved", json_store_save_array(name, rows));
     expect("replacement key store is owner read/write only",
            stat(path.constData(), &info) == 0 && (info.st_mode & 0777) == 0600);
