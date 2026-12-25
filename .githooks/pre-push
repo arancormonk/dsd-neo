@@ -521,6 +521,13 @@ lane_lint() {
   else
     mark_missing_tool "lizard" "Lizard complexity analysis"
   fi
+
+  # The whole tree takes under a second.
+  if command -v ruff > /dev/null 2>&1; then
+    run_check "Python lint (full tree)" tools/python_lint.sh
+  else
+    mark_missing_tool "ruff" "Python lint"
+  fi
 }
 
 # shellcheck disable=SC2329 # Started through runner_spawn.

@@ -120,7 +120,7 @@ Run the smallest useful set before opening a PR, then broaden it when the change
 - Git hooks: `tools/install-git-hooks.sh` enables auto-format on commit and a CI-aligned pre-push analysis pass
   (architecture rules, security guardrails including workflow source/download pins and vcpkg overlay pins,
   install-destination checks,
-  clang-format, CMake format, clang-tidy, cppcheck, IWYU, GCC fanalyzer, Lizard, Semgrep, zizmor, OSV scan, and
+  clang-format, CMake format, clang-tidy, cppcheck, IWYU, GCC fanalyzer, Lizard, Ruff, Semgrep, zizmor, OSV scan, and
   shell/workflow lint) on changed paths. The checks run in concurrent lanes sized to the machine's core count and every
   failure is reported at the end; `DSD_HOOK_JOBS=N` sets the worker budget shared out across the whole run (each check
   that runs keeps at least one worker, so a budget below the number of concurrent checks does not shrink it further)
