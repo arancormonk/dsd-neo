@@ -9,6 +9,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QThreadPool> // IWYU pragma: keep -- the constructor makes, and on a throw destroys, the transfer worker.
 #include <QVariant>
 #include <QVariantMap>
 #include <QtGlobal>
