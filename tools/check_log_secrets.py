@@ -57,7 +57,7 @@ PREDICATES = {"is", "has", "have", "no", "needs", "wants"}
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 LABEL = re.compile(
-    r"\b(?:key|keystream|password|passphrase|secret|token)s?(?:[\"'\s:=(]*%(?!%)|\s*[:=][\"'\s]*(?:\$|\Z))",
+    r"(?:\b|_|\bapi)(?:key|keystream|password|passphrase|secret|token)s?(?:[\"'\s:=(]*%(?!%)|\s*[:=][\"'\s]*(?:\$|\Z))",
     re.IGNORECASE,
 )
 FORMATTER = re.compile(r"\bdsd_secret_format_\w+\s*(?=\()")
@@ -242,9 +242,10 @@ def first_operand(masked, begin, stop):
         if depth == 0 and (char == "+" or masked.startswith("<<", index)):
             if first is not None:
                 return first, index
-        elif first is None and not char.isspace() and char != "<":
+        elif first is None and not char.isspace() and char not in "<)":
             first = index
-        depth += (char in "([{") - (char in ")]}")
+        # A bracket that closes here is the text's own wrapper, as in QStringLiteral("key: ").
+        depth = max(depth + (char in "([{") - (char in ")]}"), 0)
     return (begin if first is None else first), stop
 
 

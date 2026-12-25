@@ -125,6 +125,8 @@ for text in 'Could not find a package configuration file provided by "Qt6" with 
   FAILS_ON=DSD_ENABLE_QT_UI=ON CMAKE_SAYS="$text" run host
   [[ $rc -eq 77 ]] || fail "'$text' exits $rc, not 77"
 done
+FAILS_ON=--preset CMAKE_SAYS='CMake Error: Could not read presets: Unrecognized "version" field' run headless
+[[ $rc -eq 77 ]] || fail "a CMake that cannot read the presets exits $rc, not 77"
 FAILS_ON=DSD_ENABLE_QT_UI=ON CMAKE_SAYS='Could NOT find MBE' run host
 [[ $rc -ne 0 && $rc -ne 77 ]] || fail "another configure error exits $rc"
 echo "PASS only a missing Qt, whole or in part, makes the host configuration unavailable"

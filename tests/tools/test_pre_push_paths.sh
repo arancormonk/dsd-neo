@@ -236,6 +236,8 @@ commit_change 'stand-ins for an Android-only change'
 android_base=$(git rev-parse HEAD)
 mkdir -p android
 printf 'int main_android;\n' > android/main.cpp
+mkdir -p legal
+printf '{}\n' > legal/android-runtime-lock.json
 commit_change 'Android-only change'
 DSD_ANALYSIS_BUILD_DIR=build/android-app run_full_hook "$(git rev-parse HEAD)" "$android_base"
 called '^db --jobs [0-9]+ host$' || fail "cppcheck got no tree of its own: $(show)"
@@ -260,7 +262,7 @@ done
 printf 'refs/heads/topic %s refs/heads/topic %s\n' "$(git rev-parse HEAD)" "$android_base" |
   PATH="$WORK/bin:$WORK/no-python" CALLS="$WORK/calls" TMPDIR="$hook_tmp" bash .githooks/pre-push origin > "$WORK/out" 2>&1 || true
 called '^cppcheck build/analysis$' || fail "cppcheck needs no Python: $(show)"
-grep -qE '==> (FAIL|fail).*(redaction|translation unit)' "$WORK/out" && fail "a check that needs Python was started: $(show)"
+grep -qE '==> (FAIL|fail).*(redaction|translation unit|OSV)' "$WORK/out" && fail "a check that needs Python was started: $(show)"
 grep -q 'python3 not found' "$WORK/out" || fail "the missing Python is not named: $(show)"
 echo "PASS a machine without Python skips what needs it"
 

@@ -7679,7 +7679,7 @@ if(DSD_ENABLE_QT_UI)
         )
         set_tests_properties(
             UI_QT_QML_ACTION_MENU
-            PROPERTIES ENVIRONMENT "${_dsd_qml_test_env}"
+            PROPERTIES LABELS qml ENVIRONMENT "${_dsd_qml_test_env}"
         )
         add_test(
             NAME UI_QT_QML_MODAL_INPUT
@@ -7689,7 +7689,7 @@ if(DSD_ENABLE_QT_UI)
         )
         set_tests_properties(
             UI_QT_QML_MODAL_INPUT
-            PROPERTIES ENVIRONMENT "${_dsd_qml_test_env}"
+            PROPERTIES LABELS qml ENVIRONMENT "${_dsd_qml_test_env}"
         )
         add_test(
             NAME UI_QT_QML_CSV_IMPORT_FLOW
@@ -7699,7 +7699,7 @@ if(DSD_ENABLE_QT_UI)
         )
         set_tests_properties(
             UI_QT_QML_CSV_IMPORT_FLOW
-            PROPERTIES ENVIRONMENT "${_dsd_qml_test_env}"
+            PROPERTIES LABELS qml ENVIRONMENT "${_dsd_qml_test_env}"
         )
         add_test(
             NAME UI_QT_QML_BACK_MODALS
@@ -7709,7 +7709,7 @@ if(DSD_ENABLE_QT_UI)
         )
         set_tests_properties(
             UI_QT_QML_BACK_MODALS
-            PROPERTIES ENVIRONMENT "${_dsd_qml_test_env}"
+            PROPERTIES LABELS qml ENVIRONMENT "${_dsd_qml_test_env}"
         )
         add_test(
             NAME UI_QT_QML_SESSION_TOOLS
@@ -7719,7 +7719,7 @@ if(DSD_ENABLE_QT_UI)
         )
         set_tests_properties(
             UI_QT_QML_SESSION_TOOLS
-            PROPERTIES ENVIRONMENT "${_dsd_qml_test_env}"
+            PROPERTIES LABELS qml ENVIRONMENT "${_dsd_qml_test_env}"
         )
         foreach(
             _case
@@ -7755,7 +7755,7 @@ if(DSD_ENABLE_QT_UI)
             )
             set_tests_properties(
                 UI_QT_QML_${_case_upper}
-                PROPERTIES ENVIRONMENT "${_dsd_qml_test_env}"
+                PROPERTIES LABELS qml ENVIRONMENT "${_dsd_qml_test_env}"
             )
         endforeach()
         # Issue #782: accessibility event churn. Its own directory and run,

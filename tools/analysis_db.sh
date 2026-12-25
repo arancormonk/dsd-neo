@@ -105,7 +105,12 @@ configure() {
   local dir="$1"
   shift
   rm -rf "$dir/CMakeCache.txt" "$dir/CMakeFiles"
-  quiet cmake "$@" -B "$dir" -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF
+  quiet cmake "$@" -B "$dir" -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF || {
+    if grep -qF 'Unrecognized "version" field' "$LOG"; then
+      unavailable "CMake 3.21, which reads the presets"
+    fi
+    return 1
+  }
 }
 
 # moc_headers DIR [TARGET]: the generated headers of one target, or of every one.

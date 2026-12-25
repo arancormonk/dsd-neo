@@ -169,9 +169,11 @@ C and C++ file to a configuration:
 | `ndk` | `build/analysis-ndk`, `android-app` | the Android app's own files, NEON, AAudio, and the shared sources with code for Android only |
 
 - `tools/analysis_db.sh <configuration>` makes one database. The `build/analysis*` trees are its own, and it configures
-  them without a cache on every run, so no setting of an earlier run stays. It looks for `mbe-neo` in `$HOME/.local` too,
-  unless `CMAKE_PREFIX_PATH` is set. It exits 77 when the machine lacks what a configuration needs (Qt 6; the NDK, vcpkg and Qt for Android). The hook then reports the analysis as not
-  run and does the rest.
+  them without a cache on every run, so no setting of an earlier run stays. It looks for `mbe-neo` in `$HOME/.local`
+  too, unless `CMAKE_PREFIX_PATH` is set. It exits 77 when the machine lacks what a configuration needs (Qt 6; the NDK,
+  vcpkg and Qt for Android). The hook then reports the analysis as not run and does the rest. `host` is made with the
+  default audio backend and the terminal UI, so a machine that builds only without them needs their development packages
+  too.
 - `units.py verify` fails when a configuration's build does not compile a file that belongs to it. What `host` compiles
   depends on the machine's libraries and processor, so there a file its build leaves out is named in a note. CI has every
   library and requires every file (`--require-all`): a new file in no target fails there, and is only named here.

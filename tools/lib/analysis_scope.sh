@@ -83,7 +83,8 @@ escape_rg() {
 
 limit_includers() {
   if [[ "$1" -gt 0 ]]; then
-    head -n "$1"
+    # Reads it all: head would close the pipe, and sort then fails on a long list.
+    sed -n "1,${1}p"
   else
     cat
   fi
