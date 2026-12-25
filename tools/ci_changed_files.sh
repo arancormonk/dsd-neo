@@ -46,7 +46,6 @@ USAGE
 BASE_REF=""
 HEAD_REF="HEAD"
 OUT_DIR=".ci/changed-files"
-MAX_TUS_PER_HEADER_PER_LANGUAGE=5
 EXPAND_HEADERS=1
 
 while [[ $# -gt 0 ]]; do
@@ -136,62 +135,8 @@ sort_unique_array() {
   printf '%s\n' "$@" | sort -u
 }
 
-escape_rg() {
-  printf '%s' "$1" | sed -e 's/[][(){}.^$*+?|\\]/\\&/g'
-}
-
-# Expand a changed header to the translation units that include it directly,
-# sampled per language and per top-level tree (src, apps, tests, examples) so
-# each tree contributes up to MAX_TUS_PER_HEADER_PER_LANGUAGE files. A single
-# alphabetical cut across the whole repository let the first five src/ includers
-# fill the quota, and a verdict that only renders in a tests/ TU (IWYU judges a
-# header by the includer it is analysed from) then surfaced on main after the
-# merge (#471, the IWYU failure on main after the merge).
-HEADER_INCLUDER_ROOTS=(src apps tests examples)
-
-# collect_header_includers PATTERN [CAP] -> includers per tree and language,
-# at most CAP of each (0: every includer).
-collect_header_includers() {
-  local pattern="$1"
-  local cap="${2:-$MAX_TUS_PER_HEADER_PER_LANGUAGE}"
-  local root=""
-  local f=""
-  local matches=()
-
-  for root in "${HEADER_INCLUDER_ROOTS[@]}"; do
-    if [[ ! -d "$root" ]]; then
-      continue
-    fi
-    mapfile -t matches < <(
-      rg -l --glob '!src/third_party/**' \
-        -g'*.c' \
-        "$pattern" "$root" 2> /dev/null |
-        sort |
-        limit_includers "$cap" || true
-    )
-    for f in "${matches[@]}"; do
-      printf '%s\n' "$f"
-    done
-    mapfile -t matches < <(
-      rg -l --glob '!src/third_party/**' \
-        -g'*.cc' -g'*.cpp' -g'*.cxx' \
-        "$pattern" "$root" 2> /dev/null |
-        sort |
-        limit_includers "$cap" || true
-    )
-    for f in "${matches[@]}"; do
-      printf '%s\n' "$f"
-    done
-  done
-}
-
-limit_includers() {
-  if [[ "$1" -gt 0 ]]; then
-    head -n "$1"
-  else
-    cat
-  fi
-}
+# shellcheck source=tools/lib/analysis_scope.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/lib/analysis_scope.sh"
 
 mkdir -p "$OUT_DIR"
 
@@ -246,6 +191,8 @@ format_files=()
 semgrep_targets=()
 semgrep_full_scan=0
 analysis_full_scan=0
+analysis_policy_scan=0
+analysis_inventory=0
 cmake_format_files=()
 workflow_security_targets=()
 dependency_scan_targets=()
@@ -258,20 +205,20 @@ for p in "${changed_paths[@]}"; do
     *) native_needed=true ;;
   esac
   case "$p" in
-    .github/dependabot.yml | .github/requirements/* | vcpkg.json | vcpkg-configuration.json | vcpkg-ports/* | vcpkg-triplets/* | tools/osv_scan.sh | tools/ci-dependency-pins.env | cmake/Pffft.cmake | tools/update_pffft.py | tools/update_aur_pffft.py | tools/pffft_metadata.py | cmake/TetraCrypto.cmake | tools/update_tetra_crypto.py | tools/update_aur_tetra_crypto.py | tools/tetra_crypto_metadata.py | CMakeLists.txt)
+    .github/dependabot.yml | .github/requirements/* | vcpkg.json | vcpkg-configuration.json | vcpkg-ports/* | vcpkg-triplets/* | tools/osv_scan.sh | tools/ci-dependency-pins.env | cmake/Pffft.cmake | tools/update_pffft.py | tools/update_aur_pffft.py | tools/pffft_metadata.py | cmake/TetraCrypto.cmake | tools/update_tetra_crypto.py | tools/update_aur_tetra_crypto.py | tools/tetra_crypto_metadata.py | android/package/build.gradle | legal/android-runtime-lock.json | CMakeLists.txt)
       dependency_scan_targets+=("$p")
       ;;
   esac
-  # Our sources compile against these, so a change to one can move a finding into a
-  # file the pull request did not touch: #690's PFFFT fork took a const setup, and the
-  # header that calls it became a cppcheck finding only the push to main reported.
-  # The per-TU analyzers then take the whole tree, as on push. Matched before the
-  # vendored snapshots are dropped below.
-  case "$p" in
-    tools/ci-dependency-pins.env | cmake/Pffft.cmake | cmake/TetraCrypto.cmake | src/third_party/* | android/third_party/libusb/* | android/third_party/librtlsdr/* | android/third_party/libairspy/*)
-      analysis_full_scan=1
-      ;;
-  esac
+  # Matched before the vendored snapshots are dropped below.
+  if is_dependency_input "$p"; then
+    analysis_full_scan=1
+  fi
+  if is_analysis_policy "$p"; then
+    analysis_policy_scan=1
+  fi
+  if is_build_input "$p"; then
+    analysis_inventory=1
+  fi
   case "$p" in
     # Vendored upstream snapshots are excluded from every repository tool. Listed
     # per library rather than as the whole android/third_party subtree, so the build
@@ -283,6 +230,9 @@ for p in "${changed_paths[@]}"; do
   esac
 
   if [[ ! -e "$p" && ! -L "$p" ]]; then
+    case "$p" in
+      *.c | *.cc | *.cpp | *.cxx) analysis_inventory=1 ;;
+    esac
     continue
   fi
 
@@ -332,36 +282,30 @@ iwyu_tus=("${changed_sources[@]}")
 if [[ $EXPAND_HEADERS -eq 1 && ${#changed_headers[@]} -gt 0 ]]; then
   if command -v rg > /dev/null 2>&1; then
     for hdr in "${changed_headers[@]}"; do
-      include_key=""
-      pattern=""
-      if [[ "$hdr" == include/* ]]; then
-        include_key="${hdr#include/}"
-        include_key=$(escape_rg "$include_key")
-        pattern="^[[:space:]]*#[[:space:]]*include[[:space:]]*[<\\\"]${include_key}[>\\\"]"
-      else
-        include_key=$(basename "$hdr")
-        include_key=$(escape_rg "$include_key")
-        pattern="^[[:space:]]*#[[:space:]]*include[[:space:]]*[<\\\"][^>\\\"]*${include_key}[>\\\"]"
+      pattern=$(header_include_pattern "$hdr")
+      # Through variables: a process substitution would hide a failed search.
+      sampled=$(collect_header_includers "$pattern")
+      every=$(collect_header_includers "$pattern" 0)
+      if [[ -n "$every" ]]; then
+        mapfile -t matches <<< "$sampled"
+        analysis_tus+=("${matches[@]}")
+        mapfile -t matches <<< "$every"
+        iwyu_tus+=("${matches[@]}")
       fi
-
-      mapfile -t matches < <(collect_header_includers "$pattern")
-      analysis_tus+=("${matches[@]}")
-      mapfile -t matches < <(collect_header_includers "$pattern" 0)
-      iwyu_tus+=("${matches[@]}")
     done
   else
     echo "ci-changed-files: rg not found; header include expansion skipped." >&2
   fi
 fi
 
-# Keep in step with the target list in tools/cppcheck.sh (src/, include/, android/),
+# Keep in step with the target list in tools/cppcheck.sh (src/, include/, apps/, android/),
 # so a PR is checked over the same tree the push build scans. Leaving android/ out
 # here meant a finding in the JNI and host glue only ever surfaced on main, after
 # the merge. The vendored subtree under android/ was already dropped above.
 cppcheck_sources=()
 for p in "${analysis_tus[@]}"; do
   case "$p" in
-    src/* | include/* | android/*) cppcheck_sources+=("$p") ;;
+    src/* | include/* | apps/* | android/*) cppcheck_sources+=("$p") ;;
   esac
 done
 
@@ -404,7 +348,8 @@ echo "ci-changed-files: base=${BASE_REF} head=${HEAD_REF}"
 echo "ci-changed-files: changed=${#changed_paths[@]} format=${#format_files[@]}" \
   "tus=${#analysis_tus[@]} iwyu=${#iwyu_tus[@]} cppcheck=${#cppcheck_sources[@]} semgrep=${#semgrep_targets[@]}" \
   "cmake=${#cmake_format_files[@]} workflows=${#workflow_security_targets[@]}" \
-  "deps=${#dependency_scan_targets[@]} semgrep_full=${semgrep_full_scan} analysis_full=${analysis_full_scan}"
+  "deps=${#dependency_scan_targets[@]} semgrep_full=${semgrep_full_scan} analysis_full=${analysis_full_scan}" \
+  "analysis_policy=${analysis_policy_scan} analysis_inventory=${analysis_inventory}"
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   {
@@ -418,6 +363,8 @@ if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     echo "semgrep_targets=${#semgrep_targets[@]}"
     echo "semgrep_full_scan=${semgrep_full_scan}"
     echo "analysis_full_scan=${analysis_full_scan}"
+    echo "analysis_policy_scan=${analysis_policy_scan}"
+    echo "analysis_inventory=${analysis_inventory}"
     echo "cmake_format_files=${#cmake_format_files[@]}"
     echo "workflow_security_targets=${#workflow_security_targets[@]}"
     echo "dependency_scan_targets=${#dependency_scan_targets[@]}"

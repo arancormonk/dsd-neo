@@ -32,7 +32,7 @@ git config user.email test@example.invalid
 git config user.name test
 git config commit.gpgsign false
 
-mkdir -p include/dsd-neo/core src/core tests/core apps/cli
+mkdir -p include/dsd-neo/core src/core tests/core apps/cli android/third_party/lib
 printf 'struct row;\n' > include/dsd-neo/core/widget.h
 for n in a b c d e f g; do
   printf '#include <dsd-neo/core/widget.h>\n' > "src/core/$n.c"
@@ -40,6 +40,8 @@ done
 printf '#include <dsd-neo/core/widget.h>\n' > src/core/z.cpp
 printf '#include <dsd-neo/core/widget.h>\n' > tests/core/test_widget.c
 printf '#include <dsd-neo/core/widget.h>\n' > apps/cli/main.c
+printf '#include <dsd-neo/core/widget.h>\n' > android/host.cpp
+printf '#include <dsd-neo/core/widget.h>\n' > android/third_party/lib/vendored.c
 printf 'int unrelated;\n' > src/core/unrelated.c
 git add -A
 git commit -q -m base
@@ -73,6 +75,14 @@ has apps/cli/main.c || {
   echo "FAIL: apps/ includer dropped from analysis_tus" >&2
   fail=1
 }
+has android/host.cpp || {
+  echo "FAIL: android/ includer dropped from analysis_tus" >&2
+  fail=1
+}
+has android/third_party/lib/vendored.c && {
+  echo "FAIL: vendored includer listed in analysis_tus" >&2
+  fail=1
+}
 has src/core/z.cpp || {
   echo "FAIL: C++ includer dropped from analysis_tus" >&2
   fail=1
@@ -100,7 +110,7 @@ if [[ $iwyu_src_c -ne 7 ]]; then
   echo "FAIL: expected all 7 src/ C includers in iwyu_tus, got $iwyu_src_c" >&2
   fail=1
 fi
-for want in src/core/z.cpp tests/core/test_widget.c apps/cli/main.c; do
+for want in src/core/z.cpp tests/core/test_widget.c apps/cli/main.c android/host.cpp; do
   found=0
   for t in "${iwyu_tus[@]}"; do
     [[ "$t" == "$want" ]] && found=1

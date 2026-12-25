@@ -27,9 +27,10 @@ fail() {
 
 repo="$WORK/repo"
 hook_tmp="$WORK/tmp"
-mkdir -p "$repo/.githooks" "$repo/tools" "$hook_tmp"
+mkdir -p "$repo/.githooks" "$repo/tools/lib" "$hook_tmp"
 cp "$ROOT_DIR/.githooks/pre-push" "$repo/.githooks/pre-push"
 cp "$ROOT_DIR/tools/push_changed_files.sh" "$repo/tools/push_changed_files.sh"
+cp "$ROOT_DIR/tools/lib/analysis_scope.sh" "$ROOT_DIR/tools/lib/analysis_configs.sh" "$repo/tools/lib/"
 cd "$repo"
 git init -q .
 git config user.email test@example.invalid
@@ -109,50 +110,140 @@ run_hook "$(git rev-parse HEAD)" "$vendored" || true
 grep -q 'analysis_full=1' "$WORK/out" || fail "moving a vendored file out did not ask for the full tree: $(cat "$WORK/out")"
 echo "PASS moving a file out of a vendored snapshot analyzes the whole tree"
 
-# A full-tree run reconfigures dev-debug even where a compile database exists, so a
-# changed pin (PFFFT) is refetched before the analyzers read it; a scoped run keeps
-# the existing database. These two cases run the hook to the end with its check
-# runner and a stub cmake that records its calls; the checks it starts have no
-# scripts here and fail, which is not what is being tested.
-mkdir -p tools/lib "$WORK/bin"
+# The rest runs the hook to the end, with its check runner and stand-ins for the
+# scripts that make the databases and run the analyzers: they record how they were
+# called. The other checks have no scripts here and fail, which is not tested.
+if ! command -v python3 > /dev/null 2>&1 || ! command -v rg > /dev/null 2>&1; then
+  echo "SKIP the analysis phase: python3 or rg not found"
+  exit 0
+fi
+git checkout -q -f --detach "$base"
+mkdir -p tools/lib tools/analysis
 cp "$ROOT_DIR/tools/lib/check_runner.sh" tools/lib/
-cat > "$WORK/bin/cmake" << 'STUB'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$CMAKE_CALLS"
+# units.py's rules name files this repository does not have, so its stand-in
+# answers for the two configurations these cases use.
+cat > tools/analysis/units.py << 'STUB'
+import sys
+args = sys.argv[1:]
+with open(__import__("os").environ["CALLS"], "a") as calls:
+    calls.write("units " + " ".join(args) + "\n")
+if args[0] == "configs":
+    files = args[args.index("--") + 1:] if "--" in args else []
+    print("host")
+    if not files or any(f.startswith("android/") for f in files):
+        print("ndk")
 STUB
-chmod +x "$WORK/bin/cmake"
-# run_full_hook LOCAL_SHA REMOTE_SHA: the hook in serial mode with the stub cmake;
-# its calls go to $WORK/cmake.calls.
+cat > tools/analysis_db.sh << 'STUB'
+#!/usr/bin/env bash
+printf 'db %s\n' "$*" >> "$CALLS"
+for config in ${UNAVAILABLE:-}; do
+  if [[ " $* " == *" $config "* && " $* " != *" --without-qt "* ]]; then
+    echo "analysis-db: the $config configuration needs something"
+    exit 77
+  fi
+done
+[[ " $* " != *" ${BROKEN:-none} "* ]]
+STUB
+cat > tools/analyze_units.sh << 'STUB'
+#!/usr/bin/env bash
+printf 'analyze %s\n' "$*" >> "$CALLS"
+STUB
+chmod +x tools/analysis_db.sh tools/analyze_units.sh
+git add -A tools
+git commit -q -m 'stand-ins'
+base=$(git rev-parse HEAD)
+
+# run_full_hook LOCAL_SHA REMOTE_SHA: the whole hook; the stand-ins' calls go to
+# $WORK/calls.
 run_full_hook() {
-  rm -f "$WORK/cmake.calls"
-  : > "$WORK/cmake.calls"
+  : > "$WORK/calls"
   printf 'refs/heads/topic %s refs/heads/topic %s\n' "$1" "$2" |
-    PATH="$WORK/bin:$PATH" CMAKE_CALLS="$WORK/cmake.calls" DSD_HOOK_SERIAL=1 TMPDIR="$hook_tmp" \
-      bash .githooks/pre-push origin > "$WORK/out" 2>&1 || true
+    CALLS="$WORK/calls" TMPDIR="$hook_tmp" bash .githooks/pre-push origin > "$WORK/out" 2>&1 || true
 }
-git checkout -q -f --detach "$base"
-mkdir -p build/dev-debug
-printf '[]\n' > build/dev-debug/compile_commands.json
-printf 'PFFFT_SHA=changed\n' > pins.env
-mkdir -p tools
-mv pins.env tools/ci-dependency-pins.env
-git add tools/ci-dependency-pins.env
-git commit -q -m 'pin change'
-run_full_hook "$(git rev-parse HEAD)" "$base"
-grep -qx -- '--preset dev-debug -B build/dev-debug' "$WORK/cmake.calls" ||
-  fail "a full-tree run kept a stale compile database: $(cat "$WORK/cmake.calls") $(cat "$WORK/out")"
-echo "PASS a full-tree run reconfigures dev-debug over an existing compile database"
-# The analyzers read DSD_ANALYSIS_BUILD_DIR when it is set; that tree is refreshed.
-mkdir -p build/other
-printf '[]\n' > build/other/compile_commands.json
-DSD_ANALYSIS_BUILD_DIR=build/other run_full_hook "$(git rev-parse HEAD)" "$base"
-grep -qx -- '--preset dev-debug -B build/other' "$WORK/cmake.calls" ||
-  fail "a full-tree run refreshed a tree the analyzers do not read: $(cat "$WORK/cmake.calls")"
-echo "PASS a full-tree run reconfigures the tree DSD_ANALYSIS_BUILD_DIR names"
-git checkout -q -f --detach "$base"
+# commit_change MESSAGE: what the case changed, on top of the base.
+commit_change() {
+  git add -A
+  git commit -q -m "$1"
+}
+called() { grep -qE -- "$1" "$WORK/calls"; }
+show() { cat "$WORK/calls" "$WORK/out"; }
+
 printf 'int scoped;\n' > base.c
-git commit -q -am 'scoped change'
+commit_change 'scoped change'
 run_full_hook "$(git rev-parse HEAD)" "$base"
-[[ ! -s "$WORK/cmake.calls" ]] || fail "a scoped run reconfigured: $(cat "$WORK/cmake.calls")"
-grep -q 'analysis_full=0' "$WORK/out" || fail "the scoped run did not reach its checks: $(cat "$WORK/out")"
-echo "PASS a scoped run keeps the existing compile database"
+called '^db --jobs [0-9]+ host$' || fail "a source change did not prepare the host database: $(show)"
+called ' ndk$' && fail "a source change prepared a configuration it does not need: $(show)"
+for tool in clang-tidy iwyu gcc-fanalyzer; do
+  called "^analyze --tool $tool --configs host --no-prepare .*-- base\.c$" || fail "$tool did not get the changed file: $(show)"
+done
+grep -q 'analysis_full=0 analysis_policy=0 analysis_inventory=0' "$WORK/out" || fail "wrong scope: $(show)"
+echo "PASS a source change is analyzed in the configuration it belongs to"
+
+# A pin is fetched again, over the whole tree: no file list, and every database refreshed.
+git checkout -q -f --detach "$base"
+printf 'PFFFT_SHA=changed\n' > tools/ci-dependency-pins.env
+commit_change 'pin change'
+run_full_hook "$(git rev-parse HEAD)" "$base"
+called '^db --jobs [0-9]+ --refresh host$' || fail "a pin change kept the old database: $(show)"
+called '^analyze --tool clang-tidy --configs host,ndk --no-prepare --jobs [0-9]+$' || fail "a pin change did not take the whole tree: $(show)"
+echo "PASS a dependency change refreshes the databases and analyzes the whole tree"
+
+# So does what the analyzers are configured with; a build file has the databases
+# verified and runs no analyzer.
+git checkout -q -f --detach "$base"
+printf 'Checks: "*"\n' > .clang-tidy
+commit_change 'policy change'
+run_full_hook "$(git rev-parse HEAD)" "$base"
+called '^analyze --tool iwyu --configs host --no-prepare --jobs [0-9]+$' || fail "a policy change did not take the whole tree: $(show)"
+git checkout -q -f --detach "$base"
+mkdir -p src/ui
+printf 'add_library(x x.c)\n' > src/ui/CMakeLists.txt
+commit_change 'build change'
+run_full_hook "$(git rev-parse HEAD)" "$base"
+called '^units verify --config host --build-dir build/analysis$' || fail "a build change did not verify the host database: $(show)"
+called '^units verify --config ndk$' || fail "a build change did not verify the NDK database: $(show)"
+called '^analyze ' && fail "a build change with no changed source ran an analyzer: $(show)"
+echo "PASS policy changes analyze the whole tree and build changes verify the databases"
+
+# A push that only deletes a source still verifies that nothing else lost its target.
+git checkout -q -f --detach "$base"
+git rm -q base.c
+git commit -q -m 'delete a source'
+run_full_hook "$(git rev-parse HEAD)" "$base"
+called '^units verify --config host ' || fail "a deletion skipped the verification: $(show)"
+echo "PASS a push that only deletes a source verifies the databases"
+
+# Without Qt the ordinary files are still analyzed, and the run says what was not.
+git checkout -q -f --detach "$base"
+printf 'int noqt;\n' > base.c
+commit_change 'no qt'
+UNAVAILABLE=host run_full_hook "$(git rev-parse HEAD)" "$base"
+called '^db --jobs [0-9]+ --without-qt host$' || fail "no fallback without Qt: $(show)"
+called '^analyze --tool clang-tidy --configs host .*--without-qt -- base\.c$' || fail "ordinary files went unanalyzed without Qt: $(show)"
+grep -q 'analyses that did not run:' "$WORK/out" || fail "the missing Qt was not reported as skipped: $(show)"
+# An Android configuration this machine lacks is a skip, a broken one a failure.
+git checkout -q -f --detach "$base"
+mkdir -p android
+printf 'int host;\n' > android/host.cpp
+commit_change 'android source'
+UNAVAILABLE=ndk run_full_hook "$(git rev-parse HEAD)" "$base"
+grep -q 'the changed files of the ndk configuration' "$WORK/out" || fail "a missing SDK was not reported: $(show)"
+grep -q 'FAIL  compilation database (ndk)' "$WORK/out" && fail "a missing SDK failed the push: $(show)"
+BROKEN=ndk run_full_hook "$(git rev-parse HEAD)" "$base"
+grep -q 'FAIL  compilation database (ndk)' "$WORK/out" || fail "a failed configure passed: $(show)"
+echo "PASS a configuration this machine lacks is reported as not run, a broken one fails"
+
+# A changed header reaches its includers in android/ too, and the hook counts the
+# same files tools/ci_changed_files.sh lists (they share tools/lib/analysis_scope.sh).
+git checkout -q -f --detach "$base"
+mkdir -p include/dsd-neo/core android
+printf 'struct row;\n' > include/dsd-neo/core/widget.h
+printf '#include <dsd-neo/core/widget.h>\n' > android/host.cpp
+git add -A include android
+git commit -q -m 'header and includer'
+with_header=$(git rev-parse HEAD)
+printf 'struct row2;\n' > include/dsd-neo/core/widget.h
+git commit -q -am 'header change'
+run_full_hook "$(git rev-parse HEAD)" "$with_header"
+grep -q 'headers=1 tus=1 iwyu=1' "$WORK/out" || fail "an android/ includer of a changed header was missed: $(cat "$WORK/out")"
+echo "PASS a changed header selects its includer in android/"

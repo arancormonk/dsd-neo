@@ -45,19 +45,29 @@ trap 'rm -f "$push_paths_file"' EXIT
 
 head_sha=$(git rev-parse -q --verify HEAD 2> /dev/null || true)
 
-# A change to a pinned or vendored dependency runs the per-TU analyzers over the
-# whole tree (see tools/ci_changed_files.sh), a deletion included.
+# shellcheck source=tools/lib/analysis_scope.sh
+source "$repo_root/tools/lib/analysis_scope.sh"
+
+# Set from the changed paths, deletions included (see the library): every per-TU
+# analyzer over the whole tree; the three that compile, over the whole tree; the
+# configurations verified even with no changed translation unit.
 analysis_full_scan=0
-is_dependency_input() {
-  case "$1" in
-    tools/ci-dependency-pins.env | cmake/Pffft.cmake | cmake/TetraCrypto.cmake | src/third_party/* | android/third_party/libusb/* | android/third_party/librtlsdr/* | android/third_party/libairspy/*)
-      return 0
-      ;;
-  esac
-  return 1
+analysis_policy_scan=0
+analysis_inventory=0
+note_analysis_scope() {
+  if is_dependency_input "$1"; then
+    analysis_full_scan=1
+  fi
+  if is_analysis_policy "$1"; then
+    analysis_policy_scan=1
+  fi
+  if is_build_input "$1"; then
+    analysis_inventory=1
+  fi
 }
 
 changed_paths=()
+deleted_paths=()
 head_changed_paths=()
 while read -r local_ref local_sha _remote_ref remote_sha; do
   # Deleting a ref; nothing to analyze.
@@ -97,15 +107,17 @@ while read -r local_ref local_sha _remote_ref remote_sha; do
   fi
   mapfile -d '' -t deleted_files < "$push_paths_file"
   for p in "${deleted_files[@]}"; do
-    if is_dependency_input "$p"; then
-      analysis_full_scan=1
-    fi
+    note_analysis_scope "$p"
+    case "$p" in
+      *.c | *.cc | *.cpp | *.cxx) analysis_inventory=1 ;;
+    esac
+    deleted_paths+=("$p")
   done
 done
 # The check runner sets its own EXIT trap, so remove the list now.
 rm -f "$push_paths_file"
 
-if [[ ${#changed_paths[@]} -eq 0 && $analysis_full_scan -eq 0 ]]; then
+if [[ ${#changed_paths[@]} -eq 0 && ${#deleted_paths[@]} -eq 0 ]]; then
   exit 0
 fi
 
@@ -135,9 +147,7 @@ missing_worktree_paths=()
 skipped_missing_paths=()
 for p in "${changed_paths[@]}"; do
   # Matched before the vendored snapshots are dropped below.
-  if is_dependency_input "$p"; then
-    analysis_full_scan=1
-  fi
+  note_analysis_scope "$p"
 
   # Vendored upstream snapshots are never formatted or analyzed: they are carried
   # as-is so they can be diffed against upstream and re-synced. The build glue
@@ -179,7 +189,7 @@ for p in "${changed_paths[@]}"; do
   esac
 
   case "$p" in
-    .github/dependabot.yml | .github/requirements/* | vcpkg.json | vcpkg-configuration.json | vcpkg-ports/* | vcpkg-triplets/* | tools/osv_scan.sh | tools/ci-dependency-pins.env | cmake/Pffft.cmake | tools/update_pffft.py | tools/update_aur_pffft.py | tools/pffft_metadata.py | cmake/TetraCrypto.cmake | tools/update_tetra_crypto.py | tools/update_aur_tetra_crypto.py | tools/tetra_crypto_metadata.py | CMakeLists.txt)
+    .github/dependabot.yml | .github/requirements/* | vcpkg.json | vcpkg-configuration.json | vcpkg-ports/* | vcpkg-triplets/* | tools/osv_scan.sh | tools/ci-dependency-pins.env | cmake/Pffft.cmake | tools/update_pffft.py | tools/update_aur_pffft.py | tools/pffft_metadata.py | cmake/TetraCrypto.cmake | tools/update_tetra_crypto.py | tools/update_aur_tetra_crypto.py | tools/tetra_crypto_metadata.py | android/package/build.gradle | legal/android-runtime-lock.json | CMakeLists.txt)
       dependency_scan_targets+=("$p")
       ;;
   esac
@@ -255,69 +265,19 @@ analysis_tus=("${changed_sources[@]}")
 # the capped sample is for the slower analyzers only.
 iwyu_tus=("${changed_sources[@]}")
 
-escape_rg() {
-  printf '%s' "$1" | sed -e 's/[][(){}.^$*+?|\\]/\\&/g'
-}
-
-MAX_TUS_PER_HEADER_PER_LANGUAGE=5
-limit_includers() {
-  if [[ "$1" -gt 0 ]]; then
-    head -n "$1"
-  else
-    cat
-  fi
-}
-# collect_header_includers PATTERN [CAP] -> includers per language, at most CAP
-# of each (0: every includer).
-collect_header_includers() {
-  local pattern="$1"
-  local cap="${2:-$MAX_TUS_PER_HEADER_PER_LANGUAGE}"
-  local c_file=""
-  local cxx_file=""
-  local c_matches=()
-  local cxx_matches=()
-
-  mapfile -t c_matches < <(
-    rg -l --glob '!src/third_party/**' \
-      -g'*.c' \
-      "$pattern" src apps tests examples 2> /dev/null |
-      sort |
-      limit_includers "$cap" || true
-  )
-  mapfile -t cxx_matches < <(
-    rg -l --glob '!src/third_party/**' \
-      -g'*.cc' -g'*.cpp' -g'*.cxx' \
-      "$pattern" src apps tests examples 2> /dev/null |
-      sort |
-      limit_includers "$cap" || true
-  )
-
-  for c_file in "${c_matches[@]}"; do
-    printf '%s\n' "$c_file"
-  done
-  for cxx_file in "${cxx_matches[@]}"; do
-    printf '%s\n' "$cxx_file"
-  done
-}
-
 if [[ ${#changed_headers[@]} -gt 0 ]]; then
   if command -v rg > /dev/null 2>&1; then
     for hdr in "${changed_headers[@]}"; do
-      include_key=""
-      if [[ "$hdr" == include/* ]]; then
-        include_key="${hdr#include/}"
-        include_key=$(escape_rg "$include_key")
-        pattern="^[[:space:]]*#[[:space:]]*include[[:space:]]*[<\\\"]${include_key}[>\\\"]"
-      else
-        base=$(basename "$hdr")
-        base=$(escape_rg "$base")
-        pattern="^[[:space:]]*#[[:space:]]*include[[:space:]]*[<\\\"][^>\\\"]*${base}[>\\\"]"
+      pattern=$(header_include_pattern "$hdr")
+      # Through variables: a process substitution would hide a failed search.
+      sampled=$(collect_header_includers "$pattern")
+      every=$(collect_header_includers "$pattern" 0)
+      if [[ -n "$every" ]]; then
+        mapfile -t matches <<< "$sampled"
+        analysis_tus+=("${matches[@]}")
+        mapfile -t matches <<< "$every"
+        iwyu_tus+=("${matches[@]}")
       fi
-
-      mapfile -t matches < <(collect_header_includers "$pattern")
-      analysis_tus+=("${matches[@]}")
-      mapfile -t matches < <(collect_header_includers "$pattern" 0)
-      iwyu_tus+=("${matches[@]}")
     done
   else
     echo "pre-push: rg not found; header include expansion skipped." >&2
@@ -333,13 +293,13 @@ fi
 
 echo "pre-push: changed paths=${#changed_paths[@]} sources=${#changed_sources[@]}" \
   "headers=${#changed_headers[@]} tus=${#analysis_tus[@]} iwyu=${#iwyu_tus[@]}" \
-  "analysis_full=${analysis_full_scan}"
+  "analysis_full=${analysis_full_scan} analysis_policy=${analysis_policy_scan} analysis_inventory=${analysis_inventory}"
 
 # The same tree tools/cppcheck.sh scans, as in tools/ci_changed_files.sh.
 cppcheck_sources=()
 for p in "${analysis_tus[@]}"; do
   case "$p" in
-    src/* | include/* | android/*) cppcheck_sources+=("$p") ;;
+    src/* | include/* | apps/* | android/*) cppcheck_sources+=("$p") ;;
   esac
 done
 if [[ ${#cppcheck_sources[@]} -gt 0 ]]; then
@@ -405,18 +365,21 @@ cppcheck_files=(-- "${cppcheck_sources[@]}")
 analysis_scope="${tu_count} TU(s)"
 iwyu_scope="${iwyu_count} TU(s)"
 cppcheck_scope="${cppcheck_count} TU(s)"
-if [[ $analysis_full_scan -eq 1 ]]; then
+if [[ $analysis_full_scan -eq 1 || $analysis_policy_scan -eq 1 ]]; then
   mapfile -t project_tus < <(git ls-files -- '*.c' '*.cc' '*.cpp' '*.cxx' \
     ':!:build/*' ':!:src/third_party/*' ':!:android/third_party/*')
   tu_count=${#project_tus[@]}
   iwyu_count=$tu_count
-  cppcheck_count=$tu_count
   analysis_files=()
   iwyu_files=()
-  cppcheck_files=()
-  analysis_scope="full tree; a dependency changed"
+  analysis_scope="full tree; what the analyzers run with changed"
+  if [[ $analysis_full_scan -eq 1 ]]; then
+    analysis_scope="full tree; a dependency changed"
+    cppcheck_count=$tu_count
+    cppcheck_files=()
+    cppcheck_scope=$analysis_scope
+  fi
   iwyu_scope=$analysis_scope
-  cppcheck_scope=$analysis_scope
 fi
 
 # analyzer_share BUDGET PERMILLE CAP -> workers, at least 1, at most CAP (0: uncapped)
@@ -554,7 +517,7 @@ lane_lint() {
   fi
 
   if command -v lizard > /dev/null 2>&1; then
-    run_check "Lizard complexity (src/include/apps)" tools/lizard.sh --strict --jobs "$jobs_lizard"
+    run_check "Lizard complexity (src/include/apps/android)" tools/lizard.sh --strict --jobs "$jobs_lizard"
   else
     mark_missing_tool "lizard" "Lizard complexity analysis"
   fi
@@ -588,7 +551,7 @@ lane_scan() {
 # shellcheck disable=SC2329 # Started through runner_spawn.
 lane_clang_tidy() {
   if command -v clang-tidy > /dev/null 2>&1; then
-    run_check "clang-tidy (${analysis_scope}, ${jobs_tidy} worker(s))" tools/clang_tidy.sh --jobs "$jobs_tidy" "${analysis_files[@]}"
+    run_check "clang-tidy (${analysis_scope}, ${jobs_tidy} worker(s))" run_units clang-tidy "$jobs_tidy" "${analysis_files[@]}"
   else
     mark_missing_tool "clang-tidy" "clang-tidy analysis"
   fi
@@ -606,7 +569,7 @@ lane_cppcheck() {
 # shellcheck disable=SC2329 # Started through runner_spawn.
 lane_iwyu() {
   if command -v include-what-you-use > /dev/null 2>&1; then
-    run_check "IWYU strict (${iwyu_scope}, ${jobs_iwyu} worker(s))" tools/iwyu.sh --strict --jobs "$jobs_iwyu" "${iwyu_files[@]}"
+    run_check "IWYU strict (${iwyu_scope}, ${jobs_iwyu} worker(s))" run_units iwyu "$jobs_iwyu" "${iwyu_files[@]}"
   else
     mark_missing_tool "include-what-you-use" "IWYU analysis"
   fi
@@ -617,7 +580,7 @@ lane_fanalyzer() {
   # gcc alone: the analyzer covers C only, so the script no longer calls g++, and
   # a host that builds C++ with clang should not lose the analysis over it.
   if command -v gcc > /dev/null 2>&1; then
-    run_check "GCC fanalyzer strict (${analysis_scope}, ${jobs_fanalyzer} worker(s))" tools/gcc_fanalyzer.sh --strict --jobs "$jobs_fanalyzer" "${analysis_files[@]}"
+    run_check "GCC fanalyzer strict (${analysis_scope}, ${jobs_fanalyzer} worker(s))" run_units gcc-fanalyzer "$jobs_fanalyzer" "${analysis_files[@]}"
   else
     mark_missing_tool "gcc" "GCC fanalyzer analysis"
   fi
@@ -627,60 +590,72 @@ echo "pre-push: jobs=${JOBS} (clang-tidy=${jobs_tidy} cppcheck=${jobs_cppcheck}"
   "fanalyzer=${jobs_fanalyzer} iwyu=${jobs_iwyu} lizard=${jobs_lizard}" \
   "clang-format=${jobs_format}) serial=${RUNNER_SERIAL}"
 
-# The per-TU analyzers all read build/dev-debug/compile_commands.json (or
-# DSD_ANALYSIS_BUILD_DIR's) and each would configure the preset itself if it
-# were missing. Do that once, up front,
-# so concurrent lanes never race on the same build tree. If it fails there is no
-# database to analyze against, and letting the lanes start would have three of
-# them configure the same build directory at the same time, so they are skipped:
-# the recorded failure is the verdict.
+# The per-TU analyzers read the compilation database of the configuration each file
+# belongs to (tools/analysis/units.py). The databases are made once, up front, so
+# concurrent lanes never configure the same tree. One this machine cannot make (no
+# Qt 6, no Android SDK) is recorded as an analysis that did not run and the others
+# go on; one that fails to configure is a failed check.
 #
-# A full-tree run follows a dependency change, so it always reconfigures: that
-# refetches a changed pin (PFFFT) into build/dev-debug, whose compile database the
-# per-TU analyzers and whose cache tools/cppcheck.sh read. An existing tree would
-# otherwise be analyzed against the old dependency and pass.
-# The analyzers read DSD_ANALYSIS_BUILD_DIR when it is set, so that is the tree
-# configured here.
-analysis_build_dir="${DSD_ANALYSIS_BUILD_DIR:-build/dev-debug}"
-compile_db_ready=1
-configure_label="CMake configure (dev-debug compile database)"
-if [[ $analysis_full_scan -eq 1 ]]; then
-  configure_label="CMake configure (dev-debug in ${analysis_build_dir}; refetch the pinned dependencies)"
-fi
-if [[ $tu_count -gt 0 ]] && [[ $analysis_full_scan -eq 1 || (! -f "$analysis_build_dir/compile_commands.json" && ! -f compile_commands.json) ]]; then
-  if command -v cmake > /dev/null 2>&1; then
-    run_check "$configure_label" cmake --preset dev-debug -B "$analysis_build_dir"
-    if [[ "$RUNNER_LAST_RC" -ne 0 ]]; then
-      compile_db_ready=0
-      echo "pre-push: skipping the per-TU analyzers (no compile database)." >&2
-    fi
-  else
-    compile_db_ready=0
-    mark_missing_tool "cmake" "per-TU analyzers (no compile database)"
+# A dependency change configures them again, so a changed pin (PFFFT) is fetched
+# before the analyzers and cppcheck read it: an existing tree would otherwise be
+# analyzed against the old dependency and pass.
+# shellcheck source=tools/lib/analysis_configs.sh
+source "$repo_root/tools/lib/analysis_configs.sh"
+
+# Every configuration when a build file changed, or the analyzers take the whole
+# tree; else those the changed files need. clang-tidy runs in all of them.
+wanted_configs=""
+if command -v python3 > /dev/null 2>&1; then
+  if [[ $analysis_inventory -eq 1 || $analysis_full_scan -eq 1 || $analysis_policy_scan -eq 1 ]]; then
+    wanted_configs=$(python3 tools/analysis/units.py configs --tool clang-tidy)
+  elif [[ $iwyu_count -gt 0 ]]; then
+    wanted_configs=$(python3 tools/analysis/units.py configs --tool clang-tidy -- "${iwyu_tus[@]}")
   fi
+elif [[ $iwyu_count -gt 0 || $analysis_inventory -eq 1 ]]; then
+  mark_missing_tool "python3" "per-TU analyzers"
+  runner_note_skipped "clang-tidy, IWYU and GCC -fanalyzer over ${iwyu_count} translation unit(s): python3 not found"
 fi
-if [[ $tu_count -gt 0 && $compile_db_ready -eq 0 ]]; then
-  # Naming the tool is not the same as naming what went unanalyzed: "cmake is
-  # missing" reads like a nuisance, where the fact is that ${tu_count} changed
-  # translation units are about to be pushed with no per-TU analysis at all.
-  if [[ $analysis_full_scan -eq 1 ]]; then
-    runner_note_skipped "cppcheck, clang-tidy, IWYU and GCC -fanalyzer over the whole tree: the dev-debug configure that refetches the changed dependency failed"
-  else
-    runner_note_skipped "clang-tidy, IWYU and GCC -fanalyzer over ${tu_count} changed translation unit(s): no compile database"
-  fi
+for config in $wanted_configs; do
+  run_check "compilation database (${config})" prepare_config "$config" "$JOBS" "$analysis_full_scan"
+  case "$(cat "${RUNNER_DIR}/config-${config}" 2> /dev/null || true)" in
+    ready) analysis_configs+=("$config") ;;
+    noqt)
+      analysis_configs+=("$config")
+      analysis_without_qt=1
+      analysis_build_dir=build/analysis-noqt
+      ;;
+    unavailable) ;;
+    *) runner_note_skipped "clang-tidy, IWYU and GCC -fanalyzer in the ${config} configuration: its configure failed" ;;
+  esac
+done
+# cppcheck, Semgrep and lizard look up the fetched dependencies in the same tree.
+if [[ ${#analysis_configs[@]} -gt 0 && "${analysis_configs[0]}" == host ]]; then
+  export DSD_ANALYSIS_BUILD_DIR="$analysis_build_dir"
+fi
+
+if [[ ${#analysis_configs[@]} -gt 0 ]]; then
+  run_check "every translation unit has an analyzer (${analysis_configs[*]})" verify_configs
 fi
 
 runner_spawn guardrails lane_guardrails
 runner_spawn lint lane_lint
 runner_spawn scan lane_scan
-if [[ $tu_count -gt 0 && $compile_db_ready -eq 1 ]]; then
-  runner_spawn clang-tidy lane_clang_tidy
-  runner_spawn iwyu lane_iwyu
-  runner_spawn fanalyzer lane_fanalyzer
+if [[ ${#analysis_configs[@]} -gt 0 ]]; then
+  if [[ $tu_count -gt 0 ]]; then
+    runner_spawn clang-tidy lane_clang_tidy
+    runner_spawn fanalyzer lane_fanalyzer
+  fi
+  if [[ $iwyu_count -gt 0 ]]; then
+    runner_spawn iwyu lane_iwyu
+  fi
 fi
 # A full-tree cppcheck reads the PFFFT the configure above refetched.
-if [[ $cppcheck_count -gt 0 ]] && [[ $analysis_full_scan -eq 0 || $compile_db_ready -eq 1 ]]; then
-  runner_spawn cppcheck lane_cppcheck
+if [[ $cppcheck_count -gt 0 ]]; then
+  if [[ $analysis_full_scan -eq 0 || " ${analysis_configs[*]} " == *" host "* ]]; then
+    runner_spawn cppcheck lane_cppcheck
+  else
+    runner_note_skipped "cppcheck over the whole tree: the configure that refetches the changed dependency failed"
+  fi
 fi
 runner_wait_all
 
