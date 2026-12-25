@@ -1294,19 +1294,6 @@ act_auto_ppm_pwr_prompt(void* v) {
     ui_prompt_open_double_async("Auto-PPM min power (dB)", cfg ? cfg->auto_ppm_pwr_db : -80.0, cb_auto_ppm_pwr, v);
 }
 
-void
-act_auto_ppm_zeroppm_prompt(void* v) {
-    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-    ui_prompt_open_double_async("Auto-PPM zero-lock PPM", cfg ? cfg->auto_ppm_zerolock_ppm : 0.6, cb_auto_ppm_zeroppm,
-                                v);
-}
-
-void
-act_auto_ppm_zerohz_prompt(void* v) {
-    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-    ui_prompt_open_int_async("Auto-PPM zero-lock Hz", cfg ? cfg->auto_ppm_zerolock_hz : 60, cb_auto_ppm_zerohz, v);
-}
-
 /* The rtl_tcp prompts open on the settings a stream opens with (the published runtime config, issue #1037): 1000 ms of
    prebuffer, a 4 MiB receive buffer and a 2000 ms receive timeout unless set. */
 void

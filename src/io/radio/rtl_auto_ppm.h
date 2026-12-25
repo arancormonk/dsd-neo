@@ -42,8 +42,6 @@ struct RtlAutoPpmConfig {
     double min_snr_db = 6.0;
     double min_power_db = -80.0;
     double min_correction_ppm = 0.5;
-    double zero_lock_ppm = 0.6;
-    double zero_lock_hz = 60.0;
     double max_abs_ppm = 200.0;
     int carrier_observation_ms = 4000;
     int phase_observation_ms = 5000;

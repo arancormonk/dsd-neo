@@ -1365,24 +1365,14 @@ test_display_and_advanced_labels(void) {
     g_env_double_value = 50.0; /* the raw variable: not what the rows show */
     g_cfg.auto_ppm_snr_db = 6.0;
     g_cfg.auto_ppm_pwr_db = -80.0;
-    g_cfg.auto_ppm_zerolock_ppm = 0.6;
-    g_cfg.auto_ppm_zerolock_hz = 60;
     rc |= expect_str("auto ppm snr default", lbl_auto_ppm_snr(NULL, b, sizeof(b)), "Auto-PPM SNR threshold... [6 dB]");
     rc |=
         expect_str("auto ppm pwr default", lbl_auto_ppm_pwr(NULL, b, sizeof(b)), "Auto-PPM minimum power... [-80 dB]");
-    rc |= expect_str("auto ppm zeroppm default", lbl_auto_ppm_zeroppm(NULL, b, sizeof(b)),
-                     "Auto-PPM zero-lock PPM... [0.6]");
-    rc |=
-        expect_str("auto ppm zerohz default", lbl_auto_ppm_zerohz(NULL, b, sizeof(b)), "Auto-PPM zero-lock Hz... [60]");
     g_cfg.auto_ppm_snr_db = 12.345678901234567;
     g_cfg.auto_ppm_pwr_db = -22.25;
-    g_cfg.auto_ppm_zerolock_ppm = 0.75;
-    g_cfg.auto_ppm_zerolock_hz = 125;
     rc |= expect_str("auto ppm snr", lbl_auto_ppm_snr(NULL, b, sizeof(b)),
                      "Auto-PPM SNR threshold... [12.345678901234567 dB]");
     rc |= expect_str("auto ppm pwr", lbl_auto_ppm_pwr(NULL, b, sizeof(b)), "Auto-PPM minimum power... [-22.25 dB]");
-    rc |= expect_str("auto ppm zeroppm", lbl_auto_ppm_zeroppm(NULL, b, sizeof(b)), "Auto-PPM zero-lock PPM... [0.75]");
-    rc |= expect_str("auto ppm zerohz", lbl_auto_ppm_zerohz(NULL, b, sizeof(b)), "Auto-PPM zero-lock Hz... [125]");
     /* A zero reads without a sign (issue #669): the runtime takes -0 for the minimum power. Small values keep their
        digits rather than rounding to a zero they are not. */
     g_cfg.auto_ppm_pwr_db = -0.0;
@@ -1393,8 +1383,6 @@ test_display_and_advanced_labels(void) {
     g_cfg_valid = 0;
     rc |=
         expect_str("auto ppm snr no config", lbl_auto_ppm_snr(NULL, b, sizeof(b)), "Auto-PPM SNR threshold... [6 dB]");
-    rc |= expect_str("auto ppm zerohz no config", lbl_auto_ppm_zerohz(NULL, b, sizeof(b)),
-                     "Auto-PPM zero-lock Hz... [60]");
     g_cfg_valid = 1;
     g_env_double_value = -0.04;
     /* A zero SNR reads without a sign too (the environment takes -0 inside 0..60). */
@@ -1706,14 +1694,12 @@ test_numeric_labels_in_a_comma_locale(void) {
     g_cfg.p25p1_err_hold_s = 0.1;
     g_cfg.auto_ppm_snr_db = 12.345678901234567;
     g_cfg.auto_ppm_pwr_db = -22.25;
-    g_cfg.auto_ppm_zerolock_ppm = 0.6;
     rc |= expect_str("comma vc grace", lbl_p25_vc_grace(NULL, b, sizeof(b)), "VC grace... [0.75 s]");
     rc |= expect_str("comma p1 pct", lbl_p25_p1_err_pct(NULL, b, sizeof(b)), "Phase 1 error hold... [12.5%]");
     rc |= expect_str("comma p1 sec", lbl_p25_p1_err_sec(NULL, b, sizeof(b)), "Phase 1 error hold time... [0.1 s]");
     rc |= expect_str("comma snr", lbl_auto_ppm_snr(NULL, b, sizeof(b)),
                      "Auto-PPM SNR threshold... [12.345678901234567 dB]");
     rc |= expect_str("comma pwr", lbl_auto_ppm_pwr(NULL, b, sizeof(b)), "Auto-PPM minimum power... [-22.25 dB]");
-    rc |= expect_str("comma zeroppm", lbl_auto_ppm_zeroppm(NULL, b, sizeof(b)), "Auto-PPM zero-lock PPM... [0.6]");
     (void)setlocale(LC_NUMERIC, "C");
     if (rc != 0) {
         DSD_FPRINTF(stderr, "(under %s)\n", chosen);

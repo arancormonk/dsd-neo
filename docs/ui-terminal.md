@@ -138,8 +138,6 @@ Main Menu
 │       │   ├── Auto-PPM [On]
 │       │   ├── Auto-PPM SNR threshold... [6 dB]
 │       │   ├── Auto-PPM minimum power... [-80 dB]
-│       │   ├── Auto-PPM zero-lock PPM... [0.6]
-│       │   ├── Auto-PPM zero-lock Hz... [60]
 │       │   ├── Auto-PPM freeze [Off]
 │       │   ├── ─────
 │       │   ├── rtl_tcp adaptive buffering [On]
@@ -353,8 +351,8 @@ Phase 1 error hold off at `[0%]`). Values print in full, with a `.` whatever the
 a rounded `[12.3 dB]`, and a prompt opens on the same text, so accepting it unchanged keeps the setting exactly.
 
 An entry outside the range the decoder reads is refused, and the setting stays as it was: VC grace 0..10 s, Phase 1
-error hold 0..100% and 0..120 s, SNR threshold 0..60 dB, minimum power 0 dB or less, zero-lock 0..2 PPM and
-10..500 Hz (`Refused: VC grace must be 0..10 s`). An accepted value applies at once: VC grace and the error hold
+error hold 0..100% and 0..120 s, SNR threshold 0..60 dB, minimum power 0 dB or less
+(`Refused: VC grace must be 0..10 s`). An accepted value applies at once: VC grace and the error hold
 at their next use, the auto-PPM settings at the controller's next eligible update.
 When the value cannot be stored or the new settings cannot be published, the status line says so (`Not set (too many
 variables changed): VC grace`, `Not applied (out of memory): VC grace`). Accepting, unchanged, the default a prompt

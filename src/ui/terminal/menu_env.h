@@ -42,15 +42,14 @@ env_edit_took(env_edit_result r) {
 
 /*
  * The edit of a terminal numeric row backed by @p name (DSD_NEO_P25_VC_GRACE, DSD_NEO_P25P1_ERR_HOLD_PCT,
- * DSD_NEO_P25P1_ERR_HOLD_S, DSD_NEO_AUTO_PPM_SNR_DB, DSD_NEO_AUTO_PPM_PWR_DB, DSD_NEO_AUTO_PPM_ZEROLOCK_PPM): checked
+ * DSD_NEO_P25P1_ERR_HOLD_S, DSD_NEO_AUTO_PPM_SNR_DB, DSD_NEO_AUTO_PPM_PWR_DB): checked
  * against the range the runtime config reads the variable with before anything is written, written as text that reads
  * back as the same double, then published at once (env_reparse_runtime_cfg()). The default an unset variable gives
  * (the value its prompt opened on) is not written: ENV_EDIT_UNCHANGED. Any result env_edit_took() refuses leaves a
  * sentence for the status line in @p why.
  */
 env_edit_result env_edit_double(const char* name, double v, char* why, size_t why_size);
-/* As env_edit_double(), for DSD_NEO_AUTO_PPM_ZEROLOCK_HZ, DSD_NEO_TCP_PREBUF_MS, DSD_NEO_TCP_RCVBUF and
-   DSD_NEO_TCP_RCVTIMEO; for the last two, 0 drops the session's value, so the default applies. */
+/* As env_edit_double(), for DSD_NEO_TCP_PREBUF_MS, DSD_NEO_TCP_RCVBUF and DSD_NEO_TCP_RCVTIMEO; for the last two, 0 drops the session's value, so the default applies. */
 env_edit_result env_edit_int(const char* name, int v, char* why, size_t why_size);
 
 /*

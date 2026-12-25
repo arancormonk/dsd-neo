@@ -115,8 +115,6 @@ void act_env_editor(void* v);
 // ---- Prompt wrappers for Advanced menu ----
 void act_auto_ppm_snr_prompt(void* v);
 void act_auto_ppm_pwr_prompt(void* v);
-void act_auto_ppm_zeroppm_prompt(void* v);
-void act_auto_ppm_zerohz_prompt(void* v);
 void act_tcp_prebuf_prompt(void* v);
 void act_tcp_rcvbuf_prompt(void* v);
 void act_tcp_rcvtimeo_prompt(void* v);

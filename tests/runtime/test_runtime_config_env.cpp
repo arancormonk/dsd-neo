@@ -93,8 +93,6 @@ unset_all_runtime_env(void) {
         "DSD_NEO_AUTO_PPM_FREEZE",
         "DSD_NEO_AUTO_PPM_PWR_DB",
         "DSD_NEO_AUTO_PPM_SNR_DB",
-        "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ",
-        "DSD_NEO_AUTO_PPM_ZEROLOCK_PPM",
         "DSD_NEO_CACHE_DIR",
         "DSD_NEO_CC_CACHE",
         "DSD_NEO_CHANNEL_LPF",
@@ -1891,16 +1889,14 @@ test_tuner_autogain_env(void) {
 static int
 test_auto_ppm_env(void) {
     /*
-     * Auto-PPM env parsing spans an enable flag, signal/power thresholds, zero-lock
-     * limits, and freeze behavior. This test reloads config snapshots for accepted
+     * Auto-PPM env parsing spans an enable flag, signal/power thresholds, and
+     * freeze behavior. This test reloads config snapshots for accepted
      * values, range rejections, and malformed numeric input so the parser keeps
      * rejecting unsafe values while preserving documented defaults.
      */
     setenv("DSD_NEO_AUTO_PPM", "1", 1);
     setenv("DSD_NEO_AUTO_PPM_SNR_DB", "10.0", 1);
     setenv("DSD_NEO_AUTO_PPM_PWR_DB", "-50.0", 1);
-    setenv("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", "1.0", 1);
-    setenv("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", "100", 1);
     setenv("DSD_NEO_AUTO_PPM_FREEZE", "0", 1);
     dsd_neo_config_init();
 
@@ -1933,22 +1929,6 @@ test_auto_ppm_env(void) {
     if (rc != 0) {
         return rc;
     }
-    rc = expect_int_eq(cfg->auto_ppm_zerolock_ppm_is_set, 1, 1457, "auto_ppm_zerolock_ppm_is_set");
-    if (rc != 0) {
-        return rc;
-    }
-    rc = expect_double_close(cfg->auto_ppm_zerolock_ppm, 1.0, 1e-9, 1458, "auto_ppm_zerolock_ppm");
-    if (rc != 0) {
-        return rc;
-    }
-    rc = expect_int_eq(cfg->auto_ppm_zerolock_hz_is_set, 1, 1459, "auto_ppm_zerolock_hz_is_set");
-    if (rc != 0) {
-        return rc;
-    }
-    rc = expect_int_eq(cfg->auto_ppm_zerolock_hz, 100, 1460, "auto_ppm_zerolock_hz");
-    if (rc != 0) {
-        return rc;
-    }
     rc = expect_int_eq(cfg->auto_ppm_freeze_is_set, 1, 1461, "auto_ppm_freeze_is_set");
     if (rc != 0) {
         return rc;
@@ -1961,12 +1941,9 @@ test_auto_ppm_env(void) {
     unsetenv("DSD_NEO_AUTO_PPM");
     unsetenv("DSD_NEO_AUTO_PPM_SNR_DB");
     unsetenv("DSD_NEO_AUTO_PPM_PWR_DB");
-    unsetenv("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM");
-    unsetenv("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ");
     unsetenv("DSD_NEO_AUTO_PPM_FREEZE");
 
     setenv("DSD_NEO_AUTO_PPM_PWR_DB", "1.0", 1);
-    setenv("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", "9", 1);
     dsd_neo_config_init();
     cfg = dsd_neo_get_config();
     rc = expect_int_eq(cfg->auto_ppm_pwr_db_is_set, 0, 1470, "auto_ppm_pwr_db_is_set (1.0)");
@@ -1977,17 +1954,8 @@ test_auto_ppm_env(void) {
     if (rc != 0) {
         return rc;
     }
-    rc = expect_int_eq(cfg->auto_ppm_zerolock_hz_is_set, 0, 1472, "auto_ppm_zerolock_hz_is_set (9)");
-    if (rc != 0) {
-        return rc;
-    }
-    rc = expect_int_eq(cfg->auto_ppm_zerolock_hz, 60, 1473, "auto_ppm_zerolock_hz default");
-    if (rc != 0) {
-        return rc;
-    }
 
     unsetenv("DSD_NEO_AUTO_PPM_PWR_DB");
-    unsetenv("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ");
 
     setenv("DSD_NEO_AUTO_PPM_PWR_DB", "-20junk", 1);
     dsd_neo_config_init();
@@ -2474,8 +2442,6 @@ test_env_doubles_refuse_non_finite(void) {
          &dsdneoRuntimeConfig::tuner_autogain_up_step_db, 3.0},
         {"DSD_NEO_AUTO_PPM_SNR_DB", &dsdneoRuntimeConfig::auto_ppm_snr_db_is_set, &dsdneoRuntimeConfig::auto_ppm_snr_db,
          6.0},
-        {"DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", &dsdneoRuntimeConfig::auto_ppm_zerolock_ppm_is_set,
-         &dsdneoRuntimeConfig::auto_ppm_zerolock_ppm, 0.6},
     };
 
     static const char* const non_finite[] = {"nan", "NaN", "-nan", "inf", "-inf", "infinity"};
@@ -2635,6 +2601,27 @@ test_retired_costas_variables_are_not_read(void) {
                  "the retired Costas variables leave the same snapshot active");
     unsetenv("DSD_NEO_COSTAS_BW");
     unsetenv("DSD_NEO_COSTAS_DAMPING");
+    unset_all_runtime_env();
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* Issue #1194: the two auto-PPM zero-lock settings never changed when auto-PPM locks, so nothing reads them any more: values
+   the parser used to take change nothing. */
+static int
+test_retired_auto_ppm_zero_lock_variables_are_not_read(void) {
+    unset_all_runtime_env();
+    unsetenv("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM");
+    unsetenv("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ");
+    int rc = expect(dsd_neo_config_init_checked() == 0, 1709, "baseline config publishes");
+    const dsdneoRuntimeConfig* before = dsd_neo_get_config();
+    setenv("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", "1.0", 1);
+    setenv("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", "100", 1);
+    rc |= expect(dsd_neo_config_init_checked() == 0, 1710, "config with the retired variables publishes");
+    rc |= expect(before != nullptr && dsd_neo_get_config() == before, 1710,
+                 "the retired auto-PPM variables leave the same snapshot active");
+    unsetenv("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM");
+    unsetenv("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ");
     unset_all_runtime_env();
     dsd_neo_config_init();
     return rc;
@@ -2859,6 +2846,10 @@ main(void) {
     rc |= test_env_subnormal_is_no_setting();
     rc |= test_env_refusals_keep_defaults();
     rc |= test_retired_costas_variables_are_not_read();
+    if (rc != 0) {
+        return rc;
+    }
+    rc |= test_retired_auto_ppm_zero_lock_variables_are_not_read();
     if (rc != 0) {
         return rc;
     }

@@ -1463,10 +1463,8 @@ test_gain_rtl_and_env_callbacks(void) {
         const char* name;
         double value;
     } edits[] = {
-        {"DSD_NEO_AUTO_PPM_SNR_DB", 27.5},       {"DSD_NEO_AUTO_PPM_PWR_DB", -31.25},
-        {"DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", 0.75}, {"DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", 125.0},
-        {"DSD_NEO_P25_VC_GRACE", 1.5},           {"DSD_NEO_P25P1_ERR_HOLD_PCT", 40.0},
-        {"DSD_NEO_P25P1_ERR_HOLD_S", 3.25},
+        {"DSD_NEO_AUTO_PPM_SNR_DB", 27.5},    {"DSD_NEO_AUTO_PPM_PWR_DB", -31.25}, {"DSD_NEO_P25_VC_GRACE", 1.5},
+        {"DSD_NEO_P25P1_ERR_HOLD_PCT", 40.0}, {"DSD_NEO_P25P1_ERR_HOLD_S", 3.25},
     };
 
     /* ENV_EDIT_UNCHANGED: the default an unset variable gives, accepted unchanged (issue #1037 review): no status. */
@@ -1482,8 +1480,6 @@ test_gain_rtl_and_env_callbacks(void) {
                 switch (i) {
                     case 0: cb_auto_ppm_snr(&ctx, ok, edits[i].value); break;
                     case 1: cb_auto_ppm_pwr(&ctx, ok, edits[i].value); break;
-                    case 2: cb_auto_ppm_zeroppm(&ctx, ok, edits[i].value); break;
-                    case 3: cb_auto_ppm_zerohz(&ctx, ok, (int)edits[i].value); break;
                     default: {
                         P25NumCtx* pc = (P25NumCtx*)calloc(1, sizeof *pc);
                         assert(pc != NULL);

@@ -175,8 +175,6 @@ const char* lbl_window_freeze(const void* v, char* b, size_t n);
 const char* lbl_rt_sched(const void* v, char* b, size_t n);
 const char* lbl_auto_ppm_snr(const void* v, char* b, size_t n);
 const char* lbl_auto_ppm_pwr(const void* v, char* b, size_t n);
-const char* lbl_auto_ppm_zeroppm(const void* v, char* b, size_t n);
-const char* lbl_auto_ppm_zerohz(const void* v, char* b, size_t n);
 const char* lbl_auto_ppm_freeze(const void* v, char* b, size_t n);
 const char* lbl_tcp_prebuf(const void* v, char* b, size_t n);
 const char* lbl_tcp_rcvbuf(const void* v, char* b, size_t n);

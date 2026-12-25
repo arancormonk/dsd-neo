@@ -124,7 +124,6 @@ config_snapshot_equals_block_a(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(tuner_autogain_up_step_db);
     CONFIG_EQ_FIELD(auto_ppm_snr_db);
     CONFIG_EQ_FIELD(auto_ppm_pwr_db);
-    CONFIG_EQ_FIELD(auto_ppm_zerolock_ppm);
     CONFIG_EQ_FIELD(dmr_t3_step_hz);
     CONFIG_EQ_FIELD(dmr_t3_cc_freq_hz);
     CONFIG_EQ_FIELD(dmr_t3_cc_lcn);
@@ -268,9 +267,6 @@ config_snapshot_equals_block_c(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(auto_ppm_enable);
     CONFIG_EQ_FIELD(auto_ppm_snr_db_is_set);
     CONFIG_EQ_FIELD(auto_ppm_pwr_db_is_set);
-    CONFIG_EQ_FIELD(auto_ppm_zerolock_ppm_is_set);
-    CONFIG_EQ_FIELD(auto_ppm_zerolock_hz_is_set);
-    CONFIG_EQ_FIELD(auto_ppm_zerolock_hz);
     CONFIG_EQ_FIELD(auto_ppm_freeze_is_set);
     CONFIG_EQ_FIELD(auto_ppm_freeze_enable);
     return true;
@@ -679,8 +675,6 @@ config_init_defaults(dsdneoRuntimeConfig& c) {
 
     c.auto_ppm_snr_db = 6.0;
     c.auto_ppm_pwr_db = -80.0;
-    c.auto_ppm_zerolock_ppm = 0.6;
-    c.auto_ppm_zerolock_hz = 60;
     c.auto_ppm_freeze_enable = 1;
 }
 
@@ -1212,14 +1206,6 @@ config_init_auto_ppm(dsdneoRuntimeConfig& c) {
             c.auto_ppm_pwr_db_is_set = 1;
         }
     }
-
-    const dsd_env_value azppm_value("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM");
-    const char* azppm = azppm_value.c_str();
-    c.auto_ppm_zerolock_ppm_is_set = env_parse_double_range(azppm, 0.0, 2.0, &c.auto_ppm_zerolock_ppm);
-
-    const dsd_env_value azhz_value("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ");
-    const char* azhz = azhz_value.c_str();
-    c.auto_ppm_zerolock_hz_is_set = env_parse_int_range(azhz, 10, 500, &c.auto_ppm_zerolock_hz);
 
     const dsd_env_value afrz_value("DSD_NEO_AUTO_PPM_FREEZE");
     const char* afrz = afrz_value.c_str();

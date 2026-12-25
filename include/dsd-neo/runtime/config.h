@@ -196,7 +196,6 @@ typedef struct dsdneoRuntimeConfig {
     /* Auto-PPM (carrier/tracking-based) knobs */
     double auto_ppm_snr_db;
     double auto_ppm_pwr_db;
-    double auto_ppm_zerolock_ppm;
 
     /* DMR TIII tools (one-shot LCN calculator) */
     long dmr_t3_step_hz;
@@ -373,9 +372,6 @@ typedef struct dsdneoRuntimeConfig {
     int auto_ppm_enable;
     int auto_ppm_snr_db_is_set;
     int auto_ppm_pwr_db_is_set;
-    int auto_ppm_zerolock_ppm_is_set;
-    int auto_ppm_zerolock_hz_is_set;
-    int auto_ppm_zerolock_hz;
     int auto_ppm_freeze_is_set;
     int auto_ppm_freeze_enable;
 
