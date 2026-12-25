@@ -32623,6 +32623,12 @@ if(Python3_Interpreter_FOUND)
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_analysis_units.py
     )
     add_test(
+        NAME TOOLS_CODEQL_KOTLIN_SARIF
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_codeql_kotlin_sarif.py
+    )
+    add_test(
         NAME TOOLS_PFFFT_METADATA
         COMMAND
             ${Python3_EXECUTABLE}

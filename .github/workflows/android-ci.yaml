@@ -467,6 +467,7 @@ jobs:
       artifact-metadata: write
       contents: read
       id-token: write
+      security-events: write
     outputs:
       signed: ${{ steps.sign.outputs.SIGNED }}
       art_name: ${{ steps.names.outputs.ART_NAME }}
@@ -1395,6 +1396,40 @@ jobs:
         env:
           KEYSTORE_PATH: ${{ steps.keystore.outputs.KEYSTORE_PATH }}
         run: rm -f "${KEYSTORE_PATH}"
+
+      # CodeQL for the app's Kotlin, which the codeql workflow cannot build. Last, on the
+      # Gradle project the APK came from, so the tracing touches no shipped artifact. The
+      # compiler must run inside Gradle's own process for CodeQL to see it.
+      - name: Initialize CodeQL (Kotlin)
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: java-kotlin
+          build-mode: manual
+          source-root: build/android-app/android/android-build
+          config-file: ./.github/codeql/codeql-kotlin-config.yml
+
+      - name: Compile the Kotlin for CodeQL
+        shell: bash
+        run: |
+          cd build/android-app/android/android-build
+          ./gradlew --no-daemon --rerun-tasks -Pkotlin.compiler.execution.strategy=in-process \
+            -Pkotlin.compiler.runViaBuildToolsApi=false compileReleaseKotlin
+
+      - name: Perform CodeQL Analysis (Kotlin)
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:java-kotlin
+          upload: failure-only
+          output: ${{ runner.temp }}/codeql-kotlin
+
+      - name: Require every Kotlin source in the results
+        run: python3 tools/codeql_kotlin_sarif.py "$RUNNER_TEMP/codeql-kotlin"
+
+      - name: Upload CodeQL results (Kotlin)
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:java-kotlin
+          sarif_file: ${{ runner.temp }}/codeql-kotlin
 
       - name: Show ccache stats
         shell: bash
