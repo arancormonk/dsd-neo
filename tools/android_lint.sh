@@ -12,10 +12,14 @@ cd "$ROOT_DIR"
 
 usage() {
   cat << 'USAGE'
-Usage: tools/android_lint.sh [build-dir]
+Usage: tools/android_lint.sh [--build] [build-dir]
 
 Runs lintRelease in the Gradle project an android-app build generated, once for
 the side-loaded APK and once for the Play bundle, and prints the findings.
+
+Options:
+  --build     Configure build/android-app and build the APK first. Exits 77 when
+              this machine lacks the Android toolchain (tools/analysis_db.sh).
 
 Arguments:
   build-dir   The android-app build tree. Default: build/android-app
@@ -26,6 +30,15 @@ USAGE
 }
 
 BUILD_DIR=build/android-app
+if [[ "${1:-}" == "--build" ]]; then
+  shift
+  if [[ $# -gt 0 ]]; then
+    echo "--build always uses $BUILD_DIR." >&2
+    exit 2
+  fi
+  tools/analysis_db.sh ndk
+  cmake --build "$BUILD_DIR"
+fi
 case "${1:-}" in
   -h | --help)
     usage

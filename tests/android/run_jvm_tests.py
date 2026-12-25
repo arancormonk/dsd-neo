@@ -2775,6 +2775,7 @@ def run_suite(name, suite, java, kotlinc, cached):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-tools", action="store_true")
+    parser.add_argument("--check-tools", action="store_true", help="only say whether the tools are here (77: no)")
     parser.add_argument(
         "--suite",
         action="append",
@@ -2805,7 +2806,9 @@ def main():
     cached = cached_compiler() if not kotlinc else None
     if not java or (not kotlinc and not cached):
         print("Android JVM tests need Java and kotlinc, or the Kotlin compiler in the Gradle cache.")
-        return 1 if require_tools else 77
+        return 1 if require_tools and not args.check_tools else 77
+    if args.check_tools:
+        return 0
     for name in selected:
         run_suite(name, SUITES[name], java, kotlinc, cached)
     return 0

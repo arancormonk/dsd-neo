@@ -698,7 +698,7 @@ jobs:
           retention-days: 7
 
       - name: Test the app's pure Kotlin on the JVM
-        run: python3 tests/android/run_jvm_tests.py --require-tools
+        run: tools/android_jvm_tests.sh
 
       - name: Test the R8 artifact checker
         run: python3 tests/android/test_r8.py
@@ -732,6 +732,11 @@ jobs:
           python3 tools/check_android_r8.py "$APK_PATH" \
             --dexdump "$ANDROID_SDK_ROOT/build-tools/$ANDROID_BUILD_TOOLS_VERSION/dexdump" \
             --mapping build/android-app/android/android-build/build/outputs/mapping/release/mapping.txt
+
+      # Both shapes build.gradle makes, the side-loaded APK's and the Play bundle's. Before
+      # the bundle is built, whose build changes the generated project's outputs.
+      - name: Run Android lint
+        run: tools/android_lint.sh
 
       # The qt, ndk-runtime, androidx and kotlin records were reviewed for one Qt kit,
       # one NDK, one Gradle release runtime classpath (with the Java libraries the

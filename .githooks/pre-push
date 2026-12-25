@@ -54,7 +54,11 @@ source "$repo_root/tools/lib/analysis_scope.sh"
 analysis_full_scan=0
 analysis_policy_scan=0
 analysis_inventory=0
+android_jvm_changed=0
 note_analysis_scope() {
+  if is_android_jvm_input "$1"; then
+    android_jvm_changed=1
+  fi
   if is_dependency_input "$1"; then
     analysis_full_scan=1
   fi
@@ -532,6 +536,17 @@ lane_lint() {
 
 # shellcheck disable=SC2329 # Started through runner_spawn.
 lane_scan() {
+  if [[ $android_jvm_changed -eq 1 ]]; then
+    # 77: no Java, or no Kotlin compiler (kotlinc, or the one Gradle caches).
+    local jvm_rc=0
+    python3 tests/android/run_jvm_tests.py --check-tools > /dev/null 2>&1 || jvm_rc=$?
+    if [[ $jvm_rc -eq 77 ]]; then
+      mark_missing_tool "java/kotlinc" "Android Kotlin tests"
+    else
+      run_check "Android Kotlin tests" tools/android_jvm_tests.sh
+    fi
+  fi
+
   if [[ $semgrep_full_scan -eq 1 ]]; then
     if command -v semgrep > /dev/null 2>&1; then
       run_check "Semgrep strict (full tree; rules changed)" tools/semgrep.sh --strict
