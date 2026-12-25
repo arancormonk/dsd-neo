@@ -669,6 +669,33 @@ jobs:
         shell: bash
         run: cmake --build --preset android-app -j
 
+      # The files only this configuration compiles, and the shared ones with code for
+      # Android alone (tools/analysis/units.py): linux-ci's analyzers cannot read them.
+      # All of them, whatever changed: there are few. The clang-tidy is the release
+      # linux-ci and the pre-push hook run, not the NDK's older one.
+      - name: Install clang-tidy
+        run: |
+          tools/ci_apt_update.sh
+          sudo apt-get install -y --no-install-recommends ripgrep
+          python -m venv "$RUNNER_TEMP/clang-tidy"
+          "$RUNNER_TEMP/clang-tidy/bin/pip" install --require-hashes -r .github/requirements/clang-tidy.txt
+          echo "$RUNNER_TEMP/clang-tidy/bin" >> "$GITHUB_PATH"
+
+      - name: Run clang-tidy over the Android sources
+        run: |
+          clang-tidy --version
+          tools/analyze_units.sh --tool clang-tidy --configs ndk --no-prepare
+
+      - name: Upload clang-tidy output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clang-tidy-android-report
+          path: .clang-tidy*.local.out
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Test the app's pure Kotlin on the JVM
         run: python3 tests/android/run_jvm_tests.py --require-tools
 

@@ -2302,30 +2302,33 @@ jobs:
     # Expand even irrelevant matrices so every required check name is reported.
     if: ${{ !cancelled() }}
     env:
-      CI_RUN_CHECK: ${{ (needs.changes.result != 'success' || needs.changes.outputs.analysis_tus != '0' || needs.changes.outputs.analysis_full_scan != '0') }}
+      CI_RUN_CHECK: ${{ (needs.changes.result != 'success' || needs.changes.outputs.analysis_tus != '0' || needs.changes.outputs.analysis_full_scan != '0' || needs.changes.outputs.analysis_policy_scan != '0' || needs.changes.outputs.analysis_inventory != '0') }}
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
+        # Each file is analyzed in the configuration that compiles it
+        # (tools/analysis/units.py). The Android app's own files are analyzed in
+        # android-ci's APK job, which has the NDK and Qt for Android.
         include:
           - name: clang-tidy
-            run_cmd: tools/clang_tidy.sh
+            configs: host,headless,fuzz
             tus_file: analysis_tus.txt
             artifact_name: clang-tidy-report
-            artifact_path: .clang-tidy.local.out
+            artifact_path: .clang-tidy*.local.out
           # IWYU takes every includer of a changed header (iwyu_tus.txt); the
           # capped analysis_tus.txt sample is for the slower analyzers.
           - name: iwyu
-            run_cmd: tools/iwyu.sh --strict
+            configs: host,headless,fuzz
             tus_file: iwyu_tus.txt
             artifact_name: iwyu-report
-            artifact_path: .iwyu.local.out
+            artifact_path: .iwyu*.local.out
           - name: gcc-fanalyzer
-            run_cmd: tools/gcc_fanalyzer.sh --strict
+            configs: host,headless
             tus_file: analysis_tus.txt
             artifact_name: gcc-fanalyzer-report
-            artifact_path: .gcc-fanalyzer.local.out
+            artifact_path: .gcc-fanalyzer*.local.out
     steps:
       - name: Report irrelevant check
         if: env.CI_RUN_CHECK != 'true'
@@ -2376,12 +2379,8 @@ jobs:
             --base "${{ github.event.pull_request.base.sha }}" \
             --head HEAD
 
-      - name: Skip ${{ matrix.name }}
-        if: env.CI_RUN_CHECK == 'true' && (github.event_name == 'pull_request' && steps.changed.outputs.analysis_tus == '0' && steps.changed.outputs.analysis_full_scan != '1')
-        run: echo "No changed translation units for ${{ matrix.name }}."
-
       - name: Compute dependency SHAs (for cache key)
-        if: env.CI_RUN_CHECK == 'true' && (github.event_name != 'pull_request' || steps.changed.outputs.analysis_tus != '0' || steps.changed.outputs.analysis_full_scan == '1')
+        if: env.CI_RUN_CHECK == 'true'
         id: dep-shas
         run: |
           set -euxo pipefail
@@ -2392,7 +2391,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Restore dependency cache
-        if: env.CI_RUN_CHECK == 'true' && (github.event_name != 'pull_request' || steps.changed.outputs.analysis_tus != '0' || steps.changed.outputs.analysis_full_scan == '1')
+        if: env.CI_RUN_CHECK == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .deps
@@ -2401,7 +2400,7 @@ jobs:
             arch-deps-${{ runner.os }}-
 
       - name: Validate dependency cache
-        if: env.CI_RUN_CHECK == 'true' && (github.event_name != 'pull_request' || steps.changed.outputs.analysis_tus != '0' || steps.changed.outputs.analysis_full_scan == '1')
+        if: env.CI_RUN_CHECK == 'true'
         run: |
           set -euxo pipefail
           mf=".deps/.manifest"
@@ -2417,7 +2416,7 @@ jobs:
           mkdir -p .deps
 
       - name: Restore IWYU toolchain cache
-        if: env.CI_RUN_CHECK == 'true' && ((github.event_name != 'pull_request' || steps.changed.outputs.analysis_tus != '0' || steps.changed.outputs.analysis_full_scan == '1') && matrix.name == 'iwyu')
+        if: env.CI_RUN_CHECK == 'true' && matrix.name == 'iwyu'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .deps-arch-toolchain
@@ -2427,7 +2426,7 @@ jobs:
 
       - name: Restore ccache
         id: ccache
-        if: env.CI_RUN_CHECK == 'true' && (github.event_name != 'pull_request' || steps.changed.outputs.analysis_tus != '0' || steps.changed.outputs.analysis_full_scan == '1')
+        if: env.CI_RUN_CHECK == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
@@ -2438,16 +2437,20 @@ jobs:
             ccache-${{ runner.os }}-arch-
 
       - name: Run ${{ matrix.name }} under Arch toolchain
-        if: env.CI_RUN_CHECK == 'true' && (github.event_name != 'pull_request' || steps.changed.outputs.analysis_tus != '0' || steps.changed.outputs.analysis_full_scan == '1')
+        if: env.CI_RUN_CHECK == 'true'
         shell: bash
         env:
           CI_ARCH_IWYU_SHA: ${{ steps.dep-shas.outputs.iwyu_sha }}
           ANALYSIS_FULL_SCAN: ${{ steps.changed.outputs.analysis_full_scan }}
+          ANALYSIS_POLICY_SCAN: ${{ steps.changed.outputs.analysis_policy_scan }}
+          # The host configuration compiles the Qt frontend.
+          CI_ARCH_EXTRA_PACKAGES: qt6-base qt6-declarative
         run: |
           # A changed dependency can move a finding into a file the PR did not touch,
-          # so a pull request that changes one is checked over the whole tree.
+          # and so can a change to the analyzers' own configuration, so a pull request
+          # that changes one is checked over the whole tree.
           scope=full
-          if [[ "${{ github.event_name }}" == "pull_request" && "${ANALYSIS_FULL_SCAN}" != "1" ]]; then
+          if [[ "${{ github.event_name }}" == "pull_request" && "${ANALYSIS_FULL_SCAN}" != "1" && "${ANALYSIS_POLICY_SCAN}" != "1" ]]; then
             scope=changed
           fi
           bash tools/ci_arch_toolchain.sh bash -lc '
@@ -2488,21 +2491,18 @@ jobs:
               echo "updated=$(date -u +%FT%TZ)"
             } > "$mf"
 
-            rm -rf build/dev-debug
-            cmake --preset dev-debug
-
+            rm -rf build/analysis build/analysis-headless build/fuzz-asan-debug
+            args=(--tool "${{ matrix.name }}" --configs "${{ matrix.configs }}")
             if [[ "$1" == "changed" ]]; then
-              mapfile -t files < ".ci/changed-files/${{ matrix.tus_file }}"
-              ${{ matrix.run_cmd }} -- "${files[@]}"
-            else
-              ${{ matrix.run_cmd }}
+              args+=(--files-from ".ci/changed-files/${{ matrix.tus_file }}")
             fi
+            tools/analyze_units.sh "${args[@]}"
 
             ccache -s
           ' bash "$scope"
 
       - name: Upload ${{ matrix.name }} output
-        if: env.CI_RUN_CHECK == 'true' && (always() && (github.event_name != 'pull_request' || steps.changed.outputs.analysis_tus != '0' || steps.changed.outputs.analysis_full_scan == '1'))
+        if: always() && env.CI_RUN_CHECK == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact_name }}

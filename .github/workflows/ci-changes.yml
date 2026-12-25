@@ -12,6 +12,10 @@ on:
         value: ${{ jobs.changes.outputs.analysis_tus }}
       analysis_full_scan:
         value: ${{ jobs.changes.outputs.analysis_full_scan }}
+      analysis_policy_scan:
+        value: ${{ jobs.changes.outputs.analysis_policy_scan }}
+      analysis_inventory:
+        value: ${{ jobs.changes.outputs.analysis_inventory }}
       cppcheck_sources:
         value: ${{ jobs.changes.outputs.cppcheck_sources }}
       semgrep_targets:
@@ -39,6 +43,8 @@ jobs:
       format_files: ${{ steps.changes.outputs.format_files }}
       analysis_tus: ${{ steps.changes.outputs.analysis_tus }}
       analysis_full_scan: ${{ steps.changes.outputs.analysis_full_scan }}
+      analysis_policy_scan: ${{ steps.changes.outputs.analysis_policy_scan }}
+      analysis_inventory: ${{ steps.changes.outputs.analysis_inventory }}
       cppcheck_sources: ${{ steps.changes.outputs.cppcheck_sources }}
       semgrep_targets: ${{ steps.changes.outputs.semgrep_targets }}
       semgrep_full_scan: ${{ steps.changes.outputs.semgrep_full_scan }}
