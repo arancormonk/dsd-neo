@@ -1,0 +1,26 @@
+#
+# Hashes locked with pip-compile and Python 3.14
+# by the following command:
+#
+#    uv tool run --python 3.14 --from pip-tools pip-compile --generate-hashes --no-emit-index-url --no-emit-trusted-host --output-file=.github/requirements/ruff.txt --strip-extras --upgrade .github/requirements/ruff.in
+#
+ruff==0.17.8 \
+    --hash=sha256:2d0b10cb54b8b27767f1d1e4380be7073e35782706b8558b647f06d81769182b \
+    --hash=sha256:32e7799f9786c9247209890d60192fb13a79dba6fbf3563b4fa36e045e46ec4e \
+    --hash=sha256:4df43606bfb61b83e832f78b561b77b9906e4204699ed55e56b0c5ad1fa7fb4b \
+    --hash=sha256:50575bffb2dca4d030675804713f9530aa96d5051af66311d42e5d791c80fdbe \
+    --hash=sha256:587f1062e2ad0edcee1531ec91658b4fc2380c3773c7ea94db4a4d9348002efe \
+    --hash=sha256:5f911a0f292b81f9c22c5f1631e8aae7eca27a504297a49215af2eb42282bfbd \
+    --hash=sha256:6dc7334818f4479f68919e4e18ecc4c17915738c738b7d3124724b64356213f0 \
+    --hash=sha256:7e7c2dfccb55165da4030be2bef959aaf5e5d80aa8b4e47c6d37089ef3fcf909 \
+    --hash=sha256:8113402adfdac5d658656755bc8c56f457d28a9396aa6668c97d14df7f6a46d2 \
+    --hash=sha256:8e95a0096bebf3ac5d6eb70e10ec8c72be80d33591d6edd1c5c6bc999650f248 \
+    --hash=sha256:905fbc444636ab1625d9344b7a73053224a1012d18341d589cdce69b8f924c04 \
+    --hash=sha256:94fd372d8e90cb23893354cc2225efcc36620659b7ecbb3c993d16c1ef1c0dae \
+    --hash=sha256:9c84f91cdd882f8ac036c1fb18f9db3dd22f4dd7c8bb3cb293269a2c11aca71c \
+    --hash=sha256:a075991ca59c12f20d78c89e4e461449ef91e5eb723d62aa8a471caaa753c35c \
+    --hash=sha256:c7bd5ecaa7d7546b337e0219be60a935b1bb9ef390fa337c7879b691bc022824 \
+    --hash=sha256:c868910abb6414d441e2fd2107c26ab535f54989c9801db3779b15a4a35f92df \
+    --hash=sha256:e38042321446dd24bd5204cab6aac498f01565ee4710d84c0ffaa1bc092a8a24 \
+    --hash=sha256:fa99ad7d33d49ef792889959f9916ca37cf4ad87f5b796a36ab0dbd3c31c1e40
+    # via -r .github/requirements/ruff.in

@@ -43,6 +43,7 @@ Run the smallest useful set before opening a PR, then broaden it when the change
 - Fuzz-facing changes: `tools/fuzz_smoke.sh`.
 - Cross-module includes or new headers: `tools/check_arch_rules.sh` (also run by pre-push and CI).
 - CMake changes: `tools/cmake_format_check.sh`.
+- Python changes: `tools/python_lint.sh`.
 - Workflow changes: `tools/workflow_lint.sh` and `tools/zizmor.sh`.
 - Dependency input changes: `tools/osv_scan.sh`.
 - Repository security guardrails: `tools/check_secret_redaction.sh`, `tools/check_workflow_git_pins.sh`, and `tools/check_workflow_download_pins.sh`.
@@ -69,6 +70,10 @@ Run the smallest useful set before opening a PR, then broaden it when the change
   - `tools/semgrep.sh` (additional SAST and project guardrail rules; use `--strict` to fail on findings; excludes
     `src/third_party`).
   - `tools/shell_lint.sh` (ShellCheck plus `shfmt -d` for shell scripts and hooks).
+  - `tools/python_lint.sh` (Ruff over the tracked Python files, or the ones named: Pyflakes, syntax errors and
+    flake8-bugbear, set in `ruff.toml`; tested by `TOOLS_PYTHON_LINT`). The scripts run on Python 3.10 and later. A
+    `zip()` says what a length mismatch means: `strict=True` where the lengths must agree, `strict=False` where the
+    shorter one ends it. CI's Ruff is pinned in `.github/requirements/ruff.txt`.
   - `tools/workflow_lint.sh` (actionlint for GitHub Actions workflows).
   - `tools/zizmor.sh` (GitHub Actions security analysis with SARIF support).
   - `tools/osv_scan.sh` (OSV dependency and vendored C/C++ vulnerability scanning, with the Android app's resolved Maven

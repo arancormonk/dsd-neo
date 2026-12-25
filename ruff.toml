@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Python lint for the project's own scripts, read by tools/python_lint.sh and by editors.
+
+# The oldest Python the scripts and their tests run on. No CI image or runner that runs them is older than 3.11
+# (Debian 12). zip(strict=) and itertools.pairwise() need 3.10, and Ruff checks zip() calls (B905) only from there on.
+target-version = "py310"
+extend-exclude = ["android/third_party", "src/third_party", "vcpkg_installed"]
+# Files named on the command line get the excludes too.
+force-exclude = true
+
+[lint]
+# Pyflakes, syntax errors and flake8-bugbear.
+select = ["F", "E9", "B"]
