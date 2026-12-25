@@ -236,12 +236,25 @@ struct demod_state {
     float squelch_env_release; /* release alpha [0,1] for closing */
     int downsample_passes;
     int custom_atan;
+    /* Whether the monitor of this kind runs de-emphasis at all (FM and the M17 encoder's; not AM, not a digital
+       family). It outlives DSD_NEO_DEEMPH=off, which only clears deemph, so a later value can switch it on again. */
+    int deemph_wanted;
     int deemph;
     float deemph_a; /* deemphasis alpha [0.0, 1.0] for one-pole IIR */
     float deemph_avg;
     /* De-emphasis time constant in microseconds (0 = none); deemph_a is recomputed from it whenever rate_out
        changes. */
     int deemph_tau_us;
+    /* What the audio is multiplied by since the de-emphasis changed on the running stream, so that the gain published
+       for the audio before the change makes up for the audio after it too; 0 for none
+       (dsd_demod_deemph_compensation()). The monitor's behind its filters and DC blocker, the voice lane's, while that
+       runs, ahead of its de-emphasis. It stands until the filters are loaded again (a stream open, an FM <-> AM or family
+       switch) or a lane starts. */
+    double deemph_scale;
+    /* The de-emphasis (us, 0 none) and audio LPF cutoff (Hz, 0 none) the filters were last loaded with, by an open or an
+       FM <-> AM or family switch: what a typed digital scan row on the monitor output runs. */
+    int loaded_deemph_tau_us;
+    int loaded_audio_lpf_hz;
     /* Optional post-demod audio low-pass filter (one-pole) */
     int audio_lpf_enable;
     /* Audio LPF cutoff in Hz (0 = none); audio_lpf_alpha is recomputed from it whenever rate_out changes. */

@@ -26,8 +26,6 @@
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/real_if_settings.h>
-#include <dsd-neo/core/state.h>
-#include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/dsp/costas.h>
 #include <dsd-neo/dsp/demod_pipeline.h>
 #include <dsd-neo/dsp/demod_state.h>
@@ -94,7 +92,6 @@
 #include <utility>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
-#include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/dsp/fsk_modem.h"
 #include "rtl_auto_ppm.h"
 #include "rtl_finite.h"
@@ -110,6 +107,7 @@
 #include "rtl_wideband_spectrum.h"
 #if defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
 #include <dsd-neo/dsp/squelch_step_model.h>
+#include <dsd-neo/platform/env.h>
 #include "rtl_stream_test_support.h"
 #include "rtl_test_hook.h"
 #endif
@@ -572,9 +570,13 @@ static std::atomic<uint32_t> g_rtl_output_generation{1};
    block reaches the ring. Whatever changes it (a family or FM <-> AM switch, a retune or rate change) moves the
    generation first and publishes the new gain at the latest with the next block, so a reader that loads it before the
    generation never pairs a new gain with the old generation; it may pair the old gain with the new generation until
-   that block. The FSK voice lane starting or stopping changes it with the next block and moves no generation. A
-   session starts and ends at 1.0 (rtl_stream_advance_session_generation()). */
+   that block. The FSK voice lane starting or stopping changes it with the next block and moves no generation. A changed
+   DSD_NEO_DEEMPH does not change it: the demod scales its output instead (demod_state::deemph_scale). A session starts
+   and ends at 1.0 (rtl_stream_advance_session_generation()). */
 static std::atomic<float> g_pub_monitor_deemph_gain{1.0f};
+/* What the monitor audio carries on top since its de-emphasis changed (rtl_stream_monitor_deemph_scale()), stored with
+   the gain. */
+static std::atomic<float> g_pub_monitor_deemph_scale{1.0f};
 /* Whether the decoder asks for the FSK voice lane (rtl_stream_set_voice_lane(), issue #518): EDACS, for the length of
    an analog call. The demod thread takes it before each block (demod_take_voice_lane_setting()). */
 static std::atomic<int> g_voice_lane_requested{0};
@@ -584,11 +586,17 @@ static std::atomic<int> g_tetra_direct_bursts{0};
 /* Stream opens and stops (rtl_stream_session_generation(), issue #671). */
 static std::atomic<uint32_t> g_rtl_session_generation{0U};
 
+static void
+rtl_stream_clear_published_deemph(void) {
+    g_pub_monitor_deemph_gain.store(1.0f, std::memory_order_release);
+    g_pub_monitor_deemph_scale.store(1.0f, std::memory_order_release);
+}
+
 /* A stream opens or stops: a new session, which publishes no de-emphasis gain until its first block. */
 static void
 rtl_stream_advance_session_generation(void) {
     (void)g_rtl_session_generation.fetch_add(1U, std::memory_order_acq_rel);
-    g_pub_monitor_deemph_gain.store(1.0f, std::memory_order_release);
+    rtl_stream_clear_published_deemph();
 }
 
 /* Gaps the stream had on the same carrier (issue #518 D5): a USB recovery or rtl_tcp reconnect
@@ -5394,6 +5402,10 @@ demod_publish_deemph_gain(const struct demod_state* d) {
     if (std::fabs(g_pub_monitor_deemph_gain.load(std::memory_order_relaxed) - gain) > 1e-6f) {
         g_pub_monitor_deemph_gain.store(gain, std::memory_order_release);
     }
+    const float scale = d->deemph_scale > 0.0 ? (float)d->deemph_scale : 1.0f;
+    if (std::fabs(g_pub_monitor_deemph_scale.load(std::memory_order_relaxed) - scale) > 1e-6f) {
+        g_pub_monitor_deemph_scale.store(scale, std::memory_order_release);
+    }
 }
 
 /* The flags of a block the voice lane ran for, in @p buf: the squelch's own (@p flags, which may be @p buf, or NULL for
@@ -5918,6 +5930,10 @@ demod_take_voice_lane_setting(struct demod_state* d) {
     const int enabled = g_voice_lane_requested.load(std::memory_order_acquire) ? 1 : 0;
     if (enabled && !d->voice_lane_enabled) {
         d->voice_lane_deemph_avg = 0.0f;
+        /* On the discriminator the scale is a lane's, and this one starts without. The monitor's stays. */
+        if (d->output_kind == DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR) {
+            d->deemph_scale = 0.0;
+        }
         resamp_clear_voice_lane(d);
     }
     d->voice_lane_enabled = enabled;
@@ -6035,11 +6051,14 @@ demod_replay_flush_uplink(struct demod_state* d, struct output_state* o) {
     return 1;
 }
 
-/* The profile, modem and reacquire requests queued for the demodulator, taken before its next block. */
+/* The profile, modem and reacquire requests queued for the demodulator, and the audio filters the runtime config asks
+   for now, taken before its next block. */
 static void
 demod_consume_pending_requests(struct demod_state* d) {
     rtl_stream_take_front_end_request(d);
     rtl_stream_consume_demod_profile_request();
+    /* After the profile: whether the block is a digital scan row's decides which filters it runs. */
+    rtl_demod_follow_audio_config(d);
     (void)rtl_stream_consume_fsk_modem_config_pending(d);
     (void)rtl_stream_consume_cqpsk_reacquire_pending(d);
     int consumed_fsk_reacquire = rtl_stream_consume_fsk_reacquire_pending(d);
@@ -11967,6 +11986,8 @@ dsd_rtl_stream_soft_stop(void) {
     if (g_stream && g_stream->demod_thread_started.load(std::memory_order_acquire)) {
         dsd_thread_join(demod.thread);
         stream_set_lifecycle_flag(g_stream->demod_thread_started, 0);
+        /* Again: the block it was in as the stop began may have published its own since. */
+        rtl_stream_clear_published_deemph();
     }
     rtl_stream_retire_stopped_stream_requests();
     /* Nor does anything it was correcting go on: a stopped receiver is neither locked nor training. */
@@ -12199,7 +12220,7 @@ auto_ppm_publish_status(int enabled, const dsd::io::radio::RtlAutoPpmUpdate& upd
 }
 
 static void
-auto_ppm_maybe_adjust(dsd_opts* opts, const dsd_state* state) {
+auto_ppm_maybe_adjust(dsd_opts* opts) {
     if (!opts) {
         return;
     }
@@ -12248,14 +12269,6 @@ auto_ppm_maybe_adjust(dsd_opts* opts, const dsd_state* state) {
         inputs.estimate = dsd::io::radio::rtl_auto_ppm_select_estimate(metrics);
     }
 
-    /* P25 status-symbol classification is advisory by default; only enforce it
-     * when explicitly enabled because status-derived direction is unreliable on
-     * some systems. */
-    if (enabled && state && opts->p25_afc_status_gate_enable && DSD_SYNC_IS_P25P1(state->synctype)
-        && state->p25_afc_gate_valid && !state->p25_afc_gate_allow) {
-        return;
-    }
-
     dsd::io::radio::RtlAutoPpmUpdate update = g_auto_ppm_controller.update(config, inputs);
     auto_ppm_publish_status(enabled, update);
     if (update.apply_ppm) {
@@ -12271,7 +12284,7 @@ extern "C" void
 rtl_stream_test_auto_ppm_read(dsd_opts* opts) {
     /* A stream's open makes the controller, whose lock the step takes; a zeroed one is no lock on Windows. */
     controller_init(&controller);
-    auto_ppm_maybe_adjust(opts, NULL);
+    auto_ppm_maybe_adjust(opts);
     controller_cleanup(&controller);
 }
 #endif
@@ -12504,10 +12517,10 @@ rtl_stream_read_live_samples(float* out, float* voice, uint8_t* flags, size_t co
 
 static int
 rtl_stream_read_live(float* out, float* voice, uint8_t* flags, size_t count, dsd_opts* opts, const dsd_opts* live_opts,
-                     const dsd_state* state, int wants) {
+                     int wants) {
     sync_requested_ppm_after_failed_apply(opts);
     if (!rtl_signal_search_bypassed()) {
-        auto_ppm_maybe_adjust(opts, state);
+        auto_ppm_maybe_adjust(opts);
     }
     sync_requested_ppm_to_controller(opts);
 
@@ -12725,7 +12738,6 @@ rtl_stream_read_replay(float* out, float* voice, uint8_t* flags, size_t count) {
  * @param opts  Decoder options (must not be NULL; used for runtime PPM changes).
  * @param live_opts The decoder's own options, which a live receive-mode switch changes (the orchestrator reads with a
  *                  copy taken at its start), read on the decoder thread; NULL reads @p opts.
- * @param state Decoder state (unused).
  * @param wants What the reader asks of a live read (DSD_RTL_READ_WANT_* bits): DSD_RTL_READ_NO_STREAM (the EDACS
  *                  analog call loop) in place of DSD_RTL_READ_YIELD, DSD_RTL_READ_IDLE (the decoder's hunt, issue
  *                  #834), DSD_RTL_READ_EMPTY at once on an empty output (the decoder's hunt, before it waits). An I/Q
@@ -12737,7 +12749,7 @@ rtl_stream_read_replay(float* out, float* voice, uint8_t* flags, size_t count) {
  */
 extern "C" int
 dsd_rtl_stream_read_ex(float* out, float* voice, uint8_t* flags, size_t count, dsd_opts* opts,
-                       const dsd_opts* live_opts, const dsd_state* state, int wants) {
+                       const dsd_opts* live_opts, int wants) {
     if (count == 0) {
         return 0;
     }
@@ -12752,15 +12764,9 @@ dsd_rtl_stream_read_ex(float* out, float* voice, uint8_t* flags, size_t count, d
         return -1;
     }
     if (!replay_active) {
-        return rtl_stream_read_live(out, voice, flags, count, opts, live_opts, state, wants);
+        return rtl_stream_read_live(out, voice, flags, count, opts, live_opts, wants);
     }
     return rtl_stream_read_replay(out, voice, flags, count);
-}
-
-/* dsd_rtl_stream_read_ex() without the voice lane or the flags. */
-extern "C" int
-dsd_rtl_stream_read(float* out, size_t count, dsd_opts* opts, const dsd_state* state) {
-    return dsd_rtl_stream_read_ex(out, NULL, NULL, count, opts, NULL, state, 0);
 }
 
 extern "C" int
@@ -13037,6 +13043,11 @@ rtl_stream_output_generation(void) {
 extern "C" double
 rtl_stream_monitor_deemph_gain(void) {
     return (double)g_pub_monitor_deemph_gain.load(std::memory_order_acquire);
+}
+
+extern "C" double
+rtl_stream_monitor_deemph_scale(void) {
+    return (double)g_pub_monitor_deemph_scale.load(std::memory_order_acquire);
 }
 
 extern "C" void
@@ -21771,10 +21782,10 @@ monitor_tone_test_input_rate(void) {
 }
 
 /* One block of the reference signal at the input rate into demod.input_cb_buf: 1 kHz at 3 kHz deviation (FM) or 50%
- * (AM) on a carrier at the centre, amplitude 0.5. @p t counts input samples and @p phase holds the FM carrier's phase
+ * (AM) on a carrier at the centre, amplitude 0.5; with @p off_centre an FM carrier 3.6 kHz above it with no tone. @p t counts input samples and @p phase holds the FM carrier's phase
  * across blocks. Returns the complex samples written. */
 static int
-monitor_tone_test_fill(int kind, int pairs, long long* t, double* phase) {
+monitor_tone_test_fill(int kind, int pairs, int off_centre, long long* t, double* phase) {
     const double rate = (double)monitor_tone_test_input_rate();
     float* iq = demod.input_cb_buf;
     for (int i = 0; i < pairs; i++, (*t)++, iq += 2) {
@@ -21783,12 +21794,40 @@ monitor_tone_test_fill(int kind, int pairs, long long* t, double* phase) {
             iq[0] = (float)(0.5 * (1.0 + (0.5 * tone)));
             iq[1] = 0.0f;
         } else {
-            *phase += 2.0 * M_PI * 3000.0 * tone / rate;
+            *phase += 2.0 * M_PI * (off_centre ? 3600.0 : 3000.0 * tone) / rate;
             iq[0] = (float)(0.5 * std::cos(*phase));
             iq[1] = (float)(0.5 * std::sin(*phase));
         }
     }
     return pairs;
+}
+
+/* What lands with a segment: its kind or its digital row's profile, its gap and its settings. */
+static void
+monitor_tone_test_begin_segment(const rtl_stream_test_tone_segment* seg) {
+    const int digital = (seg->flags & RTL_STREAM_TEST_TONE_DIGITAL) != 0;
+    if (demod.analog_demod != seg->kind || (demod.symbol_profile_on_analog && !digital)) {
+        rtl_stream_apply_analog_profile_params(DSD_RX_FAMILY_ANALOG, seg->kind, 0, -1, 0, 0);
+    }
+    if (digital) {
+        std::lock_guard<std::mutex> lock(g_profile_req_m);
+        rtl_stream_queue_demod_profile_locked(-1, 4800, 4, DSD_CH_LPF_PROFILE_12K5, -1, 0, 1);
+    }
+    if ((seg->flags & RTL_STREAM_TEST_TONE_INPUT_GAP) != 0) {
+        g_demod_fed_since_reset.store(1, std::memory_order_relaxed);
+        g_demod_gap_reset_owed.store(1, std::memory_order_relaxed);
+        demod_reset_at_input_gap(&demod);
+    }
+    g_voice_lane_requested.store((seg->flags & RTL_STREAM_TEST_TONE_LANE) != 0 ? 1 : 0, std::memory_order_release);
+    if (seg->deemph) {
+        (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_DEEMPH", seg->deemph);
+    }
+    if (seg->lpf) {
+        (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUDIO_LPF", seg->lpf);
+    }
+    if (seg->deemph || seg->lpf) {
+        dsd_neo_config_init();
+    }
 }
 
 /* @p segments through the demodulator and the output ring as the demod thread and the decoder run them; a segment of
@@ -21804,17 +21843,27 @@ monitor_tone_test_run(const rtl_stream_test_tone_segment* segments, int count,
     double phase = 0.0;
     int handed = 0;
     for (int seg = 0; seg < count; seg++) {
-        if (demod.analog_demod != segments[seg].kind) {
-            rtl_stream_apply_analog_profile_params(DSD_RX_FAMILY_ANALOG, segments[seg].kind, 0, -1, 0, 0);
-        }
+        monitor_tone_test_begin_segment(&segments[seg]);
         for (int b = 0; b < segments[seg].blocks; b++) {
+            demod_consume_pending_requests(&demod);
+            demod_take_voice_lane_setting(&demod);
             demod.lowpassed = demod.input_cb_buf;
-            demod.lp_len = 2 * monitor_tone_test_fill(segments[seg].kind, pairs, &t, &phase);
+            demod.lp_len = 2
+                           * monitor_tone_test_fill(segments[seg].kind, pairs,
+                                                    segments[seg].flags & RTL_STREAM_TEST_TONE_OFF_CENTRE, &t, &phase);
             full_demod(&demod);
             (void)demod_write_output_block(&demod, &output);
+            if (b >= segments[seg].blocks - segments[seg].unread) {
+                continue;
+            }
             const int n = ring_read_batch(&output, got, sizeof got / sizeof got[0]);
             if (n > 0 && sink) {
-                const rtl_stream_test_tone_block block = {seg, got, n, (int)output.rate.load()};
+                const rtl_stream_test_tone_block block = {seg,
+                                                          got,
+                                                          n,
+                                                          (int)output.rate.load(),
+                                                          demod.deemph ? demod.deemph_tau_us : 0,
+                                                          demod.deemph ? demod.deemph_a : 0.0f};
                 sink(&block, ctx);
                 handed++;
             }

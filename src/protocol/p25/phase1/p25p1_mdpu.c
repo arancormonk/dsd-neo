@@ -22,7 +22,6 @@
 #include <dsd-neo/protocol/p25/p25_12.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
 #include <dsd-neo/protocol/p25/p25_pdu.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25p1_mbf34.h>
 #include <dsd-neo/protocol/p25/p25p1_pdu_trunking.h>
 #include <dsd-neo/runtime/colors.h>
@@ -120,8 +119,6 @@ p25_mpdu_prepare_state(dsd_state* state) {
     DSD_MEMSET(state->s4_fresh, 0, sizeof(state->s4_fresh));
     state->currentslot = 0;
 
-    p25_status_accum_ensure_started(state);
-
     (void)dsd_recent_activity_expire(state, 0U, DSD_RECENT_ACTIVITY_TTL_MS);
 }
 
@@ -188,8 +185,7 @@ p25_mpdu_read_repetition(dsd_opts* opts, dsd_state* state, P25MpduContext* ctx, 
             ctx->tsbk_llr[(out_idx * 2) + 1] = soft.llr[1];
             out_idx++;
         } else {
-            p25_status_accum_add(state, dibit);
-            *skipdibit = 0;
+            *skipdibit = 0; /* a status symbol */
         }
 
         (*skipdibit)++;
@@ -712,7 +708,6 @@ processMPDU(dsd_opts* opts, dsd_state* state) {
            whole before its data blocks but decodes only now, so it would publish the carrier left's packet after the
            boundary: the MPDU is dropped, as on a sync loss. So is one an input interruption cut, whose rest is
            erasures the reader stood in. */
-        p25_status_accum_classify(state);
         return;
     }
     p25_mpdu_finalize_header(state, &ctx);
@@ -726,5 +721,4 @@ processMPDU(dsd_opts* opts, dsd_state* state) {
     p25_mpdu_decode_header_if_usable(opts, state, &ctx);
     p25_mpdu_log_header_crc_error(&ctx);
     p25_mpdu_dispatch_payload(opts, state, &ctx);
-    p25_status_accum_classify(state);
 }

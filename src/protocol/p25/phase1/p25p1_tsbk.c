@@ -25,7 +25,6 @@
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
 #include <dsd-neo/protocol/p25/p25_frequency.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
 #include <dsd-neo/runtime/colors.h>
@@ -93,8 +92,6 @@ tsbk_prepare_frame_state(dsd_state* state) {
     state->currentslot = 0;
     state->dmr_so = 0;
 
-    p25_status_accum_ensure_started(state);
-
     // Clear stale active-channel text after a short idle gap.
     (void)dsd_recent_activity_expire(state, 0U, DSD_RECENT_ACTIVITY_TTL_MS);
 }
@@ -140,16 +137,15 @@ tsbk_decode_repetition_bytes(const uint8_t tsbk_dibit[TSBK_DIBITS_PER_REP],
     (void)p25_12_soft_llr(tsbk_dibit, tsbk_llr, tsbk_byte);
 }
 
-/* Reads the block on to its dibit @p end (of TSBK_DIBITS_WITH_STATUS): data dibits into the block, status symbols to the
-   status accumulator. */
+/* Reads the block on to its dibit @p end (of TSBK_DIBITS_WITH_STATUS): data dibits into the block, status symbols past
+   it. */
 static void
 tsbk_read_repetition_samples(dsd_opts* opts, dsd_state* state, int* skipdibit, tsbk_decode_ctx_t* ctx, int end) {
     while (ctx->read_count < end) {
         dsd_dibit_soft_t soft;
         int dibit = getDibitSoft(opts, state, &soft);
         if ((*skipdibit / 36) != 0) {
-            p25_status_accum_add(state, dibit);
-            *skipdibit = 0;
+            *skipdibit = 0; /* a status symbol */
         } else if (ctx->data_count < TSBK_DIBITS_PER_REP) {
             const int k = ctx->data_count++;
             ctx->tsbk_dibit[k] = (uint8_t)dibit;
@@ -1182,8 +1178,6 @@ processTSBK(dsd_opts* opts, dsd_state* state) {
 
     DSD_FPRINTF(stderr, "%s", KNRM);
     DSD_FPRINTF(stderr, "\n");
-
-    p25_status_accum_classify(state);
 
     // When on a CC, rotate the symbol out file every hour, if enabled
     rotate_symbol_out_file(opts, state);

@@ -7231,6 +7231,55 @@ test_qualified_carrier_ends_open_or_opens_in_its_read(void) {
     }
 }
 
+static double
+fake_scaled_deemph(void) {
+    return 4.3562;
+}
+
+/* Issue #1183: the carrier's silence floor stands against what a changed de-emphasis left on the radio's audio, and
+   against nothing on audio input, though a radio runs on behind it: a quiet block between the two floors is a carrier
+   there alone. */
+static void
+test_carrier_floor_takes_the_radio_scale_on_radio_input_alone(void) {
+    static const struct {
+        int input;
+        int carrier;
+    } k_cases[] = {{AUDIO_IN_WAV, 1}, {AUDIO_IN_RTL, 0}};
+
+    static dsd_opts opts;
+    static dsd_state state;
+    static float block[960];
+    static uint8_t flags[960];
+    for (int i = 0; i < 960; i++) {
+        block[i] = (i & 1) != 0 ? -1e-4f : 1e-4f; /* mean square 1e-8: over 1e-9, under 1e-9 x 4.3562 squared */
+    }
+    for (size_t c = 0; c < sizeof(k_cases) / sizeof(k_cases[0]); c++) {
+        init_analog_monitor_fixture(&opts, &state);
+        opts.audio_in_type = k_cases[c].input;
+        dsd_rtl_stream_metrics_hooks hooks;
+        DSD_MEMSET(&hooks, 0, sizeof(hooks));
+        hooks.output_rate_hz = fake_rtl_output_rate_hz;
+        hooks.output_kind = fake_rtl_output_kind;
+        hooks.stream_generation = fake_rtl_stream_generation;
+        hooks.analog_profile = fake_rtl_analog_profile;
+        hooks.monitor_deemph_scale = fake_scaled_deemph;
+        dsd_rtl_stream_metrics_hooks_set(&hooks);
+        int found = 0;
+        for (int b = 0; b < 4; b++) {
+            dsd_analog_rx_block_begin(&opts, &state);
+            dsd_analog_rx_tap_flags(&opts, &state, block, flags, 960U);
+            found = dsd_analog_rx_block_found_carrier(&state);
+        }
+        if (found != k_cases[c].carrier) {
+            DSD_FPRINTF(stderr, "FAIL: a quiet block on input %d reads carrier %d, want %d\n", k_cases[c].input, found,
+                        k_cases[c].carrier);
+            assert(0);
+        }
+        dsd_rtl_stream_metrics_hooks_set(NULL);
+        dsd_state_ext_free_all(&state);
+    }
+}
+
 /* The same rule where a block is read in parts (dsd_analog_rx_tap_partial_flags()): 44.1 kHz audio input under the
    PCM noise squelch, whose 960-sample block is read as its first 882 samples (20 ms) and, when it is finalized, the
    rest. Each part is judged on its own last flag, and the gate where the first part ended is the second's start. */
@@ -7760,6 +7809,7 @@ main(void) {
     test_found_carrier_under_any_tone_verdict();
     test_qualified_carrier_ends_open_or_opens_in_its_read();
     test_qualified_carrier_across_the_reads_of_a_block();
+    test_carrier_floor_takes_the_radio_scale_on_radio_input_alone();
     test_qualified_carrier_across_a_dropped_read();
     test_call_block_descriptor_follows_the_recording_not_the_speaker();
     test_call_block_wall_time_is_read_before_the_raw_wav();

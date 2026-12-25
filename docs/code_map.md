@@ -6725,9 +6725,9 @@ suite runs under this compiler.
       `dsd_neo_config_init_checked()` publishes an immutable copy; -1, said on the status line, when it cannot, and
       then nothing is submitted) and submits the internal `DSD_APP_CMD_RUNTIME_CONFIG_APPLY` (no payload, not in the
       control API catalog, admitted during Signal search), whose handler applies `dsd_apply_runtime_config_to_opts()`
-      (`dmr_t3_heuristic_fill`, `p25_afc_status_gate_enable`) on the decoder thread: the menu never writes `dsd_opts`
-      (#672 B10). Both are read where used, so the command is deferred (`k_deferred_commands`) and an Audio LPF or
-      de-emphasis edit never ends a DMR repeater loop. The numeric rows (P25 VC grace and Phase 1 error hold, the four
+      (`dmr_t3_heuristic_fill`) on the decoder thread: the menu never writes `dsd_opts`
+      (#672 B10). It is read where used, so the command is deferred (`k_deferred_commands`) and an Audio LPF or
+      de-emphasis edit never ends a DMR repeater loop (the demod thread follows those two itself, issue #1183). The numeric rows (P25 VC grace and Phase 1 error hold, the four
       auto-PPM settings, the rtl_tcp prebuffer, SO_RCVBUF and SO_RCVTIMEO, whose 0 clears the variable and which
       restart a running rtl_tcp stream once applied) go through `env_edit_double()`/`env_edit_int()`: one table there holds each variable's range
       as `config.cpp` reads it, so a value outside is refused before anything is written (a NaN, infinity or subnormal
@@ -14934,16 +14934,39 @@ Notes:
     coefficients recomputed every time the rate chain is finalized (`rtl_demod_refresh_audio_coefficients()`).
     `dsd_demod_deemph_compensation()` is the inverse of the de-emphasis magnitude at 1 kHz from the quantised
     coefficient and the rate it runs at (`rate_out`, after the post-demod decimator; 1.0 where `full_demod()` runs none:
-    off, AM, FSK, CQPSK, the raw pass-through). `demod_finish_output_block()` publishes it for every block before the
-    block reaches the ring (`g_pub_monitor_deemph_gain`, `rtl_stream_monitor_deemph_gain()`, issue #518 B8/B9). A kind,
-    family, retune or rate change that moves it clears the ring and moves the generation first, and the new gain comes
-    with the next block (an FM <-> AM switch publishes it at once, its state final). So a gain read before the
-    generation is never a new gain with the old generation, but can be the old gain with the new one until that block;
-    a block noted in that window is dropped as straddling the change. A stream open or stop (a new session,
-    `rtl_stream_advance_session_generation()`) puts it back to 1.0. The analog chain applies it at its gain stage; the
-    output scale ignores it. Tests: `DSP_DEMOD_MISC` (the gain against `deemph_filter()`'s own 1 kHz response at 8 to
-    78.125 kHz), `IO_RTL_MONITOR_DEEMPH` (`rtl_stream_test_monitor_tone()`, and the reset across two sessions via
-    `rtl_stream_test_session_boundary()`), `IO_RTL_ANALOG_FAMILY_SWITCH` (the scale unchanged under `nfm` and `off`).
+    off, AM, FSK, CQPSK, the raw pass-through; less the scale a change on the running stream left, below).
+    `demod_finish_output_block()` publishes it for every block before the block reaches the ring
+    (`g_pub_monitor_deemph_gain`, `rtl_stream_monitor_deemph_gain()`, issue #518 B8/B9). A kind, family, retune or rate
+    change that moves it clears the ring and moves the generation first, and the new gain comes with the next block (an
+    FM <-> AM switch publishes it at once, its state final). So a gain read before the generation is never a new gain
+    with the old generation, but can be the old gain with the new one until that block; a block noted in that window is
+    dropped as straddling the change. A changed `DSD_NEO_DEEMPH` or `DSD_NEO_AUDIO_LPF` reaches a running stream too
+    (issue #1183): the demod thread compares the runtime config with what it runs before each block
+    (`rtl_demod_follow_audio_config()`), so every way of changing the config works and no command carries it. The
+    decoder applies the published gain to whatever it reads, and audio made before the change is still in the resampler
+    and the ring. So a changed de-emphasis leaves the gain and the generation alone, and scales the audio instead, the
+    monitor's behind its filters and DC blocker, the voice lane's ahead of its de-emphasis (`demod_state::deemph_scale`,
+    which `dsd_demod_deemph_compensation()` divides by): no sample is dropped, and the AGC and the tone squelch run on.
+    The audio in the monitor's filter states is rescaled around the DC blocker's estimate, so neither it nor a carrier
+    off the channel's centre clicks, and that estimate settles as after an open. The scale stands across retunes and
+    input gaps, until the filters are loaded again (an open, an FM <-> AM or family switch) or a voice lane starts. The
+    stream publishes it beside the gain (`rtl_stream_monitor_deemph_scale()`), and the `-6` raw WAV divides by it, so it
+    records the filter's own level; the analog carrier's silence floor stands against it on radio input
+    (`dsd_analog_rx_core::level_scale`). Decided limits, all of the moment of a change: both read audio that was still
+    on its way at the new scale, and the tone detector sees the step in phase a filter makes, so on a tone between two
+    listed ones its verdict can waver for about 200 ms, and both filters changed within about 100 ms can read as a
+    reverse burst. The M17 encoder applies no such gain: its monitor is never scaled, and the published gain moves there
+    with no generation, as it does when a voice lane starts or stops. A digital scan row on the analog family's monitor
+    output (`symbol_profile_on_analog`) runs the filters last loaded, whatever the rows were set to since, and CQPSK
+    leaves them as they are. `demod_state::deemph_wanted` says whether the monitor's kind runs de-emphasis; `off` leaves
+    it, so a later value switches the filter on again. A stream open or stop (a new session,
+    `rtl_stream_advance_session_generation()`) puts the gain back to 1.0. The analog chain applies it at its gain stage;
+    the output scale ignores it. Tests: `DSP_DEMOD_MISC` (the gain against `deemph_filter()`'s own 1 kHz response at 8
+    to 78.125 kHz), `IO_RTL_MONITOR_DEEMPH` (`rtl_stream_test_monitor_tone()`, and the reset across two sessions via
+    `rtl_stream_test_session_boundary()`; changes on a running stream: resampled, inside a decoder block, twice inside
+    one, with audio waiting, across an input gap, at a digital scan row, on a carrier off the centre),
+    `IO_RTL_VOICE_LANE` (changes during a call), `IO_RTL_DEMOD_CONFIG` (the filters' state, a digital scan row, the
+    encoder's monitor), `IO_RTL_ANALOG_FAMILY_SWITCH` (the scale unchanged under `nfm` and `off`).
   - A retune on `AUDIO_MONITOR` (the M17 encoder's monitor stream included) returns the de-emphasis, DC, audio-LPF
     and squelch-envelope state and the channel, half-band and resampler histories to fresh-open values. A retune that
     leaves the stream on another demod rate resolves the analog channel again for that rate
@@ -17526,13 +17549,7 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
     next symbol replaces the levels anyway; the lock, `lastsynctype`, the frame span the CQPSK accept closes, the slot 2
     fields, `ftype`, the map and the frame NAC are what the hold keeps there); its hunt starts over behind a dropped
     word, as behind any frame (the carry is the C4FM hunt's sign history). The identity and voice gate rules hold for it
-    too. The status accumulator and the advisory AFC gate it publishes (`p25_ss_*`, `p25_afc_gate_valid`/`_allow`, which
-    auto-PPM reads on the radio thread under `p25_afc_status_gate_enable`) stand through a provisional NID on either
-    chain: `dsd_dispatch_handle_p25p1()` saves them (`p25_status_accum_save()`), starts the unit's accumulator without
-    withdrawing the gate (`p25_status_accum_reset_provisional()`), withdraws it once the NID passes
-    (`p25_status_accum_withdraw_gate()`, as an exact unit's start does) and puts everything back when the NID fails or
-    is cut (`p25_status_accum_restore()`), so auto-PPM never trains on a subscriber the gate excludes because a word
-    that was no frame was read. An input interruption that cuts the NID (a queued command's yield, a Signal search, a
+    too. An input interruption that cuts the NID (a queued command's yield, a Signal search, a
     stream gap, the input's end: a stop, every input that ends the run and a file, TCP or symbol input that falls back
     to Pulse count as cut once the NID is read, `dsd_state_note_input_end()`, since the stand-ins past the end can pass
     the strict BCH a few dibits short) drops the frame as a failed NID does, behind an exact word too, its verdict
@@ -17556,8 +17573,7 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
     YSF, M17 under `-fa`) is lost to a dropped P25 word between them, and that protocol's next frame arms it again.
     Reading the NID on the hunt's filter instead would read a real acquisition word's NID unfiltered. Tests:
     `P25_P1_TOLERANT_NID` (a rejected candidate of either kind on either chain leaves the decoder's lock, levels, frame
-    fields, identity, NAC, NID counters, status accumulator and AFC gate exactly as before, and the gate the NID reads
-    find is the one published before; a passing NID withdraws it).
+    fields, identity, NAC and NID counters exactly as before).
   - C4FM hunt-wide (`frame_sync_try_acquisition_p25p1()`, after the anchor's try): with no anchor waiting (a waiting one
     scores its own position and its first window spends it), anywhere on the C4FM chain's 4800/4 hunt, a window within
     `DSD_P25P1_ACQUISITION_MAX_SIGN_ERRORS` (1 of 24) sign of either polarity's word is an acquisition candidate

@@ -377,8 +377,6 @@ struct dsd_opts {
     int pulse_digi_in_channels;
     int pulse_digi_out_channels;
     int pulse_flush;
-    /** Enable status-symbol-based P25 AFC suppression (0=advisory only [default], 1=enforce). */
-    int p25_afc_status_gate_enable;
 
     int reset_state;
     int payload;

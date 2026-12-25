@@ -26,7 +26,6 @@
 #include <dsd-neo/protocol/p25/p25.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/protocol/p25/p25_lcw.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25p1_check_hdu.h>
 #include <dsd-neo/protocol/p25/p25p1_check_ldu.h>
@@ -189,8 +188,7 @@ read_zeros(dsd_opts* opts, dsd_state* state, unsigned int length, int* status_co
     for (unsigned int i = 0; i < length; i += 2) {
         if (*status_count == 35) {
             dsd_dibit_soft_t status_soft;
-            int status_dibit = getDibitSoft(opts, state, &status_soft);
-            p25_status_accum_add(state, status_dibit);
+            (void)getDibitSoft(opts, state, &status_soft);
             *status_count = 1;
         } else {
             (*status_count)++;
@@ -257,8 +255,7 @@ tdulc_finalize_tail_symbols(dsd_opts* opts, dsd_state* state, int* status_count)
     }
 
     dsd_dibit_soft_t status_soft;
-    int ss = getDibitSoft(opts, state, &status_soft);
-    p25_status_accum_add(state, ss);
+    (void)getDibitSoft(opts, state, &status_soft);
 }
 
 static void
@@ -289,7 +286,6 @@ tdulc_print_lcw_payload(const dsd_opts* opts, const uint8_t LCW_bytes[9]) {
 void
 processTDULC(dsd_opts* opts, dsd_state* state) {
     state->p25_p1_duid_tdulc++;
-    p25_status_accum_ensure_started(state);
 
     state->currentslot = 0;
     /* The terminator ends the call before its own link control is dispatched (a grant in it must survive). A GPS link
@@ -346,5 +342,4 @@ processTDULC(dsd_opts* opts, dsd_state* state) {
         DSD_FPRINTF(stderr, "%s\n", KNRM);
     }
     tdulc_print_lcw_payload(opts, LCW_bytes);
-    p25_status_accum_classify(state);
 }

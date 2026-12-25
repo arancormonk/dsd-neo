@@ -367,6 +367,17 @@ for SO_RCVBUF and SO_RCVTIMEO, 0 drops the session's value so the default applie
 buffer size nor "no timeout"). A running rtl_tcp stream restarts to take an accepted value; it does not restart when
 the value was refused, was the unchanged default, or could not be published (MSG_WAITALL's switch included).
 
+The **Deemphasis** and **Audio low-pass** rows under **Audio** act on radio input alone. A change reaches the channel
+being received at once: deemphasis on FM and on EDACS analog voice (AM runs none), the low-pass on FM and AM. The level
+set with the analog gain stays. A digital row of an analog scan, unless it runs CQPSK, runs the filters last loaded: at the radio's start, a
+switch between FM and AM, or the return from another digital row. A cutoff of 1 to 99 Hz is taken as 100, and 0 turns
+the low-pass off.
+
+**Realtime scheduling** takes effect when the radio next starts, since a thread asks for it as it begins. **Environment
+variable...** sets the variable at once, but what it changes takes effect when the variable is next read. For many that
+is the next radio start: the tuner autogain parameters among them, and the rtl_tcp settings, whose own rows restart the
+stream (a reconnect may take some of those up sooner).
+
 The control-channel hunt grace and the grant timeout have no row: the P25 state machine reads them only when it starts,
 which a running session does not do on request. Set them with `--p25-cc-grace` and `--p25-grant-voice-timeout` or their
 variables. `--p25-min-follow-dwell` and the two safety-net options have no effect and no row.

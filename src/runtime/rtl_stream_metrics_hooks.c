@@ -81,6 +81,17 @@ dsd_rtl_stream_metrics_hook_monitor_deemph_gain(void) {
     return 1.0;
 }
 
+double
+dsd_rtl_stream_metrics_hook_monitor_deemph_scale(void) {
+    if (g_rtl_stream_metrics_hooks.monitor_deemph_scale) {
+        const double scale = g_rtl_stream_metrics_hooks.monitor_deemph_scale();
+        if (scale > 0.0) {
+            return scale;
+        }
+    }
+    return 1.0;
+}
+
 int
 dsd_rtl_stream_metrics_hook_stream_active(void) {
     if (g_rtl_stream_metrics_hooks.stream_active) {

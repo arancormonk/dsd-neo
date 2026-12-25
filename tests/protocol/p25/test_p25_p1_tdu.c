@@ -3,7 +3,7 @@
 // invalid-value negative vectors, or wrapper symbols to exercise guarded behavior.
 // NOLINTBEGIN(misc-use-internal-linkage)
 /*
- * Focused checks for P25 Phase 1 TDU state cleanup and status-symbol handoff.
+ * Focused checks for P25 Phase 1 TDU state cleanup and the status symbol it reads past.
  */
 
 #include <assert.h>
@@ -14,7 +14,6 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/protocol/p25/p25.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/runtime/colors.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -33,10 +32,6 @@ static int g_read_zeros_initial_status_count;
 static int g_status_count_after_read = 35;
 static int g_get_dibit_soft_calls;
 static int g_status_symbol = 3;
-static int g_status_ensure_calls;
-static int g_status_add_calls;
-static int g_last_status_add_value;
-static int g_status_classify_calls;
 static int g_sm_tdu_calls;
 
 static int
@@ -74,25 +69,6 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
 }
 
 void
-p25_status_accum_ensure_started(dsd_state* state) {
-    (void)state;
-    ++g_status_ensure_calls;
-}
-
-void
-p25_status_accum_add(dsd_state* state, int dibit_value) {
-    (void)state;
-    ++g_status_add_calls;
-    g_last_status_add_value = dibit_value;
-}
-
-void
-p25_status_accum_classify(dsd_state* state) {
-    (void)state;
-    ++g_status_classify_calls;
-}
-
-void
 p25_sm_emit_tdu(dsd_opts* opts, dsd_state* state) {
     (void)opts;
     ++g_sm_tdu_calls;
@@ -116,10 +92,6 @@ reset_harness(void) {
     g_status_count_after_read = 35;
     g_get_dibit_soft_calls = 0;
     g_status_symbol = 3;
-    g_status_ensure_calls = 0;
-    g_status_add_calls = 0;
-    g_last_status_add_value = -1;
-    g_status_classify_calls = 0;
     g_sm_tdu_calls = 0;
 }
 
@@ -153,14 +125,10 @@ assert_common_tdu_state(const dsd_opts* opts, const dsd_state* state) {
     (void)opts;
     assert(state->p25_p1_duid_tdu == 1U);
     assert(state->currentslot == 0);
-    assert(g_status_ensure_calls == 1);
     assert(g_read_zeros_calls == 1);
     assert(g_read_zeros_length == 28U);
     assert(g_read_zeros_initial_status_count == 21);
     assert(g_get_dibit_soft_calls == 1);
-    assert(g_status_add_calls == 1);
-    assert(g_last_status_add_value == g_status_symbol);
-    assert(g_status_classify_calls == 1);
     assert(g_sm_tdu_calls == 1);
     assert(dsd_call_state_get(state, 0, &call) == 1);
     assert(call.phase == DSD_CALL_PHASE_ENDED);

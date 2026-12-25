@@ -15,7 +15,6 @@
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/fec/block_codes.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25p1_hdu.h>
 #include <dsd-neo/protocol/p25/p25p1_soft.h>
 #include <stdint.h>
@@ -30,7 +29,6 @@
 #include "dsd-neo/protocol/p25/p25p1_const.h"
 
 static int g_status_dibit;
-static int g_status_add_count;
 static int g_get_dibit_soft_count;
 static int g_dibit_sequence_len;
 static int g_dibit_sequence[80];
@@ -78,14 +76,6 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
         out_soft->llr[1] = (int16_t)(-(12 + call_index));
     }
     return dibit;
-}
-
-void
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-p25_status_accum_add(dsd_state* state, int dibit_value) {
-    (void)state;
-    g_status_add_count++;
-    g_status_dibit = dibit_value;
 }
 
 void
@@ -218,13 +208,12 @@ test_ldu_input_guards_and_status_symbol(void) {
 
     maybe_read_midframe_status_symbol(&opts, &state, &status_count);
     rc |= expect_int("status count increments before symbol", status_count, 35);
-    rc |= expect_int("no status add before symbol", g_status_add_count, 0);
+    rc |= expect_int("nothing read before the symbol", g_get_dibit_soft_count, 0);
 
     g_status_dibit = 3;
     maybe_read_midframe_status_symbol(&opts, &state, &status_count);
     rc |= expect_int("status count reset after symbol", status_count, 1);
-    rc |= expect_int("status add count", g_status_add_count, 1);
-    rc |= expect_int("status dibit forwarded", g_status_dibit, 3);
+    rc |= expect_int("status symbol read", g_get_dibit_soft_count, 1);
     return rc;
 }
 
@@ -407,7 +396,6 @@ test_ldu_process_imbe_status_cadence_and_soft_dispatch(void) {
     DSD_MEMSET(g_last_imbe_soft, 0, sizeof(g_last_imbe_soft));
 
     g_get_dibit_soft_count = 0;
-    g_status_add_count = 0;
     g_vocoder_calls = 0;
     g_dibit_sequence_len = 74;
     for (int idx = 0; idx < g_dibit_sequence_len; idx++) {
@@ -424,8 +412,6 @@ test_ldu_process_imbe_status_cadence_and_soft_dispatch(void) {
     int rc = 0;
     rc |= expect_int("process_IMBE reports the dispatch", dispatched, 1);
     rc |= expect_int("soft dibits consumed including status", g_get_dibit_soft_count, 74);
-    rc |= expect_int("midframe status symbols forwarded", g_status_add_count, 2);
-    rc |= expect_int("last status dibit forwarded", g_status_dibit, 3);
     rc |= expect_int("status cadence carries forward", status_count, 3);
     rc |= expect_int("clear payload keeps encryption flag clear", state.dmr_encL, 0);
     rc |= expect_int("IMBE dispatched once", g_vocoder_calls, 1);
@@ -482,7 +468,6 @@ test_ldu_process_imbe_cut_by_an_input_interruption_is_not_vocoded(void) {
         DSD_MEMSET(&opts, 0, sizeof(opts));
         DSD_MEMSET(&state, 0, sizeof(state));
         g_get_dibit_soft_count = 0;
-        g_status_add_count = 0;
         g_vocoder_calls = 0;
         g_skip_keystream_calls = 0;
         g_imbe_log_calls = 0;

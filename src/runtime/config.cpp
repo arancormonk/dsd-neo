@@ -113,8 +113,6 @@ config_snapshot_equals_block_a(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(p25_force_release_margin_s);
     CONFIG_EQ_FIELD(p25p1_err_hold_pct);
     CONFIG_EQ_FIELD(p25p1_err_hold_s);
-    CONFIG_EQ_FIELD(p25_afc_status_gate_is_set);
-    CONFIG_EQ_FIELD(p25_afc_status_gate_enable);
     CONFIG_EQ_FIELD(input_warn_db);
     CONFIG_EQ_FIELD(tg_preempt_min_dwell_ms);
     CONFIG_EQ_FIELD(tg_preempt_cooldown_ms);
@@ -186,8 +184,6 @@ config_snapshot_equals_block_b(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(p25_force_release_margin_is_set);
     CONFIG_EQ_FIELD(p25p1_err_hold_pct_is_set);
     CONFIG_EQ_FIELD(p25p1_err_hold_s_is_set);
-    CONFIG_EQ_FIELD(p25_afc_status_gate_is_set);
-    CONFIG_EQ_FIELD(p25_afc_status_gate_enable);
     CONFIG_EQ_FIELD(p25_soft_erasure_threshold_is_set);
     CONFIG_EQ_FIELD(p25_soft_erasure_threshold);
     CONFIG_EQ_FIELD(p25p1_soft_erasure_threshold_is_set);
@@ -904,11 +900,6 @@ config_init_p25_follower_and_soft(dsdneoRuntimeConfig& c) {
     const char* p25_ehs = p25_ehs_value.c_str();
     c.p25p1_err_hold_s_is_set = env_parse_double_range(p25_ehs, 0.0, 120.0, &c.p25p1_err_hold_s);
 
-    const dsd_env_value p25_afc_status_gate_value("DSD_NEO_P25_AFC_STATUS_GATE");
-    const char* p25_afc_status_gate = p25_afc_status_gate_value.c_str();
-    c.p25_afc_status_gate_is_set = env_is_set(p25_afc_status_gate);
-    c.p25_afc_status_gate_enable = c.p25_afc_status_gate_is_set ? (env_is_truthy(p25_afc_status_gate) ? 1 : 0) : 0;
-
     const dsd_env_value p25_soft_thr_value("DSD_NEO_P25_SOFT_ERASURE_THRESHOLD");
     const char* p25_soft_thr = p25_soft_thr_value.c_str();
     c.p25_soft_erasure_threshold_is_set = env_parse_int_range(p25_soft_thr, 0, 255, &c.p25_soft_erasure_threshold);
@@ -1308,7 +1299,8 @@ config_init_audio_lpf(dsdneoRuntimeConfig& c) {
         } else {
             int cutoff = 0;
             if (env_parse_int_strict(alpf, &cutoff) && cutoff > 0) {
-                c.audio_lpf_cutoff_hz = cutoff;
+                /* The lowest cutoff the filter runs, so the menu row shows what it does. */
+                c.audio_lpf_cutoff_hz = std::max(cutoff, 100);
             }
         }
     }
@@ -1562,9 +1554,6 @@ dsd_apply_runtime_config_to_opts(const dsdneoRuntimeConfig* cfg, dsd_opts* opts,
 
     if (cfg->dmr_t3_heur_is_set) {
         opts->dmr_t3_heuristic_fill = (uint8_t)(cfg->dmr_t3_heur_enable ? 1 : 0);
-    }
-    if (cfg->p25_afc_status_gate_is_set) {
-        opts->p25_afc_status_gate_enable = cfg->p25_afc_status_gate_enable ? 1 : 0;
     }
 }
 

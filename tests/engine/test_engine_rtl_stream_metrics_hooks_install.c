@@ -382,6 +382,11 @@ rtl_stream_monitor_deemph_gain(void) {
     return 1.25;
 }
 
+double
+rtl_stream_monitor_deemph_scale(void) {
+    return 4.5;
+}
+
 uint64_t
 rtl_stream_discontinuity_seq(void) {
     ++g_discontinuity_calls;
@@ -614,6 +619,7 @@ main(void) {
     assert(dsd_rtl_stream_metrics_hook_discontinuity_seq() == 0xABCDEF012ULL && g_discontinuity_calls == 1);
     /* So does the monitor audio's de-emphasis gain (issue #518). */
     assert(fabs(dsd_rtl_stream_metrics_hook_monitor_deemph_gain() - 1.25) < 1e-12 && g_deemph_gain_calls == 1);
+    assert(fabs(dsd_rtl_stream_metrics_hook_monitor_deemph_scale() - 4.5) < 1e-12);
     /* The centre the controller last applied reaches the decoder through the table too. */
     assert(dsd_rtl_stream_metrics_hook_applied_center_freq(&applied_hz) == 0 && applied_hz == 851037500U
            && g_applied_freq_calls == 1);

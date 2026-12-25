@@ -13,7 +13,6 @@
 #include <stdint.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
-#include "dsd-neo/core/state_fwd.h"
 
 namespace {
 struct StubState {
@@ -114,9 +113,8 @@ dsd_rtl_stream_open(dsd_opts* opts, const rtl_stream_start_gate* start_gate) {
 
 extern "C" int
 dsd_rtl_stream_read_ex(float* out, float* voice, uint8_t* flags, size_t count, dsd_opts* opts,
-                       const dsd_opts* live_opts, const dsd_state* state, int want_no_stream) {
+                       const dsd_opts* live_opts, int want_no_stream) {
     (void)out;
-    (void)state;
     g_stub.read_calls++;
     g_stub.last_voice_given = voice != nullptr;
     g_stub.last_flags_given = flags != nullptr;

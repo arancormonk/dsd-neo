@@ -285,7 +285,12 @@ demod_init_common_defaults(struct demod_state* s, int rtl_dsp_bw_hz, struct outp
     s->downsample_passes = 0;
     s->post_downsample = 1;
     s->custom_atan = 0;
+    s->deemph_wanted = 0;
     s->deemph = 0;
+    s->deemph_scale = 0.0;
+    /* A lane asked for from the first block on starts as any lane does, not on what the last stream's held. */
+    s->voice_lane_enabled = 0;
+    s->voice_lane_deemph_avg = 0.0f;
     s->rate_out2 = -1;
     s->mode_demod = &dsd_fm_demod;
     s->pre_j = s->pre_r = 0.0f;
@@ -401,11 +406,12 @@ static void
 demod_apply_mode_defaults(struct demod_state* s, DemodMode mode, const DemodInitParams* p, int rtl_dsp_bw_hz) {
     if (mode == DEMOD_ANALOG) {
         s->downsample_passes = 1;
-        s->deemph = 1;
+        s->deemph_wanted = 1;
     } else {
         s->downsample_passes = 0;
-        s->deemph = (p && p->deemph_default) ? 1 : 0;
+        s->deemph_wanted = (p && p->deemph_default) ? 1 : 0;
     }
+    s->deemph = s->deemph_wanted;
     s->custom_atan = 0;
     s->rate_out2 = rtl_dsp_bw_hz;
 }
@@ -548,7 +554,8 @@ static void
 demod_install_analog_detector(struct demod_state* demod, int kind) {
     const int am = (kind == DSD_ANALOG_DEMOD_AM) ? 1 : 0;
     demod->mode_demod = am ? &dsd_am_demod : &dsd_fm_demod;
-    demod->deemph = am ? 0 : 1;
+    demod->deemph_wanted = am ? 0 : 1;
+    demod->deemph = demod->deemph_wanted;
     if (am) {
         /* As an AM open has it: no de-emphasis coefficient either (FM's comes back from the config on the way back). */
         demod->deemph_tau_us = 0;
@@ -1233,31 +1240,108 @@ demod_deemph_tau_us_from_config(const dsdneoRuntimeConfig* cfg) {
     }
 }
 
+/* The audio low-pass cutoff the config asks for in Hz, 0 for none. */
+static int
+demod_audio_lpf_hz_from_config(const dsdneoRuntimeConfig* cfg) {
+    if (!cfg || !cfg->audio_lpf_is_set || cfg->audio_lpf_disable || cfg->audio_lpf_cutoff_hz <= 0) {
+        return 0;
+    }
+    return cfg->audio_lpf_cutoff_hz;
+}
+
+static void
+demod_set_deemph(struct demod_state* demod, int tau_us) {
+    /* The FSK voice lane runs the configured de-emphasis whatever the monitor's own (none on a digital open). */
+    demod->voice_lane_tau_us = tau_us;
+    demod->deemph_tau_us = demod->deemph_wanted ? tau_us : 0;
+    demod->deemph = demod->deemph_tau_us > 0 ? 1 : 0;
+}
+
+static void
+demod_set_audio_lpf(struct demod_state* demod, int cutoff_hz) {
+    demod->audio_lpf_cutoff_hz = cutoff_hz;
+    demod->audio_lpf_enable = cutoff_hz > 0 ? 1 : 0;
+}
+
 int
 rtl_demod_apply_audio_filters_from_config(struct demod_state* demod) {
     if (!demod) {
         return 0;
     }
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-    /* The FSK voice lane runs the configured de-emphasis whatever the monitor's own (none on a digital open). */
-    demod->voice_lane_tau_us = demod_deemph_tau_us_from_config(cfg);
-    demod->deemph_tau_us = 0;
-    if (demod->deemph) {
-        demod->deemph_tau_us = demod_deemph_tau_us_from_config(cfg);
-        if (demod->deemph_tau_us <= 0) {
-            demod->deemph = 0;
-        }
-    }
-    demod->audio_lpf_enable = 0;
+    demod->loaded_deemph_tau_us = demod_deemph_tau_us_from_config(cfg);
+    demod->loaded_audio_lpf_hz = demod_audio_lpf_hz_from_config(cfg);
+    demod_set_deemph(demod, demod->loaded_deemph_tau_us);
+    demod->deemph_scale = 0.0;
     demod->audio_lpf_alpha = 0.0f;
     demod->audio_lpf_state = 0.0f;
-    demod->audio_lpf_cutoff_hz = 0;
-    if (cfg && cfg->audio_lpf_is_set && !cfg->audio_lpf_disable && cfg->audio_lpf_cutoff_hz > 0) {
-        demod->audio_lpf_cutoff_hz = cfg->audio_lpf_cutoff_hz < 100 ? 100 : cfg->audio_lpf_cutoff_hz;
-        demod->audio_lpf_enable = 1;
-    }
+    demod_set_audio_lpf(demod, demod->loaded_audio_lpf_hz);
     rtl_demod_refresh_audio_coefficients(demod);
     return demod->audio_lpf_enable;
+}
+
+/* The monitor's filter states for a scale @p ratio times lower behind them: the audio they hold, over the level a carrier
+   off the channel's centre stands at (the DC blocker's estimate), plays on where it was. */
+static void
+demod_rescale_monitor_states(struct demod_state* demod, float ratio) {
+    demod->deemph_avg = demod->dc_avg + ((demod->deemph_avg - demod->dc_avg) * ratio);
+    demod->audio_lpf_state = demod->dc_avg + ((demod->audio_lpf_state - demod->dc_avg) * ratio);
+}
+
+/* Another de-emphasis on the monitor or the voice lane as it runs. The decoder makes up a de-emphasis with one gain it
+   reads beside the samples (dsd_demod_deemph_compensation()), and samples made before the change are still on their way
+   to it, in the resampler and the output ring: that gain stays, and the audio from here on is scaled to fit it. The M17
+   encoder reads its monitor without the gain, so nothing is scaled there. */
+static void
+demod_follow_deemph(struct demod_state* demod, int tau_us) {
+    if (tau_us == demod->voice_lane_tau_us) {
+        return;
+    }
+    const double published = dsd_demod_deemph_compensation(demod);
+    const double scale_before = demod->deemph_scale > 0.0 ? demod->deemph_scale : 1.0;
+    if (demod->voice_lane_tau_us <= 0) {
+        /* Switched on: from the level the audio stands at. The lane's is centred. */
+        demod->deemph_avg = demod->dc_avg;
+        demod->voice_lane_deemph_avg = 0.0f;
+    }
+    demod_set_deemph(demod, tau_us);
+    rtl_demod_refresh_audio_coefficients(demod);
+    dsd_demod_voice_lane_track_coefficient(demod);
+    demod->deemph_scale = 0.0;
+    if (!demod->m17_encoder_monitor) {
+        demod->deemph_scale = dsd_demod_deemph_compensation(demod) / published;
+        demod_rescale_monitor_states(demod, (float)(scale_before / demod->deemph_scale));
+    }
+}
+
+static void
+demod_follow_audio_lpf(struct demod_state* demod, int cutoff_hz) {
+    if (cutoff_hz == demod->audio_lpf_cutoff_hz) {
+        return;
+    }
+    if (!demod->audio_lpf_enable) {
+        demod->audio_lpf_state = demod->dc_avg;
+    }
+    demod_set_audio_lpf(demod, cutoff_hz);
+    rtl_demod_refresh_audio_coefficients(demod);
+}
+
+void
+rtl_demod_follow_audio_config(struct demod_state* demod) {
+    /* Off the monitor's path: no audio filter runs on CQPSK symbols, and none is there to take over from. */
+    if (!demod || demod->cqpsk_enable) {
+        return;
+    }
+    /* A typed digital scan row decodes symbols off the analog family's monitor output, through its filters: it runs
+       those the stream loaded, whatever the monitor's rows were set to since. */
+    if (demod->symbol_profile_on_analog) {
+        demod_follow_deemph(demod, demod->loaded_deemph_tau_us);
+        demod_follow_audio_lpf(demod, demod->loaded_audio_lpf_hz);
+        return;
+    }
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    demod_follow_deemph(demod, demod_deemph_tau_us_from_config(cfg));
+    demod_follow_audio_lpf(demod, demod_audio_lpf_hz_from_config(cfg));
 }
 
 void
@@ -1543,7 +1627,9 @@ rtl_demod_enter_digital_family(struct demod_state* demod, struct output_state* o
     demod->ted_enabled = 0;
     demod->mode_demod = &dsd_fm_demod;
     /* Digital opens never run de-emphasis, and never compute its coefficient. */
+    demod->deemph_wanted = 0;
     demod->deemph = 0;
+    demod->deemph_scale = 0.0;
     demod->deemph_tau_us = 0;
     demod->deemph_a = 0.0f;
     demod->channel_lpf_enable = demod->channel_lpf_default_enable;

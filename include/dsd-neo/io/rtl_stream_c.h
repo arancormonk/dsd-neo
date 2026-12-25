@@ -396,9 +396,18 @@ uint32_t rtl_stream_output_generation(void);
  * a new gain is never read with the old generation, but the old gain can be read with the new generation until that
  * block, so a reader that notes a block in that window drops it as straddling the change. The voice lane starting or
  * stopping changes it with the next block and moves no generation: a reader of the lane notes that block as a new
- * reception (EDACS starts each call's chain over anyway).
+ * reception (EDACS starts each call's chain over anyway). A `DSD_NEO_DEEMPH` changed on the running stream leaves both
+ * as they are: the demod scales its output to the gain already published (issue #1183). Only on the M17 encoder's
+ * monitor, which is read without the gain, does it change the gain.
  */
 double rtl_stream_monitor_deemph_gain(void);
+
+/**
+ * @brief Return what the monitor audio was multiplied by since its de-emphasis changed on the running stream (issue
+ * #1183), 1.0 for nothing: divided by it, the audio stands at the level its filter gives it, as an open leaves it.
+ * Stored with the gain, so audio still in the ring at a change reads with the new scale for that moment.
+ */
+double rtl_stream_monitor_deemph_scale(void);
 
 /**
  * @brief Return the stream session generation (issue #671).

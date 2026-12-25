@@ -19,7 +19,6 @@
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
 #include <dsd-neo/protocol/p25/p25_frequency.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -118,7 +117,6 @@ static int g_mac_count = 0;
 static int g_mac_group[3] = {0};
 static int g_mac_opcode[3] = {0};
 static int g_mac_source[3] = {0};
-static int g_status_count = 0;
 static long g_channel_freq = 0;
 /* The read a Signal search's yield (or a stalled live read) interrupts: getSymbol() records the interruption there and
    stands erasures in for every symbol after it; -1 for none. The stub goes on handing out the block's real dibits, the
@@ -207,7 +205,6 @@ reset_decode_counters(void) {
     g_mac_source[0] = 0;
     g_mac_source[1] = 0;
     g_mac_source[2] = 0;
-    g_status_count = 0;
 }
 
 static void
@@ -260,23 +257,6 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
         out_soft->llr[1] = (dibit & 1U) ? 220 : -220;
     }
     return dibit;
-}
-
-void
-p25_status_accum_ensure_started(dsd_state* state) {
-    (void)state;
-}
-
-void
-p25_status_accum_add(dsd_state* state, int dibit_value) {
-    (void)state;
-    (void)dibit_value;
-    g_status_count++;
-}
-
-void
-p25_status_accum_classify(dsd_state* state) {
-    (void)state;
 }
 
 void
@@ -685,7 +665,6 @@ test_failed_block_trailing_nulls(void) {
     rc |= expect_eq_int("failed one-block tsdu fails its crc", (int)state.p25_p1_fec_err, 1);
     rc |= expect_eq_int("failed one-block tsdu stops at the next sync", g_stream_pos, 101 + 22);
     rc |= expect_eq_int("failed one-block tsdu reads no further block", (int)state.p25_p1_fec_ok, 0);
-    rc |= expect_eq_int("failed one-block tsdu collects the span's status symbol", g_status_count, 3 + 1);
     rc |= expect_eq_int("failed one-block tsdu has no length", (int)state.p25_p1_unit_dibits, 0);
 
     /* A fifth of the nulls misread (4 of 21) past the first two still ends it, wherever they are; a fifth and one more
@@ -1165,7 +1144,6 @@ main(void) {
     rc |= expect_eq_int("first source", g_mac_source[0], 0x000101);
     rc |= expect_eq_int("second source", g_mac_source[1], 0x000202);
     rc |= expect_eq_int("stream consumed through last block", g_stream_pos, 202);
-    rc |= expect_eq_int("status symbols collected", g_status_count, 6);
     rc |= expect_eq_int("fec ok count", (int)state.p25_p1_fec_ok, 2);
     rc |= expect_eq_int("fec err count", (int)state.p25_p1_fec_err, 0);
     /* The radio stream's decode-health counters follow every SDR backend, not only RTL-SDR. */

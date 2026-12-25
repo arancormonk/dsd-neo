@@ -15688,7 +15688,6 @@ add_executable(
     dsd-neo_test_p25_p1_tolerant_nid
     protocol/p25/test_p25_p1_tolerant_nid.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/dispatch/dispatch_p25p1.c
-    ${PROJECT_SOURCE_DIR}/src/protocol/p25/phase1/p25_status_symbol.c
     ${PROJECT_SOURCE_DIR}/src/dsp/frame_sync_p25_sync_context.c
     ${PROJECT_SOURCE_DIR}/src/dsp/frame_sync_p25p1_anchor.c
     ${PROJECT_SOURCE_DIR}/src/core/util/access_code.c
@@ -15788,7 +15787,7 @@ target_link_libraries(
 )
 target_compile_definitions(dsd-neo_test_p25_p1_tsbk_sequence PRIVATE USE_RADIO)
 
-# P25 P1 TDU state cleanup and status-symbol handoff
+# P25 P1 TDU state cleanup and the status symbol it reads past
 add_executable(
     dsd-neo_test_p25_p1_tdu
     protocol/p25/test_p25_p1_tdu.c
@@ -25664,18 +25663,6 @@ add_test(
     NAME P25_MBT_0X33_FOREIGN_IDEN
     COMMAND dsd-neo_test_p25_mbt_0x33_foreign_iden
 )
-
-# P25 Status Symbol accumulator and advisory AFC gate logic
-add_executable(
-    dsd-neo_test_p25_status_symbol
-    protocol/p25/test_p25_status_symbol.c
-)
-target_include_directories(
-    dsd-neo_test_p25_status_symbol
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
-)
-target_link_libraries(dsd-neo_test_p25_status_symbol PRIVATE dsd-neo_proto_p25)
-add_test(NAME P25_STATUS_SYMBOL COMMAND dsd-neo_test_p25_status_symbol)
 
 set(_DSD_NEO_BIT_PACKING_TEST_TARGETS
     dsd-neo_test_core_apx_embedded_alias_utf16

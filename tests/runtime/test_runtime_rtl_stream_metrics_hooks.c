@@ -277,6 +277,13 @@ test_monitor_deemph_gain(void) {
     assert(fabs(dsd_rtl_stream_metrics_hook_monitor_deemph_gain() - 1.0) < 1e-12);
     g_deemph_gain_result = -1.1;
     assert(fabs(dsd_rtl_stream_metrics_hook_monitor_deemph_gain() - 1.0) < 1e-12);
+    /* And what a de-emphasis changed on the running stream left on the audio, by the same rules (issue #1183). */
+    assert(fabs(dsd_rtl_stream_metrics_hook_monitor_deemph_scale() - 1.0) < 1e-12);
+    hooks.monitor_deemph_scale = fake_deemph_gain;
+    dsd_rtl_stream_metrics_hooks_set(&hooks);
+    assert(fabs(dsd_rtl_stream_metrics_hook_monitor_deemph_scale() - 1.0) < 1e-12);
+    g_deemph_gain_result = 4.3561;
+    assert(fabs(dsd_rtl_stream_metrics_hook_monitor_deemph_scale() - 4.3561) < 1e-12);
     dsd_rtl_stream_metrics_hooks_set(NULL);
 }
 

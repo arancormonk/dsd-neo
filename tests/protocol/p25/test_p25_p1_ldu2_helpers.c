@@ -17,7 +17,6 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25p1_check_ldu.h>
 #include <dsd-neo/protocol/p25/p25p1_ldu.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -92,11 +91,8 @@ static int g_soft_dibit_value;
 static int g_get_dibit_soft_calls;
 static int g_read_dibit_soft_calls;
 static int g_read_dibit_soft_values[16];
-static int g_status_add_calls;
-static int g_status_classify_calls;
 static int g_audio_play_calls;
 static int g_active_calls;
-static int g_last_status_dibit;
 static int g_imbe_calls;
 /* What the process_IMBE() stub reports: 1 when the frame reached the vocoder, 0 when it synthesized none. */
 static int g_imbe_dispatched = 1;
@@ -180,26 +176,6 @@ read_dibit_soft(dsd_opts* opts, dsd_state* state, char* output, int* status_coun
         soft_dibit->llr[1] = (int16_t)(-60 - call);
     }
     return dibit;
-}
-
-void
-p25_status_accum_add(dsd_state* state, int dibit_value) {
-    (void)state;
-    g_status_add_calls++;
-    g_last_status_dibit = dibit_value;
-}
-
-void
-p25_status_accum_classify(dsd_state* state) {
-    g_status_classify_calls++;
-    if (state != NULL) {
-        state->p25_ss_classification = P25_SS_CLASS_SUBSCRIBER;
-    }
-}
-
-void
-p25_status_accum_ensure_started(dsd_state* state) {
-    (void)state;
 }
 
 void
@@ -407,11 +383,8 @@ reset_hook_counters(void) {
     g_get_dibit_soft_calls = 0;
     g_read_dibit_soft_calls = 0;
     DSD_MEMSET(g_read_dibit_soft_values, 0, sizeof g_read_dibit_soft_values);
-    g_status_add_calls = 0;
-    g_status_classify_calls = 0;
     g_audio_play_calls = 0;
     g_active_calls = 0;
-    g_last_status_dibit = -1;
     g_imbe_calls = 0;
     g_imbe_dispatched = 1;
     g_boundary_at_imbe = -1;
@@ -687,7 +660,7 @@ test_ldu2_activity_is_independent_of_media_gate(void) {
 }
 
 static int
-test_ldu2_consume_trailing_status_feeds_classifier(void) {
+test_ldu2_consumes_the_trailing_status_symbol(void) {
     static dsd_opts opts;
     static dsd_state state;
     int rc = 0;
@@ -700,10 +673,6 @@ test_ldu2_consume_trailing_status_feeds_classifier(void) {
     ldu2_consume_trailing_status(&opts, &state);
 
     rc |= expect_int("status getDibitSoft calls", g_get_dibit_soft_calls, 1);
-    rc |= expect_int("status add calls", g_status_add_calls, 1);
-    rc |= expect_int("status trailing dibit", g_last_status_dibit, 1);
-    rc |= expect_int("status classify calls", g_status_classify_calls, 1);
-    rc |= expect_int("status classification side effect", state.p25_ss_classification, P25_SS_CLASS_SUBSCRIBER);
     return rc;
 }
 
@@ -1321,7 +1290,7 @@ main(void) {
     rc |= test_ldu2_fec_outcomes();
     rc |= test_ldu2_hold_hysteresis_refreshes_only_recent_activity();
     rc |= test_ldu2_activity_is_independent_of_media_gate();
-    rc |= test_ldu2_consume_trailing_status_feeds_classifier();
+    rc |= test_ldu2_consumes_the_trailing_status_symbol();
     rc |= test_ldu2_capture_lsd_reads_soft_octets_and_updates_counters();
     rc |= test_ldu2_decode_key_reporting_and_lsd_alias_state();
     rc |= test_ldu2_alias_without_canonical_call();

@@ -21,7 +21,6 @@
 #include <dsd-neo/protocol/p25/p25_12.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
 #include <dsd-neo/protocol/p25/p25_pdu.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25p1_mbf34.h>
 #include <dsd-neo/protocol/p25/p25p1_pdu_trunking.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
@@ -51,13 +50,9 @@ static int g_interrupt_at = -1;
 static int g_retune_at = -1;
 /* Whether the packet's captured origin still matched the reception when its data was decoded (issue #800). */
 static int g_data_origin_matched = -1;
-static int g_status_add_calls;
-static int g_last_status_dibit;
 static int g_pdu_header_calls;
 static int g_pdu_data_calls;
 static int g_pdu_trunking_calls;
-static int g_status_ensure_started_calls;
-static int g_status_classify_calls;
 static int g_last_pdu_data_len;
 /* Issue #834: the -Y content count when the header was dispatched (-1: none dispatched). */
 static int g_content_seq_at_header = -1;
@@ -132,14 +127,6 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
 }
 
 void
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-p25_status_accum_add(dsd_state* state, int dibit_value) {
-    (void)state;
-    g_status_add_calls++;
-    g_last_status_dibit = dibit_value;
-}
-
-void
 p25_decode_pdu_header(dsd_opts* opts, dsd_state* state, const uint8_t* input) {
     (void)opts;
     DSD_MEMCPY(g_header_crc_invalid, state->event_crc_invalid, sizeof(g_header_crc_invalid));
@@ -166,18 +153,6 @@ p25_decode_pdu_trunking(dsd_opts* opts, dsd_state* state, const uint8_t* mpdu_by
     (void)mpdu_len;
     g_pdu_trunking_calls++;
     return 0;
-}
-
-void
-p25_status_accum_ensure_started(dsd_state* state) {
-    (void)state;
-    g_status_ensure_started_calls++;
-}
-
-void
-p25_status_accum_classify(dsd_state* state) {
-    (void)state;
-    g_status_classify_calls++;
 }
 
 #include "../../../src/protocol/p25/phase1/p25p1_mdpu.c"
@@ -254,8 +229,6 @@ reset_dispatch_counters(void) {
     g_pdu_header_calls = 0;
     g_pdu_data_calls = 0;
     g_pdu_trunking_calls = 0;
-    g_status_ensure_started_calls = 0;
-    g_status_classify_calls = 0;
     g_last_pdu_data_len = 0;
     DSD_MEMSET(g_header_crc_invalid, 0, sizeof(g_header_crc_invalid));
     DSD_MEMSET(g_data_crc_invalid, 0, sizeof(g_data_crc_invalid));
@@ -321,7 +294,6 @@ test_prepare_state_resets_mpdu_frame_context(void) {
     rc |= expect_int("left 4v samples reset", state.s_l4[0][0], 0);
     rc |= expect_int("right 4v samples reset", state.s_r4[0][0], 0);
     rc |= expect_int("current slot reset", state.currentslot, 0);
-    rc |= expect_int("status accumulator started", g_status_ensure_started_calls, 1);
     rc |= expect_active_voice_call("MPDU prepare preserves voice", &state, 77U, 88U);
     dsd_recent_activity_snapshot recent;
     rc |= expect_int("recent activity snapshot", dsd_recent_activity_copy_snapshot(&state, &recent), 1);
@@ -383,23 +355,19 @@ test_candidate_selection_uses_crc_fields(void) {
 }
 
 static int
-test_read_repetition_captures_soft_symbols_and_status_dibits(void) {
+test_read_repetition_captures_soft_symbols_past_status_dibits(void) {
     static dsd_opts opts;
     static dsd_state state;
     P25MpduContext ctx;
     int expected_dibit[P25_MPDU_TSBK_DIBITS] = {0};
     int expected_call[P25_MPDU_TSBK_DIBITS] = {0};
     int expected_count = 0;
-    int expected_status_count = 0;
-    int expected_last_status = 0;
     int expected_skip = 36 - 14;
 
     DSD_MEMSET(&opts, 0, sizeof(opts));
     DSD_MEMSET(&state, 0, sizeof(state));
     p25_mpdu_context_init(&ctx);
     g_get_dibit_soft_calls = 0;
-    g_status_add_calls = 0;
-    g_last_status_dibit = -1;
 
     for (int call = 0; call < 101 && expected_count < P25_MPDU_TSBK_DIBITS; call++) {
         int dibit = call & 0x3;
@@ -408,8 +376,6 @@ test_read_repetition_captures_soft_symbols_and_status_dibits(void) {
             expected_call[expected_count] = call;
             expected_count++;
         } else {
-            expected_status_count++;
-            expected_last_status = dibit;
             expected_skip = 0;
         }
         expected_skip++;
@@ -421,8 +387,6 @@ test_read_repetition_captures_soft_symbols_and_status_dibits(void) {
     int rc = 0;
     rc |= expect_int("captured dibits", expected_count, P25_MPDU_TSBK_DIBITS);
     rc |= expect_int("soft reader calls", g_get_dibit_soft_calls, 101);
-    rc |= expect_int("status dibits forwarded", g_status_add_calls, expected_status_count);
-    rc |= expect_int("last status dibit", g_last_status_dibit, expected_last_status);
     rc |= expect_int("skip state carried", skipdibit, expected_skip);
     for (int idx = 0; idx < P25_MPDU_TSBK_DIBITS; idx++) {
         rc |= expect_int("captured dibit", ctx.tsbk_dibit[idx], expected_dibit[idx]);
@@ -848,7 +812,6 @@ test_process_mpdu_zero_block_header_orchestration(void) {
     g_mbf34_candidate_count = 0;
     g_mbf34_fallback_calls = 0;
     g_get_dibit_soft_calls = 0;
-    g_status_add_calls = 0;
     (void)seed_active_voice_call(&state, 77U, 88U);
     reset_dispatch_counters();
 
@@ -867,7 +830,6 @@ test_process_mpdu_zero_block_header_orchestration(void) {
     /* Before the header is dispatched: a trunking message may retune. */
     rc |= expect_int("proven before the header is dispatched", g_content_seq_at_header, 1);
     rc |= expect_active_voice_call("process MPDU preserves voice", &state, 77U, 88U);
-    rc |= expect_int("process classifies status", g_status_classify_calls, 1);
     /* The PDU's length on air from its CRC-checked header: the header alone, one block, 180 dibits. */
     rc |= expect_int("process header-only pdu length", (int)state.p25_p1_unit_dibits, 180);
 
@@ -899,7 +861,6 @@ test_process_mpdu_length_from_its_header(void) {
     g_mbf34_candidate_count = 0;
     g_mbf34_fallback_calls = 0;
     g_get_dibit_soft_calls = 0;
-    g_status_add_calls = 0;
     reset_dispatch_counters();
     processMPDU(&opts, &state);
     rc |= expect_int("17-block pdu header passes", (int)state.p25_p1_fec_ok, 1);
@@ -932,7 +893,6 @@ test_process_mpdu_split_by_a_carrier_boundary_publishes_nothing(void) {
         g_mbf34_candidate_count = 0;
         g_mbf34_fallback_calls = 0;
         g_get_dibit_soft_calls = 0;
-        g_status_add_calls = 0;
         reset_dispatch_counters();
         g_boundary_at = split == 1 ? 150 : -1; /* inside the data block: the header was read whole before it */
         g_interrupt_at = split == 2 ? 150 : -1;
@@ -1114,7 +1074,7 @@ main(void) {
     rc |= test_prepare_state_resets_mpdu_frame_context();
     rc |= test_header_store_and_update_fields();
     rc |= test_candidate_selection_uses_crc_fields();
-    rc |= test_read_repetition_captures_soft_symbols_and_status_dibits();
+    rc |= test_read_repetition_captures_soft_symbols_past_status_dibits();
     rc |= test_decode_blocks_use_candidates_or_fallback_and_pack_crc_bits();
     rc |= test_finalize_header_selects_best_rep_and_majority();
     rc |= test_crc32mbf_fixed_reference();

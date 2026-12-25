@@ -35,7 +35,6 @@
 #include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/protocol/p25/p25_lfsr.h>
 #include <dsd-neo/protocol/p25/p25_lsd.h>
-#include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25p1_check_ldu.h>
 #include <dsd-neo/protocol/p25/p25p1_hdu.h>
@@ -257,9 +256,7 @@ ldu2_collect_voice_symbols(dsd_opts* opts, dsd_state* state, Ldu2Frame* frame) {
 static void
 ldu2_consume_trailing_status(dsd_opts* opts, dsd_state* state) {
     dsd_dibit_soft_t status_soft;
-    int ss = getDibitSoft(opts, state, &status_soft);
-    p25_status_accum_add(state, ss);
-    p25_status_accum_classify(state);
+    (void)getDibitSoft(opts, state, &status_soft);
 }
 
 static int
@@ -496,7 +493,6 @@ processLDU2(dsd_opts* opts, dsd_state* state) {
     state->p25_p1_duid_ldu2++;
 
     ldu2_refresh_hold_hysteresis(opts, state);
-    p25_status_accum_ensure_started(state);
     state->currentslot = 0;
 
     Ldu2Frame frame = {0};

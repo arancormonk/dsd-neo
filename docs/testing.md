@@ -3835,7 +3835,10 @@ M17 encoder's input stay as they were. `DECODE_IQ_ANALOG_NFM_TONE_FIXED50` and i
 the replay. `IO_RTL_MONITOR_DEEMPH` runs the reference through the real demodulator, output ring and analog chain at
 `-n 50` under none, 50, 75 and 750 us. It covers a 48 kHz and a 24 kHz live rate, the 78,125 Hz an Airspy forces and
 a replay that decimates by 2 after the demodulator, each across an FM -> AM -> FM switch. Every case reads
--15.0 dBFS RMS +/-0.2 (measured -15.05 to -15.09), and each de-emphasis lands within 0.05 dB of none.
+-15.0 dBFS RMS +/-0.2 (measured -15.05 to -15.09), and each de-emphasis lands within 0.05 dB of none. It also changes
+`DSD_NEO_DEEMPH` and `DSD_NEO_AUDIO_LPF` on the running stream, resampled as well, inside a decoder block, with audio waiting
+in the ring, across an input gap and at a digital scan row: through a de-emphasis change no block may play silent or
+above the reference, and an unmodulated carrier off the centre stays silent.
 `DSP_DEMOD_MISC` checks the gain against the filter's own response at 8 to 78.125 kHz.
 
 Heavy de-emphasis colours open-squelch hiss so much that its autocorrelation shows pitch-like peaks: after 750 us and

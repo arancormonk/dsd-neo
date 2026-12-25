@@ -72,7 +72,7 @@ extern "C" {
  *     Post-demod deemphasis time constant. Applies only when the active demod preset enables deemphasis.
  *     Values: "75" (75µs, default), "50" (50µs), "nfm" (~750µs), "off" (disable).
  * - DSD_NEO_AUDIO_LPF
- *     Optional one-pole low-pass filter after demod. Approximate cutoff in Hz.
+ *     Optional one-pole low-pass filter after demod. Approximate cutoff in Hz, 100 or more (a lower one reads as 100).
  *     Values: "off" or "0" to disable; integer (e.g., 3000, 5000) to enable. Default: off.
  *
  * Complex DC offset removal (baseband)
@@ -269,10 +269,6 @@ typedef struct dsdneoRuntimeConfig {
     int p25_force_release_margin_is_set;
     int p25p1_err_hold_pct_is_set;
     int p25p1_err_hold_s_is_set;
-
-    /* P25 status-symbol AFC gate. Off by default because status-derived direction is advisory. */
-    int p25_afc_status_gate_is_set;
-    int p25_afc_status_gate_enable;
 
     /* P25 soft-decision recovery knobs. */
     int p25_soft_erasure_threshold_is_set;

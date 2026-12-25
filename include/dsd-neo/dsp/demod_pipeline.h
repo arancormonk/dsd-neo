@@ -157,13 +157,17 @@ float dsd_demod_deemph_alpha(int rate_hz, int tau_us);
  * (`deemph_a` at `rate_out`, after the post-demod decimator), or on the FSK discriminator the voice lane's while it
  * runs (`voice_lane_deemph_a` at `complex_rate`). The monitor's reference tone, 1 kHz at 3 kHz deviation, then reads
  * the same whatever `DSD_NEO_DEEMPH` selects: about 1.105 (+0.865 dB) at the default 75 us and 48 kHz, 4.81
- * (+13.65 dB) at 750 us.
+ * (+13.65 dB) at 750 us. Less `deemph_scale`, which the audio already carries: a de-emphasis changed on a running
+ * stream, to none included, leaves this gain as it was (not for the M17 encoder's monitor, which nothing scales).
  *
  * @param d Demodulator state; NULL reads as none.
- * @return The gain, or 1.0 when the block runs no de-emphasis: off, AM, the FSK discriminator without its voice lane,
+ * @return The gain, or 1.0 when the block runs no de-emphasis and carries no scale: off since the open, AM, the FSK discriminator without its voice lane,
  *         CQPSK symbols and the raw pass-through.
  */
 double dsd_demod_deemph_compensation(const struct demod_state* d);
+
+/** Make the voice lane's de-emphasis coefficient again when its rate or time constant moved. */
+void dsd_demod_voice_lane_track_coefficient(struct demod_state* d);
 
 /**
  * Apply a simple DC blocking (leaky integrator high-pass) filter to audio.

@@ -28,7 +28,6 @@
 #include "dsd-neo/core/talkgroup_policy.h"
 #include "dsd-neo/protocol/p25/p25_crypto.h"
 #include "dsd-neo/protocol/p25/p25_lfsr.h"
-#include "dsd-neo/protocol/p25/p25_status_symbol.h"
 #include "dsd-neo/protocol/p25/p25_trunk_sm.h"
 #include "dsd-neo/protocol/p25/p25p1_check_hdu.h"
 #include "dsd-neo/runtime/decode_clock.h"
@@ -143,8 +142,6 @@ static int g_soft_input_count;
 static int g_soft_input_index;
 static int g_soft_dibits[400];
 static dsd_dibit_soft_t g_soft_values[400];
-static int g_status_accum_count;
-static int g_status_values[16];
 static int g_soft_calls;
 /* The read that adopts a retune its capture recorded, where the carrier boundary moves the carrier count
    (dsd_engine_carrier_boundary(), issue #575); -1 for none. */
@@ -159,8 +156,6 @@ reset_soft_inputs(void) {
     g_soft_input_index = 0;
     DSD_MEMSET(g_soft_dibits, 0, sizeof(g_soft_dibits));
     DSD_MEMSET(g_soft_values, 0, sizeof(g_soft_values));
-    g_status_accum_count = 0;
-    DSD_MEMSET(g_status_values, 0, sizeof(g_status_values));
 }
 
 static void
@@ -194,22 +189,6 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
         *out_soft = g_soft_values[g_soft_input_index];
     }
     return g_soft_dibits[g_soft_input_index++];
-}
-
-void
-p25_status_accum_add(dsd_state* state, int dibit_value) {
-    (void)state;
-    g_status_values[g_status_accum_count++] = dibit_value & 0x03;
-}
-
-void
-p25_status_accum_ensure_started(dsd_state* state) {
-    (void)state;
-}
-
-void
-p25_status_accum_classify(dsd_state* state) {
-    (void)state;
 }
 
 int
@@ -516,8 +495,6 @@ test_hdu_soft_dibit_reader_contracts(void) {
     rc |= expect_int("status-boundary-output-msb", out[0], 1);
     rc |= expect_int("status-boundary-output-lsb", out[1], 0);
     rc |= expect_int("status-boundary-counter-reset", status_count, 1);
-    rc |= expect_int("status-boundary-symbol-recorded", g_status_accum_count, 1);
-    rc |= expect_int("status-boundary-symbol-value", g_status_values[0], 3);
     rc |= expect_int("status-boundary-soft-index", g_soft_input_index, 2);
     rc |= expect_u8("status-boundary-reliability", soft_dibit.reliab, 44U);
     rc |= expect_int("status-boundary-llr0", soft_dibit.llr[0], -5);
@@ -536,7 +513,6 @@ test_hdu_soft_dibit_reader_contracts(void) {
     rc |= expect_int("update-output-1", out[1], 0);
     rc |= expect_int("update-output-2", out[2], 0);
     rc |= expect_int("update-output-3", out[3], 1);
-    rc |= expect_int("update-no-status-before-boundary", g_status_accum_count, 0);
     rc |= expect_int("update-status-counter", status_count, 35);
     rc |= expect_int("update-soft-count", soft_dibit_index, 2);
     rc |= expect_u8("update-soft0-reliability", soft_dibits[0].reliab, 30U);
@@ -548,10 +524,9 @@ test_hdu_soft_dibit_reader_contracts(void) {
     }
     append_soft_input(2, 90U, 21, -22);
 
+    g_soft_calls = 0;
     hdu_consume_trailing_dibits_and_status(&opts, &state);
-    rc |= expect_int("trailing-consume-count", g_soft_input_index, 6);
-    rc |= expect_int("trailing-status-count", g_status_accum_count, 1);
-    rc |= expect_int("trailing-status-value", g_status_values[0], 2);
+    rc |= expect_int("trailing-consume-count", g_soft_calls, 6);
 
     return rc;
 }

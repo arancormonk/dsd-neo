@@ -11361,7 +11361,7 @@ test_radio_control_unavailable_toasts(void) {
 #endif
 
 /* Issue #672 (B10): the terminal menu re-parses the DSD_NEO_* environment on its own thread and hands the result to the
-   decoder, which applies the two options fields the runtime config carries (dsd_apply_runtime_config_to_opts()) to the
+   decoder, which applies the options field the runtime config carries (dsd_apply_runtime_config_to_opts()) to the
    options it owns. The command is applied as it is drained, in either direction, and not before. */
 static int
 test_runtime_config_apply_sets_the_decoder_options(void) {
@@ -11372,28 +11372,23 @@ test_runtime_config_apply_sets_the_decoder_options(void) {
     init_test_context(opts, state);
     int rc = 0;
     opts->dmr_t3_heuristic_fill = 0;
-    opts->p25_afc_status_gate_enable = 0;
 
     (void)dsd_test_setenv("DSD_NEO_DMR_T3_HEUR", "1", 1);
-    (void)dsd_test_setenv("DSD_NEO_P25_AFC_STATUS_GATE", "1", 1);
     dsd_neo_config_init();
     rc |= expect_int("runtime config: queued", dsd_app_command_action(DSD_APP_CMD_RUNTIME_CONFIG_APPLY),
                      DSD_APP_COMMAND_SUBMIT_QUEUED);
     rc |= expect_int("runtime config: nothing before the drain", opts->dmr_t3_heuristic_fill, 0);
-    /* Both fields are read where they are used, so a terminal Audio LPF or de-emphasis edit, which re-parses, never
+    /* The field is read where it is used, so a terminal Audio LPF or de-emphasis edit, which re-parses, never
        ends a DMR repeater loop (dmrBS()) and its call: the command waits for the carrier to end, as the other deferred
        commands do. */
     rc |= expect_int("runtime config: no frame loop needed", dsd_app_commands_need_frame_loop(state), 0);
     rc |= expect_int("runtime config: drained", dsd_app_drain_cmds(opts, state), 1);
     rc |= expect_int("runtime config: DMR T3 fill on", opts->dmr_t3_heuristic_fill, 1);
-    rc |= expect_int("runtime config: P25 AFC gate on", opts->p25_afc_status_gate_enable, 1);
 
     (void)dsd_test_setenv("DSD_NEO_DMR_T3_HEUR", "0", 1);
-    (void)dsd_test_setenv("DSD_NEO_P25_AFC_STATUS_GATE", "0", 1);
     dsd_neo_config_init();
     rc |= drain_action(opts, state, DSD_APP_CMD_RUNTIME_CONFIG_APPLY, "runtime config: off");
     rc |= expect_int("runtime config: DMR T3 fill off", opts->dmr_t3_heuristic_fill, 0);
-    rc |= expect_int("runtime config: P25 AFC gate off", opts->p25_afc_status_gate_enable, 0);
 
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     /* It tunes nothing, so Signal search, which owns the receiver, lets it through. */
@@ -11407,7 +11402,6 @@ test_runtime_config_apply_sets_the_decoder_options(void) {
 #endif
 
     (void)dsd_test_unsetenv("DSD_NEO_DMR_T3_HEUR");
-    (void)dsd_test_unsetenv("DSD_NEO_P25_AFC_STATUS_GATE");
     dsd_neo_config_init();
     dsd_app_frontend_runtime_stop();
     freeState(state);

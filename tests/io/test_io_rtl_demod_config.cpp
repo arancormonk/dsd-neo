@@ -3207,6 +3207,139 @@ expect_analog_kind_switch(void) {
     return rc;
 }
 
+static void
+set_audio_env(const char* deemph, const char* lpf) {
+    (void)(deemph ? dsd_test_setenv("DSD_NEO_DEEMPH", deemph, 1) : dsd_test_unsetenv("DSD_NEO_DEEMPH"));
+    (void)(lpf ? dsd_test_setenv("DSD_NEO_AUDIO_LPF", lpf, 1) : dsd_test_unsetenv("DSD_NEO_AUDIO_LPF"));
+    dsd_neo_config_init();
+}
+
+/* The audio filters followed on a running stream (issue #1183): a filter that stays on keeps its state, one switched on
+ * starts from nothing, and each monitor keeps to the filters its open gives it. */
+static int
+expect_audio_filters_follow_the_config(void) {
+    int rc = 0;
+    set_channel_lpf_env(NULL);
+    set_audio_env(NULL, NULL);
+    demod_state* demod = alloc_zeroed_demod();
+    if (!demod) {
+        return 1;
+    }
+    static dsd_opts opts;
+    make_analog_opts(&opts);
+    char err[DSD_ANALOG_ERROR_TEXT_MAX] = {0};
+    rc |= expect_int_eq("follow: FM start", configure_and_finalize(demod, &opts, 48000, err, sizeof err), 0);
+    rtl_demod_apply_audio_filters_from_config(demod);
+
+    demod->audio_lpf_state = 0.25f;
+    set_audio_env(NULL, "3000");
+    rtl_demod_follow_audio_config(demod);
+    rc |= expect_int_eq("follow: low-pass on", demod->audio_lpf_enable, 1);
+    rc |= expect_int_eq("follow: from nothing", demod->audio_lpf_state > 0.0f ? 1 : 0, 0);
+    const float alpha_3k = demod->audio_lpf_alpha;
+    demod->audio_lpf_state = 0.25f;
+    set_audio_env(NULL, "1000");
+    rtl_demod_follow_audio_config(demod);
+    rc |=
+        expect_int_eq("follow: a lower cutoff", demod->audio_lpf_alpha > 0.0f && demod->audio_lpf_alpha < alpha_3k, 1);
+    rc |= expect_int_eq("follow: its state goes on", demod->audio_lpf_state > 0.2f ? 1 : 0, 1);
+    set_audio_env(NULL, "off");
+    rtl_demod_follow_audio_config(demod);
+    rc |= expect_int_eq("follow: low-pass off", demod->audio_lpf_enable, 0);
+
+    /* Off, changed while a CQPSK profile stands in for the monitor, and back. */
+    set_audio_env("off", NULL);
+    rtl_demod_follow_audio_config(demod);
+    rc |= expect_int_eq("follow: de-emphasis off", demod->deemph, 0);
+    const double gain_before = dsd_demod_deemph_compensation(demod);
+    const double scale_before = demod->deemph_scale;
+    demod->cqpsk_enable = 1;
+    demod->deemph_avg = 0.25f;
+    set_audio_env("nfm", "2000");
+    rtl_demod_follow_audio_config(demod);
+    rc |= expect_int_eq("follow: nothing moves under CQPSK", demod->deemph, 0);
+    rc |= expect_int_eq("follow: ... nor the low-pass", demod->audio_lpf_enable, 0);
+    rc |= expect_int_eq("follow: ... nor the scale", std::fabs(demod->deemph_scale - scale_before) < 1e-9 ? 1 : 0, 1);
+    demod->cqpsk_enable = 0;
+    rtl_demod_follow_audio_config(demod);
+    rc |= expect_int_eq("follow: the low-pass after it", demod->audio_lpf_cutoff_hz, 2000);
+    rc |= expect_int_eq("follow: the gain after it is the one before",
+                        std::fabs(dsd_demod_deemph_compensation(demod) - gain_before) < 1e-6 ? 1 : 0, 1);
+    set_audio_env("nfm", NULL);
+    rc |= expect_int_eq("follow: on again", demod->deemph, 1);
+    rc |= expect_int_eq("follow: 750 us", demod->deemph_tau_us, 750);
+    rc |= expect_int_eq("follow: de-emphasis from nothing", demod->deemph_avg > 0.0f ? 1 : 0, 0);
+    demod->deemph_avg = 0.25f;
+    set_audio_env("50", NULL);
+    rtl_demod_follow_audio_config(demod);
+    rc |= expect_int_eq("follow: de-emphasis state goes on", demod->deemph_avg > 0.2f ? 1 : 0, 1);
+    rc |= expect_int_eq("follow: the audio is scaled", demod->deemph_scale > 0.0 ? 1 : 0, 1);
+    /* The audio both filters hold is rescaled for the new scale behind them, around the level an off-centre carrier
+       stands at. */
+    set_audio_env("50", "2000");
+    rtl_demod_follow_audio_config(demod);
+    demod->dc_avg = 0.1f;
+    demod->deemph_avg = 0.3f;
+    demod->audio_lpf_state = -0.2f;
+    const double held_scale = demod->deemph_scale;
+    set_audio_env("nfm", "2000");
+    rtl_demod_follow_audio_config(demod);
+    const double held = held_scale / demod->deemph_scale;
+    rc |= expect_int_eq("follow: the scale moved", std::fabs(held - 1.0) > 0.1 ? 1 : 0, 1);
+    rc |= expect_int_eq("follow: the de-emphasis holds its audio",
+                        std::fabs((double)demod->deemph_avg - (0.1 + (0.2 * held))) < 1e-6 ? 1 : 0, 1);
+    rc |= expect_int_eq("follow: the low-pass holds its audio",
+                        std::fabs((double)demod->audio_lpf_state - (0.1 - (0.3 * held))) < 1e-6 ? 1 : 0, 1);
+    demod->dc_avg = 0.0f;
+    set_audio_env("50", NULL);
+    rtl_demod_follow_audio_config(demod);
+    /* A digital scan row on the monitor output (DMR on an -fA -Y session) runs the filters the open loaded. */
+    demod->symbol_profile_on_analog = 1;
+    rtl_demod_follow_audio_config(demod);
+    rc |= expect_int_eq("follow: a digital row runs the open's de-emphasis", demod->deemph_tau_us, 75);
+    demod->symbol_profile_on_analog = 0;
+    set_audio_env("off", "1000");
+    rtl_demod_follow_audio_config(demod);
+    rc |= expect_int_eq("follow: the monitor runs the setting", demod->deemph, 0);
+    rc |= expect_int_eq("follow: ... and the low-pass", demod->audio_lpf_cutoff_hz, 1000);
+    rc |= expect_int_eq("follow: to AM", rtl_demod_set_analog_kind(demod, DSD_ANALOG_DEMOD_AM), 1);
+    set_audio_env("75", NULL);
+    rtl_demod_follow_audio_config(demod);
+    rc |= expect_int_eq("follow: AM runs none", demod->deemph, 0);
+    rtl_demod_cleanup(demod);
+    dsd_neo_aligned_free(demod);
+
+    static const struct {
+        const char* name;
+        int encoder;
+        int want;
+    } kOpens[] = {{"follow: the M17 encoder's monitor", 1, 1}, {"follow: a digital open", 0, 0}};
+
+    for (const auto& open : kOpens) {
+        demod_state* d = alloc_zeroed_demod();
+        if (!d) {
+            return 1;
+        }
+        DSD_MEMSET(&opts, 0, sizeof(opts));
+        opts.m17encoder = open.encoder;
+        opts.frame_dmr = open.encoder ? 0 : 1;
+        set_audio_env("off", NULL);
+        rc |= expect_int_eq(open.name, configure_and_finalize(d, &opts, 48000, err, sizeof err), 0);
+        rtl_demod_apply_audio_filters_from_config(d);
+        rc |= expect_int_eq(open.name, d->deemph, 0);
+        set_audio_env("75", NULL);
+        rtl_demod_follow_audio_config(d);
+        rc |= expect_int_eq(open.name, d->deemph, open.want);
+        rc |= expect_int_eq(open.name, d->voice_lane_tau_us, 75);
+        /* The encoder reads its monitor with no gain made up: scaling it would change its level. */
+        rc |= expect_int_eq(open.name, open.encoder && d->deemph_scale > 0.0 ? 1 : 0, 0);
+        rtl_demod_cleanup(d);
+        dsd_neo_aligned_free(d);
+    }
+    set_audio_env(NULL, NULL);
+    return rc;
+}
+
 /*
  * Only the unset NFM default keeps the historical enable rule and the legacy WIDE fallback. The unset AM default is a
  * requested width like any explicit one: it forces the channel filter on at the AM default and is validated.
@@ -3639,6 +3772,7 @@ main(void) {
     rc |= expect_analog_am_open();
     rc |= expect_audio_monitor_reset_clears_am_carrier();
     rc |= expect_analog_kind_switch();
+    rc |= expect_audio_filters_follow_the_config();
     rc |= expect_unset_default_rule_keyed_on_nfm();
     rc |= expect_negative_width_refused();
     rc |= expect_post_decimation_checks_complex_rate();

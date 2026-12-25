@@ -341,8 +341,12 @@ core_track_carrier(dsd_analog_rx_core* core, const float* block, int count, int 
     }
     /* The carrier is kept at every rate, one the front end cannot use included: the scanners hold an analog row on it
        (issue #526), whether or not the detectors can hear anything below the voice band there. */
-    *out_carrier_now = squelch_open == DSD_ANALOG_RX_SQUELCH_CARRIER
-                       || (squelch_open && core_mean_square(block, count) > DSD_ANALOG_RX_FLOOR_MEAN_SQUARE);
+    /* The floor stands against the level the monitor's filter gives: a de-emphasis changed on the running stream leaves
+       the samples scaled (issue #1183), and silence scaled up is no carrier. */
+    const double scale = core->level_scale > 0.0 ? core->level_scale : 1.0;
+    *out_carrier_now =
+        squelch_open == DSD_ANALOG_RX_SQUELCH_CARRIER
+        || (squelch_open && core_mean_square(block, count) > DSD_ANALOG_RX_FLOOR_MEAN_SQUARE * scale * scale);
     core->carrier_now = *out_carrier_now;
     return core_update_carrier(core, *out_carrier_now, count);
 }
@@ -1406,6 +1410,9 @@ analog_rx_read(const dsd_opts* opts, dsd_state* state, const float* samples, con
     /* This read is of the channel the boundaries now name, whatever it finds there. */
     session->observed_boundaries = session->boundaries;
     session->observed = 1;
+    /* The radio's own audio alone: a radio left running behind another input scales nothing read here. */
+    session->core.level_scale =
+        opts->audio_in_type == AUDIO_IN_RTL ? dsd_rtl_stream_metrics_hook_monitor_deemph_scale() : 1.0;
     if (!session->detecting) {
         dsd_analog_rx_core_track_carrier(&session->core, samples, (int)count, rate_hz, squelch_open);
     } else if (!dsd_analog_rx_core_process(&session->core, samples, (int)count, rate_hz, squelch_open)) {

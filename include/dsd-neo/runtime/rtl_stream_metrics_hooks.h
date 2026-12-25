@@ -112,6 +112,9 @@ typedef struct {
     /* The gain that makes up for the monitor audio's de-emphasis at 1 kHz
        (dsd_rtl_stream_metrics_hook_monitor_deemph_gain()). */
     double (*monitor_deemph_gain)(void);
+    /* What the monitor audio carries on top since its de-emphasis changed
+       (dsd_rtl_stream_metrics_hook_monitor_deemph_scale()). */
+    double (*monitor_deemph_scale)(void);
     /* The RF centre frequency the controller last applied (rtl_stream_get_last_applied_freq()): where the samples come
        from, not where a retune still in flight or a timed-out one asked for. 0 on success. */
     int (*applied_center_freq)(uint32_t* out_freq_hz);
@@ -142,12 +145,21 @@ uint32_t dsd_rtl_stream_metrics_hook_stream_generation(void);
  * whatever the de-emphasis. The stream publishes it with the samples, and whatever changes it moves the stream
  * generation first: read it before dsd_rtl_stream_metrics_hook_stream_generation(), and a new gain is never read with
  * the old generation (the old gain can be read with the new one until the next block; rtl_stream_monitor_deemph_gain()
- * says when).
+ * says when). A `DSD_NEO_DEEMPH` changed on the running stream leaves it as it was, but for the M17 encoder's
+ * monitor, which is read without it (there it moves with the next block, and no generation with it): the values above are those of audio since the filters were last loaded.
  *
  * @return The gain; 1.0 with no hook installed (no RTL front end: PCM input, tests, radio-off builds) or when the hook
  *         reports a gain that is not positive.
  */
 double dsd_rtl_stream_metrics_hook_monitor_deemph_gain(void);
+/**
+ * @brief What the RTL monitor audio was multiplied by since its de-emphasis changed on the running stream
+ * (rtl_stream_monitor_deemph_scale(), issue #1183). The `-6` raw WAV, which records the level the filter gives, divides
+ * by it, and the analog carrier's silence floor stands against it.
+ *
+ * @return The scale; 1.0 with no hook installed or when the hook reports one that is not positive.
+ */
+double dsd_rtl_stream_metrics_hook_monitor_deemph_scale(void);
 int dsd_rtl_stream_metrics_hook_stream_active(void);
 /**
  * @brief The stream session generation (rtl_stream_session_generation()): it moves whenever a stream opens and
