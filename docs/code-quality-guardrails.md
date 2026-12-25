@@ -51,6 +51,8 @@ Run the smallest useful set before opening a PR, then broaden it when the change
 
 - Format: `tools/format.sh` (requires `clang-format`; see `.clang-format`).
 - Static analysis:
+  - `tools/analyze_units.sh --tool <clang-tidy|iwyu|gcc-fanalyzer> [files...]` runs one of the three per-file analyzers
+    on each file in the configuration that compiles it (see "Analysis configurations"). The hook and CI call it.
   - `tools/clang_tidy.sh` (promotes broad bugprone/performance/portability findings; targeted TUs supported).
   - `tools/cppcheck.sh` (use `--strict` for broader checks).
   - `tools/iwyu.sh` (include hygiene via include-what-you-use; excludes `src/third_party`).
@@ -72,7 +74,8 @@ Run the smallest useful set before opening a PR, then broaden it when the change
   - `tools/osv_scan.sh` (OSV dependency and vendored C/C++ vulnerability scanning).
   - `tools/cmake_format_check.sh` (CMake formatting with gersemi; use `--fix` to rewrite).
   - `tools/gitleaks.sh` (secret scanning with SARIF output for GitHub code scanning).
-  - `tools/lizard.sh` (function complexity and length; `--strict` fails at CCN 15 or 100 lines).
+  - `tools/lizard.sh` (function complexity and length of the C, C++ and Kotlin in `src`, `include`, `apps` and `android`;
+    `--strict` fails above CCN 15, 100 lines or 10 parameters).
 - Security guardrails:
   - `tools/check_arch_rules.sh` (module include boundaries and forbidden constructs from `cmake/arch_rules.cmake`; see
     `docs/code_map.md`).
@@ -142,7 +145,31 @@ to the verdict, and a change to any local check should use them rather than prin
 existed, so the pre-push lane and the CI leg both reported a clean run over an empty analysis.
 `tests/tools/test_gcc_fanalyzer.sh` seeds a double free and fails if the script stops reporting or counting it.
 
-Two scope decisions keep that check worth reading:
+### Analysis configurations
+
+clang-tidy, IWYU and GCC's analyzer read a compilation database, and no single build compiles every file. For a long
+time they read one made with Qt off and skipped what it did not hold with a pass, so nearly all of `src/ui/qt` and
+`android/` went unanalyzed while the hook and CI reported success. `tools/analysis/units.py` now assigns every tracked
+C and C++ file to a configuration:
+
+| Configuration | Build | Files |
+|---|---|---|
+| `host` | `build/analysis`, `dev-debug` with the Qt frontend | everything no rule names |
+| `headless` | `build/analysis-headless`, no audio backend and no expat | the null audio backend and the tests of builds without them |
+| `fuzz` | `build/fuzz-asan-debug` | `tests/fuzz` |
+| `ndk` | `build/android-app` | the Android app's own files, NEON, AAudio, and the shared sources with code for Android only |
+
+- `tools/analysis_db.sh <configuration>` makes or updates one database. It exits 77 when the machine lacks what it needs
+  (Qt 6; the NDK, vcpkg and Qt for Android). The hook then reports the analysis as not run and does the rest.
+- `units.py verify` fails when a configuration's build does not compile a file that belongs to it, so a new source that
+  no target builds is caught. `EXCEPTIONS` in the same file lists the files no configuration here can compile, each with
+  its reason. Adding one needs the same agreement as a suppression.
+- IWYU does not run in `ndk` (it has no mapping for the NDK's libc++), and GCC's analyzer takes C in `host` and
+  `headless` only.
+- linux-ci runs `host`, `headless` and `fuzz`; android-ci's APK job runs `ndk`. The hook runs what the changed files need.
+- `tests/tools/test_analysis_units.py` and `tests/tools/test_pre_push_paths.sh` cover the assignment and the hook.
+
+Two scope decisions keep the GCC analyzer worth reading:
 
 - **C only.** GCC's manual says the analyzer "is only suitable for use on C code in this release"; on C++ it walks
   exception-unwind edges out of `extern "C"` callees that cannot throw and reports leaks no execution reaches. C++ units

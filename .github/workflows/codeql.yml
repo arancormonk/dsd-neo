@@ -64,7 +64,36 @@ jobs:
             build-essential cmake ninja-build pkg-config git \
             libsndfile1-dev libpulse-dev libncurses-dev \
             libusb-1.0-0-dev libfftw3-dev libblas-dev liblapack-dev gfortran \
-            libcodec2-dev librtlsdr-dev libsoapysdr-dev libcurl4-openssl-dev libexpat1-dev
+            libcodec2-dev librtlsdr-dev libsoapysdr-dev libcurl4-openssl-dev libexpat1-dev \
+            libgl1-mesa-dev libegl1 libxkbcommon0 libxkbcommon-dev libfontconfig1 libdbus-1-3
+
+      # The Qt frontend is C++ too. The same kit, cache and install as android-ci's Qt UI job.
+      - name: Record the Qt location
+        if: matrix.language == 'c-cpp'
+        run: |
+          set -euo pipefail
+          source tools/ci-dependency-pins.env
+          {
+            echo "ANDROID_QT_VERSION=$ANDROID_QT_VERSION"
+            echo "QT_INSTALL_ROOT=$RUNNER_TEMP/qt"
+            echo "QT_HOST_ROOT=$RUNNER_TEMP/qt/$ANDROID_QT_VERSION/gcc_64"
+          } >> "$GITHUB_ENV"
+
+      - name: Restore Qt
+        id: qt-cache
+        if: matrix.language == 'c-cpp'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.QT_INSTALL_ROOT }}
+          key: qt-host-${{ env.ANDROID_QT_VERSION }}-linux-aqt3.3.0
+
+      - name: Install Qt (host kit)
+        if: matrix.language == 'c-cpp' && steps.qt-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euxo pipefail
+          python3 -m venv "$RUNNER_TEMP/aqt"
+          "$RUNNER_TEMP/aqt/bin/pip" install --require-hashes -r .github/requirements/aqtinstall.txt
+          "$RUNNER_TEMP/aqt/bin/aqt" install-qt linux desktop "$ANDROID_QT_VERSION" linux_gcc_64 -O "$QT_INSTALL_ROOT"
 
       - name: Build and install mbelib-neo
         if: matrix.language == 'c-cpp'
@@ -83,7 +112,7 @@ jobs:
         run: |
           {
             echo "PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig:${PKG_CONFIG_PATH:-}"
-            echo "CMAKE_PREFIX_PATH=$HOME/.local:${CMAKE_PREFIX_PATH:-}"
+            echo "CMAKE_PREFIX_PATH=$HOME/.local:$QT_HOST_ROOT:${CMAKE_PREFIX_PATH:-}"
             echo "LD_LIBRARY_PATH=$HOME/.local/lib:$HOME/.local/lib64:${LD_LIBRARY_PATH:-}"
           } >> "$GITHUB_ENV"
 
@@ -91,6 +120,7 @@ jobs:
         if: matrix.language == 'c-cpp'
         run: |
           cmake --preset dev-debug \
+            -DDSD_ENABLE_QT_UI=ON \
             -DDSD_ENABLE_RTLSDR=ON \
             -DDSD_REQUIRE_RTLSDR=ON \
             -DDSD_ENABLE_SOAPYSDR=ON \
