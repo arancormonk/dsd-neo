@@ -373,6 +373,15 @@ if(NOT WIN32)
                 ${PROJECT_SOURCE_DIR}/tests/tools/test_gcc_fanalyzer.sh
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
+        # The architecture rules, one line of source at a time, over the trees they
+        # cover (ARCH_RULES runs them over the repository itself).
+        add_test(
+            NAME TOOLS_ARCH_RULES
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_arch_rules.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
         # The install-rule check reaches every project-owned CMake file, nested ones too.
         add_test(
             NAME TOOLS_CHECK_INSTALL_RUNTIME_DESTINATIONS

@@ -8,11 +8,12 @@ usage() {
   cat << 'USAGE'
 Usage: tools/check_arch_rules.sh
 
-Runs the architecture guardrails in cmake/arch_rules.cmake over src/ and
-include/dsd-neo/: module include boundaries (backend vs app-control vs UI vs
-Qt), the frontend/app-control boundary, and forbidden constructs (exit(),
-weak symbols, /alternatename pragmas, direct rtl_stream_* use from the
-terminal UI). Fails with a non-zero exit when any violation is found.
+Runs the architecture guardrails in cmake/arch_rules.cmake over src/,
+include/dsd-neo/, android/ and apps/: module include boundaries (backend vs
+app-control vs UI vs Qt vs JNI), the frontend/app-control boundary, and
+forbidden constructs (exit(), weak symbols, /alternatename pragmas, direct
+rtl_stream_* use from a frontend). Fails with a non-zero exit when any
+violation is found.
 USAGE
 }
 

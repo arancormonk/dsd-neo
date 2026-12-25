@@ -77,8 +77,8 @@ Run the smallest useful set before opening a PR, then broaden it when the change
   - `tools/lizard.sh` (function complexity and length of the C, C++ and Kotlin in `src`, `include`, `apps` and `android`;
     `--strict` fails above CCN 15, 100 lines or 10 parameters).
 - Security guardrails:
-  - `tools/check_arch_rules.sh` (module include boundaries and forbidden constructs from `cmake/arch_rules.cmake`; see
-    `docs/code_map.md`).
+  - `tools/check_arch_rules.sh` (module include boundaries and forbidden constructs from `cmake/arch_rules.cmake`, over
+    `src/`, `include/dsd-neo/`, `android/` and `apps/`; see `docs/code_map.md`).
   - `tools/check_secret_redaction.sh` (blocks formatted key/keystream output outside the redaction formatter helpers).
   - `tools/check_workflow_git_pins.sh` (blocks floating public GitHub source checkouts in workflows and CI helper
     scripts).

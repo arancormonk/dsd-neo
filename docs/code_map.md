@@ -28414,7 +28414,14 @@ Qt Quick frontend (`src/ui/qt`):
   wide as its word (`max(96, implicitWidth)`), so large text never splits it, and the Replay file field takes the rest
   of the row. Tests: `tst_wizard_browse.qml` and `tst_wizard_replay_import.qml` in `UI_QT_QML_CALL_LISTS`.
 - Backend code must never include Qt headers; `cmake/arch_rules.cmake` enforces both directions
-  (`tools/check_arch_rules.sh`, run by the pre-push hook and the CI guardrails job).
+  (`tools/check_arch_rules.sh`, run by the pre-push hook and the CI guardrails job). The same rules cover the two
+  programs that host the engine, `apps/` and `android/` (vendored code aside). Of the backend they may include the
+  engine's host API (`engine/engine.h`) and the receiver's device calls (`io/rtl_device.h`, `io/rtl_device_select.h`),
+  and nothing else from `engine/`, `io/`, `dsp/`, `protocol/` or `fec/`; `rtl_stream_*` is refused in every frontend. In
+  `android/`, JNI and NDK headers stay in the three sources no host test compiles (`dsdneo_jni.cpp`,
+  `decoder_host_android.cpp`, `main.cpp`), Qt stays out of `run_status`, `session_objects`, `session_state_map`,
+  `start_argv`, `start_status` and `teardown_receiver`, and the terminal UI's headers are refused. Test:
+  `TOOLS_ARCH_RULES`.
 
 Build files: `src/ui/CMakeLists.txt`, `src/ui/terminal/CMakeLists.txt`, `src/ui/qt/CMakeLists.txt`
 

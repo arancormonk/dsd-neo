@@ -29,6 +29,18 @@ set(_ARCH_RULES_GLOBS
     "${_ARCH_RULES_ROOT_DIR}/src/*.hpp"
     "${_ARCH_RULES_ROOT_DIR}/include/dsd-neo/*.h"
     "${_ARCH_RULES_ROOT_DIR}/include/dsd-neo/*.hpp"
+    "${_ARCH_RULES_ROOT_DIR}/android/*.c"
+    "${_ARCH_RULES_ROOT_DIR}/android/*.cc"
+    "${_ARCH_RULES_ROOT_DIR}/android/*.cpp"
+    "${_ARCH_RULES_ROOT_DIR}/android/*.cxx"
+    "${_ARCH_RULES_ROOT_DIR}/android/*.h"
+    "${_ARCH_RULES_ROOT_DIR}/android/*.hpp"
+    "${_ARCH_RULES_ROOT_DIR}/apps/*.c"
+    "${_ARCH_RULES_ROOT_DIR}/apps/*.cc"
+    "${_ARCH_RULES_ROOT_DIR}/apps/*.cpp"
+    "${_ARCH_RULES_ROOT_DIR}/apps/*.cxx"
+    "${_ARCH_RULES_ROOT_DIR}/apps/*.h"
+    "${_ARCH_RULES_ROOT_DIR}/apps/*.hpp"
 )
 
 file(
@@ -38,7 +50,7 @@ file(
     ${_ARCH_RULES_GLOBS}
 )
 
-list(FILTER _ARCH_RULES_FILES EXCLUDE REGEX "^src/third_party/")
+list(FILTER _ARCH_RULES_FILES EXCLUDE REGEX "^(src|android)/third_party/")
 list(SORT _ARCH_RULES_FILES)
 
 set(_ARCH_RULES_VIOLATIONS 0)
@@ -69,11 +81,11 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
         math(EXPR _ARCH_RULES_VIOLATIONS "${_ARCH_RULES_VIOLATIONS} + 1")
     endforeach()
 
-    if(_ARCH_RULES_REL MATCHES "^src/")
+    if(_ARCH_RULES_REL MATCHES "^(src|android|apps)/")
         file(
             STRINGS "${_ARCH_RULES_ABS}"
             _ARCH_RULES_WEAK_LINES
-            REGEX "__attribute__\\s*\\(\\(weak\\)\\)"
+            REGEX "__attribute__[ \t]*\\(\\(weak\\)\\)"
         )
 
         foreach(_ARCH_RULES_WEAK_LINE IN LISTS _ARCH_RULES_WEAK_LINES)
@@ -134,9 +146,48 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
         set(_ARCH_RULES_BACKEND_FRONTEND_FORBIDDEN_AREA ON)
     endif()
 
+    # The programs that host the engine: the command-line program and the Android
+    # shell. They parse options and own dsd_opts/dsd_state, so they start the
+    # engine and pick a receiver, which src/ui/ may not.
+    set(_ARCH_RULES_HOST_AREA OFF)
+    if(_ARCH_RULES_REL MATCHES "^(android|apps)/")
+        set(_ARCH_RULES_HOST_AREA ON)
+    endif()
+
     set(_ARCH_RULES_UI_RTL_FORBIDDEN_AREA OFF)
     if(_ARCH_RULES_REL MATCHES "^src/ui/")
         set(_ARCH_RULES_UI_RTL_FORBIDDEN_AREA ON)
+    endif()
+
+    # No frontend, host programs included, calls the radio stream itself.
+    set(_ARCH_RULES_RTL_STREAM_FORBIDDEN_AREA OFF)
+    if(_ARCH_RULES_UI_RTL_FORBIDDEN_AREA OR _ARCH_RULES_HOST_AREA)
+        set(_ARCH_RULES_RTL_STREAM_FORBIDDEN_AREA ON)
+    endif()
+
+    # The Android sources no host test compiles, which alone may use JNI and the
+    # NDK; the rest of android/ is built and tested on the host.
+    set(_ARCH_RULES_JNI_AREA OFF)
+    if(
+        _ARCH_RULES_REL
+            MATCHES
+            "^android/(decoder_host_android|dsdneo_jni|main)\\.cpp$"
+    )
+        set(_ARCH_RULES_JNI_AREA ON)
+    endif()
+
+    # The Android sources documented free of Qt; tests without Qt compile them.
+    set(_ARCH_RULES_QT_AREA OFF)
+    if(
+        _ARCH_RULES_REL MATCHES "^src/ui/qt/"
+        OR (
+            _ARCH_RULES_REL MATCHES "^android/"
+            AND NOT _ARCH_RULES_REL
+                MATCHES
+                "^android/(run_status|session_objects|session_state_map|start_argv|start_status|teardown_receiver)\\.(h|cpp)$"
+        )
+    )
+        set(_ARCH_RULES_QT_AREA ON)
     endif()
 
     set(_ARCH_RULES_PUBLIC_FRONTEND_AREA OFF)
@@ -157,6 +208,27 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
 
         if(_ARCH_RULES_EXIT_LINE MATCHES "\"[^\"]*exit[ \t]*\\(")
             continue()
+        endif()
+
+        # A comment's later line: exit() returns nothing, so no code line can
+        # start by multiplying with it.
+        if(_ARCH_RULES_EXIT_LINE MATCHES "^[ \t]*\\*[ \t]")
+            continue()
+        endif()
+
+        # Leaving Qt's event loop does not end the process.
+        if(_ARCH_RULES_REL MATCHES "^android/")
+            string(
+                REGEX REPLACE "Q(Core|Gui)?Application::exit[ \t]*\\("
+                ""
+                _ARCH_RULES_EXIT_REST
+                "${_ARCH_RULES_EXIT_LINE}"
+            )
+            if(
+                NOT _ARCH_RULES_EXIT_REST MATCHES "(^|[^A-Za-z0-9_])exit[ \t]*\\("
+            )
+                continue()
+            endif()
         endif()
 
         string(STRIP "${_ARCH_RULES_EXIT_LINE}" _ARCH_RULES_EXIT_LINE_STRIPPED)
@@ -195,7 +267,7 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
         endforeach()
     endif()
 
-    if(_ARCH_RULES_UI_RTL_FORBIDDEN_AREA)
+    if(_ARCH_RULES_RTL_STREAM_FORBIDDEN_AREA)
         file(
             STRINGS "${_ARCH_RULES_ABS}"
             _ARCH_RULES_UI_RTL_CALL_LINES
@@ -217,7 +289,7 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
             )
             message(
                 SEND_ERROR
-                "ARCH_RULES: ${_ARCH_RULES_REL}: terminal UI must use app-control metrics, not rtl_stream_* directly '${_ARCH_RULES_UI_RTL_CALL_LINE_STRIPPED}'"
+                "ARCH_RULES: ${_ARCH_RULES_REL}: frontends must use app-control metrics, not rtl_stream_* directly '${_ARCH_RULES_UI_RTL_CALL_LINE_STRIPPED}'"
             )
             math(EXPR _ARCH_RULES_VIOLATIONS "${_ARCH_RULES_VIOLATIONS} + 1")
         endforeach()
@@ -398,9 +470,44 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
             continue()
         endif()
 
+        # The engine's host API and the receiver's device policy are what a program
+        # that runs the engine needs; signal processing, decoding and the radio
+        # stream reach it through app-control and the runtime.
         if(
-            _ARCH_RULES_REL MATCHES "^src/ui/qt/"
-            AND _ARCH_RULES_HEADER MATCHES "^(jni[.]h$|android/)"
+            _ARCH_RULES_HOST_AREA
+            AND _ARCH_RULES_HEADER MATCHES "^dsd-neo/(dsp|engine|fec|io|protocol)/"
+            AND NOT _ARCH_RULES_HEADER
+                MATCHES
+                "^dsd-neo/(engine/engine|io/rtl_device|io/rtl_device_select)\\.h$"
+        )
+            message(
+                SEND_ERROR
+                "ARCH_RULES: ${_ARCH_RULES_REL}: a host program must use app-control or the runtime, not backend header '${_ARCH_RULES_HEADER}'"
+            )
+            math(EXPR _ARCH_RULES_VIOLATIONS "${_ARCH_RULES_VIOLATIONS} + 1")
+            continue()
+        endif()
+
+        if(
+            _ARCH_RULES_REL MATCHES "^android/"
+            AND _ARCH_RULES_HEADER MATCHES "^dsd-neo/ui/"
+        )
+            message(
+                SEND_ERROR
+                "ARCH_RULES: ${_ARCH_RULES_REL}: the Android shell must not include terminal UI header '${_ARCH_RULES_HEADER}'"
+            )
+            math(EXPR _ARCH_RULES_VIOLATIONS "${_ARCH_RULES_VIOLATIONS} + 1")
+            continue()
+        endif()
+
+        if(
+            (
+                _ARCH_RULES_REL MATCHES "^src/ui/qt/"
+                OR (_ARCH_RULES_HOST_AREA AND NOT _ARCH_RULES_JNI_AREA)
+            )
+            AND _ARCH_RULES_HEADER
+                MATCHES
+                "^(jni[.]h$|android/|QJni[A-Za-z]*$|qcoreapplication_platform[.]h$)"
         )
             message(
                 SEND_ERROR
@@ -492,10 +599,10 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
             _ARCH_RULES_HEADER MATCHES "^Qt[A-Za-z0-9]*(/|$)"
             OR _ARCH_RULES_HEADER MATCHES "^Q[A-Z][A-Za-z0-9_]*$"
         )
-            if(NOT _ARCH_RULES_REL MATCHES "^src/ui/qt/")
+            if(NOT _ARCH_RULES_QT_AREA)
                 message(
                     SEND_ERROR
-                    "ARCH_RULES: ${_ARCH_RULES_REL}: forbidden Qt include '${_ARCH_RULES_HEADER}' (Qt is confined to src/ui/qt/)"
+                    "ARCH_RULES: ${_ARCH_RULES_REL}: forbidden Qt include '${_ARCH_RULES_HEADER}' (Qt is confined to src/ui/qt/ and the Android shell's Qt sources)"
                 )
                 math(
                     EXPR _ARCH_RULES_VIOLATIONS
