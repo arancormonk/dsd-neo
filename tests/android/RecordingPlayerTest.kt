@@ -3232,6 +3232,34 @@ private fun invalidItemsAreRefusedLeavingThePlayRunning() {
     }
 }
 
+/** The arrays a play crosses JNI in: three numbers per path in two of them, and no item from lengths that do not fit. */
+private fun aPlaysArraysMakeItsItems() {
+    val paths = arrayOf("/r/a.wav", "/r/b.wav")
+    val identities = longArrayOf(100, 1_700_000_000, 7, 200, 1_700_000_001, 999_999_999)
+    val places = intArrayOf(0, 1, 2, 0, 2, 2)
+    val texts = arrayOf("x", "y")
+    val items = checkNotNull(
+        RecordingPlayer.itemsOf(paths, identities, places, arrayOf("t0", "t1"), arrayOf("l0", "l1"), arrayOf("k0", "k1"))
+    )
+    val read = items.map { listOf(it.path, it.size, it.mtimeSec, it.mtimeNanos, it.call, it.partOrdinal, it.partCount, it.title, it.line, it.key) }
+    check(
+        read == listOf(
+            listOf("/r/a.wav", 100L, 1_700_000_000L, 7, 0, 1, 2, "t0", "l0", "k0"),
+            listOf("/r/b.wav", 200L, 1_700_000_001L, 999_999_999, 0, 2, 2, "t1", "l1", "k1"),
+        )
+    ) { "each item has its own numbers and texts: $read" }
+    check(RecordingPlayer.validRequest(MODE_PARTS, items, 1)) { "and they are a request" }
+
+    val one = arrayOf("x")
+    check(RecordingPlayer.itemsOf(paths, identities.copyOf(5), places, texts, texts, texts) == null) { "a short identity" }
+    check(RecordingPlayer.itemsOf(paths, identities, places.copyOf(7), texts, texts, texts) == null) { "a place too many" }
+    check(RecordingPlayer.itemsOf(paths, identities, places, one, texts, texts) == null) { "a title short" }
+    check(RecordingPlayer.itemsOf(paths, identities, places, texts, one, texts) == null) { "a line short" }
+    check(RecordingPlayer.itemsOf(paths, identities, places, texts, texts, one) == null) { "a key short" }
+    val none = checkNotNull(RecordingPlayer.itemsOf(emptyArray(), LongArray(0), IntArray(0), emptyArray(), emptyArray(), emptyArray()))
+    check(!RecordingPlayer.validRequest(MODE_PLAYLIST, none, 0)) { "no items: no request" }
+}
+
 /**
  * Queued plays carry each file's identity (#909): the store lists one for every recording, so a PARTS or PLAYLIST
  * item with a negative size is refused before the play is accepted, and only SINGLE opens a file unchecked, chosen by
@@ -3239,10 +3267,12 @@ private fun invalidItemsAreRefusedLeavingThePlayRunning() {
  */
 private fun queuedItemsCarryTheirIdentity() {
     for (mode in listOf(MODE_PARTS, MODE_PLAYLIST)) {
-        check(!RecordingPlayer.identified(mode, longArrayOf(100, -1))) { "mode $mode: an item with no identity is refused" }
-        check(RecordingPlayer.identified(mode, longArrayOf(100, 0))) { "mode $mode: sizes from 0 are taken" }
+        fun request(second: Long) = RecordingPlayer.validRequest(
+            mode, listOf(RecordingPlayer.Item("/r/a.wav", 100), RecordingPlayer.Item("/r/a2.wav", second, partOrdinal = 2, partCount = 2)), 0
+        )
+        check(!request(-1)) { "mode $mode: an item with no identity is refused" }
+        check(request(0)) { "mode $mode: sizes from 0 are taken" }
     }
-    check(RecordingPlayer.identified(RecordingPlayer.MODE_SINGLE, longArrayOf(-1))) { "a single play needs none" }
 
     // The machine refuses one too, as a second guard: nothing is opened unchecked.
     val bare = Rig()
@@ -4178,6 +4208,7 @@ fun main() {
     theTenMinuteDeadlineCountsFromThePause()
     theTerminalRecordStaysUntilTheNextPlay()
     invalidItemsAreRefusedLeavingThePlayRunning()
+    aPlaysArraysMakeItsItems()
     queuedItemsCarryTheirIdentity()
     onlyAGrantedFocusRequestIsKept()
     aPrepareThatNeverAnswersFailsItsPart()

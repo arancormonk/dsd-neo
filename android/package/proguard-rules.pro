@@ -62,7 +62,7 @@
 # playlists, the queue-wide and item commands, and the recordings found gone or changed.
 -keep,allowoptimization class io.github.arancormonk.dsdneo.RecordingPlayback {
     public static int play(android.content.Context, java.lang.String);
-    public static int play(android.content.Context, java.lang.String[], long[], long[], int[], int[], int[], int[], java.lang.String[], java.lang.String[], java.lang.String[], int, int);
+    public static int play(android.content.Context, java.lang.String[], long[], int[], java.lang.String[], java.lang.String[], java.lang.String[], int, int);
     public static void next();
     public static void previous();
     public static void pause();

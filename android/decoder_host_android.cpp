@@ -1039,32 +1039,41 @@ DecoderHostAndroid::platformPlayRecordings(const PlaybackRequest& request) {
     if (!context.isValid()) {
         return 0;
     }
+    /* Three numbers per path in each: the file's identity, and its place among the calls. */
+    const qsizetype count = request.paths.size();
+    QList<qint64> identity;
+    QList<int> place;
+    for (const qsizetype length : {request.sizes.size(), request.mtimeSecs.size(), request.mtimeNanos.size(),
+                                   request.calls.size(), request.partOrdinals.size(), request.partCounts.size()}) {
+        if (length != count) {
+            return 0;
+        }
+    }
+    for (qsizetype i = 0; i < count; i++) {
+        identity << request.sizes.at(i) << request.mtimeSecs.at(i) << request.mtimeNanos.at(i);
+        place << request.calls.at(i) << request.partOrdinals.at(i) << request.partCounts.at(i);
+    }
     /* The Qt main thread has no Java frame to reclaim local references: the arrays go when refs does. */
     QJniEnvironment env;
     LocalRefs refs(env);
     jobjectArray paths = refs.keep(to_java_string_array(env, request.paths));
-    jlongArray sizes = refs.keep(to_java_long_array(env, request.sizes));
-    jlongArray secs = refs.keep(to_java_long_array(env, request.mtimeSecs));
-    jintArray nanos = refs.keep(to_java_int_array(env, request.mtimeNanos));
-    jintArray calls = refs.keep(to_java_int_array(env, request.calls));
-    jintArray ordinals = refs.keep(to_java_int_array(env, request.partOrdinals));
-    jintArray counts = refs.keep(to_java_int_array(env, request.partCounts));
+    jlongArray identities = refs.keep(to_java_long_array(env, identity));
+    jintArray places = refs.keep(to_java_int_array(env, place));
     jobjectArray titles = refs.keep(to_java_string_array(env, request.titles));
     jobjectArray lines = refs.keep(to_java_string_array(env, request.lines));
     jobjectArray keys = refs.keep(to_java_string_array(env, request.keys));
     if (refs.failed()) {
         return 0;
     }
-    // Must match RecordingPlayback.kt: @JvmStatic fun play(context: Context, paths: Array<String>, sizes: LongArray,
-    // mtimeSecs: LongArray, mtimeNanos: IntArray, calls: IntArray, partOrdinals: IntArray, partCounts: IntArray,
-    // titles: Array<String>, lines: Array<String>, keys: Array<String>, start: Int, mode: Int): Int (#909). 0 only for a
-    // refusal before it was accepted; a call that fails answers 0 too (Qt clears a pending exception). The descriptor
-    // stays one literal, which tools/check_android_r8.py reads whole.
+    // Must match RecordingPlayback.kt: @JvmStatic fun play(context: Context, paths: Array<String>, identities: LongArray,
+    // places: IntArray, titles: Array<String>, lines: Array<String>, keys: Array<String>, start: Int, mode: Int): Int
+    // (#909). 0 only for a refusal before it was accepted; a call that fails answers 0 too (Qt clears a pending
+    // exception). The descriptor stays one literal, which tools/check_android_r8.py reads whole.
     // clang-format off
     return QJniObject::callStaticMethod<jint>(kPlaybackClass, "play",
-        "(Landroid/content/Context;[Ljava/lang/String;[J[J[I[I[I[I[Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;II)I",
-        context.object(), paths, sizes, secs, nanos, calls, ordinals, counts, titles, lines, keys,
-        static_cast<jint>(request.start), static_cast<jint>(request.mode));
+        "(Landroid/content/Context;[Ljava/lang/String;[J[I[Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;II)I",
+        context.object(), paths, identities, places, titles, lines, keys, static_cast<jint>(request.start),
+        static_cast<jint>(request.mode));
     // clang-format on
 }
 
