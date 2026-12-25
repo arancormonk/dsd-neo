@@ -79,7 +79,10 @@ Run the smallest useful set before opening a PR, then broaden it when the change
 - Security guardrails:
   - `tools/check_arch_rules.sh` (module include boundaries and forbidden constructs from `cmake/arch_rules.cmake`, over
     `src/`, `include/dsd-neo/`, `android/` and `apps/`; see `docs/code_map.md`).
-  - `tools/check_secret_redaction.sh` (blocks formatted key/keystream output outside the redaction formatter helpers).
+  - `tools/check_secret_redaction.sh` (blocks formatted key/keystream output outside the redaction formatter helpers in
+    `src/`, `include/`, `apps/` and `android/`, and, through `tools/check_log_secrets.py`, a frontend log call handed a
+    value named after a key, a password or a token: Qt's message functions, logcat, Kotlin's `Log` and
+    `HostDiagnostics`, the diagnostics log and `LOG_*`. Key IDs and algorithm IDs pass.)
   - `tools/check_workflow_git_pins.sh` (blocks floating public GitHub source checkouts in workflows and CI helper
     scripts).
   - `tools/check_workflow_download_pins.sh` (blocks mutable release helper downloads and digestless AppImage container

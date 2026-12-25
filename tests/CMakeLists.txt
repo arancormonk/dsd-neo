@@ -382,6 +382,15 @@ if(NOT WIN32)
                 ${PROJECT_SOURCE_DIR}/tests/tools/test_arch_rules.sh
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
+        # The redaction check over one log call at a time: printf-style, logcat, Kotlin,
+        # Qt and the diagnostics log.
+        add_test(
+            NAME TOOLS_CHECK_SECRET_REDACTION
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_check_secret_redaction.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
         # The install-rule check reaches every project-owned CMake file, nested ones too.
         add_test(
             NAME TOOLS_CHECK_INSTALL_RUNTIME_DESTINATIONS
