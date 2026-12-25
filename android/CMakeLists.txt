@@ -60,6 +60,7 @@ find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
 target_link_libraries(
     dsd-neo-app
     PRIVATE
+        dsd-neo_warnings
         dsd-neo_ui_qt
         dsd-neo_engine
         dsd-neo_feature_rtlsdr
