@@ -5449,6 +5449,16 @@ frame_sync_sps_profile_matching_timing(const dsd_opts* opts, const dsd_state* st
         return -1;
     }
 
+    /* On a radio the output rate can have changed under the timing (a P25 grant from a resampled C4FM control channel to a
+       CQPSK voice channel, or a tune still in flight): samples per symbol set at the other rate can equal another
+       protocol's at the rate in force. The profile in use is the timing's own when the timing was set for its
+       symbol rate (dsd_state::symbol_timing_symbol_rate_hz). */
+    if (opts->audio_in_type == AUDIO_IN_RTL && frame_sync_sps_profile_has_candidate(opts, state->sps_hunt_idx)
+        && frame_sync_sps_profile_for_index(state->sps_hunt_idx)->symbol_rate_hz
+               == state->symbol_timing_symbol_rate_hz) {
+        return state->sps_hunt_idx;
+    }
+
     const int demod_rate = frame_sync_current_demod_rate(opts, state);
     int matching_profile = -1;
     int matching_level_profile = -1;

@@ -7670,7 +7670,14 @@ suite runs under this compiler.
     `dsd_scan_settings` (`state_symbol_timing_symbol_rate_hz`, left out of `dsd_scan_settings_equal()` so the record
     alone never restages a tune), the trunk-scan target snapshot, the P25 grant snapshot, the P25 CQPSK retry and the
     config apply's `cfg_timing_before`. The frontends' snapshot copies it with the pair
-    (`ui_snapshot_copy_render_state()`), so a snapshot's configured settings name it too. Nothing reads the record yet. The changes of sample rate, mode
+    (`ui_snapshot_copy_render_state()`), so a snapshot's configured settings name it too. One reader acts on
+    it: on a radio input, `frame_sync_sps_profile_matching_timing()`, at each search's start, keeps the hunt's profile
+    when the record names its symbol rate. A radio's output rate can change under the pair (digital_resample
+    resamples a C4FM channel's output and not a CQPSK one's, so a P25 grant, a return or a scan park between them moves
+    it, at once or when a tune still in flight lands), and samples per symbol for one rate divided by the other can
+    name another protocol's profile: a Phase 2 grant's 8, set at 48 kHz, read as ProVoice at 72 kHz. Any other timing
+    is matched by its samples per symbol, and so is the locked hunt's step, which rotates between profiles of equal
+    timing. The changes of sample rate, mode
     or output under a running session, where it would be read, are known limits: `docs/cli.md` describes them beside
     `-s` and the `-m` selectors, and issue #1145 lists them with what an attempt to correct them ran into (a
     correction at one boundary changes what the next starts from; sessions under a manual modulation lock, QPSK and
@@ -15151,7 +15158,10 @@ Notes:
     profile with a family or without, is timed for the complex rate it lands on, as an open does, not with the TED the
     decoder queued for the output rate it read (issue #806, X11; `rtl_stream_landing_ted_sps()`): a retune can settle
     the device on another rate in between, digital_resample moves the FSK output off the complex rate, and `ted_sps` is
-    paired with `complex_rate` by the SNR bias and saved profiles. A live request or an external backend's retune whose
+    paired with `complex_rate` by the SNR bias and saved profiles. A P25 grant's profile is one of them: the grant's own
+    samples per symbol are for the output rate of the channel it leaves, and tell the engine only that the tune is a
+    P25 one (`dsd_engine_prepare_vc_rtl_chain()`); whether it drops the last voice channel's Phase 2 buffers follows its
+    slot (`dsd_state::p25_p2_active_slot`), never those samples. A live request or an external backend's retune whose
     new symbol rate moves the digital_resample decision on the FSK discriminator designs the output chain again
     (`rtl_stream_follow_fsk_resample_decision()`; a controller retune's finalize does it anyway), so the decoder lands
     the rate it predicted. The analog

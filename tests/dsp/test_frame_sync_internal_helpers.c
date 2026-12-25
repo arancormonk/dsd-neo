@@ -3562,6 +3562,118 @@ test_sps_hunt_keeps_a_fractional_profile_on_either_symbol(void) {
     assert(failures == 0);
 }
 
+/*
+ * On a radio the output rate can change under the decoder's timing: a resampled C4FM channel and a CQPSK one run at
+ * different output rates (digital_resample), so a tune between them, or one still in flight, leaves samples per symbol
+ * that stand for the other rate, which can equal another protocol's at the rate in force. The profile in
+ * use is kept when the timing was set for its symbol rate; any other timing is matched as before.
+ */
+static void
+test_rtl_timing_from_another_output_rate_keeps_its_profile(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts && state);
+    static int fake_rtl_context;
+
+    enum { AUTO_SET, P25_SET, P25_M2, P25_M3 };
+
+    static const struct {
+        const char* what;
+        int set;
+        unsigned int rate_hz;
+        int profile;
+        int sps;
+        int symbol_rate_hz;
+        int want;
+    } cases[] = {
+        {"a Phase 2 grant timed at 48 kHz, landed at 72 kHz", AUTO_SET, 72000U, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 8,
+         6000, DSD_FRAME_SYNC_SPS_PROFILE_6000_4},
+        {"a control channel timed at 24 kHz, landed at 48 kHz", AUTO_SET, 48000U, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 5,
+         4800, DSD_FRAME_SYNC_SPS_PROFILE_4800_4},
+        {"a control channel timed for 48 kHz, still at 24 kHz", AUTO_SET, 24000U, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 10,
+         4800, DSD_FRAME_SYNC_SPS_PROFILE_4800_4},
+        {"a CQPSK scan target timed at 19.2 kHz, landed at 24 kHz", P25_SET, 24000U, DSD_FRAME_SYNC_SPS_PROFILE_4800_4,
+         4, 4800, DSD_FRAME_SYNC_SPS_PROFILE_4800_4},
+        /* The rest as before: the timing names another rate than the profile in use. */
+        {"a preset's Phase 2 timing on the 4800 profile", P25_SET, 48000U, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 8, 6000,
+         DSD_FRAME_SYNC_SPS_PROFILE_6000_4},
+        {"-m2's timing on a control channel probed at 4800", P25_M2, 24000U, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 1, 6000,
+         DSD_FRAME_SYNC_SPS_PROFILE_4800_4},
+        {"-m3's 4800 timing on the Phase 2 profile", P25_M3, 48000U, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 10, 4800,
+         DSD_FRAME_SYNC_SPS_PROFILE_4800_4},
+        {"no recorded rate, 6000 symbols/s by its samples", P25_SET, 48000U, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 8, 0,
+         DSD_FRAME_SYNC_SPS_PROFILE_6000_4},
+        {"no recorded rate, 4800 symbols/s by its samples", P25_SET, 48000U, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 10, 0,
+         DSD_FRAME_SYNC_SPS_PROFILE_4800_4},
+    };
+
+    int failures = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        reset(opts, state);
+        if (cases[i].set == AUTO_SET) {
+            assert(dsd_apply_decode_mode_preset(DSDCFG_MODE_AUTO, DSD_DECODE_PRESET_PROFILE_CLI, opts, state) == 0);
+        } else {
+            opts->frame_p25p1 = 1;
+            opts->frame_p25p2 = 1;
+            opts->mod_cli_lock = cases[i].set != P25_SET;
+            opts->mod_p25p2_profile_lock = cases[i].set == P25_M2;
+            opts->mod_p25p2_c4fm = cases[i].set == P25_M3;
+            opts->mod_c4fm = cases[i].set == P25_M3;
+            opts->mod_qpsk = cases[i].set == P25_M2;
+        }
+        opts->audio_in_type = AUDIO_IN_RTL;
+        state->rtl_ctx = (struct RtlSdrContext*)&fake_rtl_context;
+        state->sps_hunt_idx = cases[i].profile;
+        dsd_state_set_symbol_timing(state, cases[i].sps, dsd_opts_symbol_center(cases[i].sps), cases[i].symbol_rate_hz);
+        g_fake_fractional_rate_hz = cases[i].rate_hz;
+        dsd_rtl_stream_metrics_hooks hooks = {
+            .output_rate_hz = fake_fractional_output_rate_hz,
+            .apply_demod_profile = fake_apply_demod_profile,
+        };
+        dsd_rtl_stream_metrics_hooks_set(&hooks);
+        reset_fake_profile_capture();
+
+        frame_sync_ensure_enabled_sps_profile(opts, state);
+        const int kept = cases[i].want == cases[i].profile;
+        const int timing_kept = cases[i].set == P25_SET
+                                || (state->samplesPerSymbol == cases[i].sps
+                                    && state->symbol_timing_symbol_rate_hz == cases[i].symbol_rate_hz);
+        if (state->sps_hunt_idx != cases[i].want || g_profile_set_calls != (kept ? 0 : 1) || !timing_kept) {
+            DSD_FPRINTF(stderr, "FAIL: %s: profile %d (want %d), RTL profile requests %d\n", cases[i].what,
+                        state->sps_hunt_idx, cases[i].want, g_profile_set_calls);
+            failures++;
+        }
+        dsd_rtl_stream_metrics_hooks_set(NULL);
+    }
+
+    /* -m4 -mc at 16 kHz: 4800 and 6000 symbols/s are both 3 samples. The locked hunt steps between them on the timing
+       the lock keeps, and the next search stays where it stepped. */
+    reset(opts, state);
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->frame_p25p1 = 1;
+    opts->frame_p25p2 = 1;
+    opts->mod_cli_lock = 1;
+    opts->mod_c4fm = 1;
+    state->rtl_ctx = (struct RtlSdrContext*)&fake_rtl_context;
+    state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_6000_4;
+    dsd_state_set_symbol_timing(state, 3, 1, 6000);
+    state->sps_hunt_counter = dsd_frame_sync_sps_hunt_dwell_passes(opts, state) * DSD_FRAME_SYNC_NO_SYNC_PASS_SYMBOLS;
+    g_fake_fractional_rate_hz = 16000U;
+    dsd_rtl_stream_metrics_hooks hooks = {
+        .output_rate_hz = fake_fractional_output_rate_hz,
+        .apply_demod_profile = fake_apply_demod_profile,
+    };
+    dsd_rtl_stream_metrics_hooks_set(&hooks);
+    frame_sync_no_sync_sps_hunt(opts, state);
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4);
+    frame_sync_ensure_enabled_sps_profile(opts, state);
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4);
+    dsd_rtl_stream_metrics_hooks_set(NULL);
+    free(state);
+    free(opts);
+    assert(failures == 0);
+}
+
 static void
 test_rtl_p25p2_timing_reconciliation_preserves_cqpsk(void) {
     static dsd_opts opts;
@@ -5844,6 +5956,7 @@ main(void) {
     test_p25p1_sync_reasserts_cqpsk_demod_profile();
     test_rtl_symbol_profile_selection();
     test_decode_mode_profiles_agree_with_the_sps_hunt_table();
+    test_rtl_timing_from_another_output_rate_keeps_its_profile();
     test_rtl_p25p2_timing_reconciliation_preserves_cqpsk();
     test_sps_hunt_keeps_a_fractional_profile_on_either_symbol();
     test_unlocked_rtl_p25p2_sync_switches_demod_family();

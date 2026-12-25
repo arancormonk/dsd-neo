@@ -1277,14 +1277,6 @@ dsd_engine_restore_p25p1_compare(dsd_state* state, const dsd_engine_p25p1_compar
     dsd_frame_sync_p25p1_mod_compare_publish(state);
 }
 
-static void
-dsd_engine_maybe_reset_p25p2_state(const dsd_opts* opts, const dsd_state* state, int ted_sps) {
-    int p25p2_sps = dsd_opts_compute_sps_rate(opts, 6000, dsd_engine_current_demod_rate(opts, state));
-    if (ted_sps == p25p2_sps) {
-        p25_p2_frame_reset();
-    }
-}
-
 #ifdef USE_RADIO
 static int
 dsd_engine_resolve_vc_cqpsk(const dsd_state* state, int rf_mod) {
@@ -1325,8 +1317,11 @@ dsd_engine_prepare_vc_rtl_chain(const dsd_opts* opts, dsd_state* state, long int
     int cqpsk_request = (has_trunk_scan_cqpsk_request || !cfg || !cfg->cqpsk_is_set) ? want_cqpsk : -1;
     const int sym_rate = (state->p25_p2_active_slot != -1) ? 6000 : 4800;
     const int profile = want_cqpsk ? RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK : RTL_STREAM_CHANNEL_PROFILE_P25_C4FM;
+    /* No override: the grant's TED is for the output rate of the channel being left, which digital_resample can run at
+       another rate than the voice channel's chain. The stream times the profile for the rate it lands at
+       (rtl_stream_landing_ted_sps()), as a control channel's. */
     dsd_engine_prepare_retune_profile_for_target(opts, state, (uint32_t)target_freq_hz, cqpsk_request, sym_rate, 4,
-                                                 profile, ted_sps, ted_sps > 0 ? 1 : 0);
+                                                 profile, ted_sps, 0);
 
     /* One-shot override is consumed by this tune attempt. */
     state->p25_vc_cqpsk_override = -1;
@@ -1578,8 +1573,10 @@ engine_trunk_tune_to_freq_request_once(dsd_opts* opts, dsd_state* state, long in
 
     // Reset modulation auto-detect state (ham tracking, vote counters) after a
     // confirmed tune so the decoder and tuner state do not diverge on failure.
-    if (dsd_engine_is_p25_profile_retune(opts, state, ted_sps)) {
-        dsd_engine_select_p25_sps_profile(state, state->p25_p2_active_slot != -1);
+    const int p25_retune = dsd_engine_is_p25_profile_retune(opts, state, ted_sps);
+    const int p25p2_retune = p25_retune && state->p25_p2_active_slot != -1;
+    if (p25_retune) {
+        dsd_engine_select_p25_sps_profile(state, p25p2_retune);
     }
     dsd_frame_sync_reset_mod_state();
 
@@ -1589,8 +1586,11 @@ engine_trunk_tune_to_freq_request_once(dsd_opts* opts, dsd_state* state, long in
     // decoder will process new channel data using stale buffers from the previous
     // channel, causing decode failures. The symptom is: first P25P2 tune works,
     // but subsequent voice channel grants fail to lock with tanking EVM/SNR.
-    // Only reset for P25P2 (ted_sps matching the TDMA symbol rate), not P25P1 or other modes.
-    dsd_engine_maybe_reset_p25p2_state(opts, state, ted_sps);
+    // Only for a P25P2 grant, told by its slot, not P25P1 or other modes: samples per symbol do not tell the
+    // two phases apart at every rate, nor across a landing on another output rate.
+    if (p25p2_retune) {
+        p25_p2_frame_reset();
+    }
 
     dsd_engine_update_vc_tune_state(opts, state, freq);
     dsd_engine_tune_leaves_carrier(opts, state, from_hz, freq, dsd_engine_tune_pending_request(result, request_id));

@@ -98,6 +98,10 @@ static int g_rtl_symbol_rate_hz = 4800;
 static int g_rtl_symbol_levels = 4;
 static int g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_P25_C4FM;
 static int g_rtl_ted_sps = 5;
+/* The output rate the stub stream reports, and the one a landed retune moves it to (0: it keeps the rate), as
+ * digital_resample does between a C4FM control channel and a CQPSK voice channel. */
+static uint32_t g_rtl_output_rate_hz = 48000U;
+static uint32_t g_rtl_landing_output_rate_hz = 0U;
 static int g_rtl_ted_sps_override = 0;
 static int g_drain_audio_calls = 0;
 static int g_rtl_tune_calls = 0;
@@ -724,7 +728,7 @@ dsd_analog_demod_label(int kind) {
 uint32_t
 rtl_stream_output_rate(const RtlSdrContext* ctx) {
     (void)ctx;
-    return 48000;
+    return g_rtl_output_rate_hz;
 }
 
 static void
@@ -748,6 +752,9 @@ apply_pending_retune_profile(uint32_t target_freq_hz) {
     if (g_rtl_pending_ted_sps > 0) {
         g_rtl_ted_sps = g_rtl_pending_ted_sps;
         g_rtl_ted_sps_override = g_rtl_pending_ted_override ? g_rtl_pending_ted_sps : 0;
+    }
+    if (g_rtl_landing_output_rate_hz != 0U) {
+        g_rtl_output_rate_hz = g_rtl_landing_output_rate_hz;
     }
     g_rtl_pending_active = 0;
     g_rtl_pending_target_freq_hz = 0;
@@ -3747,6 +3754,79 @@ test_rate_trial_keeps_the_operator_demodulator(dsd_opts* opts, dsd_state* state)
     DSD_MEMSET(state, 0, sizeof(*state));
 }
 
+#ifdef USE_RADIO
+/* One P25 grant on a stream that runs @p before_hz and lands on @p after_hz, as the P25 machine makes it: @p slot 0 or 1
+ * for a Phase 2 slot, -1 for Phase 1, with the samples per symbol of the rate it leaves. The stream times the voice
+ * channel for the rate it lands at, so the profile is queued without an override; the last voice channel's Phase 2
+ * buffers are dropped once for a Phase 2 grant and never for a Phase 1 one, whatever the two rates make of the hint. */
+static void
+check_p25_grant_landing(dsd_opts* opts, dsd_state* state, int slot, uint32_t before_hz, uint32_t after_hz,
+                        int tune_result, int retry) {
+    const int symbol_rate_hz = slot >= 0 ? 6000 : 4800;
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    DSD_MEMSET(state, 0, sizeof(*state));
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->trunk_enable = 1;
+    state->rtl_ctx = (RtlSdrContext*)state;
+    state->p25_p2_active_slot = slot;
+    state->rf_mod = slot >= 0 ? 1 : 0;
+    state->p25_vc_cqpsk_override = retry ? 1 : -1;
+    g_rtl_tune_result = tune_result;
+    g_rtl_output_rate_hz = before_hz;
+    g_rtl_landing_output_rate_hz = after_hz;
+    g_rtl_ted_sps_override = 0;
+    g_rtl_pending_active = 0;
+    g_p25p2_frame_reset_calls = 0;
+    const int hint = dsd_opts_compute_sps_rate(opts, symbol_rate_hz, (int)before_hz);
+    assert(dsd_trunk_tune_result_is_ok(dsd_engine_trunk_tune_to_freq_request(opts, state, 855000000, hint, 0U)));
+    assert(g_rtl_pending_symbol_rate_hz == symbol_rate_hz);
+    assert(g_rtl_pending_cqpsk == (slot >= 0 ? 1 : 0));
+    assert(g_rtl_pending_ted_sps > 0);
+    assert(g_rtl_pending_ted_override == 0);
+    assert(g_p25p2_frame_reset_calls == (slot >= 0 ? 1 : 0));
+    g_rtl_pending_active = 0;
+    g_rtl_output_rate_hz = 48000U;
+    g_rtl_landing_output_rate_hz = 0U;
+    g_rtl_tune_result = RTL_STREAM_TUNE_OK;
+}
+
+static void
+test_p25_grants_are_timed_where_they_land(dsd_opts* opts, dsd_state* state) {
+    static const uint32_t kRates[][2] = {
+        {48000U, 24000U}, /* a resampled C4FM control channel to a CQPSK voice channel at a 24 kHz bandwidth */
+        {24000U, 48000U}, /* and back to a C4FM one */
+        {48000U, 48000U},
+        {16000U, 16000U}, /* both phases round to 3 samples per symbol */
+    };
+    for (size_t i = 0; i < sizeof kRates / sizeof kRates[0]; i++) {
+        for (int slot = -1; slot <= 1; slot++) {
+            check_p25_grant_landing(opts, state, slot, kRates[i][0], kRates[i][1], RTL_STREAM_TUNE_OK, 0);
+            check_p25_grant_landing(opts, state, slot, kRates[i][0], kRates[i][1], RTL_STREAM_TUNE_TIMEOUT, 0);
+        }
+        check_p25_grant_landing(opts, state, 0, kRates[i][0], kRates[i][1], RTL_STREAM_TUNE_OK, 1);
+    }
+}
+#endif
+
+/* On a rigctl radio, whose audio the decoder reads: the grant's slot decides the Phase 2 reset there too. */
+static void
+test_p25_grant_reset_follows_the_slot_on_rigctl(dsd_opts* opts, dsd_state* state) {
+    for (int slot = -1; slot <= 1; slot++) {
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        opts->audio_in_type = AUDIO_IN_WAV;
+        opts->wav_sample_rate = 16000;
+        opts->use_rigctl = 1;
+        opts->trunk_enable = 1;
+        state->p25_p2_active_slot = slot;
+        g_setfreq_result = true;
+        g_p25p2_frame_reset_calls = 0;
+        const int hint = dsd_opts_compute_sps_rate(opts, slot >= 0 ? 6000 : 4800, 16000);
+        assert(dsd_engine_trunk_tune_to_freq_request(opts, state, 853600000, hint, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+        assert(g_p25p2_frame_reset_calls == (slot >= 0 ? 1 : 0));
+    }
+}
+
 int
 main(void) {
     /* This thread decodes, as the engine's tunes assume; the cases that stand for the P25 watchdog's say so. */
@@ -4167,7 +4247,7 @@ main(void) {
     assert(g_rtl_symbol_rate_hz == 6000);
     assert(g_rtl_channel_profile == RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK);
     assert(g_rtl_ted_sps == 8);
-    assert(g_rtl_ted_sps_override == 8);
+    assert(g_rtl_ted_sps_override == 0);
     assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_6000_4);
     assert(state->sps_hunt_counter == 0);
 #endif
@@ -4557,7 +4637,7 @@ main(void) {
     assert(g_rtl_pending_symbol_rate_hz == 6000);
     assert(g_rtl_pending_channel_profile == RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK);
     assert(g_rtl_pending_ted_sps == 8);
-    assert(g_rtl_pending_ted_override == 1);
+    assert(g_rtl_pending_ted_override == 0);
     assert(g_frame_sync_reset_calls == 1);
     assert(g_p25p2_frame_reset_calls == 1);
 
@@ -4921,7 +5001,9 @@ main(void) {
     test_off_thread_tune_reads_the_decision_once(opts, state);
     test_chain_comparison_watchdog_tunes_race_the_hunt(opts, state);
     test_trunk_retune_forgets_sync_join_histories(opts, state);
+    test_p25_grants_are_timed_where_they_land(opts, state);
 #endif
+    test_p25_grant_reset_follows_the_slot_on_rigctl(opts, state);
 
     dsd_decode_clock_use_system();
 #ifdef USE_RADIO
