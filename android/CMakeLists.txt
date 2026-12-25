@@ -182,11 +182,17 @@ add_dependencies(dsd-neo-app dsd-neo-app_stage_package)
 # those before the step above updates them: an edit under package/ then reached the APK only
 # on the second build. So the library is linked again when a file there changes, or when the
 # list of them does, which is what a deletion changes.
+string(
+    REGEX REPLACE "([][*?])"
+    "[\\1]"
+    dsd_neo_android_package_pattern
+    "${CMAKE_CURRENT_SOURCE_DIR}/package"
+)
 file(
     GLOB_RECURSE dsd_neo_android_package_files
     CONFIGURE_DEPENDS
     LIST_DIRECTORIES false
-    "${CMAKE_CURRENT_SOURCE_DIR}/package/*"
+    "${dsd_neo_android_package_pattern}/*"
 )
 list(JOIN dsd_neo_android_package_files "\n" dsd_neo_android_package_list)
 set(dsd_neo_android_package_stamp

@@ -28,6 +28,7 @@ printf '{}\n' > "$repo/CMakePresets.json"
 cat > "$WORK/bin/cmake" << 'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
+printf 'prefix %s\n' "${CMAKE_PREFIX_PATH:-}" >> "$CALLS"
 if [[ "$*" == *analysis-ndk* ]]; then
   printf 'ndk %s %s\n' "$ANDROID_NDK_ROOT" "$ANDROID_NDK_HOME" >> "$CALLS"
 fi
@@ -60,15 +61,24 @@ run() {
 configured() { grep -qE -- "$1" "$WORK/calls"; }
 
 # Every run starts from an empty cache: the presets, the defaults in the CMake files
-# and the environment may all have changed since the last one.
-for _ in 1 2; do
-  run fuzz
-  [[ $rc -eq 0 ]] || fail "a configure failed: $(cat "$WORK/out")"
-  configured '^--fresh --preset fuzz-asan-debug -B build/analysis-fuzz -G Ninja' || fail "wrong configure: $(cat "$WORK/calls")"
-done
-run headless
-configured '^--fresh .*-B build/analysis-headless' || fail "wrong configure: $(cat "$WORK/calls")"
-echo "PASS every run configures its tree from nothing"
+# and the environment may all have changed since the last one. What was fetched stays.
+tree="$repo/build/analysis-fuzz"
+mkdir -p "$tree/CMakeFiles" "$tree/_deps"
+touch "$tree/CMakeFiles/old" "$tree/_deps/kept"
+printf 'OLD\n' > "$tree/CMakeCache.txt"
+run fuzz
+[[ $rc -eq 0 ]] || fail "a configure failed: $(cat "$WORK/out")"
+configured '^--preset fuzz-asan-debug -B build/analysis-fuzz -G Ninja' || fail "wrong configure: $(cat "$WORK/calls")"
+[[ ! -s "$tree/CMakeCache.txt" && ! -e "$tree/CMakeFiles/old" ]] || fail "the old cache was kept"
+[[ -e "$tree/_deps/kept" ]] || fail "what was fetched is gone"
+echo "PASS every run configures its tree without the old cache"
+
+# mbe-neo is often in the user's prefix, which only a configure of their own was told.
+(unset CMAKE_PREFIX_PATH && HOME="$WORK/home" run headless && cp "$WORK/calls" "$WORK/calls.home")
+grep -qx "prefix $WORK/home/.local" "$WORK/calls.home" || fail "the user's prefix was not searched: $(cat "$WORK/calls.home")"
+CMAKE_PREFIX_PATH=/elsewhere run headless
+grep -qx "prefix /elsewhere" "$WORK/calls" || fail "a given prefix was replaced: $(cat "$WORK/calls")"
+echo "PASS the user's prefix is searched unless another is given"
 
 # The Android toolchain in one place: Qt reads ANDROID_NDK_ROOT, vcpkg ANDROID_NDK_HOME.
 mkdir -p "$repo/tools/lib" "$WORK/sdk/ndk/1.2/toolchains" "$WORK/vcpkg/scripts/buildsystems" \

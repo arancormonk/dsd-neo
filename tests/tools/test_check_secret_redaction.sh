@@ -127,6 +127,8 @@ check pass "$qt" <<< 'qInfo("value: %*d; key: %s", 4, 7, dsd_secret_format_hex(b
 check pass "$qt" <<< 'qInfo("100%% done, key: %s", dsd_secret_format_hex(buf, sizeof buf, show, previous, n));'
 check pass "$qt" <<< 'qInfo("key: %s keystream: %s", dsd_secret_format_hex(a, 9, show, x, n), dsd_secret_format_hex(b, 9, show, y, n));'
 check refuse "$qt" <<< 'qDebug() << "key: " << text << " status: " << status;'
+check refuse "$qt" <<< 'qInfo() << "keys:" << first << dsd_secret_format_hex(a, 9, show, x, n);'
+check pass "$qt" <<< 'qInfo() << "keys:" << dsd_secret_format_hex(a, 9, show, x << 2, n) << first;'
 check pass "$qt" <<< 'qDebug() << "key: " << dsd_secret_format_hex(a, 9, show, x, n) << " status: " << status;'
 check refuse "$qt" <<< 'qDebug() << "status: " << dsd_secret_format_hex(a, 9, show, x, n) << " key: " << text;'
 check refuse "$qt" <<< 'note(QStringLiteral("%1 key: %2").arg(dsd_secret_format_hex(a, 9, show, x, n)).arg(text)); hostDiagnostic(QStringLiteral("%1 key: %2").arg(dsd_secret_format_hex(a, 9, show, x, n)).arg(text));'

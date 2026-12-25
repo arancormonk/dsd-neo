@@ -241,6 +241,28 @@ DSD_ANALYSIS_BUILD_DIR=build/android-app run_full_hook "$(git rev-parse HEAD)" "
 called '^db --jobs [0-9]+ host$' || fail "cppcheck got no tree of its own: $(show)"
 called '^cppcheck build/analysis$' || fail "cppcheck read another tree: $(show)"
 echo "PASS cppcheck reads the host's analysis tree"
+NO_NINJA=1 UNAVAILABLE="host ndk" run_full_hook "$(git rev-parse HEAD)" "$android_base"
+called '^cppcheck' && fail "cppcheck ran without the analysis tree: $(show)"
+grep -q 'cppcheck over .*could not be made' "$WORK/out" || fail "a cppcheck that did not run is not reported: $(show)"
+echo "PASS without that tree cppcheck is reported as not run"
+
+# A machine without Python: what needs it is named as missing, and nothing fails for it.
+mkdir "$WORK/no-python"
+for dir in ${PATH//:/ }; do
+  for tool in "$dir"/*; do
+    name=${tool##*/}
+    if [[ -x "$tool" && "$name" != python* && ! -e "$WORK/no-python/$name" ]]; then
+      ln -s "$tool" "$WORK/no-python/$name"
+    fi
+  done
+done
+: > "$WORK/calls"
+printf 'refs/heads/topic %s refs/heads/topic %s\n' "$(git rev-parse HEAD)" "$android_base" |
+  PATH="$WORK/bin:$WORK/no-python" CALLS="$WORK/calls" TMPDIR="$hook_tmp" bash .githooks/pre-push origin > "$WORK/out" 2>&1 || true
+called '^cppcheck build/analysis$' || fail "cppcheck needs no Python: $(show)"
+grep -qE '==> (FAIL|fail).*(redaction|translation unit)' "$WORK/out" && fail "a check that needs Python was started: $(show)"
+grep -q 'python3 not found' "$WORK/out" || fail "the missing Python is not named: $(show)"
+echo "PASS a machine without Python skips what needs it"
 
 # Deleting what the OSV scan reads starts it, so it can say what is gone.
 git checkout -q -f --detach "$base"

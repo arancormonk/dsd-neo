@@ -96,13 +96,16 @@ quiet() {
   fi
 }
 
-# configure DIR ARGS...: --fresh drops the cache, so the settings, the defaults in the
-# CMake files and the environment are today's. What was fetched and generated stays, and
-# makes this take seconds.
+# configure DIR ARGS...: without the cache of an earlier run, so the settings, the
+# defaults in the CMake files and the environment are today's. What was fetched and
+# generated stays, and makes this take seconds. (It is what cmake --fresh does, which
+# needs CMake 3.24.) The generated Qt headers need none of the targets their own target
+# links, which would be built first otherwise.
 configure() {
   local dir="$1"
   shift
-  quiet cmake --fresh "$@" -B "$dir" -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+  rm -rf "$dir/CMakeCache.txt" "$dir/CMakeFiles"
+  quiet cmake "$@" -B "$dir" -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF
 }
 
 # moc_headers DIR [TARGET]: the generated headers of one target, or of every one.
@@ -120,6 +123,10 @@ moc_headers() {
   fi
   quiet cmake --build "$dir" --parallel "$JOBS" --target "${targets[@]}"
 }
+
+# The usual prefix of a mbe-neo built from source. A developer gives it to a configure
+# of their own, and this one starts from nothing. (The Android toolchain drops it.)
+export CMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH:-$HOME/.local}"
 
 case "$CONFIG" in
   host)

@@ -382,6 +382,7 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
                     "(^|.*/)(dsd_ncurses_|ncurses_|menu_)[^/]*\\.h$"
                 OR _ARCH_RULES_HEADER MATCHES "^Qt[A-Za-z0-9]*(/|$)"
                 OR _ARCH_RULES_HEADER MATCHES "^Q[A-Z][A-Za-z0-9_]*$"
+                OR _ARCH_RULES_HEADER MATCHES "^q[a-z0-9_]+[.]h$"
             )
                 message(
                     SEND_ERROR
@@ -598,6 +599,7 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
         if(
             _ARCH_RULES_HEADER MATCHES "^Qt[A-Za-z0-9]*(/|$)"
             OR _ARCH_RULES_HEADER MATCHES "^Q[A-Z][A-Za-z0-9_]*$"
+            OR _ARCH_RULES_HEADER MATCHES "^q[a-z0-9_]+[.]h$"
         )
             if(NOT _ARCH_RULES_QT_AREA)
                 message(

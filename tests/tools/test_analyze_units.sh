@@ -62,6 +62,13 @@ for list in "$WORK" "$WORK/absent"; do
   run --configs host --files-from "$list"
   [[ $rc -ne 0 ]] || fail "an unreadable list passed: $(cat "$WORK/out")"
 done
+printf 'int b;\n' > "$repo/src/b.c"
+run --configs host --files-from "$WORK/none"
+[[ $rc -eq 0 ]] || fail "a file this build leaves out failed: $(cat "$WORK/out")"
+grep -q 'NOTE: 1 file.*src/b.c' "$WORK/out" || fail "a file this build leaves out is not named: $(cat "$WORK/out")"
+CI=true run --configs host --files-from "$WORK/none"
+[[ $rc -ne 0 ]] || fail "CI took a file no target compiles: $(cat "$WORK/out")"
+rm "$repo/src/b.c"
 rm -r "$repo/build/analysis"
 run --configs host --files-from "$WORK/none"
 [[ $rc -ne 0 ]] || fail "no database, and the configuration was called verified"

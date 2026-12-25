@@ -65,11 +65,13 @@ done
 check pass apps/dsd-cli/frontend.c '#include <dsd-neo/ui/ui_async.h>'
 check refuse android/main.cpp '#include <dsd-neo/ui/ui_async.h>'
 check refuse apps/dsd-cli/frontend.c '#include <QString>'
+check refuse apps/dsd-cli/frontend.c '#include <qobject.h>'
 check refuse apps/dsd-cli/frontend.c '#include <jni.h>'
 
 # Qt in the shell, but not in the parts tests build without it.
 check pass android/decoder_host_android.h '#include <QString>'
 check refuse android/session_objects.cpp '#include <QString>'
+check refuse android/session_objects.cpp '#include <qcoreapplication.h>'
 check refuse android/start_status.h '#include <QtGlobal>'
 
 # JNI and the NDK stay in the sources no host test compiles.

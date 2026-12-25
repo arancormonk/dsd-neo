@@ -234,6 +234,20 @@ def qt_arguments(source, begin, stop):
         yield from arguments(source.masked, match.end(), min(closing(source.masked, match.end()), stop))
 
 
+def first_operand(masked, begin, stop):
+    """The (start, end) of the first value streamed or added after `begin`."""
+    depth, first = 0, None
+    for index in range(begin, stop):
+        char = masked[index]
+        if depth == 0 and (char == "+" or masked.startswith("<<", index)):
+            if first is not None:
+                return first, index
+        elif first is None and not char.isspace() and char != "<":
+            first = index
+        depth += (char in "([{") - (char in ")]}")
+    return (begin if first is None else first), stop
+
+
 def unprotected_labels(source, start, end):
     """The labels in the call's text ("key: %s") whose own value does not come from a formatter."""
 
@@ -262,7 +276,7 @@ def unprotected_labels(source, start, end):
                 elif text[last:label.end()] == "$":
                     safe = False  # a Kotlin template, and Kotlin has no formatter
                 else:
-                    safe = formatted((text_end, text_next))  # a stream, or "key: " + text
+                    safe = formatted(first_operand(source.masked, text_end, text_next))  # a stream, or "key: " + text
                 if not safe:
                     yield label.group(0).strip()
 

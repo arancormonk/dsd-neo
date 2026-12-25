@@ -489,13 +489,13 @@ lane_guardrails() {
   fi
 
   if command -v rg > /dev/null 2>&1; then
-    run_check "secret redaction guardrail" tools/check_secret_redaction.sh
     run_check "workflow Git pin guardrail" tools/check_workflow_git_pins.sh
-    # Its job-condition reader is Python.
+    # Part of each of these is Python.
     if command -v python3 > /dev/null 2>&1; then
+      run_check "secret redaction guardrail" tools/check_secret_redaction.sh
       run_check "workflow download pin guardrail" tools/check_workflow_download_pins.sh
     else
-      mark_missing_tool "python3" "workflow download pin guardrail"
+      mark_missing_tool "python3" "secret redaction and workflow download pin guardrails"
     fi
     run_check "vcpkg overlay pin guardrail" tools/check_vcpkg_overlay_pins.sh
   else
@@ -576,7 +576,9 @@ lane_scan() {
     # 77: no Java, or no Kotlin compiler (kotlinc, or the one Gradle caches).
     local jvm_rc=0
     python3 tests/android/run_jvm_tests.py --check-tools > /dev/null 2>&1 || jvm_rc=$?
-    if [[ $jvm_rc -eq 77 ]]; then
+    if ! command -v python3 > /dev/null 2>&1; then
+      mark_missing_tool "python3" "Android Kotlin tests"
+    elif [[ $jvm_rc -eq 77 ]]; then
       mark_missing_tool "java/kotlinc" "Android Kotlin tests"
     else
       run_check "Android Kotlin tests" tools/android_jvm_tests.sh --jobs "$jobs_jvm"
@@ -692,8 +694,14 @@ for config in $wanted_configs; do
   esac
 done
 # cppcheck, Semgrep and lizard look up the fetched dependencies in the same tree.
+host_ready=0
 if [[ ${#analysis_configs[@]} -gt 0 && "${analysis_configs[0]}" == host ]]; then
+  host_ready=1
   export DSD_ANALYSIS_BUILD_DIR="$analysis_build_dir"
+fi
+# Which file goes where is worked out in Python; without it the tree serves cppcheck only.
+if ! command -v python3 > /dev/null 2>&1; then
+  analysis_configs=()
 fi
 
 if [[ ${#analysis_configs[@]} -gt 0 ]]; then
@@ -712,12 +720,12 @@ if [[ ${#analysis_configs[@]} -gt 0 ]]; then
     runner_spawn iwyu lane_iwyu
   fi
 fi
-# A full-tree cppcheck reads the PFFFT the configure above refetched.
+# Not in another tree: the developer's own may hold other versions of the dependencies.
 if [[ $cppcheck_count -gt 0 ]]; then
-  if [[ $analysis_full_scan -eq 0 || " ${analysis_configs[*]} " == *" host "* ]]; then
+  if [[ $host_ready -eq 1 ]]; then
     runner_spawn cppcheck lane_cppcheck
   else
-    runner_note_skipped "cppcheck over the whole tree: the configure that refetches the changed dependency failed"
+    runner_note_skipped "cppcheck over ${cppcheck_scope}: the build tree with the fetched dependencies could not be made"
   fi
 fi
 runner_wait_all
