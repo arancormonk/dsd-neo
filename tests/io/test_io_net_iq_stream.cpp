@@ -819,7 +819,7 @@ test_cqpsk_off_onto_fsk9600_prepares_the_model(void) {
                     levels, opened.reader_in_hz, opened.reader_model);
         assert(0);
     }
-    assert(rtl_stream_request_decode_demod_profile(0, 0, 0, -1, -1, 0) == 0);
+    assert(rtl_stream_request_decode_demod_profile(0, 0, 0, -1, -1) == 0);
     rtl_stream_test_replay_state switched{};
     assert(dsd_rtl_stream_test_get_replay_state(&switched) == 0);
     if (switched.reader_model != 1) {
@@ -853,8 +853,8 @@ test_hunt_over_a_replaced_cqpsk_request_prepares_the_model(void) {
         udp_send(tx, d.data(), d.size());
     }
     assert(wait_until([] { return g_blocks.waiting.load() != 0; }, kWaitMs));
-    assert(rtl_stream_request_demod_profile(1, 0, 0, -1, -1, 0) == 0);
-    assert(rtl_stream_request_demod_profile(-1, 9600, 2, -1, -1, 0) == 0);
+    assert(rtl_stream_request_demod_profile(1, 0, 0, -1, -1) == 0);
+    assert(rtl_stream_request_demod_profile(-1, 9600, 2, -1, -1) == 0);
     rtl_stream_test_replay_state queued{};
     assert(dsd_rtl_stream_test_get_replay_state(&queued) == 0);
     const int prepared = queued.reader_model;
@@ -933,7 +933,7 @@ test_hunt_over_a_taken_cqpsk_off_request_prepares_the_model(void) {
     rtl_stream_test_set_demod_idle_wait_probe(note_idle_wait, nullptr);
     udp_sender tx = udp_sender_open(port);
     uint64_t phase = 0U;
-    assert(rtl_stream_request_demod_profile(0, 0, 0, -1, -1, 0) == 0);
+    assert(rtl_stream_request_demod_profile(0, 0, 0, -1, -1) == 0);
     assert(wait_until(
         [&] {
             const std::vector<uint8_t> d = cs16_tone(300U, &phase);
@@ -941,7 +941,7 @@ test_hunt_over_a_taken_cqpsk_off_request_prepares_the_model(void) {
             return g_taken_held.load() != 0;
         },
         kWaitMs));
-    assert(rtl_stream_request_demod_profile(-1, 9600, 2, -1, -1, 0) == 0);
+    assert(rtl_stream_request_demod_profile(-1, 9600, 2, -1, -1) == 0);
     rtl_stream_test_replay_state queued{};
     assert(dsd_rtl_stream_test_get_replay_state(&queued) == 0);
     const int prepared = queued.reader_model;
@@ -987,7 +987,7 @@ test_hunt_behind_a_digital_landing_prepares_the_model(void) {
     stream_open(s, udp_spec(port, 24000U, "cs16").c_str(), 1);
     udp_sender tx = udp_sender_open(port);
     uint64_t phase = 0U;
-    assert(rtl_stream_request_demod_profile(1, 0, 0, -1, -1, 0) == 0);
+    assert(rtl_stream_request_demod_profile(1, 0, 0, -1, -1) == 0);
     int cqpsk = 0;
     assert(wait_until(
         [&] {
@@ -1010,7 +1010,7 @@ test_hunt_behind_a_digital_landing_prepares_the_model(void) {
         },
         kWaitMs));
     assert(rtl_stream_request_digital_family_landing(0) == 0);
-    assert(rtl_stream_request_demod_profile(-1, 9600, 2, -1, -1, 0) == 0);
+    assert(rtl_stream_request_demod_profile(-1, 9600, 2, -1, -1) == 0);
     rtl_stream_test_replay_state queued{};
     assert(dsd_rtl_stream_test_get_replay_state(&queued) == 0);
     const int prepared = queued.reader_model;
@@ -1050,7 +1050,7 @@ test_hunt_over_a_taken_digital_landing_prepares_the_model(void) {
     stream_open(s, udp_spec(port, 24000U, "cs16").c_str(), 1);
     udp_sender tx = udp_sender_open(port);
     uint64_t phase = 0U;
-    assert(rtl_stream_request_demod_profile(1, 0, 0, -1, -1, 0) == 0);
+    assert(rtl_stream_request_demod_profile(1, 0, 0, -1, -1) == 0);
     int cqpsk = 0;
     assert(wait_until(
         [&] {
@@ -1065,7 +1065,7 @@ test_hunt_over_a_taken_digital_landing_prepares_the_model(void) {
     rtl_stream_test_set_profile_taken_hook(hold_taken_request, nullptr);
     rtl_stream_test_set_demod_idle_wait_probe(note_idle_wait, nullptr);
     assert(rtl_stream_request_digital_family_landing(0) == 0);
-    assert(rtl_stream_request_demod_profile(1, 0, 0, -1, -1, 0) == 0);
+    assert(rtl_stream_request_demod_profile(1, 0, 0, -1, -1) == 0);
     assert(wait_until(
         [&] {
             const std::vector<uint8_t> d = cs16_tone(300U, &phase);
@@ -1073,7 +1073,7 @@ test_hunt_over_a_taken_digital_landing_prepares_the_model(void) {
             return g_taken_held.load() != 0;
         },
         kWaitMs));
-    assert(rtl_stream_request_demod_profile(-1, 9600, 2, -1, -1, 0) == 0);
+    assert(rtl_stream_request_demod_profile(-1, 9600, 2, -1, -1) == 0);
     rtl_stream_test_replay_state queued{};
     assert(dsd_rtl_stream_test_get_replay_state(&queued) == 0);
     const int prepared = queued.reader_model;
@@ -1126,8 +1126,8 @@ profile_is(int rate_want, int levels_want, int cqpsk_want) {
     return rate == rate_want && levels == levels_want && cqpsk == cqpsk_want;
 }
 
-/* ted_only_onto_fsk9600_prepares_the_model: a request that sets only the TED (-1, 0, 0, -1, 5, 0) changes the symbol
- * rate too: both TED setters set the profile to the complex rate over the TED, keeping two levels two (issue #899).
+/* ted_only_onto_fsk9600_prepares_the_model: a request that sets only the TED (-1, 0, 0, -1, 5) changes the symbol
+ * rate too: the TED setter sets the profile to the complex rate over the TED, keeping two levels two (issue #899).
  * On a resampled DMR stream (24 kHz read up to a 48 kHz demod) put on 4800/2 with CQPSK off (TED 10, no reader model:
  * 4800/2 runs no dynamic squelch), the request lands 48000 / 5 = 9600/2, the FSK path that runs one: the model must be
  * built before the request returns. */
@@ -1138,12 +1138,12 @@ test_ted_only_onto_fsk9600_prepares_the_model(void) {
     stream_open(s, udp_spec(port, 24000U, "cs16").c_str(), 1);
     udp_sender tx = udp_sender_open(port);
     uint64_t phase = 0U;
-    assert(rtl_stream_request_demod_profile(-1, 4800, 2, -1, -1, 0) == 0);
+    assert(rtl_stream_request_demod_profile(-1, 4800, 2, -1, -1) == 0);
     assert(send_until(tx, &phase, [] { return profile_is(4800, 2, 0); }));
     rtl_stream_test_replay_state opened{};
     assert(dsd_rtl_stream_test_get_replay_state(&opened) == 0);
     assert(opened.reader_in_hz == 24000 && opened.reader_model == 0 && rtl_stream_get_ted_sps() == 10);
-    assert(rtl_stream_request_demod_profile(-1, 0, 0, -1, 5, 0) == 0);
+    assert(rtl_stream_request_demod_profile(-1, 0, 0, -1, 5) == 0);
     rtl_stream_test_replay_state queued{};
     assert(dsd_rtl_stream_test_get_replay_state(&queued) == 0);
     const int prepared = queued.reader_model;
@@ -1169,7 +1169,7 @@ test_cqpsk_off_over_a_taken_ted_only_request_prepares_the_model(void) {
     stream_open(s, udp_spec(port, 24000U, "cs16").c_str(), 1);
     udp_sender tx = udp_sender_open(port);
     uint64_t phase = 0U;
-    assert(rtl_stream_request_demod_profile(1, 4800, 2, -1, -1, 0) == 0);
+    assert(rtl_stream_request_demod_profile(1, 4800, 2, -1, -1) == 0);
     assert(send_until(tx, &phase, [] { return profile_is(4800, 2, 1); }));
     rtl_stream_test_replay_state opened{};
     assert(dsd_rtl_stream_test_get_replay_state(&opened) == 0);
@@ -1178,12 +1178,12 @@ test_cqpsk_off_over_a_taken_ted_only_request_prepares_the_model(void) {
     g_idle_wait_begun.store(0);
     rtl_stream_test_set_profile_taken_hook(hold_taken_request, nullptr);
     rtl_stream_test_set_demod_idle_wait_probe(note_idle_wait, nullptr);
-    assert(rtl_stream_request_demod_profile(-1, 0, 0, -1, 5, 0) == 0);
+    assert(rtl_stream_request_demod_profile(-1, 0, 0, -1, 5) == 0);
     rtl_stream_test_replay_state ted_queued{};
     assert(dsd_rtl_stream_test_get_replay_state(&ted_queued) == 0);
     assert(ted_queued.reader_model == 0);
     assert(send_until(tx, &phase, [] { return g_taken_held.load() != 0; }));
-    assert(rtl_stream_request_demod_profile(0, 0, 0, -1, -1, 0) == 0);
+    assert(rtl_stream_request_demod_profile(0, 0, 0, -1, -1) == 0);
     rtl_stream_test_replay_state queued{};
     assert(dsd_rtl_stream_test_get_replay_state(&queued) == 0);
     const int prepared = queued.reader_model;

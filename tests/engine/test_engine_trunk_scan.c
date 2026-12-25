@@ -173,7 +173,6 @@ dsd_engine_scan_dsp_rate_hz(const dsd_opts* opts, const dsd_state* state) {
  * then and what the frontends were shown (cleared, as the real one clears it); the TED timing is what a test sets. */
 static int g_tetra_visit_resets;
 static int g_tetra_visit_reset_held;
-static int g_tetra_ted_override;
 static int g_tetra_ted_applied;
 
 void
@@ -185,16 +184,11 @@ tetra_scan_visit_reset(dsd_opts* opts, dsd_state* state) {
     dsd_tetra_publication_reset(&state->tetra_pub);
 }
 
-void
-dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state, int* override_sps, int* applied_sps) {
+int
+dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state) {
     (void)opts;
     (void)state;
-    if (override_sps) {
-        *override_sps = g_tetra_ted_override;
-    }
-    if (applied_sps) {
-        *applied_sps = g_tetra_ted_applied;
-    }
+    return g_tetra_ted_applied;
 }
 
 /* Whether the stream settled on another receive profile than TETRA's (trunk_tuning.c, issue #890): what a test sets. */
@@ -15954,7 +15948,7 @@ test_nfm_target_rotation_restores_family_and_width(void) {
     dsd_engine_trunk_scan_tick(&opts, &state);
     test_rc |= expect_active_target(&state, "digital -> nfm", 1U);
     test_rc |= expect_nfm_front(&opts, "nfm target with a width", 1, 12500, 0);
-    /* No symbol clock: the retune carried no TED override (above). A timing no GFSK or P25 target derives at 48 kHz,
+    /* No symbol clock: the retune carried no TED timing (above). A timing no GFSK or P25 target derives at 48 kHz,
        left on the decoder while the target is parked, must come back with the target's snapshot on its next visit
        rather than be replaced by an SPS derived for its type (trunk_scan_gfsk_sps() gives 0 for an analog type, and
        the analog retune returns before any SPS arithmetic). The symbol rate the timing records comes back with it
@@ -17862,9 +17856,9 @@ test_invalid_type_names_every_type(void) {
 }
 
 /* The class part of every type's landing (dsd_trunk_scan_type_landing()): rate, levels, hunt profile, the class's own
- * modulation, the chain and its filter; none for an analog type. And the TETRA chain's TED rule: an explicit override
- * that gives the rate's samples per symbol is honoured, one that disagrees, or an applied TED that disagrees, or an
- * unknown or inexact complex rate, is not. */
+ * modulation, the chain and its filter; none for an analog type. And the TETRA chain's TED rule: an applied TED
+ * that gives the rate's samples per symbol agrees, and none applied yet; one that disagrees, or an unknown or inexact
+ * complex rate, does not. */
 static int
 test_type_landing_and_ted_rule(void) {
     static const struct {
@@ -17935,17 +17929,13 @@ test_type_landing_and_ted_rule(void) {
     tetra.ted_sps = 4;
 
     static const struct {
-        int override_sps;
         int applied;
         int agrees;
-    } ted[] = {
-        {0, 0, 1}, {0, 4, 1}, {4, 0, 1}, {4, 4, 1}, {5, 4, 0}, {0, 5, 0}, {4, 5, 0}, {3, 0, 0},
-    };
+    } ted[] = {{0, 1}, {4, 1}, {5, 0}, {3, 0}};
 
     for (size_t i = 0; i < sizeof ted / sizeof ted[0]; i++) {
-        if (dsd_trunk_scan_landing_ted_agrees(&tetra, ted[i].override_sps, ted[i].applied) != ted[i].agrees) {
-            DSD_FPRINTF(stderr, "TETRA TED override %d applied %d: want %d\n", ted[i].override_sps, ted[i].applied,
-                        ted[i].agrees);
+        if (dsd_trunk_scan_landing_ted_agrees(&tetra, ted[i].applied) != ted[i].agrees) {
+            DSD_FPRINTF(stderr, "TETRA TED applied %d: want %d\n", ted[i].applied, ted[i].agrees);
             test_rc = 1;
         }
     }
@@ -17955,9 +17945,8 @@ test_type_landing_and_ted_rule(void) {
     dsd_trunk_scan_landing unknown = tetra;
     unknown.complex_rate_hz = 0;
     unknown.ted_sps = 0;
-    if (dsd_trunk_scan_landing_ted_agrees(&inexact, 0, 0) != 0 || dsd_trunk_scan_landing_ted_agrees(&unknown, 0, 0) != 0
-        || dsd_trunk_scan_landing_ted_agrees(&analog, 0, 0) != 0
-        || dsd_trunk_scan_landing_ted_agrees(NULL, 0, 0) != 0) {
+    if (dsd_trunk_scan_landing_ted_agrees(&inexact, 0) != 0 || dsd_trunk_scan_landing_ted_agrees(&unknown, 0) != 0
+        || dsd_trunk_scan_landing_ted_agrees(&analog, 0) != 0 || dsd_trunk_scan_landing_ted_agrees(NULL, 0) != 0) {
         DSD_FPRINTF(stderr, "TETRA TED rule agreed with no usable complex rate\n");
         test_rc = 1;
     }
@@ -18457,7 +18446,6 @@ tetra_rig_start(dsd_opts* opts, dsd_state* state, char* dir, size_t dir_sz, char
     g_scan_tune_watch_hz = 425000000L;
     g_scan_tune_watch_calls = 0;
     g_tetra_visit_resets = 0;
-    g_tetra_ted_override = 0;
     g_tetra_ted_applied = 0;
     g_fake_tetra_ext_frees = 0;
     trunk_scan_test_set_now(0.0);
@@ -18482,7 +18470,6 @@ tetra_rig_finish(dsd_opts* opts, dsd_state* state, const char* dir, const char* 
     (void)dsd_state_ext_set(state, DSD_STATE_EXT_PROTO_TETRA, NULL, NULL);
     g_scan_dsp_rate_hz = 0;
     g_scan_tune_watch_hz = 0;
-    g_tetra_ted_override = 0;
     g_tetra_ted_applied = 0;
     trunk_scan_test_clear_now();
     cleanup_paths(dir[0] != '\0' ? dir : NULL, path[0] != '\0' ? path : NULL, NULL);
@@ -22297,7 +22284,6 @@ test_tetra_dmo_list_toggle_reads_the_on_air_verdict(void) {
     scan_list_files files;
     g_scan_dsp_rate_hz = 72000;
     g_scan_tune_to_freq_failures_remaining = 0;
-    g_tetra_ted_override = 0;
     g_tetra_ted_applied = 4;
     if (scan_lists_init(&files, k_nfm_targets_header, names, bodies, NULL, 2, opts, state) != 0) {
         return 1;

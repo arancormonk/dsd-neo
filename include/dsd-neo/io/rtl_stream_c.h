@@ -620,23 +620,18 @@ int rtl_stream_set_symbol_profile(int symbol_rate_hz, int levels, int channel_pr
  * @param levels Number of FSK levels (2 or 4); ignored when symbol_rate_hz<=0.
  * @param channel_profile rtl_stream_channel_profile profile id; ignored when
  *                        symbol_rate_hz<=0.
- * @param ted_sps Timing SPS: >0 clears the override then applies the value,
- *                0 clears the override only, <0 leaves timing untouched.
- * @param ted_sps_is_override When ted_sps>0: nonzero applies it as a sticky
- *                            override (rtl_stream_set_ted_sps), zero applies
- *                            it without override so later rate changes may
- *                            recalculate SPS. Without an override and with a
- *                            symbol rate, the stream derives the value from
- *                            the complex rate the profile lands at
- *                            (rtl_stream_get_complex_rate_hz()), whatever
- *                            output rate the caller timed it for (issue #806).
- *                            An FSK profile whose symbol rate moves the
- *                            digital_resample decision redesigns the output
- *                            chain where it applies.
+ * @param ted_sps Timing SPS: >0 applies it, <=0 asks for none (a new symbol
+ *                rate on the FSK discriminator still brings its own).
+ *                With a symbol rate, the stream derives the value from the
+ *                complex rate the profile lands at
+ *                (rtl_stream_get_complex_rate_hz()), whatever output rate the
+ *                caller timed it for (issue #806). An FSK profile whose symbol
+ *                rate moves the digital_resample decision redesigns the output
+ *                chain where it applies.
  * @return 0 on success, negative on invalid input.
  */
-int rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile, int ted_sps,
-                                     int ted_sps_is_override);
+int rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile,
+                                     int ted_sps);
 
 /**
  * @brief rtl_stream_request_demod_profile() for a digital decode (issue #899): a typed digital scan row's or target's
@@ -647,7 +642,7 @@ int rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int l
  * in the same block boundary or a later one, lands nothing, and that request wins.
  */
 int rtl_stream_request_decode_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile,
-                                            int ted_sps, int ted_sps_is_override);
+                                            int ted_sps);
 
 /**
  * @brief Queue a receive-family / analog profile change for the demod thread.
@@ -713,7 +708,7 @@ int rtl_stream_request_analog_profile(int family, int kind, int width_hz);
  * (rtl_stream_request_demod_profile()), which the demod thread waits for and applies at the same block boundary. That
  * profile lands as a switch out of the analog family would: the CQPSK state and channel filter an open of the mode
  * would pick, which DSD_NEO_CQPSK decides when set unless @p cqpsk_explicit (rtl_demod_landing_cqpsk(),
- * rtl_demod_open_channel_profile()), and a TED timed for the demod rate it lands on unless the profile overrides it. On
+ * rtl_demod_open_channel_profile()), and a TED timed for the demod rate it lands on. On
  * a front end already on the digital family the resampler and output rate are designed again for that CQPSK state and
  * symbol rate, as the switch and a retune's finalize design them, and nothing else of the switch happens: no family
  * switch is recorded (RtlSdrInternals::rx_family_switch keeps deciding the FSK channel profile source) and no loops are
@@ -1059,13 +1054,13 @@ typedef struct rtl_stream_retune_gain_profile {
  * @param symbol_rate_hz Symbol rate in Hz, e.g. 4800 or 6000.
  * @param levels Number of symbol levels, 2 or 4.
  * @param channel_profile rtl_stream_channel_profile profile id.
- * @param ted_sps CQPSK timing samples-per-symbol to apply; <=0 leaves the SPS unchanged.
- * @param persist_ted_override Non-zero keeps ted_sps as an override after retune.
+ * @param ted_sps Above 0: time the profile for the complex rate the retune lands at; <=0 asks for no timing (a
+ *                new symbol rate on the FSK discriminator still brings its own).
  * @param gain_profile Optional tuner gain/autogain profile to apply at retune.
  */
 void rtl_stream_prepare_retune_profile_for_target_with_gain(uint32_t target_freq_hz, int cqpsk_enable,
                                                             int symbol_rate_hz, int levels, int channel_profile,
-                                                            int ted_sps, int persist_ted_override,
+                                                            int ted_sps,
                                                             const rtl_stream_retune_gain_profile* gain_profile);
 
 /** @brief Receive family, analog demodulator and channel width to apply at a retune. */
@@ -1377,42 +1372,14 @@ int rtl_stream_cqpsk_timing_bias(const RtlSdrContext* ctx);
 int rtl_stream_get_ted_sps(void);
 
 /**
- * @brief Get the pending CQPSK Gardner timing samples-per-symbol override.
- *
- * @return Override SPS when set; 0 when normal rate-derived SPS is active.
- */
-int rtl_stream_get_ted_sps_override(void);
-
-/**
  * @brief Set the CQPSK Gardner timing samples-per-symbol.
  *
- * Use when switching between symbol rates (e.g., P25P1 4800 sym/s vs P25P2 6000 sym/s).
- * CQPSK timing will reinitialize its internal state (omega bounds, delay line) on SPS change.
- * Also sets an override flag that persists the value across rate-change refreshes.
+ * Use when switching between symbol rates (e.g., P25P1 4800 sym/s vs P25P2 6000 sym/s). Publishes the symbol rate the
+ * value gives at the complex rate, from which a later rate change recalculates it.
  *
  * @param sps Nominal samples per symbol (clamped to [2, 64]).
  */
 void rtl_stream_set_ted_sps(int sps);
-
-/**
- * @brief Clear the CQPSK timing SPS override.
- *
- * Call when returning to control channel to allow normal SPS calculation
- * based on opts mode flags. Without clearing, the voice channel SPS would
- * persist incorrectly.
- */
-void rtl_stream_clear_ted_sps_override(void);
-
-/**
- * @brief Set the CQPSK Gardner timing SPS without asserting the override.
- *
- * Sets ted_sps but leaves ted_sps_override unchanged (typically 0 after
- * clearing). Use when returning to CC or switching protocols where the
- * rate-change refresh should be allowed to recalculate SPS later.
- *
- * @param sps Nominal samples per symbol (clamped to [2, 64]).
- */
-void rtl_stream_set_ted_sps_no_override(int sps);
 
 /**
  * @brief Set the CQPSK Gardner timing loop gain (native float).

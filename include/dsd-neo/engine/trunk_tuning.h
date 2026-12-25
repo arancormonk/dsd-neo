@@ -111,13 +111,11 @@ int dsd_engine_scan_tune_moved(void);
  * stream holds an analog request to (rtl_stream_get_request_rate_hz()), published from its start; 0 when no RTL stream
  * runs. */
 int dsd_engine_scan_dsp_rate_hz(const dsd_opts* opts, const dsd_state* state);
-/** @brief The TED timing a running RTL-family stream publishes, which a TETRA DMO scan row's chain needs (issue #890,
- * the DSP's dsd_demod_tetra_chain_wanted()), once the stream publishes the TETRA profile a landing came with (the CQPSK
- * chain at 18000 symbols/s with the TETRA channel profile), which sets both: @p override_sps the override in force
- * (rtl_stream_get_ted_sps_override()), @p applied_sps the TED's own samples per symbol (rtl_stream_get_ted_sps()).
- * Each reads 0 for none: no override, a profile not yet TETRA's (whose timing is the last profile's), no RTL stream,
- * or a radio-off build. Either pointer may be NULL. */
-void dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state, int* override_sps, int* applied_sps);
+/** @brief The TED's samples per symbol a running RTL-family stream publishes (rtl_stream_get_ted_sps()), which a TETRA DMO
+ * scan row's chain needs (issue #890, the DSP's dsd_demod_tetra_chain_wanted()), once the stream publishes the TETRA
+ * profile a landing came with (the CQPSK chain at 18000 symbols/s with the TETRA channel profile). 0 for a profile not
+ * yet TETRA's (whose timing is the last profile's), no RTL stream, or a radio-off build. */
+int dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state);
 /** @brief Whether a running RTL-family stream has settled on a receive profile that is not the TETRA one (issue #890):
  * no receive request is still waiting for the demod thread (rtl_stream_receive_request_outcome()), and what the stream
  * publishes is not the CQPSK chain at 18000 symbols/s with the TETRA channel profile. A TETRA DMO scan row landed on such

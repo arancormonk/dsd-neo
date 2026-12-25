@@ -31,7 +31,6 @@ static int g_request_rate;
 static int g_request_levels;
 static int g_request_channel_profile;
 static int g_request_ted_sps;
-static int g_request_ted_override;
 static int g_lock_at_request;
 static int g_sequence;
 static int g_request_order;
@@ -64,8 +63,7 @@ rtl_stream_output_rate(const RtlSdrContext* ctx) {
 static int g_request_decode = -1;
 
 int
-rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile, int ted_sps,
-                                 int ted_sps_is_override) {
+rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile, int ted_sps) {
     g_request_decode = 0;
     g_request_calls++;
     g_request_cqpsk = cqpsk_enable;
@@ -73,7 +71,6 @@ rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int level
     g_request_levels = levels;
     g_request_channel_profile = channel_profile;
     g_request_ted_sps = ted_sps;
-    g_request_ted_override = ted_sps_is_override;
     g_lock_at_request = g_profile_opts ? g_profile_opts->mod_cli_lock : -1;
     g_request_order = ++g_sequence;
     return 0;
@@ -81,9 +78,8 @@ rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int level
 
 int
 rtl_stream_request_decode_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile,
-                                        int ted_sps, int ted_sps_is_override) {
-    const int rc = rtl_stream_request_demod_profile(cqpsk_enable, symbol_rate_hz, levels, channel_profile, ted_sps,
-                                                    ted_sps_is_override);
+                                        int ted_sps) {
+    const int rc = rtl_stream_request_demod_profile(cqpsk_enable, symbol_rate_hz, levels, channel_profile, ted_sps);
     g_request_decode = 1;
     return rc;
 }
@@ -225,7 +221,6 @@ reset_profile_capture(const dsd_opts* opts) {
     g_request_levels = 0;
     g_request_channel_profile = -2;
     g_request_ted_sps = -2;
-    g_request_ted_override = -1;
     g_request_decode = -1;
     g_lock_at_request = -1;
     g_sequence = 0;
@@ -272,7 +267,6 @@ test_p25p2_toggle_applies_rtl_profile_before_lock(void) {
     rc |= expect_int("p25p2 qpsk profile levels", g_request_levels, 4);
     rc |= expect_int("p25p2 qpsk channel profile", g_request_channel_profile, RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK);
     rc |= expect_int("p25p2 qpsk TED SPS", g_request_ted_sps, 8);
-    rc |= expect_int("p25p2 qpsk TED no-override", g_request_ted_override, 0);
     rc |= expect_int("p25p2 qpsk request precedes lock", g_lock_at_request, 0);
     rc |= expect_int("p25p2 qpsk enables lock", opts.mod_cli_lock, 1);
     rc |= expect_int("p25p2 qpsk pins profile", opts.mod_p25p2_profile_lock, 1);
@@ -287,7 +281,6 @@ test_p25p2_toggle_applies_rtl_profile_before_lock(void) {
     rc |= expect_int("p25p2 c4fm profile levels", g_request_levels, 4);
     rc |= expect_int("p25p2 c4fm channel profile", g_request_channel_profile, RTL_STREAM_CHANNEL_PROFILE_12K5);
     rc |= expect_int("p25p2 c4fm TED SPS", g_request_ted_sps, 8);
-    rc |= expect_int("p25p2 c4fm TED no-override", g_request_ted_override, 0);
     rc |= expect_int("p25p2 c4fm request precedes lock", g_lock_at_request, 0);
     rc |= expect_int("p25p2 c4fm enables lock", opts.mod_cli_lock, 1);
 
@@ -320,7 +313,6 @@ test_generic_toggle_restores_rtl_after_p25p2_helper(void) {
     rc |= expect_int("generic helper exit channel profile", g_request_channel_profile,
                      RTL_STREAM_CHANNEL_PROFILE_P25_C4FM);
     rc |= expect_int("generic helper exit TED SPS", g_request_ted_sps, 10);
-    rc |= expect_int("generic helper exit TED no-override", g_request_ted_override, 0);
     rc |= expect_int("generic helper exit request retains lock during transition", g_lock_at_request, 1);
     rc |= expect_int("generic helper exit releases lock", opts.mod_cli_lock, 0);
     rc |= expect_int("generic helper exit clears profile pin", opts.mod_p25p2_profile_lock, 0);

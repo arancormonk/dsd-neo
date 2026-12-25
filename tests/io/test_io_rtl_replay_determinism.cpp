@@ -601,7 +601,7 @@ read_leg(RtlSdrContext* ctx, const Leg& leg, Signature* sig) {
         }
         if (!profiled && sig->samples >= kProfileAt) {
             /* NXDN48's profile: 2400 symbols/s through the 6.25 kHz channel filter. */
-            (void)rtl_stream_request_demod_profile(-1, 2400, 4, RTL_STREAM_CHANNEL_PROFILE_6K25, -1, 0);
+            (void)rtl_stream_request_demod_profile(-1, 2400, 4, RTL_STREAM_CHANNEL_PROFILE_6K25, -1);
             profiled = 1;
         }
         if (leg.lcg_sleeps) {

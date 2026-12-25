@@ -16515,9 +16515,9 @@ static int g_modes_note_nxdn48;
 int __wrap_rtl_stream_check_analog_profile(int family, int kind, int width_hz);
 int __wrap_rtl_stream_request_analog_profile(int family, int kind, int width_hz);
 int __wrap_rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile,
-                                            int ted_sps, int ted_sps_is_override);
+                                            int ted_sps);
 int __wrap_rtl_stream_request_decode_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels,
-                                                   int channel_profile, int ted_sps, int ted_sps_is_override);
+                                                   int channel_profile, int ted_sps);
 int __wrap_rtl_stream_analog_family_active(void);
 int __wrap_rtl_stream_family_landing_after_pending(void);
 int __wrap_rtl_stream_request_digital_family_landing(int cqpsk_explicit);
@@ -16723,9 +16723,8 @@ __wrap_rtl_stream_request_analog_profile(int family, int kind, int width_hz) {
 
 int
 __wrap_rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile,
-                                        int ted_sps, int ted_sps_is_override) {
+                                        int ted_sps) {
     (void)levels;
-    (void)ted_sps_is_override;
     g_demod_req_calls++;
     g_demod_req_cqpsk = cqpsk_enable;
     g_demod_req_chan = channel_profile;
@@ -16740,9 +16739,9 @@ __wrap_rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, in
 
 int
 __wrap_rtl_stream_request_decode_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile,
-                                               int ted_sps, int ted_sps_is_override) {
-    const int rc = __wrap_rtl_stream_request_demod_profile(cqpsk_enable, symbol_rate_hz, levels, channel_profile,
-                                                           ted_sps, ted_sps_is_override);
+                                               int ted_sps) {
+    const int rc =
+        __wrap_rtl_stream_request_demod_profile(cqpsk_enable, symbol_rate_hz, levels, channel_profile, ted_sps);
     g_demod_req_decode = 1;
     return rc;
 }

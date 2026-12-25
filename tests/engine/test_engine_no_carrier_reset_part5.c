@@ -3839,7 +3839,7 @@ y_admit_case(int voice, int partial, int receive_refused) {
         return 1;
     }
     int rc = y_tetra_start(opts, state, what);
-    y_tetra_published(4, 0);
+    y_tetra_published(4);
     /* The open verdicts' holds (80 ms after each frame) and the -t the cases age run on the decode clock: frozen from
        here, a host pause between the frames cannot end a hold before the next frame renews it. Frozen at the wall time
        the fixture's landing stamped its hangtime anchor with (time(NULL)), so that anchor reads as it did; the stamps

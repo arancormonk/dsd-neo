@@ -1396,15 +1396,8 @@ cqpsk_rms_agc(struct demod_state* d) {
    (demod_state::tetra_chain_warned). */
 enum {
     DSD_TETRA_CHAIN_WARN_RATE = 1,
-    DSD_TETRA_CHAIN_WARN_TED = 2,
-    DSD_TETRA_CHAIN_WARN_LPF = 4,
+    DSD_TETRA_CHAIN_WARN_LPF = 2,
 };
-
-/* The samples per symbol the chain is timed at: a TED override when one is set, else the TED's own. */
-static int
-tetra_effective_sps(const struct demod_state* d) {
-    return d->ted_sps_override > 0 ? d->ted_sps_override : d->ted_sps;
-}
 
 /* Whether the mode asks for the TETRA chain: the TETRA profile on CQPSK at TETRA's symbol rate. */
 static int
@@ -1446,10 +1439,9 @@ dsd_demod_tetra_chain_wanted(const struct demod_state* d) {
     if (!dsd_tetra_dsp_rate_runs(rate) || !d->channel_lpf_enable) {
         return 0;
     }
-    /* The Gardner TED and the FLL time the chain at ted_sps (dsd_cqpsk_timing_sps()); an override reaches ted_sps only
-       at the next rate refresh. Both must give the rate's samples per symbol. */
+    /* The Gardner TED and the FLL time the chain at ted_sps (dsd_cqpsk_timing_sps()): the rate's samples per symbol. */
     const int sps = rate / DSD_TETRA_SYMBOL_RATE_HZ;
-    if (tetra_effective_sps(d) != sps || d->ted_sps != sps) {
+    if (d->ted_sps != sps) {
         return 0;
     }
     if (d->tetra_design_rate_out == rate) {
@@ -1593,10 +1585,10 @@ tetra_warn_once(struct demod_state* d, int cause) {
 
 /* A TETRA profile on CQPSK whose chain cannot run falls back to the generic CQPSK path, which decodes no TETRA at a rate
    outside the domain (no whole number of samples per symbol) or with timing set for another rate; say why and what
-   fixes it, once per cause and stream. An unsupported rate is the whole story: the override and the channel filter
-   are judged only at a rate TETRA runs at (the channel filter is on by default there, from 20 kHz). An uplink session
+   fixes it, once per cause and stream. An unsupported rate is the whole story: the channel filter is judged only at
+   a rate TETRA runs at (it is on by default there, from 20 kHz). An uplink session
    never runs the chain, but its TETRA channel filter falls back the same way on a rate outside the domain or the
-   channel filter off; the TED override does not reach it. Nothing is said for a chain the mode does not ask for. */
+   channel filter off. Nothing is said for a chain the mode does not ask for. */
 static void
 tetra_chain_warn_inactive(struct demod_state* d) {
     if (!tetra_chain_requested(d)) {
@@ -1614,13 +1606,6 @@ tetra_chain_warn_inactive(struct demod_state* d) {
                      what, rate);
         }
         return;
-    }
-    const int ted = d->ted_sps_override;
-    const int sps = rate / DSD_TETRA_SYMBOL_RATE_HZ;
-    if (!d->tetra_uplink && ted > 0 && ted != sps && tetra_warn_once(d, DSD_TETRA_CHAIN_WARN_TED)) {
-        LOG_WARN("%s: a timing setting from another mode is in force (%d samples per symbol, where %d Hz needs %d), so "
-                 "TETRA cannot decode.\n",
-                 what, ted, rate, sps);
     }
     if (!d->channel_lpf_enable && tetra_warn_once(d, DSD_TETRA_CHAIN_WARN_LPF)) {
         LOG_WARN("%s: the channel filter is off (DSD_NEO_CHANNEL_LPF=0); unset DSD_NEO_CHANNEL_LPF or set it to 1.\n",
@@ -1678,7 +1663,7 @@ dsd_demod_update_tetra_chain(struct demod_state* d) {
 /* The transfer sub-block in samples at the chain's sps (DSD_TETRA_SUBBLOCK_SYMBOLS). */
 static int
 tetra_subblock_len(const struct demod_state* d) {
-    return DSD_TETRA_SUBBLOCK_SYMBOLS * tetra_effective_sps(d);
+    return DSD_TETRA_SUBBLOCK_SYMBOLS * d->ted_sps;
 }
 
 /* The tracking mixer over a whole block, ahead of the channel LPF, on a block the chain runs whole (the raw CQPSK
@@ -1725,7 +1710,7 @@ tetra_rrc_ensure(struct demod_state* d, int sps) {
  */
 static void
 tetra_rrc_apply(struct demod_state* d) {
-    if (!d->lowpassed || d->lp_len < 0 || !tetra_rrc_ensure(d, tetra_effective_sps(d))) {
+    if (!d->lowpassed || d->lp_len < 0 || !tetra_rrc_ensure(d, d->ted_sps)) {
         return;
     }
     const int n = d->lp_len >> 1;
@@ -2756,7 +2741,7 @@ tetra_stream_block_runs(struct demod_state* d, int* sub) {
     }
     channel_lpf_ensure_plan(d);
     *sub = tetra_subblock_len(d);
-    if (d->channel_lpf_plan_taps_len < 3 || *sub <= 0 || !tetra_rrc_ensure(d, tetra_effective_sps(d))) {
+    if (d->channel_lpf_plan_taps_len < 3 || *sub <= 0 || !tetra_rrc_ensure(d, d->ted_sps)) {
         return 0; /* not reachable: the predicate checked the design and the sps */
     }
     if (d->tetra_sub_pos < 0 || d->tetra_sub_pos >= *sub) {

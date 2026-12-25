@@ -658,8 +658,8 @@ test_derived_forced(void) {
 }
 
 /* The filter domain (§13.8): a digital mode keeps a 144 kHz capture by folding a pass to 72 kHz; TETRA's own filter
-   runs at 144 kHz, and the mode round trip comes back to the same chain. A TETRA chain its filter would not run on (an
-   incompatible TED override, the channel filter off) takes the digital ceiling and folds too. */
+   runs at 144 kHz, and the mode round trip comes back to the same chain. A TETRA chain its filter would not run on (the
+   channel filter off) takes the digital ceiling and folds too. */
 static int
 test_filter_domain(void) {
     int rc = 0;
@@ -671,7 +671,7 @@ test_filter_domain(void) {
                          1, &tetra);
     rc |= expect_plan_in("144 kHz TETRA sidecar under P25", sidecar_cfg(144000U, 1U, 1U, 144), 144000U, 0U, 0,
                          DSD_DIGITAL_CHANNEL_MAX_RATE_HZ, 144000U, 2U, 1U, 72000U, 0, &p25);
-    rc |= expect_plan_in("144 kHz TETRA sidecar under an incompatible TED override", sidecar_cfg(144000U, 1U, 1U, 144),
+    rc |= expect_plan_in("144 kHz TETRA sidecar with the channel filter off", sidecar_cfg(144000U, 1U, 1U, 144),
                          144000U, 18000U, 0, DSD_DIGITAL_CHANNEL_MAX_RATE_HZ, 144000U, 2U, 1U, 72000U, 0, NULL);
     rc |= expect_plan_in("back to TETRA", sidecar_cfg(144000U, 1U, 1U, 144), 144000U, 18000U, 0, 0U, 144000U, 1U, 1U,
                          144000U, 1, &back);

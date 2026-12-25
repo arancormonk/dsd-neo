@@ -341,7 +341,6 @@ demod_init_common_defaults(struct demod_state* s, int rtl_dsp_bw_hz, struct outp
     s->ted_effective_gain = 0.0f;
     s->p25_timing_proof.store(0U, std::memory_order_relaxed);
     s->ted_sps = 0;
-    s->ted_sps_override = 0;
     s->costas_reset_pending = 0;
     s->ted_mu = 0.0f;
     s->sps_is_integer = 1;
@@ -928,8 +927,8 @@ rtl_demod_ted_symbol_profile(const struct demod_state* demod, const dsd_opts* op
     /* When only P25P2 is enabled (without P25P1), use 6000 sym/s.
      * When mod_qpsk is set for P25P1 CQPSK/LSM, use 4800 sym/s.
      * When both P25P1 and P25P2 are enabled (trunking mode), default to
-     * P25P1 rate (4800) since CC is typically encountered first; the trunk
-     * state machine will override via ted_sps_override when tuning to P25P2 VC. */
+     * P25P1 rate (4800) since CC is typically encountered first; a P25P2
+     * voice channel's retune brings its own profile. */
     sym_rate = opts_symbol_rate_hz(opts);
     if (opts && !opts_tetra_only(opts) && opts->mod_qpsk == 1 && sym_rate != 6000) {
         sym_rate = 4800;
@@ -939,11 +938,11 @@ rtl_demod_ted_symbol_profile(const struct demod_state* demod, const dsd_opts* op
 }
 
 /**
- * @brief Refresh timing SPS after capture/output rate changes.
+ * @brief Refresh timing SPS after a change of the capture rate or the rate chain.
  *
- * Recompute the nominal samples-per-symbol for the current output rate unless an explicit timing
- * SPS override is active. The symbol rate and level count come either from the profile the front
- * end is already on or from the decoder options, per @p preserve_active_profile.
+ * Recompute the nominal samples-per-symbol for the complex rate the demodulator runs at (demod_state::complex_rate, not
+ * the output rate, which a resampler can move). The symbol rate and level count come either from the
+ * profile the front end is already on or from the decoder options, per @p preserve_active_profile.
  *
  * @param demod                   Demodulator state.
  * @param opts                    Decoder options (mode flags); may be NULL.
@@ -967,11 +966,7 @@ rtl_demod_maybe_refresh_ted_sps_after_rate_change(struct demod_state* demod, con
     demod->symbol_rate_hz = sym_rate;
     demod->symbol_levels = sym_levels;
     sps = rtl_demod_clamp_sps(sps);
-    if (demod->ted_sps_override > 0) {
-        demod->ted_sps = demod->ted_sps_override;
-    } else {
-        demod->ted_sps = sps;
-    }
+    demod->ted_sps = sps;
     /* CQPSK runs the P25 CQPSK channel filter except on TETRA's 18 ksym/s profile, which keeps the filter it runs: its
        own (rtl_demod_cqpsk_channel_profile(), installed by the open, the mode's profile requests and every CQPSK
        install). The profile settled on above decides, not the options: a retune keeps the active profile, and the
@@ -1528,7 +1523,6 @@ rtl_demod_enter_analog_family(struct demod_state* demod, struct output_state* ou
     demod->cqpsk_enable = 0;
     demod->output_kind = DSD_DEMOD_OUTPUT_AUDIO_MONITOR;
     demod->ted_enabled = 0;
-    demod->ted_sps_override = 0;
     /* A fresh -fA open has no digital decoder enabled, so it derives the 4800/4 default symbol profile. */
     demod->symbol_rate_hz = 4800;
     demod->symbol_levels = 4;

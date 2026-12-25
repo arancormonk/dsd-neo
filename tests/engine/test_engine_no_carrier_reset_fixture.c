@@ -136,7 +136,6 @@ int g_rtl_symbol_rate_hz = 6000;
 int g_rtl_symbol_levels = 4;
 int g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK;
 int g_rtl_ted_sps = 8;
-int g_rtl_ted_sps_override = 8;
 int g_rtl_fsk_reacquire_requests = 0;
 int g_pending_active = 0;
 static uint32_t g_pending_target_freq_hz = 0;
@@ -145,7 +144,6 @@ static int g_pending_symbol_rate_hz = 0;
 static int g_pending_symbol_levels = 0;
 static int g_pending_channel_profile = 0;
 static int g_pending_ted_sps = 0;
-static int g_pending_ted_override = 0;
 /* The receive family a retune profile carries (issue #526): -1 none, else dsd_rx_family. */
 static int g_pending_analog_family = -1;
 static int g_pending_analog_kind = 0;
@@ -222,7 +220,6 @@ reset_rtl_profile_fakes(void) {
     g_rtl_symbol_levels = 4;
     g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK;
     g_rtl_ted_sps = 8;
-    g_rtl_ted_sps_override = 8;
     g_rtl_fsk_reacquire_requests = 0;
     g_pending_active = 0;
     g_pending_target_freq_hz = 0;
@@ -231,7 +228,6 @@ reset_rtl_profile_fakes(void) {
     g_pending_symbol_levels = 0;
     g_pending_channel_profile = 0;
     g_pending_ted_sps = 0;
-    g_pending_ted_override = 0;
     g_pending_analog_family = -1;
     g_pending_analog_kind = 0;
     g_pending_analog_width_hz = 0;
@@ -405,6 +401,10 @@ __wrap_rtl_stream_get_symbol_profile_full(int* out_symbol_rate_hz, int* out_leve
 
 int
 __wrap_rtl_stream_get_ted_sps(void) {
+    if (g_fail_in_flight_at_tune_snapshot) {
+        g_fail_in_flight_at_tune_snapshot = 0;
+        land_outstanding_tune(&g_retune_in_flight, DSD_TRUNK_TUNE_RESULT_FAILED);
+    }
     return g_rtl_ted_sps;
 }
 
@@ -424,19 +424,10 @@ __wrap_rtl_stream_receive_request_outcome(uint32_t seq) {
     return g_rtl_rx_request_outcome;
 }
 
-int
-__wrap_rtl_stream_get_ted_sps_override(void) {
-    if (g_fail_in_flight_at_tune_snapshot) {
-        g_fail_in_flight_at_tune_snapshot = 0;
-        land_outstanding_tune(&g_retune_in_flight, DSD_TRUNK_TUNE_RESULT_FAILED);
-    }
-    return g_rtl_ted_sps_override;
-}
-
 void
 __wrap_rtl_stream_prepare_retune_profile_for_target_with_gain(uint32_t target_freq_hz, int cqpsk_enable,
                                                               int symbol_rate_hz, int levels, int channel_profile,
-                                                              int ted_sps, int persist_ted_override,
+                                                              int ted_sps,
                                                               const rtl_stream_retune_gain_profile* gain_profile) {
     (void)gain_profile;
     g_pending_active = 1;
@@ -446,7 +437,6 @@ __wrap_rtl_stream_prepare_retune_profile_for_target_with_gain(uint32_t target_fr
     g_pending_symbol_levels = levels;
     g_pending_channel_profile = channel_profile;
     g_pending_ted_sps = ted_sps;
-    g_pending_ted_override = persist_ted_override ? 1 : 0;
     g_pending_cqpsk_explicit = 0;
 }
 
@@ -561,13 +551,12 @@ __wrap_rtl_stream_get_analog_profile(int* out_kind, int* out_width_hz, int* out_
 
 int
 __wrap_rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile,
-                                        int ted_sps, int ted_sps_is_override) {
+                                        int ted_sps) {
     (void)cqpsk_enable;
     (void)symbol_rate_hz;
     (void)levels;
     (void)channel_profile;
     (void)ted_sps;
-    (void)ted_sps_is_override;
     g_request_demod_calls++;
     return 0;
 }
@@ -583,7 +572,6 @@ __wrap_rtl_stream_clear_pending_retune_profile(void) {
     g_pending_symbol_levels = 0;
     g_pending_channel_profile = 0;
     g_pending_ted_sps = 0;
-    g_pending_ted_override = 0;
 }
 
 /* Issue #890: a stream that lands every symbol profile on the FSK discriminator with the wide filter, whatever the
@@ -638,11 +626,9 @@ apply_pending_profile(uint32_t target_freq_hz) {
     }
     if (g_pending_ted_sps > 0) {
         g_rtl_ted_sps = g_pending_ted_sps;
-        g_rtl_ted_sps_override = g_pending_ted_override ? g_pending_ted_sps : 0;
     }
     if (g_rtl_force_ted_sps > 0) {
         g_rtl_ted_sps = g_rtl_force_ted_sps;
-        g_rtl_ted_sps_override = 0;
     }
     g_pending_active = 0;
     g_pending_target_freq_hz = 0;
@@ -652,10 +638,9 @@ apply_pending_profile(uint32_t target_freq_hz) {
 static fake_retune_profile
 fake_take_pending_profile(void) {
     const fake_retune_profile profile = {
-        g_pending_active,         g_pending_target_freq_hz,  g_pending_cqpsk,           g_pending_symbol_rate_hz,
-        g_pending_symbol_levels,  g_pending_channel_profile, g_pending_ted_sps,         g_pending_ted_override,
-        g_pending_analog_family,  g_pending_analog_kind,     g_pending_analog_width_hz, g_pending_family_requests,
-        g_pending_cqpsk_explicit,
+        g_pending_active,        g_pending_target_freq_hz,  g_pending_cqpsk,           g_pending_symbol_rate_hz,
+        g_pending_symbol_levels, g_pending_channel_profile, g_pending_ted_sps,         g_pending_analog_family,
+        g_pending_analog_kind,   g_pending_analog_width_hz, g_pending_family_requests, g_pending_cqpsk_explicit,
     };
     __wrap_rtl_stream_clear_pending_retune_profile();
     return profile;
@@ -670,7 +655,6 @@ fake_put_pending_profile(const fake_retune_profile* profile) {
     g_pending_symbol_levels = profile->symbol_levels;
     g_pending_channel_profile = profile->channel_profile;
     g_pending_ted_sps = profile->ted_sps;
-    g_pending_ted_override = profile->ted_override;
     g_pending_analog_family = profile->analog_family;
     g_pending_analog_kind = profile->analog_kind;
     g_pending_analog_width_hz = profile->analog_width_hz;

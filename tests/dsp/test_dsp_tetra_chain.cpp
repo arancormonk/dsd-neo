@@ -89,7 +89,6 @@ expect_int(const char* what, int got, int want) {
 struct WarnCounts {
     int total;
     int rate;
-    int ted;
     int lpf;
     int uplink;
     char last[256];
@@ -121,9 +120,6 @@ count_tetra_warnings(dsd_neo_log_level_t level, const char* text, void* ctx) {
     DSD_SNPRINTF(g_warns.last, sizeof g_warns.last, "%s", text);
     if (std::strstr(text, "TETRA cannot decode at")) {
         g_warns.rate++;
-    }
-    if (std::strstr(text, "samples per symbol")) {
-        g_warns.ted++;
     }
     if (std::strstr(text, "channel filter is off")) {
         g_warns.lpf++;
@@ -307,37 +303,30 @@ test_predicate_truth_table(void) {
         int cqpsk;
         int symbol_rate;
         int ted_sps;
-        int override_sps;
         int lpf;
         int want;
     };
 
     static const Row rows[] = {
-        {"72 kHz baseline", 72000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 4, 0, 1, 1},
-        {"WIDE profile", 72000, DSD_CH_LPF_PROFILE_WIDE, 1, 18000, 4, 0, 1, 0},
-        {"P25 CQPSK profile", 72000, DSD_CH_LPF_PROFILE_P25_CQPSK, 1, 18000, 4, 0, 1, 0},
-        {"CQPSK off", 72000, DSD_CH_LPF_PROFILE_TETRA, 0, 18000, 4, 0, 1, 0},
-        {"4800 sym/s", 72000, DSD_CH_LPF_PROFILE_TETRA, 1, 4800, 4, 0, 1, 0},
-        {"sps 5 at 72 kHz", 72000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 5, 0, 1, 0},
-        {"override 8 at 72 kHz (in range, inconsistent)", 72000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 4, 8, 1, 0},
-        /* The Gardner TED and the FLL run at ted_sps (an override reaches it only at the next rate refresh), so an
-           override the rate agrees with does not run the chain until ted_sps agrees too. */
-        {"override 4 at 72 kHz over ted_sps 10", 72000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 10, 4, 1, 0},
-        {"override 4 at 72 kHz over ted_sps 4", 72000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 4, 4, 1, 1},
-        {"override 16 at 72 kHz", 72000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 4, 16, 1, 0},
-        {"override 16 at 288 kHz", 288000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 16, 16, 1, 0},
-        {"18 kHz (sps 1)", 18000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 1, 0, 1, 0},
-        {"162 kHz (sps 9)", 162000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 9, 0, 1, 0},
-        {"48 kHz (no whole sps)", 48000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 3, 0, 1, 0},
-        {"channel LPF off", 72000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 4, 0, 0, 0},
-        {"rate 0", 0, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 4, 0, 1, 0},
+        {"72 kHz baseline", 72000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 4, 1, 1},
+        {"WIDE profile", 72000, DSD_CH_LPF_PROFILE_WIDE, 1, 18000, 4, 1, 0},
+        {"P25 CQPSK profile", 72000, DSD_CH_LPF_PROFILE_P25_CQPSK, 1, 18000, 4, 1, 0},
+        {"CQPSK off", 72000, DSD_CH_LPF_PROFILE_TETRA, 0, 18000, 4, 1, 0},
+        {"4800 sym/s", 72000, DSD_CH_LPF_PROFILE_TETRA, 1, 4800, 4, 1, 0},
+        {"sps 5 at 72 kHz", 72000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 5, 1, 0},
+        {"sps 8 at 72 kHz (in range, inconsistent)", 72000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 8, 1, 0},
+        {"sps 16 at 288 kHz", 288000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 16, 1, 0},
+        {"18 kHz (sps 1)", 18000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 1, 1, 0},
+        {"162 kHz (sps 9)", 162000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 9, 1, 0},
+        {"48 kHz (no whole sps)", 48000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 3, 1, 0},
+        {"channel LPF off", 72000, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 4, 0, 0},
+        {"rate 0", 0, DSD_CH_LPF_PROFILE_TETRA, 1, 18000, 4, 1, 0},
     };
 
     for (const Row& r : rows) {
         DSD_MEMSET(s, 0, sizeof(*s));
         configure_cqpsk(s, r.rate, r.profile, r.symbol_rate, r.ted_sps);
         s->cqpsk_enable = r.cqpsk;
-        s->ted_sps_override = r.override_sps;
         s->channel_lpf_enable = r.lpf;
         rc |= expect_int(r.what, dsd_demod_tetra_chain_wanted(s), r.want);
     }
@@ -446,8 +435,6 @@ test_cqpsk_timing_sps(void) {
     rc |= expect_int("timing sps: unset", dsd_cqpsk_timing_sps(s), 5);
     s->ted_sps = 4;
     rc |= expect_int("timing sps: ted_sps", dsd_cqpsk_timing_sps(s), 4);
-    s->ted_sps_override = 8;
-    rc |= expect_int("timing sps: an override not yet applied", dsd_cqpsk_timing_sps(s), 4);
     rc |= expect_int("timing sps: NULL", dsd_cqpsk_timing_sps(NULL), 5);
     free_demod(s);
     return rc;
@@ -717,20 +704,6 @@ test_warned_fallbacks(void) {
     rc |= expect_last_warning("LPF off: text", "TETRA receive chain inactive: the channel filter is off "
                                                "(DSD_NEO_CHANNEL_LPF=0); unset DSD_NEO_CHANNEL_LPF or set it to 1.\n");
 
-    /* A TED override inconsistent with the rate (sps 8 at 72 kHz). */
-    rc |= make_active(s, 0.0, 0.0);
-    g_warns = WarnCounts{};
-    s->ted_sps_override = 8;
-    squelch_next_blocks(s, 1);
-    (void)run_block(s, block.data(), 1440);
-    (void)run_block(s, block.data(), 1440);
-    rc |= expect_int("override 8: chain inactive", s->tetra_chain, 0);
-    rc |= expect_int("override 8: one warning", g_warns.total, 1);
-    rc |= expect_int("override 8: names the samples per symbol", g_warns.ted, 1);
-    rc |= expect_last_warning("override 8: text",
-                              "TETRA receive chain inactive: a timing setting from another mode is in force (8 "
-                              "samples per symbol, where 72000 Hz needs 4), so TETRA cannot decode.\n");
-
     /* A rate out of the domain, from a cold start: inactive from the first block, warned once. */
     DSD_MEMSET(s, 0, sizeof(*s));
     configure_cqpsk(s, 48000, DSD_CH_LPF_PROFILE_TETRA, 18000, 3);
@@ -749,18 +722,17 @@ test_warned_fallbacks(void) {
     (void)run_block(s, b48.data(), 960);
     rc |= expect_int("48 kHz, next stream: warns again", g_warns.rate, 2);
 
-    /* Out of the domain the rate is the whole story: an override set for it and the channel filter off say nothing
-       more (the generic path decodes no TETRA at 48, 78.125 or 93.75 kHz whatever they are). */
+    /* Out of the domain the rate is the whole story: the channel filter off says nothing
+       more (the generic path decodes no TETRA at 48, 78.125 or 93.75 kHz whatever it is). */
     DSD_MEMSET(s, 0, sizeof(*s));
     configure_cqpsk(s, 78125, DSD_CH_LPF_PROFILE_TETRA, 18000, 4);
-    s->ted_sps_override = 4;
     s->channel_lpf_enable = 0;
     g_warns = WarnCounts{};
     const std::vector<float> b78 = constant_block(1250, 0.01f, 0.0f);
     (void)run_block(s, b78.data(), 1250);
     (void)run_block(s, b78.data(), 1250);
-    rc |= expect_int("78.125 kHz, override, LPF off: chain inactive", s->tetra_chain, 0);
-    rc |= expect_int("78.125 kHz, override, LPF off: one warning", g_warns.total, 1);
+    rc |= expect_int("78.125 kHz, LPF off: chain inactive", s->tetra_chain, 0);
+    rc |= expect_int("78.125 kHz, LPF off: one warning", g_warns.total, 1);
     rc |= expect_last_warning("78.125 kHz: text", "TETRA receive chain inactive: TETRA cannot decode at 78125 Hz; it "
                                                   "needs a multiple of 18 kHz from 36 to 144 kHz (a 72 kHz DSP "
                                                   "bandwidth).\n");
@@ -866,17 +838,6 @@ test_uplink_keeps_channel_filter_only(void) {
     if (s->result_len <= 0) {
         rc |= fail("uplink: no symbols");
     }
-
-    /* A TED override does not reach the uplink's channel filter, so nothing is said of one. */
-    const std::vector<float> quiet = constant_block(1440, 0.01f, 0.0f);
-    DSD_MEMSET(s, 0, sizeof(*s));
-    configure_tetra(s, 72000);
-    s->tetra_uplink = 1;
-    s->ted_sps_override = 8;
-    g_warns = WarnCounts{};
-    (void)run_block(s, quiet.data(), 1440);
-    rc |= expect_int("uplink, override 8: channel filter", dsd_demod_tetra_channel_runs(s), 1);
-    rc |= expect_int("uplink, override 8: nothing warned", g_warns.total, 0);
 
     /* The AGC averages with the earlier path's 0.45: from 1.0, after 8 samples of |x|^2 = 0.25 the average is
        0.25 + 0.75 * 0.55^8, where the chain's 0.1 would leave 0.25 + 0.75 * 0.9^8. */

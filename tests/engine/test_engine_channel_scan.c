@@ -97,7 +97,6 @@ dsd_engine_scan_dsp_rate_hz(const dsd_opts* opts, const dsd_state* state) {
  * then and what the frontends were shown (cleared, as the real one clears it); the TED timing is what a test sets. */
 static int g_tetra_visit_resets;
 static int g_tetra_visit_reset_held;
-static int g_tetra_ted_override;
 static int g_tetra_ted_applied;
 
 void
@@ -109,16 +108,11 @@ tetra_scan_visit_reset(dsd_opts* opts, dsd_state* state) {
     dsd_tetra_publication_reset(&state->tetra_pub);
 }
 
-void
-dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state, int* override_sps, int* applied_sps) {
+int
+dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state) {
     (void)opts;
     (void)state;
-    if (override_sps) {
-        *override_sps = g_tetra_ted_override;
-    }
-    if (applied_sps) {
-        *applied_sps = g_tetra_ted_applied;
-    }
+    return g_tetra_ted_applied;
 }
 
 /* Whether the stream settled on another receive profile than TETRA's (trunk_tuning.c, issue #890): what a test sets. */

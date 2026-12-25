@@ -244,7 +244,6 @@ struct RtlRetuneProfile {
     int levels = 0;
     int channel_profile = 0;
     int ted_sps = 0;
-    int ted_override = 0;
     int tuner_gain_is_set = 0;
     int tuner_gain_tenth_db = 0;
     int tuner_gain_is_auto = 0;
@@ -736,7 +735,6 @@ static int rtl_stream_take_pending_retune_profile(RtlRetuneProfile* out_profile,
                                                   uint32_t target_freq_hz);
 static void rtl_stream_store_pending_retune_profile(uint32_t target_freq_hz, int cqpsk_enable, int symbol_rate_hz,
                                                     int levels, int channel_profile, int ted_sps,
-                                                    int persist_ted_override,
                                                     const rtl_stream_retune_gain_profile* gain_profile);
 static int rtl_stream_apply_retune_profile(const RtlRetuneProfile* profile, uint32_t center_freq_hz);
 static void rtl_decode_health_reset(void);
@@ -3060,9 +3058,6 @@ demod_effective_ted_sps(const struct demod_state* s) {
     if (!s) {
         return 5;
     }
-    if (s->ted_sps_override > 0) {
-        return s->ted_sps_override;
-    }
     return (s->ted_sps > 0) ? s->ted_sps : 5;
 }
 
@@ -3171,10 +3166,9 @@ demod_reset_ted_delay_for_retune(struct demod_state* s) {
 }
 
 static void
-demod_apply_pending_ted_override(struct demod_state* s) {
+demod_apply_pending_costas_reset(struct demod_state* s) {
     if (debug_cqpsk_enabled()) {
-        DSD_FPRINTF(stderr, "[COSTAS-RESET] pending=%d ted_sps=%d override=%d\n", s->costas_reset_pending, s->ted_sps,
-                    s->ted_sps_override);
+        DSD_FPRINTF(stderr, "[COSTAS-RESET] pending=%d ted_sps=%d\n", s->costas_reset_pending, s->ted_sps);
     }
     if (s->costas_reset_pending) {
         s->costas_state.freq = 0.0f;
@@ -3182,9 +3176,6 @@ demod_apply_pending_ted_override(struct demod_state* s) {
         s->costas_state.error = 0.0f;
         s->costas_state.error_smooth = 0.0f;
         s->costas_reset_pending = 0;
-    }
-    if (s->ted_sps_override > 0 && s->ted_sps != s->ted_sps_override) {
-        s->ted_sps = s->ted_sps_override;
     }
 }
 
@@ -3225,14 +3216,13 @@ demod_log_post_retune_state(const struct demod_state* s, const DemodRetuneResetP
         * (((float)s->complex_rate / (float)(s->ted_sps > 0 ? s->ted_sps : 5)) / 6.28318530717958647692f);
     DSD_FPRINTF(stderr,
                 "[RETUNE] reason=%s previous_freq=%u next_freq=%u previous_rate=%d next_rate=%d fll_action=%s "
-                "fll_be_before=%.1fHz fll_be_after=%.1fHz ted_sps=%d override=%d cqpsk=%d fll_be_phase=%.3f "
+                "fll_be_before=%.1fHz fll_be_after=%.1fHz ted_sps=%d cqpsk=%d fll_be_phase=%.3f "
                 "costas_freq=%.1fHz costas_phase=%.3f gardner_omega=%.3f gardner_mu=%.3f\n",
                 retune_reset_reason_name(plan.reason), plan.previous_center_freq_hz, plan.next_center_freq_hz,
                 plan.previous_complex_rate_hz, plan.next_complex_rate_hz,
                 plan.restore_cached_fll ? "restore-target" : (plan.reset_retained_fll ? "reset" : "retain"),
-                fll_be_before_hz, fll_be_freq_hz, s->ted_sps, s->ted_sps_override, s->cqpsk_enable,
-                s->fll_band_edge_state.phase, costas_freq_hz, s->costas_state.phase, s->ted_state.omega,
-                s->ted_state.mu);
+                fll_be_before_hz, fll_be_freq_hz, s->ted_sps, s->cqpsk_enable, s->fll_band_edge_state.phase,
+                costas_freq_hz, s->costas_state.phase, s->ted_state.omega, s->ted_state.mu);
 }
 
 #if defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
@@ -3309,7 +3299,7 @@ demod_reset_on_retune(struct demod_state* s, DemodRetuneResetPlan plan) {
     }
     demod_reset_ted_delay_for_retune(s);
     if (reason != DemodRetuneResetReason::CqpskReacquire) {
-        demod_apply_pending_ted_override(s);
+        demod_apply_pending_costas_reset(s);
     }
     demod_reset_histories_for_output_mode(s);
     /* A stream open's mark for the auto squelch is the channel it opened on: a reset on another centre drops it,
@@ -3347,7 +3337,6 @@ static std::atomic<int> g_pub_running_channel_profile{0};
 /* dsd_demod_tetra_stage(): what bounds the noise of a TETRA-profile stream, for the SNR bias. */
 static std::atomic<int> g_pub_tetra_stage{0};
 static std::atomic<int> g_pub_ted_sps{10};
-static std::atomic<int> g_pub_ted_sps_override{0};
 static std::atomic<int> g_pub_cqpsk_enable{0};
 static std::atomic<int> g_pub_ted_bias_q14{0};
 static std::atomic<int> g_pub_rate_out{48000};
@@ -10026,10 +10015,9 @@ stream_replay_request_of(const dsd_opts* opts) {
 
 /* Whether TETRA's own channel filter would run on a replay that keeps @p cfg's recorded complex rate (issue #806
  * §13.8), as dsd_demod_tetra_channel_runs() decides it once the stream runs: a rate in TETRA's domain, the channel filter
- * not forced off (DSD_NEO_CHANNEL_LPF=0), and a TED override of @p ted_sps_override samples per symbol, if any, that
- * times that rate's symbols (an uplink session's filter does not see one, @p uplink). */
+ * not forced off (DSD_NEO_CHANNEL_LPF=0). */
 static int
-replay_tetra_channel_runs(const dsd_iq_replay_config* cfg, int uplink, int ted_sps_override) {
+replay_tetra_channel_runs(const dsd_iq_replay_config* cfg) {
     const dsdneoRuntimeConfig* env = dsd_neo_get_config();
     if (env && env->channel_lpf_is_set && env->channel_lpf_enable == 0) {
         return 0;
@@ -10039,25 +10027,19 @@ replay_tetra_channel_runs(const dsd_iq_replay_config* cfg, int uplink, int ted_s
         return 0;
     }
     const uint32_t rate_hz = nominal_hz / cfg->base_decimation;
-    if (rate_hz > (uint32_t)INT_MAX || !dsd_tetra_dsp_rate_runs((int)rate_hz)) {
-        return 0;
-    }
-    return uplink || ted_sps_override <= 0 || (uint32_t)ted_sps_override * DSD_TETRA_SYMBOL_RATE_HZ == rate_hz;
+    return rate_hz <= (uint32_t)INT_MAX && dsd_tetra_dsp_rate_runs((int)rate_hz);
 }
 
 /* The replay planner's filter domain (issue #806 §13.8): the highest complex rate the channel filter @p req's mode
  * runs is designed at. None for the analog monitor, whose filter follows its width, nor for TETRA where its own filter
  * runs at the recorded rate (its design covers TETRA's domain); every other digital mode, TETRA's included where its
- * filter would not run, filters with the digital profiles (DSD_DIGITAL_CHANNEL_MAX_RATE_HZ). A replay opens with no TED
- * override (the stream's open clears it), so the plan of a stream about to open, or about to reopen for a re-plan,
- * takes none. */
+ * filter would not run, filters with the digital profiles (DSD_DIGITAL_CHANNEL_MAX_RATE_HZ). */
 static uint32_t
-replay_max_complex_rate_hz(const rtl_stream_replay_request* req, const dsd_iq_replay_config* cfg, int uplink,
-                           int ted_sps_override) {
+replay_max_complex_rate_hz(const rtl_stream_replay_request* req, const dsd_iq_replay_config* cfg) {
     if (req->analog_family) {
         return 0U;
     }
-    if (req->frame_tetra == 1 && replay_tetra_channel_runs(cfg, uplink, ted_sps_override)) {
+    if (req->frame_tetra == 1 && replay_tetra_channel_runs(cfg)) {
         return 0U;
     }
     return (uint32_t)DSD_DIGITAL_CHANNEL_MAX_RATE_HZ;
@@ -10066,7 +10048,7 @@ replay_max_complex_rate_hz(const rtl_stream_replay_request* req, const dsd_iq_re
 /* The rate chain a replay of @p replay_cfg runs for @p req (dsd_iq_replay_plan_rate()): DSD_IQ_OK with @p out_plan and
  * @p out_target_hz, or the planner's error with the reason in @p err_buf. */
 static int
-stream_plan_replay_rate(const rtl_stream_replay_request* req, int uplink, const dsd_iq_replay_config* replay_cfg,
+stream_plan_replay_rate(const rtl_stream_replay_request* req, const dsd_iq_replay_config* replay_cfg,
                         dsd_iq_replay_rate_plan* out_plan, uint32_t* out_target_hz, char* err_buf,
                         size_t err_buf_size) {
     /* The request when a user or a config asked for one, else the bandwidth the sidecar recorded (a WAV records none:
@@ -10077,8 +10059,7 @@ stream_plan_replay_rate(const rtl_stream_replay_request* req, int uplink, const 
     const uint32_t required_hz = req->frame_tetra == 1 ? (uint32_t)DSD_TETRA_SYMBOL_RATE_HZ : 0U;
     *out_target_hz = target_hz;
     return dsd_iq_replay_plan_rate(replay_cfg, target_hz, required_hz, explicit_target,
-                                   replay_max_complex_rate_hz(req, replay_cfg, uplink, 0), out_plan, err_buf,
-                                   err_buf_size);
+                                   replay_max_complex_rate_hz(req, replay_cfg), out_plan, err_buf, err_buf_size);
 }
 
 /* Plan the replay's rate chain for the mode about to run (dsd_iq_replay_plan_rate()) and write it into @p replay_cfg.
@@ -10090,8 +10071,7 @@ stream_open_plan_replay_rate(const dsd_opts* opts, dsd_iq_replay_config* replay_
     dsd_iq_replay_rate_plan plan;
     char err_buf[256] = {0};
     const rtl_stream_replay_request req = stream_replay_request_of(opts);
-    if (stream_plan_replay_rate(&req, opts->tetra_uplink != 0, replay_cfg, &plan, &target_hz, err_buf, sizeof(err_buf))
-            != DSD_IQ_OK
+    if (stream_plan_replay_rate(&req, replay_cfg, &plan, &target_hz, err_buf, sizeof(err_buf)) != DSD_IQ_OK
         || dsd_iq_replay_apply_rate_plan(replay_cfg, &plan) != DSD_IQ_OK) {
         LOG_ERROR("IQ replay: '%s' cannot run at the %u Hz DSP rate%s: %s.\n", replay_cfg->metadata_path,
                   (unsigned)target_hz, opts->frame_tetra == 1 ? " TETRA needs" : "",
@@ -12055,7 +12035,6 @@ stream_replay_plan_for_request(const dsd_opts* opts, const char* path, const rtl
     char err[256] = {0};
     dsd_iq_replay_open_opts open_opts;
     dsd_iq_replay_open_opts_from(opts, &open_opts);
-    const int uplink = opts->tetra_uplink != 0;
     if (dsd_iq_replay_read_metadata_with(path, &open_opts, &cfg, err, sizeof(err)) != DSD_IQ_OK) {
         if (why && why_size > 0U) {
             DSD_SNPRINTF(why, why_size, "%s", err[0] ? err : "its metadata cannot be read");
@@ -12063,7 +12042,7 @@ stream_replay_plan_for_request(const dsd_opts* opts, const char* path, const rtl
         return -1;
     }
     uint32_t target_hz = 0U;
-    const int rc = stream_plan_replay_rate(req, uplink, &cfg, plan, &target_hz, err, sizeof(err));
+    const int rc = stream_plan_replay_rate(req, &cfg, plan, &target_hz, err, sizeof(err));
     dsd_iq_replay_config_clear(&cfg);
     if (rc != DSD_IQ_OK) {
         if (why && why_size > 0U) {
@@ -12943,7 +12922,6 @@ rtl_stream_publish_demod_profile_snapshot(void) {
         std::memory_order_relaxed);
     g_pub_tetra_stage.store(dsd_demod_tetra_stage(&demod), std::memory_order_relaxed);
     g_pub_ted_sps.store(demod.ted_sps, std::memory_order_relaxed);
-    g_pub_ted_sps_override.store(demod.ted_sps_override, std::memory_order_relaxed);
     g_pub_rate_out.store(demod.rate_out, std::memory_order_relaxed);
     g_pub_complex_rate.store(demod.complex_rate, std::memory_order_relaxed);
     g_pub_post_downsample.store(demod.post_downsample, std::memory_order_relaxed);
@@ -12955,11 +12933,6 @@ rtl_stream_publish_demod_profile_snapshot(void) {
 extern "C" int
 rtl_stream_get_ted_sps(void) {
     return g_pub_ted_sps.load(std::memory_order_relaxed);
-}
-
-extern "C" int
-rtl_stream_get_ted_sps_override(void) {
-    return g_pub_ted_sps_override.load(std::memory_order_relaxed);
 }
 
 extern "C" int
@@ -13252,65 +13225,11 @@ rtl_stream_set_ted_sps(int sps) {
     if (sps > 64) {
         sps = 64;
     }
-    /* Only set the override here, NOT ted_sps itself.
-     *
-     * This fixes a race condition where an engine retune request sets ted_sps
-     * before the hardware retune completes, causing the DSP thread to
-     * process stale samples (from the old frequency) with the new SPS.
-     *
-     * By only setting the override, the DSP continues with the current
-     * (correct for current signal) SPS until the controller thread applies
-     * the hardware retune and calls rtl_demod_maybe_refresh_ted_sps_after_rate_change,
-     * which will see the override and apply it at the right time.
-     *
-     * This keeps timing/carrier configuration changes aligned with the
-     * actual frequency change, not applied prematurely.
-     *
-     * We also set costas_reset_pending to signal that the Costas loop should
-     * be reset on the next retune. Some demodulators reset Costas when the
-     * symbol rate changes; in dsd-neo the ted_sps may already be updated by
-     * other code paths before retune runs.
-     */
     /* Debug: log set_ted_sps call */
     {
         if (debug_cqpsk_enabled()) {
-            DSD_FPRINTF(stderr, "[SET_TED_SPS] sps=%d current_ted_sps=%d will_set_pending=%d\n", sps, demod.ted_sps,
+            DSD_FPRINTF(stderr, "[SET_TED_SPS] sps=%d current_ted_sps=%d will_reset=%d\n", sps, demod.ted_sps,
                         (sps != demod.ted_sps) ? 1 : 0);
-        }
-    }
-    if (sps != demod.ted_sps) {
-        demod.costas_reset_pending = 1;
-    }
-    demod.ted_sps_override = sps;
-    rtl_stream_install_cqpsk_profile_for_sps(sps);
-    if (demod.complex_rate > 0) {
-        int sym_rate = (demod.complex_rate + (sps / 2)) / sps;
-        if (sym_rate > 0) {
-            (void)rtl_stream_set_symbol_profile(sym_rate, demod.symbol_levels == 2 ? 2 : 4, demod.channel_lpf_profile);
-        }
-    }
-    rtl_stream_publish_demod_profile_snapshot();
-}
-
-extern "C" void
-rtl_stream_clear_ted_sps_override(void) {
-    demod.ted_sps_override = 0;
-    g_pub_ted_sps_override.store(0, std::memory_order_relaxed);
-}
-
-extern "C" void
-rtl_stream_set_ted_sps_no_override(int sps) {
-    if (sps < 2) {
-        sps = 2;
-    }
-    if (sps > 64) {
-        sps = 64;
-    }
-    /* Debug: log set_ted_sps_no_override call */
-    {
-        if (debug_cqpsk_enabled()) {
-            DSD_FPRINTF(stderr, "[SET_TED_SPS_NO_OVERRIDE] sps=%d current_ted_sps=%d will_reset=%d\n", sps,
-                        demod.ted_sps, (sps != demod.ted_sps) ? 1 : 0);
         }
     }
     /* Reset Costas loop IMMEDIATELY when SPS changes, not via pending flag.
@@ -13340,8 +13259,7 @@ rtl_stream_set_ted_sps_no_override(int sps) {
         }
     }
     rtl_stream_publish_demod_profile_snapshot();
-    /* Does NOT set ted_sps_override, allowing rate-change refresh to recalculate SPS later from
-       the symbol profile published above. Use when returning to CC or switching protocols. */
+    /* A rate change recalculates the SPS from the symbol profile published above. */
 }
 
 extern "C" void
@@ -13751,8 +13669,7 @@ static int g_profile_req_cqpsk = -1;   /* -1 = leave unchanged */
 static int g_profile_req_sym_rate = 0; /* <=0 = leave symbol profile unchanged */
 static int g_profile_req_levels = 0;
 static int g_profile_req_chan = -1;
-static int g_profile_req_ted_sps = -1; /* <0 = leave timing untouched, 0 = clear override only */
-static int g_profile_req_ted_sps_is_override = 0;
+static int g_profile_req_ted_sps = -1; /* <=0 = none asked */
 /* The demod profile the demod thread took and has not finished applying (rtl_stream_take_demod_profile_request() to
    the end of rtl_stream_consume_demod_profile_request()): what the stream will run before the published profile says
    so, which a request queued meanwhile may leave in force (rtl_stream_profile_may_land_fsk9600_locked()). */
@@ -14029,7 +13946,7 @@ rtl_stream_family_landing_after_pending(void) {
 }
 
 static void rtl_stream_follow_fsk_resample_decision(int symbol_rate_before_hz);
-static int rtl_stream_landing_ted_sps(int ted_sps, int ted_sps_is_override, int symbol_rate_hz);
+static int rtl_stream_landing_ted_sps(int ted_sps, int symbol_rate_hz);
 
 /* Shared application order for both the immediate and the deferred path.
  * use_gate selects the gated public toggle (callers outside the demod
@@ -14050,8 +13967,8 @@ rtl_stream_apply_decode_symbol_profile(int symbol_rate_hz, int levels, int chann
 }
 
 static void
-rtl_stream_apply_demod_profile_params(int cqpsk, int sym_rate, int levels, int chan, int ted_sps,
-                                      int ted_sps_is_override, int use_gate, int digital_decode) {
+rtl_stream_apply_demod_profile_params(int cqpsk, int sym_rate, int levels, int chan, int ted_sps, int use_gate,
+                                      int digital_decode) {
     if (!digital_decode && dsd_demod_analog_monitor_active(&demod)) {
         /* A profile no digital decode asked for (a frame-sync hunt's, a restore's) never takes the monitor away: one
            that lands after the request that put the monitor back is stale, and that request wins (issue #899). */
@@ -14065,17 +13982,10 @@ rtl_stream_apply_demod_profile_params(int cqpsk, int sym_rate, int levels, int c
         }
     }
     if (sym_rate > 0) {
-        ted_sps = rtl_stream_landing_ted_sps(ted_sps, ted_sps_is_override, sym_rate);
+        ted_sps = rtl_stream_landing_ted_sps(ted_sps, sym_rate);
     }
-    if (ted_sps >= 0) {
-        rtl_stream_clear_ted_sps_override();
-        if (ted_sps > 0) {
-            if (ted_sps_is_override) {
-                rtl_stream_set_ted_sps(ted_sps);
-            } else {
-                rtl_stream_set_ted_sps_no_override(ted_sps);
-            }
-        }
+    if (ted_sps > 0) {
+        rtl_stream_set_ted_sps(ted_sps);
     }
     if (sym_rate > 0) {
         if (rtl_stream_apply_decode_symbol_profile(sym_rate, levels, chan, digital_decode) != 0) {
@@ -14085,25 +13995,24 @@ rtl_stream_apply_demod_profile_params(int cqpsk, int sym_rate, int levels, int c
 }
 
 /* Whether the published profile is one a symbol profile request at @p rate leaves as it is apart from its values: the
- * FSK discriminator with CQPSK off and no TED override, at a complex rate @p rate divides (so the TED the request lands
- * at, the complex rate over the symbol rate, is exact). */
+ * FSK discriminator with CQPSK off, at a complex rate @p rate divides (so the TED the request lands at, the complex rate
+ * over the symbol rate, is exact). */
 static int
 rtl_stream_published_plain_fsk(int rate) {
     const int complex_rate = g_pub_complex_rate.load(std::memory_order_relaxed);
-    return g_pub_ted_sps_override.load(std::memory_order_relaxed) == 0
-           && g_pub_cqpsk_enable.load(std::memory_order_relaxed) == 0
+    return g_pub_cqpsk_enable.load(std::memory_order_relaxed) == 0
            && g_pub_output_kind.load(std::memory_order_relaxed) == DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR
            && complex_rate > 0 && complex_rate % rate == 0;
 }
 
 /* Whether the published profile already is what a symbol profile request of these values would apply: a plain FSK
- * profile (rtl_stream_published_plain_fsk()) with CQPSK left off, no override asked, the same rate and levels, a channel
+ * profile (rtl_stream_published_plain_fsk()) with CQPSK left off, the same rate and levels, a channel
  * profile the request passes through as it is, and the TED the request lands at the published one. Conservative:
  * anything the request's own transforms could change (CQPSK, the TETRA profile, an M17 encoder's WIDE channel) reads as
  * no repeat. */
 static int
-rtl_stream_demod_request_repeats_published(int cqpsk, int rate, int levels, int chan, int ted, int ovr) {
-    if (ovr || cqpsk > 0 || !rtl_stream_published_plain_fsk(rate)) {
+rtl_stream_demod_request_repeats_published(int cqpsk, int rate, int levels, int chan, int ted) {
+    if (cqpsk > 0 || !rtl_stream_published_plain_fsk(rate)) {
         return 0;
     }
     if (chan < DSD_CH_LPF_PROFILE_WIDE || chan >= DSD_CH_LPF_PROFILE_TETRA
@@ -14121,21 +14030,20 @@ rtl_stream_demod_request_repeats_published(int cqpsk, int rate, int levels, int 
  * values as the demod-only request still queued, or, with none queued or taken and unsettled, the published profile.
  * Called with g_profile_req_m held. */
 static int
-rtl_stream_demod_request_repeats_locked(int cqpsk, int rate, int levels, int chan, int ted, int ovr) {
+rtl_stream_demod_request_repeats_locked(int cqpsk, int rate, int levels, int chan, int ted) {
     if (rate <= 0) {
         return 0;
     }
     if (g_profile_req_pending.load(std::memory_order_acquire)) {
         return g_profile_req_has_demod && g_profile_req_analog_family < 0 && !g_profile_req_digital_landing
                && g_profile_req_cqpsk == cqpsk && g_profile_req_sym_rate == rate && g_profile_req_levels == levels
-               && g_profile_req_chan == chan && g_profile_req_ted_sps == ted
-               && g_profile_req_ted_sps_is_override == (ovr ? 1 : 0);
+               && g_profile_req_chan == chan && g_profile_req_ted_sps == ted;
     }
     if (rtl_stream_receive_request_outcome(g_rx_req_seq.load(std::memory_order_relaxed))
         == RTL_STREAM_RX_REQUEST_PENDING) {
         return 0; /* taken and not yet applied: what it leaves is not published yet */
     }
-    return rtl_stream_demod_request_repeats_published(cqpsk, rate, levels, chan, ted, ovr);
+    return rtl_stream_demod_request_repeats_published(cqpsk, rate, levels, chan, ted);
 }
 
 static void rtl_stream_prepare_reader_model(void);
@@ -14147,11 +14055,11 @@ static void rtl_stream_prepare_reader_model(void);
    apply. The fields that move the rate or the levels (rtl_stream_apply_demod_profile_params()): a positive symbol
    rate, which lands with its levels whatever the TED; with none, a positive TED, which sets the rate the complex rate
    gives over it and keeps the levels (rtl_stream_ted_request_symbol_rate()); and CQPSK on, which sets four levels and
-   never runs the path. Levels apply only with a rate, a TED of 0 clears the override alone, and the channel profile,
-   the override flag and the digital-decode mark move neither (the mark can only keep the request off the monitor); a
+   never runs the path. Levels apply only with a rate, a TED of 0 moves nothing, and the channel profile
+   and the digital-decode mark move neither (the mark can only keep the request off the monitor); a
    queued family request moves no rate, and the complex rate moves only with a rate chain (an open, a retune), never
    with a profile. A CQPSK toggle's (0, 0, 0) on a 9600/2 stream lands the path, and so do a hunt step (-1, 9600, 2)
-   over a CQPSK-off stream and a TED-only (-1, 0, 0, -1, 5, 0) on a 48 kHz 4800/2 one; a profile that can only end on
+   over a CQPSK-off stream and a TED-only (-1, 0, 0, -1, 5) on a 48 kHz 4800/2 one; a profile that can only end on
    CQPSK, or off 9600/2, cannot. A request the take pairs with a queued
    digital family request (a landing, or the switch out of analog) has its CQPSK resolved as a landing's
    (rtl_demod_landing_cqpsk(): DSD_NEO_CQPSK replaces a value that is not the target's own, -1 included), and so has a
@@ -14179,9 +14087,8 @@ rtl_stream_cqpsk_may_end_off_locked(int cqpsk_enable) {
     return cqpsk_off;
 }
 
-/* The symbol rate a request's TED of @p ted_sps sets when the request names no rate: both TED setters
-   (rtl_stream_set_ted_sps(), rtl_stream_set_ted_sps_no_override()) clamp it and set the profile to the complex rate
-   over it, rounded. 0 when it sets none. */
+/* The symbol rate a request's TED of @p ted_sps sets when the request names no rate: the TED setter
+   (rtl_stream_set_ted_sps()) clamps it and sets the profile to the complex rate over it, rounded. 0 when it sets none. */
 static int
 rtl_stream_ted_request_symbol_rate(int ted_sps) {
     const int complex_rate = g_pub_complex_rate.load(std::memory_order_relaxed);
@@ -14236,14 +14143,14 @@ rtl_stream_profile_may_land_fsk9600_locked(int cqpsk_enable, int symbol_rate_hz,
 /* A demod profile request into the queue, replacing a queued one whole (g_profile_req_m held). */
 static void
 rtl_stream_queue_demod_profile_locked(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile,
-                                      int ted_sps, int ted_sps_is_override, int digital_decode) {
+                                      int ted_sps, int digital_decode) {
     g_profile_req_cqpsk_after = (cqpsk_enable >= 0) ? (cqpsk_enable ? 1 : 0) : rtl_stream_requested_cqpsk_locked();
     g_profile_req_family_after = rtl_stream_requested_family_locked();
     g_profile_req_landing_after = rtl_stream_requested_landing_locked();
     /* Numbered as every queued request (its ordering against a retune's family, its settlement), and applied as any
        other; only one that may change the receive chain moves the change counter (issue #834). */
-    const int repeats = rtl_stream_demod_request_repeats_locked(cqpsk_enable, symbol_rate_hz, levels, channel_profile,
-                                                                ted_sps, ted_sps_is_override);
+    const int repeats =
+        rtl_stream_demod_request_repeats_locked(cqpsk_enable, symbol_rate_hz, levels, channel_profile, ted_sps);
     (void)rtl_stream_number_request_locked();
     if (!repeats) {
         rtl_stream_note_receive_change_locked();
@@ -14255,7 +14162,6 @@ rtl_stream_queue_demod_profile_locked(int cqpsk_enable, int symbol_rate_hz, int 
     g_profile_req_levels = levels;
     g_profile_req_chan = channel_profile;
     g_profile_req_ted_sps = ted_sps;
-    g_profile_req_ted_sps_is_override = ted_sps_is_override ? 1 : 0;
     g_profile_req_pending.store(1, std::memory_order_release);
 }
 
@@ -14270,11 +14176,8 @@ rtl_stream_reader_model_wanted_locked(int cqpsk_enable, int symbol_rate_hz, int 
 
 static int
 rtl_stream_queue_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile, int ted_sps,
-                               int ted_sps_is_override, int digital_decode) {
+                               int digital_decode) {
     if (symbol_rate_hz > 0 && levels != 2 && levels != 4) {
-        return -1;
-    }
-    if (ted_sps_is_override && ted_sps <= 0) {
         return -1;
     }
     if (!g_stream) {
@@ -14288,8 +14191,8 @@ rtl_stream_queue_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels,
          * request queued during teardown is discarded by the next open
          * (rtl_stream_clear_demod_profile_request). */
         const int symbol_rate_before_hz = demod.symbol_rate_hz;
-        rtl_stream_apply_demod_profile_params(cqpsk_enable, symbol_rate_hz, levels, channel_profile, ted_sps,
-                                              ted_sps_is_override, 1, digital_decode);
+        rtl_stream_apply_demod_profile_params(cqpsk_enable, symbol_rate_hz, levels, channel_profile, ted_sps, 1,
+                                              digital_decode);
         rtl_stream_follow_fsk_resample_decision(symbol_rate_before_hz);
         rtl_stream_settle_all_requests();
         return 0;
@@ -14307,23 +14210,20 @@ rtl_stream_queue_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels,
             continue;
         }
         rtl_stream_queue_demod_profile_locked(cqpsk_enable, symbol_rate_hz, levels, channel_profile, ted_sps,
-                                              ted_sps_is_override, digital_decode);
+                                              digital_decode);
         return 0;
     }
 }
 
 extern "C" int
-rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile, int ted_sps,
-                                 int ted_sps_is_override) {
-    return rtl_stream_queue_demod_profile(cqpsk_enable, symbol_rate_hz, levels, channel_profile, ted_sps,
-                                          ted_sps_is_override, 0);
+rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile, int ted_sps) {
+    return rtl_stream_queue_demod_profile(cqpsk_enable, symbol_rate_hz, levels, channel_profile, ted_sps, 0);
 }
 
 extern "C" int
 rtl_stream_request_decode_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile,
-                                        int ted_sps, int ted_sps_is_override) {
-    return rtl_stream_queue_demod_profile(cqpsk_enable, symbol_rate_hz, levels, channel_profile, ted_sps,
-                                          ted_sps_is_override, 1);
+                                        int ted_sps) {
+    return rtl_stream_queue_demod_profile(cqpsk_enable, symbol_rate_hz, levels, channel_profile, ted_sps, 1);
 }
 
 /* ---------------- Receive family and analog profile ----------------
@@ -14671,22 +14571,21 @@ rtl_stream_analog_request_fits_landed_rate(int kind, int width_hz) {
  * (ProVoice's 9600 sym/s at a 12 kHz DSP rate) is timed with the open's two. */
 static void
 rtl_stream_apply_landing_ted_floor(void) {
-    if (demod.ted_sps_override <= 0 && demod.ted_sps < 2) {
+    if (demod.ted_sps < 2) {
         demod.ted_sps = 2;
         rtl_stream_publish_demod_profile_snapshot();
     }
 }
 
-/* The timing a symbol profile lands on: every request and retune profile that times its symbol rate without an
- * override (issue #806, X11). The decoder queues a TED for the rate it reads: the output rate it predicted for a
+/* The timing a symbol profile lands on: every request and retune profile that times its symbol rate (issue #806, X11). The decoder queues a TED for the rate it reads: the output rate it predicted for a
  * landing, the stream's current output rate, which the FSK discriminator's resampler (digital_resample) moves off the
  * complex rate, or a rate a retune has since moved. ted_sps is the internal timing at the complex rate, which an open
  * derives itself (rtl_demod_maybe_refresh_ted_sps_after_rate_change()) and the SNR bias and saved profiles pair with
  * that rate, so the queued value only says the timing follows the profile, and it is derived here from the complex
- * rate the profile lands at. An override, or a request that leaves the timing alone, is kept as queued. */
+ * rate the profile lands at. A request that leaves the timing alone is kept as queued. */
 static int
-rtl_stream_landing_ted_sps(int ted_sps, int ted_sps_is_override, int symbol_rate_hz) {
-    if (ted_sps <= 0 || ted_sps_is_override || symbol_rate_hz <= 0 || demod.complex_rate <= 0) {
+rtl_stream_landing_ted_sps(int ted_sps, int symbol_rate_hz) {
+    if (ted_sps <= 0 || symbol_rate_hz <= 0 || demod.complex_rate <= 0) {
         return ted_sps;
     }
     return rtl_stream_clamp_retune_ted_sps((demod.complex_rate + (symbol_rate_hz / 2)) / symbol_rate_hz);
@@ -14775,7 +14674,6 @@ struct TakenProfileRequest {
     int levels;
     int chan;
     int ted_sps;
-    int ted_sps_is_override;
     uint32_t taken_seq;
     uint32_t analog_seq;
 };
@@ -14809,7 +14707,6 @@ rtl_stream_take_demod_profile_request(TakenProfileRequest* out) {
     out->levels = g_profile_req_levels;
     out->chan = g_profile_req_chan;
     out->ted_sps = g_profile_req_ted_sps;
-    out->ted_sps_is_override = g_profile_req_ted_sps_is_override;
     out->taken_seq = g_rx_req_seq.load(std::memory_order_relaxed);
     out->analog_seq = g_profile_req_analog_seq;
     g_profile_taken_in_flight = 1;
@@ -14873,8 +14770,8 @@ rtl_stream_consume_demod_profile_request(void) {
                                                req.landing_explicit);
     }
     if (req.has_demod) {
-        rtl_stream_apply_demod_profile_params(req.cqpsk, req.sym_rate, req.levels, req.chan, req.ted_sps,
-                                              req.ted_sps_is_override, 0, req.digital_decode);
+        rtl_stream_apply_demod_profile_params(req.cqpsk, req.sym_rate, req.levels, req.chan, req.ted_sps, 0,
+                                              req.digital_decode);
     }
     if (lands_on_digital) {
         if (!leaves_analog) {
@@ -15079,7 +14976,7 @@ rtl_stream_take_pending_retune_profile(RtlRetuneProfile* out_profile, uint32_t r
 
 static void
 rtl_stream_store_pending_retune_profile(uint32_t target_freq_hz, int cqpsk_enable, int symbol_rate_hz, int levels,
-                                        int channel_profile, int ted_sps, int persist_ted_override,
+                                        int channel_profile, int ted_sps,
                                         const rtl_stream_retune_gain_profile* gain_profile) {
     if (levels != 2 && levels != 4) {
         levels = 4;
@@ -15095,7 +14992,6 @@ rtl_stream_store_pending_retune_profile(uint32_t target_freq_hz, int cqpsk_enabl
     profile.levels = levels;
     profile.channel_profile = channel_profile;
     profile.ted_sps = ted_sps;
-    profile.ted_override = persist_ted_override ? 1 : 0;
     rtl_stream_copy_retune_gain_profile(&profile, gain_profile);
     profile.target_freq_hz = target_freq_hz;
     profile.familyless_supersedes = g_familyless_retune_supersedes.load(std::memory_order_acquire);
@@ -15108,10 +15004,9 @@ rtl_stream_store_pending_retune_profile(uint32_t target_freq_hz, int cqpsk_enabl
 extern "C" void
 rtl_stream_prepare_retune_profile_for_target_with_gain(uint32_t target_freq_hz, int cqpsk_enable, int symbol_rate_hz,
                                                        int levels, int channel_profile, int ted_sps,
-                                                       int persist_ted_override,
                                                        const rtl_stream_retune_gain_profile* gain_profile) {
     rtl_stream_store_pending_retune_profile(target_freq_hz, cqpsk_enable, symbol_rate_hz, levels, channel_profile,
-                                            ted_sps, persist_ted_override, gain_profile);
+                                            ted_sps, gain_profile);
 }
 
 extern "C" int
@@ -16114,13 +16009,13 @@ rtl_stream_retune_symbol_family(const RtlRetuneProfile* profile, int lands_digit
 }
 
 /* The TED a retune profile's symbol profile runs with, once that profile has applied (a TED of 0 or less leaves the
- * timing alone). The decoder queued it for the rate it read; unless it is an override, it is timed for the complex rate
+ * timing alone). The decoder queued it for the rate it read; it is timed for the complex rate
  * the profile lands at and the symbol rate it runs (rtl_stream_landing_ted_sps()), whichever family it lands on: a GFSK
  * retune's TED for the resampled decoder rate would otherwise replace the FSK discriminator's own (issue #806, X11). */
 static void
 rtl_stream_apply_retune_ted(const RtlRetuneProfile* profile) {
     const int symbol_rate_hz = profile->symbol_rate_hz > 0 ? profile->symbol_rate_hz : demod.symbol_rate_hz;
-    int ted_sps = rtl_stream_landing_ted_sps(profile->ted_sps, profile->ted_override, symbol_rate_hz);
+    int ted_sps = rtl_stream_landing_ted_sps(profile->ted_sps, symbol_rate_hz);
     if (ted_sps <= 0) {
         return;
     }
@@ -16129,7 +16024,6 @@ rtl_stream_apply_retune_ted(const RtlRetuneProfile* profile) {
         demod.costas_reset_pending = 1;
     }
     demod.ted_sps = ted_sps;
-    demod.ted_sps_override = profile->ted_override ? ted_sps : 0;
 }
 
 /* The CQPSK state, symbol profile and TED of a retune profile that applied no family of its own, or the digital one
@@ -17606,7 +17500,7 @@ rx_request_test_analog_refusal(rtl_stream_test_rx_request_result* out) {
         analog_seq, &out->kept_analog_family, &out->kept_width_hz, &out->kept_kind, &out->kept_monitor);
     out->requested_cqpsk_after_refusal = rtl_stream_requested_cqpsk();
     out->requested_family_after_refusal = rtl_stream_requested_family();
-    (void)rtl_stream_request_demod_profile(-1, 0, 0, -1, -1, 0);
+    (void)rtl_stream_request_demod_profile(-1, 0, 0, -1, -1);
     const uint32_t later_seq = rtl_stream_receive_request_seq();
     out->second_seq_follows &= later_seq == analog_seq + 1U ? 1 : 0;
     rtl_stream_consume_demod_profile_request();
@@ -17651,14 +17545,14 @@ rx_request_test_analog_refusal(rtl_stream_test_rx_request_result* out) {
    the open also forgets the refusal, and the replaced requests, the stream before it recorded. */
 static void
 rx_request_test_dropped(rtl_stream_test_rx_request_result* out) {
-    (void)rtl_stream_request_demod_profile(-1, 0, 0, -1, -1, 0);
+    (void)rtl_stream_request_demod_profile(-1, 0, 0, -1, -1);
     const uint32_t open_seq = rtl_stream_receive_request_seq();
     rtl_stream_clear_demod_profile_request();
     out->open_outcome = rtl_stream_receive_request_outcome(open_seq);
     out->refused_outcome_after_open = rtl_stream_receive_request_outcome(out->refused_seq);
     out->analog_replaced_outcome_after_open = rtl_stream_receive_request_outcome(out->analog_replaced_seq);
 
-    (void)rtl_stream_request_demod_profile(-1, 0, 0, -1, -1, 0);
+    (void)rtl_stream_request_demod_profile(-1, 0, 0, -1, -1);
     const uint32_t stranded_seq = rtl_stream_receive_request_seq();
     struct RtlSdrInternals* const running = g_stream;
     test_stream_set(NULL);
@@ -17688,7 +17582,7 @@ rtl_stream_test_rx_request_outcomes(rtl_stream_test_rx_request_result* out) {
     rtl_stream_publish_demod_profile_snapshot();
 
     /* CQPSK on, queued: pending until the demod thread takes it, even when the output generation moves first. */
-    (void)rtl_stream_request_decode_demod_profile(1, 0, 0, -1, -1, 0);
+    (void)rtl_stream_request_decode_demod_profile(1, 0, 0, -1, -1);
     out->first_seq = rtl_stream_receive_request_seq();
     out->queued_outcome = rtl_stream_receive_request_outcome(out->first_seq);
     out->requested_cqpsk_while_pending = rtl_stream_requested_cqpsk();
@@ -17701,10 +17595,10 @@ rtl_stream_test_rx_request_outcomes(rtl_stream_test_rx_request_result* out) {
     out->published_cqpsk_after_consume = rx_request_test_published_cqpsk();
 
     /* CQPSK off, then replaced by another request before a consume: settled with it. */
-    (void)rtl_stream_request_decode_demod_profile(0, 0, 0, -1, -1, 0);
+    (void)rtl_stream_request_decode_demod_profile(0, 0, 0, -1, -1);
     const uint32_t replaced_seq = rtl_stream_receive_request_seq();
     out->second_seq_follows = replaced_seq == out->first_seq + 1U ? 1 : 0;
-    (void)rtl_stream_request_decode_demod_profile(1, 0, 0, -1, -1, 0);
+    (void)rtl_stream_request_decode_demod_profile(1, 0, 0, -1, -1);
     rtl_stream_consume_demod_profile_request();
     out->replaced_outcome = rtl_stream_receive_request_outcome(replaced_seq);
 
@@ -18329,7 +18223,6 @@ cqpsk_reacquire_test_init_demod(struct demod_state* test_demod, int active_cqpsk
     test_demod->symbol_levels = 4;
     test_demod->channel_lpf_profile = DSD_CH_LPF_PROFILE_P25_CQPSK;
     test_demod->ted_sps = ted_sps;
-    test_demod->ted_sps_override = ted_sps;
     test_demod->ted_state.twice_sps = 2 * ted_sps;
     test_demod->ted_state.mu = 4.5f;
     test_demod->ted_state.dl[0] = 3.0f;
@@ -18654,7 +18547,7 @@ rtl_stream_test_retune_profile_request_binding(int* out_first_profile, int* out_
     rtl_stream_clear_pending_retune_profile();
 
     rtl_stream_prepare_retune_profile_for_target_with_gain(855000000U, 1, 6000, 4, RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK,
-                                                           8, 1, NULL);
+                                                           8, NULL);
     uint32_t unrelated_request_id = schedule_manual_retune_on_controller(&test_controller, 851000000U);
     uint32_t first_request_id = schedule_manual_retune_on_controller(&test_controller, 855000000U);
     ControllerRetuneWork first = {};
@@ -18664,7 +18557,7 @@ rtl_stream_test_retune_profile_request_binding(int* out_first_profile, int* out_
     }
 
     rtl_stream_prepare_retune_profile_for_target_with_gain(851000000U, 0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_P25_C4FM,
-                                                           5, 0, NULL);
+                                                           5, NULL);
     uint32_t second_request_id = schedule_manual_retune_on_controller(&test_controller, 851000000U);
     ControllerRetuneWork second = {};
     if (!controller_wait_for_retune_work(&test_controller, &second) || !second.manual_pending) {
@@ -18705,7 +18598,7 @@ rtl_stream_test_retune_profile_coalesced_no_profile(int* out_profile, uint32_t* 
     rtl_stream_clear_pending_retune_profile();
 
     rtl_stream_prepare_retune_profile_for_target_with_gain(855000000U, 1, 6000, 4, RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK,
-                                                           8, 1, NULL);
+                                                           8, NULL);
     uint32_t first_request_id = schedule_manual_retune_on_controller(&test_controller, 855000000U);
     uint32_t second_request_id = schedule_manual_retune_on_controller(&test_controller, 855000000U);
     ControllerRetuneWork work = {};
@@ -18761,11 +18654,11 @@ rtl_stream_test_tagged_retune_ownership(uint64_t owner_token, uint64_t contender
     rtl_stream_clear_pending_retune_profile();
 
     rtl_stream_prepare_retune_profile_for_target_with_gain(855000000U, 1, 6000, 4, RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK,
-                                                           8, 1, NULL);
+                                                           8, NULL);
     uint32_t owner_request_id = schedule_manual_retune_on_controller(&test_controller, 855000000U, owner_token);
 
     rtl_stream_prepare_retune_profile_for_target_with_gain(851000000U, 0, 4800, 4, RTL_STREAM_CHANNEL_PROFILE_P25_C4FM,
-                                                           5, 0, NULL);
+                                                           5, NULL);
     uint32_t contender_request_id = schedule_manual_retune_on_controller(&test_controller, 851000000U, contender_token);
 
     ControllerRetuneWork work = {};
@@ -18853,7 +18746,7 @@ rtl_stream_test_retune_autogain_landing(int manual_gain, int profile_autogain_on
     gain_profile.tuner_autogain_on = profile_autogain_on ? 1 : 0;
     rtl_stream_set_tuner_autogain(profile_autogain_on ? 0 : 1);
     rtl_stream_prepare_retune_profile_for_target_with_gain(855000000U, 0, 4800, 2, RTL_STREAM_CHANNEL_PROFILE_P25_C4FM,
-                                                           10, 0, &gain_profile);
+                                                           10, &gain_profile);
     if (explicit_after) {
         rtl_stream_set_tuner_autogain(explicit_on);
     }
@@ -18887,7 +18780,7 @@ rtl_stream_test_retune_profile_gain_binding(int* out_gain_is_set, int* out_gain_
     gain_profile.tuner_gain_tenth_db = 270;
     gain_profile.tuner_autogain_is_set = 1;
     rtl_stream_prepare_retune_profile_for_target_with_gain(855000000U, 1, 6000, 4, RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK,
-                                                           8, 1, &gain_profile);
+                                                           8, &gain_profile);
     uint32_t request_id = schedule_manual_retune_on_controller(&test_controller, 855000000U);
     ControllerRetuneWork work = {};
     if (!controller_wait_for_retune_work(&test_controller, &work) || !work.manual_pending) {
@@ -19016,7 +18909,6 @@ rtl_stream_test_finalize_rate_chain_profile(const dsd_opts* opts, int rate_out_h
     int prev_symbol_levels = demod.symbol_levels;
     int prev_channel_lpf_profile = demod.channel_lpf_profile;
     int prev_ted_sps = demod.ted_sps;
-    int prev_ted_sps_override = demod.ted_sps_override;
     int prev_sps_is_integer = demod.sps_is_integer;
     int prev_resamp_target_hz = demod.resamp_target_hz;
     int prev_resamp_enabled = demod.resamp_enabled;
@@ -19033,7 +18925,6 @@ rtl_stream_test_finalize_rate_chain_profile(const dsd_opts* opts, int rate_out_h
     demod.complex_rate = rate_out_hz;
     demod.resamp_target_hz = 0;
     demod.resamp_enabled = 0;
-    demod.ted_sps_override = 0;
     output.rate = (unsigned int)rate_out_hz;
     /* Seed through the path the SPS hunt uses, so the front end is on a real published profile. */
     (void)rtl_stream_set_symbol_profile(seed_symbol_rate_hz, seed_symbol_levels, seed_channel_profile);
@@ -19047,7 +18938,6 @@ rtl_stream_test_finalize_rate_chain_profile(const dsd_opts* opts, int rate_out_h
     out_result->symbol_rate_hz = demod.symbol_rate_hz;
     out_result->symbol_levels = demod.symbol_levels;
     out_result->ted_sps = demod.ted_sps;
-    out_result->ted_sps_override = demod.ted_sps_override;
     out_result->sps_is_integer = demod.sps_is_integer;
     out_result->channel_lpf_profile = demod.channel_lpf_profile;
 
@@ -19060,7 +18950,6 @@ rtl_stream_test_finalize_rate_chain_profile(const dsd_opts* opts, int rate_out_h
     demod.symbol_levels = prev_symbol_levels;
     demod.channel_lpf_profile = prev_channel_lpf_profile;
     demod.ted_sps = prev_ted_sps;
-    demod.ted_sps_override = prev_ted_sps_override;
     demod.sps_is_integer = prev_sps_is_integer;
     demod.resamp_target_hz = prev_resamp_target_hz;
     demod.resamp_enabled = prev_resamp_enabled;
@@ -19462,12 +19351,13 @@ rtl_stream_test_live_rate_chain(const dsd_opts* opts, int backend, int dsp_bw_hz
 }
 
 static int family_test_apply_external_retune(uint32_t target_hz);
+static int family_test_finalize_on_pipeline(struct controller_state* s, const dsd_opts* opts, uint32_t center_hz,
+                                            const RtlRetuneProfile* profile);
 
 /* What one symbol-profile step left (rtl_stream_test_live_chain_profile_steps()). */
 static void
 profile_step_capture(rtl_stream_test_profile_step_result* r) {
     r->ted_sps = demod.ted_sps;
-    r->ted_sps_override = demod.ted_sps_override;
     r->symbol_rate_hz = demod.symbol_rate_hz;
     r->output_kind = demod.output_kind;
     r->channel_profile = g_pub_channel_profile.load(std::memory_order_relaxed);
@@ -19479,22 +19369,33 @@ profile_step_capture(rtl_stream_test_profile_step_result* r) {
     r->snr_bias_evm_db = rtl_stream_get_snr_bias_evm();
 }
 
-/* One step: a live request consumed at a demod-thread block boundary, or a retune profile landed as an external
- * backend's retune does (no finalize designs the output chain after it). */
+/* One step: a live request consumed at a demod-thread block boundary, a retune profile landed as an external backend's
+ * retune does (no finalize designs the output chain after it), or a retune the controller finalizes, with a profile or
+ * none. */
 static void
-profile_step_apply(const rtl_stream_test_profile_step* step, rtl_stream_test_profile_step_result* r) {
+profile_step_apply(const dsd_opts* opts, const rtl_stream_test_profile_step* step,
+                   rtl_stream_test_profile_step_result* r) {
     const uint32_t generation_before = rtl_stream_output_generation();
     r->predicted_rate_hz =
         rtl_stream_output_rate_for_family(DSD_RX_FAMILY_DIGITAL, step->cqpsk > 0, step->symbol_rate_hz, 0);
-    if (step->via_retune) {
+    if (step->via_retune == 3) {
+        (void)family_test_finalize_on_pipeline(&controller, opts, kFamilyTestRetuneHz, NULL);
+        r->taken = 1;
+    } else if (step->via_retune) {
         rtl_stream_prepare_retune_profile_for_target_with_gain(kFamilyTestRetuneHz, step->cqpsk, step->symbol_rate_hz,
                                                                step->levels, step->channel_profile, step->ted_sps,
-                                                               step->ted_override, NULL);
-        r->taken = family_test_apply_external_retune(kFamilyTestRetuneHz);
+                                                               NULL);
+        if (step->via_retune == 2) {
+            RtlRetuneProfile profile{};
+            r->taken = rtl_stream_take_pending_retune_profile(&profile, 7U, kFamilyTestRetuneHz);
+            (void)family_test_finalize_on_pipeline(&controller, opts, kFamilyTestRetuneHz, r->taken ? &profile : NULL);
+        } else {
+            r->taken = family_test_apply_external_retune(kFamilyTestRetuneHz);
+        }
     } else {
         test_stream_set(&g_cqpsk_toggle_test_stream);
         r->taken = rtl_stream_request_demod_profile(step->cqpsk, step->symbol_rate_hz, step->levels,
-                                                    step->channel_profile, step->ted_sps, step->ted_override)
+                                                    step->channel_profile, step->ted_sps)
                            == 0
                        ? 1
                        : 0;
@@ -19536,7 +19437,7 @@ rtl_stream_test_live_chain_profile_steps(const dsd_opts* opts, int backend, int 
     rtl_stream_clear_demod_profile_request();
     for (size_t i = 0; open_out->rc == 0 && i < count; i++) {
         out[i] = {};
-        profile_step_apply(&steps[i], &out[i]);
+        profile_step_apply(opts, &steps[i], &out[i]);
     }
     rtl_stream_clear_pending_retune_profile();
     dsd_live_iq_step_disable(&demod.live_iq_step);
@@ -19734,7 +19635,7 @@ rtl_stream_test_replay_planned_chain(const dsd_opts* opts, const dsd_iq_replay_c
     const rtl_stream_replay_request req = stream_replay_request_of(opts);
     uint32_t target_hz = 0U;
     char err[256] = {0};
-    if (stream_plan_replay_rate(&req, opts->tetra_uplink != 0, &cfg, out_plan, &target_hz, err, sizeof err) != DSD_IQ_OK
+    if (stream_plan_replay_rate(&req, &cfg, out_plan, &target_hz, err, sizeof err) != DSD_IQ_OK
         || dsd_iq_replay_apply_rate_plan(&cfg, out_plan) != DSD_IQ_OK) {
         return -2;
     }
@@ -19742,13 +19643,12 @@ rtl_stream_test_replay_planned_chain(const dsd_opts* opts, const dsd_iq_replay_c
 }
 
 extern "C" uint32_t
-rtl_stream_test_replay_filter_domain_hz(const dsd_opts* opts, const dsd_iq_replay_config* sidecar,
-                                        int ted_sps_override) {
+rtl_stream_test_replay_filter_domain_hz(const dsd_opts* opts, const dsd_iq_replay_config* sidecar) {
     if (!opts || !sidecar) {
         return 0U;
     }
     const rtl_stream_replay_request req = stream_replay_request_of(opts);
-    return replay_max_complex_rate_hz(&req, sidecar, opts->tetra_uplink != 0, ted_sps_override);
+    return replay_max_complex_rate_hz(&req, sidecar);
 }
 
 /* The decoder thread has applied the analog preset to its own options; the stream's snapshot is not those options and
@@ -19775,7 +19675,7 @@ family_test_menu_cqpsk_toggles(int* profiles, int* kinds, int* levels) {
     for (int i = 0; i < 2; i++) {
         int cqpsk = 0;
         rtl_stream_get_cqpsk_status(&cqpsk, NULL);
-        (void)rtl_stream_request_demod_profile(cqpsk ? 0 : 1, 0, 0, -1, -1, 0);
+        (void)rtl_stream_request_demod_profile(cqpsk ? 0 : 1, 0, 0, -1, -1);
         family_test_demod_thread_boundary();
         profiles[i] = demod.channel_lpf_profile;
         kinds[i] = demod.output_kind;
@@ -19811,7 +19711,7 @@ family_test_switch_to_digital(const dsd_opts* digital_opts, const rtl_stream_tes
         out->digital_held_until_profile = demod.analog_family ? 1 : 0;
     }
     rc |= rtl_stream_request_demod_profile(req->cqpsk_enable, req->symbol_rate_hz, req->levels, req->channel_profile,
-                                           req->ted_sps, 0);
+                                           req->ted_sps);
     out->digital_request_rc = rc;
     if (landed_rate_out_hz > 0) {
         const int rate_before_hz = demod.rate_out;
@@ -19835,7 +19735,7 @@ family_test_switch_to_digital(const dsd_opts* digital_opts, const rtl_stream_tes
     static const int trip_cqpsk[2] = {1, 0};
     static const int trip_channel_profile[2] = {DSD_CH_LPF_PROFILE_P25_CQPSK, DSD_CH_LPF_PROFILE_P25_C4FM};
     for (int i = 0; i < 2; i++) {
-        (void)rtl_stream_request_demod_profile(trip_cqpsk[i], 4800, 4, trip_channel_profile[i], 10, 0);
+        (void)rtl_stream_request_demod_profile(trip_cqpsk[i], 4800, 4, trip_channel_profile[i], 10);
         family_test_demod_thread_boundary();
         out->round_trip_output_kind[i] = demod.output_kind;
         out->round_trip_output_rate[i] = output.rate;
@@ -19846,7 +19746,7 @@ family_test_switch_to_digital(const dsd_opts* digital_opts, const rtl_stream_tes
 /* The DMR symbol profile a typed scan row queues, timed for the monitor's 48 kHz output. */
 static int
 family_test_request_dmr_row_profile(void) {
-    return rtl_stream_request_decode_demod_profile(0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 10, 0);
+    return rtl_stream_request_decode_demod_profile(0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 10);
 }
 
 /* A symbol profile the -fA session applies on its own, with no family request, consumed at a block boundary: the DSP
@@ -19856,7 +19756,7 @@ static void
 family_test_apply_profile_under_analog(int which, rtl_stream_test_family_switch_result* out) {
     if (which == RTL_STREAM_TEST_UNDER_ANALOG_CQPSK_TOGGLE
         || which == RTL_STREAM_TEST_UNDER_ANALOG_CQPSK_TOGGLE_QUEUED) {
-        (void)rtl_stream_request_decode_demod_profile(1, 0, 0, -1, -1, 0);
+        (void)rtl_stream_request_decode_demod_profile(1, 0, 0, -1, -1);
     } else if (which == RTL_STREAM_TEST_UNDER_ANALOG_TYPED_ROW) {
         (void)family_test_request_dmr_row_profile();
     } else {
@@ -20010,7 +19910,7 @@ family_test_scope_switch_and_toggle(const dsd_opts* noted_modes, int* out_profil
         rtl_stream_set_digital_decode_modes(noted_modes);
     }
     rc |= rtl_stream_request_analog_profile(DSD_RX_FAMILY_DIGITAL, DSD_ANALOG_DEMOD_FM, 0);
-    rc |= rtl_stream_request_demod_profile(0, 4800, 2, DSD_CH_LPF_PROFILE_6K25, 10, 0);
+    rc |= rtl_stream_request_demod_profile(0, 4800, 2, DSD_CH_LPF_PROFILE_6K25, 10);
     family_test_demod_thread_boundary();
     int profiles[2] = {0, 0};
     int kinds[2] = {0, 0};
@@ -20049,7 +19949,7 @@ rtl_stream_test_noted_digital_modes_scope(rtl_stream_test_noted_modes_result* ou
 
     /* A digital-to-digital mode change: the decoder notes D-STAR and queues its symbol profile, with no family switch. */
     rtl_stream_set_digital_decode_modes(&dstar_opts);
-    rc |= rtl_stream_request_demod_profile(0, 4800, 2, DSD_CH_LPF_PROFILE_6K25, 10, 0);
+    rc |= rtl_stream_request_demod_profile(0, 4800, 2, DSD_CH_LPF_PROFILE_6K25, 10);
     family_test_demod_thread_boundary();
     int profiles[2] = {0, 0};
     int kinds[2] = {0, 0};
@@ -20539,7 +20439,7 @@ rtl_stream_test_am_monitor_symbol_profiles(int rate_hz, rtl_stream_test_am_symbo
 
     /* A symbol profile restored as dsd_engine_rtl_profile_snapshot_restore() queues one (4800/4 on WIDE): a digital
        decode's, like the row's, whatever filter it names. */
-    rc |= rtl_stream_request_demod_profile(0, 4800, 4, DSD_CH_LPF_PROFILE_WIDE, 10, 0);
+    rc |= rtl_stream_request_demod_profile(0, 4800, 4, DSD_CH_LPF_PROFILE_WIDE, 10);
     family_test_demod_thread_boundary();
     out->am_after_restore = dsd_demod_am_active(&demod);
 
@@ -20586,7 +20486,7 @@ rtl_stream_test_am_monitor_symbol_profiles(int rate_hz, rtl_stream_test_am_symbo
 /* The DSP menu's CQPSK toggle turned on under the analog family and taken at a block boundary. */
 static int
 family_test_cqpsk_on_taken(void) {
-    const int rc = rtl_stream_request_decode_demod_profile(1, 0, 0, -1, -1, 0);
+    const int rc = rtl_stream_request_decode_demod_profile(1, 0, 0, -1, -1);
     family_test_demod_thread_boundary();
     return rc;
 }
@@ -21811,7 +21711,7 @@ monitor_tone_test_begin_segment(const rtl_stream_test_tone_segment* seg) {
     }
     if (digital) {
         std::lock_guard<std::mutex> lock(g_profile_req_m);
-        rtl_stream_queue_demod_profile_locked(-1, 4800, 4, DSD_CH_LPF_PROFILE_12K5, -1, 0, 1);
+        rtl_stream_queue_demod_profile_locked(-1, 4800, 4, DSD_CH_LPF_PROFILE_12K5, -1, 1);
     }
     if ((seg->flags & RTL_STREAM_TEST_TONE_INPUT_GAP) != 0) {
         g_demod_fed_since_reset.store(1, std::memory_order_relaxed);
@@ -22125,7 +22025,7 @@ rtl_stream_test_retune_analog_profile_at_rate(uint32_t target_hz, int rate_hz, i
     rtl_stream_clear_pending_retune_profile();
     if (with_cqpsk_symbol_profile) {
         rtl_stream_prepare_retune_profile_for_target_with_gain(target_hz, 1, 4800, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 10,
-                                                               0, NULL);
+                                                               NULL);
         rtl_stream_prepare_retune_digital_decode_for_target(target_hz);
     }
     const rtl_stream_retune_analog_profile analog = {family, kind, width_hz, 0};
@@ -22182,7 +22082,7 @@ family_test_queue_with_pipeline(int family, int width_hz, int symbol_profile) {
         (void)rtl_stream_request_analog_profile(family, DSD_ANALOG_DEMOD_FM, width_hz);
     }
     if (symbol_profile) {
-        (void)rtl_stream_request_demod_profile(0, 4800, 4, DSD_CH_LPF_PROFILE_P25_C4FM, 10, 0);
+        (void)rtl_stream_request_demod_profile(0, 4800, 4, DSD_CH_LPF_PROFILE_P25_C4FM, 10);
     }
     test_stream_set(previous);
 }
@@ -22273,7 +22173,7 @@ family_test_queue_symbol_profile(uint32_t target_hz, int symbol_profile) {
         channel_profile = DSD_CH_LPF_PROFILE_P25_C4FM;
     }
     rtl_stream_prepare_retune_profile_for_target_with_gain(target_hz, family_test_symbol_profile_cqpsk(symbol_profile),
-                                                           4800, 4, channel_profile, 10, 0, NULL);
+                                                           4800, 4, channel_profile, 10, NULL);
     /* A typed row's, as the engine marks it (dsd_engine_prepare_retune_profile_for_target()). */
     rtl_stream_prepare_retune_digital_decode_for_target(target_hz);
 }
@@ -22818,7 +22718,7 @@ channel_gate_test_typed_row_cases(const dsd_opts* analog_opts, rtl_stream_test_c
     channel_gate_test_open(analog_opts);
     rtl_stream_write_squelch_gate(&noise10, &off, NULL);
     const uint32_t hz = kFamilyTestRetuneHz + 1100000U;
-    rtl_stream_prepare_retune_profile_for_target_with_gain(hz, 0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 0, 0, NULL);
+    rtl_stream_prepare_retune_profile_for_target_with_gain(hz, 0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 0, NULL);
     rtl_stream_prepare_retune_digital_decode_for_target(hz);
     rtl_stream_prepare_retune_new_channel_for_target(hz, 1);
     (void)channel_gate_test_controller_land(analog_opts, hz);
@@ -22921,7 +22821,7 @@ channel_gate_test_cqpsk_toggle_cases(const dsd_opts* analog_opts, rtl_stream_tes
     out->cqpsk_toggle_off_monitor = !dsd_demod_analog_monitor_active(&demod);
     out->cqpsk_toggle_runs_session = (!channel_gate_test_closed() && channel_gate_test_runs_level(0.0)) ? 1 : 0;
     test_stream_set(&g_cqpsk_toggle_test_stream);
-    (void)rtl_stream_request_demod_profile(1, 4800, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 0, 0);
+    (void)rtl_stream_request_demod_profile(1, 4800, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 0);
     test_stream_set(NULL);
     family_test_demod_thread_boundary();
     rtl_stream_write_squelch_gate(&noise10, &minus40, &off);
@@ -23034,7 +22934,7 @@ channel_gate_test_digital_row_cases(const dsd_opts* digital_opts, rtl_stream_tes
     rtl_stream_write_squelch_gate(&minus40, &minus40, &off);
     out->digital_row_runs_own = channel_gate_test_runs_level(dsd_squelch_level_from_sql(-40.0));
     uint32_t hz = kFamilyTestRetuneHz + 1700000U;
-    rtl_stream_prepare_retune_profile_for_target_with_gain(hz, 0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 0, 0, NULL);
+    rtl_stream_prepare_retune_profile_for_target_with_gain(hz, 0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 0, NULL);
     rtl_stream_prepare_retune_digital_decode_for_target(hz);
     rtl_stream_prepare_retune_new_channel_for_target(hz, 1);
     (void)channel_gate_test_controller_land(digital_opts, hz);
@@ -23043,7 +22943,7 @@ channel_gate_test_digital_row_cases(const dsd_opts* digital_opts, rtl_stream_tes
 
     rtl_stream_write_squelch_gate(&minus40, &minus40, &off);
     hz += 12500U;
-    rtl_stream_prepare_retune_profile_for_target_with_gain(hz, 0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 0, 0, NULL);
+    rtl_stream_prepare_retune_profile_for_target_with_gain(hz, 0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 0, NULL);
     rtl_stream_prepare_retune_digital_decode_for_target(hz);
     (void)channel_gate_test_controller_land(digital_opts, hz);
     out->digital_grant_kept = channel_gate_test_runs_level(dsd_squelch_level_from_sql(-40.0));
@@ -23051,7 +22951,7 @@ channel_gate_test_digital_row_cases(const dsd_opts* digital_opts, rtl_stream_tes
     const int locks_before = g_test_gate_boundary_locks.load(std::memory_order_relaxed);
     test_stream_set(&g_cqpsk_toggle_test_stream);
     for (int i = 0; i < 50; i++) {
-        (void)rtl_stream_request_demod_profile(1, 4800, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 0, 0);
+        (void)rtl_stream_request_demod_profile(1, 4800, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 0);
         family_test_demod_thread_boundary();
     }
     test_stream_set(NULL);
@@ -23199,13 +23099,13 @@ channel_gate_test_typed_row_body(const dsd_opts* analog_opts, const dsd_opts* di
     rtl_stream_write_squelch_gate(&noise10, &off, NULL);
     if (p->by_request) {
         test_stream_set(&g_cqpsk_toggle_test_stream);
-        (void)rtl_stream_request_decode_demod_profile(p->cqpsk, p->symbol_rate_hz, p->levels, p->channel_profile, 0, 0);
+        (void)rtl_stream_request_decode_demod_profile(p->cqpsk, p->symbol_rate_hz, p->levels, p->channel_profile, 0);
         test_stream_set(NULL);
         family_test_demod_thread_boundary();
     } else {
         const uint32_t hz = kFamilyTestRetuneHz + 1300000U;
         rtl_stream_prepare_retune_profile_for_target_with_gain(hz, p->cqpsk, p->symbol_rate_hz, p->levels,
-                                                               p->channel_profile, 0, 0, NULL);
+                                                               p->channel_profile, 0, NULL);
         rtl_stream_prepare_retune_digital_decode_for_target(hz);
         rtl_stream_prepare_retune_new_channel_for_target(hz, 1);
         (void)channel_gate_test_controller_land(analog_opts, hz);
@@ -23254,7 +23154,7 @@ static void
 pause_hunt_test_queue(int hunt) {
     test_stream_set(&g_cqpsk_toggle_test_stream);
     if (hunt) {
-        (void)rtl_stream_request_demod_profile(0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 10, 0);
+        (void)rtl_stream_request_demod_profile(0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 10);
     } else {
         (void)rtl_stream_request_analog_profile(DSD_RX_FAMILY_ANALOG, DSD_ANALOG_DEMOD_FM, 0);
     }
@@ -23273,7 +23173,7 @@ pause_hunt_test_body(const dsd_opts* analog_opts, const dsd_opts* digital_opts, 
     channel_gate_test_open(analog_opts);
     rtl_stream_write_squelch_gate(&noise10, &off, NULL);
     const uint32_t hz = kFamilyTestRetuneHz + 1500000U;
-    rtl_stream_prepare_retune_profile_for_target_with_gain(hz, 0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 0, 0, NULL);
+    rtl_stream_prepare_retune_profile_for_target_with_gain(hz, 0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 0, NULL);
     rtl_stream_prepare_retune_digital_decode_for_target(hz);
     rtl_stream_prepare_retune_new_channel_for_target(hz, 1);
     (void)channel_gate_test_controller_land(analog_opts, hz);
@@ -23933,7 +23833,7 @@ family_test_note_front_end(rtl_stream_test_front_end_state* out) {
 /* The DMR session's own symbol profile, timed for the 48 kHz output. */
 static int
 family_test_request_dmr_session_profile(void) {
-    return rtl_stream_request_decode_demod_profile(0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 10, 0);
+    return rtl_stream_request_decode_demod_profile(0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 10);
 }
 
 /* The -Y leave of a DMR session (channel_scan_restore_frontend()): the family-less retunes outstanding superseded, the
@@ -24299,7 +24199,7 @@ family_test_queue_live_republish(const rtl_stream_test_live_landing_case* c, int
     const uint32_t family_seq = rtl_stream_receive_request_seq();
     (void)rtl_stream_request_demod_profile(
         c->request_cqpsk ? 1 : 0, 4800, 4,
-        c->request_cqpsk ? DSD_CH_LPF_PROFILE_P25_CQPSK : DSD_CH_LPF_PROFILE_P25_C4FM, ted_sps, 0);
+        c->request_cqpsk ? DSD_CH_LPF_PROFILE_P25_CQPSK : DSD_CH_LPF_PROFILE_P25_C4FM, ted_sps);
     test_stream_set(previous);
     return family_seq;
 }

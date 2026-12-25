@@ -474,7 +474,7 @@ typedef struct {
     double entry_recheck_s;
     /* Whether any target is a TETRA DMO row (issue #890), counted once the targets are built, and what their shared
        eligibility was when the entry reasons were last decided (dsd_engine_scan_tetra_row_check()), which a TED
-       override or --tetra-uplink moves without a rate change. */
+       timing or --tetra-uplink moves without a rate change. */
     int has_tetra;
     int entry_tetra;
     /* The target on air (dsd_state::trunk_scan_entry_on_air) when the entry reasons were last decided: a session with
@@ -483,7 +483,7 @@ typedef struct {
     int32_t entry_on_air;
     /* Why the TETRA DMO target on air cannot run its chain now (issue #890), DSD_ENGINE_TETRA_ROW_OK otherwise: judged
        at its landing against what the stream applied and again at each tick, so a reopen, a rate change or a TED
-       override that makes it ineligible on air owes a departure as a list switched off does
+       timing that makes it ineligible on air owes a departure as a list switched off does
        (trunk_scan_active_out_of_rotation()). A rate the reopening radio has not published yet sends nothing away. */
     int active_tetra_skip;
     /* Set by a walk and a resume around each attempt (trunk_scan_walk_to(), trunk_scan_resume_attempt()): the switch
@@ -3216,13 +3216,9 @@ dsd_trunk_scan_type_landing(dsd_trunk_scan_target_type type, dsd_trunk_scan_land
 }
 
 int
-dsd_trunk_scan_landing_ted_agrees(const dsd_trunk_scan_landing* landing, int ted_sps_override, int applied_ted_sps) {
+dsd_trunk_scan_landing_ted_agrees(const dsd_trunk_scan_landing* landing, int applied_ted_sps) {
     if (!landing || landing->symbol_rate_hz <= 0 || landing->complex_rate_hz <= 0 || landing->ted_sps <= 0
         || landing->complex_rate_hz % landing->symbol_rate_hz != 0) {
-        return 0;
-    }
-    const int effective = ted_sps_override > 0 ? ted_sps_override : applied_ted_sps;
-    if (effective > 0 && effective != landing->ted_sps) {
         return 0;
     }
     return applied_ted_sps <= 0 || applied_ted_sps == landing->ted_sps;
@@ -5943,7 +5939,7 @@ trunk_scan_note_dwell_serviced(const dsd_opts* opts, const dsd_state* state, dsd
 /* Judge the TETRA DMO target on air again (issue #890): once its park landed, against the TED timing the stream applied
  * for it (dsd_engine_scan_tetra_row_check() with @c landed), which is the landing's verification; with no park in
  * flight and none landed (a failed park, the fallback onto it), prospectively. A park still in flight is judged when it
- * lands. A cause that makes it ineligible on air (a rate change, a reopen at another rate, a TED override, the channel
+ * lands. A cause that makes it ineligible on air (a rate change, a reopen at another rate, the channel
  * filter, --tetra-uplink) owes the departure a target out of the rotation owes (trunk_scan_active_out_of_rotation()),
  * and is named once per target for the session (dsd_trunk_scan_target_runtime::tetra_warned): a failed departure's
  * fallback onto the target, its next visit and a later cause name nothing again, each still leaving it. A rate the

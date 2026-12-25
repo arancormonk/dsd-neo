@@ -39,9 +39,9 @@ typedef enum {
  * I/Q stream another program sends), no --tetra-uplink, the channel filter not forced off, a known DSP rate in TETRA's
  * domain (dsd_tetra_dsp_rate_runs()), and, once the row has @p landed, the TETRA chain itself: a stream settled on
  * another receive profile (dsd_engine_scan_tetra_chain_settled_other()) is CHAIN, and the TED timing the stream applied
- * for it (dsd_engine_scan_tetra_ted_sps(): the override in force and the TED's own samples per symbol) must equal the
+ * for it (dsd_engine_scan_tetra_ted_sps()) must equal the
  * rate over the symbol rate. Prospectively (@p landed 0: while another family is on air) the TED is not judged, since the row's
- * landing sets its own TED and clears the override another family's tune left. The same for every tetra-dmo row of the
+ * landing sets its own TED. The same for every tetra-dmo row of the
  * session: nothing of a row's own takes part. A few loads; decoder thread.
  */
 dsd_engine_tetra_row dsd_engine_scan_tetra_row_check(const dsd_opts* opts, const dsd_state* state, int rate_hz,

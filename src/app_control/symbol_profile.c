@@ -193,7 +193,7 @@ symbol_profile_request_symbols(const dsd_opts* opts, const dsd_state* state, dsd
     const int ted_sps = state->samplesPerSymbol < 2 ? 2 : state->samplesPerSymbol;
     (void)rtl_stream_request_decode_demod_profile(
         rf_mod == 1, profile.symbol_rate_hz, profile.levels,
-        dsd_rtl_channel_profile_for(opts, profile.symbol_rate_hz, profile.levels, rf_mod), ted_sps, 0);
+        dsd_rtl_channel_profile_for(opts, profile.symbol_rate_hz, profile.levels, rf_mod), ted_sps);
 }
 #endif
 
@@ -693,7 +693,7 @@ svc_toggle_rtl_cqpsk(const dsd_opts* opts) {
         dsd_engine_receiver_gate_due();
         return;
     }
-    (void)rtl_stream_request_decode_demod_profile(cqpsk, 0, 0, -1, -1, 0);
+    (void)rtl_stream_request_decode_demod_profile(cqpsk, 0, 0, -1, -1);
 #else
     (void)opts;
 #endif

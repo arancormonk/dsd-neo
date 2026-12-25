@@ -1120,16 +1120,16 @@ typedef struct {
     int symbol_rate_hz;
     int levels;
     int channel_profile;
-    int ted_sps;      /* the TED the decoder queues with it, timed for the output rate it read */
-    int ted_override; /* 1: ted_sps is an override (a P25 voice channel's) */
-    int via_retune;   /* 1: a retune profile landed as an external backend's retune does; 0: a live request */
+    int ted_sps;    /* the TED the decoder queues with it, timed for the output rate it read */
+    int via_retune; /* 0: a live request; 1: a retune profile landed as an external backend's retune does; 2: one the
+                       controller lands and finalizes; 3: a controller finalize with no profile (a PPM correction) */
 } rtl_stream_test_profile_step;
 
 typedef struct {
+    double snr_bias_evm_db; /* rtl_stream_get_snr_bias_evm() */
     int taken;
     unsigned int predicted_rate_hz; /* rtl_stream_output_rate_for_family() for the step's profile, asked before it */
     int ted_sps;
-    int ted_sps_override;
     int symbol_rate_hz;
     int output_kind;
     int channel_profile;
@@ -1138,8 +1138,7 @@ typedef struct {
     int published_complex_rate_hz;
     int published_ted_sps;
     int published_tetra_stage;
-    double snr_bias_evm_db; /* rtl_stream_get_snr_bias_evm() */
-    int generation_moved;   /* the output generation moved: the ring the decoder reads was dropped */
+    int generation_moved; /* the output generation moved: the ring the decoder reads was dropped */
 } rtl_stream_test_profile_step_result;
 
 /* rtl_stream_test_live_rate_chain()'s open for @p opts (no read-back other than the device's rate), then each of the
@@ -1202,10 +1201,9 @@ int rtl_stream_test_replay_planned_chain(const dsd_opts* opts, const dsd_iq_repl
                                          int pairs, dsd_iq_replay_rate_plan* out_plan,
                                          rtl_stream_test_post_chain_result* out);
 
-/* The filter domain a replay of @p sidecar plans for @p opts (issue #806 §13.8), as though the stream ran a TED override
- * of @p ted_sps_override samples per symbol (0: none): 0 for no ceiling. */
-uint32_t rtl_stream_test_replay_filter_domain_hz(const dsd_opts* opts, const dsd_iq_replay_config* sidecar,
-                                                 int ted_sps_override);
+/* The filter domain a replay of @p sidecar plans for @p opts (issue #806 §13.8): 0 for no
+ * ceiling. */
+uint32_t rtl_stream_test_replay_filter_domain_hz(const dsd_opts* opts, const dsd_iq_replay_config* sidecar);
 
 /* Call @p probe(@p out, @p ctx) inside rtl_stream_test_replay_post_chain() once the replay open landed and before the
  * stream's own state comes back, so a test can read the stream through its public getters and the metrics hooks
@@ -1361,7 +1359,6 @@ typedef struct rtl_stream_test_finalize_profile_result {
     int symbol_rate_hz;
     int symbol_levels;
     int ted_sps;
-    int ted_sps_override;
     int sps_is_integer;
     int channel_lpf_profile;
 } rtl_stream_test_finalize_profile_result;

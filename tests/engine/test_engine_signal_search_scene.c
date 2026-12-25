@@ -157,12 +157,6 @@ rtl_stream_get_tuner_autogain(void) {
     return autogain;
 }
 
-/* No TED override on this front end. */
-int
-rtl_stream_get_ted_sps_override(void) {
-    return 0;
-}
-
 void
 rtl_stream_enforce_tuner_autogain(int value) {
     autogain = value;
@@ -210,14 +204,13 @@ rtl_stream_prepare_retune_analog_profile_for_target(uint32_t hz, const rtl_strea
 
 void
 rtl_stream_prepare_retune_profile_for_target_with_gain(uint32_t hz, int cq, int rate, int levels, int profile, int sps,
-                                                       int persist, const rtl_stream_retune_gain_profile* g) {
+                                                       const rtl_stream_retune_gain_profile* g) {
     (void)hz;
     (void)cq;
     (void)rate;
     (void)levels;
     (void)profile;
     (void)sps;
-    (void)persist;
     gain_value = g->tuner_gain_tenth_db;
     gain_auto = g->tuner_gain_is_auto;
     autogain = g->tuner_autogain_on;
@@ -285,16 +278,11 @@ dsd_engine_scan_dsp_rate_hz(const dsd_opts* opts, const dsd_state* state) {
     return 0;
 }
 
-void
-dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state, int* override_sps, int* applied_sps) {
+int
+dsd_engine_scan_tetra_ted_sps(const dsd_opts* opts, const dsd_state* state) {
     (void)opts;
     (void)state;
-    if (override_sps) {
-        *override_sps = 0;
-    }
-    if (applied_sps) {
-        *applied_sps = 0;
-    }
+    return 0;
 }
 
 int

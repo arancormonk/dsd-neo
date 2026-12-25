@@ -16,7 +16,7 @@
  *   bandwidth on both; the decoder output still follows the forced flag. On an Airspy at 24 kHz, 4800 sym/s is a whole
  *   5 samples per symbol now, so auto no longer resamples it to 48 kHz (a documented change: the old 39,062.5 Hz chain
  *   did).
- * - X11: a symbol profile without an override lands with the TED of the complex rate, never the decoder-rate TED it
+ * - X11: a symbol profile lands with the TED of the complex rate, never the decoder-rate TED it
  *   was queued with, by a live request (the SPS hunt, a republish, a restored snapshot) or a retune profile, and the
  *   SNR bias pairs that TED with the complex rate. A symbol-rate change that moves the digital_resample decision
  *   designs the output chain again where it applies, so the output rate the decoder predicted is the one it gets.
@@ -344,7 +344,6 @@ test_resample_matrix(void) {
 
 struct profile_expect {
     int ted_sps;
-    int ted_sps_override;
     int output_kind;
     int output_rate_hz;
 };
@@ -358,8 +357,6 @@ expect_step(const char* label, const rtl_stream_test_profile_step_result& r, con
     rc |= expect_eq(name, r.taken, 1);
     DSD_SNPRINTF(name, sizeof name, "%s: TED", label);
     rc |= expect_eq(name, r.ted_sps, want.ted_sps);
-    DSD_SNPRINTF(name, sizeof name, "%s: TED override", label);
-    rc |= expect_eq(name, r.ted_sps_override, want.ted_sps_override);
     DSD_SNPRINTF(name, sizeof name, "%s: output kind", label);
     rc |= expect_eq(name, r.output_kind, want.output_kind);
     DSD_SNPRINTF(name, sizeof name, "%s: output rate", label);
@@ -388,18 +385,18 @@ expect_profile_rotation(int airspy, int mode) {
     const int pv_rate = fsk_output_rate(complex_hz, 9600, mode, airspy);
     const int dmr_rate = fsk_output_rate(complex_hz, 4800, mode, airspy);
     const rtl_stream_test_profile_step steps[] = {
-        {0, 9600, 2, DSD_CH_LPF_PROFILE_PROVOICE, open_ted_sps(dmr_rate, 9600), 0, 0},
-        {0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, open_ted_sps(pv_rate, 4800), 0, 0},
-        {0, 9600, 2, DSD_CH_LPF_PROFILE_PROVOICE, open_ted_sps(dmr_rate, 9600), 0, 1},
-        {0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, open_ted_sps(pv_rate, 4800), 0, 1},
-        {1, 4800, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, open_ted_sps(48000, 4800), 0, 0},
+        {0, 9600, 2, DSD_CH_LPF_PROFILE_PROVOICE, open_ted_sps(dmr_rate, 9600), 0},
+        {0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, open_ted_sps(pv_rate, 4800), 0},
+        {0, 9600, 2, DSD_CH_LPF_PROFILE_PROVOICE, open_ted_sps(dmr_rate, 9600), 1},
+        {0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, open_ted_sps(pv_rate, 4800), 1},
+        {1, 4800, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, open_ted_sps(48000, 4800), 0},
     };
     const profile_expect want[] = {
-        {open_ted_sps(complex_hz, 9600), 0, DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, pv_rate},
-        {open_ted_sps(complex_hz, 4800), 0, DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, dmr_rate},
-        {open_ted_sps(complex_hz, 9600), 0, DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, pv_rate},
-        {open_ted_sps(complex_hz, 4800), 0, DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, dmr_rate},
-        {open_ted_sps(complex_hz, 4800), 0, DSD_DEMOD_OUTPUT_SYMBOL_CQPSK, -1},
+        {open_ted_sps(complex_hz, 9600), DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, pv_rate},
+        {open_ted_sps(complex_hz, 4800), DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, dmr_rate},
+        {open_ted_sps(complex_hz, 9600), DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, pv_rate},
+        {open_ted_sps(complex_hz, 4800), DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, dmr_rate},
+        {open_ted_sps(complex_hz, 4800), DSD_DEMOD_OUTPUT_SYMBOL_CQPSK, -1},
     };
     static const char* const kStepNames[] = {"hunt to ProVoice", "hunt back to DMR", "ProVoice retune", "DMR retune",
                                              "P25 CQPSK republish"};
@@ -450,7 +447,7 @@ p25_both_phases(dsd_opts* o) {
 
 /* Issue #1072: a stream a restart opens on a P25 Phase 2 call runs, from its first block, what one opened on the options'
    default comes to run on a live request for that profile: 6000 sym/s on the CQPSK chain with its filter, the TED of the
-   complex rate, no override, and symbols at that rate under any digital_resample. */
+   complex rate, and symbols at that rate under any digital_resample. */
 int
 expect_open_on_p25p2(int airspy, int bw_hz, int mode) {
     const std::unique_ptr<dsd_opts> opts = std::make_unique<dsd_opts>();
@@ -463,12 +460,11 @@ expect_open_on_p25p2(int airspy, int bw_hz, int mode) {
                  mode);
     rtl_stream_test_profile_step_result r{};
     int rc = expect_eq(label, rtl_stream_test_live_open_on_p25p2(opts.get(), backend, bw_hz, device_hz, &r), 0);
-    const profile_expect want = {open_ted_sps(bw_hz, 6000), 0, DSD_DEMOD_OUTPUT_SYMBOL_CQPSK, bw_hz};
+    const profile_expect want = {open_ted_sps(bw_hz, 6000), DSD_DEMOD_OUTPUT_SYMBOL_CQPSK, bw_hz};
     rc |= expect_step(label, r, want, bw_hz);
     rc |= expect_eq(label, r.symbol_rate_hz, 6000);
 
-    const rtl_stream_test_profile_step step = {1, 6000, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, open_ted_sps(bw_hz, 6000),
-                                               0, 0};
+    const rtl_stream_test_profile_step step = {1, 6000, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, open_ted_sps(bw_hz, 6000), 0};
     rtl_stream_test_live_chain_result open{};
     rtl_stream_test_profile_step_result asked{};
     rc |= expect_eq(
@@ -502,39 +498,113 @@ test_open_on_p25p2(void) {
     return rc;
 }
 
-/* A P25 control channel at a 24 kHz Airspy DSP bandwidth: the voice channel's retune carries a Phase 2 TED override
-   (6000 sym/s, 4 samples per symbol), which stands; the control channel's snapshot restore, after the voice tune or
-   after it failed, republishes the CQPSK profile with the TED the snapshot saved before (10, from a 48 kHz session),
-   which the stream times for the complex rate instead, clearing the override. */
+/* The open and the steps both succeeded: the steps' results are only written then. */
 int
-expect_p25_vc_and_restore(void) {
-    static dsd_opts opts;
-    DSD_MEMSET(&opts, 0, sizeof opts);
-    p25_cqpsk(&opts);
+expect_steps_ran(const char* label, int hook_rc, const rtl_stream_test_live_chain_result& open, int ted_sps,
+                 int output_rate_hz) {
+    int rc = expect_eq(label, hook_rc, 0);
+    rc |= expect_eq(label, open.rc, 0);
+    rc |= expect_eq(label, open.ted_sps, ted_sps);
+    rc |= expect_eq(label, (int)open.output_rate_hz, output_rate_hz);
+    return rc;
+}
+
+/* P25 grants from a C4FM control channel, whose output digital_resample can run at another rate than the DSP bandwidth.
+   The decoder queues each tune with the samples per symbol of the output rate it reads when it tunes, and a restore after
+   a failed tune with the TED it saved: a Phase 2 voice channel lands the TED of the rate its chain runs at, a Phase 1 C4FM
+   one and the control channel theirs, and the C4FM output the rate the decoder predicted. @p landing: the controller's
+   retune, whose finalize gives CQPSK the complex rate, or an external radio's, which keeps the output chain it finds. A
+   retune with no profile after a grant (a PPM correction) keeps the grant's symbol rate and timing. */
+int
+expect_p25_grants(int airspy, int bw_hz, int mode, int landing) {
+    const std::unique_ptr<dsd_opts> opts = std::make_unique<dsd_opts>();
+    p25_both_phases(opts.get());
+    opts->digital_resample_mode = mode;
+    const int cc_rate = fsk_output_rate(bw_hz, 4800, mode, airspy);
+    const int vc_rate = landing == 2 ? bw_hz : cc_rate;
     const rtl_stream_test_profile_step steps[] = {
-        {1, 6000, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 4, 1, 1},
-        {1, 4800, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 10, 0, 0},
-        {1, 6000, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 4, 1, 1},
-        {1, 4800, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 10, 0, 1},
+        {1, 6000, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, open_ted_sps(cc_rate, 6000), landing},
+        {1, 6000, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 0, 3},
+        {0, 4800, 4, DSD_CH_LPF_PROFILE_P25_C4FM, open_ted_sps(bw_hz, 4800), landing},
+        {0, 4800, 4, DSD_CH_LPF_PROFILE_P25_C4FM, open_ted_sps(cc_rate, 4800), landing},
+        {1, 6000, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, open_ted_sps(cc_rate, 6000), landing},
+        {0, 4800, 4, DSD_CH_LPF_PROFILE_P25_C4FM, open_ted_sps(cc_rate, 4800), 0},
     };
-    const profile_expect want[] = {
-        {4, 4, DSD_DEMOD_OUTPUT_SYMBOL_CQPSK, 24000},
-        {5, 0, DSD_DEMOD_OUTPUT_SYMBOL_CQPSK, 24000},
-        {4, 4, DSD_DEMOD_OUTPUT_SYMBOL_CQPSK, 24000},
-        {5, 0, DSD_DEMOD_OUTPUT_SYMBOL_CQPSK, 24000},
+    static const char* const kStepNames[] = {
+        "Phase 2 grant", "a retune with no profile", "return to the control channel",
+        "Phase 1 grant", "Phase 2 grant again",      "restore after a failed tune"};
+    const size_t n = sizeof steps / sizeof steps[0];
+    rtl_stream_test_live_chain_result open{};
+    rtl_stream_test_profile_step_result r[sizeof steps / sizeof steps[0]] = {};
+    char prefix[96];
+    DSD_SNPRINTF(prefix, sizeof prefix, "%s %d Hz mode %d %s", airspy ? "Airspy" : "RTL-SDR", bw_hz, mode,
+                 landing == 2 ? "controller" : "external");
+    char label[192];
+    DSD_SNPRINTF(label, sizeof label, "%s: P25 control channel", prefix);
+    const int hook_rc = rtl_stream_test_live_chain_profile_steps(
+        opts.get(), airspy ? DSD_RATE_PLAN_BACKEND_AIRSPY : DSD_RATE_PLAN_BACKEND_RTL_USB, bw_hz,
+        airspy ? 2500000U : 0U, steps, n, &open, r);
+    if (expect_steps_ran(label, hook_rc, open, open_ted_sps(bw_hz, 4800), cc_rate)) {
+        return 1;
+    }
+    int rc = 0;
+    for (size_t i = 0; i < n; i++) {
+        const int cqpsk = steps[i].cqpsk == 1;
+        /* A finalize always designs the output chain, so the retune with no profile gives CQPSK its own rate. */
+        const profile_expect want = {open_ted_sps(bw_hz, steps[i].symbol_rate_hz),
+                                     cqpsk ? DSD_DEMOD_OUTPUT_SYMBOL_CQPSK : DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR,
+                                     cqpsk ? (steps[i].via_retune == 3 ? bw_hz : vc_rate) : cc_rate};
+        DSD_SNPRINTF(label, sizeof label, "%s: %s", prefix, kStepNames[i]);
+        rc |= expect_step(label, r[i], want, bw_hz);
+        rc |= expect_eq(label, r[i].symbol_rate_hz, steps[i].symbol_rate_hz);
+    }
+    return rc;
+}
+
+int
+expect_p25_grants_at_every_rate(void) {
+    int rc = 0;
+    static const int kBandwidths[] = {12000, 24000, 48000, 72000};
+    static const int kModes[] = {DSD_DIGITAL_RESAMPLE_OFF, DSD_DIGITAL_RESAMPLE_ON, DSD_DIGITAL_RESAMPLE_AUTO};
+    for (const int bw : kBandwidths) {
+        for (const int mode : kModes) {
+            for (int landing = 1; landing <= 2; landing++) {
+                rc |= expect_p25_grants(0, bw, mode, landing);
+                rc |= expect_p25_grants(1, bw, mode, landing);
+            }
+        }
+    }
+    return rc;
+}
+
+/* A P25 CQPSK control channel at a 24 kHz Airspy DSP bandwidth: a Phase 2 voice channel and back on the same chain, by a
+   snapshot restore after a failed tune and by the return's retune, each with the TED a 48 kHz session saved (10). CQPSK
+   takes its timing from the request alone, so each restore must bring it back to 5. */
+int
+expect_p25_cqpsk_restores(void) {
+    const std::unique_ptr<dsd_opts> opts = std::make_unique<dsd_opts>();
+    p25_cqpsk(opts.get());
+    const rtl_stream_test_profile_step steps[] = {
+        {1, 6000, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 8, 1},
+        {1, 4800, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 10, 0},
+        {1, 6000, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 8, 1},
+        {1, 4800, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 10, 1},
     };
-    static const char* const kStepNames[] = {"P25 VC override", "CC snapshot restore", "P25 VC override again",
+    static const char* const kStepNames[] = {"P25 VC", "CC snapshot restore", "P25 VC again",
                                              "CC restore through the return retune"};
     const size_t n = sizeof steps / sizeof steps[0];
     rtl_stream_test_live_chain_result open{};
-    rtl_stream_test_profile_step_result r[sizeof steps / sizeof steps[0]];
-    int rc = expect_eq("P25 CC/VC hook",
-                       rtl_stream_test_live_chain_profile_steps(&opts, DSD_RATE_PLAN_BACKEND_AIRSPY, 24000, 2500000U,
-                                                                steps, n, &open, r),
-                       0);
-    rc |= expect_eq("P25 CC open", open.rc == 0 && open.ted_sps == 5 && open.output_rate_hz == 24000U, 1);
+    rtl_stream_test_profile_step_result r[sizeof steps / sizeof steps[0]] = {};
+    const int hook_rc = rtl_stream_test_live_chain_profile_steps(opts.get(), DSD_RATE_PLAN_BACKEND_AIRSPY, 24000,
+                                                                 2500000U, steps, n, &open, r);
+    if (expect_steps_ran("P25 CQPSK control channel", hook_rc, open, 5, 24000)) {
+        return 1;
+    }
+    int rc = 0;
     for (size_t i = 0; i < n; i++) {
-        rc |= expect_step(kStepNames[i], r[i], want[i], 24000);
+        const int symbol_rate_hz = steps[i].symbol_rate_hz;
+        rc |= expect_step(kStepNames[i], r[i], {24000 / symbol_rate_hz, DSD_DEMOD_OUTPUT_SYMBOL_CQPSK, 24000}, 24000);
+        rc |= expect_eq(kStepNames[i], r[i].symbol_rate_hz, symbol_rate_hz);
     }
     return rc;
 }
@@ -547,7 +617,7 @@ expect_ted_only_retune(void) {
     static dsd_opts opts;
     DSD_MEMSET(&opts, 0, sizeof opts);
     dmr(&opts);
-    const rtl_stream_test_profile_step steps[] = {{-1, 0, 0, -1, 10, 0, 1}};
+    const rtl_stream_test_profile_step steps[] = {{-1, 0, 0, -1, 10, 1}};
     rtl_stream_test_live_chain_result open{};
     rtl_stream_test_profile_step_result r[1];
     int rc = expect_eq("TED-only retune hook",
@@ -555,7 +625,7 @@ expect_ted_only_retune(void) {
                                                                 steps, 1U, &open, r),
                        0);
     rc |= expect_eq("TED-only retune: symbol rate kept", r[0].symbol_rate_hz, 4800);
-    rc |= expect_step("TED-only retune", r[0], {5, 0, DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, 24000}, 24000);
+    rc |= expect_step("TED-only retune", r[0], {5, DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, 24000}, 24000);
     return rc;
 }
 
@@ -615,7 +685,8 @@ test_profile_timing(void) {
         rc |= expect_profile_rotation(1, mode);
         rc |= expect_profile_rotation(0, mode);
     }
-    rc |= expect_p25_vc_and_restore();
+    rc |= expect_p25_grants_at_every_rate();
+    rc |= expect_p25_cqpsk_restores();
     rc |= expect_ted_only_retune();
     for (const int mode : kModes) {
         rc |= expect_y_scan_transitions(mode);

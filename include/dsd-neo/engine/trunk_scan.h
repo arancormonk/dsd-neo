@@ -137,16 +137,14 @@ int dsd_trunk_scan_type_landing(dsd_trunk_scan_target_type type, dsd_trunk_scan_
 /**
  * @brief Whether the front end's TED timing agrees with a landing's complex rate (issue #890, the TETRA chain rule).
  *
- * The TETRA downlink chain runs only when both the effective TED samples per symbol (an explicit override when one is
- * set, else the TED's own) and the applied ones equal the complex rate over the symbol rate (the DSP's own predicate,
- * dsd_demod_tetra_chain_wanted()). An explicit override that gives the right samples per symbol is honoured; only one
- * that disagrees with the rate fails. @p ted_sps_override 0 or less: none set. @p applied_ted_sps 0 or less: not
- * applied yet (a prospective check), judged by the override alone.
+ * The TETRA downlink chain runs only when the applied TED samples per symbol equal the complex rate over the symbol
+ * rate (the DSP's own predicate, dsd_demod_tetra_chain_wanted()). @p applied_ted_sps 0 or less: not applied yet (a
+ * prospective check), which agrees.
  *
  * @return 1 when they agree; 0 when they disagree, when the landing has no symbol clock, or when its complex rate is
  *         not known or not a whole multiple of its symbol rate (landing->ted_sps 0 or inexact).
  */
-int dsd_trunk_scan_landing_ted_agrees(const dsd_trunk_scan_landing* landing, int ted_sps_override, int applied_ted_sps);
+int dsd_trunk_scan_landing_ted_agrees(const dsd_trunk_scan_landing* landing, int applied_ted_sps);
 
 typedef enum {
     DSD_TRUNK_SCAN_MODULATION_UNSET = DSD_SCAN_MODULATION_INHERIT,
