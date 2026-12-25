@@ -373,6 +373,14 @@ if(NOT WIN32)
                 ${PROJECT_SOURCE_DIR}/tests/tools/test_gcc_fanalyzer.sh
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
+        # The install-rule check reaches every project-owned CMake file, nested ones too.
+        add_test(
+            NAME TOOLS_CHECK_INSTALL_RUNTIME_DESTINATIONS
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_check_install_runtime_destinations.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
         add_test(
             NAME TOOLS_CHECK_WORKFLOW_DOWNLOAD_PINS
             COMMAND
