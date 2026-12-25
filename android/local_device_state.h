@@ -2,6 +2,8 @@
 #ifndef DSD_NEO_ANDROID_LOCAL_DEVICE_STATE_H_
 #define DSD_NEO_ANDROID_LOCAL_DEVICE_STATE_H_
 #include <QJsonObject>
+#include <QJsonValue>
+#include <QObject>
 #include <QString>
 #include <QtGlobal>
 #include "decoder_host.h"
@@ -24,15 +26,29 @@ struct LocalDeviceState {
     qint64 epoch = 0;
     qint64 connection = 0;
 
+    /** @brief The DecoderHost failure a USB record's @p kind reports. */
+    static int
+    failureOf(const QString& kind) {
+        // A receiver switch refused mid-session answers the request; the connection still works (#647 B11).
+        if (kind == QStringLiteral("refused")) {
+            return dsd_qt::DecoderHost::NoDeviceFailure;
+        }
+        if (kind == QStringLiteral("detached")) {
+            return dsd_qt::DecoderHost::DeviceDetached;
+        }
+        if (kind == QStringLiteral("permission")) {
+            return dsd_qt::DecoderHost::DevicePermission;
+        }
+        if (kind == QStringLiteral("open_failed")) {
+            return dsd_qt::DecoderHost::DeviceOpenFailed;
+        }
+        return dsd_qt::DecoderHost::NoDeviceFailure;
+    }
+
     void
     apply(dsd_qt::DecoderHost& host, const QJsonObject& record) {
         const QString kind = record.value(QStringLiteral("kind")).toString();
-        // "refused" (a receiver switch refused mid-session) answers the request; the connection still works (#647 B11).
-        const int failure = kind == QStringLiteral("refused")       ? dsd_qt::DecoderHost::NoDeviceFailure
-                            : kind == QStringLiteral("detached")    ? dsd_qt::DecoderHost::DeviceDetached
-                            : kind == QStringLiteral("permission")  ? dsd_qt::DecoderHost::DevicePermission
-                            : kind == QStringLiteral("open_failed") ? dsd_qt::DecoderHost::DeviceOpenFailed
-                                                                    : dsd_qt::DecoderHost::NoDeviceFailure;
+        const int failure = failureOf(kind);
         const QString nextSerial = record.value(QStringLiteral("serial")).toString();
         const QString nextSource = record.value(QStringLiteral("source")).toString(QStringLiteral("usb"));
         const bool nextReady = record.value(QStringLiteral("ready")).toBool();

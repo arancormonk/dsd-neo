@@ -17,6 +17,9 @@
 
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QList>
+#include <QMap>
+#include <QObject>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
@@ -24,6 +27,7 @@
 #include <QtGlobal>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include "decoder_host.h"
 
 namespace dsd_android {

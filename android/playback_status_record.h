@@ -15,8 +15,9 @@
 #define DSD_NEO_ANDROID_PLAYBACK_STATUS_RECORD_H_
 
 #include <QByteArray>
-#include <QLatin1Char>
+#include <QChar>
 #include <QLatin1String>
+#include <QList>
 #include <QString>
 #include <QStringList>
 #include <QtGlobal>
@@ -25,7 +26,6 @@
 #include <cstdlib>
 #include <iterator>
 #include <limits>
-#include <stddef.h>
 #include <utility>
 
 namespace dsd_android {

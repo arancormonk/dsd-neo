@@ -1354,7 +1354,7 @@ def usb_broker_contract():
     for kind in sorted(kinds):
         if f'QStringLiteral("{kind}")' not in record:
             return f"android/local_device_state.h: UsbSourceManager writes kind \"{kind}\", which the record never maps"
-    if not re.search(r'QStringLiteral\("refused"\)\s*\?\s*dsd_qt::DecoderHost::NoDeviceFailure', record):
+    if not re.search(r'== QStringLiteral\("refused"\)\) \{\s*return dsd_qt::DecoderHost::NoDeviceFailure;', record):
         return "android/local_device_state.h: kind \"refused\" must map to NoDeviceFailure"
     return None
 

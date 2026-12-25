@@ -17,33 +17,40 @@
 #include <QByteArray>
 #include <QHash>
 #include <QList>
-#include <QRect>
+#include <QMap>
 #include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QThreadPool>
+#include <QVariant>
 #include <QVariantList>
 #include <QVariantMap>
 #include <Qt>
 #include <QtGlobal>
+#include <cstddef>
 #include <dsd-neo/platform/file_compat.h>
 #include <functional>
 #include <memory>
 #include <stdint.h>
 #include <vector>
 
-#include "capture_file_ids.h"
 #include "decoder_host.h"
 #include "diagnostics_log.h"
 #include "local_device_state.h"
-#include "playback_status_record.h"
 #include "presentation_scale.h"
+#include "run_status.h"
 #include "session_state_map.h"
 
 class QObject;
 class QJsonObject;
 
+namespace dsd_qt {
+struct CaptureFileIds;
+} // namespace dsd_qt
+
 namespace dsd_android {
+
+struct PlaybackStatusRecord;
 
 class DecoderHostAndroid : public dsd_qt::DecoderHost {
   public:
@@ -672,6 +679,17 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
     void noteAttempt(const QString& sourceType, dsd_qt::DiagnosticsLog::AttemptStage stage);
     // JNI supplies one coherent record; desktop tests exercise the same publication path.
     void applyLifecycleStatus(const QJsonObject& status, bool running);
+    /** @brief applyLifecycleStatus()'s step for the run's result and the receiver's health; emits runResultChanged(). */
+    void foldRunResult(const QJsonObject& status, uint64_t session, RunReason reason);
+    /** @brief The first record read: its session was initialized, and an idle one ended, before this host came. */
+    void adoptFirstRecord(const QByteArray& service_state, uint64_t session);
+    /** @brief The service's failure, or a user stop's superseding, of the attempt this host follows. */
+    void foldAttemptOutcome(const QJsonObject& status);
+    /** @brief The phase @p status leads to, once the start grace, the attempt's outcome and a receiver's end count. */
+    SessionPhase foldPhase(const QJsonObject& status, const QByteArray& service_state, bool running, uint64_t session,
+                           RunReason reason, uint64_t now_ms);
+    /** @brief The session's claim error and the receiver it belongs to; emits localDeviceChanged(). */
+    void foldDeviceError(const QJsonObject& status, uint64_t session, bool adopted_idle);
     /**
      * @brief Whether @p status is a record of another start attempt than m_attempt (gate r5 L1): one this host
      * retired or superseded, or the previous session's while the start waits. Such a record drives no phase, run

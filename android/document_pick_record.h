@@ -14,11 +14,11 @@
 #ifndef DSD_NEO_ANDROID_DOCUMENT_PICK_RECORD_H_
 #define DSD_NEO_ANDROID_DOCUMENT_PICK_RECORD_H_
 
-#include <QByteArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QLatin1String>
+#include <QObject>
 #include <QString>
 #include <QtGlobal>
 #include "decoder_host.h"
