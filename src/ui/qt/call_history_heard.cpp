@@ -5,7 +5,6 @@
 
 #include "call_history_heard.h"
 
-#include <QByteArray>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -15,9 +14,11 @@
 #include <QPair>
 #include <QString>
 #include <algorithm>
+#include <dsd-neo/core/state.h>
 #include <iterator>
 #include <limits>
 #include <string.h>
+#include <utility>
 
 namespace dsd_qt {
 

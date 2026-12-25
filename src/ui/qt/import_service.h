@@ -26,6 +26,7 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QVariant> // IWYU pragma: keep -- the staged map holds QVariants; some includers compare them.
 #include <QVariantMap>
 #include <QtGlobal>
 #include <functional>

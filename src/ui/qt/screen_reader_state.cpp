@@ -6,7 +6,6 @@
 #include "screen_reader_state.h"
 
 #include <QAccessible>
-#include <QMetaObject>
 #include <QObject>
 #include <Qt>
 

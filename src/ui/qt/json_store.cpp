@@ -9,7 +9,6 @@
 #include <QChar>
 #include <QDir>
 #include <QFile>
-#include <QFileDevice>
 #include <QFileInfo>
 #include <QHash>
 #include <QIODevice>

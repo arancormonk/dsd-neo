@@ -88,7 +88,7 @@ class DiagnosticsLog {
     // Installs the runtime log tap and returns at once: the log itself (its directory and saved records) is built on
     // a thread of its own and then published. Until then records wait, bounded and redacted.
     static void installTap();
-    static void setPlatformFactsProvider(PlatformFactsProvider provider, PlatformLinesLogged logged = nullptr);
+    static void setPlatformFactsProvider(PlatformFactsProvider provider, PlatformLinesLogged logged = nullptr) noexcept;
     // These three never wait for the log's construction, so they are safe from Android's main thread, and before
     // Qt/nativeInit: bounded redacted records wait for installTap()'s publish.
     static void submitHostDiagnostic(const QString& text);
@@ -314,8 +314,6 @@ class DiagnosticsLog {
     std::condition_variable m_ready, m_flushed;
     std::deque<QByteArray> m_queue;
     std::deque<QByteArray> m_hostQueue;
-    bool m_stop = false;
-    bool m_clearPending = false;
     quint64 m_flushRequested = 0;
     quint64 m_flushDone = 0;
     std::vector<std::pair<quint64, bool>> m_flushResults;
@@ -323,29 +321,33 @@ class DiagnosticsLog {
     quint64 m_lastDrain = 0;
     QByteArray m_processLine;
     QByteArray m_sessionLine;
-    // An explicit start note absorbs the plain marker of the Starting transition that follows it.
+    // When the last explicit start note was made; m_attemptAbsorb below goes with it.
     quint64 m_startNoteAt = 0;
-    bool m_attemptAbsorb = false;
     // Ring lines eviction keeps at the front: the previous run's divider and identity, and this run's process line and
     // current session line. Copy and Share therefore always say which process, boot and session the rest belong to.
     // A session line a newer one replaces is released from the front. Ring ids; 0 is none.
     QList<quint64> m_protectedPrevious;
     quint64 m_protectedProcess = 0;
     quint64 m_protectedSession = 0;
-    int m_pinned = 0;
-    bool m_processNoted = false;
     QByteArray m_previousProcessLine;
+    int m_pinned = 0;
     PlatformLines m_platform = PlatformLines::None;
+    // The flags sit together so they do not pad the 8-byte fields.
+    bool m_stop = false;
+    bool m_clearPending = false;
+    // An explicit start note absorbs the plain marker of the Starting transition that follows it.
+    bool m_attemptAbsorb = false;
+    bool m_processNoted = false;
 
     // Writer state: touched only by the writer step, which runs on one thread at a time.
     std::mutex m_stepMutex;
     Segments m_tail;
     Segments m_host;
     QByteArray m_header;
-    IoFault m_fault = IoFault::None;
     // The platform lines are written to the host log and wait for its sync; the host failure count when they were.
-    bool m_platformUnsynced = false;
     quint64 m_platformFailures = 0;
+    bool m_platformUnsynced = false;
+    IoFault m_fault = IoFault::None;
 
     mutable std::mutex m_statsMutex;
 

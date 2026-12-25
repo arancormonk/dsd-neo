@@ -25,6 +25,7 @@
 #include <dsd-neo/runtime/log.h>
 #include <functional>
 #include <qqml.h>
+#include <utility>
 
 #include "app_prefs.h"
 #include "auto_start_attachment.h"

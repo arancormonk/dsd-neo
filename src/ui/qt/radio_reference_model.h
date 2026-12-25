@@ -42,6 +42,7 @@
 #include <QtGlobal>
 
 #include <functional>
+#include <stddef.h>
 #include <vector>
 
 #include <dsd-neo/runtime/radioreference.h>

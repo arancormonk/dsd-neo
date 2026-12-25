@@ -40,7 +40,7 @@
 #include <QStringList>
 #include <QThread>
 #include <QTimer>
-#include <QVariant>
+#include <QVariant> // IWYU pragma: keep -- the maps and lists hold QVariants; some includers instantiate it.
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
