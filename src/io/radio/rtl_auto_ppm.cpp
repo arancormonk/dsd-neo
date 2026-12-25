@@ -46,21 +46,6 @@ estimate_snr_db(RtlAutoPpmSource source, const RtlAutoPpmInputs& inputs) {
     return std::max(inputs.gate_snr_db, inputs.spec_snr_db);
 }
 
-static inline double
-min_correctable_df_hz(uint32_t tuned_freq_hz, const RtlAutoPpmConfig& config) {
-    return (config.min_correction_ppm * static_cast<double>(tuned_freq_hz)) / 1.0e6;
-}
-
-static inline bool
-within_acquisition_lock_window(double ppm, double df_hz, uint32_t tuned_freq_hz, const RtlAutoPpmConfig& config) {
-    /* Lock acquisition must never be stricter than the smallest residual the
-     * controller can actually correct. Otherwise a sub-deadband residual can
-     * neither step nor lock, leaving training stuck forever. */
-    double effective_zero_lock_ppm = std::max(config.zero_lock_ppm, config.min_correction_ppm);
-    double effective_zero_lock_hz = std::max(config.zero_lock_hz, min_correctable_df_hz(tuned_freq_hz, config));
-    return (std::fabs(ppm) <= effective_zero_lock_ppm) && (std::fabs(df_hz) <= effective_zero_lock_hz);
-}
-
 static bool
 tracking_estimate_ready(const RtlAutoPpmSignalMetrics& metrics) {
     return metrics.cqpsk_enable && metrics.tracking_enable && metrics.carrier_lock && finite_hz(metrics.nco_cfo_hz);
@@ -177,7 +162,7 @@ rtl_auto_ppm_handle_locked_state(const RtlAutoPpmConfig& config, const RtlAutoPp
         int dir = sign_with_deadband(out->est_ppm, config.min_correction_ppm);
         if (dir != 0) {
             unlock_for_carrier_upgrade = 1;
-        } else if (within_acquisition_lock_window(out->est_ppm, out->df_hz, inputs.tuned_freq_hz, config)) {
+        } else {
             st->lock_source = RtlAutoPpmSource::CarrierTotal;
             st->lock_snr_db = out->snr_db;
             st->lock_df_hz = out->df_hz;
@@ -350,29 +335,27 @@ rtl_auto_ppm_try_lock_or_wait(const RtlAutoPpmConfig& config, const RtlAutoPpmIn
 
     st->observation_since_ms = 0;
     st->observation_sign = 0;
-    if (within_acquisition_lock_window(st->ema_ppm, out->df_hz, inputs.tuned_freq_hz, config)) {
-        if (st->stable_since_ms == 0) {
-            st->stable_since_ms = inputs.now_ms;
-        }
-        if ((inputs.now_ms - st->stable_since_ms) >= static_cast<uint64_t>(config.lock_hold_ms)) {
-            st->locked = 1;
-            st->lock_source = inputs.estimate.source;
-            st->lock_ppm = inputs.current_ppm;
-            st->lock_snr_db = out->snr_db;
-            st->lock_df_hz = out->df_hz;
-            st->lock_tuned_freq_hz = inputs.tuned_freq_hz;
-            st->ema_ppm = 0.0;
-            st->ema_valid = 0;
-            st->last_source = RtlAutoPpmSource::None;
-            out->locked = 1;
-            out->training = 0;
-            out->lock_ppm = st->lock_ppm;
-            out->lock_snr_db = st->lock_snr_db;
-            out->lock_df_hz = st->lock_df_hz;
-            return 1;
-        }
-    } else {
-        st->stable_since_ms = 0;
+    /* The residual is inside the correction deadband, the smallest the controller can correct: hold it for the lock time,
+     * then lock. A stricter window would leave a residual that can neither step nor lock. */
+    if (st->stable_since_ms == 0) {
+        st->stable_since_ms = inputs.now_ms;
+    }
+    if ((inputs.now_ms - st->stable_since_ms) >= static_cast<uint64_t>(config.lock_hold_ms)) {
+        st->locked = 1;
+        st->lock_source = inputs.estimate.source;
+        st->lock_ppm = inputs.current_ppm;
+        st->lock_snr_db = out->snr_db;
+        st->lock_df_hz = out->df_hz;
+        st->lock_tuned_freq_hz = inputs.tuned_freq_hz;
+        st->ema_ppm = 0.0;
+        st->ema_valid = 0;
+        st->last_source = RtlAutoPpmSource::None;
+        out->locked = 1;
+        out->training = 0;
+        out->lock_ppm = st->lock_ppm;
+        out->lock_snr_db = st->lock_snr_db;
+        out->lock_df_hz = st->lock_df_hz;
+        return 1;
     }
 
     st->locked = 0;

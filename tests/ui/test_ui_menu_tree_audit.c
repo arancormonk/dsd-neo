@@ -778,6 +778,26 @@ audit_p25_timing_rows(const NcMenuItem* root, size_t n) {
     }
 }
 
+/* Issue #1194: the zero-lock PPM and Hz rows changed nothing, so they are gone from the whole tree; the auto-PPM rows that
+   act stay, the switch first. */
+static void
+audit_auto_ppm_rows(const NcMenuItem* root, size_t n) {
+    static const char* const removed[] = {"rtl.adv.ap_zero_ppm", "rtl.adv.ap_zero_hz"};
+    for (size_t i = 0; i < sizeof removed / sizeof removed[0]; i++) {
+        if (find_row(root, n, removed[i]) != NULL) {
+            fail("root/input", removed[i], "an auto-PPM row that changes nothing is still offered");
+        }
+    }
+#ifdef USE_RADIO
+    static const char* const kept[] = {"rtl.auto_ppm", "rtl.adv.ap_snr", "rtl.adv.ap_pwr", "rtl.adv.ap_freeze"};
+    for (size_t i = 0; i < sizeof kept / sizeof kept[0]; i++) {
+        if (find_row(root, n, kept[i]) == NULL) {
+            fail("root/input", kept[i], "missing auto-PPM row");
+        }
+    }
+#endif
+}
+
 int
 main(void) {
     const NcMenuItem* root = NULL;
@@ -799,6 +819,7 @@ main(void) {
     audit_skip_silent_help(root, n);
     audit_source_list_help(root, n);
     audit_p25_timing_rows(root, n);
+    audit_auto_ppm_rows(root, n);
     if (g_rc == 0) {
         printf(AUDIT_NAME ": OK (%d handlers, %d submenus, %d hotkey rows)\n", g_action_count, g_submenu_count,
                g_hotkey_count);

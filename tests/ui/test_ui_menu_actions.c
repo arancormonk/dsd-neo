@@ -1036,20 +1036,6 @@ cb_auto_ppm_pwr(void* v, int ok, double d) {
 }
 
 void
-cb_auto_ppm_zeroppm(void* v, int ok, double p) {
-    (void)v;
-    (void)ok;
-    (void)p;
-}
-
-void
-cb_auto_ppm_zerohz(void* v, int ok, int h) {
-    (void)v;
-    (void)ok;
-    (void)h;
-}
-
-void
 cb_tcp_prebuf(void* v, int ok, int ms) {
     (void)v;
     (void)ok;
@@ -1415,18 +1401,6 @@ test_config_profile_and_env_actions(void) {
     rc |= expect_str("tcp waitall env", g_env_name, "DSD_NEO_TCP_WAITALL");
     rc |= expect_str("tcp waitall value", g_env_value, "0");
     rc |= expect_int("tcp waitall restart", g_cmd.id, DSD_APP_CMD_RTL_RESTART);
-
-    /* Issue #1037: the prompt opens on the setting in force (the published runtime config), not the raw variable
-       (77 here); with no config yet, on the default the controller uses. */
-    reset_capture();
-    g_cfg.auto_ppm_zerolock_hz = 125;
-    act_auto_ppm_zerohz_prompt(&ctx);
-    rc |= expect_int("auto ppm hz initial", g_prompt.initial_int, 125);
-    rc |= expect_str("auto ppm hz title", g_prompt.title, "Auto-PPM zero-lock Hz");
-    reset_capture();
-    g_cfg_valid = 0;
-    act_auto_ppm_zerohz_prompt(&ctx);
-    rc |= expect_int("auto ppm hz initial default", g_prompt.initial_int, 60);
 
     /* A toggle whose re-parse cannot publish says so: the config in force is still the earlier one. */
     reset_capture();
@@ -2127,7 +2101,6 @@ test_additional_prompt_and_toggle_actions(void) {
     reset_capture();
     g_cfg.auto_ppm_snr_db = 12.345678901234567;
     g_cfg.auto_ppm_pwr_db = -31.25;
-    g_cfg.auto_ppm_zerolock_ppm = 0.75;
     g_cfg.p25_vc_grace_s = 1.5;
     g_cfg.p25p1_err_hold_pct = 40.0;
     g_cfg.p25p1_err_hold_s = 3.25;
@@ -2137,9 +2110,6 @@ test_additional_prompt_and_toggle_actions(void) {
     act_auto_ppm_pwr_prompt(&ctx);
     rc |= expect_str("auto ppm power title", g_prompt.title, "Auto-PPM min power (dB)");
     rc |= expect_int("auto ppm power initial", fabs(g_prompt.initial_double - -31.25) < 1e-12, 1);
-    act_auto_ppm_zeroppm_prompt(&ctx);
-    rc |= expect_str("auto ppm zeroppm title", g_prompt.title, "Auto-PPM zero-lock PPM");
-    rc |= expect_int("auto ppm zeroppm initial", fabs(g_prompt.initial_double - 0.75) < 1e-12, 1);
 
     act_set_p25_vc_grace(&ctx);
     rc |= expect_str("p25 vc grace prompt", g_prompt.title, "P25: VC grace seconds");
@@ -2173,8 +2143,6 @@ test_additional_prompt_and_toggle_actions(void) {
     rc |= expect_int("auto ppm snr default", fabs(g_prompt.initial_double - 6.0) < 1e-12, 1);
     act_auto_ppm_pwr_prompt(&ctx);
     rc |= expect_int("auto ppm power default", fabs(g_prompt.initial_double - -80.0) < 1e-12, 1);
-    act_auto_ppm_zeroppm_prompt(&ctx);
-    rc |= expect_int("auto ppm zeroppm default", fabs(g_prompt.initial_double - 0.6) < 1e-12, 1);
     act_set_p25_vc_grace(&ctx);
     rc |= expect_int("p25 vc grace default", fabs(g_prompt.initial_double - 0.75) < 1e-12, 1);
     release_prompt_user();

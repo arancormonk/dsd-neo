@@ -188,22 +188,8 @@ effective(const char* name) {
     if (strcmp(name, "DSD_NEO_AUTO_PPM_SNR_DB") == 0) {
         return c->auto_ppm_snr_db;
     }
-    if (strcmp(name, "DSD_NEO_AUTO_PPM_PWR_DB") == 0) {
-        return c->auto_ppm_pwr_db;
-    }
-    if (strcmp(name, "DSD_NEO_AUTO_PPM_ZEROLOCK_PPM") == 0) {
-        return c->auto_ppm_zerolock_ppm;
-    }
-    assert(strcmp(name, "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ") == 0);
-    return (double)c->auto_ppm_zerolock_hz;
-}
-
-static env_edit_result
-edit(const char* name, double v, char* why, size_t why_size) {
-    if (strcmp(name, "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ") == 0) {
-        return env_edit_int(name, (int)v, why, why_size);
-    }
-    return env_edit_double(name, v, why, why_size);
+    assert(strcmp(name, "DSD_NEO_AUTO_PPM_PWR_DB") == 0);
+    return c->auto_ppm_pwr_db;
 }
 
 /* Issue #1037: a status sentence fits the menu's two status rows at its narrowest, "Status: " included. The narrowest
@@ -268,8 +254,6 @@ test_row_ranges_match_the_runtime(void) {
         {"DSD_NEO_P25P1_ERR_HOLD_S", 0.0, 120.0, -1.0, 120.25, "Refused: Phase 1 error hold time must be 0..120 s"},
         {"DSD_NEO_AUTO_PPM_SNR_DB", 0.0, 60.0, -5.0, 61.0, "Refused: Auto-PPM SNR threshold must be 0..60 dB"},
         {"DSD_NEO_AUTO_PPM_PWR_DB", -1e300, 0.0, -DBL_MAX, 0.5, "Refused: Auto-PPM minimum power must be 0 dB or less"},
-        {"DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", 0.0, 2.0, -0.01, 2.01, "Refused: Auto-PPM zero-lock PPM must be 0..2"},
-        {"DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", 10.0, 500.0, 9.0, 501.0, "Refused: Auto-PPM zero-lock Hz must be 10..500 Hz"},
     };
 
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
@@ -277,12 +261,12 @@ test_row_ranges_match_the_runtime(void) {
     for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
         char why[160];
         /* Set first, off the default: an end that is the default of an unset variable is not written (below). */
-        assert(edit(rows[i].name, (rows[i].lo + rows[i].hi) / 2.0, why, sizeof why) == ENV_EDIT_APPLIED);
+        assert(env_edit_double(rows[i].name, (rows[i].lo + rows[i].hi) / 2.0, why, sizeof why) == ENV_EDIT_APPLIED);
         const double ends[] = {rows[i].lo, rows[i].hi};
         for (size_t e = 0; e < 2; e++) {
             g_action_count = 0;
             why[0] = '\0';
-            assert(edit(rows[i].name, ends[e], why, sizeof why) == ENV_EDIT_APPLIED);
+            assert(env_edit_double(rows[i].name, ends[e], why, sizeof why) == ENV_EDIT_APPLIED);
             assert(why[0] == '\0');
             assert(same_bits(effective(rows[i].name), ends[e]));
             assert(g_action_count == 1 && g_actions[0] == DSD_APP_CMD_RUNTIME_CONFIG_APPLY);
@@ -291,7 +275,7 @@ test_row_ranges_match_the_runtime(void) {
         const double outside[] = {rows[i].below, rows[i].above};
         for (size_t e = 0; e < 2; e++) {
             if (strcmp(rows[i].name, "DSD_NEO_AUTO_PPM_PWR_DB") == 0 && e == 0) {
-                assert(edit(rows[i].name, outside[e], why, sizeof why) == ENV_EDIT_APPLIED);
+                assert(env_edit_double(rows[i].name, outside[e], why, sizeof why) == ENV_EDIT_APPLIED);
                 assert(same_bits(effective(rows[i].name), -DBL_MAX));
                 continue;
             }
@@ -300,7 +284,7 @@ test_row_ranges_match_the_runtime(void) {
             const char* had = dsd_env_read(rows[i].name, text_before, sizeof text_before);
             assert(had != NULL);
             g_action_count = 0;
-            assert(edit(rows[i].name, outside[e], why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
+            assert(env_edit_double(rows[i].name, outside[e], why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
             assert(strcmp(why, rows[i].refusal) == 0);
             expect_status_fits(why);
             assert(same_bits(effective(rows[i].name), before));
@@ -401,6 +385,9 @@ test_rtl_tcp_rows(void) {
 
     for (size_t i = 0; i < sizeof edits / sizeof edits[0]; i++) {
         const int was = tcp_setting(edits[i].name);
+        char text_before[64];
+        char text_after[64];
+        const char* had = dsd_env_read(edits[i].name, text_before, sizeof text_before);
         g_action_count = 0;
         why[0] = '\0';
         assert(env_edit_int(edits[i].name, edits[i].value, why, sizeof why) == edits[i].want);
@@ -410,6 +397,9 @@ test_rtl_tcp_rows(void) {
         } else {
             assert(tcp_setting(edits[i].name) == was);
             assert(g_action_count == 0);
+            /* The refused value never reached the session either. */
+            const char* has = dsd_env_read(edits[i].name, text_after, sizeof text_after);
+            assert(had != NULL && has != NULL && strcmp(text_before, text_after) == 0);
         }
     }
     assert(env_edit_int("DSD_NEO_TCP_PREBUF_MS", 2000, why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
@@ -459,10 +449,6 @@ in_force(const char* name, int* is_set) {
          offsetof(dsdneoRuntimeConfig, auto_ppm_snr_db_is_set), 0},
         {"DSD_NEO_AUTO_PPM_PWR_DB", offsetof(dsdneoRuntimeConfig, auto_ppm_pwr_db),
          offsetof(dsdneoRuntimeConfig, auto_ppm_pwr_db_is_set), 0},
-        {"DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", offsetof(dsdneoRuntimeConfig, auto_ppm_zerolock_ppm),
-         offsetof(dsdneoRuntimeConfig, auto_ppm_zerolock_ppm_is_set), 0},
-        {"DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", offsetof(dsdneoRuntimeConfig, auto_ppm_zerolock_hz),
-         offsetof(dsdneoRuntimeConfig, auto_ppm_zerolock_hz_is_set), 1},
         {"DSD_NEO_TCP_PREBUF_MS", offsetof(dsdneoRuntimeConfig, tcp_prebuf_ms),
          offsetof(dsdneoRuntimeConfig, tcp_prebuf_ms_is_set), 1},
         {"DSD_NEO_TCP_RCVBUF", offsetof(dsdneoRuntimeConfig, tcp_rcvbuf_bytes),
@@ -507,11 +493,9 @@ rigctl_timeout_ms(void) {
    timeout from its own 1500 ms default to 2000 ms. */
 static void
 test_unset_default_is_not_written(void) {
-    static const char* const names[] = {"DSD_NEO_P25_VC_GRACE",         "DSD_NEO_P25P1_ERR_HOLD_PCT",
-                                        "DSD_NEO_P25P1_ERR_HOLD_S",     "DSD_NEO_AUTO_PPM_SNR_DB",
-                                        "DSD_NEO_AUTO_PPM_PWR_DB",      "DSD_NEO_AUTO_PPM_ZEROLOCK_PPM",
-                                        "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", "DSD_NEO_TCP_PREBUF_MS",
-                                        "DSD_NEO_TCP_RCVBUF",           "DSD_NEO_TCP_RCVTIMEO"};
+    static const char* const names[] = {
+        "DSD_NEO_P25_VC_GRACE",    "DSD_NEO_P25P1_ERR_HOLD_PCT", "DSD_NEO_P25P1_ERR_HOLD_S", "DSD_NEO_AUTO_PPM_SNR_DB",
+        "DSD_NEO_AUTO_PPM_PWR_DB", "DSD_NEO_TCP_PREBUF_MS",      "DSD_NEO_TCP_RCVBUF",       "DSD_NEO_TCP_RCVTIMEO"};
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
     dsd_neo_config_init();
     assert(rigctl_timeout_ms() == 1500);
@@ -520,7 +504,7 @@ test_unset_default_is_not_written(void) {
         int set = 1;
         const double prefill = in_force(names[i], &set);
         assert(set == 0);
-        const int is_int = strstr(names[i], "_HZ") != NULL || strstr(names[i], "_TCP_") != NULL;
+        const int is_int = strstr(names[i], "_TCP_") != NULL;
         g_action_count = 0;
         const env_edit_result r = is_int ? env_edit_int(names[i], (int)prefill, why, sizeof why)
                                          : env_edit_double(names[i], prefill, why, sizeof why);
@@ -583,17 +567,17 @@ static void
 test_unpublished_edit_is_reported(void) {
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
     dsd_neo_config_init();
-    const double before = effective("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM");
+    const double before = effective("DSD_NEO_AUTO_PPM_PWR_DB");
     char why[160];
     g_action_count = 0;
     dsd_neo_config_test_fail_allocs(1);
     /* A value no earlier snapshot held, so the publication needs a new one. */
-    assert(env_edit_double("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", 1.0625, why, sizeof why) == ENV_EDIT_NOT_PUBLISHED);
+    assert(env_edit_double("DSD_NEO_AUTO_PPM_PWR_DB", -41.0625, why, sizeof why) == ENV_EDIT_NOT_PUBLISHED);
     dsd_neo_config_test_fail_allocs(0);
-    assert(strcmp(why, "Not applied (out of memory): Auto-PPM zero-lock PPM") == 0);
+    assert(strcmp(why, "Not applied (out of memory): Auto-PPM minimum power") == 0);
     expect_status_fits(why);
     assert(g_action_count == 0);
-    assert(same_bits(effective("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM"), before));
+    assert(same_bits(effective("DSD_NEO_AUTO_PPM_PWR_DB"), before));
     g_action_count = 0;
     assert(env_reparse_runtime_cfg() == 0);
     assert(g_action_count == 1);
@@ -626,14 +610,13 @@ test_refused_write_is_reported(void) {
     static const struct {
         const char* name;
         double value;
-    } rows[] = {{"DSD_NEO_P25_VC_GRACE", 1.5},          {"DSD_NEO_P25P1_ERR_HOLD_PCT", 40.0},
-                {"DSD_NEO_AUTO_PPM_SNR_DB", 30.0},      {"DSD_NEO_AUTO_PPM_PWR_DB", -40.0},
-                {"DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", 1.5}, {"DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", 250.0},
-                {"DSD_NEO_TCP_PREBUF_MS", 250.0},       {"DSD_NEO_TCP_RCVBUF", 65536.0},
+    } rows[] = {{"DSD_NEO_P25_VC_GRACE", 1.5},     {"DSD_NEO_P25P1_ERR_HOLD_PCT", 40.0},
+                {"DSD_NEO_AUTO_PPM_SNR_DB", 30.0}, {"DSD_NEO_AUTO_PPM_PWR_DB", -40.0},
+                {"DSD_NEO_TCP_PREBUF_MS", 250.0},  {"DSD_NEO_TCP_RCVBUF", 65536.0},
                 {"DSD_NEO_TCP_RCVTIMEO", 1500.0}};
 
     for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
-        const int is_int = strstr(rows[i].name, "_HZ") != NULL || strstr(rows[i].name, "_TCP_") != NULL;
+        const int is_int = strstr(rows[i].name, "_TCP_") != NULL;
         const env_edit_result r = is_int ? env_edit_int(rows[i].name, (int)rows[i].value, why, sizeof why)
                                          : env_edit_double(rows[i].name, rows[i].value, why, sizeof why);
         assert(r == ENV_EDIT_NOT_WRITTEN);
@@ -647,11 +630,9 @@ int
 main(void) {
     /* None of the rows' variables comes from the host's environment. */
     static const char* const names[] = {
-        "DSD_NEO_P25_VC_GRACE",         "DSD_NEO_P25P1_ERR_HOLD_PCT", "DSD_NEO_P25P1_ERR_HOLD_S",
-        "DSD_NEO_AUTO_PPM_SNR_DB",      "DSD_NEO_AUTO_PPM_PWR_DB",    "DSD_NEO_AUTO_PPM_ZEROLOCK_PPM",
-        "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", "DSD_NEO_P25_CC_GRACE",       "DSD_NEO_DMR_T3_HEUR",
-        "DSD_NEO_TCP_PREBUF_MS",        "DSD_NEO_TCP_RCVBUF",         "DSD_NEO_TCP_RCVTIMEO",
-        "DSD_NEO_RIGCTL_RCVTIMEO"};
+        "DSD_NEO_P25_VC_GRACE",    "DSD_NEO_P25P1_ERR_HOLD_PCT", "DSD_NEO_P25P1_ERR_HOLD_S", "DSD_NEO_AUTO_PPM_SNR_DB",
+        "DSD_NEO_AUTO_PPM_PWR_DB", "DSD_NEO_P25_CC_GRACE",       "DSD_NEO_DMR_T3_HEUR",      "DSD_NEO_TCP_PREBUF_MS",
+        "DSD_NEO_TCP_RCVBUF",      "DSD_NEO_TCP_RCVTIMEO",       "DSD_NEO_RIGCTL_RCVTIMEO"};
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
         (void)dsd_test_unsetenv(names[i]);
     }

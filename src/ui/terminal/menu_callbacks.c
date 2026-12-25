@@ -1248,25 +1248,6 @@ cb_auto_ppm_pwr(void* v, int ok, double d) {
     }
 }
 
-void
-cb_auto_ppm_zeroppm(void* v, int ok, double p) {
-    (void)v;
-    if (ok) {
-        apply_env_edit_double("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", p);
-    }
-}
-
-void
-cb_auto_ppm_zerohz(void* v, int ok, int h) {
-    (void)v;
-    if (ok) {
-        char why[160];
-        if (!env_edit_took(env_edit_int("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", h, why, sizeof why))) {
-            ui_statusf("%s", why);
-        }
-    }
-}
-
 /* An rtl_tcp row's edit (issue #1037): checked and published as the numeric rows are, then a running rtl_tcp stream is
    restarted so its socket and prebuffer take the setting; a refused edit, or the unchanged default, restarts nothing. */
 static void

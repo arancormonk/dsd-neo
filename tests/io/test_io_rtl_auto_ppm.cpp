@@ -547,12 +547,12 @@ test_locked_session_keeps_sub_deadband_same_channel_drift_locked(void) {
     rc |= expect_double_close("moderate drift first sample exports filtered df", update.df_hz, 255.3, 1e-6);
 
     update = controller.update(config, make_inputs(10500, -8, freq_hz, 0.3, RtlAutoPpmSource::CarrierTotal));
-    rc |= expect_int_eq("sub-deadband drift above zero-lock hz keeps lock", update.locked, 1);
-    rc |= expect_int_eq("sub-deadband drift above zero-lock hz stays out of training", update.training, 0);
-    rc |= expect_int_eq("sub-deadband drift above zero-lock hz does not apply", update.apply_ppm, 0);
-    rc |= expect_int_eq("sub-deadband drift above zero-lock hz preserves lock ppm", update.lock_ppm, locked.lock_ppm);
-    rc |= expect_double_close("sub-deadband drift above zero-lock hz exports filtered ppm", update.est_ppm, 0.3, 1e-9);
-    rc |= expect_double_close("sub-deadband drift above zero-lock hz exports filtered df", update.df_hz, 255.3, 1e-6);
+    rc |= expect_int_eq("sub-deadband drift keeps lock", update.locked, 1);
+    rc |= expect_int_eq("sub-deadband drift stays out of training", update.training, 0);
+    rc |= expect_int_eq("sub-deadband drift does not apply", update.apply_ppm, 0);
+    rc |= expect_int_eq("sub-deadband drift preserves lock ppm", update.lock_ppm, locked.lock_ppm);
+    rc |= expect_double_close("sub-deadband drift exports filtered ppm", update.est_ppm, 0.3, 1e-9);
+    rc |= expect_double_close("sub-deadband drift exports filtered df", update.df_hz, 255.3, 1e-6);
     return rc;
 }
 
@@ -585,61 +585,53 @@ test_sub_deadband_residual_locks_without_dither_with_default_config(void) {
     return rc;
 }
 
+/* Every residual the controller cannot correct (its 0.5 PPM deadband, either sign, the edge included) locks after the
+   hold, at any frequency: none is left in training for good. */
 static int
-test_sub_deadband_residual_locks_with_zero_lock_hz_below_deadband_floor(void) {
+test_every_sub_deadband_residual_locks(void) {
     int rc = 0;
-    RtlAutoPpmController controller;
-    RtlAutoPpmConfig config = {};
-    const uint32_t freq_hz = 769768750U;
-    const double residual_hz = 100.5;
-    const double residual_ppm = (residual_hz * 1.0e6) / static_cast<double>(freq_hz);
-
-    config.zero_lock_hz = residual_hz - 5.0;
-
-    controller.reset(0, freq_hz);
-
-    RtlAutoPpmUpdate update =
-        controller.update(config, make_inputs(1000, 0, freq_hz, residual_ppm, RtlAutoPpmSource::CarrierTotal));
-    rc |= expect_int_eq("tight zero-lock hz starts in training", update.training, 1);
-    rc |= expect_int_eq("tight zero-lock hz starts unlocked", update.locked, 0);
-
-    update = controller.update(config, make_inputs(4000, 0, freq_hz, residual_ppm, RtlAutoPpmSource::CarrierTotal));
-    rc |= expect_int_eq("tight zero-lock hz still locks below deadband floor", update.locked, 1);
-    rc |= expect_int_eq("tight zero-lock hz exits training after lock hold", update.training, 0);
-    rc |= expect_int_eq("tight zero-lock hz keeps ppm at zero", update.lock_ppm, 0);
-
-    update = controller.update(config, make_inputs(7000, 0, freq_hz, residual_ppm, RtlAutoPpmSource::CarrierTotal));
-    rc |= expect_int_eq("tight zero-lock hz still avoids dithering", update.apply_ppm, 0);
-    rc |= expect_int_eq("tight zero-lock hz remains locked", update.locked, 1);
-    return rc;
-}
-
-static int
-test_sub_deadband_residual_locks_with_zero_lock_ppm_below_deadband_floor(void) {
-    int rc = 0;
-    RtlAutoPpmController controller;
-    RtlAutoPpmConfig config = {};
-    const uint32_t freq_hz = 769768750U;
-    const double residual_hz = 100.5;
-    const double residual_ppm = (residual_hz * 1.0e6) / static_cast<double>(freq_hz);
-
-    config.zero_lock_ppm = residual_ppm - 0.01;
-
-    controller.reset(0, freq_hz);
-
-    RtlAutoPpmUpdate update =
-        controller.update(config, make_inputs(1000, 0, freq_hz, residual_ppm, RtlAutoPpmSource::CarrierTotal));
-    rc |= expect_int_eq("tight zero-lock ppm starts in training", update.training, 1);
-    rc |= expect_int_eq("tight zero-lock ppm starts unlocked", update.locked, 0);
-
-    update = controller.update(config, make_inputs(4000, 0, freq_hz, residual_ppm, RtlAutoPpmSource::CarrierTotal));
-    rc |= expect_int_eq("tight zero-lock ppm still locks below deadband floor", update.locked, 1);
-    rc |= expect_int_eq("tight zero-lock ppm exits training after lock hold", update.training, 0);
-    rc |= expect_int_eq("tight zero-lock ppm keeps ppm at zero", update.lock_ppm, 0);
-
-    update = controller.update(config, make_inputs(7000, 0, freq_hz, residual_ppm, RtlAutoPpmSource::CarrierTotal));
-    rc |= expect_int_eq("tight zero-lock ppm still avoids dithering", update.apply_ppm, 0);
-    rc |= expect_int_eq("tight zero-lock ppm remains locked", update.locked, 1);
+    static const uint32_t freqs[] = {25000000U, 162000000U, 769768750U, 1700000000U};
+    static const double residuals[] = {-0.5, -0.49, -0.1, 0.0, 0.1, 0.49, 0.5};
+    static const double outside[] = {-0.501, 0.501};
+    for (const uint32_t freq_hz : freqs) {
+        for (const double residual_ppm : residuals) {
+            RtlAutoPpmController controller;
+            RtlAutoPpmConfig config = {};
+            char label[96];
+            DSD_SNPRINTF(label, sizeof label, "%u Hz, %.2f PPM left", freq_hz, residual_ppm);
+            controller.reset(0, freq_hz);
+            RtlAutoPpmUpdate update =
+                controller.update(config, make_inputs(1000, 0, freq_hz, residual_ppm, RtlAutoPpmSource::CarrierTotal));
+            rc |= expect_int_eq(label, update.training == 1 && update.locked == 0, 1);
+            update =
+                controller.update(config, make_inputs(3999, 0, freq_hz, residual_ppm, RtlAutoPpmSource::CarrierTotal));
+            rc |= expect_int_eq(label, update.training == 1 && update.locked == 0 && update.apply_ppm == 0, 1);
+            update =
+                controller.update(config, make_inputs(4000, 0, freq_hz, residual_ppm, RtlAutoPpmSource::CarrierTotal));
+            rc |= expect_int_eq(label, update.locked == 1 && update.training == 0 && update.lock_ppm == 0, 1);
+            rc |= expect_int_eq(label, update.apply_ppm, 0);
+            update =
+                controller.update(config, make_inputs(7000, 0, freq_hz, residual_ppm, RtlAutoPpmSource::CarrierTotal));
+            rc |= expect_int_eq(label, update.locked == 1 && update.apply_ppm == 0, 1);
+        }
+        /* Just outside, it never locks and is corrected by a whole PPM once observed long enough. */
+        for (const double residual_ppm : outside) {
+            RtlAutoPpmController controller;
+            RtlAutoPpmConfig config = {};
+            char label[96];
+            DSD_SNPRINTF(label, sizeof label, "%u Hz, %.3f PPM left", freq_hz, residual_ppm);
+            controller.reset(0, freq_hz);
+            (void)controller.update(config,
+                                    make_inputs(1000, 0, freq_hz, residual_ppm, RtlAutoPpmSource::CarrierTotal));
+            RtlAutoPpmUpdate update =
+                controller.update(config, make_inputs(4000, 0, freq_hz, residual_ppm, RtlAutoPpmSource::CarrierTotal));
+            rc |= expect_int_eq(label, update.locked == 0 && update.training == 1 && update.apply_ppm == 0, 1);
+            update =
+                controller.update(config, make_inputs(5000, 0, freq_hz, residual_ppm, RtlAutoPpmSource::CarrierTotal));
+            rc |= expect_int_eq(label, update.locked == 0 && update.apply_ppm == 1, 1);
+            rc |= expect_int_eq(label, update.new_ppm, residual_ppm > 0.0 ? 1 : -1);
+        }
+    }
     return rc;
 }
 
@@ -800,7 +792,6 @@ test_controller_snr_comes_from_the_runtime_config(void) {
     /* The other auto-PPM settings at known values: an exported power floor above the inputs' -40 dB would hold the
        step this test expects to apply, whatever the SNR. */
     static const char* const exported[] = {"DSD_NEO_AUTO_PPM_SNR_DB", "DSD_NEO_AUTO_PPM_PWR_DB",
-                                           "DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ",
                                            "DSD_NEO_AUTO_PPM_FREEZE"};
     for (const char* name : exported) {
         (void)dsd_test_unsetenv(name);
@@ -818,9 +809,7 @@ test_controller_snr_comes_from_the_runtime_config(void) {
         dsd_neo_config_init();
         double snr = -1.0;
         double pwr = 0.0;
-        double zppm = 0.0;
-        double zhz = 0.0;
-        rtl_stream_test_auto_ppm_config(&snr, &pwr, &zppm, &zhz);
+        rtl_stream_test_auto_ppm_config(&snr, &pwr);
         char label[64];
         DSD_SNPRINTF(label, sizeof label, "published SNR %s", cases[i].text);
         rc |= expect_double_close(label, snr, cases[i].want, 1e-12);
@@ -832,8 +821,7 @@ test_controller_snr_comes_from_the_runtime_config(void) {
                       dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_PWR_DB", "-120") == 0);
     dsd_neo_config_init();
     RtlAutoPpmConfig config = {};
-    rtl_stream_test_auto_ppm_config(&config.min_snr_db, &config.min_power_db, &config.zero_lock_ppm,
-                                    &config.zero_lock_hz);
+    rtl_stream_test_auto_ppm_config(&config.min_snr_db, &config.min_power_db);
     const uint32_t freq_hz = 851000000U;
     for (int above = 0; above < 2; above++) {
         RtlAutoPpmController controller;
@@ -891,8 +879,7 @@ main(void) {
     rc |= test_locked_session_ignores_same_channel_drift();
     rc |= test_locked_session_keeps_sub_deadband_same_channel_drift_locked();
     rc |= test_sub_deadband_residual_locks_without_dither_with_default_config();
-    rc |= test_sub_deadband_residual_locks_with_zero_lock_hz_below_deadband_floor();
-    rc |= test_sub_deadband_residual_locks_with_zero_lock_ppm_below_deadband_floor();
+    rc |= test_every_sub_deadband_residual_locks();
     rc |= test_frequency_change_during_training_restarts_observation();
     rc |= test_frequency_change_keeps_session_lock_after_lock_carry();
     rc |= test_locked_session_ignores_external_ppm_change();

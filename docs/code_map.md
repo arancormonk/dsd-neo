@@ -6725,8 +6725,8 @@ suite runs under this compiler.
       control API catalog, admitted during Signal search), whose handler applies `dsd_apply_runtime_config_to_opts()`
       (`dmr_t3_heuristic_fill`) on the decoder thread: the menu never writes `dsd_opts`
       (#672 B10). It is read where used, so the command is deferred (`k_deferred_commands`) and an Audio LPF or
-      de-emphasis edit never ends a DMR repeater loop (the demod thread follows those two itself, issue #1183). The numeric rows (P25 VC grace and Phase 1 error hold, the four
-      auto-PPM settings, the rtl_tcp prebuffer, SO_RCVBUF and SO_RCVTIMEO, whose 0 clears the variable and which
+      de-emphasis edit never ends a DMR repeater loop (the demod thread follows those two itself, issue #1183). The numeric rows (P25 VC grace and Phase 1 error hold, auto-PPM's
+      SNR threshold and minimum power, the rtl_tcp prebuffer, SO_RCVBUF and SO_RCVTIMEO, whose 0 clears the variable and which
       restart a running rtl_tcp stream once applied) go through `env_edit_double()`/`env_edit_int()`: one table there holds each variable's range
       as `config.cpp` reads it, so a value outside is refused before anything is written (a NaN, infinity or subnormal
       by its bits), an accepted one is written as round-trip text (`dsd_format_double_round_trip_c()`, "C" locale)

@@ -25,8 +25,6 @@
     X(act_auto_ppm_freeze)                                                                                             \
     X(act_auto_ppm_pwr_prompt)                                                                                         \
     X(act_auto_ppm_snr_prompt)                                                                                         \
-    X(act_auto_ppm_zerohz_prompt)                                                                                      \
-    X(act_auto_ppm_zeroppm_prompt)                                                                                     \
     X(act_channel_cycle)                                                                                               \
     X(act_channel_prev)                                                                                                \
     X(act_config_load)                                                                                                 \
@@ -228,8 +226,6 @@
     X(lbl_auto_ppm_freeze)                                                                                             \
     X(lbl_auto_ppm_pwr)                                                                                                \
     X(lbl_auto_ppm_snr)                                                                                                \
-    X(lbl_auto_ppm_zerohz)                                                                                             \
-    X(lbl_auto_ppm_zeroppm)                                                                                            \
     X(lbl_call_alert)                                                                                                  \
     X(lbl_call_alert_events)                                                                                           \
     X(lbl_cosine)                                                                                                      \

@@ -12142,21 +12142,16 @@ auto_ppm_make_config(void) {
     if (cfg) {
         config.min_snr_db = cfg->auto_ppm_snr_db;
         config.min_power_db = cfg->auto_ppm_pwr_db;
-        config.zero_lock_ppm = cfg->auto_ppm_zerolock_ppm;
-        config.zero_lock_hz = static_cast<double>(cfg->auto_ppm_zerolock_hz);
     }
     return config;
 }
 
 #if defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
 extern "C" void
-rtl_stream_test_auto_ppm_config(double* out_min_snr_db, double* out_min_power_db, double* out_zero_lock_ppm,
-                                double* out_zero_lock_hz) {
+rtl_stream_test_auto_ppm_config(double* out_min_snr_db, double* out_min_power_db) {
     const dsd::io::radio::RtlAutoPpmConfig config = auto_ppm_make_config();
     *out_min_snr_db = config.min_snr_db;
     *out_min_power_db = config.min_power_db;
-    *out_zero_lock_ppm = config.zero_lock_ppm;
-    *out_zero_lock_hz = config.zero_lock_hz;
 }
 #endif
 

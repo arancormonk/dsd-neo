@@ -110,8 +110,6 @@ void cb_set_p25_num(void* u, int ok, double val);
 void cb_audio_lpf(void* v, int ok, int hz);
 void cb_auto_ppm_snr(void* v, int ok, double d);
 void cb_auto_ppm_pwr(void* v, int ok, double d);
-void cb_auto_ppm_zeroppm(void* v, int ok, double p);
-void cb_auto_ppm_zerohz(void* v, int ok, int h);
 void cb_tcp_prebuf(void* v, int ok, int ms);
 void cb_tcp_rcvbuf(void* v, int ok, int sz);
 void cb_tcp_rcvtimeo(void* v, int ok, int ms);

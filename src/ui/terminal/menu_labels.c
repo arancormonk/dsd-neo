@@ -1629,24 +1629,6 @@ lbl_auto_ppm_pwr(const void* v, char* b, size_t n) {
 }
 
 const char*
-lbl_auto_ppm_zeroppm(const void* v, char* b, size_t n) {
-    (void)v;
-    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-    char num[32];
-    env_number_text(num, sizeof num, cfg ? cfg->auto_ppm_zerolock_ppm : 0.6);
-    DSD_SNPRINTF(b, n, "Auto-PPM zero-lock PPM... [%s]", num);
-    return b;
-}
-
-const char*
-lbl_auto_ppm_zerohz(const void* v, char* b, size_t n) {
-    (void)v;
-    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-    DSD_SNPRINTF(b, n, "Auto-PPM zero-lock Hz... [%d]", cfg ? cfg->auto_ppm_zerolock_hz : 60);
-    return b;
-}
-
-const char*
 lbl_auto_ppm_freeze(const void* v, char* b, size_t n) {
     (void)v;
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
