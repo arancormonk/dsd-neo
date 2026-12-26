@@ -1061,20 +1061,6 @@ int dsd_user_config_scanner_after(const dsdneoUserConfig* cfg, const dsd_opts* o
 int dsd_user_config_radio_input_spec(const dsdneoUserConfig* cfg, const dsd_opts* opts, char* out, size_t out_size);
 
 /**
- * @brief Whether @p cfg's RTL-SDR or rtl_tcp [input] asks for the receiver that runs, as it runs: the same dongle or
- * server, at the gain (under --trunk-scan the configured one), DSP bandwidth, squelch (the level beneath a
- * dynamic one included) and monitor volume in force, a key it leaves out asking for nothing.
- *
- * Read from the live options, not from the text of the spec the input was opened with, which a live edit does not
- * rewrite. The frequency and the correction are the caller's: a scan or a rigctl peer can own the first, and the
- * receiver takes the second as it runs.
- */
-int dsd_user_config_repeats_running_radio(const dsdneoUserConfig* cfg, const dsd_opts* opts, const dsd_state* state);
-
-/** @brief The frequency an RTL-SDR or rtl_tcp input was opened on, as its spec names it; 0 for none, or another input. */
-uint32_t dsd_user_config_opened_frequency(const dsd_opts* opts);
-
-/**
  * @brief Whether applying @p cfg's [input] sets the input device (opts->audio_in_dev): a `pulse`, `soapy` or `airspy`
  *        source always, an `rtl` source with `rtl_freq`, an `rtltcp` one with `rtltcp_host`, a `file` one with
  *        `file_path`, a `tcp` one with `tcp_host`, a `udp` one with `udp_addr`, and an `iqtcp` / `iqudp` / `ifaudio`

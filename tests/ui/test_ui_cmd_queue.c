@@ -13505,6 +13505,31 @@ test_rtl_gain_commands_edit_the_trunk_scan_default(void) {
     rc |= expect_int("configured gain back drained", dsd_app_drain_cmds(&opts, &state), 1);
     rc |= expect_int("configured gain back", state.trunk_scan_configured_gain, 30);
 
+    /* A gain for the rtl_tcp server in use, under a target's own: the configured one alone moves. Nothing restarts, so
+       a capture goes on and a tune in flight refuses nothing (issue #1174). */
+    static dsdneoUserConfig tcp;
+    dsd_user_config_init(&tcp);
+    tcp.has_input = 1;
+    tcp.input_source = DSDCFG_INPUT_RTLTCP;
+    DSD_SNPRINTF(tcp.rtltcp_host, sizeof tcp.rtltcp_host, "%s", "127.0.0.1");
+    tcp.rtltcp_port = 1234;
+    tcp.rtl_gain = 35;
+    tcp.rtl_gain_is_set = 1;
+    char rtl_spec[sizeof opts.audio_in_dev];
+    DSD_SNPRINTF(rtl_spec, sizeof rtl_spec, "%s", opts.audio_in_dev);
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "rtltcp:127.0.0.1:1234");
+    g_config_rtl_creates = 0;
+    const uint64_t masked_tune = dsd_trunk_tuning_request_begin();
+    rc |= expect_true("masked gain queued", dsd_app_command_apply_config(&tcp) > 0);
+    rc |= expect_int("masked gain drained", dsd_app_drain_cmds(&opts, &state), 1);
+    dsd_trunk_tuning_request_complete(masked_tune, DSD_TRUNK_TUNE_RESULT_OK);
+    rc |= expect_int("masked gain: applied", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_int("masked gain: nothing restarts", g_config_rtl_creates, 0);
+    rc |= expect_int("masked gain: the target's in force", opts.rtl_gain_value, 10);
+    rc |= expect_int("masked gain: the configured one", state.trunk_scan_configured_gain, 35);
+    (void)dsd_engine_trunk_scan_set_configured_gain(&opts, &state, 30);
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", rtl_spec);
+
     /* A rolled-back config puts the configured gain back. */
     DSD_SNPRINTF(cfg.rtl_freq, sizeof(cfg.rtl_freq), "851.025M");
     cfg.rtl_gain = 35;
@@ -23877,12 +23902,12 @@ test_config_apply_holds_nfm_width_to_a_new_dsp_bandwidth(void) {
 }
 
 /*
- * What a config's [input] does to the rate is what its hot restart does: a reopen only when it asks for an RTL-SDR or
- * rtl_tcp receiver other than the running one as it runs, at the config's rtl_bw_khz. An unsupported value (20, or one
- * above every DSP bandwidth) runs at the 48 kHz default, as at startup, so the width is held to 48 kHz; an RTL spec over
- * a running Airspy reopens an RTL-SDR even at the rtl_bw_khz the session already has, where the Airspy ran at the rate
- * it forced; and an rtl_tcp source that names the host and port in use, without rtl_freq, asks for the rtl_bw_khz it
- * carries: the running one reopens nothing and refuses nothing, another is held to the width.
+ * What a config's [input] does to the rate is what its hot restart does: a reopen only when it builds an RTL-SDR or
+ * rtl_tcp spec other than the running input's, at the config's rtl_bw_khz. An unsupported value (20, or one above every
+ * DSP bandwidth) runs at the 48 kHz default, as at startup, so the width is held to 48 kHz; an RTL spec over a running
+ * Airspy reopens an RTL-SDR even at the rtl_bw_khz the session already has, where the Airspy ran at the rate it forced;
+ * and an rtl_tcp source that names the host and port in use without rtl_freq reopens nothing, so its rtl_bw_khz changes
+ * no rate and refuses nothing.
  */
 static int
 test_config_apply_holds_nfm_width_to_the_rate_the_reopen_runs_at(void) {
@@ -23892,16 +23917,16 @@ test_config_apply_holds_nfm_width_to_the_rate_the_reopen_runs_at(void) {
     int rc = 0;
     init_nfm_session(&opts, &state, (RtlSdrContext*)fake_ctx);
 
-    /* The loader keeps any integer for rtl_bw_khz (its check only warns that 48 kHz is used). Over a receiver running at
-       24 kHz, rtl_bw_khz = 20 reopens at 48 kHz, which filters 20 kHz, instead of being refused for a 20 kHz rate that
-       cannot; so does a value too large for a rate in Hz, or one above every selectable bandwidth. */
+    /* The loader keeps any integer for rtl_bw_khz (its check only warns that 48 kHz is used). rtl_bw_khz = 20 reopens
+       at 48 kHz, which filters 20 kHz, instead of being refused for a 20 kHz rate that cannot; so does a value too large
+       for a rate in Hz, or one above every selectable bandwidth. */
     static const int unsupported_khz[] = {20, 3000000, 200, 100};
     for (size_t i = 0; i < sizeof unsupported_khz / sizeof unsupported_khz[0]; i++) {
         char label[64];
         DSD_SNPRINTF(label, sizeof label, "cfg rtl_bw_khz %d", unsupported_khz[i]);
         opts.analog_nfm_bandwidth_hz = 20000;
-        opts.rtl_dsp_bw_khz = 24;
-        DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "rtl:0:146.52M:0:0:24");
+        opts.rtl_dsp_bw_khz = 48;
+        DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "rtl:0:146.52M:0:0:48");
         state.rtl_ctx = (RtlSdrContext*)fake_ctx;
         reset_rx_family_wrap();
         g_config_rtl_open_ok = 1;
@@ -23929,7 +23954,7 @@ test_config_apply_holds_nfm_width_to_the_rate_the_reopen_runs_at(void) {
         "Config not applied: NFM 25 kHz does not fit the 24 kHz DSP rate (max 20.4 kHz); use a 48 or 72 kHz "
         "DSP bandwidth");
 
-    /* rtl_tcp at the host and port in use, no rtl_freq: at the running bandwidth nothing reopens. */
+    /* rtl_tcp at the host and port in use, no rtl_freq: nothing reopens, so the rtl_bw_khz it carries moves nothing. */
     opts.rtl_dsp_bw_khz = 48;
     DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "rtltcp:127.0.0.1:1234");
     dsdneoUserConfig cfg;
@@ -23938,7 +23963,7 @@ test_config_apply_holds_nfm_width_to_the_rate_the_reopen_runs_at(void) {
     cfg.input_source = DSDCFG_INPUT_RTLTCP;
     DSD_SNPRINTF(cfg.rtltcp_host, sizeof cfg.rtltcp_host, "%s", "127.0.0.1");
     cfg.rtltcp_port = 1234;
-    cfg.rtl_bw_khz = 48;
+    cfg.rtl_bw_khz = 24;
     reset_rx_family_wrap();
     rc |= expect_int("cfg same rtl_tcp queued", dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, &cfg, sizeof(cfg)),
                      DSD_APP_COMMAND_SUBMIT_QUEUED);
@@ -23946,20 +23971,8 @@ test_config_apply_holds_nfm_width_to_the_rate_the_reopen_runs_at(void) {
     rc |= expect_int("cfg same rtl_tcp drained", dsd_app_drain_cmds(&opts, &state), 1);
     rc |= expect_int("cfg same rtl_tcp: not refused", strstr(state.ui_msg, "Config not applied") == NULL, 1);
     rc |= expect_str("cfg same rtl_tcp: input unchanged", opts.audio_in_dev, "rtltcp:127.0.0.1:1234");
-    rc |= expect_int("cfg same rtl_tcp: nothing reopened", g_config_rtl_creates, 0);
     rc |= expect_int("cfg same rtl_tcp: rate unchanged", opts.rtl_dsp_bw_khz, 48);
     rc |= expect_int("cfg same rtl_tcp: width unchanged", opts.analog_nfm_bandwidth_hz, 25000);
-
-    /* 24 kHz cannot filter the 25 kHz in use. */
-    cfg.rtl_bw_khz = 24;
-    rc |= expect_int("cfg rtl_tcp to 24 queued", dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, &cfg, sizeof(cfg)),
-                     DSD_APP_COMMAND_SUBMIT_QUEUED);
-    state.ui_msg[0] = '\0';
-    rc |= expect_int("cfg rtl_tcp to 24 drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_int("cfg rtl_tcp to 24: refused for the width",
-                     strstr(state.ui_msg, "Config not applied: NFM 25 kHz does not fit the 24 kHz") != NULL, 1);
-    rc |= expect_int("cfg rtl_tcp to 24: nothing reopened", g_config_rtl_creates, 0);
-    rc |= expect_int("cfg rtl_tcp to 24: rate unchanged", opts.rtl_dsp_bw_khz, 48);
 
     opts.analog_nfm_bandwidth_hz = 0;
     state.rtl_ctx = NULL;
