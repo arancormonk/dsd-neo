@@ -410,7 +410,7 @@ test_channel_scan(void) {
     start_channel_scan(&f);
     /* No row heard yet: nothing to name, and nothing to act on. */
     dsd_app_scan_action_payload none = shown_scan(&f);
-    CHECK(none.on_air.kind == DSD_APP_SCAN_AVOID_KIND_NONE && none.hold == 1U);
+    CHECK(none.on_air.kind == DSD_APP_SCAN_AVOID_KIND_UNKNOWN && none.hold == 1U);
     act_scan(&f, DSD_APP_CMD_SCAN_AVOID, &none);
     CHECK_MESSAGE(f.state, "No scan channel on air to avoid");
     CHECK(f.state->lcn_avoid_count == 0U);
@@ -531,7 +531,7 @@ test_an_entry_under_way_and_a_receiver_elsewhere(void) {
     act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
     CHECK_MESSAGE(f.state, "No scan channel on air to hold");
     CHECK(f.state->lcn_scan_hold == 0U);
-    CHECK(shown.on_air.kind == DSD_APP_SCAN_AVOID_KIND_NONE);
+    CHECK(shown.on_air.kind == DSD_APP_SCAN_AVOID_KIND_UNKNOWN);
     act_scan(&f, DSD_APP_CMD_SCAN_AVOID, &after);
     CHECK_MESSAGE(f.state, "No scan channel on air to avoid");
     CHECK(f.state->lcn_avoid_count == 0U);
@@ -546,22 +546,46 @@ test_an_entry_under_way_and_a_receiver_elsewhere(void) {
     CHECK(!blocked(&f, 100U));
     /* A peer that has confirmed nothing, or whose answer was lost, may be anywhere. */
     f.opts->rigctl_sent_freq_hz = 0U;
-    CHECK(shown_scan(&f).on_air.kind == DSD_APP_SCAN_AVOID_KIND_NONE);
+    CHECK(shown_scan(&f).on_air.kind == DSD_APP_SCAN_AVOID_KIND_UNKNOWN);
     act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &on_row);
     CHECK(!blocked(&f, 100U));
+    /* Nor is one place no one can name another: the call shown there may not be this one. A hold is still let go. */
+    const dsd_app_call_action_payload nowhere = shown_call(&f, DSD_APP_CMD_LOCKOUT_SLOT);
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &nowhere);
+    CHECK(nowhere.target == 100U && !blocked(&f, 100U));
+    f.state->lcn_scan_hold = 1U;
+    shown = shown_scan(&f);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK(f.state->lcn_scan_hold == 0U);
     /* A radio's centre says it as the peer's frequency does. */
     f.opts->use_rigctl = 0;
     f.opts->audio_in_type = AUDIO_IN_RTL;
     f.opts->rtlsdr_center_freq = 460012500U;
-    CHECK(shown_scan(&f).on_air.kind == DSD_APP_SCAN_AVOID_KIND_NONE);
+    CHECK(shown_scan(&f).on_air.kind == DSD_APP_SCAN_AVOID_KIND_UNKNOWN);
     f.opts->rtlsdr_center_freq = 851012500U;
-    CHECK(shown_scan(&f).on_air.row == 0);
+    shown = shown_scan(&f);
+    CHECK(shown.on_air.kind == DSD_APP_SCAN_AVOID_KIND_LCN && shown.on_air.row == 0);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK_MESSAGE(f.state, "Scan hold on");
+    CHECK(f.state->lcn_scan_hold == 1U);
+    /* The options can still name the row after a readback found the peer elsewhere, which only the decoder knows: this
+       peer's connection confirms nothing. The hold can be let go, and nothing else is done. */
     f.opts->audio_in_type = AUDIO_IN_PULSE;
     f.opts->use_rigctl = 1;
     f.opts->rigctl_sent_freq_hz = 851012500U;
     shown = shown_scan(&f);
+    CHECK(shown.on_air.kind == DSD_APP_SCAN_AVOID_KIND_LCN && shown.hold == 0U);
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &on_row);
+    CHECK(!blocked(&f, 100U));
+    act_scan(&f, DSD_APP_CMD_SCAN_AVOID, &shown);
+    CHECK_MESSAGE(f.state, "No scan channel on air to avoid");
+    CHECK(f.state->lcn_avoid_count == 0U);
     act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
-    CHECK(f.state->lcn_scan_hold == 1U);
+    CHECK(f.state->lcn_scan_hold == 0U);
+    shown.hold = 1U;
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK_MESSAGE(f.state, "No scan channel on air to hold");
+    CHECK(f.state->lcn_scan_hold == 0U);
     f.opts->use_rigctl = 0;
     fixture_close(&f);
 }

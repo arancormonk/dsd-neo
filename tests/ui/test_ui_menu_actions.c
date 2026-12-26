@@ -2392,13 +2392,13 @@ test_signal_chain_rows(void) {
     shown_state.tg_hold = 100U;
     shown_state.lcn_freq_roll = 3;
     ui_shown_note_screen(&shown_opts, &shown_state);
-    ui_shown_key_typed_at(NULL);
+    ui_shown_settle();
     shown_state.tg_hold = 200U;
     shown_state.lcn_freq_roll = 4;
     shown_state.lcn_scan_hold = 1U;
     shown_opts.persist_tg_lockouts = 1U;
     ui_shown_note_menu(&shown_opts, &shown_state);
-    ui_shown_key_typed_at(NULL);
+    ui_shown_settle();
     act_lockout_slot1(NULL);
     rc |= expect_int("lockout slot 1 command", g_cmd.id, DSD_APP_CMD_LOCKOUT_SLOT);
     dsd_app_call_action_payload shown_call = shown_action_stub_call(g_cmd.data, g_cmd.n);

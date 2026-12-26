@@ -10099,9 +10099,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   shown, and is refused with no channel on air or where the scan would not keep it (`channel_scan_hold_would_keep()`; the
   coordinator's `DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE`); a press made before a frequency entry that still waits on its
   channel leaves that entry's hold alone (`dsd_state::lcn_scan_entry_seq`). The
-  terminal names what it last drew (`src/ui/terminal/ui_shown.{h,c}`, noted by `ui_async.c` after each draw. A
-  frame handles one key and then draws, so the keys waiting when a draw goes out are read then and kept with the screen
-  they were typed at), Qt what its metrics model last published (`slotNSkipAction`, `slotNLockoutAction`,
+  terminal names what it last drew (`src/ui/terminal/ui_shown.{h,c}`, noted by `ui_async.c` after each draw; the keys
+  waiting at a draw are handled as typed at the screen before it, and name nothing when more wait than a frame takes), Qt what its metrics model last published (`slotNSkipAction`, `slotNLockoutAction`,
   `scanAction`, hex tokens of `src/ui/qt/shown_action_token.h`, which are also the buttons' `pressKey`). The control API
   sends the plain forms. Tests: `APP_SHOWN_ACTION`, `UI_ASYNC_LIFECYCLE`, `UI_HOTKEYS_REGRESSION`, `UI_MENU_ACTIONS`,
   `UI_QT_CONTROLLER`, `UI_QT_METRICS_MODEL`, `tst_monitor_call_actions.qml`, `tst_monitor_other_slot.qml`.

@@ -30,13 +30,14 @@ extern "C" {
 /**
  * @brief The -Y row or trunk-scan target on air, named as an avoided entry is (dsd_app_scan_avoid_remove_payload).
  *
- * KIND_NONE, all zero, with no scan running, a paused one, a running one with no row heard yet, or a -Y scan whose
+ * KIND_NONE, all zero, with no scan running or a paused one. KIND_UNKNOWN with no row heard yet, or on a -Y scan whose
  * receiver is not on the frequency of the row heard last (a step under way, a manual tune made while the scan was
  * stopped, a snapshot pair a hop falls between) or, tuned through rigctl, has not confirmed where it is. @p out is zeroed first. A NULL @p opts or @p state reads as no scan.
  */
 void dsd_app_shown_scan_on_air(const dsd_opts* opts, const dsd_state* state, dsd_app_scan_avoid_remove_payload* out);
 
-/** @brief Whether @p a and @p b name the same row or target; two KIND_NONE do. Fields the kind ignores are ignored. */
+/** @brief Whether @p a and @p b name the same row or target. Two KIND_NONE do; two KIND_UNKNOWN can be two rows, so they do
+ * not. Fields the kind ignores are ignored. */
 int dsd_app_shown_scan_same(const dsd_app_scan_avoid_remove_payload* a, const dsd_app_scan_avoid_remove_payload* b);
 
 /**

@@ -732,6 +732,8 @@ typedef enum {
     DSD_APP_SCAN_AVOID_KIND_NONE = 0,
     DSD_APP_SCAN_AVOID_KIND_LCN = 1,
     DSD_APP_SCAN_AVOID_KIND_TRUNK_SCAN = 2,
+    DSD_APP_SCAN_AVOID_KIND_UNKNOWN =
+        3, /* a shown action's only: a scan runs, on no row anyone can name (issue #1086) */
 } dsd_app_scan_avoid_kind;
 
 /** DSD_APP_CMD_SCAN_AVOID_REMOVE (issue #672): the identity of one avoided entry, as the scan avoid view

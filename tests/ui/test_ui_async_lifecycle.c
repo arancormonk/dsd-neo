@@ -67,7 +67,7 @@ static int g_getch_value = ERR;
 /* The value is one key a frame: read once, the queue is dry until the next frame. */
 static int g_getch_taken;
 /* Keys typed one after another, read before the value above, and one typed while a frame is being drawn. */
-static int g_typed[32];
+static int g_typed[128];
 static int g_typed_count;
 static int g_typed_next;
 static int g_typed_while_drawing = ERR;
@@ -77,7 +77,7 @@ static struct {
     int key;
     int target;
     int persist;
-} g_handled[32];
+} g_handled[128];
 
 static int g_handled_count;
 static void note_handled_key(int key);
@@ -1309,6 +1309,23 @@ test_ui_keys_name_the_screen_they_were_typed_at(void) {
     rc |= expect_handled("typed at the new screen", 3, 'f', 200, 0);
     rc |= expect_handled("typed while the next was drawn", 4, 'g', 200, 0);
     rc |= expect_handled("typed at that one", 5, 'h', 300, 0);
+
+    /* More than a frame takes: the rest are handled after draws they were not typed at, so they name nothing, until the
+       queue is empty. */
+    type_keys("");
+    for (int i = 0; i < 100; i++) {
+        g_typed[g_typed_count++] = '.';
+    }
+    g_typed[g_typed_count++] = 'z';
+    g_named_state.tg_hold = 400U;
+    for (int i = 0; i < 4; i++) {
+        dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    }
+    rc |= expect_handled("the first of many", 0, '.', 300, 0);
+    rc |= expect_handled("the last of many", 100, 'z', 0, 0);
+    type_keys("i");
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_handled("the queue empty again", 0, 'i', 300, 0);
     ui_shown_forget();
     return rc;
 }

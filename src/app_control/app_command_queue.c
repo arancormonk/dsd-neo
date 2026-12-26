@@ -9507,6 +9507,23 @@ slot_block_note_event(dsd_opts* opts, dsd_state* state, uint8_t slot, const char
     dsd_event_note_current_call(opts, state, slot == 0 ? 0U : 1U, text);
 }
 
+/* Whether @p place names a row or target. */
+static int
+scan_place_known(const dsd_app_scan_avoid_remove_payload* place) {
+    return place->kind == DSD_APP_SCAN_AVOID_KIND_LCN || place->kind == DSD_APP_SCAN_AVOID_KIND_TRUNK_SCAN;
+}
+
+/* The live -Y row @p place, held against the receiver itself, which the options can be behind: a rigctl peer whose
+   readback contradicted what it confirmed, or a radio another program tuned. On another frequency, or on none known, the
+   row is not on air. */
+static void
+scan_place_check_receiver(const dsd_opts* opts, const dsd_state* state, dsd_app_scan_avoid_remove_payload* place) {
+    if (place->kind == DSD_APP_SCAN_AVOID_KIND_LCN && (opts->use_rigctl == 1 || opts->audio_in_type == AUDIO_IN_RTL)
+        && dsd_engine_receiver_frequency(opts, state) != place->frequency_hz) {
+        place->kind = DSD_APP_SCAN_AVOID_KIND_UNKNOWN;
+    }
+}
+
 /* Why a call action aimed at the call @p shown does not act on the one @p live names, with what it did not do. */
 static void
 call_action_refused_toast(dsd_state* state, const dsd_app_call_action_payload* shown,
@@ -9551,6 +9568,7 @@ call_action_check_shown(const dsd_opts* opts, dsd_state* state, const struct dsd
     }
     dsd_app_call_action_payload live;
     dsd_app_shown_call_action(opts, state, shown.slot, c->id, &live);
+    scan_place_check_receiver(opts, state, &live.on_air);
     if (shown.target == 0U && live.target == 0U) {
         return UI_CMD_APPLY_COMPLETED;
     }
@@ -10183,17 +10201,24 @@ channel_scan_hold_would_keep(dsd_state* state) {
     return keeps;
 }
 
+/* Whether the press @p shown is about the channel on air now. A hold can always be let go where no one can say which
+   channel it is on. */
+static int
+scan_hold_is_of_shown(const dsd_app_scan_action_payload* shown, const dsd_app_scan_avoid_remove_payload* live) {
+    return dsd_app_shown_scan_same(&shown->on_air, live) || (shown->hold == 0U && !scan_place_known(live));
+}
+
 /* A hold press that names what its frontend showed: 0 to toggle the hold, else the command's status. The hold asked for
    is set once: one that stands already stays, so a press for off never turns into a hold on another channel. A hold set
    on another channel since is not the one the press was to let go. */
 static int
 scan_hold_check_shown(const dsd_opts* opts, dsd_state* state, const dsd_app_scan_action_payload* shown,
                       const dsd_app_scan_avoid_remove_payload* live) {
-    if (shown->hold != 0U && live->kind == DSD_APP_SCAN_AVOID_KIND_NONE) {
+    if (shown->hold != 0U && !scan_place_known(live)) {
         ui_set_toast(state, 3, "%s", scan_hold_no_channel_text(opts, state));
         return UI_CMD_APPLY_FAILED;
     }
-    const int on_air = dsd_app_shown_scan_same(&shown->on_air, live);
+    const int on_air = scan_hold_is_of_shown(shown, live);
     if (dsd_app_shown_scan_held(opts, state) == (shown->hold != 0U) && (on_air || shown->hold == 0U)) {
         ui_set_toast(state, 3, "%s hold is %s already", opts->trunk_scan_enabled == 1 ? "Trunk scan" : "Scan",
                      shown->hold ? "on" : "off");
@@ -10221,11 +10246,12 @@ scan_action_check_shown(const dsd_opts* opts, dsd_state* state, const struct dsd
     DSD_MEMCPY(&shown, c->data, sizeof shown);
     dsd_app_scan_avoid_remove_payload live;
     dsd_app_shown_scan_on_air(opts, state, &live);
+    scan_place_check_receiver(opts, state, &live);
     if (op == DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE) {
         return scan_hold_check_shown(opts, state, &shown, &live);
     }
     /* The avoid acts on the engine's row, which a landing not committed yet can move ahead of the row heard. */
-    if (live.kind == DSD_APP_SCAN_AVOID_KIND_NONE) {
+    if (!scan_place_known(&live)) {
         ui_set_toast(state, 3, "No scan channel on air to avoid");
         return UI_CMD_APPLY_FAILED;
     }

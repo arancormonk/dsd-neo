@@ -37,16 +37,24 @@ dsd_app_shown_scan_on_air(const dsd_opts* opts, const dsd_state* state, dsd_app_
         return;
     }
     if (opts->trunk_scan_enabled == 1) {
-        if (dsd_trunk_scan_owns_tuner(opts, state) && state->trunk_scan_active_id[0] != '\0') {
+        if (!dsd_trunk_scan_owns_tuner(opts, state)) {
+            return;
+        }
+        out->kind = DSD_APP_SCAN_AVOID_KIND_UNKNOWN;
+        if (state->trunk_scan_active_id[0] != '\0') {
             out->kind = DSD_APP_SCAN_AVOID_KIND_TRUNK_SCAN;
             out->session = state->trunk_scan_session;
             DSD_SNPRINTF(out->target_id, sizeof out->target_id, "%s", state->trunk_scan_active_id);
         }
         return;
     }
-    const int row = opts->scanner_mode == 1 ? dsd_state_lcn_heard_row(state) : -1;
+    if (opts->scanner_mode != 1) {
+        return;
+    }
+    const int row = dsd_state_lcn_heard_row(state);
     const long hz = row >= 0 ? *dsd_state_trunk_lcn_slot_const(state, row) : 0L;
     if (hz <= 0 || !shown_receiver_is_on(opts, (uint64_t)hz)) {
+        out->kind = DSD_APP_SCAN_AVOID_KIND_UNKNOWN;
         return;
     }
     out->kind = DSD_APP_SCAN_AVOID_KIND_LCN;
