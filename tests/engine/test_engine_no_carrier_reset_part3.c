@@ -30,6 +30,7 @@
 #include <dsd-neo/dsp/analog_rx.h>
 #include <dsd-neo/dsp/speech_agc.h>
 #include <dsd-neo/engine/analog_call.h>
+#include <dsd-neo/engine/channel_scan.h>
 #include <dsd-neo/engine/engine.h>
 #include <dsd-neo/engine/frame_processing.h>
 #include <dsd-neo/engine/scan_voice_gate.h>
@@ -2441,6 +2442,34 @@ seed_tone_rejection_ended(dsd_opts* opts, dsd_state* state) {
                       state->analog_rx.carrier_open == 0 && state->analog_rx.gate == DSD_ANALOG_TONE_GATE_PENDING
                           && state->analog_rx.gate_rejected_ended == 1
                           && dsd_scan_analog_tone_rejection_ended(opts, state) == 1);
+    return rc;
+}
+
+/* Rejected traffic that ended on the opening stay of a typed scan (issue #1195) moves nothing by itself: its carrier was
+ * no scan activity, so the first row is entered -t after the start, not at the pass that finds the rejection ended. */
+int
+test_opening_stay_ignores_an_ended_rejection(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return 1;
+    }
+    setup_tone_rejection_ended(opts, state, 964012500L, 2);
+    state->lcn_freq_roll = 0; /* no row entered yet */
+    int rc = expect_true("opening ended: dmr rows", dsd_channel_mode_set(state, 0, DSD_SCAN_MODE_DMR) == 0
+                                                        && dsd_channel_mode_set(state, 1, DSD_SCAN_MODE_DMR) == 0);
+    g_rigctl_setfreq_ok = 1;
+    rc |= seed_tone_rejection_ended(opts, state);
+    g_rigctl_setfreq_calls = 0;
+    noCarrier(opts, state);
+    rc |= expect_true("opening ended: the fresh anchor holds",
+                      state->scan_y_opening_stay == 1U && g_rigctl_setfreq_calls == 0);
+    state->last_cc_sync_time = time(NULL) - 40;
+    noCarrier(opts, state);
+    rc |= expect_true("opening ended: entered after -t",
+                      g_rigctl_setfreq_freq == 964012500 && opts->frame_dmr == 1 && state->scan_y_opening_stay == 0U);
+    dsd_engine_channel_scan_leave(opts, state);
+    free_test_runtime(opts, state);
     return rc;
 }
 

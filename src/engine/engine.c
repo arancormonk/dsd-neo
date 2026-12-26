@@ -2413,6 +2413,7 @@ no_carrier_scanner_step_is_due(const dsd_opts* opts, dsd_state* state, time_t no
    and did not apply is declined after it. One load with skip-silent off. */
 static int
 no_carrier_scanner_step_decided(const dsd_opts* opts, dsd_state* state, time_t now) {
+    dsd_engine_channel_scan_note_opening_stay(opts, state);
     if (!opts->scan_skip_silent) {
         return no_carrier_scanner_step_is_due(opts, state, now);
     }
@@ -2423,14 +2424,15 @@ no_carrier_scanner_step_decided(const dsd_opts* opts, dsd_state* state, time_t n
 }
 
 static void
-no_carrier_rearm_abandoned_scan(const dsd_opts* opts, dsd_state* state, time_t now) {
+no_carrier_rearm_abandoned_scan(const dsd_opts* opts, dsd_state* state) {
     if (opts->scan_max_visit_ms < 1000 && opts->scan_voice_only != 1) {
         return;
     }
     /* The receiver stayed on this row. An expired cap or voice gate would keep unwinding
      * every decoded frame until a tune succeeds. Reopen its windows so decoding can resume
-     * and another attempt waits an interval, including when no tuner is available. */
-    state->last_cc_sync_time = now;
+     * and another attempt waits an interval, including when no tuner is available. From now, not from the pass's
+     * start: a peer can take seconds to refuse a tune. */
+    state->last_cc_sync_time = dsd_decode_time();
     state->last_cc_sync_time_m = dsd_decode_now_mono_s();
     dsd_scan_voice_gate_note_retune(state, state->last_cc_sync_time_m);
 }
@@ -2448,11 +2450,11 @@ untyped_step_refused_row(const dsd_opts* opts, int result) {
 /* The step moved nothing to land on (failed, deferred or pending): the receiver may have moved under a leg that did
    land, so the tone heard on the old frequency no longer describes it (issue #522), and the scan's windows reopen. */
 static void
-untyped_note_unlanded(const dsd_opts* opts, dsd_state* state, int moved, time_t now) {
+untyped_note_unlanded(const dsd_opts* opts, dsd_state* state, int moved) {
     if (moved) {
         dsd_analog_rx_reset(state);
     }
-    no_carrier_rearm_abandoned_scan(opts, state, now);
+    no_carrier_rearm_abandoned_scan(opts, state);
 }
 
 /* Tune @p row (not a placeholder) as untyped_tune_row() does for @p walk_dir, and commit it if it landed: the
@@ -2497,7 +2499,7 @@ dsd_engine_scan_untyped_enter_row(dsd_opts* opts, dsd_state* state, int row, dou
     const int result = untyped_enter_tuned_row(opts, state, row, 0, now_s, NULL);
     if (result != DSD_UNTYPED_STEP_OK) {
         /* An abandoned step: the windows reopen, as untyped_note_unlanded() reopens them. */
-        no_carrier_rearm_abandoned_scan(opts, state, now_s);
+        no_carrier_rearm_abandoned_scan(opts, state);
     }
     return result;
 }
@@ -2546,7 +2548,7 @@ untyped_goto_over_a_pending_resume(dsd_opts* opts, dsd_state* state, int row) {
         dsd_engine_scan_entry_hold_now(state);
         return DSD_SCAN_GOTO_HOLDING;
     }
-    no_carrier_rearm_abandoned_scan(opts, state, now);
+    no_carrier_rearm_abandoned_scan(opts, state);
     if (result == DSD_UNTYPED_STEP_PENDING) {
         /* The tune just noted, even one whose failure came before its wait returned: its outcome is the resume's. */
         const uint64_t id = dsd_engine_manual_tune_noted_id();
@@ -2775,7 +2777,7 @@ dsd_engine_scan_untyped_poll(dsd_opts* opts, dsd_state* state) {
            an entry waiting on the step's tune failed with it (issue #644). */
         state->lcn_freq_roll = settled.row + 1;
         dsd_state_lcn_on_air_note_refused(state);
-        no_carrier_rearm_abandoned_scan(opts, state, now);
+        no_carrier_rearm_abandoned_scan(opts, state);
         dsd_engine_scan_entry_intent_fail_request(state, settled.id, DSD_SCAN_GOTO_REFUSED, NULL);
     } else {
         /* A step dropped while the scan runs (a newer tune, a stream reopen) failed nothing: what replaced it decides
@@ -2879,7 +2881,7 @@ no_carrier_step_scanner_mode_if_needed(dsd_opts* opts, dsd_state* state, time_t 
     if (dsd_channel_modes_present(state)) {
         const int result = dsd_engine_channel_scan_step(opts, state);
         if (result < 0) {
-            no_carrier_rearm_abandoned_scan(opts, state, now);
+            no_carrier_rearm_abandoned_scan(opts, state);
         }
         return result > 0;
     }
@@ -2892,7 +2894,7 @@ no_carrier_step_scanner_mode_if_needed(dsd_opts* opts, dsd_state* state, time_t 
     if (row < 0) {
         /* Nowhere to go (an empty list, or every row avoided): the receiver stays, so the windows an expired cap or
            voice gate would otherwise keep closing on every frame reopen, as after an abandoned step (issue #671). */
-        no_carrier_rearm_abandoned_scan(opts, state, now);
+        no_carrier_rearm_abandoned_scan(opts, state);
         return 0;
     }
     state->lcn_freq_roll = row;
@@ -2927,7 +2929,7 @@ no_carrier_step_scanner_mode_if_needed(dsd_opts* opts, dsd_state* state, time_t 
         state->lcn_freq_roll = row + 1;
         dsd_state_lcn_on_air_note_refused(state);
     }
-    untyped_note_unlanded(opts, state, moved, now);
+    untyped_note_unlanded(opts, state, moved);
     return moved;
 }
 
@@ -4413,8 +4415,8 @@ dsd_engine_note_run_start(const dsd_opts* opts, dsd_state* state) {
     state->dmr_leave_request = 0U;
     dmr_enc_class_release_hold(state, 0U);
     dmr_enc_class_release_hold(state, 1U);
-    /* Only a trunk scan the run starts with lands before anything decodes: it parks first. A -Y scan steps only once
-       the start frequency its stream opens on has gone quiet, so that start is the run's first landing. */
+    /* Only a trunk scan the run starts with lands before anything decodes: it parks first. A -Y scan stays on the
+       start frequency its stream opens on first, so that start is the run's first landing. */
     state->run_landed = opts->trunk_scan_enabled == 1 ? 0U : 1U;
     /* The run's stay where its stream opens has heard no call yet (the -Y no-check status). */
     dsd_engine_scan_y_stay_begin(state);

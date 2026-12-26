@@ -1860,6 +1860,15 @@ sync (PROVEN and PARTIAL notes so far, the hangtime anchor) and every step attem
 a case fails. Steps `noCarrier()` takes between a call's frames are the hangtime working as set and are reported, not
 failed.
 
+#### A digital row on an analog session (issue #1195)
+
+An I/Q replay refuses every retune, so a replayed `-Y` scan never enters a row. `ENGINE_ANALOG_SESSION_SCAN_RIG`
+(`tests/analog_session_scan_rig_check.py`, label `scan-rig`; radio builds, not Windows, and numpy, else skipped) runs
+the real `dsd-neo` at 48 kHz on the paced scene described below, with `ysf_synth` on the air the whole run and a
+one-row map of mode `ysf`: `-fA` opened on the row's own carrier, `-fA` opened on a silent frequency, and `-fM` on the
+carrier, side by side. Each has to tune to the row and then decode ten YSF frames whose FICH passed its CRC, with their
+voice (about 5 s; a leg that does not stops after 60 s).
+
 #### Simplex digital targets on a tunable input (issue #890)
 
 I/Q replay is no tunable input, so a replayed `--trunk-scan` can never visit a `tetra-dmo-conventional` target.

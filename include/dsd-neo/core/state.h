@@ -4011,6 +4011,11 @@ struct dsd_state {
      * start, or the last forget of a landing (dsd_engine_scan_y_stay_begin()). The -Y no-check status is shown on such
      * a stay until it moves past it, as on a landed row's visit until a call. */
     uint32_t scan_y_stay_call_seq;
+    /* 1 while a typed -Y scan on an analog session has yet to enter its first row (issue #1195): a carrier on the
+     * opening frequency, or noise with the squelch open, is then no scan activity, so it cannot hold the scan off its
+     * rows for good. The monitor still plays and records it. The engine decides it at every no-carrier pass
+     * (dsd_engine_channel_scan_note_opening_stay()); a row's commit and the scan's end clear it. */
+    uint8_t scan_y_opening_stay;
     int scan_voice_gate_roll_seen;
     uint8_t scan_voice_gate_hold_seen;
     uint8_t scan_voice_gate_phase;

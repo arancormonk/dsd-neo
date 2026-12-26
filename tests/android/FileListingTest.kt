@@ -110,9 +110,10 @@ private class Harness(
     maxWorkers: Int = 3,
     watchdogMs: Long = WAIT_MS,
     snapshotIdleMs: Long = 120_000,
+    entryCap: Int = 50_000,
 ) {
     var now = 0L
-    val listing = FileListing(fs, maxWorkers, watchdogMs, 500, 50_000, snapshotIdleMs) { now }
+    val listing = FileListing(fs, maxWorkers, watchdogMs, 500, entryCap, snapshotIdleMs) { now }
     private val seen = mutableListOf<BrowserRecord>()
     private var nextId = 100L
 
@@ -418,13 +419,14 @@ private fun pagesOf500() {
 
 private fun tooMany() {
     val root = folder()
-    val fs = GatedFs().apply { synthetic = 50_001 }
-    // Not about the watchdog, whose 15 s a loaded machine can take to list this many.
-    val harness = Harness(fs, watchdogMs = WAIT_MS)
-    harness.list(root).expect("tooMany", "50,001 entries")
-    fs.synthetic = 50_000
-    val record = harness.list(root).expect("ok", "50,000 entries")
-    check(record.entries.size == 500 && record.fields["more"] == true) { "50,000 entries page as usual" }
+    // A cap of its own: listing the 50,000 of the app's took a loaded machine longer than any wait here.
+    val cap = 600
+    val fs = GatedFs().apply { synthetic = cap + 1 }
+    val harness = Harness(fs, entryCap = cap)
+    harness.list(root).expect("tooMany", "one entry more than the cap")
+    fs.synthetic = cap
+    val record = harness.list(root).expect("ok", "as many entries as the cap")
+    check(record.entries.size == 500 && record.fields["more"] == true) { "a folder at the cap pages as usual" }
 }
 
 private fun snapshotExpiry() {

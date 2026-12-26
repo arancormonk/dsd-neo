@@ -85,8 +85,8 @@ typedef struct {
     uint64_t key_epoch;
     /* The live receive-family requests the front end had accepted when the staged tune was queued
      * (dsd_engine_scan_family_requests(); issue #526), and whether that tune attached a receive family, which any later
-     * request supersedes (dsd_engine_scan_retune_attaches_family()). A tune that attached none (a typed digital row on
-     * an analog session) only a later analog request supersedes while the scan runs (a scan leave, which supersedes
+     * request supersedes (dsd_engine_scan_retune_attaches_family()). A tune that attached none (a digital row's,
+     * the front end being digital already) only a later analog request supersedes while the scan runs (a scan leave, which supersedes
      * it too, ends the scan), which the stream's count of such supersedes says
      * (dsd_engine_scan_familyless_retune_supersedes(); issue #582). */
     uint32_t family_requests;
@@ -301,6 +301,25 @@ dsd_engine_channel_scan_waiting(const dsd_state* state) {
 
 static int channel_scan_start_row(dsd_opts* opts, dsd_state* state, int row);
 
+/* Start the -Y hangtime over on the stay before the scan's first row (dsd_state::scan_y_opening_stay, issue #1195), where
+   the monitor's carrier does not: an attempt at the row, timed or the operator's, that ended without landing it waits -t
+   for the next. */
+static void
+channel_scan_restart_opening_hangtime(dsd_state* state) {
+    if (state->scan_y_opening_stay) {
+        state->last_cc_sync_time = dsd_decode_time();
+        state->last_cc_sync_time_m = dsd_decode_now_mono_s();
+    }
+}
+
+/* That stay ends with no row entered (the scan left, another map, its digital rows avoided, a digital mode): a carrier
+   counts again, and holds from now rather than from before the stay. */
+static void
+channel_scan_end_opening_stay(dsd_state* state) {
+    channel_scan_restart_opening_hangtime(state);
+    state->scan_y_opening_stay = 0U;
+}
+
 /* Whether @p row of the list @p list_rev still holds @p freq: the same list (no replacement since), the row still in it
    and not rewritten in place. */
 static int
@@ -385,9 +404,12 @@ channel_scan_configured_changed(const dsd_state* state, const dsd_scan_settings*
  * outgoing analog row's monitor), yet the front end takes it as the newer word on the family and lands the staged
  * retune with neither its family nor its symbol profile (rtl_stream_prepare_retune_analog_profile_for_target()): a
  * digital row would otherwise commit on the analog monitor, or an nfm or am row on the digital family (issue #526). A
- * retune that carries no family (a typed digital row on an analog session) lands its symbol profile whatever the
- * digital requests, but a later analog request asked for the monitor, and the front end lands that retune with its
- * centre only (issue #582): the row would commit on the monitor, so it is restaged for that request alone. */
+ * retune that carries no family (a digital row's with the front end digital already) lands its symbol profile whatever
+ * the digital requests, but a later analog request asked for the monitor, and the front end lands that retune with its
+ * centre only (issue #582): the row would commit on the monitor. A later digital request comes with the profile of the
+ * row still in scope, which the demod thread takes after the retune landed (issue #1195): the row would commit on that
+ * one, unless both rows run the same class, whose profile is the same. P25's is not: it has two rates and two
+ * modulations. */
 static int
 channel_scan_staged_stale(const dsd_opts* opts, const dsd_state* state, const channel_scan* scan) {
     dsd_scan_settings latest;
@@ -399,7 +421,11 @@ channel_scan_staged_stale(const dsd_opts* opts, const dsd_state* state, const ch
     if (scan->family_attached) {
         return scan->family_requests != dsd_engine_scan_family_requests(opts);
     }
-    return scan->familyless_supersedes != dsd_engine_scan_familyless_retune_supersedes(opts);
+    if (scan->familyless_supersedes != dsd_engine_scan_familyless_retune_supersedes(opts)) {
+        return 1;
+    }
+    return scan->family_requests != dsd_engine_scan_family_requests(opts)
+           && (scan->mode == DSD_SCAN_MODE_P25 || scan->mode != dsd_scan_mode_active(state));
 }
 
 /* The receiver is on the staged row's frequency but not known to run its receive profile: the row is staged again in a
@@ -468,6 +494,7 @@ channel_scan_commit(dsd_opts* opts, dsd_state* state, channel_scan* scan) {
     dsd_scan_option_values values_scratch;
     (void)dsd_scan_mode_options(opts, state, channel_scan_row_values(state, scan->row, &values_scratch));
     scan->committed_row = scan->row;
+    state->scan_y_opening_stay = 0U;
     channel_scan_publish_row(state, scan);
     dsd_engine_scan_ensure_output(opts, state);
     dsd_scan_groups_enter(state, profile);
@@ -760,6 +787,7 @@ dsd_engine_channel_scan_pending(dsd_opts* opts, dsd_state* state) {
        #644). */
     dsd_engine_scan_entry_intent_fail_request(state, scan->attempt, channel_scan_entry_failure(result), NULL);
     scan->request = 0;
+    channel_scan_restart_opening_hangtime(state);
     return 0;
 }
 
@@ -1456,6 +1484,45 @@ channel_scan_row_reachable(const dsd_opts* opts, const dsd_state* state, int row
            && channel_scan_row_tetra_skip(opts, state, row, dsp_rate_hz) == DSD_ENGINE_TETRA_ROW_OK;
 }
 
+/* Whether the scan is on its opening stay (dsd_engine_channel_scan_note_opening_stay()): a typed scan's before any of its
+ * rows committed, which publishes the row on air until the scan ends (channel_scan_publish_row()). It needs a digital row
+ * a step can land on: a list of analog rows holds on a carrier wherever it hears one. A tune has to move what the session
+ * hears: an I/Q replay refuses them all. */
+static int
+channel_scan_opening_stay(const dsd_opts* opts, const dsd_state* state) {
+    if (state->scan_row_scanner != (uint8_t)DSD_SCAN_ROW_SCANNER_NONE || opts->scanner_mode != 1
+        || opts->trunk_scan_enabled == 1 || !dsd_opts_is_analog_family(opts) || !dsd_channel_modes_have_digital(state)
+        || !dsd_opts_session_can_tune(opts, opts->use_rigctl == 1)) {
+        return 0;
+    }
+    const int dsp_rate_hz = dsd_engine_scan_dsp_rate_hz(opts, state);
+    for (int row = 0; row < state->lcn_freq_count; row++) {
+        const dsd_scan_mode mode = dsd_channel_mode_get(state, (size_t)row);
+        if (mode != DSD_SCAN_MODE_INHERIT && !dsd_scan_mode_is_analog(mode)
+            && channel_scan_row_reachable(opts, state, row, dsp_rate_hz)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void
+dsd_engine_channel_scan_note_opening_stay(const dsd_opts* opts, dsd_state* state) {
+    if (!opts || !state) {
+        return;
+    }
+    if (channel_scan_opening_stay(opts, state)) {
+        const int begins = !state->scan_y_opening_stay;
+        state->scan_y_opening_stay = 1U;
+        if (begins) {
+            /* -t from here, whatever the session stamped before the scan or its list was there. */
+            channel_scan_restart_opening_hangtime(state);
+        }
+    } else {
+        channel_scan_end_opening_stay(state);
+    }
+}
+
 /* A tone policy as it judges (dsd_analog_tone_policy_configure()): a list policy with a list, else none (OFF and an
  * empty list). */
 static void
@@ -1752,6 +1819,7 @@ channel_scan_row_unlanded(dsd_opts* opts, dsd_state* state, channel_scan* scan, 
     channel_scan_row_refused(state, scan, result);
     dsd_engine_scan_entry_intent_fail_request(state, scan->attempt, channel_scan_entry_failure(result), NULL);
     scan->request = 0;
+    channel_scan_restart_opening_hangtime(state);
     return -1;
 }
 
@@ -1780,6 +1848,8 @@ channel_scan_start_row(dsd_opts* opts, dsd_state* state, int row) {
     if (row < 0 || row >= state->lcn_freq_count) {
         return 0;
     }
+    /* A command can start a scan or import its list and step it before any no-carrier pass. */
+    dsd_engine_channel_scan_note_opening_stay(opts, state);
     /* Whatever this start comes to, the receiver is no longer known to be on the row last landed: a placeholder row
        tunes nothing, and a tune that fails or is still pending lands nothing (issue #667 D9). */
     dsd_engine_scan_landing_forget(state);
@@ -1802,6 +1872,7 @@ channel_scan_start_row(dsd_opts* opts, dsd_state* state, int row) {
        may already have moved the receiver. */
     if (channel_scan_prepare_row(opts, state, scan, row, freq, scan->step_dir, &staging, &next) != 0) {
         channel_scan_staging_clear(&staging);
+        channel_scan_restart_opening_hangtime(state);
         return -1;
     }
     /* The new request takes over from whatever was staged before. A retry is the restage of the row staged, the same
@@ -1953,8 +2024,7 @@ dsd_engine_channel_scan_step_manual(dsd_opts* opts, dsd_state* state) {
  *
  * A leave that switches the front end's family, or its analog kind (an nfm row's FM monitor on an -fM session, issue
  * #524), also drops the analog monitor block the decoder has part-collected from the old family's or kind's output, as
- * a decode-mode change between them does. A leave from a typed digital row switches neither (the row kept the front
- * end on the analog family, on the row's channel): getSymbol() drops that block itself, and collects nothing, until
+ * a decode-mode change between them does. After a leave from a typed digital row getSymbol() collects nothing until
  * the monitor this requests is published (issue #582). Before any of its requests the leave supersedes the retunes
  * queued with no family (a typed row's: dsd_engine_scan_supersede_familyless_retunes()), so one the controller lands
  * late moves its centre only and does not undo the configured decoder's profile. */
@@ -1983,8 +2053,7 @@ channel_scan_restore_frontend(const dsd_opts* opts, dsd_state* state, int row_ti
         dsd_symbol_analog_block_reset(state);
     }
     const int lands_digital_family =
-        dsd_scan_mode_configured_digital(opts, state)
-        && (row_timed_digital_family || dsd_rtl_stream_metrics_hook_family_landing_after_pending());
+        row_timed_digital_family || dsd_rtl_stream_metrics_hook_family_landing_after_pending();
     if (lands_digital_family) {
         const unsigned int rate_hz = dsd_rtl_stream_metrics_hook_output_rate_for_family(
             DSD_RX_FAMILY_DIGITAL, state->rf_mod == 1, profile.symbol_rate_hz, 0);
@@ -2130,6 +2199,7 @@ channel_scan_release(dsd_opts* opts, dsd_state* state, int keep, int in_place) {
         state->lcn_owed_recovery_armed = 0U;
     }
     channel_scan_clear_published_row(state);
+    channel_scan_end_opening_stay(state);
     dsd_scan_groups_leave(state);
     dsd_scan_maps_leave(state);
     return channel_scan_leave_scope(opts, state, active);
@@ -2697,12 +2767,14 @@ channel_scan_goto_typed(dsd_opts* opts, dsd_state* state, int row, int* retired)
     if (!scan) {
         return DSD_SCAN_GOTO_SETUP_FAILED;
     }
+    dsd_engine_channel_scan_note_opening_stay(opts, state);
     channel_scan_staging staging;
     dsd_scan_settings next;
     if (channel_scan_prepare_row(opts, state, scan, row, *dsd_state_trunk_lcn_slot_const(state, row), 1, &staging,
                                  &next)
         != 0) {
         channel_scan_staging_clear(&staging);
+        channel_scan_restart_opening_hangtime(state);
         return DSD_SCAN_GOTO_SETUP_FAILED;
     }
     channel_scan_staging_swap(scan, &staging);
@@ -2717,6 +2789,7 @@ channel_scan_goto_typed(dsd_opts* opts, dsd_state* state, int row, int* retired)
             dsd_trunk_tuning_request_disown(staging.request);
         }
         channel_scan_staging_clear(&staging);
+        channel_scan_restart_opening_hangtime(state);
         return result == DSD_TRUNK_TUNE_RESULT_DEFERRED ? DSD_SCAN_GOTO_DEFERRED : DSD_SCAN_GOTO_REFUSED;
     }
     *retired = 1;

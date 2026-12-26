@@ -26078,6 +26078,22 @@ if(DSD_HAS_RADIO)
                     PROPERTIES LABELS "scan-rig" SKIP_RETURN_CODE 77 TIMEOUT 240
                 )
             endif()
+            # A digital row of a -Y scan on an analog session (issue #1195), on the same paced scene at 48 kHz: three
+            # runs side by side, -fA opened on the YSF row's own carrier, -fA opened on a silent frequency, and -fM on
+            # the carrier. Each has to enter the row and decode YSF frames whose FICH passed its CRC, with their voice.
+            # About 5 s in real time (a failing leg stops at 60 s). numpy, so CTest reports it skipped where the tests'
+            # Python has none.
+            add_test(
+                NAME ENGINE_ANALOG_SESSION_SCAN_RIG
+                COMMAND
+                    ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/analog_session_scan_rig_check.py
+                    $<TARGET_FILE:dsd-neo> ${_DSD_NEO_IQ_FIXTURE_DIR}
+            )
+            set_tests_properties(
+                ENGINE_ANALOG_SESSION_SCAN_RIG
+                PROPERTIES LABELS "scan-rig" SKIP_RETURN_CODE 77 TIMEOUT 180
+            )
             # Signal search identifies TETRA end to end (issue #748): dsd-neo_test_signal_search_rig runs the search
             # the app starts (app-control queue, observer and history store) at the 72 kHz DSP bandwidth on the same
             # paced rtl_tcp scene, with the real-air TETRA call and marginal control channel fixtures, a synthetic

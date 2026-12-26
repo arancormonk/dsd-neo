@@ -673,9 +673,8 @@ int rtl_stream_request_decode_demod_profile(int cqpsk_enable, int symbol_rate_hz
  * for it: that profile decides the digital resampler and output rate, so a digital family request the demod thread
  * finds without a symbol profile stays queued until one arrives, and the two apply at the same block boundary. A
  * digital family request leaves the analog family whenever the stream runs it (rtl_stream_analog_family_active()),
- * including after a symbol profile applied on its own (a typed digital scan row, a CQPSK toggle) has moved the front
- * end off the monitor output: such a profile never leaves the family itself, and the decoder asks for the digital
- * family only when its configured mode is digital, not for a typed digital scan row on an analog session.
+ * including after a symbol profile applied on its own (a CQPSK toggle) has moved the front
+ * end off the monitor output: such a profile never leaves the family itself.
  *
  * @param family   dsd_rx_family: DSD_RX_FAMILY_ANALOG or DSD_RX_FAMILY_DIGITAL.
  * @param kind     dsd_analog_demod for the analog family: FM (the discriminator) or AM (the envelope detector).
@@ -921,7 +920,7 @@ int rtl_stream_get_analog_profile(int* out_kind, int* out_width_hz, int* out_lpf
  * @brief Report whether the stream runs the analog receive family.
  *
  * Unlike rtl_stream_get_analog_profile(), this stays 1 while a symbol profile applied without a family request (a
- * CQPSK toggle, a typed digital scan row's profile) has moved the front end off the analog monitor output. A digital
+ * CQPSK toggle) has moved the front end off the analog monitor output. A digital
  * family request leaves the analog family from there too, so a caller that times the decoder for that switch reads
  * this rather than the published analog profile.
  *
@@ -983,7 +982,7 @@ int rtl_stream_family_landing_after_pending(void);
  * monitor output runs.
  *
  * rtl_stream_get_analog_profile() publishes a kind and width only while the monitor output runs. A symbol profile
- * applied under the family without a family request (a CQPSK toggle, a typed digital scan row's profile) moves the
+ * applied under the family without a family request (a CQPSK toggle) moves the
  * front end off that output with the family's kind and width setting left as they were: they are what the monitor
  * returns to, and what a refused request leaves the stream on (rtl_stream_receive_request_refusal() records the same
  * two). A caller that reads what the front end kept once its requests have settled reads this, so the kind a mode
@@ -1002,7 +1001,7 @@ int rtl_stream_get_analog_setting(int* out_kind, int* out_width_hz);
  *
  * The stream's configuration decides it once, from DSD_NEO_CHANNEL_LPF or else from the DSP rate the configuration
  * starts from (20 kHz or more), and keeps it when the device delivers another rate (a forced rate, a replay's capture
- * rate) or a retune moves it. So the width the monitor returns to from a CQPSK toggle or a typed digital scan row
+ * rate) or a retune moves it. So the width the monitor returns to from a CQPSK toggle
  * follows this decision, not the rate it runs at then.
  *
  * @return 1 when it runs the filter, 0 when it does not, -1 before a stream has published its receive profile.
@@ -1134,7 +1133,7 @@ void rtl_stream_prepare_retune_digital_decode_for_target(uint32_t target_freq_hz
 
 /**
  * @brief Write the squelch gate of the channel the receiver is on now (issue #899): @p gate on the analog monitor,
- * @p digital (NULL: @p gate) off it (the digital family, or a typed digital scan row's symbol profile on the analog
+ * @p digital (NULL: @p gate) off it (the digital family, or a digital decode's symbol profile on the analog
  * family). @p session (NULL: @p digital) is the session's own squelch, which the receiver runs at every later new
  * channel or switch off the monitor until the decoder writes for it: no analog gate and no row's own squelch outlives
  * its channel. Which of the two the receiver is on is what its last boundary recorded under the gate's lock; a write

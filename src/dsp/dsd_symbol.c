@@ -446,7 +446,7 @@ typedef struct {
 enum {
     /* Nothing published tells: a direct output, a front end off the analog family, or no front-end hooks at all. */
     SYMBOL_MONITOR_UNKNOWN = -1,
-    /* The analog family on a profile other than its monitor: a typed digital scan row's channel. */
+    /* The analog family on a profile other than its monitor: a digital decode's, before its family switch. */
     SYMBOL_MONITOR_OFF_PROFILE = -2,
 };
 #endif
@@ -1901,13 +1901,14 @@ symbol_unsynced_carrier_active(const dsd_opts* opts, const dsd_state* state) {
     return opts->audio_out == 1 && dsd_squelch_level_open(opts) && dsd_trunk_tuning_pending_request() == 0U;
 }
 
-/* Stamp carrier activity: the -Y hangtime anchor and, off a tuned trunked voice channel, the voice anchor. */
+/* Stamp carrier activity: the -Y hangtime anchor, unless the scan has yet to enter its first row
+   (dsd_state::scan_y_opening_stay, issue #1195), and, off a tuned trunked voice channel, the voice anchor. */
 static inline void
 symbol_stamp_unsynced_carrier(const dsd_opts* opts, dsd_state* state) {
     if (!symbol_unsynced_carrier_active(opts, state)) {
         return;
     }
-    if (opts->trunk_enable != 1) {
+    if (opts->trunk_enable != 1 && !state->scan_y_opening_stay) {
         state->last_cc_sync_time = dsd_decode_time();
         state->last_cc_sync_time_m = dsd_decode_now_mono_s();
     }

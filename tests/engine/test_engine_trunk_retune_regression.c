@@ -1069,12 +1069,6 @@ dsd_analog_width_check(int kind, int width_hz, int rate_hz, char* err, size_t er
 }
 
 int
-dsd_scan_mode_configured_digital(const dsd_opts* opts, const dsd_state* state) {
-    (void)state;
-    return opts && !(opts->analog_only == 1 && opts->m17encoder != 1);
-}
-
-int
 dsd_scan_mode_timed_digital_family(const dsd_state* state) {
     (void)state;
     return g_scan_row_timed_digital_family;
@@ -1759,7 +1753,7 @@ test_gfsk_retune_decides_its_family_once(dsd_opts* opts, dsd_state* state) {
     assert(g_rtl_ted_sps == dsd_opts_compute_sps_rate(opts, 4800, 12000));
     assert(g_rtl_analog_prepare_calls == 0 && g_rtl_after_pending_reads == 1);
 
-    /* An analog configured mode spends the row's decision too, and attaches nothing. */
+    /* Analog settings in force spend the row's decision too, and attaches nothing. */
     opts->analog_only = 1;
     g_scan_row_timed_digital_family = 1;
     assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 461787500, 10, 0U) == DSD_TRUNK_TUNE_RESULT_OK);

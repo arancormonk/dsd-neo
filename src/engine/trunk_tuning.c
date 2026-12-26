@@ -626,8 +626,9 @@ dsd_engine_prepare_p25_cc_rtl_chain(const dsd_opts* opts, dsd_state* state, long
 
 /* Whether a digital retune carries the digital family, which lands it where the digital family's prediction says
  * (rtl_stream_output_rate_for_family()), after an analog scan row or target (issues #526, #583). A retune preparation
- * decides it once, and the digital family it attaches follows that one answer. Only when
- * the configured mode is digital, and when the scan row the retune is for was timed for the digital family's landing
+ * decides it once, and the digital family it attaches follows that one answer. Only when the
+ * settings in force are no analog monitor's (a typed digital row's or target's, whatever mode the session is
+ * configured for, issue #1195), and when the scan row the retune is for was timed for the digital family's landing
  * (dsd_scan_mode_take_timed_digital_family(); with @p spend the decision is taken, so a later retune no timing of the
  * row preceded decides afresh), or the front end runs the analog family now, or the work already outstanding lands a
  * family (rtl_stream_family_landing_after_pending()). The retune queued here lands after that work: an analog target's
@@ -651,8 +652,7 @@ static int
 dsd_engine_retune_lands_digital_family(const dsd_opts* opts, const dsd_state* state, int spend) {
     const int timed_digital_family =
         spend ? dsd_scan_mode_take_timed_digital_family(state) : dsd_scan_mode_timed_digital_family(state);
-    return dsd_scan_mode_configured_digital(opts, state)
-           && (timed_digital_family || rtl_stream_family_landing_after_pending());
+    return !dsd_opts_is_analog_family(opts) && (timed_digital_family || rtl_stream_family_landing_after_pending());
 }
 
 /* The class part of the parked trunk-scan target's landing when the tuning layer builds its chain from it: every
