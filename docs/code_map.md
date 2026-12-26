@@ -5824,7 +5824,7 @@ suite runs under this compiler.
   trunking the single-slot decoder is as on main: it folds every slot 2 LC onto lane 0, where both slots' voice is
   decoded, while a PI header and data stay on their own slot's fields. Its limit: both timeslots share the one lane, so
   one slot's LC, terminator, crypto and call state act on the other slot's call there, and a retune holds no unknown
-  call there (only a reception that ended with no terminator does: `mbe_dmr_slot_judge()`, `dmr_flco_voice_held()`).
+  call there (only a reception that ended with no terminator or a direct-mode header that had to wait does: `mbe_dmr_slot_judge()`, `dmr_flco_voice_held()`).
 
   The exemption, the run's first landing, keyed on nothing having landed yet in the run (`dsd_state::run_landed`, set
   by any landing: the run's first stream, a tune, a scan's row entry or park):
@@ -18197,28 +18197,29 @@ Private per-protocol modules worth knowing about:
   output generation, a rigctl peer's confirmed move, `dsd_engine_note_rigctl_retune()`), and one that moves
   `rx_tune_seq` alone left the receiver on its channel or has not landed, so the loop goes on. The reverse does not
   hold: an RTL stream flushes its output for a grant on the carrier it is on and for a PPM correction too, so the loop
-  ends there, but the calls go on where the frequency the tuner applied is the one the loop began at
-  (`dmr_reception_receiver_stayed()`, never on a replay, which starts over at the frequency it was on). Every live
-  read of a burst stops at the break (`read_dmr_bs_burst()` and the bootstrap), since the next stream's sync may
-  follow at once (a sync that starts with the very symbol after the break is still missed: the read that meets the
-  break takes that symbol); nothing of a burst the break fell in is dispatched, and a CACH it split names no slot. Two
-  TACTs received whole, on adjacent bursts, against the confirmed order end the loop too (`dmr_bs_order_is_lost()`):
-  another system took the frequency over with no break, or the input lost a burst. An exit on a break or a lost order
-  leaves no data blocks, CACH fragments, published colour code or RAS evidence (`drop_dmr_bs_reception()`), and,
-  unless the receiver stayed on the carrier, ends the calls for good: voice heard before its own LC is not named,
-  decrypted or recorded as the last call's. `dmr_reception_end_calls()` (`dmr_reception.h`) closes the MBE captures
-  and the audio no call owns, and `dmr_sm_note_reception_end()` retires each slot as for an assignment that ended
-  (`dmr_sm_retire_slot()`: the call, the followed grant's identity, the Capacity Plus seed, crypto, talker metadata),
-  with its voice held until its next call says how it is encrypted; the follow's timers and each slot's last activity
-  stay. A call the first burst against the order began goes too, and is found again by its next LC. Every exit clears
-  a burst hint left at voice, since it drops the slot's staged audio and the mixer's slot preference reads the hint.
-  The gate's lock goes at every exit, so until the next reception proves a colour code its data bursts, idles aside,
-  are dropped while they are pending. A carrier boundary and a gap in the radio stream are the engine's to settle:
-  over a gap the colour code and RAS evidence stay (`dmr_reception_is_the_engines()`, `dmr_reception.h`). Limits: a
-  voice burst that comes first after such a takeover still goes to the old slot, a data message begun there is
-  dropped, a call whose header came with that burst ends and is entered again, a lone header right after it can be
-  missed, and a takeover whose TACTs all need a correction is not seen, and a tune whose frequency was applied just
-  before the reader began, its flush still to come, reads as none.
+  ends there, but the calls go on where the frequency the tuner applied is the one the loop began at and no rig in
+  front of it moved (`rig_move_seq`) (`dmr_reception_receiver_stayed()`, never on a replay, which starts over at the
+  frequency it was on). Every live read of a burst stops at the break (`read_dmr_bs_burst()` and the bootstrap), since
+  the next stream's sync may follow at once (a sync that starts with the very symbol after the break is still missed:
+  the read that meets the break takes that symbol); nothing of a burst the break fell in is dispatched, and a CACH it
+  split names no slot. Two TACTs received whole, on adjacent bursts, against the confirmed order end the loop too
+  (`dmr_bs_order_is_lost()`): another system took the frequency over with no break, or the input lost a burst. An exit
+  on a break or a lost order leaves no data blocks, CACH fragments, published colour code or RAS evidence
+  (`drop_dmr_bs_reception()`), and, unless the receiver stayed on the carrier, ends the calls for good: voice heard
+  before its own LC is not named, decrypted or recorded as the last call's. `dmr_reception_end_calls()`
+  (`dmr_reception.h`) closes the MBE captures and the audio no call owns, and `dmr_sm_note_reception_end()` retires
+  each slot as for an assignment that ended (`dmr_sm_retire_slot()`: the call, the followed grant's identity, the
+  Capacity Plus seed, crypto, talker metadata), with its voice held until its next call says how it is encrypted; the
+  follow's timers and each slot's last activity stay. A call the first burst against the order began goes too, and is
+  found again by its next LC. Every exit clears a burst hint left at voice, since it drops the slot's staged audio and
+  the mixer's slot preference reads the hint. The gate's lock goes at every exit, so until the next reception proves a
+  colour code its data bursts, idles aside, are dropped while they are pending. A carrier boundary and a gap in the
+  radio stream are the engine's to settle: over a gap the colour code and RAS evidence stay
+  (`dmr_reception_is_the_engines()`, `dmr_reception.h`). Limits: a voice burst that comes first after such a takeover
+  still goes to the old slot, a data message begun there is dropped, a call whose header came with that burst ends and
+  is entered again, a lone header right after it can be missed, and a takeover whose TACTs all need a correction is
+  not seen, and a tune whose frequency was applied just before the reader began, its flush still to come, reads as
+  none.
   `dmrMS()` ends its superframe at a break in the timeline too, and clears the data blocks, the gate, the slot proven
   and its voice hint, and, as the repeater loop does and on the same condition, retires the calls
   (`dmr_ms_leave_broken_timeline()`). A lock lost there, or with the BS loop, leaves the last system's site and

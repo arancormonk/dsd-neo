@@ -2985,33 +2985,50 @@ dmr_sm_call_is_named(const dsd_call_snapshot* call) {
     return !dmr_sm_capplus_call_is_unnamed_since(call, 0.0);
 }
 
-/* Slot @p s's part of the reception that ended (dmr_sm_note_reception_end()), @p call the slot's last call, NULL for none. */
+/* The followed grant has had its call in @p call, the last one on slot @p s, to which the slot's record is bound: the grant's
+   own slot, or before a slotless grant's first voice any slot whose call may be the one it named. */
+static int
+dmr_sm_grant_had_call(const dmr_sm_ctx_t* ctx, int s, const dsd_call_snapshot* call) {
+    if (ctx->state != DMR_SM_TUNED || ctx->vc_slot >= 0) {
+        return ctx->state == DMR_SM_TUNED && ctx->vc_slot == s;
+    }
+    dmr_sm_slot_ctx_t grant;
+    return dmr_sm_grant_identity(ctx, &grant) && !dmr_sm_call_names_other(call, &grant);
+}
+
+/* Slot @p s's part of the reception that ended (dmr_sm_note_reception_end()), @p call the slot's last call, NULL for none. What
+   still awaits its call there (a data grant beside late-entry voice, say) is not that call's, and stands. */
 static void
 dmr_sm_end_slot_reception(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int s, const dsd_call_snapshot* call,
                           double now_m) {
     const int had_call = dmr_sm_slot_had_call(ctx, s, call);
+    const int grant_over = had_call && dmr_sm_grant_had_call(ctx, s, call);
+    const int identity_known = ctx->vc_identity_known;
+    const int identity_published = ctx->vc_identity_published;
     if (call != NULL && call->phase == DSD_CALL_PHASE_ACTIVE) {
-        const double last_active_m = ctx->slots[s].last_active_m; /* the follow's hangtime runs from it */
+        const dmr_sm_slot_ctx_t rec = ctx->slots[s];
         dmr_sm_retire_slot(ctx, opts, state, s, now_m);
-        ctx->slots[s].last_active_m = last_active_m;
+        if (rec.call_epoch == 0U) {
+            ctx->slots[s] = rec;
+            ctx->slots[s].voice_active = 0;
+        }
+        ctx->slots[s].last_active_m = rec.last_active_m; /* the follow's hangtime runs from it */
     } else {
         /* No call to resume either: one a sync loss ended is final now. */
         if (dsd_call_state_end_ex(state, (uint8_t)s, now_m, DSD_CALL_END_EXPLICIT) > 0) {
             dsd_event_sync_slot(opts, state, (uint8_t)s);
         }
         dmr_slot_retire(state, (uint8_t)s);
-        /* A named call on the air since the seed was armed is the one it was for. */
-        if (call != NULL && dmr_sm_call_is_named(call) && call->epoch > ctx->capplus_seed[s].past_epoch) {
+        /* A call on the air since the seed was armed is the one it was for, once it is named or the slot's record took it. */
+        if (call != NULL && (had_call || dmr_sm_call_is_named(call)) && call->epoch > ctx->capplus_seed[s].past_epoch) {
             dmr_sm_capplus_seed_clear(ctx, s);
         }
-    }
-    if (had_call) {
-        dmr_sm_slot_identity_clear(&ctx->slots[s]);
-        if (ctx->state == DMR_SM_TUNED && (ctx->vc_slot < 0 || ctx->vc_slot == s)) {
-            ctx->vc_identity_known = 0;
-            ctx->vc_identity_published = 1;
+        if (had_call) {
+            dmr_sm_slot_identity_clear(&ctx->slots[s]);
         }
     }
+    ctx->vc_identity_known = grant_over ? 0 : identity_known;
+    ctx->vc_identity_published = grant_over ? 1 : identity_published;
 }
 
 void

@@ -4111,6 +4111,10 @@ struct dsd_state {
        back: the other part of the reception generation that is not rx_id's epoch, which such a retune keeps (only the
        access code goes). Decoder thread; outside every snapshot copy range. */
     uint32_t rx_tune_seq;
+    /* Moves with every move of an external rig the decoder thread takes notice of (dsd_state_note_rig_move()), never back: a
+       dongle behind the rig flushes its stream on its own too, which moves symbol_clock_epoch alone. Decoder thread; outside
+       every snapshot copy range. */
+    uint32_t rig_move_seq;
     /* Moves with every dsd_rxid_reset(), and when the EDACS addressing mode what was received was read under changes
        (dsd_rxid_note_decoder_settings()), never back: the receiver came to another carrier by a move that is not the
        trunking's own, nor a user's Return to CC (dsd_rxid_restart(), which sets rx_returned until
@@ -4511,6 +4515,13 @@ static inline void
 dsd_state_begin_symbol_epoch(dsd_state* state) {
     state->symbol_clock_epoch++;
     state->symbol_clock_epoch_start = state->symbol_clock;
+}
+
+/* An external rig moved the receiver: a new epoch, told from a flush of the stream it feeds (dsd_state::rig_move_seq). */
+static inline void
+dsd_state_note_rig_move(dsd_state* state) {
+    state->rig_move_seq++;
+    dsd_state_begin_symbol_epoch(state);
 }
 
 /* Symbols counted since the epoch began (0 for a clock set back below the epoch's start). */

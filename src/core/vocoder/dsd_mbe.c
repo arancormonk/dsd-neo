@@ -2173,7 +2173,8 @@ mbe_dmr_slot_key_forced(const dsd_state* state, int slot, const mbe_frame_ctx_t*
 // are, until its checked LC or accepted PI header says, whatever the frame's class reads. The privacy bit or ALG ID
 // that class reads may come from data no check passed (an embedded LC whose checksum failed), and the key it selects
 // keys nothing yet. Only a key forced onto every frame keys it as before (mbe_dmr_slot_key_forced()). The single-slot
-// decoder without trunking and direct-mode traffic are held only after a break in the stream (dsd_dmr_voice_held()).
+// decoder without trunking and direct-mode traffic are held only after a reception that ended with no terminator or a direct-mode header
+// that had to wait for the colour code (dsd_dmr_voice_held()).
 static void
 mbe_dmr_slot_judge(const dsd_opts* opts, const dsd_state* state, int slot, const mbe_frame_ctx_t* frame_ctx,
                    mbe_frame_judgement* j) {

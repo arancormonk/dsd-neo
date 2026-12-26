@@ -64,6 +64,7 @@ static size_t g_boundary_at = SIZE_MAX;
    stands erasures in for every symbol after it; SIZE_MAX for none. */
 static size_t g_interrupt_at = SIZE_MAX;
 static int g_epoch_moves_tuner;
+static int g_epoch_moves_rig;
 static unsigned int g_reception_ends;
 static unsigned int g_orphan_flushes;
 static uint32_t g_applied_hz; /* the tuner's */
@@ -186,6 +187,7 @@ reset_spies(void) {
     g_boundary_at = SIZE_MAX;
     g_interrupt_at = SIZE_MAX;
     g_epoch_moves_tuner = 0;
+    g_epoch_moves_rig = 0;
     g_reception_ends = 0U;
     g_orphan_flushes = 0U;
     g_applied_hz = 0U;
@@ -412,6 +414,7 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     if (g_dibit_index == g_epoch_at && state != NULL) {
         dsd_state_begin_symbol_epoch(state);
         g_applied_hz += g_epoch_moves_tuner ? 1000000U : 0U;
+        state->rig_move_seq += g_epoch_moves_rig ? 1U : 0U;
     }
     if (state != NULL) {
         state->symbol_clock++;
@@ -2675,6 +2678,7 @@ test_bs_ended_reception_ends_its_calls(void) {
         RIG_MOVED,
         REPLAY_BEGAN_AGAIN,
         TUNER_STAYED,
+        RIG_STAYED,
         STREAM_GAP,
         INPUT_ENDS,
         CASES
@@ -2689,14 +2693,15 @@ test_bs_ended_reception_ends_its_calls(void) {
         g_any_voice_open = 1;
         const int broken = which >= BROKEN && which <= STREAM_GAP;
         g_epoch_at = broken ? (size_t)144U * 4U : SIZE_MAX;
-        if (which == ORDER_LOST_ON_TUNER || (which >= TUNER_MOVED && which <= TUNER_STAYED)) {
+        if (which == ORDER_LOST_ON_TUNER || (which >= TUNER_MOVED && which <= RIG_STAYED)) {
             opts->audio_in_type = AUDIO_IN_RTL;
             opts->rtlsdr_center_freq = 450000000U; /* asked for: says nothing of where the tuner is */
             g_applied_hz = 450000000U;
             DSD_SNPRINTF(opts->audio_in_dev, sizeof(opts->audio_in_dev), "%s",
                          which == REPLAY_BEGAN_AGAIN ? "iqreplay" : "rtl:0:450M");
             g_epoch_moves_tuner = which == TUNER_MOVED;
-            opts->use_rigctl = which == RIG_MOVED ? 1 : 0; /* the dongle stays on the rig's IF */
+            opts->use_rigctl = which == RIG_MOVED || which == RIG_STAYED ? 1 : 0; /* the dongle stays on the rig's IF */
+            g_epoch_moves_rig = which == RIG_MOVED;
         }
         if (which == STREAM_GAP) {
             state->input_interrupt_reason = DSD_INTERRUPT_STREAM_GAP;

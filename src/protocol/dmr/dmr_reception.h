@@ -27,12 +27,13 @@ dmr_reception_is_the_engines(const dsd_state* state, uint32_t carrier_seq) {
            || (state->input_interrupted != 0 && state->input_interrupt_reason == DSD_INTERRUPT_STREAM_GAP);
 }
 
-/* What a reader began its reception under: the carrier count, the stream's timeline (dsd_state::symbol_clock_epoch) and the
-   frequency the RTL tuner is on, 0 where that does not say what is received (any other input, a rig in front of the dongle, an
-   I/Q replay, which starts over at the frequency it was on). */
+/* What a reader began its reception under: the carrier count, the stream's timeline (dsd_state::symbol_clock_epoch), the moves of
+   an external rig (dsd_state::rig_move_seq) and the frequency the RTL tuner is on, 0 where there is none or it does not say what
+   is received (an I/Q replay, which starts over at the frequency it was on). */
 typedef struct {
     uint32_t carrier_seq;
     uint32_t epoch;
+    uint32_t rig_moves;
     uint32_t receiver_hz;
 } dmr_reception;
 
@@ -41,7 +42,7 @@ typedef struct {
 static inline uint32_t
 dmr_reception_receiver_hz(const dsd_opts* opts) {
     uint32_t hz = 0U;
-    if (opts->audio_in_type != AUDIO_IN_RTL || opts->use_rigctl == 1 || dsd_opts_input_is_iq_replay(opts)
+    if (opts->audio_in_type != AUDIO_IN_RTL || dsd_opts_input_is_iq_replay(opts)
         || dsd_rtl_stream_metrics_hook_applied_center_freq(&hz) != 0) {
         return 0U;
     }
@@ -50,7 +51,8 @@ dmr_reception_receiver_hz(const dsd_opts* opts) {
 
 static inline dmr_reception
 dmr_reception_now(const dsd_opts* opts, const dsd_state* state) {
-    const dmr_reception now = {state->carrier_seq, state->symbol_clock_epoch, dmr_reception_receiver_hz(opts)};
+    const dmr_reception now = {state->carrier_seq, state->symbol_clock_epoch, state->rig_move_seq,
+                               dmr_reception_receiver_hz(opts)};
     return now;
 }
 
@@ -59,8 +61,9 @@ dmr_reception_now(const dsd_opts* opts, const dsd_state* state) {
    leaving the carrier or starting a replay over. Not told: a tune whose frequency was applied just before @p at, its flush still
    to come once the output drained (some 50 ms). */
 static inline int
-dmr_reception_receiver_stayed(const dsd_opts* opts, const dmr_reception* at) {
-    return at->receiver_hz != 0U && dmr_reception_receiver_hz(opts) == at->receiver_hz;
+dmr_reception_receiver_stayed(const dsd_opts* opts, const dsd_state* state, const dmr_reception* at) {
+    return at->receiver_hz != 0U && state->rig_move_seq == at->rig_moves
+           && dmr_reception_receiver_hz(opts) == at->receiver_hz;
 }
 
 /* The reception's calls are over (dmr_sm_note_reception_end()), and nothing they left open

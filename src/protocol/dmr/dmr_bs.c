@@ -973,7 +973,7 @@ finalize_dmr_bs(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     /* Whatever ended the loop: a burst's dispatch may have broken the timeline on the burst that also filled a count. */
     if (ctx->order_lost != 0U || dmr_bs_timeline_broke(state, ctx)) {
         drop_dmr_bs_reception(opts, state, ctx->carrier_seq,
-                              ctx->order_lost != 0U || !dmr_reception_receiver_stayed(opts, &ctx->began));
+                              ctx->order_lost != 0U || !dmr_reception_receiver_stayed(opts, state, &ctx->began));
         /* No CACH/EMB decode failure. */
         ctx->tact_okay = 1;
         ctx->emb_ok = 1;
@@ -1314,7 +1314,7 @@ dmrBS(dsd_opts* opts, dsd_state* state) {
 static int
 drop_dmr_bs_lost_bootstrap(dsd_opts* opts, dsd_state* state, const dmr_reception* at) {
     if (state->symbol_clock_epoch != at->epoch) {
-        drop_dmr_bs_reception(opts, state, at->carrier_seq, !dmr_reception_receiver_stayed(opts, at));
+        drop_dmr_bs_reception(opts, state, at->carrier_seq, !dmr_reception_receiver_stayed(opts, state, at));
     } else if (dsd_state_frame_read_lost(state, at->carrier_seq)) {
         drop_dmr_bs_carrier_left(opts, state);
     } else {
