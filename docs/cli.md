@@ -3399,6 +3399,10 @@ The terminal **Save user TG lockouts** menu and Qt/Android **Settings → Listen
 change this preference immediately for subsequent lockouts and preserve it through their normal settings save.
 The Qt/Android button reads **Lock out** when saving is on and **Avoid TG** when it is off.
 
+A lockout, avoid or skip acts on the call that was on the screen. When the slot holds another call by the time the
+decoder takes the command, or another scan channel or save setting is in force, nothing changes and the status line says
+so (`TG 100 is no longer on slot 1: not locked out`). A new transmission on the same talkgroup is still that call.
+
 Temporary avoids block tuning, audio, recording and streaming without modifying the saved list. Explicit list
 edits still save, and exports omit temporary avoids. Use Qt/Android **Clear temporary avoids and call skips — current
 list** or terminal **Clear temporary TG avoids - current list** to undo them in the current scope. They also clear
