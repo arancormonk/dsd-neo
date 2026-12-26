@@ -443,7 +443,7 @@ the rest of the session, as a profile load does. One whose audio input does not 
 applies the rest of the file and keeps the input that ran before, if it can (`Config loaded except its input, which did
 not open; autosave off for this session (see log)`); the command fails, and the log says which input, if any, runs. One
 whose recording file, Pulse output or radio input fails says that failure on the status line with `; autosave off for
-this session` after it. When the input and another part of the same load both fail, the status line says both
+this session` after it; the radio input's is the one shown when the output fails too. When the input and another part of the same load both fail, the status line says both
 (`Config loaded except its input and other failed settings; ...`), and the log has each reason. A restart-only
 setting the load staged still waits, and the status line and log say so beside it. The session then runs a mix that
 no file holds, so the exit autosave writes nothing: neither the previous autosave file nor the file loaded (the same

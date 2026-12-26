@@ -12152,6 +12152,32 @@ apply_cfg_recording(dsd_opts* opts, dsd_state* state, const cfg_recording* befor
    (cfg_finish_config_command(), issue #1024). */
 static int g_cfg_apply_applied;
 
+/* The status line's count before the config apply command running now (cfg_begin_config_command()): a message since is
+   that command's own. */
+static uint32_t g_cfg_msg_seq_before;
+
+/* Why the radio input of the config apply running now failed, as the status line said it, and the line's count then
+   (issue #1174). What the apply does after it can say something of its own there (an output that did not open, a scan
+   row put back): the radio's failure is the last word (cfg_say_radio_failure()). "" for none. */
+static struct {
+    char text[sizeof(((dsd_state*)0)->ui_msg)];
+    uint32_t msg_seq;
+} g_cfg_radio_failure;
+
+static void
+cfg_keep_radio_failure(const dsd_state* state) {
+    DSD_SNPRINTF(g_cfg_radio_failure.text, sizeof g_cfg_radio_failure.text, "%s", state->ui_msg);
+    g_cfg_radio_failure.msg_seq = state->ui_msg_seq;
+}
+
+static void
+cfg_say_radio_failure(dsd_state* state) {
+    if (g_cfg_radio_failure.text[0] != '\0' && state->ui_msg_seq != g_cfg_radio_failure.msg_seq) {
+        ui_set_toast(state, 5, "%s", g_cfg_radio_failure.text);
+        g_cfg_radio_failure.msg_seq = state->ui_msg_seq;
+    }
+}
+
 /*
  * A config that changed the session but did not apply in full (issue #947): its input, its output, its recording or
  * its radio input failed, and the rest of it is in force, so the session runs a mix no file holds. The exit autosave
@@ -12160,7 +12186,8 @@ static int g_cfg_apply_applied;
  * no save turns it back on (cfg_adopt_loaded_autosave(), ui_cmd_handle_config_metadata_set()); a save still writes the
  * file it names. When this turns autosave off (it was on), the log says so once, with @p what the config left (the
  * input that runs, if any), and with @p say_on_status the status line says so after what the apply said there, the end
- * of a long message giving way to it. Returns whether it was on.
+ * of a long message giving way to it, or with words of its own when the apply said nothing: an earlier command's message
+ * is not this config's (issue #1174). Returns whether it was on.
  */
 /* The status line's message with @p note after it, the end of a long message giving way to it. */
 static void
@@ -12192,7 +12219,9 @@ cfg_turn_autosave_off(dsd_state* state, const char* what, int say_on_status) {
     LOG_WARN("Config: autosave is off for the rest of this session: %s, and the rest of the config applied, a mix no "
              "config file holds. Save the config to keep this session's settings.\n",
              what);
-    if (say_on_status) {
+    if (say_on_status && state->ui_msg_seq == g_cfg_msg_seq_before) {
+        ui_set_toast(state, 5, "Config applied in part (see log); autosave off for this session");
+    } else if (say_on_status) {
         cfg_toast_append_note(state, "; autosave off for this session");
     }
     return 1;
@@ -12538,6 +12567,9 @@ cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int
        input, mode and widths the session ran, and publishes nothing for the settings the start refused; with no stream
        running before it there is nothing to put back, and no stream to publish to. */
     const int radio_rc = apply_cfg_radio_side(opts, state, &cfg, &rollback);
+    if (radio_rc != 0) {
+        cfg_keep_radio_failure(state);
+    }
 #endif
     const cfg_input_before input_before = {old_audio_in_dev, old_audio_in_type, old_wav_sample_rate,
                                            old_effective_input_rate, old_staged_file_sample_rate};
@@ -12555,12 +12587,14 @@ cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int
     ui_cfg_note_refused_row(opts, state, radio_rc);
     cfg_settle_scan_owner(opts, state, &cfg, &owner, &lifecycle_before, radio_rc == 0);
     if (radio_rc != 0) {
+        cfg_say_radio_failure(state);
         /* With no input running before it there was none to put back: the config stays applied, and what it left for
            the next start with it (ui_cfg_settle_reopen()), so the toast and the log still say so. */
         if (!rollback.input.running && restart_causes != 0) {
             cfg_keep_restart_note(state, restart_names);
         }
         cfg_turn_autosave_off(state, "its radio input did not run as it asks", 1); /* put back or not */
+        cfg_keep_radio_failure(state);
         *kept = !rollback.input.running;
         return UI_CMD_APPLY_FAILED;
     }
@@ -12707,7 +12741,9 @@ static uint32_t
 cfg_begin_config_command(const dsd_state* state) {
     g_cfg_apply_applied = 0;
     g_cfg_put_backs_before = svc_setting_put_back_count();
-    return state ? state->ui_msg_seq : 0U;
+    g_cfg_radio_failure.text[0] = '\0';
+    g_cfg_msg_seq_before = ui_msg_seq_now(state);
+    return g_cfg_msg_seq_before;
 }
 
 /*
@@ -12725,6 +12761,7 @@ cfg_finish_config_command(dsd_state* state, const struct dsd_app_command* c, uin
     if (!state || !c || c->id != DSD_APP_CMD_CONFIG_APPLY) {
         return;
     }
+    cfg_say_radio_failure(state); /* over what the scan row's resume said */
     if (g_cfg_apply_applied) {
         /* Put back after it applied (svc_note_setting_put_back()): a refusal that kept the config (a rigctl peer that
            refused a passband the config did not change) puts nothing back and leaves autosave as it is. A note goes
@@ -12886,6 +12923,9 @@ ui_cmd_handle_config_apply(dsd_opts* opts, dsd_state* state, const struct dsd_ap
     if (saves) {
         cfg_keep_next_start_startable(opts, state, &saves[0], &saves[1]);
         free(saves);
+    }
+    if (g_cfg_radio_failure.text[0] != '\0') {
+        cfg_keep_radio_failure(state); /* with the notes the apply put after it */
     }
     cfg_settle_autosave(state, c, msg_seq_before, kept, rc);
     free(next_before);

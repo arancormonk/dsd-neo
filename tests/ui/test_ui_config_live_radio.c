@@ -2013,6 +2013,56 @@ test_airspy_unconfirmed_controls_reopen(void) {
     return rc;
 }
 
+/* The status line names this command's own failure: not an earlier message with a note after it, and not the output's
+   failure over the radio's. */
+static int
+test_failed_config_says_its_own_reason(void) {
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a failed radio and a failed output");
+    int rc = airspy_dmr_session();
+    g_opts->audio_out_type = 0;
+    config_own_source(k_airspy);
+    config_key("airspy_bias_tee", "true");
+    (void)dsd_user_config_apply_section(&g_cfg, "output");
+    (void)dsd_user_config_apply_key(&g_cfg, "output", "backend", "pulse");
+    (void)dsd_user_config_apply_key(&g_cfg, "output", "pulse_sink", "elsewhere");
+    g_opts->iq_capture_requested = 0;
+    g_fail_starts = 1;
+    g_output_rc = -1;
+    rc |= apply();
+    rc |= expect_int("failed", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_str("the status line", g_state->ui_msg,
+                     "Config not applied: the Airspy input did not start (see log); autosave off for this session");
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a failed radio after another command's message");
+    rc |= airspy_dmr_session();
+    g_opts->iq_capture_requested = 0;
+    config_own_source(k_airspy);
+    config_key("rtl_freq", "852012500");
+    rc |= post_i32(DSD_APP_CMD_RTL_SET_PPM, 0);
+    rc |= expect_int("an earlier message shows", g_state->ui_msg[0] != '\0', 1);
+    g_fail_starts = 1;
+    rc |= expect_int("queued", dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, &g_cfg, sizeof g_cfg),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("drained", dsd_app_drain_cmds(g_opts, g_state), 1);
+    rc |= expect_str("the status line", g_state->ui_msg,
+                     "Config not applied: the Airspy input did not start (see log); autosave off for this session");
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a failed output alone");
+    rc |= airspy_dmr_session();
+    g_opts->audio_out_type = 0;
+    config_own_source(k_airspy);
+    (void)dsd_user_config_apply_section(&g_cfg, "output");
+    (void)dsd_user_config_apply_key(&g_cfg, "output", "backend", "pulse");
+    (void)dsd_user_config_apply_key(&g_cfg, "output", "pulse_sink", "elsewhere");
+    g_output_rc = -1;
+    rc |= apply();
+    rc |=
+        expect_str("the status line", g_state->ui_msg,
+                   "Config applied, audio output unchanged: the Pulse output did not open (see log); autosave off for "
+                   "this session");
+    return rc;
+}
+
 /* A config that turns auto_ppm on and whose restart fails leaves it off for the input it puts back, before that input
    opens. */
 static int
@@ -2310,6 +2360,7 @@ main(void) {
         test_airspy_config_under_a_scan,
         test_airspy_config_beside_rigctl,
         test_airspy_unconfirmed_controls_reopen,
+        test_failed_config_says_its_own_reason,
         test_failed_restart_puts_the_input_back,
         test_tune_in_progress_refuses_the_restart,
         test_tune_in_progress_refuses_every_reopen,

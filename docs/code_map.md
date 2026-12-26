@@ -9806,7 +9806,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   audio layout a preset carries
   is the session's anyway), restarts that input, toasts `Config not applied: <why>` (`Config not applied; no input
   running: <why>` when that
-  restart fails too) and fails the apply. What
+  restart fails too) and fails the apply. The radio's reason is the last one the status line gives, over what the output
+  or a scan row's resume said after it (`cfg_say_radio_failure()`), and the autosave note goes only with a message of
+  this command (issue #1174). What
   runs after it (the other hot restarts, the output reconfigure, `apply_cfg_receive_family_change()`) sees the receive
   side the session ran, so no analog entry is armed and no profile is published for the refused settings. Under a scan
   row the apply, and so its reopen or rollback restart, runs inside the suspended scope, whose options are the
