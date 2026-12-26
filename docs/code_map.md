@@ -6543,7 +6543,8 @@ suite runs under this compiler.
   `trunk_scan_switch_to()` (which also covers the forced release's own apply) and its rollback, which restores the
   record without the evidence and so drops the part; a colour-code change on the carrier (the confidence lock onto
   another code and its relock, BS and MS voice alike; the MS/direct slot type, `dmr_ras_note_color_code()`); a voice
-  reader's end on a broken timeline or a lost slot order, which forgets the code a change would be told by; the DMR
+  reader's end on a broken timeline (not a gap in the radio stream) or a lost slot order, which forgets the code a change
+  would be told by; the DMR
   reset command; a user move
   (`ui_user_move_forgets_identity()`); and the guarded no-carrier step (`dsd_engine_no_carrier_identity_stale()`), so
   the next transmission proves RAS again. A frame
@@ -18193,12 +18194,15 @@ Private per-protocol modules worth knowing about:
   receiver breaks the timeline before a symbol of the channel reached is counted (an RTL landing's output generation, a
   rigctl peer's confirmed move, `dsd_engine_note_rigctl_retune()`), and one that moves `rx_tune_seq` alone left the receiver
   on its channel or has not landed, so its calls go on. Every live read of a burst stops at the
-  break (`read_dmr_bs_burst()` and the bootstrap), since the next stream's sync may follow at once; nothing of a burst the break
+  break (`read_dmr_bs_burst()` and the bootstrap), since the next stream's sync may follow at once (a sync that starts with the
+  very symbol after the break is still missed: the read that meets the break takes that symbol); nothing of a burst the break
   fell in is dispatched, and a CACH it split names no slot. Two TACTs received whole, on adjacent bursts, against the confirmed order end the loop too
   (`dmr_bs_order_is_lost()`): another system took the frequency over with no break, or the input lost a burst. Such an exit
   leaves no data blocks, CACH fragments, published colour code or RAS evidence (`drop_dmr_bs_reception()`); every exit clears a burst
   hint left at voice, since it drops the slot's staged audio and the mixer's slot preference reads the hint. The gate's lock
-  goes at every exit, so the next reception's first data burst waits for a second of its colour code. Limits: the
+  goes at every exit, so the next reception's first repeater data burst, unless an idle, only counts toward the lock and is
+  dropped. A carrier boundary and a gap in the radio stream are the engine's to settle: over a gap the colour code and RAS
+  evidence stay (`dmr_reception_is_the_engines()`, `dmr_reception.h`). Limits: the
   first burst after such a takeover still goes to the old slot, a lone header right after it can be missed, and a takeover
   whose TACTs all need a correction is not seen.
   `dmrMS()` ends its superframe at a break in the timeline too, and clears the data blocks, the gate, the published
@@ -18529,7 +18533,9 @@ Private per-protocol modules worth knowing about:
   a checked 0x3E status, its rest LSN 0 included, a checked XPT alert, CSBK or short LC), a checked note of another
   system (a Connect Plus short LC after a Capacity Plus one) replaces it, and it counts only while fresh: after the
   no-carrier pass (on an untrunked input, an external scanner's move to another channel may be the only sign) the
-  standard layout holds until fresh checked evidence, and a carrier boundary resets it. A sync of another protocol drops
+  standard layout holds until fresh checked evidence, and a carrier boundary resets it. An MS header that names another
+  colour code than the last checked one while the gate is locked on none (after a voice reader ended with its reception, issue
+  #1176) is read with the standard layout too. A sync of another protocol drops
   the record and so ends the layout until the next checked Cap+ or XPT message (a decided limit: in multi-protocol
   decoding the sync may be noise). Only a voice channel
   user opens a call,

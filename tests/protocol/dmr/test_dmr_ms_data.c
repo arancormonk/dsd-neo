@@ -35,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "dmr_address_layout.h"
 #include "dmr_confidence.h"
 #include "dmr_vcrypt.h"
 #include "test_support.h"
@@ -1120,6 +1121,33 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
     }
 }
 
+/* After a reader ended with its reception the gate is locked on no colour code, and an MS header is read before it locks. One that
+   names another colour code than the carrier's last checked one is not read with the address layout of the trunking system
+   heard there; one of the same code, or with none to compare (a trunk tune drops it), is. */
+static void
+test_ms_header_of_another_code_reads_the_standard_layout(void) {
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(state != NULL);
+    state->dmr_ms_mode = 1;
+    state->color_code = 1U;
+    dsd_rxid_note_access(state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE, 1U);
+    dsd_rxid_note_dmr_xpt_free_lcn(state, 1U);
+    assert(dmr_address_layout_of(state) == DMR_ADDRESS_LAYOUT_XPT);
+
+    state->color_code = 2U;
+    assert(dmr_address_layout_of(state) == DMR_ADDRESS_LAYOUT_STANDARD);
+    state->dmr_confidence_locked = 1U; /* a miscorrected EMB of the call the gate is locked on */
+    assert(dmr_address_layout_of(state) == DMR_ADDRESS_LAYOUT_XPT);
+
+    state->dmr_confidence_locked = 0U;
+    state->dmr_ms_mode = 0; /* a repeater's burst waits for the lock */
+    assert(dmr_address_layout_of(state) == DMR_ADDRESS_LAYOUT_XPT);
+    state->dmr_ms_mode = 1;
+    dsd_rxid_trunk_tune(state);
+    assert(dmr_address_layout_of(state) == DMR_ADDRESS_LAYOUT_XPT);
+    free(state);
+}
+
 /* A break and an input interruption on one read: a gap in the radio stream is the engine's to settle, a command's or a search's
    yield is not, so after one the reader still clears the gate, the colour code and the rest. */
 static void
@@ -2147,6 +2175,7 @@ main(void) {
     test_ms_embedded_colour_change_resets_ras();
     test_ms_voice_superframe_split_by_a_carrier_boundary_is_dropped();
     test_ms_voice_superframe_split_by_a_timeline_break_is_dropped();
+    test_ms_header_of_another_code_reads_the_standard_layout();
     test_ms_break_with_an_interruption_is_settled_once();
     test_ms_carrier_boundary_with_its_timeline_primes_the_next_sync();
     test_ms_bootstrap_split_by_a_timeline_break_is_dropped();

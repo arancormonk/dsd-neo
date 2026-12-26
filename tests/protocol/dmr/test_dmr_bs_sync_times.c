@@ -1979,6 +1979,7 @@ test_bs_bootstrap_ends_where_the_timeline_breaks(void) {
 
         assert(g_dibit_index == (which == BY_DISPATCH ? 144U : 121U));
         assert(g_process_mbe_calls == (which == BY_DISPATCH ? 3U : 0U));
+        assert(which != BY_DISPATCH || (g_mbe_hint[0] == 17U && g_mbe_hint[1] == 16U)); /* slot 2 sounds, slot 1 not */
         assert(g_reset_blocks_calls == 1U && g_confidence_reset_calls == 1U && g_ras_reset_calls == 1U);
         assert(state->dmrburstL == 17);
         assert(g_sm_voice_sync_calls == (which == BY_DISPATCH ? 1U : 0U)); /* a dropped burst is no activity */
@@ -2626,6 +2627,31 @@ test_bs_bootstrap_frames_carry_each_bits_confidence(void) {
     free_fixture(opts, state);
 }
 
+/* An input interruption inside a CACH leaves erasures, whose constant dibits can read as a TACT received whole: after one real
+   TACT against the order it is no second one, and the reception goes on being the carrier's. */
+static void
+test_bs_cut_cach_is_no_contrary_tact(void) {
+    static const uint8_t slots[6] = {1U, 0U, 1U, 1U, 1U, 0U};
+    static const uint8_t burst_a[6] = {1U, 1U, 0U, 0U, 0U, 0U};
+    dsd_opts* opts;
+    dsd_state* state;
+    new_fixture(&opts, &state);
+    state->currentslot = 0;
+    state->dmr_color_code = 5;
+    load_burst_run(slots, burst_a, 6U);
+    set_cach_tact_bit((size_t)144U * 4U, 1, 0U); /* the fifth burst's, against the order too, but cut */
+    g_any_voice_open = 1;
+    state->input_interrupt_reason = DSD_INTERRUPT_YIELD;
+    g_interrupt_at = (size_t)144U * 4U;
+
+    dmrBS(opts, state);
+
+    assert(g_dibit_index == (size_t)144U * 5U); /* the cut burst is read past, as on a sync loss */
+    assert(g_process_mbe_calls == 12U && g_reset_blocks_calls == 1U);
+    assert(state->dmr_color_code == 5 && g_ras_reset_calls == 0U);
+    free_fixture(opts, state);
+}
+
 /* The end of the loop throws both slots' staged audio away, so neither slot's burst hint may go on saying voice: the mixer's
    slot preference would play the silence left over the other slot's next call. A data burst's hint says what it did. */
 static void
@@ -2699,6 +2725,7 @@ main(void) {
     test_bs_bootstrap_ends_where_the_timeline_breaks();
     test_bs_break_with_an_interruption_is_settled_once();
     test_bs_two_whole_contrary_tacts_end_the_loop();
+    test_bs_cut_cach_is_no_contrary_tact();
     test_bs_loop_end_leaves_no_voice_hint();
     test_bs_clean_contradiction_withholds_the_loop_slot();
     test_bs_data_burst_takes_the_confirmed_slot();
