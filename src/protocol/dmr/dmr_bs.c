@@ -12,6 +12,7 @@
 
 #include <dsd-neo/core/ambe_soft.h>
 #include <dsd-neo/core/audio.h>
+#include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
@@ -968,12 +969,21 @@ drop_dmr_bs_reception(dsd_opts* opts, dsd_state* state, uint32_t carrier_seq, co
     dmr_reset_blocks(opts, state);
 }
 
-/* Whether the reception that ended takes its calls with it. A lost slot order says so only once the gate had locked on the system's
-   colour code: TACTs alone may be a false sync's, and the calls another protocol's. A break says so where the receiver left. */
+/* Whether the reception that ended takes its calls with it. A break does where the receiver left. A lost slot order does once the
+   gate had locked on the system's colour code, or where a DMR call is on, which an exit of the loop before this one may have left
+   with the gate unlocked: TACTs alone may be a false sync's, and end no call of another protocol. */
 static int
 dmr_bs_calls_are_over(const dsd_opts* opts, const dsd_state* state, const dmr_bs_ctx* ctx) {
-    return ctx->order_lost != 0U ? state->dmr_confidence_locked != 0U
-                                 : !dmr_reception_receiver_stayed(opts, state, &ctx->began);
+    if (ctx->order_lost == 0U) {
+        return !dmr_reception_receiver_stayed(opts, state, &ctx->began);
+    }
+    int over = state->dmr_confidence_locked != 0U;
+    for (uint8_t slot = 0; slot < 2U && !over; slot++) {
+        dsd_call_snapshot call;
+        over = dsd_call_state_get(state, slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
+               && DSD_SYNC_IS_DMR(call.protocol);
+    }
+    return over;
 }
 
 static void DSD_ATTR_USED

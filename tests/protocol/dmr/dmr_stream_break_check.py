@@ -283,6 +283,10 @@ def main():
             for x_burst in (59, 61):
                 jobs.append((clear_after_private_case, f"clear-after-private-{x_burst}", signals["xp"][0][:x_burst * BURST],
                              signals["y1"][0][20 * BURST:76 * BURST]))
+            # The loop ended on a carrier gone dead and began again on X's next bursts: Y comes before the colour code is proven anew.
+            dead = x[:55 * BURST] + x[54 * BURST:55 * BURST] * 3
+            jobs.append((recording_case, "recording-relock", dead + x[58 * BURST:61 * BURST],
+                         signals["y1"][0][24 * BURST:54 * BURST], False))
             jobs.append((recording_case, "recording-break", x[:60 * BURST], y, True))
             jobs.append((recording_case, "recording-break-ms", mx[:60 * BURST], my, True))
             results = [pool.submit(job[0], binary, root, *job[1:]) for job in jobs]
