@@ -157,6 +157,9 @@ Generated (do not edit/commit):
     for its range's identification kind only, TETRA or other (`search_suppress()`, `SEARCH_SUPPRESS_*`, issue #748),
     so an overlapping range of the other kind still visits it in the same pass; Skip suppresses it for every kind for
     the rest of the pass, and both avoid lists apply to both kinds.
+    A Stop, a failure or the session's end puts the Airspy's gain back (`search_restore()`); a running device that
+    refuses it keeps the last range's, which the status says beside any other failure (`search_say_gain_refused()`), and
+    `dsd_opts::airspy_controls_unconfirmed` has the next config reopen it (issue #1174).
     Start needs a running radio DSD-neo tunes (`dsd_opts_radio_can_tune()`) on the system's
     decode clock, so an I/Q replay restarted onto the system clock, or an I/Q stream, is
     refused before the search takes the tuner or runs a carrier boundary (issue #743).

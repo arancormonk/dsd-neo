@@ -648,7 +648,9 @@ at some phases.
   session avoids; a start after **Stop** is always a new session. **Stop** ends the radio session and leaves Signal
   search open on the same receiver, ready to start again. The session's settings
   return to those it had before the search, frequency included, so the configuration
-  it autosaves never keeps a frequency the search visited.
+  it autosaves never keeps a frequency the search visited. An Airspy that refuses
+  its earlier gain then keeps the last range's: the search's message says so. Set
+  the gain again, or load a config, which reopens the Airspy on it.
 - A start waiting for Android USB permission belongs to the search: leaving Signal
   search, or a later **Start search** it refuses, cancels it, so a permission
   granted afterwards starts nothing.
