@@ -9737,7 +9737,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   that keeps the running input or builds none), compared with the one the peer confirmed
   (`dsd_engine_rigctl_peer_before_tune()`, 0 when a reply was lost, which asks again). A refusal restores the receive
   side with nothing restarted. A peer that moved, whose reply was lost, or that confirmed from an unknown position leaves
-  the carrier (`apply_cfg_changed_channel()`), and a reopen that fails after it sends the peer back to the frequency it
+  the carrier (`apply_cfg_changed_channel()`; from an unknown position `RigctlFrequencyMoves()` tells a lost reply from a
+  refusal), and a reopen that fails after it sends the peer back to the frequency it
   had confirmed, which leaves none; beside an I/Q replay or raw stream put back it stays
   (`apply_cfg_rigctl_tune_back()`). Tests: `UI_CONFIG_LIVE_RADIO`, `UI_MENU_AIRSPY_CONFIG_*`. A config
   that restarts or reopens the running radio is refused whole while a tune is unanswered, whatever it names (issue
@@ -9798,7 +9799,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   already written the file anew, and the log says that instead. A recovery whose start fails too leaves no input: every
   command drained that began with a radio stream and left none ends its toast with `; no radio input is running`
   (`ui_say_input_loss()`, issue #1174), the pauses that reopen for a target's gain and the restarts with nothing to put
-  back included, except a config apply and a stopped IF audio input, which say it in their own words. The toast notes `; I/Q capture stopped` when it fits (`ui_set_rollback_toast()`), AIRSPY_SET's too
+  back included, except a config apply and a stopped IF audio input, which say it in their own words. A
+  capture note that comes at the next drain and does not fit after the loss is left to the log. The toast notes `; I/Q capture stopped` when it fits (`ui_set_rollback_toast()`), AIRSPY_SET's too
   (`Failed: Airspy setting; I/Q capture stopped`, from `svc_airspy_apply()`'s `out_capture_stopped`). The toast is `Refused: <why>` for a width refusal and
   `Failed: <why>` otherwise, from `svc_describe_start_failure()`, which reads the refusal the start recorded
   (`rtl_stream_start_analog_refusal()`) while the options still describe the input that failed: the environment rule,

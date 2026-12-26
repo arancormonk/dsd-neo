@@ -34107,6 +34107,7 @@ if(
             "LINKER:--wrap=io_control_set_freq_tagged"
             "LINKER:--wrap=dsd_audio_switch_output_device"
             "LINKER:--wrap=dsd_engine_rigctl_peer_before_tune"
+            "LINKER:--wrap=RigctlFrequencyMoves"
             "LINKER:--wrap=dsd_audio_reconfigure_output_for_input_policy"
     )
     add_test(

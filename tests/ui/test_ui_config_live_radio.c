@@ -20,6 +20,7 @@
 #include <dsd-neo/platform/input_backlog.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/decode_mode.h>
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/scan_mode.h>
@@ -90,6 +91,8 @@ static uint32_t g_tuned_hz[MAX_OPENS];
 static int g_tune_rc[MAX_OPENS];
 /* The frequency the rigctl peer confirmed last (0: unknown), and a reply that never comes: the peer took the request. */
 static uint32_t g_peer_hz;
+/* The requests that went out to it and were not refused. */
+static uint64_t g_peer_moves;
 
 enum { REPLY_LOST = -2 };
 
@@ -118,6 +121,7 @@ int __real_io_control_set_freq_tagged(dsd_opts* opts, const dsd_state* state, ui
 int __wrap_io_control_set_freq_tagged(dsd_opts* opts, const dsd_state* state, uint32_t hz, uint64_t* out_pending_id,
                                       dsd_input_cut* rigctl_mark);
 uint32_t __wrap_dsd_engine_rigctl_peer_before_tune(const dsd_opts* opts);
+uint64_t __wrap_RigctlFrequencyMoves(void);
 int __wrap_dsd_audio_switch_output_device(dsd_opts* opts, const char* name);
 int __wrap_dsd_audio_reconfigure_output_for_input_policy(dsd_opts* opts);
 void __real_dsd_symbol_note_timing_rate(int rate_hz);
@@ -147,8 +151,10 @@ __wrap_io_control_set_freq_tagged(dsd_opts* opts, const dsd_state* state, uint32
     if (rc == 0) {
         opts->rtlsdr_center_freq = hz;
         g_peer_hz = hz;
+        g_peer_moves++;
     } else if (rc == REPLY_LOST) {
         g_peer_hz = 0U;
+        g_peer_moves++;
     }
     opts->rigctl_sent_freq_hz = g_peer_hz;
     return rc;
@@ -158,6 +164,11 @@ uint32_t
 __wrap_dsd_engine_rigctl_peer_before_tune(const dsd_opts* opts) {
     (void)opts;
     return g_peer_hz;
+}
+
+uint64_t
+__wrap_RigctlFrequencyMoves(void) {
+    return g_peer_moves;
 }
 
 int
@@ -2387,6 +2398,8 @@ test_airspy_config_beside_rigctl(void) {
         rc |= expect_int("where the peer is", (long)g_opts->rtlsdr_center_freq, stays ? 852012500L : 851012500L);
         rc |= expect_says("Config not applied");
         rc |= expect_int("said", strstr(g_state->ui_msg, "the rigctl peer stays on 852.012500 MHz") != NULL, stays);
+        rc |= expect_says("; I/Q capture stopped");
+        rc |= expect_says("; autosave off for this session");
     }
     g_opts->use_rigctl = 0;
     return rc;
@@ -2421,8 +2434,8 @@ test_rigctl_peer_goes_back_where_it_was(void) {
     g_tune_rc[1] = REPLY_LOST;
     rc |= apply();
     rc |= expect_str("the status line", g_state->ui_msg,
-                     "Config not applied (see log); the rigctl peer's frequency is not known; autosave off for this "
-                     "session");
+                     "Config not applied (see log); the rigctl peer's frequency is not known; I/Q capture stopped; "
+                     "autosave off for this session");
     rc |= expect_int("the old frequency named", (long)g_opts->rtlsdr_center_freq, 851012500L);
     static const char* const k_next[] = {"851012500", "852012500"};
     for (size_t i = 0; i < sizeof k_next / sizeof k_next[0]; i++) {
@@ -2546,6 +2559,7 @@ test_rigctl_peer_moved_leaves_the_carrier(void) {
         {"confirming from an unknown position", 0U, 0, 0, {0, 0}, 0, 1},
         {"confirming from an unknown position, the reply back lost", 0U, 1, 1, {0, REPLY_LOST}, 1, 1},
         {"refusing from an unknown position", 0U, 0, 0, {-1, 0}, 1, 0},
+        {"losing the reply from an unknown position", 0U, 0, 0, {REPLY_LOST, 0}, 1, 1},
     };
 
     int rc = 0;
@@ -2822,6 +2836,39 @@ test_notes_fit_a_double_failure(void) {
     rc |= expect_str("the status line", g_state->ui_msg,
                      "Config not applied; no input running: the Airspy input did not start (see log); autosave off for "
                      "this session");
+    return rc;
+}
+
+/* The capture's note comes at the drain after the command's, on the end of its message. One too long for both keeps the
+   loss of the input, which a message of the capture's own would hide behind "the stream restarted". */
+static int
+test_capture_note_keeps_the_input_loss(void) {
+    static const struct {
+        const char* name;
+        const char* says;
+        const char* then;
+    } k_cases[] = {
+        {"a loss that leaves room", "Failed: the gain; no radio input is running",
+         "Failed: the gain; no radio input is running; I/Q capture stopped"},
+        {"a loss that leaves none",
+         "Failed: the gain of the target with the long name 123456789012345678901234567890; no radio input is running",
+         "Failed: the gain of the target with the long name 123456789012345678901234567890; no radio input is running"},
+        {"another message that leaves none",
+         "Applied: the gain of the target with the long name 123456789012345678901234567890, and some more of the same",
+         "I/Q capture stopped: the stream restarted; what was recorded is kept"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        DSD_SNPRINTF(g_label, sizeof g_label, "%s", k_cases[i].name);
+        session_on(k_rtl);
+        DSD_SNPRINTF(g_state->ui_msg, sizeof g_state->ui_msg, "%s", k_cases[i].says);
+        g_state->ui_msg_expire = dsd_realtime_time() + 5;
+        dsd_app_note_capture_stopped_at_restart();
+        (void)dsd_app_drain_cmds(g_opts, g_state);
+        rc |= expect_str("the status line", g_state->ui_msg, k_cases[i].then);
+        rc |= expect_int("the capture is off", g_opts->iq_capture_requested, 0);
+    }
     return rc;
 }
 
@@ -3140,6 +3187,7 @@ main(void) {
         test_airspy_takes_no_ppm,
         test_rtl_source_alone_leaves_an_airspy_alone,
         test_notes_fit_a_double_failure,
+        test_capture_note_keeps_the_input_loss,
         test_failed_restart_puts_the_input_back,
         test_tune_in_progress_refuses_the_restart,
         test_tune_in_progress_refuses_every_reopen,

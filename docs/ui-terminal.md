@@ -450,8 +450,8 @@ the answer the way `-i rtl:<dev>:...` reads its device field:
 With the RTL-SDR running, the stream reopens on the new dongle (`Applied: RTL device -> serial 00000001`); when it
 does not start (not plugged in, or held by another program), the dongle that ran runs again and the toast says
 `Failed: RTL device -> serial 00000001 (see log)`. When that one does not start either, the toast ends with
-`; no radio input is running`, as it does after any command that leaves the session without its radio input. With audio
-input running, the choice is written into the RTL-SDR spec the switch back opens (created when none is remembered),
+`; no radio input is running`, as it does after any command that leaves the session without its radio input, except a
+config, whose toast begins with `Config not applied; no input running:`. With audio input running, the choice is written into the RTL-SDR spec the switch back opens (created when none is remembered),
 which opens it on the tuning it had; when that switch would open another radio (an rtl_tcp server, say), the choice is
 refused. Whatever opens, the switch opens the dongle its spec names. A save writes the dongle chosen (`rtl_serial` or
 `rtl_device`). Over rtl_tcp the server chooses its dongle, so the row is hidden there (the API answers `Unsupported`).

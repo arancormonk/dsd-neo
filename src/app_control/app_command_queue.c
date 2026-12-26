@@ -70,6 +70,7 @@
 #include <dsd-neo/engine/trunk_scan.h>
 #include <dsd-neo/engine/trunk_tuning.h>
 #include <dsd-neo/io/iq_net_spec.h>
+#include <dsd-neo/io/rigctl_client.h>
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/platform/audio.h>
@@ -1766,6 +1767,9 @@ ui_toast_append_whole(dsd_state* state, const char* note) {
     ui_set_toast(state, 5, "%.*s%s", (int)(len < room ? len : room), said, note);
 }
 
+/* How a status message ends when the command left no radio input running (ui_say_input_loss()). */
+static const char k_ui_input_loss[] = "; no radio input is running";
+
 #ifdef USE_RADIO
 
 /* The command running now has said on the status line, in words of its own, that it left no radio input running
@@ -1785,7 +1789,7 @@ ui_say_input_loss(const dsd_opts* opts, dsd_state* state, int ran, uint32_t msg_
         ui_set_toast(state, 5, "No radio input is running: the receiver did not start again (see log)");
         return;
     }
-    ui_toast_append_whole(state, "; no radio input is running");
+    ui_toast_append_whole(state, k_ui_input_loss);
 }
 
 /* Whether a radio input runs, for ui_say_input_loss(). */
@@ -2026,6 +2030,7 @@ typedef struct {
     int keeps_input;      /* its [input] keeps the input that runs (cfg_keeps_running_input()) */
     uint32_t peer_hz;     /* the frequency a rigctl peer is asked for first; 0: none */
     uint32_t peer_ran_hz; /* the one the peer had confirmed before; 0: unknown */
+    uint64_t peer_moves;  /* the requests that may have moved a peer until then (RigctlFrequencyMoves()) */
 } cfg_radio_decision;
 
 /* What a config apply that reopens the running input puts back when the reopened stream does not start (issue #578):
@@ -5894,7 +5899,8 @@ apply_cfg_rigctl_tune(dsd_opts* opts, dsd_state* state, const ui_cfg_rollback* b
    options then say, and the status line; one whose reply is lost is on either, which the status line says instead, and
    the options keep the old frequency: unconfirmed, the peer is asked again by the next config that names one. Beside a
    replay or raw stream put back the peer is not tuned (io_control_set_freq_tagged()): it stays, which the status line
-   says. When no input runs either, the status line keeps to that. Caller holds the P25 SM tick guard. */
+   says. The message takes the place of the rollback's, so it says again that the I/Q capture stopped. When no input runs
+   either, the status line keeps to that. Caller holds the P25 SM tick guard. */
 static void
 apply_cfg_rigctl_tune_back(dsd_opts* opts, dsd_state* state, const ui_cfg_rollback* before) {
     const uint32_t back_hz = before->radio.peer_ran_hz ? before->radio.peer_ran_hz : opts->rtlsdr_center_freq;
@@ -5909,12 +5915,15 @@ apply_cfg_rigctl_tune_back(dsd_opts* opts, dsd_state* state, const ui_cfg_rollba
     if (!state->rtl_ctx) {
         return;
     }
+    const int capture_stopped = before->input.iq_capture_requested && !opts->iq_capture_requested;
     if (on_hz != 0U) {
         char mhz[32];
-        ui_set_toast(state, 5, "Config not applied (see log); the rigctl peer stays on %s MHz",
-                     ui_toast_mhz(on_hz, mhz, sizeof mhz));
+        char where[64];
+        DSD_SNPRINTF(where, sizeof where, "the rigctl peer stays on %s MHz", ui_toast_mhz(on_hz, mhz, sizeof mhz));
+        ui_set_rollback_toast(state, "Config not applied (see log); ", where, capture_stopped);
     } else {
-        ui_set_toast(state, 5, "Config not applied (see log); the rigctl peer's frequency is not known");
+        ui_set_rollback_toast(state, "Config not applied (see log); ", "the rigctl peer's frequency is not known",
+                              capture_stopped);
     }
 }
 
@@ -5979,18 +5988,19 @@ apply_cfg_left_carrier(const dsd_state* state, uint32_t carrier_seq, uint64_t so
     return state->carrier_source_key != source_key || svc_rtl_start_count() == starts;
 }
 
-/* Whether the config left the channel (@p rc: what the radio input's apply returned). A rigctl peer it asked (issue
-   #1174) is judged by what the peer confirmed, as dsd_engine_note_rigctl_retune() judges it, not by the options, which
-   need not name it: one that confirmed another frequency than before, or one from an unknown position, moved, and so did
-   one whose reply was lost. One the rollback brought back, or that refused, did not. Any other input is judged by the
-   options, a replay or raw stream put back included, which does not hear the peer. */
+/* Whether the config left the channel. A rigctl peer it asked (issue #1174) is judged by what the peer confirmed, as
+   dsd_engine_note_rigctl_retune() judges it, not by the options, which need not name it: one that confirmed another
+   frequency than before moved, and so did one whose reply was lost. From an unknown position any request it did not
+   refuse counts, lost or confirmed (RigctlFrequencyMoves()). One the rollback brought back, or that refused, did not
+   move. Any other input is judged by the options, a replay or raw stream put back included, which does not hear the
+   peer. */
 static int
-apply_cfg_changed_channel(const dsd_opts* opts, const ui_cfg_rollback* before, int rc) {
+apply_cfg_changed_channel(const dsd_opts* opts, const ui_cfg_rollback* before) {
     if (before->radio.peer_hz == 0U || dsd_opts_input_has_fixed_tuning(opts)) {
         return dsd_opts_tuned_freq_hz(opts) != before->input.tuned_freq_hz;
     }
     return dsd_engine_rigctl_peer_before_tune(opts) != before->radio.peer_ran_hz
-           || (before->radio.peer_ran_hz == 0U && rc != CFG_RADIO_PEER_REFUSED);
+           || (before->radio.peer_ran_hz == 0U && RigctlFrequencyMoves() != before->radio.peer_moves);
 }
 
 /* apply_cfg_radio_input_tuned(), then a radio input left on another frequency leaves its carrier (issue #575), unless
@@ -6008,7 +6018,7 @@ apply_cfg_radio_input(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* 
     const int rc = apply_cfg_radio_input_tuned(opts, state, cfg, before);
     int left = apply_cfg_left_carrier(state, carrier_seq, source_key, starts);
     if (!left && before->input.audio_in_type == AUDIO_IN_RTL && opts->audio_in_type == AUDIO_IN_RTL
-        && apply_cfg_changed_channel(opts, before, rc)) {
+        && apply_cfg_changed_channel(opts, before)) {
         svc_operator_carrier_boundary(opts, state, 1); // a config apply holds the guard
         left = 1;
     }
@@ -12609,6 +12619,7 @@ cfg_begin_radio_side(dsd_opts* opts, dsd_state* state, dsdneoUserConfig* cfg, ui
         const uint32_t hz = cfg_asked_frequency(opts, state, cfg);
         radio.peer_ran_hz = dsd_engine_rigctl_peer_before_tune(opts);
         radio.peer_hz = hz != radio.peer_ran_hz ? hz : 0U;
+        radio.peer_moves = RigctlFrequencyMoves();
     }
     if (radio.reopens) {
         svc_rtl_adopt_receiver_frequency(opts, state);
@@ -14457,8 +14468,9 @@ dsd_app_stream_notice_clear(void) {
 
 /* A restart that turned the I/Q capture off (issue #743 B16) did so for the command whose toast is showing ("Applied:
    RTL gain -> 20", a rollback's "Refused: ..."): the note goes on the end of that toast, as a rollback's does, so the
-   command's answer and the capture's both stay on screen. Returns 1 when the toast showing says it (now, or already),
-   0, changing nothing, when no toast is showing or the two do not fit: the caller shows the capture's own toast. */
+   command's answer and the capture's both stay on screen. Returns 1 when the toast showing says it (now, or already), or
+   leaves no room for it and says that no radio input runs, which matters more (the log says the capture's); 0, changing
+   nothing, when no toast is showing or the two do not fit: the caller shows the capture's own toast. */
 static int
 ui_toast_note_capture_stopped(dsd_state* state) {
     static const char k_note[] = "; I/Q capture stopped";
@@ -14470,7 +14482,7 @@ ui_toast_note_capture_stopped(dsd_state* state) {
         return 1;
     }
     if (len + sizeof k_note > sizeof state->ui_msg) {
-        return 0;
+        return strstr(state->ui_msg, k_ui_input_loss) != NULL;
     }
     char text[sizeof state->ui_msg];
     DSD_SNPRINTF(text, sizeof text, "%s%s", state->ui_msg, k_note);
