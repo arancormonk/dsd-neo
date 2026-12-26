@@ -128,6 +128,7 @@ static unsigned int g_vcrypt_start_calls;
 static unsigned int g_vcrypt_end_calls;
 static int g_vcrypt_last_pos;
 static unsigned int g_anchor_calls;
+static unsigned int g_anchor_arm_calls;
 static unsigned int g_late_entry_calls;
 static uint8_t g_late_entry_last_vc;
 static unsigned int g_sm_voice_sync_calls;
@@ -228,6 +229,7 @@ reset_spies(void) {
     g_vcrypt_end_calls = 0;
     g_vcrypt_last_pos = -2;
     g_anchor_calls = 0;
+    g_anchor_arm_calls = 0;
     g_late_entry_calls = 0;
     g_late_entry_last_vc = 0;
     g_sm_voice_sync_calls = 0;
@@ -803,6 +805,7 @@ dmr_vcrypt_clear_frame(dsd_state* state, uint8_t slot) {
 void
 dsd_symbol_arm_sync_anchor(dsd_state* state) {
     (void)state;
+    g_anchor_arm_calls++;
 }
 
 void
@@ -1845,13 +1848,14 @@ test_bs_tune_withholds_the_loop_slot(void) {
 }
 
 /* The loop ends where the stream's timeline breaks (issue #1176): the next stream's bursts begin anywhere, so nothing of the
-   burst the break fell in decodes, and the loop reads no further than the part of the burst it was in. Three voice bursts
+   burst the break fell in decodes, and the loop reads no further than the first dibit past it. Three voice bursts
    come before it. The break falls before the fourth burst (the tick, or the third burst's dispatch, moved the receiver)
    or on a dibit of it. */
 static void
 test_bs_loop_ends_where_the_timeline_breaks(void) {
     static const uint8_t slots[6] = {1U, 0U, 1U, 0U, 1U, 0U};
-    static const uint8_t burst_a[6] = {1U, 1U, 0U, 1U, 0U, 0U};
+    /* The burst before the break is a burst A too: what is left of its sync must not stand in for the one cut. */
+    static const uint8_t burst_a[6] = {1U, 1U, 1U, 1U, 0U, 0U};
 
     enum { NO_BREAK = -3, BY_TICK = -2, BY_DISPATCH = -1 };
 
@@ -1859,8 +1863,8 @@ test_bs_loop_ends_where_the_timeline_breaks(void) {
         size_t read_to;  /* the dibits of the fourth burst the loop reads */
         int at;          /* the dibit of it the break falls before, or one of the above */
         unsigned int as; /* its voice syncs taken for a superframe's start */
-    } k_case[] = {{0U, NO_BREAK, 1U}, {0U, BY_TICK, 0U}, {0U, BY_DISPATCH, 0U}, {12U, 0, 0U},   {12U, 6, 0U},
-                  {48U, 30, 0U},      {65U, 60, 0U},     {90U, 80, 0U},         {144U, 90, 1U}, {144U, 143, 1U}};
+    } k_case[] = {{0U, NO_BREAK, 1U}, {0U, BY_TICK, 0U}, {0U, BY_DISPATCH, 0U}, {1U, 0, 0U},   {7U, 6, 0U},
+                  {31U, 30, 0U},      {61U, 60, 0U},     {81U, 80, 0U},         {91U, 90, 1U}, {144U, 143, 1U}};
 
     for (size_t c = 0; c < sizeof(k_case) / sizeof(k_case[0]); c++) {
         dsd_opts* opts;
@@ -1878,12 +1882,13 @@ test_bs_loop_ends_where_the_timeline_breaks(void) {
         dmrBS(opts, state);
 
         assert(g_confidence_reset_calls == 1U);
-        assert(g_vcrypt_start_calls == 2U + k_case[c].as);
+        assert(g_vcrypt_start_calls == 3U + k_case[c].as && g_anchor_calls == 3U + k_case[c].as);
         if (at == NO_BREAK) {
             assert(g_process_mbe_calls > 9U && state->dmr_color_code == 5 && g_ras_reset_calls == 0U);
         } else {
             assert(g_dibit_index == ((size_t)144U * 3U) + k_case[c].read_to);
             assert(g_process_mbe_calls == 9U && g_cach_calls == 3U);
+            assert(g_anchor_arm_calls == (at > 48 ? 4U : 3U)); /* armed in the stream it reads */
             assert(g_reset_blocks_calls == 1U && g_ras_reset_calls == 1U);
             /* A CACH the break split names no slot: the third burst's, slot 2, stays. One read whole names slot 1. */
             assert(state->currentslot == (at >= 12 ? 0 : 1));
@@ -1972,12 +1977,53 @@ test_bs_bootstrap_ends_where_the_timeline_breaks(void) {
 
         dmrBSBootstrap(opts, state);
 
-        assert(g_dibit_index == 144U);
+        assert(g_dibit_index == (which == BY_DISPATCH ? 144U : 121U));
         assert(g_process_mbe_calls == (which == BY_DISPATCH ? 3U : 0U));
         assert(g_reset_blocks_calls == 1U && g_confidence_reset_calls == 1U && g_ras_reset_calls == 1U);
         assert(state->dmrburstL == 17);
         assert(g_sm_voice_sync_calls == (which == BY_DISPATCH ? 1U : 0U)); /* a dropped burst is no activity */
         assert(state->dmr_color_code == 16);
+        free_fixture(opts, state);
+    }
+}
+
+/* A break and an input interruption on one read. The engine settles a gap in the radio stream itself, and keeps the carrier's
+   colour code and RAS evidence over it; a command or a search's yield that comes right after a break settles nothing, so the
+   reader clears them. In the loop and in its bootstrap. */
+static void
+test_bs_break_with_an_interruption_is_settled_once(void) {
+    static const uint8_t slots[6] = {1U, 0U, 1U, 0U, 1U, 0U};
+    static const uint8_t burst_a[6] = {1U, 1U, 0U, 1U, 0U, 0U};
+    for (int which = 0; which < 4; which++) {
+        const int gap = which & 1;
+        const int bootstrap = which >> 1;
+        dsd_opts* opts;
+        dsd_state* state;
+        new_fixture(&opts, &state);
+        state->currentslot = 0;
+        state->dmr_color_code = 5;
+        state->dmrburstL = 16;
+        if (bootstrap) {
+            state->dmr_payload_p = g_bootstrap_payload + 90U;
+            load_bootstrap_voice_stream(1);
+        } else {
+            load_burst_run(slots, burst_a, 6U);
+        }
+        g_any_voice_open = 1;
+        state->input_interrupt_reason = gap ? DSD_INTERRUPT_STREAM_GAP : DSD_INTERRUPT_SEARCH;
+        g_epoch_at = bootstrap ? 120U : ((size_t)144U * 3U) + 100U;
+        g_interrupt_at = g_epoch_at;
+
+        if (bootstrap) {
+            dmrBSBootstrap(opts, state);
+        } else {
+            dmrBS(opts, state);
+        }
+
+        assert(g_process_mbe_calls == (bootstrap ? 0U : 9U));
+        assert(g_confidence_reset_calls == 1U && g_reset_blocks_calls >= 1U);
+        assert(state->dmr_color_code == (gap ? 5 : 16) && g_ras_reset_calls == (gap ? 0U : 1U));
+        assert(state->dmrburstL == 17);
         free_fixture(opts, state);
     }
 }
@@ -2651,6 +2697,7 @@ main(void) {
     test_bs_break_on_the_last_data_burst_is_seen();
     test_bs_break_before_burst_f_completes_no_lc();
     test_bs_bootstrap_ends_where_the_timeline_breaks();
+    test_bs_break_with_an_interruption_is_settled_once();
     test_bs_two_whole_contrary_tacts_end_the_loop();
     test_bs_loop_end_leaves_no_voice_hint();
     test_bs_clean_contradiction_withholds_the_loop_slot();

@@ -1074,8 +1074,8 @@ test_ms_voice_superframe_split_by_a_carrier_boundary_is_dropped(void) {
 }
 
 /* A break in the stream's timeline does the same (issue #1176): what comes after it is another reception's. The sixth burst
-   completes no embedded LC of the left call, wherever the break falls before its end, and the reader reads no further into
-   the next stream than the part it was in. The voice gate closes and the published colour code goes, also when the break falls in
+   completes no embedded LC of the left call, wherever the break falls before its end, and the reader reads one
+   dibit of the next stream. The voice gate closes and the published colour code goes, also when the break falls in
    what is read ahead after a whole superframe, so the next burst A plays nothing before its own bursts open the gate. */
 static void
 test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
@@ -1085,9 +1085,9 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
         int lcs;                        /* the embedded LCs burst F dispatched */
     } k_case[] = {{SIZE_MAX, 1506U, 1}, /* the control: five bursts, then the read-ahead */
                   {1100U, 1101U, 0},    /* the skip before the sixth burst */
-                  {1152U, 1164U, 0},    /* its first dibit: its CACH read, and the sync left to the hunt */
-                  {1152U + 30U, 1218U, 0},  {1152U + 70U, 1242U, 0},
-                  {1152U + 100U, 1296U, 0}, {1350U, 1351U, 1}, /* the read-ahead's skip */
+                  {1152U, 1153U, 0},    /* its first dibit */
+                  {1152U + 30U, 1183U, 0},  {1152U + 70U, 1223U, 0},
+                  {1152U + 100U, 1253U, 0}, {1350U, 1351U, 1}, /* the read-ahead's skip */
                   {1470U, 1471U, 1}};
 
     for (size_t c = 0; c < sizeof(k_case) / sizeof(k_case[0]); c++) {
@@ -1115,6 +1115,34 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
         assert(g_reset_blocks_calls == broken);
         assert(state->dmrburstL == (broken ? 17U : 16U));
         assert(state->dmr_stereo == 0 && state->dmr_ms_mode == 0);
+        free(state);
+        free(opts);
+    }
+}
+
+/* A break and an input interruption on one read: a gap in the radio stream is the engine's to settle, a command's or a search's
+   yield is not, so after one the reader still clears the gate, the colour code and the rest. */
+static void
+test_ms_break_with_an_interruption_is_settled_once(void) {
+    for (int gap = 0; gap < 2; gap++) {
+        dsd_opts* opts = calloc(1, sizeof(*opts));
+        dsd_state* state = calloc(1, sizeof(*state));
+        assert(opts != NULL && state != NULL);
+        reset_fixture();
+        load_voice_stream();
+        opts->floating_point = 1;
+        opts->pulse_digi_out_channels = 1;
+        open_voice_gate(state, 11U);
+        state->dmr_ras_signatures = 1U;
+        state->input_interrupt_reason = gap ? DSD_INTERRUPT_STREAM_GAP : DSD_INTERRUPT_SEARCH;
+        g_epoch_at = 1152U + 30U;
+        g_interrupt_at = g_epoch_at;
+
+        dmrMS(opts, state);
+
+        assert(g_data_burst_calls == 0 && g_process_mbe_calls == 12);
+        assert(state->dmr_confidence_voice_open[0] == (gap ? 1U : 0U));
+        assert(state->dmr_color_code == (gap ? 11 : 16) && state->dmr_ras_signatures == (gap ? 1U : 0U));
         free(state);
         free(opts);
     }
@@ -1152,7 +1180,7 @@ test_ms_bootstrap_split_by_a_timeline_break_is_dropped(void) {
         size_t at;
         size_t read_to;
         int frames;
-    } k_case[] = {{30U, 54U, 0}, {100U, 101U, 3}};
+    } k_case[] = {{30U, 31U, 0}, {100U, 101U, 3}};
 
     for (size_t c = 0; c < sizeof(k_case) / sizeof(k_case[0]); c++) {
         dsd_opts* opts = calloc(1, sizeof(*opts));
@@ -2119,6 +2147,7 @@ main(void) {
     test_ms_embedded_colour_change_resets_ras();
     test_ms_voice_superframe_split_by_a_carrier_boundary_is_dropped();
     test_ms_voice_superframe_split_by_a_timeline_break_is_dropped();
+    test_ms_break_with_an_interruption_is_settled_once();
     test_ms_carrier_boundary_with_its_timeline_primes_the_next_sync();
     test_ms_bootstrap_split_by_a_timeline_break_is_dropped();
     test_ms_voice_emb_split_by_a_carrier_boundary_notes_nothing();

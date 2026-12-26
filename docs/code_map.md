@@ -17913,7 +17913,8 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   skip and lockout returns, the P25 control channel pick `ui_cmd_handle_p25_cc_selection()` and candidate cycle, and a
   channel cycle with trunking on, whose list is the system's own channels), whose codes stay valid as under automatic
   trunk following, and where the DMR decode gate keeps dispatching the control channel's bursts: forgetting it made the
-  first CSBK after a return pending, and `dmr_data_dispatch_burst()` dropped it. The skip and lockout returns under
+  first CSBK after a return pending, and `dmr_data_dispatch_burst()` dropped it. That holds for a return made outside the
+  voice loop: one a burst in it makes ends the loop, whose end forgets the gate's lock (issue #1176). The skip and lockout returns under
   trunking still run the no-carrier pass they always ran (`dsd_engine_no_carrier_locked()`). Nor do a trunk-scan target
   switch, whose snapshots carry the codes and which forgets only what the decoders gathered (above); an external controller's retune over the RTL UDP port, which follows a system
   for the decoder as the trunking state machines do and reaches the tuner on the IO thread; or the tuner release,
@@ -18191,9 +18192,9 @@ Private per-protocol modules worth knowing about:
   counts over in place would read up to seven windows a slot of nothing. Invariant it rests on: every tune that moves the
   receiver breaks the timeline before a symbol of the channel reached is counted (an RTL landing's output generation, a
   rigctl peer's confirmed move, `dsd_engine_note_rigctl_retune()`), and one that moves `rx_tune_seq` alone left the receiver
-  on its channel or has not landed, so its calls go on. The loop checks at its top and after each part of a burst it reads
-  (`read_dmr_bs_burst()`), its bootstrap after burst A's live half: nothing of a burst the break fell in is dispatched, and
-  a CACH it split names no slot. Two TACTs received whole, on adjacent bursts, against the confirmed order end the loop too
+  on its channel or has not landed, so its calls go on. Every live read of a burst stops at the
+  break (`read_dmr_bs_burst()` and the bootstrap), since the next stream's sync may follow at once; nothing of a burst the break
+  fell in is dispatched, and a CACH it split names no slot. Two TACTs received whole, on adjacent bursts, against the confirmed order end the loop too
   (`dmr_bs_order_is_lost()`): another system took the frequency over with no break, or the input lost a burst. Such an exit
   leaves no data blocks, CACH fragments, published colour code or RAS evidence (`drop_dmr_bs_reception()`); every exit clears a burst
   hint left at voice, since it drops the slot's staged audio and the mixer's slot preference reads the hint. The gate's lock

@@ -155,7 +155,8 @@ def preference_case(binary, root, x, y):
         run(binary, root, f"{name}-{preferred}", dibits, ("-z", preferred, "-w", out.name))
         with wave.open(str(out)) as source:
             count = source.getnframes() * source.getnchannels()
-            return struct.unpack(f"<{count}h", source.readframes(source.getnframes())), source.getframerate()
+            rate = source.getframerate() * source.getnchannels()
+            return struct.unpack(f"<{count}h", source.readframes(source.getnframes())), rate
 
     ended = x[:55 * BURST] + x[54 * BURST:55 * BURST] * 3
     for preferred in ("0", "1"):
@@ -195,6 +196,9 @@ def main():
             # other slot's after burst A, and what is read ahead after burst F.
             for x_burst in (59, 60, 61, 69):
                 jobs.append((break_case, f"ms-burst-a-{x_burst}", mx, signals["my1"][0], 46 * BURST, x_burst * BURST, 0))
+            # A break after which Y's sync comes within the part of X's burst being read.
+            jobs.append((break_case, "ms-sync-ahead", mx, signals["my1"][0], 46 * BURST + 24, 60 * BURST + 12, 0))
+            jobs.append((break_case, "bs-sync-ahead", x, signals["y1"][0], 46 * BURST + 24, 60 * BURST + 90, 0))
             for step, name in enumerate(("y1", "y2", "y1", "y2")):
                 y, frames = signals[name]
                 frames = {bits: slots for bits, slots in frames.items() if bits not in signals["x"][1]}

@@ -37,6 +37,7 @@
 #include "dmr_cach.h"
 #include "dmr_confidence.h"
 #include "dmr_mono_slot.h"
+#include "dmr_reception.h"
 #include "dmr_vcrypt.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -106,9 +107,38 @@ dmr_ms_init_voice_frames(dmr_ms_voice_frames* frames) {
     DSD_MEMSET(frames->conf, 0, sizeof(frames->conf));
 }
 
+/* What a superframe's bursts are read under: the carrier (dsd_state::carrier_seq) and the stream's timeline
+   (dsd_state::symbol_clock_epoch). */
+typedef struct {
+    uint32_t carrier_seq;
+    uint32_t epoch;
+} dmr_ms_reception;
+
+static dmr_ms_reception
+dmr_ms_reception_now(const dsd_state* state) {
+    const dmr_ms_reception now = {state->carrier_seq, state->symbol_clock_epoch};
+    return now;
+}
+
+/* Whether the bursts read since @p at are not one reception's: the carrier boundary moved the carrier count, an input
+   interruption cut them (dsd_state_frame_read_lost()), or the stream's timeline broke. */
+static int
+dmr_ms_reception_lost(const dsd_state* state, const dmr_ms_reception* at) {
+    return dsd_state_frame_read_lost(state, at->carrier_seq) || state->symbol_clock_epoch != at->epoch;
+}
+
+/* Whether the stream's timeline broke since @p at (an RTL landing's flush, a rigctl peer's move, a replay starting over)
+   where the engine does not settle the reception itself (dmr_reception_is_the_engines()). */
+static int
+dmr_ms_timeline_broke(const dsd_state* state, const dmr_ms_reception* at) {
+    return state->symbol_clock_epoch != at->epoch && !dmr_reception_is_the_engines(state, at->carrier_seq);
+}
+
+/* The live reads of a burst's parts stop where the timeline breaks: what follows is the next stream's, whose sync the hunt must
+   find, and the burst is dropped. */
 static void
-dmr_ms_read_cach(dsd_opts* opts, dsd_state* state, char cachdata[25]) {
-    for (int i = 0; i < 12; i++) {
+dmr_ms_read_cach(dsd_opts* opts, dsd_state* state, const dmr_ms_reception* at, char cachdata[25]) {
+    for (int i = 0; i < 12 && !dmr_ms_timeline_broke(state, at); i++) {
         int dibit = dmr_ms_read_dibit(opts, state, 1, NULL);
         cachdata[i] = (char)dibit;
         state->dmr_stereo_payload[i] = dibit;
@@ -134,9 +164,9 @@ dmr_ms_note_rx_slot(dsd_state* state, const char cach[25]) {
 }
 
 static void
-dmr_ms_fill_ambe_from_stream(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], uint8_t conf[4][24],
-                             int payload_offset, int dibit_count, int interleave_offset) {
-    for (int i = 0; i < dibit_count; i++) {
+dmr_ms_fill_ambe_from_stream(dsd_opts* opts, dsd_state* state, const dmr_ms_reception* at, char ambe_fr[4][24],
+                             uint8_t conf[4][24], int payload_offset, int dibit_count, int interleave_offset) {
+    for (int i = 0; i < dibit_count && !dmr_ms_timeline_broke(state, at); i++) {
         dsd_dibit_soft_t soft;
         uint8_t bit_conf[2];
         int dibit = dmr_ms_read_dibit(opts, state, 1, &soft);
@@ -161,8 +191,9 @@ dmr_ms_fill_ambe_from_payload(const dsd_opts* opts, dsd_state* state, char ambe_
 }
 
 static void
-dmr_ms_collect_sync_bits(dsd_opts* opts, dsd_state* state, uint8_t syncdata[48], uint8_t vc, uint8_t internalslot) {
-    for (int i = 0; i < 24; i++) {
+dmr_ms_collect_sync_bits(dsd_opts* opts, dsd_state* state, const dmr_ms_reception* at, uint8_t syncdata[48], uint8_t vc,
+                         uint8_t internalslot) {
+    for (int i = 0; i < 24 && !dmr_ms_timeline_broke(state, at); i++) {
         int dibit = dmr_ms_read_dibit(opts, state, 0, NULL);
         state->dmr_stereo_payload[i + 66] = dibit;
         syncdata[((size_t)2 * i)] = (1 & (dibit >> 1)); // bit 1
@@ -431,33 +462,6 @@ dmr_ms_decode_voice_burst(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frames*
     dmr_late_entry_mi_fragment(opts, state, vc, frames->m1, frames->m2, frames->m3);
 }
 
-/* What a superframe's bursts are read under: the carrier (dsd_state::carrier_seq) and the stream's timeline
-   (dsd_state::symbol_clock_epoch). */
-typedef struct {
-    uint32_t carrier_seq;
-    uint32_t epoch;
-} dmr_ms_reception;
-
-static dmr_ms_reception
-dmr_ms_reception_now(const dsd_state* state) {
-    const dmr_ms_reception now = {state->carrier_seq, state->symbol_clock_epoch};
-    return now;
-}
-
-/* Whether the bursts read since @p at are not one reception's: the carrier boundary moved the carrier count, an input
-   interruption cut them (dsd_state_frame_read_lost()), or the stream's timeline broke. */
-static int
-dmr_ms_reception_lost(const dsd_state* state, const dmr_ms_reception* at) {
-    return dsd_state_frame_read_lost(state, at->carrier_seq) || state->symbol_clock_epoch != at->epoch;
-}
-
-/* Whether the stream's timeline broke since @p at (an RTL landing's flush, a rigctl peer's move, a replay starting over)
-   with no carrier boundary or input interruption, which move it too and are the engine's to settle. */
-static int
-dmr_ms_timeline_broke(const dsd_state* state, const dmr_ms_reception* at) {
-    return state->symbol_clock_epoch != at->epoch && !dsd_state_frame_read_lost(state, at->carrier_seq);
-}
-
 /* The other slot's 144 symbols, up to a break in the timeline: past one they are the next stream's, whose burst A the hunt
    must find. */
 static void
@@ -561,15 +565,15 @@ dmr_ms_collect_bootstrap_cach(const dsd_opts* opts, const dsd_state* state, char
    consistent burst; the CACH (0-11) stays at the polarity it was read back at (dmr_ms_collect_bootstrap_cach() reads
    it), and neither prints it. */
 static void
-dmr_ms_decode_bootstrap_voice(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frames* frames,
+dmr_ms_decode_bootstrap_voice(dsd_opts* opts, dsd_state* state, const dmr_ms_reception* at, dmr_ms_voice_frames* frames,
                               uint8_t readback_conf[90][2]) {
     dmr_ms_fill_ambe_from_payload(opts, state, frames->ambe_fr, frames->conf[0], readback_conf, 12, 36, 0);
     dmr_ms_fill_ambe_from_payload(opts, state, frames->ambe_fr2, frames->conf[1], readback_conf, 48, 18, 0);
     for (int i = 66; i < 90; i++) {
         state->dmr_stereo_payload[i] = dmr_ms_apply_inversion(opts, state->dmr_stereo_payload[i], 1);
     }
-    dmr_ms_fill_ambe_from_stream(opts, state, frames->ambe_fr2, frames->conf[1], 90, 18, 18);
-    dmr_ms_fill_ambe_from_stream(opts, state, frames->ambe_fr3, frames->conf[2], 108, 36, 0);
+    dmr_ms_fill_ambe_from_stream(opts, state, at, frames->ambe_fr2, frames->conf[1], 90, 18, 18);
+    dmr_ms_fill_ambe_from_stream(opts, state, at, frames->ambe_fr3, frames->conf[2], 108, 36, 0);
 }
 
 static void
@@ -646,28 +650,21 @@ dmr_ms_leave_broken_timeline(dsd_opts* opts, dsd_state* state, const dmr_ms_rece
     return 1;
 }
 
-/* Burst B to F at @p vc up to its sync field, read into @p frames and @p syncdata: 0 when it is not one reception's. A break in
-   the timeline is seen before the sync, which may be the next stream's, for the hunt to find. */
+/* Burst B to F at @p vc up to its sync field, read into @p frames and @p syncdata: 0 when it is not one reception's. */
 static int
 dmr_ms_read_burst_to_sync(dsd_opts* opts, dsd_state* state, const dmr_ms_reception* at, dmr_ms_voice_frames* frames,
                           uint8_t syncdata[48], uint8_t vc) {
-    char cachdata[25];
+    char cachdata[25] = {0};
     dmr_ms_init_voice_frames(frames);
-    dmr_ms_read_cach(opts, state, cachdata);
-    if (dmr_ms_timeline_broke(state, at)) {
-        return 0;
-    }
-    /* A CACH an interruption cut or a boundary moved is erasures, never slot evidence. */
+    dmr_ms_read_cach(opts, state, at, cachdata);
+    /* A CACH an interruption cut or a boundary moved is erasures, never slot evidence, nor is one a break cut. */
     if (!dmr_ms_reception_lost(state, at)) {
         dmr_ms_note_rx_slot(state, cachdata);
     }
 
-    dmr_ms_fill_ambe_from_stream(opts, state, frames->ambe_fr, frames->conf[0], 12, 36, 0);
-    dmr_ms_fill_ambe_from_stream(opts, state, frames->ambe_fr2, frames->conf[1], 48, 18, 0);
-    if (dmr_ms_timeline_broke(state, at)) {
-        return 0;
-    }
-    dmr_ms_collect_sync_bits(opts, state, syncdata, vc, 0U);
+    dmr_ms_fill_ambe_from_stream(opts, state, at, frames->ambe_fr, frames->conf[0], 12, 36, 0);
+    dmr_ms_fill_ambe_from_stream(opts, state, at, frames->ambe_fr2, frames->conf[1], 48, 18, 0);
+    dmr_ms_collect_sync_bits(opts, state, at, syncdata, vc, 0U);
     return !dmr_ms_reception_lost(state, at);
 }
 
@@ -725,8 +722,8 @@ dmr_ms_voice_cycle(dsd_opts* opts, dsd_state* state, const dmr_ms_reception* at)
                 timestr, KYEL, opts->inverted_dmr ? "inverted" : "normal", KNRM);
             break;
         }
-        dmr_ms_fill_ambe_from_stream(opts, state, frames.ambe_fr2, frames.conf[1], 90, 18, 18);
-        dmr_ms_fill_ambe_from_stream(opts, state, frames.ambe_fr3, frames.conf[2], 108, 36, 0);
+        dmr_ms_fill_ambe_from_stream(opts, state, at, frames.ambe_fr2, frames.conf[1], 90, 18, 18);
+        dmr_ms_fill_ambe_from_stream(opts, state, at, frames.ambe_fr3, frames.conf[2], 108, 36, 0);
         /* The EMB decodes only once the burst is read whole: one an input interruption cut is erasures, and all-zero
            bits are a valid QR(16,7,6) codeword, so it would publish colour code 0; one the carrier boundary split is
            half another carrier's, and its colour code would be noted as the new carrier's. */
@@ -799,7 +796,7 @@ dmrMSBootstrap(dsd_opts* opts, dsd_state* state) {
        the slot is proven from the voice cycle's own bursts (dmrMS()), and forgotten at a carrier boundary. */
     dmr_mono_slot_begin(state);
     const dmr_ms_reception at = dmr_ms_reception_now(state);
-    dmr_ms_decode_bootstrap_voice(opts, state, &frames, readback_conf);
+    dmr_ms_decode_bootstrap_voice(opts, state, &at, &frames, readback_conf);
     if (dmr_ms_reception_lost(state, &at)) {
         /* The burst's live half came after the carrier boundary (issue #575) or a break in the stream's timeline, or an
            input interruption cut it: it is dropped, as on a sync loss, and the voice cycle does not start on it. */
