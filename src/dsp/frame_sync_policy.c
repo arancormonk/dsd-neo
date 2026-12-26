@@ -126,10 +126,10 @@ frame_sync_hold_applies(const dsd_opts* opts, const dsd_state* state, int profil
 int
 frame_sync_held_chain(const dsd_opts* opts, const dsd_state* state, int profile_index) {
 #ifdef USE_RADIO
-    if (!frame_sync_hold_applies(opts, state, profile_index)) {
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    if (!cfg || !frame_sync_hold_applies(opts, state, profile_index)) {
         return -1;
     }
-    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     int running_cqpsk = 0;
     (void)dsd_rtl_stream_metrics_hook_cqpsk_status(&running_cqpsk, NULL);
     if (!cfg->cqpsk_enable && !running_cqpsk) {
