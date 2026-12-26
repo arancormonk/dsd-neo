@@ -1918,6 +1918,178 @@ test_airspy_config_under_a_scan(void) {
     return rc;
 }
 
+/* A scan as a config finds it: running with the tuner, held or rotating, paused, or turned off by the config. */
+typedef enum {
+    SCAN_Y,
+    SCAN_Y_HELD,
+    SCAN_TRUNK,
+    SCAN_TRUNK_HELD,
+    SCAN_Y_PAUSED,
+    SCAN_TRUNK_PAUSED,
+    SCAN_Y_OFF,
+    SCANS
+} scan_case;
+
+static const char* const k_scans[SCANS] = {
+    "-Y", "held -Y", "trunk", "held trunk", "paused -Y", "paused trunk", "-Y the config turns off"};
+
+/* The receiver on the scan's row, not on the channel its input was opened on. Returns whether the scan keeps it. */
+static int
+scan_on_a_row(scan_case scan, uint32_t row_hz) {
+    g_opts->rtlsdr_center_freq = row_hz;
+    g_opts->scanner_mode = scan == SCAN_Y || scan == SCAN_Y_HELD || scan == SCAN_Y_OFF;
+    g_opts->trunk_scan_enabled = scan == SCAN_TRUNK || scan == SCAN_TRUNK_HELD || scan == SCAN_TRUNK_PAUSED;
+    g_state->lcn_scan_hold = scan == SCAN_Y_HELD;
+    g_state->trunk_scan_hold = scan == SCAN_TRUNK_HELD;
+    g_state->lcn_scan_paused = scan == SCAN_Y_PAUSED;
+    g_state->trunk_scan_paused = scan == SCAN_TRUNK_PAUSED;
+    return scan <= SCAN_TRUNK_HELD;
+}
+
+static void
+config_turns_the_scanner_off(scan_case scan) {
+    if (scan == SCAN_Y_OFF) {
+        (void)dsd_user_config_apply_section(&g_cfg, "trunking");
+        (void)dsd_user_config_apply_key(&g_cfg, "trunking", "scanner", "false");
+    }
+}
+
+/* What a save writes and what the next start opens from it: @p hz. */
+static int
+expect_saved_frequency(uint32_t hz) {
+    static dsdneoUserConfig saved;
+    static dsd_opts next;
+    static dsd_state next_state;
+    dsd_snapshot_opts_to_user_config(g_opts, g_state, &saved);
+    int rc = expect_int("a save's frequency", (long)strtoul(saved.rtl_freq, NULL, 10), (long)hz);
+    initOpts(&next);
+    dsd_apply_user_config_to_opts(&saved, &next, &next_state);
+    char want[16];
+    DSD_SNPRINTF(want, sizeof want, ":%u:", hz);
+    rc |= expect_int("the next start's spec names it", strstr(next.audio_in_dev, want) != NULL, 1);
+    return rc;
+}
+
+/* An RTL-SDR or rtl_tcp config's frequency moves a scan's row no more than an Airspy's: one that differs from the running
+   input in it alone reopens nothing, and one that reopens the input for something else opens it on the row. The spec
+   names the channel the input was opened on, so a config that repeats it is no change either. A scan that is paused, or
+   that the config turns off, leaves the frequency to the config. */
+static int
+test_rtl_config_under_a_scan(void) {
+    static const struct {
+        const char* dev;
+        const char* own;    /* the frequency the spec was opened on; NULL: it names none */
+        const char* source; /* config_own_source()'s name for it */
+    } k_inputs[] = {{k_rtl, "851012500", k_rtl},
+                    {"rtltcp:127.0.0.1:1234:851012500:22:0:48:0:2", "851012500", k_rtltcp},
+                    {k_rtltcp, NULL, k_rtltcp},
+                    {"rtl:0", NULL, k_rtl}};
+
+    static const struct {
+        const char* name;
+        const char* freq; /* NULL: the input's own */
+        const char* key;
+        const char* value;
+        int gain;
+        int bw_khz;
+    } k_configs[] = {{"the running input's own", NULL, "rtl_gain", "22", 22, 48},
+                     {"another frequency", "852012500", "rtl_gain", "22", 22, 48},
+                     {"another frequency and gain", "852012500", "rtl_gain", "15", 15, 48},
+                     {"another frequency and bandwidth", "852012500", "rtl_bw_khz", "24", 22, 24},
+                     {"another device or server", "852012500", NULL, NULL, 22, 48}};
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_inputs / sizeof k_inputs[0]; i++) {
+        for (int scan = 0; scan < SCANS; scan++) {
+            for (size_t c = 0; c < sizeof k_configs / sizeof k_configs[0]; c++) {
+                if (!k_configs[c].freq && !k_inputs[i].own) {
+                    continue;
+                }
+                DSD_SNPRINTF(g_label, sizeof g_label, "%s: a config with %s, %s scan", k_inputs[i].dev,
+                             k_configs[c].name, k_scans[scan]);
+                session_on(k_inputs[i].source);
+                DSD_SNPRINTF(g_opts->audio_in_dev, sizeof g_opts->audio_in_dev, "%s", k_inputs[i].dev);
+                dsd_engine_note_stream_source(g_opts, g_state, 0);
+                const int kept = scan_on_a_row((scan_case)scan, 853012500U);
+                config_own_source(k_inputs[i].source);
+                config_key("rtl_gain", "22");
+                config_key("rtl_ppm", "0");
+                config_key("rtl_bw_khz", "48");
+                config_key("rtl_sql", "0");
+                config_key("rtl_volume", "2");
+                config_key("rtl_freq", k_configs[c].freq ? k_configs[c].freq : k_inputs[i].own);
+                if (k_configs[c].key) {
+                    config_key(k_configs[c].key, k_configs[c].value);
+                } else {
+                    config_key("rtl_device", "1");
+                    config_key("rtltcp_port", "4321");
+                }
+                config_turns_the_scanner_off((scan_case)scan);
+                g_opts->rtl_squelch_level = 0.0;
+                rc |= apply();
+                rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
+                const int same = !k_configs[c].freq;
+                const long on = kept || same ? 853012500L : 852012500L;
+                if (same || (kept && c == 1)) {
+                    rc |= expect_untouched();
+                    rc |= expect_str("the input", g_opts->audio_in_dev, k_inputs[i].dev);
+                } else {
+                    rc |= expect_int("opens", g_creates, 1);
+                    rc |= expect_int("opens on", (long)g_opens[0].freq_hz, on);
+                    rc |= expect_int("opens at the gain", g_opens[0].gain, k_configs[c].gain);
+                    rc |= expect_int("opens at the bandwidth", g_opens[0].bw_khz, k_configs[c].bw_khz);
+                    rc |= expect_int("the session's gain", g_opts->rtl_gain_value, k_configs[c].gain);
+                }
+                rc |= expect_int("the session's frequency", (long)g_opts->rtlsdr_center_freq, on);
+                rc |= expect_saved_frequency((uint32_t)on);
+                /* The same config again changes nothing. */
+                count_opens_anew();
+                g_opts->iq_capture_requested = 1;
+                rc |= apply();
+                rc |= expect_int("opens again", g_creates, 0);
+                g_opts->trunk_scan_enabled = 0;
+                g_state->trunk_scan_paused = 0;
+                g_state->trunk_scan_hold = 0;
+            }
+        }
+    }
+    return rc;
+}
+
+/* Another kind of receiver opens on the row too, and a stopped one does. A SoapySDR device that runs takes no frequency
+   from a config at all. */
+static int
+test_other_receivers_open_on_the_scans_row(void) {
+    static const struct {
+        const char* runs;
+        const char* named;
+        int stopped;
+        int opens;
+    } k_cases[] = {{k_rtl, k_airspy, 0, 1},  {k_rtl, k_soapy, 0, 1}, {k_airspy, k_rtl, 0, 1},   {k_soapy, k_rtl, 0, 1},
+                   {k_soapy, k_soapy, 0, 0}, {k_rtl, k_rtl, 1, 1},   {k_airspy, k_airspy, 1, 1}};
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        DSD_SNPRINTF(g_label, sizeof g_label, "a config that names %s over %s%s, -Y scan", k_cases[i].named,
+                     k_cases[i].runs, k_cases[i].stopped ? ", stopped" : "");
+        session_on(k_cases[i].runs);
+        if (k_cases[i].stopped) {
+            g_state->rtl_ctx = NULL;
+        }
+        (void)scan_on_a_row(SCAN_Y, 853012500U);
+        config_own_source(k_cases[i].named);
+        config_key("rtl_freq", "852012500");
+        rc |= apply();
+        rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
+        rc |= expect_int("opens", g_creates, k_cases[i].opens);
+        if (k_cases[i].opens) {
+            rc |= expect_int("opens on the row", (long)g_opens[0].freq_hz, 853012500L);
+        }
+        rc |= expect_int("the session's frequency", (long)g_opts->rtlsdr_center_freq, 853012500L);
+    }
+    return rc;
+}
+
 /* With a rigctl peer the frequency is the peer's: a config tunes it before anything reopens, and one it refuses is not
    applied. A reopen that fails after it puts the peer back too, or says that it stayed. */
 static int
@@ -2489,6 +2661,8 @@ main(void) {
         test_airspy_config_after_a_udp_tune,
         test_airspy_config_with_an_unreadable_frequency,
         test_airspy_config_under_a_scan,
+        test_rtl_config_under_a_scan,
+        test_other_receivers_open_on_the_scans_row,
         test_airspy_config_beside_rigctl,
         test_airspy_unconfirmed_controls_reopen,
         test_failed_config_says_its_own_reason,

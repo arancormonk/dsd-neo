@@ -5746,18 +5746,36 @@ cfg_scan_keeps_tuner(const dsd_opts* opts, const dsd_state* state, const dsdneoU
     return dsd_channel_scan_owns_tuner(opts, state) && (!cfg->has_trunking || dsd_user_config_scanner_after(cfg, opts));
 }
 
-/* Drop from @p cfg, an apply's own copy, an Airspy frequency that moves nothing: a scan's row keeps the receiver (a save
-   made on another row names that one), and one that cannot be read, or is 0, keeps the frequency the running Airspy is
-   on. A stopped Airspy opens on it, and its start refuses it. The checks and the staging then read one frequency. A
-   text no config file gives (no end in its field) is left for the checks to refuse. */
+/* Whether @p cfg names a receiver DSD-neo tunes over a radio input that is one. Pure option logic, in every build. */
+static int
+cfg_tunes_over_a_tuner(const dsd_opts* opts, const dsdneoUserConfig* cfg) {
+    if (opts->audio_in_type != AUDIO_IN_RTL || dsd_opts_input_has_fixed_tuning(opts) || !cfg->has_input) {
+        return 0;
+    }
+    return cfg->input_source == DSDCFG_INPUT_RTL || cfg->input_source == DSDCFG_INPUT_RTLTCP
+           || cfg->input_source == DSDCFG_INPUT_SOAPY || cfg->input_source == DSDCFG_INPUT_AIRSPY;
+}
+
+/* Take from @p cfg, an apply's own copy, a frequency that moves nothing, so that the checks and the staging read one
+   (issue #1174). While a scan keeps the tuner its row's stands, whatever receiver the config names (a save made on
+   another row names that one): an Airspy over an Airspy takes no frequency from it, and any other receiver the row's
+   where it opens (dsd_user_config_keep_running_frequency()). And an Airspy's that cannot be read, or is 0, keeps the
+   frequency the running Airspy is on; a stopped Airspy opens on it, and its start refuses it. A text no config file
+   gives (no end in its field) is left for the checks to refuse. */
 static void
-cfg_drop_unused_airspy_frequency(const dsd_opts* opts, const dsd_state* state, dsdneoUserConfig* cfg) {
-    if (!cfg_is_running_airspy(cfg, opts->audio_in_dev, opts->audio_in_type)
-        || memchr(cfg->rtl_freq, '\0', sizeof cfg->rtl_freq) == NULL) {
+cfg_settle_frequency(const dsd_opts* opts, const dsd_state* state, dsdneoUserConfig* cfg) {
+    if (!cfg_tunes_over_a_tuner(opts, cfg) || memchr(cfg->rtl_freq, '\0', sizeof cfg->rtl_freq) == NULL
+        || cfg->rtl_freq[0] == '\0') {
         return;
     }
-    if (cfg_scan_keeps_tuner(opts, state, cfg)
-        || (state->rtl_ctx && cfg->rtl_freq[0] != '\0' && dsd_parse_freq_hz(cfg->rtl_freq) == 0U)) {
+    const int over_airspy = cfg_is_running_airspy(cfg, opts->audio_in_dev, opts->audio_in_type);
+    if (cfg_scan_keeps_tuner(opts, state, cfg)) {
+        if (over_airspy) {
+            cfg->rtl_freq[0] = '\0';
+        } else {
+            (void)dsd_user_config_keep_running_frequency(cfg, opts, state);
+        }
+    } else if (over_airspy && state->rtl_ctx && dsd_parse_freq_hz(cfg->rtl_freq) == 0U) {
         cfg->rtl_freq[0] = '\0';
     }
 }
@@ -12564,7 +12582,7 @@ cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int
     DSD_SNPRINTF(old_audio_out_dev, sizeof old_audio_out_dev, "%s", opts->audio_out_dev);
 
     DSD_MEMCPY(&cfg, c->data, sizeof cfg);
-    cfg_drop_unused_airspy_frequency(opts, state, &cfg);
+    cfg_settle_frequency(opts, state, &cfg);
     *input_outcome = CFG_INPUT_OPENED;
     const int prepare_rc = cfg_begin_apply(opts, state, &cfg, c->n >= sizeof(dsd_app_config_load_payload));
     if (prepare_rc != UI_CMD_APPLY_COMPLETED) {
@@ -13820,13 +13838,15 @@ config_refused_over_running_radio(const dsd_opts* opts, dsd_state* state, const 
         return 1;
     }
     DSD_MEMCPY(cfg, c->data, sizeof *cfg);
-    cfg_drop_unused_airspy_frequency(opts, state, cfg);
     /* And the refusals of its [input] that refuse the load whole (issue #947): a file_path that names an input, a
        flagged IF value no INI text gives, a fixed live stream it cannot run, a change to the running IF audio input, or
        a switch to one. Found after the suspend, they too ended the call a resumed row's polarity reset. */
     const int loaded_file = c->n >= sizeof(dsd_app_config_load_payload);
-    const int refused = cfg_check_device_selectors(state, cfg) != UI_CMD_APPLY_COMPLETED
-                        || cfg_check_if_settings_values(state, cfg) != UI_CMD_APPLY_COMPLETED
+    const int bad_device = cfg_check_device_selectors(state, cfg) != UI_CMD_APPLY_COMPLETED;
+    if (!bad_device) {
+        cfg_settle_frequency(opts, state, cfg); /* reads the device it names */
+    }
+    const int refused = bad_device || cfg_check_if_settings_values(state, cfg) != UI_CMD_APPLY_COMPLETED
                         || cfg_check_input_over_running_radio(opts, state, cfg) != UI_CMD_APPLY_COMPLETED
                         || cfg_check_input_values(opts, state, cfg, loaded_file) != UI_CMD_APPLY_COMPLETED
                         || cfg_check_no_tune_in_progress(opts, state, cfg) != UI_CMD_APPLY_COMPLETED;

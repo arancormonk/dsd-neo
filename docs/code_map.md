@@ -9725,9 +9725,11 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   or controls the device is not known to run (`dsd_opts::airspy_controls_unconfirmed`, set when Signal search could not
   put the session's back, cleared by a control write or a start that succeeds) reopens it through
   `ui_cfg_settle_reopen()`, decided before the staging (`ui_cfg_rollback::reopens`); squelch and volume alone apply on
-  the running stream. `cfg_drop_unused_airspy_frequency()` takes an `rtl_freq` that moves nothing out of the apply's
-  copy before the checks: one a -Y or trunk scan that keeps the tuner overrides, or one that cannot be read over a
-  running Airspy. With rigctl the peer is tuned before the reopen (`apply_cfg_rigctl_tune()`), a refusal restoring the
+  the running stream. `cfg_settle_frequency()` takes an `rtl_freq` that moves nothing out of the apply's copy before the
+  checks: one that cannot be read over a running Airspy, and on every radio one a -Y or trunk scan that keeps the tuner
+  overrides (`cfg_scan_keeps_tuner()`). An RTL-SDR or rtl_tcp spec names the channel its input was opened on, so
+  `dsd_user_config_keep_running_frequency()` gives a config that differs from the running spec in its frequency alone
+  that spec's, which reopens nothing, and any other the row's, where it opens. With rigctl the peer is tuned before the reopen (`apply_cfg_rigctl_tune()`), a refusal restoring the
   receive side with nothing restarted, and a reopen that fails after it sends the peer back
   (`apply_cfg_rigctl_tune_back()`). Tests: `UI_CONFIG_LIVE_RADIO`, `UI_MENU_AIRSPY_CONFIG_*`. A config
   that restarts or reopens the running radio is refused whole while a tune is unanswered, whatever it names (issue

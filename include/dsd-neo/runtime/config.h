@@ -1061,6 +1061,19 @@ int dsd_user_config_scanner_after(const dsdneoUserConfig* cfg, const dsd_opts* o
 int dsd_user_config_radio_input_spec(const dsdneoUserConfig* cfg, const dsd_opts* opts, char* out, size_t out_size);
 
 /**
+ * @brief Name in @p cfg's [input] the frequency a scan that goes on has the receiver on, in place of its own rtl_freq,
+ * so that the config moves nothing.
+ *
+ * The spec of an RTL-SDR or rtl_tcp input names the frequency it was opened on, not the one it is on. So a config that
+ * builds the running spec but for its frequency gets that spec's, or none when that names none: it is then the running
+ * input's own, and reopens nothing. Any other config, and every one while the receiver is stopped (no
+ * dsd_state::rtl_ctx), opens a receiver, on dsd_opts::rtlsdr_center_freq. A config with no rtl_freq is left alone.
+ *
+ * @return 1 when the config asks for the running spec but for its frequency, else 0.
+ */
+int dsd_user_config_keep_running_frequency(dsdneoUserConfig* cfg, const dsd_opts* opts, const dsd_state* state);
+
+/**
  * @brief Whether applying @p cfg's [input] sets the input device (opts->audio_in_dev): a `pulse`, `soapy` or `airspy`
  *        source always, an `rtl` source with `rtl_freq`, an `rtltcp` one with `rtltcp_host`, a `file` one with
  *        `file_path`, a `tcp` one with `tcp_host`, a `udp` one with `udp_addr`, and an `iqtcp` / `iqudp` / `ifaudio`

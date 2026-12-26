@@ -958,8 +958,9 @@ avoids and call skips, as an import does.
   restarts the running device when the `soapy_args` it names are that device's
   and opens another one (the default, with none named) when they are not.
   An `airspy` `[input]` over a running Airspy reopens it for a new frequency,
-  gain or bias tee setting too; its squelch and volume alone apply live. A
-  running `-Y` or trunk scan keeps its own frequency. While a tune is unanswered
+  gain or bias tee setting too; its squelch and volume alone apply live. While a
+  `-Y` or trunk scan runs and goes on, the `[input]` of any radio leaves the
+  receiver on the scan's row. While a tune is unanswered
   a config that restarts or reopens the receiver, or names an Airspy's
   frequency, is refused whole, with
   nothing changed (`Config not applied: a tune is in progress; load it again`):
