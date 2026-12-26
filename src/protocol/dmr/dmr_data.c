@@ -31,6 +31,7 @@
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_trunk_sm.h>
 #include <dsd-neo/runtime/colors.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <mbelib-neo/mbelib.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -351,16 +352,22 @@ dmr_data_names_another_system(const dsd_state* state) {
            && id->access_kind == (uint8_t)DSD_ACCESS_CODE_COLOR_CODE && id->access != state->color_code;
 }
 
-/* A PI or voice LC header not read for want of a colour code, with a DMR call still on the slot: what that call said of its encryption
-   does not speak for the header's call, whose voice is held until its own LC. A header with no call on, as calls begin, holds none. */
+/* A PI or voice LC header not read for want of a colour code, with a DMR call still on its lane or open to be regained after a sync
+   loss: what that call said of its encryption does not speak for the header's call, whose voice is held until its own LC. A header with
+   no such call, as calls begin, holds none. The lane is the one the voice is on: slot 1's for both slots where they are folded. */
 static void
 dmr_data_hold_behind_unread_header(const dmr_data_sync_ctx* ctx) {
-    const uint8_t slot = ctx->state->currentslot == 1 ? 1U : 0U;
+    dsd_state* state = ctx->state;
+    if (ctx->burst > 1U) {
+        return;
+    }
+    const int folded = dmr_mono_folds_standalone_burst(ctx->opts, state);
+    const uint8_t lane = state->currentslot == 1 && !folded ? 1U : 0U;
     dsd_call_snapshot call;
-    if (ctx->burst <= 1U && dsd_call_state_get(ctx->state, slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
-        && DSD_SYNC_IS_DMR(call.protocol)) {
-        dmr_enc_class_hold_slot(ctx->state, slot);
-        ctx->state->dmr_lane_voice_held = 1U;
+    if (dsd_call_state_get(state, lane, &call) > 0 && DSD_SYNC_IS_DMR(call.protocol)
+        && (call.phase == DSD_CALL_PHASE_ACTIVE || dsd_call_snapshot_may_reacquire(&call, dsd_decode_now_mono_s()))) {
+        dmr_enc_class_hold_slot(state, lane);
+        state->dmr_lane_voice_held = 1U;
     }
 }
 

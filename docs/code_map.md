@@ -18211,14 +18211,15 @@ Private per-protocol modules worth knowing about:
   (`dmr_reception.h`) closes the MBE captures and the audio no call owns, and `dmr_sm_note_reception_end()` retires
   each slot as for an assignment that ended (`dmr_slot_retire()`: crypto, talker metadata, packet assembly), with its
   voice held until its next call says how it is encrypted; the follow's timers and each slot's last activity stay,
-  except at a follow's own landing, where they start over (`dmr_sm_follow_hears_anew()`), and what the follow
-  announced (the grant's identity, channel and media, the seeds) stands only where the receiver left and the follow
-  came while the reader was in the reception (`dmr_sm_follow_count()`: the end is that tune's landing) and nothing of
-  the carrier left took it meanwhile (`dmr_sm_follow_is_untouched()`), so after a takeover the next call is named by
-  its own LC alone. A call the first burst against the order began goes too, and is found again by its next LC. Every
-  exit clears a burst hint left at voice, since it drops the slot's staged audio and the mixer's slot preference reads
-  the hint. The gate's lock goes at every exit, so until the next reception proves a colour code its data bursts,
-  idles aside, are dropped while they are pending; a voice LC or PI header dropped so under a call still on holds that
+  except that at a follow's own landing what was heard, from which the hangtime runs, is forgotten
+  (`dmr_sm_follow_hears_anew()`; the grant's deadline stays), and what the follow announced (the grant's identity,
+  channel and media, the seeds) stands only where the receiver left and the follow came while the reader was in the
+  reception (`dmr_sm_follow_count()`: the end is that tune's landing) and nothing of the carrier left took it
+  meanwhile (`dmr_sm_follow_is_untouched()`), so after a takeover the next call is named by its own LC alone. A call
+  the first burst against the order began goes too, and is found again by its next LC. Every exit clears a burst hint
+  left at voice, since it drops the slot's staged audio and the mixer's slot preference reads the hint. The gate's
+  lock goes at every exit, so until the next reception proves a colour code its data bursts, idles aside, are dropped
+  while they are pending; a voice LC or PI header dropped so under a call still on, or open to be regained, holds that
   slot's voice until an LC (`dmr_data_hold_behind_unread_header()`). A carrier boundary and a gap in the radio stream
   are the engine's to settle: over a gap the colour code and RAS evidence stay (`dmr_reception_is_the_engines()`,
   `dmr_reception.h`). Limits: a voice burst that comes first after such a takeover still goes to the old slot, a data

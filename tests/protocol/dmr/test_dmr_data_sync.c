@@ -477,11 +477,23 @@ test_ms_back_to_back_colour_codes(void) {
     assert(state.dmr_color_code == 7 && g_handler_rxid.access == 7U);
 }
 
-/* A repeater's voice LC or PI header dropped while the colour code is pending holds its slot's voice where a DMR call is still on: that
-   call's clear voice says nothing of the next one's. None on, another protocol's, an ended one or another burst holds nothing. */
+/* A repeater's voice LC or PI header dropped while the colour code is pending holds the voice of its lane where a DMR call is still on, or
+   open to be regained after a sync loss: that call's clear voice says nothing of the next one's. None, another protocol's, a finally
+   ended one or another burst holds nothing. On the single-slot decoder slot 2's calls are on lane 0. */
 static void
 test_bs_header_unread_under_a_call_holds_its_voice(void) {
-    enum { VOICE_HEADER = 0, PI_HEADER, CSBK_BURST, NO_CALL, ENDED_CALL, OTHER_PROTOCOL, CASES };
+    enum {
+        VOICE_HEADER = 0,
+        PI_HEADER,
+        FADED_CALL,
+        FOLDED,
+        CSBK_BURST,
+        NO_CALL,
+        ENDED_CALL,
+        OTHER_PROTOCOL,
+        OTHER_SLOT,
+        CASES
+    };
 
     for (int which = VOICE_HEADER; which < CASES; which++) {
         int payload[90];
@@ -491,27 +503,32 @@ test_bs_header_unread_under_a_call_holds_its_voice(void) {
         assert(opts != NULL && state != NULL);
         prepare_state(state, payload, reliab);
         reset_fixture();
+        g_decoded_slot = 1;
+        opts->dmr_mono = which == FOLDED ? 1 : 0;
+        state->dmr_stereo = which == FOLDED ? 0 : 1;
+        state->synctype = DSD_SYNC_DMR_BS_DATA_POS;
         state->dmr_color_code = 16;
         g_decoded_burst = which == PI_HEADER ? 0 : (which == CSBK_BURST ? 3 : 1);
         g_decoded_color = 7;
         g_confidence_result = DMR_CONFIDENCE_PENDING;
-        for (uint8_t slot = 0; which != NO_CALL && slot < 2U; slot++) {
-            const dsd_call_observation call = {
-                .protocol = which == OTHER_PROTOCOL ? DSD_SYNC_YSF_POS : DSD_SYNC_DMR_BS_VOICE_POS,
-                .slot = slot,
-                .kind = DSD_CALL_KIND_GROUP_VOICE,
-                .ota_target_id = 100U,
-            };
-            assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) > 0);
-            assert(which != ENDED_CALL || dsd_call_state_end(state, slot, 0.0) > 0);
-        }
+        const uint8_t lane = which == FOLDED ? 0U : 1U;
+        const uint8_t on = which == OTHER_SLOT ? 0U : lane;
+        const dsd_call_observation call = {
+            .protocol = which == OTHER_PROTOCOL ? DSD_SYNC_YSF_POS : DSD_SYNC_DMR_BS_VOICE_POS,
+            .slot = on,
+            .kind = DSD_CALL_KIND_GROUP_VOICE,
+            .ota_target_id = 100U,
+        };
+        assert(which == NO_CALL || dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        assert(which != ENDED_CALL || dsd_call_state_end(state, on, 0.0) > 0);
+        assert(which != FADED_CALL || dsd_call_state_end_ex(state, on, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
 
         dmr_data_sync(opts, state);
 
-        const uint8_t held = which <= PI_HEADER ? 1U : 0U;
-        assert(g_handler_calls == 0);
-        assert(state->dmr_enc_class_held[g_confidence_slot] == held && state->dmr_lane_voice_held == held);
-        assert(state->dmr_enc_class_held[g_confidence_slot ^ 1] == 0U);
+        const uint8_t held = which <= FOLDED ? 1U : 0U;
+        assert(g_handler_calls == 0 && state->currentslot == 1);
+        assert(state->dmr_enc_class_held[lane] == held && state->dmr_lane_voice_held == held);
+        assert(state->dmr_enc_class_held[lane ^ 1U] == 0U);
         dsd_state_ext_free_all(state);
         free(state);
         free(opts);
