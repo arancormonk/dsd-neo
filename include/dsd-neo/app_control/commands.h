@@ -769,11 +769,12 @@ typedef struct {
 /** DSD_APP_CMD_LOCKOUT_SLOT and DSD_APP_CMD_SKIP_SLOT (issue #1086): the call the frontend showed on @c slot (0 or 1)
  * when the user acted, from dsd_app_shown_call_action() (<dsd-neo/app_control/shown_action.h>). The decoder refuses the
  * action, changing nothing, unless the slot still holds such a call: the same @c target (0: nothing the action could act
- * on was shown), group or private (@c private_call), voice or data
- * (@c data_call), protocol family, tuning (@c tuning_gen: dsd_state::tuning_gen, which a move to another system changes), talkgroup list (@c policy_context) and scan row or
- * target (@c on_air), and on NXDN the same target as shown (@c nxdn_target: a Type-D target's "pp-iiii", whose
- * prefix the number leaves out; empty for one with no prefix). A later transmission on the same talkgroup is such a call. @c persist, for a lockout, is the "save
- * user lockouts" setting shown, so a temporary avoid is never saved, nor a lockout to save kept for the session. */
+ * on was shown), group or private (@c private_call), voice or data (@c data_call), protocol family, tuning
+ * (@c tuning_gen and @c operator_tune_gen: dsd_state's, which a move to another system and an operator's tune change),
+ * talkgroup list (@c policy_context) and scan row or target (@c on_air), and on NXDN the same target as shown
+ * (@c nxdn_target: a Type-D target's "pp-iiii", whose prefix the number leaves out; empty for one with no prefix). A
+ * later transmission on the same talkgroup is such a call. @c persist, for a lockout, is the "save user lockouts"
+ * setting shown, so a temporary avoid is never saved, nor a lockout to save kept for the session. */
 typedef struct {
     dsd_app_scan_avoid_remove_payload on_air;
     uint64_t policy_context;
@@ -784,7 +785,9 @@ typedef struct {
     uint8_t persist;
     uint8_t data_call;
     uint32_t tuning_gen;
+    uint32_t operator_tune_gen;
     char nxdn_target[16];
+    uint8_t pad[4];
 } dsd_app_call_action_payload;
 
 /** The @c list of dsd_app_scan_list_set_payload that names every list: switched on, all of them at once. */

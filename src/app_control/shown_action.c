@@ -54,11 +54,14 @@ dsd_app_shown_scan_on_air(const dsd_opts* opts, const dsd_state* state, dsd_app_
     }
     const int row = dsd_state_lcn_heard_row(state);
     const long hz = row >= 0 ? *dsd_state_trunk_lcn_slot_const(state, row) : 0L;
-    if (hz <= 0 || !shown_receiver_is_on(opts, (uint64_t)hz)) {
-        out->kind = DSD_APP_SCAN_AVOID_KIND_UNKNOWN;
+    out->kind = DSD_APP_SCAN_AVOID_KIND_UNKNOWN;
+    if (hz <= 0) {
         return;
     }
-    out->kind = DSD_APP_SCAN_AVOID_KIND_LCN;
+    /* The row stays named where the receiver is not known to be on it: a hold on it is still not another row's. */
+    if (shown_receiver_is_on(opts, (uint64_t)hz)) {
+        out->kind = DSD_APP_SCAN_AVOID_KIND_LCN;
+    }
     out->instance = state->state_instance;
     out->list_rev = state->lcn_list_rev;
     out->frequency_hz = (uint64_t)hz;
@@ -117,6 +120,7 @@ dsd_app_shown_call_action(const dsd_opts* opts, const dsd_state* state, uint8_t 
     out->private_call = call.kind == DSD_CALL_KIND_PRIVATE_VOICE ? 1U : 0U;
     out->data_call = call.kind == DSD_CALL_KIND_DATA ? 1U : 0U;
     out->tuning_gen = state->tuning_gen;
+    out->operator_tune_gen = state->operator_tune_gen;
     out->protocol_family = shown_protocol_family(call.protocol);
     if (DSD_SYNC_IS_NXDN(call.protocol)) {
         DSD_SNPRINTF(out->nxdn_target, sizeof out->nxdn_target, "%.*s", (int)sizeof out->nxdn_target - 1,

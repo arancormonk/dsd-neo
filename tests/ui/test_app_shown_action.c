@@ -325,12 +325,23 @@ test_data_another_system_and_a_mapless_scan(void) {
     f.state->tuning_gen++;
     act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &shown);
     CHECK(!blocked(&f, 100U));
+    /* A trunk follow is the same system; the operator's own tune can be to another. */
+    shown = shown_call(&f, DSD_APP_CMD_LOCKOUT_SLOT);
+    dsd_state_note_tuning_move(f.state, DSD_TUNING_MOVE_OPERATOR);
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &shown);
+    CHECK_MESSAGE(f.state, "The channel or talkgroup list changed: TG 100 not locked out");
+    CHECK(!blocked(&f, 100U));
+    shown = shown_call(&f, DSD_APP_CMD_SKIP_SLOT);
+    dsd_state_note_tuning_move(f.state, DSD_TUNING_MOVE_TRUNK_FOLLOW);
+    act(&f, DSD_APP_CMD_SKIP_SLOT, &shown);
+    CHECK_MESSAGE(f.state, "TG 100 skipped");
     CHECK_FILE(&f, k_group_csv);
     f.opts->scanner_mode = 1;
+    hear(&f, group_call(200U)); /* the last one is skipped */
     shown = shown_call(&f, DSD_APP_CMD_SKIP_SLOT);
     CHECK(shown.on_air.kind == DSD_APP_SCAN_AVOID_KIND_NONE);
     act(&f, DSD_APP_CMD_SKIP_SLOT, &shown);
-    CHECK_MESSAGE(f.state, "TG 100 skipped");
+    CHECK_MESSAGE(f.state, "TG 200 skipped");
     fixture_close(&f);
 }
 
@@ -647,7 +658,20 @@ test_an_entry_under_way_and_a_receiver_elsewhere(void) {
     act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
     CHECK_MESSAGE(f.state, "The scan moved on: hold kept");
     CHECK(f.state->lcn_scan_hold == 1U);
-    f.state->lcn_scan_hold = 0U;
+    /* Nor when the options say themselves that the receiver is not known to be there, as a lost reply leaves them. */
+    f.opts->rigctl_sent_freq_hz = 0U;
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK_MESSAGE(f.state, "The scan moved on: hold kept");
+    CHECK(f.state->lcn_scan_hold == 1U);
+    const dsd_app_scan_action_payload unconfirmed = shown_scan(&f);
+    CHECK(unconfirmed.on_air.kind == DSD_APP_SCAN_AVOID_KIND_UNKNOWN);
+    dsd_state_lcn_on_air_note(f.state, 0);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &unconfirmed);
+    CHECK_MESSAGE(f.state, "The scan moved on: hold kept");
+    dsd_state_lcn_on_air_note(f.state, 1);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &unconfirmed);
+    CHECK_MESSAGE(f.state, "Scan hold off");
+    CHECK(f.state->lcn_scan_hold == 0U);
     shown.hold = 1U;
     act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
     CHECK_MESSAGE(f.state, "No scan channel on air to hold");

@@ -10092,8 +10092,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   and no other size (`ui_cmd_shown_action_form()`). A frontend builds the payload from the snapshots it shows and the
   decoder builds the live one with the same functions (`dsd_app_shown_call_action()`, `dsd_app_shown_scan_on_air()`) and
   refuses a mismatch before anything changes (`call_action_check_shown()`, `scan_action_check_shown()`). A call is named
-  by what the action writes: target, group or private, protocol family (P25 phases one), an NXDN target's shown text (its Type-D prefix), policy context, scan row or
-  target, and for a lockout the save setting. Not by its epoch, which moves at every PTT. A call the receive policy
+  by what the action writes: target, group or private, voice or data, protocol family (P25 phases one), an NXDN target's
+  shown text (its Type-D prefix), policy context, the tuning (`tuning_gen` and `operator_tune_gen`), scan row or target,
+  and for a lockout the save setting. Not by its epoch, which moves at every PTT. A call the receive policy
   withholds, a file's call and one the action cannot act on have target 0, which never acts on a call that opened since.
   A named hold carries the state asked for, so an off never turns into an on, lets go only of the hold on the channel
   shown, and is refused with no channel on air or where the scan would not keep it (`channel_scan_hold_would_keep()`; the
@@ -17775,7 +17776,8 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   that restarted its own endpoint (`dsd_engine_note_input_restored()`, `input_boundary ==
   DSD_INPUT_BOUNDARY_RESTORED`), or a mode change put back; (f) `_OPERATOR`, an operator's tune
   (`DSD_CARRIER_BOUNDARY_OPERATOR_TUNE`: the frequency entry and the tap, which set `operator_tuned` after the
-  boundary) or any tune while `operator_tuned` holds, which a scan resume clears, so a resumed scan list learns again.
+  boundary) or any tune while `operator_tuned` holds, which a scan resume clears, so a resumed scan list learns again;
+  `operator_tune_gen` counts these, for a Skip or Lock out that names the call shown (issue #1086).
   Everything else moves it (`carrier_boundary_tuning_move()`, `ui_user_move_forgets_identity()`): a tune no operator
   marks (an off-scan or trunked channel cycle, a stale scan row's landing, Signal search, a config's or an import's
   tune), a P25 control-channel selection of another system, another source, a replay's recorded retune, and an input
