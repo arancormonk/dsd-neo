@@ -94,6 +94,60 @@ test_snapshot_threshold() {
     CHECK(found);
 }
 
+static bool
+renders_line(const dsdneoUserConfig* cfg, const char* want) {
+    FILE* out = tmpfile();
+    CHECK(out != NULL);
+    dsd_user_config_render_ini(cfg, out);
+    CHECK(fseek(out, 0, SEEK_SET) == 0);
+    char line[1024];
+    bool found = false;
+    while (fgets(line, sizeof line, out)) {
+        found |= strstr(line, want) != NULL;
+    }
+    CHECK(fclose(out) == 0);
+    return found;
+}
+
+/* Issue #1174: an Airspy takes no frequency correction. A start on one runs none, whatever its config or the options
+   before it name, and a save of the session writes no rtl_ppm; the [input] an I/Q replay keeps for its save is written
+   as the file had it. A SoapySDR input keeps both. A frequency that cannot be read stays none at the start, which the
+   receiver refuses. */
+static void
+test_no_correction() {
+    static dsdneoUserConfig config;
+    dsd_user_config_init(&config);
+    CHECK(dsd_user_config_apply_section(&config, "input") == 1);
+    CHECK(dsd_user_config_apply_key(&config, "input", "source", "airspy") == 1);
+    CHECK(dsd_user_config_apply_key(&config, "input", "rtl_ppm", "5") == 1);
+    CHECK(dsd_user_config_apply_key(&config, "input", "rtl_freq", "not a frequency") == 1);
+    static dsd_opts opts;
+    static dsd_state state;
+    static dsdneoUserConfig saved;
+    opts.audio_in_type = AUDIO_IN_RTL;
+    opts.rtlsdr_ppm_error = 7;
+    opts.rtlsdr_center_freq = 850000000;
+    dsd_apply_user_config_to_opts(&config, &opts, &state);
+    CHECK(opts.rtlsdr_ppm_error == 0 && opts.rtlsdr_center_freq == 0);
+    opts.rtlsdr_ppm_error = 7; /* as another input's spec left it, before the receiver answers */
+    dsd_snapshot_opts_to_user_config(&opts, &state, &saved);
+    CHECK(saved.input_source == DSDCFG_INPUT_AIRSPY && !saved.rtl_ppm_is_set);
+    CHECK(!renders_line(&saved, "rtl_ppm"));
+
+    CHECK(dsd_user_config_retain_input(&state, &config) == 0);
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "iqreplay:capture.json");
+    dsd_snapshot_opts_to_user_config(&opts, &state, &saved);
+    CHECK(saved.input_source == DSDCFG_INPUT_AIRSPY && saved.rtl_ppm == 5);
+    CHECK(renders_line(&saved, "rtl_ppm = 5"));
+    dsd_user_config_forget_retained_input(&state);
+
+    CHECK(dsd_user_config_apply_key(&config, "input", "source", "soapy") == 1);
+    dsd_apply_user_config_to_opts(&config, &opts, &state);
+    CHECK(opts.rtlsdr_ppm_error == 5);
+    dsd_snapshot_opts_to_user_config(&opts, &state, &saved);
+    CHECK(renders_line(&saved, "rtl_ppm = 5"));
+}
+
 static void
 test_invalid_config() {
     const char* invalid[] = {"airspy_vga_gain=99",     "airspy_lna_agc=2",     "airspy_bias_tee=maybe",
@@ -253,6 +307,7 @@ main(int argc, char** argv) {
         return 0;
     }
     test_snapshot_threshold();
+    test_no_correction();
     test_invalid_config();
     test_forgiving_tail();
     test_validate_agrees_with_startup();

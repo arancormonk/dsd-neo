@@ -617,6 +617,10 @@ struct dsd_opts {
        so what it runs is not known to be that: until a write of the controls or an open succeeds, a config counts them as
        changed (issue #1174). Decoder thread only, never saved. */
     int airspy_controls_unconfirmed;
+    /* The nonzero correction the running SoapySDR device was asked for by its open or by a config, while no answer is
+       known; 0 for none. A device without frequency correction refuses it, which puts rtlsdr_ppm_error back to 0
+       (dsd_opts_note_soapy_ppm_asked(), issue #1174). Decoder thread only, never saved. */
+    int soapy_ppm_awaited;
     char soapy_profile[32];
     char soapy_stream_format[16];
     char soapy_antenna[64];
@@ -974,6 +978,20 @@ dsd_opts_audio_in_dev_is_airspy_spec(const char* dev) {
 static inline int
 dsd_opts_audio_in_dev_is_soapy_spec(const char* dev) {
     return dsd_opts_audio_dev_is_exact_or_prefixed(dev, "soapy", "soapy:");
+}
+
+/** Note the correction a SoapySDR input is about to be asked for (dsd_opts::soapy_ppm_awaited): none on any other. */
+static inline void
+dsd_opts_note_soapy_ppm_asked(dsd_opts* opts) {
+    opts->soapy_ppm_awaited = dsd_opts_audio_in_dev_is_soapy_spec(opts->audio_in_dev) ? opts->rtlsdr_ppm_error : 0;
+}
+
+/** Whether the SoapySDR device refused the correction it was asked for, which put the options back to 0, and nothing has
+ *  said so yet: a save would write that 0 over the config's rtl_ppm. */
+static inline int
+dsd_opts_soapy_ppm_refused(const dsd_opts* opts) {
+    return opts->soapy_ppm_awaited != 0 && opts->rtlsdr_ppm_error == 0
+           && dsd_opts_audio_in_dev_is_soapy_spec(opts->audio_in_dev);
 }
 
 static inline int

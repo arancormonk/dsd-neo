@@ -223,7 +223,8 @@ input runs refuses it as the start does: it exits 1 and prints nothing.
   takes effect when the scanner leaves that row; see
   [CSV Formats](csv-formats.md). Airspy setting edits leave the squelch alone, so
   a stream they reopen starts on the row's threshold.
-- **Unsupported controls:** libairspy has no PPM-correction API. Auto-PPM and
+- **Unsupported controls:** libairspy has no PPM-correction API. A config's
+  `rtl_ppm` is not used with an Airspy, and a save writes none. Auto-PPM and
   RTL-specific direct sampling, oscillator, and tuner controls do not apply.
 - **Overload:** an Airspy's overload cannot be seen in the I/Q samples libairspy
   delivers. libairspy turns the Airspy's real samples into I/Q itself, and that

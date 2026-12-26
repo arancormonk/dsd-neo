@@ -100,6 +100,8 @@ static int g_seed_symbol_rate_hz = 0;
 /* The options the stream was created with, and the replay centre they held then (issue #575). */
 static dsd_opts* g_rtl_create_opts = NULL;
 static uint32_t g_rtl_create_replay_center = 0U;
+/* The correction whose answer the create left the session waiting for (issue #1174). */
+static int g_rtl_create_ppm_awaited;
 /* A replay centre the start fake writes into those options, as a replay read while the stream ran would; 0: none. */
 static uint32_t g_rtl_start_replay_center = 0U;
 
@@ -109,6 +111,7 @@ int
 __wrap_rtl_stream_create(dsd_opts* opts, RtlSdrContext** out_ctx) {
     g_rtl_create_opts = opts;
     g_rtl_create_replay_center = opts->iq_replay_center_freq;
+    g_rtl_create_ppm_awaited = opts->soapy_ppm_awaited;
     g_rtl_create_calls++;
     *out_ctx = g_rtl_create_result == 0 ? (RtlSdrContext*)&g_fake_rtl_context : NULL;
     return g_rtl_create_result;
@@ -836,6 +839,38 @@ test_m17_stream_encoder_propagates_rtl_start_failures(void) {
     test_rc |=
         expect_true("M17 RTL start failure clears stream state", opts->rtl_started == 0 && state->rtl_ctx == NULL);
     free_test_runtime(opts, state);
+    return test_rc;
+}
+
+/* Issue #1174: the run notes the correction it opens a SoapySDR device with, before the open can answer it, for the
+ * command drain to tell a refusal. No other radio's is noted: each takes one or saves none. */
+static int
+test_rtl_run_notes_the_correction_a_soapy_device_answers(void) {
+    static const struct {
+        const char* dev;
+        int ppm;
+        int awaited;
+    } k_cases[] = {{"soapy:driver=fake", 5, 5}, {"soapy:driver=fake", 0, 0}, {"rtltcp:127.0.0.1:1234", 5, 0}};
+
+    int test_rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        dsd_opts* opts = NULL;
+        dsd_state* state = NULL;
+        if (init_test_runtime(&opts, &state) != 0) {
+            return 1;
+        }
+        opts->playfiles = 0;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", k_cases[i].dev);
+        opts->rtlsdr_ppm_error = k_cases[i].ppm;
+        opts->soapy_ppm_awaited = 9; /* an earlier run's */
+        reset_rtl_start_fakes(-1, 0);
+        g_rtl_create_ppm_awaited = -1;
+        (void)dsd_engine_run_with_lifecycle(opts, state, NULL);
+        test_rc |= expect_true("the run opened its stream", g_rtl_create_calls == 1);
+        test_rc |= expect_true("the correction awaited at the open", g_rtl_create_ppm_awaited == k_cases[i].awaited);
+        free_test_runtime(opts, state);
+    }
+    reset_rtl_start_fakes(0, 0);
     return test_rc;
 }
 
@@ -3307,6 +3342,7 @@ main(void) {
     rc |= test_m17_stream_encoder_rejects_unsupported_input();
 #if defined(USE_RADIO) && defined(DSD_NEO_TEST_RTL_START_WRAP)
     rc |= test_m17_stream_encoder_propagates_rtl_start_failures();
+    rc |= test_rtl_run_notes_the_correction_a_soapy_device_answers();
     rc |= test_rtl_run_clears_a_stale_replay_centre();
     rc |= test_rtl_run_waits_for_the_receiver_set_up();
     rc |= test_rtl_run_carries_the_start_timing_to_the_output_rate();

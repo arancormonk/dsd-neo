@@ -77,6 +77,7 @@ ui_handle_ppm_delta(dsd_opts* opts, dsd_state* state, const struct dsd_app_comma
         DSD_MEMCPY(&d, c->data, sizeof(int32_t));
     }
 #ifdef USE_RADIO
+    opts->soapy_ppm_awaited = 0; /* an edit by hand: a config's correction is no longer the one in force */
     rtl_stream_adjust_ppm(opts, d);
 #else
     /* Saturating: a delta can be any int32 (the control API sends what its client asked for). */

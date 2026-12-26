@@ -2063,6 +2063,137 @@ test_failed_config_says_its_own_reason(void) {
     return rc;
 }
 
+/* An Airspy takes no frequency correction: a config's is neither asked for nor saved, and a switch to one leaves the
+   previous receiver's behind. */
+static int
+test_airspy_takes_no_ppm(void) {
+    static const char* const k_devs[] = {k_airspy, k_rtl};
+    int rc = 0;
+    for (size_t d = 0; d < sizeof k_devs / sizeof k_devs[0]; d++) {
+        for (int named = 0; named <= 1; named++) {
+            DSD_SNPRINTF(g_label, sizeof g_label, "airspy config over %s, rtl_ppm %s", k_devs[d],
+                         named ? "named" : "not named");
+            session_on(k_devs[d]);
+            g_opts->rtlsdr_ppm_error = d == 1 ? 7 : 0;
+            g_state->config_autosave_enabled = 1;
+            config_own_source(k_airspy);
+            config_key("rtl_freq", "851012500");
+            if (named) {
+                config_key("rtl_ppm", "5");
+            }
+            rc |= apply();
+            rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
+            rc |= expect_int("asked for", rtl_stream_get_requested_ppm(g_opts), 0);
+            rc |= expect_int("autosave", g_state->config_autosave_enabled, 1);
+            static dsdneoUserConfig saved;
+            dsd_snapshot_opts_to_user_config(g_opts, g_state, &saved);
+            rc |= expect_int("a save's source", saved.input_source, DSDCFG_INPUT_AIRSPY);
+            rc |= expect_int("a save names none", saved.rtl_ppm_is_set, 0);
+        }
+    }
+
+    /* A failed switch goes back to the receiver's own. */
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a failed switch to an Airspy");
+    session_on(k_rtl);
+    g_opts->rtlsdr_ppm_error = 7;
+    config_own_source(k_airspy);
+    g_fail_starts = 1;
+    rc |= apply();
+    rc |= expect_int("failed", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_int("the correction that ran", rtl_stream_get_requested_ppm(g_opts), 7);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "the Airspy row");
+    session_on(k_rtl);
+    g_opts->rtlsdr_ppm_error = 7;
+    rc |= post_empty(DSD_APP_CMD_AIRSPY_ENABLE_INPUT);
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_int("asked for", rtl_stream_get_requested_ppm(g_opts), 0);
+    return rc;
+}
+
+/* The receiver answers the correction it was asked for: a SoapySDR device without one puts the options back to 0. */
+static int
+answer_ppm(int refused) {
+    if (refused) {
+        g_opts->rtlsdr_ppm_error = 0;
+    }
+    g_state->ui_msg[0] = '\0';
+    return expect_int("drained", dsd_app_drain_cmds(g_opts, g_state), 0);
+}
+
+static int
+expect_ppm_answer(int refused) {
+    int rc = expect_int("autosave", g_state->config_autosave_enabled, !refused);
+    if (refused) {
+        rc |= expect_str("the status line", g_state->ui_msg,
+                         "The SoapySDR device takes no frequency correction: rtl_ppm 5 not applied; autosave off for "
+                         "this session");
+        g_state->ui_msg[0] = '\0';
+        rc |= expect_int("drained again", dsd_app_drain_cmds(g_opts, g_state), 0);
+    }
+    rc |= expect_str("said once", g_state->ui_msg, "");
+    return rc;
+}
+
+/* The start's, a switch's and a config's on the running device: each is told once the device has answered. */
+static int
+test_soapy_ppm_answer(void) {
+    enum { AT_START, AT_SWITCH, ON_THE_SAME_DEVICE, WAYS };
+
+    static const char* const k_ways[] = {"the start's", "a switch's", "a config's"};
+    int rc = 0;
+    for (int way = 0; way < WAYS; way++) {
+        for (int refused = 0; refused <= 1; refused++) {
+            DSD_SNPRINTF(g_label, sizeof g_label, "%s rtl_ppm = 5 on a SoapySDR device that %s it", k_ways[way],
+                         refused ? "refuses" : "takes");
+            session_on(way == AT_SWITCH ? k_rtl : k_soapy);
+            g_opts->iq_capture_requested = 0;
+            if (way == AT_START) {
+                g_opts->rtlsdr_ppm_error = 5;
+                dsd_opts_note_soapy_ppm_asked(g_opts); /* the engine's, before it opens */
+            }
+            g_state->config_autosave_enabled = 1;
+            if (way != AT_START) {
+                config_own_source(k_soapy);
+                config_key("rtl_ppm", "5");
+                rc |= apply();
+                rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
+                rc |= expect_int("opens", g_creates, way == AT_SWITCH);
+            }
+            rc |= expect_int("asked for", rtl_stream_get_requested_ppm(g_opts), 5);
+            rc |= expect_int("autosave before the answer", g_state->config_autosave_enabled, 1);
+            rc |= answer_ppm(refused);
+            rc |= expect_ppm_answer(refused);
+        }
+    }
+
+    /* An explicit 0, and a correction changed by hand to 0, are no refusal. */
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "rtl_ppm = 0 on a SoapySDR device");
+    session_on(k_soapy);
+    g_state->config_autosave_enabled = 1;
+    config_own_source(k_soapy);
+    config_key("rtl_ppm", "0");
+    rc |= apply();
+    rc |= answer_ppm(0);
+    rc |= expect_ppm_answer(0);
+
+    static const int k_edits[] = {DSD_APP_CMD_RTL_SET_PPM, DSD_APP_CMD_PPM_DELTA};
+    for (size_t i = 0; i < sizeof k_edits / sizeof k_edits[0]; i++) {
+        DSD_SNPRINTF(g_label, sizeof g_label, "rtl_ppm = 5 taken, then edited to 0 by command %d", k_edits[i]);
+        session_on(k_soapy);
+        g_state->config_autosave_enabled = 1;
+        config_own_source(k_soapy);
+        config_key("rtl_ppm", "5");
+        rc |= apply();
+        rc |= answer_ppm(0);
+        rc |= post_i32(k_edits[i], i == 0 ? 0 : -5);
+        rc |= expect_int("edited", rtl_stream_get_requested_ppm(g_opts), 0);
+        rc |= answer_ppm(0);
+        rc |= expect_ppm_answer(0);
+    }
+    return rc;
+}
+
 /* A config that turns auto_ppm on and whose restart fails leaves it off for the input it puts back, before that input
    opens. */
 static int
@@ -2361,6 +2492,8 @@ main(void) {
         test_airspy_config_beside_rigctl,
         test_airspy_unconfirmed_controls_reopen,
         test_failed_config_says_its_own_reason,
+        test_airspy_takes_no_ppm,
+        test_soapy_ppm_answer,
         test_failed_restart_puts_the_input_back,
         test_tune_in_progress_refuses_the_restart,
         test_tune_in_progress_refuses_every_reopen,

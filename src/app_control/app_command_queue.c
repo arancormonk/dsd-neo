@@ -2286,6 +2286,7 @@ ui_radio_row_set_device(dsd_opts* opts, int cmd_id) {
         DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "airspy%s%s",
                      opts->airspy.serial[0] ? ":serial=" : "", opts->airspy.serial);
         opts->rtltcp_enabled = 0;
+        opts->rtlsdr_ppm_error = 0; /* an Airspy takes no correction: the previous receiver's stays with it */
         return;
     }
     char destination[sizeof opts->audio_in_dev];
@@ -3058,6 +3059,7 @@ ui_cmd_handle_rtl_set_ppm(dsd_opts* opts, dsd_state* state, const struct dsd_app
             ui_set_toast(state, 4, "Failed: %s", unavailable);
             return UI_CMD_APPLY_FAILED;
         }
+        opts->soapy_ppm_awaited = 0; /* an edit by hand: its answer is this command's */
         int rc = rtl_stream_request_ppm(opts, v);
         result = ui_cmd_apply_status_from_service_rc(rc);
         if (rc == 0) {
@@ -5053,6 +5055,7 @@ apply_cfg_live_rtl_ppm_request(dsd_opts* opts, const dsdneoUserConfig* cfg, int 
      * Omitted rtl_ppm must preserve the live correction instead of clearing it
      * back to the config struct's zero-initialized default. */
     (void)rtl_stream_request_ppm(opts, cfg->rtl_ppm);
+    dsd_opts_note_soapy_ppm_asked(opts);
 }
 
 /* The squelch a config staged, handed to a receiver that keeps running: what its channel runs, the analog default
@@ -12328,13 +12331,46 @@ cfg_judge_saved_composition(const dsd_opts* opts, dsd_state* state, int follows,
 
 static void ui_request_redraw_if_published(void);
 
-/* A notice given outside a command (the first drain's, a put-back's): no command's publication follows it, so the
-   frontends get it here, before a later message can replace it. */
+/* A notice given outside a command (the first drain's, a put-back's, a receiver's answer): no command's publication
+   follows it, so the frontends get it here, before a later message can replace it. */
 static void
-cfg_publish_composition_notice(const dsd_state* state) {
+cfg_publish_notice(const dsd_state* state) {
     dsd_telemetry_publish_snapshot(state);
     ui_request_redraw_if_published();
 }
+
+#ifdef USE_RADIO
+/*
+ * The answer to the correction the running SoapySDR device was asked for (dsd_opts::soapy_ppm_awaited, issue #1174): by
+ * its open, at the start or a switch, or by a config on the running device. A device without frequency correction
+ * refuses it, and the receiver puts the options back to 0, which an autosave would write over the file's rtl_ppm. So
+ * the status line says it and autosave goes off for the session. A correction edited by hand, or stepped by auto-PPM,
+ * which runs only where the device takes one, is no answer to look for any more.
+ */
+static void
+cfg_settle_soapy_ppm(dsd_opts* opts, dsd_state* state) {
+    if (!opts || !state || opts->soapy_ppm_awaited == 0) {
+        return;
+    }
+    const int asked = opts->soapy_ppm_awaited;
+    const int now = rtl_stream_get_requested_ppm(opts);
+    if (now == asked && state->rtl_ctx) {
+        return;
+    }
+    opts->soapy_ppm_awaited = 0;
+    int auto_ppm_runs = 0;
+    (void)rtl_stream_auto_ppm_get_status(&auto_ppm_runs, NULL, NULL, NULL, NULL, NULL, NULL);
+    if (now != 0 || !state->rtl_ctx || auto_ppm_runs || !dsd_opts_audio_in_dev_is_soapy_spec(opts->audio_in_dev)) {
+        return;
+    }
+    LOG_WARN("The SoapySDR device takes no frequency correction: rtl_ppm %d is not applied.\n", asked);
+    ui_set_toast(state, 5, "The SoapySDR device takes no frequency correction: rtl_ppm %d not applied", asked);
+    if (cfg_turn_autosave_off(state, "the SoapySDR device takes no rtl_ppm", 0)) {
+        cfg_toast_append_note(state, "; autosave off for this session");
+    }
+    cfg_publish_notice(state);
+}
+#endif
 
 /* The first drain of a session: a start the engine judged held, which no notice has said yet, gets the frontend's one
    notice (the log said it at the start); a session no start judged (an embedder's) is judged here, once. Either notice
@@ -12355,7 +12391,7 @@ cfg_judge_saved_composition_once(const dsd_opts* opts, dsd_state* state) {
         }
     }
     if (noted) {
-        cfg_publish_composition_notice(state);
+        cfg_publish_notice(state);
     }
 }
 
@@ -12371,7 +12407,7 @@ static void
 cfg_settle_put_backs(const dsd_opts* opts, dsd_state* state, unsigned int* seen, uint32_t msg_seq_before) {
     if (cfg_note_put_backs_since(state, seen) && cfg_judge_saved_composition(opts, state, 1, msg_seq_before)) {
         /* The receiver's refusal went out with the put-back; the note after it goes out now. */
-        cfg_publish_composition_notice(state);
+        cfg_publish_notice(state);
     }
 }
 
@@ -14482,6 +14518,9 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
     ui_show_stream_notice(opts, state);
     svc_scan_entry_settle(state); /* an entry's late failure, or the hold its landing set (issue #644) */
     cfg_judge_saved_composition_once(opts, state); /* a start that already holds it (issue #1027) */
+#ifdef USE_RADIO
+    cfg_settle_soapy_ppm(opts, state);
+#endif
     for (;;) {
         /* Before each command, not only once per drain: the demod thread can take or refuse a receive request between
            two commands, and a switch between analog kinds or onto the monitor keeps the baseline of one still armed

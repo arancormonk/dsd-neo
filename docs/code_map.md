@@ -9863,7 +9863,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   applied: <why>`, rather than leave the decoder on the row's monitor over a front end on the configured settings. The
   rest of the config (output, trunking, logging, alerts, recording and DSP, an imported group list) stays applied; the
   config's `auto_ppm` belongs to its `[input]` and goes back with it (issue #1072). The configured PPM never outlives a rollback: an RTL-SDR or rtl_tcp reopen
-  opens with the request made before it, which the rollback puts back with the input.
+  opens with the request made before it, which the rollback puts back with the input. An Airspy takes
+  none: its config's `rtl_ppm` is neither requested nor saved, and staging one or switching to it clears the correction.
+  A SoapySDR device may refuse it: the open and a config note what it was asked (`dsd_opts_note_soapy_ppm_asked()`), and
+  the drain that finds the options back at 0 says so and turns autosave off (`cfg_settle_soapy_ppm()`, issue #1174).
   With no stream running before the apply the config's input is still opened (the
   hot restart, or an Airspy source over a stopped Airspy through `svc_airspy_reopen_locked()` rather than
   `svc_airspy_apply()`, whose rollback would start the settings it replaced); a start that fails has nothing to put back, so the

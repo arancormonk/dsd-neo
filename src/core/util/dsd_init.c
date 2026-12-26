@@ -210,6 +210,7 @@ init_opts_radio_input_defaults(dsd_opts* opts) {
     opts->rtl_list = 0;
     opts->airspy_config_error = 0;
     opts->airspy_controls_unconfirmed = 0;
+    opts->soapy_ppm_awaited = 0;
     opts->soapy_bandwidth_hz = -1;
     opts->soapy_profile[0] = '\0';
     opts->soapy_stream_format[0] = '\0';
