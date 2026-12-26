@@ -21,16 +21,17 @@
 #include <dsd-neo/core/state_fwd.h>
 #include <stdint.h>
 
-/** The main display was drawn from this pair: the calls, the channel on air and the settings are what it shows. */
+/** The main display was drawn from this pair: the calls, the channel on air and the settings are what it shows. What the
+ * keys name follows at ui_shown_settle(). */
 void ui_shown_note_screen(const dsd_opts* opts, const dsd_state* state);
-
-/** Whether a draw replaces what the keys name: not while keys typed at the screen before it still wait to be read, which
- * keep naming that screen's until a draw finds none. */
-void ui_shown_note_screen_after_input(const dsd_opts* opts, const dsd_state* state, int input_waited);
 
 /** The menu alone was drawn from this pair, over a display drawn earlier: the settings its rows show (whether lockouts
  * are saved, the scan's hold) are this pair's, the calls and the channel stay the display's. */
 void ui_shown_note_menu(const dsd_opts* opts, const dsd_state* state);
+
+/** The end of a frame. From now on the keys name what was last drawn, unless a key was waiting to be read before this
+ * frame drew (@p input_waited): it was typed at the screen before, and keeps naming that one until the queue is empty. */
+void ui_shown_settle(int input_waited);
 
 /** Nothing is on the screen: until the next draw the keys name no call and no channel. */
 void ui_shown_forget(void);

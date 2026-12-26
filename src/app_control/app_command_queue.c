@@ -10145,21 +10145,6 @@ apply_cmd_scan_list_set(dsd_opts* opts, dsd_state* state, const struct dsd_app_c
                                                                                          : UI_CMD_APPLY_FAILED;
 }
 
-/* Whether @p live, the channel a hold would keep, is where the receiver is: no channel is until the scan's first landing,
-   nor a -Y row heard last once a manual tune moved the receiver while the scan was stopped, until the scan tunes one
-   again. A tune under way is judged by itself (channel_scan_hold_would_keep()). */
-static int
-scan_hold_channel_on_air(const dsd_opts* opts, const dsd_app_scan_avoid_remove_payload* live) {
-    if (live->kind != DSD_APP_SCAN_AVOID_KIND_LCN || svc_tune_in_progress()) {
-        return live->kind != DSD_APP_SCAN_AVOID_KIND_NONE;
-    }
-    uint32_t hz = opts->use_rigctl == 1 ? opts->rigctl_sent_freq_hz : 0U;
-    if (opts->audio_in_type == AUDIO_IN_RTL) {
-        hz = opts->rtlsdr_center_freq;
-    }
-    return hz == 0U || hz == live->frequency_hz;
-}
-
 /* Whether a frequency entry made after the screen @p shown still waits on its channel, to hold it: a hold press made
    before it neither takes that hold back nor sets one of its own. */
 static int
@@ -10169,12 +10154,25 @@ scan_entry_waits_since(const dsd_opts* opts, const dsd_state* state, const dsd_a
     return waits && shown->entry_seq != state->lcn_scan_entry_seq;
 }
 
+/* Whether a step or a tune moves the receiver now, one that landed but has not been settled yet included. */
+static int
+channel_scan_step_under_way(const dsd_state* state) {
+    return dsd_engine_channel_scan_waiting(state) || dsd_engine_manual_tune_awaited() || svc_tune_in_progress();
+}
+
+/* Why there is no channel on air to hold: the receiver is on its way to one, or on none. */
+static const char*
+scan_hold_no_channel_text(const dsd_opts* opts, const dsd_state* state) {
+    return opts->trunk_scan_enabled != 1 && channel_scan_step_under_way(state) ? k_scan_hold_leaving
+                                                                               : "No scan channel on air to hold";
+}
+
 /* Whether a hold taken now would keep the -Y row on air (issue #1086): not while the scan owes it a departure or a
    commit, or has a step to another row under way, one whose tune landed but whose row has not committed included, which
    would carry the hold to that row. The trunk scan answers for itself (DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE). */
 static int
 channel_scan_hold_would_keep(dsd_state* state) {
-    if (dsd_engine_channel_scan_waiting(state) || dsd_engine_manual_tune_awaited() || svc_tune_in_progress()) {
+    if (channel_scan_step_under_way(state)) {
         return 0;
     }
     /* The engine answers for a hold in force, so it is asked with this one set. */
@@ -10191,8 +10189,8 @@ channel_scan_hold_would_keep(dsd_state* state) {
 static int
 scan_hold_check_shown(const dsd_opts* opts, dsd_state* state, const dsd_app_scan_action_payload* shown,
                       const dsd_app_scan_avoid_remove_payload* live) {
-    if (shown->hold != 0U && !scan_hold_channel_on_air(opts, live)) {
-        ui_set_toast(state, 3, "No scan channel on air to hold");
+    if (shown->hold != 0U && live->kind == DSD_APP_SCAN_AVOID_KIND_NONE) {
+        ui_set_toast(state, 3, "%s", scan_hold_no_channel_text(opts, state));
         return UI_CMD_APPLY_FAILED;
     }
     const int on_air = dsd_app_shown_scan_same(&shown->on_air, live);

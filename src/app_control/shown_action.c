@@ -19,6 +19,16 @@
 #include <stdint.h>
 #include <string.h>
 
+/* Where the receiver is, as far as the options say: the rigctl peer's frequency where one tunes, the radio's centre, else
+   0, not known. */
+static uint32_t
+shown_receiver_hz(const dsd_opts* opts) {
+    if (opts->use_rigctl == 1) {
+        return opts->rigctl_sent_freq_hz;
+    }
+    return opts->audio_in_type == AUDIO_IN_RTL ? opts->rtlsdr_center_freq : 0U;
+}
+
 void
 dsd_app_shown_scan_on_air(const dsd_opts* opts, const dsd_state* state, dsd_app_scan_avoid_remove_payload* out) {
     DSD_MEMSET(out, 0, sizeof(*out));
@@ -35,7 +45,8 @@ dsd_app_shown_scan_on_air(const dsd_opts* opts, const dsd_state* state, dsd_app_
     }
     const int row = opts->scanner_mode == 1 ? dsd_state_lcn_heard_row(state) : -1;
     const long hz = row >= 0 ? *dsd_state_trunk_lcn_slot_const(state, row) : 0L;
-    if (hz <= 0) {
+    const uint32_t receiver_hz = shown_receiver_hz(opts);
+    if (hz <= 0 || (receiver_hz != 0U && (uint64_t)hz != receiver_hz)) {
         return;
     }
     out->kind = DSD_APP_SCAN_AVOID_KIND_LCN;

@@ -64,7 +64,6 @@ static int g_menu_tick_calls;
 static int g_commit_calls;
 static int g_getch_calls;
 static int g_getch_value = ERR;
-static int g_ungetch_calls;
 static int g_menu_close_in_tick;
 static int g_keypad_calls;
 static int g_timeout_calls;
@@ -596,13 +595,6 @@ timeout(int delay) {
     wtimeout(stdscr, delay);
 }
 #endif
-
-int
-ungetch(int ch) {
-    (void)ch;
-    g_ungetch_calls++;
-    return OK;
-}
 
 int
 wgetch(WINDOW* win) {
@@ -1250,14 +1242,23 @@ test_ui_actions_name_what_was_drawn(void) {
 
     /* A key typed at this screen, still waiting behind the one the frame read, is about the call this screen shows. */
     pub_state.tg_hold = 300U;
-    g_ungetch_calls = 0;
     g_getch_value = 'x';
     dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
     rc |= expect_lockout_names("a draw with a key waiting", 200, 1);
-    rc |= expect_int("the key goes back", g_ungetch_calls, 1);
+    /* The queue is empty: a key read from now on was typed at what that draw put up, drawn again or not. */
     g_getch_value = ERR;
-    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
-    rc |= expect_lockout_names("the next draw", 300, 0);
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_lockout_names("the queue read", 300, 0);
+
+    /* The same with the menu open, whose rows show the save setting: Enter waiting behind Down. */
+    g_menu_open = 1;
+    pub_opts.persist_tg_lockouts = 1U;
+    g_getch_value = KEY_DOWN;
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_lockout_names("the menu with a key waiting", 300, 0);
+    g_getch_value = ERR;
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_lockout_names("the menu's queue read", 300, 1);
     ui_shown_forget();
     return rc;
 }

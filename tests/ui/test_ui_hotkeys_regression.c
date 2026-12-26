@@ -482,6 +482,7 @@ main(void) {
     const int roll_before = state->lcn_freq_roll;
     state->lcn_freq_roll = 3;
     ui_shown_note_screen(opts, state);
+    ui_shown_settle(0);
     state->lcn_freq_roll = 4;
     cap_reset();
     assert(dsd_terminal_handle_input(opts, state, DSD_KEY_SCAN_HOLD) == 1);
@@ -629,6 +630,7 @@ main(void) {
     const uint32_t hold_before = state->tg_hold;
     state->tg_hold = 100U;
     ui_shown_note_screen(opts, state);
+    ui_shown_settle(0);
     state->tg_hold = 200U;
     cap_reset();
     assert(dsd_terminal_handle_input(opts, state, DSD_KEY_LOCKOUT_SLOT1) == 1);

@@ -281,9 +281,16 @@ dsd_engine_scan_entry_intent_put(dsd_state* state, const dsd_engine_scan_entry_i
     dsd_engine_scan_owner* owner = dsd_engine_scan_owner_ensure(state);
     if (owner) {
         owner->entry = *intent;
-        if (intent->active && ++state->lcn_scan_entry_seq == 0U) {
-            state->lcn_scan_entry_seq = 1U;
-        }
+    }
+}
+
+/** @p intent is a new entry's: counted (dsd_state::lcn_scan_entry_seq), where one put back, or bound to another tune of
+ * its own (dsd_engine_scan_entry_intent_bind(), _rebind()), is the entry it was. */
+static inline void
+dsd_engine_scan_entry_intent_begin(dsd_state* state, const dsd_engine_scan_entry_intent* intent) {
+    dsd_engine_scan_entry_intent_put(state, intent);
+    if (++state->lcn_scan_entry_seq == 0U) {
+        state->lcn_scan_entry_seq = 1U;
     }
 }
 
@@ -300,7 +307,7 @@ dsd_engine_scan_entry_intent_set(dsd_state* state, int row, uint64_t request) {
                                                  .session = state->lcn_scan_session,
                                                  .list_rev = state->lcn_list_rev,
                                                  .request = request};
-    dsd_engine_scan_entry_intent_put(state, &intent);
+    dsd_engine_scan_entry_intent_begin(state, &intent);
 }
 
 /** No entry waits on a landing any more. */
@@ -466,7 +473,7 @@ dsd_engine_scan_entry_intent_set_target(dsd_state* state, int index, uint32_t se
                                                  .row = index,
                                                  .session = session,
                                                  .request = request};
-    dsd_engine_scan_entry_intent_put(state, &intent);
+    dsd_engine_scan_entry_intent_begin(state, &intent);
 }
 
 /** Whether an entry waits on a park of trunk-scan target @p index in coordinator session @p session. */

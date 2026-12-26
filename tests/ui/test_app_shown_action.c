@@ -531,7 +531,30 @@ test_an_entry_under_way_and_a_receiver_elsewhere(void) {
     act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
     CHECK_MESSAGE(f.state, "No scan channel on air to hold");
     CHECK(f.state->lcn_scan_hold == 0U);
+    CHECK(shown.on_air.kind == DSD_APP_SCAN_AVOID_KIND_NONE);
+    act_scan(&f, DSD_APP_CMD_SCAN_AVOID, &after);
+    CHECK_MESSAGE(f.state, "No scan channel on air to avoid");
+    CHECK(f.state->lcn_avoid_count == 0U);
+    /* The same talkgroup heard there is not the call heard on the row. */
     f.opts->rigctl_sent_freq_hz = 851012500U;
+    hear(&f, group_call(100U));
+    const dsd_app_call_action_payload on_row = shown_call(&f, DSD_APP_CMD_LOCKOUT_SLOT);
+    f.opts->rigctl_sent_freq_hz = 460012500U;
+    hear(&f, group_call(100U));
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &on_row);
+    CHECK_MESSAGE(f.state, "The channel or talkgroup list changed: TG 100 not locked out");
+    CHECK(!blocked(&f, 100U));
+    /* A radio's centre says it as the peer's frequency does. */
+    f.opts->use_rigctl = 0;
+    f.opts->audio_in_type = AUDIO_IN_RTL;
+    f.opts->rtlsdr_center_freq = 460012500U;
+    CHECK(shown_scan(&f).on_air.kind == DSD_APP_SCAN_AVOID_KIND_NONE);
+    f.opts->rtlsdr_center_freq = 851012500U;
+    CHECK(shown_scan(&f).on_air.row == 0);
+    f.opts->audio_in_type = AUDIO_IN_PULSE;
+    f.opts->use_rigctl = 1;
+    f.opts->rigctl_sent_freq_hz = 851012500U;
+    shown = shown_scan(&f);
     act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
     CHECK(f.state->lcn_scan_hold == 1U);
     f.opts->use_rigctl = 0;
@@ -580,6 +603,9 @@ test_a_pending_resume(void) {
     dsd_engine_scan_entry_intent_set(f.state, 1, 0U);
     const dsd_app_scan_action_payload first = shown_scan(&f);
     CHECK(first.entry_seq != paused.entry_seq && paused.entry_seq == running.entry_seq);
+    /* Naming the entry's tune leaves it the entry it was. */
+    dsd_engine_scan_entry_intent_bind(f.state, 1, 5U);
+    CHECK(shown_scan(&f).entry_seq == first.entry_seq);
     dsd_engine_scan_entry_intent_set(f.state, 2, 0U);
     const dsd_app_scan_action_payload* const stale[] = {&running, &paused, &first};
     for (size_t i = 0U; i < sizeof stale / sizeof stale[0]; i++) {
