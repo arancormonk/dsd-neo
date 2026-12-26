@@ -738,7 +738,7 @@ test_refused_gain_restore_is_said(dsd_opts* o, dsd_state* s, const dsd_signal_se
                                  "before the search; set the gain "
                                  "again";
 
-    enum { TAKEN, REFUSED, REFUSED_AND_TUNE_FAILED, INPUT_GONE, CASES };
+    enum { TAKEN, REFUSED, REFUSED_AND_STOPPED_TWICE, REFUSED_AND_TUNE_FAILED, INPUT_GONE, CASES };
 
     char spec[sizeof o->audio_in_dev];
     DSD_SNPRINTF(spec, sizeof spec, "%s", o->audio_in_dev);
@@ -763,11 +763,15 @@ test_refused_gain_restore_is_said(dsd_opts* o, dsd_state* s, const dsd_signal_se
         airspy_refuses = i != TAKEN;
         live = i != INPUT_GONE;
         act(o, s, DSD_SEARCH_ACTION_STOP);
+        if (i == REFUSED_AND_STOPPED_TWICE) {
+            act(o, s, DSD_SEARCH_ACTION_STOP); /* before the restore tune lands */
+        }
         if (i != INPUT_GONE) {
             failed = i == REFUSED_AND_TUNE_FAILED;
             land(o, s);
         }
-        const char* want = i == REFUSED ? k_said : (i == REFUSED_AND_TUNE_FAILED ? k_both : "");
+        const char* want =
+            i == REFUSED || i == REFUSED_AND_STOPPED_TWICE ? k_said : (i == REFUSED_AND_TUNE_FAILED ? k_both : "");
         assert(strcmp(status.message, want) == 0);
         assert(status.phase == (i == REFUSED_AND_TUNE_FAILED ? DSD_SEARCH_ERROR : DSD_SEARCH_STOPPED));
         assert(o->airspy.sensitivity_gain == 10 && o->airspy_controls_unconfirmed == (i != TAKEN));

@@ -1930,6 +1930,9 @@ dsd_engine_signal_search_control(dsd_opts* opts, dsd_state* state, const dsd_sig
     /* An action that took effect replaces an earlier refusal; a search error stays until the session ends. */
     if (c->status.phase != DSD_SEARCH_ERROR) {
         c->status.message[0] = '\0';
+        if (c->gain_refused) {
+            search_say_gain_refused(c); /* no refusal of an action: the device still runs the range's gain */
+        }
     }
     search_publish(c, 0);
     return 0;
