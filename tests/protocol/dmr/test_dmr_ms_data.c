@@ -1099,7 +1099,8 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
         opts->floating_point = 1;
         opts->pulse_digi_out_channels = 1;
         open_voice_gate(state, 11U);
-        state->dmr_mono_rx_slot = DSD_DMR_MONO_RX_TS1; /* proven by the call */
+        state->dmr_mono_rx_slot = DSD_DMR_MONO_RX_TS1; /* proven by the call, and a TACT seen toward another proof */
+        state->dmr_mono_rx_candidate = DSD_DMR_MONO_RX_TS2;
         g_epoch_at = k_case[c].at;
 
         dmrMS(opts, state);
@@ -1113,7 +1114,7 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
         assert(state->dmr_color_code == 11); /* until the gate locks again */
         assert(g_reset_blocks_calls == broken);
         assert(state->dmr_mono_rx_slot == (broken ? DSD_DMR_MONO_RX_PENDING : DSD_DMR_MONO_RX_TS1));
-        assert(state->dmr_mono_rx_candidate == DSD_DMR_MONO_RX_NONE);
+        assert(state->dmr_mono_rx_candidate == (broken ? DSD_DMR_MONO_RX_NONE : DSD_DMR_MONO_RX_TS2));
         assert(state->dmrburstL == (broken ? 17U : 16U));
         assert(state->dmr_stereo == 0 && state->dmr_ms_mode == 0);
         free(state);

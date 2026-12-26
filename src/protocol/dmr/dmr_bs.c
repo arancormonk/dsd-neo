@@ -962,11 +962,25 @@ drop_dmr_bs_reception(dsd_opts* opts, dsd_state* state, uint32_t carrier_seq) {
     }
 }
 
+/* Whether the colour-code lock stands over the loop's end: only where the slot order was lost with no break, and no burst named
+   another code since the last that matched (dmr_confidence_observe_cc()). The next burst may be the new call's only header,
+   which a gate with no lock drops, and its audio would go on under the last call's identity until its embedded LC. Voice
+   qualifies again either way. */
+static int
+dmr_bs_lock_stands(const dsd_state* state, const dmr_bs_ctx* ctx) {
+    return ctx->order_lost != 0U && state->dmr_confidence_locked != 0U && state->dmr_confidence_candidate_count == 0U;
+}
+
 static void DSD_ATTR_USED
 finalize_dmr_bs(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     /* Whatever ended the loop: a burst's dispatch may have broken the timeline on the burst that also filled a count. */
+    const int lock_stands = dmr_bs_lock_stands(state, ctx);
     if (ctx->order_lost != 0U || dmr_bs_timeline_broke(state, ctx)) {
-        drop_dmr_bs_reception(opts, state, ctx->carrier_seq);
+        if (lock_stands) {
+            dmr_reset_blocks(opts, state); /* the colour code and its RAS evidence stay with the lock */
+        } else {
+            drop_dmr_bs_reception(opts, state, ctx->carrier_seq);
+        }
         /* No CACH/EMB decode failure. */
         ctx->tact_okay = 1;
         ctx->emb_ok = 1;
@@ -1007,7 +1021,12 @@ finalize_dmr_bs(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     state->vertex_ks_warned[1] = 0;
     state->dmr_emb_err[0] = 0;
     state->dmr_emb_err[1] = 0;
-    dmr_confidence_reset(state);
+    if (lock_stands) {
+        dmr_confidence_reset_slot(state, 0U);
+        dmr_confidence_reset_slot(state, 1U);
+    } else {
+        dmr_confidence_reset(state);
+    }
 }
 
 static void

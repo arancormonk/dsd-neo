@@ -18202,10 +18202,12 @@ Private per-protocol modules worth knowing about:
   fragments, published colour code or RAS evidence (`drop_dmr_bs_reception()`); every exit clears a burst hint left at
   voice, since it drops the slot's staged audio and the mixer's slot preference reads the hint. The gate's lock goes
   at every exit, so until the next reception proves a colour code its data bursts, idles aside, are dropped while they
-  are pending. A carrier boundary and a gap in the radio stream are the engine's to settle: over a gap the colour code
-  and RAS evidence stay (`dmr_reception_is_the_engines()`, `dmr_reception.h`). Limits: the first burst after such a
-  takeover still goes to the old slot, a lone header right after it can be missed, and a takeover whose TACTs all need
-  a correction is not seen.
+  are pending; but a lock no burst disputed since the last that matched stands over a lost slot order, with the
+  published code and RAS evidence, so a call that takes over under the same code has its header read
+  (`dmr_bs_lock_stands()`). A carrier boundary and a gap in the radio stream are the engine's to settle: over a gap
+  the colour code and RAS evidence stay (`dmr_reception_is_the_engines()`, `dmr_reception.h`). Limits: the first burst
+  after such a takeover still goes to the old slot, a lone header right after it can be missed when the colour code
+  changes too, and a takeover whose TACTs all need a correction is not seen.
   `dmrMS()` ends its superframe at a break in the timeline too, and clears the data blocks, the gate, the slot
   proven and its voice hint (`dmr_ms_leave_broken_timeline()`). A lock lost there, or with the BS loop, leaves the last system's site and
   address layout in the received identity until the next one, and an MS data burst is dispatched before a lock: one

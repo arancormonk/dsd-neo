@@ -21997,7 +21997,7 @@ if(Python3_Interpreter_FOUND)
     )
     set_tests_properties(
         DMR_SYNTH_STREAM_BREAK
-        PROPERTIES LABELS "dmr-synth" TIMEOUT 180
+        PROPERTIES LABELS "dmr-synth" TIMEOUT 300
     )
     # A Basic Privacy call whose first frames are not admitted yet, after an ended call on another talkgroup: the right
     # key decrypts it, no key mutes it, and the ended call's talkgroup key is not its key

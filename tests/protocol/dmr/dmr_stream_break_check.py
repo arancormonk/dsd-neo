@@ -187,7 +187,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="dsd-dmr-stream-break-") as temporary:
         root = Path(temporary)
         both = ("--s1", "voice", "--s2", "voice", "--s2-delay")
-        with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+        with ThreadPoolExecutor(max_workers=min(4, max(2, os.cpu_count() or 1))) as pool:
             signals = {name: pool.submit(generate, generator, root, name, kind, options) for name, kind, options in (
                 ("x", "bs", (*both, "3", *X_CALLS)), ("y1", "bs", (*both, "7", "--cc", "1", *Y_CALLS)),
                 ("y2", "bs", (*both, "7", "--cc", "2", *Y_CALLS)), ("mx", "ms", ("--ms", *X_CALLS)),

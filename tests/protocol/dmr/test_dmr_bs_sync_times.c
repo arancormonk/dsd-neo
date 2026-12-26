@@ -2627,6 +2627,39 @@ test_bs_bootstrap_frames_carry_each_bits_confidence(void) {
     free_fixture(opts, state);
 }
 
+/* The colour-code lock stands over a lost slot order while no burst named another code since the last that matched, so the next
+   burst, the new call's header, is dispatched; the voice slots qualify again. With such a burst, or a break in the timeline, or no
+   lock, the whole gate starts over. */
+static void
+test_bs_lost_order_keeps_an_undisputed_lock(void) {
+    static const uint8_t slots[6] = {1U, 0U, 1U, 1U, 0U, 1U};
+    static const uint8_t burst_a[6] = {1U, 1U, 0U, 0U, 0U, 0U};
+
+    enum { UNDISPUTED = 0, DISPUTED, NO_LOCK, BROKEN, CASES };
+
+    for (int which = UNDISPUTED; which < CASES; which++) {
+        dsd_opts* opts;
+        dsd_state* state;
+        new_fixture(&opts, &state);
+        state->currentslot = 0;
+        state->dmr_color_code = 5;
+        load_burst_run(slots, burst_a, 6U);
+        g_any_voice_open = 1;
+        state->dmr_confidence_locked = which == NO_LOCK ? 0U : 1U;
+        state->dmr_confidence_candidate_count = which == DISPUTED ? 1U : 0U;
+        g_epoch_at = which == BROKEN ? (size_t)144U * 4U : SIZE_MAX;
+
+        dmrBS(opts, state);
+
+        const int stands = which == UNDISPUTED;
+        assert(g_process_mbe_calls == 12U && g_reset_blocks_calls == 1U);
+        assert(g_confidence_reset_calls == (stands ? 0U : 1U));
+        assert(g_confidence_reset_slot_calls == (stands ? 2U : 0U));
+        assert(state->dmr_color_code == (stands ? 5 : 16) && g_ras_reset_calls == (stands ? 0U : 1U));
+        free_fixture(opts, state);
+    }
+}
+
 /* An input interruption inside a CACH leaves erasures, whose constant dibits can read as a TACT received whole: after one real
    TACT against the order it is no second one, and the reception goes on being the carrier's. */
 static void
@@ -2745,6 +2778,7 @@ main(void) {
     test_bs_bootstrap_ends_where_the_timeline_breaks();
     test_bs_break_with_an_interruption_is_settled_once();
     test_bs_two_whole_contrary_tacts_end_the_loop();
+    test_bs_lost_order_keeps_an_undisputed_lock();
     test_bs_cut_cach_is_no_contrary_tact();
     test_bs_cut_cach_names_no_slot();
     test_bs_loop_end_leaves_no_voice_hint();
