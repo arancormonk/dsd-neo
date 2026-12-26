@@ -22,7 +22,23 @@ extern "C" {
  */
 #define DSD_FRAME_SYNC_NO_SYNC_PASS_SYMBOLS 1800
 
-/** Unlocked RTL trunk-scan P25 acquisition needs both demodulators within one visit. */
+/**
+ * @brief The chain DSD_NEO_CQPSK holds the decoder to on hunt profile @p profile_index: 0 for the FSK discriminator, 1 for
+ * CQPSK, -1 for no hold (issue #967).
+ *
+ * Only on a radio, on the two profiles P25 reads, and where no scan row or target chose its chain. With `=0` a stream
+ * that runs the discriminator cannot feed the CQPSK modulation, so the decoder never takes it. With `=1` only a -m lock
+ * is held, to a running CQPSK stream; the unlocked decoder finds it by itself. Only while the running chain is the one
+ * the variable names: a menu toggle, Signal search and a typed -Y row put the stream on a chain of their own.
+ */
+int frame_sync_held_chain(const dsd_opts* opts, const dsd_state* state, int profile_index);
+
+/** Whether frame_sync_held_chain() can answer a chain on hunt profile @p profile_index: all it asks but which chain runs,
+ *  which a tune or a live request still in flight may be about to change. */
+int frame_sync_hold_applies(const dsd_opts* opts, const dsd_state* state, int profile_index);
+
+/** Unlocked RTL trunk-scan P25 acquisition needs both demodulators within one visit. No trial where the stream cannot
+ *  run the other one (frame_sync_held_chain()): the visit goes to the P25 profiles instead. */
 int frame_sync_trunk_scan_p25p1_trial(const dsd_opts* opts, const dsd_state* state);
 
 /** The unlocked SPS hunt's next profile from @p current while a P25-driven control-channel probe is in flight

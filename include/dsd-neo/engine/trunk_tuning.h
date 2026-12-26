@@ -221,12 +221,32 @@ uint32_t dsd_engine_receiver_frequency(const dsd_opts* opts, const dsd_state* st
 /**
  * @brief Whether the P25 control-channel tune being made is for the TDMA rate: the rate the P25 state machine picked
  * for its destination (dsd_trunk_tuning_p25_cc_phase(): its release return, hunt probes and startup probe), else, with
- * none picked, the stored control-channel type (dsd_state::p25_cc_is_tdma == 1). Every engine reader of the control
- * channel's rate asks this. The tunes that pick nothing (a trunk-scan park, the no-carrier return and its direct
- * fallback, the manual control-channel commands) tune the stored type: if it is wrong there, the state machine's next
- * acquisition timeout and hunt recover through the rate pick.
+ * none picked, the stored control-channel type (dsd_state::p25_cc_is_tdma == 1). The trunk-scan coordinator asks this;
+ * the tuning layer asks dsd_trunk_tuning_p25_cc_lands_tdma(), which also settles a type not learned yet. The tunes that
+ * pick nothing (a trunk-scan park, the no-carrier return and its direct fallback, the manual control-channel commands)
+ * land by it: where it is wrong, the state machine's next acquisition timeout and hunt recover through the rate pick,
+ * unless -m2, -m3 or DSD_NEO_CQPSK stops that (p25_cc_rate_pick()).
  */
 int dsd_engine_cc_tune_is_tdma(const dsd_state* state);
+
+/**
+ * @brief The decoder's modulation (dsd_state::rf_mod) for a P25 landing under DSD_NEO_CQPSK, or -1 when it decides
+ * nothing: it is unset, or the input is audio (issue #967).
+ *
+ * It stands over a -m lock and the learned modulation, not over a scan target's own; -mg keeps the GFSK slicer (2).
+ * @p out_cqpsk (optional) receives the chain the stream is asked for: 1 for CQPSK, 0 for the discriminator, -1 with -1.
+ */
+int dsd_engine_p25_override_rf_mod(const dsd_opts* opts, int* out_cqpsk);
+
+/**
+ * @brief Put the decoder, and on a radio the front end, on the demodulator a P25 control channel lands (issue #967).
+ *
+ * For the no-carrier pass's direct rigctl return, which moves the peer without a trunk tune, once the peer took it. The
+ * choice is the one every control-channel tune makes. The front end is asked through the live request queue, so the
+ * request replaces the voice channel's profile the refused trunk tune before it put back there. The caller times the
+ * decoder.
+ */
+void dsd_engine_land_direct_p25_cc(const dsd_opts* opts, dsd_state* state);
 
 /**
  * Retire failed tune requests once no tune owner is active (trunking, trunk scan, signal search, a typed -Y list), so

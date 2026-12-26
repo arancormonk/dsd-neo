@@ -25,6 +25,7 @@
 #include <dsd-neo/runtime/decode_mode.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
 #include <dsd-neo/runtime/scan_mode.h>
+#include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <stdlib.h>
 #ifdef USE_RADIO
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
@@ -3845,6 +3846,358 @@ test_trunk_scan_p25_probe_fits_visit(void) {
     free(opts);
 }
 
+/* DSD_NEO_CQPSK for the rest of a test, NULL to unset it. */
+static void
+set_cqpsk_override(const char* value) {
+    if (value) {
+        (void)dsd_test_setenv("DSD_NEO_CQPSK", value, 1);
+    } else {
+        (void)dsd_test_unsetenv("DSD_NEO_CQPSK");
+    }
+    dsd_neo_config_init();
+}
+
+static int g_running_cqpsk = 0;
+/* 1 while the demodulator has not taken a live request yet (rtl_stream_receive_request_outcome()). */
+static int g_live_request_pending = 0;
+/* 1: the demodulator takes the queued CQPSK request right after the decoder read the chain that runs. */
+static int g_request_lands_after_status = 0;
+
+static int
+fake_live_request_pending(void) {
+    return g_live_request_pending;
+}
+
+static int
+fake_running_cqpsk_status(int* cqpsk_enable, int* cqpsk_timing_active) {
+    if (cqpsk_enable) {
+        *cqpsk_enable = g_running_cqpsk;
+    }
+    if (cqpsk_timing_active) {
+        *cqpsk_timing_active = g_running_cqpsk;
+    }
+    if (g_request_lands_after_status) {
+        g_request_lands_after_status = 0;
+        g_running_cqpsk = 1;
+        g_live_request_pending = 0;
+    }
+    return 0;
+}
+
+/* A radio session with both P25 phases on @p profile, whose stream runs CQPSK or not (@p running). */
+static void
+override_session(dsd_opts* opts, dsd_state* state, int profile, int running) {
+    static int fake_rtl_context;
+    static const dsd_rtl_stream_metrics_hooks hooks = {.output_rate_hz = fake_output_rate_hz,
+                                                       .apply_demod_profile = fake_apply_demod_profile,
+                                                       .cqpsk_status = fake_running_cqpsk_status,
+                                                       .receive_requests_pending = fake_live_request_pending};
+    reset(opts, state);
+    dsd_rtl_stream_metrics_hooks_set(&hooks);
+    reset_fake_profile_capture();
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->frame_p25p1 = opts->frame_p25p2 = 1;
+    state->rtl_ctx = (struct RtlSdrContext*)&fake_rtl_context;
+    state->sps_hunt_idx = profile;
+    const int symbol_rate_hz = dsd_frame_sync_test_sps_hunt_profile_rate(profile);
+    const int sps = dsd_opts_compute_sps_rate(opts, symbol_rate_hz, 48000);
+    dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), symbol_rate_hz);
+    state->p25_p1_validated_rf_mod = -1;
+    state->min = -3.0f;
+    state->max = 3.0f;
+    g_running_cqpsk = running;
+    g_live_request_pending = 0;
+}
+
+static void
+override_session_end(void) {
+    dsd_rtl_stream_metrics_hooks_set(NULL);
+    set_cqpsk_override(NULL);
+}
+
+/*
+ * Issue #967: DSD_NEO_CQPSK=0 keeps the stream on the FSK discriminator, so on a P25 profile the decoder does not take
+ * the CQPSK modulation there: not at entry, at a Phase 2 sync, by a vote, by the Phase 1 trial or from a learned
+ * modulation. It follows the chain that runs: a stream still on CQPSK, or a profile no P25 decoder reads, is left alone.
+ */
+static void
+test_override_off_keeps_the_decoder_off_cqpsk(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts && state);
+    static const int profiles[] = {DSD_FRAME_SYNC_SPS_PROFILE_4800_4, DSD_FRAME_SYNC_SPS_PROFILE_6000_4};
+
+    set_cqpsk_override("0");
+    for (size_t i = 0; i < sizeof profiles / sizeof profiles[0]; i++) {
+        /* A grant the state machine made on the same carrier left CQPSK. */
+        override_session(opts, state, profiles[i], 0);
+        state->rf_mod = 1;
+        dsd_frame_sync_test_apply_cli_mod_lock(opts, state);
+        assert(state->rf_mod == 0);
+        override_session(opts, state, profiles[i], 1);
+        state->rf_mod = 1;
+        dsd_frame_sync_test_apply_cli_mod_lock(opts, state);
+        assert(state->rf_mod == 1);
+        /* GFSK reads the same discriminator. */
+        override_session(opts, state, profiles[i], 0);
+        state->rf_mod = 2;
+        dsd_frame_sync_test_apply_cli_mod_lock(opts, state);
+        assert(state->rf_mod == 2);
+
+        /* The votes: a CQPSK reading counts for the chain that runs. */
+        override_session(opts, state, profiles[i], 0);
+        dsd_frame_sync_reset_mod_state();
+        for (int n = 0; n < 6; n++) {
+            int lastt = 24;
+            dsd_frame_sync_test_set_recent_hamming(24, 0, 24);
+            frame_sync_maybe_auto_switch_modulation(opts, state, 24, &lastt);
+        }
+        assert(state->rf_mod == 0);
+    }
+
+    override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 0);
+    assert(dsd_frame_sync_test_try_protocol_matches(opts, state, P25P2_SYNC, 20) == DSD_SYNC_P25P2_POS);
+    assert(state->rf_mod == 0);
+    assert(g_profile_set_calls == 0); /* the filter the landing chose stands */
+
+    /* The Phase 1 trial needs the chain the stream cannot run. */
+    override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 0);
+    opts->frame_p25p2 = 0;
+    for (int n = 0; n < 4; n++) {
+        state->sps_hunt_counter = 1000000;
+        (void)frame_sync_no_sync_sps_hunt(opts, state);
+        assert(state->rf_mod == 0 && !state->p25_p1_mod_probe_active);
+    }
+
+    /* Nor is there a chain to compare the one that decodes with; unset, the first decoded frame opens a comparison. */
+    for (int unset = 0; unset <= 1; unset++) {
+        set_cqpsk_override(unset ? NULL : "0");
+        override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 0);
+        state->symbolcnt = 134U;
+        state->sps_hunt_symbolcnt_mark = 0U;
+        state->p25_p1_validated_rf_mod = 0;
+        state->p25_p1_validated_symbolcnt = state->symbolcnt;
+        frame_sync_p25p1_mod_compare_note(opts, state);
+        assert((state->p25_p1_mod_compare.phase != 0) == unset);
+        assert(state->rf_mod == 0);
+    }
+    set_cqpsk_override("0");
+
+    /* CQPSK learned while a toggle had the stream there is not restored, nor its filter published. */
+    override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_2, 0);
+    opts->frame_dstar = 1;
+    state->rf_mod = 2;
+    state->p25_p1_validated_rf_mod = 1;
+    frame_sync_apply_sps_hunt_profile(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 0);
+    assert(state->rf_mod == 0);
+    assert(g_profile_channel == DSD_RTL_STREAM_CHANNEL_PROFILE_P25_C4FM);
+
+    /* A request in the queue, the hunt's own included, keeps no vote from any other modulation. */
+    override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_2400_4, 0);
+    opts->frame_nxdn48 = 1;
+    g_live_request_pending = 1;
+    dsd_frame_sync_reset_mod_state();
+    for (int n = 0; n < 6; n++) {
+        int lastt = 24;
+        dsd_frame_sync_test_set_recent_hamming(24, 24, 0);
+        frame_sync_maybe_auto_switch_modulation(opts, state, 24, &lastt);
+    }
+    assert(state->rf_mod == 2);
+
+    /* A profile P25 does not read, a session with no P25 decoder, and audio input are not held. */
+    static const int other_profiles[] = {DSD_FRAME_SYNC_SPS_PROFILE_2400_4, DSD_FRAME_SYNC_SPS_PROFILE_9600_2,
+                                         DSD_FRAME_SYNC_SPS_PROFILE_4800_2, DSD_FRAME_SYNC_SPS_PROFILE_18000_4};
+    for (size_t i = 0; i < sizeof other_profiles / sizeof other_profiles[0]; i++) {
+        override_session(opts, state, other_profiles[i], 0);
+        state->rf_mod = 1;
+        dsd_frame_sync_test_apply_cli_mod_lock(opts, state);
+        assert(state->rf_mod == 1);
+    }
+    override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 0);
+    opts->frame_p25p1 = 0;
+    opts->frame_ysf = 1;
+    state->rf_mod = 1;
+    dsd_frame_sync_test_apply_cli_mod_lock(opts, state);
+    assert(state->rf_mod == 1);
+    override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 0);
+    opts->audio_in_type = AUDIO_IN_WAV;
+    state->rf_mod = 1;
+    dsd_frame_sync_test_apply_cli_mod_lock(opts, state);
+    assert(state->rf_mod == 1);
+
+    /* Unset, everything is as it was: a Phase 2 sync takes CQPSK. */
+    set_cqpsk_override(NULL);
+    override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 0);
+    assert(dsd_frame_sync_test_try_protocol_matches(opts, state, P25P2_SYNC, 20) == DSD_SYNC_P25P2_POS);
+    assert(state->rf_mod == 1);
+    override_session_end();
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+}
+
+/*
+ * Issue #967: a -m lock against DSD_NEO_CQPSK on a radio. The stream obeys the variable, so on a P25 profile the lock
+ * slices for the chain that runs. While a tune is in flight that chain may be the one left, and the landing's stands.
+ */
+static void
+test_locked_decoder_follows_the_overridden_stream(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts && state);
+
+    static const struct {
+        const char* override;
+        int lock; /* rf_mod the lock names */
+        int running;
+        int want;
+    } cases[] = {
+        {"0", 1, 0, 0}, {"0", 0, 0, 0}, {"0", 2, 0, 2}, {"0", 1, 1, 1},  {"1", 0, 1, 1},
+        {"1", 2, 1, 2}, {"1", 1, 1, 1}, {"1", 0, 0, 0}, {NULL, 1, 0, 1}, {NULL, 0, 1, 0},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        set_cqpsk_override(cases[i].override);
+        override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, cases[i].running);
+        opts->mod_cli_lock = 1;
+        opts->mod_c4fm = cases[i].lock == 0;
+        opts->mod_qpsk = cases[i].lock == 1;
+        opts->mod_gfsk = cases[i].lock == 2;
+        state->rf_mod = cases[i].lock;
+        dsd_frame_sync_test_apply_cli_mod_lock(opts, state);
+        assert(state->rf_mod == cases[i].want);
+    }
+
+    /* A start under -f2 stands on 4800/4, which no enabled decoder reads, and adopts 6000/4 after the lock was applied:
+       the hold is decided there, with the filter it publishes. */
+    set_cqpsk_override("1");
+    override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 1);
+    opts->frame_p25p1 = 0;
+    opts->mod_cli_lock = opts->mod_c4fm = 1;
+    dsd_frame_sync_test_apply_cli_mod_lock(opts, state);
+    assert(state->rf_mod == 0);
+    frame_sync_ensure_enabled_sps_profile(opts, state);
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_6000_4 && state->rf_mod == 1);
+    assert(g_profile_channel == DSD_RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK);
+
+    /* A live change the demodulator has not taken: it is neither undone nor replaced in the queue, with a lock or
+       without one. Taken, it is what runs. */
+    set_cqpsk_override("0");
+    for (int lock = 0; lock <= 1; lock++) {
+        override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 0);
+        opts->mod_cli_lock = lock;
+        opts->mod_qpsk = 1;
+        state->rf_mod = 1;
+        g_live_request_pending = 1;
+        dsd_frame_sync_test_apply_cli_mod_lock(opts, state);
+        for (int n = 0; n < 6; n++) { /* nor do the votes undo it */
+            int lastt = 24;
+            dsd_frame_sync_test_set_recent_hamming(0, 24, 24);
+            frame_sync_maybe_auto_switch_modulation(opts, state, 24, &lastt);
+        }
+        assert(state->rf_mod == 1 && g_profile_set_calls == 0);
+        if (!lock) { /* nor a Phase 2 sync */
+            state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_6000_4;
+            assert(dsd_frame_sync_test_try_protocol_matches(opts, state, P25P2_SYNC, 20) == DSD_SYNC_P25P2_POS);
+            assert(state->rf_mod == 1 && g_profile_set_calls == 0);
+        }
+        g_live_request_pending = 0;
+        g_running_cqpsk = 1;
+        dsd_frame_sync_test_apply_cli_mod_lock(opts, state);
+        assert(state->rf_mod == 1 && g_profile_set_calls == 0);
+    }
+
+    /* It lands while a Phase 2 sync or the votes look: the chain read before it is not taken for the settled one's. */
+    for (int votes = 0; votes <= 1; votes++) {
+        override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 0);
+        state->rf_mod = 1;
+        g_live_request_pending = 1;
+        g_request_lands_after_status = 1;
+        if (votes) {
+            int lastt = 24;
+            dsd_frame_sync_reset_mod_state();
+            frame_sync_maybe_auto_switch_modulation(opts, state, 24, &lastt);
+            int c4fm_votes = -1;
+            dsd_frame_sync_test_get_mod_votes(&c4fm_votes, NULL, NULL);
+            assert(c4fm_votes == 0);
+        } else {
+            assert(dsd_frame_sync_test_try_protocol_matches(opts, state, P25P2_SYNC, 20) == DSD_SYNC_P25P2_POS);
+        }
+        assert(state->rf_mod == 1 && !g_live_request_pending);
+    }
+
+    /* A step off the P25 profiles gives the lock its own modulation back, a request in the queue or not. */
+    for (int pending = 0; pending <= 1; pending++) {
+        override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 0);
+        opts->frame_dstar = 1;
+        opts->mod_cli_lock = opts->mod_qpsk = 1;
+        state->rf_mod = 0;
+        g_live_request_pending = pending;
+        frame_sync_apply_sps_hunt_profile(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_2, 1);
+        assert(state->rf_mod == 1);
+        state->rf_mod = 0;
+        dsd_frame_sync_test_apply_cli_mod_lock(opts, state);
+        assert(state->rf_mod == 1);
+    }
+
+    override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 1);
+    opts->mod_cli_lock = opts->mod_qpsk = 1;
+    state->rf_mod = 0; /* the landing's */
+    const uint64_t request = dsd_trunk_tuning_request_begin();
+    dsd_frame_sync_test_apply_cli_mod_lock(opts, state);
+    assert(state->rf_mod == 0 && g_profile_set_calls == 0);
+    g_running_cqpsk = 0;
+    dsd_trunk_tuning_request_complete(request, DSD_TRUNK_TUNE_RESULT_OK);
+    dsd_frame_sync_test_apply_cli_mod_lock(opts, state);
+    assert(state->rf_mod == 0);
+    override_session_end();
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+}
+
+/* Issue #967: a scan target with no CQPSK chain to try spends its visit on the P25 profiles, Phase 2 included. */
+static void
+test_trunk_scan_under_the_override_reaches_phase_2(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts && state);
+    set_cqpsk_override("0");
+    override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 0);
+    opts->trunk_scan_enabled = 1;
+    opts->trunk_enable = 1;
+    assert(dsd_scan_mode_enter(opts, state, DSD_SCAN_MODE_P25) == 0);
+    const int dwell = dsd_frame_sync_sps_hunt_dwell_passes(opts, state) * DSD_FRAME_SYNC_NO_SYNC_PASS_SYMBOLS;
+    assert(1000.0 * dwell / 4800 < DSD_TRUNK_SCAN_IDLE_DWELL_DEFAULT_MS);
+    state->sps_hunt_counter = dwell;
+    assert(frame_sync_no_sync_sps_hunt(opts, state));
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_6000_4);
+    assert(state->rf_mod == 0 && !state->p25_p1_mod_probe_active);
+    dsd_scan_mode_leave(opts, state);
+
+    /* A target that asks for auto chose for itself, over the variable: CQPSK gets its dwell, then Phase 2. */
+    dsd_state_ext_free_all(state);
+    override_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 0);
+    opts->trunk_scan_enabled = 1;
+    opts->trunk_enable = 1;
+    assert(dsd_scan_mode_enter(opts, state, DSD_SCAN_MODE_P25) == 0);
+    dsd_scan_mode_target_modulation(state, DSD_SCAN_MODULATION_AUTO);
+    const int trial_dwell = dsd_frame_sync_sps_hunt_dwell_passes(opts, state) * DSD_FRAME_SYNC_NO_SYNC_PASS_SYMBOLS;
+    state->sps_hunt_counter = trial_dwell;
+    assert(frame_sync_no_sync_sps_hunt(opts, state));
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4);
+    assert(state->rf_mod == 1 && state->p25_p1_mod_probe_active);
+    assert(g_profile_cqpsk == 1 && g_profile_explicit == 1); /* asked over the variable */
+    state->sps_hunt_counter = trial_dwell;
+    assert(frame_sync_no_sync_sps_hunt(opts, state));
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_6000_4);
+    dsd_scan_mode_leave(opts, state);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    override_session_end();
+}
+
 static void
 test_p25p1_auto_hunt_alternates_cqpsk_probe(void) {
     static dsd_opts opts;
@@ -5871,6 +6224,9 @@ test_scan_class_matchers_and_no_sync(void) {
 
 int
 main(void) {
+    /* The caller's DSD_NEO_CQPSK is not the tests': the cases that need one set it. */
+    (void)dsd_test_unsetenv("DSD_NEO_CQPSK");
+    dsd_neo_config_init();
     test_tetra_soft_history_capture();
     test_tetra_inverted_sync_patterns_flip_only_dibit_msb();
     test_tetra_hunt_slices_at_the_quadrant_edges();
@@ -5939,6 +6295,9 @@ main(void) {
 #ifdef USE_RADIO
     test_sps_hunt_restores_learned_p25p1_cqpsk();
     test_trunk_scan_p25_probe_fits_visit();
+    test_override_off_keeps_the_decoder_off_cqpsk();
+    test_locked_decoder_follows_the_overridden_stream();
+    test_trunk_scan_under_the_override_reaches_phase_2();
     test_p25p1_auto_hunt_alternates_cqpsk_probe();
     test_p25p1_probe_survives_its_dwell();
     test_p25p1_cqpsk_trial_leaves_half_the_dwell_to_fsk_modes();

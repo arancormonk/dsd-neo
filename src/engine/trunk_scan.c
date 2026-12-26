@@ -3170,7 +3170,7 @@ trunk_scan_has_tuning_backend(const dsd_opts* opts, const dsd_state* state) {
 }
 
 /* The P25 class runs the CQPSK symbol output when the target's decoder does (state->rf_mod, decided before this is
- * asked); the rate is the one the target's tune lands on, which differs from the live rate while the front end still
+ * asked; the stream's own rule, which reads DSD_NEO_CQPSK, decides where the tune switches family); the rate is the one the target's tune lands on, which differs from the live rate while the front end still
  * runs the analog family after an analog (nfm- or am-conventional) target, or while a retune that carries the digital
  * family is still outstanding (dsd_scan_mode_symbol_timing_rate_hz()). */
 static int
@@ -3180,14 +3180,15 @@ trunk_scan_p25_cc_sps(const dsd_opts* opts, const dsd_state* state) {
     return dsd_opts_compute_sps_rate(opts, sym_rate, demod_rate);
 }
 
-/* The chain a class runs and its channel filter (dsd_rtl_channel_profile_for()): the P25 class the CQPSK chain when its
- * decoder runs CQPSK (its P25 CQPSK or C4FM filter, as the engine's P25 chain asks for them), TETRA DMO the CQPSK chain
- * with the TETRA filter, every other class the FSK discriminator with its rate's filter: 12.5 kHz at 4800 sym/s over
- * four levels (DMR, NXDN96, YSF, M17), 6.25 kHz at 2400 sym/s (NXDN48, dPMR) or two levels (D-STAR). */
+/* The chain a class runs and its channel filter (dsd_rtl_channel_profile_for()): the P25 class the CQPSK chain when @p
+ * p25_cqpsk says so, or with -1 its decoder runs CQPSK (its P25 CQPSK or C4FM filter, as the engine's P25 chain asks
+ * for them), TETRA DMO the CQPSK chain with the TETRA filter, every other class the FSK discriminator with its rate's
+ * filter: 12.5 kHz at 4800 sym/s over four levels (DMR, NXDN96, YSF, M17), 6.25 kHz at 2400 sym/s (NXDN48, dPMR) or two
+ * levels (D-STAR). */
 static void
-trunk_scan_landing_chain(dsd_trunk_scan_landing* l) {
+trunk_scan_landing_chain(dsd_trunk_scan_landing* l, int p25_cqpsk) {
     if (l->mode == DSD_SCAN_MODE_P25) {
-        l->cqpsk = l->rf_mod == 1;
+        l->cqpsk = p25_cqpsk >= 0 ? p25_cqpsk : l->rf_mod == 1;
         l->channel_profile =
             l->cqpsk ? DSD_RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK : DSD_RTL_STREAM_CHANNEL_PROFILE_P25_C4FM;
         return;
@@ -3211,7 +3212,7 @@ dsd_trunk_scan_type_landing(dsd_trunk_scan_target_type type, dsd_trunk_scan_land
     out->levels = profile.levels;
     out->sps_hunt_idx = (int)profile.sps_profile_index;
     out->rf_mod = dsd_scan_mode_auto_rf_mod(out->mode);
-    trunk_scan_landing_chain(out);
+    trunk_scan_landing_chain(out, -1);
     return 1;
 }
 
@@ -3224,13 +3225,16 @@ dsd_trunk_scan_landing_ted_agrees(const dsd_trunk_scan_landing* landing, int app
     return applied_ted_sps <= 0 || applied_ted_sps == landing->ted_sps;
 }
 
-/* The decoder's modulation for a landing of @p target: a P25 target's own modulation, or under auto (or with no -m
- * lock) the one it learned on this site (CQPSK for Phase 2 or a validated CQPSK Phase 1), a GFSK target's gfsk, every
- * other class's own under auto or with no lock (dsd_scan_mode_auto_rf_mod()); otherwise a -m lock's, which the
- * decoder already runs (state->rf_mod), as the lock keeps owning symbol slicing whatever chain the class lands. */
+/* The decoder's modulation for a landing of @p target: a P25 target's own modulation, without one the chain
+ * DSD_NEO_CQPSK names on a radio, as its retune asks for it (@p out_cqpsk: the chain, which -mg's slicer does not name,
+ * issue #967), or under auto (or with no -m lock) the one it learned on this site (CQPSK for Phase 2 or a validated
+ * CQPSK Phase 1), a GFSK target's gfsk, every other class's own under auto or with no lock
+ * (dsd_scan_mode_auto_rf_mod()); otherwise the -m lock in force, from the options for P25 and the simplex
+ * classes and as the decoder runs it (state->rf_mod) for DMR and NXDN: the lock keeps owning symbol slicing whatever
+ * chain the class lands. */
 static int
 trunk_scan_landing_rf_mod(const dsd_opts* opts, const dsd_state* state, const dsd_trunk_scan_target* target,
-                          const dsd_trunk_scan_landing* l) {
+                          const dsd_trunk_scan_landing* l, int* out_cqpsk) {
     if (l->mode == DSD_SCAN_MODE_P25) {
         if (target->modulation == DSD_TRUNK_SCAN_MODULATION_CQPSK) {
             return 1;
@@ -3238,10 +3242,16 @@ trunk_scan_landing_rf_mod(const dsd_opts* opts, const dsd_state* state, const ds
         if (target->modulation == DSD_TRUNK_SCAN_MODULATION_C4FM) {
             return 0;
         }
+        const int override =
+            target->modulation == DSD_TRUNK_SCAN_MODULATION_AUTO ? -1 : dsd_engine_p25_override_rf_mod(opts, out_cqpsk);
+        if (override >= 0) {
+            return override;
+        }
         if (target->modulation == DSD_TRUNK_SCAN_MODULATION_AUTO || !opts->mod_cli_lock) {
             return (state->p25_cc_is_tdma == 1 || state->p25_p1_validated_rf_mod == 1) ? 1 : 0;
         }
-        return state->rf_mod;
+        /* The lock in force, as the retune asks for it, not the modulation the target's snapshot was left with. */
+        return dsd_opts_modulation(opts);
     }
     if (target->modulation == DSD_TRUNK_SCAN_MODULATION_GFSK) {
         return 2;
@@ -3270,8 +3280,9 @@ trunk_scan_resolve_landing(const dsd_opts* opts, const dsd_state* state, const d
         out->symbol_rate_hz = 6000;
         out->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_6000_4;
     }
-    out->rf_mod = trunk_scan_landing_rf_mod(opts, state, target, out);
-    trunk_scan_landing_chain(out);
+    int p25_cqpsk = -1;
+    out->rf_mod = trunk_scan_landing_rf_mod(opts, state, target, out, &p25_cqpsk);
+    trunk_scan_landing_chain(out, p25_cqpsk);
     out->output_rate_hz = dsd_scan_mode_symbol_timing_rate_hz(opts, state, out->symbol_rate_hz, out->cqpsk);
     out->samples_per_symbol = dsd_opts_compute_sps_rate(opts, out->symbol_rate_hz, out->output_rate_hz);
     out->symbol_center = dsd_opts_symbol_center(out->samples_per_symbol);

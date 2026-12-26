@@ -846,14 +846,18 @@ search_coord_free(void* ptr) {
 
 /* Every Auto visit starts on the 4800/4 C4FM profile (issue #804): a visit restores the baseline Start captures, where
    the session's hunt may have stood on any profile, or with CQPSK learned. A -m lock keeps the user's own profile and
-   modulation: -mq keeps CQPSK, -m2 its 6000/4 P25 Phase 2 pin. Either way the baseline is timed as the hunt times a
-   profile, at the rate each visit lands at, since the lock pins the profile and not the rate its timing was taken at
-   (the analog monitor's, for a session that ran it at Start); with no prediction, the scan mode's timing rate. */
+   modulation: -mq keeps CQPSK, -m2 its 6000/4 P25 Phase 2 pin. The modulation is the lock's own, not the one the P25
+   session ran, which DSD_NEO_CQPSK can hold to the other chain (issue #967). Either way the baseline is timed as the
+   hunt times a profile, at the rate each visit lands at, since the lock pins the profile and not the rate its timing was
+   taken at (the analog monitor's, for a session that ran it at Start); with no prediction, the scan mode's timing
+   rate. */
 static void
 search_start_profile(const dsd_opts* opts, dsd_state* state) {
     if (!opts->mod_cli_lock) {
         state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_4800_4;
         state->rf_mod = 0;
+    } else {
+        state->rf_mod = dsd_opts_modulation(opts);
     }
     const int symbol_rate_hz = dsd_scan_mode_effective_profile(opts, state).symbol_rate_hz;
     if (symbol_rate_hz <= 0) {

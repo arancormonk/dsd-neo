@@ -3,6 +3,8 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/state.h>
 #include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
@@ -548,6 +550,17 @@ dsd_trunk_tuning_p25_cc_phase_pop(int previous) {
 int
 dsd_trunk_tuning_p25_cc_phase(void) {
     return s_p25_cc_phase;
+}
+
+int
+dsd_trunk_tuning_p25_cc_lands_tdma(const dsd_opts* opts, const dsd_state* state) {
+    if (s_p25_cc_phase != DSD_P25_CC_PHASE_NONE) {
+        return s_p25_cc_phase == DSD_P25_CC_PHASE_TDMA;
+    }
+    if (state->p25_cc_is_tdma == 0 || state->p25_cc_is_tdma == 1) {
+        return state->p25_cc_is_tdma;
+    }
+    return opts->frame_p25p2 == 1 && opts->frame_p25p1 != 1;
 }
 
 void

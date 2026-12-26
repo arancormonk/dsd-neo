@@ -99,13 +99,15 @@ typedef enum {
  * The coordinator applies it after the target's snapshot is restored, so a snapshot saved under another class never
  * leaves its timing or rf_mod behind, and passes samples_per_symbol to the target's retune, whose RTL chain the engine
  * builds from the same profile (dsd_engine_trunk_scan_active_landing()). The live reapply after a command
- * (dsd_scan_mode_resume()) times the row from the same class table and CQPSK rule, so it lands the same chain.
+ * (dsd_scan_mode_resume()) times the row from the same class table and CQPSK rule, so it lands the same chain, but for a
+ * P25 target with no modulation of its own under a -m lock DSD_NEO_CQPSK stands over, which gets the lock's until the
+ * next P25 tune.
  *
  * Two rates: output_rate_hz is the rate the decoder reads symbols at once the landing has applied (the digital family's
  * landing when the tune switches family, dsd_scan_mode_symbol_timing_rate_hz()), samples_per_symbol is timed for it;
  * complex_rate_hz is the complex demodulator (DSP) rate the front end's TED and TETRA's Gardner loop run at, ted_sps is
- * timed for that. P25 keeps the modulation its target learned (rf_mod, cqpsk); DMR and NXDN keep CQPSK off and the
- * GFSK slicer they have always landed on.
+ * timed for that. P25 keeps the modulation its target learned (rf_mod, cqpsk), or without one of its own takes the chain
+ * DSD_NEO_CQPSK names on a radio; DMR and NXDN keep CQPSK off and the GFSK slicer they have always landed on.
  */
 typedef struct {
     dsd_scan_mode mode;     /**< the target's scan class; INHERIT never occurs for a target */

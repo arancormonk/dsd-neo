@@ -439,6 +439,18 @@ dsd_trunk_tuning_p25_cc_phase(void) {
     return g_p25_cc_phase;
 }
 
+/* The real rule (RUNTIME_TRUNK_TUNING_HOOKS pins it), over this file's phase. */
+int
+dsd_trunk_tuning_p25_cc_lands_tdma(const dsd_opts* opts, const dsd_state* state) {
+    if (g_p25_cc_phase != DSD_P25_CC_PHASE_NONE) {
+        return g_p25_cc_phase == DSD_P25_CC_PHASE_TDMA;
+    }
+    if (state->p25_cc_is_tdma == 0 || state->p25_cc_is_tdma == 1) {
+        return state->p25_cc_is_tdma;
+    }
+    return opts->frame_p25p2 == 1 && opts->frame_p25p1 != 1;
+}
+
 void
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 dsd_trunk_tuning_generation_advance(void) {
@@ -3550,8 +3562,8 @@ test_picked_cc_tune_carries_its_rate(dsd_opts* opts, dsd_state* state) {
 /*
  * A rate picked against the stored type (the other rate, tried where the stored one failed) changes the symbol rate
  * only: under an explicit -mc lock a 6000 sym/s trial at a stored FDMA control channel keeps the C4FM demodulator, in
- * the RTL chain and the decoder's rf_mod alike, on the tune and on the return. A stored TDMA type runs CQPSK as
- * before.
+ * the RTL chain and the decoder's rf_mod alike, on the tune and on the return. A stored TDMA type under the lock keeps
+ * it too.
  */
 static void
 test_rate_trial_keeps_the_operator_demodulator(dsd_opts* opts, dsd_state* state) {
@@ -3570,11 +3582,11 @@ test_rate_trial_keeps_the_operator_demodulator(dsd_opts* opts, dsd_state* state)
     dsd_trunk_tuning_p25_cc_phase_pop(outer);
     assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_6000_4);
     assert(state->rf_mod == 0); // -mc: C4FM at 6000
-    // The stored TDMA type under the same lock runs CQPSK, as before.
+    // So does the stored TDMA type under the same lock (issue #967).
     state->p25_cc_is_tdma = 1;
     opts->trunk_is_tuned = 1;
     assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
-    assert(state->rf_mod == 1);
+    assert(state->rf_mod == 0);
     // Without a lock a TDMA trial runs CQPSK.
     state->p25_cc_is_tdma = 0;
     opts->mod_cli_lock = 0;
@@ -3632,7 +3644,7 @@ test_rate_trial_keeps_the_operator_demodulator(dsd_opts* opts, dsd_state* state)
     opts->mod_gfsk = 0;
 
     // A picked return on a parked trunk-scan target asking for C4FM, the stored type TDMA: the decoder takes the
-    // target's C4FM, as the nested tune asked of the chain. An unpicked return there keeps the stored type's CQPSK.
+    // target's C4FM, as the nested tune asked of the chain. So does an unpicked return there.
     auto_probe_session(opts, state);
     state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
     state->synctype = state->lastsynctype = DSD_SYNC_P25P2_POS;
@@ -3646,9 +3658,10 @@ test_rate_trial_keeps_the_operator_demodulator(dsd_opts* opts, dsd_state* state)
     assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
     dsd_trunk_tuning_p25_cc_phase_pop(outer);
     assert(state->rf_mod == 0);
+    state->rf_mod = 1;
     opts->trunk_is_tuned = 1;
     assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
-    assert(state->rf_mod == 1);
+    assert(state->rf_mod == 0);
     g_trunk_scan_active_p25_cqpsk_is_set = 0;
 
 #ifdef USE_RADIO
@@ -3719,6 +3732,218 @@ test_rate_trial_keeps_the_operator_demodulator(dsd_opts* opts, dsd_state* state)
     DSD_MEMSET(opts, 0, sizeof(*opts));
     DSD_MEMSET(state, 0, sizeof(*state));
 }
+
+/* The operator's settings a control-channel landing meets (issue #967). */
+typedef enum { LOCK_NONE = 0, LOCK_MC, LOCK_MQ, LOCK_MG, LOCK_M3 } landing_lock;
+
+static void
+landing_apply_lock(dsd_opts* opts, dsd_state* state, landing_lock lock) {
+    opts->mod_c4fm = lock == LOCK_NONE || lock == LOCK_MC || lock == LOCK_M3;
+    opts->mod_qpsk = lock == LOCK_MQ;
+    opts->mod_gfsk = lock == LOCK_MG;
+    opts->mod_cli_lock = lock != LOCK_NONE;
+    opts->mod_p25p2_c4fm = lock == LOCK_M3;
+    state->rf_mod = lock == LOCK_MQ ? 1 : (lock == LOCK_MG ? 2 : 0);
+}
+
+/* A session on a Phase 2 voice channel of a P25 system whose control channel's stored type is @p tdma. */
+static void
+landing_session(dsd_opts* opts, dsd_state* state, landing_lock lock, int tdma) {
+    auto_probe_session(opts, state);
+    g_p25_hunt_in_flight = 0;
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->synctype = state->lastsynctype = DSD_SYNC_P25P2_POS;
+    state->p25_cc_is_tdma = tdma;
+    state->p25_cc_freq = 452000000;
+    state->p25_p1_validated_rf_mod = -1;
+    landing_apply_lock(opts, state, lock);
+    state->rf_mod = 1; // what the grant left (p25_grant_configure_channel_profile_for_tdma())
+    opts->trunk_is_tuned = 1;
+}
+
+/*
+ * Issue #967: a return the P25 machine picked no rate for (the no-carrier pass, or -m3 or DSD_NEO_CQPSK in force) keeps
+ * the operator's demodulator, on a rigctl radio whose audio the decoder reads. The timing follows the stored type.
+ */
+static void
+test_unpicked_return_keeps_the_operator_demodulator(dsd_opts* opts, dsd_state* state) {
+    static const struct {
+        landing_lock lock;
+        int tdma;
+        int want_rf_mod;
+    } cases[] = {
+        {LOCK_NONE, 0, 0}, {LOCK_NONE, 1, 1}, {LOCK_NONE, 2, 0}, {LOCK_MC, 0, 0}, {LOCK_MC, 1, 0}, {LOCK_MQ, 0, 1},
+        {LOCK_MQ, 1, 1},   {LOCK_MG, 0, 2},   {LOCK_MG, 1, 2},   {LOCK_M3, 0, 0}, {LOCK_M3, 1, 0},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const int symbol_rate_hz = cases[i].tdma == 1 ? 6000 : 4800;
+        landing_session(opts, state, cases[i].lock, cases[i].tdma);
+        const int want_sps = dsd_opts_compute_sps_rate(opts, symbol_rate_hz, dsd_opts_current_input_timing_rate(opts));
+        assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+        assert(state->rf_mod == cases[i].want_rf_mod);
+        assert(state->samplesPerSymbol == want_sps);
+        assert(state->symbol_timing_symbol_rate_hz == symbol_rate_hz);
+
+        /* The manual commands (Return to CC, a control channel chosen by frequency) tune without a return, and time the
+           decoder themselves: the tune gives it the demodulator, not the one the voice channel left. */
+        landing_session(opts, state, cases[i].lock, cases[i].tdma);
+        assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 452000000, want_sps, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+        assert(state->rf_mod == cases[i].want_rf_mod);
+
+        /* A tune the radio refuses changes nothing. */
+        landing_session(opts, state, cases[i].lock, cases[i].tdma);
+        g_setfreq_result = false;
+        assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 452000000, want_sps, 0U)
+               == DSD_TRUNK_TUNE_RESULT_FAILED);
+        assert(state->rf_mod == 1);
+        g_setfreq_result = true;
+    }
+
+    /* A type not learned yet: a session that decodes Phase 2 alone comes back at its rate, which a lock would keep frame
+       sync from putting right. */
+    landing_session(opts, state, LOCK_MQ, 2);
+    opts->frame_p25p1 = 0;
+    assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    assert(state->symbol_timing_symbol_rate_hz == 6000);
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_6000_4);
+
+    /* -ma and -m4 switch every modulation on and name none: the learned one decides. */
+    for (int learned = 0; learned <= 1; learned++) {
+        landing_session(opts, state, LOCK_NONE, 0);
+        opts->mod_qpsk = opts->mod_gfsk = 1;
+        state->p25_p1_validated_rf_mod = learned;
+        assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 452000000, 10, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+        assert(state->rf_mod == learned);
+    }
+
+    /* Another protocol's control channel anchors the same field: its modulation is left alone. */
+    landing_session(opts, state, LOCK_NONE, 0);
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_NXDN;
+    state->synctype = state->lastsynctype = DSD_SYNC_NXDN_POS;
+    state->rf_mod = 2;
+    assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 452000000, 10, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    assert(state->rf_mod == 2);
+}
+
+#ifdef USE_RADIO
+static void
+landing_radio(dsd_opts* opts, dsd_state* state, int override) {
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->use_rigctl = 0;
+    state->rtl_ctx = (RtlSdrContext*)state;
+    DSD_MEMSET(&g_runtime_config, 0, sizeof(g_runtime_config));
+    g_runtime_config_is_set = 1;
+    g_runtime_config.cqpsk_is_set = override >= 0;
+    g_runtime_config.cqpsk_enable = override == 1;
+    g_rtl_tune_result = RTL_STREAM_TUNE_OK;
+    g_rtl_pending_active = 0;
+    g_rtl_pending_cqpsk = -2;
+    g_rtl_pending_channel_profile = -1;
+}
+
+/*
+ * Issue #967: on a radio the stream request, the channel filter and the decoder's modulation follow one choice:
+ * DSD_NEO_CQPSK where it is set, then the -m lock, then the stored type.
+ */
+static void
+test_radio_landing_follows_one_choice(dsd_opts* opts, dsd_state* state) {
+    static const struct {
+        landing_lock lock;
+        int override; /* DSD_NEO_CQPSK, -1 unset */
+        int tdma;
+        int want_cqpsk;
+        int want_rf_mod;
+    } cases[] = {
+        {LOCK_NONE, -1, 0, 0, 0}, {LOCK_NONE, -1, 1, 1, 1}, {LOCK_NONE, 0, 0, 0, 0}, {LOCK_NONE, 0, 1, 0, 0},
+        {LOCK_NONE, 1, 0, 1, 1},  {LOCK_NONE, 1, 1, 1, 1},  {LOCK_MC, -1, 1, 0, 0},  {LOCK_MC, 1, 0, 1, 1},
+        {LOCK_MC, 1, 1, 1, 1},    {LOCK_MQ, -1, 0, 1, 1},   {LOCK_MQ, 0, 0, 0, 0},   {LOCK_MQ, 0, 1, 0, 0},
+        {LOCK_MG, -1, 0, 0, 2},   {LOCK_MG, -1, 1, 0, 2},   {LOCK_MG, 0, 1, 0, 2},   {LOCK_MG, 1, 1, 1, 2},
+        {LOCK_M3, -1, 1, 0, 0},   {LOCK_M3, 0, 1, 0, 0},    {LOCK_M3, 1, 1, 1, 1},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        landing_session(opts, state, cases[i].lock, cases[i].tdma);
+        landing_radio(opts, state, cases[i].override);
+        assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+        assert(g_rtl_pending_cqpsk == cases[i].want_cqpsk);
+        assert(g_rtl_pending_channel_profile
+               == (cases[i].want_cqpsk ? RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK : RTL_STREAM_CHANNEL_PROFILE_P25_C4FM));
+        assert(g_rtl_pending_symbol_rate_hz == (cases[i].tdma ? 6000 : 4800));
+        assert(state->rf_mod == cases[i].want_rf_mod);
+        assert(state->sps_hunt_idx
+               == (cases[i].tdma ? DSD_FRAME_SYNC_SPS_PROFILE_6000_4 : DSD_FRAME_SYNC_SPS_PROFILE_4800_4));
+    }
+
+    /* A parked target's own modulation stands over the variable, on its grant as well. */
+    landing_session(opts, state, LOCK_NONE, 1);
+    landing_radio(opts, state, 0);
+    g_trunk_scan_active_p25_cqpsk_is_set = 1;
+    g_trunk_scan_active_p25_cqpsk_enable = 1;
+    assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    assert(g_rtl_pending_cqpsk == 1 && state->rf_mod == 1);
+    g_trunk_scan_active_p25_cqpsk_is_set = 0;
+
+    /* A return still in flight is timed for the rate it lands on, picked or not. */
+    landing_session(opts, state, LOCK_NONE, 0);
+    landing_radio(opts, state, -1);
+    g_rtl_tune_result = RTL_STREAM_TUNE_TIMEOUT;
+    g_rtl_digital_family_rate_hz = 28800;
+    assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_PENDING);
+    assert(state->samplesPerSymbol == dsd_opts_compute_sps_rate(opts, 4800, 28800));
+    g_rtl_digital_family_rate_hz = 48000;
+    g_rtl_tune_result = RTL_STREAM_TUNE_OK;
+    g_rtl_pending_active = 0;
+    g_runtime_config_is_set = 0;
+}
+
+/* Issue #967: a grant's request, filter and modulation follow DSD_NEO_CQPSK too; without it, and for a scan
+ * target, they stay the grant's. A grant the tuner refuses puts the modulation back. */
+static void
+test_radio_grant_follows_the_override(dsd_opts* opts, dsd_state* state) {
+    static const struct {
+        landing_lock lock;
+        int override;
+        int scan; /* a parked target asking for C4FM */
+        int phase1;
+        int want_cqpsk;
+        int want_rf_mod;
+    } cases[] = {
+        {LOCK_NONE, -1, 0, 0, 1, 1}, {LOCK_NONE, 0, 0, 0, 0, 0},  {LOCK_NONE, 1, 0, 0, 1, 1},
+        {LOCK_NONE, 0, 1, 0, 1, 1},  {LOCK_MC, -1, 0, 0, 1, 1},   {LOCK_MQ, 0, 0, 0, 0, 0},
+        {LOCK_MG, 0, 0, 0, 0, 2},    {LOCK_NONE, -1, 0, 1, 0, 0}, {LOCK_NONE, 1, 0, 1, 1, 1},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        for (int refused = 0; refused <= 1; refused++) {
+            landing_session(opts, state, cases[i].lock, 0);
+            landing_radio(opts, state, cases[i].override);
+            g_trunk_scan_active_p25_cqpsk_is_set = cases[i].scan;
+            g_trunk_scan_active_p25_cqpsk_enable = 0;
+            state->p25_p2_active_slot = cases[i].phase1 ? -1 : 0;
+            state->p25_vc_cqpsk_override = state->p25_vc_cqpsk_pref = -1;
+            state->rf_mod = cases[i].phase1 ? 0 : 1;
+            g_rtl_tune_result = refused ? RTL_STREAM_TUNE_FAILED : RTL_STREAM_TUNE_OK;
+            assert(dsd_engine_trunk_tune_to_freq_request(opts, state, 853000000, 8, 0U)
+                   == (refused ? DSD_TRUNK_TUNE_RESULT_FAILED : DSD_TRUNK_TUNE_RESULT_OK));
+            if (refused) {
+                assert(state->rf_mod == (cases[i].phase1 ? 0 : 1));
+                continue;
+            }
+            assert(g_rtl_pending_cqpsk == cases[i].want_cqpsk);
+            assert(
+                g_rtl_pending_channel_profile
+                == (cases[i].want_cqpsk ? RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK : RTL_STREAM_CHANNEL_PROFILE_P25_C4FM));
+            assert(state->rf_mod == cases[i].want_rf_mod);
+            assert(state->sps_hunt_idx
+                   == (cases[i].phase1 ? DSD_FRAME_SYNC_SPS_PROFILE_4800_4 : DSD_FRAME_SYNC_SPS_PROFILE_6000_4));
+        }
+    }
+    g_trunk_scan_active_p25_cqpsk_is_set = 0;
+    g_rtl_tune_result = RTL_STREAM_TUNE_OK;
+    g_runtime_config_is_set = 0;
+}
+#endif
 
 #ifdef USE_RADIO
 /* One P25 grant on a stream that runs @p before_hz and lands on @p after_hz, as the P25 machine makes it: @p slot 0 or 1
@@ -4953,6 +5178,11 @@ main(void) {
     test_p25_grants_are_timed_where_they_land(opts, state);
 #endif
     test_p25_grant_reset_follows_the_slot_on_rigctl(opts, state);
+    test_unpicked_return_keeps_the_operator_demodulator(opts, state);
+#ifdef USE_RADIO
+    test_radio_landing_follows_one_choice(opts, state);
+    test_radio_grant_follows_the_override(opts, state);
+#endif
 
     dsd_decode_clock_use_system();
 #ifdef USE_RADIO

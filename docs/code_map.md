@@ -1246,10 +1246,12 @@ the CLI/config options live in `docs/trunk-scan.md`; `include/dsd-neo/engine/tru
   target, at every park (`trunk_scan_switch_to()`: rotations, retries, go-to, resume) and at a walk's rollback, always
   after the target's snapshot is restored, so a snapshot saved under another class cannot leave its timing or `rf_mod`
   behind. It holds the class's symbol rate, levels and hunt profile (`dsd_scan_mode_profile()`), the decoder's `rf_mod`
-  (the target's modulation; under `auto` or with no `-m` lock the class's own, `dsd_scan_mode_auto_rf_mod()`, or for P25
-  the one learned on the site; otherwise the lock's, which keeps owning symbol slicing), the chain (`cqpsk`: P25 by its
-  `rf_mod`, TETRA DMO on, every other class off) and its channel filter (`dsd_rtl_channel_profile_for()`: 12.5 kHz for
-  DMR, NXDN96, YSF and M17, 6.25 kHz for NXDN48, dPMR and D-STAR, the TETRA filter for TETRA DMO), and two rates:
+  (the target's modulation; for a P25 target without one, the chain `DSD_NEO_CQPSK` names on a radio,
+  `dsd_engine_p25_override_rf_mod()`; under `auto` or with no `-m` lock the class's own, `dsd_scan_mode_auto_rf_mod()`,
+  or for P25 the one learned on the site; otherwise the lock's, which keeps owning symbol slicing), the chain (`cqpsk`:
+  P25 by its `rf_mod`, or by `DSD_NEO_CQPSK` where that decides, since `-mg`'s slicer names no chain, TETRA DMO on,
+  every other class off) and its channel filter (`dsd_rtl_channel_profile_for()`: 12.5 kHz for DMR, NXDN96, YSF and M17,
+  6.25 kHz for NXDN48, dPMR and D-STAR, the TETRA filter for TETRA DMO), and two rates:
   `output_rate_hz`, the decoder-output rate the landing delivers (`dsd_scan_mode_symbol_timing_rate_hz()`, the digital
   family's landing when the tune switches family), with `samples_per_symbol`/`symbol_center` timed for it, and
   `complex_rate_hz` (`dsd_engine_scan_dsp_rate_hz()`, 0 when no stream publishes one) with `ted_sps` timed for that
@@ -1267,7 +1269,9 @@ the CLI/config options live in `docs/trunk-scan.md`; `include/dsd-neo/engine/tru
   (`dsd_opts_modulation()`), never what its snapshot restored; DMR and NXDN keep the decoder's, as before. P25 keeps its
   own chain (`dsd_engine_prepare_p25_cc_rtl_chain()`, learned modulation) and DMR/NXDN land exactly as before. The live
   reapply after a command (`dsd_scan_mode_resume()`) times the row from the same class table and CQPSK rule
-  (`scan_scope_cqpsk_choice()`), and the republish asks for the same chain (`svc_publish_symbol_profile()`).
+  (`scan_scope_cqpsk_choice()`), and the republish asks for the same chain (`svc_publish_symbol_profile()`), but for a
+  P25 target with no modulation of its own under a `-m` lock `DSD_NEO_CQPSK` stands over: that gets the lock's chain
+  until the next P25 tune (a park, a return or a voice grant).
   `dsd_trunk_scan_type_landing()` gives the class part for any type with no live state (rates 0), for a prospective
   check. `dsd_trunk_scan_landing_ted_agrees()` is the TETRA chain's TED rule (issue #890 F5, the DSP's
   `dsd_demod_tetra_chain_wanted()`): the TED samples per symbol the stream applied must equal the landing's `ted_sps`
@@ -2286,8 +2290,9 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
 - DSP `dsd_frame_sync_reset_acquisition()` drops outgoing profile proof, modulation votes, symbol history, hunt budgets,
   the two-slot TDMA verdict (`tdma_carrier`) and slicer windows at committed row boundaries, and at an input boundary
   (issue #634). Conventional rows also discard learned P25 modulation; trunk targets retain their own learned
-  modulation. Normal no-carrier protocol confirmation resets remain in use. Unlocked RTL P25 trunk-scan targets try
-  CQPSK after their first unproductive 4800-symbol/s dwell, before visiting 6000, so the default three-second target
+  modulation. Normal no-carrier protocol confirmation resets remain in use. Unlocked RTL P25 trunk-scan targets (but
+  one with no modulation of its own where `DSD_NEO_CQPSK` is set: `=0` has no CQPSK to try, `=1` lands on it and tries it again only if the decoder left it) try CQPSK
+  after their first unproductive 4800-symbol/s dwell, before visiting 6000, so the default three-second target
   visit includes the trial. This changes acquisition scheduling, not symbol timing.
 - Frontend snapshots deep-copy only scalar scope metadata. `dsd_app_snapshot_configured_mode()` exposes the baseline;
   `dsd_scan_mode_active()` and `dsd_scan_mode_effective_profile()` distinguish combined P25 from global AUTO.
@@ -12598,7 +12603,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   ends, still decodes no P25 frame under `-fa`). Tests: `FRAME_SYNC_SPS_HUNT_FALSE_SYNC`
   (`test_a_p25p1_word_on_a_binary_profile_steps_to_4800_4`, `test_a_p25p1_word_hint_is_the_unlocked_rotations_alone`,
   `test_a_p25p1_word_hint_keeps_the_rotation_after_4800_4`), `DECODE_IQ_C4FM_KEYUP_ON_PROFILE_*`.
-- P25p1 chain choice on 4800/4 (`dsd_frame_sync.c`, unlocked RTL sessions with P25p1 on). The modulation votes
+- P25p1 chain choice on 4800/4 (`dsd_frame_sync.c`, unlocked RTL sessions with P25p1 on). Under
+  `DSD_NEO_CQPSK=0`, while the stream runs the discriminator, nothing here puts P25 on CQPSK (`frame_sync_held_chain()`,
+  "Demodulator of a landing" under "P25 control-channel rate"): a CQPSK vote counts as C4FM, GFSK votes work as ever,
+  and there is no trial and no comparison, unless a scan target chose its own modulation. The modulation votes
   (`frame_sync_maybe_auto_switch_modulation()`, every 24 symbols) can put a P25p1 signal on CQPSK but do not keep it
   there. Their thresholds are asymmetric (`frame_sync_decide_mod_switch()`): two QPSK votes enter CQPSK (from the SNR
   bias or the CQPSK sync hamming); a single GFSK vote enters GFSK; C4FM takes two (three from CQPSK, five inside the 2 s
@@ -12625,8 +12633,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   symbol; a modulation lock applied live ends a probe or a comparison in flight at the next `getFrameSync()` entry,
   `frame_sync_apply_cli_mod_lock()`, which moves the front end with the decoder, and the handback refuses under a lock
   and on a trunked voice channel the engine tuned, as a full dwell expiry holds the profile there; an accepted tune, on
-  either thread, retires a probe in flight, and one that fails keeps it; a lock always wins, so reconciling a watchdog
-  tune's notice puts neither the decoder nor the front end on the tune's chain against one); P25p1 alone and a
+  either thread, retires a probe in flight, and one that fails keeps it; a lock always wins, held to the running chain
+  where `DSD_NEO_CQPSK` is set, so reconciling a watchdog tune's notice puts neither the decoder nor the front end on
+  the tune's chain against one); P25p1 alone and a
   trunk-scan target's trial (`frame_sync_trunk_scan_p25p1_trial()`) keep the whole dwell, and the rotation and dwell
   lengths are unchanged. A decoded NID (`dsd_dispatch_handle_p25p1()`) records the chain that carried it
   (`p25_p1_validated_rf_mod`, the learned modulation the hold, the hunt's restore and trunk retunes read). The first
@@ -12676,7 +12685,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     they read the modulation (`dsd_frame_sync_p25p1_mod_compare_end_for_tune()`, `frame_sync_p25p1_compare.c`, which
     the engine tests link), so an FDMA grant, which inherits `rf_mod`, and a control-channel tune, which reads the
     learned modulation, never land on a chain only because its pass was running. A Phase 2 grant has already put
-    `rf_mod` on CQPSK and named its slot (`p25_p2_active_slot`), and that modulation stays the tune's; only the learned
+    `rf_mod` on CQPSK and named its slot (`p25_p2_active_slot`), and that modulation stays the tune's
+    (`DSD_NEO_CQPSK` aside, "Demodulator of a landing"); only the learned
     modulation goes back. A tune that fails or is deferred puts the comparison back as it was, with the front end's
     profile captured before the comparison ended, so the decoder and the front end stay on the same chain.
   - The comparison is the decoder thread's: it runs in the hunt, outside the P25 SM tick guard, and a tune the P25
@@ -16101,22 +16111,40 @@ sync never tries the other rate, so recovery sits beside it.
   holds only while no failure bit was set since (`p25_cc_rate_failure_generation()`), by this machine or another
   sharing the rows (a trunk-scan target's own). Rows never write the stored type, and are kept for at least a whole
   walk of the channel map.
+- Demodulator of a landing (issue #967). Every P25 control-channel landing, picked or not (a return, a probe, a manual
+  command that carries a P25 symbol rate, the no-carrier pass's direct rigctl return, `dsd_engine_land_direct_p25_cc()`), takes one answer,
+  `dsd_engine_p25_cc_tune_cqpsk()`, for the stream's CQPSK request, the channel filter and `rf_mod`: a parked trunk-scan
+  target's own modulation, then `DSD_NEO_CQPSK` on a radio, then an explicit `-m` lock at either rate, then CQPSK for
+  TDMA; for FDMA QPSK picked alone without a lock (the modulation control does; `-ma` and `-m4` name none), else the
+  learned modulation. With no rate picked, a type not learned yet lands Phase 1's rate, or Phase 2's
+  in a session that decodes it alone (`dsd_trunk_tuning_p25_cc_lands_tdma()`, which a control channel selected by frequency
+  asks too); the direct return leaves the decoder as it ran in the first case. `-mg` keeps the GFSK slicer on every landing
+  (`dsd_engine_p25_cc_decoder_rf_mod()`) and in frame sync: DMR shares the 4800/4 profile with P25 in a mixed set. The request is always concrete, since one that leaves the chain alone keeps
+  what an earlier target put there. A voice grant follows `DSD_NEO_CQPSK` the same way where no scan target answers, and
+  is the grant's otherwise. Frame sync keeps to it (`frame_sync_held_chain()`): on the 4800/4 and 6000/4 profiles of a
+  radio session that decodes P25, `=0` with the discriminator running keeps the decoder off CQPSK at entry, at a Phase 2
+  sync, in the votes, the Phase 1 trial, the chain comparison and a restored learned modulation, and a `-mq`,
+  `-mc`, `-m2` or `-m3` lock slices for the chain the variable names while that chain runs
+  (`frame_sync_modulation_in_force()`, at entry and at a hunt step or a start's profile adoption, before the filter is
+  published). A stream another owner put on the other chain (Signal search, a typed `-Y` row, a DSP menu toggle) is not
+  held: the lock is the decoder's there, as without the variable. While a tune or a live receive request is unsettled the
+  hold waits at entry, and under `=0` neither a vote nor a Phase 2 sync takes a decoder already on CQPSK back.
+  The trunk-scan coordinator records the same answer (`dsd_engine_p25_override_rf_mod()`), and Signal search starts from
+  the lock's own modulation, not the held one. A command under a scan target republishes the configured lock's chain, as
+  before, and the decoder follows it until the next landing. `-m3`'s 4800 timing is not put back on a TDMA control
+  channel, which it cannot read.
 - Picks: only the P25 state machine's own control-channel tunes pick, once each, for their destination: the release
   return (`release_cc_attempt` logs `cc_pick=`), and the hunt and startup probes (frequency first, then rate). The pick
   reaches the engine through `dsd_trunk_tuning_p25_cc_phase_push()` (a thread-local scope; zero is none) and is read
-  there through `dsd_engine_cc_tune_is_tdma()` (none: the stored type). A picked tune times the decoder in
+  there through `dsd_trunk_tuning_p25_cc_lands_tdma()` (none: the stored type), and by the trunk-scan coordinator through
+  `dsd_engine_cc_tune_is_tdma()`. A picked tune times the decoder in
   `engine_trunk_tune_to_cc_request_once()`, a control channel known or not (a parked trunk-scan target's own machine
   hunting in place included); a return with a picked rate to an alias-only control channel carries that rate too. A
   release that will tune no control channel (none known, or trunking off) picks nothing, so the carrier it stays on
-  keeps its timing. A TDMA pick against a stored non-TDMA type changes the rate only: under an explicit `-m` lock the
-  front end and `rf_mod` keep the operator's demodulator (`dsd_engine_p25_cc_wants_cqpsk()`). A picked probe sets the
-  decoder's `rf_mod` from the same answer as the RTL chain (`dsd_engine_p25_cc_tune_cqpsk()`, a parked trunk-scan
-  target's own modulation first) on every input, a picked return's own timing included (a non-CQPSK landing under `-mg`
-  keeps the GFSK slicer, `dsd_engine_p25_cc_decoder_rf_mod()`); an unpicked return sets `rf_mod` from the stored type
-  as before. An RTL probe or return still in flight is timed for the output rate it will land on
+  keeps its timing. A picked RTL probe, and any return, still in flight is timed for the output rate it will land on
   (`dsd_engine_p25_cc_landing_rate()`, in the nested tune and in the return's own timing alike).
   Fail-closed: with `-m3`, `-m2` (its pinned 6000 profile) or `DSD_NEO_CQPSK` set, control-channel tunes use the
-  stored type as before; there is no alternate-rate trial (`p25_cc_rate_pick()` names no rate, so nothing is charged;
+  stored type (or the fallback above for one not learned yet); there is no alternate-rate trial (`p25_cc_rate_pick()` names no rate, so nothing is charged;
   the landing is still the carrier).
 - Landing and charging (`p25_sm_ctx_t::cc_rate_*`, `p25_sm_bind_cc_tune_rate()` after each of those tunes'
   acquisition handoff): every one of those tunes that landed (completed, or completed in the tuning layer before the SM
@@ -16137,8 +16165,9 @@ sync never tries the other rate, so recovery sits beside it.
   attribute that block to the new carrier.
 - Limits: a trunk-scan park, the engine's no-carrier return and its direct fallback, and the manual commands (Return to
   CC, candidate cycle, Skip, Lockout, a control channel selected by frequency) pick nothing, bind nothing and charge
-  nothing: they tune the stored type as before. If it is wrong there, the state machine's next acquisition timeout and
-  hunt recover through the rate pick. Signal Search neither picks nor charges.
+  nothing: they tune the stored type, but for Skip and Lockout to a TDMA control channel, which carry no symbol rate and
+  leave the timing alone. If it is wrong there, the state machine's next acquisition timeout and
+  hunt recover through the rate pick, where no override stops it. Signal Search neither picks nor charges.
 - Logging (`--p25-sm-log`): every learned write goes through `p25_sm_set_cc_modulation()` or, for a seed or a type
   made unknown, the same logged writer (`event=cc_modulation old= new= reason= rx_hz= advertised_hz=`, plus `seed_hz=`
   for a seed); `event=cc_modulation_suppressed` (with `voice_tuned=`), `event=cc_rate_fail`

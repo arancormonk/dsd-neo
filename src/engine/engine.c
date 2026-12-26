@@ -3337,18 +3337,17 @@ no_carrier_current_demod_rate(const dsd_opts* opts, const dsd_state* state) {
 
 static void
 no_carrier_apply_p25_cc_symbolrate(const dsd_opts* opts, dsd_state* state) {
-    int sym_rate = 0;
-    if (state->p25_cc_is_tdma == 0) {
-        sym_rate = 4800;
-    } else if (state->p25_cc_is_tdma == 1) {
-        sym_rate = 6000;
-    } else {
-        return;
+    const int is_tdma = dsd_trunk_tuning_p25_cc_lands_tdma(opts, state);
+    if (!is_tdma && state->p25_cc_is_tdma != 0) {
+        return; /* not learned yet, and the session could read either: it stays on what it ran */
     }
+    const int sym_rate = is_tdma ? 6000 : 4800;
     const int sps = dsd_opts_compute_sps_rate(opts, sym_rate, no_carrier_current_demod_rate(opts, state));
     dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), sym_rate);
     state->sps_hunt_idx = sym_rate == 6000 ? DSD_FRAME_SYNC_SPS_PROFILE_6000_4 : DSD_FRAME_SYNC_SPS_PROFILE_4800_4;
     state->sps_hunt_counter = 0;
+    /* The demodulator with the timing: this return went past the trunk tune that sets it. */
+    dsd_engine_land_direct_p25_cc(opts, state);
 }
 
 static int
