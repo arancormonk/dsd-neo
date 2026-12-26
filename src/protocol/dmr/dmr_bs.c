@@ -951,42 +951,23 @@ clear_dmr_bs_voice_hints(dsd_state* state) {
 
 /* What the bursts of a reception that ended on a broken timeline or a lost slot order leave behind besides what every end of
    the loop clears: the data blocks and CACH fragments gathered, which the next reception's would complete, the published
-   colour code, which would name its first bursts before the gate locks, and the RAS evidence, which is that code's system's. The
-   last two are left where the engine settles them (dmr_reception_is_the_engines()). */
+   colour code, which would name its first bursts before the gate locks, the RAS evidence, which is that code's system's, and
+   the calls. All but the first are left where the engine settles them (dmr_reception_is_the_engines()). */
 static void
 drop_dmr_bs_reception(dsd_opts* opts, dsd_state* state, uint32_t carrier_seq) {
     dmr_reset_blocks(opts, state);
     if (!dmr_reception_is_the_engines(state, carrier_seq)) {
         state->dmr_color_code = 16;
         dmr_ras_reset(state);
+        dmr_reception_end_calls(opts, state);
     }
-}
-
-/* Whether the colour-code lock stands over the loop's end: only where the slot order was lost with no break, and no burst named
-   another code since the last that matched (dmr_confidence_observe_cc()). The next burst may be the new call's only header,
-   which a gate with no lock drops, and its audio would go on under the last call's identity until its embedded LC. Voice
-   qualifies again either way. */
-static int
-dmr_bs_lock_stands(const dsd_state* state, const dmr_bs_ctx* ctx) {
-    /* The count that made a lock is still there until the next match, for the locked code itself. */
-    const int disputed = state->dmr_confidence_candidate_count != 0U
-                         && state->dmr_confidence_candidate_cc != state->dmr_confidence_color_code;
-    return ctx->order_lost != 0U && state->dmr_confidence_locked != 0U && !disputed;
 }
 
 static void DSD_ATTR_USED
 finalize_dmr_bs(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     /* Whatever ended the loop: a burst's dispatch may have broken the timeline on the burst that also filled a count. */
-    const int lock_stands = dmr_bs_lock_stands(state, ctx);
     if (ctx->order_lost != 0U || dmr_bs_timeline_broke(state, ctx)) {
-        if (lock_stands) {
-            /* The colour code and its RAS evidence stay with the lock, and so do the data blocks: the burst before this one was
-               the new system's too, and may have begun some (an old one's next block is told by its position, dmr_block.c).
-               A short LC is not, and one the last system began is not the new one's to complete. */
-            dmr_cach_assembler_reset(state);
-        } else {
-            drop_dmr_bs_reception(opts, state, ctx->carrier_seq);
-        }
+        drop_dmr_bs_reception(opts, state, ctx->carrier_seq);
         /* No CACH/EMB decode failure. */
         ctx->tact_okay = 1;
         ctx->emb_ok = 1;
@@ -1027,12 +1008,7 @@ finalize_dmr_bs(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     state->vertex_ks_warned[1] = 0;
     state->dmr_emb_err[0] = 0;
     state->dmr_emb_err[1] = 0;
-    if (lock_stands) {
-        dmr_confidence_reset_slot(state, 0U);
-        dmr_confidence_reset_slot(state, 1U);
-    } else {
-        dmr_confidence_reset(state);
-    }
+    dmr_confidence_reset(state);
 }
 
 static void

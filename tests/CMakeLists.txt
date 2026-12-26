@@ -18977,7 +18977,10 @@ target_include_directories(
     dsd-neo_test_dmr_ms_data
     PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/protocol/dmr
 )
-target_link_libraries(dsd-neo_test_dmr_ms_data PRIVATE dsd-neo_test_support)
+target_link_libraries(
+    dsd-neo_test_dmr_ms_data
+    PRIVATE dsd-neo_test_support dsd-neo_test_call_state_support
+)
 add_test(NAME DMR_MS_DATA COMMAND dsd-neo_test_dmr_ms_data)
 
 # The single-slot reader fed by the real digitizer (dsd_dibit.c) from float symbols: inverted BS voice is corrected once,

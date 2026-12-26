@@ -10,6 +10,7 @@
 #include <dsd-neo/core/access_code.h>
 #include <dsd-neo/core/ambe_interleave.h>
 #include <dsd-neo/core/audio.h>
+#include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
@@ -61,6 +62,8 @@ static size_t g_boundary_at = SIZE_MAX;
 /* The read a Signal search's yield (or a stalled live read) interrupts: getSymbol() records the interruption there and
    stands erasures in for every symbol after it; SIZE_MAX for none. */
 static size_t g_interrupt_at = SIZE_MAX;
+static unsigned int g_calls_ended[2]; /* for good */
+static unsigned int g_ends_synced[2]; /* those whose row and recording were closed then */
 /* The read just before whose symbol the stream's timeline breaks (dsd_state_begin_symbol_epoch()); SIZE_MAX for none. */
 static size_t g_epoch_at = SIZE_MAX;
 static int g_continuous_voice;
@@ -179,6 +182,8 @@ reset_spies(void) {
     g_dibit_index = 0;
     g_boundary_at = SIZE_MAX;
     g_interrupt_at = SIZE_MAX;
+    DSD_MEMSET(g_calls_ended, 0, sizeof(g_calls_ended));
+    DSD_MEMSET(g_ends_synced, 0, sizeof(g_ends_synced));
     g_epoch_at = SIZE_MAX;
     g_continuous_voice = 0;
     g_open_left_calls = 0;
@@ -639,11 +644,21 @@ dsd_telemetry_publish_both_and_redraw(const dsd_opts* opts, const dsd_state* sta
     g_ui_redraw_calls++;
 }
 
+int
+dsd_call_state_end_ex(dsd_state* state, uint8_t slot, double observed_m, dsd_call_end_reason reason) {
+    (void)state;
+    (void)observed_m;
+    assert(reason == DSD_CALL_END_EXPLICIT);
+    g_calls_ended[slot & 1U]++;
+    return 1;
+}
+
 void
 dsd_event_sync_slot(dsd_opts* opts, dsd_state* state, uint8_t slot) {
     (void)opts;
     (void)state;
     g_history_calls[slot & 1U]++;
+    g_ends_synced[slot & 1U] = g_calls_ended[slot & 1U];
     g_current_calls[slot & 1U]++;
 }
 
@@ -2627,39 +2642,34 @@ test_bs_bootstrap_frames_carry_each_bits_confidence(void) {
     free_fixture(opts, state);
 }
 
-/* The colour-code lock stands over a lost slot order while no burst named another code since the last that matched, so the next
-   burst, the new call's header, is dispatched; the voice slots qualify again. With such a burst, or a break in the timeline, or no
-   lock, the whole gate starts over. */
+/* The calls of a reception that ended on a break or a lost slot order are over for good, so the next one's voice, which comes
+   before its LC, is not theirs. A loop that ends otherwise, or where the engine settles the calls, leaves them. */
 static void
-test_bs_lost_order_keeps_an_undisputed_lock(void) {
-    static const uint8_t slots[6] = {1U, 0U, 1U, 1U, 0U, 1U};
+test_bs_ended_reception_ends_its_calls(void) {
+    static const uint8_t contrary[6] = {1U, 0U, 1U, 1U, 0U, 1U};
+    static const uint8_t in_order[6] = {1U, 0U, 1U, 0U, 1U, 0U};
     static const uint8_t burst_a[6] = {1U, 1U, 0U, 0U, 0U, 0U};
 
-    enum { UNDISPUTED = 0, JUST_LOCKED, DISPUTED, NO_LOCK, BROKEN, CASES };
+    enum { ORDER_LOST = 0, BROKEN, STREAM_GAP, INPUT_ENDS, CASES };
 
-    for (int which = UNDISPUTED; which < CASES; which++) {
+    for (int which = ORDER_LOST; which < CASES; which++) {
         dsd_opts* opts;
         dsd_state* state;
         new_fixture(&opts, &state);
         state->currentslot = 0;
-        state->dmr_color_code = 5;
-        load_burst_run(slots, burst_a, 6U);
+        load_burst_run(which == ORDER_LOST ? contrary : in_order, burst_a, 6U);
         g_any_voice_open = 1;
-        state->dmr_confidence_locked = which == NO_LOCK ? 0U : 1U;
-        state->dmr_confidence_color_code = 0U; /* as the bursts' EMBs name */
-        state->dmr_confidence_candidate_cc = which == DISPUTED ? 9U : 0U;
-        state->dmr_confidence_candidate_count = which == DISPUTED ? 1U : (which == JUST_LOCKED ? 2U : 0U);
-        state->dmr_cach_counter = 2;
-        g_epoch_at = which == BROKEN ? (size_t)144U * 4U : SIZE_MAX;
+        g_epoch_at = which == BROKEN || which == STREAM_GAP ? (size_t)144U * 4U : SIZE_MAX;
+        if (which == STREAM_GAP) {
+            state->input_interrupt_reason = DSD_INTERRUPT_STREAM_GAP;
+            g_interrupt_at = g_epoch_at;
+        }
 
         dmrBS(opts, state);
 
-        const int stands = which == UNDISPUTED || which == JUST_LOCKED;
-        assert(g_process_mbe_calls == 12U && g_reset_blocks_calls == (stands ? 0U : 1U));
-        assert(!stands || state->dmr_cach_counter == 0);
-        assert(g_confidence_reset_calls == (stands ? 0U : 1U));
-        assert(g_confidence_reset_slot_calls == (stands ? 2U : 0U));
-        assert(state->dmr_color_code == (stands ? 5 : 16) && g_ras_reset_calls == (stands ? 0U : 1U));
+        const unsigned int over = which == ORDER_LOST || which == BROKEN;
+        assert(g_calls_ended[0] == over && g_calls_ended[1] == over);
+        assert(g_ends_synced[0] == over && g_ends_synced[1] == over);
         free_fixture(opts, state);
     }
 }
@@ -2782,7 +2792,7 @@ main(void) {
     test_bs_bootstrap_ends_where_the_timeline_breaks();
     test_bs_break_with_an_interruption_is_settled_once();
     test_bs_two_whole_contrary_tacts_end_the_loop();
-    test_bs_lost_order_keeps_an_undisputed_lock();
+    test_bs_ended_reception_ends_its_calls();
     test_bs_cut_cach_is_no_contrary_tact();
     test_bs_cut_cach_names_no_slot();
     test_bs_loop_end_leaves_no_voice_hint();

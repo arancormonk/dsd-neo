@@ -13,10 +13,13 @@ phase, on one 144-symbol grid or on two, under one colour code or two; the MS re
 Splice: Y follows X at once on the same grid, in the other slot order, with no break. Only the bursts read before two
 TACTs told the order apart may go to the wrong slot.
 
+Recording: the voice Y sends before its own identity is read is not X's call's, whose recording ends with X.
+
 Slot preference: a call on slot 2 that starts right after the loop ended under a call on slot 1 is heard whichever slot is
 preferred.
 """
 import argparse
+import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
@@ -157,6 +160,28 @@ def splice_case(binary, root, name, x, y, frames, x_bursts, y_from):
     return None
 
 
+def recording_case(binary, root, name, x, y, looped):
+    """X's calls end inside a superframe and Y's begin with a voice header, under one colour code: how long X's recordings are
+    against those of X alone. A splice's first burst may still go to the old slot."""
+    def recorded(part, dibits, passes):
+        home = root / f"{name}-{part}"
+        (home / "calls").mkdir(parents=True)
+        run(binary, home, name, dibits, ("-P", "-7", "calls", "--wav-journal", "journal"), passes)
+        lengths = {}
+        for line in (home / "journal").read_text().splitlines():
+            entry = json.loads(line)
+            if entry.get("type") == "publish":
+                lengths.setdefault(str(entry["target"]), entry["duration_ms"])
+        return {target: length for target, length in lengths.items() if target in ("100", "101")}
+
+    alone = recorded("alone", x, 1)
+    both = recorded("both", y + bytes(2000) + x if looped else x + y, 2 if looped else 1)
+    spare = 0 if looped else 60
+    if "100" not in alone or alone.keys() != both.keys() or any(both[t] > alone[t] + spare for t in alone):
+        return f"{name}: X's recordings last {both} ms, alone {alone}"
+    return None
+
+
 def preference_case(binary, root, x, y):
     """X's calls, the last burst three times over, as from a carrier gone dead, which ends the loop, then Y's from slot 2's
     burst A on: the hint X's call left on slot 1 must not silence slot 2."""
@@ -214,6 +239,11 @@ def main():
                 frames = {bits: own for bits, own in frames.items() if bits not in signals["x"][1]}
                 jobs.append((splice_case, f"splice-{step}", x, y, frames, 5 * 12 + 5 + 2 * step, 4 * 12 + 2 * step))
             jobs.append((preference_case, x, signals["y1"][0]))
+            y, my = (signals[name][0][19 * BURST:49 * BURST] for name in ("y1", "my1"))
+            for x_burst in (58, 60):
+                jobs.append((recording_case, f"recording-splice-{x_burst}", x[:x_burst * BURST], y, False))
+            jobs.append((recording_case, "recording-break", x[:60 * BURST], y, True))
+            jobs.append((recording_case, "recording-break-ms", mx[:60 * BURST], my, True))
             results = [pool.submit(job[0], binary, root, *job[1:]) for job in jobs]
             failures = [failure for failure in (result.result() for result in results) if failure]
         assert not failures, "\n".join(failures)

@@ -174,6 +174,15 @@ dsd_call_state_get(const dsd_state* state, uint8_t slot, dsd_call_snapshot* out)
 }
 
 int
+dsd_call_state_end_ex(dsd_state* state, uint8_t slot, double observed_m, dsd_call_end_reason reason) {
+    (void)state;
+    (void)slot;
+    (void)observed_m;
+    (void)reason;
+    return 0;
+}
+
+int
 dsd_format_local_datetime(time_t timestamp, dsd_local_datetime_format format, char* out, size_t out_size) {
     (void)timestamp;
     (void)format;
