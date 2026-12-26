@@ -956,8 +956,12 @@ avoids and call skips, as an import does.
   [config-system.md](config-system.md)). `digital_resample` needs no source
   beside it; a SoapySDR setting is read only beside `source = "soapy"`, which
   restarts the running device when the `soapy_args` it names are that device's
-  and opens another one (the default, with none named) when they are not. While a tune is unanswered
-  a config that restarts or reopens the receiver is refused whole, with
+  and opens another one (the default, with none named) when they are not.
+  An `airspy` `[input]` over a running Airspy reopens it for a new frequency,
+  gain or bias tee setting too; its squelch and volume alone apply live. A
+  running `-Y` or trunk scan keeps its own frequency. While a tune is unanswered
+  a config that restarts or reopens the receiver, or names an Airspy's
+  frequency, is refused whole, with
   nothing changed (`Config not applied: a tune is in progress; load it again`):
   send it again.
 

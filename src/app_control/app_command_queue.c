@@ -1921,20 +1921,6 @@ ui_restore_radio_input(dsd_opts* opts, const ui_radio_input* in) {
     opts->real_if = in->real_if;
 }
 
-/* The squelch fields and the analog default's standing @p in holds (issue #899), as dsd_squelch_standing_capture()
-   takes them. */
-static void
-ui_radio_input_squelch_standing(const ui_radio_input* in, dsd_squelch_standing* out) {
-    DSD_MEMSET(out, 0, sizeof(*out));
-    out->level = in->rtl_squelch_level;
-    out->mode = in->rtl_squelch_mode;
-    out->margin_db = in->rtl_squelch_margin_db;
-    out->default_state = in->squelch_default_state;
-    out->base_level = in->squelch_default_base_level;
-    out->base_mode = in->squelch_default_base_mode;
-    out->base_margin_db = in->squelch_default_base_margin_db;
-}
-
 /* Whether the config apply running over the input @p before holds ended the analog default (issue #899): its squelch
    keys are a squelch someone set, which a rollback of its input does not undo. */
 static int
@@ -1996,7 +1982,8 @@ ui_cfg_restore_mode_extras(dsd_opts* opts, dsd_state* state, const ui_cfg_mode_e
    which, with @c scanner_after, the scanner setting the config leaves (decided at the end of the apply, so the live
    flag still says what runs while the input is reopened: cfg_take_scan_owner()), decides whether the scope resumes
    (ui_cmd_leaves_scanner_scope()). @c open_settings_change says whether the config changes a setting the running radio
-   reads only when it opens (cfg_changes_open_settings(), issue #1072), asked before the staging writes the options. */
+   reads only when it opens (cfg_changes_open_settings(), issue #1072), asked before the staging writes the options, and
+   @c reopens whether it reopens the radio at all (cfg_radio_reopen()), which decides for an Airspy (issue #1174). */
 typedef struct {
     ui_radio_input input;
     dsd_scan_settings receive;
@@ -2004,6 +1991,7 @@ typedef struct {
     int was_scanner;
     int scanner_after;
     int open_settings_change;
+    int reopens;
 } ui_cfg_rollback;
 
 static int cfg_changes_open_settings(const dsd_opts* opts, const dsd_state* state, const dsdneoUserConfig* cfg);
@@ -2067,8 +2055,10 @@ ui_scan_row_resumed_monitor(const dsd_opts* opts, const dsd_state* state, const 
  * that ran is running again, on the receive profile its stream ran (under a scan row, the row's, not the configured
  * settings the suspended scope's options hold, which the old rate need not run), without the I/Q capture and with the
  * input failure the session had latched before the apply (svc_rtl_restart_recovery_locked()), and the toast says why
- * ("Config not applied: ..."). Returns -1 then, and the caller fails the apply. The rest of the config stays applied
- * (its output, trunking, logging, alerts, recording and DSP sections, the group list it imported). With no stream running before the apply there is no input to put back: the config stays applied,
+ * ("Config not applied: ...", or "Config not applied; no input running: ..." when the input that ran did not start again
+ * either). Returns -1 then, and the caller fails the apply. The rest of the config stays applied (its output, trunking,
+ * logging, alerts, recording and DSP sections, the group list it imported). With no stream running before the apply
+ * there is no input to put back: the config stays applied,
  * and the toast says why the input it opened did not start ("Config applied; no input running: ..."), returning -1 all
  * the same, failing the apply as a failed start fails Input > Switch source, or, when that input runs but refuses the
  * scan row, says so ("Config applied; the scan row cannot run: ...") and returns 1, which fails the apply with the new
@@ -2105,12 +2095,14 @@ ui_cfg_settle_reopen(dsd_opts* opts, dsd_state* state, int rc, const ui_cfg_roll
         dsd_squelch_analog_default_end(opts);
     }
     int capture_stopped = 0;
+    const char* prefix = "Config not applied: ";
     if (svc_rtl_restart_recovery_locked(opts, state, before->input.stream_running, before->input.iq_capture_requested,
                                         &before->input.failure, &capture_stopped)
         != 0) {
         LOG_ERROR("Config: the input it replaced did not restart either; no radio input is running.\n");
+        prefix = "Config not applied; no input running: ";
     }
-    ui_set_rollback_toast(state, "Config not applied: ", why, capture_stopped);
+    ui_set_rollback_toast(state, prefix, why, capture_stopped);
     return -1;
 }
 
@@ -5049,9 +5041,10 @@ cfg_uses_rtl_runtime(const dsdneoUserConfig* cfg) {
 
 static void
 apply_cfg_live_rtl_ppm_request(dsd_opts* opts, const dsdneoUserConfig* cfg, int old_audio_in_type) {
-    /* A stream has no tuner to correct: its config's rtl_ppm is not applied (the sender tunes). */
+    /* A stream has no tuner to correct: its config's rtl_ppm is not applied (the sender tunes). Nor does an Airspy take
+       a correction. */
     if (!opts || old_audio_in_type != AUDIO_IN_RTL || opts->audio_in_type != AUDIO_IN_RTL || !cfg_uses_rtl_runtime(cfg)
-        || !cfg->rtl_ppm_is_set || cfg_is_fixed_stream_source(cfg)) {
+        || !cfg->rtl_ppm_is_set || cfg_is_fixed_stream_source(cfg) || cfg->input_source == DSDCFG_INPUT_AIRSPY) {
         return;
     }
     /* Config apply must mint a fresh request generation even when the input
@@ -5731,91 +5724,155 @@ apply_cfg_pulse_out_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUs
     return 0;
 }
 
-/* An Airspy [input] over a running Airspy applies live rather than reopening it. Pure option logic, so the config
-   check (cfg_radio_reopen()) reads it in every build. */
+/* An Airspy [input] over the session's Airspy, which it reopens only for what the running stream does not take
+   (cfg_airspy_change_reopens() and what it reads at its open). Pure option logic, so the config check
+   (cfg_radio_reopen()) reads it in every build. */
 static int
-cfg_is_live_airspy(const dsdneoUserConfig* cfg, const char* old_device, int old_type) {
+cfg_is_running_airspy(const dsdneoUserConfig* cfg, const char* old_device, int old_type) {
     return cfg && cfg->has_input && cfg->input_source == DSDCFG_INPUT_AIRSPY && old_type == AUDIO_IN_RTL
            && dsd_opts_audio_in_dev_is_airspy_spec(old_device);
 }
 
-/* Whether a config's new monitor volume (@p old_volume, @p volume) reopens the running Airspy (issue #1072). The volume is
-   read as each block plays, so a new one alone applies live. Beside a new frequency or native control, which the Airspy
-   can refuse, the device reopens, as before #1072: a reopen that fails puts back all the [input] set
-   (ui_cfg_settle_reopen()), the live path only part of it. */
+/* Whether a scan that has the tuner keeps it once @p cfg is applied: a trunk scan always, which no config stops, and a
+   -Y scan unless the config's [trunking] turns it off. A paused scan has none. */
 static int
-cfg_airspy_volume_reopens(const dsd_airspy_config* old_airspy, const dsd_airspy_config* airspy, int old_volume,
-                          int volume, uint32_t old_freq_hz, uint32_t freq_hz) {
-    return volume != old_volume && (freq_hz != old_freq_hz || !dsd_airspy_controls_equal(old_airspy, airspy));
+cfg_scan_keeps_tuner(const dsd_opts* opts, const dsd_state* state, const dsdneoUserConfig* cfg) {
+    if (dsd_trunk_scan_owns_tuner(opts, state)) {
+        return 1;
+    }
+    return dsd_channel_scan_owns_tuner(opts, state) && (!cfg->has_trunking || dsd_user_config_scanner_after(cfg, opts));
+}
+
+/* Drop from @p cfg, an apply's own copy, an Airspy frequency that moves nothing: a scan's row keeps the receiver (a save
+   made on another row names that one), and one that cannot be read, or is 0, keeps the frequency the running Airspy is
+   on. A stopped Airspy opens on it, and its start refuses it. The checks and the staging then read one frequency. A
+   text no config file gives (no end in its field) is left for the checks to refuse. */
+static void
+cfg_drop_unused_airspy_frequency(const dsd_opts* opts, const dsd_state* state, dsdneoUserConfig* cfg) {
+    if (!cfg_is_running_airspy(cfg, opts->audio_in_dev, opts->audio_in_type)
+        || memchr(cfg->rtl_freq, '\0', sizeof cfg->rtl_freq) == NULL) {
+        return;
+    }
+    if (cfg_scan_keeps_tuner(opts, state, cfg)
+        || (state->rtl_ctx && cfg->rtl_freq[0] != '\0' && dsd_parse_freq_hz(cfg->rtl_freq) == 0U)) {
+        cfg->rtl_freq[0] = '\0';
+    }
+}
+
+/* Whether a config changes what a running Airspy can refuse (issue #1174): its frequency, against the one the receiver
+   is on, its gain or its bias tee, or controls the device is not known to run (dsd_opts::airspy_controls_unconfirmed).
+   The device reopens for those, as an RTL-SDR does, so that a start that fails puts back all the config set on the
+   receive side (ui_cfg_settle_reopen()). With a rigctl peer the frequency is the peer's (apply_cfg_rigctl_tune()). The
+   squelch and the monitor volume, which nothing refuses, apply on the running stream. */
+static int
+cfg_airspy_change_reopens(const dsd_opts* opts, const dsd_state* state, const dsdneoUserConfig* cfg) {
+    if (opts->airspy_controls_unconfirmed || !dsd_airspy_controls_equal(&opts->airspy, &cfg->airspy)) {
+        return 1;
+    }
+#ifdef USE_RADIO
+    return opts->use_rigctl != 1 && cfg->rtl_freq[0] != '\0'
+           && dsd_parse_freq_hz(cfg->rtl_freq) != svc_rtl_receiver_frequency(opts, state);
+#else
+    (void)state;
+    return 0;
+#endif
 }
 
 #ifdef USE_RADIO
+/* A config over an Airspy beside a rigctl peer names another frequency: the peer is tuned to it before anything reopens,
+   and answers before this returns. One it refuses leaves the config unapplied: what the config set on the receive side
+   goes back (@p before), with nothing restarted. The Airspy keeps running, on the squelch the session has beneath the
+   analog default when the config ended that. Returns 0, or -1 when refused. Caller holds the P25 SM tick guard. */
+static int
+apply_cfg_rigctl_tune(dsd_opts* opts, dsd_state* state, const ui_cfg_rollback* before) {
+    const uint32_t hz = opts->rtlsdr_center_freq;
+    if (opts->use_rigctl != 1 || !before->input.running || hz == before->input.rtlsdr_center_freq) {
+        return 0;
+    }
+    opts->rtlsdr_center_freq = before->input.rtlsdr_center_freq;
+    if (svc_rtl_tune_only(opts, state, hz) == 0) {
+        return 0;
+    }
+    const int config_ended = ui_cfg_ended_default(opts, &before->input);
+    ui_restore_receive_settings(opts, state, &before->receive);
+    ui_cfg_restore_mode_extras(opts, state, &before->mode);
+    ui_restore_radio_input(opts, &before->input);
+    if (config_ended) {
+        dsd_squelch_analog_default_end(opts);
+        svc_rtl_push_channel_squelch(opts, state);
+    }
+    ui_set_toast(state, 5, "Config not applied: the rigctl peer did not take the frequency");
+    return -1;
+}
+
+/* The reopen after apply_cfg_rigctl_tune() failed, and the rollback names the old frequency: the peer goes back to it.
+   A peer that does not is where the options then say, and the status line, unless no input runs, which that says
+   already. Caller holds the P25 SM tick guard. */
+static void
+apply_cfg_rigctl_tune_back(dsd_opts* opts, dsd_state* state, uint32_t hz) {
+    const uint32_t back_hz = opts->rtlsdr_center_freq;
+    if (opts->use_rigctl != 1 || hz == back_hz || svc_rtl_tune_only(opts, state, back_hz) == 0) {
+        return;
+    }
+    LOG_ERROR("Config: not applied, and the rigctl peer did not go back to %u Hz.\n", back_hz);
+    opts->rtlsdr_center_freq = hz;
+    if (state->rtl_ctx) {
+        char mhz[32];
+        ui_set_toast(state, 5, "Config not applied (see log); the rigctl peer stays on %s MHz",
+                     ui_toast_mhz(hz, mhz, sizeof mhz));
+    }
+}
+
+/* An Airspy [input] over the session's Airspy (cfg_is_running_airspy()). Decided before the staging
+   (ui_cfg_rollback::reopens): the device reopens, where a start that fails puts back everything the config applied to
+   the receive side (ui_cfg_settle_reopen()), or the stream runs on and takes the squelch the config left; the volume is
+   read as each block plays. Returns as apply_cfg_radio_input_tuned(). */
+static int
+apply_cfg_airspy_input(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, const ui_cfg_rollback* before) {
+    const ui_radio_input* in = &before->input;
+    opts->airspy = in->airspy;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", in->audio_in_dev);
+    const uint32_t hz = opts->rtlsdr_center_freq;
+    if (apply_cfg_rigctl_tune(opts, state, before) != 0) {
+        return -1;
+    }
+    if (!before->reopens) {
+        apply_cfg_push_squelch(opts, state);
+        return 0;
+    }
+    const int rc = ui_cfg_settle_reopen(opts, state, svc_airspy_reopen_locked(opts, state, &cfg->airspy), before);
+    if (rc < 0 && in->running) {
+        apply_cfg_rigctl_tune_back(opts, state, hz);
+    }
+    return rc;
+}
+
 /*
- * The RTL-family input a config's [input] reopens or retunes, @p before being the input the apply found. An Airspy
- * source over a running Airspy applies what it can live (svc_airspy_apply_config_locked()). A change the stream only
- * takes when it opens (a new sample rate or serial, or DSP bandwidth, svc_airspy_settings_reopen(), or a new digital
- * resample policy, ui_cfg_rollback::open_settings_change), or a new volume beside a change the Airspy can refuse
- * (cfg_airspy_volume_reopens()), reopens the running Airspy here instead, where a start that fails puts back everything
- * the config applied to the receive side (ui_cfg_settle_reopen()), the widths included: the Airspy path's own rollback keeps the width it
- * refused, so its restart is refused too. An Airspy with no stream running opens here the same way, where a start that
- * fails has nothing to put back and says why. Any other RTL-family source reopens the input for a new spec
- * (apply_cfg_rtl_hot_restart(), with or without a stream running).
+ * The RTL-family input a config's [input] reopens, @p before being the input the apply found. An Airspy source over the
+ * session's Airspy has its own rule (apply_cfg_airspy_input()). An Airspy with no stream running opens there the same
+ * way, where a start that fails has nothing to put back and says why. Any other RTL-family source reopens the input for
+ * a new spec (apply_cfg_rtl_hot_restart(), with or without a stream running).
  * The configured PPM never outlives a rollback: an RTL-SDR or rtl_tcp reopen opens with the request made before it
- * (the spec carries the PPM, the options it opens with do not), which the rollback puts back with the input, and the
- * Airspy path asks for it only once its input runs. Returns nonzero when a start failed or its stream refused the scan
- * row on air (ui_cfg_settle_reopen(): -1 with the input put back, or none to put back; 1 with the input it opened kept,
- * none having run before), or the live Airspy path failed, which fails the apply.
+ * (the spec carries the PPM, the options it opens with do not), which the rollback puts back with the input. An Airspy
+ * takes none. Returns nonzero when a start failed or its stream refused the scan row on air (ui_cfg_settle_reopen(): -1
+ * with the input put back, or none to put back; 1 with the input it opened kept, none having run before), or a rigctl
+ * peer refused an Airspy config's frequency, which fails the apply.
  */
 static int
 apply_cfg_radio_input_tuned(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg,
                             const ui_cfg_rollback* before) {
     const ui_radio_input* in = &before->input;
-    if (!cfg_is_live_airspy(cfg, in->audio_in_dev, in->audio_in_type)) {
-        apply_cfg_live_rtl_ppm_request(opts, cfg, in->audio_in_type);
-        return apply_cfg_rtl_hot_restart(opts, state, cfg, before);
-    }
-    /* The Airspy path compares the settings the config asks for with the ones the Airspy runs. */
-    opts->airspy = in->airspy;
-    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", in->audio_in_dev);
-    svc_airspy_tuning tuning;
-    DSD_MEMSET(&tuning, 0, sizeof tuning);
-    tuning.frequency = in->rtlsdr_center_freq;
-    tuning.bandwidth = in->rtl_dsp_bw_khz;
-    tuning.bandwidth_source = in->rtl_dsp_bw_source;
-    tuning.volume = in->rtl_volume_multiplier;
-    tuning.squelch = in->rtl_squelch_level;
-    tuning.squelch_mode = in->rtl_squelch_mode;
-    tuning.squelch_margin_db = in->rtl_squelch_margin_db;
-    tuning.has_squelch_standing = 1;
-    ui_radio_input_squelch_standing(in, &tuning.squelch_standing);
-    /* The config ended the analog default (its squelch keys, issue #899): a failed apply puts back the squelch the
-       session had beneath it, and keeps the default out. */
-    const int config_ended = ui_cfg_ended_default(opts, in);
-    int rc = 0;
-    if (!state->rtl_ctx || before->open_settings_change
-        || svc_airspy_settings_reopen(&in->airspy, &cfg->airspy, tuning.bandwidth, opts->rtl_dsp_bw_khz)
-        || cfg_airspy_volume_reopens(&in->airspy, &cfg->airspy, tuning.volume, opts->rtl_volume_multiplier,
-                                     tuning.frequency, opts->rtlsdr_center_freq)) {
-        rc = ui_cfg_settle_reopen(opts, state, svc_airspy_reopen_locked(opts, state, &cfg->airspy), before);
-        if (rc < 0) {
-            return rc;
-        }
-    } else {
-        rc = svc_airspy_apply_config_locked(opts, state, &cfg->airspy, &tuning);
-        if (rc != 0 && config_ended) {
-            /* The Airspy keeps running: it runs the session's squelch beneath the default from here on too. */
-            dsd_squelch_analog_default_end(opts);
-            svc_rtl_push_channel_squelch(opts, state);
-        }
+    if (cfg_is_running_airspy(cfg, in->audio_in_dev, in->audio_in_type)) {
+        return apply_cfg_airspy_input(opts, state, cfg, before);
     }
     apply_cfg_live_rtl_ppm_request(opts, cfg, in->audio_in_type);
-    return rc;
+    return apply_cfg_rtl_hot_restart(opts, state, cfg, before);
 }
 
 /* Whether the config apply that read @p carrier_seq, @p source_key and @p starts before it ran has left the carrier
-   already: a source the config changed did, where the stream started (dsd_engine_note_stream_source()), as did the
-   live Airspy retune (svc_rtl_set_freq_locked()), with no start, each moving state->carrier_seq. A reopen of the same
-   source moves it too, with a stream gap that stays on the carrier (issue #743 B19). */
+   already: a source the config changed did, where the stream started (dsd_engine_note_stream_source()), moving
+   state->carrier_seq. A reopen of the same source moves it too, with a stream gap that stays on the carrier (issue #743
+   B19). */
 static int
 apply_cfg_left_carrier(const dsd_state* state, uint32_t carrier_seq, uint64_t source_key, unsigned int starts) {
     if (state->carrier_seq == carrier_seq) {
@@ -5826,8 +5883,9 @@ apply_cfg_left_carrier(const dsd_state* state, uint32_t carrier_seq, uint64_t so
 
 /* apply_cfg_radio_input_tuned(), then a radio input left on another frequency leaves its carrier (issue #575), unless
    the apply left it already (apply_cfg_left_carrier()). What is left is a reopen of the same source on the config's
-   frequency, read as every frontend reads it (dsd_opts_tuned_freq_hz()): the input stays a radio input, so no input
-   boundary or no-carrier pass ends the reception before the next carrier syncs. A start that failed put the old input
+   frequency, a rigctl peer tuned to it, or options that now name where another program moved the receiver, read as every
+   frontend reads it (dsd_opts_tuned_freq_hz()): the input stays a radio input, so no input boundary or no-carrier pass
+   ends the reception before the next carrier syncs. A start that failed put the old input
    back, and the same source reopened for a new gain stays on its carrier. A carrier left moves the tuning generation:
    no operator's tune marks the calls heard after it (issue #903). */
 static int
@@ -10657,9 +10715,9 @@ cfg_changes_open_settings(const dsd_opts* opts, const dsd_state* state, const ds
  * A running RTL-family input (an RTL-SDR, rtl_tcp, SoapySDR or Airspy one) is reopened when the config's [input]
  * builds a radio input spec other than the one it runs (dsd_user_config_radio_input_spec()), at its DSP bandwidth:
  * a SoapySDR or Airspy device's capture rate is stepped to it exactly, as an RTL-SDR's lands on it (issue #806). An
- * Airspy source over a running Airspy applies live instead (cfg_is_live_airspy()), reopening only for settings the
- * stream takes when it opens. The same spec (an rtl_tcp source without rtl_freq for the host and port already in use,
- * say) reopens nothing for itself, but the input restarts at the rate it runs for a new gain in force, or a setting it
+ * Airspy source over a running Airspy reopens it for a setting the stream takes when it opens, and for what the device
+ * can refuse (cfg_airspy_change_reopens()). The same spec (an rtl_tcp source without rtl_freq for the host and port
+ * already in use, say) reopens nothing for itself, but the input restarts at the rate it runs for a new gain in force, or a setting it
  * reads only when it opens (cfg_changes_open_settings()). A reopen whose start fails anyway puts the running input back (ui_cfg_settle_reopen()). A
  * config apply never switches the input type, so the spec given to any other input waits for the next start, which
  * checks it (dsd_engine_setup_check_analog_width() for every live radio spec, the stream start's own check for every
@@ -10671,26 +10729,19 @@ cfg_radio_reopen(const dsd_opts* opts, const dsd_state* state, const dsdneoUserC
     if (opts->audio_in_type != AUDIO_IN_RTL) {
         return CFG_REOPEN_NONE;
     }
-    if (cfg_is_live_airspy(cfg, opts->audio_in_dev, opts->audio_in_type)) {
-        /* The Airspy path applies what it can live, but reopens the device for a new sample rate or serial, or a DSP
-           bandwidth other than the stream opened with (svc_airspy_settings_reopen()), with the shared tuning the config
-           applies (apply_shared_radio_tuning_from_config()). A reopen runs at the new DSP bandwidth, which the live
-           rate step lands the Airspy's capture rate on (issue #806), as does the open of an Airspy that is stopped. A
-           reopen for the digital resample policy, or for a new volume beside another change
-           (cfg_airspy_volume_reopens()), runs at the rate the Airspy runs now, which the running front end holds the
+    if (cfg_is_running_airspy(cfg, opts->audio_in_dev, opts->audio_in_type)) {
+        /* A new sample rate or serial, or a DSP bandwidth other than the stream opened with
+           (svc_airspy_settings_reopen()), as the config applies it (apply_shared_radio_tuning_from_config()): a reopen
+           runs at the new DSP bandwidth, which the live rate step lands the Airspy's capture rate on (issue #806), as
+           does the open of an Airspy that is stopped. A reopen for the digital resample policy, a frequency or a control
+           (cfg_airspy_change_reopens()) runs at the rate the Airspy runs now, which the running front end holds the
            configured width the stream opens on to, changed or not (issue #578). */
-        const int bw_khz = cfg_reopen_rtl_bw_khz(opts, cfg);
-        const int next_bw_khz = dsd_analog_rtl_dsp_bw_or_default(bw_khz);
+        const int next_bw_khz = dsd_analog_rtl_dsp_bw_or_default(cfg_reopen_rtl_bw_khz(opts, cfg));
         if ((state && !state->rtl_ctx)
             || svc_airspy_settings_reopen(&opts->airspy, &cfg->airspy, opts->rtl_dsp_bw_khz, next_bw_khz)) {
             return CFG_REOPEN_AT_RTL_BW;
         }
-        const int next_volume =
-            dsd_opts_rtl_volume_multiplier_or_default(cfg->rtl_volume ? cfg->rtl_volume : opts->rtl_volume_multiplier);
-        const uint32_t next_freq_hz = cfg->rtl_freq[0] ? dsd_parse_freq_hz(cfg->rtl_freq) : opts->rtlsdr_center_freq;
-        return cfg_changes_open_settings(opts, state, cfg)
-                       || cfg_airspy_volume_reopens(&opts->airspy, &cfg->airspy, opts->rtl_volume_multiplier,
-                                                    next_volume, opts->rtlsdr_center_freq, next_freq_hz)
+        return cfg_changes_open_settings(opts, state, cfg) || cfg_airspy_change_reopens(opts, state, cfg)
                    ? CFG_REOPEN_AT_RUNNING_RATE
                    : CFG_REOPEN_NONE;
     }
@@ -12396,6 +12447,18 @@ cfg_keep_session_audio_layout(dsd_opts* opts, int channels, int rate_hz) {
 }
 
 #ifdef USE_RADIO
+/* Before a config is staged: whether it reopens the receiver, which then starts from where it is tuned (issue #1072),
+   and what a rollback puts back. A config apply holds the P25 SM tick guard. */
+static void
+cfg_begin_radio_side(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, ui_cfg_rollback* rollback) {
+    const int reopens = cfg_radio_reopen(opts, state, cfg) != CFG_REOPEN_NONE;
+    if (reopens) {
+        svc_rtl_adopt_receiver_frequency(opts, state);
+    }
+    ui_cfg_capture_rollback(opts, state, cfg, rollback);
+    rollback->reopens = reopens;
+}
+
 /* The radio input a config leaves: its [input], a replay's re-plan, and the front-end settings the stream that runs then
    takes with no restart. Whatever became of the input, the options hold them by now: a rollback has put its own back.
    Returns 0, or non-zero when the input did not run as the config asks (apply_cfg_radio_input()). */
@@ -12436,6 +12499,7 @@ cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int
     DSD_SNPRINTF(old_audio_out_dev, sizeof old_audio_out_dev, "%s", opts->audio_out_dev);
 
     DSD_MEMCPY(&cfg, c->data, sizeof cfg);
+    cfg_drop_unused_airspy_frequency(opts, state, &cfg);
     *input_outcome = CFG_INPUT_OPENED;
     const int prepare_rc = cfg_begin_apply(opts, state, &cfg, c->n >= sizeof(dsd_app_config_load_payload));
     if (prepare_rc != UI_CMD_APPLY_COMPLETED) {
@@ -12446,12 +12510,8 @@ cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int
     const cfg_scan_owner owner_before = {opts->trunk_enable, opts->scanner_mode};
     ui_stage_analog_entry(opts, state);
 #ifdef USE_RADIO
-    /* A config that reopens the receiver starts from where it is tuned (issue #1072). */
     ui_cfg_rollback rollback;
-    if (cfg_radio_reopen(opts, state, &cfg) != CFG_REOPEN_NONE) {
-        svc_rtl_adopt_receiver_frequency(opts, state); // a config apply holds the guard
-    }
-    ui_cfg_capture_rollback(opts, state, &cfg, &rollback);
+    cfg_begin_radio_side(opts, state, &cfg, &rollback);
 #endif
     cfg_recording recording_before;
     cfg_recording_of(opts, &recording_before);
@@ -13007,7 +13067,7 @@ command_updates_scan_mode(const struct dsd_app_command* c) {
  * the P25 SM tick guard: the watchdog's release-time audio flush evaluates policy
  * under it (#554). The guard is not re-entrant. Nothing reached from these commands
  * may acquire it with p25_sm_tick_guard_enter(), run_manual_retune_guarded(),
- * svc_rtl_restart(), svc_airspy_apply_config() or noCarrier(); use the _locked forms.
+ * svc_rtl_restart(), svc_airspy_apply() or noCarrier(); use the _locked forms.
  * TRUNK_SET and RTL_SET_FREQ deliberately use narrow brackets instead. */
 static int
 command_writes_policy_store(const struct dsd_app_command* c) {
@@ -13652,15 +13712,19 @@ cmd_chain_of(const dsd_opts* opts, const dsd_state* state) {
 
 /* A config that restarts or reopens the running radio (cfg_radio_reopen(), issue #1072) is refused whole while a tune is
    unanswered: a trunking state machine's, a scan row's or target's, or a manual one. The stop would drop the tune, and
-   the start would open on whichever of the two channels the options name. Whatever receiver or frequency the config
-   names, with no comparing: one receiver has many spellings. A tune is answered within moments, by the receiver or by
-   its end, so the same config loads then. */
+   the start would open on whichever of the two channels the options name. So is an Airspy's that names a frequency,
+   even the tune's own target: the tune can still fail, and take the receiver and the options off it after the load
+   (issue #1174). Whatever receiver or frequency the config names, with no comparing: one receiver has many spellings. A
+   tune is answered within moments, by the receiver or by its end, so the same config loads then. */
 static int
 cfg_check_no_tune_in_progress(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg) {
-    if (!state->rtl_ctx || !svc_tune_in_progress() || cfg_radio_reopen(opts, state, cfg) == CFG_REOPEN_NONE) {
+    const int names_airspy_freq =
+        cfg_is_running_airspy(cfg, opts->audio_in_dev, opts->audio_in_type) && cfg->rtl_freq[0] != '\0';
+    if (!state->rtl_ctx || !svc_tune_in_progress()
+        || (!names_airspy_freq && cfg_radio_reopen(opts, state, cfg) == CFG_REOPEN_NONE)) {
         return UI_CMD_APPLY_COMPLETED;
     }
-    LOG_WARN("Config not applied: it restarts the radio, which is still tuning; load it again.\n");
+    LOG_WARN("Config not applied: it restarts or tunes the radio, which is still tuning; load it again.\n");
     ui_set_toast(state, 5, "Config not applied: a tune is in progress; load it again");
     return UI_CMD_APPLY_FAILED;
 }
@@ -13680,6 +13744,7 @@ config_refused_over_running_radio(const dsd_opts* opts, dsd_state* state, const 
         return 1;
     }
     DSD_MEMCPY(cfg, c->data, sizeof *cfg);
+    cfg_drop_unused_airspy_frequency(opts, state, cfg);
     /* And the refusals of its [input] that refuse the load whole (issue #947): a file_path that names an input, a
        flagged IF value no INI text gives, a fixed live stream it cannot run, a change to the running IF audio input, or
        a switch to one. Found after the suspend, they too ended the call a resumed row's polarity reset. */

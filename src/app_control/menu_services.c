@@ -70,7 +70,6 @@
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <dsd-neo/runtime/tuner_owner.h>
 #include <limits.h>
-#include <math.h>
 #include <sndfile.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -2345,6 +2344,11 @@ svc_rtl_name_receiver_frequency(dsd_opts* opts, dsd_state* state) {
     }
 }
 
+uint32_t
+svc_rtl_receiver_frequency(const dsd_opts* opts, const dsd_state* state) {
+    return g_svc_rtl_ran.known ? g_svc_rtl_ran.receiver_hz : svc_rtl_receiver_hz(opts, state, svc_tune_in_progress());
+}
+
 void
 svc_rtl_adopt_receiver_frequency(dsd_opts* opts, dsd_state* state) {
     if (opts && state && g_svc_rtl_ran.known) {
@@ -2475,6 +2479,7 @@ svc_rtl_start_locked(dsd_opts* opts, dsd_state* state) {
     }
     opts->rtl_started = 1;
     opts->rtl_needs_restart = 0;
+    opts->airspy_controls_unconfirmed = 0; /* an open programs an Airspy's controls, and fails when it refuses them */
     ++g_svc_rtl_starts;
     svc_apply_scan_autogain(opts, state);
     /* A stream on another source than the one before it is another carrier (issue #575): every start comes here, so a
@@ -2768,20 +2773,6 @@ svc_rtl_restart_recovery_locked(dsd_opts* opts, dsd_state* state, int stream_sto
     return rc;
 }
 
-static void
-svc_airspy_restore_tuning(dsd_opts* opts, const svc_airspy_tuning* tuning) {
-    opts->rtlsdr_center_freq = tuning->frequency;
-    dsd_opts_set_rtl_dsp_bw(opts, tuning->bandwidth, tuning->bandwidth_source);
-    if (tuning->has_squelch_standing) {
-        dsd_squelch_standing_restore(opts, &tuning->squelch_standing);
-    } else {
-        opts->rtl_squelch_level = tuning->squelch;
-        opts->rtl_squelch_mode = tuning->squelch_mode;
-        opts->rtl_squelch_margin_db = tuning->squelch_margin_db;
-    }
-    opts->rtl_volume_multiplier = tuning->volume;
-}
-
 /* The Airspy @p config names, as the input the next start opens. */
 static void
 svc_airspy_select(dsd_opts* opts, const dsd_airspy_config* config) {
@@ -2790,33 +2781,32 @@ svc_airspy_select(dsd_opts* opts, const dsd_airspy_config* config) {
                  config->serial);
 }
 
-/* Reopen the Airspy with @p config, and on a failed start put back @p previous and @p previous_tuning and start that
-   again, without the I/Q capture that would write over the recording, and with the input failure the session had
-   latched before the reopen (svc_rtl_restart_recovery_locked(), which sets @p out_capture_stopped when it turned the
-   capture off; may be NULL). The watchdog reads the input under the P25 SM tick guard, so the whole of it runs inside
-   one hold (issue #578): the caller's (@p guard_held), or one taken here. */
+/* Reopen the Airspy with @p config, and on a failed start put back the settings, the frequency and the squelch standing
+   it ran, which the start may have moved, and start that again, without the I/Q capture that would write over the
+   recording, and with the input failure the session had latched before the reopen (svc_rtl_restart_recovery_locked(),
+   which sets @p out_capture_stopped when it turned the capture off; may be NULL). The watchdog reads the input under the
+   P25 SM tick guard, so the whole of it runs inside one hold (issue #578). */
 static int
-svc_airspy_reopen_impl(dsd_opts* opts, dsd_state* state, const dsd_airspy_config* config,
-                       const dsd_airspy_config* previous, const svc_airspy_tuning* previous_tuning, int guard_held,
-                       int* out_capture_stopped) {
-    if (!guard_held) {
-        p25_sm_tick_guard_enter();
-    }
+svc_airspy_reopen(dsd_opts* opts, dsd_state* state, const dsd_airspy_config* config, int* out_capture_stopped) {
+    p25_sm_tick_guard_enter();
     dsd_input_failure_record failure_before;
     dsd_input_failure_get_record(&failure_before);
     const int stream_stopped = state->rtl_ctx != NULL;
     const int capture_before = opts->iq_capture_requested;
+    const dsd_airspy_config previous = opts->airspy;
+    const uint32_t frequency = opts->rtlsdr_center_freq;
+    dsd_squelch_standing squelch;
+    dsd_squelch_standing_capture(opts, &squelch);
     svc_airspy_select(opts, config);
     const int rc = svc_rtl_restart_locked(opts, state);
     if (rc != 0) {
-        svc_airspy_select(opts, previous);
-        svc_airspy_restore_tuning(opts, previous_tuning);
+        svc_airspy_select(opts, &previous);
+        opts->rtlsdr_center_freq = frequency;
+        dsd_squelch_standing_restore(opts, &squelch);
         (void)svc_rtl_restart_recovery_locked(opts, state, stream_stopped, capture_before, &failure_before,
                                               out_capture_stopped);
     }
-    if (!guard_held) {
-        p25_sm_tick_guard_leave();
-    }
+    p25_sm_tick_guard_leave();
     return rc;
 }
 
@@ -2831,85 +2821,17 @@ svc_airspy_reopen_locked(dsd_opts* opts, dsd_state* state, const dsd_airspy_conf
     return rc;
 }
 
-/* Squelch is a linear power level; differences below this are the same threshold. The mode and the dynamic margin are
-   part of the setting too. */
+/* The gain and bias tee written to the running Airspy, and named in the options once it took them. One it refuses goes
+   back to the controls it accepted last (airspy_source_controls()). */
 static int
-svc_airspy_squelch_changed(const svc_airspy_tuning* previous, const dsd_opts* current) {
-    return fabs(previous->squelch - current->rtl_squelch_level) > 1e-12
-           || previous->squelch_mode != current->rtl_squelch_mode
-           || (dsd_squelch_mode_is_dynamic(current->rtl_squelch_mode)
-               && previous->squelch_margin_db != current->rtl_squelch_margin_db);
-}
-
-/* In-place path: native controls first, then the shared tuning the stream did not reopen for. */
-static int
-svc_airspy_apply_live(dsd_opts* opts, dsd_state* state, const dsd_airspy_config* config,
-                      const svc_airspy_tuning* previous_tuning, int guard_held) {
-    int rc = rtl_stream_airspy_controls(config);
+svc_airspy_write_controls(dsd_opts* opts, const dsd_airspy_config* config) {
+    const int rc = rtl_stream_airspy_controls(config);
     if (rc != 0) {
-        svc_airspy_restore_tuning(opts, previous_tuning);
         return rc;
     }
     opts->airspy = *config;
-    if (previous_tuning->frequency != opts->rtlsdr_center_freq) {
-        uint32_t frequency = opts->rtlsdr_center_freq;
-        opts->rtlsdr_center_freq = previous_tuning->frequency;
-        rc = guard_held ? svc_rtl_set_freq_locked(opts, state, frequency) : svc_rtl_set_freq(opts, state, frequency);
-        if (rc == RTL_STREAM_TUNE_TIMEOUT) {
-            /* Accepted-but-pending requests remain owned by the controller. DEFERRED
-             * means the request was never queued (replay, PPM training, or a
-             * competing tagged retune), so it is reported as a failure. */
-            opts->rtlsdr_center_freq = frequency;
-            rc = 0;
-        }
-        if (rc != 0) {
-            svc_airspy_restore_tuning(opts, previous_tuning);
-            return rc;
-        }
-    }
-    /* What the channel runs, the analog default where it belongs (issue #899), not the bare value an apply wrote; under
-       a suspended scan scope the row's (svc_rtl_push_channel_squelch()), on the channel a native retune puts on air
-       once it lands, or the one on air. */
-    (void)dsd_squelch_analog_default_sync(opts, state);
-    if (svc_airspy_squelch_changed(previous_tuning, opts)) {
-        svc_rtl_push_channel_squelch(opts, state);
-    }
+    opts->airspy_controls_unconfirmed = 0;
     return 0;
-}
-
-/* svc_airspy_apply_config(), holding the guard when @p guard_held is 0, and setting @p out_capture_stopped (may be
-   NULL; 0 on entry) when the restart of the settings a failed reopen replaced turned the I/Q capture off. */
-static int
-svc_airspy_apply_config_impl(dsd_opts* opts, dsd_state* state, const dsd_airspy_config* config,
-                             const svc_airspy_tuning* previous_tuning, int guard_held, int* out_capture_stopped) {
-    if (out_capture_stopped) {
-        *out_capture_stopped = 0;
-    }
-    if (!opts || !state || !previous_tuning || !dsd_airspy_config_valid(config)) {
-        return -1;
-    }
-    if (!dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev)) {
-        return DSD_ERR_NOT_SUPPORTED;
-    }
-    dsd_airspy_config previous = opts->airspy;
-    int reopen = svc_airspy_settings_reopen(&previous, config, previous_tuning->bandwidth, opts->rtl_dsp_bw_khz);
-    int rc = (reopen || !state->rtl_ctx) ? svc_airspy_reopen_impl(opts, state, config, &previous, previous_tuning,
-                                                                  guard_held, out_capture_stopped)
-                                         : svc_airspy_apply_live(opts, state, config, previous_tuning, guard_held);
-    (void)rtl_stream_airspy_info(&opts->airspy_info);
-    return rc;
-}
-
-int
-svc_airspy_apply_config(dsd_opts* opts, dsd_state* state, const dsd_airspy_config* config,
-                        const svc_airspy_tuning* previous_tuning) {
-    return svc_airspy_apply_config_impl(opts, state, config, previous_tuning, 0, NULL);
-}
-
-int
-svc_airspy_apply_config_locked(dsd_opts* opts, dsd_state* state, const dsd_airspy_config* config,
-                               const svc_airspy_tuning* previous_tuning) {
-    return svc_airspy_apply_config_impl(opts, state, config, previous_tuning, 1, NULL);
 }
 
 int
@@ -2917,21 +2839,18 @@ svc_airspy_apply(dsd_opts* opts, dsd_state* state, const dsd_airspy_config* conf
     if (out_capture_stopped) {
         *out_capture_stopped = 0;
     }
-    if (!opts) {
+    if (!opts || !state || !dsd_airspy_config_valid(config)) {
         return -1;
     }
-    svc_airspy_tuning tuning;
-    DSD_MEMSET(&tuning, 0, sizeof tuning);
-    tuning.frequency = opts->rtlsdr_center_freq;
-    tuning.bandwidth = opts->rtl_dsp_bw_khz;
-    tuning.bandwidth_source = opts->rtl_dsp_bw_source;
-    tuning.volume = opts->rtl_volume_multiplier;
-    tuning.squelch = opts->rtl_squelch_level;
-    tuning.squelch_mode = opts->rtl_squelch_mode;
-    tuning.squelch_margin_db = opts->rtl_squelch_margin_db;
-    tuning.has_squelch_standing = 1;
-    dsd_squelch_standing_capture(opts, &tuning.squelch_standing);
-    return svc_airspy_apply_config_impl(opts, state, config, &tuning, 0, out_capture_stopped);
+    if (!dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev)) {
+        return DSD_ERR_NOT_SUPPORTED;
+    }
+    const int bw_khz = opts->rtl_dsp_bw_khz;
+    const int rc = (!state->rtl_ctx || svc_airspy_settings_reopen(&opts->airspy, config, bw_khz, bw_khz))
+                       ? svc_airspy_reopen(opts, state, config, out_capture_stopped)
+                       : svc_airspy_write_controls(opts, config);
+    (void)rtl_stream_airspy_info(&opts->airspy_info);
+    return rc;
 }
 
 /* The spec that names the RTL-SDR, in the field the next open reads, as the change found it or makes it. The spec alone

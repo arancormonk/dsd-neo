@@ -34104,6 +34104,9 @@ if(
             "LINKER:--wrap=rtl_stream_tune_outstanding"
             "LINKER:--wrap=rtl_stream_receive_request_outcome"
             "LINKER:--wrap=dsd_symbol_note_timing_rate"
+            "LINKER:--wrap=io_control_set_freq_tagged"
+            "LINKER:--wrap=dsd_audio_switch_output_device"
+            "LINKER:--wrap=dsd_audio_reconfigure_output_for_input_policy"
     )
     add_test(
         NAME UI_CONFIG_LIVE_RADIO

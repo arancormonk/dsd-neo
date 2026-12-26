@@ -613,6 +613,10 @@ struct dsd_opts {
     int airspy_list;
     int rtl_list;            /* --rtl-list: list the RTL-SDR dongles and exit */
     int airspy_config_error; /* Invalid INI airspy_serial; cleared only by a valid serial override. */
+    /* 1 when the running Airspy refused the gain or bias tee @c airspy names (Signal search putting the session's back),
+       so what it runs is not known to be that: until a write of the controls or an open succeeds, a config counts them as
+       changed (issue #1174). Decoder thread only, never saved. */
+    int airspy_controls_unconfirmed;
     char soapy_profile[32];
     char soapy_stream_format[16];
     char soapy_antenna[64];

@@ -24240,7 +24240,8 @@ test_config_policy_reopen_holds_the_unchanged_width(void) {
     rc |= expect_str("antenna only under a row: antenna kept", opts.soapy_antenna, "");
     DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "airspy");
 
-    /* A configured 12.5 kHz the running rate filters: the Airspy reopens for the policy. */
+    /* A configured 12.5 kHz the running rate filters: the Airspy reopens for the policy, on the row's frequency, which the
+       running scan keeps whatever the config names (issue #1174). */
     (void)dsd_scan_mode_set_configured_analog_width(&opts, &state, DSD_ANALOG_DEMOD_FM, 12500);
     reset_rx_family_wrap();
     g_fake_demod_rate_hz = 24000;
@@ -24252,8 +24253,8 @@ test_config_policy_reopen_holds_the_unchanged_width(void) {
     rc |= expect_int("policy only, width fits: applied", dsd_app_command_test_last_failed(), 0);
     rc |= expect_int("policy only, width fits: reopened", g_config_rtl_creates == 1 && state.rtl_ctx != NULL, 1);
     rc |= expect_int("policy only, width fits: policy applied", opts.digital_resample_mode, 2);
-    rc |= expect_int("policy only, width fits: on the frequency the config names",
-                     g_config_rtl_create_freq == 852500000L && opts.rtlsdr_center_freq == 852500000U, 1);
+    rc |= expect_int("policy only, width fits: on the row's frequency",
+                     g_config_rtl_create_freq == 851375000L && opts.rtlsdr_center_freq == 851375000U, 1);
 
     dsd_scan_mode_leave(&opts, &state);
     reset_config_rtl_wrap();

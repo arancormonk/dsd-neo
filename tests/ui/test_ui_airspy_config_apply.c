@@ -76,6 +76,10 @@ static uint32_t test_open_freq;
 static int test_open_bw;
 static int test_open_volume;
 static uint32_t test_open_rate;
+static int test_open_bias_tee;
+static int test_controls;
+/* The gate the last start opened on, when the decoder had resolved one. */
+static rtl_stream_start_gate test_open_gate;
 /* Issue #578: the analog profile the last create opened with, and the DSP rate a start refuses a width at (0: none).
    A start refuses a held width that rate cannot filter, as the stream's analog channel check does at the rate the
    device delivered, and records the refusal (rtl_stream_start_analog_refusal()); every create forgets it. */
@@ -111,6 +115,7 @@ __wrap_rtl_stream_create(dsd_opts* opts, RtlSdrContext** ctx) {
     test_open_bw = opts->rtl_dsp_bw_khz;
     test_open_volume = opts->rtl_volume_multiplier;
     test_open_rate = opts->airspy.sample_rate;
+    test_open_bias_tee = opts->airspy.bias_tee;
     test_open_analog = dsd_opts_is_analog_family(opts);
     test_open_kind = opts->analog_demod;
     test_open_width = dsd_opts_analog_width_hz(opts);
@@ -127,7 +132,10 @@ __wrap_rtl_stream_create(dsd_opts* opts, RtlSdrContext** ctx) {
 int
 __wrap_rtl_stream_start_gated(RtlSdrContext* ctx, const rtl_stream_start_gate* start_gate) {
     (void)ctx;
-    (void)start_gate;
+    DSD_MEMSET(&test_open_gate, 0, sizeof test_open_gate);
+    if (start_gate) {
+        test_open_gate = *start_gate;
+    }
     const int held = (test_open_kind == DSD_ANALOG_DEMOD_AM && test_open_width == 0)
                          ? dsd_analog_width_default_hz(DSD_ANALOG_DEMOD_AM)
                          : test_open_width;
@@ -176,6 +184,7 @@ __wrap_rtl_stream_output_rate(const RtlSdrContext* ctx) {
 int
 __wrap_rtl_stream_airspy_controls(const dsd_airspy_config* config) {
     (void)config;
+    test_controls++;
     return test_fail_controls ? -1 : 0;
 }
 
@@ -327,6 +336,33 @@ carrier_codes_forgotten(const dsd_state* state) {
            && state->p2_cc == 0x293U;
 }
 
+/* Whatever a live tune would have met, a new frequency reopens the Airspy, which starts on it or goes back to the old
+   one (issue #1174). */
+static void
+test_frequencies_reopen(dsd_opts* opts, dsd_state* state, struct dsd_app_command* cmd, dsdneoUserConfig* cfg) {
+    const int tune_results[] = {RTL_STREAM_TUNE_TIMEOUT, RTL_STREAM_TUNE_DEFERRED, RTL_STREAM_TUNE_FAILED};
+    for (size_t i = 0; i < 2U * (sizeof tune_results / sizeof tune_results[0]); ++i) {
+        const uint32_t old_frequency = opts->rtlsdr_center_freq;
+        const int fails = (int)(i & 1U);
+        DSD_SNPRINTF(cfg->rtl_freq, sizeof cfg->rtl_freq, "%u", old_frequency + 1000000);
+        test_tune_result = tune_results[i / 2U];
+        test_fail_create = fails;
+        test_creates = 0;
+        seed_carrier_codes(state);
+        DSD_MEMCPY(cmd->data, cfg, sizeof(*cfg));
+        const int status = apply_config_cmd(opts, state, cmd);
+        assert(test_retunes == 0 && test_controls == 0 && test_creates == 1 + fails);
+        if (fails) {
+            assert(status == UI_CMD_APPLY_FAILED && opts->rtlsdr_center_freq == old_frequency);
+            assert(test_open_freq == old_frequency && carrier_codes_kept(state));
+        } else {
+            assert(status == UI_CMD_APPLY_COMPLETED && opts->rtlsdr_center_freq == old_frequency + 1000000);
+            assert(carrier_codes_forgotten(state));
+        }
+    }
+    test_tune_result = 0;
+}
+
 static void
 test_config_apply(int failure) {
     dsd_opts* opts = calloc(1, sizeof(*opts));
@@ -368,14 +404,25 @@ test_config_apply(int failure) {
         assert(opts->airspy.sample_rate == 0 && opts->rtl_dsp_bw_khz == 12);
         assert(opts->rtlsdr_center_freq == 851000000 && opts->rtl_volume_multiplier == 2);
         assert(test_open_freq == 851000000 && test_open_bw == 12 && test_open_volume == 2);
+        /* Issue #1174: what the Airspy runs already is not written again, so an Airspy that would refuse it fails no
+           config that changes only the volume. */
         test_fail_controls = 1;
         cfg->airspy = opts->airspy;
         cfg->rtl_bw_khz = 12;
-        cfg->rtl_volume = 2;
+        cfg->rtl_volume = 1;
+        cfg->rtl_freq[0] = '\0';
+        DSD_MEMCPY(cmd->data, cfg, sizeof(*cfg));
+        assert(apply_config_cmd(opts, state, cmd) == UI_CMD_APPLY_COMPLETED);
+        assert(test_outputs == 2);
+        assert(test_controls == 0 && test_creates == 2 && opts->rtl_volume_multiplier == 1);
+        assert(test_retunes == 0 && opts->rtlsdr_center_freq == 851000000);
+        assert(carrier_codes_kept(state));
+        /* A new bias tee opens the device on it, and one that does not start goes back to the one it ran. */
+        cfg->airspy.bias_tee = 1;
+        test_fail_create = 1;
         DSD_MEMCPY(cmd->data, cfg, sizeof(*cfg));
         assert(apply_config_cmd(opts, state, cmd) == UI_CMD_APPLY_FAILED);
-        assert(test_outputs == 2);
-        assert(test_retunes == 0 && opts->rtlsdr_center_freq == 851000000);
+        assert(test_controls == 0 && test_creates == 4 && test_open_bias_tee == 0 && opts->airspy.bias_tee == 0);
         assert(carrier_codes_kept(state));
     } else {
         DSD_SNPRINTF(cfg->rtl_freq, sizeof cfg->rtl_freq, "852M");
@@ -383,14 +430,13 @@ test_config_apply(int failure) {
         seed_carrier_codes(state);
         DSD_MEMCPY(cmd->data, cfg, sizeof(*cfg));
         assert(apply_config_cmd(opts, state, cmd) == UI_CMD_APPLY_COMPLETED);
-        assert(test_retunes == 1 && test_freq == 852000000 && test_creates == 0);
-        assert(carrier_codes_forgotten(state)); /* retuned live to another carrier */
-        /* The retune is marked a new channel before it goes, and the decoder writes the config's -55 dB once it has
-           landed (issue #899): nothing handed to the old channel. */
-        assert(test_gates == 1 && test_gate_hz == 852000000U && test_gate_event < test_retune_event);
-        assert(test_squelches == 0 && test_settings == 0);
+        /* Issue #1174: a new frequency reopens the Airspy on it; nothing is tuned live. */
+        assert(test_retunes == 0 && test_creates == 1 && test_open_freq == 852000000);
+        assert(carrier_codes_forgotten(state)); /* reopened on another carrier */
+        /* The start opens on the config's -55 dB (issue #899): nothing handed to the old channel. */
+        assert(test_gates == 0 && test_squelches == 0 && test_settings == 0 && test_rx_runs == 0);
         const dsd_squelch_setting minus55 = dsd_squelch_setting_of_level(dsd_squelch_level_from_sql(-55));
-        assert(test_rx_runs == 1 && test_rx_event > test_retune_event && test_rx_runs_gate(&minus55));
+        assert(test_open_gate.resolved && dsd_squelch_setting_equal(&test_open_gate.gate, &minus55));
         cfg->airspy.sample_rate = 2500000;
         DSD_SNPRINTF(cfg->airspy.serial, sizeof cfg->airspy.serial, "0123456789abcdef");
         cfg->rtl_bw_khz = 24;
@@ -399,7 +445,7 @@ test_config_apply(int failure) {
         seed_carrier_codes(state);
         DSD_MEMCPY(cmd->data, cfg, sizeof(*cfg));
         assert(apply_config_cmd(opts, state, cmd) == UI_CMD_APPLY_COMPLETED);
-        assert(test_creates == 1 && test_retunes == 1);
+        assert(test_creates == 2 && test_retunes == 0);
         assert(carrier_codes_forgotten(state)); /* reopened on another carrier */
         assert(test_open_freq == 853000000 && test_open_bw == 24 && test_open_volume == 3);
         assert(test_open_rate == 2500000);
@@ -407,36 +453,19 @@ test_config_apply(int failure) {
         seed_carrier_codes(state);
         DSD_MEMCPY(cmd->data, cfg, sizeof(*cfg));
         assert(apply_config_cmd(opts, state, cmd) == UI_CMD_APPLY_COMPLETED);
-        assert(test_creates == 1 && opts->rtl_volume_multiplier == 1); /* read as each block plays: nothing reopens */
+        assert(test_creates == 2 && opts->rtl_volume_multiplier == 1); /* read as each block plays: nothing reopens */
         assert(carrier_codes_kept(state));
         dsd_user_config_set_digital_resample(cfg, 2);
         DSD_MEMCPY(cmd->data, cfg, sizeof(*cfg));
         assert(apply_config_cmd(opts, state, cmd) == UI_CMD_APPLY_COMPLETED);
-        assert(test_creates == 2 && opts->digital_resample_mode == 2);
+        assert(test_creates == 3 && opts->digital_resample_mode == 2);
         assert(carrier_codes_kept(state)); /* reopened on the same carrier */
         cfg->rtl_sql = 0;
         DSD_MEMCPY(cmd->data, cfg, sizeof(*cfg));
         assert(apply_config_cmd(opts, state, cmd) == UI_CMD_APPLY_COMPLETED);
-        assert(test_creates == 2 && test_retunes == 1 && test_sql == 0.0f);
+        assert(test_creates == 3 && test_retunes == 0 && test_sql == 0.0f);
         assert(carrier_codes_kept(state));
-        const int tune_results[] = {RTL_STREAM_TUNE_TIMEOUT, RTL_STREAM_TUNE_DEFERRED, RTL_STREAM_TUNE_FAILED};
-        for (size_t i = 0; i < sizeof tune_results / sizeof tune_results[0]; ++i) {
-            uint32_t old_frequency = opts->rtlsdr_center_freq;
-            DSD_SNPRINTF(cfg->rtl_freq, sizeof cfg->rtl_freq, "%u", old_frequency + 1000000);
-            test_tune_result = tune_results[i];
-            seed_carrier_codes(state);
-            DSD_MEMCPY(cmd->data, cfg, sizeof(*cfg));
-            int status = apply_config_cmd(opts, state, cmd);
-            if (test_tune_result != RTL_STREAM_TUNE_TIMEOUT) {
-                /* DEFERRED was never queued, so it must not be reported as applied. */
-                assert(status == UI_CMD_APPLY_FAILED && opts->rtlsdr_center_freq == old_frequency);
-                assert(carrier_codes_kept(state));
-            } else {
-                assert(status == UI_CMD_APPLY_COMPLETED && opts->rtlsdr_center_freq == old_frequency + 1000000);
-                assert(carrier_codes_forgotten(state));
-            }
-            assert(test_creates == 2);
-        }
+        test_frequencies_reopen(opts, state, cmd, cfg);
     }
     state->rtl_ctx = NULL;
     freeState(state);
@@ -606,19 +635,21 @@ test_serial_cli_override(void) {
 }
 
 /*
- * Issue #899: a config apply that fails on a live Airspy puts the analog default back where it stood. An NFM session
- * runs --squelch-analog-default noise+10 over its own Off. A config with no squelch keys whose Airspy controls fail
- * (in place) or whose reopen fails (rolled back to the Airspy that ran) leaves the default in force over that Off, as
- * before the apply: before the fix the in-place failure put noise back in the squelch fields with the default marked
- * out, so the next sync took noise as the session's own and a digital decode kept it. A config whose squelch keys
- * ended the default keeps it ended after either failure, over the Off the session had beneath it, never the default's
- * noise left as a squelch someone set, and an Airspy that keeps running after the in-place failure runs that Off.
+ * Issue #899: a config apply that fails over a running Airspy puts the analog default back where it stood. An NFM
+ * session runs --squelch-analog-default noise+10 over its own Off. A config with no squelch keys whose reopen fails (for
+ * the bias tee or for a sample rate, rolled back to the Airspy that ran), or whose frequency a rigctl peer refuses (the
+ * Airspy running on, issue #1174), leaves the default in force over that Off, as before the apply. A config whose
+ * squelch keys ended the default keeps it ended after any of them, over the Off the session had beneath it, never the
+ * default's noise left as a squelch someone set, and the Airspy that runs then, on or again, runs that Off.
  */
+enum { FAIL_RIGCTL, FAIL_BIAS_TEE, FAIL_SAMPLE_RATE, FAIL_WAYS };
+
 static void
 test_config_failure_keeps_the_analog_default(void) {
-    for (int case_index = 0; case_index < 4; ++case_index) {
+    static const char* const k_ways[] = {"rigctl tune", "bias tee reopen", "sample rate reopen"};
+    for (int case_index = 0; case_index < 2 * FAIL_WAYS; ++case_index) {
         const int keys = case_index & 1;
-        const int reopen = (case_index >> 1) & 1;
+        const int way = case_index / 2;
         dsd_opts* opts = calloc(1, sizeof(*opts));
         dsd_state* state = calloc(1, sizeof(*state));
         struct dsd_app_command* cmd = calloc(1, sizeof(*cmd));
@@ -650,11 +681,14 @@ test_config_failure_keeps_the_analog_default(void) {
             cfg->rtl_sql = -60;
             cfg->rtl_sql_is_set = 1;
         }
-        if (reopen) {
-            cfg->airspy.sample_rate = 2500000;
-            test_fail_create = 1;
+        if (way == FAIL_RIGCTL) {
+            opts->use_rigctl = 1;
+            DSD_SNPRINTF(cfg->rtl_freq, sizeof cfg->rtl_freq, "852M");
+            test_tune_result = -1;
         } else {
-            test_fail_controls = 1;
+            cfg->airspy.bias_tee = way == FAIL_BIAS_TEE;
+            cfg->airspy.sample_rate = way == FAIL_SAMPLE_RATE ? 2500000 : 0;
+            test_fail_create = 1;
         }
         cmd->id = DSD_APP_CMD_CONFIG_APPLY;
         cmd->n = sizeof(*cfg);
@@ -663,14 +697,15 @@ test_config_failure_keeps_the_analog_default(void) {
         test_squelches = 0;
         test_sql = -1.0f;
         assert(apply_config_cmd(opts, state, cmd) == UI_CMD_APPLY_FAILED);
-        /* The Airspy that keeps running is told the Off the ended default leaves (review round 3): before the fix it
-           was never told, and ran the default's noise behind an Off readout. */
+        assert(test_creates == (way == FAIL_RIGCTL ? 0 : 2));
+        /* The Airspy that keeps running is told the Off the ended default leaves, and one that restarts opens on it. */
         const dsd_squelch_setting rx_off = dsd_squelch_setting_of_level(0.0);
-        if (keys && !reopen && (test_rx_runs < 1 || !test_rx_runs_gate(&rx_off))) {
-            DSD_FPRINTF(stderr,
-                        "failed in-place config with squelch keys: the receiver came to run %d gates, last "
-                        "mode %d level %g; want Off\n",
-                        test_rx_runs, test_rx_gate.mode, test_rx_gate.level);
+        const int runs_off = way == FAIL_RIGCTL
+                                 ? test_rx_runs >= 1 && test_rx_runs_gate(&rx_off)
+                                 : test_open_gate.resolved && dsd_squelch_setting_equal(&test_open_gate.gate, &rx_off);
+        if (keys && !runs_off) {
+            DSD_FPRINTF(stderr, "failed %s with squelch keys: the receiver runs mode %d level %g; want Off\n",
+                        k_ways[way], test_rx_gate.mode, test_rx_gate.level);
             assert(0);
         }
         const int want_state = keys ? DSD_SQUELCH_DEFAULT_ENDED : DSD_SQUELCH_DEFAULT_APPLIED;
@@ -684,9 +719,9 @@ test_config_failure_keeps_the_analog_default(void) {
                 stderr,
                 "failed %s config %s squelch keys: default state %d, fields mode %d level %g, base mode %d level "
                 "%g; want state %d, mode %d over an Off\n",
-                reopen ? "reopen" : "in-place", keys ? "with" : "without", opts->squelch_default_state,
-                opts->rtl_squelch_mode, opts->rtl_squelch_level, opts->squelch_default_base_mode,
-                opts->squelch_default_base_level, want_state, want_mode);
+                k_ways[way], keys ? "with" : "without", opts->squelch_default_state, opts->rtl_squelch_mode,
+                opts->rtl_squelch_level, opts->squelch_default_base_mode, opts->squelch_default_base_level, want_state,
+                want_mode);
             assert(0);
         }
         /* A switch to a digital decode then runs the session's own Off, never the default's noise. */
@@ -694,7 +729,7 @@ test_config_failure_keeps_the_analog_default(void) {
         opts->frame_dmr = 1;
         (void)dsd_squelch_analog_default_sync(opts, state);
         assert(opts->rtl_squelch_mode == DSD_SQUELCH_MODE_LEVEL && !(opts->rtl_squelch_level > 0.0));
-        test_fail_controls = 0;
+        test_tune_result = 0;
         test_fail_create = 0;
         state->rtl_ctx = NULL;
         freeState(state);
@@ -732,21 +767,11 @@ squelch_default_airspy_start(dsd_opts* opts, dsd_state* state, struct dsd_app_co
     test_tune_result = 0;
 }
 
-/*
- * Issue #899 (review rounds 4 and 6): a same-device Airspy config that changes the frequency and the squelch keeps the
- * stream running and retunes it. Starting on the inherited noise +10 and applying 852 MHz with rtl_sql = -1, the retune
- * names a channel of its own, queued before the retune is submitted; the receiver runs noise +10 on 851 MHz, starts the
- * 852 MHz channel closed where it lands, and opens it on the -1 dB the apply leaves, which the decoder writes for that
- * channel after the landing. Before round 4 the retune went first and the -1 dB setter followed once it returned, so
- * 852 MHz samples could queue under the old default.
- */
+/* A same-device Airspy config on the running NFM monitor (noise +10) with rtl_sql = -1 and rtl_freq = @p freq ("": not
+   named). */
 static void
-test_live_airspy_retune_carries_the_config_gate(void) {
-    dsd_opts* opts = calloc(1, sizeof(*opts));
-    dsd_state* state = calloc(1, sizeof(*state));
-    struct dsd_app_command* cmd = calloc(1, sizeof(*cmd));
-    dsdneoUserConfig* cfg = calloc(1, sizeof(*cfg));
-    assert(opts && state && cmd && cfg);
+airspy_squelch_config(dsd_opts* opts, dsd_state* state, struct dsd_app_command* cmd, dsdneoUserConfig* cfg,
+                      const char* freq) {
     squelch_default_airspy_start(opts, state, cmd);
     cfg->has_input = 1;
     cfg->input_source = DSDCFG_INPUT_AIRSPY;
@@ -755,24 +780,36 @@ test_live_airspy_retune_carries_the_config_gate(void) {
     cfg->rtl_volume = 2;
     cfg->rtl_sql = -1;
     cfg->rtl_sql_is_set = 1;
-    DSD_SNPRINTF(cfg->rtl_freq, sizeof cfg->rtl_freq, "852M");
+    DSD_SNPRINTF(cfg->rtl_freq, sizeof cfg->rtl_freq, "%s", freq);
     cfg->has_output = 1;
     cfg->output_backend = DSDCFG_OUTPUT_NULL;
     DSD_MEMCPY(cmd->data, cfg, sizeof(*cfg));
+}
+
+/*
+ * Issue #899: an Airspy config that changes the frequency and the squelch reopens the device (issue #1174), and the
+ * stream starts on the gate the config leaves. Starting on the inherited noise +10 and applying 852 MHz with
+ * rtl_sql = -1, the start on 852 MHz opens on -1 dB, with no retune and nothing pushed to the 851 MHz channel.
+ */
+static void
+test_airspy_reopen_carries_the_config_gate(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    struct dsd_app_command* cmd = calloc(1, sizeof(*cmd));
+    dsdneoUserConfig* cfg = calloc(1, sizeof(*cfg));
+    assert(opts && state && cmd && cfg);
+    airspy_squelch_config(opts, state, cmd, cfg, "852M");
     assert(apply_config_cmd(opts, state, cmd) == UI_CMD_APPLY_COMPLETED);
     const double want = dsd_squelch_level_from_sql(-1.0);
-    if (test_retunes != 1 || test_creates != 0 || test_gates != 1 || test_gate_hz != 852000000U
-        || !(test_gate_event < test_retune_event) || test_squelches != 0 || test_settings != 0 || test_rx_closed != 1
-        || test_rx_runs != 1 || !(test_rx_event > test_retune_event)
-        || !(fabs(test_rx_gate.level - want) <= 1e-9 * want)) {
+    const dsd_squelch_setting gate = dsd_squelch_setting_of_level(want);
+    if (test_retunes != 0 || test_creates != 1 || test_open_freq != 852000000U || !test_open_gate.resolved
+        || !dsd_squelch_setting_equal(&test_open_gate.gate, &gate) || test_gates != 0 || test_squelches != 0
+        || test_settings != 0) {
         DSD_FPRINTF(stderr,
-                    "live Airspy retune with rtl_sql = -1: %d retunes (event %d), %d creates, %d channels named (event "
-                    "%d, %u Hz), %d level and %d setting pushes (last event %d, level %g), the receiver started %d "
-                    "closed and came to run %d gates (last at event %d, level %g); want one channel named for 852 MHz "
-                    "before the one retune, closed where it lands, then -1 dB, and no push\n",
-                    test_retunes, test_retune_event, test_creates, test_gates, test_gate_event, test_gate_hz,
-                    test_squelches, test_settings, test_squelch_event, (double)test_sql, test_rx_closed, test_rx_runs,
-                    test_rx_event, test_rx_gate.level);
+                    "Airspy config with a frequency and rtl_sql = -1: %d retunes, %d creates (last on %u Hz, gate %s, "
+                    "mode %d level %g), %d channels named, %d pushes; want one create on 852 MHz opening on -1 dB\n",
+                    test_retunes, test_creates, test_open_freq, test_open_gate.resolved ? "resolved" : "open",
+                    test_open_gate.gate.mode, test_open_gate.gate.level, test_gates, test_squelches + test_settings);
         assert(0);
     }
     assert(opts->squelch_default_state == DSD_SQUELCH_DEFAULT_ENDED && opts->rtl_squelch_mode == DSD_SQUELCH_MODE_LEVEL
@@ -835,34 +872,16 @@ test_sourceless_squelch_keys_reach_the_receiver(void) {
     }
 }
 
-/* A same-device Airspy config on the running NFM monitor (noise +10) that moves it to 852 MHz with rtl_sql = -1. */
-static void
-live_airspy_squelch_config(dsd_opts* opts, dsd_state* state, struct dsd_app_command* cmd, dsdneoUserConfig* cfg) {
-    squelch_default_airspy_start(opts, state, cmd);
-    cfg->has_input = 1;
-    cfg->input_source = DSDCFG_INPUT_AIRSPY;
-    cfg->airspy = opts->airspy;
-    cfg->rtl_bw_khz = 12;
-    cfg->rtl_volume = 2;
-    cfg->rtl_sql = -1;
-    cfg->rtl_sql_is_set = 1;
-    DSD_SNPRINTF(cfg->rtl_freq, sizeof cfg->rtl_freq, "852M");
-    cfg->has_output = 1;
-    cfg->output_backend = DSDCFG_OUTPUT_NULL;
-    DSD_MEMCPY(cmd->data, cfg, sizeof(*cfg));
-}
-
 /*
- * Issue #899 (review rounds 5 and 6): the squelch a live Airspy config leaves reaches the receiver whatever tunes the
+ * Issue #899: the squelch an Airspy config leaves on the running stream reaches the receiver whatever tunes the
  * frequency. With rigctl tuning the peer (no receiver retune, so no channel named on one), the -1 dB the config leaves
- * is written for the channel the receiver is on, and it runs it; before round 5 a successful rigctl tune counted as the
- * gate's landing and the receiver kept noise +10. With the native retune accepted and still in flight
- * (RTL_STREAM_TUNE_TIMEOUT), the receiver keeps noise +10 on 851 MHz; the retune's channel starts closed where it lands
- * and the drain after it opens it on -1 dB; and when that retune fails late instead, the engine's poll of the timed-out
- * tune (dsd_engine_manual_tune_poll()) settles it, and the drain writes -1 dB for the channel the receiver stayed on.
- * Before round 5 nothing owed the push, and the receiver kept noise +10 for good. Round 7 (P2): with that timed-out tune
- * A still in flight, a second tune B the receiver refuses at once; A then lands late, closed, and the drain after its
- * outcome writes -1 dB on it: the refusal leaves nothing the decoder waits for that would keep it muted.
+ * is written for the channel the receiver is on, and it runs it. With a manual tune accepted and still in flight
+ * (RTL_STREAM_TUNE_TIMEOUT), a config that names no frequency applies, and the receiver keeps noise +10 on 851 MHz; the
+ * retune's channel starts closed where it lands and the drain after it opens it on -1 dB; and when that retune fails
+ * late instead, the engine's poll of the timed-out tune (dsd_engine_manual_tune_poll()) settles it, and the drain writes
+ * -1 dB for the channel the receiver stayed on. With that timed-out tune A still in flight, a second tune B the receiver
+ * refuses at once; A then lands late, closed, and the drain after its outcome writes -1 dB on it: the refusal leaves
+ * nothing the decoder waits for that would keep it muted.
  */
 static void
 test_live_airspy_squelch_reaches_the_receiver_whatever_tunes(void) {
@@ -874,7 +893,7 @@ test_live_airspy_squelch_reaches_the_receiver_whatever_tunes(void) {
         struct dsd_app_command* cmd = calloc(1, sizeof(*cmd));
         dsdneoUserConfig* cfg = calloc(1, sizeof(*cfg));
         assert(opts && state && cmd && cfg);
-        live_airspy_squelch_config(opts, state, cmd, cfg);
+        airspy_squelch_config(opts, state, cmd, cfg, case_index == 0 ? "852M" : "");
         const char* what = case_index == 0   ? "rigctl tunes"
                            : case_index == 1 ? "native, lands late"
                            : case_index == 2 ? "native, fails late"
@@ -883,9 +902,10 @@ test_live_airspy_squelch_reaches_the_receiver_whatever_tunes(void) {
             opts->use_rigctl = 1;
         } else {
             test_tune_result = RTL_STREAM_TUNE_TIMEOUT;
+            assert(svc_rtl_set_freq(opts, state, 852000000U) == RTL_STREAM_TUNE_TIMEOUT);
         }
         assert(apply_config_cmd(opts, state, cmd) == UI_CMD_APPLY_COMPLETED);
-        int ok = test_retunes == 1 && opts->squelch_default_state == DSD_SQUELCH_DEFAULT_ENDED;
+        int ok = test_retunes == 1 && test_creates == 0 && opts->squelch_default_state == DSD_SQUELCH_DEFAULT_ENDED;
         if (case_index == 0) {
             ok = ok && test_gates == 0 && test_rx_runs_gate(&minus1);
         } else {
@@ -940,7 +960,7 @@ main(int argc, char** argv) {
     assert(argc == 2);
     if (strcmp(argv[1], "D899") == 0) {
         test_config_failure_keeps_the_analog_default();
-        test_live_airspy_retune_carries_the_config_gate();
+        test_airspy_reopen_carries_the_config_gate();
         test_sourceless_squelch_keys_reach_the_receiver();
         test_live_airspy_squelch_reaches_the_receiver_whatever_tunes();
         return 0;

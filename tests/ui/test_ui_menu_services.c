@@ -2370,34 +2370,26 @@ test_locked_restarts(void) {
     rc |= expect_int("locked RTL lifecycle guarded", g_rtl_lifecycle_outside_guard, 0);
     rc |= expect_int("locked RTL destroys failed stream", g_rtl_destroy_calls, 1);
 
-    for (int locked = 0; locked <= 1; ++locked) {
+    {
         reset_rtl_restart_stubs();
-        g_p25_tick_guard_depth = locked;
+        g_p25_tick_guard_depth = 0;
         g_rtl_create_result = 0;
+        opts.rtlsdr_center_freq = 851000000;
         dsd_airspy_config_defaults(&opts.airspy);
         DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "airspy");
         opts.iq_capture_requested = 1;
         dsd_airspy_config next = opts.airspy;
         next.sample_rate = 2500000;
-        const svc_airspy_tuning tuning = {851000000,
-                                          12,
-                                          0.0,
-                                          2,
-                                          DSD_SQUELCH_MODE_LEVEL,
-                                          0,
-                                          DSD_RTL_DSP_BW_SOURCE_DEFAULT,
-                                          0,
-                                          {0.0, 0.0, 0, 0, 0, 0, 0, 0}};
-        const int result = locked ? svc_airspy_apply_config_locked(&opts, &state, &next, &tuning)
-                                  : svc_airspy_apply_config(&opts, &state, &next, &tuning);
+        int capture_stopped = 0;
+        const int result = svc_airspy_apply(&opts, &state, &next, &capture_stopped);
         rc |= expect_int("Airspy reopen reports start failure", result, -1);
         rc |= expect_int("Airspy candidate and rollback both restart", g_rtl_start_calls, 2);
         rc |= expect_int("Airspy candidate and rollback both destroyed", g_rtl_destroy_calls, 2);
         /* Issue #578: the reopen and the restart of the settings it replaced run inside one hold, so the watchdog
            never reads the Airspy selection or the tuning half put back. */
-        rc |= expect_int("Airspy restart enter count", g_p25_tick_guard_enter_calls, locked ? 0 : 1);
-        rc |= expect_int("Airspy restart leave count", g_p25_tick_guard_leave_calls, locked ? 0 : 1);
-        rc |= expect_int("Airspy restart preserves caller depth", g_p25_tick_guard_depth, locked);
+        rc |= expect_int("Airspy restart enter count", g_p25_tick_guard_enter_calls, 1);
+        rc |= expect_int("Airspy restart leave count", g_p25_tick_guard_leave_calls, 1);
+        rc |= expect_int("Airspy restart leaves the guard free", g_p25_tick_guard_depth, 0);
         rc |= expect_int("Airspy restart does not nest", g_p25_tick_guard_errors, 0);
         rc |= expect_int("Airspy lifecycle guarded", g_rtl_lifecycle_outside_guard, 0);
         rc |= expect_int("Airspy restores previous rate", (int)opts.airspy.sample_rate, 0);
@@ -2406,6 +2398,7 @@ test_locked_restarts(void) {
         rc |= expect_int("Airspy rollback keeps the I/Q capture",
                          g_rtl_create_captures == 1 && g_rtl_create_capture == 0, 1);
         rc |= expect_int("Airspy rollback leaves the capture off", opts.iq_capture_requested, 0);
+        rc |= expect_int("Airspy rollback says the capture stopped", capture_stopped, 1);
     }
 
     rc |= locked_restart_recovery_capture(&opts, &state);
