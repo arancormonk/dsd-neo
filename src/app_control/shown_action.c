@@ -48,7 +48,8 @@ dsd_app_shown_scan_on_air(const dsd_opts* opts, const dsd_state* state, dsd_app_
         }
         return;
     }
-    if (opts->scanner_mode != 1) {
+    /* With no list of the user's own -Y steps nowhere: the receiver stays where it was put, on no scan's row. */
+    if (opts->scanner_mode != 1 || !dsd_state_trunk_lcn_user_list_present(opts, state)) {
         return;
     }
     const int row = dsd_state_lcn_heard_row(state);
@@ -82,9 +83,9 @@ dsd_app_shown_scan_same(const dsd_app_scan_avoid_remove_payload* a, const dsd_ap
 
 int
 dsd_app_shown_call_same_target(const dsd_app_call_action_payload* a, const dsd_app_call_action_payload* b) {
-    return a->target == b->target && a->private_call == b->private_call && a->protocol_family == b->protocol_family
-           && (a->nxdn_target[0] == '\0' || b->nxdn_target[0] == '\0'
-               || strncmp(a->nxdn_target, b->nxdn_target, sizeof a->nxdn_target) == 0);
+    return a->target == b->target && a->private_call == b->private_call && a->data_call == b->data_call
+           && a->protocol_family == b->protocol_family
+           && strncmp(a->nxdn_target, b->nxdn_target, sizeof a->nxdn_target) == 0;
 }
 
 /* The family the call store judges two observations by, with P25 Phase 1 and Phase 2 one: a Phase 2 call can be opened
@@ -114,6 +115,8 @@ dsd_app_shown_call_action(const dsd_opts* opts, const dsd_state* state, uint8_t 
         return;
     }
     out->private_call = call.kind == DSD_CALL_KIND_PRIVATE_VOICE ? 1U : 0U;
+    out->data_call = call.kind == DSD_CALL_KIND_DATA ? 1U : 0U;
+    out->tuning_gen = state->tuning_gen;
     out->protocol_family = shown_protocol_family(call.protocol);
     if (DSD_SYNC_IS_NXDN(call.protocol)) {
         DSD_SNPRINTF(out->nxdn_target, sizeof out->nxdn_target, "%.*s", (int)sizeof out->nxdn_target - 1,

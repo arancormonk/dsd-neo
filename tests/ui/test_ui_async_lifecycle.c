@@ -446,6 +446,9 @@ dsd_terminal_handle_input(const dsd_opts* opts, const dsd_state* state, int c) {
     g_ncurses_input_calls++;
     g_last_ncurses_key = c;
     note_handled_key(c);
+    if (c == 'M') {
+        g_menu_open = 1; /* the test's key for the menu */
+    }
     return 0U;
 }
 
@@ -1384,6 +1387,18 @@ test_ui_menu_keys_name_the_screen_they_were_typed_at(void) {
     type_keys("f");
     dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
     rc |= expect_handled("the display without the menu", 0, 'f', 200, 1);
+
+    /* Enter typed at TG 200 while TG 300 is drawn opens the menu on TG 200. */
+    type_keys("");
+    g_named_state.tg_hold = 300U;
+    g_typed_while_drawing = 'M';
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    rc |= expect_int("the menu opened", g_menu_open, 1);
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    type_keys("g");
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_handled("the menu opened during a draw", 0, 'g', 200, 1);
+    g_menu_open = 0;
     ui_shown_forget();
     return rc;
 }

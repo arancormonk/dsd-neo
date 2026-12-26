@@ -9572,7 +9572,8 @@ call_action_check_shown(const dsd_opts* opts, dsd_state* state, const struct dsd
         return UI_CMD_APPLY_COMPLETED;
     }
     if (dsd_app_shown_call_same_target(&live, &shown) && call_action_same_list(state, &shown, &live)
-        && live.persist == shown.persist && dsd_app_shown_scan_same(&live.on_air, &shown.on_air)) {
+        && live.tuning_gen == shown.tuning_gen && live.persist == shown.persist
+        && dsd_app_shown_scan_same(&live.on_air, &shown.on_air)) {
         return 0;
     }
     call_action_refused_toast(state, &shown, &live, not_done);
@@ -10200,10 +10201,15 @@ channel_scan_hold_would_keep(dsd_state* state) {
 }
 
 /* Whether the press @p shown is about the channel on air now. A hold can always be let go where no one can say which
-   channel it is on. */
+   channel it is on; a row the receiver has not confirmed (scan_place_check_receiver()) is still not another one. */
 static int
 scan_hold_is_of_shown(const dsd_app_scan_action_payload* shown, const dsd_app_scan_avoid_remove_payload* live) {
-    return dsd_app_shown_scan_same(&shown->on_air, live) || (shown->hold == 0U && !scan_place_known(live));
+    if (shown->hold != 0U || scan_place_known(live)) {
+        return dsd_app_shown_scan_same(&shown->on_air, live);
+    }
+    dsd_app_scan_avoid_remove_payload row = *live;
+    row.kind = DSD_APP_SCAN_AVOID_KIND_LCN;
+    return row.frequency_hz == 0U || !scan_place_known(&shown->on_air) || dsd_app_shown_scan_same(&shown->on_air, &row);
 }
 
 /* A hold press that names what its frontend showed: 0 to toggle the hold, else the command's status. The hold asked for

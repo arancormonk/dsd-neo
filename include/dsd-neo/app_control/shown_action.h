@@ -30,7 +30,7 @@ extern "C" {
 /**
  * @brief The -Y row or trunk-scan target on air, named as an avoided entry is (dsd_app_scan_avoid_remove_payload).
  *
- * KIND_NONE, all zero, with no scan running or a paused one. KIND_UNKNOWN with no row heard yet, or on a -Y scan whose
+ * KIND_NONE, all zero, with no scan running, a paused one, or -Y with no channel list to step through. KIND_UNKNOWN with no row heard yet, or on a -Y scan whose
  * receiver is not on the frequency of the row heard last (a step under way, a manual tune made while the scan was
  * stopped, a snapshot pair a hop falls between) or, tuned through rigctl, has not confirmed where it is. @p out is zeroed first. A NULL @p opts or @p state reads as no scan.
  */
@@ -50,8 +50,8 @@ int dsd_app_shown_scan_same(const dsd_app_scan_avoid_remove_payload* a, const ds
 void dsd_app_shown_call_action(const dsd_opts* opts, const dsd_state* state, uint8_t slot, int cmd_id,
                                dsd_app_call_action_payload* out);
 
-/** @brief Whether @p a and @p b name one target: its number, group or private, protocol family and, on NXDN, the target as
- * shown where both have it. */
+/** @brief Whether @p a and @p b name one target: its number, group or private, voice or data, protocol family and, on NXDN,
+ * the target as shown. */
 int dsd_app_shown_call_same_target(const dsd_app_call_action_payload* a, const dsd_app_call_action_payload* b);
 
 /** @brief The scan's Hold and Avoid as shown; @c hold asks for the opposite of the hold in force. */

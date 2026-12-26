@@ -299,8 +299,38 @@ test_nxdn_prefixes_are_two_targets(void) {
     CHECK_FILE(&f, k_group_csv);
     DSD_SNPRINTF(o.target_text, sizeof o.target_text, "%s", "03-0100");
     CHECK(dsd_call_state_observe(f.state, &o, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    dsd_app_call_action_payload plain = shown;
+    plain.nxdn_target[0] = '\0'; /* a whole 16-bit address, not a Type-D one with its prefix unread */
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &plain);
+    CHECK(!blocked(&f, 100U));
     act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &shown);
     CHECK(blocked(&f, 100U));
+    fixture_close(&f);
+}
+
+/* Data to a number and a group call to it are two calls, and so are two systems' calls to one number. -Y with no list of
+   its own is no scan: the calls heard there are acted on as on any channel. */
+static void
+test_data_another_system_and_a_mapless_scan(void) {
+    fixture f;
+    fixture_open(&f, "data, system, no map");
+    heard data = group_call(100U);
+    data.kind = DSD_CALL_KIND_DATA;
+    hear(&f, data);
+    dsd_app_call_action_payload shown = shown_call(&f, DSD_APP_CMD_LOCKOUT_SLOT);
+    hear(&f, group_call(100U));
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &shown);
+    CHECK(shown.target == 100U && !blocked(&f, 100U));
+    shown = shown_call(&f, DSD_APP_CMD_LOCKOUT_SLOT);
+    f.state->tuning_gen++;
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &shown);
+    CHECK(!blocked(&f, 100U));
+    CHECK_FILE(&f, k_group_csv);
+    f.opts->scanner_mode = 1;
+    shown = shown_call(&f, DSD_APP_CMD_SKIP_SLOT);
+    CHECK(shown.on_air.kind == DSD_APP_SCAN_AVOID_KIND_NONE);
+    act(&f, DSD_APP_CMD_SKIP_SLOT, &shown);
+    CHECK_MESSAGE(f.state, "TG 100 skipped");
     fixture_close(&f);
 }
 
@@ -610,6 +640,14 @@ test_an_entry_under_way_and_a_receiver_elsewhere(void) {
     CHECK(f.state->lcn_avoid_count == 0U);
     act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
     CHECK(f.state->lcn_scan_hold == 0U);
+    /* Not one the recorded row says is on another channel, confirmed or not. */
+    f.state->lcn_scan_hold = 1U;
+    dsd_state_lcn_on_air_note(f.state, 1);
+    f.opts->rigctl_sent_freq_hz = 852012500U;
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK_MESSAGE(f.state, "The scan moved on: hold kept");
+    CHECK(f.state->lcn_scan_hold == 1U);
+    f.state->lcn_scan_hold = 0U;
     shown.hold = 1U;
     act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
     CHECK_MESSAGE(f.state, "No scan channel on air to hold");
@@ -754,6 +792,7 @@ main(void) {
     test_a_new_talker_on_the_same_talkgroup();
     test_each_field_refuses_alone();
     test_nxdn_prefixes_are_two_targets();
+    test_data_another_system_and_a_mapless_scan();
     test_the_save_setting_shown_is_the_one_used();
     test_nothing_shown_acts_on_nothing();
     test_payload_shapes();

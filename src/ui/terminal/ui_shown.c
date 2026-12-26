@@ -41,6 +41,17 @@ ui_shown_note_menu(const dsd_opts* opts, const dsd_state* state) {
 }
 
 void
+ui_shown_menu_opened(void) {
+    const dsd_app_scan_action_payload scan = g_drawn.scan;
+    const uint8_t persist = g_drawn.lockout[0].persist;
+    g_drawn = g_shown;
+    g_drawn.lockout[0].persist = persist;
+    g_drawn.lockout[1].persist = persist;
+    g_drawn.scan.hold = scan.hold;
+    g_drawn.scan.entry_seq = scan.entry_seq;
+}
+
+void
 ui_shown_settle(void) {
     g_shown = g_drawn;
 }

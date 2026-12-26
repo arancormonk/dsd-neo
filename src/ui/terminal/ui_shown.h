@@ -29,6 +29,10 @@ void ui_shown_note_screen(const dsd_opts* opts, const dsd_state* state);
  * can cover them: its rows name a slot, not the talkgroup on it. */
 void ui_shown_note_menu(const dsd_opts* opts, const dsd_state* state);
 
+/** The key just handled opened the menu: its rows take the calls and the channel that key was typed at, whatever has been
+ * drawn since. */
+void ui_shown_menu_opened(void);
+
 /** No key typed at an earlier screen is left: the keys handled from now on were typed at what is on the screen now. */
 void ui_shown_settle(void);
 

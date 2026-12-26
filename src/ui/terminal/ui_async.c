@@ -251,6 +251,9 @@ ui_handle_next_key(const dsd_opts* osnap, const dsd_state* ssnap, int tick) {
         return;
     }
     ui_handle_normal_input(ch, osnap, ssnap);
+    if (ui_menu_is_open()) {
+        ui_shown_menu_opened();
+    }
 }
 
 static void
