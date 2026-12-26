@@ -8100,9 +8100,13 @@ test_imported_map_starts_an_opening_stay(void) {
         /* A row of the map before is on air. */
         state.scan_row_scanner =
             i > 0 ? (uint8_t)DSD_SCAN_ROW_SCANNER_CHANNEL_SCAN : (uint8_t)DSD_SCAN_ROW_SCANNER_NONE;
+        const int was_opening = state.scan_y_opening_stay;
+        state.last_cc_sync_time = dsd_decode_time() - 60; /* the carrier left it alone */
         post_string(DSD_APP_CMD_IMPORT_CHANNEL_MAP, maps[i].path);
         rc |= expect_int(maps[i].label, dsd_app_drain_cmds(&opts, &state), 1);
         rc |= expect_int(maps[i].label, state.lcn_freq_count == 2 && opts.scanner_mode == 1, 1);
+        /* The carrier may hold the scan again: it starts from now. */
+        rc |= expect_int(maps[i].label, dsd_decode_time() - state.last_cc_sync_time < 30, was_opening);
         dsd_engine_channel_scan_note_opening_stay(&opts, &state);
         rc |= expect_int(maps[i].label, state.scan_y_opening_stay, maps[i].stays);
     }

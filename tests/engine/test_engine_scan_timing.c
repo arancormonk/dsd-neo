@@ -3,7 +3,6 @@
 
 #include <assert.h>
 #include <dsd-neo/app_control/scan_timing_view.h>
-#include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/channel_mode.h>
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
@@ -707,7 +706,7 @@ test_owed_recovery_publishes_the_armed_span(void) {
 }
 
 /* An -fA session on audio input behind a rigctl peer, in a -Y scan of two DMR rows, at decode time 7000 s with the
- * opening carrier up and -t run out; @p cap_ms the visit cap (0: none). The monitor has an analog call open. */
+ * opening carrier up and -t run out; @p cap_ms the visit cap (0: none). */
 static void
 opening_scan_setup(dsd_opts* opts, dsd_state* state, float hangtime, int cap_ms) {
     initOpts(opts);
@@ -755,26 +754,37 @@ opening_scan_teardown(dsd_opts* opts, dsd_state* state) {
     free(opts);
 }
 
-/* Whether the publication counts down to @p deadline_s as a retune retry, with no visit cap running beside it. */
-static int
-opening_scan_publishes_retry(const dsd_state* state, uint64_t deadline_s) {
-    const dsd_scan_timing_publication* t = &state->scan_timing;
-    return t->reason == (uint8_t)DSD_SCAN_STAY_RETUNE_RETRY && fabs(t->deadline_m - (double)deadline_s) < 1e-6
-           && t->visit_deadline_m < 0.0;
+/* From @p from_s, when an attempt ended, no other is made before the published hangtime runs out, whatever number of
+ * passes; then the next one is, and it lands. */
+static void
+opening_scan_expect_next_attempt(dsd_opts* opts, dsd_state* state, uint64_t from_s) {
+    const int before = g_tune_calls;
+    const uint64_t due_s = from_s + (uint64_t)opts->trunk_hangtime + 1U; /* the whole-second hangtime rule */
+    for (uint64_t s = from_s; s < due_s; s++) {
+        for (int pass = 0; pass < 3; pass++) {
+            opening_scan_pass(opts, state, s);
+            assert(g_tune_calls == before && state->scan_timing.reason == (uint8_t)DSD_SCAN_STAY_HANGTIME);
+            assert(fabs(state->scan_timing.deadline_m - (double)due_s) < 1e-6);
+        }
+    }
+    g_pending = 0;
+    g_tune_fails = 0;
+    opening_scan_pass(opts, state, due_s);
+    assert(g_tune_calls == before + 1 && opts->frame_dmr == 1 && !opts->analog_only
+           && state->scan_y_opening_stay == 0U);
 }
 
 /*
- * Issue #1195: a typed scan on an analog session whose first row's tune fails (@p late: after pending 3 s) while the
- * opening carrier plays on. That carrier does not hold the scan, so the attempts are spaced: one each -t, at least a
- * second (-t 0), from when the last one ended, and the countdown runs to the next. A visit cap (@p cap_ms) that runs out
- * meanwhile neither steps nor shows. A hold keeps the scan there and says so.
+ * Issue #1195: a typed scan on an analog session whose first row's tune fails (@p late: after pending 3 s; @p manual: a
+ * second one of the operator's follows) while the opening carrier plays on. That carrier does not hold the scan, so each
+ * failed attempt starts the hangtime over: the next comes -t later, not at every pass, and the countdown shows it.
  */
 static void
-test_opening_retry_is_paced(int late, float hangtime, int cap_ms) {
+test_opening_attempts_are_spaced(int late, int manual, float hangtime) {
     dsd_opts* opts = calloc(1, sizeof(*opts));
     dsd_state* state = calloc(1, sizeof(*state));
     assert(opts && state);
-    opening_scan_setup(opts, state, hangtime, cap_ms);
+    opening_scan_setup(opts, state, hangtime, 0);
     g_pending = late;
     g_tune_fails = !late;
     opening_scan_pass(opts, state, 7000U);
@@ -788,93 +798,36 @@ test_opening_retry_is_paced(int late, float hangtime, int cap_ms) {
         (void)dsd_engine_channel_scan_pending(opts, state);
         assert(!dsd_engine_channel_scan_waiting(state));
     }
-    const uint64_t span_s = hangtime >= 1.0f ? (uint64_t)hangtime : 1U;
-    for (uint64_t s = 0; s < span_s; s++) {
-        for (int pass = 0; pass < 3; pass++) {
-            opening_scan_pass(opts, state, ended_s + s);
-            assert(g_tune_calls == 1 && opening_scan_publishes_retry(state, ended_s + span_s));
-        }
+    if (manual) {
+        ended_s += 1U;
+        decode_clock_at_s(ended_s);
+        g_pending = 0;
+        g_tune_fails = 1;
+        (void)dsd_engine_channel_scan_step_manual_dir(opts, state, 1);
+        assert(g_tune_calls == 2);
     }
-    state->lcn_scan_hold = 1U;
-    dsd_engine_scan_y_timing_tick(opts, state, dsd_decode_now_mono_s(), dsd_decode_now_realtime_s());
-    assert(state->scan_timing.reason == (uint8_t)DSD_SCAN_STAY_MANUAL_HOLD);
+    opening_scan_expect_next_attempt(opts, state, ended_s);
+    opening_scan_teardown(opts, state);
+}
+
+/* The opening stay that ends with no row entered hands the scan back to the carrier from then on (issue #1195): with the
+ * digital rows avoided there is none to enter, and the anchor, which the carrier left alone past -t, starts afresh, so
+ * the call on air is not stepped off at once. */
+static void
+test_opening_stay_ends_on_a_fresh_hangtime(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts && state);
+    opening_scan_setup(opts, state, 5.0f, 0);
+    assert(dsd_channel_mode_set(state, 1, DSD_SCAN_MODE_NFM) == 0);
+    state->lcn_scan_hold = 1U; /* the stay runs past -t */
+    opening_scan_pass(opts, state, 7000U);
+    assert(state->scan_y_opening_stay == 1U && g_tune_calls == 0);
+    assert(dsd_state_trunk_lcn_avoid_set(state, 0U, 1) >= 0);
     state->lcn_scan_hold = 0U;
-
-    /* The next attempt lands. With a visit cap the abandoned step reopened the ordinary windows too
-       (no_carrier_rearm_abandoned_scan()), whose whole-second hangtime ends a second later. */
-    g_pending = 0;
-    g_tune_fails = 0;
-    opening_scan_pass(opts, state, ended_s + span_s + (cap_ms ? 1U : 0U));
-    assert(g_tune_calls == 2 && opts->frame_dmr == 1 && !opts->analog_only && state->scan_y_opening_stay == 0U);
-    opening_scan_teardown(opts, state);
-}
-
-/* The operator's own steps count as attempts (issue #1195): one refused starts the wait over, and the timed step does
- * not follow it at the same pass. */
-static void
-test_opening_retry_waits_after_a_refused_manual_step(void) {
-    dsd_opts* opts = calloc(1, sizeof(*opts));
-    dsd_state* state = calloc(1, sizeof(*state));
-    assert(opts && state);
-    opening_scan_setup(opts, state, 5.0f, 0);
-    opening_scan_pass(opts, state, 7000U);
-    assert(g_tune_calls == 1);
-    decode_clock_at_s(7001U);
-    (void)dsd_engine_channel_scan_step_manual_dir(opts, state, 1);
-    assert(g_tune_calls == 2);
-    for (uint64_t s = 7001U; s < 7006U; s++) {
-        opening_scan_pass(opts, state, s);
-        assert(g_tune_calls == 2 && opening_scan_publishes_retry(state, 7006U));
-    }
-    opening_scan_pass(opts, state, 7006U);
-    assert(g_tune_calls == 3);
-    opening_scan_teardown(opts, state);
-}
-
-/* The wait is the opening stay's (issue #1195): the session switched to a digital mode has no such stay, and its visit
- * cap steps it as ever. */
-static void
-test_opening_retry_ends_with_its_stay(void) {
-    dsd_opts* opts = calloc(1, sizeof(*opts));
-    dsd_state* state = calloc(1, sizeof(*state));
-    assert(opts && state);
-    opening_scan_setup(opts, state, 20.0f, 1000);
-    opening_scan_pass(opts, state, 7000U);
-    assert(g_tune_calls == 1 && state->scan_y_opening_stay == 1U);
-    assert(dsd_apply_decode_mode_preset(DSDCFG_MODE_DMR, DSD_DECODE_PRESET_PROFILE_CLI, opts, state) == 0);
-    int stepped_at = 0;
-    for (uint64_t s = 1; s <= 4 && !stepped_at; s++) {
-        opening_scan_pass(opts, state, 7000U + s);
-        stepped_at = g_tune_calls > 1 ? (int)s : 0;
-    }
-    assert(state->scan_y_opening_stay == 0U && stepped_at >= 1 && stepped_at <= 3);
-    opening_scan_teardown(opts, state);
-}
-
-/* An attempt at the first row refused before the receiver moved leaves the call the monitor plays open (issue #1195);
- * once a row lands, the call ends with the move. */
-static void
-test_refused_opening_attempt_keeps_the_call(void) {
-    dsd_opts* opts = calloc(1, sizeof(*opts));
-    dsd_state* state = calloc(1, sizeof(*state));
-    assert(opts && state);
-    opening_scan_setup(opts, state, 5.0f, 0);
-    dsd_engine_channel_scan_note_opening_stay(opts, state);
-    const dsd_call_observation call = {.protocol = DSD_SYNC_DMR_BS_VOICE_POS,
-                                       .slot = 0U,
-                                       .kind = DSD_CALL_KIND_GROUP_VOICE,
-                                       .ota_target_id = 1195U,
-                                       .observed_m = dsd_decode_now_mono_s()};
-    assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
-    dsd_call_snapshot snapshot;
-    assert(dsd_call_state_get(state, 0U, &snapshot) > 0 && snapshot.phase == DSD_CALL_PHASE_ACTIVE);
-    const uint64_t epoch = snapshot.epoch;
-    assert(dsd_engine_channel_scan_step(opts, state) < 0 && g_tune_calls == 1);
-    assert(dsd_call_state_get(state, 0U, &snapshot) > 0 && snapshot.phase == DSD_CALL_PHASE_ACTIVE
-           && snapshot.epoch == epoch);
-    g_tune_fails = 0;
-    assert(dsd_engine_channel_scan_step(opts, state) == 1);
-    assert(dsd_call_state_get(state, 0U, &snapshot) <= 0 || snapshot.phase != DSD_CALL_PHASE_ACTIVE);
+    opening_scan_pass(opts, state, 7001U);
+    assert(state->scan_y_opening_stay == 0U && g_tune_calls == 0);
+    assert(state->last_cc_sync_time == (time_t)dsd_decode_time());
     opening_scan_teardown(opts, state);
 }
 
@@ -967,14 +920,11 @@ main(int argc, char** argv) {
     test_owed_recovery_cooldown_with_sync_stopped();
     test_owed_recovery_publishes_the_armed_span();
     test_healthy_digital_pass_costs(0);
-    test_opening_retry_is_paced(0, 2.0f, 0);
-    test_opening_retry_is_paced(1, 2.0f, 0);
-    test_opening_retry_is_paced(0, 0.0f, 0);
-    test_opening_retry_is_paced(1, 5.0f, 1000);
-    test_opening_retry_is_paced(0, 5.0f, 1000);
-    test_opening_retry_waits_after_a_refused_manual_step();
-    test_opening_retry_ends_with_its_stay();
-    test_refused_opening_attempt_keeps_the_call();
+    test_opening_attempts_are_spaced(0, 0, 2.0f);
+    test_opening_attempts_are_spaced(1, 0, 2.0f);
+    test_opening_attempts_are_spaced(0, 1, 5.0f);
+    test_opening_attempts_are_spaced(1, 0, 0.0f);
+    test_opening_stay_ends_on_a_fresh_hangtime();
     test_legacy_deadline_matches_rotation();
     test_analog_carrier_deadline_matches_rotation();
     test_scan_retune_publication(0, 0, 0);

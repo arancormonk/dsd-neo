@@ -2324,13 +2324,6 @@ no_carrier_step_forced(const dsd_opts* opts, dsd_state* state, int tone_gate, in
         *due = owed;
         return 1;
     }
-    /* An attempt at the scan's first row that failed is spaced from the next (issue #1195). */
-    double retry_start_m = 0.0;
-    double retry_span_s = 0.0;
-    if (dsd_engine_scan_y_opening_retry(opts, state, &retry_start_m, &retry_span_s)
-        && now_m < retry_start_m + retry_span_s) {
-        return 1;
-    }
     /* Analog traffic the tone policy rejected (issue #527) does not hold the row: it neither stamps the hangtime anchor
      * nor waits it out, but moves on at this pass. The caller still lets an operator hold keep the row, muted. A list
      * with nowhere else to go (no other row a step can land on: the others avoided, or skipped at every visit for the

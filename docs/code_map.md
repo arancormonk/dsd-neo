@@ -2193,11 +2193,11 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   end. While it is set the monitor block leaves the `-Y` anchor alone (`symbol_stamp_unsynced_carrier()`; the voice
   anchor and the audible stamp stay) and the step reads no carrier, tone verdict or ended rejection
   (`scan_voice_gate.c`), so the ordinary `-t` rule, a hold and the countdown decide. An attempt that ends without
-  landing the row, the operator's own included, notes when (`dsd_state::scan_y_opening_failed_m`): the next timed one
-  waits `-t` from it, at least 1 s, with the visit cap suspended, and the countdown shows that wait
-  (`dsd_engine_scan_y_opening_retry()`). One refused before the receiver moved ends no call. A list with no digital
-  row, an untyped list and an I/Q replay hold on the carrier. Tests: `ENGINE_NO_CARRIER_RESET`, `ENGINE_SCAN_TIMING`,
-  `DSP_SYMBOL_REPLAY` and, end to end, `ENGINE_ANALOG_SESSION_SCAN_RIG`.
+  landing the row, the operator's own included, starts that hangtime over, so attempts are `-t` apart, and so does the
+  stay's end with no row entered (another map, its digital rows avoided), after which the carrier holds again
+  (`channel_scan_restart_opening_hangtime()`). A list with no digital row, an untyped list and an I/Q replay hold on
+  the carrier. Tests: `ENGINE_NO_CARRIER_RESET`, `ENGINE_SCAN_TIMING`, `DSP_SYMBOL_REPLAY` and, end to end,
+  `ENGINE_ANALOG_SESSION_SCAN_RIG`.
 - DSP `getFrameSync()` builds its sync windows from a dibit history that a no-sync exit (the timeout after a matchless
   1800-symbol pass, or the hunt budget's) hands the next call in `dsd_state::frame_sync_carry`, with the raw levels of
   its last symbols (the call's level window, which the window's level estimate and the NXDN96 FSW's four-level reading
@@ -7517,9 +7517,8 @@ suite runs under this compiler.
     nothing else is queued, unmarked once a tune returned without taking it) landing on the monitor (the controller's
     finalize and an external backend's landing, whatever the profile's family did there), a family switch into the
     analog family or onto another analog kind (the demod thread's take, or a retune profile's family; a width change on
-    the same kind keeps the gate), and any return to the monitor from a symbol profile on the analog family (a typed
-    digital -Y row paused in place on an `-fA`/`-fM` session, whose leave asks the monitor back with neither a family
-    nor a kind change; CQPSK toggled off; review round 8) all go through `rtl_stream_gate_boundary()`, which every
+    the same kind keeps the gate), and any return to the monitor from a symbol profile on the analog family (CQPSK
+    toggled off, with neither a family nor a kind change; review round 8) all go through `rtl_stream_gate_boundary()`, which every
     landing and every applied family or symbol request reaches. The receiver numbers nothing and checks no tags: it
     records at each boundary whether it is on the monitor (`g_gate_monitor`, taken from the demodulator by the thread
     that changed it, under `g_pending_retune_profile_mutex`), and a write (`rtl_stream_write_squelch_gate()`, under the
@@ -15143,7 +15142,7 @@ Notes:
     settlement and forgotten by the next stream open); any other request dropped untaken (a demod profile a later
     request replaced) reads settled. An analog request refused where it landed reads refused,
     with the family, analog width setting and kind the stream kept, and whether it kept the monitor output
-    (`dsd_demod_analog_monitor_active()`: a typed digital row's channel profile or CQPSK under the analog family keeps
+    (`dsd_demod_analog_monitor_active()`: a digital decode's channel profile or CQPSK under the analog family keeps
     the setting without running it), recorded before the settlement (`rtl_stream_receive_request_refusal()`), until the
     next stream open forgets it. The stream publishes the same kind and width setting of the analog family whether or
     not the monitor output runs (`rtl_stream_get_analog_setting()`, beside `rtl_stream_get_analog_profile()`, which

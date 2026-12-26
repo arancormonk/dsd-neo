@@ -301,13 +301,23 @@ dsd_engine_channel_scan_waiting(const dsd_state* state) {
 
 static int channel_scan_start_row(dsd_opts* opts, dsd_state* state, int row);
 
-/* An attempt at the scan's first row, timed or the operator's, ended without landing it (issue #1195). The monitor's
-   carrier does not hold the scan on that stay (dsd_state::scan_y_opening_stay), so nothing else spaces the attempts. */
+/* Start the -Y hangtime over on the stay before the scan's first row (dsd_state::scan_y_opening_stay, issue #1195), where
+   the monitor's carrier does not: an attempt at the row, timed or the operator's, that ended without landing it waits -t
+   for the next. */
 static void
-channel_scan_note_opening_failure(dsd_state* state) {
+channel_scan_restart_opening_hangtime(dsd_state* state) {
     if (state->scan_y_opening_stay) {
-        state->scan_y_opening_failed_m = dsd_decode_now_mono_s();
+        state->last_cc_sync_time = dsd_decode_time();
+        state->last_cc_sync_time_m = dsd_decode_now_mono_s();
     }
+}
+
+/* That stay ends with no row entered (the scan left, another map, its digital rows avoided, a digital mode): a carrier
+   counts again, and holds from now rather than from before the stay. */
+static void
+channel_scan_end_opening_stay(dsd_state* state) {
+    channel_scan_restart_opening_hangtime(state);
+    state->scan_y_opening_stay = 0U;
 }
 
 /* Whether @p row of the list @p list_rev still holds @p freq: the same list (no replacement since), the row still in it
@@ -777,7 +787,7 @@ dsd_engine_channel_scan_pending(dsd_opts* opts, dsd_state* state) {
        #644). */
     dsd_engine_scan_entry_intent_fail_request(state, scan->attempt, channel_scan_entry_failure(result), NULL);
     scan->request = 0;
-    channel_scan_note_opening_failure(state);
+    channel_scan_restart_opening_hangtime(state);
     return 0;
 }
 
@@ -1474,32 +1484,37 @@ channel_scan_row_reachable(const dsd_opts* opts, const dsd_state* state, int row
            && channel_scan_row_tetra_skip(opts, state, row, dsp_rate_hz) == DSD_ENGINE_TETRA_ROW_OK;
 }
 
-/* The opening stay is a typed scan's before any of its rows committed, which publishes the row on air until the scan
- * ends (channel_scan_publish_row()). It needs a digital row a step can land on: a list of analog rows holds on a carrier
- * wherever it hears one. A tune has to move what the session hears: an I/Q replay refuses them all. */
-void
-dsd_engine_channel_scan_note_opening_stay(const dsd_opts* opts, dsd_state* state) {
-    if (!opts || !state) {
-        return;
-    }
-    const int stayed = state->scan_y_opening_stay;
-    state->scan_y_opening_stay = 0U;
+/* Whether the scan is on its opening stay (dsd_engine_channel_scan_note_opening_stay()): a typed scan's before any of its
+ * rows committed, which publishes the row on air until the scan ends (channel_scan_publish_row()). It needs a digital row
+ * a step can land on: a list of analog rows holds on a carrier wherever it hears one. A tune has to move what the session
+ * hears: an I/Q replay refuses them all. */
+static int
+channel_scan_opening_stay(const dsd_opts* opts, const dsd_state* state) {
     if (state->scan_row_scanner != (uint8_t)DSD_SCAN_ROW_SCANNER_NONE || opts->scanner_mode != 1
-        || opts->trunk_scan_enabled == 1 || !dsd_opts_is_analog_family(opts) || !dsd_channel_modes_present(state)
+        || opts->trunk_scan_enabled == 1 || !dsd_opts_is_analog_family(opts) || !dsd_channel_modes_have_digital(state)
         || !dsd_opts_session_can_tune(opts, opts->use_rigctl == 1)) {
-        return;
+        return 0;
     }
     const int dsp_rate_hz = dsd_engine_scan_dsp_rate_hz(opts, state);
     for (int row = 0; row < state->lcn_freq_count; row++) {
         const dsd_scan_mode mode = dsd_channel_mode_get(state, (size_t)row);
         if (mode != DSD_SCAN_MODE_INHERIT && !dsd_scan_mode_is_analog(mode)
             && channel_scan_row_reachable(opts, state, row, dsp_rate_hz)) {
-            state->scan_y_opening_stay = 1U;
-            if (!stayed) {
-                state->scan_y_opening_failed_m = 0.0; /* a stay of its own */
-            }
-            return;
+            return 1;
         }
+    }
+    return 0;
+}
+
+void
+dsd_engine_channel_scan_note_opening_stay(const dsd_opts* opts, dsd_state* state) {
+    if (!opts || !state) {
+        return;
+    }
+    if (channel_scan_opening_stay(opts, state)) {
+        state->scan_y_opening_stay = 1U;
+    } else {
+        channel_scan_end_opening_stay(state);
     }
 }
 
@@ -1795,14 +1810,11 @@ channel_scan_row_unlanded(dsd_opts* opts, dsd_state* state, channel_scan* scan, 
     channel_scan_note_unlanded_move(opts, state, scan, moved);
     scan->start_failure =
         result == DSD_TRUNK_TUNE_RESULT_DEFERRED ? DSD_SCAN_RESUME_FAILED_DEFERRED : DSD_SCAN_RESUME_FAILED_TUNE;
-    /* Refused before the receiver moved, the first row's attempt leaves the call the monitor plays where it is. */
-    if (moved || !state->scan_y_opening_stay) {
-        channel_scan_end_calls(opts, state);
-    }
+    channel_scan_end_calls(opts, state);
     channel_scan_row_refused(state, scan, result);
     dsd_engine_scan_entry_intent_fail_request(state, scan->attempt, channel_scan_entry_failure(result), NULL);
     scan->request = 0;
-    channel_scan_note_opening_failure(state);
+    channel_scan_restart_opening_hangtime(state);
     return -1;
 }
 
@@ -1831,6 +1843,8 @@ channel_scan_start_row(dsd_opts* opts, dsd_state* state, int row) {
     if (row < 0 || row >= state->lcn_freq_count) {
         return 0;
     }
+    /* A command can start a scan or import its list and step it before any no-carrier pass. */
+    dsd_engine_channel_scan_note_opening_stay(opts, state);
     /* Whatever this start comes to, the receiver is no longer known to be on the row last landed: a placeholder row
        tunes nothing, and a tune that fails or is still pending lands nothing (issue #667 D9). */
     dsd_engine_scan_landing_forget(state);
@@ -1853,7 +1867,7 @@ channel_scan_start_row(dsd_opts* opts, dsd_state* state, int row) {
        may already have moved the receiver. */
     if (channel_scan_prepare_row(opts, state, scan, row, freq, scan->step_dir, &staging, &next) != 0) {
         channel_scan_staging_clear(&staging);
-        channel_scan_note_opening_failure(state);
+        channel_scan_restart_opening_hangtime(state);
         return -1;
     }
     /* The new request takes over from whatever was staged before. A retry is the restage of the row staged, the same
@@ -2180,7 +2194,7 @@ channel_scan_release(dsd_opts* opts, dsd_state* state, int keep, int in_place) {
         state->lcn_owed_recovery_armed = 0U;
     }
     channel_scan_clear_published_row(state);
-    state->scan_y_opening_stay = 0U;
+    channel_scan_end_opening_stay(state);
     dsd_scan_groups_leave(state);
     dsd_scan_maps_leave(state);
     return channel_scan_leave_scope(opts, state, active);
@@ -2748,6 +2762,7 @@ channel_scan_goto_typed(dsd_opts* opts, dsd_state* state, int row, int* retired)
     if (!scan) {
         return DSD_SCAN_GOTO_SETUP_FAILED;
     }
+    dsd_engine_channel_scan_note_opening_stay(opts, state);
     channel_scan_staging staging;
     dsd_scan_settings next;
     if (channel_scan_prepare_row(opts, state, scan, row, *dsd_state_trunk_lcn_slot_const(state, row), 1, &staging,
@@ -2768,6 +2783,7 @@ channel_scan_goto_typed(dsd_opts* opts, dsd_state* state, int row, int* retired)
             dsd_trunk_tuning_request_disown(staging.request);
         }
         channel_scan_staging_clear(&staging);
+        channel_scan_restart_opening_hangtime(state);
         return result == DSD_TRUNK_TUNE_RESULT_DEFERRED ? DSD_SCAN_GOTO_DEFERRED : DSD_SCAN_GOTO_REFUSED;
     }
     *retired = 1;

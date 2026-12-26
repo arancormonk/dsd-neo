@@ -4906,6 +4906,9 @@ test_monitor_stamps_analog_reception(void) {
     monitor_tone_block_expect(&opts, &state, 0, 0, "level squelch closed");
     opts.rtl_squelch_level = 0.0;
     monitor_tone_block_expect(&opts, &state, 1, 1, "level squelch open again");
+    state.scan_y_opening_stay = 1U; /* before a typed scan's first row (issue #1195) it plays, and stamps, as ever */
+    monitor_tone_block_expect(&opts, &state, 1, 1, "opening stay");
+    state.scan_y_opening_stay = 0U;
     opts.audio_out = 0;
     monitor_tone_block_expect(&opts, &state, 0, 0, "output muted");
     opts.audio_out = 1;

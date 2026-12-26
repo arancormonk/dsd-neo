@@ -672,6 +672,8 @@ dsd_state_trunk_nxdn_hunt_eligible(const dsd_opts* opts, const dsd_state* state)
 typedef struct {
     size_t capacity;
     size_t declared_count;
+    /* Those of a digital mode, so a list without one is told without a walk (dsd_channel_modes_have_digital()). */
+    size_t digital_count;
     dsd_scan_mode* rows;
     dsd_scan_row_profile** profiles;
     size_t profile_capacity;
@@ -711,6 +713,18 @@ int
 dsd_channel_modes_present(const dsd_state* state) {
     const channel_modes* modes = DSD_STATE_EXT_GET_AS(channel_modes, state, DSD_STATE_EXT_CORE_CHANNEL_MODES);
     return modes && (modes->declared_count != 0 || modes->profile_count != 0);
+}
+
+/* A row's declared mode is a digital decoder's: not the session's (INHERIT), nor an analog monitor's. */
+static int
+channel_mode_is_digital(dsd_scan_mode mode) {
+    return mode != DSD_SCAN_MODE_INHERIT && mode != DSD_SCAN_MODE_NFM && mode != DSD_SCAN_MODE_AM;
+}
+
+int
+dsd_channel_modes_have_digital(const dsd_state* state) {
+    const channel_modes* modes = DSD_STATE_EXT_GET_AS(channel_modes, state, DSD_STATE_EXT_CORE_CHANNEL_MODES);
+    return modes && modes->digital_count != 0;
 }
 
 int
@@ -785,9 +799,15 @@ dsd_channel_mode_set(dsd_state* state, size_t row, dsd_scan_mode mode) {
     if (modes->rows[row] != DSD_SCAN_MODE_INHERIT) {
         modes->declared_count--;
     }
+    if (channel_mode_is_digital(modes->rows[row])) {
+        modes->digital_count--;
+    }
     modes->rows[row] = mode;
     if (mode != DSD_SCAN_MODE_INHERIT) {
         modes->declared_count++;
+    }
+    if (channel_mode_is_digital(mode)) {
+        modes->digital_count++;
     }
     return 0;
 }

@@ -82,20 +82,6 @@ dsd_engine_scan_landing_forget_y_notes(dsd_state* state) {
     state->scan_y_unchecked_m = -1.0;
 }
 
-/** The start and span, in seconds of the decode monotonic clock, of the wait before the timed -Y step tries the scan's
- * first row again after an attempt that failed (dsd_state::scan_y_opening_failed_m, issue #1195): -t, at least 1 s, so
- * -t 0 does not try at every pass. Returns 1 while such a failure stands on the opening stay, whether or not the wait is
- * over; 0 otherwise. */
-static inline int
-dsd_engine_scan_y_opening_retry(const dsd_opts* opts, const dsd_state* state, double* start_m, double* span_s) {
-    if (!state->scan_y_opening_stay || !(state->scan_y_opening_failed_m > 0.0)) {
-        return 0;
-    }
-    *start_m = state->scan_y_opening_failed_m;
-    *span_s = opts->trunk_hangtime >= 1.0f ? (double)opts->trunk_hangtime : 1.0;
-    return 1;
-}
-
 /** A receiver's stay with no -Y row landing in force begins (issue #834): the run's start, a -Y scan's start, a
  * landing forgotten. The call count now is the baseline its no-check status is judged against
  * (dsd_state::scan_y_stay_call_seq): shown until a call is heard on the stay. Its frame evidence starts afresh too. */

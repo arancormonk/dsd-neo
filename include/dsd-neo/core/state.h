@@ -4016,10 +4016,6 @@ struct dsd_state {
      * rows for good. The monitor still plays and records it. The engine decides it at every no-carrier pass
      * (dsd_engine_channel_scan_note_opening_stay()); a row's commit and the scan's end clear it. */
     uint8_t scan_y_opening_stay;
-    /* When the last attempt at that first row ended without landing it (decode monotonic clock), 0 for none on this
-     * stay: the next timed one waits -t, at least 1 s, from it (dsd_engine_scan_y_opening_retry()). Read only while
-     * scan_y_opening_stay is set. */
-    double scan_y_opening_failed_m;
     int scan_voice_gate_roll_seen;
     uint8_t scan_voice_gate_hold_seen;
     uint8_t scan_voice_gate_phase;
