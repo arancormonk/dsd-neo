@@ -2967,6 +2967,36 @@ dmr_sm_retire_slot(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int s, d
     dmr_slot_retire(state, (uint8_t)s);
 }
 
+void
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const uint64_t* call_epochs) {
+    if (!opts || !state) {
+        return;
+    }
+    dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
+    const double now_m = dsd_decode_now_mono_s();
+    for (int s = 0; s < 2; s++) {
+        dsd_call_snapshot call;
+        const int active = dsd_call_state_get(state, (uint8_t)s, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
+        if (active && call_epochs != NULL && call.epoch != call_epochs[s]) {
+            continue;
+        }
+        if (active) {
+            /* A slotless grant whose call a checked LC named here has had its call. */
+            if (ctx->state == DMR_SM_TUNED && ctx->vc_slot < 0 && dmr_sm_slot_lc_holds_call(ctx, state, s)) {
+                ctx->vc_identity_known = 0;
+                ctx->vc_identity_published = 1;
+            }
+            dmr_sm_retire_slot(ctx, opts, state, s, now_m);
+            continue;
+        }
+        /* No call to resume either: one a sync loss ended is final now. */
+        if (dsd_call_state_end_ex(state, (uint8_t)s, now_m, DSD_CALL_END_EXPLICIT) > 0) {
+            dsd_event_sync_slot(opts, state, (uint8_t)s);
+        }
+        dmr_slot_retire(state, (uint8_t)s);
+    }
+}
+
 /* The followed call's channel once the companion slot, @p rec its record, is adopted for a retired slot: a Tier III
    LPCN or a Connect Plus LCN names the carrier, both slots, and stays with its provenance; an LSN (Cap+, XPT) is the
    retired slot's alone, so the companion's own channel replaces it where its record names one on this carrier, and

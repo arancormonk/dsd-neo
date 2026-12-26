@@ -781,6 +781,98 @@ test_publication_takes_the_bursts_own_verdict(void) {
     dsd_decode_clock_use_system();
 }
 
+/* A reception ends with no terminator after a checked LC named TS1's call and before its first voice (issue #1176). Voice of
+   the next one there, its header missed, is never published as the grant's call, slotless grant or not. Its control: the
+   call's end alone leaves the grant to be published. */
+static void
+test_reception_end_retires_the_grant(void) {
+    for (int slotless = 0; slotless < 2; slotless++) {
+        for (int retired = 0; retired < 2; retired++) {
+            init_env();
+            if (slotless) {
+                dmr_sm_emit_group_grant(&opts, &state, VC_HZ, /*lpcn*/ 0, /*tg*/ 1234, /*src*/ 42);
+            } else {
+                dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 0, /*tg*/ 1234, /*src*/ 42);
+            }
+            observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 1234U, 42U);
+            dmr_sm_note_lc_identity(&opts, &state, 0, DSD_CALL_KIND_GROUP_VOICE, 1234U, 42U);
+            if (retired) {
+                dmr_sm_note_reception_end(&opts, &state, NULL);
+            } else {
+                assert(dsd_call_state_end(&state, 0U, 0.0) > 0);
+            }
+            assert(opts.trunk_is_tuned == 1); // the follow goes on
+            observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
+            accepted_voice_sync(0U);
+            dsd_call_snapshot call;
+            assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE);
+            assert(call.ota_target_id == (retired ? 0U : 1234U));
+        }
+    }
+}
+
+/* So with a Capacity Plus status's seed whose call a checked LC named. */
+static void
+test_reception_end_drops_the_seed(void) {
+    for (int retired = 0; retired < 2; retired++) {
+        init_env();
+        observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 700U, 70U);
+        dmr_sm_capplus_seed_arm(dmr_sm_get_ctx(), &state, 1, 700U, 2, VC_HZ, opts.rtlsdr_center_freq, 0U,
+                                dsd_trunk_tuning_generation() - 1U);
+        if (retired) {
+            dmr_sm_note_reception_end(&opts, &state, NULL);
+        } else {
+            assert(dsd_call_state_end(&state, 1U, 0.0) > 0);
+        }
+        observe_call(1U, DSD_CALL_KIND_VOICE, 0U, 0U);
+        accepted_voice_sync(1U);
+        dsd_call_snapshot call;
+        assert(dsd_call_state_get(&state, 1U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE);
+        assert(call.ota_target_id == (retired ? 0U : 700U));
+    }
+}
+
+/* What still awaits its call is not the ended reception's: a grant followed with no call on its slot yet is published at its
+   first voice. */
+static void
+test_reception_end_keeps_a_fresh_grant(void) {
+    init_env();
+    dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 0, /*tg*/ 1234, /*src*/ 42);
+    dmr_sm_note_reception_end(&opts, &state, NULL);
+    accepted_voice_sync(0U);
+    dsd_call_snapshot call;
+    assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.ota_target_id == 1234U);
+}
+
+/* Each slot's call and privacy go, and its voice is held; a call begun since the epochs given is the next reception's and
+   keeps its own. A call a sync loss ended, which the next voice could have reopened, is final. */
+static void
+test_reception_end_judges_calls_by_epoch(void) {
+    init_env();
+    observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 100U, 10U);
+    observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 101U, 11U);
+    uint64_t before[2];
+    uint64_t revision = 0U;
+    for (uint8_t slot = 0; slot < 2U; slot++) {
+        assert(dsd_call_state_get_revision(&state, slot, &before[slot], &revision) > 0);
+    }
+    observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 200U, 20U);
+    state.dmr_so = state.dmr_soR = 0x40U;
+    dmr_sm_note_reception_end(&opts, &state, before);
+    dsd_call_snapshot call;
+    assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
+           && call.ota_target_id == 200U);
+    assert(state.dmr_so == 0x40U && state.dmr_enc_class_held[0] == 0U);
+    assert(dsd_call_state_get(&state, 1U, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED
+           && call.end_reason == (uint8_t)DSD_CALL_END_EXPLICIT);
+    assert(state.dmr_soR == 0U && state.dmr_enc_class_held[1] == 1U);
+
+    assert(dsd_call_state_end_ex(&state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
+    dmr_sm_note_reception_end(&opts, &state, NULL);
+    assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.end_reason == (uint8_t)DSD_CALL_END_EXPLICIT);
+    assert(state.dmr_so == 0U && state.dmr_enc_class_held[0] == 1U);
+}
+
 /* A clear naming either party of the followed private grant applies while the grant's own transmission is on the slot.
    Fail closed (decided limit, issue #903): once that transmission ends and the reply begins (an embedded LC naming the
    other party as the talker, a new transmission), the grant identity names no call, so no addressed clear matches, even
@@ -1038,6 +1130,10 @@ main(int argc, char** argv) {
     test_filtered_sync_spends_its_voice();
     test_unaccepted_sync_publishes_no_grant();
     test_publication_takes_the_bursts_own_verdict();
+    test_reception_end_retires_the_grant();
+    test_reception_end_drops_the_seed();
+    test_reception_end_keeps_a_fresh_grant();
+    test_reception_end_judges_calls_by_epoch();
     test_p_clear_mono_stays_on_followed_slot();
     test_p_clear_named_tscc_becomes_candidate();
     test_p_clear_tscc_uses_the_users_channels();

@@ -173,13 +173,11 @@ dsd_call_state_get(const dsd_state* state, uint8_t slot, dsd_call_snapshot* out)
     return 0;
 }
 
-int
-dsd_call_state_end_ex(dsd_state* state, uint8_t slot, double observed_m, dsd_call_end_reason reason) {
+void
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const uint64_t* call_epochs) {
+    (void)opts;
     (void)state;
-    (void)slot;
-    (void)observed_m;
-    (void)reason;
-    return 0;
+    (void)call_epochs;
 }
 
 int

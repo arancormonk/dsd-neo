@@ -62,8 +62,10 @@ static size_t g_boundary_at = SIZE_MAX;
 /* The read a Signal search's yield (or a stalled live read) interrupts: getSymbol() records the interruption there and
    stands erasures in for every symbol after it; SIZE_MAX for none. */
 static size_t g_interrupt_at = SIZE_MAX;
-static unsigned int g_calls_ended[2]; /* for good */
-static unsigned int g_ends_synced[2]; /* those whose row and recording were closed then */
+static size_t g_new_call_at = SIZE_MAX; /* slot 1's call becomes another */
+static unsigned int g_reception_ends;
+static uint64_t g_reception_epochs[2]; /* those its calls were judged by; UINT64_MAX: whatever call is there */
+static uint64_t g_call_epoch[2];
 /* The read just before whose symbol the stream's timeline breaks (dsd_state_begin_symbol_epoch()); SIZE_MAX for none. */
 static size_t g_epoch_at = SIZE_MAX;
 static int g_continuous_voice;
@@ -182,8 +184,11 @@ reset_spies(void) {
     g_dibit_index = 0;
     g_boundary_at = SIZE_MAX;
     g_interrupt_at = SIZE_MAX;
-    DSD_MEMSET(g_calls_ended, 0, sizeof(g_calls_ended));
-    DSD_MEMSET(g_ends_synced, 0, sizeof(g_ends_synced));
+    g_new_call_at = SIZE_MAX;
+    g_reception_ends = 0U;
+    DSD_MEMSET(g_reception_epochs, 0, sizeof(g_reception_epochs));
+    g_call_epoch[0] = 7U;
+    g_call_epoch[1] = 8U;
     g_epoch_at = SIZE_MAX;
     g_continuous_voice = 0;
     g_open_left_calls = 0;
@@ -412,6 +417,9 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     }
     if (g_dibit_index == g_boundary_at && state != NULL) {
         state->carrier_seq++;
+    }
+    if (g_dibit_index == g_new_call_at) {
+        g_call_epoch[0] = 9U;
     }
     if (g_dibit_index == g_interrupt_at && state != NULL) {
         state->input_interrupted = 1;
@@ -644,12 +652,20 @@ dsd_telemetry_publish_both_and_redraw(const dsd_opts* opts, const dsd_state* sta
     g_ui_redraw_calls++;
 }
 
-int
-dsd_call_state_end_ex(dsd_state* state, uint8_t slot, double observed_m, dsd_call_end_reason reason) {
+void
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const uint64_t* call_epochs) {
+    (void)opts;
     (void)state;
-    (void)observed_m;
-    assert(reason == DSD_CALL_END_EXPLICIT);
-    g_calls_ended[slot & 1U]++;
+    g_reception_ends++;
+    g_reception_epochs[0] = call_epochs != NULL ? call_epochs[0] : UINT64_MAX;
+    g_reception_epochs[1] = call_epochs != NULL ? call_epochs[1] : UINT64_MAX;
+}
+
+int
+dsd_call_state_get_revision(const dsd_state* state, uint8_t slot, uint64_t* epoch, uint64_t* revision) {
+    (void)state;
+    *epoch = g_call_epoch[slot & 1U];
+    *revision = 1U;
     return 1;
 }
 
@@ -658,7 +674,6 @@ dsd_event_sync_slot(dsd_opts* opts, dsd_state* state, uint8_t slot) {
     (void)opts;
     (void)state;
     g_history_calls[slot & 1U]++;
-    g_ends_synced[slot & 1U] = g_calls_ended[slot & 1U];
     g_current_calls[slot & 1U]++;
 }
 
@@ -2642,8 +2657,9 @@ test_bs_bootstrap_frames_carry_each_bits_confidence(void) {
     free_fixture(opts, state);
 }
 
-/* The calls of a reception that ended on a break or a lost slot order are over for good, so the next one's voice, which comes
-   before its LC, is not theirs. A loop that ends otherwise, or where the engine settles the calls, leaves them. */
+/* The calls of a reception that ended on a break or a lost slot order end with it; after a lost order only those begun before
+   the first burst against it, which may have begun the next reception's (here on slot 1). A loop that ends otherwise, or where
+   the engine settles the calls, leaves them. */
 static void
 test_bs_ended_reception_ends_its_calls(void) {
     static const uint8_t contrary[6] = {1U, 0U, 1U, 1U, 0U, 1U};
@@ -2659,6 +2675,7 @@ test_bs_ended_reception_ends_its_calls(void) {
         state->currentslot = 0;
         load_burst_run(which == ORDER_LOST ? contrary : in_order, burst_a, 6U);
         g_any_voice_open = 1;
+        g_new_call_at = (size_t)144U * 3U + 12U; /* once the first contrary CACH is read */
         g_epoch_at = which == BROKEN || which == STREAM_GAP ? (size_t)144U * 4U : SIZE_MAX;
         if (which == STREAM_GAP) {
             state->input_interrupt_reason = DSD_INTERRUPT_STREAM_GAP;
@@ -2667,9 +2684,9 @@ test_bs_ended_reception_ends_its_calls(void) {
 
         dmrBS(opts, state);
 
-        const unsigned int over = which == ORDER_LOST || which == BROKEN;
-        assert(g_calls_ended[0] == over && g_calls_ended[1] == over);
-        assert(g_ends_synced[0] == over && g_ends_synced[1] == over);
+        assert(g_reception_ends == (which == ORDER_LOST || which == BROKEN ? 1U : 0U));
+        assert(which != ORDER_LOST || (g_reception_epochs[0] == 7U && g_reception_epochs[1] == 8U));
+        assert(which != BROKEN || (g_reception_epochs[0] == UINT64_MAX && g_reception_epochs[1] == UINT64_MAX));
         free_fixture(opts, state);
     }
 }

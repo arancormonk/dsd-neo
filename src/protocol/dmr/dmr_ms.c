@@ -643,12 +643,12 @@ dmr_ms_leave_broken_timeline(dsd_opts* opts, dsd_state* state, const dmr_ms_rece
     if (!dmr_ms_timeline_broke(state, at)) {
         return 0;
     }
+    dmr_sm_note_reception_end(opts, state, NULL); /* first: its final row keeps what the call sent */
     dmr_reset_blocks(opts, state);
     dmr_confidence_reset(state);
     state->dmr_mono_rx_slot = DSD_DMR_MONO_RX_PENDING;
     state->dmr_mono_rx_candidate = DSD_DMR_MONO_RX_NONE;
     state->dmrburstL = 17;
-    dmr_reception_end_calls(opts, state);
     return 1;
 }
 

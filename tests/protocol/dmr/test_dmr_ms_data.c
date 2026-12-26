@@ -44,6 +44,7 @@ static size_t g_stream_index;
 static int g_skip_calls;
 static int g_skip_total;
 static int g_reset_blocks_calls;
+static int g_reception_ends;
 static int g_data_sync_calls;
 static int g_data_sync_stereo;
 static int g_data_sync_ms_mode;
@@ -117,6 +118,7 @@ reset_fixture(void) {
     g_skip_calls = 0;
     g_skip_total = 0;
     g_reset_blocks_calls = 0;
+    g_reception_ends = 0;
     g_data_sync_calls = 0;
     g_data_sync_stereo = 0;
     g_data_sync_ms_mode = 0;
@@ -452,6 +454,15 @@ dsd_telemetry_publish_both_and_redraw(const dsd_opts* opts, const dsd_state* sta
     (void)opts;
     (void)state;
     g_ui_calls++;
+}
+
+void
+// NOLINTNEXTLINE(misc-use-internal-linkage)
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const uint64_t* call_epochs) {
+    (void)opts;
+    (void)state;
+    assert(call_epochs == NULL);
+    g_reception_ends++;
 }
 
 void
@@ -1101,13 +1112,6 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
         open_voice_gate(state, 11U);
         state->dmr_mono_rx_slot = DSD_DMR_MONO_RX_TS1; /* proven by the call, and a TACT seen toward another proof */
         state->dmr_mono_rx_candidate = DSD_DMR_MONO_RX_TS2;
-        const dsd_call_observation voice = {
-            .protocol = DSD_SYNC_DMR_MS_VOICE,
-            .kind = DSD_CALL_KIND_GROUP_VOICE,
-            .ota_target_id = 100U,
-            .observed_m = 1.0,
-        };
-        assert(dsd_call_state_observe(state, &voice, DSD_CALL_BOUNDARY_BEGIN) > 0);
         g_epoch_at = k_case[c].at;
 
         dmrMS(opts, state);
@@ -1122,10 +1126,7 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
         assert(g_reset_blocks_calls == broken);
         assert(state->dmr_mono_rx_slot == (broken ? DSD_DMR_MONO_RX_PENDING : DSD_DMR_MONO_RX_TS1));
         assert(state->dmr_mono_rx_candidate == (broken ? DSD_DMR_MONO_RX_NONE : DSD_DMR_MONO_RX_TS2));
-        dsd_call_snapshot call; /* the next reception's voice is not this call's */
-        assert(dsd_call_state_get(state, 0U, &call) > 0);
-        assert(call.phase == (broken ? DSD_CALL_PHASE_ENDED : DSD_CALL_PHASE_ACTIVE));
-        assert(!broken || call.end_reason == (uint8_t)DSD_CALL_END_EXPLICIT);
+        assert(g_reception_ends == broken); /* the next reception's voice is not this call's */
         assert(state->dmrburstL == (broken ? 17U : 16U));
         assert(state->dmr_stereo == 0 && state->dmr_ms_mode == 0);
         free(state);
