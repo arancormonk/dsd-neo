@@ -66,6 +66,8 @@ static size_t g_interrupt_at = SIZE_MAX;
 static int g_epoch_moves_tuner;
 static int g_epoch_moves_rig;
 static unsigned int g_reception_ends;
+static int g_followed_since;
+static uint32_t g_follow_moves;
 static unsigned int g_orphan_flushes;
 static uint32_t g_applied_hz; /* the tuner's */
 /* The read just before whose symbol the stream's timeline breaks (dsd_state_begin_symbol_epoch()); SIZE_MAX for none. */
@@ -189,6 +191,8 @@ reset_spies(void) {
     g_epoch_moves_tuner = 0;
     g_epoch_moves_rig = 0;
     g_reception_ends = 0U;
+    g_followed_since = 0;
+    g_follow_moves = 0U;
     g_orphan_flushes = 0U;
     g_applied_hz = 0U;
     g_epoch_at = SIZE_MAX;
@@ -415,6 +419,7 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
         dsd_state_begin_symbol_epoch(state);
         g_applied_hz += g_epoch_moves_tuner ? 1000000U : 0U;
         state->rig_move_seq += g_epoch_moves_rig ? 1U : 0U;
+        g_follow_moves += g_epoch_moves_tuner ? 1U : 0U; /* a follow under the reader landed */
     }
     if (state != NULL) {
         state->symbol_clock++;
@@ -654,10 +659,16 @@ dsd_telemetry_publish_both_and_redraw(const dsd_opts* opts, const dsd_state* sta
 }
 
 void
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state) {
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since) {
     (void)opts;
     (void)state;
     g_reception_ends++;
+    g_followed_since = followed_since;
+}
+
+uint32_t
+dmr_sm_follow_moves(void) {
+    return g_follow_moves;
 }
 
 void
@@ -2712,6 +2723,7 @@ test_bs_ended_reception_ends_its_calls(void) {
 
         assert(state->dmr_lane_voice_held == g_reception_ends); /* a direct-mode call may come next */
         assert(g_reception_ends == (which <= REPLAY_BEGAN_AGAIN ? 1U : 0U) && g_orphan_flushes == g_reception_ends);
+        assert(g_followed_since == (which == TUNER_MOVED));
         free_fixture(opts, state);
     }
 }

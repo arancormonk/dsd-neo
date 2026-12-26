@@ -632,7 +632,7 @@ dmr_ms_leave_broken_timeline(dsd_opts* opts, dsd_state* state, const dmr_recepti
         return 0;
     }
     if (!dmr_reception_receiver_stayed(opts, state, at)) {
-        dmr_reception_end_calls(opts, state); /* first: its final row keeps what the call sent */
+        dmr_reception_end_calls(opts, state, at); /* first: its final row keeps what the call sent */
     }
     dmr_reset_blocks(opts, state);
     dmr_confidence_reset(state);

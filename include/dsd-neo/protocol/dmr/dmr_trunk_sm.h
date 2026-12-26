@@ -225,6 +225,7 @@ typedef struct {
        or the followed slot's, whatever the retention rule says of the carrier, until a grant names a call there anew.
        Cleared with vc_acquire_slots. */
     int vc_cleared_slots;
+    uint32_t follow_moves; // follows whose tune left another carrier (dmr_sm_follow_moves())
 
     /* CC probes do not replace the confirmed/configured return destination.
      * These fields live in each scan target's existing DMR context. */
@@ -449,16 +450,20 @@ int dmr_sm_follows_slot(const dmr_sm_ctx_t* ctx, int slot);
  */
 int dmr_sm_names_followed_call(const dmr_sm_ctx_t* ctx, int slot, int is_group, uint32_t target);
 
+/** @brief How many follows of a grant or a channel status have left another carrier: never back. Moved while a voice reader was
+ *  in a reception, it says that the next one is the followed carrier's (dmr_sm_note_reception_end()). */
+uint32_t dmr_sm_follow_moves(void);
+
 /** @brief The reception a DMR voice reader was in ended with no terminator (issue #1176): the stream's timeline broke
  *  as the receiver left the carrier, or another system took the frequency over. Each slot's call is over for good, and
  *  nothing of it may name, decrypt or record what comes next there before that call's own LC: the slot is retired as
  *  for an assignment that ended (call, record, Capacity Plus seed, followed grant's identity, crypto, talker metadata,
  *  packet assembly), and its voice is held until its next call says how it is encrypted. A call that the next
- *  reception's first burst began goes too, and is found again. What the follow announced (the grant's identity, the
- *  seeds) stands only where nothing was heard since its tune, so that the tune's own landing takes nothing from it;
- *  after that the next call is named by its own LC alone. The trunk follow itself, its timers and each slot's last
- *  activity included, goes on. */
-void dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state);
+ *  reception's first burst began goes too, and is found again. What the follow announced (the grant's identity and
+ *  channel, the seeds) goes too, so the next call is named by its own LC alone, unless @p followed_since: the follow
+ *  came while the reader was in the reception (dmr_sm_follow_moves()), whose end is then that tune's own landing, and
+ *  speaks of the next one. The trunk follow itself, its timers and each slot's last activity included, goes on. */
+void dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since);
 
 /** @brief Hand a call that a Capacity Plus channel status followed through the tuning hooks (already tuned to
  *  @p freq_hz) to the machine, which then owns its hangtime, grant timeout and return as for a grant. @p receiver_hz is

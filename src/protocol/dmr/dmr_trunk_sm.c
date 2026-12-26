@@ -2705,6 +2705,7 @@ dmr_sm_take_grant(dmr_sm_ctx_t* ctx, dsd_state* state, const dmr_sm_event_t* ev,
     ctx->vc_crc_flags = state->event_crc_invalid[state->currentslot & 1];
     ctx->t_tune_m = now_m;
     ctx->t_carrier_m = leaves ? now_m : 0.0;
+    ctx->follow_moves += leaves ? 1U : 0U;
     ctx->t_voice_m = 0.0;
     ctx->cc_acquiring = 0;
     dmr_sm_leave_judgement_abandon(ctx, state);
@@ -2967,32 +2968,20 @@ dmr_sm_retire_slot(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int s, d
     dmr_slot_retire(state, (uint8_t)s);
 }
 
-/* Nothing was heard since the follow tune: no voice, none of a data grant's data, no call on either slot. What the follow announced
-   (its grant's identity, a Capacity Plus status's seeds) then waits for the reception to come, as when the tune's own landing
-   ended the last one. */
-static int
-dmr_sm_follow_is_unheard(const dmr_sm_ctx_t* ctx, const dsd_state* state) {
-    if (ctx->state != DMR_SM_TUNED || ctx->t_voice_m > 0.0 || ctx->vc_media_heard) {
-        return 0;
-    }
-    for (int s = 0; s < 2; s++) {
-        dsd_call_snapshot call;
-        if (dsd_call_state_get(state, (uint8_t)s, &call) > 0
-            && (call.phase == DSD_CALL_PHASE_ACTIVE || call.started_m >= ctx->t_tune_m)) {
-            return 0;
-        }
-    }
-    return 1;
+uint32_t
+dmr_sm_follow_moves(void) {
+    return dmr_sm_get_ctx()->follow_moves;
 }
 
 void
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state) {
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since) {
     if (!opts || !state) {
         return;
     }
     dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
     const double now_m = dsd_decode_now_mono_s();
-    const int unheard = dmr_sm_follow_is_unheard(ctx, state);
+    const int identity_known = ctx->vc_identity_known;
+    const int identity_published = ctx->vc_identity_published;
     for (int s = 0; s < 2; s++) {
         dsd_call_snapshot call;
         if (dsd_call_state_get(state, (uint8_t)s, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE) {
@@ -3007,14 +2996,20 @@ dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state) {
             dmr_slot_retire(state, (uint8_t)s);
         }
         ctx->slots[s].voice_active = 0;
-        if (!unheard) {
+        if (!followed_since) {
             dmr_sm_slot_identity_clear(&ctx->slots[s]);
             dmr_sm_capplus_seed_clear(ctx, s);
         }
     }
-    if (!unheard && ctx->state == DMR_SM_TUNED) {
+    if (followed_since) {
+        ctx->vc_identity_known = identity_known;
+        ctx->vc_identity_published = identity_published;
+    } else if (ctx->state == DMR_SM_TUNED) {
         ctx->vc_identity_known = 0;
         ctx->vc_identity_published = 1;
+        ctx->vc_lpcn = 0;
+        ctx->vc_channel_kind = (uint8_t)DSD_CALL_CHANNEL_NONE;
+        ctx->vc_crc_flags = 0;
     }
 }
 
@@ -3537,6 +3532,7 @@ dmr_sm_note_status_follow(dsd_opts* opts, dsd_state* state, long freq_hz, int sl
     ctx->vc_crc_flags = 0;
     ctx->t_tune_m = dsd_decode_now_mono_s();
     ctx->t_carrier_m = leaves ? ctx->t_tune_m : 0.0;
+    ctx->follow_moves += leaves ? 1U : 0U;
     ctx->t_voice_m = 0.0;
     ctx->cc_acquiring = 0;
     dmr_sm_leave_judgement_abandon(ctx, state);

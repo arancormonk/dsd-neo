@@ -28,12 +28,13 @@ dmr_reception_is_the_engines(const dsd_state* state, uint32_t carrier_seq) {
 }
 
 /* What a reader began its reception under: the carrier count, the stream's timeline (dsd_state::symbol_clock_epoch), the moves of
-   an external rig (dsd_state::rig_move_seq) and the frequency the RTL tuner is on, 0 where there is none or it does not say what
+   an external rig (dsd_state::rig_move_seq), the trunk machine's follows (dmr_sm_follow_moves()) and the frequency the RTL tuner is on, 0 where there is none or it does not say what
    is received (an I/Q replay, which starts over at the frequency it was on). */
 typedef struct {
     uint32_t carrier_seq;
     uint32_t epoch;
     uint32_t rig_moves;
+    uint32_t follows;
     uint32_t receiver_hz;
 } dmr_reception;
 
@@ -52,7 +53,7 @@ dmr_reception_receiver_hz(const dsd_opts* opts) {
 static inline dmr_reception
 dmr_reception_now(const dsd_opts* opts, const dsd_state* state) {
     const dmr_reception now = {state->carrier_seq, state->symbol_clock_epoch, state->rig_move_seq,
-                               dmr_reception_receiver_hz(opts)};
+                               dmr_sm_follow_moves(), dmr_reception_receiver_hz(opts)};
     return now;
 }
 
@@ -66,12 +67,12 @@ dmr_reception_receiver_stayed(const dsd_opts* opts, const dsd_state* state, cons
            && dmr_reception_receiver_hz(opts) == at->receiver_hz;
 }
 
-/* The reception's calls are over (dmr_sm_note_reception_end()), and nothing they left open
+/* The calls of the reception begun at @p at are over (dmr_sm_note_reception_end()), and nothing they left open
    takes the next one's voice, whichever reader finds it: the voice of the lane both slots share is held as the slots' own is,
    and the MBE captures and the audio no call owns are closed. */
 static inline void
-dmr_reception_end_calls(dsd_opts* opts, dsd_state* state) {
-    dmr_sm_note_reception_end(opts, state);
+dmr_reception_end_calls(dsd_opts* opts, dsd_state* state, const dmr_reception* at) {
+    dmr_sm_note_reception_end(opts, state, dmr_sm_follow_moves() != at->follows);
     state->dmr_lane_voice_held = 1U;
     dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_BOTH, DSD_SYNC_DMR_BS_DATA_POS);
     dsd_event_flush_orphan_recordings(opts, state);

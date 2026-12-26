@@ -957,10 +957,10 @@ clear_dmr_bs_voice_hints(dsd_state* state) {
    with @p calls_over the calls and all that stands for them (dmr_reception_end_calls()). All but the
    first are left where the engine settles them (dmr_reception_is_the_engines()). */
 static void
-drop_dmr_bs_reception(dsd_opts* opts, dsd_state* state, uint32_t carrier_seq, int calls_over) {
+drop_dmr_bs_reception(dsd_opts* opts, dsd_state* state, uint32_t carrier_seq, const dmr_reception* at, int calls_over) {
     if (!dmr_reception_is_the_engines(state, carrier_seq)) {
         if (calls_over) {
-            dmr_reception_end_calls(opts, state); /* first: their final rows keep what the calls sent */
+            dmr_reception_end_calls(opts, state, at); /* first: their final rows keep what the calls sent */
         }
         state->dmr_color_code = 16;
         dmr_ras_reset(state);
@@ -972,7 +972,7 @@ static void DSD_ATTR_USED
 finalize_dmr_bs(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     /* Whatever ended the loop: a burst's dispatch may have broken the timeline on the burst that also filled a count. */
     if (ctx->order_lost != 0U || dmr_bs_timeline_broke(state, ctx)) {
-        drop_dmr_bs_reception(opts, state, ctx->carrier_seq,
+        drop_dmr_bs_reception(opts, state, ctx->carrier_seq, &ctx->began,
                               ctx->order_lost != 0U || !dmr_reception_receiver_stayed(opts, state, &ctx->began));
         /* No CACH/EMB decode failure. */
         ctx->tact_okay = 1;
@@ -1314,7 +1314,7 @@ dmrBS(dsd_opts* opts, dsd_state* state) {
 static int
 drop_dmr_bs_lost_bootstrap(dsd_opts* opts, dsd_state* state, const dmr_reception* at) {
     if (state->symbol_clock_epoch != at->epoch) {
-        drop_dmr_bs_reception(opts, state, at->carrier_seq, !dmr_reception_receiver_stayed(opts, state, at));
+        drop_dmr_bs_reception(opts, state, at->carrier_seq, at, !dmr_reception_receiver_stayed(opts, state, at));
     } else if (dsd_state_frame_read_lost(state, at->carrier_seq)) {
         drop_dmr_bs_carrier_left(opts, state);
     } else {
