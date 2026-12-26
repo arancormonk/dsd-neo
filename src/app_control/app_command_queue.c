@@ -4390,7 +4390,7 @@ request_manual_tune(dsd_opts* opts, dsd_state* state, long int freq, int p25_cc_
         result = request_manual_tune_io(opts, state, freq, &tune_result, &pending_id);
         accepted = result == RTL_STREAM_TUNE_OK || result == RTL_STREAM_TUNE_TIMEOUT;
         if (pending_id != 0U && !out_pending_id) {
-            /* Followed as a typed frequency is (svc_rtl_tune()): a late failure puts the cached frequency back. */
+            /* Followed as a typed frequency is (svc_rtl_tune_only()): a late failure puts the cached frequency back. */
             dsd_engine_manual_tune_note_pending(state, DSD_MANUAL_TUNE_ENTRY, pending_id, (uint32_t)freq, prior_hz, -1,
                                                 0U, 0U);
             pending_id = 0U;

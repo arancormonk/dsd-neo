@@ -589,7 +589,7 @@ __wrap_io_control_set_rtl_freq_tagged(dsd_opts* opts, const dsd_state* state, ui
 }
 
 /* A pending manual tune superseded by a tune app-control makes itself (issue #671): counted, and superseded for real.
-   Only calls from outside the manual-tune object reach the wrap, so svc_rtl_tune()'s note is not counted. */
+   Only calls from outside the manual-tune object reach the wrap, so svc_rtl_tune_only()'s note is not counted. */
 void
 __wrap_dsd_engine_manual_tune_supersede(dsd_state* state) {
     g_manual_tune_supersedes++;

@@ -153,7 +153,7 @@ fixture_end(void) {
     rtl_stream_test_manual_tune_standin_end();
 }
 
-/* A frequency entry as svc_rtl_tune() makes it: tune, then note what timed out. Returns the pending ID. */
+/* A frequency entry as svc_rtl_tune_only() makes it: tune, then note what timed out. Returns the pending ID. */
 static uint64_t
 enter_frequency(fixture* f, uint32_t hz) {
     const uint32_t prior_hz = f->opts->rtlsdr_center_freq;
@@ -364,7 +364,7 @@ test_newer_entry_failing_in_its_wait_reverts_the_cached_centre(fixture* f) {
     assert(pending_id == 0U);
     assert((controller_side.taken_token & RTL_STREAM_TUNE_ID_MANUAL_BIT) != 0U);
     assert(controller_side.taken_token != controller_side.first_id);
-    /* As svc_rtl_tune() does with a result that reached the controller: nothing pending, the record superseded. */
+    /* As svc_rtl_tune_only() does with a result that reached the controller: nothing pending, the record superseded. */
     dsd_engine_manual_tune_note_pending(f->state, DSD_MANUAL_TUNE_ENTRY, pending_id, ENTRY_B_HZ, ENTRY_A_HZ, -1, 0U,
                                         0U);
     if (f->opts->rtlsdr_center_freq != APPLIED_HZ) {

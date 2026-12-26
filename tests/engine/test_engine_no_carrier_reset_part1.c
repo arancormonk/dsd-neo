@@ -1231,7 +1231,7 @@ test_legacy_step_retunes_after_a_manual_tune(void) {
     rc |= expect_true("b2-rtl-step-lands-row-0",
                       g_rtl_tune_calls == 1 && g_rtl_tune_freq == 981012500U && state->lcn_freq_roll == 1);
 
-    /* The frequency entry, as svc_rtl_set_freq() makes it: the tune, then the carrier boundary of a tune. */
+    /* The frequency entry, as its command makes it: the tune, then the carrier boundary of a tune. */
     rc |= expect_true("b2-rtl-entry-tunes", io_control_set_freq(opts, state, 982012500U) == 0 && g_rtl_tune_calls == 2
                                                 && g_rtl_tune_freq == 982012500U);
     dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_TUNE, 0);
@@ -2094,8 +2094,8 @@ test_rtl_serial_source_key(void) {
     return rc;
 }
 
-/* The frequency entry itself (svc_rtl_set_freq(): the tune, then the carrier boundary of a user tune) forgets the left
-   call's DMR privacy. */
+/* The frequency entry itself (its command: svc_rtl_tune_only(), then svc_operator_tune_carrier_boundary()) forgets the
+   left call's DMR privacy. */
 int
 test_frequency_entry_forgets_dmr_call_privacy(void) {
     dsd_opts* opts = NULL;
@@ -2109,7 +2109,8 @@ test_frequency_entry_forgets_dmr_call_privacy(void) {
     state->rtl_ctx = (RtlSdrContext*)state;
     g_rtl_tune_result = RTL_STREAM_TUNE_OK;
     seed_dmr_basic_privacy_call(state, 70ULL);
-    int rc = expect_true("the entry tunes", svc_rtl_set_freq(opts, state, 985012500U) == 0);
+    int rc = expect_true("the entry tunes", svc_rtl_tune_only(opts, state, 985012500U) == 0);
+    svc_operator_tune_carrier_boundary(opts, state, 0);
     rc |= expect_dmr_privacy_forgotten("a frequency entry", state, 70ULL);
     state->rtl_ctx = NULL;
     free_test_runtime(opts, state);

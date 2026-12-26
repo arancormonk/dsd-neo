@@ -2885,7 +2885,7 @@ svc_rtl_device_select(dsd_opts* opts, const svc_rtl_device_choice* choice) {
 }
 
 /* Restart the stream on @p next, and on a failed start put @p previous back and start it again, inside one hold of the
-   P25 SM tick guard, which the watchdog reads the input under (svc_airspy_reopen_impl()). With no stream running
+   P25 SM tick guard, which the watchdog reads the input under (svc_airspy_reopen()). With no stream running
    before (an RTL-SDR input whose last start failed), the failed start puts back only the options: there is no receiver
    to bring back, and starting the previous selector would open a dongle nobody asked for. */
 static int
@@ -3371,31 +3371,6 @@ void
 svc_operator_tune_carrier_boundary(dsd_opts* opts, dsd_state* state, int guard_held) {
     dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_OPERATOR_TUNE, guard_held);
     dmr_t3_chan_network_changed(opts, state);
-}
-
-/* svc_rtl_tune_only(), and its carrier boundary: an accepted tune (applied or pending) puts the receiver on another
-   carrier, which can sync before any no-carrier pass, so the boundary runs at this success point (issue #575).
-   @p guard_held says whether the caller holds the P25 SM tick guard. */
-static int
-svc_rtl_tune(dsd_opts* opts, dsd_state* state, uint32_t hz, int guard_held) {
-    if (!opts) {
-        return -1;
-    }
-    const int rc = svc_rtl_tune_only(opts, state, hz);
-    if (state && (rc == RTL_STREAM_TUNE_OK || rc == RTL_STREAM_TUNE_TIMEOUT)) {
-        svc_operator_carrier_boundary(opts, state, guard_held);
-    }
-    return rc;
-}
-
-int
-svc_rtl_set_freq(dsd_opts* opts, dsd_state* state, uint32_t hz) {
-    return svc_rtl_tune(opts, state, hz, 0);
-}
-
-int
-svc_rtl_set_freq_locked(dsd_opts* opts, dsd_state* state, uint32_t hz) {
-    return svc_rtl_tune(opts, state, hz, 1);
 }
 
 /* Defined with the trunk-scan pause services below, which build without radio support too. */

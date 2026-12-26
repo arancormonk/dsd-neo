@@ -902,7 +902,10 @@ test_live_airspy_squelch_reaches_the_receiver_whatever_tunes(void) {
             opts->use_rigctl = 1;
         } else {
             test_tune_result = RTL_STREAM_TUNE_TIMEOUT;
-            assert(svc_rtl_set_freq(opts, state, 852000000U) == RTL_STREAM_TUNE_TIMEOUT);
+            assert(svc_rtl_tune_only(opts, state, 852000000U) == RTL_STREAM_TUNE_TIMEOUT);
+            /* The retune is marked a new channel before it goes. */
+            assert(test_freq == 852000000U && test_gate_hz == 852000000U && test_gate_event < test_retune_event);
+            svc_operator_tune_carrier_boundary(opts, state, 0);
         }
         assert(apply_config_cmd(opts, state, cmd) == UI_CMD_APPLY_COMPLETED);
         int ok = test_retunes == 1 && test_creates == 0 && opts->squelch_default_state == DSD_SQUELCH_DEFAULT_ENDED;
@@ -934,6 +937,8 @@ test_live_airspy_squelch_reaches_the_receiver_whatever_tunes(void) {
             /* The drain after the outcome (ui_settle_squelch(), no command). */
             dsd_engine_receiver_gate_settle(opts, state, 0);
             ok = ok && !channel_gate_fake_closed() && test_rx_runs_gate(&minus1);
+            /* One closed start where the tune landed, none where it failed, and the gate only after the outcome. */
+            ok = ok && test_rx_closed == (case_index == 2 ? 0 : 1) && test_rx_event > test_retune_event;
         }
         if (!ok || test_squelches != 0 || test_settings != 0) {
             const dsd_squelch_setting now = channel_gate_fake_gate();

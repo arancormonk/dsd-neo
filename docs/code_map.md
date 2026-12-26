@@ -8479,7 +8479,7 @@ entries refuse it too: the untyped `-Y` step and the no-carrier direct control-c
 A manual tune stays out of that ledger (issue #671, `include/dsd-neo/engine/manual_tune.h`,
 `src/engine/manual_tune_pending.c`). `io_control_set_freq_tagged()` tags each RTL leg with an ID from its own space
 (`RTL_STREAM_TUNE_ID_MANUAL_BIT`, bit 63, above any ledger ID). On `RTL_STREAM_TUNE_TIMEOUT` it hands the ID back, and
-the caller notes one pending record (`dsd_engine_manual_tune_note_pending()`; `svc_rtl_tune()` for the frequency entry,
+the caller notes one pending record (`dsd_engine_manual_tune_note_pending()`; `svc_rtl_tune_only()` for the frequency entry,
 tap-to-tune and the Airspy live apply; `request_manual_tune()` for a manual return or candidate whose caller follows
 no completion, issue #1072; `dsd_engine_manual_tune_note_rr_import()` for a RadioReference import's tune,
 kind `DSD_MANUAL_TUNE_RR_IMPORT`, issue #803; `dsd_engine_manual_tune_note_lcn_cycle()` for a Next or Previous walk's
@@ -9684,7 +9684,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   in the spec, which a save wrote; the open selects from the spec and hands the selection back), and reopens inside one
   hold of the P25 SM tick guard; a failed start puts the spec that ran back and starts it again through
   `svc_rtl_restart_recovery_locked()`,
-  as `svc_airspy_reopen_impl()` does, toasting `Failed: RTL device -> serial <sn> (see log)` with the capture note
+  as `svc_airspy_reopen()` does, toasting `Failed: RTL device -> serial <sn> (see log)` with the capture note
   (a serial past `UI_RTL_TOAST_SERIAL_MAX` shown cut with `...`, so the note always fits the 128-byte toast). With no
   stream running before (an RTL-SDR input whose last start failed) the failed start puts back only the options and
   opens nothing. No input is staged over a running radio: while a radio stream runs (`state->rtl_ctx` with
@@ -9775,7 +9775,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   also have latched a failure of its input for the session (an Airspy that did not open latches
   `DSD_INPUT_FAILURE_DEVICE`, which makes `dsd_engine_run_with_lifecycle()` return 1 at a normal end), and an RTL-SDR,
   SoapySDR or PCM input put back clears none, so the restart puts back the failure latched before the change
-  (`ui_radio_input` takes it with the input, and `svc_airspy_reopen_impl()` before its reopen) once the stream the
+  (`ui_radio_input` takes it with the input, and `svc_airspy_reopen()` before its reopen) once the stream the
   change left is stopped and before it starts anything (a PCM input starts nothing): a failure the restarted stream
   latches stands, even one an Airspy's monitor thread latches before the start returns, and a restart that fails keeps
   its own failure, even the very one put back (an Airspy that again does not open), or the change's when it latched
@@ -17884,10 +17884,10 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   changes decoding there or symbol-file replay.
 
   It runs at the lowest-level primitives where the carrier changes, so a new command that reaches one is covered:
-  - An accepted tune the user asked for: `svc_rtl_set_freq()`/`svc_rtl_set_freq_locked()` (`svc_rtl_tune()`) run it
-    at their success point (applied, or pending on a tuner that timed out). That covers `RTL_SET_FREQ` when it does not
-    pick a P25 control channel, and `MANUAL_TUNE`. A refused,
-    deferred or failed tune keeps everything, since the receiver stayed.
+  - An accepted tune the user asked for: the callers of `svc_rtl_tune_only()` run it once
+    it was accepted (applied, or pending on a tuner that timed out): the frequency entry's command
+    (`svc_operator_tune_carrier_boundary()`) and the entry over a trunk scan (`svc_pause_trunk_scan_for_tune()`). That
+    covers `RTL_SET_FREQ` when it does not pick a P25 control channel, and `MANUAL_TUNE`. A refused, deferred or failed tune keeps everything, since the receiver stayed.
   - A stream start on another source: every radio stream start (`svc_rtl_start_locked()`, which `svc_rtl_restart()`,
     `RTL_SET_DEV`, the source reopens of a config apply, an input switch and a replay open reach, and the engine's own
     start, `live_scanner_start_rtl_if_needed()`) runs `dsd_engine_note_stream_source()`, which keys the source by its

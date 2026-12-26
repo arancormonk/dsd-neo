@@ -658,7 +658,7 @@ io_control_set_freq_tagged(dsd_opts* opts, const dsd_state* state, uint32_t freq
     return g_io_control_set_freq_result;
 }
 
-/* The pending manual tune svc_rtl_tune() notes (issue #671), recorded. */
+/* The pending manual tune svc_rtl_tune_only() notes (issue #671), recorded. */
 static int g_note_pending_calls = 0;
 static int g_note_pending_kind = 0;
 static uint64_t g_note_pending_id = 0U;
@@ -1781,7 +1781,7 @@ test_tune_notes_a_timed_out_tune(void) {
 
     g_note_pending_calls = 0;
     g_io_control_set_freq_result = RTL_STREAM_TUNE_TIMEOUT;
-    rc |= expect_int("pending tune", svc_rtl_set_freq(&opts, &state, 853000000U), RTL_STREAM_TUNE_TIMEOUT);
+    rc |= expect_int("pending tune", svc_rtl_tune_only(&opts, &state, 853000000U), RTL_STREAM_TUNE_TIMEOUT);
     rc |= expect_int("a pending tune is noted", g_note_pending_calls, 1);
     rc |= expect_int("as an entry", g_note_pending_kind, DSD_MANUAL_TUNE_ENTRY);
     rc |= expect_int("under the ID it handed back", g_note_pending_id == g_io_control_pending_id, 1);
@@ -1792,18 +1792,18 @@ test_tune_notes_a_timed_out_tune(void) {
     g_note_pending_calls = 0;
     g_note_pending_id = UINT64_MAX;
     g_io_control_set_freq_result = RTL_STREAM_TUNE_OK;
-    (void)svc_rtl_set_freq(&opts, &state, 855000000U);
+    (void)svc_rtl_tune_only(&opts, &state, 855000000U);
     rc |= expect_int("a tune applied supersedes", g_note_pending_calls, 1);
     rc |= expect_int("with nothing pending", g_note_pending_id == 0U, 1);
 
     g_note_pending_calls = 0;
     g_io_control_set_freq_result = RTL_STREAM_TUNE_FAILED;
-    rc |= expect_int("refused tune", svc_rtl_set_freq(&opts, &state, 856000000U), RTL_STREAM_TUNE_FAILED);
+    rc |= expect_int("refused tune", svc_rtl_tune_only(&opts, &state, 856000000U), RTL_STREAM_TUNE_FAILED);
     rc |= expect_int("a refused tune leaves the record", g_note_pending_calls, 0);
 
     g_note_pending_calls = 0;
     g_io_control_set_freq_result = RTL_STREAM_TUNE_DEFERRED;
-    rc |= expect_int("deferred tune", svc_rtl_set_freq(&opts, &state, 857000000U), RTL_STREAM_TUNE_DEFERRED);
+    rc |= expect_int("deferred tune", svc_rtl_tune_only(&opts, &state, 857000000U), RTL_STREAM_TUNE_DEFERRED);
     rc |= expect_int("a deferred tune leaves the record", g_note_pending_calls, 0);
     g_io_control_set_freq_result = -1;
     g_io_control_pending_id = 0U;
@@ -1859,17 +1859,22 @@ test_tune_and_start_run_the_carrier_boundary(void) {
 
     g_carrier_boundary_calls = 0;
     g_io_control_set_freq_result = -1;
-    rc |= expect_int("refused tune", svc_rtl_set_freq(&opts, &state, 851000000U), -1);
+    rc |= expect_int("refused tune", svc_pause_trunk_scan_for_tune(&opts, &state, 851000000U, NULL, NULL), -1);
     rc |= expect_int("a refused tune is no boundary", g_carrier_boundary_calls, 0);
     g_io_control_set_freq_result = RTL_STREAM_TUNE_OK;
-    rc |= expect_int("applied tune", svc_rtl_set_freq(&opts, &state, 851000000U), RTL_STREAM_TUNE_OK);
+    rc |= expect_int("applied tune", svc_pause_trunk_scan_for_tune(&opts, &state, 851000000U, NULL, NULL),
+                     RTL_STREAM_TUNE_OK);
     rc |= expect_int("an applied tune is a boundary", g_carrier_boundary_calls, 1);
     rc |= expect_int("a tune's boundary", g_carrier_boundary_kind, (int)DSD_CARRIER_BOUNDARY_TUNE);
-    rc |= expect_int("an unguarded tune's boundary takes the guard", g_carrier_boundary_guarded, 0);
-    g_io_control_set_freq_result = RTL_STREAM_TUNE_TIMEOUT;
-    rc |= expect_int("pending tune", svc_rtl_set_freq_locked(&opts, &state, 851000000U), RTL_STREAM_TUNE_TIMEOUT);
-    rc |= expect_int("a pending tune is a boundary", g_carrier_boundary_calls, 2);
     rc |= expect_int("a guarded tune's boundary holds the guard", g_carrier_boundary_guarded, 1);
+    g_io_control_set_freq_result = RTL_STREAM_TUNE_TIMEOUT;
+    rc |= expect_int("pending tune", svc_pause_trunk_scan_for_tune(&opts, &state, 851000000U, NULL, NULL),
+                     RTL_STREAM_TUNE_TIMEOUT);
+    rc |= expect_int("a pending tune is a boundary", g_carrier_boundary_calls, 2);
+    /* A frequency entry with no trunk scan runs the operator's boundary itself, outside the guard. */
+    svc_operator_tune_carrier_boundary(&opts, &state, 0);
+    rc |= expect_int("an entry's boundary", g_carrier_boundary_kind, (int)DSD_CARRIER_BOUNDARY_OPERATOR_TUNE);
+    rc |= expect_int("an unguarded tune's boundary takes the guard", g_carrier_boundary_guarded, 0);
     g_io_control_set_freq_result = -1;
 
     reset_rtl_restart_stubs();

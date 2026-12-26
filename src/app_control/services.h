@@ -875,14 +875,11 @@ void svc_scan_entry_toast_waiting(dsd_state* state);
  * (a trunk-scan target while @p opts runs one) when that fits, else as "that row" or "that target". */
 void svc_scan_entry_toast_reason(const dsd_opts* opts, dsd_state* state, const dsd_scan_entry_match_t* match);
 
-/** @brief Tune receiver frequency (Hz), RTL or a rigctl peer, on every build; caller owns trunking and call bookkeeping. */
-/* A tune the user asked for. An accepted one is a carrier boundary (dsd_engine_carrier_boundary(), issue #575); the
-   _locked form is for a caller that holds the P25 SM tick guard. */
-int svc_rtl_set_freq(dsd_opts* opts, dsd_state* state, uint32_t hz);
-int svc_rtl_set_freq_locked(dsd_opts* opts, dsd_state* state, uint32_t hz);
-/* The tune alone, the io/control leg of svc_rtl_set_freq() with its pending manual-tune record (issue #671), for a
-   caller that runs the carrier boundary itself: once something else (a scan's pause) has run after the tune, or as the
-   operator's (DSD_CARRIER_BOUNDARY_OPERATOR_TUNE, issue #903). */
+/** @brief Tune the receiver (Hz), RTL or a rigctl peer, on every build: the io/control leg of a tune the user asked for,
+ * with its pending manual-tune record (issue #671). An accepted one (applied, or RTL_STREAM_TUNE_TIMEOUT) puts the
+ * receiver on another carrier, which can sync before any no-carrier pass, so the caller runs the carrier boundary (issue
+ * #575): svc_operator_carrier_boundary() or, as the operator's own (issue #903), svc_operator_tune_carrier_boundary(),
+ * once whatever must end first (a scan's pause) has run. The caller owns trunking and call bookkeeping. */
 int svc_rtl_tune_only(dsd_opts* opts, dsd_state* state, uint32_t hz);
 /* The carrier boundary of a tune the operator made (dsd_engine_carrier_boundary(), DSD_CARRIER_BOUNDARY_TUNE): the
    receiver may now be on another network, so the DMR Tier III channels the air taught go with it
