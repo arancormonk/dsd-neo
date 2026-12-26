@@ -26513,6 +26513,54 @@ if(DSD_HAS_RADIO)
         DECODE_IQ_P25P2_CC_NOISY
         PROPERTIES LABELS "iq-decode" TIMEOUT 120
     )
+    # DSD_NEO_CQPSK names the chain the stream runs, and the decoder reads that chain on a P25 profile, whatever a -m
+    # lock says or a Phase 2 sync suggests (issue #967). Before, the decoder ran its CQPSK modulation on discriminator
+    # samples under =0 (none of the 42 lines that name the site here, 1 of the 10 SACCHs) and C4FM on CQPSK symbols under
+    # -mc with =1 (none of the 7).
+    dsd_neo_add_iq_decode_test(
+        DECODE_IQ_P25P1_CQPSK_CC_MQ_DISCRIMINATOR
+        p25p1_cqpsk_cc
+        "-f1 -mq"
+        "WACN: 92065"
+        "Sync: NXDN"
+        30
+    )
+    dsd_neo_add_iq_decode_test(
+        DECODE_IQ_P25P2_CC_WEAK_DISCRIMINATOR
+        p25p2_cc_weak
+        "-f2 -X BEE00164161"
+        "P25p2 SACCH  MAC_IDLE"
+        "DUID ERR 10"
+        6
+    )
+    dsd_neo_add_iq_decode_test(
+        DECODE_IQ_P25P2_CC_NOISY_MC_CQPSK
+        p25p2_cc_noisy
+        "-f2 -mc -X BEE00164161"
+        "P25p2 SACCH  MAC_IDLE"
+        "DUID ERR 10"
+        4
+    )
+    set_tests_properties(
+        DECODE_IQ_P25P1_CQPSK_CC_MQ_DISCRIMINATOR
+        DECODE_IQ_P25P2_CC_WEAK_DISCRIMINATOR
+        PROPERTIES ENVIRONMENT "DSD_NEO_CQPSK=0"
+    )
+    # A set that decodes P25 beside DMR shares the 4800/4 profile with it: -mg keeps its GFSK decoder and the DMR filter
+    # there under =1, where taking the running CQPSK chain between bursts lost every voice burst of this call.
+    dsd_neo_add_iq_decode_test(
+        DECODE_IQ_DMR_VOICE_MG_CQPSK
+        dmr_voice_synth
+        "-ft -mg"
+        "Color Code=02 \\| VC"
+        ""
+        45
+    )
+    set_tests_properties(
+        DECODE_IQ_P25P2_CC_NOISY_MC_CQPSK
+        DECODE_IQ_DMR_VOICE_MG_CQPSK
+        PROPERTIES ENVIRONMENT "DSD_NEO_CQPSK=1"
+    )
     # A clear BS voice call on slot 1 (slot 2 idle) from the DMR test generator (issue #729).
     dsd_neo_add_iq_decode_test(
         DECODE_IQ_DMR_VOICE

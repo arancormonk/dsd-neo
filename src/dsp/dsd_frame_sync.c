@@ -829,6 +829,22 @@ dsd_frame_sync_note_chain_change(dsd_frame_sync_chain before, dsd_frame_sync_cha
     }
 }
 
+/* Whether a tune in flight, or a live request the demodulator has not taken yet, may land another chain than the one that
+   runs now. Whoever asked for it set the decoder for it. Asked before the chain that runs is read: a request is settled
+   only after the stream published what it did, so a chain read after a settled answer is the request's. */
+static int
+frame_sync_chain_unsettled(void) {
+    return dsd_trunk_tuning_pending_request() != 0U || dsd_rtl_stream_metrics_hook_receive_requests_pending();
+}
+
+/* Whether the decoder is on CQPSK for a chain still queued: a live change to it, which a hold to the discriminator does
+   not take back at a vote or a Phase 2 sync. The frame sync's other requests leave the decoder free. */
+static int
+frame_sync_cqpsk_queued(const dsd_opts* opts, const dsd_state* state) {
+    return state->rf_mod == 1 && frame_sync_hold_applies(opts, state, state->sps_hunt_idx)
+           && frame_sync_chain_unsettled();
+}
+
 static inline void
 frame_sync_maybe_force_dmr_gfsk(const dsd_opts* opts, dsd_state* state) {
     if (!opts->mod_cli_lock || opts->mod_gfsk) {
@@ -939,10 +955,18 @@ frame_sync_accept_p25p2(frame_sync_match_ctx* ctx, int synctype, int inverted, c
     dsd_opts* opts = ctx->opts;
     dsd_state* state = ctx->state;
     if (!opts->mod_cli_lock && tolerance == NULL) {
-        frame_sync_move_rf_mod(state, 1);
+        const int queued = frame_sync_cqpsk_queued(opts, state);
+        if (frame_sync_held_chain(opts, state, state->sps_hunt_idx) == 0) {
+            /* The discriminator is what the stream stays on: nothing to ask it for, and the landing's filter stands. */
+            if (!queued) {
+                frame_sync_move_rf_mod(state, 0);
+            }
+        } else {
+            frame_sync_move_rf_mod(state, 1);
 #ifdef USE_RADIO
-        rtl_maybe_apply_active_demod_profile(opts, state);
+            rtl_maybe_apply_active_demod_profile(opts, state);
 #endif
+        }
     }
     frame_sync_set_basic_lock(ctx);
     opts->inverted_p2 = inverted;
@@ -3393,8 +3417,28 @@ dsd_frame_sync_test_reset_p25_trunk_tick_state(void) {
 
 #endif
 
+/* The modulation the decoder runs on the hunt profile it is on now: the -m lock's, or without a lock the one it has,
+   except where DSD_NEO_CQPSK holds it to the stream's chain (frame_sync_held_chain()). GFSK stays: it reads the same
+   discriminator C4FM does, and the DMR matchers of a mixed set put a -mg decoder back on it at every burst. */
+static int
+frame_sync_modulation_in_force(const dsd_opts* opts, const dsd_state* state) {
+    const int own = !opts->mod_cli_lock ? state->rf_mod : (opts->mod_qpsk ? 1 : (opts->mod_gfsk ? 2 : 0));
+    if (own == 2 || !frame_sync_hold_applies(opts, state, state->sps_hunt_idx)) {
+        return own;
+    }
+    if (frame_sync_chain_unsettled()) {
+        return state->rf_mod;
+    }
+    const int held = frame_sync_held_chain(opts, state, state->sps_hunt_idx);
+    return held >= 0 ? held : own;
+}
+
 static inline void
 frame_sync_apply_cli_mod_lock(const dsd_opts* opts, dsd_state* state) {
+    if (!opts->mod_cli_lock) {
+        /* A Phase 2 grant on the same carrier names CQPSK without a tune. The filter stays the landing's. */
+        frame_sync_move_rf_mod(state, frame_sync_modulation_in_force(opts, state));
+    }
     if (opts->mod_cli_lock) {
         /* A lock applied live (a config's demod, the modulation chip, a scan row's modulation) owns the demodulator
            from here: a CQPSK probe or a chain comparison still in flight ends, so neither the trial's handback nor a
@@ -3408,7 +3452,7 @@ frame_sync_apply_cli_mod_lock(const dsd_opts* opts, dsd_state* state) {
         }
         /* The front end goes with the decoder: a lock that moves the modulation moves the demodulator profile too
            (a notice reconciled, or a step, before the lock may have left the other chain on the front end). */
-        const int forced = opts->mod_qpsk ? 1 : (opts->mod_gfsk ? 2 : 0);
+        const int forced = frame_sync_modulation_in_force(opts, state);
 #ifdef USE_RADIO
         const int moved = state->rf_mod != forced;
 #endif
@@ -3706,6 +3750,13 @@ frame_sync_maybe_auto_switch_modulation(const dsd_opts* opts, dsd_state* state, 
     want_mod = frame_sync_bias_want_mod_with_snr(opts, state, want_mod);
     want_mod = frame_sync_override_want_mod_with_hamming(opts, state, want_mod);
     want_mod = frame_sync_hold_validated_p25p1_modulation(opts, state, want_mod);
+    const int queued = frame_sync_cqpsk_queued(opts, state);
+    if (frame_sync_held_chain(opts, state, state->sps_hunt_idx) == 0) {
+        if (queued) {
+            return;
+        }
+        want_mod = want_mod == 1 ? 0 : want_mod;
+    }
     frame_sync_update_mod_votes(want_mod);
     frame_sync_apply_mod_switch(opts, state, frame_sync_decide_mod_switch(state, want_mod));
 }
@@ -5381,6 +5432,20 @@ frame_sync_normalize_profile_modulation(dsd_state* state, int normalize, int mod
     }
 }
 
+/* Under DSD_NEO_CQPSK, the modulation of the profile just adopted, before its filter is published: held on one P25 reads,
+   a lock's own again off it. A step under a lock, or the profile a start adopts, normalises nothing. */
+static void
+frame_sync_hold_profile_modulation(const dsd_opts* opts, dsd_state* state) {
+#ifdef USE_RADIO
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    if (cfg && cfg->cqpsk_is_set && opts->audio_in_type == AUDIO_IN_RTL) {
+        frame_sync_move_rf_mod(state, frame_sync_modulation_in_force(opts, state));
+    }
+#else
+    UNUSED2(opts, state);
+#endif
+}
+
 void
 frame_sync_apply_sps_hunt_profile(const dsd_opts* opts, dsd_state* state, int next_idx, int preserve_modulation) {
     if (!opts || !state || next_idx < 0 || next_idx >= DSD_FRAME_SYNC_SPS_PROFILE_COUNT) {
@@ -5432,8 +5497,8 @@ frame_sync_apply_sps_hunt_profile(const dsd_opts* opts, dsd_state* state, int ne
         state->p25p1_word_hint_dwell_extra = 0;
     }
     frame_sync_normalize_profile_modulation(state, normalize_profile_modulation, profile_default_modulation);
-
     if (profile_changed) {
+        frame_sync_hold_profile_modulation(opts, state);
         frame_sync_apply_sps_profile_timing(opts, state, profile);
         frame_sync_sample_search_order(opts, state);
     }
@@ -5699,7 +5764,8 @@ frame_sync_p25p1_withdraw_disproved_chain(dsd_state* state, int expired_dwell_id
 static void
 frame_sync_maybe_probe_p25p1_cqpsk(const dsd_opts* opts, dsd_state* state, int preserve_modulation,
                                    int expired_dwell_idx, int expired_dwell_rf_mod) {
-    if (preserve_modulation || opts->mod_cli_lock || opts->frame_p25p1 != 1) {
+    if (preserve_modulation || opts->mod_cli_lock || opts->frame_p25p1 != 1
+        || frame_sync_held_chain(opts, state, state->sps_hunt_idx) == 0) {
         return;
     }
     if (opts->audio_in_type != AUDIO_IN_RTL || !state->rtl_ctx) {
@@ -5772,7 +5838,8 @@ static int
 frame_sync_p25p1_mod_compare_allowed(const dsd_opts* opts, const dsd_state* state) {
     return !opts->mod_cli_lock && opts->frame_p25p1 == 1 && opts->audio_in_type == AUDIO_IN_RTL && state->rtl_ctx
            && state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4
-           && !(opts->trunk_enable == 1 && opts->trunk_is_tuned == 1);
+           && !(opts->trunk_enable == 1 && opts->trunk_is_tuned == 1)
+           && frame_sync_held_chain(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_4) != 0;
 }
 
 /* The other chain's pass was the decoder's own experiment, not the profile failing: the dwell gets back what that pass

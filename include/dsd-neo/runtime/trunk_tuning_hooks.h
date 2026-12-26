@@ -288,9 +288,9 @@ enum {
  * @brief Name the P25 control-channel phase the tunes this thread makes are for, until the matching pop.
  *
  * The P25 state machine's control-channel tunes pick their rate once for their destination (p25_cc_rate_pick()) and
- * carry it through every layer the tune reaches: the engine reads it (dsd_engine_cc_tune_is_tdma()) for the samples per
- * symbol, the RTL symbol profile and the decoder timing, and falls back to the stored control-channel type when none is
- * named. Nested pushes restore what they found.
+ * carry it through every layer the tune reaches: the engine reads it (dsd_trunk_tuning_p25_cc_lands_tdma()) for the
+ * samples per symbol, the RTL symbol profile and the decoder timing, and falls back to the stored control-channel type
+ * when none is named. Nested pushes restore what they found.
  *
  * @param phase DSD_P25_CC_PHASE_FDMA or DSD_P25_CC_PHASE_TDMA; anything else names none.
  * @return The phase named before, for dsd_trunk_tuning_p25_cc_phase_pop().
@@ -299,6 +299,12 @@ int dsd_trunk_tuning_p25_cc_phase_push(int phase);
 void dsd_trunk_tuning_p25_cc_phase_pop(int previous);
 /** @brief The phase this thread's control-channel tune is for; DSD_P25_CC_PHASE_NONE outside a push. */
 int dsd_trunk_tuning_p25_cc_phase(void);
+/**
+ * @brief Whether a P25 control-channel tune lands the TDMA rate: the phase named for it, else the stored type
+ * (dsd_state::p25_cc_is_tdma). A type not learned yet is TDMA in a session that decodes Phase 2 alone (-f2), whose lock
+ * would keep frame sync from putting a Phase 1 landing right, and Phase 1's in any other (issue #967).
+ */
+int dsd_trunk_tuning_p25_cc_lands_tdma(const dsd_opts* opts, const dsd_state* state);
 
 /** @brief The installed tuner_free_for_protocol() answer; 1 (free) when no hook is installed (headless and test builds). */
 int dsd_trunk_tuning_hook_tuner_free(const dsd_opts* opts, const dsd_state* state);

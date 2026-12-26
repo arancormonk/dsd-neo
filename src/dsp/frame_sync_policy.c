@@ -7,7 +7,11 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/dsp/frame_sync.h>
+#include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
+#include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/tuner_owner.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "dsd-neo/core/opts_fwd.h"
@@ -95,11 +99,57 @@ dsd_frame_sync_suppress_tcp_no_signal_console(const dsd_opts* opts, const dsd_st
     return opts->audio_in_type == AUDIO_IN_TCP;
 }
 
+#ifdef USE_RADIO
+/* Whether a P25 decoder the options enable reads hunt profile @p profile_index. */
+static int
+frame_sync_profile_read_by_p25(const dsd_opts* opts, int profile_index) {
+    return (profile_index == DSD_FRAME_SYNC_SPS_PROFILE_4800_4 && opts->frame_p25p1 == 1)
+           || (profile_index == DSD_FRAME_SYNC_SPS_PROFILE_6000_4 && opts->frame_p25p2 == 1);
+}
+#endif
+
+int
+frame_sync_hold_applies(const dsd_opts* opts, const dsd_state* state, int profile_index) {
+#ifdef USE_RADIO
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    return cfg && cfg->cqpsk_is_set && opts->audio_in_type == AUDIO_IN_RTL && state->rtl_ctx
+           && !dsd_opts_is_analog_family(opts) && frame_sync_profile_read_by_p25(opts, profile_index)
+           && !dsd_scan_mode_cqpsk_explicit(opts, state, NULL);
+#else
+    (void)opts;
+    (void)state;
+    (void)profile_index;
+    return 0;
+#endif
+}
+
+int
+frame_sync_held_chain(const dsd_opts* opts, const dsd_state* state, int profile_index) {
+#ifdef USE_RADIO
+    if (!frame_sync_hold_applies(opts, state, profile_index)) {
+        return -1;
+    }
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    int running_cqpsk = 0;
+    (void)dsd_rtl_stream_metrics_hook_cqpsk_status(&running_cqpsk, NULL);
+    if (!cfg->cqpsk_enable && !running_cqpsk) {
+        return 0;
+    }
+    return (cfg->cqpsk_enable && running_cqpsk && opts->mod_cli_lock) ? 1 : -1;
+#else
+    (void)opts;
+    (void)state;
+    (void)profile_index;
+    return -1;
+#endif
+}
+
 int
 frame_sync_trunk_scan_p25p1_trial(const dsd_opts* opts, const dsd_state* state) {
     return opts && state && dsd_trunk_scan_owns_tuner(opts, state) && !opts->mod_cli_lock && opts->frame_p25p1 == 1
            && opts->frame_p25p2 == 1 && opts->audio_in_type == AUDIO_IN_RTL && state->rtl_ctx
-           && state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4;
+           && state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4
+           && frame_sync_held_chain(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_4) != 0;
 }
 
 int

@@ -3232,6 +3232,21 @@ test_locked_tuple_kept(dsd_opts* o, dsd_state* s, const dsd_signal_search_config
         assert(timing_is(s, locked[i][0], locked[i][1], locked[i][2], 1) && o->mod_cli_lock == 1);
         assert(o->mod_p25p2_profile_lock == locked[i][3]);
     }
+    o->mod_p25p2_profile_lock = 0;
+    /* A P25 session DSD_NEO_CQPSK held to the other chain (issue #967): the visits run the lock's own. */
+    for (int qpsk = 0; qpsk <= 1; ++qpsk) {
+        const dsd_signal_search_config one = tag_config(config, 78 + (uint64_t)qpsk, 1, 0);
+        o->mod_cli_lock = 1;
+        o->mod_c4fm = !qpsk;
+        o->mod_qpsk = qpsk;
+        o->mod_gfsk = 0;
+        put_timing(s, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 10, 4, !qpsk);
+        start_tag_session(o, s, &one);
+        visit_strongest(o, s);
+        assert(timing_is(s, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 10, 4, qpsk));
+        stop_tag_session(o, s);
+    }
+    o->mod_c4fm = 0;
     o->mod_cli_lock = o->mod_qpsk = o->mod_p25p2_profile_lock = 0;
     put_timing(s, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 10, 4, 0);
 }

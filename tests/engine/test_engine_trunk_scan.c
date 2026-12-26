@@ -448,6 +448,14 @@ p25_sm_await_pending_cc_tune(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state
     return 1;
 }
 
+/* From engine/trunk_tuning.c: no DSD_NEO_CQPSK here; ENGINE_NO_CARRIER_RESET runs the coordinator with the real one. */
+int
+dsd_engine_p25_override_rf_mod(const dsd_opts* opts, int* out_cqpsk) {
+    (void)opts;
+    (void)out_cqpsk;
+    return -1;
+}
+
 /* From engine/trunk_tuning.c: the picked rate of the control-channel tune being made, else the stored type. */
 int
 dsd_engine_cc_tune_is_tdma(const dsd_state* state) {
