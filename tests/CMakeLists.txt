@@ -21986,6 +21986,19 @@ if(Python3_Interpreter_FOUND)
         DMR_SYNTH_MS_TAIL
         PROPERTIES LABELS "dmr-synth" TIMEOUT 120
     )
+    # A reception that ends under a voice reader, by a break in the stream or by another system taking the frequency over,
+    # leaves nothing to the next one (issue #1176, protocol/dmr/dmr_stream_break_check.py).
+    add_test(
+        NAME DMR_SYNTH_STREAM_BREAK
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/protocol/dmr/dmr_stream_break_check.py
+            $<TARGET_FILE:dsd-neo> $<TARGET_FILE:dsd-neo_test_dmr_synth_gen>
+    )
+    set_tests_properties(
+        DMR_SYNTH_STREAM_BREAK
+        PROPERTIES LABELS "dmr-synth" TIMEOUT 180
+    )
     # A Basic Privacy call whose first frames are not admitted yet, after an ended call on another talkgroup: the right
     # key decrypts it, no key mutes it, and the ended call's talkgroup key is not its key
     # (protocol/dmr/dmr_bp_key_check.py).
@@ -22164,6 +22177,14 @@ dsd_neo_add_dmr_synth_test(
     GEN "-t 6 --alg aes256 --no-le --s2 voice --s2-delay 1 --corrupt 1:0:1:flip"
     DEC "-H '${_DSD_SYNTH_K256}'"
     MAX_MISSING 6
+)
+# Two calls whose voice puts one vocoder frame at the start of adjacent bursts of the two slots, as two silent calls do: no dead
+# carrier, so no superframe is lost.
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_EQUAL_FRAMES
+    GEN "-t 7 --snr 60 --s2 voice --s2-delay 5 --voice-t0 23.3"
+    MAX_MISSING 6
+    NO_DROPOUT 1
 )
 # With nothing received before the call the TACT decides, and the loop's own rule forgives one disagreement: with both
 # slots' superframes aligned neither a wrong first TACT nor a wrong second one costs more than the voice gate opening a burst later.

@@ -1,0 +1,195 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""DMR receptions that end under a voice reader, end to end (issue #1176).
+
+The repeater burst loop reads one 144-symbol window after another, with its own slot order and burst counts. When the
+stream it counted on ended (a retune, a replay starting over), it read on: the next system's bursts went to the wrong
+slot or decoded at the old call's position, and one taken for burst F published the left call's talkgroup.
+
+Break: a symbol capture holds system Y's calls from inside a superframe, noise, then system X's up to inside a
+superframe. Looped (-~), its second pass starts with a break in the stream under X's calls. The first pass read the same
+symbols from a cold start, so both passes must decode alike, to the frame. Y starts and X stops at bursts of every slot
+phase, on one 144-symbol grid or on two, under one colour code or two; the MS reader has the same cases.
+
+Splice: Y follows X at once on the same grid, in the other slot order, with no break. Only the bursts read before two
+TACTs told the order apart may go to the wrong slot.
+
+Slot preference: a call on slot 2 that starts right after the loop ended under a call on slot 1 is heard whichever slot is
+preferred.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import os
+import random
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import wave
+
+SAMPLES = 10  # a symbol at 48 kHz
+BURST = 144
+FIRST_BURST = 960  # the generator's symbols before its first burst
+HEADER = 20  # slot 1's voice LC header, after 0.6 s of lead, by burst
+SUPERFRAME = 12 * BURST
+SYNC_AT = 66
+SYNCS = {"bs": "313333111331131131331131", "ms": "311131133313133331131113"}  # data syncs, by sign
+COMMON = ("-t", "6", "--pulse", "rc", "--snr", "60")
+X_CALLS = ("--cc", "1", "--tg", "100", "--src", "1001", "--voice-t0", "17.9")
+Y_CALLS = ("--tg", "200", "--src", "2001", "--voice-t0", "3.3")
+
+
+def generate(generator, root, name, kind, options):
+    """The signal's dibits from its first burst on, and its voice frames as the decoder prints them, by slot."""
+    result = subprocess.run([generator, "-o", f"{name}.wav", "-e", f"{name}.exp", *COMMON, *options],
+                            cwd=root, capture_output=True, text=True, timeout=60, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    with wave.open(str(root / f"{name}.wav")) as source:
+        samples = struct.unpack(f"<{source.getnframes()}h", source.readframes(source.getnframes()))
+    # The raised cosine's audio at a symbol's centre is its level, and a sync word is all outer symbols: the centre is
+    # where the header's data sync reads as one, at the steadiest level.
+    begin = FIRST_BURST * SAMPLES
+    best = None
+    for phase in range(SAMPLES):
+        sync = [samples[begin + phase + (HEADER * BURST + SYNC_AT + i) * SAMPLES] for i in range(24)]
+        level = sum(abs(s) for s in sync) / 24
+        if "".join("3" if s < 0 else "1" for s in sync) == SYNCS[kind]:
+            spread = max(abs(abs(s) - level) for s in sync)
+            best = min(best or (spread, phase, level), (spread, phase, level))
+    assert best is not None, f"{name}: no data sync at the header"
+    _, phase, level = best
+    third = level / 3
+    dibits = bytes((2 if s < 0 else 0) | (1 if abs(s) > 2 * third else 0) for s in samples[begin + phase::SAMPLES])
+    frames = {}
+    for line in (root / f"{name}.exp").read_text().splitlines():
+        if not line.startswith("#"):
+            slot, _, _, _, bits = line.split()[:5]
+            frames.setdefault(bits, set()).add(int(slot))
+    return dibits, frames
+
+
+def run(binary, root, name, dibits, extra=(), passes=1):
+    """The decoder's lines for each pass over the capture, without their clock."""
+    capture = root / f"{name}.bin"
+    capture.write_bytes(dibits)
+    loop = ("-~",) if passes > 1 else ()
+    command = [binary, "--frontend", "none", "-o", "null", "-fs", "-Z", "-i", capture.name, *loop, *extra]
+    decoder = subprocess.Popen(command, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                               errors="replace")
+    done = [[]]
+    try:
+        for line in decoder.stderr:
+            if line.startswith("End of"):
+                done.append([])
+                if passes > 1 and len(done) > passes:  # a looped capture has no end
+                    break
+            else:
+                done[-1].append(re.sub(r"\x1b\[[0-9;]*m|^\d\d:\d\d:\d\d ", "", line).rstrip())
+    finally:
+        if passes > 1 or sys.exc_info()[0] is not None:
+            decoder.kill()
+        decoder.wait()
+        decoder.stderr.close()
+    text = "\n".join("\n".join(lines) for lines in done)
+    assert not re.search(r"AddressSanitizer|UndefinedBehaviorSanitizer|ThreadSanitizer|runtime error:", text), text
+    assert len(done) > passes, f"{name}: the decoder stopped after {len(done) - 1} passes ({decoder.returncode})\n{text[-4000:]}"
+    return done[:passes]
+
+
+def decoded(lines):
+    """What a pass decoded, in order: ("frame", slot, bits) and ("call", talkgroup); MS frames are slot 1's."""
+    found, slot, held = [], 1, False
+    for line in lines:
+        if "Sync:" in line:
+            held = "(held)" in line
+            slot = 2 if "[SLOT2]" in line else 1
+        frame = re.search(r"AMBE ([0-9A-F]{14}) err", line)
+        if frame and not held:
+            found.append(("frame", slot, frame.group(1)))
+        call = re.search(r"TGT=(\d+)", line)
+        if call:
+            found.append(("call", int(call.group(1))))
+    return found
+
+
+def right_and_wrong(found, frames):
+    slots = [(slot, frames[bits]) for kind, slot, *rest in found if kind == "frame" for bits in rest if bits in frames]
+    return sum(slot in own for slot, own in slots), sum(slot not in own for slot, own in slots)
+
+
+def break_case(binary, root, name, x, y, y_from, x_to, seed):
+    noise = bytes(random.Random(seed).randrange(4) for _ in range(2000))
+    cold, broken = run(binary, root, name, y[y_from:y_from + 4 * SUPERFRAME] + noise + x[:x_to], passes=2)
+    cold, broken = decoded(cold), decoded(broken)
+    if not any(entry[0] == "frame" for entry in cold):
+        return f"{name}: nothing decoded"
+    if cold != broken:
+        at = next((i for i, pair in enumerate(zip(cold, broken, strict=False)) if pair[0] != pair[1]), min(len(cold), len(broken)))
+        return f"{name}: after the break {broken[at:at + 4]}, from a cold start {cold[at:at + 4]} (entry {at})"
+    return None
+
+
+def splice_case(binary, root, name, x, y, frames, x_bursts, y_from):
+    y = y[y_from * BURST:y_from * BURST + 4 * SUPERFRAME]
+    cold, _ = right_and_wrong(decoded(run(binary, root, f"{name}-cold", y)[0]), frames)
+    right, wrong = right_and_wrong(decoded(run(binary, root, name, x[:x_bursts * BURST] + y)[0]), frames)
+    # A cold start may find its first burst A one superframe of a slot sooner.
+    if cold == 0 or right < cold - 24 or wrong > 3:
+        return f"{name}: {right} of Y's frames right and {wrong} on the wrong slot, {cold} right from a cold start"
+    return None
+
+
+def preference_case(binary, root, x, y):
+    """X's calls, the last burst three times over, as from a carrier gone dead, which ends the loop, then Y's from slot 2's
+    burst A on: the hint X's call left on slot 1 must not silence slot 2."""
+    peaks = {}
+    for preferred in ("0", "1"):
+        out = root / f"preference-{preferred}.wav"
+        run(binary, root, f"preference-{preferred}", x[:55 * BURST] + x[54 * BURST:55 * BURST] * 3 + y[37 * BURST:48 * BURST],
+            ("-z", preferred, "-w", out.name))
+        with wave.open(str(out)) as audio:
+            count = audio.getnframes() * audio.getnchannels()
+            samples = struct.unpack(f"<{count}h", audio.readframes(audio.getnframes()))
+            tail = samples[-int(0.24 * audio.getframerate()) * audio.getnchannels():]
+        peaks[preferred] = max((abs(s) for s in tail), default=0)
+    return None if min(peaks.values()) > 0 else f"slot preference: the new call's audio peaks at {peaks}"
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary")
+    parser.add_argument("generator")
+    args = parser.parse_args()
+    binary, generator = str(Path(args.binary).resolve()), str(Path(args.generator).resolve())
+    with tempfile.TemporaryDirectory(prefix="dsd-dmr-stream-break-") as temporary:
+        root = Path(temporary)
+        both = ("--s1", "voice", "--s2", "voice", "--s2-delay")
+        with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+            signals = {name: pool.submit(generate, generator, root, name, kind, options) for name, kind, options in (
+                ("x", "bs", (*both, "3", *X_CALLS)), ("y1", "bs", (*both, "7", "--cc", "1", *Y_CALLS)),
+                ("y2", "bs", (*both, "7", "--cc", "2", *Y_CALLS)), ("mx", "ms", ("--ms", *X_CALLS)),
+                ("my", "ms", ("--ms", "--cc", "1", *Y_CALLS)))}
+            signals = {name: future.result() for name, future in signals.items()}
+            x, mx, my = signals["x"][0], signals["mx"][0], signals["my"][0]
+            jobs = []
+            for step in range(6):
+                y = signals["y1" if step % 2 == 0 else "y2"][0]
+                # Bursts of X's fifth superframe on, the slot phases of X's end and Y's start the same and opposite.
+                x_to, y_from = (5 * 12 + 2 * step + step // 3) * BURST, (4 * 12 + 5 * step) * BURST
+                jobs.append((break_case, f"grid-{step}", x, y, y_from, x_to, step))
+                jobs.append((break_case, f"offgrid-{step}", x, y, y_from + 31 + 19 * step, x_to + 23 * step, step))
+                jobs.append((break_case, f"ms-{step}", mx, my, y_from + 37 * step, x_to + 29 * step, step))
+            for step, name in enumerate(("y1", "y2", "y1", "y2")):
+                y, frames = signals[name]
+                frames = {bits: slots for bits, slots in frames.items() if bits not in signals["x"][1]}
+                jobs.append((splice_case, f"splice-{step}", x, y, frames, 5 * 12 + 5 + 2 * step, 4 * 12 + 2 * step))
+            jobs.append((preference_case, x, signals["y1"][0]))
+            results = [pool.submit(job[0], binary, root, *job[1:]) for job in jobs]
+            failures = [failure for failure in (result.result() for result in results) if failure]
+        assert not failures, "\n".join(failures)
+        print(f"DMR stream breaks: {len(jobs)} cases OK")
+
+
+if __name__ == "__main__":
+    main()

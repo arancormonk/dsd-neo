@@ -17822,7 +17822,8 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
     header, read before its data blocks).
   - DMR: the BS burst loop (`process_dmr_bs_iteration()`; the loop ends and `dmr_reset_blocks()` drops the data blocks
     and CACH fragments a short LC gathers) and its bootstrap, the BS data burst's live half (`dmr_data_sync()`), the MS
-    voice superframe (`dmrMS()`, whose sixth burst assembles the embedded LC), its bootstrap, and `dmrMSData()`.
+    voice superframe (`dmrMS()`, whose sixth burst assembles the embedded LC), its bootstrap, and `dmrMSData()`. The two
+    voice readers end on a break in the symbol timeline as well (`symbol_clock_epoch`, issue #1176).
   - NXDN `nxdn_frame()` (everything after the LICH decodes after the 174-dibit read; the SACCH segments go too).
   - dPMR `processdPMRvoice()` (two frames), D-STAR `processDSTAR()` (slow data decoded after the twenty-first voice
     frame), X2-TDMA `processX2TDMAvoice()` (the six-slot signalling published as the call's encryption), YSF
@@ -18183,9 +18184,27 @@ Private per-protocol modules worth knowing about:
   a burst the gate rejects may be another system's, in another slot phase. A data burst whose TACT was received whole
   keeps the slot it names, and once such a TACT contradicts the confirmed order (an input that lost a burst unseen leaves
   the count a burst off) no data burst goes by the loop any more. One of another colour code than the locked one keeps its
-  own slot too, and so does every one after a retune (`rx_tune_seq`) or a break in the stream's timeline
-  (`symbol_clock_epoch`) under the loop (`dmr_bs_loop_slot_holds()`). The loop's own slot order and VC counts run on over
-  both.
+  own slot too, and so does every one after a tune (`rx_tune_seq`) under the loop (`dmr_bs_loop_slot_holds()`).
+  The loop ends with its reception (issue #1176). A break in the stream's timeline (`symbol_clock_epoch`) ends it, and the
+  hunt finds the next burst: the next stream's bursts lie anywhere against the loop's 144-symbol windows, so starting its
+  counts over in place would read up to seven windows a slot of nothing. Invariant it rests on: every tune that moves the
+  receiver breaks the timeline before a symbol of the channel reached is counted (an RTL landing's output generation, a
+  rigctl peer's confirmed move, `dsd_engine_note_rigctl_retune()`), and one that moves `rx_tune_seq` alone left the receiver
+  on its channel or has not landed, so its calls go on. The loop checks at its top and after each part of a burst it reads
+  (`read_dmr_bs_burst()`), its bootstrap after burst A's live half, and nothing of a burst the break fell in is dispatched
+  or names a slot. Two TACTs received whole, on adjacent bursts, against the confirmed order end the loop too
+  (`dmr_bs_order_is_lost()`): another system took the frequency over with no break, or the input lost a burst. Such an exit
+  leaves no data blocks, CACH fragments or published colour code (`drop_dmr_bs_reception()`); every exit clears a burst
+  hint left at voice, since it drops the slot's staged audio and the mixer's slot preference reads the hint. The gate's lock
+  goes at every exit, so the next reception's first data burst waits for a second of its colour code. Limits: the
+  first burst after such a takeover still goes to the old slot, a lone header right after it can be missed, and a takeover
+  whose TACTs all need a correction is not seen.
+  A burst whose first voice frame repeats the burst before it (`is_dmr_bs_redundant_carrier()`, a carrier gone dead) ends
+  the loop, but adjacent bursts are the two slots', and two silent calls send one frame: the repeat is a call's when the TACT's
+  slot bit alternated, the burst before was no data burst, and the burst stands where its slot's call has one
+  (`dmr_bs_repeat_is_voice()`: an EMB of the locked code, or a burst A right after F).
+  `dmrMS()` ends its superframe at a break in the timeline as at a carrier boundary, and closes the gate; a break in the hunt
+  between two superframes is not seen, so the next burst A there still plays on the old gate.
   A BS voice sync is an inverted data sync: voice syncs on four adjacent bursts (one burst apart on the symbol clock,
   the bootstrap's included; a lost burst breaks the run) with no voice gate open (data at the wrong polarity), two failed data bursts whose first AMBE frame passes FEC at the other polarity (a
   call at the wrong polarity), or two MS voice syncs after burst A each take the other polarity for the session
@@ -18197,7 +18216,8 @@ Private per-protocol modules worth knowing about:
   state alone decides it (the sync field's EMB positions once decoded to some colour code about one time in three).
   Burst F's SB/RC (`dmr_sbrc()`) is read with F's own EMB power and pre-emption bit, or 9 (none) when F's EMB missed
   (it did not decode, or the colour-code check rejected it); MS does the same (`dmr_ms_decode_embedded_color_code()`). Tests: `DMR_SYNTH_SLOT_FLIP`,
-  `DMR_SYNTH_FIRST_TACT_*`, `DMR_SYNTH_COLD_*_TACT`, `DMR_SYNTH_PI_TACT`, `DMR_SYNTH_TERMINATOR_TACT`, `DMR_DATA_SYNC`,
+  `DMR_SYNTH_FIRST_TACT_*`, `DMR_SYNTH_COLD_*_TACT`, `DMR_SYNTH_PI_TACT`, `DMR_SYNTH_TERMINATOR_TACT`,
+  `DMR_SYNTH_STREAM_BREAK`, `DMR_SYNTH_EQUAL_FRAMES`, `DMR_MS_DATA`, `DMR_DATA_SYNC`,
   `DMR_SYNTH_INVERTED_*`, `DMR_BS_SYNC_TIMES`, `DECODE_IQ_DMR_T3_CC`, `DECODE_IQ_DMR_POLARITY_AUTO`.
 - Tier III channel provenance (`dmr_t3_channels.c`, `dmr_t3_chan_learn.c`, `<dsd-neo/protocol/dmr/dmr_t3_channels.h>`,
   discussion #900 F2). The aggregate lives in the DMR module's one state extension (slot 25,
