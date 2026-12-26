@@ -220,6 +220,12 @@ class CallHistoryTap {
   private:
     void run();
     void poll();
+    /** @brief Walk slot @p slot's ring, just read, and hold what is new for the spill. */
+    void readRing(int slot, const Event_History_I& ring, const dsd_app_history_tap_meta& meta);
+    /** @brief Hold the lines of @p fresh, a walk's rows, for the spill. */
+    void appendFresh(const QList<CallHistoryModel::FreshRow>& fresh);
+    /** @brief Hold slot @p slot's waiting call for the spill when it is due, or with @p all (issue #1085). */
+    void logWaiting(int slot, bool all);
     /** @brief Settle the clear mark against @p slot's ring (@p instance, read at @p pushSeq). */
     void settleClear(int slot, qulonglong pushSeq, quint64 instance);
     /** @brief The ring walk of @p slot's copy, as refresh() would attribute and clear it. */
@@ -254,6 +260,8 @@ class CallHistoryTap {
     dsd_app_history_tap_cursor m_cursor[2] = {};
     /* The spill lines found and not yet appended, oldest first. */
     QList<QByteArray> m_pending;
+    /* Issue #1085: each slot's waiting call. */
+    CallHistoryModel::WaitingCall m_waiting[2];
     int m_pendingPolls = 0;
     bool m_appendFailing = false;
     bool m_dropReported = false;

@@ -61,6 +61,7 @@
 
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/runtime/analog_tones.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include "call_history_heard.h"
 #include "call_history_merge.h"
 #include "call_history_payload.h"
@@ -113,6 +114,23 @@ constexpr int kSpillFoldTrimSlack = kMaxRows / 4;
  * rows per slot, so anything beyond the newest ~4x that can no longer be
  * re-ingested and is dead weight in the store. */
 constexpr int kMaxSeenEntries = 2048;
+/* How long a call that nothing names waits to be logged (issue #1085). A committed call is named only while it is its slot's
+ * last and its transmission is reacquired, DSD_CALL_REACQUIRE_GAP_S of air time after it was lost: twice that. A name that
+ * comes later still (a call a notice committed while it was on the air) names its row in place. */
+constexpr uint64_t kNamingWaitMs = 1000;
+#ifdef DSD_NEO_TEST_HOOKS
+std::atomic<uint64_t> g_namingWaitMs{kNamingWaitMs}; // setNamingWaitForTest()
+#endif
+
+uint64_t
+naming_wait_ms() {
+#ifdef DSD_NEO_TEST_HOOKS
+    return g_namingWaitMs.load();
+#else
+    return kNamingWaitMs;
+#endif
+}
+
 constexpr int kSaveDelayMs = 3000;
 /* Each save rewrites both stores whole, most of a megabyte at a full log. On a busy system a fixed
  * delay rewrites that every few seconds, about a gigabyte of flash an hour. The delay after a save
@@ -154,6 +172,21 @@ QString
 analog_fallback_name(uint8_t mode) {
     return dsd_analog_mode_known(mode) != 0 ? QString::fromLatin1(dsd_analog_mode_name(mode))
                                             : QStringLiteral("Analog");
+}
+
+/** @brief The name of a call that nothing names (dsd_call_unnamed_name()), as the live view names it. */
+QString
+unnamed_call_name(const CallHistoryModel::Row& row) {
+    char name[32];
+    dsd_call_unnamed_name(row.protocol, row.gi == 1 ? 1 : 0, name, sizeof(name));
+    return QString::fromLatin1(name);
+}
+
+/** @brief Whether standard EDACS addressing wrote @p text for a target of 0, group 0 or not decoded alike, or for a
+ * called radio it does not know. */
+bool
+edacs_unknown_party_text(const QString& text) {
+    return text == QLatin1String("000_AFS_00_000") || text == QLatin1String("LID_UNK");
 }
 
 /** @brief End of a logged row on the shared timeline: its end when known, else its start. */
@@ -198,6 +231,13 @@ retained_older(qint64 session, qint64 when, qint64 otherSession, qint64 otherWhe
  * session's persisted entries. `when` is stable in turn because the core stamps
  * a row's start once and merges never move it.
  */
+/* The seen key of a call that nothing names (issue #1085), by its fragment: no named call's, whatever its ring, so the
+ * reading that names it is new to the log, as every named call is. */
+QString
+unnamed_seen_key(const QString& fragment) {
+    return QStringLiteral("un|") + fragment;
+}
+
 QString
 seen_key(int slot, qulonglong seq, qint64 when, qulonglong tg, int kind) {
     return QStringLiteral("%1|%2|%3|%4|%5").arg(slot).arg(seq).arg(when).arg(tg).arg(kind);
@@ -271,6 +311,8 @@ CallHistoryModel::CallHistoryModel(QObject* parent) : QAbstractListModel(parent)
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(kSaveDelayMs);
     connect(&m_saveTimer, &QTimer::timeout, this, [this]() { startAsyncSave(); });
+    m_waitTimer.setSingleShot(true);
+    connect(&m_waitTimer, &QTimer::timeout, this, [this]() { logWaiting(false); });
     /* One worker: saves must not overlap (two writers racing on the same
      * QSaveFile target), and a second thread would buy nothing for two files. */
     m_savePool.setMaxThreadCount(1);
@@ -399,6 +441,7 @@ CallHistoryModel::loadSessionOrdinals() {
 
 CallHistoryModel::~CallHistoryModel() {
     const TeardownStage stage("~CallHistoryModel");
+    logWaiting(true);
     /* The tap writes what it holds to the spill as it stops; the next model folds it in. What it could not write (the
      * spill still unwritable) only this model has: it goes into the log before the last save below, as the handoff
      * takes it. */
@@ -429,6 +472,15 @@ CallHistoryModel::rowCount(const QModelIndex& parent) const {
 
 namespace {
 
+/** @brief A row's source label; none for a caller standard EDACS addressing does not know (issue #1085). */
+QString
+shown_source_name(const CallHistoryModel::Row& row) {
+    // Also beside a radio another fragment of the conversation named.
+    const bool unknown =
+        row.protocol >= 0 && DSD_SYNC_IS_EDACS(row.protocol) && row.sourceName == QLatin1String("LID_UNK");
+    return unknown ? QString() : row.sourceName;
+}
+
 /** Identity roles shared by the history views and their saved row details. */
 QVariant
 row_identity_value(const CallHistoryModel::Row& row, int role) {
@@ -446,7 +498,7 @@ row_identity_value(const CallHistoryModel::Row& row, int role) {
             return static_cast<qulonglong>(dsd_tg_hold_id_of_call(row.protocol, id));
         }
         case CallHistoryModel::SrcRole: return row.src;
-        case CallHistoryModel::SourceNameRole: return row.sourceName;
+        case CallHistoryModel::SourceNameRole: return shown_source_name(row);
         case CallHistoryModel::SystemNameRole: return row.systemName;
         case CallHistoryModel::SystemUidRole: return row.systemUid;
         default: return QVariant();
@@ -618,7 +670,7 @@ CallHistoryModel::data(const QModelIndex& index, int role) const {
     switch (role) {
         case UidRole: return row.uid;
         // A trunk-scan target's id is the app's uid for its entry: shown as the entry's name (setChannelNames()).
-        case NameRole: return !row.channel.isEmpty() && row.name == row.channel ? channelDisplayName(row) : row.name;
+        case NameRole: return shownName(row);
         case ChannelRole: return channelDisplayName(row);
         case RecordingsRole: {
             const QStringList fragments = m_recordings != nullptr ? recording_fragments(row) : QStringList();
@@ -630,6 +682,19 @@ CallHistoryModel::data(const QModelIndex& index, int role) const {
         }
         default: return row_role_value(row, role);
     }
+}
+
+QString
+CallHistoryModel::shownName(const Row& row) const {
+    if (row.tg == 0U && row.protocol >= 0 && DSD_SYNC_IS_EDACS(row.protocol) && row.name != row.service
+        && edacs_unknown_party_text(row.name)) {
+        // The number standard addressing spelled (issue #1085): what the grant said it was, else that it is not known.
+        if (row.edacsGroupZero) {
+            return QStringLiteral(DSD_CALL_EDACS_GROUP_ZERO_TARGET_TEXT);
+        }
+        return !row.channel.isEmpty() ? channelDisplayName(row) : unnamed_call_name(row);
+    }
+    return !row.channel.isEmpty() && row.name == row.channel ? channelDisplayName(row) : row.name;
 }
 
 int
@@ -1004,6 +1069,7 @@ CallHistoryModel::changeSession(const QString& label, const QString& uid, bool b
     if (!labelMoved && !uidMoved && !begin) {
         return;
     }
+    logWaiting(true); // heard before the change
     // One handoff for every field: a tap started again between them would attribute what it finds to half the change.
     // A start's hold (holdCaptureForStart()) already stopped the tap; the new session takes it over.
     bool resumeTap = handOffBackgroundCaptureForSession();
@@ -1187,16 +1253,6 @@ namespace {
 int
 ring_item_display_kind(const Event_History* item) {
     if (item->category == DSD_EVENT_CATEGORY_VOICE) {
-        // Any nameable target will do: a numeric talkgroup, a textual target
-        // (M17/D-STAR callsigns), an imported label alone — a row whose only
-        // identity is its CSV name is still a call the operator heard — or the
-        // scan channel it was heard on, which is the only name encrypted
-        // traffic on a conventional list ever gets. A played recording's call
-        // needs none: its reader vouches for it (Event_History::replay).
-        if (item->replay == 0U && item->target_id == 0U && item->tgt_str[0] == '\0' && item->t_name[0] == '\0'
-            && item->channel_label[0] == '\0' && item->service_label[0] == '\0' && item->systype != DSD_SYNC_ANALOG) {
-            return -1;
-        }
         return CallHistoryModel::KindVoice;
     }
     if (item->category != DSD_EVENT_CATEGORY_DATA && item->category != DSD_EVENT_CATEGORY_CONTROL) {
@@ -1350,16 +1406,81 @@ row_take_heard(CallHistoryModel::Row& row, const Event_History* item) {
     row.liveInput = item->live_input != 0U;
 }
 
-/** @brief The name of a played recording's call that names no target: the live view's (call_view.c). */
-QString
-played_fallback_name(const CallHistoryModel::Row& row) {
-    return QString::fromLatin1(dsd_call_played_fallback_name(row.protocol, row.gi == 1 ? 1 : 0));
+/**
+ * @brief Whether a committed voice item has nothing to name its call by (issue #1085): no numeric talkgroup, no textual
+ * target (M17/D-STAR callsigns), no imported label, no service and no scan channel. The core kept it, so it is a call,
+ * and it is logged under its protocol's name (Row::unnamed). A played recording's call is not one of these: its reader
+ * vouches for it (Event_History::replay).
+ */
+bool
+item_is_unnamed(const Event_History* item) {
+    return item->category == DSD_EVENT_CATEGORY_VOICE && item->replay == 0U && item->target_id == 0U
+           && item->tgt_str[0] == '\0' && item->t_name[0] == '\0' && item->channel_label[0] == '\0'
+           && item->service_label[0] == '\0' && item->systype != DSD_SYNC_ANALOG;
+}
+
+/** @brief Whether @p ring is ring @p instance and still holds the voice item of push stamp @p seq. */
+bool
+ring_holds_voice(const Event_History_I& ring, quint64 instance, qulonglong seq) {
+    const qulonglong pushSeq = static_cast<qulonglong>(ring.push_seq);
+    if (static_cast<quint64>(ring.instance) != instance || seq > pushSeq
+        || pushSeq - seq + 1U >= static_cast<qulonglong>(DSD_EVENT_HISTORY_LEN)) {
+        return false;
+    }
+    return ring.Event_History_Items[pushSeq - seq + 1U].category == DSD_EVENT_CATEGORY_VOICE;
+}
+
+/** @brief The index of a ring's newest committed voice item, 0 when it has none. */
+int
+newest_voice_item(const Event_History_I& ring) {
+    for (int idx = 1; idx < DSD_EVENT_HISTORY_LEN; idx++) {
+        if (ring.Event_History_Items[idx].category == DSD_EVENT_CATEGORY_VOICE) {
+            return idx;
+        }
+    }
+    return 0;
+}
+
+/** @brief Whether a ring item's EDACS target of 0 is group 0 by its grant (Row::edacsGroupZero, issue #1085). */
+bool
+item_names_edacs_group_zero(const Event_History* item) {
+    return item->target_id == 0U && DSD_SYNC_IS_EDACS(item->systype)
+           && edacs_unknown_party_text(QString::fromUtf8(item->tgt_str))
+           && dsd_call_edacs_options_name_target(item->systype, item->svc) != 0;
+}
+
+/** @brief Who had the tuner for item @p item, as Row::unnamedOwner keeps it: 0 the session's system, 1 the operator, 2 a scan. */
+quint8
+item_tuner_owner(const Event_History* item) {
+    if (item->operator_tuned != 0U) {
+        return 1U;
+    }
+    return item->scan_member != 0U ? 2U : 0U;
+}
+
+/** @brief A digest of what else an item's row shows: the start, the kind and the owner of a call that nothing names, and whether an
+ * EDACS target of 0 is group 0 (issue #1085). 0 for any other item, whose identity digest stays as it was. */
+uint32_t
+item_naming_digest(const Event_History* item) {
+    const auto fold = [](uint32_t hash, uint32_t value) { return (hash ^ value) * 16777619U; };
+    if (item_names_edacs_group_zero(item)) {
+        return fold(2166136261U, 1U);
+    }
+    if (!item_is_unnamed(item)) {
+        return 0U;
+    }
+    const auto start = static_cast<uint64_t>(item->event_start_time);
+    const uint32_t kind = fold(fold(2166136261U, static_cast<uint32_t>(item->gi + 1)), item_tuner_owner(item));
+    return fold(fold(kind, static_cast<uint32_t>(start & 0xFFFFFFFFU)), static_cast<uint32_t>(start >> 32U));
 }
 
 /** @brief The name of a row with no other: who it was to, a talkgroup, a radio (a private call), or, not knowing which,
- * the number (issue #800). */
+ * the number (issue #800); with no number, what kind of call it was (issue #1085). */
 QString
 target_fallback_name(const CallHistoryModel::Row& row) {
+    if (row.tg == 0U) {
+        return unnamed_call_name(row);
+    }
     if (row.gi == 0) {
         return QStringLiteral("Talkgroup %1").arg(row.tg);
     }
@@ -1393,8 +1514,6 @@ row_take_name(CallHistoryModel::Row& row, const Event_History* item) {
         row.name = QString::fromUtf8(item->channel_label);
     } else if (item->tgt_str[0] != '\0') {
         row.name = QString::fromUtf8(item->tgt_str);
-    } else if (item->replay != 0U && item->target_id == 0U) {
-        row.name = played_fallback_name(row);
     } else {
         row.name =
             item->systype == DSD_SYNC_ANALOG ? analog_fallback_name(item->analog_mode) : target_fallback_name(row);
@@ -1458,6 +1577,9 @@ row_from_item(const Event_History* item, const QString& sessionLabel, const QStr
     row.sourceNameSlot = slot;
     row_take_payload(row, item);
     row_take_name(row, item);
+    row.unnamed = item_is_unnamed(item);
+    row.unnamedOwner = item_tuner_owner(item);
+    row.edacsGroupZero = item_names_edacs_group_zero(item);
     row_take_carrier(row, item);
     row_take_site(row, item);
     row_take_heard(row, item);
@@ -1652,6 +1774,9 @@ CallHistoryModel::seenReadOf(const Event_History* item) {
 void
 CallHistoryModel::noteClearedProof(const Event_History* item, int slot, qulonglong seq, quint64 instance,
                                    const RingWalk& walk, qint64 session, QList<FreshRow>& fresh) {
+    if (item_is_unnamed(item)) {
+        return; // a proof teaches nothing until the call has a name (issue #1085)
+    }
     if (walk.heardOwners == nullptr || !walk.optsPublished || !heard_item_learnable(item)) {
         return;
     }
@@ -1688,10 +1813,115 @@ CallHistoryModel::seenProven(const SeenMap& seen, const QString& key, quint64 ri
 
 QString
 CallHistoryModel::freshHeardOwner(const RingWalk& walk, qint64 session, const Event_History* item, bool provenBefore) {
-    if (walk.heardOwners == nullptr || !walk.optsPublished || provenBefore || !heard_item_learnable(item)) {
+    // A proof waits for the call's name, as its row does (issue #1085).
+    if (walk.heardOwners == nullptr || !walk.optsPublished || provenBefore || !heard_item_learnable(item)
+        || item_is_unnamed(item)) {
         return {};
     }
     return heard_owner_of(*walk.heardOwners, session, item);
+}
+
+CallHistoryModel::FreshRow
+CallHistoryModel::freshRowOf(const Event_History* item, const Event_History_I& ring, int slot, qulonglong seq,
+                             const RingWalk& walk) {
+    const quint64 instance = static_cast<quint64>(ring.instance);
+    FreshRow row;
+    row.row = row_from_item(item, walk.sessionLabel, walk.systemUid, slot, seq);
+    row.row.rxRing = instance;
+    row.row.session = walk.session;
+    row.row.gpsOrd = walk.sessionOrd;
+    row.row.gpsVer = static_cast<quint64>(ring.commit_rev);
+    row.row.fragments.append(call_history_fragment_key(instance, slot, seq));
+    row.row.fragmentVers.insert(row.row.fragments.constLast(), static_cast<quint64>(ring.commit_rev));
+    // Issue #903: who the Talkgroups screen shows the fragment for, whether or not its talkgroup may be learnt.
+    if (walk.heardOwners != nullptr && walk.optsPublished) {
+        row.row.viewOwner = heard_owner_of(
+            *walk.heardOwners, heard_owners_session_of(walk.heardOwners, instance, slot, seq, walk.session), item);
+    }
+    if (row.row.kind == KindVoice) {
+        row.row.parts.append(fragment_part_of(row.row, row.row.fragments.constLast()));
+    }
+    return row;
+}
+
+CallHistoryModel::WaitingCall
+CallHistoryModel::takeWaiting(const RingWalk& walk, const Event_History_I& ring, QList<FreshRow>& fresh) {
+    if (walk.waiting == nullptr) {
+        return {};
+    }
+    WaitingCall waited = std::exchange(*walk.waiting, WaitingCall());
+    if (waited.held && !ring_holds_voice(ring, waited.row.seen.ring, waited.row.row.seq)) {
+        // The ring is gone, or it holds the call no longer: nothing names it any more, and no walk finds it.
+        logWaited(std::exchange(waited, WaitingCall()), *walk.seen, fresh);
+    }
+    return waited;
+}
+
+bool
+CallHistoryModel::holdUnnamed(const Event_History* item, FreshRow row, const QString& key, const SeenState& read,
+                              const WaitingCall& waited, const RingWalk& walk) {
+    // One the log has already is read again as any row.
+    if (walk.waiting == nullptr || !item_is_unnamed(item) || walk.seen->contains(key)) {
+        return false;
+    }
+    const bool same = waited.held && waited.row.row.fragments == row.row.fragments;
+    row.key = key;
+    row.seen = read;
+    row.seen.session = walk.session;
+    row.seen.ring = row.row.rxRing;
+    walk.waiting->held = true;
+    walk.waiting->dueMs = same ? waited.dueMs : dsd_realtime_mono_ms() + naming_wait_ms();
+    walk.waiting->row = std::move(row);
+    return true;
+}
+
+void
+CallHistoryModel::logWaited(const WaitingCall& waited, SeenMap& seen, QList<FreshRow>& fresh) {
+    FreshRow row = waited.row;
+    const int verdict = noteSeen(seen, row.seen.session, row.key, row.seen.ring, row.seen, true);
+    if (verdict == SeenUnchanged || verdict == SeenSettled) {
+        return;
+    }
+    row.isUpdate = verdict == SeenAdvanced;
+    row.again = verdict == SeenAgain;
+    row.seen = seen.value(row.key);
+    fresh.append(row);
+}
+
+void
+CallHistoryModel::logDue(WaitingCall& waiting, bool all, SeenMap& seen, QList<FreshRow>& fresh) {
+    if (waiting.held && (all || dsd_realtime_mono_ms() >= waiting.dueMs)) {
+        logWaited(std::exchange(waiting, WaitingCall()), seen, fresh);
+    }
+}
+
+void
+CallHistoryModel::logWaiting(bool all) {
+    QList<FreshRow> fresh;
+    for (WaitingCall& waiting : m_waiting) {
+        logDue(waiting, all, m_seen, fresh);
+    }
+    armWaitTimer();
+    ingestFresh(fresh);
+}
+
+#ifdef DSD_NEO_TEST_HOOKS
+void
+CallHistoryModel::setNamingWaitForTest(uint64_t ms) {
+    g_namingWaitMs.store(ms);
+}
+#endif
+
+void
+CallHistoryModel::armWaitTimer() {
+    const uint64_t now = dsd_realtime_mono_ms();
+    m_waitTimer.stop();
+    for (const WaitingCall& waiting : m_waiting) {
+        const int left = waiting.held && waiting.dueMs > now ? static_cast<int>(waiting.dueMs - now) : 0;
+        if (waiting.held && (!m_waitTimer.isActive() || left < m_waitTimer.remainingTime())) {
+            m_waitTimer.start(left);
+        }
+    }
 }
 
 void
@@ -1703,6 +1933,9 @@ CallHistoryModel::walkRing(const Event_History_I& ring, int slot, const RingWalk
     heard_owners_bind_ring(walk.heardOwners, instance, slot, static_cast<quint64>(pushSeq), walk.session);
     // Index 0 is the still-active staged row; only committed rows are finished
     // calls that belong in a log.
+    QList<FreshRow> displaced;
+    const WaitingCall waited = takeWaiting(walk, ring, displaced);
+    const int lastVoice = newest_voice_item(ring);
     for (int idx = 1; idx < DSD_EVENT_HISTORY_LEN; idx++) {
         const Event_History* item = &ring.Event_History_Items[idx];
         const int kind = ring_item_display_kind(item);
@@ -1724,10 +1957,15 @@ CallHistoryModel::walkRing(const Event_History_I& ring, int slot, const RingWalk
             continue;
         }
         const qint64 heardSession = heard_owners_session_of(walk.heardOwners, instance, slot, seq, walk.session);
-        const SeenState read = seenReadOf(item);
+        SeenState read = seenReadOf(item);
+        read.identity ^= item_naming_digest(item);
         // Must match keyFor() on the equivalent Row, or a relaunched UI would
         // re-ingest every row its predecessor already logged.
-        const QString key = seen_key(slot, seq, read.when, item->target_id, kind);
+        const QString key = item_is_unnamed(item) ? unnamed_seen_key(call_history_fragment_key(instance, slot, seq))
+                                                  : seen_key(slot, seq, read.when, item->target_id, kind);
+        if (idx == lastVoice && holdUnnamed(item, freshRowOf(item, ring, slot, seq, walk), key, read, waited, walk)) {
+            continue;
+        }
         // Whether an earlier reading of this fragment already carried its proof: only the first that does is handed on.
         const bool provenBefore = seenProven(*walk.seen, key, instance);
         const int verdict = noteSeen(*walk.seen, walk.session, key, instance, read, kind == KindVoice);
@@ -1740,21 +1978,7 @@ CallHistoryModel::walkRing(const Event_History_I& ring, int slot, const RingWalk
         if (verdict == SeenUnchanged || verdict == SeenSettled) {
             continue;
         }
-        FreshRow row;
-        row.row = row_from_item(item, walk.sessionLabel, walk.systemUid, slot, seq);
-        row.row.rxRing = instance;
-        row.row.session = walk.session;
-        row.row.gpsOrd = walk.sessionOrd;
-        row.row.gpsVer = static_cast<quint64>(ring.commit_rev);
-        row.row.fragments.append(call_history_fragment_key(instance, slot, seq));
-        row.row.fragmentVers.insert(row.row.fragments.constLast(), static_cast<quint64>(ring.commit_rev));
-        // Issue #903: who the Talkgroups screen shows the fragment for, whether or not its talkgroup may be learnt.
-        if (walk.heardOwners != nullptr && walk.optsPublished) {
-            row.row.viewOwner = heard_owner_of(*walk.heardOwners, heardSession, item);
-        }
-        if (kind == KindVoice) {
-            row.row.parts.append(fragment_part_of(row.row, row.row.fragments.constLast()));
-        }
+        FreshRow row = freshRowOf(item, ring, slot, seq, walk);
         row.isUpdate = verdict == SeenAdvanced;
         row.again = verdict == SeenAgain;
         row.key = key;
@@ -1762,6 +1986,7 @@ CallHistoryModel::walkRing(const Event_History_I& ring, int slot, const RingWalk
         row.heardOwner = freshHeardOwner(walk, heardSession, item, provenBefore);
         fresh.append(row);
     }
+    fresh.append(displaced); // older than what the ring holds, and the walk goes newest first
 }
 
 QList<CallHistoryModel::FreshRow>
@@ -1785,6 +2010,7 @@ CallHistoryModel::collectFresh(const dsd_state* snapshot, const bool scan[2], bo
         if (!scan[slot]) {
             continue;
         }
+        walk.waiting = &m_waiting[slot];
         walk.clearedThrough = m_clear.pushSeq[slot];
         walk.sessionOrd = sessionOrdinal(static_cast<quint64>(snapshot->event_history_s[slot].instance));
         walkRing(snapshot->event_history_s[slot], slot, walk, fresh);
@@ -1820,13 +2046,23 @@ receive_adopt_identity(CallHistoryModel::Row& existing, const CallHistoryModel::
     return adopt || (existing.service.isEmpty() && !row.service.isEmpty());
 }
 
+/** @brief What a played recording's call that names no target is called (a reader marks YSF and ProVoice only): in a row
+ * with no talkgroup such a name is a placeholder, no destination. */
+QString
+played_placeholder_name(const CallHistoryModel::Row& row) {
+    if (row.gi == 1) {
+        return QStringLiteral("Private call");
+    }
+    return DSD_SYNC_IS_YSF(row.protocol) ? QStringLiteral("YSF call") : QStringLiteral("ProVoice call");
+}
+
 /* The textual target a row with no talkgroup names (an M17/D-STAR/YSF callsign, a dPMR dial string), or empty when
    its name is only a label: the service the receive policy named it, the channel it was heard on, or the placeholder
    (row_take_name()). A label changes as the call is confirmed (issue #637); a textual target does not. */
 QString
 row_textual_destination(const CallHistoryModel::Row& row) {
     if ((!row.service.isEmpty() && row.name == row.service) || (!row.channel.isEmpty() && row.name == row.channel)
-        || row.name == QStringLiteral("Talkgroup 0") || (row.tg == 0U && row.name == played_fallback_name(row))) {
+        || row.name == QStringLiteral("Talkgroup 0") || (row.tg == 0U && row.name == played_placeholder_name(row))) {
         return QString();
     }
     return row.name;
@@ -1840,6 +2076,16 @@ QString
 row_destination(const CallHistoryModel::Row& row) {
     const QString raw = row.targetText.simplified();
     return !raw.isEmpty() ? raw : row_textual_destination(row);
+}
+
+/** @brief Whether two rows were heard on one slot, over the air where both prove it and else in the decoder, with no known
+ * access code that differs. */
+bool
+slot_and_code_agree(const CallHistoryModel::Row& a, const CallHistoryModel::Row& b) {
+    const bool proven = a.receiveSlot != 0 && b.receiveSlot != 0;
+    const bool codesDiffer = call_history_access_code_known(a.codeKind) && call_history_access_code_known(b.codeKind)
+                             && (a.codeKind != b.codeKind || a.code != b.code);
+    return (proven ? a.receiveSlot == b.receiveSlot : a.slot == b.slot) && !codesDiffer;
 }
 
 /** @brief Whether two rows with no talkgroup (tg == 0) name the same destination; any rows with one do. */
@@ -1862,8 +2108,16 @@ target_less_rows_same_destination(const CallHistoryModel::Row& existing, const C
     // A digital row with no IDs at all (issue #637) is named only by where it was heard:
     // two such transmissions on different frequencies are two calls, whatever the gap between them. Trunked fragments
     // keep a talkgroup, so their retunes still fold.
-    return existing.src != 0 || row.src != 0 || existing.freqHz == 0 || row.freqHz == 0
-           || existing.freqHz == row.freqHz;
+    if (existing.src != 0 || row.src != 0) {
+        return true;
+    }
+    if (existing.freqHz != 0 && row.freqHz != 0 && existing.freqHz != row.freqHz) {
+        return false;
+    }
+    // With no caller's or target's text either, so are two on different slots or access codes (issue #1085).
+    const bool textual =
+        row_names_source(existing) || row_names_source(row) || !existingTarget.isEmpty() || !rowTarget.isEmpty();
+    return textual || slot_and_code_agree(existing, row);
 }
 
 /** @brief Whether two rows were heard on one site under one channel numbering (issue #799) and their known identities
@@ -1874,12 +2128,19 @@ rows_systems_compatible(const CallHistoryModel::Row& existing, const CallHistory
            && rows_identity_compatible(existing, row);
 }
 
+/** @brief Whether a row is of a kind the merge folds: a digital call that something names. */
+bool
+row_may_merge(const CallHistoryModel::Row& row) {
+    return row.kind == CallHistoryModel::KindVoice && !row.analog && !row.unnamed;
+}
+
 /** @brief Whether two voice rows are one conversation the merge may fold together. */
 bool
 rows_mergeable(const CallHistoryModel::Row& existing, const CallHistoryModel::Row& row) {
     // Each analog reception is a row of its own (issue #667): the tracker already joined what one reception holds
     // (its hangover, the pause hold), so two analog rows, or an analog and a digital row, are two calls.
-    if (existing.kind != CallHistoryModel::KindVoice || existing.analog || row.analog) {
+    // Nor does a call that nothing names (issue #1085): nothing says which call it is part of.
+    if (!row_may_merge(existing) || !row_may_merge(row)) {
         return false;
     }
     if (!receive_services_compatible(existing, row)) {
@@ -2178,6 +2439,7 @@ fragment_part_of(const CallHistoryModel::Row& row, const QString& fragment) {
     part.protocol = row.protocol;
     part.tg = row.tg;
     part.gi = row.gi;
+    part.edacsGroupZero = row.edacsGroupZero;
     part.src = row.src;
     part.sourceText = row.sourceText;
     part.targetText = row.targetText;
@@ -2236,6 +2498,7 @@ row_of_part(const FragmentPart& part) {
     row.protocol = part.protocol;
     row.tg = part.tg;
     row.gi = part.gi;
+    row.edacsGroupZero = part.edacsGroupZero;
     row.src = part.src;
     row.sourceText = part.sourceText;
     row.targetText = part.targetText;
@@ -2548,6 +2811,10 @@ fold_part(CallHistoryModel::Row& rebuilt, const CallHistoryModel::Row& from, con
         return;
     }
     fold_call_identity(rebuilt, from);
+    // Both spell an EDACS target of 0 alike; the part that knows it for group 0 says so for the call (issue #1085).
+    if (from.edacsGroupZero) {
+        rebuilt.edacsGroupZero = true;
+    }
     if (part_gives_sender(rebuilt, from, rule)) {
         merge_source_label(rebuilt, from);
         fold_message(rebuilt, from);
@@ -2581,6 +2848,7 @@ take_part_fields(CallHistoryModel::Row& existing, const CallHistoryModel::Row& r
     existing.protocol = rebuilt.protocol;
     existing.tg = rebuilt.tg;
     existing.gi = rebuilt.gi;
+    existing.edacsGroupZero = rebuilt.edacsGroupZero;
     existing.src = rebuilt.src;
     existing.sourceText = rebuilt.sourceText;
     existing.targetText = rebuilt.targetText;
@@ -2930,6 +3198,9 @@ CallHistoryModel::tryMerge(const Row& row, int scanRows, bool sameReception) {
         // messages, never fragments of one.
         return -1;
     }
+    if (row.unnamed) {
+        return -1; // merges with no row (issue #1085)
+    }
     if (row.analog) {
         // An analog row never merges (rows_mergeable()); it lands only on the reception it is, read again.
         const int same = sameReception ? same_reception_row(m_rows, row, scanRows) : -1;
@@ -2938,7 +3209,10 @@ CallHistoryModel::tryMerge(const Row& row, int scanRows, bool sameReception) {
         }
         return same;
     }
-    for (int i = 0; i < m_rows.size() && i < scanRows; i++) {
+    // Calls that nothing names (issue #1085) are not counted: listing them moves no conversation out of reach.
+    int scanned = 0;
+    for (int i = 0; i < m_rows.size() && scanned < scanRows; i++) {
+        scanned += m_rows.at(i).unnamed ? 0 : 1;
         if (rows_mergeable(m_rows.at(i), row)) {
             foldRow(m_rows[i], row);
             return i;
@@ -3123,6 +3397,50 @@ CallHistoryModel::settleMerged(int merged) {
     }
 }
 
+void
+CallHistoryModel::rereadUnnamed(int at, const Row& row) {
+    const Row& held = m_rows.at(at);
+    const QString fragment = row.fragments.value(0);
+    if (!held.unnamed || row.fragmentVers.value(fragment, 0U) < held.fragmentVers.value(fragment, 0U)) {
+        return; // named since, or an older reading from a spill folded again
+    }
+    Row next = row;
+    next.uid = held.uid;
+    // Read again, it is still the call its session heard, on that system, unless the core found out since that no saved
+    // system owns it: an operator's call, or a scan's.
+    next.session = held.session;
+    if (row.unnamedOwner == held.unnamedOwner) {
+        next.systemName = held.systemName;
+        next.systemUid = held.systemUid;
+    }
+    m_rows[at] = std::move(next);
+    settleMerged(at);
+    const QModelIndex idx = index(rowForUid(m_fragmentIndex.value(fragment, 0)));
+    Q_EMIT dataChanged(idx, idx); // every role
+}
+
+void
+CallHistoryModel::nameUnnamed(int at, const Row& row, bool again) {
+    Row named = row;
+    named.uid = m_rows.at(at).uid; // a row of its own is still that row to whoever shows it
+    // Filed as ingestRow() files a new call: part of the conversation it continues, else a row of its own.
+    m_fragmentIndex.remove(row.fragments.value(0));
+    const int merged = tryMerge(named, again ? static_cast<int>(m_rows.size()) : kMergeScanRows, again);
+    if (merged >= 0) {
+        settleMerged(merged);
+        const int gone = rowForUid(named.uid);
+        beginRemoveRows(QModelIndex(), gone, gone);
+        m_rows.removeAt(gone);
+        endRemoveRows();
+        return;
+    }
+    adoptNewRow(named);
+    m_rows[at] = named;
+    settleMerged(at);
+    const QModelIndex idx = index(rowForUid(named.uid));
+    Q_EMIT dataChanged(idx, idx); // every role
+}
+
 bool
 CallHistoryModel::ingestRow(const Row& row, bool isUpdate, bool again) {
     // Coalesce fragments into the call they belong to, with granular model
@@ -3205,8 +3523,15 @@ CallHistoryModel::ingestReading(const Row& row, bool isUpdate, bool again, const
     // in the log. Its own time, never the conversation's it joins.
     // A proof that reaches a fragment taken in before a Forget or Clear of its number is not handed on: it would undo
     // the edit. A fragment taken in after it is a new call, and is.
-    if (!heardOwner.isEmpty() && row.heardVariant != 0U && !fragmentProven(row)
-        && !heardForgottenSince(row, isUpdate, heardOwner)) {
+    const int held = rowHoldingFragment(row);
+    if (row.unnamed && held >= 0) {
+        rereadUnnamed(held, row);
+        return false;
+    }
+    // The first reading that names a logged call (issue #1085) is a new call's, whatever came before it.
+    const bool firstName = held >= 0 && m_rows.at(held).unnamed;
+    if (!heardOwner.isEmpty() && row.heardVariant != 0U
+        && (firstName || (!fragmentProven(row) && !heardForgottenSince(row, isUpdate, heardOwner)))) {
         noteHeard(heardOwner, row.heardVariant, row.heardId, row.end > 0 ? row.end : row.when);
     }
     // The Talkgroups screen's order of what was heard (heardSerial()): a fragment taken in as new gets the next serial,
@@ -3215,6 +3540,10 @@ CallHistoryModel::ingestReading(const Row& row, bool isUpdate, bool again, const
     reading.heardSerial = isUpdate ? heldSerial(row) : ++m_heardSerial;
     for (FragmentPart& part : reading.parts) {
         part.heardSerial = reading.heardSerial;
+    }
+    if (firstName) {
+        nameUnnamed(held, reading, again);
+        return true;
     }
     return ingestRow(reading, isUpdate, again);
 }
@@ -3523,6 +3852,7 @@ CallHistoryModel::refresh(const dsd_state* snapshot, const dsd_opts* opts_snapsh
 
     bool seenSettled = false;
     const QList<FreshRow> fresh = collectFresh(snapshot, scan, opts_snapshot != nullptr, &seenSettled);
+    armWaitTimer();
 
     if (fresh.isEmpty()) {
         if (seenSettled) {
@@ -3532,6 +3862,14 @@ CallHistoryModel::refresh(const dsd_state* snapshot, const dsd_opts* opts_snapsh
         return;
     }
 
+    ingestFresh(fresh);
+}
+
+void
+CallHistoryModel::ingestFresh(const QList<FreshRow>& fresh) {
+    if (fresh.isEmpty()) {
+        return;
+    }
     bool rowsChanged = false;
     for (const FreshRow& item : fresh) {
         if (item.clearedProof) {
@@ -3618,6 +3956,11 @@ CallHistoryModel::clearAll() {
     }
     m_rows.clear();
     m_fragmentIndex.clear();
+    // Read, so cleared with the rest (issue #1085).
+    QList<FreshRow> cleared;
+    for (WaitingCall& waiting : m_waiting) {
+        logDue(waiting, true, m_seen, cleared); // seen, as the rows are
+    }
     // The uids of the rows just cleared are never handed out again.
     m_settings.setValue(QLatin1String(kNextUidKey), m_nextUid);
     m_spill->clear();
@@ -4017,6 +4360,7 @@ part_from_json(const QJsonObject& entry, const QString& fragment, const CallHist
     // A part an earlier build of this one stored keeps no target: every part of a row then had the row's.
     fields.tg = static_cast<qulonglong>(qMax<qint64>(json_i64_or(entry, "tg", static_cast<qint64>(row.tg)), 0));
     fields.gi = stored_gi(json_i64_or(entry, "gi", row.gi));
+    fields.edacsGroupZero = entry.value(QLatin1String("ez")).toBool();
     fields.sourceName = entry.value(QLatin1String("srcName")).toString();
     fields.sourceNameWhen = json_i64_or(entry, "srcNameWhen", fields.when);
     fields.sourceNameSeq = static_cast<qulonglong>(json_i64_or(entry, "srcNameSeq", 0));
@@ -4065,6 +4409,16 @@ put_gi(QJsonObject& obj, qint8 gi) {
     }
 }
 
+/** @brief Read what row_marks_to_json() wrote. */
+void
+row_marks_from_json(CallHistoryModel::Row& row, const QJsonObject& obj) {
+    row.unnamed = row.kind == CallHistoryModel::KindVoice && obj.value(QLatin1String("un")).toBool();
+    if (row.unnamed) {
+        row.unnamedOwner = static_cast<quint8>(qBound(0, obj.value(QLatin1String("uno")).toInt(), 2));
+    }
+    row.edacsGroupZero = obj.value(QLatin1String("ez")).toBool();
+}
+
 /** @brief One stored row. */
 CallHistoryModel::Row
 row_from_json(const QJsonObject& obj) {
@@ -4081,6 +4435,7 @@ row_from_json(const QJsonObject& obj) {
     row.systemName = obj.value(QLatin1String("systemName")).toString();
     row.systemUid = obj.value(QLatin1String("systemUid")).toString();
     row.kind = obj.value(QLatin1String("kind")).toInt(CallHistoryModel::KindVoice);
+    row_marks_from_json(row, obj);
     row_end_from_json(row, obj);
     row.channel = obj.value(QLatin1String("channel")).toString();
     row.channelName = obj.value(QLatin1String("channelName")).toString();
@@ -4197,6 +4552,9 @@ row_parts_to_json(const CallHistoryModel::Row& row, QJsonObject& obj) {
         row_payload_to_json(fields, entry);
         entry.insert(QLatin1String("tg"), static_cast<qint64>(fields.tg));
         put_gi(entry, fields.gi);
+        if (fields.edacsGroupZero) {
+            entry.insert(QLatin1String("ez"), true);
+        }
         if (fields.src != 0U) {
             entry.insert(QLatin1String("src"), static_cast<qint64>(fields.src));
         }
@@ -4212,6 +4570,18 @@ row_parts_to_json(const CallHistoryModel::Row& row, QJsonObject& obj) {
         stored.append(entry);
     }
     obj.insert(QLatin1String("fp"), stored);
+}
+
+/** @brief Write that nothing names a row, and that its EDACS target is group 0 (issue #1085); nothing for any other row. */
+void
+row_marks_to_json(const CallHistoryModel::Row& row, QJsonObject& obj) {
+    if (row.unnamed) {
+        obj.insert(QLatin1String("un"), true);
+        obj.insert(QLatin1String("uno"), static_cast<int>(row.unnamedOwner));
+    }
+    if (row.edacsGroupZero) {
+        obj.insert(QLatin1String("ez"), true);
+    }
 }
 
 /** @brief One row as the rows store and the spill write it. */
@@ -4238,6 +4608,7 @@ row_to_json(const CallHistoryModel::Row& row) {
     obj.insert(QLatin1String("systemName"), row.systemName);
     obj.insert(QLatin1String("systemUid"), row.systemUid);
     obj.insert(QLatin1String("kind"), row.kind);
+    row_marks_to_json(row, obj);
     if (!row.channel.isEmpty()) {
         obj.insert(QLatin1String("channel"), row.channel);
     }
@@ -4320,6 +4691,10 @@ CallHistoryModel::load() {
         // evicted or lost is logged again as new rows, one per fragment.
         // The seed's site text digest is the text the row shows, as a ring walk reads it: a relaunch re-reads nothing.
         // So are its GPS text, message and position digests (issue #800).
+        if (it->unnamed) {
+            m_rows.prepend(*it); // merges with none, and the ring finds it by its fragment (issue #1085)
+            continue;
+        }
         m_seen.insert(keyFor(*it), SeenState{it->when,
                                              row_end_secs(*it),
                                              it->src,
@@ -4623,6 +4998,7 @@ CallHistoryModel::queueSave() {
 
 void
 CallHistoryModel::saveNow() {
+    logWaiting(true);
     // Owed is what the destructor flushes too. Otherwise the files, or the save in
     // flight, already hold the stores, and a rewrite would only cost flash.
     if (!m_saveTimer.isActive() && !m_saveDirty) {
@@ -4721,6 +5097,7 @@ CallHistoryModel::startBackgroundCapture() {
     if (!m_tap || m_tap->running() || m_captureHeld) {
         return;
     }
+    logWaiting(true); // the tap reads on from here
     CallHistoryTap::Context context;
     // The tap's own copy of the seen map, detached here as the save worker's is (queueSave()).
     context.seen = m_seen;
@@ -4933,6 +5310,16 @@ CallHistoryModel::spilledRowCleared(bool cleared, const Row& row, const SeenStat
 }
 
 bool
+CallHistoryModel::holdsCallOf(const Row& row) const {
+    const int held = rowHoldingFragment(row);
+    if (held >= 0 && m_rows.at(held).unnamed && !row.unnamed) {
+        return false; // its first name is a new call, as where the ring is read (issue #1085)
+    }
+    return std::any_of(row.fragments.cbegin(), row.fragments.cend(),
+                       [this](const QString& fragment) { return m_fragmentIndex.contains(fragment); });
+}
+
+bool
 CallHistoryModel::foldSpillLine(const QByteArray& line, bool cleared, quint64* twinsRing, bool* folded) {
     // A line a kill tore, or one a newer build wrote, is skipped; the rest still fold.
     const QJsonObject obj = QJsonDocument::fromJson(line).object();
@@ -4974,10 +5361,7 @@ CallHistoryModel::foldSpillLine(const QByteArray& line, bool cleared, quint64* t
     // only refine that row. One it does not hold is a new row, whatever the tap judged it: an update whose
     // first sighting a bounded backlog dropped (the spill unwritable) carries the whole row, and the ring
     // walk after it finds the call seen.
-    bool known = false;
-    for (const QString& fragment : row.fragments) {
-        known = known || m_fragmentIndex.contains(fragment);
-    }
+    const bool known = holdsCallOf(row);
     const bool isUpdate = known;
     const bool again = obj.value(QLatin1String("again")).toBool() && !known;
     // The owner the tap resolved where it read the ring (issue #903): the line carries it.

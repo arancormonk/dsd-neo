@@ -3392,6 +3392,16 @@ class CallLogStore : public QAbstractListModel, public dsd_qt::HeardTalkgroupSou
         return channel;
     }
 
+    /** @brief Prepend a call that nothing names (issue #1085), under @p name, the model's fallback for it. */
+    Q_INVOKABLE void
+    pushUnnamed(const QString& dayLabel, const QString& name) {
+        push(dayLabel);
+        m_rows[0].tg = 0;
+        m_rows[0].name = name;
+        const QModelIndex idx = index(0);
+        Q_EMIT dataChanged(idx, idx, {CallHistoryModel::TgRole, CallHistoryModel::NameRole});
+    }
+
     /**
      * @brief Prepend one clear voice call stamped @p when, as a replay's calls are
      * stamped with the capture's time.

@@ -339,6 +339,19 @@ Item {
             verify(row.metaText.indexOf("County EMS") < 0, "the meta line repeats the name: " + row.metaText)
         }
 
+        // Issue #1085: a call nothing names is headlined by its protocol, and
+        // neither its line, its spoken words nor its details say talkgroup 0.
+        function test_06b_an_unnamed_call_shows_no_talkgroup() {
+            callHistory.pushUnnamed("TODAY", "DMR call")
+            tryVerify(function () {
+                var first = tc.list.itemAtIndex(0)
+                return first !== null && first.name === "DMR call"
+            }, 5000, "the unnamed row is not on top")
+            var row = tc.list.itemAtIndex(0)
+            verify(!/TG|TO /.test(row.metaText), "the meta line names a talkgroup: " + row.metaText)
+            verify(row.accessibleName.indexOf("DMR call") === 0, row.accessibleName)
+        }
+
         // Issue #575: the call's access code follows its ids and the frequency it
         // was heard on closes the line, on voice and notice rows alike, so a
         // narrow phone elides the frequency first. The details carry all three.

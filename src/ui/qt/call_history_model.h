@@ -491,6 +491,15 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
 
   public:
 #ifdef DSD_NEO_TEST_HOOKS
+    /** @brief How long a call that nothing names waits, for every model and tap from now on; 1,000 ms unless set. */
+    static void setNamingWaitForTest(uint64_t ms);
+
+    /** @brief Log the calls that wait for a name (issue #1085) without waiting. */
+    void
+    logWaitingForTest() {
+        logWaiting(true);
+    }
+
     /** @brief Call @p observer with the thread each store's JSON is built on (nullptr stops). */
     static void setStoreBuildObserverForTest(void (*observer)(const QThread* thread));
 
@@ -639,6 +648,7 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
         uint8_t callChannelKind = 0;
         /* Who the call was to (Event_History::gi): 0 a talkgroup, 1 a radio (a private call), -1 not known. */
         qint8 gi = -1;
+        bool edacsGroupZero = false; // Row::edacsGroupZero
         qint64 when = 0;
         qint64 end = 0;
         int durationSecs = -1;
@@ -717,6 +727,13 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
            known. Part of the call's identity: a group call and a private call to the same number are two calls
            (call_kinds_differ()). A fold adopts a known value. Persisted (`gi`) when known; older rows read -1. */
         qint8 gi = -1;
+        /* Nothing names the call (issue #1085): it has its protocol's name, holds one fragment and merges with no row. A
+         * later reading replaces it, and one that names the call is filed as any new call in its place. */
+        bool unnamed = false;
+        /* Who had the tuner, kept for a call that nothing names: 0 the session's system, 1 the operator, 2 a scan. */
+        quint8 unnamedOwner = 0U;
+        /* EDACS spells a target of 0 as a number, decoded or not (issue #1085): whether the grant says it is group 0. */
+        bool edacsGroupZero = false;
         int durationSecs = -1;
         /* When the call ended, in seconds; 0 when not known. Kept only with a start stamp it is measured from, and
            persisted (`end`), so a span past the plausible cap still reads unknown after a fold, an update or a reload.
@@ -1020,6 +1037,14 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
     using SeenMap = QHash<QString, SeenState>;
 
     /** @brief What a ring walk reads besides the ring: the model's, or the background tap's copy of it. */
+    /** @brief A slot's last call, that nothing names yet (issue #1085): read, and logged once dueMs (real time) has come, a
+     * newer call has or its ring has gone. Until then the core may still name it, and it is filed as any named call. */
+    struct WaitingCall {
+        bool held = false;
+        FreshRow row;
+        uint64_t dueMs = 0U;
+    };
+
     struct RingWalk {
         SeenMap* seen = nullptr;
         qint64 session = 0;
@@ -1032,6 +1057,7 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
         QList<QString>* settledKeys = nullptr; // the keys of those entries, for the background tap to spill
         HeardOwners* heardOwners = nullptr;    // issue #903: the owners, and the rings bound to their sessions
         bool optsPublished = false;            // options were published: a row's owner can be established
+        WaitingCall* waiting = nullptr;        // issue #1085: the walked slot's; null when none waits
     };
 
     /** @brief noteSeen() verdicts. */
@@ -1078,6 +1104,25 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
      * Reads nothing but its arguments, so the background tap runs the same rules on its own copies.
      */
     static void walkRing(const Event_History_I& ring, int slot, const RingWalk& walk, QList<FreshRow>& fresh);
+    /** @brief The row of ring item @p item, of push stamp @p seq, before the seen map is asked. */
+    static FreshRow freshRowOf(const Event_History* item, const Event_History_I& ring, int slot, qulonglong seq,
+                               const RingWalk& walk);
+    /** @brief Take the walked slot's waiting call; one that @p ring does not hold is logged (@p fresh). */
+    static WaitingCall takeWaiting(const RingWalk& walk, const Event_History_I& ring, QList<FreshRow>& fresh);
+    /** @brief Hold @p row of @p item, when nothing names it, as long as the same call in @p waited was to be; false when it
+     * is to be logged at once. */
+    static bool holdUnnamed(const Event_History* item, FreshRow row, const QString& key, const SeenState& read,
+                            const WaitingCall& waited, const RingWalk& walk);
+    /** @brief Note @p waited in @p seen, as a walk notes what it reads, and add it to @p fresh. */
+    static void logWaited(const WaitingCall& waited, SeenMap& seen, QList<FreshRow>& fresh);
+    /** @brief logWaited() for @p waiting once it is due, or with @p all. */
+    static void logDue(WaitingCall& waiting, bool all, SeenMap& seen, QList<FreshRow>& fresh);
+    /** @brief Log the waiting calls that are due, or @p all: before a save, or before the background tap reads on. */
+    void logWaiting(bool all);
+    /** @brief Start the timer for the first waiting call due. */
+    void armWaitTimer();
+    /** @brief Take what a walk found into the log. */
+    void ingestFresh(const QList<FreshRow>& fresh);
 
     /** @brief Scan the flagged slots' rings for rows not seen before, or seen but advanced, binding the rings they
      * come from to their sessions (issue #903; saved when that changed). @p optsPublished: the snapshot's options were
@@ -1100,6 +1145,9 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
 
     /** @brief The voice row holding one of @p row's fragments (m_fragmentIndex), or -1. */
     int rowHoldingFragment(const Row& row) const;
+    /** @brief Whether the log holds the call @p row reads: one of its fragments, but not as a call that @p row is the first to
+     * name (issue #1085). */
+    bool holdsCallOf(const Row& row) const;
 
     /** @brief After a fold into row @p merged: name its channel, announce the change, keep the newest-first order. */
     void settleMerged(int merged);
@@ -1127,6 +1175,11 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
      * @return true when a new row was inserted (the count changed).
      */
     bool ingestRow(const Row& row, bool isUpdate, bool again);
+    /** @brief Replace the row at @p at by @p row, a later reading of its one fragment, while nothing names either (issue
+     * #1085). */
+    void rereadUnnamed(int at, const Row& row);
+    /** @brief File @p row, the first reading that names the call of the row at @p at, as any new call, in that row's place. */
+    void nameUnnamed(int at, const Row& row, bool again);
 
     /**
      * @brief ingestRow() for a ring reading, handing its verified talkgroup to the sink first when @p heardOwner names
@@ -1264,6 +1317,8 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
     /** @brief Record each slot's commit_rev and ring; @p scan marks the slots a ring walk could find something new in.
         Returns whether either slot moved. */
     bool noteCommitRevs(const dsd_state* snapshot, bool scan[2]);
+    /** @brief The name @p row shows (NameRole). */
+    QString shownName(const Row& row) const;
     /** @brief Rebuild m_noticeTwinsTaken for rings @p a and @p b, from the twins their seen entries record. */
     void restoreNoticeTwinsTaken(quint64 a, quint64 b);
     /** @brief Trim m_rows to kMaxRows in one pass, oldest session's oldest row first; returns whether any row went. */
@@ -1320,6 +1375,9 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
      * ring record (SeenState::twin). */
     QSet<QString> m_noticeTwinsTaken;
     bool m_seeded = false;
+    /* Issue #1085: each slot's waiting call, and the timer that logs it. */
+    WaitingCall m_waiting[2];
+    QTimer m_waitTimer;
     QTimer m_saveTimer;
     QThreadPool m_savePool;
     /* Saves queued on m_savePool and not yet finished (onSaveFinished()); saveNow() can queue a

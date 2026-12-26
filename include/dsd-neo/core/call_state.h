@@ -758,15 +758,48 @@ dsd_call_snapshot_played_target_left_out(const dsd_call_snapshot* call) {
 }
 
 /**
- * What a played call that names no target is called, in the live view and in the history: "Private call", or by its
- * protocol, "YSF call" or "ProVoice call", the two a reader marks (dsd_call_observation::replay).
+ * The protocol's display name: dsd_synctype_to_string()'s, except where that names a frame type or a protocol family
+ * rather than the protocol (X2-TDMA, ProVoice, EDACS, D-STAR, M17). Empty for analog, whose channel names its call, for
+ * the generic digital sync (no protocol) and for no sync.
  */
 static inline const char*
-dsd_call_played_fallback_name(int protocol, int private_call) {
-    if (private_call) {
-        return "Private call";
+dsd_synctype_protocol_label(int protocol) {
+    if (DSD_SYNC_IS_X2TDMA(protocol)) {
+        return "X2-TDMA";
     }
-    return DSD_SYNC_IS_YSF(protocol) ? "YSF call" : "ProVoice call";
+    if (DSD_SYNC_IS_PROVOICE(protocol)) {
+        return "ProVoice";
+    }
+    if (DSD_SYNC_IS_EDACS_ONLY(protocol)) {
+        return "EDACS";
+    }
+    if (DSD_SYNC_IS_DSTAR(protocol)) {
+        return "D-STAR";
+    }
+    if (DSD_SYNC_IS_M17(protocol)) {
+        return "M17";
+    }
+    const char* label = dsd_synctype_to_string(protocol);
+    if (protocol == DSD_SYNC_ANALOG || protocol == DSD_SYNC_DIGITAL || strcmp(label, "NONE") == 0
+        || strcmp(label, "UNKNOWN") == 0) {
+        return "";
+    }
+    return label;
+}
+
+/**
+ * What a call that nothing names is called, live, played or in the history: "Private call", else by its protocol, as in
+ * "DMR call", else "Voice call".
+ */
+static inline void
+dsd_call_unnamed_name(int protocol, int private_call, char* out, size_t out_size) {
+    const char* label = dsd_synctype_protocol_label(protocol);
+    if (private_call) {
+        label = "Private";
+    } else if (label[0] == '\0') {
+        label = "Voice";
+    }
+    DSD_SNPRINTF(out, out_size, "%s call", label);
 }
 
 typedef struct {

@@ -123,6 +123,15 @@ Item {
             compare(testContext.lastHoldTg(), 77, "the caller is what is held")
             loader.item.visible = false
         }
+        // Issue #1085: a call that names no one has its protocol's name, no talkgroup line and nothing to hold.
+        function test_unnamed_call_has_no_target_line_and_no_hold() {
+            loader.item.open({name: "DMR call", tg: 0, src: 0, holdId: 0, gi: -1, systemUid: "test-system"})
+            var lines = loader.item.detailLines
+            verify(lines.indexOf("DMR call") >= 0, JSON.stringify(lines))
+            verify(!lines.some(function (line) { return /talkgroup|sent to|radio id/i.test(line) }), JSON.stringify(lines))
+            verify(!findChild(loader.item, "historyHoldButton").visible)
+            loader.item.visible = false
+        }
         function test_call_kind_words_data() {
             return [{tag: "group", gi: 0, line: "Talkgroup 42", hold: "Hold TG 42", meta: "TG 42"},
                     {tag: "private", gi: 1, line: "Sent to radio 42", hold: "Hold radio 42", meta: "TO RADIO 42"},

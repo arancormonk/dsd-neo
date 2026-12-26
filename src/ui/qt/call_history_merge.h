@@ -773,9 +773,9 @@ call_history_gps_withdraws(const CallHistoryPositionKey& stored_key, const CallH
 /** @brief FNV-1a (32 bits) of @p len bytes, folded into @p hash. */
 inline uint32_t
 call_history_fnv1a(uint32_t hash, const void* data, size_t len) {
-    const unsigned char* bytes = static_cast<const unsigned char*>(data);
-    for (size_t i = 0U; i < len; i++) {
-        hash ^= bytes[i];
+    const unsigned char* byte = static_cast<const unsigned char*>(data);
+    for (const unsigned char* const end = byte + len; byte != end; ++byte) {
+        hash ^= *byte;
         hash *= 16777619U;
     }
     return hash;

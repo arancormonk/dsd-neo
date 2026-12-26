@@ -53,6 +53,7 @@
 #include <QDate>
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -75,6 +76,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 #include <QVariant>
 #include <QVariantList>
@@ -95,13 +97,16 @@
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <functional>
 #include <memory>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 #include <utility>
+#include <vector>
 #include "../test_support/qt_test_paths.h"
 #include "json_store.h"
 #include "local_day_watch.h"
@@ -120,8 +125,6 @@
 using dsd_qt::CallHistoryFilterModel;
 using dsd_qt::CallHistoryModel;
 using dsd_qt::LocalDayWatch;
-
-class QThread;
 
 namespace {
 
@@ -475,10 +478,25 @@ test_alias_only_row_is_logged(void) {
                       == QStringLiteral("County Dispatch"));
 }
 
+QStringList
+row_names(const CallHistoryModel& model) {
+    QStringList names;
+    for (int i = 0; i < model.count(); i++) {
+        names.append(model.data(model.index(i), CallHistoryModel::NameRole).toString());
+    }
+    return names;
+}
+
+/** Read the ring, and log at once a call that would wait a moment for its name (issue #1085). */
+void
+refresh_settled(CallHistoryModel& model, const dsd_state* state) {
+    model.refresh(state);
+    model.logWaitingForTest();
+}
+
 /* Encrypted traffic on a scanned conventional list decodes no talkgroup at
- * all: tg 0, no textual target, no CSV name. Dropping those rows is right for
- * a stray sync, but wrong once the channel the call was heard on names it —
- * that name is the whole answer to "what was that?". */
+ * all: tg 0, no textual target, no CSV name. The channel the call was heard on
+ * names it; with no channel either, its protocol does (issue #1085). */
 void
 test_channel_labelled_tg0_row_is_logged(void) {
     resetStorage();
@@ -492,15 +510,17 @@ test_channel_labelled_tg0_row_is_logged(void) {
            model.count() == 1
                && model.data(model.index(0), CallHistoryModel::NameRole).toString() == QStringLiteral("Fire Dispatch"));
 
-    /* Nothing names this one at all — still the noise row the drop exists for. */
-    ring.commit(0, 0, 0, when + 10, when + 12);
-    model.refresh(ring.state);
-    expect("unlabelled tg0 row is still dropped", model.count() == 1);
+    /* Nothing names this one at all: the core kept it, so it is a call (issue #1085). */
+    ring.commit(0, 0, 0, when + 10, when + 12)->systype = DSD_SYNC_DMR_BS_VOICE_POS;
+    refresh_settled(model, ring.state);
+    expect("unlabelled tg0 row is named by its protocol",
+           model.count() == 2
+               && model.data(model.index(0), CallHistoryModel::NameRole).toString() == QStringLiteral("DMR call"));
 
     /* A different channel is a different call, tg 0 on both notwithstanding. */
     ring.commit(0, 0, 0, when + 20, when + 23, "", "", "PD Tac");
     model.refresh(ring.state);
-    expect("a second channel keeps its own row", model.count() == 2);
+    expect("a second channel keeps its own row", model.count() == 3);
 }
 
 /* The emitter renders a labelled notice as "[label] summary"; the history shows
@@ -607,7 +627,8 @@ test_type_d_prefixes_do_not_merge(void) {
 }
 
 /* Issue #903: a confirmed DCR call names no party; its call publishes the text identity "JPN DCR" with no number, so
- * history keeps the row under that name (never "Call to 0"), where a bare sync's identity-less row is dropped. */
+ * history keeps the row under that name (never "Call to 0"); a call with no identity goes by its protocol (issue #1085).
+ */
 void
 test_dcr_row_is_logged_by_name(void) {
     resetStorage();
@@ -615,13 +636,13 @@ test_dcr_row_is_logged_by_name(void) {
     CallHistoryModel model;
     const time_t when = 1754500600;
     ring.commit(0, 0, 0, when, when + 3)->systype = DSD_SYNC_NXDN_POS;
-    model.refresh(ring.state);
-    expect("identity-less nxdn row dropped", model.count() == 0);
+    refresh_settled(model, ring.state);
+    expect("identity-less nxdn row named by its protocol", row_names(model) == QStringList{"NXDN call"});
     ring.commit(0, 0, 0, when + 100, when + 103, "JPN DCR")->systype = DSD_SYNC_NXDN_POS;
     model.refresh(ring.state);
-    expect("dcr row logged", model.count() == 1);
+    expect("dcr row logged", model.count() == 2);
     expect("dcr row named",
-           model.count() == 1
+           model.count() == 2
                && model.data(model.index(0), CallHistoryModel::NameRole).toString() == QStringLiteral("JPN DCR"));
 }
 
@@ -3617,17 +3638,9 @@ commit_played(RingFixture& ring, int systype, int gi, uint8_t replay, uint32_t s
     return item;
 }
 
-QStringList
-row_names(const CallHistoryModel& model) {
-    QStringList names;
-    for (int i = 0; i < model.count(); i++) {
-        names.append(model.data(model.index(i), CallHistoryModel::NameRole).toString());
-    }
-    return names;
-}
-
 /* A recording played whose reader vouches for it is a call in the log also when it names no target, named as the
-   Monitor names a call to no one known: by its protocol, or "Private call". The same row of a live call is noise. */
+   Monitor names a call to no one known: by its protocol, or "Private call". A live call is named the same way (issue
+   #1085). */
 void
 test_played_call_with_no_target_is_logged(void) {
     resetStorage();
@@ -3635,7 +3648,8 @@ test_played_call_with_no_target_is_logged(void) {
     const uint8_t played = DSD_CALL_REPLAY_PLAYED;
     const uint8_t voice = DSD_CALL_REPLAY_PLAYED | DSD_CALL_REPLAY_VOICE;
     const time_t when = kCaptureStart + 320;
-    const QStringList names{"YSF call", "Private call", "ProVoice call", "ProVoice call", "YSF call"};
+    const QStringList names{"ProVoice call", "YSF call",      "YSF call", "Private call",
+                            "ProVoice call", "ProVoice call", "YSF call"};
     {
         CallHistoryModel model;
         commit_played(ring, DSD_SYNC_YSF_POS, -1, voice, 0U, when, "N0CALL");
@@ -3645,21 +3659,21 @@ test_played_call_with_no_target_is_logged(void) {
         commit_played(ring, DSD_SYNC_YSF_POS, -1, voice, 0U, when + 400, "");
         commit_played(ring, DSD_SYNC_YSF_POS, -1, 0U, 0U, when + 500, "N0CALL");
         commit_played(ring, DSD_SYNC_PROVOICE_POS, 0, 0U, 5678U, when + 600, "");
-        model.refresh(ring.state);
-        expect("the played calls are logged, the live ones are not", row_names(model) == names);
+        refresh_settled(model, ring.state);
+        expect("the played calls and the live ones are logged", row_names(model) == names);
         expect("a played call with no target has its source",
-               model.data(model.index(4), CallHistoryModel::SourceNameRole) == "N0CALL"
-                   && model.data(model.index(3), CallHistoryModel::SrcRole).toULongLong() == 5678U);
-        const QList<CallHistoryModel::ExportRow> exported = model.exportRows({4});
+               model.data(model.index(6), CallHistoryModel::SourceNameRole) == "N0CALL"
+                   && model.data(model.index(5), CallHistoryModel::SrcRole).toULongLong() == 5678U);
+        const QList<CallHistoryModel::ExportRow> exported = model.exportRows({6});
         expect("its export names it and its source, and no target",
                exported.size() == 1 && exported.at(0).name == "YSF call" && exported.at(0).tg == 0U
                    && exported.at(0).sourceName == "N0CALL");
         CallHistoryFilterModel view;
         view.setSourceModel(&model);
         view.setFilterText(QStringLiteral("N0CALL"));
-        expect("a search finds it by its source", view.rowCount() == 1);
+        expect("a search finds it by its source", view.rowCount() == 2);
         view.setFilterText(QStringLiteral("ysf call"));
-        expect("a search finds it by its name", view.rowCount() == 2);
+        expect("a search finds it by its name", view.rowCount() == 3);
     }
     CallHistoryModel restored;
     restored.refresh(ring.state);
@@ -7911,7 +7925,8 @@ test_fragment_update_rechecks_destination(void) {
     f->systype = DSD_SYNC_M17_STR_POS;
     DSD_SNPRINTF(f->src_str, sizeof(f->src_str), "%s", "N0CALL");
     model.refresh(own.state);
-    expect("destination: a fragment gives the row its only destination", model.count() == 1);
+    // The first names no one: a row of its own (issue #1085).
+    expect("destination: a fragment gives the row its only destination", model.count() == 2);
     f = &own.rings[0].Event_History_Items[1];
     DSD_SNPRINTF(f->tgt_str, sizeof(f->tgt_str), "%s", "DEST-TWO");
     DSD_SNPRINTF(f->text_message, sizeof(f->text_message), "%s", "For two");
@@ -7921,7 +7936,7 @@ test_fragment_update_rechecks_destination(void) {
     model.waitForSaveForTest();
     const QJsonArray rows = dsd_qt::json_store_load_array("call_history.json");
     expect("destination: its later reading names its new destination on the row",
-           model.count() == 1 && detail_of(model, 0) == QStringLiteral("For two") && rows.size() == 1
+           model.count() == 2 && detail_of(model, 0) == QStringLiteral("For two") && rows.size() == 2
                && rows.at(0).toObject().value(QLatin1String("tgtText")).toString() == QStringLiteral("DEST-TWO"));
 }
 
@@ -8832,6 +8847,983 @@ test_heard_fields_round_trip(void) {
            !legacyRow.contains("hv") && !legacyRow.contains("live"));
 }
 
+/* Issue #1085: a live voice row that names no target. @p gi is its call kind, @p hz and @p cc its carrier (0 and -1: not
+   known). */
+Event_History*
+commit_unnamed(RingFixture& ring, int slot, int systype, uint32_t src, time_t start, time_t end, int gi = -1,
+               long hz = 452000000, int cc = 1) {
+    Event_History* item = ring.commit(slot, 0U, src, start, end);
+    item->systype = static_cast<int8_t>(systype);
+    item->gi = static_cast<int8_t>(gi);
+    if (hz > 0) {
+        RingFixture::carrier(item, hz);
+    }
+    if (cc >= 0) {
+        item->access_code_kind = DSD_ACCESS_CODE_COLOR_CODE;
+        item->access_code = static_cast<uint16_t>(cc);
+    }
+    return item;
+}
+
+QString
+name_of(const CallHistoryModel& model, int row) {
+    return model.data(model.index(row), CallHistoryModel::NameRole).toString();
+}
+
+qulonglong
+number_of(const CallHistoryModel& model, int row, int role) {
+    return model.data(model.index(row), role).toULongLong();
+}
+
+/* Issue #1085: every committed voice row is a call, named as Now hearing names it when nothing else does, with no
+   number, no Hold and no numeric export; it reloads as it was, and the filters and the search find it. */
+void
+test_unnamed_calls_are_logged_by_protocol(void) {
+    static const struct {
+        int systype;
+        int gi;
+        uint32_t src;
+        const char* name;
+        qulonglong hold;
+    } cases[] = {
+        {DSD_SYNC_DMR_BS_VOICE_POS, -1, 0U, "DMR call", 0U},
+        {DSD_SYNC_DMR_MS_VOICE, 0, 1234U, "DMR call", 0U},
+        {DSD_SYNC_DMR_BS_VOICE_NEG, 1, 1234U, "Private call", 1234U},
+        {DSD_SYNC_TETRA_NDB_POS, -1, 0U, "TETRA call", 0U},
+        {DSD_SYNC_X2TDMA_VOICE_POS, -1, 0U, "X2-TDMA call", 0U},
+        {DSD_SYNC_PROVOICE_POS, -1, 0U, "ProVoice call", 0U},
+        {DSD_SYNC_EDACS_POS, 0, 0U, "EDACS call", 0U},
+        {DSD_SYNC_NXDN_POS, -1, 0U, "NXDN call", 0U},
+        {DSD_SYNC_YSF_POS, -1, 0U, "YSF call", 0U},
+        {DSD_SYNC_DSTAR_VOICE_POS, -1, 0U, "D-STAR call", 0U},
+        {DSD_SYNC_M17_STR_POS, -1, 0U, "M17 call", 0U},
+        {DSD_SYNC_DPMR_FS1_POS, -1, 0U, "dPMR call", 0U},
+        {DSD_SYNC_P25P2_POS, -1, 0U, "P25p2 call", 0U},
+        {DSD_SYNC_DIGITAL, -1, 0U, "Voice call", 0U},
+    };
+
+    resetStorage();
+    RingFixture ring;
+    const int count = static_cast<int>(sizeof(cases) / sizeof(cases[0]));
+    const time_t when = kCaptureStart + 700;
+    QStringList names;
+    {
+        CallHistoryModel model;
+        for (int i = 0; i < count; i++) {
+            const time_t start = when + static_cast<time_t>(100 * i);
+            commit_unnamed(ring, 0, cases[i].systype, cases[i].src, start, start + 4, cases[i].gi, 452000000, -1)->enc =
+                i == 0 ? 1U : 0U;
+            names.prepend(QString::fromLatin1(cases[i].name));
+        }
+        model.refresh(ring.state);
+        expect("unnamed calls: the last one waits", model.count() == count - 1);
+        model.logWaitingForTest();
+        expect("unnamed calls: each goes by its protocol", row_names(model) == names);
+        bool plain = model.count() == count;
+        for (int i = 0; plain && i < count; i++) {
+            const int row = count - 1 - i;
+            const CallHistoryModel::ExportRow exported = model.exportRows({row}).value(0);
+            plain = number_of(model, row, CallHistoryModel::TgRole) == 0U
+                    && number_of(model, row, CallHistoryModel::HoldIdRole) == cases[i].hold && exported.tg == 0U
+                    && exported.name == QString::fromLatin1(cases[i].name);
+        }
+        expect("unnamed calls: no number, and a Hold only for a private call's caller", plain);
+        CallHistoryFilterModel view;
+        view.setSourceModel(&model);
+        view.setFilterText(QStringLiteral("dmr"));
+        expect("unnamed calls: a search finds them by name", view.rowCount() == 2);
+        view.setFilterText(QStringLiteral("0"));
+        expect("unnamed calls: no zero talkgroup to search", view.rowCount() == 0);
+        view.setFilterText(QString());
+        view.setFilterKind(2);
+        expect("unnamed calls: the encrypted filter lists one", view.rowCount() == 1);
+        view.setFilterKind(1);
+        expect("unnamed calls: the clear filter lists the rest", view.rowCount() == count - 1);
+    }
+    CallHistoryModel restored;
+    expect("unnamed calls: a relaunch has them", row_names(restored) == names);
+    refresh_settled(restored, ring.state);
+    expect("unnamed calls: and reads none again", row_names(restored) == names);
+}
+
+/* Issue #1085: a call that nothing names waits a moment to be logged. Named meanwhile, it is filed as it would have been read
+   whole, beside a call it can be part of or not: the same rows, with the same names, parties and recordings. */
+void
+test_late_reading_is_filed_as_one_read_whole(void) {
+    using Fill = std::function<void(Event_History*)>;
+    const auto text = [](char* out, size_t size, const char* value) { DSD_SNPRINTF(out, size, "%s", value); };
+    const auto party = [text](Event_History* item, const char* src, const char* tgt) {
+        text(item->src_str, sizeof(item->src_str), src);
+        text(item->tgt_str, sizeof(item->tgt_str), tgt);
+    };
+    const auto code = [](Event_History* item, int cc) {
+        item->access_code_kind = DSD_ACCESS_CODE_COLOR_CODE;
+        item->access_code = static_cast<uint16_t>(cc);
+        item->receive_identity.kind = DSD_RECEIVE_DCC;
+        item->receive_identity.value = cc;
+        item->receive_identity.known = 1;
+    };
+
+    struct Case {
+        const char* name;
+        int systype;
+        Fill first;             // the first call, whole
+        Fill second;            // the second, as first read
+        std::vector<Fill> late; // what comes to it then, in order
+    };
+
+    const std::vector<Case> cases = {
+        {"a target",
+         DSD_SYNC_DMR_BS_VOICE_POS,
+         [](Event_History* e) {
+             e->source_id = 77U;
+             e->target_id = 7702U;
+         },
+         [](Event_History* e) { e->source_id = 77U; },
+         {[](Event_History* e) { e->target_id = 7701U; }}},
+        {"a textual target",
+         DSD_SYNC_YSF_POS,
+         [&](Event_History* e) { party(e, "N0CALL", "DEST-ONE"); },
+         [&](Event_History* e) { party(e, "N0CALL", ""); },
+         {[&](Event_History* e) { party(e, "N0CALL", "DEST-TWO"); }}},
+        {"another caller to one target",
+         DSD_SYNC_YSF_POS,
+         [&](Event_History* e) { party(e, "N0CALL", "ALL"); },
+         [](Event_History*) {},
+         {[&](Event_History* e) { party(e, "N1CALL", "ALL"); }}},
+        {"a code",
+         DSD_SYNC_DMR_BS_VOICE_POS,
+         [&](Event_History* e) { code(e, 1); },
+         [](Event_History*) {},
+         {[&](Event_History* e) { code(e, 7); }}},
+        {"a code and a service",
+         DSD_SYNC_DMR_BS_VOICE_POS,
+         [&](Event_History* e) {
+             code(e, 1);
+             text(e->service_label, sizeof(e->service_label), "Dispatch");
+         },
+         [](Event_History* e) { e->source_id = 77U; },
+         {[&](Event_History* e) {
+             code(e, 7);
+             text(e->service_label, sizeof(e->service_label), "Hospital");
+         }}},
+        {"a kind, then a target",
+         DSD_SYNC_NXDN_POS,
+         [](Event_History* e) {
+             e->source_id = 77U;
+             e->gi = 0;
+         },
+         [](Event_History* e) { e->source_id = 77U; },
+         {[](Event_History* e) { e->gi = 1; }, [](Event_History* e) { e->target_id = 701U; }}},
+        {"a site and a target",
+         DSD_SYNC_P25P1_POS,
+         [&](Event_History* e) {
+             e->source_id = 77U;
+             e->site_id = p25_site(0x123U, 1U, 1U);
+         },
+         [](Event_History* e) { e->source_id = 77U; },
+         {[&](Event_History* e) {
+             e->site_id = p25_site(0x123U, 1U, 2U);
+             e->target_id = 7701U;
+         }}},
+        {"the same caller on another carrier",
+         DSD_SYNC_DMR_BS_VOICE_POS,
+         [](Event_History* e) { e->source_id = 77U; },
+         [](Event_History* e) { RingFixture::carrier(e, 463000000); },
+         {[](Event_History* e) { e->source_id = 77U; }}},
+    };
+    const time_t when = kCaptureStart + 6000;
+    for (const Case& c : cases) {
+        QStringList filed[2];
+        for (int whole = 0; whole < 2; whole++) {
+            resetStorage();
+            RingFixture ring;
+            FakeRecordings recordings;
+            CallHistoryModel model;
+            model.setRecordingProvider(&recordings);
+            c.first(commit_unnamed(ring, 0, c.systype, 0U, when, when + 2, -1, 452000000, -1));
+            refresh_settled(model, ring.state);
+            const int before = model.count();
+            Event_History* item = commit_unnamed(ring, 0, c.systype, 0U, when + 4, when + 6, -1, 452000000, -1);
+            c.second(item);
+            for (const Fill& fill : c.late) {
+                if (whole == 0) {
+                    model.refresh(ring.state);
+                    expect("late: it waits", model.count() == before);
+                    ring.touchCommitted(0);
+                }
+                fill(item);
+            }
+            refresh_settled(model, ring.state);
+            for (const qulonglong stamp : {1ULL, 2ULL}) {
+                const QString fragment = dsd_qt::call_history_fragment_key(ring.rings[0].instance, 0, stamp);
+                const int row = model.rowForUid(static_cast<qint64>(model.uidForFragment(fragment)));
+                recordings.recorded = {fragment};
+                expect("late: its recording is on its row",
+                       row >= 0 && model.data(model.index(row), CallHistoryModel::HasRecordingRole).toBool());
+                filed[whole].append(
+                    row < 0 ? QStringLiteral("none")
+                            : QStringLiteral("%1 of %2: %3, %4 to %5, %6, %7, %8")
+                                  .arg(row)
+                                  .arg(model.count())
+                                  .arg(name_of(model, row))
+                                  .arg(number_of(model, row, CallHistoryModel::SrcRole))
+                                  .arg(number_of(model, row, CallHistoryModel::TgRole))
+                                  .arg(number_of(model, row, CallHistoryModel::FreqHzRole))
+                                  .arg(model.data(model.index(row), CallHistoryModel::SiteTextRole).toString())
+                                  .arg(number_of(model, row, CallHistoryModel::AccessCodeRole)));
+            }
+        }
+        expect(c.name, filed[0] == filed[1]);
+        if (filed[0] != filed[1]) {
+            DSD_FPRINTF(stderr, "  late:  %s\n  whole: %s\n", qPrintable(filed[0].join(" | ")),
+                        qPrintable(filed[1].join(" | ")));
+        }
+    }
+}
+
+/* Issue #1085: what ends the wait of a call that nothing names. Until then the core may still name it, so nothing shows it. */
+void
+test_unnamed_call_waits_for_its_name(void) {
+    const time_t when = kCaptureStart + 7000;
+    const auto unnamed = [](RingFixture& ring, int slot) {
+        return commit_unnamed(ring, slot, DSD_SYNC_DMR_BS_VOICE_POS, 77U, when, when + 2);
+    };
+    {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        unnamed(ring, 0);
+        QElapsedTimer waited;
+        waited.start();
+        model.refresh(ring.state);
+        ring.commitNotice(0, when + 3, "SMS from 1234");
+        ring.commit(1, 7701U, 78U, when + 3, when + 4);
+        model.refresh(ring.state);
+        expect("wait: a notice and the other slot's call leave it waiting", model.count() == 2);
+        // Read again meanwhile, it is still due when it first was.
+        while (waited.elapsed() < 60000 && model.count() == 2) {
+            ring.touchCommitted(0);
+            model.refresh(ring.state);
+            QThread::msleep(20);
+            QCoreApplication::processEvents();
+        }
+        expect("wait: then it is logged, with nothing new to read",
+               model.count() == 3 && row_names(model).contains(QStringLiteral("DMR call")) && waited.elapsed() >= 900);
+    }
+    {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        unnamed(ring, 0);
+        model.refresh(ring.state);
+        ring.commit(0, 7701U, 77U, when + 6, when + 8)->systype = DSD_SYNC_DMR_BS_VOICE_POS;
+        model.refresh(ring.state);
+        expect("wait: over with the slot's next call, which it is no part of",
+               row_names(model) == QStringList({"Talkgroup 7701", "DMR call"}));
+        model.logWaitingForTest();
+        expect("wait: and logged once", model.count() == 2);
+    }
+    {
+        resetStorage();
+        RingFixture ring;
+        RingFixture next;
+        CallHistoryModel model;
+        unnamed(ring, 0);
+        unnamed(ring, 1);
+        model.refresh(ring.state);
+        model.refresh(next.state);
+        expect("wait: over when the ring is replaced", row_names(model) == QStringList({"DMR call", "DMR call"}));
+    }
+    {
+        resetStorage();
+        RingFixture ring;
+        {
+            CallHistoryModel model;
+            unnamed(ring, 0);
+            model.refresh(ring.state);
+            expect("wait: none yet", model.count() == 0);
+        }
+        CallHistoryModel relaunched;
+        expect("wait: over when the app closes", row_names(relaunched) == QStringList{"DMR call"});
+    }
+    {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        model.setSessionLabel(QStringLiteral("First"));
+        unnamed(ring, 0);
+        model.refresh(ring.state);
+        model.setSessionLabel(QStringLiteral("Second"));
+        model.beginSession();
+        model.logWaitingForTest();
+        expect("wait: it stays in the session that heard it",
+               model.count() == 1
+                   && model.data(model.index(0), CallHistoryModel::SystemNameRole).toString() == QStringLiteral("First")
+                   && model.data(model.index(0), CallHistoryModel::SessionRole).toLongLong() < model.session());
+    }
+    for (int reset = 0; reset < 2; reset++) {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        unnamed(ring, 0);
+        model.refresh(ring.state);
+        if (reset == 1) {
+            ring.rings[0].Event_History_Items[1] = Event_History();
+            ring.touchCommitted(0);
+        }
+        for (int i = 0; reset == 0 && i < 254; i++) {
+            ring.commitNotice(0, when + 3, "SMS from 1234");
+        }
+        model.refresh(ring.state);
+        expect("wait: over when the ring holds it no longer", row_names(model).count(QStringLiteral("DMR call")) == 1);
+    }
+    {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        model.setSessionLabel(QStringLiteral("First"));
+        unnamed(ring, 0);
+        model.refresh(ring.state);
+        model.setSessionLabel(QStringLiteral("Second"));
+        model.beginSession();
+        ring.commitNotice(0, when + 3, "SMS from 1234");
+        refresh_settled(model, ring.state);
+        const int row = static_cast<int>(row_names(model).indexOf(QStringLiteral("DMR call")));
+        expect("wait: a session that goes on in its ring does not take it",
+               row >= 0
+                   && model.data(model.index(row), CallHistoryModel::SystemNameRole).toString()
+                          == QStringLiteral("First"));
+    }
+}
+
+/* Issue #1085: a name that comes after the wait (a notice committed the call while it was on the air) files the call as any new
+   one: in the place of its row, or in its conversation, for the session and system it is read in. */
+void
+test_later_name_names_the_unnamed_row(void) {
+    resetStorage();
+    RingFixture ring;
+    const time_t when = kCaptureStart + 7100;
+    const QString fragment = dsd_qt::call_history_fragment_key(ring.rings[0].instance, 0, 1U);
+    {
+        CallHistoryModel model;
+        Event_History* item = commit_unnamed(ring, 0, DSD_SYNC_DMR_BS_VOICE_POS, 77U, when, when + 4, 0);
+        refresh_settled(model, ring.state);
+        const auto uid = static_cast<qint64>(model.uidForFragment(fragment));
+        // A view that follows the row, as a recording that plays from it does, finds it at every step.
+        bool gone = false;
+        const auto look = [&model, &gone, uid]() { gone = gone || model.rowForUid(uid) < 0; };
+        QObject::connect(&model, &CallHistoryModel::rowPositionsChanged, &model, look);
+        QObject::connect(&model, &QAbstractItemModel::dataChanged, &model, look);
+        expect("later: logged", row_names(model) == QStringList{"DMR call"} && model.rowForUid(uid) == 0);
+        item->target_id = 7701U;
+        item->event_time = when + 9;
+        ring.touchCommitted(0);
+        model.refresh(ring.state);
+        expect("later: the row was there all along", !gone);
+        expect("later: the same row has the name and its end",
+               row_names(model) == QStringList{"Talkgroup 7701"} && model.rowForUid(uid) == 0
+                   && number_of(model, 0, CallHistoryModel::TgRole) == 7701U
+                   && model.data(model.index(0), CallHistoryModel::DurationSecsRole).toInt() == 9);
+        ring.commit(0, 7701U, 77U, when + 12, when + 15)->systype = DSD_SYNC_DMR_BS_VOICE_POS;
+        model.refresh(ring.state);
+        expect("later: its conversation goes on in it", model.count() == 1 && model.rowForUid(uid) == 0);
+    }
+    CallHistoryModel relaunched;
+    refresh_settled(relaunched, ring.state);
+    expect("later: a relaunch reads none again", row_names(relaunched) == QStringList{"Talkgroup 7701"});
+
+    // Beside its conversation it joins it, and a relaunch finds the same.
+    resetStorage();
+    RingFixture talk;
+    {
+        CallHistoryModel model;
+        model.setSessionLabel(QStringLiteral("First"));
+        talk.commit(0, 7701U, 77U, when, when + 4)->systype = DSD_SYNC_DMR_BS_VOICE_POS;
+        Event_History* item = commit_unnamed(talk, 0, DSD_SYNC_DMR_BS_VOICE_POS, 77U, when + 6, when + 9, 0);
+        refresh_settled(model, talk.state);
+        expect("later: two rows until then", model.count() == 2);
+        QSignalSpy counted(&model, &CallHistoryModel::countChanged);
+        item->target_id = 7701U;
+        talk.touchCommitted(0);
+        model.refresh(talk.state);
+        const QString second = dsd_qt::call_history_fragment_key(talk.rings[0].instance, 0, 2U);
+        expect("later: it joins its conversation, and the count is told",
+               row_names(model) == QStringList{"Talkgroup 7701"} && counted.count() == 1
+                   && model.rowForUid(static_cast<qint64>(model.uidForFragment(second))) == 0
+                   && model.data(model.index(0), CallHistoryModel::DurationSecsRole).toInt() == 9);
+        // A reading that names nothing any more changes nothing.
+        item->target_id = 0U;
+        item->event_time = when + 12;
+        talk.touchCommitted(0);
+        refresh_settled(model, talk.state);
+        expect("later: a name is kept", row_names(model) == QStringList{"Talkgroup 7701"});
+    }
+    CallHistoryModel again;
+    expect("later: one row after a relaunch", row_names(again) == QStringList{"Talkgroup 7701"});
+}
+
+/* Issue #1085: each thing that names a logged call reaches its row, also when nothing else about the call changes. */
+void
+test_each_late_detail_reaches_the_unnamed_row(void) {
+    static const struct {
+        const char* what;
+        std::function<void(Event_History*)> learn;
+        const char* name;
+    } cases[] = {
+        {"a label", [](Event_History* e) { DSD_SNPRINTF(e->t_name, sizeof(e->t_name), "%s", "Dispatch"); }, "Dispatch"},
+        {"a channel", [](Event_History* e) { DSD_SNPRINTF(e->channel_label, sizeof(e->channel_label), "%s", "Fire"); },
+         "Fire"},
+        {"a private call", [](Event_History* e) { e->gi = 1; }, "Private call"},
+        {"a talkgroup", [](Event_History* e) { e->target_id = 7701U; }, "Call to 7701"},
+        {"an operator's call",
+         [](Event_History* e) {
+             e->target_id = 7701U;
+             e->operator_tuned = 1U;
+         },
+         "Call to 7701"},
+        {"an operator's unnamed call", [](Event_History* e) { e->operator_tuned = 1U; }, "DMR call"},
+        {"a start at its end", [](Event_History* e) { e->event_start_time = e->event_time; }, "DMR call"},
+    };
+
+    const time_t when = kCaptureStart + 7150;
+    for (const auto& c : cases) {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        model.setSessionLabel(QStringLiteral("First"));
+        Event_History* item = commit_unnamed(ring, 0, DSD_SYNC_DMR_BS_VOICE_POS, 77U, 0, when);
+        refresh_settled(model, ring.state);
+        c.learn(item);
+        ring.touchCommitted(0);
+        refresh_settled(model, ring.state);
+        expect(c.what, row_names(model) == QStringList{c.name});
+        const QModelIndex row = model.index(0);
+        expect(c.what,
+               model.data(row, CallHistoryModel::ChannelRole).toString() == QString::fromUtf8(item->channel_label)
+                   && number_of(model, 0, CallHistoryModel::HoldIdRole)
+                          == (item->gi == 1 ? 77U : static_cast<qulonglong>(item->target_id))
+                   && model.data(row, CallHistoryModel::SystemNameRole).toString()
+                          == (item->operator_tuned != 0U ? QStringLiteral("Exploring") : QStringLiteral("First"))
+                   && model.data(row, CallHistoryModel::DurationSecsRole).toInt()
+                          == (item->event_start_time > 0 ? 0 : -1));
+    }
+
+    // The grant that makes an EDACS target of 0 group 0, alone.
+    resetStorage();
+    RingFixture ring;
+    CallHistoryModel model;
+    Event_History* item = ring.commit(0, 0U, 0U, when, when + 4, "000_AFS_00_000");
+    item->systype = DSD_SYNC_PROVOICE_POS;
+    model.refresh(ring.state);
+    item->svc = EDACS_IS_GROUP;
+    ring.touchCommitted(0);
+    model.refresh(ring.state);
+    expect("a grant to group 0", row_names(model) == QStringList{"Group 0"});
+}
+
+/* Issue #1085: a logged call that learns its talkgroup is a talkgroup heard then, as where the call was not logged before: also
+   after a Forget of that number, and when the proof came before the name. The proof alone ends no wait and teaches nothing. */
+void
+test_first_name_is_learnt(void) {
+    const time_t when = kCaptureStart + 7170;
+    for (int forget = 0; forget < 2; forget++) {
+        for (int way = 0; way < 4; way++) {
+            const int early = way / 2;  // the proof comes before the name
+            const int logged = way % 2; // the wait is over by then
+            resetStorage();
+            RingFixture ring;
+            auto opts = std::make_unique<dsd_opts>();
+            RecordingHeardSink sink;
+            CallHistoryModel model;
+            model.setHeardSink(&sink);
+            model.beginSessionWithOwners(QStringLiteral("System A"), QStringLiteral("sys-a"), QStringLiteral("sys-a"),
+                                         {});
+            const auto live = [&ring](time_t start) {
+                Event_History* item =
+                    commit_unnamed(ring, 0, DSD_SYNC_P25P1_POS, 77U, start, start + 4, 0, 852000000, -1);
+                item->live_input = 1U;
+                return item;
+            };
+            live(when - 8)->target_id = 7101U;
+            Event_History* item = live(when);
+            model.refresh(ring.state, opts.get());
+            if (logged == 1) {
+                model.logWaitingForTest();
+            }
+            if (forget == 1) {
+                model.heardForgotten(QStringLiteral("sys-a"), 7101U);
+            }
+            if (early == 1) {
+                prove(item, 7101U);
+                ring.touchCommitted(0);
+                model.refresh(ring.state, opts.get());
+                expect("first name: a proof alone is no name", sink.seen.isEmpty() && model.count() == 1 + logged);
+            }
+            item->target_id = 7101U;
+            prove(item, 7101U);
+            ring.touchCommitted(0);
+            model.refresh(ring.state, opts.get());
+            expect("first name: heard once", sink.seen.size() == 1 && sink.has("sys-a", 7101U, when + 4));
+            ring.touchCommitted(0);
+            model.refresh(ring.state, opts.get());
+            expect("first name: and only once", model.count() == 1 && sink.seen.size() == 1);
+        }
+    }
+}
+
+/* Issue #1085: nothing says that two unnamed calls are one, so a capture decoded again in a fresh ring lists its own. One that
+   gets its name in time is the first run's call, as any replayed call. */
+void
+test_unnamed_call_of_a_second_replay(void) {
+    resetStorage();
+    RingFixture first;
+    RingFixture second;
+    RingFixture third;
+    CallHistoryModel model;
+    const time_t when = kCaptureStart + 7200;
+    commit_unnamed(first, 0, DSD_SYNC_DMR_BS_VOICE_POS, 77U, when, when + 4);
+    refresh_settled(model, first.state);
+    Event_History* item = commit_unnamed(second, 0, DSD_SYNC_DMR_BS_VOICE_POS, 77U, when, when + 4);
+    model.refresh(second.state);
+    expect("second replay: it waits too", model.count() == 1);
+    model.logWaitingForTest();
+    const auto uidOf = [&model](const RingFixture& ring) {
+        return static_cast<qint64>(
+            model.uidForFragment(dsd_qt::call_history_fragment_key(ring.rings[0].instance, 0, 1U)));
+    };
+    expect("second replay: a row and a recording for each run",
+           row_names(model) == QStringList({"DMR call", "DMR call"}) && uidOf(first) > 0 && uidOf(second) > 0
+               && uidOf(first) != uidOf(second));
+    item->target_id = 7701U;
+    second.touchCommitted(0);
+    model.refresh(second.state);
+    expect("second replay: named late, it is its own row",
+           model.count() == 2 && row_names(model).contains(QStringLiteral("Call to 7701")));
+    item = commit_unnamed(third, 0, DSD_SYNC_DMR_BS_VOICE_POS, 77U, when, when + 4);
+    model.refresh(third.state);
+    item->target_id = 7701U;
+    third.touchCommitted(0);
+    model.refresh(third.state);
+    expect("third replay: named in time, it is that call", model.count() == 2 && uidOf(third) == uidOf(second));
+    first.rings[0].Event_History_Items[1].target_id = 7701U;
+    first.touchCommitted(0);
+    model.refresh(first.state);
+    expect("second replay: once all are named, one call",
+           row_names(model) == QStringList{"Call to 7701"} && uidOf(first) == uidOf(third));
+}
+
+/* Issue #1085: a relaunch with only one of the two stores saved takes a name as new, and finds the row when there is one. */
+void
+test_unnamed_call_is_named_after_a_partial_save(void) {
+    for (const char* lost : {"call_history.json", "call_history_seen.json"}) {
+        resetStorage();
+        RingFixture ring;
+        const time_t when = kCaptureStart + 7250;
+        Event_History* item = commit_unnamed(ring, 0, DSD_SYNC_YSF_POS, 0U, when, when + 4);
+        {
+            CallHistoryModel model;
+            refresh_settled(model, ring.state);
+        }
+        expect(lost, QFile::remove(dsd_qt::json_store_path(QLatin1String(lost))));
+        DSD_SNPRINTF(item->tgt_str, sizeof(item->tgt_str), "%s", "ALL");
+        ring.touchCommitted(0);
+        CallHistoryModel relaunched;
+        refresh_settled(relaunched, ring.state);
+        expect(lost, row_names(relaunched) == QStringList{"ALL"});
+    }
+}
+
+/* Issue #1085: an unnamed call read again after another system's start stays the call of its own, with what it learned; once the
+   core finds that an operator tuned it, no saved system has it. */
+void
+test_unnamed_row_keeps_its_system(void) {
+    resetStorage();
+    RingFixture ring;
+    auto opts = std::make_unique<dsd_opts>();
+    CallHistoryModel model;
+    model.beginSessionOn(QStringLiteral("First"), QStringLiteral("sys-a"));
+    const time_t when = kCaptureStart + 7265;
+    Event_History* item = commit_unnamed(ring, 0, DSD_SYNC_DMR_BS_VOICE_POS, 77U, when, when + 4, 1);
+    model.refresh(ring.state, opts.get());
+    model.logWaitingForTest();
+    const qint64 session = model.session();
+    model.beginSessionOn(QStringLiteral("Second"), QStringLiteral("sys-b"));
+    const auto owner = [&model]() {
+        const QModelIndex row = model.index(0);
+        return model.data(row, CallHistoryModel::SystemNameRole).toString() + QLatin1Char('|')
+               + model.data(row, CallHistoryModel::SystemUidRole).toString();
+    };
+    // Neither a session with another system nor one with none takes it.
+    for (int tuned = 0; tuned < 2; tuned++) {
+        if (tuned == 1) {
+            model.beginSessionOn(QStringLiteral("Exploring"), QString());
+            item->event_time = when + 7;
+            ring.touchCommitted(0);
+            model.refresh(ring.state, opts.get());
+            expect("system: not lost to a session without one", owner() == QStringLiteral("First|sys-a"));
+        }
+        item->event_time = when + (tuned == 1 ? 8 : 5);
+        item->operator_tuned = static_cast<uint8_t>(tuned);
+        ring.touchCommitted(0);
+        model.refresh(ring.state, opts.get());
+        expect("system: the row's own, or none",
+               model.count() == 1
+                   && owner() == (tuned == 1 ? QStringLiteral("Exploring|") : QStringLiteral("First|sys-a"))
+                   && model.data(model.index(0), CallHistoryModel::SessionRole).toLongLong() == session
+                   && model.data(model.index(0), CallHistoryModel::DurationSecsRole).toInt() == (tuned == 1 ? 8 : 5));
+    }
+}
+
+/* Issue #1085: under a Clear too, a proof teaches nothing while its call has no name. */
+void
+test_cleared_unnamed_proof_teaches_nothing(void) {
+    resetStorage();
+    RingFixture ring;
+    auto opts = std::make_unique<dsd_opts>();
+    RecordingHeardSink sink;
+    CallHistoryModel model;
+    model.setHeardSink(&sink);
+    model.beginSessionWithOwners(QStringLiteral("System A"), QStringLiteral("sys-a"), QStringLiteral("sys-a"), {});
+    const time_t when = kCaptureStart + 7270;
+    Event_History* item = commit_unnamed(ring, 0, DSD_SYNC_DMR_BS_VOICE_POS, 77U, when, when + 4);
+    DSD_SNPRINTF(item->service_label, sizeof(item->service_label), "%s", "Local");
+    model.refresh(ring.state, opts.get());
+    expect("cleared proof: named by its service", row_names(model) == QStringList{"Local"});
+    model.clearAll();
+    item->service_label[0] = '\0';
+    prove(item, 7101U);
+    ring.touchCommitted(0);
+    model.refresh(ring.state, opts.get());
+    expect("cleared proof: not heard", sink.seen.isEmpty() && model.count() == 0);
+}
+
+/* Issue #1085: an unnamed row read again unchanged stays in its session, also when the seen store was lost. */
+void
+test_unnamed_row_keeps_its_session(void) {
+    resetStorage();
+    RingFixture ring;
+    const time_t when = kCaptureStart + 7260;
+    commit_unnamed(ring, 0, DSD_SYNC_DMR_BS_VOICE_POS, 77U, when, when + 4);
+    qint64 session = 0;
+    {
+        CallHistoryModel model;
+        model.beginSession();
+        model.refresh(ring.state);
+        // A save does not wait for the name.
+        model.saveNow();
+        settle_save(model);
+        session = model.session();
+        const QJsonArray saved = dsd_qt::json_store_load_array("call_history.json");
+        expect("session: saved at once", saved.size() == 1 && saved.at(0).toObject().value("un").toBool());
+    }
+    expect("session: seen store lost", QFile::remove(dsd_qt::json_store_path(QLatin1String("call_history_seen.json"))));
+    CallHistoryModel relaunched;
+    relaunched.beginSession();
+    refresh_settled(relaunched, ring.state);
+    expect("session: the row's own",
+           relaunched.count() == 1 && relaunched.session() > session
+               && relaunched.data(relaunched.index(0), CallHistoryModel::SessionRole).toLongLong() == session);
+}
+
+/* Issue #1085: an unnamed call at the same place in another ring does not widen a named call's search to the whole log. */
+void
+test_unnamed_call_widens_no_search(void) {
+    resetStorage();
+    RingFixture first;
+    RingFixture second;
+    CallHistoryModel model;
+    const time_t when = kCaptureStart + 7280;
+    const auto ysf = [](RingFixture& ring, time_t start, const char* target) {
+        Event_History* item = commit_unnamed(ring, 0, DSD_SYNC_YSF_POS, 0U, start, start + 1);
+        DSD_SNPRINTF(item->src_str, sizeof(item->src_str), "%s", "N0CALL");
+        DSD_SNPRINTF(item->tgt_str, sizeof(item->tgt_str), "%s", target);
+    };
+    ysf(first, when, "ALL");
+    ysf(first, when + 2, "");
+    for (uint32_t i = 0; i < 40U; i++) {
+        const time_t start = when + 100 + static_cast<time_t>(60 * i);
+        first.commit(0, 9000U + i, 78U, start, start + 2);
+    }
+    refresh_settled(model, first.state);
+    ysf(second, when - 500, "OTHER");
+    ysf(second, when + 2, "ALL");
+    model.refresh(second.state);
+    expect("a named call is searched for as before", row_names(model).count(QStringLiteral("ALL")) == 2);
+}
+
+/* Issue #1085: a list of unnamed calls moves no conversation out of the 32 rows a new call is merged with. */
+void
+test_unnamed_calls_hide_no_conversation(void) {
+    resetStorage();
+    RingFixture ring;
+    CallHistoryModel model;
+    const time_t when = kCaptureStart + 7600;
+    ring.commit(0, 55U, 77U, when, when + 2)->systype = DSD_SYNC_DMR_BS_VOICE_POS;
+    for (uint32_t i = 0; i < 40U; i++) {
+        commit_unnamed(ring, 1, DSD_SYNC_DMR_BS_VOICE_POS, 0U, when + 3, when + 4);
+    }
+    refresh_settled(model, ring.state);
+    expect("room: listed", model.count() == 41);
+    ring.commit(0, 55U, 77U, when + 5, when + 7)->systype = DSD_SYNC_DMR_BS_VOICE_POS;
+    model.refresh(ring.state);
+    expect("room: the conversation goes on", model.count() == 41);
+
+    // Nor does a call of the same caller to a textual target join one that names no target.
+    resetStorage();
+    RingFixture ysf;
+    CallHistoryModel log;
+    for (const char* target : {"", "DEST"}) {
+        const time_t start = target[0] != '\0' ? when + 4 : when;
+        Event_History* item = commit_unnamed(ysf, 0, DSD_SYNC_YSF_POS, 0U, start, start + 3);
+        DSD_SNPRINTF(item->src_str, sizeof(item->src_str), "%s", "N0CALL");
+        DSD_SNPRINTF(item->tgt_str, sizeof(item->tgt_str), "%s", target);
+        refresh_settled(log, ysf.state);
+    }
+    expect("a named call joins no unnamed one", row_names(log) == QStringList({"DEST", "YSF call"}));
+}
+
+/* Issue #1085: Clear covers an unnamed call as any row, logged or still waiting, now, after a relaunch and named later. */
+void
+test_clear_covers_an_unnamed_call(void) {
+    for (int waiting = 0; waiting < 2; waiting++) {
+        resetStorage();
+        RingFixture ring;
+        const time_t when = kCaptureStart + 7300;
+        Event_History* item = commit_unnamed(ring, 0, DSD_SYNC_DMR_BS_VOICE_POS, 77U, when, when + 4);
+        {
+            CallHistoryModel model;
+            model.refresh(ring.state);
+            if (waiting == 0) {
+                model.logWaitingForTest();
+            }
+            expect("clear: as set up", model.count() == 1 - waiting);
+            model.clearAll();
+            model.logWaitingForTest();
+            expect("clear: nothing waits on", model.count() == 0);
+            // Another ring ends the clear's mark; the cleared call was read all the same.
+            RingFixture other;
+            model.refresh(other.state);
+            refresh_settled(model, ring.state);
+            expect("clear: not read again after another ring", model.count() == 0);
+            model.clearAll();
+            ring.touchCommitted(0);
+            refresh_settled(model, ring.state);
+            expect("clear: the unnamed call is gone", model.count() == 0);
+        }
+        CallHistoryModel relaunched;
+        item->target_id = 7701U;
+        ring.touchCommitted(0);
+        refresh_settled(relaunched, ring.state);
+        expect("clear: and stays gone, named or not", relaunched.count() == 0);
+    }
+}
+
+/* Issue #1085, B1: two calls with no IDs on one scan channel are one only on one slot, frequency and colour code. The colour
+   code 0 is a code. */
+void
+test_labelled_calls_with_no_ids_merge_on_one_carrier(void) {
+    static const struct {
+        const char* name;
+        int slot;
+        long hz;
+        int cc;
+        int rows;
+    } cases[] = {
+        {"no ids: one carrier folds", 0, 452000000, 1, 1},
+        {"no ids: an unknown carrier folds", 0, 0, -1, 1},
+        {"no ids: the other slot is another call", 1, 452000000, 1, 2},
+        {"no ids: another colour code is another call", 0, 452000000, 7, 2},
+        {"no ids: colour code 0 is a code", 0, 452000000, 0, 2},
+        {"no ids: another frequency is another call", 0, 463000000, 1, 2},
+    };
+
+    const time_t when = kCaptureStart + 7400;
+    const auto label = [](Event_History* item) {
+        DSD_SNPRINTF(item->channel_label, sizeof(item->channel_label), "%s", "Dispatch");
+    };
+    for (const auto& c : cases) {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        label(commit_unnamed(ring, 0, DSD_SYNC_DMR_BS_VOICE_POS, 0U, when, when + 4));
+        label(commit_unnamed(ring, c.slot, DSD_SYNC_DMR_BS_VOICE_POS, 0U, when + 6, when + 9, -1, c.hz, c.cc));
+        model.refresh(ring.state);
+        expect(c.name, model.count() == c.rows);
+    }
+    // A caller known by callsign only keeps the frequency rule, and that alone.
+    for (int moved = 0; moved < 2; moved++) {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        for (int i = 0; i < 2; i++) {
+            const time_t start = when + static_cast<time_t>(5 * i);
+            Event_History* item = commit_unnamed(ring, 0, DSD_SYNC_M17_STR_POS, 0U, start, start + 3, -1,
+                                                 i == 1 && moved == 1 ? 463000000 : 452000000, i);
+            label(item);
+            DSD_SNPRINTF(item->src_str, sizeof(item->src_str), "%s", "N0CALL");
+        }
+        model.refresh(ring.state);
+        expect("a callsign's calls: one frequency folds, two do not", model.count() == (moved == 1 ? 2 : 1));
+    }
+    // A target known by its text only is one call's on two colour codes, as before.
+    {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        for (int i = 0; i < 2; i++) {
+            const time_t start = when + static_cast<time_t>(5 * i);
+            Event_History* item =
+                commit_unnamed(ring, 0, DSD_SYNC_DPMR_FS1_POS, 0U, start, start + 3, -1, 452000000, i + 1);
+            DSD_SNPRINTF(item->tgt_str, sizeof(item->tgt_str), "%s", "123*45");
+        }
+        model.refresh(ring.state);
+        expect("a dial string's calls fold over two codes", row_names(model) == QStringList{"123*45"});
+    }
+    // An imported label that reads like a placeholder is a name: two of them are two destinations.
+    {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        for (int i = 0; i < 2; i++) {
+            const time_t start = when + static_cast<time_t>(5 * i);
+            Event_History* item = commit_unnamed(ring, 0, DSD_SYNC_DMR_BS_VOICE_POS, 77U, start, start + 3);
+            DSD_SNPRINTF(item->t_name, sizeof(item->t_name), "%s", i == 0 ? "DMR call" : "County Dispatch");
+        }
+        model.refresh(ring.state);
+        expect("an imported label is a name", row_names(model) == QStringList({"County Dispatch", "DMR call"}));
+    }
+    // The slot proven over the air decides, not the decoder's.
+    for (int same = 0; same < 2; same++) {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        for (int i = 0; i < 2; i++) {
+            const time_t start = when + static_cast<time_t>(5 * i);
+            const int lane = same == 1 ? i : 0;
+            Event_History* item = commit_unnamed(ring, lane, DSD_SYNC_DMR_BS_VOICE_POS, 0U, start, start + 3);
+            label(item);
+            item->receive_identity.slot = static_cast<uint8_t>(same == 1 ? 2 : i + 1);
+        }
+        model.refresh(ring.state);
+        expect("no ids: the slot on the air decides", model.count() == (same == 1 ? 1 : 2));
+    }
+    // A name that reads like a played recording's placeholder is none beside another, as before.
+    {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        for (int i = 0; i < 2; i++) {
+            const time_t start = when + static_cast<time_t>(5 * i);
+            Event_History* item = commit_unnamed(ring, 0, DSD_SYNC_DMR_BS_VOICE_POS, 77U, start, start + 3);
+            DSD_SNPRINTF(item->t_name, sizeof(item->t_name), "%s", i == 0 ? "ProVoice call" : "County Dispatch");
+        }
+        model.refresh(ring.state);
+        expect("the played placeholder compares as before", row_names(model) == QStringList{"County Dispatch"});
+    }
+}
+
+/* Issue #1085, B5: standard EDACS addressing spells a target of 0 as a number, decoded or not ("000_AFS_00_000"), and a radio
+   it does not know as "LID_UNK". No row shows them as names, in the list, the search or an export; the log keeps them. */
+void
+test_edacs_unknown_party_text_is_not_shown(void) {
+    static const struct {
+        const char* text;
+        int gi;
+        uint16_t options;
+        const char* channel;
+        const char* name;
+    } cases[] = {
+        {"000_AFS_00_000", -1, 0U, "", "ProVoice call"},
+        {"000_AFS_00_000", -1, 0U, "Dispatch", "Dispatch"},
+        {"LID_UNK", 1, EDACS_IS_INDIVIDUAL, "", "Private call"},
+        {"000_AFS_00_000", 0, EDACS_IS_GROUP, "", "Group 0"},
+        {"All call", 0, EDACS_IS_GROUP | EDACS_IS_ALL_CALL, "", "All call"},
+    };
+
+    const time_t when = kCaptureStart + 7500;
+    for (const auto& c : cases) {
+        resetStorage();
+        RingFixture ring;
+        {
+            CallHistoryModel model;
+            Event_History* item = ring.commit(0, 0U, 0U, when, when + 4, c.text, "", c.channel);
+            item->systype = DSD_SYNC_PROVOICE_POS;
+            item->gi = static_cast<int8_t>(c.gi);
+            item->svc = c.options;
+            DSD_SNPRINTF(item->src_str, sizeof(item->src_str), "%s", "LID_UNK");
+            model.refresh(ring.state);
+            const CallHistoryModel::ExportRow exported = model.exportRows({0}).value(0);
+            expect(c.name, row_names(model) == QStringList{c.name} && exported.name == QString::fromLatin1(c.name)
+                               && exported.sourceName.isEmpty()
+                               && model.data(model.index(0), CallHistoryModel::SourceNameRole).toString().isEmpty());
+        }
+        CallHistoryModel restored;
+        expect(c.name, row_names(restored) == QStringList{c.name});
+    }
+    // One fragment that knows the grant says so for the call, whichever came first, now and after a relaunch.
+    for (int known = 0; known < 2; known++) {
+        resetStorage();
+        RingFixture ring;
+        {
+            CallHistoryModel model;
+            for (int i = 0; i < 2; i++) {
+                const time_t start = when + static_cast<time_t>(5 * i);
+                Event_History* item = ring.commit(0, 0U, 77U, start, start + 3, "000_AFS_00_000");
+                item->systype = DSD_SYNC_PROVOICE_POS;
+                item->gi = static_cast<int8_t>(i == known ? 0 : -1);
+                item->svc = i == known ? EDACS_IS_GROUP : 0U;
+                model.refresh(ring.state);
+            }
+            expect("edacs: group 0 through a fold", row_names(model) == QStringList{"Group 0"});
+        }
+        CallHistoryModel restored;
+        expect("edacs: and a relaunch", row_names(restored) == QStringList{"Group 0"});
+        // A later fragment rebuilds the row from its stored parts.
+        Event_History* item = ring.commit(0, 0U, 77U, when + 10, when + 12, "000_AFS_00_000");
+        item->systype = DSD_SYNC_PROVOICE_POS;
+        restored.refresh(ring.state);
+        expect("edacs: and the fold after it", row_names(restored) == QStringList{"Group 0"});
+    }
+    // A service or a label is a name, however it begins.
+    for (const char* service : {"000_AFS_Dispatch", "000_AFS_00_000"}) {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        Event_History* item = ring.commit(0, 0U, 0U, when, when + 4, "000_AFS_00_000");
+        item->systype = DSD_SYNC_PROVOICE_POS;
+        DSD_SNPRINTF(item->service_label, sizeof(item->service_label), "%s", service);
+        model.refresh(ring.state);
+        expect("edacs: a service is a name", row_names(model) == QStringList{service});
+    }
+    // An imported label is a name, whatever it reads like.
+    {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        Event_History* item = ring.commit(0, 33U, 77U, when, when + 4);
+        item->systype = DSD_SYNC_PROVOICE_POS;
+        DSD_SNPRINTF(item->s_name, sizeof(item->s_name), "%s", "000_AFS_00_000");
+        model.refresh(ring.state);
+        expect("edacs: an imported caller", model.data(model.index(0), CallHistoryModel::SourceNameRole).toString()
+                                                == QStringLiteral("000_AFS_00_000"));
+    }
+    // Nor beside the radio another fragment of the conversation names.
+    resetStorage();
+    RingFixture talk;
+    CallHistoryModel log;
+    for (int i = 0; i < 2; i++) {
+        const time_t start = when + static_cast<time_t>(5 * i);
+        Event_History* item = talk.commit(0, 33U, i == 0 ? 77U : 0U, start, start + 4);
+        item->systype = DSD_SYNC_PROVOICE_POS;
+        DSD_SNPRINTF(item->src_str, sizeof(item->src_str), "%s", i == 0 ? "" : "LID_UNK");
+    }
+    log.refresh(talk.state);
+    expect("edacs: no unknown caller beside a known one",
+           log.count() == 1 && number_of(log, 0, CallHistoryModel::SrcRole) == 77U
+               && log.data(log.index(0), CallHistoryModel::SourceNameRole).toString().isEmpty());
+}
+
 } // namespace
 
 int
@@ -8869,6 +9861,22 @@ main(int argc, char** argv) {
     test_type_d_text_yields_to_names();
     test_dcr_row_is_logged_by_name();
     test_edacs_all_call_row_is_its_own();
+    test_unnamed_calls_are_logged_by_protocol();
+    test_late_reading_is_filed_as_one_read_whole();
+    test_unnamed_call_waits_for_its_name();
+    test_later_name_names_the_unnamed_row();
+    test_each_late_detail_reaches_the_unnamed_row();
+    test_first_name_is_learnt();
+    test_unnamed_call_of_a_second_replay();
+    test_unnamed_call_is_named_after_a_partial_save();
+    test_unnamed_row_keeps_its_system();
+    test_cleared_unnamed_proof_teaches_nothing();
+    test_unnamed_row_keeps_its_session();
+    test_unnamed_call_widens_no_search();
+    test_unnamed_calls_hide_no_conversation();
+    test_clear_covers_an_unnamed_call();
+    test_labelled_calls_with_no_ids_merge_on_one_carrier();
+    test_edacs_unknown_party_text_is_not_shown();
     test_stored_row_of_both_edacs_voice_modes_keeps_its_fragments();
     test_dcr_and_numbered_rows_stay_apart();
     test_dcr_row_refuses_a_fragment_that_learns_a_source();
