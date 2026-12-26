@@ -2967,21 +2967,25 @@ dmr_sm_retire_slot(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int s, d
     dmr_slot_retire(state, (uint8_t)s);
 }
 
-/* Whether the call a checked LC named on slot @p s of the followed carrier has come, ended since or not. */
+/* Whether the call slot @p s's record on the followed carrier is bound to is the slot's last one, ended since or not: what the
+   grant or the LC named there has come. */
 static int
-dmr_sm_slot_lc_had_call(const dmr_sm_ctx_t* ctx, const dsd_state* state, int s) {
+dmr_sm_slot_had_call(const dmr_sm_ctx_t* ctx, int s, const dsd_call_snapshot* call) {
     const dmr_sm_slot_ctx_t* rec = &ctx->slots[s];
-    dsd_call_snapshot call;
-    return dmr_sm_slot_lc_names_call(rec, ctx->vc_freq_hz) && rec->call_epoch != 0U
-           && dsd_call_state_get(state, (uint8_t)s, &call) > 0
-           && dsd_call_snapshot_transmission(&call) == rec->call_epoch;
+    return call != NULL && rec->carrier_hz == ctx->vc_freq_hz && rec->call_epoch != 0U
+           && dsd_call_snapshot_transmission(call) == rec->call_epoch;
+}
+
+static int
+dmr_sm_call_is_named(const dsd_call_snapshot* call) {
+    return !dmr_sm_capplus_call_is_unnamed_since(call, 0.0);
 }
 
 /* Slot @p s's part of the reception that ended (dmr_sm_note_reception_end()), @p call the slot's last call, NULL for none. */
 static void
 dmr_sm_end_slot_reception(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int s, const dsd_call_snapshot* call,
                           double now_m) {
-    const int had_call = dmr_sm_slot_lc_had_call(ctx, state, s);
+    const int had_call = dmr_sm_slot_had_call(ctx, s, call);
     if (call != NULL && call->phase == DSD_CALL_PHASE_ACTIVE) {
         const double last_active_m = ctx->slots[s].last_active_m; /* the follow's hangtime runs from it */
         dmr_sm_retire_slot(ctx, opts, state, s, now_m);
@@ -2992,9 +2996,9 @@ dmr_sm_end_slot_reception(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, i
             dsd_event_sync_slot(opts, state, (uint8_t)s);
         }
         dmr_slot_retire(state, (uint8_t)s);
-        const double since = dmr_sm_capplus_seed_since(ctx, &ctx->capplus_seed[s]);
-        if (call != NULL && call->started_m >= since && !dmr_sm_capplus_call_is_unnamed_since(call, since)) {
-            dmr_sm_capplus_seed_clear(ctx, s); /* the call it was for has come */
+        /* A named call on the air since the seed was armed is the one it was for. */
+        if (call != NULL && dmr_sm_call_is_named(call) && call->ended_m >= ctx->capplus_seed[s].armed_m) {
+            dmr_sm_capplus_seed_clear(ctx, s);
         }
     }
     if (had_call) {
@@ -3007,7 +3011,17 @@ dmr_sm_end_slot_reception(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, i
 }
 
 void
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const uint64_t* call_epochs) {
+dmr_sm_mark_calls(const dsd_state* state, dmr_sm_call_mark* marks) {
+    for (int s = 0; s < 2; s++) {
+        dsd_call_snapshot call;
+        const int have = dsd_call_state_get(state, (uint8_t)s, &call) > 0;
+        marks[s].epoch = have ? call.epoch : 0U;
+        marks[s].named = (uint8_t)(have && dmr_sm_call_is_named(&call));
+    }
+}
+
+void
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const dmr_sm_call_mark* before) {
     if (!opts || !state) {
         return;
     }
@@ -3015,22 +3029,12 @@ dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const uint64_t* call
     for (int s = 0; s < 2; s++) {
         dsd_call_snapshot call;
         const int have = dsd_call_state_get(state, (uint8_t)s, &call) > 0;
-        if (have && call.phase == DSD_CALL_PHASE_ACTIVE && call_epochs != NULL && call.epoch != call_epochs[s]) {
+        if (have && call.phase == DSD_CALL_PHASE_ACTIVE && before != NULL
+            && (call.epoch != before[s].epoch || (!before[s].named && dmr_sm_call_is_named(&call)))) {
+            dmr_slot_drop_inherited_crypto(state, (uint8_t)s);
             continue;
         }
         dmr_sm_end_slot_reception(dmr_sm_get_ctx(), opts, state, s, have ? &call : NULL, now_m);
-    }
-}
-
-void
-dmr_sm_note_unnamed_call_end(dsd_opts* opts, dsd_state* state, int slot) {
-    if (!opts || !state || slot < 0 || slot > 1) {
-        return;
-    }
-    dsd_call_snapshot call;
-    if (dsd_call_state_get(state, (uint8_t)slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
-        && dmr_sm_capplus_call_is_unnamed_since(&call, 0.0)) {
-        dmr_sm_end_slot_reception(dmr_sm_get_ctx(), opts, state, slot, &call, dsd_decode_now_mono_s());
     }
 }
 

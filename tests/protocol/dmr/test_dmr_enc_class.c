@@ -20,6 +20,7 @@
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "dmr_slot_reset.h"
 
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -220,6 +221,41 @@ test_pi_ends_a_hold_only_where_the_hold_applies(void) {
     }
 }
 
+/* A slot 2 PI's cipher is on slot 2's fields, which the lane both slots share does not read, so the lane stays held. */
+static void
+test_slot2_pi_keeps_the_shared_lane_held(void) {
+    reset_fixture();
+    s_opts.dmr_mono = 1;
+    s_opts.trunk_enable = 0;
+    s_state.synctype = DSD_SYNC_DMR_BS_DATA_POS;
+    s_state.currentslot = 1;
+    s_state.dmr_lane_voice_held = 1U;
+    uint8_t pi[11] = {0x02U, 0x68U, 0x34U, 0x01U, 0x23U, 0x45U, 0x67U, 0x89U, 0xABU, 0x00U, 0x00U};
+    pi[9] = hytera_additive_checksum(pi, 9U);
+    dmr_pi(&s_opts, &s_state, pi, 0U, 0U);
+    assert(s_state.payload_algidR == 0x02 && s_state.dmr_lane_voice_held == 1U);
+    dsd_state_ext_free_all(&s_state);
+}
+
+/* What a call only inherited of the replaced call's crypto is dropped; its own stays. */
+static void
+test_drop_inherited_crypto(void) {
+    for (int own = 0; own < 2; own++) {
+        reset_fixture();
+        s_state.payload_algidR = 0x24;
+        s_state.payload_keyidR = own ? 7 : 1;
+        s_state.payload_miR = 0x1234U;
+        s_state.payload_algid = 0x25;
+        s_state.dmr_crypto_inherited[1] = 1U;
+        s_state.dmr_crypto_inherited_algid[1] = 0x24;
+        s_state.dmr_crypto_inherited_keyid[1] = 1;
+        dmr_slot_drop_inherited_crypto(&s_state, 1U);
+        assert(s_state.payload_algidR == (own ? 0x24 : 0) && s_state.payload_keyidR == (own ? 7 : 0));
+        assert((s_state.payload_miR != 0U) == own && s_state.dmr_crypto_inherited[1] == 0U);
+        assert(s_state.payload_algid == 0x25);
+    }
+}
+
 int
 main(void) {
     test_first_weak_observation_is_tentative();
@@ -233,5 +269,7 @@ main(void) {
     test_hytera_pi_checksum_gates_crypto_writes();
     test_kirisun_pi_establishes_classification();
     test_pi_ends_a_hold_only_where_the_hold_applies();
+    test_slot2_pi_keeps_the_shared_lane_held();
+    test_drop_inherited_crypto();
     return 0;
 }

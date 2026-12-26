@@ -369,8 +369,8 @@ dmr_pi_note_verified_first(const dsd_opts* opts, dsd_state* state, uint8_t mfid,
     if (known) {
         if (dsd_dmr_voice_hold_applies(opts, state)) {
             dmr_enc_class_release_hold(state, slot);
-        } else {
-            state->dmr_lane_voice_held = 0U;
+        } else if (slot == 0U) {
+            state->dmr_lane_voice_held = 0U; /* a slot 2 PI is on that slot's fields, which the lane does not read */
         }
     }
     /* Under -F the burst decoder accepts a PI whose CRC failed against the standard mask as RAS: that is no check of its

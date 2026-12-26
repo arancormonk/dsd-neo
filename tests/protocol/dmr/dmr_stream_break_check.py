@@ -165,16 +165,12 @@ def recording_case(binary, root, name, x, y, looped):
     """X's calls end inside a superframe and Y's begin with a voice header, under one colour code: how long X's recordings are
     against those of X alone. A splice's first burst may still go to the old slot."""
     def recorded(part, dibits, passes):
-        home = root / f"{name}-{part}"
-        (home / "calls").mkdir(parents=True)
-        run(binary, home, name, dibits, ("-P", "-7", "calls", "--wav-journal", "journal"), passes)
-        lengths, heard = {}, 0
-        for line in (home / "journal").read_text().splitlines():
-            entry = json.loads(line)
-            if entry.get("type") == "publish":
-                lengths.setdefault(str(entry["target"]), entry["duration_ms"])
-                heard += str(entry["target"]) == "200"
-        return {target: length for target, length in lengths.items() if target in ("100", "101")}, heard
+        entries = journal(root / f"{name}-{part}", name, binary, dibits, passes)
+        lengths = {}
+        for target, length in entries:
+            if target in ("100", "101"):
+                lengths.setdefault(target, length)
+        return lengths, sum(target == "200" for target, _ in entries)
 
     alone, _ = recorded("alone", x, 1)
     both, heard = recorded("both", y + bytes(2000) + x if looped else x + y, 2 if looped else 1)
@@ -186,15 +182,29 @@ def recording_case(binary, root, name, x, y, looped):
     return None
 
 
-def private_case(binary, root, burst):
-    """An encrypted direct-mode call with no key, met inside a superframe on every pass of a looped capture: once a pass is over,
-    the next one's voice is held until its own LC, so nothing of it is recorded."""
-    (root / "private" / "calls").mkdir(parents=True)
+def journal(home, name, binary, dibits, passes):
+    """What the call recordings of a run hold: (talkgroup, milliseconds) in the order they closed."""
+    (home / "calls").mkdir(parents=True)
+    run(binary, home, name, dibits, ("-P", "-7", "calls", "--wav-journal", "journal"), passes)
+    entries = [json.loads(line) for line in (home / "journal").read_text().splitlines()]
+    return [(str(entry["target"]), entry["duration_ms"]) for entry in entries if entry.get("type") == "publish"]
+
+
+def private_case(binary, root, name, looped):
+    """An encrypted direct-mode call with no key, met inside a superframe on every pass of a looped capture, the break before it
+    under its own voice or X's clear repeater voice: once a pass is over, its voice is held until its own LC, so nothing of it is recorded."""
     # The first pass is a cold start, whose voice before its LC plays as ever: only the passes after it count.
-    run(binary, root / "private", "private", burst, ("-P", "-7", "calls", "--wav-journal", "journal"), 4)
-    entries = [json.loads(line) for line in (root / "private" / "journal").read_text().splitlines()]
-    recorded = [entry["duration_ms"] for entry in entries if entry.get("type") == "publish"]
-    return f"private: recorded {recorded} ms" if len(recorded) > 1 else None
+    recorded = [entry for entry in journal(root / name, name, binary, looped, 4) if entry[0] not in ("100", "101")]
+    return f"{name}: recorded {recorded}" if len(recorded) > 1 else None
+
+
+def clear_after_private_case(binary, root, name, x, y):
+    """Clear calls that take over from encrypted ones, a header first: they are recorded, on nothing left of X's encryption."""
+    alone = dict(journal(root / f"{name}-alone", name, binary, y, 1))
+    both = dict(journal(root / name, name, binary, x + y, 1))
+    if any(both.get(target, 0) < alone[target] - 420 for target in ("200", "201")):  # held until an LC, a superframe at most
+        return f"{name}: Y's recordings last {both} ms, alone {alone}"
+    return None
 
 
 def preference_case(binary, root, x, y):
@@ -232,7 +242,7 @@ def main():
                 ("x", "bs", (*both, "3", *X_CALLS)), ("y1", "bs", (*both, "7", "--cc", "1", *Y_CALLS)),
                 ("y2", "bs", (*both, "7", "--cc", "2", *Y_CALLS)), ("mx", "ms", ("--ms", *X_CALLS)),
                 ("my1", "ms", ("--ms", "--cc", "1", *Y_CALLS)), ("my2", "ms", ("--ms", "--cc", "2", *Y_CALLS)),
-                ("mp", "ms", ("--ms", "--alg", "bp", *X_CALLS)))}
+                ("mp", "ms", ("--ms", "--alg", "bp", "--cc", "1", *Y_CALLS)), ("xp", "bs", (*both, "3", "--alg", "aes128", *X_CALLS)))}
             signals = {name: future.result() for name, future in signals.items()}
             x, mx = signals["x"][0], signals["mx"][0]
             jobs = []
@@ -258,7 +268,12 @@ def main():
             y, my = (signals[name][0][19 * BURST:49 * BURST] for name in ("y1", "my1"))
             for x_burst in (58, 60):
                 jobs.append((recording_case, f"recording-splice-{x_burst}", x[:x_burst * BURST], y, False))
-            jobs.append((private_case, signals["mp"][0][46 * BURST:60 * BURST]))
+            private = signals["mp"][0][46 * BURST:60 * BURST]
+            jobs.append((private_case, "private", private))
+            jobs.append((private_case, "private-after-repeater", private + bytes(2000) + x[40 * BURST:60 * BURST]))
+            for x_burst in (59, 61):
+                jobs.append((clear_after_private_case, f"clear-after-private-{x_burst}", signals["xp"][0][:x_burst * BURST],
+                             signals["y1"][0][20 * BURST:76 * BURST]))
             jobs.append((recording_case, "recording-break", x[:60 * BURST], y, True))
             jobs.append((recording_case, "recording-break-ms", mx[:60 * BURST], my, True))
             results = [pool.submit(job[0], binary, root, *job[1:]) for job in jobs]

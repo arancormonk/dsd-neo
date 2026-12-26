@@ -787,7 +787,7 @@ test_publication_takes_the_bursts_own_verdict(void) {
 static void
 test_reception_end_retires_the_grant(void) {
     for (int slotless = 0; slotless < 2; slotless++) {
-        for (int retired = 0; retired < 3; retired++) {
+        for (int retired = 0; retired < 3; retired++) { /* 0 the control, 2 after a sync loss */
             init_env();
             if (slotless) {
                 dmr_sm_emit_group_grant(&opts, &state, VC_HZ, /*lpcn*/ 0, /*tg*/ 1234, /*src*/ 42);
@@ -877,19 +877,61 @@ test_reception_end_keeps_the_hangtime(void) {
     dsd_decode_clock_use_system();
 }
 
-/* A call nothing has named ends before a header that may be another reception's; a named one does not. */
+/* A header names a call that nothing had named in place, with no new epoch: that call is the next reception's from then on. One
+   named before, or still unnamed, ends. */
 static void
-test_unnamed_call_ends_before_a_header(void) {
+test_reception_end_keeps_a_call_named_since(void) {
+    for (int named = 0; named < 2; named++) {
+        init_env();
+        observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
+        dmr_sm_call_mark before[2];
+        dmr_sm_mark_calls(&state, before);
+        dsd_call_snapshot call;
+        if (named) {
+            const dsd_call_observation header = {
+                .protocol = DSD_SYNC_DMR_BS_VOICE_POS,
+                .kind = DSD_CALL_KIND_GROUP_VOICE,
+                .ota_target_id = 200U,
+                .policy_target_id = 200U,
+                .ota_source_id = 20U,
+            };
+            (void)dsd_call_state_observe(&state, &header, DSD_CALL_BOUNDARY_BEGIN);
+            assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.epoch == before[0].epoch
+                   && call.ota_target_id == 200U);
+        }
+        dmr_sm_note_reception_end(&opts, &state, before);
+        assert(dsd_call_state_get(&state, 0U, &call) > 0);
+        assert(call.phase == (named ? DSD_CALL_PHASE_ACTIVE : DSD_CALL_PHASE_ENDED));
+    }
+}
+
+/* A grant accepted voice published, with no LC, has had its call too: once a sync loss and the reception's end took it, a clear
+   addressed to it finds no followed call. */
+static void
+test_reception_end_retires_a_grant_bound_by_voice(void) {
     init_env();
-    observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
-    observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 101U, 11U);
-    dmr_sm_note_unnamed_call_end(&opts, &state, 0);
-    dmr_sm_note_unnamed_call_end(&opts, &state, 1);
-    dsd_call_snapshot call;
-    assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED);
-    assert(state.dmr_enc_class_held[0] == 1U);
-    assert(dsd_call_state_get(&state, 1U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE);
-    assert(state.dmr_enc_class_held[1] == 0U);
+    dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 0, /*tg*/ 1234, /*src*/ 42);
+    accepted_voice_sync(0U);
+    assert(dsd_call_state_end_ex(&state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
+    assert(dmr_sm_get_ctx()->vc_identity_known == 1);
+    dmr_sm_note_reception_end(&opts, &state, NULL);
+    assert(dmr_sm_get_ctx()->vc_identity_known == 0);
+}
+
+/* A call that ended before the seed was armed is not the one it is for. */
+static void
+test_reception_end_keeps_a_fresh_seed(void) {
+    init_env();
+    observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 111U, 11U);
+    assert(dsd_call_state_end(&state, 1U, 0.0) > 0);
+    dmr_sm_capplus_seed_arm(dmr_sm_get_ctx(), &state, 1, 700U, 2, VC_HZ, opts.rtlsdr_center_freq, 0U,
+                            dsd_trunk_tuning_generation() - 1U);
+    dmr_sm_get_ctx()->state = DMR_SM_TUNED; /* the carrier adopted in place, which counts calls from before the seed */
+    dmr_sm_get_ctx()->vc_status_follow = 1;
+    dmr_sm_get_ctx()->t_carrier_m = 0.0;
+    dmr_sm_get_ctx()->vc_freq_hz = VC_HZ;
+    dmr_sm_note_reception_end(&opts, &state, NULL);
+    assert(dmr_sm_get_ctx()->capplus_seed[1].armed == 1);
 }
 
 /* Each slot's call and privacy go, and its voice is held; a call begun since the epochs given is the next reception's and
@@ -899,18 +941,16 @@ test_reception_end_judges_calls_by_epoch(void) {
     init_env();
     observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 100U, 10U);
     observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 101U, 11U);
-    uint64_t before[2];
-    uint64_t revision = 0U;
-    for (uint8_t slot = 0; slot < 2U; slot++) {
-        assert(dsd_call_state_get_revision(&state, slot, &before[slot], &revision) > 0);
-    }
+    dmr_sm_call_mark before[2];
+    dmr_sm_mark_calls(&state, before);
     observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 200U, 20U);
     state.dmr_so = state.dmr_soR = 0x40U;
+    state.dmr_crypto_inherited[0] = 1U; /* as the header that replaced a call leaves it */
     dmr_sm_note_reception_end(&opts, &state, before);
     dsd_call_snapshot call;
     assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
            && call.ota_target_id == 200U);
-    assert(state.dmr_so == 0x40U && state.dmr_enc_class_held[0] == 0U);
+    assert(state.dmr_so == 0x40U && state.dmr_enc_class_held[0] == 0U && state.dmr_crypto_inherited[0] == 0U);
     assert(dsd_call_state_get(&state, 1U, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED
            && call.end_reason == (uint8_t)DSD_CALL_END_EXPLICIT);
     assert(state.dmr_soR == 0U && state.dmr_enc_class_held[1] == 1U);
@@ -1183,7 +1223,9 @@ main(int argc, char** argv) {
     test_reception_end_keeps_a_fresh_grant();
     test_reception_end_judges_calls_by_epoch();
     test_reception_end_keeps_the_hangtime();
-    test_unnamed_call_ends_before_a_header();
+    test_reception_end_keeps_a_call_named_since();
+    test_reception_end_retires_a_grant_bound_by_voice();
+    test_reception_end_keeps_a_fresh_seed();
     test_p_clear_mono_stays_on_followed_slot();
     test_p_clear_named_tscc_becomes_candidate();
     test_p_clear_tscc_uses_the_users_channels();

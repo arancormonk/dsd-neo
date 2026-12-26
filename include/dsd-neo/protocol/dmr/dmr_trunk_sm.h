@@ -449,19 +449,24 @@ int dmr_sm_follows_slot(const dmr_sm_ctx_t* ctx, int slot);
  */
 int dmr_sm_names_followed_call(const dmr_sm_ctx_t* ctx, int slot, int is_group, uint32_t target);
 
-/** @brief The reception a DMR voice reader was in ended with no terminator (issue #1176): the stream's timeline broke, or
- *  another system took the frequency over. Each slot's call is over for good, and nothing of it may name, decrypt or record
- *  what comes next there before that call's own LC: the slot is retired as for an assignment that ended (call, record,
- *  Capacity Plus seed, followed grant's identity, crypto, talker metadata, packet assembly), and its voice is held until its
- *  next call says how it is encrypted. @p call_epochs, NULL for none, holds each slot's call epoch when the next reception's
- *  first burst was read: a later call is that reception's own, so its slot is left alone. A grant or a seed that still
- *  awaits its call on a slot with none stands; one whose call has come goes, ended or not. The trunk follow itself, its
- *  timers and each slot's last activity included, goes on. */
-void dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const uint64_t* call_epochs);
+/** @brief A slot's call at one moment: its epoch, and whether anything had named it (dmr_sm_mark_calls()). */
+typedef struct {
+    uint64_t epoch;
+    uint8_t named;
+} dmr_sm_call_mark;
 
-/** @brief A data burst that may be another reception's first comes on @p slot: a call there that nothing has named ends, as
- *  dmr_sm_note_reception_end() ends one, so a header does not take that call's voice for its own. */
-void dmr_sm_note_unnamed_call_end(dsd_opts* opts, dsd_state* state, int slot);
+/** @brief Mark both slots' calls in @p marks, two of them, for dmr_sm_note_reception_end(). */
+void dmr_sm_mark_calls(const dsd_state* state, dmr_sm_call_mark* marks);
+
+/** @brief The reception a DMR voice reader was in ended with no terminator (issue #1176): the stream's timeline broke as the
+ *  receiver left the carrier, or another system took the frequency over. Each slot's call is over for good, and nothing of it
+ *  may name, decrypt or record what comes next there before that call's own LC: the slot is retired as for an assignment that
+ *  ended (call, record, Capacity Plus seed, followed grant's identity, crypto, talker metadata, packet assembly), and its voice
+ *  is held until its next call says how it is encrypted. @p before, NULL for none, marks the calls when the next reception's
+ *  first burst was read: one begun or named since is that reception's own and stays, without what it inherited of the last
+ *  call's crypto. A grant or a seed that still awaits its call stands; one whose call has come goes, ended or not. The trunk
+ *  follow itself, its timers and each slot's last activity included, goes on. */
+void dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const dmr_sm_call_mark* before);
 
 /** @brief Hand a call that a Capacity Plus channel status followed through the tuning hooks (already tuned to
  *  @p freq_hz) to the machine, which then owns its hangtime, grant timeout and return as for a grant. @p receiver_hz is

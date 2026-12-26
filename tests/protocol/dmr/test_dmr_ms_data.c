@@ -13,6 +13,7 @@
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/dsd_time.h>
 #include <dsd-neo/core/events.h>
+#include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/received_identity.h>
@@ -27,6 +28,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_trunk_sm.h>
+#include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/signal_search_hooks.h>
 #include <dsd-neo/runtime/telemetry.h>
 #include <stdbool.h>
@@ -45,6 +47,9 @@ static int g_skip_calls;
 static int g_skip_total;
 static int g_reset_blocks_calls;
 static int g_reception_ends;
+static int g_capture_closes;
+static int g_orphan_flushes;
+static uint32_t g_applied_hz; /* the tuner's */
 static int g_data_sync_calls;
 static int g_data_sync_stereo;
 static int g_data_sync_ms_mode;
@@ -119,6 +124,9 @@ reset_fixture(void) {
     g_skip_total = 0;
     g_reset_blocks_calls = 0;
     g_reception_ends = 0;
+    g_capture_closes = 0;
+    g_orphan_flushes = 0;
+    g_applied_hz = 0U;
     g_data_sync_calls = 0;
     g_data_sync_stereo = 0;
     g_data_sync_ms_mode = 0;
@@ -458,11 +466,35 @@ dsd_telemetry_publish_both_and_redraw(const dsd_opts* opts, const dsd_state* sta
 
 void
 // NOLINTNEXTLINE(misc-use-internal-linkage)
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const uint64_t* call_epochs) {
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const dmr_sm_call_mark* before) {
     (void)opts;
     (void)state;
-    assert(call_epochs == NULL);
+    assert(before == NULL);
     g_reception_ends++;
+}
+
+void
+// NOLINTNEXTLINE(misc-use-internal-linkage)
+dsd_mbe_out_close_protocol(dsd_opts* opts, dsd_state* state, int slot_mask, int synctype) {
+    (void)opts;
+    (void)state;
+    assert(slot_mask == DSD_MBE_OUT_BOTH && DSD_SYNC_IS_DMR(synctype));
+    g_capture_closes++;
+}
+
+void
+// NOLINTNEXTLINE(misc-use-internal-linkage)
+dsd_event_flush_orphan_recordings(dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    (void)state;
+    g_orphan_flushes++;
+}
+
+int
+// NOLINTNEXTLINE(misc-use-internal-linkage)
+dsd_rtl_stream_metrics_hook_applied_center_freq(uint32_t* out_freq_hz) {
+    *out_freq_hz = g_applied_hz;
+    return 0;
 }
 
 void
@@ -1127,7 +1159,7 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
         assert(state->dmr_mono_rx_slot == (broken ? DSD_DMR_MONO_RX_PENDING : DSD_DMR_MONO_RX_TS1));
         assert(state->dmr_mono_rx_candidate == (broken ? DSD_DMR_MONO_RX_NONE : DSD_DMR_MONO_RX_TS2));
         assert(g_reception_ends == broken); /* the next reception's voice is not this call's */
-        assert(state->dmr_lane_voice_held == broken);
+        assert(state->dmr_lane_voice_held == broken && g_capture_closes == broken && g_orphan_flushes == broken);
         assert(state->dmrburstL == (broken ? 17U : 16U));
         assert(state->dmr_stereo == 0 && state->dmr_ms_mode == 0);
         free(state);
@@ -1145,7 +1177,7 @@ test_ms_break_on_the_same_carrier_keeps_the_call(void) {
     load_voice_stream();
     opts->pulse_digi_out_channels = 1;
     opts->audio_in_type = AUDIO_IN_RTL;
-    opts->rtlsdr_center_freq = 450000000U;
+    g_applied_hz = 450000000U;
     open_voice_gate(state, 11U);
     g_epoch_at = 1152U + 30U;
 

@@ -7,10 +7,15 @@
 #ifndef DSD_NEO_PROTOCOL_DMR_RECEPTION_H
 #define DSD_NEO_PROTOCOL_DMR_RECEPTION_H
 
+#include <dsd-neo/core/events.h>
+#include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/protocol/dmr/dmr_trunk_sm.h>
+#include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <stdint.h>
 
 /* Whether the engine settles what the reception read since @p carrier_seq leaves behind: at a carrier boundary
@@ -23,16 +28,24 @@ dmr_reception_is_the_engines(const dsd_state* state, uint32_t carrier_seq) {
 }
 
 /* What a reader began its reception under: the carrier count, the stream's timeline (dsd_state::symbol_clock_epoch) and the
-   RTL tuner's frequency, 0 on any other input. */
+   frequency the RTL tuner is on, 0 where that does not say what is received (any other input, a rig in front of the dongle, an
+   I/Q replay, which starts over at the frequency it was on). */
 typedef struct {
     uint32_t carrier_seq;
     uint32_t epoch;
     uint32_t receiver_hz;
 } dmr_reception;
 
+/* The frequency applied, never the one last asked for (dsd_opts::rtlsdr_center_freq): a tune may not have landed, and one from
+   the UDP control port is not in the options. */
 static inline uint32_t
 dmr_reception_receiver_hz(const dsd_opts* opts) {
-    return opts->audio_in_type == AUDIO_IN_RTL && !dsd_opts_input_is_iq_replay(opts) ? opts->rtlsdr_center_freq : 0U;
+    uint32_t hz = 0U;
+    if (opts->audio_in_type != AUDIO_IN_RTL || opts->use_rigctl == 1 || dsd_opts_input_is_iq_replay(opts)
+        || dsd_rtl_stream_metrics_hook_applied_center_freq(&hz) != 0) {
+        return 0U;
+    }
+    return hz;
 }
 
 static inline dmr_reception
@@ -43,10 +56,21 @@ dmr_reception_now(const dsd_opts* opts, const dsd_state* state) {
 
 /* Whether the receiver is where it was at @p at, though the timeline broke: an RTL stream flushes its output for a grant on the
    carrier it is on and for a PPM correction too, and the carrier's calls go on over those. Any other input breaks it only by
-   leaving the carrier or starting a replay over, and a replay starts over at the frequency it was on. */
+   leaving the carrier or starting a replay over. */
 static inline int
 dmr_reception_receiver_stayed(const dsd_opts* opts, const dmr_reception* at) {
     return at->receiver_hz != 0U && dmr_reception_receiver_hz(opts) == at->receiver_hz;
+}
+
+/* The reception's calls are over, those begun since @p before excepted (dmr_sm_note_reception_end()), and nothing they left open
+   takes the next one's voice, whichever reader finds it: the voice of the lane both slots share is held as the slots' own is,
+   and the MBE captures and the audio no call owns are closed. */
+static inline void
+dmr_reception_end_calls(dsd_opts* opts, dsd_state* state, const dmr_sm_call_mark* before) {
+    dmr_sm_note_reception_end(opts, state, before);
+    state->dmr_lane_voice_held = 1U;
+    dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_BOTH, DSD_SYNC_DMR_BS_DATA_POS);
+    dsd_event_flush_orphan_recordings(opts, state);
 }
 
 #endif

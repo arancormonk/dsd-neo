@@ -801,8 +801,8 @@ dmr_flco_handle_irrecoverable_hytera_enhanced(dmr_flco_ctx* ctx) {
         if (cipher_known) {
             if (dsd_dmr_voice_hold_applies(ctx->opts, ctx->state)) {
                 dmr_enc_class_release_hold(ctx->state, ctx->slot);
-            } else {
-                ctx->state->dmr_lane_voice_held = 0U;
+            } else if (ctx->slot == 0U) {
+                ctx->state->dmr_lane_voice_held = 0U; /* the lane reads slot 1's fields */
             }
         }
         dmr_le_vendor_set(ctx->state, ctx->slot, DMR_LE_VENDOR_HYTERA_ENH);
@@ -897,7 +897,9 @@ dmr_flco_release_voice_hold(const dmr_flco_ctx* ctx) {
         return;
     }
     if (!dsd_dmr_voice_hold_applies(ctx->opts, ctx->state)) {
-        ctx->state->dmr_lane_voice_held = 0U;
+        if (ctx->voice_slot == 0U) {
+            ctx->state->dmr_lane_voice_held = 0U;
+        }
         return;
     }
     dmr_enc_class_release_hold(ctx->state, ctx->voice_slot);

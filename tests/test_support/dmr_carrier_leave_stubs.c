@@ -51,3 +51,8 @@ dmr_slot_retire(dsd_state* state, uint8_t slot) {
     dmr_vcrypt_forget(state, idx);
     state->dmr_enc_class_held[idx] = 1U;
 }
+
+void
+dmr_slot_drop_inherited_crypto(dsd_state* state, uint8_t slot) {
+    state->dmr_crypto_inherited[slot != 0U ? 1U : 0U] = 0U;
+}

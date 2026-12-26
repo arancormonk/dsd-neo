@@ -12,7 +12,6 @@
 
 #include <dsd-neo/core/ambe_soft.h>
 #include <dsd-neo/core/audio.h>
-#include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
@@ -95,7 +94,7 @@ typedef struct {
     /* Such TACTs on adjacent bursts, up to this one; at the second the bursts are another system's (order_lost). */
     uint8_t clean_tacts_against;
     uint8_t order_lost;
-    uint64_t calls_before[2]; /* each slot's call epoch when the first of them was read */
+    dmr_sm_call_mark calls_before[2]; /* the calls when the first of them was read */
     /* Voice bursts of one colour code, none rejected by the gate, whose TACT agreed with the alternation once it was
        confirmed, and that colour code: a rejected burst may be another system's, in another slot phase. */
     uint8_t order_agree;
@@ -359,11 +358,7 @@ dmr_bs_order_is_lost(const dsd_state* state, dmr_bs_ctx* ctx) {
     }
     ctx->clean_tact_disagreed = 1U;
     if (ctx->clean_tacts_against == 0U) {
-        for (uint8_t slot = 0; slot < 2U; slot++) {
-            uint64_t revision = 0U;
-            ctx->calls_before[slot] = 0U;
-            (void)dsd_call_state_get_revision(state, slot, &ctx->calls_before[slot], &revision);
-        }
+        dmr_sm_mark_calls(state, ctx->calls_before);
     }
     ctx->clean_tacts_against++;
     ctx->order_lost = ctx->clean_tacts_against >= 2U ? 1U : 0U;
@@ -503,10 +498,6 @@ handle_dmr_bs_data_sync(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
         dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_SLOT2, DSD_SYNC_DMR_BS_DATA_POS);
     }
 
-    if (ctx->clean_tacts_against == 1U) {
-        /* It may be a takeover's first (dmr_bs_order_is_lost()), and a header would name the voice heard before it. */
-        dmr_sm_note_unnamed_call_end(opts, state, ctx->tact_bits[1] != 0U ? 1 : 0);
-    }
     if (dmr_bs_loop_slot_holds(state, ctx)) {
         dmr_data_sync_loop_slot(opts, state, ctx->internalslot);
     } else {
@@ -967,14 +958,14 @@ clear_dmr_bs_voice_hints(dsd_state* state) {
 /* What the bursts of a reception that ended on a broken timeline or a lost slot order leave behind besides what every end of
    the loop clears: the data blocks and CACH fragments gathered, which the next reception's would complete, the published
    colour code, which would name its first bursts before the gate locks, the RAS evidence, which is that code's system's, and
-   with @p calls_over the calls and all that stands for them, but not a call begun since @p call_epochs (dmr_sm_note_reception_end()). All but the
+   with @p calls_over the calls and all that stands for them, but not a call begun since @p before (dmr_reception_end_calls()). All but the
    first are left where the engine settles them (dmr_reception_is_the_engines()). */
 static void
 drop_dmr_bs_reception(dsd_opts* opts, dsd_state* state, uint32_t carrier_seq, int calls_over,
-                      const uint64_t* call_epochs) {
+                      const dmr_sm_call_mark* before) {
     if (!dmr_reception_is_the_engines(state, carrier_seq)) {
         if (calls_over) {
-            dmr_sm_note_reception_end(opts, state, call_epochs); /* first: their final rows keep what the calls sent */
+            dmr_reception_end_calls(opts, state, before); /* first: their final rows keep what the calls sent */
         }
         state->dmr_color_code = 16;
         dmr_ras_reset(state);
