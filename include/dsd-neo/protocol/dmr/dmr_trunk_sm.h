@@ -465,8 +465,8 @@ uint32_t dmr_sm_follow_count(void);
  *  came while the reader was in the reception (dmr_sm_follow_count()), whose end is then that tune's own landing, and
  *  speaks of the next one, unless the carrier left took it (its voice, data or a checked LC came while the tune was in
  *  flight). With @p receiver_left 0, a call of another protocol on a slot goes on: a false sync may look like a
- *  takeover. The slot's DMR voice is held all the same. The trunk follow itself, its timers and each slot's last
- *  activity included, goes on. */
+ *  takeover. The slot's DMR voice is held all the same. The trunk follow itself goes on, its timers and each slot's
+ *  last activity included; at its own landing those start over. */
 void dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int receiver_left);
 
 /** @brief Hand a call that a Capacity Plus channel status followed through the tuning hooks (already tuned to

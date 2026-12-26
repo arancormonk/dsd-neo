@@ -204,6 +204,13 @@ def private_header_case(binary, root, name, x, y):
     return f"{name}: recorded {recorded}" if recorded else None
 
 
+def next_private_case(binary, root, name, x, y):
+    """Clear calls whose end was missed, then encrypted ones in the same slot order, a header first: nothing more is recorded."""
+    alone = journal(root / f"{name}-alone", name, binary, x, 1)
+    both = journal(root / name, name, binary, x + y, 1)
+    return f"{name}: recorded {both}, alone {alone}" if sorted(both) != sorted(alone) else None
+
+
 def clear_after_private_case(binary, root, name, x, y):
     """Clear calls that take over from encrypted ones, a header first: they are recorded, on nothing left of X's encryption."""
     alone = dict(journal(root / f"{name}-alone", name, binary, y, 1))
@@ -293,6 +300,8 @@ def main():
             yp = signals["yp"][0]  # an encrypted call, its header in the burst that ends the loop, after three bursts of X
             jobs.append((private_header_case, "private-takeover", x[53 * BURST:56 * BURST],
                          yp[37 * BURST:38 * BURST] + yp[20 * BURST:70 * BURST]))
+            # The next call after one whose end was missed, encrypted: its header comes before the colour code is proven anew.
+            jobs.append((next_private_case, "private-next-call", dead, yp[20 * BURST:70 * BURST]))
             jobs.append((recording_case, "recording-break", x[:60 * BURST], y, True))
             jobs.append((recording_case, "recording-break-ms", mx[:60 * BURST], my, True))
             results = [pool.submit(job[0], binary, root, *job[1:]) for job in jobs]

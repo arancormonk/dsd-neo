@@ -291,6 +291,11 @@ dmr_debug_format_burst(char* out, size_t out_size, const dsd_state* state, uint8
     return DSD_SNPRINTF(out, out_size, "debug-burst-%u", burst_type);
 }
 
+void
+dmr_enc_class_hold_slot(dsd_state* state, uint8_t slot) {
+    state->dmr_enc_class_held[slot & 1U] = 1U;
+}
+
 dmr_confidence_result
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 dmr_confidence_note_data_burst(const dsd_opts* opts, dsd_state* state, unsigned int color_code) {
@@ -470,6 +475,47 @@ test_ms_back_to_back_colour_codes(void) {
     dmr_data_sync(&opts, &state);
     assert(g_handler_calls == 2 && g_handler_burst == 1U);
     assert(state.dmr_color_code == 7 && g_handler_rxid.access == 7U);
+}
+
+/* A repeater's voice LC or PI header dropped while the colour code is pending holds its slot's voice where a DMR call is still on: that
+   call's clear voice says nothing of the next one's. None on, another protocol's, an ended one or another burst holds nothing. */
+static void
+test_bs_header_unread_under_a_call_holds_its_voice(void) {
+    enum { VOICE_HEADER = 0, PI_HEADER, CSBK_BURST, NO_CALL, ENDED_CALL, OTHER_PROTOCOL, CASES };
+
+    for (int which = VOICE_HEADER; which < CASES; which++) {
+        int payload[90];
+        dsd_dibit_soft_t reliab[90];
+        dsd_opts* opts = calloc(1, sizeof(*opts));
+        dsd_state* state = calloc(1, sizeof(*state));
+        assert(opts != NULL && state != NULL);
+        prepare_state(state, payload, reliab);
+        reset_fixture();
+        state->dmr_color_code = 16;
+        g_decoded_burst = which == PI_HEADER ? 0 : (which == CSBK_BURST ? 3 : 1);
+        g_decoded_color = 7;
+        g_confidence_result = DMR_CONFIDENCE_PENDING;
+        for (uint8_t slot = 0; which != NO_CALL && slot < 2U; slot++) {
+            const dsd_call_observation call = {
+                .protocol = which == OTHER_PROTOCOL ? DSD_SYNC_YSF_POS : DSD_SYNC_DMR_BS_VOICE_POS,
+                .slot = slot,
+                .kind = DSD_CALL_KIND_GROUP_VOICE,
+                .ota_target_id = 100U,
+            };
+            assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) > 0);
+            assert(which != ENDED_CALL || dsd_call_state_end(state, slot, 0.0) > 0);
+        }
+
+        dmr_data_sync(opts, state);
+
+        const uint8_t held = which <= PI_HEADER ? 1U : 0U;
+        assert(g_handler_calls == 0);
+        assert(state->dmr_enc_class_held[g_confidence_slot] == held && state->dmr_lane_voice_held == held);
+        assert(state->dmr_enc_class_held[g_confidence_slot ^ 1] == 0U);
+        dsd_state_ext_free_all(state);
+        free(state);
+        free(opts);
+    }
 }
 
 /* With the gate unlocked, an MS header of another colour code than the carrier's last checked one waits for the lock, so it takes
@@ -1507,6 +1553,7 @@ main(void) {
     test_ms_data_sync_skips_cach_and_drops_a_conflicting_code();
     test_ms_back_to_back_colour_codes();
     test_ms_header_of_another_system_waits_for_the_lock();
+    test_bs_header_unread_under_a_call_holds_its_voice();
     test_ms_colour_change_resets_ras();
     test_data_burst_receive_slot();
     test_mono_burst_copies_no_call_but_a_headers();

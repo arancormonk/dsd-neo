@@ -351,6 +351,19 @@ dmr_data_names_another_system(const dsd_state* state) {
            && id->access_kind == (uint8_t)DSD_ACCESS_CODE_COLOR_CODE && id->access != state->color_code;
 }
 
+/* A PI or voice LC header not read for want of a colour code, with a DMR call still on the slot: what that call said of its encryption
+   does not speak for the header's call, whose voice is held until its own LC. A header with no call on, as calls begin, holds none. */
+static void
+dmr_data_hold_behind_unread_header(const dmr_data_sync_ctx* ctx) {
+    const uint8_t slot = ctx->state->currentslot == 1 ? 1U : 0U;
+    dsd_call_snapshot call;
+    if (ctx->burst <= 1U && dsd_call_state_get(ctx->state, slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
+        && DSD_SYNC_IS_DMR(call.protocol)) {
+        dmr_enc_class_hold_slot(ctx->state, slot);
+        ctx->state->dmr_lane_voice_held = 1U;
+    }
+}
+
 static int
 dmr_data_collect_slot_type_suffix(dmr_data_sync_ctx* ctx) {
     int i;
@@ -390,6 +403,7 @@ dmr_data_collect_slot_type_suffix(dmr_data_sync_ctx* ctx) {
             ctx->confidence_reject = 1;
         } else if (confidence != DMR_CONFIDENCE_LOCKED && ctx->burst != 9U) {
             ctx->confidence_pending = 1;
+            dmr_data_hold_behind_unread_header(ctx);
         }
     } else {
         /* An MS data burst is not held for the colour-code gate while it has no lock, but its colour code is the
