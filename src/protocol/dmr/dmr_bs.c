@@ -968,7 +968,10 @@ drop_dmr_bs_reception(dsd_opts* opts, dsd_state* state, uint32_t carrier_seq) {
    qualifies again either way. */
 static int
 dmr_bs_lock_stands(const dsd_state* state, const dmr_bs_ctx* ctx) {
-    return ctx->order_lost != 0U && state->dmr_confidence_locked != 0U && state->dmr_confidence_candidate_count == 0U;
+    /* The count that made a lock is still there until the next match, for the locked code itself. */
+    const int disputed = state->dmr_confidence_candidate_count != 0U
+                         && state->dmr_confidence_candidate_cc != state->dmr_confidence_color_code;
+    return ctx->order_lost != 0U && state->dmr_confidence_locked != 0U && !disputed;
 }
 
 static void DSD_ATTR_USED
@@ -977,7 +980,10 @@ finalize_dmr_bs(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     const int lock_stands = dmr_bs_lock_stands(state, ctx);
     if (ctx->order_lost != 0U || dmr_bs_timeline_broke(state, ctx)) {
         if (lock_stands) {
-            dmr_reset_blocks(opts, state); /* the colour code and its RAS evidence stay with the lock */
+            /* The colour code and its RAS evidence stay with the lock, and so do the data blocks: the burst before this one was
+               the new system's too, and may have begun some (an old one's next block is told by its position, dmr_block.c).
+               A short LC is not, and one the last system began is not the new one's to complete. */
+            dmr_cach_assembler_reset(state);
         } else {
             drop_dmr_bs_reception(opts, state, ctx->carrier_seq);
         }

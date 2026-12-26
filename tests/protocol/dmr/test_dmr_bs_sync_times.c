@@ -2635,7 +2635,7 @@ test_bs_lost_order_keeps_an_undisputed_lock(void) {
     static const uint8_t slots[6] = {1U, 0U, 1U, 1U, 0U, 1U};
     static const uint8_t burst_a[6] = {1U, 1U, 0U, 0U, 0U, 0U};
 
-    enum { UNDISPUTED = 0, DISPUTED, NO_LOCK, BROKEN, CASES };
+    enum { UNDISPUTED = 0, JUST_LOCKED, DISPUTED, NO_LOCK, BROKEN, CASES };
 
     for (int which = UNDISPUTED; which < CASES; which++) {
         dsd_opts* opts;
@@ -2646,13 +2646,17 @@ test_bs_lost_order_keeps_an_undisputed_lock(void) {
         load_burst_run(slots, burst_a, 6U);
         g_any_voice_open = 1;
         state->dmr_confidence_locked = which == NO_LOCK ? 0U : 1U;
-        state->dmr_confidence_candidate_count = which == DISPUTED ? 1U : 0U;
+        state->dmr_confidence_color_code = 0U; /* as the bursts' EMBs name */
+        state->dmr_confidence_candidate_cc = which == DISPUTED ? 9U : 0U;
+        state->dmr_confidence_candidate_count = which == DISPUTED ? 1U : (which == JUST_LOCKED ? 2U : 0U);
+        state->dmr_cach_counter = 2;
         g_epoch_at = which == BROKEN ? (size_t)144U * 4U : SIZE_MAX;
 
         dmrBS(opts, state);
 
-        const int stands = which == UNDISPUTED;
-        assert(g_process_mbe_calls == 12U && g_reset_blocks_calls == 1U);
+        const int stands = which == UNDISPUTED || which == JUST_LOCKED;
+        assert(g_process_mbe_calls == 12U && g_reset_blocks_calls == (stands ? 0U : 1U));
+        assert(!stands || state->dmr_cach_counter == 0);
         assert(g_confidence_reset_calls == (stands ? 0U : 1U));
         assert(g_confidence_reset_slot_calls == (stands ? 2U : 0U));
         assert(state->dmr_color_code == (stands ? 5 : 16) && g_ras_reset_calls == (stands ? 0U : 1U));
