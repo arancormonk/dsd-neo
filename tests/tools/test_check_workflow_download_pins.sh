@@ -9,7 +9,8 @@
 # container with credentials off pull requests, where Dependabot and forks have
 # no secrets and GitHub rejects the empty ones, and it keeps every workflow's
 # apt-get update behind tools/ci_apt_update.sh and every sdkmanager install behind
-# tools/ci_sdkmanager_install.sh. The script runs inside a throwaway
+# tools/ci_sdkmanager_install.sh, and the AppImage build on the pinned exclude list
+# and runtime. The script runs inside a throwaway
 # repository holding the real pins file and one workflow, so each case edits only
 # the workflow.
 set -euo pipefail
@@ -121,6 +122,36 @@ if ! grep -qF "Kotlin compiler download in .github/workflows/ci.yaml must be ver
   fail "the unverified Kotlin download was not reported"
   cat "$WORK/kotlin_unverified.out" >&2
 fi
+
+# run_appimage_case NAME SED_SCRIPT MESSAGE: the real linux-appimage workflow edited by
+# SED_SCRIPT must fail with MESSAGE, or pass when MESSAGE is empty.
+appimage="$REPO/.github/workflows/linux-appimage.yaml"
+run_appimage_case() {
+  local name="$1" edit="$2" message="$3"
+  sed "$edit" "$ROOT_DIR/.github/workflows/linux-appimage.yaml" > "$appimage"
+  run_case "$name" "$pinned"
+  if [[ -z "$message" ]]; then
+    if [[ $rc -ne 0 ]]; then
+      fail "$name: the linux-appimage workflow failed the check"
+      cat "$WORK/$name.out" >&2
+    fi
+  elif [[ $rc -eq 0 ]] || ! grep -qF "$message" "$WORK/$name.out"; then
+    fail "$name: rc=$rc without the expected message"
+    cat "$WORK/$name.out" >&2
+  fi
+}
+run_appimage_case appimage_pinned '' ''
+run_appimage_case runtime_unchecked 's|/work/tools/fetch-pinned-file.sh \(.*\) "[$]{!runtimePin}" |wget \1 -O |' \
+  "Mutable GitHub release download URL detected"
+
+# The exclude list's revision is a commit, never a branch.
+for revision in "" master; do
+  sed "s/^APPIMAGE_EXCLUDELIST_SHA=.*/APPIMAGE_EXCLUDELIST_SHA=$revision/" \
+    "$ROOT_DIR/tools/ci-dependency-pins.env" > "$REPO/tools/ci-dependency-pins.env"
+  run_appimage_case "excludelist_revision_$revision" '' "APPIMAGE_EXCLUDELIST_SHA must be a full commit SHA"
+done
+cp "$ROOT_DIR/tools/ci-dependency-pins.env" "$REPO/tools/"
+: > "$appimage"
 
 # run_credentials_case NAME: the workflow on stdin replaces ci.yaml; the verdict is
 # left in rc and the output in $WORK/NAME.out.

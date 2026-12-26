@@ -55,7 +55,15 @@ git ls-remote "$repo" HEAD
 
 Update the matching SHA in `tools/ci-dependency-pins.env`, then run `tools/check_workflow_git_pins.sh`, `tools/check_workflow_download_pins.sh`, `tools/check_vcpkg_overlay_pins.sh`, and the affected CI/local build path. For `mbelib-neo`, `codec2` and `rtlsdr`, keep the matching `*_TARBALL_SHA512` values in the same file aligned with the GitHub archive used by the vcpkg overlay port.
 
-For AppImage helper projects, refresh the source SHA only after checking the upstream changes. Do not switch back to `releases/download/continuous` helper AppImages. If a container base image or CMake installer changes, update the digest or SHA256 in `tools/ci-dependency-pins.env` in the same change as the workflow update.
+For AppImage helper projects, refresh the source SHA only after checking the upstream changes. Do not switch back to `releases/download/continuous` helper AppImages. linuxdeploy's list of libraries to leave to the host is pinned separately, as `APPIMAGE_EXCLUDELIST_SHA` (a commit of `AppImageCommunity/pkg2appimage`) and `APPIMAGE_EXCLUDELIST_SHA256` (the digest of its `excludelist` file): move both together, and read the list's changes first, since they change which libraries the AppImage bundles. Nothing checks the finished AppImage for the pinned list and runtime, and both tools download their own when the pinned file does not reach them. After moving a linuxdeploy, plugin or appimagetool pin, make sure the job log shows no `Downloading runtime file`, and that `src/core/generate-excludelist.sh` is still what writes `excludelist.h`.
+
+The runtime every AppImage starts with is the one file still taken from a `continuous` release, `AppImage/type2-runtime`, because its last dated release lacks later fixes. The job checks it against `APPIMAGE_RUNTIME_X86_64_SHA256` and `APPIMAGE_RUNTIME_AARCH64_SHA256` and hands it to appimagetool through `LDAI_RUNTIME_FILE`. When upstream publishes a new build, the AppImage job fails and prints the new digest. Read the commits since the one named in the pins file, then move both digests, which this lists:
+
+```bash
+gh api repos/AppImage/type2-runtime/releases/tags/continuous --jq '.target_commitish, (.assets[] | "\(.name) \(.digest)")'
+```
+
+If a container base image or CMake installer changes, update the digest or SHA256 in `tools/ci-dependency-pins.env` in the same change as the workflow update.
 
 ## AUR SSH Host Keys
 
