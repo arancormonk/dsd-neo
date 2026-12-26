@@ -18208,11 +18208,11 @@ Private per-protocol modules worth knowing about:
   (`drop_dmr_bs_reception()`), and, unless the receiver stayed on the carrier, ends the calls for good: voice heard
   before its own LC is not named, decrypted or recorded as the last call's. `dmr_reception_end_calls()`
   (`dmr_reception.h`) closes the MBE captures and the audio no call owns, and `dmr_sm_note_reception_end()` retires
-  each slot as for an assignment that ended (`dmr_sm_retire_slot()`: the call, the followed grant's identity, the
-  Capacity Plus seed, crypto, talker metadata), with its voice held until its next call says how it is encrypted; the
-  follow's timers and each slot's last activity stay, and what the follow announced (the grant's identity and channel,
-  the seeds) stands only where the follow came while the reader was in the reception (`dmr_sm_follow_moves()`: the end
-  is that tune's landing), so after a takeover the next call is named by its own LC alone. A call the first burst
+  each slot as for an assignment that ended (`dmr_slot_retire()`: crypto, talker metadata, packet assembly), with its
+  voice held until its next call says how it is encrypted; the follow's timers and each slot's last activity stay, and
+  what the follow announced (the grant's identity, channel and media, the seeds) stands only where the receiver left
+  and the follow came while the reader was in the reception (`dmr_sm_follow_count()`: the end is that tune's landing,
+  `dmr_sm_follow_landed()`), so after a takeover the next call is named by its own LC alone. A call the first burst
   against the order began goes too, and is found again by its next LC. Every exit clears a burst hint left at voice,
   since it drops the slot's staged audio and the mixer's slot preference reads the hint. The gate's lock goes at every
   exit, so until the next reception proves a colour code its data bursts, idles aside, are dropped while they are

@@ -844,30 +844,35 @@ test_reception_end_drops_the_seed(void) {
     }
 }
 
-/* The reception's end is the landing of a follow that came during it: the grant names the next call, also after the calls left were
-   still heard while the tune was in flight. A follow of the carrier the receiver is on ends no reception. */
+/* The reception's end is the landing of a follow that came during it: the grant names the next call, also after the carrier left was
+   still heard, its voice accepted, while the tune was in flight. The count of follows outlives the machine's own start over. */
 static void
 test_reception_end_keeps_a_fresh_grant(void) {
-    for (int heard = 0; heard < 2; heard++) {
+    for (int heard = 0; heard < 3; heard++) {
         init_env();
-        const uint32_t before = dmr_sm_follow_moves();
+        const uint32_t before = dmr_sm_follow_count();
         dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 0, /*tg*/ 1234, /*src*/ 42);
-        assert(dmr_sm_follow_moves() == before + 1U);
-        if (heard) {
+        assert(dmr_sm_follow_count() == before + 1U);
+        if (heard == 1) {
             observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 100U, 10U);
+        } else if (heard == 2) {
+            observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
+            accepted_voice_sync(0U); /* named by the grant, which is spent on it */
+            assert(dmr_sm_get_ctx()->vc_identity_published == 1);
         }
         dmr_sm_note_reception_end(&opts, &state, 1);
+        const dmr_sm_slot_ctx_t* rec = &dmr_sm_get_ctx()->slots[0];
+        assert(rec->target == 1234U && rec->channel == 20 && rec->call_epoch == 0U);
+        opts.frame_dmr = 1;
+        dmr_sm_tick_ctx(dmr_sm_get_ctx(), &opts, &state);
+        assert(rec->target == 1234U && rec->call_epoch == 0U); /* not bound to the call that just ended */
         observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
         accepted_voice_sync(0U);
         dsd_call_snapshot call;
         assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.ota_target_id == 1234U);
+        dmr_sm_init(&opts, &state);
+        assert(dmr_sm_follow_count() == before + 1U);
     }
-    init_env();
-    opts.audio_in_type = AUDIO_IN_RTL;
-    opts.rtlsdr_center_freq = (uint32_t)CC_HZ;
-    const uint32_t before = dmr_sm_follow_moves();
-    dmr_sm_emit_group_grant_slot(&opts, &state, CC_HZ, /*lpcn*/ 20, /*slot*/ 0, /*tg*/ 1234, /*src*/ 42);
-    assert(dmr_sm_get_ctx()->state == DMR_SM_TUNED && dmr_sm_follow_moves() == before);
 }
 
 /* The follow's hangtime still runs from the slot's last voice, also where the receive policy leaves only that slot's to count. */
@@ -927,6 +932,7 @@ test_reception_end_leaves_nothing_of_the_follow(void) {
         dmr_sm_note_reception_end(&opts, &state, 0);
         assert(ctx->state == DMR_SM_TUNED && ctx->vc_identity_known == 0);
         assert(ctx->vc_lpcn == 0 && ctx->vc_channel_kind == (uint8_t)DSD_CALL_CHANNEL_NONE && ctx->vc_crc_flags == 0);
+        assert(ctx->vc_media_known == 0 && ctx->vc_data_call == 0); /* a grant of either media may name the slot anew */
         observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
         accepted_voice_sync(0U);
         dsd_call_snapshot call;
@@ -1001,11 +1007,12 @@ test_reception_end_keeps_a_fresh_seed(void) {
     dmr_sm_note_status_follow(&opts, &state, CC_HZ + 25000L, 1, CC_HZ, DSD_TRUNK_TUNE_RESULT_OK, 0U);
     observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 111U, 11U);
     accepted_voice_sync(1U);
-    const uint32_t before = dmr_sm_follow_moves();
+    const uint32_t before = dmr_sm_follow_count();
     dmr_sm_note_status_follow(&opts, &state, VC_HZ, 1, CC_HZ + 25000L, DSD_TRUNK_TUNE_RESULT_OK, 0U);
-    assert(dmr_sm_follow_moves() == before + 1U);
+    assert(dmr_sm_follow_count() == before + 1U);
     dmr_sm_capplus_seed_arm(dmr_sm_get_ctx(), &state, 1, 700U, 2, VC_HZ, opts.rtlsdr_center_freq, 0U,
                             dsd_trunk_tuning_generation() - 1U);
+    observe_call(1U, DSD_CALL_KIND_VOICE, 0U, 0U); /* the carrier left, still heard */
     dmr_sm_note_reception_end(&opts, &state, 1);
     observe_call(1U, DSD_CALL_KIND_VOICE, 0U, 0U);
     accepted_voice_sync(1U);

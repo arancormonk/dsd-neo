@@ -67,7 +67,8 @@ static int g_epoch_moves_tuner;
 static int g_epoch_moves_rig;
 static unsigned int g_reception_ends;
 static int g_followed_since;
-static uint32_t g_follow_moves;
+static uint32_t g_follow_count;
+static size_t g_follow_at = SIZE_MAX;
 static unsigned int g_orphan_flushes;
 static uint32_t g_applied_hz; /* the tuner's */
 /* The read just before whose symbol the stream's timeline breaks (dsd_state_begin_symbol_epoch()); SIZE_MAX for none. */
@@ -192,7 +193,8 @@ reset_spies(void) {
     g_epoch_moves_rig = 0;
     g_reception_ends = 0U;
     g_followed_since = 0;
-    g_follow_moves = 0U;
+    g_follow_count = 0U;
+    g_follow_at = SIZE_MAX;
     g_orphan_flushes = 0U;
     g_applied_hz = 0U;
     g_epoch_at = SIZE_MAX;
@@ -415,11 +417,14 @@ append_soft_history(dsd_state* state, const dsd_dibit_soft_t* soft) {
 int
 getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     (void)opts;
+    if (g_dibit_index == g_follow_at) {
+        g_follow_count++;
+    }
     if (g_dibit_index == g_epoch_at && state != NULL) {
         dsd_state_begin_symbol_epoch(state);
         g_applied_hz += g_epoch_moves_tuner ? 1000000U : 0U;
         state->rig_move_seq += g_epoch_moves_rig ? 1U : 0U;
-        g_follow_moves += g_epoch_moves_tuner ? 1U : 0U; /* a follow under the reader landed */
+        g_follow_count += g_epoch_moves_tuner ? 1U : 0U; /* a follow under the reader landed */
     }
     if (state != NULL) {
         state->symbol_clock++;
@@ -667,8 +672,8 @@ dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since) 
 }
 
 uint32_t
-dmr_sm_follow_moves(void) {
-    return g_follow_moves;
+dmr_sm_follow_count(void) {
+    return g_follow_count;
 }
 
 void
@@ -2718,6 +2723,9 @@ test_bs_ended_reception_ends_its_calls(void) {
             state->input_interrupt_reason = DSD_INTERRUPT_STREAM_GAP;
             g_interrupt_at = g_epoch_at;
         }
+
+        g_follow_at = which == ORDER_LOST_ON_TUNER ? (size_t)144U * 2U
+                                                   : SIZE_MAX; /* in flight yet: says nothing of the takeover */
 
         dmrBS(opts, state);
 

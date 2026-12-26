@@ -41,6 +41,9 @@ void dmr_reset_blocks(dsd_opts* opts, dsd_state* state);
 /* How long after its last accepted voice a slot's voice still counts as live: DMR voice frames are ~60 ms apart. */
 #define DMR_VOICE_STALE_S     0.2
 
+/* Follows so far (dmr_sm_follow_count()): not in the context, which starts over within a voice reader's reception. */
+static uint32_t s_follows;
+
 /* ============================================================================
  * Per-slot call identity
  * ============================================================================ */
@@ -2705,7 +2708,7 @@ dmr_sm_take_grant(dmr_sm_ctx_t* ctx, dsd_state* state, const dmr_sm_event_t* ev,
     ctx->vc_crc_flags = state->event_crc_invalid[state->currentslot & 1];
     ctx->t_tune_m = now_m;
     ctx->t_carrier_m = leaves ? now_m : 0.0;
-    ctx->follow_moves += leaves ? 1U : 0U;
+    s_follows++;
     ctx->t_voice_m = 0.0;
     ctx->cc_acquiring = 0;
     dmr_sm_leave_judgement_abandon(ctx, state);
@@ -2969,8 +2972,58 @@ dmr_sm_retire_slot(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int s, d
 }
 
 uint32_t
-dmr_sm_follow_moves(void) {
-    return dmr_sm_get_ctx()->follow_moves;
+dmr_sm_follow_count(void) {
+    return s_follows;
+}
+
+/* Slot @p s's call is over for good, and nothing of it is left in the decoder's state; the machine's own is the caller's. */
+static void
+dmr_sm_end_slot_call(dsd_opts* opts, dsd_state* state, int s, double now_m) {
+    /* A call a sync loss ended, which the next voice could reopen, is final now too. */
+    if (dsd_call_state_end_ex(state, (uint8_t)s, now_m, DSD_CALL_END_EXPLICIT) > 0) {
+        dsd_event_sync_slot(opts, state, (uint8_t)s);
+    }
+    (void)dsd_tg_policy_clear_active_call(state, s);
+    dmr_slot_retire(state, (uint8_t)s);
+}
+
+/* A follow's tune landed: what it announced is the next reception's, whatever the carrier left still sent before that. A slot's
+   record waits for a call from here on, the grant for its first voice, and neither slot was heard yet, as at the follow. */
+static void
+dmr_sm_follow_landed(dmr_sm_ctx_t* ctx) {
+    for (int s = 0; s < 2; s++) {
+        dmr_sm_slot_ctx_t* rec = &ctx->slots[s];
+        if (rec->call_epoch != 0U) {
+            rec->call_floor = rec->call_epoch;
+            rec->call_epoch = 0U;
+        }
+        rec->last_active_m = 0.0;
+        ctx->vc_voice_seen_m[s] = 0.0;
+    }
+    ctx->t_voice_m = 0.0;
+    ctx->vc_media_heard = 0;
+    ctx->vc_identity_published = ctx->vc_identity_known ? 0 : 1;
+}
+
+/* No follow ended the reception: the carrier may be another system's now, and nothing the followed grant or the status announced
+   for it (identity, channel, media, seeds) speaks of its calls. What was heard stays: the
+   follow's hangtime runs from it. */
+static void
+dmr_sm_forget_follow_announcement(dmr_sm_ctx_t* ctx) {
+    for (int s = 0; s < 2; s++) {
+        dmr_sm_slot_identity_clear(&ctx->slots[s]);
+        dmr_sm_capplus_seed_clear(ctx, s);
+    }
+    if (ctx->state != DMR_SM_TUNED) {
+        return;
+    }
+    ctx->vc_identity_known = 0;
+    ctx->vc_identity_published = 1;
+    ctx->vc_media_known = 0;
+    ctx->vc_data_call = 0;
+    ctx->vc_lpcn = 0;
+    ctx->vc_channel_kind = (uint8_t)DSD_CALL_CHANNEL_NONE;
+    ctx->vc_crc_flags = 0;
 }
 
 void
@@ -2980,36 +3033,14 @@ dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since) 
     }
     dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
     const double now_m = dsd_decode_now_mono_s();
-    const int identity_known = ctx->vc_identity_known;
-    const int identity_published = ctx->vc_identity_published;
     for (int s = 0; s < 2; s++) {
-        dsd_call_snapshot call;
-        if (dsd_call_state_get(state, (uint8_t)s, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE) {
-            const double last_active_m = ctx->slots[s].last_active_m;
-            dmr_sm_retire_slot(ctx, opts, state, s, now_m);
-            ctx->slots[s].last_active_m = last_active_m; /* the follow's hangtime runs from it */
-        } else {
-            /* No call to resume either: one a sync loss ended is final now. */
-            if (dsd_call_state_end_ex(state, (uint8_t)s, now_m, DSD_CALL_END_EXPLICIT) > 0) {
-                dsd_event_sync_slot(opts, state, (uint8_t)s);
-            }
-            dmr_slot_retire(state, (uint8_t)s);
-        }
+        dmr_sm_end_slot_call(opts, state, s, now_m);
         ctx->slots[s].voice_active = 0;
-        if (!followed_since) {
-            dmr_sm_slot_identity_clear(&ctx->slots[s]);
-            dmr_sm_capplus_seed_clear(ctx, s);
-        }
     }
     if (followed_since) {
-        ctx->vc_identity_known = identity_known;
-        ctx->vc_identity_published = identity_published;
-    } else if (ctx->state == DMR_SM_TUNED) {
-        ctx->vc_identity_known = 0;
-        ctx->vc_identity_published = 1;
-        ctx->vc_lpcn = 0;
-        ctx->vc_channel_kind = (uint8_t)DSD_CALL_CHANNEL_NONE;
-        ctx->vc_crc_flags = 0;
+        dmr_sm_follow_landed(ctx);
+    } else {
+        dmr_sm_forget_follow_announcement(ctx);
     }
 }
 
@@ -3532,7 +3563,7 @@ dmr_sm_note_status_follow(dsd_opts* opts, dsd_state* state, long freq_hz, int sl
     ctx->vc_crc_flags = 0;
     ctx->t_tune_m = dsd_decode_now_mono_s();
     ctx->t_carrier_m = leaves ? ctx->t_tune_m : 0.0;
-    ctx->follow_moves += leaves ? 1U : 0U;
+    s_follows++;
     ctx->t_voice_m = 0.0;
     ctx->cc_acquiring = 0;
     dmr_sm_leave_judgement_abandon(ctx, state);

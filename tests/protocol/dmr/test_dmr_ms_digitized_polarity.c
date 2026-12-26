@@ -183,7 +183,7 @@ dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since) 
 }
 
 uint32_t
-dmr_sm_follow_moves(void) {
+dmr_sm_follow_count(void) {
     return 0U;
 }
 
