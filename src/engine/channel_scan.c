@@ -385,9 +385,12 @@ channel_scan_configured_changed(const dsd_state* state, const dsd_scan_settings*
  * outgoing analog row's monitor), yet the front end takes it as the newer word on the family and lands the staged
  * retune with neither its family nor its symbol profile (rtl_stream_prepare_retune_analog_profile_for_target()): a
  * digital row would otherwise commit on the analog monitor, or an nfm or am row on the digital family (issue #526). A
- * retune that carries no family (a typed digital row on an analog session) lands its symbol profile whatever the
- * digital requests, but a later analog request asked for the monitor, and the front end lands that retune with its
- * centre only (issue #582): the row would commit on the monitor, so it is restaged for that request alone. */
+ * retune that carries no family (a digital row's with the front end digital already) lands its symbol profile whatever
+ * the digital requests, but a later analog request asked for the monitor, and the front end lands that retune with its
+ * centre only (issue #582): the row would commit on the monitor. A later digital request comes with the profile of the
+ * row still in scope, which the demod thread takes after the retune landed (issue #1195): the row would commit on that
+ * one, unless both rows run the same class, whose profile is the same. P25's is not: it has two rates and two
+ * modulations. */
 static int
 channel_scan_staged_stale(const dsd_opts* opts, const dsd_state* state, const channel_scan* scan) {
     dsd_scan_settings latest;
@@ -399,7 +402,11 @@ channel_scan_staged_stale(const dsd_opts* opts, const dsd_state* state, const ch
     if (scan->family_attached) {
         return scan->family_requests != dsd_engine_scan_family_requests(opts);
     }
-    return scan->familyless_supersedes != dsd_engine_scan_familyless_retune_supersedes(opts);
+    if (scan->familyless_supersedes != dsd_engine_scan_familyless_retune_supersedes(opts)) {
+        return 1;
+    }
+    return scan->family_requests != dsd_engine_scan_family_requests(opts)
+           && (scan->mode == DSD_SCAN_MODE_P25 || scan->mode != dsd_scan_mode_active(state));
 }
 
 /* The receiver is on the staged row's frequency but not known to run its receive profile: the row is staged again in a

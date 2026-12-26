@@ -3044,12 +3044,11 @@ test_row_restages_after_a_live_family_request(void) {
     tunes = reset_count = 0;
 }
 
-/* On an analog session a typed digital row's retune carries no receive family (the configured mode is analog), so the
- * family requests that restage a row whose retune carries one do not touch it. A live analog request made while it is
- * outstanding does (issue #582): it asks for the monitor (the width command or a config apply republishing the nfm
- * row still on air), which the front end takes as newer than the row's symbol profile, and lands that retune with its
- * centre only, so the DMR row would commit on the analog monitor. The commit restages the row instead, and its retry
- * lands the row's own profile. A digital request supersedes nothing there, and the row commits as staged. */
+/* A typed digital row's retune prepared with the front end digital already carries no receive family. A live analog
+ * request made while it is outstanding (issue #582) asks for the monitor, which the front end takes as newer than the
+ * row's symbol profile, and lands that retune with its centre only, so the DMR row would commit on the analog monitor.
+ * The commit restages the row instead, and its retry lands the row's own profile. So it does for a digital request,
+ * whose symbol profile is another row's (issue #1195). */
 static void
 test_typed_row_restages_after_a_live_analog_request(void) {
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
@@ -3070,7 +3069,7 @@ test_typed_row_restages_after_a_live_analog_request(void) {
     expected_nxdn = 0;
     g_family_requests = 0U;
     g_familyless_supersedes = 0U;
-    /* The typed row's retune attaches no family on this session. */
+    /* The typed row's retune attaches no family. */
     g_frontend_analog = 0;
 
     tune_result = DSD_TRUNK_TUNE_RESULT_OK;
@@ -3093,8 +3092,7 @@ test_typed_row_restages_after_a_live_analog_request(void) {
     assert(tunes == before + 1 && tuned_analog_only == 0);
     assert(state->lcn_freq_roll == 2 && opts->frame_dmr && !opts->analog_only);
 
-    /* Back on the nfm row, then the DMR row's tune outstanding again, when a digital request is made: it lands the
-     * row's symbol profile all the same, and the row commits as staged. */
+    /* Back on the nfm row, then the DMR row's tune outstanding again, when a digital request is made: the row restages. */
     assert(dsd_engine_channel_scan_step(opts, state) == 1);
     assert(state->lcn_freq_roll == 1 && opts->analog_only == 1);
     tune_result = DSD_TRUNK_TUNE_RESULT_PENDING;
@@ -3102,8 +3100,10 @@ test_typed_row_restages_after_a_live_analog_request(void) {
     g_family_requests++;
     before = tunes;
     dsd_trunk_tuning_request_publish(request, DSD_TRUNK_TUNE_RESULT_OK);
+    assert(dsd_engine_channel_scan_pending(opts, state) == 1);
+    tune_result = DSD_TRUNK_TUNE_RESULT_OK;
     assert(dsd_engine_channel_scan_pending(opts, state) == 0);
-    assert(tunes == before && state->lcn_freq_roll == 2 && opts->frame_dmr && !opts->analog_only);
+    assert(tunes == before + 1 && state->lcn_freq_roll == 2 && opts->frame_dmr && !opts->analog_only);
 
     tune_result = DSD_TRUNK_TUNE_RESULT_OK;
     g_family_requests = 0U;
@@ -3157,9 +3157,58 @@ test_leave_supersedes_familyless_retunes(void) {
     free(opts);
 }
 
+/* A command that republishes the digital row on air while another digital row's tune is outstanding (issue #1195) is the
+ * newer word on the symbol profile: the demod thread takes it after that tune landed, and would leave the NXDN48 row on
+ * the DMR row's 4800 sym/s. The commit restages the row, whose fresh tune lands its own profile, and commits then. */
+static void
+test_digital_row_restages_after_the_row_left_was_republished(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts && state);
+    opts->scanner_mode = 1;
+    opts->audio_in_type = AUDIO_IN_RTL;
+    assert(dsd_apply_decode_mode_preset(DSDCFG_MODE_DMR, DSD_DECODE_PRESET_PROFILE_CLI, opts, state) == 0);
+    state->samplesPerSymbol = 10;
+    state->lcn_freq_count = 2;
+    for (int row = 0; row < 2; row++) {
+        *dsd_state_trunk_lcn_slot(state, row) = 150000000;
+    }
+    assert(dsd_channel_mode_set(state, 0, DSD_SCAN_MODE_DMR) == 0);
+    assert(dsd_channel_mode_set(state, 1, DSD_SCAN_MODE_NXDN48) == 0);
+    const dsd_rtl_stream_metrics_hooks hooks = {.output_rate_hz = output_rate};
+    dsd_rtl_stream_metrics_hooks_set(&hooks);
+    expected_nxdn = 0;
+    g_family_requests = 0U;
+    g_frontend_analog = 0;
+    tune_result = DSD_TRUNK_TUNE_RESULT_OK;
+    assert(dsd_engine_channel_scan_step(opts, state) == 1 && opts->frame_dmr);
+
+    expected_nxdn = 1;
+    tune_result = DSD_TRUNK_TUNE_RESULT_PENDING;
+    assert(dsd_engine_channel_scan_step(opts, state) == 0);
+    g_family_requests++;
+    const int before = tunes;
+    dsd_trunk_tuning_request_publish(request, DSD_TRUNK_TUNE_RESULT_OK);
+    assert(dsd_engine_channel_scan_pending(opts, state) == 1);
+    assert(tunes == before && opts->frame_dmr); /* not committed on the DMR profile */
+    tune_result = DSD_TRUNK_TUNE_RESULT_OK;
+    assert(dsd_engine_channel_scan_pending(opts, state) == 0);
+    assert(tunes == before + 1 && state->lcn_freq_roll == 2 && opts->frame_nxdn48 && !opts->frame_dmr);
+
+    expected_nxdn = 0;
+    g_family_requests = 0U;
+    dsd_engine_channel_scan_leave(opts, state);
+    dsd_rtl_stream_metrics_hooks_set(NULL);
+    dsd_state_trunk_lcn_free(state);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    tunes = reset_count = 0;
+}
+
 /* The commit restages a row only for a change its staged tune carries. A live family request made while a digital row's
- * tune is outstanding on the digital family (a config apply republishing the DMR row on air) supersedes nothing, since
- * that retune attaches no family and lands its symbol profile whatever the requests. A configured NFM width edit made
+ * tune is outstanding on the digital family (a config apply republishing the DMR row on air) changes nothing for
+ * another DMR row, since that retune attaches no family and the request asks for the profile it lands. A configured NFM width edit made
  * while an nfm row that sets its own width is being tuned, or while a typed digital row is on an analog session, leaves
  * the width that tune carries as it was. Each commits as staged, with no second tune to the same channel. */
 static void
@@ -3215,7 +3264,7 @@ test_row_commits_when_nothing_its_tune_carries_changed(void) {
     dsd_engine_channel_scan_leave(opts, state);
     assert(!opts->analog_only && opts->analog_nfm_bandwidth_hz == 16000);
 
-    /* An analog session: a typed DMR row keeps the monitor family, so its tune carries no width either. */
+    /* An analog session: a typed DMR row leaves the monitor, so its tune carries no width either. */
     assert(dsd_apply_decode_mode_preset(DSDCFG_MODE_ANALOG, DSD_DECODE_PRESET_PROFILE_CLI, opts, state) == 0);
     g_frontend_analog = 1;
     state->lcn_freq_roll = 0;
@@ -6335,6 +6384,7 @@ main(void) {
     test_row_restages_after_a_live_family_request();
     test_typed_row_restages_after_a_live_analog_request();
     test_leave_supersedes_familyless_retunes();
+    test_digital_row_restages_after_the_row_left_was_republished();
     test_row_commits_when_nothing_its_tune_carries_changed();
     test_nfm_row_warnings_once_per_row();
     test_nfm_row_warnings_once_per_list_not_per_learned_channel();

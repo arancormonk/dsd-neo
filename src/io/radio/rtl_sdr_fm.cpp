@@ -15867,27 +15867,43 @@ rtl_stream_retire_requests_before_family(const RtlRetuneProfile* profile, uint32
     return 1;
 }
 
-/* Drop a live analog family request still queued from before @p profile, which carries no family, was queued (issue
- * #582): a width or mode command the decoder drained just before a -Y scan on a -fA or -fM session advanced to a
- * typed digital row. The retune runs the row's symbol profile, which the demod thread would otherwise take the monitor
- * back from at its next block boundary, while the scanner sits on the row; it retires the older request as a retune
- * that attaches a family retires the requests queued before it (rtl_stream_retire_requests_before_family()). Only an
- * analog request goes: a digital family request, or a symbol profile queued alone, leaves the family as it is.
+/* Whether @p profile, which carries no family, replaces the live request queued, older than it: a complete symbol
+ * profile (a rate and a CQPSK state) replaces one that carries a symbol rate, and the plain digital request it came
+ * with (issue #1195): the profile of the digital row left, republished by a command just before the scan stepped. A
+ * CQPSK toggle carries no rate and stays, as does a digital landing, which designs the output chain too. Called with
+ * g_profile_req_m held and a request queued. */
+static int
+rtl_stream_symbols_replace_queued_locked(const RtlRetuneProfile* profile) {
+    return (profile->symbol_rate_hz > 0 && profile->cqpsk_enable >= 0 && g_profile_req_has_demod
+            && g_profile_req_sym_rate > 0 && !g_profile_req_digital_landing
+            && g_rx_req_seq.load(std::memory_order_relaxed) == profile->family_request_seq)
+               ? 1
+               : 0;
+}
+
+/* Drop what is still queued from before @p profile, which carries no family, was queued, and would undo it at the demod
+ * thread's next block boundary, while the scanner sits on the row; the retune retires it as one that attaches a family
+ * retires the requests queued before it (rtl_stream_retire_requests_before_family()). A live analog family request
+ * (issue #582): a width or mode command the decoder drained just before a retune to a digital channel. The symbol
+ * profile of the digital row left (rtl_stream_symbols_replace_queued_locked()). A digital family request alone leaves
+ * the family as it is, and stays.
  *
  * Returns 0, and leaves the queue alone, when the profile was superseded after all (rtl_stream_retune_symbols_superseded(),
  * checked again under the request lock: an analog request counts itself before it takes that lock to queue, so under
  * it an unchanged count means the analog request queued is older than the profile). Otherwise returns 1 with
  * @p out_retired_through the number the dropped requests settle through once the symbol profile has applied (0: none,
- * or they settle with a newer symbol profile still queued). A dropped analog request, and the requests dropped with
+ * or they settle with a newer symbol profile still queued). A dropped family request, and the requests dropped with
  * it, read replaced (issue #578). Called with the demod thread idle. */
 static int
-rtl_stream_retire_analog_request_before_symbols(const RtlRetuneProfile* profile, uint32_t* out_retired_through) {
+rtl_stream_retire_requests_before_symbols(const RtlRetuneProfile* profile, uint32_t* out_retired_through) {
     *out_retired_through = 0U;
     std::lock_guard<std::mutex> lock(g_profile_req_m);
     if (rtl_stream_retune_symbols_superseded(profile)) {
         return 0;
     }
-    if (!g_profile_req_pending.load(std::memory_order_acquire) || g_profile_req_analog_family != DSD_RX_FAMILY_ANALOG) {
+    if (!g_profile_req_pending.load(std::memory_order_acquire)
+        || (g_profile_req_analog_family != DSD_RX_FAMILY_ANALOG
+            && !rtl_stream_symbols_replace_queued_locked(profile))) {
         return 1;
     }
     /* The requests left unsettled end on the family the front end runs, which a retune with no family keeps. */
@@ -15895,7 +15911,9 @@ rtl_stream_retire_analog_request_before_symbols(const RtlRetuneProfile* profile,
     g_profile_req_landing_after = 0;
     const uint32_t newest = g_rx_req_seq.load(std::memory_order_relaxed);
     if (newest == profile->family_request_seq) {
-        rtl_stream_note_replaced_locked(newest);
+        if (g_profile_req_analog_family >= 0) {
+            rtl_stream_note_replaced_locked(newest);
+        }
         g_profile_req_pending.store(0, std::memory_order_relaxed);
         g_profile_req_has_demod = 0;
         g_profile_req_analog_family = -1;
@@ -15929,8 +15947,8 @@ enum {
  * otherwise the rest of the profile must not apply: the profile moves the front end onto the analog family, was
  * superseded by a live family request made after it was queued, which put the front end on the family (and the symbol
  * profile) wanted now, or asks for an analog channel the demod rate cannot run (refused, and the front end keeps its
- * receive profile). A profile with no family continues to its symbol profile, retiring a live analog request queued
- * before it, unless a live analog request (which asked for the monitor that symbol profile would take away) or a -Y
+ * receive profile). A profile with no family continues to its symbol profile, retiring what that profile replaces of the
+ * requests queued before it (rtl_stream_retire_requests_before_symbols()), unless a live analog request (which asked for the monitor that symbol profile would take away) or a -Y
  * scan leave was counted after it was queued (rtl_stream_retune_symbols_superseded(), issue #582). A family that lands
  * retires the live requests queued before it
  * (rtl_stream_retire_requests_before_family()), which checks for a superseding request again under the request lock:
@@ -15940,11 +15958,11 @@ rtl_stream_apply_retune_family(const RtlRetuneProfile* profile, uint32_t* out_re
     *out_retired_through = 0U;
     if (profile->analog_family < 0) {
         /* No family to switch; the symbol profile applies next, unless something counted since it was queued
-           superseded it (rtl_stream_retune_symbols_superseded()), and it retires an analog request queued before it.
+           superseded it (rtl_stream_retune_symbols_superseded()), and it retires what it replaces of the queue.
            Both are decided under the gate the caller holds and the request lock: a request counted after that is taken
            at the demod thread's next block boundary, after the profile landed here. */
         if (rtl_stream_retune_symbols_superseded(profile)
-            || !rtl_stream_retire_analog_request_before_symbols(profile, out_retired_through)) {
+            || !rtl_stream_retire_requests_before_symbols(profile, out_retired_through)) {
             return RTL_RETUNE_FAMILY_DONE;
         }
         return RTL_RETUNE_FAMILY_CONTINUE;
@@ -23972,6 +23990,73 @@ rtl_stream_test_older_analog_request_across_familyless_retune(int kind, int row_
     family_test_release_buffers();
     fsk_reacquire_test_cleanup_output_ring(initialized_output);
     out->rc = (rc == 0 && taken) ? 0 : -1;
+    return 0;
+}
+
+static int
+queued_profile_test_request(int queued) {
+    if (queued == RTL_STREAM_TEST_QUEUED_CQPSK_TOGGLE) {
+        return rtl_stream_request_demod_profile(1, 0, 0, -1, 0);
+    }
+    if (queued == RTL_STREAM_TEST_QUEUED_PROFILE_ALONE) {
+        return rtl_stream_request_demod_profile(-1, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 10);
+    }
+    const int rc = rtl_stream_request_analog_profile(DSD_RX_FAMILY_DIGITAL, DSD_ANALOG_DEMOD_FM, 0);
+    return rc | rtl_stream_request_decode_demod_profile(0, 4800, 4, DSD_CH_LPF_PROFILE_12K5, 10);
+}
+
+extern "C" int
+rtl_stream_test_queued_profile_across_row(int queued, int row_keeps_cqpsk, rtl_stream_test_queued_profile_result* out) {
+    if (!out) {
+        return -1;
+    }
+    *out = {};
+    int initialized_output = 0;
+    if (fsk_reacquire_test_prepare_output_ring(0U, &initialized_output) != 0) {
+        fsk_reacquire_test_cleanup_output_ring(initialized_output);
+        return -2;
+    }
+    const FamilyTestSaved saved = family_test_save();
+    static dsd_opts stream_opts;
+    DSD_MEMSET(&stream_opts, 0, sizeof stream_opts);
+    stream_opts.frame_dmr = 1;
+    g_cqpsk_toggle_test_stream.output = &output;
+    g_cqpsk_toggle_test_stream.opts = &stream_opts;
+    test_stream_set(NULL);
+    int rc = family_test_seed_open(&stream_opts, 48000, 0);
+    rtl_stream_clear_demod_profile_request();
+    rtl_stream_clear_pending_retune_profile();
+    controller_state test_controller = {};
+    controller_init(&test_controller);
+    struct controller_state* s = &test_controller;
+
+    test_stream_set(&g_cqpsk_toggle_test_stream);
+    if (queued != RTL_STREAM_TEST_QUEUED_AFTER_RETUNE) {
+        rc |= queued_profile_test_request(queued);
+    }
+    rtl_stream_prepare_retune_profile_for_target_with_gain(kFamilyTestRetuneHz, row_keeps_cqpsk ? -1 : 0, 2400, 4,
+                                                           DSD_CH_LPF_PROFILE_6K25, 20, NULL);
+    rtl_stream_prepare_retune_digital_decode_for_target(kFamilyTestRetuneHz);
+    if (queued == RTL_STREAM_TEST_QUEUED_AFTER_RETUNE) {
+        rc |= queued_profile_test_request(queued);
+    }
+    const uint32_t seq = rtl_stream_receive_request_seq();
+    test_stream_set(NULL);
+
+    out->rc = (rc == 0 && family_test_apply_external_retune(kFamilyTestRetuneHz)) ? 0 : -1;
+    family_test_note_front_end(&out->landed);
+    test_stream_set(&g_cqpsk_toggle_test_stream);
+    family_test_demod_thread_boundary();
+    test_stream_set(NULL);
+    family_test_note_front_end(&out->after);
+    out->outcome = rtl_stream_receive_request_outcome(seq);
+
+    controller_cleanup(s);
+    rtl_stream_clear_demod_profile_request();
+    rtl_stream_clear_pending_retune_profile();
+    family_test_restore(saved);
+    family_test_release_buffers();
+    fsk_reacquire_test_cleanup_output_ring(initialized_output);
     return 0;
 }
 
