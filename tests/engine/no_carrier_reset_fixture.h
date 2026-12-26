@@ -431,6 +431,7 @@ int test_typed_scan_am_default_width_skipped_without_the_stream(void);
 int test_typed_scan_analog_rows_hold_on_carrier(void);
 int test_typed_scan_nfm_row_tone_rejection_steps(void);
 int test_typed_scan_tone_rejection_with_a_refused_row(void);
+int test_opening_carrier_does_not_hold_a_typed_scan(void);
 int test_typed_scan_tone_rejection_weighs_an_am_row(void);
 int test_typed_scan_tone_rejection_weighs_same_frequency_rows(void);
 int test_typed_scan_respelled_policy_rejects_alike(void);

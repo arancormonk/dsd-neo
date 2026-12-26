@@ -706,6 +706,77 @@ test_owed_recovery_publishes_the_armed_span(void) {
 }
 
 /*
+ * Issue #1195: a typed scan on an analog session whose first row's tune fails (@p late: after pending a while) while the
+ * opening carrier plays on. That carrier does not hold the scan, so the attempts space themselves: one each -t, at least
+ * a second (-t 0, or an expired visit cap, @p capped), from when the last one ended, and the countdown runs to the next.
+ * A hold keeps the scan there and says so. An attempt refused before the receiver moved ends no call.
+ */
+static void
+test_opening_retry_is_paced(int late, float hangtime, int capped) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts && state);
+    initOpts(opts);
+    initState(state);
+    assert(dsd_apply_decode_mode_preset(DSDCFG_MODE_ANALOG, DSD_DECODE_PRESET_PROFILE_CLI, opts, state) == 0);
+    opts->audio_out_type = 9;
+    opts->audio_in_type = AUDIO_IN_WAV;
+    opts->use_rigctl = 1; /* a peer moves what the session hears */
+    opts->setmod_bw = 0;
+    opts->scanner_mode = 1;
+    DSD_SNPRINTF(opts->chan_in_file, sizeof opts->chan_in_file, "%s", "scan.csv"); /* an imported list */
+    opts->trunk_hangtime = hangtime;
+    opts->scan_max_visit_ms = capped ? 1000 : 0;
+    state->lcn_freq_count = 1;
+    *dsd_state_trunk_lcn_slot(state, 0) = 150000000;
+    assert(dsd_channel_mode_set(state, 0, DSD_SCAN_MODE_DMR) == 0);
+    decode_clock_at_s(7000U);
+    state->last_cc_sync_time = dsd_decode_time() - 60;
+    state->last_cc_sync_time_m = dsd_decode_now_mono_s() - 60.0;
+    state->analog_rx.carrier_open = 1;
+    g_tune_calls = 0;
+    g_pending = late;
+    g_tune_fails = !late;
+
+    noCarrier(opts, state);
+    assert(state->scan_y_opening_stay == 1U && g_tune_calls == 1);
+    uint64_t ended_s = 7000U;
+    if (late) {
+        assert(dsd_engine_channel_scan_waiting(state));
+        ended_s = 7003U;
+        decode_clock_at_s(ended_s);
+        dsd_trunk_tuning_request_complete(g_tune_request, DSD_TRUNK_TUNE_RESULT_FAILED);
+        (void)dsd_engine_channel_scan_pending(opts, state);
+        assert(!dsd_engine_channel_scan_waiting(state));
+    }
+    const uint64_t span_s = hangtime >= 1.0f ? (uint64_t)hangtime : 1U;
+    for (int pass = 0; pass < 5; pass++) {
+        noCarrier(opts, state);
+    }
+    dsd_engine_scan_y_timing_tick(opts, state, dsd_decode_now_mono_s(), dsd_decode_now_realtime_s());
+    assert(g_tune_calls == 1 && state->scan_timing.reason == (uint8_t)DSD_SCAN_STAY_RETUNE_RETRY);
+    assert(fabs(state->scan_timing.deadline_m - ((double)ended_s + (double)span_s)) < 1e-6);
+    state->lcn_scan_hold = 1U;
+    dsd_engine_scan_y_timing_tick(opts, state, dsd_decode_now_mono_s(), dsd_decode_now_realtime_s());
+    assert(state->scan_timing.reason == (uint8_t)DSD_SCAN_STAY_MANUAL_HOLD);
+    state->lcn_scan_hold = 0U;
+
+    /* The next attempt comes at the published deadline, and lands. With a visit cap the abandoned step reopened the
+       ordinary windows too (no_carrier_rearm_abandoned_scan()), whose whole-second hangtime ends a second later. */
+    g_pending = 0;
+    g_tune_fails = 0;
+    decode_clock_at_s(ended_s + span_s + (capped ? 1U : 0U));
+    noCarrier(opts, state);
+    assert(g_tune_calls == 2 && opts->frame_dmr == 1 && !opts->analog_only);
+    assert(state->scan_y_opening_stay == 0U && !state->lcn_owed_recovery_armed);
+    dsd_engine_channel_scan_leave(opts, state);
+    dsd_decode_clock_use_system();
+    freeState(state);
+    free(state);
+    free(opts);
+}
+
+/*
  * Issue #899 (push-gate review r13t): a healthy digital -Y pass pays nothing for the owed-commit recovery. A typed DMR
  * row committed and syncing (no recovery owed, nothing avoided, no visit cap): the engine's real no-carrier decision
  * stays, and the decode monotonic clock reads and the -Y scan's extension lookups it makes are counted
@@ -794,6 +865,11 @@ main(int argc, char** argv) {
     test_owed_recovery_cooldown_with_sync_stopped();
     test_owed_recovery_publishes_the_armed_span();
     test_healthy_digital_pass_costs(0);
+    test_opening_retry_is_paced(0, 2.0f, 0);
+    test_opening_retry_is_paced(1, 2.0f, 0);
+    test_opening_retry_is_paced(0, 0.0f, 0);
+    test_opening_retry_is_paced(1, 0.0f, 1);
+    test_opening_retry_is_paced(0, 2.0f, 1);
     test_legacy_deadline_matches_rotation();
     test_analog_carrier_deadline_matches_rotation();
     test_scan_retune_publication(0, 0, 0);

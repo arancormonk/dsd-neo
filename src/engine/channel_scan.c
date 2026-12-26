@@ -468,6 +468,7 @@ channel_scan_commit(dsd_opts* opts, dsd_state* state, channel_scan* scan) {
     dsd_scan_option_values values_scratch;
     (void)dsd_scan_mode_options(opts, state, channel_scan_row_values(state, scan->row, &values_scratch));
     scan->committed_row = scan->row;
+    state->scan_y_opening_stay = 0U;
     channel_scan_publish_row(state, scan);
     dsd_engine_scan_ensure_output(opts, state);
     dsd_scan_groups_enter(state, profile);
@@ -685,6 +686,16 @@ channel_scan_owed_recovery_arm(const dsd_opts* opts, dsd_state* state, channel_s
     state->lcn_owed_recovery_armed = 1U;
 }
 
+/* An attempt at the scan's first row ended without landing it (issue #1195): on that stay the monitor's carrier does not
+   hold the scan (dsd_state::scan_y_opening_stay), so nothing else spaces the attempts, each of which can end a call the
+   monitor plays. The next one waits as a commit owed does, from when this one ended. */
+static void
+channel_scan_opening_retry_note(const dsd_opts* opts, dsd_state* state, channel_scan* scan) {
+    if (scan && !scan->needs_commit && state->scan_y_opening_stay) {
+        channel_scan_owed_recovery_arm(opts, state, scan, dsd_decode_now_mono_s());
+    }
+}
+
 /* The scan's service found nothing in flight (no request, no retry): a commit still owed has its recovery paced from
    the first service that finds it so, on a -Y scan. One read when none is owed. */
 static void
@@ -760,6 +771,7 @@ dsd_engine_channel_scan_pending(dsd_opts* opts, dsd_state* state) {
        #644). */
     dsd_engine_scan_entry_intent_fail_request(state, scan->attempt, channel_scan_entry_failure(result), NULL);
     scan->request = 0;
+    channel_scan_opening_retry_note(opts, state, scan);
     return 0;
 }
 
@@ -1279,6 +1291,15 @@ channel_scan_commit_owed_idle(const dsd_state* state) {
 }
 
 int
+dsd_engine_channel_scan_opening_retry_waits(const dsd_state* state, double now_m) {
+    if (!state || !state->lcn_owed_recovery_armed) {
+        return 0;
+    }
+    const channel_scan* scan = channel_scan_get(state);
+    return scan && !scan->needs_commit && now_m < scan->owed_recovery_m;
+}
+
+int
 dsd_engine_channel_scan_owed_recovery_due(dsd_state* state, double now_m) {
     /* The flag first: with none armed, the step decision's question costs one read and no lookup. */
     if (!state || !state->lcn_owed_recovery_armed) {
@@ -1302,7 +1323,8 @@ dsd_engine_channel_scan_owed_recovery_window(const dsd_state* state, double* dea
         return 0;
     }
     const channel_scan* scan = channel_scan_get(state);
-    if (!scan || !(scan->owed_recovery_m > 0.0)) {
+    if (!scan || !(scan->owed_recovery_m > 0.0)
+        || (!scan->needs_commit && dsd_engine_channel_scan_hold_keeps_row(state))) {
         return 0;
     }
     *deadline_m = scan->owed_recovery_m;
@@ -1454,6 +1476,31 @@ channel_scan_row_reachable(const dsd_opts* opts, const dsd_state* state, int row
     return *dsd_state_trunk_lcn_slot_const(state, row) != 0 && !dsd_state_trunk_lcn_avoid_get(state, (size_t)row)
            && dsd_engine_channel_scan_row_width_fits(opts, state, row, dsp_rate_hz)
            && channel_scan_row_tetra_skip(opts, state, row, dsp_rate_hz) == DSD_ENGINE_TETRA_ROW_OK;
+}
+
+/* The opening stay is a typed scan's before any of its rows committed, which publishes the row on air until the scan
+ * ends (channel_scan_publish_row()). It needs a digital row a step can land on: a list of analog rows holds on a carrier
+ * wherever it hears one. A tune has to move what the session hears: an I/Q replay refuses them all. */
+void
+dsd_engine_channel_scan_note_opening_stay(const dsd_opts* opts, dsd_state* state) {
+    if (!opts || !state) {
+        return;
+    }
+    state->scan_y_opening_stay = 0U;
+    if (state->scan_row_scanner != (uint8_t)DSD_SCAN_ROW_SCANNER_NONE || opts->scanner_mode != 1
+        || opts->trunk_scan_enabled == 1 || !dsd_opts_is_analog_family(opts)
+        || !dsd_opts_session_can_tune(opts, opts->use_rigctl == 1)) {
+        return;
+    }
+    const int dsp_rate_hz = dsd_engine_scan_dsp_rate_hz(opts, state);
+    for (int row = 0; row < state->lcn_freq_count; row++) {
+        const dsd_scan_mode mode = dsd_channel_mode_get(state, (size_t)row);
+        if (mode != DSD_SCAN_MODE_INHERIT && !dsd_scan_mode_is_analog(mode)
+            && channel_scan_row_reachable(opts, state, row, dsp_rate_hz)) {
+            state->scan_y_opening_stay = 1U;
+            return;
+        }
+    }
 }
 
 /* A tone policy as it judges (dsd_analog_tone_policy_configure()): a list policy with a list, else none (OFF and an
@@ -1748,7 +1795,10 @@ channel_scan_row_unlanded(dsd_opts* opts, dsd_state* state, channel_scan* scan, 
     channel_scan_note_unlanded_move(opts, state, scan, moved);
     scan->start_failure =
         result == DSD_TRUNK_TUNE_RESULT_DEFERRED ? DSD_SCAN_RESUME_FAILED_DEFERRED : DSD_SCAN_RESUME_FAILED_TUNE;
-    channel_scan_end_calls(opts, state);
+    /* Refused before the receiver moved, the first row's attempt leaves the call the monitor plays where it is. */
+    if (moved || !state->scan_y_opening_stay) {
+        channel_scan_end_calls(opts, state);
+    }
     channel_scan_row_refused(state, scan, result);
     dsd_engine_scan_entry_intent_fail_request(state, scan->attempt, channel_scan_entry_failure(result), NULL);
     scan->request = 0;
@@ -1847,6 +1897,9 @@ dsd_engine_channel_scan_step(dsd_opts* opts, dsd_state* state) {
     dsd_engine_scan_entry_intent_cancel(state);
     (void)channel_scan_begin_step(state, 1);
     const int result = channel_scan_start_row(opts, state, channel_scan_next_row(state));
+    if (result < 0) {
+        channel_scan_opening_retry_note(opts, state, channel_scan_get(state));
+    }
     /* A step that staged no tune (a placeholder parked on, a row not prepared) leaves a commit owed as it found it: the
        next recovery waits a full pace from this step, so a placeholder keeps its dwell (issue #899). A tune staged
        cleared the pace; if it ends unlanded, the next service paces the recovery afresh. */
@@ -2129,6 +2182,7 @@ channel_scan_release(dsd_opts* opts, dsd_state* state, int keep, int in_place) {
         state->lcn_owed_recovery_armed = 0U;
     }
     channel_scan_clear_published_row(state);
+    state->scan_y_opening_stay = 0U;
     dsd_scan_groups_leave(state);
     dsd_scan_maps_leave(state);
     return channel_scan_leave_scope(opts, state, active);

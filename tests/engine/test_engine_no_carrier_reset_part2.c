@@ -3085,6 +3085,107 @@ test_typed_scan_nfm_row_tone_rejection_steps(void) {
     return rc;
 }
 
+/* One -fA (or -fM, @p am) -Y session on the opening frequency under an open carrier whose tone verdict is @p gate:
+ * nothing has landed, and the anchor is past -t. */
+typedef struct {
+    const char* label;
+    int am;
+    int gate;
+    dsd_scan_mode first;   /* row 0's mode; row 1 is an nfm row, or untyped with @p untyped */
+    int untyped;           /* the list declares no mode at all */
+    int avoid_first;       /* the operator avoided row 0 */
+    const char* input_dev; /* NULL: a receiver */
+    int enters;            /* the pass past -t enters a row */
+} opening_carrier_case;
+
+static int
+opening_carrier_case_run(const opening_carrier_case* c) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = 0;
+    reset_rtl_profile_fakes();
+    dsd_trunk_tuning_requests_reset();
+    rc |= expect_true(c->label, dsd_apply_decode_mode_preset(c->am ? DSDCFG_MODE_AM : DSDCFG_MODE_ANALOG,
+                                                             DSD_DECODE_PRESET_PROFILE_CLI, opts, state)
+                                    == 0);
+    g_rtl_analog_family = 1;
+    opts->audio_in_type = AUDIO_IN_RTL;
+    if (c->input_dev) {
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", c->input_dev);
+    }
+    opts->scanner_mode = 1;
+    mark_scan_list_imported(opts);
+    opts->trunk_hangtime = 5;
+    state->rtl_ctx = (RtlSdrContext*)state;
+    state->lcn_freq_count = 2;
+    state->trunk_lcn_freq[0] = 461525000L;
+    state->trunk_lcn_freq[1] = 154645000L;
+    if (!c->untyped) {
+        rc |= expect_true(c->label, dsd_channel_mode_set(state, 0, c->first) == 0
+                                        && dsd_channel_mode_set(state, 1, DSD_SCAN_MODE_NFM) == 0);
+    }
+    if (c->avoid_first) {
+        rc |= expect_true(c->label, dsd_state_trunk_lcn_avoid_set(state, 0, 1) >= 0);
+    }
+    state->analog_rx.carrier_open = 1;
+    state->analog_rx.gate = (uint8_t)c->gate;
+
+    /* Within -t of the start nothing moves, whatever the verdict. */
+    stamp_monitor_carrier(state);
+    noCarrier(opts, state);
+    rc |= expect_true(c->label, g_rtl_tune_calls == 0 || !c->enters);
+    const int tunes_before = g_rtl_tune_calls;
+    /* The monitor block would have stamped its carrier here (symbol_stamp_unsynced_carrier()), had the stay not been the
+       opening one: where it is not, the anchor stays fresh. */
+    if (state->scan_y_opening_stay) {
+        state->last_cc_sync_time = time(NULL) - 11;
+        state->last_cc_sync_time_m = dsd_decode_now_mono_s() - 11.0;
+    } else {
+        stamp_monitor_carrier(state);
+    }
+    noCarrier(opts, state);
+    const int entered = g_rtl_tune_calls > tunes_before && opts->frame_dmr == 1 && !opts->analog_only;
+    rc |= expect_true(c->label, entered == c->enters);
+    if (c->enters) {
+        rc |= expect_true(c->label, state->scan_y_opening_stay == 0U && g_rtl_analog_family == 0
+                                        && g_rtl_tune_freq == 461525000U);
+    }
+
+    dsd_engine_channel_scan_leave(opts, state);
+    state->rtl_ctx = NULL;
+    free_test_runtime(opts, state);
+    dsd_trunk_tuning_requests_reset();
+    return rc;
+}
+
+/* Issue #1195: a typed -Y scan on an analog session enters its first row -t after the start, though a carrier on the
+ * opening frequency keeps the monitor open, whatever its tone verdict. Before, the carrier (or noise with the squelch
+ * open) held the scan there for good. Unchanged: a list with no digital row to reach, an untyped one, and an I/Q replay,
+ * whose retunes are all refused, hold on it. A row once entered holds on its own carrier: the monitor's return on row 1
+ * is test_typed_scan_analog_row_holds_on_carrier()'s. */
+int
+test_opening_carrier_does_not_hold_a_typed_scan(void) {
+    static const opening_carrier_case cases[] = {
+        {"opening: no policy", 0, DSD_ANALOG_TONE_GATE_OFF, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1},
+        {"opening: tone pending", 0, DSD_ANALOG_TONE_GATE_PENDING, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1},
+        {"opening: tone allowed", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1},
+        {"opening: tone rejected", 0, DSD_ANALOG_TONE_GATE_REJECTED, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1},
+        {"opening: AM session", 1, DSD_ANALOG_TONE_GATE_OFF, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1},
+        {"opening: analog-only list", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_NFM, 0, 0, NULL, 0},
+        {"opening: untyped list", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_INHERIT, 1, 0, NULL, 0},
+        {"opening: digital row avoided", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_DMR, 0, 1, NULL, 0},
+        {"opening: replay", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_DMR, 0, 0, "iqreplay:capture.iq.json", 0},
+    };
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        rc |= opening_carrier_case_run(&cases[i]);
+    }
+    return rc;
+}
+
 /* Issue #527: a row skipped at every visit for a width the DSP rate cannot filter is nowhere to go either. Rejected
  * traffic on the one row the scanner can tune stays muted where it is, pass after pass, instead of stepping onto the
  * refused row, failing there, and landing back on the same row to end the reception and judge it again. The row on

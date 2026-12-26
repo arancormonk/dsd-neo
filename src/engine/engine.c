@@ -2312,6 +2312,10 @@ no_carrier_step_forced(const dsd_opts* opts, dsd_state* state, int tone_gate, in
     /* A commit owed with nothing in flight (issue #899) is recovered on a pace of its own: the row it is owed for
      * keeps no frame, yet its sync keeps refreshing the hangtime anchor. One clock sample serves every rule here. */
     const double now_m = dsd_decode_now_mono_s();
+    /* An attempt at the scan's first row that failed is spaced from the next, the cap included (issue #1195). */
+    if (dsd_engine_channel_scan_opening_retry_waits(state, now_m)) {
+        return 1;
+    }
     if (dsd_engine_scan_visit_expired(opts, state, now_m)
         || dsd_engine_channel_scan_departure_due(opts, state, now_m)) {
         *due = 1;
@@ -2413,6 +2417,7 @@ no_carrier_scanner_step_is_due(const dsd_opts* opts, dsd_state* state, time_t no
    and did not apply is declined after it. One load with skip-silent off. */
 static int
 no_carrier_scanner_step_decided(const dsd_opts* opts, dsd_state* state, time_t now) {
+    dsd_engine_channel_scan_note_opening_stay(opts, state);
     if (!opts->scan_skip_silent) {
         return no_carrier_scanner_step_is_due(opts, state, now);
     }
