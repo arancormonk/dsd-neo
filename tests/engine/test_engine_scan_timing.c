@@ -819,15 +819,23 @@ test_opening_attempts_are_spaced(int how, float hangtime) {
             (void)dsd_engine_channel_scan_pending(opts, state);
             assert(!dsd_engine_channel_scan_waiting(state));
         }
-    } else if (how == OPENING_NEXT) {
-        (void)dsd_engine_channel_scan_step_manual_dir(opts, state, 1);
     } else {
-        g_prepare_fails = how == OPENING_GOTO_UNPREPARED;
-        assert(dsd_engine_channel_scan_goto_row(opts, state, 1)
-               == (g_prepare_fails ? DSD_SCAN_GOTO_SETUP_FAILED : DSD_SCAN_GOTO_REFUSED));
-        g_prepare_fails = 0;
+        /* Twice, a second apart: the first also begins the stay, which starts the hangtime itself. */
+        for (; ended_s <= 7001U; ended_s++) {
+            decode_clock_at_s(ended_s);
+            g_prepare_fails = how == OPENING_GOTO_UNPREPARED;
+            if (how == OPENING_NEXT) {
+                (void)dsd_engine_channel_scan_step_manual_dir(opts, state, 1);
+            } else {
+                assert(dsd_engine_channel_scan_goto_row(opts, state, 1)
+                       == (g_prepare_fails ? DSD_SCAN_GOTO_SETUP_FAILED : DSD_SCAN_GOTO_REFUSED));
+            }
+            g_prepare_fails = 0;
+        }
+        ended_s = 7001U;
     }
-    assert(state->scan_y_opening_stay == 1U && g_tune_calls == (how == OPENING_GOTO_UNPREPARED ? 0 : 1));
+    assert(state->scan_y_opening_stay == 1U
+           && g_tune_calls == (how == OPENING_GOTO_UNPREPARED ? 0 : (how < OPENING_NEXT ? 1 : 2)));
     opening_scan_expect_next_attempt(opts, state, ended_s);
     opening_scan_teardown(opts, state);
 }
