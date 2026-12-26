@@ -21,35 +21,10 @@
 #include <stdint.h>
 #include <unordered_map>
 #include <utility>
-#include <vector>
 
 #include "ezpwd/rs"
 
 namespace {
-
-std::vector<uint8_t>*
-ess_a_instance(void) {
-    static std::vector<uint8_t>* instance = []() noexcept -> std::vector<uint8_t>* {
-        try {
-            return new std::vector<uint8_t>(28, 0);
-        } catch (...) {
-            return nullptr;
-        }
-    }();
-    return instance;
-}
-
-std::vector<uint8_t>*
-ess_b_instance(void) {
-    static std::vector<uint8_t>* instance = []() noexcept -> std::vector<uint8_t>* {
-        try {
-            return new std::vector<uint8_t>(16, 0);
-        } catch (...) {
-            return nullptr;
-        }
-    }();
-    return instance;
-}
 
 ezpwd::RS<63, 35>*
 rs28_instance(void) {
@@ -70,20 +45,21 @@ enum {
 };
 
 /*
- * FACCH and SACCH are RS(63,35) codes, shortened at the front and punctured at the back. In full RS(63,35)
- * coordinates the shortened symbols 0..pad-1 are zero and never sent, the payload is pad..34, the sent parity is
- * 35..35+n_parity-1 and the remaining parity is punctured (not sent). ezpwd decodes the shortened code natively:
- * given only the n_payload data symbols it treats the pad as known zero and fails any decode that would correct a
- * pad symbol. Its symbol index is the full index minus the pad.
+ * ESS, FACCH and SACCH are RS(63,35) codes, shortened at the front; FACCH and SACCH are also punctured at the back. In
+ * full RS(63,35) coordinates the shortened symbols 0..pad-1 are zero and never sent, the payload is pad..34, the sent
+ * parity is 35..35+n_parity-1 and the remaining parity is punctured (not sent). ezpwd decodes the shortened code
+ * natively: given only the n_payload data symbols it treats the pad as known zero and fails any decode that would
+ * correct a pad symbol. Its symbol index is the full index minus the pad.
  */
-struct AcchLayout {
+struct Rs28Layout {
     int pad;
     int n_payload;
     int n_parity;
 };
 
-const AcchLayout kFacchLayout = {9, 26, 19};
-const AcchLayout kSacchLayout = {5, 30, 22};
+const Rs28Layout kEssLayout = {19, 16, 28};
+const Rs28Layout kFacchLayout = {9, 26, 19};
+const Rs28Layout kSacchLayout = {5, 30, 22};
 
 void
 bits_to_hexbits(const int* bits, int n_hexbits, uint8_t* out) {
@@ -115,17 +91,18 @@ count_changed(const uint8_t* before, const uint8_t* after, int n) {
 }
 
 /*
- * Erasures in full RS(63,35) coordinates to ezpwd's: shortened symbols are known, so a shortened, out-of-range or
- * repeated position is dropped. At most RS28_ROOTS positions are kept.
+ * Erasures to ezpwd's coordinates, @p first being the caller's index of the first payload symbol: the pad for full
+ * RS(63,35) coordinates, 0 for the ESS's own. Shortened symbols are known, so a shortened, out-of-range or repeated
+ * position is dropped. The first RS28_ROOTS positions left are kept.
  */
 int
-acch_native_erasures(const AcchLayout& layout, const int* erasures, int n_erasures, unsigned* native) {
+rs28_native_erasures(const Rs28Layout& layout, const int* erasures, int n_erasures, int first, unsigned* native) {
     int n_native = 0;
     for (int i = 0; erasures != nullptr && i < n_erasures && n_native < RS28_ROOTS; i++) {
-        if (erasures[i] < layout.pad || erasures[i] >= RS28_SIZE) {
+        if (erasures[i] < first || erasures[i] - first >= RS28_SIZE - layout.pad) {
             continue;
         }
-        unsigned position = (unsigned)(erasures[i] - layout.pad);
+        unsigned position = (unsigned)(erasures[i] - first);
         int repeated = 0;
         for (int j = 0; j < n_native; j++) {
             repeated |= (native[j] == position) ? 1 : 0;
@@ -139,7 +116,7 @@ acch_native_erasures(const AcchLayout& layout, const int* erasures, int n_erasur
 
 /* The punctured parity symbols, in ezpwd's coordinates. */
 int
-acch_punctured_erasures(const AcchLayout& layout, unsigned* native) {
+rs28_punctured_erasures(const Rs28Layout& layout, unsigned* native) {
     int n_native = 0;
     for (int full = RS28_LOAD + layout.n_parity; full < RS28_SIZE; full++) {
         native[n_native++] = (unsigned)(full - layout.pad);
@@ -162,7 +139,7 @@ is_erasure(unsigned position, const unsigned* erasures, int n_erasures) {
  * parity @p check). ezpwd's coordinates: payload 0..n_payload-1, sent parity from n_payload on.
  */
 int
-acch_unerased_distance(const AcchLayout& layout, const uint8_t* received_data, const uint8_t* received_parity,
+rs28_unerased_distance(const Rs28Layout& layout, const uint8_t* received_data, const uint8_t* received_parity,
                        const uint8_t* data, const uint8_t* check, const unsigned* erasures, int n_erasures) {
     int distance = 0;
     for (int i = 0; i < layout.n_payload; i++) {
@@ -187,11 +164,12 @@ acch_unerased_distance(const AcchLayout& layout, const uint8_t* received_data, c
  * received word, the radius inside which a codeword is unique. ezpwd's own verdict is not enough: its
  * Berlekamp-Massey occasionally decodes past that radius (for FACCH, about 1.5% of words with 10 errors and the 9
  * punctured erasures), and now and then (a few random words in 1e7, issue #804) it reports a decode whose payload
- * and corrected parity form no codeword at all, 19 or more symbols from the received word. Callers take a passing
- * decode as proof of the burst, so the codeword is rebuilt from the payload and measured against what was received.
+ * and corrected parity form no codeword at all, 19 or more symbols from the received word. The ESS's soft-erasure
+ * retry meets words past the radius too (19 erasures and 5 errors, for one). Callers take a passing decode as proof of
+ * the burst, so the codeword is rebuilt from the payload and measured against what was received.
  */
 int
-acch_decode(const AcchLayout& layout, int* payload, const int* parity, const unsigned* erasures, int n_erasures) {
+rs28_decode(const Rs28Layout& layout, int* payload, const int* parity, const unsigned* erasures, int n_erasures) {
     ezpwd::RS<63, 35>* rs = rs28_instance();
     if (rs == nullptr) {
         return -2;
@@ -213,7 +191,7 @@ acch_decode(const AcchLayout& layout, int* payload, const int* parity, const uns
     uint8_t check[RS28_ROOTS] = {0};
     rs->encode(data, (unsigned)layout.n_payload, check);
     const int distance =
-        acch_unerased_distance(layout, received_data, received_parity, data, check, erasures, n_erasures);
+        rs28_unerased_distance(layout, received_data, received_parity, data, check, erasures, n_erasures);
     if ((2 * distance) + n_erasures > RS28_ROOTS) {
         return -1;
     }
@@ -223,21 +201,22 @@ acch_decode(const AcchLayout& layout, int* payload, const int* parity, const uns
 }
 
 int
-acch_decode_list(const AcchLayout& layout, int* payload, const int* parity, const int* erasures, int n_erasures) {
+rs28_decode_list(const Rs28Layout& layout, int* payload, const int* parity, const int* erasures, int n_erasures,
+                 int first) {
     unsigned native[RS28_ROOTS];
-    int n_native = acch_native_erasures(layout, erasures, n_erasures, native);
-    return acch_decode(layout, payload, parity, native, n_native);
+    int n_native = rs28_native_erasures(layout, erasures, n_erasures, first, native);
+    return rs28_decode(layout, payload, parity, native, n_native);
 }
 
 int
-acch_decode_fixed(const AcchLayout& layout, int* payload, const int* parity) {
+rs28_decode_fixed(const Rs28Layout& layout, int* payload, const int* parity) {
     unsigned native[RS28_ROOTS];
-    int n_native = acch_punctured_erasures(layout, native);
-    return acch_decode(layout, payload, parity, native, n_native);
+    int n_native = rs28_punctured_erasures(layout, native);
+    return rs28_decode(layout, payload, parity, native, n_native);
 }
 
 void
-acch_encode(const AcchLayout& layout, const int* payload, int* parity) {
+rs28_encode(const Rs28Layout& layout, const int* payload, int* parity) {
     ezpwd::RS<63, 35>* rs = rs28_instance();
     if (rs == nullptr) {
         /* No codec (its allocation failed at first use): all-zero parity, as documented in ez.h. */
@@ -256,86 +235,18 @@ acch_encode(const AcchLayout& layout, const int* payload, int* parity) {
 } // namespace
 
 /**
- * Reed-Solomon correction of an ESS section with optional erasures.
+ * Reed-Solomon correction of an ESS section: RS(44,16,29), RS(63,35) shortened by 19 with every parity symbol sent.
  *
- * ESS uses RS(44,16,29) over GF(64):
- *   - 16 payload hexbits (96 bits from ESS_B)
- *   - 28 parity hexbits (168 bits from ESS_A)
- *
- * The ezpwd RS<63,35> decoder maps ESS_B to positions 0-15 and ESS_A to 16-43.
- *
- * @param payload   96-bit payload array (ESS_B, converted to 16 hexbits).
- * @param parity    168-bit parity array (ESS_A, converted to 28 hexbits).
- * @param erasures  Erasure position array (RS symbol positions 0-43).
- * @param n_erasures Number of erasures (must be <= 28).
+ * @param payload   96-bit payload array (ESS_B, symbols 0..15).
+ * @param parity    168-bit parity array (ESS_A, symbols 16..43).
+ * @param erasures  Erasure positions in ESS symbols (0..43); out-of-range and repeated ones are ignored, and the first
+ *                  28 left are used.
+ * @param n_erasures Number of erasures.
  * @return Number of symbols corrected (erasures that held the right value not counted), or < 0 on failure.
  */
 int
 ez_rs28_ess(int payload[96], int parity[168], const int* erasures, int n_erasures) {
-    int ec = -2;
-    int i, j, k;
-    uint8_t b;
-    std::vector<uint8_t>* ess_a = ess_a_instance();
-    std::vector<uint8_t>* ess_b = ess_b_instance();
-    if (ess_a == nullptr || ess_b == nullptr) {
-        return ec;
-    }
-    ezpwd::RS<63, 35>* rs = rs28_instance();
-    if (rs == nullptr) {
-        return ec;
-    }
-
-    std::vector<int> ErasuresDyn;
-    for (i = 0; erasures != nullptr && i < n_erasures && i < 28; i++) {
-        ErasuresDyn.push_back(erasures[i]);
-    }
-
-    /* Convert payload bits to hexbits (16 hexbits = 96 bits) */
-    k = 0;
-    for (i = 0; i < 16; i++) {
-        b = 0;
-        for (j = 0; j < 6; j++) {
-            b = b << 1;
-            b = b + payload[k];
-            k++;
-        }
-        (*ess_b)[i] = b;
-    }
-
-    /* Convert parity bits to hexbits (28 hexbits = 168 bits) */
-    k = 0;
-    for (i = 0; i < 28; i++) {
-        uint8_t a = 0;
-        for (j = 0; j < 6; j++) {
-            a = a << 1;
-            a = a + parity[k];
-            k++;
-        }
-        (*ess_a)[i] = a;
-    }
-
-    /* Decode with erasures. ezpwd counts every erasure as a correction; count the symbols it changed instead, the
-       unit of the FACCH and SACCH decoders. */
-    uint8_t received_b[16];
-    uint8_t received_a[28];
-    DSD_MEMCPY(received_b, ess_b->data(), sizeof(received_b));
-    DSD_MEMCPY(received_a, ess_a->data(), sizeof(received_a));
-    ec = rs->decode(*ess_b, *ess_a, ErasuresDyn);
-    if (ec >= 0) {
-        ec = count_changed(received_b, ess_b->data(), 16) + count_changed(received_a, ess_a->data(), 28);
-    }
-
-    /* Convert ESS_B back to bits */
-    k = 0;
-    for (i = 0; i < 16; i++) {
-        for (j = 0; j < 6; j++) {
-            b = ((*ess_b)[i] >> (5 - j)) & 0x1;
-            payload[k] = b;
-            k++;
-        }
-    }
-
-    return ec;
+    return rs28_decode_list(kEssLayout, payload, parity, erasures, n_erasures, 0);
 }
 
 /**
@@ -349,7 +260,7 @@ ez_rs28_ess(int payload[96], int parity[168], const int* erasures, int n_erasure
  */
 int
 ez_rs28_facch(int payload[156], int parity[114], const int* erasures, int n_erasures) {
-    return acch_decode_list(kFacchLayout, payload, parity, erasures, n_erasures);
+    return rs28_decode_list(kFacchLayout, payload, parity, erasures, n_erasures, kFacchLayout.pad);
 }
 
 /**
@@ -363,27 +274,27 @@ ez_rs28_facch(int payload[156], int parity[114], const int* erasures, int n_eras
  */
 int
 ez_rs28_sacch(int payload[180], int parity[132], const int* erasures, int n_erasures) {
-    return acch_decode_list(kSacchLayout, payload, parity, erasures, n_erasures);
+    return rs28_decode_list(kSacchLayout, payload, parity, erasures, n_erasures, kSacchLayout.pad);
 }
 
 int
 ez_rs28_facch_fixed(int payload[156], int parity[114]) {
-    return acch_decode_fixed(kFacchLayout, payload, parity);
+    return rs28_decode_fixed(kFacchLayout, payload, parity);
 }
 
 int
 ez_rs28_sacch_fixed(int payload[180], int parity[132]) {
-    return acch_decode_fixed(kSacchLayout, payload, parity);
+    return rs28_decode_fixed(kSacchLayout, payload, parity);
 }
 
 void
 ez_rs28_facch_encode(const int payload[156], int parity[114]) {
-    acch_encode(kFacchLayout, payload, parity);
+    rs28_encode(kFacchLayout, payload, parity);
 }
 
 void
 ez_rs28_sacch_encode(const int payload[180], int parity[132]) {
-    acch_encode(kSacchLayout, payload, parity);
+    rs28_encode(kSacchLayout, payload, parity);
 }
 
 namespace {
@@ -439,14 +350,14 @@ seed_get_bit(const uint64_t* row, int bit) {
 /* The check rows of one code: parity bit i of a codeword is the XOR of the payload bits whose unit payload encodes to a
    parity with bit i set, so that XOR plus parity bit i is 0. */
 void
-seed_check_rows(ez_p25p2_seed_tables* tables, int kind, const AcchLayout& layout) {
+seed_check_rows(ez_p25p2_seed_tables* tables, int kind, const Rs28Layout& layout) {
     const int n_payload = layout.n_payload * 6;
     const int n_parity = layout.n_parity * 6;
     int parity[RS28_ROOTS * 6] = {0};
     for (int j = 0; j < n_payload; j++) {
         int unit[RS28_LOAD * 6] = {0};
         unit[j] = 1;
-        acch_encode(layout, unit, parity);
+        rs28_encode(layout, unit, parity);
         for (int i = 0; i < n_parity; i++) {
             if (parity[i] != 0) {
                 seed_set_bit(tables->check[kind][i], j);
@@ -487,7 +398,7 @@ seed_code_rows(ez_p25p2_seed_tables* tables, int kind, const uint64_t* masks) {
 }
 
 void
-seed_tables_kind(ez_p25p2_seed_tables* tables, int kind, const AcchLayout& layout, const BitRun* runs, size_t n_runs,
+seed_tables_kind(ez_p25p2_seed_tables* tables, int kind, const Rs28Layout& layout, const BitRun* runs, size_t n_runs,
                  const uint64_t* masks) {
     tables->payload_bits[kind] = layout.n_payload * 6;
     tables->checks[kind] = layout.n_parity * 6;

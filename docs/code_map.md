@@ -6625,8 +6625,8 @@ suite runs under this compiler.
     from any Phase 2 FACCH or SACCH whose real MAC checksum passed, whatever MAC it carries
     (`p25_sm_note_traffic_activity()` in `include/dsd-neo/protocol/p25/p25_traffic_activity.h`, issue #804: traffic,
     not control channel activity, named by the current Phase 2 synctype and the MAC's slot), never from a NID, an
-    ISCH/DUID structure or a voice Reed-Solomon word alone, which the list and soft decoders accept on a large share
-    of random input (`P25_P1_TSBK_SEQUENCE`, `P25_P2_ACCH_VERDICT`; limit in docs/signal-search.md).
+    ISCH/DUID structure or a voice Reed-Solomon word alone, which the list and soft decoders accept too often
+    on random input (`P25_P1_TSBK_SEQUENCE`, `P25_P2_ACCH_VERDICT`; limit in docs/signal-search.md).
     The Signal search avoid lists (issue #828, `signal_search_avoids.h/.c`): one permanent list, written only by the
     app-control store (`dsd_signal_search_avoids_permanent_set()`), and one session list, written only by the engine
     coordinator (`dsd_signal_search_avoids_session_set()`, session 0 clears it). Each holds at most
@@ -15798,28 +15798,40 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
 - `rs-12-9.c` / `<dsd-neo/fec/rs_12_9.h>`: the DMR full LC RS(12,9) syndrome and one-symbol correction, and
   `rs_12_9_shortened_parity()`, the 3 parity octets of the same generator over any data length up to 252 (9 is
   RS(12,9) itself; the DMR RAS keyed check uses 13, `dmr_ras_mac.c`). Tests: `FEC_BPTC_RS`.
+- `<dsd-neo/fec/ReedSolomon.hpp>`: the P25 Phase 1 Reed-Solomon codes, shortened RS(63) codes in parity-first order:
+  the header's RS(36,20,17), the LDU1 and TDULC link control's RS(24,12,13) and the LDU2 encryption sync's RS(24,16,9).
+  The positions past the sent symbols (36..62 or 24..62) are zero and never sent; a decode, hard or with erasures, that
+  would change one fails and leaves the data as received. A site fills the rest of an LDU2 whose voice stops partway
+  with one repeating pattern, and its encryption sync used to pass the soft retry by "correcting" such positions: a
+  clear call then showed as encrypted. The retry (`p25p1_rs_*_soft_reliability()`, `src/protocol/p25/phase1/`) erases at
+  most 7, 5 and 2 symbols (`P25P1_*_MAX_SOFT_ERASURES` in `<dsd-neo/protocol/p25/p25p1_soft.h>`, with the bound they
+  come from). Test: `P25P1_SOFT_RS`.
 - `ez.cpp` / `<dsd-neo/fec/ez.h>`: the P25 Phase 2 Reed-Solomon codes, all RS(63,35) over GF(64) (ezpwd, the only
-  file that includes it). The ESS is RS(44,16,29). FACCH and SACCH are shortened at the front and punctured at the
-  back: FACCH RS(45,26,20) (symbols 0..8 shortened, payload 9..34, sent parity 35..53, punctured 54..62), SACCH
-  RS(52,30,23) (0..4 shortened, payload 5..34, sent parity 35..56, punctured 57..62). Shortened symbols are known
-  zeros, never erasures (issue #804): erasing them as well cut FACCH from 9 correctable errors to 5 and SACCH from 11
-  to 8, and let about 1.2e-3 of random FACCH words pass by "correcting" a symbol that is zero on air.
+  file that includes it). The ESS is RS(44,16,29), shortened by 19 with every parity symbol sent. FACCH and SACCH are
+  shortened at the front and punctured at the back: FACCH RS(45,26,20) (symbols 0..8 shortened, payload 9..34, sent
+  parity 35..53, punctured 54..62), SACCH RS(52,30,23) (0..4 shortened, payload 5..34, sent parity 35..56, punctured
+  57..62). Shortened symbols are known zeros, never erasures (issue #804): erasing them as well cut FACCH from 9
+  correctable errors to 5 and SACCH from 11 to 8, and let about 1.2e-3 of random FACCH words pass by "correcting" a
+  symbol that is zero on air.
   - Coordinates: callers pass erasures as full RS(63,35) indices. `ez_rs28_facch()` and `ez_rs28_sacch()` drop
     shortened, out-of-range and repeated ones, translate the rest into ezpwd's shortened code (index minus the pad),
     and fail a decode that would correct a shortened symbol. The punctured symbols must be in the list (the fixed
     lists in `p25p2_frame.c`; the soft-erasure ranking in `p25p2_soft.c` adds sent symbols only).
   - A decode is accepted only when the codeword its payload re-encodes to lies within 2 x errors + erasures <= 28 of
-    the received word (`acch_unerased_distance()`). ezpwd's Berlekamp-Massey occasionally decodes past that radius
+    the received word (`rs28_unerased_distance()`). ezpwd's Berlekamp-Massey occasionally decodes past that radius
     (about 1.5% of FACCH words with 10 errors), where the codeword is no longer unique, and now and then reports a
     decode that is no codeword at all (a few random words in 1e7 on the soft-erasure ladder), which its own error
-    count does not reveal.
+    count does not reveal. All three codes go through the one check (`rs28_decode()`).
+  - The frame decoder's soft-erasure retry has a ceiling per code (`P25P2_*_MAX_SOFT_ERASURES` in `p25p2_frame.c`, with
+    the bound each comes from): 4 for FACCH, 6 for SACCH and 20 for the ESS, whose 28 erased parity symbols would
+    decode any word into an ALG and key ID.
   - The return value counts the sent symbols the decode changed; punctured fills are not counted. A failed decode
     writes nothing. `ez_rs28_ess()` counts in the same unit (an erasure that held the right value is no
     correction), so the terminal's ESS, FACCH and SACCH average corrections compare.
   - `ez_rs28_facch_fixed()` and `ez_rs28_sacch_fixed()` erase the punctured symbols only and allocate nothing, for
     trial decodes. `ez_rs28_facch_encode()` and `ez_rs28_sacch_encode()` give the sent parity of a payload (all
     zeros if the codec could not be allocated). Tests:
-    `P25_P2_RS_SHORTENED`, `P25_P2_RS28_LIMITS`, `P25_P2_FACCH_RS`, `FEC_BLOCK_CODES`.
+    `P25_P2_RS_SHORTENED`, `P25_P2_ESS_CARRIER`, `P25_P2_RS28_LIMITS`, `P25_P2_FACCH_RS`, `FEC_BLOCK_CODES`.
   - `ez_p25p2_seed_tables_get()` (issue #804): a scrambled FACCH or SACCH as GF(2) equations in its 44-bit scrambling
     code, for P25 Phase 2 code recovery. Per kind: the burst bit of each sent codeword bit (the layouts
     `p25p2_frame.c` gathers by), the 114 (FACCH) or 132 (SACCH) check rows over the codeword bits (built from
@@ -16215,8 +16227,9 @@ of the site broadcasts with that octet (0xE9, 0xFA, 0xFB and 0xFC have none; 0xF
 `P25_P2_VPDU_CORE`, `P25_CC_BLOCK_PHASE`, `P25_LCW_SITE_BROADCASTS`.
 
 P25 link control that did not pass a hard RS decode. Link control (LDU1, TDULC) has RS(24,12,13) and an inner Hamming
-or Golay code but no CRC, and the soft-erasure retry that recovers a failed decode passes about a quarter of random
-input. `p25_lcw_checked()` (`p25_lcw_ctx::lc_hard`) therefore gates what a link control stores about the site and the
+or Golay code but no CRC, and the soft-erasure retry that recovers a failed decode passes far more random input than a
+hard decode does (up to 3.6e-4 of it, against 1.8e-6). `p25_lcw_checked()` (`p25_lcw_ctx::lc_hard`) therefore gates
+what a link control stores about the site and the
 system, as the secondary control channel forms already were: Channel Identifier Update (0x58, 0x59), System Service
 Broadcast (0x60), Secondary Control Channel Broadcast (0x61, 0x66), Adjacent Site Status (0x62, 0x67), RFSS Status
 (0x63, 0x68), Network Status (0x64, 0x69), Protection Parameter Broadcast (0x65), and the unit activity row of a
@@ -17383,8 +17396,8 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   proof needs a Reed-Solomon decode that succeeded with its parity check intact, which no option relaxes: a FACCH or
   SACCH that needed the soft-erasure retry (at most 4 or 6 extra erasures, see the P25 Phase 2 voice dispatch), or an
   ESS that needed `p25p2_ess_decode_with_soft_erasures()`'s erasures, still decodes for its content but proves nothing,
-  since erasures spend the code's check (the shortened RS(63,35)
-  ESS with all 28 parity symbols erased decodes any payload). And a slot's ESS_B that the carrier left
+  since erasures spend the code's check (the ESS retry passes about 7e-4 of random words). And a slot's ESS_B that the
+  carrier left
   (`p25_p2_ess_b_stale`, set when the carrier's decoding is forgotten, cleared by the next 4V burst's fragment) is not
   decoded at all: a 2V burst ahead of any 4V burst would read the old carrier's ALG, KID and MI from it, and
   prove the new seed with it. An unscrambled FACCH/SACCH (DUID 15, 12, 13) never tests the seed, so a call carried only

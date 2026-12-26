@@ -7,7 +7,7 @@
  * Phase 2 scrambling codes they give the signal search (issue #804). Call each only after the message passed its CRC
  * (TSBK CRC-16, MBT header CRC-16 and CRC-32, Phase 2 MAC CRC-12/16) and was handled, with that message's own values:
  * never decoder state (p2_wacn, p2_sysid, p2_cc, RFSS/site, which hard-set values, caches and other messages also
- * write), a voice LCW (its Reed-Solomon word accepts random input) or a fill-in. The record binds a site and the
+ * write), a voice LCW (its Reed-Solomon decode is its only check) or a fill-in. The record binds a site and the
  * location registration area to the SYSID the message carries, as the search does. The carrier's proven Phase 2 NAC,
  * which a burst's Reed-Solomon check or a network status's CRC proves, is noted to the search here too
  * (p25_search_note_proven_nac()). */

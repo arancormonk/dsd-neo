@@ -92,6 +92,22 @@ uint8_t p25p1_llr_reliability(const int16_t* llr, int bit_count);
 int p25p1_build_rs_ranked_erasures(const uint8_t* data_reliab, int data_symbols, const uint8_t* parity_reliab,
                                    int parity_symbols, int min_erasures, int* erasures, int max_erasures);
 
+/**
+ * The most symbols each soft Reed-Solomon retry erases. A retry tries the 1, 2, 3, ... weakest symbols in turn, and
+ * with e of them erased a random word passes the shortened code (n sent symbols, r of them parity) with probability
+ *   P(e) ~ sum_{i <= floor((r - e) / 2)} C(n - e, i) * 63^i / 64^(r - e),
+ * so a word passes somewhere on the ladder with at most the sum over its rungs, the hard decode (e = 0) included. With
+ * r of them erased any word passes. The header (r = 16) and the link control (r = 12) take the largest cap that
+ * keeps the sum below 1e-3: 1.6e-4 at 7 (8 would add 1.2e-3) and 3.6e-4 at 5 (6 would add 3.0e-3). The LDU2
+ * encryption sync has r = 8, and its hard decode alone passes 6e-4: 2 keeps the sum at 6.3e-3, where 4 would make it
+ * 5.2e-2.
+ */
+enum {
+    P25P1_HDU_MAX_SOFT_ERASURES = 7,
+    P25P1_LC_MAX_SOFT_ERASURES = 5,
+    P25P1_LDU2_ES_MAX_SOFT_ERASURES = 2,
+};
+
 int p25p1_rs_36_20_17_soft_reliability(char* data, const char* parity, const uint8_t* data_reliab,
                                        const uint8_t* parity_reliab);
 int p25p1_rs_24_12_13_soft_reliability(char* data, const char* parity, const uint8_t* data_reliab,

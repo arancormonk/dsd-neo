@@ -933,8 +933,8 @@ test_hdu_cut_by_an_input_interruption_publishes_nothing(void) {
     return rc;
 }
 
-/* An HDU's crypto tuple is received only when the hard Reed-Solomon decode passed: a soft-erasure retry can spend the
-   whole parity budget and accept an arbitrary payload, so it is resolved (decryption as before) but not vouched for, as
+/* An HDU's crypto tuple is received only when the hard Reed-Solomon decode passed: a soft-erasure retry spends
+   part of the parity and passes far more random input, so it is resolved (decryption as before) but not vouched for, as
    a Phase 2 ESS that needed soft erasures is not. */
 static int
 test_hdu_soft_recovered_crypto_is_not_received(void) {

@@ -455,6 +455,109 @@ test_ess_counts_changed_symbols(void) {
     return rc;
 }
 
+/* One ESS word (indices 0..43) through ez_rs28_ess(); whether the payload came back as @p want. */
+int
+decode_ess(const uint8_t* rx, const int* erasures, int n_erasures, const uint8_t* want, bool* exact) {
+    int payload[96];
+    int parity[168];
+    int want_bits[96];
+    symbols_to_bits(rx, 16, payload);
+    symbols_to_bits(rx + 16, 28, parity);
+    symbols_to_bits(want, 16, want_bits);
+    const int ec = ez_rs28_ess(payload, parity, erasures, n_erasures);
+    *exact = std::equal(payload, payload + 96, want_bits);
+    return ec;
+}
+
+/* The ESS radius, 2 x errors + erasures <= 28: every split of it decodes, and an ESS past it that ezpwd still decodes
+   fails and leaves the payload alone. */
+int
+test_ess_radius(void) {
+    /* 19 erased symbols and 5 errors outside them, 29 against the 28 parity symbols: ezpwd reaches a codeword. */
+    static const int kFarPosition[5] = {25, 26, 27, 28, 29};
+    static const uint8_t kFarError[5] = {1, 1, 1, 2, 47};
+    Rng rng{0x80410BULL};
+    int rc = 0;
+    for (int trial = 0; trial < 50; trial++) {
+        Word full(63, 0);
+        for (int i = 19; i < 35; i++) {
+            full[(size_t)i] = (uint8_t)(rng() & 0x3F);
+        }
+        reference_encode(&full);
+        const uint8_t* sent = &full[19];
+        bool exact = false;
+
+        for (int errors = 0; errors <= 14; errors++) {
+            uint8_t rx[44];
+            std::copy(sent, sent + 44, rx);
+            const int n_erased = 28 - (2 * errors);
+            int erased[28] = {0};
+            const int first = (int)(rng() % 44);
+            for (int i = 0; i < n_erased + errors;
+                 i++) { // consecutive symbols, wrapping: all wrong, the first ones erased
+                const int position = (first + i) % 44;
+                rx[position] ^= (uint8_t)(1 + (rng() % 63));
+                if (i < n_erased) {
+                    erased[i] = position;
+                }
+            }
+            const int ec = decode_ess(rx, erased, n_erased, sent, &exact);
+            if (ec != n_erased + errors || !exact) {
+                DSD_FPRINTF(stderr, "ESS radius: trial %d, %d errors and %d erasures: got %d (payload %s)\n", trial,
+                            errors, n_erased, ec, exact ? "exact" : "wrong");
+                rc = 1;
+            }
+        }
+
+        uint8_t outside[44];
+        std::copy(sent, sent + 44, outside);
+        int erased[19];
+        for (int i = 0; i < 19; i++) {
+            outside[i] ^= 1;
+            erased[i] = i;
+        }
+        for (int i = 0; i < 5; i++) {
+            outside[kFarPosition[i]] ^= kFarError[i];
+        }
+        const int ec = decode_ess(outside, erased, 19, outside, &exact);
+        if (ec >= 0 || !exact) {
+            DSD_FPRINTF(stderr, "ESS past the radius: trial %d got %d (payload %s)\n", trial, ec,
+                        exact ? "as received" : "changed");
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* Out-of-range and repeated entries of an ESS erasure list take none of its 28 places. */
+int
+test_ess_erasure_list_filtered(void) {
+    Rng rng{0x80410CULL};
+    int rc = 0;
+    for (int trial = 0; trial < 50; trial++) {
+        Word full(63, 0);
+        for (int i = 19; i < 35; i++) {
+            full[(size_t)i] = (uint8_t)(rng() & 0x3F);
+        }
+        reference_encode(&full);
+        uint8_t rx[44];
+        std::copy(&full[19], &full[19] + 44, rx);
+        int erased[33] = {-1, 44, 63, 0, 0};
+        for (int i = 0; i < 28; i++) {
+            rx[i] ^= (uint8_t)(1 + (rng() % 63));
+            erased[5 + i] = i;
+        }
+        bool exact = false;
+        const int ec = decode_ess(rx, erased, 33, &full[19], &exact);
+        if (ec != 28 || !exact) {
+            DSD_FPRINTF(stderr, "ESS erasure list: trial %d got %d (payload %s)\n", trial, ec,
+                        exact ? "exact" : "wrong");
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
 /* Received words (found by a Monte Carlo of the frame decoder's soft-erasure ladder on random words) on which ezpwd
    reports a successful decode that is no codeword: the payload it returns re-encodes to a codeword 19 or more sent
    symbols away from the received word, outside 2 x errors + erasures <= 28, though ezpwd located few enough errors
@@ -559,6 +662,8 @@ main(void) try {
     rc |= test_shortened_indices_in_erasure_list_ignored();
     rc |= test_fixed_entry_matches_vector_entry();
     rc |= test_ess_counts_changed_symbols();
+    rc |= test_ess_radius();
+    rc |= test_ess_erasure_list_filtered();
     rc |= test_non_codeword_decode_rejected();
     rc |= test_random_words_rarely_pass();
     return rc;
