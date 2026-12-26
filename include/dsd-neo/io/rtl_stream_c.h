@@ -674,8 +674,7 @@ int rtl_stream_request_decode_demod_profile(int cqpsk_enable, int symbol_rate_hz
  * finds without a symbol profile stays queued until one arrives, and the two apply at the same block boundary. A
  * digital family request leaves the analog family whenever the stream runs it (rtl_stream_analog_family_active()),
  * including after a symbol profile applied on its own (a typed digital scan row, a CQPSK toggle) has moved the front
- * end off the monitor output: such a profile never leaves the family itself, and the decoder asks for the digital
- * family only when its configured mode is digital, not for a typed digital scan row on an analog session.
+ * end off the monitor output: such a profile never leaves the family itself.
  *
  * @param family   dsd_rx_family: DSD_RX_FAMILY_ANALOG or DSD_RX_FAMILY_DIGITAL.
  * @param kind     dsd_analog_demod for the analog family: FM (the discriminator) or AM (the envelope detector).

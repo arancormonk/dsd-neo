@@ -501,8 +501,8 @@ squelch_note_airspy_controls(const dsd_airspy_config* config) {
  * to the family its row wanted. */
 static std::atomic<uint32_t> g_live_family_requests{0U};
 
-/* What supersedes a retune profile queued with no family (issue #582): a typed digital row's on a -fA or -fM session,
- * whose configured mode is analog, or any retune of a digital-only session. The profile records the count when it is
+/* What supersedes a retune profile queued with no family (issue #582): a digital channel's, the front end running
+ * the digital family already. The profile records the count when it is
  * queued (rtl_stream_store_pending_retune_profile()), and one counted after that is the newer word on what the front
  * end runs, so the profile's symbol profile does not land (rtl_stream_retune_symbols_superseded()) and the retune moves
  * the centre only. Two things count:
@@ -14315,9 +14315,9 @@ rtl_stream_apply_analog_request(int kind, int width_hz) {
  * publishes and the decoder times the switch by. That includes a front end a symbol profile applied without a family
  * request (a CQPSK toggle under -fA, a typed digital scan row) has moved off the monitor output with the family flag
  * still set: such a profile never leaves the family, so without the switch the digital mode's own profile would land
- * on the analog session, where a profile without CQPSK runs monitor audio. The decoder asks for the digital family
- * only when its configured mode is digital (svc_publish_symbol_profile()), so a typed digital row on an analog session
- * republishes its symbol profile without one and keeps the monitor output it has always had. */
+ * on the analog session, where a profile without CQPSK runs monitor audio, whose level is far below what the decoder's
+ * sync calibration takes (DSD_WARM_START_MIN_SPAN). So the decoder asks for the digital family for every digital decode,
+ * a typed digital row's on an analog session included (issue #1195). */
 static void
 rtl_stream_apply_analog_profile_params(int family, int kind, int width_hz, int next_cqpsk, int next_symbol_rate_hz,
                                        int next_cqpsk_explicit) {

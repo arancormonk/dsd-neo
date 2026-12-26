@@ -85,8 +85,8 @@ typedef struct {
     uint64_t key_epoch;
     /* The live receive-family requests the front end had accepted when the staged tune was queued
      * (dsd_engine_scan_family_requests(); issue #526), and whether that tune attached a receive family, which any later
-     * request supersedes (dsd_engine_scan_retune_attaches_family()). A tune that attached none (a typed digital row on
-     * an analog session) only a later analog request supersedes while the scan runs (a scan leave, which supersedes
+     * request supersedes (dsd_engine_scan_retune_attaches_family()). A tune that attached none (a digital row's,
+     * the front end being digital already) only a later analog request supersedes while the scan runs (a scan leave, which supersedes
      * it too, ends the scan), which the stream's count of such supersedes says
      * (dsd_engine_scan_familyless_retune_supersedes(); issue #582). */
     uint32_t family_requests;
@@ -2013,8 +2013,7 @@ dsd_engine_channel_scan_step_manual(dsd_opts* opts, dsd_state* state) {
  *
  * A leave that switches the front end's family, or its analog kind (an nfm row's FM monitor on an -fM session, issue
  * #524), also drops the analog monitor block the decoder has part-collected from the old family's or kind's output, as
- * a decode-mode change between them does. A leave from a typed digital row switches neither (the row kept the front
- * end on the analog family, on the row's channel): getSymbol() drops that block itself, and collects nothing, until
+ * a decode-mode change between them does. After a leave from a typed digital row getSymbol() collects nothing until
  * the monitor this requests is published (issue #582). Before any of its requests the leave supersedes the retunes
  * queued with no family (a typed row's: dsd_engine_scan_supersede_familyless_retunes()), so one the controller lands
  * late moves its centre only and does not undo the configured decoder's profile. */

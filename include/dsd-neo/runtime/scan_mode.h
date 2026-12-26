@@ -376,8 +376,8 @@ dsd_decode_mode_profile dsd_scan_mode_effective_profile(const dsd_opts* opts, co
  * input the stream's live output rate. While the RTL front end runs the analog family after an analog row, or an
  * analog retune or request, or a retune that carries the digital family, is still outstanding (issue #583:
  * dsd_rtl_stream_metrics_hook_family_landing_after_pending()), and the settings in force are no analog monitor's
- * (dsd_opts_is_analog_family(); a typed digital row's on any session, issue #1195), a row with a symbol clock (@p symbol_rate_hz > 0) lands the digital family
- * with its tune, whose output rate differs from the monitor's resampled audio rate and from the rate a digital front
+ * (dsd_opts_is_analog_family(); a typed digital row's on any session, issue #1195), a row with a symbol clock
+ * (@p symbol_rate_hz > 0) lands the digital family with its tune, whose output rate differs from the monitor's resampled audio rate and from the rate a digital front
  * end runs before that landing: the rate is then the one that family will run at for @p symbol_rate_hz and @p cqpsk
  * (dsd_rtl_stream_metrics_hook_output_rate_for_family()), so the decoder and the TED the tune queues are timed for the
  * samples they will get. A row timed again while its own retune, carrying the digital family, is outstanding (a
