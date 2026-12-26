@@ -3110,6 +3110,7 @@ typedef struct {
     int avoid_first;       /* the operator avoided row 0 */
     const char* input_dev; /* NULL: a receiver */
     int enters;            /* the pass past -t enters a row */
+    int late_list;         /* the list arrives after a pass without one, as an import mid-run */
 } opening_carrier_case;
 
 static int
@@ -3147,6 +3148,13 @@ opening_carrier_case_run(const opening_carrier_case* c) {
     state->analog_rx.carrier_open = 1;
     state->analog_rx.gate = (uint8_t)c->gate;
 
+    if (c->late_list) {
+        state->lcn_freq_count = 0;
+        stamp_monitor_carrier(state);
+        noCarrier(opts, state);
+        rc |= expect_true(c->label, g_rtl_tune_calls == 0 && state->scan_y_opening_stay == 0U);
+        state->lcn_freq_count = 2;
+    }
     /* Within -t of the start nothing moves, whatever the verdict. */
     stamp_monitor_carrier(state);
     noCarrier(opts, state);
@@ -3183,15 +3191,16 @@ opening_carrier_case_run(const opening_carrier_case* c) {
 int
 test_opening_carrier_does_not_hold_a_typed_scan(void) {
     static const opening_carrier_case cases[] = {
-        {"opening: no policy", 0, DSD_ANALOG_TONE_GATE_OFF, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1},
-        {"opening: tone pending", 0, DSD_ANALOG_TONE_GATE_PENDING, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1},
-        {"opening: tone allowed", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1},
-        {"opening: tone rejected", 0, DSD_ANALOG_TONE_GATE_REJECTED, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1},
-        {"opening: AM session", 1, DSD_ANALOG_TONE_GATE_OFF, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1},
-        {"opening: analog-only list", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_NFM, 0, 0, NULL, 0},
-        {"opening: untyped list", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_INHERIT, 1, 0, NULL, 0},
-        {"opening: digital row avoided", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_DMR, 0, 1, NULL, 0},
-        {"opening: replay", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_DMR, 0, 0, "iqreplay:capture.iq.json", 0},
+        {"opening: no policy", 0, DSD_ANALOG_TONE_GATE_OFF, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1, 0},
+        {"opening: tone pending", 0, DSD_ANALOG_TONE_GATE_PENDING, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1, 0},
+        {"opening: tone allowed", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1, 0},
+        {"opening: tone rejected", 0, DSD_ANALOG_TONE_GATE_REJECTED, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1, 0},
+        {"opening: AM session", 1, DSD_ANALOG_TONE_GATE_OFF, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1, 0},
+        {"opening: analog-only list", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_NFM, 0, 0, NULL, 0, 0},
+        {"opening: untyped list", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_INHERIT, 1, 0, NULL, 0, 0},
+        {"opening: digital row avoided", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_DMR, 0, 1, NULL, 0, 0},
+        {"opening: replay", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_DMR, 0, 0, "iqreplay:capture.iq.json", 0, 0},
+        {"opening: list imported mid-run", 0, DSD_ANALOG_TONE_GATE_ALLOWED, DSD_SCAN_MODE_DMR, 0, 0, NULL, 1, 1},
     };
     int rc = 0;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {

@@ -432,7 +432,6 @@ int test_typed_scan_analog_rows_hold_on_carrier(void);
 int test_typed_scan_nfm_row_tone_rejection_steps(void);
 int test_typed_scan_tone_rejection_with_a_refused_row(void);
 int test_opening_carrier_does_not_hold_a_typed_scan(void);
-int test_opening_stay_ignores_an_ended_rejection(void);
 int test_typed_scan_tone_rejection_weighs_an_am_row(void);
 int test_typed_scan_tone_rejection_weighs_same_frequency_rows(void);
 int test_typed_scan_respelled_policy_rejects_alike(void);
@@ -478,6 +477,7 @@ int test_carrier_boundary_forgets_the_access_codes(void);
 int test_rx_tone_survives_no_carrier(void);
 #ifdef DSD_NEO_TEST_RTL_WRAP
 int test_tone_rejection_that_ended_steps_the_legacy_scan(void);
+int test_opening_stay_ignores_an_ended_rejection(void);
 int test_tone_check_holds_the_legacy_scan_while_the_verdict_is_pending(void);
 int test_allowed_traffic_holds_the_legacy_scan_before_its_block_ends(void);
 int test_tone_check_leaves_no_hangtime_tail(void);

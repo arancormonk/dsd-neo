@@ -1965,6 +1965,7 @@ main(void) {
     rc |= test_tone_rejection_steps_the_legacy_scan();
     rc |= test_tone_rejection_stays_on_a_single_row();
     rc |= test_tone_rejection_that_ended_steps_the_legacy_scan();
+    rc |= test_opening_stay_ignores_an_ended_rejection();
     rc |= test_tone_check_holds_the_legacy_scan_while_the_verdict_is_pending();
     rc |= test_allowed_traffic_holds_the_legacy_scan_before_its_block_ends();
     rc |= test_tone_check_leaves_no_hangtime_tail();
@@ -1977,7 +1978,6 @@ main(void) {
     rc |= test_typed_scan_nfm_row_tone_rejection_steps();
     rc |= test_typed_scan_tone_rejection_with_a_refused_row();
     rc |= test_opening_carrier_does_not_hold_a_typed_scan();
-    rc |= test_opening_stay_ignores_an_ended_rejection();
     rc |= test_typed_scan_tone_rejection_weighs_an_am_row();
     rc |= test_typed_scan_tone_rejection_weighs_same_frequency_rows();
     rc |= test_typed_scan_respelled_policy_rejects_alike();
