@@ -347,9 +347,8 @@ dmr_bs_next_slot(dmr_bs_ctx* ctx) {
    ten million bursts at 5 % bit errors, a miscorrected TACT never: it is not whole. The burst is left to the hunt, which reads
    its CACH back. */
 static int
-dmr_bs_order_is_lost(const dsd_state* state, dmr_bs_ctx* ctx) {
+dmr_bs_order_is_lost(dmr_bs_ctx* ctx) {
     if (!dmr_bs_slot_is_confirmed(ctx) || ctx->tact_bits[1] == ctx->internalslot
-        || dsd_state_frame_read_lost(state, ctx->carrier_seq) /* a CACH cut by an interruption is erasures */
         || dmr_tact_was_corrected(ctx->tact_bits, ctx->cachdata)) {
         ctx->clean_tacts_against = 0U;
         return 0;
@@ -370,6 +369,9 @@ collect_dmr_bs_cach_and_tact(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) 
     if (dmr_bs_timeline_broke(state, ctx)) {
         return 0; /* a CACH of two streams names no slot */
     }
+    if (dsd_state_frame_read_lost(state, ctx->carrier_seq)) {
+        return 1; /* nor does one an input interruption cut, which is erasures: the burst is read past and dropped */
+    }
 
     for (int i = 0; i < 7; i++) {
         ctx->tact_bits[i] = ctx->cachdata[i];
@@ -385,7 +387,7 @@ collect_dmr_bs_cach_and_tact(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) 
     }
 
     ctx->internalslot = dmr_bs_next_slot(ctx);
-    if (dmr_bs_order_is_lost(state, ctx)) {
+    if (dmr_bs_order_is_lost(ctx)) {
         return 0;
     }
     ctx->prev_slot = (int8_t)ctx->internalslot;

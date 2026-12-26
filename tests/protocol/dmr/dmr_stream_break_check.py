@@ -8,7 +8,7 @@ slot or decoded at the old call's position, and one taken for burst F published 
 Break: a symbol capture holds system Y's calls from inside a superframe, noise, then system X's up to inside a
 superframe. Looped (-~), its second pass starts with a break in the stream under X's calls. The first pass read the same
 symbols from a cold start, so both passes must decode alike, to the frame. Y starts and X stops at bursts of every slot
-phase, on one 144-symbol grid or on two, under one colour code or two; the MS reader has the same cases.
+phase, on one 144-symbol grid or on two, under one colour code or two; the MS reader has the same cases under one, since it takes another only once it repeats.
 
 Splice: Y follows X at once on the same grid, in the other slot order, with no break. Only the bursts read before two
 TACTs told the order apart may go to the wrong slot.
@@ -113,9 +113,9 @@ def decoded(lines):
             held -= 1
         elif frame:
             found.append(("frame", slot, frame.group(1)))
-        call = re.search(r"TGT=(\d+)", line)
+        call = re.search(r"(SLOT \d)?\s*TGT=(\d+) SRC=(\d+)", line)
         if call:
-            found.append(("call", int(call.group(1))))
+            found.append(("call", *call.groups()))
     return found
 
 
@@ -140,9 +140,11 @@ def break_case(binary, root, name, x, y, y_from, x_to, seed):
 def splice_case(binary, root, name, x, y, frames, x_bursts, y_from):
     y = y[y_from * BURST:y_from * BURST + 4 * SUPERFRAME]
     cold, _ = right_and_wrong(decoded(run(binary, root, f"{name}-cold", y)[0]), frames)
-    right, wrong = right_and_wrong(decoded(run(binary, root, name, x[:x_bursts * BURST] + y)[0]), frames)
-    # A cold start may find its first burst A one superframe of a slot sooner.
-    if cold == 0 or right < cold - 24 or wrong > 3:
+    spliced = decoded(run(binary, root, name, x[:x_bursts * BURST] + y)[0])
+    right, wrong = right_and_wrong(spliced, frames)
+    # A cold start may find its first burst A one superframe of a slot sooner. Only the first burst's frames may be misplaced.
+    first = right_and_wrong([entry for entry in spliced if entry[0] == "frame" and entry[2] in frames][:3], frames)[1]
+    if cold == 0 or right < cold - 24 or wrong > first:
         return f"{name}: {right} of Y's frames right and {wrong} on the wrong slot, {cold} right from a cold start"
     return None
 
@@ -181,12 +183,12 @@ def main():
             signals = {name: pool.submit(generate, generator, root, name, kind, options) for name, kind, options in (
                 ("x", "bs", (*both, "3", *X_CALLS)), ("y1", "bs", (*both, "7", "--cc", "1", *Y_CALLS)),
                 ("y2", "bs", (*both, "7", "--cc", "2", *Y_CALLS)), ("mx", "ms", ("--ms", *X_CALLS)),
-                ("my1", "ms", ("--ms", "--cc", "1", *Y_CALLS)), ("my2", "ms", ("--ms", "--cc", "2", *Y_CALLS)))}
+                ("my", "ms", ("--ms", "--cc", "1", *Y_CALLS)))}
             signals = {name: future.result() for name, future in signals.items()}
-            x, mx = signals["x"][0], signals["mx"][0]
+            x, mx, my = signals["x"][0], signals["mx"][0], signals["my"][0]
             jobs = []
             for step in range(6):
-                y, my = (signals[name + ("1" if step % 2 == 0 else "2")][0] for name in ("y", "my"))
+                y = signals["y1" if step % 2 == 0 else "y2"][0]
                 # Bursts of X's fifth superframe on, the slot phases of X's end and Y's start the same and opposite.
                 x_to, y_from = (5 * 12 + 2 * step + step // 3) * BURST, (4 * 12 + 5 * step) * BURST
                 jobs.append((break_case, f"grid-{step}", x, y, y_from, x_to, step))
@@ -195,9 +197,9 @@ def main():
             # An MS break right on Y's burst A, in each part of X's superframe the reader reads or skips: its own burst, the
             # other slot's after burst A, and what is read ahead after burst F.
             for x_burst in (59, 60, 61, 69):
-                jobs.append((break_case, f"ms-burst-a-{x_burst}", mx, signals["my1"][0], 46 * BURST, x_burst * BURST, 0))
+                jobs.append((break_case, f"ms-burst-a-{x_burst}", mx, my, 46 * BURST, x_burst * BURST, 0))
             # A break after which Y's sync comes within the part of X's burst being read.
-            jobs.append((break_case, "ms-sync-ahead", mx, signals["my1"][0], 46 * BURST + 24, 60 * BURST + 12, 0))
+            jobs.append((break_case, "ms-sync-ahead", mx, my, 46 * BURST + 24, 60 * BURST + 12, 0))
             jobs.append((break_case, "bs-sync-ahead", x, signals["y1"][0], 46 * BURST + 24, 60 * BURST + 90, 0))
             for step, name in enumerate(("y1", "y2", "y1", "y2")):
                 y, frames = signals[name]

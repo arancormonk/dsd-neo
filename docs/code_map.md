@@ -6542,8 +6542,8 @@ suite runs under this compiler.
   tuning thread (a P25 watchdog tick's retune is the decoder thread's own);
   `trunk_scan_switch_to()` (which also covers the forced release's own apply) and its rollback, which restores the
   record without the evidence and so drops the part; a colour-code change on the carrier (the confidence lock onto
-  another code and its relock, BS and MS voice alike; the MS/direct slot type, `dmr_ras_note_color_code()`); a voice
-  reader's end on a broken timeline (not a gap in the radio stream) or a lost slot order, which forgets the code a change
+  another code and its relock, BS and MS voice alike; the MS/direct slot type, `dmr_ras_note_color_code()`); the BS
+  burst loop's end on a broken timeline (not a gap in the radio stream) or a lost slot order, which forgets the code a change
   would be told by; the DMR
   reset command; a user move
   (`ui_user_move_forgets_identity()`); and the guarded no-carrier step (`dsd_engine_no_carrier_identity_stale()`), so
@@ -18200,13 +18200,14 @@ Private per-protocol modules worth knowing about:
   (`dmr_bs_order_is_lost()`): another system took the frequency over with no break, or the input lost a burst. Such an exit
   leaves no data blocks, CACH fragments, published colour code or RAS evidence (`drop_dmr_bs_reception()`); every exit clears a burst
   hint left at voice, since it drops the slot's staged audio and the mixer's slot preference reads the hint. The gate's lock
-  goes at every exit, so the next reception's first repeater data burst, unless an idle, only counts toward the lock and is
-  dropped. A carrier boundary and a gap in the radio stream are the engine's to settle: over a gap the colour code and RAS
+  goes at every exit, so until the next reception proves a colour code its
+  data bursts, idles aside, are dropped while they are pending. A carrier boundary and a gap in the radio stream are the engine's to settle: over a gap the colour code and RAS
   evidence stay (`dmr_reception_is_the_engines()`, `dmr_reception.h`). Limits: the
   first burst after such a takeover still goes to the old slot, a lone header right after it can be missed, and a takeover
   whose TACTs all need a correction is not seen.
-  `dmrMS()` ends its superframe at a break in the timeline too, and clears the data blocks, the gate, the published
-  colour code, the RAS evidence, the slot proven and its voice hint (`dmr_ms_leave_broken_timeline()`); a break in the hunt
+  `dmrMS()` ends its superframe at a break in the timeline too, and clears the data blocks, the voice
+  gate and its voice hint (`dmr_ms_leave_broken_timeline()`). The colour-code lock stays, since an MS header is dispatched before
+  a lock and would take the last system's identity for its own: another code has to repeat first. A break in the hunt
   between two superframes is not seen, so the next burst A there still plays on the old gate.
   A BS voice sync is an inverted data sync: voice syncs on four adjacent bursts (one burst apart on the symbol clock,
   the bootstrap's included; a lost burst breaks the run) with no voice gate open (data at the wrong polarity), two failed data bursts whose first AMBE frame passes FEC at the other polarity (a
@@ -18533,9 +18534,7 @@ Private per-protocol modules worth knowing about:
   a checked 0x3E status, its rest LSN 0 included, a checked XPT alert, CSBK or short LC), a checked note of another
   system (a Connect Plus short LC after a Capacity Plus one) replaces it, and it counts only while fresh: after the
   no-carrier pass (on an untrunked input, an external scanner's move to another channel may be the only sign) the
-  standard layout holds until fresh checked evidence, and a carrier boundary resets it. An MS header that names another
-  colour code than the last checked one while the gate is locked on none (after a voice reader ended with its reception, issue
-  #1176) is read with the standard layout too. A sync of another protocol drops
+  standard layout holds until fresh checked evidence, and a carrier boundary resets it. A sync of another protocol drops
   the record and so ends the layout until the next checked Cap+ or XPT message (a decided limit: in multi-protocol
   decoding the sync may be noise). Only a voice channel
   user opens a call,

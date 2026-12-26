@@ -35,7 +35,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "dmr_address_layout.h"
 #include "dmr_confidence.h"
 #include "dmr_vcrypt.h"
 #include "test_support.h"
@@ -1076,7 +1075,7 @@ test_ms_voice_superframe_split_by_a_carrier_boundary_is_dropped(void) {
 
 /* A break in the stream's timeline does the same (issue #1176): what comes after it is another reception's. The sixth burst
    completes no embedded LC of the left call, wherever the break falls before its end, and the reader reads one
-   dibit of the next stream. The voice gate closes and the published colour code goes, also when the break falls in
+   dibit of the next stream. The voice gate closes, also when the break falls in
    what is read ahead after a whole superframe, so the next burst A plays nothing before its own bursts open the gate. */
 static void
 test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
@@ -1100,7 +1099,6 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
         opts->floating_point = 1;
         opts->pulse_digi_out_channels = 1;
         open_voice_gate(state, 11U);
-        state->dmr_ras_signatures = 1U;
         g_epoch_at = k_case[c].at;
 
         dmrMS(opts, state);
@@ -1110,9 +1108,7 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
         assert(g_process_mbe_calls == 12 + (3 * k_case[c].lcs));
         assert(g_stream_index == k_case[c].read_to);
         assert(state->dmr_confidence_voice_open[0] == (broken ? 0U : 1U));
-        assert(state->dmr_confidence_locked == (broken ? 0U : 1U));
-        assert(state->dmr_color_code == (broken ? 16 : 11));
-        assert(state->dmr_ras_signatures == (broken ? 0U : 1U));
+        assert(state->dmr_confidence_locked == 1U && state->dmr_color_code == 11);
         assert(g_reset_blocks_calls == broken);
         assert(state->dmrburstL == (broken ? 17U : 16U));
         assert(state->dmr_stereo == 0 && state->dmr_ms_mode == 0);
@@ -1121,35 +1117,8 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
     }
 }
 
-/* After a reader ended with its reception the gate is locked on no colour code, and an MS header is read before it locks. One that
-   names another colour code than the carrier's last checked one is not read with the address layout of the trunking system
-   heard there; one of the same code, or with none to compare (a trunk tune drops it), is. */
-static void
-test_ms_header_of_another_code_reads_the_standard_layout(void) {
-    dsd_state* state = calloc(1, sizeof(*state));
-    assert(state != NULL);
-    state->dmr_ms_mode = 1;
-    state->color_code = 1U;
-    dsd_rxid_note_access(state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE, 1U);
-    dsd_rxid_note_dmr_xpt_free_lcn(state, 1U);
-    assert(dmr_address_layout_of(state) == DMR_ADDRESS_LAYOUT_XPT);
-
-    state->color_code = 2U;
-    assert(dmr_address_layout_of(state) == DMR_ADDRESS_LAYOUT_STANDARD);
-    state->dmr_confidence_locked = 1U; /* a miscorrected EMB of the call the gate is locked on */
-    assert(dmr_address_layout_of(state) == DMR_ADDRESS_LAYOUT_XPT);
-
-    state->dmr_confidence_locked = 0U;
-    state->dmr_ms_mode = 0; /* a repeater's burst waits for the lock */
-    assert(dmr_address_layout_of(state) == DMR_ADDRESS_LAYOUT_XPT);
-    state->dmr_ms_mode = 1;
-    dsd_rxid_trunk_tune(state);
-    assert(dmr_address_layout_of(state) == DMR_ADDRESS_LAYOUT_XPT);
-    free(state);
-}
-
 /* A break and an input interruption on one read: a gap in the radio stream is the engine's to settle, a command's or a search's
-   yield is not, so after one the reader still clears the gate, the colour code and the rest. */
+   yield is not, so after one the reader still closes the voice gate and clears its hint. */
 static void
 test_ms_break_with_an_interruption_is_settled_once(void) {
     for (int gap = 0; gap < 2; gap++) {
@@ -1161,7 +1130,6 @@ test_ms_break_with_an_interruption_is_settled_once(void) {
         opts->floating_point = 1;
         opts->pulse_digi_out_channels = 1;
         open_voice_gate(state, 11U);
-        state->dmr_ras_signatures = 1U;
         state->input_interrupt_reason = gap ? DSD_INTERRUPT_STREAM_GAP : DSD_INTERRUPT_SEARCH;
         g_epoch_at = 1152U + 30U;
         g_interrupt_at = g_epoch_at;
@@ -1170,7 +1138,7 @@ test_ms_break_with_an_interruption_is_settled_once(void) {
 
         assert(g_data_burst_calls == 0 && g_process_mbe_calls == 12);
         assert(state->dmr_confidence_voice_open[0] == (gap ? 1U : 0U));
-        assert(state->dmr_color_code == (gap ? 11 : 16) && state->dmr_ras_signatures == (gap ? 1U : 0U));
+        assert(state->dmrburstL == (gap ? 16U : 17U) && g_reset_blocks_calls == (gap ? 0 : 1));
         free(state);
         free(opts);
     }
@@ -1228,8 +1196,7 @@ test_ms_bootstrap_split_by_a_timeline_break_is_dropped(void) {
         assert(g_process_mbe_calls == k_case[c].frames);
         assert(g_stream_index == k_case[c].read_to);
         assert(state->dmr_confidence_voice_open[0] == 0U);
-        assert(state->dmr_color_code == 16);
-        assert(state->dmr_mono_rx_slot == DSD_DMR_MONO_RX_NONE);
+        assert(state->dmr_confidence_locked == 1U && state->dmr_color_code == 1);
         assert(state->dmr_stereo == 0 && state->dmr_ms_mode == 0);
         free(state);
         free(opts);
@@ -2175,7 +2142,6 @@ main(void) {
     test_ms_embedded_colour_change_resets_ras();
     test_ms_voice_superframe_split_by_a_carrier_boundary_is_dropped();
     test_ms_voice_superframe_split_by_a_timeline_break_is_dropped();
-    test_ms_header_of_another_code_reads_the_standard_layout();
     test_ms_break_with_an_interruption_is_settled_once();
     test_ms_carrier_boundary_with_its_timeline_primes_the_next_sync();
     test_ms_bootstrap_split_by_a_timeline_break_is_dropped();

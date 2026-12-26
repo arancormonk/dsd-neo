@@ -2652,6 +2652,26 @@ test_bs_cut_cach_is_no_contrary_tact(void) {
     free_fixture(opts, state);
 }
 
+/* Nor does a cut CACH name a slot while the order is not confirmed: the slot stays the one the bootstrap named. */
+static void
+test_bs_cut_cach_names_no_slot(void) {
+    dsd_opts* opts;
+    dsd_state* state;
+    new_fixture(&opts, &state);
+    state->currentslot = 1;
+    state->dmr_color_code = 5;
+    load_three_burst_stream(0, 1, 0);
+    g_any_voice_open = 1;
+    state->input_interrupt_reason = DSD_INTERRUPT_YIELD;
+    g_interrupt_at = 5U;
+
+    dmrBS(opts, state);
+
+    assert(state->currentslot == 1 && g_process_mbe_calls == 0U);
+    assert(state->dmr_color_code == 5);
+    free_fixture(opts, state);
+}
+
 /* The end of the loop throws both slots' staged audio away, so neither slot's burst hint may go on saying voice: the mixer's
    slot preference would play the silence left over the other slot's next call. A data burst's hint says what it did. */
 static void
@@ -2726,6 +2746,7 @@ main(void) {
     test_bs_break_with_an_interruption_is_settled_once();
     test_bs_two_whole_contrary_tacts_end_the_loop();
     test_bs_cut_cach_is_no_contrary_tact();
+    test_bs_cut_cach_names_no_slot();
     test_bs_loop_end_leaves_no_voice_hint();
     test_bs_clean_contradiction_withholds_the_loop_slot();
     test_bs_data_burst_takes_the_confirmed_slot();
