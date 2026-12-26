@@ -1498,6 +1498,47 @@ test_row_timing_records_its_landing_decision(void) {
     free(o);
 }
 
+/* Issue #1195: a typed digital row lands the digital family on an analog session too, -fA or -fM, so it is timed for
+ * that landing and records the decision, staged for its tune and committed, and its resume times it there again. The
+ * session's own monitor and an nfm row have no symbol clock and record nothing. */
+static void
+test_digital_row_on_an_analog_session_is_timed_for_the_digital_landing(dsdneoUserDecodeMode session) {
+    dsd_opts* o = (dsd_opts*)calloc(1, sizeof(*o));
+    dsd_state* s = (dsd_state*)calloc(1, sizeof(*s));
+    assert(o && s);
+    o->wav_sample_rate = 48000;
+    o->audio_in_type = AUDIO_IN_RTL;
+    o->rtl_dsp_bw_khz = 48;
+    assert(dsd_apply_decode_mode_preset(session, DSD_DECODE_PRESET_PROFILE_CLI, o, s) == 0);
+    assert(dsd_opts_is_analog_family(o));
+    const dsd_rtl_stream_metrics_hooks hooks = {.output_rate_hz = fake_live_output_rate,
+                                                .family_landing_after_pending = fake_family_landing_after_pending,
+                                                .output_rate_for_family = fake_output_rate_for_family};
+    dsd_rtl_stream_metrics_hooks_set(&hooks);
+    g_after_pending_answer = 1;
+    assert(dsd_scan_mode_symbol_timing_rate_hz(o, s, 4800, 0) == 78125);
+    assert(dsd_scan_mode_enter(o, s, DSD_SCAN_MODE_NFM) == 0 && dsd_scan_mode_timed_digital_family(s) == 0);
+
+    dsd_scan_settings prepared;
+    assert(dsd_scan_mode_prepare(o, s, DSD_SCAN_MODE_DMR, NULL, &prepared) == 0);
+    assert(prepared.state_samplesPerSymbol == 10 && dsd_scan_mode_timed_digital_family(s) == 1);
+    assert(dsd_scan_mode_enter(o, s, DSD_SCAN_MODE_DMR) == 0);
+    assert(s->samplesPerSymbol == 10 && dsd_scan_mode_timed_digital_family(s) == 1);
+    assert(dsd_scan_mode_suspend(o, s));
+    (void)dsd_scan_mode_resume(o, s);
+    assert(s->samplesPerSymbol == 10 && dsd_scan_mode_take_timed_digital_family(s) == 1);
+    /* On the digital family the row's next timing takes the rate that runs. */
+    g_after_pending_answer = 0;
+    assert(dsd_scan_mode_symbol_timing_rate_hz(o, s, 4800, 0) == 78125 && dsd_scan_mode_timed_digital_family(s) == 0);
+    dsd_scan_mode_leave(o, s);
+    assert(dsd_opts_is_analog_family(o));
+
+    dsd_rtl_stream_metrics_hooks_set(NULL);
+    dsd_state_ext_free_all(s);
+    free(s);
+    free(o);
+}
+
 /* DSD_NEO_CQPSK as the fake front end below applies it where the digital family lands: -1 unset, else the CQPSK state
  * it forces unless the choice is a trunk-scan target's own. */
 static int g_fake_cqpsk_env = -1;
@@ -2021,6 +2062,8 @@ main(void) {
     test_baseline_is_configured_under_a_row();
     test_configured_squelch_edit();
     test_row_timing_records_its_landing_decision();
+    test_digital_row_on_an_analog_session_is_timed_for_the_digital_landing(DSDCFG_MODE_ANALOG);
+    test_digital_row_on_an_analog_session_is_timed_for_the_digital_landing(DSDCFG_MODE_AM);
     test_resume_times_the_learned_modulation();
     test_scope_cqpsk_explicit_rule();
     test_gfsk_target_timed_for_its_fsk_landing();

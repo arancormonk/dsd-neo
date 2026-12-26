@@ -21187,14 +21187,12 @@ test_decode_mode_set_leaves_analog_family_off_the_monitor(void) {
 }
 
 /*
- * A typed digital scan row on an analog session runs its symbol profile on the analog family, as it always has. A
- * scoped command that republishes the row's profile asks for the digital family only when the configured mode is
- * digital: on the -fA baseline it queues the row's symbol profile alone, so the front end is not switched in the
- * middle of the row. On a digital baseline the same republish asks for the digital family first (a no-op on a
- * digital front end).
+ * A typed digital scan row runs on the digital family on an analog session too (issue #1195). A scoped command that
+ * republishes the row's profile asks for that family first whatever mode is configured: its landing while the front end
+ * still runs the analog family, the plain request (a no-op) once it is digital.
  */
 static int
-test_typed_row_republish_follows_configured_family(void) {
+test_typed_row_republish_asks_for_the_digital_family(void) {
     static dsd_opts opts;
     static dsd_state state;
     static void* fake_ctx[2];
@@ -21216,7 +21214,10 @@ test_typed_row_republish_follows_configured_family(void) {
                      DSD_APP_COMMAND_SUBMIT_QUEUED);
     rc |= expect_int("row republish drained", dsd_app_drain_cmds(&opts, &state), 1);
     rc |= expect_int("-fA row: row profile republished", g_demod_req_calls, 1);
-    rc |= expect_int("-fA row: no family request", g_analog_req_calls, 0);
+    rc |= expect_int("-fA row: digital family requested", g_analog_req_family, DSD_RX_FAMILY_DIGITAL);
+    rc |= expect_int("-fA row: family request made once", g_analog_req_calls, 1);
+    rc |= expect_int("-fA row: the landing, from the analog family", g_analog_req_landing, 1);
+    rc |= expect_int("-fA row: family before profile", g_analog_req_order < g_demod_req_order, 1);
     rc |= expect_int("-fA row: the row's modes are not noted", g_modes_note_calls, 0);
     dsd_scan_mode_leave(&opts, &state);
     rc |= expect_int("-fA row left", opts.analog_only, 1);
@@ -29105,12 +29106,12 @@ test_config_reopen_under_a_cqpsk_row_times_the_row(void) {
 }
 
 /*
- * Issue #578: the same republish on an Analog-configured session. A typed P25 row there runs its symbol profile under
- * the analog family the reopened stream opened on (the configured monitor), with no family switch asked of the stream;
- * the RTL-SDR a failed reopen put back opens on the row itself, as the stream it replaced ran it, on the digital
- * family. A CQPSK row's timing loop then runs at the demod rate the stream published at its start, not at the monitor's
- * 48 kHz resampled audio: 4 samples per 4800 Bd symbol at a SoapySDR device's 19,531 Hz, and 5 at the 24 kHz DSP
- * bandwidth of the RTL-SDR put back. A C4FM row reads the audio the stream delivers, and keeps 10.
+ * Issue #578: the same republish on an Analog-configured session. The reopened stream opened on the configured monitor,
+ * so the P25 row's republish asks for the digital family's landing (issue #1195) and is timed for it; the RTL-SDR a
+ * failed reopen put back opens on the row itself, on the digital family, and is asked for nothing more than that. A
+ * CQPSK row's timing loop runs at the demod rate, not at the monitor's 48 kHz resampled audio: 4 samples per 4800 Bd
+ * symbol at a SoapySDR device's 19,531 Hz, and 5 at the 24 kHz DSP bandwidth of the RTL-SDR put back. A C4FM row's
+ * landing is resampled to 48 kHz, where it has 10.
  */
 static int
 test_config_reopen_under_a_cqpsk_row_on_an_analog_session_times_the_row(void) {
@@ -29143,12 +29144,14 @@ test_config_reopen_under_a_cqpsk_row_on_an_analog_session_times_the_row(void) {
             g_config_rtl_open_ok = 1;
             g_config_rtl_fail_starts = starts ? 0 : 1;
             g_fake_request_rate_hz = starts ? 19531 : 24000;
+            g_fake_digital_rate = cqpsk ? 19531U : 48000U; /* what the landing off the monitor runs at */
             rc |= submit_config_device_source(&opts, &state, DSDCFG_INPUT_SOAPY, 0, 0, label);
             rc |= expect_int(label, dsd_app_command_test_last_failed(), starts ? 0 : 1);
             rc |= expect_int(label, g_config_rtl_creates == (starts ? 1 : 2) && state.rtl_ctx != NULL, 1);
             rc |= expect_int(label, g_config_rtl_create_analog_only, starts);
             rc |= expect_int(label, dsd_scan_mode_active(&state) == DSD_SCAN_MODE_P25 && state.rf_mod == cqpsk, 1);
-            rc |= expect_int(label, g_analog_req_calls, 0);
+            rc |= expect_int(label, g_analog_req_family, DSD_RX_FAMILY_DIGITAL);
+            rc |= expect_int(label, g_analog_req_landing, starts);
             rc |=
                 expect_int(label, g_demod_req_calls >= 1 && g_demod_req_cqpsk == cqpsk && g_demod_req_rate == 4800, 1);
             rc |= expect_int(label, g_demod_req_ted_sps, sps);
@@ -29182,7 +29185,7 @@ hook_output_rate(void) {
  * runs CQPSK, which the stream the reopen opened on the configured QPSK delivers at one sample per 4800 Bd symbol,
  * while its timing loop runs at the device's 19,531 Hz demod rate. The row is republished for 4 samples per symbol,
  * not for the 1 of the symbol-rate output (which the request would clamp to 2). The same row on an Analog-configured
- * session runs CQPSK under the analog family the stream opened on, at the demod rate the stream published, not at the
+ * session lands the digital family off the monitor the stream opened on (issue #1195), at the demod rate, not at the
  * monitor's 48 kHz audio: 4 as well.
  */
 static int
@@ -29217,7 +29220,7 @@ test_config_reopen_that_changes_the_row_modulation_times_the_row(void) {
         g_fake_analog_family = analog_session;
         g_hook_output_rate_hz = analog_session ? 48000U : 4800U;
         g_fake_output_rate_hz = g_hook_output_rate_hz;
-        g_fake_digital_rate = analog_session ? 0U : 19531U;
+        g_fake_digital_rate = 19531U;
         g_fake_request_rate_hz = 19531;
         g_config_rtl_open_ok = 1;
         dsdneoUserConfig cfg;
@@ -40153,7 +40156,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_decode_mode_set_switches_rtl_receive_family();
     rc |= test_decode_mode_set_refused_analog_profile_changes_nothing();
     rc |= test_decode_mode_set_leaves_analog_family_off_the_monitor();
-    rc |= test_typed_row_republish_follows_configured_family();
+    rc |= test_typed_row_republish_asks_for_the_digital_family();
     rc |= test_mode_change_under_row_notes_configured_modes();
     rc |= test_config_apply_switches_rtl_receive_family();
     rc |= test_config_apply_refused_analog_profile_changes_nothing();

@@ -31,16 +31,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Whether the decoder's configured mode, not a scan row's constraint over it, is digital. A typed digital scan row on
-   an analog session runs its symbol profile on the analog family's monitor output, as it always has; only a digital
-   configured mode moves the front end off the analog family. */
-static int
-symbol_profile_configured_digital(const dsd_opts* opts, const dsd_state* state) {
-    const dsd_scan_settings* configured = dsd_scan_mode_configured_view(state);
-    const int analog_only = configured ? configured->analog_only : opts->analog_only;
-    return (analog_only == 1 && opts->m17encoder != 1) ? 0 : 1;
-}
-
 /*
  * The last analog monitor request queued here (decoder thread only): a width change, a switch onto the analog family or
  * between FM and AM, the analog profile a republish or a CQPSK toggle back to the monitor asks for, or a scan leave's
@@ -318,9 +308,8 @@ symbol_profile_publish(const dsd_opts* opts, dsd_state* state, dsd_decode_mode_p
        lock left on CQPSK runs the GFSK chain the engine lands it on, with that chain's filter; the one rule the frame
        sync's publishes follow too (dsd_scan_mode_chain_rf_mod()). */
     const int mod = dsd_scan_mode_chain_rf_mod(opts, state);
-    const int configured_digital = symbol_profile_configured_digital(opts, state);
     /* One landing decision, by the rule a scan row's timing and the engine's attach follow (issue #583): the digital
-       family's landing when the configured mode is digital and the row on air was timed for it
+       family's landing when the row on air was timed for it
        (dsd_scan_mode_timed_digital_family(), a scoped command's resume included), or the front end runs the analog
        family, or work already outstanding lands a family (rtl_stream_family_landing_after_pending(): a retune that
        carries the digital family lands that prediction even on a front end already digital). The front end reaches it
@@ -333,8 +322,7 @@ symbol_profile_publish(const dsd_opts* opts, dsd_state* state, dsd_decode_mode_p
        retune it supersedes lands after it or one landed before it. Otherwise the plain request, a no-op unless the
        front end is analog. Either is queued for the demod thread rather than written into demod state from the
        caller's thread, the digital family first, then the symbol profile it runs on. */
-    if (configured_digital
-        && (dsd_scan_mode_timed_digital_family(state) || rtl_stream_family_landing_after_pending())) {
+    if (dsd_scan_mode_timed_digital_family(state) || rtl_stream_family_landing_after_pending()) {
         const unsigned int rate_hz =
             rtl_stream_output_rate_for_family(DSD_RX_FAMILY_DIGITAL, mod == 1, profile.symbol_rate_hz, cqpsk_explicit);
         if (rate_hz > 0U) {
@@ -342,7 +330,7 @@ symbol_profile_publish(const dsd_opts* opts, dsd_state* state, dsd_decode_mode_p
             dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), profile.symbol_rate_hz);
         }
         (void)rtl_stream_request_digital_family_landing(cqpsk_explicit);
-    } else if (configured_digital) {
+    } else {
         (void)rtl_stream_request_analog_profile(DSD_RX_FAMILY_DIGITAL, DSD_ANALOG_DEMOD_FM, 0);
     }
     symbol_profile_request_symbols(opts, state, profile, mod);

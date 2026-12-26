@@ -1983,8 +1983,7 @@ channel_scan_restore_frontend(const dsd_opts* opts, dsd_state* state, int row_ti
         dsd_symbol_analog_block_reset(state);
     }
     const int lands_digital_family =
-        dsd_scan_mode_configured_digital(opts, state)
-        && (row_timed_digital_family || dsd_rtl_stream_metrics_hook_family_landing_after_pending());
+        row_timed_digital_family || dsd_rtl_stream_metrics_hook_family_landing_after_pending();
     if (lands_digital_family) {
         const unsigned int rate_hz = dsd_rtl_stream_metrics_hook_output_rate_for_family(
             DSD_RX_FAMILY_DIGITAL, state->rf_mod == 1, profile.symbol_rate_hz, 0);
