@@ -98,6 +98,9 @@ static size_t g_boundary_at = SIZE_MAX;
 /* The read a Signal search's yield (or a stalled live read) interrupts: getSymbol() records the interruption there and
    stands erasures in for every symbol after it; SIZE_MAX for none. */
 static size_t g_interrupt_at = SIZE_MAX;
+/* The read before which the stream's timeline breaks (dsd_state::symbol_clock_epoch), as an RTL landing's flush, a rigctl
+   peer's move or a replay starting over breaks it; SIZE_MAX for none. A skip over it counts too. */
+static size_t g_epoch_at = SIZE_MAX;
 /* The sync anchor's calls (issue #834): the stream index each recording was armed at, and the word last named. */
 static int g_hunt_arm_calls;
 static size_t g_hunt_arm_at[8];
@@ -108,6 +111,7 @@ static char g_note_sync[DSD_SYMBOL_ANCHOR_MAX_SYMS + 1];
 static void
 reset_fixture(void) {
     g_interrupt_at = SIZE_MAX;
+    g_epoch_at = SIZE_MAX;
     g_stream_index = 0U;
     g_skip_calls = 0;
     g_skip_total = 0;
@@ -163,6 +167,9 @@ int
 get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_analog_signal) {
     (void)opts;
     (void)out_analog_signal;
+    if (g_stream_index == g_epoch_at && state != NULL) {
+        dsd_state_begin_symbol_epoch(state);
+    }
     if (state != NULL) {
         state->symbol_clock++; /* as the reader does: a read-back's invalid count lasts until the next symbol */
     }
@@ -218,6 +225,9 @@ skipDibit(dsd_opts* opts, dsd_state* state, int count) {
     }
     if (g_interrupt_at >= g_stream_index && g_interrupt_at < g_stream_index + (size_t)count && state != NULL) {
         state->input_interrupted = 1;
+    }
+    if (g_epoch_at >= g_stream_index && g_epoch_at < g_stream_index + (size_t)count && state != NULL) {
+        dsd_state_begin_symbol_epoch(state);
     }
     g_skip_calls++;
     g_skip_total += count;
@@ -1053,6 +1063,80 @@ test_ms_voice_superframe_split_by_a_carrier_boundary_is_dropped(void) {
         assert(g_late_entry_calls == 4);
         assert(state.dmr_stereo == 0);
         assert(state.dmr_ms_mode == 0);
+    }
+}
+
+/* A break in the stream's timeline does the same (issue #1176): what comes after it is another reception's. The sixth burst
+   completes no embedded LC of the left call, wherever the break falls before its end, and the reader reads no further into
+   the next stream than the part it was in. The voice gate closes and the published colour code goes, also when the break falls in
+   what is read ahead after a whole superframe, so the next burst A plays nothing before its own bursts open the gate. */
+static void
+test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
+    static const struct {
+        size_t at;                                             /* the read the break falls before; SIZE_MAX for none */
+        size_t read_to;                                        /* the dibits read, the skipped ones among them */
+        int lcs;                                               /* the embedded LCs burst F dispatched */
+    } k_case[] = {{SIZE_MAX, 1506U, 1},                        /* the control: five bursts, then the read-ahead */
+                  {1100U, 1152U, 0},                           /* the skip before the sixth burst */
+                  {1152U, 1242U, 0},                           /* its first dibit: read up to its sync, checked there */
+                  {1152U + 100U, 1296U, 0}, {1350U, 1440U, 1}, /* the read-ahead's skip */
+                  {1470U, 1471U, 1}};
+
+    for (size_t c = 0; c < sizeof(k_case) / sizeof(k_case[0]); c++) {
+        static dsd_opts opts;
+        static dsd_state state;
+        reset_fixture();
+        DSD_MEMSET(&opts, 0, sizeof(opts));
+        DSD_MEMSET(&state, 0, sizeof(state));
+        load_voice_stream();
+        opts.floating_point = 1;
+        opts.pulse_digi_out_channels = 1;
+        open_voice_gate(&state, 11U);
+        g_epoch_at = k_case[c].at;
+
+        dmrMS(&opts, &state);
+
+        const int broken = k_case[c].at != SIZE_MAX;
+        assert(g_data_burst_calls == k_case[c].lcs && g_sbrc_calls == k_case[c].lcs);
+        assert(g_process_mbe_calls == 12 + (3 * k_case[c].lcs));
+        assert(g_stream_index == k_case[c].read_to);
+        assert(state.dmr_confidence_voice_open[0] == (broken ? 0U : 1U));
+        assert(state.dmr_confidence_locked == (broken ? 0U : 1U));
+        assert(state.dmr_color_code == (broken ? 16 : 11));
+        assert(state.dmr_stereo == 0 && state.dmr_ms_mode == 0);
+    }
+}
+
+/* Burst A of the frame sync's find, and the other slot's time after it: a break in either ends the superframe there. */
+static void
+test_ms_bootstrap_split_by_a_timeline_break_is_dropped(void) {
+    static const struct {
+        size_t at;
+        size_t read_to;
+        int frames;
+    } k_case[] = {{30U, 54U, 0}, {100U, 198U, 3}};
+
+    for (size_t c = 0; c < sizeof(k_case) / sizeof(k_case[0]); c++) {
+        static dsd_opts opts;
+        static dsd_state state;
+        static int payload[90];
+        reset_fixture();
+        DSD_MEMSET(&opts, 0, sizeof(opts));
+        prepare_state(&state, payload);
+        load_voice_stream();
+        opts.pulse_digi_out_channels = 1;
+        open_voice_gate(&state, 1U);
+        state.dmr_color_code = 1;
+        g_epoch_at = k_case[c].at;
+
+        dmrMSBootstrap(&opts, &state);
+
+        assert(g_process_mbe_calls == k_case[c].frames);
+        assert(g_stream_index == k_case[c].read_to);
+        assert(state.dmr_confidence_voice_open[0] == 0U);
+        assert(state.dmr_color_code == 16);
+        assert(state.dmr_mono_rx_slot == DSD_DMR_MONO_RX_NONE);
+        assert(state.dmr_stereo == 0 && state.dmr_ms_mode == 0);
     }
 }
 
@@ -1994,6 +2078,8 @@ main(void) {
     test_ms_colour_code_stays_unknown_until_the_embedded_code_decodes();
     test_ms_embedded_colour_change_resets_ras();
     test_ms_voice_superframe_split_by_a_carrier_boundary_is_dropped();
+    test_ms_voice_superframe_split_by_a_timeline_break_is_dropped();
+    test_ms_bootstrap_split_by_a_timeline_break_is_dropped();
     test_ms_voice_emb_split_by_a_carrier_boundary_notes_nothing();
     test_ms_bootstrap_split_by_a_carrier_boundary_is_dropped();
     test_ms_data_split_by_a_carrier_boundary_is_dropped();
