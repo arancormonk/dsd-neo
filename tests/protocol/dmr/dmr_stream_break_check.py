@@ -95,6 +95,7 @@ def run(binary, root, name, dibits, extra=(), passes=1):
         decoder.stderr.close()
     text = "\n".join("\n".join(lines) for lines in done)
     assert not re.search(r"AddressSanitizer|UndefinedBehaviorSanitizer|ThreadSanitizer|runtime error:", text), text
+    assert passes > 1 or decoder.returncode == 0, f"{name}: exit {decoder.returncode}\n{text[-4000:]}"
     assert len(done) > passes, f"{name}: the decoder stopped after {len(done) - 1} passes ({decoder.returncode})\n{text[-4000:]}"
     return done[:passes]
 
@@ -149,17 +150,21 @@ def splice_case(binary, root, name, x, y, frames, x_bursts, y_from):
 def preference_case(binary, root, x, y):
     """X's calls, the last burst three times over, as from a carrier gone dead, which ends the loop, then Y's from slot 2's
     burst A on: the hint X's call left on slot 1 must not silence slot 2."""
-    peaks = {}
+    def audio(name, dibits, preferred):
+        out = root / f"{name}-{preferred}.wav"
+        run(binary, root, f"{name}-{preferred}", dibits, ("-z", preferred, "-w", out.name))
+        with wave.open(str(out)) as source:
+            count = source.getnframes() * source.getnchannels()
+            return struct.unpack(f"<{count}h", source.readframes(source.getnframes())), source.getframerate()
+
+    ended = x[:55 * BURST] + x[54 * BURST:55 * BURST] * 3
     for preferred in ("0", "1"):
-        out = root / f"preference-{preferred}.wav"
-        run(binary, root, f"preference-{preferred}", x[:55 * BURST] + x[54 * BURST:55 * BURST] * 3 + y[37 * BURST:48 * BURST],
-            ("-z", preferred, "-w", out.name))
-        with wave.open(str(out)) as audio:
-            count = audio.getnframes() * audio.getnchannels()
-            samples = struct.unpack(f"<{count}h", audio.readframes(audio.getnframes()))
-            tail = samples[-int(0.24 * audio.getframerate()) * audio.getnchannels():]
-        peaks[preferred] = max((abs(s) for s in tail), default=0)
-    return None if min(peaks.values()) > 0 else f"slot preference: the new call's audio peaks at {peaks}"
+        before, _ = audio("preference-ended", ended, preferred)
+        both, rate = audio("preference", ended + y[37 * BURST:48 * BURST], preferred)
+        new = both[len(before):]  # what the new call's bursts C to F added
+        if len(new) < 0.2 * rate or max(abs(s) for s in new) == 0:
+            return f"slot {int(preferred) + 1} preferred: the new call added {len(new)} samples, peak {max(map(abs, new), default=0)}"
+    return None
 
 
 def main():
@@ -186,8 +191,10 @@ def main():
                 jobs.append((break_case, f"grid-{step}", x, y, y_from, x_to, step))
                 jobs.append((break_case, f"offgrid-{step}", x, y, y_from + 31 + 19 * step, x_to + 23 * step, step))
                 jobs.append((break_case, f"ms-{step}", mx, my, y_from + 37 * step, x_to + 29 * step, step))
-            # An MS break right on a burst A, and before the X call's burst A of a superframe.
-            jobs.append((break_case, "ms-burst-a", mx, signals["my1"][0], 46 * BURST, 60 * BURST, 0))
+            # An MS break right on Y's burst A, in each part of X's superframe the reader reads or skips: its own burst, the
+            # other slot's after burst A, and what is read ahead after burst F.
+            for x_burst in (59, 60, 61, 69):
+                jobs.append((break_case, f"ms-burst-a-{x_burst}", mx, signals["my1"][0], 46 * BURST, x_burst * BURST, 0))
             for step, name in enumerate(("y1", "y2", "y1", "y2")):
                 y, frames = signals[name]
                 frames = {bits: slots for bits, slots in frames.items() if bits not in signals["x"][1]}

@@ -930,6 +930,18 @@ run_dmr_bs_post_skip(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     return DMR_BS_ACTION_CONTINUE;
 }
 
+/* Neither slot's voice goes on: a burst hint left at voice (16) would have the mixer's slot preference play that slot's silence
+   over the other's next call. 17: none yet (initState()). A data burst's hint stands. */
+static void
+clear_dmr_bs_voice_hints(dsd_state* state) {
+    if (state->dmrburstL == 16) {
+        state->dmrburstL = 17;
+    }
+    if (state->dmrburstR == 16) {
+        state->dmrburstR = 17;
+    }
+}
+
 /* What the bursts of a reception that ended on a broken timeline or a lost slot order leave behind besides what every end of
    the loop clears: the data blocks and CACH fragments gathered, which the next reception's would complete, the published
    colour code, which would name its first bursts before the gate locks, and the RAS evidence, which is that code's system's. A
@@ -966,14 +978,7 @@ finalize_dmr_bs(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     DSD_MEMSET(state->s4_fresh, 0, sizeof(state->s4_fresh));
     dsd_audio_dmr_mix_media_discard(0);
     dsd_audio_dmr_mix_media_discard(1);
-    /* The slots' voice went with it: a burst hint left at voice (16) would have the mixer's slot preference play that slot's
-       silence over the other's next call. 17: none yet (initState()). A data burst's hint stands. */
-    if (state->dmrburstL == 16) {
-        state->dmrburstL = 17;
-    }
-    if (state->dmrburstR == 16) {
-        state->dmrburstR = 17;
-    }
+    clear_dmr_bs_voice_hints(state);
 
     if (ctx->tact_okay != 1 || ctx->emb_ok != 1) {
         DSD_FPRINTF(stderr, "%s ", ctx->timestr);
@@ -1344,8 +1349,9 @@ dmrBSBootstrap(dsd_opts* opts, dsd_state* state) {
         return;
     }
     if (state->symbol_clock_epoch != epoch) {
-        /* Or after a break in the stream's timeline: likewise. */
+        /* Or after a break in the stream's timeline: likewise. The MS reader may have left its lane's voice hint. */
         drop_dmr_bs_reception(opts, state, carrier_seq);
+        clear_dmr_bs_voice_hints(state);
         dmr_confidence_reset(state);
         return;
     }

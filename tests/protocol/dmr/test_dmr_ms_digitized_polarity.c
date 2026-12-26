@@ -182,6 +182,12 @@ dsd_format_local_datetime(time_t timestamp, dsd_local_datetime_format format, ch
 }
 
 void
+dmr_reset_blocks(dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    (void)state;
+}
+
+void
 dmr_note_burst_lane(const dsd_opts* opts, dsd_state* state) {
     (void)opts;
     (void)state;

@@ -18200,8 +18200,8 @@ Private per-protocol modules worth knowing about:
   goes at every exit, so the next reception's first data burst waits for a second of its colour code. Limits: the
   first burst after such a takeover still goes to the old slot, a lone header right after it can be missed, and a takeover
   whose TACTs all need a correction is not seen.
-  `dmrMS()` ends its superframe at a break in the timeline too, and clears the gate, the published colour code, the RAS
-  evidence, the slot proven and its voice hint (`dmr_ms_leave_broken_timeline()`); a break in the hunt
+  `dmrMS()` ends its superframe at a break in the timeline too, and clears the data blocks, the gate, the published
+  colour code, the RAS evidence, the slot proven and its voice hint (`dmr_ms_leave_broken_timeline()`); a break in the hunt
   between two superframes is not seen, so the next burst A there still plays on the old gate.
   A BS voice sync is an inverted data sync: voice syncs on four adjacent bursts (one burst apart on the symbol clock,
   the bootstrap's included; a lost burst breaks the run) with no voice gate open (data at the wrong polarity), two failed data bursts whose first AMBE frame passes FEC at the other polarity (a

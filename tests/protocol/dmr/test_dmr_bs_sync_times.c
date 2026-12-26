@@ -1885,6 +1885,8 @@ test_bs_loop_ends_where_the_timeline_breaks(void) {
             assert(g_dibit_index == ((size_t)144U * 3U) + k_case[c].read_to);
             assert(g_process_mbe_calls == 9U && g_cach_calls == 3U);
             assert(g_reset_blocks_calls == 1U && g_ras_reset_calls == 1U);
+            /* A CACH the break split names no slot: the third burst's, slot 2, stays. One read whole names slot 1. */
+            assert(state->currentslot == (at >= 12 ? 0 : 1));
             assert(state->dmr_color_code == 16); /* the next stream's bursts are named by their own code */
         }
         free_fixture(opts, state);
@@ -1964,6 +1966,7 @@ test_bs_bootstrap_ends_where_the_timeline_breaks(void) {
         if (which == NOT_READ_BACK) {
             dsd_state_note_sync_readback(state, 60);
         }
+        state->dmrburstL = 16; /* an MS superframe before it */
         g_epoch_at = which == BY_DISPATCH ? SIZE_MAX : 120U;
         g_cach_epoch_at = which == BY_DISPATCH ? 1U : 0U;
 
@@ -1972,6 +1975,7 @@ test_bs_bootstrap_ends_where_the_timeline_breaks(void) {
         assert(g_dibit_index == 144U);
         assert(g_process_mbe_calls == (which == BY_DISPATCH ? 3U : 0U));
         assert(g_reset_blocks_calls == 1U && g_confidence_reset_calls == 1U && g_ras_reset_calls == 1U);
+        assert(state->dmrburstL == 17);
         assert(g_sm_voice_sync_calls == (which == BY_DISPATCH ? 1U : 0U)); /* a dropped burst is no activity */
         assert(state->dmr_color_code == 16);
         free_fixture(opts, state);

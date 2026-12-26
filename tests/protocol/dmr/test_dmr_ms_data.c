@@ -43,6 +43,7 @@ static int g_stream[4096];
 static size_t g_stream_index;
 static int g_skip_calls;
 static int g_skip_total;
+static int g_reset_blocks_calls;
 static int g_data_sync_calls;
 static int g_data_sync_stereo;
 static int g_data_sync_ms_mode;
@@ -115,6 +116,7 @@ reset_fixture(void) {
     g_stream_index = 0U;
     g_skip_calls = 0;
     g_skip_total = 0;
+    g_reset_blocks_calls = 0;
     g_data_sync_calls = 0;
     g_data_sync_stereo = 0;
     g_data_sync_ms_mode = 0;
@@ -253,6 +255,13 @@ void
 dmr_note_unread_burst(const dsd_opts* opts, dsd_state* state) {
     (void)opts;
     (void)state;
+}
+
+void
+dmr_reset_blocks(dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    (void)state;
+    g_reset_blocks_calls++;
 }
 
 void
@@ -766,7 +775,6 @@ test_ms_voice_cycle_processes_frames_and_cleans_mode_state(void) {
     assert(g_sm_tick_calls == 4);
     assert(g_mark_vc_sync_calls == 5);
     assert(g_debug_dump_calls == 5);
-    assert(g_skip_calls == 5);
     assert(g_skip_total == 720);
     assert(g_stream_index == 1506U);
     assert(state.dmr_stereo == 0);
@@ -850,7 +858,6 @@ test_ms_bootstrap_uses_cached_payload_then_enters_voice_cycle(void) {
     assert(g_late_entry_calls == 6);
     assert(g_debug_format_calls == 1);
     assert(dsp_output_lines() == 6);
-    assert(g_skip_calls == 6);
     assert(g_skip_total == 864);
     assert(g_stream_index == 1704U);
     assert(state.dmr_stereo == 0);
@@ -1077,10 +1084,10 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
         size_t read_to;                 /* the dibits read, the skipped ones among them */
         int lcs;                        /* the embedded LCs burst F dispatched */
     } k_case[] = {{SIZE_MAX, 1506U, 1}, /* the control: five bursts, then the read-ahead */
-                  {1100U, 1152U, 0},    /* the skip before the sixth burst */
+                  {1100U, 1101U, 0},    /* the skip before the sixth burst */
                   {1152U, 1164U, 0},    /* its first dibit: its CACH read, and the sync left to the hunt */
                   {1152U + 30U, 1218U, 0},  {1152U + 70U, 1242U, 0},
-                  {1152U + 100U, 1296U, 0}, {1350U, 1440U, 1}, /* the read-ahead's skip */
+                  {1152U + 100U, 1296U, 0}, {1350U, 1351U, 1}, /* the read-ahead's skip */
                   {1470U, 1471U, 1}};
 
     for (size_t c = 0; c < sizeof(k_case) / sizeof(k_case[0]); c++) {
@@ -1105,6 +1112,7 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
         assert(state->dmr_confidence_locked == (broken ? 0U : 1U));
         assert(state->dmr_color_code == (broken ? 16 : 11));
         assert(state->dmr_ras_signatures == (broken ? 0U : 1U));
+        assert(g_reset_blocks_calls == broken);
         assert(state->dmrburstL == (broken ? 17U : 16U));
         assert(state->dmr_stereo == 0 && state->dmr_ms_mode == 0);
         free(state);
@@ -1132,7 +1140,7 @@ test_ms_carrier_boundary_with_its_timeline_primes_the_next_sync(void) {
 
     assert(state->carrier_seq == 1U && g_data_burst_calls == 0);
     assert(g_stream_index == 1506U && g_hunt_arm_calls == 1);
-    assert(state->dmr_confidence_voice_open[0] == 1U && state->dmr_ras_signatures == 1U);
+    assert(state->dmr_confidence_voice_open[0] == 1U && state->dmr_ras_signatures == 1U && g_reset_blocks_calls == 0);
     free(state);
     free(opts);
 }
@@ -1144,7 +1152,7 @@ test_ms_bootstrap_split_by_a_timeline_break_is_dropped(void) {
         size_t at;
         size_t read_to;
         int frames;
-    } k_case[] = {{30U, 54U, 0}, {100U, 198U, 3}};
+    } k_case[] = {{30U, 54U, 0}, {100U, 101U, 3}};
 
     for (size_t c = 0; c < sizeof(k_case) / sizeof(k_case[0]); c++) {
         dsd_opts* opts = calloc(1, sizeof(*opts));

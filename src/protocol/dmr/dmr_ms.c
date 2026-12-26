@@ -431,24 +431,6 @@ dmr_ms_decode_voice_burst(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frames*
     dmr_late_entry_mi_fragment(opts, state, vc, frames->m1, frames->m2, frames->m3);
 }
 
-static int
-dmr_ms_advance_voice_cycle(dsd_opts* opts, dsd_state* state, uint8_t* vc) {
-    dsd_mark_vc_sync(state);
-    (*vc)++;
-    if (*vc > 6) {
-        return 0;
-    }
-
-    skipDibit(opts, state, 144); // skip to next TDMA channel
-    if (dsd_telemetry_is_active()) {
-        dsd_telemetry_publish_both_and_redraw(opts, state);
-    }
-
-    dsd_event_sync_slot(opts, state, 0);
-    dmr_sm_tick_ctx(dmr_sm_get_ctx(), opts, state); // handle hangtime/release logic
-    return 1;
-}
-
 /* What a superframe's bursts are read under: the carrier (dsd_state::carrier_seq) and the stream's timeline
    (dsd_state::symbol_clock_epoch). */
 typedef struct {
@@ -476,12 +458,39 @@ dmr_ms_timeline_broke(const dsd_state* state, const dmr_ms_reception* at) {
     return state->symbol_clock_epoch != at->epoch && !dsd_state_frame_read_lost(state, at->carrier_seq);
 }
 
+/* The other slot's 144 symbols, up to a break in the timeline: past one they are the next stream's, whose burst A the hunt
+   must find. */
+static void
+dmr_ms_skip_other_slot(dsd_opts* opts, dsd_state* state, const dmr_ms_reception* at) {
+    for (int i = 0; i < 144 && !dmr_ms_timeline_broke(state, at); i++) {
+        skipDibit(opts, state, 1);
+    }
+}
+
+static int
+dmr_ms_advance_voice_cycle(dsd_opts* opts, dsd_state* state, const dmr_ms_reception* at, uint8_t* vc) {
+    dsd_mark_vc_sync(state);
+    (*vc)++;
+    if (*vc > 6) {
+        return 0;
+    }
+
+    dmr_ms_skip_other_slot(opts, state, at); // skip to next TDMA channel
+    if (dsd_telemetry_is_active()) {
+        dsd_telemetry_publish_both_and_redraw(opts, state);
+    }
+
+    dsd_event_sync_slot(opts, state, 0);
+    dmr_sm_tick_ctx(dmr_sm_get_ctx(), opts, state); // handle hangtime/release logic
+    return 1;
+}
+
 /* The other slot's time, then the next burst's CACH and first half, up to the sync the hunt reads next: the recording
    for it is armed a dibit ahead of it (dmr_ms_note_hunt_sync_anchor()). Past a break in the stream's timeline since @p at
    nothing is where this expects it, and the rest is left to the hunt. */
 static void
 dmr_ms_prime_next_payload(dsd_opts* opts, dsd_state* state, const dmr_ms_reception* at) {
-    skipDibit(opts, state, 144); // should we have two of these?
+    dmr_ms_skip_other_slot(opts, state, at); // should we have two of these?
     for (int i = 0; i < 66 && !dmr_ms_timeline_broke(state, at); i++) {
         if (i == 65) {
             /* Every exit from dmrMS() but a broken timeline's lands here, a polarity flip or a cut burst's break too. Arming is harmless on
@@ -620,13 +629,15 @@ dmr_ms_decode_bootstrap_frames(dsd_opts* opts, dsd_state* state, dmr_ms_voice_fr
     }
 }
 
-/* After a break in the stream's timeline what comes next is another reception's (issue #1176): 1 once the voice gate, the
-   colour code with its RAS evidence, the slot proven and the lane's voice hint (17: none yet, initState()) are cleared. */
+/* After a break in the stream's timeline what comes next is another reception's (issue #1176): 1 once what the last one left is
+   cleared, the data blocks and CACH fragments gathered, the voice gate, the colour code with its RAS evidence, the slot proven
+   and the lane's voice hint (17: none yet, initState()). */
 static int
-dmr_ms_leave_broken_timeline(dsd_state* state, const dmr_ms_reception* at) {
+dmr_ms_leave_broken_timeline(dsd_opts* opts, dsd_state* state, const dmr_ms_reception* at) {
     if (!dmr_ms_timeline_broke(state, at)) {
         return 0;
     }
+    dmr_reset_blocks(opts, state);
     dmr_confidence_reset(state);
     dmr_mono_slot_forget(state);
     dmr_ras_reset(state);
@@ -663,9 +674,9 @@ dmr_ms_read_burst_to_sync(dsd_opts* opts, dsd_state* state, const dmr_ms_recepti
 /* Every end of a superframe's bursts: up to the next burst's sync, unless the stream broke, before it or on the way. */
 static void
 dmr_ms_end_voice_cycle(dsd_opts* opts, dsd_state* state, const dmr_ms_reception* at) {
-    if (!dmr_ms_leave_broken_timeline(state, at)) {
+    if (!dmr_ms_leave_broken_timeline(opts, state, at)) {
         dmr_ms_prime_next_payload(opts, state, at);
-        (void)dmr_ms_leave_broken_timeline(state, at);
+        (void)dmr_ms_leave_broken_timeline(opts, state, at);
     }
     dmr_ms_clear_mode_flags(state);
     dmr_ms_reset_ks_counter(state);
@@ -741,7 +752,7 @@ dmr_ms_voice_cycle(dsd_opts* opts, dsd_state* state, const dmr_ms_reception* at)
         if (vc == 6) {
             dmr_vcrypt_superframe_end(state, 0U);
         }
-        if (!dmr_ms_advance_voice_cycle(opts, state, &vc)) {
+        if (!dmr_ms_advance_voice_cycle(opts, state, at, &vc)) {
             break;
         }
     }
@@ -792,7 +803,7 @@ dmrMSBootstrap(dsd_opts* opts, dsd_state* state) {
     if (dmr_ms_reception_lost(state, &at)) {
         /* The burst's live half came after the carrier boundary (issue #575) or a break in the stream's timeline, or an
            input interruption cut it: it is dropped, as on a sync loss, and the voice cycle does not start on it. */
-        (void)dmr_ms_leave_broken_timeline(state, &at);
+        (void)dmr_ms_leave_broken_timeline(opts, state, &at);
         dmr_ms_clear_mode_flags(state);
         return;
     }
@@ -815,8 +826,8 @@ dmrMSBootstrap(dsd_opts* opts, dsd_state* state) {
         dmr_ms_log_held_bootstrap_frames(opts, &frames, first_frame);
     }
 
-    skipDibit(opts, state, 144);          //skip to next TDMA slot
-    dmr_ms_voice_cycle(opts, state, &at); //bootstrap into full TDMA frame
+    dmr_ms_skip_other_slot(opts, state, &at); //skip to next TDMA slot
+    dmr_ms_voice_cycle(opts, state, &at);     //bootstrap into full TDMA frame
 }
 
 /* After a data burst: the other slot's time and the next burst's CACH and first half, up to its sync, with the
