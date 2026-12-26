@@ -159,7 +159,7 @@ While a search runs, the screen is laid out for what is on the air now:
   the warning at once as it appears or clears; a new range name in it is read at
   most every five seconds, so two ranges that take turns clipping do not
   interrupt every pass.
-- **Recent detections** shows the five newest; **Show more** adds 25. A row's
+- **Recent detections** shows the five newest; **Show more** adds 25, up to 1,000 rows. A row's
   verdict line starts with when the search found the signal: the time
   (**14:32:05 · P25 Phase 1 · confirmed · ended**) when that was today, and the
   date and time (**2026-11-20 22:15:03 · RF only · ended**) on any other day,
@@ -709,9 +709,51 @@ at some phases.
   "Known limits").
 
 Detection history is separate from call history: an RF detection need not decode
-anything. The newest 1,000 detections are retained, with one row updated as details
-arrive. Ended, confirmed and RF-only detections remain distinguishable. The private
-versioned journal is compacted atomically; write failures are reported while
+anything. One row is updated as details arrive, and ended, confirmed and RF-only
+detections remain distinguishable. The newest 1,000 detections are kept,
+whatever their age, unless you choose other limits in Settings > Signal search:
+**Detections to keep** (1,000, 5,000 or 20,000) and **Detection age limit** (no
+limit, 7, 30 or 90 days). Whichever limit is reached first applies. At one
+detection every 30 seconds, 1,000 is about 8 hours of searching, 5,000 about 2
+days and 20,000 about a week. The history file takes about 1.7 MB per 1,000
+detections. It grows as details arrive, to at most 7 MB at 1,000 detections, 17
+MB at 5,000 and 67 MB at 20,000, and is then rewritten.
+
+The list (with its count and the export) and the file do not let go of a
+detection at the same moment. The file keeps its records until it is next
+rewritten.
+
+- In normal use the oldest detection leaves the list as a new one comes, and one
+  that got too old leaves with the next detection. The file drops them when it
+  is rewritten.
+- A lowered limit takes effect when the next detection is saved. That save
+  rewrites the file without the detections the new limit drops, and only then do
+  they leave the list and the export. If it fails, nothing is removed, and the
+  next save tries again: the limit used until then stays in force.
+- A raised limit applies at once, to what comes. It can also show detections
+  that were removed earlier: they are in the file until its next rewrite, and
+  the next start reads what the limits then allow.
+- A limit changed while a save is under way, lowered or raised, waits for the
+  next save.
+- When the app starts, the list has the detections the limits keep; what else is
+  in the file stays there, out of sight, until its next rewrite. The history is
+  read in the background, so a search can start meanwhile, and what it finds is
+  added.
+- Age counts from when the search found the detection, by this device's clock.
+  One with no time, or a time in the future, is kept. A detection you hold past
+  the age limit leaves the list too. One with no time, or with times out of
+  order because the clock was changed, can appear in the list or disappear from
+  it at the next start. A clock that runs far ahead makes detections look too
+  old, and those it removes may be gone for good.
+- The limits are settings, so a backup holds them; the detections are in no
+  backup. Each limit a backup does not name, because an earlier release made it
+  or that limit was never changed, goes back to its own default: 1,000
+  detections, or no age limit.
+- A release before these limits existed keeps the newest 1,000 of a larger
+  history the first time it rewrites the file, which it does with its first
+  detection.
+
+The private versioned journal is replaced atomically; write failures are reported while
 available records remain in memory. Each record keeps the detection's checked
 site, slot and encryption, in a version 2 journal (`signal-search-history.v2`)
 beside the earlier releases' `signal-search-history.v1`. The first time no
@@ -729,7 +771,8 @@ saves until it is written.
 
 ### Exporting detections and avoids
 
-**Export detections…** (the last button of Recent detections, after **Show more**,
+**Export detections…** (the last button of Recent detections, after **Show more** and
+a line that says how many detections are kept,
 shown while there are detections) and **Export avoids…** (after the Permanent
 avoids list, shown while the permanent list has entries, or while a running
 search's session list does) each save a CSV file for a
@@ -745,8 +788,8 @@ changing. Try again.** A picker that cannot open shows its own message. Closing 
 picker without choosing a place saves nothing and says nothing. Closing the app
 while an export is being written can leave a partial file at the place you picked.
 
-The detections file holds every detection kept in the history (the newest 1,000),
-not only the rows shown, newest first. The avoids file holds the permanent avoids,
+The detections file holds every detection kept in the history, not only the rows
+shown, newest first. The button waits until the history has been read at the start. The avoids file holds the permanent avoids,
 then the session avoids of the search on screen; a frequency in both lists is
 written once, as `permanent`. The files are a copy at the moment you press the
 button. They leave out the receiver settings (the rtl_tcp address, PPM, bias tee,
@@ -791,7 +834,7 @@ recording published from audio received on a detection's visit names it there
 (the `search` key; see `docs/code_map.md`, "Recording journal"). The detection
 journal is unchanged. Limits: a recording made before this release, or one whose
 journal an older release compacted, names no detection and is listed under none;
-detection history keeps 1,000 detections and the recordings follow their own
+detection history keeps to its own limits and the recordings follow their
 storage limit, so a recording can outlive its detection's row (it stays in Call
 recordings), and a detection its recordings (the row then shows none); History
 keeps 1,000 calls, so an older recording can still play with no Call details.

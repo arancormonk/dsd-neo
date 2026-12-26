@@ -14,9 +14,22 @@ extern "C" {
 #endif
 int dsd_app_signal_search_start(const dsd_signal_search_config* config);
 int dsd_app_signal_search_control(const dsd_signal_search_control* control);
+/** How much detection history is kept: the newest @p rows (1 to DSD_SEARCH_HISTORY_MAX), none that started more than
+ * @p days days ago in real time (1 to 36,500; 0 for no age limit). DSD_SEARCH_HISTORY_LIMIT and no age limit until
+ * called. The frontend calls it before the open, so the history never loads or is written under another limit, and at
+ * each change. A stricter limit applies with the next history write: until that write has replaced the file, the rows it
+ * cuts stay in memory and in the file, and a failed write leaves it owed. A looser one applies at once, but waits for a
+ * later write when one is under way. While the history loads, or with the store closed, either applies at once. A
+ * detection with no start time, or one in the future, never expires. @return 0, or -1 (nothing changed) for a value out
+ * of range. */
+int dsd_app_signal_search_history_limits(size_t rows, int days);
 /** Open once per app host, before starting decoder sessions. Parent directory must exist.
- * The worker writes an append journal, compacts atomically, and keeps memory on failures. A failed history or avoid
- * write stays reported and is retried by later writes, flush and close until that file's own write succeeds.
+ * The avoids are loaded when this returns. The history loads on the store's worker
+ * (dsd_app_signal_search_history_loading()); a detection published meanwhile is kept, and replaces its own older record.
+ * The worker writes an append journal and replaces it atomically when it has grown well past the rows kept, when a
+ * limit was lowered, or when it must (missing, unreadable, or after a failed write); opening alone writes nothing. It
+ * keeps memory on failures. A failed history or avoid write stays reported and is retried by later writes, flush and
+ * close until that file's own write succeeds.
  * @p path names the version 1 journal, which is only ever read: the store keeps version 2 records (site, slot and
  * encryption included) in its own journal beside it (a trailing ".v1" becomes ".v2", else ".v2" is appended), and
  * the avoid list in "<path>.avoids.json". While no version 2 journal exists, the version 1 rows load with those
@@ -27,9 +40,11 @@ int dsd_app_signal_search_control(const dsd_signal_search_control* control);
  * version 1 journal that cannot be read is reported and left in place. Opening also removes this store's own
  * temporary files a crash left behind. dsd_app_signal_search_store_file_state() reports each file. */
 int dsd_app_signal_search_store_open(const char* path);
-/** Stop the worker after one last attempt at any write owed. The store then holds no permanent avoids, and neither does
+/** Stop the worker once the load and everything accepted before are done, after one last attempt at any write owed. The store then holds no permanent avoids, and neither does
  * the runtime's permanent list, until the next open loads the file again. */
 void dsd_app_signal_search_store_close(void);
+/** Wait for the load and for everything accepted before this call to be written (a rewrite under way included), with
+ * another attempt at any write owed. Returns at once with no store open, and when a close ends the worker. */
 void dsd_app_signal_search_store_flush(void);
 /** @p error receives the store's write failure ("…could not be saved; retained in memory") while a history or avoid
  * write is owed, else "". How each file loaded is dsd_app_signal_search_store_file_state()'s, for the frontend to
@@ -59,14 +74,19 @@ typedef enum {
     DSD_APP_SEARCH_FILE_KEPT
 } dsd_app_search_file_load;
 
-/** One store file's state (@p which a dsd_app_search_store_file) under the store's lock: its load state, whether its
- * write is owed after a failure (always 0 for the version 1 journal) and the base name (no folder) it was kept aside as,
+/** One store file's state (@p which a dsd_app_search_store_file) under the store's lock; both journals report
+ * DSD_APP_SEARCH_FILE_MISSING while the history loads: its load state, whether its
+ * write is owed after a failure (always 0 for the version 1 journal), and the base name (no folder) it was kept aside as,
  * "" unless DSD_APP_SEARCH_FILE_KEPT. Any output may be NULL. @return 0, or -1 for an unknown @p which. */
 int dsd_app_signal_search_store_file_state(int which, dsd_app_search_file_load* state, int* write_failed,
                                            char* kept_name, size_t cap);
 /** Newest first; consistent copied records, retained even without any frontend screen. */
 size_t dsd_app_signal_search_history_get(dsd_signal_search_hit* hits, size_t capacity);
-/** Bumped by every history change (upsert, trim, reload); status refreshes, and a republished detection whose
+/** How many detections the history holds. */
+size_t dsd_app_signal_search_history_count(void);
+/** 1 from the open until the history file has been read: until then the history holds only what was published since. */
+int dsd_app_signal_search_history_loading(void);
+/** Bumped by every history change (upsert, trim, reload, the end of the load); status refreshes, and a republished detection whose
  * persisted content is unchanged, leave it alone. */
 uint64_t dsd_app_signal_search_history_revision(void);
 /** dsd_app_signal_search_history_get() and the revision of that copy, taken together. */

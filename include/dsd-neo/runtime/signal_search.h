@@ -21,7 +21,9 @@ enum {
     DSD_SEARCH_MAX_CHANNELS = 100000,
     DSD_SEARCH_MAX_CANDIDATES = 512,
     DSD_SEARCH_MAX_AVOIDS = 1024,
+    /** The detections kept in the history unless the user chose another limit, and the most that can be chosen (#1052). */
     DSD_SEARCH_HISTORY_LIMIT = 1000,
+    DSD_SEARCH_HISTORY_MAX = 20000,
     DSD_SEARCH_MAX_FFT = 65536
 };
 

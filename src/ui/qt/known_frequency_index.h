@@ -46,6 +46,29 @@ class ScanListsModel;
  */
 QByteArray runtimeFilePath(const QString& path);
 
+/**
+ * @brief The saved frequencies as KnownFrequencyIndex last read them: what its lookups search, as a value.
+ *
+ * A copy (KnownFrequencyIndex::known()) shares the rows until the index is rebuilt, which leaves the copy as it was, and
+ * is no QObject, so a worker thread can name an export's detections as they were named at the press (issue #1052).
+ */
+class KnownFrequencies {
+  public:
+    /** KnownFrequencyIndex::lookup(). */
+    QVariantList lookup(double frequency, double width) const;
+
+  private:
+    friend class KnownFrequencyIndex;
+
+    struct Entry {
+        qint64 hz = 0;
+        double width = 0;
+        QVariantMap value;
+    };
+
+    QVector<Entry> m_entries; // by hz
+};
+
 class KnownFrequencyIndex : public QObject {
     Q_OBJECT
     Q_PROPERTY(qulonglong revision READ revision NOTIFY changed)
@@ -82,6 +105,12 @@ class KnownFrequencyIndex : public QObject {
     static QStringList matchNames(const QVariantList& matches);
     void rebuild();
 
+    /** The saved frequencies as they are now, for another thread. */
+    KnownFrequencies
+    known() const {
+        return m_known;
+    }
+
     qulonglong
     revision() const {
         return m_revision;
@@ -91,13 +120,9 @@ class KnownFrequencyIndex : public QObject {
     void changed();
 
   private:
-    struct Entry {
-        qint64 hz = 0;
-        double width = 0;
-        QVariantMap value;
-    };
+    using Entry = KnownFrequencies::Entry;
 
-    QVector<Entry> m_entries;
+    KnownFrequencies m_known;
     qulonglong m_revision = 0;
     QFileSystemWatcher m_files;
     SavedSystemsModel* m_systems;

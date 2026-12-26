@@ -136,6 +136,12 @@ class AppPrefs : public QObject {
     Q_PROPERTY(bool recordUnknownOnly READ recordUnknownOnly WRITE setRecordUnknownOnly NOTIFY recordUnknownOnlyChanged)
     Q_PROPERTY(int recordingLimitMb READ recordingLimitMb WRITE setRecordingLimitMb NOTIFY recordingLimitMbChanged)
     Q_PROPERTY(QVariantList recordingLimitChoices READ recordingLimitChoices CONSTANT)
+    /* Issue #1052: how much Signal search detection history is kept: the newest searchHistoryRows detections, none older
+     * than searchHistoryDays days (0: any age). */
+    Q_PROPERTY(int searchHistoryRows READ searchHistoryRows WRITE setSearchHistoryRows NOTIFY searchHistoryRowsChanged)
+    Q_PROPERTY(QVariantList searchHistoryRowChoices READ searchHistoryRowChoices CONSTANT)
+    Q_PROPERTY(int searchHistoryDays READ searchHistoryDays WRITE setSearchHistoryDays NOTIFY searchHistoryDaysChanged)
+    Q_PROPERTY(QVariantList searchHistoryDayChoices READ searchHistoryDayChoices CONSTANT)
     /* Issue #940: the most one I/Q capture (Record I/Q) may write, in MiB; device-local. */
     Q_PROPERTY(int iqCaptureMaxMb READ iqCaptureMaxMb WRITE setIqCaptureMaxMb NOTIFY iqCaptureMaxMbChanged)
     Q_PROPERTY(QVariantList iqCaptureLimitChoices READ iqCaptureLimitChoices CONSTANT)
@@ -416,6 +422,21 @@ class AppPrefs : public QObject {
     /** @brief The limits offered, in MB: 250, 500, 1000, 2000, 5000 and 0 (no limit). */
     QVariantList recordingLimitChoices() const;
 
+    /** @brief How many Signal search detections are kept (issue #1052): one of searchHistoryRowChoices(), else 1000. */
+    int searchHistoryRows() const;
+    void setSearchHistoryRows(int rows);
+
+    /** @brief The row limits offered: 1000, 5000 and 20000. */
+    QVariantList searchHistoryRowChoices() const;
+
+    /** @brief How many days a Signal search detection is kept (issue #1052), 0 for any age: one of
+     *         searchHistoryDayChoices(), else 0. */
+    int searchHistoryDays() const;
+    void setSearchHistoryDays(int days);
+
+    /** @brief The age limits offered, in days: 0 (no limit), 7, 30 and 90. */
+    QVariantList searchHistoryDayChoices() const;
+
     /** @brief The most one I/Q capture may write, in MiB (issue #940): one of iqCaptureLimitChoices(), else 1024. */
     int iqCaptureMaxMb() const;
     void setIqCaptureMaxMb(int mb);
@@ -546,6 +567,8 @@ class AppPrefs : public QObject {
     void recordCallsChanged();
     void recordUnknownOnlyChanged();
     void recordingLimitMbChanged();
+    void searchHistoryRowsChanged();
+    void searchHistoryDaysChanged();
     void iqCaptureMaxMbChanged();
     void analogMaxGapMsChanged();
     void analogPrerollMsChanged();

@@ -5,9 +5,9 @@
 
 /**
  * @file
- * @brief The pending CSV export (#826): one built file held under a token until a picker's answer, then saved.
+ * @brief The pending CSV export (#826): one file held under a token until a picker's answer, then saved.
  *
- * An owner builds its file, hold()s it, and asks QML to open a save picker with the token. The picker's answer is
+ * An owner builds its file, or takes what it is built from (issue #1052), hold()s it, and asks QML to open a save picker with the token. The picker's answer is
  * save() (an accepted pick) or discard() (a cancelled one). save() hands the file to a DocumentExportWriter the helper
  * owns. Owner-thread only, like the writer; the owner destroys the helper at the point it would destroy a writer.
  */
@@ -15,13 +15,13 @@
 #ifndef DSD_NEO_SRC_UI_QT_PENDING_EXPORT_H_
 #define DSD_NEO_SRC_UI_QT_PENDING_EXPORT_H_
 
-#include <QByteArray>
 #include <QString>
 #include <functional>
 #include <memory>
 
 #include "document_export_writer.h"
 
+class QByteArray;
 class QObject;
 
 namespace dsd_qt {
@@ -31,6 +31,7 @@ class DocumentSaveTransport;
 class PendingExport {
   public:
     using Reply = DocumentExportWriter::Reply;
+    using Build = DocumentExportWriter::Build;
 
     /**
      * @param transport The host's save transport: kept for a refused save's Download-folder row, and handed to the
@@ -57,6 +58,9 @@ class PendingExport {
     /** Keep @p file as the one pending export, replacing any other, under a fresh token (above 0; INT_MAX wraps to 1). */
     int hold(const QByteArray& file);
 
+    /** hold() for a file that @p build writes only once it is saved, on the writer's thread (DocumentExportWriter::Build). */
+    int hold(Build build);
+
     /**
      * @brief Save the pending export @p token into the document @p reference names, in the background.
      *
@@ -77,7 +81,7 @@ class PendingExport {
     std::unique_ptr<DocumentExportWriter> m_writer;
     std::function<void()> m_busyChanged;
     Reply m_reply;
-    QByteArray m_file;
+    Build m_build;
     int m_token = 0, m_lastToken = 0;
     bool m_busy = false;
 };

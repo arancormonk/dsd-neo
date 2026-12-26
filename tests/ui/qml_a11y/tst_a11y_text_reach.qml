@@ -53,6 +53,10 @@ Item {
             gain: 0, sensitivity: 15, minimumSet: false, minimum: -60, squelchMode: 2, squelchMargin: 10,
             squelchLevel: -60, probe: 3, visit: 30}]
         property var history: []
+        property int historyWindow: 0
+        readonly property int historyWindowMax: 1000
+        property bool historyLoading: false
+        readonly property int historyCount: history.length
         property var avoids: []
         property var sessionAvoids: []
         property var status: ({phase: 0})

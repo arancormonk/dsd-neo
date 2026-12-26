@@ -154,7 +154,7 @@ Item {
     onSessionSourceChanged: followSessionSource()
     onOwnedSessionChanged: followSessionSource()
     Component.onCompleted: {
-        listsLive = visible;
+        showLists(visible);
         followSessionSource();
     }
     function requestClose() {
@@ -307,10 +307,24 @@ Item {
     property bool rangesExpanded: false
     readonly property bool rangesShown: editable || rangesExpanded
     property int historyLimit: 5
+    onHistoryLimitChanged: followHistoryWindow()
+    onSearchModelChanged: followHistoryWindow()
+    // Issue #1052: the model gives only the rows asked for. Hidden, none are:
+    // each list handed to QML stays in memory until the engine collects it.
+    function followHistoryWindow() {
+        if (searchModel)
+            searchModel.historyWindow = listsLive ? historyLimit : 0;
+    }
     /** Back to how the screen first shows: on every open and every new session. */
     function resetView() {
         rangesExpanded = false;
         historyLimit = 5;
+    }
+    // How many detections are kept, and that the list stops at @p listed.
+    function keptText(count, listed) {
+        if (count > listed)
+            return Util.fill(qsTr("%1 detections kept. The newest %2 can be listed here; the export has all of them."), [Util.countText(count), Util.countText(listed)]);
+        return count === 1 ? qsTr("1 detection kept") : qsTr("%1 detections kept").arg(Util.countText(count));
     }
     readonly property string sessionKey: String(status.session || "")
     onSessionKeyChanged: resetView()
@@ -319,6 +333,14 @@ Item {
     // freeze before resetView() runs on hide (a binding on `visible` could be
     // told after it and rebuild them while hidden).
     property bool listsLive: false
+    // Shown, the rows are asked for before the lists go live; hidden, let go
+    // once they are frozen: the lists never see the empty window.
+    function showLists(shown) {
+        if (shown && searchModel)
+            searchModel.historyWindow = historyLimit;
+        listsLive = shown;
+        followHistoryWindow();
+    }
     // Issue #902: the local day the history rows say their found times
     // against (Util.clockText()), and the recordings revision their counts
     // are read at. Both are frozen with the rows while the screen is hidden,
@@ -343,7 +365,7 @@ Item {
         restoreMode: Binding.RestoreNone
     }
     onVisibleChanged: {
-        listsLive = visible;
+        showLists(visible);
         if (!visible) {
             // Issue #826: a picker still out ends with the screen, as a
             // cancel; a file already being written finishes.
@@ -1406,8 +1428,10 @@ Item {
         ReadableText { heading: true; text: qsTr("Recent detections"); color: Theme.textPrimary; font.family: Theme.sans; font.pixelSize: Theme.fontSize(17); font.weight: Font.DemiBold }
         ReadableText {
             width: parent.width
-            visible: !searchModel || searchModel.history.length === 0
-            text: qsTr("Detections appear here even when no digital content is decoded.")
+            // While the stored detections load (issue #1052) there may be some: the list is not said to be empty.
+            readonly property bool loading: !!searchModel && searchModel.historyLoading
+            visible: loading || !searchModel || searchModel.historyCount === 0
+            text: loading ? qsTr("Loading detections…") : qsTr("Detections appear here even when no digital content is decoded.")
             color: Theme.textSecondary
             wrapMode: Text.Wrap
             font.family: Theme.sans
@@ -1423,7 +1447,7 @@ Item {
         Binding {
             target: historyRows
             property: "model"
-            value: searchModel ? searchModel.history.slice(0, screen.historyLimit) : []
+            value: searchModel ? searchModel.history : []
             when: screen.listsLive
             restoreMode: Binding.RestoreNone
         }
@@ -1497,19 +1521,30 @@ Item {
                 Rectangle { width: parent.width; height: 1; color: Theme.panelBorder }
             }
         }
-        OutlineButton { objectName: "searchShowMore"; text: qsTr("Show more"); visible: !!searchModel && searchModel.history.length > screen.historyLimit; onClicked: screen.historyLimit += 25 }
+        OutlineButton { objectName: "searchShowMore"; text: qsTr("Show more"); visible: !!searchModel && searchModel.historyCount > screen.historyLimit && screen.historyLimit < searchModel.historyWindowMax; onClicked: screen.historyLimit = Math.min(screen.historyLimit + 25, searchModel.historyWindowMax) }
         // Issue #826: every stored detection, not only the rows shown. The
         // export's state is the screen's, so a Loader swap keeps it.
         Column {
-            readonly property bool buttonShown: !!searchModel && searchModel.history.length > 0
+            readonly property bool buttonShown: !!searchModel && searchModel.historyCount > 0
             width: parent.width
             spacing: 8
             visible: buttonShown || detectionsExportLine.text.length > 0
+            // Issue #1052: how many the export holds; past what the list can show, where the rest are.
+            ReadableText {
+                objectName: "searchHistoryCount"
+                width: parent.width
+                visible: parent.buttonShown && !searchModel.historyLoading
+                text: screen.keptText(searchModel ? searchModel.historyCount : 0, searchModel ? searchModel.historyWindowMax : 0)
+                color: Theme.textSecondary
+                wrapMode: Text.Wrap
+                font.family: Theme.sans
+                font.pixelSize: Theme.fontSize(13)
+            }
             OutlineButton {
                 objectName: "searchExportDetections"
                 width: parent.width
                 visible: parent.buttonShown
-                enabled: !screen.exportPending
+                enabled: !screen.exportPending && !(searchModel && searchModel.historyLoading)
                 text: qsTr("Export detections…")
                 onClicked: screen.beginExport("detections")
             }

@@ -624,7 +624,7 @@ ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     talkgroupView->setSourceModel(talkgroups);
     auto* spectrum = new SpectrumModel(&engine);
     auto* knownFrequencies = new KnownFrequencyIndex(systems, scanLists, &engine);
-    auto* signalSearch = make_signal_search(&engine, host, knownFrequencies, sessionArgs, metrics);
+    auto* signalSearch = make_signal_search(&engine, host, knownFrequencies, sessionArgs, metrics, prefs);
     auto* radioReference = new RadioReferenceModel(prefs, importedFiles, host, &engine);
     auto* controller = new UiController(host, metrics, history, talkgroups, &engine);
     controller->setCommandBridge(commands);

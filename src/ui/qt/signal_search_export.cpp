@@ -7,15 +7,19 @@
 
 #include <QByteArray>
 #include <QDateTime>
+#include <QIODevice>
 #include <QLatin1String>
 #include <QList>
 #include <QStringList>
 #include <QTimeZone>
 #include <Qt>
 #include <QtGlobal>
+#include <algorithm>
 #include <cmath>
 #include <dsd-neo/app_control/signal_search.h>
+#include <dsd-neo/app_control/signal_search_rows.h>
 #include <dsd-neo/runtime/signal_search.h>
+#include <functional>
 #include <unordered_set>
 #include "csv_text.h"
 
@@ -157,15 +161,43 @@ avoidRecord(uint32_t frequency, const char* list) {
 
 } // namespace
 
-QByteArray
-detections(const dsd_signal_search_hit* hits, size_t count, const SavedNames& names) {
-    const QVector<bool> text = detectionTextColumns();
-    QByteArray file = csv_text::bom();
-    file += csv_text::record(detectionHeader(), QVector<bool>(text.size(), false));
-    for (size_t i = 0; hits != nullptr && i < count; ++i) {
-        file += csv_text::record(detectionFields(hits[i], names ? names(hits[i]) : QString()), text);
+QString
+SavedNameCache::names(uint32_t frequency, double width, const std::function<QString()>& look) {
+    const auto key = std::make_pair(frequency, width);
+    const auto found = m_names.find(key);
+    if (found != m_names.end()) {
+        return found->second;
     }
-    return file;
+    QString text = look();
+    if (text.size() <= kLongest && m_held + text.size() <= kBudget) {
+        m_names.emplace(key, text);
+        m_held += text.size();
+    }
+    return text;
+}
+
+#ifdef DSD_NEO_TEST_HOOKS
+static std::function<void()> g_detectionsStarted;
+
+void
+detectionsStartedForTest(const std::function<void()>& fn) {
+    g_detectionsStarted = fn;
+}
+#endif
+
+bool
+detections(QIODevice& out, const std::vector<dsd_app_signal_search_row>& rows, const SavedNames& names) {
+#ifdef DSD_NEO_TEST_HOOKS
+    if (g_detectionsStarted) {
+        g_detectionsStarted();
+    }
+#endif
+    const QVector<bool> text = detectionTextColumns();
+    const auto write = [&out](const QByteArray& piece) { return out.write(piece) == piece.size(); };
+    return write(csv_text::bom() + csv_text::record(detectionHeader(), QVector<bool>(text.size(), false)))
+           && std::all_of(rows.cbegin(), rows.cend(), [&](const dsd_app_signal_search_row& row) {
+                  return write(csv_text::record(detectionFields(*row, names ? names(*row) : QString()), text));
+              });
 }
 
 AvoidSource

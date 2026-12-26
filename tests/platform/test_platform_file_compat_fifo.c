@@ -4,7 +4,7 @@
  */
 
 /*
- * dsd_fopen_existing_regular_file() must refuse a FIFO with no writer, and dsd_fopen_private_append_regular() one with
+ * dsd_fopen_existing_regular_file() must refuse a FIFO with no writer, and dsd_fopen_append_existing_regular() one with
  * no reader, at once instead of blocking in open(2). Each call runs in a child process so a regression fails the test
  * within seconds rather than hanging the suite. The appending open also refuses a FIFO something reads, a link and a
  * folder, and creates a missing file owner-only.
@@ -43,7 +43,7 @@ run_open_in_child(const char* path, int append, int* code) {
     assert(pid >= 0);
     if (pid == 0) {
         errno = 0;
-        FILE* fp = append ? dsd_fopen_private_append_regular(path) : dsd_fopen_existing_regular_file(path, "rb");
+        FILE* fp = append ? dsd_fopen_append_existing_regular(path) : dsd_fopen_existing_regular_file(path, "rb");
         if (fp) {
             (void)fclose(fp);
             _exit(CHILD_OPENED);
@@ -98,28 +98,29 @@ main(void) {
     const int reader = open(fifo, O_RDONLY | O_NONBLOCK);
     assert(reader >= 0);
     errno = 0;
-    assert(dsd_fopen_private_append_regular(fifo) == NULL && errno == EINVAL);
+    assert(dsd_fopen_append_existing_regular(fifo) == NULL && errno == EINVAL);
     char none = 0;
     assert(read(reader, &none, 1) == 0);
     (void)close(reader);
     struct stat st;
     assert(lstat(fifo, &st) == 0 && S_ISFIFO(st.st_mode));
 
-    /* A missing file is created owner-only whatever the umask, and a link at the name is never followed. */
+    /* A missing file is not made, one that is there is left in blocking mode, and a link at the name is never followed. */
     char made[1200], link_path[1200];
     assert(dsd_test_path_join(made, sizeof made, dir, "made.bin") == 0);
     assert(dsd_test_path_join(link_path, sizeof link_path, dir, "link.bin") == 0);
-    const mode_t umask_before = umask(022);
-    FILE* a = dsd_fopen_private_append_regular(made);
-    umask(umask_before);
+    errno = 0;
+    assert(dsd_fopen_append_existing_regular(made) == NULL && errno == ENOENT && lstat(made, &st) != 0);
+    FILE* a = dsd_fopen_private(made, "wb");
+    assert(a != NULL && fclose(a) == 0);
+    a = dsd_fopen_append_existing_regular(made);
     assert(a != NULL && fputs("x", a) >= 0 && fclose(a) == 0);
-    assert(stat(made, &st) == 0 && (st.st_mode & 0777) == 0600 && st.st_size == 1);
-    a = dsd_fopen_private_append_regular(made);
+    a = dsd_fopen_append_existing_regular(made);
     assert(a != NULL && (fcntl(fileno(a), F_GETFL) & O_NONBLOCK) == 0);
     (void)fclose(a);
     assert(symlink("made.bin", link_path) == 0);
     errno = 0;
-    assert(dsd_fopen_private_append_regular(link_path) == NULL && (errno == ELOOP || errno == EMLINK)); // EMLINK: BSD
+    assert(dsd_fopen_append_existing_regular(link_path) == NULL && (errno == ELOOP || errno == EMLINK)); // EMLINK: BSD
     assert(stat(made, &st) == 0 && st.st_size == 1);
 
     /* A regular file still opens, reads back, and is left in blocking mode. */
@@ -139,7 +140,7 @@ main(void) {
     assert(dsd_fopen_existing_regular_file(dir, "rb") == NULL && errno == EINVAL);
 
     errno = 0;
-    assert(dsd_fopen_private_append_regular(dir) == NULL && (errno == EISDIR || errno == EINVAL));
+    assert(dsd_fopen_append_existing_regular(dir) == NULL && (errno == EISDIR || errno == EINVAL));
 
     static const char* const kLeft[] = {"pipe", "plain.bin", "made.bin", "link.bin", NULL};
     assert(dsd_test_remove_temp_dir(dir, kLeft) == 0);

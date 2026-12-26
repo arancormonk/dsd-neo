@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QIODevice>
 #include <QLatin1Char>
 #include <QList>
 #include <QLockFile>
@@ -122,14 +123,29 @@ make_private_dir(const QString& dir) {
                   .mkdir(info.fileName(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
 }
 
-/* Write @p bytes to @p path, owner-only; false when any step fails (nothing is left at @p path then). */
+/* The staging file: no write to it works once @p transport is aborted, so whatever fills it stops there. */
+class StagedFile : public QSaveFile {
+  public:
+    StagedFile(const QString& path, const DocumentSaveTransport& transport) : QSaveFile(path), m_transport(transport) {}
+
+  protected:
+    qint64
+    writeData(const char* data, qint64 size) override {
+        return m_transport.aborted() ? -1 : QSaveFile::writeData(data, size);
+    }
+
+  private:
+    const DocumentSaveTransport& m_transport;
+};
+
+/* Have @p build write @p path, owner-only; false when any step fails (nothing is left at @p path then). */
 bool
-stage_file(const QString& path, const QByteArray& bytes) {
-    QSaveFile out(path);
+stage_file(const QString& path, const DocumentExportWriter::Build& build, const DocumentSaveTransport& transport) {
+    StagedFile out(path, transport);
     if (!open_private(out)) {
         return false;
     }
-    if (out.write(bytes) != bytes.size()) {
+    if (!build(out)) {
         out.cancelWriting();
         return false;
     }
@@ -152,7 +168,7 @@ namespace {
 /* A job's data: all of it fixed before the job starts. */
 struct ExportJob {
     int token = 0;
-    QByteArray bytes;
+    DocumentExportWriter::Build build;
     QString folder; // empty when the writer holds no lock: the job cannot stage
     QString reference;
     std::shared_ptr<DocumentSaveTransport> transport;
@@ -162,7 +178,7 @@ struct ExportJob {
 bool
 run_job(const ExportJob& job) {
     const QString path = job.folder + QLatin1Char('/') + QString::number(job.token) + QStringLiteral(".csv");
-    if (job.folder.isEmpty() || !make_private_dir(job.folder) || !stage_file(path, job.bytes)) {
+    if (job.folder.isEmpty() || !make_private_dir(job.folder) || !stage_file(path, job.build, *job.transport)) {
         // save() never took the reference, so its Download-folder row (#829) is let go of here.
         job.transport->discardPendingDownload(job.reference);
         if (!job.folder.isEmpty()) {
@@ -226,6 +242,11 @@ DocumentExportWriter::~DocumentExportWriter() {
 
 bool
 DocumentExportWriter::submit(int token, const QByteArray& bytes, const QString& reference) {
+    return submit(token, [bytes](QIODevice& out) { return out.write(bytes) == bytes.size(); }, reference);
+}
+
+bool
+DocumentExportWriter::submit(int token, Build build, const QString& reference) {
     if (m_transport == nullptr) {
         return false;
     }
@@ -233,7 +254,7 @@ DocumentExportWriter::submit(int token, const QByteArray& bytes, const QString& 
         m_transport->discardPendingDownload(reference);
         return false;
     }
-    ExportJob job{token, bytes, holdLock() ? m_folder : QString(), reference, m_transport};
+    ExportJob job{token, std::move(build), holdLock() ? m_folder : QString(), reference, m_transport};
     m_busy = true;
     m_pool->start([link = m_link, job = std::move(job)] {
         const bool ok = run_job(job);

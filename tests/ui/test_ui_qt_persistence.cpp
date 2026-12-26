@@ -1234,6 +1234,69 @@ test_units_preference() {
     expect("switching back to imperial persists", !restored.metricUnits());
 }
 
+/* Issue #1052: how much Signal search detection history is kept. The newest 1,000 of any age unless chosen, one of the
+ * offered limits, and anything else reads and is written as the default. */
+void
+test_search_history_prefs() {
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, "dsd-neo", "dsd-neo-app");
+    const QString rowsKey = QStringLiteral("search/historyRows"), daysKey = QStringLiteral("search/historyDays");
+    stored.remove(rowsKey);
+    stored.remove(daysKey);
+    {
+        AppPrefs prefs;
+        int rowChanges = 0, dayChanges = 0;
+        QObject::connect(&prefs, &AppPrefs::searchHistoryRowsChanged, &prefs, [&rowChanges]() { ++rowChanges; });
+        QObject::connect(&prefs, &AppPrefs::searchHistoryDaysChanged, &prefs, [&dayChanges]() { ++dayChanges; });
+        expect("1,000 detections of any age are kept by default",
+               prefs.searchHistoryRows() == 1000 && prefs.searchHistoryDays() == 0);
+        expect("the detection row limits offered",
+               prefs.searchHistoryRowChoices() == QVariantList({1000, 5000, 20000}));
+        expect("the detection age limits offered", prefs.searchHistoryDayChoices() == QVariantList({0, 7, 30, 90}));
+        prefs.setSearchHistoryRows(20000);
+        prefs.setSearchHistoryDays(30);
+        prefs.setSearchHistoryRows(20000);
+        prefs.setSearchHistoryDays(30);
+        expect("a repeated detection limit does not notify", rowChanges == 1 && dayChanges == 1);
+    }
+    {
+        AppPrefs reloaded;
+        expect("the detection limits persist",
+               reloaded.searchHistoryRows() == 20000 && reloaded.searchHistoryDays() == 30);
+        reloaded.setSearchHistoryRows(50000);
+        reloaded.setSearchHistoryDays(8);
+        expect("an off-list detection limit is written as the default",
+               stored.value(rowsKey).toInt() == 1000 && stored.value(daysKey).toString() == QStringLiteral("0"));
+        for (const QVariant& damaged :
+             {QVariant(50000), QVariant(-1), QVariant(QStringLiteral("abc")), QVariant(999)}) {
+            stored.setValue(rowsKey, damaged);
+            stored.setValue(daysKey, damaged);
+            expect("an unknown stored detection limit reads as the default",
+                   reloaded.searchHistoryRows() == 1000 && reloaded.searchHistoryDays() == 0);
+        }
+    }
+    {
+        /* A restored number keeps its fraction until the file is read back as text: it is no choice either way, and
+           writing the choice beside it is a change. */
+        AppPrefs prefs;
+        const std::pair<QVariant, QVariant> fractions[] = {{4999.9F, 7.25F}, {4999.9, 7.25}};
+        for (const auto& fraction : fractions) {
+            expect("a backup with fractional detection limits restores",
+                   AppPrefs::replacePortable({{rowsKey, fraction.first}, {daysKey, fraction.second}}));
+            expect("a fractional detection limit reads as the default",
+                   prefs.searchHistoryRows() == 1000 && prefs.searchHistoryDays() == 0);
+        }
+        prefs.setSearchHistoryRows(5000);
+        prefs.setSearchHistoryDays(7);
+        expect("the whole choice replaces a fractional one",
+               prefs.searchHistoryRows() == 5000 && prefs.searchHistoryDays() == 7);
+        expect("a whole number held as a double is a choice",
+               AppPrefs::replacePortable({{rowsKey, 20000.0}, {daysKey, 30.0}}) && prefs.searchHistoryRows() == 20000
+                   && prefs.searchHistoryDays() == 30);
+    }
+    stored.remove(rowsKey);
+    stored.remove(daysKey);
+}
+
 /* Issue #708: call recording's preferences. Off by default; the storage limit is one of the choices Settings offers
  * (decimal MB, 0 for no limit), 1 GB unless chosen, and a damaged value reads as the default. */
 void
@@ -1470,6 +1533,8 @@ const WideIntPref kWideIntPrefs[] = {
     {"tuner/bandwidthKhz", &AppPrefs::bandwidthKhz, &AppPrefs::setBandwidthKhz, 48, 24},
     {"explore/port", &AppPrefs::explorePort, &AppPrefs::setExplorePort, 1234, 80},
     {"search/port", &AppPrefs::searchPort, &AppPrefs::setSearchPort, 1234, 80},
+    {"search/historyRows", &AppPrefs::searchHistoryRows, &AppPrefs::setSearchHistoryRows, 1000, 5000},
+    {"search/historyDays", &AppPrefs::searchHistoryDays, &AppPrefs::setSearchHistoryDays, 0, 30},
     {"recording/limitMb", &AppPrefs::recordingLimitMb, &AppPrefs::setRecordingLimitMb, 1000, 2000},
     {"recording/analogMaxGapMs", &AppPrefs::analogMaxGapMs, &AppPrefs::setAnalogMaxGapMs, 200, 2000},
     {
@@ -4584,6 +4649,8 @@ test_prefs_key_table(void) {
         {"searchSourceType", QStringLiteral("airspy"), "search/sourceType"},
         {"searchHost", QStringLiteral("host"), "search/host"},
         {"searchPort", 4321, "search/port"},
+        {"searchHistoryRows", 5000, "search/historyRows"},
+        {"searchHistoryDays", 7, "search/historyDays"},
         {"monitorDetailsExpanded", true, "monitor/detailsExpanded"},
         {"recordCalls", true, "recording/recordCalls"},
         {"recordUnknownOnly", true, "recording/recordUnknownOnly"},
@@ -4777,6 +4844,8 @@ test_prefs_key_table(void) {
                && portable.contains(QStringLiteral("explore/sourceType"))
                && portable.contains(QStringLiteral("search/sourceType"))
                && portable.contains(QStringLiteral("search/host")) && portable.contains(QStringLiteral("search/port"))
+               && portable.contains(QStringLiteral("search/historyRows"))
+               && portable.contains(QStringLiteral("search/historyDays"))
                && portable.contains(QStringLiteral("recording/recordCalls"))
                && portable.contains(QStringLiteral("recording/recordUnknownOnly"))
                && portable.contains(QStringLiteral("recording/limitMb"))
@@ -6017,6 +6086,7 @@ main(int argc, char** argv) {
     test_map_prefs();
     test_hangtime_unreadable_value();
     test_recording_prefs();
+    test_search_history_prefs();
     test_iq_capture_limit_pref();
     test_analog_max_gap_pref();
     test_analog_preroll_pref();

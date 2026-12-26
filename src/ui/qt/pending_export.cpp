@@ -5,6 +5,8 @@
 
 #include "pending_export.h"
 
+#include <QByteArray>
+#include <QIODevice>
 #include <functional>
 #include <limits>
 #include <utility>
@@ -42,15 +44,20 @@ PendingExport::nextToken(int last) {
 void
 PendingExport::reset() {
     m_token = 0;
-    m_file.clear();
+    m_build = nullptr;
 }
 
 int
 PendingExport::hold(const QByteArray& file) {
+    return hold([file](QIODevice& out) { return out.write(file) == file.size(); });
+}
+
+int
+PendingExport::hold(Build build) {
     /* Tokens are unique for the writer, which names the staged file after them, and never 0. */
     m_lastToken = nextToken(m_lastToken);
     m_token = m_lastToken;
-    m_file = file;
+    m_build = std::move(build);
     return m_token;
 }
 
@@ -60,10 +67,10 @@ PendingExport::save(int token, const QString& reference) {
         m_transport->discardPendingDownload(reference);
         return false;
     }
-    const QByteArray file = m_file;
+    Build build = std::move(m_build);
     reset();
     /* A running save refuses it, and the writer lets go of the reference's Download-folder row. */
-    if (!m_writer->submit(token, file, reference)) {
+    if (!m_writer->submit(token, std::move(build), reference)) {
         return false;
     }
     m_busy = true;

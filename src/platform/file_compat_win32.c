@@ -639,23 +639,23 @@ dsd_fopen_existing_regular_file(const char* path, const char* mode) {
 }
 
 FILE*
-dsd_fopen_private_append_regular(const char* path) {
+dsd_fopen_append_existing_regular(const char* path) {
     if (!path || path[0] == '\0') {
         errno = EINVAL;
         return NULL;
     }
-    /* A name that is there must be a regular file, never a folder or a reparse point (a link is not followed); one
-       that is not is created. A device name the open still reaches is refused by the check after it. */
+    /* The name must be a regular file, never a folder or a reparse point (a link is not followed). A device name the
+       open still reaches is refused by the check after it. */
     dsd_path_type type = DSD_PATH_TYPE_OTHER;
     const int present = dsd_path_type_nofollow(path, &type);
     if (present < 0) {
         return NULL;
     }
-    if (present == 1 && type != DSD_PATH_TYPE_FILE) {
-        errno = EINVAL;
+    if (present == 0 || type != DSD_PATH_TYPE_FILE) {
+        errno = present == 0 ? ENOENT : EINVAL;
         return NULL;
     }
-    int fd = dsd_private_open_path(path, _O_WRONLY | _O_CREAT | _O_APPEND | _O_BINARY | _O_NOINHERIT);
+    int fd = dsd_private_open_path(path, _O_WRONLY | _O_APPEND | _O_BINARY | _O_NOINHERIT);
     if (fd < 0) {
         return NULL;
     }

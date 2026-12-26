@@ -39,6 +39,10 @@ Item {
         property var sessionAvoids: []
         property var ranges: []
         property var history: []
+        property int historyWindow: 0
+        readonly property int historyWindowMax: 1000
+        property bool historyLoading: false
+        readonly property int historyCount: history.length
         property var avoids: []
         property string error: ""
         property string storeMessage: ""

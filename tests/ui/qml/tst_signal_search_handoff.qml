@@ -20,6 +20,10 @@ Item {
         property var sessionAvoids: []
         property var ranges: [{name: "Local UHF", startMHz: "450.000000", endMHz: "460.000000", enabled: true}]
         property var history: []
+        property int historyWindow: 0
+        readonly property int historyWindowMax: 1000
+        property bool historyLoading: false
+        readonly property int historyCount: history.length
         property var avoids: []
         property string error: ""
         property string storeMessage: ""

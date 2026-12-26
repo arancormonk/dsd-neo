@@ -1160,6 +1160,11 @@ function limitText(mb) {
     return mb > 0 ? sizeText(mb * 1e6) : qsTr("No limit")
 }
 
+// Issue #1052: how long Signal search keeps a detection: "7 days", or "No limit".
+function ageLimitText(days) {
+    return days > 0 ? qsTr("%1 days").arg(countText(days)) : qsTr("No limit")
+}
+
 // Issue #940: an I/Q capture's size, in the binary units its limit is set in
 // (iqLimitText()), so a size and its limit read alike: "820 KiB", "4.2 MiB",
 // "312 MiB", "1.4 GiB". One decimal below ten of a unit, as sizeText().

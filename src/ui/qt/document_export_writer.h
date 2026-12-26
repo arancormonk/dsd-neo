@@ -7,7 +7,7 @@
  * @file
  * @brief The export writer (#826): an exported file staged in the cache, then saved into the document a picker chose.
  *
- * One job at a time runs on a worker thread of the writer's own: it writes the bytes to `<token>.csv` in the writer's
+ * One job at a time runs on a worker thread of the writer's own: it has the file written to `<token>.csv` in the writer's
  * staging folder, hands that file to the save transport, and removes it whatever happened. Each writer stages in a
  * folder of its own, `<cacheRoot>/<uuid>/`, and holds the lock file `<cacheRoot>/<uuid>.lock` for its whole life,
  * so no two writers (in this process or another) share a path. A writer removes, when made, every other writer's folder
@@ -25,6 +25,7 @@
 #include <memory>
 
 class QByteArray;
+class QIODevice;
 class QLockFile;
 class QObject;
 class QThreadPool;
@@ -37,6 +38,11 @@ class DocumentExportWriter {
   public:
     /** Runs on the owner's thread, once per accepted submit(), unless the writer is destroyed first. */
     using Reply = std::function<void(int token, bool ok)>;
+
+    /** Writes the file into the staging file it is given, on the worker, in pieces where the whole would be too large to
+     *  hold; false when it could not. It owns all it reads and touches no QObject. Its writes fail once the transport is
+     *  aborted, so it ends with the app instead of outliving it. */
+    using Build = std::function<bool(QIODevice&)>;
 
     /** How long the destructor waits for the job in progress before it leaves it behind. */
     static constexpr int kStopWaitMs = 2000;
@@ -64,7 +70,7 @@ class DocumentExportWriter {
     DocumentExportWriter& operator=(const DocumentExportWriter&) = delete;
 
     /**
-     * @brief Stage @p bytes and save them into the document @p reference names, on the worker.
+     * @brief Stage the file @p build writes and save it into the document @p reference names, on the worker.
      *
      * @p token names the job in its reply and its staging file, so it must be unique for this writer. A job that
      * cannot stage the file (no folder, no lock, an open, write or commit failure) lets go of the reference's
@@ -73,6 +79,9 @@ class DocumentExportWriter {
      * @return false, with the reference's Download-folder row let go of at once and no reply, while a job runs, once
      *         the transport was aborted (the app is closing), or always for an empty or relative cache root.
      */
+    bool submit(int token, Build build, const QString& reference);
+
+    /** submit() of a file already built. */
     bool submit(int token, const QByteArray& bytes, const QString& reference);
 
     /** @brief Whether a job was accepted and its reply has not run yet. */

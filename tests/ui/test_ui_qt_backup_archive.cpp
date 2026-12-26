@@ -573,6 +573,8 @@ populate(TestHost& host) {
                                                                          {"search/sourceType", "rtltcp"},
                                                                          {"search/host", "10.0.2.2"},
                                                                          {"search/port", 1235},
+                                                                         {"search/historyRows", 20000},
+                                                                         {"search/historyDays", 30},
                                                                          {"receiver/choice", kReceiverChoice}}));
     // Issue #646: the Listen tab this device last showed, which stays on it.
     dsd_qt::AppPrefs().setListenSection("explore");
@@ -843,6 +845,9 @@ test_round_trip(const Fixture& f) {
                && parsed.prefs.value("search/sourceType").toString() == "rtltcp"
                && parsed.prefs.value("search/host").toString() == "10.0.2.2"
                && parsed.prefs.value("search/port").toInt() == 1235);
+    expect("the detection history limits travel with the backup",
+           parsed.prefs.value("search/historyRows").toInt() == 20000
+               && parsed.prefs.value("search/historyDays").toInt() == 30);
     // Issue #924: the app receiver travels with the backup, its Airspy settings as the JSON text they were stored as.
     expect("the app receiver travels with the backup as the one text it is stored as",
            parsed.prefs.value("receiver/choice").toString() == QLatin1String(kReceiverChoice));

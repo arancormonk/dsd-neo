@@ -2509,11 +2509,11 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     CRT's `_O_EXCL` follows dangling symlinks. The final name is claimed without following a link, and
     `out_opened` records creation even if attaching the CRT descriptor or stream fails. Tests:
     `PLATFORM_FILE_COMPAT`, `DMR_SYNTH_OUTPUT_PATHS` (existing and dangling symlinks for both generator outputs)
-  - Appending to a regular file (issue #828): `dsd_fopen_private_append_regular()` is `dsd_fopen_private(path, "ab")`
-    that never waits and opens only a regular file: POSIX opens `O_NONBLOCK | O_NOFOLLOW` (a FIFO nobody reads fails
+  - Appending to a regular file (issues #828, #1052): `dsd_fopen_append_existing_regular()` appends to a file that is
+    there, never makes one (ENOENT), never waits and opens only a regular file: POSIX opens `O_NONBLOCK | O_NOFOLLOW` (a FIFO nobody reads fails
     at once, ENXIO reported as EINVAL; a link fails with ELOOP), refuses with EINVAL anything opened that is not
     regular, and then clears `O_NONBLOCK`; Windows refuses a folder or reparse point at the name before the open and a
-    device after it. A missing file is created 0600. Tests: `PLATFORM_FILE_COMPAT`, `PLATFORM_FILE_COMPAT_FIFO`
+    device after it. Tests: `PLATFORM_FILE_COMPAT`, `PLATFORM_FILE_COMPAT_FIFO`
   - Binary descriptors: `dsd_set_binary_mode()` disables Windows text translation on an existing descriptor (a
     validated no-op on POSIX). Engine setup uses it for `-o -` before emitting audio, so an inherited text-mode
     stdout cannot expand sample bytes containing LF into CRLF. Tests: `ENGINE_RUN_SETUP`, `PLATFORM_FILE_COMPAT`
@@ -2547,7 +2547,7 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     page) through the ANSI call only. A path never goes through both: read again in the ANSI code page, a UTF-8 path
     the wide call found nothing at can name another file, or on a double-byte code page (932, 936, 949, 950) be an
     invalid name or split at a different separator. Every Windows path helper follows it: `dsd_stat_path()`,
-    `dsd_fopen_private()` (every mode), `dsd_fopen_existing_regular_file()`, `dsd_fopen_private_append_regular()`,
+    `dsd_fopen_private()` (every mode), `dsd_fopen_existing_regular_file()`, `dsd_fopen_append_existing_regular()`,
     `dsd_fopen_existing_local_file()`,
     `dsd_rename_noreplace()`, `dsd_replace_file_with_temp()` and `dsd_hard_link()` (UTF-8 only when both names are),
     `dsd_dir_list()`
@@ -8914,14 +8914,14 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     RAN that confirmation unlocked. One valid frame is then enough for its details to
     reach history.
     `signal_search_store.cpp` owns the mutex-protected snapshots and a native worker for
-    the versioned private journal, bounded upserts and atomic compaction/avoids. Each
+    the versioned private journal, bounded upserts and atomic rewrites/avoids. Each
     journal version has its own file. The store is opened with the version 1 journal's
     path (Qt: `signal-search-history.v1`) and reads and writes `DSS2` records (version 1's
     `DSS1` body followed by the checked `site`, `slot` and `crypt`) in the version 2
     journal beside it (a trailing `.v1` becomes `.v2`, else `.v2` is appended). The avoid
     list keeps its name (`<v1 path>.avoids.json`, the backup's `kAvoidsFileName`). While
     no version 2 journal exists, the version 1 journal's rows load with those details empty
-    and the first write after opening (always a compaction) creates the version 2 journal
+    and the first write after opening (always a rewrite) creates the version 2 journal
     from them; once it exists, even empty or damaged, it alone is read. The version 1
     journal is never written, replaced, moved or removed, so an earlier release keeps its
     own history (rows it adds later are not migrated). Each file accepts only its own
@@ -8931,6 +8931,62 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     zero-padded, and a republished hit whose encoding is unchanged neither advances the
     history revision nor queues a write, so only new checked content does. Detection
     history (either file) is not part of a backup.
+    History limits and the worker (issue #1052; `signal_search_history.h` holds the rows, their index and the limits).
+    Rows are shared immutable records (`Row`), so a snapshot or a rewrite takes pointers and an append only its batch;
+    no file operation, decode or join runs under the mutex. A detection stands where it was last stored: an update
+    takes it to the newest place in memory (`Rows::put()`) as its record does in the file, so memory and a
+    reopen have their rows in the same order, whatever was published during a load or a rewrite. Which rows a reopen
+    shows can differ (see the limits below).
+    `dsd_app_signal_search_history_limits(rows, days)` sets the newest rows kept (`DSD_SEARCH_HISTORY_LIMIT`, 1,000,
+    until called; at most `DSD_SEARCH_HISTORY_MAX`, 20,000) and the age (0: any), the frontend before the open and at
+    each change. The Qt app's limits are `AppPrefs::searchHistoryRows` (1,000, 5,000 or 20,000) and
+    `searchHistoryDays` (0, 7, 30 or 90), keys `search/historyRows` and `search/historyDays`, portable, anything else,
+    a fraction included, read as the default (1,000 and 0); `make_signal_search()` hands them over
+    (`signal_search_follow_limits()`) before the model opens the store. Settings' Signal search card chooses them
+    (`searchHistoryRowsRow`, `searchHistoryDaysRow`, each a ChoiceSheet of the choices), and the screen says how many
+    detections are kept over **Export detections...** (`keptText()`; past `historyWindowMax`, that the list stops
+    there), or that they are loading. A restore of a backup without one of the keys sets that one's default.
+    What is kept is decided by one rule, none too old and then the newest: `Rows::retain()` for the rows in memory,
+    `Rows::kept_by()` for a rewrite, `JournalReader::choose()` for a load. Age is judged against real time, 64-bit ms,
+    one reading a decision; a missing or a future start is kept.
+    `applied` is the one pair of limits in force and `limits` the pair asked for, which takes effect with the next
+    save: the pass takes it and one reading of the clock, a stricter one (`stricter()`) makes that pass a rewrite, and
+    once the write worked `settle_locked()` makes the pass's limits `applied` and prunes the history and `pending` by
+    them and that reading, under the same lock and before a flush waiter is served. Until then every row stays shown and
+    exportable, and a failed write changes nothing. A pass chooses by its own limits alone, and what the live history drops for its age waits for the settlement
+    or the next publication. While a pass runs only `applied` counts, so a limit changed
+    meanwhile, either way, waits until a later save worked. A change applies at once, to what is on show too, when it
+    needs no save: a looser or equal one while no pass runs, and any while the history loads (the load chooses again,
+    from everything published) or the store is stopped.
+    Rows waiting for a write (`pending`) are, once it has loaded, always rows of the history: one that leaves it is no
+    longer waited for, which bounds them. A detection too old for the limit in force is not stored when published (its status still is);
+    one already stored leaves the history the next time it comes.
+    The avoids load in `store_open()`; the history loads on the worker (`load()`,
+    `dsd_app_signal_search_history_loading()`) in two passes over the open file: one checks every record and indexes
+    each detection's last one, the other reads only the rows the limits choose from the index, so the choice is exact
+    whatever order records come in and no other row is held. Limits that changed before the install choose again from
+    the index. The install merges everything published meanwhile (`pending`, bounded then by count alone, at the
+    largest limit), not only what was on show; only the file's rows are ended. A chosen record that does not read again
+    leaves the file reported as unreadable; nothing is written for it, and the next save keeps the file aside. The
+    journal is closed before the load counts as served, since Windows removes no open file.
+    When the journal is written: an append, unless `replace_next` (the file is missing, so version 1 rows may be
+    waiting, or unreadable, or its last write failed: an append after a cut record would never load), the limits asked
+    for are stricter than those in force, or the records exceed the rows by `max(3000, rows)`. An append goes only to the
+    journal the store knows, by its size (`dsd_fopen_append_existing_regular()`, which never makes the file, then
+    `dsd_file_stream_identity()`): one that is gone, cut short, emptied or grown is written whole by the same pass, by its
+    own limits, before the requests count as served. Opening writes nothing, and age alone costs no rewrite per detection.
+    Limits, decided and not coded around: rows that left memory may be in the file until its next rewrite, so a raised
+    limit can show removed detections again at the next start; one with no date, or dated out of order, can appear or
+    disappear at the next start, since the load counts only what is not too old then; a limit changed during a save
+    waits for the next one. Detections dated in the order they came show the same rows after a reopen under the same or
+    stricter limits. A journal changed without changing its size is not noticed until the next load.
+    Requests (the load, a publication, an avoid change, a retry) are numbered (`accepted`, `served`) and served in
+    order by the one worker; a flush waits for its own number, a rewrite under way included. Open and close are
+    serialized by `lifecycle`, which the worker never takes; a close (`Phase::Closing`) lets the worker finish what
+    was accepted and try once more at a write still owed, each failure its own once, then stop. Tests:
+    `APP_SIGNAL_SEARCH_HISTORY` (its cases run by name too), whose concurrency cases hold the worker at the points of
+    `signal_search_store_test_hooks.h`; two run fixed seeds of random events, against a plain list
+    (`agrees_with_a_plain_list`) and for the same rows after a reopen whatever the worker's timing, with dates in order.
     Unreadable files (issue #828): all three loads open through
     `dsd_fopen_existing_regular_file()` (regular files only, no symlink followed, no FIFO
     wait) and read through `Reader`, which tells a read error (`ferror()`) from the end of
@@ -8954,9 +9010,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     leaves the state KEPT and its retry only writes. Every replacement (`replaceable()`)
     takes only nothing, a file or a link at the path, never followed, so a FIFO or folder
     put there before the retry is left and the write stays owed. Lazy: a run that writes
-    nothing moves nothing. A marked history is always compacted, never appended to. An append opens through
-    `dsd_fopen_private_append_regular()` (non-blocking, no link followed, regular files only), so a FIFO or anything
-    else that took a cleanly loaded journal's name fails the write, owed and reported, and the compacting retry it
+    nothing moves nothing. A marked history is always rewritten, never appended to. An append opens through
+    `dsd_fopen_append_existing_regular()` (non-blocking, no link followed, regular files only), so a FIFO or anything
+    else that took a cleanly loaded journal's name fails the write, owed and reported, and the rewriting retry it
     leaves does not replace it either (`expect_append_finds_fifo`). A missing version 2
     journal reads the version 1 rows only when none of `<v2>.unreadable-1..99` exists
     (`dsd_path_exists_nofollow()`, all 99 probed, a dangling link counts, an unknown
@@ -8970,7 +9026,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     and permanent avoids are separate files with separate write state: one whose write
     failed stays owed until its own write succeeds, so saving the other neither retires
     it nor clears the message. Each later worker pass, flush and close
-    retries it; a history retry compacts every retained record, so nothing is appended
+    retries it; a history retry rewrites every retained record, so nothing is appended
     twice. The worker survives QML teardown; it never reads live decoder state. History
     and avoid revisions let frontends copy history only when it changed. Avoids (issue
     #828): the store is the only writer of the runtime's permanent avoid list
@@ -21442,7 +21498,14 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
   wizard saves the pending settings. While a session runs the screen reads status line, Now panel,
   five recent detections (Show more adds 25), then the ranges behind an expandable
   `DisclosureRow` (`expandable`/`expanded`; forced open while paused or idle; a manual
-  expansion and the history limit reset on close and on a new session). The Now panel's
+  expansion and the history limit reset on close and on a new session). The model gives QML the count
+  (`historyCount`), whether it is still loading (`historyLoading`: no empty text, no export) and the newest rows of a window
+  the screen sets (`historyWindow`, `history`), never the whole
+  history (issue #1052): the QML engine keeps every list it read until its next collection and does not see its size, so
+  a list of every row at each change, hidden or not, held hundreds of megabytes. The screen asks for `historyLimit` rows,
+  at most `historyWindowMax` (1,000), and for none while hidden (`showLists()`: the window is set before the lists go
+  live and dropped after they froze); `setHistoryWindow()` reads at once. The rows, the count, the loading flag and the
+  revision always come from one `dsd_app_signal_search_history_view()` (`UI_QT_SIGNAL_SEARCH` `test_history_window`, `tst_signal_search.qml` `test_history_window_follows_the_rows_shown`). The Now panel's
   height depends on width and font scale only: each line is a fixed-height `Text` sized
   from `FontMetrics`, and its action grid takes three equal columns when the widest label
   any cell can show fits, else two when every word of every label fits half a row, else
@@ -21736,15 +21799,23 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
   system's `bandwidthKhz` is set on both branches, the recorded receiver's and the session source's: 72 for a TETRA or
   TETRA DMO detection (`-fT`), else 48, so a detection from a 72 kHz search (`searchBandwidthKhz()`: 72 while an enabled
   range identifies TETRA, else 48; Main starts the search with it) never inherits that rate (issue #748).
-  Export (#826): `SignalSearchModel::prepareExport(kind)` builds the whole file on the GUI thread when the button is
-  pressed, from the store's snapshots, and keeps it as the one pending export (a new prepare drops the one before it):
+  Export (#826): `SignalSearchModel::prepareExport(kind)` takes what the file is made from when the button is pressed and
+  keeps it as the one pending export (a new prepare drops the one before it). The avoids file is built there and then.
+  The detections file is written when it is saved, on the writer's thread, record by record into the staging file, never
+  held whole: a row carries every tied saved name (issue #1052), and the names looked up before are kept only within a
+  budget (`SavedNameCache`). It comes from the store's shared rows
+  (`dsd_app_signal_search_history_view()`, `signal_search_rows.h`), their count and a copy of the saved frequencies
+  (`KnownFrequencyIndex::known()`, a `KnownFrequencies` value that shares the index's rows until it is rebuilt), so
+  nothing changed after the press reaches the file and no `QObject` is touched there; while the history loads the count
+  is -1 and nothing is held:
   `"detections"` is every stored detection, newest first; `"avoids"` is the permanent list in saved order, then the
   shown session's list, read as one consistent pair (revision, permanent get, session get, revision, again until the
   two revisions are equal, at most `kAvoidReadTries` = 32 times), a frequency in both written once, as `permanent`. It
-  returns `{token, count}`: a token above 0 with the row count, `{0, 0}` for no rows, `{0, -1}` for an unknown kind or
-  avoid lists that kept changing. `saveExport(token, reference)` hands the pending file to the model's `PendingExport`
-  (`pending_export.{h,cpp}`: the token, the pending bytes and the `DocumentExportWriter`, shared with other CSV
-  exports; `reset()` first in every prepare) and forgets it; a token that is not the pending one, or a save while one
+  returns `{token, count}`: a token above 0 with the row count, `{0, 0}` for no rows, `{0, -1}` for an unknown kind,
+  avoid lists that kept changing or a history still loading. `saveExport(token, reference)` hands the pending file to
+  the model's `PendingExport`
+  (`pending_export.{h,cpp}`: the token, the pending bytes or what writes them and the `DocumentExportWriter`, shared with
+  other CSV exports; `reset()` first in every prepare) and forgets it; a token that is not the pending one, or a save while one
   runs, is refused and the reference's Download-folder row let go of (through the save transport).
   `discardExport(token)` drops only that token's file, and `exportFinished(token, ok)` reports an accepted save on the
   GUI thread. The model owns the helper, made in its constructor from `host->saveTransport()` (a base transport
@@ -21756,11 +21827,12 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
   `target,source,encryption,power_dbfs,noise_dbfs,range,bandwidth_hz,saved_names` (UTC times with milliseconds, empty
   for a 0 time; `identification` `confirmed`, `unresolved` or `rf-only`; a party's received text, else its non-zero
   number; levels to 0.1 dB, empty when not finite), and leave out the input spec, PPM, bias tee, gain, Airspy settings
-  and ids. `saved_names` is hitMap()'s `knownLabel`: both call `knownMatches()` at the detection's match width
-  (bandwidth, or the step when narrower), the export once per frequency and width. `csv_text.{h,cpp}` writes each
+  and ids. `saved_names` is hitMap()'s `knownLabel`: both look up `KnownFrequencies` at the detection's match width
+  (bandwidth, or the step when narrower). `csv_text.{h,cpp}` writes each
   record: UTF-8 with a byte order mark, CRLF after every record, `.` decimals, RFC 4180 quoting, and a leading `'` on
   a text column that starts like a formula. Test: `UI_QT_SIGNAL_SEARCH` (exact rows, locale, avoid reads retried,
-  tokens, a 1,000-row export over a heavy index). The screen's side (#826): **Export detections…**, a full-width
+  tokens, a 1,200-row export, more than the list shows, over a heavy index and saved after its names and rows changed, a file written on the writer's
+  thread, in pieces, and stopped by the teardown). The screen's side (#826): **Export detections…**, a full-width
   `OutlineButton` ending Recent detections after Show more (inside `recentDetections`, shown while the history has
   rows), and **Export avoids…** after the Permanent avoids list (shown while either list the screen shows has an
   entry, `avoidsExportShown`) both call `beginExport(kind)`, which takes the rows through `prepareExport()` at the
@@ -25595,12 +25667,12 @@ Qt Quick frontend (`src/ui/qt`):
   reads freezes with it, through the same kind of `Binding` (issue #902): `shownDay` follows `savedSystems.localDay`
   (its value guards a null `systems`, as Qt evaluates it while `when` is false; no systems is `null`, a full date) and
   `shownRecordingsRevision` follows `recordings.revision`, so a midnight or a recording kept or deleted while hidden
-  (B7: three recordings to none shrank a hidden row) lands on show. Neither is read in the `history.slice()` model
+  (B7: three recordings to none shrank a hidden row) lands on show. Neither is read in the `history` model
   binding, so a day change re-texts rows in place. The section headings ("Avoided this
   session", "Permanent avoids"), the empty hint, **Show more** and both export Columns still bind the live lists, as
   before #826, so their `visible` can flip while hidden and change the Column's height; that brings no accessibility
   churn, since nothing under a hidden parent is effectively visible. `listsLive` is set first thing in
-  `onVisibleChanged`, before `resetView()`: a `when` bound to `visible` itself could be told after the handler and
+  `onVisibleChanged` (`showLists()`), before `resetView()`: a `when` bound to `visible` itself could be told after the handler and
   rebuild the rows while hidden. A detections Loader item made while hidden starts with no rows and fills on show
   (`tst_signal_search.qml` `test_hidden_screen_builds_no_rows`, `test_hidden_screen_keeps_the_readers_place`,
   `test_hidden_screen_shrinks_on_return`, `test_hidden_screen_freezes_the_day_and_counts`).

@@ -138,7 +138,7 @@ KnownFrequencyIndex::add(const QVariantMap& s, const QString& label, const QVari
     }
     qint64 hz = parseFrequency(s.value(QStringLiteral("freqMhz")).toString(), true);
     if (hz) {
-        m_entries.append({hz, width, matchValue(label, hz, s.value(QStringLiteral("uid")), identity)});
+        m_known.m_entries.append({hz, width, matchValue(label, hz, s.value(QStringLiteral("uid")), identity)});
     }
     /* The system's channel map lists its channels: a row that names no mode or bandwidth of its own has its width. */
     addCsv(s.value(QStringLiteral("chanCsvPath")).toString(), s, label, width, channelMapIdentity(identity));
@@ -694,7 +694,7 @@ KnownFrequencyIndex::addCsv(const QString& path, const QVariantMap& s, const QSt
     }
     const CsvColumns& columns = csv.columns;
     for (const EngineCsvRow& row : csv.rows) {
-        if (m_entries.size() >= 200000) {
+        if (m_known.m_entries.size() >= 200000) {
             break;
         }
         const QStringList& fields = row.fields;
@@ -704,9 +704,9 @@ KnownFrequencyIndex::addCsv(const QString& path, const QVariantMap& s, const QSt
             name += QStringLiteral(" / ") + channel;
         }
         const double rowWidth = csvRowWidth(fields.value(columns.mode), fields.value(columns.options), width);
-        m_entries.append({row.hz, rowWidth,
-                          matchValue(name, row.hz, s.value(QStringLiteral("uid")),
-                                     rowIdentity(row.line, fields, columns, identity))});
+        m_known.m_entries.append({row.hz, rowWidth,
+                                  matchValue(name, row.hz, s.value(QStringLiteral("uid")),
+                                             rowIdentity(row.line, fields, columns, identity))});
         if (depth == 0 && targets && !fields.value(columns.channels).isEmpty()) {
             addCsv(QDir(directory).filePath(fields[columns.channels]), s, name, rowWidth, channelMapIdentity(identity),
                    depth + 1);
@@ -827,7 +827,7 @@ KnownFrequencyIndex::sessionTargetOwners(const QVariantList& lists) const {
 
 void
 KnownFrequencyIndex::rebuild() {
-    m_entries.clear();
+    m_known.m_entries.clear();
     if (m_systems) {
         for (int i = 0; i < m_systems->count(); ++i) {
             auto s = m_systems->get(i);
@@ -854,13 +854,19 @@ KnownFrequencyIndex::rebuild() {
                    matchIdentity(QStringLiteral("scanTarget"), listUid, QString(), startable));
         }
     }
-    std::sort(m_entries.begin(), m_entries.end(), [](const Entry& a, const Entry& b) { return a.hz < b.hz; });
+    std::sort(m_known.m_entries.begin(), m_known.m_entries.end(),
+              [](const Entry& a, const Entry& b) { return a.hz < b.hz; });
     ++m_revision;
     Q_EMIT changed();
 }
 
 QVariantList
 KnownFrequencyIndex::lookup(double frequency, double width) const {
+    return m_known.lookup(frequency, width);
+}
+
+QVariantList
+KnownFrequencies::lookup(double frequency, double width) const {
     QVariantList result;
     if (!std::isfinite(frequency) || !std::isfinite(width) || width <= 0) {
         return result;
@@ -906,9 +912,11 @@ KnownFrequencyIndex::tunedMatches(double frequency, double channelWidth) const {
 QStringList
 KnownFrequencyIndex::matchNames(const QVariantList& matches) {
     QStringList names;
+    QSet<QString> seen; // thousands can be tied on one channel
     for (const QVariant& match : matches) {
         const QString name = match.toMap().value(QStringLiteral("name")).toString();
-        if (!names.contains(name)) {
+        if (!seen.contains(name)) {
+            seen.insert(name);
             names.append(name);
         }
     }

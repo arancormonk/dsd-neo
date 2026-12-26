@@ -28,7 +28,9 @@
 #include <Qt>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/runtime/signal_search.h>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
 #include <iterator>
 #include <limits>
@@ -159,6 +161,10 @@ enum Key {
     // Issue #940: the most one I/Q capture may write, in MiB. Device-local: what fits is this device's storage, and a
     // capture never travels in a backup.
     kIqCaptureMaxMb,
+    // Issue #1052: how much Signal search detection history is kept, by rows and by days. Portable: they are choices, and
+    // the history itself is in no backup.
+    kSearchHistoryRows,
+    kSearchHistoryDays,
     kKeyCount
 };
 
@@ -225,6 +231,8 @@ constexpr AppPrefs::KeySpec kKeyTable[] = {
     {"receiver/choice", true},
     {"listen/acceptedStartReceiver", false},
     {"capture/maxMb", false},
+    {"search/historyRows", true},
+    {"search/historyDays", true},
 };
 static_assert(sizeof(kKeyTable) / sizeof(kKeyTable[0]) == kKeyCount, "key table and Key enum must stay in step");
 
@@ -462,6 +470,46 @@ sane_recording_limit(const QVariant& raw) {
     return offered ? mb : kDefaultRecordingLimitMb;
 }
 
+/** @brief stored_int(), but a number with a fraction holds none: QVariant rounds one, and the same setting read back from
+ *         its file, as text, would then differ. */
+bool
+stored_whole(const QVariant& raw, int* value) {
+    if (raw.typeId() == QMetaType::Double || raw.typeId() == QMetaType::Float) {
+        double whole = 0.0;
+        if (std::abs(std::modf(raw.toDouble(), &whole)) > 0.0) {
+            return false;
+        }
+    }
+    return stored_int(raw, value);
+}
+
+/** @brief @p raw if it holds one of the @p offered whole numbers, else @p fallback; text that is no number included. */
+template <size_t N>
+int
+offered_or(const QVariant& raw, const int (&offered)[N], int fallback) {
+    int value = 0;
+    const bool ok = stored_whole(raw, &value);
+    return ok && std::find(std::begin(offered), std::end(offered), value) != std::end(offered) ? value : fallback;
+}
+
+/** @brief @p choices as QML takes them. */
+template <size_t N>
+QVariantList
+choice_list(const int (&choices)[N]) {
+    QVariantList list;
+    for (const int choice : choices) {
+        list.append(choice);
+    }
+    return list;
+}
+
+// Issue #1052: the detection history limits offered: the newest rows kept, and the age in days (0: any). Whichever is
+// reached first applies.
+constexpr int kSearchHistoryRowChoices[] = {DSD_SEARCH_HISTORY_LIMIT, 5000, DSD_SEARCH_HISTORY_MAX};
+constexpr int kSearchHistoryDayChoices[] = {0, 7, 30, 90};
+constexpr int kDefaultSearchHistoryRows = DSD_SEARCH_HISTORY_LIMIT;
+constexpr int kDefaultSearchHistoryDays = 0;
+
 // Issue #940: the I/Q capture limits offered, in MiB as --iq-capture-max-mb takes them, and the 1 GiB default. 2 GiB keeps
 // one capture's ZIP export below 4 GiB.
 constexpr int kIqCaptureLimitChoices[] = {256, 512, 1024, 2048};
@@ -652,6 +700,13 @@ bool
 stored_int_differs(const QVariant& stored, int next) {
     int value = 0;
     return !stored_int(stored, &value) || value != next;
+}
+
+/** @brief stored_int_differs() for a setting offered_or() reads: a stored fraction differs from every choice. */
+bool
+stored_choice_differs(const QVariant& stored, int next) {
+    int value = 0;
+    return !stored_whole(stored, &value) || value != next;
 }
 
 } // namespace
@@ -1807,6 +1862,48 @@ AppPrefs::recordingLimitChoices() const {
         choices.append(choice);
     }
     return choices;
+}
+
+int
+AppPrefs::searchHistoryRows() const {
+    return offered_or(m_settings.value(key_name(kSearchHistoryRows), kDefaultSearchHistoryRows),
+                      kSearchHistoryRowChoices, kDefaultSearchHistoryRows);
+}
+
+void
+AppPrefs::setSearchHistoryRows(int rows) {
+    const int next = offered_or(rows, kSearchHistoryRowChoices, kDefaultSearchHistoryRows);
+    if (!stored_choice_differs(m_settings.value(key_name(kSearchHistoryRows), kDefaultSearchHistoryRows), next)) {
+        return;
+    }
+    m_settings.setValue(key_name(kSearchHistoryRows), next);
+    Q_EMIT searchHistoryRowsChanged();
+}
+
+QVariantList
+AppPrefs::searchHistoryRowChoices() const {
+    return choice_list(kSearchHistoryRowChoices);
+}
+
+int
+AppPrefs::searchHistoryDays() const {
+    return offered_or(m_settings.value(key_name(kSearchHistoryDays), kDefaultSearchHistoryDays),
+                      kSearchHistoryDayChoices, kDefaultSearchHistoryDays);
+}
+
+void
+AppPrefs::setSearchHistoryDays(int days) {
+    const int next = offered_or(days, kSearchHistoryDayChoices, kDefaultSearchHistoryDays);
+    if (!stored_choice_differs(m_settings.value(key_name(kSearchHistoryDays), kDefaultSearchHistoryDays), next)) {
+        return;
+    }
+    m_settings.setValue(key_name(kSearchHistoryDays), next);
+    Q_EMIT searchHistoryDaysChanged();
+}
+
+QVariantList
+AppPrefs::searchHistoryDayChoices() const {
+    return choice_list(kSearchHistoryDayChoices);
 }
 
 int

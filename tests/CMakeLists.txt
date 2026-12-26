@@ -34361,6 +34361,30 @@ add_test(
     COMMAND dsd-neo_test_app_signal_search_store
 )
 
+# How much detection history the store keeps, and its worker held part way through a load, a write and a close (issue
+# #1052).
+add_executable(
+    dsd-neo_test_app_signal_search_history
+    ui/test_app_signal_search_history.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/signal_search_store.cpp
+)
+target_include_directories(
+    dsd-neo_test_app_signal_search_history
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/app_control
+)
+target_compile_definitions(
+    dsd-neo_test_app_signal_search_history
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+target_link_libraries(
+    dsd-neo_test_app_signal_search_history
+    PRIVATE dsd-neo_runtime dsd-neo_test_support
+)
+add_test(
+    NAME APP_SIGNAL_SEARCH_HISTORY
+    COMMAND dsd-neo_test_app_signal_search_history
+)
+
 # Signal discovery works on capture-rate samples, independently of any UI FFT.
 if(DSD_HAS_RADIO)
     add_executable(dsd-neo_test_io_signal_measure io/test_io_signal_measure.cpp)
@@ -34583,13 +34607,40 @@ if(DSD_HAS_RADIO)
     endforeach()
 endif()
 if(DSD_ENABLE_QT_UI)
+    # The store and the export's file builder with their test seams, linked in place of the libraries' own (issue #1052:
+    # a model over a history that is still loading, and the thread the detections file is built on). An object library:
+    # the seams' definition stays off the test's own source.
+    add_library(
+        dsd-neo_test_signal_search_seams
+        OBJECT
+        ${PROJECT_SOURCE_DIR}/src/app_control/signal_search_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/signal_search_export.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_signal_search_seams
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/src/app_control
+            ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_compile_definitions(
+        dsd-neo_test_signal_search_seams
+        PRIVATE DSD_NEO_TEST_HOOKS
+    )
+    target_link_libraries(
+        dsd-neo_test_signal_search_seams
+        PRIVATE dsd-neo_runtime Qt6::Core
+    )
+    dsd_neo_test_ieee_semantics(dsd-neo_test_signal_search_seams)
     add_executable(
         dsd-neo_test_ui_qt_signal_search
         ui/test_ui_qt_signal_search.cpp
+        $<TARGET_OBJECTS:dsd-neo_test_signal_search_seams>
     )
     target_include_directories(
         dsd-neo_test_ui_qt_signal_search
-        PRIVATE ${PROJECT_SOURCE_DIR}/src/ui/qt
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/src/ui/qt
+            ${PROJECT_SOURCE_DIR}/src/app_control
     )
     target_link_libraries(
         dsd-neo_test_ui_qt_signal_search

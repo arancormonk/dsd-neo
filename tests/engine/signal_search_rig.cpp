@@ -312,6 +312,7 @@ main(int argc, char** argv) {
         DSD_FPRINTF(stderr, "RIG ERROR: the store at %s did not open again\n", kRigJournal);
         return 1;
     }
+    dsd_app_signal_search_store_flush(); // the history loads on the store's worker
     print_history("reload");
     dsd_app_signal_search_store_close();
     return rc;
