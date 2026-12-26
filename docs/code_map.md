@@ -7479,7 +7479,7 @@ suite runs under this compiler.
     `ui_radio_input` keeps the whole standing, so an input put back puts back whether its spec ended it, and so does an
     Airspy setting whose reopen failed (`svc_airspy_reopen()`), except that a config apply whose
     squelch keys ended the default keeps it ended over the session's own squelch when its input is rolled back
-    (`ui_cfg_ended_default()` in `ui_cfg_settle_reopen()`, and in `apply_cfg_rigctl_tune()`, where the Airspy runs on
+    (`ui_cfg_ended_default()` in `ui_cfg_settle_reopen()`, and in `apply_cfg_rigctl_tune()`, where the receiver runs on
     and is told, `svc_rtl_push_channel_squelch()`). A step that puts the
     options back exactly (a -Y row's staging in `dsd_scan_mode_prepare()` and `channel_scan_tune_staged()`, a suspended
     scope's restart on the profile that ran, `svc_rtl_start_on_the_profile_that_ran_locked()`) saves the fields and the
@@ -8479,8 +8479,8 @@ entries refuse it too: the untyped `-Y` step and the no-carrier direct control-c
 A manual tune stays out of that ledger (issue #671, `include/dsd-neo/engine/manual_tune.h`,
 `src/engine/manual_tune_pending.c`). `io_control_set_freq_tagged()` tags each RTL leg with an ID from its own space
 (`RTL_STREAM_TUNE_ID_MANUAL_BIT`, bit 63, above any ledger ID). On `RTL_STREAM_TUNE_TIMEOUT` it hands the ID back, and
-the caller notes one pending record (`dsd_engine_manual_tune_note_pending()`; `svc_rtl_tune_only()` for the frequency entry,
-tap-to-tune and the Airspy live apply; `request_manual_tune()` for a manual return or candidate whose caller follows
+the caller notes one pending record (`dsd_engine_manual_tune_note_pending()`; `svc_rtl_tune_only()` for the frequency entry
+and tap-to-tune; `request_manual_tune()` for a manual return or candidate whose caller follows
 no completion, issue #1072; `dsd_engine_manual_tune_note_rr_import()` for a RadioReference import's tune,
 kind `DSD_MANUAL_TUNE_RR_IMPORT`, issue #803; `dsd_engine_manual_tune_note_lcn_cycle()` for a Next or Previous walk's
 tune over a list without modes, kind `DSD_MANUAL_TUNE_LCN_CYCLE`, issue #644, with the row, the direction, whether the
@@ -9721,8 +9721,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   toast (`svc_rtl_restart_recovery_locked()` takes the capture the change found on, `capture_before`), and a command
   with no rollback (RTL_RESTART, RTL_SET_GAIN) ends its "Failed:" toast with "; I/Q capture stopped". An Airspy
   `[input]` over the session's Airspy (`apply_cfg_airspy_input()`, issue #1174) writes no control and tunes nothing on
-  the running device: a frequency other than the receiver's (`svc_rtl_receiver_frequency()`), another gain or bias tee,
-  reopens it through `ui_cfg_settle_reopen()`, decided before the staging (`cfg_radio_decision`, in the rollback).
+  the running device: a frequency other than the receiver's (`svc_rtl_receiver_frequency()`), another bias tee
+  setting or gain the device is programmed with (`dsd_airspy_controls_equal()`: not one its mode or AGC leaves unused,
+  which the options just keep), reopens it through `ui_cfg_settle_reopen()`, decided before the staging (`cfg_radio_decision`, in the rollback).
   Controls the device is not known to run (`dsd_opts::airspy_controls_unconfirmed`, set when Signal search could not put
   the session's back, cleared by a control write or a start that succeeds) reopen it for any config
   (`cfg_changes_open_settings()`); squelch and volume alone apply on
@@ -9735,8 +9736,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   (`apply_cfg_rigctl_tune()`), to the frequency the config asks for (`cfg_asked_frequency()`: none beside an `[input]`
   that keeps the running input or builds none), compared with the one the peer confirmed
   (`dsd_engine_rigctl_peer_before_tune()`, 0 when a reply was lost, which asks again). A refusal restores the receive
-  side with nothing restarted. A peer that moved leaves the carrier (`apply_cfg_changed_channel()`), and a reopen that
-  fails after it sends the peer back to the frequency it had confirmed, which leaves none
+  side with nothing restarted. A peer that moved, whose reply was lost, or that confirmed from an unknown position leaves
+  the carrier (`apply_cfg_changed_channel()`), and a reopen that fails after it sends the peer back to the frequency it
+  had confirmed, which leaves none; beside an I/Q replay or raw stream put back it stays
   (`apply_cfg_rigctl_tune_back()`). Tests: `UI_CONFIG_LIVE_RADIO`, `UI_MENU_AIRSPY_CONFIG_*`. A config
   that restarts or reopens the running radio is refused whole while a tune is unanswered, whatever it names (issue
   #1072, `cfg_check_no_tune_in_progress()`, asked before a scan scope is suspended): the stop
@@ -9875,11 +9877,6 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   config's `auto_ppm` belongs to its `[input]` and goes back with it (issue #1072). The configured PPM never outlives a rollback: an RTL-SDR or rtl_tcp reopen
   opens with the request made before it, which the rollback puts back with the input. An Airspy takes
   none: its config's `rtl_ppm` is neither requested nor saved, and staging one or switching to it clears the correction.
-  A receiver may refuse it: the stream marks the request its open or `rtl_stream_request_config_ppm()` made, and the
-  controller's refusal of that one is kept until `rtl_stream_take_refused_config_ppm()` takes it, over the close too, also
-  when no read came between the two (`settle_failed_ppm_at_stop()`). The drain then says so, turns autosave off and
-  publishes the options (`cfg_settle_refused_ppm()`), the exit autosave asks as well, and each session starts with none
-  (`engine_run_session_reset()`, issue #1174); a value clamped, stepped by auto-PPM or edited by hand is no refusal.
   With no stream running before the apply the config's input is still opened (the
   hot restart, or an Airspy source over a stopped Airspy through `svc_airspy_reopen_locked()` rather than
   `svc_airspy_apply()`, whose rollback would start the settings it replaced); a start that fails has nothing to put back, so the
@@ -14693,7 +14690,7 @@ Key public headers:
     (`input_spec.c`, `airspy_config.c`), the INI `[input]` `rtl_bw_khz` of an RTL-family source at startup
     (`config_user.cpp`) and on a runtime config apply, the interactive bootstrap, and `svc_rtl_set_bandwidth_locked()`
     (EXPLICIT). Snapshots put both back (`ui_capture_radio_input()`/`ui_restore_radio_input()`, the config rollback's
-    live-gain path, `svc_airspy_tuning`). A replay no longer writes its recorded bandwidth into opts: only an EXPLICIT
+    live-gain path, `svc_rtl_bw_request`). A replay no longer writes its recorded bandwidth into opts: only an EXPLICIT
     request beats `recorded_dsp_bw_khz` as the plan's target, so a mode preset (`-fT`) keeps a sidecar's recorded chain.
     An RTL-SDR or rtl_tcp `[input]` `rtl_bw_khz` is an EXPLICIT request of its own (`apply_input_rtl_bw_request()`), so
     it outlives the spec `--iq-replay` replaces at startup.
@@ -17924,7 +17921,7 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
     (`dsd_opts_input_has_fixed_tuning()`).
   - A config apply that leaves the same radio source on another frequency as `dsd_opts_tuned_freq_hz()` reads it
     (`apply_cfg_radio_input()`), unless the apply left the carrier already (`apply_cfg_left_carrier()`): a start on
-    another source. A rigctl peer an Airspy config tuned is such a move, with no stream start. A reopen of the same
+    another source. A rigctl peer a config tuned is such a move, with no stream start. A reopen of the same
     source moves `carrier_seq` too, through its stream gap (issue #743 B19), which stays on the carrier, so the TUNE
     boundary still runs.
   - A channel cycle with trunking off: its LCN list and its P25 candidate list name no system the receiver follows.
