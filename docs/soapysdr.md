@@ -377,7 +377,7 @@ follow `adc_frequency` (roughly 196 MB/s at 98.304 MHz) no matter which output r
 port and a modern multi-core CPU are required; a USB 2.0 port will not work.
 
 **Limits.** The driver reports no frequency correction, so `rtl_ppm` and auto-PPM are unavailable and DSD-neo
-disables auto-PPM with a notice at startup. A nonzero `rtl_ppm` in the config is not applied, which the status line
+disables auto-PPM with a notice at startup. A nonzero `rtl_ppm` in the config is refused, which the status line
 says, and autosave stays off for that session so the file keeps it. It has no AGC/gain mode and no hardware bandwidth control: set the `RF`
 (attenuator) and `IF` (VGA) stages through `soapy_gains`, and leave `soapy_bandwidth_hz = 0`. The RX stream is
 CF32-only; `--iq-capture` records `cf32` with `--iq-capture-format cf32` or `auto`.

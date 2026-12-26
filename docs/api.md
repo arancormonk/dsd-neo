@@ -962,11 +962,12 @@ avoids and call skips, as an import does.
   An `airspy` `[input]` over a running Airspy reopens it for a new frequency,
   gain or bias tee setting too; its squelch and volume alone apply live. While a
   `-Y` or trunk scan runs and goes on, the `[input]` of any radio leaves the
-  receiver on the scan's row. While a tune is unanswered
-  a config that restarts or reopens the receiver, or names an Airspy's
-  frequency, is refused whole, with
+  receiver on the scan's row. While a tune is unanswered a config that restarts
+  or reopens the receiver, or asks for a frequency (other than the one an RTL-SDR
+  or rtl_tcp was opened on), is refused whole, with
   nothing changed (`Config not applied: a tune is in progress; load it again`):
-  send it again.
+  send it again. A frequency such a scan overrides does not count: a config that
+  would change nothing else on the receiver is taken during a row's tune too.
 
   A config whose next start startup would refuse (a global `chan_csv` or
   `p25_bandplan_csv`, or `scanner = true` with trunking off, beside an enabled

@@ -215,10 +215,17 @@ input runs refuses it as the start does: it exits 1 and prints nothing.
   An `rtl_freq` that cannot be read keeps the running frequency, and so does any
   `rtl_freq` while a `-Y` or trunk scan has the tuner: the scan stays on its row.
   With a rigctl peer (`-U`) the frequency goes to the peer first, without a
-  reopen, and a config whose frequency the peer refuses is not applied. While a
-  tune is unanswered, a config that names a frequency or would reopen the Airspy
-  is refused; load it again. While a
-  `-Y` row or `--trunk-scan` target carries `--squelch-db` or `--squelch`, an applied squelch
+  reopen, and a config whose frequency the peer does not confirm is not applied.
+  When the reopen that follows fails, the peer is sent back to the frequency it
+  was on; if its answer to that is lost, the status line says its frequency is not
+  known, and the next config that names one asks it again. While a tune is
+  unanswered, a config that names a frequency or would reopen the Airspy is
+  refused; load it again. The exception is an `rtl_freq` that a running scan
+  overrides: it moves nothing, so a config that names one and would not reopen the
+  Airspy is taken during a row's tune too.
+  After a Signal search that could not put the Airspy's gain back, the next config
+  loaded reopens it on the session's settings, whatever the config names.
+  While a `-Y` row or `--trunk-scan` target carries `--squelch-db` or `--squelch`, an applied squelch
   (from a config or the squelch control) changes the configured default, which
   takes effect when the scanner leaves that row; see
   [CSV Formats](csv-formats.md). Airspy setting edits leave the squelch alone, so
