@@ -275,6 +275,11 @@ jobs:
               /tmp/cmake.sh --skip-license --prefix=/usr/local
               cmake --version
 
+              # The runtime the AppImage starts with. linuxdeploy gets it below as LDAI_RUNTIME_FILE;
+              # without that, appimagetool downloads the current one unchecked.
+              runtimePin="APPIMAGE_RUNTIME_${arch^^}_SHA256"
+              /work/tools/fetch-pinned-file.sh "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-$arch" "${!runtimePin}" /tmp/appimage-runtime
+
               : "${MBE_SHA:?MBE_SHA not set}"
               : "${CODEC2_SHA:?CODEC2_SHA not set}"
               : "${RTLSDR_SHA:?RTLSDR_SHA not set}"
@@ -498,6 +503,7 @@ jobs:
               /work/tools/fetch-pinned-git.sh https://github.com/linuxdeploy/linuxdeploy.git "$LINUXDEPLOY_SHA" /tmp/linuxdeploy
               git -C /tmp/linuxdeploy submodule update --init --recursive
               git -C /tmp/linuxdeploy submodule status --recursive
+              /work/tools/ci_pin_linuxdeploy_excludelist.sh /tmp/linuxdeploy
               cmake -S /tmp/linuxdeploy -B /tmp/linuxdeploy/build "${cmake_common_opts[@]}" \
                 -DBUILD_TESTING=OFF -DBUILD_TESTS=OFF -DENABLE_UNIT_TESTS=OFF -DENABLE_TESTS=OFF \
                 -DLINUXDEPLOY_BUILD_TESTS=OFF
@@ -533,7 +539,7 @@ jobs:
 
               echo "linuxdeploy version: $(/usr/local/bin/linuxdeploy --version || true)"
               echo "appimagetool version: $(/usr/local/bin/appimagetool --version || true)"
-              /usr/local/bin/linuxdeploy \
+              LDAI_RUNTIME_FILE=/tmp/appimage-runtime /usr/local/bin/linuxdeploy \
                 --appdir /work/AppDir \
                 -e /work/AppDir/usr/bin/dsd-neo \
                 -d /work/packaging/appimage/dsd-neo.desktop \
