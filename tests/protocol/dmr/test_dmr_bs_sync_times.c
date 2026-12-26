@@ -79,6 +79,8 @@ static uint8_t g_mbe_is_soft[12];
 static int g_tyt_flips;
 static uint8_t g_mbe_slots[64]; /* the slot each decoded frame went to, in order */
 static int g_mbe_pos[64];       /* the superframe position published for it, 0..17; -1 for none */
+/* The two slots' burst hints at the last frame decoded: the loop's end clears a voice hint. */
+static unsigned int g_mbe_hint[2];
 /* The first frames the vocoder decoded and the first a held burst logged under -Z (dsd_mbe_log_held_ambe_frame()),
    in order, with their counts. */
 static char g_mbe_frames[12][4][24];
@@ -182,6 +184,7 @@ reset_spies(void) {
     g_close_left_calls = 0;
     g_close_right_calls = 0;
     g_process_mbe_calls = 0;
+    DSD_MEMSET(g_mbe_hint, 0, sizeof(g_mbe_hint));
     g_mbe_hard_calls = 0;
     g_mbe_soft_calls = 0;
     DSD_MEMSET(g_mbe_conf, 0, sizeof(g_mbe_conf));
@@ -556,6 +559,8 @@ record_voice_frame(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24]) {
         g_mbe_pos[g_process_mbe_calls] = state->dmr_voice_ks_pos[state->currentslot & 1] - 1;
     }
     g_process_mbe_calls++;
+    g_mbe_hint[0] = state->dmrburstL;
+    g_mbe_hint[1] = state->dmrburstR;
     if (g_stage_mix_media) {
         dsd_audio_dmr_mix_media_staged(state->currentslot, DSD_DMR_MIX_MEDIA_SHORT);
     }
@@ -1059,7 +1064,7 @@ test_bs_slot2_voice_routes_right_channel_and_post_skip_hooks(void) {
 
     dmrBS(&opts, &state);
 
-    assert(state.dmrburstR == 16);
+    assert(g_mbe_hint[1] == 16U);
     assert(g_open_right_calls == 0U);
     assert(g_open_left_calls == 0U);
     assert(g_close_right_calls == 1U);
@@ -1103,7 +1108,7 @@ test_bs_slot2_voice_integer_output_uses_ss3_playback(void) {
 
     dmrBS(&opts, &state);
 
-    assert(state.dmrburstR == 16);
+    assert(g_mbe_hint[1] == 16U);
     assert(g_play_ss3_calls == 1U);
     assert(g_process_mbe_calls == 3U);
     // Burst A's three frames decode at superframe positions 0..2 (issue #729).
@@ -2562,6 +2567,36 @@ test_bs_bootstrap_frames_carry_each_bits_confidence(void) {
     free_fixture(opts, state);
 }
 
+/* The end of the loop throws both slots' staged audio away, so neither slot's burst hint may go on saying voice: the mixer's
+   slot preference would play the silence left over the other slot's next call. A data burst's hint says what it did. */
+static void
+test_bs_loop_end_leaves_no_voice_hint(void) {
+    dsd_opts* opts;
+    dsd_state* state;
+    new_fixture(&opts, &state);
+    state->currentslot = 1;
+    state->dmr_color_code = 16;
+    load_three_burst_stream(0, 1, 0);
+    g_any_voice_open = 1;
+
+    dmrBS(opts, state);
+
+    assert(g_process_mbe_calls >= 6U); /* voice on both slots */
+    assert(state->dmrburstL == 17 && state->dmrburstR == 17);
+
+    state->currentslot = 0;
+    state->dmrburstL = 9;
+    load_single_burst_stream(1, DMR_BS_VOICE_SYNC);
+    g_any_voice_open = 1;
+    g_epoch_at = 144U;
+
+    dmrBS(opts, state);
+
+    assert(g_process_mbe_calls == 3U); /* slot 2's burst A alone */
+    assert(state->dmrburstL == 9 && state->dmrburstR == 17);
+    free_fixture(opts, state);
+}
+
 int
 main(void) {
     dsd_decode_clock_use_test(1234567890ULL);
@@ -2604,6 +2639,7 @@ main(void) {
     test_bs_break_before_burst_f_completes_no_lc();
     test_bs_bootstrap_ends_where_the_timeline_breaks();
     test_bs_two_whole_contrary_tacts_end_the_loop();
+    test_bs_loop_end_leaves_no_voice_hint();
     test_bs_clean_contradiction_withholds_the_loop_slot();
     test_bs_data_burst_takes_the_confirmed_slot();
     test_bs_reanchored_order_needs_its_own_evidence();
