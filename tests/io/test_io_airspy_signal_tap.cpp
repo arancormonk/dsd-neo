@@ -473,6 +473,43 @@ test_refused_config_correction() {
     CHECK(rtl_stream_destroy(ctx) == 0);
     CHECK(rtl_stream_take_refused_config_ppm(&asked) && asked == 6);
 
+    /* One the controller refused after the last read is told after the close, with the options back; not one a hand edit
+       replaced since, to another value or the same, nor with the options on the next input's correction. */
+    static const struct {
+        int edited;
+        int next;
+        int told;
+    } k_after[] = {{0, 0, 1}, {9, 0, 0}, {6, 0, 0}, {0, 3, 0}};
+
+    for (const auto& after : k_after) {
+        log_clear();
+        CHECK(rtl_stream_create(opts.get(), &ctx) == 0 && ctx);
+        CHECK(rtl_stream_start(ctx) == 0);
+        {
+            Feeder feeder;
+            CHECK(rtl_stream_request_config_ppm(opts.get(), 6) == 0);
+            float block[2048];
+            (void)read_bounded(ctx, block, sizeof(block) / sizeof(block[0])); /* hands the request over */
+            const uint64_t start_ns = dsd_realtime_mono_ns();
+            while (log_text().find("PPM correction request 6 failed") == std::string::npos) {
+                CHECK(dsd_realtime_mono_ns() - start_ns < kWaitNs);
+                dsd_sleep_ms(1);
+            }
+            CHECK(!rtl_stream_take_refused_config_ppm(&asked));
+            if (after.edited) {
+                CHECK(rtl_stream_request_ppm(opts.get(), after.edited) == 0);
+            }
+            if (after.next) {
+                opts->rtlsdr_ppm_error = after.next;
+            }
+        }
+        CHECK(rtl_stream_stop(ctx) == 0);
+        CHECK(rtl_stream_destroy(ctx) == 0);
+        CHECK(opts->rtlsdr_ppm_error == after.edited + after.next);
+        CHECK(rtl_stream_take_refused_config_ppm(&asked) == after.told && asked == 6);
+        opts->rtlsdr_ppm_error = 0;
+    }
+
     /* A device that keeps an earlier correction, a 0 refused included, and one that takes what it is asked for. */
     for (const int ppm : {5, 0}) {
         CHECK(rtl_stream_request_config_ppm(opts.get(), ppm) == 0);

@@ -2613,6 +2613,22 @@ sync_requested_ppm_after_failed_apply(dsd_opts* opts) {
     }
 }
 
+/* At the stop, with the controller joined: a refusal no read has taken since is taken now, or it would go with the
+ * stream (issue #1174). Not when the caller's options name another correction than the stream's copy by then: they are
+ * the next input's. */
+static void
+settle_failed_ppm_at_stop(dsd_opts* opts) {
+    {
+        std::lock_guard<std::mutex> lock(g_requested_ppm_state_mutex);
+        const dsd_opts* active = g_requested_ppm_mirrors.active_opts;
+        const dsd_opts* caller = g_requested_ppm_mirrors.caller_opts;
+        if (active && caller && caller->rtlsdr_ppm_error != active->rtlsdr_ppm_error) {
+            return;
+        }
+    }
+    sync_requested_ppm_after_failed_apply(opts);
+}
+
 static dsd::io::radio::RtlPpmControllerRequestsSnapshot
 snapshot_controller_ppm_request_state(void) {
     dsd::io::radio::RtlPpmControllerRequestsSnapshot snapshot = {};
@@ -11997,6 +12013,7 @@ dsd_rtl_stream_soft_stop(void) {
     if (g_stream && g_stream->controller_thread_started.load(std::memory_order_acquire)) {
         dsd_thread_join(controller.thread);
         stream_set_lifecycle_flag(g_stream->controller_thread_started, 0);
+        settle_failed_ppm_at_stop(const_cast<dsd_opts*>(g_stream->opts));
     }
     controller_finish_cancelled_manual_retune(&controller, &cancelled_retune);
     stream_close_capture_writer();

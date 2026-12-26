@@ -851,13 +851,16 @@ test_m17_stream_encoder_propagates_rtl_start_failures(void) {
 }
 
 /* Issue #1174: a run opens its receiver with the correction the options name, an Airspy, which takes none, with none
- * (another input's config can name one under -i airspy), and drops what an earlier run's receiver refused first. */
+ * (another input's config can name one under -i airspy). It drops what an earlier run's receiver refused first, a run
+ * on an audio input included. */
 static int
 test_rtl_run_opens_an_airspy_without_a_correction(void) {
     static const struct {
         const char* dev;
+        int opens;
         int opens_with;
-    } k_cases[] = {{"soapy:driver=fake", 5}, {"rtltcp:127.0.0.1:1234", 5}, {"airspy", 0}};
+    } k_cases[] = {
+        {"soapy:driver=fake", 1, 5}, {"rtltcp:127.0.0.1:1234", 1, 5}, {"airspy", 1, 0}, {"tcp:127.0.0.1:1", 0, -1}};
 
     int test_rc = 0;
     for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
@@ -873,7 +876,7 @@ test_rtl_run_opens_an_airspy_without_a_correction(void) {
         g_rtl_create_ppm = -1;
         g_refusals_taken = 0;
         (void)dsd_engine_run_with_lifecycle(opts, state, NULL);
-        test_rc |= expect_true("the run opened its stream", g_rtl_create_calls == 1);
+        test_rc |= expect_true("the streams the run opened", g_rtl_create_calls == k_cases[i].opens);
         test_rc |= expect_true("the correction it opens with", g_rtl_create_ppm == k_cases[i].opens_with);
         test_rc |= expect_true("an earlier run's refusal dropped first", g_refusals_taken == 1);
         free_test_runtime(opts, state);

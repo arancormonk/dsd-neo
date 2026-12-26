@@ -4904,7 +4904,6 @@ live_scanner_start_rtl_if_needed(dsd_opts* opts, dsd_state* state) {
         if (state->rtl_ctx == NULL) {
             /* The stream opens on the squelch the options hold: the analog default where it belongs (issue #899). */
             (void)dsd_squelch_analog_default_sync(opts, state);
-            (void)rtl_stream_take_refused_config_ppm(NULL); /* an earlier run's */
             if (dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev)) {
                 opts->rtlsdr_ppm_error = 0; /* it takes no correction, whichever input's config named one */
             }
@@ -6451,6 +6450,8 @@ engine_run_session_reset(dsd_state* state) {
 #ifdef USE_RADIO
     /* Nor is a tuner autogain chosen from the menu in an earlier session this one's (issue #1072). */
     rtl_stream_session_reset_tuner_autogain();
+    /* Nor is a correction an earlier session's receiver refused, whatever this one's input is (issue #1174). */
+    (void)rtl_stream_take_refused_config_ppm(NULL);
 #endif
     /* A manual tune an earlier session in this process left noted is not this one's (issue #644): it must not own the
        tuner, defer the trunk scan's first park or report a drop here. */
