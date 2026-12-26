@@ -2450,7 +2450,6 @@ svc_rtl_open_on_the_channel_squelch_locked(dsd_opts* opts, dsd_state* state) {
     DSD_MEMSET(&start_gate, 0, sizeof start_gate);
     start_gate.p25p2 = svc_rtl_open_where_it_ran(opts, state);
     (void)dsd_squelch_analog_default_sync(opts, state);
-    dsd_opts_note_soapy_ppm_asked(opts);
     start_gate.resolved =
         dsd_engine_receiver_gate_resolve_start(opts, state, &start_gate.gate, &start_gate.digital, &start_gate.session);
     int rc = rtl_stream_create(opts, &state->rtl_ctx) < 0 ? -1 : 0;

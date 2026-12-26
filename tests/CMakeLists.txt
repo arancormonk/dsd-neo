@@ -11625,6 +11625,21 @@ else()
         PRIVATE dsd-neo_engine ${LIBS} dsd-neo_test_support
     )
 endif()
+if(
+    DSD_HAS_RADIO
+    AND NOT APPLE
+    AND NOT WIN32
+    AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+)
+    target_link_options(
+        dsd-neo_test_engine_cleanup_audio
+        PRIVATE "LINKER:--wrap=rtl_stream_take_refused_config_ppm"
+    )
+    target_compile_definitions(
+        dsd-neo_test_engine_cleanup_audio
+        PRIVATE DSD_NEO_TEST_REFUSED_PPM_WRAP
+    )
+endif()
 add_test(NAME ENGINE_CLEANUP_AUDIO COMMAND dsd-neo_test_engine_cleanup_audio)
 
 # Issue #1024: a run's exit autosave writes the config only when the run processed its input.
@@ -11919,6 +11934,7 @@ if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
             "-Wl,--wrap=rtl_stream_create"
             "-Wl,--wrap=rtl_stream_start_gated"
             "-Wl,--wrap=rtl_stream_wait_ready"
+            "-Wl,--wrap=rtl_stream_take_refused_config_ppm"
             "-Wl,--wrap=rtl_stream_read_ex"
             "-Wl,--wrap=rtl_stream_stop"
             "-Wl,--wrap=rtl_stream_destroy"
@@ -34106,6 +34122,8 @@ if(
             "LINKER:--wrap=dsd_symbol_note_timing_rate"
             "LINKER:--wrap=io_control_set_freq_tagged"
             "LINKER:--wrap=dsd_audio_switch_output_device"
+            "LINKER:--wrap=rtl_stream_request_config_ppm"
+            "LINKER:--wrap=rtl_stream_take_refused_config_ppm"
             "LINKER:--wrap=dsd_audio_reconfigure_output_for_input_policy"
     )
     add_test(

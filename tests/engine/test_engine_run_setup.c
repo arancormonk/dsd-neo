@@ -100,8 +100,9 @@ static int g_seed_symbol_rate_hz = 0;
 /* The options the stream was created with, and the replay centre they held then (issue #575). */
 static dsd_opts* g_rtl_create_opts = NULL;
 static uint32_t g_rtl_create_replay_center = 0U;
-/* The correction whose answer the create left the session waiting for (issue #1174). */
-static int g_rtl_create_ppm_awaited;
+/* The correction it opens with, and the refusals of an earlier run the run dropped before it (issue #1174). */
+static int g_rtl_create_ppm;
+static int g_refusals_taken;
 /* A replay centre the start fake writes into those options, as a replay read while the stream ran would; 0: none. */
 static uint32_t g_rtl_start_replay_center = 0U;
 
@@ -111,10 +112,17 @@ int
 __wrap_rtl_stream_create(dsd_opts* opts, RtlSdrContext** out_ctx) {
     g_rtl_create_opts = opts;
     g_rtl_create_replay_center = opts->iq_replay_center_freq;
-    g_rtl_create_ppm_awaited = opts->soapy_ppm_awaited;
+    g_rtl_create_ppm = opts->rtlsdr_ppm_error;
     g_rtl_create_calls++;
     *out_ctx = g_rtl_create_result == 0 ? (RtlSdrContext*)&g_fake_rtl_context : NULL;
     return g_rtl_create_result;
+}
+
+int
+__wrap_rtl_stream_take_refused_config_ppm(int* out_asked_ppm) {
+    (void)out_asked_ppm;
+    g_refusals_taken += g_rtl_create_calls == 0;
+    return 0;
 }
 
 unsigned int
@@ -842,15 +850,14 @@ test_m17_stream_encoder_propagates_rtl_start_failures(void) {
     return test_rc;
 }
 
-/* Issue #1174: the run notes the correction it opens a SoapySDR device with, before the open can answer it, for the
- * command drain to tell a refusal. No other radio's is noted: each takes one or saves none. */
+/* Issue #1174: a run opens its receiver with the correction the options name, an Airspy, which takes none, with none
+ * (another input's config can name one under -i airspy), and drops what an earlier run's receiver refused first. */
 static int
-test_rtl_run_notes_the_correction_a_soapy_device_answers(void) {
+test_rtl_run_opens_an_airspy_without_a_correction(void) {
     static const struct {
         const char* dev;
-        int ppm;
-        int awaited;
-    } k_cases[] = {{"soapy:driver=fake", 5, 5}, {"soapy:driver=fake", 0, 0}, {"rtltcp:127.0.0.1:1234", 5, 0}};
+        int opens_with;
+    } k_cases[] = {{"soapy:driver=fake", 5}, {"rtltcp:127.0.0.1:1234", 5}, {"airspy", 0}};
 
     int test_rc = 0;
     for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
@@ -861,13 +868,14 @@ test_rtl_run_notes_the_correction_a_soapy_device_answers(void) {
         }
         opts->playfiles = 0;
         DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", k_cases[i].dev);
-        opts->rtlsdr_ppm_error = k_cases[i].ppm;
-        opts->soapy_ppm_awaited = 9; /* an earlier run's */
+        opts->rtlsdr_ppm_error = 5;
         reset_rtl_start_fakes(-1, 0);
-        g_rtl_create_ppm_awaited = -1;
+        g_rtl_create_ppm = -1;
+        g_refusals_taken = 0;
         (void)dsd_engine_run_with_lifecycle(opts, state, NULL);
         test_rc |= expect_true("the run opened its stream", g_rtl_create_calls == 1);
-        test_rc |= expect_true("the correction awaited at the open", g_rtl_create_ppm_awaited == k_cases[i].awaited);
+        test_rc |= expect_true("the correction it opens with", g_rtl_create_ppm == k_cases[i].opens_with);
+        test_rc |= expect_true("an earlier run's refusal dropped first", g_refusals_taken == 1);
         free_test_runtime(opts, state);
     }
     reset_rtl_start_fakes(0, 0);
@@ -3342,7 +3350,7 @@ main(void) {
     rc |= test_m17_stream_encoder_rejects_unsupported_input();
 #if defined(USE_RADIO) && defined(DSD_NEO_TEST_RTL_START_WRAP)
     rc |= test_m17_stream_encoder_propagates_rtl_start_failures();
-    rc |= test_rtl_run_notes_the_correction_a_soapy_device_answers();
+    rc |= test_rtl_run_opens_an_airspy_without_a_correction();
     rc |= test_rtl_run_clears_a_stale_replay_centre();
     rc |= test_rtl_run_waits_for_the_receiver_set_up();
     rc |= test_rtl_run_carries_the_start_timing_to_the_output_rate();

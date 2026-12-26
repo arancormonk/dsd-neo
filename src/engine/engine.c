@@ -367,12 +367,22 @@ set_underscores(char* buf, size_t count) {
     buf[count] = '\0';
 }
 
+/* Whether the receiver refused the config's rtl_ppm with no one told yet (issue #1174). */
+static int
+run_config_ppm_refused(void) {
+#ifdef USE_RADIO
+    return rtl_stream_take_refused_config_ppm(NULL);
+#else
+    return 0;
+#endif
+}
+
 /* The exit autosave (issue #1024): with @p run_processed 0 (a session that ended before it processed its input: a
    start that failed, a Stop during the start), while a config file load has not applied
    (dsd_config_load_guard_held()), or while an I/Q replay's kept [input] cannot carry the session's analog monitor
    (dsd_state::config_composition, issue #1027), it writes nothing and says so, so the file the session loaded, or the
-   file a load refused, is left as it is. So is it while a SoapySDR device's refusal of the config's rtl_ppm stands unsaid
-   (dsd_opts_soapy_ppm_refused()). Each hold is its own: one lifting leaves the others. */
+   file a load refused, is left as it is. So is it when a receiver's refusal of the config's rtl_ppm stands unsaid
+   (rtl_stream_take_refused_config_ppm()). Each hold is its own: one lifting leaves the others. */
 static void
 autosave_user_config(const dsd_opts* opts, dsd_state* state, int run_processed) {
     if (!opts || !state) {
@@ -400,10 +410,10 @@ autosave_user_config(const dsd_opts* opts, dsd_state* state, int run_processed) 
         LOG_INFO("NOTICE: Configuration not autosaved: a config load did not apply, so %s is left as it is.\n", path);
         return;
     }
-    if (dsd_opts_soapy_ppm_refused(opts)) {
+    if (run_config_ppm_refused()) {
         /* A session with no frontend to turn autosave off for it, or one that ended first (issue #1174). */
-        LOG_WARN("WARNING: Configuration not autosaved: the SoapySDR device takes no frequency correction, so %s keeps "
-                 "its rtl_ppm.\n",
+        LOG_WARN("WARNING: Configuration not autosaved: the receiver refused the config's frequency correction, so %s "
+                 "keeps its rtl_ppm.\n",
                  path);
         return;
     }
@@ -4894,7 +4904,10 @@ live_scanner_start_rtl_if_needed(dsd_opts* opts, dsd_state* state) {
         if (state->rtl_ctx == NULL) {
             /* The stream opens on the squelch the options hold: the analog default where it belongs (issue #899). */
             (void)dsd_squelch_analog_default_sync(opts, state);
-            dsd_opts_note_soapy_ppm_asked(opts);
+            (void)rtl_stream_take_refused_config_ppm(NULL); /* an earlier run's */
+            if (dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev)) {
+                opts->rtlsdr_ppm_error = 0; /* it takes no correction, whichever input's config named one */
+            }
             if (rtl_stream_create(opts, &state->rtl_ctx) < 0) {
                 LOG_ERROR("Failed to create radio stream.\n");
                 opts->rtl_started = 0;

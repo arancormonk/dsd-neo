@@ -283,6 +283,26 @@ void rtl_stream_register_tune_completion_callback(rtl_stream_tune_completion_cal
  */
 int rtl_stream_request_ppm(dsd_opts* opts, int ppm);
 /**
+ * @brief rtl_stream_request_ppm() for a config's correction, whose refusal rtl_stream_take_refused_config_ppm() tells.
+ *
+ * @param opts Decoder options to update. Must not be NULL.
+ * @param ppm Requested correction in PPM; clamped to [-200, 200].
+ * @return 0 on success; otherwise <0 on invalid input.
+ */
+int rtl_stream_request_config_ppm(dsd_opts* opts, int ppm);
+/**
+ * @brief Whether the receiver refused the correction the session's config asked for, once per refusal.
+ *
+ * The correction is the one a stream opened with, or the last rtl_stream_request_config_ppm() asked for. The controller
+ * reports the refusal, and the options go back to the correction the device keeps, whatever it is: a save would write
+ * that over the config's. A correction a hand edit or auto-PPM moved, or one clamped, is no refusal. It is kept over the
+ * stream's close.
+ *
+ * @param out_asked_ppm [out] The correction refused; may be NULL.
+ * @return 1 when one was refused since the last call; 0 otherwise.
+ */
+int rtl_stream_take_refused_config_ppm(int* out_asked_ppm);
+/**
  * @brief Adjust the live RTL PPM request relative to its current published value.
  *
  * Uses the same synchronized publication path as rtl_stream_request_ppm() so

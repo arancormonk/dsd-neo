@@ -298,11 +298,29 @@ test_cleanup_no_autosave_through_a_session_variable(void) {
     return rc;
 }
 
-/* Issue #1174: a SoapySDR device that refused the config's rtl_ppm put the options back to 0. With no frontend to turn
-   autosave off for it, the exit autosave writes nothing, so the file keeps its value; one the device took is written.
-   Returns the rtl_ppm the file holds after, -1 for no file. */
+#ifdef DSD_NEO_TEST_REFUSED_PPM_WRAP
+static int g_ppm_refused;
+
+// GNU ld --wrap entry points must keep the reserved __wrap_* symbol names.
+// NOLINTBEGIN(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+int __wrap_rtl_stream_take_refused_config_ppm(int* out_asked_ppm);
+
+int
+__wrap_rtl_stream_take_refused_config_ppm(int* out_asked_ppm) {
+    (void)out_asked_ppm;
+    const int refused = g_ppm_refused;
+    g_ppm_refused = 0;
+    return refused;
+}
+
+// NOLINTEND(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+
+/* Issue #1174: a receiver that refused the config's rtl_ppm put the options back to what it keeps. With no frontend to
+   turn autosave off for it, the exit autosave writes nothing, so the file keeps its value. A correction that is 0 for
+   any other reason (auto-PPM stepped it there) is saved. The rtl_ppm the file holds after in @p saved_ppm, -1 for no
+   file. */
 static int
-cleanup_autosave_after_ppm(int answered_ppm, int* saved_ppm) {
+cleanup_autosave_after_ppm(int refused, int ppm, int* saved_ppm) {
     dsd_opts* opts = NULL;
     dsd_state* state = NULL;
     *saved_ppm = -1;
@@ -318,9 +336,8 @@ cleanup_autosave_after_ppm(int answered_ppm, int* saved_ppm) {
     }
     opts->audio_out_type = 9;
     DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "soapy:driver=fake");
-    opts->rtlsdr_ppm_error = 5;
-    dsd_opts_note_soapy_ppm_asked(opts);
-    opts->rtlsdr_ppm_error = answered_ppm;
+    opts->rtlsdr_ppm_error = ppm;
+    g_ppm_refused = refused;
     state->config_autosave_enabled = 1;
     DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", path);
     dsd_engine_cleanup(opts, state);
@@ -337,16 +354,25 @@ cleanup_autosave_after_ppm(int answered_ppm, int* saved_ppm) {
 
 static int
 test_cleanup_keeps_a_refused_ppm_in_the_file(void) {
-    int refused = 0;
-    int taken = 0;
-    int rc = cleanup_autosave_after_ppm(0, &refused);
-    rc |= cleanup_autosave_after_ppm(5, &taken);
-    if (refused != -1 || taken != 5) {
-        DSD_FPRINTF(stderr, "exit autosave after rtl_ppm = 5 refused: %d, taken: %d; want -1 and 5\n", refused, taken);
-        rc |= 1;
+    static const struct {
+        int refused;
+        int ppm;
+        int saved;
+    } k_cases[] = {{1, 0, -1}, {1, 7, -1}, {0, 5, 5}, {0, 0, 0}};
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        int saved = 0;
+        rc |= cleanup_autosave_after_ppm(k_cases[i].refused, k_cases[i].ppm, &saved);
+        if (saved != k_cases[i].saved) {
+            DSD_FPRINTF(stderr, "exit autosave with rtl_ppm %d, %s: %d, want %d\n", k_cases[i].ppm,
+                        k_cases[i].refused ? "refused" : "taken", saved, k_cases[i].saved);
+            rc |= 1;
+        }
     }
     return rc;
 }
+#endif
 
 static int
 test_cleanup_autosaves_a_paused_scan(void) {
@@ -639,7 +665,9 @@ main(void) {
     rc |= test_cleanup_nxdn_summary_under_trunk_scan();
 
     // Test 6: the exit autosave right after a -Y pause (issue #671, D7).
+#ifdef DSD_NEO_TEST_REFUSED_PPM_WRAP
     rc |= test_cleanup_keeps_a_refused_ppm_in_the_file();
+#endif
     rc |= test_cleanup_autosaves_a_paused_scan();
     rc |= test_cleanup_no_autosave_through_a_session_variable();
 

@@ -3093,7 +3093,6 @@ ui_cmd_handle_rtl_set_ppm(dsd_opts* opts, dsd_state* state, const struct dsd_app
             ui_set_toast(state, 4, "Failed: %s", unavailable);
             return UI_CMD_APPLY_FAILED;
         }
-        opts->soapy_ppm_awaited = 0; /* an edit by hand: its answer is this command's */
         int rc = rtl_stream_request_ppm(opts, v);
         result = ui_cmd_apply_status_from_service_rc(rc);
         if (rc == 0) {
@@ -5088,8 +5087,7 @@ apply_cfg_live_rtl_ppm_request(dsd_opts* opts, const dsdneoUserConfig* cfg, int 
      * apply are mistaken for stale state and never reach the controller.
      * Omitted rtl_ppm must preserve the live correction instead of clearing it
      * back to the config struct's zero-initialized default. */
-    (void)rtl_stream_request_ppm(opts, cfg->rtl_ppm);
-    dsd_opts_note_soapy_ppm_asked(opts);
+    (void)rtl_stream_request_config_ppm(opts, cfg->rtl_ppm);
 }
 
 /* The squelch a config staged, handed to a receiver that keeps running: what its channel runs, the analog default
@@ -12387,31 +12385,20 @@ cfg_publish_notice(const dsd_state* state) {
 
 #ifdef USE_RADIO
 /*
- * The answer to the correction the running SoapySDR device was asked for (dsd_opts::soapy_ppm_awaited, issue #1174): by
- * its open, at the start or a switch, or by a config on the running device. A device without frequency correction
- * refuses it, and the receiver puts the options back to 0, which an autosave would write over the file's rtl_ppm. So
- * the status line says it and autosave goes off for the session. A correction edited by hand, or stepped by auto-PPM,
- * which runs only where the device takes one, is no answer to look for any more.
+ * The receiver refused the correction the config asked for (rtl_stream_take_refused_config_ppm(), issue #1174): its
+ * open's, at the start or a switch, or one a config asked the running device for. The options hold what the device
+ * keeps, which an autosave would write over the file's rtl_ppm. So the status line says it and autosave goes off for the
+ * session.
  */
 static void
-cfg_settle_soapy_ppm(dsd_opts* opts, dsd_state* state) {
-    if (!opts || !state || opts->soapy_ppm_awaited == 0) {
+cfg_settle_refused_ppm(dsd_state* state) {
+    int asked = 0;
+    if (!state || !rtl_stream_take_refused_config_ppm(&asked)) {
         return;
     }
-    const int asked = opts->soapy_ppm_awaited;
-    const int now = rtl_stream_get_requested_ppm(opts);
-    if (now == asked && state->rtl_ctx) {
-        return;
-    }
-    opts->soapy_ppm_awaited = 0;
-    int auto_ppm_runs = 0;
-    (void)rtl_stream_auto_ppm_get_status(&auto_ppm_runs, NULL, NULL, NULL, NULL, NULL, NULL);
-    if (now != 0 || !state->rtl_ctx || auto_ppm_runs || !dsd_opts_audio_in_dev_is_soapy_spec(opts->audio_in_dev)) {
-        return;
-    }
-    LOG_WARN("The SoapySDR device takes no frequency correction: rtl_ppm %d is not applied.\n", asked);
-    ui_set_toast(state, 5, "The SoapySDR device takes no frequency correction: rtl_ppm %d not applied", asked);
-    if (cfg_turn_autosave_off(state, "the SoapySDR device takes no rtl_ppm", 0)) {
+    LOG_WARN("The receiver refused the frequency correction: rtl_ppm %d is not applied.\n", asked);
+    ui_set_toast(state, 5, "The receiver refused the frequency correction: rtl_ppm %d not applied", asked);
+    if (cfg_turn_autosave_off(state, "the receiver refused its rtl_ppm", 0)) {
         cfg_toast_append_note(state, "; autosave off for this session");
     }
     cfg_publish_notice(state);
@@ -14582,7 +14569,7 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
     svc_scan_entry_settle(state); /* an entry's late failure, or the hold its landing set (issue #644) */
     cfg_judge_saved_composition_once(opts, state); /* a start that already holds it (issue #1027) */
 #ifdef USE_RADIO
-    cfg_settle_soapy_ppm(opts, state);
+    cfg_settle_refused_ppm(state);
 #endif
     for (;;) {
         /* Before each command, not only once per drain: the demod thread can take or refuse a receive request between

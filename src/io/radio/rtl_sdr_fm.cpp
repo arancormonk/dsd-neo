@@ -327,6 +327,9 @@ struct controller_state {
     std::atomic<int> ppm_apply_failure_pending{0};
     std::atomic<int> failed_ppm_error{0};
     std::atomic<uint32_t> failed_ppm_request_seq{0U};
+    /* The last request a config's correction went with: the open's (stream_open_apply_requested_ppm()), or a config's on
+       the running stream (rtl_stream_request_config_ppm()). */
+    std::atomic<uint32_t> config_ppm_request_seq{0U};
     /* Cold start gate: demod thread skips CQPSK until controller signals ready.
      * This prevents the race where demod processes samples with uninitialized
      * TED/Costas state before the controller finishes cold start configuration. */
@@ -2550,6 +2553,13 @@ publish_requested_ppm_delta(dsd_opts* opts, int delta) {
     return request_id;
 }
 
+/* The correction a config asked for and the receiver refused, for rtl_stream_take_refused_config_ppm(); under
+ * g_requested_ppm_state_mutex. It outlives the stream: a session's exit asks after the close. */
+static struct {
+    bool refused = false;
+    int asked_ppm = 0;
+} g_refused_config_ppm;
+
 static int
 rollback_requested_ppm_if_latest(dsd_opts* opts, int applied_ppm, uint32_t failed_request_id) {
     if (!opts) {
@@ -2558,6 +2568,10 @@ rollback_requested_ppm_if_latest(dsd_opts* opts, int applied_ppm, uint32_t faile
     std::lock_guard<std::mutex> lock(g_requested_ppm_state_mutex);
     if (controller.ppm_request_publish_seq.load(std::memory_order_relaxed) != failed_request_id) {
         return 0;
+    }
+    if (controller.config_ppm_request_seq.load(std::memory_order_relaxed) == failed_request_id) {
+        g_refused_config_ppm.refused = true;
+        g_refused_config_ppm.asked_ppm = controller.failed_ppm_error.load(std::memory_order_acquire);
     }
     sync_requested_ppm_snapshots_locked(opts, applied_ppm);
     controller.ppm_request_publish_seq.store(failed_request_id + 1U, std::memory_order_relaxed);
@@ -9229,6 +9243,7 @@ controller_init(struct controller_state* s) {
     s->ppm_apply_failure_pending.store(0);
     s->failed_ppm_error.store(0);
     s->failed_ppm_request_seq.store(0);
+    s->config_ppm_request_seq.store(0);
     s->cold_start_ready.store(0); /* Demod will wait for controller to signal ready */
     s->retune_in_progress.store(0);
     s->demod_processing_active.store(0);
@@ -11116,6 +11131,7 @@ stream_open_apply_requested_ppm(const dsd_opts* opts, RadioSourceKind source_kin
         return;
     }
     RtlRequestedPpmState initial_ppm_request = snapshot_requested_ppm_state(opts);
+    controller.config_ppm_request_seq.store(initial_ppm_request.request_id, std::memory_order_relaxed);
     if (initial_ppm_request.ppm != 0 && !g_ppm_control_supported.load(std::memory_order_relaxed)) {
         LOG_INFO("Device does not support frequency (PPM) correction; configured ppm %d will have no effect.\n",
                  initial_ppm_request.ppm);
@@ -12750,6 +12766,28 @@ rtl_stream_request_ppm(dsd_opts* opts, int ppm) {
     }
     (void)publish_requested_ppm(opts, ppm);
     return 0;
+}
+
+extern "C" int
+rtl_stream_request_config_ppm(dsd_opts* opts, int ppm) {
+    if (!opts) {
+        return -1;
+    }
+    controller.config_ppm_request_seq.store(publish_requested_ppm(opts, ppm), std::memory_order_relaxed);
+    return 0;
+}
+
+extern "C" int
+rtl_stream_take_refused_config_ppm(int* out_asked_ppm) {
+    std::lock_guard<std::mutex> lock(g_requested_ppm_state_mutex);
+    if (!g_refused_config_ppm.refused) {
+        return 0;
+    }
+    g_refused_config_ppm.refused = false;
+    if (out_asked_ppm) {
+        *out_asked_ppm = g_refused_config_ppm.asked_ppm;
+    }
+    return 1;
 }
 
 extern "C" int
@@ -15442,6 +15480,16 @@ test_capture_session_manual_retune(uint32_t center_hz, int ppm_error, int* out_c
         note_failed_ppm_request(ppm_error, 1U, applied_ppm, ppm_rc);
     }
     return rc;
+}
+
+/* The device refuses the correction in force (@p applied_ppm: what it keeps), as its controller publishes one, and the
+ * reader's next pass takes the refusal (sync_requested_ppm_after_failed_apply()). */
+extern "C" void
+rtl_stream_test_refuse_requested_ppm(dsd_opts* opts, int applied_ppm) {
+    const RtlRequestedPpmState requested = snapshot_requested_ppm_state(opts);
+    store_dongle_ppm_error(applied_ppm);
+    note_failed_ppm_request(requested.ppm, requested.request_id, applied_ppm, -1);
+    sync_requested_ppm_after_failed_apply(opts);
 }
 
 /* Whether a rejected PPM correction request was published since the last call (note_failed_ppm_request()); takes it. */
