@@ -81,6 +81,7 @@ extern "C" {
 #include "metrics_model.h"
 #include "scan_avoid_list_model.h"
 #include "scan_list_toggle_model.h"
+#include "shown_action_token.h"
 
 namespace {
 
@@ -1305,6 +1306,23 @@ test_slot_hold_id_is_the_holdable_id() {
            model.slot2SkipTarget() == 0U && model.slot2LockoutTarget() == 0U
                && model.slot2SkipRefusal() == DSD_APP_CALL_ACTION_CALLSIGN
                && model.slot2LockoutRefusal() == DSD_APP_CALL_ACTION_CALLSIGN);
+
+    /* And the call each names to the decoder (issue #1086), beside the setting its label shows. */
+    dsd_app_call_action_payload shown{};
+    expect("the skip names the call",
+           dsd_qt::shownActionFromToken(model.slot1SkipAction(), &shown) && shown.target == 4242U && shown.slot == 0U);
+    expect("a slot with nothing to act on names no call",
+           dsd_qt::shownActionFromToken(model.slot2LockoutAction(), &shown) && shown.target == 0U && shown.slot == 1U);
+    const QString saved = model.slot1LockoutAction();
+    expect("the lockout names the call and the save setting", dsd_qt::shownActionFromToken(saved, &shown)
+                                                                  && shown.target == 4242U
+                                                                  && shown.persist == opts->persist_tg_lockouts);
+    opts->persist_tg_lockouts = opts->persist_tg_lockouts != 0U ? 0U : 1U;
+    model.refresh(opts.get(), state.get());
+    expect("another save setting is another lockout", model.slot1LockoutAction() != saved);
+    opts->persist_tg_lockouts = opts->persist_tg_lockouts != 0U ? 0U : 1U;
+    model.refresh(opts.get(), state.get());
+    expect("the same reading names the same lockout", model.slot1LockoutAction() == saved);
 
     /* The same call played from a file offers none of them (issue #1093): the decoder would refuse each. */
     opts->playfiles = 1;

@@ -61,6 +61,7 @@
 #include "saved_systems_model.h"
 #include "scan_avoid_list_model.h"
 #include "session_args.h"
+#include "shown_action_token.h"
 
 namespace dsd_qt {
 
@@ -299,16 +300,17 @@ CommandBridge::holdTalkgroup(unsigned int talkgroup) {
 
 bool
 // cppcheck-suppress functionStatic -- Q_INVOKABLE members cannot be static (Qt meta-object)
-CommandBridge::lockoutSlot(int slot) const {
-    const uint8_t index = (slot > 0) ? 1U : 0U;
-    return accepted(dsd_app_command_set_u8(DSD_APP_CMD_LOCKOUT_SLOT, index));
+CommandBridge::lockoutCall(const QString& action) const {
+    dsd_app_call_action_payload shown;
+    return shownActionFromToken(action, &shown)
+           && accepted(dsd_app_command_call_action(DSD_APP_CMD_LOCKOUT_SLOT, &shown));
 }
 
 bool
 // cppcheck-suppress functionStatic -- Q_INVOKABLE members cannot be static (Qt meta-object)
-CommandBridge::skipSlot(int slot) const {
-    const uint8_t index = (slot > 0) ? 1U : 0U;
-    return accepted(dsd_app_command_set_u8(DSD_APP_CMD_SKIP_SLOT, index));
+CommandBridge::skipCall(const QString& action) const {
+    dsd_app_call_action_payload shown;
+    return shownActionFromToken(action, &shown) && accepted(dsd_app_command_call_action(DSD_APP_CMD_SKIP_SLOT, &shown));
 }
 
 bool
@@ -483,14 +485,21 @@ CommandBridge::clearEncLockouts() const {
 
 bool
 // cppcheck-suppress functionStatic -- Q_INVOKABLE members cannot be static (Qt meta-object)
-CommandBridge::toggleScanHold() const {
-    return accepted(dsd_app_command_action(DSD_APP_CMD_SCAN_HOLD_TOGGLE));
+CommandBridge::setScanHold(bool hold, const QString& action) const {
+    dsd_app_scan_action_payload shown;
+    if (!shownActionFromToken(action, &shown)) {
+        return false;
+    }
+    shown.hold = hold ? 1U : 0U;
+    return accepted(dsd_app_command_scan_action(DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown));
 }
 
 bool
 // cppcheck-suppress functionStatic -- Q_INVOKABLE members cannot be static (Qt meta-object)
-CommandBridge::avoidCurrentChannel() const {
-    return accepted(dsd_app_command_action(DSD_APP_CMD_SCAN_AVOID));
+CommandBridge::avoidScanChannel(const QString& action) const {
+    dsd_app_scan_action_payload shown;
+    return shownActionFromToken(action, &shown)
+           && accepted(dsd_app_command_scan_action(DSD_APP_CMD_SCAN_AVOID, &shown));
 }
 
 bool

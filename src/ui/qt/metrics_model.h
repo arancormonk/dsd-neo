@@ -204,6 +204,12 @@ class MetricsModel : public QObject {
     Q_PROPERTY(int slot2SkipRefusal READ slot2SkipRefusal NOTIFY slot2Changed)
     Q_PROPERTY(int slot1LockoutRefusal READ slot1LockoutRefusal NOTIFY slot1Changed)
     Q_PROPERTY(int slot2LockoutRefusal READ slot2LockoutRefusal NOTIFY slot2Changed)
+    /* Issue #1086: the call a Skip or a Lock out of the slot is aimed at, for CommandBridge::skipCall() and lockoutCall()
+       to name to the decoder, which acts only while the slot still holds it. Opaque; empty before the first reading. */
+    Q_PROPERTY(QString slot1SkipAction READ slot1SkipAction NOTIFY slot1Changed)
+    Q_PROPERTY(QString slot2SkipAction READ slot2SkipAction NOTIFY slot2Changed)
+    Q_PROPERTY(QString slot1LockoutAction READ slot1LockoutAction NOTIFY slot1Changed)
+    Q_PROPERTY(QString slot2LockoutAction READ slot2LockoutAction NOTIFY slot2Changed)
     Q_PROPERTY(QString slot1SrcText READ slot1SrcText NOTIFY slot1Changed)
     Q_PROPERTY(QString slot2SrcText READ slot2SrcText NOTIFY slot2Changed)
     /* Issue #773 (D10): what the hero and the strip word a private call and a call no party named with. */
@@ -286,6 +292,9 @@ class MetricsModel : public QObject {
     Q_PROPERTY(int scanTargetOrdinal READ scanTargetOrdinal NOTIFY controlChanged)
     Q_PROPERTY(int scanTargetCount READ scanTargetCount NOTIFY controlChanged)
     Q_PROPERTY(bool scanHold READ scanHold NOTIFY controlChanged)
+    /* Issue #1086: the channel or target on air, for CommandBridge::setScanHold() and avoidScanChannel() to name to the
+       decoder. Opaque, as slot1SkipAction is; it does not carry the hold. */
+    Q_PROPERTY(QString scanAction READ scanAction NOTIFY controlChanged)
     /* Issue #644: the hold is the one a frequency entry set (`y` continues the scan); always with scanHold. */
     Q_PROPERTY(bool scanEntryHold READ scanEntryHold NOTIFY controlChanged)
     Q_PROPERTY(bool scanTargetAvoided READ scanTargetAvoided NOTIFY controlChanged)
@@ -1703,6 +1712,27 @@ class MetricsModel : public QObject {
         return m_view.slot_call[1].lockout_refusal;
     }
 
+    /** The call a Skip or Lock out of the slot is aimed at (shown_action_token.h). */
+    const QString&
+    slot1SkipAction() const {
+        return m_view.slot_call[0].skip_action;
+    }
+
+    const QString&
+    slot2SkipAction() const {
+        return m_view.slot_call[1].skip_action;
+    }
+
+    const QString&
+    slot1LockoutAction() const {
+        return m_view.slot_call[0].lockout_action;
+    }
+
+    const QString&
+    slot2LockoutAction() const {
+        return m_view.slot_call[1].lockout_action;
+    }
+
     bool
     slot1CallEmergency() const {
         return m_view.slot_call[0].emergency;
@@ -1890,6 +1920,12 @@ class MetricsModel : public QObject {
     bool
     optionsKnown() const {
         return m_view.options_known;
+    }
+
+    /** @brief The channel or target on air as Hold and Avoid name it to the decoder (shown_action_token.h). */
+    const QString&
+    scanAction() const {
+        return m_view.scan_action;
     }
 
     /** @brief The operator hold on the channel or target on air, read from the engine. */
@@ -2620,6 +2656,8 @@ class MetricsModel : public QObject {
         qulonglong hold_id = 0;        // the ID a Hold sends, 0 when the call cannot be held
         qulonglong skip_target = 0;    // the talkgroup a Skip acts on, 0 when it acts on nothing
         qulonglong lockout_target = 0; // the talkgroup a Lock out acts on, 0 when it acts on nothing
+        QString skip_action;           // the call a Skip names to the decoder (shown_action_token.h)
+        QString lockout_action;        // the call a Lock out names to the decoder
         int skip_refusal = 0;          // dsd_app_call_action_refusal: why skip_target is 0
         int lockout_refusal = 0;       // dsd_app_call_action_refusal: why lockout_target is 0
         int kind = 0;                  // dsd_call_kind
@@ -2635,11 +2673,12 @@ class MetricsModel : public QObject {
         operator==(const SlotCall& other) const {
             return std::tie(state, name, tg_text, src_text, channel, enc_text, tg_id, hold_id, skip_target,
                             lockout_target, skip_refusal, lockout_refusal, enc, seconds, emergency, priority, kind,
-                            tg_label, src_label, protocol_label)
+                            tg_label, src_label, protocol_label, skip_action, lockout_action)
                    == std::tie(other.state, other.name, other.tg_text, other.src_text, other.channel, other.enc_text,
                                other.tg_id, other.hold_id, other.skip_target, other.lockout_target, other.skip_refusal,
                                other.lockout_refusal, other.enc, other.seconds, other.emergency, other.priority,
-                               other.kind, other.tg_label, other.src_label, other.protocol_label);
+                               other.kind, other.tg_label, other.src_label, other.protocol_label, other.skip_action,
+                               other.lockout_action);
         }
     };
 
@@ -2871,6 +2910,7 @@ class MetricsModel : public QObject {
         bool scan_paused = false;
         bool scan_resumable = false;
         bool operator_tuned = false;
+        QString scan_action = {}; // what the scan's Hold and Avoid name to the decoder (shown_action_token.h)
         bool scan_hold = false;
         bool scan_entry_hold = false;
         bool scan_target_avoided = false;
@@ -2964,10 +3004,11 @@ class MetricsModel : public QObject {
             return options_known == other.options_known && scan_target_id == other.scan_target_id
                    && scan_target_label == other.scan_target_label && scan_target_ordinal == other.scan_target_ordinal
                    && scan_target_count == other.scan_target_count && scan_rotation_active == other.scan_rotation_active
-                   && scanListsEquals(other) && scan_hold == other.scan_hold && scan_entry_hold == other.scan_entry_hold
-                   && scan_target_avoided == other.scan_target_avoided && scan_kind == other.scan_kind
-                   && scan_paused == other.scan_paused && scan_resumable == other.scan_resumable
-                   && scan_entry_count == other.scan_entry_count && operator_tuned == other.operator_tuned;
+                   && scanListsEquals(other) && scan_action == other.scan_action && scan_hold == other.scan_hold
+                   && scan_entry_hold == other.scan_entry_hold && scan_target_avoided == other.scan_target_avoided
+                   && scan_kind == other.scan_kind && scan_paused == other.scan_paused
+                   && scan_resumable == other.scan_resumable && scan_entry_count == other.scan_entry_count
+                   && operator_tuned == other.operator_tuned;
         }
 
         /* Issue #672: the avoid list's reading, on its own signal. The rows themselves are the list model's. */
@@ -3151,6 +3192,8 @@ class MetricsModel : public QObject {
     static void fillSiteView(View& next, const dsd_state* snapshot);
     static void fillCrcPolicy(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot);
     void fillSlotCalls(View& next, const dsd_state* snapshot, double now_m, bool plays_files) const;
+    /** What Skip, Lock out, the scan's Hold and Avoid name to the decoder (issue #1086), from the snapshots shown. */
+    static void fillShownActions(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot);
     /** @brief callBusy from the options snapshot and the slot calls fillSlotCalls() just built. */
     static void fillCallBusy(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot);
     static void fillQualityView(View& next, const dsd_state* snapshot, double now_m);
