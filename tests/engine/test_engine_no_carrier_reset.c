@@ -1977,6 +1977,7 @@ main(void) {
     rc |= test_typed_scan_nfm_row_tone_rejection_steps();
     rc |= test_typed_scan_tone_rejection_with_a_refused_row();
     rc |= test_opening_carrier_does_not_hold_a_typed_scan();
+    rc |= test_opening_stay_ignores_an_ended_rejection();
     rc |= test_typed_scan_tone_rejection_weighs_an_am_row();
     rc |= test_typed_scan_tone_rejection_weighs_same_frequency_rows();
     rc |= test_typed_scan_respelled_policy_rejects_alike();
@@ -2053,7 +2054,8 @@ main(void) {
     rc |= test_untyped_resume_at();
     rc |= test_untyped_goto_over_a_pending_goto();
     rc |= test_typed_scan_digital_row_after_nfm_timed_for_digital();
-    rc |= test_trunk_scan_digital_target_after_nfm_timed_for_digital();
+    rc |= test_trunk_scan_digital_target_after_nfm_timed_for_digital(0);
+    rc |= test_trunk_scan_digital_target_after_nfm_timed_for_digital(1);
     rc |= test_trunk_scan_targets_on_a_resampled_chain();
     rc |= test_trunk_scan_moves_on_while_an_nfm_retune_is_in_flight(DSD_TRUNK_SCAN_CONTROL_ADVANCE,
                                                                     "advance while an nfm retune is in flight");

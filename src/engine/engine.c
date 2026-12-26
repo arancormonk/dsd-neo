@@ -2312,10 +2312,6 @@ no_carrier_step_forced(const dsd_opts* opts, dsd_state* state, int tone_gate, in
     /* A commit owed with nothing in flight (issue #899) is recovered on a pace of its own: the row it is owed for
      * keeps no frame, yet its sync keeps refreshing the hangtime anchor. One clock sample serves every rule here. */
     const double now_m = dsd_decode_now_mono_s();
-    /* An attempt at the scan's first row that failed is spaced from the next, the cap included (issue #1195). */
-    if (dsd_engine_channel_scan_opening_retry_waits(state, now_m)) {
-        return 1;
-    }
     if (dsd_engine_scan_visit_expired(opts, state, now_m)
         || dsd_engine_channel_scan_departure_due(opts, state, now_m)) {
         *due = 1;
@@ -2326,6 +2322,13 @@ no_carrier_step_forced(const dsd_opts* opts, dsd_state* state, int tone_gate, in
     const int owed = dsd_engine_channel_scan_owed_recovery_due(state, now_m);
     if (owed >= 0) {
         *due = owed;
+        return 1;
+    }
+    /* An attempt at the scan's first row that failed is spaced from the next (issue #1195). */
+    double retry_start_m = 0.0;
+    double retry_span_s = 0.0;
+    if (dsd_engine_scan_y_opening_retry(opts, state, &retry_start_m, &retry_span_s)
+        && now_m < retry_start_m + retry_span_s) {
         return 1;
     }
     /* Analog traffic the tone policy rejected (issue #527) does not hold the row: it neither stamps the hangtime anchor

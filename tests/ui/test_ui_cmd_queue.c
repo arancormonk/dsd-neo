@@ -8058,6 +8058,63 @@ test_channel_cycle_prev_after_avoid_and_reload(int scan_owned) {
 }
 
 /*
+ * Issue #1195: a map imported into a running -fA scan is waiting to be entered, so the opening carrier does not hold it:
+ * the first map of a scan started without one, and one that replaces a map whose row was on air. A map with no digital
+ * row is not.
+ */
+static int
+test_imported_map_starts_an_opening_stay(void) {
+    int rc = 0;
+    static dsd_opts opts;
+    static dsd_state state;
+    static void* fake_ctx[2];
+    init_test_context(&opts, &state);
+    rc |= expect_int("import stay: -fA",
+                     dsd_apply_decode_mode_preset(DSDCFG_MODE_ANALOG, DSD_DECODE_PRESET_PROFILE_CLI, &opts, &state), 0);
+    opts.audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "rtl:0:461.0M:0:0:48");
+    state.rtl_ctx = (RtlSdrContext*)fake_ctx;
+    opts.scanner_mode = 1;
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_cmd_queue_opening") != 0) {
+        DSD_FPRINTF(stderr, "temp working directory setup failed: %s\n", strerror(errno));
+        freeState(&state);
+        return 1;
+    }
+    static const char kDigital[] = "channel,frequency_hz,mode\n1,921000000,nfm\n2,922000000,ysf\n";
+    static const char kAnalog[] = "channel,frequency_hz,mode\n1,921000000,nfm\n2,922000000,\n";
+    rc |= write_file_bytes("digital.csv", kDigital, strlen(kDigital));
+    rc |= write_file_bytes("analog.csv", kAnalog, strlen(kAnalog));
+    dsd_engine_channel_scan_note_opening_stay(&opts, &state);
+    rc |= expect_int("import stay: no list, no stay", state.scan_y_opening_stay, 0);
+
+    static const struct {
+        const char* label;
+        const char* path;
+        int stays;
+    } maps[] = {{"import stay: first map", "digital.csv", 1},
+                {"import stay: analog map", "analog.csv", 0},
+                {"import stay: map over a row on air", "digital.csv", 1}};
+
+    for (size_t i = 0; i < sizeof maps / sizeof maps[0]; i++) {
+        /* A row of the map before is on air. */
+        state.scan_row_scanner =
+            i > 0 ? (uint8_t)DSD_SCAN_ROW_SCANNER_CHANNEL_SCAN : (uint8_t)DSD_SCAN_ROW_SCANNER_NONE;
+        post_string(DSD_APP_CMD_IMPORT_CHANNEL_MAP, maps[i].path);
+        rc |= expect_int(maps[i].label, dsd_app_drain_cmds(&opts, &state), 1);
+        rc |= expect_int(maps[i].label, state.lcn_freq_count == 2 && opts.scanner_mode == 1, 1);
+        dsd_engine_channel_scan_note_opening_stay(&opts, &state);
+        rc |= expect_int(maps[i].label, state.scan_y_opening_stay, maps[i].stays);
+    }
+    rc |= expect_int("import stay: remove digital.csv", remove("digital.csv"), 0);
+    rc |= expect_int("import stay: remove analog.csv", remove("analog.csv"), 0);
+    rc |= expect_int("import stay: leave the temp directory", dsd_test_temp_cwd_leave(&cwd), 0);
+    state.rtl_ctx = NULL;
+    freeState(&state);
+    return rc;
+}
+
+/*
  * Issue #666 (D7): Previous on a control-channel candidate list walks it backward, from the last candidate when none
  * was handed out, and Next goes on forward from where it landed. A deferred tune leaves the walk where it was, so the
  * next press picks the same candidate; a refusal passes it, as on the way forward.
@@ -40513,6 +40570,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_channel_cycle_prev_refused_row(1);
     rc |= test_channel_cycle_prev_after_avoid_and_reload(1);
 #endif
+    rc |= test_imported_map_starts_an_opening_stay();
     rc |= test_channel_cycle_prev_candidates();
     rc |= test_channel_cycle_without_a_tuner_says_so();
     rc |= test_channel_cycle_prev_refusals_and_trunk_scan();

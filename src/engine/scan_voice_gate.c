@@ -578,10 +578,14 @@ scan_visit_scanner_owns(const dsd_opts* opts) {
 /* While this holds the cap neither counts down nor expires: the operator's row hold, and a
  * talkgroup hold on the very call being followed -- cutting that call short is exactly what the
  * operator asked the hold to prevent. A row hold over a row the operator avoided keeps nothing
- * (dsd_engine_channel_scan_hold_keeps_row(), issue #644). */
+ * (dsd_engine_channel_scan_hold_keeps_row(), issue #644). Nor does it while the scan waits to try its first row again
+ * (issue #1195): it is on no row a cap could end, and that wait is the longer of the two where they differ. */
 static int
 scan_visit_suspended(const dsd_opts* opts, const dsd_state* state) {
-    return dsd_engine_channel_scan_hold_keeps_row(state) || dsd_scan_tg_hold_call_active(opts, state);
+    double retry_start_m = 0.0;
+    double retry_span_s = 0.0;
+    return dsd_engine_channel_scan_hold_keeps_row(state) || dsd_scan_tg_hold_call_active(opts, state)
+           || dsd_engine_scan_y_opening_retry(opts, state, &retry_start_m, &retry_span_s);
 }
 
 /*
@@ -819,6 +823,23 @@ scan_y_timing_fill_owed_recovery(const dsd_state* state, dsd_scan_timing_publica
     return 1;
 }
 
+/* The wait before the scan tries its first row again after a failed attempt (issue #1195), as the step decision takes it.
+   Returns 0, filling nothing, with none running at @p now_m. */
+static int
+scan_y_timing_fill_opening_retry(const dsd_opts* opts, const dsd_state* state, double now_m,
+                                 dsd_scan_timing_publication* out) {
+    double start_m = 0.0;
+    double span_s = 0.0;
+    if (!dsd_engine_scan_y_opening_retry(opts, state, &start_m, &span_s) || now_m >= start_m + span_s) {
+        return 0;
+    }
+    out->reason = (uint8_t)DSD_SCAN_STAY_RETUNE_RETRY;
+    out->started_m = start_m;
+    out->deadline_m = start_m + span_s;
+    out->span_ms = scan_y_timing_span_ms(span_s);
+    return 1;
+}
+
 /* The silent-channel skip's status on the -Y row on air (issue #834 R6): shown on its idle dwell (the voice gate's
    qualify window) and its hangtime, the windows a skip ends early. */
 static void
@@ -855,7 +876,7 @@ dsd_engine_scan_y_timing_tick(const dsd_opts* opts, dsd_state* state, double now
     } else if (state->lcn_owed_recovery_armed && scan_y_timing_fill_owed_recovery(state, &report)) {
         /* A commit owed with nothing in flight (issue #899): the timed step recovers it at the scan's own deadline,
            ahead of every reason to stay, and the row's sync never moves it (dsd_engine_channel_scan_owed_recovery_due();
-           read here, never armed). So is the wait before another attempt at the first row, unless a hold keeps the scan (issue #1195). */
+           read here, never armed). */
     } else if (dsd_engine_channel_scan_hold_keeps_row(state)) {
         /* The rotation is parked by the operator: the window is paused, not expired.
          * dsd_scan_voice_gate_should_step() returns 0 here and the no-carrier step
@@ -864,6 +885,8 @@ dsd_engine_scan_y_timing_tick(const dsd_opts* opts, dsd_state* state, double now
          * keeps nothing (issue #644): the row reports the window it leaves by, as an
          * unheld one does. */
         report.reason = (uint8_t)DSD_SCAN_STAY_MANUAL_HOLD;
+    } else if (scan_y_timing_fill_opening_retry(opts, state, now_m, &report)) {
+        /* No row landed yet, and the last attempt at one failed: the countdown is to the next. */
     } else if (dsd_scan_analog_tone_gate(opts, state) == DSD_ANALOG_TONE_GATE_REJECTED) {
         /* Traffic the tone policy rejected (issue #527) holds the row only while the list has nowhere else to go,
            muted, for as long as its carrier lasts; with somewhere to go the next pass steps. Either way no window

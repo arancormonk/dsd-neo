@@ -301,6 +301,15 @@ dsd_engine_channel_scan_waiting(const dsd_state* state) {
 
 static int channel_scan_start_row(dsd_opts* opts, dsd_state* state, int row);
 
+/* An attempt at the scan's first row, timed or the operator's, ended without landing it (issue #1195). The monitor's
+   carrier does not hold the scan on that stay (dsd_state::scan_y_opening_stay), so nothing else spaces the attempts. */
+static void
+channel_scan_note_opening_failure(dsd_state* state) {
+    if (state->scan_y_opening_stay) {
+        state->scan_y_opening_failed_m = dsd_decode_now_mono_s();
+    }
+}
+
 /* Whether @p row of the list @p list_rev still holds @p freq: the same list (no replacement since), the row still in it
    and not rewritten in place. */
 static int
@@ -693,16 +702,6 @@ channel_scan_owed_recovery_arm(const dsd_opts* opts, dsd_state* state, channel_s
     state->lcn_owed_recovery_armed = 1U;
 }
 
-/* An attempt at the scan's first row ended without landing it (issue #1195): on that stay the monitor's carrier does not
-   hold the scan (dsd_state::scan_y_opening_stay), so nothing else spaces the attempts, each of which can end a call the
-   monitor plays. The next one waits as a commit owed does, from when this one ended. */
-static void
-channel_scan_opening_retry_note(const dsd_opts* opts, dsd_state* state, channel_scan* scan) {
-    if (scan && !scan->needs_commit && state->scan_y_opening_stay) {
-        channel_scan_owed_recovery_arm(opts, state, scan, dsd_decode_now_mono_s());
-    }
-}
-
 /* The scan's service found nothing in flight (no request, no retry): a commit still owed has its recovery paced from
    the first service that finds it so, on a -Y scan. One read when none is owed. */
 static void
@@ -778,7 +777,7 @@ dsd_engine_channel_scan_pending(dsd_opts* opts, dsd_state* state) {
        #644). */
     dsd_engine_scan_entry_intent_fail_request(state, scan->attempt, channel_scan_entry_failure(result), NULL);
     scan->request = 0;
-    channel_scan_opening_retry_note(opts, state, scan);
+    channel_scan_note_opening_failure(state);
     return 0;
 }
 
@@ -1298,15 +1297,6 @@ channel_scan_commit_owed_idle(const dsd_state* state) {
 }
 
 int
-dsd_engine_channel_scan_opening_retry_waits(const dsd_state* state, double now_m) {
-    if (!state || !state->lcn_owed_recovery_armed) {
-        return 0;
-    }
-    const channel_scan* scan = channel_scan_get(state);
-    return scan && !scan->needs_commit && now_m < scan->owed_recovery_m;
-}
-
-int
 dsd_engine_channel_scan_owed_recovery_due(dsd_state* state, double now_m) {
     /* The flag first: with none armed, the step decision's question costs one read and no lookup. */
     if (!state || !state->lcn_owed_recovery_armed) {
@@ -1330,8 +1320,7 @@ dsd_engine_channel_scan_owed_recovery_window(const dsd_state* state, double* dea
         return 0;
     }
     const channel_scan* scan = channel_scan_get(state);
-    if (!scan || !(scan->owed_recovery_m > 0.0)
-        || (!scan->needs_commit && dsd_engine_channel_scan_hold_keeps_row(state))) {
+    if (!scan || !(scan->owed_recovery_m > 0.0)) {
         return 0;
     }
     *deadline_m = scan->owed_recovery_m;
@@ -1493,9 +1482,10 @@ dsd_engine_channel_scan_note_opening_stay(const dsd_opts* opts, dsd_state* state
     if (!opts || !state) {
         return;
     }
+    const int stayed = state->scan_y_opening_stay;
     state->scan_y_opening_stay = 0U;
     if (state->scan_row_scanner != (uint8_t)DSD_SCAN_ROW_SCANNER_NONE || opts->scanner_mode != 1
-        || opts->trunk_scan_enabled == 1 || !dsd_opts_is_analog_family(opts)
+        || opts->trunk_scan_enabled == 1 || !dsd_opts_is_analog_family(opts) || !dsd_channel_modes_present(state)
         || !dsd_opts_session_can_tune(opts, opts->use_rigctl == 1)) {
         return;
     }
@@ -1505,6 +1495,9 @@ dsd_engine_channel_scan_note_opening_stay(const dsd_opts* opts, dsd_state* state
         if (mode != DSD_SCAN_MODE_INHERIT && !dsd_scan_mode_is_analog(mode)
             && channel_scan_row_reachable(opts, state, row, dsp_rate_hz)) {
             state->scan_y_opening_stay = 1U;
+            if (!stayed) {
+                state->scan_y_opening_failed_m = 0.0; /* a stay of its own */
+            }
             return;
         }
     }
@@ -1809,6 +1802,7 @@ channel_scan_row_unlanded(dsd_opts* opts, dsd_state* state, channel_scan* scan, 
     channel_scan_row_refused(state, scan, result);
     dsd_engine_scan_entry_intent_fail_request(state, scan->attempt, channel_scan_entry_failure(result), NULL);
     scan->request = 0;
+    channel_scan_note_opening_failure(state);
     return -1;
 }
 
@@ -1859,6 +1853,7 @@ channel_scan_start_row(dsd_opts* opts, dsd_state* state, int row) {
        may already have moved the receiver. */
     if (channel_scan_prepare_row(opts, state, scan, row, freq, scan->step_dir, &staging, &next) != 0) {
         channel_scan_staging_clear(&staging);
+        channel_scan_note_opening_failure(state);
         return -1;
     }
     /* The new request takes over from whatever was staged before. A retry is the restage of the row staged, the same
@@ -1904,9 +1899,6 @@ dsd_engine_channel_scan_step(dsd_opts* opts, dsd_state* state) {
     dsd_engine_scan_entry_intent_cancel(state);
     (void)channel_scan_begin_step(state, 1);
     const int result = channel_scan_start_row(opts, state, channel_scan_next_row(state));
-    if (result < 0) {
-        channel_scan_opening_retry_note(opts, state, channel_scan_get(state));
-    }
     /* A step that staged no tune (a placeholder parked on, a row not prepared) leaves a commit owed as it found it: the
        next recovery waits a full pace from this step, so a placeholder keeps its dwell (issue #899). A tune staged
        cleared the pace; if it ends unlanded, the next service paces the recovery afresh. */

@@ -2186,18 +2186,18 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   width the front end refuses fails the tune before any backend moves. Test: `ENGINE_TRUNK_RETUNE_REGRESSION` (the `-fA`
   and `-fM` blank rows among them).
 - A `-Y` scan starts on the opening frequency under the session's own decoder. On an analog session (`-fA`, `-fM`) a
-  carrier there, or noise with the squelch open, would keep the monitor's hangtime anchor fresh and hold the scan off its
-  rows for good, so until a typed list's first row commits that carrier is no scan activity (issue #1195):
+  carrier there, or noise with the squelch open, would keep the monitor's hangtime anchor fresh and hold the scan off
+  its rows for good, so until a typed list's first row commits that carrier is no scan activity (issue #1195):
   `dsd_state::scan_y_opening_stay`, decided at every no-carrier pass by `dsd_engine_channel_scan_note_opening_stay()`
   (no row published, a digital row the scan can reach, an input a tune moves) and cleared by the commit and the scan's
   end. While it is set the monitor block leaves the `-Y` anchor alone (`symbol_stamp_unsynced_carrier()`; the voice
   anchor and the audible stamp stay) and the step reads no carrier, tone verdict or ended rejection
   (`scan_voice_gate.c`), so the ordinary `-t` rule, a hold and the countdown decide. An attempt that ends without
-  landing the row waits for the next on the commit-owed recovery's timer
-  (`dsd_engine_channel_scan_opening_retry_waits()`, at least 1 s, ahead of the visit cap), and one refused before the
-  receiver moved ends no call. A list with no digital row, an untyped list and an I/Q replay hold on the carrier. Tests:
-  `ENGINE_NO_CARRIER_RESET`, `ENGINE_SCAN_TIMING`, `DSP_SYMBOL_REPLAY` and, end to end,
-  `ENGINE_ANALOG_SESSION_SCAN_RIG`.
+  landing the row, the operator's own included, notes when (`dsd_state::scan_y_opening_failed_m`): the next timed one
+  waits `-t` from it, at least 1 s, with the visit cap suspended, and the countdown shows that wait
+  (`dsd_engine_scan_y_opening_retry()`). One refused before the receiver moved ends no call. A list with no digital
+  row, an untyped list and an I/Q replay hold on the carrier. Tests: `ENGINE_NO_CARRIER_RESET`, `ENGINE_SCAN_TIMING`,
+  `DSP_SYMBOL_REPLAY` and, end to end, `ENGINE_ANALOG_SESSION_SCAN_RIG`.
 - DSP `getFrameSync()` builds its sync windows from a dibit history that a no-sync exit (the timeout after a matchless
   1800-symbol pass, or the hunt budget's) hands the next call in `dsd_state::frame_sync_carry`, with the raw levels of
   its last symbols (the call's level window, which the window's level estimate and the NXDN96 FSW's four-level reading
@@ -7527,7 +7527,7 @@ suite runs under this compiler.
     monitor and the digital gate it carries off it (`dsd_scan_mode_digital_squelch()`: a digital row's own option or
     the session's configured squelch, never the analog-only default and never an analog row's own option, round 8).
     The write also carries the session's own squelch (`dsd_squelch_channel_gate()` with no row, not analog;
-    `g_gate_session`). Off the monitor (the digital family, or a typed digital row's symbol profile on the analog family
+    `g_gate_session`). Off the monitor (the digital family, or a digital decode's symbol profile on the analog family
     of any mode and modulation, whatever channel filter it names, whose landing never starts closed: round 8) a marked
     new channel or a switch off the monitor runs that session gate until the decoder writes for the channel, so no
     analog gate and no row's own squelch outlives its channel (round 9: a digital row's own level no longer runs on
@@ -9449,7 +9449,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   onto the analog monitor. For a digital configured mode it requests the digital family before the symbol profile,
   deciding once by the rule a scan row's timing and the engine's attach follow (issue #583): when the row on air was
   timed for the digital family's landing (`dsd_scan_mode_timed_digital_family()`, a scoped command's resume included),
-  or the front end still runs the analog family (which also covers a CQPSK toggle or a typed row's profile under it),
+  or the front end still runs the analog family (which also covers a CQPSK toggle under it),
   or work outstanding lands a family (`rtl_stream_family_landing_after_pending()`: a retune that carries the digital
   family lands that prediction even on a front end already digital), it times the decoder with
   `rtl_stream_output_rate_for_family()`, with the CQPSK state a trunk-scan target keeps as its own
@@ -15038,9 +15038,9 @@ Notes:
     own profile filter across the rate change.
   - The width-driven filter and the published analog profile follow `dsd_demod_analog_monitor_active()` (analog
     family, no digital decode's symbol profile in place, `AUDIO_MONITOR` output, CQPSK off, the analog WIDE channel
-    profile), so CQPSK toggled on under `-fA` keeps its P25 CQPSK profile filter, and a typed digital scan row's symbol
-    profile on an analog session keeps the monitor output but filters with the row's channel profile and publishes no
-    analog profile. Whether a digital decode's profile is in place is what was asked for, not which filter it names
+    profile), so CQPSK toggled on under `-fA` keeps its P25 CQPSK profile filter, and a digital decode's symbol
+    profile applied without a family switch keeps the monitor output but filters with its own channel profile and
+    publishes no analog profile. A typed digital row or target switches the family instead (issue #1195). Whether a digital decode's profile is in place is what was asked for, not which filter it names
     (`demod_state::symbol_profile_on_analog`, issue #899 round 8): only a profile its requester marks a digital decode's
     sets it (`rtl_stream_request_decode_demod_profile()`: the decoder's digital mode and a republished typed row,
     `app_control/symbol_profile.c`, and the CQPSK toggle; a retune profile the engine marks with
@@ -15093,12 +15093,15 @@ Notes:
     thread), therefore keeps the configured decoder's profile its leave put back, the monitor or a digital one, instead
     of landing on the row's channel or CQPSK after the leave had settled, with nothing left to ask again. A plain
     digital request supersedes no such profile: on the digital family it is a no-op a digital session makes around its
-    hops. The other way round, such a profile that lands retires a live analog request still queued from before it was
-    queued (`rtl_stream_retire_analog_request_before_symbols()`, by the request number it records when queued): a width
+    hops. The other way round, such a profile that lands retires what would undo it of the requests still queued from before
+    it was queued (`rtl_stream_retire_requests_before_symbols()`, by the request number it records when queued). A live
+    analog request: a width
     command drained just before the scan advanced to a typed row would otherwise be taken at the demod thread's next
-    block boundary and put the monitor back over the row on air. That request reads replaced, and settles once the
-    symbol profile has applied; a digital request or a symbol profile queued alone stays, and so does one queued after
-    the profile. Both are decided under the gate the landing holds and, for the retire, the request lock (a request
+    block boundary and put the monitor back over the row on air. And, when it is complete itself (a symbol rate and a
+    CQPSK state), an older symbol profile that carries a rate, with the plain digital request it came with (issue
+    #1195): the profile of the digital row left, which a command republished. A family request dropped so reads replaced,
+    and settles once the symbol profile has applied; a digital request alone, a digital landing and a CQPSK toggle stay,
+    and so does anything queued after the profile. Both are decided under the gate the landing holds and, for the retire, the request lock (a request
     counts itself before it takes that lock): a request counted after them is taken at the demod thread's next block
     boundary, after the profile. Tests: `IO_RTL_RETUNE_PREPARE` (a typed DMR and a P25 CQPSK row after a later analog
     request, a P25 hop after a later digital or an earlier analog request, and the count),
@@ -15152,7 +15155,7 @@ Notes:
     conservatively): the frame-sync hunt re-asks for the profile it runs about once a visit, and the scan quiet check,
     which snapshots this counter, must not read that as a changed channel. Such a request is still numbered, queued and
     applied exactly as before, since the retune's family retirement (`rtl_stream_retire_requests_before_family()`,
-    `rtl_stream_retire_analog_request_before_symbols()`, which keep the queue only for a request numbered after the
+    `rtl_stream_retire_requests_before_symbols()`, which keep the queue only for a request numbered after the
     attach) and the app's refusal bookkeeping (`symbol_profile.c`, which reads the number right after its own request)
     need every queued request numbered.
     That, not the output generation (which the clear for a request moves before the publish, and a retune moves without
@@ -15171,8 +15174,9 @@ Notes:
     and the landing queued, landed and replaced in `rtl_stream_test_live_digital_landing()`). A
     digital family request leaves the analog family whenever the stream
     runs it (`demod_state::analog_family`, published as `rtl_stream_analog_family_active()`), including after a symbol
-    profile applied on its own (a typed digital scan row under `-fA`, a CQPSK toggle) has moved the front end off the
-    analog monitor: such a profile never leaves the family. A family request drops any demod profile queued before it (a CQPSK toggle drained in
+    profile applied on its own (a CQPSK toggle under `-fA`) has moved the front end off the
+    analog monitor: such a profile never leaves the family. A family request drops any demod profile queued
+    before it (a CQPSK toggle drained in
     the same pass of the command queue), and a digital family request the demod thread finds with no symbol profile
     queued while the stream runs the analog family, or that is a digital landing, stays queued until the profile
     arrives, so a switch to digital requested as two calls (`svc_publish_symbol_profile()`, the channel-scan leave)

@@ -14313,7 +14313,7 @@ rtl_stream_apply_analog_request(int kind, int width_hz) {
  *
  * A switch to digital leaves the analog family whenever the stream runs it, the state rtl_stream_analog_family_active()
  * publishes and the decoder times the switch by. That includes a front end a symbol profile applied without a family
- * request (a CQPSK toggle under -fA, a typed digital scan row) has moved off the monitor output with the family flag
+ * request (a CQPSK toggle under -fA) has moved off the monitor output with the family flag
  * still set: such a profile never leaves the family, so without the switch the digital mode's own profile would land
  * on the analog session, where a profile without CQPSK runs monitor audio, whose level is far below what the decoder's
  * sync calibration takes (DSD_WARM_START_MIN_SPAN). So the decoder asks for the digital family for every digital decode,

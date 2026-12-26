@@ -2125,9 +2125,10 @@ test_scoped_mode_change_on_nfm_row_times_the_baseline_for_digital(void) {
     return rc;
 }
 
-/* The same through --trunk-scan and the real tuning: a DMR conventional target after an nfm-conventional one. */
+/* The same through --trunk-scan and the real tuning: a DMR conventional target after an nfm-conventional one,
+ * and a dPMR one after that, on a digital session and on an analog one (@p configured_analog, issue #1195). */
 int
-test_trunk_scan_digital_target_after_nfm_timed_for_digital(void) {
+test_trunk_scan_digital_target_after_nfm_timed_for_digital(int configured_analog) {
     dsd_opts* opts = NULL;
     dsd_state* state = NULL;
     if (init_test_runtime(&opts, &state) != 0) {
@@ -2145,7 +2146,8 @@ test_trunk_scan_digital_target_after_nfm_timed_for_digital(void) {
     if (fp) {
         DSD_FPRINTF(fp, "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options\n"
                         "fire,nfm-conventional,154330000,,250,250,,\n"
-                        "dmr,dmr-conventional,461400000,,250,250,,\n");
+                        "dmr,dmr-conventional,461400000,,250,250,,\n"
+                        "dpmr,dpmr-conventional,461500000,,250,250,,\n");
         (void)fclose(fp);
     }
     reset_rtl_profile_fakes();
@@ -2154,6 +2156,12 @@ test_trunk_scan_digital_target_after_nfm_timed_for_digital(void) {
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_freq_request = dsd_engine_trunk_tune_to_freq_request,
                                                         .tune_to_cc_request = dsd_engine_trunk_tune_to_cc_request,
                                                         .return_to_cc_request = dsd_engine_return_to_cc_request});
+    if (configured_analog) {
+        rc |= expect_true("family timing analog session",
+                          dsd_apply_decode_mode_preset(DSDCFG_MODE_ANALOG, DSD_DECODE_PRESET_PROFILE_CLI, opts, state)
+                              == 0);
+        g_rtl_analog_family = 1;
+    }
     opts->audio_in_type = AUDIO_IN_RTL;
     opts->trunk_scan_enabled = 1;
     state->rtl_ctx = (RtlSdrContext*)state;
@@ -2170,7 +2178,13 @@ test_trunk_scan_digital_target_after_nfm_timed_for_digital(void) {
     if (state->samplesPerSymbol != 5 || g_rtl_ted_sps != 5) {
         DSD_FPRINTF(stderr, "  dmr target: decoder sps=%d, TED %d\n", state->samplesPerSymbol, g_rtl_ted_sps);
     }
+    rc |= expect_true("family timing second advance",
+                      dsd_engine_trunk_scan_control(opts, state, DSD_TRUNK_SCAN_CONTROL_ADVANCE) == 0);
+    rc |= expect_true("dpmr target runs digital at 2400 sym/s",
+                      g_rtl_analog_family == 0 && g_rtl_tune_freq == 461500000U && g_rtl_symbol_rate_hz == 2400
+                          && state->samplesPerSymbol == 10);
     dsd_engine_trunk_scan_shutdown(opts, state);
+    rc |= expect_true("family timing session restored", opts->analog_only == configured_analog);
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
     dsd_rtl_stream_metrics_hooks_set(NULL);
     dsd_trunk_tuning_requests_reset();
@@ -3136,8 +3150,7 @@ opening_carrier_case_run(const opening_carrier_case* c) {
     /* Within -t of the start nothing moves, whatever the verdict. */
     stamp_monitor_carrier(state);
     noCarrier(opts, state);
-    rc |= expect_true(c->label, g_rtl_tune_calls == 0 || !c->enters);
-    const int tunes_before = g_rtl_tune_calls;
+    rc |= expect_true(c->label, g_rtl_tune_calls == 0 && state->scan_y_opening_stay == (c->enters ? 1U : 0U));
     /* The monitor block would have stamped its carrier here (symbol_stamp_unsynced_carrier()), had the stay not been the
        opening one: where it is not, the anchor stays fresh. */
     if (state->scan_y_opening_stay) {
@@ -3147,12 +3160,13 @@ opening_carrier_case_run(const opening_carrier_case* c) {
         stamp_monitor_carrier(state);
     }
     noCarrier(opts, state);
-    const int entered = g_rtl_tune_calls > tunes_before && opts->frame_dmr == 1 && !opts->analog_only;
-    rc |= expect_true(c->label, entered == c->enters);
     if (c->enters) {
-        rc |= expect_true(c->label, state->scan_y_opening_stay == 0U && g_rtl_analog_family == 0
-                                        && g_rtl_tune_freq == 461525000U);
+        rc |= expect_true(c->label, g_rtl_tune_calls == 1 && g_rtl_tune_freq == 461525000U && opts->frame_dmr == 1
+                                        && !opts->analog_only && g_rtl_analog_family == 0);
+    } else {
+        rc |= expect_true(c->label, g_rtl_tune_calls == 0 && opts->analog_only == 1);
     }
+    rc |= expect_true(c->label, state->scan_y_opening_stay == 0U);
 
     dsd_engine_channel_scan_leave(opts, state);
     state->rtl_ctx = NULL;
