@@ -1444,7 +1444,8 @@ Notes
   loaded config that reopens the device) starts a new recording. A DSP bandwidth, an Input > Switch source, a loaded
   config that reopens the device or an Airspy setting that reopens it, whose start fails, puts back the input that ran
   and starts it again without the capture instead, so that restart never writes over the file: the capture stays off
-  for the rest of the session, and the log says so (the message too when it fits, `...; I/Q capture stopped`). A
+  for the rest of the session, and the log says so (the message too when it fits, `...; I/Q capture stopped`). When the
+  input that ran does not start again either, the message ends with `; no radio input is running`. A
   switch from Pulse or another PCM input, whose radio stream kept running behind it and recording, stops that stream
   and puts only the PCM input back; the capture stops for the session the same way, so no later radio start writes
   over what that stream recorded.

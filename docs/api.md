@@ -755,7 +755,9 @@ avoids and call skips, as an import does.
   either end, or the command is `invalid_params`, never cut. An index drops a
   serial selection. With the RTL-SDR running, the stream reopens on the new
   dongle; when that dongle does not start, the one that ran is put back and the
-  status message says `Failed: RTL device -> serial ...`. The spec a config save
+  status message says `Failed: RTL device -> serial ...`. When that one does
+  not start again either, the message ends with `; no radio input is running`,
+  as after any command that leaves the session without its radio input. The spec a config save
   writes names the new dongle. With an audio input running, the selection is
   written into the RTL-SDR spec the next switch to the radio opens; it is
   refused (`Unsupported: ...`) when that switch would open another radio, such

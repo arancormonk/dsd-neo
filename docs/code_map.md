@@ -9787,7 +9787,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   as kept only when the start the change made never opened the capture file (`rtl_stream_start_opened_capture()`: a
   width its analog check refused, a device that did not open, a capture writer that failed before it opened the file);
   a start that opened it before failing (its workers, an Airspy that did not stream) or that ran and was undone had
-  already written the file anew, and the log says that instead. The toast notes `; I/Q capture stopped` when it fits (`ui_set_rollback_toast()`), AIRSPY_SET's too
+  already written the file anew, and the log says that instead. A recovery whose start fails too leaves no input: every
+  command drained that began with a radio stream and left none ends its toast with `; no radio input is running`
+  (`ui_say_input_loss()`, issue #1174), the pauses that reopen for a target's gain and the restarts with nothing to put
+  back included, except a config apply and a stopped IF audio input, which say it in their own words. The toast notes `; I/Q capture stopped` when it fits (`ui_set_rollback_toast()`), AIRSPY_SET's too
   (`Failed: Airspy setting; I/Q capture stopped`, from `svc_airspy_apply()`'s `out_capture_stopped`). The toast is `Refused: <why>` for a width refusal and
   `Failed: <why>` otherwise, from `svc_describe_start_failure()`, which reads the refusal the start recorded
   (`rtl_stream_start_analog_refusal()`) while the options still describe the input that failed: the environment rule,
@@ -9812,8 +9815,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   is the session's anyway), restarts that input, toasts `Config not applied: <why>` (`Config not applied; no input
   running: <why>` when that
   restart fails too) and fails the apply. The radio's reason is the last one the status line gives, over what the output
-  or a scan row's resume said after it (`cfg_say_radio_failure()`), and the autosave note goes only with a message of
-  this command (issue #1174). What
+  or a scan row's resume said after it (`cfg_say_radio_failure()`, issue #1174). What
   runs after it (the other hot restarts, the output reconfigure, `apply_cfg_receive_family_change()`) sees the receive
   side the session ran, so no analog entry is armed and no profile is published for the refused settings. Under a scan
   row the apply, and so its reopen or rollback restart, runs inside the suspended scope, whose options are the

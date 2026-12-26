@@ -2090,6 +2090,57 @@ test_other_receivers_open_on_the_scans_row(void) {
     return rc;
 }
 
+/* A command whose restart fails, and the start that would put the input back too, says that no input runs, after what
+   it says of itself; one whose input came back does not. */
+static int
+test_commands_say_that_no_input_runs(void) {
+    static const struct {
+        const char* name;
+        const char* dev;
+        int cmd; /* 0: an Airspy setting */
+        int32_t value;
+        int starts; /* it tries, the recovery's included */
+        const char* says;
+    } k_cases[] = {
+        {"the Airspy row", k_rtl, DSD_APP_CMD_AIRSPY_ENABLE_INPUT, 0, 2,
+         "Failed: the Airspy input did not start (see log); I/Q capture stopped"},
+        {"RTL_SET_BW", k_rtl, DSD_APP_CMD_RTL_SET_BW, 24, 2,
+         "Failed: the RTL-SDR input did not start (see log); I/Q capture stopped"},
+        {"an Airspy setting", k_airspy, 0, 0, 2, "Failed: Airspy setting; I/Q capture stopped"},
+        {"RTL_SET_DEV", k_rtl, DSD_APP_CMD_RTL_SET_DEV, 1, 2,
+         "Failed: RTL device -> index 1 (see log); I/Q capture stopped"},
+        {"RTL_SET_GAIN", k_rtl, DSD_APP_CMD_RTL_SET_GAIN, 30, 1, "Failed: RTL gain -> 30; I/Q capture stopped"},
+        {"RTL_RESTART", k_rtl, DSD_APP_CMD_RTL_RESTART, 0, 1, "Failed: RTL-SDR input restart; I/Q capture stopped"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        for (int lost = 0; lost <= 1; lost++) {
+            if (!lost && k_cases[i].starts == 1) {
+                continue; /* it has nothing to put back */
+            }
+            DSD_SNPRINTF(g_label, sizeof g_label, "%s that fails, the input %s", k_cases[i].name,
+                         lost ? "lost" : "put back");
+            session_on(k_cases[i].dev);
+            g_fail_starts = lost ? k_cases[i].starts : 1;
+            if (k_cases[i].cmd == 0) {
+                rc |= post_airspy_setting("airspy_sample_rate", "2500000");
+            } else if (k_cases[i].cmd == DSD_APP_CMD_AIRSPY_ENABLE_INPUT || k_cases[i].cmd == DSD_APP_CMD_RTL_RESTART) {
+                rc |= post_empty(k_cases[i].cmd);
+            } else {
+                rc |= post_i32(k_cases[i].cmd, k_cases[i].value);
+            }
+            rc |= expect_int("failed", dsd_app_command_test_last_failed(), 1);
+            rc |= expect_int("opens", g_creates, k_cases[i].starts);
+            rc |= expect_int("a stream runs", g_state->rtl_ctx != NULL, !lost);
+            char want[sizeof g_state->ui_msg];
+            DSD_SNPRINTF(want, sizeof want, "%s%s", k_cases[i].says, lost ? "; no radio input is running" : "");
+            rc |= expect_str("the status line", g_state->ui_msg, want);
+        }
+    }
+    return rc;
+}
+
 /* With a rigctl peer the frequency is the peer's: a config tunes it before anything reopens, and one it refuses is not
    applied. A reopen that fails after it puts the peer back too, or says that it stayed. */
 static int
@@ -2663,6 +2714,7 @@ main(void) {
         test_airspy_config_under_a_scan,
         test_rtl_config_under_a_scan,
         test_other_receivers_open_on_the_scans_row,
+        test_commands_say_that_no_input_runs,
         test_airspy_config_beside_rigctl,
         test_airspy_unconfirmed_controls_reopen,
         test_failed_config_says_its_own_reason,

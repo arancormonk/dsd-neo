@@ -2762,6 +2762,9 @@ svc_rtl_restart_recovery_locked(dsd_opts* opts, dsd_state* state, int stream_sto
     /* The input that ran is back, on the centre it ran: a tune a stop dropped lands if that is its target (issue #644).
        A stream still running stopped above, and noted its own. */
     svc_rtl_scans_stream_reopened(opts, state, rc);
+    if (rc != 0) {
+        LOG_ERROR("The input that ran did not start again either; no radio input is running.\n");
+    }
     if (rc != 0 && put_back) {
         (void)dsd_input_failure_restore_if_unchanged(put_back_generation, &failed, 1, NULL);
     }

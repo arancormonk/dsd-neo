@@ -1750,6 +1750,42 @@ ui_mark_operator_tuned(dsd_state* state) {
 
 #ifdef USE_RADIO
 
+/* The command running now has said on the status line, in words of its own, that it left no radio input running
+   (ui_say_input_loss()). */
+static int g_ui_input_loss_said;
+
+/* A command that began with a radio input running (@p ran) and leaves none: its restart failed, and so did the start of
+   the input it would put back (svc_rtl_restart_recovery_locked()), or it had none to put back. Every command that
+   restarts the receiver comes here once it has run, so its failure, or what it did besides, is followed by the loss
+   (issue #1174), unless it said so itself. The note is never cut: a message too long for both gives way to it, that the
+   I/Q capture stopped first. */
+static void
+ui_say_input_loss(const dsd_opts* opts, dsd_state* state, int ran, uint32_t msg_seq_before) {
+    if (!ran || g_ui_input_loss_said || state->rtl_ctx != NULL || opts->audio_in_type != AUDIO_IN_RTL) {
+        return;
+    }
+    static const char k_note[] = "; no radio input is running";
+    static const char k_capture_stopped[] = "; I/Q capture stopped";
+    if (state->ui_msg_seq == msg_seq_before) {
+        ui_set_toast(state, 5, "No radio input is running: the receiver did not start again (see log)");
+        return;
+    }
+    char said[sizeof state->ui_msg];
+    DSD_SNPRINTF(said, sizeof said, "%s", state->ui_msg);
+    const size_t room = sizeof said - sizeof k_note;
+    char* capture = strstr(said, k_capture_stopped);
+    if (strlen(said) > room && capture) {
+        *capture = '\0';
+    }
+    ui_set_toast(state, 5, "%.*s%s", (int)(strlen(said) < room ? strlen(said) : room), said, k_note);
+}
+
+/* Whether a radio input runs, for ui_say_input_loss(). */
+static int
+ui_radio_input_runs(const dsd_opts* opts, const dsd_state* state) {
+    return opts && state && opts->audio_in_type == AUDIO_IN_RTL && state->rtl_ctx != NULL;
+}
+
 /* A rollback's toast: @p prefix and the reason @p why, and, when the restart of the input that ran turned the I/Q
    capture off to keep the recording (svc_rtl_restart_recovery_locked(), @p capture_stopped), a note of it if the whole
    fits the toast; the log says it either way. */
@@ -2099,8 +2135,8 @@ ui_cfg_settle_reopen(dsd_opts* opts, dsd_state* state, int rc, const ui_cfg_roll
     if (svc_rtl_restart_recovery_locked(opts, state, before->input.stream_running, before->input.iq_capture_requested,
                                         &before->input.failure, &capture_stopped)
         != 0) {
-        LOG_ERROR("Config: the input it replaced did not restart either; no radio input is running.\n");
         prefix = "Config not applied; no input running: ";
+        g_ui_input_loss_said = 1;
     }
     ui_set_rollback_toast(state, prefix, why, capture_stopped);
     return -1;
@@ -2262,11 +2298,8 @@ ui_radio_start_failed_locked(dsd_opts* opts, dsd_state* state, const ui_radio_in
     const int refused = svc_describe_start_failure(opts, why, why_size);
     if (before->running) {
         ui_restore_radio_input(opts, before);
-        if (svc_rtl_restart_recovery_locked(opts, state, before->stream_running, before->iq_capture_requested,
-                                            &before->failure, out_capture_stopped)
-            != 0) {
-            LOG_ERROR("The input the change replaced did not restart either; no radio input is running.\n");
-        }
+        (void)svc_rtl_restart_recovery_locked(opts, state, before->stream_running, before->iq_capture_requested,
+                                              &before->failure, out_capture_stopped);
     }
     return refused;
 }
@@ -2511,6 +2544,7 @@ ui_rtl_enable_input_result(dsd_state* state, const ui_radio_row_outcome* out) {
         ui_set_toast(state, 5, "Failed: the IF audio input did not start, and the Pulse input did not open again");
     } else if (out->if_audio_lost) {
         ui_set_if_audio_lost_toast(state, out->label, out->why);
+        g_ui_input_loss_said = 1;
     } else if (!out->failed) {
         ui_set_toast(state, 3, "Unsupported: active radio backend cannot enable RTL input");
     } else {
@@ -12173,10 +12207,6 @@ apply_cfg_recording(dsd_opts* opts, dsd_state* state, const cfg_recording* befor
    (cfg_finish_config_command(), issue #1024). */
 static int g_cfg_apply_applied;
 
-/* The status line's count before the config apply command running now (cfg_begin_config_command()): a message since is
-   that command's own. */
-static uint32_t g_cfg_msg_seq_before;
-
 /* Why the radio input of the config apply running now failed, as the status line said it, and the line's count then
    (issue #1174). What the apply does after it can say something of its own there (an output that did not open, a scan
    row put back): the radio's failure is the last word (cfg_say_radio_failure()). "" for none. */
@@ -12207,8 +12237,8 @@ cfg_say_radio_failure(dsd_state* state) {
  * no save turns it back on (cfg_adopt_loaded_autosave(), ui_cmd_handle_config_metadata_set()); a save still writes the
  * file it names. When this turns autosave off (it was on), the log says so once, with @p what the config left (the
  * input that runs, if any), and with @p say_on_status the status line says so after what the apply said there, the end
- * of a long message giving way to it, or with words of its own when the apply said nothing: an earlier command's message
- * is not this config's (issue #1174). Returns whether it was on.
+ * of a long message giving way to it: each failure that comes here with it has said on the status line what it was.
+ * Returns whether it was on.
  */
 /* The status line's message with @p note after it, the end of a long message giving way to it. */
 static void
@@ -12240,9 +12270,7 @@ cfg_turn_autosave_off(dsd_state* state, const char* what, int say_on_status) {
     LOG_WARN("Config: autosave is off for the rest of this session: %s, and the rest of the config applied, a mix no "
              "config file holds. Save the config to keep this session's settings.\n",
              what);
-    if (say_on_status && state->ui_msg_seq == g_cfg_msg_seq_before) {
-        ui_set_toast(state, 5, "Config applied in part (see log); autosave off for this session");
-    } else if (say_on_status) {
+    if (say_on_status) {
         cfg_toast_append_note(state, "; autosave off for this session");
     }
     return 1;
@@ -12796,8 +12824,7 @@ cfg_begin_config_command(const dsd_state* state) {
     g_cfg_apply_applied = 0;
     g_cfg_put_backs_before = svc_setting_put_back_count();
     g_cfg_radio_failure.text[0] = '\0';
-    g_cfg_msg_seq_before = ui_msg_seq_now(state);
-    return g_cfg_msg_seq_before;
+    return ui_msg_seq_now(state);
 }
 
 /*
@@ -14529,6 +14556,22 @@ ui_tick_scan_after_command(const dsd_opts* opts, dsd_state* state) {
     dsd_engine_scan_y_timing_tick(opts, state, now_m, dsd_decode_now_realtime_s());
 }
 
+/* apply_cmd(), and what the status line adds when it left the session without its radio input (ui_say_input_loss()). */
+static int
+ui_apply_drained_cmd(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* cmd, ui_cmd_result_codes* codes,
+                     uint32_t msg_seq_before) {
+#ifdef USE_RADIO
+    const int radio_ran = ui_radio_input_runs(opts, state);
+    g_ui_input_loss_said = 0;
+    const int result = apply_cmd(opts, state, cmd, codes);
+    ui_say_input_loss(opts, state, radio_ran, msg_seq_before);
+    return result;
+#else
+    (void)msg_seq_before;
+    return apply_cmd(opts, state, cmd, codes);
+#endif
+}
+
 int
 dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
     int n_applied = 0;
@@ -14580,7 +14623,7 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
         const uint32_t msg_seq_before = cfg_begin_config_command(state);
         /* The receiver hears the gate the command leaves once it has run, whole (issue #899). */
         dsd_engine_receiver_gate_hold(1);
-        const int result = apply_cmd(opts, state, &cmd, &codes);
+        const int result = ui_apply_drained_cmd(opts, state, &cmd, &codes, msg_seq_before);
         dsd_engine_receiver_gate_hold(0);
         cfg_finish_config_command(state, &cmd, msg_seq_before);
         (void)cfg_note_put_backs_since(state, &put_backs_seen);
