@@ -5234,12 +5234,14 @@ apply_cfg_rtl_same_channel_restart(dsd_opts* opts, dsd_state* state, const dsdne
     }
     int prev_gain = 0;
     int staged = 0;
-    if (cfg_uses_rtl_runtime(cfg) && dsd_user_config_rtl_gain_is_set(cfg)
-        && !dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev)) {
+    if (cfg_uses_rtl_runtime(cfg) && dsd_user_config_rtl_gain_is_set(cfg) && cfg->input_source != DSDCFG_INPUT_AIRSPY) {
         opts->rtl_gain_value = cfg->rtl_gain;
         staged = apply_cfg_stage_scan_gain(opts, state, cfg, before, &prev_gain);
     }
-    if (opts->rtl_gain_value == before->input.rtl_gain_value && !before->open_settings_change) {
+    /* Beside a running Airspy the gain an RTL-SDR source names waits for the next receiver (issue #1174). */
+    if ((opts->rtl_gain_value == before->input.rtl_gain_value
+         || dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev))
+        && !before->open_settings_change) {
         return 0;
     }
     return apply_cfg_settle_scan_gain(opts, state, before, staged, prev_gain,
@@ -5796,10 +5798,11 @@ cfg_scan_keeps_tuner(const dsd_opts* opts, const dsd_state* state, const dsdneoU
     return dsd_channel_scan_owns_tuner(opts, state) && (!cfg->has_trunking || dsd_user_config_scanner_after(cfg, opts));
 }
 
-/* Whether @p cfg names a receiver DSD-neo tunes over a radio input that is one. Pure option logic, in every build. */
+/* Whether @p cfg names a receiver DSD-neo tunes over a radio input, a replay or raw stream included. Pure option logic,
+   in every build. */
 static int
-cfg_tunes_over_a_tuner(const dsd_opts* opts, const dsdneoUserConfig* cfg) {
-    if (opts->audio_in_type != AUDIO_IN_RTL || dsd_opts_input_has_fixed_tuning(opts) || !cfg->has_input) {
+cfg_tunes_over_a_radio(const dsd_opts* opts, const dsdneoUserConfig* cfg) {
+    if (opts->audio_in_type != AUDIO_IN_RTL || !cfg->has_input) {
         return 0;
     }
     return cfg->input_source == DSDCFG_INPUT_RTL || cfg->input_source == DSDCFG_INPUT_RTLTCP
@@ -5827,7 +5830,7 @@ cfg_keeps_running_input(const dsd_opts* opts, const dsd_state* state, const dsdn
    beside an [input] that keeps the running input, which an Airspy's over an Airspy alone moves. */
 static uint32_t
 cfg_asked_frequency(const dsd_opts* opts, const dsd_state* state, const dsdneoUserConfig* cfg) {
-    if (!cfg_tunes_over_a_tuner(opts, cfg) || cfg->rtl_freq[0] == '\0' || cfg_scan_keeps_tuner(opts, state, cfg)
+    if (!cfg_tunes_over_a_radio(opts, cfg) || cfg->rtl_freq[0] == '\0' || cfg_scan_keeps_tuner(opts, state, cfg)
         || (!cfg_is_running_airspy(cfg, opts->audio_in_dev, opts->audio_in_type)
             && cfg_keeps_running_input(opts, state, cfg))) {
         return 0U;
@@ -5889,8 +5892,9 @@ apply_cfg_rigctl_tune(dsd_opts* opts, dsd_state* state, const ui_cfg_rollback* b
 /* The reopen after apply_cfg_rigctl_tune() failed, and the rollback put the input that ran back: the peer goes back to
    the frequency it had confirmed, or to the one the options name when that is not known. One that refuses is where the
    options then say, and the status line; one whose reply is lost is on either, which the status line says instead, and
-   the options keep the old frequency: unconfirmed, the peer is asked again by the next config that names one. When no
-   input runs either, the status line keeps to that. Caller holds the P25 SM tick guard. */
+   the options keep the old frequency: unconfirmed, the peer is asked again by the next config that names one. Beside a
+   replay or raw stream put back the peer is not tuned (io_control_set_freq_tagged()): it stays, which the status line
+   says. When no input runs either, the status line keeps to that. Caller holds the P25 SM tick guard. */
 static void
 apply_cfg_rigctl_tune_back(dsd_opts* opts, dsd_state* state, const ui_cfg_rollback* before) {
     const uint32_t back_hz = before->radio.peer_ran_hz ? before->radio.peer_ran_hz : opts->rtlsdr_center_freq;
@@ -5899,7 +5903,7 @@ apply_cfg_rigctl_tune_back(dsd_opts* opts, dsd_state* state, const ui_cfg_rollba
     }
     LOG_ERROR("Config: not applied, and the rigctl peer did not confirm going back to %u Hz.\n", back_hz);
     const uint32_t on_hz = dsd_engine_rigctl_peer_before_tune(opts);
-    if (on_hz != 0U) {
+    if (on_hz != 0U && !dsd_opts_input_has_fixed_tuning(opts)) {
         opts->rtlsdr_center_freq = on_hz;
     }
     if (!state->rtl_ctx) {
@@ -5921,12 +5925,13 @@ apply_cfg_rigctl_tune_back(dsd_opts* opts, dsd_state* state, const ui_cfg_rollba
 static int
 apply_cfg_airspy_input(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, const ui_cfg_rollback* before) {
     const ui_radio_input* in = &before->input;
-    opts->airspy = in->airspy;
     DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", in->audio_in_dev);
     if (!before->radio.reopens) {
+        opts->airspy = cfg->airspy; /* what it changed is in no control the device runs (dsd_airspy_controls_equal()) */
         apply_cfg_push_squelch(opts, state);
         return 0;
     }
+    opts->airspy = in->airspy;
     return ui_cfg_settle_reopen(opts, state, svc_airspy_reopen_locked(opts, state, &cfg->airspy), before);
 }
 
@@ -5974,16 +5979,18 @@ apply_cfg_left_carrier(const dsd_state* state, uint32_t carrier_seq, uint64_t so
     return state->carrier_source_key != source_key || svc_rtl_start_count() == starts;
 }
 
-/* Whether the config left the channel (@p rc: what the radio input's apply returned): a rigctl peer it asked (issue
-   #1174) by the frequency the peer had confirmed, which the options need not have named, any other input by the options.
-   A peer the rollback brought back, or one that never confirmed, did not move; one whose reply to the way back was lost
-   counts as moved. */
+/* Whether the config left the channel (@p rc: what the radio input's apply returned). A rigctl peer it asked (issue
+   #1174) is judged by what the peer confirmed, as dsd_engine_note_rigctl_retune() judges it, not by the options, which
+   need not name it: one that confirmed another frequency than before, or one from an unknown position, moved, and so did
+   one whose reply was lost. One the rollback brought back, or that refused, did not. Any other input is judged by the
+   options, a replay or raw stream put back included, which does not hear the peer. */
 static int
 apply_cfg_changed_channel(const dsd_opts* opts, const ui_cfg_rollback* before, int rc) {
-    if (before->radio.peer_hz != 0U && before->radio.peer_ran_hz != 0U) {
-        return rc != CFG_RADIO_PEER_REFUSED && dsd_engine_rigctl_peer_before_tune(opts) != before->radio.peer_ran_hz;
+    if (before->radio.peer_hz == 0U || dsd_opts_input_has_fixed_tuning(opts)) {
+        return dsd_opts_tuned_freq_hz(opts) != before->input.tuned_freq_hz;
     }
-    return dsd_opts_tuned_freq_hz(opts) != before->input.tuned_freq_hz;
+    return dsd_engine_rigctl_peer_before_tune(opts) != before->radio.peer_ran_hz
+           || (before->radio.peer_ran_hz == 0U && rc != CFG_RADIO_PEER_REFUSED);
 }
 
 /* apply_cfg_radio_input_tuned(), then a radio input left on another frequency leaves its carrier (issue #575), unless
@@ -12574,7 +12581,7 @@ cfg_keep_session_audio_layout(dsd_opts* opts, int channels, int rate_hz) {
    its start refuses it. */
 static void
 cfg_settle_frequency(const dsd_opts* opts, const dsd_state* state, dsdneoUserConfig* cfg, int keeps_input) {
-    if (!cfg_tunes_over_a_tuner(opts, cfg) || cfg->rtl_freq[0] == '\0') {
+    if (!cfg_tunes_over_a_radio(opts, cfg) || cfg->rtl_freq[0] == '\0') {
         return;
     }
     const int over_airspy = cfg_is_running_airspy(cfg, opts->audio_in_dev, opts->audio_in_type);

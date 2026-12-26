@@ -127,6 +127,9 @@ void __wrap_dsd_symbol_note_timing_rate(int rate_hz);
 int
 __wrap_io_control_set_freq_tagged(dsd_opts* opts, const dsd_state* state, uint32_t hz, uint64_t* out_pending_id,
                                   dsd_input_cut* rigctl_mark) {
+    if (dsd_opts_input_has_fixed_tuning(opts)) {
+        return -1; /* as the real one: no request goes out */
+    }
     const int index = g_tunes++;
     if (index < MAX_OPENS) {
         g_tuned_hz[index] = hz;
@@ -1753,6 +1756,59 @@ test_airspy_frequency_or_control_reopens(void) {
     return rc;
 }
 
+/* A gain the Airspy's mode does not use, or one its AGC sets, is in no control the device runs: a new one reopens nothing
+   and is kept for a save and a later change of mode. One the mode uses reopens. */
+static int
+test_airspy_gain_not_in_use_reopens_nothing(void) {
+    static const struct {
+        const char* key;
+        int mode;
+        int lna_agc;
+        int mixer_agc;
+        int reopens;
+    } k_cases[] = {
+        {"airspy_linearity_gain", DSD_AIRSPY_SENSITIVITY, 0, 0, 0},
+        {"airspy_vga_gain", DSD_AIRSPY_SENSITIVITY, 0, 0, 0},
+        {"airspy_sensitivity_gain", DSD_AIRSPY_SENSITIVITY, 0, 0, 1},
+        {"airspy_sensitivity_gain", DSD_AIRSPY_LINEARITY, 0, 0, 0},
+        {"airspy_linearity_gain", DSD_AIRSPY_LINEARITY, 0, 0, 1},
+        {"airspy_lna_gain", DSD_AIRSPY_MANUAL, 1, 0, 0},
+        {"airspy_lna_gain", DSD_AIRSPY_MANUAL, 0, 0, 1},
+        {"airspy_mixer_gain", DSD_AIRSPY_MANUAL, 0, 1, 0},
+        {"airspy_mixer_gain", DSD_AIRSPY_MANUAL, 0, 0, 1},
+        {"airspy_vga_gain", DSD_AIRSPY_MANUAL, 1, 1, 1},
+        {"airspy_linearity_gain", DSD_AIRSPY_MANUAL, 0, 0, 0},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        DSD_SNPRINTF(g_label, sizeof g_label, "%s under gain mode %d, AGC %d and %d", k_cases[i].key, k_cases[i].mode,
+                     k_cases[i].lna_agc, k_cases[i].mixer_agc);
+        session_on(k_airspy);
+        g_opts->airspy.gain_mode = k_cases[i].mode;
+        g_opts->airspy.lna_agc = k_cases[i].lna_agc;
+        g_opts->airspy.mixer_agc = k_cases[i].mixer_agc;
+        config_own_source(k_airspy);
+        g_cfg.airspy = g_opts->airspy;
+        config_key(k_cases[i].key, "7");
+        const dsd_airspy_config named = g_cfg.airspy;
+        rc |= apply();
+        rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
+        rc |= expect_int("opens", g_creates, k_cases[i].reopens);
+        rc |= expect_int("native control writes", g_controls, 0);
+        rc |= expect_int("the capture goes on", g_opts->iq_capture_requested, !k_cases[i].reopens);
+        static dsdneoUserConfig saved;
+        dsd_snapshot_opts_to_user_config(g_opts, g_state, &saved);
+        const dsd_airspy_config* kept = &saved.airspy;
+        rc |= expect_int("a save's sensitivity gain", kept->sensitivity_gain, named.sensitivity_gain);
+        rc |= expect_int("a save's linearity gain", kept->linearity_gain, named.linearity_gain);
+        rc |= expect_int("a save's LNA gain", kept->lna_gain, named.lna_gain);
+        rc |= expect_int("a save's mixer gain", kept->mixer_gain, named.mixer_gain);
+        rc |= expect_int("a save's VGA gain", kept->vga_gain, named.vga_gain);
+    }
+    return rc;
+}
+
 /* What the Airspy runs already is no change: the squelch and the volume apply on the running stream, and the device is
    written nothing it could refuse. */
 static int
@@ -2467,37 +2523,106 @@ test_incomplete_input_asks_for_no_frequency(void) {
     return rc;
 }
 
-/* A config that moves the peer off the frequency it had confirmed leaves the carrier, whatever the options named: a
-   reception does not go on there. One whose peer came back with the rollback, or never moved, leaves nothing. */
+/* A config that moves the peer off the frequency it had confirmed leaves the carrier, whatever the options named, and so
+   does one whose peer took the request and lost the reply, or confirmed from an unknown position: a reception does not
+   go on there. One whose peer came back with the rollback, or refused, leaves nothing. */
 static int
 test_rigctl_peer_moved_leaves_the_carrier(void) {
-    enum { MOVED, MOVED_AND_REOPENED, BROUGHT_BACK, BACK_REPLY_LOST, REFUSED, CASES };
+    static const struct {
+        const char* name;
+        uint32_t ran_hz;
+        int reopens;
+        int fail_starts;
+        int tune_rc[2];
+        int failed;
+        int left;
+    } k_cases[] = {
+        {"moved", 854012500U, 0, 0, {0, 0}, 0, 1},
+        {"moved, with a reopen", 854012500U, 1, 0, {0, 0}, 0, 1},
+        {"brought back", 854012500U, 1, 1, {0, 0}, 1, 0},
+        {"sent back, the reply lost", 854012500U, 1, 1, {0, REPLY_LOST}, 1, 1},
+        {"refusing", 854012500U, 0, 0, {-1, 0}, 1, 0},
+        {"losing the reply", 854012500U, 0, 0, {REPLY_LOST, 0}, 1, 1},
+        {"confirming from an unknown position", 0U, 0, 0, {0, 0}, 0, 1},
+        {"confirming from an unknown position, the reply back lost", 0U, 1, 1, {0, REPLY_LOST}, 1, 1},
+        {"refusing from an unknown position", 0U, 0, 0, {-1, 0}, 1, 0},
+    };
 
-    static const char* const k_names[CASES] = {"moved", "moved, with a reopen", "brought back",
-                                               "sent back, the reply lost", "refusing"};
     int rc = 0;
-    for (int i = 0; i < CASES; i++) {
-        DSD_SNPRINTF(g_label, sizeof g_label, "a rigctl peer on another channel than the options', %s", k_names[i]);
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        DSD_SNPRINTF(g_label, sizeof g_label, "a rigctl peer off the options' channel, %s", k_cases[i].name);
         rc |= airspy_dmr_session();
         g_opts->use_rigctl = 1;
-        g_peer_hz = 854012500U;
+        g_peer_hz = k_cases[i].ran_hz;
         config_own_source(k_airspy);
         config_key("rtl_freq", "851012500"); /* the options' own */
-        if (i != MOVED && i != REFUSED) {
+        if (k_cases[i].reopens) {
             config_key("airspy_bias_tee", "true");
         }
-        g_fail_starts = i == BROUGHT_BACK || i == BACK_REPLY_LOST;
-        g_tune_rc[0] = i == REFUSED ? -1 : 0;
-        g_tune_rc[1] = i == BACK_REPLY_LOST ? REPLY_LOST : 0;
+        g_fail_starts = k_cases[i].fail_starts;
+        DSD_MEMCPY(g_tune_rc, k_cases[i].tune_rc, sizeof k_cases[i].tune_rc);
         const uint32_t tuning = g_state->tuning_gen;
         const uint32_t carrier = g_state->carrier_seq;
         rc |= apply();
-        const int left = i == MOVED || i == MOVED_AND_REOPENED || i == BACK_REPLY_LOST;
-        rc |= expect_int("failed", dsd_app_command_test_last_failed(), i > MOVED_AND_REOPENED);
-        rc |= expect_int("the tuning moved", g_state->tuning_gen != tuning, left);
-        if (i == MOVED || i == REFUSED) {
-            rc |= expect_int("the carrier left", g_state->carrier_seq != carrier, left);
+        rc |= expect_int("failed", dsd_app_command_test_last_failed(), k_cases[i].failed);
+        rc |= expect_int("the tuning moved", g_state->tuning_gen != tuning, k_cases[i].left);
+        if (!k_cases[i].reopens) {
+            rc |= expect_int("the carrier left", g_state->carrier_seq != carrier, k_cases[i].left);
         }
+    }
+    g_opts->use_rigctl = 0;
+    return rc;
+}
+
+/* A config that puts a tuned receiver in place of an I/Q replay or a raw stream asks the peer first too. A start that
+   fails puts the replay or stream back, which does not hear the peer: that stays, the status line says where, and the
+   channel is not left. One that keeps the input asks for nothing. */
+static int
+test_rigctl_peer_goes_first_over_a_fixed_input(void) {
+    static const char* const k_runs[] = {"iqreplay:/nowhere/call.json", "iqtcp:127.0.0.1:1234:240000:cs16:851012500"};
+    static const char* const k_named[] = {k_airspy, k_rtl};
+
+    enum { TAKES, REFUSES, START_FAILS, ANSWERS };
+
+    int rc = 0;
+    for (size_t r = 0; r < sizeof k_runs / sizeof k_runs[0]; r++) {
+        for (int i = 0; i < 2 * ANSWERS; i++) {
+            const int answer = i % ANSWERS;
+            const char* named = k_named[i / ANSWERS];
+            DSD_SNPRINTF(g_label, sizeof g_label, "%s in place of %s beside rigctl, case %d", named, k_runs[r], answer);
+            session_on(k_runs[r]);
+            g_opts->use_rigctl = 1;
+            g_opts->iq_capture_requested = 0;
+            config_own_source(named);
+            config_key("rtl_freq", "852012500");
+            g_tune_rc[0] = answer == REFUSES ? -1 : 0;
+            g_fail_starts = answer == START_FAILS;
+            const uint32_t tuning = g_state->tuning_gen;
+            rc |= apply();
+            rc |= expect_int("failed", dsd_app_command_test_last_failed(), answer != TAKES);
+            rc |= expect_int("tunes", g_tunes, 1);
+            rc |= expect_int("the peer asked for", (long)g_tuned_hz[0], 852012500L);
+            rc |= expect_int("opens", g_creates, answer == TAKES ? 1 : (answer == REFUSES ? 0 : 2));
+            rc |= expect_int("the frequency", (long)g_opts->rtlsdr_center_freq,
+                             answer == TAKES ? 852012500L : 851012500L);
+            if (answer != TAKES) {
+                rc |= expect_str("the input", g_opts->audio_in_dev, k_runs[r]);
+                /* A replay started again is another carrier, as at any start of one. */
+                rc |= expect_int("the tuning stayed", g_state->tuning_gen == tuning, r != 0 || answer == REFUSES);
+            }
+            if (answer == START_FAILS) {
+                rc |= expect_says("the rigctl peer stays on 852.012500 MHz");
+            }
+        }
+        DSD_SNPRINTF(g_label, sizeof g_label, "a config that keeps %s beside rigctl", k_runs[r]);
+        session_on(k_runs[r]);
+        g_opts->use_rigctl = 1;
+        config_input();
+        config_key("source", "rtltcp");
+        config_key("rtl_freq", "852012500");
+        rc |= apply();
+        rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
+        rc |= expect_untouched();
     }
     g_opts->use_rigctl = 0;
     return rc;
@@ -2662,10 +2787,10 @@ test_airspy_takes_no_ppm(void) {
     return rc;
 }
 
-/* A config that names an RTL-SDR without a frequency leaves a running Airspy the input: its gain and correction are
-   not the Airspy's. */
+/* A config that names an RTL-SDR without a frequency leaves a running Airspy the input: its correction is not the
+   Airspy's, and its gain waits for the next receiver, which a save and Switch source find. */
 static int
-test_rtl_source_alone_asks_an_airspy_for_nothing(void) {
+test_rtl_source_alone_leaves_an_airspy_alone(void) {
     DSD_SNPRINTF(g_label, sizeof g_label, "%s", "source = rtl with a gain and a correction over an Airspy");
     session_on(k_airspy);
     config_input();
@@ -2676,6 +2801,12 @@ test_rtl_source_alone_asks_an_airspy_for_nothing(void) {
     rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
     rc |= expect_untouched();
     rc |= expect_int("the correction", rtl_stream_get_requested_ppm(g_opts), 0);
+    static dsdneoUserConfig saved;
+    dsd_snapshot_opts_to_user_config(g_opts, g_state, &saved);
+    rc |= expect_int("a save's gain", saved.rtl_gain, 30);
+    rc |= post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT);
+    rc |= expect_int("opens", g_creates, 1);
+    rc |= expect_int("the next receiver's gain", g_opens[0].gain, 30);
     return rc;
 }
 
@@ -2985,6 +3116,7 @@ main(void) {
         test_airspy_volume_restarts_nothing,
         test_airspy_frequency_or_control_reopens,
         test_airspy_squelch_and_volume_stay_live,
+        test_airspy_gain_not_in_use_reopens_nothing,
         test_airspy_config_during_an_unanswered_tune,
         test_airspy_config_after_a_udp_tune,
         test_airspy_config_with_an_unreadable_frequency,
@@ -3001,11 +3133,12 @@ main(void) {
         test_rigctl_peer_goes_first_whatever_radio_ran,
         test_incomplete_input_asks_for_no_frequency,
         test_rigctl_peer_moved_leaves_the_carrier,
+        test_rigctl_peer_goes_first_over_a_fixed_input,
         test_airspy_unconfirmed_controls_reopen,
         test_unconfirmed_controls_reopen_for_any_config,
         test_failed_config_says_its_own_reason,
         test_airspy_takes_no_ppm,
-        test_rtl_source_alone_asks_an_airspy_for_nothing,
+        test_rtl_source_alone_leaves_an_airspy_alone,
         test_notes_fit_a_double_failure,
         test_failed_restart_puts_the_input_back,
         test_tune_in_progress_refuses_the_restart,
