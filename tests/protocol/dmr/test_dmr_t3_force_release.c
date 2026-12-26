@@ -844,32 +844,41 @@ test_reception_end_drops_the_seed(void) {
     }
 }
 
-/* The reception's end is the landing of a follow that came during it: the grant names the next call, also after the carrier left was
-   still heard, its voice accepted, while the tune was in flight. The count of follows outlives the machine's own start over. */
+/* The reception's end is the landing of a follow that came during it: the grant names the next call, also after a call of the carrier
+   left was still open. Once that carrier's voice or checked LC took the grant or its slot's record, both go: the next call is named by
+   its own LC. Either way the followed carrier was not heard yet: its hangtime, none here, starts with its own voice. The count of
+   follows outlives the machine's own start over. */
 static void
 test_reception_end_keeps_a_fresh_grant(void) {
-    for (int heard = 0; heard < 3; heard++) {
+    enum { UNTOUCHED = 0, CALL_OPEN, VOICE, CHECKED_LC, CASES };
+
+    for (int heard = UNTOUCHED; heard < CASES; heard++) {
         init_env();
         const uint32_t before = dmr_sm_follow_count();
         dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 0, /*tg*/ 1234, /*src*/ 42);
         assert(dmr_sm_follow_count() == before + 1U);
-        if (heard == 1) {
+        if (heard == CALL_OPEN || heard == CHECKED_LC) {
             observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 100U, 10U);
-        } else if (heard == 2) {
+        }
+        if (heard == CHECKED_LC) {
+            dmr_sm_note_lc_identity(&opts, &state, 0, DSD_CALL_KIND_GROUP_VOICE, 100U, 10U);
+        }
+        if (heard == VOICE) {
             observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
             accepted_voice_sync(0U); /* named by the grant, which is spent on it */
-            assert(dmr_sm_get_ctx()->vc_identity_published == 1);
         }
         dmr_sm_note_reception_end(&opts, &state, 1);
         const dmr_sm_slot_ctx_t* rec = &dmr_sm_get_ctx()->slots[0];
-        assert(rec->target == 1234U && rec->channel == 20 && rec->call_epoch == 0U);
+        const uint32_t named = heard <= CALL_OPEN ? 1234U : 0U;
+        assert(rec->target == named && dmr_sm_get_ctx()->vc_identity_known == (named != 0U));
         opts.frame_dmr = 1;
         dmr_sm_tick_ctx(dmr_sm_get_ctx(), &opts, &state);
-        assert(rec->target == 1234U && rec->call_epoch == 0U); /* not bound to the call that just ended */
+        assert(dmr_sm_get_ctx()->state == DMR_SM_TUNED);
+        assert(rec->target == named && rec->call_epoch == 0U); /* not bound to the call that just ended */
         observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
         accepted_voice_sync(0U);
         dsd_call_snapshot call;
-        assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.ota_target_id == 1234U);
+        assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.ota_target_id == named);
         dmr_sm_init(&opts, &state);
         assert(dmr_sm_follow_count() == before + 1U);
     }

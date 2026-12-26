@@ -2987,25 +2987,35 @@ dmr_sm_end_slot_call(dsd_opts* opts, dsd_state* state, int s, double now_m) {
     dmr_slot_retire(state, (uint8_t)s);
 }
 
-/* A follow's tune landed: what it announced is the next reception's, whatever the carrier left still sent before that. A slot's
-   record waits for a call from here on, the grant for its first voice, and neither slot was heard yet, as at the follow. */
-static void
-dmr_sm_follow_landed(dmr_sm_ctx_t* ctx) {
+/* Nothing of the carrier left took what the follow announced while its tune was in flight: no accepted voice, data or checked LC, and
+   the grant still waits for its first voice. */
+static int
+dmr_sm_follow_is_untouched(const dmr_sm_ctx_t* ctx) {
     for (int s = 0; s < 2; s++) {
-        dmr_sm_slot_ctx_t* rec = &ctx->slots[s];
-        if (rec->call_epoch != 0U) {
-            rec->call_floor = rec->call_epoch;
-            rec->call_epoch = 0U;
+        if (ctx->slots[s].call_epoch != 0U || ctx->slots[s].prov == (uint8_t)DMR_SM_ID_LC) {
+            return 0;
         }
-        rec->last_active_m = 0.0;
+    }
+    return ctx->t_voice_m <= 0.0 && !ctx->vc_media_heard && !(ctx->vc_identity_known && ctx->vc_identity_published);
+}
+
+/* The followed carrier was not heard yet, whatever was before its tune landed: its hangtime starts with its own voice, and a slot's
+   record waits for a call after the last one there. */
+static void
+dmr_sm_follow_hears_anew(dmr_sm_ctx_t* ctx, const dsd_state* state) {
+    for (int s = 0; s < 2; s++) {
+        dsd_call_snapshot call;
+        if (dsd_call_state_get(state, (uint8_t)s, &call) > 0) {
+            ctx->slots[s].call_floor = dsd_call_snapshot_transmission(&call);
+        }
+        ctx->slots[s].last_active_m = 0.0;
         ctx->vc_voice_seen_m[s] = 0.0;
     }
     ctx->t_voice_m = 0.0;
     ctx->vc_media_heard = 0;
-    ctx->vc_identity_published = ctx->vc_identity_known ? 0 : 1;
 }
 
-/* No follow ended the reception: the carrier may be another system's now, and nothing the followed grant or the status announced
+/* No follow ended the reception, or the carrier left took what it announced: nothing the followed grant or the status announced
    for it (identity, channel, media, seeds) speaks of its calls. What was heard stays: the
    follow's hangtime runs from it. */
 static void
@@ -3037,10 +3047,11 @@ dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since) 
         dmr_sm_end_slot_call(opts, state, s, now_m);
         ctx->slots[s].voice_active = 0;
     }
-    if (followed_since) {
-        dmr_sm_follow_landed(ctx);
-    } else {
+    if (!followed_since || !dmr_sm_follow_is_untouched(ctx)) {
         dmr_sm_forget_follow_announcement(ctx);
+    }
+    if (followed_since) {
+        dmr_sm_follow_hears_anew(ctx, state);
     }
 }
 
@@ -3576,6 +3587,7 @@ dmr_sm_note_status_follow(dsd_opts* opts, dsd_state* state, long freq_hz, int sl
     ctx->vc_identity_known = 0;
     ctx->vc_data_call = 0;
     ctx->vc_media_known = 1; // a channel status names voice calls
+    ctx->vc_media_heard = 0; // none yet, whatever the follow before this one heard
     // The slots' identities are the status's seeds (dmr_sm_capplus_seed_arm()), or a kept carrier's own.
     dmr_sm_slots_take_carrier(ctx, freq_hz, leaves);
     if (slot >= 0 && slot <= 1) {

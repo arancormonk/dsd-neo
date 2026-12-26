@@ -10,7 +10,6 @@
 #include <dsd-neo/core/access_code.h>
 #include <dsd-neo/core/ambe_interleave.h>
 #include <dsd-neo/core/audio.h>
-#include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
@@ -2689,6 +2688,7 @@ test_bs_ended_reception_ends_its_calls(void) {
     enum {
         ORDER_LOST = 0,
         ORDER_LOST_ON_TUNER,
+        ORDER_LOST_UNPROVEN,
         BROKEN,
         TUNER_MOVED,
         RIG_MOVED,
@@ -2705,8 +2705,9 @@ test_bs_ended_reception_ends_its_calls(void) {
         dsd_state* state;
         new_fixture(&opts, &state);
         state->currentslot = 0;
-        load_burst_run(which <= ORDER_LOST_ON_TUNER ? contrary : in_order, burst_a, 6U);
+        load_burst_run(which <= ORDER_LOST_UNPROVEN ? contrary : in_order, burst_a, 6U);
         g_any_voice_open = 1;
+        state->dmr_confidence_locked = which == ORDER_LOST_UNPROVEN ? 0U : 1U; /* a false sync's TACTs end no call */
         const int broken = which >= BROKEN && which <= STREAM_GAP;
         g_epoch_at = broken ? (size_t)144U * 4U : SIZE_MAX;
         if (which == ORDER_LOST_ON_TUNER || (which >= TUNER_MOVED && which <= RIG_STAYED)) {
@@ -2730,7 +2731,8 @@ test_bs_ended_reception_ends_its_calls(void) {
         dmrBS(opts, state);
 
         assert(state->dmr_lane_voice_held == g_reception_ends); /* a direct-mode call may come next */
-        assert(g_reception_ends == (which <= REPLAY_BEGAN_AGAIN ? 1U : 0U) && g_orphan_flushes == g_reception_ends);
+        assert(g_reception_ends == (which <= REPLAY_BEGAN_AGAIN && which != ORDER_LOST_UNPROVEN ? 1U : 0U)
+               && g_orphan_flushes == g_reception_ends);
         assert(g_followed_since == (which == TUNER_MOVED));
         free_fixture(opts, state);
     }

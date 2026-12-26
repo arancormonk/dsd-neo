@@ -968,12 +968,19 @@ drop_dmr_bs_reception(dsd_opts* opts, dsd_state* state, uint32_t carrier_seq, co
     dmr_reset_blocks(opts, state);
 }
 
+/* Whether the reception that ended takes its calls with it. A lost slot order says so only once the gate had locked on the system's
+   colour code: TACTs alone may be a false sync's, and the calls another protocol's. A break says so where the receiver left. */
+static int
+dmr_bs_calls_are_over(const dsd_opts* opts, const dsd_state* state, const dmr_bs_ctx* ctx) {
+    return ctx->order_lost != 0U ? state->dmr_confidence_locked != 0U
+                                 : !dmr_reception_receiver_stayed(opts, state, &ctx->began);
+}
+
 static void DSD_ATTR_USED
 finalize_dmr_bs(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     /* Whatever ended the loop: a burst's dispatch may have broken the timeline on the burst that also filled a count. */
     if (ctx->order_lost != 0U || dmr_bs_timeline_broke(state, ctx)) {
-        drop_dmr_bs_reception(opts, state, ctx->carrier_seq, &ctx->began,
-                              ctx->order_lost != 0U || !dmr_reception_receiver_stayed(opts, state, &ctx->began));
+        drop_dmr_bs_reception(opts, state, ctx->carrier_seq, &ctx->began, dmr_bs_calls_are_over(opts, state, ctx));
         /* No CACH/EMB decode failure. */
         ctx->tact_okay = 1;
         ctx->emb_ok = 1;
