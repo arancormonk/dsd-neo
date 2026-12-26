@@ -161,6 +161,28 @@ typedef struct {
     uint64_t generation;  // the tuning generation the arming tune completes into
 } dmr_sm_capplus_seed_t;
 
+/* The last voice call a checked LC named on a slot of the carrier the receiver is parked on (not followed). The one
+ * record of it, by voice alone, that the busy view, the recovery's probes and trunk scan read: a slot's activity above is
+ * data's as well, and its identity ends with the call, before the hangtime. */
+typedef struct {
+    uint32_t target; // 0: none
+    uint32_t source;
+    uint8_t is_group;
+    dsd_receive_identity received; // what its LC was received with: a lost signal forgets the live colour code
+    long carrier_hz;               // where it was heard (0: unknown), and the tuning generation then
+    uint64_t generation;
+    uint64_t transmission; // dsd_call_snapshot_transmission() of its canonical call: another one's voice never counts
+    double since_m;        // decode clock: when that call was first named, for a preemption's dwell
+    double lc_m;           // decode clock: its last checked LC
+    /* The slot's last accepted voice (decode clock, 0: none) and the transmission it was on, kept before anything names
+       it: a call joined late is named by an LC inside its own voice. The call's own while the transmissions match. */
+    double voice_m;
+    uint64_t voice_transmission;
+    /* Accepted voice heard while the slot had no active call: a burst is synced before its voice reopens a call a fade
+       ended, so it is bound to the call active when it is next looked at (0: none waits). */
+    double unbound_voice_m;
+} dmr_sm_parked_call_t;
+
 /* ============================================================================
  * State Machine Context
  * ============================================================================ */
@@ -251,10 +273,19 @@ typedef struct {
     int cold_start_hunt;         // 1 while a hunt the startup window started runs and no owner is named
     int cold_start_park_pending; // 0 none; 1 park keeping the window, 2 park unarmed, once settled
 
-    // Hytera XPT, which has no dedicated control channel: validated XPT content identified the site, so recovery never
-    // walks the map; it only listens where it is, or retunes the frequency it parks on. System-scoped: kept across a
-    // same-system re-init (dmr_sm_begin_cc_acquisition()), cleared by dmr_sm_note_system_replaced().
+    // Hytera XPT, which has no dedicated control channel: checked XPT content heard where the machine parks or probes
+    // identified the site, so recovery never walks the map; it only listens where it is, or retunes the frequency it
+    // parks on, and no other system's message moves the receiver. Kept across a same-system re-init
+    // (dmr_sm_begin_cc_acquisition()); ended by a checked message of another trunking system heard there
+    // (dmr_sm_note_site_system()) and by dmr_sm_note_system_replaced().
     int site_without_cc;
+    // Decode clock: the last DMR voice the receive policy admits (accepted voice, or a checked voice LC), and the carrier
+    // it was heard on (0: unknown). It outlives a no-carrier pass and counts only on that carrier. 0: none.
+    double heard_voice_m;
+    long heard_voice_hz;
+    uint64_t heard_voice_generation;     // the tuning generation then, for a carrier no one can name
+    dmr_sm_parked_call_t parked_call[2]; // index 0 = TS1
+    double parked_voice_from_m;          // decode clock: what was heard before is another carrier's or system's
     int vc_identity_known; // vc_tg/vc_dst/vc_src name the call (not an XPT placeholder or a Cap+ status follow)
 
     // An operator move (dmr_sm_cold_start_note_retune()) outside a startup hunt: the listening window on the new
@@ -274,6 +305,7 @@ typedef struct {
     long rx_seen_hz;
     uint64_t rx_seen_generation;
     double rx_query_retry_m; // real monotonic time a failed rigctl read may be tried again (0: no failure pending)
+    double rx_read_m;        // real monotonic time of the last successful one
 
     // Configuration
     double hangtime_s;      // Hangtime after voice ends (default 2.0s)
@@ -336,13 +368,66 @@ void dmr_sm_tick_ctx(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state);
  */
 void dmr_sm_cold_start_note_retune(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state);
 
-/** @brief Note that validated Hytera XPT content (a CRC-valid FID 0x68 site status or adjacent-site CSBK, or a completed
- *  XPT SLCO) identified the site: DMR owns recovery, which never walks the channel map there. */
-void dmr_sm_note_xpt_site(const dsd_opts* opts, dsd_state* state);
+/** @brief A checked message names the trunking system of the carrier it was heard on (@p trunk, a dsd_rxid_dmr_trunk as
+ *  dmr_trunk_named.h classifies it; NONE changes nothing). Called once per message, before its handlers, so a message
+ *  that moves the receiver is judged where it was heard.
+ *
+ *  Only one heard on the carrier the machine parks on or probes counts: trunking on, no call followed (this machine's or
+ *  another's), a DMR machine for the target when trunk scan runs, no tune of its own unresolved. There Hytera XPT sets
+ *  dmr_sm_ctx_t::site_without_cc and any other system ends it; either way the machine's return becomes the frequency the
+ *  message was heard on, unconfirmed (none, when a tuner cannot say which it is). With trunking off an XPT message only
+ *  names the control channel shown. */
+void dmr_sm_note_site_system(const dsd_opts* opts, dsd_state* state, uint8_t trunk);
 
 /** @brief The session was pointed at another system (a RadioReference apply, a replaced channel map): forget what the
- *  old one identified itself as. */
-void dmr_sm_note_system_replaced(dmr_sm_ctx_t* ctx);
+ *  old one identified itself as, and the frequency an XPT site parked on as a return, unless another protocol owns the
+ *  trunk and its return since. */
+void dmr_sm_note_system_replaced(dmr_sm_ctx_t* ctx, dsd_state* state);
+
+/** @brief Whether a message of a DMR system with a control or rest channel may move the receiver or name a return: not
+ *  while the machine holds the parking of a site without one (Hytera XPT, which a message proving another system ends
+ *  first: dmr_sm_note_site_system()), nor under another machine's follow (dmr_sm_foreign_follow()). */
+int dmr_sm_control_message_steers(const dsd_opts* opts, const dsd_state* state);
+
+/** @brief Whether the shared return names a frequency the machine never held as its own: it is at rest without a control
+ *  channel, no trunk scan parks it, and no other machine's alias (p25_cc_freq) stands. One shown while trunking was off. */
+int dmr_sm_return_not_its_own(const dsd_opts* opts, const dsd_state* state);
+
+/** @brief Whether a move to another control or rest channel may leave the carrier now: dmr_sm_control_message_steers(),
+ *  and no wanted call is heard there (dmr_sm_resident_call()); a later announcement makes the move. */
+int dmr_sm_control_move_allowed(const dsd_opts* opts, const dsd_state* state);
+
+/** @brief Whether a Hytera XPT message may move the receiver (its Hold hop to the free repeater): the machine holds an
+ *  XPT site's parking, and the message was heard there or on a call the machine follows from it. */
+int dmr_sm_xpt_message_steers(const dsd_opts* opts, const dsd_state* state);
+
+/** @brief Whether a trunk machine other than DMR's follows a call (P25, NXDN, TETRA, EDACS): trunking on and a voice
+ *  channel tuned that is not the DMR machine's current follow. A DMR message heard there steers nothing. */
+int dmr_sm_foreign_follow(const dsd_opts* opts, const dsd_state* state);
+
+/** @brief Drop the bookkeeping of a follow another machine's tune took the receiver from (it returned the receiver, or
+ *  follows another frequency): the machine rests on its control channel without a tune, a release or an ended call.
+ *  Nothing while its follow is current. */
+void dmr_sm_retire_superseded_follow(const dsd_opts* opts, dsd_state* state);
+
+/** @brief Whether DMR voice the receive policy admits was heard on this carrier within @p window_s (decode clock), a
+ *  call's setup included: accepted voice, a checked voice LC, or a PI header waiting for its call. Never data, and
+ *  nothing on a trunk-scan target without a DMR machine. */
+int dmr_sm_voice_heard(const dsd_opts* opts, const dsd_state* state, double window_s);
+
+/** @brief dmr_sm_voice_heard() within the machine's hangtime while it follows no call: the frame sync keeps the
+ *  carrier's symbol profile through a fade of a call heard where the receiver is parked. */
+int dmr_sm_parked_voice_held(const dsd_opts* opts, const dsd_state* state);
+
+/** @brief Whether a wanted call is on the air on the carrier @p ctx is parked on (a Capacity Plus rest channel, a
+ *  composite control channel, an XPT repeater): a checked LC named it there, the policies admit it now, and its last
+ *  voice is within the hangtime, or its first is due (at most two seconds after the LC). Read-only: trunk scan stays on
+ *  the target for it. */
+int dmr_sm_resident_call(const dmr_sm_ctx_t* ctx, const dsd_opts* opts, const dsd_state* state);
+
+/** @brief The frequency the receiver listens on as the machine knows it (0: unknown), a rigctl peer read at most once per
+ *  tuning generation and again only after a while once it failed. */
+long dmr_sm_listening_frequency(const dsd_opts* opts);
 
 /** @brief The trunk hangtime option changed: the machine's own follows the edit, unless the DMR hangtime override
  *  (DSD_NEO_DMR_HANGTIME) is in force, as dmr_sm_init_ctx() resolves it. */
@@ -548,8 +633,8 @@ void dmr_sm_policy_note_follow(dsd_state* state, const dsd_tg_policy_call_route*
  *
  * Recorded for the carrier the machine follows (TUNED) or listens on (ON_CC). A same-call LC keeps the follow time.
  */
-void dmr_sm_note_lc_identity(const dsd_opts* opts, const dsd_state* state, int slot, dsd_call_kind kind,
-                             uint32_t target, uint32_t source);
+void dmr_sm_note_lc_identity(const dsd_opts* opts, dsd_state* state, int slot, dsd_call_kind kind, uint32_t target,
+                             uint32_t source);
 
 /**
  * @brief A Capacity Plus status names group @p tg on @p lsn: a status-followed slot whose identity a seed gave on that
@@ -666,9 +751,10 @@ void dmr_sm_init(const dsd_opts* opts, const dsd_state* state);
  * ============================================================================ */
 
 /**
- * @brief Update neighbor/alternate control channel list.
+ * @brief Update neighbor/alternate control channel list: nothing with trunking off or while another machine follows a
+ * call (dmr_sm_foreign_follow()), whose candidates the list then holds.
  */
-void dmr_sm_on_neighbor_update(dsd_opts* opts, dsd_state* state, const long* freqs, int count);
+void dmr_sm_on_neighbor_update(const dsd_opts* opts, dsd_state* state, const long* freqs, int count);
 
 /* ============================================================================
  * Helper: Create events

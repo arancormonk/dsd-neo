@@ -3602,10 +3602,9 @@ algorithm an encrypted call uses, and its key ID only where the call's own messa
 one, beside the algorithm that message named. If the input stalls while the receiver follows a call to a voice channel, the
 notification still drops the call when its time is up, and its frequency line then reads
 the control channel though the receiver is still on the voice channel. The other way round,
-parked on a Hytera XPT rest channel shortly after a grant the receiver did not follow
-(one decoded with trunking off, or a call still in recent activity), the frequency line
-beside a call can name that voice channel though the receiver never went there. A named
-call could always do this; a DMR call with no IDs can now do it too.
+while the receiver follows one call shortly after a grant it did not follow (a call still
+in recent activity), the frequency line beside a call can name that voice channel though
+the receiver never went there.
 
 ### Scan lists
 

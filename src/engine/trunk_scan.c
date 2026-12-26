@@ -204,6 +204,7 @@ typedef struct {
     uint8_t dmr_confidence_voice_count[2];
     uint8_t dmr_confidence_mismatch_count;
     double dmr_confidence_voice_m[2];
+    uint8_t dmr_xpt_parked;
     /* Where each of the target's Tier III channel rows came from, with their trust and the control channels its
        network named (discussion #900). */
     dmr_t3_chan_target_snapshot dmr_chan;
@@ -2252,6 +2253,7 @@ trunk_scan_save_dmr_confidence_snapshot(const dsd_state* state, dsd_trunk_scan_s
     snapshot->dmr_confidence_mismatch_count = state->dmr_confidence_mismatch_count;
     snapshot->dmr_confidence_voice_m[0] = state->dmr_confidence_voice_m[0];
     snapshot->dmr_confidence_voice_m[1] = state->dmr_confidence_voice_m[1];
+    snapshot->dmr_xpt_parked = state->dmr_xpt_parked;
 }
 
 static void
@@ -2270,6 +2272,7 @@ trunk_scan_restore_dmr_confidence_snapshot(dsd_state* state, const dsd_trunk_sca
     state->dmr_confidence_mismatch_count = snapshot->dmr_confidence_mismatch_count;
     state->dmr_confidence_voice_m[0] = snapshot->dmr_confidence_voice_m[0];
     state->dmr_confidence_voice_m[1] = snapshot->dmr_confidence_voice_m[1];
+    state->dmr_xpt_parked = snapshot->dmr_xpt_parked;
 }
 
 static void
@@ -4608,11 +4611,19 @@ trunk_scan_target_max_visit_ms(const dsd_opts* opts, const dsd_trunk_scan_target
     return opts->scan_max_visit_ms;
 }
 
+/* A wanted call on the channel a DMR trunked row is parked on (a Capacity Plus rest channel, a composite control channel,
+ * an XPT repeater), which the receiver plays without following it anywhere: as good as a followed one. */
+static int
+trunk_scan_dmr_resident_call(const dsd_opts* opts, const dsd_state* state, const dsd_trunk_scan_target_runtime* rt) {
+    return rt->target.type == DSD_TRUNK_SCAN_TARGET_DMR_TRUNK && dmr_sm_resident_call(&rt->dmr_ctx, opts, state);
+}
+
 /*
  * While this holds, the cap neither counts down nor expires: the operator's target hold, and a
  * talkgroup hold on the very call being followed (requirements 6 and 7) -- cutting that call
  * short is exactly what the operator asked the hold to prevent. A trunked row additionally has
- * to be on the voice channel, because its call rows can still describe a call the tuner left.
+ * to be on the call's channel (a followed voice channel, or a DMR call on the channel it is parked
+ * on), because its call rows can still describe a call the tuner left.
  * Read-only: the tick and the publication must agree, so they ask the same question.
  */
 static int
@@ -4624,13 +4635,14 @@ trunk_scan_visit_suspended(const dsd_opts* opts, const dsd_state* state, const d
     if (!dsd_scan_tg_hold_call_active(opts, state)) {
         return 0;
     }
-    return !trunk_scan_target_is_trunked(rt->target.type) || opts->trunk_is_tuned == 1;
+    return !trunk_scan_target_is_trunked(rt->target.type) || opts->trunk_is_tuned == 1
+           || trunk_scan_dmr_resident_call(opts, state, rt);
 }
 
 /* A trunked row stays for whatever its protocol state machine is doing. The SM owns those
  * deadlines, not the coordinator, so none of these reasons carries a window. */
 static dsd_scan_stay_reason
-trunk_scan_trunked_stay_reason(const dsd_opts* opts, const dsd_trunk_scan_target_runtime* rt) {
+trunk_scan_trunked_stay_reason(const dsd_opts* opts, const dsd_state* state, const dsd_trunk_scan_target_runtime* rt) {
     if (rt->target.type == DSD_TRUNK_SCAN_TARGET_P25_TRUNK) {
         if (rt->p25_ctx.cc_tune_pending) {
             return DSD_SCAN_STAY_CC_ACQUIRE;
@@ -4642,8 +4654,10 @@ trunk_scan_trunked_stay_reason(const dsd_opts* opts, const dsd_trunk_scan_target
         if (rt->dmr_ctx.cc_tune_request_id != 0U) {
             return DSD_SCAN_STAY_CC_ACQUIRE;
         }
-        return (opts->trunk_is_tuned == 1 || dmr_sm_get_state(&rt->dmr_ctx) == DMR_SM_TUNED) ? DSD_SCAN_STAY_CALL_FOLLOW
-                                                                                             : DSD_SCAN_STAY_NONE;
+        return (opts->trunk_is_tuned == 1 || dmr_sm_get_state(&rt->dmr_ctx) == DMR_SM_TUNED
+                || trunk_scan_dmr_resident_call(opts, state, rt))
+                   ? DSD_SCAN_STAY_CALL_FOLLOW
+                   : DSD_SCAN_STAY_NONE;
     }
     /* NXDN trunking keeps no coordinator-visible state machine: tuned is all it can say. */
     return opts->trunk_is_tuned == 1 ? DSD_SCAN_STAY_CALL_FOLLOW : DSD_SCAN_STAY_NONE;
@@ -4701,7 +4715,7 @@ trunk_scan_active_stay_reason(const dsd_opts* opts, const dsd_state* state, cons
         return DSD_SCAN_STAY_RETUNE_PENDING;
     }
     if (trunk_scan_target_is_trunked(rt->target.type)) {
-        return trunk_scan_trunked_stay_reason(opts, rt);
+        return trunk_scan_trunked_stay_reason(opts, state, rt);
     }
     return trunk_scan_conventional_stay_reason(opts, state, rt, now_m, started_m, deadline_m, span_ms);
 }

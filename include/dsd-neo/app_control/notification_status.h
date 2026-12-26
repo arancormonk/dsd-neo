@@ -43,8 +43,8 @@ typedef struct {
     char protocol[DSD_APP_NOTIFICATION_PROTOCOL_SIZE];
     /**
      * Voice channel; 0 when none resolves (dsd_app_vc_freq(): a granted or tuned channel, else a recent-activity row's).
-     * It is no proof of a follow. Decided limit: parked on a Hytera XPT rest channel (an XPT site status raises
-     * @c trunk_tuned there) after a grant decoded for display only or within a recent-activity row's life, it can name
+     * It is no proof of a follow. Decided limit: with @c trunk_tuned set by another follow, after a grant decoded
+     * for display only or within a recent-activity row's life, it can name
      * a channel the receiver never followed, and a reader taking its frequency line from the lead (DecoderService.kt)
      * shows it. That already held for a named lead; a DMR call no identity names, which can now lead, shows it too. No
      * follow detection is added on the notification side (tracked as a follow-up).

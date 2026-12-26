@@ -176,6 +176,7 @@ dsd_engine_frame_sync_hooks_install(void) {
     hooks.decoder_ticks_due = engine_decoder_ticks_due;
     hooks.scan_owns_hunt = engine_scan_owns_hunt;
     hooks.p25_probe_in_flight = engine_p25_probe_in_flight;
+    hooks.parked_voice_held = dmr_sm_parked_voice_held;
     hooks.tick_guard_enter = engine_tick_guard_enter;
     hooks.tick_guard_leave = p25_sm_tick_guard_leave;
     hooks.p25_sm_release = p25_sm_release_from_frame_sync;

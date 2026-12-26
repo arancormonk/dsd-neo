@@ -55,6 +55,7 @@
 #include "dmr_slot_reset.h"
 #include "dmr_t3_channels_internal.h"
 #include "dmr_tiii_site.h"
+#include "dmr_trunk_named.h"
 #include "dmr_vcrypt.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -372,6 +373,16 @@ dmr_flco_detect_kirisun_le(dmr_flco_ctx* ctx, int crc_ok) {
     }
 }
 
+// The trunking system a checked LC proves its carrier belongs to, for the site the trunk machine parks on (issue #960):
+// from a repeater's header or terminator, whose Reed-Solomon parity was checked, never an embedded LC with its 5-bit
+// checksum, nor a radio's own transmission.
+static void
+dmr_flco_note_site_system(const dmr_flco_ctx* ctx, uint8_t trunk) {
+    if (ctx->type != 3U && !DSD_SYNC_IS_DMR_MS(ctx->state->synctype)) {
+        dmr_sm_note_site_system(ctx->opts, ctx->state, trunk);
+    }
+}
+
 // The XPT branding is display text: the address layout later LCs, preamble CSBKs and data headers are read with comes
 // from the received identity's checked trunking system (dmr_address_layout_of()). Only an LC whose own check passed
 // sets the branding and notes the XPT brand there: one accepted under relaxed RAS handling (-F) never does, or a later
@@ -382,6 +393,7 @@ dmr_flco_detect_hytera_xpt(dmr_flco_ctx* ctx) {
         DSD_SNPRINTF(ctx->state->dmr_branding, sizeof(ctx->state->dmr_branding), "%s", "  Hytera");
         DSD_SNPRINTF(ctx->state->dmr_branding_sub, sizeof(ctx->state->dmr_branding_sub), "XPT ");
         dmr_note_vendor_system(ctx->state, (uint8_t)DSD_RXID_DMR_TRUNK_XPT, NULL);
+        dmr_flco_note_site_system(ctx, (uint8_t)DSD_RXID_DMR_TRUNK_XPT); // a call alert: sent as a call is set up
     }
 }
 
@@ -1837,11 +1849,13 @@ dmr_flco_prepare_regular_state(dmr_flco_ctx* ctx) {
     if (ctx->restchannel != -1 && dmr_flco_crc_checked(ctx)) {
         dsd_rxid_note_dmr_rest_lsn(ctx->state, (uint16_t)ctx->restchannel);
         dmr_note_vendor_system(ctx->state, (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, NULL);
+        dmr_flco_note_site_system(ctx, (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS);
     }
     // The rest LSN steers Cap+ following (the release destination, the no-carrier return), so it is taken only from an
     // LC whose own check passed; clean FEC does not vouch for the payload. Under -F a RAS-accepted LC counts as checked,
     // as a RAS-accepted channel-status CSBK does in dmr_cspdu().
-    if (ctx->CRCCorrect == 1U && ctx->restchannel != ctx->state->dmr_rest_channel && ctx->restchannel != -1) {
+    if (ctx->CRCCorrect == 1U && ctx->restchannel != ctx->state->dmr_rest_channel && ctx->restchannel != -1
+        && dmr_sm_control_message_steers(ctx->opts, ctx->state)) {
         ctx->state->dmr_rest_channel = ctx->restchannel;
     }
 
@@ -2624,22 +2638,31 @@ typedef struct {
     uint8_t capsite;
     uint8_t restchannel;
     uint8_t cap_reserved;
-    uint8_t cap_vendor; /* bits 4..11 of a short LC 0xF: Motorola's 0x10 on Capacity Plus */
+    uint8_t vendor; /* bits 4..11: Motorola's 0x10 on Capacity Plus's 0xF, Hytera's 0x68 on XPT's 0x8 */
     uint8_t xpt_free;
     uint8_t xpt_pri;
     uint8_t xpt_hash;
 } dmr_slco_data;
 
+/* The Hold hop to channel @p freq (a Capacity Plus rest channel, an XPT free repeater), which becomes the machine's return
+   only once the tuner takes it. */
 static void
-dmr_slco_tune_and_reset(dsd_opts* opts, dsd_state* state) {
-    if (state->trunk_cc_freq == 0) {
+dmr_slco_tune_and_reset(dsd_opts* opts, dsd_state* state, long freq) {
+    if (freq <= 0) {
         return;
     }
     uint64_t request_id = 0U;
+    const long previous_cc = state->trunk_cc_freq;
+    state->trunk_cc_freq = freq;
     const long receiver = dmr_sm_receiver_frequency(opts);
     dsd_trunk_tune_result tune_result = dmr_sm_tune_to_cc(opts, state, state->trunk_cc_freq, &request_id);
     if (!dsd_trunk_tune_result_is_ok(tune_result)) {
+        state->trunk_cc_freq = previous_cc;
         return;
+    }
+    state->trunk_cc_freq = freq;
+    if (state->p25_cc_freq != freq) {
+        state->p25_cc_freq = 0; // the alias every shared return prefers: the channel left
     }
     /* The rest channel may carry voice (a Capacity Plus rest channel is a repeater): the left calls' ALG, key ID and MI
        decrypt none of its frames. A hop still pending is judged once it lands, and one that fails leaves nothing
@@ -2649,7 +2672,7 @@ dmr_slco_tune_and_reset(dsd_opts* opts, dsd_state* state) {
     state->p25_vc_freq[0] = state->p25_vc_freq[1] = 0;
     state->trunk_vc_freq[0] = state->trunk_vc_freq[1] = 0;
     dmr_reset_blocks(opts, state);
-    /* XPT has no dedicated control channel: its SLCO noted the site (dmr_slco_handle_xpt()), which the acquisition keeps,
+    /* XPT has no dedicated control channel: its SLCO noted the site (dmr_slco()), which the acquisition keeps,
      * so the free channel becomes where the machine parks, and a failed or unanswered hop is retried there, never by
      * walking the map. */
     dmr_sm_begin_cc_acquisition(dmr_sm_get_ctx(), opts, state, state->trunk_cc_freq, request_id);
@@ -2694,7 +2717,7 @@ dmr_slco_decode(uint8_t slco_bits[], const dsd_opts* opts, dmr_slco_data* data) 
     data->capsite = (uint8_t)convert_bits_into_output(&slco_bits[22], 3);
     data->restchannel = (uint8_t)convert_bits_into_output(&slco_bits[16], 4);
     data->cap_reserved = (uint8_t)convert_bits_into_output(&slco_bits[20], 2);
-    data->cap_vendor = (uint8_t)convert_bits_into_output(&slco_bits[4], 8);
+    data->vendor = (uint8_t)convert_bits_into_output(&slco_bits[4], 8);
     data->xpt_free = (uint8_t)convert_bits_into_output(&slco_bits[12], 4);
     data->xpt_pri = (uint8_t)convert_bits_into_output(&slco_bits[16], 4);
     data->xpt_hash = (uint8_t)convert_bits_into_output(&slco_bits[20], 8);
@@ -2734,8 +2757,10 @@ dmr_slco_handle_c_sys_parms(const dsd_opts* opts, dsd_state* state, uint8_t slco
        another network than the last drops what the air taught, as a C_ALOHA's does. */
     dmr_t3_chan_note_checked_syscode(state, syscode);
     dmr_tiii_note_search_site(state, syscode, data->dmrla);
-    dsd_rxid_note_cc_freq(state, DSD_RXID_FAMILY_DMR, dsd_opts_tuned_freq_hz(opts));
-    dmr_t3_cc_note_evidence(opts, state);
+    if (dmr_sm_control_message_steers(opts, state)) { // a parked XPT site's scrambled short LC may read as this one
+        dsd_rxid_note_cc_freq(state, DSD_RXID_FAMILY_DMR, dsd_opts_tuned_freq_hz(opts));
+        dmr_t3_cc_note_evidence(opts, state);
+    }
     dmr_sm_note_cc_activity(opts, state, 0);
 }
 
@@ -2819,8 +2844,8 @@ dmr_slco_note_con_plus_site(dsd_state* state, const dmr_slco_data* data) {
    control-channel activity and no hop. */
 static void
 dmr_slco_handle_cap_plus(dsd_opts* opts, dsd_state* state, const dmr_slco_data* data) {
-    if (data->cap_vendor != 0x10U) {
-        DSD_FPRINTF(stderr, " SLCO 15 (bits 4..11 %02X, no Capacity Plus signature: not read)", data->cap_vendor);
+    if (data->vendor != 0x10U) {
+        DSD_FPRINTF(stderr, " SLCO 15 (bits 4..11 %02X, no Capacity Plus signature: not read)", data->vendor);
         return;
     }
     DSD_FPRINTF(stderr, " SLCO Capacity Plus Site: %d - Rest LSN: %d - RS: %02X", data->capsite, data->restchannel,
@@ -2844,30 +2869,35 @@ dmr_slco_handle_cap_plus(dsd_opts* opts, dsd_state* state, const dmr_slco_data* 
 
     /* Look for the held talkgroup on the announced rest channel: only one the map names (an unmapped one is no
        destination, and the old alias is no rest channel), and not again where the receiver already listens. */
-    if (state->tg_hold != 0 && opts->trunk_enable == 1 && rest > 0 && dmr_slco_cap_plus_busy(state)
-        && dmr_slco_tg_hold_not_on_slot(state) && (opts->trunk_is_tuned == 1 || !dmr_sm_receiver_on(opts, rest))) {
-        state->trunk_cc_freq = rest;
-        dmr_slco_tune_and_reset(opts, state);
+    if (state->tg_hold != 0 && opts->trunk_enable == 1 && rest > 0 && dmr_sm_control_message_steers(opts, state)
+        && dmr_slco_cap_plus_busy(state) && dmr_slco_tg_hold_not_on_slot(state)
+        && (opts->trunk_is_tuned == 1 || !dmr_sm_receiver_on(opts, rest))) {
+        dmr_slco_tune_and_reset(opts, state, rest);
     }
 }
 
 static void
 dmr_slco_handle_xpt(dsd_opts* opts, dsd_state* state, const dmr_slco_data* data) {
+    if (dmr_trunk_named_by_short_lc(data->slco, data->vendor) != (uint8_t)DSD_RXID_DMR_TRUNK_XPT) {
+        DSD_FPRINTF(stderr, " SLCO 8 (bits 4..11 %02X, no Hytera XPT signature: not read)", data->vendor);
+        return;
+    }
     DSD_FPRINTF(stderr, " SLCO Hytera XPT - Free LCN %d - PRI LCN %d - PRI HASH: %02X", data->xpt_free, data->xpt_pri,
                 data->xpt_hash);
-    dmr_sm_note_xpt_site(opts, state); // a completed XPT SLCO (Hamming and CRC-8): no control channel
     DSD_SNPRINTF(state->dmr_branding_sub, sizeof(state->dmr_branding_sub), "XPT ");
     dsd_rxid_note_dmr_xpt_free_lcn(state, data->xpt_free);
     dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_XPT, NULL);
     DSD_SNPRINTF(state->dmr_site_parms, sizeof(state->dmr_site_parms), "Free LCN - %d ", data->xpt_free);
 
-    if (state->tg_hold != 0 && opts->trunk_enable == 1 && state->dmrburstL == 16 && state->dmrburstR == 16
-        && dmr_slco_tg_hold_not_on_slot(state)) {
-        // Only a free channel the map names is a destination: the old alias is not the free channel.
-        uint8_t xpt_lsn = dmr_xpt_lcn_to_lsn(data->xpt_free);
-        if (xpt_lsn != 0 && state->trunk_chan_map[xpt_lsn] != 0) {
-            state->trunk_cc_freq = state->trunk_chan_map[xpt_lsn];
-            dmr_slco_tune_and_reset(opts, state);
+    if (state->tg_hold != 0 && dmr_sm_xpt_message_steers(opts, state) && state->dmrburstL == 16
+        && state->dmrburstR == 16 && dmr_slco_tg_hold_not_on_slot(state)) {
+        // Only a free channel the map names is a destination, and not the one the receiver is on.
+        const uint8_t xpt_lsn = dmr_xpt_lcn_to_lsn(data->xpt_free);
+        const long freq = xpt_lsn != 0 ? state->trunk_chan_map[xpt_lsn] : 0;
+        const long here =
+            opts->trunk_is_tuned == 1 ? dmr_sm_receiver_frequency(opts) : dmr_sm_listening_frequency(opts);
+        if (freq > 0 && freq != here) {
+            dmr_slco_tune_and_reset(opts, state, freq);
         }
     }
 }
@@ -2879,7 +2909,9 @@ dmr_slco_handle_con_plus_control(dsd_opts* opts, dsd_state* state, const dmr_slc
     DSD_SNPRINTF(state->dmr_site_parms, sizeof(state->dmr_site_parms), "%d-%d ", data->con_netid, data->con_siteid);
     /* A Connect Plus control channel's own short LC: this carrier is the control channel of the site it names. */
     dmr_slco_note_con_plus_site(state, data);
-    dsd_rxid_note_cc_freq(state, DSD_RXID_FAMILY_DMR, dsd_opts_tuned_freq_hz(opts));
+    if (dmr_sm_control_message_steers(opts, state)) { // as C_SYS_PARMS
+        dsd_rxid_note_cc_freq(state, DSD_RXID_FAMILY_DMR, dsd_opts_tuned_freq_hz(opts));
+    }
 
     dmr_sm_note_cc_activity(opts, state, 0);
     if ((dsd_decode_time() - state->last_vc_sync_time) > 2) {
@@ -2910,6 +2942,14 @@ dmr_slco(dsd_opts* opts, dsd_state* state, uint8_t slco_bits[], int voice_payloa
     slco_bytes[5] = (uint8_t)convert_bits_into_output(&slco_bits[32], 4);
 
     dmr_slco_decode(slco_bits, opts, &data);
+
+    /* The system it proves first, as a CSBK's (dmr_cspdu_dispatch()). A Tier III carrier's 0xF is none of Capacity Plus's
+       (dmr_slco_handle_cap_plus()). */
+    const uint8_t named = dmr_trunk_named_by_short_lc(data.slco, data.vendor);
+    if (named != (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS
+        || dsd_rxid_dmr_layout_trunk(state) != (uint8_t)DSD_RXID_DMR_TRUNK_TIER3) {
+        dmr_sm_note_site_system(opts, state, named);
+    }
 
     dmr_short_lc_line_open(voice_payload);
     DSD_FPRINTF(stderr, "%s", KYEL);

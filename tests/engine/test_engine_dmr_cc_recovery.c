@@ -5,6 +5,7 @@
  * only the tuner replaced. In particular, neither protocol SM is stubbed. */
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
+#include <dsd-neo/app_control/rr_import_apply.h>
 #include <dsd-neo/app_control/snapshot.h>
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>
@@ -13,6 +14,8 @@
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/p25p2_playout.h>
+#include <dsd-neo/core/receive_types.h>
+#include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
@@ -24,6 +27,7 @@
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
+#include <dsd-neo/protocol/dmr/dmr_t3_channels.h>
 #include <dsd-neo/protocol/dmr/dmr_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25_cc_activity.h>
 #include <dsd-neo/protocol/p25/p25_sm_watchdog.h>
@@ -32,6 +36,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
 #include <dsd-neo/runtime/p25_optional_hooks.h>
+#include <dsd-neo/runtime/receive_policy.h>
 #include <dsd-neo/runtime/rigctl_query_hooks.h>
 #include <dsd-neo/runtime/trunk_cc_candidates.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
@@ -2317,9 +2322,8 @@ dmr_xpt_site_stays_in_place(void) {
         single_system_cold_start(0);
         dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
         dmr_cold_start_first_probe(dmr);
-        g_opts.trunk_is_tuned = 0;
         xpt_csbk((uint8_t)opcode);
-        g_opts.trunk_is_tuned = 0; // the site status marks the carrier tuned, which would mask the exemption
+        rc |= expect(g_opts.trunk_is_tuned == 0, "an idle XPT message follows no call");
         const int tunes = g_cc_tunes;
         rc |= expect(g_state.trunk_recovery_protocol == DSD_TRUNK_RECOVERY_DMR && dmr->site_without_cc,
                      "a valid XPT CSBK identifies the site");
@@ -2331,7 +2335,7 @@ dmr_xpt_site_stays_in_place(void) {
         rc |= expect(g_cc_tunes == tunes, "an XPT site is not hunted again");
         dmr_sm_begin_cc_acquisition(dmr, &g_opts, &g_state, 451000000L, 0U);
         rc |= expect(dmr->site_without_cc, "a call's return on the same system keeps the identity");
-        dmr_sm_note_system_replaced(dmr);
+        dmr_sm_note_system_replaced(dmr, &g_state);
         rc |= expect(!dmr->site_without_cc, "another system forgets it");
         cleanup();
     }
@@ -2598,7 +2602,6 @@ dmr_xpt_retries_its_own_frequency(void) {
         dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
         dmr_preamble();
         xpt_csbk(0x0B);
-        g_opts.trunk_is_tuned = 0;
         g_result = DSD_TRUNK_TUNE_RESULT_PENDING;
         uint64_t request = 0U;
         g_state.trunk_cc_freq = 452000000L;
@@ -2789,7 +2792,6 @@ dmr_xpt_identified_on_a_probe_parks_there(void) {
     dmr_sm_tick_ctx(dmr, &g_opts, &g_state);
     rc |= expect(dmr->cc_acquiring && g_frequency == 451000000L, "the hunt probes B");
     xpt_csbk(0x0B);
-    g_opts.trunk_is_tuned = 0;
     rc |= expect(dmr->site_without_cc && dmr->cc_freq_hz == 451000000L && g_state.trunk_cc_freq == 451000000L,
                  "the XPT site parks where it identified itself, the shared return included");
     const int tunes = g_cc_tunes;
@@ -2940,9 +2942,1338 @@ dmr_rigctl_read_once_per_generation(void) {
     const int failed_queries = g_queries;
     for (int i = 0; i < 5; ++i) {
         xpt_csbk(0x0B);
-        g_opts.trunk_is_tuned = 0;
     }
     rc |= expect(g_queries - failed_queries <= 1, "a failed read is not repeated per burst");
+    cleanup();
+    return rc;
+}
+
+/* ---- The XPT rule follows the site the receiver is parked on (issue #960) ---- */
+
+/* A single CSBK of opcode @p o and feature set @p fid with last-block bit @p lb and protect flag @p pf, received with
+   sync @p sync, its check passed (@p crc). @p fill goes into its eight data bytes. */
+static void
+site_csbk(uint8_t o, uint8_t fid, int lb, int pf, int sync, int crc, uint8_t fill) {
+    uint8_t bits[196] = {0};
+    uint8_t bytes[24] = {0};
+    bytes[0] = (uint8_t)((lb ? 0x80U : 0U) | (pf ? 0x40U : 0U) | o);
+    bytes[1] = fid;
+    DSD_MEMSET(&bytes[2], fill, 8);
+    for (int i = 0; i < 80; ++i) {
+        bits[i] = (uint8_t)((bytes[i / 8] >> (7 - (i % 8))) & 1);
+    }
+    g_state.synctype = g_state.lastsynctype = sync;
+    dmr_cspdu(&g_opts, &g_state, bits, bytes, (uint32_t)crc, 0);
+}
+
+/* A startup hunt whose first probe (451 MHz) finds an XPT site, by CSBK @p opcode. */
+static dmr_sm_ctx_t*
+park_on_xpt(uint8_t opcode) {
+    single_system_cold_start(0);
+    dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
+    dmr_cold_start_first_probe(dmr);
+    xpt_csbk(opcode);
+    dmr_sm_tick_ctx(dmr, &g_opts, &g_state);
+    return dmr;
+}
+
+/* Every window run out with nothing on the air: how many probes the machine makes. */
+static int
+probes_when_quiet(dmr_sm_ctx_t* dmr) {
+    const int tunes = g_cc_tunes;
+    for (int i = 0; i < 4; ++i) {
+        g_state.dmr_confidence_lock_m = 0.0;
+        if (dmr->cold_start_armed_m > 0.0) {
+            dmr->cold_start_armed_m = dsd_decode_now_mono_s() - 30.0;
+        }
+        expire_acquisition(dmr);
+    }
+    return g_cc_tunes - tunes;
+}
+
+static int
+dmr_other_system_ends_the_xpt_rule(void) {
+    static const struct {
+        uint8_t o;
+        uint8_t fid;
+        const char* what;
+    } k_named[] = {
+        {25, 0x00, "C_ALOHA"},
+        {40, 0x00, "C_BCAST"},
+        {46, 0x00, "P_CLEAR"},
+        {47, 0x00, "P_PROTECT"},
+        {48, 0x00, "PV_GRANT"},
+        {49, 0x00, "TV_GRANT"},
+        {50, 0x00, "BTV_GRANT"},
+        {51, 0x00, "PD_GRANT"},
+        {52, 0x00, "TD_GRANT"},
+        {53, 0x00, "PV_GRANT_DX"},
+        {54, 0x00, "PD_GRANT_DX"},
+        {55, 0x00, "PD_GRANT_MI"},
+        {57, 0x00, "C_MOVE"},
+        {25, 0x10, "Motorola C_ALOHA"},
+        {0x3B, 0x10, "Cap+ neighbours"},
+        {0x3E, 0x10, "Cap+ status"},
+        {0x01, 0x06, "Con+ neighbours"},
+        {0x03, 0x06, "Con+ voice grant"},
+        {0x06, 0x06, "Con+ data grant"},
+        {0x0C, 0x06, "Con+ termination"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_named / sizeof k_named[0]; ++i) {
+        for (uint8_t opcode = 0x0A; opcode <= 0x0B; ++opcode) {
+            if (setup(0.0f)) {
+                cleanup();
+                return 1;
+            }
+            dmr_sm_ctx_t* dmr = park_on_xpt(opcode);
+            char label[128];
+            DSD_SNPRINTF(label, sizeof label, "%s: parked on XPT, never hunting", k_named[i].what);
+            rc |= expect(dmr->site_without_cc && probes_when_quiet(dmr) == 0, label);
+            site_csbk(k_named[i].o, k_named[i].fid, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, 0U);
+            DSD_SNPRINTF(label, sizeof label, "%s ends the rule and the hunt goes on", k_named[i].what);
+            rc |= expect(!dmr->site_without_cc && probes_when_quiet(dmr) > 0, label);
+            cleanup();
+        }
+    }
+    return rc;
+}
+
+static int
+dmr_other_messages_leave_the_xpt_rule(void) {
+    static const struct {
+        uint8_t o;
+        uint8_t fid;
+        int lb;
+        int pf;
+        int sync;
+        int crc;
+        const char* what;
+    } k_kept[] = {
+        {56, 0x00, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, "opcode 56 (BS_Dwn_Act too)"},
+        {0x3D, 0x00, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, "a preamble"},
+        {4, 0x00, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, "UU_V_Req"},
+        {38, 0x00, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, "NACK_Rsp"},
+        {28, 0x00, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, "C_AHOY"},
+        {25, 0x00, 0, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, "opcode 25 without its last block"},
+        {25, 0x10, 0, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, "Motorola opcode 25 without its last block"},
+        {25, 0x68, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, "a Hytera opcode 25"},
+        {40, 0x68, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, "a Hytera opcode 40"},
+        {0x3A, 0x10, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, "Motorola opcode 0x3A"},
+        {0x24, 0x10, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, "Motorola opcode 0x24"},
+        {49, 0x00, 1, 1, DSD_SYNC_DMR_BS_DATA_POS, 1, "a protected grant"},
+        {0x3E, 0x10, 1, 1, DSD_SYNC_DMR_BS_DATA_POS, 1, "a protected Cap+ status"},
+        {49, 0x00, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 0, "a grant that failed its check"},
+        {49, 0x00, 1, 0, DSD_SYNC_DMR_MS_DATA, 1, "a radio's opcode 49"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_kept / sizeof k_kept[0]; ++i) {
+        if (setup(0.0f)) {
+            cleanup();
+            return 1;
+        }
+        dmr_sm_ctx_t* dmr = park_on_xpt(0x0A);
+        cap_plus_map();
+        site_csbk(k_kept[i].o, k_kept[i].fid, k_kept[i].lb, k_kept[i].pf, k_kept[i].sync, k_kept[i].crc, 0U);
+        char label[128];
+        DSD_SNPRINTF(label, sizeof label, "%s leaves the XPT site as it is", k_kept[i].what);
+        rc |= expect(dmr->site_without_cc && !dmr->cc_confirmed && g_state.trunk_cc_freq == 451000000L
+                         && dmr->cc_freq_hz == 451000000L && g_opts.trunk_is_tuned == 0 && probes_when_quiet(dmr) == 0
+                         && g_frequency == 451000000L,
+                     label);
+        cleanup();
+    }
+    return rc;
+}
+
+/* Two excluded messages that do ask for a move, on an XPT site (@p xpt) and, as the control, where they get it: a Hytera
+   opcode 40 withdrawing the parked TSCC for another, a protected Capacity Plus status naming another rest channel. */
+static int
+dmr_actionable_excluded_messages(void) {
+    int rc = 0;
+    for (int xpt = 0; xpt <= 1; ++xpt) {
+        for (int c = 0; c < 2; ++c) {
+            if (setup(0.0f)) {
+                cleanup();
+                return 1;
+            }
+            cap_plus_map();
+            if (c == 0) {
+                aloha(1);
+            } else {
+                cap_plus_idle(1U);
+            }
+            if (xpt) {
+                xpt_csbk(0x0A);
+            }
+            uint8_t bits[196] = {0};
+            uint8_t bytes[24] = {0};
+            bytes[0] = (uint8_t)(c == 0 ? 0x80U | 40U : 0x40U | 0x3EU);
+            bytes[1] = (uint8_t)(c == 0 ? 0x68U : 0x10U);
+            put_csbk_bits(bits, 0U, bytes[0], 8U);
+            put_csbk_bits(bits, 8U, bytes[1], 8U);
+            if (c == 0) {
+                bits[33] = 1U;                     // the first is withdrawn
+                put_csbk_bits(bits, 56U, 1U, 12U); // 451 MHz
+                put_csbk_bits(bits, 68U, 4U, 12U); // 453 MHz
+            } else {
+                put_csbk_bits(bits, 16U, 3U, 2U); // one complete status
+                put_csbk_bits(bits, 19U, 4U, 5U); // rest LSN 4, 453 MHz
+            }
+            g_state.synctype = g_state.lastsynctype = DSD_SYNC_DMR_BS_DATA_POS;
+            dmr_cspdu(&g_opts, &g_state, bits, bytes, 1, 0);
+            char label[96];
+            DSD_SNPRINTF(label, sizeof label, "excluded message %d, XPT %d", c, xpt);
+            rc |= expect((g_frequency == 453000000L) == !xpt && (g_state.trunk_cc_freq == 453000000L) == !xpt, label);
+            cleanup();
+        }
+    }
+    return rc;
+}
+
+/* An absolute C_MOVE, assembled from two blocks (whose shape names no origin), is a Tier III site's as well. */
+static int
+dmr_assembled_mbc_ends_the_xpt_rule(void) {
+    if (setup(0.0f)) {
+        cleanup();
+        return 1;
+    }
+    const dmr_sm_ctx_t* dmr = park_on_xpt(0x0B);
+    uint8_t bits[256] = {0};
+    uint8_t bytes[48] = {0};
+    bytes[0] = 57;
+    put_csbk_bits(bits, 0U, 57U, 8U);
+    put_csbk_bits(bits, 44U, 0xFFFU, 12U);
+    bytes[12] = 0x80U | 57U;
+    put_csbk_bits(bits, 96U, 0x80U | 57U, 8U);
+    put_csbk_bits(bits, 118U, 77U, 12U);
+    put_csbk_bits(bits, 130U, 461U, 10U);
+    put_csbk_bits(bits, 153U, 451U, 10U);
+    g_state.synctype = g_state.lastsynctype = DSD_SYNC_DMR_BS_DATA_POS;
+    const dmr_cspdu_shape shape = {1U, 1U, 57U, 57U, 1U, 0U, 0U};
+    dmr_cspdu_ex(&g_opts, &g_state, bits, bytes, 1U, 0U, &shape);
+    const int rc = expect(!dmr->site_without_cc, "an assembled C_MOVE ends the rule");
+    cleanup();
+    return rc;
+}
+
+/* An XPT site status naming a group on LSN 1 or 3 (@p lsn), as the harness's map has them on 451 and 452 MHz. */
+static void
+xpt_status_call(int lsn, uint8_t tg) {
+    uint8_t bits[196] = {0};
+    uint8_t bytes[24] = {0};
+    bytes[0] = 0x0A;
+    bytes[1] = 0x68;
+    bytes[2] = (uint8_t)(lsn == 1 ? 0x0CU : 0U); // statuses: two bits an LSN from bit 20
+    bytes[3] = (uint8_t)(lsn == 3 ? 0xC0U : 0U);
+    bytes[4 + lsn - 1] = tg;
+    for (int i = 0; i < 80; ++i) {
+        bits[i] = (uint8_t)((bytes[i / 8] >> (7 - (i % 8))) & 1);
+    }
+    g_state.synctype = g_state.lastsynctype = DSD_SYNC_DMR_BS_DATA_POS;
+    dmr_cspdu(&g_opts, &g_state, bits, bytes, 1, 0);
+}
+
+/* What is heard anywhere but where the machine is parked changes nothing: on a call it follows, on another machine's
+   call, on a scan target with no DMR machine, with trunking off. */
+static int
+dmr_xpt_heard_elsewhere_changes_nothing(void) {
+    int rc = 0;
+    for (uint8_t opcode = 0x0A; opcode <= 0x0B; ++opcode) {
+        if (setup(0.0f)) {
+            cleanup();
+            return 1;
+        }
+        aloha(1);
+        dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
+        dmr_sm_emit_group_grant_slot(&g_opts, &g_state, 452000000L, 2, 0, 1001, 2001);
+        xpt_csbk(opcode);
+        rc |= expect(!dmr->site_without_cc && dmr->state == DMR_SM_TUNED && g_state.trunk_cc_freq == 451000000L,
+                     "an XPT message on a followed call keeps the site and its control channel");
+        dmr->t_tune_m -= dmr->grant_timeout_s + 0.5;
+        dmr_sm_tick_ctx(dmr, &g_opts, &g_state);
+        rc |= expect(g_frequency == 451000000L, "and the call returns there");
+        cleanup();
+
+        if (setup(0.0f)) {
+            cleanup();
+            return 1;
+        }
+        single_system_cold_start(1);
+        dmr = dmr_sm_get_ctx();
+        g_state.trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+        g_state.trunk_cc_freq = g_state.p25_cc_freq = 851000000L;
+        g_opts.trunk_is_tuned = 1;
+        g_state.trunk_vc_freq[0] = g_state.trunk_vc_freq[1] = 852000000L;
+        g_opts.rtlsdr_center_freq = 852000000U;
+        g_frequency = 852000000L;
+        cap_plus_map();
+        g_state.last_vc_sync_time = 0;
+        const int candidates =
+            dsd_trunk_cc_candidates_peek(&g_state) ? dsd_trunk_cc_candidates_peek(&g_state)->count : 0;
+        xpt_csbk(opcode);
+        g_state.last_vc_sync_time = 0;
+        xpt_status_call(3, 88U); // a call it would follow from its own parking
+        g_state.last_vc_sync_time = 0;
+        cap_plus_two_calls(3U);
+        const dsd_trunk_cc_candidates* list = dsd_trunk_cc_candidates_peek(&g_state);
+        rc |= expect(!dmr->site_without_cc && g_state.trunk_recovery_protocol == DSD_TRUNK_RECOVERY_P25
+                         && g_state.trunk_cc_freq == 851000000L && g_state.p25_cc_freq == 851000000L
+                         && g_frequency == 852000000L && dmr->state != DMR_SM_TUNED
+                         && (list ? list->count : 0) == candidates,
+                     "DMR messages on another machine's call take nothing from it");
+        cleanup();
+
+        if (setup(0.0f)) {
+            cleanup();
+            return 1;
+        }
+        (void)dsd_engine_trunk_scan_control(&g_opts, &g_state, DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE);
+        aloha(1);
+        trunk_scan_test_set_now(20.0);
+        dsd_engine_trunk_scan_tick(&g_opts, &g_state);
+        trunk_scan_test_set_now(20.3);
+        dsd_engine_trunk_scan_tick(&g_opts, &g_state);
+        rc |= expect(dsd_engine_trunk_scan_active_dmr_ctx() == NULL, "on a target without a DMR machine");
+        const long cc = g_state.trunk_cc_freq;
+        xpt_csbk(opcode);
+        rc |= expect(!dmr_sm_get_ctx()->site_without_cc && g_state.trunk_cc_freq == cc && !g_opts.trunk_is_tuned,
+                     "an XPT message leaves the standalone machine alone");
+        cleanup();
+
+        if (setup(0.0f)) {
+            cleanup();
+            return 1;
+        }
+        single_system_cold_start(0);
+        g_opts.trunk_enable = 0;
+        xpt_csbk(opcode);
+        rc |= expect(!dmr_sm_get_ctx()->site_without_cc && !g_opts.trunk_is_tuned
+                         && g_state.trunk_recovery_protocol == DSD_TRUNK_RECOVERY_UNKNOWN,
+                     "with trunking off an XPT message sets no rule and follows nothing");
+        rc |= expect(g_state.trunk_cc_freq == 450000000L, "but names the channel shown");
+        cleanup();
+    }
+    return rc;
+}
+
+/* An idle XPT status naming free repeater 2 (LSN 3, 452 MHz) as a hunt candidate: for the machine parked on the site,
+   never in the list another machine's call, or no trunking at all, leaves to others. */
+static int
+dmr_xpt_free_repeater_candidate(void) {
+    int rc = 0;
+    for (int c = 0; c < 3; ++c) { // parked, another machine's call, trunking off
+        if (setup(0.0f)) {
+            cleanup();
+            return 1;
+        }
+        single_system_cold_start(0);
+        cap_plus_map();
+        if (c == 1) {
+            g_opts.trunk_is_tuned = 1;
+            g_state.trunk_vc_freq[0] = g_state.trunk_vc_freq[1] = 450000000L;
+        } else if (c == 2) {
+            g_opts.trunk_enable = 0;
+        }
+        uint8_t bits[196] = {0};
+        uint8_t bytes[24] = {0x0A, 0x68, 0x20};
+        put_csbk_bits(bits, 0U, 0x0A68U, 16U);
+        put_csbk_bits(bits, 16U, 2U, 4U);
+        g_state.synctype = g_state.lastsynctype = DSD_SYNC_DMR_BS_DATA_POS;
+        dmr_cspdu(&g_opts, &g_state, bits, bytes, 1, 0);
+        const dsd_trunk_cc_candidates* list = dsd_trunk_cc_candidates_peek(&g_state);
+        rc |= expect((list ? list->count : 0) == (c == 0), "an XPT free repeater is a candidate of its own site alone");
+        cleanup();
+    }
+    return rc;
+}
+
+/* The trunk scan leaves an idle XPT target at its dwell, and stays for a wanted call on the parked channel of any DMR
+   target, from its checked LC to the end of its tail. */
+static int
+scan_left_dmr_target(double from_s) {
+    for (int i = 0; i < 3; ++i) {
+        trunk_scan_test_set_now(from_s + (0.3 * i));
+        dsd_engine_trunk_scan_tick(&g_opts, &g_state);
+        if (dsd_engine_trunk_scan_active_dmr_ctx() == NULL) {
+            return 1; // before the rotation comes round to it again
+        }
+    }
+    return 0;
+}
+
+static void
+parked_voice_lc(uint32_t tg) {
+    dsd_call_observation call = {.protocol = DSD_SYNC_DMR_BS_VOICE_POS,
+                                 .slot = 0,
+                                 .kind = DSD_CALL_KIND_GROUP_VOICE,
+                                 .ota_target_id = tg,
+                                 .policy_target_id = tg,
+                                 .ota_source_id = 2001,
+                                 .observed_m = dsd_decode_now_mono_s()};
+    (void)dsd_call_state_observe(&g_state, &call, DSD_CALL_BOUNDARY_BEGIN);
+    dmr_sm_note_lc_identity(&g_opts, &g_state, 0, DSD_CALL_KIND_GROUP_VOICE, tg, 2001U);
+}
+
+static int
+dmr_scan_stays_for_a_parked_call(void) {
+    int rc = 0;
+    for (int site = 0; site < 3; ++site) {     // XPT, a Capacity Plus rest channel, a Tier III control channel
+        for (int kind = 0; kind < 4; ++kind) { // idle, a call set up, a call with voice, a call Hold does not want
+            if (setup(2.0f)) {
+                cleanup();
+                return 1;
+            }
+            (void)dsd_engine_trunk_scan_control(&g_opts, &g_state, DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE);
+            cap_plus_map();
+            if (site == 0) {
+                xpt_csbk(0x0A);
+            } else if (site == 1) {
+                cap_plus_idle(1U);
+            } else {
+                aloha(1);
+            }
+            g_state.tg_hold = kind == 3 ? 99U : 0U;
+            if (kind != 0) {
+                parked_voice_lc(77U);
+            }
+            if (kind == 2) {
+                test_accepted_voice_sync(&g_opts, &g_state, 0);
+            }
+            char label[96];
+            DSD_SNPRINTF(label, sizeof label, "parked call: site %d, case %d", site, kind);
+            rc |= expect(scan_left_dmr_target(20.0) == (kind == 0 || kind == 3), label);
+            if (kind == 1 || kind == 2) {
+                decode_clock_advance_ms(2600U);
+                DSD_SNPRINTF(label, sizeof label, "parked call over: site %d, case %d", site, kind);
+                rc |= expect(scan_left_dmr_target(30.0), label);
+            }
+            cleanup();
+        }
+    }
+
+    // The per-visit cap: suspended while the parked call is the held talkgroup, not for another one.
+    for (int held = 0; held <= 1; ++held) {
+        if (setup(2.0f)) {
+            cleanup();
+            return 1;
+        }
+        g_opts.scan_max_visit_ms = 1000;
+        (void)dsd_engine_trunk_scan_control(&g_opts, &g_state, DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE);
+        aloha(1);
+        g_state.tg_hold = held ? 77U : 0U;
+        parked_voice_lc(77U);
+        test_accepted_voice_sync(&g_opts, &g_state, 0);
+        (void)scan_left_dmr_target(22.0); // the visit's clock runs from here
+        rc |= expect(scan_left_dmr_target(24.0) == !held,
+                     held ? "a held parked call suspends the visit cap" : "another parked call ends at the visit cap");
+        cleanup();
+    }
+    return rc;
+}
+
+/* A call heard on the parked XPT channel holds the receiver for two seconds after its voice, or its checked LC, whether
+   it is identified or not and whatever came first; data does not; a status naming it retunes nothing. */
+static int
+dmr_parked_xpt_call_is_not_left(void) {
+    static const char* const k_case[] = {"nothing heard",
+                                         "a voice LC",
+                                         "accepted voice alone",
+                                         "data alone",
+                                         "a voice LC before the site was known",
+                                         "voice before a no-carrier pass",
+                                         "a PI header before its call",
+                                         "a PI header its vendor's checksum passed"};
+    int rc = 0;
+    for (int c = 0; c < 8; ++c) {
+        if (setup(2.0f)) {
+            cleanup();
+            return 1;
+        }
+        dmr_sm_ctx_t* dmr = NULL;
+        if (c == 4) {
+            single_system_cold_start(0);
+            dmr = dmr_sm_get_ctx();
+            dmr_cold_start_first_probe(dmr);
+            parked_voice_lc(77U);
+            xpt_csbk(0x0B);
+        } else {
+            dmr = park_on_xpt(0x0A);
+        }
+        cap_plus_map();
+        g_opts.trunk_tune_data_calls = 1;
+        g_state.last_vc_sync_time = 0;
+        if (c == 1) {
+            parked_voice_lc(77U);
+        } else if (c == 2 || c == 5) {
+            test_accepted_voice_sync(&g_opts, &g_state, 0);
+        } else if (c == 3) {
+            dmr_sm_emit_data_sync(&g_opts, &g_state, 0);
+        } else if (c >= 6) {
+            g_state.dmr_pi_precall_rx[0] = (uint8_t)(c == 6);
+            g_state.dmr_pi_precall_ev[0] =
+                (uint8_t)(c == 6 ? DSD_CALL_KID_EVIDENCE_NONE : DSD_CALL_KID_EVIDENCE_UNCHECKED);
+            g_state.dmr_pi_precall_m[0] = dsd_decode_now_mono_s();
+        }
+        if (c == 5) {
+            noCarrier(&g_opts, &g_state);
+            g_state.last_vc_sync_time = 0;
+        }
+        const int holds = c != 0 && c != 3;
+        char label[128];
+        if (holds) {
+            g_state.tg_hold = 77U; // a Hold takes the receiver to its call, which is where it already is
+            xpt_status_call(1, 77U);
+            g_state.tg_hold = 0U;
+            DSD_SNPRINTF(label, sizeof label, "%s: a status naming the parked channel tunes nothing", k_case[c]);
+            rc |= expect(dmr->state != DMR_SM_TUNED && g_opts.trunk_is_tuned == 0, label);
+        }
+        xpt_status_call(3, 88U);
+        DSD_SNPRINTF(label, sizeof label, "%s: a call elsewhere is %sfollowed", k_case[c], holds ? "not " : "");
+        rc |= expect((dmr->state == DMR_SM_TUNED && g_frequency == 452000000L) == !holds, label);
+        rc |= expect(dsd_frame_sync_hook_parked_voice_held(&g_opts, &g_state) == holds,
+                     "and the symbol profile is held just as long");
+        if (holds) {
+            decode_clock_advance_ms(2100U);
+            xpt_status_call(3, 88U);
+            DSD_SNPRINTF(label, sizeof label, "%s: two seconds later it is", k_case[c]);
+            rc |= expect(dmr->state == DMR_SM_TUNED && g_frequency == 452000000L, label);
+        }
+        cleanup();
+    }
+    return rc;
+}
+
+/* Where the receiver returns once the site changed: never to the XPT channel left. */
+static int
+dmr_xpt_return_moves_with_the_site(void) {
+    int rc = 0;
+    // The operator moves to B, where a grant is the first message of a Tier III site.
+    if (setup(0.0f)) {
+        cleanup();
+        return 1;
+    }
+    single_system_cold_start(0);
+    aloha(1);
+    dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
+    xpt_csbk(0x0B);
+    rc |= expect(dmr->site_without_cc && !dmr->cc_confirmed, "an XPT site has no confirmed control channel");
+    g_frequency = 453000000L;
+    g_opts.rtlsdr_center_freq = 453000000U;
+    dmr_sm_cold_start_note_retune(dmr, &g_opts, &g_state);
+    rc |= expect(dmr->site_without_cc, "an operator move alone keeps the site");
+    site_csbk(49, 0x00, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, 0U);
+    rc |= expect(!dmr->site_without_cc && g_state.trunk_cc_freq == 453000000L && dmr->cc_freq_hz == 453000000L,
+                 "another system's grant makes its carrier the return");
+    cleanup();
+
+    // A tuner that cannot say where it is: no return, and not the old control channel; then the site parks once it can.
+    if (setup(0.0f)) {
+        cleanup();
+        return 1;
+    }
+    single_system_cold_start(0);
+    aloha(1);
+    dmr = dmr_sm_get_ctx();
+    g_frequency = 453000000L;
+    dmr_sm_cold_start_note_retune(dmr, &g_opts, &g_state);
+    dmr_sm_tick_ctx(dmr, &g_opts, &g_state);
+    g_state.p25_cc_freq = 450000000L; // an earlier owner's name for the old channel
+    g_query_failed = 1;
+    const int queries = g_queries;
+    for (int i = 0; i < 5; ++i) {
+        xpt_csbk(0x0B);
+    }
+    rc |= expect(dmr->site_without_cc && g_state.trunk_cc_freq == 0 && g_state.p25_cc_freq == 0 && dmr->cc_freq_hz == 0
+                     && !dmr->cc_confirmed,
+                 "an unreadable frequency leaves no return");
+    rc |= expect(g_queries - queries <= 1, "and is not read again by every burst");
+    rc |= expect(probes_when_quiet(dmr) == 0, "nor hunted from");
+    g_query_failed = 0;
+    dmr->rx_query_retry_m = 0.0;
+    dmr_preamble();
+    rc |= expect(g_state.trunk_cc_freq == 0, "nor named by a message that is not the site's");
+    xpt_csbk(0x0B);
+    rc |= expect(g_state.trunk_cc_freq == 453000000L && dmr->cc_freq_hz == 453000000L, "until it is read");
+    cleanup();
+
+    // A replaced map forgets the parking as every return, unless another protocol owns it since.
+    for (int owner = 0; owner <= 1; ++owner) {
+        if (setup(0.0f)) {
+            cleanup();
+            return 1;
+        }
+        dmr = park_on_xpt(0x0B);
+        g_state.p25_cc_freq = 451000000L;
+        if (owner) {
+            g_state.trunk_recovery_protocol = DSD_TRUNK_RECOVERY_NXDN;
+        }
+        dmr_sm_note_system_replaced(dmr, &g_state);
+        const long want = owner ? 451000000L : 0L;
+        rc |= expect(!dmr->site_without_cc && dmr->cc_freq_hz == 0 && g_state.trunk_cc_freq == want
+                         && g_state.p25_cc_freq == want,
+                     owner ? "another owner's return stays" : "the XPT parking is no return any more");
+        cleanup();
+    }
+    return rc;
+}
+
+/* A grant of opcode @p o, feature set @p fid, for channel 2 (452 MHz in the harness's map) and TG @p tg, as a Tier III
+   grant or a Connect Plus voice grant lays it out, received with sync @p sync, protected or not. */
+static void
+grant_csbk(uint8_t o, uint8_t fid, int pf, int sync, uint8_t tg) {
+    uint8_t bits[196] = {0};
+    uint8_t bytes[24] = {0};
+    bytes[0] = (uint8_t)(0x80U | (pf ? 0x40U : 0U) | o);
+    bytes[1] = fid;
+    bytes[7] = tg;
+    if (fid == 0x06) {
+        bytes[8] = 0x20;
+        bytes[9] = 2;
+    } else {
+        bytes[3] = 0x20;
+        bytes[6] = tg;
+    }
+    for (int i = 0; i < 80; ++i) {
+        bits[i] = (uint8_t)((bytes[i / 8] >> (7 - (i % 8))) & 1);
+    }
+    g_state.synctype = g_state.lastsynctype = sync;
+    dmr_cspdu(&g_opts, &g_state, bits, bytes, 1, 0);
+}
+
+/* While the XPT rule stands, a grant or a clear of another system touches neither the tuner nor a followed XPT call. */
+static int
+dmr_other_system_leaves_xpt_calls_alone(void) {
+    static const struct {
+        uint8_t o;
+        uint8_t fid;
+        int pf;
+        int sync;
+    } k_grants[] = {{56, 0x00, 0, DSD_SYNC_DMR_BS_DATA_POS},
+                    {49, 0x00, 0, DSD_SYNC_DMR_MS_DATA},
+                    {0x03, 0x06, 1, DSD_SYNC_DMR_BS_DATA_POS}};
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_grants / sizeof k_grants[0]; ++i) {
+        if (setup(2.0f)) {
+            cleanup();
+            return 1;
+        }
+        const dmr_sm_ctx_t* dmr = park_on_xpt(0x0B);
+        cap_plus_map();
+        g_opts.trunk_tune_data_calls = 1;
+        g_state.last_vc_sync_time = 0;
+        grant_csbk(k_grants[i].o, k_grants[i].fid, k_grants[i].pf, k_grants[i].sync, 77U);
+        rc |= expect(dmr->site_without_cc && dmr->state != DMR_SM_TUNED && g_frequency == 451000000L,
+                     "a grant that proves no other system does not leave the XPT site");
+        cleanup();
+    }
+    for (int c = 0; c < 3; ++c) { // a Tier III clear of the call, a Connect Plus termination, a Tier III grant
+        if (setup(2.0f)) {
+            cleanup();
+            return 1;
+        }
+        const dmr_sm_ctx_t* dmr = park_on_xpt(0x0B);
+        cap_plus_map();
+        g_state.last_vc_sync_time = 0;
+        xpt_status_call(3, 77U);
+        rc |= expect(dmr->state == DMR_SM_TUNED && g_frequency == 452000000L, "an XPT call is followed");
+        test_accepted_voice_sync(&g_opts, &g_state, 0);
+        g_state.dmrburstL = g_state.dmrburstR = 9;
+        if (c == 0) {
+            uint8_t bits[196] = {0};
+            uint8_t bytes[24] = {0x80U | 46U};
+            put_csbk_bits(bits, 0U, bytes[0], 8U);
+            bits[31] = 1U; // a talkgroup's
+            put_csbk_bits(bits, 32U, 77U, 24U);
+            dmr_cspdu(&g_opts, &g_state, bits, bytes, 1, 0);
+        } else if (c == 1) {
+            site_csbk(0x0C, 0x06, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, 0U);
+        } else {
+            grant_csbk(49, 0x00, 0, DSD_SYNC_DMR_BS_DATA_POS, 88U); // another call on the followed slot
+        }
+        rc |= expect(dmr->state == DMR_SM_TUNED && g_frequency == 452000000L && dmr->slots[0].voice_active
+                         && dmr->vc_tg == 77,
+                     "another system's message on a followed XPT call ends nothing");
+        cleanup();
+    }
+    return rc;
+}
+
+/* What counts for a parked call's stay: the wanted call's own voice, through a loss of its signal and a heal, and not
+   data, nor the bookkeeping of a call whose voice is over. */
+static int
+dmr_scan_parked_call_evidence(void) {
+    int rc = 0;
+    for (int c = 0; c < 5; ++c) {
+        if (setup(c == 2 ? 0.5f : 2.0f)) {
+            cleanup();
+            return 1;
+        }
+        const dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
+        aloha(1);
+        g_opts.trunk_tune_data_calls = 1;
+        int stays = 1;
+        if (c != 4) {
+            parked_voice_lc(77U);
+        }
+        if (c == 0) { // the signal goes: the tail runs on
+            test_accepted_voice_sync(&g_opts, &g_state, 0);
+            noCarrier(&g_opts, &g_state);
+            decode_clock_advance_ms(1000U);
+        } else if (c == 1) { // data alone does not carry the call on
+            test_accepted_voice_sync(&g_opts, &g_state, 0);
+            for (int i = 0; i < 5; ++i) {
+                decode_clock_advance_ms(600U);
+                dmr_sm_emit_data_sync(&g_opts, &g_state, 0);
+            }
+            stays = 0;
+        } else if (c == 2) { // half a second of hangtime, whatever still updates the call's record
+            test_accepted_voice_sync(&g_opts, &g_state, 0);
+            decode_clock_advance_ms(700U);
+            (void)dsd_call_state_update_media(&g_state, 0, 1, dsd_decode_now_mono_s());
+            stays = 0;
+        } else if (c == 3) { // a loss heals into another epoch of the same transmission: its header holds again
+            decode_clock_advance_ms(100U);
+            (void)dsd_call_state_end_ex(&g_state, 0, dsd_decode_now_mono_s(), DSD_CALL_END_SYNC_LOSS);
+            decode_clock_advance_ms(100U);
+            parked_voice_lc(77U);
+        } else { // named while the machine had begun to hunt, still on the channel
+            dmr_sm_ctx_t* hunting = dmr_sm_get_ctx();
+            hunting->state = DMR_SM_HUNTING;
+            parked_voice_lc(77U);
+            hunting->state = DMR_SM_ON_CC;
+        }
+        char label[64];
+        DSD_SNPRINTF(label, sizeof label, "parked call evidence, case %d", c);
+        rc |= expect(dmr_sm_resident_call(dmr, &g_opts, &g_state) == stays, label);
+        cleanup();
+    }
+    return rc;
+}
+
+/* Voice heard on one channel says nothing of the next: a probe elsewhere, or a scan target without a DMR machine. */
+static int
+dmr_heard_voice_stays_with_its_channel(void) {
+    // Voice on the start frequency, which no tune of the machine's named, then the startup hunt's first probe.
+    if (setup(12.0f)) {
+        cleanup();
+        return 1;
+    }
+    single_system_cold_start(0);
+    g_opts.rigctl_sent_freq_hz = 0;
+    test_accepted_voice_sync(&g_opts, &g_state, 0);
+    int rc =
+        expect(dsd_frame_sync_hook_parked_voice_held(&g_opts, &g_state), "voice holds the start frequency's profile");
+    dmr_cold_start_first_probe(dmr_sm_get_ctx());
+    rc |= expect(g_frequency == 451000000L && !dsd_frame_sync_hook_parked_voice_held(&g_opts, &g_state),
+                 "the first probe starts without it");
+    cleanup();
+
+    if (setup(12.0f)) {
+        cleanup();
+        return 1;
+    }
+    single_system_cold_start(0);
+    aloha(1);
+    dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
+    test_accepted_voice_sync(&g_opts, &g_state, 0);
+    rc |= expect(dsd_frame_sync_hook_parked_voice_held(&g_opts, &g_state), "voice holds the parked channel's profile");
+    expire_acquisition(dmr);
+    rc |= expect(g_frequency == 451000000L && !dsd_frame_sync_hook_parked_voice_held(&g_opts, &g_state),
+                 "a probe of another channel starts without it");
+    cleanup();
+
+    if (setup(12.0f)) {
+        cleanup();
+        return 1;
+    }
+    (void)dsd_engine_trunk_scan_control(&g_opts, &g_state, DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE);
+    aloha(1);
+    rc |= expect(scan_left_dmr_target(20.0), "the scan goes on to a target without a DMR machine");
+    dmr = dmr_sm_get_ctx(); // a conventional DMR row's voice, on the standalone machine
+    dmr->heard_voice_m = dsd_decode_now_mono_s();
+    dmr->heard_voice_hz = 0;
+    dmr->heard_voice_generation = dsd_trunk_tuning_generation();
+    dmr->cc_rx_freq_hz = 0;
+    dmr->hangtime_s = 12.0;
+    g_opts.rigctl_sent_freq_hz = 0;
+    rc |= expect(!dsd_frame_sync_hook_parked_voice_held(&g_opts, &g_state), "where no DMR voice holds anything");
+    g_opts.trunk_scan_enabled = 0;
+    rc |= expect(dsd_frame_sync_hook_parked_voice_held(&g_opts, &g_state), "as it would for a DMR session");
+    g_opts.trunk_scan_enabled = 1;
+    cleanup();
+    return rc;
+}
+
+/* A parked call is the transmission its LC opened, held by its own voice: what a stale burst, a terminator before any
+   voice, a healing header or a forgotten colour code do to it. */
+static int
+dmr_parked_call_is_its_own_transmission(void) {
+    int rc = 0;
+    for (int c = 0; c < 6; ++c) {
+        if (setup(c >= 3 ? 2.0f : 0.5f)) {
+            cleanup();
+            return 1;
+        }
+        const dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
+        aloha(1);
+        if (c == 5) {
+            g_state.dmr_color_code = 7;
+        }
+        if (c == 3) {
+            (void)dsd_receive_edit_parse(&g_opts.receive, DSD_RECEIVE_DCC, 1, "7", "", "", NULL, 0);
+            g_state.dmr_color_code = 7;
+        }
+        int stays = 1;
+        if (c == 4) { // joined late: its voice came before the LC inside it, and it ends right after
+            dsd_call_observation call = {.protocol = DSD_SYNC_DMR_BS_VOICE_POS,
+                                         .slot = 0,
+                                         .kind = DSD_CALL_KIND_VOICE,
+                                         .observed_m = dsd_decode_now_mono_s()};
+            (void)dsd_call_state_observe(&g_state, &call, DSD_CALL_BOUNDARY_BEGIN);
+            test_accepted_voice_sync(&g_opts, &g_state, 0);
+            call.kind = DSD_CALL_KIND_GROUP_VOICE;
+            call.ota_target_id = call.policy_target_id = 77U;
+            (void)dsd_call_state_observe(&g_state, &call, DSD_CALL_BOUNDARY_CONTINUE);
+            dmr_sm_note_lc_identity(&g_opts, &g_state, 0, DSD_CALL_KIND_GROUP_VOICE, 77U, 2001U);
+            decode_clock_advance_ms(100U);
+            (void)dsd_call_state_end_ex(&g_state, 0, dsd_decode_now_mono_s(), DSD_CALL_END_TERMINATOR);
+            decode_clock_advance_ms(500U);
+        } else {
+            parked_voice_lc(77U);
+        }
+        if (c == 4) {
+            // judged below
+        } else if (c == 0) { // another call's LC, then a sync that brings no new voice
+            test_accepted_voice_sync(&g_opts, &g_state, 0);
+            decode_clock_advance_ms(600U);
+            parked_voice_lc(88U);
+            dmr_sm_emit_voice_sync(&g_opts, &g_state, 0);
+        } else if (c == 1) { // over before its first voice
+            decode_clock_advance_ms(100U);
+            (void)dsd_call_state_end_ex(&g_state, 0, dsd_decode_now_mono_s(), DSD_CALL_END_TERMINATOR);
+            decode_clock_advance_ms(100U);
+            stays = 0;
+        } else if (c == 2) { // a healing header is no voice: the tail still runs from the last
+            test_accepted_voice_sync(&g_opts, &g_state, 0);
+            decode_clock_advance_ms(200U);
+            (void)dsd_call_state_end_ex(&g_state, 0, dsd_decode_now_mono_s(), DSD_CALL_END_SYNC_LOSS);
+            decode_clock_advance_ms(100U);
+            parked_voice_lc(77U);
+            decode_clock_advance_ms(300U);
+            stays = 0;
+        } else if (c == 5) { // another repeater answers on the frequency
+            test_accepted_voice_sync(&g_opts, &g_state, 0);
+            (void)dsd_call_state_end_ex(&g_state, 0, dsd_decode_now_mono_s(), DSD_CALL_END_TERMINATOR);
+            g_state.dmr_color_code = 8;
+            stays = 0;
+        } else { // admitted by its colour code, which the loss of its signal forgets
+            test_accepted_voice_sync(&g_opts, &g_state, 0);
+            noCarrier(&g_opts, &g_state);
+            decode_clock_advance_ms(500U);
+        }
+        char label[64];
+        DSD_SNPRINTF(label, sizeof label, "a parked call's own transmission, case %d", c);
+        rc |= expect(dmr_sm_resident_call(dmr, &g_opts, &g_state) == stays, label);
+        cleanup();
+    }
+    return rc;
+}
+
+/* A wanted parked call keeps the recovery's probes off through its hangtime, and data keeps nothing. */
+static int
+dmr_no_probe_leaves_a_parked_call(void) {
+    if (setup(6.0f)) {
+        cleanup();
+        return 1;
+    }
+    aloha(1);
+    dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
+    parked_voice_lc(77U);
+    test_accepted_voice_sync(&g_opts, &g_state, 0);
+    dmr->cc_acquiring = 1;
+    dmr->cc_acquire_start_m = dsd_decode_now_mono_s();
+    const int tunes = g_cc_tunes;
+    for (int i = 0; i < 5; ++i) {
+        decode_clock_advance_ms(1000U);
+        dmr_sm_tick_ctx(dmr, &g_opts, &g_state);
+    }
+    int rc = expect(g_cc_tunes == tunes, "no probe within the parked call's hangtime");
+    for (int i = 0; i < 5; ++i) {
+        decode_clock_advance_ms(1000U);
+        dmr_sm_tick_ctx(dmr, &g_opts, &g_state);
+    }
+    rc |= expect(g_cc_tunes > tunes, "the recovery goes on after it");
+    cleanup();
+    return rc;
+}
+
+/* The busy view of a call on the parked XPT channel, at rest after a startup hunt or not: a held call being set up is
+   held already, a higher priority takes the receiver past the dwell, and data never keeps it. */
+static int
+dmr_parked_xpt_busy_view(void) {
+    int rc = 0;
+    for (int at_rest = 0; at_rest <= 1; ++at_rest) {
+        for (int c = 0; c < 3; ++c) {
+            if (setup(2.0f)) {
+                cleanup();
+                return 1;
+            }
+            dmr_sm_ctx_t* dmr = NULL;
+            if (at_rest) {
+                dmr = park_on_xpt(0x0B);
+            } else {
+                xpt_csbk(0x0B);
+                dmr = dmr_sm_get_ctx();
+            }
+            cap_plus_map();
+            g_opts.trunk_tune_data_calls = 1;
+            g_state.last_vc_sync_time = 0;
+            parked_voice_lc(77U);
+            int follows = 0;
+            if (c == 0) { // Hold on the call just named, which a status shows elsewhere as well
+                g_state.tg_hold = 77U;
+                xpt_status_call(3, 77U);
+            } else if (c == 1) { // data alone for longer than any window
+                for (int i = 0; i < 8; ++i) {
+                    decode_clock_advance_ms(600U);
+                    dmr_sm_emit_data_sync(&g_opts, &g_state, 0);
+                }
+                xpt_status_call(3, 88U);
+                follows = 1;
+            } else { // a preempting group of higher priority
+                dsd_tg_policy_entry row;
+                (void)dsd_tg_policy_make_exact_entry(88U, "A", "high", DSD_TG_POLICY_SOURCE_IMPORTED, &row);
+                row.priority = 70;
+                row.preempt = 1;
+                (void)dsd_tg_policy_upsert_exact(&g_state, &row, DSD_TG_POLICY_UPSERT_REPLACE_FIRST);
+                for (int i = 0; i < 6; ++i) {
+                    test_accepted_voice_sync(&g_opts, &g_state, 0);
+                    decode_clock_advance_ms(200U);
+                }
+                xpt_status_call(3, 88U);
+                follows = 1;
+            }
+            char label[64];
+            DSD_SNPRINTF(label, sizeof label, "parked XPT busy view: at rest %d, case %d", at_rest, c);
+            rc |= expect((dmr->state == DMR_SM_TUNED && g_frequency == 452000000L) == follows, label);
+            cleanup();
+        }
+    }
+    return rc;
+}
+
+/* A wanted call on the parked channel holds it against a Capacity Plus rest channel announced elsewhere, until its time
+   is up; one lost and heard again before any LC is still the held call. */
+static int
+dmr_parked_call_defers_a_rest_move(void) {
+    if (setup(2.0f)) {
+        cleanup();
+        return 1;
+    }
+    cap_plus_map();
+    cap_plus_idle(1U);
+    const dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
+    parked_voice_lc(77U);
+    test_accepted_voice_sync(&g_opts, &g_state, 0);
+    cap_plus_idle(4U);
+    int rc = expect(g_frequency == 451000000L && dmr->state == DMR_SM_ON_CC, "the rest channel waits for the call");
+    decode_clock_advance_ms(2100U);
+    cap_plus_idle(4U);
+    rc |= expect(g_frequency == 453000000L, "and the next status moves to it");
+    cleanup();
+
+    if (setup(2.0f)) {
+        cleanup();
+        return 1;
+    }
+    xpt_csbk(0x0B);
+    cap_plus_map();
+    dmr = dmr_sm_get_ctx();
+    g_state.last_vc_sync_time = 0;
+    g_state.tg_hold = 77U;
+    parked_voice_lc(77U);
+    for (int n = 0; n < 12; ++n) { // a long call: its LC is older than a setup may take
+        test_accepted_voice_sync(&g_opts, &g_state, 0);
+        decode_clock_advance_ms(200U);
+    }
+    (void)dsd_call_state_end_ex(&g_state, 0, dsd_decode_now_mono_s(), DSD_CALL_END_SYNC_LOSS);
+    dmr_sm_tick_ctx(dmr_sm_get_ctx(), &g_opts, &g_state);
+    decode_clock_advance_ms(100U);
+    test_accepted_voice_sync(&g_opts, &g_state, 0); // a burst is synced before its voice reopens the call
+    const dsd_call_observation again = {.protocol = DSD_SYNC_DMR_BS_VOICE_POS,
+                                        .slot = 0,
+                                        .kind = DSD_CALL_KIND_VOICE,
+                                        .observed_m = dsd_decode_now_mono_s()};
+    (void)dsd_call_state_observe(&g_state, &again, DSD_CALL_BOUNDARY_CONTINUE);
+    rc |= expect(dmr_sm_resident_call(dmr, &g_opts, &g_state), "a healed call is held by the burst that healed it");
+    xpt_status_call(3, 77U);
+    rc |= expect(dmr->state != DMR_SM_TUNED && g_frequency == 451000000L,
+                 "a held call heard again is not left for itself");
+    dmr_sm_tick_ctx(dmr_sm_get_ctx(), &g_opts, &g_state);
+    (void)dsd_call_state_end_ex(&g_state, 0, dsd_decode_now_mono_s(), DSD_CALL_END_TERMINATOR);
+    decode_clock_advance_ms(1800U); // past the last voice before the loss
+    rc |= expect(dmr_sm_resident_call(dmr, &g_opts, &g_state), "and has its tail, though it ends right after");
+    cleanup();
+    return rc;
+}
+
+/* DMR mono plays one slot: on a parked XPT channel the wanted call's, whichever slot it is on. */
+static int
+dmr_parked_xpt_mono_slot(void) {
+    if (setup(2.0f)) {
+        cleanup();
+        return 1;
+    }
+    xpt_csbk(0x0B);
+    g_opts.dmr_mono = 1;
+    int rc = expect(g_state.dmr_mono_slot == 0, "mono starts on slot 1");
+    for (int slot = 1; slot >= 0; --slot) {
+        dsd_call_observation call = {.protocol = DSD_SYNC_DMR_BS_VOICE_POS,
+                                     .slot = (uint8_t)slot,
+                                     .kind = DSD_CALL_KIND_GROUP_VOICE,
+                                     .ota_target_id = 77U,
+                                     .policy_target_id = 77U,
+                                     .ota_source_id = 2001U,
+                                     .observed_m = dsd_decode_now_mono_s()};
+        (void)dsd_call_state_observe(&g_state, &call, DSD_CALL_BOUNDARY_BEGIN);
+        dmr_sm_note_lc_identity(&g_opts, &g_state, slot, DSD_CALL_KIND_GROUP_VOICE, 77U, 2001U);
+        rc |= expect(g_state.dmr_mono_slot == slot, "mono plays the wanted parked call's slot");
+        g_state.dmr_confidence_voice_open[slot] = 1;
+        test_accepted_voice_sync(&g_opts, &g_state, slot);
+        (void)dsd_call_state_end_ex(&g_state, (uint8_t)slot, dsd_decode_now_mono_s(), DSD_CALL_END_TERMINATOR);
+        decode_clock_advance_ms(100U); // the next call starts within this one's hangtime
+    }
+    g_state.dmr_mono_slot = 1;
+    aloha(1);
+    rc |= expect(g_state.dmr_mono_slot == 0, "the site's end gives mono its default slot back");
+    cleanup();
+    return rc;
+}
+
+/* A replaced map or a RadioReference apply, then Return to CC in the same drain: the XPT channel is no return any more. */
+static int
+dmr_replaced_system_command_forgets_the_parking(void) {
+    int rc = 0;
+    for (int rr = 0; rr <= 1; ++rr) {
+        if (setup(0.0f)) {
+            cleanup();
+            return 1;
+        }
+        const dmr_sm_ctx_t* dmr = park_on_xpt(0x0B);
+        parked_voice_lc(77U);
+        test_accepted_voice_sync(&g_opts, &g_state, 0);
+        g_state.dmr_mono_slot = 1;
+        dsd_app_frontend_runtime_start(&g_opts, &g_state);
+        if (rr) {
+            dsd_app_rr_apply_payload apply;
+            DSD_MEMSET(&apply, 0, sizeof apply);
+            apply.trunking = 1;
+            apply.decode_mode = (int32_t)DSDCFG_MODE_DMR;
+            rc |= expect(dsd_app_command_set_rr_apply(&apply) > 0, "RR apply queued");
+        } else {
+            rc |=
+                expect(dsd_app_command_set_string(DSD_APP_CMD_IMPORT_CHANNEL_MAP, g_channels) > 0, "map import queued");
+        }
+        rc |= expect(dsd_app_command_action(DSD_APP_CMD_RETURN_CC) > 0, "return queued");
+        const int returns = g_returns;
+        const int tunes = g_cc_tunes;
+        g_frequency = 453000000L; // turned by hand, which nothing announced
+        (void)dsd_app_drain_cmds(&g_opts, &g_state);
+        rc |= expect(!dmr->site_without_cc && g_state.trunk_cc_freq != 451000000L && g_state.p25_cc_freq != 451000000L
+                         && g_returns == returns && g_cc_tunes == tunes && !dmr_sm_voice_heard(&g_opts, &g_state, 2.0)
+                         && g_state.dmr_mono_slot == 0,
+                     rr ? "an RR apply leaves no XPT return" : "a map import leaves no XPT return");
+        aloha(1);
+        rc |= expect(g_state.trunk_cc_freq == 453000000L, "and the new system's control channel is where the rig is");
+        dsd_app_frontend_runtime_stop();
+        cleanup();
+    }
+    return rc;
+}
+
+/* P25 took the receiver from a DMR call, and owns recovery when it is back: a DMR call heard then is the parked
+   channel's, not the old follow's. Nor does a message that ends no rule name the parked channel a TSCC. */
+static int
+dmr_parked_call_after_a_foreign_follow(int first) {
+    if (setup(2.0f)) {
+        cleanup();
+        return 1;
+    }
+    single_system_cold_start(1);
+    aloha(1);
+    xpt_csbk(0x0B);
+    dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
+    cap_plus_map();
+    const long home = g_frequency;
+    g_state.last_vc_sync_time = 0;
+    xpt_status_call(3, 66U);
+    int rc = expect(dmr->state == DMR_SM_TUNED, "an XPT call is followed");
+    g_state.trunk_vc_freq[0] = g_state.trunk_vc_freq[1] = 453000000L; // P25 takes the receiver
+    g_state.trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    g_opts.trunk_is_tuned = 0; // and brings it back
+    g_state.trunk_vc_freq[0] = g_state.trunk_vc_freq[1] = 0;
+    g_frequency = home;
+    g_state.last_vc_sync_time = 0;
+    if (first == 2) { // a PI header, whose status comes before its call
+        g_state.dmr_pi_precall_rx[0] = 1U;
+        g_state.dmr_pi_precall_m[0] = dsd_decode_now_mono_s();
+        decode_clock_advance_ms(60U);
+        xpt_status_call(3, 88U);
+        rc |=
+            expect(dmr->state != DMR_SM_TUNED && g_frequency == home, "a call its PI announces on return is not left");
+    }
+    if (first == 1) { // the first thing heard there is voice, not yet named, else the call's LC
+        test_accepted_voice_sync(&g_opts, &g_state, 0);
+        dsd_call_snapshot call;
+        rc |= expect(dmr->state != DMR_SM_TUNED
+                         && (dsd_call_state_get(&g_state, 0, &call) <= 0 || call.ota_target_id != 66U),
+                     "voice heard on return is not the old grant's");
+    }
+    parked_voice_lc(77U);
+    xpt_status_call(3, 88U);
+    rc |= expect(dmr->state != DMR_SM_TUNED && g_frequency == home, "the call heard on return is not left");
+    g_opts.audio_in_type = AUDIO_IN_RTL; // a radio input, whose centre names the channel
+    g_opts.rtlsdr_center_freq = (uint32_t)home;
+    site_csbk(25, 0x68, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, 0U);
+    rc |= expect(dmr->site_without_cc && dmr_t3_cc_confirmed_hz(&g_state) == 0
+                     && (g_state.rx_id.valid & DSD_RXID_CC_FREQ) == 0U,
+                 "an XPT channel is no control channel");
+    aloha(1); // which one that ends the rule does name
+    rc |= expect(!dmr->site_without_cc && dmr_t3_cc_confirmed_hz(&g_state) == home
+                     && (g_state.rx_id.valid & DSD_RXID_CC_FREQ) != 0U,
+                 "a Tier III control channel is one");
+    cleanup();
+    return rc;
+}
+
+static int
+dmr_parked_pi_after_a_foreign_follow(void) {
+    return dmr_parked_call_after_a_foreign_follow(2);
+}
+
+/* What a replaced system leaves to the next one: no PI an old follow would bring back, no unfinished return to its
+   parking, and no channel no one could read; and a follow is no one else's for a grant only shown. */
+static int
+dmr_replaced_system_starts_over(void) {
+    int rc = 0;
+    for (int c = 0; c < 4; ++c) {
+        if (setup(2.0f)) {
+            cleanup();
+            return 1;
+        }
+        single_system_cold_start(0);
+        dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
+        cap_plus_map();
+        aloha(1);
+        xpt_csbk(0x0B);
+        g_state.last_vc_sync_time = 0;
+        if (c == 0) { // the PI came during the old follow, which ends after the system was replaced
+            g_state.last_vc_sync_time = 0;
+            xpt_status_call(3, 66U);
+            decode_clock_advance_ms(100U);
+            g_state.dmr_pi_precall_rx[0] = 1U;
+            g_state.dmr_pi_precall_m[0] = dsd_decode_now_mono_s();
+            decode_clock_advance_ms(100U);
+            dmr_sm_note_system_replaced(dmr, &g_state);
+            g_opts.trunk_is_tuned = 0;
+            g_state.trunk_vc_freq[0] = g_state.trunk_vc_freq[1] = 0;
+            dmr_sm_retire_superseded_follow(&g_opts, &g_state);
+            rc |= expect(!dmr_sm_voice_heard(&g_opts, &g_state, 2.0), "a replaced system's PI stays gone");
+        } else if (c == 1) { // replaced while the return to the parking was being listened to
+            dmr_sm_begin_cc_acquisition(dmr, &g_opts, &g_state, g_state.trunk_cc_freq, 0U);
+            g_frequency = 454000000L; // turned by hand
+            dmr_sm_note_system_replaced(dmr, &g_state);
+            aloha(1);
+            rc |= expect(dmr->cc_confirmed && dmr->cc_freq_hz == 454000000L && g_state.trunk_cc_freq == 454000000L,
+                         "the new system's control channel is confirmed at once");
+        } else if (c == 2) { // not the machine's to forget: trunking off during a follow, and a grant shown meanwhile
+            xpt_status_call(3, 66U);
+            g_state.p25_vc_freq[0] = g_state.p25_vc_freq[1] = 452000000L; // as every accepted tune names it
+            g_opts.trunk_enable = 0;
+            g_state.trunk_vc_freq[0] = g_state.trunk_vc_freq[1] = 453000000L;
+            g_opts.trunk_enable = 1;
+            dmr_sm_tick_ctx(dmr, &g_opts, &g_state);
+            rc |= expect(dmr->state == DMR_SM_TUNED && !dmr_sm_foreign_follow(&g_opts, &g_state),
+                         "a grant only shown takes no follow over");
+        } else { // another system, on a channel the rig cannot name just now
+            g_frequency = 453000000L;
+            g_query_failed = 1;
+            site_csbk(49, 0x00, 1, 0, DSD_SYNC_DMR_BS_DATA_POS, 1, 0U);
+            rc |=
+                expect(g_state.trunk_cc_freq == 0 && dmr->cc_freq_hz == 0, "a site change no one can place names none");
+            g_query_failed = 0;
+            dmr->rx_query_retry_m = 0.0;
+            aloha(1);
+            rc |= expect(g_state.trunk_cc_freq == 453000000L && dmr->cc_confirmed, "until it is read");
+        }
+        cleanup();
+    }
+    return rc;
+}
+
+/* A channel only shown while trunking was off is no return of the system trunked next: while the machine has no control
+   channel of its own, a Tier III or Connect Plus grant returns to where it was heard. One the machine confirmed stays. */
+static int
+dmr_shown_channel_is_no_return(void) {
+    int rc = 0;
+    for (int c = 0; c < 4; ++c) { // Tier III on RTL and on rigctl, Connect Plus, a confirmed control channel
+        if (setup(2.0f)) {
+            cleanup();
+            return 1;
+        }
+        single_system_cold_start(0);
+        dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
+        cap_plus_map();
+        g_opts.use_rigctl = c == 1;
+        g_opts.audio_in_type = c == 1 ? AUDIO_IN_UDP : AUDIO_IN_RTL;
+        if (c == 3) {
+            aloha(1);
+        } else {
+            g_opts.trunk_enable = 0;
+            xpt_csbk(0x0B);
+            dmr_sm_note_system_replaced(dmr, &g_state); // an import, which tunes its system's channel
+        }
+        rc |= expect(g_state.trunk_cc_freq == 450000000L, "the channel heard is shown");
+        g_frequency = 451000000L;
+        g_opts.rtlsdr_center_freq = 451000000U;
+        dmr_sm_cold_start_note_retune(dmr, &g_opts, &g_state);
+        g_opts.trunk_enable = 1;
+        grant_csbk(c == 2 ? 0x03 : 49, c == 2 ? 0x06 : 0x00, 0, DSD_SYNC_DMR_BS_DATA_POS, 88U);
+        rc |= expect(dmr->state == DMR_SM_TUNED, "the grant heard there is followed");
+        rc |= expect(g_state.trunk_cc_freq == (c == 3 ? 450000000L : 451000000L),
+                     c == 3 ? "a confirmed control channel stays the return" : "and returns to where it was heard");
+        cleanup();
+    }
+    return rc;
+}
+
+/* A follow another machine's tune took the receiver from is no follow: the first XPT message after that machine's return
+   is judged where the receiver is parked. One the other machine only talked about stands. */
+static int
+dmr_superseded_follow_is_dropped(void) {
+    if (setup(0.0f)) {
+        cleanup();
+        return 1;
+    }
+    single_system_cold_start(1);
+    aloha(1);
+    dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
+    const long home = g_state.trunk_cc_freq;
+    dmr_sm_emit_group_grant_slot(&g_opts, &g_state, 452000000L, 2, 0, 1001, 2001);
+    g_state.trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25; // a grant P25 named and did not follow
+    dmr_preamble();
+    int rc = expect(dmr->state == DMR_SM_TUNED && g_state.trunk_recovery_protocol == DSD_TRUNK_RECOVERY_DMR,
+                    "an owner's name alone supersedes no follow");
+    g_state.trunk_vc_freq[0] = g_state.trunk_vc_freq[1] = 453000000L; // P25 follows elsewhere
+    g_frequency = 453000000L;
+    const int returns = g_returns;
+    g_state.trunk_sm_force_release = 1; // a release of the old follow the tuner deferred
+    dmr->t_tune_m -= 30.0;
+    dmr_sm_tick_ctx(dmr, &g_opts, &g_state);
+    rc |= expect(g_returns == returns && g_frequency == 453000000L && g_state.trunk_sm_force_release == 0,
+                 "the DMR deadlines take nothing from the other machine's call");
+    dmr->state = DMR_SM_TUNED;
+    dmr->vc_freq_hz = 452000000L;
+    g_state.trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    dmr_preamble();
+    rc |= expect(dmr->state == DMR_SM_ON_CC && g_opts.trunk_is_tuned == 1 && g_returns == returns
+                     && g_state.trunk_vc_freq[0] == 453000000L
+                     && g_state.trunk_recovery_protocol == DSD_TRUNK_RECOVERY_P25,
+                 "a superseded follow goes without touching the other machine's");
+    g_opts.trunk_is_tuned = 0; // P25 returned
+    g_state.trunk_vc_freq[0] = g_state.trunk_vc_freq[1] = 0;
+    g_frequency = home;
+    xpt_csbk(0x0B);
+    rc |= expect(dmr->site_without_cc && g_state.trunk_cc_freq == home, "and the site heard next is parked on");
+    cleanup();
+    return rc;
+}
+
+static int g_unconfirmed;
+
+static int
+sent_freq_unconfirmed(const dsd_opts* opts) {
+    (void)opts;
+    return g_unconfirmed;
+}
+
+/* The parking the frontends read goes with its scan target; a rig moved by hand parks where it is now; a PI header
+   holds the symbol profile no longer than the hangtime. */
+static int
+dmr_xpt_parking_is_the_targets_own(void) {
+    if (setup(0.5f)) {
+        cleanup();
+        return 1;
+    }
+    (void)dsd_engine_trunk_scan_control(&g_opts, &g_state, DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE);
+    xpt_csbk(0x0A);
+    int rc = expect(g_state.dmr_xpt_parked == 1U, "an XPT target publishes its parking");
+    rc |= expect(scan_left_dmr_target(20.0) && g_state.dmr_xpt_parked == 0U, "which the next target does not have");
+    cleanup();
+
+    if (setup(0.5f)) {
+        cleanup();
+        return 1;
+    }
+    single_system_cold_start(0);
+    aloha(1);
+    dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
+    dsd_rigctl_query_hooks_set((dsd_rigctl_query_hooks){.get_current_freq_hz = current_frequency,
+                                                        .sent_freq_unconfirmed = sent_freq_unconfirmed});
+    g_frequency = 452000000L; // the rig's own knob, which nothing announces
+    xpt_csbk(0x0B);
+    rc |= expect(dmr->cc_freq_hz == 452000000L, "a site heard first is read where the rig is");
+    dmr_sm_note_receiver_unknown(dmr);
+    dmr->site_without_cc = 0;
+    const int first = g_queries;
+    xpt_csbk(0x0B);
+    rc |= expect(g_queries - first == 1, "with one read");
+    g_query_failed = 1;
+    dmr->rx_read_m -= 30.0;
+    xpt_csbk(0x0B);
+    rc |= expect(dmr->cc_freq_hz == 452000000L, "a failed read keeps what was read before");
+    g_query_failed = 0;
+    dmr->rx_query_retry_m = 0.0;
+    g_frequency = 451000000L; // turned again on the same site: noticed once the reading is old
+    dmr->rx_read_m -= 30.0;
+    xpt_csbk(0x0B);
+    rc |= expect(dmr->cc_freq_hz == 451000000L, "an old reading is taken anew");
+    g_frequency = 453000000L;
+    dmr->rx_read_m -= 30.0;
+    g_unconfirmed = 1; // the client's last tune stays contradicted until the next one
+    const int queries = g_queries;
+    parked_voice_lc(77U); // heard before the move was noticed: the other channel's
+    g_state.dmr_pi_precall_rx[1] = 1U;
+    g_state.dmr_pi_precall_m[1] = dsd_decode_now_mono_s();
+    decode_clock_advance_ms(10U);
+    for (int i = 0; i < 5; ++i) {
+        xpt_csbk(0x0B);
+    }
+    rc |= expect(dmr->cc_freq_hz == 453000000L && g_state.trunk_cc_freq == 453000000L,
+                 "a rig moved by hand parks where it is");
+    rc |= expect(g_queries - queries <= 1, "and is read once, not by every message");
+    rc |= expect(!dmr_sm_resident_call(dmr, &g_opts, &g_state) && !dmr_sm_voice_heard(&g_opts, &g_state, 2.0),
+                 "without the calls of the channel left");
+    parked_voice_lc(77U);
+    rc |= expect(dmr_sm_resident_call(dmr, &g_opts, &g_state), "and with those heard there");
+    g_opts.trunk_enable = 0; // monitoring: the channel shown follows the knob as well
+    g_frequency = 452000000L;
+    dmr->rx_read_m -= 30.0;
+    xpt_csbk(0x0B);
+    rc |= expect(g_state.trunk_cc_freq == 452000000L, "a monitored XPT channel shows where the rig is");
+    g_opts.trunk_enable = 1;
+    g_unconfirmed = 0;
+    decode_clock_advance_ms(3000U); // past the call heard above, so only the PI header can hold
+    g_state.dmr_pi_precall_rx[0] = 1U;
+    g_state.dmr_pi_precall_m[0] = dsd_decode_now_mono_s() - 0.2;
+    rc |= expect(dsd_frame_sync_hook_parked_voice_held(&g_opts, &g_state), "a PI header holds within the hangtime");
+    g_state.dmr_pi_precall_m[0] = dsd_decode_now_mono_s() - 1.0;
+    rc |=
+        expect(!dsd_frame_sync_hook_parked_voice_held(&g_opts, &g_state), "a PI header's hold ends with the hangtime");
     cleanup();
     return rc;
 }
@@ -2986,6 +4317,31 @@ main(void) {
     rc |= dmr_cold_start_holds_validated_content();
     rc |= dmr_owner_named_without_confirmation_keeps_hunting();
     rc |= dmr_xpt_site_stays_in_place();
+    rc |= dmr_other_system_ends_the_xpt_rule();
+    rc |= dmr_other_messages_leave_the_xpt_rule();
+    rc |= dmr_assembled_mbc_ends_the_xpt_rule();
+    rc |= dmr_actionable_excluded_messages();
+    rc |= dmr_xpt_heard_elsewhere_changes_nothing();
+    rc |= dmr_xpt_free_repeater_candidate();
+    rc |= run_on_test_decode_clock(dmr_scan_stays_for_a_parked_call);
+    rc |= run_on_test_decode_clock(dmr_parked_xpt_call_is_not_left);
+    rc |= dmr_xpt_return_moves_with_the_site();
+    rc |= dmr_superseded_follow_is_dropped();
+    rc |= dmr_other_system_leaves_xpt_calls_alone();
+    rc |= run_on_test_decode_clock(dmr_scan_parked_call_evidence);
+    rc |= dmr_heard_voice_stays_with_its_channel();
+    rc |= run_on_test_decode_clock(dmr_parked_call_is_its_own_transmission);
+    rc |= run_on_test_decode_clock(dmr_no_probe_leaves_a_parked_call);
+    rc |= run_on_test_decode_clock(dmr_parked_xpt_busy_view);
+    rc |= dmr_parked_call_after_a_foreign_follow(0);
+    rc |= dmr_parked_call_after_a_foreign_follow(1);
+    rc |= run_on_test_decode_clock(dmr_parked_pi_after_a_foreign_follow);
+    rc |= run_on_test_decode_clock(dmr_replaced_system_starts_over);
+    rc |= run_on_test_decode_clock(dmr_shown_channel_is_no_return);
+    rc |= run_on_test_decode_clock(dmr_parked_xpt_mono_slot);
+    rc |= dmr_replaced_system_command_forgets_the_parking();
+    rc |= run_on_test_decode_clock(dmr_parked_call_defers_a_rest_move);
+    rc |= run_on_test_decode_clock(dmr_xpt_parking_is_the_targets_own);
     rc |= dmr_named_owner_settles_a_probe_in_flight();
     rc |= dmr_abandoned_carrier_gets_a_window();
     rc |= dmr_windows_hold_on_validated_content();

@@ -435,8 +435,9 @@ about 62 mi).
 
 Calls come first. Any call the decoder follows, including encrypted calls and data, makes a switch wait for it to
 end: "Waiting for this call to end before switching to …". A switch waits for a call at most 90 seconds. A call
-still going after that, or one the decoder never saw end, is cut. On a Hytera XPT site the pause between a call's
-transmissions (the hang time) reads as no call, so a switch can land between two of them.
+still going after that, or one the decoder never saw end, is cut. On a Hytera XPT site a call can start on the
+repeater the receiver is parked on; the pause after such a call (the hang time) reads as no call, so a switch can land
+between two of its transmissions. A call the decoder followed to another repeater keeps the switch waiting through it.
 
 A switch works like **Stop and switch**: the session stops, the app waits for Idle, and the new site starts with its
 own frequency, files and settings. Nothing you changed only for the old session carries over: a key or gain you

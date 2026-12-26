@@ -3948,7 +3948,8 @@ does.
   confirms no control channel (a data preamble, a Capacity Plus status naming a rest channel the map lacks, a Tier III
   or Connect Plus traffic channel) leaves the search running, so the receiver moves on once that frequency goes quiet.
   Under Auto the search starts once validated DMR content names DMR. A Hytera XPT site, which has no control
-  channel, ends it where it is, and its recovery only ever retunes the frequency it parks on.
+  channel, ends it where it is, and its recovery only ever retunes the frequency it parks on, until a checked message
+  there proves another trunking system: then the search goes on.
 - DMR recovery keeps its six-second loss grace and two-second probe windows even while data syncs continue without
   valid control, including after a Capacity Plus rest channel goes inactive. A probe's window starts when its backend
   tune completes; accepted control on that frequency ends the hunt. Every DMR window holds while DMR content passes the

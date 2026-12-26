@@ -429,6 +429,10 @@ During scanning:
   symbols of its sync search (62.5 ms at 4800 symbols/s, 125 ms at the 2400 symbols/s of NXDN48 and dPMR), so a
   target rotates up to that much after its dwell ends, not at the end of the search's 1800-symbol pass (375 ms or
   750 ms) as before. While frames keep arriving, the dwell is checked after every frame.
+- A wanted DMR call on the channel a DMR target is parked on (a Capacity Plus rest channel, a Tier III control channel
+  that carries calls too, a Hytera XPT repeater) holds the target as a followed call does, from the call's first checked
+  voice header to the end of its hangtime. A call the talkgroup policy or a receive filter turns down does not. An idle
+  XPT site does not hold the target.
 - A DMR call that is already under way when the receiver arrives on a target or a `-Y` row, or when a trunked call is
   followed, is muted and left out of call recordings until the call says whether it is encrypted. That is usually
   under a quarter of a second; it takes longer when reception is poor or the call sends a talker alias or GPS position
@@ -447,7 +451,7 @@ During scanning:
   not skipped at every visit for a width the DSP rate cannot filter — and otherwise re-arms, so a one-target list and an
   all-avoided list are unaffected and a target that becomes eligible later gets a full limit rather than an immediate
   hop. A `Y` hold suspends the cap, and releasing it starts a fresh full limit rather than the remainder; an `-I`
-  talkgroup hold suspends it only while the followed call matches the held talkgroup, and the limit runs from zero again
+  talkgroup hold suspends it only while the followed (or parked) call matches the held talkgroup, and the limit runs from zero again
   once that call ends, so other calls on the target are still capped. Operator hold release, clearing the last
   alternate's avoid and switching on a list that holds the first alternate restart the cap at the command; other
   suspension changes restart it at the first eligible decoder tick. Time spent waiting for input between those ticks
