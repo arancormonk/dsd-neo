@@ -284,9 +284,9 @@ on a rate other than 4800 symbols/s. Modulation controls display the saved confi
 A save records the configured trunking setting (`[trunking] enabled`), not the one the parked target's type runs. A
 config loaded while the scan runs cannot change its `[trunk_scan]` target lists or dwell and hold defaults, nor add a
 global `[trunking] chan_csv` or `p25_bandplan_csv`: those keep the values the scan started with and take effect at the
-next start. Its `[input] rtl_freq` does not move the receiver either, on any radio: a config that differs from the
-running input in its frequency alone reopens nothing, and one that reopens the input for something else (another gain,
-bandwidth or device) opens it on the frequency the scan has it on. While the scan is paused, the config's frequency
+next start. Its `[input] rtl_freq` does not move the receiver either, on any radio: a config that opens
+the input (another device, bandwidth or gain, or only another frequency than it was opened with, for all but an Airspy)
+opens it on the frequency the scan has it on, with a short gap. While the scan is paused, the config's frequency
 applies.
 
 For unlocked RTL P25 targets, the first unproductive 4800-symbol/s dwell tries CQPSK before the hunt moves to Phase 2.
