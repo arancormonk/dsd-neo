@@ -895,47 +895,36 @@ test_reception_end_retires_a_grant_bound_by_voice(void) {
     assert(dmr_sm_get_ctx()->vc_identity_known == 0);
 }
 
-/* A grant that still awaits its call is not another call's to end: a data grant beside voice on its slot, late-entry or named by
-   a checked LC, and a slotless one beside a checked LC of another talkgroup. */
+/* Once anything was heard on the followed carrier, what the follow announced goes with the reception, whatever was heard: the
+   carrier may be another system's now. */
 static void
-test_reception_end_keeps_a_grant_beside_another_call(void) {
-    for (int named = 0; named < 2; named++) {
+test_reception_end_after_traffic_names_nothing(void) {
+    enum { VOICE_BESIDE_DATA = 0, OTHER_CALL, DATA_HEARD, REGRANTED, CASES };
+
+    for (int which = VOICE_BESIDE_DATA; which < CASES; which++) {
         init_env();
         opts.trunk_tune_data_calls = 1;
-        dmr_sm_event_t ev = dmr_sm_ev_group_grant(VC_HZ, 20, /*tg*/ 5555, /*src*/ 55);
+        dmr_sm_event_t ev = dmr_sm_ev_group_grant(VC_HZ, 20, /*tg*/ 1234, /*src*/ 42);
         ev.slot = 0;
-        ev.kind = DSD_CALL_KIND_DATA;
+        ev.kind = which == VOICE_BESIDE_DATA || which == DATA_HEARD ? DSD_CALL_KIND_DATA : DSD_CALL_KIND_GROUP_VOICE;
         assert(dmr_sm_submit_grant(&opts, &state, &ev) == DMR_SM_GRANT_FOLLOWED);
-        const dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
-        if (named) {
-            observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 888U, 88U);
-            dmr_sm_note_lc_identity(&opts, &state, 0, DSD_CALL_KIND_GROUP_VOICE, 888U, 88U);
+        dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
+        if (which == DATA_HEARD) {
+            ctx->vc_media_heard = 1; /* a packet opens no call */
         } else {
-            observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
-            accepted_voice_sync(0U);
+            observe_call(1U, which == OTHER_CALL ? DSD_CALL_KIND_GROUP_VOICE : DSD_CALL_KIND_VOICE,
+                         which == OTHER_CALL ? 888U : 0U, 0U);
         }
-        assert(ctx->vc_identity_known == 1);
-        dmr_sm_note_reception_end(&opts, &state);
-        assert(ctx->vc_identity_known == 1 && ctx->vc_tg == 5555 && ctx->slots[0].voice_active == 0);
-        if (!named) { /* nor is the slot's record, which no call took */
-            assert(ctx->slots[0].target == 5555U && ctx->slots[0].data_call == 1U && ctx->slots[0].call_epoch == 0U);
-        }
-    }
-
-    for (int named = 0; named < 2; named++) {
-        init_env();
-        dmr_sm_emit_group_grant(&opts, &state, VC_HZ, /*lpcn*/ 0, /*tg*/ 1234, /*src*/ 42);
-        if (named) {
-            observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 888U, 88U);
-            dmr_sm_note_lc_identity(&opts, &state, 1, DSD_CALL_KIND_GROUP_VOICE, 888U, 88U);
-        } else {
-            observe_call(1U, DSD_CALL_KIND_VOICE, 0U, 0U); /* nothing says it is the grant's */
+        if (which == REGRANTED) {
+            assert(dsd_call_state_end(&state, 1U, 0.0) > 0);
+            assert(dmr_sm_submit_grant(&opts, &state, &ev) == DMR_SM_GRANT_IN_PLACE);
         }
         dmr_sm_note_reception_end(&opts, &state);
+        assert(ctx->state == DMR_SM_TUNED && ctx->vc_identity_known == 0);
         observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
         accepted_voice_sync(0U);
         dsd_call_snapshot call;
-        assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.ota_target_id == 1234U);
+        assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.ota_target_id == 0U);
     }
 }
 
@@ -996,22 +985,23 @@ test_reception_end_after_the_record_expired(void) {
     }
 }
 
-/* A call that ended before the seed was armed is not the one it is for. */
+/* The seeds of a follow nothing was heard on yet stand, whatever calls the slots had before it. */
 static void
 test_reception_end_keeps_a_fresh_seed(void) {
     init_env();
-    dsd_decode_clock_use_test(k_t0_ns); /* the clock stands: the order of events is not read from it */
+    dsd_decode_clock_use_test(k_t0_ns);
     clock_at_ms(0U);
     observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 111U, 11U);
-    assert(dsd_call_state_end(&state, 1U, 0.0) > 0);
+    clock_at_ms(10U);
+    dmr_sm_note_status_follow(&opts, &state, VC_HZ, 1, CC_HZ, DSD_TRUNK_TUNE_RESULT_OK,
+                              0U); /* it ends the calls left */
     dmr_sm_capplus_seed_arm(dmr_sm_get_ctx(), &state, 1, 700U, 2, VC_HZ, opts.rtlsdr_center_freq, 0U,
                             dsd_trunk_tuning_generation() - 1U);
-    dmr_sm_get_ctx()->state = DMR_SM_TUNED; /* the carrier adopted in place, which counts calls from before the seed */
-    dmr_sm_get_ctx()->vc_status_follow = 1;
-    dmr_sm_get_ctx()->t_carrier_m = 0.0;
-    dmr_sm_get_ctx()->vc_freq_hz = VC_HZ;
     dmr_sm_note_reception_end(&opts, &state);
-    assert(dmr_sm_get_ctx()->capplus_seed[1].armed == 1);
+    observe_call(1U, DSD_CALL_KIND_VOICE, 0U, 0U);
+    accepted_voice_sync(1U);
+    dsd_call_snapshot call;
+    assert(dsd_call_state_get(&state, 1U, &call) > 0 && call.ota_target_id == 700U);
     dsd_decode_clock_use_system();
 }
 
@@ -1299,7 +1289,7 @@ main(int argc, char** argv) {
     test_reception_end_retires_a_grant_bound_by_voice();
     test_reception_end_keeps_a_fresh_seed();
     test_reception_end_after_the_record_expired();
-    test_reception_end_keeps_a_grant_beside_another_call();
+    test_reception_end_after_traffic_names_nothing();
     test_reception_end_drops_a_seed_bound_unnamed();
     test_p_clear_mono_stays_on_followed_slot();
     test_p_clear_named_tscc_becomes_candidate();

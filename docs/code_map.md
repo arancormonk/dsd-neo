@@ -18210,9 +18210,11 @@ Private per-protocol modules worth knowing about:
   (`dmr_reception.h`) closes the MBE captures and the audio no call owns, and `dmr_sm_note_reception_end()` retires
   each slot as for an assignment that ended (`dmr_sm_retire_slot()`: the call, the followed grant's identity, the
   Capacity Plus seed, crypto, talker metadata), with its voice held until its next call says how it is encrypted; the
-  follow's timers and each slot's last activity stay. A call the first burst against the order began goes too, and is
-  found again by its next LC. Every exit clears a burst hint left at voice, since it drops the slot's staged audio and
-  the mixer's slot preference reads the hint. The gate's lock goes at every exit, so until the next reception proves a
+  follow's timers and each slot's last activity stay, and what the follow announced stands only where nothing was
+  heard since its tune (`dmr_sm_follow_is_unheard()`: the tune's own landing ends the loop too), so after a takeover
+  the next call is named by its own LC alone. A call the first burst against the order began goes too, and is found
+  again by its next LC. Every exit clears a burst hint left at voice, since it drops the slot's staged audio and the
+  mixer's slot preference reads the hint. The gate's lock goes at every exit, so until the next reception proves a
   colour code its data bursts, idles aside, are dropped while they are pending. A carrier boundary and a gap in the
   radio stream are the engine's to settle: over a gap the colour code and RAS evidence stay
   (`dmr_reception_is_the_engines()`, `dmr_reception.h`). Limits: a voice burst that comes first after such a takeover
