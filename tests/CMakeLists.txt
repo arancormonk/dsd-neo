@@ -34122,6 +34122,7 @@ if(
             "LINKER:--wrap=dsd_symbol_note_timing_rate"
             "LINKER:--wrap=io_control_set_freq_tagged"
             "LINKER:--wrap=dsd_audio_switch_output_device"
+            "LINKER:--wrap=dsd_engine_rigctl_peer_before_tune"
             "LINKER:--wrap=rtl_stream_request_config_ppm"
             "LINKER:--wrap=rtl_stream_take_refused_config_ppm"
             "LINKER:--wrap=dsd_audio_reconfigure_output_for_input_policy"

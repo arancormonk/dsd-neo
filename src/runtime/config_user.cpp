@@ -2649,97 +2649,6 @@ dsd_user_config_radio_input_spec(const dsdneoUserConfig* cfg, const dsd_opts* op
     }
 }
 
-/* Field @p index of the running input's spec into @p out, "" when it has none; -1 when it does not fit. */
-static int
-running_spec_field(const dsd_opts* opts, size_t index, char* out, size_t out_size) {
-    char buf[sizeof opts->audio_in_dev];
-    char* tok[10] = {nullptr};
-    const size_t n = split_colon_tokens(buf, sizeof buf, opts->audio_in_dev, tok, sizeof(tok) / sizeof(tok[0]));
-    const char* text = index < n ? tok[index] : "";
-    if (strlen(text) >= out_size) {
-        return -1;
-    }
-    DSD_SNPRINTF(out, out_size, "%s", text);
-    return 0;
-}
-
-/* Whether @p cfg's tuning keys, a value left out read as the spec reads it, are the ones the session would save. */
-static int
-config_repeats_live_tuning(const dsdneoUserConfig* cfg, const dsd_opts* opts, const dsd_state* state) {
-    dsdneoUserConfig live;
-    dsd_user_config_init(&live);
-    snapshot_apply_live_rtl_values(opts, state, &live);
-    const int dynamic = dsd_squelch_mode_is_dynamic(live.rtl_sql_mode);
-    const int same_squelch = dynamic == dsd_squelch_mode_is_dynamic(cfg->rtl_sql_mode)
-                             && (dynamic ? live.rtl_sql_mode == cfg->rtl_sql_mode
-                                               && user_config_sql_margin_db(&live) == user_config_sql_margin_db(cfg)
-                                         : live.rtl_sql == cfg->rtl_sql);
-    return same_squelch && (!dsd_user_config_rtl_gain_is_set(cfg) || cfg->rtl_gain == live.rtl_gain)
-           && (!cfg->rtl_ppm_is_set || cfg->rtl_ppm == live.rtl_ppm)
-           && (!cfg->rtl_bw_khz || cfg->rtl_bw_khz == live.rtl_bw_khz)
-           && (!cfg->rtl_volume || cfg->rtl_volume == live.rtl_volume);
-}
-
-/* Whether @p cfg opens the RTL-SDR or rtl_tcp server @p opts runs with the values the session runs: for a running spec
-   that names no frequency, and so none of the fields after it. */
-static int
-config_repeats_running_radio(const dsdneoUserConfig* cfg, const dsd_opts* opts, const dsd_state* state) {
-    if (cfg->input_source == DSDCFG_INPUT_RTLTCP) {
-        char head[sizeof opts->audio_in_dev];
-        dsdneoUserConfig bare = *cfg;
-        bare.rtl_freq[0] = '\0';
-        if (format_rtltcp_input_spec(&bare, opts, head, sizeof head) != 0 || strcmp(head, opts->audio_in_dev) != 0) {
-            return 0;
-        }
-    } else {
-        char dev[DSD_RTL_SERIAL_MAX + 8];
-        char wanted[DSD_RTL_SERIAL_MAX + 8];
-        format_rtl_device_field(cfg, wanted, sizeof wanted);
-        if (running_spec_field(opts, 1U, dev, sizeof dev) != 0 || strcmp(dev[0] != '\0' ? dev : "0", wanted) != 0) {
-            return 0;
-        }
-    }
-    return config_repeats_live_tuning(cfg, opts, state);
-}
-
-/* Whether @p cfg, an RTL-SDR or rtl_tcp [input], builds the spec of the one @p opts runs but for its frequency, with the
-   running spec's then written to its rtl_freq ("" when that names none). */
-static int
-config_moves_only_the_frequency(dsdneoUserConfig* cfg, const dsd_opts* opts, const dsd_state* state) {
-    size_t freq_field = 2U;
-    if (cfg->input_source == DSDCFG_INPUT_RTLTCP && dsd_opts_audio_in_dev_is_rtltcp_spec(opts->audio_in_dev)) {
-        freq_field = 3U;
-    } else if (cfg->input_source != DSDCFG_INPUT_RTL || !dsd_opts_audio_in_dev_is_rtl_spec(opts->audio_in_dev)) {
-        return 0;
-    }
-    if (running_spec_field(opts, freq_field, cfg->rtl_freq, sizeof cfg->rtl_freq) != 0) {
-        return 0;
-    }
-    if (cfg->rtl_freq[0] == '\0') {
-        return config_repeats_running_radio(cfg, opts, state);
-    }
-    char spec[sizeof opts->audio_in_dev];
-    return dsd_user_config_radio_input_spec(cfg, opts, spec, sizeof spec) == 0 && strcmp(spec, opts->audio_in_dev) == 0;
-}
-
-int
-dsd_user_config_keep_running_frequency(dsdneoUserConfig* cfg, const dsd_opts* opts, const dsd_state* state) {
-    if (!cfg || !opts || !state || !cfg->has_input || cfg->rtl_freq[0] == '\0') {
-        return 0;
-    }
-    char wanted[sizeof cfg->rtl_freq];
-    DSD_SNPRINTF(wanted, sizeof wanted, "%s", cfg->rtl_freq);
-    if (state->rtl_ctx != nullptr && config_moves_only_the_frequency(cfg, opts, state)) {
-        return 1;
-    }
-    if (opts->rtlsdr_center_freq > 0U) {
-        DSD_SNPRINTF(cfg->rtl_freq, sizeof cfg->rtl_freq, "%u", opts->rtlsdr_center_freq);
-    } else {
-        DSD_SNPRINTF(cfg->rtl_freq, sizeof cfg->rtl_freq, "%s", wanted);
-    }
-    return 0;
-}
-
 int
 dsd_user_config_input_sets_device(const dsdneoUserConfig* cfg) {
     if (!cfg || !cfg->has_input) {
@@ -3609,6 +3518,75 @@ snapshot_other_input_config(const dsd_opts* opts, const dsd_state* state, dsdneo
         cfg->rtl_auto_ppm = opts->rtl_auto_ppm ? 1 : 0;
         cfg->rtl_auto_ppm_is_set = 1;
     }
+}
+
+/* Whether @p cfg names the dongle or the rtl_tcp server @p live, the session's own [input], names. */
+static int
+names_the_running_device(const dsdneoUserConfig* cfg, const dsdneoUserConfig* live) {
+    if (cfg->input_source != live->input_source || cfg->rtl_serial_invalid || live->rtl_serial_invalid) {
+        return 0;
+    }
+    if (cfg->input_source == DSDCFG_INPUT_RTLTCP) {
+        return strcmp(cfg->rtltcp_host, live->rtltcp_host) == 0
+               && (cfg->rtltcp_port ? cfg->rtltcp_port : 1234) == (live->rtltcp_port ? live->rtltcp_port : 1234);
+    }
+    if (cfg->rtl_serial[0] != '\0' || live->rtl_serial[0] != '\0') {
+        return strcmp(cfg->rtl_serial, live->rtl_serial) == 0;
+    }
+    return std::max(cfg->rtl_device, 0) == live->rtl_device;
+}
+
+/* Whether the squelch @p cfg names, if it names one, is the one @p live runs. The level counts under a dynamic squelch
+   too: a switch back, and a save, find it there. */
+static int
+names_the_running_squelch(const dsdneoUserConfig* cfg, const dsdneoUserConfig* live) {
+    if (!cfg->rtl_sql_is_set) {
+        return 1;
+    }
+    const int dynamic = dsd_squelch_mode_is_dynamic(cfg->rtl_sql_mode);
+    if (cfg->rtl_sql != live->rtl_sql || dynamic != dsd_squelch_mode_is_dynamic(live->rtl_sql_mode)) {
+        return 0;
+    }
+    return !dynamic
+           || (cfg->rtl_sql_mode == live->rtl_sql_mode
+               && user_config_sql_margin_db(cfg) == user_config_sql_margin_db(live));
+}
+
+/* Whether the gain, DSP bandwidth and monitor volume @p cfg names are the ones @p live runs. */
+static int
+names_the_running_values(const dsdneoUserConfig* cfg, const dsdneoUserConfig* live) {
+    return (!cfg->rtl_bw_khz || dsd_analog_rtl_dsp_bw_or_default(cfg->rtl_bw_khz) == live->rtl_bw_khz)
+           && (!dsd_user_config_rtl_gain_is_set(cfg) || cfg->rtl_gain == live->rtl_gain)
+           && (!cfg->rtl_volume || dsd_opts_rtl_volume_multiplier_or_default(cfg->rtl_volume) == live->rtl_volume);
+}
+
+int
+dsd_user_config_repeats_running_radio(const dsdneoUserConfig* cfg, const dsd_opts* opts, const dsd_state* state) {
+    if (!cfg || !opts || !state || !cfg->has_input
+        || (cfg->input_source != DSDCFG_INPUT_RTL && cfg->input_source != DSDCFG_INPUT_RTLTCP)) {
+        return 0;
+    }
+    dsdneoUserConfig live;
+    dsd_user_config_init(&live);
+    snapshot_other_input_config(opts, state, &live);
+    return names_the_running_device(cfg, &live) && names_the_running_values(cfg, &live)
+           && names_the_running_squelch(cfg, &live);
+}
+
+uint32_t
+dsd_user_config_opened_frequency(const dsd_opts* opts) {
+    if (!opts) {
+        return 0U;
+    }
+    const int tcp = dsd_opts_audio_in_dev_is_rtltcp_spec(opts->audio_in_dev);
+    if (!tcp && !dsd_opts_audio_in_dev_is_rtl_spec(opts->audio_in_dev)) {
+        return 0U;
+    }
+    char buf[sizeof opts->audio_in_dev];
+    char* tok[5] = {nullptr};
+    const size_t field = tcp ? 3U : 2U;
+    const size_t n = split_colon_tokens(buf, sizeof buf, opts->audio_in_dev, tok, sizeof(tok) / sizeof(tok[0]));
+    return n > field ? dsd_parse_freq_hz(tok[field]) : 0U;
 }
 
 static void

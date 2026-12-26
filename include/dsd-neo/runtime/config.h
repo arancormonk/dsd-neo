@@ -1061,17 +1061,18 @@ int dsd_user_config_scanner_after(const dsdneoUserConfig* cfg, const dsd_opts* o
 int dsd_user_config_radio_input_spec(const dsdneoUserConfig* cfg, const dsd_opts* opts, char* out, size_t out_size);
 
 /**
- * @brief Name in @p cfg's [input] the frequency a scan that goes on has the receiver on, in place of its own rtl_freq,
- * so that the config moves nothing.
+ * @brief Whether @p cfg's RTL-SDR or rtl_tcp [input] asks for the receiver that runs, as it runs: the same dongle or
+ * server, at the gain (under --trunk-scan the configured one), DSP bandwidth, squelch (the level beneath a
+ * dynamic one included) and monitor volume in force, a key it leaves out asking for nothing.
  *
- * The spec of an RTL-SDR or rtl_tcp input names the frequency it was opened on, not the one it is on. So a config that
- * builds the running spec but for its frequency gets that spec's, or none when that names none: it is then the running
- * input's own, and reopens nothing. Any other config, and every one while the receiver is stopped (no
- * dsd_state::rtl_ctx), opens a receiver, on dsd_opts::rtlsdr_center_freq. A config with no rtl_freq is left alone.
- *
- * @return 1 when the config asks for the running spec but for its frequency, else 0.
+ * Read from the live options, not from the text of the spec the input was opened with, which a live edit does not
+ * rewrite. The frequency and the correction are the caller's: a scan or a rigctl peer can own the first, and the
+ * receiver takes the second as it runs.
  */
-int dsd_user_config_keep_running_frequency(dsdneoUserConfig* cfg, const dsd_opts* opts, const dsd_state* state);
+int dsd_user_config_repeats_running_radio(const dsdneoUserConfig* cfg, const dsd_opts* opts, const dsd_state* state);
+
+/** @brief The frequency an RTL-SDR or rtl_tcp input was opened on, as its spec names it; 0 for none, or another input. */
+uint32_t dsd_user_config_opened_frequency(const dsd_opts* opts);
 
 /**
  * @brief Whether applying @p cfg's [input] sets the input device (opts->audio_in_dev): a `pulse`, `soapy` or `airspy`

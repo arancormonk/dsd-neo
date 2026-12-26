@@ -8,6 +8,7 @@
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
+#include <dsd-neo/core/power.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
@@ -87,6 +88,11 @@ static int g_controls_rc;
 static int g_tunes;
 static uint32_t g_tuned_hz[MAX_OPENS];
 static int g_tune_rc[MAX_OPENS];
+/* The frequency the rigctl peer confirmed last (0: unknown), and a reply that never comes: the peer took the request. */
+static uint32_t g_peer_hz;
+
+enum { REPLY_LOST = -2 };
+
 /* The config's corrections asked for, and one the receiver refused, waiting to be told. */
 static int g_config_ppms;
 static int g_refused_ppm;
@@ -115,6 +121,7 @@ int __real_io_control_set_freq_tagged(dsd_opts* opts, const dsd_state* state, ui
                                       dsd_input_cut* rigctl_mark);
 int __wrap_io_control_set_freq_tagged(dsd_opts* opts, const dsd_state* state, uint32_t hz, uint64_t* out_pending_id,
                                       dsd_input_cut* rigctl_mark);
+uint32_t __wrap_dsd_engine_rigctl_peer_before_tune(const dsd_opts* opts);
 int __real_rtl_stream_request_config_ppm(dsd_opts* opts, int ppm);
 int __wrap_rtl_stream_request_config_ppm(dsd_opts* opts, int ppm);
 int __wrap_rtl_stream_take_refused_config_ppm(int* out_asked_ppm);
@@ -143,9 +150,18 @@ __wrap_io_control_set_freq_tagged(dsd_opts* opts, const dsd_state* state, uint32
     const int rc = index < MAX_OPENS ? g_tune_rc[index] : 0;
     if (rc == 0) {
         opts->rtlsdr_center_freq = hz;
-        opts->rigctl_sent_freq_hz = hz;
+        g_peer_hz = hz;
+    } else if (rc == REPLY_LOST) {
+        g_peer_hz = 0U;
     }
+    opts->rigctl_sent_freq_hz = g_peer_hz;
     return rc;
+}
+
+uint32_t
+__wrap_dsd_engine_rigctl_peer_before_tune(const dsd_opts* opts) {
+    (void)opts;
+    return g_peer_hz;
 }
 
 int
@@ -394,6 +410,7 @@ session_on(const char* dev) {
     g_state->rtl_ctx = (RtlSdrContext*)(void*)g_stream_token;
     g_opts->rtl_dev_index = 0;
     g_applied_hz = 0U;
+    g_peer_hz = 851012500U;
     g_output_rate_hz = 48000U;
     g_reader_rate_hz = 48000;
     g_next_output_rate_hz = 0U;
@@ -889,17 +906,21 @@ test_tune_in_progress_refuses_every_reopen(void) {
         }
     }
 
-    /* A manual tune that timed out leaves its target in the options, with the receiver still on the channel before. */
-    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "the applied channel during a manual tune");
-    session_on(k_rtl);
-    g_opts->rtlsdr_center_freq = 852000000U;
-    g_applied_hz = 850100000U;
-    dsd_engine_manual_tune_note_pending(g_state, DSD_MANUAL_TUNE_ENTRY, 79U, 852000000U, 850100000U, -1, 0U, 0U);
-    config_own_source(k_rtl);
-    config_key("rtl_freq", "850100000");
-    rc |= apply();
-    rc |= refused_for_the_tune();
-    dsd_engine_manual_tune_supersede(g_state);
+    /* A manual tune that timed out leaves its target in the options, with the receiver still on the channel before: a
+       config that names either waits. */
+    static const char* const k_named[] = {"850100000", "852000000"};
+    for (size_t i = 0; i < sizeof k_named / sizeof k_named[0]; i++) {
+        DSD_SNPRINTF(g_label, sizeof g_label, "rtl_freq = %s during a manual tune", k_named[i]);
+        session_on(k_rtl);
+        g_opts->rtlsdr_center_freq = 852000000U;
+        g_applied_hz = 850100000U;
+        dsd_engine_manual_tune_note_pending(g_state, DSD_MANUAL_TUNE_ENTRY, 79U, 852000000U, 850100000U, -1, 0U, 0U);
+        config_own_source(k_rtl);
+        config_key("rtl_freq", k_named[i]);
+        rc |= apply();
+        rc |= refused_for_the_tune();
+        dsd_engine_manual_tune_supersede(g_state);
+    }
     return rc;
 }
 
@@ -2115,6 +2136,106 @@ test_other_receivers_open_on_the_scans_row(void) {
     return rc;
 }
 
+/* An RTL-SDR or rtl_tcp config is compared with the receiver as it runs, not with the text of the spec it was opened
+   with, which a live edit does not rewrite: under a scan, where the frequency is left out, and without one. A key the
+   config leaves out asks for nothing, and the same receiver spelled another way is the same. */
+static int
+test_rtl_config_is_compared_with_what_runs(void) {
+    static const struct {
+        const char* name;
+        const char* dev;
+        int bw_khz; /* what runs: 48, 2 and off at the open */
+        int volume;
+        int sql_db;
+        int margin_db; /* 0: a level squelch */
+        const char* key;
+        const char* value;
+        int opens;
+    } k_cases[] = {
+        {"the bandwidth lowered since", k_rtl, 24, 2, 0, 0, "rtl_bw_khz", "48", 1},
+        {"the bandwidth lowered since, repeated", k_rtl, 24, 2, 0, 0, "rtl_bw_khz", "24", 0},
+        {"the volume raised since", k_rtl, 48, 3, 0, 0, "rtl_volume", "2", 1},
+        {"the squelch set since", k_rtl, 48, 2, -50, 0, "rtl_sql", "0", 1},
+        {"the squelch set since, not named", k_rtl, 48, 2, -50, 0, "rtl_ppm", "0", 0},
+        {"another level under auto", "rtl:0", 48, 2, -50, 8, "rtl_sql", "-60", 1},
+        {"the same level under auto", "rtl:0", 48, 2, -50, 8, "rtl_sql", "-50", 0},
+        {"another margin under auto", "rtl:0", 48, 2, -50, 12, "rtl_sql", "-50", 1},
+        {"a short spec", "rtl:0:851012500:22:0:48:0", 48, 2, 0, 0, "rtl_volume", "2", 0},
+        {"no device field", "rtl::851012500:22:0:48:0:2", 48, 2, 0, 0, "rtl_device", "0", 0},
+        {"a serial", "rtl:00000009:851012500:22:0:48:0:2", 48, 2, 0, 0, "rtl_serial", "00000009", 0},
+        {"another serial", "rtl:00000009:851012500:22:0:48:0:2", 48, 2, 0, 0, "rtl_serial", "00000008", 1},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        for (int scan = 0; scan <= 1; scan++) {
+            DSD_SNPRINTF(g_label, sizeof g_label, "%s, %s", k_cases[i].name, scan ? "-Y scan" : "no scan");
+            session_on(k_rtl);
+            DSD_SNPRINTF(g_opts->audio_in_dev, sizeof g_opts->audio_in_dev, "%s", k_cases[i].dev);
+            const uint32_t row_hz = scan ? 853012500U : 851012500U;
+            if (scan) {
+                (void)scan_on_a_row(SCAN_Y, row_hz);
+            }
+            dsd_opts_set_rtl_dsp_bw(g_opts, k_cases[i].bw_khz, DSD_RTL_DSP_BW_SOURCE_EXPLICIT);
+            g_opts->rtl_volume_multiplier = k_cases[i].volume;
+            g_opts->rtl_squelch_level = dsd_squelch_level_from_sql(k_cases[i].sql_db);
+            if (k_cases[i].margin_db) {
+                g_opts->rtl_squelch_mode = DSD_SQUELCH_MODE_AUTO;
+                g_opts->rtl_squelch_margin_db = k_cases[i].margin_db;
+            }
+            config_input();
+            config_key("source", "rtl");
+            config_key("rtl_freq", scan ? "852012500" : "851012500");
+            config_key(k_cases[i].key, k_cases[i].value);
+            if (k_cases[i].margin_db) {
+                config_key("rtl_sql_mode", "auto");
+                config_key("rtl_sql_margin_db", "8");
+            }
+            rc |= apply();
+            rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
+            rc |= expect_int("opens", g_creates, k_cases[i].opens);
+            rc |= expect_int("the session's frequency", (long)g_opts->rtlsdr_center_freq, (long)row_hz);
+            if (!k_cases[i].opens) {
+                rc |= expect_str("the input", g_opts->audio_in_dev, k_cases[i].dev);
+            }
+            static dsdneoUserConfig saved;
+            dsd_snapshot_opts_to_user_config(g_opts, g_state, &saved);
+            rc |= expect_int("a save's bandwidth", saved.rtl_bw_khz, g_cfg.rtl_bw_khz ? g_cfg.rtl_bw_khz : 48);
+            rc |= expect_int("a save's volume", saved.rtl_volume, g_cfg.rtl_volume ? g_cfg.rtl_volume : 2);
+            if (g_cfg.rtl_sql_is_set) {
+                rc |= expect_int("a save's level", saved.rtl_sql, g_cfg.rtl_sql);
+            }
+        }
+    }
+    return rc;
+}
+
+/* A stopped receiver a config names while a scan goes on opens on the scan's row, the channel it was opened on
+   included, whatever frequency the config names. */
+static int
+test_rtl_config_over_a_stopped_receiver(void) {
+    static const char* const k_devs[] = {k_rtl, "rtltcp:127.0.0.1:1234:851012500:22:0:48:0:2"};
+    static const char* const k_freqs[] = {"851012500", "852012500"};
+    int rc = 0;
+    for (size_t d = 0; d < sizeof k_devs / sizeof k_devs[0]; d++) {
+        for (size_t f = 0; f < sizeof k_freqs / sizeof k_freqs[0]; f++) {
+            DSD_SNPRINTF(g_label, sizeof g_label, "%s stopped, rtl_freq = %s, -Y scan", k_devs[d], k_freqs[f]);
+            session_on(d == 0 ? k_rtl : k_rtltcp);
+            DSD_SNPRINTF(g_opts->audio_in_dev, sizeof g_opts->audio_in_dev, "%s", k_devs[d]);
+            g_state->rtl_ctx = NULL;
+            (void)scan_on_a_row(SCAN_Y, 851012500U);
+            config_own_source(d == 0 ? k_rtl : k_rtltcp);
+            config_key("rtl_freq", k_freqs[f]);
+            rc |= apply();
+            rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
+            rc |= expect_int("opens", g_creates, 1);
+            rc |= expect_int("on the row", (long)g_opens[0].freq_hz, 851012500L);
+            rc |= expect_int("a stream runs", g_state->rtl_ctx != NULL, 1);
+        }
+    }
+    return rc;
+}
+
 /* A command whose restart fails, and the start that would put the input back too, says that no input runs, after what
    it says of itself; one whose input came back does not. */
 static int
@@ -2200,7 +2321,8 @@ test_airspy_config_beside_rigctl(void) {
     rc |= apply();
     rc |= expect_int("failed", dsd_app_command_test_last_failed(), 1);
     rc |= expect_str("the status line", g_state->ui_msg,
-                     "Config not applied: the rigctl peer did not take the frequency; autosave off for this session");
+                     "Config not applied: the rigctl peer did not confirm the frequency; autosave off for this "
+                     "session");
     rc |= expect_int("opens", g_creates, 0);
     rc |= expect_int("tunes", g_tunes, 1);
     rc |= expect_int("the capture goes on", g_opts->iq_capture_requested, 1);
@@ -2224,6 +2346,109 @@ test_airspy_config_beside_rigctl(void) {
         rc |= expect_int("where the peer is", (long)g_opts->rtlsdr_center_freq, stays ? 852012500L : 851012500L);
         rc |= expect_says("Config not applied");
         rc |= expect_int("said", strstr(g_state->ui_msg, "the rigctl peer stays on 852.012500 MHz") != NULL, stays);
+    }
+    g_opts->use_rigctl = 0;
+    return rc;
+}
+
+/* The peer goes back to the frequency it had confirmed, which the options need not name: a scan's step can move the peer
+   and fail on the receiver. One whose reply to that is lost is on neither for certain: the status line says so, and the
+   next config that names a frequency, the options' own included, asks the peer again. */
+static int
+test_rigctl_peer_goes_back_where_it_was(void) {
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a rigctl peer on another frequency than the options'");
+    int rc = airspy_dmr_session();
+    g_opts->use_rigctl = 1;
+    g_peer_hz = 854012500U;
+    config_own_source(k_airspy);
+    config_key("rtl_freq", "852012500");
+    config_key("airspy_bias_tee", "true");
+    g_fail_starts = 1;
+    rc |= apply();
+    rc |= expect_int("failed", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_int("tunes", g_tunes, 2);
+    rc |= expect_int("back where it was", (long)g_peer_hz, 854012500L);
+    rc |= expect_int("which the options name", (long)g_opts->rtlsdr_center_freq, 854012500L);
+
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a rigctl peer whose last reply is lost");
+    rc |= airspy_dmr_session();
+    g_opts->use_rigctl = 1;
+    config_own_source(k_airspy);
+    config_key("rtl_freq", "852012500");
+    config_key("airspy_bias_tee", "true");
+    g_fail_starts = 1;
+    g_tune_rc[1] = REPLY_LOST;
+    rc |= apply();
+    rc |= expect_str("the status line", g_state->ui_msg,
+                     "Config not applied (see log); the rigctl peer's frequency is not known; autosave off for this "
+                     "session");
+    rc |= expect_int("the old frequency named", (long)g_opts->rtlsdr_center_freq, 851012500L);
+    static const char* const k_next[] = {"851012500", "852012500"};
+    for (size_t i = 0; i < sizeof k_next / sizeof k_next[0]; i++) {
+        DSD_SNPRINTF(g_label, sizeof g_label, "rtl_freq = %s to a rigctl peer that is lost", k_next[i]);
+        rc |= airspy_dmr_session();
+        g_opts->use_rigctl = 1;
+        g_peer_hz = 0U;
+        config_own_source(k_airspy);
+        config_key("rtl_freq", k_next[i]);
+        rc |= apply();
+        rc |= expect_int("asked", g_tunes, 1);
+        rc |= expect_int("for it", (long)g_tuned_hz[0], strtol(k_next[i], NULL, 10));
+        rc |= apply();
+        rc |= expect_int("once", g_tunes, 1);
+    }
+
+    /* The channel an RTL-SDR was opened on is no request, wherever the peer is. */
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a config that repeats the input beside a rigctl peer elsewhere");
+    session_on(k_rtl);
+    g_opts->use_rigctl = 1;
+    g_peer_hz = 854012500U;
+    g_opts->rtlsdr_center_freq = 854012500U;
+    config_own_source(k_rtl);
+    rc |= apply();
+    rc |= expect_untouched();
+    rc |= expect_int("the frequency kept", (long)g_opts->rtlsdr_center_freq, 854012500L);
+    g_opts->use_rigctl = 0;
+    return rc;
+}
+
+/* The peer is asked first whichever radio runs and whichever the config names, a stopped one included, and one that
+   refuses leaves the session as it was. Naming the running receiver, only the peer moves. */
+static int
+test_rigctl_peer_goes_first_whatever_radio_ran(void) {
+    static const struct {
+        const char* runs;
+        const char* named;
+        int stopped;
+        int opens;
+    } k_cases[] = {{k_rtl, k_airspy, 0, 1}, {k_airspy, k_rtl, 0, 1}, {k_rtl, k_soapy, 0, 1},
+                   {k_rtl, k_rtl, 0, 0},    {k_rtl, k_rtl, 1, 1},    {k_airspy, k_airspy, 1, 1}};
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        for (int refuses = 0; refuses <= 1; refuses++) {
+            DSD_SNPRINTF(g_label, sizeof g_label, "a config that names %s over %s%s, the rigctl peer %s",
+                         k_cases[i].named, k_cases[i].runs, k_cases[i].stopped ? ", stopped" : "",
+                         refuses ? "refusing" : "taking it");
+            session_on(k_cases[i].runs);
+            g_opts->use_rigctl = 1;
+            if (k_cases[i].stopped) {
+                g_state->rtl_ctx = NULL;
+            }
+            config_own_source(k_cases[i].named);
+            config_key("rtl_freq", "852012500");
+            g_tune_rc[0] = refuses ? -1 : 0;
+            rc |= apply();
+            rc |= expect_int("failed", dsd_app_command_test_last_failed(), refuses);
+            rc |= expect_int("tunes", g_tunes, 1);
+            rc |= expect_int("the peer asked for", (long)g_tuned_hz[0], 852012500L);
+            rc |= expect_int("opens", g_creates, refuses ? 0 : k_cases[i].opens);
+            rc |= expect_int("the frequency", (long)g_opts->rtlsdr_center_freq, refuses ? 851012500L : 852012500L);
+            if (refuses) {
+                rc |= expect_str("the input", g_opts->audio_in_dev, k_cases[i].runs);
+                rc |= expect_says("Config not applied: the rigctl peer did not confirm the frequency");
+            }
+        }
     }
     g_opts->use_rigctl = 0;
     return rc;
@@ -2258,6 +2483,35 @@ test_airspy_unconfirmed_controls_reopen(void) {
     rc |= expect_int("written", g_controls, 2);
     rc |= expect_int("confirmed", g_opts->airspy_controls_unconfirmed, 0);
     rc |= expect_int("opens", g_creates, 0);
+    return rc;
+}
+
+/* Whatever the next config names, a mode or a squelch alone included: it opens the Airspy on the session's controls. */
+static int
+test_unconfirmed_controls_reopen_for_any_config(void) {
+    static const char* const k_configs[] = {"a mode alone", "a squelch alone", "a source without a device", "a policy"};
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_configs / sizeof k_configs[0]; i++) {
+        for (int confirmed = 0; confirmed <= 1; confirmed++) {
+            DSD_SNPRINTF(g_label, sizeof g_label, "%s over %s controls", k_configs[i],
+                         confirmed ? "confirmed" : "unconfirmed");
+            session_on(k_airspy);
+            g_opts->airspy_controls_unconfirmed = !confirmed;
+            if (i == 0) {
+                dsd_user_config_init(&g_cfg);
+                (void)dsd_user_config_apply_section(&g_cfg, "mode");
+                (void)dsd_user_config_apply_key(&g_cfg, "mode", "decode", "dmr");
+            } else {
+                config_input();
+                config_key(i == 1 ? "rtl_sql" : (i == 2 ? "source" : "digital_resample"),
+                           i == 1 ? "-50" : (i == 2 ? "rtl" : "auto"));
+            }
+            rc |= apply();
+            rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
+            rc |= expect_int("opens", g_creates, !confirmed);
+            rc |= expect_int("confirmed", g_opts->airspy_controls_unconfirmed, 0);
+        }
+    }
     return rc;
 }
 
@@ -2365,37 +2619,39 @@ static int
 test_refused_config_ppm_is_said(void) {
     static const struct {
         const char* name;
-        const char* asked;
+        int asked;
         int refused;
         int keeps; /* what the options hold then */
-    } k_cases[] = {{"taken", "5", 0, 5},
-                   {"refused for none", "5", 1, 0},
-                   {"refused for another", "5", 1, 7},
-                   {"an explicit 0 refused", "0", 1, 7},
-                   {"clamped", "500", 0, 200},
-                   {"taken, then edited to 0", "5", 0, 0}};
+    } k_cases[] = {{"taken", 5, 0, 5},
+                   {"refused for none", 5, 1, 0},
+                   {"refused for another", 5, 1, 7},
+                   {"an explicit 0 refused", 0, 1, 7},
+                   {"clamped", 500, 0, 200},
+                   {"taken, then edited to 0", 5, 0, 0}};
 
     int rc = 0;
     for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
-        DSD_SNPRINTF(g_label, sizeof g_label, "rtl_ppm = %s, %s", k_cases[i].asked, k_cases[i].name);
+        DSD_SNPRINTF(g_label, sizeof g_label, "rtl_ppm = %d, %s", k_cases[i].asked, k_cases[i].name);
         session_on(k_soapy);
         g_state->config_autosave_enabled = 1;
         config_own_source(k_soapy);
-        config_key("rtl_ppm", k_cases[i].asked);
+        char asked[16];
+        DSD_SNPRINTF(asked, sizeof asked, "%d", k_cases[i].asked);
+        config_key("rtl_ppm", asked);
         rc |= apply();
         rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
         rc |= expect_int("asked for as the config's", g_config_ppms, 1);
         rc |= expect_int("autosave before the answer", g_state->config_autosave_enabled, 1);
         g_opts->rtlsdr_ppm_error = k_cases[i].keeps;
         g_ppm_is_refused = k_cases[i].refused;
-        g_refused_ppm = atoi(k_cases[i].asked);
+        g_refused_ppm = k_cases[i].asked;
         g_state->ui_msg[0] = '\0';
         rc |= expect_int("drained", dsd_app_drain_cmds(g_opts, g_state), 0);
         rc |= expect_int("autosave", g_state->config_autosave_enabled, !k_cases[i].refused);
         char want[sizeof g_state->ui_msg];
         DSD_SNPRINTF(
             want, sizeof want,
-            "The receiver refused the frequency correction: rtl_ppm %s not applied; autosave off for this session",
+            "The receiver refused the frequency correction: rtl_ppm %d not applied; autosave off for this session",
             k_cases[i].asked);
         rc |= expect_str("the status line", g_state->ui_msg, k_cases[i].refused ? want : "");
         g_state->ui_msg[0] = '\0';
@@ -2410,6 +2666,39 @@ test_refused_config_ppm_is_said(void) {
         rc |= expect_int("asked for", rtl_stream_get_requested_ppm(g_opts), 3);
         rc |= expect_int("not as a config's", g_config_ppms, 0);
     }
+    return rc;
+}
+
+/* A config that names an RTL-SDR without a frequency leaves a running Airspy the input: its gain and correction are
+   not the Airspy's. */
+static int
+test_rtl_source_alone_asks_an_airspy_for_nothing(void) {
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "source = rtl with a gain and a correction over an Airspy");
+    session_on(k_airspy);
+    config_input();
+    config_key("source", "rtl");
+    config_key("rtl_ppm", "5");
+    config_key("rtl_gain", "30");
+    int rc = apply();
+    rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_untouched();
+    rc |= expect_int("corrections asked for", g_config_ppms, 0);
+    rc |= expect_int("the correction", rtl_stream_get_requested_ppm(g_opts), 0);
+    return rc;
+}
+
+/* A message too long for every note after it drops the capture's whole, and keeps the rest whole. */
+static int
+test_notes_fit_a_double_failure(void) {
+    DSD_SNPRINTF(g_label, sizeof g_label, "%s", "a reopen and a recovery that fail, with a capture and autosave on");
+    int rc = airspy_dmr_session();
+    config_own_source(k_airspy);
+    config_key("airspy_bias_tee", "true");
+    g_fail_starts = 2;
+    rc |= apply();
+    rc |= expect_str("the status line", g_state->ui_msg,
+                     "Config not applied; no input running: the Airspy input did not start (see log); autosave off for "
+                     "this session");
     return rc;
 }
 
@@ -2710,12 +2999,19 @@ main(void) {
         test_airspy_config_under_a_scan,
         test_rtl_config_under_a_scan,
         test_other_receivers_open_on_the_scans_row,
+        test_rtl_config_is_compared_with_what_runs,
+        test_rtl_config_over_a_stopped_receiver,
         test_commands_say_that_no_input_runs,
         test_airspy_config_beside_rigctl,
+        test_rigctl_peer_goes_back_where_it_was,
+        test_rigctl_peer_goes_first_whatever_radio_ran,
         test_airspy_unconfirmed_controls_reopen,
+        test_unconfirmed_controls_reopen_for_any_config,
         test_failed_config_says_its_own_reason,
         test_airspy_takes_no_ppm,
         test_refused_config_ppm_is_said,
+        test_rtl_source_alone_asks_an_airspy_for_nothing,
+        test_notes_fit_a_double_failure,
         test_failed_restart_puts_the_input_back,
         test_tune_in_progress_refuses_the_restart,
         test_tune_in_progress_refuses_every_reopen,
