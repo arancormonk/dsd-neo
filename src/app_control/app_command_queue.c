@@ -5105,7 +5105,7 @@ apply_cfg_live_rtl_ppm_request(dsd_opts* opts, const dsdneoUserConfig* cfg, int 
      * apply are mistaken for stale state and never reach the controller.
      * Omitted rtl_ppm must preserve the live correction instead of clearing it
      * back to the config struct's zero-initialized default. */
-    (void)rtl_stream_request_config_ppm(opts, cfg->rtl_ppm);
+    (void)rtl_stream_request_ppm(opts, cfg->rtl_ppm);
 }
 
 /* The squelch a config staged, handed to a receiver that keeps running: what its channel runs, the analog default
@@ -12419,36 +12419,13 @@ cfg_judge_saved_composition(const dsd_opts* opts, dsd_state* state, int follows,
 
 static void ui_request_redraw_if_published(void);
 
-/* A notice given outside a command (the first drain's, a put-back's, a receiver's answer): no command's publication
-   follows it, so the frontends get it here, before a later message can replace it. */
+/* A notice given outside a command (the first drain's, a put-back's): no command's publication follows it, so the
+   frontends get it here, before a later message can replace it. */
 static void
-cfg_publish_notice(const dsd_state* state) {
+cfg_publish_composition_notice(const dsd_state* state) {
     dsd_telemetry_publish_snapshot(state);
     ui_request_redraw_if_published();
 }
-
-#ifdef USE_RADIO
-/*
- * The receiver refused the correction the config asked for (rtl_stream_take_refused_config_ppm(), issue #1174): its
- * open's, at the start or a switch, or one a config asked the running device for. The options hold what the device
- * keeps, which an autosave would write over the file's rtl_ppm. So the status line says it and autosave goes off for the
- * session.
- */
-static void
-cfg_settle_refused_ppm(const dsd_opts* opts, dsd_state* state) {
-    int asked = 0;
-    if (!opts || !state || !rtl_stream_take_refused_config_ppm(&asked)) {
-        return;
-    }
-    LOG_WARN("The receiver refused the frequency correction: rtl_ppm %d is not applied.\n", asked);
-    ui_set_toast(state, 5, "The receiver refused the frequency correction: rtl_ppm %d not applied", asked);
-    if (cfg_turn_autosave_off(state, "the receiver refused its rtl_ppm", 0)) {
-        ui_toast_append_whole(state, "; autosave off for this session");
-    }
-    dsd_telemetry_publish_opts_snapshot(opts); /* a save reads the correction there */
-    cfg_publish_notice(state);
-}
-#endif
 
 /* The first drain of a session: a start the engine judged held, which no notice has said yet, gets the frontend's one
    notice (the log said it at the start); a session no start judged (an embedder's) is judged here, once. Either notice
@@ -12469,7 +12446,7 @@ cfg_judge_saved_composition_once(const dsd_opts* opts, dsd_state* state) {
         }
     }
     if (noted) {
-        cfg_publish_notice(state);
+        cfg_publish_composition_notice(state);
     }
 }
 
@@ -12485,7 +12462,7 @@ static void
 cfg_settle_put_backs(const dsd_opts* opts, dsd_state* state, unsigned int* seen, uint32_t msg_seq_before) {
     if (cfg_note_put_backs_since(state, seen) && cfg_judge_saved_composition(opts, state, 1, msg_seq_before)) {
         /* The receiver's refusal went out with the put-back; the note after it goes out now. */
-        cfg_publish_notice(state);
+        cfg_publish_composition_notice(state);
     }
 }
 
@@ -14639,9 +14616,6 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
     ui_show_stream_notice(opts, state);
     svc_scan_entry_settle(state); /* an entry's late failure, or the hold its landing set (issue #644) */
     cfg_judge_saved_composition_once(opts, state); /* a start that already holds it (issue #1027) */
-#ifdef USE_RADIO
-    cfg_settle_refused_ppm(opts, state);
-#endif
     for (;;) {
         /* Before each command, not only once per drain: the demod thread can take or refuse a receive request between
            two commands, and a switch between analog kinds or onto the monitor keeps the baseline of one still armed

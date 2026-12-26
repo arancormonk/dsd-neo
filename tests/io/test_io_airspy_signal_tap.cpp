@@ -12,8 +12,7 @@
  * Airspy's controls. A quiet request at the channel is measured there, and a retune moves the output generation. After
  * a retune the samples its mute discards never reach the tap: the new capture starts with the first transfer past the
  * mute, and a short request's lead counts from there. A retune the device refuses logs a warning that names the
- * native Airspy backend. A correction, which the device never takes, is refused by the controller, and the reader's next
- * pass tells a config's from a hand edit's (issue #1174).
+ * native Airspy backend.
  */
 
 #include <atomic>
@@ -434,100 +433,11 @@ test_retune_warning_names_airspy() {
     CHECK(rtl_stream_stop(ctx) == 0);
     CHECK(rtl_stream_destroy(ctx) == 0);
 }
-
-/* Issue #1174: the Airspy takes no correction, so the running stream's controller refuses each asked for. The open's (500,
-   clamped to 200) and a config's are told, once each, with the options back at what the device keeps; a hand edit's and
-   a step's, asked for after a config's was settled, are not. The refusal outlives the stream. */
-void
-test_refused_config_correction() {
-    auto opts = airspy_opts();
-    opts->rtlsdr_ppm_error = 500;
-    RtlSdrContext* ctx = nullptr;
-    int asked = 0;
-    (void)rtl_stream_take_refused_config_ppm(nullptr);
-    CHECK(rtl_stream_create(opts.get(), &ctx) == 0 && ctx);
-    CHECK(rtl_stream_start(ctx) == 0);
-    {
-        Feeder feeder;
-        const auto put_back = [&] { return rtl_stream_get_requested_ppm(opts.get()) == 0; };
-        CHECK(!rtl_stream_take_refused_config_ppm(&asked)); /* the controller's answer waits for the reader */
-        CHECK(rtl_stream_get_requested_ppm(opts.get()) == 200);
-        read_until(ctx, put_back);
-        CHECK(rtl_stream_take_refused_config_ppm(&asked) && asked == 200);
-        CHECK(!rtl_stream_take_refused_config_ppm(&asked));
-
-        CHECK(rtl_stream_request_config_ppm(opts.get(), 5) == 0);
-        read_until(ctx, put_back);
-        CHECK(rtl_stream_take_refused_config_ppm(&asked) && asked == 5);
-
-        CHECK(rtl_stream_request_ppm(opts.get(), 9) == 0);
-        read_until(ctx, put_back);
-        CHECK(rtl_stream_adjust_ppm(opts.get(), 3) == 0);
-        read_until(ctx, put_back);
-        CHECK(!rtl_stream_take_refused_config_ppm(&asked));
-
-        CHECK(rtl_stream_request_config_ppm(opts.get(), 6) == 0);
-        read_until(ctx, put_back);
-    }
-    CHECK(rtl_stream_stop(ctx) == 0);
-    CHECK(rtl_stream_destroy(ctx) == 0);
-    CHECK(rtl_stream_take_refused_config_ppm(&asked) && asked == 6);
-
-    /* One the controller refused after the last read is told after the close, with the options back; not one a hand edit
-       replaced since, to another value or the same, nor with the options on the next input's correction. */
-    static const struct {
-        int edited;
-        int next;
-        int told;
-    } k_after[] = {{0, 0, 1}, {9, 0, 0}, {6, 0, 0}, {0, 3, 0}};
-
-    for (const auto& after : k_after) {
-        log_clear();
-        CHECK(rtl_stream_create(opts.get(), &ctx) == 0 && ctx);
-        CHECK(rtl_stream_start(ctx) == 0);
-        {
-            Feeder feeder;
-            CHECK(rtl_stream_request_config_ppm(opts.get(), 6) == 0);
-            float block[2048];
-            (void)read_bounded(ctx, block, sizeof(block) / sizeof(block[0])); /* hands the request over */
-            const uint64_t start_ns = dsd_realtime_mono_ns();
-            while (log_text().find("PPM correction request 6 failed") == std::string::npos) {
-                CHECK(dsd_realtime_mono_ns() - start_ns < kWaitNs);
-                dsd_sleep_ms(1);
-            }
-            CHECK(!rtl_stream_take_refused_config_ppm(&asked));
-            if (after.edited) {
-                CHECK(rtl_stream_request_ppm(opts.get(), after.edited) == 0);
-            }
-            if (after.next) {
-                opts->rtlsdr_ppm_error = after.next;
-            }
-        }
-        CHECK(rtl_stream_stop(ctx) == 0);
-        CHECK(rtl_stream_destroy(ctx) == 0);
-        CHECK(opts->rtlsdr_ppm_error == after.edited + after.next);
-        CHECK(rtl_stream_take_refused_config_ppm(&asked) == after.told && asked == 6);
-        opts->rtlsdr_ppm_error = 0;
-    }
-
-    /* A device that keeps an earlier correction, a 0 refused included, and one that takes what it is asked for. */
-    for (const int ppm : {5, 0}) {
-        CHECK(rtl_stream_request_config_ppm(opts.get(), ppm) == 0);
-        rtl_stream_test_refuse_requested_ppm(opts.get(), 7);
-        CHECK(opts->rtlsdr_ppm_error == 7);
-        CHECK(rtl_stream_take_refused_config_ppm(&asked) && asked == ppm);
-    }
-    CHECK(rtl_stream_request_config_ppm(opts.get(), 1) == 0);
-    CHECK(rtl_stream_adjust_ppm(opts.get(), -1) == 0); /* as auto-PPM steps an accepted one */
-    CHECK(opts->rtlsdr_ppm_error == 0 && !rtl_stream_take_refused_config_ppm(&asked));
-}
-
 } // namespace
 
 int
 main() {
     dsd_neo_log_set_tap(log_tap, nullptr);
-    test_refused_config_correction();
     test_tap_capture_geometry();
     test_retune_warning_names_airspy();
     test_retune_lead_after_the_mute();

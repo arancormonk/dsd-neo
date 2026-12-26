@@ -23,7 +23,6 @@
 #include <dsd-neo/runtime/decode_mode.h>
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/scan_mode.h>
-#include <dsd-neo/runtime/telemetry.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <math.h>
 #include <stdint.h>
@@ -94,10 +93,6 @@ static uint32_t g_peer_hz;
 
 enum { REPLY_LOST = -2 };
 
-/* The config's corrections asked for, and one the receiver refused, waiting to be told. */
-static int g_config_ppms;
-static int g_refused_ppm;
-static int g_ppm_is_refused;
 /* How the Pulse output a config names opens. */
 static int g_output_rc;
 /* The rate the symbol reader takes the decoder's timing to be at: at any other output rate it rescales it. */
@@ -123,9 +118,6 @@ int __real_io_control_set_freq_tagged(dsd_opts* opts, const dsd_state* state, ui
 int __wrap_io_control_set_freq_tagged(dsd_opts* opts, const dsd_state* state, uint32_t hz, uint64_t* out_pending_id,
                                       dsd_input_cut* rigctl_mark);
 uint32_t __wrap_dsd_engine_rigctl_peer_before_tune(const dsd_opts* opts);
-int __real_rtl_stream_request_config_ppm(dsd_opts* opts, int ppm);
-int __wrap_rtl_stream_request_config_ppm(dsd_opts* opts, int ppm);
-int __wrap_rtl_stream_take_refused_config_ppm(int* out_asked_ppm);
 int __wrap_dsd_audio_switch_output_device(dsd_opts* opts, const char* name);
 int __wrap_dsd_audio_reconfigure_output_for_input_policy(dsd_opts* opts);
 void __real_dsd_symbol_note_timing_rate(int rate_hz);
@@ -163,22 +155,6 @@ uint32_t
 __wrap_dsd_engine_rigctl_peer_before_tune(const dsd_opts* opts) {
     (void)opts;
     return g_peer_hz;
-}
-
-int
-__wrap_rtl_stream_request_config_ppm(dsd_opts* opts, int ppm) {
-    ++g_config_ppms;
-    return __real_rtl_stream_request_config_ppm(opts, ppm);
-}
-
-int
-__wrap_rtl_stream_take_refused_config_ppm(int* out_asked_ppm) {
-    const int refused = g_ppm_is_refused;
-    if (refused && out_asked_ppm) {
-        *out_asked_ppm = g_refused_ppm;
-    }
-    g_ppm_is_refused = 0;
-    return refused;
 }
 
 int
@@ -378,8 +354,6 @@ count_opens_anew(void) {
     DSD_MEMSET(g_tuned_hz, 0, sizeof g_tuned_hz);
     DSD_MEMSET(g_tune_rc, 0, sizeof g_tune_rc);
     g_output_rc = 0;
-    g_config_ppms = 0;
-    g_ppm_is_refused = 0;
 }
 
 static const char k_rtl[] = "rtl:0:851012500:22:0:48:0:2";
@@ -2688,75 +2662,6 @@ test_airspy_takes_no_ppm(void) {
     return rc;
 }
 
-static int g_published_ppm;
-
-static void
-note_published_ppm(const dsd_opts* opts) {
-    g_published_ppm = opts->rtlsdr_ppm_error;
-}
-
-/* The correction the config asked for was refused, whatever the receiver keeps: said once, and autosave goes off. A
-   correction it took, one edited by hand after, and one clamped are no refusal. */
-static int
-test_refused_config_ppm_is_said(void) {
-    static const struct {
-        const char* name;
-        int asked;
-        int refused;
-        int keeps; /* what the options hold then */
-    } k_cases[] = {{"taken", 5, 0, 5},
-                   {"refused for none", 5, 1, 0},
-                   {"refused for another", 5, 1, 7},
-                   {"an explicit 0 refused", 0, 1, 7},
-                   {"clamped", 500, 0, 200},
-                   {"taken, then edited to 0", 5, 0, 0}};
-
-    int rc = 0;
-    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
-        DSD_SNPRINTF(g_label, sizeof g_label, "rtl_ppm = %d, %s", k_cases[i].asked, k_cases[i].name);
-        session_on(k_soapy);
-        g_state->config_autosave_enabled = 1;
-        config_own_source(k_soapy);
-        char asked[16];
-        DSD_SNPRINTF(asked, sizeof asked, "%d", k_cases[i].asked);
-        config_key("rtl_ppm", asked);
-        rc |= apply();
-        rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
-        rc |= expect_int("asked for as the config's", g_config_ppms, 1);
-        rc |= expect_int("autosave before the answer", g_state->config_autosave_enabled, 1);
-        g_opts->rtlsdr_ppm_error = k_cases[i].keeps;
-        g_ppm_is_refused = k_cases[i].refused;
-        g_refused_ppm = k_cases[i].asked;
-        g_state->ui_msg[0] = '\0';
-        g_published_ppm = -1;
-        dsd_telemetry_hooks_set((dsd_telemetry_hooks){NULL, note_published_ppm, NULL});
-        rc |= expect_int("drained", dsd_app_drain_cmds(g_opts, g_state), 0);
-        dsd_telemetry_hooks_set((dsd_telemetry_hooks){NULL, NULL, NULL});
-        if (k_cases[i].refused) {
-            rc |= expect_int("the correction a frontend saves", g_published_ppm, k_cases[i].keeps);
-        }
-        rc |= expect_int("autosave", g_state->config_autosave_enabled, !k_cases[i].refused);
-        char want[sizeof g_state->ui_msg];
-        DSD_SNPRINTF(
-            want, sizeof want,
-            "The receiver refused the frequency correction: rtl_ppm %d not applied; autosave off for this session",
-            k_cases[i].asked);
-        rc |= expect_str("the status line", g_state->ui_msg, k_cases[i].refused ? want : "");
-        g_state->ui_msg[0] = '\0';
-        rc |= expect_int("drained again", dsd_app_drain_cmds(g_opts, g_state), 0);
-        rc |= expect_str("said once", g_state->ui_msg, "");
-    }
-    static const int k_edits[] = {DSD_APP_CMD_RTL_SET_PPM, DSD_APP_CMD_PPM_DELTA};
-    for (size_t i = 0; i < sizeof k_edits / sizeof k_edits[0]; i++) {
-        DSD_SNPRINTF(g_label, sizeof g_label, "a correction by command %d", k_edits[i]);
-        session_on(k_soapy);
-        rc |= post_i32(k_edits[i], 3);
-        rc |= expect_int("asked for", rtl_stream_get_requested_ppm(g_opts), 3);
-        rc |= expect_int("not as a config's", g_config_ppms, 0);
-    }
-    return rc;
-}
-
 /* A config that names an RTL-SDR without a frequency leaves a running Airspy the input: its gain and correction are
    not the Airspy's. */
 static int
@@ -2770,7 +2675,6 @@ test_rtl_source_alone_asks_an_airspy_for_nothing(void) {
     int rc = apply();
     rc |= expect_int("applied", dsd_app_command_test_last_failed(), 0);
     rc |= expect_untouched();
-    rc |= expect_int("corrections asked for", g_config_ppms, 0);
     rc |= expect_int("the correction", rtl_stream_get_requested_ppm(g_opts), 0);
     return rc;
 }
@@ -3101,7 +3005,6 @@ main(void) {
         test_unconfirmed_controls_reopen_for_any_config,
         test_failed_config_says_its_own_reason,
         test_airspy_takes_no_ppm,
-        test_refused_config_ppm_is_said,
         test_rtl_source_alone_asks_an_airspy_for_nothing,
         test_notes_fit_a_double_failure,
         test_failed_restart_puts_the_input_back,
