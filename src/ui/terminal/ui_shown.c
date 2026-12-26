@@ -17,8 +17,8 @@ typedef struct {
 } ui_shown;
 
 /* What the last draws put on the screen, and what the key being handled was typed at. */
-static ui_shown g_drawn;
-static ui_shown g_shown;
+static ui_shown g_drawn = {.scan = {.on_air = {.kind = DSD_APP_SCAN_AVOID_KIND_UNKNOWN}, .hold = 1U}};
+static ui_shown g_shown = {.scan = {.on_air = {.kind = DSD_APP_SCAN_AVOID_KIND_UNKNOWN}, .hold = 1U}};
 
 void
 ui_shown_note_screen(const dsd_opts* opts, const dsd_state* state) {
@@ -45,14 +45,22 @@ ui_shown_settle(void) {
     g_shown = g_drawn;
 }
 
+/* No screen: no call, and a hold asked for on a channel no one can name, which is refused; an off would let one go. */
+static void
+ui_shown_clear(ui_shown* shown) {
+    DSD_MEMSET(shown, 0, sizeof *shown);
+    shown->scan.on_air.kind = DSD_APP_SCAN_AVOID_KIND_UNKNOWN;
+    shown->scan.hold = 1U;
+}
+
 void
 ui_shown_unknown(void) {
-    DSD_MEMSET(&g_shown, 0, sizeof g_shown);
+    ui_shown_clear(&g_shown);
 }
 
 void
 ui_shown_forget(void) {
-    DSD_MEMSET(&g_drawn, 0, sizeof g_drawn);
+    ui_shown_clear(&g_drawn);
     g_shown = g_drawn;
 }
 

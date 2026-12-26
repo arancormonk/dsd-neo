@@ -770,7 +770,8 @@ typedef struct {
  * when the user acted, from dsd_app_shown_call_action() (<dsd-neo/app_control/shown_action.h>). The decoder refuses the
  * action, changing nothing, unless the slot still holds such a call: the same @c target (0: nothing the action could act
  * on was shown), group or private (@c private_call), protocol family, talkgroup list (@c policy_context) and scan row or
- * target (@c on_air). A later transmission on the same talkgroup is such a call. @c persist, for a lockout, is the "save
+ * target (@c on_air), and on NXDN the same target as shown where both name one (@c nxdn_target: a Type-D target's
+ * "pp-iiii", whose prefix the number leaves out). A later transmission on the same talkgroup is such a call. @c persist, for a lockout, is the "save
  * user lockouts" setting shown, so a temporary avoid is never saved, nor a lockout to save kept for the session. */
 typedef struct {
     dsd_app_scan_avoid_remove_payload on_air;
@@ -781,6 +782,7 @@ typedef struct {
     uint8_t private_call;
     uint8_t persist;
     uint8_t pad[5];
+    char nxdn_target[16];
 } dsd_app_call_action_payload;
 
 /** The @c list of dsd_app_scan_list_set_payload that names every list: switched on, all of them at once. */

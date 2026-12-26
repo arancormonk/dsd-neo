@@ -50,6 +50,10 @@ int dsd_app_shown_scan_same(const dsd_app_scan_avoid_remove_payload* a, const ds
 void dsd_app_shown_call_action(const dsd_opts* opts, const dsd_state* state, uint8_t slot, int cmd_id,
                                dsd_app_call_action_payload* out);
 
+/** @brief Whether @p a and @p b name one target: its number, group or private, protocol family and, on NXDN, the target as
+ * shown where both have it. */
+int dsd_app_shown_call_same_target(const dsd_app_call_action_payload* a, const dsd_app_call_action_payload* b);
+
 /** @brief The scan's Hold and Avoid as shown; @c hold asks for the opposite of the hold in force. */
 void dsd_app_shown_scan_action(const dsd_opts* opts, const dsd_state* state, dsd_app_scan_action_payload* out);
 

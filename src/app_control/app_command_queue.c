@@ -9534,8 +9534,7 @@ call_action_refused_toast(dsd_state* state, const dsd_app_call_action_payload* s
         return;
     }
     const char* what = shown->private_call ? "Radio" : "TG";
-    if (live->target != shown->target || live->private_call != shown->private_call
-        || live->protocol_family != shown->protocol_family) {
+    if (!dsd_app_shown_call_same_target(live, shown)) {
         ui_set_toast(state, 4, "%s %u is no longer on slot %d: %s", what, shown->target, slot, not_done);
     } else if (live->persist != shown->persist) {
         ui_set_toast(state, 4, "Save user TG lockouts was changed: %s %u %s", what, shown->target, not_done);
@@ -9572,8 +9571,7 @@ call_action_check_shown(const dsd_opts* opts, dsd_state* state, const struct dsd
     if (shown.target == 0U && live.target == 0U) {
         return UI_CMD_APPLY_COMPLETED;
     }
-    if (live.target == shown.target && live.private_call == shown.private_call
-        && live.protocol_family == shown.protocol_family && call_action_same_list(state, &shown, &live)
+    if (dsd_app_shown_call_same_target(&live, &shown) && call_action_same_list(state, &shown, &live)
         && live.persist == shown.persist && dsd_app_shown_scan_same(&live.on_air, &shown.on_air)) {
         return 0;
     }

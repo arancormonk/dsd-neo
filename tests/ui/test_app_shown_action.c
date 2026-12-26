@@ -276,6 +276,34 @@ test_each_field_refuses_alone(void) {
     fixture_close(&f);
 }
 
+/* An NXDN Type-D number leaves out the prefix that tells two talkgroups apart, and a list row stands for both. */
+static void
+test_nxdn_prefixes_are_two_targets(void) {
+    fixture f;
+    fixture_open(&f, "NXDN prefixes");
+    dsd_call_observation o;
+    DSD_MEMSET(&o, 0, sizeof o);
+    o.protocol = DSD_SYNC_NXDN_POS;
+    o.kind = DSD_CALL_KIND_GROUP_VOICE;
+    o.ota_target_id = 100U;
+    o.policy_target_id = 100U;
+    DSD_SNPRINTF(o.target_text, sizeof o.target_text, "%s", "03-0100");
+    o.observed_m = dsd_decode_now_mono_s();
+    CHECK(dsd_call_state_observe(f.state, &o, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    const dsd_app_call_action_payload shown = shown_call(&f, DSD_APP_CMD_LOCKOUT_SLOT);
+    DSD_SNPRINTF(o.target_text, sizeof o.target_text, "%s", "07-0100");
+    CHECK(dsd_call_state_observe(f.state, &o, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &shown);
+    CHECK_MESSAGE(f.state, "TG 100 is no longer on slot 1: not locked out");
+    CHECK(!blocked(&f, 100U));
+    CHECK_FILE(&f, k_group_csv);
+    DSD_SNPRINTF(o.target_text, sizeof o.target_text, "%s", "03-0100");
+    CHECK(dsd_call_state_observe(f.state, &o, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &shown);
+    CHECK(blocked(&f, 100U));
+    fixture_close(&f);
+}
+
 /* A temporary avoid is never saved, nor a lockout to save kept for the session, whatever another client sets first. */
 static void
 test_the_save_setting_shown_is_the_one_used(void) {
@@ -725,6 +753,7 @@ main(void) {
     test_a_call_that_opened_since_is_left_alone();
     test_a_new_talker_on_the_same_talkgroup();
     test_each_field_refuses_alone();
+    test_nxdn_prefixes_are_two_targets();
     test_the_save_setting_shown_is_the_one_used();
     test_nothing_shown_acts_on_nothing();
     test_payload_shapes();

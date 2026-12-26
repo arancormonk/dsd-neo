@@ -24,8 +24,9 @@
 /** The main display was drawn from this pair: the calls, the channel on air and the settings are what it shows. */
 void ui_shown_note_screen(const dsd_opts* opts, const dsd_state* state);
 
-/** The menu alone was drawn from this pair, over a display drawn earlier: the settings its rows show (whether lockouts
- * are saved, the scan's hold) are this pair's, the calls and the channel stay the display's. */
+/** The menu was drawn from this pair, alone or with the display under it: the settings its rows show (whether lockouts are
+ * saved, the scan's hold) are this pair's. The calls and the channel stay the ones last shown without the menu, which
+ * can cover them: its rows name a slot, not the talkgroup on it. */
 void ui_shown_note_menu(const dsd_opts* opts, const dsd_state* state);
 
 /** No key typed at an earlier screen is left: the keys handled from now on were typed at what is on the screen now. */

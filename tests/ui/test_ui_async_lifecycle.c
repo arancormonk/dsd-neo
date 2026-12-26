@@ -82,6 +82,7 @@ static struct {
 static int g_handled_count;
 static void note_handled_key(int key);
 static int g_menu_close_in_tick;
+static int g_typed_in_menu_tick = ERR;
 static int g_keypad_calls;
 static int g_timeout_calls;
 static int g_escdelay_calls;
@@ -331,6 +332,10 @@ ui_menu_handle_key(int ch, const dsd_opts* opts, const dsd_state* state) {
 
 void
 ui_menu_tick(const dsd_opts* opts, const dsd_state* state) {
+    if (g_typed_in_menu_tick != ERR) {
+        g_typed[g_typed_count++] = g_typed_in_menu_tick;
+        g_typed_in_menu_tick = ERR;
+    }
     if (g_menu_close_in_tick) {
         g_menu_close_in_tick = 0;
         g_menu_open = 0;
@@ -1235,7 +1240,11 @@ type_keys(const char* keys) {
     g_typed_next = 0;
     g_typed_count = 0;
     for (size_t i = 0U; keys[i] != '\0'; i++) {
+#if UI_KEY_HAVE_WHEEL
         g_typed[g_typed_count++] = keys[i] == '~' ? KEY_MOUSE : keys[i];
+#else
+        g_typed[g_typed_count++] = keys[i];
+#endif
     }
     g_handled_count = 0;
 }
@@ -1293,7 +1302,11 @@ test_ui_keys_name_the_screen_they_were_typed_at(void) {
 
     /* Three waiting, one behind a mouse click, and the frame that handles the first draws TG 200. Two more come after
        that draw, one while the next frame draws TG 300. */
+#if UI_KEY_HAVE_WHEEL
     type_keys("c~de");
+#else
+    type_keys("cde"); /* no mouse report is read as one */
+#endif
     dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
     g_typed[g_typed_count++] = 'f';
     g_named_state.tg_hold = 300U;
@@ -1337,12 +1350,13 @@ test_ui_menu_keys_name_the_screen_they_were_typed_at(void) {
     named_frames_ready();
     uint64_t last_draw_ns = 0U;
     g_named_state.tg_hold = 100U;
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
     g_menu_open = 1;
     dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
     type_keys("ab");
-    g_named_state.tg_hold = 200U;
+    g_named_state.tg_hold = 200U; /* drawn under the menu, which can cover it */
     g_named_opts.persist_tg_lockouts = 1U;
-    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
     g_typed[g_typed_count++] = 'c';
     dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
     dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
@@ -1350,14 +1364,26 @@ test_ui_menu_keys_name_the_screen_they_were_typed_at(void) {
     rc |= expect_handled("the key waiting behind it", 1, 'b', 100, 0);
     rc |= expect_handled("typed at the menu redrawn", 2, 'c', 100, 1);
 
+    /* One typed while the menu alone is drawn again, with nothing waiting before. */
     type_keys("");
     g_named_opts.persist_tg_lockouts = 0U;
+    g_typed_in_menu_tick = 'e';
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_handled("typed while the menu was drawn", 0, 'e', 100, 1);
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+
+    type_keys("");
+    g_named_opts.persist_tg_lockouts = 1U;
     g_menu_close_in_tick = 1;
     dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
     rc |= expect_int("the menu closed", g_menu_open, 0);
     type_keys("d");
     dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
-    rc |= expect_handled("the menu closed, nothing drawn", 0, 'd', 100, 1);
+    rc |= expect_handled("the menu closed, nothing drawn", 0, 'd', 100, 0);
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    type_keys("f");
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_handled("the display without the menu", 0, 'f', 200, 1);
     ui_shown_forget();
     return rc;
 }

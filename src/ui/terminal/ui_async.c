@@ -315,9 +315,19 @@ ui_draw_if_needed(const dsd_opts* osnap, const dsd_state* ssnap, uint64_t* last_
     ui_draw_frame(osnap, ssnap);
     atomic_store(&g_ui_in_context, 0);
     ui_commit_frame();
-    ui_shown_note_screen(osnap, ssnap);
+    if (ui_menu_is_open()) {
+        ui_shown_note_menu(osnap, ssnap); /* it can cover the calls */
+    } else {
+        ui_shown_note_screen(osnap, ssnap);
+    }
     *last_draw_ns = now_ns;
     return 1;
+}
+
+/* Something was drawn: keys can have been typed since the last read, before it was up. */
+static void
+ui_input_may_wait(const dsd_opts* osnap) {
+    g_ui_input_dry = osnap->audio_in_type == AUDIO_IN_STDIN;
 }
 
 /* One frame of the UI thread: one acquisition, shared by the key path and the draw. */
@@ -326,10 +336,13 @@ ui_run_frame(uint64_t* last_draw_ns, uint64_t frame_ns) {
     const UiFrame frame = ui_frame_acquire();
     if (ui_curses_is_active(frame.opts)) {
         ui_process_input_frame(frame.opts, frame.state);
+        if (ui_menu_is_open()) {
+            ui_input_may_wait(frame.opts); /* the menu was drawn */
+        }
         ui_handle_waiting_keys(frame.opts, frame.state);
         if (ui_draw_if_needed(frame.opts, frame.state, last_draw_ns, frame_ns)) {
             /* And the ones typed while it was drawn, before its screen was up. */
-            g_ui_input_dry = frame.opts->audio_in_type == AUDIO_IN_STDIN;
+            ui_input_may_wait(frame.opts);
             ui_handle_waiting_keys(frame.opts, frame.state);
         }
         if (g_ui_input_dry) {
