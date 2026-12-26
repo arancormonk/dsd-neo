@@ -90,14 +90,19 @@ typedef struct {
     /* A TACT received whole named the other slot than the confirmed alternation: the input may have lost a burst unseen, and
        the loop's slot goes over no data burst's TACT any more. */
     uint8_t clean_tact_disagreed;
+    /* Such TACTs on adjacent bursts, up to this one; at the second the bursts are another system's (order_lost). */
+    uint8_t clean_tacts_against;
+    uint8_t order_lost;
     /* Voice bursts of one colour code, none rejected by the gate, whose TACT agreed with the alternation once it was
        confirmed, and that colour code: a rejected burst may be another system's, in another slot phase. */
     uint8_t order_agree;
     uint8_t order_color_code;
-    /* What the loop began under (dsd_state::rx_tune_seq, symbol_clock_epoch): the alternation confirmed on it says nothing of
-       a burst received under another. */
+    /* What the loop began under (dsd_state::rx_tune_seq, symbol_clock_epoch, carrier_seq). A new epoch ends it
+       (dmr_bs_timeline_broke()); after a tune with none, which left the receiver where it was or has not landed, it goes
+       on, but the alternation goes over no data burst's TACT. */
     uint32_t tune;
     uint32_t epoch;
+    uint32_t carrier_seq;
     char timestr[9];
 } dmr_bs_ctx;
 
@@ -120,15 +125,25 @@ typedef struct {
     char timestr[9];
 } dmr_bs_bootstrap_ctx;
 
+/* The stream's timeline broke since the loop began: an RTL landing's flush, a rigctl peer's confirmed move, a replay
+   starting over. Every tune that moves the receiver breaks it before a symbol of the channel reached is counted. The loop's
+   144-symbol windows, its slot order and each slot's place in its superframe hold for the stream they were counted on only:
+   the next one's bursts begin anywhere, so the loop ends and the hunt finds them (issue #1176). */
+static int
+dmr_bs_timeline_broke(const dsd_state* state, const dmr_bs_ctx* ctx) {
+    return ctx->epoch != state->symbol_clock_epoch;
+}
+
 /*
  * Mark dmrBS helper roots used by the public decoder entrypoint. CodeQL's
  * manual C/C++ database can miss this local call chain and report all children.
  */
 static void DSD_ATTR_USED
-init_dmr_bs_ctx(const dsd_state* state, dmr_bs_ctx* ctx, int bootstrap_slot_known) {
+init_dmr_bs_ctx(const dsd_state* state, dmr_bs_ctx* ctx, int bootstrap_slot_known, uint32_t epoch) {
     DSD_MEMSET(ctx, 0, sizeof(*ctx));
     ctx->tune = state->rx_tune_seq;
-    ctx->epoch = state->symbol_clock_epoch;
+    ctx->epoch = epoch;
+    ctx->carrier_seq = state->carrier_seq;
     ctx->cc = 25;
     ctx->power = 9;
     ctx->vc1 = 7;
@@ -323,12 +338,32 @@ dmr_bs_next_slot(dmr_bs_ctx* ctx) {
     return tact_slot;
 }
 
+/* A TACT received whole on each of two adjacent bursts named the other slot than the confirmed alternation: the bursts are
+   another system's that took the frequency over with no break, or a burst was lost unseen. Noise does that about once in
+   ten million bursts at 5 % bit errors, a miscorrected TACT never: it is not whole. The burst is left to the hunt, which reads
+   its CACH back. */
+static int
+dmr_bs_order_is_lost(dmr_bs_ctx* ctx) {
+    if (!dmr_bs_slot_is_confirmed(ctx) || ctx->tact_bits[1] == ctx->internalslot
+        || dmr_tact_was_corrected(ctx->tact_bits, ctx->cachdata)) {
+        ctx->clean_tacts_against = 0U;
+        return 0;
+    }
+    ctx->clean_tact_disagreed = 1U;
+    ctx->clean_tacts_against++;
+    ctx->order_lost = ctx->clean_tacts_against >= 2U ? 1U : 0U;
+    return ctx->order_lost != 0U;
+}
+
 static int
 collect_dmr_bs_cach_and_tact(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     for (int i = 0; i < 12; i++) {
         int dibit = read_dmr_bs_stream_dibit(opts, state, i, NULL);
         ctx->cachdata[dmr_cach_interleave[((size_t)i * 2)]] = (1 & (dibit >> 1));
         ctx->cachdata[dmr_cach_interleave[((size_t)i * 2) + 1]] = (1 & dibit);
+    }
+    if (dmr_bs_timeline_broke(state, ctx)) {
+        return 0; /* a CACH of two streams names no slot */
     }
 
     for (int i = 0; i < 7; i++) {
@@ -345,9 +380,8 @@ collect_dmr_bs_cach_and_tact(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) 
     }
 
     ctx->internalslot = dmr_bs_next_slot(ctx);
-    if (dmr_bs_slot_is_confirmed(ctx) && ctx->tact_bits[1] != ctx->internalslot
-        && !dmr_tact_was_corrected(ctx->tact_bits, ctx->cachdata)) {
-        ctx->clean_tact_disagreed = 1U;
+    if (dmr_bs_order_is_lost(ctx)) {
+        return 0;
     }
     ctx->prev_slot = (int8_t)ctx->internalslot;
     state->currentslot = ctx->internalslot;
@@ -424,14 +458,13 @@ increment_dmr_bs_slot_vc(dmr_bs_ctx* ctx) {
 }
 
 /* Whether the loop knows a data burst's slot better than a TACT that needed a correction: two voice bursts of the system
-   the colour-code gate is locked on agreed with the confirmed alternation, no TACT received whole contradicted it, and the
-   receiver neither moved nor had its timeline broken (a replay starting over) since the loop began, the burst's own first
-   half included. */
+   the colour-code gate is locked on agreed with the confirmed alternation, no TACT received whole contradicted it, and no
+   tune was made since the loop began. A burst of a broken timeline does not come this far (dmr_bs_timeline_broke()). */
 static int
 dmr_bs_loop_slot_holds(const dsd_state* state, const dmr_bs_ctx* ctx) {
     return ctx->order_agree >= 2U && state->dmr_confidence_locked != 0U
            && state->dmr_confidence_color_code == ctx->order_color_code && ctx->clean_tact_disagreed == 0U
-           && ctx->tune == state->rx_tune_seq && ctx->epoch == state->symbol_clock_epoch;
+           && ctx->tune == state->rx_tune_seq;
 }
 
 static dmr_bs_action
@@ -897,8 +930,28 @@ run_dmr_bs_post_skip(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     return DMR_BS_ACTION_CONTINUE;
 }
 
+/* What the bursts of a reception that ended on a broken timeline or a lost slot order leave behind besides what every end of
+   the loop clears: the data blocks and CACH fragments gathered, which the next reception's would complete, and the published
+   colour code, which would name its first bursts before the gate locks. A carrier boundary or an input interruption since
+   @p carrier_seq settled the code itself (dsd_engine_carrier_boundary()). */
+static void
+drop_dmr_bs_reception(dsd_opts* opts, dsd_state* state, uint32_t carrier_seq) {
+    dmr_reset_blocks(opts, state);
+    if (!dsd_state_frame_read_lost(state, carrier_seq)) {
+        state->dmr_color_code = 16;
+    }
+}
+
 static void DSD_ATTR_USED
-finalize_dmr_bs(dsd_opts* opts, dsd_state* state, const dmr_bs_ctx* ctx) {
+finalize_dmr_bs(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
+    /* Whatever ended the loop: a burst's dispatch may have broken the timeline on the burst that also filled a count. */
+    if (ctx->order_lost != 0U || dmr_bs_timeline_broke(state, ctx)) {
+        drop_dmr_bs_reception(opts, state, ctx->carrier_seq);
+        /* No CACH/EMB decode failure. */
+        ctx->tact_okay = 1;
+        ctx->emb_ok = 1;
+    }
+
     state->dmr_stereo = 0;
     state->errs = 0;
     state->errs2 = 0;
@@ -1082,11 +1135,12 @@ drop_dmr_bs_carrier_left(dsd_opts* opts, dsd_state* state) {
     dmr_reset_blocks(opts, state);
 }
 
-static dmr_bs_action DSD_ATTR_USED
-process_dmr_bs_iteration(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COLON, ctx->timestr,
-                                    sizeof ctx->timestr);
-    reset_dmr_bs_loop_buffers(ctx);
+/* The loop's next burst, read whole: DMR_BS_ACTION_CONTINUE. DMR_BS_ACTION_END when it was not, or proves that the loop must
+   end. The timeline is checked after each part, so a break leaves as much of the next stream as it can to the hunt, and
+   nothing of a burst of two streams is dispatched. What its sync noted before a break in the burst's last 54 dibits (the
+   symbol anchor, the superframe's start) is stamped with the epoch it was read in. */
+static dmr_bs_action
+read_dmr_bs_burst(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     const uint32_t carrier_seq = state->carrier_seq;
 
     if (!collect_dmr_bs_cach_and_tact(opts, state, ctx)) {
@@ -1094,7 +1148,7 @@ process_dmr_bs_iteration(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     }
 
     read_dmr_bs_ambe_segment_stream(opts, state, ctx->ambe_fr, ctx->ambe_conf[0], 12, 36, 0, ctx->redundancyA);
-    if (is_dmr_bs_redundant_carrier(ctx)) {
+    if (dmr_bs_timeline_broke(state, ctx) || is_dmr_bs_redundant_carrier(ctx)) {
         return DMR_BS_ACTION_END;
     }
     DSD_MEMCPY(ctx->redundancyB, ctx->redundancyA, sizeof(ctx->redundancyA));
@@ -1102,9 +1156,15 @@ process_dmr_bs_iteration(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     /* The sync field follows these 18 dibits: the symbol grid records from the last of them, a symbol ahead of the sync
        word for its shifts to read into, for note_dmr_bs_sync_anchor(). */
     read_dmr_bs_ambe_segment_stream(opts, state, ctx->ambe_fr2, ctx->ambe_conf[1], 48, 17, 0, NULL);
+    if (dmr_bs_timeline_broke(state, ctx)) {
+        return DMR_BS_ACTION_END;
+    }
     dsd_symbol_arm_sync_anchor(state);
     read_dmr_bs_ambe_segment_stream(opts, state, ctx->ambe_fr2, ctx->ambe_conf[1], 65, 1, 17, NULL);
     read_dmr_bs_sync_segment(opts, state, ctx);
+    if (dmr_bs_timeline_broke(state, ctx)) {
+        return DMR_BS_ACTION_END;
+    }
     if (dmr_bs_polarity_is_inverted(opts, state, ctx)) {
         /* Not a decode failure: the hunt starts again at the polarity the bursts proved. */
         ctx->tact_okay = 1;
@@ -1124,6 +1184,17 @@ process_dmr_bs_iteration(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
         /* A carrier left, or a cut burst, is not a CACH/EMB decode failure. */
         ctx->tact_okay = 1;
         ctx->emb_ok = 1;
+        return DMR_BS_ACTION_END;
+    }
+    return dmr_bs_timeline_broke(state, ctx) ? DMR_BS_ACTION_END : DMR_BS_ACTION_CONTINUE;
+}
+
+static dmr_bs_action DSD_ATTR_USED
+process_dmr_bs_iteration(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
+    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COLON, ctx->timestr,
+                                    sizeof ctx->timestr);
+    reset_dmr_bs_loop_buffers(ctx);
+    if (read_dmr_bs_burst(opts, state, ctx) == DMR_BS_ACTION_END) {
         return DMR_BS_ACTION_END;
     }
 
@@ -1161,10 +1232,11 @@ HANDLE_ACTION:
     return DMR_BS_ACTION_CONTINUE;
 }
 
+/* The burst loop, from the burst after the one its caller read in the stream of @p epoch. */
 static void
-dmr_bs_run(dsd_opts* opts, dsd_state* state, int bootstrap_slot_known) {
+dmr_bs_run(dsd_opts* opts, dsd_state* state, int bootstrap_slot_known, uint32_t epoch) {
     dmr_bs_ctx ctx;
-    init_dmr_bs_ctx(state, &ctx, bootstrap_slot_known);
+    init_dmr_bs_ctx(state, &ctx, bootstrap_slot_known, epoch);
 
     DSD_SNPRINTF(state->slot1light, sizeof(state->slot1light), " slot1 ");
     DSD_SNPRINTF(state->slot2light, sizeof(state->slot2light), " slot2 ");
@@ -1188,6 +1260,9 @@ dmr_bs_run(dsd_opts* opts, dsd_state* state, int bootstrap_slot_known) {
             ctx.emb_ok = 1;
             break;
         }
+        if (dmr_bs_timeline_broke(state, &ctx)) {
+            break; /* the last burst's dispatch or the trunking tick moved the receiver */
+        }
         if (process_dmr_bs_iteration(opts, state, &ctx) == DMR_BS_ACTION_END) {
             break;
         }
@@ -1198,7 +1273,7 @@ dmr_bs_run(dsd_opts* opts, dsd_state* state, int bootstrap_slot_known) {
 
 void
 dmrBS(dsd_opts* opts, dsd_state* state) {
-    dmr_bs_run(opts, state, 1);
+    dmr_bs_run(opts, state, 1, state->symbol_clock_epoch);
 }
 
 /* The burst's read-back is not all the stream's (dsd_state_sync_readback_invalid(): a cold start or an acquisition
@@ -1206,7 +1281,7 @@ dmrBS(dsd_opts* opts, dsd_state* state) {
    what is not, so nothing of the burst decodes: its second half is read past and the loop takes the next burst, which
    it reads whole. */
 static void
-dmr_bs_bootstrap_past_unread_burst(dsd_opts* opts, dsd_state* state) {
+dmr_bs_bootstrap_past_unread_burst(dsd_opts* opts, dsd_state* state, uint32_t epoch) {
     char frame[4][24];
     uint8_t conf[4][24];
     const uint32_t carrier_seq = state->carrier_seq;
@@ -1217,7 +1292,7 @@ dmr_bs_bootstrap_past_unread_burst(dsd_opts* opts, dsd_state* state) {
         dmr_confidence_reset(state);
         return;
     }
-    dmr_bs_run(opts, state, 0);
+    dmr_bs_run(opts, state, 0, epoch);
 }
 
 //Process buffered half frame and 2nd half and then jump to full BS decoding
@@ -1225,11 +1300,12 @@ void
 dmrBSBootstrap(dsd_opts* opts, dsd_state* state) {
     dmr_bs_bootstrap_ctx ctx;
     init_dmr_bs_bootstrap_ctx(&ctx);
+    const uint32_t epoch = state->symbol_clock_epoch;
     /* Two-slot decoding: each burst's own slot is the receive slot (issue #637). */
     dmr_mono_slot_forget(state);
 
     if (dsd_state_sync_readback_invalid(state) != 0U) {
-        dmr_bs_bootstrap_past_unread_burst(opts, state);
+        dmr_bs_bootstrap_past_unread_burst(opts, state, epoch);
         return;
     }
 
@@ -1259,6 +1335,12 @@ dmrBSBootstrap(dsd_opts* opts, dsd_state* state) {
         dmr_confidence_reset(state);
         return;
     }
+    if (state->symbol_clock_epoch != epoch) {
+        /* Or after a break in the stream's timeline: likewise. */
+        drop_dmr_bs_reception(opts, state, carrier_seq);
+        dmr_confidence_reset(state);
+        return;
+    }
 
     if (opts->use_dsp_output == 1) {
         write_dmr_bs_dsp_output(opts, state, ctx.internalslot);
@@ -1266,7 +1348,7 @@ dmrBSBootstrap(dsd_opts* opts, dsd_state* state) {
 
     dmr_debug_dump_burst(opts, state, ctx.internalslot, 0x10);
     process_dmr_bs_bootstrap_voice_if_open(opts, state, &ctx);
-    dmrBS(opts, state);
+    dmr_bs_run(opts, state, 1, epoch);
 
 END:
     if (ctx.tact_okay != 1 || ctx.sync_okay != 1) {
