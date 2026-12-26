@@ -10097,8 +10097,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   withholds, a file's call and one the action cannot act on have target 0, which never acts on a call that opened since.
   A named hold carries the state asked for, so an off never turns into an on, lets go only of the hold on the channel
   shown, and is refused with no channel on air or where the scan would not keep it (`channel_scan_hold_would_keep()`; the
-  coordinator's `DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE`); it cancels a pending resume's entry only when that entry was shown
-  (`dsd_state::lcn_scan_entry_seq`). The
+  coordinator's `DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE`); a press made before a frequency entry that still waits on its
+  channel leaves that entry's hold alone (`dsd_state::lcn_scan_entry_seq`). The
   terminal names what it last drew (`src/ui/terminal/ui_shown.{h,c}`, noted by `ui_async.c` after each draw: a frame reads
   its key before it draws), Qt what its metrics model last published (`slotNSkipAction`, `slotNLockoutAction`,
   `scanAction`, hex tokens of `src/ui/qt/shown_action_token.h`, which are also the buttons' `pressKey`). The control API

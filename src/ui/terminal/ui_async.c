@@ -138,7 +138,9 @@ ui_handle_menu_input(int ch, const dsd_opts* osnap, const dsd_state* ssnap) {
     }
     ui_menu_tick(osnap, ssnap);
     ui_commit_frame();
-    ui_shown_note_menu(osnap, ssnap);
+    if (ui_menu_is_open()) { /* a tick that closed the overlay drew nothing */
+        ui_shown_note_menu(osnap, ssnap);
+    }
 }
 
 static void
@@ -270,6 +272,21 @@ ui_draw_frame(const dsd_opts* osnap, const dsd_state* ssnap) {
     dsd_terminal_render((dsd_opts*)osnap, (dsd_state*)ssnap);
 }
 
+/* Whether a key typed at the screen shown still waits to be read: the frame reads one, so a second one typed in the same
+   frame is handled after the next draw. */
+static int
+ui_input_waits(const dsd_opts* osnap) {
+    if (osnap->audio_in_type == AUDIO_IN_STDIN) {
+        return 0;
+    }
+    const int ch = getch();
+    if (ch == ERR) {
+        return 0;
+    }
+    (void)ungetch(ch);
+    return 1;
+}
+
 static void
 ui_draw_if_needed(const dsd_opts* osnap, const dsd_state* ssnap, uint64_t* last_draw_ns, uint64_t frame_ns) {
     uint64_t now_ns = dsd_realtime_mono_ns();
@@ -277,11 +294,12 @@ ui_draw_if_needed(const dsd_opts* osnap, const dsd_state* ssnap, uint64_t* last_
     if (!(dsd_app_frontend_redraw_consume() || dt_ns >= frame_ns)) {
         return;
     }
+    const int input_waited = ui_input_waits(osnap);
     atomic_store(&g_ui_in_context, 1);
     ui_draw_frame(osnap, ssnap);
     atomic_store(&g_ui_in_context, 0);
     ui_commit_frame();
-    ui_shown_note_screen(osnap, ssnap);
+    ui_shown_note_screen_after_input(osnap, ssnap, input_waited);
     *last_draw_ns = now_ns;
 }
 

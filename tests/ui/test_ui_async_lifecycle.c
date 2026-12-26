@@ -64,6 +64,8 @@ static int g_menu_tick_calls;
 static int g_commit_calls;
 static int g_getch_calls;
 static int g_getch_value = ERR;
+static int g_ungetch_calls;
+static int g_menu_close_in_tick;
 static int g_keypad_calls;
 static int g_timeout_calls;
 static int g_escdelay_calls;
@@ -312,6 +314,10 @@ ui_menu_handle_key(int ch, const dsd_opts* opts, const dsd_state* state) {
 
 void
 ui_menu_tick(const dsd_opts* opts, const dsd_state* state) {
+    if (g_menu_close_in_tick) {
+        g_menu_close_in_tick = 0;
+        g_menu_open = 0;
+    }
     g_menu_tick_calls++;
     g_menu_tick_opts = opts;
     g_menu_tick_state = state;
@@ -590,6 +596,13 @@ timeout(int delay) {
     wtimeout(stdscr, delay);
 }
 #endif
+
+int
+ungetch(int ch) {
+    (void)ch;
+    g_ungetch_calls++;
+    return OK;
+}
 
 int
 wgetch(WINDOW* win) {
@@ -1227,7 +1240,24 @@ test_ui_actions_name_what_was_drawn(void) {
 
     dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
     rc |= expect_lockout_names("the display redrawn", 200, 1);
-    g_menu_open = 0;
+
+    /* The tick that closes the menu draws nothing. */
+    pub_opts.persist_tg_lockouts = 0U;
+    g_menu_close_in_tick = 1;
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_int("the menu closed", g_menu_open, 0);
+    rc |= expect_lockout_names("the menu closed", 200, 1);
+
+    /* A key typed at this screen, still waiting behind the one the frame read, is about the call this screen shows. */
+    pub_state.tg_hold = 300U;
+    g_ungetch_calls = 0;
+    g_getch_value = 'x';
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    rc |= expect_lockout_names("a draw with a key waiting", 200, 1);
+    rc |= expect_int("the key goes back", g_ungetch_calls, 1);
+    g_getch_value = ERR;
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    rc |= expect_lockout_names("the next draw", 300, 0);
     ui_shown_forget();
     return rc;
 }

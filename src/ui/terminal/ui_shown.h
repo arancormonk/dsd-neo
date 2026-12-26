@@ -24,6 +24,10 @@
 /** The main display was drawn from this pair: the calls, the channel on air and the settings are what it shows. */
 void ui_shown_note_screen(const dsd_opts* opts, const dsd_state* state);
 
+/** Whether a draw replaces what the keys name: not while keys typed at the screen before it still wait to be read, which
+ * keep naming that screen's until a draw finds none. */
+void ui_shown_note_screen_after_input(const dsd_opts* opts, const dsd_state* state, int input_waited);
+
 /** The menu alone was drawn from this pair, over a display drawn earlier: the settings its rows show (whether lockouts
  * are saved, the scan's hold) are this pair's, the calls and the channel stay the display's. */
 void ui_shown_note_menu(const dsd_opts* opts, const dsd_state* state);

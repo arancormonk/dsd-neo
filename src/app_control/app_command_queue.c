@@ -9527,6 +9527,15 @@ call_action_refused_toast(dsd_state* state, const dsd_app_call_action_payload* s
     }
 }
 
+/* Whether the talkgroup list in force is the one shown. The store is made at its first use, a talker alias learned on
+   the call included: the list shown then had no identity yet and is this one, unless an edit has changed it since. */
+static int
+call_action_same_list(const dsd_state* state, const dsd_app_call_action_payload* shown,
+                      const dsd_app_call_action_payload* live) {
+    return live->policy_context == shown->policy_context
+           || (shown->policy_context == 0U && dsd_tg_policy_edit_version_valid(state, 0U, 0U));
+}
+
 /* A Skip or Lock out that names the call its frontend showed (issue #1086), checked before anything changes: 0 to go on
    (the slot still holds that call, or the command is the plain slot form), UI_CMD_APPLY_COMPLETED when nothing the action
    acts on was shown and nothing is there, else UI_CMD_APPLY_FAILED or UI_CMD_APPLY_INVALID_PAYLOAD. */
@@ -9546,7 +9555,7 @@ call_action_check_shown(const dsd_opts* opts, dsd_state* state, const struct dsd
         return UI_CMD_APPLY_COMPLETED;
     }
     if (live.target == shown.target && live.private_call == shown.private_call
-        && live.protocol_family == shown.protocol_family && live.policy_context == shown.policy_context
+        && live.protocol_family == shown.protocol_family && call_action_same_list(state, &shown, &live)
         && live.persist == shown.persist && dsd_app_shown_scan_same(&live.on_air, &shown.on_air)) {
         return 0;
     }
@@ -10136,6 +10145,30 @@ apply_cmd_scan_list_set(dsd_opts* opts, dsd_state* state, const struct dsd_app_c
                                                                                          : UI_CMD_APPLY_FAILED;
 }
 
+/* Whether @p live, the channel a hold would keep, is where the receiver is: no channel is until the scan's first landing,
+   nor a -Y row heard last once a manual tune moved the receiver while the scan was stopped, until the scan tunes one
+   again. A tune under way is judged by itself (channel_scan_hold_would_keep()). */
+static int
+scan_hold_channel_on_air(const dsd_opts* opts, const dsd_app_scan_avoid_remove_payload* live) {
+    if (live->kind != DSD_APP_SCAN_AVOID_KIND_LCN || svc_tune_in_progress()) {
+        return live->kind != DSD_APP_SCAN_AVOID_KIND_NONE;
+    }
+    uint32_t hz = opts->use_rigctl == 1 ? opts->rigctl_sent_freq_hz : 0U;
+    if (opts->audio_in_type == AUDIO_IN_RTL) {
+        hz = opts->rtlsdr_center_freq;
+    }
+    return hz == 0U || hz == live->frequency_hz;
+}
+
+/* Whether a frequency entry made after the screen @p shown still waits on its channel, to hold it: a hold press made
+   before it neither takes that hold back nor sets one of its own. */
+static int
+scan_entry_waits_since(const dsd_opts* opts, const dsd_state* state, const dsd_app_scan_action_payload* shown) {
+    const int waits = opts->trunk_scan_enabled == 1 ? dsd_engine_trunk_scan_entry_pending(state)
+                                                    : dsd_engine_channel_scan_entry_pending(state);
+    return waits && shown->entry_seq != state->lcn_scan_entry_seq;
+}
+
 /* Whether a hold taken now would keep the -Y row on air (issue #1086): not while the scan owes it a departure or a
    commit, or has a step to another row under way, one whose tune landed but whose row has not committed included, which
    would carry the hold to that row. The trunk scan answers for itself (DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE). */
@@ -10158,7 +10191,7 @@ channel_scan_hold_would_keep(dsd_state* state) {
 static int
 scan_hold_check_shown(const dsd_opts* opts, dsd_state* state, const dsd_app_scan_action_payload* shown,
                       const dsd_app_scan_avoid_remove_payload* live) {
-    if (shown->hold != 0U && live->kind == DSD_APP_SCAN_AVOID_KIND_NONE) {
+    if (shown->hold != 0U && !scan_hold_channel_on_air(opts, live)) {
         ui_set_toast(state, 3, "No scan channel on air to hold");
         return UI_CMD_APPLY_FAILED;
     }
@@ -10168,7 +10201,7 @@ scan_hold_check_shown(const dsd_opts* opts, dsd_state* state, const dsd_app_scan
                      shown->hold ? "on" : "off");
         return UI_CMD_APPLY_COMPLETED;
     }
-    if (!on_air) {
+    if (!on_air || scan_entry_waits_since(opts, state, shown)) {
         ui_set_toast(state, 3, "%s", shown->hold ? "The scan moved on: nothing held" : "The scan moved on: hold kept");
         return UI_CMD_APPLY_FAILED;
     }
@@ -10218,8 +10251,7 @@ scan_action_payload_valid(const struct dsd_app_command* c) {
 }
 
 /* Whether a hold press may cancel the entry a paused scan's resume carries: the plain form, or one whose frontend showed
-   that resume under way with that entry. One aimed at a channel that was on air then, or at a resume an entry has since
-   replaced, is not about it. */
+   that entry. One made before the entry is not about it. */
 static int
 scan_hold_press_saw_resume(const dsd_state* state, const struct dsd_app_command* c) {
     dsd_app_scan_action_payload p;
@@ -10227,7 +10259,7 @@ scan_hold_press_saw_resume(const dsd_state* state, const struct dsd_app_command*
         return 1;
     }
     DSD_MEMCPY(&p, c->data, sizeof p);
-    return p.resume_entry != 0U && p.resume_entry == state->lcn_scan_entry_seq;
+    return p.entry_seq == state->lcn_scan_entry_seq;
 }
 
 /* The coordinator's op for a named hold press: a hold asked for goes to the one that refuses a target the scan is

@@ -1104,7 +1104,8 @@ avoids and call skips, as an import does.
   talkgroup by its number, send `tg_listen_set` with `listen` `0`; to hold one,
   `tg_hold_set`.
 * **`scan_hold_toggle`**: holds, or lets go of, the `-Y` row or trunk-scan
-  target on air when the decoder takes the command.
+  target on air when the decoder takes the command. While a paused `-Y` scan
+  resumes at a typed frequency, it takes back the hold that entry will set.
 * **`scan_avoid`**: avoids the `-Y` row or trunk-scan target on air when the
   decoder takes the command for the rest of the session, and steps on. It needs
   a running scan (refused while paused), and the last usable row or target is

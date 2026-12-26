@@ -25,6 +25,13 @@ ui_shown_note_screen(const dsd_opts* opts, const dsd_state* state) {
 }
 
 void
+ui_shown_note_screen_after_input(const dsd_opts* opts, const dsd_state* state, int input_waited) {
+    if (!input_waited) {
+        ui_shown_note_screen(opts, state);
+    }
+}
+
+void
 ui_shown_note_menu(const dsd_opts* opts, const dsd_state* state) {
     dsd_app_call_action_payload call;
     dsd_app_shown_call_action(opts, state, 0U, DSD_APP_CMD_LOCKOUT_SLOT, &call);
@@ -33,7 +40,7 @@ ui_shown_note_menu(const dsd_opts* opts, const dsd_state* state) {
     dsd_app_scan_action_payload scan;
     dsd_app_shown_scan_action(opts, state, &scan);
     g_shown.scan.hold = scan.hold;
-    g_shown.scan.resume_entry = scan.resume_entry;
+    g_shown.scan.entry_seq = scan.entry_seq;
 }
 
 void

@@ -17,6 +17,7 @@
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
@@ -505,6 +506,64 @@ test_channel_scan(void) {
     fixture_close(&f);
 }
 
+/* A frequency entry on its way to another channel, over a hold on this one: a press made before it lets go of nothing, so
+   the entry still holds where it lands. A scan whose receiver a manual tune left elsewhere has no channel to hold. */
+static void
+test_an_entry_under_way_and_a_receiver_elsewhere(void) {
+    fixture f;
+    fixture_open(&f, "an entry under way");
+    start_channel_scan(&f);
+    dsd_state_lcn_on_air_note(f.state, 0);
+    f.state->lcn_scan_hold = 1U;
+    const dsd_app_scan_action_payload before = shown_scan(&f);
+    dsd_engine_scan_entry_intent_set(f.state, 1, 0U);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &before);
+    CHECK_MESSAGE(f.state, "The scan moved on: hold kept");
+    CHECK(f.state->lcn_scan_hold == 1U && dsd_engine_channel_scan_entry_pending(f.state));
+    const dsd_app_scan_action_payload after = shown_scan(&f);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &after);
+    CHECK_MESSAGE(f.state, "Scan hold off");
+    CHECK(f.state->lcn_scan_hold == 0U && !dsd_engine_channel_scan_entry_pending(f.state));
+
+    f.opts->use_rigctl = 1;
+    f.opts->rigctl_sent_freq_hz = 460012500U;
+    dsd_app_scan_action_payload shown = shown_scan(&f);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK_MESSAGE(f.state, "No scan channel on air to hold");
+    CHECK(f.state->lcn_scan_hold == 0U);
+    f.opts->rigctl_sent_freq_hz = 851012500U;
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK(f.state->lcn_scan_hold == 1U);
+    f.opts->use_rigctl = 0;
+    fixture_close(&f);
+}
+
+/* With no group list the policy store is made at its first use: a call shown before then is still in that list, and an
+   edit since is a change. */
+static void
+test_a_list_made_since(void) {
+    fixture f;
+    fixture_open(&f, "a list made since");
+    CHECK(dsd_state_ext_set(f.state, DSD_STATE_EXT_CORE_TG_POLICY, NULL, NULL) == 0);
+    hear(&f, group_call(100U));
+    dsd_app_call_action_payload shown = shown_call(&f, DSD_APP_CMD_SKIP_SLOT);
+    CHECK(shown.policy_context == 0U);
+    CHECK(dsd_tg_policy_call_skip_arm(f.state, 900U, 0U, 1, dsd_decode_now_mono_s()) == 0);
+    CHECK(shown_call(&f, DSD_APP_CMD_SKIP_SLOT).policy_context != 0U);
+    act(&f, DSD_APP_CMD_SKIP_SLOT, &shown);
+    CHECK_MESSAGE(f.state, "TG 100 skipped");
+    CHECK(skipped(&f, 100U));
+    fixture_close(&f);
+
+    fixture_open(&f, "a loaded list has an identity");
+    hear(&f, group_call(100U));
+    shown = shown_call(&f, DSD_APP_CMD_SKIP_SLOT);
+    shown.policy_context = 0U;
+    act(&f, DSD_APP_CMD_SKIP_SLOT, &shown);
+    CHECK_MESSAGE(f.state, "The channel or talkgroup list changed: TG 100 not skipped");
+    fixture_close(&f);
+}
+
 /* A paused scan whose resume waits on a row's tune, for a frequency entry that will hold the row: a hold press takes
    that back only when it was made with that entry on the screen. */
 static void
@@ -520,7 +579,7 @@ test_a_pending_resume(void) {
     f.state->lcn_scan_resume_pending = 1U;
     dsd_engine_scan_entry_intent_set(f.state, 1, 0U);
     const dsd_app_scan_action_payload first = shown_scan(&f);
-    CHECK(running.resume_entry == 0U && paused.resume_entry == 0U && first.resume_entry != 0U);
+    CHECK(first.entry_seq != paused.entry_seq && paused.entry_seq == running.entry_seq);
     dsd_engine_scan_entry_intent_set(f.state, 2, 0U);
     const dsd_app_scan_action_payload* const stale[] = {&running, &paused, &first};
     for (size_t i = 0U; i < sizeof stale / sizeof stale[0]; i++) {
@@ -615,6 +674,8 @@ main(void) {
     test_nothing_shown_acts_on_nothing();
     test_payload_shapes();
     test_channel_scan();
+    test_an_entry_under_way_and_a_receiver_elsewhere();
+    test_a_list_made_since();
     test_a_pending_resume();
     test_trunk_scan();
     if (g_failures == 0) {
