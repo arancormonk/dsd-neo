@@ -338,12 +338,15 @@ dmr_data_leave_loop_slot_of_another_system(dmr_data_sync_ctx* ctx) {
     dmr_note_burst_lane(ctx->opts, state);
 }
 
-/* Whether the burst names another colour code than the last one checked on the carrier since it was found: it is another
-   system's, and what was heard of the last one (its site, its address layout) is in the received identity until the gate
-   locks on the new code (dsd_rxid_note_access()). */
+/* Whether the burst names another colour code than the last one checked on the carrier since it was found, as the published
+   code or the received identity still holds it (each can be cleared without the other): it is another system's, and until the
+   gate locks on the new code the last one's code, site and address layout would be taken for it. */
 static int
 dmr_data_names_another_system(const dsd_state* state) {
     const dsd_received_identity* id = &state->rx_id;
+    if (state->dmr_color_code <= 15U && state->dmr_color_code != state->color_code) {
+        return 1;
+    }
     return id->family == (uint8_t)DSD_RXID_FAMILY_DMR && (id->fresh & DSD_RXID_ACCESS) != 0U
            && id->access_kind == (uint8_t)DSD_ACCESS_CODE_COLOR_CODE && id->access != state->color_code;
 }

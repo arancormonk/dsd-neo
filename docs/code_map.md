@@ -18206,8 +18206,8 @@ Private per-protocol modules worth knowing about:
   and RAS evidence stay (`dmr_reception_is_the_engines()`, `dmr_reception.h`). Limits: the first burst after such a
   takeover still goes to the old slot, a lone header right after it can be missed, and a takeover whose TACTs all need
   a correction is not seen.
-  `dmrMS()` ends its superframe at a break in the timeline too, and clears the data blocks, the gate and its voice
-  hint (`dmr_ms_leave_broken_timeline()`). A lock lost there, or with the BS loop, leaves the last system's site and
+  `dmrMS()` ends its superframe at a break in the timeline too, and clears the data blocks, the gate, the slot
+  proven and its voice hint (`dmr_ms_leave_broken_timeline()`). A lock lost there, or with the BS loop, leaves the last system's site and
   address layout in the received identity until the next one, and an MS data burst is dispatched before a lock: one
   that names another colour code than the last checked one is dropped until the gate locks, though it counts toward
   that lock (`dmr_data_names_another_system()`). A break in the hunt between two superframes is not seen, so the next

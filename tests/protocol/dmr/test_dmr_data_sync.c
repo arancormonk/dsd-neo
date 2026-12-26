@@ -477,7 +477,7 @@ test_ms_back_to_back_colour_codes(void) {
    dispatched as any MS data burst is. */
 static void
 test_ms_header_of_another_system_waits_for_the_lock(void) {
-    enum { OTHER_CODE = 0, OTHER_CODE_LOCKED, SAME_CODE, STALE, CASES };
+    enum { OTHER_CODE = 0, OTHER_PUBLISHED, OTHER_CODE_LOCKED, SAME_CODE, STALE, CASES };
 
     for (int which = OTHER_CODE; which < CASES; which++) {
         int payload[90];
@@ -495,13 +495,17 @@ test_ms_header_of_another_system_waits_for_the_lock(void) {
         dsd_rxid_note_access(state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE,
                              which == SAME_CODE ? 7U : 2U);
         dsd_rxid_note_dmr_xpt_free_lcn(state, 1U);
+        if (which == OTHER_PUBLISHED) { /* a sync of another protocol took the identity, not the published code */
+            DSD_MEMSET(&state->rx_id, 0, sizeof(state->rx_id));
+            state->dmr_color_code = 2;
+        }
         if (which == STALE) {
             dsd_rxid_mark_stale(state);
         }
 
         dmr_data_sync(opts, state);
 
-        assert(g_handler_calls == (which == OTHER_CODE ? 0 : 1));
+        assert(g_handler_calls == ((which == OTHER_CODE || which == OTHER_PUBLISHED) ? 0 : 1));
         assert(g_reset_calls == 0);
         if (which == OTHER_CODE_LOCKED) {
             assert(g_handler_rxid.access == 7U && (g_handler_rxid.fresh & DSD_RXID_DMR_XPT_FREE_LCN) == 0U);
