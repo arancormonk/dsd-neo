@@ -123,28 +123,52 @@ ui_configure_curses_once(void) {
     g_ui_curses_cfg_done = 1;
 }
 
-/* The key read ahead of its frame (ui_note_waiting_input()), ERR for none. */
-static int g_ui_held_key = ERR;
+/* Keys read ahead of the frame that handles them, each with the screen it was typed at (ui_hold_waiting_keys()). More than
+   these waiting at one draw are read after it, as typed at the new screen. */
+enum { UI_HELD_KEYS_MAX = 16, UI_HOLD_READS_MAX = 64 };
+
+static struct {
+    int key[UI_HELD_KEYS_MAX];
+    ui_shown at[UI_HELD_KEYS_MAX];
+    int first;
+    int count;
+} g_ui_held;
 
 static int
 ui_read_key_nonblocking(const dsd_opts* osnap) {
     if (osnap->audio_in_type == AUDIO_IN_STDIN) {
         return ERR;
     }
-    if (g_ui_held_key != ERR) {
-        const int held = g_ui_held_key;
-        g_ui_held_key = ERR;
-        return held;
+    if (g_ui_held.count == 0) {
+        ui_shown_key_typed_at(NULL);
+        return ui_read_key();
     }
-    return ui_read_key();
+    const int at = g_ui_held.first;
+    g_ui_held.first = (at + 1) % UI_HELD_KEYS_MAX;
+    g_ui_held.count--;
+    ui_shown_key_typed_at(&g_ui_held.at[at]);
+    return g_ui_held.key[at];
 }
 
-/* Before this frame draws: whether a key waits behind the one it read. It was typed at the screen before the draw and is
-   handled after it (ui_shown_settle()), so it is read now and held for the next frame. */
+/* Right before a draw goes out to the screen: the keys waiting now were typed at the screen it replaces, and a frame
+   handles one, so they are read here and kept with that screen (issue #1086). */
 static void
-ui_note_waiting_input(const dsd_opts* osnap) {
-    if (g_ui_held_key == ERR) {
-        g_ui_held_key = ui_read_key_nonblocking(osnap);
+ui_hold_waiting_keys(const dsd_opts* osnap) {
+    if (osnap->audio_in_type == AUDIO_IN_STDIN) {
+        return;
+    }
+    for (int reads = 0; reads < UI_HOLD_READS_MAX && g_ui_held.count < UI_HELD_KEYS_MAX; reads++) {
+        const int ch = ui_read_key();
+        if (ch == ERR) {
+            if (ui_read_key_took_report()) {
+                continue; /* a click: keys may wait behind it */
+            }
+            return;
+        }
+        const int at = (g_ui_held.first + g_ui_held.count) % UI_HELD_KEYS_MAX;
+        g_ui_held.key[at] = ch;
+        ui_shown_now(&g_ui_held.at[at]);
+        g_ui_held.count++;
     }
 }
 
@@ -153,8 +177,8 @@ ui_handle_menu_input(int ch, const dsd_opts* osnap, const dsd_state* ssnap) {
     if (ch != ERR) {
         ui_menu_handle_key(ch, osnap, ssnap);
     }
-    ui_note_waiting_input(osnap);
     ui_menu_tick(osnap, ssnap);
+    ui_hold_waiting_keys(osnap);
     ui_commit_frame();
     if (ui_menu_is_open()) { /* a tick that closed the overlay drew nothing */
         ui_shown_note_menu(osnap, ssnap);
@@ -279,7 +303,7 @@ ui_close_curses_if_opened(dsd_terminal_open_result curses_opened) {
         ui_mouse_capture_close();
         ui_wheel_forget();
         ui_shown_forget();
-        g_ui_held_key = ERR;
+        g_ui_held.count = 0;
         dsd_terminal_close();
         g_ui_curses_cfg_done = 0;
     }
@@ -301,6 +325,7 @@ ui_draw_if_needed(const dsd_opts* osnap, const dsd_state* ssnap, uint64_t* last_
     atomic_store(&g_ui_in_context, 1);
     ui_draw_frame(osnap, ssnap);
     atomic_store(&g_ui_in_context, 0);
+    ui_hold_waiting_keys(osnap);
     ui_commit_frame();
     ui_shown_note_screen(osnap, ssnap);
     *last_draw_ns = now_ns;
@@ -312,9 +337,7 @@ ui_run_frame(uint64_t* last_draw_ns, uint64_t frame_ns) {
     const UiFrame frame = ui_frame_acquire();
     if (ui_curses_is_active(frame.opts)) {
         ui_process_input_frame(frame.opts, frame.state);
-        ui_note_waiting_input(frame.opts);
         ui_draw_if_needed(frame.opts, frame.state, last_draw_ns, frame_ns);
-        ui_shown_settle(g_ui_held_key != ERR);
     }
 }
 
@@ -324,7 +347,7 @@ dsd_neo_ui_async_test_set_context(const dsd_opts* opts, const dsd_state* state) 
     (void)state; /* the frame reads only the published state */
     ui_keep_start_opts(opts);
     g_ui_curses_cfg_done = 0;
-    g_ui_held_key = ERR;
+    g_ui_held.count = 0;
     (void)dsd_app_frontend_redraw_consume();
     atomic_store(&g_ui_in_context, 0);
     ui_mouse_reset_for_test();

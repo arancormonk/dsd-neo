@@ -31,8 +31,8 @@ extern "C" {
  * @brief The -Y row or trunk-scan target on air, named as an avoided entry is (dsd_app_scan_avoid_remove_payload).
  *
  * KIND_NONE, all zero, with no scan running, a paused one, a running one with no row heard yet, or a -Y scan whose
- * receiver is known to be on another frequency than the row heard last (a step under way, a manual tune made while the
- * scan was stopped, or a snapshot pair a hop falls between). @p out is zeroed first. A NULL @p opts or @p state reads as no scan.
+ * receiver is not on the frequency of the row heard last (a step under way, a manual tune made while the scan was
+ * stopped, a snapshot pair a hop falls between) or, tuned through rigctl, has not confirmed where it is. @p out is zeroed first. A NULL @p opts or @p state reads as no scan.
  */
 void dsd_app_shown_scan_on_air(const dsd_opts* opts, const dsd_state* state, dsd_app_scan_avoid_remove_payload* out);
 

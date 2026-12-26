@@ -11,12 +11,7 @@
 #include <dsd-neo/core/state_fwd.h>
 #include <stdint.h>
 
-typedef struct {
-    dsd_app_call_action_payload lockout[2];
-    dsd_app_scan_action_payload scan;
-} ui_shown;
-
-/* What the last draws put on the screen, and what a key read now was typed at. */
+/* What the last draws put on the screen, and what the key being handled was typed at. */
 static ui_shown g_drawn;
 static ui_shown g_shown;
 
@@ -41,10 +36,13 @@ ui_shown_note_menu(const dsd_opts* opts, const dsd_state* state) {
 }
 
 void
-ui_shown_settle(int input_waited) {
-    if (!input_waited) {
-        g_shown = g_drawn;
-    }
+ui_shown_now(ui_shown* out) {
+    *out = g_drawn;
+}
+
+void
+ui_shown_key_typed_at(const ui_shown* at) {
+    g_shown = at ? *at : g_drawn;
 }
 
 void

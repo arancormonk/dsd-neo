@@ -544,6 +544,11 @@ test_an_entry_under_way_and_a_receiver_elsewhere(void) {
     act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &on_row);
     CHECK_MESSAGE(f.state, "The channel or talkgroup list changed: TG 100 not locked out");
     CHECK(!blocked(&f, 100U));
+    /* A peer that has confirmed nothing, or whose answer was lost, may be anywhere. */
+    f.opts->rigctl_sent_freq_hz = 0U;
+    CHECK(shown_scan(&f).on_air.kind == DSD_APP_SCAN_AVOID_KIND_NONE);
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &on_row);
+    CHECK(!blocked(&f, 100U));
     /* A radio's centre says it as the peer's frequency does. */
     f.opts->use_rigctl = 0;
     f.opts->audio_in_type = AUDIO_IN_RTL;

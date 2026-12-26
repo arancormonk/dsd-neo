@@ -17,21 +17,29 @@
 #ifndef DSD_NEO_SRC_UI_TERMINAL_UI_SHOWN_H_
 #define DSD_NEO_SRC_UI_TERMINAL_UI_SHOWN_H_
 
+#include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <stdint.h>
 
-/** The main display was drawn from this pair: the calls, the channel on air and the settings are what it shows. What the
- * keys name follows at ui_shown_settle(). */
+/** What one screen showed. */
+typedef struct {
+    dsd_app_call_action_payload lockout[2];
+    dsd_app_scan_action_payload scan;
+} ui_shown;
+
+/** The main display was drawn from this pair: the calls, the channel on air and the settings are what it shows. */
 void ui_shown_note_screen(const dsd_opts* opts, const dsd_state* state);
 
 /** The menu alone was drawn from this pair, over a display drawn earlier: the settings its rows show (whether lockouts
  * are saved, the scan's hold) are this pair's, the calls and the channel stay the display's. */
 void ui_shown_note_menu(const dsd_opts* opts, const dsd_state* state);
 
-/** The end of a frame. From now on the keys name what was last drawn, unless a key was waiting to be read before this
- * frame drew (@p input_waited): it was typed at the screen before, and keeps naming that one until the queue is empty. */
-void ui_shown_settle(int input_waited);
+/** What is on the screen now, to keep with a key that was typed at it and is handled after the next draw. */
+void ui_shown_now(ui_shown* out);
+
+/** The key handled next was typed at @p at; NULL: at what is on the screen now. */
+void ui_shown_key_typed_at(const ui_shown* at);
 
 /** Nothing is on the screen: until the next draw the keys name no call and no channel. */
 void ui_shown_forget(void);
