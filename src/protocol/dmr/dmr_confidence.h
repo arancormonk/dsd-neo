@@ -25,6 +25,9 @@ typedef enum {
 
 void dmr_confidence_reset(dsd_state* state);
 void dmr_confidence_reset_slot(dsd_state* state, unsigned int slot);
+/* The reception ended with its stream: the voice slots qualify again, and a colour code seen but not yet proven, for a lock or
+   a re-lock, does not count on in the next one. A lock stands. */
+void dmr_confidence_end_reception(dsd_state* state);
 void dmr_confidence_note_voice_sync(dsd_state* state, unsigned int slot);
 /* The two notes below tell a scan quiet check, through @p opts (dsd_frame_sync_hook_content_evidence(), issue #834),
    what the burst did to the gate: PROVEN where the gate's evidence is noted (a lock, a burst matching the lock, a voice

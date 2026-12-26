@@ -338,6 +338,16 @@ dmr_data_leave_loop_slot_of_another_system(dmr_data_sync_ctx* ctx) {
     dmr_note_burst_lane(ctx->opts, state);
 }
 
+/* Whether the burst names another colour code than the last one checked on the carrier since it was found: it is another
+   system's, and what was heard of the last one (its site, its address layout) is in the received identity until the gate
+   locks on the new code (dsd_rxid_note_access()). */
+static int
+dmr_data_names_another_system(const dsd_state* state) {
+    const dsd_received_identity* id = &state->rx_id;
+    return id->family == (uint8_t)DSD_RXID_FAMILY_DMR && (id->fresh & DSD_RXID_ACCESS) != 0U
+           && id->access_kind == (uint8_t)DSD_ACCESS_CODE_COLOR_CODE && id->access != state->color_code;
+}
+
 static int
 dmr_data_collect_slot_type_suffix(dmr_data_sync_ctx* ctx) {
     int i;
@@ -385,7 +395,9 @@ dmr_data_collect_slot_type_suffix(dmr_data_sync_ctx* ctx) {
            would publish a random code and end the call on the carrier. It counts toward the lock, so a voice LC header
            opens the voice gate on the call's first EMB that agrees with it (dmr_ms.c). One whose code conflicts with
            the locked one is dropped, as on BS: dispatched, a header of another system's call that follows on the
-           carrier would publish its identity under the old code. Sustained, that code relocks the gate. */
+           carrier would publish its identity under the old code. Sustained, that code relocks the gate. Nor is one
+           dispatched with the gate unlocked but another code still the carrier's, as after the burst loop ended with its
+           reception (issue #1176): it waits for the lock. */
         const dmr_confidence_result confidence = dmr_data_note_confidence(ctx);
         if (confidence == DMR_CONFIDENCE_LOCKED) {
             dmr_ras_note_color_code(ctx->state, ctx->state->color_code);
@@ -394,6 +406,8 @@ dmr_data_collect_slot_type_suffix(dmr_data_sync_ctx* ctx) {
                                  (uint16_t)ctx->state->color_code);
         } else if (confidence == DMR_CONFIDENCE_REJECT) {
             ctx->confidence_reject = 1;
+        } else if (dmr_data_names_another_system(ctx->state)) {
+            ctx->confidence_pending = 1;
         }
     }
 

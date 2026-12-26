@@ -1117,6 +1117,29 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
     }
 }
 
+/* One EMB before a break and one after it are two receptions': the second must not complete the lock the first began. */
+static void
+test_ms_break_ends_an_unproven_colour_code(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    reset_fixture();
+    load_voice_stream();
+    opts->pulse_digi_out_channels = 1;
+    state->dmr_color_code = 16;
+    dmr_confidence_note_voice_sync(state, 0U);
+    g_epoch_at = 288U + 40U; /* in the second burst */
+
+    dmrMS(opts, state);
+
+    assert(state->dmr_confidence_locked == 0U && state->dmr_confidence_candidate_count == 0U);
+    dmr_confidence_note_voice_sync(state, 0U);
+    assert(dmr_confidence_note_voice_burst(NULL, state, 0U, 11U) == DMR_CONFIDENCE_PENDING);
+    assert(state->dmr_confidence_voice_open[0] == 0U && g_process_mbe_calls == 0);
+    free(state);
+    free(opts);
+}
+
 /* A break and an input interruption on one read: a gap in the radio stream is the engine's to settle, a command's or a search's
    yield is not, so after one the reader still closes the voice gate and clears its hint. */
 static void
@@ -2142,6 +2165,7 @@ main(void) {
     test_ms_embedded_colour_change_resets_ras();
     test_ms_voice_superframe_split_by_a_carrier_boundary_is_dropped();
     test_ms_voice_superframe_split_by_a_timeline_break_is_dropped();
+    test_ms_break_ends_an_unproven_colour_code();
     test_ms_break_with_an_interruption_is_settled_once();
     test_ms_carrier_boundary_with_its_timeline_primes_the_next_sync();
     test_ms_bootstrap_split_by_a_timeline_break_is_dropped();

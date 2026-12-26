@@ -6,6 +6,7 @@
 #include "dsd-neo/core/safe_api.h"
 
 #include <assert.h>
+#include <dsd-neo/core/access_code.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/opts.h>
@@ -469,6 +470,43 @@ test_ms_back_to_back_colour_codes(void) {
     dmr_data_sync(&opts, &state);
     assert(g_handler_calls == 2 && g_handler_burst == 1U);
     assert(state.dmr_color_code == 7 && g_handler_rxid.access == 7U);
+}
+
+/* With the gate unlocked, an MS header of another colour code than the carrier's last checked one waits for the lock, so it takes
+   nothing of the system heard before it. One of the same code, or on a carrier that went quiet since (the identity stale), is
+   dispatched as any MS data burst is. */
+static void
+test_ms_header_of_another_system_waits_for_the_lock(void) {
+    enum { OTHER_CODE = 0, OTHER_CODE_LOCKED, SAME_CODE, STALE, CASES };
+
+    for (int which = OTHER_CODE; which < CASES; which++) {
+        static dsd_opts opts;
+        static dsd_state state;
+        static int payload[90];
+        static dsd_dibit_soft_t reliab[90];
+        DSD_MEMSET(&opts, 0, sizeof(opts));
+        prepare_state(&state, payload, reliab);
+        reset_fixture();
+        state.dmr_ms_mode = 1;
+        state.dmr_color_code = 16;
+        g_decoded_burst = 1; /* voice LC header */
+        g_decoded_color = 7;
+        g_confidence_result = which == OTHER_CODE_LOCKED ? DMR_CONFIDENCE_LOCKED : DMR_CONFIDENCE_PENDING;
+        dsd_rxid_note_access(&state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE,
+                             which == SAME_CODE ? 7U : 2U);
+        dsd_rxid_note_dmr_xpt_free_lcn(&state, 1U);
+        if (which == STALE) {
+            dsd_rxid_mark_stale(&state);
+        }
+
+        dmr_data_sync(&opts, &state);
+
+        assert(g_handler_calls == (which == OTHER_CODE ? 0 : 1));
+        assert(g_reset_calls == 0);
+        if (which == OTHER_CODE_LOCKED) {
+            assert(g_handler_rxid.access == 7U && (g_handler_rxid.fresh & DSD_RXID_DMR_XPT_FREE_LCN) == 0U);
+        }
+    }
 }
 
 /* MS/direct mode's slot type colour code, once the gate locked on it, is the carrier's: another one than a decoded one
@@ -1461,6 +1499,7 @@ main(void) {
     test_data_sync_dispatches_burst_and_reliability();
     test_ms_data_sync_skips_cach_and_drops_a_conflicting_code();
     test_ms_back_to_back_colour_codes();
+    test_ms_header_of_another_system_waits_for_the_lock();
     test_ms_colour_change_resets_ras();
     test_data_burst_receive_slot();
     test_mono_burst_copies_no_call_but_a_headers();

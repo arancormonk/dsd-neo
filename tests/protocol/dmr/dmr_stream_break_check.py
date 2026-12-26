@@ -41,7 +41,7 @@ Y_CALLS = ("--tg", "200", "--src", "2001", "--voice-t0", "3.3")
 
 
 def generate(generator, root, name, kind, options):
-    """The signal's dibits from its first burst on, and its voice frames as the decoder prints them, by slot."""
+    """The signal's dibits from its first burst on, and its voice frames as the decoder prints them: slot to burst."""
     result = subprocess.run([generator, "-o", f"{name}.wav", "-e", f"{name}.exp", *COMMON, *options],
                             cwd=root, capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -61,11 +61,19 @@ def generate(generator, root, name, kind, options):
     _, phase, level = best
     third = level / 3
     dibits = bytes((2 if s < 0 else 0) | (1 if abs(s) > 2 * third else 0) for s in samples[begin + phase::SAMPLES])
+    # Each slot's superframe 0 begins at its first voice sync; the slot's bursts are two apart.
+    voice = "".join("1" if c == "3" else "3" for c in SYNCS[kind])
+    first = {}
+    for burst in range(len(dibits) // BURST):
+        sync = dibits[burst * BURST + SYNC_AT:burst * BURST + SYNC_AT + 24]
+        if "".join("3" if d & 2 else "1" for d in sync) == voice:
+            first.setdefault(burst % 2 + 1, burst)
     frames = {}
     for line in (root / f"{name}.exp").read_text().splitlines():
         if not line.startswith("#"):
-            slot, _, _, _, bits = line.split()[:5]
-            frames.setdefault(bits, set()).add(int(slot))
+            slot, superframe, vc, _, bits = line.split()[:5]
+            slot = int(slot)
+            frames.setdefault(bits, {})[slot] = first[slot] + 2 * (6 * int(superframe) + int(vc) - 1)
     return dibits, frames
 
 
@@ -120,8 +128,9 @@ def decoded(lines):
 
 
 def right_and_wrong(found, frames):
-    slots = [(slot, frames[bits]) for kind, slot, *rest in found if kind == "frame" for bits in rest if bits in frames]
-    return sum(slot in own for slot, own in slots), sum(slot not in own for slot, own in slots)
+    """How many decoded frames came on their own slot, and the bursts of those that did not."""
+    slots = [(entry[1], frames[entry[2]]) for entry in found if entry[0] == "frame" and entry[2] in frames]
+    return sum(slot in own for slot, own in slots), [min(own.values()) for slot, own in slots if slot not in own]
 
 
 def break_case(binary, root, name, x, y, y_from, x_to, seed):
@@ -142,10 +151,9 @@ def splice_case(binary, root, name, x, y, frames, x_bursts, y_from):
     cold, _ = right_and_wrong(decoded(run(binary, root, f"{name}-cold", y)[0]), frames)
     spliced = decoded(run(binary, root, name, x[:x_bursts * BURST] + y)[0])
     right, wrong = right_and_wrong(spliced, frames)
-    # A cold start may find its first burst A one superframe of a slot sooner. Only the first burst's frames may be misplaced.
-    first = right_and_wrong([entry for entry in spliced if entry[0] == "frame" and entry[2] in frames][:3], frames)[1]
-    if cold == 0 or right < cold - 24 or wrong > first:
-        return f"{name}: {right} of Y's frames right and {wrong} on the wrong slot, {cold} right from a cold start"
+    # A cold start may find its first burst A one superframe of a slot sooner. Only Y's first burst may be misplaced.
+    if cold == 0 or right < cold - 24 or any(burst != y_from for burst in wrong):
+        return f"{name}: {right} of Y's frames right and bursts {wrong} on the wrong slot, {cold} right from a cold start"
     return None
 
 
@@ -203,7 +211,7 @@ def main():
             jobs.append((break_case, "bs-sync-ahead", x, signals["y1"][0], 46 * BURST + 24, 60 * BURST + 90, 0))
             for step, name in enumerate(("y1", "y2", "y1", "y2")):
                 y, frames = signals[name]
-                frames = {bits: slots for bits, slots in frames.items() if bits not in signals["x"][1]}
+                frames = {bits: own for bits, own in frames.items() if bits not in signals["x"][1]}
                 jobs.append((splice_case, f"splice-{step}", x, y, frames, 5 * 12 + 5 + 2 * step, 4 * 12 + 2 * step))
             jobs.append((preference_case, x, signals["y1"][0]))
             results = [pool.submit(job[0], binary, root, *job[1:]) for job in jobs]
