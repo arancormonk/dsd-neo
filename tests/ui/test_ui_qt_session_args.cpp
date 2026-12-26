@@ -345,12 +345,16 @@ test_recording_args(void) {
             args = session_args_build(sys, prefs, &error);
             const qsizetype hold = args.indexOf(QStringLiteral("--analog-record-max-gap-ms"));
             const qsizetype preroll = args.indexOf(QStringLiteral("--analog-record-preroll-ms"));
+            const QString what = QStringLiteral("Record calls %1, unknown-only %2").arg(record).arg(unknown);
+            expect(qPrintable(what),
+                   args.contains(QStringLiteral("-P")) == record
+                       && args.contains(QStringLiteral("--record-unknown-only")) == (record && unknown));
+            expect(qPrintable(what + QStringLiteral(": the analog pause hold")),
+                   (hold >= 0) == record
+                       && (!record || (args.value(hold + 1) == QStringLiteral("2000") && hold > args.indexOf("-P"))));
             expect(
-                qPrintable(QStringLiteral("Record calls %1, unknown-only %2").arg(record).arg(unknown)),
-                args.contains(QStringLiteral("-P")) == record
-                    && args.contains(QStringLiteral("--record-unknown-only")) == (record && unknown)
-                    && (hold >= 0) == record && (preroll >= 0) == record
-                    && (!record || (args.value(hold + 1) == QStringLiteral("2000") && hold > args.indexOf("-P")))
+                qPrintable(what + QStringLiteral(": the NFM pre-roll")),
+                (preroll >= 0) == record
                     && (!record || (args.value(preroll + 1) == QStringLiteral("300") && preroll > args.indexOf("-P"))));
         }
     }
@@ -3252,6 +3256,21 @@ test_default_squelch_option(void) {
                                                      && input_spec(scan).contains(QStringLiteral(":0:2")));
 }
 
+/* Typed text reaches the argv as UTF-8: a character of two UTF-16 units stays whole beside a stray unit, which has no
+   UTF-8 form and becomes the replacement character. */
+static void
+test_extra_surrogates(void) {
+    const QString emoji = QString::fromUcs4(U"\U0001F4FB");
+    QVariantMap sys = usb_system();
+    sys["extraArgs"] = QString(QStringLiteral("--p25-sm-log a") + emoji + QChar(0xDCFB) + emoji + QChar(0xD83D));
+    SessionArgsError error = SessionArgsError::None;
+    const QStringList args = session_args_build(sys, {}, &error);
+    const QString want =
+        QStringLiteral("a") + emoji + QChar(QChar::ReplacementCharacter) + emoji + QChar(QChar::ReplacementCharacter);
+    expect("a stray UTF-16 unit is replaced and whole characters are kept",
+           error == SessionArgsError::None && args.contains(want));
+}
+
 /* Issue #899 (B17): the app appends the decode choices and a saved squelch after the extra options, as their last
    word. A bare "--" in either extra-options field ended the options there (args.c), so "--squelch off --" turned a
    saved Noise system's squelch into an operand and the session started with hiss; a field ending with an option that
@@ -3975,6 +3994,7 @@ main(int argc, char** argv) {
     test_scan_lists_argv();
     test_scan_join_conflict();
     test_default_squelch_option();
+    test_extra_surrogates();
     test_extra_incomplete();
     test_start_passes_squelch_default();
     test_scan_list_tetra_rate();

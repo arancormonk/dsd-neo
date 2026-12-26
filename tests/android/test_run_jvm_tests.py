@@ -184,6 +184,12 @@ class CollectorChoice(unittest.TestCase):
         self.assertIn("-XX:-UsePerfData", self.cached_argv({}))
         self.assertIn("-XX:-UsePerfData", self.kotlinc_options({}))
 
+    def test_every_jvm_keeps_the_full_code_cache_beside_c1_alone(self):
+        cache = "-XX:ReservedCodeCacheSize=240m"
+        self.assertIn(cache, runner.test_command(JAVA_EXE, "tests.jar", "UsbBrokerTest.kt", {}))
+        self.assertIn(cache, self.cached_argv({}))
+        self.assertIn(cache, self.kotlinc_options({}))
+
     def test_the_native_temp_folder_follows_the_test(self):
         env = runner.temp_environment({"PATH": "/bin", "TMP": "/elsewhere"}, Path("scratch"))
         self.assertEqual((env["TMPDIR"], env["TEMP"], env["TMP"]), (str(Path("scratch")),) * 3)

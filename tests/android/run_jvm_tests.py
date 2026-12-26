@@ -21,7 +21,14 @@ APP_SOURCES = Path("android/package/src/io/github/arancormonk/dsdneo")
 # the usb suite outlasted CTest's 90 s beside a full parallel build.
 # No shared performance data either: HotSpot would make an hsperfdata_<user> folder in the system temp folder (on
 # Windows the native temp folder, TMP) and leave it behind after every JVM.
-JVM_OPTIONS = ("-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-XX:-UsePerfData")
+# C1 alone also cuts HotSpot's code cache from 240 MB to 48 MB. A Kotlin compile was measured at 46.5 MB of it, and one
+# on a loaded host died with "Out of space in CodeCache for method handle intrinsic", so it gets the 240 MB back.
+JVM_OPTIONS = (
+    "-XX:TieredStopAtLevel=1",
+    "-XX:ReservedCodeCacheSize=240m",
+    "-XX:+UseSerialGC",
+    "-XX:-UsePerfData",
+)
 # The serial collector is a default only: HotSpot exits ("Multiple garbage collectors selected") when two are selected,
 # so a collector the caller selected, in the options the JVM is started with or in those every JVM (JAVA_TOOL_OPTIONS,
 # and HotSpot's _JAVA_OPTIONS) or every java launch (JDK_JAVA_OPTIONS) reads, is left alone, as is one an argument file

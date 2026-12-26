@@ -141,8 +141,10 @@ stage_file(const QString& path, const QByteArray& bytes) {
 /* What a job reaches the writer through; it outlives the writer. */
 struct DocumentExportWriter::Link {
     std::mutex mutex;
-    QObject* owner = nullptr;               // guarded by mutex; cleared by the writer's destructor
-    DocumentExportWriter* writer = nullptr; // guarded by mutex; cleared with owner
+    QObject* owner;               // guarded by mutex; cleared by the writer's destructor
+    DocumentExportWriter* writer; // guarded by mutex; cleared with owner
+
+    Link(QObject* receiver, DocumentExportWriter* self) : owner(receiver), writer(self) {}
 };
 
 namespace {
@@ -178,9 +180,7 @@ run_job(const ExportJob& job) {
 DocumentExportWriter::DocumentExportWriter(std::shared_ptr<DocumentSaveTransport> transport, const QString& cacheRoot,
                                            QObject* owner, Reply reply)
     : m_transport(std::move(transport)), m_root(QDir::cleanPath(cacheRoot)), m_pool(std::make_unique<QThreadPool>()),
-      m_link(std::make_shared<Link>()), m_reply(std::move(reply)) {
-    m_link->owner = owner;
-    m_link->writer = this;
+      m_link(std::make_shared<Link>(owner, this)), m_reply(std::move(reply)) {
     // One worker: one job at a time.
     m_pool->setMaxThreadCount(1);
     if (m_root.isEmpty() || QDir::isRelativePath(m_root)) {

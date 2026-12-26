@@ -2246,6 +2246,9 @@ test_passphrases() {
     expect("eight characters are enough", backup_passphrase_ok("12345678"));
     expect("NFD counts after composition", !backup_passphrase_ok("abcdef" + QStringLiteral("e") + acute));
     expect("composed character counts once", backup_passphrase_ok("abcdefg" + QStringLiteral("e") + acute));
+    const QString emoji = QString::fromUcs4(U"\U0001F4FB");
+    expect("a character of two UTF-16 units counts once",
+           emoji.size() == 2 && !backup_passphrase_ok(emoji.repeated(7)) && backup_passphrase_ok(emoji.repeated(8)));
     const QString nfc = QStringLiteral("p") + QChar(0x00E4) + QStringLiteral("ssw") + QChar(0x00F6) + "rd-ok";
     const QString nfd = QStringLiteral("pa") + QChar(0x0308) + QStringLiteral("sswo") + QChar(0x0308) + "rd-ok";
     expect("NFC and NFD encode the same bytes",

@@ -85,9 +85,12 @@ struct ImportService::Work {
 struct ImportService::Shared {
     std::shared_ptr<DocumentImportTransport> transport;
     std::mutex lock;
-    ImportService* service = nullptr; // guarded by lock; cleared by the destructor
-    std::deque<QString> removals;     // guarded by lock; run before any waiting request
-    std::deque<Work> work;            // guarded by lock
+    ImportService* service;       // guarded by lock; cleared by the destructor
+    std::deque<QString> removals; // guarded by lock; run before any waiting request
+    std::deque<Work> work;        // guarded by lock
+
+    Shared(std::shared_ptr<DocumentImportTransport> documents, ImportService* owner)
+        : transport(std::move(documents)), service(owner) {}
 };
 
 /* A request's cancel, shared by the Qt thread and the worker. */
@@ -123,9 +126,8 @@ class ImportService::Request {
 };
 
 ImportService::ImportService(std::shared_ptr<DocumentImportTransport> transport, QObject* parent)
-    : QObject(parent), m_shared(std::make_shared<Shared>()), m_pool(std::make_unique<QThreadPool>()) {
-    m_shared->transport = std::move(transport);
-    m_shared->service = this;
+    : QObject(parent), m_shared(std::make_shared<Shared>(std::move(transport), this)),
+      m_pool(std::make_unique<QThreadPool>()) {
     // One worker: requests stage one at a time, in the order they came.
     m_pool->setMaxThreadCount(1);
 }

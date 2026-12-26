@@ -1203,7 +1203,11 @@ largest_fitting(const QString& data, qint64 sidecar) {
     qint64 high = dsd_qt::kCaptureZipLimitBytes;
     while (low + 1 < high) {
         const qint64 mid = low + (high - low) / 2;
-        (dsd_qt::capture_zip_fits({data, meta}, {mid, sidecar}) ? low : high) = mid;
+        if (dsd_qt::capture_zip_fits({data, meta}, {mid, sidecar})) {
+            low = mid;
+        } else {
+            high = mid;
+        }
     }
     return low;
 }

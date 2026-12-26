@@ -66,12 +66,14 @@ QStringList
 system_search_terms(const QString& query) {
     const QStringList tokens = query.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
     QStringList terms;
-    for (qsizetype i = 0; i < tokens.size(); ++i) {
+    qsizetype i = 0;
+    while (i < tokens.size()) {
         if (i + 1 < tokens.size() && is_number(tokens.at(i)) && is_unit(tokens.at(i + 1))) {
             terms.append(tokens.at(i) + QLatin1Char(' ') + tokens.at(i + 1));
-            ++i;
+            i += 2;
         } else {
             terms.append(tokens.at(i));
+            ++i;
         }
     }
     return terms;

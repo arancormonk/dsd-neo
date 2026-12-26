@@ -178,12 +178,14 @@ shutdown_post_routine() {
 bool
 scan_placeholders(const QString& rest, int counts[3]) {
     static const QString kNames[3] = {QStringLiteral("{z}"), QStringLiteral("{x}"), QStringLiteral("{y}")};
-    for (int i = 0; i < rest.size(); ++i) {
+    int i = 0;
+    while (i < rest.size()) {
         const QChar c = rest.at(i);
         if (c == QLatin1Char('}')) {
             return false;
         }
         if (c != QLatin1Char('{')) {
+            ++i;
             continue;
         }
         int which = -1;
@@ -196,7 +198,7 @@ scan_placeholders(const QString& rest, int counts[3]) {
             return false;
         }
         counts[which]++;
-        i += 2;
+        i += 3;
     }
     return true;
 }
@@ -313,7 +315,7 @@ struct MapTileWorker::Core {
     bool inflightMemoryOnly = false;
     /* The epoch the fetch in flight began in: a restart since then makes its outcome belong to nobody. */
     quint64 inflightEpoch = 0;
-    MapTileWorker* receiver = nullptr;
+    MapTileWorker* receiver;
     qint64 backoffStepMs = 0;
     quint64 backoffUntilMs = 0;
     State lastPosted = State::Off;
@@ -332,7 +334,8 @@ struct MapTileWorker::Core {
     std::unique_ptr<MapTileCache> cache;
     quint64 cacheSerial = 0;
 
-    Core() = default;
+    explicit Core(MapTileWorker* worker) : receiver(worker) {}
+
     Core(const Core&) = delete;
     Core& operator=(const Core&) = delete;
 
@@ -697,7 +700,7 @@ MapTileWorker::Core::answered(const FetchResult& result) {
 
 MapTileWorker::MapTileWorker(QObject* parent) : MapTileWorker(Options(), parent) {}
 
-MapTileWorker::MapTileWorker(Options options, QObject* parent) : QObject(parent), m_core(std::make_shared<Core>()) {
+MapTileWorker::MapTileWorker(Options options, QObject* parent) : QObject(parent), m_core(std::make_shared<Core>(this)) {
     m_core->options = std::move(options);
     m_core->cancel = dsd_tile_fetch_cancel_create();
     m_core->session = dsd_tile_fetch_session_create();
@@ -705,7 +708,6 @@ MapTileWorker::MapTileWorker(Options options, QObject* parent) : QObject(parent)
     if (dsd_tile_fetch_user_agent(agent, sizeof(agent)) == 0) {
         m_core->userAgent = QByteArray(agent);
     }
-    m_core->receiver = this;
     m_template = QString::fromLatin1(kDefaultTemplate);
     m_templateValid = validTemplate(m_template);
     m_available = m_core->options.transport != nullptr || dsd_tile_fetch_available() != 0;
