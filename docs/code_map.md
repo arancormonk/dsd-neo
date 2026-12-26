@@ -15040,7 +15040,8 @@ Notes:
     family, no digital decode's symbol profile in place, `AUDIO_MONITOR` output, CQPSK off, the analog WIDE channel
     profile), so CQPSK toggled on under `-fA` keeps its P25 CQPSK profile filter, and a digital decode's symbol
     profile applied without a family switch keeps the monitor output but filters with its own channel profile and
-    publishes no analog profile. A typed digital row or target switches the family instead (issue #1195). Whether a digital decode's profile is in place is what was asked for, not which filter it names
+    publishes no analog profile. A typed digital row or target switches the family instead (issue #1195). Whether a
+    digital decode's profile is in place is what was asked for, not which filter it names
     (`demod_state::symbol_profile_on_analog`, issue #899 round 8): only a profile its requester marks a digital decode's
     sets it (`rtl_stream_request_decode_demod_profile()`: the decoder's digital mode and a republished typed row,
     `app_control/symbol_profile.c`, and the CQPSK toggle; a retune profile the engine marks with
@@ -15101,7 +15102,8 @@ Notes:
     CQPSK state), an older symbol profile that carries a rate, with the plain digital request it came with (issue
     #1195): the profile of the digital row left, which a command republished. A family request dropped so reads replaced,
     and settles once the symbol profile has applied; a digital request alone, a digital landing and a CQPSK toggle stay,
-    and so does anything queued after the profile. Both are decided under the gate the landing holds and, for the retire, the request lock (a request
+    and so does anything queued after the profile. Both are decided under the gate the landing holds and, for the
+    retire, the request lock (a request
     counts itself before it takes that lock): a request counted after them is taken at the demod thread's next block
     boundary, after the profile. Tests: `IO_RTL_RETUNE_PREPARE` (a typed DMR and a P25 CQPSK row after a later analog
     request, a P25 hop after a later digital or an earlier analog request, and the count),
