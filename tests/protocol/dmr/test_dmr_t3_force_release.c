@@ -801,7 +801,7 @@ test_reception_end_retires_the_grant(void) {
                 assert(dsd_call_state_end_ex(&state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
             }
             if (retired) {
-                dmr_sm_note_reception_end(&opts, &state, 0);
+                dmr_sm_note_reception_end(&opts, &state, 0, 1);
             } else {
                 assert(dsd_call_state_end(&state, 0U, 0.0) > 0);
             }
@@ -832,7 +832,7 @@ test_reception_end_drops_the_seed(void) {
             assert(dsd_call_state_end_ex(&state, 1U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
         }
         if (retired) {
-            dmr_sm_note_reception_end(&opts, &state, 0);
+            dmr_sm_note_reception_end(&opts, &state, 0, 1);
         } else {
             assert(dsd_call_state_end(&state, 1U, 0.0) > 0);
         }
@@ -867,7 +867,7 @@ test_reception_end_keeps_a_fresh_grant(void) {
             observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
             accepted_voice_sync(0U); /* named by the grant, which is spent on it */
         }
-        dmr_sm_note_reception_end(&opts, &state, 1);
+        dmr_sm_note_reception_end(&opts, &state, 1, 1);
         const dmr_sm_slot_ctx_t* rec = &dmr_sm_get_ctx()->slots[0];
         const uint32_t named = heard <= CALL_OPEN ? 1234U : 0U;
         assert(rec->target == named && dmr_sm_get_ctx()->vc_identity_known == (named != 0U));
@@ -900,7 +900,7 @@ test_reception_end_keeps_the_hangtime(void) {
         clock_at_ms(ms);
         accepted_voice_sync(0U);
     }
-    dmr_sm_note_reception_end(&opts, &state, 0);
+    dmr_sm_note_reception_end(&opts, &state, 0, 1);
     clock_at_ms(8100U);
     dmr_sm_tick_ctx(dmr_sm_get_ctx(), &opts, &state);
     assert(opts.trunk_is_tuned == 1);
@@ -920,7 +920,7 @@ test_reception_end_retires_a_grant_bound_by_voice(void) {
     accepted_voice_sync(0U);
     assert(dsd_call_state_end_ex(&state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
     assert(dmr_sm_get_ctx()->vc_identity_known == 1);
-    dmr_sm_note_reception_end(&opts, &state, 0);
+    dmr_sm_note_reception_end(&opts, &state, 0, 1);
     assert(dmr_sm_get_ctx()->vc_identity_known == 0);
 }
 
@@ -938,7 +938,7 @@ test_reception_end_leaves_nothing_of_the_follow(void) {
         assert(dmr_sm_submit_grant(&opts, &state, &ev) == DMR_SM_GRANT_FOLLOWED);
         dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
         assert(ctx->vc_lpcn == 20);
-        dmr_sm_note_reception_end(&opts, &state, 0);
+        dmr_sm_note_reception_end(&opts, &state, 0, 1);
         assert(ctx->state == DMR_SM_TUNED && ctx->vc_identity_known == 0);
         assert(ctx->vc_lpcn == 0 && ctx->vc_channel_kind == (uint8_t)DSD_CALL_CHANNEL_NONE && ctx->vc_crc_flags == 0);
         assert(ctx->vc_media_known == 0 && ctx->vc_data_call == 0); /* a grant of either media may name the slot anew */
@@ -966,7 +966,7 @@ test_reception_end_drops_a_seed_bound_unnamed(void) {
         if (lost) {
             assert(dsd_call_state_end_ex(&state, 1U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
         }
-        dmr_sm_note_reception_end(&opts, &state, 0);
+        dmr_sm_note_reception_end(&opts, &state, 0, 1);
         assert(ctx->capplus_seed[1].armed == 0);
     }
 }
@@ -999,7 +999,7 @@ test_reception_end_after_the_record_expired(void) {
         ctx->slots[1] = none; /* as the tick leaves it */
         ctx->slots[1].voice_active = 1;
         clock_at_ms(30U);
-        dmr_sm_note_reception_end(&opts, &state, 0);
+        dmr_sm_note_reception_end(&opts, &state, 0, 1);
         assert(ctx->slots[1].voice_active == 0);
         assert(seeded ? ctx->capplus_seed[1].armed == 0 : ctx->vc_identity_known == 0);
         dsd_decode_clock_use_system();
@@ -1022,12 +1022,40 @@ test_reception_end_keeps_a_fresh_seed(void) {
     dmr_sm_capplus_seed_arm(dmr_sm_get_ctx(), &state, 1, 700U, 2, VC_HZ, opts.rtlsdr_center_freq, 0U,
                             dsd_trunk_tuning_generation() - 1U);
     observe_call(1U, DSD_CALL_KIND_VOICE, 0U, 0U); /* the carrier left, still heard */
-    dmr_sm_note_reception_end(&opts, &state, 1);
+    dmr_sm_note_reception_end(&opts, &state, 1, 1);
     observe_call(1U, DSD_CALL_KIND_VOICE, 0U, 0U);
     accepted_voice_sync(1U);
     dsd_call_snapshot call;
     assert(dsd_call_state_get(&state, 1U, &call) > 0 && call.ota_target_id == 700U);
     dsd_decode_clock_use_system();
+}
+
+/* Unproven, the end leaves another protocol's call alone, on the air or open to be regained after a sync loss. A DMR call goes on the
+   other slot, a regainable one too, and a slot with no call is held all the same. */
+static void
+test_reception_end_unproven_spares_another_protocol(void) {
+    for (int lost = 0; lost < 2; lost++) {
+        init_env();
+        const dsd_call_observation other = {
+            .protocol = DSD_SYNC_YSF_POS, .kind = DSD_CALL_KIND_GROUP_VOICE, .ota_target_id = 5U};
+        assert(dsd_call_state_observe(&state, &other, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 101U, 11U);
+        for (uint8_t slot = 0; lost && slot < 2U; slot++) {
+            assert(dsd_call_state_end_ex(&state, slot, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
+        }
+        dmr_sm_note_reception_end(&opts, &state, 0, 0);
+        dsd_call_snapshot call;
+        assert(dsd_call_state_get(&state, 0U, &call) > 0);
+        assert(lost ? call.end_reason == (uint8_t)DSD_CALL_END_SYNC_LOSS : call.phase == DSD_CALL_PHASE_ACTIVE);
+        assert(state.dmr_enc_class_held[0] == 0U);
+        assert(dsd_call_state_get(&state, 1U, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED
+               && call.end_reason == (uint8_t)DSD_CALL_END_EXPLICIT && state.dmr_enc_class_held[1] == 1U);
+        dmr_sm_note_reception_end(&opts, &state, 0, 1);
+        assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.end_reason == (uint8_t)DSD_CALL_END_EXPLICIT);
+    }
+    init_env();
+    dmr_sm_note_reception_end(&opts, &state, 0, 0);
+    assert(state.dmr_enc_class_held[0] == 1U && state.dmr_enc_class_held[1] == 1U);
 }
 
 /* Each slot's call and privacy go, and its voice is held. A call a sync loss ended, which the next voice could have reopened, is
@@ -1039,7 +1067,7 @@ test_reception_end_ends_both_calls(void) {
     observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 101U, 11U);
     assert(dsd_call_state_end_ex(&state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
     state.dmr_so = state.dmr_soR = 0x40U;
-    dmr_sm_note_reception_end(&opts, &state, 0);
+    dmr_sm_note_reception_end(&opts, &state, 0, 1);
     for (uint8_t slot = 0; slot < 2U; slot++) {
         dsd_call_snapshot call;
         assert(dsd_call_state_get(&state, slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED
@@ -1310,6 +1338,7 @@ main(int argc, char** argv) {
     test_reception_end_drops_the_seed();
     test_reception_end_keeps_a_fresh_grant();
     test_reception_end_ends_both_calls();
+    test_reception_end_unproven_spares_another_protocol();
     test_reception_end_keeps_the_hangtime();
     test_reception_end_retires_a_grant_bound_by_voice();
     test_reception_end_keeps_a_fresh_seed();

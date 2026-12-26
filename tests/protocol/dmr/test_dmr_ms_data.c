@@ -466,10 +466,10 @@ dsd_telemetry_publish_both_and_redraw(const dsd_opts* opts, const dsd_state* sta
 
 void
 // NOLINTNEXTLINE(misc-use-internal-linkage)
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since) {
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int proven) {
     (void)opts;
     (void)state;
-    assert(followed_since == 0);
+    assert(followed_since == 0 && proven == 1);
     g_reception_ends++;
 }
 

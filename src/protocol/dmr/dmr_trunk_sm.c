@@ -3037,13 +3037,18 @@ dmr_sm_forget_follow_announcement(dmr_sm_ctx_t* ctx) {
 }
 
 void
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since) {
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int proven) {
     if (!opts || !state) {
         return;
     }
     dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
     const double now_m = dsd_decode_now_mono_s();
     for (int s = 0; s < 2; s++) {
+        dsd_call_snapshot call;
+        if (!proven && dsd_call_state_get(state, (uint8_t)s, &call) > 0 && !DSD_SYNC_IS_DMR(call.protocol)
+            && (call.phase == DSD_CALL_PHASE_ACTIVE || dsd_call_snapshot_may_reacquire(&call, now_m))) {
+            continue;
+        }
         dmr_sm_end_slot_call(opts, state, s, now_m);
         ctx->slots[s].voice_active = 0;
     }

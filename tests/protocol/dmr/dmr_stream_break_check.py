@@ -162,20 +162,21 @@ def splice_case(binary, root, name, x, y, frames, x_bursts, y_from):
 
 
 def recording_case(binary, root, name, x, y, looped):
-    """X's calls end inside a superframe and Y's begin with a voice header, under one colour code: how long X's recordings are
-    against those of X alone. A splice's first burst may still go to the old slot."""
+    """X's calls end inside a superframe and Y's begin with a voice header, under one colour code: how long X's recordings are, all
+    of a talkgroup's together, against those of X alone. A splice's first burst may still go to the old slot."""
     def recorded(part, dibits, passes):
         entries = journal(root / f"{name}-{part}", name, binary, dibits, passes)
         lengths = {}
         for target, length in entries:
-            if target in ("100", "101"):
-                lengths.setdefault(target, length)
-        return lengths, sum(target == "200" for target, _ in entries)
+            lengths.setdefault(target, []).append(length)
+        return {target: own for target, own in lengths.items() if target in ("100", "101")}, len(lengths.get("200", ()))
 
     alone, _ = recorded("alone", x, 1)
     both, heard = recorded("both", y + bytes(2000) + x if looped else x + y, 2 if looped else 1)
-    spare = 0 if looped else 60
-    if "100" not in alone or alone.keys() != both.keys() or any(both[t] > alone[t] + spare for t in alone):
+    # Each pass of a loop records X once more; its last may still be open when the decoder is stopped.
+    passes, spare = (2, 0) if looped else (1, 60)
+    if "100" not in alone or alone.keys() != both.keys() or any(sum(both[t]) > passes * sum(alone[t]) + spare
+                                                                or max(both[t]) > max(alone[t]) + spare for t in alone):
         return f"{name}: X's recordings last {both} ms, alone {alone}"
     if heard != (2 if looped else 1):  # Y's own voice is recorded again once its LC is read
         return f"{name}: Y's call was recorded {heard} times"
@@ -199,7 +200,7 @@ def private_case(binary, root, name, looped):
 
 
 def private_header_case(binary, root, name, x, y):
-    """An encrypted direct-mode call of another colour code after X's, its header once the repeater loop is over: the header waits for the colour code, and
+    """An encrypted call after X's, its header not read: of a direct-mode call once the repeater loop is over, or of a takeover, and
     the call is not recorded as a clear one meanwhile."""
     recorded = [entry for entry in journal(root / name, name, binary, x + y, 1) if entry[0] not in ("100", "101")]
     return f"{name}: recorded {recorded}" if recorded else None
@@ -250,7 +251,8 @@ def main():
                 ("y2", "bs", (*both, "7", "--cc", "2", *Y_CALLS)), ("mx", "ms", ("--ms", *X_CALLS)),
                 ("my1", "ms", ("--ms", "--cc", "1", *Y_CALLS)), ("my2", "ms", ("--ms", "--cc", "2", *Y_CALLS)),
                 ("mp", "ms", ("--ms", "--alg", "bp", "--cc", "1", *Y_CALLS)), ("xp", "bs", (*both, "3", "--alg", "aes128", *X_CALLS)),
-                ("mq", "ms", ("--ms", "--alg", "bp", "--cc", "2", *Y_CALLS)))}
+                ("mq", "ms", ("--ms", "--alg", "bp", "--cc", "2", *Y_CALLS)),
+                ("yp", "bs", (*both, "7", "--alg", "bp", "--cc", "1", *Y_CALLS)))}
             signals = {name: future.result() for name, future in signals.items()}
             x, mx = signals["x"][0], signals["mx"][0]
             jobs = []
@@ -287,6 +289,12 @@ def main():
             dead = x[:55 * BURST] + x[54 * BURST:55 * BURST] * 3
             jobs.append((recording_case, "recording-relock", dead + x[58 * BURST:61 * BURST],
                          signals["y1"][0][24 * BURST:54 * BURST], False))
+            # So after a fade, whose sync loss left X's calls open to be regained.
+            jobs.append((recording_case, "recording-regain", x[:55 * BURST] + bytes(2400) + x[58 * BURST:61 * BURST],
+                         signals["y1"][0][34 * BURST:69 * BURST], False))
+            yp = signals["yp"][0]  # an encrypted call, its header in the burst that ends the loop, after three bursts of X
+            jobs.append((private_header_case, "private-takeover", x[53 * BURST:56 * BURST],
+                         yp[37 * BURST:38 * BURST] + yp[20 * BURST:70 * BURST]))
             jobs.append((recording_case, "recording-break", x[:60 * BURST], y, True))
             jobs.append((recording_case, "recording-break-ms", mx[:60 * BURST], my, True))
             results = [pool.submit(job[0], binary, root, *job[1:]) for job in jobs]

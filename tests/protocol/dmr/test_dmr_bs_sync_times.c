@@ -10,7 +10,6 @@
 #include <dsd-neo/core/access_code.h>
 #include <dsd-neo/core/ambe_interleave.h>
 #include <dsd-neo/core/audio.h>
-#include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
@@ -67,7 +66,7 @@ static int g_epoch_moves_tuner;
 static int g_epoch_moves_rig;
 static unsigned int g_reception_ends;
 static int g_followed_since;
-static int g_active_protocol = DSD_SYNC_NONE; /* of the call on slot 2 */
+static int g_proven;
 static uint32_t g_follow_count;
 static size_t g_follow_at = SIZE_MAX;
 static unsigned int g_orphan_flushes;
@@ -194,7 +193,7 @@ reset_spies(void) {
     g_epoch_moves_rig = 0;
     g_reception_ends = 0U;
     g_followed_since = 0;
-    g_active_protocol = DSD_SYNC_NONE;
+    g_proven = 0;
     g_follow_count = 0U;
     g_follow_at = SIZE_MAX;
     g_orphan_flushes = 0U;
@@ -666,25 +665,17 @@ dsd_telemetry_publish_both_and_redraw(const dsd_opts* opts, const dsd_state* sta
 }
 
 void
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since) {
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int proven) {
     (void)opts;
     (void)state;
     g_reception_ends++;
     g_followed_since = followed_since;
+    g_proven = proven;
 }
 
 uint32_t
 dmr_sm_follow_count(void) {
     return g_follow_count;
-}
-
-int
-dsd_call_state_get(const dsd_state* state, uint8_t slot, dsd_call_snapshot* out) {
-    (void)state;
-    DSD_MEMSET(out, 0, sizeof(*out));
-    out->phase = DSD_CALL_PHASE_ACTIVE;
-    out->protocol = slot == 1U ? g_active_protocol : DSD_SYNC_NONE;
-    return g_active_protocol != DSD_SYNC_NONE;
 }
 
 void
@@ -2700,7 +2691,6 @@ test_bs_ended_reception_ends_its_calls(void) {
     enum {
         ORDER_LOST = 0,
         ORDER_LOST_ON_TUNER,
-        ORDER_LOST_UNLOCKED,
         ORDER_LOST_UNPROVEN,
         BROKEN,
         TUNER_MOVED,
@@ -2720,12 +2710,7 @@ test_bs_ended_reception_ends_its_calls(void) {
         state->currentslot = 0;
         load_burst_run(which <= ORDER_LOST_UNPROVEN ? contrary : in_order, burst_a, 6U);
         g_any_voice_open = 1;
-        /* Unlocked, the loss ends a DMR call, not another protocol's: the TACTs may be a false sync's. */
-        state->dmr_confidence_locked = which == ORDER_LOST_UNLOCKED || which == ORDER_LOST_UNPROVEN ? 0U : 1U;
-        g_active_protocol = which == ORDER_LOST_UNPROVEN ? DSD_SYNC_YSF_POS : DSD_SYNC_DMR_BS_VOICE_POS;
-        if (which == ORDER_LOST_ON_TUNER) {
-            g_active_protocol = DSD_SYNC_NONE; /* locked, it ends one a sync loss ended too, which could be reopened */
-        }
+        state->dmr_confidence_locked = which == ORDER_LOST_UNPROVEN || which == TUNER_MOVED ? 0U : 1U;
         const int broken = which >= BROKEN && which <= STREAM_GAP;
         g_epoch_at = broken ? (size_t)144U * 4U : SIZE_MAX;
         if (which == ORDER_LOST_ON_TUNER || (which >= TUNER_MOVED && which <= RIG_STAYED)) {
@@ -2749,9 +2734,10 @@ test_bs_ended_reception_ends_its_calls(void) {
         dmrBS(opts, state);
 
         assert(state->dmr_lane_voice_held == g_reception_ends); /* a direct-mode call may come next */
-        assert(g_reception_ends == (which <= REPLAY_BEGAN_AGAIN && which != ORDER_LOST_UNPROVEN ? 1U : 0U)
-               && g_orphan_flushes == g_reception_ends);
+        assert(g_reception_ends == (which <= REPLAY_BEGAN_AGAIN ? 1U : 0U) && g_orphan_flushes == g_reception_ends);
         assert(g_followed_since == (which == TUNER_MOVED));
+        assert(g_reception_ends == 0U
+               || g_proven == (which != ORDER_LOST_UNPROVEN)); /* the receiver left, or a colour code */
         free_fixture(opts, state);
     }
 }
