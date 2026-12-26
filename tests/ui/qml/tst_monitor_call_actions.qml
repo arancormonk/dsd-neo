@@ -183,6 +183,17 @@ Item {
                 mouseClick(hold);
                 compare(testContext.scanHoldCalls(), 2);
                 compare(testContext.lastScanHold(), false);
+                // A hold the decoder refused because the scan moved on is not shown on the next channel, where a tap
+                // holds.
+                mouseClick(hold);
+                compare(testContext.lastScanHold(), true);
+                verify(hold.shownChecked);
+                testContext.setMetric("scanAction", "third");
+                verify(!hold.shownChecked);
+                mouseClick(hold);
+                compare(testContext.scanHoldCalls(), 4);
+                compare(testContext.lastScanHold(), true);
+                compare(testContext.lastNamedAction("scan"), "third");
             } finally {
                 testContext.setMetric("scanRotationActive", false);
                 testContext.setMetric("scanAction", "no channel");

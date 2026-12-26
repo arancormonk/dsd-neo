@@ -283,12 +283,14 @@ _Static_assert(offsetof(dsd_state, scan_avoids_complete) >= offsetof(dsd_state, 
                "scan_avoids_complete must ride the vertex_ks_count..ui_msg range");
 /* The -Y pause flags and operator_tuned (issue #671) sit beside the scan hold, inside that range: every frontend's scan
  * state reads them. */
-_Static_assert(
-    offsetof(dsd_state, lcn_scan_paused) >= offsetof(dsd_state, trunk_scan_active_id)
-        && UI_SNAPSHOT_FIELD_END(lcn_scan_resume_pending) <= UI_SNAPSHOT_FIELD_END(scan_row_scope_seq)
-        && offsetof(dsd_state, operator_tuned) >= offsetof(dsd_state, trunk_scan_active_id)
-        && UI_SNAPSHOT_FIELD_END(operator_tuned) <= UI_SNAPSHOT_FIELD_END(scan_row_scope_seq),
-    "lcn_scan_paused, lcn_scan_resume_pending and operator_tuned must ride the vertex_ks_count..ui_msg range");
+_Static_assert(offsetof(dsd_state, lcn_scan_paused) >= offsetof(dsd_state, trunk_scan_active_id)
+                   && UI_SNAPSHOT_FIELD_END(lcn_scan_resume_pending) <= UI_SNAPSHOT_FIELD_END(scan_row_scope_seq)
+                   && offsetof(dsd_state, operator_tuned) >= offsetof(dsd_state, trunk_scan_active_id)
+                   && UI_SNAPSHOT_FIELD_END(operator_tuned) <= UI_SNAPSHOT_FIELD_END(scan_row_scope_seq)
+                   && offsetof(dsd_state, lcn_scan_entry_seq) >= offsetof(dsd_state, trunk_scan_active_id)
+                   && UI_SNAPSHOT_FIELD_END(lcn_scan_entry_seq) <= UI_SNAPSHOT_FIELD_END(scan_row_scope_seq),
+               "lcn_scan_paused, lcn_scan_resume_pending, lcn_scan_entry_seq and operator_tuned must ride the "
+               "vertex_ks_count..ui_msg range");
 /* So does the tuning generation (issue #903): the Talkgroups screen names no system once the tuning moved. */
 _Static_assert(offsetof(dsd_state, tuning_gen) >= offsetof(dsd_state, trunk_scan_active_id)
                    && UI_SNAPSHOT_FIELD_END(run_tuning_gen) <= UI_SNAPSHOT_FIELD_END(scan_row_scope_seq),

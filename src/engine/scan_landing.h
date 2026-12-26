@@ -281,6 +281,9 @@ dsd_engine_scan_entry_intent_put(dsd_state* state, const dsd_engine_scan_entry_i
     dsd_engine_scan_owner* owner = dsd_engine_scan_owner_ensure(state);
     if (owner) {
         owner->entry = *intent;
+        if (intent->active && ++state->lcn_scan_entry_seq == 0U) {
+            state->lcn_scan_entry_seq = 1U;
+        }
     }
 }
 

@@ -1097,10 +1097,12 @@ avoids and call skips, as an import does.
   frequency entry picked (`status.scan.entry_hold`) continues instead (`Scan
   continues`), and one still going there says it is waiting: neither pauses
   nor stops the scan.
-* **`lockout_slot`**, **`skip_slot`**: lock out or skip the talkgroup of
-  whatever call is on the slot when the decoder takes the command, which can be
-  another call than the one the client last read. To block a talkgroup by its
-  number, send `tg_listen_set` with `listen` `0`; to hold one, `tg_hold_set`.
+* **`lockout_slot`**, **`skip_slot`**: act on whatever call is on the slot when
+  the decoder takes the command, which can be another call than the one the
+  client last read. Both take a group call's talkgroup; `skip_slot` also skips a
+  private call by the radio it is to, which `lockout_slot` refuses. To block a
+  talkgroup by its number, send `tg_listen_set` with `listen` `0`; to hold one,
+  `tg_hold_set`.
 * **`scan_hold_toggle`**: holds, or lets go of, the `-Y` row or trunk-scan
   target on air when the decoder takes the command.
 * **`scan_avoid`**: avoids the `-Y` row or trunk-scan target on air when the

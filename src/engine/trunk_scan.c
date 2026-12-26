@@ -6090,6 +6090,16 @@ trunk_scan_control_hold_toggle(dsd_state* state, dsd_trunk_scan_coord* coord) {
     return coord->hold_active;
 }
 
+/* A hold for the target on air (issue #1086): refused when the scan is to leave it, as the hold would go on with the
+   target it leaves for; one that stands stays. */
+static int
+trunk_scan_control_hold_active(dsd_state* state, dsd_trunk_scan_coord* coord) {
+    if (trunk_scan_active_out_of_rotation(coord)) {
+        return DSD_TRUNK_SCAN_CONTROL_REFUSED;
+    }
+    return coord->hold_active ? 1 : trunk_scan_control_hold_toggle(state, coord);
+}
+
 /* A change that gave the visit on air its first eligible alternate (an avoid cleared, a list switched on) restarts its
    cap: the limit it re-armed against while there was nowhere to go starts again in full, not part-spent. */
 static void
@@ -6194,6 +6204,7 @@ dsd_engine_trunk_scan_control(dsd_opts* opts, dsd_state* state, int op) {
     int rc;
     switch (op) {
         case DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE: rc = trunk_scan_control_hold_toggle(state, coord); break;
+        case DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE: rc = trunk_scan_control_hold_active(state, coord); break;
         case DSD_TRUNK_SCAN_CONTROL_AVOID_CLEAR: rc = trunk_scan_control_avoid_clear(opts, state, coord); break;
         case DSD_TRUNK_SCAN_CONTROL_AVOID_ACTIVE: rc = trunk_scan_control_avoid_active(opts, state, coord); break;
         case DSD_TRUNK_SCAN_CONTROL_ADVANCE: rc = trunk_scan_control_advance(opts, state, coord, 1); break;

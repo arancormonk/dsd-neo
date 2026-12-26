@@ -14,14 +14,15 @@
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
+#include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/engine/channel_scan.h>
+#include <dsd-neo/engine/manual_tune.h>
 #include <dsd-neo/platform/file_compat.h>
-#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/receive_policy.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
@@ -31,6 +32,8 @@
 #include <string.h>
 
 #include "../../src/app_control/commands_internal.h"
+#include "../../src/engine/manual_tune_pending.h"
+#include "../../src/engine/scan_landing.h"
 #include "test_support.h"
 
 static int g_failures;
@@ -106,7 +109,8 @@ fixture_close(fixture* f) {
 static void
 check_file(const fixture* f, const char* want, int line) {
     char got[256] = {0};
-    FILE* file = dsd_fopen_existing_regular_file(f->path, "rb");
+    /* Production writes the list as text, so its lines end in CRLF on Windows: read as text. */
+    FILE* file = dsd_fopen_existing_regular_file(f->path, "r");
     if (!file) {
         check_at(0, "the group file opens", line);
         return;
@@ -409,6 +413,10 @@ test_channel_scan(void) {
     act_scan(&f, DSD_APP_CMD_SCAN_AVOID, &none);
     CHECK_MESSAGE(f.state, "No scan channel on air to avoid");
     CHECK(f.state->lcn_avoid_count == 0U);
+    /* A hold then would keep the scan from ever reaching its first row. */
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &none);
+    CHECK_MESSAGE(f.state, "No scan channel on air to hold");
+    CHECK(f.state->lcn_scan_hold == 0U);
 
     dsd_state_lcn_on_air_note(f.state, 0);
     const dsd_app_scan_action_payload on_first = shown_scan(&f);
@@ -437,6 +445,35 @@ test_channel_scan(void) {
     CHECK_MESSAGE(f.state, "Scan hold is off already");
     CHECK(f.state->lcn_scan_hold == 0U);
 
+    /* A hold set on another channel since is not the one the press was to let go, an entry's included; nor is one a
+       terminal that has drawn nothing yet would name. */
+    f.state->lcn_scan_hold = 1U;
+    shown = shown_scan(&f);
+    CHECK(shown.hold == 0U && shown.on_air.row == 1);
+    dsd_state_lcn_on_air_note(f.state, 0);
+    f.state->lcn_scan_entry_hold = 1U;
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK_MESSAGE(f.state, "The scan moved on: hold kept");
+    dsd_app_scan_action_payload nothing_drawn;
+    DSD_MEMSET(&nothing_drawn, 0, sizeof nothing_drawn);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &nothing_drawn);
+    CHECK(f.state->lcn_scan_hold == 1U && f.state->lcn_scan_entry_hold == 1U);
+    dsd_state_lcn_on_air_note(f.state, 1);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK_MESSAGE(f.state, "Scan hold off");
+    CHECK(f.state->lcn_scan_hold == 0U && f.state->lcn_scan_entry_hold == 0U);
+
+    /* A step whose tune has landed, its row not committed yet: the row heard is still the one before, and a hold taken
+       now would land with the new one. */
+    shown = shown_scan(&f);
+    dsd_engine_manual_tune_note_lcn_cycle(f.state, 77U, 853012500U, 852012500U, 2, 1, 1);
+    dsd_engine_manual_tune_completion(77U, 0);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK_MESSAGE(f.state, "The scan is leaving this channel: nothing held");
+    CHECK(f.state->lcn_scan_hold == 0U);
+    dsd_engine_manual_tune_supersede(f.state);
+    (void)dsd_engine_manual_tune_poll(f.opts, f.state);
+
     /* A row the scan already owes a departure is not one a hold keeps. */
     shown = shown_scan(&f);
     act_scan(&f, DSD_APP_CMD_SCAN_AVOID, &shown);
@@ -454,21 +491,53 @@ test_channel_scan(void) {
     CHECK_MESSAGE(f.state, "The scan moved on: nothing avoided");
     CHECK(dsd_state_trunk_lcn_avoid_get(f.state, 2U) == 0);
 
-    /* Paused, the scan says so, and a press aimed at a channel that was on air cancels no resume. */
-    f.opts->scanner_mode = 0;
-    f.state->lcn_scan_paused = 1U;
-    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
-    CHECK_MESSAGE(f.state, "Scan paused: resume it first");
+    /* What the decoder cannot read changes nothing, where the same press well formed would. */
+    shown = shown_scan(&f);
     shown.hold = 2U;
     (void)dsd_app_command_submit(DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown, sizeof shown);
+    shown.hold = 1U;
+    (void)dsd_app_command_submit(DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown, sizeof shown - 1U);
     (void)dsd_app_command_submit(DSD_APP_CMD_SCAN_AVOID, &shown, sizeof shown - 1U);
     (void)dsd_app_drain_cmds(f.opts, f.state);
     CHECK(f.state->lcn_scan_hold == 0U && f.state->lcn_avoid_count == 1U);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK(f.state->lcn_scan_hold == 1U);
+    fixture_close(&f);
+}
+
+/* A paused scan whose resume waits on a row's tune, for a frequency entry that will hold the row: a hold press takes
+   that back only when it was made with that entry on the screen. */
+static void
+test_a_pending_resume(void) {
+    fixture f;
+    fixture_open(&f, "a pending resume");
+    start_channel_scan(&f);
+    dsd_state_lcn_on_air_note(f.state, 0);
+    const dsd_app_scan_action_payload running = shown_scan(&f);
+    f.opts->scanner_mode = 0;
+    f.state->lcn_scan_paused = 1U;
+    const dsd_app_scan_action_payload paused = shown_scan(&f);
+    f.state->lcn_scan_resume_pending = 1U;
+    dsd_engine_scan_entry_intent_set(f.state, 1, 0U);
+    const dsd_app_scan_action_payload first = shown_scan(&f);
+    CHECK(running.resume_entry == 0U && paused.resume_entry == 0U && first.resume_entry != 0U);
+    dsd_engine_scan_entry_intent_set(f.state, 2, 0U);
+    const dsd_app_scan_action_payload* const stale[] = {&running, &paused, &first};
+    for (size_t i = 0U; i < sizeof stale / sizeof stale[0]; i++) {
+        act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, stale[i]);
+        CHECK_MESSAGE(f.state, "Scan paused: resume it first");
+        CHECK(dsd_engine_channel_scan_entry_pending(f.state));
+    }
+    const dsd_app_scan_action_payload second = shown_scan(&f);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &second);
+    CHECK_MESSAGE(f.state, "Scan hold off");
+    CHECK(!dsd_engine_channel_scan_entry_pending(f.state));
     fixture_close(&f);
 }
 
 static int g_control_calls;
 static int g_control_op;
+static int g_control_leaving; /* the coordinator owes the target a departure only it knows of */
 
 static int
 fake_control(dsd_opts* opts, dsd_state* state, int op) {
@@ -478,6 +547,13 @@ fake_control(dsd_opts* opts, dsd_state* state, int op) {
     if (op == DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE) {
         state->trunk_scan_hold = state->trunk_scan_hold ? 0U : 1U;
         return state->trunk_scan_hold;
+    }
+    if (op == DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE) {
+        if (g_control_leaving) {
+            return DSD_TRUNK_SCAN_CONTROL_REFUSED;
+        }
+        state->trunk_scan_hold = 1U;
+        return 1;
     }
     return DSD_TRUNK_SCAN_CONTROL_OK;
 }
@@ -514,10 +590,11 @@ test_trunk_scan(void) {
     dsd_app_scan_action_payload on_b = shown_scan(&f);
     act_scan(&f, DSD_APP_CMD_SCAN_AVOID, &on_b);
     CHECK(g_control_calls == 1 && g_control_op == DSD_TRUNK_SCAN_CONTROL_AVOID_ACTIVE);
-    f.state->trunk_scan_active_avoided = 1U; /* every other target failed: b is left when one can take it */
+    g_control_leaving = 1;
     act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &on_b);
     CHECK_MESSAGE(f.state, "The scan is leaving this channel: nothing held");
-    f.state->trunk_scan_active_avoided = 0U;
+    CHECK(f.state->trunk_scan_hold == 0U);
+    g_control_leaving = 0;
     act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &on_b);
     CHECK(f.state->trunk_scan_hold == 1U);
     act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &on_b);
@@ -538,6 +615,7 @@ main(void) {
     test_nothing_shown_acts_on_nothing();
     test_payload_shapes();
     test_channel_scan();
+    test_a_pending_resume();
     test_trunk_scan();
     if (g_failures == 0) {
         printf("APP_SHOWN_ACTION: ok\n");

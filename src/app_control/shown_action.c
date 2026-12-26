@@ -107,6 +107,6 @@ dsd_app_shown_scan_action(const dsd_opts* opts, const dsd_state* state, dsd_app_
     dsd_app_shown_scan_on_air(opts, state, &out->on_air);
     out->hold = dsd_app_shown_scan_held(opts, state) ? 0U : 1U;
     if (opts && state && opts->trunk_scan_enabled != 1) {
-        out->resume_pending = (state->lcn_scan_paused && state->lcn_scan_resume_pending) ? 1U : 0U;
+        out->resume_entry = (state->lcn_scan_paused && state->lcn_scan_resume_pending) ? state->lcn_scan_entry_seq : 0U;
     }
 }

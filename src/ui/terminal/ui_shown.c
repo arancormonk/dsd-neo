@@ -33,7 +33,7 @@ ui_shown_note_menu(const dsd_opts* opts, const dsd_state* state) {
     dsd_app_scan_action_payload scan;
     dsd_app_shown_scan_action(opts, state, &scan);
     g_shown.scan.hold = scan.hold;
-    g_shown.scan.resume_pending = scan.resume_pending;
+    g_shown.scan.resume_entry = scan.resume_entry;
 }
 
 void

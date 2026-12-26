@@ -2262,6 +2262,9 @@ Item {
                 visible: !screen.scanPaused
                 commandToggle: true
                 enabled: decoderHost.running
+                // The state a press asked for is that channel's: the next one shows its own (issue #1086).
+                readonly property string shownChannel: metrics.scanAction || ""
+                onShownChannelChanged: cancelPress()
                 // The channel on air and the hold asked for: a press that began on another channel is dropped.
                 pressKey: function () { return (shownChecked ? "release " : "hold ") + metrics.scanAction; }
                 onClicked: {

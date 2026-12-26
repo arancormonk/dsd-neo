@@ -17,7 +17,6 @@
 #include <QByteArray>
 #include <QString>
 #include <QtGlobal>
-#include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/core/safe_api.h>
 #include <type_traits>
 

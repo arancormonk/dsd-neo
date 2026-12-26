@@ -9579,6 +9579,18 @@ lockout_no_target_toast(dsd_state* state, int why) {
     }
 }
 
+/* A lockout applied whose return to the control channel was refused. */
+static void
+lockout_return_failed(dsd_state* state, unsigned int tg, int temporary, const char* refusal) {
+    LOG_WARN("WARNING: User lockout for TG %u was applied, but the return-to-CC cleanup tune was not accepted.\n", tg);
+    if (refusal) { /* the refused save stays in view: the lockout holds for this session only */
+        ui_set_toast(state, 4, "%s; return-to-CC tune failed", refusal);
+    } else {
+        ui_set_toast(state, 4, "TG %u locked out%s; return-to-CC tune failed", tg,
+                     temporary ? " for this session" : "");
+    }
+}
+
 static int
 apply_cmd_lockout_slot(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
     if (!state) {
@@ -9620,14 +9632,7 @@ apply_cmd_lockout_slot(dsd_opts* opts, dsd_state* state, const struct dsd_app_co
 
     const int transition_status = apply_lockout_decoder_transition_locked(opts, state, p25_sm_owns_trunk(opts, state));
     if (transition_status == UI_CMD_APPLY_FAILED) {
-        LOG_WARN("WARNING: User lockout for TG %u was applied, but the return-to-CC cleanup tune was not accepted.\n",
-                 tg);
-        if (refusal) { /* the refused save stays in view: the lockout holds for this session only */
-            ui_set_toast(state, 4, "%s; return-to-CC tune failed", refusal);
-        } else {
-            ui_set_toast(state, 4, "TG %u locked out%s; return-to-CC tune failed", tg,
-                         temporary ? " for this session" : "");
-        }
+        lockout_return_failed(state, tg, temporary, refusal);
     }
     return UI_CMD_APPLY_COMPLETED;
 }
@@ -9870,6 +9875,9 @@ static const char k_scan_paused_refusal[] = "Scan paused: resume it first";
    (scan_control_tuner_present()). */
 static const char k_channel_cycle_no_tuner[] = "No tuner to change channel: use a radio input or a rigctl peer";
 
+/* A hold asked of a channel the scan is on its way off (issue #1086). */
+static const char k_scan_hold_leaving[] = "The scan is leaving this channel: nothing held";
+
 /* The toast for an op the coordinator answered. @p target names the target that was on air before the op
    (svc_trunk_scan_toast_name()). */
 static void
@@ -9932,6 +9940,10 @@ apply_trunk_scan_control(dsd_opts* opts, dsd_state* state, int op) {
     if (rc == DSD_TRUNK_SCAN_CONTROL_PAUSED) {
         ui_set_toast(state, 3, "%s", k_scan_paused_refusal);
         return UI_CMD_APPLY_FAILED;
+    }
+    if (op == DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE) {
+        ui_set_toast(state, 3, "%s", rc >= 0 ? "Trunk scan hold on" : k_scan_hold_leaving);
+        return rc >= 0 ? UI_CMD_APPLY_COMPLETED : UI_CMD_APPLY_FAILED;
     }
     trunk_scan_control_toast(state, op, rc, target);
     return UI_CMD_APPLY_COMPLETED;
@@ -10124,16 +10136,12 @@ apply_cmd_scan_list_set(dsd_opts* opts, dsd_state* state, const struct dsd_app_c
                                                                                          : UI_CMD_APPLY_FAILED;
 }
 
-static int scan_departure_owed(const dsd_state* state, uint32_t session);
-
-/* Whether a hold taken now would keep the -Y row or trunk-scan target on air (issue #1086): not while the scan owes it
-   a departure or a commit, or, for -Y, has a step to another row under way, which would carry the hold to that row. */
+/* Whether a hold taken now would keep the -Y row on air (issue #1086): not while the scan owes it a departure or a
+   commit, or has a step to another row under way, one whose tune landed but whose row has not committed included, which
+   would carry the hold to that row. The trunk scan answers for itself (DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE). */
 static int
-scan_hold_would_keep(const dsd_opts* opts, dsd_state* state) {
-    if (opts->trunk_scan_enabled == 1) {
-        return !scan_departure_owed(state, state->trunk_scan_session);
-    }
-    if (dsd_engine_channel_scan_waiting(state) || svc_tune_in_progress()) {
+channel_scan_hold_would_keep(dsd_state* state) {
+    if (dsd_engine_channel_scan_waiting(state) || dsd_engine_manual_tune_awaited() || svc_tune_in_progress()) {
         return 0;
     }
     /* The engine answers for a hold in force, so it is asked with this one set. */
@@ -10145,24 +10153,27 @@ scan_hold_would_keep(const dsd_opts* opts, dsd_state* state) {
 }
 
 /* A hold press that names what its frontend showed: 0 to toggle the hold, else the command's status. The hold asked for
-   is set once: one that stands already stays, so a press for off never turns into a hold on another channel. */
+   is set once: one that stands already stays, so a press for off never turns into a hold on another channel. A hold set
+   on another channel since is not the one the press was to let go. */
 static int
 scan_hold_check_shown(const dsd_opts* opts, dsd_state* state, const dsd_app_scan_action_payload* shown,
                       const dsd_app_scan_avoid_remove_payload* live) {
-    if (dsd_app_shown_scan_held(opts, state) == (shown->hold != 0U)) {
+    if (shown->hold != 0U && live->kind == DSD_APP_SCAN_AVOID_KIND_NONE) {
+        ui_set_toast(state, 3, "No scan channel on air to hold");
+        return UI_CMD_APPLY_FAILED;
+    }
+    const int on_air = dsd_app_shown_scan_same(&shown->on_air, live);
+    if (dsd_app_shown_scan_held(opts, state) == (shown->hold != 0U) && (on_air || shown->hold == 0U)) {
         ui_set_toast(state, 3, "%s hold is %s already", opts->trunk_scan_enabled == 1 ? "Trunk scan" : "Scan",
                      shown->hold ? "on" : "off");
         return UI_CMD_APPLY_COMPLETED;
     }
-    if (shown->hold == 0U) {
-        return 0;
-    }
-    if (!dsd_app_shown_scan_same(&shown->on_air, live)) {
-        ui_set_toast(state, 3, "The scan moved on: nothing held");
+    if (!on_air) {
+        ui_set_toast(state, 3, "%s", shown->hold ? "The scan moved on: nothing held" : "The scan moved on: hold kept");
         return UI_CMD_APPLY_FAILED;
     }
-    if (!scan_hold_would_keep(opts, state)) {
-        ui_set_toast(state, 3, "The scan is leaving this channel: nothing held");
+    if (shown->hold != 0U && opts->trunk_scan_enabled != 1 && !channel_scan_hold_would_keep(state)) {
+        ui_set_toast(state, 3, "%s", k_scan_hold_leaving);
         return UI_CMD_APPLY_FAILED;
     }
     return 0;
@@ -10203,20 +10214,32 @@ scan_action_payload_valid(const struct dsd_app_command* c) {
         return 1;
     }
     DSD_MEMCPY(&p, c->data, sizeof p);
-    return memchr(p.on_air.target_id, '\0', sizeof p.on_air.target_id) != NULL && p.hold <= 1U
-           && p.resume_pending <= 1U;
+    return memchr(p.on_air.target_id, '\0', sizeof p.on_air.target_id) != NULL && p.hold <= 1U;
 }
 
 /* Whether a hold press may cancel the entry a paused scan's resume carries: the plain form, or one whose frontend showed
-   that resume under way. One aimed at a channel that was on air then is not about the resume. */
+   that resume under way with that entry. One aimed at a channel that was on air then, or at a resume an entry has since
+   replaced, is not about it. */
 static int
-scan_hold_press_saw_resume(const struct dsd_app_command* c) {
+scan_hold_press_saw_resume(const dsd_state* state, const struct dsd_app_command* c) {
     dsd_app_scan_action_payload p;
     if (c->n != sizeof p) {
         return 1;
     }
     DSD_MEMCPY(&p, c->data, sizeof p);
-    return p.resume_pending != 0U;
+    return p.resume_entry != 0U && p.resume_entry == state->lcn_scan_entry_seq;
+}
+
+/* The coordinator's op for a named hold press: a hold asked for goes to the one that refuses a target the scan is
+   leaving, and never lets go of one that stands. */
+static int
+trunk_scan_op_for_shown(const struct dsd_app_command* c, int op) {
+    dsd_app_scan_action_payload p;
+    if (op != DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE || c->n != sizeof p) {
+        return op;
+    }
+    DSD_MEMCPY(&p, c->data, sizeof p);
+    return p.hold != 0U ? DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE : op;
 }
 
 /* Hold or Avoid on the running -Y scan. */
@@ -10232,6 +10255,35 @@ apply_channel_scan_hold_or_avoid(dsd_opts* opts, dsd_state* state, const struct 
         apply_manual_scan_avoid(opts, state);
     }
     return 1;
+}
+
+/* Hold, Avoid and Clear with no trunk scan configured: the -Y scan's, or a list it left. */
+static int
+apply_channel_scan_control(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int op) {
+    /* Clear is a flag edit with no row on air to act on, taken whenever no trunk scan runs (issue #672 B1, D2/D3): a
+       paused or stopped -Y list and -T keep their avoids, which the control-channel hunts skip. */
+    if (op == DSD_TRUNK_SCAN_CONTROL_AVOID_CLEAR) {
+        apply_manual_scan_avoid_clear(opts, state);
+        return 1;
+    }
+    if (op == DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE && scan_hold_press_saw_resume(state, c)
+        && apply_scan_hold_cancels_a_resume_entry(state)) {
+        return 1;
+    }
+    if (state->lcn_scan_paused) {
+        ui_set_toast(state, 3, "%s", k_scan_paused_refusal);
+        return UI_CMD_APPLY_FAILED;
+    }
+    if (opts->scanner_mode != 1) {
+        ui_set_toast(state, 3, "Not scanning: hold/avoid need -Y or --trunk-scan");
+        return 1;
+    }
+    /* A -Y scan never starts on a fixed live stream (an I/Q stream, issue #743); were one to run, a hold released or a
+       row avoided would step it to a row its receiver cannot reach. */
+    if (dsd_opts_input_is_fixed_stream(opts) && ui_cmd_refuse_fixed_tuning(opts, state)) {
+        return UI_CMD_APPLY_FAILED;
+    }
+    return apply_channel_scan_hold_or_avoid(opts, state, c, op);
 }
 
 static int
@@ -10253,32 +10305,9 @@ apply_cmd_scan_controls(dsd_opts* opts, dsd_state* state, const struct dsd_app_c
     if (opts->trunk_scan_enabled == 1) {
         /* A trunk scan that is not running answers for itself. */
         const int shown_rc = dsd_trunk_scan_owns_tuner(opts, state) ? scan_action_check_shown(opts, state, c, op) : 0;
-        return shown_rc != 0 ? shown_rc : apply_trunk_scan_control(opts, state, op);
+        return shown_rc != 0 ? shown_rc : apply_trunk_scan_control(opts, state, trunk_scan_op_for_shown(c, op));
     }
-    /* Clear is a flag edit with no row on air to act on, taken whenever no trunk scan runs (issue #672 B1, D2/D3): a
-       paused or stopped -Y list and -T keep their avoids, which the control-channel hunts skip. */
-    if (op == DSD_TRUNK_SCAN_CONTROL_AVOID_CLEAR) {
-        apply_manual_scan_avoid_clear(opts, state);
-        return 1;
-    }
-    if (op == DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE && scan_hold_press_saw_resume(c)
-        && apply_scan_hold_cancels_a_resume_entry(state)) {
-        return 1;
-    }
-    if (state->lcn_scan_paused) {
-        ui_set_toast(state, 3, "%s", k_scan_paused_refusal);
-        return UI_CMD_APPLY_FAILED;
-    }
-    if (opts->scanner_mode != 1) {
-        ui_set_toast(state, 3, "Not scanning: hold/avoid need -Y or --trunk-scan");
-        return 1;
-    }
-    /* A -Y scan never starts on a fixed live stream (an I/Q stream, issue #743); were one to run, a hold released or a
-       row avoided would step it to a row its receiver cannot reach. */
-    if (dsd_opts_input_is_fixed_stream(opts) && ui_cmd_refuse_fixed_tuning(opts, state)) {
-        return UI_CMD_APPLY_FAILED;
-    }
-    return apply_channel_scan_hold_or_avoid(opts, state, c, op);
+    return apply_channel_scan_control(opts, state, c, op);
 }
 
 /* Next or Previous channel (CHANNEL_CYCLE, CHANNEL_CYCLE_PREV; issue #666): one step through the list the session

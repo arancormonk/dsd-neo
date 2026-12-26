@@ -755,12 +755,13 @@ typedef struct {
  * from dsd_app_shown_scan_action() (<dsd-neo/app_control/shown_action.h>). @c on_air names the -Y row or trunk-scan
  * target shown on air as an avoided entry is named (KIND_NONE: none was); the decoder refuses the action when another
  * one is on air. @c hold is the hold asked for, 1 on or 0 off, which a toggle sent for one never turns into the other;
- * avoid ignores it. @c resume_pending: the scan was shown paused with a resume under way, which a hold press cancels. */
+ * avoid ignores it. @c resume_entry is dsd_state::lcn_scan_entry_seq where the scan was shown paused with a resume under
+ * way, else 0: a hold press takes back the hold of that entry, not of one that has replaced it. */
 typedef struct {
     dsd_app_scan_avoid_remove_payload on_air;
+    uint32_t resume_entry;
     uint8_t hold;
-    uint8_t resume_pending;
-    uint8_t pad[6];
+    uint8_t pad[3];
 } dsd_app_scan_action_payload;
 
 /** DSD_APP_CMD_LOCKOUT_SLOT and DSD_APP_CMD_SKIP_SLOT (issue #1086): the call the frontend showed on @c slot (0 or 1)

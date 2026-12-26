@@ -10095,8 +10095,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   by what the action writes: target, group or private, protocol family (P25 phases one), policy context, scan row or
   target, and for a lockout the save setting. Not by its epoch, which moves at every PTT. A call the receive policy
   withholds, a file's call and one the action cannot act on have target 0, which never acts on a call that opened since.
-  A named hold carries the state asked for, so an off never turns into an on, and is refused where the scan would not
-  keep the row (`scan_hold_would_keep()`); it cancels a pending resume's entry only when that resume was shown. The
+  A named hold carries the state asked for, so an off never turns into an on, lets go only of the hold on the channel
+  shown, and is refused with no channel on air or where the scan would not keep it (`channel_scan_hold_would_keep()`; the
+  coordinator's `DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE`); it cancels a pending resume's entry only when that entry was shown
+  (`dsd_state::lcn_scan_entry_seq`). The
   terminal names what it last drew (`src/ui/terminal/ui_shown.{h,c}`, noted by `ui_async.c` after each draw: a frame reads
   its key before it draws), Qt what its metrics model last published (`slotNSkipAction`, `slotNLockoutAction`,
   `scanAction`, hex tokens of `src/ui/qt/shown_action_token.h`, which are also the buttons' `pressKey`). The control API

@@ -11,7 +11,6 @@
 
 #include <dsd-neo/app_control/commands.h>
 #include <stddef.h>
-#include <stdint.h>
 
 /** The named call in a captured LOCKOUT_SLOT payload of @p n bytes; all zero for another size. */
 dsd_app_call_action_payload shown_action_stub_call(const unsigned char* data, size_t n);

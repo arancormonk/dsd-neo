@@ -2997,6 +2997,12 @@ class MetricsModel : public QObject {
                    && scan_rotation_count == other.scan_rotation_count;
         }
 
+        bool
+        scanHoldEquals(const View& other) const {
+            return scan_action == other.scan_action && scan_hold == other.scan_hold
+                   && scan_entry_hold == other.scan_entry_hold;
+        }
+
         /* The scan controls (#380) ride controlChanged with the rest; split out only so
            neither comparison outgrows the complexity ceiling as readings are added. */
         bool
@@ -3004,11 +3010,10 @@ class MetricsModel : public QObject {
             return options_known == other.options_known && scan_target_id == other.scan_target_id
                    && scan_target_label == other.scan_target_label && scan_target_ordinal == other.scan_target_ordinal
                    && scan_target_count == other.scan_target_count && scan_rotation_active == other.scan_rotation_active
-                   && scanListsEquals(other) && scan_action == other.scan_action && scan_hold == other.scan_hold
-                   && scan_entry_hold == other.scan_entry_hold && scan_target_avoided == other.scan_target_avoided
-                   && scan_kind == other.scan_kind && scan_paused == other.scan_paused
-                   && scan_resumable == other.scan_resumable && scan_entry_count == other.scan_entry_count
-                   && operator_tuned == other.operator_tuned;
+                   && scanListsEquals(other) && scanHoldEquals(other)
+                   && scan_target_avoided == other.scan_target_avoided && scan_kind == other.scan_kind
+                   && scan_paused == other.scan_paused && scan_resumable == other.scan_resumable
+                   && scan_entry_count == other.scan_entry_count && operator_tuned == other.operator_tuned;
         }
 
         /* Issue #672: the avoid list's reading, on its own signal. The rows themselves are the list model's. */
