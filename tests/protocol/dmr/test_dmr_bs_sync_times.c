@@ -66,7 +66,7 @@ static int g_epoch_moves_tuner;
 static int g_epoch_moves_rig;
 static unsigned int g_reception_ends;
 static int g_followed_since;
-static int g_proven;
+static int g_receiver_left;
 static uint32_t g_follow_count;
 static size_t g_follow_at = SIZE_MAX;
 static unsigned int g_orphan_flushes;
@@ -193,7 +193,7 @@ reset_spies(void) {
     g_epoch_moves_rig = 0;
     g_reception_ends = 0U;
     g_followed_since = 0;
-    g_proven = 0;
+    g_receiver_left = 0;
     g_follow_count = 0U;
     g_follow_at = SIZE_MAX;
     g_orphan_flushes = 0U;
@@ -665,12 +665,12 @@ dsd_telemetry_publish_both_and_redraw(const dsd_opts* opts, const dsd_state* sta
 }
 
 void
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int proven) {
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int receiver_left) {
     (void)opts;
     (void)state;
     g_reception_ends++;
     g_followed_since = followed_since;
-    g_proven = proven;
+    g_receiver_left = receiver_left;
 }
 
 uint32_t
@@ -2691,7 +2691,7 @@ test_bs_ended_reception_ends_its_calls(void) {
     enum {
         ORDER_LOST = 0,
         ORDER_LOST_ON_TUNER,
-        ORDER_LOST_UNPROVEN,
+        ORDER_LOST_UNLOCKED,
         BROKEN,
         TUNER_MOVED,
         RIG_MOVED,
@@ -2708,9 +2708,9 @@ test_bs_ended_reception_ends_its_calls(void) {
         dsd_state* state;
         new_fixture(&opts, &state);
         state->currentslot = 0;
-        load_burst_run(which <= ORDER_LOST_UNPROVEN ? contrary : in_order, burst_a, 6U);
+        load_burst_run(which <= ORDER_LOST_UNLOCKED ? contrary : in_order, burst_a, 6U);
         g_any_voice_open = 1;
-        state->dmr_confidence_locked = which == ORDER_LOST_UNPROVEN || which == TUNER_MOVED ? 0U : 1U;
+        state->dmr_confidence_locked = which == ORDER_LOST_UNLOCKED || which == TUNER_MOVED ? 0U : 1U;
         const int broken = which >= BROKEN && which <= STREAM_GAP;
         g_epoch_at = broken ? (size_t)144U * 4U : SIZE_MAX;
         if (which == ORDER_LOST_ON_TUNER || (which >= TUNER_MOVED && which <= RIG_STAYED)) {
@@ -2736,8 +2736,7 @@ test_bs_ended_reception_ends_its_calls(void) {
         assert(state->dmr_lane_voice_held == g_reception_ends); /* a direct-mode call may come next */
         assert(g_reception_ends == (which <= REPLAY_BEGAN_AGAIN ? 1U : 0U) && g_orphan_flushes == g_reception_ends);
         assert(g_followed_since == (which == TUNER_MOVED));
-        assert(g_reception_ends == 0U
-               || g_proven == (which != ORDER_LOST_UNPROVEN)); /* the receiver left, or a colour code */
+        assert(g_reception_ends == 0U || g_receiver_left == (which >= BROKEN));
         free_fixture(opts, state);
     }
 }

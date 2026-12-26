@@ -166,17 +166,15 @@ def recording_case(binary, root, name, x, y, looped):
     of a talkgroup's together, against those of X alone. A splice's first burst may still go to the old slot."""
     def recorded(part, dibits, passes):
         entries = journal(root / f"{name}-{part}", name, binary, dibits, passes)
-        lengths = {}
-        for target, length in entries:
-            lengths.setdefault(target, []).append(length)
-        return {target: own for target, own in lengths.items() if target in ("100", "101")}, len(lengths.get("200", ()))
+        heard = [i for i, (target, _) in enumerate(entries) if target == "200"]
+        # A loop plays Y first: X's recordings are those up to Y's of the second pass, the last ones may still be open.
+        entries = entries[:heard[1]] if passes > 1 and len(heard) > 1 else entries
+        return {t: sum(length for target, length in entries if target == t) for t in ("100", "101")}, len(heard)
 
     alone, _ = recorded("alone", x, 1)
     both, heard = recorded("both", y + bytes(2000) + x if looped else x + y, 2 if looped else 1)
-    # Each pass of a loop records X once more; its last may still be open when the decoder is stopped.
-    passes, spare = (2, 0) if looped else (1, 60)
-    if "100" not in alone or alone.keys() != both.keys() or any(sum(both[t]) > passes * sum(alone[t]) + spare
-                                                                or max(both[t]) > max(alone[t]) + spare for t in alone):
+    spare = 0 if looped else 60
+    if alone["100"] == 0 or any((both[t] == 0) != (alone[t] == 0) or both[t] > alone[t] + spare for t in alone):
         return f"{name}: X's recordings last {both} ms, alone {alone}"
     if heard != (2 if looped else 1):  # Y's own voice is recorded again once its LC is read
         return f"{name}: Y's call was recorded {heard} times"
@@ -187,7 +185,7 @@ def journal(home, name, binary, dibits, passes):
     """What the call recordings of a run hold: (talkgroup, milliseconds) in the order they closed."""
     (home / "calls").mkdir(parents=True)
     run(binary, home, name, dibits, ("-P", "-7", "calls", "--wav-journal", "journal"), passes)
-    entries = [json.loads(line) for line in (home / "journal").read_text().splitlines()]
+    entries = [json.loads(line) for line in (home / "journal").read_text(encoding="utf-8").splitlines()]
     return [(str(entry["target"]), entry["duration_ms"]) for entry in entries if entry.get("type") == "publish"]
 
 

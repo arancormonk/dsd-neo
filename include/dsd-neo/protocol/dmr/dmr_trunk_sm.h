@@ -225,6 +225,7 @@ typedef struct {
        or the followed slot's, whatever the retention rule says of the carrier, until a grant names a call there anew.
        Cleared with vc_acquire_slots. */
     int vc_cleared_slots;
+    int vc_follow_slot; // vc_slot as the follow named it, -1 for none: what a landing goes back to
 
     /* CC probes do not replace the confirmed/configured return destination.
      * These fields live in each scan target's existing DMR context. */
@@ -463,9 +464,10 @@ uint32_t dmr_sm_follow_count(void);
  *  channel, the seeds) goes too, so the next call is named by its own LC alone, unless @p followed_since: the follow
  *  came while the reader was in the reception (dmr_sm_follow_count()), whose end is then that tune's own landing, and
  *  speaks of the next one, unless the carrier left took it (its voice, data or a checked LC came while the tune was in
- *  flight). Where nothing @p proven says that DMR was received at all, a slot whose last call is another protocol's is
- *  left alone. The trunk follow itself, its timers and each slot's last activity included, goes on. */
-void dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int proven);
+ *  flight). With @p receiver_left 0, a call of another protocol on a slot goes on: a false sync may look like a
+ *  takeover. The slot's DMR voice is held all the same. The trunk follow itself, its timers and each slot's last
+ *  activity included, goes on. */
+void dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int receiver_left);
 
 /** @brief Hand a call that a Capacity Plus channel status followed through the tuning hooks (already tuned to
  *  @p freq_hz) to the machine, which then owns its hangtime, grant timeout and return as for a grant. @p receiver_hz is

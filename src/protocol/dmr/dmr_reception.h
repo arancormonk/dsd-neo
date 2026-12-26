@@ -70,13 +70,12 @@ dmr_reception_receiver_stayed(const dsd_opts* opts, const dsd_state* state, cons
 /* The calls of the reception begun at @p at are over (dmr_sm_note_reception_end()), and nothing they left open takes the next one's
    voice, whichever reader finds it: the voice of the lane both slots share is held as the slots' own is, and the MBE captures and
    the audio no call owns are closed. With no break in the timeline since @p at, TACTs alone say that another system took the
-   frequency over: a follow still in flight says nothing of its calls, and with no colour code proven the TACTs may be a false
-   sync's, which end no call of another protocol. */
+   frequency over, as a false sync's may: a follow still in flight says nothing of its calls, and a call of another protocol goes
+   on. */
 static inline void
 dmr_reception_end_calls(dsd_opts* opts, dsd_state* state, const dmr_reception* at) {
     const int broken = state->symbol_clock_epoch != at->epoch;
-    dmr_sm_note_reception_end(opts, state, broken && dmr_sm_follow_count() != at->follows,
-                              broken || state->dmr_confidence_locked != 0U);
+    dmr_sm_note_reception_end(opts, state, broken && dmr_sm_follow_count() != at->follows, broken);
     state->dmr_lane_voice_held = 1U;
     dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_BOTH, DSD_SYNC_DMR_BS_DATA_POS);
     dsd_event_flush_orphan_recordings(opts, state);

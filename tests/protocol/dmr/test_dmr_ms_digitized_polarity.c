@@ -176,11 +176,11 @@ dsd_call_state_get(const dsd_state* state, uint8_t slot, dsd_call_snapshot* out)
 }
 
 void
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int proven) {
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int receiver_left) {
     (void)opts;
     (void)state;
     (void)followed_since;
-    (void)proven;
+    (void)receiver_left;
 }
 
 uint32_t

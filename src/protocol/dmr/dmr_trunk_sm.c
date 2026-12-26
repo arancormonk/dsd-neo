@@ -2693,6 +2693,7 @@ dmr_sm_take_grant(dmr_sm_ctx_t* ctx, dsd_state* state, const dmr_sm_event_t* ev,
     ctx->vc_dst = ev->dst;
     ctx->vc_src = ev->src;
     ctx->vc_slot = (ev->slot >= 0 && ev->slot <= 1) ? ev->slot : -1;
+    ctx->vc_follow_slot = ctx->vc_slot;
     ctx->vc_is_group = ev->is_group != 0;
     ctx->vc_identity_known = identity_known;
     ctx->vc_voice_seen_m[0] = 0.0;
@@ -2999,10 +3000,10 @@ dmr_sm_follow_is_untouched(const dmr_sm_ctx_t* ctx) {
     return ctx->t_voice_m <= 0.0 && !ctx->vc_media_heard && !(ctx->vc_identity_known && ctx->vc_identity_published);
 }
 
-/* The followed carrier was not heard yet, whatever was before its tune landed: its hangtime starts with its own voice, and a slot's
-   record waits for a call after the last one there. */
+/* The followed carrier was not heard yet, whatever was before its tune landed: its hangtime starts with its own voice, a slot's
+   record waits for a call after the last one there, a slotless follow takes the slot its own voice is on, and no slot was cleared. */
 static void
-dmr_sm_follow_hears_anew(dmr_sm_ctx_t* ctx, const dsd_state* state) {
+dmr_sm_follow_hears_anew(dmr_sm_ctx_t* ctx, dsd_state* state) {
     for (int s = 0; s < 2; s++) {
         dsd_call_snapshot call;
         if (dsd_call_state_get(state, (uint8_t)s, &call) > 0) {
@@ -3013,6 +3014,10 @@ dmr_sm_follow_hears_anew(dmr_sm_ctx_t* ctx, const dsd_state* state) {
     }
     ctx->t_voice_m = 0.0;
     ctx->vc_media_heard = 0;
+    ctx->vc_cleared_slots = 0;
+    ctx->vc_reacquire_m = 0.0;
+    ctx->vc_slot = ctx->vc_follow_slot;
+    state->dmr_mono_slot = ctx->vc_slot;
 }
 
 /* No follow ended the reception, or the carrier left took what it announced: nothing the followed grant or the status announced
@@ -3037,7 +3042,7 @@ dmr_sm_forget_follow_announcement(dmr_sm_ctx_t* ctx) {
 }
 
 void
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int proven) {
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int receiver_left) {
     if (!opts || !state) {
         return;
     }
@@ -3045,8 +3050,9 @@ dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, 
     const double now_m = dsd_decode_now_mono_s();
     for (int s = 0; s < 2; s++) {
         dsd_call_snapshot call;
-        if (!proven && dsd_call_state_get(state, (uint8_t)s, &call) > 0 && !DSD_SYNC_IS_DMR(call.protocol)
+        if (!receiver_left && dsd_call_state_get(state, (uint8_t)s, &call) > 0 && !DSD_SYNC_IS_DMR(call.protocol)
             && (call.phase == DSD_CALL_PHASE_ACTIVE || dsd_call_snapshot_may_reacquire(&call, now_m))) {
+            dmr_enc_class_hold_slot(state, (uint8_t)s);
             continue;
         }
         dmr_sm_end_slot_call(opts, state, s, now_m);
@@ -3573,6 +3579,7 @@ dmr_sm_note_status_follow(dsd_opts* opts, dsd_state* state, long freq_hz, int sl
     ctx->vc_dst = 0;
     ctx->vc_src = 0;
     ctx->vc_slot = -1;
+    ctx->vc_follow_slot = -1;
     ctx->vc_is_group = 1;
     ctx->vc_identity_published = 1;
     ctx->vc_status_follow = 1;

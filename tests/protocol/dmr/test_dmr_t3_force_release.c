@@ -911,6 +911,33 @@ test_reception_end_keeps_the_hangtime(void) {
     dsd_decode_clock_use_system();
 }
 
+/* A slotless follow bound to a slot by the carrier left's voice while its tune was in flight, and a clear heard there, start over at the
+   landing: the followed carrier's own voice names the slot, and the acquisition is not over. A grant for a slot keeps it. */
+static void
+test_reception_end_unbinds_a_slotless_follow(void) {
+    for (int slotted = 0; slotted < 2; slotted++) {
+        init_env();
+        opts.frame_dmr = 1;
+        dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
+        if (slotted) {
+            dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 1, /*tg*/ 1234, /*src*/ 42);
+        } else {
+            dmr_sm_note_status_follow(&opts, &state, VC_HZ, 1, CC_HZ, DSD_TRUNK_TUNE_RESULT_OK, 0U);
+        }
+        observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
+        accepted_voice_sync(0U);
+        assert(ctx->vc_slot == slotted);
+        ctx->vc_cleared_slots = 0x3;
+        dmr_sm_note_reception_end(&opts, &state, 1, 1);
+        assert(ctx->vc_slot == (slotted ? 1 : -1) && state.dmr_mono_slot == ctx->vc_slot && ctx->vc_cleared_slots == 0);
+        dmr_sm_tick_ctx(ctx, &opts, &state);
+        assert(ctx->state == DMR_SM_TUNED);
+        observe_call(1U, DSD_CALL_KIND_VOICE, 0U, 0U);
+        accepted_voice_sync(1U);
+        assert(ctx->vc_slot == 1);
+    }
+}
+
 /* A grant accepted voice published, with no LC, has had its call too: once a sync loss and the reception's end took it, a clear
    addressed to it finds no followed call. */
 static void
@@ -1030,10 +1057,10 @@ test_reception_end_keeps_a_fresh_seed(void) {
     dsd_decode_clock_use_system();
 }
 
-/* Unproven, the end leaves another protocol's call alone, on the air or open to be regained after a sync loss. A DMR call goes on the
-   other slot, a regainable one too, and a slot with no call is held all the same. */
+/* Where the receiver did not leave, the end leaves another protocol's call alone, on the air or open to be regained after a sync loss. A
+   DMR call goes on the other slot, a regainable one too, and both slots' DMR voice is held, whatever call is there. */
 static void
-test_reception_end_unproven_spares_another_protocol(void) {
+test_reception_end_spares_another_protocol(void) {
     for (int lost = 0; lost < 2; lost++) {
         init_env();
         const dsd_call_observation other = {
@@ -1047,7 +1074,7 @@ test_reception_end_unproven_spares_another_protocol(void) {
         dsd_call_snapshot call;
         assert(dsd_call_state_get(&state, 0U, &call) > 0);
         assert(lost ? call.end_reason == (uint8_t)DSD_CALL_END_SYNC_LOSS : call.phase == DSD_CALL_PHASE_ACTIVE);
-        assert(state.dmr_enc_class_held[0] == 0U);
+        assert(state.dmr_enc_class_held[0] == 1U);
         assert(dsd_call_state_get(&state, 1U, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED
                && call.end_reason == (uint8_t)DSD_CALL_END_EXPLICIT && state.dmr_enc_class_held[1] == 1U);
         dmr_sm_note_reception_end(&opts, &state, 0, 1);
@@ -1338,7 +1365,8 @@ main(int argc, char** argv) {
     test_reception_end_drops_the_seed();
     test_reception_end_keeps_a_fresh_grant();
     test_reception_end_ends_both_calls();
-    test_reception_end_unproven_spares_another_protocol();
+    test_reception_end_unbinds_a_slotless_follow();
+    test_reception_end_spares_another_protocol();
     test_reception_end_keeps_the_hangtime();
     test_reception_end_retires_a_grant_bound_by_voice();
     test_reception_end_keeps_a_fresh_seed();
