@@ -12411,9 +12411,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `DSD_AM_CARRIER_HOLD_MS` (100 ms) the next unsquelched block starts C over, since what opens the squelch then is
   another transmission. It warm-starts C from the block's mean magnitude when it is 0, and is silent below a 1e-9
   carrier. `dsd_demod_am_active()` says whether it produces the monitor audio: installed, and the
-  monitor on its own channel (`dsd_demod_analog_monitor_active()`). A typed digital scan row's profile on an AM session
-  is FM-demodulated instead, as under `-fA` (`full_demod_run_output_demod()`), with the carrier estimate left alone;
-  the AM session runs no de-emphasis, so, unlike under `-fA`, the row's discriminator output is not de-emphasized.
+  monitor on its own channel (`dsd_demod_analog_monitor_active()`). A digital decode's profile applied on an AM session
+  without a family switch is FM-demodulated instead, as under `-fA` (`full_demod_run_output_demod()`), with the carrier estimate left alone;
+  the AM session runs no de-emphasis, so, unlike under `-fA`, its discriminator output is not de-emphasized.
   While `dsd_demod_am_active()` the squelch's channel power is the plain mean square of the I/Q floats, the carrier
   measured whole (receiver DC included, as a vector sum), not `mean_power()`'s pooled-mean removal, which reads an
   0 Hz carrier as A²(1 - sin 2φ)/4 and so chopped an AM channel's squelch as the carrier's phase drifted (issue #518

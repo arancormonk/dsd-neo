@@ -1512,7 +1512,12 @@ dsd_engine_channel_scan_note_opening_stay(const dsd_opts* opts, dsd_state* state
         return;
     }
     if (channel_scan_opening_stay(opts, state)) {
+        const int begins = !state->scan_y_opening_stay;
         state->scan_y_opening_stay = 1U;
+        if (begins) {
+            /* -t from here, whatever the session stamped before the scan or its list was there. */
+            channel_scan_restart_opening_hangtime(state);
+        }
     } else {
         channel_scan_end_opening_stay(state);
     }
@@ -2769,6 +2774,7 @@ channel_scan_goto_typed(dsd_opts* opts, dsd_state* state, int row, int* retired)
                                  &next)
         != 0) {
         channel_scan_staging_clear(&staging);
+        channel_scan_restart_opening_hangtime(state);
         return DSD_SCAN_GOTO_SETUP_FAILED;
     }
     channel_scan_staging_swap(scan, &staging);

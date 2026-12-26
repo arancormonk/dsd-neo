@@ -446,7 +446,7 @@ typedef struct {
 enum {
     /* Nothing published tells: a direct output, a front end off the analog family, or no front-end hooks at all. */
     SYMBOL_MONITOR_UNKNOWN = -1,
-    /* The analog family on a profile other than its monitor: a typed digital scan row's channel. */
+    /* The analog family on a profile other than its monitor: a digital decode's, before its family switch. */
     SYMBOL_MONITOR_OFF_PROFILE = -2,
 };
 #endif

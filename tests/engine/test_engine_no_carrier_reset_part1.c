@@ -1061,7 +1061,12 @@ test_typed_scan_nfm_rows_switch_family(int configured_analog) {
     }
 
     /* Row 0, DMR: a digital session's front end is digital already, so nothing is attached. An analog
-       session's leaves the monitor for the row. */
+       session's leaves the monitor for the row, -t after the pass that finds the scan waiting for it. */
+    if (configured_analog) {
+        state->last_cc_sync_time = time(NULL) - 11;
+        noCarrier(opts, state);
+        rc |= expect_true("the scan's first pass starts the hangtime", g_rtl_tune_calls == 0);
+    }
     state->last_cc_sync_time = time(NULL) - 11;
     noCarrier(opts, state);
     rc |= expect_true("dmr row committed", state->lcn_freq_roll == 1 && opts->frame_dmr && !opts->analog_only);

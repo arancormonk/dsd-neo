@@ -551,20 +551,14 @@ the legacy design or with the channel filter off, as an open at that rate does.
 
 Toggling CQPSK on under `-fA` leaves the analog family flag set but takes the
 output off the monitor, so that stream keeps its P25 CQPSK profile filter and
-publishes no analog profile. A typed digital scan row's symbol profile on an
-analog session keeps the monitor output but puts the row's channel profile in
-place of the analog (WIDE) one, so the row filters with its own profile, as it
-did before the analog filter became width-driven, and publishes no analog
-profile either. Neither leaves the analog family: the stream still reports it
-(`rtl_stream_analog_family_active()`), and a digital family request leaves it
-from either state, onto the same fresh open of the digital mode a switch from
-the monitor output lands on (without it, the digital mode's symbol profile
-would land on the analog session, where a profile without CQPSK runs monitor
-audio). The decoder asks for the digital family only when its configured mode
-is digital (`svc_publish_symbol_profile()` reads the scan baseline under a row
-constraint), so a scoped command republishing a typed digital row's profile on
-an analog session queues that profile alone and the row keeps its monitor
-output. An analog request brings the monitor back from either state. The
+publishes no analog profile. It does not leave the analog family: the stream
+still reports it (`rtl_stream_analog_family_active()`), and a digital family
+request leaves it from there too, onto the same fresh open of the digital mode a
+switch from the monitor output lands on (without it, the digital mode's symbol
+profile would land on the analog session, where a profile without CQPSK runs
+monitor audio). A typed digital scan row or target on an analog session asks for
+that family, as one on a digital session does after an analog row (issue #1195).
+An analog request brings the monitor back from CQPSK. The
 modulation auto-switch never does this: frame sync stands it down in the analog
 family (`dsd_opts_is_analog_family()`), because a carrier within a few hertz of
 0 Hz votes for CQPSK there and the switch used to follow that vote onto the P25

@@ -3159,9 +3159,9 @@ test_leave_supersedes_familyless_retunes(void) {
 
 /* A command that republishes the digital row on air while another digital row's tune is outstanding (issue #1195) is the
  * newer word on the symbol profile: the demod thread takes it after that tune landed, and would leave the NXDN48 row on
- * the DMR row's 4800 sym/s. The commit restages the row, whose fresh tune lands its own profile, and commits then. */
+ * the DMR row's 4800 sym/s. The commit restages the row, whose fresh tune lands its own profile, and commits then. So it is between two P25 rows (@p p25), whose class has two rates. */
 static void
-test_digital_row_restages_after_the_row_left_was_republished(void) {
+test_digital_row_restages_after_the_row_left_was_republished(int p25) {
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
     dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
     assert(opts && state);
@@ -3173,27 +3173,28 @@ test_digital_row_restages_after_the_row_left_was_republished(void) {
     for (int row = 0; row < 2; row++) {
         *dsd_state_trunk_lcn_slot(state, row) = 150000000;
     }
-    assert(dsd_channel_mode_set(state, 0, DSD_SCAN_MODE_DMR) == 0);
-    assert(dsd_channel_mode_set(state, 1, DSD_SCAN_MODE_NXDN48) == 0);
+    assert(dsd_channel_mode_set(state, 0, p25 ? DSD_SCAN_MODE_P25 : DSD_SCAN_MODE_DMR) == 0);
+    assert(dsd_channel_mode_set(state, 1, p25 ? DSD_SCAN_MODE_P25 : DSD_SCAN_MODE_NXDN48) == 0);
     const dsd_rtl_stream_metrics_hooks hooks = {.output_rate_hz = output_rate};
     dsd_rtl_stream_metrics_hooks_set(&hooks);
     expected_nxdn = 0;
     g_family_requests = 0U;
     g_frontend_analog = 0;
     tune_result = DSD_TRUNK_TUNE_RESULT_OK;
-    assert(dsd_engine_channel_scan_step(opts, state) == 1 && opts->frame_dmr);
+    assert(dsd_engine_channel_scan_step(opts, state) == 1 && opts->frame_dmr == !p25);
 
-    expected_nxdn = 1;
+    expected_nxdn = !p25;
     tune_result = DSD_TRUNK_TUNE_RESULT_PENDING;
     assert(dsd_engine_channel_scan_step(opts, state) == 0);
     g_family_requests++;
     const int before = tunes;
     dsd_trunk_tuning_request_publish(request, DSD_TRUNK_TUNE_RESULT_OK);
     assert(dsd_engine_channel_scan_pending(opts, state) == 1);
-    assert(tunes == before && opts->frame_dmr); /* not committed on the DMR profile */
+    assert(tunes == before && state->lcn_freq_roll == 1); /* not committed on the profile of the row left */
     tune_result = DSD_TRUNK_TUNE_RESULT_OK;
     assert(dsd_engine_channel_scan_pending(opts, state) == 0);
-    assert(tunes == before + 1 && state->lcn_freq_roll == 2 && opts->frame_nxdn48 && !opts->frame_dmr);
+    assert(tunes == before + 1 && state->lcn_freq_roll == 2 && !opts->frame_dmr
+           && (p25 ? opts->frame_p25p1 : opts->frame_nxdn48));
 
     expected_nxdn = 0;
     g_family_requests = 0U;
@@ -6384,7 +6385,8 @@ main(void) {
     test_row_restages_after_a_live_family_request();
     test_typed_row_restages_after_a_live_analog_request();
     test_leave_supersedes_familyless_retunes();
-    test_digital_row_restages_after_the_row_left_was_republished();
+    test_digital_row_restages_after_the_row_left_was_republished(0);
+    test_digital_row_restages_after_the_row_left_was_republished(1);
     test_row_commits_when_nothing_its_tune_carries_changed();
     test_nfm_row_warnings_once_per_row();
     test_nfm_row_warnings_once_per_list_not_per_learned_channel();

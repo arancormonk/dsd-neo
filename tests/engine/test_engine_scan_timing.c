@@ -48,6 +48,8 @@ static int g_wait_polls;
 static int g_pending_seen;
 /* The wrapped tune fails (issue #899): a restaged row's tune the front end refuses. */
 static int g_tune_fails;
+/* The seconds of decode time a tune takes to answer. */
+static uint64_t g_tune_takes_s;
 /* The wrapped row preparation fails (issue #899), and how many times it failed. */
 static int g_prepare_fails;
 static int g_prepare_failed_calls;
@@ -156,6 +158,10 @@ __wrap_dsd_engine_scan_tune_to_freq(dsd_opts* opts, dsd_state* state, long freq,
     ++g_tune_calls;
     *request = dsd_trunk_tuning_request_begin();
     g_tune_request = *request;
+    if (g_tune_takes_s) {
+        dsd_decode_clock_use_test((uint64_t)(__real_dsd_decode_now_mono_s() + 0.5 + (double)g_tune_takes_s)
+                                  * 1000000000ULL);
+    }
     if (g_tune_fails) {
         dsd_trunk_tuning_request_complete(*request, DSD_TRUNK_TUNE_RESULT_FAILED);
         return DSD_TRUNK_TUNE_RESULT_FAILED;
@@ -747,6 +753,7 @@ static void
 opening_scan_teardown(dsd_opts* opts, dsd_state* state) {
     g_tune_fails = 0;
     g_pending = 0;
+    g_tune_takes_s = 0;
     dsd_engine_channel_scan_leave(opts, state);
     dsd_decode_clock_use_system();
     freeState(state);
@@ -774,38 +781,53 @@ opening_scan_expect_next_attempt(dsd_opts* opts, dsd_state* state, uint64_t from
            && state->scan_y_opening_stay == 0U);
 }
 
+/* How the first attempt at the row is made in test_opening_attempts_are_spaced(). */
+enum { OPENING_TIMED = 0, OPENING_TIMED_LATE, OPENING_TIMED_SLOW, OPENING_NEXT, OPENING_GOTO, OPENING_GOTO_UNPREPARED };
+
 /*
- * Issue #1195: a typed scan on an analog session whose first row's tune fails (@p late: after pending 3 s; @p manual: a
- * second one of the operator's follows) while the opening carrier plays on. That carrier does not hold the scan, so each
- * failed attempt starts the hangtime over: the next comes -t later, not at every pass, and the countdown shows it.
+ * Issue #1195: a typed scan on an analog session enters its first row -t after it starts, though the anchor it inherits
+ * is a minute old and the opening carrier plays on. An attempt that fails starts the hangtime over: the next comes -t
+ * later, not at every pass, and the countdown shows it. So it is however the attempt was made (@p how): by the timed
+ * step, refused at once, after pending 3 s, or by a peer that takes 2 s to answer with the visit's windows in force;
+ * and by the operator, as the first thing the scan does.
  */
 static void
-test_opening_attempts_are_spaced(int late, int manual, float hangtime) {
+test_opening_attempts_are_spaced(int how, float hangtime) {
     dsd_opts* opts = calloc(1, sizeof(*opts));
     dsd_state* state = calloc(1, sizeof(*state));
     assert(opts && state);
     opening_scan_setup(opts, state, hangtime, 0);
-    g_pending = late;
-    g_tune_fails = !late;
-    opening_scan_pass(opts, state, 7000U);
-    assert(state->scan_y_opening_stay == 1U && g_tune_calls == 1);
     uint64_t ended_s = 7000U;
-    if (late) {
-        assert(dsd_engine_channel_scan_waiting(state));
-        ended_s = 7003U;
-        decode_clock_at_s(ended_s);
-        dsd_trunk_tuning_request_complete(g_tune_request, DSD_TRUNK_TUNE_RESULT_FAILED);
-        (void)dsd_engine_channel_scan_pending(opts, state);
-        assert(!dsd_engine_channel_scan_waiting(state));
-    }
-    if (manual) {
-        ended_s += 1U;
-        decode_clock_at_s(ended_s);
-        g_pending = 0;
-        g_tune_fails = 1;
+    if (how <= OPENING_TIMED_SLOW) {
+        const uint64_t due_s = 7000U + (uint64_t)hangtime + 1U;
+        for (uint64_t at = 7000U; at < due_s; at++) {
+            opening_scan_pass(opts, state, at);
+            assert(state->scan_y_opening_stay == 1U && g_tune_calls == 0);
+        }
+        g_pending = how == OPENING_TIMED_LATE;
+        g_tune_fails = how != OPENING_TIMED_LATE;
+        g_tune_takes_s = how == OPENING_TIMED_SLOW ? 2U : 0U;
+        opts->scan_voice_only = how == OPENING_TIMED_SLOW;
+        opening_scan_pass(opts, state, due_s);
+        ended_s = due_s + g_tune_takes_s;
+        g_tune_takes_s = 0U;
+        if (how == OPENING_TIMED_LATE) {
+            assert(dsd_engine_channel_scan_waiting(state));
+            ended_s = due_s + 3U;
+            decode_clock_at_s(ended_s);
+            dsd_trunk_tuning_request_complete(g_tune_request, DSD_TRUNK_TUNE_RESULT_FAILED);
+            (void)dsd_engine_channel_scan_pending(opts, state);
+            assert(!dsd_engine_channel_scan_waiting(state));
+        }
+    } else if (how == OPENING_NEXT) {
         (void)dsd_engine_channel_scan_step_manual_dir(opts, state, 1);
-        assert(g_tune_calls == 2);
+    } else {
+        g_prepare_fails = how == OPENING_GOTO_UNPREPARED;
+        assert(dsd_engine_channel_scan_goto_row(opts, state, 1)
+               == (g_prepare_fails ? DSD_SCAN_GOTO_SETUP_FAILED : DSD_SCAN_GOTO_REFUSED));
+        g_prepare_fails = 0;
     }
+    assert(state->scan_y_opening_stay == 1U && g_tune_calls == (how == OPENING_GOTO_UNPREPARED ? 0 : 1));
     opening_scan_expect_next_attempt(opts, state, ended_s);
     opening_scan_teardown(opts, state);
 }
@@ -920,10 +942,10 @@ main(int argc, char** argv) {
     test_owed_recovery_cooldown_with_sync_stopped();
     test_owed_recovery_publishes_the_armed_span();
     test_healthy_digital_pass_costs(0);
-    test_opening_attempts_are_spaced(0, 0, 2.0f);
-    test_opening_attempts_are_spaced(1, 0, 2.0f);
-    test_opening_attempts_are_spaced(0, 1, 5.0f);
-    test_opening_attempts_are_spaced(1, 0, 0.0f);
+    for (int how = OPENING_TIMED; how <= OPENING_GOTO_UNPREPARED; how++) {
+        test_opening_attempts_are_spaced(how, 2.0f);
+    }
+    test_opening_attempts_are_spaced(OPENING_TIMED, 0.0f);
     test_opening_stay_ends_on_a_fresh_hangtime();
     test_legacy_deadline_matches_rotation();
     test_analog_carrier_deadline_matches_rotation();
