@@ -1586,6 +1586,19 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/scan_avoid_view.h
   CXX
 )
+# Issue #1086: what a Skip, Lock out, scan Hold or scan Avoid was aimed at.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_shown_action
+  HEADERS_PUBLIC_APP_CONTROL_SHOWN_ACTION
+  dsd-neo/app_control/shown_action.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_shown_action_cxx
+  HEADERS_PUBLIC_APP_CONTROL_SHOWN_ACTION_CXX
+  dsd-neo/app_control/shown_action.h
+  CXX
+)
 # Issue #940: what a frontend's capture list says of one I/Q capture.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_iq_capture_check
@@ -3890,6 +3903,8 @@ if(DSD_ENABLE_TERMINAL_UI)
         dsd-neo_test_ui_async_lifecycle
         ui/test_ui_async_lifecycle.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_async.c
+        ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_shown.c
+        test_support/shown_action_stub.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_mouse.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_read_key.c
         ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
@@ -5047,6 +5062,8 @@ if(DSD_ENABLE_TERMINAL_UI)
         dsd-neo_test_ui_menu_actions
         ui/test_ui_menu_actions.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_actions.c
+        ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_shown.c
+        test_support/shown_action_stub.c
         # The RTL-SDR device prompt opens on the device field of the spec the next open reads.
         ${PROJECT_SOURCE_DIR}/src/app_control/radio_source_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/rtl_device_view.c
@@ -5094,6 +5111,8 @@ if(DSD_ENABLE_TERMINAL_UI)
         dsd-neo_test_ui_hotkeys_regression
         ui/test_ui_hotkeys_regression.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/dsd_ncurses_handler.c
+        ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_shown.c
+        test_support/shown_action_stub.c
     )
     target_include_directories(
         dsd-neo_test_ui_hotkeys_regression
@@ -5806,6 +5825,8 @@ if(DSD_ENABLE_TERMINAL_UI)
             dsd-neo_test_ui_mouse_pty
             ui/test_ui_mouse_pty.c
             ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_async.c
+            ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_shown.c
+            test_support/shown_action_stub.c
             ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_mouse.c
             ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_read_key.c
             ${PROJECT_SOURCE_DIR}/src/app_control/input_view.c
@@ -6479,6 +6500,7 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/app_control/rx_tone_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/receive_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/site_identity_view.c
+        ${PROJECT_SOURCE_DIR}/src/app_control/shown_action.c
         ${PROJECT_SOURCE_DIR}/src/app_control/site_identity_record.c
         ${PROJECT_SOURCE_DIR}/src/app_control/tetra_view.c
     )
@@ -14059,6 +14081,14 @@ if(
     )
     set_tests_properties(APP_COMMAND_QUEUE_COST PROPERTIES TIMEOUT 120)
 endif()
+
+# Skip, Lock out, scan Hold and scan Avoid act on the call or channel the frontend showed, or refuse (issue #1086).
+add_executable(dsd-neo_test_app_shown_action ui/test_app_shown_action.c)
+target_link_libraries(
+    dsd-neo_test_app_shown_action
+    PRIVATE ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS} dsd-neo_test_support
+)
+add_test(NAME APP_SHOWN_ACTION COMMAND dsd-neo_test_app_shown_action)
 
 add_executable(dsd-neo_test_ui_key_cleanup ui/test_ui_key_cleanup.c)
 target_link_libraries(

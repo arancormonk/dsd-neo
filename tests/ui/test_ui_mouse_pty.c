@@ -190,6 +190,20 @@ dsd_terminal_handle_input(const dsd_opts* opts, const dsd_state* state, int c) {
 }
 
 int
+dsd_app_command_call_action(int cmd_id, const dsd_app_call_action_payload* shown) {
+    (void)cmd_id;
+    (void)shown;
+    return 0;
+}
+
+int
+dsd_app_command_scan_action(int cmd_id, const dsd_app_scan_action_payload* shown) {
+    (void)cmd_id;
+    (void)shown;
+    return 0;
+}
+
+int
 dsd_app_command_action(int cmd_id) {
     if (g_posted_count < (int)(sizeof g_posted / sizeof g_posted[0])) {
         g_posted[g_posted_count] = cmd_id;

@@ -30,6 +30,7 @@
 #include "dsd-neo/platform/platform.h"
 #include "menu_actions.h"
 #include "ui_keys.h"
+#include "ui_shown.h"
 
 typedef struct {
     int key;
@@ -106,8 +107,6 @@ ncurses_try_post_simple_cmd(int c) {
         {DSD_KEY_RETURN_CC, DSD_APP_CMD_RETURN_CC},
         {DSD_KEY_CHANNEL_CYCLE, DSD_APP_CMD_CHANNEL_CYCLE},
         {DSD_KEY_CHANNEL_PREV, DSD_APP_CMD_CHANNEL_CYCLE_PREV},
-        {DSD_KEY_SCAN_HOLD, DSD_APP_CMD_SCAN_HOLD_TOGGLE},
-        {DSD_KEY_SCAN_AVOID, DSD_APP_CMD_SCAN_AVOID},
         {DSD_KEY_SYMCAP_SAVE, DSD_APP_CMD_SYMCAP_SAVE},
         {DSD_KEY_SYMCAP_STOP, DSD_APP_CMD_SYMCAP_STOP},
         {DSD_KEY_REPLAY_LAST, DSD_APP_CMD_REPLAY_LAST},
@@ -243,8 +242,11 @@ ncurses_handle_encoder_and_lockout_keys(const dsd_opts* opts, const dsd_state* s
         return 1;
     }
     if (c == DSD_KEY_LOCKOUT_SLOT1 || c == DSD_KEY_LOCKOUT_SLOT2) {
-        uint8_t slot = (uint8_t)((c == DSD_KEY_LOCKOUT_SLOT2) ? 1 : 0);
-        (void)dsd_app_command_set_u8(DSD_APP_CMD_LOCKOUT_SLOT, slot);
+        ui_shown_lockout((uint8_t)((c == DSD_KEY_LOCKOUT_SLOT2) ? 1 : 0));
+        return 1;
+    }
+    if (c == DSD_KEY_SCAN_HOLD || c == DSD_KEY_SCAN_AVOID) {
+        ui_shown_scan_action(c == DSD_KEY_SCAN_HOLD ? DSD_APP_CMD_SCAN_HOLD_TOGGLE : DSD_APP_CMD_SCAN_AVOID);
         return 1;
     }
     if (ui_key_is_enter(c)) {

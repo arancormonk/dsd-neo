@@ -29,6 +29,7 @@
 #include "rr_panel.h"
 #include "ui_keys.h"
 #include "ui_mouse.h"
+#include "ui_shown.h"
 
 /* At most one wheel step per 150 ms: a touchpad flick sends dozens of notches, and the command queue drops its
    oldest entry when full. Notches inside the gap are dropped, not queued. */
@@ -137,6 +138,7 @@ ui_handle_menu_input(int ch, const dsd_opts* osnap, const dsd_state* ssnap) {
     }
     ui_menu_tick(osnap, ssnap);
     ui_commit_frame();
+    ui_shown_note_menu(osnap, ssnap);
 }
 
 static void
@@ -256,6 +258,7 @@ ui_close_curses_if_opened(dsd_terminal_open_result curses_opened) {
     if (curses_opened == DSD_TERMINAL_OPEN_OPENED) {
         ui_mouse_capture_close();
         ui_wheel_forget();
+        ui_shown_forget();
         dsd_terminal_close();
         g_ui_curses_cfg_done = 0;
     }
@@ -278,6 +281,7 @@ ui_draw_if_needed(const dsd_opts* osnap, const dsd_state* ssnap, uint64_t* last_
     ui_draw_frame(osnap, ssnap);
     atomic_store(&g_ui_in_context, 0);
     ui_commit_frame();
+    ui_shown_note_screen(osnap, ssnap);
     *last_draw_ns = now_ns;
 }
 

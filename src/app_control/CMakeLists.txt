@@ -56,6 +56,7 @@ target_sources(
         scan_row_view.c
         scan_state_view.c
         scan_timing_view.c
+        shown_action.c
         squelch_view.c
         symbol_profile.c
         tcp_audio_connect.c

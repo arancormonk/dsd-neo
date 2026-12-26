@@ -18,6 +18,7 @@
 #include <dsd-neo/app_control/scan_avoid_view.h>
 #include <dsd-neo/app_control/scan_list_view.h>
 #include <dsd-neo/app_control/scan_row_view.h>
+#include <dsd-neo/app_control/shown_action.h>
 #include <dsd-neo/app_control/squelch_view.h>
 #include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/core/analog_tone.h>
@@ -6411,6 +6412,24 @@ dsd_app_command_dmr_channel_set(const dsd_app_dmr_channel_set_payload* payload) 
 }
 
 int
+dsd_app_command_call_action(int cmd_id, const dsd_app_call_action_payload* shown) {
+    if (!shown || (cmd_id != DSD_APP_CMD_LOCKOUT_SLOT && cmd_id != DSD_APP_CMD_SKIP_SLOT)
+        || memchr(shown->on_air.target_id, '\0', sizeof shown->on_air.target_id) == NULL) {
+        return DSD_APP_COMMAND_SUBMIT_REJECTED;
+    }
+    return dsd_app_command_submit(cmd_id, shown, sizeof(*shown));
+}
+
+int
+dsd_app_command_scan_action(int cmd_id, const dsd_app_scan_action_payload* shown) {
+    if (!shown || (cmd_id != DSD_APP_CMD_SCAN_HOLD_TOGGLE && cmd_id != DSD_APP_CMD_SCAN_AVOID)
+        || memchr(shown->on_air.target_id, '\0', sizeof shown->on_air.target_id) == NULL) {
+        return DSD_APP_COMMAND_SUBMIT_REJECTED;
+    }
+    return dsd_app_command_submit(cmd_id, shown, sizeof(*shown));
+}
+
+int
 dsd_app_command_scan_list_set(const dsd_app_scan_list_set_payload* payload) {
     if (!payload) {
         return DSD_APP_COMMAND_SUBMIT_REJECTED;
@@ -6469,8 +6488,6 @@ static const struct ui_cmd_payload_min_size_rule k_ui_cmd_payload_min_size_rules
     {DSD_APP_CMD_FORCE_KEY_SET, sizeof(int32_t)},
     {DSD_APP_CMD_TG_HOLD_TOGGLE, sizeof(uint8_t)},
     {DSD_APP_CMD_CALL_ALERT_EVENTS_SET, sizeof(uint8_t)},
-    {DSD_APP_CMD_LOCKOUT_SLOT, sizeof(uint8_t)},
-    {DSD_APP_CMD_SKIP_SLOT, sizeof(uint8_t)},
     {DSD_APP_CMD_RTL_SET_FREQ, sizeof(uint32_t)},
     {DSD_APP_CMD_MOD_SET, sizeof(int32_t)},
     {DSD_APP_CMD_DECODE_MODE_SET, sizeof(int32_t)},
@@ -6519,6 +6536,22 @@ ui_cmd_payload_min_size_for_id(int cmd_id) {
     return 0U;
 }
 
+/* The commands that take either their plain form (a slot, or nothing) or the target the frontend showed (issue #1086):
+   whether @p c is one, with whether its size is one of the two forms in @p valid. A size between them would drop the
+   target and act on whatever is on air. */
+static int
+ui_cmd_shown_action_form(const struct dsd_app_command* c, int* valid) {
+    switch (c->id) {
+        case DSD_APP_CMD_LOCKOUT_SLOT:
+        case DSD_APP_CMD_SKIP_SLOT:
+            *valid = c->n == sizeof(uint8_t) || c->n == sizeof(dsd_app_call_action_payload);
+            return 1;
+        case DSD_APP_CMD_SCAN_HOLD_TOGGLE:
+        case DSD_APP_CMD_SCAN_AVOID: *valid = c->n == 0U || c->n == sizeof(dsd_app_scan_action_payload); return 1;
+        default: return 0;
+    }
+}
+
 static int
 ui_cmd_payload_is_valid(const struct dsd_app_command* c) {
     if (!c) {
@@ -6526,6 +6559,10 @@ ui_cmd_payload_is_valid(const struct dsd_app_command* c) {
     }
     if (c->payload_truncated && !ui_cmd_is_string_payload_id(c->id)) {
         return 0;
+    }
+    int shown_form_valid = 0;
+    if (ui_cmd_shown_action_form(c, &shown_form_valid)) {
+        return shown_form_valid;
     }
     if (ui_cmd_is_action_id(c->id)) {
         return c->n == 0U || (c->id == DSD_APP_CMD_AGGR_SYNC_TOGGLE && ui_cmd_payload_has_min_size(c, sizeof(int32_t)))
@@ -8805,16 +8842,10 @@ apply_cmd_trunk_controls(dsd_opts* opts, dsd_state* state, const struct dsd_app_
     }
 }
 
-/* The slot and talkgroup a Lock out acts on (dsd_app_call_lockout_target()), or 0 with the reason in @p why; @p why is
-   DSD_APP_CALL_ACTION_ENDED with no call at all. */
+/* The talkgroup a Lock out of slot @p slot's call acts on (dsd_app_call_lockout_target()), or 0 with the reason in
+   @p why; @p why is DSD_APP_CALL_ACTION_ENDED with no call at all. */
 static uint32_t
-apply_cmd_lockout_resolve_target(const dsd_state* state, const struct dsd_app_command* c, uint8_t* slot_out, int* why) {
-    uint8_t slot = 0U;
-    if (c->n >= 1) {
-        DSD_MEMCPY(&slot, c->data, 1U);
-    }
-    slot &= 1U;
-    *slot_out = slot;
+apply_cmd_lockout_resolve_target(const dsd_state* state, uint8_t slot, int* why) {
     dsd_call_snapshot call;
     if (dsd_call_state_get(state, slot, &call) <= 0) {
         *why = DSD_APP_CALL_ACTION_ENDED;
@@ -9476,6 +9507,78 @@ slot_block_note_event(dsd_opts* opts, dsd_state* state, uint8_t slot, const char
     dsd_event_note_current_call(opts, state, slot == 0 ? 0U : 1U, text);
 }
 
+/* Why a call action aimed at the call @p shown does not act on the one @p live names, with what it did not do. */
+static void
+call_action_refused_toast(dsd_state* state, const dsd_app_call_action_payload* shown,
+                          const dsd_app_call_action_payload* live, const char* not_done) {
+    const int slot = shown->slot + 1;
+    if (shown->target == 0U) {
+        ui_set_toast(state, 4, "A new call opened on slot %d: %s", slot, not_done);
+        return;
+    }
+    const char* what = shown->private_call ? "Radio" : "TG";
+    if (live->target != shown->target || live->private_call != shown->private_call
+        || live->protocol_family != shown->protocol_family) {
+        ui_set_toast(state, 4, "%s %u is no longer on slot %d: %s", what, shown->target, slot, not_done);
+    } else if (live->persist != shown->persist) {
+        ui_set_toast(state, 4, "Save user TG lockouts was changed: %s %u %s", what, shown->target, not_done);
+    } else {
+        ui_set_toast(state, 4, "The channel or talkgroup list changed: %s %u %s", what, shown->target, not_done);
+    }
+}
+
+/* A Skip or Lock out that names the call its frontend showed (issue #1086), checked before anything changes: 0 to go on
+   (the slot still holds that call, or the command is the plain slot form), UI_CMD_APPLY_COMPLETED when nothing the action
+   acts on was shown and nothing is there, else UI_CMD_APPLY_FAILED or UI_CMD_APPLY_INVALID_PAYLOAD. */
+static int
+call_action_check_shown(const dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, const char* not_done) {
+    dsd_app_call_action_payload shown;
+    if (c->n != sizeof shown) {
+        return 0;
+    }
+    DSD_MEMCPY(&shown, c->data, sizeof shown);
+    if (shown.slot > 1U || !memchr(shown.on_air.target_id, '\0', sizeof shown.on_air.target_id)) {
+        return UI_CMD_APPLY_INVALID_PAYLOAD;
+    }
+    dsd_app_call_action_payload live;
+    dsd_app_shown_call_action(opts, state, shown.slot, c->id, &live);
+    if (shown.target == 0U && live.target == 0U) {
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    if (live.target == shown.target && live.private_call == shown.private_call
+        && live.protocol_family == shown.protocol_family && live.policy_context == shown.policy_context
+        && live.persist == shown.persist && dsd_app_shown_scan_same(&live.on_air, &shown.on_air)) {
+        return 0;
+    }
+    call_action_refused_toast(state, &shown, &live, not_done);
+    return UI_CMD_APPLY_FAILED;
+}
+
+/* The slot a Skip or Lock out names, in either payload form (ui_cmd_shown_action_form()). */
+static uint8_t
+call_action_slot(const struct dsd_app_command* c) {
+    uint8_t slot = 0U;
+    if (c->n == sizeof(dsd_app_call_action_payload)) {
+        DSD_MEMCPY(&slot, c->data + offsetof(dsd_app_call_action_payload, slot), sizeof slot);
+    } else if (c->n >= sizeof slot) {
+        DSD_MEMCPY(&slot, c->data, sizeof slot);
+    }
+    return slot & 1U;
+}
+
+/* Said where the frontends would have said it (their Lock out is disabled with the same reason); no call, an ended one,
+   and EDACS and ProVoice, whose frontends offer no lockout, stay silent. */
+static void
+lockout_no_target_toast(dsd_state* state, int why) {
+    if (why == DSD_APP_CALL_ACTION_PRIVATE) {
+        ui_set_toast(state, 4, "A private call has no talkgroup to lock out");
+    } else if (why == DSD_APP_CALL_ACTION_NO_TALKGROUP) {
+        ui_set_toast(state, 4, "Cannot lock out: the call has no talkgroup number");
+    } else if (why == DSD_APP_CALL_ACTION_CALLSIGN) {
+        ui_set_toast(state, 4, "Cannot lock out: the call is addressed by callsign");
+    }
+}
+
 static int
 apply_cmd_lockout_slot(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
     if (!state) {
@@ -9484,19 +9587,18 @@ apply_cmd_lockout_slot(dsd_opts* opts, dsd_state* state, const struct dsd_app_co
     if (c->id != DSD_APP_CMD_LOCKOUT_SLOT) {
         return 0;
     }
-    uint8_t slot = 0U;
+    const int shown_rc = call_action_check_shown(opts, state, c, "not locked out");
+    if (shown_rc != 0 && shown_rc != UI_CMD_APPLY_COMPLETED) {
+        return shown_rc;
+    }
+    const uint8_t slot = call_action_slot(c);
     int why = DSD_APP_CALL_ACTION_OK;
     int upsert_rc = 0;
-    const uint32_t target = apply_cmd_lockout_resolve_target(state, c, &slot, &why);
-    if (target == 0U) {
-        /* Said where the frontends would have said it (their Lock out is disabled with the same reason); no call, an
-           ended one, and EDACS and ProVoice, whose frontends offer no lockout, stay silent. */
-        if (why == DSD_APP_CALL_ACTION_PRIVATE) {
-            ui_set_toast(state, 4, "A private call has no talkgroup to lock out");
-        } else if (why == DSD_APP_CALL_ACTION_NO_TALKGROUP) {
-            ui_set_toast(state, 4, "Cannot lock out: the call has no talkgroup number");
-        } else if (why == DSD_APP_CALL_ACTION_CALLSIGN) {
-            ui_set_toast(state, 4, "Cannot lock out: the call is addressed by callsign");
+    const uint32_t target = apply_cmd_lockout_resolve_target(state, slot, &why);
+    if (target == 0U || shown_rc == UI_CMD_APPLY_COMPLETED) {
+        /* A frontend that showed nothing to act on, a call the receive policy withholds included, acts on nothing. */
+        if (target == 0U) {
+            lockout_no_target_toast(state, why);
         }
         return 1;
     }
@@ -9538,9 +9640,11 @@ apply_cmd_skip_slot(dsd_opts* opts, dsd_state* state, const struct dsd_app_comma
     if (!state) {
         return UI_CMD_APPLY_COMPLETED;
     }
-    uint8_t slot = 0;
-    DSD_MEMCPY(&slot, c->data, sizeof slot);
-    slot &= 1U;
+    const int shown_rc = call_action_check_shown(opts, state, c, "not skipped");
+    if (shown_rc != 0 && shown_rc != UI_CMD_APPLY_COMPLETED) {
+        return shown_rc;
+    }
+    const uint8_t slot = call_action_slot(c);
     dsd_call_snapshot call;
     /* No call, an ended one, or an EDACS or ProVoice call (they have no call skip) is a no-op; a call with no talkgroup
        number, or one addressed by callsign, says why, as the frontends' disabled Skip does (dsd_app_call_skip_target()). */
@@ -9556,6 +9660,9 @@ apply_cmd_skip_slot(dsd_opts* opts, dsd_state* state, const struct dsd_app_comma
             ui_set_toast(state, 4, "Cannot skip: the call is addressed by callsign");
         }
         return UI_CMD_APPLY_COMPLETED;
+    }
+    if (shown_rc == UI_CMD_APPLY_COMPLETED) {
+        return UI_CMD_APPLY_COMPLETED; /* nothing to skip was shown: a call the receive policy withholds, say */
     }
     const int fallback = call.kind == DSD_CALL_KIND_PRIVATE_VOICE || !DSD_SYNC_IS_P25(call.protocol);
     const int arm_rc =
@@ -10017,6 +10124,116 @@ apply_cmd_scan_list_set(dsd_opts* opts, dsd_state* state, const struct dsd_app_c
                                                                                          : UI_CMD_APPLY_FAILED;
 }
 
+static int scan_departure_owed(const dsd_state* state, uint32_t session);
+
+/* Whether a hold taken now would keep the -Y row or trunk-scan target on air (issue #1086): not while the scan owes it
+   a departure or a commit, or, for -Y, has a step to another row under way, which would carry the hold to that row. */
+static int
+scan_hold_would_keep(const dsd_opts* opts, dsd_state* state) {
+    if (opts->trunk_scan_enabled == 1) {
+        return !scan_departure_owed(state, state->trunk_scan_session);
+    }
+    if (dsd_engine_channel_scan_waiting(state) || svc_tune_in_progress()) {
+        return 0;
+    }
+    /* The engine answers for a hold in force, so it is asked with this one set. */
+    const uint8_t held = state->lcn_scan_hold;
+    state->lcn_scan_hold = 1U;
+    const int keeps = dsd_engine_channel_scan_hold_keeps_row(state);
+    state->lcn_scan_hold = held;
+    return keeps;
+}
+
+/* A hold press that names what its frontend showed: 0 to toggle the hold, else the command's status. The hold asked for
+   is set once: one that stands already stays, so a press for off never turns into a hold on another channel. */
+static int
+scan_hold_check_shown(const dsd_opts* opts, dsd_state* state, const dsd_app_scan_action_payload* shown,
+                      const dsd_app_scan_avoid_remove_payload* live) {
+    if (dsd_app_shown_scan_held(opts, state) == (shown->hold != 0U)) {
+        ui_set_toast(state, 3, "%s hold is %s already", opts->trunk_scan_enabled == 1 ? "Trunk scan" : "Scan",
+                     shown->hold ? "on" : "off");
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    if (shown->hold == 0U) {
+        return 0;
+    }
+    if (!dsd_app_shown_scan_same(&shown->on_air, live)) {
+        ui_set_toast(state, 3, "The scan moved on: nothing held");
+        return UI_CMD_APPLY_FAILED;
+    }
+    if (!scan_hold_would_keep(opts, state)) {
+        ui_set_toast(state, 3, "The scan is leaving this channel: nothing held");
+        return UI_CMD_APPLY_FAILED;
+    }
+    return 0;
+}
+
+/* A scan Hold or Avoid that names the channel its frontend showed on air (issue #1086), checked against a running scan
+   before anything changes: 0 to go on, else the command's status. The plain form is not checked. */
+static int
+scan_action_check_shown(const dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int op) {
+    dsd_app_scan_action_payload shown;
+    if (c->n != sizeof shown) {
+        return 0;
+    }
+    DSD_MEMCPY(&shown, c->data, sizeof shown);
+    dsd_app_scan_avoid_remove_payload live;
+    dsd_app_shown_scan_on_air(opts, state, &live);
+    if (op == DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE) {
+        return scan_hold_check_shown(opts, state, &shown, &live);
+    }
+    /* The avoid acts on the engine's row, which a landing not committed yet can move ahead of the row heard. */
+    if (live.kind == DSD_APP_SCAN_AVOID_KIND_NONE) {
+        ui_set_toast(state, 3, "No scan channel on air to avoid");
+        return UI_CMD_APPLY_FAILED;
+    }
+    if (!dsd_app_shown_scan_same(&shown.on_air, &live)
+        || (live.kind == DSD_APP_SCAN_AVOID_KIND_LCN && dsd_engine_channel_scan_on_air_row(state) != live.row)) {
+        ui_set_toast(state, 3, "The scan moved on: nothing avoided");
+        return UI_CMD_APPLY_FAILED;
+    }
+    return 0;
+}
+
+/* The fields of a scan Hold or Avoid's named form that the checks index or compare as text or flags. */
+static int
+scan_action_payload_valid(const struct dsd_app_command* c) {
+    dsd_app_scan_action_payload p;
+    if (c->n != sizeof p) {
+        return 1;
+    }
+    DSD_MEMCPY(&p, c->data, sizeof p);
+    return memchr(p.on_air.target_id, '\0', sizeof p.on_air.target_id) != NULL && p.hold <= 1U
+           && p.resume_pending <= 1U;
+}
+
+/* Whether a hold press may cancel the entry a paused scan's resume carries: the plain form, or one whose frontend showed
+   that resume under way. One aimed at a channel that was on air then is not about the resume. */
+static int
+scan_hold_press_saw_resume(const struct dsd_app_command* c) {
+    dsd_app_scan_action_payload p;
+    if (c->n != sizeof p) {
+        return 1;
+    }
+    DSD_MEMCPY(&p, c->data, sizeof p);
+    return p.resume_pending != 0U;
+}
+
+/* Hold or Avoid on the running -Y scan. */
+static int
+apply_channel_scan_hold_or_avoid(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int op) {
+    const int shown_rc = scan_action_check_shown(opts, state, c, op);
+    if (shown_rc != 0) {
+        return shown_rc;
+    }
+    if (op == DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE) {
+        apply_manual_scan_hold_toggle(state);
+    } else {
+        apply_manual_scan_avoid(opts, state);
+    }
+    return 1;
+}
+
 static int
 apply_cmd_scan_controls(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
     int op;
@@ -10030,8 +10247,13 @@ apply_cmd_scan_controls(dsd_opts* opts, dsd_state* state, const struct dsd_app_c
     if (!state) {
         return 1;
     }
+    if (!scan_action_payload_valid(c)) {
+        return UI_CMD_APPLY_INVALID_PAYLOAD;
+    }
     if (opts->trunk_scan_enabled == 1) {
-        return apply_trunk_scan_control(opts, state, op);
+        /* A trunk scan that is not running answers for itself. */
+        const int shown_rc = dsd_trunk_scan_owns_tuner(opts, state) ? scan_action_check_shown(opts, state, c, op) : 0;
+        return shown_rc != 0 ? shown_rc : apply_trunk_scan_control(opts, state, op);
     }
     /* Clear is a flag edit with no row on air to act on, taken whenever no trunk scan runs (issue #672 B1, D2/D3): a
        paused or stopped -Y list and -T keep their avoids, which the control-channel hunts skip. */
@@ -10039,7 +10261,8 @@ apply_cmd_scan_controls(dsd_opts* opts, dsd_state* state, const struct dsd_app_c
         apply_manual_scan_avoid_clear(opts, state);
         return 1;
     }
-    if (op == DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE && apply_scan_hold_cancels_a_resume_entry(state)) {
+    if (op == DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE && scan_hold_press_saw_resume(c)
+        && apply_scan_hold_cancels_a_resume_entry(state)) {
         return 1;
     }
     if (state->lcn_scan_paused) {
@@ -10055,12 +10278,7 @@ apply_cmd_scan_controls(dsd_opts* opts, dsd_state* state, const struct dsd_app_c
     if (dsd_opts_input_is_fixed_stream(opts) && ui_cmd_refuse_fixed_tuning(opts, state)) {
         return UI_CMD_APPLY_FAILED;
     }
-    if (op == DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE) {
-        apply_manual_scan_hold_toggle(state);
-    } else {
-        apply_manual_scan_avoid(opts, state);
-    }
-    return 1;
+    return apply_channel_scan_hold_or_avoid(opts, state, c, op);
 }
 
 /* Next or Previous channel (CHANNEL_CYCLE, CHANNEL_CYCLE_PREV; issue #666): one step through the list the session

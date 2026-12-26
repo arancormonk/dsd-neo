@@ -1,0 +1,546 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/* Issue #1086: Skip, Lock out, scan Hold and scan Avoid act on what the frontend showed, or refuse, through the real
+ * command queue. A frontend's payload is built from the state as it stood at the press; the state then moves on before
+ * the drain, as the decoder does. No tuner is configured, so an accepted action changes the policy or the flags alone. */
+
+#include <dsd-neo/app_control/commands.h>
+#include <dsd-neo/app_control/frontend_runtime.h>
+#include <dsd-neo/app_control/shown_action.h>
+#include <dsd-neo/core/call_state.h>
+#include <dsd-neo/core/init.h>
+#include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/opts_fwd.h>
+#include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/core/state.h>
+#include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/talkgroup_policy.h>
+#include <dsd-neo/engine/channel_scan.h>
+#include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/posix_compat.h>
+#include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/receive_policy.h>
+#include <dsd-neo/runtime/trunk_scan_hooks.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../../src/app_control/commands_internal.h"
+#include "test_support.h"
+
+static int g_failures;
+static const char* g_case = "";
+
+static void
+check_at(int ok, const char* what, int line) {
+    if (!ok) {
+        DSD_FPRINTF(stderr, "FAIL %s, line %d: %s\n", g_case, line, what);
+        g_failures++;
+    }
+}
+
+#define CHECK(cond) check_at((cond) ? 1 : 0, #cond, __LINE__)
+
+static void
+check_message(const dsd_state* state, const char* want, int line) {
+    if (strcmp(state->ui_msg, want) != 0) {
+        DSD_FPRINTF(stderr, "FAIL %s, line %d: message \"%s\", want \"%s\"\n", g_case, line, state->ui_msg, want);
+        g_failures++;
+    }
+}
+
+#define CHECK_MESSAGE(state, want) check_message(state, want, __LINE__)
+
+typedef struct {
+    dsd_opts* opts;
+    dsd_state* state;
+    char path[DSD_TEST_PATH_MAX];
+} fixture;
+
+static const char k_group_csv[] = "id,mode,name\n100,A,Dispatch\n200,A,EMS\n";
+
+static void
+fixture_open(fixture* f, const char* name) {
+    g_case = name;
+    DSD_MEMSET(f, 0, sizeof *f);
+    f->opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    f->state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!f->opts || !f->state) {
+        abort();
+    }
+    initOpts(f->opts);
+    initState(f->state);
+    f->opts->audio_out_type = 9;
+    f->opts->persist_tg_lockouts = 1U;
+    const int fd = dsd_test_mkstemp(f->path, sizeof f->path, "dsd_shown_action");
+    if (fd < 0) {
+        abort();
+    }
+    dsd_close(fd);
+    FILE* file = dsd_fopen_private(f->path, "wb");
+    if (!file) {
+        abort();
+    }
+    CHECK(fwrite(k_group_csv, 1U, sizeof k_group_csv - 1U, file) == sizeof k_group_csv - 1U);
+    CHECK(fclose(file) == 0);
+    DSD_SNPRINTF(f->opts->group_in_file, sizeof f->opts->group_in_file, "%s", f->path);
+    CHECK(dsd_tg_policy_reload_group_file(f->opts, f->state) == 0);
+    dsd_app_frontend_runtime_start(f->opts, f->state);
+}
+
+static void
+fixture_close(fixture* f) {
+    dsd_app_frontend_runtime_stop();
+    dsd_trunk_scan_hooks_set(NULL);
+    freeState(f->state);
+    free(f->state);
+    free(f->opts);
+    CHECK(remove(f->path) == 0);
+}
+
+static void
+check_file(const fixture* f, const char* want, int line) {
+    char got[256] = {0};
+    FILE* file = dsd_fopen_existing_regular_file(f->path, "rb");
+    if (!file) {
+        check_at(0, "the group file opens", line);
+        return;
+    }
+    const size_t n = fread(got, 1U, sizeof got - 1U, file);
+    got[n] = '\0';
+    (void)fclose(file);
+    if (strcmp(got, want) != 0) {
+        DSD_FPRINTF(stderr, "FAIL %s, line %d: group file \"%s\", want \"%s\"\n", g_case, line, got, want);
+        g_failures++;
+    }
+}
+
+#define CHECK_FILE(f, want) check_file(f, want, __LINE__)
+
+typedef struct {
+    int protocol;
+    dsd_call_kind kind;
+    uint32_t target;
+    uint32_t source;
+    uint8_t slot;
+} heard;
+
+static void
+hear(const fixture* f, heard call) {
+    dsd_call_observation o;
+    DSD_MEMSET(&o, 0, sizeof o);
+    o.protocol = call.protocol;
+    o.slot = call.slot;
+    o.kind = call.kind;
+    o.ota_target_id = call.target;
+    o.policy_target_id = call.target;
+    o.ota_source_id = call.source;
+    o.observed_m = dsd_decode_now_mono_s();
+    CHECK(dsd_call_state_observe(f->state, &o, DSD_CALL_BOUNDARY_BEGIN) == 1);
+}
+
+static heard
+group_call(uint32_t target) {
+    const heard call = {DSD_SYNC_P25P1_POS, DSD_CALL_KIND_GROUP_VOICE, target, 11U, 0U};
+    return call;
+}
+
+static dsd_app_call_action_payload
+shown_call(const fixture* f, int cmd) {
+    dsd_app_call_action_payload shown;
+    dsd_app_shown_call_action(f->opts, f->state, 0U, cmd, &shown);
+    return shown;
+}
+
+/* Sends @p shown as pressed and lets the decoder take it. */
+static void
+act(const fixture* f, int cmd, const dsd_app_call_action_payload* shown) {
+    f->state->ui_msg[0] = '\0';
+    CHECK(dsd_app_command_call_action(cmd, shown) == DSD_APP_COMMAND_SUBMIT_QUEUED);
+    CHECK(dsd_app_drain_cmds(f->opts, f->state) == 1);
+}
+
+static int
+blocked(const fixture* f, uint32_t tg) {
+    dsd_tg_policy_lookup lookup;
+    return dsd_tg_policy_lookup_id(f->state, tg, &lookup) == 0 && strcmp(lookup.entry.mode, "B") == 0;
+}
+
+static int
+skipped(const fixture* f, uint32_t tg) {
+    return dsd_tg_policy_call_skip_active(f->state, tg, dsd_decode_now_mono_s());
+}
+
+static int
+call_active(const fixture* f) {
+    dsd_call_snapshot call;
+    return dsd_call_state_get(f->state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
+}
+
+/* The issue's scenario: lockouts are saved, TG 100 is on the screen, and TG 200 opens before the command is taken. */
+static void
+test_a_call_that_opened_since_is_left_alone(void) {
+    fixture f;
+    fixture_open(&f, "a call that opened since");
+    hear(&f, group_call(100U));
+    const dsd_app_call_action_payload lockout = shown_call(&f, DSD_APP_CMD_LOCKOUT_SLOT);
+    const dsd_app_call_action_payload skip = shown_call(&f, DSD_APP_CMD_SKIP_SLOT);
+    CHECK(lockout.target == 100U && skip.target == 100U);
+    hear(&f, group_call(200U));
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &lockout);
+    CHECK_MESSAGE(f.state, "TG 100 is no longer on slot 1: not locked out");
+    CHECK(!blocked(&f, 100U) && !blocked(&f, 200U));
+    CHECK_FILE(&f, k_group_csv);
+    act(&f, DSD_APP_CMD_SKIP_SLOT, &skip);
+    CHECK_MESSAGE(f.state, "TG 100 is no longer on slot 1: not skipped");
+    CHECK(!skipped(&f, 100U) && !skipped(&f, 200U));
+    CHECK(call_active(&f));
+    /* The slot alone still acts on whatever is there. */
+    CHECK(dsd_app_command_set_u8(DSD_APP_CMD_LOCKOUT_SLOT, 0U) > 0);
+    CHECK(dsd_app_drain_cmds(f.opts, f.state) == 1);
+    CHECK(blocked(&f, 200U));
+    fixture_close(&f);
+}
+
+/* The next transmission on the talkgroup shown is the call shown, whoever talks. */
+static void
+test_a_new_talker_on_the_same_talkgroup(void) {
+    fixture f;
+    fixture_open(&f, "a new talker");
+    hear(&f, group_call(100U));
+    dsd_app_call_action_payload shown = shown_call(&f, DSD_APP_CMD_SKIP_SLOT);
+    heard next = group_call(100U);
+    next.source = 12U;
+    hear(&f, next);
+    act(&f, DSD_APP_CMD_SKIP_SLOT, &shown);
+    CHECK(skipped(&f, 100U));
+    hear(&f, group_call(100U));
+    shown = shown_call(&f, DSD_APP_CMD_LOCKOUT_SLOT);
+    /* A Phase 2 channel's call on the talkgroup a Phase 1 control channel granted is that call. */
+    next.protocol = DSD_SYNC_P25P2_POS;
+    hear(&f, next);
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &shown);
+    CHECK_MESSAGE(f.state, "TG 100 locked out");
+    CHECK(blocked(&f, 100U));
+    CHECK_FILE(&f, "id,mode,name\n100,B,Dispatch\n200,A,EMS\n");
+    fixture_close(&f);
+}
+
+/* Each part of the identity refuses alone. */
+static void
+test_each_field_refuses_alone(void) {
+    fixture f;
+    fixture_open(&f, "each field");
+    const heard private_call = {DSD_SYNC_P25P1_POS, DSD_CALL_KIND_PRIVATE_VOICE, 100U, 11U, 0U};
+    const heard dmr_call = {DSD_SYNC_DMR_BS_VOICE_POS, DSD_CALL_KIND_GROUP_VOICE, 100U, 11U, 0U};
+    hear(&f, group_call(100U));
+    const dsd_app_call_action_payload skip = shown_call(&f, DSD_APP_CMD_SKIP_SLOT);
+    const dsd_app_call_action_payload lockout = shown_call(&f, DSD_APP_CMD_LOCKOUT_SLOT);
+
+    hear(&f, private_call);
+    act(&f, DSD_APP_CMD_SKIP_SLOT, &skip);
+    CHECK_MESSAGE(f.state, "TG 100 is no longer on slot 1: not skipped");
+    const dsd_app_call_action_payload skip_private = shown_call(&f, DSD_APP_CMD_SKIP_SLOT);
+    hear(&f, dmr_call);
+    act(&f, DSD_APP_CMD_SKIP_SLOT, &skip_private);
+    CHECK_MESSAGE(f.state, "Radio 100 is no longer on slot 1: not skipped");
+    act(&f, DSD_APP_CMD_SKIP_SLOT, &skip);
+    CHECK_MESSAGE(f.state, "TG 100 is no longer on slot 1: not skipped");
+
+    hear(&f, group_call(100U));
+    dsd_app_call_action_payload other = lockout;
+    other.policy_context++;
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &other);
+    CHECK_MESSAGE(f.state, "The channel or talkgroup list changed: TG 100 not locked out");
+    other = lockout;
+    other.on_air.kind = DSD_APP_SCAN_AVOID_KIND_LCN;
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &other);
+    CHECK_MESSAGE(f.state, "The channel or talkgroup list changed: TG 100 not locked out");
+    CHECK(!skipped(&f, 100U) && !blocked(&f, 100U));
+    CHECK_FILE(&f, k_group_csv);
+
+    CHECK(dsd_call_state_end_ex(f.state, 0U, 0.0, DSD_CALL_END_EXPLICIT) > 0);
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &lockout);
+    CHECK_MESSAGE(f.state, "TG 100 is no longer on slot 1: not locked out");
+    CHECK(!blocked(&f, 100U));
+    fixture_close(&f);
+}
+
+/* A temporary avoid is never saved, nor a lockout to save kept for the session, whatever another client sets first. */
+static void
+test_the_save_setting_shown_is_the_one_used(void) {
+    fixture f;
+    fixture_open(&f, "the save setting");
+    hear(&f, group_call(100U));
+    for (int32_t shown_persist = 0; shown_persist <= 1; shown_persist++) {
+        f.opts->persist_tg_lockouts = (uint8_t)shown_persist;
+        const dsd_app_call_action_payload shown = shown_call(&f, DSD_APP_CMD_LOCKOUT_SLOT);
+        CHECK(shown.persist == (uint8_t)shown_persist);
+        CHECK(dsd_app_command_set_i32(DSD_APP_CMD_TG_LOCKOUT_PERSIST_SET, !shown_persist) > 0);
+        CHECK(dsd_app_command_call_action(DSD_APP_CMD_LOCKOUT_SLOT, &shown) > 0);
+        CHECK(dsd_app_drain_cmds(f.opts, f.state) == 2);
+        CHECK_MESSAGE(f.state, "Save user TG lockouts was changed: TG 100 not locked out");
+        CHECK(!blocked(&f, 100U) && !dsd_tg_policy_session_avoid_contains(f.state, 100U));
+        CHECK_FILE(&f, k_group_csv);
+    }
+    fixture_close(&f);
+}
+
+/* The receive policy is still checking slot 0's Phase 2 call (@p rejected 0), or rejects it. */
+static void
+withhold(const fixture* f, int rejected) {
+    char error[160];
+    CHECK(dsd_receive_edit_parse(&f->opts->receive, DSD_RECEIVE_NAC, 1, rejected ? "" : "293", rejected ? "293" : "",
+                                 "", error, sizeof error)
+          == 0);
+    f->state->p2_cc = 0x293;
+    f->state->p2_cc_verified = rejected ? 1 : 0;
+    f->state->p2_proven_nac = rejected ? 0x293 : -1;
+    dsd_call_state_refresh_receive(f->opts, f->state, 0U);
+    dsd_call_snapshot call;
+    DSD_MEMSET(&call, 0, sizeof call);
+    CHECK(dsd_call_state_get(f->state, 0U, &call) == 1);
+    CHECK(call.receive_verdict == (rejected ? DSD_RECEIVE_REJECTED : DSD_RECEIVE_CHECKING));
+}
+
+/* A slot shown empty names nothing, so a call that opens there, or one the receive filters withhold from every display,
+   is not acted on; a call shown that cannot be locked out says why, as the plain form does. */
+static void
+test_nothing_shown_acts_on_nothing(void) {
+    fixture f;
+    fixture_open(&f, "nothing shown");
+    const dsd_app_call_action_payload empty = shown_call(&f, DSD_APP_CMD_LOCKOUT_SLOT);
+    CHECK(empty.target == 0U);
+    hear(&f, group_call(200U));
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &empty);
+    CHECK_MESSAGE(f.state, "A new call opened on slot 1: not locked out");
+    CHECK(!blocked(&f, 200U));
+
+    for (int rejected = 0; rejected <= 1; rejected++) {
+        heard withheld = group_call(200U);
+        withheld.protocol = DSD_SYNC_P25P2_POS;
+        hear(&f, withheld);
+        withhold(&f, rejected);
+        const dsd_app_call_action_payload lockout = shown_call(&f, DSD_APP_CMD_LOCKOUT_SLOT);
+        const dsd_app_call_action_payload skip = shown_call(&f, DSD_APP_CMD_SKIP_SLOT);
+        CHECK(lockout.target == 0U && skip.target == 0U);
+        act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &lockout);
+        act(&f, DSD_APP_CMD_SKIP_SLOT, &skip);
+        CHECK(!blocked(&f, 200U) && !skipped(&f, 200U));
+    }
+    CHECK_FILE(&f, k_group_csv);
+    DSD_MEMSET(&f.opts->receive, 0, sizeof f.opts->receive);
+
+    const heard private_call = {DSD_SYNC_P25P1_POS, DSD_CALL_KIND_PRIVATE_VOICE, 300U, 11U, 0U};
+    hear(&f, private_call);
+    const dsd_app_call_action_payload shown = shown_call(&f, DSD_APP_CMD_LOCKOUT_SLOT);
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &shown);
+    CHECK_MESSAGE(f.state, "A private call has no talkgroup to lock out");
+    fixture_close(&f);
+}
+
+/* Neither form is taken for the other: a size between them would lose the target and act on what is there. */
+static void
+test_payload_shapes(void) {
+    fixture f;
+    fixture_open(&f, "payload shapes");
+    hear(&f, group_call(100U));
+    dsd_app_call_action_payload shown = shown_call(&f, DSD_APP_CMD_LOCKOUT_SLOT);
+    const size_t sizes[] = {0U, 2U, sizeof shown - 1U};
+    for (size_t i = 0U; i < sizeof sizes / sizeof sizes[0]; i++) {
+        (void)dsd_app_command_submit(DSD_APP_CMD_LOCKOUT_SLOT, &shown, sizes[i]);
+        (void)dsd_app_command_submit(DSD_APP_CMD_SKIP_SLOT, &shown, sizes[i]);
+        (void)dsd_app_drain_cmds(f.opts, f.state);
+        CHECK(!blocked(&f, 100U) && !skipped(&f, 100U));
+    }
+    CHECK(dsd_app_command_call_action(DSD_APP_CMD_LOCKOUT_SLOT, NULL) == DSD_APP_COMMAND_SUBMIT_REJECTED);
+    CHECK(dsd_app_command_call_action(DSD_APP_CMD_TG_HOLD_TOGGLE, &shown) == DSD_APP_COMMAND_SUBMIT_REJECTED);
+    shown.slot = 2U;
+    act(&f, DSD_APP_CMD_LOCKOUT_SLOT, &shown);
+    CHECK(!blocked(&f, 100U));
+    shown.slot = 0U;
+    DSD_MEMSET(shown.on_air.target_id, 'x', sizeof shown.on_air.target_id);
+    CHECK(dsd_app_command_call_action(DSD_APP_CMD_LOCKOUT_SLOT, &shown) == DSD_APP_COMMAND_SUBMIT_REJECTED);
+    CHECK(dsd_app_command_submit(DSD_APP_CMD_LOCKOUT_SLOT, &shown, sizeof shown) > 0);
+    (void)dsd_app_drain_cmds(f.opts, f.state);
+    CHECK(!blocked(&f, 100U));
+    fixture_close(&f);
+}
+
+/* --- the scan ----------------------------------------------------------------------------------------------------- */
+
+static void
+start_channel_scan(const fixture* f) {
+    f->opts->scanner_mode = 1;
+    DSD_SNPRINTF(f->opts->chan_in_file, sizeof f->opts->chan_in_file, "%s", "scan.csv");
+    f->state->lcn_freq_count = 3;
+    for (int i = 0; i < 3; i++) {
+        f->state->trunk_lcn_freq[i] = 851012500L + 1000000L * i;
+    }
+}
+
+static dsd_app_scan_action_payload
+shown_scan(const fixture* f) {
+    dsd_app_scan_action_payload shown;
+    dsd_app_shown_scan_action(f->opts, f->state, &shown);
+    return shown;
+}
+
+static void
+act_scan(const fixture* f, int cmd, const dsd_app_scan_action_payload* shown) {
+    f->state->ui_msg[0] = '\0';
+    CHECK(dsd_app_command_scan_action(cmd, shown) == DSD_APP_COMMAND_SUBMIT_QUEUED);
+    CHECK(dsd_app_drain_cmds(f->opts, f->state) == 1);
+}
+
+static void
+test_channel_scan(void) {
+    fixture f;
+    fixture_open(&f, "channel scan");
+    start_channel_scan(&f);
+    /* No row heard yet: nothing to name, and nothing to act on. */
+    dsd_app_scan_action_payload none = shown_scan(&f);
+    CHECK(none.on_air.kind == DSD_APP_SCAN_AVOID_KIND_NONE && none.hold == 1U);
+    act_scan(&f, DSD_APP_CMD_SCAN_AVOID, &none);
+    CHECK_MESSAGE(f.state, "No scan channel on air to avoid");
+    CHECK(f.state->lcn_avoid_count == 0U);
+
+    dsd_state_lcn_on_air_note(f.state, 0);
+    const dsd_app_scan_action_payload on_first = shown_scan(&f);
+    CHECK(on_first.on_air.kind == DSD_APP_SCAN_AVOID_KIND_LCN && on_first.on_air.row == 0);
+    dsd_state_lcn_on_air_note(f.state, 1);
+    act_scan(&f, DSD_APP_CMD_SCAN_AVOID, &on_first);
+    CHECK_MESSAGE(f.state, "The scan moved on: nothing avoided");
+    act_scan(&f, DSD_APP_CMD_SCAN_AVOID, &none);
+    CHECK_MESSAGE(f.state, "The scan moved on: nothing avoided");
+    CHECK(f.state->lcn_avoid_count == 0U);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &on_first);
+    CHECK_MESSAGE(f.state, "The scan moved on: nothing held");
+    CHECK(f.state->lcn_scan_hold == 0U);
+
+    /* A hold asked for is set once, and one press never does the other's work. */
+    dsd_app_scan_action_payload shown = shown_scan(&f);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK_MESSAGE(f.state, "Scan hold on");
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK_MESSAGE(f.state, "Scan hold is on already");
+    CHECK(f.state->lcn_scan_hold == 1U);
+    shown = shown_scan(&f);
+    CHECK(shown.hold == 0U);
+    f.state->lcn_scan_hold = 0U; /* another client let go first */
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK_MESSAGE(f.state, "Scan hold is off already");
+    CHECK(f.state->lcn_scan_hold == 0U);
+
+    /* A row the scan already owes a departure is not one a hold keeps. */
+    shown = shown_scan(&f);
+    act_scan(&f, DSD_APP_CMD_SCAN_AVOID, &shown);
+    CHECK(dsd_state_trunk_lcn_avoid_get(f.state, 1U) == 1);
+    CHECK(dsd_engine_channel_scan_on_departing_row(f.state));
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK_MESSAGE(f.state, "The scan is leaving this channel: nothing held");
+    CHECK(f.state->lcn_scan_hold == 0U);
+
+    /* A list replaced since names another row in the same place. */
+    dsd_state_lcn_on_air_note(f.state, 2);
+    shown = shown_scan(&f);
+    f.state->lcn_list_rev = dsd_state_rev_next();
+    act_scan(&f, DSD_APP_CMD_SCAN_AVOID, &shown);
+    CHECK_MESSAGE(f.state, "The scan moved on: nothing avoided");
+    CHECK(dsd_state_trunk_lcn_avoid_get(f.state, 2U) == 0);
+
+    /* Paused, the scan says so, and a press aimed at a channel that was on air cancels no resume. */
+    f.opts->scanner_mode = 0;
+    f.state->lcn_scan_paused = 1U;
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown);
+    CHECK_MESSAGE(f.state, "Scan paused: resume it first");
+    shown.hold = 2U;
+    (void)dsd_app_command_submit(DSD_APP_CMD_SCAN_HOLD_TOGGLE, &shown, sizeof shown);
+    (void)dsd_app_command_submit(DSD_APP_CMD_SCAN_AVOID, &shown, sizeof shown - 1U);
+    (void)dsd_app_drain_cmds(f.opts, f.state);
+    CHECK(f.state->lcn_scan_hold == 0U && f.state->lcn_avoid_count == 1U);
+    fixture_close(&f);
+}
+
+static int g_control_calls;
+static int g_control_op;
+
+static int
+fake_control(dsd_opts* opts, dsd_state* state, int op) {
+    (void)opts;
+    g_control_calls++;
+    g_control_op = op;
+    if (op == DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE) {
+        state->trunk_scan_hold = state->trunk_scan_hold ? 0U : 1U;
+        return state->trunk_scan_hold;
+    }
+    return DSD_TRUNK_SCAN_CONTROL_OK;
+}
+
+static void
+test_trunk_scan(void) {
+    fixture f;
+    fixture_open(&f, "trunk scan");
+    dsd_trunk_scan_hooks hooks;
+    DSD_MEMSET(&hooks, 0, sizeof hooks);
+    hooks.control = fake_control;
+    dsd_trunk_scan_hooks_set(&hooks);
+    f.opts->trunk_scan_enabled = 1;
+    f.state->trunk_scan_session = 7U;
+    f.state->trunk_scan_target_count = 2U;
+    DSD_SNPRINTF(f.state->trunk_scan_active_id, sizeof f.state->trunk_scan_active_id, "%s", "site-a");
+    const dsd_app_scan_action_payload on_a = shown_scan(&f);
+    CHECK(on_a.on_air.kind == DSD_APP_SCAN_AVOID_KIND_TRUNK_SCAN && on_a.on_air.session == 7U);
+    hear(&f, group_call(100U));
+    const dsd_app_call_action_payload call_on_a = shown_call(&f, DSD_APP_CMD_SKIP_SLOT);
+
+    DSD_SNPRINTF(f.state->trunk_scan_active_id, sizeof f.state->trunk_scan_active_id, "%s", "site-b");
+    g_control_calls = 0;
+    act_scan(&f, DSD_APP_CMD_SCAN_AVOID, &on_a);
+    CHECK_MESSAGE(f.state, "The scan moved on: nothing avoided");
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &on_a);
+    CHECK_MESSAGE(f.state, "The scan moved on: nothing held");
+    CHECK(g_control_calls == 0);
+    /* The same talkgroup number on another target is another call. */
+    act(&f, DSD_APP_CMD_SKIP_SLOT, &call_on_a);
+    CHECK_MESSAGE(f.state, "The channel or talkgroup list changed: TG 100 not skipped");
+    CHECK(!skipped(&f, 100U));
+
+    dsd_app_scan_action_payload on_b = shown_scan(&f);
+    act_scan(&f, DSD_APP_CMD_SCAN_AVOID, &on_b);
+    CHECK(g_control_calls == 1 && g_control_op == DSD_TRUNK_SCAN_CONTROL_AVOID_ACTIVE);
+    f.state->trunk_scan_active_avoided = 1U; /* every other target failed: b is left when one can take it */
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &on_b);
+    CHECK_MESSAGE(f.state, "The scan is leaving this channel: nothing held");
+    f.state->trunk_scan_active_avoided = 0U;
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &on_b);
+    CHECK(f.state->trunk_scan_hold == 1U);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &on_b);
+    CHECK_MESSAGE(f.state, "Trunk scan hold is on already");
+    CHECK(f.state->trunk_scan_hold == 1U);
+    on_b = shown_scan(&f);
+    act_scan(&f, DSD_APP_CMD_SCAN_HOLD_TOGGLE, &on_b);
+    CHECK(f.state->trunk_scan_hold == 0U);
+    fixture_close(&f);
+}
+
+int
+main(void) {
+    test_a_call_that_opened_since_is_left_alone();
+    test_a_new_talker_on_the_same_talkgroup();
+    test_each_field_refuses_alone();
+    test_the_save_setting_shown_is_the_one_used();
+    test_nothing_shown_acts_on_nothing();
+    test_payload_shapes();
+    test_channel_scan();
+    test_trunk_scan();
+    if (g_failures == 0) {
+        printf("APP_SHOWN_ACTION: ok\n");
+    }
+    return g_failures == 0 ? 0 : 1;
+}

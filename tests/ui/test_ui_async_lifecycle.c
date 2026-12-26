@@ -39,6 +39,7 @@
 #include "rr_panel.h"
 #include "ui_keys.h"
 #include "ui_mouse.h"
+#include "ui_shown.h"
 
 #if UI_KEY_HAVE_WHEEL && !defined(DSD_USE_PDCURSES)
 #include <dsd-neo/platform/env.h>
@@ -412,6 +413,22 @@ dsd_terminal_handle_input(const dsd_opts* opts, const dsd_state* state, int c) {
     g_ncurses_input_calls++;
     g_last_ncurses_key = c;
     return 0U;
+}
+
+static dsd_app_call_action_payload g_named_call;
+
+int
+dsd_app_command_call_action(int cmd_id, const dsd_app_call_action_payload* shown) {
+    (void)cmd_id;
+    g_named_call = *shown;
+    return 0;
+}
+
+int
+dsd_app_command_scan_action(int cmd_id, const dsd_app_scan_action_payload* shown) {
+    (void)cmd_id;
+    (void)shown;
+    return 0;
 }
 
 int
@@ -1160,6 +1177,61 @@ test_ui_frame_reads_one_publication(void) {
     return rc;
 }
 
+/* The talkgroup a lockout of slot 1 names now, and the save setting with it. */
+static int
+expect_lockout_names(const char* tag, int target, int persist) {
+    DSD_MEMSET(&g_named_call, 0, sizeof g_named_call);
+    ui_shown_lockout(0U);
+    int rc = expect_int(tag, (int)g_named_call.target, target);
+    rc |= expect_int(tag, g_named_call.persist, persist);
+    return rc;
+}
+
+/* Issue #1086: a key that acts on the call on a slot names the call on the screen. A frame reads its key before it
+   draws, and draws only when a redraw is due, so a publication the screen has not shown yet changes nothing it names;
+   nor does a redraw of the menu over the display, which shows the save setting but no call. */
+static int
+test_ui_actions_name_what_was_drawn(void) {
+    static dsd_opts live_opts;
+    static dsd_state live_state;
+    static dsd_opts pub_opts;
+    static dsd_state pub_state;
+    DSD_MEMSET(&live_opts, 0, sizeof(live_opts));
+    DSD_MEMSET(&live_state, 0, sizeof(live_state));
+    DSD_MEMSET(&pub_opts, 0, sizeof(pub_opts));
+    DSD_MEMSET(&pub_state, 0, sizeof(pub_state));
+    live_opts.frontend_kind = DSD_FRONTEND_TERMINAL;
+    pub_opts.frontend_kind = DSD_FRONTEND_TERMINAL;
+    reset_frame_counters();
+    dsd_neo_ui_async_test_set_context(&live_opts, &live_state);
+    stdscr = (WINDOW*)0x1;
+    g_latest_opts = &pub_opts;
+    g_latest_state = &pub_state;
+    g_getch_value = ERR;
+    ui_shown_forget();
+    int rc = expect_lockout_names("nothing drawn", 0, 0);
+
+    uint64_t last_draw_ns = 0U;
+    pub_state.tg_hold = 100U;
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    rc |= expect_lockout_names("the call drawn", 100, 0);
+
+    pub_state.tg_hold = 200U;
+    pub_opts.persist_tg_lockouts = 1U;
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_lockout_names("a frame that drew nothing", 100, 0);
+
+    g_menu_open = 1;
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_lockout_names("the menu redrawn over it", 100, 1);
+
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    rc |= expect_lockout_names("the display redrawn", 200, 1);
+    g_menu_open = 0;
+    ui_shown_forget();
+    return rc;
+}
+
 #if UI_KEY_HAVE_WHEEL
 
 /* The mask the first capture sets: press and release of buttons 1-3 and the wheel presses, and on PDCurses its
@@ -1543,6 +1615,7 @@ main(void) {
     rc |= test_ui_single_frame_snapshot_input_and_draw_helpers();
     rc |= test_ui_key_path_reads_the_published_pair();
     rc |= test_ui_frame_reads_one_publication();
+    rc |= test_ui_actions_name_what_was_drawn();
 #if UI_KEY_HAVE_WHEEL
     rc |= test_wheel_capture_follows_the_snapshots();
 #if !defined(DSD_USE_PDCURSES)

@@ -43,6 +43,7 @@
 #include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/scan_options.h>
 #include "../test_support/scan_mode_label_stubs.h"
+#include "../test_support/shown_action_stub.h"
 #include "csv_picker.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -57,6 +58,7 @@
 #include "menu_prompts.h"
 #include "rr_panel.h"
 #include "scan_list_modal.h"
+#include "ui_shown.h"
 #if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
 #include <xmmintrin.h>
 #endif
@@ -312,6 +314,16 @@ dsd_app_command_submit(int cmd_id, const void* payload, size_t size) {
 int
 dsd_app_command_action(int cmd_id) {
     return capture_command(cmd_id, NULL, 0U);
+}
+
+int
+dsd_app_command_call_action(int cmd_id, const dsd_app_call_action_payload* shown) {
+    return capture_command(cmd_id, shown, sizeof *shown);
+}
+
+int
+dsd_app_command_scan_action(int cmd_id, const dsd_app_scan_action_payload* shown) {
+    return capture_command(cmd_id, shown, sizeof *shown);
 }
 
 int
@@ -2319,8 +2331,6 @@ test_signal_chain_rows(void) {
         {act_return_cc, DSD_APP_CMD_RETURN_CC, "return to cc"},
         {act_channel_cycle, DSD_APP_CMD_CHANNEL_CYCLE, "channel cycle"},
         {act_channel_prev, DSD_APP_CMD_CHANNEL_CYCLE_PREV, "channel prev"},
-        {act_scan_hold_toggle, DSD_APP_CMD_SCAN_HOLD_TOGGLE, "scan hold"},
-        {act_scan_avoid, DSD_APP_CMD_SCAN_AVOID, "scan avoid"},
         {act_scan_avoid_clear, DSD_APP_CMD_SCAN_AVOID_CLEAR, "scan avoid clear"},
         {act_force_rc4, DSD_APP_CMD_FORCE_RC4_TOGGLE, "force rc4"},
         {act_history_cycle, DSD_APP_CMD_HISTORY_CYCLE, "history cycle"},
@@ -2375,14 +2385,41 @@ test_signal_chain_rows(void) {
     rc |= expect_int("clear without a frame sends nothing", g_cmd.calls, 0);
     dsd_test_tg_avoids(0, 0);
     reset_capture();
+    /* The rows that act on the call or channel on air name the ones under the menu, as last drawn (issue #1086); the
+       save setting and the hold follow the menu's own redraws, as its rows show them. */
+    static dsd_opts shown_opts;
+    static dsd_state shown_state;
+    shown_state.tg_hold = 100U;
+    shown_state.lcn_freq_roll = 3;
+    ui_shown_note_screen(&shown_opts, &shown_state);
+    shown_state.tg_hold = 200U;
+    shown_state.lcn_freq_roll = 4;
+    shown_state.lcn_scan_hold = 1U;
+    shown_opts.persist_tg_lockouts = 1U;
+    ui_shown_note_menu(&shown_opts, &shown_state);
     act_lockout_slot1(NULL);
     rc |= expect_int("lockout slot 1 command", g_cmd.id, DSD_APP_CMD_LOCKOUT_SLOT);
-    rc |= expect_int("lockout slot 1 payload size", (int)g_cmd.n, (int)sizeof(uint8_t));
-    rc |= expect_int("lockout slot 1 payload", g_cmd.data[0], 0);
+    dsd_app_call_action_payload shown_call = shown_action_stub_call(g_cmd.data, g_cmd.n);
+    rc |= expect_int("lockout slot 1 payload", shown_call.slot, 0);
+    rc |= expect_int("lockout slot 1 names the call drawn", (int)shown_call.target, 100);
+    rc |= expect_int("lockout slot 1 names the save setting shown", shown_call.persist, 1);
     reset_capture();
     act_lockout_slot2(NULL);
     rc |= expect_int("lockout slot 2 command", g_cmd.id, DSD_APP_CMD_LOCKOUT_SLOT);
-    rc |= expect_int("lockout slot 2 payload", g_cmd.data[0], 1);
+    shown_call = shown_action_stub_call(g_cmd.data, g_cmd.n);
+    rc |= expect_int("lockout slot 2 payload", shown_call.slot, 1);
+    reset_capture();
+    act_scan_hold_toggle(NULL);
+    rc |= expect_int("scan hold command", g_cmd.id, DSD_APP_CMD_SCAN_HOLD_TOGGLE);
+    dsd_app_scan_action_payload shown_scan = shown_action_stub_scan(g_cmd.data, g_cmd.n);
+    rc |= expect_int("scan hold names the channel drawn", shown_scan.on_air.row, 3);
+    rc |= expect_int("scan hold asks for the opposite of the hold shown", shown_scan.hold, 0);
+    reset_capture();
+    act_scan_avoid(NULL);
+    rc |= expect_int("scan avoid command", g_cmd.id, DSD_APP_CMD_SCAN_AVOID);
+    shown_scan = shown_action_stub_scan(g_cmd.data, g_cmd.n);
+    rc |= expect_int("scan avoid names the channel drawn", shown_scan.on_air.row, 3);
+    ui_shown_forget();
 
     reset_capture();
     act_decode_mode(NULL);

@@ -111,6 +111,8 @@ enum dsd_app_command_id {
     // On-the-fly scan controls (#380): -Y rows or --trunk-scan targets, whichever is running
     // (a paused scan refuses hold and avoid, CHANNEL_CYCLE's next included, until it resumes; clear is a flag edit it
     // takes, issue #672)
+    // Hold and avoid carry no payload, and act on whatever is on air when the decoder takes them, or a
+    // dsd_app_scan_action_payload naming what the frontend showed (issue #1086).
     DSD_APP_CMD_SCAN_HOLD_TOGGLE = 216, // hold/release rotation on the channel/target on air
     DSD_APP_CMD_SCAN_AVOID = 217,       // avoid the channel/target on air for the session and step on
     DSD_APP_CMD_SCAN_AVOID_CLEAR = 218, // put every avoided channel/target back into the rotation
@@ -140,14 +142,16 @@ enum dsd_app_command_id {
     DSD_APP_CMD_TRUNK_GROUP_TOGGLE = 303,
     DSD_APP_CMD_SIM_NOCAR = 304,
     DSD_APP_CMD_MOD_P2_TOGGLE = 305,
-    DSD_APP_CMD_LOCKOUT_SLOT = 306, // payload: uint8_t slot (0=slot1, 1=slot2)
+    // Payload: uint8_t slot (0=slot1, 1=slot2), which acts on whatever call holds the slot when the decoder takes the
+    // command, or a dsd_app_call_action_payload naming the call the frontend showed (issue #1086).
+    DSD_APP_CMD_LOCKOUT_SLOT = 306,
     DSD_APP_CMD_M17_TX_TOGGLE = 307,
 
     // ProVoice debug toggles
     DSD_APP_CMD_PROVOICE_ESK_TOGGLE = 308,
     DSD_APP_CMD_PROVOICE_MODE_TOGGLE = 309,
-    // Per-call skip; unlike LOCKOUT_SLOT, never changes a policy row or saves a CSV.
-    DSD_APP_CMD_SKIP_SLOT = 310, // payload: uint8_t slot (0=slot1, 1=slot2)
+    // Per-call skip; unlike LOCKOUT_SLOT, never changes a policy row or saves a CSV. Payload as LOCKOUT_SLOT's.
+    DSD_APP_CMD_SKIP_SLOT = 310,
 
     // UI utility
     DSD_APP_CMD_UI_MSG_CLEAR = 400, // clear transient toast message in canonical state
@@ -747,6 +751,35 @@ typedef struct {
     char target_id[64];
 } dsd_app_scan_avoid_remove_payload;
 
+/** DSD_APP_CMD_SCAN_HOLD_TOGGLE and DSD_APP_CMD_SCAN_AVOID (issue #1086): what the frontend showed when the user acted,
+ * from dsd_app_shown_scan_action() (<dsd-neo/app_control/shown_action.h>). @c on_air names the -Y row or trunk-scan
+ * target shown on air as an avoided entry is named (KIND_NONE: none was); the decoder refuses the action when another
+ * one is on air. @c hold is the hold asked for, 1 on or 0 off, which a toggle sent for one never turns into the other;
+ * avoid ignores it. @c resume_pending: the scan was shown paused with a resume under way, which a hold press cancels. */
+typedef struct {
+    dsd_app_scan_avoid_remove_payload on_air;
+    uint8_t hold;
+    uint8_t resume_pending;
+    uint8_t pad[6];
+} dsd_app_scan_action_payload;
+
+/** DSD_APP_CMD_LOCKOUT_SLOT and DSD_APP_CMD_SKIP_SLOT (issue #1086): the call the frontend showed on @c slot (0 or 1)
+ * when the user acted, from dsd_app_shown_call_action() (<dsd-neo/app_control/shown_action.h>). The decoder refuses the
+ * action, changing nothing, unless the slot still holds such a call: the same @c target (0: nothing the action could act
+ * on was shown), group or private (@c private_call), protocol family, talkgroup list (@c policy_context) and scan row or
+ * target (@c on_air). A later transmission on the same talkgroup is such a call. @c persist, for a lockout, is the "save
+ * user lockouts" setting shown, so a temporary avoid is never saved, nor a lockout to save kept for the session. */
+typedef struct {
+    dsd_app_scan_avoid_remove_payload on_air;
+    uint64_t policy_context;
+    uint32_t target;
+    int32_t protocol_family;
+    uint8_t slot;
+    uint8_t private_call;
+    uint8_t persist;
+    uint8_t pad[5];
+} dsd_app_call_action_payload;
+
 /** The @c list of dsd_app_scan_list_set_payload that names every list: switched on, all of them at once. */
 enum { DSD_APP_SCAN_LIST_ALL = -1 };
 
@@ -919,6 +952,12 @@ int dsd_app_command_scan_row_edit(const dsd_app_scan_row_edit_payload* payload);
 /** Submit DSD_APP_CMD_SCAN_AVOID_REMOVE. A NULL payload or a @c target_id that is not NUL-terminated is rejected here;
  * the decoder checks the rest. */
 int dsd_app_command_scan_avoid_remove(const dsd_app_scan_avoid_remove_payload* payload);
+/** Submit DSD_APP_CMD_LOCKOUT_SLOT or DSD_APP_CMD_SKIP_SLOT for the call @p shown names. A NULL payload, another command
+ * or a @c target_id that is not NUL-terminated is rejected here; the decoder checks the rest. */
+int dsd_app_command_call_action(int cmd_id, const dsd_app_call_action_payload* shown);
+/** Submit DSD_APP_CMD_SCAN_HOLD_TOGGLE or DSD_APP_CMD_SCAN_AVOID for the row or target @p shown names; rejected here as
+ * dsd_app_command_call_action() rejects. */
+int dsd_app_command_scan_action(int cmd_id, const dsd_app_scan_action_payload* shown);
 /** Submit DSD_APP_CMD_SCAN_LIST_SET. A NULL payload is rejected here, and so is any submission while the queue is
  * full: unlike other commands it never evicts the oldest, so a rejected request is never pending and gets no
  * retained result. The decoder checks the rest. */

@@ -56,6 +56,7 @@
 #include "menu_prompts.h"
 #include "rr_panel.h"
 #include "scan_list_modal.h"
+#include "ui_shown.h"
 
 // ---- Main menu actions ----
 
@@ -2215,8 +2216,6 @@ DSD_SIMPLE_ACTION(act_provoice_mode, DSD_APP_CMD_PROVOICE_MODE_TOGGLE)
 DSD_SIMPLE_ACTION(act_return_cc, DSD_APP_CMD_RETURN_CC)
 DSD_SIMPLE_ACTION(act_channel_cycle, DSD_APP_CMD_CHANNEL_CYCLE)
 DSD_SIMPLE_ACTION(act_channel_prev, DSD_APP_CMD_CHANNEL_CYCLE_PREV)
-DSD_SIMPLE_ACTION(act_scan_hold_toggle, DSD_APP_CMD_SCAN_HOLD_TOGGLE)
-DSD_SIMPLE_ACTION(act_scan_avoid, DSD_APP_CMD_SCAN_AVOID)
 DSD_SIMPLE_ACTION(act_scan_avoid_clear, DSD_APP_CMD_SCAN_AVOID_CLEAR)
 DSD_SIMPLE_ACTION(act_force_rc4, DSD_APP_CMD_FORCE_RC4_TOGGLE)
 DSD_SIMPLE_ACTION(act_history_cycle, DSD_APP_CMD_HISTORY_CYCLE)
@@ -2365,13 +2364,25 @@ act_scan_lists(void* v) {
 void
 act_lockout_slot1(void* v) {
     UNUSED(v);
-    (void)dsd_app_command_set_u8(DSD_APP_CMD_LOCKOUT_SLOT, 0U);
+    ui_shown_lockout(0U);
 }
 
 void
 act_lockout_slot2(void* v) {
     UNUSED(v);
-    (void)dsd_app_command_set_u8(DSD_APP_CMD_LOCKOUT_SLOT, 1U);
+    ui_shown_lockout(1U);
+}
+
+void
+act_scan_hold_toggle(void* v) {
+    UNUSED(v);
+    ui_shown_scan_action(DSD_APP_CMD_SCAN_HOLD_TOGGLE);
+}
+
+void
+act_scan_avoid(void* v) {
+    UNUSED(v);
+    ui_shown_scan_action(DSD_APP_CMD_SCAN_AVOID);
 }
 
 // ---- Decoder mode ----
