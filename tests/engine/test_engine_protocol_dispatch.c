@@ -620,8 +620,8 @@ check_trunk_tune_drop_resets_dmr_ras(void) {
     free(opts);
 }
 
-/* A handler that loops over bursts (DMR's burst loop, a Capacity Plus or XPT rest channel's retune in a CACH) follows
-   a grant, publishes, and decodes the next burst on the carrier it reached, all within one dispatch. The publication
+/* A handler that makes a tune, publishes, and notes the next burst's code, all within one dispatch (DMR's burst loop goes on
+   so after a Capacity Plus or XPT rest channel's tune in a CACH that stayed on the channel). The publication
    after the retune shows no access code of the carrier left, and the next burst's checked code is the reached carrier's
    first: the system stays, the identity keeps its epoch, and nothing after the handler drops the new code. */
 static void

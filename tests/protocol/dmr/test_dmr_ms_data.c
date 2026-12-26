@@ -1073,38 +1073,68 @@ test_ms_voice_superframe_split_by_a_carrier_boundary_is_dropped(void) {
 static void
 test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
     static const struct {
-        size_t at;                                             /* the read the break falls before; SIZE_MAX for none */
-        size_t read_to;                                        /* the dibits read, the skipped ones among them */
-        int lcs;                                               /* the embedded LCs burst F dispatched */
-    } k_case[] = {{SIZE_MAX, 1506U, 1},                        /* the control: five bursts, then the read-ahead */
-                  {1100U, 1152U, 0},                           /* the skip before the sixth burst */
-                  {1152U, 1242U, 0},                           /* its first dibit: read up to its sync, checked there */
+        size_t at;                      /* the read the break falls before; SIZE_MAX for none */
+        size_t read_to;                 /* the dibits read, the skipped ones among them */
+        int lcs;                        /* the embedded LCs burst F dispatched */
+    } k_case[] = {{SIZE_MAX, 1506U, 1}, /* the control: five bursts, then the read-ahead */
+                  {1100U, 1152U, 0},    /* the skip before the sixth burst */
+                  {1152U, 1164U, 0},    /* its first dibit: its CACH read, and the sync left to the hunt */
+                  {1152U + 30U, 1218U, 0},  {1152U + 70U, 1242U, 0},
                   {1152U + 100U, 1296U, 0}, {1350U, 1440U, 1}, /* the read-ahead's skip */
                   {1470U, 1471U, 1}};
 
     for (size_t c = 0; c < sizeof(k_case) / sizeof(k_case[0]); c++) {
-        static dsd_opts opts;
-        static dsd_state state;
+        dsd_opts* opts = calloc(1, sizeof(*opts));
+        dsd_state* state = calloc(1, sizeof(*state));
+        assert(opts != NULL && state != NULL);
         reset_fixture();
-        DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
         load_voice_stream();
-        opts.floating_point = 1;
-        opts.pulse_digi_out_channels = 1;
-        open_voice_gate(&state, 11U);
+        opts->floating_point = 1;
+        opts->pulse_digi_out_channels = 1;
+        open_voice_gate(state, 11U);
+        state->dmr_ras_signatures = 1U;
         g_epoch_at = k_case[c].at;
 
-        dmrMS(&opts, &state);
+        dmrMS(opts, state);
 
         const int broken = k_case[c].at != SIZE_MAX;
         assert(g_data_burst_calls == k_case[c].lcs && g_sbrc_calls == k_case[c].lcs);
         assert(g_process_mbe_calls == 12 + (3 * k_case[c].lcs));
         assert(g_stream_index == k_case[c].read_to);
-        assert(state.dmr_confidence_voice_open[0] == (broken ? 0U : 1U));
-        assert(state.dmr_confidence_locked == (broken ? 0U : 1U));
-        assert(state.dmr_color_code == (broken ? 16 : 11));
-        assert(state.dmr_stereo == 0 && state.dmr_ms_mode == 0);
+        assert(state->dmr_confidence_voice_open[0] == (broken ? 0U : 1U));
+        assert(state->dmr_confidence_locked == (broken ? 0U : 1U));
+        assert(state->dmr_color_code == (broken ? 16 : 11));
+        assert(state->dmr_ras_signatures == (broken ? 0U : 1U));
+        assert(state->dmrburstL == (broken ? 17U : 16U));
+        assert(state->dmr_stereo == 0 && state->dmr_ms_mode == 0);
+        free(state);
+        free(opts);
     }
+}
+
+/* A carrier boundary begins a new timeline too (dsd_engine_carrier_boundary()), but settles what the carrier left itself: the
+   reader still reads on to the next sync and arms its recording there, and clears nothing. */
+static void
+test_ms_carrier_boundary_with_its_timeline_primes_the_next_sync(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    reset_fixture();
+    load_voice_stream();
+    opts->floating_point = 1;
+    opts->pulse_digi_out_channels = 1;
+    open_voice_gate(state, 11U);
+    state->dmr_ras_signatures = 1U;
+    g_boundary_at = 1152U + 100U;
+    g_epoch_at = 1152U + 100U;
+
+    dmrMS(opts, state);
+
+    assert(state->carrier_seq == 1U && g_data_burst_calls == 0);
+    assert(g_stream_index == 1506U && g_hunt_arm_calls == 1);
+    assert(state->dmr_confidence_voice_open[0] == 1U && state->dmr_ras_signatures == 1U);
+    free(state);
+    free(opts);
 }
 
 /* Burst A of the frame sync's find, and the other slot's time after it: a break in either ends the superframe there. */
@@ -1117,26 +1147,28 @@ test_ms_bootstrap_split_by_a_timeline_break_is_dropped(void) {
     } k_case[] = {{30U, 54U, 0}, {100U, 198U, 3}};
 
     for (size_t c = 0; c < sizeof(k_case) / sizeof(k_case[0]); c++) {
-        static dsd_opts opts;
-        static dsd_state state;
+        dsd_opts* opts = calloc(1, sizeof(*opts));
+        dsd_state* state = calloc(1, sizeof(*state));
+        assert(opts != NULL && state != NULL);
         static int payload[90];
         reset_fixture();
-        DSD_MEMSET(&opts, 0, sizeof(opts));
-        prepare_state(&state, payload);
+        prepare_state(state, payload);
         load_voice_stream();
-        opts.pulse_digi_out_channels = 1;
-        open_voice_gate(&state, 1U);
-        state.dmr_color_code = 1;
+        opts->pulse_digi_out_channels = 1;
+        open_voice_gate(state, 1U);
+        state->dmr_color_code = 1;
         g_epoch_at = k_case[c].at;
 
-        dmrMSBootstrap(&opts, &state);
+        dmrMSBootstrap(opts, state);
 
         assert(g_process_mbe_calls == k_case[c].frames);
         assert(g_stream_index == k_case[c].read_to);
-        assert(state.dmr_confidence_voice_open[0] == 0U);
-        assert(state.dmr_color_code == 16);
-        assert(state.dmr_mono_rx_slot == DSD_DMR_MONO_RX_NONE);
-        assert(state.dmr_stereo == 0 && state.dmr_ms_mode == 0);
+        assert(state->dmr_confidence_voice_open[0] == 0U);
+        assert(state->dmr_color_code == 16);
+        assert(state->dmr_mono_rx_slot == DSD_DMR_MONO_RX_NONE);
+        assert(state->dmr_stereo == 0 && state->dmr_ms_mode == 0);
+        free(state);
+        free(opts);
     }
 }
 
@@ -2079,6 +2111,7 @@ main(void) {
     test_ms_embedded_colour_change_resets_ras();
     test_ms_voice_superframe_split_by_a_carrier_boundary_is_dropped();
     test_ms_voice_superframe_split_by_a_timeline_break_is_dropped();
+    test_ms_carrier_boundary_with_its_timeline_primes_the_next_sync();
     test_ms_bootstrap_split_by_a_timeline_break_is_dropped();
     test_ms_voice_emb_split_by_a_carrier_boundary_notes_nothing();
     test_ms_bootstrap_split_by_a_carrier_boundary_is_dropped();

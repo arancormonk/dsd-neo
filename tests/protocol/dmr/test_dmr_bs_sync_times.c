@@ -122,6 +122,7 @@ static uint8_t g_debug_dump_last_slot;
 static uint8_t g_debug_dump_last_type;
 static unsigned int g_cach_calls;
 static unsigned int g_reset_blocks_calls;
+static unsigned int g_ras_reset_calls;
 static unsigned int g_alg_reset_calls;
 static unsigned int g_vcrypt_start_calls;
 static unsigned int g_vcrypt_end_calls;
@@ -221,6 +222,7 @@ reset_spies(void) {
     g_debug_dump_last_type = 0;
     g_cach_calls = 0;
     g_reset_blocks_calls = 0;
+    g_ras_reset_calls = 0;
     g_alg_reset_calls = 0;
     g_vcrypt_start_calls = 0;
     g_vcrypt_end_calls = 0;
@@ -744,6 +746,12 @@ dmr_reset_blocks(dsd_opts* opts, dsd_state* state) {
     (void)opts;
     (void)state;
     g_reset_blocks_calls++;
+}
+
+void
+dmr_ras_reset(dsd_state* state) {
+    (void)state;
+    g_ras_reset_calls++;
 }
 
 void
@@ -1767,8 +1775,8 @@ test_bs_polarity_run_needs_adjacent_bursts(void) {
     assert(state.dmr_voice_sync_run >= 1U && state.dmr_voice_sync_run < 4U);
 }
 
-/* A Capacity Plus rest channel's SLCO in the first burst's CACH retunes the receiver, and the loop goes on to decode
-   the bursts the carrier it reached sends, all within one dispatch (processFrame() marks it). The drop of the access
+/* A Capacity Plus rest channel's SLCO in the first burst's CACH makes a tune that does not break the stream's timeline (to the
+   channel the receiver is on), so the loop goes on, all within one dispatch (processFrame() marks it). The drop of the access
    code is applied at the retune: the publication after the retuning burst shows no colour code of the carrier left,
    and the next burst's checked colour code is the reached carrier's first, not another system on the carrier, so the
    system (the rest channel's LSN) and the identity's epoch stay, and the code stays noted when the loop ends. */
@@ -1848,11 +1856,11 @@ test_bs_loop_ends_where_the_timeline_breaks(void) {
     enum { NO_BREAK = -3, BY_TICK = -2, BY_DISPATCH = -1 };
 
     static const struct {
-        int at;          /* the dibit of the fourth burst, or one of the above */
-        size_t read_to;  /* the dibits of it the loop reads */
+        size_t read_to;  /* the dibits of the fourth burst the loop reads */
+        int at;          /* the dibit of it the break falls before, or one of the above */
         unsigned int as; /* its voice syncs taken for a superframe's start */
-    } k_case[] = {{NO_BREAK, 0U, 1U}, {BY_TICK, 0U, 0U}, {BY_DISPATCH, 0U, 0U}, {0, 12U, 0U},   {6, 12U, 0U},
-                  {30, 48U, 0U},      {60, 65U, 0U},     {80, 90U, 0U},         {90, 144U, 1U}, {143, 144U, 1U}};
+    } k_case[] = {{0U, NO_BREAK, 1U}, {0U, BY_TICK, 0U}, {0U, BY_DISPATCH, 0U}, {12U, 0, 0U},   {12U, 6, 0U},
+                  {48U, 30, 0U},      {65U, 60, 0U},     {90U, 80, 0U},         {144U, 90, 1U}, {144U, 143, 1U}};
 
     for (size_t c = 0; c < sizeof(k_case) / sizeof(k_case[0]); c++) {
         dsd_opts* opts;
@@ -1872,11 +1880,11 @@ test_bs_loop_ends_where_the_timeline_breaks(void) {
         assert(g_confidence_reset_calls == 1U);
         assert(g_vcrypt_start_calls == 2U + k_case[c].as);
         if (at == NO_BREAK) {
-            assert(g_process_mbe_calls > 9U && state->dmr_color_code == 5);
+            assert(g_process_mbe_calls > 9U && state->dmr_color_code == 5 && g_ras_reset_calls == 0U);
         } else {
             assert(g_dibit_index == ((size_t)144U * 3U) + k_case[c].read_to);
             assert(g_process_mbe_calls == 9U && g_cach_calls == 3U);
-            assert(g_reset_blocks_calls == 1U);
+            assert(g_reset_blocks_calls == 1U && g_ras_reset_calls == 1U);
             assert(state->dmr_color_code == 16); /* the next stream's bursts are named by their own code */
         }
         free_fixture(opts, state);
@@ -1963,7 +1971,8 @@ test_bs_bootstrap_ends_where_the_timeline_breaks(void) {
 
         assert(g_dibit_index == 144U);
         assert(g_process_mbe_calls == (which == BY_DISPATCH ? 3U : 0U));
-        assert(g_reset_blocks_calls == 1U && g_confidence_reset_calls == 1U);
+        assert(g_reset_blocks_calls == 1U && g_confidence_reset_calls == 1U && g_ras_reset_calls == 1U);
+        assert(g_sm_voice_sync_calls == (which == BY_DISPATCH ? 1U : 0U)); /* a dropped burst is no activity */
         assert(state->dmr_color_code == 16);
         free_fixture(opts, state);
     }
@@ -2002,9 +2011,9 @@ test_bs_two_whole_contrary_tacts_end_the_loop(void) {
         if (k_case[c].ends_at != 0U) {
             assert(g_dibit_index == ((size_t)144U * k_case[c].ends_at) + 12U);
             assert(g_process_mbe_calls == 3U * (unsigned int)k_case[c].ends_at);
-            assert(g_reset_blocks_calls == 1U && state->dmr_color_code == 16);
+            assert(g_reset_blocks_calls == 1U && g_ras_reset_calls == 1U && state->dmr_color_code == 16);
         } else {
-            assert(g_process_mbe_calls >= 24U && state->dmr_color_code == 5);
+            assert(g_process_mbe_calls >= 24U && g_ras_reset_calls == 0U && state->dmr_color_code == 5);
         }
         free_fixture(opts, state);
     }

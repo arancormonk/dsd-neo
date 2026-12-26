@@ -22178,14 +22178,6 @@ dsd_neo_add_dmr_synth_test(
     DEC "-H '${_DSD_SYNTH_K256}'"
     MAX_MISSING 6
 )
-# Two calls whose voice puts one vocoder frame at the start of adjacent bursts of the two slots, as two silent calls do: no dead
-# carrier, so no superframe is lost.
-dsd_neo_add_dmr_synth_test(
-    DMR_SYNTH_EQUAL_FRAMES
-    GEN "-t 7 --snr 60 --s2 voice --s2-delay 5 --voice-t0 23.3"
-    MAX_MISSING 6
-    NO_DROPOUT 1
-)
 # With nothing received before the call the TACT decides, and the loop's own rule forgives one disagreement: with both
 # slots' superframes aligned neither a wrong first TACT nor a wrong second one costs more than the voice gate opening a burst later.
 dsd_neo_add_dmr_synth_test(

@@ -75,11 +75,13 @@ def run(binary, root, name, dibits, extra=(), passes=1):
     capture.write_bytes(dibits)
     loop = ("-~",) if passes > 1 else ()
     command = [binary, "--frontend", "none", "-o", "null", "-fs", "-Z", "-i", capture.name, *loop, *extra]
-    decoder = subprocess.Popen(command, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                               errors="replace")
+    # No user configuration: it would change what is decoded, and the decoder's save on exit would overwrite it.
+    environment = {key: value for key, value in os.environ.items() if key != "DSD_NEO_CONFIG"}
+    decoder = subprocess.Popen(command, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=environment)
     done = [[]]
     try:
-        for line in decoder.stderr:
+        for raw in decoder.stderr:
+            line = raw.decode("utf-8", "replace")
             if line.startswith("End of"):
                 done.append([])
                 if passes > 1 and len(done) > passes:  # a looped capture has no end
@@ -99,13 +101,16 @@ def run(binary, root, name, dibits, extra=(), passes=1):
 
 def decoded(lines):
     """What a pass decoded, in order: ("frame", slot, bits) and ("call", talkgroup); MS frames are slot 1's."""
-    found, slot, held = [], 1, False
+    found, slot, held = [], 1, 0
     for line in lines:
         if "Sync:" in line:
-            held = "(held)" in line
             slot = 2 if "[SLOT2]" in line else 1
+            mark = re.search(r"\(held(?:, frames? (\d))?", line)
+            held = 4 - int(mark.group(1) or 1) if mark else 0  # the burst's three frames, or those from the named one on
         frame = re.search(r"AMBE ([0-9A-F]{14}) err", line)
-        if frame and not held:
+        if frame and held:
+            held -= 1
+        elif frame:
             found.append(("frame", slot, frame.group(1)))
         call = re.search(r"TGT=(\d+)", line)
         if call:
@@ -119,7 +124,8 @@ def right_and_wrong(found, frames):
 
 
 def break_case(binary, root, name, x, y, y_from, x_to, seed):
-    noise = bytes(random.Random(seed).randrange(4) for _ in range(2000))
+    source = random.Random(seed)
+    noise = bytes(source.randrange(4) for _ in range(2000))
     cold, broken = run(binary, root, name, y[y_from:y_from + 4 * SUPERFRAME] + noise + x[:x_to], passes=2)
     cold, broken = decoded(cold), decoded(broken)
     if not any(entry[0] == "frame" for entry in cold):
@@ -169,17 +175,19 @@ def main():
             signals = {name: pool.submit(generate, generator, root, name, kind, options) for name, kind, options in (
                 ("x", "bs", (*both, "3", *X_CALLS)), ("y1", "bs", (*both, "7", "--cc", "1", *Y_CALLS)),
                 ("y2", "bs", (*both, "7", "--cc", "2", *Y_CALLS)), ("mx", "ms", ("--ms", *X_CALLS)),
-                ("my", "ms", ("--ms", "--cc", "1", *Y_CALLS)))}
+                ("my1", "ms", ("--ms", "--cc", "1", *Y_CALLS)), ("my2", "ms", ("--ms", "--cc", "2", *Y_CALLS)))}
             signals = {name: future.result() for name, future in signals.items()}
-            x, mx, my = signals["x"][0], signals["mx"][0], signals["my"][0]
+            x, mx = signals["x"][0], signals["mx"][0]
             jobs = []
             for step in range(6):
-                y = signals["y1" if step % 2 == 0 else "y2"][0]
+                y, my = (signals[name + ("1" if step % 2 == 0 else "2")][0] for name in ("y", "my"))
                 # Bursts of X's fifth superframe on, the slot phases of X's end and Y's start the same and opposite.
                 x_to, y_from = (5 * 12 + 2 * step + step // 3) * BURST, (4 * 12 + 5 * step) * BURST
                 jobs.append((break_case, f"grid-{step}", x, y, y_from, x_to, step))
                 jobs.append((break_case, f"offgrid-{step}", x, y, y_from + 31 + 19 * step, x_to + 23 * step, step))
                 jobs.append((break_case, f"ms-{step}", mx, my, y_from + 37 * step, x_to + 29 * step, step))
+            # An MS break right on a burst A, and before the X call's burst A of a superframe.
+            jobs.append((break_case, "ms-burst-a", mx, signals["my1"][0], 46 * BURST, 60 * BURST, 0))
             for step, name in enumerate(("y1", "y2", "y1", "y2")):
                 y, frames = signals[name]
                 frames = {bits: slots for bits, slots in frames.items() if bits not in signals["x"][1]}

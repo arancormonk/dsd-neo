@@ -240,8 +240,8 @@ dsd_rxid_request_trunk_tune(dsd_state* state) {
     state->rx_id_trunk_tune_pending = 1U;
     /* A retune a frame's decoder makes (a grant, a rest channel a CACH names) runs on the decoder thread inside
        processFrame()'s hold on the tick guard, where no watchdog tick runs: the drop is applied at once. A handler
-       that goes on to publish, or to decode the bursts the carrier it reached sends, within the same dispatch never
-       shows the carrier left's code, and the first code noted after it is the reached carrier's own, not a change. */
+       that goes on to publish, or after a tune that stayed on the channel to decode, within the same dispatch never
+       shows the code from before the tune, and the first code noted after it is the carrier's own, not a change. */
     return state->frame_dispatch_active ? dsd_rxid_apply_trunk_tune(state) : 0;
 }
 

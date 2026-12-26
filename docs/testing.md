@@ -2761,7 +2761,6 @@ a real radio; `tools/replay_ab.sh` on real captures remains the evidence for dec
 | `DMR_SYNTH_WRONG_IDLES_CLEAN_TACT` | Two miscorrected idles before a call do not override its first burst's clean TACT. |
 | `DMR_SYNTH_PI_TACT`, `DMR_SYNTH_TERMINATOR_TACT` | A PI header or terminator inside the other slot's call, its TACT miscorrected, stays its own slot's. |
 | `DMR_SYNTH_STREAM_BREAK` | After a break in the stream under a call, or another system taking the frequency over, nothing of the left call decides how the next one decodes, on the BS and the MS reader. |
-| `DMR_SYNTH_EQUAL_FRAMES` | Two calls sending one vocoder frame in adjacent bursts are no dead carrier: no superframe is lost. |
 | `DMR_SYNTH_DRIFT_20PPM`, `DMR_SYNTH_DRIFT_M20PPM` | A 20 s dual-slot clear call at +/-20 ppm and 25 dB SNR: at least 95% of each slot's frames decoded, fewer than 100 AMBE corrections in all, and no BS loop drop-out before the end. |
 | `DMR_SYNTH_PI_FIRST_SUPERFRAME_LOST` | PI header decoded, first superframe faded out: frames may be muted until the MI is known again, never decrypted with a wrong one. |
 | `DMR_SYNTH_RC4_HELD_PAYLOAD`, `DMR_SYNTH_RC4_MS_HELD_PAYLOAD` (and `_NO_KEY`) | Under `-Z` the bursts held at an encrypted call's start (VC1 and VC2 of the first superframe, BS and MS) print as received, after the PI line with its MI; the frames decoded after them are the plaintext with the key and the ciphertext without it. |

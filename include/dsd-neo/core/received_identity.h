@@ -267,9 +267,10 @@ void dsd_rxid_trunk_tune(dsd_state* state);
 /** An accepted trunking retune made under the P25 SM tick guard, on the decoder thread or the P25 watchdog's: records
  * the drop dsd_rxid_trunk_tune() makes (dsd_state::rx_id_trunk_tune_pending), which the decoder thread applies
  * (dsd_rxid_apply_trunk_tune()). Inside a frame dispatch (dsd_state::frame_dispatch_active), which only the decoder
- * thread runs, under processFrame()'s hold on the guard, it applies the drop at once: a handler that publishes or
- * decodes more bursts after the retune (DMR's burst loop) shows and notes only the reached carrier's code. Outside one
- * it writes nothing of the record; the engine's trunk tuning applies the drop itself when the decoder thread retuned.
+ * thread runs, under processFrame()'s hold on the guard, it applies the drop at once: a handler that publishes after
+ * the retune, or decodes on after one that stayed on the channel (DMR's burst loop), shows and notes no code from
+ * before it. Outside one it writes nothing of the record; the engine's trunk tuning applies the drop itself when the
+ * decoder thread retuned.
  * A refused retune must not call this. Returns 1 when it applied the drop at once (inside a frame dispatch), 0 when
  * the drop waits: the engine resets the DMR RAS evidence (dmr_ras_reset()) wherever a drop is applied. */
 int dsd_rxid_request_trunk_tune(dsd_state* state);
