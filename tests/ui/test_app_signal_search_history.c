@@ -791,16 +791,16 @@ rewrite_threshold(void) {
     static const struct {
         size_t rows;
         uint64_t spare;
-    } cases[] = {{1000, 3000}, {5000, 5000}};
+    } sizes[] = {{1000, 3000}, {5000, 5000}};
 
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
         store_paths p;
         begin(&p, i == 0 ? "threshold1000" : "threshold5000");
-        const uint64_t rows = cases[i].rows;
-        limits(cases[i].rows, 0);
-        append_records(&p, 1, 1, (int)cases[i].spare, 1000); // every spare record but one is a repeat
+        const uint64_t rows = sizes[i].rows;
+        limits(sizes[i].rows, 0);
+        append_records(&p, 1, 1, (int)sizes[i].spare, 1000); // every spare record but one is a repeat
         append_records(&p, 2, rows - 1, 1, 1000);
-        const long full = (long)(rows + cases[i].spare);
+        const long full = (long)(rows + sizes[i].spare);
         assert(records(&p) == full - 1);
         open_loaded(&p);
         assert(dsd_app_signal_search_history_count() == rows);
