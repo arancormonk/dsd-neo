@@ -466,10 +466,9 @@ dsd_telemetry_publish_both_and_redraw(const dsd_opts* opts, const dsd_state* sta
 
 void
 // NOLINTNEXTLINE(misc-use-internal-linkage)
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const dmr_sm_call_mark* before) {
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state) {
     (void)opts;
     (void)state;
-    assert(before == NULL);
     g_reception_ends++;
 }
 

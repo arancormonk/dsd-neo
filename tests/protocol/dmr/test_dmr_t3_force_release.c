@@ -800,7 +800,7 @@ test_reception_end_retires_the_grant(void) {
                 assert(dsd_call_state_end_ex(&state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
             }
             if (retired) {
-                dmr_sm_note_reception_end(&opts, &state, NULL);
+                dmr_sm_note_reception_end(&opts, &state);
             } else {
                 assert(dsd_call_state_end(&state, 0U, 0.0) > 0);
             }
@@ -817,16 +817,21 @@ test_reception_end_retires_the_grant(void) {
 /* So with a Capacity Plus status's seed whose call a checked LC named. */
 static void
 test_reception_end_drops_the_seed(void) {
-    for (int retired = 0; retired < 3; retired++) {
+    for (int retired = 0; retired < 4; retired++) {
         init_env();
+        if (retired == 3) { /* on the air as the status comes */
+            observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 700U, 70U);
+        }
         dmr_sm_capplus_seed_arm(dmr_sm_get_ctx(), &state, 1, 700U, 2, VC_HZ, opts.rtlsdr_center_freq, 0U,
                                 dsd_trunk_tuning_generation() - 1U);
-        observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 700U, 70U);
-        if (retired == 2) {
+        if (retired < 3) {
+            observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 700U, 70U);
+        }
+        if (retired >= 2) {
             assert(dsd_call_state_end_ex(&state, 1U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
         }
         if (retired) {
-            dmr_sm_note_reception_end(&opts, &state, NULL);
+            dmr_sm_note_reception_end(&opts, &state);
         } else {
             assert(dsd_call_state_end(&state, 1U, 0.0) > 0);
         }
@@ -844,7 +849,7 @@ static void
 test_reception_end_keeps_a_fresh_grant(void) {
     init_env();
     dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 0, /*tg*/ 1234, /*src*/ 42);
-    dmr_sm_note_reception_end(&opts, &state, NULL);
+    dmr_sm_note_reception_end(&opts, &state);
     accepted_voice_sync(0U);
     dsd_call_snapshot call;
     assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.ota_target_id == 1234U);
@@ -866,7 +871,7 @@ test_reception_end_keeps_the_hangtime(void) {
         clock_at_ms(ms);
         accepted_voice_sync(0U);
     }
-    dmr_sm_note_reception_end(&opts, &state, NULL);
+    dmr_sm_note_reception_end(&opts, &state);
     clock_at_ms(8100U);
     dmr_sm_tick_ctx(dmr_sm_get_ctx(), &opts, &state);
     assert(opts.trunk_is_tuned == 1);
@@ -875,34 +880,6 @@ test_reception_end_keeps_the_hangtime(void) {
     assert(opts.trunk_is_tuned == 0);
     DSD_MEMSET(&opts.receive, 0, sizeof(opts.receive));
     dsd_decode_clock_use_system();
-}
-
-/* A header names a call that nothing had named in place, with no new epoch: that call is the next reception's from then on. One
-   named before, or still unnamed, ends. */
-static void
-test_reception_end_keeps_a_call_named_since(void) {
-    for (int named = 0; named < 2; named++) {
-        init_env();
-        observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
-        dmr_sm_call_mark before[2];
-        dmr_sm_mark_calls(&state, before);
-        dsd_call_snapshot call;
-        if (named) {
-            const dsd_call_observation header = {
-                .protocol = DSD_SYNC_DMR_BS_VOICE_POS,
-                .kind = DSD_CALL_KIND_GROUP_VOICE,
-                .ota_target_id = 200U,
-                .policy_target_id = 200U,
-                .ota_source_id = 20U,
-            };
-            (void)dsd_call_state_observe(&state, &header, DSD_CALL_BOUNDARY_BEGIN);
-            assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.epoch == before[0].epoch
-                   && call.ota_target_id == 200U);
-        }
-        dmr_sm_note_reception_end(&opts, &state, before);
-        assert(dsd_call_state_get(&state, 0U, &call) > 0);
-        assert(call.phase == (named ? DSD_CALL_PHASE_ACTIVE : DSD_CALL_PHASE_ENDED));
-    }
 }
 
 /* A grant accepted voice published, with no LC, has had its call too: once a sync loss and the reception's end took it, a clear
@@ -914,7 +891,7 @@ test_reception_end_retires_a_grant_bound_by_voice(void) {
     accepted_voice_sync(0U);
     assert(dsd_call_state_end_ex(&state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
     assert(dmr_sm_get_ctx()->vc_identity_known == 1);
-    dmr_sm_note_reception_end(&opts, &state, NULL);
+    dmr_sm_note_reception_end(&opts, &state);
     assert(dmr_sm_get_ctx()->vc_identity_known == 0);
 }
 
@@ -922,6 +899,8 @@ test_reception_end_retires_a_grant_bound_by_voice(void) {
 static void
 test_reception_end_keeps_a_fresh_seed(void) {
     init_env();
+    dsd_decode_clock_use_test(k_t0_ns); /* the clock stands: the order of events is not read from it */
+    clock_at_ms(0U);
     observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 111U, 11U);
     assert(dsd_call_state_end(&state, 1U, 0.0) > 0);
     dmr_sm_capplus_seed_arm(dmr_sm_get_ctx(), &state, 1, 700U, 2, VC_HZ, opts.rtlsdr_center_freq, 0U,
@@ -930,35 +909,28 @@ test_reception_end_keeps_a_fresh_seed(void) {
     dmr_sm_get_ctx()->vc_status_follow = 1;
     dmr_sm_get_ctx()->t_carrier_m = 0.0;
     dmr_sm_get_ctx()->vc_freq_hz = VC_HZ;
-    dmr_sm_note_reception_end(&opts, &state, NULL);
+    dmr_sm_note_reception_end(&opts, &state);
     assert(dmr_sm_get_ctx()->capplus_seed[1].armed == 1);
+    dsd_decode_clock_use_system();
 }
 
-/* Each slot's call and privacy go, and its voice is held; a call begun since the epochs given is the next reception's and
-   keeps its own. A call a sync loss ended, which the next voice could have reopened, is final. */
+/* Each slot's call and privacy go, and its voice is held. A call a sync loss ended, which the next voice could have reopened, is
+   final. */
 static void
-test_reception_end_judges_calls_by_epoch(void) {
+test_reception_end_ends_both_calls(void) {
     init_env();
     observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 100U, 10U);
     observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 101U, 11U);
-    dmr_sm_call_mark before[2];
-    dmr_sm_mark_calls(&state, before);
-    observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 200U, 20U);
-    state.dmr_so = state.dmr_soR = 0x40U;
-    state.dmr_crypto_inherited[0] = 1U; /* as the header that replaced a call leaves it */
-    dmr_sm_note_reception_end(&opts, &state, before);
-    dsd_call_snapshot call;
-    assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
-           && call.ota_target_id == 200U);
-    assert(state.dmr_so == 0x40U && state.dmr_enc_class_held[0] == 0U && state.dmr_crypto_inherited[0] == 0U);
-    assert(dsd_call_state_get(&state, 1U, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED
-           && call.end_reason == (uint8_t)DSD_CALL_END_EXPLICIT);
-    assert(state.dmr_soR == 0U && state.dmr_enc_class_held[1] == 1U);
-
     assert(dsd_call_state_end_ex(&state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
-    dmr_sm_note_reception_end(&opts, &state, NULL);
-    assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.end_reason == (uint8_t)DSD_CALL_END_EXPLICIT);
-    assert(state.dmr_so == 0U && state.dmr_enc_class_held[0] == 1U);
+    state.dmr_so = state.dmr_soR = 0x40U;
+    dmr_sm_note_reception_end(&opts, &state);
+    for (uint8_t slot = 0; slot < 2U; slot++) {
+        dsd_call_snapshot call;
+        assert(dsd_call_state_get(&state, slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED
+               && call.end_reason == (uint8_t)DSD_CALL_END_EXPLICIT);
+        assert(state.dmr_enc_class_held[slot] == 1U);
+    }
+    assert(state.dmr_so == 0U && state.dmr_soR == 0U);
 }
 
 /* A clear naming either party of the followed private grant applies while the grant's own transmission is on the slot.
@@ -1221,9 +1193,8 @@ main(int argc, char** argv) {
     test_reception_end_retires_the_grant();
     test_reception_end_drops_the_seed();
     test_reception_end_keeps_a_fresh_grant();
-    test_reception_end_judges_calls_by_epoch();
+    test_reception_end_ends_both_calls();
     test_reception_end_keeps_the_hangtime();
-    test_reception_end_keeps_a_call_named_since();
     test_reception_end_retires_a_grant_bound_by_voice();
     test_reception_end_keeps_a_fresh_seed();
     test_p_clear_mono_stays_on_followed_slot();

@@ -56,18 +56,19 @@ dmr_reception_now(const dsd_opts* opts, const dsd_state* state) {
 
 /* Whether the receiver is where it was at @p at, though the timeline broke: an RTL stream flushes its output for a grant on the
    carrier it is on and for a PPM correction too, and the carrier's calls go on over those. Any other input breaks it only by
-   leaving the carrier or starting a replay over. */
+   leaving the carrier or starting a replay over. Not told: a tune whose frequency was applied just before @p at, its flush still
+   to come once the output drained (some 50 ms). */
 static inline int
 dmr_reception_receiver_stayed(const dsd_opts* opts, const dmr_reception* at) {
     return at->receiver_hz != 0U && dmr_reception_receiver_hz(opts) == at->receiver_hz;
 }
 
-/* The reception's calls are over, those begun since @p before excepted (dmr_sm_note_reception_end()), and nothing they left open
+/* The reception's calls are over (dmr_sm_note_reception_end()), and nothing they left open
    takes the next one's voice, whichever reader finds it: the voice of the lane both slots share is held as the slots' own is,
    and the MBE captures and the audio no call owns are closed. */
 static inline void
-dmr_reception_end_calls(dsd_opts* opts, dsd_state* state, const dmr_sm_call_mark* before) {
-    dmr_sm_note_reception_end(opts, state, before);
+dmr_reception_end_calls(dsd_opts* opts, dsd_state* state) {
+    dmr_sm_note_reception_end(opts, state);
     state->dmr_lane_voice_held = 1U;
     dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_BOTH, DSD_SYNC_DMR_BS_DATA_POS);
     dsd_event_flush_orphan_recordings(opts, state);

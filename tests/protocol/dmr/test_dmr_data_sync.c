@@ -506,6 +506,7 @@ test_ms_header_of_another_system_waits_for_the_lock(void) {
         dmr_data_sync(opts, state);
 
         assert(g_handler_calls == ((which == OTHER_CODE || which == OTHER_PUBLISHED) ? 0 : 1));
+        assert(state->dmr_lane_voice_held == ((which == OTHER_CODE || which == OTHER_PUBLISHED) ? 1U : 0U));
         assert(g_reset_calls == 0);
         if (which == OTHER_CODE_LOCKED) {
             assert(g_handler_rxid.access == 7U && (g_handler_rxid.fresh & DSD_RXID_DMR_XPT_FREE_LCN) == 0U);

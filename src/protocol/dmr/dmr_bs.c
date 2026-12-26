@@ -94,7 +94,6 @@ typedef struct {
     /* Such TACTs on adjacent bursts, up to this one; at the second the bursts are another system's (order_lost). */
     uint8_t clean_tacts_against;
     uint8_t order_lost;
-    dmr_sm_call_mark calls_before[2]; /* the calls when the first of them was read */
     /* Voice bursts of one colour code, none rejected by the gate, whose TACT agreed with the alternation once it was
        confirmed, and that colour code: a rejected burst may be another system's, in another slot phase. */
     uint8_t order_agree;
@@ -350,16 +349,13 @@ dmr_bs_next_slot(dmr_bs_ctx* ctx) {
    ten million bursts at 5 % bit errors, a miscorrected TACT never: it is not whole. The burst is left to the hunt, which reads
    its CACH back. */
 static int
-dmr_bs_order_is_lost(const dsd_state* state, dmr_bs_ctx* ctx) {
+dmr_bs_order_is_lost(dmr_bs_ctx* ctx) {
     if (!dmr_bs_slot_is_confirmed(ctx) || ctx->tact_bits[1] == ctx->internalslot
         || dmr_tact_was_corrected(ctx->tact_bits, ctx->cachdata)) {
         ctx->clean_tacts_against = 0U;
         return 0;
     }
     ctx->clean_tact_disagreed = 1U;
-    if (ctx->clean_tacts_against == 0U) {
-        dmr_sm_mark_calls(state, ctx->calls_before);
-    }
     ctx->clean_tacts_against++;
     ctx->order_lost = ctx->clean_tacts_against >= 2U ? 1U : 0U;
     return ctx->order_lost != 0U;
@@ -393,7 +389,7 @@ collect_dmr_bs_cach_and_tact(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) 
     }
 
     ctx->internalslot = dmr_bs_next_slot(ctx);
-    if (dmr_bs_order_is_lost(state, ctx)) {
+    if (dmr_bs_order_is_lost(ctx)) {
         return 0;
     }
     ctx->prev_slot = (int8_t)ctx->internalslot;
@@ -958,14 +954,13 @@ clear_dmr_bs_voice_hints(dsd_state* state) {
 /* What the bursts of a reception that ended on a broken timeline or a lost slot order leave behind besides what every end of
    the loop clears: the data blocks and CACH fragments gathered, which the next reception's would complete, the published
    colour code, which would name its first bursts before the gate locks, the RAS evidence, which is that code's system's, and
-   with @p calls_over the calls and all that stands for them, but not a call begun since @p before (dmr_reception_end_calls()). All but the
+   with @p calls_over the calls and all that stands for them (dmr_reception_end_calls()). All but the
    first are left where the engine settles them (dmr_reception_is_the_engines()). */
 static void
-drop_dmr_bs_reception(dsd_opts* opts, dsd_state* state, uint32_t carrier_seq, int calls_over,
-                      const dmr_sm_call_mark* before) {
+drop_dmr_bs_reception(dsd_opts* opts, dsd_state* state, uint32_t carrier_seq, int calls_over) {
     if (!dmr_reception_is_the_engines(state, carrier_seq)) {
         if (calls_over) {
-            dmr_reception_end_calls(opts, state, before); /* first: their final rows keep what the calls sent */
+            dmr_reception_end_calls(opts, state); /* first: their final rows keep what the calls sent */
         }
         state->dmr_color_code = 16;
         dmr_ras_reset(state);
@@ -977,12 +972,8 @@ static void DSD_ATTR_USED
 finalize_dmr_bs(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     /* Whatever ended the loop: a burst's dispatch may have broken the timeline on the burst that also filled a count. */
     if (ctx->order_lost != 0U || dmr_bs_timeline_broke(state, ctx)) {
-        if (dmr_bs_timeline_broke(state, ctx)) {
-            drop_dmr_bs_reception(opts, state, ctx->carrier_seq, !dmr_reception_receiver_stayed(opts, &ctx->began),
-                                  NULL);
-        } else {
-            drop_dmr_bs_reception(opts, state, ctx->carrier_seq, 1, ctx->calls_before);
-        }
+        drop_dmr_bs_reception(opts, state, ctx->carrier_seq,
+                              ctx->order_lost != 0U || !dmr_reception_receiver_stayed(opts, &ctx->began));
         /* No CACH/EMB decode failure. */
         ctx->tact_okay = 1;
         ctx->emb_ok = 1;
@@ -1323,7 +1314,7 @@ dmrBS(dsd_opts* opts, dsd_state* state) {
 static int
 drop_dmr_bs_lost_bootstrap(dsd_opts* opts, dsd_state* state, const dmr_reception* at) {
     if (state->symbol_clock_epoch != at->epoch) {
-        drop_dmr_bs_reception(opts, state, at->carrier_seq, !dmr_reception_receiver_stayed(opts, at), NULL);
+        drop_dmr_bs_reception(opts, state, at->carrier_seq, !dmr_reception_receiver_stayed(opts, at));
     } else if (dsd_state_frame_read_lost(state, at->carrier_seq)) {
         drop_dmr_bs_carrier_left(opts, state);
     } else {

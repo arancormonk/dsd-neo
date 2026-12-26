@@ -411,6 +411,10 @@ dmr_data_collect_slot_type_suffix(dmr_data_sync_ctx* ctx) {
             ctx->confidence_reject = 1;
         } else if (dmr_data_names_another_system(ctx->state)) {
             ctx->confidence_pending = 1;
+            if (ctx->burst <= 1U) {
+                /* A PI or voice LC header: its call's voice may open the gate before an LC says again how it is encrypted. */
+                ctx->state->dmr_lane_voice_held = 1U;
+            }
         }
     }
 

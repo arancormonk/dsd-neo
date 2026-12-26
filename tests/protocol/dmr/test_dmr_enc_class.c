@@ -20,7 +20,6 @@
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <stddef.h>
 #include <stdint.h>
-#include "dmr_slot_reset.h"
 
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -237,25 +236,6 @@ test_slot2_pi_keeps_the_shared_lane_held(void) {
     dsd_state_ext_free_all(&s_state);
 }
 
-/* What a call only inherited of the replaced call's crypto is dropped; its own stays. */
-static void
-test_drop_inherited_crypto(void) {
-    for (int own = 0; own < 2; own++) {
-        reset_fixture();
-        s_state.payload_algidR = 0x24;
-        s_state.payload_keyidR = own ? 7 : 1;
-        s_state.payload_miR = 0x1234U;
-        s_state.payload_algid = 0x25;
-        s_state.dmr_crypto_inherited[1] = 1U;
-        s_state.dmr_crypto_inherited_algid[1] = 0x24;
-        s_state.dmr_crypto_inherited_keyid[1] = 1;
-        dmr_slot_drop_inherited_crypto(&s_state, 1U);
-        assert(s_state.payload_algidR == (own ? 0x24 : 0) && s_state.payload_keyidR == (own ? 7 : 0));
-        assert((s_state.payload_miR != 0U) == own && s_state.dmr_crypto_inherited[1] == 0U);
-        assert(s_state.payload_algid == 0x25);
-    }
-}
-
 int
 main(void) {
     test_first_weak_observation_is_tentative();
@@ -270,6 +250,5 @@ main(void) {
     test_kirisun_pi_establishes_classification();
     test_pi_ends_a_hold_only_where_the_hold_applies();
     test_slot2_pi_keeps_the_shared_lane_held();
-    test_drop_inherited_crypto();
     return 0;
 }

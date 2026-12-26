@@ -90,9 +90,4 @@ dmr_slot_reset_blocks(dsd_state* state, uint8_t slot) {
    final row keeps the FID its vendor annotations render by. */
 void dmr_slot_retire(dsd_state* state, uint8_t slot);
 
-/* What slot @p slot's call only inherited of the replaced call's crypto (dsd_state::dmr_crypto_inherited: its live ALG ID, key ID
-   and MI, which decryption keeps for a call that may be the same talker's next) is dropped: the replaced call was another
-   system's. The call's own signalling stays. */
-void dmr_slot_drop_inherited_crypto(dsd_state* state, uint8_t slot);
-
 #endif

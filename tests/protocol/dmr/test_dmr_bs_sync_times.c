@@ -64,10 +64,7 @@ static size_t g_boundary_at = SIZE_MAX;
    stands erasures in for every symbol after it; SIZE_MAX for none. */
 static size_t g_interrupt_at = SIZE_MAX;
 static int g_epoch_moves_tuner;
-static size_t g_new_call_at = SIZE_MAX; /* slot 1's call becomes another */
 static unsigned int g_reception_ends;
-static uint64_t g_reception_epochs[2]; /* those its calls were judged by; UINT64_MAX: whatever call is there */
-static uint64_t g_call_epoch[2];
 static unsigned int g_orphan_flushes;
 static uint32_t g_applied_hz; /* the tuner's */
 /* The read just before whose symbol the stream's timeline breaks (dsd_state_begin_symbol_epoch()); SIZE_MAX for none. */
@@ -188,12 +185,8 @@ reset_spies(void) {
     g_dibit_index = 0;
     g_boundary_at = SIZE_MAX;
     g_interrupt_at = SIZE_MAX;
-    g_new_call_at = SIZE_MAX;
     g_epoch_moves_tuner = 0;
     g_reception_ends = 0U;
-    DSD_MEMSET(g_reception_epochs, 0, sizeof(g_reception_epochs));
-    g_call_epoch[0] = 7U;
-    g_call_epoch[1] = 8U;
     g_orphan_flushes = 0U;
     g_applied_hz = 0U;
     g_epoch_at = SIZE_MAX;
@@ -425,9 +418,6 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     }
     if (g_dibit_index == g_boundary_at && state != NULL) {
         state->carrier_seq++;
-    }
-    if (g_dibit_index == g_new_call_at) {
-        g_call_epoch[0] = 9U;
     }
     if (g_dibit_index == g_interrupt_at && state != NULL) {
         state->input_interrupted = 1;
@@ -661,19 +651,10 @@ dsd_telemetry_publish_both_and_redraw(const dsd_opts* opts, const dsd_state* sta
 }
 
 void
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const dmr_sm_call_mark* before) {
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state) {
     (void)opts;
     (void)state;
     g_reception_ends++;
-    g_reception_epochs[0] = before != NULL ? before[0].epoch : UINT64_MAX;
-    g_reception_epochs[1] = before != NULL ? before[1].epoch : UINT64_MAX;
-}
-
-void
-dmr_sm_mark_calls(const dsd_state* state, dmr_sm_call_mark* marks) {
-    (void)state;
-    marks[0].epoch = g_call_epoch[0];
-    marks[1].epoch = g_call_epoch[1];
 }
 
 void
@@ -2677,8 +2658,7 @@ test_bs_bootstrap_frames_carry_each_bits_confidence(void) {
     free_fixture(opts, state);
 }
 
-/* The calls of a reception that ended on a break or a lost slot order end with it; after a lost order only those begun before
-   the first burst against it, which may have begun the next reception's (here on slot 1). A loop that ends otherwise, or where
+/* The calls of a reception that ended on a break or a lost slot order end with it. A loop that ends otherwise, or where
    the engine settles the calls, leaves them, and so does a break under which the tuner stayed on the carrier: an RTL stream
    flushes for a grant on it and for a PPM correction. */
 static void
@@ -2689,6 +2669,7 @@ test_bs_ended_reception_ends_its_calls(void) {
 
     enum {
         ORDER_LOST = 0,
+        ORDER_LOST_ON_TUNER,
         BROKEN,
         TUNER_MOVED,
         RIG_MOVED,
@@ -2704,12 +2685,11 @@ test_bs_ended_reception_ends_its_calls(void) {
         dsd_state* state;
         new_fixture(&opts, &state);
         state->currentslot = 0;
-        load_burst_run(which == ORDER_LOST ? contrary : in_order, burst_a, 6U);
+        load_burst_run(which <= ORDER_LOST_ON_TUNER ? contrary : in_order, burst_a, 6U);
         g_any_voice_open = 1;
-        g_new_call_at = (size_t)144U * 3U + 12U; /* once the first contrary CACH is read */
         const int broken = which >= BROKEN && which <= STREAM_GAP;
         g_epoch_at = broken ? (size_t)144U * 4U : SIZE_MAX;
-        if (which >= TUNER_MOVED && which <= TUNER_STAYED) {
+        if (which == ORDER_LOST_ON_TUNER || (which >= TUNER_MOVED && which <= TUNER_STAYED)) {
             opts->audio_in_type = AUDIO_IN_RTL;
             opts->rtlsdr_center_freq = 450000000U; /* asked for: says nothing of where the tuner is */
             g_applied_hz = 450000000U;
@@ -2727,9 +2707,6 @@ test_bs_ended_reception_ends_its_calls(void) {
 
         assert(state->dmr_lane_voice_held == g_reception_ends); /* a direct-mode call may come next */
         assert(g_reception_ends == (which <= REPLAY_BEGAN_AGAIN ? 1U : 0U) && g_orphan_flushes == g_reception_ends);
-        assert(which != ORDER_LOST || (g_reception_epochs[0] == 7U && g_reception_epochs[1] == 8U));
-        assert(which == ORDER_LOST || g_reception_ends == 0U
-               || (g_reception_epochs[0] == UINT64_MAX && g_reception_epochs[1] == UINT64_MAX));
         free_fixture(opts, state);
     }
 }

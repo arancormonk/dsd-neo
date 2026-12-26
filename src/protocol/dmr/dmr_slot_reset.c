@@ -82,23 +82,3 @@ dmr_slot_retire(dsd_state* state, uint8_t slot) {
     dmr_confidence_reset_slot(state, idx);
     dmr_enc_class_hold_slot(state, idx);
 }
-
-void
-dmr_slot_drop_inherited_crypto(dsd_state* state, uint8_t slot) {
-    const uint8_t idx = slot != 0U ? 1U : 0U;
-    if (!state || state->dmr_crypto_inherited[idx] == 0U) {
-        return;
-    }
-    const dmr_slot_crypto live = dmr_slot_crypto_fields(state, idx);
-    if (*live.algid == state->dmr_crypto_inherited_algid[idx]
-        && *live.keyid == state->dmr_crypto_inherited_keyid[idx]) {
-        *live.algid = 0;
-        *live.keyid = 0;
-        *live.mi = 0;
-        dmr_vcrypt_forget(state, idx);
-    }
-    state->dmr_crypto_inherited[idx] = 0U;
-    state->dmr_crypto_inherited_algid[idx] = 0;
-    state->dmr_crypto_inherited_keyid[idx] = 0;
-    state->dmr_heal_valid[idx] = 0U;
-}

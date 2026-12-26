@@ -176,10 +176,9 @@ dsd_call_state_get(const dsd_state* state, uint8_t slot, dsd_call_snapshot* out)
 }
 
 void
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const dmr_sm_call_mark* before) {
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state) {
     (void)opts;
     (void)state;
-    (void)before;
 }
 
 void

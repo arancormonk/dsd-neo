@@ -198,6 +198,13 @@ def private_case(binary, root, name, looped):
     return f"{name}: recorded {recorded}" if len(recorded) > 1 else None
 
 
+def private_header_case(binary, root, name, x, y):
+    """An encrypted direct-mode call of another colour code after X's, its header once the repeater loop is over: the header waits for the colour code, and
+    the call is not recorded as a clear one meanwhile."""
+    recorded = [entry for entry in journal(root / name, name, binary, x + y, 1) if entry[0] not in ("100", "101")]
+    return f"{name}: recorded {recorded}" if recorded else None
+
+
 def clear_after_private_case(binary, root, name, x, y):
     """Clear calls that take over from encrypted ones, a header first: they are recorded, on nothing left of X's encryption."""
     alone = dict(journal(root / f"{name}-alone", name, binary, y, 1))
@@ -242,7 +249,8 @@ def main():
                 ("x", "bs", (*both, "3", *X_CALLS)), ("y1", "bs", (*both, "7", "--cc", "1", *Y_CALLS)),
                 ("y2", "bs", (*both, "7", "--cc", "2", *Y_CALLS)), ("mx", "ms", ("--ms", *X_CALLS)),
                 ("my1", "ms", ("--ms", "--cc", "1", *Y_CALLS)), ("my2", "ms", ("--ms", "--cc", "2", *Y_CALLS)),
-                ("mp", "ms", ("--ms", "--alg", "bp", "--cc", "1", *Y_CALLS)), ("xp", "bs", (*both, "3", "--alg", "aes128", *X_CALLS)))}
+                ("mp", "ms", ("--ms", "--alg", "bp", "--cc", "1", *Y_CALLS)), ("xp", "bs", (*both, "3", "--alg", "aes128", *X_CALLS)),
+                ("mq", "ms", ("--ms", "--alg", "bp", "--cc", "2", *Y_CALLS)))}
             signals = {name: future.result() for name, future in signals.items()}
             x, mx = signals["x"][0], signals["mx"][0]
             jobs = []
@@ -271,6 +279,7 @@ def main():
             private = signals["mp"][0][46 * BURST:60 * BURST]
             jobs.append((private_case, "private", private))
             jobs.append((private_case, "private-after-repeater", private + bytes(2000) + x[40 * BURST:60 * BURST]))
+            jobs.append((private_header_case, "private-header", x[:180 * BURST], signals["mq"][0][12 * BURST:80 * BURST]))
             for x_burst in (59, 61):
                 jobs.append((clear_after_private_case, f"clear-after-private-{x_burst}", signals["xp"][0][:x_burst * BURST],
                              signals["y1"][0][20 * BURST:76 * BURST]))

@@ -158,6 +158,7 @@ typedef struct {
     uint32_t receiver_hz; // opts->rtlsdr_center_freq right after the follow tune (the tuner may round it)
     uint8_t crc_flags;    // DSD_CRC_* flags of every fragment of the status
     double armed_m;       // decode clock
+    uint64_t past_epoch;  // the epoch of the slot's last call that was over by then, which it is not for
     uint64_t generation;  // the tuning generation the arming tune completes into
 } dmr_sm_capplus_seed_t;
 
@@ -449,24 +450,14 @@ int dmr_sm_follows_slot(const dmr_sm_ctx_t* ctx, int slot);
  */
 int dmr_sm_names_followed_call(const dmr_sm_ctx_t* ctx, int slot, int is_group, uint32_t target);
 
-/** @brief A slot's call at one moment: its epoch, and whether anything had named it (dmr_sm_mark_calls()). */
-typedef struct {
-    uint64_t epoch;
-    uint8_t named;
-} dmr_sm_call_mark;
-
-/** @brief Mark both slots' calls in @p marks, two of them, for dmr_sm_note_reception_end(). */
-void dmr_sm_mark_calls(const dsd_state* state, dmr_sm_call_mark* marks);
-
 /** @brief The reception a DMR voice reader was in ended with no terminator (issue #1176): the stream's timeline broke as the
  *  receiver left the carrier, or another system took the frequency over. Each slot's call is over for good, and nothing of it
  *  may name, decrypt or record what comes next there before that call's own LC: the slot is retired as for an assignment that
  *  ended (call, record, Capacity Plus seed, followed grant's identity, crypto, talker metadata, packet assembly), and its voice
- *  is held until its next call says how it is encrypted. @p before, NULL for none, marks the calls when the next reception's
- *  first burst was read: one begun or named since is that reception's own and stays, without what it inherited of the last
- *  call's crypto. A grant or a seed that still awaits its call stands; one whose call has come goes, ended or not. The trunk
+ *  is held until its next call says how it is encrypted. A call that the next reception's first burst
+ *  began goes too, and is found again. A grant or a seed that still awaits its call stands; one whose call has come goes, ended or not. The trunk
  *  follow itself, its timers and each slot's last activity included, goes on. */
-void dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const dmr_sm_call_mark* before);
+void dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state);
 
 /** @brief Hand a call that a Capacity Plus channel status followed through the tuning hooks (already tuned to
  *  @p freq_hz) to the machine, which then owns its hangtime, grant timeout and return as for a grant. @p receiver_hz is

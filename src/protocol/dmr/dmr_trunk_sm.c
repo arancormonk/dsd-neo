@@ -1521,6 +1521,10 @@ dmr_sm_capplus_seed_arm(dmr_sm_ctx_t* ctx, const dsd_state* state, int slot, uin
     seed->receiver_hz = receiver_hz;
     seed->crc_flags = crc_flags;
     seed->armed_m = dsd_decode_now_mono_s();
+    dsd_call_snapshot call;
+    if (state != NULL && dsd_call_state_get(state, (uint8_t)slot, &call) > 0) {
+        seed->past_epoch = call.phase == DSD_CALL_PHASE_ACTIVE ? call.epoch - 1U : call.epoch;
+    }
     // A tune accepted as PENDING completes later, so the generation read after the request may or may not include it
     // yet. Read before, the completion this seed belongs to is exactly the next one.
     seed->generation = generation_before_tune + 1U;
@@ -2997,7 +3001,7 @@ dmr_sm_end_slot_reception(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, i
         }
         dmr_slot_retire(state, (uint8_t)s);
         /* A named call on the air since the seed was armed is the one it was for. */
-        if (call != NULL && dmr_sm_call_is_named(call) && call->ended_m >= ctx->capplus_seed[s].armed_m) {
+        if (call != NULL && dmr_sm_call_is_named(call) && call->epoch > ctx->capplus_seed[s].past_epoch) {
             dmr_sm_capplus_seed_clear(ctx, s);
         }
     }
@@ -3011,17 +3015,7 @@ dmr_sm_end_slot_reception(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, i
 }
 
 void
-dmr_sm_mark_calls(const dsd_state* state, dmr_sm_call_mark* marks) {
-    for (int s = 0; s < 2; s++) {
-        dsd_call_snapshot call;
-        const int have = dsd_call_state_get(state, (uint8_t)s, &call) > 0;
-        marks[s].epoch = have ? call.epoch : 0U;
-        marks[s].named = (uint8_t)(have && dmr_sm_call_is_named(&call));
-    }
-}
-
-void
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const dmr_sm_call_mark* before) {
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state) {
     if (!opts || !state) {
         return;
     }
@@ -3029,11 +3023,6 @@ dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const dmr_sm_call_ma
     for (int s = 0; s < 2; s++) {
         dsd_call_snapshot call;
         const int have = dsd_call_state_get(state, (uint8_t)s, &call) > 0;
-        if (have && call.phase == DSD_CALL_PHASE_ACTIVE && before != NULL
-            && (call.epoch != before[s].epoch || (!before[s].named && dmr_sm_call_is_named(&call)))) {
-            dmr_slot_drop_inherited_crypto(state, (uint8_t)s);
-            continue;
-        }
         dmr_sm_end_slot_reception(dmr_sm_get_ctx(), opts, state, s, have ? &call : NULL, now_m);
     }
 }
