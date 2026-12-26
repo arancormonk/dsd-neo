@@ -86,6 +86,8 @@ int dmr_enc_class_established_enc(const dsd_state* state, uint8_t slot);
  *   trunking or before the trunk's owner is known (dmr_sm_note_operator_leave());
  * - the engine's reading of the receiver, for another trunk machine's tune (P25, NXDN) through the tune hooks and for
  *   an operator's manual move under P25 or NXDN trunking with DMR decoding on (dmr_sm_note_foreign_operator_leave()).
+ * - a voice reader whose reception ended on a break in the stream or a lost slot order while the receiver did not stay on the
+ *   carrier (dmr_sm_note_reception_end()).
  * Never at a no-carrier pass or a stream gap, which stay on the carrier, nor at the run's first landing; a run starts
  * with no slot held, whatever an earlier run on the same state left. docs/code_map.md (the encrypted-audio verdict)
  * has the rules in full. */

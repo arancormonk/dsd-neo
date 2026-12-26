@@ -2967,33 +2967,70 @@ dmr_sm_retire_slot(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int s, d
     dmr_slot_retire(state, (uint8_t)s);
 }
 
-void
-dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const uint64_t* call_epochs) {
-    if (!opts || !state) {
-        return;
-    }
-    dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
-    const double now_m = dsd_decode_now_mono_s();
-    for (int s = 0; s < 2; s++) {
-        dsd_call_snapshot call;
-        const int active = dsd_call_state_get(state, (uint8_t)s, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
-        if (active && call_epochs != NULL && call.epoch != call_epochs[s]) {
-            continue;
-        }
-        if (active) {
-            /* A slotless grant whose call a checked LC named here has had its call. */
-            if (ctx->state == DMR_SM_TUNED && ctx->vc_slot < 0 && dmr_sm_slot_lc_holds_call(ctx, state, s)) {
-                ctx->vc_identity_known = 0;
-                ctx->vc_identity_published = 1;
-            }
-            dmr_sm_retire_slot(ctx, opts, state, s, now_m);
-            continue;
-        }
+/* Whether the call a checked LC named on slot @p s of the followed carrier has come, ended since or not. */
+static int
+dmr_sm_slot_lc_had_call(const dmr_sm_ctx_t* ctx, const dsd_state* state, int s) {
+    const dmr_sm_slot_ctx_t* rec = &ctx->slots[s];
+    dsd_call_snapshot call;
+    return dmr_sm_slot_lc_names_call(rec, ctx->vc_freq_hz) && rec->call_epoch != 0U
+           && dsd_call_state_get(state, (uint8_t)s, &call) > 0
+           && dsd_call_snapshot_transmission(&call) == rec->call_epoch;
+}
+
+/* Slot @p s's part of the reception that ended (dmr_sm_note_reception_end()), @p call the slot's last call, NULL for none. */
+static void
+dmr_sm_end_slot_reception(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int s, const dsd_call_snapshot* call,
+                          double now_m) {
+    const int had_call = dmr_sm_slot_lc_had_call(ctx, state, s);
+    if (call != NULL && call->phase == DSD_CALL_PHASE_ACTIVE) {
+        const double last_active_m = ctx->slots[s].last_active_m; /* the follow's hangtime runs from it */
+        dmr_sm_retire_slot(ctx, opts, state, s, now_m);
+        ctx->slots[s].last_active_m = last_active_m;
+    } else {
         /* No call to resume either: one a sync loss ended is final now. */
         if (dsd_call_state_end_ex(state, (uint8_t)s, now_m, DSD_CALL_END_EXPLICIT) > 0) {
             dsd_event_sync_slot(opts, state, (uint8_t)s);
         }
         dmr_slot_retire(state, (uint8_t)s);
+        const double since = dmr_sm_capplus_seed_since(ctx, &ctx->capplus_seed[s]);
+        if (call != NULL && call->started_m >= since && !dmr_sm_capplus_call_is_unnamed_since(call, since)) {
+            dmr_sm_capplus_seed_clear(ctx, s); /* the call it was for has come */
+        }
+    }
+    if (had_call) {
+        dmr_sm_slot_identity_clear(&ctx->slots[s]);
+        if (ctx->state == DMR_SM_TUNED && (ctx->vc_slot < 0 || ctx->vc_slot == s)) {
+            ctx->vc_identity_known = 0;
+            ctx->vc_identity_published = 1;
+        }
+    }
+}
+
+void
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const uint64_t* call_epochs) {
+    if (!opts || !state) {
+        return;
+    }
+    const double now_m = dsd_decode_now_mono_s();
+    for (int s = 0; s < 2; s++) {
+        dsd_call_snapshot call;
+        const int have = dsd_call_state_get(state, (uint8_t)s, &call) > 0;
+        if (have && call.phase == DSD_CALL_PHASE_ACTIVE && call_epochs != NULL && call.epoch != call_epochs[s]) {
+            continue;
+        }
+        dmr_sm_end_slot_reception(dmr_sm_get_ctx(), opts, state, s, have ? &call : NULL, now_m);
+    }
+}
+
+void
+dmr_sm_note_unnamed_call_end(dsd_opts* opts, dsd_state* state, int slot) {
+    if (!opts || !state || slot < 0 || slot > 1) {
+        return;
+    }
+    dsd_call_snapshot call;
+    if (dsd_call_state_get(state, (uint8_t)slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
+        && dmr_sm_capplus_call_is_unnamed_since(&call, 0.0)) {
+        dmr_sm_end_slot_reception(dmr_sm_get_ctx(), opts, state, slot, &call, dsd_decode_now_mono_s());
     }
 }
 

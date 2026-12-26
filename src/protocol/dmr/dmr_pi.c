@@ -364,10 +364,14 @@ dmr_pi_note_verified_first(const dsd_opts* opts, dsd_state* state, uint8_t mfid,
        names no cipher the decoder knows for its vendor (ALG ID 0, or one it has no keystream for, such as a Kirisun ALG
        ID 0x80 beside service options without the privacy bit, which would read as clear) still says the call is
        encrypted, with nothing to judge its frames by: they stay held, not played as clear. */
-    /* Direct-mode traffic and the single-slot decoder without trunking have no hold, and their PI ends none, as their
-       checked LC ends none (dsd_dmr_voice_hold_applies()): a repeater slot's hold stays for that slot's own word. */
-    if (known && dsd_dmr_voice_hold_applies(opts, state)) {
-        dmr_enc_class_release_hold(state, slot);
+    /* For direct-mode traffic and on the single-slot decoder without trunking a PI ends the shared lane's hold alone, as a
+       checked LC does (dsd_dmr_voice_hold_applies()): a repeater slot's stays for that slot's own word. */
+    if (known) {
+        if (dsd_dmr_voice_hold_applies(opts, state)) {
+            dmr_enc_class_release_hold(state, slot);
+        } else {
+            state->dmr_lane_voice_held = 0U;
+        }
     }
     /* Under -F the burst decoder accepts a PI whose CRC failed against the standard mask as RAS: that is no check of its
        content, and trust comes only from a CRC (or the Hytera checksum) that passed (CRC/FEC provenance). */

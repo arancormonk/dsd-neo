@@ -274,6 +274,15 @@ dsd_dmr_voice_hold_applies(const dsd_opts* opts, const dsd_state* state) {
     return 1;
 }
 
+int
+dsd_dmr_voice_held(const dsd_opts* opts, const dsd_state* state, int slot) {
+    if (state == NULL) {
+        return 0;
+    }
+    return dsd_dmr_voice_hold_applies(opts, state) ? state->dmr_enc_class_held[slot == 1 ? 1 : 0] != 0U
+                                                   : state->dmr_lane_voice_held != 0U;
+}
+
 // The --dmr-force-algid value, or 0 when none is in force. state->M doubles as the scrambler
 // key for 0/1 and as the 0x16 Hytera marker, neither of which is a forced ALG ID.
 int

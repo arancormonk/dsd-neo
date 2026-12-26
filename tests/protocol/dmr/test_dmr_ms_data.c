@@ -1127,11 +1127,34 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
         assert(state->dmr_mono_rx_slot == (broken ? DSD_DMR_MONO_RX_PENDING : DSD_DMR_MONO_RX_TS1));
         assert(state->dmr_mono_rx_candidate == (broken ? DSD_DMR_MONO_RX_NONE : DSD_DMR_MONO_RX_TS2));
         assert(g_reception_ends == broken); /* the next reception's voice is not this call's */
+        assert(state->dmr_lane_voice_held == broken);
         assert(state->dmrburstL == (broken ? 17U : 16U));
         assert(state->dmr_stereo == 0 && state->dmr_ms_mode == 0);
         free(state);
         free(opts);
     }
+}
+
+/* The tuner stayed on the carrier under the break (an RTL stream's flush for a PPM correction): the call goes on, not held. */
+static void
+test_ms_break_on_the_same_carrier_keeps_the_call(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    reset_fixture();
+    load_voice_stream();
+    opts->pulse_digi_out_channels = 1;
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->rtlsdr_center_freq = 450000000U;
+    open_voice_gate(state, 11U);
+    g_epoch_at = 1152U + 30U;
+
+    dmrMS(opts, state);
+
+    assert(state->dmr_confidence_locked == 0U); /* the reception is found again */
+    assert(g_reception_ends == 0 && state->dmr_lane_voice_held == 0U);
+    free(state);
+    free(opts);
 }
 
 /* One EMB before a break and one after it are two receptions': the second must not complete the lock the first began. */
@@ -2183,6 +2206,7 @@ main(void) {
     test_ms_voice_superframe_split_by_a_carrier_boundary_is_dropped();
     test_ms_voice_superframe_split_by_a_timeline_break_is_dropped();
     test_ms_break_ends_an_unproven_colour_code();
+    test_ms_break_on_the_same_carrier_keeps_the_call();
     test_ms_break_with_an_interruption_is_settled_once();
     test_ms_carrier_boundary_with_its_timeline_primes_the_next_sync();
     test_ms_bootstrap_split_by_a_timeline_break_is_dropped();

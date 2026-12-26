@@ -2545,6 +2545,10 @@ struct dsd_state {
      * PI header says (dmr_enc_class_release_hold()). 0 when a run starts, whatever an earlier run on the same state
      * left (a host may run one state more than once). */
     uint8_t dmr_enc_class_held[2];
+    /* The same for the one lane both timeslots share where that hold does not apply (dsd_dmr_voice_hold_applies()): a reception
+     * there ended on a break in the stream (issue #1176), and no LC or PI header has said since how the next one's voice is
+     * encrypted. Apart from the slots', since a word on the shared lane speaks for no repeater slot. */
+    uint8_t dmr_lane_voice_held;
     /* Whether the receiver has landed on a carrier yet in this run (any landing: the run's first stream, a tune, a scan
        row or park; dsd_engine_note_run_start()). The run's first landing holds no DMR slot's voice; every later one,
        any carrier boundary or trunk-scan park, does. A run starts landed unless a trunk scan configured for it

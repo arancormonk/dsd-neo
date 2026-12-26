@@ -455,8 +455,13 @@ int dmr_sm_names_followed_call(const dmr_sm_ctx_t* ctx, int slot, int is_group, 
  *  Capacity Plus seed, followed grant's identity, crypto, talker metadata, packet assembly), and its voice is held until its
  *  next call says how it is encrypted. @p call_epochs, NULL for none, holds each slot's call epoch when the next reception's
  *  first burst was read: a later call is that reception's own, so its slot is left alone. A grant or a seed that still
- *  awaits its call on a slot with none stands. The trunk follow itself, its timers included, goes on. */
+ *  awaits its call on a slot with none stands; one whose call has come goes, ended or not. The trunk follow itself, its
+ *  timers and each slot's last activity included, goes on. */
 void dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const uint64_t* call_epochs);
+
+/** @brief A data burst that may be another reception's first comes on @p slot: a call there that nothing has named ends, as
+ *  dmr_sm_note_reception_end() ends one, so a header does not take that call's voice for its own. */
+void dmr_sm_note_unnamed_call_end(dsd_opts* opts, dsd_state* state, int slot);
 
 /** @brief Hand a call that a Capacity Plus channel status followed through the tuning hooks (already tuned to
  *  @p freq_hz) to the machine, which then owns its hangtime, grant timeout and return as for a grant. @p receiver_hz is

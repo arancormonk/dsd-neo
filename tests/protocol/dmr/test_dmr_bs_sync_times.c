@@ -62,10 +62,12 @@ static size_t g_boundary_at = SIZE_MAX;
 /* The read a Signal search's yield (or a stalled live read) interrupts: getSymbol() records the interruption there and
    stands erasures in for every symbol after it; SIZE_MAX for none. */
 static size_t g_interrupt_at = SIZE_MAX;
+static dsd_opts* g_epoch_center_opts;   /* the options whose tuner the break moves */
 static size_t g_new_call_at = SIZE_MAX; /* slot 1's call becomes another */
 static unsigned int g_reception_ends;
 static uint64_t g_reception_epochs[2]; /* those its calls were judged by; UINT64_MAX: whatever call is there */
 static uint64_t g_call_epoch[2];
+static int g_unnamed_end_slot = -1; /* where a call nothing has named was ended */
 /* The read just before whose symbol the stream's timeline breaks (dsd_state_begin_symbol_epoch()); SIZE_MAX for none. */
 static size_t g_epoch_at = SIZE_MAX;
 static int g_continuous_voice;
@@ -185,10 +187,12 @@ reset_spies(void) {
     g_boundary_at = SIZE_MAX;
     g_interrupt_at = SIZE_MAX;
     g_new_call_at = SIZE_MAX;
+    g_epoch_center_opts = NULL;
     g_reception_ends = 0U;
     DSD_MEMSET(g_reception_epochs, 0, sizeof(g_reception_epochs));
     g_call_epoch[0] = 7U;
     g_call_epoch[1] = 8U;
+    g_unnamed_end_slot = -1;
     g_epoch_at = SIZE_MAX;
     g_continuous_voice = 0;
     g_open_left_calls = 0;
@@ -411,6 +415,9 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     (void)opts;
     if (g_dibit_index == g_epoch_at && state != NULL) {
         dsd_state_begin_symbol_epoch(state);
+        if (g_epoch_center_opts != NULL) {
+            g_epoch_center_opts->rtlsdr_center_freq += 1000000U;
+        }
     }
     if (state != NULL) {
         state->symbol_clock++;
@@ -659,6 +666,13 @@ dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, const uint64_t* call
     g_reception_ends++;
     g_reception_epochs[0] = call_epochs != NULL ? call_epochs[0] : UINT64_MAX;
     g_reception_epochs[1] = call_epochs != NULL ? call_epochs[1] : UINT64_MAX;
+}
+
+void
+dmr_sm_note_unnamed_call_end(dsd_opts* opts, dsd_state* state, int slot) {
+    (void)opts;
+    (void)state;
+    g_unnamed_end_slot = slot;
 }
 
 int
@@ -2657,16 +2671,43 @@ test_bs_bootstrap_frames_carry_each_bits_confidence(void) {
     free_fixture(opts, state);
 }
 
+/* The first data burst against the confirmed order may be a takeover's: a call nothing has named ends on the slot its TACT names
+   before it is dispatched. One in order, or whose TACT needed a correction, ends none. */
+static void
+test_bs_contrary_data_burst_ends_an_unnamed_call(void) {
+    static const uint8_t burst_a[6] = {1U, 1U, 0U, 0U, 0U, 0U};
+    static const uint8_t slots[2][6] = {{1U, 0U, 1U, 0U, 1U, 0U}, {1U, 0U, 1U, 0U, 0U, 0U}};
+
+    enum { IN_ORDER = 0, CONTRARY, CORRECTED, CASES };
+
+    for (int which = IN_ORDER; which < CASES; which++) {
+        dsd_opts* opts;
+        dsd_state* state;
+        new_fixture(&opts, &state);
+        state->currentslot = 0;
+        load_burst_run(slots[which == IN_ORDER ? 0 : 1], burst_a, 6U);
+        set_sync_dibits((size_t)144U * 4U, DMR_BS_DATA_SYNC);
+        g_hamming_corrects_at = which == CORRECTED ? 5U : 0U;
+        g_any_voice_open = 1;
+
+        dmrBS(opts, state);
+
+        assert(g_data_sync_calls == 1U && g_unnamed_end_slot == (which == CONTRARY ? 0 : -1));
+        free_fixture(opts, state);
+    }
+}
+
 /* The calls of a reception that ended on a break or a lost slot order end with it; after a lost order only those begun before
    the first burst against it, which may have begun the next reception's (here on slot 1). A loop that ends otherwise, or where
-   the engine settles the calls, leaves them. */
+   the engine settles the calls, leaves them, and so does a break under which the tuner stayed on the carrier: an RTL stream
+   flushes for a grant on it and for a PPM correction. */
 static void
 test_bs_ended_reception_ends_its_calls(void) {
     static const uint8_t contrary[6] = {1U, 0U, 1U, 1U, 0U, 1U};
     static const uint8_t in_order[6] = {1U, 0U, 1U, 0U, 1U, 0U};
     static const uint8_t burst_a[6] = {1U, 1U, 0U, 0U, 0U, 0U};
 
-    enum { ORDER_LOST = 0, BROKEN, STREAM_GAP, INPUT_ENDS, CASES };
+    enum { ORDER_LOST = 0, BROKEN, TUNER_MOVED, REPLAY_BEGAN_AGAIN, TUNER_STAYED, STREAM_GAP, INPUT_ENDS, CASES };
 
     for (int which = ORDER_LOST; which < CASES; which++) {
         dsd_opts* opts;
@@ -2676,7 +2717,15 @@ test_bs_ended_reception_ends_its_calls(void) {
         load_burst_run(which == ORDER_LOST ? contrary : in_order, burst_a, 6U);
         g_any_voice_open = 1;
         g_new_call_at = (size_t)144U * 3U + 12U; /* once the first contrary CACH is read */
-        g_epoch_at = which == BROKEN || which == STREAM_GAP ? (size_t)144U * 4U : SIZE_MAX;
+        const int broken = which >= BROKEN && which <= STREAM_GAP;
+        g_epoch_at = broken ? (size_t)144U * 4U : SIZE_MAX;
+        if (which >= TUNER_MOVED && which <= TUNER_STAYED) {
+            opts->audio_in_type = AUDIO_IN_RTL;
+            opts->rtlsdr_center_freq = 450000000U;
+            DSD_SNPRINTF(opts->audio_in_dev, sizeof(opts->audio_in_dev), "%s",
+                         which == REPLAY_BEGAN_AGAIN ? "iqreplay" : "rtl:0:450M");
+            g_epoch_center_opts = which == TUNER_MOVED ? opts : NULL;
+        }
         if (which == STREAM_GAP) {
             state->input_interrupt_reason = DSD_INTERRUPT_STREAM_GAP;
             g_interrupt_at = g_epoch_at;
@@ -2684,9 +2733,10 @@ test_bs_ended_reception_ends_its_calls(void) {
 
         dmrBS(opts, state);
 
-        assert(g_reception_ends == (which == ORDER_LOST || which == BROKEN ? 1U : 0U));
+        assert(g_reception_ends == (which <= REPLAY_BEGAN_AGAIN ? 1U : 0U));
         assert(which != ORDER_LOST || (g_reception_epochs[0] == 7U && g_reception_epochs[1] == 8U));
-        assert(which != BROKEN || (g_reception_epochs[0] == UINT64_MAX && g_reception_epochs[1] == UINT64_MAX));
+        assert(which == ORDER_LOST || g_reception_ends == 0U
+               || (g_reception_epochs[0] == UINT64_MAX && g_reception_epochs[1] == UINT64_MAX));
         free_fixture(opts, state);
     }
 }
@@ -2810,6 +2860,7 @@ main(void) {
     test_bs_break_with_an_interruption_is_settled_once();
     test_bs_two_whole_contrary_tacts_end_the_loop();
     test_bs_ended_reception_ends_its_calls();
+    test_bs_contrary_data_burst_ends_an_unnamed_call();
     test_bs_cut_cach_is_no_contrary_tact();
     test_bs_cut_cach_names_no_slot();
     test_bs_loop_end_leaves_no_voice_hint();

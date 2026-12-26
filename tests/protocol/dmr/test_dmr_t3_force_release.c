@@ -787,7 +787,7 @@ test_publication_takes_the_bursts_own_verdict(void) {
 static void
 test_reception_end_retires_the_grant(void) {
     for (int slotless = 0; slotless < 2; slotless++) {
-        for (int retired = 0; retired < 2; retired++) {
+        for (int retired = 0; retired < 3; retired++) {
             init_env();
             if (slotless) {
                 dmr_sm_emit_group_grant(&opts, &state, VC_HZ, /*lpcn*/ 0, /*tg*/ 1234, /*src*/ 42);
@@ -796,6 +796,9 @@ test_reception_end_retires_the_grant(void) {
             }
             observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 1234U, 42U);
             dmr_sm_note_lc_identity(&opts, &state, 0, DSD_CALL_KIND_GROUP_VOICE, 1234U, 42U);
+            if (retired == 2) {
+                assert(dsd_call_state_end_ex(&state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
+            }
             if (retired) {
                 dmr_sm_note_reception_end(&opts, &state, NULL);
             } else {
@@ -814,11 +817,14 @@ test_reception_end_retires_the_grant(void) {
 /* So with a Capacity Plus status's seed whose call a checked LC named. */
 static void
 test_reception_end_drops_the_seed(void) {
-    for (int retired = 0; retired < 2; retired++) {
+    for (int retired = 0; retired < 3; retired++) {
         init_env();
-        observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 700U, 70U);
         dmr_sm_capplus_seed_arm(dmr_sm_get_ctx(), &state, 1, 700U, 2, VC_HZ, opts.rtlsdr_center_freq, 0U,
                                 dsd_trunk_tuning_generation() - 1U);
+        observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 700U, 70U);
+        if (retired == 2) {
+            assert(dsd_call_state_end_ex(&state, 1U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
+        }
         if (retired) {
             dmr_sm_note_reception_end(&opts, &state, NULL);
         } else {
@@ -842,6 +848,48 @@ test_reception_end_keeps_a_fresh_grant(void) {
     accepted_voice_sync(0U);
     dsd_call_snapshot call;
     assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.ota_target_id == 1234U);
+}
+
+/* The follow's hangtime still runs from the slot's last voice, also where the receive policy leaves only that slot's to count. */
+static void
+test_reception_end_keeps_the_hangtime(void) {
+    init_env();
+    dsd_decode_clock_use_test(k_t0_ns);
+    clock_at_ms(0U);
+    opts.frame_dmr = 1;
+    opts.trunk_hangtime = 2.0F;
+    dmr_sm_init(&opts, &state);
+    dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 0, /*tg*/ 1234, /*src*/ 42);
+    assert(dsd_receive_edit_parse(&opts.receive, DSD_RECEIVE_SLOT, 1, "", "2", "", NULL, 0) == 0); // TS2 blocked
+    observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 1234U, 42U);
+    for (uint64_t ms = 0U; ms <= 8000U; ms += 360U) {
+        clock_at_ms(ms);
+        accepted_voice_sync(0U);
+    }
+    dmr_sm_note_reception_end(&opts, &state, NULL);
+    clock_at_ms(8100U);
+    dmr_sm_tick_ctx(dmr_sm_get_ctx(), &opts, &state);
+    assert(opts.trunk_is_tuned == 1);
+    clock_at_ms(11000U);
+    dmr_sm_tick_ctx(dmr_sm_get_ctx(), &opts, &state);
+    assert(opts.trunk_is_tuned == 0);
+    DSD_MEMSET(&opts.receive, 0, sizeof(opts.receive));
+    dsd_decode_clock_use_system();
+}
+
+/* A call nothing has named ends before a header that may be another reception's; a named one does not. */
+static void
+test_unnamed_call_ends_before_a_header(void) {
+    init_env();
+    observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
+    observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 101U, 11U);
+    dmr_sm_note_unnamed_call_end(&opts, &state, 0);
+    dmr_sm_note_unnamed_call_end(&opts, &state, 1);
+    dsd_call_snapshot call;
+    assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED);
+    assert(state.dmr_enc_class_held[0] == 1U);
+    assert(dsd_call_state_get(&state, 1U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE);
+    assert(state.dmr_enc_class_held[1] == 0U);
 }
 
 /* Each slot's call and privacy go, and its voice is held; a call begun since the epochs given is the next reception's and
@@ -1134,6 +1182,8 @@ main(int argc, char** argv) {
     test_reception_end_drops_the_seed();
     test_reception_end_keeps_a_fresh_grant();
     test_reception_end_judges_calls_by_epoch();
+    test_reception_end_keeps_the_hangtime();
+    test_unnamed_call_ends_before_a_header();
     test_p_clear_mono_stays_on_followed_slot();
     test_p_clear_named_tscc_becomes_candidate();
     test_p_clear_tscc_uses_the_users_channels();

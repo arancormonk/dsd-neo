@@ -13,7 +13,8 @@ phase, on one 144-symbol grid or on two, under one colour code or two; the MS re
 Splice: Y follows X at once on the same grid, in the other slot order, with no break. Only the bursts read before two
 TACTs told the order apart may go to the wrong slot.
 
-Recording: the voice Y sends before its own identity is read is not X's call's, whose recording ends with X.
+Recording: the voice Y sends before its own identity is read is not X's call's, whose recording ends with X, and an encrypted
+call's voice is not recorded before its LC says so.
 
 Slot preference: a call on slot 2 that starts right after the loop ended under a call on slot 1 is heard whichever slot is
 preferred.
@@ -167,19 +168,33 @@ def recording_case(binary, root, name, x, y, looped):
         home = root / f"{name}-{part}"
         (home / "calls").mkdir(parents=True)
         run(binary, home, name, dibits, ("-P", "-7", "calls", "--wav-journal", "journal"), passes)
-        lengths = {}
+        lengths, heard = {}, 0
         for line in (home / "journal").read_text().splitlines():
             entry = json.loads(line)
             if entry.get("type") == "publish":
                 lengths.setdefault(str(entry["target"]), entry["duration_ms"])
-        return {target: length for target, length in lengths.items() if target in ("100", "101")}
+                heard += str(entry["target"]) == "200"
+        return {target: length for target, length in lengths.items() if target in ("100", "101")}, heard
 
-    alone = recorded("alone", x, 1)
-    both = recorded("both", y + bytes(2000) + x if looped else x + y, 2 if looped else 1)
+    alone, _ = recorded("alone", x, 1)
+    both, heard = recorded("both", y + bytes(2000) + x if looped else x + y, 2 if looped else 1)
     spare = 0 if looped else 60
     if "100" not in alone or alone.keys() != both.keys() or any(both[t] > alone[t] + spare for t in alone):
         return f"{name}: X's recordings last {both} ms, alone {alone}"
+    if heard != (2 if looped else 1):  # Y's own voice is recorded again once its LC is read
+        return f"{name}: Y's call was recorded {heard} times"
     return None
+
+
+def private_case(binary, root, burst):
+    """An encrypted direct-mode call with no key, met inside a superframe on every pass of a looped capture: once a pass is over,
+    the next one's voice is held until its own LC, so nothing of it is recorded."""
+    (root / "private" / "calls").mkdir(parents=True)
+    # The first pass is a cold start, whose voice before its LC plays as ever: only the passes after it count.
+    run(binary, root / "private", "private", burst, ("-P", "-7", "calls", "--wav-journal", "journal"), 4)
+    entries = [json.loads(line) for line in (root / "private" / "journal").read_text().splitlines()]
+    recorded = [entry["duration_ms"] for entry in entries if entry.get("type") == "publish"]
+    return f"private: recorded {recorded} ms" if len(recorded) > 1 else None
 
 
 def preference_case(binary, root, x, y):
@@ -216,7 +231,8 @@ def main():
             signals = {name: pool.submit(generate, generator, root, name, kind, options) for name, kind, options in (
                 ("x", "bs", (*both, "3", *X_CALLS)), ("y1", "bs", (*both, "7", "--cc", "1", *Y_CALLS)),
                 ("y2", "bs", (*both, "7", "--cc", "2", *Y_CALLS)), ("mx", "ms", ("--ms", *X_CALLS)),
-                ("my1", "ms", ("--ms", "--cc", "1", *Y_CALLS)), ("my2", "ms", ("--ms", "--cc", "2", *Y_CALLS)))}
+                ("my1", "ms", ("--ms", "--cc", "1", *Y_CALLS)), ("my2", "ms", ("--ms", "--cc", "2", *Y_CALLS)),
+                ("mp", "ms", ("--ms", "--alg", "bp", *X_CALLS)))}
             signals = {name: future.result() for name, future in signals.items()}
             x, mx = signals["x"][0], signals["mx"][0]
             jobs = []
@@ -242,6 +258,7 @@ def main():
             y, my = (signals[name][0][19 * BURST:49 * BURST] for name in ("y1", "my1"))
             for x_burst in (58, 60):
                 jobs.append((recording_case, f"recording-splice-{x_burst}", x[:x_burst * BURST], y, False))
+            jobs.append((private_case, signals["mp"][0][46 * BURST:60 * BURST]))
             jobs.append((recording_case, "recording-break", x[:60 * BURST], y, True))
             jobs.append((recording_case, "recording-break-ms", mx[:60 * BURST], my, True))
             results = [pool.submit(job[0], binary, root, *job[1:]) for job in jobs]
