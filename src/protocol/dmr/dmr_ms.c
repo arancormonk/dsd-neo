@@ -634,17 +634,16 @@ dmr_ms_decode_bootstrap_frames(dsd_opts* opts, dsd_state* state, dmr_ms_voice_fr
 }
 
 /* After a break in the stream's timeline what comes next is another reception's (issue #1176): 1 once the data blocks and CACH
-   fragments gathered, the voice gate with any unproven colour code, and the lane's voice hint (17: none yet, initState()) are
-   cleared. The gate stays locked on
-   its colour code: an MS header is dispatched before a lock, and would take what was heard of the last system for its own, so
-   another code has to repeat first (dmr_confidence.c). */
+   fragments gathered, the colour-code gate and the lane's voice hint (17: none yet, initState()) are cleared. The published
+   colour code stays until the gate locks again: the RAS evidence is told by it that the next code is another
+   (dmr_ras_note_color_code()), and a header of another code waits for that lock (dmr_data.c). */
 static int
 dmr_ms_leave_broken_timeline(dsd_opts* opts, dsd_state* state, const dmr_ms_reception* at) {
     if (!dmr_ms_timeline_broke(state, at)) {
         return 0;
     }
     dmr_reset_blocks(opts, state);
-    dmr_confidence_end_reception(state);
+    dmr_confidence_reset(state);
     state->dmrburstL = 17;
     return 1;
 }

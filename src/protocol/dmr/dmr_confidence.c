@@ -91,16 +91,6 @@ dmr_confidence_reset_slot(dsd_state* state, unsigned int slot) {
     state->dmr_confidence_voice_m[slot] = 0.0;
 }
 
-void
-dmr_confidence_end_reception(dsd_state* state) {
-    if (!state) {
-        return;
-    }
-    state->dmr_confidence_candidate_cc = DMR_CONFIDENCE_UNKNOWN_CC;
-    state->dmr_confidence_candidate_count = 0;
-    dmr_confidence_clear_voice(state);
-}
-
 static dmr_confidence_result
 dmr_confidence_observe_cc(const dsd_opts* opts, dsd_state* state, unsigned int color_code, int may_lock, int defer) {
     if (!state || !dmr_confidence_valid_cc(color_code)) {

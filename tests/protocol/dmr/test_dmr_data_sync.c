@@ -480,32 +480,34 @@ test_ms_header_of_another_system_waits_for_the_lock(void) {
     enum { OTHER_CODE = 0, OTHER_CODE_LOCKED, SAME_CODE, STALE, CASES };
 
     for (int which = OTHER_CODE; which < CASES; which++) {
-        static dsd_opts opts;
-        static dsd_state state;
-        static int payload[90];
-        static dsd_dibit_soft_t reliab[90];
-        DSD_MEMSET(&opts, 0, sizeof(opts));
-        prepare_state(&state, payload, reliab);
+        int payload[90];
+        dsd_dibit_soft_t reliab[90];
+        dsd_opts* opts = calloc(1, sizeof(*opts));
+        dsd_state* state = calloc(1, sizeof(*state));
+        assert(opts != NULL && state != NULL);
+        prepare_state(state, payload, reliab);
         reset_fixture();
-        state.dmr_ms_mode = 1;
-        state.dmr_color_code = 16;
+        state->dmr_ms_mode = 1;
+        state->dmr_color_code = 16;
         g_decoded_burst = 1; /* voice LC header */
         g_decoded_color = 7;
         g_confidence_result = which == OTHER_CODE_LOCKED ? DMR_CONFIDENCE_LOCKED : DMR_CONFIDENCE_PENDING;
-        dsd_rxid_note_access(&state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE,
+        dsd_rxid_note_access(state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE,
                              which == SAME_CODE ? 7U : 2U);
-        dsd_rxid_note_dmr_xpt_free_lcn(&state, 1U);
+        dsd_rxid_note_dmr_xpt_free_lcn(state, 1U);
         if (which == STALE) {
-            dsd_rxid_mark_stale(&state);
+            dsd_rxid_mark_stale(state);
         }
 
-        dmr_data_sync(&opts, &state);
+        dmr_data_sync(opts, state);
 
         assert(g_handler_calls == (which == OTHER_CODE ? 0 : 1));
         assert(g_reset_calls == 0);
         if (which == OTHER_CODE_LOCKED) {
             assert(g_handler_rxid.access == 7U && (g_handler_rxid.fresh & DSD_RXID_DMR_XPT_FREE_LCN) == 0U);
         }
+        free(state);
+        free(opts);
     }
 }
 

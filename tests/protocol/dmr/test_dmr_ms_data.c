@@ -1108,7 +1108,8 @@ test_ms_voice_superframe_split_by_a_timeline_break_is_dropped(void) {
         assert(g_process_mbe_calls == 12 + (3 * k_case[c].lcs));
         assert(g_stream_index == k_case[c].read_to);
         assert(state->dmr_confidence_voice_open[0] == (broken ? 0U : 1U));
-        assert(state->dmr_confidence_locked == 1U && state->dmr_color_code == 11);
+        assert(state->dmr_confidence_locked == (broken ? 0U : 1U));
+        assert(state->dmr_color_code == 11); /* until the gate locks again */
         assert(g_reset_blocks_calls == broken);
         assert(state->dmrburstL == (broken ? 17U : 16U));
         assert(state->dmr_stereo == 0 && state->dmr_ms_mode == 0);
@@ -1141,7 +1142,7 @@ test_ms_break_ends_an_unproven_colour_code(void) {
 }
 
 /* A break and an input interruption on one read: a gap in the radio stream is the engine's to settle, a command's or a search's
-   yield is not, so after one the reader still closes the voice gate and clears its hint. */
+   yield is not, so after one the reader still resets the gate and clears its hint. */
 static void
 test_ms_break_with_an_interruption_is_settled_once(void) {
     for (int gap = 0; gap < 2; gap++) {
@@ -1219,7 +1220,7 @@ test_ms_bootstrap_split_by_a_timeline_break_is_dropped(void) {
         assert(g_process_mbe_calls == k_case[c].frames);
         assert(g_stream_index == k_case[c].read_to);
         assert(state->dmr_confidence_voice_open[0] == 0U);
-        assert(state->dmr_confidence_locked == 1U && state->dmr_color_code == 1);
+        assert(state->dmr_confidence_locked == 0U && state->dmr_color_code == 1);
         assert(state->dmr_stereo == 0 && state->dmr_ms_mode == 0);
         free(state);
         free(opts);

@@ -2709,8 +2709,7 @@ code, which ended the call and published the noise as `DMR_CC_<n>__TGT_0_SRC_0`.
 (`--pulse rc`) and joins two systems' calls into symbol captures. Looped with `-~`, a capture starts over in the middle of
 the second system's calls: a break in the stream, as a retune leaves one. The pass after it must decode exactly what the
 first pass decoded from a cold start, frame for frame and call for call, with the two systems' bursts on one 144-symbol
-grid or two, in either slot order, under one colour code or two; the MS reader has the same under one, since after a break it
-takes another colour code only once it repeats. A splice with no break in
+grid or two, in either slot order, under one colour code or two, on the BS and the MS reader. A splice with no break in
 the other slot order may put only the first burst on the wrong slot, and a call on slot 2 after the loop ended under slot 1's
 must be heard with either slot preferred (`-z`, peak of the static WAV). It does not show what a tuner's landing does to the
 symbols around the break.
