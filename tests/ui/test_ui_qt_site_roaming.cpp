@@ -1932,6 +1932,85 @@ check_roaming_sites_by_receiver() {
           "by receiver: a tie of forty goes to the first");
 }
 
+void
+with_app_receiver(Rig& rig, bool appReceiver) {
+    if (appReceiver) {
+        check(rig.prefs.setAppReceiver({{"kind", "airspy"}}), "receiver edits: an app receiver");
+    }
+}
+
+void
+receiver_as_saved(Rig& rig, bool appReceiver) {
+    if (appReceiver) {
+        check(rig.prefs.setAppReceiver({{"kind", QString()}}), "receiver edits: As saved");
+    }
+}
+
+/* check_executor_receiver_edits() for row @p site, 0 the running one and 1 the destination, once the switch began. */
+void
+check_receiver_edits_in_switch(bool appReceiver, int site) {
+    using Phase = dsd_qt::DecoderHost::SessionState;
+    const QVariantMap moved{{"host", "192.0.2.10"}};
+    const QVariantMap back{{"host", "127.0.0.1"}};
+    {
+        // The site while the session stops: the start after the stop is refused, and listening stays stopped.
+        Rig rig;
+        with_app_receiver(rig, appReceiver);
+        rig.qualifyB();
+        check(rig.host.phase == Phase::Stopping, "receiver edits: the switch stops");
+        check(rig.systems.update(site, moved), "receiver edits: a site moves while it stops");
+        rig.host.setPhase(Phase::Idle);
+        check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
+                  && rig.ended == QStringList{QStringLiteral("cancelled")} && !rig.roaming.recoveryNotice().isEmpty(),
+              "receiver edits: the start after the stop is dropped");
+        receiver_as_saved(rig, appReceiver);
+    }
+    {
+        // The site during the wait for USB access: the start the grant resumes is refused.
+        Rig rig;
+        with_app_receiver(rig, appReceiver);
+        rig.qualifyB();
+        rig.host.setPhase(Phase::Idle);
+        check(rig.roaming.startPlan(rig.roamId()).value("ok").toBool(), "receiver edits: the first plan passes");
+        rig.roaming.noteWaitingForUsb(rig.roamId());
+        check(rig.systems.update(site, moved), "receiver edits: a site moves during the USB wait");
+        check(rig.roaming.transactionActive(), "receiver edits: the wait goes on until the grant");
+        check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
+                  && rig.ended == QStringList{QStringLiteral("cancelled")},
+              "receiver edits: the start the grant resumes is dropped");
+        receiver_as_saved(rig, appReceiver);
+    }
+    {
+        // The site edited and edited back while the session stops: the start after the stop is still refused.
+        Rig rig;
+        with_app_receiver(rig, appReceiver);
+        rig.qualifyB();
+        check(rig.host.phase == Phase::Stopping, "receiver edits: the switch stops again");
+        check(rig.systems.update(site, moved) && rig.systems.update(site, back),
+              "receiver edits: a site moves and moves back while it stops");
+        rig.host.setPhase(Phase::Idle);
+        check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
+                  && rig.ended == QStringList{QStringLiteral("cancelled")} && !rig.roaming.recoveryNotice().isEmpty(),
+              "receiver edits: the start after an edit undone is dropped too");
+        receiver_as_saved(rig, appReceiver);
+    }
+    {
+        // The site edited and edited back during the wait for USB access: the start the grant resumes is refused.
+        Rig rig;
+        with_app_receiver(rig, appReceiver);
+        rig.qualifyB();
+        rig.host.setPhase(Phase::Idle);
+        check(rig.roaming.startPlan(rig.roamId()).value("ok").toBool(), "receiver edits: the plan before the wait");
+        rig.roaming.noteWaitingForUsb(rig.roamId());
+        check(rig.systems.update(site, moved) && rig.systems.update(site, back),
+              "receiver edits: a site moves and moves back during the USB wait");
+        check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
+                  && rig.ended == QStringList{QStringLiteral("cancelled")},
+              "receiver edits: the start after an edit undone during the wait is dropped");
+        receiver_as_saved(rig, appReceiver);
+    }
+}
+
 /* Edits of a receiver while roaming judges or switches (#786): one of the running site ends roaming for the
  * session, even edited back, until the next start; one of the destination takes it out of the candidates while the
  * switch waits, and refuses the switch at its start (after the stop, after a USB wait). With and without an app
@@ -1941,20 +2020,10 @@ check_executor_receiver_edits(bool appReceiver) {
     using Phase = dsd_qt::DecoderHost::SessionState;
     const QVariantMap moved{{"host", "192.0.2.10"}};
     const QVariantMap back{{"host", "127.0.0.1"}};
-    const auto withApp = [appReceiver](Rig& rig) {
-        if (appReceiver) {
-            check(rig.prefs.setAppReceiver({{"kind", "airspy"}}), "receiver edits: an app receiver");
-        }
-    };
-    const auto asSaved = [appReceiver](Rig& rig) {
-        if (appReceiver) {
-            check(rig.prefs.setAppReceiver({{"kind", QString()}}), "receiver edits: As saved");
-        }
-    };
     {
         // The running site, while a nearer one is checked: roaming ends for the session, and stays ended edited back.
         Rig rig;
-        withApp(rig);
+        with_app_receiver(rig, appReceiver);
         rig.running();
         rig.nearB(0);
         check(rig.roaming.state() == SiteRoaming::Candidate, "receiver edits: Lake is the candidate");
@@ -1978,12 +2047,12 @@ check_executor_receiver_edits(bool appReceiver) {
         rig.roaming.cancel("start");
         rig.host.setPhase(Phase::Idle);
         check(!rig.roaming.roamingSites(0).value("receiverEdited").toBool(), "receiver edits: never while idle");
-        asSaved(rig);
+        receiver_as_saved(rig, appReceiver);
     }
     {
         // The running site while the switch waits for a call: the switch is cancelled, nothing stops.
         Rig rig;
-        withApp(rig);
+        with_app_receiver(rig, appReceiver);
         rig.running();
         rig.set("callBusy", true);
         rig.nearB(0);
@@ -1994,12 +2063,12 @@ check_executor_receiver_edits(bool appReceiver) {
         check(rig.ended == QStringList{QStringLiteral("cancelled")} && rig.host.switchStops == 0
                   && rig.roaming.reason() == SiteRoaming::NotGrouped,
               "receiver edits: the waiting switch is cancelled");
-        asSaved(rig);
+        receiver_as_saved(rig, appReceiver);
     }
     {
         // The destination while the switch waits for a call: it is no candidate on another receiver.
         Rig rig;
-        withApp(rig);
+        with_app_receiver(rig, appReceiver);
         rig.running();
         rig.set("callBusy", true);
         rig.nearB(0);
@@ -2012,74 +2081,20 @@ check_executor_receiver_edits(bool appReceiver) {
         rig.set("callBusy", false);
         rig.nearB(10000);
         check(rig.host.switchStops == 0, "receiver edits: and nothing switches to it");
-        asSaved(rig);
+        receiver_as_saved(rig, appReceiver);
     }
     for (const int site : {0, 1}) {
-        // Either site while the session stops: the start after the stop is refused, and listening stays stopped.
-        Rig rig;
-        withApp(rig);
-        rig.qualifyB();
-        check(rig.host.phase == Phase::Stopping, "receiver edits: the switch stops");
-        check(rig.systems.update(site, moved), "receiver edits: a site moves while it stops");
-        rig.host.setPhase(Phase::Idle);
-        check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
-                  && rig.ended == QStringList{QStringLiteral("cancelled")} && !rig.roaming.recoveryNotice().isEmpty(),
-              "receiver edits: the start after the stop is dropped");
-        asSaved(rig);
-    }
-    for (const int site : {0, 1}) {
-        // Either site during the wait for USB access: the start the grant resumes is refused.
-        Rig rig;
-        withApp(rig);
-        rig.qualifyB();
-        rig.host.setPhase(Phase::Idle);
-        check(rig.roaming.startPlan(rig.roamId()).value("ok").toBool(), "receiver edits: the first plan passes");
-        rig.roaming.noteWaitingForUsb(rig.roamId());
-        check(rig.systems.update(site, moved), "receiver edits: a site moves during the USB wait");
-        check(rig.roaming.transactionActive(), "receiver edits: the wait goes on until the grant");
-        check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
-                  && rig.ended == QStringList{QStringLiteral("cancelled")},
-              "receiver edits: the start the grant resumes is dropped");
-        asSaved(rig);
-    }
-    for (const int site : {0, 1}) {
-        // Either site edited and edited back while the session stops: the start after the stop is still refused.
-        Rig rig;
-        withApp(rig);
-        rig.qualifyB();
-        check(rig.host.phase == Phase::Stopping, "receiver edits: the switch stops again");
-        check(rig.systems.update(site, moved) && rig.systems.update(site, back),
-              "receiver edits: a site moves and moves back while it stops");
-        rig.host.setPhase(Phase::Idle);
-        check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
-                  && rig.ended == QStringList{QStringLiteral("cancelled")} && !rig.roaming.recoveryNotice().isEmpty(),
-              "receiver edits: the start after an edit undone is dropped too");
-        asSaved(rig);
-    }
-    for (const int site : {0, 1}) {
-        // Either site edited and edited back during the wait for USB access: the start the grant resumes is refused.
-        Rig rig;
-        withApp(rig);
-        rig.qualifyB();
-        rig.host.setPhase(Phase::Idle);
-        check(rig.roaming.startPlan(rig.roamId()).value("ok").toBool(), "receiver edits: the plan before the wait");
-        rig.roaming.noteWaitingForUsb(rig.roamId());
-        check(rig.systems.update(site, moved) && rig.systems.update(site, back),
-              "receiver edits: a site moves and moves back during the USB wait");
-        check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
-                  && rig.ended == QStringList{QStringLiteral("cancelled")},
-              "receiver edits: the start after an edit undone during the wait is dropped");
-        asSaved(rig);
+        check_receiver_edits_in_switch(appReceiver, site);
     }
     {
         // An edit that leaves both sites on the receiver the session started from changes nothing.
         Rig rig;
-        withApp(rig);
+        with_app_receiver(rig, appReceiver);
         rig.qualifyB();
         check(rig.systems.update(1, {{"host", " 127.0.0.1 "}}), "receiver edits: the same server, spelled apart");
         rig.host.setPhase(Phase::Idle);
         check(rig.roaming.startPlan(rig.roamId()).value("ok").toBool(), "receiver edits: the same receiver starts");
-        asSaved(rig);
+        receiver_as_saved(rig, appReceiver);
     }
 }
 

@@ -736,7 +736,7 @@ startsDigital(dsd_opts* opts, dsd_state* state, const QString& rowOptions) {
 int
 caseExploreLiveNfm(dsd_qt::AppPrefs& prefs, const QString& capture) {
     prefs.setSquelch(QStringLiteral("noise+10"));
-    dsd_qt::CommandBridge bridge;
+    const auto bridge = std::make_unique<dsd_qt::CommandBridge>();
     dsd_qt::SessionArgsBuilder builder(&prefs);
     Host host;
     const QVariantMap explore{{QStringLiteral("sourceType"), QStringLiteral("usb")},
@@ -748,7 +748,7 @@ caseExploreLiveNfm(dsd_qt::AppPrefs& prefs, const QString& capture) {
     }
     expect("on Auto decode (no -f), passing the default",
            !decodeFlag && squelchDefaultArg(host.argv) == QStringLiteral("noise+10"));
-    g_bridge = &bridge;
+    g_bridge = bridge.get();
     g_switchAtMs = 1000.0;
     Session session;
     if (listen(host.argv, capture, DSD_SQUELCH_MODE_LEVEL, 0, false, startsDigital, QString(), session)) {

@@ -851,8 +851,8 @@ DecoderHostAndroid::platformCleanDiagnosticsShares() {
 
 QString
 DecoderHostAndroid::platformTakeRecordingShareFailure() {
-    QStringList& failures = recordings().shareFailures;
-    return failures.isEmpty() ? QString() : failures.takeFirst();
+    QStringList& waiting = recordings().shareFailures;
+    return waiting.isEmpty() ? QString() : waiting.takeFirst();
 }
 
 bool
@@ -3733,14 +3733,14 @@ check_recording_transfers() {
             selected({{"selection", 14}, {"paths", QStringList({a})}, {"names", QStringList({"S/a.wav"})}}), document),
         "an export with a token begins");
     check(r.entered.tryAcquire(1, 5000), "it reaches the platform");
-    const qint64 running = r.transferId.load();
-    const bool standsWhileRunning = DecoderHostAndroid::recordingSelectionCurrent(running);
+    const qint64 transfer = r.transferId.load();
+    const bool standsWhileRunning = DecoderHostAndroid::recordingSelectionCurrent(transfer);
     reads->fetch_add(1U);
-    const bool staleOnceRead = !DecoderHostAndroid::recordingSelectionCurrent(running);
+    const bool staleOnceRead = !DecoderHostAndroid::recordingSelectionCurrent(transfer);
     r.released.release();
     check(wait_for([&finished]() { return !finished.isEmpty(); }), "it ends");
     r.hold = false;
-    check(standsWhileRunning && staleOnceRead && !DecoderHostAndroid::recordingSelectionCurrent(running),
+    check(standsWhileRunning && staleOnceRead && !DecoderHostAndroid::recordingSelectionCurrent(transfer),
           "the JNI check answers from the running transfer's token, and for nothing once it ended");
     finished.clear();
     const int beforeStale = r.transfers.load();

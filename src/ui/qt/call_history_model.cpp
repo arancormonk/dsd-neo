@@ -3464,8 +3464,10 @@ CallHistoryModel::trimToCapacity() {
         victim[order.at(i)] = true;
     }
     // Each run of adjacent victims goes in one removal, from the bottom up so the indices above stay valid.
-    for (int last = static_cast<int>(m_rows.size()) - 1; last >= 0; last--) {
+    int last = static_cast<int>(m_rows.size()) - 1;
+    while (last >= 0) {
         if (!victim.at(last)) {
+            last--;
             continue;
         }
         int first = last;
@@ -3480,7 +3482,7 @@ CallHistoryModel::trimToCapacity() {
         beginRemoveRows(QModelIndex(), first, last);
         m_rows.remove(first, last - first + 1);
         endRemoveRows();
-        last = first;
+        last = first - 1;
     }
     return true;
 }

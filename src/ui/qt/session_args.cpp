@@ -136,13 +136,16 @@ typed_text(const QString& text) {
     }
     QString out;
     out.reserve(text.size());
-    for (qsizetype i = 0; i < text.size(); ++i) {
+    qsizetype i = 0;
+    while (i < text.size()) {
         const QChar ch = text.at(i);
         if (ch.isHighSurrogate() && i + 1 < text.size() && text.at(i + 1).isLowSurrogate()) {
             out.append(ch);
-            out.append(text.at(++i));
+            out.append(text.at(i + 1));
+            i += 2;
         } else {
             out.append(ch.isSurrogate() ? QChar(QChar::ReplacementCharacter) : ch);
+            ++i;
         }
     }
     return out;
@@ -243,7 +246,9 @@ QStringList structure_checked(QStringList args, const QVariantMap& system, const
 QStringList
 long_option_tokens(const QStringList& split, QStringList* options) {
     QStringList rest;
-    for (qsizetype i = 0; i < split.size(); ++i) {
+    qsizetype next = 0;
+    for (qsizetype i = 0; i < split.size(); i = next) {
+        next = i + 1;
         const QString& token = split.at(i);
         if (token == QLatin1String("--")) {
             rest.append(split.mid(i));
@@ -255,12 +260,12 @@ long_option_tokens(const QStringList& split, QStringList* options) {
             continue;
         }
         options->append(token);
-        const bool hasNext = i + 1 < split.size();
+        const bool hasNext = next < split.size();
         const bool takesNext =
             arity == DSD_CLI_LONG_NEXT
-            || (arity == DSD_CLI_LONG_NEXT_NON_OPTION && hasNext && !split.at(i + 1).startsWith(QLatin1Char('-')));
+            || (arity == DSD_CLI_LONG_NEXT_NON_OPTION && hasNext && !split.at(next).startsWith(QLatin1Char('-')));
         if (takesNext && hasNext) {
-            ++i;
+            ++next;
         }
     }
     return rest;
@@ -271,7 +276,9 @@ long_option_tokens(const QStringList& split, QStringList* options) {
 void
 short_option_tokens(const QStringList& rest, QStringList* options, QChar wanted = QChar(),
                     QStringList* values = nullptr) {
-    for (qsizetype i = 0; i < rest.size(); ++i) {
+    qsizetype next = 0;
+    for (qsizetype i = 0; i < rest.size(); i = next) {
+        next = i + 1;
         const QString& token = rest.at(i);
         if (token == QLatin1String("--")) {
             break;
@@ -291,11 +298,11 @@ short_option_tokens(const QStringList& rest, QStringList* options, QChar wanted 
             options->append(QLatin1Char('-') + letter);
             if (short_takes_value(letter)) {
                 const bool separate = at + 1 == token.size();
-                if (values != nullptr && letter == wanted && (!separate || i + 1 < rest.size())) {
-                    values->append(separate ? rest.at(i + 1) : token.mid(at + 1));
+                if (values != nullptr && letter == wanted && (!separate || next < rest.size())) {
+                    values->append(separate ? rest.at(next) : token.mid(at + 1));
                 }
                 if (separate) {
-                    ++i;
+                    ++next;
                 }
                 break;
             }
@@ -814,26 +821,28 @@ long_option_misses_value(const QString& token, const QStringList& split, qsizety
    reads. */
 bool
 long_pass_incomplete(const QStringList& split, QStringList* rest) {
-    for (qsizetype i = 0; i < split.size(); ++i) {
+    qsizetype next = 0;
+    for (qsizetype i = 0; i < split.size(); i = next) {
+        next = i + 1;
         const QString& token = split.at(i);
         if (token == QLatin1String("--")) {
             return true;
         }
         const dsd_cli_long_arity arity = dsd_cli_long_option_arity(token.toUtf8().constData());
-        const bool hasNext = i + 1 < split.size();
+        const bool hasNext = next < split.size();
         if (arity == DSD_CLI_LONG_UNKNOWN) {
             rest->append(token);
         } else if (arity == DSD_CLI_LONG_NEXT) {
             if (!hasNext) {
                 return true;
             }
-            ++i;
+            ++next;
         } else if (arity == DSD_CLI_LONG_NEXT_NON_OPTION) {
             if (long_option_misses_value(token, split, i)) {
                 return true;
             }
-            if (hasNext && !split.at(i + 1).startsWith(QLatin1Char('-'))) {
-                ++i;
+            if (hasNext && !split.at(next).startsWith(QLatin1Char('-'))) {
+                ++next;
             }
         }
     }
@@ -844,7 +853,9 @@ long_pass_incomplete(const QStringList& split, QStringList* rest) {
    option getopt reads takes a value it would find only after the field. */
 bool
 short_pass_incomplete(const QStringList& rest) {
-    for (qsizetype i = 0; i < rest.size(); ++i) {
+    qsizetype next = 0;
+    for (qsizetype i = 0; i < rest.size(); i = next) {
+        next = i + 1;
         const QString& token = rest.at(i);
         if (token.size() < 2 || !token.startsWith(QLatin1Char('-')) || token.startsWith(QLatin1String("--"))) {
             continue;
@@ -856,10 +867,10 @@ short_pass_incomplete(const QStringList& rest) {
             }
             if (short_takes_value(letter)) {
                 if (at + 1 == token.size()) {
-                    if (i + 1 >= rest.size()) {
+                    if (next >= rest.size()) {
                         return true;
                     }
-                    ++i;
+                    ++next;
                 }
                 break;
             }
@@ -1862,7 +1873,9 @@ hides_what_follows(const QString& tokens) {
     QStringList options;
     const QStringList rest =
         long_option_tokens(tokens.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts), &options);
-    for (qsizetype i = 0; i < rest.size(); ++i) {
+    qsizetype next = 0;
+    for (qsizetype i = 0; i < rest.size(); i = next) {
+        next = i + 1;
         const QString& token = rest.at(i);
         if (token.size() < 2 || !token.startsWith(QLatin1Char('-'))) {
             return true;
@@ -1875,7 +1888,7 @@ hides_what_follows(const QString& tokens) {
                 return false;
             }
             if (short_takes_value(token.at(at))) {
-                i += at + 1 == token.size() ? 1 : 0;
+                next += at + 1 == token.size() ? 1 : 0;
                 break;
             }
         }

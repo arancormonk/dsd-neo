@@ -2937,6 +2937,202 @@ test_simplex_widths_and_labels(const QString& root) {
     forget();
 }
 
+/* The dongle serial the system saved for @p hit names, for each device field a detection can have recorded. */
+static void
+check_found_system_serials(dsd_qt::SignalSearchModel& model, const QVariantMap& hit) {
+    const struct {
+        const char* spec;
+        const char* serial; // nullptr: the field stays unset
+    } recorded[] = {
+        {"rtl:serial=B:463.55M:0:0:48", "B"},
+        {"rtl:00000001:463.55M", "00000001"},
+        {"rtl:serial=1090", "1090"},
+        {"rtl:AbC 1:463.55M", "AbC 1"},
+        {"rtl:0:463.55M:0:0:48", nullptr},
+        {"rtl:12", nullptr},
+        {"rtl", nullptr},
+        {"rtl::463.55M", nullptr},
+        {"rtl:serial=:463.55M", nullptr},
+    };
+
+    for (const auto& c : recorded) {
+        auto usb = hit;
+        usb[QStringLiteral("inputSpec")] = QString::fromLatin1(c.spec);
+        const auto usbSystem = model.systemForHit(usb, {{QStringLiteral("rtlSerial"), QStringLiteral("stale")}});
+        if (usbSystem.value(QStringLiteral("sourceType")) != QStringLiteral("usb")
+            || (c.serial ? usbSystem.value(QStringLiteral("rtlSerial")).toString() != QLatin1String(c.serial)
+                         : usbSystem.contains(QStringLiteral("rtlSerial")))) {
+            std::fprintf(stderr, "systemForHit(spec \"%s\"): rtlSerial '%s'\n", c.spec,
+                         qPrintable(usbSystem.value(QStringLiteral("rtlSerial")).toString()));
+            assert(false);
+        }
+    }
+    {
+        auto usb = hit;
+        usb[QStringLiteral("inputSpec")] = QStringLiteral("rtl:serial=B:463.55M:0:0:48");
+        dsd_qt::SessionArgsError serialError = dsd_qt::SessionArgsError::None;
+        const QStringList serialArgs = dsd_qt::session_args_build(model.systemForHit(usb, {}), {}, &serialError);
+        assert(serialError == dsd_qt::SessionArgsError::None
+               && serialArgs.value(serialArgs.indexOf(QStringLiteral("-i")) + 1)
+                      .startsWith(QStringLiteral("rtl:serial=B:")));
+    }
+}
+
+/* The gain override of the system saved for the RTL detection @p rtl, for each recorded tuner gain. */
+static void
+check_found_system_gains(dsd_qt::SignalSearchModel& model, QVariantMap rtl) {
+    const struct {
+        double db;
+        bool automatic;
+        int saved;
+    } gains[] = {{0.0, true, 0},    {27.9, true, 0},  {0.0, false, 1},   {0.9, false, 1},
+                 {1.4, false, 1},   {1.5, false, 2},  {29.7, false, 30}, {33.8, false, 34},
+                 {49.6, false, 49}, {-1.0, false, 1}, {14.4, false, 14}};
+
+    for (const auto& gain : gains) {
+        rtl[QStringLiteral("gain")] = gain.db;
+        rtl[QStringLiteral("gainAuto")] = gain.automatic;
+        const QVariant savedGain = model.systemForHit(rtl, {}).value(QStringLiteral("gainDb"));
+        assert(savedGain.typeId() == QMetaType::Int && savedGain.toInt() == gain.saved);
+    }
+}
+
+/* Saves two analog systems with channel maps into @p systems, and finds a map row of each in @p index. */
+static void
+check_analog_map_widths(const QTemporaryDir& temp, dsd_qt::SavedSystemsModel& systems,
+                        const dsd_qt::KnownFrequencyIndex& index) {
+    // An analog system's mode-less map rows take the width its options set for its own kind: an NFM (-fA) system's
+    // rows ignore its AM width, and the --name=value form the CLI takes counts like --name value.
+    const struct {
+        const char* name;
+        const char* flag;
+        const char* extra;
+        const char* csv;
+        double hz;
+    } analogMaps[] = {
+        {"Mixed NFM", "-fA", "-Y --nfm-bandwidth-hz 12500 --am-bandwidth-hz 6000", "analog-nfm.csv", 151000000},
+        {"Wide AM", "-fM", "-Y --am-bandwidth-hz=12000", "analog-am.csv", 119300000}};
+
+    for (const auto& a : analogMaps) {
+        const QString path = temp.filePath(QString::fromLatin1(a.csv));
+        FILE* f = dsd_fopen_private(path.toUtf8().constData(), "wb");
+        assert(f);
+        const QByteArray rows = QByteArray("Channel,Frequency\n1,") + QByteArray::number((qlonglong)a.hz) + "\n";
+        assert(fwrite(rows.constData(), 1, (size_t)rows.size(), f) == (size_t)rows.size());
+        fclose(f);
+        assert(systems.add({{QStringLiteral("name"), QString::fromLatin1(a.name)},
+                            {QStringLiteral("decodeFlag"), QString::fromLatin1(a.flag)},
+                            {QStringLiteral("extraArgs"), QString::fromLatin1(a.extra)},
+                            {QStringLiteral("chanCsvPath"), path}}));
+        assert(index.lookup(a.hz + 5000, 12500).size() == 1);
+    }
+}
+
+/* @p saved is the system of the RF-only NFM detection @p frozen. */
+static void
+check_rf_only_in_scan_list(const dsd_qt::SignalSearchModel& model, const QVariantMap& saved,
+                           const QVariantMap& frozen) {
+    // Issue #890: an unconfirmed (RF-only) detection's saved map, as Save as system stores it, joins a manual scan list
+    // at its measured width, NFM and AM alike: the list's row carries the width the save keeps.
+    auto rfOnlyAm = frozen;
+    rfOnlyAm[QStringLiteral("am")] = true;
+    rfOnlyAm[QStringLiteral("width")] = 8333;
+
+    const struct {
+        QVariantMap system;
+        QByteArray type;
+        QByteArray options;
+    } rfOnly[] = {
+        {saved, "nfm-conventional,463552100,",
+         "\"Found\",--nfm-bandwidth-hz " + QByteArray::number(frozen.value(QStringLiteral("width")).toInt()) + "\n"},
+        {model.systemForHit(rfOnlyAm, {}), "am-conventional,463552100,", "\"Found\",--am-bandwidth-hz 8333\n"}};
+
+    for (const auto& found : rfOnly) {
+        QVariantMap system = found.system;
+        system[QStringLiteral("uid")] = QStringLiteral("found");
+        system[QStringLiteral("name")] = QStringLiteral("Found");
+        const QVariantMap foundEntry{{QStringLiteral("uid"), QStringLiteral("found-entry")},
+                                     {QStringLiteral("kind"), QStringLiteral("system")},
+                                     {QStringLiteral("systemUid"), QStringLiteral("found")},
+                                     {QStringLiteral("enabled"), true}};
+        const auto listed = dsd_qt::scan_list_targets({{QStringLiteral("uid"), QStringLiteral("found-list")},
+                                                       {QStringLiteral("sourceType"), QStringLiteral("usb")},
+                                                       {QStringLiteral("entries"), QVariantList{foundEntry}}},
+                                                      QVariantList{system});
+        const bool carried = listed.ok && listed.csv.contains(found.type) && listed.csv.endsWith(found.options);
+        if (!carried) {
+            std::fprintf(stderr, "Signal search save in a scan list: %s / %s\n", qPrintable(listed.error),
+                         listed.csv.constData());
+        }
+        assert(carried);
+    }
+}
+
+static void
+check_handoff_by_receiver(dsd_qt::SignalSearchModel& model) {
+    // Issue #748 B18: a detection made on a receiver the app cannot open (SoapySDR, which the backend searches with,
+    // or any input that is no RTL-SDR, rtl_tcp or Airspy) is never saved or explored as a USB RTL-SDR: its row says
+    // why, and systemForHit() gives that reason and no system. Detections on a receiver the app opens, and one with no
+    // recorded receiver (the session's source stands), carry no reason.
+    const struct {
+        const char* spec;
+        const char* reason;
+    } receivers[] = {{"soapy:driver=rtlsdr", "Found on a SoapySDR receiver, which this app cannot open"},
+                     {"soapy", "Found on a SoapySDR receiver, which this app cannot open"},
+                     {"pulse:monitor", "Found on a receiver this app cannot open"},
+                     {"rtl:0:463.55M", ""},
+                     {"rtltcp:127.0.0.2:1235:463.55M", ""},
+                     {"airspy:463.55M", ""},
+                     {"", ""}};
+
+    uint64_t receiverHit = 180;
+    for (const auto& receiver : receivers) {
+        publish(receiverHit, false, receiver.spec);
+        model.refresh();
+        const auto row = model.history().front().toMap();
+        assert(row.value(QStringLiteral("id")) == QString::number(receiverHit));
+        ++receiverHit;
+        const QString reason = QString::fromUtf8(receiver.reason);
+        assert(row.value(QStringLiteral("handoffRefusal")).toString() == reason);
+        const auto found = model.systemForHit(row, {{QStringLiteral("sourceType"), QStringLiteral("usb")}});
+        if (reason.isEmpty()) {
+            assert(!found.contains(QStringLiteral("handoffRefusal")));
+            assert(!found.value(QStringLiteral("sourceType")).toString().isEmpty());
+            assert(found.value(QStringLiteral("freqMhz")) == QStringLiteral("463.552100"));
+        } else {
+            assert(found.size() == 1 && found.value(QStringLiteral("handoffRefusal")).toString() == reason);
+        }
+    }
+    assert(model.systemForHit(model.history().value(1).toMap(), {}).value(QStringLiteral("sourceType"))
+           == QStringLiteral("airspy"));
+    assert(model.systemForHit(model.history().value(3).toMap(), {}).value(QStringLiteral("sourceType"))
+           == QStringLiteral("usb"));
+}
+
+/* The reason a detection's row gives for not being saved, by its protocol and receiver. */
+static void
+check_handoff_by_protocol(dsd_qt::SignalSearchModel& model) {
+    const struct {
+        const char* protocol;
+        const char* spec;
+        const char* reason;
+    } rows[] = {{"TETRA", "rtl:0:426.7M", ""},
+                {"TETRA DMO", "rtl:0:426.7M", ""},
+                {"Tetrapol", "rtl:0:426.7M", "This version cannot decode Tetrapol"},
+                {"Tetrapol", "soapy:driver=rtlsdr", "Found on a SoapySDR receiver, which this app cannot open"}};
+
+    uint64_t protocolHit = 190;
+    for (const auto& r : rows) {
+        publishProtocol(protocolHit, r.protocol, r.spec);
+        model.refresh();
+        const auto row = model.history().front().toMap();
+        assert(row.value(QStringLiteral("id")) == QString::number(protocolHit));
+        assert(row.value(QStringLiteral("protocol")) == QString::fromLatin1(r.protocol));
+        assert(row.value(QStringLiteral("handoffRefusal")).toString() == QString::fromUtf8(r.reason));
+        ++protocolHit;
+    }
+}
+
 int
 main(int argc, char** argv) {
     if (argc == 3 && strcmp(argv[1], "--hold-export-lock") == 0) {
@@ -3153,31 +3349,7 @@ main(int argc, char** argv) {
         assert(index.lookup(hz + 5000, 12500).isEmpty());
     }
 
-    // An analog system's mode-less map rows take the width its options set for its own kind: an NFM (-fA) system's
-    // rows ignore its AM width, and the --name=value form the CLI takes counts like --name value.
-    const struct {
-        const char* name;
-        const char* flag;
-        const char* extra;
-        const char* csv;
-        double hz;
-    } analogMaps[] = {
-        {"Mixed NFM", "-fA", "-Y --nfm-bandwidth-hz 12500 --am-bandwidth-hz 6000", "analog-nfm.csv", 151000000},
-        {"Wide AM", "-fM", "-Y --am-bandwidth-hz=12000", "analog-am.csv", 119300000}};
-
-    for (const auto& a : analogMaps) {
-        const QString path = temp.filePath(QString::fromLatin1(a.csv));
-        f = dsd_fopen_private(path.toUtf8().constData(), "wb");
-        assert(f);
-        const QByteArray rows = QByteArray("Channel,Frequency\n1,") + QByteArray::number((qlonglong)a.hz) + "\n";
-        assert(fwrite(rows.constData(), 1, (size_t)rows.size(), f) == (size_t)rows.size());
-        fclose(f);
-        assert(systems.add({{QStringLiteral("name"), QString::fromLatin1(a.name)},
-                            {QStringLiteral("decodeFlag"), QString::fromLatin1(a.flag)},
-                            {QStringLiteral("extraArgs"), QString::fromLatin1(a.extra)},
-                            {QStringLiteral("chanCsvPath"), path}}));
-        assert(index.lookup(a.hz + 5000, 12500).size() == 1);
-    }
+    check_analog_map_widths(temp, systems, index);
 
     // A saved system's mode is its decode flag, as the rest of the app reads it: a decoder chosen only through its extra
     // arguments is not read, so such a system is labeled as its decode flag's 12.5 kHz channel (a documented limit).
@@ -3230,40 +3402,7 @@ main(int argc, char** argv) {
     assert(saved.value(QStringLiteral("port")).toInt() == 1235);
     assert(saved.value(QStringLiteral("decodeFlag")) == QStringLiteral("-fA"));
     assert(saved.value(QStringLiteral("searchUnresolved")).toBool());
-    // Issue #890: an unconfirmed (RF-only) detection's saved map, as Save as system stores it, joins a manual scan list
-    // at its measured width, NFM and AM alike: the list's row carries the width the save keeps.
-    auto rfOnlyAm = frozen;
-    rfOnlyAm[QStringLiteral("am")] = true;
-    rfOnlyAm[QStringLiteral("width")] = 8333;
-
-    const struct {
-        QVariantMap system;
-        QByteArray type;
-        QByteArray options;
-    } rfOnly[] = {
-        {saved, "nfm-conventional,463552100,",
-         "\"Found\",--nfm-bandwidth-hz " + QByteArray::number(frozen.value(QStringLiteral("width")).toInt()) + "\n"},
-        {model.systemForHit(rfOnlyAm, {}), "am-conventional,463552100,", "\"Found\",--am-bandwidth-hz 8333\n"}};
-
-    for (const auto& found : rfOnly) {
-        QVariantMap system = found.system;
-        system[QStringLiteral("uid")] = QStringLiteral("found");
-        system[QStringLiteral("name")] = QStringLiteral("Found");
-        const QVariantMap foundEntry{{QStringLiteral("uid"), QStringLiteral("found-entry")},
-                                     {QStringLiteral("kind"), QStringLiteral("system")},
-                                     {QStringLiteral("systemUid"), QStringLiteral("found")},
-                                     {QStringLiteral("enabled"), true}};
-        const auto listed = dsd_qt::scan_list_targets({{QStringLiteral("uid"), QStringLiteral("found-list")},
-                                                       {QStringLiteral("sourceType"), QStringLiteral("usb")},
-                                                       {QStringLiteral("entries"), QVariantList{foundEntry}}},
-                                                      QVariantList{system});
-        const bool carried = listed.ok && listed.csv.contains(found.type) && listed.csv.endsWith(found.options);
-        if (!carried) {
-            std::fprintf(stderr, "Signal search save in a scan list: %s / %s\n", qPrintable(listed.error),
-                         listed.csv.constData());
-        }
-        assert(carried);
-    }
+    check_rf_only_in_scan_list(model, saved, frozen);
     // The checked site, slot and encryption, the access code and the received tone reach the screens as they were
     // published, live and from history too (issue #802: a Recent detections row shows the access code and tone).
     const auto shown = model.history().front().toMap();
@@ -3307,62 +3446,14 @@ main(int argc, char** argv) {
     // the grammar refuses names none. The rtl_tcp receiver above names none either.
     assert(!rtlSystem.contains(QStringLiteral("rtlSerial")));
 
-    const struct {
-        const char* spec;
-        const char* serial; // nullptr: the field stays unset
-    } recorded[] = {
-        {"rtl:serial=B:463.55M:0:0:48", "B"},
-        {"rtl:00000001:463.55M", "00000001"},
-        {"rtl:serial=1090", "1090"},
-        {"rtl:AbC 1:463.55M", "AbC 1"},
-        {"rtl:0:463.55M:0:0:48", nullptr},
-        {"rtl:12", nullptr},
-        {"rtl", nullptr},
-        {"rtl::463.55M", nullptr},
-        {"rtl:serial=:463.55M", nullptr},
-    };
-
-    for (const auto& c : recorded) {
-        auto usb = frozen;
-        usb[QStringLiteral("inputSpec")] = QString::fromLatin1(c.spec);
-        const auto usbSystem = model.systemForHit(usb, {{QStringLiteral("rtlSerial"), QStringLiteral("stale")}});
-        if (usbSystem.value(QStringLiteral("sourceType")) != QStringLiteral("usb")
-            || (c.serial ? usbSystem.value(QStringLiteral("rtlSerial")).toString() != QLatin1String(c.serial)
-                         : usbSystem.contains(QStringLiteral("rtlSerial")))) {
-            std::fprintf(stderr, "systemForHit(spec \"%s\"): rtlSerial '%s'\n", c.spec,
-                         qPrintable(usbSystem.value(QStringLiteral("rtlSerial")).toString()));
-            assert(false);
-        }
-    }
-    {
-        auto usb = frozen;
-        usb[QStringLiteral("inputSpec")] = QStringLiteral("rtl:serial=B:463.55M:0:0:48");
-        dsd_qt::SessionArgsError serialError = dsd_qt::SessionArgsError::None;
-        const QStringList serialArgs = dsd_qt::session_args_build(model.systemForHit(usb, {}), {}, &serialError);
-        assert(serialError == dsd_qt::SessionArgsError::None
-               && serialArgs.value(serialArgs.indexOf(QStringLiteral("-i")) + 1)
-                      .startsWith(QStringLiteral("rtl:serial=B:")));
-    }
+    check_found_system_serials(model, frozen);
     // The detection's tuner gain becomes the whole-dB gain override a saved session starts with: the -i spec's gain
     // field, where 0 is the tuner's AGC and a manual gain is 1 to 49 dB. AGC stays AGC, and a manual gain stays manual
     // at the nearest whole dB in that range, never truncated: a manual 0 or 0.9 dB must not become AGC.
     assert(rtlSystem.value(QStringLiteral("gainDb")).typeId() == QMetaType::Int);
     assert(rtlSystem.value(QStringLiteral("gainDb")).toInt() == 12); // published as manual 12.3 dB
 
-    const struct {
-        double db;
-        bool automatic;
-        int saved;
-    } gains[] = {{0.0, true, 0},    {27.9, true, 0},  {0.0, false, 1},   {0.9, false, 1},
-                 {1.4, false, 1},   {1.5, false, 2},  {29.7, false, 30}, {33.8, false, 34},
-                 {49.6, false, 49}, {-1.0, false, 1}, {14.4, false, 14}};
-
-    for (const auto& gain : gains) {
-        rtl[QStringLiteral("gain")] = gain.db;
-        rtl[QStringLiteral("gainAuto")] = gain.automatic;
-        const QVariant savedGain = model.systemForHit(rtl, {}).value(QStringLiteral("gainDb"));
-        assert(savedGain.typeId() == QMetaType::Int && savedGain.toInt() == gain.saved);
-    }
+    check_found_system_gains(model, rtl);
     // The saved session starts the tuner that way: manual 0 dB starts at manual 1 dB, not on the AGC's 0.
     rtl[QStringLiteral("gain")] = 0.0;
     rtl[QStringLiteral("gainAuto")] = false;
@@ -3411,66 +3502,12 @@ main(int argc, char** argv) {
     }
     assert(model.systemForHit(airspyAm, {}).value(QStringLiteral("decodeFlag")) == QStringLiteral("-fM"));
 
-    // Issue #748 B18: a detection made on a receiver the app cannot open (SoapySDR, which the backend searches with,
-    // or any input that is no RTL-SDR, rtl_tcp or Airspy) is never saved or explored as a USB RTL-SDR: its row says
-    // why, and systemForHit() gives that reason and no system. Detections on a receiver the app opens, and one with no
-    // recorded receiver (the session's source stands), carry no reason.
-    const struct {
-        const char* spec;
-        const char* reason;
-    } receivers[] = {{"soapy:driver=rtlsdr", "Found on a SoapySDR receiver, which this app cannot open"},
-                     {"soapy", "Found on a SoapySDR receiver, which this app cannot open"},
-                     {"pulse:monitor", "Found on a receiver this app cannot open"},
-                     {"rtl:0:463.55M", ""},
-                     {"rtltcp:127.0.0.2:1235:463.55M", ""},
-                     {"airspy:463.55M", ""},
-                     {"", ""}};
-
-    uint64_t receiverHit = 180;
-    for (const auto& receiver : receivers) {
-        publish(receiverHit, false, receiver.spec);
-        model.refresh();
-        const auto row = model.history().front().toMap();
-        assert(row.value(QStringLiteral("id")) == QString::number(receiverHit));
-        ++receiverHit;
-        const QString reason = QString::fromUtf8(receiver.reason);
-        assert(row.value(QStringLiteral("handoffRefusal")).toString() == reason);
-        const auto found = model.systemForHit(row, {{QStringLiteral("sourceType"), QStringLiteral("usb")}});
-        if (reason.isEmpty()) {
-            assert(!found.contains(QStringLiteral("handoffRefusal")));
-            assert(!found.value(QStringLiteral("sourceType")).toString().isEmpty());
-            assert(found.value(QStringLiteral("freqMhz")) == QStringLiteral("463.552100"));
-        } else {
-            assert(found.size() == 1 && found.value(QStringLiteral("handoffRefusal")).toString() == reason);
-        }
-    }
-    assert(model.systemForHit(model.history().value(1).toMap(), {}).value(QStringLiteral("sourceType"))
-           == QStringLiteral("airspy"));
-    assert(model.systemForHit(model.history().value(3).toMap(), {}).value(QStringLiteral("sourceType"))
-           == QStringLiteral("usb"));
+    check_handoff_by_receiver(model);
 
     // The row says the same, and a receiver the app cannot open is said first.
     testSystemForHitTetra(model);
 
-    const struct {
-        const char* protocol;
-        const char* spec;
-        const char* reason;
-    } rows[] = {{"TETRA", "rtl:0:426.7M", ""},
-                {"TETRA DMO", "rtl:0:426.7M", ""},
-                {"Tetrapol", "rtl:0:426.7M", "This version cannot decode Tetrapol"},
-                {"Tetrapol", "soapy:driver=rtlsdr", "Found on a SoapySDR receiver, which this app cannot open"}};
-
-    uint64_t protocolHit = 190;
-    for (const auto& r : rows) {
-        publishProtocol(protocolHit, r.protocol, r.spec);
-        model.refresh();
-        const auto row = model.history().front().toMap();
-        assert(row.value(QStringLiteral("id")) == QString::number(protocolHit));
-        assert(row.value(QStringLiteral("protocol")) == QString::fromLatin1(r.protocol));
-        assert(row.value(QStringLiteral("handoffRefusal")).toString() == QString::fromUtf8(r.reason));
-        ++protocolHit;
-    }
+    check_handoff_by_protocol(model);
 
     // History is copied and rebuilt only when the store changed it, not on every status revision.
     int historySignals = 0, statusSignals = 0, avoidSignals = 0;
