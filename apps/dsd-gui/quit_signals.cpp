@@ -10,7 +10,7 @@
 #if DSD_PLATFORM_WIN_NATIVE
 
 bool
-dsd_gui::watch_quit_signals(QObject* owner, std::function<void()> onSignal) {
+dsd_gui::watch_quit_signals(QObject* owner, std::function<void(int number)> onSignal) {
     (void)owner;
     (void)onSignal;
     return true;
@@ -32,9 +32,9 @@ namespace {
 int g_signal_pipe[2] = {-1, -1};
 
 extern "C" void
-note_quit_signal(int) {
+note_quit_signal(int number) {
     const int saved = errno;
-    const char byte = 1;
+    const char byte = static_cast<char>(number);
     if (write(g_signal_pipe[1], &byte, 1) != 1) {
         // A full pipe already holds a signal the UI has yet to read.
     }
@@ -64,7 +64,7 @@ catch_signal(int number) {
 } // namespace
 
 bool
-dsd_gui::watch_quit_signals(QObject* owner, std::function<void()> onSignal) {
+dsd_gui::watch_quit_signals(QObject* owner, std::function<void(int number)> onSignal) {
     if (g_signal_pipe[0] >= 0 || pipe(g_signal_pipe) != 0) {
         return false;
     }
@@ -75,7 +75,7 @@ dsd_gui::watch_quit_signals(QObject* owner, std::function<void()> onSignal) {
     QObject::connect(notifier, &QSocketNotifier::activated, owner, [call = std::move(onSignal)] {
         char byte = 0;
         while (read(g_signal_pipe[0], &byte, 1) == 1) {
-            call();
+            call(byte);
         }
     });
     const bool interrupt = catch_signal(SIGINT);

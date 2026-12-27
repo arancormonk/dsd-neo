@@ -770,13 +770,24 @@ session_args_recording_extra_error(const QString& tokens, bool recordCalls, bool
 
 SessionArgsError
 session_args_window_extra_error(const QString& tokens) {
-    static constexpr std::array names{QLatin1String("--frontend"),        QLatin1String("--config"),
-                                      QLatin1String("--no-config"),       QLatin1String("--profile"),
-                                      QLatin1String("--strict-config"),   QLatin1String("--print-config"),
-                                      QLatin1String("--validate-config"), QLatin1String("--dump-config-template"),
-                                      QLatin1String("--list-profiles"),   QLatin1String("--interactive-setup"),
-                                      QLatin1String("--iq-info"),         QLatin1String("--rtl-list"),
-                                      QLatin1String("--airspy-list"),     QLatin1String("--calc-lcn")};
+    static constexpr std::array names{QLatin1String("--frontend"),
+                                      QLatin1String("--config"),
+                                      QLatin1String("--no-config"),
+                                      QLatin1String("--profile"),
+                                      QLatin1String("--strict-config"),
+                                      QLatin1String("--print-config"),
+                                      QLatin1String("--validate-config"),
+                                      QLatin1String("--dump-config-template"),
+                                      QLatin1String("--list-profiles"),
+                                      QLatin1String("--interactive-setup"),
+                                      QLatin1String("--iq-info"),
+                                      QLatin1String("--rtl-list"),
+                                      QLatin1String("--airspy-list"),
+                                      QLatin1String("--calc-lcn"),
+                                      QLatin1String("--api"),
+                                      QLatin1String("--api-bind"),
+                                      QLatin1String("--api-token"),
+                                      QLatin1String("--api-token-file")};
     const QStringList options = option_tokens(tokens);
     const bool owned = std::any_of(options.cbegin(), options.cend(), [](const QString& token) {
         return token == QLatin1String("-N") || token == QLatin1String("-o") || token == QLatin1String("-h")

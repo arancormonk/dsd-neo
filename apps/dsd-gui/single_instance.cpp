@@ -68,6 +68,16 @@ server_name(const QString& key) {
 #endif
 }
 
+/* A process killed as it made its lock leaves one that names nobody. Only such a one goes by its age: Qt takes it away once
+   it is ten seconds old and no living process has it open or locked. */
+void
+take_over_unfinished(QLockFile& lock) {
+    qint64 pid = 0;
+    QString host;
+    QString app;
+    lock.setStaleLockTime(lock.getLockInfo(&pid, &host, &app) ? 0 : 10000);
+}
+
 /* The holder may take the foreground, which Windows grants only from the process the user has just started. */
 void
 let_come_forward(const QLockFile& lock) {
@@ -168,6 +178,7 @@ SingleInstance::claim(int waitMs) {
         if (taken->lock->error() != QLockFile::LockFailedError) {
             return Claim::NoStores;
         }
+        take_over_unfinished(*taken->lock);
         let_come_forward(*taken->lock);
         const QByteArray said = ask(taken->name);
         if (said == "raised") {

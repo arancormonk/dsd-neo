@@ -10,6 +10,8 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -203,6 +205,25 @@ test_silent_peers(const QString& root) {
     check("silent: the start beside them is answered", beside->readAll().trimmed() == "raised" && asked == 1);
 }
 
+/* A process killed while it made its lock leaves an empty one: taken over once it is old, never while it is new. */
+void
+test_an_empty_lock(const QString& root) {
+    check("empty: set up", QDir().mkpath(root));
+    QFile lock(root + QStringLiteral("/window.lock"));
+    check("empty: made", lock.open(QIODevice::WriteOnly));
+    lock.close();
+    {
+        SingleInstance fresh({root}, "here");
+        check("empty: a new one is somebody's", fresh.claim(0) == Claim::Elsewhere);
+    }
+    check("empty: aged",
+          lock.open(QIODevice::ReadWrite)
+              && lock.setFileTime(QDateTime::currentDateTimeUtc().addSecs(-60), QFileDevice::FileModificationTime));
+    lock.close();
+    SingleInstance instance({root}, "here");
+    check("empty: an old one is nobody's", instance.claim(5000) == Claim::Owner);
+}
+
 /* A folder that cannot be made. */
 void
 test_no_stores(const QString& root) {
@@ -234,6 +255,7 @@ main(int argc, char** argv) {
     test_two_folders_are_two_apps(dir.filePath("c"), dir.filePath("d"));
     test_a_shared_folder(dir.filePath("e"), dir.filePath("f"), dir.filePath("g"));
     test_silent_peers(dir.filePath("h"));
+    test_an_empty_lock(dir.filePath("i"));
     test_no_stores(dir.path());
     if (g_failures == 0) {
         qInfo("GUI_SINGLE_INSTANCE: all passed");

@@ -52,6 +52,8 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     /** Refused while a session has not ended yet, and once the app is closing. */
     bool start(const QStringList& argv) override;
     void stop() override;
+    /** @brief stop(), but not at the user's word: calls still queued for upload are sent first. */
+    void stopAfterUploads();
     void dismissFailure() override;
     void refresh() override;
     bool quitApp() override;
@@ -75,6 +77,7 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     void refuseStarts();
 
   private:
+    void endSession(bool abandonUploads);
     void settle();
     bool publish(SessionState state, const RunStatus& run);
 
@@ -82,7 +85,8 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     QPointer<QuitCoordinator> m_quit;
     RunStatus m_result; // how the last session ended
     SessionState m_state = Idle;
-    quint64 m_change = 0; // counts what publish() told
+    SessionState m_told = Idle; // the state the last signals told of
+    quint64 m_change = 0;       // counts the calls of publish() that had something to tell
     bool m_closing = false;
 };
 

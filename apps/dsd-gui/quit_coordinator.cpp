@@ -19,22 +19,22 @@ QuitCoordinator::QuitCoordinator(QuitSteps steps, int slowMs, QObject* parent)
 }
 
 bool
-QuitCoordinator::request() {
+QuitCoordinator::request(bool byUser) {
     if (m_taking != Taking::NotAsked) {
         return true;
     }
     setTaking(Taking::AMoment);
     m_steps.refuseStarts();
-    m_steps.stopSession();
+    m_steps.stopSession(byUser);
     m_poll.start();
     m_slow.start();
     return true;
 }
 
 void
-QuitCoordinator::requestOrQuitNow() {
+QuitCoordinator::requestOrQuitNow(bool byUser) {
     if (m_taking == Taking::NotAsked) {
-        (void)request();
+        (void)request(byUser);
     } else {
         quitNow();
     }
@@ -42,7 +42,7 @@ QuitCoordinator::requestOrQuitNow() {
 
 void
 QuitCoordinator::endOfDesktopSession() {
-    (void)request();
+    (void)request(false);
     const bool ended = m_steps.waitForEnd(kSessionEndMs);
     if (!m_settled) {
         m_settled = ended; // what the UI has so far is saved either way
@@ -81,12 +81,16 @@ QuitCoordinator::quitNow() {
     if (m_taking == Taking::NotAsked || m_left) {
         return;
     }
-    m_hurried = true;
+    m_left = true;
+    m_poll.stop();
+    m_slow.stop();
+    m_steps.endWithin(kNowMs); // before anything that can wait
     if (!m_settled) {
         m_settled = true;
         m_steps.settle(); // what the UI has so far
     }
-    leave();
+    m_steps.waitForSaves(kSessionSaveMs);
+    m_steps.endNow();
 }
 
 void

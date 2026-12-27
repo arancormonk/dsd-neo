@@ -373,8 +373,8 @@ SessionArgsError session_args_recording_extra_error(const QString& tokens, bool 
 
 /**
  * @brief Why the extra options @p tokens take what the desktop window decides, or None: WindowOption for a front end
- * (--frontend, -N), a sound output (-o), a settings file or profile, the terminal's setup (--interactive-setup), and an
- * option that prints something and ends (-h, --rtl-list, --print-config and the like) instead of listening. Walked as
+ * (--frontend, -N), a sound output (-o), a settings file or profile, the terminal's setup (--interactive-setup), the control
+ * API (--api), which the window does not serve, and an option that prints something and ends (-h, --rtl-list, --print-config and the like) instead of listening. Walked as
  * session_args_recording_extra_error() walks them.
  */
 SessionArgsError session_args_window_extra_error(const QString& tokens);

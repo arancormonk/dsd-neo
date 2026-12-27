@@ -40,11 +40,11 @@ void
 ConsoleCapture::add(const char* bytes, size_t len) {
     {
         const std::lock_guard<std::mutex> guard(m_lock);
-        if (len > kMostWaiting - m_waiting.size()) {
-            m_leftOut = true;
-            return;
+        // From the first text left out until the sink has caught up, all is: what follows a gap must not join what is before it.
+        m_leftOut = m_leftOut || len > kMostWaiting - m_waiting.size();
+        if (!m_leftOut) {
+            m_waiting.append(bytes, len);
         }
-        m_waiting.append(bytes, len);
     }
     m_wake.notify_one();
 }
@@ -53,8 +53,8 @@ void
 ConsoleCapture::handOver() {
     std::unique_lock<std::mutex> lock(m_lock);
     for (;;) {
-        m_wake.wait(lock, [this] { return m_ending || !m_waiting.empty(); });
-        if (m_waiting.empty()) {
+        m_wake.wait(lock, [this] { return m_ending || m_leftOut || !m_waiting.empty(); });
+        if (m_waiting.empty() && !m_leftOut) {
             return;
         }
         std::string text;

@@ -195,6 +195,9 @@ EngineRun::configureAndRun(std::vector<std::string>& args, dsd_opts* opts, dsd_s
         finish(RunEnd::Failed, exitCode != 0 ? exitCode : 1);
         return;
     }
+    if (opts->api_port > 0) {
+        LOG_WARN("The window serves no control API; use dsd-neo --api for one.\n");
+    }
     m_checkpoint("run");
     if (stopAsked()) {
         dsd_engine_release_outputs(opts, state);

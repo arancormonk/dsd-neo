@@ -48,7 +48,7 @@ struct FakeApp {
     steps() {
         QuitSteps steps;
         steps.refuseStarts = [this] { asked << "refuse"; };
-        steps.stopSession = [this] { asked << "stop"; };
+        steps.stopSession = [this](bool byUser) { asked << (byUser ? "stop" : "stop, uploads first"); };
         steps.sessionRuns = [this] { return sessionRuns; };
         steps.waitForEnd = [this](int) {
             asked << "wait";
@@ -59,6 +59,8 @@ struct FakeApp {
         steps.waitForSaves = [this](int) { asked << "save"; };
         steps.filesBusy = [this] { return filesBusy; };
         steps.quit = [this] { asked << "quit"; };
+        steps.endWithin = [this](int) { asked << "limit"; };
+        steps.endNow = [this] { asked << "now"; };
         return steps;
     }
 };
@@ -116,7 +118,8 @@ test_too_long() {
     check("slow: says so again", wait_until([&quit] { return quit.taking() == Taking::TooLong; }));
     quit.quitNow();
     quit.quitNow();
-    check("slow: saves what there is and goes", app.asked == QStringList({"refuse", "stop", "settle", "quit"}));
+    check("slow: saves what there is and goes",
+          app.asked == QStringList({"refuse", "stop", "limit", "settle", "save", "now"}));
 }
 
 /* "Close now" while only a file is waited for: the save is not made twice. */
@@ -129,17 +132,18 @@ test_now_after_the_save() {
     (void)quit.request();
     check("late: saved", wait_until([&app] { return app.asked.contains("settle"); }));
     quit.quitNow();
-    check("late: once", app.asked == QStringList({"refuse", "stop", "settle", "quit"}));
+    check("late: once", app.asked == QStringList({"refuse", "stop", "settle", "limit", "save", "now"}));
 }
 
 void
 test_a_second_signal() {
     FakeApp app;
     QuitCoordinator quit(app.steps());
-    quit.requestOrQuitNow();
-    check("signal: asks", app.asked == QStringList({"refuse", "stop"}));
-    quit.requestOrQuitNow();
-    check("signal: the second goes", app.asked == QStringList({"refuse", "stop", "settle", "quit"}));
+    quit.requestOrQuitNow(false);
+    check("signal: asks", app.asked == QStringList({"refuse", "stop, uploads first"}));
+    quit.requestOrQuitNow(false);
+    check("signal: the second goes",
+          app.asked == QStringList({"refuse", "stop, uploads first", "limit", "settle", "save", "now"}));
 }
 
 /* The desktop's own end cannot wait for the event loop: all is saved when the call returns. */
@@ -149,17 +153,18 @@ test_the_desktop_session_ends() {
     app.endsInTime = true;
     QuitCoordinator quit(app.steps());
     quit.endOfDesktopSession();
-    check("logout: saved at once", app.asked == QStringList({"refuse", "stop", "wait", "settle", "save", "quit"}));
+    check("logout: saved at once",
+          app.asked == QStringList({"refuse", "stop, uploads first", "wait", "settle", "save", "quit"}));
 
     FakeApp stuck;
     QuitCoordinator slow(stuck.steps());
     slow.endOfDesktopSession();
     check("logout: a session that does not end is not waited for, what there is is saved",
-          stuck.asked == QStringList({"refuse", "stop", "wait", "settle", "save"}));
+          stuck.asked == QStringList({"refuse", "stop, uploads first", "wait", "settle", "save"}));
     stuck.sessionRuns = false;
     check("logout: it still closes", wait_until([&stuck] { return stuck.asked.contains("quit"); }));
     check("logout: and saves the rest",
-          stuck.asked == QStringList({"refuse", "stop", "wait", "settle", "save", "settle", "quit"}));
+          stuck.asked == QStringList({"refuse", "stop, uploads first", "wait", "settle", "save", "settle", "quit"}));
 }
 
 /* A step that brings about "Close now": the app leaves once. */
@@ -174,11 +179,10 @@ test_a_step_that_hurries() {
     };
     QuitCoordinator quit(steps);
     self = &quit;
-    check("hurry: not before", !quit.hurried());
     (void)quit.request();
-    check("hurry: leaves", wait_until([&app] { return app.asked.contains("quit"); }));
+    check("hurry: leaves", wait_until([&app] { return app.asked.contains("now"); }));
     let_it_look();
-    check("hurry: once", app.asked == QStringList({"refuse", "stop", "settle", "quit"}) && quit.hurried());
+    check("hurry: once", app.asked == QStringList({"refuse", "stop", "limit", "settle", "save", "now"}));
 }
 
 #if !DSD_PLATFORM_WIN_NATIVE
@@ -187,14 +191,18 @@ test_signals() {
     signal(SIGHUP, SIG_IGN); // as nohup leaves it
     QObject owner;
     int calls = 0;
-    check("signals: watched", dsd_gui::watch_quit_signals(&owner, [&calls] { calls++; }));
-    check("signals: once per process", !dsd_gui::watch_quit_signals(&owner, [] {}));
+    int last = 0;
+    check("signals: watched", dsd_gui::watch_quit_signals(&owner, [&calls, &last](int number) {
+              calls++;
+              last = number;
+          }));
+    check("signals: once per process", !dsd_gui::watch_quit_signals(&owner, [](int) {}));
     raise(SIGHUP);
     raise(SIGTERM);
     check("signals: never in the handler", calls == 0);
-    check("signals: SIGTERM", wait_until([&calls] { return calls == 1; }));
+    check("signals: SIGTERM", wait_until([&calls] { return calls == 1; }) && last == SIGTERM);
     raise(SIGINT);
-    check("signals: SIGINT", wait_until([&calls] { return calls == 2; }));
+    check("signals: SIGINT", wait_until([&calls] { return calls == 2; }) && last == SIGINT);
     let_it_look();
     check("signals: an ignored SIGHUP stays ignored", calls == 2);
 }

@@ -19,6 +19,7 @@ target_sources(
         quit_signals.cpp
         self_test.cpp
         single_instance.cpp
+        startup_message.cpp
 )
 set_target_properties(dsd-neo_gui PROPERTIES AUTOMOC ON)
 target_include_directories(
@@ -38,7 +39,7 @@ target_link_libraries(
         ${LIBS}
 )
 
-add_executable(dsd-neo-gui main.cpp startup_gc_policy.cpp)
+add_executable(dsd-neo-gui main.cpp)
 # On Windows a window program: started from Explorer it opens no console.
 set_target_properties(dsd-neo-gui PROPERTIES WIN32_EXECUTABLE ON)
 target_link_libraries(

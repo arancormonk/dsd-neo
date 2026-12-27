@@ -31,6 +31,7 @@
 #include "console_capture.h"
 #include "decoder_host_desktop.h"
 #include "diagnostics_log.h"
+#include "qml_gc_policy.h"
 #include "qt_ui.h"
 #include "saved_systems_model.h"
 
@@ -117,6 +118,7 @@ test_a_recording(QQmlApplicationEngine& engine, const dsd_gui::DecoderHostDeskto
 
 int
 main(int argc, char** argv) {
+    (void)dsd_qt::applyQmlGcPolicy(); // as the program does, before any thread
     // The caller's settings file: the decoder saves into it what a session ran with.
     (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", nullptr);
     const QGuiApplication app(argc, argv);

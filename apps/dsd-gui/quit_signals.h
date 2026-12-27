@@ -23,7 +23,7 @@ namespace dsd_gui {
  * A signal ignored when the app started stays ignored, as `nohup` asks. Once per process. Does nothing on Windows, where
  * a window has no such signals. @return false when the handlers could not be set up; the signals then end the process.
  */
-bool watch_quit_signals(QObject* owner, std::function<void()> onSignal);
+bool watch_quit_signals(QObject* owner, std::function<void(int number)> onSignal);
 
 } // namespace dsd_gui
 

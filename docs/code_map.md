@@ -53,14 +53,14 @@ Generated (do not edit/commit):
   - `quit_coordinator.*`, `quit_signals.*`: the one way the app closes. The close button (whatever is open:
     `DecoderHost::closeQuits()`), Ctrl+Q, SIGINT, SIGTERM, SIGHUP and a restore's `quitApp()` refuse further starts, stop
     the session, let the UI save its last rows (`UiController::settleForQuit()`), wait for files being read or written and
-    leave the event loop. After 10 s the UI offers to close at once; a second signal does. A logout waits 2 s for the session
+    leave the event loop. After 10 s the UI offers to close at once; a second signal does: what the
+    UI has is saved and the process ends within 3 s. After the event loop the teardown has 10 s. A logout waits 2 s for the session
     and 1 s for the saves.
   - `single_instance.*`: a lock file in the app data folder and one in the settings file's, taken before the first store is
     read, decide who has the stores; the local sockets beside them only ask the holder to come forward. A start from
     another desktop session, or with another `DSD_NEO_CONFIG`, is told so.
   - `console_capture.*` (no Qt): the decoder's stderr text for Diagnostics, by `dsd_console_set_tap()`.
-  - `startup_gc_policy.cpp`: the QML collector's environment variable, first in `main()`; the one file
-    `dsd-neo.no-environment-write` leaves out here.
+  - `startup_message.*`: why no window opens, in a small one of its own.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
     stores are its own and are removed.
 - Extra decoder options may not take what the window decides (`session_args_window_extra_error()`).

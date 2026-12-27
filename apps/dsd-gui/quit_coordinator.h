@@ -19,14 +19,16 @@ namespace dsd_gui {
 
 /** What closing has to do, all on the UI's thread. */
 struct QuitSteps {
-    std::function<void()> refuseStarts;       /**< no session starts from here on */
-    std::function<void()> stopSession;        /**< ask the session, if one runs, to end */
-    std::function<bool()> sessionRuns;        /**< whether it has not ended yet */
-    std::function<bool(int ms)> waitForEnd;   /**< wait for its end without the event loop; whether it ended */
-    std::function<void()> settle;             /**< the UI takes in and saves what the session left */
-    std::function<void(int ms)> waitForSaves; /**< wait for what settle() saves, without the event loop */
-    std::function<bool()> filesBusy;          /**< whether a file is being read in or written out */
-    std::function<void()> quit;               /**< leave the event loop */
+    std::function<void()> refuseStarts;           /**< no session starts from here on */
+    std::function<void(bool byUser)> stopSession; /**< ask the session, if one runs, to end */
+    std::function<bool()> sessionRuns;            /**< whether it has not ended yet */
+    std::function<bool(int ms)> waitForEnd;       /**< wait for its end without the event loop; whether it ended */
+    std::function<void()> settle;                 /**< the UI takes in and saves what the session left */
+    std::function<void(int ms)> waitForSaves;     /**< wait for what settle() saves, without the event loop */
+    std::function<bool()> filesBusy;              /**< whether a file is being read in or written out */
+    std::function<void()> quit;                   /**< leave the event loop */
+    std::function<void(int ms)> endWithin;        /**< end the process after this time, whatever it then waits for */
+    std::function<void()> endNow;                 /**< end the process here */
 };
 
 /**
@@ -45,28 +47,29 @@ class QuitCoordinator : public QObject {
         takes 5 s. */
     static constexpr int kSessionEndMs = 2000;
     static constexpr int kSessionSaveMs = 1000;
+    /** How long quitNow() takes at most, whatever hangs. */
+    static constexpr int kNowMs = 3000;
 
     explicit QuitCoordinator(QuitSteps steps, int slowMs = kSlowMs, QObject* parent = nullptr);
 
-    /** @brief Close the app. A second call changes nothing. Always true: the app is closing. */
-    bool request();
+    /**
+     * @brief Close the app. A second call changes nothing. Always true: the app is closing.
+     * @param byUser The user's own word, which gives up calls still queued for upload, as their Stop does.
+     */
+    bool request(bool byUser = true);
     /** @brief request() from a signal: the second one does not wait any longer. */
-    void requestOrQuitNow();
+    void requestOrQuitNow(bool byUser);
     /** @brief The user logs out or shuts down: end the session and save now, before this returns, then close. */
     void endOfDesktopSession();
 
     void keepWaiting();
+    /** @brief Save what the UI has and end the process, past anything that still waits: it does not return to the event
+     *         loop, so nothing that hangs can hold it. */
     void quitNow();
 
     Taking
     taking() const {
         return m_taking;
-    }
-
-    /** @brief Whether quitNow() cut the wait short: the app then waits for nothing on its way out either. */
-    bool
-    hurried() const {
-        return m_hurried;
     }
 
   Q_SIGNALS:
@@ -83,7 +86,6 @@ class QuitCoordinator : public QObject {
     Taking m_taking = Taking::NotAsked;
     bool m_settled = false;
     bool m_left = false;
-    bool m_hurried = false;
 };
 
 } // namespace dsd_gui

@@ -93,6 +93,12 @@ Item {
             compare(testContext.closeCalls("quit"), 1);
         }
 
+        // A start refused for an option the window owns says which to remove, not only that something is wrong.
+        function test_an_owned_option_is_named() {
+            load(true);
+            compare(app.startErrorText({error: "window-option", errorText: "Remove -N."}, "County"), "Remove -N.");
+        }
+
         function test_ctrl_q() {
             load(true);
             app.requestActivate();

@@ -7,6 +7,7 @@
 
 #include <QByteArray>
 #include <QPointer>
+#include <QStringEncoder>
 #include <QThread>
 #include <algorithm>
 #include <dsd-neo/runtime/log.h>
@@ -48,6 +49,15 @@ class SessionThread : public QThread {
     EngineRun m_session;
     std::vector<std::string> m_args;
 };
+
+/* @p text in @p out, written there and nowhere else: an option can be a radio key, and @p out is what is wiped. */
+static void
+put_utf8(const QString& text, std::string& out) {
+    QStringEncoder encoder(QStringEncoder::Utf8);
+    out.resize(static_cast<size_t>(encoder.requiredSpace(text.size())));
+    const char* end = encoder.appendToBuffer(out.data(), text);
+    out.resize(static_cast<size_t>(end - out.data()));
+}
 
 DecoderHostDesktop::DecoderHostDesktop(QObject* parent) : dsd_qt::DecoderHost(parent) {}
 
@@ -112,14 +122,18 @@ DecoderHostDesktop::terminalReason() const {
 
 bool
 DecoderHostDesktop::start(const QStringList& argv) {
+    const QPointer<DecoderHostDesktop> self(this);
     refresh(); // a session that has just ended makes room
+    if (self == nullptr) {
+        return false; // deleted by what heard of that end
+    }
     if (m_closing || m_session) {
         return false;
     }
-    std::vector<std::string> args;
-    args.reserve(static_cast<size_t>(argv.size()));
-    std::transform(argv.begin(), argv.end(), std::back_inserter(args),
-                   [](const QString& arg) { return arg.toStdString(); });
+    std::vector<std::string> args(static_cast<size_t>(argv.size()));
+    for (size_t i = 0; i < args.size(); i++) {
+        put_utf8(argv.at(static_cast<qsizetype>(i)), args[i]);
+    }
     m_session = std::make_unique<SessionThread>(std::move(args));
     // Queued: it is handled here, on the UI's thread, once the session's own thread is done.
     connect(m_session.get(), &QThread::finished, this, &DecoderHostDesktop::refresh, Qt::QueuedConnection);
@@ -140,12 +154,22 @@ DecoderHostDesktop::start(const QStringList& argv) {
 
 void
 DecoderHostDesktop::stop() {
+    endSession(true);
+}
+
+void
+DecoderHostDesktop::stopAfterUploads() {
+    endSession(false);
+}
+
+void
+DecoderHostDesktop::endSession(bool abandonUploads) {
     if (!m_session) {
         return;
     }
     // Its records are synced as they are written from here on, so a restart right after finds them (as on Android).
     dsd_qt::DiagnosticsLog::armStartupDiagnostics();
-    m_session->session().requestStop(true);
+    m_session->session().requestStop(abandonUploads);
     refresh();
 }
 
@@ -189,36 +213,37 @@ DecoderHostDesktop::settle() {
 }
 
 /* Take on @p state and @p run, then tell. A slot may start or stop a session, or delete this object, so everything is in
-   place before the first signal, and a change made by one makes the rest of these signals void: it sent its own. Whether
-   this change is still the last one, and the object there. */
+   place before the first signal. A change made by one tells all that is still untold, and the rest of these signals are
+   void. Whether this change is still the last one, and the object there. */
 bool
 DecoderHostDesktop::publish(SessionState state, const RunStatus& run) {
     const bool resultChanged = m_result.end != run.end || m_result.failure.kind != run.failure.kind
                                || m_result.failure.native_code != run.failure.native_code
                                || m_result.error != run.error;
-    const bool stateChanged = m_state != state;
-    if (!resultChanged && !stateChanged) {
+    m_result = run;
+    m_state = state;
+    if (!resultChanged && m_told == state) {
         return true;
     }
     const auto active = [](SessionState s) { return s == Starting || s == Running || s == Stopping; };
-    const bool activeChanged = active(m_state) != active(state);
-    m_result = run;
-    m_state = state;
     const quint64 change = ++m_change;
     const QPointer<DecoderHostDesktop> self(this);
     const auto isLast = [&self, change] { return self != nullptr && self->m_change == change; };
     if (resultChanged) {
         Q_EMIT runResultChanged();
     }
-    if (!stateChanged) {
+    if (!isLast() || m_told == state) {
         return isLast();
     }
-    if (isLast()) {
-        Q_EMIT statusTextChanged();
+    Q_EMIT statusTextChanged();
+    if (!isLast()) {
+        return false;
     }
-    if (isLast() && activeChanged) {
+    const bool activeChanged = active(m_told) != active(state);
+    m_told = state;
+    if (activeChanged) {
         Q_EMIT runningChanged(); // the base host passes it on as sessionStateChanged(), so the UI hears each change once
-    } else if (isLast()) {
+    } else {
         Q_EMIT sessionStateChanged();
     }
     return isLast();

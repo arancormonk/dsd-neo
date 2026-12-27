@@ -538,6 +538,9 @@ test_desktop_window_refused_extras(void) {
                                           "--rtl-list",
                                           "--airspy-list",
                                           "--calc-lcn /x.txt",
+                                          "--api 9911",
+                                          "--api-bind=127.0.0.1",
+                                          "--api-token x",
                                           "--strict-crc -N"}) {
         expect(qPrintable(QStringLiteral("window: refused: %1").arg(tokens)),
                session_args_window_extra_error(tokens) == SessionArgsError::WindowOption);
@@ -545,7 +548,7 @@ test_desktop_window_refused_extras(void) {
     // Another option's value is no option, and what follows the end of the options is none either.
     for (const auto& tokens :
          QStringList{"", "-Z", "-i pulse", "--iq-replay /x.iq", "--strict-crc", "--calc-step 12500", "-c -N",
-                     "--api-token -o", "--frame-log -h", "--configx", "-Z -- -N"}) {
+                     "--rdio-api-key -o", "--frame-log -h", "--configx", "-Z -- -N"}) {
         expect(qPrintable(QStringLiteral("window: kept: %1").arg(tokens)),
                session_args_window_extra_error(tokens) == SessionArgsError::None);
     }

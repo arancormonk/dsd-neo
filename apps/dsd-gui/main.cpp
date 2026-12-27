@@ -16,13 +16,16 @@
 #include <QSettings>
 #include <QString>
 #include <QStringList>
+#include <QThread>
 #include <QWindow>
 #include <Qt>
 #include <cstdlib>
+#include <dsd-neo/app_control/signal_search.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/log.h>
 #include <memory>
 #include <signal.h>
+#include <thread>
 
 #include "app_prefs.h"
 #include "backup_model.h"
@@ -34,16 +37,20 @@
 #include "heard_talkgroup_store.h"
 #include "import_service.h"
 #include "json_store.h"
+#include "qml_gc_policy.h"
 #include "qt_ui.h"
 #include "quit_coordinator.h"
 #include "quit_signals.h"
 #include "self_test.h"
+#include "settings_path.h"
 #include "signal_search_model.h"
 #include "single_instance.h"
-#include "startup_gc_policy.h"
+#include "startup_message.h"
 #include "ui_controller.h"
 
 namespace {
+
+constexpr int kTeardownMs = 10000;
 
 /* Whether @p Model says so of itself, where the UI has one. */
 template <typename Model>
@@ -64,16 +71,32 @@ files_busy(const QQmlApplicationEngine& engine) {
 /* The folders whose files have one writer: the app's data, and the settings, which another data folder can share. */
 QStringList
 owned_folders() {
-    const QSettings settings(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
-                             dsd_qt::AppPrefs::settingsApplication());
-    return {dsd_qt::json_store_root(), QFileInfo(settings.fileName()).path()};
+    // The file's name alone: opened here, it would be read before it is this process's, and before it is repaired.
+    const QString settings = dsd_qt::settings_file_path(QSettings::IniFormat, dsd_qt::AppPrefs::settingsOrganization(),
+                                                        dsd_qt::AppPrefs::settingsApplication());
+    return {dsd_qt::json_store_root(), QFileInfo(settings).path()};
+}
+
+/* The process ends after @p ms, unless it has by then: the last resort for a disk or a reader that never answers. */
+void
+end_within(int ms, int code) {
+    std::thread([ms, code] {
+        QThread::msleep(static_cast<unsigned long>(ms));
+        std::_Exit(code);
+    }).detach();
 }
 
 dsd_gui::QuitSteps
 quit_steps(dsd_gui::DecoderHostDesktop& host, const QQmlApplicationEngine& engine) {
     dsd_gui::QuitSteps steps;
     steps.refuseStarts = [&host] { host.refuseStarts(); };
-    steps.stopSession = [&host] { host.stop(); };
+    steps.stopSession = [&host](bool byUser) {
+        if (byUser) {
+            host.stop();
+        } else {
+            host.stopAfterUploads();
+        }
+    };
     steps.sessionRuns = [&host] {
         host.refresh();
         return host.isRunning();
@@ -95,6 +118,11 @@ quit_steps(dsd_gui::DecoderHostDesktop& host, const QQmlApplicationEngine& engin
     steps.filesBusy = [&engine] { return files_busy(engine); };
     // exit(), not quit(): that one asks the window first, which asks the coordinator.
     steps.quit = [] { QCoreApplication::exit(0); };
+    steps.endWithin = [](int ms) { end_within(ms, 0); };
+    steps.endNow = [] {
+        dsd_qt::DiagnosticsLog::flushAtQuit(); // bounded
+        std::_Exit(0);
+    };
     return steps;
 }
 
@@ -115,11 +143,23 @@ come_forward(const QQmlApplicationEngine& engine) {
     window->alert(0);
 }
 
+/* Why no window opens, in the log and, unless this is a self-test, to the user. The program's exit code. */
+int
+cannot_open(bool selfTest, const QString& why) {
+    LOG_ERROR("%s\n", qPrintable(why));
+    if (!selfTest) {
+        dsd_gui::show_startup_message(why);
+    }
+    return 1;
+}
+
 } // namespace
 
 int
 main(int argc, char* argv[]) {
-    dsd_gui::apply_startup_gc_policy(); // before any thread starts
+    // Before any thread starts, which is when the environment may be written; Qt reads this of it for each QML engine.
+    // nosemgrep: dsd-neo.no-environment-write -- Qt's own input, written by the first line of main()
+    (void)dsd_qt::applyQmlGcPolicy();
     dsd_qt::ui_apply_style();
 
     const QGuiApplication app(argc, argv);
@@ -137,12 +177,14 @@ main(int argc, char* argv[]) {
         case dsd_gui::SingleInstance::Claim::Owner: break;
         case dsd_gui::SingleInstance::Claim::Raised: return 0;
         case dsd_gui::SingleInstance::Claim::Elsewhere:
-            LOG_ERROR("DSD-neo is already open on another desktop or with other settings. Close it there first.\n");
-            return 1;
+            return cannot_open(selfTest.asked,
+                               QCoreApplication::translate("main", "DSD-neo is already open on another desktop "
+                                                                   "or with other settings. Close it there, then "
+                                                                   "open it here."));
         case dsd_gui::SingleInstance::Claim::NoStores:
-            LOG_ERROR("DSD-neo cannot use one of its folders: %s\n",
-                      qPrintable(owned_folders().join(QStringLiteral(", "))));
-            return 1;
+            return cannot_open(selfTest.asked,
+                               QCoreApplication::translate("main", "DSD-neo cannot use one of its folders: %1")
+                                   .arg(owned_folders().join(QStringLiteral(", "))));
     }
 
     // The signals are the window's, not a session's: it closes on them as it does from its own button.
@@ -162,7 +204,7 @@ main(int argc, char* argv[]) {
     }
     dsd_gui::QuitCoordinator quit(quit_steps(*host, *engine));
     host->setQuitCoordinator(&quit);
-    if (!dsd_gui::watch_quit_signals(&quit, [&quit] { quit.requestOrQuitNow(); })) {
+    if (!dsd_gui::watch_quit_signals(&quit, [&quit](int number) { quit.requestOrQuitNow(number == SIGINT); })) {
         LOG_WARN("The window could not take over the quit signals; they end it at once.\n");
     }
 #ifndef QT_NO_SESSIONMANAGER
@@ -180,13 +222,10 @@ main(int argc, char* argv[]) {
     }
     const int rc = QGuiApplication::exec();
     host->refuseStarts();
-    if (quit.hurried() && (host->isRunning() || files_busy(*engine))) {
-        // "Close now", or a second signal: what is still going on is what was not to be waited for. The models saved what
-        // they hold as the event loop ended. No stream is flushed: the decoder can be stuck in a write to one.
-        std::_Exit(rc);
-    }
-    engine.reset(); // the models save what they hold as they go, before the host they read
+    end_within(kTeardownMs, rc); // what is left waits for disks and threads, and nobody is asked any more
+    engine.reset();              // the models save what they hold as they go, before the host they read
     host.reset();
+    dsd_app_signal_search_store_close(); // its worker writes to a store this process still owns
     // The decoder's last lines, once nothing prints any more.
     console.stop();
     records.finish();

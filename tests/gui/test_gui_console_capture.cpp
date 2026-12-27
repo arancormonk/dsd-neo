@@ -115,6 +115,19 @@ test_a_stuck_sink() {
     check("stuck: said once", count(got, "left out here") == 1);
 }
 
+/* A text that never fits, with nothing waiting: the gap is said all the same, and comes before what follows it. */
+void
+test_a_text_too_long() {
+    std::string got;
+    {
+        const ConsoleCapture capture([&got](const char* bytes, size_t len) { got.append(bytes, len); });
+        DSD_FPRINTF(stderr, "before\n");
+        const std::string line(ConsoleCapture::kMostWaiting + 1U, 'x');
+        DSD_FPRINTF(stderr, "%s", line.c_str());
+    }
+    check("too long: said", got == "before\n\n(some decoder output was left out here)\n");
+}
+
 } // namespace
 
 int
@@ -122,6 +135,7 @@ main() {
     test_text();
     test_threads();
     test_a_stuck_sink();
+    test_a_text_too_long();
     if (g_failures == 0) {
         DSD_FPRINTF(stdout, "GUI_CONSOLE_CAPTURE: all passed\n");
     }

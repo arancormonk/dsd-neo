@@ -226,6 +226,31 @@ test_a_start_on_the_result(const QTemporaryDir& dir) {
     check("result: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
 }
 
+/* A failure dismissed on the first word of it: the UI still hears that nothing runs. */
+void
+test_a_failure_dismissed_at_once(const QTemporaryDir& dir) {
+    DecoderHostDesktop host;
+    bool told = false;
+    Host::SessionState state = Host::Idle;
+    QObject::connect(&host, &Host::runningChanged, &host, [&] { told = host.isRunning(); });
+    QObject::connect(&host, &Host::sessionStateChanged, &host, [&] { state = host.sessionState(); });
+    QObject::connect(&host, &Host::runResultChanged, &host, [&host] { host.dismissFailure(); });
+    check("dismissed: starts", host.start(absent_file(dir)) && told);
+    check("dismissed: over", wait_until([&host] { return !host.isRunning(); }));
+    check("dismissed: told", !told && state == Host::Idle && host.sessionState() == Host::Idle);
+}
+
+/* The host deleted by what hears of an end that a new start brings to light. */
+void
+test_the_host_goes_in_a_start(const QTemporaryDir& dir) {
+    auto* host = new DecoderHostDesktop;
+    const QPointer<DecoderHostDesktop> there(host);
+    QObject::connect(host, &Host::runResultChanged, [host] { delete host; });
+    check("start: the first", host->start(absent_file(dir)));
+    QThread::msleep(1500); // it fails, and no event is handled
+    check("start: none on what is gone", there != nullptr && !host->start(endless()) && there == nullptr);
+}
+
 /* Whoever hears of a change may delete the host. */
 void
 test_the_host_goes_in_a_slot() {
@@ -317,6 +342,8 @@ main(int argc, char** argv) {
     test_a_failure_says_the_error();
     test_a_start_on_the_end();
     test_a_start_on_the_result(dir);
+    test_a_failure_dismissed_at_once(dir);
+    test_the_host_goes_in_a_start(dir);
     test_the_host_goes_in_a_slot();
 #ifdef __linux__
     test_no_thread();

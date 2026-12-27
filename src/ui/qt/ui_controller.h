@@ -158,11 +158,8 @@ class UiController : public QObject {
      */
     Q_INVOKABLE void flushHistoryBeforeStart();
 
-    /** @brief A poll at once, for an app that closes now a session has ended: its last rows are taken in and saved. */
-    void
-    settleForQuit() {
-        tick();
-    }
+    /** @brief A poll at once, for an app that closes: what the UI has by now is saved, whether the session has ended or not. */
+    void settleForQuit();
 
   Q_SIGNALS:
     void autoStartRequested(const QString& kind, const QString& uid, const QStringList& companions);
