@@ -11,10 +11,10 @@
 #include <QFileInfo>
 #include <QString>
 #include <QtLogging>
-#include <filesystem>
-#include <system_error>
 
 #ifdef _WIN32
+#include <QDir>
+#include <string>
 #include <windows.h>
 // After windows.h, which it needs.
 #include <aclapi.h>
@@ -28,20 +28,21 @@
     CI runners); where it does not, the test fails and this says why. */
 inline bool
 dsd_test_qt_symlink(const QString& target, const QString& link) {
-    std::error_code error;
-    const std::filesystem::path to = target.toStdU16String();
-    const std::filesystem::path from = link.toStdU16String();
-    if (QFileInfo(target).isDir()) {
-        std::filesystem::create_directory_symlink(to, from, error);
-    } else {
-        std::filesystem::create_symlink(to, from, error);
-    }
 #ifdef _WIN32
-    if (error.value() == ERROR_PRIVILEGE_NOT_HELD) {
+    // Backslashes: the target is kept as it is given, and one with slashes leads nowhere.
+    const std::wstring to = QDir::toNativeSeparators(target).toStdWString();
+    const std::wstring from = QDir::toNativeSeparators(link).toStdWString();
+    const DWORD folder = QFileInfo(target).isDir() ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0;
+    if (CreateSymbolicLinkW(from.c_str(), to.c_str(), folder | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
+        return true;
+    }
+    if (GetLastError() == ERROR_PRIVILEGE_NOT_HELD) {
         qWarning("this account may not make symbolic links: turn on Developer Mode to run this test");
     }
+    return false;
+#else
+    return QFile::link(target, link);
 #endif
-    return !error;
 }
 
 /** Takes this process's read or write access to a file or a folder away until restore(). Writing a folder is adding,

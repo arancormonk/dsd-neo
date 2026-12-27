@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <qflags.h>
 #include <shared_mutex>
 #include <utility>
 

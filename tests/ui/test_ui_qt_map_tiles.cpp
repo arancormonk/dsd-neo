@@ -56,6 +56,7 @@
 #include <functional>
 #include <mutex>
 #include <qflags.h>
+#include <qsystemdetection.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
