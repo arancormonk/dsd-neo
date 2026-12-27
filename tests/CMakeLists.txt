@@ -7716,25 +7716,25 @@ if(DSD_ENABLE_QT_UI)
         if(NOT WIN32)
             list(APPEND _dsd_qml_test_env "TZ=America/Los_Angeles")
         endif()
-        # UI_QT_QML_CALL_LISTS: every file of ui/qml, in four processes that run beside each other. One process for all of
-        # them took longer than all other tests together. Every fourth file goes to one, so a new file finds its place.
+        # UI_QT_QML_CALL_LISTS: every file of ui/qml, in five processes that run beside each other. One process for all of
+        # them took longer than all other tests together. Every fifth file goes to one, so a new file finds its place.
         file(
-            GLOB _dsd_qml_files
+            GLOB_RECURSE _dsd_qml_files
             CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/ui/qml/tst_*.qml"
         )
         list(SORT _dsd_qml_files)
         set(_dsd_qml_call_lists)
-        foreach(_part RANGE 1 4)
+        foreach(_part RANGE 1 5)
             set(_dsd_qml_part_${_part} "")
             list(APPEND _dsd_qml_call_lists UI_QT_QML_CALL_LISTS_${_part})
         endforeach()
         set(_part 1)
         foreach(_file IN LISTS _dsd_qml_files)
             string(APPEND _dsd_qml_part_${_part} "${_file}\n")
-            math(EXPR _part "${_part} % 4 + 1")
+            math(EXPR _part "${_part} % 5 + 1")
         endforeach()
-        foreach(_part RANGE 1 4)
+        foreach(_part RANGE 1 5)
             set(_list "${CMAKE_CURRENT_BINARY_DIR}/qml-part-${_part}.qmltests")
             file(WRITE "${_list}" "${_dsd_qml_part_${_part}}")
             add_test(

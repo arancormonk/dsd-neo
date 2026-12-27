@@ -432,9 +432,9 @@ Item {
             tryVerify(function () {
                 if (scroll.contentHeight !== settled) {
                     settled = scroll.contentHeight;
-                    since = Date.now();
+                    since = testContext.monotonicMs();
                 }
-                return Date.now() - since >= 300 && settled > scroll.height + 400;
+                return testContext.monotonicMs() - since >= 300 && settled > scroll.height + 400;
             }, 5000, "a page long enough to scroll, at rest");
             screen.showImportProblem("Could not import scroll.csv: bad header");
             verify(screen.importRevealPending);

@@ -723,6 +723,7 @@ Item {
             entryRow(storagePath + "/dmr.csv").activate();
             var handoff = last("requestFileHandoff");
             verify(screen.opening, "the file is being opened");
+            verify(!line.visible, "a quick one says nothing");
             tryCompare(line, "visible", true, 2000, "a hand-off that takes a moment says so");
             compare(line.text, "Opening dmr.csv…");
             verify(!item("fileBrowserReading").visible, "not as a folder read");

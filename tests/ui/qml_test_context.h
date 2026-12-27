@@ -7295,6 +7295,12 @@ class Setup : public QObject {
         m_initializing_host->locationAccessValue = access;
     }
 
+    /** @brief Real time that only goes forward, in ms: for how long something has held, whatever the clock is set to. */
+    Q_INVOKABLE double
+    monotonicMs() const {
+        return static_cast<double>(dsd_realtime_mono_ms());
+    }
+
     /** @brief #786: the monotonic time in ms GPS roaming reads (its clock in these cases), and the stream's fixAtMs. */
     Q_INVOKABLE void
     setRoamingNow(qint64 ms) {

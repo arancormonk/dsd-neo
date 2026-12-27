@@ -716,19 +716,21 @@ Item {
             var pace = 400;
             Ui.Navigation.speechPeriodMs = pace;
             testContext.startAccessibilityCount();
-            var changes = 40;
+            var changes = 0;
             var start = Date.now();
-            for (var t = 0; t < changes; ++t) {
-                // From 9.0 dB to 36.3 dB and a CFO from 0 Hz to -1443 Hz: the readings change width as well as value.
-                testContext.setMetric("snrDb", 9 + t * 0.7);
-                testContext.setMetric("cfoHz", (t % 2 ? 1 : -1) * t * 37);
+            // Over eight periods, so a pace twice as fast shows, and at least 40 ticks, so one rename a tick does.
+            while (changes < 40 || Date.now() - start < 8 * pace) {
+                // From 9.0 dB up and a CFO from 0 Hz to thousands: the readings change width as well as value.
+                testContext.setMetric("snrDb", 9 + changes * 0.1);
+                testContext.setMetric("cfoHz", (changes % 2 ? 1 : -1) * changes * 37);
+                ++changes;
                 wait(10);
             }
             var elapsed = Date.now() - start;
             var counts = testContext.accessibilityCount();
             testContext.stopAccessibilityCount();
             var strip = findChild(monitor, "signalStrip");
-            var last = Number(9 + (changes - 1) * 0.7).toFixed(1) + " dB";
+            var last = Number(9 + (changes - 1) * 0.1).toFixed(1) + " dB";
             tryVerify(function () {
                 return testContext.accessibleNode(strip).name.indexOf("SNR " + last) >= 0;
             }, 1000, "the strip catches up: " + testContext.accessibleNode(strip).name);

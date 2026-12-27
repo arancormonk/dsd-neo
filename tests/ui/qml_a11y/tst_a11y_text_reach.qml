@@ -458,12 +458,16 @@ Item {
         // A heading or an alert line TalkBack's swipes skip (not focusable) is unreached too: a heading's section
         // would be heard without it, the "(none announced)" lines of the Network sheet among them, and an alert
         // (History's save warning, a failed export) not at all.
-        function unexplained(scope, skipped, where) {
+        // @p unread, when given, collects the texts behind them ({item, line}).
+        function unexplained(scope, skipped, where, unread) {
             var problems = [];
             var found = testContext.unreachedTexts(scope, skipped);
             for (var i = 0; i < found.length; ++i) {
-                if (!explained(found[i], problems))
-                    problems.push(where + ": " + describe(found[i]));
+                if (explained(found[i], problems))
+                    continue;
+                problems.push(where + ": " + describe(found[i]));
+                if (unread)
+                    unread.push({item: found[i].item, line: where + ": " + describe(found[i])});
             }
             var stops = testContext.unfocusableTextNodes(scope);
             for (var h = 0; h < stops.length; ++h) {
@@ -666,16 +670,24 @@ Item {
             // are late: what is still unread after a second is never read.
             var modals = Ui.Navigation.modals;
             var problems = [];
+            var unread = [];
             everyBranchShown = true;
             try {
                 for (var tries = 0; tries === 0 || (problems.length && tries < 20); ++tries) {
                     Ui.Navigation.modals = modals;
                     wait(50);
-                    problems = unexplained(item, nested, data.spec.file);
+                    problems = unexplained(item, nested, data.spec.file, unread);
                     for (var i = 0; i < nested.length; ++i) {
                         Ui.Navigation.modals = [nested[i]];
                         problems = problems.concat(unexplained(nested[i], sheetsWithin(nested[i], []),
-                                                               data.spec.file + " > " + (nested[i].objectName || nested[i].accessibleName)));
+                                                               data.spec.file + " > " + (nested[i].objectName || nested[i].accessibleName), unread));
+                    }
+                }
+                // One that is gone was never read: only a text still shown can have found its reader.
+                if (!problems.length) {
+                    for (var u = 0; u < unread.length; ++u) {
+                        if (!unread[u].item || !unread[u].item.visible)
+                            problems.push(unread[u].line + " went away unread");
                     }
                 }
             } finally {
