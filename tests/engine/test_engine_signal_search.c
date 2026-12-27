@@ -300,9 +300,16 @@ dsd_engine_receiver_gate_hold(int hold) {
 void
 dsd_engine_receiver_gate_due(void) {}
 
+/* The controls the Airspy runs: the last it accepted, and whether it refuses the next. */
+static dsd_airspy_config airspy_runs;
+static int airspy_refuses;
+
 int
 rtl_stream_airspy_controls(const dsd_airspy_config* cfg) {
-    (void)cfg;
+    if (airspy_refuses) {
+        return -1;
+    }
+    airspy_runs = *cfg;
     return 0;
 }
 
@@ -719,6 +726,65 @@ test_stop_restore_is_a_carrier_boundary(dsd_opts* o, dsd_state* s, dsd_signal_se
     assert(boundary == before + 1 && target == 100000000);
     land(o, s);
     assert(status.phase == DSD_SEARCH_STOPPED && boundary == before + 1 && o->rtlsdr_center_freq == 100000000);
+}
+
+/* Issue #1174: an Airspy that refuses the session's gain when a Stop puts it back runs the range's on. The options name
+   the session's, the status says the device did not take it, beside a restore tune that fails too, and the controls are
+   unconfirmed, for the next config or gain edit to put there. One it takes, or an input that is gone, says nothing. */
+static void
+test_refused_gain_restore_is_said(dsd_opts* o, dsd_state* s, const dsd_signal_search_config* base) {
+    static const char k_said[] = "The Airspy did not take back its gain from before the search; set the gain again";
+    static const char k_both[] = "Restoring the previous tune failed. The Airspy did not take back its gain from "
+                                 "before the search; set the gain "
+                                 "again";
+
+    enum { TAKEN, REFUSED, REFUSED_AND_STOPPED_TWICE, REFUSED_AND_TUNE_FAILED, INPUT_GONE, CASES };
+
+    char spec[sizeof o->audio_in_dev];
+    DSD_SNPRINTF(spec, sizeof spec, "%s", o->audio_in_dev);
+    const dsd_airspy_config session = o->airspy;
+    for (int i = 0; i < CASES; i++) {
+        char error[192];
+        dsd_signal_search_config config = *base;
+        live = 1;
+        DSD_SNPRINTF(o->audio_in_dev, sizeof o->audio_in_dev, "%s", "airspy");
+        dsd_airspy_config_defaults(&o->airspy);
+        o->airspy_controls_unconfirmed = 1; /* a range's write that is taken confirms them */
+        o->rtlsdr_center_freq = 100000000;
+        config.session_id = 60U + (unsigned)i;
+        config.ranges[0].airspy_gain_set = 1;
+        dsd_airspy_config_defaults(&config.ranges[0].airspy);
+        config.ranges[0].airspy.sensitivity_gain = 17;
+        assert(dsd_engine_signal_search_start(o, s, &config, observer, NULL, error, sizeof(error)) == 0);
+        tick(o, s);
+        visit_strongest(o, s);
+        assert(airspy_runs.sensitivity_gain == 17 && o->airspy.sensitivity_gain == 17);
+        assert(!o->airspy_controls_unconfirmed);
+        airspy_refuses = i != TAKEN;
+        live = i != INPUT_GONE;
+        act(o, s, DSD_SEARCH_ACTION_STOP);
+        if (i == REFUSED_AND_STOPPED_TWICE) {
+            act(o, s, DSD_SEARCH_ACTION_STOP); /* before the restore tune lands */
+        }
+        if (i != INPUT_GONE) {
+            failed = i == REFUSED_AND_TUNE_FAILED;
+            land(o, s);
+        }
+        const char* want =
+            i == REFUSED || i == REFUSED_AND_STOPPED_TWICE ? k_said : (i == REFUSED_AND_TUNE_FAILED ? k_both : "");
+        assert(strcmp(status.message, want) == 0);
+        assert(status.phase == (i == REFUSED_AND_TUNE_FAILED ? DSD_SEARCH_ERROR : DSD_SEARCH_STOPPED));
+        assert(o->airspy.sensitivity_gain == 10 && o->airspy_controls_unconfirmed == (i != TAKEN));
+        assert(airspy_runs.sensitivity_gain == (i == TAKEN ? 10 : 17));
+        failed = 0;
+        airspy_refuses = 0;
+        live = 1;
+        dsd_engine_signal_search_shutdown(o, s);
+        assert(status.phase == DSD_SEARCH_STOPPED && strcmp(status.message, want) == 0);
+    }
+    o->airspy = session;
+    o->airspy_controls_unconfirmed = 0;
+    DSD_SNPRINTF(o->audio_in_dev, sizeof o->audio_in_dev, "%s", spec);
 }
 
 /* A Pause stops the decoder reading the channel a visit holds, and the main loop runs no noCarrier() while paused: the
@@ -5862,6 +5928,7 @@ main(void) {
     test_listening_verdict_and_live_strength(o, s, &config);
     test_teardown_restores_frequency(o, s, &config);
     test_stop_restore_is_a_carrier_boundary(o, s, &config);
+    test_refused_gain_restore_is_said(o, s, &config);
     test_pause_is_a_carrier_boundary(o, s, &config);
     test_error_is_a_carrier_boundary(o, s, &config);
     test_auto_baseline_dispatches_dmr(o, s, &config);

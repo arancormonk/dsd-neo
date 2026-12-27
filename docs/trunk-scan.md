@@ -284,7 +284,12 @@ on a rate other than 4800 symbols/s. Modulation controls display the saved confi
 A save records the configured trunking setting (`[trunking] enabled`), not the one the parked target's type runs. A
 config loaded while the scan runs cannot change its `[trunk_scan]` target lists or dwell and hold defaults, nor add a
 global `[trunking] chan_csv` or `p25_bandplan_csv`: those keep the values the scan started with and take effect at the
-next start.
+next start. Its `[input] rtl_freq` does not move the receiver either, on any radio. A config whose `[input]` is another
+than the receiver was opened with (another device, bandwidth or gain, or for an RTL-SDR or rtl_tcp another frequency
+alone) opens it on the frequency the scan has it on, with a short gap; an Airspy, or a SoapySDR device with the running
+`soapy_args`, takes no notice of a frequency alone. While the scan is paused the config's frequency applies, except from
+a config that repeats the `[input]` an RTL-SDR or rtl_tcp was opened with, or names the SoapySDR device that runs: the
+receiver stays on the channel it is on.
 
 For unlocked RTL P25 targets, the first unproductive 4800-symbol/s dwell tries CQPSK before the hunt moves to Phase 2.
 Each Phase 1 demodulator gets 1125 ms of unproductive symbol input; CQPSK starts at 1125 ms and Phase 2 at 2250 ms,

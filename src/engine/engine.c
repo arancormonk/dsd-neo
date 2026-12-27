@@ -4887,6 +4887,9 @@ live_scanner_start_rtl_if_needed(dsd_opts* opts, dsd_state* state) {
         if (state->rtl_ctx == NULL) {
             /* The stream opens on the squelch the options hold: the analog default where it belongs (issue #899). */
             (void)dsd_squelch_analog_default_sync(opts, state);
+            if (dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev)) {
+                opts->rtlsdr_ppm_error = 0; /* it takes no correction, whichever input's config named one */
+            }
             if (rtl_stream_create(opts, &state->rtl_ctx) < 0) {
                 LOG_ERROR("Failed to create radio stream.\n");
                 opts->rtl_started = 0;
@@ -4918,6 +4921,7 @@ live_scanner_start_rtl_if_needed(dsd_opts* opts, dsd_state* state) {
         }
         opts->rtl_started = 1;
         opts->rtl_needs_restart = 0;
+        opts->airspy_controls_unconfirmed = 0; /* the open programmed an Airspy's controls */
         /* The starting symbol timing, base values in 48 kHz units, goes to the output rate the stream started on
            before frame sync first reads it (issue #1027): the rate frame sync reads, through the same hook. */
         dsd_symbol_follow_stream_rate(state, (int)dsd_rtl_stream_metrics_hook_output_rate_hz());

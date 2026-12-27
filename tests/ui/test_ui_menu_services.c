@@ -658,7 +658,7 @@ io_control_set_freq_tagged(dsd_opts* opts, const dsd_state* state, uint32_t freq
     return g_io_control_set_freq_result;
 }
 
-/* The pending manual tune svc_rtl_tune() notes (issue #671), recorded. */
+/* The pending manual tune svc_rtl_tune_only() notes (issue #671), recorded. */
 static int g_note_pending_calls = 0;
 static int g_note_pending_kind = 0;
 static uint64_t g_note_pending_id = 0U;
@@ -1781,7 +1781,7 @@ test_tune_notes_a_timed_out_tune(void) {
 
     g_note_pending_calls = 0;
     g_io_control_set_freq_result = RTL_STREAM_TUNE_TIMEOUT;
-    rc |= expect_int("pending tune", svc_rtl_set_freq(&opts, &state, 853000000U), RTL_STREAM_TUNE_TIMEOUT);
+    rc |= expect_int("pending tune", svc_rtl_tune_only(&opts, &state, 853000000U), RTL_STREAM_TUNE_TIMEOUT);
     rc |= expect_int("a pending tune is noted", g_note_pending_calls, 1);
     rc |= expect_int("as an entry", g_note_pending_kind, DSD_MANUAL_TUNE_ENTRY);
     rc |= expect_int("under the ID it handed back", g_note_pending_id == g_io_control_pending_id, 1);
@@ -1792,18 +1792,18 @@ test_tune_notes_a_timed_out_tune(void) {
     g_note_pending_calls = 0;
     g_note_pending_id = UINT64_MAX;
     g_io_control_set_freq_result = RTL_STREAM_TUNE_OK;
-    (void)svc_rtl_set_freq(&opts, &state, 855000000U);
+    (void)svc_rtl_tune_only(&opts, &state, 855000000U);
     rc |= expect_int("a tune applied supersedes", g_note_pending_calls, 1);
     rc |= expect_int("with nothing pending", g_note_pending_id == 0U, 1);
 
     g_note_pending_calls = 0;
     g_io_control_set_freq_result = RTL_STREAM_TUNE_FAILED;
-    rc |= expect_int("refused tune", svc_rtl_set_freq(&opts, &state, 856000000U), RTL_STREAM_TUNE_FAILED);
+    rc |= expect_int("refused tune", svc_rtl_tune_only(&opts, &state, 856000000U), RTL_STREAM_TUNE_FAILED);
     rc |= expect_int("a refused tune leaves the record", g_note_pending_calls, 0);
 
     g_note_pending_calls = 0;
     g_io_control_set_freq_result = RTL_STREAM_TUNE_DEFERRED;
-    rc |= expect_int("deferred tune", svc_rtl_set_freq(&opts, &state, 857000000U), RTL_STREAM_TUNE_DEFERRED);
+    rc |= expect_int("deferred tune", svc_rtl_tune_only(&opts, &state, 857000000U), RTL_STREAM_TUNE_DEFERRED);
     rc |= expect_int("a deferred tune leaves the record", g_note_pending_calls, 0);
     g_io_control_set_freq_result = -1;
     g_io_control_pending_id = 0U;
@@ -1859,17 +1859,22 @@ test_tune_and_start_run_the_carrier_boundary(void) {
 
     g_carrier_boundary_calls = 0;
     g_io_control_set_freq_result = -1;
-    rc |= expect_int("refused tune", svc_rtl_set_freq(&opts, &state, 851000000U), -1);
+    rc |= expect_int("refused tune", svc_pause_trunk_scan_for_tune(&opts, &state, 851000000U, NULL, NULL), -1);
     rc |= expect_int("a refused tune is no boundary", g_carrier_boundary_calls, 0);
     g_io_control_set_freq_result = RTL_STREAM_TUNE_OK;
-    rc |= expect_int("applied tune", svc_rtl_set_freq(&opts, &state, 851000000U), RTL_STREAM_TUNE_OK);
+    rc |= expect_int("applied tune", svc_pause_trunk_scan_for_tune(&opts, &state, 851000000U, NULL, NULL),
+                     RTL_STREAM_TUNE_OK);
     rc |= expect_int("an applied tune is a boundary", g_carrier_boundary_calls, 1);
     rc |= expect_int("a tune's boundary", g_carrier_boundary_kind, (int)DSD_CARRIER_BOUNDARY_TUNE);
-    rc |= expect_int("an unguarded tune's boundary takes the guard", g_carrier_boundary_guarded, 0);
-    g_io_control_set_freq_result = RTL_STREAM_TUNE_TIMEOUT;
-    rc |= expect_int("pending tune", svc_rtl_set_freq_locked(&opts, &state, 851000000U), RTL_STREAM_TUNE_TIMEOUT);
-    rc |= expect_int("a pending tune is a boundary", g_carrier_boundary_calls, 2);
     rc |= expect_int("a guarded tune's boundary holds the guard", g_carrier_boundary_guarded, 1);
+    g_io_control_set_freq_result = RTL_STREAM_TUNE_TIMEOUT;
+    rc |= expect_int("pending tune", svc_pause_trunk_scan_for_tune(&opts, &state, 851000000U, NULL, NULL),
+                     RTL_STREAM_TUNE_TIMEOUT);
+    rc |= expect_int("a pending tune is a boundary", g_carrier_boundary_calls, 2);
+    /* A frequency entry with no trunk scan runs the operator's boundary itself, outside the guard. */
+    svc_operator_tune_carrier_boundary(&opts, &state, 0);
+    rc |= expect_int("an entry's boundary", g_carrier_boundary_kind, (int)DSD_CARRIER_BOUNDARY_OPERATOR_TUNE);
+    rc |= expect_int("an unguarded tune's boundary takes the guard", g_carrier_boundary_guarded, 0);
     g_io_control_set_freq_result = -1;
 
     reset_rtl_restart_stubs();
@@ -2370,34 +2375,26 @@ test_locked_restarts(void) {
     rc |= expect_int("locked RTL lifecycle guarded", g_rtl_lifecycle_outside_guard, 0);
     rc |= expect_int("locked RTL destroys failed stream", g_rtl_destroy_calls, 1);
 
-    for (int locked = 0; locked <= 1; ++locked) {
+    {
         reset_rtl_restart_stubs();
-        g_p25_tick_guard_depth = locked;
+        g_p25_tick_guard_depth = 0;
         g_rtl_create_result = 0;
+        opts.rtlsdr_center_freq = 851000000;
         dsd_airspy_config_defaults(&opts.airspy);
         DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "airspy");
         opts.iq_capture_requested = 1;
         dsd_airspy_config next = opts.airspy;
         next.sample_rate = 2500000;
-        const svc_airspy_tuning tuning = {851000000,
-                                          12,
-                                          0.0,
-                                          2,
-                                          DSD_SQUELCH_MODE_LEVEL,
-                                          0,
-                                          DSD_RTL_DSP_BW_SOURCE_DEFAULT,
-                                          0,
-                                          {0.0, 0.0, 0, 0, 0, 0, 0, 0}};
-        const int result = locked ? svc_airspy_apply_config_locked(&opts, &state, &next, &tuning)
-                                  : svc_airspy_apply_config(&opts, &state, &next, &tuning);
+        int capture_stopped = 0;
+        const int result = svc_airspy_apply(&opts, &state, &next, &capture_stopped);
         rc |= expect_int("Airspy reopen reports start failure", result, -1);
         rc |= expect_int("Airspy candidate and rollback both restart", g_rtl_start_calls, 2);
         rc |= expect_int("Airspy candidate and rollback both destroyed", g_rtl_destroy_calls, 2);
         /* Issue #578: the reopen and the restart of the settings it replaced run inside one hold, so the watchdog
            never reads the Airspy selection or the tuning half put back. */
-        rc |= expect_int("Airspy restart enter count", g_p25_tick_guard_enter_calls, locked ? 0 : 1);
-        rc |= expect_int("Airspy restart leave count", g_p25_tick_guard_leave_calls, locked ? 0 : 1);
-        rc |= expect_int("Airspy restart preserves caller depth", g_p25_tick_guard_depth, locked);
+        rc |= expect_int("Airspy restart enter count", g_p25_tick_guard_enter_calls, 1);
+        rc |= expect_int("Airspy restart leave count", g_p25_tick_guard_leave_calls, 1);
+        rc |= expect_int("Airspy restart leaves the guard free", g_p25_tick_guard_depth, 0);
         rc |= expect_int("Airspy restart does not nest", g_p25_tick_guard_errors, 0);
         rc |= expect_int("Airspy lifecycle guarded", g_rtl_lifecycle_outside_guard, 0);
         rc |= expect_int("Airspy restores previous rate", (int)opts.airspy.sample_rate, 0);
@@ -2406,6 +2403,7 @@ test_locked_restarts(void) {
         rc |= expect_int("Airspy rollback keeps the I/Q capture",
                          g_rtl_create_captures == 1 && g_rtl_create_capture == 0, 1);
         rc |= expect_int("Airspy rollback leaves the capture off", opts.iq_capture_requested, 0);
+        rc |= expect_int("Airspy rollback says the capture stopped", capture_stopped, 1);
     }
 
     rc |= locked_restart_recovery_capture(&opts, &state);

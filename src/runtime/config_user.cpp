@@ -2846,6 +2846,7 @@ apply_input_source_config(const dsdneoUserConfig* cfg, dsd_opts* opts, int apply
             DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", kAirspyInputSpec);
             opts->rtltcp_enabled = 0;
             apply_shared_radio_tuning_from_config(cfg, opts);
+            opts->rtlsdr_ppm_error = 0; /* an Airspy takes no correction, named or the previous receiver's */
             break;
         case DSDCFG_INPUT_SOAPY: apply_input_source_soapy(cfg, opts); break;
         case DSDCFG_INPUT_FILE: apply_input_source_file(cfg, opts, apply_file_input_rate_now); break;
@@ -3536,6 +3537,8 @@ snapshot_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserCo
         /* A configured serial the loader refused refuses the session's Airspy input too: it saves refused. */
         cfg->airspy_invalid = opts->airspy_config_error ? 1 : 0;
         snapshot_apply_live_rtl_values(opts, state, cfg);
+        cfg->rtl_ppm = 0; /* no correction to save, as no auto_ppm */
+        cfg->rtl_ppm_is_set = 0;
     } else {
         snapshot_other_input_config(opts, state, cfg);
     }

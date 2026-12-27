@@ -201,19 +201,42 @@ input runs refuses it as the start does: it exits 1 and prints nothing.
   separate from DSP bandwidth: the decoder halves and resamples whatever rate the
   Airspy runs at to the DSP bandwidth (see
   [DSP bandwidth and rates](#dsp-bandwidth-and-rates)).
-  Applying a config during a live Airspy session retunes frequency and updates
-  squelch and monitor volume immediately. A new bandwidth or `digital_resample`,
-  or a new monitor volume together with a new frequency, gain or bias tee
-  setting, restarts the stream, combined with any serial or sample-rate change
-  in the same restart. A failed
-  reopen restores the previous receiver settings; other config changes, including
-  audio output, still finish applying and the command reports failure. While a
-  `-Y` row or `--trunk-scan` target carries `--squelch-db` or `--squelch`, an applied squelch
+  A config applied during a live Airspy session updates the squelch and the
+  monitor volume at once. One that names a new frequency, gain, bias tee
+  setting, bandwidth, `digital_resample`, serial or sample rate reopens the
+  Airspy, once for all of them: reception has a short gap, the bias tee's power
+  drops for a moment, and a running I/Q capture ends with its file kept. The
+  frequency is compared with the one the receiver is on. A gain the gain mode
+  does not use, or one its AGC sets, is kept without a reopen, and so is an
+  `rtl_gain` beside `source = "rtl"` without a frequency, for the next receiver.
+  A reopen that fails puts the previous receiver settings back, and the status
+  line says why; other config changes, including audio output, still finish
+  applying and the command reports failure. When the previous settings do not
+  start either, the status line says that no input runs. Tuning by hand and the
+  Airspy settings controls stay live.
+  An `rtl_freq` that cannot be read keeps the running frequency, and so does any
+  `rtl_freq` while a `-Y` or trunk scan has the tuner: the scan stays on its row.
+  With a rigctl peer (`-U`) the frequency goes to the peer first, without a
+  reopen, and a config whose frequency the peer does not confirm is not applied.
+  When the reopen that follows fails, the peer is sent back to the frequency it
+  was on; if its answer to that is lost, the status line says its frequency is not
+  known, and the next config that names one asks it again. An Airspy that takes
+  the place of an I/Q replay or raw I/Q stream asks the peer first too; when it
+  does not start and the replay or stream goes on, the peer stays on the new
+  frequency, which the status line says. While a tune is
+  unanswered, a config that names a frequency or would reopen the Airspy is
+  refused; load it again. The exception is an `rtl_freq` that a running scan
+  overrides: it moves nothing, so a config that names one and would not reopen the
+  Airspy is taken during a row's tune too.
+  After a Signal search that could not put the Airspy's gain back, the next config
+  loaded reopens it on the session's settings, whatever the config names.
+  While a `-Y` row or `--trunk-scan` target carries `--squelch-db` or `--squelch`, an applied squelch
   (from a config or the squelch control) changes the configured default, which
   takes effect when the scanner leaves that row; see
   [CSV Formats](csv-formats.md). Airspy setting edits leave the squelch alone, so
   a stream they reopen starts on the row's threshold.
-- **Unsupported controls:** libairspy has no PPM-correction API. Auto-PPM and
+- **Unsupported controls:** libairspy has no PPM-correction API. A config's
+  `rtl_ppm` is not used with an Airspy, and a save writes none. Auto-PPM and
   RTL-specific direct sampling, oscillator, and tuner controls do not apply.
 - **Overload:** an Airspy's overload cannot be seen in the I/Q samples libairspy
   delivers. libairspy turns the Airspy's real samples into I/Q itself, and that

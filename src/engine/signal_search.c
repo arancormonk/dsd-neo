@@ -31,6 +31,7 @@
 #include <dsd-neo/runtime/control_pump.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/decode_mode.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/receive_policy.h>
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/scan_mode.h>
@@ -106,6 +107,8 @@ typedef struct {
     uint32_t saved_frequency;
     int saved_gain, saved_gain_auto, saved_autogain;
     dsd_airspy_config saved_airspy;
+    /* A running Airspy refused saved_airspy when the search put it back: said beside whatever else goes wrong. */
+    int gain_refused;
     /* The frequencies this pass suppressed, each with the kinds it is suppressed for (SEARCH_SUPPRESS_*). */
     uint32_t suppressed[DSD_SEARCH_MAX_CHANNELS];
     uint8_t suppressed_kinds[DSD_SEARCH_MAX_CHANNELS];
@@ -305,6 +308,16 @@ search_cancel_measurements(search_coord* c) {
     c->status.live_power_valid = 0;
 }
 
+/* Say in the status that the Airspy kept the search's gain (issue #1174), after what it says already. */
+static void
+search_say_gain_refused(search_coord* c) {
+    char said[sizeof(c->status.message)];
+    DSD_SNPRINTF(said, sizeof(said), "%s", c->status.message);
+    DSD_SNPRINTF(c->status.message, sizeof(c->status.message),
+                 "%s%sThe Airspy did not take back its gain from before the search; set the gain again", said,
+                 said[0] ? ". " : "");
+}
+
 static void
 search_error(search_coord* c, const char* message) {
     search_end_hit(c);
@@ -314,6 +327,9 @@ search_error(search_coord* c, const char* message) {
     rtl_signal_search_bypass(1);
     c->status.phase = DSD_SEARCH_ERROR;
     DSD_SNPRINTF(c->status.message, sizeof(c->status.message), "%s", message);
+    if (c->gain_refused) {
+        search_say_gain_refused(c);
+    }
     search_publish(c, 0);
 }
 
@@ -407,6 +423,7 @@ search_apply_airspy(const search_coord* c, dsd_opts* opts) {
             return -1;
         }
         opts->airspy = gain;
+        opts->airspy_controls_unconfirmed = 0;
     }
     return 0;
 }
@@ -691,8 +708,16 @@ search_restore(search_coord* c, dsd_opts* opts, dsd_state* state) {
     (void)dsd_squelch_analog_default_sync(opts, state);
     rtl_stream_enforce_tuner_autogain(c->saved_autogain);
     if (dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev)) {
-        (void)rtl_stream_airspy_controls(&c->saved_airspy);
+        /* The options name the session's gain either way. A device that refuses it runs the last range's, so the
+           controls are unconfirmed until a write or an open puts them there; one whose stream is gone has nothing to
+           refuse, and its next open programs them. */
+        opts->airspy_controls_unconfirmed = rtl_stream_airspy_controls(&c->saved_airspy) != 0;
         opts->airspy = c->saved_airspy;
+        if (opts->airspy_controls_unconfirmed && rtl_stream_is_active()) {
+            LOG_WARN("Signal search: the Airspy did not take back its gain from before the search.\n");
+            c->gain_refused = 1;
+            search_say_gain_refused(c);
+        }
     }
     const int analog = dsd_opts_is_analog_family(opts);
     (void)rtl_stream_request_analog_profile(
@@ -1909,6 +1934,9 @@ dsd_engine_signal_search_control(dsd_opts* opts, dsd_state* state, const dsd_sig
     /* An action that took effect replaces an earlier refusal; a search error stays until the session ends. */
     if (c->status.phase != DSD_SEARCH_ERROR) {
         c->status.message[0] = '\0';
+        if (c->gain_refused) {
+            search_say_gain_refused(c); /* no refusal of an action: the device still runs the range's gain */
+        }
     }
     search_publish(c, 0);
     return 0;

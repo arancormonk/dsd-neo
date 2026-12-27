@@ -33,7 +33,6 @@
 
 #ifdef USE_RADIO
 #include <dsd-neo/runtime/input_failure.h>
-#include <dsd-neo/runtime/squelch.h>
 #endif
 
 #ifdef __cplusplus
@@ -876,14 +875,11 @@ void svc_scan_entry_toast_waiting(dsd_state* state);
  * (a trunk-scan target while @p opts runs one) when that fits, else as "that row" or "that target". */
 void svc_scan_entry_toast_reason(const dsd_opts* opts, dsd_state* state, const dsd_scan_entry_match_t* match);
 
-/** @brief Tune receiver frequency (Hz), RTL or a rigctl peer, on every build; caller owns trunking and call bookkeeping. */
-/* A tune the user asked for. An accepted one is a carrier boundary (dsd_engine_carrier_boundary(), issue #575); the
-   _locked form is for a caller that holds the P25 SM tick guard. */
-int svc_rtl_set_freq(dsd_opts* opts, dsd_state* state, uint32_t hz);
-int svc_rtl_set_freq_locked(dsd_opts* opts, dsd_state* state, uint32_t hz);
-/* The tune alone, the io/control leg of svc_rtl_set_freq() with its pending manual-tune record (issue #671), for a
-   caller that runs the carrier boundary itself: once something else (a scan's pause) has run after the tune, or as the
-   operator's (DSD_CARRIER_BOUNDARY_OPERATOR_TUNE, issue #903). */
+/** @brief Tune the receiver (Hz), RTL or a rigctl peer, on every build: the io/control leg of a tune the user asked for,
+ * with its pending manual-tune record (issue #671). An accepted one (applied, or RTL_STREAM_TUNE_TIMEOUT) puts the
+ * receiver on another carrier, which can sync before any no-carrier pass, so the caller runs the carrier boundary (issue
+ * #575): svc_operator_carrier_boundary() or, as the operator's own (issue #903), svc_operator_tune_carrier_boundary(),
+ * once whatever must end first (a scan's pause) has run. The caller owns trunking and call bookkeeping. */
 int svc_rtl_tune_only(dsd_opts* opts, dsd_state* state, uint32_t hz);
 /* The carrier boundary of a tune the operator made (dsd_engine_carrier_boundary(), DSD_CARRIER_BOUNDARY_TUNE): the
    receiver may now be on another network, so the DMR Tier III channels the air taught go with it
@@ -977,6 +973,12 @@ void svc_rtl_hold_running_stream(const dsd_opts* opts, const dsd_state* state);
 void svc_rtl_release_running_stream(void);
 
 /**
+ * @brief Where the receiver is tuned, which is not what the options name after a tune DSD-neo did not make: as
+ * svc_rtl_hold_running_stream() noted it while a stream is held, else read now by the same rules. Decoder thread only.
+ */
+uint32_t svc_rtl_receiver_frequency(const dsd_opts* opts, const dsd_state* state);
+
+/**
  * @brief Name in @p opts the frequency the held receiver is tuned to (svc_rtl_hold_running_stream()), for a config that
  * reopens it: its rollback starts from there, and a frequency the config names is kept as named. One the options did not
  * name is another carrier: its boundary runs here. Nothing with no stream held. Caller holds the P25 SM tick guard.
@@ -1059,10 +1061,10 @@ typedef struct {
 int svc_take_monitor_request_outcome(const dsd_opts* opts, const dsd_state* state, svc_monitor_refusal* out);
 
 /**
- * @brief Whether applying Airspy settings to a running Airspy reopens it (svc_airspy_apply_config()), rather than
- * applying them live: a new sample rate or serial, or a DSP bandwidth other than the stream opened with. A reopen runs
- * at the rate the device delivers for the new settings. The monitor volume is read from the options as each block
- * plays, so a new one alone reopens nothing (issue #1072); a config apply decides what one beside other changes does.
+ * @brief Whether Airspy settings reach a running Airspy only through a reopen: a new sample rate or serial, or a DSP
+ * bandwidth other than the stream opened with. A reopen runs at the rate the device delivers for the new settings. A
+ * setting changed by hand writes the gain and the bias tee to the running device (svc_airspy_apply()); a config apply
+ * reopens it for those and for a new frequency too (issue #1174).
  */
 int svc_airspy_settings_reopen(const dsd_airspy_config* previous, const dsd_airspy_config* next, int previous_bw_khz,
                                int next_bw_khz);
@@ -1278,10 +1280,9 @@ int svc_fixed_stream_replan_locked(dsd_opts* opts, dsd_state* state, const char*
  * was undone, without acquiring; caller holds the P25 SM tick guard (issue #578).
  *
  * Every rollback restart goes through it: Input > Switch source, a DSP bandwidth change (RTL_SET_BW) and a config
- * apply putting back the input that ran, and an Airspy settings reopen putting back the settings it replaced
- * (svc_airspy_apply_config()). The change already
- * stopped the stream that ran, which closed its I/Q capture (--iq-capture) with what it had recorded, and a start opens
- * the capture file anew, writing over it. So a recovery start of a radio input never reopens the capture, which stays
+ * apply putting back the input that ran, and an Airspy setting's reopen putting back the settings it replaced
+ * (svc_airspy_apply()). The change already stopped the stream that ran, which closed its I/Q capture (--iq-capture)
+ * with what it had recorded, and a start opens the capture file anew, writing over it. So a recovery start of a radio input never reopens the capture, which stays
  * off for the rest of the session (iq_capture_requested cleared), and the log says so, naming the file: kept, when the
  * start the change made failed before it opened the capture file (its analog check, a device that did not open, a
  * capture writer that failed before its open), or written over by that start, when it had opened it
@@ -1331,50 +1332,29 @@ int svc_rtl_restart_recovery_locked(dsd_opts* opts, dsd_state* state, int stream
  * @brief Select the Airspy with @p config and reopen it, without acquiring; caller holds the P25 SM tick guard.
  *
  * Writes @p config and its device string ("airspy", or "airspy:serial=..."), then restarts the stream
- * (svc_rtl_restart_locked()) and refreshes the device info. Unlike svc_airspy_apply_config_locked(), a start that
- * fails is left as it is, with no stream: the caller, which knows what the session ran before, rolls back. Invalid
+ * (svc_rtl_restart_locked()) and refreshes the device info. Unlike svc_airspy_apply(), a start that fails is left as it
+ * is, with no stream: the caller, which knows what the session ran before, rolls back. Invalid
  * settings are refused before anything changes.
  *
  * @return 0 on success, -1 when the settings are invalid or the stream did not start.
  */
 int svc_airspy_reopen_locked(dsd_opts* opts, dsd_state* state, const dsd_airspy_config* config);
 /**
- * @brief Apply native Airspy settings to the running Airspy with the shared tuning it runs (svc_airspy_apply_config()),
- * for DSD_APP_CMD_AIRSPY_SET.
+ * @brief Apply native Airspy settings to the running Airspy, for DSD_APP_CMD_AIRSPY_SET: a new gain or bias tee is
+ * written to the running device, and a new sample rate or serial (svc_airspy_settings_reopen()) reopens it, inside one
+ * hold of the P25 SM tick guard, which it takes.
+ *
+ * A setting the device refuses leaves the options as they were. A successful write or open confirms the controls
+ * (dsd_opts::airspy_controls_unconfirmed).
  *
  * @param out_capture_stopped Set to 1 when a reopen whose start failed put the settings it replaced back and started
  *                            them again without the I/Q capture, which stays off for the session
  *                            (svc_rtl_restart_recovery_locked()), else 0 (may be NULL).
- * @return As svc_airspy_apply_config().
+ * @return 0 on success, DSD_ERR_NOT_SUPPORTED when the input is no Airspy, other nonzero when the settings are invalid,
+ *         the device refused them or the stream did not start.
  */
 int svc_airspy_apply(dsd_opts* opts, dsd_state* state, const dsd_airspy_config* config, int* out_capture_stopped);
 
-typedef struct {
-    uint32_t frequency;
-    int bandwidth;
-    double squelch;
-    int volume;
-    /* The squelch's mode and AUTO margin beside its level (dsd_opts::rtl_squelch_mode, rtl_squelch_margin_db); zeros
-       are a level squelch. */
-    int squelch_mode;
-    int squelch_margin_db;
-    /* Where the bandwidth came from (dsd_opts::rtl_dsp_bw_source), put back with it. */
-    int bandwidth_source;
-    /* With @c has_squelch_standing, the squelch fields and the analog default's standing (issue #899), put back whole in
-       place of the three squelch fields above, so a failed apply leaves the default where it stood. */
-    int has_squelch_standing;
-    dsd_squelch_standing squelch_standing;
-} svc_airspy_tuning;
-
-/** Apply native settings and shared tuning together; restore prior tuning on failure.
- * opts holds the requested tuning and the previous native settings on entry. A reopen, and the restart of the previous
- * settings after one that fails, run inside one hold of the P25 SM tick guard, which the watchdog reads the input
- * under. */
-int svc_airspy_apply_config(dsd_opts* opts, dsd_state* state, const dsd_airspy_config* config,
-                            const svc_airspy_tuning* previous_tuning);
-/** Apply and roll back without acquiring; caller holds the P25 SM tick guard. */
-int svc_airspy_apply_config_locked(dsd_opts* opts, dsd_state* state, const dsd_airspy_config* config,
-                                   const svc_airspy_tuning* previous_tuning);
 /**
  * @brief Select the RTL-SDR the input opens: by @p serial when it is non-NULL and non-empty (exact, as
  *        dsd_rtl_serial_is_valid() allows), else by @p index (a negative one reads as 0).

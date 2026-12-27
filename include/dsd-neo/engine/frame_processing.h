@@ -119,7 +119,7 @@ typedef enum {
  * machine and take no guard: a replay retune runs inside a sample read, whose caller may hold it (processFrame()). A
  * stream gap takes it as a tune does: the engine loop runs it outside any frame, once the sticky interruption that
  * ended the frame is consumed.
- * Callers: the tune services (svc_rtl_set_freq() 0, svc_rtl_set_freq_locked() 1), the stream start
+ * Callers: the operator tunes (svc_operator_tune_carrier_boundary(): 0, or 1 under the guard), the stream start
  * (dsd_engine_note_stream_source(): svc_rtl_start_locked() 1, the engine's own start 0), the channel cycles (1 when
  * run_manual_retune_guarded() took the guard), a config apply and a RadioReference import (1, guarded commands), the
  * engine's input switch and stream gap (0), the scan steps and the replay hook. Exempt, and never routed here: retunes

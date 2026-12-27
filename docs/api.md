@@ -755,7 +755,10 @@ avoids and call skips, as an import does.
   either end, or the command is `invalid_params`, never cut. An index drops a
   serial selection. With the RTL-SDR running, the stream reopens on the new
   dongle; when that dongle does not start, the one that ran is put back and the
-  status message says `Failed: RTL device -> serial ...`. The spec a config save
+  status message says `Failed: RTL device -> serial ...`. When that one does
+  not start again either, the message ends with `; no radio input is running`,
+  as after any command that leaves the session without its radio input, except
+  a config, whose message begins with `Config not applied; no input running:`. The spec a config save
   writes names the new dongle. With an audio input running, the selection is
   written into the RTL-SDR spec the next switch to the radio opens; it is
   refused (`Unsupported: ...`) when that switch would open another radio, such
@@ -956,10 +959,16 @@ avoids and call skips, as an import does.
   [config-system.md](config-system.md)). `digital_resample` needs no source
   beside it; a SoapySDR setting is read only beside `source = "soapy"`, which
   restarts the running device when the `soapy_args` it names are that device's
-  and opens another one (the default, with none named) when they are not. While a tune is unanswered
-  a config that restarts or reopens the receiver is refused whole, with
+  and opens another one (the default, with none named) when they are not.
+  An `airspy` `[input]` over a running Airspy reopens it for a new frequency,
+  bias tee setting or gain its gain mode uses too; its squelch and volume alone
+  apply live. While a
+  `-Y` or trunk scan runs and goes on, the `[input]` of any radio leaves the
+  receiver on the scan's row. While a tune is unanswered a config that restarts
+  or reopens the receiver, or names an Airspy's frequency, is refused whole, with
   nothing changed (`Config not applied: a tune is in progress; load it again`):
-  send it again.
+  send it again. An Airspy's frequency such a scan overrides does not count: a
+  config that would change nothing else on it is taken during a row's tune too.
 
   A config whose next start startup would refuse (a global `chan_csv` or
   `p25_bandplan_csv`, or `scanner = true` with trunking off, beside an enabled

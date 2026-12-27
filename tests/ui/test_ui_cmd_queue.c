@@ -589,7 +589,7 @@ __wrap_io_control_set_rtl_freq_tagged(dsd_opts* opts, const dsd_state* state, ui
 }
 
 /* A pending manual tune superseded by a tune app-control makes itself (issue #671): counted, and superseded for real.
-   Only calls from outside the manual-tune object reach the wrap, so svc_rtl_tune()'s note is not counted. */
+   Only calls from outside the manual-tune object reach the wrap, so svc_rtl_tune_only()'s note is not counted. */
 void
 __wrap_dsd_engine_manual_tune_supersede(dsd_state* state) {
     g_manual_tune_supersedes++;
@@ -13566,6 +13566,31 @@ test_rtl_gain_commands_edit_the_trunk_scan_default(void) {
     rc |= expect_int("configured gain back drained", dsd_app_drain_cmds(&opts, &state), 1);
     rc |= expect_int("configured gain back", state.trunk_scan_configured_gain, 30);
 
+    /* A gain for the rtl_tcp server in use, under a target's own: the configured one alone moves. Nothing restarts, so
+       a capture goes on and a tune in flight refuses nothing (issue #1174). */
+    static dsdneoUserConfig tcp;
+    dsd_user_config_init(&tcp);
+    tcp.has_input = 1;
+    tcp.input_source = DSDCFG_INPUT_RTLTCP;
+    DSD_SNPRINTF(tcp.rtltcp_host, sizeof tcp.rtltcp_host, "%s", "127.0.0.1");
+    tcp.rtltcp_port = 1234;
+    tcp.rtl_gain = 35;
+    tcp.rtl_gain_is_set = 1;
+    char rtl_spec[sizeof opts.audio_in_dev];
+    DSD_SNPRINTF(rtl_spec, sizeof rtl_spec, "%s", opts.audio_in_dev);
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "rtltcp:127.0.0.1:1234");
+    g_config_rtl_creates = 0;
+    const uint64_t masked_tune = dsd_trunk_tuning_request_begin();
+    rc |= expect_true("masked gain queued", dsd_app_command_apply_config(&tcp) > 0);
+    rc |= expect_int("masked gain drained", dsd_app_drain_cmds(&opts, &state), 1);
+    dsd_trunk_tuning_request_complete(masked_tune, DSD_TRUNK_TUNE_RESULT_OK);
+    rc |= expect_int("masked gain: applied", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_int("masked gain: nothing restarts", g_config_rtl_creates, 0);
+    rc |= expect_int("masked gain: the target's in force", opts.rtl_gain_value, 10);
+    rc |= expect_int("masked gain: the configured one", state.trunk_scan_configured_gain, 35);
+    (void)dsd_engine_trunk_scan_set_configured_gain(&opts, &state, 30);
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", rtl_spec);
+
     /* A rolled-back config puts the configured gain back. */
     DSD_SNPRINTF(cfg.rtl_freq, sizeof(cfg.rtl_freq), "851.025M");
     cfg.rtl_gain = 35;
@@ -24302,7 +24327,8 @@ test_config_policy_reopen_holds_the_unchanged_width(void) {
     rc |= expect_str("antenna only under a row: antenna kept", opts.soapy_antenna, "");
     DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "airspy");
 
-    /* A configured 12.5 kHz the running rate filters: the Airspy reopens for the policy. */
+    /* A configured 12.5 kHz the running rate filters: the Airspy reopens for the policy, on the row's frequency, which the
+       running scan keeps whatever the config names (issue #1174). */
     (void)dsd_scan_mode_set_configured_analog_width(&opts, &state, DSD_ANALOG_DEMOD_FM, 12500);
     reset_rx_family_wrap();
     g_fake_demod_rate_hz = 24000;
@@ -24314,8 +24340,8 @@ test_config_policy_reopen_holds_the_unchanged_width(void) {
     rc |= expect_int("policy only, width fits: applied", dsd_app_command_test_last_failed(), 0);
     rc |= expect_int("policy only, width fits: reopened", g_config_rtl_creates == 1 && state.rtl_ctx != NULL, 1);
     rc |= expect_int("policy only, width fits: policy applied", opts.digital_resample_mode, 2);
-    rc |= expect_int("policy only, width fits: on the frequency the config names",
-                     g_config_rtl_create_freq == 852500000L && opts.rtlsdr_center_freq == 852500000U, 1);
+    rc |= expect_int("policy only, width fits: on the row's frequency",
+                     g_config_rtl_create_freq == 851375000L && opts.rtlsdr_center_freq == 851375000U, 1);
 
     dsd_scan_mode_leave(&opts, &state);
     reset_config_rtl_wrap();
@@ -24518,6 +24544,54 @@ test_config_reopen_that_fails_keeps_the_running_input(void) {
     reset_config_rtl_wrap();
     opts.rtltcp_enabled = 0;
     opts.analog_nfm_bandwidth_hz = 0;
+    state.rtl_ctx = NULL;
+    freeState(&state);
+    return rc;
+}
+
+/*
+ * Issue #1174: the reason a config's radio input failed for is the last thing the status line says, over what the scan
+ * row's resume says once the config has rolled back. A DMR session's switch onto the monitor still waits on the front
+ * end when a config, under a row that inherits the session's mode, names a device that does not start: the resume asks
+ * the restarted stream for the row's monitor, which it refuses, so the switch is put back with a message of its own.
+ */
+static int
+test_config_radio_failure_outlasts_the_rows_resume(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static void* fake_ctx[2];
+    int rc = 0;
+    init_nfm_session(&opts, &state, (RtlSdrContext*)fake_ctx);
+    rc |=
+        expect_int("resume: DMR queued", dsd_app_command_set_i32(DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_DMR),
+                   DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("resume: DMR drained", dsd_app_drain_cmds(&opts, &state), 1);
+    demod_thread_lands(0);
+    reset_rx_family_wrap();
+    opts.scanner_mode = 1;
+    rc |= expect_int("resume: row", dsd_scan_mode_enter(&opts, &state, DSD_SCAN_MODE_INHERIT), 0);
+    rc |= expect_int("resume: analog queued",
+                     dsd_app_command_set_i32(DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_ANALOG),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("resume: analog drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("resume: on the monitor", opts.analog_only, 1);
+    g_config_rtl_open_ok = 1;
+    g_config_rtl_fail_starts = 1;
+    g_analog_req_result = -1;
+    static dsdneoUserConfig cfg;
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_SOAPY;
+    rc |= submit_config(&opts, &state, &cfg, "resume: config");
+    rc |= expect_int("resume: failed", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_int("resume: the switch was put back by the resume", opts.analog_only, 0);
+    rc |= expect_str("resume: the radio's reason stands", state.ui_msg,
+                     "Config not applied: the SoapySDR input did not start (see log)");
+    g_analog_req_result = 0;
+    dsd_scan_mode_leave(&opts, &state);
+    reset_config_rtl_wrap();
+    reset_rx_family_wrap();
+    opts.scanner_mode = 0;
     state.rtl_ctx = NULL;
     freeState(&state);
     return rc;
@@ -25939,7 +26013,7 @@ test_pending_resume_lands_at_a_restart(int typed, int recovery) {
         state.ui_msg[0] = '\0';
         rc |= expect_int(label, post_empty(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
         rc |= expect_int(label, dsd_app_drain_cmds(&opts, &state), 1);
-        rc |= expect_str(label, state.ui_msg, "Failed: RTL-SDR input restart");
+        rc |= expect_str(label, state.ui_msg, "Failed: RTL-SDR input restart; no radio input is running");
         g_config_rtl_open_ok = 1;
         p25_sm_tick_guard_enter();
         rc |= expect_int(label, svc_rtl_restart_recovery_locked(&opts, &state, 1, 0, NULL, NULL), 0);
@@ -26382,6 +26456,19 @@ test_trunk_scan_pause_reopens_for_the_configured_gain(void) {
     g_config_rtl_creates = 0;
     rc |= trunk_scan_y(&opts, &state, "inherit pause");
     rc |= expect_int("inherit pause: no reopen", g_config_rtl_creates == 0 && state.trunk_scan_paused == 1, 1);
+
+    /* A reopen that fails on both gains leaves no input: the entry was made, and its message says so (issue #1174). */
+    rc |= trunk_scan_y(&opts, &state, "resume before the input is lost");
+    rc |= expect_int("back to own", dsd_engine_trunk_scan_control(&opts, &state, DSD_TRUNK_SCAN_CONTROL_ADVANCE), 0);
+    rc |= expect_int("own gain before the input is lost", opts.rtl_gain_value, 10);
+    g_config_rtl_fail_starts = 2;
+    rc |= expect_int("lost input entry queued", post_u32(DSD_APP_CMD_RTL_SET_FREQ, 853000000U),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("lost input entry drained", dsd_app_drain_cmds(&opts, &state), 1);
+    g_config_rtl_fail_starts = 0;
+    rc |= expect_str("lost input entry toast", state.ui_msg,
+                     "Applied: frequency -> 853.000000 MHz; scan paused; no radio input is running");
+    rc |= expect_int("lost input entry: none", state.rtl_ctx == NULL, 1);
 
     dsd_engine_trunk_scan_shutdown(&opts, &state);
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
@@ -33798,6 +33885,17 @@ test_scan_row_edit_commands_under_trunk_scan(void) {
                      1);
     rc |= expect_int("the capture stays off", opts.iq_capture_requested, 0);
 
+    /* The input does not start again on the previous gain either: the message says that none runs (issue #1174). */
+    g_config_rtl_fail_starts = 2;
+    rc |= submit_scan_row_edit(&opts, &state, &view, DSD_SCAN_ROW_FIELD_GAIN, DSD_SCAN_ROW_EDIT_SET, &values,
+                               "gain edit that loses the input");
+    g_config_rtl_fail_starts = 0;
+    rc |=
+        expect_str("gain edit that loses the input: toast", state.ui_msg,
+                   "Failed: this channel's RTL gain did not apply; kept the previous gain; no radio input is running");
+    rc |= expect_int("gain edit that loses the input: none", state.rtl_ctx == NULL && opts.rtl_gain_value == 20, 1);
+    state.rtl_ctx = (RtlSdrContext*)g_config_rtl_ctx;
+
     /* The editor stays open across a rotation: its edit waits for the target's next visit. */
     rc |= expect_int("advance", dsd_engine_trunk_scan_control(&opts, &state, DSD_TRUNK_SCAN_CONTROL_ADVANCE), 0);
     rc |= expect_int("inheriting target runs the configured gain", opts.rtl_gain_value, 22);
@@ -37268,8 +37366,8 @@ test_restart_stops_the_iq_capture(void) {
         int32_t value;
         const char* toast;
     } k_failed[] = {
-        {DSD_APP_CMD_RTL_RESTART, 0, "Failed: RTL-SDR input restart; I/Q capture stopped"},
-        {DSD_APP_CMD_RTL_SET_GAIN, 20, "Failed: RTL gain -> 20; I/Q capture stopped"},
+        {DSD_APP_CMD_RTL_RESTART, 0, "Failed: RTL-SDR input restart; I/Q capture stopped; no radio input is running"},
+        {DSD_APP_CMD_RTL_SET_GAIN, 20, "Failed: RTL gain -> 20; I/Q capture stopped; no radio input is running"},
     };
 
     for (size_t i = 0; i < sizeof k_failed / sizeof k_failed[0]; i++) {
@@ -37523,7 +37621,7 @@ test_radio_row_and_restart_toasts_name_the_input(void) {
         g_config_rtl_fail_starts = 1;
         rc |= expect_int(dev, post_empty(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
         rc |= expect_int(dev, dsd_app_drain_cmds(opts, state), 1);
-        DSD_SNPRINTF(want, sizeof want, "Failed: %s input restart", k_inputs[i].label);
+        DSD_SNPRINTF(want, sizeof want, "Failed: %s input restart; no radio input is running", k_inputs[i].label);
         rc |= expect_str(dev, state->ui_msg, want);
         end_running_radio(state);
     }
@@ -40308,6 +40406,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_config_apply_holds_a_soapy_or_airspy_reopen_to_its_bandwidth();
     rc |= test_config_policy_reopen_holds_the_unchanged_width();
     rc |= test_config_reopen_that_fails_keeps_the_running_input();
+    rc |= test_config_radio_failure_outlasts_the_rows_resume();
     rc |= test_config_rollback_keeps_the_iq_capture();
     rc |= test_config_rollback_restores_mode_owned_settings();
     rc |= test_config_reopen_with_no_stream_reports_the_failed_start();

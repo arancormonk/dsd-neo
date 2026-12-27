@@ -37,13 +37,21 @@ dsd_airspy_config_defaults(dsd_airspy_config* cfg) {
     *cfg = defaults;
 }
 
-/** @brief Whether @p a and @p b set the same gain and bias tee, whatever device and sample rate they name. */
+/** @brief Whether @p a and @p b program an Airspy with the same gain and bias tee (controls() in airspy_source.cpp),
+ *  whatever device and sample rate they name. A gain the mode does not use, or an AGC sets, does not count. */
 static inline int
 dsd_airspy_controls_equal(const dsd_airspy_config* a, const dsd_airspy_config* b) {
-    return a->gain_mode == b->gain_mode && a->sensitivity_gain == b->sensitivity_gain
-           && a->linearity_gain == b->linearity_gain && a->lna_gain == b->lna_gain && a->mixer_gain == b->mixer_gain
-           && a->vga_gain == b->vga_gain && a->lna_agc == b->lna_agc && a->mixer_agc == b->mixer_agc
-           && a->bias_tee == b->bias_tee;
+    if (a->gain_mode != b->gain_mode || a->bias_tee != b->bias_tee) {
+        return 0;
+    }
+    if (a->gain_mode == DSD_AIRSPY_SENSITIVITY) {
+        return a->sensitivity_gain == b->sensitivity_gain;
+    }
+    if (a->gain_mode == DSD_AIRSPY_LINEARITY) {
+        return a->linearity_gain == b->linearity_gain;
+    }
+    return a->lna_agc == b->lna_agc && a->mixer_agc == b->mixer_agc && (a->lna_agc || a->lna_gain == b->lna_gain)
+           && (a->mixer_agc || a->mixer_gain == b->mixer_gain) && a->vga_gain == b->vga_gain;
 }
 
 #endif
