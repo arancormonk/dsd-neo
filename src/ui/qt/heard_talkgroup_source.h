@@ -83,7 +83,8 @@ class HeardTalkgroupSource {
     /**
      * @brief Saved system @p owner just forgot talkgroup number @p number (HeardTalkgroupStore::policyId()), or every
      *        number when @p number is 0 (a clear): a proof that later reaches a fragment ingested by now is not handed
-     *        to the sink, so it cannot bring the number back. A fragment ingested after now still is.
+     *        to the sink, so it cannot bring the number back. A fragment ingested after now still is, unless a clear of
+     *        the log took it since: its serial went with its row, so any edit of this run covers it.
      */
     virtual void heardForgotten(const QString& owner, quint32 number) = 0;
 

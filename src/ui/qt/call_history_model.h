@@ -730,7 +730,8 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
         /* Nothing names the call (issue #1085): it has its protocol's name, holds one fragment and merges with no row. A
          * later reading replaces it, and one that names the call is filed as any new call in its place. */
         bool unnamed = false;
-        /* Who had the tuner, kept for a call that nothing names: 0 the session's system, 1 the operator, 2 a scan. */
+        /* Who had the tuner, kept for a call that nothing names: 0 the session's system, 1 the operator, 2 a scan; 3 on a
+         * named row from a spill line that does not say. */
         quint8 unnamedOwner = 0U;
         /* EDACS spells a target of 0 as a number, decoded or not (issue #1085): whether the grant says it is group 0. */
         bool edacsGroupZero = false;
@@ -1089,12 +1090,16 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
     static bool seenProven(const SeenMap& seen, const QString& key, quint64 ring);
     /**
      * @brief For a row of ring @p instance (@p slot, push stamp @p seq) a clear covers: when it now carries a learnable
-     * proof its seen entry, of this ring, lacked (the checked message came after the clear), record the proof in that
+     * proof its seen entry (clearedEntryOf()) lacked (the checked message came after the clear), record the proof in that
      * entry and, when its owner resolves, append a FreshRow::clearedProof to @p fresh. A row the seen map does not know
      * (its entry lost, or rebuilt without the cleared rows) gives nothing: fail closed.
      */
     static void noteClearedProof(const Event_History* item, int slot, qulonglong seq, quint64 instance,
                                  const RingWalk& walk, qint64 session, QList<FreshRow>& fresh);
+    /** @brief The seen entry of cleared item @p item, or end(): the one under its key, of ring @p instance or of no ring
+     * known, else the one of ring @p instance alone under the key the call had before the core knew its number. */
+    static SeenMap::iterator clearedEntryOf(SeenMap& seen, const Event_History* item, int slot, qulonglong seq,
+                                            quint64 instance);
     /** @brief The owner a fresh reading @p item of ring session @p session is handed to, or empty (FreshRow). */
     static QString freshHeardOwner(const RingWalk& walk, qint64 session, const Event_History* item, bool provenBefore);
 
@@ -1175,6 +1180,9 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
      * @return true when a new row was inserted (the count changed).
      */
     bool ingestRow(const Row& row, bool isUpdate, bool again);
+    /** @brief Give @p next, a later reading of the unnamed row @p held still in the session it was read in, that row's system,
+     * unless an operator had the tuner. */
+    static void keepSystemOf(Row& next, const Row& held);
     /** @brief Replace the row at @p at by @p row, a later reading of its one fragment, while nothing names either (issue
      * #1085). */
     void rereadUnnamed(int at, const Row& row);
@@ -1186,14 +1194,24 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
      * an owner and the log does not already hold the fragment's proof (setHeardSink()).
      */
     bool ingestReading(const Row& row, bool isUpdate, bool again, const QString& heardOwner);
+    /** @brief Reading @p row with its place in what was heard: the serial the log keeps for its fragment with @p keepSerial, else
+     * the next one, and the session of its fragment in the log's row @p held (-1: not held, its own). */
+    Row placedReading(const Row& row, int held, bool keepSerial);
     /** @brief Whether the log's row holding @p row's one fragment already has that fragment's proof. */
     bool fragmentProven(const Row& row) const;
     /** @brief Whether a Forget or Clear of @p owner's number came after the fragment @p row reads (heardForgotten()). */
     bool heardForgottenSince(const Row& row, bool isUpdate, const QString& owner) const;
+    /** @brief Whether a Forget or Clear of @p owner's number @p variant, @p id covers what was heard at serial @p serial. */
+    bool heardForgottenAt(quint64 serial, int variant, quint32 id, const QString& owner) const;
     /** @brief The ingest serial the log's row holding @p row's fragment keeps for it (Row::heardSerial), else 0. */
     quint64 heldSerial(const Row& row) const;
+    /** @brief The session the log's row holding @p row's fragment (rowHoldingFragment()) keeps for it. */
+    qint64 heldSession(const Row& row) const;
     /** @brief Hand a sighting to the sink, or hold it until one is set. */
     void noteHeard(const QString& owner, int variant, quint32 id, qint64 whenSecs);
+    /** @brief noteHeard() for a call History's Clear covers, unless its number was forgotten, or @p owner's list cleared, in
+     * this run. */
+    void noteClearedHeard(const QString& owner, int variant, quint32 id, qint64 whenSecs);
     void saveHeardOwners();
 
     void load();
@@ -1304,11 +1322,11 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
      * the ring whose twins taken are restored, and @p folded is set when the line folded. @return whether rows
      * changed. */
     bool foldSpillLine(const QByteArray& line, bool cleared, quint64* twinsRing, bool* folded);
-    /** @brief For a settled spill @p line (settledSeenLine()), give the seen entry @p key the site text digest it
-     * carries, if the entry has none; any other line is passed over. */
+    /** @brief For a settled spill @p line (settledSeenLine()), give the seen entry @p key the site text and identity
+     * digests it carries, each if the entry has none; any other line is passed over. */
     void foldSettledSeen(const QString& key, const QJsonObject& line, bool* folded);
-    /** @brief For a clearedProofLine() @p line: when the seen entry @p key still has no proof, give it the line's and
-     * hand the talkgroup to the sink (issue #903); once, so a refold adds nothing. */
+    /** @brief For a clearedProofLine() @p line: when the seen entry @p key, still of the line's ring, has no proof, give it
+     * the line's and hand the talkgroup to the sink (issue #903, noteClearedHeard()); once, so a refold adds nothing. */
     void foldClearedProof(const QString& key, const QJsonObject& line, bool* folded);
     /** @brief Whether the clear mark (@p cleared: it applies) covers the spilled @p row its tap found as @p seen. */
     bool spilledRowCleared(bool cleared, const Row& row, const SeenState& seen) const;

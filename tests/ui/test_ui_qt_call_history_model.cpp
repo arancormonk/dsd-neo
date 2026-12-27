@@ -9824,6 +9824,645 @@ test_edacs_unknown_party_text_is_not_shown(void) {
                && log.data(log.index(0), CallHistoryModel::SourceNameRole).toString().isEmpty());
 }
 
+/* The three ways a call on talkgroup 7701 is logged before its proof comes: with its number, by its service alone, or with
+   nothing that names it. The core fills in what is missing when it picks the call up again. */
+enum LateStart { StartNumbered, StartServiced, StartUnnamed, StartCount };
+
+Event_History*
+commit_late(RingFixture& ring, int start, time_t when) {
+    Event_History* item = commit_unnamed(ring, 0, DSD_SYNC_DMR_BS_VOICE_POS, 77U, when, when + 4);
+    item->live_input = 1U;
+    if (start == StartNumbered) {
+        item->target_id = 7701U;
+    }
+    if (start != StartUnnamed) {
+        DSD_SNPRINTF(item->service_label, sizeof(item->service_label), "%s", "Site A");
+    }
+    return item;
+}
+
+/* The core's late detail: the number and its proof, in a new commit revision. */
+void
+learn_late(RingFixture& ring, Event_History* item, bool proven = true) {
+    item->target_id = 7701U;
+    if (proven) {
+        prove(item, 7701U);
+    }
+    ring.touchCommitted(0);
+}
+
+void
+begin_saved(CallHistoryModel& model, const char* uid) {
+    const QString id = QString::fromLatin1(uid);
+    model.beginSessionWithOwners(id, id, id, {});
+}
+
+/* The newest serial of talkgroup @p tg in the Talkgroups screen's view of @p session (0: every session) under sys-a, or -1
+   when the view does not list it. */
+qint64
+heard_serial_of(const CallHistoryModel& model, qint64 session, uint32_t tg) {
+    for (const auto& heard : model.heardTalkgroups(session, QStringLiteral("sys-a"), dsd_qt::HeardTarget())) {
+        if (heard.id == tg) {
+            return static_cast<qint64>(heard.serial);
+        }
+    }
+    return -1;
+}
+
+/* A cleared call whose talkgroup and proof come after the Clear is learnt once, as one whose number was known, and stays
+   out of the log. */
+void
+test_cleared_call_learns_its_late_talkgroup(void) {
+    const time_t when = kCaptureStart + 9000;
+    const auto opts = std::make_unique<dsd_opts>();
+    for (int start = 0; start < StartCount; start++) {
+        for (int steps = 1; steps <= 2; steps++) {
+            resetStorage();
+            RingFixture ring;
+            RecordingHeardSink sink;
+            CallHistoryModel model;
+            model.setHeardSink(&sink);
+            begin_saved(model, "sys-a");
+            Event_History* item = commit_late(ring, start, when);
+            model.refresh(ring.state, opts.get());
+            model.logWaitingForTest();
+            model.clearAll();
+            if (steps == 2) {
+                learn_late(ring, item, false);
+                model.refresh(ring.state, opts.get());
+                expect("cleared, late talkgroup: a number alone teaches nothing", sink.seen.isEmpty());
+            }
+            for (int again = 0; again < 2; again++) {
+                learn_late(ring, item);
+                model.refresh(ring.state, opts.get());
+                expect("cleared, late talkgroup: learnt once, at its own time",
+                       sink.seen.size() == 1 && sink.has("sys-a", 7701U, when + 4));
+            }
+            expect("cleared, late talkgroup: the call stays cleared", model.count() == 0);
+        }
+    }
+}
+
+/* A cleared call's late number is matched with that call alone: an entry of another ring, or of no ring known, under the same
+   stamps teaches nothing. A call whose number was known keeps today's rule: an entry that knows no ring is taken for its own. */
+void
+test_cleared_call_takes_no_other_rings_entry(void) {
+    const time_t when = kCaptureStart + 9000;
+    const auto opts = std::make_unique<dsd_opts>();
+    for (int start = 0; start < StartCount; start++) {
+        for (const char* stored : {"77", ""}) {
+            resetStorage();
+            RingFixture ring;
+            RecordingHeardSink sink;
+            Event_History* item = commit_late(ring, start, when);
+            {
+                CallHistoryModel model;
+                begin_saved(model, "sys-a");
+                model.refresh(ring.state, opts.get());
+                model.logWaitingForTest();
+                model.clearAll();
+            }
+            QJsonArray seen = dsd_qt::json_store_load_array("call_history_seen.json");
+            QJsonObject entry = seen.at(0).toObject();
+            entry.insert(QLatin1String("ring"), QString::fromLatin1(stored));
+            seen.replace(0, entry);
+            expect("another ring's entry: stored",
+                   seen.size() == 1 && dsd_qt::json_store_save_array("call_history_seen.json", seen));
+            CallHistoryModel model;
+            model.setHeardSink(&sink);
+            learn_late(ring, item);
+            model.refresh(ring.state, opts.get());
+            const bool own = start == StartNumbered && stored[0] == '\0';
+            expect("another ring's entry: nothing is learnt from it",
+                   sink.seen.size() == (own ? 1 : 0) && model.count() == 0);
+        }
+    }
+}
+
+/* A Forget covers a call taken in before it, whenever that call's number comes: the number is neither remembered again nor
+   newer than the Forget. A first name is the one exception (test_first_name_is_learnt()). A call after the Forget counts. */
+void
+test_forget_covers_a_late_talkgroup(void) {
+    const time_t when = kCaptureStart + 9000;
+    const auto opts = std::make_unique<dsd_opts>();
+    for (int start : {StartNumbered, StartServiced}) {
+        for (int steps = 1; steps <= 2; steps++) {
+            resetStorage();
+            RingFixture ring;
+            RecordingHeardSink sink;
+            CallHistoryModel model;
+            model.setHeardSink(&sink);
+            begin_saved(model, "sys-a");
+            Event_History* item = commit_late(ring, start, when);
+            model.refresh(ring.state, opts.get());
+            const auto forgotten = static_cast<qint64>(model.heardSerial());
+            model.heardForgotten(QStringLiteral("sys-a"), 7701U);
+            if (steps == 2) {
+                learn_late(ring, item, false);
+                model.refresh(ring.state, opts.get());
+            }
+            learn_late(ring, item);
+            model.refresh(ring.state, opts.get());
+            const qint64 serial = heard_serial_of(model, 0, 7701U);
+            expect("forgotten, late talkgroup: heard before the Forget", serial >= 0 && serial <= forgotten);
+            expect("forgotten, late talkgroup: not remembered again", sink.seen.isEmpty() && model.count() == 1);
+            learn_late(ring, commit_late(ring, start, when + 600));
+            model.refresh(ring.state, opts.get());
+            expect("forgotten, late talkgroup: a later call is heard",
+                   sink.seen.size() == 1 && heard_serial_of(model, 0, 7701U) > forgotten);
+        }
+    }
+}
+
+/* Forget and Clear History, in either order, before a cleared call's proof: the Forget stands. So does clearing the whole
+   list; forgetting another number leaves this one to be learnt. */
+void
+test_forget_covers_a_cleared_call(void) {
+    const time_t when = kCaptureStart + 9000;
+    const auto opts = std::make_unique<dsd_opts>();
+    for (int start = 0; start < StartCount; start++) {
+        for (int order = 0; order < 2; order++) {
+            for (const quint32 forgets : {7701U, 0U, 7702U}) {
+                resetStorage();
+                RingFixture ring;
+                RecordingHeardSink sink;
+                CallHistoryModel model;
+                model.setHeardSink(&sink);
+                begin_saved(model, "sys-a");
+                Event_History* item = commit_late(ring, start, when);
+                model.refresh(ring.state, opts.get());
+                model.logWaitingForTest();
+                if (order == 0) {
+                    model.heardForgotten(QStringLiteral("sys-a"), forgets);
+                }
+                model.clearAll();
+                if (order == 1) {
+                    model.heardForgotten(QStringLiteral("sys-a"), forgets);
+                }
+                for (int again = 0; again < 2; again++) {
+                    learn_late(ring, item);
+                    model.refresh(ring.state, opts.get());
+                    expect("forgotten and cleared: the edit stands",
+                           sink.seen.size() == (forgets == 7702U ? 1 : 0) && model.count() == 0);
+                }
+                prove(commit_late(ring, StartNumbered, when + 600), 7701U);
+                model.refresh(ring.state, opts.get());
+                expect("forgotten and cleared: the next call is heard", sink.has("sys-a", 7701U, when + 604));
+            }
+        }
+    }
+}
+
+/* What the core adds to a call after the next session began refines that call: it stays in the session, on the system, that
+   heard it. The same with the seen store lost. */
+void
+test_late_detail_keeps_the_calls_session(void) {
+    const time_t when = kCaptureStart + 9000;
+    const auto opts = std::make_unique<dsd_opts>();
+    for (int start = 0; start < StartCount; start++) {
+        for (int lost = 0; lost < 2; lost++) {
+            resetStorage();
+            RingFixture ring;
+            Event_History* item = commit_late(ring, start, when);
+            qint64 session = 0;
+            {
+                CallHistoryModel model;
+                begin_saved(model, "sys-a");
+                model.refresh(ring.state, opts.get());
+                model.logWaitingForTest();
+                session = model.session();
+            }
+            if (lost == 1) {
+                expect("late detail: seen store lost",
+                       QFile::remove(dsd_qt::json_store_path(QLatin1String("call_history_seen.json"))));
+            }
+            CallHistoryModel model;
+            begin_saved(model, "sys-b");
+            const auto stays = [&]() {
+                const QModelIndex row = model.index(0);
+                return model.count() == 1 && model.session() > session
+                       && model.data(row, CallHistoryModel::SessionRole).toLongLong() == session
+                       && model.data(row, CallHistoryModel::SystemUidRole).toString() == QStringLiteral("sys-a");
+            };
+            item->event_time = when + 5;
+            ring.touchCommitted(0);
+            model.refresh(ring.state, opts.get());
+            expect("late detail: a later end leaves the call in its session", stays());
+            item->event_time = when + 6;
+            learn_late(ring, item);
+            model.refresh(ring.state, opts.get());
+            expect("late detail: so does its number",
+                   stays() && number_of(model, 0, CallHistoryModel::TgRole) == 7701U);
+            expect("late detail: read whole",
+                   model.data(model.index(0), CallHistoryModel::DurationSecsRole).toInt() == 6);
+            expect("late detail: heard in the session of the call alone",
+                   heard_serial_of(model, session, 7701U) >= 0 && heard_serial_of(model, model.session(), 7701U) < 0);
+        }
+    }
+}
+
+/* A call kind or an imported name that comes alone is read: the row is named as one read whole, and a private call's radio is
+   no talkgroup heard. */
+void
+test_late_kind_and_name_are_read(void) {
+    const time_t when = kCaptureStart + 9000;
+    const auto opts = std::make_unique<dsd_opts>();
+
+    static const struct {
+        const char* name; // the imported name that comes late
+        const char* shown;
+        int gi; // the kind that comes late, -1 for none
+        bool heard;
+    } cases[] = {
+        {"", "Radio 78", 1, false},
+        {"", "Talkgroup 78", 0, true},
+        {"Team A", "Team A", -1, true},
+        {"Team A", "Team A", 0, true},
+    };
+
+    for (const auto& c : cases) {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        begin_saved(model, "sys-a");
+        Event_History* item = commit_unnamed(ring, 0, DSD_SYNC_DMR_BS_VOICE_POS, 77U, when, when + 4);
+        item->target_id = 78U;
+        model.refresh(ring.state, opts.get());
+        expect("late kind: logged by its number", row_names(model) == QStringList{"Call to 78"});
+        item->gi = static_cast<int8_t>(c.gi);
+        DSD_SNPRINTF(item->t_name, sizeof(item->t_name), "%s", c.name);
+        ring.touchCommitted(0);
+        model.refresh(ring.state, opts.get());
+        expect(c.shown, row_names(model) == QStringList{QString::fromLatin1(c.shown)});
+        expect("late kind: kept", model.data(model.index(0), CallHistoryModel::GiRole).toInt() == c.gi);
+        expect("late kind: a radio is no talkgroup", (heard_serial_of(model, 0, 78U) >= 0) == c.heard);
+        CallHistoryModel whole;
+        whole.refresh(ring.state, opts.get());
+        expect("late kind: as read whole",
+               number_of(model, 0, CallHistoryModel::HoldIdRole) == number_of(whole, 0, CallHistoryModel::HoldIdRole));
+    }
+}
+
+/* Only the fragment that named a talkgroup counts as hearing it: a conversation's earlier part, of another session, that never
+   did does not put it there. A part an older build stored without a target has the row's. */
+void
+test_only_the_fragment_that_named_it_heard_it(void) {
+    resetStorage();
+    const time_t when = kCaptureStart + 9000;
+    const auto opts = std::make_unique<dsd_opts>();
+    RingFixture ring;
+    qint64 session = 0;
+    const auto heard = [&session](const CallHistoryModel& model) {
+        return (heard_serial_of(model, session, 7701U) >= 0 ? 1 : 0)
+               + (heard_serial_of(model, session + 1, 7701U) >= 0 ? 2 : 0);
+    };
+    {
+        CallHistoryModel model;
+        begin_saved(model, "sys-a");
+        session = model.session();
+        commit_late(ring, StartServiced, when);
+        model.refresh(ring.state, opts.get());
+        begin_saved(model, "sys-a");
+        Event_History* item = commit_late(ring, StartServiced, when + 6);
+        model.refresh(ring.state, opts.get());
+        learn_late(ring, item);
+        model.refresh(ring.state, opts.get());
+        expect("heard by fragment: one conversation of two sessions",
+               model.count() == 1 && model.session() == session + 1);
+        expect("heard by fragment: in the session that named it", heard(model) == 2);
+    }
+    {
+        CallHistoryModel reloaded;
+        expect("heard by fragment: the same reloaded", reloaded.count() == 1 && heard(reloaded) == 2);
+    }
+    QJsonArray rows = dsd_qt::json_store_load_array("call_history.json");
+    QJsonObject row = rows.at(0).toObject();
+    QJsonArray parts = row.value(QLatin1String("fp")).toArray();
+    expect("heard by fragment: two parts stored", parts.size() == 2);
+    for (int i = 0; i < parts.size(); i++) {
+        QJsonObject part = parts.at(i).toObject();
+        part.remove(QLatin1String("tg"));
+        parts.replace(i, part);
+    }
+    row.insert(QLatin1String("fp"), parts);
+    rows.replace(0, row);
+    expect("heard by fragment: an older build's store", dsd_qt::json_store_save_array("call_history.json", rows));
+    CallHistoryModel older;
+    expect("heard by fragment: a part without a target has the row's", heard(older) == 3);
+}
+
+/* A part of a conversation that learns the number after a reload heard it too: what load() seeds for the row stands for the row's
+   own fragment as that was read, never for a number another part gave the row. */
+void
+test_late_talkgroup_of_a_part_after_a_reload(void) {
+    const time_t when = kCaptureStart + 9000;
+    const auto opts = std::make_unique<dsd_opts>();
+    for (int reload = 0; reload < 2; reload++) {
+        resetStorage();
+        RingFixture ring;
+        auto model = std::make_unique<CallHistoryModel>();
+        begin_saved(*model, "sys-a");
+        const qint64 session = model->session();
+        commit_late(ring, StartServiced, when);
+        model->refresh(ring.state, opts.get());
+        begin_saved(*model, "sys-a");
+        Event_History* second = commit_late(ring, StartServiced, when + 6);
+        model->refresh(ring.state, opts.get());
+        learn_late(ring, second);
+        model->refresh(ring.state, opts.get());
+        expect("late part: one conversation, heard in the second session",
+               model->count() == 1 && heard_serial_of(*model, session, 7701U) < 0
+                   && heard_serial_of(*model, session + 1, 7701U) >= 0);
+        if (reload == 1) {
+            model.reset();
+            model = std::make_unique<CallHistoryModel>();
+        }
+        learn_late(ring, &ring.rings[0].Event_History_Items[2], false);
+        model->refresh(ring.state, opts.get());
+        expect("late part: heard in the first session too", model->count() == 1
+                                                                && heard_serial_of(*model, session, 7701U) >= 0
+                                                                && heard_serial_of(*model, session + 1, 7701U) >= 0);
+    }
+}
+
+/* A part taken back while its evidence disagrees with the row, and given back when it agrees again, is still of the session that
+   heard it, also over a reload. */
+void
+test_part_given_back_keeps_its_session(void) {
+    const time_t when = kCaptureStart + 9000;
+    const auto opts = std::make_unique<dsd_opts>();
+    const auto service = [](Event_History* item, const char* name) {
+        DSD_SNPRINTF(item->service_label, sizeof(item->service_label), "%s", name);
+    };
+    for (int reload = 0; reload < 2; reload++) {
+        resetStorage();
+        RingFixture ring;
+        auto model = std::make_unique<CallHistoryModel>();
+        begin_saved(*model, "sys-a");
+        const qint64 session = model->session();
+        Event_History* item = commit_late(ring, StartNumbered, when);
+        service(item, "Old");
+        item->receive_identity = {7, DSD_RECEIVE_DCC, 1, 0, 1};
+        model->refresh(ring.state, opts.get());
+        begin_saved(*model, "sys-a");
+        item = commit_late(ring, StartNumbered, when + 6);
+        service(item, "");
+        item->receive_identity = {0, DSD_RECEIVE_DCC, 0, 0, 1};
+        model->refresh(ring.state, opts.get());
+        const auto heard = [&]() { return heard_serial_of(*model, session + 1, 7701U) >= 0; };
+        expect("given back: one conversation", model->count() == 1 && heard());
+        // The channel was renamed between the runs: its confirmed code names another service.
+        service(item, "New");
+        item->receive_identity = {7, DSD_RECEIVE_DCC, 1, 0, 1};
+        ring.touchCommitted(0);
+        model->refresh(ring.state, opts.get());
+        expect("given back: taken back first", model->count() == 1 && !heard());
+        if (reload == 1) {
+            model.reset();
+            model = std::make_unique<CallHistoryModel>();
+        }
+        begin_saved(*model, "sys-a"); // the reading that gives it back is a third session's
+        item->receive_identity = {7, DSD_RECEIVE_DCC, 1, 1, 0};
+        ring.touchCommitted(0);
+        model->refresh(ring.state, opts.get());
+        expect("given back: in its session",
+               model->count() == 1 && heard() && heard_serial_of(*model, session + 2, 7701U) < 0);
+    }
+}
+
+/* A kind one part of a conversation learned still names the row once the row was saved and that part is read again. */
+void
+test_late_kind_of_a_part_survives_a_reload(void) {
+    resetStorage();
+    const time_t when = kCaptureStart + 9000;
+    RingFixture ring;
+    const auto commit = [&ring](time_t start) {
+        Event_History* item = commit_unnamed(ring, 0, DSD_SYNC_NXDN_POS, 77U, start, start + 4);
+        item->target_id = 78U;
+        return item;
+    };
+    commit(when);
+    Event_History* item = commit(when + 6);
+    {
+        CallHistoryModel model;
+        model.refresh(ring.state);
+        expect("late kind of a part: one conversation", row_names(model) == QStringList{"Call to 78"});
+        item->gi = 1;
+        ring.touchCommitted(0);
+        model.refresh(ring.state);
+        expect("late kind of a part: named", row_names(model) == QStringList{"Radio 78"});
+    }
+    CallHistoryModel reloaded;
+    item->event_time = when + 11;
+    ring.touchCommitted(0);
+    reloaded.refresh(ring.state);
+    expect("late kind of a part: read again after a reload", row_names(reloaded) == QStringList{"Radio 78"});
+}
+
+/* A stored conversation stands for its own fragments alone: with the seen store lost or not, a later run's call at the place of one
+   of them is new, on another system too, and what the core adds to one of its fragments is still read. */
+void
+test_reloaded_conversation_stands_for_its_fragments(void) {
+    const time_t when = kCaptureStart + 9000;
+    for (int lost = 0; lost < 2; lost++) {
+        resetStorage();
+        RingFixture ring;
+        Event_History* item = nullptr;
+        {
+            CallHistoryModel model;
+            begin_saved(model, "sys-a");
+            commit_late(ring, StartServiced, when);
+            item = commit_late(ring, StartServiced, when + 6);
+            model.refresh(ring.state);
+            expect("reloaded conversation: one call", model.count() == 1);
+        }
+        if (lost == 1) {
+            expect("reloaded conversation: seen store lost",
+                   QFile::remove(dsd_qt::json_store_path(QLatin1String("call_history_seen.json"))));
+        }
+        CallHistoryModel reloaded;
+        begin_saved(reloaded, "sys-b");
+        learn_late(ring, item, false);
+        reloaded.refresh(ring.state);
+        expect("reloaded conversation: still one, with the number",
+               reloaded.count() == 1 && number_of(reloaded, 0, CallHistoryModel::TgRole) == 7701U);
+        RingFixture later;
+        commit_late(later, StartServiced, when);
+        commit_late(later, StartServiced, when + 6);
+        reloaded.refresh(later.state);
+        int durations = 0;
+        for (int row = 0; row < reloaded.count(); row++) {
+            durations += reloaded.data(reloaded.index(row), CallHistoryModel::DurationSecsRole).toInt();
+        }
+        expect("reloaded conversation: another system's is whole", reloaded.count() == 2 && durations == 20);
+    }
+}
+
+/* An unnamed call that turns out to be heard on a scan channel is no saved system's, whether or not it says that a scan had the tuner. */
+void
+test_late_channel_label_takes_the_system(void) {
+    const time_t when = kCaptureStart + 9000;
+    const auto opts = std::make_unique<dsd_opts>();
+    for (int scanned = 0; scanned < 2; scanned++) {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        begin_saved(model, "sys-a");
+        Event_History* item = commit_late(ring, StartUnnamed, when);
+        model.refresh(ring.state, opts.get());
+        model.logWaitingForTest();
+        begin_saved(model, "sys-b");
+        DSD_SNPRINTF(item->channel_label, sizeof(item->channel_label), "%s", "Ch 7");
+        item->scan_member = static_cast<uint8_t>(scanned);
+        learn_late(ring, item);
+        model.refresh(ring.state, opts.get());
+        const QModelIndex row = model.index(0);
+        expect("late channel: its session's name, no saved system",
+               model.count() == 1
+                   && model.data(row, CallHistoryModel::SystemNameRole).toString() == QStringLiteral("sys-a")
+                   && model.data(row, CallHistoryModel::SystemUidRole).toString().isEmpty());
+    }
+}
+
+/* A proof handed on before a Clear is not handed on again when the core fills in the call's start after it. */
+void
+test_cleared_proof_is_learnt_once_whatever_its_start(void) {
+    const time_t when = kCaptureStart + 9000;
+    const auto opts = std::make_unique<dsd_opts>();
+    for (int start = 0; start < StartCount; start++) {
+        resetStorage();
+        RingFixture ring;
+        RecordingHeardSink sink;
+        CallHistoryModel model;
+        model.setHeardSink(&sink);
+        begin_saved(model, "sys-a");
+        Event_History* item = commit_late(ring, start, when);
+        item->event_start_time = 0;
+        model.refresh(ring.state, opts.get());
+        model.logWaitingForTest();
+        learn_late(ring, item);
+        model.refresh(ring.state, opts.get());
+        model.clearAll();
+        item->event_start_time = when;
+        item->event_time = when + 6;
+        ring.touchCommitted(0);
+        model.refresh(ring.state, opts.get());
+        expect("cleared proof, start filled in: learnt once", sink.seen.size() == 1 && model.count() == 0);
+    }
+}
+
+/* A part whose own proof names the talkgroup heard it, though its number never came. */
+void
+test_proven_part_without_a_number_heard_it(void) {
+    resetStorage();
+    const time_t when = kCaptureStart + 9000;
+    const auto opts = std::make_unique<dsd_opts>();
+    RingFixture ring;
+    CallHistoryModel model;
+    begin_saved(model, "sys-a");
+    const qint64 session = model.session();
+    commit_late(ring, StartServiced, when);
+    model.refresh(ring.state, opts.get());
+    begin_saved(model, "sys-a");
+    prove(commit_late(ring, StartServiced, when + 6), 7701U);
+    model.refresh(ring.state, opts.get());
+    learn_late(ring, &ring.rings[0].Event_History_Items[2], false);
+    model.refresh(ring.state, opts.get());
+    expect("proven part: heard in both sessions", model.count() == 1 && heard_serial_of(model, session, 7701U) >= 0
+                                                      && heard_serial_of(model, session + 1, 7701U) >= 0);
+}
+
+/* A call first read without the options has no saved system yet; its first name, read with them, gives it the session's. A later
+   session's is another system, whatever its name. */
+void
+test_first_name_brings_the_missing_system(void) {
+    const time_t when = kCaptureStart + 9000;
+    const auto opts = std::make_unique<dsd_opts>();
+    for (int later = 0; later < 2; later++) {
+        resetStorage();
+        RingFixture ring;
+        CallHistoryModel model;
+        model.beginSessionOn(QStringLiteral("System"), QStringLiteral("sys-a"));
+        Event_History* item = commit_late(ring, StartUnnamed, when);
+        model.refresh(ring.state);
+        model.logWaitingForTest();
+        const QString own = later == 0 ? QStringLiteral("sys-a") : QString();
+        const auto owner = [&model]() {
+            return model.data(model.index(0), CallHistoryModel::SystemUidRole).toString();
+        };
+        if (later == 1) {
+            model.beginSessionOn(QStringLiteral("System"), QStringLiteral("sys-b"));
+            item->event_time = when + 5;
+            ring.touchCommitted(0);
+            model.refresh(ring.state, opts.get());
+            expect("first name: a longer end brings no other system", model.count() == 1 && owner() == own);
+        }
+        learn_late(ring, item);
+        model.refresh(ring.state, opts.get());
+        expect("first name: on its session's system, or on none", model.count() == 1 && owner() == own);
+    }
+}
+
+/* A capture played again and again is one call, however deep in the log and with the seen store lost, also where one of the runs
+   turned out to be another service's and was taken back. */
+void
+test_replay_after_a_lost_seen_store_is_that_call(void) {
+    const time_t when = kCaptureStart + 9000;
+    const auto opts = std::make_unique<dsd_opts>();
+    const auto play = [](RingFixture& ring, const char* service, const dsd_receive_identity& code) {
+        Event_History* item = commit_late(ring, StartNumbered, kCaptureStart + 9000);
+        DSD_SNPRINTF(item->service_label, sizeof(item->service_label), "%s", service);
+        item->receive_identity = code;
+        return item;
+    };
+
+    enum { AllNumbered, OneTakenBack, OneWithoutNumber, Count };
+
+    for (int way = 0; way < Count; way++) {
+        resetStorage();
+        {
+            CallHistoryModel model;
+            begin_saved(model, "sys-a");
+            RingFixture first;
+            play(first, "Old", {7, DSD_RECEIVE_DCC, 1, 0, 1});
+            if (way == OneWithoutNumber) {
+                first.rings[0].Event_History_Items[1].target_id = 0U;
+            }
+            model.refresh(first.state, opts.get());
+            RingFixture second;
+            Event_History* item = play(second, way == OneWithoutNumber ? "Old" : "", {0, DSD_RECEIVE_DCC, 0, 0, 1});
+            if (way == OneWithoutNumber) {
+                item->target_id = 0U;
+            }
+            model.refresh(second.state, opts.get());
+            if (way == OneWithoutNumber) {
+                learn_late(second, item, false);
+                model.refresh(second.state, opts.get());
+            }
+            if (way == OneTakenBack) {
+                DSD_SNPRINTF(item->service_label, sizeof(item->service_label), "%s", "New");
+                item->receive_identity = {7, DSD_RECEIVE_DCC, 1, 0, 1};
+                second.touchCommitted(0);
+                model.refresh(second.state, opts.get());
+            }
+            RingFixture live;
+            live.commitBatch(0, 40, 8000U, 9000U, when + 600);
+            model.refresh(live.state, opts.get());
+            expect("replay: one call and the later ones", model.count() == 41);
+        }
+        expect("replay: seen store lost",
+               QFile::remove(dsd_qt::json_store_path(QLatin1String("call_history_seen.json"))));
+        CallHistoryModel reloaded;
+        begin_saved(reloaded, "sys-a");
+        RingFixture third;
+        prove(play(third, "Old", {7, DSD_RECEIVE_DCC, 1, 0, 1}), 7701U);
+        reloaded.refresh(third.state, opts.get());
+        static const char* const what[Count] = {"replay: that call", "replay: that call, one run taken back",
+                                                "replay: that call, one run without its number"};
+        expect(what[way], reloaded.count() == 41);
+    }
+}
+
 } // namespace
 
 int
@@ -10041,6 +10680,22 @@ main(int argc, char** argv) {
     test_heard_new_ring_call_before_the_pre_start_flush();
     test_heard_reused_ring_is_a_new_generation();
     test_heard_reused_ring_call_before_the_post_accept_flush();
+    test_cleared_call_learns_its_late_talkgroup();
+    test_cleared_call_takes_no_other_rings_entry();
+    test_forget_covers_a_late_talkgroup();
+    test_forget_covers_a_cleared_call();
+    test_late_detail_keeps_the_calls_session();
+    test_late_kind_and_name_are_read();
+    test_only_the_fragment_that_named_it_heard_it();
+    test_late_talkgroup_of_a_part_after_a_reload();
+    test_part_given_back_keeps_its_session();
+    test_late_kind_of_a_part_survives_a_reload();
+    test_reloaded_conversation_stands_for_its_fragments();
+    test_proven_part_without_a_number_heard_it();
+    test_first_name_brings_the_missing_system();
+    test_replay_after_a_lost_seen_store_is_that_call();
+    test_late_channel_label_takes_the_system();
+    test_cleared_proof_is_learnt_once_whatever_its_start();
 
     QDir(dataDir).removeRecursively();
     if (g_failures != 0) {

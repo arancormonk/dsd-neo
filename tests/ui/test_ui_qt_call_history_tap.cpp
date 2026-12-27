@@ -1872,6 +1872,246 @@ test_heard_cleared_row_proof_through_the_tap(void) {
     expect("cleared through the tap: the row stays cleared", model.count() == 0);
 }
 
+/* The bytes of the spill file. */
+QByteArray
+spill_bytes(void) {
+    QFile file(spill_path());
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+/* A call of @p src named by its service alone, whose number the core adds later. */
+void
+commit_serviced(Decoder& decoder, uint32_t src, time_t when) {
+    decoder.commit(0, 0U, src, when);
+    Event_History* item = &decoder.state->event_history_s[0].Event_History_Items[1];
+    item->systype = DSD_SYNC_DMR_BS_VOICE_POS;
+    item->gi = -1;
+    item->live_input = 1U;
+    DSD_SNPRINTF(item->service_label, sizeof(item->service_label), "%s", "Site A");
+}
+
+/* The core adds the number @p tg and its proof to the newest committed call. */
+void
+number_newest(Decoder& decoder, uint32_t tg) {
+    decoder.state->event_history_s[0].Event_History_Items[1].target_id = tg;
+    prove_newest(decoder, 0, tg);
+    decoder.extendNewest(0, 0);
+    decoder.publish();
+}
+
+/* A cleared call's talkgroup that comes with its proof while the app is away is learnt from the spill once, however often the
+   spill is folded, unless it was forgotten; an entry another ring has taken since does not take the proof. */
+void
+test_heard_cleared_late_talkgroup_through_the_tap(void) {
+    const time_t when = 1755910000;
+    for (int forget = 0; forget < 2; forget++) {
+        resetStorage();
+        Decoder decoder;
+        QByteArray spill;
+        {
+            RecordingHeardSink sink;
+            CallHistoryModel model;
+            start_tap(model);
+            model.setHeardSink(&sink);
+            start_saved(model, QStringLiteral("sys-a"));
+            commit_serviced(decoder, 99U, when);
+            decoder.publish();
+            gui_ingest(model);
+            model.clearAll();
+            if (forget == 1) {
+                model.heardForgotten(QStringLiteral("sys-a"), 44310U);
+            }
+            set_app_state(Qt::ApplicationSuspended);
+            number_newest(decoder, 44310U);
+            model.waitForBackgroundPollForTest();
+            // The next append has the line of this poll in the spill.
+            for (int i = 0; i < 10 && spill_lines() == 0; i++) {
+                model.waitForBackgroundPollForTest();
+            }
+            spill = spill_bytes();
+            expect("cleared late talkgroup: the tap spills the proof once", spill_lines() == 1);
+            set_app_state(Qt::ApplicationActive);
+            // The handoff alone: the ring may hold the call no longer.
+            model.refresh(nullptr, nullptr);
+            expect("cleared late talkgroup: learnt once, unless forgotten",
+                   sink.seen.size() == 1 - forget && sink.count(QStringLiteral("sys-a"), 44310U) == 1 - forget
+                       && model.count() == 0);
+        }
+        const auto write_again = [&spill]() {
+            QFile file;
+            expect("cleared late talkgroup: the spill is back",
+                   open_spill_for_writing(file) && file.write(spill) == spill.size());
+        };
+        write_again();
+        {
+            RecordingHeardSink sink;
+            CallHistoryModel model;
+            model.setHeardSink(&sink);
+            expect("cleared late talkgroup: folded again, it adds nothing", sink.seen.isEmpty() && model.count() == 0);
+        }
+        // Another ring's call at the same place, with no proof yet.
+        QJsonArray seen = dsd_qt::json_store_load_array("call_history_seen.json");
+        QJsonObject entry = seen.at(0).toObject();
+        entry.insert(QStringLiteral("ring"), QStringLiteral("77"));
+        entry.remove(QStringLiteral("hv"));
+        entry.remove(QStringLiteral("hid"));
+        seen.replace(0, entry);
+        expect("cleared late talkgroup: another ring's entry",
+               seen.size() == 1 && dsd_qt::json_store_save_array("call_history_seen.json", seen));
+        write_again();
+        RecordingHeardSink sink;
+        CallHistoryModel model;
+        model.setHeardSink(&sink);
+        expect("cleared late talkgroup: which takes no proof", sink.seen.isEmpty());
+    }
+}
+
+/* A listed call whose talkgroup, forgotten since, comes while the app is away was heard before the Forget, in its session. */
+void
+test_late_talkgroup_through_the_tap(void) {
+    resetStorage();
+    RecordingHeardSink sink;
+    CallHistoryModel model;
+    start_tap(model);
+    model.setHeardSink(&sink);
+    start_saved(model, QStringLiteral("sys-a"));
+    Decoder decoder;
+    commit_serviced(decoder, 99U, 1755920000);
+    decoder.publish();
+    gui_ingest(model);
+    const qint64 session = model.session();
+    model.heardForgotten(QStringLiteral("sys-a"), 44320U);
+    const quint64 forgotten = model.heardSerial();
+    start_saved(model, QStringLiteral("sys-b"));
+    set_app_state(Qt::ApplicationSuspended);
+    number_newest(decoder, 44320U);
+    model.waitForBackgroundPollForTest();
+    set_app_state(Qt::ApplicationActive);
+    model.refresh(nullptr, nullptr);
+    expect("late talkgroup in the tap: in its row", model.count() == 1 && rows_in_tg_range(model, 44320U, 44320U) == 1);
+    expect("late talkgroup in the tap: heard before the Forget",
+           sink.seen.isEmpty() && model.heardSerial() == forgotten);
+    expect("late talkgroup in the tap: in its session",
+           model.session() > session
+               && model.data(model.index(0), CallHistoryModel::SessionRole).toLongLong() == session);
+}
+
+/* A call named while the app is away stays on the system that heard it, a scan's included, though another began since; one an
+   operator turns out to have tuned is no saved system's. */
+void
+test_first_name_through_the_tap_keeps_its_system(void) {
+    for (int tuned = 0; tuned < 2; tuned++) {
+        resetStorage();
+        CallHistoryModel model;
+        start_tap(model);
+        start_saved(model, QStringLiteral("sys-a"));
+        Decoder decoder;
+        decoder.commit(0, 0U, 99U, 1755930000);
+        Event_History* item = &decoder.state->event_history_s[0].Event_History_Items[1];
+        item->systype = DSD_SYNC_NXDN_POS;
+        item->scan_member = tuned == 0 ? 1U : 0U;
+        decoder.publish();
+        gui_ingest(model);
+        model.logWaitingForTest();
+        start_saved(model, QStringLiteral("sys-b"));
+        set_app_state(Qt::ApplicationSuspended);
+        item->operator_tuned = static_cast<uint8_t>(tuned);
+        number_newest(decoder, 44330U);
+        model.waitForBackgroundPollForTest();
+        set_app_state(Qt::ApplicationActive);
+        model.refresh(nullptr, nullptr);
+        const QModelIndex row = model.index(0);
+        expect("tap name: on the system that heard it, or on none",
+               model.count() == 1 && rows_in_tg_range(model, 44330U, 44330U) == 1
+                   && model.data(row, CallHistoryModel::SystemNameRole).toString()
+                          == (tuned == 0 ? QStringLiteral("sys-a") : QStringLiteral("Exploring"))
+                   && model.data(row, CallHistoryModel::SystemUidRole).toString().isEmpty());
+    }
+}
+
+/* A first name an older build's tap spilled does not say who had the tuner: a line without a saved system
+   keeps its own, and one with it is no operator's, so the call stays on the system that heard it. */
+void
+test_older_spill_of_a_first_name_keeps_its_system(void) {
+    for (int tuned = 0; tuned < 2; tuned++) {
+        resetStorage();
+        Decoder decoder;
+        {
+            CallHistoryModel model;
+            start_tap(model);
+            start_saved(model, QStringLiteral("sys-a"));
+            decoder.commit(0, 0U, 99U, 1755940000);
+            decoder.state->event_history_s[0].Event_History_Items[1].systype = DSD_SYNC_NXDN_POS;
+            decoder.publish();
+            gui_ingest(model);
+            model.logWaitingForTest();
+            model.saveNow();
+            settle_save(model);
+            start_saved(model, QStringLiteral("sys-b"));
+            set_app_state(Qt::ApplicationSuspended);
+            decoder.state->event_history_s[0].Event_History_Items[1].operator_tuned = static_cast<uint8_t>(tuned);
+            number_newest(decoder, 44340U);
+            model.waitForBackgroundPollForTest();
+        }
+        QJsonObject line = QJsonDocument::fromJson(spill_bytes().trimmed()).object();
+        expect("older spill: one line, which says who had the tuner", line.contains(QLatin1String("uno")));
+        line.remove(QLatin1String("uno"));
+        {
+            QFile file;
+            expect("older spill: written",
+                   open_spill_for_writing(file)
+                       && file.write(QJsonDocument(line).toJson(QJsonDocument::Compact) + '\n') > 0);
+        }
+        set_app_state(Qt::ApplicationActive);
+        CallHistoryModel model;
+        expect("older spill: the operator's call, or its session's",
+               model.count() == 1 && rows_in_tg_range(model, 44340U, 44340U) == 1
+                   && model.data(model.index(0), CallHistoryModel::SystemNameRole).toString()
+                          == (tuned == 1 ? QStringLiteral("Exploring") : QStringLiteral("sys-a"))
+                   && model.data(model.index(0), CallHistoryModel::SystemUidRole).toString()
+                          == (tuned == 1 ? QString() : QStringLiteral("sys-a")));
+    }
+}
+
+/* The identity digest the tap takes for an older build's seen entry reaches the seen store: a kind the core adds after that is
+   read at the next launch. */
+void
+test_tap_saves_a_settled_identity_digest(void) {
+    resetStorage();
+    Decoder decoder;
+    decoder.commit(0, 37011U, 701U, 1754847000);
+    Event_History* item = &decoder.state->event_history_s[0].Event_History_Items[1];
+    item->gi = -1;
+    decoder.publish();
+    {
+        CallHistoryModel model;
+        gui_ingest(model);
+    }
+    QJsonArray older = dsd_qt::json_store_load_array("call_history_seen.json");
+    QJsonObject entry = older.at(0).toObject();
+    expect("settled identity: kept before", older.size() == 1 && entry.contains(QLatin1String("idx")));
+    entry.remove(QLatin1String("idx"));
+    older.replace(0, entry);
+    expect("settled identity: an older build's store", dsd_qt::json_store_save_array("call_history_seen.json", older));
+    {
+        CallHistoryModel model;
+        start_tap(model);
+        set_app_state(Qt::ApplicationSuspended);
+        model.waitForBackgroundPollForTest();
+    }
+    expect("settled identity: the tap spills it, and no row", spill_lines() == 1);
+    item->gi = 1;
+    decoder.extendNewest(0, 0);
+    decoder.publish();
+    set_app_state(Qt::ApplicationActive);
+    CallHistoryModel relaunched;
+    gui_ingest(relaunched);
+    expect("settled identity: the kind added since is read",
+           relaunched.count() == 1
+               && relaunched.data(relaunched.index(0), CallHistoryModel::NameRole).toString()
+                      == QStringLiteral("Radio 37011"));
+}
+
 /* Copy every file under @p from into @p to, keeping the folders (a process's disk at one instant). */
 void
 copy_tree(const QString& from, const QString& to) {
@@ -2352,6 +2592,11 @@ main(int argc, char** argv) {
     test_heard_hold_for_start();
     test_heard_clear_while_the_tap_runs();
     test_heard_cleared_row_proof_through_the_tap();
+    test_heard_cleared_late_talkgroup_through_the_tap();
+    test_late_talkgroup_through_the_tap();
+    test_first_name_through_the_tap_keeps_its_system();
+    test_older_spill_of_a_first_name_keeps_its_system();
+    test_tap_saves_a_settled_identity_digest();
 
     QDir(dataDir).removeRecursively();
     if (g_failures != 0) {
