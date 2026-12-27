@@ -5290,7 +5290,21 @@ class Setup : public QObject {
   public:
     /* QUICK_TEST_MAIN_WITH_SETUP builds this object before the application and every engine, which
      * is when the collector policy has to be in place. */
-    Setup() { dsd_qt::applyQmlGcPolicy(); }
+    Setup() {
+        dsd_qt::applyQmlGcPolicy();
+        /* The controls style the app pins (ui_apply_style()), not the platform's own: the Windows and macOS styles are
+         * native ones, which warn about every customised control and take their sizes from the system. */
+        if (!qEnvironmentVariableIsSet("QT_QUICK_CONTROLS_STYLE")) {
+            qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
+        }
+#ifdef Q_OS_WIN
+        /* The offscreen platform reads its fonts from one folder there, and warns when Qt's own lib/fonts is missing,
+         * which Qt no longer ships. */
+        if (!qEnvironmentVariableIsSet("QT_QPA_FONTDIR")) {
+            qputenv("QT_QPA_FONTDIR", DSD_QML_FONT_DIR);
+        }
+#endif
+    }
 
     ~Setup() override {
         dsd_state_ext_free_all(m_talkgroup_state.get());
@@ -6960,6 +6974,15 @@ class Setup : public QObject {
         return path;
     }
 
+    /**
+     * @brief The file:// reference of the local file at @p path, with @p path as written. A Windows path ("C:/...")
+     * needs the third slash, or its drive is read as the URL's host.
+     */
+    Q_INVOKABLE static QString
+    fileUrl(const QString& path) {
+        return (path.startsWith(QLatin1Char('/')) ? QStringLiteral("file://") : QStringLiteral("file:///")) + path;
+    }
+
     /** @brief A disposable fixture of @p bytes zero bytes (sparse where it can be), for the import size limits. */
     Q_INVOKABLE QString
     writeSizedFixture(const QString& name, double bytes) const {
@@ -8483,6 +8506,15 @@ class Setup : public QObject {
               QStringLiteral("IBMPlexMono-Medium.ttf")}) {
             QFontDatabase::addApplicationFont(QStringLiteral(DSD_QML_FONT_DIR "/") + file);
         }
+#ifdef Q_OS_WIN
+        /* The offscreen platform's fonts there are fully hinted unless told otherwise: every letter as wide as a whole
+         * number of pixels, so a line of text runs up to 4% wider than the face is drawn elsewhere and wraps at other
+         * widths. Its own default family is whichever comes first in the folder (the monospaced one). */
+        QFont font = QGuiApplication::font();
+        font.setFamily(QStringLiteral("IBM Plex Sans"));
+        font.setHintingPreference(QFont::PreferNoHinting);
+        QGuiApplication::setFont(font);
+#endif
 
         /* Issue #782: the qml_a11y cases measure what an accessibility client would receive, so accessibility has to
          * be on before any engine or item exists. Controls attach their accessible objects only once it is on, and
@@ -8542,7 +8574,11 @@ class Setup : public QObject {
         m_talkgroups->refresh(m_talkgroup_opts.get(), m_talkgroup_state.get());
 
         QQmlContext* ctx = engine->rootContext();
-        ctx->setContextProperty(QStringLiteral("uiDir"), QStringLiteral(DSD_QML_UI_DIR));
+        /* A URL, as the cases' own relative import of the folder resolves to: a bare Windows path is no Loader source
+         * (its drive is read as a scheme), and a screen loaded by another URL gets its own Theme and Navigation. */
+        ctx->setContextProperty(QStringLiteral("uiDir"),
+                                QUrl::fromLocalFile(QFileInfo(QStringLiteral(DSD_QML_UI_DIR)).absoluteFilePath())
+                                    .toString(QUrl::FullyEncoded));
         ctx->setContextProperty(QStringLiteral("callHistory"), store);
         ctx->setContextProperty(QStringLiteral("historyView"), historyView);
         ctx->setContextProperty(QStringLiteral("monitorView"), monitorView);

@@ -178,16 +178,14 @@ Item {
 
         // ---- issue #829: the target CSV pick belongs to the list it was asked for ----
 
-        // A local file's URL on every platform: a Windows path ("C:/...") needs
-        // the third slash, or Qt reads its drive as the URL's host.
-        function fileUrl(path) {
-            return "file://" + (path.charAt(0) === "/" ? "" : "/") + path;
-        }
-        function targetsFile(name) {
+        function targetsPath(name) {
             var path = testContext.writeFixtureCsv(name,
                 "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes\none,p25-conventional,851500000,,,,\n");
             verify(path.length > 0);
-            return fileUrl(path);
+            return path;
+        }
+        function targetsFile(name) {
+            return testContext.fileUrl(targetsPath(name));
         }
         function clearLibrary() {
             while (importedFiles.count)
@@ -239,7 +237,7 @@ Item {
         }
         function test_newer_choice_survives_a_late_pick(data) {
             try {
-                var library = testContext.importNamed(targetsFile("library-targets.csv").substring(7), "Library.csv", "trunkTargets");
+                var library = testContext.importNamed(targetsPath("library-targets.csv"), "Library.csv", "trunkTargets");
                 verify(library.ok);
                 screen.importTargets();
                 var id = testContext.lastDocumentRequest().id;
@@ -297,7 +295,7 @@ Item {
         function pickTargets(name, content) {
             screen.importTargets();
             var path = testContext.writeFixtureCsv(name, content);
-            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, fileUrl(path), name, false);
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, testContext.fileUrl(path), name, false);
             tryCompare(findChild(screen, "targetCsvImport"), "active", false, 5000);
         }
         function refuseTargets() {

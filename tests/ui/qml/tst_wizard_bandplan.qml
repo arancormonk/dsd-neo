@@ -66,7 +66,7 @@ Item {
         function mapFile(name) {
             var path = testContext.writeFixtureCsv(name, "channel,frequency\n1,851012500\n")
             verify(path.length > 0)
-            return "file://" + path
+            return testContext.fileUrl(path)
         }
         // "Import new file" on the picker sheet for @p target.
         function importFor(target) {
@@ -137,7 +137,7 @@ Item {
             var id = importFor("keys")
             tc.wizard.pickerKeyHex = true
             var keys = testContext.writeFixtureCsv("wizard-keys.csv", "id,value\n1,12345\n")
-            testContext.answerDocumentPicked(id, "file://" + keys, "wizard-keys.csv", false)
+            testContext.answerDocumentPicked(id, testContext.fileUrl(keys), "wizard-keys.csv", false)
             tryCompare(flow(), "active", false)
             verify(tc.wizard.keyCsvPath.length > 0)
             verify(!tc.wizard.keyCsvHex, "a decimal pick stays decimal")
@@ -195,7 +195,7 @@ Item {
             var path = function () { return data.target === "keys" ? tc.wizard.keyCsvPath : tc.wizard.chanCsvPath }
             var chosen = path()
             var notice = tc.wizard.csvNotice
-            var late = data.target === "keys" ? "file://" + testContext.writeFixtureCsv("late-keys.csv", "id,value\n1,12345\n") : mapFile("late-map.csv")
+            var late = data.target === "keys" ? testContext.fileUrl(testContext.writeFixtureCsv("late-keys.csv", "id,value\n1,12345\n")) : mapFile("late-map.csv")
             testContext.answerDocumentPicked(id, late, "late.csv", false)
             tryCompare(flow(), "active", false)
             compare(path(), chosen)

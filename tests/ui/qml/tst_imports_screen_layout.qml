@@ -264,7 +264,7 @@ Item {
             try {
                 var id = startUpdate(second);
                 importedFiles.remove(importedFiles.rowForPath(first));
-                testContext.answerDocumentPicked(id, "file://" + groupFile("second-new.csv", "4001,A,One\n4002,A,Two\n"), "second-new.csv", false);
+                testContext.answerDocumentPicked(id, testContext.fileUrl(groupFile("second-new.csv", "4001,A,One\n4002,A,Two\n")), "second-new.csv", false);
                 // #832: the copy answers later, from the import worker.
                 tryCompare(findChild(tc.screen, "importsCsvImport"), "active", false);
                 compare(readRows(second), 2, "the asked-for file was replaced");
@@ -288,7 +288,7 @@ Item {
                 var id = startUpdate(second);
                 importedFiles.remove(importedFiles.rowForPath(second));
                 var count = importedFiles.count;
-                testContext.answerDocumentPicked(id, "file://" + groupFile("second-new.csv", "4001,A,One\n4002,A,Two\n"), "second-new.csv", false);
+                testContext.answerDocumentPicked(id, testContext.fileUrl(groupFile("second-new.csv", "4001,A,One\n4002,A,Two\n")), "second-new.csv", false);
                 tryCompare(findChild(tc.screen, "importsCsvImport"), "active", false);
                 compare(importedFiles.count, count, "nothing was added");
                 compare(readRows(third), 1, "the file now in its place is untouched");
@@ -338,7 +338,7 @@ Item {
             screenLoader.visible = false;
             try {
                 verify(!flow.active);
-                testContext.answerDocumentPicked(id, "file://" + groupFile("late-group.csv", "5001,A,Late\n"), "late.csv", false);
+                testContext.answerDocumentPicked(id, testContext.fileUrl(groupFile("late-group.csv", "5001,A,Late\n")), "late.csv", false);
                 compare(importedFiles.count, 2, "nothing was imported");
             } finally {
                 screenLoader.visible = true;
@@ -830,7 +830,7 @@ Item {
         }
         // The host's picker hands back @p path (issue #829).
         function accept(path) {
-            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, "file://" + path, path.substring(path.lastIndexOf('/') + 1), false);
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, testContext.fileUrl(path), path.substring(path.lastIndexOf('/') + 1), false);
         }
 
         // An update names its row by path: a row removed above it while the

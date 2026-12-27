@@ -81,7 +81,7 @@ Item {
         function pick(source) {
             var flow = findChild(tc.screen, "importsCsvImport");
             verify(flow !== null);
-            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, "file://" + source,
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, testContext.fileUrl(source),
                                              source.substring(source.lastIndexOf('/') + 1), false);
             tryCompare(flow, "active", false);
         }

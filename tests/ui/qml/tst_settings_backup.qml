@@ -1196,7 +1196,7 @@ Item {
             tryCompare(dialog, "visible", true);
             var path = testContext.writeFixtureCsv("broken.dsdbak", "DSDNEOBK");
             verify(path.length > 0);
-            dialog.selectedFile = "file://" + path;
+            dialog.selectedFile = testContext.fileUrl(path);
             var failed = dialog.selectedFile.toString();
             // As tst_document_picker: accept() would take the platform dialog's
             // own selection, which a test cannot set.

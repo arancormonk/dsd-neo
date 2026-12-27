@@ -193,6 +193,8 @@ Item {
             compare(root.saves, 1, "with the list closed, Save saves");
             choice.popup.open();
             tryCompare(choice.popup, "opened", true);
+            // The list takes a tap once it is drawn.
+            waitForRendering(choice.popup.contentItem);
             var second = choice.popup.contentItem.itemAtIndex(1);
             verify(second !== null);
             mouseClick(second, second.width / 2, second.height / 2);

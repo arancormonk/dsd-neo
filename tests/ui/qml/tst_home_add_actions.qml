@@ -109,7 +109,8 @@ Item {
             item("dongleScrollBody").contentY = 0;
             withinViewport(button);
             fuzzyCompare(point(button).y, buttonY, 1);
-            verify(point(button).y + button.height <= point(firstCard(data.action)).y, "above the first card");
+            // The section can take a frame more to place its cards below its controls.
+            tryVerify(function () { return point(button).y + button.height <= point(firstCard(data.action)).y; }, 5000, "above the first card");
             mouseClick(button);
             compare(data.action.tab === "systems" ? systemAdded.count : scanAdded.count, 1);
             compare(data.action.tab === "systems" ? scanAdded.count : systemAdded.count, 0);

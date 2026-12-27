@@ -268,7 +268,6 @@ jobs:
           & $env:SCCACHE_PATH --show-stats
 
   # The Qt frontend and its tests under MSVC, with the same Qt version the APK ships.
-  # The QML suites run on Linux only so far.
   qt-ui-tests-msvc:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
@@ -419,7 +418,7 @@ jobs:
         run: >-
           ctest --preset win-msvc-debug --no-tests=error
           -R '^(UI_QT_|ENGINE_TRUNK_SCAN_SCAN_LIST$|ENGINE_TRUNK_SCAN_RUNNING_RECEIVER(_LEVEL)?$)'
-          -LE '^qml$' --parallel 3 --output-on-failure
+          --parallel 3 --output-on-failure
 
       # Every test's temp folder must be empty after it (cmake/TestTmpdir.cmake),
       # checked whenever the tests ran, failed or not.

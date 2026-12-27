@@ -338,6 +338,8 @@ Item {
             tryCompare(home, "visible", true);
             var body = findChild(home, "dongleScrollBody");
             waitForRendering(home);
+            // The body can take a frame more to grow by the cards added above.
+            tryVerify(function () { return body.contentHeight - body.height > body.originY + 100; }, 5000, "the body is taller than its view");
             body.contentY = body.contentHeight - body.height;
             verify(body.contentY > body.originY + 100, "the body scrolled");
             var plays = [];

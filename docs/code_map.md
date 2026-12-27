@@ -31002,9 +31002,9 @@ choice made meanwhile stays (a sheet opened as the first closed, its field given
 `test_next_sheet_keeps_its_fields_keyboard`; a field the user focused: `test_dismissed_sheet_keeps_a_newer_focus_choice`,
 `tst_file_browser.qml` `test_closed_browser_keeps_a_newer_focus_choice`; a selector whose list opened:
 `test_dismissed_sheet_keeps_a_newly_opened_list`),
-`test_empty_list_closes_on_return`). These tests run on the Basic controls style the app pins
-(`QT_QUICK_CONTROLS_STYLE=Basic` on `UI_QT_QML_A11Y_CHURN`): a style whose popups animate their close keeps a closing
-list visible a while.
+`test_empty_list_closes_on_return`). Every QML test runs on the Basic controls style the app pins (`Setup` in
+`tests/ui/qml_test_context.h` sets it unless `QT_QUICK_CONTROLS_STYLE` is given): a style whose popups animate their
+close keeps a closing list visible a while.
 
 Focus ring: `FocusFrame` draws on the control with the active focus only once the keyboard is in use, the rule of CSS
 `:focus-visible` and of Qt's own `Control.visualFocus`. The same `PressGate` filter keeps the input modality

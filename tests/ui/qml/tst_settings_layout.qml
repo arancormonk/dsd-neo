@@ -158,7 +158,7 @@ Item {
             tryCompare(imports, "visible", false);
             verify(!flow.active, "Back ended the pick");
             var path = testContext.writeFixtureCsv("late-back-groups.csv", "id,mode,name\n1,A,Late\n");
-            testContext.answerDocumentPicked(id, "file://" + path, "late.csv", false);
+            testContext.answerDocumentPicked(id, testContext.fileUrl(path), "late.csv", false);
             compare(importedFiles.count, count, "nothing was imported");
             compare(imports.notice, "");
         }
@@ -185,7 +185,7 @@ Item {
                 tryCompare(wizard, "visible", false);
                 verify(!flow.active, "Save ended the pick");
                 var path = testContext.writeFixtureCsv("late-save-map.csv", "channel,frequency\n1,851012500\n");
-                testContext.answerDocumentPicked(id, "file://" + path, "late.csv", false);
+                testContext.answerDocumentPicked(id, testContext.fileUrl(path), "late.csv", false);
                 compare(importedFiles.count, count, "nothing was imported");
                 compare(wizard.chanCsvPath, "");
             } finally {
