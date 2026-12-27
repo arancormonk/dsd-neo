@@ -629,10 +629,10 @@ ReplayStore::recordMigration(const QList<SavedSystemsModel::FilePathMove>& moves
 
 QString
 ReplayStore::migratedPath(const QString& uid, const QString& path) const {
-    using Move = SavedSystemsModel::FilePathMove;
-    const auto moved = [&path](const Move& move) { return names({move.from}, path); };
+    using PathMove = SavedSystemsModel::FilePathMove;
+    const auto moved = [&path](const PathMove& move) { return names({move.from}, path); };
     auto found = std::find_if(m_migrated.cbegin(), m_migrated.cend(),
-                              [&uid, &moved](const Move& move) { return move.uid == uid && moved(move); });
+                              [&uid, &moved](const PathMove& move) { return move.uid == uid && moved(move); });
     if (found == m_migrated.cend()) {
         found = std::find_if(m_migrated.cbegin(), m_migrated.cend(), moved);
     }

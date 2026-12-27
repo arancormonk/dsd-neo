@@ -136,11 +136,10 @@ test_unique() {
           == dir.filePath(QStringLiteral("bundles (2)")));
 
     const QString dangling = dir.filePath(QStringLiteral("link.csv"));
-    if (dsd_test_qt_symlink(dir.filePath(QStringLiteral("missing-target")), dangling)
-        && QFileInfo(dangling).isSymLink()) {
-        CHECK(unique_import_destination(dir, QStringLiteral("link.csv"), none)
-              == dir.filePath(QStringLiteral("link (2).csv")));
-    }
+    CHECK(dsd_test_qt_symlink(dir.filePath(QStringLiteral("missing-target")), dangling)
+          && QFileInfo(dangling).isSymLink());
+    CHECK(unique_import_destination(dir, QStringLiteral("link.csv"), none)
+          == dir.filePath(QStringLiteral("link (2).csv")));
 
     // Exhausted: (2) through (999) all taken.
     touch(dir, QStringLiteral("full"));

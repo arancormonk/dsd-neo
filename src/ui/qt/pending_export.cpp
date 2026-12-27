@@ -22,13 +22,13 @@ PendingExport::PendingExport(std::shared_ptr<DocumentSaveTransport> transport, c
     m_writer = std::make_unique<DocumentExportWriter>(m_transport, cacheRoot, owner, [this](int token, bool ok) {
         m_busy = false;
         /* Copies: an owner may destroy this helper from busyChanged, so no member is read once it has run. */
-        const std::function<void()> busyChanged = m_busyChanged;
-        const Reply reply = m_reply;
-        if (busyChanged) {
-            busyChanged();
+        const std::function<void()> sayBusyChanged = m_busyChanged;
+        const Reply answer = m_reply;
+        if (sayBusyChanged) {
+            sayBusyChanged();
         }
-        if (reply) {
-            reply(token, ok);
+        if (answer) {
+            answer(token, ok);
         }
     });
 }

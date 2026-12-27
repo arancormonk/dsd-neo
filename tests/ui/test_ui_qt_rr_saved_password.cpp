@@ -216,11 +216,11 @@ class VaultHost : public DecoderHost {
     template <typename Work>
     void
     later(const Work& work) {
-        const int submitted = m_epoch;
+        const int epoch = m_epoch;
         QMetaObject::invokeMethod(
             this,
-            [this, submitted, work] {
-                if (submitted == m_epoch) {
+            [this, epoch, work] {
+                if (epoch == m_epoch) {
                     work();
                 }
             },

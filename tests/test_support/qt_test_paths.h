@@ -28,12 +28,12 @@ class DsdTestQtStores {
         for (const auto location : {QStandardPaths::AppDataLocation, QStandardPaths::AppLocalDataLocation,
                                     QStandardPaths::AppConfigLocation, QStandardPaths::CacheLocation}) {
             const QString path = QStandardPaths::writableLocation(location);
-            const qsizetype root = path.indexOf(QStringLiteral("qttest"));
+            const qsizetype root = path.lastIndexOf(QStringLiteral("qttest/")); // the folder test mode adds
             if (root < 0 || !path.mid(root).contains(pid)) {
                 qFatal("Qt's test mode gave a folder that is not a test's own");
             }
             // Nothing is cleared through a link, whoever made it.
-            for (QString at = path; at.size() >= root; at = QFileInfo(at).path()) {
+            for (QString at = path; at.size() > root; at = QFileInfo(at).path()) {
                 if (isLink(QFileInfo(at))) {
                     qFatal("a folder of Qt's test mode is a link; remove it by hand");
                 }

@@ -49,6 +49,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <qflags.h>
 #include <stdio.h>
 #include <thread>
 #include <utility>
@@ -210,7 +211,7 @@ void
 test_json_store(void) {
     expect("missing file loads as empty array", json_store_load_array(QStringLiteral("absent.json")).isEmpty());
 
-    QDir().mkpath(json_store_path(QStringLiteral("blocked.json")));
+    expect("a folder in the way", QDir().mkpath(json_store_path(QStringLiteral("blocked.json"))));
     expect("save reports an unwritable destination", !json_store_save_array(QStringLiteral("blocked.json"), {}));
     QJsonArray array;
     QJsonObject obj;
@@ -429,6 +430,10 @@ test_json_store_remove_tree(void) {
     expect("remove tree: the folder goes", dsd_qt::json_store_remove_tree(folder) && !QFileInfo::exists(folder));
     expect("remove tree: its link was not entered", QFileInfo::exists(kept));
     expect("remove tree: nothing there is done", dsd_qt::json_store_remove_tree(folder));
+    expect("remove tree: a folder beside a link", QDir().mkpath(folder) && dsd_test_qt_symlink(outside, link)
+                                                      && !dsd_qt::json_store_remove_tree(link + "/../folder")
+                                                      && QFileInfo::exists(folder));
+    expect("remove tree: and that link", dsd_qt::json_store_remove_tree(link));
     expect("remove tree: a relative path is refused", !dsd_qt::json_store_remove_tree("folder"));
     expect("remove tree: a file is refused", !dsd_qt::json_store_remove_tree(kept) && QFileInfo::exists(kept));
 #ifndef _WIN32

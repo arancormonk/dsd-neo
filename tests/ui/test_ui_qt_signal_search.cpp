@@ -2096,7 +2096,7 @@ test_export_writer_staging_failures(const QString& root) {
 static int
 hold_export_lock(int argc, char** argv) {
     QCoreApplication app(argc, argv);
-    QLockFile lock(QString::fromLocal8Bit(argv[2]));
+    QLockFile lock(QCoreApplication::arguments().at(2));
     lock.setStaleLockTime(0);
     if (!lock.tryLock(0)) {
         return 1;
@@ -3598,7 +3598,7 @@ main(int argc, char** argv) {
     }
     QCoreApplication app(argc, argv);
     if (argc == 3 && strcmp(argv[1], "--teardown-blocked") == 0) {
-        test_export_writer_teardown_blocked(QString::fromLocal8Bit(argv[2]));
+        test_export_writer_teardown_blocked(QCoreApplication::arguments().at(2));
         return 0;
     }
     QCoreApplication::setApplicationName(QStringLiteral("dsd-search-tests"));

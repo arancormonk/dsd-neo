@@ -292,11 +292,17 @@ remove_link(const QString& path) {
     return QFile::remove(path) || QDir().rmdir(path);
 }
 
-/* Removes the file at @p path, a read-only one too. */
+/* Removes the file at @p path, on Windows a read-only one too; elsewhere the folder's mode decides, not the file's. */
 bool
 remove_file(const QString& path) {
-    return QFile::remove(path)
-           || (QFile::setPermissions(path, QFile::permissions(path) | QFileDevice::WriteUser) && QFile::remove(path));
+    if (QFile::remove(path)) {
+        return true;
+    }
+#ifdef Q_OS_WIN
+    return QFile::setPermissions(path, QFile::permissions(path) | QFileDevice::WriteUser) && QFile::remove(path);
+#else
+    return false;
+#endif
 }
 
 /* Removes the real folder @p dir with what is in it, one entry at a time: a link is removed itself, and one that cannot
@@ -340,10 +346,13 @@ json_store_definitely_missing(const QString& path) {
 
 bool
 json_store_remove_tree(const QString& dir) {
-    const QString path = QDir::cleanPath(dir); // "link/" and "link/." are looked at as the link, not as what it names
-    if (!QDir::isAbsolutePath(path)) {
+    // "link/" and "link/." are looked at as the link, not as what it names. Cleaning would take "link/.." for the folder
+    // the link is in, which it need not be.
+    if (!QDir::isAbsolutePath(dir)
+        || QDir::fromNativeSeparators(dir).split(QLatin1Char('/')).contains(QLatin1String(".."))) {
         return false;
     }
+    const QString path = QDir::cleanPath(dir);
     const QFileInfo info(path);
     if (is_link(info)) {
         return remove_link(path);
