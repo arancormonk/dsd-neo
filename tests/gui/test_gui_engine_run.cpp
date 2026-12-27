@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "engine_run.h"
+#include "gui_test_ports.h"
 #include "test_support.h"
 
 using dsd_gui::EngineRun;
@@ -91,10 +92,9 @@ file_args() {
     return {"--frontend", "none", "-i", g_audio, "-o", "null", "-fa"};
 }
 
-/* An input that never ends by itself: nothing is sent to the port the system picks. */
 std::vector<std::string>
 endless_args() {
-    return {"--frontend", "none", "-i", "udp:127.0.0.1:0", "-o", "null", "-fa"};
+    return {"--frontend", "none", "-i", dsd_test_endless_udp_input(), "-o", "null", "-fa"};
 }
 
 bool

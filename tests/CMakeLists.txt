@@ -35046,6 +35046,26 @@ if(NOT ANDROID)
     add_test(NAME GUI_ENGINE_RUN COMMAND dsd-neo_test_gui_engine_run)
     set_tests_properties(GUI_ENGINE_RUN PROPERTIES TIMEOUT 120)
 endif()
+if(DSD_ENABLE_QT_UI AND NOT ANDROID)
+    add_executable(dsd-neo_test_gui_decoder_host gui/test_gui_decoder_host.cpp)
+    target_include_directories(
+        dsd-neo_test_gui_decoder_host
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_decoder_host
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    add_test(NAME GUI_DECODER_HOST COMMAND dsd-neo_test_gui_decoder_host)
+    add_test(NAME GUI_SELF_TEST COMMAND dsd-neo-gui --self-test)
+    set_tests_properties(
+        GUI_DECODER_HOST
+        GUI_SELF_TEST
+        PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+            TIMEOUT 120
+    )
+endif()
 
 # Every executable behind the Qt UI CI jobs' test selection, as one target, so a
 # job on any platform builds what it runs without a list of names of its own.
@@ -35058,7 +35078,7 @@ if(DSD_ENABLE_QT_UI)
             _dsd_test_type STREQUAL "EXECUTABLE"
             AND _dsd_test_target
                 MATCHES
-                "^dsd-neo_test_(ui_qt_.*|runtime_log_tap|engine_trunk_scan_(scan_list|running_receiver))$"
+                "^dsd-neo_test_(ui_qt_.*|gui_.*|runtime_log_tap|engine_trunk_scan_(scan_list|running_receiver))$"
         )
             add_dependencies(dsd-neo_qt_ui_tests ${_dsd_test_target})
         endif()

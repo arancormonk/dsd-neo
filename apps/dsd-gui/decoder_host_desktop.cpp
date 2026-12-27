@@ -174,9 +174,10 @@ DecoderHostDesktop::publish(SessionState state, const RunStatus& run) {
     m_state = state;
     Q_EMIT statusTextChanged();
     if (wasActive != (state == Starting || state == Running || state == Stopping)) {
-        Q_EMIT runningChanged();
+        Q_EMIT runningChanged(); // the base host passes it on as sessionStateChanged(), so the UI hears each change once
+    } else {
+        Q_EMIT sessionStateChanged();
     }
-    Q_EMIT sessionStateChanged();
 }
 
 bool

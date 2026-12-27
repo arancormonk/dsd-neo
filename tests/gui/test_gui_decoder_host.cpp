@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief What the UI sees of the desktop window's sessions (apps/dsd-gui/decoder_host_desktop.h), over the real engine.
+ */
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QGuiApplication>
+#include <QList>
+#include <QString>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QtLogging>
+#include <dsd-neo/runtime/input_failure.h>
+#include <functional>
+
+#include "../test_support/qt_test_paths.h"
+#include "decoder_host_desktop.h"
+#include "gui_test_ports.h"
+
+using dsd_gui::DecoderHostDesktop;
+using Host = dsd_qt::DecoderHost;
+
+namespace {
+
+int g_failures = 0;
+
+void
+check(const char* label, bool cond) {
+    if (!cond) {
+        qWarning("FAIL: %s", label);
+        g_failures++;
+    }
+}
+
+constexpr int kWaitMs = 20000;
+
+/* Runs the event loop until @p done, which only what the host posts or a poll brings about. */
+bool
+wait_until(const std::function<bool()>& done) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!done()) {
+        if (timer.elapsed() > kWaitMs) {
+            return false;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 10);
+    }
+    return true;
+}
+
+QStringList
+endless() {
+    return {"--frontend", "none", "-i", QString::fromStdString(dsd_test_endless_udp_input()), "-o", "null", "-fa"};
+}
+
+QStringList
+absent_file(const QTemporaryDir& dir) {
+    return {"--frontend", "none", "-i", dir.filePath("absent.wav"), "-o", "null", "-fa"};
+}
+
+/* The states the UI is told of, in order. */
+struct Seen {
+    explicit Seen(DecoderHostDesktop& host) {
+        QObject::connect(&host, &Host::sessionStateChanged, &host,
+                         [this, &host] { states.append(host.sessionState()); });
+        QObject::connect(&host, &Host::runningChanged, &host, [this] { runningChanges++; });
+    }
+
+    QList<Host::SessionState> states;
+    int runningChanges = 0;
+};
+
+void
+test_a_session_the_user_stops() {
+    DecoderHostDesktop host;
+    const Seen seen(host);
+    check("idle at first", host.sessionState() == Host::Idle && !host.isRunning() && !host.engineBusy());
+    check("starts", host.start(endless()));
+    check("starting at once", host.sessionState() == Host::Starting && host.isRunning() && host.engineBusy());
+    check("a second start is refused", !host.start(endless()));
+    check("comes to run", wait_until([&host] {
+              host.refresh();
+              return host.sessionState() == Host::Running;
+          }));
+    host.stop();
+    check("stopping, or over already", host.sessionState() == Host::Stopping || host.sessionState() == Host::Idle);
+    check("ends with no poll: the thread says so", wait_until([&host] { return host.sessionState() == Host::Idle; }));
+    check("nothing runs", !host.isRunning() && !host.engineBusy());
+    check("the user's end", host.terminalReason() == 2 && host.inputFailureKind() == DSD_INPUT_FAILURE_NONE);
+    check("in order",
+          seen.states == QList<Host::SessionState>({Host::Starting, Host::Running, Host::Stopping, Host::Idle})
+              || seen.states == QList<Host::SessionState>({Host::Starting, Host::Running, Host::Idle}));
+    check("running went up and down once", seen.runningChanges == 2);
+}
+
+void
+test_a_stop_right_after_the_start() {
+    DecoderHostDesktop host;
+    for (int i = 0; i < 20; i++) {
+        check("starts again", host.start(endless()));
+        host.stop();
+        check("ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
+        check("as stopped", host.terminalReason() == 2);
+    }
+}
+
+void
+test_a_failure(const QTemporaryDir& dir) {
+    DecoderHostDesktop host;
+    check("failure: starts", host.start(absent_file(dir)));
+    check("failure: fails", wait_until([&host] { return host.sessionState() == Host::Failed; }));
+    check("failure: says why", host.inputFailureKind() == DSD_INPUT_FAILURE_FILE && !host.failureText().isEmpty());
+    check("failure: nothing runs", !host.isRunning() && !host.engineBusy());
+    host.dismissFailure();
+    check("failure: dismissed", host.sessionState() == Host::Idle && host.failureText().isEmpty()
+                                    && host.inputFailureKind() == DSD_INPUT_FAILURE_NONE);
+    check("failure: a start after one", host.start(absent_file(dir)));
+    check("failure: fails again", wait_until([&host] { return host.sessionState() == Host::Failed; }));
+    check("failure: a start clears it",
+          host.start(endless()) && host.failureText().isEmpty() && host.inputFailureKind() == DSD_INPUT_FAILURE_NONE);
+    host.stop();
+    check("failure: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
+}
+
+/* A start the UI makes on hearing of the end finds the way free. */
+void
+test_a_start_on_the_end() {
+    DecoderHostDesktop host;
+    int restarts = 0;
+    bool refused = false;
+    QObject::connect(&host, &Host::sessionStateChanged, &host, [&] {
+        if (host.sessionState() == Host::Idle && restarts < 3) {
+            restarts++;
+            refused = !host.start(endless()) || refused;
+            host.stop();
+        }
+    });
+    check("restart: the first", host.start(endless()));
+    host.stop();
+    check("restart: three more", wait_until([&] { return restarts == 3 && host.sessionState() == Host::Idle; }));
+    check("restart: none refused", !refused);
+}
+
+void
+test_closing() {
+    DecoderHostDesktop host;
+    check("closing: with no one to ask", !host.quitApp());
+    int asked = 0;
+    host.setQuitHandler([&asked] {
+        asked++;
+        return true;
+    });
+    check("closing: asked", host.quitApp() && asked == 1);
+    check("closing: a session runs", host.start(endless()));
+    host.refuseStarts();
+    check("closing: it is left to its stop", host.isRunning());
+    host.stop();
+    check("closing: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
+    check("closing: nothing starts", !host.start(endless()) && host.sessionState() == Host::Idle);
+}
+
+/* The host goes with a session running: it ends it and waits. */
+void
+test_the_host_goes_first() {
+    for (int i = 0; i < 5; i++) {
+        DecoderHostDesktop host;
+        check("gone: starts", host.start(endless()));
+        if (i % 2 == 0) {
+            check("gone: runs", wait_until([&host] {
+                      host.refresh();
+                      return host.sessionState() == Host::Running;
+                  }));
+        }
+    }
+}
+
+} // namespace
+
+int
+main(int argc, char** argv) {
+    const QGuiApplication app(argc, argv);
+    QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo-test"));
+    QCoreApplication::setApplicationName(QStringLiteral("gui-host-%1").arg(QCoreApplication::applicationPid()));
+    dsd_test_qt_isolate_paths();
+    const QTemporaryDir dir;
+    if (!dir.isValid()) {
+        return 1;
+    }
+    test_a_session_the_user_stops();
+    test_a_stop_right_after_the_start();
+    test_a_failure(dir);
+    test_a_start_on_the_end();
+    test_closing();
+    test_the_host_goes_first();
+    if (g_failures == 0) {
+        qInfo("GUI_DECODER_HOST: all passed");
+    }
+    return g_failures == 0 ? 0 : 1;
+}
