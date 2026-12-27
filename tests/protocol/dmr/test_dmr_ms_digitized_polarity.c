@@ -19,6 +19,7 @@
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/dsd_time.h>
 #include <dsd-neo/core/events.h>
+#include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
@@ -33,6 +34,7 @@
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_trunk_sm.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/signal_search_hooks.h>
 #include <dsd-neo/runtime/telemetry.h>
 #include <stdbool.h>
@@ -173,12 +175,51 @@ dsd_call_state_get(const dsd_state* state, uint8_t slot, dsd_call_snapshot* out)
     return 0;
 }
 
+void
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int receiver_left) {
+    (void)opts;
+    (void)state;
+    (void)followed_since;
+    (void)receiver_left;
+}
+
+uint32_t
+dmr_sm_follow_count(void) {
+    return 0U;
+}
+
+void
+dsd_mbe_out_close_protocol(dsd_opts* opts, dsd_state* state, int slot_mask, int synctype) {
+    (void)opts;
+    (void)state;
+    (void)slot_mask;
+    (void)synctype;
+}
+
+void
+dsd_event_flush_orphan_recordings(dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    (void)state;
+}
+
+int
+dsd_rtl_stream_metrics_hook_applied_center_freq(uint32_t* out_freq_hz) {
+    *out_freq_hz = 0U;
+    return 0;
+}
+
 int
 dsd_format_local_datetime(time_t timestamp, dsd_local_datetime_format format, char* out, size_t out_size) {
     (void)timestamp;
     (void)format;
     DSD_SNPRINTF(out, out_size, "%s", "00:00:00");
     return 1;
+}
+
+void
+dmr_reset_blocks(dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    (void)state;
 }
 
 void

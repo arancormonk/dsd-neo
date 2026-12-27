@@ -237,8 +237,9 @@ typedef struct {
        adopted for a retired slot while nothing identified its call (dmr_sm_end_changed_assignment()): its media is
        unknown, and no grant's media contradicts it, until a grant there names its call (in place). */
     int vc_media_known;
-    double t_voice_m;   // Time of last voice activity
-    double t_cc_sync_m; // Time of last CC sync
+    int vc_identity_known; // vc_tg/vc_dst/vc_src name the call (not an XPT placeholder or a Cap+ status follow)
+    double t_voice_m;      // Time of last voice activity
+    double t_cc_sync_m;    // Time of last CC sync
     /* The followed grant's own media (voice for a voice grant, data for a data grant) was heard on its slot since the
        follow, or a P_CLEAR of that slot ended its acquisition: from then on its acquisition no longer holds that slot
        in the busy view. */
@@ -247,6 +248,7 @@ typedef struct {
        or the followed slot's, whatever the retention rule says of the carrier, until a grant names a call there anew.
        Cleared with vc_acquire_slots. */
     int vc_cleared_slots;
+    int vc_follow_slot; // vc_slot as the follow named it, -1 for none: what a landing goes back to
 
     /* CC probes do not replace the confirmed/configured return destination.
      * These fields live in each scan target's existing DMR context. */
@@ -286,7 +288,6 @@ typedef struct {
     uint64_t heard_voice_generation;     // the tuning generation then, for a carrier no one can name
     dmr_sm_parked_call_t parked_call[2]; // index 0 = TS1
     double parked_voice_from_m;          // decode clock: what was heard before is another carrier's or system's
-    int vc_identity_known; // vc_tg/vc_dst/vc_src name the call (not an XPT placeholder or a Cap+ status follow)
 
     // An operator move (dmr_sm_cold_start_note_retune()) outside a startup hunt: the listening window on the new
     // frequency starts at cc_moved_m, or later when frames were still gated by a tune the move superseded, which
@@ -533,6 +534,26 @@ int dmr_sm_follows_slot(const dmr_sm_ctx_t* ctx, int slot);
  *  on the slot.
  */
 int dmr_sm_names_followed_call(const dmr_sm_ctx_t* ctx, int slot, int is_group, uint32_t target);
+
+/** @brief How many follows of a grant or a channel status there were, those of the carrier the receiver is on included: never back.
+ *  Moved while a voice reader was in a reception that ended as the receiver left, it says that the next one is the followed
+ *  carrier's (dmr_sm_note_reception_end()). */
+uint32_t dmr_sm_follow_count(void);
+
+/** @brief The reception a DMR voice reader was in ended with no terminator (issue #1176): the stream's timeline broke
+ *  as the receiver left the carrier, or another system took the frequency over. Each slot's call is over for good, and
+ *  nothing of it may name, decrypt or record what comes next there before that call's own LC: the slot is retired as
+ *  for an assignment that ended (call, record, Capacity Plus seed, followed grant's identity, crypto, talker metadata,
+ *  packet assembly), and its voice is held until its next call says how it is encrypted. A call that the next
+ *  reception's first burst began goes too, and is found again. What the follow announced (the grant's identity and
+ *  channel, the seeds) goes too, so the next call is named by its own LC alone, unless @p followed_since: the follow
+ *  came while the reader was in the reception (dmr_sm_follow_count()), whose end is then that tune's own landing, and
+ *  speaks of the next one, unless the carrier left took it (its voice, data or a checked LC came while the tune was in
+ *  flight). With @p receiver_left 0, a call of another protocol on a slot goes on: a false sync may look like a
+ *  takeover. The slot's DMR voice is held all the same. The trunk follow itself goes on, its timers and each slot's
+ *  last activity included; at its own landing what was heard, from which the hangtime runs, is forgotten, and the
+ *  grant's deadline stays. */
+void dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int receiver_left);
 
 /** @brief Hand a call that a Capacity Plus channel status followed through the tuning hooks (already tuned to
  *  @p freq_hz) to the machine, which then owns its hangtime, grant timeout and return as for a grant. @p receiver_hz is

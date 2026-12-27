@@ -4414,6 +4414,7 @@ dsd_engine_note_run_start(const dsd_opts* opts, dsd_state* state) {
     state->dmr_leave_request = 0U;
     dmr_enc_class_release_hold(state, 0U);
     dmr_enc_class_release_hold(state, 1U);
+    state->dmr_lane_voice_held = 0U;
     /* Only a trunk scan the run starts with lands before anything decodes: it parks first. A -Y scan stays on the
        start frequency its stream opens on first, so that start is the run's first landing. */
     state->run_landed = opts->trunk_scan_enabled == 1 ? 0U : 1U;
@@ -4667,6 +4668,7 @@ dsd_engine_note_run_stream_source(dsd_opts* opts, dsd_state* state) {
     dsd_engine_note_stream_source(opts, state, 0);
     dmr_enc_class_release_hold(state, 0U);
     dmr_enc_class_release_hold(state, 1U);
+    state->dmr_lane_voice_held = 0U;
     state->run_landed = landed;
     /* Nor is that boundary a change of the run's tuning: the run starts on this stream (issue #903), before the P25
        watchdog runs. */

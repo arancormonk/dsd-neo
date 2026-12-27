@@ -31,6 +31,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
+#include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/shutdown.h>
 #include <dsd-neo/runtime/telemetry.h>
 #include <stdbool.h>
@@ -61,6 +62,15 @@ static size_t g_boundary_at = SIZE_MAX;
 /* The read a Signal search's yield (or a stalled live read) interrupts: getSymbol() records the interruption there and
    stands erasures in for every symbol after it; SIZE_MAX for none. */
 static size_t g_interrupt_at = SIZE_MAX;
+static int g_epoch_moves_tuner;
+static int g_epoch_moves_rig;
+static unsigned int g_reception_ends;
+static int g_followed_since;
+static int g_receiver_left;
+static uint32_t g_follow_count;
+static size_t g_follow_at = SIZE_MAX;
+static unsigned int g_orphan_flushes;
+static uint32_t g_applied_hz; /* the tuner's */
 /* The read just before whose symbol the stream's timeline breaks (dsd_state_begin_symbol_epoch()); SIZE_MAX for none. */
 static size_t g_epoch_at = SIZE_MAX;
 static int g_continuous_voice;
@@ -79,6 +89,8 @@ static uint8_t g_mbe_is_soft[12];
 static int g_tyt_flips;
 static uint8_t g_mbe_slots[64]; /* the slot each decoded frame went to, in order */
 static int g_mbe_pos[64];       /* the superframe position published for it, 0..17; -1 for none */
+/* The two slots' burst hints at the last frame decoded: the loop's end clears a voice hint. */
+static unsigned int g_mbe_hint[2];
 /* The first frames the vocoder decoded and the first a held burst logged under -Z (dsd_mbe_log_held_ambe_frame()),
    in order, with their counts. */
 static char g_mbe_frames[12][4][24];
@@ -87,6 +99,7 @@ static unsigned int g_held_frame_calls;
 /* The Hamming(7,4) call (1-based) that corrects a bit, a parity one, of the TACT it is given; 0 for none. */
 static unsigned int g_hamming_calls;
 static unsigned int g_hamming_corrects_at;
+static unsigned int g_hamming_corrects_count;
 static unsigned int g_qr_calls;
 /* The QR(16,7,6) call (1-based) that fails, as an undecodable EMB does; 0 for none. */
 static unsigned int g_qr_fail_at;
@@ -119,11 +132,13 @@ static uint8_t g_debug_dump_last_slot;
 static uint8_t g_debug_dump_last_type;
 static unsigned int g_cach_calls;
 static unsigned int g_reset_blocks_calls;
+static unsigned int g_ras_reset_calls;
 static unsigned int g_alg_reset_calls;
 static unsigned int g_vcrypt_start_calls;
 static unsigned int g_vcrypt_end_calls;
 static int g_vcrypt_last_pos;
 static unsigned int g_anchor_calls;
+static unsigned int g_anchor_arm_calls;
 static unsigned int g_late_entry_calls;
 static uint8_t g_late_entry_last_vc;
 static unsigned int g_sm_voice_sync_calls;
@@ -150,6 +165,11 @@ static unsigned int g_cach_retune_at = 0;
 static unsigned int g_tick_retune_at = 0;
 /* The tick by which the colour-code gate has locked on another system's code; 0 for none. */
 static unsigned int g_tick_relock_at = 0;
+/* The trunking tick, the voice burst's CACH, and the data burst whose dispatch leaves the stream on a new timeline, as a
+   rigctl peer's confirmed move does at once (dsd_engine_note_rigctl_retune()); 0 for none. */
+static unsigned int g_tick_epoch_at = 0;
+static unsigned int g_cach_epoch_at = 0;
+static unsigned int g_data_epoch_at = 0;
 /* Whether burst F's embedded LC dispatch (dmr_data_burst_handler(), 0xEB) moves the receiver, as an encrypted call's
    forced release returning to the control channel does (an accepted trunking retune: rx_tune_seq). It also stands for
    the first fragment and continuation of a short LC held then (dsd_state::dmr_cach_counter). */
@@ -169,6 +189,15 @@ reset_spies(void) {
     g_dibit_index = 0;
     g_boundary_at = SIZE_MAX;
     g_interrupt_at = SIZE_MAX;
+    g_epoch_moves_tuner = 0;
+    g_epoch_moves_rig = 0;
+    g_reception_ends = 0U;
+    g_followed_since = 0;
+    g_receiver_left = 0;
+    g_follow_count = 0U;
+    g_follow_at = SIZE_MAX;
+    g_orphan_flushes = 0U;
+    g_applied_hz = 0U;
     g_epoch_at = SIZE_MAX;
     g_continuous_voice = 0;
     g_open_left_calls = 0;
@@ -176,6 +205,7 @@ reset_spies(void) {
     g_close_left_calls = 0;
     g_close_right_calls = 0;
     g_process_mbe_calls = 0;
+    DSD_MEMSET(g_mbe_hint, 0, sizeof(g_mbe_hint));
     g_mbe_hard_calls = 0;
     g_mbe_soft_calls = 0;
     DSD_MEMSET(g_mbe_conf, 0, sizeof(g_mbe_conf));
@@ -187,6 +217,7 @@ reset_spies(void) {
     g_held_frame_calls = 0;
     g_hamming_calls = 0;
     g_hamming_corrects_at = 0;
+    g_hamming_corrects_count = 1U;
     g_qr_calls = 0;
     g_qr_fail_at = 0;
     g_qr_fail_marked = 0;
@@ -211,11 +242,13 @@ reset_spies(void) {
     g_debug_dump_last_type = 0;
     g_cach_calls = 0;
     g_reset_blocks_calls = 0;
+    g_ras_reset_calls = 0;
     g_alg_reset_calls = 0;
     g_vcrypt_start_calls = 0;
     g_vcrypt_end_calls = 0;
     g_vcrypt_last_pos = -2;
     g_anchor_calls = 0;
+    g_anchor_arm_calls = 0;
     g_late_entry_calls = 0;
     g_late_entry_last_vc = 0;
     g_sm_voice_sync_calls = 0;
@@ -235,6 +268,9 @@ reset_spies(void) {
     g_cach_retune_at = 0;
     g_tick_retune_at = 0;
     g_tick_relock_at = 0;
+    g_tick_epoch_at = 0;
+    g_cach_epoch_at = 0;
+    g_data_epoch_at = 0;
     g_eb_moves_receiver = 0;
     g_eb_clock = 0;
     g_cach_calls_at_eb = 0;
@@ -382,8 +418,14 @@ append_soft_history(dsd_state* state, const dsd_dibit_soft_t* soft) {
 int
 getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     (void)opts;
+    if (g_dibit_index == g_follow_at) {
+        g_follow_count++;
+    }
     if (g_dibit_index == g_epoch_at && state != NULL) {
         dsd_state_begin_symbol_epoch(state);
+        g_applied_hz += g_epoch_moves_tuner ? 1000000U : 0U;
+        state->rig_move_seq += g_epoch_moves_rig ? 1U : 0U;
+        g_follow_count += g_epoch_moves_tuner ? 1U : 0U; /* a follow under the reader landed */
     }
     if (state != NULL) {
         state->symbol_clock++;
@@ -424,7 +466,9 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
 
 bool
 Hamming_7_4_decode(unsigned char* rxBits) {
-    if (++g_hamming_calls == g_hamming_corrects_at) {
+    ++g_hamming_calls;
+    if (g_hamming_corrects_at != 0U && g_hamming_calls >= g_hamming_corrects_at
+        && g_hamming_calls < g_hamming_corrects_at + g_hamming_corrects_count) {
         rxBits[6] ^= 1U;
     }
     return true;
@@ -544,6 +588,8 @@ record_voice_frame(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24]) {
         g_mbe_pos[g_process_mbe_calls] = state->dmr_voice_ks_pos[state->currentslot & 1] - 1;
     }
     g_process_mbe_calls++;
+    g_mbe_hint[0] = state->dmrburstL;
+    g_mbe_hint[1] = state->dmrburstR;
     if (g_stage_mix_media) {
         dsd_audio_dmr_mix_media_staged(state->currentslot, DSD_DMR_MIX_MEDIA_SHORT);
     }
@@ -619,6 +665,33 @@ dsd_telemetry_publish_both_and_redraw(const dsd_opts* opts, const dsd_state* sta
 }
 
 void
+dmr_sm_note_reception_end(dsd_opts* opts, dsd_state* state, int followed_since, int receiver_left) {
+    (void)opts;
+    (void)state;
+    g_reception_ends++;
+    g_followed_since = followed_since;
+    g_receiver_left = receiver_left;
+}
+
+uint32_t
+dmr_sm_follow_count(void) {
+    return g_follow_count;
+}
+
+void
+dsd_event_flush_orphan_recordings(dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    (void)state;
+    g_orphan_flushes++;
+}
+
+int
+dsd_rtl_stream_metrics_hook_applied_center_freq(uint32_t* out_freq_hz) {
+    *out_freq_hz = g_applied_hz;
+    return 0;
+}
+
+void
 dsd_event_sync_slot(dsd_opts* opts, dsd_state* state, uint8_t slot) {
     (void)opts;
     (void)state;
@@ -666,6 +739,9 @@ dmr_data_sync(dsd_opts* opts, dsd_state* state) {
         g_data_sync_slot[g_data_sync_calls] = (uint8_t)state->currentslot;
     }
     g_data_sync_calls++;
+    if (g_data_sync_calls == g_data_epoch_at) {
+        dsd_state_begin_symbol_epoch(state);
+    }
 }
 
 void
@@ -713,6 +789,9 @@ dmr_cach_voice(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]) {
     if (g_cach_calls == g_cach_retune_at) {
         dsd_rxid_request_trunk_tune(state);
     }
+    if (g_cach_calls == g_cach_epoch_at) {
+        dsd_state_begin_symbol_epoch(state);
+    }
     return 0;
 }
 
@@ -721,6 +800,12 @@ dmr_reset_blocks(dsd_opts* opts, dsd_state* state) {
     (void)opts;
     (void)state;
     g_reset_blocks_calls++;
+}
+
+void
+dmr_ras_reset(dsd_state* state) {
+    (void)state;
+    g_ras_reset_calls++;
 }
 
 void
@@ -772,6 +857,7 @@ dmr_vcrypt_clear_frame(dsd_state* state, uint8_t slot) {
 void
 dsd_symbol_arm_sync_anchor(dsd_state* state) {
     (void)state;
+    g_anchor_arm_calls++;
 }
 
 void
@@ -833,6 +919,9 @@ dmr_sm_tick_ctx(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state) {
     g_sm_tick_calls++;
     if (g_sm_tick_calls == g_tick_retune_at) {
         state->rx_tune_seq++;
+    }
+    if (g_sm_tick_calls == g_tick_epoch_at) {
+        dsd_state_begin_symbol_epoch(state);
     }
     if (g_sm_tick_calls == g_tick_relock_at) {
         state->dmr_confidence_color_code = 9U;
@@ -1038,7 +1127,7 @@ test_bs_slot2_voice_routes_right_channel_and_post_skip_hooks(void) {
 
     dmrBS(&opts, &state);
 
-    assert(state.dmrburstR == 16);
+    assert(g_mbe_hint[1] == 16U);
     assert(g_open_right_calls == 0U);
     assert(g_open_left_calls == 0U);
     assert(g_close_right_calls == 1U);
@@ -1082,7 +1171,7 @@ test_bs_slot2_voice_integer_output_uses_ss3_playback(void) {
 
     dmrBS(&opts, &state);
 
-    assert(state.dmrburstR == 16);
+    assert(g_mbe_hint[1] == 16U);
     assert(g_play_ss3_calls == 1U);
     assert(g_process_mbe_calls == 3U);
     // Burst A's three frames decode at superframe positions 0..2 (issue #729).
@@ -1659,6 +1748,8 @@ test_bs_confirmed_alternation_ignores_two_wrong_tacts(void) {
         set_cach_tact_bit(b * 144U, 1, tact[b]);
     }
     g_any_voice_open = 1;
+    g_hamming_corrects_at = 3U; /* a miscorrected TACT is one the code corrected */
+    g_hamming_corrects_count = 2U;
 
     dmrBS(&opts, &state);
 
@@ -1739,8 +1830,8 @@ test_bs_polarity_run_needs_adjacent_bursts(void) {
     assert(state.dmr_voice_sync_run >= 1U && state.dmr_voice_sync_run < 4U);
 }
 
-/* A Capacity Plus rest channel's SLCO in the first burst's CACH retunes the receiver, and the loop goes on to decode
-   the bursts the carrier it reached sends, all within one dispatch (processFrame() marks it). The drop of the access
+/* A Capacity Plus rest channel's SLCO in the first burst's CACH makes a tune that does not break the stream's timeline (to the
+   channel the receiver is on), so the loop goes on, all within one dispatch (processFrame() marks it). The drop of the access
    code is applied at the retune: the publication after the retuning burst shows no colour code of the carrier left,
    and the next burst's checked colour code is the reached carrier's first, not another system on the carrier, so the
    system (the rest channel's LSN) and the identity's epoch stay, and the code stays noted when the loop ends. */
@@ -1781,17 +1872,13 @@ test_bs_retune_in_a_burst_keeps_the_next_bursts_colour_code(void) {
     assert(state.rx_id.epoch == epoch);
 }
 
-/* The alternation confirmed before the receiver moved, or before the stream's timeline broke, says nothing of the bursts after
-   it: a data burst there comes without the loop's slot, for as long as the loop runs. A break inside the burst, after its
-   CACH, counts too. */
+/* After a tune with no break in the timeline, which left the receiver on its channel or has not landed yet, the loop goes on,
+   but the alternation confirmed before it goes over no data burst's TACT. */
 static void
-test_bs_new_reception_withholds_the_loop_slot(void) {
+test_bs_tune_withholds_the_loop_slot(void) {
     static const uint8_t slots[6] = {1U, 0U, 1U, 0U, 1U, 0U};
     static const uint8_t burst_a[6] = {1U, 1U, 0U, 0U, 0U, 0U};
-
-    enum { STAYS = 0, RETUNED, NEW_TIMELINE, NEW_TIMELINE_IN_BURST, CASES };
-
-    for (int moves = STAYS; moves < CASES; moves++) {
+    for (int tuned = 0; tuned < 2; tuned++) {
         dsd_opts* opts;
         dsd_state* state;
         new_fixture(&opts, &state);
@@ -1801,19 +1888,236 @@ test_bs_new_reception_withholds_the_loop_slot(void) {
         set_sync_dibits((size_t)144U * 4U, DMR_BS_DATA_SYNC);
         g_any_voice_open = 1;
         state->dmr_confidence_locked = 1U;
-        if (moves == RETUNED) {
-            g_tick_retune_at = 3U;
-        } else if (moves == NEW_TIMELINE) {
-            g_epoch_at = (size_t)144U * 3U;
-        } else if (moves == NEW_TIMELINE_IN_BURST) {
-            g_epoch_at = ((size_t)144U * 4U) + 12U;
-        }
+        g_tick_retune_at = tuned ? 3U : 0U;
 
         dmrBS(opts, state);
 
         assert(g_data_sync_calls == 1U);
         assert(g_data_sync_slot[0] == 1U);
-        assert(g_data_sync_loop_slot_calls == (moves == STAYS ? 1U : 0U));
+        assert(g_data_sync_loop_slot_calls == (tuned ? 0U : 1U));
+        free_fixture(opts, state);
+    }
+}
+
+/* The loop ends where the stream's timeline breaks (issue #1176): the next stream's bursts begin anywhere, so nothing of the
+   burst the break fell in decodes, and the loop reads no further than the first dibit past it. Three voice bursts
+   come before it. The break falls before the fourth burst (the tick, or the third burst's dispatch, moved the receiver)
+   or on a dibit of it. */
+static void
+test_bs_loop_ends_where_the_timeline_breaks(void) {
+    static const uint8_t slots[6] = {1U, 0U, 1U, 0U, 1U, 0U};
+    /* The burst before the break is a burst A too: what is left of its sync must not stand in for the one cut. */
+    static const uint8_t burst_a[6] = {1U, 1U, 1U, 1U, 0U, 0U};
+
+    enum { NO_BREAK = -3, BY_TICK = -2, BY_DISPATCH = -1 };
+
+    static const struct {
+        size_t read_to;  /* the dibits of the fourth burst the loop reads */
+        int at;          /* the dibit of it the break falls before, or one of the above */
+        unsigned int as; /* its voice syncs taken for a superframe's start */
+    } k_case[] = {{0U, NO_BREAK, 1U}, {0U, BY_TICK, 0U}, {0U, BY_DISPATCH, 0U}, {1U, 0, 0U},   {7U, 6, 0U},
+                  {31U, 30, 0U},      {61U, 60, 0U},     {81U, 80, 0U},         {91U, 90, 1U}, {144U, 143, 1U}};
+
+    for (size_t c = 0; c < sizeof(k_case) / sizeof(k_case[0]); c++) {
+        dsd_opts* opts;
+        dsd_state* state;
+        new_fixture(&opts, &state);
+        state->currentslot = 0;
+        state->dmr_color_code = 5;
+        load_burst_run(slots, burst_a, 6U);
+        g_any_voice_open = 1;
+        const int at = k_case[c].at;
+        g_tick_epoch_at = at == BY_TICK ? 3U : 0U;
+        g_cach_epoch_at = at == BY_DISPATCH ? 3U : 0U;
+        g_epoch_at = at >= 0 ? ((size_t)144U * 3U) + (size_t)at : SIZE_MAX;
+
+        dmrBS(opts, state);
+
+        assert(g_confidence_reset_calls == 1U);
+        assert(g_vcrypt_start_calls == 3U + k_case[c].as && g_anchor_calls == 3U + k_case[c].as);
+        if (at == NO_BREAK) {
+            assert(g_process_mbe_calls > 9U && state->dmr_color_code == 5 && g_ras_reset_calls == 0U);
+        } else {
+            assert(g_dibit_index == ((size_t)144U * 3U) + k_case[c].read_to);
+            assert(g_process_mbe_calls == 9U && g_cach_calls == 3U);
+            assert(g_anchor_arm_calls == (at > 48 ? 4U : 3U)); /* armed in the stream it reads */
+            assert(g_reset_blocks_calls == 1U && g_ras_reset_calls == 1U);
+            /* A CACH the break split names no slot: the third burst's, slot 2, stays. One read whole names slot 1. */
+            assert(state->currentslot == (at >= 12 ? 0 : 1));
+            assert(state->dmr_color_code == 16); /* the next stream's bursts are named by their own code */
+        }
+        free_fixture(opts, state);
+    }
+}
+
+/* A break a data burst's dispatch leaves is seen also when that burst is the fourth in a row, which ends the loop anyway. */
+static void
+test_bs_break_on_the_last_data_burst_is_seen(void) {
+    static const uint8_t slots[6] = {1U, 0U, 1U, 0U, 1U, 0U};
+    static const uint8_t burst_a[6] = {0U, 0U, 0U, 0U, 0U, 0U};
+    for (int breaks = 0; breaks < 2; breaks++) {
+        dsd_opts* opts;
+        dsd_state* state;
+        new_fixture(&opts, &state);
+        state->currentslot = 0;
+        state->dmr_color_code = 5;
+        load_burst_run(slots, burst_a, 6U);
+        for (size_t b = 0; b < 6U; b++) {
+            set_sync_dibits(b * 144U, DMR_BS_DATA_SYNC);
+        }
+        g_data_epoch_at = breaks ? 4U : 0U;
+
+        dmrBS(opts, state);
+
+        assert(g_data_sync_calls == 4U);
+        assert(g_dibit_index == (size_t)144U * 4U);
+        assert(state->dmr_color_code == (breaks ? 16 : 5));
+        assert(g_reset_blocks_calls == (breaks ? 1U : 0U));
+        free_fixture(opts, state);
+    }
+}
+
+/* Slot 1's superframe from the bootstrap's burst A through F, the loop's tenth burst: with a break between E and F, no
+   burst of the next stream is taken for F, so the embedded LC the left call's B to E began is not completed. */
+static void
+test_bs_break_before_burst_f_completes_no_lc(void) {
+    for (int breaks = 0; breaks < 2; breaks++) {
+        dsd_opts* opts;
+        dsd_state* state;
+        new_fixture(&opts, &state);
+        DSD_MEMSET(g_dibits, 0, sizeof(g_dibits));
+        reset_spies();
+        state->currentslot = 0;
+        state->dmr_color_code = 16;
+        g_dibits[12U + 16U] = 1U;
+        g_dibits[144U + 12U + 16U] = 2U;
+        set_cach_tact_bit(0U, 1, 1);
+        set_cach_tact_bit(144U, 1, 0);
+        g_continuous_voice = 1;
+        g_any_voice_open = 1;
+        g_epoch_at = breaks ? (size_t)144U * 9U : SIZE_MAX;
+
+        dmrBS(opts, state);
+
+        g_continuous_voice = 0;
+        assert((g_eb_clock != 0U) == !breaks);
+        free_fixture(opts, state);
+    }
+}
+
+/* The bootstrap's burst A, its read-back whole or not: a break in the half it reads live drops the burst, and one its CACH's
+   dispatch leaves keeps the loop from starting on the next stream. */
+static void
+test_bs_bootstrap_ends_where_the_timeline_breaks(void) {
+    enum { READ_BACK = 0, NOT_READ_BACK, BY_DISPATCH, CASES };
+
+    for (int which = READ_BACK; which < CASES; which++) {
+        dsd_opts* opts;
+        dsd_state* state;
+        new_fixture(&opts, &state);
+        state->currentslot = 1;
+        state->dmr_color_code = 5;
+        state->dmr_payload_p = g_bootstrap_payload + 90U;
+        load_bootstrap_voice_stream(1);
+        g_any_voice_open = 1;
+        if (which == NOT_READ_BACK) {
+            dsd_state_note_sync_readback(state, 60);
+        }
+        state->dmrburstL = 16; /* an MS superframe before it */
+        g_epoch_at = which == BY_DISPATCH ? SIZE_MAX : 120U;
+        g_cach_epoch_at = which == BY_DISPATCH ? 1U : 0U;
+
+        dmrBSBootstrap(opts, state);
+
+        assert(g_dibit_index == (which == BY_DISPATCH ? 144U : 121U));
+        assert(g_process_mbe_calls == (which == BY_DISPATCH ? 3U : 0U));
+        assert(which != BY_DISPATCH || (g_mbe_hint[0] == 17U && g_mbe_hint[1] == 16U)); /* slot 2 sounds, slot 1 not */
+        assert(g_reset_blocks_calls == 1U && g_confidence_reset_calls == 1U && g_ras_reset_calls == 1U);
+        assert(state->dmrburstL == 17);
+        assert(g_sm_voice_sync_calls == (which == BY_DISPATCH ? 1U : 0U)); /* a dropped burst is no activity */
+        assert(state->dmr_color_code == 16);
+        free_fixture(opts, state);
+    }
+}
+
+/* A break and an input interruption on one read. The engine settles a gap in the radio stream itself, and keeps the carrier's
+   colour code and RAS evidence over it; a command or a search's yield that comes right after a break settles nothing, so the
+   reader clears them. In the loop and in its bootstrap. */
+static void
+test_bs_break_with_an_interruption_is_settled_once(void) {
+    static const uint8_t slots[6] = {1U, 0U, 1U, 0U, 1U, 0U};
+    static const uint8_t burst_a[6] = {1U, 1U, 0U, 1U, 0U, 0U};
+    for (int which = 0; which < 4; which++) {
+        const int gap = which & 1;
+        const int bootstrap = which >> 1;
+        dsd_opts* opts;
+        dsd_state* state;
+        new_fixture(&opts, &state);
+        state->currentslot = 0;
+        state->dmr_color_code = 5;
+        state->dmrburstL = 16;
+        if (bootstrap) {
+            state->dmr_payload_p = g_bootstrap_payload + 90U;
+            load_bootstrap_voice_stream(1);
+        } else {
+            load_burst_run(slots, burst_a, 6U);
+        }
+        g_any_voice_open = 1;
+        state->input_interrupt_reason = gap ? DSD_INTERRUPT_STREAM_GAP : DSD_INTERRUPT_SEARCH;
+        g_epoch_at = bootstrap ? 120U : ((size_t)144U * 3U) + 100U;
+        g_interrupt_at = g_epoch_at;
+
+        if (bootstrap) {
+            dmrBSBootstrap(opts, state);
+        } else {
+            dmrBS(opts, state);
+        }
+
+        assert(g_process_mbe_calls == (bootstrap ? 0U : 9U));
+        assert(g_confidence_reset_calls == 1U && g_reset_blocks_calls >= 1U);
+        assert(state->dmr_color_code == (gap ? 5 : 16) && g_ras_reset_calls == (gap ? 0U : 1U));
+        assert(state->dmrburstL == 17);
+        free_fixture(opts, state);
+    }
+}
+
+/* Two TACTs received whole, on adjacent bursts, against the confirmed order: another system took the frequency over with no
+   break in the stream, or a burst was lost. The loop ends before it reads the second burst, which the hunt then finds. One such
+   TACT, two with an agreeing burst between them, and one beside a corrected one do not end it. */
+static void
+test_bs_two_whole_contrary_tacts_end_the_loop(void) {
+    static const uint8_t burst_a[8] = {1U, 1U, 0U, 0U, 0U, 0U, 0U, 0U};
+
+    static const struct {
+        uint8_t slots[8];
+        unsigned int corrected; /* the burst whose TACT needed a correction, from 1; 0 for none */
+        size_t ends_at;         /* the burst the loop ends in, from 0; 0 for none */
+    } k_case[] = {{{1U, 0U, 1U, 1U, 0U, 1U, 0U, 1U}, 0U, 4U}, /* the order turned over at the fourth burst */
+                  {{1U, 0U, 1U, 1U, 1U, 0U, 1U, 0U}, 0U, 0U},
+                  {{1U, 0U, 1U, 1U, 1U, 1U, 1U, 0U}, 0U, 0U},
+                  {{1U, 0U, 1U, 1U, 0U, 0U, 1U, 0U}, 4U, 0U},
+                  {{1U, 0U, 1U, 1U, 0U, 1U, 1U, 0U}, 5U, 0U}};
+
+    for (size_t c = 0; c < sizeof(k_case) / sizeof(k_case[0]); c++) {
+        dsd_opts* opts;
+        dsd_state* state;
+        new_fixture(&opts, &state);
+        state->currentslot = 0;
+        state->dmr_color_code = 5;
+        load_burst_run(k_case[c].slots, burst_a, 8U);
+        g_any_voice_open = 1;
+        g_hamming_corrects_at = k_case[c].corrected;
+
+        dmrBS(opts, state);
+
+        assert(g_confidence_reset_calls == 1U);
+        if (k_case[c].ends_at != 0U) {
+            assert(g_dibit_index == ((size_t)144U * k_case[c].ends_at) + 12U);
+            assert(g_process_mbe_calls == 3U * (unsigned int)k_case[c].ends_at);
+            assert(g_reset_blocks_calls == 1U && g_ras_reset_calls == 1U && state->dmr_color_code == 16);
+        } else {
+            assert(g_process_mbe_calls >= 24U && g_ras_reset_calls == 0U && state->dmr_color_code == 5);
+        }
         free_fixture(opts, state);
     }
 }
@@ -2375,6 +2679,143 @@ test_bs_bootstrap_frames_carry_each_bits_confidence(void) {
     free_fixture(opts, state);
 }
 
+/* The calls of a reception that ended on a break or a lost slot order end with it. A loop that ends otherwise, or where
+   the engine settles the calls, leaves them, and so does a break under which the tuner stayed on the carrier: an RTL stream
+   flushes for a grant on it and for a PPM correction. */
+static void
+test_bs_ended_reception_ends_its_calls(void) {
+    static const uint8_t contrary[6] = {1U, 0U, 1U, 1U, 0U, 1U};
+    static const uint8_t in_order[6] = {1U, 0U, 1U, 0U, 1U, 0U};
+    static const uint8_t burst_a[6] = {1U, 1U, 0U, 0U, 0U, 0U};
+
+    enum {
+        ORDER_LOST = 0,
+        ORDER_LOST_ON_TUNER,
+        ORDER_LOST_UNLOCKED,
+        BROKEN,
+        TUNER_MOVED,
+        RIG_MOVED,
+        REPLAY_BEGAN_AGAIN,
+        TUNER_STAYED,
+        RIG_STAYED,
+        STREAM_GAP,
+        INPUT_ENDS,
+        CASES
+    };
+
+    for (int which = ORDER_LOST; which < CASES; which++) {
+        dsd_opts* opts;
+        dsd_state* state;
+        new_fixture(&opts, &state);
+        state->currentslot = 0;
+        load_burst_run(which <= ORDER_LOST_UNLOCKED ? contrary : in_order, burst_a, 6U);
+        g_any_voice_open = 1;
+        state->dmr_confidence_locked = which == ORDER_LOST_UNLOCKED || which == TUNER_MOVED ? 0U : 1U;
+        const int broken = which >= BROKEN && which <= STREAM_GAP;
+        g_epoch_at = broken ? (size_t)144U * 4U : SIZE_MAX;
+        if (which == ORDER_LOST_ON_TUNER || (which >= TUNER_MOVED && which <= RIG_STAYED)) {
+            opts->audio_in_type = AUDIO_IN_RTL;
+            opts->rtlsdr_center_freq = 450000000U; /* asked for: says nothing of where the tuner is */
+            g_applied_hz = 450000000U;
+            DSD_SNPRINTF(opts->audio_in_dev, sizeof(opts->audio_in_dev), "%s",
+                         which == REPLAY_BEGAN_AGAIN ? "iqreplay" : "rtl:0:450M");
+            g_epoch_moves_tuner = which == TUNER_MOVED;
+            opts->use_rigctl = which == RIG_MOVED || which == RIG_STAYED ? 1 : 0; /* the dongle stays on the rig's IF */
+            g_epoch_moves_rig = which == RIG_MOVED;
+        }
+        if (which == STREAM_GAP) {
+            state->input_interrupt_reason = DSD_INTERRUPT_STREAM_GAP;
+            g_interrupt_at = g_epoch_at;
+        }
+
+        g_follow_at = which == ORDER_LOST_ON_TUNER ? (size_t)144U * 2U
+                                                   : SIZE_MAX; /* in flight yet: says nothing of the takeover */
+
+        dmrBS(opts, state);
+
+        assert(state->dmr_lane_voice_held == g_reception_ends); /* a direct-mode call may come next */
+        assert(g_reception_ends == (which <= REPLAY_BEGAN_AGAIN ? 1U : 0U) && g_orphan_flushes == g_reception_ends);
+        assert(g_followed_since == (which == TUNER_MOVED));
+        assert(g_reception_ends == 0U || g_receiver_left == (which >= BROKEN));
+        free_fixture(opts, state);
+    }
+}
+
+/* An input interruption inside a CACH leaves erasures, whose constant dibits can read as a TACT received whole: after one real
+   TACT against the order it is no second one, and the reception goes on being the carrier's. */
+static void
+test_bs_cut_cach_is_no_contrary_tact(void) {
+    static const uint8_t slots[6] = {1U, 0U, 1U, 1U, 1U, 0U};
+    static const uint8_t burst_a[6] = {1U, 1U, 0U, 0U, 0U, 0U};
+    dsd_opts* opts;
+    dsd_state* state;
+    new_fixture(&opts, &state);
+    state->currentslot = 0;
+    state->dmr_color_code = 5;
+    load_burst_run(slots, burst_a, 6U);
+    set_cach_tact_bit((size_t)144U * 4U, 1, 0U); /* the fifth burst's, against the order too, but cut */
+    g_any_voice_open = 1;
+    state->input_interrupt_reason = DSD_INTERRUPT_YIELD;
+    g_interrupt_at = (size_t)144U * 4U;
+
+    dmrBS(opts, state);
+
+    assert(g_dibit_index == (size_t)144U * 5U); /* the cut burst is read past, as on a sync loss */
+    assert(g_process_mbe_calls == 12U && g_reset_blocks_calls == 1U);
+    assert(state->dmr_color_code == 5 && g_ras_reset_calls == 0U);
+    free_fixture(opts, state);
+}
+
+/* Nor does a cut CACH name a slot while the order is not confirmed: the slot stays the one the bootstrap named. */
+static void
+test_bs_cut_cach_names_no_slot(void) {
+    dsd_opts* opts;
+    dsd_state* state;
+    new_fixture(&opts, &state);
+    state->currentslot = 1;
+    state->dmr_color_code = 5;
+    load_three_burst_stream(0, 1, 0);
+    g_any_voice_open = 1;
+    state->input_interrupt_reason = DSD_INTERRUPT_YIELD;
+    g_interrupt_at = 5U;
+
+    dmrBS(opts, state);
+
+    assert(state->currentslot == 1 && g_process_mbe_calls == 0U);
+    assert(state->dmr_color_code == 5);
+    free_fixture(opts, state);
+}
+
+/* The end of the loop throws both slots' staged audio away, so neither slot's burst hint may go on saying voice: the mixer's
+   slot preference would play the silence left over the other slot's next call. A data burst's hint says what it did. */
+static void
+test_bs_loop_end_leaves_no_voice_hint(void) {
+    dsd_opts* opts;
+    dsd_state* state;
+    new_fixture(&opts, &state);
+    state->currentslot = 1;
+    state->dmr_color_code = 16;
+    load_three_burst_stream(0, 1, 0);
+    g_any_voice_open = 1;
+
+    dmrBS(opts, state);
+
+    assert(g_process_mbe_calls >= 6U); /* voice on both slots */
+    assert(state->dmrburstL == 17 && state->dmrburstR == 17);
+
+    state->currentslot = 0;
+    state->dmrburstL = 9;
+    load_single_burst_stream(1, DMR_BS_VOICE_SYNC);
+    g_any_voice_open = 1;
+    g_epoch_at = 144U;
+
+    dmrBS(opts, state);
+
+    assert(g_process_mbe_calls == 3U); /* slot 2's burst A alone */
+    assert(state->dmrburstL == 9 && state->dmrburstR == 17);
+    free_fixture(opts, state);
+}
+
 int
 main(void) {
     dsd_decode_clock_use_test(1234567890ULL);
@@ -2411,7 +2852,17 @@ main(void) {
     test_bs_consecutive_colour_code_rejections_end_the_loop();
     test_bs_polarity_run_needs_adjacent_bursts();
     test_bs_retune_in_a_burst_keeps_the_next_bursts_colour_code();
-    test_bs_new_reception_withholds_the_loop_slot();
+    test_bs_tune_withholds_the_loop_slot();
+    test_bs_loop_ends_where_the_timeline_breaks();
+    test_bs_break_on_the_last_data_burst_is_seen();
+    test_bs_break_before_burst_f_completes_no_lc();
+    test_bs_bootstrap_ends_where_the_timeline_breaks();
+    test_bs_break_with_an_interruption_is_settled_once();
+    test_bs_two_whole_contrary_tacts_end_the_loop();
+    test_bs_ended_reception_ends_its_calls();
+    test_bs_cut_cach_is_no_contrary_tact();
+    test_bs_cut_cach_names_no_slot();
+    test_bs_loop_end_leaves_no_voice_hint();
     test_bs_clean_contradiction_withholds_the_loop_slot();
     test_bs_data_burst_takes_the_confirmed_slot();
     test_bs_reanchored_order_needs_its_own_evidence();

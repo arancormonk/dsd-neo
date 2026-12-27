@@ -39,6 +39,11 @@ dmr_enc_class_hold(dsd_state* state) {
 }
 
 void
+dmr_enc_class_hold_slot(dsd_state* state, uint8_t slot) {
+    state->dmr_enc_class_held[slot != 0U ? 1U : 0U] = 1U;
+}
+
+void
 dmr_slot_retire(dsd_state* state, uint8_t slot) {
     const uint8_t idx = slot != 0U ? 1U : 0U;
     if (idx == 0U) {

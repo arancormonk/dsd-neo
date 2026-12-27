@@ -353,10 +353,12 @@ rig_case_close(rig_case* c) {
     free(c->opts);
 }
 
-/* Whether a tune moved the symbol clock epoch from @p before, which it must when @p moves. */
+/* Whether a tune moved the symbol clock epoch from @p before, which it must when @p moves. Only the rig moves it here, and each
+   move is counted as the rig's (dsd_state::rig_move_seq). */
 static int
 expect_epoch(const char* what, const dsd_state* state, uint32_t before, int moves) {
-    return expect_true(what, moves ? state->symbol_clock_epoch != before : state->symbol_clock_epoch == before);
+    return expect_true(what, moves ? state->symbol_clock_epoch != before : state->symbol_clock_epoch == before)
+           | expect_true("every move is the rig's", state->rig_move_seq == state->symbol_clock_epoch);
 }
 
 /* ---- Cases ---- */

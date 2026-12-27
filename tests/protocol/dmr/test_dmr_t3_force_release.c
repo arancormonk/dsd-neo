@@ -16,6 +16,7 @@
 #include <dsd-neo/protocol/dmr/dmr_utils_api.h>
 
 #include <assert.h>
+#include <dsd-neo/core/call_channel.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/crc_provenance.h>
 #include <dsd-neo/core/events.h>
@@ -781,6 +782,336 @@ test_publication_takes_the_bursts_own_verdict(void) {
     dsd_decode_clock_use_system();
 }
 
+/* A reception ends with no terminator after a checked LC named TS1's call and before its first voice (issue #1176). Voice of
+   the next one there, its header missed, is never published as the grant's call, slotless grant or not. Its control: the
+   call's end alone leaves the grant to be published. */
+static void
+test_reception_end_retires_the_grant(void) {
+    for (int slotless = 0; slotless < 2; slotless++) {
+        for (int retired = 0; retired < 3; retired++) { /* 0 the control, 2 after a sync loss */
+            init_env();
+            if (slotless) {
+                dmr_sm_emit_group_grant(&opts, &state, VC_HZ, /*lpcn*/ 0, /*tg*/ 1234, /*src*/ 42);
+            } else {
+                dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 0, /*tg*/ 1234, /*src*/ 42);
+            }
+            observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 1234U, 42U);
+            dmr_sm_note_lc_identity(&opts, &state, 0, DSD_CALL_KIND_GROUP_VOICE, 1234U, 42U);
+            if (retired == 2) {
+                assert(dsd_call_state_end_ex(&state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
+            }
+            if (retired) {
+                dmr_sm_note_reception_end(&opts, &state, 0, 1);
+            } else {
+                assert(dsd_call_state_end(&state, 0U, 0.0) > 0);
+            }
+            assert(opts.trunk_is_tuned == 1); // the follow goes on
+            observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
+            accepted_voice_sync(0U);
+            dsd_call_snapshot call;
+            assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE);
+            assert(call.ota_target_id == (retired ? 0U : 1234U));
+        }
+    }
+}
+
+/* So with a Capacity Plus status's seed whose call a checked LC named. */
+static void
+test_reception_end_drops_the_seed(void) {
+    for (int retired = 0; retired < 4; retired++) {
+        init_env();
+        if (retired == 3) { /* on the air as the status comes */
+            observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 700U, 70U);
+        }
+        dmr_sm_capplus_seed_arm(dmr_sm_get_ctx(), &state, 1, 700U, 2, VC_HZ, opts.rtlsdr_center_freq, 0U,
+                                dsd_trunk_tuning_generation() - 1U);
+        if (retired < 3) {
+            observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 700U, 70U);
+        }
+        if (retired >= 2) {
+            assert(dsd_call_state_end_ex(&state, 1U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
+        }
+        if (retired) {
+            dmr_sm_note_reception_end(&opts, &state, 0, 1);
+        } else {
+            assert(dsd_call_state_end(&state, 1U, 0.0) > 0);
+        }
+        observe_call(1U, DSD_CALL_KIND_VOICE, 0U, 0U);
+        accepted_voice_sync(1U);
+        dsd_call_snapshot call;
+        assert(dsd_call_state_get(&state, 1U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE);
+        assert(call.ota_target_id == (retired ? 0U : 700U));
+    }
+}
+
+/* The reception's end is the landing of a follow that came during it: the grant names the next call, also after a call of the carrier
+   left was still open. Once that carrier's voice or checked LC took the grant or its slot's record, both go: the next call is named by
+   its own LC. Either way the followed carrier was not heard yet: its hangtime, none here, starts with its own voice. The count of
+   follows outlives the machine's own start over. */
+static void
+test_reception_end_keeps_a_fresh_grant(void) {
+    enum { UNTOUCHED = 0, CALL_OPEN, VOICE, CHECKED_LC, CASES };
+
+    for (int heard = UNTOUCHED; heard < CASES; heard++) {
+        init_env();
+        const uint32_t before = dmr_sm_follow_count();
+        dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 0, /*tg*/ 1234, /*src*/ 42);
+        assert(dmr_sm_follow_count() == before + 1U);
+        if (heard == CALL_OPEN || heard == CHECKED_LC) {
+            observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 100U, 10U);
+        }
+        if (heard == CHECKED_LC) {
+            dmr_sm_note_lc_identity(&opts, &state, 0, DSD_CALL_KIND_GROUP_VOICE, 100U, 10U);
+        }
+        if (heard == VOICE) {
+            observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
+            accepted_voice_sync(0U); /* named by the grant, which is spent on it */
+        }
+        dmr_sm_note_reception_end(&opts, &state, 1, 1);
+        const dmr_sm_slot_ctx_t* rec = &dmr_sm_get_ctx()->slots[0];
+        const uint32_t named = heard <= CALL_OPEN ? 1234U : 0U;
+        assert(rec->target == named && dmr_sm_get_ctx()->vc_identity_known == (named != 0U));
+        opts.frame_dmr = 1;
+        dmr_sm_tick_ctx(dmr_sm_get_ctx(), &opts, &state);
+        assert(dmr_sm_get_ctx()->state == DMR_SM_TUNED);
+        assert(rec->target == named && rec->call_epoch == 0U); /* not bound to the call that just ended */
+        observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
+        accepted_voice_sync(0U);
+        dsd_call_snapshot call;
+        assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.ota_target_id == named);
+        dmr_sm_init(&opts, &state);
+        assert(dmr_sm_follow_count() == before + 1U);
+    }
+}
+
+/* The follow's hangtime still runs from the slot's last voice, also where the receive policy leaves only that slot's to count. */
+static void
+test_reception_end_keeps_the_hangtime(void) {
+    init_env();
+    dsd_decode_clock_use_test(k_t0_ns);
+    clock_at_ms(0U);
+    opts.frame_dmr = 1;
+    opts.trunk_hangtime = 2.0F;
+    dmr_sm_init(&opts, &state);
+    dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 0, /*tg*/ 1234, /*src*/ 42);
+    assert(dsd_receive_edit_parse(&opts.receive, DSD_RECEIVE_SLOT, 1, "", "2", "", NULL, 0) == 0); // TS2 blocked
+    observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 1234U, 42U);
+    for (uint64_t ms = 0U; ms <= 8000U; ms += 360U) {
+        clock_at_ms(ms);
+        accepted_voice_sync(0U);
+    }
+    dmr_sm_note_reception_end(&opts, &state, 0, 1);
+    clock_at_ms(8100U);
+    dmr_sm_tick_ctx(dmr_sm_get_ctx(), &opts, &state);
+    assert(opts.trunk_is_tuned == 1);
+    clock_at_ms(11000U);
+    dmr_sm_tick_ctx(dmr_sm_get_ctx(), &opts, &state);
+    assert(opts.trunk_is_tuned == 0);
+    DSD_MEMSET(&opts.receive, 0, sizeof(opts.receive));
+    dsd_decode_clock_use_system();
+}
+
+/* A channel status's follow from @p from_hz to @p freq_hz for slot 2, once the tuner has taken the carrier as the decoder's tune does. */
+static void
+status_follow(long freq_hz, long from_hz) {
+    opts.trunk_is_tuned = 1;
+    state.trunk_vc_freq[0] = freq_hz;
+    dmr_sm_note_status_follow(&opts, &state, freq_hz, 1, from_hz, DSD_TRUNK_TUNE_RESULT_OK, 0U);
+}
+
+/* A slotless follow bound to a slot by the carrier left's voice while its tune was in flight, and a clear heard there, start over at the
+   landing: the followed carrier's own voice names the slot, and the acquisition is not over. A grant for a slot keeps it. */
+static void
+test_reception_end_unbinds_a_slotless_follow(void) {
+    for (int slotted = 0; slotted < 2; slotted++) {
+        init_env();
+        opts.frame_dmr = 1;
+        dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
+        if (slotted) {
+            dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 1, /*tg*/ 1234, /*src*/ 42);
+        } else {
+            status_follow(VC_HZ, CC_HZ);
+        }
+        observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
+        accepted_voice_sync(0U);
+        assert(ctx->vc_slot == slotted);
+        ctx->vc_cleared_slots = 0x3;
+        dmr_sm_note_reception_end(&opts, &state, 1, 1);
+        assert(ctx->vc_slot == (slotted ? 1 : -1) && state.dmr_mono_slot == ctx->vc_slot && ctx->vc_cleared_slots == 0);
+        dmr_sm_tick_ctx(ctx, &opts, &state);
+        assert(ctx->state == DMR_SM_TUNED);
+        observe_call(1U, DSD_CALL_KIND_VOICE, 0U, 0U);
+        accepted_voice_sync(1U);
+        assert(ctx->vc_slot == 1);
+    }
+}
+
+/* A grant accepted voice published, with no LC, has had its call too: once a sync loss and the reception's end took it, a clear
+   addressed to it finds no followed call. */
+static void
+test_reception_end_retires_a_grant_bound_by_voice(void) {
+    init_env();
+    dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 0, /*tg*/ 1234, /*src*/ 42);
+    accepted_voice_sync(0U);
+    assert(dsd_call_state_end_ex(&state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
+    assert(dmr_sm_get_ctx()->vc_identity_known == 1);
+    dmr_sm_note_reception_end(&opts, &state, 0, 1);
+    assert(dmr_sm_get_ctx()->vc_identity_known == 0);
+}
+
+/* With no follow since the reader began, all that the followed grant announced goes, its channel too, whatever was heard of it:
+   the carrier may be another system's now, whose call on either slot takes neither name nor channel from it. */
+static void
+test_reception_end_leaves_nothing_of_the_follow(void) {
+    for (int data = 0; data < 2; data++) {
+        init_env();
+        opts.trunk_tune_data_calls = 1;
+        dmr_sm_event_t ev = dmr_sm_ev_group_grant(VC_HZ, 20, /*tg*/ 1234, /*src*/ 42);
+        ev.slot = 0;
+        ev.kind = data ? DSD_CALL_KIND_DATA : DSD_CALL_KIND_GROUP_VOICE;
+        ev.channel_kind = (uint8_t)DSD_CALL_CHANNEL_LPCN;
+        assert(dmr_sm_submit_grant(&opts, &state, &ev) == DMR_SM_GRANT_FOLLOWED);
+        dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
+        assert(ctx->vc_lpcn == 20);
+        dmr_sm_note_reception_end(&opts, &state, 0, 1);
+        assert(ctx->state == DMR_SM_TUNED && ctx->vc_identity_known == 0);
+        assert(ctx->vc_lpcn == 0 && ctx->vc_channel_kind == (uint8_t)DSD_CALL_CHANNEL_NONE && ctx->vc_crc_flags == 0);
+        assert(ctx->vc_media_known == 0 && ctx->vc_data_call == 0); /* a grant of either media may name the slot anew */
+        observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
+        accepted_voice_sync(0U);
+        dsd_call_snapshot call;
+        assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.ota_target_id == 0U && call.channel == 0U);
+    }
+}
+
+/* The slot's record took an unnamed call for the seed's: the seed goes with it, also after a sync loss ended it. */
+static void
+test_reception_end_drops_a_seed_bound_unnamed(void) {
+    for (int lost = 0; lost < 2; lost++) {
+        init_env();
+        dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
+        ctx->state = DMR_SM_TUNED; /* the carrier adopted in place */
+        ctx->vc_status_follow = 1;
+        ctx->t_carrier_m = 0.0;
+        ctx->vc_freq_hz = VC_HZ;
+        observe_call(1U, DSD_CALL_KIND_VOICE, 0U, 0U);
+        dmr_sm_capplus_seed_arm(ctx, &state, 1, 700U, 2, VC_HZ, opts.rtlsdr_center_freq, 0U,
+                                dsd_trunk_tuning_generation() - 1U);
+        assert(ctx->slots[1].call_epoch != 0U);
+        if (lost) {
+            assert(dsd_call_state_end_ex(&state, 1U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
+        }
+        dmr_sm_note_reception_end(&opts, &state, 0, 1);
+        assert(ctx->capplus_seed[1].armed == 0);
+    }
+}
+
+/* With no hangtime a tick drops the slot's record soon after its call ended. What the call used up is told all the same, and the
+   slot is no longer heard. */
+static void
+test_reception_end_after_the_record_expired(void) {
+    for (int seeded = 0; seeded < 2; seeded++) {
+        init_env();
+        dsd_decode_clock_use_test(k_t0_ns);
+        clock_at_ms(0U);
+        opts.frame_dmr = 1;
+        dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
+        ctx->hangtime_s = 0.0;
+        dmr_sm_emit_group_grant(&opts, &state, VC_HZ, /*lpcn*/ 0, /*tg*/ 1234, /*src*/ 42);
+        clock_at_ms(10U);
+        if (seeded) {
+            dmr_sm_capplus_seed_arm(ctx, &state, 1, 700U, 2, VC_HZ, opts.rtlsdr_center_freq, 0U,
+                                    dsd_trunk_tuning_generation() - 1U);
+            observe_call(1U, DSD_CALL_KIND_VOICE, 0U, 0U);
+        } else {
+            observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 1234U, 42U);
+            dmr_sm_note_lc_identity(&opts, &state, 1, DSD_CALL_KIND_GROUP_VOICE, 1234U, 42U);
+        }
+        clock_at_ms(20U);
+        assert(dsd_call_state_end_ex(&state, 1U, dsd_decode_now_mono_s(), DSD_CALL_END_SYNC_LOSS) > 0);
+        dmr_sm_slot_ctx_t none;
+        DSD_MEMSET(&none, 0, sizeof(none));
+        ctx->slots[1] = none; /* as the tick leaves it */
+        ctx->slots[1].voice_active = 1;
+        clock_at_ms(30U);
+        dmr_sm_note_reception_end(&opts, &state, 0, 1);
+        assert(ctx->slots[1].voice_active == 0);
+        assert(seeded ? ctx->capplus_seed[1].armed == 0 : ctx->vc_identity_known == 0);
+        dsd_decode_clock_use_system();
+    }
+}
+
+/* So with the seeds of a channel status followed during the reception, one that took over from an earlier follow which was heard
+   included. */
+static void
+test_reception_end_keeps_a_fresh_seed(void) {
+    init_env();
+    dsd_decode_clock_use_test(k_t0_ns); /* the clock stands: no order of events is read from it */
+    clock_at_ms(0U);
+    status_follow(CC_HZ + 25000L, CC_HZ);
+    observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 111U, 11U);
+    accepted_voice_sync(1U);
+    const uint32_t before = dmr_sm_follow_count();
+    status_follow(VC_HZ, CC_HZ + 25000L);
+    assert(dmr_sm_follow_count() == before + 1U);
+    dmr_sm_capplus_seed_arm(dmr_sm_get_ctx(), &state, 1, 700U, 2, VC_HZ, opts.rtlsdr_center_freq, 0U,
+                            dsd_trunk_tuning_generation() - 1U);
+    observe_call(1U, DSD_CALL_KIND_VOICE, 0U, 0U); /* the carrier left, still heard */
+    dmr_sm_note_reception_end(&opts, &state, 1, 1);
+    observe_call(1U, DSD_CALL_KIND_VOICE, 0U, 0U);
+    accepted_voice_sync(1U);
+    dsd_call_snapshot call;
+    assert(dsd_call_state_get(&state, 1U, &call) > 0 && call.ota_target_id == 700U);
+    dsd_decode_clock_use_system();
+}
+
+/* Where the receiver did not leave, the end leaves another protocol's call alone, on the air or open to be regained after a sync loss. A
+   DMR call goes on the other slot, a regainable one too, and both slots' DMR voice is held, whatever call is there. */
+static void
+test_reception_end_spares_another_protocol(void) {
+    for (int lost = 0; lost < 2; lost++) {
+        init_env();
+        const dsd_call_observation other = {
+            .protocol = DSD_SYNC_YSF_POS, .kind = DSD_CALL_KIND_GROUP_VOICE, .ota_target_id = 5U};
+        assert(dsd_call_state_observe(&state, &other, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 101U, 11U);
+        for (uint8_t slot = 0; lost && slot < 2U; slot++) {
+            assert(dsd_call_state_end_ex(&state, slot, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
+        }
+        dmr_sm_note_reception_end(&opts, &state, 0, 0);
+        dsd_call_snapshot call;
+        assert(dsd_call_state_get(&state, 0U, &call) > 0);
+        assert(lost ? call.end_reason == (uint8_t)DSD_CALL_END_SYNC_LOSS : call.phase == DSD_CALL_PHASE_ACTIVE);
+        assert(state.dmr_enc_class_held[0] == 1U);
+        assert(dsd_call_state_get(&state, 1U, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED
+               && call.end_reason == (uint8_t)DSD_CALL_END_EXPLICIT && state.dmr_enc_class_held[1] == 1U);
+        dmr_sm_note_reception_end(&opts, &state, 0, 1);
+        assert(dsd_call_state_get(&state, 0U, &call) > 0 && call.end_reason == (uint8_t)DSD_CALL_END_EXPLICIT);
+    }
+    init_env();
+    dmr_sm_note_reception_end(&opts, &state, 0, 0);
+    assert(state.dmr_enc_class_held[0] == 1U && state.dmr_enc_class_held[1] == 1U);
+}
+
+/* Each slot's call and privacy go, and its voice is held. A call a sync loss ended, which the next voice could have reopened, is
+   final. */
+static void
+test_reception_end_ends_both_calls(void) {
+    init_env();
+    observe_call(0U, DSD_CALL_KIND_GROUP_VOICE, 100U, 10U);
+    observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 101U, 11U);
+    assert(dsd_call_state_end_ex(&state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
+    state.dmr_so = state.dmr_soR = 0x40U;
+    dmr_sm_note_reception_end(&opts, &state, 0, 1);
+    for (uint8_t slot = 0; slot < 2U; slot++) {
+        dsd_call_snapshot call;
+        assert(dsd_call_state_get(&state, slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ENDED
+               && call.end_reason == (uint8_t)DSD_CALL_END_EXPLICIT);
+        assert(state.dmr_enc_class_held[slot] == 1U);
+    }
+    assert(state.dmr_so == 0U && state.dmr_soR == 0U);
+}
+
 /* A clear naming either party of the followed private grant applies while the grant's own transmission is on the slot.
    Fail closed (decided limit, issue #903): once that transmission ends and the reply begins (an embedded LC naming the
    other party as the talker, a new transmission), the grant identity names no call, so no addressed clear matches, even
@@ -1046,6 +1377,18 @@ main(int argc, char** argv) {
     test_filtered_sync_spends_its_voice();
     test_unaccepted_sync_publishes_no_grant();
     test_publication_takes_the_bursts_own_verdict();
+    test_reception_end_retires_the_grant();
+    test_reception_end_drops_the_seed();
+    test_reception_end_keeps_a_fresh_grant();
+    test_reception_end_ends_both_calls();
+    test_reception_end_unbinds_a_slotless_follow();
+    test_reception_end_spares_another_protocol();
+    test_reception_end_keeps_the_hangtime();
+    test_reception_end_retires_a_grant_bound_by_voice();
+    test_reception_end_keeps_a_fresh_seed();
+    test_reception_end_after_the_record_expired();
+    test_reception_end_leaves_nothing_of_the_follow();
+    test_reception_end_drops_a_seed_bound_unnamed();
     test_p_clear_mono_stays_on_followed_slot();
     test_p_clear_named_tscc_becomes_candidate();
     test_p_clear_tscc_uses_the_users_channels();

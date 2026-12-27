@@ -2719,6 +2719,15 @@ journal: the only recording published is the call's, under colour code 2, talkgr
 path took its EMB colour code through the colour-code gate, a noise EMB that QR(16,7,6) decoded named a random colour
 code, which ended the call and published the noise as `DMR_CC_<n>__TGT_0_SRC_0`.
 
+`DMR_SYNTH_STREAM_BREAK` (`tests/protocol/dmr/dmr_stream_break_check.py`, issue #1176) reads the generator's dibits back
+(`--pulse rc`) and joins two systems' calls into symbol captures. Looped with `-~`, a capture starts over in the middle of
+the second system's calls: a break in the stream, as a retune leaves one. The pass after it must decode exactly what the
+first pass decoded from a cold start, frame for frame and call for call, with the two systems' bursts on one 144-symbol
+grid or two, in either slot order, under one colour code or two, on the BS and the MS reader. A splice with no break in
+the other slot order may put only the first burst on the wrong slot, and a call on slot 2 after the loop ended under slot 1's
+must be heard with either slot preferred (`-z`, peak of the static WAV). It does not show what a tuner's landing does to the
+symbols around the break.
+
 `DMR_SYNTH_RECEIVE_NAMES` (`tests/protocol/dmr/dmr_receive_names_check.py`, issue #637) decodes three repeaters that
 share one frequency and differ only by colour code, named with `--dcc-name`: three calls with silence between them,
 the same calls back to back, and one call whose colour code changes twice. Every call must carry its own name, and each
@@ -2765,6 +2774,7 @@ a real radio; `tools/replay_ab.sh` on real captures remains the evidence for dec
 | `DMR_SYNTH_COLD_FIRST_TACT`, `DMR_SYNTH_COLD_SECOND_TACT` | With nothing received before two aligned calls, one miscorrected burst A costs no more than the voice gate opening a burst later. |
 | `DMR_SYNTH_WRONG_IDLES_CLEAN_TACT` | Two miscorrected idles before a call do not override its first burst's clean TACT. |
 | `DMR_SYNTH_PI_TACT`, `DMR_SYNTH_TERMINATOR_TACT` | A PI header or terminator inside the other slot's call, its TACT miscorrected, stays its own slot's. |
+| `DMR_SYNTH_STREAM_BREAK` | After a break in the stream under a call, or another system taking the frequency over, nothing of the left call decides how the next one decodes, on the BS and the MS reader. |
 | `DMR_SYNTH_DRIFT_20PPM`, `DMR_SYNTH_DRIFT_M20PPM` | A 20 s dual-slot clear call at +/-20 ppm and 25 dB SNR: at least 95% of each slot's frames decoded, fewer than 100 AMBE corrections in all, and no BS loop drop-out before the end. |
 | `DMR_SYNTH_PI_FIRST_SUPERFRAME_LOST` | PI header decoded, first superframe faded out: frames may be muted until the MI is known again, never decrypted with a wrong one. |
 | `DMR_SYNTH_RC4_HELD_PAYLOAD`, `DMR_SYNTH_RC4_MS_HELD_PAYLOAD` (and `_NO_KEY`) | Under `-Z` the bursts held at an encrypted call's start (VC1 and VC2 of the first superframe, BS and MS) print as received, after the PI line with its MI; the frames decoded after them are the plaintext with the key and the ciphertext without it. |

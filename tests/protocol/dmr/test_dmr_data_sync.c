@@ -6,6 +6,7 @@
 #include "dsd-neo/core/safe_api.h"
 
 #include <assert.h>
+#include <dsd-neo/core/access_code.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/opts.h>
@@ -290,6 +291,11 @@ dmr_debug_format_burst(char* out, size_t out_size, const dsd_state* state, uint8
     return DSD_SNPRINTF(out, out_size, "debug-burst-%u", burst_type);
 }
 
+void
+dmr_enc_class_hold_slot(dsd_state* state, uint8_t slot) {
+    state->dmr_enc_class_held[slot & 1U] = 1U;
+}
+
 dmr_confidence_result
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 dmr_confidence_note_data_burst(const dsd_opts* opts, dsd_state* state, unsigned int color_code) {
@@ -469,6 +475,108 @@ test_ms_back_to_back_colour_codes(void) {
     dmr_data_sync(&opts, &state);
     assert(g_handler_calls == 2 && g_handler_burst == 1U);
     assert(state.dmr_color_code == 7 && g_handler_rxid.access == 7U);
+}
+
+/* A repeater's voice LC or PI header dropped while the colour code is pending holds the voice of its lane where a DMR call is still on, or
+   open to be regained after a sync loss: that call's clear voice says nothing of the next one's. None, another protocol's, a finally
+   ended one or another burst holds nothing. On the single-slot decoder slot 2's calls are on lane 0. */
+static void
+test_bs_header_unread_under_a_call_holds_its_voice(void) {
+    enum {
+        VOICE_HEADER = 0,
+        PI_HEADER,
+        FADED_CALL,
+        FOLDED,
+        CSBK_BURST,
+        NO_CALL,
+        ENDED_CALL,
+        OTHER_PROTOCOL,
+        OTHER_SLOT,
+        CASES
+    };
+
+    for (int which = VOICE_HEADER; which < CASES; which++) {
+        int payload[90];
+        dsd_dibit_soft_t reliab[90];
+        dsd_opts* opts = calloc(1, sizeof(*opts));
+        dsd_state* state = calloc(1, sizeof(*state));
+        assert(opts != NULL && state != NULL);
+        prepare_state(state, payload, reliab);
+        reset_fixture();
+        g_decoded_slot = 1;
+        opts->dmr_mono = which == FOLDED ? 1 : 0;
+        state->dmr_stereo = which == FOLDED ? 0 : 1;
+        state->synctype = DSD_SYNC_DMR_BS_DATA_POS;
+        state->dmr_color_code = 16;
+        g_decoded_burst = which == PI_HEADER ? 0 : (which == CSBK_BURST ? 3 : 1);
+        g_decoded_color = 7;
+        g_confidence_result = DMR_CONFIDENCE_PENDING;
+        const uint8_t lane = which == FOLDED ? 0U : 1U;
+        const uint8_t on = which == OTHER_SLOT ? 0U : lane;
+        const dsd_call_observation call = {
+            .protocol = which == OTHER_PROTOCOL ? DSD_SYNC_YSF_POS : DSD_SYNC_DMR_BS_VOICE_POS,
+            .slot = on,
+            .kind = DSD_CALL_KIND_GROUP_VOICE,
+            .ota_target_id = 100U,
+        };
+        assert(which == NO_CALL || dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        assert(which != ENDED_CALL || dsd_call_state_end(state, on, 0.0) > 0);
+        assert(which != FADED_CALL || dsd_call_state_end_ex(state, on, 0.0, DSD_CALL_END_SYNC_LOSS) > 0);
+
+        dmr_data_sync(opts, state);
+
+        const uint8_t held = which <= FOLDED ? 1U : 0U;
+        assert(g_handler_calls == 0 && state->currentslot == 1);
+        assert(state->dmr_enc_class_held[lane] == held && state->dmr_lane_voice_held == held);
+        assert(state->dmr_enc_class_held[lane ^ 1U] == 0U);
+        dsd_state_ext_free_all(state);
+        free(state);
+        free(opts);
+    }
+}
+
+/* With the gate unlocked, an MS header of another colour code than the carrier's last checked one waits for the lock, so it takes
+   nothing of the system heard before it. One of the same code, or on a carrier that went quiet since (the identity stale), is
+   dispatched as any MS data burst is. */
+static void
+test_ms_header_of_another_system_waits_for_the_lock(void) {
+    enum { OTHER_CODE = 0, OTHER_PUBLISHED, OTHER_CODE_LOCKED, SAME_CODE, STALE, CASES };
+
+    for (int which = OTHER_CODE; which < CASES; which++) {
+        int payload[90];
+        dsd_dibit_soft_t reliab[90];
+        dsd_opts* opts = calloc(1, sizeof(*opts));
+        dsd_state* state = calloc(1, sizeof(*state));
+        assert(opts != NULL && state != NULL);
+        prepare_state(state, payload, reliab);
+        reset_fixture();
+        state->dmr_ms_mode = 1;
+        state->dmr_color_code = 16;
+        g_decoded_burst = 1; /* voice LC header */
+        g_decoded_color = 7;
+        g_confidence_result = which == OTHER_CODE_LOCKED ? DMR_CONFIDENCE_LOCKED : DMR_CONFIDENCE_PENDING;
+        dsd_rxid_note_access(state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE,
+                             which == SAME_CODE ? 7U : 2U);
+        dsd_rxid_note_dmr_xpt_free_lcn(state, 1U);
+        if (which == OTHER_PUBLISHED) { /* a sync of another protocol took the identity, not the published code */
+            DSD_MEMSET(&state->rx_id, 0, sizeof(state->rx_id));
+            state->dmr_color_code = 2;
+        }
+        if (which == STALE) {
+            dsd_rxid_mark_stale(state);
+        }
+
+        dmr_data_sync(opts, state);
+
+        assert(g_handler_calls == ((which == OTHER_CODE || which == OTHER_PUBLISHED) ? 0 : 1));
+        assert(state->dmr_lane_voice_held == ((which == OTHER_CODE || which == OTHER_PUBLISHED) ? 1U : 0U));
+        assert(g_reset_calls == 0);
+        if (which == OTHER_CODE_LOCKED) {
+            assert(g_handler_rxid.access == 7U && (g_handler_rxid.fresh & DSD_RXID_DMR_XPT_FREE_LCN) == 0U);
+        }
+        free(state);
+        free(opts);
+    }
 }
 
 /* MS/direct mode's slot type colour code, once the gate locked on it, is the carrier's: another one than a decoded one
@@ -1461,6 +1569,8 @@ main(void) {
     test_data_sync_dispatches_burst_and_reliability();
     test_ms_data_sync_skips_cach_and_drops_a_conflicting_code();
     test_ms_back_to_back_colour_codes();
+    test_ms_header_of_another_system_waits_for_the_lock();
+    test_bs_header_unread_under_a_call_holds_its_voice();
     test_ms_colour_change_resets_ras();
     test_data_burst_receive_slot();
     test_mono_burst_copies_no_call_but_a_headers();

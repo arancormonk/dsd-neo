@@ -31,6 +31,7 @@
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_trunk_sm.h>
 #include <dsd-neo/runtime/colors.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <mbelib-neo/mbelib.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -338,6 +339,38 @@ dmr_data_leave_loop_slot_of_another_system(dmr_data_sync_ctx* ctx) {
     dmr_note_burst_lane(ctx->opts, state);
 }
 
+/* Whether the burst names another colour code than the last one checked on the carrier since it was found, as the published
+   code or the received identity still holds it (each can be cleared without the other): it is another system's, and until the
+   gate locks on the new code the last one's code, site and address layout would be taken for it. */
+static int
+dmr_data_names_another_system(const dsd_state* state) {
+    const dsd_received_identity* id = &state->rx_id;
+    if (state->dmr_color_code <= 15U && state->dmr_color_code != state->color_code) {
+        return 1;
+    }
+    return id->family == (uint8_t)DSD_RXID_FAMILY_DMR && (id->fresh & DSD_RXID_ACCESS) != 0U
+           && id->access_kind == (uint8_t)DSD_ACCESS_CODE_COLOR_CODE && id->access != state->color_code;
+}
+
+/* A PI or voice LC header not read for want of a colour code, with a DMR call still on its lane or open to be regained after a sync
+   loss: what that call said of its encryption does not speak for the header's call, whose voice is held until its own LC. A header with
+   no such call, as calls begin, holds none. The lane is the one the voice is on: slot 1's for both slots where they are folded. */
+static void
+dmr_data_hold_behind_unread_header(const dmr_data_sync_ctx* ctx) {
+    dsd_state* state = ctx->state;
+    if (ctx->burst > 1U) {
+        return;
+    }
+    const int folded = dmr_mono_folds_standalone_burst(ctx->opts, state);
+    const uint8_t lane = state->currentslot == 1 && !folded ? 1U : 0U;
+    dsd_call_snapshot call;
+    if (dsd_call_state_get(state, lane, &call) > 0 && DSD_SYNC_IS_DMR(call.protocol)
+        && (call.phase == DSD_CALL_PHASE_ACTIVE || dsd_call_snapshot_may_reacquire(&call, dsd_decode_now_mono_s()))) {
+        dmr_enc_class_hold_slot(state, lane);
+        state->dmr_lane_voice_held = 1U;
+    }
+}
+
 static int
 dmr_data_collect_slot_type_suffix(dmr_data_sync_ctx* ctx) {
     int i;
@@ -377,6 +410,7 @@ dmr_data_collect_slot_type_suffix(dmr_data_sync_ctx* ctx) {
             ctx->confidence_reject = 1;
         } else if (confidence != DMR_CONFIDENCE_LOCKED && ctx->burst != 9U) {
             ctx->confidence_pending = 1;
+            dmr_data_hold_behind_unread_header(ctx);
         }
     } else {
         /* An MS data burst is not held for the colour-code gate while it has no lock, but its colour code is the
@@ -385,7 +419,9 @@ dmr_data_collect_slot_type_suffix(dmr_data_sync_ctx* ctx) {
            would publish a random code and end the call on the carrier. It counts toward the lock, so a voice LC header
            opens the voice gate on the call's first EMB that agrees with it (dmr_ms.c). One whose code conflicts with
            the locked one is dropped, as on BS: dispatched, a header of another system's call that follows on the
-           carrier would publish its identity under the old code. Sustained, that code relocks the gate. */
+           carrier would publish its identity under the old code. Sustained, that code relocks the gate. Nor is one
+           dispatched with the gate unlocked but another code still the carrier's, as after the burst loop ended with its
+           reception (issue #1176): it waits for the lock. */
         const dmr_confidence_result confidence = dmr_data_note_confidence(ctx);
         if (confidence == DMR_CONFIDENCE_LOCKED) {
             dmr_ras_note_color_code(ctx->state, ctx->state->color_code);
@@ -394,6 +430,12 @@ dmr_data_collect_slot_type_suffix(dmr_data_sync_ctx* ctx) {
                                  (uint16_t)ctx->state->color_code);
         } else if (confidence == DMR_CONFIDENCE_REJECT) {
             ctx->confidence_reject = 1;
+        } else if (dmr_data_names_another_system(ctx->state)) {
+            ctx->confidence_pending = 1;
+            if (ctx->burst <= 1U) {
+                /* A PI or voice LC header: its call's voice may open the gate before an LC says again how it is encrypted. */
+                ctx->state->dmr_lane_voice_held = 1U;
+            }
         }
     }
 

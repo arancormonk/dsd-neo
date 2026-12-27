@@ -37,6 +37,7 @@
 #include "dmr_cach.h"
 #include "dmr_confidence.h"
 #include "dmr_mono_slot.h"
+#include "dmr_reception.h"
 #include "dmr_vcrypt.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -106,9 +107,25 @@ dmr_ms_init_voice_frames(dmr_ms_voice_frames* frames) {
     DSD_MEMSET(frames->conf, 0, sizeof(frames->conf));
 }
 
+/* Whether the bursts read since @p at are not one reception's: the carrier boundary moved the carrier count, an input
+   interruption cut them (dsd_state_frame_read_lost()), or the stream's timeline broke. */
+static int
+dmr_ms_reception_lost(const dsd_state* state, const dmr_reception* at) {
+    return dsd_state_frame_read_lost(state, at->carrier_seq) || state->symbol_clock_epoch != at->epoch;
+}
+
+/* Whether the stream's timeline broke since @p at (an RTL landing's flush, a rigctl peer's move, a replay starting over)
+   where the engine does not settle the reception itself (dmr_reception_is_the_engines()). */
+static int
+dmr_ms_timeline_broke(const dsd_state* state, const dmr_reception* at) {
+    return state->symbol_clock_epoch != at->epoch && !dmr_reception_is_the_engines(state, at->carrier_seq);
+}
+
+/* The live reads of a burst's parts stop where the timeline breaks: what follows is the next stream's, whose sync the hunt must
+   find, and the burst is dropped. */
 static void
-dmr_ms_read_cach(dsd_opts* opts, dsd_state* state, char cachdata[25]) {
-    for (int i = 0; i < 12; i++) {
+dmr_ms_read_cach(dsd_opts* opts, dsd_state* state, const dmr_reception* at, char cachdata[25]) {
+    for (int i = 0; i < 12 && !dmr_ms_timeline_broke(state, at); i++) {
         int dibit = dmr_ms_read_dibit(opts, state, 1, NULL);
         cachdata[i] = (char)dibit;
         state->dmr_stereo_payload[i] = dibit;
@@ -134,9 +151,9 @@ dmr_ms_note_rx_slot(dsd_state* state, const char cach[25]) {
 }
 
 static void
-dmr_ms_fill_ambe_from_stream(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], uint8_t conf[4][24],
-                             int payload_offset, int dibit_count, int interleave_offset) {
-    for (int i = 0; i < dibit_count; i++) {
+dmr_ms_fill_ambe_from_stream(dsd_opts* opts, dsd_state* state, const dmr_reception* at, char ambe_fr[4][24],
+                             uint8_t conf[4][24], int payload_offset, int dibit_count, int interleave_offset) {
+    for (int i = 0; i < dibit_count && !dmr_ms_timeline_broke(state, at); i++) {
         dsd_dibit_soft_t soft;
         uint8_t bit_conf[2];
         int dibit = dmr_ms_read_dibit(opts, state, 1, &soft);
@@ -161,8 +178,9 @@ dmr_ms_fill_ambe_from_payload(const dsd_opts* opts, dsd_state* state, char ambe_
 }
 
 static void
-dmr_ms_collect_sync_bits(dsd_opts* opts, dsd_state* state, uint8_t syncdata[48], uint8_t vc, uint8_t internalslot) {
-    for (int i = 0; i < 24; i++) {
+dmr_ms_collect_sync_bits(dsd_opts* opts, dsd_state* state, const dmr_reception* at, uint8_t syncdata[48], uint8_t vc,
+                         uint8_t internalslot) {
+    for (int i = 0; i < 24 && !dmr_ms_timeline_broke(state, at); i++) {
         int dibit = dmr_ms_read_dibit(opts, state, 0, NULL);
         state->dmr_stereo_payload[i + 66] = dibit;
         syncdata[((size_t)2 * i)] = (1 & (dibit >> 1)); // bit 1
@@ -431,15 +449,24 @@ dmr_ms_decode_voice_burst(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frames*
     dmr_late_entry_mi_fragment(opts, state, vc, frames->m1, frames->m2, frames->m3);
 }
 
+/* The other slot's 144 symbols, up to a break in the timeline: past one they are the next stream's, whose burst A the hunt
+   must find. */
+static void
+dmr_ms_skip_other_slot(dsd_opts* opts, dsd_state* state, const dmr_reception* at) {
+    for (int i = 0; i < 144 && !dmr_ms_timeline_broke(state, at); i++) {
+        skipDibit(opts, state, 1);
+    }
+}
+
 static int
-dmr_ms_advance_voice_cycle(dsd_opts* opts, dsd_state* state, uint8_t* vc) {
+dmr_ms_advance_voice_cycle(dsd_opts* opts, dsd_state* state, const dmr_reception* at, uint8_t* vc) {
     dsd_mark_vc_sync(state);
     (*vc)++;
     if (*vc > 6) {
         return 0;
     }
 
-    skipDibit(opts, state, 144); // skip to next TDMA channel
+    dmr_ms_skip_other_slot(opts, state, at); // skip to next TDMA channel
     if (dsd_telemetry_is_active()) {
         dsd_telemetry_publish_both_and_redraw(opts, state);
     }
@@ -450,13 +477,14 @@ dmr_ms_advance_voice_cycle(dsd_opts* opts, dsd_state* state, uint8_t* vc) {
 }
 
 /* The other slot's time, then the next burst's CACH and first half, up to the sync the hunt reads next: the recording
-   for it is armed a dibit ahead of it (dmr_ms_note_hunt_sync_anchor()). */
+   for it is armed a dibit ahead of it (dmr_ms_note_hunt_sync_anchor()). Past a break in the stream's timeline since @p at
+   nothing is where this expects it, and the rest is left to the hunt. */
 static void
-dmr_ms_prime_next_payload(dsd_opts* opts, dsd_state* state) {
-    skipDibit(opts, state, 144); // should we have two of these?
-    for (int i = 0; i < 66; i++) {
+dmr_ms_prime_next_payload(dsd_opts* opts, dsd_state* state, const dmr_reception* at) {
+    dmr_ms_skip_other_slot(opts, state, at); // should we have two of these?
+    for (int i = 0; i < 66 && !dmr_ms_timeline_broke(state, at); i++) {
         if (i == 65) {
-            /* Every exit from dmrMS() lands here, a polarity flip or a cut burst's break too. Arming is harmless on
+            /* Every exit from dmrMS() but a broken timeline's lands here, a polarity flip or a cut burst's break too. Arming is harmless on
                all of them: the recording is named only by a burst the hunt accepts next as MS, and one that sees no
                such sync lapses after 64 symbols, taking any hold with it. */
             dsd_symbol_arm_hunt_sync_anchor(state);
@@ -524,15 +552,15 @@ dmr_ms_collect_bootstrap_cach(const dsd_opts* opts, const dsd_state* state, char
    consistent burst; the CACH (0-11) stays at the polarity it was read back at (dmr_ms_collect_bootstrap_cach() reads
    it), and neither prints it. */
 static void
-dmr_ms_decode_bootstrap_voice(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frames* frames,
+dmr_ms_decode_bootstrap_voice(dsd_opts* opts, dsd_state* state, const dmr_reception* at, dmr_ms_voice_frames* frames,
                               uint8_t readback_conf[90][2]) {
     dmr_ms_fill_ambe_from_payload(opts, state, frames->ambe_fr, frames->conf[0], readback_conf, 12, 36, 0);
     dmr_ms_fill_ambe_from_payload(opts, state, frames->ambe_fr2, frames->conf[1], readback_conf, 48, 18, 0);
     for (int i = 66; i < 90; i++) {
         state->dmr_stereo_payload[i] = dmr_ms_apply_inversion(opts, state->dmr_stereo_payload[i], 1);
     }
-    dmr_ms_fill_ambe_from_stream(opts, state, frames->ambe_fr2, frames->conf[1], 90, 18, 18);
-    dmr_ms_fill_ambe_from_stream(opts, state, frames->ambe_fr3, frames->conf[2], 108, 36, 0);
+    dmr_ms_fill_ambe_from_stream(opts, state, at, frames->ambe_fr2, frames->conf[1], 90, 18, 18);
+    dmr_ms_fill_ambe_from_stream(opts, state, at, frames->ambe_fr3, frames->conf[2], 108, 36, 0);
 }
 
 static void
@@ -592,18 +620,68 @@ dmr_ms_decode_bootstrap_frames(dsd_opts* opts, dsd_state* state, dmr_ms_voice_fr
     }
 }
 
-void
-dmrMS(dsd_opts* opts, dsd_state* state) {
+/* After a break in the stream's timeline what comes next is another reception's (issue #1176): 1 once the data blocks and CACH
+   fragments gathered, the colour-code gate and the lane's voice hint (17: none yet, initState()) are cleared and the lane's
+   slot is to be proven again (checking, not none, which reads as slot 1's). Unless the receiver stayed on the carrier, the call
+   ends too, with all that stands for it, and the lane's voice is held until the next one's LC. The published
+   colour code stays until the gate locks again: the RAS evidence is told by it that the next code is another
+   (dmr_ras_note_color_code()), and a header of another code waits for that lock (dmr_data.c). */
+static int
+dmr_ms_leave_broken_timeline(dsd_opts* opts, dsd_state* state, const dmr_reception* at) {
+    if (!dmr_ms_timeline_broke(state, at)) {
+        return 0;
+    }
+    if (!dmr_reception_receiver_stayed(opts, state, at)) {
+        dmr_reception_end_calls(opts, state, at); /* first: its final row keeps what the call sent */
+    }
+    dmr_reset_blocks(opts, state);
+    dmr_confidence_reset(state);
+    state->dmr_mono_rx_slot = DSD_DMR_MONO_RX_PENDING;
+    state->dmr_mono_rx_candidate = DSD_DMR_MONO_RX_NONE;
+    state->dmrburstL = 17;
+    return 1;
+}
+
+/* Burst B to F at @p vc up to its sync field, read into @p frames and @p syncdata: 0 when it is not one reception's. */
+static int
+dmr_ms_read_burst_to_sync(dsd_opts* opts, dsd_state* state, const dmr_reception* at, dmr_ms_voice_frames* frames,
+                          uint8_t syncdata[48], uint8_t vc) {
+    char cachdata[25] = {0};
+    dmr_ms_init_voice_frames(frames);
+    dmr_ms_read_cach(opts, state, at, cachdata);
+    /* A CACH an interruption cut or a boundary moved is erasures, never slot evidence, nor is one a break cut. */
+    if (!dmr_ms_reception_lost(state, at)) {
+        dmr_ms_note_rx_slot(state, cachdata);
+    }
+
+    dmr_ms_fill_ambe_from_stream(opts, state, at, frames->ambe_fr, frames->conf[0], 12, 36, 0);
+    dmr_ms_fill_ambe_from_stream(opts, state, at, frames->ambe_fr2, frames->conf[1], 48, 18, 0);
+    dmr_ms_collect_sync_bits(opts, state, at, syncdata, vc, 0U);
+    return !dmr_ms_reception_lost(state, at);
+}
+
+/* Every end of a superframe's bursts: up to the next burst's sync, unless the stream broke, before it or on the way. */
+static void
+dmr_ms_end_voice_cycle(dsd_opts* opts, dsd_state* state, const dmr_reception* at) {
+    if (!dmr_ms_leave_broken_timeline(opts, state, at)) {
+        dmr_ms_prime_next_payload(opts, state, at);
+        (void)dmr_ms_leave_broken_timeline(opts, state, at);
+    }
+    dmr_ms_clear_mode_flags(state);
+    dmr_ms_reset_ks_counter(state);
+}
+
+/* A superframe's bursts B to F, after a burst A read under @p at. */
+static void
+dmr_ms_voice_cycle(dsd_opts* opts, dsd_state* state, const dmr_reception* at) {
     char timestr[9];
     (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COLON, timestr, sizeof timestr);
 
     dmr_ms_voice_frames frames;
-    char cachdata[25];
     uint8_t syncdata[48];
     uint8_t emb_pdu[16];
     uint8_t dummy_bits[196];
     uint8_t vc = 2;
-    const uint8_t internalslot = 0;
     int voice_syncs_after_a = 0;
 
     DSD_MEMSET(syncdata, 0, sizeof(syncdata));
@@ -614,28 +692,17 @@ dmrMS(dsd_opts* opts, dsd_state* state) {
 
     /* The superframe's bursts belong to one carrier (issue #575): the sixth assembles the embedded LC from the four
        before it. When the carrier boundary moves the carrier count while the superframe is collected (a replay read
-       adopting a recorded retune), inside a burst or in the other slot's burst skipped before one, the burst read
-       across or after the move is dropped with the rest of the superframe, as on a sync loss; so is the burst an input
-       interruption cut, and every burst after it, which read only erasures. */
-    const uint32_t carrier_seq = state->carrier_seq;
+       adopting a recorded retune), or the stream's timeline breaks, inside a burst or in the other slot's burst skipped
+       before one, the burst read across or after the move is dropped with the rest of the superframe, as on a sync loss;
+       so is the burst an input interruption cut, and every burst after it, which read only erasures. */
     for (int j = 0; j < 6; j++) {
-        if (dsd_state_frame_read_lost(state, carrier_seq)) {
+        if (dmr_ms_reception_lost(state, at)) {
             break;
         }
         state->dmrburstL = 16;
         dmr_sm_emit_voice_sync(opts, state, 0);
 
-        dmr_ms_init_voice_frames(&frames);
-        dmr_ms_read_cach(opts, state, cachdata);
-        /* A CACH an interruption cut or a boundary moved is erasures, never slot evidence. */
-        if (!dsd_state_frame_read_lost(state, carrier_seq)) {
-            dmr_ms_note_rx_slot(state, cachdata);
-        }
-
-        dmr_ms_fill_ambe_from_stream(opts, state, frames.ambe_fr, frames.conf[0], 12, 36, 0);
-        dmr_ms_fill_ambe_from_stream(opts, state, frames.ambe_fr2, frames.conf[1], 48, 18, 0);
-        dmr_ms_collect_sync_bits(opts, state, syncdata, vc, internalslot);
-        if (dsd_state_frame_read_lost(state, carrier_seq)) {
+        if (!dmr_ms_read_burst_to_sync(opts, state, at, &frames, syncdata, vc)) {
             break;
         }
         voice_syncs_after_a = dmr_ms_sync_is_voice(syncdata) ? voice_syncs_after_a + 1 : 0;
@@ -647,12 +714,12 @@ dmrMS(dsd_opts* opts, dsd_state* state) {
                 timestr, KYEL, opts->inverted_dmr ? "inverted" : "normal", KNRM);
             break;
         }
-        dmr_ms_fill_ambe_from_stream(opts, state, frames.ambe_fr2, frames.conf[1], 90, 18, 18);
-        dmr_ms_fill_ambe_from_stream(opts, state, frames.ambe_fr3, frames.conf[2], 108, 36, 0);
+        dmr_ms_fill_ambe_from_stream(opts, state, at, frames.ambe_fr2, frames.conf[1], 90, 18, 18);
+        dmr_ms_fill_ambe_from_stream(opts, state, at, frames.ambe_fr3, frames.conf[2], 108, 36, 0);
         /* The EMB decodes only once the burst is read whole: one an input interruption cut is erasures, and all-zero
            bits are a valid QR(16,7,6) codeword, so it would publish colour code 0; one the carrier boundary split is
            half another carrier's, and its colour code would be noted as the new carrier's. */
-        if (dsd_state_frame_read_lost(state, carrier_seq)) {
+        if (dmr_ms_reception_lost(state, at)) {
             break;
         }
         uint8_t power = 9;
@@ -674,14 +741,18 @@ dmrMS(dsd_opts* opts, dsd_state* state) {
         if (vc == 6) {
             dmr_vcrypt_superframe_end(state, 0U);
         }
-        if (!dmr_ms_advance_voice_cycle(opts, state, &vc)) {
+        if (!dmr_ms_advance_voice_cycle(opts, state, at, &vc)) {
             break;
         }
     }
 
-    dmr_ms_prime_next_payload(opts, state);
-    dmr_ms_clear_mode_flags(state);
-    dmr_ms_reset_ks_counter(state);
+    dmr_ms_end_voice_cycle(opts, state, at);
+}
+
+void
+dmrMS(dsd_opts* opts, dsd_state* state) {
+    const dmr_reception at = dmr_reception_now(opts, state);
+    dmr_ms_voice_cycle(opts, state, &at);
 }
 
 //collect buffered 1st half and get 2nd half voice payload and then jump to full MS Voice decoding.
@@ -716,11 +787,12 @@ dmrMSBootstrap(dsd_opts* opts, dsd_state* state) {
     /* The bootstrap runs again at every superframe, and its buffered CACH is not the one that names the burst's slot:
        the slot is proven from the voice cycle's own bursts (dmrMS()), and forgotten at a carrier boundary. */
     dmr_mono_slot_begin(state);
-    const uint32_t carrier_seq = state->carrier_seq;
-    dmr_ms_decode_bootstrap_voice(opts, state, &frames, readback_conf);
-    if (dsd_state_frame_read_lost(state, carrier_seq)) {
-        /* The burst's live half came after the carrier boundary (issue #575), or an input interruption cut it: it is
-           dropped, as on a sync loss, and the voice cycle does not start on it. */
+    const dmr_reception at = dmr_reception_now(opts, state);
+    dmr_ms_decode_bootstrap_voice(opts, state, &at, &frames, readback_conf);
+    if (dmr_ms_reception_lost(state, &at)) {
+        /* The burst's live half came after the carrier boundary (issue #575) or a break in the stream's timeline, or an
+           input interruption cut it: it is dropped, as on a sync loss, and the voice cycle does not start on it. */
+        (void)dmr_ms_leave_broken_timeline(opts, state, &at);
         dmr_ms_clear_mode_flags(state);
         return;
     }
@@ -743,8 +815,8 @@ dmrMSBootstrap(dsd_opts* opts, dsd_state* state) {
         dmr_ms_log_held_bootstrap_frames(opts, &frames, first_frame);
     }
 
-    skipDibit(opts, state, 144); //skip to next TDMA slot
-    dmrMS(opts, state);          //bootstrap into full TDMA frame
+    dmr_ms_skip_other_slot(opts, state, &at); //skip to next TDMA slot
+    dmr_ms_voice_cycle(opts, state, &at);     //bootstrap into full TDMA frame
 }
 
 /* After a data burst: the other slot's time and the next burst's CACH and first half, up to its sync, with the

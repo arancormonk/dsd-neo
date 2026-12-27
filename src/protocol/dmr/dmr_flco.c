@@ -810,8 +810,12 @@ dmr_flco_handle_irrecoverable_hytera_enhanced(dmr_flco_ctx* ctx) {
         // low six bits, so the ALG ID is never 0): the slot's voice is held no more, for a cipher the decoder knows
         // (Hytera Enhanced RC4, 0x02), as for that PI header.
         const int cipher_known = dmr_vcrypt_vendor_cipher_known(0x68U, alg);
-        if (cipher_known && dsd_dmr_voice_hold_applies(ctx->opts, ctx->state)) {
-            dmr_enc_class_release_hold(ctx->state, ctx->slot);
+        if (cipher_known) {
+            if (dsd_dmr_voice_hold_applies(ctx->opts, ctx->state)) {
+                dmr_enc_class_release_hold(ctx->state, ctx->slot);
+            } else if (ctx->slot == 0U) {
+                ctx->state->dmr_lane_voice_held = 0U; /* the lane reads slot 1's fields */
+            }
         }
         dmr_le_vendor_set(ctx->state, ctx->slot, DMR_LE_VENDOR_HYTERA_ENH);
         // Its own checksum named the call's key ID: the call's evidence, though not a CRC (issue #995). For the open
@@ -884,11 +888,11 @@ dmr_flco_handle_no_error_paths(dmr_flco_ctx* ctx) {
    as far as the decoder can read it: that slot's voice is held no more (dmr_enc_class_hold()). Released on the slot
    the voice is judged on and on the burst's own, which differ only where the LC is folded onto the single lane. A
    failed check, a protected LC or an FEC failure says nothing. */
-/* Whether this LC's slot's voice is held (dmr_enc_class_hold()), where the hold applies: not on the single-slot decoder
-   without trunking or for direct-mode traffic, whose one lane carries both slots (dsd_dmr_voice_hold_applies()). */
+/* Whether this LC's slot's voice is held (dmr_enc_class_hold()), or the lane both slots share on the single-slot decoder
+   without trunking and for direct-mode traffic (dsd_dmr_voice_held()). */
 static int
 dmr_flco_voice_held(const dmr_flco_ctx* ctx) {
-    return dsd_dmr_voice_hold_applies(ctx->opts, ctx->state) && ctx->state->dmr_enc_class_held[ctx->voice_slot] != 0U;
+    return dsd_dmr_voice_held(ctx->opts, ctx->state, ctx->voice_slot);
 }
 
 static int
@@ -897,11 +901,17 @@ dmr_flco_ends_voice_hold(const dmr_flco_ctx* ctx) {
 }
 
 /* Where the hold does not apply (dsd_dmr_voice_hold_applies(): direct-mode traffic, -fr without trunking) an LC ends
-   none either: a direct-mode LC is folded onto lane 0 whatever its slot, so it would end a repeater slot's hold that
+   the shared lane's alone: a direct-mode LC is folded onto lane 0 whatever its slot, so it would end a repeater slot's hold that
    no word of that slot's spoke for. */
 static void
 dmr_flco_release_voice_hold(const dmr_flco_ctx* ctx) {
-    if (!dmr_flco_ends_voice_hold(ctx) || !dsd_dmr_voice_hold_applies(ctx->opts, ctx->state)) {
+    if (!dmr_flco_ends_voice_hold(ctx)) {
+        return;
+    }
+    if (!dsd_dmr_voice_hold_applies(ctx->opts, ctx->state)) {
+        if (ctx->voice_slot == 0U) {
+            ctx->state->dmr_lane_voice_held = 0U;
+        }
         return;
     }
     dmr_enc_class_release_hold(ctx->state, ctx->voice_slot);

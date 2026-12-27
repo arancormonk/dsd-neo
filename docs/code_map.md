@@ -5767,13 +5767,15 @@ suite runs under this compiler.
   After the receiver moves off a carrier or releases its call, each DMR slot's voice is held (`dmr_enc_class_hold()`).
   The hold applies only where the decoder keeps the two timeslots on separate lanes: repeater traffic on the dual-slot
   decoder, and the single-slot decoder under trunking (`dsd_dmr_voice_hold_applies()`, one predicate for both limits).
-  Where both slots share one lane there is no hold, as on main, and their crypto and call state can mix: the single-slot
+  Where both slots share one lane there is no such hold, as on main, and their crypto and call state can mix: the single-slot
   decoder without trunking (`-fr`, `-nm`; the limit is stated with the lane below) and direct-mode traffic on any
   decoder (an MS sync, `DSD_SYNC_IS_DMR_MS()`, or the MS path's `dsd_state::dmr_ms_mode`), whose two slots run on lane 0,
-  burst A included. Such traffic's checked LCs and PI headers end no hold either (`dmr_flco_release_voice_hold()`,
+  burst A included. Such traffic's checked LCs and PI headers end no slot's hold either (`dmr_flco_release_voice_hold()`,
   `dmr_pi_note_verified_first()`, the Hytera Enhanced LC): a direct-mode LC is folded onto lane 0 whatever its slot, so
   repeater voice heard after it on the same carrier waits for its own slot's word
-  (`test_dmr_direct_mode_lc_keeps_the_repeater_holds()`).
+  (`test_dmr_direct_mode_lc_keeps_the_repeater_holds()`). The shared lane has one hold of its own, set only where a voice
+  reader's reception ended with no terminator or a header had to wait for the colour code (`dsd_state::dmr_lane_voice_held`, `dmr_reception_end_calls()`) and ended by a
+  checked LC or a PI header that names a cipher on the fields the lane reads (slot 1's); `dsd_dmr_voice_held()` judges both.
   Who judges each move, once:
   - A carrier boundary: every one but a stream gap. The release of a followed call inside it leaves the judgement to
     the boundary. With trunking off, a manual move's own carrier boundary judges it.
@@ -5859,7 +5861,7 @@ suite runs under this compiler.
   calls' header bits read. The frontends show such a call while its voice is fresh, as "DMR call" with "identity not
   decoded" (see the shared call view under App Control).
 
-  A DMR frame on a held slot is unknown there (`mbe_dmr_slot_judge()`, `dsd_state::dmr_enc_class_held`), with X2-TDMA's
+  A DMR frame on a held slot is unknown there (`mbe_dmr_slot_judge()`, `dsd_dmr_voice_held()`: `dsd_state::dmr_enc_class_held`, or `dmr_lane_voice_held` on a shared lane), with X2-TDMA's
   rule below, whatever class its privacy bit or ALG ID reads: an embedded LC whose checksum failed still sets the live
   service options, and the key they select keys nothing until the hold ends. Only a key forced onto every frame keys it
   as before (`mbe_dmr_slot_key_forced()`): a vendor key (`mbe_dmr_vendor_key_forced()`: the forced-clear keys of
@@ -5875,8 +5877,8 @@ suite runs under this compiler.
   for one slot leave the receive slot of the other slot's call alone (test `DMR_DATA_HEADER_AIR`). Without
   trunking the single-slot decoder is as on main: it folds every slot 2 LC onto lane 0, where both slots' voice is
   decoded, while a PI header and data stay on their own slot's fields. Its limit: both timeslots share the one lane, so
-  one slot's LC, terminator, crypto and call state act on the other slot's call there, and no hold keeps an unknown
-  call muted (`mbe_dmr_slot_judge()`, `dmr_flco_voice_held()`).
+  one slot's LC, terminator, crypto and call state act on the other slot's call there, and a retune holds no unknown
+  call there (only a reception that ended with no terminator or a header that had to wait does: `mbe_dmr_slot_judge()`, `dmr_flco_voice_held()`).
 
   The exemption, the run's first landing, keyed on nothing having landed yet in the run (`dsd_state::run_landed`, set
   by any landing: the run's first stream, a tune, a scan's row entry or park):
@@ -6536,9 +6538,9 @@ suite runs under this compiler.
   access code and keeps the system (the protocols and the P25 watchdog reach both through the trunk tuning hooks, so a
   refused tune changes nothing). A retune the decoder thread makes drops the code where it is made: one a frame's
   handler makes (a grant, a Capacity Plus or XPT rest channel a CACH names, a DMR state machine tick in the burst
-  loop), so a handler that goes on within the same dispatch, as DMR's burst loop publishes after every burst and
-  decodes the bursts the carrier it reached sends, never shows the carrier left's code, and the reached carrier's
-  checked code is its first, neither erased by a later drop nor read as another system that drops the one kept; and
+  loop), so a handler that goes on within the same dispatch, as DMR's burst loop publishes after every burst, and after a
+  tune that left the receiver on its channel decodes on (one that moved it ends the loop, issue #1176), never shows the
+  code from before the tune, and the next checked code is the carrier's first, neither erased by a later drop nor read as another system that drops the one kept; and
   one made between frames (the frame sync's no-sync release, `p25_sm_try_tick()` from the frame sync or the decode
   loop, the startup hunts and TETRA ticks, the no-carrier pass, a command), so no publication after it shows the code.
   The watchdog's requests wait, and the decoder applies them under the guard at the start of `processFrame()` (before
@@ -6596,7 +6598,9 @@ suite runs under this compiler.
   tuning thread (a P25 watchdog tick's retune is the decoder thread's own);
   `trunk_scan_switch_to()` (which also covers the forced release's own apply) and its rollback, which restores the
   record without the evidence and so drops the part; a colour-code change on the carrier (the confidence lock onto
-  another code and its relock, BS and MS voice alike; the MS/direct slot type, `dmr_ras_note_color_code()`); the DMR
+  another code and its relock, BS and MS voice alike; the MS/direct slot type, `dmr_ras_note_color_code()`); the BS
+  burst loop's end on a broken timeline (not a gap in the radio stream) or a lost slot order, which forgets the code a change
+  would be told by; the DMR
   reset command; a user move
   (`ui_user_move_forgets_identity()`); and the guarded no-carrier step (`dsd_engine_no_carrier_identity_stale()`), so
   the next transmission proves RAS again. A frame
@@ -6625,7 +6629,7 @@ suite runs under this compiler.
   evidence and its reset points with those five, `DMR_DATA_SYNC`, `DMR_MS_DATA` and `APP_COMMAND_QUEUE`),
   `ENGINE_RXID_WATCHDOG_RACE` (the watchdog's retunes and call ends beside the decoder's notes, no-carrier step and
   reads, race-free under the `tsan-debug` preset, and the decoder thread's grant and frame sync release between frames),
-  `DMR_BS_SYNC_TIMES` (a rest channel's retune in one burst, then the reached carrier's bursts in the same loop), and
+  `DMR_BS_SYNC_TIMES` (a rest channel's tune in one burst that stays on the channel, then its bursts in the same loop), and
   end to end `ENGINE_REPLAY_IDENTITY` (a trunked P25 control channel replayed, then a conventional carrier of another
   system).
 - Build files: `src/core/CMakeLists.txt`
@@ -18024,7 +18028,8 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
     header, read before its data blocks).
   - DMR: the BS burst loop (`process_dmr_bs_iteration()`; the loop ends and `dmr_reset_blocks()` drops the data blocks
     and CACH fragments a short LC gathers) and its bootstrap, the BS data burst's live half (`dmr_data_sync()`), the MS
-    voice superframe (`dmrMS()`, whose sixth burst assembles the embedded LC), its bootstrap, and `dmrMSData()`.
+    voice superframe (`dmrMS()`, whose sixth burst assembles the embedded LC), its bootstrap, and `dmrMSData()`. The two
+    voice readers end on a break in the symbol timeline as well (`symbol_clock_epoch`, issue #1176).
   - NXDN `nxdn_frame()` (everything after the LICH decodes after the 174-dibit read; the SACCH segments go too).
   - dPMR `processdPMRvoice()` (two frames), D-STAR `processDSTAR()` (slow data decoded after the twenty-first voice
     frame), X2-TDMA `processX2TDMAvoice()` (the six-slot signalling published as the call's encryption), YSF
@@ -18113,7 +18118,8 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   skip and lockout returns, the P25 control channel pick `ui_cmd_handle_p25_cc_selection()` and candidate cycle, and a
   channel cycle with trunking on, whose list is the system's own channels), whose codes stay valid as under automatic
   trunk following, and where the DMR decode gate keeps dispatching the control channel's bursts: forgetting it made the
-  first CSBK after a return pending, and `dmr_data_dispatch_burst()` dropped it. The skip and lockout returns under
+  first CSBK after a return pending, and `dmr_data_dispatch_burst()` dropped it. That holds for a return made outside the
+  voice loop: one a burst in it makes ends the loop, whose end forgets the gate's lock (issue #1176). The skip and lockout returns under
   trunking still run the no-carrier pass they always ran (`dsd_engine_no_carrier_locked()`). Nor do a trunk-scan target
   switch, whose snapshots carry the codes and which forgets only what the decoders gathered (above); an external controller's retune over the RTL UDP port, which follows a system
   for the decoder as the trunking state machines do and reaches the tuner on the IO thread; or the tuner release,
@@ -18385,9 +18391,51 @@ Private per-protocol modules worth knowing about:
   a burst the gate rejects may be another system's, in another slot phase. A data burst whose TACT was received whole
   keeps the slot it names, and once such a TACT contradicts the confirmed order (an input that lost a burst unseen leaves
   the count a burst off) no data burst goes by the loop any more. One of another colour code than the locked one keeps its
-  own slot too, and so does every one after a retune (`rx_tune_seq`) or a break in the stream's timeline
-  (`symbol_clock_epoch`) under the loop (`dmr_bs_loop_slot_holds()`). The loop's own slot order and VC counts run on over
-  both.
+  own slot too, and so does every one after a tune (`rx_tune_seq`) under the loop (`dmr_bs_loop_slot_holds()`).
+  The loop ends with its reception (issue #1176). A break in the stream's timeline (`symbol_clock_epoch`) ends it, and
+  the hunt finds the next burst: the next stream's bursts lie anywhere against the loop's 144-symbol windows, so
+  starting its counts over in place would read up to seven windows a slot of nothing. Invariant it rests on: every
+  tune that moves the receiver breaks the timeline before a symbol of the channel reached is counted (an RTL landing's
+  output generation, a rigctl peer's confirmed move, `dsd_engine_note_rigctl_retune()`), and one that moves
+  `rx_tune_seq` alone left the receiver on its channel or has not landed, so the loop goes on. The reverse does not
+  hold: an RTL stream flushes its output for a grant on the carrier it is on and for a PPM correction too, so the loop
+  ends there, but the calls go on where the frequency the tuner applied is the one the loop began at and no rig in
+  front of it moved (`rig_move_seq`) (`dmr_reception_receiver_stayed()`, never on a replay, which starts over at the
+  frequency it was on). Every live read of a burst stops at the break (`read_dmr_bs_burst()` and the bootstrap), since
+  the next stream's sync may follow at once (a sync that starts with the very symbol after the break is still missed:
+  the read that meets the break takes that symbol); nothing of a burst the break fell in is dispatched, and a CACH it
+  split names no slot. Two TACTs received whole, on adjacent bursts, against the confirmed order end the loop too
+  (`dmr_bs_order_is_lost()`): another system took the frequency over with no break, or the input lost a burst. It ends
+  the DMR calls and holds the slots' voice, but ends no call of another protocol: TACTs alone may be a false sync's.
+  An exit on a break or a lost order leaves no data blocks, CACH fragments, published colour code or RAS evidence
+  (`drop_dmr_bs_reception()`), and, unless the receiver stayed on the carrier, ends the calls for good: voice heard
+  before its own LC is not named, decrypted or recorded as the last call's. `dmr_reception_end_calls()`
+  (`dmr_reception.h`) closes the MBE captures and the audio no call owns, and `dmr_sm_note_reception_end()` retires
+  each slot as for an assignment that ended (`dmr_slot_retire()`: crypto, talker metadata, packet assembly), with its
+  voice held until its next call says how it is encrypted; the follow's timers and each slot's last activity stay,
+  except that at a follow's own landing what was heard, from which the hangtime runs, is forgotten
+  (`dmr_sm_follow_hears_anew()`; the grant's deadline stays), and what the follow announced (the grant's identity,
+  channel and media, the seeds) stands only where the receiver left and the follow came while the reader was in the
+  reception (`dmr_sm_follow_count()`: the end is that tune's landing) and nothing of the carrier left took it
+  meanwhile (`dmr_sm_follow_is_untouched()`), so after a takeover the next call is named by its own LC alone. A call
+  the first burst against the order began goes too, and is found again by its next LC. Every exit clears a burst hint
+  left at voice, since it drops the slot's staged audio and the mixer's slot preference reads the hint. The gate's
+  lock goes at every exit, so until the next reception proves a colour code its data bursts, idles aside, are dropped
+  while they are pending; a voice LC or PI header dropped so under a call still on, or open to be regained, holds that
+  slot's voice until an LC (`dmr_data_hold_behind_unread_header()`). A carrier boundary and a gap in the radio stream
+  are the engine's to settle: over a gap the colour code and RAS evidence stay (`dmr_reception_is_the_engines()`,
+  `dmr_reception.h`). Limits: a voice burst that comes first after such a takeover still goes to the old slot, a data
+  message begun there is dropped, a call whose header came with that burst ends and is entered again, a lone header
+  right after it can be missed, and a takeover whose TACTs all need a correction is not seen, and a tune whose
+  frequency was applied just before the reader began, its flush still to come, reads as none.
+  `dmrMS()` ends its superframe at a break in the timeline too, and clears the data blocks, the gate, the slot proven
+  and its voice hint, and, as the repeater loop does and on the same condition, retires the calls
+  (`dmr_ms_leave_broken_timeline()`). A lock lost there, or with the BS loop, leaves the last system's site and
+  address layout in the received identity until the next one, and an MS data burst is dispatched before a lock: one
+  that names another colour code than the last checked one is dropped until the gate locks, though it counts toward
+  that lock (`dmr_data_names_another_system()`), and a voice or PI header dropped so holds the shared lane's voice
+  until an LC. A break in the hunt between two superframes is not seen, so the next burst A there still plays on the
+  old gate.
   A BS voice sync is an inverted data sync: voice syncs on four adjacent bursts (one burst apart on the symbol clock,
   the bootstrap's included; a lost burst breaks the run) with no voice gate open (data at the wrong polarity), two failed data bursts whose first AMBE frame passes FEC at the other polarity (a
   call at the wrong polarity), or two MS voice syncs after burst A each take the other polarity for the session
@@ -18399,7 +18447,8 @@ Private per-protocol modules worth knowing about:
   state alone decides it (the sync field's EMB positions once decoded to some colour code about one time in three).
   Burst F's SB/RC (`dmr_sbrc()`) is read with F's own EMB power and pre-emption bit, or 9 (none) when F's EMB missed
   (it did not decode, or the colour-code check rejected it); MS does the same (`dmr_ms_decode_embedded_color_code()`). Tests: `DMR_SYNTH_SLOT_FLIP`,
-  `DMR_SYNTH_FIRST_TACT_*`, `DMR_SYNTH_COLD_*_TACT`, `DMR_SYNTH_PI_TACT`, `DMR_SYNTH_TERMINATOR_TACT`, `DMR_DATA_SYNC`,
+  `DMR_SYNTH_FIRST_TACT_*`, `DMR_SYNTH_COLD_*_TACT`, `DMR_SYNTH_PI_TACT`, `DMR_SYNTH_TERMINATOR_TACT`,
+  `DMR_SYNTH_STREAM_BREAK`, `DMR_MS_DATA`, `DMR_DATA_SYNC`,
   `DMR_SYNTH_INVERTED_*`, `DMR_BS_SYNC_TIMES`, `DECODE_IQ_DMR_T3_CC`, `DECODE_IQ_DMR_POLARITY_AUTO`.
 - Tier III channel provenance (`dmr_t3_channels.c`, `dmr_t3_chan_learn.c`, `<dsd-neo/protocol/dmr/dmr_t3_channels.h>`,
   discussion #900 F2). The aggregate lives in the DMR module's one state extension (slot 25,
@@ -19682,7 +19731,8 @@ Private per-protocol modules worth knowing about:
   carrier's only through the lock, and slot 1's voice gate holds the superframe (no audio, recording, embedded LC or
   late-entry MI) until it opens; on a closed gate a burst whose EMB gives nothing ends the voice cycle. Burst A has no
   EMB, so it is always held at a call's start. After exactly one decoded data burst (a voice LC header: an MS data
-  burst feeds the lock without being held by it) B's agreeing EMB locks the code and opens the gate; with no decoded
+  burst feeds the lock without being held by it, unless it names another colour code than the last checked one,
+  `dmr_data_names_another_system()`) B's agreeing EMB locks the code and opens the gate; with no decoded
   header, or after two or more data bursts (PI header and voice LC header, as every encrypted call sends, or a repeated
   header), the code is locked by B and the gate opens at C, so B is held too: at most two bursts, as on BS. Under
   `-Z` a held burst prints on a line of its own marked `(held)`, with its frames as received

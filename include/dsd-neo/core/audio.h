@@ -352,6 +352,10 @@ int dsd_p25p2_decode_audio_allowed(const dsd_opts* opts, const dsd_state* state,
  */
 int dsd_dmr_voice_hold_applies(const dsd_opts* opts, const dsd_state* state);
 
+/** @brief Return 1 while slot @p slot's voice is held: by its own hold where that applies (dsd_dmr_voice_hold_applies()), by
+ *  the shared lane's (dsd_state::dmr_lane_voice_held) elsewhere. 0 for a NULL state. */
+int dsd_dmr_voice_held(const dsd_opts* opts, const dsd_state* state, int slot);
+
 /** @brief The --dmr-force-algid value in force, or 0 when none is (0/1 and 0x16 in state->M are not forced ALG IDs). */
 int dsd_dmr_forced_algid(const dsd_state* state);
 
