@@ -35016,6 +35016,37 @@ if(_DSD_TEST_LTO_BUILD)
     dsd_neo_test_lto_wrap_apply()
 endif()
 
+# The desktop window's sessions: the real bootstrap and engine, free of Qt, so every
+# build runs it.
+if(NOT ANDROID)
+    add_executable(
+        dsd-neo_test_gui_engine_run
+        gui/test_gui_engine_run.cpp
+        ${PROJECT_SOURCE_DIR}/apps/dsd-gui/engine_run.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_gui_engine_run
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/apps/dsd-gui
+    )
+    target_compile_definitions(
+        dsd-neo_test_gui_engine_run
+        PRIVATE
+            "DSD_NEO_TEST_IQ_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/iq\""
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_engine_run
+        PRIVATE
+            dsd-neo_engine
+            dsd-neo_app_control
+            dsd-neo_feature_rtlsdr
+            dsd-neo_feature_codec2
+            ${LIBS}
+            dsd-neo_test_support
+    )
+    add_test(NAME GUI_ENGINE_RUN COMMAND dsd-neo_test_gui_engine_run)
+    set_tests_properties(GUI_ENGINE_RUN PROPERTIES TIMEOUT 120)
+endif()
+
 # Every executable behind the Qt UI CI jobs' test selection, as one target, so a
 # job on any platform builds what it runs without a list of names of its own.
 if(DSD_ENABLE_QT_UI)

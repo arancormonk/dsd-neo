@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief The desktop window's sessions, through the real bootstrap and engine (apps/dsd-gui/engine_run.h).
+ *
+ * A stop ends a session wherever it lands: before the session exists, while its options are read, before the engine
+ * starts, while it decodes. One session after another starts clean, whatever the last one left: a stop, a failure or a
+ * replay's clock. No radio and no sound card: file, UDP and replay inputs, null output.
+ */
+
+#include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/exitflag.h>
+
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "engine_run.h"
+#include "test_support.h"
+
+using dsd_gui::EngineRun;
+using dsd_gui::RunEnd;
+using dsd_gui::RunPhase;
+using dsd_gui::RunStatus;
+
+namespace {
+
+int g_failures = 0;
+
+void
+check(const char* label, bool cond) {
+    if (!cond) {
+        DSD_FPRINTF(stderr, "FAIL: %s\n", label);
+        g_failures++;
+    }
+}
+
+constexpr uint64_t kWaitMs = 20000;
+
+char g_audio[DSD_TEST_PATH_MAX];
+
+void
+put_le(std::vector<uint8_t>* out, uint32_t value, int bytes) {
+    for (int i = 0; i < bytes; i++) {
+        out->push_back(static_cast<uint8_t>((value >> (8 * i)) & 0xFFU));
+    }
+}
+
+/* A tenth of a second of silence, 48 kHz, 16 bit, mono. */
+bool
+write_audio(const char* path) {
+    constexpr uint32_t kRate = 48000U;
+    constexpr uint32_t kDataBytes = 4800U * 2U;
+    std::vector<uint8_t> wav;
+    const std::string riff = "RIFF";
+    const std::string fmt = "WAVEfmt ";
+    const std::string data = "data";
+    wav.insert(wav.end(), riff.begin(), riff.end());
+    put_le(&wav, 36U + kDataBytes, 4);
+    wav.insert(wav.end(), fmt.begin(), fmt.end());
+    put_le(&wav, 16U, 4);
+    put_le(&wav, 1U, 2); // PCM
+    put_le(&wav, 1U, 2);
+    put_le(&wav, kRate, 4);
+    put_le(&wav, kRate * 2U, 4);
+    put_le(&wav, 2U, 2);
+    put_le(&wav, 16U, 2);
+    wav.insert(wav.end(), data.begin(), data.end());
+    put_le(&wav, kDataBytes, 4);
+    wav.resize(wav.size() + kDataBytes, 0U);
+    FILE* fp = dsd_fopen_private(path, "wb");
+    if (fp == nullptr) {
+        return false;
+    }
+    const bool ok = fwrite(wav.data(), 1U, wav.size(), fp) == wav.size();
+    return fclose(fp) == 0 && ok;
+}
+
+std::vector<std::string>
+file_args() {
+    return {"--frontend", "none", "-i", g_audio, "-o", "null", "-fa"};
+}
+
+/* An input that never ends by itself: nothing is sent to the port the system picks. */
+std::vector<std::string>
+endless_args() {
+    return {"--frontend", "none", "-i", "udp:127.0.0.1:0", "-o", "null", "-fa"};
+}
+
+bool
+wait_for_phase(const EngineRun& run, RunPhase phase) {
+    const uint64_t start = dsd_realtime_mono_ms();
+    while (run.status().phase != phase) {
+        if (dsd_realtime_mono_ms() - start > kWaitMs) {
+            return false;
+        }
+        dsd_sleep_ms(2);
+    }
+    return true;
+}
+
+RunStatus
+run_to_end(std::vector<std::string> args) {
+    EngineRun run;
+    run.execute(std::move(args));
+    return run.status();
+}
+
+void
+test_a_file_plays_to_its_end() {
+    const RunStatus status = run_to_end(file_args());
+    check("file: ended", status.phase == RunPhase::Ended && status.end == RunEnd::Completed);
+    check("file: no failure", status.failure.kind == DSD_INPUT_FAILURE_NONE && status.code == 0);
+}
+
+/* The stop is asked for on the session's own thread, at the point named: no later instruction of the session runs first. */
+void
+test_a_stop_at_each_point() {
+    for (const char* point : {"init", "configure", "run"}) {
+        EngineRun* target = nullptr;
+        EngineRun run([&target, point](const char* at) {
+            if (strcmp(at, point) == 0) {
+                target->requestStop(true);
+            }
+        });
+        target = &run;
+        run.execute(endless_args());
+        const RunStatus status = run.status();
+        char label[64];
+        DSD_SNPRINTF(label, sizeof label, "stop at %s: cancelled, not failed", point);
+        check(label, status.phase == RunPhase::Ended && status.end == RunEnd::Cancelled);
+    }
+}
+
+void
+test_a_stop_before_the_session() {
+    EngineRun run;
+    run.requestStop(false);
+    dsd_exitflag_store(0);
+    run.execute(endless_args());
+    check("stop before: cancelled", run.status().end == RunEnd::Cancelled);
+    // It never touched the process's own request, which could have been another session's.
+    check("stop before: the engine was not told", dsd_exitflag_load() == 0);
+}
+
+void
+test_a_stop_while_decoding() {
+    EngineRun run;
+    std::thread session([&run] { run.execute(endless_args()); });
+    check("decoding: running", wait_for_phase(run, RunPhase::Running));
+    run.requestStop(true);
+    check("decoding: ends", wait_for_phase(run, RunPhase::Ended));
+    session.join();
+    check("decoding: cancelled", run.status().end == RunEnd::Cancelled);
+    run.requestStop(true); // after the end: nothing
+    check("decoding: a late stop changes nothing", run.status().end == RunEnd::Cancelled);
+}
+
+void
+test_failures() {
+    RunStatus status = run_to_end({"--frontend", "none", "-i", std::string(g_audio) + ".absent", "-o", "null", "-fa"});
+    check("absent file: failed", status.end == RunEnd::Failed && status.code != 0);
+    check("absent file: says so", status.failure.kind == DSD_INPUT_FAILURE_FILE);
+    status = run_to_end({"--frontend", "none", "--no-such-option"});
+    check("bad option: failed", status.end == RunEnd::Failed && status.failure.kind == DSD_INPUT_FAILURE_CONFIGURATION);
+    status = run_to_end({});
+    check("no options: failed, and nothing asked",
+          status.end == RunEnd::Failed && status.failure.kind == DSD_INPUT_FAILURE_CONFIGURATION);
+    status = run_to_end({"-h"});
+    check("a one-shot option is no session", status.end == RunEnd::Failed);
+}
+
+/* What one session leaves behind, a raised stop among it, does not reach the next. */
+void
+test_one_after_another() {
+    for (int i = 0; i < 3; i++) {
+        test_a_stop_while_decoding();
+        const RunStatus status = run_to_end(file_args());
+        check("after a stop: the next plays to its end", status.end == RunEnd::Completed);
+    }
+    test_failures();
+    check("after a failure: the next plays to its end", run_to_end(file_args()).end == RunEnd::Completed);
+#ifdef USE_RADIO
+    char meta[DSD_TEST_PATH_MAX];
+    if (dsd_test_path_join(meta, sizeof meta, DSD_NEO_TEST_IQ_FIXTURE_DIR, "p25p1_cqpsk_cc.iq.json") != 0) {
+        check("replay: fixture path", false);
+        return;
+    }
+    check("replay: to its end",
+          run_to_end({"--frontend", "none", "-f1", "-mq", "--iq-replay", meta, "-o", "null"}).end == RunEnd::Completed);
+    test_a_stop_while_decoding();
+    check("after a replay: the next plays to its end", run_to_end(file_args()).end == RunEnd::Completed);
+#endif
+}
+
+} // namespace
+
+int
+main() {
+    char dir[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "gui_engine_run")
+        || dsd_test_path_join(g_audio, sizeof g_audio, dir, "a.wav") != 0 || !write_audio(g_audio)) {
+        DSD_FPRINTF(stderr, "FAIL: the fixtures could not be made\n");
+        return 1;
+    }
+    test_a_file_plays_to_its_end();
+    test_a_stop_before_the_session();
+    test_a_stop_at_each_point();
+    test_one_after_another();
+    check("the folder goes", remove(g_audio) == 0 && dsd_test_rmdir(dir) == 0);
+    if (g_failures == 0) {
+        DSD_FPRINTF(stdout, "GUI_ENGINE_RUN: all passed\n");
+    }
+    return g_failures == 0 ? 0 : 1;
+}

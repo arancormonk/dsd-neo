@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+#include "engine_run.h"
+
+#include <dsd-neo/app_control/frontend_runtime.h>
+#include <dsd-neo/core/init.h>
+#include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/core/state.h>
+#include <dsd-neo/engine/engine.h>
+#include <dsd-neo/runtime/bootstrap.h>
+#include <dsd-neo/runtime/exitflag.h>
+#include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/rdio_export.h>
+#include <dsd-neo/runtime/shutdown.h>
+#ifdef USE_RADIO
+#include <dsd-neo/io/rtl_device.h>
+#endif
+#include <memory>
+#include <stdlib.h>
+#include <utility>
+
+namespace dsd_gui {
+
+namespace {
+
+struct OptsDeleter {
+    void
+    operator()(dsd_opts* opts) const {
+        freeOpts(opts);
+        free(opts);
+    }
+};
+
+struct StateDeleter {
+    void
+    operator()(dsd_state* state) const {
+        freeState(state);
+        free(state);
+    }
+};
+
+/* An option can carry a radio key or an API key. */
+void
+wipe(std::vector<std::string>& args) {
+    for (std::string& arg : args) {
+        if (!arg.empty()) {
+            DSD_SECURE_ZERO(&arg[0], arg.size());
+        }
+    }
+    args.clear();
+}
+
+} // namespace
+
+EngineRun::EngineRun(Checkpoint checkpoint) : m_checkpoint(std::move(checkpoint)) {
+    if (!m_checkpoint) {
+        m_checkpoint = [](const char*) {};
+    }
+}
+
+RunStatus
+EngineRun::status() const {
+    const std::lock_guard<std::mutex> guard(m_lock);
+    return m_status;
+}
+
+bool
+EngineRun::stopAsked() const {
+    const std::lock_guard<std::mutex> guard(m_lock);
+    return m_status.stopRequested;
+}
+
+void
+EngineRun::requestStop(bool abandonUploads) {
+    const std::lock_guard<std::mutex> guard(m_lock);
+    if (m_status.phase == RunPhase::Ended) {
+        return;
+    }
+    m_status.stopRequested = true;
+    if (!m_admitted) {
+        return; // admit() finds it; the process-wide records are not this session's yet
+    }
+    if (abandonUploads) {
+        // Before the stop: the last call the decoder closes on seeing it is not queued either.
+        dsd_rdio_upload_cancel();
+    }
+    dsd_host_stop_latch();
+}
+
+/* Takes the process-wide records for this session, cleared of what the last one left, unless a stop came first. One
+   lock covers both, so a stop is either seen here or raised on records that are already this session's. */
+bool
+EngineRun::admit() {
+    const std::lock_guard<std::mutex> guard(m_lock);
+    if (m_status.stopRequested) {
+        return false;
+    }
+    dsd_exitflag_store(0);
+    dsd_host_stop_clear();
+    dsd_rdio_upload_cancel_reset();
+    dsd_input_failure_clear();
+#ifdef USE_RADIO
+    rtl_device_clear_open_error();
+    rtl_device_airspy_clear_open_error();
+#endif
+    m_admitted = true;
+    return true;
+}
+
+void
+EngineRun::finish(RunEnd end, int code) {
+    const std::lock_guard<std::mutex> guard(m_lock);
+    if (m_status.stopRequested) {
+        end = RunEnd::Cancelled;
+    } else if (end == RunEnd::Completed && dsd_input_failure_receiver_ended() != 0) {
+        end = RunEnd::Failed; // the engine unwound cleanly from a receiver that was gone
+    }
+    m_status.phase = RunPhase::Ended;
+    m_status.end = end;
+    m_status.code = code;
+    if (end == RunEnd::Failed && m_admitted) {
+        dsd_input_failure_get(&m_status.failure);
+    }
+}
+
+void
+EngineRun::execute(std::vector<std::string> args) {
+    m_checkpoint("init");
+    if (!admit()) {
+        wipe(args);
+        finish(RunEnd::Cancelled, 0);
+        return;
+    }
+    if (args.empty()) { // which the bootstrap would take for a person at a terminal, and ask
+        dsd_input_failure_report(DSD_INPUT_FAILURE_CONFIGURATION, 1);
+        finish(RunEnd::Failed, 1);
+        return;
+    }
+    const std::unique_ptr<dsd_opts, OptsDeleter> opts(static_cast<dsd_opts*>(calloc(1, sizeof(dsd_opts))));
+    const std::unique_ptr<dsd_state, StateDeleter> state(static_cast<dsd_state*>(calloc(1, sizeof(dsd_state))));
+    if (!opts || !state) {
+        LOG_ERROR("The session could not start: out of memory.\n");
+        wipe(args);
+        finish(RunEnd::Failed, 1);
+        return;
+    }
+    initOpts(opts.get());
+    initState(state.get());
+    if (state->init_failed) { // said by initState()
+        wipe(args);
+        finish(RunEnd::Failed, 1);
+        return;
+    }
+    configureAndRun(args, opts.get(), state.get());
+}
+
+void
+EngineRun::configureAndRun(std::vector<std::string>& args, dsd_opts* opts, dsd_state* state) {
+    m_checkpoint("configure");
+    std::string program = "dsd-neo";
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 2U);
+    argv.push_back(&program[0]);
+    for (std::string& arg : args) {
+        argv.push_back(&arg[0]);
+    }
+    argv.push_back(nullptr);
+    int exitCode = 0;
+    const int configured =
+        dsd_runtime_bootstrap(static_cast<int>(argv.size()) - 1, argv.data(), opts, state, nullptr, &exitCode);
+    wipe(args);
+    if (configured != DSD_BOOTSTRAP_CONTINUE) {
+        // Nothing was opened: a run opens its outputs when it starts. A one-shot option is no session either.
+        dsd_engine_release_outputs(opts, state);
+        dsd_input_failure_report(DSD_INPUT_FAILURE_CONFIGURATION, exitCode);
+        finish(RunEnd::Failed, exitCode != 0 ? exitCode : 1);
+        return;
+    }
+    m_checkpoint("run");
+    if (stopAsked()) {
+        dsd_engine_release_outputs(opts, state);
+        finish(RunEnd::Cancelled, 0);
+        return;
+    }
+    run(opts, state);
+}
+
+/* The engine calls it once its input is open, before it decodes. */
+int
+EngineRun::engineStarted(dsd_opts* opts, dsd_state* state, void* context) {
+    auto* self = static_cast<EngineRun*>(context);
+    bool stop = false;
+    {
+        const std::lock_guard<std::mutex> guard(self->m_lock);
+        stop = self->m_status.stopRequested;
+        if (!stop) {
+            self->m_status.phase = RunPhase::Running;
+        }
+    }
+    if (stop) {
+        dsd_request_shutdown(opts, state);
+    }
+    return 0; // a stop unwinds as one, not as a start that failed
+}
+
+void
+EngineRun::run(dsd_opts* opts, dsd_state* state) {
+    dsd_app_frontend_runtime_start(opts, state);
+    dsd_engine_lifecycle_hooks hooks = {};
+    hooks.start = &EngineRun::engineStarted;
+    hooks.context = this;
+    const int code = dsd_engine_run_with_lifecycle(opts, state, &hooks);
+    dsd_app_frontend_runtime_stop();
+    finish(code == 0 ? RunEnd::Completed : RunEnd::Failed, code);
+}
+
+} // namespace dsd_gui
