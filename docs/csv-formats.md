@@ -152,10 +152,14 @@ Notes:
   reject the import, since an analog row decrypts nothing.
 - Under `-Y`, a declared mode selects its decoder class even when the global preset excludes it. P25 enables both
   phases and excludes DMR and X2-TDMA. Fully declared mixed lists work without `-fa`; untyped lists retain their
-  existing behavior. The initial input uses global settings until the first scheduled row entry: a row's own receive
-  filters and service names, like its mode, apply from then on, while the global ones apply from startup. Explicit
-  global modulation locks remain effective. Manual `L` and `J` steps and avoid/advance use the same row-entry rules and
-  visit same-frequency rows with different metadata. Zero-frequency placeholders change neither the mode nor keys.
+  existing behavior. The initial input uses global settings until the first scheduled row entry, so what the session's
+  decoder receives on the opening frequency (`-fa` decoding a call there, say) keeps the scan from its first row while
+  it lasts, without that row's keys and options. An analog session (`-fA`, `-fM`) is the exception: a carrier there
+  does not hold a list with a digital row the scan can reach, which enters its first row `-t` after the start. A row's
+  own receive filters and service names, like its mode, apply from then on, while the global ones apply from startup.
+  Explicit global modulation locks remain effective. Manual `L` and `J` steps and avoid/advance use the same row-entry
+  rules and visit same-frequency rows with different metadata. Zero-frequency placeholders change neither the mode nor
+  keys.
   An NXDN48 row needs only `mode=nxdn48`, not an outer `-fi` or a decoder switch in `options`. Audio keeps the
   startup output layout; mono voice is duplicated into both channels when that layout is stereo.
 - Modes are stored by scan-list slot: duplicate channel numbers and repeated frequencies remain distinct rows.

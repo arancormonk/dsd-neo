@@ -23,6 +23,8 @@ void dsd_channel_modes_move(dsd_state* dst, dsd_state* src);
 /** Nonzero if at least one row declares a mode or carries scoped row options (scan_profile.h),
  * i.e. the typed scanner must run the list. */
 int dsd_channel_modes_present(const dsd_state* state);
+/** Nonzero if at least one row declares a digital mode, whatever its frequency. Constant time. */
+int dsd_channel_modes_have_digital(const dsd_state* state);
 /** Nonzero if scan-list slot @p row runs received-tone detection while it is on air, so the tone policy can act on it
  * (issue #527): an nfm row, on which the row's own policy or the configured one applies, or, when
  * @p configured_fm_monitor says the configured decode mode is the analog FM monitor

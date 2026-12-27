@@ -275,12 +275,13 @@ test_init_state_clears_the_entry_holds(void) {
     }
     state->lcn_scan_hold = 1U;
     state->lcn_scan_entry_hold = 1U;
+    state->scan_y_opening_stay = 1U; /* a scan waiting for its first row (issue #1195) */
     state->trunk_scan_hold = 1U;
     state->trunk_scan_entry_hold = 1U;
     initState(state);
     int rc = 0;
-    if (state->lcn_scan_hold != 0U || state->lcn_scan_entry_hold != 0U || state->trunk_scan_hold != 0U
-        || state->trunk_scan_entry_hold != 0U) {
+    if (state->lcn_scan_hold != 0U || state->lcn_scan_entry_hold != 0U || state->scan_y_opening_stay != 0U
+        || state->trunk_scan_hold != 0U || state->trunk_scan_entry_hold != 0U) {
         DSD_FPRINTF(stderr, "initState kept a scan hold or entry hold a previous run left\n");
         rc = 61;
     }

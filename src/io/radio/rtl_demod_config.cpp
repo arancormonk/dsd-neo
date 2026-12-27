@@ -1327,7 +1327,7 @@ rtl_demod_follow_audio_config(struct demod_state* demod) {
     if (!demod || demod->cqpsk_enable) {
         return;
     }
-    /* A typed digital scan row decodes symbols off the analog family's monitor output, through its filters: it runs
+    /* A digital decode's profile applied without a family switch reads the monitor output, through its filters: it runs
        those the stream loaded, whatever the monitor's rows were set to since. */
     if (demod->symbol_profile_on_analog) {
         demod_follow_deemph(demod, demod->loaded_deemph_tau_us);

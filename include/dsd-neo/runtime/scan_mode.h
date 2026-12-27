@@ -372,18 +372,12 @@ int dsd_scan_mode_warn_tone_filter_unused(const dsd_opts* opts, const dsd_state*
 void dsd_scan_mode_copy_snapshot(dsd_state* dst, const dsd_state* src);
 /** Current class profile; combined P25 and inherited settings follow the active hunt index. */
 dsd_decode_mode_profile dsd_scan_mode_effective_profile(const dsd_opts* opts, const dsd_state* state);
-/** Whether the configured decode mode, not a row's class over it, is digital (issue #526): the configured view's
- * analog_only (dsd_opts' own without a live scope), with the M17 encoder, which rides the analog front end, counted as
- * digital. Only then does a digital scan row move an RTL front end still on the analog family (after an analog row)
- * onto the digital family; a typed digital row on an analog (-fA) session keeps the monitor output it has always had,
- * as svc_publish_symbol_profile() decides for a configured-mode change. */
-int dsd_scan_mode_configured_digital(const dsd_opts* opts, const dsd_state* state);
 /** The output rate, in Hz, a scan row's symbol timing is computed for (issue #526): the input's timing rate, or on RTL
  * input the stream's live output rate. While the RTL front end runs the analog family after an analog row, or an
  * analog retune or request, or a retune that carries the digital family, is still outstanding (issue #583:
- * dsd_rtl_stream_metrics_hook_family_landing_after_pending()), and the configured mode is digital
- * (dsd_scan_mode_configured_digital()), a row with a symbol clock (@p symbol_rate_hz > 0) lands the digital family
- * with its tune, whose output rate differs from the monitor's resampled audio rate and from the rate a digital front
+ * dsd_rtl_stream_metrics_hook_family_landing_after_pending()), and the settings in force are no analog monitor's
+ * (dsd_opts_is_analog_family(); a typed digital row's on any session, issue #1195), a row with a symbol clock
+ * (@p symbol_rate_hz > 0) lands the digital family with its tune, whose output rate differs from the monitor's resampled audio rate and from the rate a digital front
  * end runs before that landing: the rate is then the one that family will run at for @p symbol_rate_hz and @p cqpsk
  * (dsd_rtl_stream_metrics_hook_output_rate_for_family()), so the decoder and the TED the tune queues are timed for the
  * samples they will get. A row timed again while its own retune, carrying the digital family, is outstanding (a

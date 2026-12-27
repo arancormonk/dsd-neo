@@ -59,9 +59,16 @@ scan_analog_carrier_heard(const dsd_opts* opts, const dsd_state* state) {
     return !dsd_analog_rx_stale_now(state);
 }
 
+/* The carrier as the scanners weigh it: none on a -Y scan's opening stay, where it holds nothing whatever its tone
+   (dsd_state::scan_y_opening_stay, issue #1195). */
+static int
+scan_analog_carrier_counts(const dsd_opts* opts, const dsd_state* state) {
+    return scan_analog_carrier_heard(opts, state) && !state->scan_y_opening_stay;
+}
+
 int
 dsd_scan_analog_tone_gate(const dsd_opts* opts, const dsd_state* state) {
-    if (!scan_analog_carrier_heard(opts, state)) {
+    if (!scan_analog_carrier_counts(opts, state)) {
         return DSD_ANALOG_TONE_GATE_OFF;
     }
     return dsd_analog_tone_gate_in_force(opts, state);
@@ -70,7 +77,7 @@ dsd_scan_analog_tone_gate(const dsd_opts* opts, const dsd_state* state) {
 int
 dsd_scan_analog_tone_rejection_ended(const dsd_opts* opts, const dsd_state* state) {
     if (!opts || !state || opts->trunk_enable == 1 || state->carrier != 0 || !dsd_analog_monitor_tap_active(opts)
-        || scan_analog_carrier_heard(opts, state)) {
+        || scan_analog_carrier_heard(opts, state) || state->scan_y_opening_stay) {
         return 0;
     }
     if (dsd_analog_rx_carrier_open_now(opts, state)) {
@@ -85,7 +92,7 @@ int
 dsd_scan_analog_carrier_open(const dsd_opts* opts, const dsd_state* state) {
     /* Only traffic the tone policy passes is activity (issue #527): a rejected carrier holds nothing, and one still
        being checked holds the row only through its verdict (dsd_scan_analog_tone_gate()), leaving no tail. */
-    return scan_analog_carrier_heard(opts, state)
+    return scan_analog_carrier_counts(opts, state)
            && dsd_analog_tone_gate_passes(dsd_analog_tone_gate_in_force(opts, state));
 }
 

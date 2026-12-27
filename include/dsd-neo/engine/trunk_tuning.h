@@ -93,7 +93,7 @@ uint32_t dsd_engine_rigctl_peer_before_tune(const dsd_opts* opts);
  *
  * Queues the receive profile the row runs on, bound to @p freq: an analog row (the analog FM monitor in @p opts,
  * issue #526) gets the analog family at its width and no symbol profile; a digital row its symbol profile, and the
- * digital family when the configured mode is digital and the row was timed for that family's landing or the front end
+ * digital family when the row was timed for that family's landing or the front end
  * runs the analog family or outstanding work lands a family (dsd_engine_scan_retune_attaches_family(), issue #583). A
  * row width the front end refuses at the rate it runs fails the tune before any backend moves.
  *
@@ -133,7 +133,7 @@ double dsd_engine_scan_input_listening_since_m(const dsd_opts* opts, const dsd_s
 uint32_t dsd_engine_scan_family_requests(const dsd_opts* opts);
 /** @brief The supersedes the stream has counted for retunes queued with no receive family
  * (rtl_stream_familyless_retune_supersedes(): every live analog family request, and every scan leave), or 0 on any
- * other input. A scanner row's retune that attaches no receive family (a typed digital row on an analog session),
+ * other input. A scanner row's retune that attaches no receive family (a digital row's, the front end being digital already),
  * queued before this number moved, no longer lands the symbol profile dsd_engine_scan_tune_to_freq() queued with it: a
  * live analog request asked for the monitor (issue #582). */
 uint32_t dsd_engine_scan_familyless_retune_supersedes(const dsd_opts* opts);
@@ -142,7 +142,7 @@ uint32_t dsd_engine_scan_familyless_retune_supersedes(const dsd_opts* opts);
 void dsd_engine_scan_supersede_familyless_retunes(const dsd_opts* opts);
 /** @brief Whether dsd_engine_scan_tune_to_freq(), called with the options now in force and @p ted_sps, attaches a
  * receive family to the row's retune: an analog row's always does, and a digital row's with a symbol clock
- * (@p ted_sps > 0) when the configured mode is digital and the row was timed for the digital family's landing
+ * (@p ted_sps > 0) when the row was timed for the digital family's landing
  * (dsd_scan_mode_timed_digital_family(), issue #583), or the front end runs the analog family, or the retunes and
  * requests already outstanding land a family: the analog one, or the digital one, which a retune carrying it lands on
  * the digital family's prediction (rtl_stream_family_landing_after_pending()). That is the decision the tune's
