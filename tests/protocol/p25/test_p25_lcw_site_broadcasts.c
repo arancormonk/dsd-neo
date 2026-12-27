@@ -612,10 +612,10 @@ test_lcw_0x6b_reserved(void) {
 
 /* --- A link control that did not pass a hard RS decode stores nothing (issue #1136) ---
  *
- * Link control has no CRC, and the soft-erasure RS retry passes about a quarter of random input. Each site or system
- * broadcast below carries values that differ from the stored ones. Decoded hard, it changes the state (so the vector
- * means something); recovered by the soft retry, or handed over as uncorrectable, it still prints its fields, says it
- * was not applied, and leaves every byte of the state as it was. */
+ * Link control has no CRC, and the soft-erasure RS retry passes far more random input than a hard decode. Each site or
+ * system broadcast below carries values that differ from the stored ones. Decoded hard, it changes the state (so the
+ * vector means something); recovered by the soft retry, or handed over as uncorrectable, it still prints its fields,
+ * says it was not applied, and leaves every byte of the state as it was. */
 
 static void
 fill_iden_update(uint8_t* bits) {

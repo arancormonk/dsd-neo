@@ -23,10 +23,12 @@ extern "C" {
 /**
  * Decode the P25 Phase 2 ESS, a shortened RS(63,35) code: RS(44,16,29).
  *
- * Pass NULL and zero for a decoder without erasures. At most 28 erasure
- * positions (ESS symbol indices 0..43: ESS_B 0..15, ESS_A 16..43) are
- * consumed. Returns the number of symbols the decode changed (an erasure that
- * held the right value is not counted), or < 0 on failure.
+ * Pass NULL and zero for a decoder without erasures. Erasures are
+ * ESS symbol indices (ESS_B 0..15, ESS_A 16..43); others and repeats are
+ * ignored, and the first 28 left are used. A decode is accepted only within
+ * 2 * errors + erasures <= 28 of the received word. Returns the number of symbols the decode changed (an
+ * erasure that held the right value is not counted), or < 0 on failure, which
+ * writes nothing.
  */
 int ez_rs28_ess(int payload[96], int parity[168], const int* erasures, int n_erasures);
 

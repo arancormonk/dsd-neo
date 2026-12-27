@@ -502,6 +502,264 @@ test_ldu2_ranked_reliability_null_guards(void) {
     return 0;
 }
 
+/* ---- What the hard decode and the soft retry must refuse ---- */
+
+namespace {
+
+typedef int (*RsHardDecode)(char* data, const char* parity);
+typedef int (*RsErasureDecode)(char* data, const char* parity, const int* erasures, int n_erasures);
+typedef int (*RsReliabilityDecode)(char* data, const char* parity, const uint8_t* data_reliab,
+                                   const uint8_t* parity_reliab);
+
+/* One Phase 1 code: an RS(63) code whose positions n_parity + n_data..62 are zero and never sent. */
+struct P1Code {
+    const char* name;
+    int n_data;
+    int n_parity;
+    int correctable; // errors a hard decode corrects, half the parity symbols
+    int soft_cap;    // the most symbols the soft retry may erase
+    RsHardDecode hard;
+    RsErasureDecode erase;
+    RsReliabilityDecode soft;
+    int seed; // of the clean word: fill_data() with this seed, and its parity
+    const uint8_t* parity;
+    int max_random_accepts; // of kRandomWords random words, several times what the soft cap's bound predicts
+};
+
+const int kRandomWords = 2000;
+
+const P1Code kP1Codes[] = {
+    {"HDU", 20, 16, 8, 7, check_and_fix_redsolomon_36_20_17, check_and_fix_redsolomon_36_20_17_soft,
+     p25p1_rs_36_20_17_soft_reliability, 47, k_rs36_seed47_parity, 4},
+    {"LDU1/TDULC", 12, 12, 6, 5, check_and_fix_reedsolomon_24_12_13, check_and_fix_reedsolomon_24_12_13_soft,
+     p25p1_rs_24_12_13_soft_reliability, 37, k_rs24_12_seed37_parity, 5},
+    {"LDU2", 16, 8, 4, 2, check_and_fix_reedsolomon_24_16_9, check_and_fix_reedsolomon_24_16_9_soft,
+     p25p1_rs_24_16_9_soft_reliability, 61, k_rs24_16_seed61_parity, 32},
+};
+
+/* A received word in the decoders' position order (parity first, then data), with each symbol's reliability. */
+struct P1Word {
+    int symbols[36];
+    uint8_t reliab[36];
+};
+
+struct P1Bits {
+    char data[20 * 6];
+    char parity[16 * 6];
+    uint8_t data_reliab[20];
+    uint8_t parity_reliab[16];
+};
+
+} // namespace
+
+static P1Bits
+p1_bits(const P1Code& code, const P1Word& word) {
+    P1Bits bits = {};
+    for (int i = 0; i < code.n_parity; i++) {
+        set_symbol(bits.parity, i, word.symbols[i]);
+        bits.parity_reliab[i] = word.reliab[i];
+    }
+    for (int i = 0; i < code.n_data; i++) {
+        set_symbol(bits.data, i, word.symbols[code.n_parity + i]);
+        bits.data_reliab[i] = word.reliab[code.n_parity + i];
+    }
+    return bits;
+}
+
+static P1Word
+p1_clean_word(const P1Code& code) {
+    P1Word word = {};
+    char data[20 * 6] = {0};
+    fill_data(data, code.n_data, code.seed);
+    for (int i = 0; i < code.n_parity + code.n_data; i++) {
+        word.symbols[i] = i < code.n_parity ? code.parity[i] : get_symbol(data, i - code.n_parity);
+        word.reliab[i] = 200;
+    }
+    return word;
+}
+
+/* The hard decode, the decode with each erasure count the retry tries, and the retry itself refuse @p word and leave its
+   data as received. The retry works on a copy, so only the decode under it shows a write on refusal. */
+static int
+expect_refused(const P1Code& code, const P1Word& word, const char* what) {
+    int rc = 0;
+    const P1Bits sent = p1_bits(code, word);
+    P1Bits hard = sent;
+    if (code.hard(hard.data, hard.parity) == 0) {
+        DSD_FPRINTF(stderr, "%s: hard decode accepted %s\n", code.name, what);
+        rc = 1;
+    }
+    int erasures[16];
+    const int n_ranked = p25p1_build_rs_ranked_erasures(sent.data_reliab, code.n_data, sent.parity_reliab,
+                                                        code.n_parity, code.soft_cap, erasures, code.soft_cap);
+    for (int n = 1; n <= n_ranked; n++) {
+        P1Bits erased = sent;
+        if (code.erase(erased.data, erased.parity, erasures, n) == 0
+            || std::memcmp(erased.data, sent.data, sizeof(sent.data)) != 0) {
+            DSD_FPRINTF(stderr, "%s: a decode with %d erasures accepted or changed %s\n", code.name, n, what);
+            rc = 1;
+        }
+    }
+    P1Bits soft = sent;
+    if (code.soft(soft.data, soft.parity, soft.data_reliab, soft.parity_reliab) == 0) {
+        DSD_FPRINTF(stderr, "%s: soft retry accepted %s\n", code.name, what);
+        rc = 1;
+    }
+    if (std::memcmp(hard.data, sent.data, sizeof(sent.data)) != 0
+        || std::memcmp(soft.data, sent.data, sizeof(sent.data)) != 0) {
+        DSD_FPRINTF(stderr, "%s: a refused decode changed the data of %s\n", code.name, what);
+        rc = 1;
+    }
+    return rc;
+}
+
+static int
+gf64_mul(int a, int b) {
+    int product = 0;
+    for (int bit = 0; bit < 6; bit++) {
+        if (((b >> bit) & 1) != 0) {
+            product ^= a << bit;
+        }
+    }
+    for (int bit = 10; bit >= 6; bit--) { // modulo x^6 + x + 1
+        if (((product >> bit) & 1) != 0) {
+            product ^= 0x43 << (bit - 6);
+        }
+    }
+    return product;
+}
+
+/* A codeword of the RS(63) code that is not one of the shortened code: its generator polynomial, whose top coefficient
+   (1) lands on the first never-sent position. As received, that position is the zero every decoder assumes. */
+static P1Word
+p1_never_sent_word(const P1Code& code) {
+    int generator[17] = {1};
+    int root = 1;
+    for (int degree = 0; degree < code.n_parity; degree++) {
+        root = gf64_mul(root, 2);
+        for (int i = degree + 1; i > 0; i--) {
+            generator[i] = generator[i - 1] ^ gf64_mul(generator[i], root);
+        }
+        generator[0] = gf64_mul(generator[0], root);
+    }
+    P1Word word = {};
+    for (int i = 0; i < code.n_parity + code.n_data; i++) {
+        word.reliab[i] = 200;
+    }
+    for (int i = 0; i < code.n_parity; i++) {
+        word.symbols[code.n_data + i] = generator[i];
+    }
+    return word;
+}
+
+/* A decode that "corrects" a symbol the transmitter never sends found no word of the shortened code. */
+static int
+test_never_sent_correction_refused(void) {
+    int rc = 0;
+    for (const P1Code& code : kP1Codes) {
+        // That RS(63) codeword with a wrong data symbol too, both within a hard decode's reach.
+        P1Word reachable = p1_never_sent_word(code);
+        reachable.symbols[code.n_parity] ^= 0x15;
+        rc |= expect_refused(code, reachable, "a never-sent correction");
+
+        // Past the hard decode: the never-sent error and as many sent ones as a hard decode corrects, two of them the
+        // weakest symbols, so a retry that erases both is back within the code's distance.
+        P1Word word = p1_never_sent_word(code);
+        for (int i = 0; i < code.correctable; i++) {
+            const int position = code.n_parity - 2 + i; // the parity's last two and the first data symbols
+            word.symbols[position] ^= 0x15 + i;
+            word.reliab[position] = i < 2 ? (uint8_t)(100 + i) : (uint8_t)200;
+        }
+        rc |= expect_refused(code, word, "a never-sent correction within the soft retry's reach");
+    }
+    return rc;
+}
+
+/* An LDU2 whose voice stops partway: the site fills the rest of the frame with one repeating dibit pattern, the
+   encryption sync's hex words too, and every symbol is received well. No codeword is near them. */
+static int
+test_filled_ldu2_refused(void) {
+    static const uint8_t data[16] = {052, 002, 002, 002, 052, 002, 002, 052, 002, 022, 022, 022, 000, 000, 000, 000};
+    static const uint8_t parity[8] = {052, 002, 002, 002, 052, 002, 002, 002};
+    static const uint8_t data_reliab[16] = {201, 205, 214, 201, 225, 219, 224, 207,
+                                            239, 241, 239, 226, 202, 206, 202, 195};
+    static const uint8_t parity_reliab[8] = {185, 189, 188, 182, 190, 195, 201, 195};
+    const P1Code& ldu2 = kP1Codes[2];
+    P1Word word = {};
+    for (int i = 0; i < 8; i++) {
+        word.symbols[i] = parity[i];
+        word.reliab[i] = parity_reliab[i];
+    }
+    for (int i = 0; i < 16; i++) {
+        word.symbols[8 + i] = data[i];
+        word.reliab[8 + i] = data_reliab[i];
+    }
+    return expect_refused(ldu2, word, "the fill of a cut-off LDU2");
+}
+
+/* The most errors a perfect ranking recovers: the cap's erasures all on wrong symbols, and half of the check symbols
+   left over in errors the ranking missed. One more is refused. */
+static int
+test_soft_cap_boundary(void) {
+    int rc = 0;
+    for (const P1Code& code : kP1Codes) {
+        const P1Word clean = p1_clean_word(code);
+        const P1Bits want = p1_bits(code, clean);
+        const int recoverable = code.soft_cap + ((code.n_parity - code.soft_cap) / 2);
+        P1Word word = clean;
+        for (int i = 0; i <= recoverable; i++) {
+            if (i == recoverable) {
+                P1Bits hard = p1_bits(code, word);
+                if (code.hard(hard.data, hard.parity) == 0) {
+                    DSD_FPRINTF(stderr, "%s: hard decode accepted %d errors\n", code.name, recoverable);
+                    rc = 1;
+                }
+                P1Bits soft = p1_bits(code, word);
+                if (code.soft(soft.data, soft.parity, soft.data_reliab, soft.parity_reliab) != 0
+                    || std::memcmp(soft.data, want.data, sizeof(want.data)) != 0) {
+                    DSD_FPRINTF(stderr, "%s: soft retry lost a word with %d errors\n", code.name, recoverable);
+                    rc = 1;
+                }
+            }
+            const int position = code.n_parity - 2 + i; // across the parity and the data
+            word.symbols[position] ^= 0x11 + i;
+            word.reliab[position] = (uint8_t)(100 + i);
+        }
+        rc |= expect_refused(code, word, "one error more than the soft retry recovers");
+    }
+    return rc;
+}
+
+/* Random words, every symbol weak: the retry's whole ladder passes only the few its erasure cap allows for. */
+static int
+test_random_words_refused(void) {
+    int rc = 0;
+    uint32_t lfsr = 0x5EED1234U;
+    for (const P1Code& code : kP1Codes) {
+        int accepted = 0;
+        for (int trial = 0; trial < kRandomWords; trial++) {
+            P1Word word = {};
+            for (int i = 0; i < code.n_parity + code.n_data; i++) {
+                for (int step = 0; step < 6; step++) {
+                    lfsr = (lfsr >> 1) ^ ((lfsr & 1U) != 0U ? 0xA3000000U : 0U);
+                    word.symbols[i] = ((word.symbols[i] << 1) | (int)(lfsr & 1U)) & 0x3F;
+                }
+                word.reliab[i] = (uint8_t)(1 + ((lfsr >> 8) % 60U));
+            }
+            P1Bits bits = p1_bits(code, word);
+            if (code.soft(bits.data, bits.parity, bits.data_reliab, bits.parity_reliab) == 0) {
+                accepted++;
+            }
+        }
+        if (accepted > code.max_random_accepts) {
+            DSD_FPRINTF(stderr, "%s: soft retry accepted %d of %d random words, want at most %d\n", code.name, accepted,
+                        kRandomWords, code.max_random_accepts);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -517,6 +775,10 @@ main(void) {
     rc |= test_ldu2_soft_rs_mixed_errors_and_erasures();
     rc |= test_ldu2_ranked_reliability_above_threshold();
     rc |= test_ldu2_ranked_reliability_null_guards();
+    rc |= test_never_sent_correction_refused();
+    rc |= test_filled_ldu2_refused();
+    rc |= test_soft_cap_boundary();
+    rc |= test_random_words_refused();
     if (rc == 0) {
         DSD_FPRINTF(stderr, "PASSED: P25P1 soft RS tests passed\n");
     }

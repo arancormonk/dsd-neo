@@ -456,7 +456,7 @@ p25p2_note_seed_proven(dsd_opts* opts, dsd_state* state) {
     }
 }
 
-/* A Reed-Solomon block of the window decoded with its parity check kept (no soft erasures, which can use all of it up),
+/* A Reed-Solomon block of the window decoded with its parity check kept (no soft erasures, which spend part of it),
    and a FACCH, SACCH or LCCH passed its MAC checksum too: noise passing a sync word does not get here, so the carrier
    is P25 Phase 2, two-slot TDMA (dsd_state::tdma_carrier).
    processP2() drops a window a carrier boundary split or an input interruption cut before any block decodes. */
@@ -500,13 +500,17 @@ p25p2_process_frame_scramble(dsd_opts* opts, const dsd_state* state) {
    largest ceiling that keeps that sum within 1e-6 per burst is 4 for FACCH (sum to e = 4: 4.85e-7; e = 5 would add
    3.81e-6) and 6 for SACCH (sum to e = 6: 9.27e-7; e = 7 would add 1.45e-7, past 1e-6). The MAC CRC's further 2^-12
    holds for a random payload only: under a wrong seed the verdict is fixed per (seed, superframe slot), so the bound is
-   per (seed, slot), not per repeated burst. */
+   per (seed, slot), not per repeated burst.
+   The ESS has no CRC and names the call's encryption: n' = 44 - e and r_e = 28 - e, and a ceiling of 20 keeps the sum at
+   6.7e-4 (4 errors besides the erased symbols still decode there; e = 21 would lose one of them for the one it erases,
+   and e = 22 would add 5.6e-3). With all 28 erased any word passes. */
 enum {
     P25P2_RS_ERASURE_CAPACITY = 28,
     P25P2_FACCH_FIXED_ERASURES_COUNT = 9,
     P25P2_SACCH_FIXED_ERASURES_COUNT = 6,
     P25P2_FACCH_MAX_SOFT_ERASURES = 4,
     P25P2_SACCH_MAX_SOFT_ERASURES = 6,
+    P25P2_ESS_MAX_SOFT_ERASURES = 20,
     P25P2_ACCH_MAX_PAYLOAD_BITS = 180,
 };
 
@@ -1135,8 +1139,9 @@ p25p2_ess_decode_with_soft_erasures(dsd_state* state, int slot, int payload[96],
     DSD_MEMCPY(original_payload, payload, sizeof(original_payload));
     DSD_MEMCPY(original_parity, parity, sizeof(original_parity));
 
-    int erasures[44];
-    int n_erasures = p25p2_ess_soft_erasures_ranked(state->ess_b_llr[slot], ess_a_llr[slot], erasures, 28);
+    int erasures[P25P2_ESS_MAX_SOFT_ERASURES];
+    int n_erasures =
+        p25p2_ess_soft_erasures_ranked(state->ess_b_llr[slot], ess_a_llr[slot], erasures, P25P2_ESS_MAX_SOFT_ERASURES);
     for (int n = 1; n <= n_erasures; n++) {
         DSD_MEMCPY(payload, original_payload, sizeof(original_payload));
         DSD_MEMCPY(parity, original_parity, sizeof(original_parity));
@@ -1488,8 +1493,8 @@ p25p2_process_ess(dsd_opts* opts, dsd_state* state, int defer_rekey) {
         state->p25_p2_rs_ess_ok++;
         state->p25_p2_rs_ess_corr += (unsigned int)result.corrections;
         /* The ESS is read from the descrambled 4V/2V bits, so a decode that checked its parity proves the seed. One
-           that leaned on soft erasures did not check it: erasing all 28 parity symbols always succeeds, whatever seed
-           the bits were descrambled with (issue #575). */
+           that leaned on soft erasures spent part of that check: the retry passes about 7 in 10,000 random words, so
+           it decodes the ESS but proves no seed (issue #575). */
         if (result.soft_depth == 0) {
             p25p2_note_seed_proven(opts, state);
             p25p2_note_tdma_carrier(state);
@@ -1966,9 +1971,9 @@ p25p2_frame_forget_carrier(dsd_state* state) {
     for (int slot = 0; slot < 2; slot++) {
         state->fourv_counter[slot] = 0;
         DSD_MEMSET(&state->p25_p2_rekey[slot], 0, sizeof(state->p25_p2_rekey[slot]));
-        /* With weak ESS_A symbols a 2V burst's decode erases all of the parity and returns whatever ESS_B it holds, so
-           the carrier left's would come back as the new carrier's ALG/KID/MI: it goes, and stays unread until a 4V
-           burst on the new carrier collects a fragment. */
+        /* An ESS_B left here could still decode with a 2V burst of the new carrier (the same call's parity, or a soft
+           decode that passes by chance) and come back as the new carrier's ALG/KID/MI: it goes, and stays unread until a
+           4V burst on the new carrier collects a fragment. */
         DSD_MEMSET(state->ess_b[slot], 0, sizeof(state->ess_b[slot]));
         DSD_MEMSET(state->ess_b_llr[slot], 0, sizeof(state->ess_b_llr[slot]));
         state->p25_p2_ess_b_stale[slot] = DSD_P25P2_ESS_B_STALE;

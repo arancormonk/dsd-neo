@@ -795,6 +795,18 @@ class ReedSolomon_63 {
     }
 
   protected:
+    /* Positions n_sent..62 of a shortened code are zero and never sent. A decode that puts anything else there found no
+       word of the shortened code, so it corrected nothing. */
+    static bool
+    changes_never_sent(const int* output, int n_sent) {
+        for (int i = n_sent; i < NN; i++) {
+            if (output[i] != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static int
     bin_to_hex(const char* input) {
         int output = ((input[0] != 0) ? 32 : 0) | ((input[1] != 0) ? 16 : 0) | ((input[2] != 0) ? 8 : 0)
@@ -831,7 +843,7 @@ class DSDReedSolomon_36_20_17 : public ReedSolomon_63<8> {
      * \param hex_data Data packed bits, originally a char[20][6], so containing 20 hex works, each char
      *                 is a bit. Bits are corrected in place.
      * \param hex_parity Parity packed bits, originally a char[16][6], 16 hex words.
-     * \return 1 if irrecoverable errors have been detected, 0 otherwise.
+     * \return 1 if irrecoverable errors have been detected or a never-sent symbol would change, 0 otherwise.
      */
     int
     decode(char* hex_data, const char* hex_parity) const {
@@ -855,6 +867,9 @@ class DSDReedSolomon_36_20_17 : public ReedSolomon_63<8> {
 
         // Now we can call decode on the base class
         int irrecoverable_errors = ReedSolomon_63<8>::decode(input, output);
+        if (irrecoverable_errors == 0 && changes_never_sent(output, 16 + 20)) {
+            return 1; // hex_data stays as received
+        }
 
         // Convert it back to binary and put it into hex_data. If decode failed we should have
         // the input unchanged.
@@ -874,7 +889,7 @@ class DSDReedSolomon_36_20_17 : public ReedSolomon_63<8> {
      * \param hex_parity Parity packed bits, char[16][6], 16 hex words.
      * \param erasures Array of erasure positions in RS codeword space (0-15=parity, 16-35=data).
      * \param n_erasures Number of erasure positions (max 16 for t=8).
-     * \return 1 if irrecoverable errors, 0 otherwise.
+     * \return 1 if irrecoverable errors or a change to a never-sent symbol, 0 otherwise.
      */
     int
     decode_soft(char* hex_data, const char* hex_parity, const int* erasures, int n_erasures) const {
@@ -902,6 +917,9 @@ class DSDReedSolomon_36_20_17 : public ReedSolomon_63<8> {
         }
 
         result = ReedSolomon_63<8>::decode_with_erasures(input, output, erasures, n_erasures);
+        if (result == 0 && changes_never_sent(output, 16 + 20)) {
+            return 1; // hex_data stays as received
+        }
         if (result == 0) {
             for (size_t i = 16; i < 16 + 20; i++) {
                 hex_to_bin(output[i], hex_data + (i - 16) * 6);
@@ -928,7 +946,7 @@ class DSDReedSolomon_24_12_13 : public ReedSolomon_63<6> {
      * \param hex_data Data packed bits, originally a char[12][6], so containing 12 hex works, each char
      *                 is a bit. Bits are corrected in place.
      * \param hex_parity Parity packed bits, originally a char[12][6], 12 hex words.
-     * \return 1 if irrecoverable errors have been detected, 0 otherwise.
+     * \return 1 if irrecoverable errors have been detected or a never-sent symbol would change, 0 otherwise.
      */
     int
     decode(char* hex_data, const char* hex_parity) const {
@@ -952,6 +970,9 @@ class DSDReedSolomon_24_12_13 : public ReedSolomon_63<6> {
 
         // Now we can call decode on the base class
         int irrecoverable_errors = ReedSolomon_63<6>::decode(input, output);
+        if (irrecoverable_errors == 0 && changes_never_sent(output, 12 + 12)) {
+            return 1; // hex_data stays as received
+        }
 
         // Convert it back to binary and put it into hex_data. If decode failed we should have
         // the input unchanged.
@@ -969,7 +990,7 @@ class DSDReedSolomon_24_12_13 : public ReedSolomon_63<6> {
      * \param hex_parity Parity packed bits, char[12][6], 12 hex words.
      * \param erasures Array of erasure positions in RS codeword space (0-11=parity, 12-23=data).
      * \param n_erasures Number of erasure positions (max 12 for t=6).
-     * \return 1 if irrecoverable errors, 0 otherwise.
+     * \return 1 if irrecoverable errors or a change to a never-sent symbol, 0 otherwise.
      */
     int
     decode_soft(char* hex_data, const char* hex_parity, const int* erasures, int n_erasures) const {
@@ -997,6 +1018,9 @@ class DSDReedSolomon_24_12_13 : public ReedSolomon_63<6> {
         }
 
         result = ReedSolomon_63<6>::decode_with_erasures(input, output, erasures, n_erasures);
+        if (result == 0 && changes_never_sent(output, 12 + 12)) {
+            return 1; // hex_data stays as received
+        }
         if (result == 0) {
             for (size_t i = 12; i < 12 + 12; i++) {
                 hex_to_bin(output[i], hex_data + (i - 12) * 6);
@@ -1023,7 +1047,7 @@ class DSDReedSolomon_24_16_9 : public ReedSolomon_63<4> {
      * \param hex_data Data packed bits, originally a char[16][6], so containing 16 hex works, each char
      *                 is a bit. Bits are corrected in place.
      * \param hex_parity Parity packed bits, originally a char[8][6], 8 hex words.
-     * \return 1 if irrecoverable errors have been detected, 0 otherwise.
+     * \return 1 if irrecoverable errors have been detected or a never-sent symbol would change, 0 otherwise.
      */
     int
     decode(char* hex_data, const char* hex_parity) const {
@@ -1047,6 +1071,9 @@ class DSDReedSolomon_24_16_9 : public ReedSolomon_63<4> {
 
         // Now we can call decode on the base class
         int irrecoverable_errors = ReedSolomon_63<4>::decode(input, output);
+        if (irrecoverable_errors == 0 && changes_never_sent(output, 8 + 16)) {
+            return 1; // hex_data stays as received
+        }
 
         // Convert it back to binary and put it into hex_data. If decode failed we should have
         // the input unchanged.
@@ -1064,7 +1091,7 @@ class DSDReedSolomon_24_16_9 : public ReedSolomon_63<4> {
      * \param hex_parity Parity packed bits, char[8][6], 8 hex words.
      * \param erasures Array of erasure positions in RS codeword space (0-7=parity, 8-23=data).
      * \param n_erasures Number of erasure positions (max 8 for t=4).
-     * \return 1 if irrecoverable errors, 0 otherwise.
+     * \return 1 if irrecoverable errors or a change to a never-sent symbol, 0 otherwise.
      */
     int
     decode_soft(char* hex_data, const char* hex_parity, const int* erasures, int n_erasures) const {
@@ -1092,6 +1119,9 @@ class DSDReedSolomon_24_16_9 : public ReedSolomon_63<4> {
         }
 
         result = ReedSolomon_63<4>::decode_with_erasures(input, output, erasures, n_erasures);
+        if (result == 0 && changes_never_sent(output, 8 + 16)) {
+            return 1; // hex_data stays as received
+        }
         if (result == 0) {
             for (size_t i = 8; i < 8 + 16; i++) {
                 hex_to_bin(output[i], hex_data + (i - 8) * 6);

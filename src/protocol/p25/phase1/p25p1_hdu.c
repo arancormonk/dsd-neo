@@ -293,9 +293,9 @@ hdu_read_and_fec(dsd_opts* opts, dsd_state* state, char hex_data[20][6], char he
     return 0;
 }
 
-// @p checked: the HDU passed its hard Reed-Solomon decode. A soft-erasure retry can spend the whole parity budget and
-// accept an arbitrary payload, so its tuple is resolved (decryption is unchanged) but not received, as a Phase 2 ESS
-// that needed soft erasures is not.
+// @p checked: the HDU passed its hard Reed-Solomon decode. A soft-erasure retry spends part of the parity and
+// passes far more random input than a hard decode, so its tuple is resolved (decryption is unchanged) but not received,
+// as a Phase 2 ESS that needed soft erasures is not.
 static void
 hdu_maybe_enc_lockout(dsd_opts* opts, dsd_state* state, int algid, int keyid, uint64_t mi, int checked) {
     if (opts && opts->trunk_enable == 1 && opts->trunk_is_tuned == 1) {

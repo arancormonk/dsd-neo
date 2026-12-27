@@ -99,8 +99,8 @@ typedef struct {
     int lsd1_okay;
     int lsd2_okay;
     int irrecoverable_errors;
-    /* The encryption sync passed its hard Reed-Solomon decode, not a soft-erasure retry (which can spend the whole
-       parity budget and accept an arbitrary payload): only then is its tuple received. */
+    /* The encryption sync passed its hard Reed-Solomon decode, not a soft-erasure retry (which spends part of
+       the parity and passes far more random input): only then is its tuple received. */
     int hard_checked;
     char hex_data[16][6];
     char hex_parity[8][6];
