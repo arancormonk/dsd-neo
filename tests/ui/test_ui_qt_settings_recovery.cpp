@@ -52,6 +52,7 @@
 #include "backup_apply.h"
 #include "call_history_model.h"
 #include "json_store.h"
+#include "qt_fs_fixtures.h"
 #include "settings_recovery.h"
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -686,6 +687,13 @@ class ScopedEnv {
     QByteArray m_old;
 };
 
+/* What names the system temp folder, QDir::tempPath(). */
+#ifdef Q_OS_WIN
+constexpr char kTempFolderVariable[] = "TMP";
+#else
+constexpr char kTempFolderVariable[] = "TMPDIR";
+#endif
+
 /* A regular file to point a folder variable at: nothing can be made under it (ENOTDIR), root included. */
 QString
 not_a_folder() {
@@ -709,15 +717,14 @@ expect_healthy_left_alone(const QString& what) {
     expect(what + ": the real file is used", prefs_file_now() == g_paths.prefs);
 }
 
-#ifndef Q_OS_WIN
 /* Android has no system temp folder an app may write (QDir::tempPath() is /tmp, which refuses it): the check needs
    none, so a healthy file is left alone at every start and one that is not clean is still kept, never "could not be
-   checked" and run on a scratch copy. TMPDIR names a file here. */
+   checked" and run on a scratch copy. Its variable names a file here. */
 void
 test_no_system_temp_folder() {
     const QString blocker = not_a_folder();
     {
-        const ScopedEnv tmp("TMPDIR", QFile::encodeName(blocker));
+        const ScopedEnv tmp(kTempFolderVariable, QFile::encodeName(blocker));
         expect("no temp folder: the system temp folder takes nothing", !QTemporaryDir().isValid());
         expect_healthy_left_alone("no temp folder, healthy");
 
@@ -778,7 +785,6 @@ test_no_system_temp_folder() {
     reset();
     QFile::remove(blocker);
 }
-#endif
 
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
 /* No app cache, but a system temp folder anyone could write: nothing of the settings goes there, neither a work folder
@@ -791,7 +797,7 @@ test_no_cache_writes_nothing_in_temp() {
         QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/tmp-open");
     expect("no cache, open temp: an empty temp folder", QDir().mkpath(temp));
     {
-        const ScopedEnv tmp("TMPDIR", QFile::encodeName(temp));
+        const ScopedEnv tmp(kTempFolderVariable, QFile::encodeName(temp));
         const ScopedEnv cache("XDG_CACHE_HOME", QFile::encodeName(blocker + QStringLiteral("/cache")));
         expect("no cache, open temp: the temp folder takes a folder", QTemporaryDir().isValid());
         expect("no cache, open temp: no app cache",
@@ -890,7 +896,7 @@ test_scratch_copy_not_in_cache() {
     expect("scratch not in cache: written", write_file(g_paths.prefs, kUnreadSection));
     take_every_kept_name("scratch not in cache", g_paths.prefs);
     {
-        const ScopedEnv tmp("TMPDIR", QFile::encodeName(temp));
+        const ScopedEnv tmp(kTempFolderVariable, QFile::encodeName(temp));
         post_sentinel_notice();
         expect("scratch not in cache: Scratch", recover_prefs() == SettingsRecovery::Scratch);
         expect("scratch not in cache: in memory", dsd_qt::settings_recovery_in_memory(prefsName));
@@ -913,6 +919,12 @@ test_scratch_copy_not_in_cache() {
     QDir(temp).removeRecursively();
     relaunch();
     reset();
+}
+
+/* A link to a folder is itself a folder on Windows, a file elsewhere. */
+void
+remove_folder_link(const QString& link) {
+    expect("a folder link removed", QFile::remove(link) || QDir().rmdir(link));
 }
 
 /* A check that never finished (a crash) left its work folder in the app cache, with a copy of the settings, which can
@@ -939,14 +951,12 @@ test_leftover_work_folders() {
     for (const QString& file : kept) {
         expect("leftovers: an unrelated file", write_file(file, "keep"));
     }
-#ifndef Q_OS_WIN
     expect("leftovers: a link inside a work folder",
-           QFile::link(outside + QStringLiteral("/target.ini"), leftover + QStringLiteral("/link.ini")));
+           dsd_test_qt_symlink(outside + QStringLiteral("/target.ini"), leftover + QStringLiteral("/link.ini")));
     expect("leftovers: a link named as a work folder",
-           QFile::link(outside, cache + QStringLiteral("/settings-check-Link00")));
-#endif
+           dsd_test_qt_symlink(outside, cache + QStringLiteral("/settings-check-Link00")));
     {
-        const ScopedEnv tmp("TMPDIR", QFile::encodeName(temp));
+        const ScopedEnv tmp(kTempFolderVariable, QFile::encodeName(temp));
         reset();
         dsd_qt::recover_settings_files();
     }
@@ -956,11 +966,9 @@ test_leftover_work_folders() {
     }
     expect("leftovers: what a link pointed to is untouched",
            read_file(outside + QStringLiteral("/target.ini")) == "secret");
-#ifndef Q_OS_WIN
     expect("leftovers: a link named as a work folder stays",
            QFileInfo(cache + QStringLiteral("/settings-check-Link00")).isSymLink());
-    QFile::remove(cache + QStringLiteral("/settings-check-Link00"));
-#endif
+    remove_folder_link(cache + QStringLiteral("/settings-check-Link00"));
     QDir(temp).removeRecursively();
     QDir(outside).removeRecursively();
     QDir(cache + QStringLiteral("/settings-checkup")).removeRecursively();
@@ -1003,7 +1011,6 @@ test_clean_start_forgets_cache_scratch() {
     reset();
 }
 
-#ifndef _WIN32
 /* Writes the files a link into @p outside must leave alone: one under each format folder's name, as a scratch copy
    lies there. */
 void
@@ -1027,7 +1034,7 @@ void
 expect_scratch_link_left(const QString& what, const QString& link, const QString& outside) {
     const QString prefsName = dsd_qt::settings_recovery_prefs_file_name();
     write_outside(outside);
-    expect(what + ": the link", QFile::link(outside, link));
+    expect(what + ": the link", dsd_test_qt_symlink(outside, link));
     reset();
     dsd_qt::recover_settings_files(); // no settings file: Missing, so each format's copy is forgotten
     expect(what + ", missing: what the link points at is untouched", outside_untouched(outside));
@@ -1040,7 +1047,7 @@ expect_scratch_link_left(const QString& what, const QString& link, const QString
     expect(what + ", seeded: in memory", dsd_qt::settings_recovery_in_memory(prefsName));
     expect(what + ", seeded: what the link points at is untouched", outside_untouched(outside));
     expect(what + ", seeded: still a link", QFileInfo(link).isSymLink());
-    QFile::remove(link);
+    remove_folder_link(link);
     QDir(outside).removeRecursively();
     relaunch();
     reset();
@@ -1059,7 +1066,6 @@ test_scratch_links_never_followed() {
     expect_scratch_link_left("format folder linked", scratch + QStringLiteral("/ini"), outside);
     QDir(scratch).removeRecursively();
 }
-#endif
 
 /* A folder or a FIFO at the path is neither read nor written, and QSettings never opens it this run. */
 void
@@ -1269,7 +1275,6 @@ test_restore_waits_for_settings() {
 #endif
 }
 
-#ifndef _WIN32
 /* A link at the path: the copy holds what it points at, and the clean file replaces the link itself, never the target.
    A read error renames the link itself aside. */
 void
@@ -1281,16 +1286,15 @@ test_link_at_the_path() {
         reset();
         QDir(targetDir).removeRecursively();
         expect(what + ": target written", write_file(target, kUnreadSection));
-        expect(what + ": linked", QFile::link(target, g_paths.prefs));
+        expect(what + ": linked", dsd_test_qt_symlink(target, g_paths.prefs));
         SettingsRecoveryEnv env;
         if (readError) {
             env.readFailsAfter = [](const QString& path) { return path == g_paths.prefs ? qint64(10) : qint64(-1); };
         }
         expect(what + ": Kept", recover_prefs(env) == SettingsRecovery::Kept);
         expect(what + ": the target is untouched", read_file(target) == kUnreadSection);
-        struct stat st;
-        expect(what + ": the path is a regular file now",
-               lstat(QFile::encodeName(g_paths.prefs).constData(), &st) == 0 && S_ISREG(st.st_mode));
+        const QFileInfo now(g_paths.prefs);
+        expect(what + ": the path is a regular file now", !now.isSymLink() && now.isFile());
         const QFileInfo keptInfo(kept(g_paths.prefs, 1));
         if (readError) {
             expect(what + ": the link itself is kept", keptInfo.isSymLink() && keptInfo.symLinkTarget() == target);
@@ -1301,7 +1305,6 @@ test_link_at_the_path() {
     }
     QDir(targetDir).removeRecursively();
 }
-#endif
 
 } // namespace
 
@@ -1330,9 +1333,7 @@ main(int argc, char** argv) {
     test_missing();
     test_leftover_work_folders();
     test_clean_start_forgets_cache_scratch();
-#ifndef _WIN32
     test_scratch_links_never_followed();
-#endif
     test_unread_section_kept();
     test_valid_prefix_read_error();
     test_fallback_ignored();
@@ -1346,9 +1347,7 @@ main(int argc, char** argv) {
     test_settings_copies_owner_only();
 #endif
     test_no_scratch_folder();
-#ifndef Q_OS_WIN
     test_no_system_temp_folder();
-#endif
     test_scratch_copy_not_in_cache();
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
     test_no_cache_writes_nothing_in_temp();
@@ -1356,9 +1355,7 @@ main(int argc, char** argv) {
 #if defined(HISTORY_SETTINGS_ARE_INI) && !defined(Q_OS_MACOS)
     test_in_place_parses_apart();
 #endif
-#ifndef _WIN32
     test_link_at_the_path();
-#endif
 #ifdef HISTORY_SETTINGS_ARE_INI
     test_call_history_settings();
 #endif

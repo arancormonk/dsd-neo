@@ -44,6 +44,7 @@
 #include <QMetaType>
 #include <QObject>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QString>
 #include <QStringList>
@@ -89,6 +90,7 @@
 #include "imported_files_model.h"
 #include "json_store.h"
 #include "qml_backup_recorder.h"
+#include "qt_fs_fixtures.h"
 #include "realtime_clock.h"
 #include "saved_systems_model.h"
 #include "scan_lists_model.h"
@@ -941,9 +943,7 @@ test_export(FakeHost& host, const QString& document) {
     expect("one sealed file waits in the cache",
            temp.size() == 1 && temp.value(0).endsWith(".dsdbak")
                && read_file(cache_dir() + "/" + temp.value(0)).startsWith("DSDNEOBK"));
-    expect("the sealed file is private",
-           (QFile::permissions(cache_dir() + "/" + temp.value(0)) & (QFileDevice::ReadGroup | QFileDevice::ReadOther))
-               == 0);
+    expect("the sealed file is private", dsd_test_qt_owner_only(cache_dir() + "/" + temp.value(0)));
 
     model.saveExport(QUrl::fromLocalFile(document).toString());
     expect("busy while saving", model.busy());
@@ -1144,19 +1144,18 @@ test_staying_host(const QString& document) {
 /** Whether this process is refused writes into a read-only directory (not, as root). */
 bool
 permissions_enforced(const QString& dir) {
-    QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+    DsdTestDeniedAccess readOnly(dir, DsdTestDeniedAccess::Access::Write);
+    expect("a folder is made read-only", readOnly.applied());
     QFile probe(dir + "/probe");
     const bool refused = !probe.open(QIODevice::WriteOnly);
     probe.close();
+    expect("the folder is writable again", readOnly.restore());
     QFile::remove(dir + "/probe");
-    QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     return refused;
 }
 
 void
 test_discard_failures(const QString& document) {
-    const QFileDevice::Permissions open = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
-    const QFileDevice::Permissions readOnly = QFileDevice::ReadOwner | QFileDevice::ExeOwner;
     StayingHost host;
     BackupModel model(&host, g_imports, g_transport, {});
     Results results(model);
@@ -1169,16 +1168,16 @@ test_discard_failures(const QString& document) {
         return;
     }
 
-    QFile::setPermissions(pending, readOnly);
+    DsdTestDeniedAccess pendingLock(pending, DsdTestDeniedAccess::Access::Write);
     QVariantMap discarded = model.discardRestore();
-    QFile::setPermissions(pending, open);
+    expect("the restore's folder is locked and unlocked", pendingLock.applied() && pendingLock.restore());
     expect("a marker that stays: nothing was removed and the restore still applies",
            !discarded.value("ok").toBool() && !discarded.value("discarded").toBool() && discarded.value("error") == "Io"
                && model.restorePending() && dsd_qt::backup::pending_committed());
 
-    QFile::setPermissions(pending + "/files", readOnly);
+    DsdTestDeniedAccess filesLock(pending + "/files", DsdTestDeniedAccess::Access::Write);
     discarded = model.discardRestore();
-    QFile::setPermissions(pending + "/files", open);
+    expect("the restore's files are locked and unlocked", filesLock.applied() && filesLock.restore());
     expect("files that stay: the restore is discarded but not fully removed",
            !discarded.value("ok").toBool() && discarded.value("discarded").toBool() && discarded.value("error") == "Io"
                && !model.restorePending() && dsd_qt::backup::pending_exists() && !dsd_qt::backup::pending_committed());
@@ -1281,10 +1280,12 @@ test_errors(FakeHost& host, const QString& document, const QString& scratch) {
         expect("remove the blocking file", QFile::remove(cache) && QDir().mkpath(cache));
     }
     const QString dataRoot = root();
-    QFile::setPermissions(dataRoot, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+    DsdTestDeniedAccess readOnly(dataRoot, DsdTestDeniedAccess::Access::Write);
+    expect("the data root is made read-only", readOnly.applied());
     QFile probe(dataRoot + "/probe");
     if (probe.open(QIODevice::WriteOnly)) {
         probe.close();
+        expect("the data root is writable again", readOnly.restore());
         QFile::remove(probe.fileName());
         say("note: directory permissions are not enforced; staging failure case skipped");
     } else {
@@ -1292,7 +1293,7 @@ test_errors(FakeHost& host, const QString& document, const QString& scratch) {
         expect("a data root staging cannot write to → StagingFailed",
                !unstaged.value("ok").toBool() && unstaged.value("error") == "StagingFailed");
     }
-    QFile::setPermissions(dataRoot, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    expect("the data root is writable again", readOnly.restore());
     expect("a staging failure leaves nothing", staging_dirs().isEmpty() && !dsd_qt::backup::pending_exists());
 
     model.setFreeBytes([](const QString&) { return qint64{1024}; });
@@ -2220,10 +2221,22 @@ any_file_holds(const QString& dir, const QByteArray& needle) {
 
 void
 test_passphrase_written_nowhere(const QString& scratch) {
-    const QString isolated = qEnvironmentVariable("XDG_DATA_HOME");
+    // Every folder the app keeps files in here: its settings' (which holds the others where the environment names them,
+    // on Linux) and the ones the platform gives it.
+    const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(),
+                             QCoreApplication::applicationName());
+    QStringList dirs{QDir::cleanPath(QFileInfo(settings.fileName()).absolutePath() + "/.."), scratch};
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    expect("the settings' folder is the isolated one", dirs.first() == qEnvironmentVariable("XDG_DATA_HOME"));
+#endif
+    for (const auto location : {QStandardPaths::AppDataLocation, QStandardPaths::AppLocalDataLocation,
+                                QStandardPaths::AppConfigLocation, QStandardPaths::CacheLocation}) {
+        dirs.append(QStandardPaths::writableLocation(location));
+    }
+    expect("the data root holds the configuration", QFileInfo(at("saved_systems.json")).isFile());
     const QString passphrase = QString::fromLatin1(kPass);
     const QByteArray utf16(reinterpret_cast<const char*>(passphrase.utf16()), passphrase.size() * 2);
-    for (const QString& dir : {isolated, scratch}) {
+    for (const QString& dir : std::as_const(dirs)) {
         expect(QStringLiteral("the passphrase is written nowhere under %1").arg(dir),
                !dir.isEmpty() && !any_file_holds(dir, QByteArray(kPass)) && !any_file_holds(dir, utf16));
     }

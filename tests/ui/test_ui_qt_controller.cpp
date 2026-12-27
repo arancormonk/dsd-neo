@@ -1307,9 +1307,12 @@ csv_list(dsd_qt::ScanListsModel& lists, const QString& name, const QString& path
 // starts.
 static void
 test_scan_lists_share_a_csv_target() {
-    const QTemporaryDir dir;
+    // Where the app keeps an imported file: beside the lists' copies, which name its companions relative to themselves.
+    // From another drive (a temp folder on Windows) no relative path leads there.
+    check(QDir().mkpath(dsd_qt::json_store_path("imports")));
+    const QTemporaryDir dir(dsd_qt::json_store_path("imports/shared-XXXXXX"));
     check(dir.isValid());
-    const QString imports = dir.filePath("imports");
+    const QString imports = dir.path();
     write_csv(imports + "/groups.csv", "id,mode,name\n123,B,Rock TG\n");
     const QByteArray header = "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options\n";
     const QByteArray rok = "ROK,dmr-conventional,851012500,,,,,-G groups.csv\n";

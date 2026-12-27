@@ -86,6 +86,7 @@
 #include "heard_talkgroup_sink.h"
 #include "heard_talkgroup_store.h"
 #include "json_store.h"
+#include "qt_fs_fixtures.h"
 
 using dsd_qt::CallHistoryModel;
 
@@ -2187,7 +2188,6 @@ test_heard_forget_after_a_fold_survives_a_death(void) {
  * through. */
 void
 test_heard_forget_refused_while_the_spill_cannot_be_checked(void) {
-#ifndef _WIN32
     resetStorage();
     const QString name = QString::fromLatin1(dsd_qt::HeardTalkgroupStore::kFileName);
     const QString owner = QStringLiteral("sys-a");
@@ -2215,7 +2215,7 @@ test_heard_forget_refused_while_the_spill_cannot_be_checked(void) {
     expect("unchecked spill: the folded spill waits for History's save", spill_lines() == 2);
     const QString aside = spill_path() + QStringLiteral(".aside");
     expect("unchecked spill: the spill is set aside", QFile::rename(spill_path(), aside));
-    expect("unchecked spill: the spill path loops", QFile::link(spill_path(), spill_path()));
+    expect("unchecked spill: the spill path loops", dsd_test_qt_symlink(spill_path(), spill_path()));
     expect("unchecked spill: the forget is refused", !store.forget(owner, 44700U));
     expect("unchecked spill: the clear is refused", !store.clear(owner));
     expect("unchecked spill: nothing is removed", store.entriesFor(owner).size() == 2);
@@ -2229,7 +2229,27 @@ test_heard_forget_refused_while_the_spill_cannot_be_checked(void) {
     expect("unchecked spill: the forget emptied the spill first", spill_size() == 0);
     expect("unchecked spill: one group is left",
            store.entriesFor(owner).size() == 1 && store.entriesFor(owner).at(0).id == 44701U);
-#endif
+}
+
+/* A spill that is a link holds what the file it names holds. On Windows QFileInfo describes the link itself, which has
+ * no bytes, so its lines read as none: a Forget went ahead of them, and a fold's lines were never cut once saved. */
+void
+test_linked_spill_is_sized_by_its_file(void) {
+    const QTemporaryDir dir;
+    expect("linked spill: a scratch folder", dir.isValid());
+    const QString target = dir.filePath(QStringLiteral("target.jsonl"));
+    const QString link = dir.filePath(QStringLiteral("spill.jsonl"));
+    const QByteArray line("{\"v\":1}\n");
+    QFile file(target);
+    expect("linked spill: its file", file.open(QIODevice::WriteOnly) && file.write(line) == line.size());
+    file.close();
+    expect("linked spill: the link", dsd_test_qt_symlink(target, link));
+    dsd_qt::CallHistorySpill spill(link);
+    expect("linked spill: its lines count", !spill.empty());
+    expect("linked spill: another size cuts nothing", !spill.truncateIfSize(line.size() + 1) && !spill.empty());
+    expect("linked spill: its own size cuts it", spill.truncateIfSize(line.size()) && spill.empty());
+    expect("linked spill: still a link, to an empty file",
+           QFileInfo(link).isSymLink() && QFile::exists(target) && QFileInfo(target).size() == 0);
 }
 
 /* Issue #903 (PR2 review r1, P2): a Forget or Clear whose spill History cannot settle (its log cannot be written) is
@@ -2585,6 +2605,7 @@ main(int argc, char** argv) {
     test_heard_forget_after_a_fold_survives_a_death();
     test_heard_forget_refused_while_history_cannot_save();
     test_heard_forget_refused_while_the_spill_cannot_be_checked();
+    test_linked_spill_is_sized_by_its_file();
     test_heard_forget_after_a_partial_spill_read();
     test_heard_forget_refused_while_the_spill_cannot_be_emptied();
     test_heard_spill_recovery_keeps_each_owners_newest();

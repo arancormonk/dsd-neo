@@ -162,12 +162,9 @@ ImportService::stagingRoot() {
 void
 ImportService::sweepStaging() {
     const QString root = stagingRoot();
-    const QFileInfo info(root);
-    if (info.isDir() && !info.isSymLink() && !info.isJunction()) {
-        // removeRecursively() removes the links it meets inside and follows none.
-        QDir(root).removeRecursively();
-    } else {
-        QFile::remove(root); // a file, or a link (never what it names); nothing when there is none
+    // A file goes first, or a link, never what it names; then a folder, with the links it holds and nothing they name.
+    if (!QFile::remove(root)) {
+        (void)json_store_remove_tree(root);
     }
 }
 
@@ -224,7 +221,7 @@ ImportService::runNow(const Stage& stage, const Commit& commit) {
     }
     m_shared->transport->forget(id);
     commit(id, staged, false);
-    QDir(dir).removeRecursively();
+    (void)json_store_remove_tree(dir);
 }
 
 qint64
@@ -327,7 +324,7 @@ ImportService::runNext(const std::shared_ptr<Shared>& shared) {
         }
     }
     if (!removal.isEmpty()) {
-        QDir(removal).removeRecursively();
+        (void)json_store_remove_tree(removal);
     } else {
         runJob(shared, work);
     }

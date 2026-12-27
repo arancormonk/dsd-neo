@@ -19,7 +19,9 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <utility>
 
 #include <dsd-neo/platform/file_compat.h>
@@ -62,6 +64,22 @@ Registry&
 registry() {
     static Registry r;
     return r;
+}
+
+/* The lock a store's file at @p path is read under (shared) and replaced under (exclusive), one per file, so a save of
+   one store never waits for another's. Windows neither replaces a file that is open nor opens one while it is being
+   replaced, so without it a save on one thread and a read on another fail each other: the edit is lost, or a sound file
+   reads as Unreadable. A thread that holds it takes no other lock of this file. */
+std::shared_ptr<std::shared_mutex>
+file_lock(const QString& path) {
+    static std::mutex guard;
+    static QHash<QString, std::shared_ptr<std::shared_mutex>> locks;
+    const std::lock_guard<std::mutex> locker(guard);
+    std::shared_ptr<std::shared_mutex>& lock = locks[path];
+    if (!lock) {
+        lock = std::make_shared<std::shared_mutex>();
+    }
+    return lock;
 }
 
 JsonStoreRead
@@ -137,7 +155,12 @@ save_through_qsavefile(const QString& path, const QByteArray& data, qint64* byte
     if (bytes != nullptr) {
         *bytes = data.size();
     }
-    return file.write(data) == data.size() && file.commit();
+    if (file.write(data) != data.size() || !file.flush()) {
+        return false;
+    }
+    const std::shared_ptr<std::shared_mutex> lock = file_lock(path);
+    const std::unique_lock<std::shared_mutex> replacing(*lock);
+    return file.commit();
 }
 
 /* What renaming a marked file aside found. */
@@ -225,6 +248,8 @@ save_marked(const QString& path, bool kept, const QByteArray& data, qint64* byte
         *bytes = data.size();
     }
     bool ok = write_and_sync(f, data);
+    const std::shared_ptr<std::shared_mutex> lock = file_lock(path);
+    const std::unique_lock<std::shared_mutex> replacing(*lock);
     if (ok && !kept) {
         out.aside = keep_aside(path, &out.keptName);
         ok = out.aside == Aside::Kept || out.aside == Aside::Gone;
@@ -254,6 +279,34 @@ settle_marked_save(Registry& r, const QString& fileName, const QString& path, co
     return changed;
 }
 
+bool
+is_link(const QFileInfo& info) {
+    return info.isSymLink() || info.isJunction();
+}
+
+/* Removes the link at @p path. Windows removes a link to a folder, and a junction, as a folder; elsewhere rmdir()
+   refuses a link. */
+bool
+remove_link(const QString& path) {
+    return QFile::remove(path) || QDir().rmdir(path);
+}
+
+#ifdef Q_OS_WIN
+/* Removes every link below the real folder @p dir, going into real folders only. */
+void
+remove_links_below(const QString& dir) {
+    const QFileInfoList entries =
+        QDir(dir).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    for (const QFileInfo& entry : entries) {
+        if (is_link(entry)) {
+            (void)remove_link(entry.filePath());
+        } else if (entry.isDir()) {
+            remove_links_below(entry.filePath());
+        }
+    }
+}
+#endif
+
 } // namespace
 
 QString
@@ -276,10 +329,23 @@ json_store_definitely_missing(const QString& path) {
     return errno == ENOENT || errno == ENOTDIR;
 }
 
+bool
+json_store_remove_tree(const QString& dir) {
+    if (is_link(QFileInfo(dir))) {
+        return remove_link(dir);
+    }
+#ifdef Q_OS_WIN
+    remove_links_below(dir);
+#endif
+    return QDir(dir).removeRecursively();
+}
+
 JsonStoreRead
 json_store_read(const QString& fileName) {
     const QString path = json_store_path(fileName);
     const QByteArray native = platform_path(path); // held, so errno is read before anything is freed
+    const std::shared_ptr<std::shared_mutex> lock = file_lock(path);
+    std::shared_lock<std::shared_mutex> reading(*lock);
     dsd_stat_t st;
     if (dsd_stat_path(native.constData(), &st) != 0) {
         const int err = errno;
@@ -297,13 +363,15 @@ json_store_read(const QString& fileName) {
         return unreadable(QStringLiteral("could not be opened: %1").arg(file.errorString()));
     }
     const QByteArray bytes = file.readAll();
+    bool readError = file.error() != QFileDevice::NoError;
+    const QString errorText = file.errorString();
+    file.close();
+    reading.unlock();
 #ifdef DSD_NEO_TEST_HOOKS
-    const bool readError = file.error() != QFileDevice::NoError || read_fails_for_test(fileName);
-#else
-    const bool readError = file.error() != QFileDevice::NoError;
+    readError = readError || read_fails_for_test(fileName);
 #endif
     if (readError) {
-        return unreadable(QStringLiteral("read error: %1").arg(file.errorString()));
+        return unreadable(QStringLiteral("read error: %1").arg(errorText));
     }
     QJsonParseError parse{};
     const QJsonDocument doc = QJsonDocument::fromJson(bytes, &parse);

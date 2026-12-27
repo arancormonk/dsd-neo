@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QFileInfo>
 #include <QIODevice>
 #include <QJSEngine>
 #include <QJSValue>
@@ -41,6 +42,7 @@
 #include "decoder_host.h"
 #include "decryption_profiles_model.h"
 #include "json_store.h"
+#include "qt_fs_fixtures.h"
 #include "saved_systems_model.h"
 #include "scan_lists_model.h"
 #include "session_args.h"
@@ -677,21 +679,21 @@ test_load_compile_persist_failure(const QString& secret) {
     check(QDir().mkpath(dsd_qt::json_store_path("decryption")));
     const QStringList files = compiledFiles();
     const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    const auto permissions = QFile::permissions(directory);
-    check(QFile::setPermissions(directory, QFile::ReadOwner | QFile::ExeOwner));
+    DsdTestDeniedAccess readOnly(directory, DsdTestDeniedAccess::Access::Write);
+    check(readOnly.applied());
     QString error;
     /* Root (or CAP_DAC_OVERRIDE) writes through the mode bits: probe before relying on them. */
     QFile probe(directory + "/write-probe");
     if (probe.open(QIODevice::WriteOnly)) {
         probe.close();
-        check(probe.remove() && QFile::setPermissions(directory, permissions));
+        check(readOnly.restore() && probe.remove());
         std::fputs("SKIP: the read-only data directory is still writable; load persist-failure checks skipped\n",
                    stderr);
     } else {
         warnings().clear();
         {
             dsd_qt::DecryptionProfilesModel loaded;
-            check(QFile::setPermissions(directory, permissions));
+            check(readOnly.restore());
             check(loaded.count() == 1);
             check(loaded.configuration("unsaved-managed", &error).isEmpty() && error == kResaveError);
         }
@@ -718,6 +720,16 @@ entriesBelow(const QString& dir) {
     return entries;
 }
 
+/* Removes the link @p link to a folder, never the folder: Windows removes such a link as a folder, not as a file. */
+static bool
+removeFolderLink(const QString& link) {
+#ifdef _WIN32
+    return QFileInfo(link).isSymLink() && QDir().rmdir(link);
+#else
+    return QFile::remove(link);
+#endif
+}
+
 /* Issue #580: key files are written in the clear, so a compile (at load or on save) never writes through a symlinked
    decryption/ or decryption/<uid>/: it is refused, nothing lands at the link's target, and the profile asks to be saved
    again. With the links gone the same row compiles. */
@@ -738,10 +750,10 @@ test_compile_refuses_linked_directories(const QString& secret) {
     // decryption/ itself a link, then decryption/<uid>/.
     for (const bool linkTop : {true, false}) {
         if (linkTop) {
-            check(QFile::link(outside.path(), decryption));
+            check(dsd_test_qt_symlink(outside.path(), decryption));
         } else {
-            check(QDir().mkdir(decryption) && QFile::link(outside.path(), linkedUid)
-                  && QFile::link(outside.path(), linkedSave));
+            check(QDir().mkdir(decryption) && dsd_test_qt_symlink(outside.path(), linkedUid)
+                  && dsd_test_qt_symlink(outside.path(), linkedSave));
         }
         seedStore({row});
         {
@@ -758,9 +770,9 @@ test_compile_refuses_linked_directories(const QString& secret) {
         }
         check(entriesBelow(outside.path()).isEmpty()); // nothing written through the link
         if (linkTop) {
-            check(QFile::remove(decryption));
+            check(removeFolderLink(decryption));
         } else {
-            check(QFile::remove(linkedUid) && QFile::remove(linkedSave) && QDir().rmdir(decryption));
+            check(removeFolderLink(linkedUid) && removeFolderLink(linkedSave) && QDir().rmdir(decryption));
         }
     }
     check(QFile::rename(aside, decryption));
@@ -771,6 +783,35 @@ test_compile_refuses_linked_directories(const QString& secret) {
               .toString()
               .startsWith(dsd_qt::json_store_path("decryption/linked-managed/"))
           && error.isEmpty());
+}
+
+/* Removing a profile whose decryption/<uid>/ is a link leaves what the link names alone. */
+static void
+test_remove_follows_no_link(const QString& secret) {
+    const QVariantMap key{
+        {"uid", "key-r"}, {"label", "Dispatch"}, {"keyId", 20}, {"kind", "aes128"}, {"material", secret}};
+    dsd_qt::DecryptionProfilesModel profiles;
+    const auto save = [&profiles, &key] {
+        return profiles
+            .saveProfile({{"uid", "linked-removed"},
+                          {"label", "Linked removed"},
+                          {"protocol", "p25"},
+                          {"mode", "automatic"},
+                          {"keys", QVariantList{key}}})
+            .value("ok")
+            .toBool();
+    };
+    const QString folder = dsd_qt::json_store_path("decryption/linked-removed");
+    check(save() && QFileInfo(folder).isDir());
+    check(profiles.removeProfile("linked-removed").value("ok").toBool() && !QFileInfo::exists(folder));
+
+    QTemporaryDir outside;
+    const QString kept = outside.filePath("kept.txt");
+    check(outside.isValid() && writePrivate(kept, "mine\n"));
+    check(save() && QDir(folder).removeRecursively() && dsd_test_qt_symlink(outside.path(), folder));
+    check(profiles.removeProfile("linked-removed").value("ok").toBool());
+    check(QFileInfo::exists(kept));
+    check(removeFolderLink(folder));
 }
 
 static QString
@@ -1249,7 +1290,7 @@ test_unreadable_store_is_kept() {
     check(kept.open(QIODevice::ReadOnly) && kept.readAll() == junk);
     check(warningsContaining("It was kept as decryption_profiles.json.unreadable-1") == 1);
     check(storedRow("after-loss").value("label").toString() == "New");
-    check(QFile::remove(path + ".unreadable-1"));
+    check(kept.remove());
 }
 
 /* The P25 Simulcast preset (-mq) migrates a legacy key as a P25 profile, and a non-legacy profile of another
@@ -1498,16 +1539,16 @@ test_stored_references_outside_the_grammar(dsd_qt::SavedSystemsModel& systems) {
     /* The refusal does not depend on persistence: a load that cannot persist what it compiled still refuses. */
     seedStore(QJsonArray{withRef(named("ref-runtime"), "-SENTINEL", good), definitionAbsent});
     const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    const auto permissions = QFile::permissions(directory);
-    check(QFile::setPermissions(directory, QFile::ReadOwner | QFile::ExeOwner));
+    DsdTestDeniedAccess readOnly(directory, DsdTestDeniedAccess::Access::Write);
+    check(readOnly.applied());
     const QString probe = directory + "/write-probe";
     if (writePrivate(probe, QByteArray())) {
-        check(QFile::remove(probe) && QFile::setPermissions(directory, permissions));
+        check(readOnly.restore() && QFile::remove(probe));
         std::fputs("SKIP: the read-only data directory is still writable; reference persist-failure check skipped\n",
                    stderr);
     } else {
         dsd_qt::DecryptionProfilesModel unpersisted;
-        check(QFile::setPermissions(directory, permissions));
+        check(readOnly.restore());
         check(unpersisted.configuration("ref-runtime", &error).isEmpty() && error == kResaveError);
     }
 }
@@ -1562,8 +1603,11 @@ main(int argc, char** argv) {
     const int migratedCount = profiles.count();
     check(profiles.migrateLegacySystems() && profiles.count() == migratedCount);
     test_unprofiled_legacy_migration(profiles, systems, secret);
-    QFile store(dsd_qt::json_store_path("saved_systems.json"));
-    check(store.open(QIODevice::ReadOnly) && !store.readAll().contains(secret.toUtf8()));
+    {
+        // Closed before the next save: Windows does not replace a file that is open.
+        QFile store(dsd_qt::json_store_path("saved_systems.json"));
+        check(store.open(QIODevice::ReadOnly) && !store.readAll().contains(secret.toUtf8()));
+    }
     check(!profiles.removeProfile(systemUid).value("ok").toBool());
     dsd_qt::SessionArgsBuilder builder(nullptr);
     builder.setSavedSystems(&systems);
@@ -1624,6 +1668,7 @@ main(int argc, char** argv) {
     test_definitions_compile_at_load(secret);
     test_load_compile_persist_failure(secret);
     test_compile_refuses_linked_directories(secret);
+    test_remove_follows_no_link(secret);
     test_aes256_definition_compiles_at_load();
     test_definitions_past_int_range();
     test_unreadable_store_is_kept();

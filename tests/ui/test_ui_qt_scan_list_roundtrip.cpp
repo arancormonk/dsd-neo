@@ -1044,8 +1044,9 @@ writeImportedBundle(const QString& root, const QString& id, uint32_t hz, const Q
 // from its own copy named after the list, its companion files still found: two imported lists started together are
 // named apart in the argv and by the real coordinator, each target with its own talkgroups.
 static void
-checkImportedListsNamedApart(const QTemporaryDir& dir) {
-    const QString root = dir.filePath("imports/bundles");
+checkImportedListsNamedApart() {
+    // Where the import keeps them: a copy names its companions relative to itself, which needs one drive on Windows.
+    const QString root = json_store_path("imports/bundles");
     const QString hospitalFile = writeImportedBundle(root, "hospital-target", 852012500U, "Hospital TG");
     const QString parksFile = writeImportedBundle(root, "parks-target", 853012500U, "Parks TG");
     const QByteArray hospitalBefore = [&] {
@@ -1460,7 +1461,7 @@ main(int argc, char** argv) {
     checkCsvStem();
     checkCsvPathReadsAsSaved();
     checkCsvFolder();
-    checkImportedListsNamedApart(dir);
+    checkImportedListsNamedApart();
     checkCsvListWithoutUsableTargets(dir);
     model.update(0, {{"name", "Updated"}, {"uid", "replacement"}});
     model.touch(0);

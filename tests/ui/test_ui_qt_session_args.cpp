@@ -55,6 +55,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include "dsd-neo/core/safe_api.h"
+#include "qt_fs_fixtures.h"
 #include "saved_systems_model.h"
 #include "session_args.h"
 #include "test_ui_qt_session_args_add_sites.h"
@@ -3707,7 +3708,6 @@ test_dmr_channels_start(void) {
    the start goes on without the channels. */
 static void
 test_dmr_channels_never_follow_links(void) {
-#ifdef Q_OS_UNIX
     class Host : public dsd_qt::DecoderHost {
       public:
         QStringList received;
@@ -3765,21 +3765,24 @@ test_dmr_channels_never_follow_links(void) {
         return in.open(QIODevice::ReadOnly) ? in.readAll() : QByteArray();
     };
 
+    QVariantMap result;
+#ifdef Q_OS_UNIX
     /* A link at the file: replaced by the file, the file it named left as it was. */
     const QString victim = scratch.path() + QStringLiteral("/victim.txt");
     expect("links: a file elsewhere", write(victim, "keep\n"));
     QDir(folder).removeRecursively();
     expect("links: the folder", QDir().mkpath(folder));
-    expect("links: a link at the file", QFile::link(victim, path));
-    auto result = builder.start(sys, &host, QStringLiteral("saved"));
+    expect("links: a link at the file", dsd_test_qt_symlink(victim, path));
+    result = builder.start(sys, &host, QStringLiteral("saved"));
     expect("links: the start passes the channels", result.value("started").toBool() && host.received.last() == path);
     expect("links: the linked file is not written", read(victim) == QByteArray("keep\n"));
     expect("links: the link was replaced by the file",
            !QFileInfo(path).isSymLink() && read(path) == QByteArray("lpcn,frequency_hz\n12,0\n40,451137500\n"));
+#endif
 
     /* A linked folder: nothing written in the folder it names, and the start goes on without the channels. */
     expect("links: a folder elsewhere", QDir(folder).removeRecursively() && QDir().mkpath(elsewhere));
-    expect("links: the folder is a link", QFile::link(elsewhere, folder));
+    expect("links: the folder is a link", dsd_test_qt_symlink(elsewhere, folder));
     result = builder.start(sys, &host, QStringLiteral("saved"));
     expect("links: the start goes on without the channels",
            result.value("started").toBool() && !host.received.contains(QStringLiteral("--dmr-chan-overrides")));
@@ -3795,8 +3798,7 @@ test_dmr_channels_never_follow_links(void) {
     expect("links: a start with none removes nothing through the link", read(kept) == QByteArray("keep\n"));
     expect("links: the system removed", systems.remove(systems.rowForUid(uid)));
     expect("links: nor does removing the system", read(kept) == QByteArray("keep\n"));
-    QFile::remove(folder);
-#endif
+    expect("links: the folder link removed", QFile::remove(folder) || QDir().rmdir(folder)); // a folder's, on Windows
 }
 
 /* A generated path the decoder's 1024-byte field cannot hold is a file that could not be prepared:

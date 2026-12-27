@@ -71,6 +71,7 @@
 #include "json_store_test_hooks.h"
 #include "listen_pins.h"
 #include "local_day_watch.h"
+#include "qt_fs_fixtures.h"
 #include "saved_systems_model.h"
 #include "scan_lists_model.h"
 #include "site_groups.h"
@@ -145,18 +146,17 @@ test_json_store_status(void) {
     expect("a folder loads empty", json_store_load_array(QStringLiteral("status_dir.json"), &status).isEmpty());
     expect("a folder reports Unreadable", status == JsonStoreLoad::Unreadable);
 
-#ifndef Q_OS_WIN
     write_store_fixture("status_locked.json", "[1]");
     const QString locked = json_store_path(QStringLiteral("status_locked.json"));
-    QFile::setPermissions(locked, QFileDevice::Permissions());
+    DsdTestDeniedAccess lock(locked, DsdTestDeniedAccess::Access::Read);
+    expect("a file is made unreadable", lock.applied());
     if (!QFile(locked).open(QIODevice::ReadOnly)) { /* a superuser reads it anyway */
         status = JsonStoreLoad::Ok;
         expect("an unreadable file loads empty",
                json_store_load_array(QStringLiteral("status_locked.json"), &status).isEmpty());
         expect("an unreadable file reports Unreadable", status == JsonStoreLoad::Unreadable);
     }
-    QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-#endif
+    lock.restore();
 
     /* The one-argument form keeps its old behaviour. */
     expect("one-argument load still returns the row",
@@ -369,9 +369,55 @@ test_json_store_keep_aside(void) {
     dsd_qt::json_store_set_notice_sink({});
 }
 
+/* A store another thread is reading (the import worker's cleanup does) still takes every save: Windows refuses to
+ * replace a file while it is open, so a save waits for the read to end. */
+void
+test_json_store_saves_beside_a_reader(void) {
+    const QString name = QStringLiteral("read-beside.json");
+    QJsonArray rows;
+    for (int i = 0; i < 2000; ++i) {
+        rows.append(QJsonObject{{QStringLiteral("name"), i}});
+    }
+    expect("beside a reader: fixture", json_store_save_array(name, rows));
+    std::atomic<bool> done{false};
+    std::atomic<int> reads{0};
+    int torn = 0;
+    std::thread reader([&name, &rows, &done, &reads, &torn] {
+        while (!done.load()) {
+            const dsd_qt::JsonStoreRead read = json_store_read(name);
+            torn += read.status == JsonStoreLoad::Ok && read.array.size() == rows.size() ? 0 : 1;
+            ++reads;
+        }
+    });
+    int failed = 0;
+    for (int i = 0; i < 100 || reads.load() < 100; ++i) {
+        failed += json_store_save_array(name, rows) ? 0 : 1;
+    }
+    done = true;
+    reader.join();
+    expect("beside a reader: every save is written", failed == 0);
+    expect("beside a reader: every read is whole", torn == 0);
+    expect("beside a reader: removed", QFile::remove(json_store_path(name)));
+}
+
+/* A link at a store's path is kept aside itself, never its target. */
+void
+test_json_store_keep_aside_link(void) {
+    const QJsonArray rows{QJsonObject{{QStringLiteral("name"), QStringLiteral("new")}}};
+    const QString linked = QStringLiteral("link.json");
+    expect("link: target fixture", write_raw(QStringLiteral("link-target.json"), "not json"));
+    expect("link: fixture", dsd_test_qt_symlink(QStringLiteral("link-target.json"), json_store_path(linked)));
+    expect("link: loads empty", json_store_load_array(linked).isEmpty());
+    expect("link: saved", json_store_save_array(linked, rows));
+    expect("link: the link itself is kept", QFileInfo(kept(linked, 1)).symLinkTarget().endsWith("link-target.json"));
+    expect("link: its target is untouched", raw(json_store_path(QStringLiteral("link-target.json"))) == "not json");
+    expect("link: the path is a file with the new list",
+           !QFileInfo(json_store_path(linked)).isSymLink() && json_store_load_array(linked) == rows);
+    remove_kept(linked, 1);
+}
+
 #ifndef _WIN32
-/* POSIX-only shapes: a FIFO (no hang), a link (moved itself, never its target), a write-only file, a folder that
- * cannot be searched, and a no-replace rename that left the old name (out_source_left). */
+/* POSIX-only shapes: a FIFO (no hang), a write-only file, a folder that cannot be searched, and a no-replace rename that left the old name (out_source_left). */
 void
 test_json_store_keep_aside_posix(void) {
     const QJsonArray rows{QJsonObject{{QStringLiteral("name"), QStringLiteral("new")}}};
@@ -385,17 +431,6 @@ test_json_store_keep_aside_posix(void) {
     expect("fifo: never moved or replaced",
            lstat(fifoPath.constData(), &info) == 0 && S_ISFIFO(info.st_mode) && !QFile::exists(kept(fifo, 1)));
     expect("fifo: removed", unlink(fifoPath.constData()) == 0);
-
-    const QString linked = QStringLiteral("link.json");
-    expect("link: target fixture", write_raw(QStringLiteral("link-target.json"), "not json"));
-    expect("link: fixture", symlink("link-target.json", QFile::encodeName(json_store_path(linked)).constData()) == 0);
-    expect("link: loads empty", json_store_load_array(linked).isEmpty());
-    expect("link: saved", json_store_save_array(linked, rows));
-    expect("link: the link itself is kept", QFileInfo(kept(linked, 1)).symLinkTarget().endsWith("link-target.json"));
-    expect("link: its target is untouched", raw(json_store_path(QStringLiteral("link-target.json"))) == "not json");
-    expect("link: the path is a file with the new list",
-           !QFileInfo(json_store_path(linked)).isSymLink() && json_store_load_array(linked) == rows);
-    remove_kept(linked, 1);
 
     if (geteuid() == 0) {
         DSD_FPRINTF(stderr, "note: running as root, the unreadable-mode cases are skipped\n");
@@ -1702,32 +1737,32 @@ test_roaming_prefs() {
     for (const QString& key : {maxKey, marginKey, QStringLiteral("roaming/enabled"), unitKey}) {
         stored.remove(key);
     }
-    const auto near = [](double a, double b) { return std::fabs(a - b) < 1e-9; };
+    const auto close_to = [](double a, double b) { return std::fabs(a - b) < 1e-9; };
     constexpr double kMile = 1.609344;
     AppPrefs prefs;
     int changes = 0;
     QObject::connect(&prefs, &AppPrefs::roamingDistancesChanged, &prefs, [&changes]() { ++changes; });
     expect("roaming is off by default", !prefs.roamingEnabled());
     expect("unset, miles: 60 mi and 1 mi",
-           near(prefs.roamingMaxDistanceKm(), 60 * kMile) && near(prefs.roamingMarginKm(), 1 * kMile));
+           close_to(prefs.roamingMaxDistanceKm(), 60 * kMile) && close_to(prefs.roamingMarginKm(), 1 * kMile));
     expect("the miles choices", prefs.roamingMaxDistanceChoices().size() == 4
-                                    && near(prefs.roamingMaxDistanceChoices().at(2).toDouble(), 60 * kMile)
+                                    && close_to(prefs.roamingMaxDistanceChoices().at(2).toDouble(), 60 * kMile)
                                     && prefs.roamingMarginChoices().size() == 3
-                                    && near(prefs.roamingMarginChoices().at(0).toDouble(), 0.5 * kMile));
+                                    && close_to(prefs.roamingMarginChoices().at(0).toDouble(), 0.5 * kMile));
     prefs.setMetricUnits(true);
     expect("a unit change is a distance change", changes == 1);
     expect("unset, metric: 100 km and 2 km",
-           near(prefs.roamingMaxDistanceKm(), 100) && near(prefs.roamingMarginKm(), 2));
+           close_to(prefs.roamingMaxDistanceKm(), 100) && close_to(prefs.roamingMarginKm(), 2));
     expect("the km choices", prefs.roamingMaxDistanceChoices() == QVariantList({25.0, 50.0, 100.0, 200.0})
                                  && prefs.roamingMarginChoices() == QVariantList({1.0, 2.0, 5.0}));
     prefs.setRoamingMaxDistanceKm(100);
     expect("picking the default stores it", changes == 2 && stored.contains(maxKey));
     prefs.setMetricUnits(false);
-    expect("a picked value stays when the unit changes", near(prefs.roamingMaxDistanceKm(), 100));
+    expect("a picked value stays when the unit changes", close_to(prefs.roamingMaxDistanceKm(), 100));
     prefs.setRoamingMaxDistanceKm(15 * kMile);
-    expect("a miles choice is stored in km", near(stored.value(maxKey).toDouble(), 15 * kMile));
+    expect("a miles choice is stored in km", close_to(stored.value(maxKey).toDouble(), 15 * kMile));
     prefs.setMetricUnits(true);
-    expect("and kept in metric", near(prefs.roamingMaxDistanceKm(), 15 * kMile));
+    expect("and kept in metric", close_to(prefs.roamingMaxDistanceKm(), 15 * kMile));
     const int before = changes;
     for (const double bad :
          {37.0, 0.0, -100.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
@@ -1735,13 +1770,13 @@ test_roaming_prefs() {
         prefs.setRoamingMarginKm(bad);
     }
     expect("a value no unit offers is refused without a write",
-           changes == before && near(stored.value(maxKey).toDouble(), 15 * kMile) && !stored.contains(marginKey));
+           changes == before && close_to(stored.value(maxKey).toDouble(), 15 * kMile) && !stored.contains(marginKey));
     prefs.setRoamingMarginKm(5);
     prefs.setRoamingMarginKm(5);
-    expect("the same choice again is no change", changes == before + 1 && near(prefs.roamingMarginKm(), 5));
+    expect("the same choice again is no change", changes == before + 1 && close_to(prefs.roamingMarginKm(), 5));
     for (const QVariant& damaged : {QVariant(37.0), QVariant(QStringLiteral("far")), QVariant(-1)}) {
         stored.setValue(maxKey, damaged);
-        expect("a stored value no unit offers reads as the default", near(prefs.roamingMaxDistanceKm(), 100));
+        expect("a stored value no unit offers reads as the default", close_to(prefs.roamingMaxDistanceKm(), 100));
     }
     prefs.setRoamingEnabled(true);
     expect("the switch persists",
@@ -1762,7 +1797,7 @@ test_map_prefs() {
         return QVariantMap{
             {QStringLiteral("latitude"), lat}, {QStringLiteral("longitude"), lon}, {QStringLiteral("zoom"), zoom}};
     };
-    const auto near = [](const QVariantMap& got, const QVariantMap& want) {
+    const auto close_to = [](const QVariantMap& got, const QVariantMap& want) {
         for (const char* key : {"latitude", "longitude", "zoom"}) {
             if (!got.contains(QLatin1String(key))
                 || std::fabs(got.value(QLatin1String(key)).toDouble() - want.value(QLatin1String(key)).toDouble())
@@ -1821,12 +1856,12 @@ test_map_prefs() {
         }
         expect("map: a view off the map, or not a view, is refused", views == 0 && prefs.mapViewport().isEmpty());
         prefs.setMapViewport(view(22.5, 45.0, 12.25));
-        expect("map: a view reads back at once", views == 1 && near(prefs.mapViewport(), view(22.5, 45.0, 12.25)));
+        expect("map: a view reads back at once", views == 1 && close_to(prefs.mapViewport(), view(22.5, 45.0, 12.25)));
         expect("map: and waits before it is written", !prefs_file().contains(QStringLiteral("map/viewport")));
         prefs.setMapViewport(view(22.5, 45.0, 12.25));
         expect("map: the same view again is no change", views == 1);
         prefs.setMapViewport(view(10.0, 20.0, 4.0));
-        expect("map: the newest view wins", views == 2 && near(prefs.mapViewport(), view(10.0, 20.0, 4.0)));
+        expect("map: the newest view wins", views == 2 && close_to(prefs.mapViewport(), view(10.0, 20.0, 4.0)));
         // Up to 5 s for the 1 s timer, so a slowed sanitizer run does not flake.
         for (int i = 0; i < 100 && !prefs_file().contains(QStringLiteral("map/viewport")); ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -1836,7 +1871,7 @@ test_map_prefs() {
         prefs.setMapViewport(view(-30.0, -60.0, 8.0));
         prefs.onApplicationStateChanged(Qt::ApplicationActive);
         expect("map: staying in the foreground writes nothing yet",
-               !near(AppPrefs().mapViewport(), view(-30.0, -60.0, 8.0)));
+               !close_to(AppPrefs().mapViewport(), view(-30.0, -60.0, 8.0)));
         prefs.onApplicationStateChanged(Qt::ApplicationSuspended);
         {
             // On disk at once, with no event to come: a suspended app may get none.
@@ -1845,14 +1880,14 @@ test_map_prefs() {
             expect("map: leaving the foreground writes the held view to the file",
                    ini.readAll().contains("-300000000"));
         }
-        expect("map: and a restart reads it", near(AppPrefs().mapViewport(), view(-30.0, -60.0, 8.0)));
+        expect("map: and a restart reads it", close_to(AppPrefs().mapViewport(), view(-30.0, -60.0, 8.0)));
         // The edges of the map are views too: the projection's latitude limit, the antimeridian, both zoom ends.
         prefs.setMapViewport(view(85.05112877980659, 180.0, 19.0));
         expect("map: the north-east edge at the closest zoom",
-               near(prefs.mapViewport(), view(85.0511287, 180.0, 19.0)));
+               close_to(prefs.mapViewport(), view(85.0511287, 180.0, 19.0)));
         prefs.setMapViewport(view(-85.05112877980659, -180.0, 0.0));
         expect("map: the south-west edge at the widest zoom",
-               near(prefs.mapViewport(), view(-85.0511287, -180.0, 0.0)));
+               close_to(prefs.mapViewport(), view(-85.0511287, -180.0, 0.0)));
         prefs.setMapTilesEnabled(true);
         prefs.setMapViewport(view(22.5, 45.0, 12.25));
     }
@@ -1860,7 +1895,7 @@ test_map_prefs() {
         const AppPrefs reloaded;
         expect("map: the switch persists", reloaded.mapTilesEnabled());
         expect("map: a view held when the app closes is written then",
-               near(reloaded.mapViewport(), view(22.5, 45.0, 12.25)));
+               close_to(reloaded.mapViewport(), view(22.5, 45.0, 12.25)));
     }
     {
         AppPrefs prefs;
@@ -1881,7 +1916,7 @@ test_map_prefs() {
     }
     stored.setValue(QStringLiteral("map/viewport"),
                     QStringLiteral("{\"latE7\":225000000,\"lonE7\":-450000000,\"zoomE3\":3500}"));
-    expect("map: a stored view reads in degrees", near(AppPrefs().mapViewport(), view(22.5, -45.0, 3.5)));
+    expect("map: a stored view reads in degrees", close_to(AppPrefs().mapViewport(), view(22.5, -45.0, 3.5)));
     stored.setValue(QStringLiteral("map/ageFilter"), QStringLiteral("soon"));
     expect("map: an age that is no number reads as all", AppPrefs().mapAgeFilter() == 0);
     stored.setValue(QStringLiteral("map/ageFilter"), 120);
@@ -2151,17 +2186,12 @@ test_app_receiver_pref() {
     stored.remove(QStringLiteral("listen/acceptedStartReceiver"));
 }
 
-#ifndef _WIN32
 /* Gate r5 L2 (r5t): a receiver choice and the RTL bias tee it powers go to the file in one checked write. Stored, both
    are on the file when the call returns; one the file cannot take is not reported stored: neither changes, in this
    process or on the file (its bytes, which a sync once the file takes writes again are the same), nothing notifies,
    and a write once the file takes it again works. */
 void
 test_app_receiver_write_failure() {
-    if (geteuid() == 0) {
-        DSD_FPRINTF(stderr, "note: running as root, the unwritable settings case is skipped\n");
-        return;
-    }
     QSettings stored = prefs_file();
     stored.remove(QStringLiteral("receiver/choice"));
     stored.remove(QStringLiteral("tuner/biasTee"));
@@ -2173,17 +2203,21 @@ test_app_receiver_write_failure() {
     const QByteArray before = raw(path);
     expect("both are on the file when it returns",
            before.contains("biasTee=true") && before.contains("00000102") && before.contains("usb"));
-    const QByteArray file = QFile::encodeName(path);
-    const QByteArray folder = QFile::encodeName(QFileInfo(path).absolutePath());
     int changes = 0;
     QObject::connect(&prefs, &AppPrefs::appReceiverChanged, &prefs, [&changes]() { ++changes; });
     QObject::connect(&prefs, &AppPrefs::biasTeeChanged, &prefs, [&changes]() { ++changes; });
-    expect("lock: the file and its folder", chmod(file.constData(), 0400) == 0 && chmod(folder.constData(), 0500) == 0);
+    DsdTestDeniedAccess fileLock(path, DsdTestDeniedAccess::Access::Write);
+    DsdTestDeniedAccess folderLock(QFileInfo(path).absolutePath(), DsdTestDeniedAccess::Access::Write);
+    expect("lock: the file and its folder", fileLock.applied() && folderLock.applied());
+    if (QFile(path).open(QIODevice::ReadWrite)) {
+        DSD_FPRINTF(stderr, "note: a privileged user, the unwritable settings case is skipped\n");
+        return;
+    }
     const bool saved = prefs.setAppReceiver({{"kind", "rtltcp"}, {"host", "10.0.2.2"}, {"port", 1234}}, false);
     const QString kindAfter = prefs.appReceiver().value("kind").toString();
     const bool teeAfter = prefs.biasTee();
     const QByteArray locked = raw(path);
-    expect("unlock", chmod(folder.constData(), 0700) == 0 && chmod(file.constData(), 0600) == 0);
+    expect("unlock", folderLock.restore() && fileLock.restore());
     expect("a write the file cannot take is refused", !saved && changes == 0);
     expect("neither changes in this process", kindAfter == QStringLiteral("usb") && teeAfter);
     stored.sync();
@@ -2196,7 +2230,6 @@ test_app_receiver_write_failure() {
     stored.remove(QStringLiteral("receiver/choice"));
     stored.remove(QStringLiteral("tuner/biasTee"));
 }
-#endif
 
 /* Issue #646: the Listen tab last chosen, one of three ids, Systems for anything else. */
 void
@@ -2314,14 +2347,14 @@ test_migration_write_failure() {
     const QString store = QStringLiteral("saved_systems.json");
     expect("legacy fixture saved", json_store_save_array(store, QJsonArray{QJsonObject{{"name", "legacy"}}}));
     const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    const auto permissions = QFile::permissions(directory);
-    expect("migration directory made read only", QFile::setPermissions(directory, QFile::ReadOwner | QFile::ExeOwner));
+    DsdTestDeniedAccess readOnly(directory, DsdTestDeniedAccess::Access::Write);
+    expect("migration directory made read only", readOnly.applied());
     count_migration_warnings();
     const int before = g_migration_warnings;
     SavedSystemsModel model;
     expect("migration warns once when write fails", g_migration_warnings - before == 1);
     expect("failed migration keeps readable row", model.count() == 1);
-    expect("migration permissions restored", QFile::setPermissions(directory, permissions));
+    expect("migration permissions restored", readOnly.restore());
 }
 
 void
@@ -2928,9 +2961,8 @@ test_load_migrates_orphaned_avoid() {
 
     expect("orphan: unsaved fixture", json_store_save_array(store, QJsonArray{row("Orphan", 0, 0)}));
     const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    const auto permissions = QFile::permissions(directory);
-    expect("orphan: data directory made read only",
-           QFile::setPermissions(directory, QFile::ReadOwner | QFile::ExeOwner));
+    DsdTestDeniedAccess readOnly(directory, DsdTestDeniedAccess::Access::Write);
+    expect("orphan: data directory made read only", readOnly.applied());
     count_migration_warnings();
     const int before = g_migration_warnings;
     {
@@ -2938,7 +2970,7 @@ test_load_migrates_orphaned_avoid() {
         expect("orphan: an unsaved clear still clears in memory", !model.get(0).value("avoidSite").toBool());
     }
     expect("orphan: an unsaved clear warns once", g_migration_warnings - before == 1);
-    expect("orphan: data directory permissions restored", QFile::setPermissions(directory, permissions));
+    expect("orphan: data directory permissions restored", readOnly.restore());
     SavedSystemsModel model;
     empty_systems(model);
 }
@@ -6057,6 +6089,8 @@ main(int argc, char** argv) {
     test_json_store();
     test_json_store_read();
     test_json_store_keep_aside();
+    test_json_store_keep_aside_link();
+    test_json_store_saves_beside_a_reader();
 #ifndef _WIN32
     test_json_store_keep_aside_posix();
 #endif
@@ -6079,9 +6113,7 @@ main(int argc, char** argv) {
     test_systems_sort_pref();
     test_compact_view_pref();
     test_app_receiver_pref();
-#ifndef _WIN32
     test_app_receiver_write_failure();
-#endif
     test_roaming_prefs();
     test_map_prefs();
     test_hangtime_unreadable_value();

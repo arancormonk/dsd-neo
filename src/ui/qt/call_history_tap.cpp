@@ -83,10 +83,10 @@ CallHistorySpill::truncateIfSize(qint64 size) {
         return false;
     }
 #endif
-    if (size <= 0 || QFileInfo(m_path).size() != size) {
-        return false;
-    }
-    return QFile::resize(m_path, 0);
+    // Sized through its handle, as open() and empty() size it.
+    QFile file(m_path);
+    return size > 0 && file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly) && file.size() == size
+           && file.resize(0);
 }
 
 bool
@@ -98,7 +98,13 @@ CallHistorySpill::empty() const {
         // I/O error) may hide lines a later fold would read.
         return json_store_definitely_missing(m_path);
     }
-    return info.isFile() && info.size() == 0;
+    if (!info.isFile()) {
+        return false;
+    }
+    // Sized through a handle: on Windows QFileInfo describes a link itself, which holds nothing, not the file it
+    // names.
+    QFile file(m_path);
+    return file.open(QIODevice::ReadOnly) && file.size() == 0;
 }
 
 void

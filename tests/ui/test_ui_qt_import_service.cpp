@@ -40,6 +40,7 @@
 #include "document_import_transport.h"
 #include "import_service.h"
 #include "json_store.h"
+#include "qt_fs_fixtures.h"
 
 using dsd_qt::DecoderHost;
 using dsd_qt::DocumentImportTransport;
@@ -252,9 +253,7 @@ test_sweep() {
     write_file(root + QStringLiteral("/left-over/a.csv"), "stale");
     write_file(root + QStringLiteral("/left-over/lib/bundles/x/b.csv"), "stale");
     write_file(root + QStringLiteral("/.hidden"), "stale");
-#ifndef _WIN32
-    CHECK(QFile::link(outside.path(), root + QStringLiteral("/link")), "a link out of staging is made");
-#endif
+    CHECK(dsd_test_qt_symlink(outside.path(), root + QStringLiteral("/link")), "a link out of staging is made");
     ImportService::sweepStaging();
     CHECK(!QFileInfo::exists(root), "the sweep removes the whole staging folder");
     CHECK(read_file(kept) == "mine", "the sweep follows no link out of staging");
@@ -262,12 +261,10 @@ test_sweep() {
     ImportService::sweepStaging();
     CHECK(!QFileInfo::exists(root), "a sweep with nothing to sweep is harmless");
 
-#ifndef _WIN32
-    CHECK(QFile::link(outside.path(), root), "staging made a link to another folder");
+    CHECK(dsd_test_qt_symlink(outside.path(), root), "staging made a link to another folder");
     ImportService::sweepStaging();
     CHECK(!QFileInfo::exists(root) && !QFileInfo(root).isSymLink(), "a staging link is removed");
     CHECK(read_file(kept) == "mine", "and the folder it named is left alone");
-#endif
     QFile::remove(library);
 }
 

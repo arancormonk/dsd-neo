@@ -22,6 +22,9 @@
 #include <QList>
 #include <QMap>
 #include <QObject>
+#ifdef _WIN32
+#include <QProcess>
+#endif
 #include <QRegularExpression>
 #include <QSet>
 #include <QSignalSpy>
@@ -91,6 +94,7 @@ extern "C" {
 #include "imported_files_model.h"
 #include "json_store.h"
 #include "platform_path.h"
+#include "qt_fs_fixtures.h"
 #include "saved_systems_model.h"
 
 namespace {
@@ -131,8 +135,10 @@ struct TestDocuments {
     std::condition_variable stuckChanged;
     /* Every request a cancel reached, in order. */
     QList<qint64> cancels;
-    /* Fault injection: a copy of a reference ending in this leaves a copy nobody may read (POSIX; not as root). */
+    /* Fault injection: a copy of a reference ending in this leaves a copy nobody may read (but root), as long as the
+       lock on it is held. */
     QString unreadableCopy;
+    std::unique_ptr<DsdTestDeniedAccess> unreadableLock;
 };
 
 /* A content provider's documents for the import copies: a reference the test names maps to a local file. */
@@ -150,7 +156,8 @@ class TestTransport : public dsd_qt::DocumentImportTransport {
         {
             const std::lock_guard<std::mutex> guard(m_documents->lock);
             m_documents->references.append(reference);
-            refused = m_documents->urisOnly && QUrl(reference).scheme().isEmpty();
+            // A drive letter is no scheme ("C:/keys.csv").
+            refused = m_documents->urisOnly && (QUrl(reference).scheme().isEmpty() || QDir::isAbsolutePath(reference));
             mapped = m_documents->files.value(reference, reference);
             halfway = !m_documents->failHalfway.isEmpty() && reference == m_documents->failHalfway;
             stuck = !m_documents->stuck.isEmpty() && reference == m_documents->stuck;
@@ -178,7 +185,9 @@ class TestTransport : public dsd_qt::DocumentImportTransport {
         }
         const int rc = DocumentImportTransport::copy(request, mapped, destPath, maxBytes);
         if (unreadable && rc == dsd_qt::DecoderHost::DocumentCopied) {
-            (void)QFile::setPermissions(destPath, QFileDevice::Permissions());
+            const std::lock_guard<std::mutex> guard(m_documents->lock);
+            m_documents->unreadableLock =
+                std::make_unique<DsdTestDeniedAccess>(destPath, DsdTestDeniedAccess::Access::Read);
         }
         return rc;
     }
@@ -1057,7 +1066,7 @@ test_unreadable_index_is_kept() {
            dsd_qt::json_store_load_array(QStringLiteral("imported_files.json")).size() == 1);
 }
 
-#ifndef _WIN32
+#ifndef _WIN32 // Windows looks a file up without asking for its folder's permission
 /* Issue #828: a stored copy in a folder that cannot be searched is not known to be gone. Its row stays and is not
  * handed on for its references to be cleared; only a confirmed absence prunes it. */
 void
@@ -1268,14 +1277,11 @@ test_session_files_kept_while_listening() {
 
     // Add sites reuses a list only while it is a regular file it can open: never a link left at its path.
     expect("readable: a library list", model.rowFileReadable(otherPath));
-#ifndef Q_OS_WIN
-    // QFile::link() makes a filesystem link here (a shell shortcut on Windows, which is a regular file).
     const QString moved = otherPath + QStringLiteral(".moved");
     expect("readable: moved aside", QFile::rename(otherPath, moved));
-    const bool linked = QFile::link(moved, otherPath);
+    const bool linked = dsd_test_qt_symlink(moved, otherPath);
     expect("readable: a link at the path is not reused", linked && !model.rowFileReadable(otherPath));
     expect("readable: put back", (!linked || QFile::remove(otherPath)) && QFile::rename(moved, otherPath));
-#endif
 
     // Stopped: the files are the library's alone again.
     expect("stopped: the list can go", model.canRemove(model.rowForPath(groupPath)));
@@ -1402,7 +1408,12 @@ test_failed_update_leaves_the_file(bool viaRefresh) {
     expect("failed update installed nothing", !g_update_installed.load());
     expect("failed update keeps the file", read_file(path) == before);
     expect("failed update alias appended", decoder.appendAlias(789) == 0);
-    expect("failed update alias landed", read_file(path) == before + "789,D,Learned\n");
+#ifdef _WIN32
+    const QByteArray lineEnd("\r\n"); // the decoder writes the list as the platform's text
+#else
+    const QByteArray lineEnd("\n");
+#endif
+    expect("failed update alias landed", read_file(path) == before + "789,D,Learned" + lineEnd);
     expect("failed update decoder save after both", decoder.save() == 0);
     model.remove(model.rowForPath(path));
 }
@@ -1636,11 +1647,15 @@ unblockIndex() {
     return QDir().rmdir(store) && QFile::rename(store + QStringLiteral(".held"), store);
 }
 
-/* Make the library folder read-only; false when this system still lets the owner add a file there (root, Windows). */
+/* The library folder's read-only state, from makeImportsReadOnly() to makeImportsWritable(). */
+std::unique_ptr<DsdTestDeniedAccess> g_importsLock;
+
+/* Make the library folder read-only; false when this system still lets its owner add a file there (root). */
 bool
 makeImportsReadOnly() {
     const QString dir = importsDirPath();
-    QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+    g_importsLock = std::make_unique<DsdTestDeniedAccess>(dir, DsdTestDeniedAccess::Access::Write);
+    expect("the library folder is made read-only", g_importsLock->applied());
     QFile probe(dir + QStringLiteral("/probe"));
     if (probe.open(QIODevice::WriteOnly)) {
         probe.close();
@@ -1652,7 +1667,8 @@ makeImportsReadOnly() {
 
 void
 makeImportsWritable() {
-    QFile::setPermissions(importsDirPath(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    expect("the library folder is writable again", g_importsLock != nullptr && g_importsLock->restore());
+    g_importsLock.reset();
 }
 
 /* A removal whose index save failed leaves its row naming a path whose file is gone. An import of the same name
@@ -2892,7 +2908,8 @@ test_generated_batch_adopt() {
     // The app stops after a file was published and before the index listed it: the file was journaled before the move,
     // so the next load removes it.
     {
-        QTemporaryDir staging;
+        // Beside the library, as the app stages: a file is published by a move, which never crosses volumes.
+        QTemporaryDir staging(dsd_qt::json_store_path(QStringLiteral("batch-XXXXXX")));
         const QString staged = staging.filePath("staged.csv");
         expect("batch: staged copy", write_file(staged, chanABytes));
         QString orphan;
@@ -3272,7 +3289,79 @@ test_cleanup_keeps_revisions_other_rows_reach() {
     }
 }
 
-#ifndef _WIN32
+#ifdef _WIN32
+/* Make @p junction a junction to the folder @p target. */
+bool
+make_junction(const QString& target, const QString& junction) {
+    QProcess mklink;
+    mklink.setProgram(QStringLiteral("cmd.exe"));
+    mklink.setNativeArguments(QStringLiteral("/c mklink /J \"%1\" \"%2\"")
+                                  .arg(QDir::toNativeSeparators(junction), QDir::toNativeSeparators(target)));
+    mklink.start();
+    return mklink.waitForFinished() && mklink.exitCode() == 0 && QFileInfo(junction).isJunction();
+}
+#endif
+
+/* Removing a bundle removes the links inside it, never what they name (on Windows a junction and a symbolic link). */
+void
+test_bundle_removal_follows_no_link() {
+    TestHost host;
+    const QTemporaryDir source;
+    const QTemporaryDir outside;
+    const QString kept = outside.filePath("kept.txt");
+    const QString bundled = source.filePath("bundled.csv");
+    expect("bundle link fixtures",
+           write_file(kept, "mine\n") && write_file(source.filePath("keys.csv"), "keyid,value\n02,ABCDE\n")
+               && write_file(bundled, "channel,frequency,mode,keys_hex_csv\n1,851012500,p25,keys.csv\n"));
+    dsd_qt::ImportedFilesModel model(&host);
+    const QString stored = importAndWait(model, bundled, "bundled.csv", "chan").value("path").toString();
+    const QString root = model.get(model.rowForPath(stored)).value("bundleRoot").toString();
+    expect("a bundle to link in", !root.isEmpty());
+    if (root.isEmpty()) {
+        return;
+    }
+    expect("a folder link in the bundle", dsd_test_qt_symlink(outside.path(), root + "/linked"));
+#ifdef _WIN32
+    expect("a junction in the bundle", make_junction(outside.path(), root + "/joined"));
+#endif
+    expect("the bundle's row is removed", model.remove(model.rowForPath(stored)));
+    expect("the bundle goes with its links", !QFileInfo::exists(root));
+    expect("what the links name stays", read_file(kept) == "mine\n");
+}
+
+/* A saved system that names a revision's file in another case still keeps it, where case does not tell names apart. */
+void
+test_cleanup_matches_other_case() {
+    const QString data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QDir(data).removeRecursively();
+    TestHost host;
+    const QTemporaryDir source;
+    const QString bundled = source.filePath("bundled.csv");
+    expect("other-case fixtures",
+           write_file(source.filePath("keys.csv"), "keyid,value\n02,ABCDE\n")
+               && write_file(bundled, "channel,frequency,mode,keys_hex_csv\n1,851012500,p25,keys.csv\n"));
+    dsd_qt::ImportService service(host.importTransport());
+    dsd_qt::ImportedFilesModel model(&host, &service);
+    const QString stored = importAndWait(model, bundled, "bundled.csv", "chan").value("path").toString();
+    waitForWorker(service);
+    const QString named =
+        model.get(model.rowForPath(stored)).value("bundleRoot").toString() + "/44444444-4444-4444-4444-444444444444";
+    const QString file = named + "/0.csv";
+    expect("a revision", QDir().mkpath(named) && write_file(file, "id,value\n1,1\n"));
+    if (QFileInfo::exists(file.toUpper())) {
+        expect("a saved system names it in another case",
+               dsd_qt::json_store_save_array("saved_systems.json",
+                                             QJsonArray{QJsonObject{{"keyCsvPath", file.toUpper()}}}));
+        expect("the bundle is replaced",
+               importAndWait(model, bundled, "bundled.csv", "chan", stored).value("ok").toBool());
+        waitForWorker(service);
+        expect("the cleanup keeps what another case names", QFileInfo::exists(file));
+        QFile::remove(dsd_qt::json_store_path("saved_systems.json"));
+    }
+    model.remove(model.rowForPath(stored));
+    waitForWorker(service);
+}
+
 /* A reference spelled through a link to the library (as /data/data is to /data/user/0 on Android) still keeps its file:
    a stored map's option cell and a saved system's key list name A's revisions through a symlinked alias of imports/.
    The cleanup after a replace, the startup cleanup and journal recovery compare canonical paths. */
@@ -3309,7 +3398,7 @@ test_cleanup_matches_linked_spellings() {
         const auto linked = [&alias](const QString& path) { return alias + path.mid(importsDirPath().size()); };
         linkedKeys = linked(keys);
         expect("a linked alias of the library", keys.startsWith(importsDirPath() + '/')
-                                                    && QFile::link(importsDirPath(), alias)
+                                                    && dsd_test_qt_symlink(importsDirPath(), alias)
                                                     && QFileInfo::exists(linkedKeys));
         expect("B and a saved system name A's revisions through the alias",
                write_file(b, "channel,frequency,mode,options\n1,851012500,p25,-K \"" + linkedKeys.toUtf8() + "\"\n")
@@ -3341,9 +3430,12 @@ test_cleanup_matches_linked_spellings() {
         waitForWorker(service);
     }
     QFile::remove(dsd_qt::json_store_path("saved_systems.json"));
-    QFile::remove(alias);
-}
+#ifdef _WIN32
+    expect("the alias is removed", QDir().rmdir(alias)); // a link to a folder goes as a folder there
+#else
+    expect("the alias is removed", QFile::remove(alias));
 #endif
+}
 
 } // namespace
 
@@ -3764,7 +3856,7 @@ test_target_bundle() {
            !read_file(dsd_qt::json_store_path("imported_files.json")).contains("0123456789"));
     const auto original = read_file(path);
     expect("notes and CRLF preserved", original.contains("\"note, keep\"") && original.contains("\r\n"));
-    expect("private target file", !(QFile::permissions(path) & (QFileDevice::ReadGroup | QFileDevice::ReadOther)));
+    expect("private target file", dsd_test_qt_owner_only(path));
     dsd_trunk_scan_target_list parsed{};
     char error[512] = {};
     expect("rewritten file parses",
@@ -4425,14 +4517,12 @@ test_confined_companion_lookup() {
                   "3,851037500,p25,../outside.csv\n4,851050000,p25,"
                   + outsideAbsolute + "\n5,851062500,p25," + insideAbsolute + "\n";
     QStringList confinedOut = {QStringLiteral("../outside.csv"), outsideAbsolute, insideAbsolute};
-#ifndef _WIN32
-    fixtures = fixtures && QFile::link(elsewhere + "/target.csv", folder + "/link.csv")
-               && QFile::link(folder + "/sub/real.csv", folder + "/inlink.csv");
+    fixtures = fixtures && dsd_test_qt_symlink(elsewhere + "/target.csv", folder + "/link.csv")
+               && dsd_test_qt_symlink(folder + "/sub/real.csv", folder + "/inlink.csv");
     csv += "6,851075000,p25,link.csv\n7,851087500,p25,inlink.csv\n";
     // A link is never looked up (issue #1111), even one that stays in the tree.
     confinedOut.append(QStringLiteral("link.csv"));
     confinedOut.append(QStringLiteral("inlink.csv"));
-#endif
     confinedOut.sort();
     const QString primary = folder + "/chan.csv";
     expect("confinement fixtures", fixtures && write_file(primary, csv.toUtf8()));
@@ -4504,13 +4594,9 @@ test_confined_companion_lookup() {
     // Without the browser (the desktop) every file the CSV names is found, as before.
     host.browser = false;
     result = importAndWait(model, QUrl::fromLocalFile(primary).toString(), "chan.csv", "chan");
-#ifndef _WIN32
     expect("unconfined: every companion but the links is found",
            result.value("error") == "companions"
                && requiredLabels(result) == QStringList{QStringLiteral("inlink.csv"), QStringLiteral("link.csv")});
-#else
-    expect("unconfined: every companion is found", result.value("ok").toBool());
-#endif
     result =
         importAndWait(model, QUrl::fromLocalFile(folder + "/targets.csv").toString(), "targets.csv", "trunkTargets");
     expect("unconfined: a nested map's companions are found", result.value("ok").toBool());
@@ -4542,6 +4628,13 @@ companion_after(const QString& stored, const QByteArray& marker) {
     }
     return end == begin ? QByteArray()
                         : read_file(QFileInfo(stored).dir().filePath(QString::fromUtf8(map.mid(begin, end - begin))));
+}
+
+/* Whether this process may read @p path (root may, whatever the file's permissions say). */
+static bool
+opens(const QString& path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly);
 }
 
 /* Whether @p result asked for exactly the companions labelled @p labels and imported nothing. */
@@ -4645,7 +4738,7 @@ test_companion_lookup_markers() {
 
     // A map in a folder whose path the decoder's second expansion reads: every companion is asked for.
     QStringList markedFolders = {QStringLiteral("$T1111_DIR"), QStringLiteral("~"), QStringLiteral("a/~/b")};
-#ifndef _WIN32
+#ifndef _WIN32 // a backslash separates folders there
     markedFolders << QStringLiteral("x\\~") << QStringLiteral("x\\~\\y");
 #endif
     for (const QString& folder : markedFolders) {
@@ -4774,7 +4867,6 @@ test_companion_lookup_limits() {
     }
 }
 
-#ifndef _WIN32
 /* Issue #1111: the decoder never opens a link at a companion's own name, so the import does not look one up: it asks,
    and never falls back to a same-named file of the bundle it replaces. */
 static void
@@ -4786,7 +4878,7 @@ test_companion_links() {
     const QString dir = source.path();
     const QByteArray header(kMapHeader);
     expect("link fixtures", write_private_file(source.filePath("real.csv"), kKeysRead)
-                                && QFile::link(source.filePath("real.csv"), source.filePath("link.csv")));
+                                && dsd_test_qt_symlink(source.filePath("real.csv"), source.filePath("link.csv")));
     auto result = import_named(model, dir, "linked.csv", header + "1,464125000,dmr,-K link.csv\n");
     expect("a link is asked for", asked_for(result, {"link.csv"}));
 
@@ -4801,7 +4893,7 @@ test_companion_links() {
     QTemporaryDir update;
     expect("the update's link",
            write_private_file(elsewhere.filePath("other.csv"), kKeysRead)
-               && QFile::link(elsewhere.filePath("other.csv"), update.filePath("keys.csv"))
+               && dsd_test_qt_symlink(elsewhere.filePath("other.csv"), update.filePath("keys.csv"))
                && write_private_file(update.filePath("stored.csv"), header + "1,464125000,dmr,-K keys.csv\n"));
     result = importAndWait(model, update.filePath("stored.csv"), "stored.csv", "chan", rowPath(model, row));
     expect("a refused link never falls back to the stored bundle's file", asked_for(result, {"keys.csv"}));
@@ -4812,17 +4904,18 @@ test_companion_links() {
 
     // A regular file the decoder's opener cannot read (no read permission): asked for, never a failed copy, and never
     // the stored bundle's own keys.csv. Root reads any file, so this runs only as another user.
-    if (geteuid() != 0) {
-        QTemporaryDir locked;
-        const QString lockedKeys = locked.filePath("keys.csv");
-        expect("an unreadable companion",
-               write_private_file(lockedKeys, kKeysRead)
-                   && QFile::setPermissions(lockedKeys, QFileDevice::Permissions())
-                   && write_private_file(locked.filePath("stored.csv"), header + "1,464125000,dmr,-K keys.csv\n"));
+    QTemporaryDir locked;
+    const QString lockedKeys = locked.filePath("keys.csv");
+    expect("a companion to lock", write_private_file(lockedKeys, kKeysRead));
+    DsdTestDeniedAccess keysLock(lockedKeys, DsdTestDeniedAccess::Access::Read);
+    expect("an unreadable companion", keysLock.applied());
+    if (!opens(lockedKeys)) {
+        expect("the map that names it",
+               write_private_file(locked.filePath("stored.csv"), header + "1,464125000,dmr,-K keys.csv\n"));
         result = importAndWait(model, locked.filePath("stored.csv"), "stored.csv", "chan", rowPath(model, row));
         expect("an unreadable companion is asked for, never the stored bundle's file", asked_for(result, {"keys.csv"}));
-        (void)QFile::setPermissions(lockedKeys, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     }
+    keysLock.restore();
     if (row >= 0) {
         model.remove(row);
     }
@@ -4840,14 +4933,13 @@ test_companion_links() {
     expect("a detached copy whose revision file is a link",
            QFile::copy(stored, detached.filePath("targets.csv"))
                && QDir(detached.path()).mkpath(QFileInfo(revisionFile).path())
-               && QFile::link(stored_target_channel(stored), detached.filePath(revisionFile)));
+               && dsd_test_qt_symlink(stored_target_channel(stored), detached.filePath(revisionFile)));
     result = importAndWait(model, detached.filePath("targets.csv"), "targets.csv", "trunkTargets", stored);
     expect("a linked revision file is asked for", asked_for(result, {revisionFile}));
     if (targetRow >= 0) {
         model.remove(targetRow);
     }
 }
-#endif
 
 /* Issue #1111: an options or key-file cell that is not UTF-8 refuses the map (the app holds those names as text); a
    map's other bytes, its line ends and the white space around a rewritten name stay exactly as written; a key cell on
@@ -4929,13 +5021,8 @@ test_awaiting_document_fetched_once() {
     QTemporaryDir source;
     TestHost host;
     dsd_qt::ImportedFilesModel model(&host);
-    bool linked = true;
-#ifndef _WIN32
-    linked = write_private_file(source.filePath("real.csv"), "keyid,value\n1,12345\n")
-             && QFile::link(source.filePath("real.csv"), source.filePath("keys.csv"));
-#else
-    // No link here: a key file that is not there is asked for the same way.
-#endif
+    const bool linked = write_private_file(source.filePath("real.csv"), "keyid,value\n1,12345\n")
+                        && dsd_test_qt_symlink(source.filePath("real.csv"), source.filePath("keys.csv"));
     expect("write the shared map",
            linked
                && write_private_file(source.filePath("map.csv"), "channel,frequency,mode,keys_dec_csv\n"
@@ -5009,7 +5096,7 @@ test_alias_folders_keep_their_own_maps() {
                                                   && write_private_file(textDir + "/m.csv", textMap)
                                                   && write_private_file(textDir + "/k.csv", kKeysDecoy)
                                                   && symlink(rawDir.constData(), (root + "/a1").constData()) == 0
-                                                  && QFile::link(textDir, source.filePath("a2")));
+                                                  && dsd_test_qt_symlink(textDir, source.filePath("a2")));
     const auto result = import_named(model, source.path(), "aliases.csv",
                                      QByteArray(kTargetHeader) + "one,p25-trunk,851012500,a1/m.csv,250,,\n"
                                          + "two,p25-trunk,852012500,a2/m.csv,250,,\n",
@@ -5098,29 +5185,27 @@ test_failed_cell_read_stops_the_import() {
     remove_imported(model, result);
 }
 
-#ifndef _WIN32
 /* Issue #1111: an unreadable regular file a standalone map names as -k and as -K: the decoder opener probes it once,
    and each role is asked for. Root reads any file, so this runs only as another user. */
 static void
 test_refused_probe_made_once() {
-    if (geteuid() == 0) {
-        return;
-    }
     QTemporaryDir source;
     TestHost host;
     dsd_qt::ImportedFilesModel model(&host);
     const QString locked = source.filePath("locked.csv");
-    expect("an unreadable key file", write_private_file(locked, "keyid,value\n01,12345\n")
-                                         && QFile::setPermissions(locked, QFileDevice::Permissions()));
+    expect("an unreadable key file", write_private_file(locked, "keyid,value\n01,12345\n"));
+    DsdTestDeniedAccess lock(locked, DsdTestDeniedAccess::Access::Read);
+    expect("the key file is made unreadable", lock.applied());
+    if (opens(locked)) {
+        return;
+    }
     dsd_qt::csv_bundle_test_reset_held_references();
     const auto result =
         import_named(model, source.path(), "locked-roles.csv",
                      QByteArray(kMapHeader) + "1,464125000,dmr,-k locked.csv\n" + "2,464100000,dmr,-K locked.csv\n");
     expect("each role of an unreadable file is asked for", asked_for(result, {"locked.csv", "locked.csv"}));
     expect("an unreadable file is probed once", dsd_qt::csv_bundle_test_opener_probes() == 1);
-    (void)QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 }
-#endif
 
 static void
 test_wrong_kind_pick_on_repeated_reference() {
@@ -5242,10 +5327,14 @@ test_companion_cells_and_bytes() {
     expect("a blank key cell beside options asks for nothing", result.value("ok").toBool());
     remove_imported(model, result);
 
-#ifndef _WIN32
     // A nested map whose copy cannot be read stops the import as this device's failure, before its cells or references
     // are read (as a standalone map's does). Root reads any file, so this runs only as another user.
-    if (geteuid() != 0) {
+    const QString probe = source.filePath("probe.csv");
+    expect("write the read probe", write_private_file(probe, "x\n"));
+    DsdTestDeniedAccess probeLock(probe, DsdTestDeniedAccess::Access::Read);
+    const bool denied = probeLock.applied() && !opens(probe);
+    probeLock.restore();
+    if (denied) {
         expect(
             "write the unreadable nested map",
             write_private_file(source.filePath("unreadmap.csv"),
@@ -5262,8 +5351,8 @@ test_companion_cells_and_bytes() {
                    && result.value("required").toStringList().isEmpty());
         const std::lock_guard<std::mutex> guard(host.shared->lock);
         host.shared->unreadableCopy.clear();
+        host.shared->unreadableLock.reset();
     }
-#endif
 
 #if defined(__linux__)
     // File names that are not UTF-8 (a raw 0xE9), each with a decoy whose name holds U+FFFD beside it.
@@ -5884,9 +5973,9 @@ main(int argc, char** argv) {
     test_take_back_in_one_save();
     test_journal_recovery_keeps_named_revisions();
     test_cleanup_keeps_revisions_other_rows_reach();
-#ifndef _WIN32
     test_cleanup_matches_linked_spellings();
-#endif
+    test_bundle_removal_follows_no_link();
+    test_cleanup_matches_other_case();
     test_channel_bundle();
     test_channel_bundle_quoted_options();
     test_channel_bundle_judges_options_cells_as_the_loader();
@@ -5906,9 +5995,7 @@ main(int argc, char** argv) {
     test_confined_companion_lookup();
     test_companion_lookup_markers();
     test_companion_lookup_limits();
-#ifndef _WIN32
     test_companion_links();
-#endif
 #if defined(__linux__)
     test_companion_lookup_once_per_name();
     test_companion_probe_once_per_path();
@@ -5921,9 +6008,7 @@ main(int argc, char** argv) {
 #endif
     test_wrong_kind_pick_on_repeated_reference();
     test_failed_cell_read_stops_the_import();
-#ifndef _WIN32
     test_refused_probe_made_once();
-#endif
     test_companion_cells_and_bytes();
     test_target_errors_and_opaque_columns();
     test_example_targets();

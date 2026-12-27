@@ -19,6 +19,7 @@
 #include <QUrl>
 #include <QUuid>
 #include <QVariant>
+#include <Qt>
 #include <QtGlobal>
 #include <algorithm>
 #ifdef DSD_NEO_TEST_BUNDLE_HOOKS
@@ -715,7 +716,7 @@ owned_bundle_revision(const QString& dir) {
 void
 remove_bundle_root(const QString& root) {
     if (owned_bundle_root(root)) {
-        QDir(root).removeRecursively();
+        json_store_remove_tree(root);
     }
 }
 
@@ -1501,8 +1502,14 @@ holds_named_file(const QString& dir, const QStringList& named) {
     // Either spelling of the folder: a file that is gone is kept by its spelling alone.
     const QString resolved = resolvedPath(dir) + '/';
     const QString clean = QDir::cleanPath(dir) + '/';
+    // Where case does not tell names apart, a reference spelled in another case names the file all the same.
+#if defined(Q_OS_WIN) || defined(Q_OS_DARWIN)
+    constexpr Qt::CaseSensitivity kCase = Qt::CaseInsensitive;
+#else
+    constexpr Qt::CaseSensitivity kCase = Qt::CaseSensitive;
+#endif
     return std::any_of(named.cbegin(), named.cend(), [&resolved, &clean](const QString& path) {
-        return path.startsWith(resolved) || path.startsWith(clean);
+        return path.startsWith(resolved, kCase) || path.startsWith(clean, kCase);
     });
 }
 
@@ -1591,7 +1598,7 @@ cleanBundle(const BundleRevisions& bundle, const QStringList& kept,
     for (const auto& name : revisions) {
         const QString dir = root + '/' + name;
         if (!reached.contains(name) && !inFlight.contains(dir) && !holds_named_file(dir, kept)) {
-            QDir(dir).removeRecursively();
+            json_store_remove_tree(dir);
         }
     }
 }

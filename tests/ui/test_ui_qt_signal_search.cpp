@@ -77,6 +77,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include "../test_support/qt_fs_fixtures.h"
 #include "../test_support/qt_test_paths.h"
 #include "app_prefs.h"
 #include "csv_text.h"
@@ -2067,9 +2068,9 @@ test_export_writer_staging_failures(const QString& root) {
     assert(entries(folder) == QStringList{QStringLiteral("3.csv")});
     assert(QDir(folder).rmdir(QStringLiteral("3.csv")));
 
-#ifdef Q_OS_UNIX
     // An open failure: a folder nothing can be written into (unless the tests run as a user permissions do not bind).
-    QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+    DsdTestDeniedAccess readOnly(folder, DsdTestDeniedAccess::Access::Write);
+    assert(readOnly.applied());
     QFile probe(folder + QStringLiteral("/probe"));
     if (!probe.open(QIODevice::WriteOnly)) {
         assert(writer.submit(4, bytes, QStringLiteral("r4")));
@@ -2079,8 +2080,7 @@ test_export_writer_staging_failures(const QString& root) {
     } else {
         probe.remove();
     }
-    QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
-#endif
+    assert(readOnly.restore());
     assert(entries(folder).isEmpty());
 
     // A transport aborted at teardown: a new job is refused at once and its row let go of.

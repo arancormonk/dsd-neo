@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QByteArrayView>
 #include <QChar>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -68,6 +69,8 @@ extern "C" int dsd_test_diagnostics_drain(dsd_opts*, dsd_state*);
 #include "teardown_trace.h"
 extern "C" int dsd_test_diagnostics_direct_key_applied(dsd_opts*, dsd_state*, int, const char*);
 #include <memory>
+#include "../test_support/qt_fs_fixtures.h"
+#include "../test_support/qt_test_paths.h"
 #include "../test_support/test_support.h"
 using namespace dsd_qt;
 static int failures = 0;
@@ -611,11 +614,10 @@ withoutDivider(QStringList rows) {
 }
 
 // Every flush used to replace tail.log with a rewritten copy (one rename per batch). An append-only
-// tail keeps the file a reader already holds open. Uses only the long-standing API, so it runs on
-// either writer.
+// tail keeps the file a reader already holds open, so that reader sees every record. Uses only the
+// long-standing API, so it runs on either writer.
 static void
 appendKeepsTheFile() {
-#ifndef _WIN32
     QTemporaryDir dir;
     DiagnosticsLog log(dir.path());
     log.submit("host", "info", "first record");
@@ -627,7 +629,10 @@ appendKeepsTheFile() {
         for (int i = 0; i < 10; ++i) {
             log.submit("host", "info", QStringLiteral("record %1.%2").arg(round).arg(i));
         }
-        log.flush();
+        check(log.flush(), "a flush failed with a reader holding the tail");
+        check(held.seek(0) && held.readAll().contains(QStringLiteral("record %1.9\n").arg(round).toUtf8()),
+              "the reader holding the tail does not see what was appended");
+#ifndef _WIN32 // whose stat has no inode number
         dsd_stat_t heldStat{};
         dsd_stat_t pathStat{};
         check(dsd_fstat(held.handle(), &heldStat) == 0
@@ -635,8 +640,8 @@ appendKeepsTheFile() {
               "stat of the tail failed");
         check(heldStat.st_nlink == 1 && heldStat.st_ino == pathStat.st_ino,
               "the tail was replaced instead of appended to");
-    }
 #endif
+    }
 }
 
 static void
@@ -2167,7 +2172,8 @@ storedPositionsLeaveTheFiles() {
         QTemporaryDir dir;
         const QString path = dir.filePath("tail.log");
         writeFile(path, storeOf("[stderr] [info] "));
-        check(QFile::setPermissions(path, QFileDevice::Permissions()), "fixture permissions not set");
+        const DsdTestDeniedAccess denied(path, DsdTestDeniedAccess::Access::Read);
+        check(denied.applied(), "fixture permissions not set");
         QFile probe(path);
         if (probe.open(QIODevice::ReadOnly)) {
             probe.close();
@@ -2176,7 +2182,6 @@ storedPositionsLeaveTheFiles() {
             DiagnosticsLog log(dir.path(), manualOptions());
             check(!QFileInfo::exists(path), "an unreadable segment stayed on disk");
         }
-        (void)QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     }
 }
 
@@ -3551,8 +3556,11 @@ main(int argc, char** argv) {
     // before nativeInit selects the platform sink or starts the stderr pump.
     DiagnosticsLog::submitHostDiagnostic(QStringLiteral("usb: permission pending before init"));
     QGuiApplication app(argc, argv);
+    QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo-test"));
+    QCoreApplication::setApplicationName(
+        QStringLiteral("dsd-neo-diagnostics-log-%1").arg(QCoreApplication::applicationPid()));
+    dsd_test_qt_isolate_paths();
     QTemporaryDir dir;
-    qputenv("XDG_DATA_HOME", dir.path().toUtf8());
     installTapDoesNotWaitForTheLoad();
     earlyHostCaptureAndBridge();
     clearWithConcurrentSubmit();

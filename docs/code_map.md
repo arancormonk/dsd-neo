@@ -26870,6 +26870,11 @@ Qt Quick frontend (`src/ui/qt`):
 - `json_store.{h,cpp}` holds the Qt models' JSON-array stores in the app data root (`json_store_root()`): saved
   systems, scan lists, imported files, decryption profiles, call history and its seen map, Signal search ranges. A store
   that could not be read whole is never written over (issue #828):
+  - Each file has a process-wide lock: a read holds it shared, a save's replace holds it exclusive. Windows neither
+    replaces a file that is open nor opens one being replaced, so a save beside the import worker's read failed one of
+    the two. No other lock of the store is taken while it is held.
+  - `json_store_remove_tree()` removes a folder of the app's own and follows no link. `QDir::removeRecursively()` empties
+    the folder a Windows junction names, so nothing here calls it on a folder a link could be in.
   - `json_store_read()` returns `Missing` (confirmed absent: `json_store_definitely_missing()`, a `dsd_stat_path()`
     ENOENT/ENOTDIR), `Ok`, or `Unreadable` with a reason for the log: any other stat failure (a folder that cannot be
     searched), a path that is not a regular file (checked before the open, so a FIFO cannot hang the GUI thread), an

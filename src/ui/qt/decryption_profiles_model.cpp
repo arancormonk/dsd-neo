@@ -1289,7 +1289,10 @@ DecryptionProfilesModel::removeProfile(const QString& uid) {
     beginRemoveRows({}, at, at);
     m_rows = std::move(next);
     endRemoveRows();
-    QDir(json_store_path("decryption/" + uid)).removeRecursively();
+    const QString keyFiles = json_store_path("decryption/" + uid);
+    if (reachedThroughNoLink(keyFiles)) {
+        json_store_remove_tree(keyFiles);
+    }
     Q_EMIT countChanged();
     return {{"ok", true}};
 }
