@@ -2490,36 +2490,54 @@ expect_long_path_wide_form(void) {
     return ok ? 0 : 1;
 }
 
-/* "D:name" is counted with D:'s own current folder, which the process keeps in a variable named "=D:". */
+/* "D:name" is counted with D:'s own current folder: the process's, when it is on D:. In a folder deep enough, a short name
+   makes a long path. */
 static int
 expect_long_path_drive_relative_form(void) {
-    wchar_t here[4] = {0};
-    (void)GetFullPathNameW(L"\\", 4, here, NULL);
-    const char drive = here[0] == L'Q' ? 'R' : 'Q';
-    char text[DSD_TEST_PATH_MAX];
-    const wchar_t variable[] = {L'=', (wchar_t)drive, L':', L'\0'};
-    const char root[] = {drive, ':', '\\', '\0'};
-    long_form_text(text, root, 235, "");
-    wchar_t* folder = dsd_win32_utf8_path_to_wide(text);
-    int ok = folder != NULL && SetEnvironmentVariableW(variable, folder) != 0;
-    free(folder);
-
-    const char name[] = {drive, ':', '\0'};
-    const char want_head[] = {'\\', '\\', '?', '\\', drive, ':', '\\', '\0'};
-    char want[DSD_TEST_PATH_MAX];
-    long_form_text(text, name, 24, "");
-    long_form_text(want, want_head, 235, "\\aaaaaaaaaaaaaaaaaaaaaaaa");
-    wchar_t* wide = NULL;
-    wchar_t* want_wide = dsd_win32_utf8_path_to_wide(want);
-    ok = ok && want_wide && dsd_win32_path_wide(text, &wide) == 1 && wcscmp(wide, want_wide) == 0;
-    if (!ok) {
-        DSD_FPRINTF(stderr, "long path form of a drive-relative name is wrong: %u characters\n",
-                    wide ? (unsigned)wcslen(wide) : 0U);
+    char base[DSD_TEST_PATH_MAX];
+    static long_tree tree;
+    if (dsd_path_canonical(".", base, sizeof base) != 0) {
+        return 1;
     }
-    free(wide);
-    free(want_wide);
-    (void)SetEnvironmentVariableW(variable, NULL);
-    return ok ? 0 : 1;
+    if (base[1] != ':') {
+        return 0; /* a share has no drive */
+    }
+    const int made = long_tree_make(&tree, base, 240U);
+    int ok = made >= 0;
+    if (made == 0) {
+        const size_t folder_units = strlen(tree.folder) - long_path_extra_bytes(tree.folder);
+        const size_t name_units = 259U - folder_units; /* with the separator between them, 260 */
+        const char drive[] = {base[0], ':', '\0'};
+        char text[DSD_TEST_PATH_MAX];
+        char want[DSD_TEST_PATH_MAX];
+        long_form_text(text, drive, name_units, "");
+        DSD_SNPRINTF(want, sizeof want, "\\\\?\\%s\\%s", tree.folder, text + 2);
+        for (char* c = want; *c != '\0'; c++) {
+            *c = *c == '/' ? '\\' : *c;
+        }
+        wchar_t* folder = dsd_win32_utf8_path_to_wide(tree.folder);
+        wchar_t* back = dsd_win32_utf8_path_to_wide(base);
+        wchar_t* want_wide = dsd_win32_utf8_path_to_wide(want);
+        wchar_t* wide = NULL;
+        ok = folder && back && want_wide && SetCurrentDirectoryW(folder) != 0;
+        if (ok) {
+            ok = dsd_win32_path_wide(text, &wide) == 1 && wcscmp(wide, want_wide) == 0;
+            text[strlen(text) - 1U] = '\0'; /* one shorter fits, and stays as it is */
+            free(wide);
+            wide = NULL;
+            ok = dsd_win32_path_wide(text, &wide) == 1 && wide[1] == L':' && wide[2] == L'a' && ok;
+            ok = SetCurrentDirectoryW(back) != 0 && ok;
+        }
+        if (!ok) {
+            DSD_FPRINTF(stderr, "long path form of a drive-relative name is wrong: %u characters in a folder of %u\n",
+                        wide ? (unsigned)wcslen(wide) : 0U, (unsigned)folder_units);
+        }
+        free(folder);
+        free(back);
+        free(want_wide);
+        free(wide);
+    }
+    return long_tree_remove(&tree) && ok ? 0 : 1;
 }
 
 /* A long path with a name that ends in a dot or a space is refused by every call, however it is spelled, and the entry
