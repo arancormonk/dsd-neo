@@ -4209,8 +4209,9 @@ test_selection_goes_stale_as_a_read_starts(void) {
 bool
 take_read_access(const QString& path) {
     DsdTestDeniedAccess denied(path, DsdTestDeniedAccess::Access::Read);
+    expect("the fixture takes read access away", denied.applied()); // a skip is for a process that reads all the same
     QFile probe(path);
-    if (!denied.applied() || probe.open(QIODevice::ReadOnly)) {
+    if (probe.open(QIODevice::ReadOnly)) {
         return false;
     }
     denied.leave();
@@ -6016,11 +6017,7 @@ test_unopenable_recording_leaves_selections(void) {
     record(folder, QStringLiteral("0000000000000962-2"), QStringLiteral("b.wav"), 1754000100, 2);
     s.pass();
     const QString closed = folder + QStringLiteral("/a.wav");
-    QFile::setPermissions(closed, QFileDevice::WriteOwner);
-    QFile probe(closed);
-    if (probe.open(QIODevice::ReadOnly)) {
-        probe.close();
-        dsd_test_qt_give_access_back(closed);
+    if (!take_read_access(closed)) {
         DSD_FPRINTF(stdout, "SKIP unopenable: this process reads any file\n");
         return;
     }
@@ -6127,11 +6124,7 @@ test_unopenable_mark_survives_a_reread(void) {
     record(folder, id, QStringLiteral("a.wav"), 1754000000, 1);
     s.pass();
     const QString file = folder + QStringLiteral("/a.wav");
-    QFile::setPermissions(file, QFileDevice::WriteOwner);
-    QFile probe(file);
-    if (probe.open(QIODevice::ReadOnly)) {
-        probe.close();
-        dsd_test_qt_give_access_back(file);
+    if (!take_read_access(file)) {
         DSD_FPRINTF(stdout, "SKIP unopenable reread: this process reads any file\n");
         return;
     }

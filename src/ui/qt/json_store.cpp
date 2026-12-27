@@ -340,11 +340,15 @@ json_store_definitely_missing(const QString& path) {
 
 bool
 json_store_remove_tree(const QString& dir) {
-    const QFileInfo info(dir);
-    if (is_link(info)) {
-        return remove_link(dir);
+    const QString path = QDir::cleanPath(dir); // "link/" and "link/." are looked at as the link, not as what it names
+    if (!QDir::isAbsolutePath(path)) {
+        return false;
     }
-    return !info.exists() || (info.isDir() && remove_real_folder(dir));
+    const QFileInfo info(path);
+    if (is_link(info)) {
+        return remove_link(path);
+    }
+    return info.isDir() ? remove_real_folder(path) : json_store_definitely_missing(path);
 }
 
 JsonStoreRead

@@ -400,6 +400,49 @@ test_json_store_saves_beside_a_reader(void) {
     expect("beside a reader: removed", QFile::remove(json_store_path(name)));
 }
 
+/* A cleanup takes a link itself, however its path is written, and what is in a real folder; it says when it could not. */
+void
+test_json_store_remove_tree(void) {
+    const QTemporaryDir scratch;
+    expect("remove tree: a scratch folder", scratch.isValid());
+    if (!scratch.isValid()) {
+        return; // the paths below would start at "/"
+    }
+    const auto write_file = [](const QString& path, const QByteArray& bytes) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    const QString outside = scratch.filePath("outside");
+    const QString kept = outside + "/kept.csv";
+    expect("remove tree: a folder outside", QDir().mkpath(outside) && write_file(kept, "mine"));
+    const QString link = scratch.filePath("link");
+    for (const QString& spelling : {link, link + "/", link + "/.", link + "//"}) {
+        expect("remove tree: a link", dsd_test_qt_symlink(outside, link));
+        expect("remove tree: the link goes", dsd_qt::json_store_remove_tree(spelling) && !QFileInfo(link).isSymLink());
+        expect("remove tree: what it names stays", QFileInfo::exists(kept));
+    }
+    const QString folder = scratch.filePath("folder");
+    expect("remove tree: a folder", QDir().mkpath(folder + "/below") && write_file(folder + "/below/.hidden", "x")
+                                        && write_file(folder + "/locked", "x")
+                                        && QFile::setPermissions(folder + "/locked", QFile::ReadOwner)
+                                        && dsd_test_qt_symlink(outside, folder + "/below/link"));
+    expect("remove tree: the folder goes", dsd_qt::json_store_remove_tree(folder) && !QFileInfo::exists(folder));
+    expect("remove tree: its link was not entered", QFileInfo::exists(kept));
+    expect("remove tree: nothing there is done", dsd_qt::json_store_remove_tree(folder));
+    expect("remove tree: a relative path is refused", !dsd_qt::json_store_remove_tree("folder"));
+    expect("remove tree: a file is refused", !dsd_qt::json_store_remove_tree(kept) && QFileInfo::exists(kept));
+#ifndef _WIN32
+    const QString closed = scratch.filePath("closed");
+    expect("remove tree: a folder that cannot be searched",
+           QDir().mkpath(closed + "/in") && QFile::setPermissions(closed, QFile::ReadOwner | QFile::WriteOwner));
+    if (!QFileInfo::exists(closed + "/in")) { // root searches it all the same
+        expect("remove tree: what cannot be looked at is not gone", !dsd_qt::json_store_remove_tree(closed + "/in"));
+    }
+    expect("remove tree: searched again",
+           QFile::setPermissions(closed, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+#endif
+}
+
 /* A link at a store's path is kept aside itself, never its target. */
 void
 test_json_store_keep_aside_link(void) {
@@ -6091,6 +6134,7 @@ main(int argc, char** argv) {
     test_json_store_keep_aside();
     test_json_store_keep_aside_link();
     test_json_store_saves_beside_a_reader();
+    test_json_store_remove_tree();
 #ifndef _WIN32
     test_json_store_keep_aside_posix();
 #endif

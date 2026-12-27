@@ -41,6 +41,13 @@ class DsdTestQtStores {
             m_paths.append(path);
         }
         clear();
+        for (const QString& path : m_paths) {
+            if (QFileInfo::exists(path)) {
+                qFatal("an earlier run's test stores could not be removed");
+            }
+        }
+        // The default stores too: the native ones are the registry and the user's preferences.
+        QSettings::setDefaultFormat(QSettings::IniFormat);
     }
 
     ~DsdTestQtStores() { clear(); }
@@ -114,7 +121,7 @@ dsd_test_qt_isolate_sound_server() {
         qFatal("Could not create a temporary folder for the sound server");
     }
     qputenv("PULSE_RUNTIME_PATH", QFile::encodeName(directory.path()));
-    qputenv("PULSE_SERVER", "unix:" + QFile::encodeName(directory.filePath(QStringLiteral("no-server"))));
+    qputenv("PULSE_SERVER", "unix:/nonexistent/dsd-neo-test"); // libpulse takes a space in it for another server
 }
 
 #endif
