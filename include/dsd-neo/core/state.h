@@ -2478,6 +2478,9 @@ struct dsd_state {
        (dmr_confidence_note_voice_burst()), 0 never; cleared with the slot's voice gate. A followed call's hangtime runs
        from it: a voice sync alone, which a rejected burst can carry, never holds the call. */
     double dmr_confidence_voice_m[2];
+    /* 1 while the DMR trunk machine holds the parking of a Hytera XPT site, which has no control channel
+       (dmr_sm_ctx_t::site_without_cc, issue #960): published for the frontends, written by the machine alone. */
+    uint8_t dmr_xpt_parked;
     /* Decode-clock seconds an NXDN frame's own CRCs last confirmed its transmission (nxdn_confirm_end_frame()), 0
        never. Decoder thread only, never cleared: the NXDN control-channel hunt and the P25 startup hunt restart their
        windows from it. */

@@ -1265,18 +1265,23 @@ MetricsModel::fillSlotCalls(View& next, const dsd_state* snapshot, double now_m,
     next.two_slot_carrier = snapshot->tdma_carrier != 0U;
 }
 
-/* Issue #786: busy is the engine's follow of a voice channel (dsd_opts_trunk_vc_followed()). A Hytera XPT site status
-   raises trunk_is_tuned on the rest channel the receiver parks on, with trunking on or off, and the next status raises
-   it again after every release (dmr_cspdu_xpt_update_cc_from_input()). There the flag alone is no followed call, so an
-   XPT site, which the engine names by this branding (dmr_branding_is()), is busy only while a slot's call is open. */
+/* Issue #786: busy is the engine's follow of a voice channel (dsd_opts_trunk_vc_followed()). A Hytera XPT site has no
+   control channel: calls start on the very repeater the receiver is parked on, where nothing is followed. So while
+   the trunk machine is parked on one (dsd_state::dmr_xpt_parked) a slot's open call is busy too. */
 void
 MetricsModel::fillCallBusy(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot) {
     next.call_busy = dsd_opts_trunk_vc_followed(opts_snapshot) != 0 && dsd_app_input_plays_files(opts_snapshot) == 0;
-    if (!next.call_busy || std::strcmp(snapshot->dmr_branding_sub, "XPT ") != 0) {
+    if (next.call_busy || opts_snapshot == nullptr || opts_snapshot->trunk_enable != 1
+        || dsd_app_input_plays_files(opts_snapshot) != 0 || snapshot->dmr_xpt_parked == 0U) {
         return;
     }
-    next.call_busy = std::any_of(std::begin(next.slot_call), std::end(next.slot_call),
-                                 [](const SlotCall& call) { return call.state == DSD_APP_CALL_LINE_ACTIVE; });
+    for (uint8_t slot = 0; slot < DSD_CALL_STATE_SLOT_COUNT; slot++) {
+        dsd_call_snapshot call = {};
+        if (next.slot_call[slot].state == DSD_APP_CALL_LINE_ACTIVE && dsd_call_state_get(snapshot, slot, &call) > 0
+            && DSD_SYNC_IS_DMR(call.protocol)) {
+            next.call_busy = true; // another protocol heard after an operator's move is no XPT site's call
+        }
+    }
 }
 
 void

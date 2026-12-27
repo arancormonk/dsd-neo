@@ -1144,8 +1144,8 @@ test_quality_without_identity_dmr(uint8_t slot) {
     dsd_state_ext_free_all(&state);
 }
 
-/* Issue #1036: on an XPT site, where only an open call makes the rest channel busy, a DMR call whose IDs could not be
-   read is busy while its voice is fresh and no longer once it is stale. */
+/* Issue #1036: on an XPT site, where a call open on the channel the receiver is parked on is busy, a DMR call whose IDs
+   could not be read is busy while its voice is fresh and no longer once it is stale. */
 static void
 test_call_busy_follows_fresh_anonymous_voice_on_xpt() {
     auto opts_holder = std::make_unique<dsd_opts>();
@@ -1155,9 +1155,9 @@ test_call_busy_follows_fresh_anonymous_voice_on_xpt() {
     initOpts(&opts);
     initState(&state);
     state.synctype = DSD_SYNC_DMR_BS_VOICE_POS;
-    DSD_SNPRINTF(state.dmr_branding_sub, sizeof state.dmr_branding_sub, "%s", "XPT ");
+    state.dmr_xpt_parked = 1U;
     opts.trunk_enable = 1;
-    opts.trunk_is_tuned = 1;
+    opts.trunk_is_tuned = 0;
     const uint64_t t0_ns = UINT64_C(1000000000000);
     dsd_decode_clock_use_test(t0_ns);
     dsd_qt::MetricsModel model;
@@ -1558,8 +1558,8 @@ test_two_slot_carrier_mirrors_the_decoder() {
 }
 
 /* Issue #786: callBusy is dsd_opts_trunk_vc_followed() read from the options snapshot of the same frame: trunking on and
-   a voice channel tuned. A tuned flag without trunking is no follow. A Hytera XPT site status raises trunk_is_tuned on
-   the rest channel it parks on, so for XPT the follow counts only while a slot's call is open there. */
+   a voice channel tuned. A tuned flag without trunking is no follow. On a Hytera XPT site a call open on the channel the
+   receiver is parked on is busy too, and a followed one stays busy through its hangtime as on any system. */
 static void
 test_call_busy_follows_the_voice_channel() {
     static dsd_opts opts;
@@ -1589,9 +1589,8 @@ test_call_busy_follows_the_voice_channel() {
     model.refresh(&opts, &state);
     expect("the return to the control channel ends busy", !model.callBusy() && changes == 2);
 
-    /* XPT: parked on the rest channel, the site status's raise alone is no call. */
-    DSD_SNPRINTF(state.dmr_branding_sub, sizeof state.dmr_branding_sub, "%s", "XPT ");
-    opts.trunk_is_tuned = 1;
+    /* XPT: parked, with nothing followed. */
+    state.dmr_xpt_parked = 1U;
     model.refresh(&opts, &state);
     expect("an XPT rest channel with no call open is not busy", !model.callBusy() && changes == 2);
 
@@ -1615,14 +1614,38 @@ test_call_busy_follows_the_voice_channel() {
     expect("an ended XPT call is not busy",
            model.slot2CallState() == DSD_APP_CALL_LINE_ENDED && !model.callBusy() && changes == 6);
 
+    opts.trunk_is_tuned = 1;
+    model.refresh(&opts, &state);
+    expect("a followed XPT channel stays busy with its line ended", model.callBusy() && changes == 7);
+    opts.trunk_is_tuned = 0;
+    model.refresh(&opts, &state);
+    expect("and its release ends busy", !model.callBusy() && changes == 8);
+
     expect("the XPT call opens again", dsd_call_state_observe(&state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
     model.refresh(&opts, &state);
     model.clear();
-    expect("clear drops busy", !model.callBusy() && changes == 8);
+    expect("clear drops busy", !model.callBusy() && changes == 10);
+
+    /* Another protocol's call, heard while the machine still keeps its XPT site after an operator's move. */
+    dsd_call_observation other = call;
+    other.protocol = DSD_SYNC_P25P1_POS;
+    other.ota_target_id = other.policy_target_id = 900U;
+    expect("a P25 call opens", dsd_call_state_observe(&state, &other, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    model.refresh(&opts, &state);
+    expect("a parked call of another protocol is not busy", !model.callBusy() && changes == 10);
+    expect("the P25 call ends", dsd_call_state_end(&state, 1U, dsd_decode_now_mono_s()) == 1);
+    expect("an XPT call opens once more", dsd_call_state_observe(&state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+
+    /* The site's rule ended: the branding and the received identity may lag it, but it is no XPT parking any more. */
+    DSD_SNPRINTF(state.dmr_branding_sub, sizeof state.dmr_branding_sub, "%s", "XPT ");
+    dsd_rxid_note_dmr_brand(&state, "Hytera XPT");
+    state.dmr_xpt_parked = 0U;
+    model.refresh(&opts, &state);
+    expect("a parked call on another system is not busy", !model.callBusy() && changes == 10);
     freeState(&state);
 }
 
-/* Issue #786: the open-call requirement is XPT's alone. On any other trunked DMR system a followed voice channel stays
+/* Issue #786: an open call is busy by itself on an XPT site alone. On any other trunked DMR system a followed voice channel stays
    busy after its call line ends, through the hangtime, until the release clears trunk_is_tuned. */
 static void
 test_call_busy_ended_call_keeps_a_non_xpt_follow() {

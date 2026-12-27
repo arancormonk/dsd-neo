@@ -1057,6 +1057,15 @@ test_sps_hunt_budget_is_spent_in_symbols(void) {
     assert(state.sps_hunt_counter == 0);
 }
 
+static int g_parked_voice_held;
+
+static int
+fake_parked_voice_held(const dsd_opts* opts, const dsd_state* state) {
+    (void)opts;
+    (void)state;
+    return g_parked_voice_held;
+}
+
 /*
  * Issue #392: the profile on a trunked voice channel came with the grant that tuned it, so
  * an expired dwell holds it rather than rotating. The dwell still expired, though, and the
@@ -1094,6 +1103,28 @@ test_sps_hunt_holds_the_profile_on_a_tuned_voice_channel(void) {
     state.sps_hunt_counter = dwell;
     assert(frame_sync_no_sync_sps_hunt(&opts, &state) == 1);
     assert(state.p25_p1_mod_probe_active == 0);
+
+    /* A DMR call heard on the parked channel itself, which no voice-channel tune followed, holds it through a fade as
+     * well, for as long as the engine says and with trunking on only (issue #960). */
+    dsd_frame_sync_hooks_set(&(dsd_frame_sync_hooks){.parked_voice_held = fake_parked_voice_held});
+    opts.trunk_is_tuned = 0;
+    for (int held = 1; held >= 0; held--) {
+        g_parked_voice_held = held;
+        state.sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_4800_4;
+        state.sps_hunt_counter = dwell;
+        assert(frame_sync_no_sync_sps_hunt(&opts, &state) == 1);
+        assert((state.sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4) == held);
+    }
+    g_parked_voice_held = 1;
+    opts.trunk_enable = 0;
+    state.sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_4800_4;
+    state.sps_hunt_counter = dwell;
+    assert(frame_sync_no_sync_sps_hunt(&opts, &state) == 1);
+    assert(state.sps_hunt_idx != DSD_FRAME_SYNC_SPS_PROFILE_4800_4);
+    opts.trunk_enable = 1;
+    opts.trunk_is_tuned = 1;
+    state.sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_4800_4;
+    dsd_frame_sync_hooks_set(NULL);
 
     /* Dropping either half of the condition hands the profile back to the hunt: a control
      * channel is not tuned in this sense, and neither is a conventional receiver. */

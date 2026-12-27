@@ -1878,10 +1878,40 @@ does. A hangtime edit reaches the single-system machine (`dmr_sm_note_hangtime()
 accepted voice since the follow tune (`dsd_state::dmr_confidence_voice_m`, within 1 s), never from a voice sync alone;
 with data calls followed (`trunk_tune_data_calls`), accepted data (`handle_data_sync()`) is slot activity as well, so a
 zero hangtime holds while it flows.
-A Hytera XPT site (`site_without_cc`: `dmr_sm_note_xpt_site()` from a CRC-valid FID 0x68 status or adjacent-site CSBK
-or a completed XPT SLCO, kept across `dmr_sm_begin_cc_acquisition()`, cleared by `dmr_sm_note_system_replaced()` at
-an RR apply or a channel-map import) never walks the map: recovery only retunes where it parks, which is where the site
-identified itself (`cc_freq_hz` and the shared `trunk_cc_freq` a target revisit returns to). A Capacity Plus return to an announced rest
+A Hytera XPT site (`site_without_cc`) never walks the map: recovery only retunes where it parks, which is where the site
+identified itself (`cc_freq_hz` and the shared `trunk_cc_freq` a target revisit returns to). The rule follows the site the
+receiver is parked on (issue #960). Every message is classified once, before a handler runs, by the system it proves
+(`dmr_trunk_named.h`: `dmr_cspdu_dispatch()`, `dmr_slco()`, and `dmr_flco.c` for a repeater's header or terminator LC), and
+`dmr_sm_note_site_system()` alone acts on it, only for one heard where the machine parks or probes (trunking on, no call
+followed, no tune of its own unresolved, a DMR machine when trunk scan runs): XPT (CSBK 0x0A, 0x0B, short LC 8 with
+Hytera's 0x68 in bits 4..11, the 0x68/0x09 call alert) sets it, a checked message of another trunking system ends it, and
+either way the return moves to that frequency, unconfirmed (to none while a tuner cannot say where it is). A rigctl peer
+is read anew when the site changes and every 5 s on the same one, since its own knob announces no move. A message on a
+followed call, on a conventional or non-DMR scan target or with trunking off (a Signal search visit) changes nothing.
+Decided limits: CSBK 56 names nothing (TS 102 361-4 Table B.1 gives it to TD_GRANT_MI and BS_Dwn_Act), nor do short LCs 2,
+3, 9 and 10 (an XPT repeater may scramble its short LC in an encrypted call, with only a CRC-8 to tell), so a RAS control
+channel heard without `-F` ends no rule. While the rule stands no other system's message confirms a control channel or
+moves the receiver (`dmr_sm_control_message_steers()`: the Cap+ status follow, rest return and Hold hop, the C_BCAST TSCC
+switch), and no other system's grant, P_CLEAR or Connect Plus termination touches a followed XPT call
+(`dmr_sm_grant_may_steer()`). It is kept across `dmr_sm_begin_cc_acquisition()`; `dmr_sm_note_system_replaced()` (an RR apply, a channel-map
+import) clears it with every return alias that names the parking, unless another protocol owns the trunk since. An idle
+XPT status follows no call and leaves `trunk_is_tuned` alone. A call heard on the parked channel is kept by
+`dmr_sm_voice_heard()` (admitted accepted voice, a checked voice LC or a waiting PI within 2 s, stamped in
+`heard_voice_m` with its carrier, which a no-carrier pass leaves; with `-fr` the mono slot is that of the wanted call on
+the air there, from its first checked LC): the XPT status then follows nothing elsewhere without
+Hold or preemption, and rotates no symbol file. Within the hangtime the same evidence keeps the frame sync's symbol
+profile (`parked_voice_held` hook), so an idle XPT channel pins none. A follow another machine's tune took the receiver
+from is dropped without a tune (`dmr_sm_retire_superseded_follow()`, told by the shared `trunk_vc_freq`), its deadlines
+and a release still owed with it, and while another
+machine follows a call (`dmr_sm_foreign_follow()`) DMR messages name no recovery owner, submit no grant and add no
+candidate. A wanted voice call heard on the parked channel of
+any DMR site (a Capacity Plus rest channel, a composite control channel, an XPT repeater) has one record,
+`dmr_sm_parked_call_t`: the call a checked LC named there, judged by the policies as they are now and by the colour code
+it was received with. It lasts a hangtime from its own transmission's last accepted voice, or two seconds from the LC
+while its first voice is due; data never carries it on, and a lost signal or the call's end leaves it its tail. Trunk
+scan stays for it (`dmr_sm_resident_call()`), the machine's own probes leave it alone, a move to an announced rest channel
+or TSCC waits for the next announcement after it (`dmr_sm_control_move_allowed()`), and the busy view counts it while it is
+on the air. A Capacity Plus return to an announced rest
 compares the receiver (`dmr_sm_receiver_on()`), not the shared alias.
 Probe frequency is separate from the saved anchor until control or grant evidence confirms it. Target entry and accepted CC return restart acquisition, preventing a previous call or probe from holding
 or retuning a newly parked target. Pending backend probes hold the target and disarm idle dwell; completion or timeout starts
@@ -8210,6 +8240,8 @@ timers are due (issue #703); the engine's answer reads the state machines under 
 nothing installed.
 `p25_probe_in_flight` tells the SPS hunt that a P25-driven control-channel probe is in flight, so it steps only between
 the P25 profiles (see the startup control-channel hunt below); with nothing installed there is no probe.
+`parked_voice_held` keeps the symbol profile at a dwell's expiry, as a tuned voice channel does, while a DMR call heard on
+the channel the receiver is parked on is within its hangtime (`dmr_sm_parked_voice_held()`, issue #960).
 `signal_search_probe` (issue #804) tells it that a Signal search probe is identifying an Auto detection
 (`dsd_engine_signal_search_probe()`), so the unlocked hunt steps in the search order and spends the search dwell on
 6000/4 (the DSP section's SPS hunt entry); the hunt keeps the answer in `dsd_state::sps_hunt_search_order`.
@@ -10474,9 +10506,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   last call expires Android's frequency line (`DecoderService.frequencyPart()`) reads the control channel though the
   receiver is still on the voice channel, as it does after a state publish during DMR hangtime once a stale or ended
   anonymous call's lead goes, or a named call's after its hold. Decided limit, tracked as a follow-up: `vc_freq_hz`
-  (`dsd_app_vc_freq()`) is no proof of a follow. Parked on a Hytera XPT rest channel (an XPT site status raises
-  `trunk_is_tuned` there) after a grant decoded for display only, or within a recent-activity row's life, it can name a
-  channel the receiver never followed, and Android's frequency line shows it beside the lead. A named lead could
+  (`dsd_app_vc_freq()`) is no proof of a follow. After a grant decoded for display only, or within a recent-activity
+  row's life, it can name a channel the receiver never followed, and Android's frequency line shows it beside the lead
+  while a voice channel is tuned. A named lead could
   always do this; a DMR call no identity names, which can now lead, does the same. No follow detection is added on the
   notification side.
   `nativeNotificationStatus()` in `android/dsdneo_jni.cpp` is its one caller, from the Android service's status poll and
@@ -18728,9 +18760,8 @@ Private per-protocol modules worth knowing about:
   that slot's audio is not played until the receiver moves (mono playout, `dmr_mono_slot`, stays on `vc_slot`; main
   left the carrier at that point). The synthesized lockout clear (`dmr_cspdu_release_channel()`) and another FID's
   opcode 46 keep the carrier-wide release unread. Any clear arms `trunk_sm_force_release` only while the machine
-  follows a call (`dmr_sm_follows_call()`, TUNED): on a composite TSCC's payload slot, or after an idle XPT status
-  marked the receiver tuned (`trunk_is_tuned`) on the control channel, a latched force would release the next followed
-  grant on its first tick. A checked or RAS-accepted clear naming another TSCC than the control channel (a mapped
+  follows a call (`dmr_sm_follows_call()`, TUNED): on a composite TSCC's payload slot a latched force would release the
+  next followed grant on its first tick. Under another machine's follow it releases nothing. A checked or RAS-accepted clear naming another TSCC than the control channel (a mapped
   LPCN, or a valid appended block, which the map also learns) makes it a current-site hunt candidate, whether or not
   it is for the followed call; the release still returns where the machine returns. Tests: `DMR_T3_FORCE_RELEASE`,
   `DMR_T3_MOVE_RELEASE`, `DMR_GRANT_POLICY`, `DMR_T3_CHANNELS`.
@@ -18794,11 +18825,10 @@ Private per-protocol modules worth knowing about:
     nothing (`test_slotless_follow_binds_on_accepted_voice()`), the first data for a data grant; a data burst on a voice
     grant's slot is not its first voice), within its acquisition window
     (`dmr_sm_followed_slot_acquiring()`: voice on the companion slot ends the carrier's acquisition, not the grant's,
-    so a candidate must outrank the call still to come as well). ON_CC: calls
-    heard on the carrier the receiver listens on (composite TSCC payload, XPT parking, late entry) whose identity is
-    known there and admitted by the policy, on a slot the receive policy admits (`dsd_receive_allows()`, as for the
-    receive hold: rejected media never holds the receiver); an unknown, blocked or receive-rejected resident call never
-    makes it busy. The one exception (D5): a resident call refused only because the radio list blocks its talker
+    so a candidate must outrank the call still to come as well). Not following: a wanted call heard on the carrier the
+    receiver is parked on (composite TSCC payload, Cap+ rest channel, XPT parking), as its one record says
+    (`dmr_sm_parked_call_wanted()`), while its transmission is active, its setup included; an unknown, blocked or
+    receive-rejected one, or data, never makes it busy. The one exception (D5): a resident call refused only because the radio list blocks its talker
     (`dsd_tg_policy_decision_only_radio_blocks()`) still holds the receiver, its audio muted by the media gates, as
     a followed call is never let go for a radio rule. Held slots are described into the policy's followed-call ledger
     (`dsd_tg_policy_describe_followed_call()`, start = the slot's follow time) and every other ledger slot is cleared; a
@@ -19092,7 +19122,8 @@ Private per-protocol modules worth knowing about:
     it is picked up again from the TSCC's late-entry grants. Tests: `DMR_T3_CMOVE`, `DMR_T3_MOVE_RELEASE`,
     `DMR_GRANT_POLICY`.
   - Status selection (Cap+ 0x3E, XPT site status). One tune per status: while held (busy view or the status's own 2 s
-    voice window, which an allow-list or Hold no longer zeroes) an entry on another carrier is eligible only by Hold or
+    voice window, which an allow-list or Hold no longer zeroes and which on XPT also counts a call heard where the
+    receiver is parked) an entry on another carrier is eligible only by Hold or
     preemption and one on the held carrier never displaces; among the eligible Hold, then priority, then channel order
     decides (with no priorities, channel order as before). Inside the voice window an entry on the carrier the receiver
     holds or is parked on is not submitted (Cap+ follows it only outside the window, when nothing else is eligible), so
@@ -25416,10 +25447,9 @@ Qt Quick frontend (`src/ui/qt`):
   `UI_QT_QML_A11Y_CHURN` (`test_d_two_slot_hops_leave_the_monitor_still`).
 - Call busy (issue #786): `MetricsModel::callBusy` (`callBusyChanged`, its own signal) is `dsd_opts_trunk_vc_followed()`
   on the options snapshot of the same frame as `trunkingEnabled` (`fillCallBusy()`, after `fillSlotCalls()`): trunking
-  on and a voice channel tuned; a tuned flag without trunking is no follow. A Hytera XPT site status raises
-  `trunk_is_tuned` on the rest channel the receiver parks on, trunking on or off, and raises it again after every
-  release (`dmr_cspdu_xpt_update_cc_from_input()`), so on a site the engine brands XPT (`dmr_branding_sub` `"XPT "`)
-  busy also needs a slot's call line `ACTIVE`, and the hangtime after an XPT call reads not busy. GPS site roaming
+  on and a voice channel tuned; a tuned flag without trunking is no follow. A Hytera XPT site's calls start
+  on the repeater the receiver is parked on, so while the trunk machine is parked on one
+  (`dsd_state::dmr_xpt_parked`) a slot's call line `ACTIVE` is busy too, with trunking on. GPS site roaming
   holds a switch while it reads true; the wait cap lives with the roaming verdict. Tests: `UI_QT_METRICS_MODEL`
   (`test_call_busy_follows_the_voice_channel()`), `CORE_OPTS_TUNED_FREQ`.
 - GPS site roaming decision core (issue #786, `site_roaming.{h,cpp}`, `SiteRoamingCore`): plain C++ with no Qt types and

@@ -6401,8 +6401,9 @@ frame_sync_no_sync_sps_hunt_expire(const dsd_opts* opts, dsd_state* state) {
      * trunk_is_tuned, which is the flag this reads: the hold would never end.
      *
      * Control channels are not tuned in this sense -- the CC tune path deliberately leaves
-     * the flag alone -- so the hunt still rotates and still probes there. */
-    if (opts->trunk_enable == 1 && opts->trunk_is_tuned == 1) {
+     * the flag alone -- so the hunt still rotates and still probes there, unless a DMR call heard
+     * on the parked channel itself is on the air or in its hangtime (issue #960). */
+    if (opts->trunk_enable == 1 && (opts->trunk_is_tuned == 1 || dsd_frame_sync_hook_parked_voice_held(opts, state))) {
         return 1;
     }
     const int preserve_modulation = opts->mod_cli_lock ? 1 : 0;

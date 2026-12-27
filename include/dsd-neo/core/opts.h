@@ -1498,7 +1498,7 @@ dsd_opts_input_rate_is_fixed(const dsd_opts* opts) {
  * A trunking receiver's tune of a grant sets `trunk_is_tuned` together with the voice-channel frequencies
  * `trunk_vc_freq[]` and `p25_vc_freq[]` (dsd_engine_update_vc_tune_state(), the P25 SM's own commit), and the return to
  * the control channel clears it. Without trunking nothing is followed: every DMR grant writes `trunk_vc_freq[]` for
- * display while the receiver stays put, and Hytera XPT site status raises `trunk_is_tuned` on the rest channel. So a
+ * display while the receiver stays put. So a
  * call observation whose message carries no frequency of its own (a DMR voice LC, an NXDN VCALL, a P25 Phase 1 ESS)
  * may stamp `trunk_vc_freq[]` only while this returns 1; otherwise it names another channel, not the carrier the call
  * is decoded on (issue #575). P25's own `p25_vc_freq[]` differs: without trunking only a grant naming a call active on

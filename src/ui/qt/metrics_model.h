@@ -1523,9 +1523,9 @@ class MetricsModel : public QObject {
      *
      * dsd_opts_trunk_vc_followed(), read from the options snapshot of the same frame as the other trunk readings:
      * trunking on and a grant's voice channel tuned. Encrypted and data traffic count exactly when the engine follows
-     * them. A Hytera XPT site status raises `trunk_is_tuned` on the rest channel the receiver parks on, and trunking
-     * keeps it raised there, so on an XPT site the follow counts only while a slot's call is open. Site roaming holds
-     * a switch while this reads true; its wait cap lives with the roaming verdict, not here.
+     * them. On a Hytera XPT site, whose calls start on the repeater the receiver is parked on, a slot's open call there
+     * counts too. Site roaming holds a switch while this reads true; its wait cap lives with the roaming verdict, not
+     * here.
      */
     bool
     callBusy() const {

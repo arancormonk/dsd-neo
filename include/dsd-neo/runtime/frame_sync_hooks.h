@@ -120,6 +120,7 @@ typedef struct {
     int (*decoder_ticks_due)(const dsd_opts* opts, const dsd_state* state);
     int (*scan_owns_hunt)(const dsd_opts* opts, const dsd_state* state);
     int (*p25_probe_in_flight)(const dsd_opts* opts, const dsd_state* state);
+    int (*parked_voice_held)(const dsd_opts* opts, const dsd_state* state);
     int (*signal_search_probe)(const dsd_opts* opts, const dsd_state* state);
     int (*tick_guard_enter)(void);
     void (*tick_guard_leave)(void);
@@ -154,6 +155,12 @@ int dsd_frame_sync_hook_scan_owns_hunt(const dsd_opts* opts, const dsd_state* st
  * nothing is installed. The hunt asks once per step, on the decoder thread, holding the P25 SM tick guard or not: the
  * engine's answer reads the machine under the guard, taking it when the caller does not hold it. */
 int dsd_frame_sync_hook_p25_probe_in_flight(const dsd_opts* opts, const dsd_state* state);
+
+/** Whether a DMR call heard on the channel the receiver is parked on, followed by no voice-channel tune, still holds it
+ * (its voice, or its setup, within the hangtime): the SPS hunt then keeps the symbol profile, as on a followed voice
+ * channel, so a fade does not rotate it away from the call (issue #960). 0 when nothing is installed. Asked only when a
+ * dwell expires, on the decoder thread. */
+int dsd_frame_sync_hook_parked_voice_held(const dsd_opts* opts, const dsd_state* state);
 
 /** Whether a Signal search probe is identifying an Auto detection (issue #804): a visit landed on a range with Auto
  * identification, no protocol evidence yet, the probe time still running. While one is, the unlocked frame-sync SPS

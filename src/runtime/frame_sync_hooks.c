@@ -164,6 +164,11 @@ dsd_scan_quiet_setting_changed(dsd_state* state, int turned_on, int reading_chan
 }
 
 int
+dsd_frame_sync_hook_parked_voice_held(const dsd_opts* opts, const dsd_state* state) {
+    return g_frame_sync_hooks.parked_voice_held ? g_frame_sync_hooks.parked_voice_held(opts, state) : 0;
+}
+
+int
 dsd_frame_sync_hook_p25_probe_in_flight(const dsd_opts* opts, const dsd_state* state) {
     return g_frame_sync_hooks.p25_probe_in_flight ? g_frame_sync_hooks.p25_probe_in_flight(opts, state) : 0;
 }

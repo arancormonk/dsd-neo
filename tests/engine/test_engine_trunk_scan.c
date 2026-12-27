@@ -510,6 +510,15 @@ dmr_sm_on_control_channel(const dsd_opts* opts, const dsd_state* state) {
     return opts != NULL && state != NULL && state->trunk_cc_freq != 0 && opts->trunk_is_tuned == 0;
 }
 
+/* No call is heard on a parked channel here: ENGINE_DMR_CC_RECOVERY runs those with the real machine (issue #960). */
+int
+dmr_sm_resident_call(const dmr_sm_ctx_t* ctx, const dsd_opts* opts, const dsd_state* state) {
+    (void)ctx;
+    (void)opts;
+    (void)state;
+    return 0;
+}
+
 void
 dmr_sm_begin_cc_acquisition(dmr_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state, long freq_hz,
                             uint64_t request_id) {
