@@ -698,14 +698,23 @@ Item {
             monitor.setDetailsExpanded(true);
             testContext.setMetric("snrValid", true);
             waitForRendering(app.contentItem);
-            wait(30);
+            // Until the names the new reading changes have been said, which a late timer puts off.
+            tryVerify(function () {
+                testContext.startAccessibilityCount();
+                wait(50);
+                var said = typed(testContext.accessibilityCount(), "NameChanged");
+                testContext.stopAccessibilityCount();
+                return said === 0;
+            }, 5000, "the names come to rest");
             testContext.startAccessibilityCount();
             testContext.tickMetrics(20);
             wait(50);
             var steady = testContext.accessibilityCount();
             compare(typed(steady, "NameChanged"), 0, churn(steady));
             testContext.stopAccessibilityCount();
-            Ui.Navigation.speechPeriodMs = 100;
+            // Long beside a tick, so the two rates stay apart on a host whose 10 ms wait takes 40.
+            var pace = 400;
+            Ui.Navigation.speechPeriodMs = pace;
             testContext.startAccessibilityCount();
             var changes = 40;
             var start = Date.now();
@@ -730,7 +739,7 @@ Item {
             compare(typed(counts, "ObjectShow") + typed(counts, "ObjectHide"), 0, churn(counts));
             compare(typed(counts, "LocationChanged"), 0, JSON.stringify(counts.chains));
             var renames = renamesByOwner(counts);
-            var most = Math.min(Math.ceil(elapsed / 100) + 1, changes / 4);
+            var most = Math.min(Math.ceil(elapsed / pace) + 1, changes / 4);
             verify(renames.signalStrip >= 1 && renames.signalStrip <= most, "the strip renamed " + renames.signalStrip
                    + " times for " + changes + " ticks in " + elapsed + " ms (at most " + most + "): "
                    + JSON.stringify(renames));

@@ -425,15 +425,17 @@ Item {
             chooseTargetCsvMode();
             screen.advancedOpen = true;
             var scroll = findChild(screen, "scanListScroll");
-            tryVerify(function () { return scroll.contentHeight > scroll.height + 400; }, 5000, "a page long enough to scroll");
-            // Once Advanced has finished opening: a height still changing reveals the focused control.
+            // Once Advanced has finished opening: a height still changing reveals the focused control. The same height for
+            // twice the opening's 150 ms: two looks alike can both come before it begins, on the page as it was.
             var settled = -1;
+            var since = 0;
             tryVerify(function () {
-                var same = scroll.contentHeight === settled;
-                settled = scroll.contentHeight;
-                return same;
-            }, 5000, "the layout settles");
-            wait(50);
+                if (scroll.contentHeight !== settled) {
+                    settled = scroll.contentHeight;
+                    since = Date.now();
+                }
+                return Date.now() - since >= 300 && settled > scroll.height + 400;
+            }, 5000, "a page long enough to scroll, at rest");
             screen.showImportProblem("Could not import scroll.csv: bad header");
             verify(screen.importRevealPending);
             scroll.movementStarted();
@@ -441,7 +443,7 @@ Item {
             // Down past the import line, as the user's own scroll leaves it.
             scroll.contentY = scroll.contentHeight - scroll.height;
             var at = scroll.contentY;
-            verify(at > 400);
+            verify(at > 400, "scrolled " + at + " of " + scroll.contentHeight + " in " + scroll.height);
             screen.revealValidation();
             wait(100);
             fuzzyCompare(scroll.contentY, at, 1, "the scroll stays where the user put it");

@@ -8504,10 +8504,12 @@ class Setup : public QObject {
               QStringLiteral("IBMPlexMono-Medium.ttf")}) {
             QFontDatabase::addApplicationFont(QStringLiteral(DSD_QML_FONT_DIR "/") + file);
         }
-#ifdef Q_OS_WIN
-        /* The offscreen platform's fonts there are fully hinted unless told otherwise: every letter as wide as a whole
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        /* The offscreen platform's default family is one macOS does not have ("Sans Serif"): Qt warns when it looks for
+         * another in its place, which fails whichever case runs then. On Windows it is whichever comes first in the
+         * folder (the monospaced one), and fonts are fully hinted unless told otherwise: every letter as wide as a whole
          * number of pixels, so a line of text runs up to 4% wider than the face is drawn elsewhere and wraps at other
-         * widths. Its own default family is whichever comes first in the folder (the monospaced one). */
+         * widths. */
         QFont font = QGuiApplication::font();
         font.setFamily(QStringLiteral("IBM Plex Sans"));
         font.setHintingPreference(QFont::PreferNoHinting);

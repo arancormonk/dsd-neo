@@ -261,7 +261,8 @@ Item {
             }},
             {file: "SiteChooserSheet"},
             {file: "SiteSheet"},
-            {file: "SpectrumScreen"},
+            // With its first frame: the scale has no labels before it.
+            {file: "SpectrumScreen", ready: function () { return spectrum.hasData; }},
             {file: "SquelchSheet"},
             // Issue #828: one notice of each kind, through the production list.
             {file: "StoreNoticeCard", open: function (card) {
@@ -496,6 +497,8 @@ Item {
             else if (typeof item.open === "function")
                 item.open();
             item.visible = true;
+            if (spec.ready !== undefined)
+                tryVerify(spec.ready, 5000, spec.file + " has what it shows");
         }
         function reveal(item) {
             var kids = item.children || [];
@@ -659,20 +662,26 @@ Item {
             Ui.Navigation.layers = [];
             Ui.Navigation.modals = isSheet(item) ? [item] : [];
             waitForRendering(host);
-            // A group whose rows the reveal rebuilt names them once the rebuild is over (SpeechPacer).
-            wait(40);
-            Ui.Navigation.speechPeriodMs = 5000;
+            // A group whose rows the reveal rebuilt names them once the rebuild is over (SpeechPacer), later where timers
+            // are late: what is still unread after a second is never read.
+            var modals = Ui.Navigation.modals;
+            var problems = [];
             everyBranchShown = true;
             try {
-                var problems = unexplained(item, nested, data.spec.file);
-                for (var i = 0; i < nested.length; ++i) {
-                    Ui.Navigation.modals = [nested[i]];
-                    problems = problems.concat(unexplained(nested[i], sheetsWithin(nested[i], []),
-                                                           data.spec.file + " > " + (nested[i].objectName || nested[i].accessibleName)));
+                for (var tries = 0; tries === 0 || (problems.length && tries < 20); ++tries) {
+                    Ui.Navigation.modals = modals;
+                    wait(50);
+                    problems = unexplained(item, nested, data.spec.file);
+                    for (var i = 0; i < nested.length; ++i) {
+                        Ui.Navigation.modals = [nested[i]];
+                        problems = problems.concat(unexplained(nested[i], sheetsWithin(nested[i], []),
+                                                               data.spec.file + " > " + (nested[i].objectName || nested[i].accessibleName)));
+                    }
                 }
             } finally {
                 everyBranchShown = false;
             }
+            Ui.Navigation.speechPeriodMs = 5000;
             dispose(item);
             compare(problems.length, 0, report(problems));
         }
