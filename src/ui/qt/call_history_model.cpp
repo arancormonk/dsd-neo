@@ -919,6 +919,13 @@ heard_talkgroup_row(const CallHistoryModel::Row& row, const HeardTarget& target)
            && row.channel == target.channel;
 }
 
+/* Whether part @p part of a row heard talkgroup @p tg itself: by its number, or by its proof, which can come before it. */
+bool
+part_heard(const CallHistoryModel::FragmentPart& part, uint32_t tg) {
+    return part.tg == tg
+           || (part.heardVariant != 0U && HeardTalkgroupStore::policyId(part.heardVariant, part.heardId) == tg);
+}
+
 /* Whether a fragment heard on -Y scan-list row @p scanListRow of list @p scanListRev (0 and 0: off any -Y row) was heard
    on @p target: a -Y row by the row itself, never its name or frequency alone, and off any -Y row only off one (issue
    #903). */
@@ -947,8 +954,9 @@ CallHistoryModel::heardTalkgroups(qint64 forSession, const QString& owner, const
             continue;
         }
         for (const FragmentPart& part : row.parts) {
-            if (!part.withdrawn && (forSession <= 0 || part.session == forSession) && part.viewOwner == owner
-                && heard_on_target(target, part.scanListRow, part.scanListRev)) {
+            // A part that neither named nor proved the talkgroup did not hear it: another part gave the row its number.
+            if (!part.withdrawn && part_heard(part, tg) && (forSession <= 0 || part.session == forSession)
+                && part.viewOwner == owner && heard_on_target(target, part.scanListRow, part.scanListRev)) {
                 note_heard_fragment(heard, tg, part.when, part.end, part.heardSerial);
             }
         }
@@ -1449,29 +1457,37 @@ item_names_edacs_group_zero(const Event_History* item) {
            && dsd_call_edacs_options_name_target(item->systype, item->svc) != 0;
 }
 
+/* Row::unnamedOwner: the operator's, and one an older build's spill line of a named call does not say. */
+constexpr quint8 kTunerOperator = 1U;
+constexpr quint8 kTunerOwnerUnknown = 3U;
+
 /** @brief Who had the tuner for item @p item, as Row::unnamedOwner keeps it: 0 the session's system, 1 the operator, 2 a scan. */
 quint8
 item_tuner_owner(const Event_History* item) {
     if (item->operator_tuned != 0U) {
-        return 1U;
+        return kTunerOperator;
     }
     return item->scan_member != 0U ? 2U : 0U;
 }
 
-/** @brief A digest of what else an item's row shows: the start, the kind and the owner of a call that nothing names, and whether an
- * EDACS target of 0 is group 0 (issue #1085). 0 for any other item, whose identity digest stays as it was. */
+/** @brief A digest of what else an item's row shows: the start, the kind and the owner of a call that nothing names, whether an
+ * EDACS target of 0 is group 0 (issue #1085), and of any other voice item the kind and the imported name, which the core can
+ * add alone. 0 with none of these: the identity digest stays as it was. */
 uint32_t
 item_naming_digest(const Event_History* item) {
     const auto fold = [](uint32_t hash, uint32_t value) { return (hash ^ value) * 16777619U; };
-    if (item_names_edacs_group_zero(item)) {
-        return fold(2166136261U, 1U);
+    if (item_is_unnamed(item)) {
+        const auto start = static_cast<uint64_t>(item->event_start_time);
+        const uint32_t kind = fold(fold(2166136261U, static_cast<uint32_t>(item->gi + 1)), item_tuner_owner(item));
+        return fold(fold(kind, static_cast<uint32_t>(start & 0xFFFFFFFFU)), static_cast<uint32_t>(start >> 32U));
     }
-    if (!item_is_unnamed(item)) {
+    if (item->category != DSD_EVENT_CATEGORY_VOICE) {
         return 0U;
     }
-    const auto start = static_cast<uint64_t>(item->event_start_time);
-    const uint32_t kind = fold(fold(2166136261U, static_cast<uint32_t>(item->gi + 1)), item_tuner_owner(item));
-    return fold(fold(kind, static_cast<uint32_t>(start & 0xFFFFFFFFU)), static_cast<uint32_t>(start >> 32U));
+    const uint32_t groupZero = item_names_edacs_group_zero(item) ? 1U : 0U;
+    const uint32_t kind = item->gi == 0 || item->gi == 1 ? static_cast<uint32_t>(item->gi) + 1U : 0U;
+    const uint32_t name = call_history_text_digest(item->t_name, sizeof(item->t_name));
+    return groupZero == 0U && kind == 0U && name == 0U ? 0U : fold(fold(fold(2166136261U, groupZero), kind), name);
 }
 
 /** @brief The name of a row with no other: who it was to, a talkgroup, a radio (a private call), or, not knowing which,
@@ -1771,6 +1787,27 @@ CallHistoryModel::seenReadOf(const Event_History* item) {
     return read;
 }
 
+CallHistoryModel::SeenMap::iterator
+CallHistoryModel::clearedEntryOf(SeenMap& seen, const Event_History* item, int slot, qulonglong seq, quint64 instance) {
+    const qint64 start = static_cast<qint64>(item->event_start_time);
+    const qint64 when = start > 0 ? start : static_cast<qint64>(item->event_time);
+    const int kind = ring_item_display_kind(item);
+    const auto own = seen.find(seen_key(slot, seq, when, item->target_id, kind));
+    if (own != seen.end() && (own->ring == 0U || own->ring == instance)) {
+        return own;
+    }
+    // Read before the core knew its number, the call stands under the key it had then: with no number, or with no name. Its
+    // start is the same: filled in since, a proof may have been handed on under another key.
+    for (const QString& key :
+         {seen_key(slot, seq, when, 0U, kind), unnamed_seen_key(call_history_fragment_key(instance, slot, seq))}) {
+        const auto before = seen.find(key);
+        if (before != seen.end() && before->ring != 0U && before->ring == instance && before->when == when) {
+            return before;
+        }
+    }
+    return seen.end();
+}
+
 void
 CallHistoryModel::noteClearedProof(const Event_History* item, int slot, qulonglong seq, quint64 instance,
                                    const RingWalk& walk, qint64 session, QList<FreshRow>& fresh) {
@@ -1782,9 +1819,8 @@ CallHistoryModel::noteClearedProof(const Event_History* item, int slot, qulonglo
     }
     const qint64 start = static_cast<qint64>(item->event_start_time);
     const qint64 end = static_cast<qint64>(item->event_time);
-    const QString key = seen_key(slot, seq, start > 0 ? start : end, item->target_id, ring_item_display_kind(item));
-    const auto seen = walk.seen->find(key);
-    if (seen == walk.seen->end() || (seen->ring != 0U && seen->ring != instance) || seen->heardVariant != 0U) {
+    const auto seen = clearedEntryOf(*walk.seen, item, slot, seq, instance);
+    if (seen == walk.seen->end() || seen->heardVariant != 0U) {
         return;
     }
     const HeardProof proof = heard_item_proof(item);
@@ -1793,7 +1829,7 @@ CallHistoryModel::noteClearedProof(const Event_History* item, int slot, qulonglo
     seen->liveInput = true;
     FreshRow sighting;
     sighting.clearedProof = true;
-    sighting.key = key;
+    sighting.key = seen.key();
     sighting.seen = *seen;
     sighting.heardOwner = heard_owner_of(*walk.heardOwners, session, item);
     sighting.row.when = start > 0 ? start : end;
@@ -2957,6 +2993,23 @@ fold_reading_parts(CallHistoryModel::Row& existing, const QStringList& keys) {
     }
 }
 
+/** @brief Whether a part with the slot and push stamp @p row keeps has the row's number; true with no such part, as in a row an
+ * older build stored. Runs of one capture share the stamp: one of them with the number is enough. */
+bool
+own_part_has_number(const CallHistoryModel::Row& row) {
+    bool stamped = false;
+    for (const FragmentPart& part : row.parts) {
+        if (part.withdrawn || !fragment_stamp_matches(part.fragment, row.seq, row.slot)) {
+            continue;
+        }
+        if (part.tg == row.tg) {
+            return true;
+        }
+        stamped = true;
+    }
+    return !stamped;
+}
+
 /** @brief Mark the parts of fragments @p fragments in @p existing withdrawn (their reading names another call than the
  * row's), adding a withdrawn marker for a fragment that has none: each is kept so the row knows the fragment, and folds
  * nothing until a reading agrees again (merge_parts()). One pass over the parts, whatever the number of fragments. */
@@ -3398,6 +3451,22 @@ CallHistoryModel::settleMerged(int merged) {
 }
 
 void
+CallHistoryModel::keepSystemOf(Row& next, const Row& held) {
+    // Read again, it is still the call its session heard, on that system, unless an operator turns out to have had the tuner,
+    // or a spill line does not say who had. No saved system owns a scan's call, nor one a scan channel names (row_from_item()).
+    if (next.unnamedOwner == kTunerOperator || next.unnamedOwner == kTunerOwnerUnknown
+        || held.unnamedOwner == kTunerOperator) {
+        return;
+    }
+    if (next.unnamedOwner != 0U || !next.channel.isEmpty()) {
+        next.systemUid.clear();
+    } else if (!held.systemUid.isEmpty() || next.session != held.session) {
+        next.systemUid = held.systemUid; // else the first reading, without the options, knew no saved system yet
+    }
+    next.systemName = held.systemName;
+}
+
+void
 CallHistoryModel::rereadUnnamed(int at, const Row& row) {
     const Row& held = m_rows.at(at);
     const QString fragment = row.fragments.value(0);
@@ -3406,12 +3475,10 @@ CallHistoryModel::rereadUnnamed(int at, const Row& row) {
     }
     Row next = row;
     next.uid = held.uid;
-    // Read again, it is still the call its session heard, on that system, unless the core found out since that no saved
-    // system owns it: an operator's call, or a scan's.
+    keepSystemOf(next, held);
     next.session = held.session;
-    if (row.unnamedOwner == held.unnamedOwner) {
-        next.systemName = held.systemName;
-        next.systemUid = held.systemUid;
+    for (FragmentPart& part : next.parts) {
+        part.session = held.session;
     }
     m_rows[at] = std::move(next);
     settleMerged(at);
@@ -3516,6 +3583,27 @@ CallHistoryModel::fragmentProven(const Row& row) const {
     return part >= 0 && m_rows.at(at).parts.at(part).heardVariant != 0U;
 }
 
+CallHistoryModel::Row
+CallHistoryModel::placedReading(const Row& row, int held, bool keepSerial) {
+    // The Talkgroups screen's order of what was heard (heardSerial()): a fragment taken in as new gets the next serial,
+    // one the log holds keeps the serial it had, so a Forget there hides what came before it and nothing after. The log
+    // decides, not the seen store: a late number gives the call a seen key of its own.
+    Row reading = row;
+    reading.heardSerial = keepSerial ? heldSerial(row) : ++m_heardSerial;
+    if (held >= 0) {
+        // The core can add to a call after the next session began: it stays the call its session heard.
+        if (m_rows.at(held).unnamed) {
+            keepSystemOf(reading, m_rows.at(held));
+        }
+        reading.session = heldSession(row);
+    }
+    for (FragmentPart& part : reading.parts) {
+        part.heardSerial = reading.heardSerial;
+        part.session = reading.session;
+    }
+    return reading;
+}
+
 bool
 CallHistoryModel::ingestReading(const Row& row, bool isUpdate, bool again, const QString& heardOwner) {
     // Issue #903: handed on before the fold, whatever the log then does with the reading (a trimmed or cleared row
@@ -3534,13 +3622,7 @@ CallHistoryModel::ingestReading(const Row& row, bool isUpdate, bool again, const
         && (firstName || (!fragmentProven(row) && !heardForgottenSince(row, isUpdate, heardOwner)))) {
         noteHeard(heardOwner, row.heardVariant, row.heardId, row.end > 0 ? row.end : row.when);
     }
-    // The Talkgroups screen's order of what was heard (heardSerial()): a fragment taken in as new gets the next serial,
-    // an update of one keeps the serial it had, so a Forget there hides what came before it and nothing after.
-    Row reading = row;
-    reading.heardSerial = isUpdate ? heldSerial(row) : ++m_heardSerial;
-    for (FragmentPart& part : reading.parts) {
-        part.heardSerial = reading.heardSerial;
-    }
+    const Row reading = placedReading(row, held, isUpdate || (held >= 0 && !firstName));
     if (firstName) {
         nameUnnamed(held, reading, again);
         return true;
@@ -3555,7 +3637,11 @@ CallHistoryModel::heardForgottenSince(const Row& row, bool isUpdate, const QStri
     if (!isUpdate && rowHoldingFragment(row) < 0) {
         return false;
     }
-    const quint64 serial = heldSerial(row);
+    return heardForgottenAt(heldSerial(row), row.heardVariant, row.heardId, owner);
+}
+
+bool
+CallHistoryModel::heardForgottenAt(quint64 serial, int variant, quint32 id, const QString& owner) const {
     const auto cleared = m_heardClearedThrough.constFind(owner);
     if (cleared != m_heardClearedThrough.cend() && serial <= cleared.value()) {
         return true;
@@ -3564,7 +3650,7 @@ CallHistoryModel::heardForgottenSince(const Row& row, bool isUpdate, const QStri
     if (forgotten == m_heardForgotten.cend()) {
         return false;
     }
-    const auto number = forgotten->constFind(HeardTalkgroupStore::policyId(row.heardVariant, row.heardId));
+    const auto number = forgotten->constFind(HeardTalkgroupStore::policyId(variant, id));
     return number != forgotten->cend() && serial <= number.value();
 }
 
@@ -3589,6 +3675,18 @@ CallHistoryModel::heldSerial(const Row& row) const {
     return part >= 0 ? held.parts.at(part).heardSerial : held.heardSerial;
 }
 
+qint64
+CallHistoryModel::heldSession(const Row& row) const {
+    const Row& held = m_rows.at(rowHoldingFragment(row));
+    const qsizetype part = part_index(held, row.fragments.constFirst());
+    if (part < 0) {
+        return held.session;
+    }
+    // A withdrawn part that an older build stored kept no session: the reading's own.
+    const FragmentPart& own = held.parts.at(part);
+    return own.withdrawn && own.session <= 0 ? row.session : own.session;
+}
+
 void
 CallHistoryModel::noteHeard(const QString& owner, int variant, quint32 id, qint64 whenSecs) {
     if (m_heardSink != nullptr) {
@@ -3596,6 +3694,15 @@ CallHistoryModel::noteHeard(const QString& owner, int variant, quint32 id, qint6
         return;
     }
     heard_pending_note(&m_heardPending, owner, variant, id, whenSecs);
+}
+
+void
+CallHistoryModel::noteClearedHeard(const QString& owner, int variant, quint32 id, qint64 whenSecs) {
+    // The cleared call's serial went with its row, so a Forget made in this run may have come after it: the Forget stands,
+    // and the talkgroup is remembered again when it is next heard.
+    if (!heardForgottenAt(0U, variant, id, owner)) {
+        noteHeard(owner, variant, id, whenSecs);
+    }
 }
 
 void
@@ -3873,8 +3980,8 @@ CallHistoryModel::ingestFresh(const QList<FreshRow>& fresh) {
     bool rowsChanged = false;
     for (const FreshRow& item : fresh) {
         if (item.clearedProof) {
-            noteHeard(item.heardOwner, item.row.heardVariant, item.row.heardId,
-                      item.row.end > 0 ? item.row.end : item.row.when);
+            noteClearedHeard(item.heardOwner, item.row.heardVariant, item.row.heardId,
+                             item.row.end > 0 ? item.row.end : item.row.when);
             continue;
         }
         rowsChanged = ingestReading(item.row, item.isUpdate, item.again, item.heardOwner) || rowsChanged;
@@ -4390,6 +4497,7 @@ row_parts_from_json(const CallHistoryModel::Row& row, const QJsonObject& obj) {
         if (entry.value(QLatin1String("x")).toBool()) {
             part.fragment = fragment;
             part.withdrawn = true;
+            part.session = json_i64_or(entry, "session", 0);
         } else {
             part = part_from_json(entry, fragment, row);
         }
@@ -4409,12 +4517,29 @@ put_gi(QJsonObject& obj, qint8 gi) {
     }
 }
 
+/** @brief Who had the tuner (Row::unnamedOwner), as a row that nothing names or a spill line keeps it. */
+quint8
+tuner_owner_from_json(const QJsonObject& obj) {
+    return static_cast<quint8>(qBound(0, obj.value(QLatin1String("uno")).toInt(), 2));
+}
+
+/** @brief Who had the tuner for the named row @p row of spill line @p line. An older build's line does not say; one on a saved
+ * system was the session's (row_from_item()). */
+void
+take_spilled_tuner_owner(CallHistoryModel::Row& row, const QJsonObject& line) {
+    if (row.unnamed) {
+        return; // its own mark says (row_marks_from_json())
+    }
+    const bool known = line.contains(QLatin1String("uno")) || !row.systemUid.isEmpty();
+    row.unnamedOwner = known ? tuner_owner_from_json(line) : kTunerOwnerUnknown;
+}
+
 /** @brief Read what row_marks_to_json() wrote. */
 void
 row_marks_from_json(CallHistoryModel::Row& row, const QJsonObject& obj) {
     row.unnamed = row.kind == CallHistoryModel::KindVoice && obj.value(QLatin1String("un")).toBool();
     if (row.unnamed) {
-        row.unnamedOwner = static_cast<quint8>(qBound(0, obj.value(QLatin1String("uno")).toInt(), 2));
+        row.unnamedOwner = tuner_owner_from_json(obj);
     }
     row.edacsGroupZero = obj.value(QLatin1String("ez")).toBool();
 }
@@ -4520,6 +4645,9 @@ row_parts_to_json(const CallHistoryModel::Row& row, QJsonObject& obj) {
         entry.insert(QLatin1String("fr"), part.fragment);
         if (part.withdrawn) {
             entry.insert(QLatin1String("x"), true);
+            if (part.session > 0) {
+                entry.insert(QLatin1String("session"), part.session);
+            }
             stored.append(entry);
             continue;
         }
@@ -4550,8 +4678,9 @@ row_parts_to_json(const CallHistoryModel::Row& row, QJsonObject& obj) {
         row_carrier_to_json(fields, entry);
         row_site_to_json(fields, entry);
         row_payload_to_json(fields, entry);
+        // The part's own number and kind, unknown ones too: a part stored without them reads as the row's.
         entry.insert(QLatin1String("tg"), static_cast<qint64>(fields.tg));
-        put_gi(entry, fields.gi);
+        entry.insert(QLatin1String("gi"), static_cast<int>(fields.gi));
         if (fields.edacsGroupZero) {
             entry.insert(QLatin1String("ez"), true);
         }
@@ -4687,37 +4816,39 @@ CallHistoryModel::load() {
         // seen store below replaces it with the real entry; should the store have lost that, the next read
         // takes the seed to be the reading ring's (noteSeen()) and leaves the row in its session. That holds
         // for a row of one fragment only. A merged row keeps one fragment's slot and seq but the earliest
-        // fragment's start, so its seed's key is no ring row's, and a merged call whose seen entries were
-        // evicted or lost is logged again as new rows, one per fragment.
+        // fragment's start, so its seed's key is no ring row's, or that of the call it was at first, which a later
+        // replay is known by. With a number that fragment never had it would pass for its own late one: no seed.
         // The seed's site text digest is the text the row shows, as a ring walk reads it: a relaunch re-reads nothing.
         // So are its GPS text, message and position digests (issue #800).
         if (it->unnamed) {
             m_rows.prepend(*it); // merges with none, and the ring finds it by its fragment (issue #1085)
             continue;
         }
-        m_seen.insert(keyFor(*it), SeenState{it->when,
-                                             row_end_secs(*it),
-                                             it->src,
-                                             it->emergency,
-                                             it->enc,
-                                             it->sourceName,
-                                             it->freqHz,
-                                             it->codeKind,
-                                             it->code,
-                                             it->receiveKnown,
-                                             it->receiveSlot,
-                                             it->service,
-                                             it->siteId.valid,
-                                             it->callChannel,
-                                             it->callChannelKind,
-                                             call_history_site_text_digest(&it->siteId),
-                                             true,
-                                             row_text_digest(it->gpsText),
-                                             row_text_digest(it->messageText),
-                                             row_position_digest(it->pos),
-                                             it->session,
-                                             0U,
-                                             QString()});
+        if (own_part_has_number(*it)) {
+            m_seen.insert(keyFor(*it), SeenState{it->when,
+                                                 row_end_secs(*it),
+                                                 it->src,
+                                                 it->emergency,
+                                                 it->enc,
+                                                 it->sourceName,
+                                                 it->freqHz,
+                                                 it->codeKind,
+                                                 it->code,
+                                                 it->receiveKnown,
+                                                 it->receiveSlot,
+                                                 it->service,
+                                                 it->siteId.valid,
+                                                 it->callChannel,
+                                                 it->callChannelKind,
+                                                 call_history_site_text_digest(&it->siteId),
+                                                 true,
+                                                 row_text_digest(it->gpsText),
+                                                 row_text_digest(it->messageText),
+                                                 row_position_digest(it->pos),
+                                                 it->session,
+                                                 0U,
+                                                 QString()});
+        }
         if (tryMerge(*it, kMergeScanRows, false) < 0) {
             m_rows.prepend(*it);
         }
@@ -5334,6 +5465,7 @@ CallHistoryModel::foldSpillLine(const QByteArray& line, bool cleared, quint64* t
         return false;
     }
     Row row = row_from_json(rowObj);
+    take_spilled_tuner_owner(row, obj);
     const SeenState seen = seenEntryFromJson(obj.value(QLatin1String("seen")).toObject());
     // The ordinal the tap gave the row's ring is that ring's (issue #800): kept as it was, never given again.
     const qint64 ordinal = json_i64_or(obj, "ord", 0);
@@ -5406,16 +5538,23 @@ CallHistoryModel::foldSettledSeen(const QString& key, const QJsonObject& line, b
     if (key.isEmpty() || !line.value(QLatin1String("settled")).toBool()) {
         return;
     }
-    // Only an entry still without a digest takes it: one this model read since knows the text as it is now, and an
+    // Only an entry still without a digest takes it: one this model read since knows the row as it is now, and an
     // entry it no longer has holds nothing to settle. No row is read again.
     const SeenState seen = seenEntryFromJson(line.value(QLatin1String("seen")).toObject());
     const auto entry = m_seen.find(key);
-    if (!seen.siteTextKnown || entry == m_seen.end() || entry->siteTextKnown) {
+    if (entry == m_seen.end()) {
         return;
     }
-    entry->siteText = seen.siteText;
-    entry->siteTextKnown = true;
-    *folded = true; // the seen store is owed a save
+    if (seen.siteTextKnown && !entry->siteTextKnown) {
+        entry->siteText = seen.siteText;
+        entry->siteTextKnown = true;
+        *folded = true; // the seen store is owed a save
+    }
+    if (seen.identityKnown && !entry->identityKnown) {
+        entry->identity = seen.identity;
+        entry->identityKnown = true;
+        *folded = true;
+    }
 }
 
 void
@@ -5423,13 +5562,14 @@ CallHistoryModel::foldClearedProof(const QString& key, const QJsonObject& line, 
     const SeenState seen = seenEntryFromJson(line.value(QLatin1String("seen")).toObject());
     const QString owner = line.value(QLatin1String("ho")).toString();
     const auto entry = m_seen.find(key);
-    if (seen.heardVariant == 0U || owner.isEmpty() || entry == m_seen.end() || entry->heardVariant != 0U) {
+    if (seen.heardVariant == 0U || owner.isEmpty() || entry == m_seen.end() || entry->heardVariant != 0U
+        || (entry->ring != 0U && entry->ring != seen.ring)) {
         return;
     }
     entry->heardVariant = seen.heardVariant;
     entry->heardId = seen.heardId;
     entry->liveInput = seen.liveInput;
-    noteHeard(owner, seen.heardVariant, seen.heardId, json_i64_or(line, "when", 0));
+    noteClearedHeard(owner, seen.heardVariant, seen.heardId, json_i64_or(line, "when", 0));
     *folded = true; // the seen store is owed a save
 }
 
@@ -5474,6 +5614,10 @@ CallHistoryModel::spillLine(const FreshRow& fresh) {
     }
     if (!fresh.heardOwner.isEmpty()) {
         obj.insert(QLatin1String("ho"), fresh.heardOwner);
+    }
+    // A row keeps who had the tuner only while nothing names it; the fold of its first name asks too (keepSystemOf()).
+    if (!fresh.row.unnamed && fresh.row.kind == KindVoice) {
+        obj.insert(QLatin1String("uno"), static_cast<int>(fresh.row.unnamedOwner));
     }
     return QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n';
 }

@@ -496,8 +496,8 @@ test_bs_header_unread_under_a_call_holds_its_voice(void) {
     };
 
     for (int which = VOICE_HEADER; which < CASES; which++) {
-        int payload[90];
-        dsd_dibit_soft_t reliab[90];
+        static int payload[90];
+        static dsd_dibit_soft_t reliab[90];
         dsd_opts* opts = calloc(1, sizeof(*opts));
         dsd_state* state = calloc(1, sizeof(*state));
         assert(opts != NULL && state != NULL);
@@ -543,8 +543,8 @@ test_ms_header_of_another_system_waits_for_the_lock(void) {
     enum { OTHER_CODE = 0, OTHER_PUBLISHED, OTHER_CODE_LOCKED, SAME_CODE, STALE, CASES };
 
     for (int which = OTHER_CODE; which < CASES; which++) {
-        int payload[90];
-        dsd_dibit_soft_t reliab[90];
+        static int payload[90];
+        static dsd_dibit_soft_t reliab[90];
         dsd_opts* opts = calloc(1, sizeof(*opts));
         dsd_state* state = calloc(1, sizeof(*state));
         assert(opts != NULL && state != NULL);

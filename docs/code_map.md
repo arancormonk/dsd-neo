@@ -23618,7 +23618,9 @@ Qt Quick frontend (`src/ui/qt`):
     adopted), then clears. History's Clear hides rows and un-hears nothing: a row the clear covers whose proof arrives
     after the clear is learnt once (`noteClearedProof()`; the tap spills it as a `clearedProofLine()`, folded by
     `foldClearedProof()`), when its seen entry of that ring exists and had no proof; one the seen map does not know gives
-    nothing (fail closed), and the row stays cleared. Each
+    nothing (fail closed), and the row stays cleared. A call whose number came after the clear too is found under the key it
+    had without one (`clearedEntryOf()`, that ring's entry alone). A number forgotten in this run, before or after the
+    clear, stays forgotten (`noteClearedHeard()`): the cleared call's serial went with its row. Each
     fragment part keeps its own proof and latch (`FragmentPart::heardVariant`, `heardId`, `liveInput`); the row shows
     its first proven part's proof and is live only while every part is. Persisted on rows, parts and seen entries
     (`hv`, `hid`, `live`; older ones read none and not live), and change detection counts a proof gained or the latch
@@ -25105,6 +25107,14 @@ Qt Quick frontend (`src/ui/qt`):
       the air) is filed as any new call in its place (`nameUnnamed()`): in a row of its own it keeps the uid, in its
       conversation it takes that row's, and what showed the old row keeps what it had read. Its talkgroup is heard then:
       until it has a name a proof teaches nothing.
+    - Late details: the core fills in a committed call's number, kind or name when it picks the call up again, also after
+      the next session began. A reading of a fragment the log holds keeps that fragment's session (`heldSession()`) and
+      serial, a first name's new serial apart, and an unnamed call its system (`keepSystemOf()`; a spill line carries who
+      had the tuner, `uno`). `load()` seeds no seen entry for a row whose number its own fragment never had, and a part's
+      unknown kind is stored as -1, so what comes after a reload is told from what another part gave the row. `heardTalkgroups()` counts only the
+      parts whose own target or proof is the row's number; one stored without a target reads as the row's. Decided limits: a capture
+      decoded twice whose number comes late each time is two rows; in a conversation of several fragments an imported name
+      may give way to "Radio N" when a fragment is read again.
     - EDACS standard addressing spells a target of 0, decoded or not, as "000_AFS_00_000", and an unknown radio as
       "LID_UNK". The row keeps the text, which tells it from an all-call when rows merge; `NameRole` (`shownName()`) shows
       "Group 0" when a grant said so (`Row::edacsGroupZero`, persisted `ez`), else the channel or the unnamed call's name.
@@ -25223,8 +25233,9 @@ Qt Quick frontend (`src/ui/qt`):
     - Re-ingest and notices: `SeenState` keeps digests of the GPS text, message and position (`gpx`, `msx`, `psx`),
       so a late fix or message on a committed row is read again; an entry from an older build reads 0, so such a row
       is read once more. It also keeps a digest of the raw identity (`idx`, `call_history_identity_digest()`: sync
-      type, `rx_scope` and whether it was read, `pos.scope` with its discriminator, `src_str`, `tgt_str`), so a row
-      whose system the core resolves in place is read again and its fragment checked against the row again; an entry
+      type, `rx_scope` and whether it was read, `pos.scope` with its discriminator, `src_str`, `tgt_str`), with a voice
+      item's call kind and imported name (`item_naming_digest()`), so a row
+      whose system, kind or name the core resolves in place is read again and its fragment checked against the row again; an entry
       without one (an older build's, or `load()`'s seed) takes the first read's without counting it as a change, as
       the site text digest does. A repeated notice (`notices_same_delivery()`) must match the texts, the fix
       (coordinates, error, flags, kind), the raw target and identity. Against a notice an older build stored (one
@@ -25243,7 +25254,7 @@ Qt Quick frontend (`src/ui/qt`):
       `msg`/`msgWhen`/`msgSeq`/`msgSlot`, `gps`/`gpsWhen`/`gpsSeq`/`gpsSlot`/`gpsOrd`/`gpsVer` and
       `pos{lat,lon,err,flags,kind,rev,inst,rxt}`, `gpsAlt` (the other fragments' GPS units, each with those keys) and
       `frv` (fragment key to reading version), `fp` (the fragment parts of a voice row of two or more fragments, each
-      under its key `fr` with the row's own keys, `x` when withdrawn; a one-fragment row is its own part), each only
+      under its key `fr` with the row's own keys, `x` with its session when withdrawn; a one-fragment row is its own part), each only
       when known (`detail` only for a legacy text); spill lines
       add `ord`, which with the fragment's `frv` gives a spilled reading back its GPS run and version when it carries
       no GPS to store them with (`spilled_reading_provenance()`), so a fix the core withdrew while the app was away is
@@ -27430,7 +27441,8 @@ Qt Quick frontend (`src/ui/qt`):
     (`HeardTalkgroupStore::forget()` matches by `policyId()`; a forget or clear the store refuses changes nothing and
     returns false), then hide this session's fragments of it up to History's
     ingest serial read after the store's before-edit hook (`heardSerial()`: `ingestReading()` gives each fragment taken
-    in as new the next serial, an update keeps its fragment's; not persisted, so a reloaded row is 0). A later call
+    in as new the next serial, a fragment the log holds keeps its own, whatever the seen store says: a late number gives the
+    call a new seen key; not persisted, so a reloaded row is 0). A later call
     shows the card again; an update of a call already logged (its end extending) does not. The marks are in memory,
     per owner, and a new `historySession` drops them. History keeps the same marks for the process
     (`HeardTalkgroupSource::heardForgotten()`, given by `hideHeardThroughNow()`): a proof that reaches a fragment it took
