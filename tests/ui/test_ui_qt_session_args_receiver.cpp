@@ -16,6 +16,7 @@
 #include <QLatin1String>
 #include <QList>
 #include <QMap>
+#include <QMetaType>
 #include <QSettings>
 #include <QString>
 #include <QStringList>
@@ -23,6 +24,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
+#include <cstddef>
 #include <stdio.h>
 #include <utility>
 #include "app_prefs.h"
@@ -697,7 +699,7 @@ test_airspy_serial_text(void) {
                               == QVariant("9007199254740991"));
     for (const QVariant& bad : {QVariant(qlonglong{9007199254740993}), QVariant(9007199254740992.0), QVariant(1234.5),
                                 QVariant(qlonglong{-1}), QVariant(QVariantList()), QVariant(QVariantMap()),
-                                QVariant(true), QVariant::fromValue(nullptr)}) {
+                                QVariant(true), QVariant::fromMetaType(QMetaType::fromType<std::nullptr_t>())}) {
         expect(QStringLiteral("'%1' is no text").arg(bad.toString()),
                dsd_qt::app_receiver_airspy_serial_text(bad).isNull());
     }

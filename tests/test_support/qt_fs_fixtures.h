@@ -18,10 +18,6 @@
 #include <windows.h>
 // After windows.h, which it needs.
 #include <aclapi.h>
-// Its leftovers from 16-bit Windows are ordinary words here.
-#undef near
-#undef far
-#undef small
 #endif
 
 /** Make @p link a symbolic link to @p target. Windows lets a user make one in Developer Mode, or as administrator (the

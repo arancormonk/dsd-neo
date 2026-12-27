@@ -1524,9 +1524,16 @@ test_export_folded_bundle_paths(const Fixture& f) {
     expect("export with a file under a case variant of its own bundle succeeds",
            built.error == BackupError::None && parsed.error == BackupError::None);
     const QJsonArray outLibrary = parsed.stores.value("imported_files.json");
-    const int outRow = row_where(outLibrary, "path", variant);
-    expect("that row keeps no bundle", outRow >= 0 && outLibrary.at(outRow).toObject().value("bundleRoot") == ""
-                                           && lists(built.summary.notIncluded, chanName + ": companion files"));
+    // Where case does not tell names apart and the file's real path has the folder's own spelling (Windows, macOS), the
+    // variant is the row's bundle after all, and is carried as that.
+    const QString real = QFileInfo(variant).canonicalFilePath();
+    const bool same = real == snapshot.canonicalRoot + "/imports/bundles/" + id + "/x.csv";
+    const int outRow =
+        row_where(outLibrary, "path", same ? snapshot.root + "/imports/bundles/" + id + "/x.csv" : variant);
+    expect("that row is carried", outRow >= 0);
+    expect("it keeps its bundle only when that is where the file is",
+           outLibrary.at(outRow).toObject().value("bundleRoot").toString().isEmpty() != same
+               && lists(built.summary.notIncluded, chanName + ": companion files") != same);
     // Where case does not tell names apart (Windows, macOS) the variant is the bundle itself: only the file goes, and the
     // folders only where they were made for it, which leaves them empty.
     remove_file(variant);

@@ -1085,7 +1085,7 @@ CaptureStore::selectForTransfer(const QString& root, const QString& id, bool zip
 
 void
 CaptureStore::releaseTransfer(int selection) {
-    if (m_transfers.remove(selection) > 0) {
+    if (m_transfers.remove(selection)) {
         Q_EMIT capturesChanged();
     }
 }
