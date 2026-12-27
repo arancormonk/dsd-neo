@@ -59,6 +59,7 @@
 #include "decryption_profiles_model.h"
 #include "imported_files_model.h"
 #include "json_store.h"
+#include "qt_fs_fixtures.h"
 #include "saved_systems_model.h"
 #include "scan_lists_model.h"
 #include "signal_search_model.h"
@@ -190,6 +191,33 @@ pending(const QString& relativePath = QString()) {
     return relativePath.isEmpty() ? at("restore-pending") : at("restore-pending/" + relativePath);
 }
 
+/** Remove a file or a link, never what it names: Windows removes a link to a folder as a folder, not as a file. */
+bool
+remove_entry(const QString& path) {
+#ifdef _WIN32
+    return QFile::remove(path) || (QFileInfo(path).isSymLink() && QDir().rmdir(path));
+#else
+    return QFile::remove(path);
+#endif
+}
+
+/** Remove the links below @p directory, which QDir::removeRecursively() cannot do on Windows when they name folders. */
+void
+remove_links_below(const QString& directory) {
+    QStringList links;
+    QDirIterator it(directory, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        if (QFileInfo(path).isSymLink()) {
+            links.append(path);
+        }
+    }
+    for (const QString& link : links) {
+        expect(QStringLiteral("link removed: '%1'").arg(link), remove_entry(link));
+    }
+}
+
 /**
  * The one way this test removes a directory tree: @p path must be a clean absolute path equal to or below the
  * isolated data root, itself clean, absolute, not "/" and named for this test. Anything else - an empty path is the
@@ -203,6 +231,7 @@ remove_tree(const QString& path) {
     const bool pathOk = !path.isEmpty() && QDir::isAbsolutePath(path) && QDir::cleanPath(path) == path
                         && (path == base || path.startsWith(base + QLatin1Char('/')));
     if (baseOk && pathOk) {
+        remove_links_below(path);
         QDir(path).removeRecursively();
     } else {
         expect(QStringLiteral("only the isolated data root is removed: '%1'").arg(path), false);
@@ -224,7 +253,7 @@ remove_file(const QString& path) {
         expect(QStringLiteral("only entries below the isolated data root are removed: '%1'").arg(path), false);
         return false;
     }
-    return QFile::remove(path);
+    return remove_entry(path);
 }
 
 /** Every entry below a directory - files by content, symlinks by target, directories by name - and the settings. */
@@ -235,15 +264,33 @@ struct Tree {
     QVariantMap prefs;
 };
 
+/** Whether the data root's storage takes names that differ only by case for one name (Windows, macOS). */
+bool
+folds_case() {
+    static const bool folds = [] {
+        const QString probe = at("case-probe");
+        expect("write the case probe", write_file(probe, "probe\n"));
+        const bool found = QFileInfo::exists(at("CASE-PROBE"));
+        expect("remove the case probe", remove_file(probe));
+        return found;
+    }();
+    return folds;
+}
+
 Tree
 capture_dir(const QString& directory) {
     Tree tree;
+    const bool folds = folds_case();
     QDirIterator it(directory, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
                     QDirIterator::Subdirectories);
     while (it.hasNext()) {
         const QString path = it.next();
         const QFileInfo info(path);
-        const QString name = path.mid(directory.size() + 1);
+        QString name = path.mid(directory.size() + 1);
+        if (folds) {
+            // add_not_owned_row()'s two folders are one there, spelled as whichever row's file is written first.
+            name.replace(QLatin1String("imports/bundles/CASEROOT"), QLatin1String("imports/bundles/caseroot"));
+        }
         if (info.isSymLink()) {
             tree.links.insert(name, info.symLinkTarget());
         } else if (info.isDir()) {
@@ -275,7 +322,7 @@ put_back(const Tree& tree) {
         write_file(at(it.key()), it.value());
     }
     for (auto it = tree.links.cbegin(); it != tree.links.cend(); ++it) {
-        QFile::link(it.value(), at(it.key()));
+        dsd_test_qt_symlink(it.value(), at(it.key()));
     }
     dsd_qt::AppPrefs::replacePortable(tree.prefs);
 }
@@ -578,7 +625,7 @@ change_references(const Backup& b, Old& old, const QString& external) {
     // The same, with the recording spelled another way: an unclean path, and the root through an alias.
     expect("files named by other spellings", write_file(at("imports/both2.csv"), "RIFF unclean\n")
                                                  && write_file(at("imports/both3.csv"), "RIFF alias\n")
-                                                 && QFile::link(root(), external + "/rootalias"));
+                                                 && dsd_test_qt_symlink(root(), external + "/rootalias"));
     expect("add systems naming them as lists",
            systems.add({{"name", "Both2"}, {"sourceType", "usb"}, {"groupCsvPath", at("imports/both2.csv")}})
                && systems.add({{"name", "Both3"}, {"sourceType", "usb"}, {"groupCsvPath", at("imports/both3.csv")}}));
@@ -602,7 +649,7 @@ change_references(const Backup& b, Old& old, const QString& external) {
     expect("external files", write_file(old.externalFile, "TG,Mode,Name\n1,A,Outside\n")
                                  && write_file(old.linkTarget, "TG,Mode,Name\n2,A,Linked\n")
                                  && write_file(at("notes/groups.csv"), "TG,Mode,Name\n3,A,Notes\n"));
-    expect("symlink under imports", QFile::link(old.linkTarget, at("imports/linked.csv")));
+    expect("symlink under imports", dsd_test_qt_symlink(old.linkTarget, at("imports/linked.csv")));
     expect("add system with stray paths", systems.add({{"name", "Outside"},
                                                        {"sourceType", "usb"},
                                                        {"chanCsvPath", old.externalFile},
@@ -623,7 +670,8 @@ add_not_owned_row(Old& old) {
                                {"path", old.notOwnedRow},
                                {"type", "group"},
                                {"bundleRoot", at("imports/bundles/not owned")}});
-    // Two rows claim roots whose names differ only by case: the first claim owns its tree, the second only its file.
+    // Two rows claim roots whose names differ only by case: the first claim owns its tree, the second only its file
+    // (the first one's file again, where storage folds case).
     for (const char* id : {"caseroot", "CASEROOT"}) {
         const QString dir = at(QStringLiteral("imports/bundles/") + QLatin1String(id));
         expect("folded bundle files",
@@ -686,7 +734,6 @@ make_old(TestHost& host, const Backup& b, const QString& external) {
                            "recordings/gone.wav",
                            "notes/groups.csv",
                            "imports/bundles/not owned/keep.csv",
-                           "imports/bundles/CASEROOT/extra.txt",
                            relative(b.targetsRoot) + "/notes.txt",
                            "imports/notes.txt",
                            "imports/both.csv",
@@ -696,6 +743,9 @@ make_old(TestHost& host, const Backup& b, const QString& external) {
                            "imports/.staged-left",
                            "diagnostics/log.txt",
                            "unknown.dat"};
+    if (!folds_case()) {
+        old.kept.append("imports/bundles/CASEROOT/extra.txt");
+    }
     for (const char* name : kUnknownBesideGenerated) {
         old.kept.append(QLatin1String(name));
     }
@@ -884,9 +934,7 @@ test_staging_layout(const Backup& b) {
     for (QDirIterator it(dir, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories); it.hasNext();) {
         const QString path = it.next();
         onDisk.insert(path.mid(dir.size() + 1));
-        const auto others = QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
-                            | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther;
-        privateFiles = privateFiles && (QFile::permissions(path) & others) == 0;
+        privateFiles = privateFiles && dsd_test_qt_owner_only(path);
     }
     onDisk.remove("manifest.json");
     expect("the manifest lists every staged file", listed == onDisk);
@@ -1184,7 +1232,7 @@ test_promote_commit_discard(const Backup& b, const Old& old) {
     expect("leftover staging", dsd_qt::backup::stage_restore(root(), b.parsed, b.archive, second, &error)
                                    && QFileInfo(first).isDir() && write_file(at("restore-staging-loose"), "x")
                                    && write_file(outside.filePath("keep.txt"), "keep")
-                                   && QFile::link(outside.path(), at("restore-staging-link")));
+                                   && dsd_test_qt_symlink(outside.path(), at("restore-staging-link")));
     dsd_qt::backup::sweep_stale_staging();
     expect("the sweep removes staging leftovers",
            !QFileInfo::exists(first) && !QFileInfo::exists(second) && !QFileInfo::exists(at("restore-staging-loose")));
@@ -1247,7 +1295,7 @@ check_applied_content(const Backup& b, const Old& old) {
     expect("an owned root claimed first goes; a folded second claim keeps all but its row's file",
            !QFileInfo::exists(at("imports/bundles/caseroot"))
                && !QFileInfo::exists(at("imports/bundles/CASEROOT/row.csv"))
-               && QFileInfo::exists(at("imports/bundles/CASEROOT/extra.txt")));
+               && QFileInfo::exists(at("imports/bundles/CASEROOT/extra.txt")) != folds_case());
     expect("an unreferenced bundle directory keeps its id",
            read_file(b.targetsRoot + "/notes.txt") == "not a bundle of ours\n");
     expect("the incoming bundle takes a fresh id", QFileInfo(old.targetsDest + "/targets.csv").isFile());
@@ -1353,8 +1401,7 @@ test_clean_apply(TestHost& host, const Backup& b, const Old& old) {
     const QVariantMap file = dsd_qt::backup::read_result_file();
     expect("the result file says applied",
            file.value("outcome") == "applied" && file.value("summary").toMap().value("systems").toInt() == 2);
-    expect("the result file is private",
-           (QFile::permissions(at(kResultFile)) & (QFileDevice::ReadOther | QFileDevice::ReadGroup)) == 0);
+    expect("the result file is private", dsd_test_qt_owner_only(at(kResultFile)));
     expect("nothing more to apply", apply().outcome == ApplyOutcome::None);
     check_models_load(host, b, old);
     expect("clear the result file", dsd_qt::backup::clear_result_file() && dsd_qt::backup::read_result_file().isEmpty()
@@ -1697,7 +1744,7 @@ test_symlinked_component(const Backup& b, const Old& old) {
         write_file(outside.path() + file.mid(bundles.size()), read_file(file));
     }
     remove_tree(bundles);
-    expect("bundles directory is a symlink", QFile::link(outside.path(), bundles));
+    expect("bundles directory is a symlink", dsd_test_qt_symlink(outside.path(), bundles));
     const Tree before = capture();
     const Tree external = capture_dir(outside.path());
     expect("the external directory holds incoming names", external.files.size() >= 6);
@@ -1716,7 +1763,7 @@ test_symlinked_store(const Backup& b, const Old& old) {
     prepare(b, old);
     const QString store = at("signal-search-ranges.json");
     expect("a symlinked store file", write_file(outside.filePath("ranges.json"), "[]") && remove_file(store)
-                                         && QFile::link(outside.filePath("ranges.json"), store));
+                                         && dsd_test_qt_symlink(outside.filePath("ranges.json"), store));
     const Tree before = capture();
     const ApplyResult result = apply();
     expect("a symlinked store fails the apply cleanly", result.outcome == ApplyOutcome::Failed);
@@ -1746,32 +1793,29 @@ test_discard_after_commit_point(const Backup& b, const Old& old) {
     removed is left whole. */
 void
 test_discard_order(const Backup& b, const Old& old) {
-    const auto lock = [](const QString& dir, bool locked) {
-        QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::ExeOwner
-                                       | (locked ? QFileDevice::Permissions() : QFileDevice::WriteOwner));
-    };
     prepare(b, old);
     const QString files = pending("files");
-    lock(files, true);
+    DsdTestDeniedAccess filesLock(files, DsdTestDeniedAccess::Access::Write);
+    expect("the staged files are locked", filesLock.applied());
     QFile probe(files + "/probe");
     if (probe.open(QIODevice::WriteOnly)) {
-        lock(files, false);
         DSD_FPRINTF(stderr, "note: directory permissions are not enforced here; discard-order cases skipped\n");
         return;
     }
     expect("a discard that cannot remove every file reports it", !dsd_qt::backup::discard_pending());
     expect("the stage it could not remove is no longer committed",
            dsd_qt::backup::pending_exists() && !dsd_qt::backup::pending_committed());
-    lock(files, false);
+    expect("the staged files are unlocked", filesLock.restore());
     expect("the next start only removes it",
            apply().outcome == ApplyOutcome::None && !dsd_qt::backup::pending_exists());
 
     // The marker itself cannot go: nothing goes, so the stage is still the one the user confirmed.
     prepare(b, old);
     const Tree before = capture_dir(pending());
-    lock(pending(), true);
+    DsdTestDeniedAccess stageLock(pending(), DsdTestDeniedAccess::Access::Write);
+    expect("the stage is locked", stageLock.applied());
     expect("a discard that cannot remove the marker reports it", !dsd_qt::backup::discard_pending());
-    lock(pending(), false);
+    expect("the stage is unlocked", stageLock.restore());
     expect("a stage whose marker stays is left whole", same_tree(capture_dir(pending()), before, true));
     expect("and it still applies", apply().outcome == ApplyOutcome::Applied);
 }
@@ -1895,7 +1939,8 @@ void
 test_journal_problems(const Backup& b, const Old& old) {
     prepare(b, old);
     const QString unreadable = at("imports/keys.csv");
-    QFile::setPermissions(unreadable, QFileDevice::Permissions());
+    DsdTestDeniedAccess lock(unreadable, DsdTestDeniedAccess::Access::Read);
+    expect("an old file is made unreadable", lock.applied());
     QFile probe(unreadable);
     if (probe.open(QIODevice::ReadOnly)) {
         DSD_FPRINTF(stderr, "note: file permissions are not enforced here; unreadable-file case skipped\n");
@@ -1905,11 +1950,12 @@ test_journal_problems(const Backup& b, const Old& old) {
                result.outcome == ApplyOutcome::Failed
                    && result.reason == "A file of the current configuration couldn't be read. Nothing was changed");
         expect("an unreadable old file leaves nothing pending", !dsd_qt::backup::pending_exists());
-        QFile::setPermissions(unreadable, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        expect("the old file is readable again", lock.restore());
         expect("an unreadable old file changes nothing", same_tree(capture(), old.tree, true, {kResultFile}));
         expect("the result says why", dsd_qt::backup::read_result_file().value("reason") == result.reason);
     }
-    QFile::setPermissions(unreadable, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    lock.restore();
+    probe.close();
 
     // Every free name for an incoming file taken.
     prepare(b, old);
@@ -1979,11 +2025,13 @@ test_journal_prefs_are_checked(const Backup& b, const Old& old) {
     }
 }
 
-/** Symlinks to an outside file and an outside directory inside @p dir. */
+/** Symlinks to an outside file, an outside directory and a directory that is gone inside @p dir. */
 bool
 add_links(const QString& dir, const QString& outside) {
-    return QDir().mkpath(dir) && QFile::link(outside + "/keep.txt", dir + "/to-file")
-           && QFile::link(outside + "/dir", dir + "/to-dir");
+    const QString gone = outside + "/gone";
+    return QDir().mkpath(dir) && dsd_test_qt_symlink(outside + "/keep.txt", dir + "/to-file")
+           && dsd_test_qt_symlink(outside + "/dir", dir + "/to-dir") && QDir().mkdir(gone)
+           && dsd_test_qt_symlink(gone, dir + "/to-gone") && QDir().rmdir(gone);
 }
 
 /** Trees a restore removes may hold symlinks: each link is unlinked, never followed, and its target never touched. */
@@ -2052,7 +2100,7 @@ test_links_inside_removed_trees(const Backup& b, const Old& old, const Tree& ref
             made = add_links(journal + "/files", outside);
         } else {
             remove_tree(journal);
-            made = shape == QLatin1String("a link") ? QFile::link(outside + "/dir", journal)
+            made = shape == QLatin1String("a link") ? dsd_test_qt_symlink(outside + "/dir", journal)
                                                     : write_file(journal, "not a directory\n");
         }
         const QString what = QStringLiteral("a journal ") + shape;
@@ -2072,7 +2120,8 @@ test_journal_leftover(const Backup& b, const Old& old) {
     crash.crashCall = 2;
     apply(&crash);
     const QString locked = pending("journal/files");
-    QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+    DsdTestDeniedAccess lock(locked, DsdTestDeniedAccess::Access::Write);
+    expect("the journal's files are locked", lock.applied());
     QFile probe(locked + "/probe");
     if (probe.open(QIODevice::WriteOnly)) {
         DSD_FPRINTF(stderr, "note: directory permissions are not enforced here; leftover-journal case skipped\n");
@@ -2083,11 +2132,10 @@ test_journal_leftover(const Backup& b, const Old& old) {
                    && result.reason
                           == "Files left by an earlier restore attempt couldn't be removed. Nothing was changed");
         expect("the failed restore is no longer committed", !dsd_qt::backup::pending_committed());
-        QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        expect("the journal's files are unlocked", lock.restore());
         expect("the leftover goes once it can",
                apply().outcome == ApplyOutcome::None && !dsd_qt::backup::pending_exists());
     }
-    QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
 }
 
 /** An empty avoid list is written in the native format and loads in the native store. */
@@ -2528,6 +2576,7 @@ main(int argc, char** argv) {
         test_restore_keeps_import_named_file(host);
         test_restore_place();
         test_restore_dmr_channels();
+        expect("the root's alias is removed", remove_entry(external.path() + "/rootalias"));
     }
     dsd_app_signal_search_store_close();
 

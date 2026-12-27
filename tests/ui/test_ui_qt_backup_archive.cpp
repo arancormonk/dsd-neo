@@ -49,7 +49,6 @@
 #include <functional>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
 #include <qanystringview.h>
-#include <qflags.h>
 #include <qsystemdetection.h>
 #include <stdio.h>
 #include <utility>
@@ -69,6 +68,7 @@
 #include "document_import_transport.h"
 #include "imported_files_model.h"
 #include "json_store.h"
+#include "qt_fs_fixtures.h"
 #include "qt_ui.h"
 #include "saved_systems_model.h"
 #include "scan_lists_model.h"
@@ -978,13 +978,13 @@ prepare_sanitize(SanitizeSetup& setup, dsd_qt::backup::Snapshot& snapshot) {
                && write_file(setup.notOwned + "/companion.csv", "x\n")
                && write_file(setup.absoluteMap, "channel,frequency_hz,mode,keys_hex_csv\n1,461000000,dmr,"
                                                     + setup.external.toUtf8() + "\n")
-               && QFile::link(setup.external, root + "/imports/linked.csv"));
+               && dsd_test_qt_symlink(setup.external, root + "/imports/linked.csv"));
 
     // A symlink whose target is itself a carried import: still a symlink, still not carried.
     QJsonArray scanLists = snapshot.stores.value("scan_lists.json");
     QJsonObject patrol = scanLists.at(0).toObject();
     expect("link to an import",
-           QFile::link(patrol.value("srcCsvPath").toString(), root + "/imports/internal-link.csv"));
+           dsd_test_qt_symlink(patrol.value("srcCsvPath").toString(), root + "/imports/internal-link.csv"));
     patrol.insert("srcCsvPath", root + "/imports/internal-link.csv");
     scanLists.replace(0, patrol);
     snapshot.stores.insert("scan_lists.json", scanLists);
@@ -1524,10 +1524,21 @@ test_export_folded_bundle_paths(const Fixture& f) {
     expect("export with a file under a case variant of its own bundle succeeds",
            built.error == BackupError::None && parsed.error == BackupError::None);
     const QJsonArray outLibrary = parsed.stores.value("imported_files.json");
-    const int outRow = row_where(outLibrary, "path", variant);
-    expect("that row keeps no bundle", outRow >= 0 && outLibrary.at(outRow).toObject().value("bundleRoot") == ""
-                                           && lists(built.summary.notIncluded, chanName + ": companion files"));
-    remove_tree(snapshot.root + "/imports/Bundles");
+    // Where case does not tell names apart and the file's real path has the folder's own spelling (Windows, macOS), the
+    // variant is the row's bundle after all, and is carried as that.
+    const QString real = QFileInfo(variant).canonicalFilePath();
+    const bool same = real == snapshot.canonicalRoot + "/imports/bundles/" + id + "/x.csv";
+    const int outRow =
+        row_where(outLibrary, "path", same ? snapshot.root + "/imports/bundles/" + id + "/x.csv" : variant);
+    expect("that row is carried", outRow >= 0);
+    expect("it keeps its bundle only when that is where the file is",
+           outLibrary.at(outRow).toObject().value("bundleRoot").toString().isEmpty() != same
+               && lists(built.summary.notIncluded, chanName + ": companion files") != same);
+    // Where case does not tell names apart (Windows, macOS) the variant is the bundle itself: only the file goes, and the
+    // folders only where they were made for it, which leaves them empty.
+    remove_file(variant);
+    QDir().rmdir(snapshot.root + "/imports/Bundles/" + id);
+    QDir().rmdir(snapshot.root + "/imports/Bundles");
 }
 
 /* Issue #828: a store the backup carries that cannot be read now refuses the export by name, instead of going into
@@ -2418,8 +2429,7 @@ test_host_document_copies() {
     expect("file:// reference copies", reads.copy(1, QUrl::fromLocalFile(source).toString(), fromUrl, payload.size())
                                                == dsd_qt::DecoderHost::DocumentCopied
                                            && read_file(fromUrl) == payload);
-    expect("copy is private", !(QFile::permissions(fromUrl)
-                                & (QFileDevice::ReadGroup | QFileDevice::ReadOther | QFileDevice::WriteOther)));
+    expect("copy is private", dsd_test_qt_owner_only(fromUrl));
     const QString fromPath = dir.filePath("from-path.bin");
     expect("plain path copies",
            reads.copy(1, source, fromPath, payload.size() + 5) == dsd_qt::DecoderHost::DocumentCopied
@@ -2451,8 +2461,9 @@ test_host_document_copies() {
            reads.copy(1, source, nowhere, payload.size()) == dsd_qt::DecoderHost::DocumentLocalFailed
                && !QFileInfo::exists(nowhere));
     const QString locked = dir.filePath("locked");
-    expect("a locked directory",
-           QDir().mkpath(locked) && QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    expect("make the directory to lock", QDir().mkpath(locked));
+    DsdTestDeniedAccess lock(locked, DsdTestDeniedAccess::Access::Write);
+    expect("a locked directory", lock.applied());
     QFile probe(locked + "/probe");
     if (probe.open(QIODevice::WriteOnly)) {
         DSD_FPRINTF(stderr, "note: directory permissions are not enforced here; locked-destination case skipped\n");
@@ -2461,7 +2472,7 @@ test_host_document_copies() {
                reads.copy(1, source, locked + "/copy.bin", payload.size()) == dsd_qt::DecoderHost::DocumentLocalFailed
                    && !QFileInfo::exists(locked + "/copy.bin"));
     }
-    QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    expect("the directory is unlocked", lock.restore());
 
     const QString saved = dir.filePath("saved.dsdbak");
     expect("copy to a file:// document",

@@ -56,6 +56,7 @@
 #include <functional>
 #include <mutex>
 #include <qflags.h>
+#include <qsystemdetection.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,6 +68,7 @@
 #include "map_tile_cache.h"
 #include "map_tile_http.h"
 #include "map_tile_worker.h"
+#include "qt_fs_fixtures.h"
 
 using dsd_qt::MapTileCache;
 using dsd_qt::MapTileKey;
@@ -333,9 +335,11 @@ test_namespace_and_round_trip(const QString& root) {
     const MapTileKey k = key(3, 2, 1);
     expect("a tile with freshness is stored", store_tile(cache, k, {"Cache-Control: max-age=600", "ETag: \"r1\""}));
     expect("the entry is on disk", QFileInfo::exists(cache.pathFor(k)));
+#ifdef Q_OS_UNIX
     expect("the entry file is private",
            QFile(cache.pathFor(k)).permissions()
                == (QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadUser | QFileDevice::WriteUser));
+#endif
     MapTileCache reopened(root, templateUrl(), wall_now);
     const MapTileCache::Lookup hit = reopened.lookup(k, fields());
     expect("a reopened cache serves the entry fresh from disk",
@@ -464,7 +468,8 @@ test_unreadable_and_oversized(const QString& root) {
     expect("and is deleted", !QFileInfo::exists(cache.pathFor(k)));
     const MapTileKey locked = key(8, 2, 2);
     expect("an entry to lock is stored", store_tile(cache, locked, {"Cache-Control: max-age=600"}));
-    expect("its permissions are taken away", QFile::setPermissions(cache.pathFor(locked), QFileDevice::Permissions()));
+    DsdTestDeniedAccess lock(cache.pathFor(locked), DsdTestDeniedAccess::Access::Read);
+    expect("its permissions are taken away", lock.applied());
     QFile probe(cache.pathFor(locked));
     if (probe.open(QIODevice::ReadOnly)) {
         probe.close(); /* Running with privileges that ignore file permissions: nothing to check here. */

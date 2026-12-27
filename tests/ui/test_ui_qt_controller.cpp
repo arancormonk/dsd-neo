@@ -39,7 +39,7 @@
 #include <QtGlobal>
 #include <qqml.h>
 #if defined(DSD_TEST_QPA_APP_STATE)
-#include <qpa/qwindowsysteminterface.h>
+#include <private/qguiapplication_p.h>
 #endif
 #include <cstdio>
 #include <cstdlib>
@@ -116,6 +116,10 @@ extern "C" {
 #include "talkgroup_list_model.h"
 #include "ui_controller.h"
 #include "unit_activity_model.h"
+
+/* How long a loop runs for one poll of a controller that polls every 50 ms: past the first, which Windows can give a clock
+   tick late (62.5 ms), and short of a second (95 ms, as a coarse timer may be 5% early). */
+constexpr int kOnePollMs = 90;
 
 namespace {
 
@@ -284,7 +288,7 @@ test_history_receives_effective_scan_options() {
             } else {
                 dsd_app_request_redraw();
                 QEventLoop loop;
-                QTimer::singleShot(65, &loop, &QEventLoop::quit);
+                QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
                 controller.start();
                 loop.exec();
                 controller.stop();
@@ -337,7 +341,7 @@ test_history_handoff_after_resume_without_redraw() {
         Q_EMIT qGuiApp->applicationStateChanged(Qt::ApplicationActive);
         check(history.backgroundCaptureHandoffOwed() && history.count() == before);
         QEventLoop loop;
-        QTimer::singleShot(65, &loop, &QEventLoop::quit);
+        QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
         controller.start();
         loop.exec();
         controller.stop();
@@ -418,8 +422,9 @@ test_controller_made_off_screen_withholds_keys() {
     initState(&state);
     state.K = 0x5A5AULL;
     DSD_SNPRINTF(opts.rr_app_key, sizeof opts.rr_app_key, "%s", "rr-test-key");
-    QWindowSystemInterface::handleApplicationStateChanged<QWindowSystemInterface::SynchronousDelivery>(
-        Qt::ApplicationHidden, true);
+    // What a platform's own report ends in. The offscreen platform reports no state, and a debug build of Qt stops on a
+    // report from one that does not.
+    QGuiApplicationPrivate::setApplicationState(Qt::ApplicationHidden, true);
     check(QGuiApplication::applicationState() == Qt::ApplicationHidden);
     {
         dsd_qt::UiController controller(nullptr, nullptr, nullptr, nullptr);
@@ -428,8 +433,7 @@ test_controller_made_off_screen_withholds_keys() {
         const dsd_opts* opts_snapshot = dsd_app_get_latest_opts_snapshot();
         check(snapshot != nullptr && snapshot->K == 0ULL && opts_snapshot != nullptr
               && opts_snapshot->rr_app_key[0] == '\0');
-        QWindowSystemInterface::handleApplicationStateChanged<QWindowSystemInterface::SynchronousDelivery>(
-            Qt::ApplicationActive, true);
+        QGuiApplicationPrivate::setApplicationState(Qt::ApplicationActive, true);
         snapshot = dsd_app_get_latest_snapshot();
         check(snapshot != nullptr && snapshot->K == 0x5A5AULL);
         dsd_app_frontend_runtime_stop();
@@ -453,7 +457,7 @@ test_startup_options_wait_for_redraw() {
     controller.setPollIntervalMs(50);
     const auto poll = [&]() {
         QEventLoop loop;
-        QTimer::singleShot(65, &loop, &QEventLoop::quit);
+        QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
         controller.start();
         loop.exec();
         controller.stop();
@@ -517,7 +521,7 @@ test_metrics_age_without_decoder_redraw() {
     dsd_app_telemetry_publish_opts_snapshot(&opts);
     dsd_app_telemetry_publish_snapshot(&state);
     dsd_app_request_redraw();
-    poll(65);
+    poll(kOnePollMs);
     check(metrics.scanTimerLive() && metrics.scanTimerRemainingDs() > 0);
     check(metrics.syncedHere());
     const int remaining = metrics.scanTimerRemainingDs();
@@ -530,7 +534,7 @@ test_metrics_age_without_decoder_redraw() {
 
     // Lifecycle still gates stale snapshots after the engine stops.
     host.setPhase(Host::Idle);
-    poll(65);
+    poll(kOnePollMs);
     check(!metrics.scanTimingVisible() && !metrics.optionsKnown());
     freeState(&state);
 }
@@ -604,7 +608,7 @@ pollController(dsd_qt::UiController& controller, const dsd_opts* opts, const dsd
     dsd_app_telemetry_publish_snapshot(state);
     dsd_app_request_redraw();
     QEventLoop loop;
-    QTimer::singleShot(65, &loop, &QEventLoop::quit);
+    QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
     controller.start();
     loop.exec();
     controller.stop();
@@ -1307,9 +1311,12 @@ csv_list(dsd_qt::ScanListsModel& lists, const QString& name, const QString& path
 // starts.
 static void
 test_scan_lists_share_a_csv_target() {
-    const QTemporaryDir dir;
+    // Where the app keeps an imported file: beside the lists' copies, which name its companions relative to themselves.
+    // From another drive (a temp folder on Windows) no relative path leads there.
+    check(QDir().mkpath(dsd_qt::json_store_path("imports")));
+    const QTemporaryDir dir(dsd_qt::json_store_path("imports/shared-XXXXXX"));
     check(dir.isValid());
-    const QString imports = dir.filePath("imports");
+    const QString imports = dir.path();
     write_csv(imports + "/groups.csv", "id,mode,name\n123,B,Rock TG\n");
     const QByteArray header = "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options\n";
     const QByteArray rok = "ROK,dmr-conventional,851012500,,,,,-G groups.csv\n";
@@ -2317,7 +2324,7 @@ test_session_end_saves_after_final_ingest() {
             };
             (void)dsd_app_frontend_redraw_consume();
             QEventLoop loop;
-            QTimer::singleShot(65, &loop, &QEventLoop::quit);
+            QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
             controller.start();
             loop.exec();
             controller.stop();
@@ -2643,7 +2650,7 @@ test_unit_activity_follows_the_session() {
         dsd_app_telemetry_publish_snapshot(&state);
         dsd_app_request_redraw();
         QEventLoop loop;
-        QTimer::singleShot(65, &loop, &QEventLoop::quit);
+        QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
         controller.start();
         loop.exec();
         controller.stop();
@@ -2716,7 +2723,7 @@ test_positions_poll_without_redraw() {
     const auto tick = [&]() {
         (void)dsd_app_frontend_redraw_consume(); // no redraw owed: refreshModels() returns early
         QEventLoop loop;
-        QTimer::singleShot(65, &loop, &QEventLoop::quit);
+        QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
         controller.start();
         loop.exec();
         controller.stop();
@@ -2748,7 +2755,7 @@ test_export_results_between_polls(dsd_qt::UiController& controller, const dsd_qt
     dsd_app_frontend_runtime_start(nullptr, nullptr);
     const auto run = [&controller] {
         QEventLoop loop;
-        QTimer::singleShot(65, &loop, &QEventLoop::quit);
+        QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
         controller.start();
         loop.exec();
         controller.stop();
@@ -2849,7 +2856,7 @@ test_dmr_channel_bridge() {
         dsd_app_telemetry_publish_snapshot(&state);
         dsd_app_request_redraw();
         QEventLoop loop;
-        QTimer::singleShot(65, &loop, &QEventLoop::quit);
+        QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
         controller.start();
         loop.exec();
         controller.stop();
@@ -3140,7 +3147,7 @@ main(int argc, char** argv) {
         dsd_app_telemetry_publish_snapshot(&state);
         dsd_app_request_redraw();
         QEventLoop loop;
-        QTimer::singleShot(65, &loop, &QEventLoop::quit);
+        QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
         controller.start();
         loop.exec();
         controller.stop();
@@ -3240,7 +3247,7 @@ main(int argc, char** argv) {
     (void)dsd_app_frontend_redraw_consume();
     diagnostics.submit("host", "info", "idle diagnostic");
     QEventLoop idleLoop;
-    QTimer::singleShot(65, &idleLoop, &QEventLoop::quit);
+    QTimer::singleShot(kOnePollMs, &idleLoop, &QEventLoop::quit);
     controller.start();
     idleLoop.exec();
     controller.stop();
@@ -3418,7 +3425,7 @@ main(int argc, char** argv) {
     };
     (void)dsd_app_frontend_redraw_consume();
     QEventLoop exportLoop;
-    QTimer::singleShot(65, &exportLoop, &QEventLoop::quit);
+    QTimer::singleShot(kOnePollMs, &exportLoop, &QEventLoop::quit);
     controller.start();
     exportLoop.exec();
     controller.stop();

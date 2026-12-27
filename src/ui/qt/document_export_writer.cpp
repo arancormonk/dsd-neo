@@ -27,6 +27,7 @@
 
 #include "document_import_transport.h"
 #include "document_save_transport.h"
+#include "json_store.h"
 #include "teardown_trace.h"
 
 namespace dsd_qt {
@@ -57,10 +58,8 @@ abandoned_writers() {
 void
 remove_entry(const QString& path) {
     const QFileInfo info(path);
-    if (info.isDir() && !info.isSymLink() && !info.isJunction()) {
-        QDir(path).removeRecursively(); // removes the links it meets inside and follows none
-    } else if (info.isSymLink() || info.isJunction()) {
-        QFile::remove(path);
+    if (info.isDir() || info.isSymLink() || info.isJunction()) {
+        (void)json_store_remove_tree(path);
     }
 }
 

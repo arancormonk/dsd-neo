@@ -582,6 +582,14 @@ test_rects_and_clipping(void) {
     expect_int("and nothing is sent after it", static_cast<int>(host.ops.size()), 0);
 }
 
+/* A full settle wait as the clock shows it. Windows counts a timer from its last clock tick, so it can end one tick
+ * (15.6 ms) short of its interval there; elsewhere a precise timer is never early. */
+#ifdef _WIN32
+constexpr qint64 kFullSettleMs = 300 - 16;
+#else
+constexpr qint64 kFullSettleMs = 300;
+#endif
+
 /* The time from @p fromMs to the next request after it, or -1 with none. */
 qint64
 request_after(const FakeHost& host, qint64 fromMs) {
@@ -617,7 +625,7 @@ test_settle(void) {
     expect_int("for the username", op.field, 1);
     expect_int("under the session's token", op.token, token);
     expect_rect("at its rect", op.rect, kUsernamePixels);
-    expect("no sooner than the wait", request_after(host, focusAt) >= 300);
+    expect("no sooner than the wait", request_after(host, focusAt) >= kFullSettleMs);
     wait_ms(500);
     expect_int("once per focus entry", host.count(OpRequest), 1);
     /* No re-anchoring: a later move of the focused field asks again for nothing. */
@@ -661,7 +669,7 @@ test_settle(void) {
         op = host.last(OpRequest);
         expect_int("for the password", op.field, 2);
         expect_rect("at where it settled", op.rect, QRect(15, 157, 300, 46));
-        expect("a full wait after the move", request_after(host, movedAt) >= 300);
+        expect("a full wait after the move", request_after(host, movedAt) >= kFullSettleMs);
     }
     expect("the move was made inside the first wait in one of three tries", moved_in_time);
     const int requests = host.count(OpRequest);

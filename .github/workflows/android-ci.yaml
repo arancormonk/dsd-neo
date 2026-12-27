@@ -347,6 +347,8 @@ jobs:
         run: |
           set -euo pipefail
           ctest --preset ${{ matrix.preset }} -N -L qml | grep -F "UI_QT_QML_CALL_LISTS"
+          # Left out without an error where the kit or a package lacks Qt6::GuiPrivate.
+          ctest --preset ${{ matrix.preset }} -N | grep -F "UI_QT_DISPLAY_SCALE"
           # A floor, not an exact count. publish-apk gates on this job, so pinning
           # the count would fail the release for the act of adding a UI test —
           # and fail it saying only that a grep matched nothing. Registration
@@ -359,82 +361,12 @@ jobs:
             exit 1
           fi
 
-      # Every target behind a UI_QT_* test, because the Test step runs them by
-      # name pattern: registering one and forgetting it here fails the job with
-      # "Could not find executable", not with anything about the test.
+      # dsd-neo_qt_ui_tests is every executable the Test step's name pattern selects
+      # (tests/CMakeLists.txt); the macOS and Windows jobs build the same target.
       - name: Build the Qt UI test targets
         if: env.CI_RUN_CHECK == 'true'
         shell: bash
-        run: |
-          set -euxo pipefail
-          cmake --build --preset ${{ matrix.preset }} -j "$(nproc)" \
-            --target dsd-neo_test_ui_qt_qml \
-            dsd-neo_test_ui_qt_site_groups \
-            dsd-neo_test_ui_qt_site_roaming \
-            dsd-neo_test_ui_qt_location_feed \
-            dsd-neo_test_ui_qt_location_requests \
-            dsd-neo_test_ui_qt_persistence \
-            dsd-neo_test_ui_qt_heard_talkgroup_store \
-            dsd-neo_test_ui_qt_decryption_profiles \
-            dsd-neo_test_ui_qt_call_history_model \
-            dsd-neo_test_ui_qt_call_history_tap \
-            dsd-neo_test_ui_qt_recording_store \
-            dsd-neo_test_ui_qt_map_tiles \
-            dsd-neo_test_ui_qt_map_view \
-            dsd-neo_test_ui_qt_frequency_query \
-            dsd-neo_test_ui_qt_session_args \
-            dsd-neo_test_ui_qt_session_args_parse \
-            dsd-neo_test_ui_qt_listener_squelch \
-            dsd-neo_test_ui_qt_scan_list_targets \
-            dsd-neo_test_ui_qt_scan_list_roundtrip \
-            dsd-neo_test_engine_trunk_scan_scan_list \
-            dsd-neo_test_engine_trunk_scan_running_receiver \
-            dsd-neo_test_ui_qt_imported_files_model \
-            dsd-neo_test_ui_qt_import_names \
-            dsd-neo_test_ui_qt_import_transport \
-            dsd-neo_test_ui_qt_license_notices \
-            dsd-neo_test_ui_qt_restart_closer \
-            dsd-neo_test_ui_qt_import_service \
-            dsd-neo_test_ui_qt_replay_store \
-            dsd-neo_test_ui_qt_capture_store \
-            dsd-neo_test_ui_qt_input_commit \
-            dsd-neo_test_ui_qt_text_order \
-            dsd-neo_test_ui_qt_backup_archive \
-            dsd-neo_test_ui_qt_backup_apply \
-            dsd-neo_test_ui_qt_backup_model \
-            dsd-neo_test_ui_qt_settings_recovery \
-            dsd-neo_test_ui_qt_store_notices \
-            dsd-neo_test_ui_qt_call_history_merge \
-            dsd-neo_test_ui_qt_call_line \
-            dsd-neo_test_ui_qt_auto_start_policy \
-            dsd-neo_test_ui_qt_qml_gc_policy \
-            dsd-neo_test_ui_qt_android_host \
-            dsd-neo_test_ui_qt_display_scale \
-            dsd-neo_test_ui_qt_session_state \
-            dsd-neo_test_ui_qt_screen_reader_state \
-            dsd-neo_test_ui_qt_local_day_watch \
-            dsd-neo_test_ui_qt_diagnostics_log \
-            dsd-neo_test_runtime_log_tap \
-            dsd-neo_test_ui_qt_p25_network_model \
-            dsd-neo_test_ui_qt_dmr_channels_model \
-            dsd-neo_test_ui_qt_unit_activity_model \
-            dsd-neo_test_ui_qt_position_model \
-            dsd-neo_test_ui_qt_controller \
-            dsd-neo_test_ui_qt_spectrum_math \
-            dsd-neo_test_ui_qt_spectrum_trace_geometry \
-            dsd-neo_test_ui_qt_map_math \
-            dsd-neo_test_ui_qt_map_geometry \
-            dsd-neo_test_ui_qt_spectrum_model \
-            dsd-neo_test_ui_qt_signal_search \
-            dsd-neo_test_ui_qt_call_history_export \
-            dsd-neo_test_ui_qt_call_history_playlist \
-            dsd-neo_test_ui_qt_metrics_model \
-            dsd-neo_test_ui_qt_talkgroup_list_model \
-            dsd-neo_test_ui_qt_radio_reference_model \
-            dsd-neo_test_ui_qt_rr_place_service \
-            dsd-neo_test_ui_qt_saved_system_cards \
-            dsd-neo_test_ui_qt_sign_in_autofill \
-            dsd-neo_test_ui_qt_rr_saved_password
+        run: cmake --build --preset ${{ matrix.preset }} -j "$(nproc)" --target dsd-neo_qt_ui_tests
 
       # The QML test carries its own headless environment (offscreen platform,
       # software renderer) in the CTest registration, so there is nothing to set

@@ -1421,7 +1421,7 @@ MapViewItem::onTileReady(quint64 generation, int z, int x, int y, const QImage& 
     if (image.isNull()) {
         /* Withdrawn: the server has no usable tile there now, so a stale copy shown before goes at once, and the
          * key counts as settled (blank), not as still loading. */
-        const bool held = m_tileImages.remove(key) > 0;
+        const bool held = m_tileImages.remove(key);
         const bool wanted = tilesWanted() && m_requested.contains(key);
         if (wanted) {
             m_tileMissing.insert(key);

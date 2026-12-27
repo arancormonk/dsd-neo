@@ -152,7 +152,7 @@ QVariant
 app_receiver_airspy_serial_text(const QVariant& serial) {
     constexpr qint64 kExactMax = (qint64{1} << 53) - 1;
     // A null QVariant, which QML reads as null.
-    QVariant noText = QVariant::fromValue(nullptr);
+    QVariant noText = QVariant::fromMetaType(QMetaType::fromType<std::nullptr_t>());
     switch (serial.typeId()) {
         case QMetaType::UnknownType: return QString();
         case QMetaType::QString: return serial.toString();

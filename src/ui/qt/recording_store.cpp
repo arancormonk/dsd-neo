@@ -1645,7 +1645,7 @@ RecordingStore::holdCommittedFolderLocked(const QString& folder) {
 
 void
 RecordingStore::commitFolderLocked(const QString& folder, Pass* pass) {
-    if (m_committed.remove(folder) > 0) {
+    if (m_committed.remove(folder)) {
         noteQueryChangeLocked(pass); // the GUI reads what the folder holds now
     }
 }
@@ -1835,7 +1835,7 @@ RecordingStore::recheckEntries(const QStringList& ids, Pass* pass, bool readChan
         } else if (!again.regular) {
             // Another kind of file at the name (a link, a folder, a FIFO), not one gone: a delete asked of the recording
             // is settled as not done, told (deletesSkipped()), before its entry leaves.
-            if (!again.missing && m_deleteQueue.remove(id) > 0) {
+            if (!again.missing && m_deleteQueue.remove(id)) {
                 m_deletesSkipped++;
             }
             removeEntryLocked(id, pass);

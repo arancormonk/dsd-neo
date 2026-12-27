@@ -724,17 +724,17 @@ MapViewItem::gpuTiles(GpuRoot* root, QQuickWindow* win, double ratio) {
     /* Replaced textures are deleted only once no node points at them. */
     std::vector<QSGTexture*> garbage;
     QSet<MapTileKey> used;
-    for (const TileDraw& d : draws) {
-        GpuRoot::TileTexture& tex = root->tileTextures[d.key];
-        if (tex.texture == nullptr || tex.serial != d.serial) {
+    for (const TileDraw& draw : draws) {
+        GpuRoot::TileTexture& tex = root->tileTextures[draw.key];
+        if (tex.texture == nullptr || tex.serial != draw.serial) {
             garbage.push_back(tex.texture);
-            tex.texture = win->createTextureFromImage(d.image);
-            tex.serial = d.serial;
+            tex.texture = win->createTextureFromImage(draw.image);
+            tex.serial = draw.serial;
         }
-        used.insert(d.key);
+        used.insert(draw.key);
     }
     QSGNode* child = root->tiles->firstChild();
-    for (const TileDraw& d : draws) {
+    for (const TileDraw& draw : draws) {
         auto* node = static_cast<QSGImageNode*>(child);
         if (node == nullptr) {
             node = win->createImageNode();
@@ -742,8 +742,9 @@ MapViewItem::gpuTiles(GpuRoot* root, QQuickWindow* win, double ratio) {
             node->setFiltering(QSGTexture::Linear);
             root->tiles->appendChildNode(node);
         }
-        node->setTexture(root->tileTextures.value(d.key).texture);
-        node->setRect(QRectF(d.rect.left, d.rect.top, d.rect.right - d.rect.left, d.rect.bottom - d.rect.top));
+        node->setTexture(root->tileTextures.value(draw.key).texture);
+        node->setRect(
+            QRectF(draw.rect.left, draw.rect.top, draw.rect.right - draw.rect.left, draw.rect.bottom - draw.rect.top));
         child = node->nextSibling();
     }
     while (child != nullptr) {
@@ -965,8 +966,10 @@ MapViewItem::paintSoftwareImage(double ratio) {
     for (const double y : g.ys) {
         p.drawLine(QPointF(0.0, y), QPointF(m_vp.width, y));
     }
-    for (const TileDraw& d : tileDraws(ratio)) {
-        p.drawImage(QRectF(d.rect.left, d.rect.top, d.rect.right - d.rect.left, d.rect.bottom - d.rect.top), d.image);
+    for (const TileDraw& draw : tileDraws(ratio)) {
+        p.drawImage(
+            QRectF(draw.rect.left, draw.rect.top, draw.rect.right - draw.rect.left, draw.rect.bottom - draw.rect.top),
+            draw.image);
     }
     p.setPen(Qt::NoPen);
     p.setBrush(m_accuracyColor);

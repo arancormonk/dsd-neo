@@ -33,6 +33,7 @@
 
 #include "decoder_host.h"
 #include "document_import_transport.h"
+#include "qt_fs_fixtures.h"
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -98,10 +99,7 @@ test_local_copy_and_cap() {
     CHECK(done.displayName == QStringLiteral("talkgroups.csv") && done.bytes == bytes.size()
               && done.total == bytes.size() && !done.noSpace,
           "progress names the source file, its size and the bytes copied");
-#ifndef _WIN32
-    CHECK((QFileInfo(exact).permissions() & (QFileDevice::ReadGroup | QFileDevice::ReadOther)) == 0,
-          "the copy is private to the owner");
-#endif
+    CHECK(dsd_test_qt_owner_only(exact), "the copy is private to the owner");
 
     const QString over = dst.filePath(QStringLiteral("over.csv"));
     CHECK(transport.copy(2, source, over, bytes.size() - 1) == DecoderHost::DocumentTooLarge,
@@ -279,8 +277,7 @@ test_write_from_file() {
     const QString saved = dir.filePath(QStringLiteral("saved.dsdbak"));
     CHECK(transport.writeFromFile(source, QUrl::fromLocalFile(saved).toString()) && read_file(saved) == "sealed",
           "a file URL is written whole");
-    CHECK((QFile::permissions(saved) & (QFileDevice::ReadGroup | QFileDevice::ReadOther)) == 0,
-          "the saved document is the owner's alone");
+    CHECK(dsd_test_qt_owner_only(saved), "the saved document is the owner's alone");
     const QString plain = dir.filePath(QStringLiteral("plain.dsdbak"));
     CHECK(transport.writeFromFile(source, plain) && read_file(plain) == "sealed", "a plain path is written whole");
     const QString none = dir.filePath(QStringLiteral("none.dsdbak"));
@@ -599,6 +596,8 @@ test_fifo_without_writer_is_refused() {
     expect_fifo_refused(fifo, fifo, "a FIFO is refused as no document");
 }
 
+#endif
+
 /* The base transport's source open, reachable by a case. */
 class OpenProbe : public DocumentImportTransport {
   public:
@@ -608,9 +607,26 @@ class OpenProbe : public DocumentImportTransport {
     }
 };
 
+/* A regular file, and a link to one, open and read. */
+void
+test_open_source_reads_files() {
+    const QTemporaryDir src;
+    CHECK(src.isValid(), "a scratch directory exists");
+    const QString file = src.filePath(QStringLiteral("chan.csv"));
+    const QString fileLink = src.filePath(QStringLiteral("chan-link.csv"));
+    write_file(file, "1,2\n");
+    CHECK(dsd_test_qt_symlink(file, fileLink), "a link to the file is made");
+    OpenProbe probe;
+    for (const QString& path : {file, fileLink}) {
+        const std::unique_ptr<QIODevice> source = probe.open(path);
+        CHECK(source != nullptr && source->readAll() == "1,2\n", "a regular file, or a link to one, opens and reads");
+    }
+}
+
+#ifndef _WIN32
 /*
  * #830 B1, the open itself: a name that leads to a FIFO by the time the source opens (after copyLocal() checked it)
- * is refused at once, never waited on, also through a link; a regular file, and a link to one, still open and read.
+ * is refused at once, never waited on, also through a link.
  */
 void
 test_open_source_never_waits() {
@@ -618,12 +634,8 @@ test_open_source_never_waits() {
     CHECK(src.isValid(), "a scratch directory exists");
     const QString fifo = src.filePath(QStringLiteral("feed.csv"));
     const QString fifoLink = src.filePath(QStringLiteral("feed-link.csv"));
-    const QString file = src.filePath(QStringLiteral("chan.csv"));
-    const QString fileLink = src.filePath(QStringLiteral("chan-link.csv"));
     CHECK(mkfifo(QFile::encodeName(fifo).constData(), 0600) == 0, "a FIFO is made");
-    CHECK(QFile::link(fifo, fifoLink), "a link to the FIFO is made");
-    write_file(file, "1,2\n");
-    CHECK(QFile::link(file, fileLink), "a link to the file is made");
+    CHECK(dsd_test_qt_symlink(fifo, fifoLink), "a link to the FIFO is made");
     OpenProbe probe;
 
     for (const QString& path : {fifo, fifoLink}) {
@@ -646,10 +658,6 @@ test_open_source_never_waits() {
         worker.join();
         CHECK(inTime && !opened, "the source open refuses a FIFO without waiting for a writer");
     }
-    for (const QString& path : {file, fileLink}) {
-        const std::unique_ptr<QIODevice> source = probe.open(path);
-        CHECK(source != nullptr && source->readAll() == "1,2\n", "a regular file, or a link to one, opens and reads");
-    }
 }
 
 /* The same through a symbolic link: the link's name looks like a CSV file, the file it leads to is a FIFO. */
@@ -660,7 +668,7 @@ test_symlink_to_fifo_is_refused() {
     const QString fifo = src.filePath(QStringLiteral("feed.csv"));
     const QString link = src.filePath(QStringLiteral("link.csv"));
     CHECK(mkfifo(QFile::encodeName(fifo).constData(), 0600) == 0, "a FIFO is made");
-    CHECK(QFile::link(fifo, link), "a link to the FIFO is made");
+    CHECK(dsd_test_qt_symlink(fifo, link), "a link to the FIFO is made");
     expect_fifo_refused(link, fifo, "a link to a FIFO is refused as no document");
 }
 
@@ -675,7 +683,7 @@ test_probe_refuses_fifo() {
     const QString fifo = src.filePath(QStringLiteral("feed.dsdbak"));
     const QString link = src.filePath(QStringLiteral("link.dsdbak"));
     CHECK(mkfifo(QFile::encodeName(fifo).constData(), 0600) == 0, "a FIFO is made");
-    CHECK(QFile::link(fifo, link), "a link to the FIFO is made");
+    CHECK(dsd_test_qt_symlink(fifo, link), "a link to the FIFO is made");
     for (const QString& path : {fifo, link}) {
         DocumentImportTransport transport;
         ImportProbe probe;
@@ -740,6 +748,7 @@ main(int argc, char** argv) {
     test_probe_stops_without_magic();
     stop_mid_probe(Stop::Cancel);
     stop_mid_probe(Stop::Abort);
+    test_open_source_reads_files();
 #ifndef _WIN32
     test_fifo_without_writer_is_refused();
     test_symlink_to_fifo_is_refused();

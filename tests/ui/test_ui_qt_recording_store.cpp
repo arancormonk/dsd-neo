@@ -83,6 +83,7 @@
 #include "call_recording_provider.h"
 #include "decoder_host.h"
 #include "platform_path.h"
+#include "qt_fs_fixtures.h"
 #include "recording_journal.h"
 #include "recording_selection_token.h"
 #include "recording_store.h"
@@ -974,7 +975,8 @@ test_deletion_safety(void) {
     // r1: a symlink in its place by the time it is deleted. r2: a directory. Both leave the index, the disk alone.
     make_file(outside + QStringLiteral("/target.wav"), 10);
     QFile::remove(folder + QStringLiteral("/r1.wav"));
-    expect("symlink made", QFile::link(outside + QStringLiteral("/target.wav"), folder + QStringLiteral("/r1.wav")));
+    expect("symlink made",
+           dsd_test_qt_symlink(outside + QStringLiteral("/target.wav"), folder + QStringLiteral("/r1.wav")));
     QFile::remove(folder + QStringLiteral("/r2.wav"));
     QDir().mkdir(folder + QStringLiteral("/r2.wav"));
     // r3: held by the uploader; r4: playing; r5: selected for an export.
@@ -1017,11 +1019,13 @@ test_deletion_safety(void) {
     record(folder, QStringLiteral("00000000000000FF-7"), QStringLiteral("r7.wav"), 1754706007, 77);
     t.pass();
     const QString elsewhere = outside + QStringLiteral("/moved");
-    expect("folder moved out", QDir().rename(folder, elsewhere) && QFile::link(elsewhere, folder));
+    expect("folder moved out", QDir().rename(folder, elsewhere) && dsd_test_qt_symlink(elsewhere, folder));
     t.store.deleteRecording(QStringLiteral("00000000000000FF-7"));
     t.pass();
     expect("a file reached through a link out of the root is not deleted",
            QFileInfo::exists(elsewhere + QStringLiteral("/r7.wav")) && t.store.recordingCount() == 0);
+    // Windows removes a link to a folder as a folder, which the scratch folder's own clean-up does not try.
+    expect("the link goes", QFile::remove(folder) || QDir().rmdir(folder));
     QDir().mkpath(roots.internal);
     QDir().mkpath(roots.internal + QStringLiteral("2")); // a sibling whose name starts with the root's
     expect(
@@ -3067,10 +3071,9 @@ test_transfer_reads_only_the_files_selected(void) {
            ServedHost::recordingInputCheck(folder + QStringLiteral("/none.wav"), known) == Input::Missing);
     set_mtime(r2, 1754000101);
     expect("check: another time", ServedHost::recordingInputCheck(r2, known) == Input::Changed);
-#ifndef _WIN32
     QFile::remove(r2);
-    expect("check: a link", QFile::link(dest, r2) && ServedHost::recordingInputCheck(r2, known) == Input::Changed);
-#endif
+    expect("check: a link",
+           dsd_test_qt_symlink(dest, r2) && ServedHost::recordingInputCheck(r2, known) == Input::Changed);
 }
 
 /* Issue #708: the store has the user's storage limit before its first pass, and every change after. */
@@ -4068,9 +4071,6 @@ bulk_requests_refused(RecordingStore& store, const QString& uid) {
  * of: the link stays, and the delete is told as not done. */
 void
 test_delete_of_a_name_now_a_link_is_told(void) {
-#ifdef _WIN32
-    DSD_FPRINTF(stdout, "SKIP link: symbolic links need a privilege on Windows\n");
-#else
     Roots roots;
     Store s(roots.list());
     const QString folder = s.store.beginSession(QStringLiteral("saved"), kUidA, QStringLiteral("County"));
@@ -4083,13 +4083,12 @@ test_delete_of_a_name_now_a_link_is_told(void) {
     s.pass();
     QFile::remove(folder + QStringLiteral("/r.wav"));
     expect("link: the name is a link now",
-           QFile::link(QStringLiteral("elsewhere.bin"), folder + QStringLiteral("/r.wav")));
+           dsd_test_qt_symlink(QStringLiteral("elsewhere.bin"), folder + QStringLiteral("/r.wav")));
     s.store.releaseSelection(held.value(QStringLiteral("selection")).toInt());
     s.pass();
     expect("link: the link stays", QFileInfo(folder + QStringLiteral("/r.wav")).isSymLink()
                                        && QFileInfo::exists(folder + QStringLiteral("/elsewhere.bin")));
     expect("link: the delete is told as not done", s.store.deletesSkipped() == 1 && s.store.deletesWaiting() == 0);
-#endif
 }
 
 /* Issue #902, a decided limit (size and modification time only): another file at a recording's name with exactly the
@@ -4206,6 +4205,19 @@ test_selection_goes_stale_as_a_read_starts(void) {
     s.store.releaseSelection(selection);
 }
 
+/* Issue #902: a journal that cannot be read (no access) as its storage comes back. */
+bool
+take_read_access(const QString& path) {
+    DsdTestDeniedAccess denied(path, DsdTestDeniedAccess::Access::Read);
+    expect("the fixture takes read access away", denied.applied()); // a skip is for a process that reads all the same
+    QFile probe(path);
+    if (probe.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    denied.leave();
+    return true;
+}
+
 /* Issue #902: a folder whose journal is there but cannot be read is not read: the index would hold part of the
  * recordings, so an export and every delete request are refused, not taken from the other owner's folder alone, until
  * a pass reads it whole. */
@@ -4218,35 +4230,18 @@ test_unread_journal_is_not_settled(void) {
                                                       && write_owner_json(b, QString(kUidB), QStringLiteral("Metro")));
     record(a, QStringLiteral("0000000000000908-a"), QStringLiteral("a.wav"), 1754000000, 1);
     record(b, QStringLiteral("0000000000000908-b"), QStringLiteral("b.wav"), 1754000100, 2);
-    QFile::setPermissions(journal_of(a), QFileDevice::WriteOwner);
-    QFile probe(journal_of(a));
-    if (probe.open(QIODevice::ReadOnly)) {
-        probe.close();
-        QFile::setPermissions(journal_of(a), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    if (!take_read_access(journal_of(a))) {
         DSD_FPRINTF(stdout, "SKIP unread journal: this process reads any file\n");
         return;
     }
     Store s(roots.list());
     expect("unread journal: requests refused",
            bulk_requests_refused(s.store, QString(kUidB)) && s.store.deleteRefusal() == QLatin1String("loading"));
-    QFile::setPermissions(journal_of(a), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(journal_of(a));
     s.pass();
     const QVariantMap all = s.store.selectForExport(QString(), QStringLiteral("all"));
     s.store.releaseSelection(all.value(QStringLiteral("selection")).toInt());
     expect("unread journal: read whole, Export all takes both", all.value(QStringLiteral("count")).toInt() == 2);
-}
-
-/* Issue #902: a journal that cannot be read (no access) as its storage comes back. */
-bool
-take_read_access(const QString& path) {
-    QFile::setPermissions(path, QFileDevice::WriteOwner);
-    QFile probe(path);
-    if (probe.open(QIODevice::ReadOnly)) {
-        probe.close();
-        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-        return false;
-    }
-    return true;
 }
 
 /* Issue #902: the storage limit waits for the index to be settled as the refusals have it. A 1.1 MB recording held
@@ -4282,7 +4277,7 @@ test_limit_waits_for_a_returning_folder(void) {
     expect("limit waits: nothing removed while the folder is unread",
            QFileInfo::exists(folder + QStringLiteral("/held.wav")) && s.store.removedByLimit() == 0
                && !s.store.indexed());
-    QFile::setPermissions(journal_of(folder), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(journal_of(folder));
     s.pass();
     expect("limit waits: read, the recording is no longer managed and stays on disk",
            QFileInfo::exists(folder + QStringLiteral("/held.wav")) && s.store.removedByLimit() == 0
@@ -4304,7 +4299,7 @@ test_unread_journal_retry_publishes(void) {
     }
     Store s(roots.list());
     expect("retry publishes: unread, not indexed", !s.store.indexed());
-    QFile::setPermissions(journal_of(folder), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(journal_of(folder));
     s.pass();
     const QVariantMap all = s.store.selectForExport(QString(), QStringLiteral("all"));
     expect("retry publishes: read, indexed", s.store.indexed() && !all.value(QStringLiteral("loading")).toBool());
@@ -4327,7 +4322,7 @@ test_tail_read_failure_unsettles(void) {
     }
     s.pass();
     expect("tail failure: requests refused", bulk_requests_refused(s.store, QString(kUidA)));
-    QFile::setPermissions(journal_of(folder), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(journal_of(folder));
     s.pass();
     const QVariantMap all = s.store.selectForExport(QString(), QStringLiteral("all"));
     s.store.releaseSelection(all.value(QStringLiteral("selection")).toInt());
@@ -4714,7 +4709,7 @@ test_held_delete_waits_for_an_unread_tail(void) {
     s.pass();
     expect("unread tail: nothing deleted while the folder is unread",
            QFileInfo::exists(folder + QStringLiteral("/a.wav")));
-    QFile::setPermissions(journal_of(folder), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(journal_of(folder));
     s.pass();
     expect("unread tail: read, the delete dropped and told",
            QFileInfo::exists(folder + QStringLiteral("/a.wav")) && s.store.deletesWaiting() == 0
@@ -4795,7 +4790,7 @@ test_unreadable_marker_keeps_the_folder(void) {
     const bool kept = s.store.folders().size() == 1 && s.store.recordingCount() == 1;
     s.pass();
     const bool stillKept = s.store.folders().size() == 1 && s.store.recordingCount() == 1;
-    QFile::setPermissions(marker, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(marker);
     expect("unreadable marker: refused while unread", refused);
     expect("unreadable marker: the folder and its recording kept, pass after pass", kept && stillKept);
     s.pass();
@@ -4977,7 +4972,7 @@ test_owner_lookup_failure_unsettles(void) {
     s.pass();
     const bool refused = bulk_requests_refused(s.store, QString(kUidA));
     const bool kept = QFileInfo::exists(folder + QStringLiteral("/a.wav"));
-    QFile::setPermissions(folder + QStringLiteral("/folder.json"), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(folder + QStringLiteral("/folder.json"));
     expect("owner lookup: refused until it can be read, the recording kept", refused && kept);
     s.pass();
     const QVariantMap all = s.store.selectForExport(QString(), QStringLiteral("all"));
@@ -5143,7 +5138,6 @@ test_limit_unlink_check_drops_an_unreadable_recording(void) {
                && s.store.deletesSkipped() == 1);
 }
 
-#ifndef _WIN32
 /* Issue #902: a journal naming sub/r.wav where sub is a dangling link at startup: the name was never looked up, so the
  * recording is kept (unreadable), never dropped, and its journal line stays through compaction. */
 void
@@ -5151,14 +5145,17 @@ test_dangling_parent_keeps_the_record(void) {
     Roots roots;
     const QString folder = roots.external + QStringLiteral("/County (1a2b3c4d)");
     expect("dangling parent: the folder", write_owner_json(folder, QString(kUidA), QStringLiteral("County")));
-    expect("dangling parent: a dangling link", QFile::link(QStringLiteral("nowhere"), folder + QStringLiteral("/sub")));
+    expect("dangling parent: a dangling link",
+           dsd_test_qt_symlink_to_gone_folder(folder + QStringLiteral("/nowhere"), folder + QStringLiteral("/sub")));
     append(journal_of(folder),
            publish_line(QStringLiteral("0000000000000952-1"), QStringLiteral("sub/r.wav"), 1754000000, 1));
     Store s(roots.list());
     s.pass();
     expect("dangling parent: the journal line stays", read_all(journal_of(folder)).contains("sub/r.wav"));
+    // Windows removes a link to a folder as a folder, which the scratch folder's own clean-up does not try.
+    const QString sub = folder + QStringLiteral("/sub");
+    expect("dangling parent: the link goes", QFile::remove(sub) || QDir().rmdir(sub));
 }
-#endif
 
 /* Issue #902: a session start that cannot read the folder.json of a folder the worker is reading (the read saw it
  * before) ends that read: nothing is committed, and the folder stays unread until a whole read can tell its owner. */
@@ -5191,7 +5188,7 @@ test_owner_lookup_failure_ends_a_read_in_flight(void) {
         return;
     }
     const bool refused = bulk_requests_refused(s.store, QString(kUidA));
-    QFile::setPermissions(marker, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(marker);
     expect("read in flight: the lookup failed during the read", lookedUp.load() == 1);
     expect("read in flight: refused while the owner cannot be read", refused);
     s.pass();
@@ -5222,7 +5219,7 @@ test_marker_retry_takes_the_label_on_disk(void) {
     }
     expect("label retry: the storage comes back", QDir().rename(away, ext));
     s.pass();
-    QFile::setPermissions(folder + QStringLiteral("/folder.json"), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(folder + QStringLiteral("/folder.json"));
     s.pass();
     QString name;
     for (const QVariant& entry : s.store.folders()) {
@@ -5892,14 +5889,13 @@ test_owner_lookup_failure_ends_a_tail_in_flight(void) {
     }
     const bool hidden = !s.store.hasRecordingForFragments({fragment(2)});
     const bool refused = bulk_requests_refused(s.store, QString(kUidA));
-    QFile::setPermissions(marker, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(marker);
     expect("tail in flight: the lookup failed during the tail", lookedUp.load() == 1);
     expect("tail in flight: the new recording not shown, requests refused", hidden && refused);
     s.pass();
     expect("tail in flight: read whole once it can be", s.store.hasRecordingForFragments({fragment(2)}));
 }
 
-#ifndef _WIN32
 /* Issue #902: a recheck that finds a link where a recording was, with a delete of it waiting, settles that delete as
  * not done and tells it (not as a recording gone): the link stays. */
 void
@@ -5917,7 +5913,7 @@ test_recheck_finding_a_link_tells_its_delete(void) {
     s.pass();
     QFile::remove(folder + QStringLiteral("/r.wav"));
     expect("recheck link: the name is a link now",
-           QFile::link(QStringLiteral("elsewhere.bin"), folder + QStringLiteral("/r.wav")));
+           dsd_test_qt_symlink(QStringLiteral("elsewhere.bin"), folder + QStringLiteral("/r.wav")));
     s.store.recheckRecordings({id});
     s.store.releaseSelection(held);
     s.pass();
@@ -5925,7 +5921,6 @@ test_recheck_finding_a_link_tells_its_delete(void) {
            QFileInfo(folder + QStringLiteral("/r.wav")).isSymLink() && s.store.deletesSkipped() == 1
                && s.store.deletesWaiting() == 0);
 }
-#endif
 
 /* Issue #902: a folder whose journal cannot be read is not read again every pass: its retry waits (30 s by default),
  * and it stays unread meanwhile. */
@@ -5952,7 +5947,7 @@ test_unreadable_journal_retry_backs_off(void) {
     s.pass();
     s.pass();
     const bool refused = bulk_requests_refused(s.store, QString(kUidA));
-    QFile::setPermissions(journal_of(folder), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(journal_of(folder));
     expect("retry backs off: read once in four passes", reads.load() == 1);
     expect("retry backs off: unread meanwhile", refused);
 }
@@ -6025,11 +6020,7 @@ test_unopenable_recording_leaves_selections(void) {
     record(folder, QStringLiteral("0000000000000962-2"), QStringLiteral("b.wav"), 1754000100, 2);
     s.pass();
     const QString closed = folder + QStringLiteral("/a.wav");
-    QFile::setPermissions(closed, QFileDevice::WriteOwner);
-    QFile probe(closed);
-    if (probe.open(QIODevice::ReadOnly)) {
-        probe.close();
-        QFile::setPermissions(closed, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    if (!take_read_access(closed)) {
         DSD_FPRINTF(stdout, "SKIP unopenable: this process reads any file\n");
         return;
     }
@@ -6042,7 +6033,7 @@ test_unopenable_recording_leaves_selections(void) {
     const QVariantMap all = s.store.selectForExport(QString(), QStringLiteral("all"));
     s.store.releaseSelection(all.value(QStringLiteral("selection")).toInt());
     const bool journalKept = read_all(journal_of(folder)).contains("a.wav");
-    QFile::setPermissions(closed, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(closed);
     expect("unopenable: the save told as changed",
            !finished.isEmpty() && finished.last().at(1).toInt() == dsd_qt::DecoderHost::TransferChanged);
     expect("unopenable: Export all takes the other, the line kept",
@@ -6073,7 +6064,7 @@ test_unread_folder_offers_no_paths(void) {
     s.pass();
     s.pass();
     const bool offered = s.store.isIndexedPath(x + QStringLiteral("/r.wav"));
-    QFile::setPermissions(journal_of(x), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(journal_of(x));
     expect("unread paths: the path is not offered while the folder is unread", !offered);
 }
 
@@ -6136,11 +6127,7 @@ test_unopenable_mark_survives_a_reread(void) {
     record(folder, id, QStringLiteral("a.wav"), 1754000000, 1);
     s.pass();
     const QString file = folder + QStringLiteral("/a.wav");
-    QFile::setPermissions(file, QFileDevice::WriteOwner);
-    QFile probe(file);
-    if (probe.open(QIODevice::ReadOnly)) {
-        probe.close();
-        QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    if (!take_read_access(file)) {
         DSD_FPRINTF(stdout, "SKIP unopenable reread: this process reads any file\n");
         return;
     }
@@ -6157,7 +6144,7 @@ test_unopenable_mark_survives_a_reread(void) {
     (void)s.store.deleteFolder(QString(kUidA));
     s.pass();
     const bool kept = QFileInfo::exists(file);
-    QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(file);
     expect("unopenable reread: a delete after the read again leaves it", kept);
 }
 
@@ -6166,9 +6153,6 @@ test_unopenable_mark_survives_a_reread(void) {
  * the older one's name a link by then, the other is under the limit and stays. */
 void
 test_limit_skip_of_a_link_is_told(void) {
-#ifdef _WIN32
-    DSD_FPRINTF(stdout, "SKIP limit link: symbolic links need a privilege on Windows\n");
-#else
     Roots roots;
     const QString folder = roots.external + QStringLiteral("/County (1a2b3c4d)");
     expect("limit link: the folder", write_owner_json(folder, QString(kUidA), QStringLiteral("County")));
@@ -6180,7 +6164,7 @@ test_limit_skip_of_a_link_is_told(void) {
     s.store.setUploadHoldsForTest([&](const QString& path) {
         if (path.endsWith(QLatin1String("/old.wav")) && !linked.exchange(true)) {
             QFile::remove(path);
-            (void)QFile::link(QStringLiteral("elsewhere.bin"), path);
+            (void)dsd_test_qt_symlink(QStringLiteral("elsewhere.bin"), path);
         }
         return false;
     });
@@ -6191,7 +6175,6 @@ test_limit_skip_of_a_link_is_told(void) {
     expect("limit link: out of the usage, the other stays", QFileInfo::exists(folder + QStringLiteral("/new.wav"))
                                                                 && s.store.removedByLimit() == 0
                                                                 && s.store.usedBytes() == 600000);
-#endif
 }
 
 /* Issue #902: a save selected while the store is not settled is refused as loading, as an export is; a selection
@@ -6251,24 +6234,25 @@ test_open_recording_input(void) {
     if (fp != nullptr) {
         (void)fclose(fp);
     }
-#ifndef _WIN32
     // A link to the very file selected (its identity the one known): only a no-follow open tells it apart.
     const QString link = dir.path() + QStringLiteral("/l.wav");
     expect("open: a link to the file selected",
-           QFile::link(file, link) && ServedHost::openRecordingInput(link, known, &fp) == Input::Changed && !fp);
-#endif
+           dsd_test_qt_symlink(file, link) && ServedHost::openRecordingInput(link, known, &fp) == Input::Changed
+               && !fp);
     expect("open: gone",
            ServedHost::openRecordingInput(dir.path() + QStringLiteral("/none.wav"), known, &fp) == Input::Missing
                && fp == nullptr);
     make_file(file, 1001);
     expect("open: another size", ServedHost::openRecordingInput(file, known, &fp) == Input::Changed && fp == nullptr);
-#ifndef _WIN32
     // Under a dangling link the name was never looked up: not gone, changed.
-    expect("open: a dangling parent is no missing name",
-           QFile::link(dir.path() + QStringLiteral("/nowhere"), dir.path() + QStringLiteral("/sub"))
-               && ServedHost::openRecordingInput(dir.path() + QStringLiteral("/sub/r.wav"), known, &fp)
-                      == Input::Changed
-               && !fp);
+    expect(
+        "open: a dangling parent is no missing name",
+        dsd_test_qt_symlink_to_gone_folder(dir.path() + QStringLiteral("/nowhere"), dir.path() + QStringLiteral("/sub"))
+            && ServedHost::openRecordingInput(dir.path() + QStringLiteral("/sub/r.wav"), known, &fp) == Input::Changed
+            && !fp);
+    const QString sub = dir.path() + QStringLiteral("/sub");
+    expect("open: the link goes", QFile::remove(sub) || QDir().rmdir(sub));
+#ifndef _WIN32 // which has no FIFO in a folder
     const QString fifo = dir.path() + QStringLiteral("/f.wav");
     expect("open: a FIFO, not waited on", mkfifo(dsd_qt::platform_path(fifo).constData(), 0600) == 0
                                               && ServedHost::openRecordingInput(fifo, known, &fp) == Input::Changed
@@ -7189,9 +7173,7 @@ main(int argc, char** argv) {
 #endif
     test_unreadable_entry_is_never_deleted();
     test_limit_unlink_check_drops_an_unreadable_recording();
-#ifndef _WIN32
     test_dangling_parent_keeps_the_record();
-#endif
     test_owner_lookup_failure_ends_a_read_in_flight();
     test_marker_retry_takes_the_label_on_disk();
     test_session_start_remembers_storage_away();
@@ -7212,9 +7194,7 @@ main(int argc, char** argv) {
     test_session_making_the_folder_reads_its_root_again();
     test_delete_held_when_its_root_was_seen_away();
     test_owner_lookup_failure_ends_a_tail_in_flight();
-#ifndef _WIN32
     test_recheck_finding_a_link_tells_its_delete();
-#endif
     test_unreadable_journal_retry_backs_off();
     test_root_seen_away_by_a_delete_ends_tokens();
     test_limit_counts_the_size_its_unlink_check_found();

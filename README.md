@@ -45,8 +45,7 @@ Getting started with a download:
   usual USB permissions (udev rules).
 - **macOS DMG:** copy the `dsd-neo-macos` folder out of the DMG, then run `./dsd-neo.sh -h` in Terminal from inside it.
   If macOS refuses to run it, run `xattr -dr com.apple.quarantine .` once from inside that folder, or allow it under
-  System Settings → Privacy & Security. The build plays audio through PulseAudio:
-  `brew install pulseaudio && brew services start pulseaudio`.
+  System Settings → Privacy & Security. Audio goes through macOS's own Core Audio; nothing else needs installing.
 - **Windows ZIP:** unzip it and run `bin\dsd-neo.exe -h` from a terminal in the unzipped folder. An RTL-SDR dongle
   needs the WinUSB driver, which you install once with [Zadig](https://zadig.akeo.ie/). An Airspy normally needs
   nothing ([docs/airspy.md](docs/airspy.md)). The ZIP also includes the SoapySDR modules for Airspy and HackRF radios,

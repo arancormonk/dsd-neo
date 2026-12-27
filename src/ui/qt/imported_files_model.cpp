@@ -287,7 +287,7 @@ stage_bundle(const ImportJob& job, const QVariantMap& request) {
 void
 discard_created(const QStringList& created) {
     for (const QString& dir : created) {
-        QDir(dir).removeRecursively();
+        json_store_remove_tree(dir);
     }
     ImportService::journalRemove(created);
 }
@@ -1846,7 +1846,7 @@ ImportedFilesModel::recoverJournal(const QList<Row>& rows) {
         const bool owned = owned_bundle_root(dir) || owned_bundle_revision(dir);
         // A crash between a commit's journal entry and its index save left this; nothing names it, so it goes.
         const bool unnamed = !journaled_dir_referenced(dir, bundles) && !holds_named_file(dir, named);
-        if (owned && unnamed && !QDir(dir).removeRecursively()) {
+        if (owned && unnamed && !json_store_remove_tree(dir)) {
             continue;
         }
         settled.append(dir);

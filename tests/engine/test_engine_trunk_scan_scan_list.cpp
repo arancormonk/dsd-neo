@@ -17,6 +17,7 @@
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
 #include <stdint.h>
 #include <utility>
+#include "../test_support/qt_test_paths.h"
 #include "scan_list_targets.h"
 #include "session_args.h"
 extern "C" {
@@ -1036,6 +1037,7 @@ generatedRowSquelchCases() {
 int
 main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    dsd_test_qt_isolate_sound_server();
     QTemporaryDir dir;
     QVariantList systems, entries;
     for (int i = 0; i < 3; ++i) {

@@ -43,12 +43,12 @@
 #include <functional>
 #include <memory>
 #include <qeventloop.h>
-#include <qsystemdetection.h>
 #include <qtenvironmentvariables.h>
 #include <utility>
 #include "capture_store.h"
 #include "capture_zip.h"
 #include "decoder_host.h"
+#include "qt_fs_fixtures.h"
 #include "qt_test_paths.h"
 
 using dsd_qt::CaptureStore;
@@ -388,14 +388,14 @@ test_listing_states() {
    or a folder that is a link are malformed or not listed; folders that are not the store's are left out. */
 void
 test_listing_refuses_links_and_strays() {
-#ifdef Q_OS_UNIX // QFile::link() makes a shortcut, not a link, on Windows
     Rig rig;
     const QVariantMap linked = rig.reserve();
     write_capture(linked, 2000U);
     const QString data = linked.value(QStringLiteral("path")).toString();
     QFile::remove(data);
     write_file(rig.tmp.filePath(QStringLiteral("elsewhere.iq")), QByteArray(2000, '\x80'));
-    expect("a link stands in for the data", QFile::link(rig.tmp.filePath(QStringLiteral("elsewhere.iq")), data));
+    expect("a link stands in for the data",
+           dsd_test_qt_symlink(rig.tmp.filePath(QStringLiteral("elsewhere.iq")), data));
     const QVariantMap two = rig.reserve();
     write_capture(two, 2000U);
     write_file(QDir(two.value(QStringLiteral("dir")).toString()).filePath(QStringLiteral("dsdneo_20261220_101501Z.iq")),
@@ -403,14 +403,16 @@ test_listing_refuses_links_and_strays() {
     rig.store->release(linked.value(QStringLiteral("id")).toString());
     rig.store->release(two.value(QStringLiteral("id")).toString());
     QDir().mkpath(rig.root() + QStringLiteral("/holiday photos"));
-    expect("a linked folder", QFile::link(two.value(QStringLiteral("dir")).toString(),
-                                          rig.root() + QStringLiteral("/20261220-101500Z-90")));
+    const QString linkedFolder = rig.root() + QStringLiteral("/20261220-101500Z-90");
+    expect("a linked folder", dsd_test_qt_symlink(two.value(QStringLiteral("dir")).toString(), linkedFolder));
     expect("a link in the data's name is malformed",
            state_of(rig, linked.value(QStringLiteral("id")).toString()) == QStringLiteral("malformed"));
     expect("two data files are malformed",
            state_of(rig, two.value(QStringLiteral("id")).toString()) == QStringLiteral("malformed"));
     expect("a folder that is a link is not listed", rig.row(QStringLiteral("20261220-101500Z-90")).isEmpty());
     expect("only the store's folders are listed", rig.store->captures().size() == 2);
+#ifdef Q_OS_WIN
+    expect("the folder link is removed", QDir().rmdir(linkedFolder)); // the temporary folder's own removal leaves it
 #endif
 }
 
@@ -614,13 +616,11 @@ test_unreadable_counter_refuses() {
     expect("an unreadable counter refuses",
            rig.reserve().value(QStringLiteral("error")).toString() == QStringLiteral("counter"));
     QFile::remove(counter);
-#ifdef Q_OS_UNIX // QFile::link() makes a shortcut, not a link, on Windows
     write_file(rig.tmp.filePath(QStringLiteral("elsewhere")), "9");
-    expect("a counter link", QFile::link(rig.tmp.filePath(QStringLiteral("elsewhere")), counter));
+    expect("a counter link", dsd_test_qt_symlink(rig.tmp.filePath(QStringLiteral("elsewhere")), counter));
     expect("a link is not a counter",
            rig.reserve().value(QStringLiteral("error")).toString() == QStringLiteral("counter"));
     QFile::remove(counter);
-#endif
     expect("no counter: from the folders on disk",
            rig.reserve().value(QStringLiteral("id")).toString() == QStringLiteral("20261220-101500Z-1"));
 }
@@ -1520,7 +1520,11 @@ test_select_refuses_a_file_replaced_in_place() {
     const QVariantMap selection = rig.store->selectForTransfer(rig.root(), id, false);
     const QPair<qint64, qint64> data = stat_ids(capture.value(QStringLiteral("path")).toString());
     const QPair<qint64, qint64> sidecar = stat_ids(meta);
+#ifdef Q_OS_WIN
+    expect("the platform reports no file index", sidecar == qMakePair(qint64(0), qint64(0))); // capture_file_ids()
+#else
     expect("the sidecar has a file index here", sidecar.second != 0);
+#endif
     // Kept native under the selection id, never through QML: no 64-bit value is rounded on the way.
     expect("the selection names no device or inode", !selection.contains(QStringLiteral("inodes")));
     dsd_qt::DecoderHost::CaptureTransferFiles files;
@@ -1672,13 +1676,15 @@ test_free_sample_of_a_left_root_is_dropped() {
 /* The roots follow the recording roots: "IQ-captures" beside each "Call recordings" (and the earlier name). */
 void
 test_capture_roots() {
-    const QStringList recording{QStringLiteral("/ext/files/Call recordings"), QStringLiteral("/int/Call recordings")};
-    expect("beside each recording root",
-           CaptureStore::captureRoots(recording)
-               == QStringList({QStringLiteral("/ext/files/IQ-captures"), QStringLiteral("/int/IQ-captures")}));
-    expect("the earlier name",
-           CaptureStore::captureRoots(recording, CaptureStore::kLegacyFolder)
-               == QStringList({QStringLiteral("/ext/files/I-Q captures"), QStringLiteral("/int/I-Q captures")}));
+    const QString top = QDir::rootPath(); // "/", or a drive's
+    const QStringList recording{top + QStringLiteral("ext/files/Call recordings"),
+                                top + QStringLiteral("int/Call recordings")};
+    expect("beside each recording root", CaptureStore::captureRoots(recording)
+                                             == QStringList({top + QStringLiteral("ext/files/IQ-captures"),
+                                                             top + QStringLiteral("int/IQ-captures")}));
+    expect("the earlier name", CaptureStore::captureRoots(recording, CaptureStore::kLegacyFolder)
+                                   == QStringList({top + QStringLiteral("ext/files/I-Q captures"),
+                                                   top + QStringLiteral("int/I-Q captures")}));
 }
 
 } // namespace

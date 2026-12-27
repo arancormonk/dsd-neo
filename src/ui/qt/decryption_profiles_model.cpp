@@ -751,8 +751,8 @@ managedMaterialError(const ManagedKind& kind, const QString& protocol, const QSt
     const int digits = static_cast<int>(material.size());
     if (kind.hexDigits == 16 && digits > 16) {
         const auto* end = std::end(kManagedKinds);
-        const auto* wider = std::find_if(std::begin(kManagedKinds), end, [digits, &protocol](const ManagedKind& kind) {
-            return kind.hexDigits == digits && managedKindAllowed(QLatin1String(kind.id), protocol);
+        const auto* wider = std::find_if(std::begin(kManagedKinds), end, [digits, &protocol](const ManagedKind& other) {
+            return other.hexDigits == digits && managedKindAllowed(QLatin1String(other.id), protocol);
         });
         if (wider != end) {
             return QLatin1String(wider->id) == "tdea"
@@ -1289,7 +1289,10 @@ DecryptionProfilesModel::removeProfile(const QString& uid) {
     beginRemoveRows({}, at, at);
     m_rows = std::move(next);
     endRemoveRows();
-    QDir(json_store_path("decryption/" + uid)).removeRecursively();
+    const QString keyFiles = json_store_path("decryption/" + uid);
+    if (reachedThroughNoLink(keyFiles)) {
+        json_store_remove_tree(keyFiles);
+    }
     Q_EMIT countChanged();
     return {{"ok", true}};
 }

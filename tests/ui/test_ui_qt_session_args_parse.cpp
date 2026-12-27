@@ -1790,6 +1790,7 @@ main(int argc, char** argv) {
     app.setOrganizationName(QStringLiteral("dsd-neo-test"));
     app.setApplicationName(QStringLiteral("session-args-parse-%1").arg(QCoreApplication::applicationPid()));
     dsd_test_qt_isolate_paths();
+    dsd_test_qt_isolate_sound_server();
     QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
     QTemporaryDir dir;
     expect("a scratch folder", dir.isValid());

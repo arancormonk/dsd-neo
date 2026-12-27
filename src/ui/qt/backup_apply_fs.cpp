@@ -200,8 +200,8 @@ DataRoot::removeLink(const QString& location) const {
         return false;
     }
     // QFile::remove() unlinks a symlink; a directory symlink or junction on Windows needs rmdir, which removes the
-    // link and leaves its target alone.
-    if (!QFile::remove(location) && info.isDir()) {
+    // link and leaves its target alone. Its target may be gone, so isDir() is not asked; elsewhere rmdir refuses a link.
+    if (!QFile::remove(location)) {
         QDir().rmdir(location);
     }
     return !entry_exists(location);

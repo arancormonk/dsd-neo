@@ -18,6 +18,7 @@
 #include <cstdio>
 
 #include "import_names.h"
+#include "qt_fs_fixtures.h"
 
 using dsd_qt::sanitized_import_name;
 using dsd_qt::unique_import_destination;
@@ -135,10 +136,10 @@ test_unique() {
           == dir.filePath(QStringLiteral("bundles (2)")));
 
     const QString dangling = dir.filePath(QStringLiteral("link.csv"));
-    if (QFile::link(dir.filePath(QStringLiteral("missing-target")), dangling) && QFileInfo(dangling).isSymLink()) {
-        CHECK(unique_import_destination(dir, QStringLiteral("link.csv"), none)
-              == dir.filePath(QStringLiteral("link (2).csv")));
-    }
+    CHECK(dsd_test_qt_symlink(dir.filePath(QStringLiteral("missing-target")), dangling)
+          && QFileInfo(dangling).isSymLink());
+    CHECK(unique_import_destination(dir, QStringLiteral("link.csv"), none)
+          == dir.filePath(QStringLiteral("link (2).csv")));
 
     // Exhausted: (2) through (999) all taken.
     touch(dir, QStringLiteral("full"));

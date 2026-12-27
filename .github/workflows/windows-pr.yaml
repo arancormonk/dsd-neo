@@ -266,3 +266,170 @@ jobs:
         shell: pwsh
         run: |
           & $env:SCCACHE_PATH --show-stats
+
+  # The Qt frontend and its tests under MSVC, with the same Qt version the APK ships.
+  # The QML suites run on Linux only so far.
+  qt-ui-tests-msvc:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
+    name: Windows • Qt UI tests (MSVC x64)
+    runs-on: windows-latest
+    timeout-minutes: 180
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+    env:
+      # The win-msvc-debug preset's triplet: debug and release variants, so the
+      # Debug build links the debug CRT end to end.
+      VCPKG_DEFAULT_TRIPLET: x64-windows-dynamic
+      VCPKG_TARGET_TRIPLET: x64-windows-dynamic
+      VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}\vcpkg-triplets
+      VCPKG_EXE: ${{ github.workspace }}/vcpkg/vcpkg.exe
+      VCPKG_NUGET_FEED: https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json
+      VCPKG_NUGET_USER: ${{ github.repository_owner }}
+      VCPKG_BINARY_SOURCES: "clear;nuget,https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json,read"
+      SCCACHE_GHA_ENABLED: "true"
+      # The test step outlasts sccache's 600 s idle timeout; a server that exits
+      # mid-job takes its counters with it, so the stats step and the action's
+      # summary would report a fresh server's zeros.
+      SCCACHE_IDLE_TIMEOUT: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run sccache-cache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+
+      - name: Initialize sccache
+        shell: pwsh
+        run: |
+          & $env:SCCACHE_PATH --version
+          & $env:SCCACHE_PATH --zero-stats
+
+      - name: Setup MSVC environment
+        uses: TheMrMilchmann/setup-msvc-dev@b01428496a7be6ea8716337c299ffccc9fadc0c8 # v4.1.1
+        with:
+          arch: x64
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@c44e6faf1a63061f4191a7cca2814d3873963165
+        with:
+          # run-vcpkg v11.6 requires a full 40-char SHA1.
+          # Keep this in sync with vcpkg.json's builtin-baseline.
+          vcpkgGitCommitId: "9eec002df1cd109f8f104cd966a763daf9751489"
+
+      - name: Configure vcpkg binary cache
+        shell: pwsh
+        env:
+          VCPKG_NUGET_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $nuget = (& $env:VCPKG_EXE fetch nuget | Select-Object -Last 1)
+          if (-not $nuget) { throw "vcpkg fetch nuget did not return a path" }
+
+          & $nuget sources add `
+            -Source "$env:VCPKG_NUGET_FEED" `
+            -StorePasswordInClearText `
+            -Name GitHubPackages `
+            -UserName "$env:VCPKG_NUGET_USER" `
+            -Password "$env:VCPKG_NUGET_TOKEN" `
+            -NonInteractive
+
+      - name: Install vcpkg dependencies (MSVC Debug)
+        shell: pwsh
+        run: >-
+          vcpkg install
+          --triplet $env:VCPKG_DEFAULT_TRIPLET
+          --overlay-triplets "$env:GITHUB_WORKSPACE\\vcpkg-triplets"
+          --x-manifest-root "$env:GITHUB_WORKSPACE"
+
+      - name: Read the pinned Qt build
+        shell: bash
+        run: |
+          set -euo pipefail
+          source tools/ci-dependency-pins.env
+          # With forward slashes: CMake takes a backslash in a path list for an escape.
+          # The cache is of these pins together: another version or archive installs afresh, and is checked again.
+          pins=$(sha256sum <<< "$ANDROID_QT_VERSION $QT_WINDOWS_BUILD $QT_WINDOWS_QTBASE_SHA256 $QT_WINDOWS_QTDECLARATIVE_SHA256 $QT_WINDOWS_QTSVG_SHA256")
+          {
+            echo "QT_WINDOWS_KEY=$QT_WINDOWS_BUILD-${pins:0:16}"
+            echo "QT_HOST_ROOT=$(cygpath -m "$RUNNER_TEMP")/qt-msvc"
+          } >> "$GITHUB_ENV"
+
+      - name: Restore Qt
+        id: qt-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.QT_HOST_ROOT }}
+          key: qt-host-${{ env.QT_WINDOWS_KEY }}-windows-msvc2022
+
+      - name: Install Qt
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: tools/ci_fetch_qt_windows.sh "$QT_HOST_ROOT"
+
+      # The tests load Qt's DLLs from PATH, as they do vcpkg's.
+      - name: Put Qt on PATH
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:QT_HOST_ROOT/lib/cmake/Qt6QuickTest/Qt6QuickTestConfig.cmake")) {
+            throw "the Qt kit has no QuickTest module"
+          }
+          Join-Path $env:QT_HOST_ROOT 'bin' | Add-Content -Path $env:GITHUB_PATH
+
+      # sccache wraps the compiler through the preset's Ninja generator. /Z7
+      # (CMP0141 "Embedded") because sccache cannot cache /Zi.
+      # vcpkg's per-executable applocal DLL copy is off: hundreds of test
+      # executables share one output directory, and the win-msvc-debug test
+      # preset puts the triplet's debug/bin on PATH instead.
+      - name: Configure (MSVC Debug, Qt frontend on)
+        shell: pwsh
+        run: |
+          cmake --preset win-msvc-debug `
+            -DDSD_ENABLE_QT_UI=ON `
+            -DCMAKE_PREFIX_PATH="$env:QT_HOST_ROOT" `
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_POLICY_DEFAULT_CMP0141=NEW `
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
+            -DVCPKG_APPLOCAL_DEPS=OFF `
+            -DDSD_REQUIRE_RTLSDR=ON `
+            -DDSD_REQUIRE_AIRSPY=ON `
+            -DDSD_REQUIRE_SOAPYSDR=ON
+
+      # Both are left out without an error where the Qt kit lacks their module.
+      - name: Verify the Qt UI tests are registered
+        shell: pwsh
+        run: |
+          $registered = ctest --preset win-msvc-debug -N -R '^UI_QT_'
+          foreach ($name in 'UI_QT_QML_CALL_LISTS', 'UI_QT_DISPLAY_SCALE') {
+            if (-not ($registered | Select-String -SimpleMatch $name)) { throw "$name is not registered" }
+          }
+
+      # -k 0 keeps going past a failed target, so one run reports every compile
+      # error on a platform that is not reproduced locally.
+      - name: Build the Qt UI test targets
+        shell: pwsh
+        run: cmake --build --preset win-msvc-debug --target dsd-neo_qt_ui_tests -- -k 0
+
+      - name: Test
+        id: test
+        shell: pwsh
+        run: >-
+          ctest --preset win-msvc-debug --no-tests=error
+          -R '^(UI_QT_|ENGINE_TRUNK_SCAN_SCAN_LIST$|ENGINE_TRUNK_SCAN_RUNNING_RECEIVER(_LEVEL)?$)'
+          -LE '^qml$' --parallel 3 --output-on-failure
+
+      # Every test's temp folder must be empty after it (cmake/TestTmpdir.cmake),
+      # checked whenever the tests ran, failed or not.
+      - name: Check the tests' temp folders
+        if: ${{ !cancelled() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') }}
+        shell: bash
+        run: bash tools/check_test_tmp_leftovers.sh build/win-msvc-debug
+
+      - name: Show sccache stats
+        if: always()
+        shell: pwsh
+        run: |
+          & $env:SCCACHE_PATH --show-stats

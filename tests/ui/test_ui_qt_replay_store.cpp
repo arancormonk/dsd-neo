@@ -58,6 +58,7 @@
 #include "document_import_transport.h"
 #include "import_service.h"
 #include "json_store.h"
+#include "qt_fs_fixtures.h"
 #include "qt_ui.h"
 #include "replay_store.h"
 #include "saved_systems_model.h"
@@ -842,20 +843,16 @@ test_reclaim_guards() {
     CHECK(QDir().mkpath(folder), "a folder in replays/");
     QJsonArray entries = dsd_qt::json_store_load_array(QStringLiteral("replay_copies.json"));
     entries.append(QJsonObject{{QStringLiteral("path"), folder}, {QStringLiteral("state"), QStringLiteral("pending")}});
-#ifdef Q_OS_UNIX
     const QString target = sources_dir() + QStringLiteral("/target.wav");
     const QString link = ReplayStore::replaysRoot() + QStringLiteral("/link.wav");
     write_file(target, QByteArray("outside"));
-    CHECK(QFile::link(target, link), "a link in replays/");
+    CHECK(dsd_test_qt_symlink(target, link), "a link in replays/");
     entries.append(QJsonObject{{QStringLiteral("path"), link}, {QStringLiteral("state"), QStringLiteral("pending")}});
-#endif
     CHECK(dsd_qt::json_store_save_array(QStringLiteral("replay_copies.json"), entries), "the list names them");
     rig.store->reclaim(systems, systems.storeLoaded());
     CHECK(QFileInfo(folder).isDir() && manifest().contains(folder), "a folder is never deleted");
-#ifdef Q_OS_UNIX
     CHECK(QFileInfo(link).isSymLink() && read_file(target) == "outside" && manifest().contains(link),
           "a link is never deleted or followed");
-#endif
 }
 
 #ifdef Q_OS_UNIX
@@ -1164,15 +1161,14 @@ struct CrashAtMove {
 
     ReplayStore::Move
     move(bool moves) {
-        return [this, moves](const QString& staged, const QString& destination) {
+        return [this, moves](const QString& staged, const QString& to) {
             int error = EIO;
             if (moves) {
                 int sourceLeft = 0;
-                const int rc =
-                    dsd_rename_noreplace(staged.toUtf8().constData(), destination.toUtf8().constData(), &sourceLeft);
+                const int rc = dsd_rename_noreplace(staged.toUtf8().constData(), to.toUtf8().constData(), &sourceLeft);
                 error = rc == 0 ? 0 : errno;
             }
-            this->destination = destination;
+            destination = to;
             manifest = read_file(ReplayStore::manifestPath());
             systems = read_file(dsd_qt::json_store_path(QStringLiteral("saved_systems.json")));
             return error;

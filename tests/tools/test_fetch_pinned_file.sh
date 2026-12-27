@@ -124,6 +124,47 @@ env PATH="$WORK/bin:$PATH" FAKE_LOG="$WORK/log" FAKE_FILE="$WORK/good" \
   bash "$ROOT_DIR/tools/fetch-pinned-file.sh" "$URL" "$digest" "$WORK/dir" > "$WORK/out" 2>&1 || rc=$?
 [[ "$rc" == 2 && "$(ls "$WORK/dir")" == "dest" ]] || fail "a directory destination: rc=$rc, holds $(ls "$WORK/dir")"
 
+# --- Without wget, curl does the same download: an HTTP error is a failure, retried like any other. ---
+mkdir -p "$WORK/curl-only"
+for tool in bash cat chmod cut dirname env ln ls mktemp mv rm wc sha256sum shasum perl; do
+  if path=$(command -v "$tool"); then
+    ln -sf "$path" "$WORK/curl-only/$tool"
+  fi
+done
+cp "$WORK/bin/sleep" "$WORK/curl-only/sleep"
+cat > "$WORK/curl-only/curl" << 'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+out=
+fails_on_error=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --output)
+      out=$2
+      shift
+      ;;
+    --fail) fails_on_error=1 ;;
+    https://*) echo "$1" >> "$FAKE_LOG.calls" ;;
+  esac
+  shift
+done
+if [[ $(wc -l < "$FAKE_LOG.calls") -le 1 ]]; then
+  echo "404 page" > "$out"
+  if [[ "$fails_on_error" == 1 ]]; then
+    exit 22
+  fi
+fi
+cat "$FAKE_FILE" > "$out"
+FAKE
+chmod +x "$WORK/curl-only/curl"
+rm -f "$WORK/log.calls" "$WORK/log.sleeps" "$WORK/dest"
+rc=0
+env PATH="$WORK/curl-only" FAKE_LOG="$WORK/log" FAKE_FILE="$WORK/good" \
+  bash "$ROOT_DIR/tools/fetch-pinned-file.sh" "$URL" "$digest" "$WORK/dest" > "$WORK/out" 2> "$WORK/err" || rc=$?
+[[ "$rc" == 0 && "$(log calls)" == "$URL;$URL" ]] || fail "curl: rc=$rc, calls: $(log calls): $(cat "$WORK/err")"
+grep -qF "curl exit status 22" "$WORK/err" || fail "curl: the failed download is not named: $(cat "$WORK/err")"
+cmp -s "$WORK/good" "$WORK/dest" || fail "curl: the file was not installed"
+
 # --- A malformed pin or retry budget is refused before anything is downloaded. ---
 for bad in "" "${digest%?}" "${digest%?}G"; do
   run_fetch "$bad"

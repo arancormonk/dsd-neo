@@ -94,6 +94,18 @@ bool json_store_save_array(const QString& fileName, const QJsonArray& array, qin
  */
 bool json_store_definitely_missing(const QString& path);
 
+/**
+ * @brief Remove the folder @p dir, one of the app's own, and everything below it, following no link.
+ *
+ * A link at @p dir or below it goes itself, never what it names; one that cannot be removed stays, and so do the
+ * folders above it. QDir::removeRecursively() does not hold to that on Windows: it empties the folder a junction names,
+ * and it leaves a symbolic link to a folder where it is.
+ *
+ * @param dir An absolute path without "..".
+ * @return True when nothing is left at @p dir. A file there stays, and so does a folder that cannot be looked at.
+ */
+bool json_store_remove_tree(const QString& dir);
+
 /** @brief A file that could not be read: its store file name, why, and the name it was kept as once moved. */
 struct JsonStoreNotice {
     QString fileName;

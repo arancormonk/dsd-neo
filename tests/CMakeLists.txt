@@ -407,6 +407,13 @@ if(NOT WIN32)
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
         add_test(
+            NAME TOOLS_CI_FETCH_QT_WINDOWS
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_ci_fetch_qt_windows.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        add_test(
             NAME TOOLS_CI_PIN_LINUXDEPLOY_EXCLUDELIST
             COMMAND
                 ${DSD_NEO_BASH_EXECUTABLE}
@@ -34970,6 +34977,24 @@ endforeach()
 
 if(_DSD_TEST_LTO_BUILD)
     dsd_neo_test_lto_wrap_apply()
+endif()
+
+# Every executable behind the Qt UI CI jobs' test selection, as one target, so a
+# job on any platform builds what it runs without a list of names of its own.
+if(DSD_ENABLE_QT_UI)
+    add_custom_target(dsd-neo_qt_ui_tests)
+    get_property(_dsd_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_dsd_test_target IN LISTS _dsd_test_targets)
+        get_target_property(_dsd_test_type ${_dsd_test_target} TYPE)
+        if(
+            _dsd_test_type STREQUAL "EXECUTABLE"
+            AND _dsd_test_target
+                MATCHES
+                "^dsd-neo_test_(ui_qt_.*|runtime_log_tap|engine_trunk_scan_(scan_list|running_receiver))$"
+        )
+            add_dependencies(dsd-neo_qt_ui_tests ${_dsd_test_target})
+        endif()
+    endforeach()
 endif()
 
 # Every test here gets a temp folder of its own in the build tree, emptied

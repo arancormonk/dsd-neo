@@ -77,6 +77,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include "../test_support/qt_fs_fixtures.h"
 #include "../test_support/qt_test_paths.h"
 #include "app_prefs.h"
 #include "csv_text.h"
@@ -2067,9 +2068,9 @@ test_export_writer_staging_failures(const QString& root) {
     assert(entries(folder) == QStringList{QStringLiteral("3.csv")});
     assert(QDir(folder).rmdir(QStringLiteral("3.csv")));
 
-#ifdef Q_OS_UNIX
     // An open failure: a folder nothing can be written into (unless the tests run as a user permissions do not bind).
-    QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+    DsdTestDeniedAccess readOnly(folder, DsdTestDeniedAccess::Access::Write);
+    assert(readOnly.applied());
     QFile probe(folder + QStringLiteral("/probe"));
     if (!probe.open(QIODevice::WriteOnly)) {
         assert(writer.submit(4, bytes, QStringLiteral("r4")));
@@ -2079,8 +2080,7 @@ test_export_writer_staging_failures(const QString& root) {
     } else {
         probe.remove();
     }
-    QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
-#endif
+    assert(readOnly.restore());
     assert(entries(folder).isEmpty());
 
     // A transport aborted at teardown: a new job is refused at once and its row let go of.
@@ -2096,7 +2096,7 @@ test_export_writer_staging_failures(const QString& root) {
 static int
 hold_export_lock(int argc, char** argv) {
     QCoreApplication app(argc, argv);
-    QLockFile lock(QString::fromLocal8Bit(argv[2]));
+    QLockFile lock(QCoreApplication::arguments().at(2));
     lock.setStaleLockTime(0);
     if (!lock.tryLock(0)) {
         return 1;
@@ -2338,6 +2338,17 @@ test_export_writer_teardown_blocked(const QString& root) {
     }
     const QString name = QFileInfo(folder).fileName();
     assert(entries(cacheRoot) == sorted({name, name + QStringLiteral(".lock")}));
+}
+
+/* It runs in a process of its own (--teardown-blocked <folder>): the lock it leaves is held until that ends, and Windows
+   removes no file that is open, so only then can the folder go. */
+static void
+test_export_writer_teardown_blocked_apart(const QString& root) {
+    QProcess child;
+    child.setProcessChannelMode(QProcess::ForwardedChannels);
+    child.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--teardown-blocked"), root});
+    assert(child.waitForFinished(120000));
+    assert(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0);
 }
 
 /* #826: a detection with every exported field set, and receiver settings the file must leave out. */
@@ -3586,6 +3597,10 @@ main(int argc, char** argv) {
         return hold_export_lock(argc, argv);
     }
     QCoreApplication app(argc, argv);
+    if (argc == 3 && strcmp(argv[1], "--teardown-blocked") == 0) {
+        test_export_writer_teardown_blocked(QCoreApplication::arguments().at(2));
+        return 0;
+    }
     QCoreApplication::setApplicationName(QStringLiteral("dsd-search-tests"));
     dsd_test_qt_isolate_paths();
     test_csv_text();
@@ -3606,7 +3621,7 @@ main(int argc, char** argv) {
     test_export_writer_refuses_unrooted_cache(temp.path());
     test_export_writer_teardown_stops(temp.path());
     test_export_writer_teardown_stops_a_build(temp.path());
-    test_export_writer_teardown_blocked(temp.path());
+    test_export_writer_teardown_blocked_apart(temp.path());
     const QString journal = temp.filePath(QStringLiteral("history"));
     // The store writes version 2 records beside the version 1 journal it is opened with.
     const QString written = journal + QStringLiteral(".v2");

@@ -558,10 +558,7 @@ RadioReferenceModel::RadioReferenceModel(AppPrefs* prefs, ImportedFilesModel* im
      * behind. Sweep it here rather than trusting a queued cleanup: this model
      * installs no aboutToQuit handler, and Android tears the engine down with a
      * queued exit that drops pending invocations. */
-    QDir staging(staging_dir_path());
-    if (staging.exists()) {
-        staging.removeRecursively();
-    }
+    (void)json_store_remove_tree(staging_dir_path());
 
     if (m_prefs != nullptr) {
         connect(m_prefs, &AppPrefs::rrUsernameChanged, this, &RadioReferenceModel::onUsernameChanged);
