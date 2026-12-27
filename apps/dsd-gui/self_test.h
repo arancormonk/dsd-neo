@@ -13,6 +13,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 
 class QQmlApplicationEngine;
 
@@ -25,6 +26,23 @@ struct SelfTestRequest {
 };
 
 SelfTestRequest self_test_request(const QStringList& arguments);
+
+/**
+ * @brief The stores of a self-test: its own, gone with this object, so it neither reads nor changes the user's, and runs
+ * beside a window that is open.
+ *
+ * Made once the app has its names, before anything reads a store; it takes a name of its own for the app.
+ */
+class SelfTestStores {
+  public:
+    SelfTestStores();
+    ~SelfTestStores();
+    SelfTestStores(const SelfTestStores&) = delete;
+    SelfTestStores& operator=(const SelfTestStores&) = delete;
+
+  private:
+    QTemporaryDir m_settings;
+};
 
 /** How long the window has to be on screen and drawn. */
 constexpr int kSelfTestLimitMs = 60000;

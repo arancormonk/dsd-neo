@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief One window per user's data (apps/dsd-gui/single_instance.h), with real processes: this program starts itself.
+ */
+
+#include <QByteArray>
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QLocalSocket>
+#include <QProcess>
+#include <QString>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QtLogging>
+#include <functional>
+#include <memory>
+#include <stdio.h>
+#include <vector>
+
+#include "single_instance.h"
+
+using dsd_gui::SingleInstance;
+using Claim = SingleInstance::Claim;
+
+namespace {
+
+int g_failures = 0;
+
+void
+check(const char* label, bool cond) {
+    if (!cond) {
+        qWarning("FAIL: %s", label);
+        g_failures++;
+    }
+}
+
+/* The child: claims @p root, says how that went, and as the owner stays until its input closes. "close" makes it answer
+   as a window that is closing. */
+int
+run_child(const QStringList& args) {
+    SingleInstance instance(args.at(2), args.at(3).toUtf8());
+    bool closing = false;
+    instance.setClosing([&closing] { return closing; });
+    QObject::connect(&instance, &SingleInstance::raiseRequested, [] {
+        puts("asked");
+        fflush(stdout);
+    });
+    const Claim claim = instance.claim(args.at(4).toInt());
+    static const char* const names[] = {"owner", "raised", "elsewhere", "nostores"};
+    puts(names[static_cast<int>(claim)]);
+    fflush(stdout);
+    if (claim != Claim::Owner) {
+        return 0;
+    }
+    closing = args.at(5) == QStringLiteral("closing");
+    // A closing owner leaves by itself; any other when it is ended.
+    QTimer::singleShot(closing ? 1500 : 60000, QCoreApplication::instance(), &QCoreApplication::quit);
+    return QCoreApplication::exec();
+}
+
+using Child = std::unique_ptr<QProcess>;
+
+Child
+start(const QString& root, const char* setting, int waitMs = 10000, const char* mode = "open") {
+    auto child = std::make_unique<QProcess>();
+    child->setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    child->start(QCoreApplication::applicationFilePath(),
+                 {QStringLiteral("--child"), root, QString::fromLatin1(setting), QString::number(waitMs),
+                  QString::fromLatin1(mode)});
+    return child;
+}
+
+QByteArray
+line_of(const Child& child) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!child->canReadLine() && timer.elapsed() < 20000) {
+        if (!child->waitForReadyRead(200) && child->state() == QProcess::NotRunning && !child->canReadLine()) {
+            return "gone";
+        }
+    }
+    return child->readLine().trimmed();
+}
+
+void
+end(const Child& child) {
+    child->kill();
+    check("a child ends", child->waitForFinished(10000));
+}
+
+void
+test_the_second_brings_the_first_forward(const QString& root) {
+    const Child first = start(root, "here");
+    check("first: owner", line_of(first) == "owner");
+    const Child second = start(root, "here");
+    check("second: raised", line_of(second) == "raised");
+    check("second: the first is asked", line_of(first) == "asked");
+    const Child other = start(root, "there");
+    check("other place: elsewhere", line_of(other) == "elsewhere");
+    (void)second->waitForFinished(10000);
+    (void)other->waitForFinished(10000);
+    end(first); // killed: it lets go of nothing itself
+    const Child next = start(root, "here");
+    check("after a crash: owner", line_of(next) == "owner");
+    const Child again = start(root, "here");
+    check("after a crash: it answers", line_of(again) == "raised");
+    (void)again->waitForFinished(10000);
+    end(next);
+}
+
+void
+test_a_closing_owner_is_waited_for(const QString& root) {
+    const Child first = start(root, "here", 10000, "closing");
+    check("closing: owner", line_of(first) == "owner");
+    const Child second = start(root, "here");
+    check("closing: the second becomes the owner", line_of(second) == "owner");
+    check("closing: the first has left", first->waitForFinished(10000));
+    end(second);
+}
+
+/* All at once: one owner, and everyone else reaches it. */
+void
+test_a_race(const QString& root) {
+    std::vector<Child> children;
+    for (int i = 0; i < 6; i++) {
+        children.push_back(start(root, "here"));
+    }
+    int owners = 0;
+    int raised = 0;
+    for (const Child& child : children) {
+        const QByteArray said = line_of(child);
+        owners += said == "owner" ? 1 : 0;
+        // The owner may have said "asked" only after "owner", so the first line tells.
+        raised += said == "raised" ? 1 : 0;
+    }
+    check("race: one owner", owners == 1);
+    check("race: the others reach it", raised == 5);
+    for (const Child& child : children) {
+        if (child->state() != QProcess::NotRunning) {
+            child->kill();
+        }
+        (void)child->waitForFinished(10000);
+    }
+}
+
+void
+test_two_folders_are_two_apps(const QString& a, const QString& b) {
+    const Child first = start(a, "here");
+    const Child second = start(b, "here");
+    check("two folders: two owners", line_of(first) == "owner" && line_of(second) == "owner");
+    end(first);
+    end(second);
+}
+
+/* A folder that cannot be made. */
+void
+test_no_stores(const QString& root) {
+    QFile file(root + QStringLiteral("/file"));
+    check("no stores: set up", file.open(QIODevice::WriteOnly));
+    file.close();
+    SingleInstance instance(root + QStringLiteral("/file/below"), "here");
+    check("no stores: said", instance.claim(100) == Claim::NoStores);
+}
+
+} // namespace
+
+int
+main(int argc, char** argv) {
+    const QCoreApplication app(argc, argv);
+    if (QCoreApplication::arguments().value(1) == QStringLiteral("--child")) {
+        return run_child(QCoreApplication::arguments());
+    }
+    const QTemporaryDir dir;
+    if (!dir.isValid()) {
+        return 1;
+    }
+    // Names a user folder can have.
+    test_the_second_brings_the_first_forward(dir.filePath(QStringLiteral("D\u00e9v #1 50%/data")));
+    test_a_closing_owner_is_waited_for(dir.filePath("b"));
+    for (int i = 0; i < 3; i++) {
+        test_a_race(dir.filePath(QStringLiteral("race%1").arg(i)));
+    }
+    test_two_folders_are_two_apps(dir.filePath("c"), dir.filePath("d"));
+    test_no_stores(dir.path());
+    if (g_failures == 0) {
+        qInfo("GUI_SINGLE_INSTANCE: all passed");
+    }
+    return g_failures == 0 ? 0 : 1;
+}

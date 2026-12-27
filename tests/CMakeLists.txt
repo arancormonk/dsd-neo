@@ -35067,11 +35067,21 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_QUIT COMMAND dsd-neo_test_gui_quit)
+    add_executable(
+        dsd-neo_test_gui_single_instance
+        gui/test_gui_single_instance.cpp
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_single_instance
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    add_test(NAME GUI_SINGLE_INSTANCE COMMAND dsd-neo_test_gui_single_instance)
     add_test(NAME GUI_SELF_TEST COMMAND dsd-neo-gui --self-test)
     set_tests_properties(
         GUI_DECODER_HOST
         GUI_QUIT
         GUI_SELF_TEST
+        GUI_SINGLE_INSTANCE
         PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
             TIMEOUT 120

@@ -10,8 +10,11 @@
 
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QList>
 #include <QQmlApplicationEngine>
 #include <QString>
+#include <QWindow>
+#include <Qt>
 #include <cstdio>
 #include <cstdlib>
 #include <dsd-neo/platform/env.h>
@@ -23,10 +26,12 @@
 #include "call_history_exporter.h"
 #include "decoder_host_desktop.h"
 #include "import_service.h"
+#include "json_store.h"
 #include "qt_ui.h"
 #include "quit_coordinator.h"
 #include "quit_signals.h"
 #include "self_test.h"
+#include "single_instance.h"
 #include "startup_gc_policy.h"
 #include "ui_controller.h"
 
@@ -63,6 +68,23 @@ quit_steps(dsd_gui::DecoderHostDesktop& host, const QQmlApplicationEngine& engin
     return steps;
 }
 
+/* The window in front, from wherever it was. A desktop that lets no window take the focus marks it instead. */
+void
+come_forward(const QQmlApplicationEngine& engine) {
+    const QList<QObject*> roots = engine.rootObjects();
+    auto* window = roots.isEmpty() ? nullptr : qobject_cast<QWindow*>(roots.first());
+    if (window == nullptr) {
+        return;
+    }
+    if ((window->windowStates() & Qt::WindowMinimized) != 0) {
+        window->setWindowStates(window->windowStates() & ~Qt::WindowMinimized);
+    }
+    window->show();
+    window->raise();
+    window->requestActivate();
+    window->alert(0);
+}
+
 } // namespace
 
 int
@@ -73,6 +95,24 @@ main(int argc, char* argv[]) {
     const QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("DSD-neo"));
     QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo"));
+    const dsd_gui::SelfTestRequest selfTest = dsd_gui::self_test_request(QCoreApplication::arguments());
+    std::unique_ptr<dsd_gui::SelfTestStores> selfTestStores;
+    if (selfTest.asked) {
+        selfTestStores = std::make_unique<dsd_gui::SelfTestStores>();
+    }
+
+    // Before the first store is read: they have one writer.
+    dsd_gui::SingleInstance instance(dsd_qt::json_store_root(), dsd_gui::place_of_start());
+    switch (instance.claim()) {
+        case dsd_gui::SingleInstance::Claim::Owner: break;
+        case dsd_gui::SingleInstance::Claim::Raised: return 0;
+        case dsd_gui::SingleInstance::Claim::Elsewhere:
+            LOG_ERROR("DSD-neo is already open on another desktop or with other settings. Close it there first.\n");
+            return 1;
+        case dsd_gui::SingleInstance::Claim::NoStores:
+            LOG_ERROR("DSD-neo cannot use its data folder: %s\n", qPrintable(dsd_qt::json_store_root()));
+            return 1;
+    }
 
     // The signals are the window's, not a session's: it closes on them as it does from its own button.
     (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_NO_SIGNAL_HANDLERS", "1");
@@ -96,7 +136,10 @@ main(int argc, char* argv[]) {
         Qt::DirectConnection);
 #endif
 
-    const dsd_gui::SelfTestRequest selfTest = dsd_gui::self_test_request(QCoreApplication::arguments());
+    instance.setClosing([&quit] { return quit.taking() != dsd_gui::QuitCoordinator::Taking::NotAsked; });
+    QObject::connect(&instance, &dsd_gui::SingleInstance::raiseRequested, engine.get(),
+                     [&engine] { come_forward(*engine); });
+
     if (selfTest.asked) {
         dsd_gui::self_test_start(*engine, selfTest.picture);
     }

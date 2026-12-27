@@ -9145,6 +9145,8 @@ class Setup : public QObject {
         host[QStringLiteral("audioRoute")] = QStringLiteral("System default");
         host[QStringLiteral("notificationPermissionNeeded")] = false;
         host[QStringLiteral("usesPlatformFontScaling")] = false;
+        host[QStringLiteral("closeQuits")] = false;
+        host[QStringLiteral("closingSlowly")] = false;
         /* Why the last session stopped, empty while nothing has failed. */
         host[QStringLiteral("failureText")] = QString();
         /* The Android-only capabilities the settings screen hides rows on: a

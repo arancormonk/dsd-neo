@@ -6,6 +6,8 @@
 #include "self_test.h"
 
 #include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
 #include <QList>
@@ -13,10 +15,14 @@
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QTimer>
 #include <Qt>
 #include <dsd-neo/core/safe_api.h>
 #include <stdio.h>
+
+#include "json_store.h"
 
 namespace dsd_gui {
 
@@ -33,6 +39,24 @@ self_test_request(const QStringList& arguments) {
         }
     }
     return request;
+}
+
+SelfTestStores::SelfTestStores() {
+    QCoreApplication::setApplicationName(
+        QStringLiteral("DSD-neo-self-test-%1").arg(QCoreApplication::applicationPid()));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settings.path());
+}
+
+SelfTestStores::~SelfTestStores() {
+    for (const auto place :
+         {QStandardPaths::AppDataLocation, QStandardPaths::AppConfigLocation, QStandardPaths::CacheLocation}) {
+        const QString dir = QStandardPaths::writableLocation(place);
+        if (dir.contains(QCoreApplication::applicationName())) {
+            (void)dsd_qt::json_store_remove_tree(dir);
+            (void)QDir().rmdir(QFileInfo(dir).path()); // the organization's, unless the user's app is in it
+        }
+    }
 }
 
 static void
