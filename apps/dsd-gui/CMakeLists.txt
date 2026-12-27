@@ -12,6 +12,7 @@ add_library(dsd-neo_gui STATIC)
 target_sources(
     dsd-neo_gui
     PRIVATE
+        console_capture.cpp
         decoder_host_desktop.cpp
         engine_run.cpp
         quit_coordinator.cpp

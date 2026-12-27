@@ -79,6 +79,25 @@ int dsd_console_vfprintf(dsd_console_kind kind, const char* fmt, va_list ap) DSD
 int dsd_console_write(dsd_console_kind kind, const char* bytes, size_t len);
 
 /**
+ * @brief dsd_console_write() for the logger's messages, which a tap (dsd_console_set_tap()) does not see: they have
+ * one of their own, with their level (dsd_neo_log_set_tap()).
+ */
+int dsd_console_write_log(dsd_console_kind kind, const char* bytes, size_t len);
+
+/**
+ * @brief Receives what is written to stderr through these functions, but the logger's messages.
+ *
+ * Called under the console lock with each write as it is made, whether or not stderr takes it (a window program on
+ * Windows has none), so the text comes in order and whole. A diagnostic that starts a line of its own, the logger's
+ * included, ends the tapped line first with a "\n". The tap must be quick, must not print through these functions and
+ * must take no lock that a thread can hold while it prints.
+ */
+typedef void (*dsd_console_tap_fn)(const char* bytes, size_t len, void* ctx);
+
+/** @brief Set the one tap, or none with NULL. Once this returns, the tap before is not called again. */
+void dsd_console_set_tap(dsd_console_tap_fn fn, void* ctx);
+
+/**
  * @brief Change where stderr goes, and the line state with it, as one step.
  *
  * Under the console lock: flushes stderr, calls @p change (which does the caller's descriptor work, a dup2() for

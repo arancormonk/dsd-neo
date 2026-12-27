@@ -24,7 +24,9 @@
 
 #include "backup_model.h"
 #include "call_history_exporter.h"
+#include "console_capture.h"
 #include "decoder_host_desktop.h"
+#include "diagnostics_log.h"
 #include "import_service.h"
 #include "json_store.h"
 #include "qt_ui.h"
@@ -119,6 +121,10 @@ main(int argc, char* argv[]) {
 #ifdef SIGPIPE
     signal(SIGPIPE, SIG_IGN); // a reader that goes away costs its output an error, never the app
 #endif
+
+    // What the decoder prints; the log's messages reach Diagnostics by its own tap, which ui_load() installs.
+    dsd_qt::DiagnosticsLog::StreamCapture records(dsd_qt::DiagnosticsLog::instance(), QStringLiteral("stderr"));
+    const dsd_gui::ConsoleCapture console([&records](const char* bytes, size_t len) { records.feed(bytes, len); });
 
     auto host = std::make_unique<dsd_gui::DecoderHostDesktop>();
     auto engine = std::make_unique<QQmlApplicationEngine>();

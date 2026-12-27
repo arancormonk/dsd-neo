@@ -85,6 +85,11 @@ static dsd_console_line_state g_line_state = DSD_CONSOLE_LINE_CLOSED;
 static dsd_console_test_writer_fn g_test_writer = NULL;
 static void* g_test_writer_ctx = NULL;
 
+/* The tap and whether what it got last leaves a line open. Guarded by the console lock. */
+static dsd_console_tap_fn g_tap = NULL;
+static void* g_tap_ctx = NULL;
+static int g_tap_line_open = 0;
+
 /* Set by a test before the prints it affects; read outside the lock, where the print is formatted. */
 static int g_test_fail_allocation = 0;
 
@@ -214,8 +219,18 @@ console_write_locked(dsd_console_kind kind, const char* bytes, size_t len) {
     return accepted == len ? (int)len : -1;
 }
 
-int
-dsd_console_write(dsd_console_kind kind, const char* bytes, size_t len) {
+/* End the line the tap has open before a diagnostic that starts one of its own. Caller holds the lock. */
+static void
+console_tap_separate_locked(dsd_console_kind kind, const char* bytes, size_t len) {
+    if (g_tap_line_open && kind == DSD_CONSOLE_DIAGNOSTIC && !console_starts_with_newline(bytes, len)) {
+        g_tap_line_open = 0;
+        g_tap("\n", 1U, g_tap_ctx);
+    }
+}
+
+/* One write for dsd_console_write() (@p tapped) and the logger's. */
+static int
+console_write_bytes(dsd_console_kind kind, const char* bytes, size_t len, int tapped) {
     if (len == 0U) {
         return 0;
     }
@@ -223,9 +238,35 @@ dsd_console_write(dsd_console_kind kind, const char* bytes, size_t len) {
         return -1;
     }
     console_lock();
+    if (g_tap != NULL) {
+        console_tap_separate_locked(kind, bytes, len);
+        if (tapped) {
+            g_tap_line_open = bytes[len - 1U] != '\n';
+            g_tap(bytes, len, g_tap_ctx);
+        }
+    }
     const int rc = console_write_locked(kind, bytes, len);
     console_unlock();
     return rc;
+}
+
+int
+dsd_console_write(dsd_console_kind kind, const char* bytes, size_t len) {
+    return console_write_bytes(kind, bytes, len, 1);
+}
+
+int
+dsd_console_write_log(dsd_console_kind kind, const char* bytes, size_t len) {
+    return console_write_bytes(kind, bytes, len, 0);
+}
+
+void
+dsd_console_set_tap(dsd_console_tap_fn fn, void* ctx) {
+    console_lock();
+    g_tap = fn;
+    g_tap_ctx = fn != NULL ? ctx : NULL;
+    g_tap_line_open = 0;
+    console_unlock();
 }
 
 int
@@ -316,6 +357,9 @@ dsd_console_write_error(dsd_console_kind kind, const char* bytes, size_t len) {
     console_lock();
     if (g_held.hidden) {
         console_keep_locked(kind, bytes, len);
+    }
+    if (g_tap != NULL) {
+        console_tap_separate_locked(kind, bytes, len);
     }
     const int rc = console_write_locked(kind, bytes, len);
     console_unlock();
