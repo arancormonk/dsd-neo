@@ -32,6 +32,7 @@ struct RunStatus {
     RunPhase phase = RunPhase::Starting;
     RunEnd end = RunEnd::None;
     bool stopRequested = false;
+    bool ran = false; /**< it was Running, also once it has ended */
     int code = 0;
     dsd_input_failure failure = {DSD_INPUT_FAILURE_NONE, 0};
     std::string error; /**< the first error a failed session logged on its own thread, empty for none */

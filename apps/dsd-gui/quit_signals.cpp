@@ -10,7 +10,9 @@
 #if DSD_PLATFORM_WIN_NATIVE
 
 bool
-dsd_gui::watch_quit_signals(QObject*, std::function<void()>) {
+dsd_gui::watch_quit_signals(QObject* owner, std::function<void()> onSignal) {
+    (void)owner;
+    (void)onSignal;
     return true;
 }
 
@@ -33,8 +35,9 @@ extern "C" void
 note_quit_signal(int) {
     const int saved = errno;
     const char byte = 1;
-    // A full pipe already holds a signal the UI has yet to read.
-    [[maybe_unused]] const ssize_t written = write(g_signal_pipe[1], &byte, 1);
+    if (write(g_signal_pipe[1], &byte, 1) != 1) {
+        // A full pipe already holds a signal the UI has yet to read.
+    }
     errno = saved;
 }
 

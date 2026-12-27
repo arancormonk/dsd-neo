@@ -136,7 +136,7 @@ main(int argc, char* argv[]) {
     if (!dsd_gui::watch_quit_signals(&quit, [&quit] { quit.requestOrQuitNow(); })) {
         LOG_WARN("The window could not take over the quit signals; they end it at once.\n");
     }
-#if QT_CONFIG(sessionmanager)
+#ifndef QT_NO_SESSIONMANAGER
     QObject::connect(
         &app, &QGuiApplication::commitDataRequest, &quit, [&quit] { quit.endOfDesktopSession(); },
         Qt::DirectConnection);

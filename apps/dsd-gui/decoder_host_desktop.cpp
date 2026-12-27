@@ -7,7 +7,9 @@
 
 #include <QByteArray>
 #include <QThread>
+#include <algorithm>
 #include <dsd-neo/runtime/log.h>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -110,9 +112,8 @@ DecoderHostDesktop::start(const QStringList& argv) {
     }
     std::vector<std::string> args;
     args.reserve(static_cast<size_t>(argv.size()));
-    for (const QString& arg : argv) {
-        args.push_back(arg.toStdString());
-    }
+    std::transform(argv.begin(), argv.end(), std::back_inserter(args),
+                   [](const QString& arg) { return arg.toStdString(); });
     m_session = std::make_unique<SessionThread>(std::move(args));
     // Queued: it is handled here, on the UI's thread, once the session's own thread is done.
     connect(m_session.get(), &QThread::finished, this, &DecoderHostDesktop::refresh, Qt::QueuedConnection);
@@ -143,6 +144,13 @@ void
 DecoderHostDesktop::refresh() {
     if (!m_session) {
         return;
+    }
+    if (m_state == Starting && m_session->session().status().ran) {
+        // Told even when it is over by now: the UI hears each step of a session.
+        publish(Running, RunStatus());
+        if (!m_session) {
+            return; // what heard it stopped the session, which has ended
+        }
     }
     const RunStatus run = m_session->session().status();
     if (run.phase == RunPhase::Ended) {

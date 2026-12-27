@@ -92,9 +92,9 @@ QuitCoordinator::leave() {
 }
 
 void
-QuitCoordinator::setTaking(Taking taking) {
-    if (m_taking != taking) {
-        m_taking = taking;
+QuitCoordinator::setTaking(Taking now) {
+    if (m_taking != now) {
+        m_taking = now;
         Q_EMIT takingChanged();
     }
 }

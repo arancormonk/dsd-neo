@@ -17,6 +17,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QtLogging>
 #include <dsd-neo/runtime/input_failure.h>
 #include <functional>
@@ -130,6 +131,33 @@ test_a_failure(const QTemporaryDir& dir) {
     check("failure: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
 }
 
+/* A session that runs and ends before the UI looks again: every step is still told, in order. */
+void
+test_a_session_nobody_looks_at() {
+    DecoderHostDesktop host;
+    const Seen seen(host);
+    check("short: starts", host.start(endless()));
+    QThread::msleep(500); // it comes to run, and no event is handled
+    host.stop();
+    check("short: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
+    check("short: in order", seen.states.value(0) == Host::Starting && seen.states.contains(Host::Running)
+                                 && seen.states.last() == Host::Idle);
+
+    // Stopped by what hears that it runs, which has waited for the end by then.
+    QObject::connect(&host, &Host::sessionStateChanged, &host, [&host] {
+        if (host.sessionState() == Host::Running) {
+            host.stop();
+            (void)host.waitForEnd(20000);
+        }
+    });
+    check("short: starts again", host.start(endless()));
+    check("short: a stop on hearing it runs", wait_until([&host] {
+              host.refresh();
+              return host.sessionState() == Host::Idle;
+          }));
+    check("short: as the user's", host.terminalReason() == 2 && !host.isRunning());
+}
+
 /* A failure the record has no kind for says the decoder's own error, and one of an earlier session is not said again. */
 void
 test_a_failure_says_the_error() {
@@ -212,6 +240,7 @@ main(int argc, char** argv) {
     test_a_session_the_user_stops();
     test_a_stop_right_after_the_start();
     test_a_failure(dir);
+    test_a_session_nobody_looks_at();
     test_a_failure_says_the_error();
     test_a_start_on_the_end();
     test_closing();

@@ -66,7 +66,7 @@ class QuitCoordinator : public QObject {
   private:
     void look();
     void leave();
-    void setTaking(Taking taking);
+    void setTaking(Taking now);
 
     QuitSteps m_steps;
     QTimer m_poll;

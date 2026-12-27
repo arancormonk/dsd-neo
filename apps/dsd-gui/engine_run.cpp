@@ -19,6 +19,8 @@
 #ifdef USE_RADIO
 #include <dsd-neo/io/rtl_device.h>
 #endif
+#include <algorithm>
+#include <iterator>
 #include <memory>
 #include <stdlib.h>
 #include <utility>
@@ -181,9 +183,7 @@ EngineRun::configureAndRun(std::vector<std::string>& args, dsd_opts* opts, dsd_s
     std::vector<char*> argv;
     argv.reserve(args.size() + 2U);
     argv.push_back(&program[0]);
-    for (std::string& arg : args) {
-        argv.push_back(&arg[0]);
-    }
+    std::transform(args.begin(), args.end(), std::back_inserter(argv), [](std::string& arg) { return &arg[0]; });
     argv.push_back(nullptr);
     int exitCode = 0;
     const int configured =
@@ -215,6 +215,7 @@ EngineRun::engineStarted(dsd_opts* opts, dsd_state* state, void* context) {
         stop = self->m_status.stopRequested;
         if (!stop) {
             self->m_status.phase = RunPhase::Running;
+            self->m_status.ran = true;
         }
     }
     if (stop) {
