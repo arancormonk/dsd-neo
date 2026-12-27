@@ -911,6 +911,14 @@ test_reception_end_keeps_the_hangtime(void) {
     dsd_decode_clock_use_system();
 }
 
+/* A channel status's follow from @p from_hz to @p freq_hz for slot 2, once the tuner has taken the carrier as the decoder's tune does. */
+static void
+status_follow(long freq_hz, long from_hz) {
+    opts.trunk_is_tuned = 1;
+    state.trunk_vc_freq[0] = freq_hz;
+    dmr_sm_note_status_follow(&opts, &state, freq_hz, 1, from_hz, DSD_TRUNK_TUNE_RESULT_OK, 0U);
+}
+
 /* A slotless follow bound to a slot by the carrier left's voice while its tune was in flight, and a clear heard there, start over at the
    landing: the followed carrier's own voice names the slot, and the acquisition is not over. A grant for a slot keeps it. */
 static void
@@ -922,7 +930,7 @@ test_reception_end_unbinds_a_slotless_follow(void) {
         if (slotted) {
             dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 1, /*tg*/ 1234, /*src*/ 42);
         } else {
-            dmr_sm_note_status_follow(&opts, &state, VC_HZ, 1, CC_HZ, DSD_TRUNK_TUNE_RESULT_OK, 0U);
+            status_follow(VC_HZ, CC_HZ);
         }
         observe_call(0U, DSD_CALL_KIND_VOICE, 0U, 0U);
         accepted_voice_sync(0U);
@@ -1040,11 +1048,11 @@ test_reception_end_keeps_a_fresh_seed(void) {
     init_env();
     dsd_decode_clock_use_test(k_t0_ns); /* the clock stands: no order of events is read from it */
     clock_at_ms(0U);
-    dmr_sm_note_status_follow(&opts, &state, CC_HZ + 25000L, 1, CC_HZ, DSD_TRUNK_TUNE_RESULT_OK, 0U);
+    status_follow(CC_HZ + 25000L, CC_HZ);
     observe_call(1U, DSD_CALL_KIND_GROUP_VOICE, 111U, 11U);
     accepted_voice_sync(1U);
     const uint32_t before = dmr_sm_follow_count();
-    dmr_sm_note_status_follow(&opts, &state, VC_HZ, 1, CC_HZ + 25000L, DSD_TRUNK_TUNE_RESULT_OK, 0U);
+    status_follow(VC_HZ, CC_HZ + 25000L);
     assert(dmr_sm_follow_count() == before + 1U);
     dmr_sm_capplus_seed_arm(dmr_sm_get_ctx(), &state, 1, 700U, 2, VC_HZ, opts.rtlsdr_center_freq, 0U,
                             dsd_trunk_tuning_generation() - 1U);
