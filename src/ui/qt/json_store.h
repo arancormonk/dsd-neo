@@ -97,8 +97,9 @@ bool json_store_definitely_missing(const QString& path);
 /**
  * @brief Remove the folder @p dir, one of the app's own, and everything below it, following no link.
  *
- * A link at @p dir or below it goes itself, never what it names. QDir::removeRecursively() alone does not hold to that
- * on Windows: it empties the folder a junction names, and it leaves a symbolic link to a folder where it is.
+ * A link at @p dir or below it goes itself, never what it names; one that cannot be removed stays, and so do the
+ * folders above it. QDir::removeRecursively() does not hold to that on Windows: it empties the folder a junction names,
+ * and it leaves a symbolic link to a folder where it is.
  *
  * @return True when nothing is left at @p dir.
  */

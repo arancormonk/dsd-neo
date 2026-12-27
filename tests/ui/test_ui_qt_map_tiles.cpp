@@ -334,7 +334,11 @@ test_namespace_and_round_trip(const QString& root) {
     const MapTileKey k = key(3, 2, 1);
     expect("a tile with freshness is stored", store_tile(cache, k, {"Cache-Control: max-age=600", "ETag: \"r1\""}));
     expect("the entry is on disk", QFileInfo::exists(cache.pathFor(k)));
-    expect("the entry file is private", dsd_test_qt_owner_only(cache.pathFor(k)));
+#ifdef Q_OS_UNIX
+    expect("the entry file is private",
+           QFile(cache.pathFor(k)).permissions()
+               == (QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadUser | QFileDevice::WriteUser));
+#endif
     MapTileCache reopened(root, templateUrl(), wall_now);
     const MapTileCache::Lookup hit = reopened.lookup(k, fields());
     expect("a reopened cache serves the entry fresh from disk",

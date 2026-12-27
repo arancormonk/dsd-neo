@@ -1024,6 +1024,8 @@ test_deletion_safety(void) {
     t.pass();
     expect("a file reached through a link out of the root is not deleted",
            QFileInfo::exists(elsewhere + QStringLiteral("/r7.wav")) && t.store.recordingCount() == 0);
+    // Windows removes a link to a folder as a folder, which the scratch folder's own clean-up does not try.
+    expect("the link goes", QFile::remove(folder) || QDir().rmdir(folder));
     QDir().mkpath(roots.internal);
     QDir().mkpath(roots.internal + QStringLiteral("2")); // a sibling whose name starts with the root's
     expect(
@@ -4203,6 +4205,18 @@ test_selection_goes_stale_as_a_read_starts(void) {
     s.store.releaseSelection(selection);
 }
 
+/* Issue #902: a journal that cannot be read (no access) as its storage comes back. */
+bool
+take_read_access(const QString& path) {
+    DsdTestDeniedAccess denied(path, DsdTestDeniedAccess::Access::Read);
+    QFile probe(path);
+    if (!denied.applied() || probe.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    denied.leave();
+    return true;
+}
+
 /* Issue #902: a folder whose journal is there but cannot be read is not read: the index would hold part of the
  * recordings, so an export and every delete request are refused, not taken from the other owner's folder alone, until
  * a pass reads it whole. */
@@ -4215,35 +4229,18 @@ test_unread_journal_is_not_settled(void) {
                                                       && write_owner_json(b, QString(kUidB), QStringLiteral("Metro")));
     record(a, QStringLiteral("0000000000000908-a"), QStringLiteral("a.wav"), 1754000000, 1);
     record(b, QStringLiteral("0000000000000908-b"), QStringLiteral("b.wav"), 1754000100, 2);
-    QFile::setPermissions(journal_of(a), QFileDevice::WriteOwner);
-    QFile probe(journal_of(a));
-    if (probe.open(QIODevice::ReadOnly)) {
-        probe.close();
-        QFile::setPermissions(journal_of(a), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    if (!take_read_access(journal_of(a))) {
         DSD_FPRINTF(stdout, "SKIP unread journal: this process reads any file\n");
         return;
     }
     Store s(roots.list());
     expect("unread journal: requests refused",
            bulk_requests_refused(s.store, QString(kUidB)) && s.store.deleteRefusal() == QLatin1String("loading"));
-    QFile::setPermissions(journal_of(a), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(journal_of(a));
     s.pass();
     const QVariantMap all = s.store.selectForExport(QString(), QStringLiteral("all"));
     s.store.releaseSelection(all.value(QStringLiteral("selection")).toInt());
     expect("unread journal: read whole, Export all takes both", all.value(QStringLiteral("count")).toInt() == 2);
-}
-
-/* Issue #902: a journal that cannot be read (no access) as its storage comes back. */
-bool
-take_read_access(const QString& path) {
-    QFile::setPermissions(path, QFileDevice::WriteOwner);
-    QFile probe(path);
-    if (probe.open(QIODevice::ReadOnly)) {
-        probe.close();
-        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-        return false;
-    }
-    return true;
 }
 
 /* Issue #902: the storage limit waits for the index to be settled as the refusals have it. A 1.1 MB recording held
@@ -4279,7 +4276,7 @@ test_limit_waits_for_a_returning_folder(void) {
     expect("limit waits: nothing removed while the folder is unread",
            QFileInfo::exists(folder + QStringLiteral("/held.wav")) && s.store.removedByLimit() == 0
                && !s.store.indexed());
-    QFile::setPermissions(journal_of(folder), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(journal_of(folder));
     s.pass();
     expect("limit waits: read, the recording is no longer managed and stays on disk",
            QFileInfo::exists(folder + QStringLiteral("/held.wav")) && s.store.removedByLimit() == 0
@@ -4301,7 +4298,7 @@ test_unread_journal_retry_publishes(void) {
     }
     Store s(roots.list());
     expect("retry publishes: unread, not indexed", !s.store.indexed());
-    QFile::setPermissions(journal_of(folder), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(journal_of(folder));
     s.pass();
     const QVariantMap all = s.store.selectForExport(QString(), QStringLiteral("all"));
     expect("retry publishes: read, indexed", s.store.indexed() && !all.value(QStringLiteral("loading")).toBool());
@@ -4324,7 +4321,7 @@ test_tail_read_failure_unsettles(void) {
     }
     s.pass();
     expect("tail failure: requests refused", bulk_requests_refused(s.store, QString(kUidA)));
-    QFile::setPermissions(journal_of(folder), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(journal_of(folder));
     s.pass();
     const QVariantMap all = s.store.selectForExport(QString(), QStringLiteral("all"));
     s.store.releaseSelection(all.value(QStringLiteral("selection")).toInt());
@@ -4711,7 +4708,7 @@ test_held_delete_waits_for_an_unread_tail(void) {
     s.pass();
     expect("unread tail: nothing deleted while the folder is unread",
            QFileInfo::exists(folder + QStringLiteral("/a.wav")));
-    QFile::setPermissions(journal_of(folder), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(journal_of(folder));
     s.pass();
     expect("unread tail: read, the delete dropped and told",
            QFileInfo::exists(folder + QStringLiteral("/a.wav")) && s.store.deletesWaiting() == 0
@@ -4792,7 +4789,7 @@ test_unreadable_marker_keeps_the_folder(void) {
     const bool kept = s.store.folders().size() == 1 && s.store.recordingCount() == 1;
     s.pass();
     const bool stillKept = s.store.folders().size() == 1 && s.store.recordingCount() == 1;
-    QFile::setPermissions(marker, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(marker);
     expect("unreadable marker: refused while unread", refused);
     expect("unreadable marker: the folder and its recording kept, pass after pass", kept && stillKept);
     s.pass();
@@ -4974,7 +4971,7 @@ test_owner_lookup_failure_unsettles(void) {
     s.pass();
     const bool refused = bulk_requests_refused(s.store, QString(kUidA));
     const bool kept = QFileInfo::exists(folder + QStringLiteral("/a.wav"));
-    QFile::setPermissions(folder + QStringLiteral("/folder.json"), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(folder + QStringLiteral("/folder.json"));
     expect("owner lookup: refused until it can be read, the recording kept", refused && kept);
     s.pass();
     const QVariantMap all = s.store.selectForExport(QString(), QStringLiteral("all"));
@@ -5187,7 +5184,7 @@ test_owner_lookup_failure_ends_a_read_in_flight(void) {
         return;
     }
     const bool refused = bulk_requests_refused(s.store, QString(kUidA));
-    QFile::setPermissions(marker, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(marker);
     expect("read in flight: the lookup failed during the read", lookedUp.load() == 1);
     expect("read in flight: refused while the owner cannot be read", refused);
     s.pass();
@@ -5218,7 +5215,7 @@ test_marker_retry_takes_the_label_on_disk(void) {
     }
     expect("label retry: the storage comes back", QDir().rename(away, ext));
     s.pass();
-    QFile::setPermissions(folder + QStringLiteral("/folder.json"), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(folder + QStringLiteral("/folder.json"));
     s.pass();
     QString name;
     for (const QVariant& entry : s.store.folders()) {
@@ -5888,7 +5885,7 @@ test_owner_lookup_failure_ends_a_tail_in_flight(void) {
     }
     const bool hidden = !s.store.hasRecordingForFragments({fragment(2)});
     const bool refused = bulk_requests_refused(s.store, QString(kUidA));
-    QFile::setPermissions(marker, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(marker);
     expect("tail in flight: the lookup failed during the tail", lookedUp.load() == 1);
     expect("tail in flight: the new recording not shown, requests refused", hidden && refused);
     s.pass();
@@ -5946,7 +5943,7 @@ test_unreadable_journal_retry_backs_off(void) {
     s.pass();
     s.pass();
     const bool refused = bulk_requests_refused(s.store, QString(kUidA));
-    QFile::setPermissions(journal_of(folder), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(journal_of(folder));
     expect("retry backs off: read once in four passes", reads.load() == 1);
     expect("retry backs off: unread meanwhile", refused);
 }
@@ -6023,7 +6020,7 @@ test_unopenable_recording_leaves_selections(void) {
     QFile probe(closed);
     if (probe.open(QIODevice::ReadOnly)) {
         probe.close();
-        QFile::setPermissions(closed, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        dsd_test_qt_give_access_back(closed);
         DSD_FPRINTF(stdout, "SKIP unopenable: this process reads any file\n");
         return;
     }
@@ -6036,7 +6033,7 @@ test_unopenable_recording_leaves_selections(void) {
     const QVariantMap all = s.store.selectForExport(QString(), QStringLiteral("all"));
     s.store.releaseSelection(all.value(QStringLiteral("selection")).toInt());
     const bool journalKept = read_all(journal_of(folder)).contains("a.wav");
-    QFile::setPermissions(closed, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(closed);
     expect("unopenable: the save told as changed",
            !finished.isEmpty() && finished.last().at(1).toInt() == dsd_qt::DecoderHost::TransferChanged);
     expect("unopenable: Export all takes the other, the line kept",
@@ -6067,7 +6064,7 @@ test_unread_folder_offers_no_paths(void) {
     s.pass();
     s.pass();
     const bool offered = s.store.isIndexedPath(x + QStringLiteral("/r.wav"));
-    QFile::setPermissions(journal_of(x), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(journal_of(x));
     expect("unread paths: the path is not offered while the folder is unread", !offered);
 }
 
@@ -6134,7 +6131,7 @@ test_unopenable_mark_survives_a_reread(void) {
     QFile probe(file);
     if (probe.open(QIODevice::ReadOnly)) {
         probe.close();
-        QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        dsd_test_qt_give_access_back(file);
         DSD_FPRINTF(stdout, "SKIP unopenable reread: this process reads any file\n");
         return;
     }
@@ -6151,7 +6148,7 @@ test_unopenable_mark_survives_a_reread(void) {
     (void)s.store.deleteFolder(QString(kUidA));
     s.pass();
     const bool kept = QFileInfo::exists(file);
-    QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    dsd_test_qt_give_access_back(file);
     expect("unopenable reread: a delete after the read again leaves it", kept);
 }
 

@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QString>
+#include <QtLogging>
 #include <filesystem>
 #include <system_error>
 
@@ -23,7 +24,8 @@
 #undef small
 #endif
 
-/** Make @p link a symbolic link to @p target. */
+/** Make @p link a symbolic link to @p target. Windows lets a user make one in Developer Mode, or as administrator (the
+    CI runners); where it does not, the test fails and this says why. */
 inline bool
 dsd_test_qt_symlink(const QString& target, const QString& link) {
     std::error_code error;
@@ -34,6 +36,11 @@ dsd_test_qt_symlink(const QString& target, const QString& link) {
     } else {
         std::filesystem::create_symlink(to, from, error);
     }
+#ifdef _WIN32
+    if (error.value() == ERROR_PRIVILEGE_NOT_HELD) {
+        qWarning("this account may not make symbolic links: turn on Developer Mode to run this test");
+    }
+#endif
     return !error;
 }
 
@@ -82,6 +89,16 @@ class DsdTestDeniedAccess {
         return ok;
 #else
         return QFile::setPermissions(m_path, m_before);
+#endif
+    }
+
+    /** Leave the access taken away: dsd_test_qt_give_access_back() returns it, also after the file was renamed. */
+    void
+    leave() {
+        m_applied = false;
+#ifdef _WIN32
+        LocalFree(m_descriptor);
+        m_descriptor = nullptr;
 #endif
     }
 
@@ -146,6 +163,23 @@ class DsdTestDeniedAccess {
     QString m_path;
     bool m_applied = false;
 };
+
+/** Give a file DsdTestDeniedAccess::leave() left without access back to its owner, under the name it has now. */
+inline bool
+dsd_test_qt_give_access_back(const QString& path) {
+#ifdef _WIN32
+    // An empty list that takes in the folder's: what the file had before.
+    ACL inherited = {};
+    std::wstring name = path.toStdWString();
+    return InitializeAcl(&inherited, sizeof inherited, ACL_REVISION)
+           && SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT,
+                                    DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                                    &inherited, nullptr)
+                  == ERROR_SUCCESS;
+#else
+    return QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+#endif
+}
 
 /** Whether @p path is its owner's alone. On Windows the mode bits do not say: a file there takes its folder's access
     list, and the app's folder is the user's own. */

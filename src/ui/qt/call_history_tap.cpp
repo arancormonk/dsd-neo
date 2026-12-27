@@ -101,10 +101,11 @@ CallHistorySpill::empty() const {
     if (!info.isFile()) {
         return false;
     }
-    // Sized through a handle: on Windows QFileInfo describes a link itself, which holds nothing, not the file it
-    // names.
+    // Asked of the file itself: on Windows QFileInfo describes a link, which holds nothing, and a size that cannot be
+    // read is given as 0. Only a read that meets the end says empty.
     QFile file(m_path);
-    return file.open(QIODevice::ReadOnly) && file.size() == 0;
+    char first = 0;
+    return file.open(QIODevice::ReadOnly) && file.read(&first, 1) == 0 && file.error() == QFileDevice::NoError;
 }
 
 void

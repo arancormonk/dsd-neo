@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <QByteArray>
 #include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -268,7 +269,9 @@ ScanListsModel::remove(int row) {
     beginRemoveRows({}, row, row);
     m_rows = std::move(next);
     endRemoveRows();
-    if (QRegularExpression(QStringLiteral("^[A-Za-z0-9_-]{1,63}$")).match(uid).hasMatch()) {
+    const QFileInfo generated(json_store_path(QStringLiteral("scan_lists")));
+    const bool ownFolder = !generated.isSymLink() && !generated.isJunction(); // nothing is removed through a link
+    if (ownFolder && QRegularExpression(QStringLiteral("^[A-Za-z0-9_-]{1,63}$")).match(uid).hasMatch()) {
         // The generated targets: the list's folder (issue #697), hidden files included, and the file older versions
         // wrote beside it.
         (void)json_store_remove_tree(json_store_path(QStringLiteral("scan_lists/") + uid));

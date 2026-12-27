@@ -2,25 +2,41 @@
 #ifndef DSD_NEO_TEST_SUPPORT_QT_TEST_PATHS_H
 #define DSD_NEO_TEST_SUPPORT_QT_TEST_PATHS_H
 
+#include <QByteArray>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
 
 // Windows and macOS find the app-data folders without the environment, so there a test's stores are the folders Qt's
-// test mode gives its application name. They outlive the process: an earlier run's are cleared first, this one's last.
+// test mode gives its application name, which gets the process id: two runs at once share none. They outlive the
+// process, so what an earlier run left under the same name is cleared first, and this run's own last.
 #if !defined(Q_OS_UNIX) || defined(Q_OS_MACOS)
 class DsdTestQtStores {
   public:
     DsdTestQtStores() {
+        const QString pid = QString::number(QCoreApplication::applicationPid());
+        const QString name = QCoreApplication::applicationName();
+        if (!name.contains(pid)) {
+            QCoreApplication::setApplicationName(name + QLatin1Char('-') + pid);
+        }
         for (const auto location : {QStandardPaths::AppDataLocation, QStandardPaths::AppLocalDataLocation,
                                     QStandardPaths::AppConfigLocation, QStandardPaths::CacheLocation}) {
             const QString path = QStandardPaths::writableLocation(location);
-            if (!path.contains(QStringLiteral("qttest")) || path.endsWith(QStringLiteral("qttest"))) {
+            const qsizetype root = path.indexOf(QStringLiteral("qttest"));
+            if (root < 0 || !path.mid(root).contains(pid)) {
                 qFatal("Qt's test mode gave a folder that is not a test's own");
+            }
+            // Nothing is cleared through a link, whoever made it.
+            for (QString at = path; at.size() >= root; at = QFileInfo(at).path()) {
+                if (isLink(QFileInfo(at))) {
+                    qFatal("a folder of Qt's test mode is a link; remove it by hand");
+                }
             }
             m_paths.append(path);
         }
@@ -33,26 +49,34 @@ class DsdTestQtStores {
     DsdTestQtStores& operator=(const DsdTestQtStores&) = delete;
 
   private:
-    // A link goes first and by itself: QDir::removeRecursively() cannot remove a symbolic link to a folder on Windows,
-    // and it empties the folder a junction names.
+    static bool
+    isLink(const QFileInfo& info) {
+        return info.isSymLink() || info.isJunction();
+    }
+
+    // One entry at a time: QDir::removeRecursively() cannot remove a symbolic link to a folder on Windows, and it
+    // empties the folder a junction names.
     static void
-    removeLinks(const QString& dir) {
+    removeFolder(const QString& dir) {
         const QFileInfoList entries =
             QDir(dir).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
         for (const QFileInfo& entry : entries) {
-            if (entry.isSymLink() || entry.isJunction()) {
-                (void)(QFile::remove(entry.filePath()) || QDir().rmdir(entry.filePath()));
-            } else if (entry.isDir()) {
-                removeLinks(entry.filePath());
+            const QString path = entry.filePath();
+            if (entry.isDir() && !isLink(entry)) {
+                removeFolder(path);
+            } else if (!QFile::remove(path) && isLink(entry)) {
+                (void)QDir().rmdir(path);
             }
         }
+        (void)QDir().rmdir(dir);
     }
 
     void
     clear() const {
         for (const QString& path : m_paths) {
-            removeLinks(path);
-            QDir(path).removeRecursively();
+            if (QFileInfo(path).isDir() && !isLink(QFileInfo(path))) {
+                removeFolder(path);
+            }
         }
     }
 
@@ -78,6 +102,19 @@ dsd_test_qt_isolate_paths() {
     static DsdTestQtStores stores;
 #endif
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
+}
+
+// For a test that starts sessions on the default sound output. libpulse makes a runtime folder, in the temp folder of
+// whichever test comes first wherever XDG_RUNTIME_DIR is unset, and leaves it. It gets one that is removed at the end,
+// and a server that does not exist, so no test plays on the machine it runs on.
+inline void
+dsd_test_qt_isolate_sound_server() {
+    static QTemporaryDir directory;
+    if (!directory.isValid()) {
+        qFatal("Could not create a temporary folder for the sound server");
+    }
+    qputenv("PULSE_RUNTIME_PATH", QFile::encodeName(directory.path()));
+    qputenv("PULSE_SERVER", "unix:" + QFile::encodeName(directory.filePath(QStringLiteral("no-server"))));
 }
 
 #endif

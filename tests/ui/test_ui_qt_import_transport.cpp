@@ -596,6 +596,8 @@ test_fifo_without_writer_is_refused() {
     expect_fifo_refused(fifo, fifo, "a FIFO is refused as no document");
 }
 
+#endif
+
 /* The base transport's source open, reachable by a case. */
 class OpenProbe : public DocumentImportTransport {
   public:
@@ -605,9 +607,26 @@ class OpenProbe : public DocumentImportTransport {
     }
 };
 
+/* A regular file, and a link to one, open and read. */
+void
+test_open_source_reads_files() {
+    const QTemporaryDir src;
+    CHECK(src.isValid(), "a scratch directory exists");
+    const QString file = src.filePath(QStringLiteral("chan.csv"));
+    const QString fileLink = src.filePath(QStringLiteral("chan-link.csv"));
+    write_file(file, "1,2\n");
+    CHECK(dsd_test_qt_symlink(file, fileLink), "a link to the file is made");
+    OpenProbe probe;
+    for (const QString& path : {file, fileLink}) {
+        const std::unique_ptr<QIODevice> source = probe.open(path);
+        CHECK(source != nullptr && source->readAll() == "1,2\n", "a regular file, or a link to one, opens and reads");
+    }
+}
+
+#ifndef _WIN32
 /*
  * #830 B1, the open itself: a name that leads to a FIFO by the time the source opens (after copyLocal() checked it)
- * is refused at once, never waited on, also through a link; a regular file, and a link to one, still open and read.
+ * is refused at once, never waited on, also through a link.
  */
 void
 test_open_source_never_waits() {
@@ -615,12 +634,8 @@ test_open_source_never_waits() {
     CHECK(src.isValid(), "a scratch directory exists");
     const QString fifo = src.filePath(QStringLiteral("feed.csv"));
     const QString fifoLink = src.filePath(QStringLiteral("feed-link.csv"));
-    const QString file = src.filePath(QStringLiteral("chan.csv"));
-    const QString fileLink = src.filePath(QStringLiteral("chan-link.csv"));
     CHECK(mkfifo(QFile::encodeName(fifo).constData(), 0600) == 0, "a FIFO is made");
     CHECK(dsd_test_qt_symlink(fifo, fifoLink), "a link to the FIFO is made");
-    write_file(file, "1,2\n");
-    CHECK(dsd_test_qt_symlink(file, fileLink), "a link to the file is made");
     OpenProbe probe;
 
     for (const QString& path : {fifo, fifoLink}) {
@@ -642,10 +657,6 @@ test_open_source_never_waits() {
         }
         worker.join();
         CHECK(inTime && !opened, "the source open refuses a FIFO without waiting for a writer");
-    }
-    for (const QString& path : {file, fileLink}) {
-        const std::unique_ptr<QIODevice> source = probe.open(path);
-        CHECK(source != nullptr && source->readAll() == "1,2\n", "a regular file, or a link to one, opens and reads");
     }
 }
 
@@ -737,6 +748,7 @@ main(int argc, char** argv) {
     test_probe_stops_without_magic();
     stop_mid_probe(Stop::Cancel);
     stop_mid_probe(Stop::Abort);
+    test_open_source_reads_files();
 #ifndef _WIN32
     test_fifo_without_writer_is_refused();
     test_symlink_to_fifo_is_refused();

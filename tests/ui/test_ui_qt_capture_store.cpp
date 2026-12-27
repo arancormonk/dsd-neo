@@ -43,7 +43,6 @@
 #include <functional>
 #include <memory>
 #include <qeventloop.h>
-#include <qsystemdetection.h>
 #include <qtenvironmentvariables.h>
 #include <utility>
 #include "capture_store.h"

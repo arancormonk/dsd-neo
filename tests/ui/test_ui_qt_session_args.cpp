@@ -56,6 +56,7 @@
 #include <dsd-neo/runtime/analog_channel.h>
 #include "dsd-neo/core/safe_api.h"
 #include "qt_fs_fixtures.h"
+#include "qt_test_paths.h"
 #include "saved_systems_model.h"
 #include "session_args.h"
 #include "test_ui_qt_session_args_add_sites.h"
@@ -3766,7 +3767,6 @@ test_dmr_channels_never_follow_links(void) {
     };
 
     QVariantMap result;
-#ifdef Q_OS_UNIX
     /* A link at the file: replaced by the file, the file it named left as it was. */
     const QString victim = scratch.path() + QStringLiteral("/victim.txt");
     expect("links: a file elsewhere", write(victim, "keep\n"));
@@ -3778,7 +3778,6 @@ test_dmr_channels_never_follow_links(void) {
     expect("links: the linked file is not written", read(victim) == QByteArray("keep\n"));
     expect("links: the link was replaced by the file",
            !QFileInfo(path).isSymLink() && read(path) == QByteArray("lpcn,frequency_hz\n12,0\n40,451137500\n"));
-#endif
 
     /* A linked folder: nothing written in the folder it names, and the start goes on without the channels. */
     expect("links: a folder elsewhere", QDir(folder).removeRecursively() && QDir().mkpath(elsewhere));
@@ -3930,10 +3929,10 @@ main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     /* A DSD_NEO_CONFIG the caller exported would give a --profile its config: hidden, as a host would (#1043). */
     (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", nullptr);
-    QTemporaryDir data;
-    qputenv("XDG_DATA_HOME", data.path().toUtf8());
-    /* AppPrefs persists through QSettings: keep it in the scratch directory. */
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, data.path());
+    QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo-test"));
+    QCoreApplication::setApplicationName(
+        QStringLiteral("dsd-neo-session-args-%1").arg(QCoreApplication::applicationPid()));
+    dsd_test_qt_isolate_paths(); /* the stores, and AppPrefs' QSettings */
     test_retained_key_validation_boundary();
     test_out_of_range_gains();
     test_keys();

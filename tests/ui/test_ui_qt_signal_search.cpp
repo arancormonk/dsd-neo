@@ -2340,6 +2340,17 @@ test_export_writer_teardown_blocked(const QString& root) {
     assert(entries(cacheRoot) == sorted({name, name + QStringLiteral(".lock")}));
 }
 
+/* It runs in a process of its own (--teardown-blocked <folder>): the lock it leaves is held until that ends, and Windows
+   removes no file that is open, so only then can the folder go. */
+static void
+test_export_writer_teardown_blocked_apart(const QString& root) {
+    QProcess child;
+    child.setProcessChannelMode(QProcess::ForwardedChannels);
+    child.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--teardown-blocked"), root});
+    assert(child.waitForFinished(120000));
+    assert(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0);
+}
+
 /* #826: a detection with every exported field set, and receiver settings the file must leave out. */
 static dsd_signal_search_hit
 export_full_hit() {
@@ -3586,6 +3597,10 @@ main(int argc, char** argv) {
         return hold_export_lock(argc, argv);
     }
     QCoreApplication app(argc, argv);
+    if (argc == 3 && strcmp(argv[1], "--teardown-blocked") == 0) {
+        test_export_writer_teardown_blocked(QString::fromLocal8Bit(argv[2]));
+        return 0;
+    }
     QCoreApplication::setApplicationName(QStringLiteral("dsd-search-tests"));
     dsd_test_qt_isolate_paths();
     test_csv_text();
@@ -3606,7 +3621,7 @@ main(int argc, char** argv) {
     test_export_writer_refuses_unrooted_cache(temp.path());
     test_export_writer_teardown_stops(temp.path());
     test_export_writer_teardown_stops_a_build(temp.path());
-    test_export_writer_teardown_blocked(temp.path());
+    test_export_writer_teardown_blocked_apart(temp.path());
     const QString journal = temp.filePath(QStringLiteral("history"));
     // The store writes version 2 records beside the version 1 journal it is opened with.
     const QString written = journal + QStringLiteral(".v2");

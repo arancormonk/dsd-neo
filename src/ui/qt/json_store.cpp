@@ -291,21 +291,29 @@ remove_link(const QString& path) {
     return QFile::remove(path) || QDir().rmdir(path);
 }
 
-#ifdef Q_OS_WIN
-/* Removes every link below the real folder @p dir, going into real folders only. */
-void
-remove_links_below(const QString& dir) {
+/* Removes the file at @p path, a read-only one too. */
+bool
+remove_file(const QString& path) {
+    return QFile::remove(path)
+           || (QFile::setPermissions(path, QFile::permissions(path) | QFileDevice::WriteUser) && QFile::remove(path));
+}
+
+/* Removes the real folder @p dir with what is in it, one entry at a time: a link is removed itself, and one that cannot
+   be is left where it is, never entered. False when anything is left. */
+bool
+remove_real_folder(const QString& dir) {
     const QFileInfoList entries =
         QDir(dir).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    bool removed = true;
     for (const QFileInfo& entry : entries) {
-        if (is_link(entry)) {
-            (void)remove_link(entry.filePath());
-        } else if (entry.isDir()) {
-            remove_links_below(entry.filePath());
-        }
+        const QString path = entry.filePath();
+        const bool gone = is_link(entry)  ? remove_link(path)
+                          : entry.isDir() ? remove_real_folder(path)
+                                          : remove_file(path);
+        removed = gone && removed;
     }
+    return removed && QDir().rmdir(dir);
 }
-#endif
 
 } // namespace
 
@@ -331,13 +339,11 @@ json_store_definitely_missing(const QString& path) {
 
 bool
 json_store_remove_tree(const QString& dir) {
-    if (is_link(QFileInfo(dir))) {
+    const QFileInfo info(dir);
+    if (is_link(info)) {
         return remove_link(dir);
     }
-#ifdef Q_OS_WIN
-    remove_links_below(dir);
-#endif
-    return QDir(dir).removeRecursively();
+    return !info.exists() || (info.isDir() && remove_real_folder(dir));
 }
 
 JsonStoreRead

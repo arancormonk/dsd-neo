@@ -4956,7 +4956,8 @@ A Qt test that touches files keeps to what all three platforms share:
 - `dsd_test_qt_isolate_paths()` (`tests/test_support/qt_test_paths.h`), called once the test has set its organization and
   application names, gives it stores of its own. Only Linux finds them through `XDG_*`: elsewhere they are the folders
   Qt's test mode gives those names, cleared at the start and at the end. Ask `QStandardPaths` where they are.
-- `dsd_test_qt_symlink()` (`tests/test_support/qt_fs_fixtures.h`) makes a symbolic link; `QFile::link()` makes a shortcut
+- `dsd_test_qt_symlink()` (`tests/test_support/qt_fs_fixtures.h`) makes a symbolic link (on Windows that needs
+  Developer Mode or an administrator); `QFile::link()` makes a shortcut
   on Windows.
 - `DsdTestDeniedAccess` takes read or write access to a file or a folder away and gives it back. On Windows
   `QFile::setPermissions()` changes only the read-only attribute, which a folder ignores.

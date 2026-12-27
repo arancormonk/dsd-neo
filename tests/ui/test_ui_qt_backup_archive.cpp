@@ -49,7 +49,6 @@
 #include <functional>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
 #include <qanystringview.h>
-#include <qflags.h>
 #include <qsystemdetection.h>
 #include <stdio.h>
 #include <utility>

@@ -231,8 +231,10 @@ jobs:
           set -euo pipefail
           source tools/ci-dependency-pins.env
           # With forward slashes: CMake takes a backslash in a path list for an escape.
+          # The cache is of these pins together: another version or archive installs afresh, and is checked again.
+          pins=$(sha256sum <<< "$ANDROID_QT_VERSION $QT_WINDOWS_BUILD $QT_WINDOWS_QTBASE_SHA256 $QT_WINDOWS_QTDECLARATIVE_SHA256 $QT_WINDOWS_QTSVG_SHA256")
           {
-            echo "QT_WINDOWS_BUILD=$QT_WINDOWS_BUILD"
+            echo "QT_WINDOWS_KEY=$QT_WINDOWS_BUILD-${pins:0:16}"
             echo "QT_HOST_ROOT=$(cygpath -m "$RUNNER_TEMP")/qt-msvc"
           } >> "$GITHUB_ENV"
 
@@ -241,7 +243,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.QT_HOST_ROOT }}
-          key: qt-host-${{ env.QT_WINDOWS_BUILD }}-windows-msvc2022
+          key: qt-host-${{ env.QT_WINDOWS_KEY }}-windows-msvc2022
 
       - name: Install Qt
         if: steps.qt-cache.outputs.cache-hit != 'true'

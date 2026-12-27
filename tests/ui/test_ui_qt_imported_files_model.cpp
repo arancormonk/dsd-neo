@@ -3344,8 +3344,12 @@ test_cleanup_matches_other_case() {
     dsd_qt::ImportedFilesModel model(&host, &service);
     const QString stored = importAndWait(model, bundled, "bundled.csv", "chan").value("path").toString();
     waitForWorker(service);
-    const QString named =
-        model.get(model.rowForPath(stored)).value("bundleRoot").toString() + "/44444444-4444-4444-4444-444444444444";
+    const QString root = model.get(model.rowForPath(stored)).value("bundleRoot").toString();
+    expect("the other-case bundle is stored", !root.isEmpty());
+    if (root.isEmpty()) {
+        return; // the paths below would start at "/"
+    }
+    const QString named = root + "/44444444-4444-4444-4444-444444444444";
     const QString file = named + "/0.csv";
     expect("a revision", QDir().mkpath(named) && write_file(file, "id,value\n1,1\n"));
     if (QFileInfo::exists(file.toUpper())) {
