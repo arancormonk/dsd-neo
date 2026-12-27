@@ -519,6 +519,7 @@ test_desktop_window_refused_extras(void) {
                                           "-o null",
                                           "-onull",
                                           "-h",
+                                          "-O",
                                           "-Z -N",
                                           "--frontend terminal",
                                           "--frontend=terminal",

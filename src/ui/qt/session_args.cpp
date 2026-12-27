@@ -780,6 +780,7 @@ session_args_window_extra_error(const QString& tokens) {
     const QStringList options = option_tokens(tokens);
     const bool owned = std::any_of(options.cbegin(), options.cend(), [](const QString& token) {
         return token == QLatin1String("-N") || token == QLatin1String("-o") || token == QLatin1String("-h")
+               || token == QLatin1String("-O")
                || std::any_of(names.cbegin(), names.cend(),
                               [&token](QLatin1String name) { return long_option_is(token, name); });
     });

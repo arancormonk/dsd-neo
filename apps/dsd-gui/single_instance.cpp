@@ -6,17 +6,20 @@
 #include "single_instance.h"
 
 #include <QCryptographicHash>
-#include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QLocalSocket>
 #include <QLockFile>
-#include <QStandardPaths>
 #include <QThread>
+#include <QTimer>
+#include <algorithm>
+#include <cstdint>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/platform.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/path_policy.h>
 #include <utility>
 
 #if DSD_PLATFORM_WIN_NATIVE
@@ -34,6 +37,7 @@ namespace dsd_gui {
 namespace {
 
 constexpr int kAnswerMs = 1000;
+constexpr int kRequestMs = 5000; // how long a second start may take to ask and to read its answer
 constexpr int kRetryMs = 100;
 /* A request is one short line; a peer that sends more, or nothing, is dropped. */
 constexpr qint64 kLongestLine = 256;
@@ -52,9 +56,11 @@ server_name(const QString& key) {
     return name;
 #else
     constexpr qsizetype kRoom = 90; // Qt binds in a folder of its own beside it first
-    for (const QString& dir : {QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation), QDir::tempPath()}) {
+    // Not QStandardPaths' runtime folder: where there is none it makes one in the temp folder, and leaves it.
+    const QString runtime = QFile::decodeName(dsd_env_value("XDG_RUNTIME_DIR").c_str());
+    for (const QString& dir : {runtime, QDir::tempPath()}) {
         const QString path = dir + QLatin1Char('/') + name;
-        if (!dir.isEmpty() && QFile::encodeName(path).size() <= kRoom) {
+        if (QDir::isAbsolutePath(dir) && QFileInfo(dir).isDir() && QFile::encodeName(path).size() <= kRoom) {
             return path;
         }
     }
@@ -91,51 +97,83 @@ place_of_start() {
     text += '\n';
     text += dsd_env_value("DISPLAY").c_str();
 #endif
-    const QString config = QString::fromLocal8Bit(dsd_env_value("DSD_NEO_CONFIG").c_str());
-    text += '\n' + (config.isEmpty() ? QByteArray() : QFileInfo(config).absoluteFilePath().toUtf8());
+    const dsd_env_value config("DSD_NEO_CONFIG");
+    if (config.c_str() != nullptr && config.c_str()[0] != '\0') {
+        // As the decoder reads it, "~" and "$NAME" expanded.
+        char expanded[4096];
+        const bool done = dsd_path_expand_user(config.c_str(), expanded, sizeof expanded) == 0;
+        text += '\n' + QFileInfo(QFile::decodeName(done ? expanded : config.c_str())).absoluteFilePath().toUtf8();
+    }
     return digest(text);
 }
 
-SingleInstance::SingleInstance(QString dataRoot, QByteArray setting, QObject* parent)
-    : QObject(parent), m_root(std::move(dataRoot)), m_setting(std::move(setting)) {
-    connect(&m_server, &QLocalServer::newConnection, this, [this] {
-        while (QLocalSocket* socket = m_server.nextPendingConnection()) {
-            connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
-            connect(socket, &QLocalSocket::readyRead, this, [this, socket] { answer(socket); });
-            answer(socket);
-        }
-    });
-}
+SingleInstance::SingleInstance(QStringList folders, QByteArray setting, QObject* parent)
+    : QObject(parent), m_folders(std::move(folders)), m_setting(std::move(setting)) {}
 
 SingleInstance::~SingleInstance() {
-    m_server.close(); // before the lock goes: the next holder makes the same name
+    for (Place& place : m_places) {
+        place.server.reset(); // before the lock goes: the next holder makes the same name
+    }
+}
+
+/* The folders as the system knows them, each once: two names can be one folder. */
+bool
+SingleInstance::findPlaces() {
+    m_places.clear();
+    QStringList known;
+    for (const QString& folder : m_folders) {
+        const QString path = QDir().mkpath(folder) ? QFileInfo(folder).canonicalFilePath() : QString();
+        if (path.isEmpty()) {
+            return false;
+        }
+        if (known.contains(path)) {
+            continue;
+        }
+        known.append(path);
+        Place place;
+        place.name = server_name(QString::fromLatin1(digest(path.toUtf8())));
+        place.lock = std::make_unique<QLockFile>(path + QStringLiteral("/window.lock"));
+        place.lock->setStaleLockTime(0); // however old, a lock is its process's while that runs
+        m_places.push_back(std::move(place));
+    }
+    return true;
+}
+
+/* Every lock, or none and the place whose lock was not to be had: two starts that hold one each would wait for good. */
+const SingleInstance::Place*
+SingleInstance::takeAll() {
+    const auto taken =
+        std::find_if(m_places.begin(), m_places.end(), [](const Place& place) { return !place.lock->tryLock(0); });
+    if (taken == m_places.end()) {
+        return nullptr;
+    }
+    std::for_each(m_places.begin(), taken, [](const Place& place) { place.lock->unlock(); });
+    return &*taken;
 }
 
 SingleInstance::Claim
 SingleInstance::claim(int waitMs) {
-    if (!QDir().mkpath(m_root)) {
+    if (!findPlaces()) {
         return Claim::NoStores;
     }
-    const QString root = QFileInfo(m_root).canonicalFilePath();
-    m_name = server_name(QString::fromLatin1(digest(root.toUtf8())));
-    m_lock = std::make_unique<QLockFile>(root + QStringLiteral("/window.lock"));
-    m_lock->setStaleLockTime(0); // however old, a lock is its process's while that runs
-
-    const QDeadlineTimer deadline(waitMs);
+    const uint64_t start = dsd_realtime_mono_ms();
     for (;;) {
-        if (m_lock->tryLock(0)) {
-            listen();
+        const Place* taken = takeAll();
+        if (taken == nullptr) {
+            for (Place& place : m_places) {
+                listen(place);
+            }
             return Claim::Owner;
         }
-        if (m_lock->error() != QLockFile::LockFailedError) {
+        if (taken->lock->error() != QLockFile::LockFailedError) {
             return Claim::NoStores;
         }
-        let_come_forward(*m_lock);
-        const QByteArray said = ask();
+        let_come_forward(*taken->lock);
+        const QByteArray said = ask(taken->name);
         if (said == "raised") {
             return Claim::Raised;
         }
-        if (said == "elsewhere" || deadline.hasExpired()) {
+        if (said == "elsewhere" || dsd_realtime_mono_ms() - start >= static_cast<uint64_t>(waitMs)) {
             return Claim::Elsewhere;
         }
         QThread::msleep(kRetryMs); // it is closing, or not listening yet
@@ -148,11 +186,24 @@ SingleInstance::setClosing(std::function<bool()> closing) {
 }
 
 void
-SingleInstance::listen() {
-    m_server.setSocketOptions(QLocalServer::UserAccessOption);
-    (void)QLocalServer::removeServer(m_name); // left by a holder that crashed: the lock says there is none now
-    if (!m_server.listen(m_name)) {
-        LOG_WARN("A second start cannot bring this window forward: %s\n", qPrintable(m_server.errorString()));
+SingleInstance::listen(Place& place) {
+    place.server = std::make_unique<QLocalServer>();
+    QLocalServer* server = place.server.get();
+    connect(server, &QLocalServer::newConnection, this, [this, server] {
+        while (QLocalSocket* socket = server->nextPendingConnection()) {
+            connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+            connect(socket, &QLocalSocket::readyRead, this, [this, socket] { answer(socket); });
+            QTimer::singleShot(kRequestMs, socket, [socket] {
+                socket->abort();
+                socket->deleteLater();
+            });
+            answer(socket);
+        }
+    });
+    server->setSocketOptions(QLocalServer::UserAccessOption);
+    (void)QLocalServer::removeServer(place.name); // left by a holder that crashed: the lock says there is none now
+    if (!server->listen(place.name)) {
+        LOG_WARN("A second start cannot bring this window forward: %s\n", qPrintable(server->errorString()));
     }
 }
 
@@ -175,18 +226,24 @@ SingleInstance::answer(QLocalSocket* socket) {
     }
 }
 
-/* The holder's answer, or nothing when none came in time. */
+/* The answer of the holder that listens at @p name, or nothing when none came in time, however it dribbles in. */
 QByteArray
-SingleInstance::ask() const {
+SingleInstance::ask(const QString& name) const {
+    const uint64_t start = dsd_realtime_mono_ms();
+    const auto left = [start] {
+        const uint64_t spent = dsd_realtime_mono_ms() - start;
+        return spent >= static_cast<uint64_t>(kAnswerMs) ? 0 : kAnswerMs - static_cast<int>(spent);
+    };
     QLocalSocket socket;
-    socket.connectToServer(m_name);
+    socket.connectToServer(name);
     if (!socket.waitForConnected(kAnswerMs)) {
         return {};
     }
     socket.write(m_setting + '\n');
     socket.flush();
     while (!socket.canReadLine()) {
-        if (!socket.waitForReadyRead(kAnswerMs)) {
+        const int ms = left();
+        if (ms == 0 || socket.bytesAvailable() > kLongestLine || !socket.waitForReadyRead(ms)) {
             return {};
         }
     }

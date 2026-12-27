@@ -9,44 +9,64 @@
  */
 
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QList>
 #include <QQmlApplicationEngine>
+#include <QSettings>
 #include <QString>
+#include <QStringList>
 #include <QWindow>
 #include <Qt>
-#include <cstdio>
 #include <cstdlib>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/log.h>
 #include <memory>
 #include <signal.h>
 
+#include "app_prefs.h"
 #include "backup_model.h"
 #include "call_history_exporter.h"
+#include "call_history_model.h"
 #include "console_capture.h"
 #include "decoder_host_desktop.h"
 #include "diagnostics_log.h"
+#include "heard_talkgroup_store.h"
 #include "import_service.h"
 #include "json_store.h"
 #include "qt_ui.h"
 #include "quit_coordinator.h"
 #include "quit_signals.h"
 #include "self_test.h"
+#include "signal_search_model.h"
 #include "single_instance.h"
 #include "startup_gc_policy.h"
 #include "ui_controller.h"
 
 namespace {
 
-/* Whether a file is being read in or written out: a CSV or replay import, a backup, a history export. */
+/* Whether @p Model says so of itself, where the UI has one. */
+template <typename Model>
+bool
+says(const QQmlApplicationEngine& engine, bool (Model::*question)() const) {
+    const auto* model = engine.findChild<Model*>();
+    return model != nullptr && (model->*question)();
+}
+
+/* Whether a file is being read in or written out: an import, a backup, an export, or what the UI remembers. */
 bool
 files_busy(const QQmlApplicationEngine& engine) {
-    const auto* imports = engine.findChild<dsd_qt::ImportService*>();
-    const auto* backup = engine.findChild<dsd_qt::BackupModel*>();
-    const auto* history = engine.findChild<dsd_qt::CallHistoryExporter*>();
-    return (imports != nullptr && imports->busy()) || (backup != nullptr && backup->busy())
-           || (history != nullptr && history->busy());
+    return says(engine, &dsd_qt::ImportService::busy) || says(engine, &dsd_qt::BackupModel::busy)
+           || says(engine, &dsd_qt::CallHistoryExporter::busy) || says(engine, &dsd_qt::SignalSearchModel::exportBusy)
+           || says(engine, &dsd_qt::CallHistoryModel::saving) || says(engine, &dsd_qt::HeardTalkgroupStore::writing);
+}
+
+/* The folders whose files have one writer: the app's data, and the settings, which another data folder can share. */
+QStringList
+owned_folders() {
+    const QSettings settings(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
+                             dsd_qt::AppPrefs::settingsApplication());
+    return {dsd_qt::json_store_root(), QFileInfo(settings.fileName()).path()};
 }
 
 dsd_gui::QuitSteps
@@ -62,6 +82,14 @@ quit_steps(dsd_gui::DecoderHostDesktop& host, const QQmlApplicationEngine& engin
     steps.settle = [&engine] {
         if (auto* controller = engine.findChild<dsd_qt::UiController*>()) {
             controller->settleForQuit();
+        }
+    };
+    steps.waitForSaves = [&engine](int ms) {
+        if (auto* history = engine.findChild<dsd_qt::CallHistoryModel*>()) {
+            (void)history->waitForSaves(ms / 2);
+        }
+        if (auto* heard = engine.findChild<dsd_qt::HeardTalkgroupStore*>()) {
+            heard->waitForWrites(ms / 2);
         }
     };
     steps.filesBusy = [&engine] { return files_busy(engine); };
@@ -104,7 +132,7 @@ main(int argc, char* argv[]) {
     }
 
     // Before the first store is read: they have one writer.
-    dsd_gui::SingleInstance instance(dsd_qt::json_store_root(), dsd_gui::place_of_start());
+    dsd_gui::SingleInstance instance(owned_folders(), dsd_gui::place_of_start());
     switch (instance.claim()) {
         case dsd_gui::SingleInstance::Claim::Owner: break;
         case dsd_gui::SingleInstance::Claim::Raised: return 0;
@@ -112,7 +140,8 @@ main(int argc, char* argv[]) {
             LOG_ERROR("DSD-neo is already open on another desktop or with other settings. Close it there first.\n");
             return 1;
         case dsd_gui::SingleInstance::Claim::NoStores:
-            LOG_ERROR("DSD-neo cannot use its data folder: %s\n", qPrintable(dsd_qt::json_store_root()));
+            LOG_ERROR("DSD-neo cannot use one of its folders: %s\n",
+                      qPrintable(owned_folders().join(QStringLiteral(", "))));
             return 1;
     }
 
@@ -124,7 +153,7 @@ main(int argc, char* argv[]) {
 
     // What the decoder prints; the log's messages reach Diagnostics by its own tap, which ui_load() installs.
     dsd_qt::DiagnosticsLog::StreamCapture records(dsd_qt::DiagnosticsLog::instance(), QStringLiteral("stderr"));
-    const dsd_gui::ConsoleCapture console([&records](const char* bytes, size_t len) { records.feed(bytes, len); });
+    dsd_gui::ConsoleCapture console([&records](const char* bytes, size_t len) { records.feed(bytes, len); });
 
     auto host = std::make_unique<dsd_gui::DecoderHostDesktop>();
     auto engine = std::make_unique<QQmlApplicationEngine>();
@@ -151,13 +180,16 @@ main(int argc, char* argv[]) {
     }
     const int rc = QGuiApplication::exec();
     host->refuseStarts();
-    if (quit.taking() != dsd_gui::QuitCoordinator::Taking::NotAsked && host->isRunning()) {
-        // "Close now", or a second signal: the session has not ended, and joining it is what was not waited for. The
-        // models saved what they hold when the event loop ended.
-        (void)fflush(nullptr);
+    if (quit.hurried() && (host->isRunning() || files_busy(*engine))) {
+        // "Close now", or a second signal: what is still going on is what was not to be waited for. The models saved what
+        // they hold as the event loop ended. No stream is flushed: the decoder can be stuck in a write to one.
         std::_Exit(rc);
     }
     engine.reset(); // the models save what they hold as they go, before the host they read
     host.reset();
+    // The decoder's last lines, once nothing prints any more.
+    console.stop();
+    records.finish();
+    dsd_qt::DiagnosticsLog::flushAtQuit();
     return rc;
 }

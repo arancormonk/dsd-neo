@@ -43,12 +43,17 @@ QuitCoordinator::requestOrQuitNow() {
 void
 QuitCoordinator::endOfDesktopSession() {
     (void)request();
-    if (!m_left && m_steps.waitForEnd(kSessionEndMs)) {
-        look();
+    const bool ended = m_steps.waitForEnd(kSessionEndMs);
+    if (!m_settled) {
+        m_settled = ended; // what the UI has so far is saved either way
+        m_steps.settle();
     }
+    m_steps.waitForSaves(kSessionSaveMs);
+    look();
 }
 
-/* Each step waits for the one before: the session's last calls reach the UI's models only once it has ended. */
+/* Each step waits for the one before: the session's last calls reach the UI's models only once it has ended. A step can
+   lead to quitNow(), which settles and leaves; what is left to do here then does nothing. */
 void
 QuitCoordinator::look() {
     if (m_left || m_steps.sessionRuns()) {
@@ -76,6 +81,7 @@ QuitCoordinator::quitNow() {
     if (m_taking == Taking::NotAsked || m_left) {
         return;
     }
+    m_hurried = true;
     if (!m_settled) {
         m_settled = true;
         m_steps.settle(); // what the UI has so far
@@ -85,6 +91,9 @@ QuitCoordinator::quitNow() {
 
 void
 QuitCoordinator::leave() {
+    if (m_left) {
+        return;
+    }
     m_left = true;
     m_poll.stop();
     m_slow.stop();

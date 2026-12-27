@@ -46,7 +46,7 @@ check(const char* label, bool cond) {
    as a window that is closing. */
 int
 run_child(const QStringList& args) {
-    SingleInstance instance(args.at(2), args.at(3).toUtf8());
+    SingleInstance instance(args.at(2).split(QLatin1Char('|')), args.at(3).toUtf8());
     bool closing = false;
     instance.setClosing([&closing] { return closing; });
     QObject::connect(&instance, &SingleInstance::raiseRequested, [] {
@@ -160,13 +160,56 @@ test_two_folders_are_two_apps(const QString& a, const QString& b) {
     end(second);
 }
 
+/* Two data folders with one settings folder are one app: the settings have one writer too. */
+void
+test_a_shared_folder(const QString& a, const QString& b, const QString& shared) {
+    const Child first = start(a + QLatin1Char('|') + shared, "here");
+    check("shared: owner", line_of(first) == "owner");
+    const Child second = start(b + QLatin1Char('|') + shared, "here");
+    check("shared: the other start reaches it", line_of(second) == "raised");
+    (void)second->waitForFinished(10000);
+    // It let go of the folder it could have.
+    const Child third = start(b, "here");
+    check("shared: nothing is held by halves", line_of(third) == "owner");
+    end(third);
+    end(first);
+}
+
+/* Peers that say nothing, or never end their line, are dropped; a start beside them is answered. */
+void
+test_silent_peers(const QString& root) {
+    SingleInstance instance({root}, "here");
+    int asked = 0;
+    QObject::connect(&instance, &SingleInstance::raiseRequested, [&asked] { asked++; });
+    check("silent: owner", instance.claim() == Claim::Owner);
+    QLocalSocket silent;
+    QLocalSocket endless;
+    silent.connectToServer(instance.nameForTest());
+    endless.connectToServer(instance.nameForTest());
+    check("silent: connect", silent.waitForConnected(5000) && endless.waitForConnected(5000));
+    endless.write("no end");
+    endless.flush();
+    const Child beside = start(root, "here");
+    QElapsedTimer timer;
+    timer.start();
+    const auto waiting = [&] {
+        return beside->state() != QProcess::NotRunning || silent.state() != QLocalSocket::UnconnectedState
+               || endless.state() != QLocalSocket::UnconnectedState;
+    };
+    while (waiting() && timer.elapsed() < 20000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 20);
+    }
+    check("silent: dropped", !waiting());
+    check("silent: the start beside them is answered", beside->readAll().trimmed() == "raised" && asked == 1);
+}
+
 /* A folder that cannot be made. */
 void
 test_no_stores(const QString& root) {
     QFile file(root + QStringLiteral("/file"));
     check("no stores: set up", file.open(QIODevice::WriteOnly));
     file.close();
-    SingleInstance instance(root + QStringLiteral("/file/below"), "here");
+    SingleInstance instance({root, root + QStringLiteral("/file/below")}, "here");
     check("no stores: said", instance.claim(100) == Claim::NoStores);
 }
 
@@ -189,6 +232,8 @@ main(int argc, char** argv) {
         test_a_race(dir.filePath(QStringLiteral("race%1").arg(i)));
     }
     test_two_folders_are_two_apps(dir.filePath("c"), dir.filePath("d"));
+    test_a_shared_folder(dir.filePath("e"), dir.filePath("f"), dir.filePath("g"));
+    test_silent_peers(dir.filePath("h"));
     test_no_stores(dir.path());
     if (g_failures == 0) {
         qInfo("GUI_SINGLE_INSTANCE: all passed");

@@ -219,10 +219,16 @@ console_write_locked(dsd_console_kind kind, const char* bytes, size_t len) {
     return accepted == len ? (int)len : -1;
 }
 
-/* End the line the tap has open before a diagnostic that starts one of its own. Caller holds the lock. */
+/* End the line the tap has open where stderr's ends: before a diagnostic that starts one of its own, and at a line break
+   in text the tap does not get (@p tapped is 0). Caller holds the lock. */
 static void
-console_tap_separate_locked(dsd_console_kind kind, const char* bytes, size_t len) {
-    if (g_tap_line_open && kind == DSD_CONSOLE_DIAGNOSTIC && !console_starts_with_newline(bytes, len)) {
+console_tap_separate_locked(dsd_console_kind kind, const char* bytes, size_t len, int tapped) {
+    if (!g_tap_line_open) {
+        return;
+    }
+    const int ends = tapped ? kind == DSD_CONSOLE_DIAGNOSTIC && !console_starts_with_newline(bytes, len)
+                            : kind == DSD_CONSOLE_DIAGNOSTIC || memchr(bytes, '\n', len) != NULL;
+    if (ends) {
         g_tap_line_open = 0;
         g_tap("\n", 1U, g_tap_ctx);
     }
@@ -239,7 +245,7 @@ console_write_bytes(dsd_console_kind kind, const char* bytes, size_t len, int ta
     }
     console_lock();
     if (g_tap != NULL) {
-        console_tap_separate_locked(kind, bytes, len);
+        console_tap_separate_locked(kind, bytes, len, tapped);
         if (tapped) {
             g_tap_line_open = bytes[len - 1U] != '\n';
             g_tap(bytes, len, g_tap_ctx);
@@ -359,7 +365,7 @@ dsd_console_write_error(dsd_console_kind kind, const char* bytes, size_t len) {
         console_keep_locked(kind, bytes, len);
     }
     if (g_tap != NULL) {
-        console_tap_separate_locked(kind, bytes, len);
+        console_tap_separate_locked(kind, bytes, len, 0);
     }
     const int rc = console_write_locked(kind, bytes, len);
     console_unlock();

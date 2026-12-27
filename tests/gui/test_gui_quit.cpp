@@ -56,6 +56,7 @@ struct FakeApp {
             return !sessionRuns;
         };
         steps.settle = [this] { asked << "settle"; };
+        steps.waitForSaves = [this](int) { asked << "save"; };
         steps.filesBusy = [this] { return filesBusy; };
         steps.quit = [this] { asked << "quit"; };
         return steps;
@@ -148,15 +149,36 @@ test_the_desktop_session_ends() {
     app.endsInTime = true;
     QuitCoordinator quit(app.steps());
     quit.endOfDesktopSession();
-    check("logout: saved at once", app.asked == QStringList({"refuse", "stop", "wait", "settle", "quit"}));
+    check("logout: saved at once", app.asked == QStringList({"refuse", "stop", "wait", "settle", "save", "quit"}));
 
     FakeApp stuck;
     QuitCoordinator slow(stuck.steps());
     slow.endOfDesktopSession();
-    check("logout: a session that does not end is not waited for",
-          stuck.asked == QStringList({"refuse", "stop", "wait"}));
+    check("logout: a session that does not end is not waited for, what there is is saved",
+          stuck.asked == QStringList({"refuse", "stop", "wait", "settle", "save"}));
     stuck.sessionRuns = false;
     check("logout: it still closes", wait_until([&stuck] { return stuck.asked.contains("quit"); }));
+    check("logout: and saves the rest",
+          stuck.asked == QStringList({"refuse", "stop", "wait", "settle", "save", "settle", "quit"}));
+}
+
+/* A step that brings about "Close now": the app leaves once. */
+void
+test_a_step_that_hurries() {
+    FakeApp app;
+    QuitCoordinator* self = nullptr;
+    QuitSteps steps = app.steps();
+    steps.sessionRuns = [&self] {
+        self->quitNow();
+        return false;
+    };
+    QuitCoordinator quit(steps);
+    self = &quit;
+    check("hurry: not before", !quit.hurried());
+    (void)quit.request();
+    check("hurry: leaves", wait_until([&app] { return app.asked.contains("quit"); }));
+    let_it_look();
+    check("hurry: once", app.asked == QStringList({"refuse", "stop", "settle", "quit"}) && quit.hurried());
 }
 
 #if !DSD_PLATFORM_WIN_NATIVE
@@ -188,6 +210,7 @@ main(int argc, char** argv) {
     test_now_after_the_save();
     test_a_second_signal();
     test_the_desktop_session_ends();
+    test_a_step_that_hurries();
 #if !DSD_PLATFORM_WIN_NATIVE
     test_signals();
 #endif

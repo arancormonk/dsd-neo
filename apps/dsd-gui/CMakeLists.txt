@@ -39,6 +39,8 @@ target_link_libraries(
 )
 
 add_executable(dsd-neo-gui main.cpp startup_gc_policy.cpp)
+# On Windows a window program: started from Explorer it opens no console.
+set_target_properties(dsd-neo-gui PROPERTIES WIN32_EXECUTABLE ON)
 target_link_libraries(
     dsd-neo-gui
     PRIVATE

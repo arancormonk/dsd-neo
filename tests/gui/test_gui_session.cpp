@@ -22,6 +22,7 @@
 #include <QVariant>
 #include <QVariantMap>
 #include <QtLogging>
+#include <dsd-neo/platform/env.h>
 #include <functional>
 #include <memory>
 
@@ -116,6 +117,8 @@ test_a_recording(QQmlApplicationEngine& engine, const dsd_gui::DecoderHostDeskto
 
 int
 main(int argc, char** argv) {
+    // The caller's settings file: the decoder saves into it what a session ran with.
+    (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", nullptr);
     const QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo-test"));
     QCoreApplication::setApplicationName(QStringLiteral("gui-session-%1").arg(QCoreApplication::applicationPid()));

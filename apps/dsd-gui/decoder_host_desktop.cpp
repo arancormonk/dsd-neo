@@ -6,6 +6,7 @@
 #include "decoder_host_desktop.h"
 
 #include <QByteArray>
+#include <QPointer>
 #include <QThread>
 #include <algorithm>
 #include <dsd-neo/runtime/log.h>
@@ -26,6 +27,11 @@ class SessionThread : public QThread {
         // As much as the command line's decoder has on its main thread; macOS gives a thread half a megabyte.
         setStackSize(8U * 1024U * 1024U);
     }
+
+    ~SessionThread() override { wipe_args(m_args); } // of a thread that never ran
+
+    SessionThread(const SessionThread&) = delete;
+    SessionThread& operator=(const SessionThread&) = delete;
 
     EngineRun&
     session() {
@@ -117,8 +123,18 @@ DecoderHostDesktop::start(const QStringList& argv) {
     m_session = std::make_unique<SessionThread>(std::move(args));
     // Queued: it is handled here, on the UI's thread, once the session's own thread is done.
     connect(m_session.get(), &QThread::finished, this, &DecoderHostDesktop::refresh, Qt::QueuedConnection);
-    publish(Starting, RunStatus());
     m_session->start();
+    if (!m_session->isRunning() && !m_session->isFinished()) {
+        // No thread could be made, and Qt says so nowhere else: no end would ever come.
+        m_session.reset();
+        RunStatus run;
+        run.phase = RunPhase::Ended;
+        run.end = RunEnd::Failed;
+        run.error = "the system has no thread for the decoder";
+        (void)publish(Failed, run);
+        return false;
+    }
+    (void)publish(Starting, RunStatus()); // last: what hears it may do anything, to this object too
     return true;
 }
 
@@ -136,7 +152,7 @@ DecoderHostDesktop::stop() {
 void
 DecoderHostDesktop::dismissFailure() {
     if (m_state == Failed) {
-        publish(Idle, RunStatus());
+        (void)publish(Idle, RunStatus());
     }
 }
 
@@ -145,20 +161,20 @@ DecoderHostDesktop::refresh() {
     if (!m_session) {
         return;
     }
-    if (m_state == Starting && m_session->session().status().ran) {
+    RunStatus run = m_session->session().status();
+    if (m_state == Starting && run.ran) {
         // Told even when it is over by now: the UI hears each step of a session.
-        publish(Running, RunStatus());
-        if (!m_session) {
-            return; // what heard it stopped the session, which has ended
+        if (!publish(Running, RunStatus())) {
+            return; // what heard it changed the session, or this object
         }
+        run = m_session->session().status();
     }
-    const RunStatus run = m_session->session().status();
     if (run.phase == RunPhase::Ended) {
         settle();
     } else if (run.stopRequested) {
-        publish(Stopping, run);
+        (void)publish(Stopping, run);
     } else {
-        publish(run.phase == RunPhase::Running ? Running : Starting, run);
+        (void)publish(run.phase == RunPhase::Running ? Running : Starting, run);
     }
 }
 
@@ -169,29 +185,43 @@ DecoderHostDesktop::settle() {
     m_session->wait();
     const RunStatus run = m_session->session().status();
     m_session.reset();
-    publish(run.end == RunEnd::Failed ? Failed : Idle, run);
+    (void)publish(run.end == RunEnd::Failed ? Failed : Idle, run);
 }
 
-void
+/* Take on @p state and @p run, then tell. A slot may start or stop a session, or delete this object, so everything is in
+   place before the first signal, and a change made by one makes the rest of these signals void: it sent its own. Whether
+   this change is still the last one, and the object there. */
+bool
 DecoderHostDesktop::publish(SessionState state, const RunStatus& run) {
     const bool resultChanged = m_result.end != run.end || m_result.failure.kind != run.failure.kind
                                || m_result.failure.native_code != run.failure.native_code
                                || m_result.error != run.error;
+    const bool stateChanged = m_state != state;
+    if (!resultChanged && !stateChanged) {
+        return true;
+    }
+    const auto active = [](SessionState s) { return s == Starting || s == Running || s == Stopping; };
+    const bool activeChanged = active(m_state) != active(state);
     m_result = run;
+    m_state = state;
+    const quint64 change = ++m_change;
+    const QPointer<DecoderHostDesktop> self(this);
+    const auto isLast = [&self, change] { return self != nullptr && self->m_change == change; };
     if (resultChanged) {
         Q_EMIT runResultChanged();
     }
-    if (m_state == state) {
-        return;
+    if (!stateChanged) {
+        return isLast();
     }
-    const bool wasActive = m_state == Starting || m_state == Running || m_state == Stopping;
-    m_state = state;
-    Q_EMIT statusTextChanged();
-    if (wasActive != (state == Starting || state == Running || state == Stopping)) {
+    if (isLast()) {
+        Q_EMIT statusTextChanged();
+    }
+    if (isLast() && activeChanged) {
         Q_EMIT runningChanged(); // the base host passes it on as sessionStateChanged(), so the UI hears each change once
-    } else {
+    } else if (isLast()) {
         Q_EMIT sessionStateChanged();
     }
+    return isLast();
 }
 
 bool

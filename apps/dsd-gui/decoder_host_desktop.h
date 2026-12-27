@@ -76,12 +76,13 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
 
   private:
     void settle();
-    void publish(SessionState state, const RunStatus& run);
+    bool publish(SessionState state, const RunStatus& run);
 
     std::unique_ptr<SessionThread> m_session;
     QPointer<QuitCoordinator> m_quit;
     RunStatus m_result; // how the last session ended
     SessionState m_state = Idle;
+    quint64 m_change = 0; // counts what publish() told
     bool m_closing = false;
 };
 

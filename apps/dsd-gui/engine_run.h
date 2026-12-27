@@ -38,6 +38,9 @@ struct RunStatus {
     std::string error; /**< the first error a failed session logged on its own thread, empty for none */
 };
 
+/** @brief Erase and drop @p args: an option can carry a radio key or an API key. */
+void wipe_args(std::vector<std::string>& args);
+
 /**
  * A session and its record. execute() runs it once; status() and requestStop() are for any other thread, at any time.
  *

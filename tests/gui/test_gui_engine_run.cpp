@@ -13,6 +13,7 @@
  */
 
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -207,6 +208,8 @@ test_one_after_another() {
 
 int
 main() {
+    // The caller's settings file: the decoder saves into it what a session ran with.
+    (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", nullptr);
     char dir[DSD_TEST_PATH_MAX];
     if (!dsd_test_mkdtemp(dir, sizeof dir, "gui_engine_run")
         || dsd_test_path_join(g_audio, sizeof g_audio, dir, "a.wav") != 0 || !write_audio(g_audio)) {

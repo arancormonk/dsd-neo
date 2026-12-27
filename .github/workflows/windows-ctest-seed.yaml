@@ -308,7 +308,13 @@ jobs:
       - name: Open the window on the runner's desktop
         if: ${{ !cancelled() }}
         shell: pwsh
-        run: build/win-msvc-debug/apps/dsd-gui/dsd-neo-gui.exe --self-test
+        run: |
+          # The DLLs the ctest preset puts on PATH. PowerShell waits for a window program only when told to.
+          $env:PATH = "$PWD/vcpkg_installed/x64-windows-dynamic/debug/bin;$env:PATH"
+          $p = Start-Process -FilePath build/win-msvc-debug/apps/dsd-gui/dsd-neo-gui.exe -ArgumentList '--self-test' `
+            -Wait -PassThru -RedirectStandardOutput self-test.out -RedirectStandardError self-test.err
+          Get-Content self-test.out, self-test.err
+          exit $p.ExitCode
 
       # The same sources and vcpkg packages, optimized and with the release Qt.
       # The tests keep their assertions.

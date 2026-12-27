@@ -5,7 +5,7 @@
 
 /**
  * @file
- * @brief One window per user's data: a lock over the app data folder, and how a second start brings the first forward.
+ * @brief One window per user's data: a lock over the app's folders, and how a second start brings the first forward.
  */
 
 #ifndef DSD_NEO_APPS_DSD_GUI_SINGLE_INSTANCE_H_
@@ -15,8 +15,10 @@
 #include <QLocalServer>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <functional>
 #include <memory>
+#include <vector>
 
 class QLocalSocket;
 class QLockFile;
@@ -40,10 +42,10 @@ class SingleInstance : public QObject {
     };
 
     /**
-     * @param dataRoot The app data folder; made when it is missing.
+     * @param folders The folders whose files have one writer; made when they are missing. All are held, or none.
      * @param setting  What tells two starts apart that must not stand in for each other (place_of_start()).
      */
-    SingleInstance(QString dataRoot, QByteArray setting, QObject* parent = nullptr);
+    SingleInstance(QStringList folders, QByteArray setting, QObject* parent = nullptr);
     ~SingleInstance() override;
 
     /**
@@ -57,20 +59,33 @@ class SingleInstance : public QObject {
     /** @brief Whether this process is closing: a second start then waits for the lock instead of being answered. */
     void setClosing(std::function<bool()> closing);
 
+    /** @brief Where the first folder's holder listens. */
+    QString
+    nameForTest() const {
+        return m_places.empty() ? QString() : m_places.front().name;
+    }
+
   Q_SIGNALS:
     /** @brief A second start asked for this window. */
     void raiseRequested();
 
   private:
-    void listen();
-    void answer(QLocalSocket* socket);
-    QByteArray ask() const;
+    /* One folder: its lock, and where its holder listens. */
+    struct Place {
+        QString name;
+        std::unique_ptr<QLockFile> lock;
+        std::unique_ptr<QLocalServer> server;
+    };
 
-    QString m_root;
-    QString m_name;
+    bool findPlaces();
+    const Place* takeAll();
+    void listen(Place& place);
+    void answer(QLocalSocket* socket);
+    QByteArray ask(const QString& name) const;
+
+    QStringList m_folders;
     QByteArray m_setting;
-    std::unique_ptr<QLockFile> m_lock;
-    QLocalServer m_server;
+    std::vector<Place> m_places;
     std::function<bool()> m_closing;
 };
 

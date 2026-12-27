@@ -4240,7 +4240,6 @@ Window {
     ConfirmDialog {
         id: closingSlowlyDialog
         objectName: "closingSlowlyDialog"
-        z: 40 // above the file browser and what it is above
         title: qsTr("DSD-neo is still closing")
         message: qsTr("It is waiting for the session to end or for a file to finish. If you close it now, the end of a recording or that file can be lost.")
         confirmText: qsTr("Close now")

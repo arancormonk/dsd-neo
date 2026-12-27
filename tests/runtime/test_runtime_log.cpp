@@ -321,12 +321,17 @@ test_tap_gets_prints_but_no_log_messages(void) {
     LOG_WARN("on a closed line\n");
     DSD_FPRINTF(stderr, "open");
     LOG_INFO_CONT(" goes on\n");
+    DSD_FPRINTF(stderr, "first");
+    LOG_INFO("\n");
+    DSD_FPRINTF(stderr, "second ");
+    LOG_INFO_CONT("no break");
+    DSD_FPRINTF(stderr, "third");
     DSD_DIAG_FPRINTF(stderr, "own line\n");
     DSD_FPRINTF(stderr, "%s", "");
-    assert(got == "half line\nopen\nopen\nown line\n");
+    assert(got == "half line\nopen\nopen\nfirst\nsecond third\nown line\n");
     dsd_console_set_tap(nullptr, nullptr);
     DSD_FPRINTF(stderr, "after\n");
-    assert(got == "half line\nopen\nopen\nown line\n");
+    assert(got == "half line\nopen\nopen\nfirst\nsecond third\nown line\n");
     dsd_console_test_set_writer(nullptr, nullptr);
     dsd_console_test_set_state(DSD_CONSOLE_LINE_CLOSED);
 }

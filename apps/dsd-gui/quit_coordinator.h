@@ -19,13 +19,14 @@ namespace dsd_gui {
 
 /** What closing has to do, all on the UI's thread. */
 struct QuitSteps {
-    std::function<void()> refuseStarts;     /**< no session starts from here on */
-    std::function<void()> stopSession;      /**< ask the session, if one runs, to end */
-    std::function<bool()> sessionRuns;      /**< whether it has not ended yet */
-    std::function<bool(int ms)> waitForEnd; /**< wait for its end without the event loop; whether it ended */
-    std::function<void()> settle;           /**< the UI takes in and saves what the session left */
-    std::function<bool()> filesBusy;        /**< whether a file is being read in or written out */
-    std::function<void()> quit;             /**< leave the event loop */
+    std::function<void()> refuseStarts;       /**< no session starts from here on */
+    std::function<void()> stopSession;        /**< ask the session, if one runs, to end */
+    std::function<bool()> sessionRuns;        /**< whether it has not ended yet */
+    std::function<bool(int ms)> waitForEnd;   /**< wait for its end without the event loop; whether it ended */
+    std::function<void()> settle;             /**< the UI takes in and saves what the session left */
+    std::function<void(int ms)> waitForSaves; /**< wait for what settle() saves, without the event loop */
+    std::function<bool()> filesBusy;          /**< whether a file is being read in or written out */
+    std::function<void()> quit;               /**< leave the event loop */
 };
 
 /**
@@ -40,8 +41,10 @@ class QuitCoordinator : public QObject {
 
     static constexpr int kPollMs = 50;
     static constexpr int kSlowMs = 10000;
-    /** How long the end of the desktop's session waits: Windows ends an app that takes 5 s. */
-    static constexpr int kSessionEndMs = 3000;
+    /** How long the end of the desktop's session waits for the decoder, then for the saves: Windows ends an app that
+        takes 5 s. */
+    static constexpr int kSessionEndMs = 2000;
+    static constexpr int kSessionSaveMs = 1000;
 
     explicit QuitCoordinator(QuitSteps steps, int slowMs = kSlowMs, QObject* parent = nullptr);
 
@@ -60,6 +63,12 @@ class QuitCoordinator : public QObject {
         return m_taking;
     }
 
+    /** @brief Whether quitNow() cut the wait short: the app then waits for nothing on its way out either. */
+    bool
+    hurried() const {
+        return m_hurried;
+    }
+
   Q_SIGNALS:
     void takingChanged();
 
@@ -74,6 +83,7 @@ class QuitCoordinator : public QObject {
     Taking m_taking = Taking::NotAsked;
     bool m_settled = false;
     bool m_left = false;
+    bool m_hurried = false;
 };
 
 } // namespace dsd_gui

@@ -14,13 +14,19 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QList>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtLogging>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <functional>
+#ifdef __linux__
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 
 #include "../test_support/qt_test_paths.h"
 #include "decoder_host_desktop.h"
@@ -198,6 +204,71 @@ test_a_start_on_the_end() {
     check("restart: none refused", !refused);
 }
 
+/* A start made on the first word of an end, the result, is the session the host then stands for. */
+void
+test_a_start_on_the_result(const QTemporaryDir& dir) {
+    DecoderHostDesktop host;
+    bool restarted = false;
+    QObject::connect(&host, &Host::runResultChanged, &host, [&] {
+        if (host.inputFailureKind() == DSD_INPUT_FAILURE_FILE && !restarted) {
+            restarted = host.start(endless());
+        }
+    });
+    check("result: starts", host.start(absent_file(dir)));
+    check("result: the next is taken", wait_until([&restarted] { return restarted; }));
+    check("result: it is the state", host.isRunning() && host.sessionState() == Host::Starting
+                                         && host.inputFailureKind() == DSD_INPUT_FAILURE_NONE);
+    check("result: it runs", wait_until([&host] {
+              host.refresh();
+              return host.sessionState() == Host::Running;
+          }));
+    host.stop();
+    check("result: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
+}
+
+/* Whoever hears of a change may delete the host. */
+void
+test_the_host_goes_in_a_slot() {
+    for (const auto last : {Host::Starting, Host::Running}) {
+        auto* host = new DecoderHostDesktop;
+        const QPointer<DecoderHostDesktop> there(host);
+        QObject::connect(host, &Host::sessionStateChanged, [host, last] {
+            if (host->sessionState() == last) {
+                delete host;
+            }
+        });
+        (void)host->start(endless());
+        check("deleted in a slot", wait_until([&there] {
+                  if (there != nullptr) {
+                      there->refresh();
+                  }
+                  return there == nullptr;
+              }));
+    }
+}
+
+#ifdef __linux__
+/* The system gives no thread: the start fails, says so, and the next one is free. */
+void
+test_no_thread() {
+    rlimit before = {};
+    if (geteuid() == 0 || getrlimit(RLIMIT_NPROC, &before) != 0) {
+        return; // root has no such limit
+    }
+    DecoderHostDesktop host;
+    rlimit none = before;
+    none.rlim_cur = 0;
+    check("no thread: set up", setrlimit(RLIMIT_NPROC, &none) == 0);
+    const bool started = host.start(endless());
+    check("no thread: put back", setrlimit(RLIMIT_NPROC, &before) == 0);
+    check("no thread: said", !started && !host.isRunning() && host.sessionState() == Host::Failed
+                                 && host.failureText().contains(QStringLiteral("no thread")));
+    check("no thread: the next start", host.start(endless()));
+    host.stop();
+    check("no thread: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
+}
+#endif
+
 void
 test_closing() {
     DecoderHostDesktop host;
@@ -229,6 +300,8 @@ test_the_host_goes_first() {
 
 int
 main(int argc, char** argv) {
+    // The caller's settings file: the decoder saves into it what a session ran with.
+    (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", nullptr);
     const QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo-test"));
     QCoreApplication::setApplicationName(QStringLiteral("gui-host-%1").arg(QCoreApplication::applicationPid()));
@@ -243,6 +316,11 @@ main(int argc, char** argv) {
     test_a_session_nobody_looks_at();
     test_a_failure_says_the_error();
     test_a_start_on_the_end();
+    test_a_start_on_the_result(dir);
+    test_the_host_goes_in_a_slot();
+#ifdef __linux__
+    test_no_thread();
+#endif
     test_closing();
     test_the_host_goes_first();
     if (g_failures == 0) {

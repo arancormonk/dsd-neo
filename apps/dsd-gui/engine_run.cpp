@@ -45,9 +45,10 @@ struct StateDeleter {
     }
 };
 
-/* An option can carry a radio key or an API key. */
+} // namespace
+
 void
-wipe(std::vector<std::string>& args) {
+wipe_args(std::vector<std::string>& args) {
     for (std::string& arg : args) {
         if (!arg.empty()) {
             DSD_SECURE_ZERO(&arg[0], arg.size());
@@ -55,8 +56,6 @@ wipe(std::vector<std::string>& args) {
     }
     args.clear();
 }
-
-} // namespace
 
 EngineRun::EngineRun(Checkpoint checkpoint) : m_checkpoint(std::move(checkpoint)) {
     if (!m_checkpoint) {
@@ -149,7 +148,7 @@ EngineRun::execute(std::vector<std::string> args) {
     listenForErrors();
     m_checkpoint("init");
     if (!admit()) {
-        wipe(args);
+        wipe_args(args);
         finish(RunEnd::Cancelled, 0);
         return;
     }
@@ -162,14 +161,14 @@ EngineRun::execute(std::vector<std::string> args) {
     const std::unique_ptr<dsd_state, StateDeleter> state(static_cast<dsd_state*>(calloc(1, sizeof(dsd_state))));
     if (!opts || !state) {
         LOG_ERROR("The session could not start: out of memory.\n");
-        wipe(args);
+        wipe_args(args);
         finish(RunEnd::Failed, 1);
         return;
     }
     initOpts(opts.get());
     initState(state.get());
     if (state->init_failed) { // said by initState()
-        wipe(args);
+        wipe_args(args);
         finish(RunEnd::Failed, 1);
         return;
     }
@@ -188,7 +187,7 @@ EngineRun::configureAndRun(std::vector<std::string>& args, dsd_opts* opts, dsd_s
     int exitCode = 0;
     const int configured =
         dsd_runtime_bootstrap(static_cast<int>(argv.size()) - 1, argv.data(), opts, state, nullptr, &exitCode);
-    wipe(args);
+    wipe_args(args);
     if (configured != DSD_BOOTSTRAP_CONTINUE) {
         // Nothing was opened: a run opens its outputs when it starts. A one-shot option is no session either.
         dsd_engine_release_outputs(opts, state);

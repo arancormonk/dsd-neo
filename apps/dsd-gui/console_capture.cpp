@@ -14,7 +14,13 @@ ConsoleCapture::ConsoleCapture(Sink sink) : m_sink(std::move(sink)), m_thread([t
     dsd_console_set_tap(&ConsoleCapture::printed, this);
 }
 
-ConsoleCapture::~ConsoleCapture() {
+ConsoleCapture::~ConsoleCapture() { stop(); }
+
+void
+ConsoleCapture::stop() {
+    if (!m_thread.joinable()) {
+        return;
+    }
     dsd_console_set_tap(nullptr, nullptr); // no call comes after this one returns
     {
         const std::lock_guard<std::mutex> guard(m_lock);

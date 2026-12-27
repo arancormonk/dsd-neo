@@ -38,6 +38,9 @@ class ConsoleCapture {
     ConsoleCapture(const ConsoleCapture&) = delete;
     ConsoleCapture& operator=(const ConsoleCapture&) = delete;
 
+    /** @brief What the destructor does, now: the sink has had everything when this returns, and gets no more. */
+    void stop();
+
   private:
     static void printed(const char* bytes, size_t len, void* self);
     void add(const char* bytes, size_t len);
