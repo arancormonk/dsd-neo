@@ -44,6 +44,7 @@
 #include <qtenvironmentvariables.h>
 #include <stdint.h>
 #include <utility>
+#include "../test_support/qt_fs_fixtures.h"
 #include "../test_support/qt_test_paths.h"
 #include "app_prefs.h"
 #include "decoder_host.h"
@@ -992,6 +993,29 @@ checkCsvFolder() {
     check(!folder.exists() && !QFile::exists(legacy) && !QFile::exists(hidden));
 }
 
+// Removing a list touches nothing where scan_lists is a link: what it names is not the app's.
+static void
+checkRemoveThroughALinkedFolder() {
+    ScanListsModel model;
+    check(model.add({{"name", "Linked"}, {"sourceType", "usb"}, {"entries", QVariantList{}}}));
+    const int row = model.count() - 1;
+    const QString uid = model.get(row).value("uid").toString();
+    const QTemporaryDir outside;
+    check(!uid.isEmpty() && outside.isValid());
+    const QString inFolder = outside.filePath(uid + "/kept.csv");
+    const QString beside = outside.filePath(uid + ".csv");
+    check(QDir().mkpath(outside.filePath(uid)));
+    for (const QString& path : {inFolder, beside}) {
+        QFile file(path);
+        check(file.open(QIODevice::WriteOnly) && file.write("id,type\n") > 0);
+    }
+    const QString lists = json_store_path("scan_lists");
+    check(json_store_remove_tree(lists) && dsd_test_qt_symlink(outside.path(), lists));
+    check(model.remove(row));
+    check(QFile::exists(inFolder) && QFile::exists(beside));
+    check(json_store_remove_tree(lists) && QFile::exists(inFolder));
+}
+
 namespace {
 // A host that keeps the argv of its last start.
 struct ArgvHost : DecoderHost {
@@ -1461,6 +1485,7 @@ main(int argc, char** argv) {
     checkCsvStem();
     checkCsvPathReadsAsSaved();
     checkCsvFolder();
+    checkRemoveThroughALinkedFolder();
     checkImportedListsNamedApart();
     checkCsvListWithoutUsableTargets(dir);
     model.update(0, {{"name", "Updated"}, {"uid", "replacement"}});

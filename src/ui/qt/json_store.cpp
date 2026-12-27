@@ -349,7 +349,7 @@ json_store_remove_tree(const QString& dir) {
     // "link/" and "link/." are looked at as the link, not as what it names. Cleaning would take "link/.." for the folder
     // the link is in, which it need not be.
     if (!QDir::isAbsolutePath(dir)
-        || QDir::fromNativeSeparators(dir).split(QLatin1Char('/')).contains(QLatin1String(".."))) {
+        || QDir::fromNativeSeparators(dir).split(QLatin1Char('/')).contains(QStringLiteral(".."))) {
         return false;
     }
     const QString path = QDir::cleanPath(dir);

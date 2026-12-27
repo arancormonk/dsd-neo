@@ -7,13 +7,13 @@
    read-only attribute there, which a folder ignores). */
 
 #include <QByteArray>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QString>
 #include <QtLogging>
 
 #ifdef _WIN32
-#include <QDir>
 #include <string>
 #include <windows.h>
 // After windows.h, which it needs.
@@ -43,6 +43,13 @@ dsd_test_qt_symlink(const QString& target, const QString& link) {
 #else
     return QFile::link(target, link);
 #endif
+}
+
+/** Make @p link a symbolic link to the folder @p target, which is gone by the time this returns. Windows makes a link to a
+    folder or to a file by what is there when it is made. */
+inline bool
+dsd_test_qt_symlink_to_gone_folder(const QString& target, const QString& link) {
+    return QDir().mkdir(target) && dsd_test_qt_symlink(target, link) && QDir().rmdir(target);
 }
 
 /** Takes this process's read or write access to a file or a folder away until restore(). Writing a folder is adding,

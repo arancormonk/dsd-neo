@@ -5146,12 +5146,15 @@ test_dangling_parent_keeps_the_record(void) {
     const QString folder = roots.external + QStringLiteral("/County (1a2b3c4d)");
     expect("dangling parent: the folder", write_owner_json(folder, QString(kUidA), QStringLiteral("County")));
     expect("dangling parent: a dangling link",
-           dsd_test_qt_symlink(QStringLiteral("nowhere"), folder + QStringLiteral("/sub")));
+           dsd_test_qt_symlink_to_gone_folder(folder + QStringLiteral("/nowhere"), folder + QStringLiteral("/sub")));
     append(journal_of(folder),
            publish_line(QStringLiteral("0000000000000952-1"), QStringLiteral("sub/r.wav"), 1754000000, 1));
     Store s(roots.list());
     s.pass();
     expect("dangling parent: the journal line stays", read_all(journal_of(folder)).contains("sub/r.wav"));
+    // Windows removes a link to a folder as a folder, which the scratch folder's own clean-up does not try.
+    const QString sub = folder + QStringLiteral("/sub");
+    expect("dangling parent: the link goes", QFile::remove(sub) || QDir().rmdir(sub));
 }
 
 /* Issue #902: a session start that cannot read the folder.json of a folder the worker is reading (the read saw it
@@ -6242,11 +6245,13 @@ test_open_recording_input(void) {
     make_file(file, 1001);
     expect("open: another size", ServedHost::openRecordingInput(file, known, &fp) == Input::Changed && fp == nullptr);
     // Under a dangling link the name was never looked up: not gone, changed.
-    expect("open: a dangling parent is no missing name",
-           dsd_test_qt_symlink(dir.path() + QStringLiteral("/nowhere"), dir.path() + QStringLiteral("/sub"))
-               && ServedHost::openRecordingInput(dir.path() + QStringLiteral("/sub/r.wav"), known, &fp)
-                      == Input::Changed
-               && !fp);
+    expect(
+        "open: a dangling parent is no missing name",
+        dsd_test_qt_symlink_to_gone_folder(dir.path() + QStringLiteral("/nowhere"), dir.path() + QStringLiteral("/sub"))
+            && ServedHost::openRecordingInput(dir.path() + QStringLiteral("/sub/r.wav"), known, &fp) == Input::Changed
+            && !fp);
+    const QString sub = dir.path() + QStringLiteral("/sub");
+    expect("open: the link goes", QFile::remove(sub) || QDir().rmdir(sub));
 #ifndef _WIN32 // which has no FIFO in a folder
     const QString fifo = dir.path() + QStringLiteral("/f.wav");
     expect("open: a FIFO, not waited on", mkfifo(dsd_qt::platform_path(fifo).constData(), 0600) == 0
