@@ -88,11 +88,17 @@ struct SessionArgPrefs {
        Off for the save checks (session_args_saved_row_error(), a scan list's Save): they judge a row as saved, and the
        structure is the start's to judge, with whatever the app's own extra options are then. */
     bool checkStructure = true;
+    /* Whether the app is a desktop window (session_args_set_desktop_window()): the extra options may then not name
+       what the window decides (session_args_window_extra_error()). */
+    bool desktopWindow = false;
 };
 
 /** @brief The app-wide defaults @p prefs holds, as a session starts with them; the struct's defaults for nullptr. The
  *         one mapping a saved system, Explore, search and a scan list share. */
 SessionArgPrefs session_args_prefs(const AppPrefs* prefs);
+
+/** @brief Say, once and before the first start, that the app is a desktop window: session_args_prefs() then says so. */
+void session_args_set_desktop_window(bool desktop);
 
 /** @brief Why session_args_build() refused; None means the argv is usable. */
 /** Shared token gate: refuse key display and grouped short options; retain
@@ -204,6 +210,8 @@ enum class SessionArgsError {
     /* Issue #708: extra options that say where call recordings go or delete them (-7, --wav-journal,
        --rdio-api-delete-after-upload): the app owns the folder, the journal and the deletion. */
     CallRecordingOption,
+    /* Extra options that take what the desktop window decides (session_args_window_extra_error()). */
+    WindowOption,
     /* Issue #708: a static WAV (-w) among the extra options while Record calls is on; the two cannot run together. */
     CallRecordingStaticWav,
     /* Issue #708: a per-call -P among the extra options while no storage is available for call recordings. */
@@ -362,6 +370,14 @@ QByteArray session_args_dmr_channels_csv(const QVariantMap& system);
  * never read as an option ("-c -7", "--input-level-warn-db -7"), and an option is never read as a value.
  */
 SessionArgsError session_args_recording_extra_error(const QString& tokens, bool recordCalls, bool noStorage = false);
+
+/**
+ * @brief Why the extra options @p tokens take what the desktop window decides, or None: WindowOption for a front end
+ * (--frontend, -N), a sound output (-o), a settings file or profile, the terminal's setup (--interactive-setup), and an
+ * option that prints something and ends (-h, --rtl-list, --print-config and the like) instead of listening. Walked as
+ * session_args_recording_extra_error() walks them.
+ */
+SessionArgsError session_args_window_extra_error(const QString& tokens);
 
 /**
  * @brief Why the extra options @p tokens take over the app's I/Q capture (issue #940, D3), or None: IqCaptureOption for

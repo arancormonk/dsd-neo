@@ -19,6 +19,7 @@
 #include "stored_int.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -768,6 +769,24 @@ session_args_recording_extra_error(const QString& tokens, bool recordCalls, bool
 }
 
 SessionArgsError
+session_args_window_extra_error(const QString& tokens) {
+    static constexpr std::array names{QLatin1String("--frontend"),        QLatin1String("--config"),
+                                      QLatin1String("--no-config"),       QLatin1String("--profile"),
+                                      QLatin1String("--strict-config"),   QLatin1String("--print-config"),
+                                      QLatin1String("--validate-config"), QLatin1String("--dump-config-template"),
+                                      QLatin1String("--list-profiles"),   QLatin1String("--interactive-setup"),
+                                      QLatin1String("--iq-info"),         QLatin1String("--rtl-list"),
+                                      QLatin1String("--airspy-list"),     QLatin1String("--calc-lcn")};
+    const QStringList options = option_tokens(tokens);
+    const bool owned = std::any_of(options.cbegin(), options.cend(), [](const QString& token) {
+        return token == QLatin1String("-N") || token == QLatin1String("-o") || token == QLatin1String("-h")
+               || std::any_of(names.cbegin(), names.cend(),
+                              [&token](QLatin1String name) { return long_option_is(token, name); });
+    });
+    return owned ? SessionArgsError::WindowOption : SessionArgsError::None;
+}
+
+SessionArgsError
 session_args_capture_extra_error(const QString& tokens) {
     const QStringList options = option_tokens(tokens);
     const bool owned = std::any_of(options.cbegin(), options.cend(), [](const QString& token) {
@@ -975,8 +994,11 @@ session_args_scan_extras_error(const SessionArgPrefs& prefs) {
     if (session_args_capture_extra_error(typed.extraArgs) != SessionArgsError::None) {
         return session_args_error_text(SessionArgsError::IqCaptureOption);
     }
-    return session_args_error_text(
-        session_args_recording_extra_error(typed.extraArgs, typed.recordCalls, typed.recordingUnavailable));
+    const SessionArgsError recording =
+        session_args_recording_extra_error(typed.extraArgs, typed.recordCalls, typed.recordingUnavailable);
+    return session_args_error_text(recording == SessionArgsError::None && typed.desktopWindow
+                                       ? session_args_window_extra_error(typed.extraArgs)
+                                       : recording);
 }
 
 /* Why a scan session over @p csvPaths cannot be built from @p list and @p prefs, or empty: the extra options, the
@@ -1351,6 +1373,9 @@ constexpr SessionArgsErrorText k_error_texts[] = {
     {SessionArgsError::CallRecordingOption,
      "The app decides where call recordings are saved and when they are deleted. Remove -7, --wav-journal and "
      "--rdio-api-delete-after-upload from the extra decoder arguments."},
+    {SessionArgsError::WindowOption,
+     "On a desktop the app sets the display, the sound output and the settings file itself. Remove options such as -N, "
+     "-o, -h, --frontend and --config from the extra decoder arguments."},
     {SessionArgsError::CallRecordingStaticWav,
      "The -w option records to one file and can't run while Record calls is on. Remove it from the extra decoder "
      "arguments, or turn off Record calls in Settings."},
@@ -1825,7 +1850,10 @@ session_args_extra_error(const QVariantMap& system, const QString& tokens, const
     if (capture != SessionArgsError::None) {
         return capture;
     }
-    return session_args_recording_extra_error(tokens, prefs.recordCalls, prefs.recordingUnavailable);
+    const SessionArgsError recording =
+        session_args_recording_extra_error(tokens, prefs.recordCalls, prefs.recordingUnavailable);
+    return recording == SessionArgsError::None && prefs.desktopWindow ? session_args_window_extra_error(tokens)
+                                                                      : recording;
 }
 
 bool
@@ -2697,9 +2725,18 @@ SessionArgsBuilder::setSavedSystems(const SavedSystemsModel* systems) {
     m_systems = systems;
 }
 
+/* The UI's thread alone reads and sets it. */
+static bool g_desktop_window = false;
+
+void
+session_args_set_desktop_window(bool desktop) {
+    g_desktop_window = desktop;
+}
+
 SessionArgPrefs
 session_args_prefs(const AppPrefs* prefs) {
     SessionArgPrefs out;
+    out.desktopWindow = g_desktop_window;
     if (prefs != nullptr) {
         out.gainDb = prefs->gainDb();
         out.ppm = prefs->ppm();
@@ -2862,6 +2899,7 @@ session_args_error_code(SessionArgsError error) {
         {SessionArgsError::TetraNeedsIq, "tetra-needs-iq"},
         {SessionArgsError::TetraRate, "tetra-rate"},
         {SessionArgsError::RecordingMissing, "recording-missing"},
+        {SessionArgsError::WindowOption, "window-option"},
         {SessionArgsError::CallRecordingOption, "call-recording-option"},
         {SessionArgsError::CallRecordingNoStorage, "call-recording-option"},
         {SessionArgsError::CallRecordingStaticWav, "call-recording-static-wav"},
