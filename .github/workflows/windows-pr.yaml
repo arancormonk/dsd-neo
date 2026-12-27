@@ -422,16 +422,6 @@ jobs:
           -R '^(UI_QT_|ENGINE_TRUNK_SCAN_SCAN_LIST$|ENGINE_TRUNK_SCAN_RUNNING_RECEIVER(_LEVEL)?$)'
           -LE '^qml$' --parallel 3 --output-on-failure
 
-      # Temporary, for one run: this suite ended without a word in the Debug build.
-      - name: Licences suite in the Debug build
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $env:PATH = "$PWD/vcpkg_installed/x64-windows-dynamic/debug/bin;$env:PATH"
-          ctest --test-dir build/win-msvc-debug -R '^UI_QT_QML_LICENSES_SCREEN$' --output-on-failure
-          exit $LASTEXITCODE
-
       # The same sources and vcpkg packages, optimized and with the release Qt.
       # The tests keep their assertions.
       - name: Configure (MSVC RelWithDebInfo, for the QML suites)
@@ -470,6 +460,16 @@ jobs:
         if: ${{ !cancelled() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') }}
         shell: bash
         run: bash tools/check_test_tmp_leftovers.sh build/win-msvc-debug
+
+      # Temporary, for one run: this suite ended without a word in the Debug build.
+      - name: Licences suite in the Debug build
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD/vcpkg_installed/x64-windows-dynamic/debug/bin;$env:PATH"
+          ctest --test-dir build/win-msvc-debug -R '^UI_QT_QML_LICENSES_SCREEN$' --output-on-failure
+          exit $LASTEXITCODE
 
       - name: Check the temp folders of the QML suites
         if: ${{ !cancelled() && (steps.qml-test.outcome == 'success' || steps.qml-test.outcome == 'failure') }}

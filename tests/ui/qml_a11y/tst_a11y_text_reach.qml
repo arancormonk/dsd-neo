@@ -261,7 +261,7 @@ Item {
             }},
             {file: "SiteChooserSheet"},
             {file: "SiteSheet"},
-            // With its first frame: the scale has no labels before it.
+            // As opened it still waits for its first frame; with every branch shown it has one, or the scale has no labels.
             {file: "SpectrumScreen", ready: function () { return spectrum.hasData; }},
             {file: "SquelchSheet"},
             // Issue #828: one notice of each kind, through the production list.
@@ -458,16 +458,12 @@ Item {
         // A heading or an alert line TalkBack's swipes skip (not focusable) is unreached too: a heading's section
         // would be heard without it, the "(none announced)" lines of the Network sheet among them, and an alert
         // (History's save warning, a failed export) not at all.
-        // @p unread, when given, collects the texts behind them ({item, line}).
-        function unexplained(scope, skipped, where, unread) {
+        function unexplained(scope, skipped, where) {
             var problems = [];
             var found = testContext.unreachedTexts(scope, skipped);
             for (var i = 0; i < found.length; ++i) {
-                if (explained(found[i], problems))
-                    continue;
-                problems.push(where + ": " + describe(found[i]));
-                if (unread)
-                    unread.push({item: found[i].item, line: where + ": " + describe(found[i])});
+                if (!explained(found[i], problems))
+                    problems.push(where + ": " + describe(found[i]));
             }
             var stops = testContext.unfocusableTextNodes(scope);
             for (var h = 0; h < stops.length; ++h) {
@@ -501,8 +497,18 @@ Item {
             else if (typeof item.open === "function")
                 item.open();
             item.visible = true;
-            if (spec.ready !== undefined)
-                tryVerify(spec.ready, 5000, spec.file + " has what it shows");
+        }
+        // Until no name has changed for a while. One look follows: what is unread then is reported, not tried again.
+        function waitForQuietNames() {
+            for (var i = 0; i < 50; ++i) {
+                testContext.startAccessibilityCount();
+                wait(100);
+                var said = testContext.accessibilityCount().types["NameChanged"] || 0;
+                testContext.stopAccessibilityCount();
+                if (!said)
+                    return;
+            }
+            fail("the names never come to rest");
         }
         function reveal(item) {
             var kids = item.children || [];
@@ -658,6 +664,8 @@ Item {
         function test_3_every_branch_shown(data) {
             var item = build(data.spec);
             open(item, data.spec);
+            if (data.spec.ready !== undefined)
+                tryVerify(data.spec.ready, 5000, data.spec.file + " has what it shows");
             // Every branch shown at once changes what moving readings show without a step; a short period lets
             // their names catch up before the walk.
             Ui.Navigation.speechPeriodMs = 10;
@@ -667,33 +675,20 @@ Item {
             Ui.Navigation.modals = isSheet(item) ? [item] : [];
             waitForRendering(host);
             // A group whose rows the reveal rebuilt names them once the rebuild is over (SpeechPacer), later where timers
-            // are late: what is still unread after a second is never read.
-            var modals = Ui.Navigation.modals;
-            var problems = [];
-            var unread = [];
+            // are late.
+            waitForQuietNames();
+            Ui.Navigation.speechPeriodMs = 5000;
             everyBranchShown = true;
             try {
-                for (var tries = 0; tries === 0 || (problems.length && tries < 20); ++tries) {
-                    Ui.Navigation.modals = modals;
-                    wait(50);
-                    problems = unexplained(item, nested, data.spec.file, unread);
-                    for (var i = 0; i < nested.length; ++i) {
-                        Ui.Navigation.modals = [nested[i]];
-                        problems = problems.concat(unexplained(nested[i], sheetsWithin(nested[i], []),
-                                                               data.spec.file + " > " + (nested[i].objectName || nested[i].accessibleName), unread));
-                    }
-                }
-                // One that is gone was never read: only a text still shown can have found its reader.
-                if (!problems.length) {
-                    for (var u = 0; u < unread.length; ++u) {
-                        if (!unread[u].item || !unread[u].item.visible)
-                            problems.push(unread[u].line + " went away unread");
-                    }
+                var problems = unexplained(item, nested, data.spec.file);
+                for (var i = 0; i < nested.length; ++i) {
+                    Ui.Navigation.modals = [nested[i]];
+                    problems = problems.concat(unexplained(nested[i], sheetsWithin(nested[i], []),
+                                                           data.spec.file + " > " + (nested[i].objectName || nested[i].accessibleName)));
                 }
             } finally {
                 everyBranchShown = false;
             }
-            Ui.Navigation.speechPeriodMs = 5000;
             dispose(item);
             compare(problems.length, 0, report(problems));
         }

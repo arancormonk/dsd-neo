@@ -699,13 +699,13 @@ Item {
             testContext.setMetric("snrValid", true);
             waitForRendering(app.contentItem);
             // Until the names the new reading changes have been said, which a late timer puts off.
-            tryVerify(function () {
+            for (var said = 1, looks = 0; said && looks < 100; ++looks) {
                 testContext.startAccessibilityCount();
                 wait(50);
-                var said = typed(testContext.accessibilityCount(), "NameChanged");
+                said = typed(testContext.accessibilityCount(), "NameChanged");
                 testContext.stopAccessibilityCount();
-                return said === 0;
-            }, 5000, "the names come to rest");
+            }
+            compare(said, 0, "the names come to rest");
             testContext.startAccessibilityCount();
             testContext.tickMetrics(20);
             wait(50);
@@ -717,16 +717,16 @@ Item {
             Ui.Navigation.speechPeriodMs = pace;
             testContext.startAccessibilityCount();
             var changes = 0;
-            var start = Date.now();
+            var start = testContext.monotonicMs();
             // Over eight periods, so a pace twice as fast shows, and at least 40 ticks, so one rename a tick does.
-            while (changes < 40 || Date.now() - start < 8 * pace) {
+            while (changes < 40 || testContext.monotonicMs() - start < 8 * pace) {
                 // From 9.0 dB up and a CFO from 0 Hz to thousands: the readings change width as well as value.
                 testContext.setMetric("snrDb", 9 + changes * 0.1);
                 testContext.setMetric("cfoHz", (changes % 2 ? 1 : -1) * changes * 37);
                 ++changes;
                 wait(10);
             }
-            var elapsed = Date.now() - start;
+            var elapsed = testContext.monotonicMs() - start;
             var counts = testContext.accessibilityCount();
             testContext.stopAccessibilityCount();
             var strip = findChild(monitor, "signalStrip");
@@ -743,7 +743,7 @@ Item {
             var renames = renamesByOwner(counts);
             var most = Math.min(Math.ceil(elapsed / pace) + 1, changes / 4);
             verify(renames.signalStrip >= 1 && renames.signalStrip <= most, "the strip renamed " + renames.signalStrip
-                   + " times for " + changes + " ticks in " + elapsed + " ms (at most " + most + "): "
+                   + " times for " + changes + " ticks in " + Math.round(elapsed) + " ms (at most " + most + "): "
                    + JSON.stringify(renames));
             verify(renames.monitorDetailsRow >= 1 && renames.monitorDetailsRow <= most, "the summary redescribed "
                    + renames.monitorDetailsRow + " times: " + JSON.stringify(renames));
