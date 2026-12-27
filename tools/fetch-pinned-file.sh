@@ -49,13 +49,27 @@ sha256_of() {
   fi
 }
 
+# One download, without a retry of its own. The Windows runner has curl and may lack wget.
+if command -v wget > /dev/null 2>&1; then
+  tool=wget
+  download_to() {
+    wget --no-verbose --tries=1 --timeout=30 -O "$1" "$url"
+  }
+else
+  tool=curl
+  download_to() {
+    curl --fail --silent --show-error --location --connect-timeout 30 --speed-limit 1 --speed-time 30 \
+      --output "$1" "$url"
+  }
+fi
+
 # Beside the destination, so the rename that installs it cannot leave part of a file.
 download=$(mktemp "$dest.XXXXXX")
 trap 'rm -f "$download"' EXIT
 attempt=1
 while true; do
   status=0
-  wget --no-verbose --tries=1 --timeout=30 -O "$download" "$url" || status=$?
+  download_to "$download" || status=$?
   if ((status == 0)); then
     actual=$(sha256_of "$download")
     if [[ "$actual" == "$want" ]]; then
@@ -63,7 +77,7 @@ while true; do
     fi
     problem="its SHA256 is $actual, not the pinned $want"
   else
-    problem="wget exit status $status"
+    problem="$tool exit status $status"
   fi
   if ((attempt >= attempts)); then
     echo "Could not get the pinned $url after $attempt attempts: $problem." >&2

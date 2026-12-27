@@ -4944,6 +4944,25 @@ cmake --build --preset dev-debug -j --target dsd-neo_test_ui_qt_qml
 ctest --preset dev-debug -L qml --output-on-failure
 ```
 
+CI runs these tests on Linux (`Qt UI tests (host Qt)` in `android-ci`, and again with ASan and UBSan), macOS (`macOS •
+Qt UI tests (arm64)` in `macos-ci`) and Windows (`Windows • Qt UI tests (MSVC x64)` in `windows-pr`, whose push-side
+twin in `windows-ctest-seed` fills its caches), each with the Qt version the APK ships. The suites labelled `qml` run on
+Linux only so far. Every job builds the target `dsd-neo_qt_ui_tests`, which takes in each `dsd-neo_test_ui_qt_*`
+executable by its name, so a new test needs no workflow change. Qt for Windows comes from Qt's own archives, pinned in
+`tools/ci-dependency-pins.env` and installed by `tools/ci_fetch_qt_windows.sh`; the other two use aqtinstall.
+
+A Qt test that touches files keeps to what all three platforms share:
+
+- `dsd_test_qt_isolate_paths()` (`tests/test_support/qt_test_paths.h`), called once the test has set its organization and
+  application names, gives it stores of its own. Only Linux finds them through `XDG_*`: elsewhere they are the folders
+  Qt's test mode gives those names, cleared at the start and at the end. Ask `QStandardPaths` where they are.
+- `dsd_test_qt_symlink()` (`tests/test_support/qt_fs_fixtures.h`) makes a symbolic link; `QFile::link()` makes a shortcut
+  on Windows.
+- `DsdTestDeniedAccess` takes read or write access to a file or a folder away and gives it back. On Windows
+  `QFile::setPermissions()` changes only the read-only attribute, which a folder ignores.
+- `dsd_test_qt_owner_only()` checks that a file is its owner's alone by the mode bits. Windows has none: there a file
+  takes its folder's access list, and the app's folder is the user's own.
+
 Each carries its own headless environment (offscreen platform, software renderer)
 in the CTest registration, so it needs no window server and no GPU. Off Windows that
 environment also sets `TZ=America/Los_Angeles`, a zone west of UTC with daylight saving,
@@ -4957,8 +4976,7 @@ reads no IANA name in `TZ`).
 `UI_QT_DISPLAY_SCALE` (the Android display-size follow) uses Qt's private
 `Qt6::GuiPrivate` module, whose Linux package needs the XKB development files
 (`libxkbcommon-dev` on Debian and Ubuntu). It is left unregistered with a `STATUS`
-message when the module is missing; android-ci installs the package and builds the
-target by name.
+message when the module is missing; the CI jobs fail when it is not registered.
 
 The QML suites, and the C++ cases that load a production screen (`UI_QT_CONTROLLER`,
 `UI_QT_RADIO_REFERENCE`), run the QML collector to completion, as the app does: each calls
