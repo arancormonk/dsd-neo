@@ -33,12 +33,12 @@ chmod +x "$WORK/bin/cppcheck"
 # run_case ARGS...: the targets cppcheck was given (its trailing arguments, which
 # are paths and not options or their values) are left in $WORK/targets.
 run_case() {
-  (cd "$REPO" && PATH="$WORK/bin:$PATH" FAKE_CPPCHECK_ARGS="$WORK/args" CPPCHECK_BUILD_DIR="$WORK/cache" \
+  if ! (cd "$REPO" && PATH="$WORK/bin:$PATH" FAKE_CPPCHECK_ARGS="$WORK/args" CPPCHECK_BUILD_DIR="$WORK/cache" \
     DSD_PFFFT_SOURCE_DIR="$WORK/pffft" DSD_TETRA_CRYPTO_SOURCE_DIR="$WORK/tetra" \
-    ./tools/cppcheck.sh "$@") > "$WORK/out" 2>&1 || {
+    ./tools/cppcheck.sh "$@") > "$WORK/out" 2>&1; then
     cat "$WORK/out" >&2
     exit 1
-  }
+  fi
   sed '1,/^--template=/d' "$WORK/args" | sort | paste -sd ' ' - > "$WORK/targets"
 }
 
