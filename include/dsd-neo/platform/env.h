@@ -114,13 +114,13 @@ void dsd_env_note_process_change(void);
 class dsd_env_value {
   public:
     explicit dsd_env_value(const char* name) {
-        char small[128];
-        size_t need = dsd_env_copy(name, small, sizeof small);
+        char on_stack[128]; // windows.h makes "small" a macro
+        size_t need = dsd_env_copy(name, on_stack, sizeof on_stack);
         if (need == 0) {
             return;
         }
-        if (need <= sizeof small) {
-            text_.assign(small, need - 1U);
+        if (need <= sizeof on_stack) {
+            text_.assign(on_stack, need - 1U);
             set_ = true;
             return;
         }

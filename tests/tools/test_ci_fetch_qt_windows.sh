@@ -87,7 +87,7 @@ run_fetch() {
   mkdir "$WORK/out"
   rc=0
   env PATH="$WORK/bin:$PATH" FAKE_DIR="$WORK" CI_FETCH_ATTEMPTS=1 \
-    bash "$WORK/repo/tools/ci_fetch_qt_windows.sh" "$@" > "$WORK/log" 2>&1 || rc=$?
+    "$BASH" "$WORK/repo/tools/ci_fetch_qt_windows.sh" "$@" > "$WORK/log" 2>&1 || rc=$?
 }
 
 # --- The three modules of the pinned version are fetched and unpacked into one kit. ---
