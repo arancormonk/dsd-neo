@@ -5694,6 +5694,15 @@ main(int argc, char** argv) {
         expect("the state carries an event ring", state.event_history_s != nullptr);
         if (state.event_history_s != nullptr) {
             Event_History* staged = &state.event_history_s[0].Event_History_Items[0];
+            /* Issue #1085: with no channel either, its protocol names it, on both slots' lines. */
+            unnamed.slot = 1U;
+            expect("a tg-0 call opens on slot 2",
+                   dsd_call_state_observe(&state, &unnamed, DSD_CALL_BOUNDARY_BEGIN) == 1);
+            model.refresh(&opts, &state);
+            expect("a call with a source and no name goes by its protocol",
+                   model.slot1CallName() == QStringLiteral("NXDN call")
+                       && model.slot2CallName() == QStringLiteral("NXDN call"));
+            expect("the second slot's call ends", dsd_call_state_end(&state, 1U, 50.5) == 1);
             DSD_SNPRINTF(staged->channel_label, sizeof(staged->channel_label), "%s", "Fire Dispatch");
             model.refresh(&opts, &state);
             expect("the slot exposes its scan channel", model.slot1Channel() == QStringLiteral("Fire Dispatch"));

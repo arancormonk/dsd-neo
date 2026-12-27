@@ -6611,6 +6611,7 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/app_control/access_code_view.c
         ${PROJECT_SOURCE_DIR}/src/app_control/site_identity_record.c
         ${PROJECT_SOURCE_DIR}/src/core/util/received_identity_site.c
+        ${PROJECT_SOURCE_DIR}/src/core/util/synctype.c
     )
     target_include_directories(
         dsd-neo_test_ui_qt_call_history_model

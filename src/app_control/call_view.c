@@ -200,6 +200,15 @@ staged_channel_label(const dsd_state* state, uint8_t slot, char* out, size_t out
     DSD_SNPRINTF(out, out_size, "%s", staged->channel_label);
 }
 
+/* Whether a call nothing names takes its history's name (dsd_call_unnamed_name()): a live one of which only the source is
+   known (issue #1085), and a played one that names no target; the target stays empty. A live private call, or one that
+   names no party, takes none: its surface words it by its kind or its protocol. */
+static int
+call_takes_unnamed_name(const dsd_call_snapshot* call, const dsd_app_slot_call* out) {
+    const int source_only = (out->src_id != 0U || out->src_text[0] != '\0') && out->tg_id == 0U;
+    return call->replay != 0U || (source_only && call->kind != DSD_CALL_KIND_PRIVATE_VOICE);
+}
+
 /**
  * @brief Fill @c channel, @c tg_label and @c name for a call the slot line is going to show.
  *
@@ -249,36 +258,11 @@ slot_call_name(const dsd_state* state, uint8_t slot, const dsd_call_snapshot* ca
         (!dsd_call_target_text_is_name(call->protocol, out->tg_id, call->target_text) && out->channel[0] != '\0')
             ? out->channel
             : out->tg_text;
-    /* A played call whose file names no target has its history's name; the target stays empty. */
-    if (fallback[0] == '\0' && call->replay != 0U) {
-        fallback = dsd_call_played_fallback_name(call->protocol, call->kind == DSD_CALL_KIND_PRIVATE_VOICE);
+    if (fallback[0] == '\0' && call_takes_unnamed_name(call, out)) {
+        dsd_call_unnamed_name(call->protocol, call->kind == DSD_CALL_KIND_PRIVATE_VOICE, out->name, sizeof(out->name));
+        return;
     }
     DSD_SNPRINTF(out->name, sizeof(out->name), "%s", fallback);
-}
-
-/**
- * @brief The protocol's display name for @c protocol_label: the sync table's name, except where that names a frame type
- * or a protocol family rather than the protocol (X2-TDMA, ProVoice, EDACS, D-STAR, M17). Empty for analog, whose
- * channel names its call, for the generic digital sync (no protocol) and for no sync.
- */
-static void
-slot_protocol_label(int protocol, char* out, size_t out_size) {
-    const char* label = dsd_synctype_to_string(protocol);
-    if (DSD_SYNC_IS_X2TDMA(protocol)) {
-        label = "X2-TDMA";
-    } else if (DSD_SYNC_IS_PROVOICE(protocol)) {
-        label = "ProVoice";
-    } else if (DSD_SYNC_IS_EDACS_ONLY(protocol)) {
-        label = "EDACS";
-    } else if (DSD_SYNC_IS_DSTAR(protocol)) {
-        label = "D-STAR";
-    } else if (DSD_SYNC_IS_M17(protocol)) {
-        label = "M17";
-    } else if (protocol == DSD_SYNC_ANALOG || protocol == DSD_SYNC_DIGITAL || strcmp(label, "NONE") == 0
-               || strcmp(label, "UNKNOWN") == 0) {
-        label = "";
-    }
-    DSD_SNPRINTF(out, out_size, "%s", label);
 }
 
 int
@@ -396,7 +380,7 @@ dsd_app_slot_call_view(const dsd_state* state, uint8_t slot, double now_m, dsd_a
 static void
 slot_call_parties(const dsd_state* state, const dsd_call_snapshot* call, dsd_app_slot_call* out) {
     out->kind = (uint8_t)call->kind;
-    slot_protocol_label(call->protocol, out->protocol_label, sizeof(out->protocol_label));
+    DSD_SNPRINTF(out->protocol_label, sizeof(out->protocol_label), "%s", dsd_synctype_protocol_label(call->protocol));
     /* A target that has not decoded has no text: "0" would read as a talkgroup numbered zero. */
     if (call->target_text[0] != '\0') {
         DSD_SNPRINTF(out->tg_text, sizeof(out->tg_text), "%s", call->target_text);

@@ -3215,8 +3215,8 @@ suite runs under this compiler.
   imported names. The row keeps the mark (`Event_History::replay`, the committed row too; no store writes it): with it a
   0 ID or an empty text is one the file left out, so the per-call WAV's name leaves the party out
   (`wav_rename_build_metadata()`, `TGT__SRC_5678`), and the Qt and Android history logs a call with no target
-  (`ring_item_display_kind()`, which drops a live one as noise), named as the live view names it
-  (`dsd_call_played_fallback_name()`: `YSF call`, `ProVoice call`, `Private call`), a placeholder and no destination
+  as an ordinary row (a live one too: "A call that nothing names" under the history list), named as the live view names it (`dsd_call_unnamed_name()`: `YSF call`, `ProVoice call`, `Private call`), a
+  placeholder and no destination
   when rows merge (`row_textual_destination()`). YSF under `from` and `to` as text (`sdrtrunk_json_copy_text()`, which
   decodes the writer's `\"` and `\\`, the two escapes the shape allows there), with no numeric ID, plain voice kind and
   `identity_unread`, so it is never exported. Both have `DSD_CALL_REPLAY_VOICE` once a voice frame of them played, and a
@@ -10120,7 +10120,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   Stale, or ended for any reason, it reads idle: no ended hold. `identityless` marks a shown line naming no party
   (that call and the exemptions above; analog reads 0). A played ProVoice or YSF file's call that names no one is
   shown once a frame of it has played (`DSD_CALL_REPLAY_VOICE`), and idle before; one that names no target takes its
-  history's name as its `name` (`dsd_call_played_fallback_name()`), its target fields empty. Decided limits: after a
+  history's name as its `name` (`dsd_call_unnamed_name()`), its target fields empty; so does a live group call of which only the source is known. Decided limits: after a
   missed terminator a later
   identity-less transmission on the slot reuses the stale epoch and shows its earlier start (history merges the same
   way); a false voice sync on a still-open gate, or burst F voice decoded after its own LC sent the receiver back to
@@ -24898,8 +24898,10 @@ Qt Quick frontend (`src/ui/qt`):
     (`tryMerge()`) adopts a fragment's value by `call_history_fold_adopts()`: the newest fragment with a known value
     wins, unknown never erases known, and equal provenance adopts, since that is the same fragment filling itself in.
     So fragments folded in any arrival order give the same row. `merge_source_label()` runs on the same rule, with its
-    behaviour unchanged. `rows_mergeable()` never looks at the frequency: a trunked conversation lands on several voice
-    channels, and splitting on frequency would undo the fold, so the merged row shows the newest fragment's frequency.
+    behaviour unchanged. `rows_mergeable()` looks at the frequency, the slot and the access code only for two calls with no IDs at all
+    (`target_less_rows_same_destination()`: one slot, no known frequency or code that differs; the frequency alone where only text names a party): a trunked conversation
+    lands on several voice channels, and splitting on frequency would undo the fold, so the merged row shows the newest
+    fragment's frequency.
   - Seen ratchet: `SeenState` keeps the `freqHz`, `acKind` and `ac` last read. `call_history_seen_absorb_fill()`
     counts unknown -> known on a re-read ring row as an advance, so a committed row whose frequency or code the core
     filled in place re-ingests as an update while its end and source stay. A change from one known value to another
@@ -25038,6 +25040,24 @@ Qt Quick frontend (`src/ui/qt`):
       the same way. The Talkgroups screen's heard cards leave out a private call's radio (`heardTalkgroups()`,
       `TalkgroupListModel::heardFromRoles()` by the `gi` role; not knowing counts as before), and the History CSV export
       ends with `call_kind` (`talkgroup`, `radio`, `unknown`; empty without a target).
+    - A call that nothing names (issue #1085): a committed digital voice item, not of a played recording
+      (`Event_History::replay`), with no talkgroup, target text, imported name, channel or service (`item_is_unnamed()`, `Row::unnamed`, persisted `un`) is named by `dsd_call_unnamed_name()`
+      ("Private call", else its protocol, `dsd_synctype_protocol_label()`, as in "DMR call", else "Voice call"), with `tg`
+      0, which no surface prints. The core's commit is the only noise rule. It merges with no row, another run's of the same
+      capture included.
+      It is not logged at once: the core can still name a committed call while it is its slot's last and its transmission
+      is reacquired (`watchdog_event_staged_row_merges()`, `DSD_CALL_REACQUIRE_GAP_S`), and named, it belongs in its
+      conversation. So the walk holds a slot's newest voice item when nothing names it (`WaitingCall`), for
+      `kNamingWaitMs` of real time, until the slot's next call or until its ring holds it no longer; `saveNow()`, a new
+      session, a teardown and the background tap's start and stop log it at once. Its seen key is its fragment's
+      (`unnamed_seen_key()`), no named call's, so the reading that names it is new to the log. A later reading replaces the logged row,
+      which holds that one fragment (`rereadUnnamed()`); one that names the call (a notice committed it while it was on
+      the air) is filed as any new call in its place (`nameUnnamed()`): in a row of its own it keeps the uid, in its
+      conversation it takes that row's, and what showed the old row keeps what it had read. Its talkgroup is heard then:
+      until it has a name a proof teaches nothing.
+    - EDACS standard addressing spells a target of 0, decoded or not, as "000_AFS_00_000", and an unknown radio as
+      "LID_UNK". The row keeps the text, which tells it from an all-call when rows merge; `NameRole` (`shownName()`) shows
+      "Group 0" when a grant said so (`Row::edacsGroupZero`, persisted `ez`), else the channel or the unnamed call's name.
     - Payload: every row, voice and notice alike, keeps its message text (`messageText`, with its provenance) and its
       GPS text with the structured position (`gpsText`, `Row::Position`: lat/lon x 1e7, error, flags, kind, rev,
       process instance, receive time), read from `Event_History::text_message`, `gps_s` and `pos`; the ring's position

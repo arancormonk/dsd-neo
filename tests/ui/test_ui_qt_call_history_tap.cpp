@@ -32,6 +32,7 @@
 #include <QChar>
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -69,6 +70,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/core/synctype_ids.h>
 #include <memory>
 #include <qflags.h>
 #include <stdint.h>
@@ -489,6 +491,76 @@ test_clear_while_suspended(void) {
     gui_ingest(relaunched);
     expect("the cleared calls stay cleared across a relaunch",
            relaunched.count() == 3 && rows_in_tg_range(relaunched, 34201U, 34203U) == 3);
+}
+
+/* Issue #1085: a call that nothing names waits in the tap too. Named meanwhile, it is found by its name; else it is found once
+ * the wait is over, with nothing new in the ring, or when the tap stops. */
+void
+test_unnamed_call_while_suspended(void) {
+    const time_t when = 1754840000;
+    const auto commit = [](Decoder& decoder) {
+        decoder.commit(0, 0U, 77U, when);
+        Event_History* item = &decoder.state->event_history_s[0].Event_History_Items[1];
+        item->systype = DSD_SYNC_DMR_BS_VOICE_POS;
+        item->gi = -1;
+        decoder.publish();
+        return item;
+    };
+
+    enum { NamedInTime, WaitOver, Stopped, Count };
+
+    static const char* const names[Count] = {"Call to 35001", "DMR call", "DMR call"};
+    for (int way = 0; way < Count; way++) {
+        resetStorage();
+        // Long enough that no pause of this test ends it, except where its end is what is waited for.
+        CallHistoryModel::setNamingWaitForTest(way == WaitOver ? 1000U : 3600000U);
+        Decoder decoder;
+        {
+            CallHistoryModel model;
+            start_tap(model);
+            gui_ingest(model);
+            if (way == NamedInTime) {
+                // Named in time it is spilled once, as a part of its conversation.
+                decoder.commit(0, 35001U, 77U, when - 9);
+                Event_History* before = &decoder.state->event_history_s[0].Event_History_Items[1];
+                before->systype = DSD_SYNC_DMR_BS_VOICE_POS;
+                before->gi = -1;
+                decoder.publish();
+                gui_ingest(model);
+            }
+            set_app_state(Qt::ApplicationSuspended);
+            Event_History* item = commit(decoder);
+            model.waitForBackgroundPollForTest();
+            if (way == NamedInTime) {
+                item->target_id = 35001U;
+                decoder.extendNewest(0, 0);
+                decoder.publish();
+            }
+            QElapsedTimer waited;
+            waited.start();
+            while (way != Stopped && waited.elapsed() < 60000 && spill_lines() == 0) {
+                model.waitForBackgroundPollForTest();
+            }
+            expect("the tap spills it once: named, or when the wait is over", way == Stopped || spill_lines() == 1);
+            set_app_state(Qt::ApplicationActive);
+            // The handoff alone, before the ring is read: what the tap found.
+            model.refresh(nullptr, nullptr);
+            const QString name = model.data(model.index(0), CallHistoryModel::NameRole).toString();
+            expect("what the tap found", model.count() == 1 && name == QString::fromLatin1(names[way])
+                                             && model.data(model.index(0), CallHistoryModel::DurationSecsRole).toInt()
+                                                    == (way == NamedInTime ? 13 : 4));
+            gui_ingest(model);
+            model.logWaitingForTest();
+            expect("the ring adds none", model.count() == 1);
+            model.saveNow();
+            settle_save(model);
+        }
+        CallHistoryModel relaunched;
+        gui_ingest(relaunched);
+        relaunched.logWaitingForTest();
+        expect("a relaunch adds none", relaunched.count() == 1);
+    }
+    CallHistoryModel::setNamingWaitForTest(1000U);
 }
 
 /* A clear made after the app returned but before the first ingest hands the tap off rather than restarting it in the
@@ -1506,6 +1578,107 @@ test_heard_last_call_of_a_during_b_start(void) {
     expect("A during B: nothing else", sink.seen.size() == 4);
 }
 
+/* Issue #1085: a logged call whose talkgroup, forgotten since, comes while the app is away is a talkgroup heard then. A ring that
+ * is replaced leaves its waiting call to the spill as the oldest of what the tap holds. */
+void
+test_first_name_through_the_tap(void) {
+    resetStorage();
+    RecordingHeardSink sink;
+    CallHistoryModel model;
+    start_tap(model);
+    model.setHeardSink(&sink);
+    start_saved(model, QStringLiteral("sys-a"));
+    Decoder decoder;
+    decoder.commit(0, 0U, 99U, 1755350000);
+    Event_History* item = &decoder.state->event_history_s[0].Event_History_Items[1];
+    item->systype = DSD_SYNC_P25P1_POS;
+    decoder.publish();
+    gui_ingest(model);
+    model.logWaitingForTest();
+    expect("tap name: logged", model.count() == 1 && sink.seen.isEmpty());
+    model.heardForgotten(QStringLiteral("sys-a"), 43150U);
+    const quint64 forgotten = model.heardSerial();
+    set_app_state(Qt::ApplicationSuspended);
+    item->target_id = 43150U;
+    prove_newest(decoder, 0, 43150U);
+    decoder.extendNewest(0, 0);
+    decoder.publish();
+    model.waitForBackgroundPollForTest();
+    set_app_state(Qt::ApplicationActive);
+    model.refresh(nullptr, nullptr);
+    expect("tap name: heard once, in its row",
+           model.count() == 1 && sink.seen.size() == 1 && sink.count(QStringLiteral("sys-a"), 43150U) == 1);
+    expect("tap name: after the Forget", model.heardSerial() > forgotten);
+}
+
+/* Issue #1085: a capture played again whose call gets its name from the tap is that call, however deep in the log. */
+void
+test_replayed_first_name_through_the_tap(void) {
+    resetStorage();
+    CallHistoryModel model;
+    start_tap(model);
+    const time_t when = 1755370000;
+    const auto p25 = [](Decoder& decoder, uint32_t tg) {
+        decoder.commit(0, tg, 77U, when);
+        Event_History* item = &decoder.state->event_history_s[0].Event_History_Items[1];
+        item->systype = DSD_SYNC_P25P1_POS;
+        return item;
+    };
+    Decoder first;
+    p25(first, 35001U);
+    first.commitCalls(0, 40, 36001U, when + 600);
+    first.publish();
+    gui_ingest(model);
+    Decoder second;
+    Event_History* item = p25(second, 0U);
+    second.publish();
+    gui_ingest(model);
+    model.logWaitingForTest();
+    expect("tap replay: logged without a name", model.count() == 42);
+    set_app_state(Qt::ApplicationSuspended);
+    item->target_id = 35001U;
+    second.extendNewest(0, 0);
+    second.publish();
+    model.waitForBackgroundPollForTest();
+    set_app_state(Qt::ApplicationActive);
+    model.refresh(nullptr, nullptr);
+    expect("tap replay: named, it is the first run's call",
+           model.count() == 41 && rows_in_tg_range(model, 35001U, 35001U) == 1);
+}
+
+void
+test_displaced_waiting_call_is_the_oldest(void) {
+    resetStorage();
+    const time_t when = 1755360000;
+    CallHistoryModel model;
+    start_tap(model);
+    Decoder first;
+    gui_ingest(model);
+    expect("displaced: the spill is blocked", QDir().mkpath(spill_path()));
+    set_app_state(Qt::ApplicationSuspended);
+    first.commit(0, 0U, 77U, when);
+    first.publish();
+    model.waitForBackgroundPollForTest();
+    Decoder second;
+    second.commitCalls(0, 1, 38001U, when + 60);
+    second.publish();
+    model.waitForBackgroundPollForTest();
+    for (int batch = 0; batch < 3; batch++) {
+        second.commitCalls(0, 169, 38002U + static_cast<uint32_t>(169 * batch),
+                           when + 9000 * static_cast<time_t>(batch + 1));
+        second.publish();
+        model.waitForBackgroundPollForTest();
+    }
+    Decoder third;
+    third.publish();
+    model.waitForBackgroundPollForTest();
+    set_app_state(Qt::ApplicationActive);
+    model.refresh(nullptr, nullptr);
+    expect("displaced: the unnamed call goes first, every named one stays",
+           model.count() == 508 && rows_in_tg_range(model, 38001U, 38508U) == 508);
+    QDir(spill_path()).removeRecursively();
+}
+
 /* Issue #903 (r3 finding 8): through the background tap, a scan target id an imported target file also gives (left out
  * of the owner map), a running switch from live input to a file, a call the operator tuned to, and (PR2 review r4) one
  * heard after a live retune moved the run's tuning learn nothing. */
@@ -2143,6 +2316,7 @@ main(int argc, char** argv) {
     test_clear_while_suspended();
     test_sustained_write_volume();
     test_spill_with_site_under_size_cap();
+    test_unnamed_call_while_suspended();
     test_clear_before_the_first_ingest_after_return();
     test_unwritable_spill_keeps_a_bounded_backlog();
     test_unwritable_spill_hands_off_what_it_holds();
@@ -2162,6 +2336,9 @@ main(int argc, char** argv) {
     test_background_gps_withdrawal();
     test_heard_long_spill_reaches_the_sink_before_the_trim();
     test_heard_last_call_of_a_during_b_start();
+    test_first_name_through_the_tap();
+    test_replayed_first_name_through_the_tap();
+    test_displaced_waiting_call_is_the_oldest();
     test_heard_tap_learns_only_owned_live_calls();
     test_heard_tap_after_a_live_retune();
     test_heard_teardown_backlog_reaches_the_sink();

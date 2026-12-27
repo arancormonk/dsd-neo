@@ -209,6 +209,8 @@ CallHistoryTap::start(Context context) {
     m_cursor[1] = dsd_app_history_tap_cursor{};
     m_pending.clear();
     m_pendingPolls = 0;
+    m_waiting[0] = CallHistoryModel::WaitingCall();
+    m_waiting[1] = CallHistoryModel::WaitingCall();
     m_appendFailing = false;
     m_dropReported = false;
     {
@@ -287,6 +289,9 @@ CallHistoryTap::run() {
     // The commits since the last poll (a stop while in the background leaves the final rings published), then
     // everything held.
     poll();
+    // A call that nothing named yet (issue #1085) goes too: the process may end here.
+    logWaiting(0, true);
+    logWaiting(1, true);
     flush();
 }
 
@@ -322,6 +327,7 @@ CallHistoryTap::slotWalk(int slot, const dsd_app_history_tap_meta& meta) {
     walk.optsPublished = meta.opts_published != 0;
     walk.cleared = clear.active && (!clear.pending || m_clearBound[slot]);
     walk.clearedThrough = clear.pushSeq[slot];
+    walk.waiting = &m_waiting[slot];
     return walk;
 }
 
@@ -337,34 +343,50 @@ CallHistoryTap::noteRead(int slot, qulonglong pushSeq, quint64 instance) {
 }
 
 void
+CallHistoryTap::readRing(int slot, const Event_History_I& ring, const dsd_app_history_tap_meta& meta) {
+    const qulonglong pushSeq = static_cast<qulonglong>(ring.push_seq);
+    const quint64 instance = static_cast<quint64>(ring.instance);
+    settleClear(slot, pushSeq, instance);
+    CallHistoryModel::RingWalk walk = slotWalk(slot, meta);
+    walk.sessionOrd = CallHistoryModel::sessionOrdinalFor(m_context.ordinals, instance);
+    QList<QString> settled;
+    walk.settledKeys = &settled;
+    QList<CallHistoryModel::FreshRow> fresh;
+    CallHistoryModel::walkRing(ring, slot, walk, fresh);
+    appendFresh(fresh);
+    // A seen entry that changed with no row to spill (an older build's entry taking its site text digest): this
+    // copy of the seen map goes at stop, so the change goes to the model through the spill.
+    for (const QString& key : std::as_const(settled)) {
+        m_pending.append(CallHistoryModel::settledSeenLine(key, m_context.seen.value(key)));
+    }
+    noteRead(slot, pushSeq, instance);
+}
+
+void
+CallHistoryTap::appendFresh(const QList<CallHistoryModel::FreshRow>& fresh) {
+    // The walk goes newest first; each slot's rows are held oldest first, so a backlog the spill cannot take
+    // loses its oldest rows (a poll's slot 0 rows before its slot 1 rows).
+    for (auto it = fresh.crbegin(); it != fresh.crend(); ++it) {
+        m_pending.append(it->clearedProof ? CallHistoryModel::clearedProofLine(*it) : CallHistoryModel::spillLine(*it));
+    }
+}
+
+void
+CallHistoryTap::logWaiting(int slot, bool all) {
+    QList<CallHistoryModel::FreshRow> fresh;
+    CallHistoryModel::logDue(m_waiting[slot], all, m_context.seen, fresh);
+    appendFresh(fresh);
+}
+
+void
 CallHistoryTap::poll() {
     for (int slot = 0; slot < 2; slot++) {
         Event_History_I* ring = &m_rings[slot];
         dsd_app_history_tap_meta meta = {};
-        if (m_source(slot, ring, &m_cursor[slot], &meta) != 1) {
-            continue;
+        if (m_source(slot, ring, &m_cursor[slot], &meta) == 1) {
+            readRing(slot, *ring, meta);
         }
-        const qulonglong pushSeq = static_cast<qulonglong>(ring->push_seq);
-        const quint64 instance = static_cast<quint64>(ring->instance);
-        settleClear(slot, pushSeq, instance);
-        CallHistoryModel::RingWalk walk = slotWalk(slot, meta);
-        walk.sessionOrd = CallHistoryModel::sessionOrdinalFor(m_context.ordinals, instance);
-        QList<QString> settled;
-        walk.settledKeys = &settled;
-        QList<CallHistoryModel::FreshRow> fresh;
-        CallHistoryModel::walkRing(*ring, slot, walk, fresh);
-        // The walk goes newest first; each slot's rows are held oldest first, so a backlog the spill cannot take
-        // loses its oldest rows (a poll's slot 0 rows before its slot 1 rows).
-        for (auto it = fresh.crbegin(); it != fresh.crend(); ++it) {
-            m_pending.append(it->clearedProof ? CallHistoryModel::clearedProofLine(*it)
-                                              : CallHistoryModel::spillLine(*it));
-        }
-        // A seen entry that changed with no row to spill (an older build's entry taking its site text digest): this
-        // copy of the seen map goes at stop, so the change goes to the model through the spill.
-        for (const QString& key : std::as_const(settled)) {
-            m_pending.append(CallHistoryModel::settledSeenLine(key, m_context.seen.value(key)));
-        }
-        noteRead(slot, pushSeq, instance);
+        logWaiting(slot, false);
     }
     CallHistoryModel::pruneSeenMap(m_context.seen);
     if (m_pending.isEmpty()) {

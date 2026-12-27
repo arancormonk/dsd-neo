@@ -202,6 +202,7 @@ static void
 test_tg_id_falls_back_to_policy_target_id(void) {
     dsd_state* state = make_state();
     dsd_call_observation observation = dsd_call_observation_data(DSD_SYNC_P25P2_POS, 0U, 0U, 0U);
+    observation.ota_source_id = 1234U;
     observation.kind = DSD_CALL_KIND_GROUP_VOICE;
     observation.policy_target_id = 654321U;
     observation.observed_m = 10.0;
@@ -216,6 +217,8 @@ test_tg_id_falls_back_to_policy_target_id(void) {
     /* tg_text stays the OTA display text: policy resolution feeds tg_id/name lookups, and with no OTA target decoded
        the text is empty, never "0" (issue #773). */
     assert(view.tg_text[0] == '\0');
+    /* A known target is no unnamed call (issue #1085): a client has the number to show. */
+    assert(view.name[0] == '\0');
     /* Skip and Lock out act on the same policy-resolved talkgroup when no OTA target decoded (issue #1036 D5). */
     assert(view.skip_target == 654321U && view.skip_refusal == DSD_APP_CALL_ACTION_OK);
     assert(view.lockout_target == 654321U && view.lockout_refusal == DSD_APP_CALL_ACTION_OK);
@@ -339,6 +342,37 @@ observe_anonymous_dmr(dsd_state* state, int protocol, uint8_t slot, double start
 /* Issue #1036: such a call is shown while its voice is fresh -- no party, no "0", the protocol for a headline -- and
    reads idle once its last voice frame is more than DSD_CALL_ANONYMOUS_VOICE_FRESH_S old, and with no ended hold
    whatever ended it. On both base-station slots and in direct mode. */
+/* Issue #1085: a live call of which only the source is known has no target to name it: its protocol does, as in the
+   history. A private one has no name here: every surface words it by its kind (issue #773). */
+static void
+test_source_only_call_is_named_by_its_protocol(void) {
+    static const struct {
+        int protocol;
+        dsd_call_kind kind;
+        const char* name;
+    } cases[] = {
+        {DSD_SYNC_NXDN_POS, DSD_CALL_KIND_GROUP_VOICE, "NXDN call"},
+        {DSD_SYNC_DMR_BS_VOICE_POS, DSD_CALL_KIND_VOICE, "DMR call"},
+        {DSD_SYNC_DMR_BS_VOICE_POS, DSD_CALL_KIND_PRIVATE_VOICE, ""},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_state* state = make_state();
+        dsd_call_observation call;
+        DSD_MEMSET(&call, 0, sizeof call);
+        call.protocol = cases[i].protocol;
+        call.kind = cases[i].kind;
+        call.ota_source_id = 1234U;
+        call.observed_m = 10.0;
+        assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+        dsd_app_slot_call view;
+        dsd_app_slot_call_view(state, 0U, 10.5, &view);
+        assert(view.state == DSD_APP_CALL_LINE_ACTIVE && view.identityless == 0U && view.tg_text[0] == '\0');
+        assert(strcmp(view.name, cases[i].name) == 0);
+        destroy_state(state);
+    }
+}
+
 static void
 test_anonymous_dmr_voice_shows_while_fresh(void) {
     const double tick = 1.0 / 512.0;
@@ -448,7 +482,8 @@ test_played_anonymous_call_shows_once_heard(void) {
 }
 
 /* A recording with a source and no target has the name its history row has, on air as after it; its target stays empty.
-   A target the file names is its name, and a live call with none has no name, as before. */
+   A target the file names is its name, and a live call of which only the source is known is named the same way (issue
+   #1085). */
 static void
 test_played_call_with_no_target_has_its_historys_name(void) {
     static const struct {
@@ -462,8 +497,8 @@ test_played_call_with_no_target_has_its_historys_name(void) {
         {DSD_SYNC_PROVOICE_POS, DSD_CALL_KIND_GROUP_VOICE, DSD_CALL_REPLAY_PLAYED, 0U, "ProVoice call"},
         {DSD_SYNC_PROVOICE_POS, DSD_CALL_KIND_PRIVATE_VOICE, DSD_CALL_REPLAY_PLAYED, 0U, "Private call"},
         {DSD_SYNC_PROVOICE_POS, DSD_CALL_KIND_GROUP_VOICE, DSD_CALL_REPLAY_PLAYED, 1234U, "1234"},
-        {DSD_SYNC_PROVOICE_POS, DSD_CALL_KIND_GROUP_VOICE, 0U, 0U, ""},
-        {DSD_SYNC_YSF_POS, DSD_CALL_KIND_VOICE, 0U, 0U, ""},
+        {DSD_SYNC_PROVOICE_POS, DSD_CALL_KIND_GROUP_VOICE, 0U, 0U, "ProVoice call"},
+        {DSD_SYNC_YSF_POS, DSD_CALL_KIND_VOICE, 0U, 0U, "YSF call"},
     };
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
@@ -1982,6 +2017,7 @@ main(void) {
     test_action_targets_name_what_skip_and_lockout_act_on();
     test_callsign_text_calls_refuse_skip_and_lockout();
     test_file_call_offers_no_actions();
+    test_source_only_call_is_named_by_its_protocol();
     test_anonymous_dmr_voice_shows_while_fresh();
     test_anonymous_voice_needs_dmr_media();
     test_identityless_marks_lines_naming_no_party();

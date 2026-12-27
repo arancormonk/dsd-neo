@@ -1718,7 +1718,7 @@ you see. An empty cell means there is no value.
 | `started_utc` | The start in UTC to the second, such as `2026-11-07T14:03:22Z`. Use this one in scripts. Empty when the entry has no start time. |
 | `duration_s` | The length in whole seconds. Empty when it is not known: a message, a span over an hour, or a call with no known end. |
 | `type` | `call` (a digital or analog voice call) or `message` (SMS, GPS, data and control notices; History's Messages). |
-| `name` | The row's title as History shows it, such as the talkgroup name or service. A notice keeps its `[CRC ERR] ` or `[RAS] ` marker. |
+| `name` | The row's title as History shows it, such as the talkgroup name or service; a call that nothing names has its protocol there (`DMR call`) or `Private call`. A notice keeps its `[CRC ERR] ` or `[RAS] ` marker. |
 | `talkgroup`, `radio_id` | The number in decimal. Empty when there is none. `talkgroup` is the call's target: for a private call it is the radio the call was to (see `call_kind`). |
 | `radio_name` | The name of the source radio, when DSD-neo has one. |
 | `system` | The saved system the session ran on (`Exploring` when you held the tuner on a frequency). |
