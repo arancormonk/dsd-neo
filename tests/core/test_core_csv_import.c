@@ -2094,6 +2094,93 @@ test_channel_import_row_key_relative_subdir(void) {
     return failed;
 }
 
+/* Load the channel map at @p map_path, whose one row's key list gives key 0x10. */
+static int
+import_map_with_row_key(const char* map_path) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    dsd_state* scratch = (dsd_state*)calloc(1, sizeof(*scratch));
+    int failed = 1;
+    if (opts && state && scratch) {
+        DSD_SNPRINTF(opts->chan_in_file, sizeof(opts->chan_in_file), "%s", map_path);
+        failed = csvChanImport(opts, state) != 0;
+        const dsd_key_set* row0 = dsd_state_trunk_lcn_keys_get(state, 0);
+        if (row0) {
+            dsd_key_set_install(scratch, row0);
+        }
+        failed |= scratch->rkey_array[0x10] != 0xAAAAAAAAAAAAAAAAULL || scratch->rkey_array_loaded[0x10] != 1U;
+    }
+    free(opts);
+    free_test_state(state);
+    free_test_state(scratch);
+    return failed;
+}
+
+/* A restored channel map names its key list from its own folder ("../../<id>/<id>/1.csv"), so the text the list is
+ * opened by is longer than either file's own path. Past 259 characters Windows opens it only in extended-length form,
+ * with the ".." resolved first. */
+static int
+test_channel_import_row_key_long_path(void) {
+    static const char* const parts[] = {
+        "restore-staging-0123456789abcdef0123456789abcdef0123456789abcdef",
+        "files",
+        "imports",
+        "bundles",
+        "11111111-2222-3333-4444-555555555555",
+        "66666666-7777-8888-9999-aaaaaaaaaaaa",
+    };
+    static const char* const key_cell =
+        "../../bbbbbbbb-cccc-dddd-eeee-ffffffffffff/12345678-1234-1234-1234-123456789012/1.csv";
+
+    enum { FIXED = (int)(sizeof parts / sizeof parts[0]), FOLDERS = FIXED + 2 };
+
+    char root[DSD_TEST_PATH_MAX];
+    char folders[FOLDERS][DSD_TEST_PATH_MAX];
+    char map_path[DSD_TEST_PATH_MAX];
+    char key_path[DSD_TEST_PATH_MAX];
+    char body[256];
+    /* By a relative name, which is ASCII: Windows gives the temp folder's in the ANSI code page, and a path in that keeps
+       the old limit. */
+    DSD_SNPRINTF(root, sizeof(root), "%s", "dsd-neo-test-long-key-XXXXXX");
+    if (!dsd_mkdtemp(root)) {
+        return 1;
+    }
+    for (int i = 0; i < FIXED; i++) {
+        DSD_SNPRINTF(folders[i], sizeof(folders[i]), "%s/%s", i == 0 ? root : folders[i - 1], parts[i]);
+    }
+    DSD_SNPRINTF(folders[FIXED], sizeof(folders[FIXED]), "%s/bbbbbbbb-cccc-dddd-eeee-ffffffffffff", folders[3]);
+    DSD_SNPRINTF(folders[FIXED + 1], sizeof(folders[FIXED + 1]), "%s/12345678-1234-1234-1234-123456789012",
+                 folders[FIXED]);
+    DSD_SNPRINTF(map_path, sizeof(map_path), "%s/0.csv", folders[FIXED - 1]);
+    DSD_SNPRINTF(key_path, sizeof(key_path), "%s/1.csv", folders[FIXED + 1]);
+    DSD_SNPRINTF(body, sizeof(body), "channel,frequency_hz,keys_hex_csv\n1,851000000,%s\n", key_cell);
+
+    int made = 0;
+    while (made < FOLDERS && dsd_mkdir(folders[made], 0700) == 0) {
+        made++;
+    }
+    int failed = made == FOLDERS ? 0 : 1;
+    failed |= write_text_file(key_path, "key id(hex),key value (hex)\n0010,AAAAAAAAAAAAAAAA\n") != 0;
+    failed |= write_text_file(map_path, body) != 0;
+    if (failed || strlen(folders[FIXED - 1]) + 1U + strlen(key_cell) < 260U) {
+        DSD_FPRINTF(stderr, "long key path: the files were not made, or their text is short\n");
+        failed = 1;
+    }
+
+    if (import_map_with_row_key(map_path) != 0) {
+        DSD_FPRINTF(stderr, "long key path: the channel map did not load with its row's key\n");
+        failed = 1;
+    }
+
+    (void)dsd_remove_file(key_path);
+    (void)dsd_remove_file(map_path);
+    while (made > 0) {
+        failed |= remove_fixture_dir(folders[--made]);
+    }
+    failed |= remove_fixture_dir(root);
+    return failed;
+}
+
 static int
 test_channel_import_row_key_columns(void) {
     int failed = 0;
@@ -4282,6 +4369,9 @@ main(void) {
         return 1;
     }
     if (test_channel_import_row_key_relative_subdir() != 0) {
+        return 1;
+    }
+    if (test_channel_import_row_key_long_path() != 0) {
         return 1;
     }
     if (test_group_import_range_after_many_exact_rows() != 0) {

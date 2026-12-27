@@ -23,6 +23,7 @@
 #include <wchar.h>
 #include <windows.h>
 
+#include "file_compat_internal.h"
 #include "win32_temp_name_internal.h"
 
 #if DSD_COMPILER_MSVC
@@ -150,9 +151,9 @@ dsd_getopt_reset(void) {
 int
 dsd_mkdir(const char* path, int mode) {
     (void)mode; /* Windows ignores mode */
-    /* Wide or ANSI as dsd_win32_path_wide() chooses (file_compat.h's note), never both. */
+    /* Wide or ANSI as dsd_win32_path_wide() chooses (file_compat.h's note), never both. A folder's limit is lower. */
     wchar_t* wide = NULL;
-    const int kind = dsd_win32_path_wide(path, &wide);
+    const int kind = dsd_win32_path_wide_limit(path, DSD_WIN32_MKDIR_LIMIT, &wide);
     if (kind <= 0) {
         return kind < 0 ? -1 : _mkdir(path);
     }
