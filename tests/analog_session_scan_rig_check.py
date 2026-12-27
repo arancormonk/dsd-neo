@@ -31,7 +31,13 @@ import tempfile
 import threading
 import time
 
-import trunk_scan_simplex_rig_check as rig
+try:
+    import trunk_scan_simplex_rig_check as rig
+except ImportError as missing:
+    if missing.name != "numpy":
+        raise
+    print(f"SKIP: the scan rig needs numpy, which {sys.executable} does not have")
+    sys.exit(77)
 
 DSP_KHZ = 48
 CAPTURE_HZ = 1536000

@@ -62,8 +62,10 @@ import time
 try:
     import numpy as np
 except ImportError:
-    print(f"SKIP: the scan rig needs numpy, which {sys.executable} does not have")
-    sys.exit(77)
+    if __name__ == "__main__":
+        print(f"SKIP: the scan rig needs numpy, which {sys.executable} does not have")
+        sys.exit(77)
+    raise  # a script that imports the rig says so itself
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
