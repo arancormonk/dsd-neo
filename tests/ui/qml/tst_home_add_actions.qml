@@ -107,10 +107,10 @@ Item {
             populate(20);
             settle();
             item("dongleScrollBody").contentY = 0;
+            // The section can take a frame more to place its cards below its controls. The button is looked at after that.
+            tryVerify(function () { return point(button).y + button.height <= point(firstCard(data.action)).y; }, 5000, "above the first card");
             withinViewport(button);
             fuzzyCompare(point(button).y, buttonY, 1);
-            // The section can take a frame more to place its cards below its controls.
-            tryVerify(function () { return point(button).y + button.height <= point(firstCard(data.action)).y; }, 5000, "above the first card");
             mouseClick(button);
             compare(data.action.tab === "systems" ? systemAdded.count : scanAdded.count, 1);
             compare(data.action.tab === "systems" ? scanAdded.count : systemAdded.count, 0);

@@ -5301,7 +5301,8 @@ class Setup : public QObject {
         /* The offscreen platform reads its fonts from one folder there, and warns when Qt's own lib/fonts is missing,
          * which Qt no longer ships. */
         if (!qEnvironmentVariableIsSet("QT_QPA_FONTDIR")) {
-            qputenv("QT_QPA_FONTDIR", DSD_QML_FONT_DIR);
+            // Qt reads it as wide text; the narrow call would take the UTF-8 for the system's code page.
+            (void)_wputenv_s(L"QT_QPA_FONTDIR", QString::fromUtf8(DSD_QML_FONT_DIR).toStdWString().c_str());
         }
 #endif
     }
@@ -6974,13 +6975,10 @@ class Setup : public QObject {
         return path;
     }
 
-    /**
-     * @brief The file:// reference of the local file at @p path, with @p path as written. A Windows path ("C:/...")
-     * needs the third slash, or its drive is read as the URL's host.
-     */
+    /** @brief The file:// reference of the local file at @p path, as Qt's own dialogs write one: "#" and "%" escaped. */
     Q_INVOKABLE static QString
     fileUrl(const QString& path) {
-        return (path.startsWith(QLatin1Char('/')) ? QStringLiteral("file://") : QStringLiteral("file:///")) + path;
+        return QUrl::fromLocalFile(path).toString();
     }
 
     /** @brief A disposable fixture of @p bytes zero bytes (sparse where it can be), for the import size limits. */
