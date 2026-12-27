@@ -117,6 +117,10 @@ extern "C" {
 #include "ui_controller.h"
 #include "unit_activity_model.h"
 
+/* How long a loop runs for one poll of a controller that polls every 50 ms: past the first, which Windows can give a clock
+   tick late (62.5 ms), and short of a second (95 ms, as a coarse timer may be 5% early). */
+constexpr int kOnePollMs = 90;
+
 namespace {
 
 void
@@ -284,7 +288,7 @@ test_history_receives_effective_scan_options() {
             } else {
                 dsd_app_request_redraw();
                 QEventLoop loop;
-                QTimer::singleShot(65, &loop, &QEventLoop::quit);
+                QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
                 controller.start();
                 loop.exec();
                 controller.stop();
@@ -337,7 +341,7 @@ test_history_handoff_after_resume_without_redraw() {
         Q_EMIT qGuiApp->applicationStateChanged(Qt::ApplicationActive);
         check(history.backgroundCaptureHandoffOwed() && history.count() == before);
         QEventLoop loop;
-        QTimer::singleShot(65, &loop, &QEventLoop::quit);
+        QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
         controller.start();
         loop.exec();
         controller.stop();
@@ -453,7 +457,7 @@ test_startup_options_wait_for_redraw() {
     controller.setPollIntervalMs(50);
     const auto poll = [&]() {
         QEventLoop loop;
-        QTimer::singleShot(65, &loop, &QEventLoop::quit);
+        QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
         controller.start();
         loop.exec();
         controller.stop();
@@ -517,7 +521,7 @@ test_metrics_age_without_decoder_redraw() {
     dsd_app_telemetry_publish_opts_snapshot(&opts);
     dsd_app_telemetry_publish_snapshot(&state);
     dsd_app_request_redraw();
-    poll(65);
+    poll(kOnePollMs);
     check(metrics.scanTimerLive() && metrics.scanTimerRemainingDs() > 0);
     check(metrics.syncedHere());
     const int remaining = metrics.scanTimerRemainingDs();
@@ -530,7 +534,7 @@ test_metrics_age_without_decoder_redraw() {
 
     // Lifecycle still gates stale snapshots after the engine stops.
     host.setPhase(Host::Idle);
-    poll(65);
+    poll(kOnePollMs);
     check(!metrics.scanTimingVisible() && !metrics.optionsKnown());
     freeState(&state);
 }
@@ -604,7 +608,7 @@ pollController(dsd_qt::UiController& controller, const dsd_opts* opts, const dsd
     dsd_app_telemetry_publish_snapshot(state);
     dsd_app_request_redraw();
     QEventLoop loop;
-    QTimer::singleShot(65, &loop, &QEventLoop::quit);
+    QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
     controller.start();
     loop.exec();
     controller.stop();
@@ -2320,7 +2324,7 @@ test_session_end_saves_after_final_ingest() {
             };
             (void)dsd_app_frontend_redraw_consume();
             QEventLoop loop;
-            QTimer::singleShot(65, &loop, &QEventLoop::quit);
+            QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
             controller.start();
             loop.exec();
             controller.stop();
@@ -2646,7 +2650,7 @@ test_unit_activity_follows_the_session() {
         dsd_app_telemetry_publish_snapshot(&state);
         dsd_app_request_redraw();
         QEventLoop loop;
-        QTimer::singleShot(65, &loop, &QEventLoop::quit);
+        QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
         controller.start();
         loop.exec();
         controller.stop();
@@ -2719,7 +2723,7 @@ test_positions_poll_without_redraw() {
     const auto tick = [&]() {
         (void)dsd_app_frontend_redraw_consume(); // no redraw owed: refreshModels() returns early
         QEventLoop loop;
-        QTimer::singleShot(65, &loop, &QEventLoop::quit);
+        QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
         controller.start();
         loop.exec();
         controller.stop();
@@ -2751,7 +2755,7 @@ test_export_results_between_polls(dsd_qt::UiController& controller, const dsd_qt
     dsd_app_frontend_runtime_start(nullptr, nullptr);
     const auto run = [&controller] {
         QEventLoop loop;
-        QTimer::singleShot(65, &loop, &QEventLoop::quit);
+        QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
         controller.start();
         loop.exec();
         controller.stop();
@@ -2852,7 +2856,7 @@ test_dmr_channel_bridge() {
         dsd_app_telemetry_publish_snapshot(&state);
         dsd_app_request_redraw();
         QEventLoop loop;
-        QTimer::singleShot(65, &loop, &QEventLoop::quit);
+        QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
         controller.start();
         loop.exec();
         controller.stop();
@@ -3143,7 +3147,7 @@ main(int argc, char** argv) {
         dsd_app_telemetry_publish_snapshot(&state);
         dsd_app_request_redraw();
         QEventLoop loop;
-        QTimer::singleShot(65, &loop, &QEventLoop::quit);
+        QTimer::singleShot(kOnePollMs, &loop, &QEventLoop::quit);
         controller.start();
         loop.exec();
         controller.stop();
@@ -3243,7 +3247,7 @@ main(int argc, char** argv) {
     (void)dsd_app_frontend_redraw_consume();
     diagnostics.submit("host", "info", "idle diagnostic");
     QEventLoop idleLoop;
-    QTimer::singleShot(65, &idleLoop, &QEventLoop::quit);
+    QTimer::singleShot(kOnePollMs, &idleLoop, &QEventLoop::quit);
     controller.start();
     idleLoop.exec();
     controller.stop();
@@ -3421,7 +3425,7 @@ main(int argc, char** argv) {
     };
     (void)dsd_app_frontend_redraw_consume();
     QEventLoop exportLoop;
-    QTimer::singleShot(65, &exportLoop, &QEventLoop::quit);
+    QTimer::singleShot(kOnePollMs, &exportLoop, &QEventLoop::quit);
     controller.start();
     exportLoop.exec();
     controller.stop();
