@@ -20,6 +20,10 @@ Item {
     TestCase {
         name: "CallRecordingSettings"
         when: windowShown
+        // A count as the app writes it, in the locale the run has.
+        function n(count) {
+            return Number(count).toLocaleString(Qt.locale(), "f", 0);
+        }
 
         function openScreen() {
             screenLoader.source = uiDir + "/SettingsScreen.qml";
@@ -266,7 +270,7 @@ Item {
         function test_recording_failures_data() {
             return [
                 {tag: "full", kind: "write", count: 1, low: true, text: "A call couldn't be recorded. This phone's storage is full."},
-                {tag: "write", kind: "write", count: 3, low: false, text: "3 calls couldn't be recorded. Writing the file failed."},
+                {tag: "write", kind: "write", count: 3, low: false, text: n(3) + " calls couldn't be recorded. Writing the file failed."},
                 {tag: "open", kind: "open", count: 1, low: false, text: "A call couldn't be recorded. The file couldn't be created."},
                 {tag: "publish", kind: "publish", count: 1, low: false, text: "A call couldn't be recorded. The file couldn't be finished. It's kept, and shows under Unfinished recordings after DSD-neo restarts."}
             ];
@@ -304,11 +308,11 @@ Item {
             recordings.removedByLimit = 1;
             compare(storeNotices(), ["The storage limit removed the oldest recording."]);
             recordings.removedByLimit = 1204;
-            compare(storeNotices(), ["The storage limit removed the " + Number(1204).toLocaleString(Qt.locale(), "f", 0) + " oldest recordings."]);
+            compare(storeNotices(), ["The storage limit removed the " + n(1204) + " oldest recordings."]);
             compare(problems().length, 0, "the limit doing its job is not a problem");
             recordings.deleteFailures = 2;
             recordings.lastDeleteError = "Permission denied";
-            compare(storeNotices()[1], "2 recordings couldn't be deleted. The phone said: Permission denied");
+            compare(storeNotices()[1], n(2) + " recordings couldn't be deleted. The phone said: Permission denied");
             // Issue #902: deletes the store cancelled because their storage changed.
             recordings.deletesCancelled = 1;
             compare(storeNotices()[2], "Some recordings weren't deleted because their storage changed. Delete them again.");
@@ -329,7 +333,7 @@ Item {
             recordings.indexed = true;
             recordings.usedBytes = 312000000;
             recordings.recordingCount = 3;
-            compare(row.subtitle, "312 MB of 1 GB · 3 recordings");
+            compare(row.subtitle, "312 MB of 1 GB · " + n(3) + " recordings");
             recordings.recordingCount = 0;
             recordings.unfinishedCount = 1;
             compare(row.subtitle, "312 MB of 1 GB · 1 recording", "unfinished ones count");
@@ -353,6 +357,29 @@ Item {
             item("recordingLimitRow").activate();
             findChild(sheet, "screenChoice3").activate();
             compare(prefs.recordingLimitMb, 2000);
+        }
+
+        // Issue #1052: how many detections Signal search keeps, and for how long; two choices like Storage limit.
+        function test_search_history_choices() {
+            openScreen();
+            compare(item("searchHistoryRowsRow").subtitle, n(1000) + " · Oldest detections are removed first");
+            compare(item("searchHistoryDaysRow").subtitle, "No limit");
+            item("searchHistoryRowsRow").activate();
+            var sheet = item("screenChoices");
+            verify(sheet.visible);
+            compare(sheet.accessibleName, "Detections to keep");
+            compare(sheet.choices, [n(1000), n(5000), n(20000)]);
+            findChild(sheet, "screenChoice2").activate();
+            compare(prefs.searchHistoryRows, 20000);
+            compare(item("searchHistoryRowsRow").subtitle, n(20000) + " · Oldest detections are removed first");
+            item("searchHistoryDaysRow").activate();
+            compare(sheet.accessibleName, "Detection age limit");
+            compare(sheet.choices, ["No limit", n(7) + " days", n(30) + " days", n(90) + " days"]);
+            findChild(sheet, "screenChoice1").activate();
+            compare(prefs.searchHistoryDays, 7);
+            compare(item("searchHistoryDaysRow").subtitle, n(7) + " days · Older detections are removed");
+            prefs.searchHistoryRows = 1000;
+            prefs.searchHistoryDays = 0;
         }
 
         // Issue #756: the analog pause hold, a choice like Storage limit, saved while nothing runs.

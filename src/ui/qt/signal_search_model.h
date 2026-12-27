@@ -22,6 +22,7 @@
 #include <utility>
 
 namespace dsd_qt {
+class AppPrefs;
 class DecoderHost;
 class KnownFrequencyIndex;
 class MetricsModel;
@@ -31,7 +32,17 @@ class SessionArgsBuilder;
 class SignalSearchModel : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList ranges READ ranges NOTIFY rangesChanged)
+    /** The newest stored detections, newest first: at most historyWindow() of them, never the whole history. */
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
+    /** How many of the newest detections history() gives, 0 to historyWindowMax(); 0 unless set. A screen sets what it
+     * shows, and 0 while hidden: QML keeps every list it was given until its engine's next collection (#1052). */
+    Q_PROPERTY(int historyWindow READ historyWindow WRITE setHistoryWindow NOTIFY historyWindowChanged)
+    Q_PROPERTY(int historyWindowMax READ historyWindowMax CONSTANT)
+    /** How many detections the store holds, shown or not. */
+    Q_PROPERTY(int historyCount READ historyCount NOTIFY historyCountChanged)
+    /** Whether the stored detections are still being read at the start: the history then holds only what this run found,
+     * so an empty one is not yet known to be empty, and it cannot be exported. */
+    Q_PROPERTY(bool historyLoading READ historyLoading NOTIFY historyLoadingChanged)
     Q_PROPERTY(QVariantList avoids READ avoids NOTIFY avoidsChanged)
     Q_PROPERTY(QVariantList sessionAvoids READ sessionAvoids NOTIFY avoidsChanged)
     Q_PROPERTY(QVariantMap status READ status NOTIFY changed)
@@ -53,6 +64,29 @@ class SignalSearchModel : public QObject {
     QVariantList
     history() const {
         return m_history;
+    }
+
+    int
+    historyWindow() const {
+        return m_historyWindow;
+    }
+
+    /** Takes effect at once: history() holds the new window's rows when this returns. */
+    void setHistoryWindow(int rows);
+
+    static int
+    historyWindowMax() {
+        return 1000;
+    }
+
+    int
+    historyCount() const {
+        return m_historyCount;
+    }
+
+    bool
+    historyLoading() const {
+        return m_historyLoading;
     }
 
     QVariantList
@@ -134,11 +168,13 @@ class SignalSearchModel : public QObject {
      * @brief Take the rows to export now (#826) and keep the file built from them as the one pending export.
      *
      * @p kind is "detections" (every stored detection, newest first) or "avoids" (the permanent avoids, then the shown
-     * session's). Any call first drops the export pending before it. The file is built here, from the store's
-     * snapshots, so a list that changes afterwards does not change it.
+     * session's). Any call first drops the export pending before it. The rows, their count and the saved names they get
+     * are those of this moment, so a change afterwards does not change the file; the detections file itself is built
+     * when it is saved, on the writer's thread (issue #1052).
      *
      * @return {token, count}: the pending export's token (above 0) and its row count; {0, 0} when there are no rows,
-     *         {0, -1} for an unknown kind or avoid lists that kept changing while read. A 0 token keeps nothing.
+     *         {0, -1} for an unknown kind, avoid lists that kept changing while read, or detections still loading
+     *         (historyLoading()). A 0 token keeps nothing.
      */
     Q_INVOKABLE QVariantMap prepareExport(const QString& kind);
     /**
@@ -157,6 +193,9 @@ class SignalSearchModel : public QObject {
     void rangesChanged();
     void changed();
     void historyChanged();
+    void historyWindowChanged();
+    void historyCountChanged();
+    void historyLoadingChanged();
     void avoidsChanged();
     void storeChanged();
     /** An accepted saveExport()'s outcome, on this model's thread. */
@@ -176,7 +215,8 @@ class SignalSearchModel : public QObject {
     bool m_armed = false, m_armSessionSeen = false;
     uint64_t m_revision = UINT64_MAX, m_session = 0;
     uint64_t m_historyRevision = UINT64_MAX, m_avoidsRevision = UINT64_MAX;
-    bool m_owned = false;
+    int m_historyWindow = 0, m_historyCount = 0;
+    bool m_owned = false, m_historyLoading = false;
     void followSession();
     /* Whether an arm now resumes the paused search @p live reports, which still holds the tuner in the running
        session. */
@@ -188,13 +228,14 @@ class SignalSearchModel : public QObject {
     void disarm();
     bool persistRanges(const QVariantList& list);
     bool refreshAvoids();
-    bool refreshHistory();
+    void refreshHistory();
+    void readHistory();
     bool refreshStoreFiles();
     bool unavoid(uint32_t frequency);
     QVariantMap hitMap(const dsd_signal_search_hit& h) const;
     /** The saved frequencies a detection at @p frequency matches at @p width (matchWidth()): hitMap()'s `matches`. */
     QVariantList knownMatches(uint32_t frequency, double width) const;
-    QByteArray detectionsExport(int* count) const;
+    QVariantMap prepareDetections();
     QByteArray avoidsExport(int* count) const;
 
     /* The pending export and the writer behind it. It lives as long as the model, which lives as long as the QML
@@ -206,10 +247,17 @@ class SignalSearchModel : public QObject {
  * @brief Issue #924: the app's Signal search model, child of @p parent, as the app wires it: a Start's ranges are
  * checked by the session builder (@p sessionArgs, SessionArgsBuilder::setSearchRanges()), a Resume's against the
  * receiver the running session opened, as @p metrics' engine snapshot names it (MetricsModel::radioSource(); gate r5
- * L1), not the receiver the app built for the start: an As saved start's Advanced arguments may open another.
+ * L1), not the receiver the app built for the start: an As saved start's Advanced arguments may open another. The
+ * detection history keeps to @p prefs' limits (issue #1052, signal_search_follow_limits()); null keeps the defaults.
  */
 SignalSearchModel* make_signal_search(QObject* parent, DecoderHost* host, KnownFrequencyIndex* knownFrequencies,
-                                      SessionArgsBuilder* sessionArgs, const MetricsModel* metrics);
+                                      SessionArgsBuilder* sessionArgs, const MetricsModel* metrics,
+                                      const AppPrefs* prefs);
+
+/** @brief Issue #1052: give the native store the user's detection history limits (AppPrefs::searchHistoryRows() and
+ *         searchHistoryDays()) now and at every change, for @p context's life. Before the store opens, so it never loads
+ *         or rewrites the history under another limit. */
+void signal_search_follow_limits(QObject* context, const AppPrefs* prefs);
 
 } // namespace dsd_qt
 #endif

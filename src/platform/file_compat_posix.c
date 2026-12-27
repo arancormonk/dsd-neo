@@ -373,7 +373,7 @@ dsd_open_stream_device_read(const char* path) {
 }
 
 FILE*
-dsd_fopen_private_append_regular(const char* path) {
+dsd_fopen_append_existing_regular(const char* path) {
     if (!path || path[0] == '\0') {
         errno = EINVAL;
         return NULL;
@@ -381,7 +381,7 @@ dsd_fopen_private_append_regular(const char* path) {
 
     /* As dsd_fopen_existing_regular_file(): O_NONBLOCK keeps open(2) from waiting on a FIFO, which with no reader
        fails at once (ENXIO, reported as EINVAL); it is cleared once the target is known regular. */
-    int flags = O_WRONLY | O_CREAT | O_APPEND | O_NONBLOCK;
+    int flags = O_WRONLY | O_APPEND | O_NONBLOCK;
 #ifdef O_LARGEFILE
     flags |= O_LARGEFILE;
 #endif
@@ -391,7 +391,7 @@ dsd_fopen_private_append_regular(const char* path) {
 #ifdef O_CLOEXEC
     flags |= O_CLOEXEC;
 #endif
-    int fd = open(path, flags, (mode_t)0600);
+    int fd = open(path, flags);
     if (fd < 0) {
         if (errno == ENXIO) {
             errno = EINVAL;

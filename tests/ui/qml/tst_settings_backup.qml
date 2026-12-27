@@ -1403,7 +1403,7 @@ Item {
 
         function test_confirm_message_data() {
             var day = Qt.formatDateTime(new Date(1760000000 * 1000), "MMM d, yyyy");
-            var head = "Replace this phone's saved systems (3), scan lists (2), imported files (5), decryption profiles (1), search ranges and settings with the backup from " + day + " (DSD-neo 1.4.0)? Call history and replay recordings on this phone are kept. Call recordings are kept up to the backup's Storage limit; oldest recordings are removed first.";
+            var head = "Replace this phone's saved systems (3), scan lists (2), imported files (5), decryption profiles (1), search ranges and settings with the backup from " + day + " (DSD-neo 1.4.0)? Call history and replay recordings on this phone are kept. Call recordings are kept up to the backup's Storage limit; oldest recordings are removed first. Signal search detections are kept up to the backup's limits; a limit it does not have goes back to the newest 1,000, or to no age limit.";
             var close = "DSD-neo will close; open it again to finish.";
             return [
                 {tag: "every note", summary: fullSummary, has: [head, "2 replay systems will need their recording chosen again.", "1 system carries extra decoder options.", close], lacks: ["Your settings carry"]},

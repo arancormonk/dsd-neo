@@ -1316,6 +1316,9 @@ test_clean_apply(TestHost& host, const Backup& b, const Old& old) {
         prefs.setListenSection("scanLists");
         // Issue #924: the receiver the running session was accepted on, this device's.
         prefs.setAcceptedStartReceiver({{"kind", "usb"}, {"rtlSerial", "B"}});
+        // Issue #1052: detection history limits the backup, from before they existed, does not name.
+        prefs.setSearchHistoryRows(20000);
+        prefs.setSearchHistoryDays(30);
     }
     Faults seen;
     const ApplyResult result = apply(&seen);
@@ -1328,6 +1331,8 @@ test_clean_apply(TestHost& host, const Backup& b, const Old& old) {
         expect("a backup without an app receiver restores As saved",
                prefs.appReceiver().value("kind").toString().isEmpty() && !prefs.appReceiver().value("damaged").toBool()
                    && prefs.appReceiver().value("host").toString().isEmpty());
+        expect("a backup without detection history limits restores the defaults",
+               prefs.searchHistoryRows() == 1000 && prefs.searchHistoryDays() == 0);
         expect("a restore keeps the accepted session's receiver",
                prefs.acceptedStartReceiver().value("rtlSerial").toString() == "B");
         prefs.setAcceptedStartReceiver({});

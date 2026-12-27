@@ -509,7 +509,7 @@ expect_existing_regular_file_guards(void) {
     return rc;
 }
 
-/* The appending open creates a missing file and appends to a regular one; a folder at the name is refused. */
+/* The appending open adds to a regular file and never makes one; a folder at the name is refused. */
 static int
 expect_append_regular(void) {
     const char* name = "dsd_neo_append_regular_test.tmp";
@@ -519,17 +519,20 @@ expect_append_regular(void) {
 
     int rc = 0;
     errno = 0;
-    rc |= dsd_fopen_private_append_regular(NULL) == NULL && errno == EINVAL ? 0 : 1;
+    rc |= dsd_fopen_append_existing_regular(NULL) == NULL && errno == EINVAL ? 0 : 1;
     errno = 0;
-    rc |= dsd_fopen_private_append_regular("") == NULL && errno == EINVAL ? 0 : 1;
+    rc |= dsd_fopen_append_existing_regular("") == NULL && errno == EINVAL ? 0 : 1;
+    errno = 0;
+    rc |= dsd_fopen_append_existing_regular(name) == NULL && errno == ENOENT ? 0 : 1;
+    rc |= dsd_path_exists_nofollow(name) == 0 ? 0 : 1;
     for (int i = 0; i < 2; ++i) {
-        FILE* fp = dsd_fopen_private_append_regular(name);
-        if (!fp) {
+        FILE* out = i == 0 ? dsd_fopen_private(name, "wb") : dsd_fopen_append_existing_regular(name);
+        if (!out) {
             rc = 1;
             continue;
         }
-        rc |= fputs(i == 0 ? "one\n" : "two\n", fp) >= 0 ? 0 : 1;
-        rc |= fclose(fp) == 0 ? 0 : 1;
+        rc |= fputs(i == 0 ? "one\n" : "two\n", out) >= 0 ? 0 : 1;
+        rc |= fclose(out) == 0 ? 0 : 1;
     }
     FILE* fp = dsd_fopen_existing_regular_file(name, "rb");
     if (!fp) {
@@ -544,7 +547,7 @@ expect_append_regular(void) {
         rc = 1;
     } else {
         errno = 0;
-        fp = dsd_fopen_private_append_regular(dir_name);
+        fp = dsd_fopen_append_existing_regular(dir_name);
         if (fp) {
             fclose(fp);
             rc = 1;

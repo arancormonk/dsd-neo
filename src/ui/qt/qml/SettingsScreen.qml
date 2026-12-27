@@ -1146,6 +1146,61 @@ Item {
                 }
             }
 
+            // SIGNAL SEARCH (issue #1052): what its detection history keeps,
+            // whichever limit is reached first.
+            UiPanel {
+                width: parent.width
+                height: searchHistoryColumn.height + Theme.cardPadding + 4
+
+                Column {
+                    id: searchHistoryColumn
+
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.topMargin: Theme.cardPadding
+                    spacing: 0
+
+                    MicroLabel {
+                        objectName: "settingsSignalSearchHeader"
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        text: qsTr("Signal search")
+                        leftPadding: Theme.cardPadding
+                        bottomPadding: 6
+                    }
+
+                    DisclosureRow {
+                        objectName: "searchHistoryRowsRow"
+                        title: qsTr("Detections to keep")
+                        subtitle: qsTr("%1 · Oldest detections are removed first").arg(Util.countText(prefs.searchHistoryRows))
+                        showDivider: true
+                        onTapped: {
+                            var rows = prefs.searchHistoryRowChoices;
+                            screenChoices.open(title, rows.map(function (count) {
+                                return Util.countText(count);
+                            }), function (index) {
+                                prefs.searchHistoryRows = rows[index];
+                            });
+                        }
+                    }
+
+                    DisclosureRow {
+                        objectName: "searchHistoryDaysRow"
+                        title: qsTr("Detection age limit")
+                        subtitle: prefs.searchHistoryDays > 0 ? qsTr("%1 · Older detections are removed").arg(Util.ageLimitText(prefs.searchHistoryDays)) : Util.ageLimitText(0)
+                        onTapped: {
+                            var days = prefs.searchHistoryDayChoices;
+                            screenChoices.open(title, days.map(function (count) {
+                                return Util.ageLimitText(count);
+                            }), function (index) {
+                                prefs.searchHistoryDays = days[index];
+                            });
+                        }
+                    }
+                }
+            }
+
             // RADIO DEFAULTS (collapsible)
             UiPanel {
                 width: parent.width

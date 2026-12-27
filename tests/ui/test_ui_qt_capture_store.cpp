@@ -199,7 +199,7 @@ write_file(const QString& path, const QByteArray& bytes) {
 /* Append @p bytes to @p path through the private regular-file open, every byte written and the file closed. */
 void
 append_file(const QString& path, const QByteArray& bytes) {
-    FILE* fp = dsd_fopen_private_append_regular(QFile::encodeName(path).constData());
+    FILE* fp = dsd_fopen_append_existing_regular(QFile::encodeName(path).constData());
     expect("a fixture file opens to append", fp != nullptr);
     if (fp == nullptr) {
         return;

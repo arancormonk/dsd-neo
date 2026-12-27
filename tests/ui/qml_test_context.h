@@ -8621,6 +8621,11 @@ class Setup : public QObject {
         prefs[QStringLiteral("recordUnknownOnly")] = false;
         prefs[QStringLiteral("recordingLimitMb")] = 1000;
         prefs[QStringLiteral("recordingLimitChoices")] = QVariantList({250, 500, 1000, 2000, 5000, 0});
+        /* Issue #1052: AppPrefs' detection history limits, 1,000 rows of any age, with their choices. */
+        prefs[QStringLiteral("searchHistoryRows")] = 1000;
+        prefs[QStringLiteral("searchHistoryRowChoices")] = QVariantList({1000, 5000, 20000});
+        prefs[QStringLiteral("searchHistoryDays")] = 0;
+        prefs[QStringLiteral("searchHistoryDayChoices")] = QVariantList({0, 7, 30, 90});
         /* Issue #940: the I/Q capture limit at AppPrefs' default, with its choices. */
         prefs[QStringLiteral("iqCaptureMaxMb")] = 1024;
         prefs[QStringLiteral("iqCaptureLimitChoices")] = QVariantList({256, 512, 1024, 2048});

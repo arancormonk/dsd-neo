@@ -6,6 +6,7 @@
 // LLVM 22/GCC 16 misclassifies these runtime test oracles as compile-time assertions.
 // NOLINTBEGIN(cert-dcl03-c,misc-static-assert)
 
+#include <QBuffer>
 #include <QByteArray>
 #include <QChar>
 #include <QCoreApplication>
@@ -41,6 +42,8 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
+#include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <clocale>
 #include <cmath>
@@ -48,6 +51,7 @@
 #include <cstdio>
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/app_control/signal_search.h>
+#include <dsd-neo/app_control/signal_search_rows.h>
 #include <dsd-neo/app_control/trunk_scan_validate.h>
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
@@ -89,6 +93,7 @@
 #include "session_args.h"
 #include "signal_search_export.h"
 #include "signal_search_model.h"
+#include "signal_search_store_test_hooks.h"
 #include "store_notices.h"
 #include "teardown_trace_capture.h"
 
@@ -398,7 +403,8 @@ testResumeChecksTheOpenedReceiver(dsd_qt::KnownFrequencyIndex* index) {
     initOpts(opts.get());
     initState(state.get());
     dsd_qt::MetricsModel metrics;
-    dsd_qt::SignalSearchModel& search = *dsd_qt::make_signal_search(&owner, &desktop, index, &sessionArgs, &metrics);
+    dsd_qt::SignalSearchModel& search =
+        *dsd_qt::make_signal_search(&owner, &desktop, index, &sessionArgs, &metrics, nullptr);
     QVariantMap low = search.defaultRange();
     low[QStringLiteral("name")] = QStringLiteral("Low");
     low[QStringLiteral("startMHz")] = QStringLiteral("10");
@@ -571,6 +577,13 @@ noticeShown(const QString& file, const QString& state) {
     return false;
 }
 
+/* The history loads on the store's worker (#1052): wait for it, and show the model what it found. */
+void
+settle(dsd_qt::SignalSearchModel& model) {
+    dsd_app_signal_search_store_flush();
+    model.refresh();
+}
+
 /* Issue #828: the store's files as the Signal search screen words them and as Home's card takes them. What the store
    could not read or save is its own line, never the model's error as well. */
 void
@@ -589,6 +602,7 @@ testStoreFilesWorded(dsd_qt::KnownFrequencyIndex* index) {
                                                  "storage. DSD-neo tries again with the next change.");
     {
         dsd_qt::SignalSearchModel model(nullptr, index);
+        settle(model);
         assert(model.storeFiles().size() == 3);
         assert(storeFile(model, 0).value(QStringLiteral("state")) == QStringLiteral("unreadable"));
         assert(storeFile(model, 1).value(QStringLiteral("state")) == QStringLiteral("unreadable"));
@@ -638,6 +652,7 @@ testStoreFilesWorded(dsd_qt::KnownFrequencyIndex* index) {
     writeBytes(v1, "not a journal\n");
     {
         dsd_qt::SignalSearchModel model(nullptr, index);
+        settle(model);
         assert(storeFile(model, 2).value(QStringLiteral("state")) == QStringLiteral("leftInPlace"));
         assert(
             model.storeMessage()
@@ -872,6 +887,7 @@ testRecordingKey() {
     };
 
     dsd_qt::SignalSearchModel search(nullptr, nullptr);
+    search.setHistoryWindow(1);
     uint64_t revision = 9100;
     for (const auto& c : cases) {
         dsd_signal_search_status status{};
@@ -912,6 +928,7 @@ static void
 testStartedReachesQmlInMilliseconds() {
     const qint64 started = 1763764325987LL; /* nonzero milliseconds */
     dsd_qt::SignalSearchModel search(nullptr, nullptr);
+    search.setHistoryWindow(1);
     dsd_signal_search_status status{};
     status.session_id = 1730000000000001ULL;
     status.revision = 9200;
@@ -2260,6 +2277,33 @@ test_export_writer_teardown_stops(const QString& root) {
     assert(log.replies.isEmpty());
 }
 
+/* Issue #1052: teardown while a long file is still being written: the write that follows the abort fails, so the job ends
+   and leaves nothing. */
+static void
+test_export_writer_teardown_stops_a_build(const QString& root) {
+    const QString cacheRoot = root + QStringLiteral("/export building");
+    auto transport = std::make_shared<GateTransport>();
+    QObject owner;
+    ExportReplies log;
+    std::atomic<int> pieces{0};
+    auto writer = std::make_unique<dsd_qt::DocumentExportWriter>(transport, cacheRoot, &owner, log.reply());
+    const dsd_qt::DocumentExportWriter::Build endless = [&pieces](QIODevice& out) {
+        while (out.write("piece\r\n") == 7) {
+            ++pieces;
+            QThread::msleep(1);
+        }
+        return false;
+    };
+    assert(writer->submit(1, endless, QStringLiteral("r1")));
+    assert(spin_until([&pieces]() { return pieces > 0; }));
+    QElapsedTimer timer;
+    timer.start();
+    writer.reset();
+    assert(timer.elapsed() < dsd_qt::DocumentExportWriter::kStopWaitMs);
+    assert(transport->saves().isEmpty() && transport->discards() == QStringList{QStringLiteral("r1")});
+    assert(entries(cacheRoot).isEmpty());
+}
+
 /* Teardown with a save that ignores the abort: the writer waits about kStopWaitMs, leaves the job behind with its
    folder and lock, and the job's late end never replies. */
 static void
@@ -2337,12 +2381,107 @@ static const char kDetectionHeader[] =
 /* The detections file @p hits make, with "Desk / Tower, East" saved at 463.5521 MHz and nothing elsewhere. */
 static QByteArray
 export_detections(const std::vector<dsd_signal_search_hit>& hits, QList<uint32_t>* asked = nullptr) {
-    return dsd_qt::signal_search_export::detections(hits.data(), hits.size(), [asked](const dsd_signal_search_hit& h) {
+    std::vector<dsd_app_signal_search_row> rows;
+    rows.reserve(hits.size());
+    for (const dsd_signal_search_hit& h : hits) {
+        rows.push_back(std::make_shared<const dsd_signal_search_hit>(h));
+    }
+    QBuffer file;
+    assert(file.open(QIODevice::WriteOnly));
+    assert(dsd_qt::signal_search_export::detections(file, rows, [asked](const dsd_signal_search_hit& h) {
         if (asked) {
             asked->append(h.frequency_hz);
         }
         return h.frequency_hz == 463552100U ? QStringLiteral("Desk / Tower, East") : QString();
-    });
+    }));
+    return file.data();
+}
+
+namespace {
+/** Takes the pieces written to it, the first @p takes of them; the next write fails. */
+class PieceDevice : public QIODevice {
+  public:
+    explicit PieceDevice(int takes) : m_takes(takes) {}
+
+    QList<qint64> pieces;
+
+  protected:
+    qint64
+    readData(char* /*data*/, qint64 /*size*/) override {
+        return -1;
+    }
+
+    qint64
+    writeData(const char* /*data*/, qint64 size) override {
+        if (pieces.size() == m_takes) {
+            return -1;
+        }
+        pieces.append(size);
+        return size;
+    }
+
+  private:
+    int m_takes;
+};
+} // namespace
+
+/* Issue #1052: the names an export has looked up are kept only within a budget, and long ones never: a channel tied to
+   thousands of saved names has a text of its own at every match width. What is asked for is the same either way. */
+static void
+test_export_name_cache() {
+    using dsd_qt::signal_search_export::SavedNameCache;
+    SavedNameCache cache;
+    int looked = 0;
+    const auto look = [&looked](qsizetype size) {
+        return [&looked, size] {
+            ++looked;
+            return QString(size, QLatin1Char('n'));
+        };
+    };
+    assert(cache.names(451000000, 12500, look(9)).size() == 9 && cache.names(451000000, 12500, look(1)).size() == 9);
+    assert(looked == 1 && cache.held() == 9);
+    assert(cache.names(451012500, 12500, look(3)).size() == 3 && looked == 2); // another channel, other names
+    assert(cache.names(451000000, 12500, look(1)).size() == 9 && cache.names(451012500, 12500, look(1)).size() == 3);
+    assert(cache.names(451000000, 6000, look(7)).size() == 7 && looked == 3); // another width, other names
+    for (int i = 1; i <= 50; ++i) {
+        assert(cache.names(452000000, i, look(100000)).size() == 100000);
+    }
+    assert(looked == 53 && cache.held() == 19);
+    for (int i = 1; i <= 2000; ++i) {
+        assert(cache.names(453000000, i, look(1000)).size() == 1000);
+    }
+    assert(looked == 2053 && cache.held() > SavedNameCache::kBudget - 1000 && cache.held() <= SavedNameCache::kBudget);
+    assert(cache.names(453000000, 1, look(1)).size() == 1000 && looked == 2053);
+}
+
+/* Issue #1052: the detections file goes out record by record, so no history and no number of saved names is ever held as
+   one file in memory, and it stops at the first write that fails. */
+static void
+test_export_detections_in_pieces() {
+    std::vector<dsd_app_signal_search_row> rows;
+    for (uint64_t id = 1; id <= 50; ++id) {
+        auto hit = std::make_shared<dsd_signal_search_hit>();
+        hit->session_id = 5;
+        hit->hit_id = id;
+        hit->frequency_hz = 463552100;
+        rows.push_back(hit);
+    }
+    constexpr qint64 kNames = 100000; // the length of each row's saved names
+    int asked = 0;
+    const auto names = [&asked](const dsd_signal_search_hit&) {
+        ++asked;
+        return QString(kNames, QLatin1Char('n'));
+    };
+    PieceDevice all(1000);
+    assert(all.open(QIODevice::WriteOnly | QIODevice::Unbuffered));
+    assert(dsd_qt::signal_search_export::detections(all, rows, names));
+    assert(all.pieces.size() == 51 && asked == 50);
+    assert(*std::max_element(all.pieces.cbegin(), all.pieces.cend()) < 2 * kNames);
+    PieceDevice full(4);
+    assert(full.open(QIODevice::WriteOnly | QIODevice::Unbuffered));
+    asked = 0;
+    assert(!dsd_qt::signal_search_export::detections(full, rows, names));
+    assert(full.pieces.size() == 4 && asked == 4);
 }
 
 /* #826: the detections file's header and each column's format, exclusions and formula guard. */
@@ -2494,6 +2633,7 @@ open_export_store(const QString& root, const char* name) {
     const QString dir = root + QStringLiteral("/export stores/") + QLatin1String(name);
     assert(QDir().mkpath(dir));
     assert(dsd_app_signal_search_store_open((dir + QStringLiteral("/history")).toUtf8().constData()) == 0);
+    dsd_app_signal_search_store_flush();
     std::vector<dsd_signal_search_hit> hits(1);
     assert(dsd_app_signal_search_history_get(hits.data(), hits.size()) == 0);
 }
@@ -2520,6 +2660,217 @@ exported(dsd_qt::SignalSearchModel& model, const GateTransport& transport, const
     assert(finished.replies == (QList<QPair<int, bool>>{qMakePair(export_token(prepared), true)}));
     assert(transport.saves().size() == saves + 1);
     return transport.saves().last().bytes;
+}
+
+/* Issue #1052: the model hands QML the newest rows of the window the screen asked for, never the whole history, and none
+   while no window is asked for (a hidden screen reads only the count): each list QML is given lives until its engine's
+   next collection. */
+static void
+test_history_window(const QString& root) {
+    SessionHost host;
+    dsd_qt::SignalSearchModel model(&host, nullptr);
+    open_export_store(root, "window");
+    const auto add = [](uint64_t id) {
+        dsd_signal_search_status s{};
+        s.session_id = 91;
+        s.revision = 20000 + id;
+        s.phase = DSD_SEARCH_LISTENING;
+        s.hit.session_id = 91;
+        s.hit.hit_id = id;
+        s.hit.frequency_hz = 451000000;
+        s.hit.bandwidth_hz = 12500;
+        dsd_app_signal_search_publish(&s, &s.hit, nullptr);
+    };
+    model.refresh();
+    int rows = 0, counts = 0, windows = 0;
+    QObject::connect(&model, &dsd_qt::SignalSearchModel::historyChanged, [&rows] { ++rows; });
+    QObject::connect(&model, &dsd_qt::SignalSearchModel::historyCountChanged, [&counts] { ++counts; });
+    QObject::connect(&model, &dsd_qt::SignalSearchModel::historyWindowChanged, [&windows] { ++windows; });
+    for (uint64_t id = 1; id <= 40; ++id) {
+        add(id);
+    }
+    model.refresh();
+    assert(model.historyCount() == 40 && counts == 1);
+    assert(model.historyWindow() == 0 && model.history().isEmpty() && rows == 0);
+
+    // The rows are there as soon as they are asked for, with no store change and no tick.
+    model.setHistoryWindow(5);
+    assert(windows == 1 && rows == 1 && model.history().size() == 5);
+    assert(model.history().front().toMap().value(QStringLiteral("id")) == QStringLiteral("40"));
+    assert(model.history().back().toMap().value(QStringLiteral("id")) == QStringLiteral("36"));
+    model.setHistoryWindow(5);
+    assert(windows == 1 && rows == 1);
+    model.setHistoryWindow(30);
+    assert(model.history().size() == 30 && model.historyCount() == 40);
+    add(41);
+    model.refresh();
+    assert(model.history().size() == 30 && model.historyCount() == 41 && counts == 2);
+    assert(model.history().front().toMap().value(QStringLiteral("id")) == QStringLiteral("41"));
+
+    // No window: the rows go, and changes move only the count.
+    model.setHistoryWindow(0);
+    assert(model.history().isEmpty());
+    const int before = rows;
+    add(42);
+    model.refresh();
+    assert(model.historyCount() == 42 && rows == before && model.history().isEmpty());
+
+    // Shown before the next tick, the rows come with their count, not beside the last tick's.
+    add(43);
+    const int seen = counts;
+    model.setHistoryWindow(5);
+    assert(model.history().size() == 5 && model.historyCount() == 43 && counts == seen + 1);
+    assert(model.history().front().toMap().value(QStringLiteral("id")) == QStringLiteral("43"));
+
+    // At most 1,000 rows are ever shown.
+    model.setHistoryWindow(5000);
+    assert(model.historyWindow() == 1000 && model.historyWindowMax() == 1000 && model.history().size() == 43);
+    model.setHistoryWindow(-1);
+    assert(model.historyWindow() == 0 && model.history().isEmpty());
+    dsd_app_signal_search_store_close();
+}
+
+/* Issue #1052: the store keeps to the limits the user set, from before its load on and at every change. */
+static void
+test_history_limits_follow_prefs() {
+    dsd_app_signal_search_store_close();
+    QFile::remove(dsd_qt::json_store_path(QStringLiteral("signal-search-history.v2")));
+    SessionHost host;
+    dsd_qt::AppPrefs prefs;
+    dsd_qt::SessionArgsBuilder sessionArgs(&prefs);
+    // The store is opened with the limits set, not given them while it loads.
+    const auto open = [&](QObject* owner) {
+        dsd_qt::SignalSearchModel* model =
+            dsd_qt::make_signal_search(owner, &host, nullptr, &sessionArgs, nullptr, &prefs);
+        size_t rows = 0;
+        int days = -1;
+        dsd_app_signal_search_store_test_start_limits(&rows, &days);
+        assert(rows == (size_t)prefs.searchHistoryRows() && days == prefs.searchHistoryDays());
+        return model;
+    };
+    prefs.setSearchHistoryRows(5000);
+    {
+        QObject owner;
+        dsd_qt::SignalSearchModel* model = open(&owner);
+        for (uint64_t id = 1; id <= 1005; ++id) {
+            publish(id);
+        }
+        settle(*model);
+        assert(model->historyCount() == 1005);
+        // Lowered while it runs: the next detection's write drops the oldest.
+        prefs.setSearchHistoryRows(1000);
+        settle(*model);
+        assert(model->historyCount() == 1005);
+        publish(1006);
+        settle(*model);
+        assert(model->historyCount() == 1000);
+        prefs.setSearchHistoryRows(5000);
+        publish(1007);
+        settle(*model);
+        assert(model->historyCount() == 1001);
+    }
+    // At a start the stored limits come before the load.
+    dsd_app_signal_search_store_close();
+    prefs.setSearchHistoryRows(1000);
+    {
+        QObject owner;
+        dsd_qt::SignalSearchModel* model = open(&owner);
+        settle(*model);
+        assert(model->historyCount() == 1000);
+    }
+    dsd_app_signal_search_store_close();
+    prefs.setSearchHistoryRows(20000);
+    {
+        QObject owner;
+        dsd_qt::SignalSearchModel* model = open(&owner);
+        settle(*model);
+        assert(model->historyCount() == 1001);
+    }
+    // The age limit too: it leaves none of them.
+    dsd_app_signal_search_store_close();
+    prefs.setSearchHistoryDays(30);
+    {
+        QObject owner;
+        dsd_qt::SignalSearchModel* model = open(&owner);
+        settle(*model);
+        assert(model->historyCount() == 0);
+        // Changed while it runs: off at once, and on again with the next save. These detections started in 1973.
+        prefs.setSearchHistoryDays(0);
+        publish(1);
+        settle(*model);
+        assert(model->historyCount() == 1);
+        prefs.setSearchHistoryDays(30);
+        publish(2);
+        settle(*model);
+        assert(model->historyCount() == 0);
+        prefs.setSearchHistoryRows(1000);
+        prefs.setSearchHistoryDays(0);
+    }
+    dsd_app_signal_search_store_close();
+    QFile::remove(dsd_qt::json_store_path(QStringLiteral("signal-search-history.v2")));
+}
+
+namespace {
+/** Holds the store's worker once it has read the journal, until opened. */
+struct LoadGate {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool open = false;
+};
+
+LoadGate loadGate;
+
+extern "C" void
+holdLoad(int point) {
+    if (point == DSD_SEARCH_STORE_TEST_LOAD_READ) {
+        std::unique_lock<std::mutex> lock(loadGate.mutex);
+        loadGate.changed.wait(lock, [] { return loadGate.open; });
+    }
+}
+} // namespace
+
+/* Issue #1052: while the stored detections load, the model says so, shows what this run found, and exports nothing;
+   then it has them all. */
+static void
+test_history_loading(const QString& root) {
+    const QString folder = root + QStringLiteral("/loading");
+    assert(QDir().mkpath(folder));
+    const QByteArray journal = (folder + QStringLiteral("/history")).toUtf8();
+    SessionHost host;
+    dsd_qt::SignalSearchModel model(&host, nullptr);
+    dsd_app_signal_search_store_close();
+    assert(dsd_app_signal_search_store_open(journal.constData()) == 0);
+    publish(1);
+    publish(2);
+    dsd_app_signal_search_store_flush();
+    model.setHistoryWindow(5);
+    model.refresh();
+    assert(!model.historyLoading() && model.historyCount() == 2);
+    dsd_app_signal_search_store_close();
+
+    int changes = 0;
+    QObject::connect(&model, &dsd_qt::SignalSearchModel::historyLoadingChanged, [&changes] { ++changes; });
+    dsd_app_signal_search_store_test_at(holdLoad);
+    assert(dsd_app_signal_search_store_open(journal.constData()) == 0);
+    model.setHistoryWindow(4); // the window's own read says it, before any tick
+    assert(model.historyLoading() && changes == 1 && model.historyCount() == 0 && model.history().isEmpty());
+    publish(3);
+    model.refresh();
+    assert(model.historyCount() == 1 && model.history().size() == 1);
+    assert(export_count(model.prepareExport(QStringLiteral("detections"))) == -1);
+    {
+        const std::lock_guard<std::mutex> lock(loadGate.mutex);
+        loadGate.open = true;
+        loadGate.changed.notify_all();
+    }
+    dsd_app_signal_search_store_flush();
+    model.refresh();
+    assert(!model.historyLoading() && changes == 2 && model.historyCount() == 3 && model.history().size() == 3);
+    const QVariantMap prepared = model.prepareExport(QStringLiteral("detections"));
+    assert(export_count(prepared) == 3);
+    model.discardExport(export_token(prepared));
+    dsd_app_signal_search_store_test_at(nullptr);
+    dsd_app_signal_search_store_close();
 }
 
 /* #826: the avoids the model exports: the shown lists, read at the press. */
@@ -2634,8 +2985,9 @@ test_export_model_tokens(const QString& root) {
     assert(dsd_app_signal_search_avoid_remove(451000000) == 0 && dsd_app_signal_search_avoid_remove(162550000) == 0);
 }
 
-/* #826: a history of 1,000 detections spread over a few frequencies, each saved under many tied names, exports
-   newest first with hitMap()'s saved names per row, through the base host's transport into a local file. */
+/* #826: a history of 1,200 detections spread over a few frequencies, each saved under many tied names, exports
+   newest first with hitMap()'s saved names per row, through the base host's transport into a local file. Issue #1052: all
+   of them, though the screen shows five and can list 1,000. */
 static void
 test_export_model_detections(const QString& root) {
     static const uint32_t kFrequencies[] = {463552100U, 463575000U, 451000000U, 162550000U, 155340000U};
@@ -2656,9 +3008,11 @@ test_export_model_detections(const QString& root) {
 
     SessionHost host;
     dsd_qt::SignalSearchModel model(&host, &index);
+    model.setHistoryWindow(5);
     const ExportFinished finished(model);
+    assert(dsd_app_signal_search_history_limits(5000, 0) == 0);
     open_export_store(root, "detections");
-    for (uint64_t id = 1; id <= 1000; ++id) {
+    for (uint64_t id = 1; id <= 1200; ++id) {
         dsd_signal_search_status s{};
         s.session_id = 71;
         s.revision = 9000 + id;
@@ -2677,25 +3031,43 @@ test_export_model_detections(const QString& root) {
         dsd_app_signal_search_publish(&s, &h, nullptr);
     }
     model.refresh();
-    assert(model.history().size() == 1000);
-    assert(model.history().front().toMap().value(QStringLiteral("knownLabel")).toString().count(QStringLiteral(" / "))
-           >= 99);
+    assert(model.history().size() == 5 && model.historyCount() == 1200);
 
     QElapsedTimer timer;
     timer.start();
     const QVariantMap prepared = model.prepareExport(QStringLiteral("detections"));
-    printf("export of 1000 detections over a heavy index took %lld ms\n", (long long)timer.elapsed());
-    assert(export_count(prepared) == 1000 && export_token(prepared) > 0);
+    printf("export of 1200 detections over a heavy index took %lld ms\n", (long long)timer.elapsed());
+    assert(export_count(prepared) == 1200 && export_token(prepared) > 0);
 
-    // The file the snapshot makes with the screen's saved names, row by row.
-    std::vector<dsd_signal_search_hit> hits(DSD_SEARCH_HISTORY_LIMIT);
-    hits.resize(dsd_app_signal_search_history_snapshot(hits.data(), hits.size(), nullptr));
-    assert(hits.size() == 1000 && hits.front().hit_id == 1000 && hits.back().hit_id == 1);
-    const QVariantList history = model.history();
-    const QByteArray expected = dsd_qt::signal_search_export::detections(
-        hits.data(), hits.size(), [&hits, &history](const dsd_signal_search_hit& h) {
-            return history.at((qsizetype)(&h - hits.data())).toMap().value(QStringLiteral("knownLabel")).toString();
-        });
+    // The file those rows make with the screen's saved names, row by row.
+    const std::vector<dsd_app_signal_search_row> rows = dsd_app_signal_search_history_view(SIZE_MAX).rows;
+    assert(rows.size() == 1200 && rows.front()->hit_id == 1200 && rows.back()->hit_id == 1);
+    QBuffer expected;
+    assert(expected.open(QIODevice::WriteOnly));
+    assert(dsd_qt::signal_search_export::detections(expected, rows, [&index](const dsd_signal_search_hit& h) {
+        const double width = std::min<double>(h.bandwidth_hz, 12500);
+        return dsd_qt::KnownFrequencyIndex::matchNames(index.lookup(h.frequency_hz, width)).join(QStringLiteral(" / "));
+    }));
+    const QString shown = model.history().front().toMap().value(QStringLiteral("knownLabel")).toString();
+    assert(shown.count(QStringLiteral(" / ")) >= 99 && expected.data().contains(shown.toUtf8()));
+
+    // Everything the file is made from changes before it is saved: the names, the rows and how many are kept. Its count
+    // was taken with the rows, and the screen's window has no part in it.
+    const qsizetype names = index.lookup(kFrequencies[0], 12500).size();
+    assert(systems.remove(systems.count() - 1));
+    assert(index.lookup(kFrequencies[0], 12500).size() < names);
+    dsd_signal_search_status later{};
+    later.session_id = 71;
+    later.revision = 12000;
+    later.phase = DSD_SEARCH_LISTENING;
+    later.hit = *rows.front();
+    DSD_SNPRINTF(later.hit.protocol, sizeof(later.hit.protocol), "%s", "P25");
+    dsd_app_signal_search_publish(&later, &later.hit, nullptr);
+    later.hit.hit_id = 1201;
+    dsd_app_signal_search_publish(&later, &later.hit, nullptr);
+    dsd_app_signal_search_store_flush();
+    model.setHistoryWindow(0);
+    assert(model.historyCount() == 1201);
 
     const QString folder = root + QStringLiteral("/export saved");
     assert(QDir().mkpath(folder));
@@ -2704,12 +3076,50 @@ test_export_model_detections(const QString& root) {
     assert(spin_until([&finished]() { return !finished.replies.isEmpty(); }));
     assert(finished.replies == (QList<QPair<int, bool>>{qMakePair(export_token(prepared), true)}));
     const QByteArray saved = read_bytes(target);
-    assert(saved == expected);
+    assert(saved == expected.data());
     const QList<QByteArray> lines = saved.split('\n');
-    assert(lines.size() == 1002 && lines.last().isEmpty());
-    assert(lines.at(1).startsWith("2026-11-07T14:20:02.418Z,"));    // hit 1000
-    assert(lines.at(1000).startsWith("2026-11-07T14:03:23.418Z,")); // hit 1
+    assert(lines.size() == 1202 && lines.last().isEmpty());
+    assert(lines.at(1).startsWith("2026-11-07T14:23:22.418Z,"));    // hit 1200
+    assert(lines.at(1200).startsWith("2026-11-07T14:03:23.418Z,")); // hit 1
     assert(lines.at(1).contains("Heavy / Ch") && !saved.contains("rtltcp") && !saved.contains("10.9.8.7"));
+    dsd_app_signal_search_store_close();
+    assert(dsd_app_signal_search_history_limits(DSD_SEARCH_HISTORY_LIMIT, 0) == 0);
+}
+
+/* Issue #1052: preparing the detections export takes the rows only; their file is built once it is saved, on the thread
+   that hands it to the transport. */
+static void
+test_export_model_builds_at_the_save(const QString& root) {
+    auto transport = std::make_shared<GateTransport>();
+    ExportHost host(transport);
+    dsd_qt::SignalSearchModel model(&host, nullptr);
+    open_export_store(root, "at the save");
+    const ExportFinished finished(model);
+    dsd_signal_search_status s{};
+    s.session_id = 72;
+    s.revision = 12100;
+    s.phase = DSD_SEARCH_LISTENING;
+    s.hit = export_full_hit();
+    dsd_app_signal_search_publish(&s, &s.hit, nullptr);
+    dsd_app_signal_search_store_flush();
+
+    std::mutex lock;
+    QList<QThread*> built;
+    dsd_qt::signal_search_export::detectionsStartedForTest([&lock, &built] {
+        const std::lock_guard<std::mutex> hold(lock);
+        built.append(QThread::currentThread());
+    });
+    const int token = export_token(model.prepareExport(QStringLiteral("detections")));
+    assert(token > 0);
+    {
+        const std::lock_guard<std::mutex> hold(lock);
+        assert(built.isEmpty());
+    }
+    assert(model.saveExport(token, QStringLiteral("content://picked/detections")));
+    assert(spin_until([&finished]() { return !finished.replies.isEmpty(); }));
+    dsd_qt::signal_search_export::detectionsStartedForTest({});
+    assert(finished.replies == (QList<QPair<int, bool>>{qMakePair(token, true)}) && transport->saves().size() == 1);
+    assert(built == QList<QThread*>{transport->saves()[0].thread} && built[0] != QThread::currentThread());
     dsd_app_signal_search_store_close();
 }
 
@@ -2778,6 +3188,43 @@ test_pending_export_tokens(const QString& root) {
     assert(dsd_qt::PendingExport::nextToken(0) == 1 && dsd_qt::PendingExport::nextToken(41) == 42);
     assert(dsd_qt::PendingExport::nextToken(std::numeric_limits<int>::max() - 1) == std::numeric_limits<int>::max());
     assert(dsd_qt::PendingExport::nextToken(std::numeric_limits<int>::max()) == 1);
+}
+
+/* Issue #1052: a file given as what it is built from is built when it is saved, once, on the writer's thread; a
+   replaced, dropped or refused one never is. */
+static void
+test_pending_export_builds_on_the_writer(const QString& root) {
+    auto transport = std::make_shared<GateTransport>(false);
+    QObject owner;
+    ExportReplies log;
+    std::mutex mutex;
+    QList<QThread*> built;
+    dsd_qt::PendingExport pending(transport, root + QStringLiteral("/pending build/export"), &owner, log.reply());
+    const auto file = [&mutex, &built](const char* bytes) {
+        return [&mutex, &built, bytes](QIODevice& out) {
+            const std::lock_guard<std::mutex> lock(mutex);
+            built.append(QThread::currentThread());
+            return out.write(bytes) == (qint64)strlen(bytes);
+        };
+    };
+    pending.hold(file("replaced"));
+    const int token = pending.hold(file("rows"));
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        assert(built.isEmpty());
+    }
+    assert(pending.save(token, QStringLiteral("content://picked/built")));
+    const int refused = pending.hold(file("refused"));
+    assert(!pending.save(refused, QStringLiteral("content://picked/refused")));
+    const int dropped = pending.hold(file("dropped"));
+    pending.discard(dropped);
+    transport->openGate();
+    assert(spin_until([&log]() { return !log.replies.isEmpty(); }));
+    assert(log.replies == (QList<QPair<int, bool>>{qMakePair(token, true)}));
+    assert(transport->saves().size() == 1 && transport->saves()[0].bytes == QByteArray("rows"));
+    const std::lock_guard<std::mutex> lock(mutex);
+    assert(built.size() == 1 && built.first() != QThread::currentThread());
+    assert(built.first() == transport->saves()[0].thread);
 }
 
 /* busyChanged runs after an accepted submit (busy), then right before the reply (idle). */
@@ -3152,16 +3599,19 @@ main(int argc, char** argv) {
     test_export_writer_staging_failures(temp.path());
     test_export_writer_sweep(temp.path());
     test_pending_export_tokens(temp.path());
+    test_pending_export_builds_on_the_writer(temp.path());
     test_pending_export_busy_changed(temp.path());
     test_pending_export_destroyed_from_busy_changed(temp.path());
     test_export_writer_sweep_leaves_other_entries(temp.path());
     test_export_writer_refuses_unrooted_cache(temp.path());
     test_export_writer_teardown_stops(temp.path());
+    test_export_writer_teardown_stops_a_build(temp.path());
     test_export_writer_teardown_blocked(temp.path());
     const QString journal = temp.filePath(QStringLiteral("history"));
     // The store writes version 2 records beside the version 1 journal it is opened with.
     const QString written = journal + QStringLiteral(".v2");
     assert(dsd_app_signal_search_store_open(journal.toUtf8().constData()) == 0);
+    dsd_app_signal_search_store_flush();
     publish(1);
     dsd_app_signal_search_store_flush();
     const auto before = QFileInfo(written).size();
@@ -3177,6 +3627,7 @@ main(int argc, char** argv) {
     assert(hits[0].confirmed && hits[0].source == 123);
     // Reattaching to an already open store must not end the current detection.
     assert(dsd_app_signal_search_store_open(journal.toUtf8().constData()) == 0);
+    dsd_app_signal_search_store_flush();
     assert(dsd_app_signal_search_history_get(hits.data(), hits.size()) == 1 && !hits[0].ended);
     for (int i = 2; i <= 1005; ++i) {
         publish(i);
@@ -3186,6 +3637,7 @@ main(int argc, char** argv) {
     dsd_app_signal_search_store_flush();
     dsd_app_signal_search_store_close();
     assert(dsd_app_signal_search_store_open(journal.toUtf8().constData()) == 0);
+    dsd_app_signal_search_store_flush();
     assert(dsd_app_signal_search_history_get(hits.data(), hits.size()) == 1000);
     assert(hits.front().hit_id == 1005 && hits.back().hit_id == 6 && hits.front().ended);
     uint32_t avoids[4];
@@ -3197,6 +3649,7 @@ main(int argc, char** argv) {
     assert(fwrite("DSS", 1, 3, f) == 3);
     fclose(f);
     assert(dsd_app_signal_search_store_open(journal.toUtf8().constData()) == 0);
+    dsd_app_signal_search_store_flush();
     // A torn tail is the journal's own load state (issue #828), for the frontend to word; the store's message is only
     // ever a write failure.
     dsd_app_search_file_load load = DSD_APP_SEARCH_FILE_OK;
@@ -3369,6 +3822,8 @@ main(int argc, char** argv) {
     assert(index.lookup(464000500, 12500).size() == 2);
 
     dsd_qt::SignalSearchModel model(nullptr, &index);
+    model.setHistoryWindow(5);
+    settle(model);
     auto range = model.defaultRange();
     range[QStringLiteral("stepNum")] = 25000;
     range[QStringLiteral("stepDen")] = 3;
@@ -3756,11 +4211,17 @@ main(int argc, char** argv) {
     testStartedReachesQmlInMilliseconds();
     testOverloadMapped();
     test_export_detection_rows();
+    test_export_name_cache();
+    test_export_detections_in_pieces();
     test_export_avoid_rows();
     test_export_avoid_reads();
+    test_history_window(temp.path());
+    test_history_loading(temp.path());
+    test_history_limits_follow_prefs();
     test_export_model_avoids(temp.path());
     test_export_model_tokens(temp.path());
     test_export_model_detections(temp.path());
+    test_export_model_builds_at_the_save(temp.path());
     return 0;
 }
 

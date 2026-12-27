@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <dsd-neo/app_control/signal_search.h>
+#include <dsd-neo/app_control/signal_search_rows.h>
 #include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/power.h>
@@ -28,10 +29,11 @@
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/signal_search.h>
 #include <iterator>
-#include <map>
+#include <memory>
 #include <stddef.h>
 #include <utility>
 #include <vector>
+#include "app_prefs.h"
 #include "decoder_host.h"
 #include "document_save_transport.h"
 #include "json_store.h"
@@ -43,6 +45,8 @@
 #include "signal_search_model.h"
 #include "store_notices.h"
 #include "teardown_trace.h"
+
+class QIODevice;
 
 namespace dsd_qt {
 static QVariantMap
@@ -799,20 +803,51 @@ SignalSearchModel::refreshAvoids() {
     return true;
 }
 
+/* The window's rows converted for QML, their count, the loading flag and the revision they are of, all read together, so
+   none is of another moment than the rest. Rows are few and lists short-lived: QML's engine holds each one it read until
+   it collects garbage (#1052). */
+void
+SignalSearchModel::readHistory() {
+    const dsd_app_signal_search_view view = dsd_app_signal_search_history_view((size_t)m_historyWindow);
+    const int count = (int)view.count;
+    const bool countChanged = count != m_historyCount, loadingChanged = view.loading != m_historyLoading;
+    const bool rowsChanged = !m_history.isEmpty() || !view.rows.empty();
+    m_historyRevision = view.revision;
+    m_historyCount = count;
+    m_historyLoading = view.loading;
+    m_history.clear();
+    for (const dsd_app_signal_search_row& row : view.rows) {
+        m_history.append(hitMap(*row));
+    }
+    if (countChanged) {
+        Q_EMIT historyCountChanged();
+    }
+    if (loadingChanged) {
+        Q_EMIT historyLoadingChanged();
+    }
+    if (rowsChanged) {
+        Q_EMIT historyChanged();
+    }
+}
+
 /* History is copied and converted only when the store changed it (or the saved-frequency labels did), not on every
    status revision: a search publishes those several times a second, the history far less often. */
-bool
+void
 SignalSearchModel::refreshHistory() {
-    if (dsd_app_signal_search_history_revision() == m_historyRevision) {
-        return false;
+    if (dsd_app_signal_search_history_revision() != m_historyRevision) {
+        readHistory();
     }
-    std::vector<dsd_signal_search_hit> hits(DSD_SEARCH_HISTORY_LIMIT);
-    const size_t n = dsd_app_signal_search_history_snapshot(hits.data(), hits.size(), &m_historyRevision);
-    m_history.clear();
-    for (size_t i = 0; i < n; ++i) {
-        m_history.append(hitMap(hits[i]));
+}
+
+void
+SignalSearchModel::setHistoryWindow(int rows) {
+    rows = std::clamp(rows, 0, historyWindowMax());
+    if (rows == m_historyWindow) {
+        return;
     }
-    return true;
+    m_historyWindow = rows;
+    Q_EMIT historyWindowChanged();
+    readHistory();
 }
 
 /* The store's files change only at its open, a keep-aside and a save's outcome, so a tick that finds them as they
@@ -838,9 +873,7 @@ SignalSearchModel::refresh() {
     if (refreshAvoids()) {
         Q_EMIT avoidsChanged();
     }
-    if (refreshHistory()) {
-        Q_EMIT historyChanged();
-    }
+    refreshHistory();
     if (refreshStoreFiles()) {
         Q_EMIT storeChanged();
     }
@@ -965,26 +998,36 @@ SignalSearchModel::systemForHit(const QVariantMap& hit, const QVariantMap& sourc
     return result;
 }
 
-/* Every stored detection, newest first, with its saved names as hitMap() gives them, looked up once per frequency and
-   width within the export. */
-QByteArray
-SignalSearchModel::detectionsExport(int* count) const {
-    std::vector<dsd_signal_search_hit> hits(DSD_SEARCH_HISTORY_LIMIT);
-    const size_t n = dsd_app_signal_search_history_snapshot(hits.data(), hits.size(), nullptr);
-    *count = (int)n;
-    if (n == 0U) {
-        return {};
-    }
-    std::map<std::pair<uint32_t, double>, QString> names;
-    return signal_search_export::detections(hits.data(), n, [this, &names](const dsd_signal_search_hit& h) {
-        const auto key = std::make_pair(h.frequency_hz, matchWidth(h));
-        auto found = names.find(key);
-        if (found == names.end()) {
-            const QStringList labels = KnownFrequencyIndex::matchNames(knownMatches(key.first, key.second));
-            found = names.emplace(key, knownLabel(labels)).first;
-        }
-        return found->second;
+/* What prepareExport() answers. */
+static QVariantMap
+preparedExport(int token, int count) {
+    return {{QStringLiteral("token"), token}, {QStringLiteral("count"), count}};
+}
+
+/* The detections file: @p rows with their saved names as hitMap() gives them, looked up in @p known. Runs on the export
+   writer's thread, so it reads only what it is given. */
+static bool
+writeDetections(QIODevice& out, const std::vector<dsd_app_signal_search_row>& rows, const KnownFrequencies& known) {
+    signal_search_export::SavedNameCache names;
+    return signal_search_export::detections(out, rows, [&known, &names](const dsd_signal_search_hit& h) {
+        const double width = matchWidth(h);
+        return names.names(h.frequency_hz, width, [&known, &h, width] {
+            return knownLabel(KnownFrequencyIndex::matchNames(known.lookup(h.frequency_hz, width)));
+        });
     });
+}
+
+/* Takes every stored detection and the saved frequencies as they are now; the file is written from them on the writer's
+   thread. The count is -1 while the history loads. */
+QVariantMap
+SignalSearchModel::prepareDetections() {
+    const auto view = std::make_shared<const dsd_app_signal_search_view>(dsd_app_signal_search_history_view(SIZE_MAX));
+    if (view->loading || view->rows.empty()) {
+        return preparedExport(0, view->loading ? -1 : 0);
+    }
+    const KnownFrequencies known = m_index ? m_index->known() : KnownFrequencies();
+    const int token = m_export->hold([view, known](QIODevice& out) { return writeDetections(out, view->rows, known); });
+    return preparedExport(token, (int)view->rows.size());
 }
 
 /* Both avoid lists as one consistent pair; *count is -1 when they kept changing while read. */
@@ -1002,18 +1045,15 @@ SignalSearchModel::avoidsExport(int* count) const {
 QVariantMap
 SignalSearchModel::prepareExport(const QString& kind) {
     m_export->reset();
+    if (kind == QLatin1String("detections")) {
+        return prepareDetections();
+    }
     int count = -1;
     QByteArray file;
-    if (kind == QLatin1String("detections")) {
-        file = detectionsExport(&count);
-    } else if (kind == QLatin1String("avoids")) {
+    if (kind == QLatin1String("avoids")) {
         file = avoidsExport(&count);
     }
-    if (count <= 0) {
-        return {{QStringLiteral("token"), 0}, {QStringLiteral("count"), count}};
-    }
-    const int token = m_export->hold(file);
-    return {{QStringLiteral("token"), token}, {QStringLiteral("count"), count}};
+    return preparedExport(count > 0 ? m_export->hold(file) : 0, count);
 }
 
 bool
@@ -1026,9 +1066,22 @@ SignalSearchModel::discardExport(int token) {
     m_export->discard(token);
 }
 
+void
+signal_search_follow_limits(QObject* context, const AppPrefs* prefs) {
+    const auto apply = [prefs]() {
+        (void)dsd_app_signal_search_history_limits((size_t)prefs->searchHistoryRows(), prefs->searchHistoryDays());
+    };
+    apply();
+    QObject::connect(prefs, &AppPrefs::searchHistoryRowsChanged, context, apply);
+    QObject::connect(prefs, &AppPrefs::searchHistoryDaysChanged, context, apply);
+}
+
 SignalSearchModel*
 make_signal_search(QObject* parent, DecoderHost* host, KnownFrequencyIndex* knownFrequencies,
-                   SessionArgsBuilder* sessionArgs, const MetricsModel* metrics) {
+                   SessionArgsBuilder* sessionArgs, const MetricsModel* metrics, const AppPrefs* prefs) {
+    if (prefs != nullptr) {
+        signal_search_follow_limits(parent, prefs); // first: the model opens the store
+    }
     auto* signalSearch = new SignalSearchModel(host, knownFrequencies, parent);
     sessionArgs->setSearchRanges([signalSearch]() { return signalSearch->ranges(); });
     signalSearch->setResumeCheck([metrics](const QVariantList& ranges) {

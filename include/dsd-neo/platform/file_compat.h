@@ -501,9 +501,10 @@ int dsd_open_stream_device_read(const char* path);
 #endif
 
 /**
- * @brief Open @p path for binary appending, creating it owner-only when absent, never waiting on what is there.
+ * @brief Open the regular file @p path for binary appending, never creating it and never waiting on what is there.
  *
- * As dsd_fopen_private(path, "ab"), except that only a regular file is ever opened: the final name is opened without
+ * A missing file fails with ENOENT (ENOTDIR for a parent that is no folder): a file its writer thinks it is adding to is
+ * not begun again with the addition alone. Only a regular file is ever opened: the final name is opened without
  * following a link (ELOOP on POSIX; a reparse point on Windows is refused with EINVAL), non-blocking, so a FIFO no
  * process reads fails at once instead of holding the open, and anything opened that is not a regular file (a FIFO
  * something reads, a device) is closed again, untouched, with EINVAL. A folder fails too (EISDIR or EINVAL). Writes
@@ -512,7 +513,7 @@ int dsd_open_stream_device_read(const char* path);
  * @param path  File path.
  * @return Append stream for the regular file, or NULL with errno set.
  */
-FILE* dsd_fopen_private_append_regular(const char* path);
+FILE* dsd_fopen_append_existing_regular(const char* path);
 
 /**
  * @brief Callback invoked once per regular file found by dsd_dir_list().

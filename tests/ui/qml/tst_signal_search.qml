@@ -19,7 +19,13 @@ Item {
             stepNum: 12500, stepDen: 1, bandwidth: 16000, am: false, digital: 1, gainSet: false, gainAuto: true,
             gain: 0, sensitivity: 15, minimumSet: false, minimum: -60, squelchMode: 2, squelchMargin: 10,
             squelchLevel: -60, probe: 3, visit: 30}]
-        property var history: []
+        // The stored detections, and the newest of them the screen asked for, as SignalSearchModel gives them (#1052).
+        property var stored: []
+        property int historyWindow: 0
+        readonly property int historyWindowMax: 1000
+        property bool historyLoading: false
+        readonly property int historyCount: stored.length
+        readonly property var history: stored.slice(0, historyWindow)
         property var avoids: []
         property var sessionAvoids: []
         property var status: ({phase: 0})
@@ -99,6 +105,10 @@ Item {
     TestCase {
         name: "SignalSearch"
         when: windowShown
+        // A count as the app writes it, in the locale the run has.
+        function n(count) {
+            return Number(count).toLocaleString(Qt.locale(), "f", 0);
+        }
         // Issue #782: moving readings name themselves at the screen reader's pace (SpeechPacer); a short period and
         // no step floor keep these checks of what is read quick. The app's pace is restored for the next file in the
         // run.
@@ -137,6 +147,7 @@ Item {
             // What a case left on the message line, even one that failed part way.
             model.error = "";
             model.storeMessage = "";
+            model.historyLoading = false;
             root.hostFailure = "";
             model.armError = "";
             loader.item.localFailure = "";
@@ -866,11 +877,11 @@ Item {
             compare(strength.text, "0.0 dBFS");
         }
         function test_history_power_rounding_to_zero_has_no_sign() {
-            model.history = [historyHit({id: "60", power: -0.04})];
+            model.stored = [historyHit({id: "60", power: -0.04})];
             var reading = findChildren(loader.item, "searchHistoryReading")[0];
             verify(reading !== undefined, "the history reading is missing");
             compare(reading.text.replace(/\u00a0/g, " "), "462.575000 MHz · 0.0 dBFS");
-            model.history = [];
+            model.stored = [];
         }
         function test_session_and_permanent_avoids_can_be_lifted_while_searching() {
             model.sessionAvoids = [463550000];
@@ -1162,7 +1173,7 @@ Item {
             var rows = [];
             for (var i = 0; i < 40; ++i)
                 rows.push({id: String(100 + i), freqMHz: "451.0" + i, power: -40, confirmed: false, ended: true});
-            model.history = rows;
+            model.stored = rows;
             var screen = loader.item;
             function shown() { return findChildren(screen, "searchHistoryRow").filter(function (r) { return r.visible; }).length; }
             tryCompare(screen, "historyLimit", 5);
@@ -1182,7 +1193,80 @@ Item {
             screen.visible = false;
             screen.visible = true;
             compare(shown(), 5);
-            model.history = [];
+            model.stored = [];
+        }
+        // Issue #1052: until the stored detections are read, an empty list is not said to be empty, and what this run
+        // found meanwhile is no export.
+        function test_history_loading() {
+            var hint = "Detections appear here even when no digital content is decoded.";
+            function said(text) { return visibleTexts(loader.item).filter(function (t) { return t === text; }).length; }
+            function hints() { return said(hint); }
+            model.stored = [];
+            model.historyLoading = true;
+            compare(hints(), 0, "not known to be empty");
+            compare(said("Loading detections…"), 1);
+            verify(!exportButton("detections").visible);
+            model.stored = [historyHit()];
+            verify(exportButton("detections").visible && !exportButton("detections").enabled);
+            model.historyLoading = false;
+            verify(exportButton("detections").enabled);
+            compare(said("Loading detections…"), 0);
+            model.stored = [];
+            compare(hints(), 1);
+        }
+        // Issue #1052: how many detections the export holds, and that the list stops before a longer history does.
+        function test_history_count_is_said() {
+            var line = findChild(loader.item, "searchHistoryCount");
+            var rows = function (count) {
+                var made = [];
+                for (var i = 0; i < count; ++i)
+                    made.push({id: String(9000 - i), freqMHz: "451.0", power: -40, confirmed: false, ended: true});
+                return made;
+            };
+            model.stored = [];
+            verify(!line.visible);
+            model.stored = rows(1);
+            compare(line.text, "1 detection kept");
+            verify(line.visible && line.Accessible.name === line.text);
+            model.stored = rows(1000);
+            compare(line.text, n(1000) + " detections kept");
+            model.stored = rows(1001);
+            compare(line.text, n(1001) + " detections kept. The newest " + n(1000) + " can be listed here; the export has all of them.");
+            model.historyLoading = true;
+            verify(!line.visible, "the count is not known while they load");
+            model.historyLoading = false;
+            model.stored = [];
+        }
+        function visibleTexts(item) {
+            var found = item.visible && typeof item.text === "string" ? [item.text] : [];
+            for (var i = 0; item.visible && i < item.children.length; ++i)
+                found = found.concat(visibleTexts(item.children[i]));
+            return found;
+        }
+        // Issue #1052: the screen asks for the rows it shows and no more, none while hidden, and never more than the
+        // model gives.
+        function test_history_window_follows_the_rows_shown() {
+            var screen = loader.item;
+            var rows = [];
+            for (var i = 0; i < 1200; ++i)
+                rows.push({id: String(2000 - i), freqMHz: "451.0", power: -40, confirmed: false, ended: true});
+            model.stored = rows;
+            compare(model.historyWindow, 5);
+            findChild(screen, "searchShowMore").clicked();
+            compare(model.historyWindow, 30);
+            screen.visible = false;
+            compare(model.historyWindow, 0, "a hidden screen holds no rows");
+            compare(model.history.length, 0);
+            screen.visible = true;
+            compare(model.historyWindow, 5);
+            screen.historyLimit = 980;
+            verify(findChild(screen, "searchShowMore").visible);
+            findChild(screen, "searchShowMore").clicked();
+            compare(screen.historyLimit, 1000);
+            compare(model.historyWindow, 1000);
+            verify(!findChild(screen, "searchShowMore").visible, "1,000 is the most it shows");
+            screen.resetView();
+            model.stored = [];
         }
         function buttonLabel(button) {
             for (var child of button.children) {
@@ -1349,7 +1433,7 @@ Item {
         }
         // A history row keeps the site and encryption it was checked with.
         function test_history_row_shows_site_and_encryption() {
-            model.history = [historyHit({id: "50", confirmed: true, protocol: "DMR", site: "TIII Small · Net 12 · Site 3 · SYS 1183", slot: 2, crypt: "ALG 21 · KID 0001", knownLabel: "Warehouse · 462.5750 MHz"}),
+            model.stored = [historyHit({id: "50", confirmed: true, protocol: "DMR", site: "TIII Small · Net 12 · Site 3 · SYS 1183", slot: 2, crypt: "ALG 21 · KID 0001", knownLabel: "Warehouse · 462.5750 MHz"}),
                 historyHit({id: "51", confirmed: true, protocol: "P25 Phase 1", site: "WACN BEE00 · SYS 1A3 · RFSS 1 · Site 2"}),
                 historyHit({id: "52"})];
             var rows = findChildren(loader.item, "searchHistoryDetail");
@@ -1360,7 +1444,7 @@ Item {
             compare(rows[0].text.replace(/\u00a0/g, " "), rows[0].fullText);
             verify(!/[^·\n] /.test(rows[0].text), "a value never splits across lines");
             compare(rows[0].Accessible.name, "DMR · confirmed · ended · TIII Small · Net 12 · Site 3 · SYS 1183 · ALG 21 · KID 0001 · Warehouse · 462.5750 MHz");
-            model.history = [];
+            model.stored = [];
         }
         // Issue #802: under its verdict a row reads the site, access code, tone
         // and encryption the detection last had, in the Now panel's order
@@ -1369,7 +1453,7 @@ Item {
         // lines after it.
         function test_history_row_shows_access_and_tone() {
             recordings.setDetectionRecordings("17:40", [rec("c", 1700000300, 4000), rec("b", 1700000200, 3000), rec("a", 1700000100, 2000)]);
-            model.history = [historyHit({confirmed: true, protocol: "DMR", site: "TIII Small · Net 12 · Site 3 · SYS 1183", access: "CC 1", slot: 2, target: 100,
+            model.stored = [historyHit({confirmed: true, protocol: "DMR", site: "TIII Small · Net 12 · Site 3 · SYS 1183", access: "CC 1", slot: 2, target: 100,
                     source: 2001, crypt: "ALG 21 · KID 0001", knownLabel: "Warehouse / Dock security"}),
                 historyHit({id: "61", recordingKey: "17:61", tone: "CTCSS 127.3 Hz"}),
                 historyHit({id: "62", recordingKey: "17:62", tone: "DCS D023N / D047I"}),
@@ -1381,7 +1465,7 @@ Item {
             loader.item.historyLimit = 8;
             var rows = findChildren(loader.item, "searchHistoryDetail");
             compare(rows.length, 8);
-            var expected = ["DMR · confirmed · ended\nTIII Small · Net 12 · Site 3 · SYS 1183 · CC 1 · ALG 21 · KID 0001\nWarehouse / Dock security\n3 recordings",
+            var expected = ["DMR · confirmed · ended\nTIII Small · Net 12 · Site 3 · SYS 1183 · CC 1 · ALG 21 · KID 0001\nWarehouse / Dock security\n" + n(3) + " recordings",
                 "RF only · ended\nCTCSS 127.3 Hz",
                 "RF only · ended\nDCS D023N / D047I",
                 "P25 · confirmed · ended\nWACN BEE00 · SYS 1A3 · RFSS 1 · Site 2 · NAC 293 · Encrypted",
@@ -1395,7 +1479,7 @@ Item {
                 compare(rows[i].text.replace(/\u00a0/g, " "), expected[i], "row " + i + " draws its whole text");
                 verify(!/[^·\n] /.test(rows[i].text), "a value never splits across lines in row " + i);
             }
-            model.history = [];
+            model.stored = [];
         }
         // The narrowest row (360 dp, the largest text), in both appearances:
         // the longest site with its NAC and encryption, and a DCS pair, wrap
@@ -1407,7 +1491,7 @@ Item {
             testContext.setPrefs("appearance", data.appearance);
             root.width = 360;
             Ui.Theme.fontScale = 1.6;
-            model.history = [historyHit({confirmed: true, protocol: "P25", site: longestSite, access: "NAC 293", crypt: "ALG 132 · KID 0001"}),
+            model.stored = [historyHit({confirmed: true, protocol: "P25", site: longestSite, access: "NAC 293", crypt: "ALG 132 · KID 0001"}),
                 historyHit({id: "61", recordingKey: "17:61", tone: "DCS D023N / D047I"}),
                 historyHit({id: "62", recordingKey: "17:62", tone: "CTCSS 127.3 Hz"})];
             wait(0);
@@ -1427,7 +1511,7 @@ Item {
             verify(details[0].text.indexOf("NAC\u00a0293") >= 0 && details[0].text.indexOf("ALG\u00a0132") >= 0, "the code and encryption stay whole");
             verify(details[1].text.indexOf("DCS\u00a0D023N\u00a0/\u00a0D047I") >= 0, "a DCS pair stays whole");
             verify(details[2].text.indexOf("CTCSS\u00a0127.3\u00a0Hz") >= 0, "a CTCSS tone stays whole");
-            model.history = [];
+            model.stored = [];
         }
         // A larger text after the rows exist re-decides which values stay
         // whole: the row reads its metrics' font, so a value that fit at the
@@ -1435,7 +1519,7 @@ Item {
         // before its separator.
         function test_history_row_rewraps_on_font_scale() {
             root.width = 360;
-            model.history = [historyHit({confirmed: true, protocol: "DMR", access: "CC 1", knownLabel: "Northern District Fire / Engine 42"})];
+            model.stored = [historyHit({confirmed: true, protocol: "DMR", access: "CC 1", knownLabel: "Northern District Fire / Engine 42"})];
             wait(0);
             var detail = findChild(loader.item, "searchHistoryDetail");
             var before = detail.text;
@@ -1447,7 +1531,7 @@ Item {
             metrics.destroy();
             verify(expected !== before, "the larger text changes which values stay whole");
             compare(detail.text, expected);
-            model.history = [];
+            model.stored = [];
         }
         // Issue #802 B4: text from the air (a D-STAR callsign), a saved name
         // and a range name are drawn as written, never as markup, so what is
@@ -1494,7 +1578,7 @@ Item {
             // verdict, which AutoText alone would read, so the row drew the
             // name as written before too: plain text keeps it so should a
             // value ever lead the row.
-            model.history = [historyHit({knownLabel: "<b>Dock</b>"})];
+            model.stored = [historyHit({knownLabel: "<b>Dock</b>"})];
             var row = findChild(screen, "searchHistoryDetail");
             compare(row.textFormat, Text.PlainText);
             verify(row.text.indexOf("<b>Dock</b>") >= 0, "the row holds the tag as written");
@@ -1507,7 +1591,7 @@ Item {
             verify(Math.abs(row.contentWidth - mirror.contentWidth) <= 0.5, "the row draws as plain text: " + row.contentWidth + " vs " + mirror.contentWidth);
             mirror.destroy();
             compare(row.Accessible.name, "RF only · ended · <b>Dock</b>");
-            model.history = [];
+            model.stored = [];
             // The range list (cleanup() restores its name).
             model.ranges = [Object.assign({}, model.ranges[0], {name: "<b>North</b>"})];
             screen.rangesExpanded = true;
@@ -1757,7 +1841,7 @@ Item {
                 model.status = Object.assign({}, model.status, {phase: data.phase, hit: {}});
             model.avoids = data.avoided ? [462575000] : [];
             testContext.setPrefs("recordCalls", data.record === true);
-            model.history = [historyHit(data.hit)];
+            model.stored = [historyHit(data.hit)];
             wait(0);
             var more = findChild(screen, "searchHistoryActions");
             verify(more !== null && more.visible);
@@ -1774,12 +1858,12 @@ Item {
             }
             verify(!findChild(screen, "searchStartPause").enabled || !findChild(screen, "searchStartPause").parent.enabled, "the screen under the menu takes no taps");
             menu.cancel();
-            model.history = [];
+            model.stored = [];
         }
         // Every row action does what it says, on the row it was opened for.
         function test_history_menu_actions() {
             var screen = loader.item;
-            model.history = [historyHit({matches: [{systemUid: "uid-a"}]})];
+            model.stored = [historyHit({matches: [{systemUid: "uid-a"}]})];
             wait(0);
             var open = function () { findChild(screen, "searchHistoryActions").activate(); };
             open();
@@ -1806,10 +1890,10 @@ Item {
             compare(model.lifted.join(","), "permanent:462575000");
             // The menu acts on the row it opened for, even if the list moved meanwhile.
             open();
-            model.history = [historyHit({id: "41", frequency: 451000000, freqMHz: "451.000000"})];
+            model.stored = [historyHit({id: "41", frequency: 451000000, freqMHz: "451.000000"})];
             menuItem("searchActionExplore").activate();
             compare(explored.signalArguments[1][0].frequency, 462575000);
-            model.history = [];
+            model.stored = [];
         }
         // Issue #748 B18 and B6: a detection made on a receiver the app cannot
         // open, or confirmed as a protocol this build does not decode (its
@@ -1823,7 +1907,7 @@ Item {
         function test_unopenable_receiver_disables_explore_and_save(data) {
             var screen = loader.item;
             var reason = data.reason;
-            model.history = [historyHit(Object.assign({handoffRefusal: reason}, data.refused))];
+            model.stored = [historyHit(Object.assign({handoffRefusal: reason}, data.refused))];
             wait(0);
             findChild(screen, "searchHistoryActions").activate();
             compare(menuTexts(), ["Explore here (disabled)", "Save as system (disabled)", "Avoid this session", "Avoid permanently", "Recordings (disabled)"]);
@@ -1838,12 +1922,12 @@ Item {
             compare(saved.count, 0);
             menu.cancel();
             // A receiver the app opens offers both.
-            model.history = [historyHit({inputSpec: "rtl:0:462.575M", handoffRefusal: ""})];
+            model.stored = [historyHit({inputSpec: "rtl:0:462.575M", handoffRefusal: ""})];
             wait(0);
             findChild(screen, "searchHistoryActions").activate();
             verify(menuItem("searchActionExplore").enabled && menuItem("searchActionSave").enabled);
             menu.cancel();
-            model.history = [];
+            model.stored = [];
 
             var hit = model.status.hit;
             model.status = Object.assign({}, model.status, {hit: Object.assign({}, hit, data.refused, {handoffRefusal: reason})});
@@ -2101,7 +2185,7 @@ Item {
         // names nothing there.
         function test_message_nameless_behind_sheet() {
             var message = findChild(loader.item, "searchMessage");
-            model.history = [historyHit({confirmed: true, protocol: "DMR"})];
+            model.stored = [historyHit({confirmed: true, protocol: "DMR"})];
             root.hostFailure = "Device detached: RTL-SDR";
             tryCompare(message.Accessible, "name", root.hostFailure);
             verify(!message.Accessible.ignored);
@@ -2117,7 +2201,7 @@ Item {
             findChild(loader.item, "searchDetectionMenu").cancel();
             verify(!message.Accessible.ignored);
             tryCompare(message.Accessible, "name", root.hostFailure + "\n" + overloadText("Air band", false, false));
-            model.history = [];
+            model.stored = [];
         }
 
         // Issue #809: a detection's recordings, from its Recent detections row.
@@ -2148,7 +2232,7 @@ Item {
         // Seed detection 17:40 with @p list (newest first) and open its sheet from the row's actions.
         function openRecordings(list, extra) {
             recordings.setDetectionRecordings("17:40", list);
-            model.history = [historyHit(extra)];
+            model.stored = [historyHit(extra)];
             wait(0);
             findChild(loader.item, "searchHistoryActions").activate();
             menuItem("searchActionRecordings").activate();
@@ -2204,26 +2288,26 @@ Item {
         // it in its name; one that kept none says nothing. It follows the store.
         function test_row_recordings_count() {
             recordings.setDetectionRecordings("17:40", [rec("c", 1700000300, 4000), rec("b", 1700000200, 3000), rec("a", 1700000100, 2000)]);
-            model.history = [historyHit(), historyHit({id: "41", recordingKey: "17:41"}), historyHit({id: "42", recordingKey: ""})];
+            model.stored = [historyHit(), historyHit({id: "41", recordingKey: "17:41"}), historyHit({id: "42", recordingKey: ""})];
             var rows = findChildren(loader.item, "searchHistoryDetail");
             compare(rows.length, 3);
-            compare(rows[0].fullText, "RF only · ended\n3 recordings");
-            compare(rows[0].Accessible.name, "RF only · ended · 3 recordings");
+            compare(rows[0].fullText, "RF only · ended\n" + n(3) + " recordings");
+            compare(rows[0].Accessible.name, "RF only · ended · " + n(3) + " recordings");
             compare(rows[1].fullText, "RF only · ended");
             compare(rows[1].Accessible.name, "RF only · ended");
             compare(rows[2].fullText, "RF only · ended", "no detection, no recordings");
             recordings.setDetectionRecordings("17:40", [rec("c", 1700000300, 4000)]);
             compare(rows[0].fullText, "RF only · ended\n1 recording", "read again when the store's recordings change");
             recordings.setDetectionRecordings("17:41", [rec("d", 1700000400, 4000), rec("e", 1700000300, 4000)]);
-            compare(rows[1].Accessible.name, "RF only · ended · 2 recordings");
+            compare(rows[1].Accessible.name, "RF only · ended · " + n(2) + " recordings");
             recordings.setDetectionRecordings("17:40", []);
             compare(rows[0].fullText, "RF only · ended");
-            model.history = [];
+            model.stored = [];
         }
         // Issue #809 B2: a row's details leave the accessibility tree behind an
         // open sheet, as every node a screen reader reaches does, and hold no name.
         function test_detail_text_gated_behind_sheet() {
-            model.history = [historyHit({confirmed: true, protocol: "DMR"})];
+            model.stored = [historyHit({confirmed: true, protocol: "DMR"})];
             var detail = findChild(loader.item, "searchHistoryDetail");
             verify(!detail.Accessible.ignored);
             compare(detail.Accessible.name, "DMR · confirmed · ended");
@@ -2234,7 +2318,7 @@ Item {
             findChild(loader.item, "searchDetectionMenu").cancel();
             verify(!detail.Accessible.ignored);
             compare(detail.Accessible.name, "DMR · confirmed · ended");
-            model.history = [];
+            model.stored = [];
         }
         // A row that kept recordings offers them first among its actions; the
         // action opens them and plays nothing by itself. With none while Record
@@ -2244,8 +2328,8 @@ Item {
         function test_play_recordings_action_per_state_data() {
             var rest = ["Explore here", "Save as system", "Avoid this session", "Avoid permanently"];
             var hint = "Record calls is off. Turn it on in Settings to keep the audio of later detections.";
-            return [{tag: "kept, recording off", count: 2, record: false, want: ["Recordings (2)"].concat(rest), at: 0, enabled: true, description: ""},
-                {tag: "kept, recording on", count: 2, record: true, want: ["Recordings (2)"].concat(rest), at: 0, enabled: true, description: ""},
+            return [{tag: "kept, recording off", count: 2, record: false, want: ["Recordings (" + n(2) + ")"].concat(rest), at: 0, enabled: true, description: ""},
+                {tag: "kept, recording on", count: 2, record: true, want: ["Recordings (" + n(2) + ")"].concat(rest), at: 0, enabled: true, description: ""},
                 {tag: "none, recording off", count: 0, record: false, want: rest.concat(["Recordings (disabled)"]), at: 4, enabled: false, description: hint},
                 {tag: "none, recording on", count: 0, record: true, want: rest, at: -1}];
         }
@@ -2255,7 +2339,7 @@ Item {
             for (var i = 0; i < data.count; ++i)
                 list.push(rec("r" + i, 1700000000 - i, 2000));
             recordings.setDetectionRecordings("17:40", list);
-            model.history = [historyHit()];
+            model.stored = [historyHit()];
             wait(0);
             findChild(loader.item, "searchHistoryActions").activate();
             var menu = findChild(loader.item, "searchDetectionMenu");
@@ -2265,7 +2349,7 @@ Item {
                 var action = menuItem("searchActionRecordings");
                 compare(action.enabled, data.enabled);
                 compare(findChild(menu, "actionMenuDescription" + data.at).text, data.description);
-                compare(action.accessibleName, data.description.length ? "Recordings. " + data.description : "Recordings (2)");
+                compare(action.accessibleName, data.description.length ? "Recordings. " + data.description : "Recordings (" + n(2) + ")");
                 if (data.enabled) {
                     action.activate();
                     verify(recordingsSheet().visible, "it opens the recordings");
@@ -2284,7 +2368,7 @@ Item {
             findChild(loader.item, "searchMore").clicked();
             compare(menuTexts(), ["Explore here"]);
             menu.cancel();
-            model.history = [];
+            model.stored = [];
         }
         // Newest first, the newest selected; a tap on a row selects it and plays
         // it, and the player plays what is selected.
@@ -2292,7 +2376,7 @@ Item {
             var sheet = openRecordings([rec("c", 1700000300, 42000, {target: "1234", source: "5678", system: "DMR · CC 1"}),
                 rec("b", 1700000200, 3000, {target: "Fire Dispatch", source: "", system: "NFM"}), rec("a", 1700000100, 500)]);
             compare(findChild(sheet, "detectionRecordingsTitle").text, "462.5750 MHz");
-            compare(findChild(sheet, "detectionRecordingsCount").text, "3 recordings");
+            compare(findChild(sheet, "detectionRecordingsCount").text, n(3) + " recordings");
             compare(sheet.accessibleName, "Recordings, 462.5750 MHz");
             var rows = recordingRows();
             compare(rows.map(function (row) { return row.key; }), ["c", "b", "a"]);
@@ -2336,7 +2420,7 @@ Item {
             menuItem("searchActionRecordings").activate();
             verify(recordingRow("c").selected);
             sheet.visible = false;
-            model.history = [];
+            model.stored = [];
         }
         // The selected recording deleted (here or from the Recordings screen):
         // the row that takes its place is selected (the next older one), and
@@ -2384,9 +2468,9 @@ Item {
             // A refresh that keeps it keeps the selection on it.
             recordings.setDetectionRecordings("17:40", [rec("e", 1700000500, 4000), rec("d", 1700000400, 4000), rec("c", 1700000300, 4000)]);
             compare(sheet.selectedId, "c");
-            compare(findChild(sheet, "detectionRecordingsCount").text, "3 recordings");
+            compare(findChild(sheet, "detectionRecordingsCount").text, n(3) + " recordings");
             sheet.visible = false;
-            model.history = [];
+            model.stored = [];
         }
         // Issue #902: a row whose recording left the list (StableRows lets go
         // of it, still drawn until the end of the turn) takes no key from that
@@ -2407,7 +2491,7 @@ Item {
                       "the sheet keeps the keyboard");
             keyClick(Qt.Key_Escape);
             tryVerify(function () { return !sheet.visible; }, 1000, "then Escape dismisses the sheet");
-            model.history = [];
+            model.stored = [];
         }
         // The last recording gone, the sheet closes and its playback stops.
         function test_sheet_closes_when_empty() {
@@ -2420,7 +2504,7 @@ Item {
             tryVerify(function () { return !sheet.visible; }, 1000, "the sheet closes");
             verify(!loader.item.menuOpen);
             verify(findChild(loader.item, "searchStartPause").enabled, "the screen takes taps again");
-            model.history = [];
+            model.stored = [];
         }
         // Issue #909 (B3): the last recording found gone when played: the sheet
         // says so (read out once) and, as the store drops it and the sheet
@@ -2445,7 +2529,7 @@ Item {
             verify(sheet.visible);
             verify(message.text.indexOf("This recording is gone.") < 0, "the next sheet takes it away");
             sheet.visible = false;
-            model.history = [];
+            model.stored = [];
         }
         // Issue #909 (B6): with no player a row only selects; Save and Delete
         // act on it, and closing stops nothing.
@@ -2466,7 +2550,7 @@ Item {
             compare(calls[calls.length - 1].id, "a");
             findChild(sheet, "detectionRecordingsClose").activate();
             compare(testContext.hostCalls().length, 0, "and nothing stops");
-            model.history = [];
+            model.stored = [];
         }
         // A recording on storage that went away stays listed and says so; it
         // plays once the storage is back, the selection kept.
@@ -2489,7 +2573,7 @@ Item {
             sheetTap(findChild(player, "recordingPlayButton"));
             compare(lastHostCall().path, "/rec/Explore/b.wav");
             sheet.visible = false;
-            model.history = [];
+            model.stored = [];
         }
         // A held visit that kept 50: the count is right, every row is there and
         // reachable by scrolling, and the last one plays.
@@ -2498,15 +2582,15 @@ Item {
             for (var i = 0; i < 50; ++i)
                 list.push(rec("r" + (49 - i), 1700000000 + 600 - i * 10, 8000));
             recordings.setDetectionRecordings("17:40", list);
-            model.history = [historyHit()];
+            model.stored = [historyHit()];
             wait(0);
-            compare(findChild(loader.item, "searchHistoryDetail").fullText, "RF only · ended\n50 recordings");
+            compare(findChild(loader.item, "searchHistoryDetail").fullText, "RF only · ended\n" + n(50) + " recordings");
             findChild(loader.item, "searchHistoryActions").activate();
-            compare(menuTexts()[0], "Recordings (50)");
+            compare(menuTexts()[0], "Recordings (" + n(50) + ")");
             menuItem("searchActionRecordings").activate();
             var sheet = recordingsSheet();
             waitForRendering(sheet);
-            compare(findChild(sheet, "detectionRecordingsCount").text, "50 recordings");
+            compare(findChild(sheet, "detectionRecordingsCount").text, n(50) + " recordings");
             var rows = recordingRows();
             compare(rows.length, 50);
             compare(rows[0].key, "r49");
@@ -2518,7 +2602,7 @@ Item {
             sheetTap(rows[49]);
             compare(lastHostCall().path, "/rec/Explore/r0.wav");
             sheet.visible = false;
-            model.history = [];
+            model.stored = [];
         }
         // Call details is enabled while History holds the selected recording's
         // call, following History alone (no recording change): a late
@@ -2586,7 +2670,7 @@ Item {
             waitForRendering(sheet);
             compare(list.mapToItem(sheet, 0, 0).y, listY, "nor its playback starting");
             sheet.visible = false;
-            model.history = [];
+            model.stored = [];
         }
         // Call details closes the sheet, stopping what it played, and opens the
         // History details here with Hold hidden; Back returns to the screen.
@@ -2619,7 +2703,7 @@ Item {
             sheet.showDetails();
             verify(sheet.visible && !callDetails.visible, "nothing to show");
             sheet.visible = false;
-            model.history = [];
+            model.stored = [];
         }
         // The first characters of each line @p words wrap to at @p width in
         // @p text's font, read from a TextEdit laid out the same way (a Text gives
@@ -2788,7 +2872,7 @@ Item {
             root.width = 360;
             Ui.Theme.fontScale = 1.6;
             var words = "TIII Small · Net 12 · Site 3 · SYS 1183 · ALG 21 · KID 0001 · Northern District Fire Dispatch · Engine 42 Officer";
-            model.history = [historyHit({confirmed: true, protocol: "DMR", site: words})];
+            model.stored = [historyHit({confirmed: true, protocol: "DMR", site: words})];
             wait(0);
             var detail = findChild(loader.item, "searchHistoryDetail");
             var metrics = Qt.createQmlObject("import QtQuick; FontMetrics {}", root);
@@ -2799,7 +2883,7 @@ Item {
                     verify(start.trim().charAt(0) !== "·", "at " + w + " px a drawn line starts with a separator: " + JSON.stringify(drawn));
             }
             metrics.destroy();
-            model.history = [];
+            model.stored = [];
         }
         // Largest text on a 360 dp phone: the rows wrap inside the sheet, every
         // control keeps a 48 dp target, and the sheet scrolls to its end. The
@@ -2814,7 +2898,7 @@ Item {
             Ui.Theme.fontScale = 1.6;
             var uid = callHistory.pushWithRecordings([]);
             verify(callHistory.setFragmentRow("F:9:1", uid));
-            model.history = [historyHit({recordingKey: "17:40", confirmed: true, protocol: "DMR", site: "TIII Small · Net 12 · Site 3 · SYS 1183", crypt: "ALG 21 · KID 0001", knownLabel: "Warehouse · 462.5750 MHz"}),
+            model.stored = [historyHit({recordingKey: "17:40", confirmed: true, protocol: "DMR", site: "TIII Small · Net 12 · Site 3 · SYS 1183", crypt: "ALG 21 · KID 0001", knownLabel: "Warehouse · 462.5750 MHz"}),
                 historyHit({id: "39", recordingKey: "17:39"})];
             recordings.setDetectionRecordings("17:40", [rec("c", 1700000300, 125000, {target: "Northern District Fire Dispatch", source: "Engine 42 Officer", system: "DMR · TIII Small · Net 12 · Site 3", fragment: "F:9:1"}),
                 rec("b", 1700000200, 3000, {target: "1234", source: "5678"}), rec("a", 1700000100, 500, {available: false})]);
@@ -2888,7 +2972,7 @@ Item {
             wait(50);
             sheet.visible = false;
             scroll.contentY = 0;
-            model.history = [];
+            model.stored = [];
         }
         // ---- Issue #826: exporting detections and avoids as CSV ----
         function exportButton(kind) {
@@ -2905,7 +2989,7 @@ Item {
         }
         // Rows for both buttons: two detections and one permanent avoid.
         function fillForExport() {
-            model.history = [historyHit(), historyHit({id: "41", frequency: 462600000, freqMHz: "462.600000"})];
+            model.stored = [historyHit(), historyHit({id: "41", frequency: 462600000, freqMHz: "462.600000"})];
             model.avoids = [154430000];
             wait(0);
         }
@@ -2927,7 +3011,7 @@ Item {
         // Export detections… ends Recent detections, after Show more, while the history has rows: searching or idle.
         function test_export_detections_button_follows_history() {
             var screen = loader.item;
-            model.history = [];
+            model.stored = [];
             wait(0);
             verify(!exportButton("detections").visible, "no history, nothing to export");
             fillForExport();
@@ -2938,7 +3022,7 @@ Item {
             var rows = [];
             for (var i = 0; i < 40; ++i)
                 rows.push(historyHit({id: String(100 + i)}));
-            model.history = rows;
+            model.stored = rows;
             waitForRendering(screen);
             var more = findChild(screen, "searchShowMore");
             verify(more.visible);
@@ -3052,10 +3136,10 @@ Item {
         }
         // An accepted pick is saved; the line under the button says how it went, read out once.
         function test_export_saves_the_pick_then_says_how_it_went_data() {
-            return [{tag: "detections", kind: "detections", token: 7, ok: true, text: "Exported 2 detections."},
+            return [{tag: "detections", kind: "detections", token: 7, ok: true, text: "Exported " + n(2) + " detections."},
                     {tag: "one avoid", kind: "avoids", token: 8, ok: true, text: "Exported 1 avoid."},
                     {tag: "detections to Download", kind: "detections", token: 7, ok: true, saved: "Signal search detections 2026-11-09 (1).csv",
-                     text: "Exported 2 detections to Download/DSD-neo as Signal search detections 2026-11-09 (1).csv."},
+                     text: "Exported " + n(2) + " detections to Download/DSD-neo as Signal search detections 2026-11-09 (1).csv."},
                     {tag: "one avoid to Download", kind: "avoids", token: 8, ok: true, saved: "Signal search avoids 2026-11-09.csv",
                      text: "Exported 1 avoid to Download/DSD-neo as Signal search avoids 2026-11-09.csv."},
                     {tag: "failure", kind: "avoids", token: 8, ok: false, text: "The export couldn't be written. Try another location."}];
@@ -3104,7 +3188,7 @@ Item {
             verify(!exportLine("detections").visible, "a new export clears the line");
             testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, "content://docs/b", "b.csv", false);
             model.exportFinished(9, true);
-            compare(exportLine("detections").text, "Exported 2 detections.");
+            compare(exportLine("detections").text, "Exported " + n(2) + " detections.");
         }
         // A result for an export the screen no longer holds changes nothing.
         function test_stale_export_result_is_ignored() {
@@ -3119,9 +3203,9 @@ Item {
             compare(loader.item.exportToken, 9, "and leaves the newer export pending");
             verify(!exportButton("detections").enabled);
             model.exportFinished(9, true);
-            compare(exportLine("detections").text, "Exported 2 detections.");
+            compare(exportLine("detections").text, "Exported " + n(2) + " detections.");
             model.exportFinished(9, false);
-            compare(exportLine("detections").text, "Exported 2 detections.", "a repeat changes nothing");
+            compare(exportLine("detections").text, "Exported " + n(2) + " detections.", "a repeat changes nothing");
         }
         // The line is its own: a search failure neither hides it nor is hidden, and an emptied list keeps it.
         function test_export_line_beside_a_search_failure() {
@@ -3165,7 +3249,7 @@ Item {
             wait(20);
             compare(screen.announcements, before, "nothing is read to a hidden screen");
             screen.visible = true;
-            compare(exportLine("detections").text, "Exported 2 detections.", "kept for the return");
+            compare(exportLine("detections").text, "Exported " + n(2) + " detections.", "kept for the return");
             tryCompare(screen, "announcements", before + 1);
             wait(20);
             compare(screen.announcements, before + 1, "once");
@@ -3192,7 +3276,7 @@ Item {
             verify(line.Accessible.ignored, "out of the tree behind the menu");
             menu.cancel();
             tryCompare(screen, "announcements", before + 1);
-            compare(screen.announced, "Exported 2 detections.");
+            compare(screen.announced, "Exported " + n(2) + " detections.");
             verify(!line.Accessible.ignored);
             wait(20);
             compare(screen.announcements, before + 1, "once");
@@ -3208,12 +3292,12 @@ Item {
             verify(exportButton("detections").visible && !exportButton("detections").enabled, "still writing");
             var before = screen.announcements;
             model.exportFinished(7, true);
-            compare(exportLine("detections").text, "Exported 2 detections.");
+            compare(exportLine("detections").text, "Exported " + n(2) + " detections.");
             tryCompare(screen, "announcements", before + 1);
             screen.sessionActive = true;
             wait(20);
             verify(exportLine("detections").visible);
-            compare(exportLine("detections").text, "Exported 2 detections.", "the rebuilt line says it still");
+            compare(exportLine("detections").text, "Exported " + n(2) + " detections.", "the rebuilt line says it still");
             compare(screen.announcements, before + 1, "and is not read again");
         }
         // A result that lands as the Loader swaps is read once, from the new line.
@@ -3225,7 +3309,7 @@ Item {
             model.exportFinished(7, true);
             screen.sessionActive = false;
             tryCompare(screen, "announcements", before + 1);
-            compare(screen.announced, "Exported 2 detections.");
+            compare(screen.announced, "Exported " + n(2) + " detections.");
             verify(exportLine("detections").visible);
             screen.sessionActive = true;
             wait(20);
@@ -3255,7 +3339,7 @@ Item {
         function test_hidden_screen_builds_no_rows(data) {
             var screen = loader.item;
             screen.sessionActive = data.active;
-            model.history = [historyHit()];
+            model.stored = [historyHit()];
             model.sessionAvoids = [463550000];
             model.avoids = [154430000];
             wait(0);
@@ -3271,7 +3355,7 @@ Item {
             var rows = [];
             for (var i = 0; i < 8; ++i)
                 rows.push(historyHit({id: String(50 + i), frequency: 462000000 + i * 12500, freqMHz: (462 + i * 0.0125).toFixed(6)}));
-            model.history = rows;
+            model.stored = rows;
             model.sessionAvoids = [463550000, 463575000];
             model.avoids = [154430000, 155000000, 156000000];
             model.avoids = [155000000, 156000000];
@@ -3304,7 +3388,7 @@ Item {
                 avoids.push(150000000 + i * 25000);
             for (i = 0; i < 10; ++i)
                 session.push(460000000 + i * 12500);
-            model.history = rows;
+            model.stored = rows;
             model.avoids = avoids;
             model.sessionAvoids = session;
             var scroll = findChild(screen, "searchScroll");
@@ -3328,7 +3412,7 @@ Item {
             var rows = [];
             for (var i = 0; i < 40; ++i)
                 rows.push(historyHit({id: String(100 + i)}));
-            model.history = rows;
+            model.stored = rows;
             wait(0);
             findChild(screen, "searchShowMore").clicked();
             wait(0);
@@ -3373,7 +3457,7 @@ Item {
             var extra = data.confirmed ? {confirmed: true, protocol: "DMR"} : {};
             if (data.started !== undefined)
                 extra.started = data.started;
-            model.history = [historyHit(extra)];
+            model.stored = [historyHit(extra)];
             wait(0);
             var detail = findChild(loader.item, "searchHistoryDetail");
             compare(detail.fullText, data.text);
@@ -3381,22 +3465,22 @@ Item {
             compare(detail.Accessible.name, data.text, "the detail's name carries the time");
             compare(findChild(loader.item, "searchHistoryActions").accessibleName,
                     data.found.length ? "Actions for 462.5750 MHz, " + data.found : "Actions for 462.5750 MHz");
-            model.history = [];
+            model.stored = [];
         }
         // With no saved systems to say the day there is no today: every time has its date.
         function test_history_row_without_a_day_has_the_date() {
-            model.history = [historyHit({started: at(2026, 11, 9, 14, 32, 5)})];
+            model.stored = [historyHit({started: at(2026, 11, 9, 14, 32, 5)})];
             wait(0);
             loader.item.systems = null;
             compare(loader.item.shownDay, null);
             compare(findChild(loader.item, "searchHistoryDetail").fullText, "2026-11-09 14:32:05 · RF only · ended");
             loader.item.systems = systemsStub;
             compare(findChild(loader.item, "searchHistoryDetail").fullText, "14:32:05 · RF only · ended");
-            model.history = [];
+            model.stored = [];
         }
         // A day change on screen re-texts the row in place: no row is rebuilt.
         function test_history_row_follows_the_day_in_place() {
-            model.history = [historyHit({started: at(2026, 11, 9, 14, 32, 5)})];
+            model.stored = [historyHit({started: at(2026, 11, 9, 14, 32, 5)})];
             wait(0);
             var history = repeatersIn(loader.item).filter(function (r) { return r.count === 1 && r.itemAt(0).objectName === "searchHistoryRow"; });
             compare(history.length, 1);
@@ -3412,7 +3496,7 @@ Item {
             compare(history[0].itemAt(0), row);
             compare(findChild(row, "searchHistoryDetail").fullText, "2026-11-09 14:32:05 · RF only · ended");
             compare(findChild(row, "searchHistoryActions").accessibleName, "Actions for 462.5750 MHz, 2026-11-09 14:32:05");
-            model.history = [];
+            model.stored = [];
         }
         // Hidden, a row keeps its words, its height and the reader's place
         // through a midnight and a recordings change (B7: three recordings to
@@ -3430,14 +3514,14 @@ Item {
             var avoids = [];
             for (i = 0; i < 40; ++i)
                 avoids.push(150000000 + i * 25000);
-            model.history = rows;
+            model.stored = rows;
             model.avoids = avoids;
             var scroll = findChild(screen, "searchScroll");
             waitForRendering(screen);
             var row = findChildren(screen, "searchHistoryRow")[0];
             var detail = findChild(row, "searchHistoryDetail");
             // The count as the run's locale writes a whole number; the time is written the one way.
-            var before = "14:32:05 · RF only · ended\nTIII Small · Net 12 · Site 3 · SYS 1183\n" + Number(3).toLocaleString(Qt.locale(), "f", 0) + " recordings";
+            var before = "14:32:05 · RF only · ended\nTIII Small · Net 12 · Site 3 · SYS 1183\n" + n(3) + " recordings";
             compare(detail.fullText, before);
             scroll.contentY = Math.max(0, scroll.contentHeight - scroll.height - 40);
             waitForRendering(screen);
@@ -3475,13 +3559,13 @@ Item {
             waitForRendering(screen);
             compare(detail.fullText, "2026-11-09 14:32:05 · RF only · ended\nTIII Small · Net 12 · Site 3 · SYS 1183", "shown, the date lands");
             scroll.contentY = 0;
-            model.history = [];
+            model.stored = [];
             model.avoids = [];
         }
         // The menu names its detection with the found time, as its row; a
         // midnight while it is open dates it.
         function test_detection_menu_title_follows_the_day() {
-            model.history = [historyHit({started: at(2026, 11, 9, 14, 32, 5)})];
+            model.stored = [historyHit({started: at(2026, 11, 9, 14, 32, 5)})];
             wait(0);
             findChild(loader.item, "searchHistoryActions").activate();
             var menu = findChild(loader.item, "searchDetectionMenu");
@@ -3496,12 +3580,12 @@ Item {
             findChild(loader.item, "searchMore").clicked();
             compare(menu.title, "463.5521 MHz · 08:01:02");
             menu.cancel();
-            model.history = [];
+            model.stored = [];
         }
         // Two visits to one frequency are two rows, told apart by their times;
         // each menu acts on its own detection.
         function test_two_visits_on_one_frequency() {
-            model.history = [historyHit({id: "44", started: at(2026, 11, 9, 15, 1, 10)}), historyHit({id: "40", started: at(2026, 11, 9, 14, 32, 5)})];
+            model.stored = [historyHit({id: "44", started: at(2026, 11, 9, 15, 1, 10)}), historyHit({id: "40", started: at(2026, 11, 9, 14, 32, 5)})];
             wait(0);
             var buttons = findChildren(loader.item, "searchHistoryActions");
             compare(buttons.length, 2);
@@ -3517,7 +3601,7 @@ Item {
             compare(findChild(loader.item, "searchDetectionMenu").title, "462.5750 MHz · 15:01:10");
             menuItem("searchActionExplore").activate();
             compare(explored.signalArguments[0][0].id, "44");
-            model.history = [];
+            model.stored = [];
         }
         // B8: Avoid this session is for the session running as the menu
         // opened. Once that one ends, fails or another takes its place while
@@ -3531,7 +3615,7 @@ Item {
         function test_avoid_this_session_keeps_its_session(data) {
             // A detection an earlier search (16) found, listed while 17 runs:
             // the avoid is for the running search, not the detection's.
-            model.history = [historyHit({session: "16", recordingKey: "16:40"})];
+            model.stored = [historyHit({session: "16", recordingKey: "16:40"})];
             wait(0);
             var more = findChild(loader.item, "searchHistoryActions");
             more.activate();
@@ -3552,14 +3636,14 @@ Item {
             compare(model.actions.join(","), "", "nothing sent to any session");
             verify(menu.visible, "the disabled action keeps the menu");
             menu.cancel();
-            model.history = [];
+            model.stored = [];
         }
         // A date on a narrow phone at the largest text stays one value: it
         // never splits, and no line starts with a separator.
         function test_found_date_whole_at_360_large_text() {
             root.width = 360;
             Ui.Theme.fontScale = 1.6;
-            model.history = [historyHit({started: at(2026, 11, 8, 9, 5, 7), confirmed: true, protocol: "P25 Phase 1", ended: false,
+            model.stored = [historyHit({started: at(2026, 11, 8, 9, 5, 7), confirmed: true, protocol: "P25 Phase 1", ended: false,
                 site: "WACN BEE00 · SYS 1A3 · RFSS 1 · Site 2", access: "NAC 293", crypt: "ALG 84 · KID 0001"})];
             waitForRendering(loader.item);
             var row = findChild(loader.item, "searchHistoryRow");
@@ -3575,7 +3659,7 @@ Item {
                 verify(drawn.texts[k].trim().charAt(0) !== "·", "a drawn line starts with a separator: " + JSON.stringify(drawn.texts));
             var actions = findChild(row, "searchHistoryActions");
             verify(actions.mapToItem(row, 0, 0).x + actions.width <= row.width + 0.5, "the row's actions stay inside it");
-            model.history = [];
+            model.stored = [];
         }
         // B11: the export's day is the local date, also at 00:00 UTC, which is the day before west of UTC.
         function test_export_name_is_the_local_date() {
@@ -3587,13 +3671,13 @@ Item {
             testContext.answerDocumentCancelled(id);
         }
         function test_capture_menu() {
-            model.history = [historyHit({matches: [{systemUid: "uid-a"}, {systemUid: "uid-b"}]})];
+            model.stored = [historyHit({matches: [{systemUid: "uid-a"}, {systemUid: "uid-b"}]})];
             wait(0);
             findChild(loader.item, "searchHistoryActions").activate();
             wait(100);
             grabImage(root);
             findChild(loader.item, "searchDetectionMenu").cancel();
-            model.history = [historyHit({matches: [{systemUid: "uid-a"}], knownLabel: "Warehouse · 462.5750 MHz", confirmed: true, protocol: "P25 Phase 1", site: "WACN BEE00 · SYS 1A3 · RFSS 1 · Site 2", access: "NAC 293"}),
+            model.stored = [historyHit({matches: [{systemUid: "uid-a"}], knownLabel: "Warehouse · 462.5750 MHz", confirmed: true, protocol: "P25 Phase 1", site: "WACN BEE00 · SYS 1A3 · RFSS 1 · Site 2", access: "NAC 293"}),
                 historyHit({id: "39", confirmed: true, protocol: "DMR", ended: false, site: "TIII Small · Net 12 · Site 3 · SYS 1183", access: "CC 1", slot: 2, crypt: "Encrypted"}),
                 historyHit({id: "38", recordingKey: "17:38", tone: "DCS D023N / D047I"})];
             var scroll = findChild(loader.item, "searchScroll");
@@ -3608,7 +3692,7 @@ Item {
                 verify(actions.mapToItem(row, 0, 0).x + actions.width <= row.width + 0.5, "the row's actions stay inside it");
             }
             scroll.contentY = 0;
-            model.history = [];
+            model.stored = [];
         }
         function test_capture_searching() {
             model.status = Object.assign({}, model.status, {phase: 1, rangeName: "Local UHF", rangeStartMHz: "450.000", rangeEndMHz: "460.000", hit: {}});
@@ -3620,11 +3704,11 @@ Item {
         function test_capture_phone() {
             model.status = Object.assign({}, model.status, {hit: Object.assign({}, model.status.hit, {confirmed: true, unresolved: false, protocol: "P25 Phase 1",
                 site: "WACN BEE00 · SYS 1A3 · RFSS 1 · Site 2", access: "NAC 293", target: 2401, source: 1234567})});
-            model.history = [historyHit({id: "41", confirmed: true, protocol: "DMR", site: "TIII Small · Net 12 · Site 3 · SYS 1183", slot: 2, crypt: "ALG 21 · KID 0001"})];
+            model.stored = [historyHit({id: "41", confirmed: true, protocol: "DMR", site: "TIII Small · Net 12 · Site 3 · SYS 1183", slot: 2, crypt: "ALG 21 · KID 0001"})];
             wait(100);
             var img = grabImage(root);
             compare(img.width, 411);
-            model.history = [];
+            model.stored = [];
         }
         function test_capture_large_text() {
             Ui.Theme.fontScale = 1.6;

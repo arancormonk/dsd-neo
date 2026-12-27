@@ -42,6 +42,15 @@
 #include <unistd.h>
 #endif
 
+/* Open the store and wait for the history, which loads on its worker (#1052). With nothing owed, the flush writes
+   nothing. */
+static void
+open_loaded(const char* journal) {
+    assert(dsd_app_signal_search_store_open(journal) == 0);
+    dsd_app_signal_search_store_flush();
+    assert(!dsd_app_signal_search_history_loading());
+}
+
 typedef struct {
     char dir[DSD_TEST_PATH_MAX];
     char journal[DSD_TEST_PATH_MAX]; // the path the store opens: the version 1 journal
@@ -304,7 +313,7 @@ file_size(const char* path) {
 static size_t
 reopen(const char* journal, dsd_signal_search_hit* hits, size_t capacity) {
     dsd_app_signal_search_store_close();
-    assert(dsd_app_signal_search_store_open(journal) == 0);
+    open_loaded(journal);
     assert(!store_error());
     return dsd_app_signal_search_history_get(hits, capacity);
 }
@@ -394,7 +403,7 @@ static void
 open_with(const store_paths* p, int which, load_fault fault) {
     dsd_app_signal_search_store_test_fail_open(which, fault.open_err);
     dsd_app_signal_search_store_test_fail_read(which, fault.read_after);
-    assert(dsd_app_signal_search_store_open(p->journal) == 0);
+    open_loaded(p->journal);
     dsd_app_signal_search_store_test_fail_open(which, 0);
     dsd_app_signal_search_store_test_fail_read(which, -1);
 }
@@ -429,7 +438,7 @@ expect_avoids_kept(const char* root, const char* leaf, const void* content, size
     dsd_app_signal_search_store_flush();
     assert(file_is(p.avoids, "[462900000,462925000]\n", 22) && file_is(kept, content, n));
     dsd_app_signal_search_store_close();
-    assert(dsd_app_signal_search_store_open(p.journal) == 0);
+    open_loaded(p.journal);
     assert(state_is(DSD_APP_SEARCH_STORE_AVOIDS, DSD_APP_SEARCH_FILE_OK, NULL));
     assert(dsd_app_signal_search_avoids_get(avoids, 4) == 2 && avoids[0] == 462900000);
     dsd_app_signal_search_store_close();
@@ -539,7 +548,7 @@ expect_retry_after_aside(const char* root) {
     write_v2_journal(p.v2, 3, 2);
     static unsigned char before[16384];
     const size_t n = read_file(p.v2, before, sizeof(before));
-    assert(dsd_app_signal_search_store_open(p.journal) == 0);
+    open_loaded(p.journal);
     dsd_app_signal_search_store_test_after_aside(block_after_aside);
     publish(41);
     dsd_app_signal_search_store_flush();
@@ -567,7 +576,7 @@ expect_retry_after_aside(const char* root) {
 static void
 expect_v1_blocked(const store_paths* p, const char* kept_name) {
     dsd_signal_search_hit hits[8];
-    assert(dsd_app_signal_search_store_open(p->journal) == 0);
+    open_loaded(p->journal);
     assert(dsd_app_signal_search_history_get(hits, 8) == 0 && !store_error());
     assert(state_is(DSD_APP_SEARCH_STORE_HISTORY, kept_name ? DSD_APP_SEARCH_FILE_KEPT : DSD_APP_SEARCH_FILE_UNREADABLE,
                     kept_name));
@@ -596,7 +605,7 @@ v1_gate_cases(const char* root) {
     write_v2_journal(kept, 2, 0);
     expect_v1_blocked(&p, "history.v2.unreadable-1");
     dsd_signal_search_hit hits[8];
-    assert(dsd_app_signal_search_store_open(p.journal) == 0);
+    open_loaded(p.journal);
     publish(42);
     dsd_app_signal_search_store_flush();
     assert(!store_error() && count_v2_records(p.v2, (size_t)g_record - 12U) == 1);
@@ -626,7 +635,7 @@ v1_gate_cases(const char* root) {
     // journal to keep and writes one.
     dsd_app_signal_search_store_test_fail_probe(12);
     expect_v1_blocked(&p, NULL);
-    assert(dsd_app_signal_search_store_open(p.journal) == 0);
+    open_loaded(p.journal);
     dsd_app_signal_search_store_test_fail_probe(0);
     publish(43);
     dsd_app_signal_search_store_flush();
@@ -708,13 +717,13 @@ expect_per_file_states(const char* root) {
     // Both unreadable: neither report replaces the other.
     write_v2_journal(p.v2, 2, 1);
     write_bytes(p.avoids, invalid, 5);
-    assert(dsd_app_signal_search_store_open(p.journal) == 0);
+    open_loaded(p.journal);
     assert(state_is(DSD_APP_SEARCH_STORE_HISTORY, DSD_APP_SEARCH_FILE_UNREADABLE, NULL));
     assert(state_is(DSD_APP_SEARCH_STORE_AVOIDS, DSD_APP_SEARCH_FILE_UNREADABLE, NULL));
     dsd_app_signal_search_store_close();
     assert(remove(p.v2) == 0);
     // A history write that fails and then recovers leaves the avoid list's state, and the file, alone.
-    assert(dsd_app_signal_search_store_open(p.journal) == 0);
+    open_loaded(p.journal);
     assert(dsd_mkdir(p.v2, 0700) == 0);
     publish(45);
     dsd_app_signal_search_store_flush();
@@ -753,7 +762,7 @@ expect_not_a_file(const char* root, const char* leaf, int fifo) {
     if (!fifo) {
         assert(dsd_mkdir(p.avoids, 0700) == 0);
     }
-    assert(dsd_app_signal_search_store_open(p.journal) == 0);
+    open_loaded(p.journal);
     assert(state_is(DSD_APP_SEARCH_STORE_AVOIDS, DSD_APP_SEARCH_FILE_UNREADABLE, NULL));
     assert(
         state_is(DSD_APP_SEARCH_STORE_V1, fifo ? DSD_APP_SEARCH_FILE_UNREADABLE : DSD_APP_SEARCH_FILE_MISSING, NULL));
@@ -812,7 +821,7 @@ expect_temp_sweep(const char* root) {
         assert(dsd_test_path_join(path, sizeof(path), p.dir, kept[i]) == 0);
         write_bytes(path, "k", 1);
     }
-    assert(dsd_app_signal_search_store_open(p.journal) == 0);
+    open_loaded(p.journal);
     for (size_t i = 0; i < 2; ++i) {
         assert(dsd_test_path_join(path, sizeof(path), p.dir, leaked[i]) == 0);
         assert(!exists(path));
@@ -836,9 +845,8 @@ append_finds_fifo(const char* root) {
     store_paths p;
     store_dir(&p, root, "appendfifo");
     write_v2_journal(p.v2, 3, 0);
-    assert(dsd_app_signal_search_store_open(p.journal) == 0);
+    open_loaded(p.journal);
     assert(state_is(DSD_APP_SEARCH_STORE_HISTORY, DSD_APP_SEARCH_FILE_OK, NULL));
-    // The run's first write rewrites the journal; the next one appends to it.
     publish(44);
     dsd_app_signal_search_store_flush();
     assert(!store_error() && count_v2_records(p.v2, (size_t)g_record - 12U) == 4);
@@ -899,7 +907,7 @@ expect_retry_finds_fifo(const char* root) {
     write_v2_journal(p.v2, 3, 2);
     static unsigned char before[16384];
     const size_t n = read_file(p.v2, before, sizeof(before));
-    assert(dsd_app_signal_search_store_open(p.journal) == 0);
+    open_loaded(p.journal);
     dsd_app_signal_search_store_test_after_aside(block_after_aside);
     publish(43);
     dsd_app_signal_search_store_flush();
@@ -943,7 +951,7 @@ posix_cases(const char* root) {
         static unsigned char before[16384];
         const size_t n = read_file(p.v2, before, sizeof(before));
         assert(chmod(p.v2, 0) == 0);
-        assert(dsd_app_signal_search_store_open(p.journal) == 0);
+        open_loaded(p.journal);
         assert(state_is(DSD_APP_SEARCH_STORE_HISTORY, DSD_APP_SEARCH_FILE_UNREADABLE, NULL));
         publish(46);
         dsd_app_signal_search_store_flush();
@@ -964,7 +972,7 @@ posix_cases(const char* root) {
     static unsigned char target_before[16384];
     const size_t target_bytes = read_file(target, target_before, sizeof(target_before));
     assert(symlink("target", p.v2) == 0);
-    assert(dsd_app_signal_search_store_open(p.journal) == 0);
+    open_loaded(p.journal);
     assert(dsd_app_signal_search_history_get(hits, 8) == 0);
     assert(state_is(DSD_APP_SEARCH_STORE_HISTORY, DSD_APP_SEARCH_FILE_UNREADABLE, NULL));
     publish(47);
@@ -983,7 +991,7 @@ posix_cases(const char* root) {
     assert(dsd_test_path_join(target, sizeof(target), p.dir, "target") == 0);
     assert(dsd_mkdir(target, 0700) == 0);
     assert(symlink("target", p.v2) == 0);
-    assert(dsd_app_signal_search_store_open(p.journal) == 0);
+    open_loaded(p.journal);
     assert(state_is(DSD_APP_SEARCH_STORE_HISTORY, DSD_APP_SEARCH_FILE_UNREADABLE, NULL));
     publish(48);
     dsd_app_signal_search_store_flush();
@@ -1003,7 +1011,7 @@ posix_cases(const char* root) {
 
     store_dir(&p, root, "sourceleft");
     write_bytes(p.avoids, "[x]", 3);
-    assert(dsd_app_signal_search_store_open(p.journal) == 0);
+    open_loaded(p.journal);
     dsd_app_signal_search_store_test_after_aside(link_back_after_aside);
     assert(dsd_app_signal_search_permanent_avoid(463050000) == DSD_APP_SEARCH_AVOID_ADDED);
     dsd_app_signal_search_store_flush();
@@ -1046,7 +1054,7 @@ main(void) {
     store_paths clean;
     paths_init(&clean, root, "clean");
     assert(dsd_mkdir(clean.dir, 0700) == 0);
-    assert(dsd_app_signal_search_store_open(clean.journal) == 0);
+    open_loaded(clean.journal);
     publish(1);
     dsd_app_signal_search_store_flush();
     assert(!store_error());
@@ -1058,7 +1066,7 @@ main(void) {
     // History written while the journal directory is missing must survive a later save that only changes an avoid.
     store_paths late;
     paths_init(&late, root, "late");
-    assert(dsd_app_signal_search_store_open(late.journal) == 0);
+    open_loaded(late.journal);
     publish(2);
     dsd_app_signal_search_store_flush();
     assert(store_error());
@@ -1082,7 +1090,7 @@ main(void) {
     paths_init(&blocked, root, "blocked");
     assert(dsd_mkdir(blocked.dir, 0700) == 0);
     assert(dsd_mkdir(blocked.v2, 0700) == 0);
-    assert(dsd_app_signal_search_store_open(blocked.journal) == 0);
+    open_loaded(blocked.journal);
     assert(state_is(DSD_APP_SEARCH_STORE_HISTORY, DSD_APP_SEARCH_FILE_UNREADABLE, NULL));
     publish(4);
     dsd_app_signal_search_store_flush();
@@ -1110,7 +1118,7 @@ main(void) {
     store_paths stuck;
     paths_init(&stuck, root, "stuck");
     assert(dsd_mkdir(stuck.dir, 0700) == 0);
-    assert(dsd_app_signal_search_store_open(stuck.journal) == 0);
+    open_loaded(stuck.journal);
     assert(dsd_mkdir(stuck.avoids, 0700) == 0);
     assert(dsd_app_signal_search_permanent_avoid(462625000) == DSD_APP_SEARCH_AVOID_ADDED);
     dsd_app_signal_search_store_flush();
@@ -1128,7 +1136,7 @@ main(void) {
     // Closing makes one last attempt at both files after storage recovers.
     store_paths closing;
     paths_init(&closing, root, "closing");
-    assert(dsd_app_signal_search_store_open(closing.journal) == 0);
+    open_loaded(closing.journal);
     publish(6);
     assert(dsd_app_signal_search_permanent_avoid(462650000) == DSD_APP_SEARCH_AVOID_ADDED);
     dsd_app_signal_search_store_flush();
@@ -1143,7 +1151,7 @@ main(void) {
     store_paths limits;
     paths_init(&limits, root, "limits");
     assert(dsd_mkdir(limits.dir, 0700) == 0);
-    assert(dsd_app_signal_search_store_open(limits.journal) == 0);
+    open_loaded(limits.journal);
     const uint64_t first_revision = dsd_app_signal_search_avoids_revision();
     assert(dsd_app_signal_search_permanent_avoid(450000000) == DSD_APP_SEARCH_AVOID_ADDED);
     const uint64_t added_revision = dsd_app_signal_search_avoids_revision();
@@ -1181,7 +1189,7 @@ main(void) {
         assert(fclose(f) == 0);
     }
     uint32_t runtime[4];
-    assert(dsd_app_signal_search_store_open(shared.journal) == 0);
+    open_loaded(shared.journal);
     assert(!store_error());
     assert(dsd_app_signal_search_avoids_get(avoids, 4) == 2 && avoids[0] == 462700000 && avoids[1] == 462725000);
     assert(runtime_permanent(runtime, 4) == 2 && runtime[0] == 462700000 && runtime[1] == 462725000);
@@ -1196,7 +1204,7 @@ main(void) {
     assert(dsd_app_signal_search_avoids_get(avoids, 4) == 2);
     dsd_app_signal_search_store_close();
     assert(runtime_permanent(runtime, 4) == 0 && dsd_app_signal_search_avoids_get(avoids, 4) == 0);
-    assert(dsd_app_signal_search_store_open(shared.journal) == 0);
+    open_loaded(shared.journal);
     assert(runtime_permanent(runtime, 4) == 2 && runtime[0] == 462725000 && runtime[1] == 462750000);
 
     // The session list is the engine's, read from the runtime, and shown only for the store's own running session:
@@ -1251,7 +1259,7 @@ main(void) {
     write_v1_journal(migrate.journal, 3);
     static unsigned char v1_before[16384], v1_after[16384];
     const size_t v1_bytes = read_file(migrate.journal, v1_before, sizeof(v1_before));
-    assert(dsd_app_signal_search_store_open(migrate.journal) == 0);
+    open_loaded(migrate.journal);
     assert(!store_error());
     assert(dsd_app_signal_search_history_get(hits, 8) == 3);
     for (int i = 0; i < 3; ++i) {
@@ -1301,7 +1309,7 @@ main(void) {
         assert(f);
         write_record(f, 0x32535344U, &body);
         assert(fclose(f) == 0);
-        assert(dsd_app_signal_search_store_open(migrate.journal) == 0);
+        open_loaded(migrate.journal);
         assert(state_is(DSD_APP_SEARCH_STORE_V1, DSD_APP_SEARCH_FILE_UNREADABLE, NULL));
         assert(dsd_app_signal_search_history_get(hits, 8) == 0);
         dsd_app_signal_search_store_close();
@@ -1313,7 +1321,7 @@ main(void) {
     store_paths details;
     paths_init(&details, root, "details");
     assert(dsd_mkdir(details.dir, 0700) == 0);
-    assert(dsd_app_signal_search_store_open(details.journal) == 0);
+    open_loaded(details.journal);
     detailed_hit(&detailed, 9);
     publish_hit(&detailed);
     uint64_t revision = dsd_app_signal_search_history_revision();
@@ -1386,7 +1394,7 @@ main(void) {
         v1_body(&body, 2);
         write_record(f, 0x31535344U, &body); // DSS1: the version 2 journal holds only version 2 records
         assert(fclose(f) == 0);
-        assert(dsd_app_signal_search_store_open(hostile.journal) == 0);
+        open_loaded(hostile.journal);
         assert(state_is(DSD_APP_SEARCH_STORE_HISTORY, DSD_APP_SEARCH_FILE_UNREADABLE, NULL));
         assert(dsd_app_signal_search_history_get(hits, 8) == 1 && hits[0].hit_id == 1 && hits[0].slot == 0);
         assert(strlen(hits[0].site) == sizeof(h.site) - 1 && strlen(hits[0].crypt) == sizeof(h.crypt) - 1);
@@ -1398,7 +1406,7 @@ main(void) {
         assert(f);
         write_record(f, 0x32535344U, &body);
         assert(fclose(f) == 0);
-        assert(dsd_app_signal_search_store_open(hostile.journal) == 0);
+        open_loaded(hostile.journal);
         assert(state_is(DSD_APP_SEARCH_STORE_HISTORY, DSD_APP_SEARCH_FILE_UNREADABLE, NULL));
         assert(dsd_app_signal_search_history_get(hits, 8) == 0);
         dsd_app_signal_search_store_close();
