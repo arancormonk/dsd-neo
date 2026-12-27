@@ -4,13 +4,13 @@
  */
 
 /*
- * P25 Phase 2 RS(63,35) FACCH/SACCH correction limit tests.
+ * P25 Phase 2 RS(63,35) correction limits on known codewords.
  *
- * Valid shortened codewords are constructed via ezpwd::RS<63,35> with the
- * shortened data symbols at zero (FACCH 0..8, SACCH 0..4), then symbol errors
- * are injected into the sent symbols to test the correction capacity through
- * the canonical decoders with only the punctured parity erased: FACCH is
- * RS(45,26,20) and corrects t=9, SACCH is RS(52,30,23) and corrects t=11.
+ * The codewords below come from an independent codec (ezpwd-reed-solomon's RS<63,35>), so a mistake shared by
+ * this project's encoder and decoder shows here. The shortened data symbols are zero (FACCH 0..8, SACCH 0..4, ESS
+ * 0..18). Symbol errors are injected into the sent symbols to test the correction capacity through the canonical
+ * decoders with only the punctured parity erased: FACCH is RS(45,26,20) and corrects t=9, SACCH is RS(52,30,23) and
+ * corrects t=11, the ESS is RS(44,16,29) with nothing punctured and corrects t=14.
  */
 
 #include <exception>
@@ -18,9 +18,9 @@
 #include <stdio.h>
 #include <vector>
 #include "dsd-neo/core/safe_api.h"
-#include "ezpwd/rs"
 
 extern "C" {
+int ez_rs28_ess(int payload[96], int parity[168], const int* erasures, int n_erasures);
 int ez_rs28_facch(int payload[156], int parity[114], const int* erasures, int n_erasures);
 int ez_rs28_sacch(int payload[180], int parity[132], const int* erasures, int n_erasures);
 }
@@ -32,14 +32,50 @@ namespace {
 
 struct AcchShape {
     const char* name;
-    int pad;      // shortened symbols, RS index 0..pad-1
-    int n_parity; // sent parity symbols, RS index 35..35+n_parity-1
+    int pad;                      // shortened symbols, RS index 0..pad-1
+    int n_parity;                 // sent parity symbols, RS index 35..35+n_parity-1
+    uint8_t codeword[63];         // data 0..34, parity 35..62
+    uint8_t nonzero_pad_word[63]; // the same data with one shortened symbol nonzero
 };
 
 } // namespace
 
-static const AcchShape FACCH = {"FACCH", 9, 19};
-static const AcchShape SACCH = {"SACCH", 5, 22};
+static const AcchShape FACCH = {
+    "FACCH",
+    9,
+    19,
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x1B, 0x24, 0x2D, 0x36, 0x3F, 0x08,
+     0x11, 0x1A, 0x23, 0x2C, 0x35, 0x3E, 0x07, 0x10, 0x19, 0x22, 0x2B, 0x34, 0x3D, 0x06, 0x0F, 0x18,
+     0x21, 0x2A, 0x33, 0x1B, 0x13, 0x21, 0x09, 0x2C, 0x28, 0x0A, 0x05, 0x07, 0x26, 0x00, 0x21, 0x1B,
+     0x3D, 0x1B, 0x10, 0x37, 0x26, 0x24, 0x15, 0x2D, 0x1C, 0x11, 0x03, 0x1F, 0x21, 0x03, 0x15},
+    {0x2A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x1B, 0x24, 0x2D, 0x36, 0x3F, 0x08,
+     0x11, 0x1A, 0x23, 0x2C, 0x35, 0x3E, 0x07, 0x10, 0x19, 0x22, 0x2B, 0x34, 0x3D, 0x06, 0x0F, 0x18,
+     0x21, 0x2A, 0x33, 0x39, 0x22, 0x22, 0x2E, 0x37, 0x25, 0x2A, 0x13, 0x1C, 0x17, 0x08, 0x32, 0x2B,
+     0x06, 0x18, 0x24, 0x17, 0x09, 0x3B, 0x33, 0x04, 0x28, 0x1C, 0x3D, 0x15, 0x0A, 0x35, 0x2C}};
+static const AcchShape SACCH = {
+    "SACCH",
+    5,
+    22,
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x2E, 0x37, 0x00, 0x09, 0x12, 0x1B, 0x24, 0x2D, 0x36, 0x3F, 0x08,
+     0x11, 0x1A, 0x23, 0x2C, 0x35, 0x3E, 0x07, 0x10, 0x19, 0x22, 0x2B, 0x34, 0x3D, 0x06, 0x0F, 0x18,
+     0x21, 0x2A, 0x33, 0x38, 0x1F, 0x23, 0x0B, 0x32, 0x34, 0x0E, 0x26, 0x0D, 0x3D, 0x03, 0x10, 0x18,
+     0x16, 0x21, 0x32, 0x3C, 0x2E, 0x0D, 0x21, 0x2A, 0x24, 0x23, 0x2A, 0x1A, 0x28, 0x32, 0x21},
+    {0x2A, 0x00, 0x00, 0x00, 0x00, 0x2E, 0x37, 0x00, 0x09, 0x12, 0x1B, 0x24, 0x2D, 0x36, 0x3F, 0x08,
+     0x11, 0x1A, 0x23, 0x2C, 0x35, 0x3E, 0x07, 0x10, 0x19, 0x22, 0x2B, 0x34, 0x3D, 0x06, 0x0F, 0x18,
+     0x21, 0x2A, 0x33, 0x1A, 0x2E, 0x20, 0x2C, 0x29, 0x39, 0x2E, 0x30, 0x16, 0x0C, 0x0B, 0x03, 0x28,
+     0x2D, 0x22, 0x06, 0x1C, 0x01, 0x12, 0x07, 0x03, 0x10, 0x2E, 0x14, 0x10, 0x03, 0x04, 0x18}};
+static const AcchShape ESS = {
+    "ESS",
+    19,
+    28,
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x2C, 0x35, 0x3E, 0x07, 0x10, 0x19, 0x22, 0x2B, 0x34, 0x3D, 0x06, 0x0F, 0x18,
+     0x21, 0x2A, 0x33, 0x24, 0x3C, 0x37, 0x3A, 0x1A, 0x2C, 0x2A, 0x2F, 0x14, 0x34, 0x39, 0x32, 0x19,
+     0x0D, 0x04, 0x25, 0x34, 0x04, 0x04, 0x1F, 0x12, 0x20, 0x1C, 0x1A, 0x1C, 0x0F, 0x2B, 0x0E},
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x2A, 0x2C, 0x35, 0x3E, 0x07, 0x10, 0x19, 0x22, 0x2B, 0x34, 0x3D, 0x06, 0x0F, 0x18,
+     0x21, 0x2A, 0x33, 0x35, 0x03, 0x39, 0x3C, 0x02, 0x05, 0x01, 0x06, 0x02, 0x05, 0x37, 0x29, 0x18,
+     0x1E, 0x33, 0x13, 0x31, 0x1B, 0x06, 0x16, 0x07, 0x0A, 0x0E, 0x22, 0x07, 0x37, 0x1C, 0x3F}};
 
 static void
 sym_to_bits6(uint8_t s, int* out6) {
@@ -66,30 +102,18 @@ expect_lt(const char* tag, int got, int maxv) {
     return 0;
 }
 
-/* Full 63-symbol codeword (data 0..34, parity 35..62) with `nonzero_pad` set in shortened symbol 0. */
 static std::vector<uint8_t>
-make_codeword(const AcchShape& shape, uint8_t nonzero_pad) {
-    ezpwd::RS<63, 35> rs;
-    std::vector<uint8_t> data(35, 0), parity(28);
-    for (int i = shape.pad; i < 35; i++) {
-        data[(size_t)i] = (uint8_t)((i * 9 + 1) & 0x3F);
-    }
-    data[0] = nonzero_pad;
-    rs.encode(data, parity);
-    std::vector<uint8_t> cw;
-    cw.reserve(63);
-    cw.insert(cw.end(), data.begin(), data.end());
-    cw.insert(cw.end(), parity.begin(), parity.end());
-    return cw;
+word_of(const uint8_t* symbols) {
+    return std::vector<uint8_t>(symbols, symbols + 63);
 }
 
-/* Flip all six bits of `count` distinct sent symbols, spread over payload and parity. */
+/* Flip all six bits of `count` distinct sent symbols, spread over payload and parity (7 shares no factor with 45, 52 or 44). */
 static std::vector<uint8_t>
 with_errors(const AcchShape& shape, const std::vector<uint8_t>& cw, int count) {
     std::vector<uint8_t> rx = cw;
     int sent = 35 + shape.n_parity - shape.pad;
     for (int i = 0; i < count; i++) {
-        rx[(size_t)shape.pad + (size_t)((i * 4) % sent)] ^= 0x3F;
+        rx[(size_t)shape.pad + (size_t)((i * 7) % sent)] ^= 0x3F;
     }
     return rx;
 }
@@ -97,7 +121,7 @@ with_errors(const AcchShape& shape, const std::vector<uint8_t>& cw, int count) {
 /* Decode the sent symbols of `rx`; the punctured parity is not passed on, as on air. */
 static int
 decode(const AcchShape& shape, const std::vector<uint8_t>& rx, int payload[180]) {
-    int parity_bits[132] = {0};
+    int parity_bits[168] = {0};
     int payload_offset = 0;
     int parity_offset = 0;
     for (int i = shape.pad; i < 35; i++) {
@@ -107,6 +131,9 @@ decode(const AcchShape& shape, const std::vector<uint8_t>& rx, int payload[180])
     for (int i = 35; i < 35 + shape.n_parity; i++) {
         sym_to_bits6(rx[(size_t)i], &parity_bits[parity_offset]);
         parity_offset += 6;
+    }
+    if (shape.pad == ESS.pad) {
+        return ez_rs28_ess(payload, parity_bits, nullptr, 0);
     }
     if (shape.pad == FACCH.pad) {
         return ez_rs28_facch(payload, parity_bits, FACCH_FIXED_ERASURES, 9);
@@ -133,7 +160,7 @@ static int
 check_shape(const AcchShape& shape, int t) {
     int rc = 0;
     char tag[64];
-    std::vector<uint8_t> cw = make_codeword(shape, 0);
+    std::vector<uint8_t> cw = word_of(shape.codeword);
 
     // A clean nonzero vector catches shortened-codeword index and bit-order regressions.
     {
@@ -163,7 +190,7 @@ check_shape(const AcchShape& shape, int t) {
     {
         int payload[180] = {0};
         DSD_SNPRINTF(tag, sizeof(tag), "%s pad violation rejected", shape.name);
-        rc |= expect_lt(tag, decode(shape, make_codeword(shape, 0x2A), payload), 0);
+        rc |= expect_lt(tag, decode(shape, word_of(shape.nonzero_pad_word), payload), 0);
     }
     return rc;
 }
@@ -173,6 +200,7 @@ main(void) try {
     int rc = 0;
     rc |= check_shape(FACCH, 9);
     rc |= check_shape(SACCH, 11);
+    rc |= check_shape(ESS, 14);
     return rc;
 } catch (const std::exception& e) {
 

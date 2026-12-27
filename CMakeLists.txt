@@ -1514,12 +1514,6 @@ install(
     COMPONENT legal
 )
 install(
-    FILES src/third_party/ezpwd/lesser.txt
-    DESTINATION ${CMAKE_INSTALL_DOCDIR}/licenses
-    RENAME ezpwd-LGPL-2.1-or-later.txt
-    COMPONENT legal
-)
-install(
     FILES
         "${DSD_PFFFT_LICENSE_DIR}/pffft-neo-README.md"
         "${DSD_PFFFT_LICENSE_DIR}/pffft-neo-LICENSE.txt"
@@ -1560,7 +1554,6 @@ add_subdirectory(src/runtime)
 add_subdirectory(src/protocol)
 add_subdirectory(src/crypto)
 add_subdirectory(src/fec)
-add_subdirectory(src/third_party)
 add_subdirectory(src/engine)
 add_subdirectory(src/app_control)
 if(DSD_ENABLE_API)

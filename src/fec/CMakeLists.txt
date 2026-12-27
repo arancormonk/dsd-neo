@@ -20,6 +20,4 @@ target_include_directories(
     PRIVATE ${_PUBLIC_INCLUDES}
 )
 
-target_link_libraries(dsd-neo_fec PRIVATE dsd-neo_ezpwd)
-
 target_link_libraries(dsd-neo_fec PRIVATE dsd-neo_warnings)

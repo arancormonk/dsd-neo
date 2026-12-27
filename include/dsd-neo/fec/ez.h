@@ -5,7 +5,7 @@
 
 /**
  * @file
- * @brief ezpwd-style Reed-Solomon helpers used by P25 Phase 2.
+ * @brief Reed-Solomon and ISCH helpers used by P25 Phase 2.
  *
  * Declares the RS(63,35) and ISCH lookup helpers implemented in `src/fec/ez.cpp`
  * so callers can use them directly.
@@ -44,9 +44,8 @@ int ez_rs28_ess(int payload[96], int parity[168], const int* erasures, int n_era
  * Bits are MSB-first per hexbit. Erasure positions are full RS(63,35)
  * indices; the punctured symbols must be among them. Shortened, out-of-range
  * and repeated positions are ignored, and at most 28 are used. A decode that
- * would correct a shortened symbol fails, and so does one whose codeword (the
- * decoded payload, re-encoded) lies outside 2 x errors + erasures <= 28 of the
- * received word. Returns the number of sent symbols
+ * would correct a shortened symbol fails, and so does one whose codeword
+ * lies outside 2 x errors + erasures <= 28 of the received word. Returns the number of sent symbols
  * (payload and parity) corrected, or < 0 on failure; the payload bits are
  * written only on success.
  */
@@ -55,16 +54,14 @@ int ez_rs28_sacch(int payload[180], int parity[132], const int* erasures, int n_
 
 /**
  * The same decode with only the punctured symbols erased (FACCH 54..62,
- * SACCH 57..62), and without heap allocation.
+ * SACCH 57..62).
  */
 int ez_rs28_facch_fixed(int payload[156], int parity[114]);
 int ez_rs28_sacch_fixed(int payload[180], int parity[132]);
 
 /**
  * Encode a FACCH or SACCH payload: writes the sent parity (FACCH RS symbols
- * 35..53, SACCH 35..56) in the bit layout the decoders take. If the codec
- * cannot be created (its allocation fails at first use), the parity is all
- * zeros; the decoders then fail every word.
+ * 35..53, SACCH 35..56) in the bit layout the decoders take.
  */
 void ez_rs28_facch_encode(const int payload[156], int parity[114]);
 void ez_rs28_sacch_encode(const int payload[180], int parity[132]);

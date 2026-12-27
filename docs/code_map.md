@@ -15971,7 +15971,13 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
 - `rs-12-9.c` / `<dsd-neo/fec/rs_12_9.h>`: the DMR full LC RS(12,9) syndrome and one-symbol correction, and
   `rs_12_9_shortened_parity()`, the 3 parity octets of the same generator over any data length up to 252 (9 is
   RS(12,9) itself; the DMR RAS keyed check uses 13, `dmr_ras_mac.c`). Tests: `FEC_BPTC_RS`.
-- `<dsd-neo/fec/ReedSolomon.hpp>`: the P25 Phase 1 Reed-Solomon codes, shortened RS(63) codes in parity-first order:
+- `<dsd-neo/fec/ReedSolomon.hpp>`: `ReedSolomon_63<TT>`, the RS(63, 63 - 2 TT) codec over GF(64) behind every P25
+  Reed-Solomon code. Words are parity-first (position i is the coefficient of x^i). `decode()` corrects up to TT errors;
+  `decode_with_erasures()` takes an erasure list, which may be empty, and returns only a codeword within
+  2 x errors + erasures <= 2 TT of the received word; `encode()` is systematic. The tables are members, so a codec
+  allocates nothing. Syndromes run Horner at all roots side by side (`times_root`): on a word with errors a loop per
+  root is several times slower. Test: `FEC_REED_SOLOMON_63`.
+  Its P25 Phase 1 wrappers are shortened RS(63) codes:
   the header's RS(36,20,17), the LDU1 and TDULC link control's RS(24,12,13) and the LDU2 encryption sync's RS(24,16,9).
   The positions past the sent symbols (36..62 or 24..62) are zero and never sent; a decode, hard or with erasures, that
   would change one fails and leaves the data as received. A site fills the rest of an LDU2 whose voice stops partway
@@ -15979,31 +15985,28 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   clear call then showed as encrypted. The retry (`p25p1_rs_*_soft_reliability()`, `src/protocol/p25/phase1/`) erases at
   most 7, 5 and 2 symbols (`P25P1_*_MAX_SOFT_ERASURES` in `<dsd-neo/protocol/p25/p25p1_soft.h>`, with the bound they
   come from). Test: `P25P1_SOFT_RS`.
-- `ez.cpp` / `<dsd-neo/fec/ez.h>`: the P25 Phase 2 Reed-Solomon codes, all RS(63,35) over GF(64) (ezpwd, the only
-  file that includes it). The ESS is RS(44,16,29), shortened by 19 with every parity symbol sent. FACCH and SACCH are
+- `ez.cpp` / `<dsd-neo/fec/ez.h>`: the P25 Phase 2 Reed-Solomon codes, all RS(63,35) over GF(64)
+  (`ReedSolomon_63<14>`). The ESS is RS(44,16,29), shortened by 19 with every parity symbol sent. FACCH and SACCH are
   shortened at the front and punctured at the back: FACCH RS(45,26,20) (symbols 0..8 shortened, payload 9..34, sent
   parity 35..53, punctured 54..62), SACCH RS(52,30,23) (0..4 shortened, payload 5..34, sent parity 35..56, punctured
   57..62). Shortened symbols are known zeros, never erasures (issue #804): erasing them as well cut FACCH from 9
   correctable errors to 5 and SACCH from 11 to 8, and let about 1.2e-3 of random FACCH words pass by "correcting" a
   symbol that is zero on air.
-  - Coordinates: callers pass erasures as full RS(63,35) indices. `ez_rs28_facch()` and `ez_rs28_sacch()` drop
-    shortened, out-of-range and repeated ones, translate the rest into ezpwd's shortened code (index minus the pad),
-    and fail a decode that would correct a shortened symbol. The punctured symbols must be in the list (the fixed
-    lists in `p25p2_frame.c`; the soft-erasure ranking in `p25p2_soft.c` adds sent symbols only).
-  - A decode is accepted only when the codeword its payload re-encodes to lies within 2 x errors + erasures <= 28 of
-    the received word (`rs28_unerased_distance()`). ezpwd's Berlekamp-Massey occasionally decodes past that radius
-    (about 1.5% of FACCH words with 10 errors), where the codeword is no longer unique, and now and then reports a
-    decode that is no codeword at all (a few random words in 1e7 on the soft-erasure ladder), which its own error
-    count does not reveal. All three codes go through the one check (`rs28_decode()`).
+  - Coordinates: callers pass erasures as full RS(63,35) indices, the ESS as its own 0..43. `ez_rs28_facch()` and
+    `ez_rs28_sacch()` drop shortened, out-of-range and repeated ones and turn the rest into the codec's parity-first
+    positions (62 minus the full index). The punctured symbols must be in the list (the fixed lists in
+    `p25p2_frame.c`; the soft-erasure ranking in `p25p2_soft.c` adds sent symbols only).
+  - A decode is accepted only when its codeword lies within 2 x errors + erasures <= 28 of the received word, where a
+    codeword is unique (the codec's own rule), and changes no shortened symbol (`changes_never_sent()`). All three codes
+    go through `rs28_decode()`. Callers take a passing decode as proof of the burst.
   - The frame decoder's soft-erasure retry has a ceiling per code (`P25P2_*_MAX_SOFT_ERASURES` in `p25p2_frame.c`, with
     the bound each comes from): 4 for FACCH, 6 for SACCH and 20 for the ESS, whose 28 erased parity symbols would
     decode any word into an ALG and key ID.
   - The return value counts the sent symbols the decode changed; punctured fills are not counted. A failed decode
     writes nothing. `ez_rs28_ess()` counts in the same unit (an erasure that held the right value is no
     correction), so the terminal's ESS, FACCH and SACCH average corrections compare.
-  - `ez_rs28_facch_fixed()` and `ez_rs28_sacch_fixed()` erase the punctured symbols only and allocate nothing, for
-    trial decodes. `ez_rs28_facch_encode()` and `ez_rs28_sacch_encode()` give the sent parity of a payload (all
-    zeros if the codec could not be allocated). Tests:
+  - `ez_rs28_facch_fixed()` and `ez_rs28_sacch_fixed()` erase the punctured symbols only, for trial
+    decodes. `ez_rs28_facch_encode()` and `ez_rs28_sacch_encode()` give the sent parity of a payload. Tests:
     `P25_P2_RS_SHORTENED`, `P25_P2_ESS_CARRIER`, `P25_P2_RS28_LIMITS`, `P25_P2_FACCH_RS`, `FEC_BLOCK_CODES`.
   - `ez_p25p2_seed_tables_get()` (issue #804): a scrambled FACCH or SACCH as GF(2) equations in its 44-bit scrambling
     code, for P25 Phase 2 code recovery. Per kind: the burst bit of each sent codeword bit (the layouts
@@ -21676,10 +21679,8 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
 ## Third‑Party
 
 - Paths:
-  - `src/third_party/ezpwd` — Target: `dsd-neo_ezpwd` (INTERFACE; headers included via `src/third_party` path)
   - `cmake/Pffft.cmake` — Target: `dsd-neo_pffft` (STATIC; pinned pffft-neo sources for spectrum/diagnostics, with its runtime-selected 4-lane AVX2/FMA unit and MSVC's 8-lane unit; production code reaches it only through `src/io/radio/rtl_fft_cache.h`; the `IO_PFFFT_V3` test reads pffft-neo's internal test API on purpose)
   - `cmake/TetraCrypto.cmake` — Target: `dsd-neo_tetra_crypto` (STATIC; pinned TETRA_crypto TEA1/2/3 keystream generators, linked privately into `dsd-neo_crypto`; accessed only through `src/crypto/tetra_tea.c`)
-- Build files: `src/third_party/CMakeLists.txt` and subdirectory `CMakeLists.txt` files
 
 ## UI
 

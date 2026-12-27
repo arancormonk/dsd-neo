@@ -4,16 +4,16 @@
  */
 /*-------------------------------------------------------------------------------
  * ez.cpp
- * EZPWD R-S bridge and ISCH map lookup
+ * P25 Phase 2 Reed-Solomon codes and ISCH map lookup
  *
- * original copyrights for portions used below (OP25, EZPWD)
+ * original copyrights for portions used below (OP25)
  *
  * LWVMOBILE
  * 2022-09 DSD-FME Florida Man Edition
  *-----------------------------------------------------------------------------*/
 
 #include <climits>
-#include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/fec/ReedSolomon.hpp>
 #include <dsd-neo/fec/ez.h>
 #include <dsd-neo/fec/p25p2_isch.h>
 #include <dsd-neo/platform/posix_compat.h>
@@ -22,20 +22,14 @@
 #include <unordered_map>
 #include <utility>
 
-#include "ezpwd/rs"
-
 namespace {
 
-ezpwd::RS<63, 35>*
-rs28_instance(void) {
-    static ezpwd::RS<63, 35>* instance = []() noexcept -> ezpwd::RS<63, 35>* {
-        try {
-            return new ezpwd::RS<63, 35>();
-        } catch (...) {
-            return nullptr;
-        }
-    }();
-    return instance;
+using Rs28Codec = ReedSolomon_63<14>;
+
+const Rs28Codec&
+rs28_codec(void) {
+    static const Rs28Codec codec;
+    return codec;
 }
 
 enum {
@@ -47,9 +41,8 @@ enum {
 /*
  * ESS, FACCH and SACCH are RS(63,35) codes, shortened at the front; FACCH and SACCH are also punctured at the back. In
  * full RS(63,35) coordinates the shortened symbols 0..pad-1 are zero and never sent, the payload is pad..34, the sent
- * parity is 35..35+n_parity-1 and the remaining parity is punctured (not sent). ezpwd decodes the shortened code
- * natively: given only the n_payload data symbols it treats the pad as known zero and fails any decode that would
- * correct a pad symbol. Its symbol index is the full index minus the pad.
+ * parity is 35..35+n_parity-1 and the remaining parity is punctured (not sent). The codec's word is parity-first: full
+ * symbol f is word[62 - f], so the pad is its top end.
  */
 struct Rs28Layout {
     int pad;
@@ -91,144 +84,102 @@ count_changed(const uint8_t* before, const uint8_t* after, int n) {
 }
 
 /*
- * Erasures to ezpwd's coordinates, @p first being the caller's index of the first payload symbol: the pad for full
- * RS(63,35) coordinates, 0 for the ESS's own. Shortened symbols are known, so a shortened, out-of-range or repeated
- * position is dropped. The first RS28_ROOTS positions left are kept.
+ * Erasures as word positions, @p first being the caller's index of the first payload symbol: the pad for full RS(63,35)
+ * coordinates, 0 for the ESS's own. Shortened symbols are known, so a shortened, out-of-range or repeated position is
+ * dropped. The first RS28_ROOTS positions left are kept.
  */
 int
-rs28_native_erasures(const Rs28Layout& layout, const int* erasures, int n_erasures, int first, unsigned* native) {
-    int n_native = 0;
-    for (int i = 0; erasures != nullptr && i < n_erasures && n_native < RS28_ROOTS; i++) {
+rs28_word_erasures(const Rs28Layout& layout, const int* erasures, int n_erasures, int first, int* positions) {
+    int n = 0;
+    for (int i = 0; erasures != nullptr && i < n_erasures && n < RS28_ROOTS; i++) {
         if (erasures[i] < first || erasures[i] - first >= RS28_SIZE - layout.pad) {
             continue;
         }
-        unsigned position = (unsigned)(erasures[i] - first);
+        const int position = RS28_SIZE - 1 - layout.pad - (erasures[i] - first);
         int repeated = 0;
-        for (int j = 0; j < n_native; j++) {
-            repeated |= (native[j] == position) ? 1 : 0;
+        for (int j = 0; j < n; j++) {
+            repeated |= (positions[j] == position) ? 1 : 0;
         }
         if (!repeated) {
-            native[n_native++] = position;
+            positions[n++] = position;
         }
     }
-    return n_native;
+    return n;
 }
 
-/* The punctured parity symbols, in ezpwd's coordinates. */
+/* The punctured parity symbols, as word positions. */
 int
-rs28_punctured_erasures(const Rs28Layout& layout, unsigned* native) {
-    int n_native = 0;
-    for (int full = RS28_LOAD + layout.n_parity; full < RS28_SIZE; full++) {
-        native[n_native++] = (unsigned)(full - layout.pad);
+rs28_punctured_erasures(const Rs28Layout& layout, int* positions) {
+    const int n = RS28_ROOTS - layout.n_parity;
+    for (int i = 0; i < n; i++) {
+        positions[i] = i;
     }
-    return n_native;
-}
-
-bool
-is_erasure(unsigned position, const unsigned* erasures, int n_erasures) {
-    for (int i = 0; i < n_erasures; i++) {
-        if (erasures[i] == position) {
-            return true;
-        }
-    }
-    return false;
+    return n;
 }
 
 /*
- * The sent symbols, erasures aside, in which the received word differs from a codeword (its payload @p data and sent
- * parity @p check). ezpwd's coordinates: payload 0..n_payload-1, sent parity from n_payload on.
- */
-int
-rs28_unerased_distance(const Rs28Layout& layout, const uint8_t* received_data, const uint8_t* received_parity,
-                       const uint8_t* data, const uint8_t* check, const unsigned* erasures, int n_erasures) {
-    int distance = 0;
-    for (int i = 0; i < layout.n_payload; i++) {
-        if (received_data[i] != data[i] && !is_erasure((unsigned)i, erasures, n_erasures)) {
-            distance++;
-        }
-    }
-    for (int j = 0; j < layout.n_parity; j++) {
-        if (received_parity[j] != check[j] && !is_erasure((unsigned)(layout.n_payload + j), erasures, n_erasures)) {
-            distance++;
-        }
-    }
-    return distance;
-}
-
-/*
- * Decode one shortened codeword with ezpwd's erasure positions. On success the payload bits take the corrected
+ * Decode one shortened codeword with erasures given as word positions. On success the payload bits take the corrected
  * payload and the return value is the number of sent symbols (payload and parity) the decode changed; on failure
  * nothing is written and the return value is < 0.
  *
- * A decode is accepted only when the codeword its payload encodes to lies within 2 * errors + erasures <= 28 of the
- * received word, the radius inside which a codeword is unique. ezpwd's own verdict is not enough: its
- * Berlekamp-Massey occasionally decodes past that radius (for FACCH, about 1.5% of words with 10 errors and the 9
- * punctured erasures), and now and then (a few random words in 1e7, issue #804) it reports a decode whose payload
- * and corrected parity form no codeword at all, 19 or more symbols from the received word. The ESS's soft-erasure
- * retry meets words past the radius too (19 erasures and 5 errors, for one). Callers take a passing decode as proof of
- * the burst, so the codeword is rebuilt from the payload and measured against what was received.
+ * Callers take a passing decode as proof of the burst. The codec returns only a codeword within
+ * 2 * errors + erasures <= 28 of the received word, the radius inside which a codeword is unique, and one that would
+ * change a shortened symbol, zero on air, is refused here.
  */
 int
-rs28_decode(const Rs28Layout& layout, int* payload, const int* parity, const unsigned* erasures, int n_erasures) {
-    ezpwd::RS<63, 35>* rs = rs28_instance();
-    if (rs == nullptr) {
-        return -2;
-    }
-    uint8_t data[RS28_LOAD] = {0};
-    uint8_t parity_hb[RS28_ROOTS] = {0};
-    bits_to_hexbits(payload, layout.n_payload, data);
-    bits_to_hexbits(parity, layout.n_parity, parity_hb);
-    uint8_t received_data[RS28_LOAD];
-    uint8_t received_parity[RS28_ROOTS];
-    DSD_MEMCPY(received_data, data, sizeof(received_data));
-    DSD_MEMCPY(received_parity, parity_hb, sizeof(received_parity));
-    unsigned positions[RS28_ROOTS] = {0}; /* ezpwd reads the erasures here and writes the correction positions */
-    DSD_MEMCPY(positions, erasures, (size_t)n_erasures * sizeof(positions[0]));
+rs28_decode(const Rs28Layout& layout, int* payload, const int* parity, const int* positions, int n_positions) {
+    const int n_sent = layout.n_payload + layout.n_parity;
+    const int top = RS28_SIZE - 1 - layout.pad; /* the word position of the first payload symbol */
+    uint8_t received[RS28_SIZE] = {0};
+    bits_to_hexbits(payload, layout.n_payload, received);
+    bits_to_hexbits(parity, layout.n_parity, received + layout.n_payload);
 
-    if (rs->decode(data, (unsigned)layout.n_payload, parity_hb, positions, (unsigned)n_erasures) < 0) {
+    int word[RS28_SIZE] = {0};
+    for (int i = 0; i < n_sent; i++) {
+        word[top - i] = received[i];
+    }
+    int decoded[RS28_SIZE] = {0};
+    if (rs28_codec().decode_with_erasures(word, decoded, positions, n_positions) != 0
+        || Rs28Codec::changes_never_sent(decoded, RS28_SIZE - layout.pad)) {
         return -1;
     }
-    uint8_t check[RS28_ROOTS] = {0};
-    rs->encode(data, (unsigned)layout.n_payload, check);
-    const int distance =
-        rs28_unerased_distance(layout, received_data, received_parity, data, check, erasures, n_erasures);
-    if ((2 * distance) + n_erasures > RS28_ROOTS) {
-        return -1;
+
+    uint8_t corrected[RS28_SIZE] = {0};
+    for (int i = 0; i < n_sent; i++) {
+        corrected[i] = (uint8_t)decoded[top - i];
     }
-    hexbits_to_bits(data, layout.n_payload, payload);
-    return count_changed(received_data, data, layout.n_payload)
-           + count_changed(received_parity, check, layout.n_parity);
+    hexbits_to_bits(corrected, layout.n_payload, payload);
+    return count_changed(received, corrected, n_sent);
 }
 
 int
 rs28_decode_list(const Rs28Layout& layout, int* payload, const int* parity, const int* erasures, int n_erasures,
                  int first) {
-    unsigned native[RS28_ROOTS];
-    int n_native = rs28_native_erasures(layout, erasures, n_erasures, first, native);
-    return rs28_decode(layout, payload, parity, native, n_native);
+    int positions[RS28_ROOTS] = {0};
+    const int n = rs28_word_erasures(layout, erasures, n_erasures, first, positions);
+    return rs28_decode(layout, payload, parity, positions, n);
 }
 
 int
 rs28_decode_fixed(const Rs28Layout& layout, int* payload, const int* parity) {
-    unsigned native[RS28_ROOTS];
-    int n_native = rs28_punctured_erasures(layout, native);
-    return rs28_decode(layout, payload, parity, native, n_native);
+    int positions[RS28_ROOTS] = {0};
+    const int n = rs28_punctured_erasures(layout, positions);
+    return rs28_decode(layout, payload, parity, positions, n);
 }
 
 void
 rs28_encode(const Rs28Layout& layout, const int* payload, int* parity) {
-    ezpwd::RS<63, 35>* rs = rs28_instance();
-    if (rs == nullptr) {
-        /* No codec (its allocation failed at first use): all-zero parity, as documented in ez.h. */
-        for (int i = 0; i < layout.n_parity * 6; i++) {
-            parity[i] = 0;
-        }
-        return;
+    uint8_t symbols[RS28_LOAD] = {0};
+    bits_to_hexbits(payload, layout.n_payload, symbols);
+    int word[RS28_SIZE] = {0};
+    for (int i = 0; i < layout.n_payload; i++) {
+        word[RS28_SIZE - 1 - layout.pad - i] = symbols[i];
     }
-    uint8_t data[RS28_LOAD] = {0};
+    rs28_codec().encode(word);
     uint8_t parity_hb[RS28_ROOTS] = {0};
-    bits_to_hexbits(payload, layout.n_payload, data);
-    rs->encode(data, (unsigned)layout.n_payload, parity_hb);
+    for (int i = 0; i < layout.n_parity; i++) {
+        parity_hb[i] = (uint8_t)word[RS28_ROOTS - 1 - i];
+    }
     hexbits_to_bits(parity_hb, layout.n_parity, parity);
 }
 
@@ -412,9 +363,6 @@ seed_tables_kind(ez_p25p2_seed_tables* tables, int kind, const Rs28Layout& layou
 const ez_p25p2_seed_tables*
 ez_p25p2_seed_tables_get(void) {
     static const ez_p25p2_seed_tables* tables = []() noexcept -> const ez_p25p2_seed_tables* {
-        if (rs28_instance() == nullptr) {
-            return nullptr;
-        }
         try {
             ez_p25p2_seed_tables* built = new ez_p25p2_seed_tables();
             seed_sequence_masks(built->sequence);

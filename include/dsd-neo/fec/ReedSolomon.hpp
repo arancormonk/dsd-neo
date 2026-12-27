@@ -4,7 +4,7 @@
 
 /**
  * @file
- * @brief Reed-Solomon encoder/decoder used across multiple protocols.
+ * @brief Reed-Solomon encoder/decoder over GF(64): the P25 Phase 1 and Phase 2 codes.
  *
  * Code taken and adapted from www.eccpage.com/rs.c (credit: Simon Rockliff).
  * Chosen because it matches P25 expectations where other implementations did not.
@@ -36,7 +36,7 @@
  of global variables and thus decrease the chance of a bug being introduced.
 
  The original program did not handle erasures; this dsd-neo adaptation adds
- bounded erasure decoding. It does not attempt to decode past the BCH bound --
+ bounded erasure decoding and an encoder. It does not attempt to decode past the BCH bound --
  see Blahut "Theory and practice of error control codes" for how to do this.
 
  Simon Rockliff, University of Adelaide   21/9/89
@@ -68,15 +68,17 @@ class ReedSolomon_63 {
     static const int KK = NN - 2 * TT;
     // distance = nn-kk+1 = 2*tt+1
 
-    int* alpha_to;
-    int* index_of;
+    int alpha_to[2 * NN]; /* alpha^i, twice over: a product of two elements needs no modulo */
+    int index_of[NN + 1];
+    unsigned char times_root[NN - KK][NN + 1]; /* times_root[i][a] = a * alpha^(i + 1) */
+    int generator[NN - KK + 1];                /* (x - alpha)..(x - alpha^(NN-KK)), coefficient of x^i in index form */
 
     int
     gf_mul(int a, int b) const {
         if (a == 0 || b == 0) {
             return 0;
         }
-        return alpha_to[(index_of[a] + index_of[b]) % NN];
+        return alpha_to[index_of[a] + index_of[b]];
     }
 
     int
@@ -87,7 +89,7 @@ class ReedSolomon_63 {
         if (b == 0) {
             return 0;
         }
-        return alpha_to[(index_of[a] - index_of[b] + NN) % NN];
+        return alpha_to[index_of[a] - index_of[b] + NN];
     }
 
     int
@@ -101,64 +103,25 @@ class ReedSolomon_63 {
 
     int
     compute_syndromes(const int* word, int* syndromes) const {
+        unsigned char s[NN - KK] = {0};
+        int top = NN - 1; /* a shortened code's never-sent symbols are zero and add nothing */
+        while (top > 0 && word[top] == 0) {
+            top--;
+        }
+        /* Horner at every root side by side: no root waits for another. */
+        for (int j = top; j >= 0; j--) {
+            const unsigned char symbol = (unsigned char)word[j];
+            for (int i = 0; i < NN - KK; i++) {
+                s[i] = (unsigned char)(times_root[i][s[i]] ^ symbol);
+            }
+        }
         int syn_error = 0;
         syndromes[0] = 0;
-        for (int i = 1; i <= NN - KK; i++) {
-            int s = 0;
-            for (int j = 0; j < NN; j++) {
-                if (word[j] != 0) {
-                    s ^= gf_mul(word[j], gf_alpha_pow(i * j));
-                }
-            }
-            syndromes[i] = s;
-            if (s != 0) {
-                syn_error = 1;
-            }
+        for (int i = 0; i < NN - KK; i++) {
+            syndromes[i + 1] = s[i];
+            syn_error |= s[i];
         }
-        return syn_error;
-    }
-
-    int
-    solve_gf_linear_system(int matrix[NN - KK][NN - KK + 1], int size, int* solution) const {
-        for (int col = 0; col < size; col++) {
-            int pivot = -1;
-            for (int row = col; row < size; row++) {
-                if (matrix[row][col] != 0) {
-                    pivot = row;
-                    break;
-                }
-            }
-            if (pivot < 0) {
-                return 1;
-            }
-            if (pivot != col) {
-                for (int c = col; c <= size; c++) {
-                    int tmp = matrix[col][c];
-                    matrix[col][c] = matrix[pivot][c];
-                    matrix[pivot][c] = tmp;
-                }
-            }
-
-            int pivot_value = matrix[col][col];
-            for (int c = col; c <= size; c++) {
-                matrix[col][c] = gf_div(matrix[col][c], pivot_value);
-            }
-
-            for (int row = 0; row < size; row++) {
-                if (row == col || matrix[row][col] == 0) {
-                    continue;
-                }
-                int factor = matrix[row][col];
-                for (int c = col; c <= size; c++) {
-                    matrix[row][c] ^= gf_mul(factor, matrix[col][c]);
-                }
-            }
-        }
-
-        for (int i = 0; i < size; i++) {
-            solution[i] = matrix[i][size];
-        }
-        return 0;
+        return (syn_error != 0) ? 1 : 0;
     }
 
     static int
@@ -279,23 +242,23 @@ class ReedSolomon_63 {
 
     int
     find_error_locations(const int* locator, int degree, int* locations) const {
-        if (degree == 0) {
-            return 0;
+        int term[NN - KK + 1];
+        for (int i = 1; i <= degree; i++) {
+            term[i] = (locator[i] != 0) ? index_of[locator[i]] : -1;
         }
-
         int count = 0;
-        for (int pos = 0; pos < NN; pos++) {
-            int x = gf_alpha_pow(NN - pos);
-            int value = 0;
-            int x_power = 1;
-            for (int i = 0; i <= degree; i++) {
-                value ^= gf_mul(locator[i], x_power);
-                x_power = gf_mul(x_power, x);
+        for (int pos = 0; pos < NN && count < degree; pos++) {
+            int value = locator[0];
+            for (int i = 1; i <= degree; i++) { /* term[i] is locator[i] * alpha^(-pos * i) */
+                if (term[i] >= 0) {
+                    value ^= alpha_to[term[i]];
+                    term[i] -= i;
+                    if (term[i] < 0) {
+                        term[i] += NN;
+                    }
+                }
             }
             if (value == 0) {
-                if (count >= NN - KK) {
-                    return count + 1;
-                }
                 locations[count++] = pos;
             }
         }
@@ -350,25 +313,6 @@ class ReedSolomon_63 {
         }
     }
 
-    int
-    compute_index_syndromes(const int* recd, int* s) const {
-        int syn_error = 0;
-        s[0] = 0;
-        for (int i = 1; i <= NN - KK; i++) {
-            s[i] = 0;
-            for (int j = 0; j < NN; j++) {
-                if (recd[j] != -1) {
-                    s[i] ^= alpha_to[(recd[j] + i * j) % NN];
-                }
-            }
-            if (s[i] != 0) {
-                syn_error = 1;
-            }
-            s[i] = index_of[s[i]];
-        }
-        return syn_error;
-    }
-
     static void
     initialize_berlekamp_state(DecodeState& state) {
         state.d[0] = 0;
@@ -417,6 +361,9 @@ class ReedSolomon_63 {
         } else {
             state.l[u + 1] = state.l[q] + u - q;
         }
+        if (state.l[u + 1] > TT) {
+            return; /* past the code's reach: the iteration ends, and the locator may not fit its row */
+        }
 
         for (int i = 0; i < NN - KK; i++) {
             state.elp[u + 1][i] = 0;
@@ -459,7 +406,7 @@ class ReedSolomon_63 {
                 update_berlekamp_with_discrepancy(state, u, q);
             }
             state.u_lu[u + 1] = u - state.l[u + 1];
-            if (u < NN - KK) {
+            if (u < NN - KK && state.l[u + 1] <= TT) {
                 compute_next_discrepancy(state, u);
             }
         } while ((u < NN - KK) && (state.l[u + 1] <= TT));
@@ -597,25 +544,37 @@ class ReedSolomon_63 {
         return 0;
     }
 
-    static void
-    clear_augmented_matrix(int matrix[NN - KK][NN - KK + 1]) {
-        for (int row = 0; row < NN - KK; row++) {
-            for (int col = 0; col < NN - KK + 1; col++) {
-                matrix[row][col] = 0;
+    /* Forney's formula for the roots alpha^1, alpha^2, ...: the error at location X is omega(1/X) / locator'(1/X), with
+       omega = syndromes * locator mod x^(NN-KK), of a degree below n_locations when the word is decodable. */
+    int
+    correct_locations(const int* syndromes, const int* locator, const int* locations, int n_locations,
+                      int* word) const {
+        int omega[NN - KK];
+        for (int i = 0; i < n_locations; i++) {
+            int value = 0;
+            for (int j = 0; j <= i; j++) {
+                value ^= gf_mul(locator[j], syndromes[(i - j) + 1]);
             }
+            omega[i] = value;
         }
-    }
-
-    void
-    build_erasures_matrix(const int* locations, int n_locations, const int* syndromes,
-                          int matrix[NN - KK][NN - KK + 1]) const {
-        for (int row = 0; row < n_locations; row++) {
-            int syndrome_order = row + 1;
-            for (int col = 0; col < n_locations; col++) {
-                matrix[row][col] = gf_alpha_pow(syndrome_order * locations[col]);
+        for (int k = 0; k < n_locations; k++) {
+            const int x_inverse = gf_alpha_pow(NN - locations[k]);
+            int numerator = 0;
+            for (int i = n_locations - 1; i >= 0; i--) {
+                numerator = gf_mul(numerator, x_inverse) ^ omega[i];
             }
-            matrix[row][n_locations] = syndromes[syndrome_order];
+            /* The derivative keeps the odd coefficients: locator[1] + locator[3] x^2 + ... */
+            const int x_inverse_squared = gf_mul(x_inverse, x_inverse);
+            int denominator = 0;
+            for (int i = ((n_locations - 1) / 2 * 2) + 1; i >= 1; i -= 2) {
+                denominator = gf_mul(denominator, x_inverse_squared) ^ locator[i];
+            }
+            if (denominator == 0) {
+                return 1;
+            }
+            word[locations[k]] ^= gf_div(numerator, denominator);
         }
+        return 0;
     }
 
     int
@@ -661,19 +620,8 @@ class ReedSolomon_63 {
             }
         }
 
-        int matrix[NN - KK][NN - KK + 1];
-        clear_augmented_matrix(matrix);
-        build_erasures_matrix(locations, n_locations, syndromes, matrix);
-
-        int corrections[NN - KK];
-        for (int i = 0; i < NN - KK; i++) {
-            corrections[i] = 0;
-        }
-        if (solve_gf_linear_system(matrix, n_locations, corrections) != 0) {
+        if (correct_locations(syndromes, combined_locator, locations, n_locations, output) != 0) {
             return 1;
-        }
-        for (int i = 0; i < n_locations; i++) {
-            output[locations[i]] ^= corrections[i];
         }
 
         if (compute_syndromes(output, syndromes)) {
@@ -713,26 +661,73 @@ class ReedSolomon_63 {
             index_of[alpha_to[i]] = i;
         }
         index_of[0] = -1;
+        for (i = 0; i < NN; i++) {
+            alpha_to[NN + i] = alpha_to[i];
+        }
+    }
+
+    void
+    generate_root_products() {
+        for (int i = 0; i < NN - KK; i++) {
+            for (int a = 0; a <= NN; a++) {
+                times_root[i][a] = (unsigned char)gf_mul(a, alpha_to[i + 1]);
+            }
+        }
+    }
+
+    void
+    generate_code_generator() {
+        int poly[NN - KK + 1];
+        for (int i = 0; i <= NN - KK; i++) {
+            poly[i] = 0;
+        }
+        poly[0] = 1;
+        for (int root = 1; root <= NN - KK; root++) {
+            for (int i = root; i > 0; i--) {
+                poly[i] = gf_mul(poly[i], alpha_to[root]) ^ poly[i - 1];
+            }
+            poly[0] = gf_mul(poly[0], alpha_to[root]);
+        }
+        for (int i = 0; i <= NN - KK; i++) {
+            generator[i] = index_of[poly[i]];
+        }
+    }
+
+    /* a times the generator's coefficient of x^i. */
+    int
+    generator_product(int a, int i) const {
+        if (a == 0 || generator[i] < 0) {
+            return 0;
+        }
+        return alpha_to[index_of[a] + generator[i]];
     }
 
   public:
     ReedSolomon_63() {
-        alpha_to = new int[NN + 1];
-        index_of = new int[NN + 1];
-
         // Polynom used in P25 is alpha**6+alpha+1
         const int generator_polinomial[] = {1, 1, 0, 0, 0, 0, 1}; /* specify irreducible polynomial coeffts */
 
         generate_gf(generator_polinomial);
+        generate_root_products();
+        generate_code_generator();
     }
 
-    // Non-copyable to prevent double-delete of dynamic arrays
-    ReedSolomon_63(const ReedSolomon_63&) = delete;
-    ReedSolomon_63& operator=(const ReedSolomon_63&) = delete;
-
-    virtual ~ReedSolomon_63() {
-        delete[] index_of;
-        delete[] alpha_to;
+    /**
+     * Systematic encode: writes the parity word[0..NN-KK-1] of the data word[NN-KK..NN-1]. A shortened code's never-sent
+     * symbols are zero in it.
+     */
+    void
+    encode(int* word) const {
+        for (int i = 0; i < NN - KK; i++) {
+            word[i] = 0;
+        }
+        for (int i = NN - 1; i >= NN - KK; i--) {
+            const int feedback = word[i] ^ word[NN - KK - 1];
+            for (int j = NN - KK - 1; j > 0; j--) {
+                word[j] = word[j - 1] ^ generator_product(feedback, j);
+            }
+            word[0] = generator_product(feedback, 0);
+        }
     }
 
     int
@@ -757,11 +752,14 @@ class ReedSolomon_63 {
      can be returned as error flags to the calling routine if desired.   */
     {
         DecodeState state;
-        convert_poly_to_index_word(input, recd);
-        if (!compute_index_syndromes(recd, state.s)) {
-            convert_index_to_poly_word(recd);
+        if (!compute_syndromes(input, state.s)) {
+            copy_codeword(input, recd);
             return 0;
         }
+        for (int i = 1; i <= NN - KK; i++) {
+            state.s[i] = index_of[state.s[i]];
+        }
+        convert_poly_to_index_word(input, recd);
 
         int irrecoverable_error = run_decode(recd, state);
         if (irrecoverable_error) {
@@ -770,31 +768,34 @@ class ReedSolomon_63 {
         return irrecoverable_error;
     }
 
+    /**
+     * Decode with known-unreliable positions: corrects the erasures and any other errors as long as
+     * 2 * errors + erasures <= NN - KK, and never returns a word farther than that from @p input. An empty list decodes
+     * errors only.
+     *
+     * @param input      Received word, position i being the coefficient of x^i (parity first).
+     * @param output     The codeword on success, the received word on failure; may be @p input. A NULL argument, a missing
+     *                   list or a count out of range leaves it unwritten.
+     * @param erasures   Distinct positions 0..NN-1; may be NULL with @p n_erasures 0.
+     * @param n_erasures 0..NN-KK.
+     * @return 0 on success, 1 on failure.
+     */
     int
     decode_with_erasures(const int* input, int* output, const int* erasures, int n_erasures) const {
-        if (input == NULL || output == NULL || n_erasures < 0 || n_erasures > NN - KK) {
+        if (input == NULL || output == NULL || n_erasures < 0 || n_erasures > NN - KK
+            || (n_erasures > 0 && erasures == NULL)) {
             return 1;
         }
-        copy_codeword(input, output);
-        if (n_erasures == 0) {
-            int syndromes[NN - KK + 1];
-            return compute_syndromes(output, syndromes) ? 1 : 0;
-        }
-        if (erasures == NULL) {
-            return 1;
-        }
-        if (validate_erasures(erasures, n_erasures)) {
-            return 1;
-        }
-
-        int status = run_decode_with_erasures(output, erasures, n_erasures);
-        if (status != 0) {
+        int word[NN]; /* corrected apart from output, which may be input: a refused word stays as received */
+        copy_codeword(input, word);
+        if (validate_erasures(erasures, n_erasures) || run_decode_with_erasures(word, erasures, n_erasures) != 0) {
             copy_codeword(input, output);
+            return 1;
         }
-        return status;
+        copy_codeword(word, output);
+        return 0;
     }
 
-  protected:
     /* Positions n_sent..62 of a shortened code are zero and never sent. A decode that puts anything else there found no
        word of the shortened code, so it corrected nothing. */
     static bool
@@ -807,6 +808,7 @@ class ReedSolomon_63 {
         return false;
     }
 
+  protected:
     static int
     bin_to_hex(const char* input) {
         int output = ((input[0] != 0) ? 32 : 0) | ((input[1] != 0) ? 16 : 0) | ((input[2] != 0) ? 8 : 0)

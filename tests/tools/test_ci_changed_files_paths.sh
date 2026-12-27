@@ -161,7 +161,7 @@ expect_full_scan() {
 printf 'int edited;\n' > src/core/base.c
 git commit -q -am 'ordinary source change'
 expect_full_scan "an ordinary source change keeps the analysis to the changed files" "$base" 0
-for path in tools/ci-dependency-pins.env cmake/Pffft.cmake cmake/TetraCrypto.cmake src/third_party/ezpwd/rs \
+for path in tools/ci-dependency-pins.env cmake/Pffft.cmake cmake/TetraCrypto.cmake src/third_party/sample/file.h \
   android/third_party/libusb/libusb.h android/third_party/librtlsdr/rtl-sdr.h \
   android/third_party/libairspy/airspy.h; do
   git checkout -q -f --detach "$base"
@@ -175,11 +175,11 @@ git rm -q "$path"
 git commit -q -m "remove $path"
 expect_full_scan "deleting a vendored file analyzes the whole tree" "HEAD~1" 1
 git checkout -q -f --detach "$base"
-mkdir -p src/third_party/ezpwd
-printf 'vendored\n' > src/third_party/ezpwd/rs
+mkdir -p src/third_party/sample
+printf 'vendored\n' > src/third_party/sample/file.h
 git add -A
 git commit -q -m 'vendored file'
-git mv src/third_party/ezpwd/rs docs/rs
+git mv src/third_party/sample/file.h docs/file.h
 git commit -q -m 'move vendored file out'
 expect_full_scan "moving a file out of a vendored snapshot analyzes the whole tree" "HEAD~1" 1
 git checkout -q -f --detach "$base"

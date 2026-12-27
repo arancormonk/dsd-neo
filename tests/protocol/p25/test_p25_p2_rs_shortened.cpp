@@ -14,7 +14,7 @@
  *
  * Every word here is built in full RS(63,35) coordinates: index i holds RS symbol i, so the shortened symbols are
  * sym[0..pad-1], the payload sym[pad..34], the sent parity sym[35..] and the punctured parity the rest. The test
- * carries its own RS(63,35) encoder (GF(64) on x^6+x+1, roots alpha^1..alpha^28, as ezpwd's RS<63,35>) to check
+ * carries its own RS(63,35) encoder (GF(64) on x^6+x+1, roots alpha^1..alpha^28) to check
  * the wrapper encoders against the unshortened code and to build words that only the unshortened code accepts.
  * The ESS (RS(63,35) shortened by 19) is checked for the same correction-count unit.
  */
@@ -412,8 +412,7 @@ test_fixed_entry_matches_vector_entry(void) {
 
 /*
  * The ESS (RS(44,16,29): RS(63,35) shortened by 19, every symbol sent, indices 0..43) reports the symbols its decode
- * changed, the unit of FACCH and SACCH: an erasure that held the right value is not a correction. ezpwd's own count
- * includes every erasure.
+ * changed, the unit of FACCH and SACCH: an erasure that held the right value is not a correction.
  */
 int
 test_ess_counts_changed_symbols(void) {
@@ -469,11 +468,11 @@ decode_ess(const uint8_t* rx, const int* erasures, int n_erasures, const uint8_t
     return ec;
 }
 
-/* The ESS radius, 2 x errors + erasures <= 28: every split of it decodes, and an ESS past it that ezpwd still decodes
-   fails and leaves the payload alone. */
+/* The ESS radius, 2 x errors + erasures <= 28: every split of it decodes, and an ESS past it that lies near a codeword
+   (a decoder that ran past the radius reached it) fails and leaves the payload alone. */
 int
 test_ess_radius(void) {
-    /* 19 erased symbols and 5 errors outside them, 29 against the 28 parity symbols: ezpwd reaches a codeword. */
+    /* 19 erased symbols and 5 errors outside them, 29 against the 28 parity symbols. */
     static const int kFarPosition[5] = {25, 26, 27, 28, 29};
     static const uint8_t kFarError[5] = {1, 1, 1, 2, 47};
     Rng rng{0x80410BULL};
@@ -529,6 +528,61 @@ test_ess_radius(void) {
     return rc;
 }
 
+/* The ESS's hard decode, with no erasure list: up to 14 symbol errors. */
+int
+test_ess_without_erasures(void) {
+    Rng rng{0x80410DULL};
+    int rc = 0;
+    for (int trial = 0; trial < 50; trial++) {
+        Word full(63, 0);
+        for (int i = 19; i < 35; i++) {
+            full[(size_t)i] = (uint8_t)(rng() & 0x3F);
+        }
+        reference_encode(&full);
+        for (int errors = 0; errors <= 14; errors++) {
+            uint8_t rx[44];
+            std::copy(&full[19], &full[19] + 44, rx);
+            const int first = (int)(rng() % 44);
+            for (int i = 0; i < errors; i++) {
+                rx[(first + (3 * i)) % 44] ^= (uint8_t)(1 + (rng() % 63));
+            }
+            bool exact = false;
+            const int ec = decode_ess(rx, nullptr, 0, &full[19], &exact);
+            if (ec != errors || !exact) {
+                DSD_FPRINTF(stderr, "ESS without erasures: trial %d, %d errors: got %d (payload %s)\n", trial, errors,
+                            ec, exact ? "exact" : "wrong");
+                rc = 1;
+            }
+        }
+    }
+    return rc;
+}
+
+/* An ESS whose nearest codeword has a nonzero shortened symbol, the last one before the payload included: that symbol is
+   zero on air, so the decode fails and leaves the payload alone. */
+int
+test_ess_pad_correction_rejected(void) {
+    Rng rng{0x80410EULL};
+    int rc = 0;
+    for (int pad_symbol = 0; pad_symbol < 19; pad_symbol++) {
+        Word full(63, 0);
+        for (int i = 19; i < 35; i++) {
+            full[(size_t)i] = (uint8_t)(rng() & 0x3F);
+        }
+        full[(size_t)pad_symbol] = (uint8_t)(1 + (rng() % 63));
+        reference_encode(&full);
+        full[(size_t)(19 + (pad_symbol % 16))] ^= 0x15; /* a payload error too: correcting it would show */
+        bool exact = false;
+        const int ec = decode_ess(&full[19], nullptr, 0, &full[19], &exact);
+        if (ec >= 0 || !exact) {
+            DSD_FPRINTF(stderr, "ESS pad correction accepted: symbol %d got %d (payload %s)\n", pad_symbol, ec,
+                        exact ? "as received" : "changed");
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
 /* Out-of-range and repeated entries of an ESS erasure list take none of its 28 places. */
 int
 test_ess_erasure_list_filtered(void) {
@@ -558,9 +612,9 @@ test_ess_erasure_list_filtered(void) {
     return rc;
 }
 
-/* Received words (found by a Monte Carlo of the frame decoder's soft-erasure ladder on random words) on which ezpwd
-   reports a successful decode that is no codeword: the payload it returns re-encodes to a codeword 19 or more sent
-   symbols away from the received word, outside 2 x errors + erasures <= 28, though ezpwd located few enough errors
+/* Received words (found by a Monte Carlo of the frame decoder's soft-erasure ladder on random words) on which an
+   earlier decoder reported a success that was no codeword: the payload it returned re-encoded to a codeword 19 or more
+   sent symbols away from the received word, outside 2 x errors + erasures <= 28, though it located few enough errors
    to pass that bound. No codeword lies within the radius of these words (Berlekamp-Massey finds one that does), so
    the decode must fail and leave the payload alone. */
 struct NonCodewordVector {
@@ -663,6 +717,8 @@ main(void) try {
     rc |= test_fixed_entry_matches_vector_entry();
     rc |= test_ess_counts_changed_symbols();
     rc |= test_ess_radius();
+    rc |= test_ess_without_erasures();
+    rc |= test_ess_pad_correction_rejected();
     rc |= test_ess_erasure_list_filtered();
     rc |= test_non_codeword_decode_rejected();
     rc |= test_random_words_rarely_pass();

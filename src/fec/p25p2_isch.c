@@ -6,7 +6,7 @@
  * p25p2_isch.c
  * P25 Phase 2 I-ISCH codeword table, moved from ez.cpp
  *
- * original copyrights for portions used below (OP25, EZPWD)
+ * original copyrights for portions used below (OP25)
  *
  * LWVMOBILE
  * 2022-09 DSD-FME Florida Man Edition
