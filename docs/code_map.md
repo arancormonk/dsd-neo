@@ -1246,10 +1246,12 @@ the CLI/config options live in `docs/trunk-scan.md`; `include/dsd-neo/engine/tru
   target, at every park (`trunk_scan_switch_to()`: rotations, retries, go-to, resume) and at a walk's rollback, always
   after the target's snapshot is restored, so a snapshot saved under another class cannot leave its timing or `rf_mod`
   behind. It holds the class's symbol rate, levels and hunt profile (`dsd_scan_mode_profile()`), the decoder's `rf_mod`
-  (the target's modulation; under `auto` or with no `-m` lock the class's own, `dsd_scan_mode_auto_rf_mod()`, or for P25
-  the one learned on the site; otherwise the lock's, which keeps owning symbol slicing), the chain (`cqpsk`: P25 by its
-  `rf_mod`, TETRA DMO on, every other class off) and its channel filter (`dsd_rtl_channel_profile_for()`: 12.5 kHz for
-  DMR, NXDN96, YSF and M17, 6.25 kHz for NXDN48, dPMR and D-STAR, the TETRA filter for TETRA DMO), and two rates:
+  (the target's modulation; for a P25 target without one, the chain `DSD_NEO_CQPSK` names on a radio,
+  `dsd_engine_p25_override_rf_mod()`; under `auto` or with no `-m` lock the class's own, `dsd_scan_mode_auto_rf_mod()`,
+  or for P25 the one learned on the site; otherwise the lock's, which keeps owning symbol slicing), the chain (`cqpsk`:
+  P25 by its `rf_mod`, or by `DSD_NEO_CQPSK` where that decides, since `-mg`'s slicer names no chain, TETRA DMO on,
+  every other class off) and its channel filter (`dsd_rtl_channel_profile_for()`: 12.5 kHz for DMR, NXDN96, YSF and M17,
+  6.25 kHz for NXDN48, dPMR and D-STAR, the TETRA filter for TETRA DMO), and two rates:
   `output_rate_hz`, the decoder-output rate the landing delivers (`dsd_scan_mode_symbol_timing_rate_hz()`, the digital
   family's landing when the tune switches family), with `samples_per_symbol`/`symbol_center` timed for it, and
   `complex_rate_hz` (`dsd_engine_scan_dsp_rate_hz()`, 0 when no stream publishes one) with `ted_sps` timed for that
@@ -1267,7 +1269,9 @@ the CLI/config options live in `docs/trunk-scan.md`; `include/dsd-neo/engine/tru
   (`dsd_opts_modulation()`), never what its snapshot restored; DMR and NXDN keep the decoder's, as before. P25 keeps its
   own chain (`dsd_engine_prepare_p25_cc_rtl_chain()`, learned modulation) and DMR/NXDN land exactly as before. The live
   reapply after a command (`dsd_scan_mode_resume()`) times the row from the same class table and CQPSK rule
-  (`scan_scope_cqpsk_choice()`), and the republish asks for the same chain (`svc_publish_symbol_profile()`).
+  (`scan_scope_cqpsk_choice()`), and the republish asks for the same chain (`svc_publish_symbol_profile()`), but for a
+  P25 target with no modulation of its own under a `-m` lock `DSD_NEO_CQPSK` stands over: that gets the lock's chain
+  until the next P25 tune (a park, a return or a voice grant).
   `dsd_trunk_scan_type_landing()` gives the class part for any type with no live state (rates 0), for a prospective
   check. `dsd_trunk_scan_landing_ted_agrees()` is the TETRA chain's TED rule (issue #890 F5, the DSP's
   `dsd_demod_tetra_chain_wanted()`): the TED samples per symbol the stream applied must equal the landing's `ted_sps`
@@ -1874,10 +1878,40 @@ does. A hangtime edit reaches the single-system machine (`dmr_sm_note_hangtime()
 accepted voice since the follow tune (`dsd_state::dmr_confidence_voice_m`, within 1 s), never from a voice sync alone;
 with data calls followed (`trunk_tune_data_calls`), accepted data (`handle_data_sync()`) is slot activity as well, so a
 zero hangtime holds while it flows.
-A Hytera XPT site (`site_without_cc`: `dmr_sm_note_xpt_site()` from a CRC-valid FID 0x68 status or adjacent-site CSBK
-or a completed XPT SLCO, kept across `dmr_sm_begin_cc_acquisition()`, cleared by `dmr_sm_note_system_replaced()` at
-an RR apply or a channel-map import) never walks the map: recovery only retunes where it parks, which is where the site
-identified itself (`cc_freq_hz` and the shared `trunk_cc_freq` a target revisit returns to). A Capacity Plus return to an announced rest
+A Hytera XPT site (`site_without_cc`) never walks the map: recovery only retunes where it parks, which is where the site
+identified itself (`cc_freq_hz` and the shared `trunk_cc_freq` a target revisit returns to). The rule follows the site the
+receiver is parked on (issue #960). Every message is classified once, before a handler runs, by the system it proves
+(`dmr_trunk_named.h`: `dmr_cspdu_dispatch()`, `dmr_slco()`, and `dmr_flco.c` for a repeater's header or terminator LC), and
+`dmr_sm_note_site_system()` alone acts on it, only for one heard where the machine parks or probes (trunking on, no call
+followed, no tune of its own unresolved, a DMR machine when trunk scan runs): XPT (CSBK 0x0A, 0x0B, short LC 8 with
+Hytera's 0x68 in bits 4..11, the 0x68/0x09 call alert) sets it, a checked message of another trunking system ends it, and
+either way the return moves to that frequency, unconfirmed (to none while a tuner cannot say where it is). A rigctl peer
+is read anew when the site changes and every 5 s on the same one, since its own knob announces no move. A message on a
+followed call, on a conventional or non-DMR scan target or with trunking off (a Signal search visit) changes nothing.
+Decided limits: CSBK 56 names nothing (TS 102 361-4 Table B.1 gives it to TD_GRANT_MI and BS_Dwn_Act), nor do short LCs 2,
+3, 9 and 10 (an XPT repeater may scramble its short LC in an encrypted call, with only a CRC-8 to tell), so a RAS control
+channel heard without `-F` ends no rule. While the rule stands no other system's message confirms a control channel or
+moves the receiver (`dmr_sm_control_message_steers()`: the Cap+ status follow, rest return and Hold hop, the C_BCAST TSCC
+switch), and no other system's grant, P_CLEAR or Connect Plus termination touches a followed XPT call
+(`dmr_sm_grant_may_steer()`). It is kept across `dmr_sm_begin_cc_acquisition()`; `dmr_sm_note_system_replaced()` (an RR apply, a channel-map
+import) clears it with every return alias that names the parking, unless another protocol owns the trunk since. An idle
+XPT status follows no call and leaves `trunk_is_tuned` alone. A call heard on the parked channel is kept by
+`dmr_sm_voice_heard()` (admitted accepted voice, a checked voice LC or a waiting PI within 2 s, stamped in
+`heard_voice_m` with its carrier, which a no-carrier pass leaves; with `-fr` the mono slot is that of the wanted call on
+the air there, from its first checked LC): the XPT status then follows nothing elsewhere without
+Hold or preemption, and rotates no symbol file. Within the hangtime the same evidence keeps the frame sync's symbol
+profile (`parked_voice_held` hook), so an idle XPT channel pins none. A follow another machine's tune took the receiver
+from is dropped without a tune (`dmr_sm_retire_superseded_follow()`, told by the shared `trunk_vc_freq`), its deadlines
+and a release still owed with it, and while another
+machine follows a call (`dmr_sm_foreign_follow()`) DMR messages name no recovery owner, submit no grant and add no
+candidate. A wanted voice call heard on the parked channel of
+any DMR site (a Capacity Plus rest channel, a composite control channel, an XPT repeater) has one record,
+`dmr_sm_parked_call_t`: the call a checked LC named there, judged by the policies as they are now and by the colour code
+it was received with. It lasts a hangtime from its own transmission's last accepted voice, or two seconds from the LC
+while its first voice is due; data never carries it on, and a lost signal or the call's end leaves it its tail. Trunk
+scan stays for it (`dmr_sm_resident_call()`), the machine's own probes leave it alone, a move to an announced rest channel
+or TSCC waits for the next announcement after it (`dmr_sm_control_move_allowed()`), and the busy view counts it while it is
+on the air. A Capacity Plus return to an announced rest
 compares the receiver (`dmr_sm_receiver_on()`), not the shared alias.
 Probe frequency is separate from the saved anchor until control or grant evidence confirms it. Target entry and accepted CC return restart acquisition, preventing a previous call or probe from holding
 or retuning a newly parked target. Pending backend probes hold the target and disarm idle dwell; completion or timeout starts
@@ -1949,8 +1983,8 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   `dsd_scan_mode_symbol_timing_rate_hz()`: the live rate, except while the RTL front end still runs the analog family
   after an analog row, or the work already outstanding lands a family (`family_landing_after_pending`, issue #583: an
   analog retune or request, or a retune that carries the digital family, which lands that family's prediction even on
-  a front end already digital, the row's own included when a command re-times the row before it lands), and the
-  configured mode is digital (`dsd_scan_mode_configured_digital()`), when a digital row's tune lands the digital
+  a front end already digital, the row's own included when a command re-times the row before it lands), when a
+  digital row's tune, on an analog session too (issue #1195), lands the digital
   family and the rate is that family's (`output_rate_for_family`), not the monitor's resampled audio rate or the rate
   a digital front end runs before the landing. The -Y scope timing and the trunk-scan target timing
   (`trunk_scan_p25_cc_sps()`, `trunk_scan_gfsk_sps()`) read it, and each timing of a row records in the scope the
@@ -2075,8 +2109,8 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   `trunk_tuning.c` (`dsd_engine_prepare_scan_profile()`, issue #526): an analog row attaches the analog family,
   demodulator and width to the retune profile (`rtl_stream_prepare_retune_analog_profile_for_target()`) with no symbol
   profile, and a width the front end refuses fails the tune before any backend moves, dropping only the retune profile
-  queued for it; a digital row attaches the digital family ahead of its symbol profile only while the configured mode
-  is digital (a typed digital row on an `-fA` session keeps the monitor output) and the row was timed for that family's
+  queued for it; a digital row, whatever mode the session is configured for (issue #1195), attaches the digital family
+  ahead of its symbol profile when the row was timed for that family's
   landing (the decision its timing recorded, spent by this retune; Scoped scan options above), or the front end runs
   the analog family or the work already outstanding lands a family (`dsd_engine_retune_lands_digital_family()`, issue
   #583, decided once per retune preparation). The second
@@ -2107,12 +2141,16 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   restages the row rather than run it on the outgoing row's family (`channel_scan_staged_stale()`, comparing
   `dsd_engine_scan_family_requests()`, the stream's `rtl_stream_live_family_request_count()`, with the count when the
   tune was queued). A retune that carries a family is superseded by any of them
-  (`dsd_engine_scan_retune_attaches_family()`, by the same rule as the attach). One without (a typed digital row on an
-  analog session, or a digital session's row) lands its symbol profile whatever the digital requests; while the scan
+  (`dsd_engine_scan_retune_attaches_family()`, by the same rule as the attach). One without (a digital row's, the front end being
+  digital already) lands its symbol profile whatever the digital requests; while the scan
   runs only a live analog request supersedes it, since it asked for the monitor that symbol profile would take away
   (issue #582; the scan leave below supersedes it too), and
   the commit then restages its row by the stream's count of such supersedes
   (`dsd_engine_scan_familyless_retune_supersedes()`, the stream's `rtl_stream_familyless_retune_supersedes()`).
+  A digital request made meanwhile republished the row left, whose symbol profile the demod thread takes after the
+  retune landed (issue #1195): the commit restages for it too, unless both rows run the same class other than P25,
+  whose profile is the same. One made just before the retune was queued is retired by the retune where it lands
+  (`rtl_stream_retire_requests_before_symbols()`).
   Otherwise the row commits as staged. Leaving the scan
   (`dsd_engine_channel_scan_leave()`) first supersedes the retunes still outstanding that carry no family
   (`dsd_engine_scan_supersede_familyless_retunes()`, issue #582), so a typed row's retune the controller lands late
@@ -2121,7 +2159,7 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   the configured analog profile (`apply_analog_profile`, analog family, demodulator kind and channel width with 0
   meaning the default), otherwise the digital family first and then the restored symbol profile (`apply_demod_profile`),
   so the demod thread switches family before it applies the profile. The leave decides the landing once, as a
-  republish does (issue #583): the configured mode is digital and either the row on air was timed for the digital
+  republish does (issue #583): either the row on air was timed for the digital
   family's landing (its recorded decision, `dsd_scan_mode_timed_digital_family()`, read before the leave removes the
   scope, so it still counts when the work it was timed behind failed after a scoped command's resume recorded it and
   before the scan stopped) or `family_landing_after_pending` says the front end still runs the analog family there (an
@@ -2135,10 +2173,9 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   family request, a no-op on a digital front end, and keeps the saved timing. A leave that switches the front end's
   family either way, or
   its analog kind (an nfm row's FM monitor left for an `-fM` session's AM one, told by the published analog profile),
-  also drops the analog monitor block the decoder has part-collected (`dsd_symbol_analog_block_reset()`). A leave from
-  a typed digital row back to Analog or AM does neither (the row kept the front end on the analog family, on the row's
-  channel, where no monitor is published): `getSymbol()` drops that block, and collects none of the row's audio the
-  front end delivers until its monitor request lands (issue #582, see the monitor block in `dsp`). The M17
+  also drops the analog monitor block the decoder has part-collected (`dsd_symbol_analog_block_reset()`). After a
+  leave from a typed digital row back to Analog or AM `getSymbol()` collects none of what the front end delivers until
+  its monitor request lands (issue #582, see the monitor block in `dsp`). The M17
   encoder is not the analog family. The leave returns what became of its analog profile request, the last receive
   request it makes: 1 queued, -1 refused at once (the published rate, which a row's retune can have moved, cannot filter
   the configured width), 0 when it asked the monitor for nothing (no active scan, not RTL, a digital configured family).
@@ -2146,8 +2183,8 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   leave goes through app-control's `svc_leave_channel_scan()`, which records it for the command drain (issue #578,
   below). Tests: `ENGINE_CHANNEL_SCAN` (the leave's landing included: behind a digital-family retune in flight, from
   the analog family, by the row's recorded decision once the stream's answer has fallen, and the plain request with
-  neither; and a typed digital row on an analog session restaged after a live analog request, and committed as staged
-  after a digital one), and for the attach while analog work is
+  neither; and a typed digital row restaged after a live analog request, and after a digital one that republished a row
+  of another class), and for the attach while analog work is
   outstanding `ENGINE_NO_CARRIER_RESET`
   (a trunk scan's Advance and Avoid behind an nfm target's retune in flight, a retune coalesced behind it, a width
   edit queued behind it, with the retune in flight or completed FAILED, a P25 target without a modulation under
@@ -2182,6 +2219,19 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   and detector (the AM detector on a blank row of an `-fM` session), and gets them back after a typed digital row; a
   width the front end refuses fails the tune before any backend moves. Test: `ENGINE_TRUNK_RETUNE_REGRESSION` (the `-fA`
   and `-fM` blank rows among them).
+- A `-Y` scan starts on the opening frequency under the session's own decoder. On an analog session (`-fA`, `-fM`) a
+  carrier there, or noise with the squelch open, would keep the monitor's hangtime anchor fresh and hold the scan off
+  its rows for good, so until a typed list's first row commits that carrier is no scan activity (issue #1195):
+  `dsd_state::scan_y_opening_stay`, decided at every no-carrier pass by `dsd_engine_channel_scan_note_opening_stay()`
+  (no row published, a digital row the scan can reach, an input a tune moves) and cleared by the commit and the scan's
+  end. While it is set the monitor block leaves the `-Y` anchor alone (`symbol_stamp_unsynced_carrier()`; the voice
+  anchor and the audible stamp stay) and the step reads no carrier, tone verdict or ended rejection
+  (`scan_voice_gate.c`), so the ordinary `-t` rule, a hold and the countdown decide. An attempt that ends without
+  landing the row, the operator's own included, starts that hangtime over, so attempts are `-t` apart, and so does the
+  stay's end with no row entered (another map, its digital rows avoided), after which the carrier holds again
+  (`channel_scan_restart_opening_hangtime()`). A list with no digital row, an untyped list and an I/Q replay hold on
+  the carrier. Tests: `ENGINE_NO_CARRIER_RESET`, `ENGINE_SCAN_TIMING`, `DSP_SYMBOL_REPLAY` and, end to end,
+  `ENGINE_ANALOG_SESSION_SCAN_RIG`.
 - DSP `getFrameSync()` builds its sync windows from a dibit history that a no-sync exit (the timeout after a matchless
   1800-symbol pass, or the hunt budget's) hands the next call in `dsd_state::frame_sync_carry`, with the raw levels of
   its last symbols (the call's level window, which the window's level estimate and the NXDN96 FSW's four-level reading
@@ -2286,8 +2336,9 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
 - DSP `dsd_frame_sync_reset_acquisition()` drops outgoing profile proof, modulation votes, symbol history, hunt budgets,
   the two-slot TDMA verdict (`tdma_carrier`) and slicer windows at committed row boundaries, and at an input boundary
   (issue #634). Conventional rows also discard learned P25 modulation; trunk targets retain their own learned
-  modulation. Normal no-carrier protocol confirmation resets remain in use. Unlocked RTL P25 trunk-scan targets try
-  CQPSK after their first unproductive 4800-symbol/s dwell, before visiting 6000, so the default three-second target
+  modulation. Normal no-carrier protocol confirmation resets remain in use. Unlocked RTL P25 trunk-scan targets (but
+  one with no modulation of its own where `DSD_NEO_CQPSK` is set: `=0` has no CQPSK to try, `=1` lands on it and tries it again only if the decoder left it) try CQPSK
+  after their first unproductive 4800-symbol/s dwell, before visiting 6000, so the default three-second target
   visit includes the trial. This changes acquisition scheduling, not symbol timing.
 - Frontend snapshots deep-copy only scalar scope metadata. `dsd_app_snapshot_configured_mode()` exposes the baseline;
   `dsd_scan_mode_active()` and `dsd_scan_mode_effective_profile()` distinguish combined P25 from global AUTO.
@@ -5834,8 +5885,8 @@ suite runs under this compiler.
     the stream is an I/Q replay. A later source change in the run holds as before.
   - A run starts landed, its first stream being that landing, unless a trunk scan configured for it (`--trunk-scan`)
     makes it by parking before anything decodes: then that scan's first park forgets what the state held but holds
-    nothing (`dsd_engine_note_run_start()`), and every later one holds. A `-Y` scan the run starts with steps only once
-    the start frequency its stream opens on has gone quiet, so that start is the run's first landing and its first
+    nothing (`dsd_engine_note_run_start()`), and every later one holds. A `-Y` scan the run starts with stays on
+    the start frequency its stream opens on first, so that start is the run's first landing and its first
     row entry holds.
   - A park uses the exemption up only once its tune is confirmed (`trunk_scan_note_landing()`; a tune still PENDING
     has not landed), so after a failed or still pending one the next park is still the run's first landing.
@@ -6629,8 +6680,8 @@ suite runs under this compiler.
     from any Phase 2 FACCH or SACCH whose real MAC checksum passed, whatever MAC it carries
     (`p25_sm_note_traffic_activity()` in `include/dsd-neo/protocol/p25/p25_traffic_activity.h`, issue #804: traffic,
     not control channel activity, named by the current Phase 2 synctype and the MAC's slot), never from a NID, an
-    ISCH/DUID structure or a voice Reed-Solomon word alone, which the list and soft decoders accept on a large share
-    of random input (`P25_P1_TSBK_SEQUENCE`, `P25_P2_ACCH_VERDICT`; limit in docs/signal-search.md).
+    ISCH/DUID structure or a voice Reed-Solomon word alone, which the list and soft decoders accept too often
+    on random input (`P25_P1_TSBK_SEQUENCE`, `P25_P2_ACCH_VERDICT`; limit in docs/signal-search.md).
     The Signal search avoid lists (issue #828, `signal_search_avoids.h/.c`): one permanent list, written only by the
     app-control store (`dsd_signal_search_avoids_permanent_set()`), and one session list, written only by the engine
     coordinator (`dsd_signal_search_avoids_session_set()`, session 0 clears it). Each holds at most
@@ -7505,9 +7556,8 @@ suite runs under this compiler.
     nothing else is queued, unmarked once a tune returned without taking it) landing on the monitor (the controller's
     finalize and an external backend's landing, whatever the profile's family did there), a family switch into the
     analog family or onto another analog kind (the demod thread's take, or a retune profile's family; a width change on
-    the same kind keeps the gate), and any return to the monitor from a symbol profile on the analog family (a typed
-    digital -Y row paused in place on an `-fA`/`-fM` session, whose leave asks the monitor back with neither a family
-    nor a kind change; CQPSK toggled off; review round 8) all go through `rtl_stream_gate_boundary()`, which every
+    the same kind keeps the gate), and any return to the monitor from a symbol profile on the analog family (CQPSK
+    toggled off, with neither a family nor a kind change; review round 8) all go through `rtl_stream_gate_boundary()`, which every
     landing and every applied family or symbol request reaches. The receiver numbers nothing and checks no tags: it
     records at each boundary whether it is on the monitor (`g_gate_monitor`, taken from the demodulator by the thread
     that changed it, under `g_pending_retune_profile_mutex`), and a write (`rtl_stream_write_squelch_gate()`, under the
@@ -7515,7 +7565,7 @@ suite runs under this compiler.
     monitor and the digital gate it carries off it (`dsd_scan_mode_digital_squelch()`: a digital row's own option or
     the session's configured squelch, never the analog-only default and never an analog row's own option, round 8).
     The write also carries the session's own squelch (`dsd_squelch_channel_gate()` with no row, not analog;
-    `g_gate_session`). Off the monitor (the digital family, or a typed digital row's symbol profile on the analog family
+    `g_gate_session`). Off the monitor (the digital family, or a digital decode's symbol profile on the analog family
     of any mode and modulation, whatever channel filter it names, whose landing never starts closed: round 8) a marked
     new channel or a switch off the monitor runs that session gate until the decoder writes for the channel, so no
     analog gate and no row's own squelch outlives its channel (round 9: a digital row's own level no longer runs on
@@ -8209,6 +8259,8 @@ timers are due (issue #703); the engine's answer reads the state machines under 
 nothing installed.
 `p25_probe_in_flight` tells the SPS hunt that a P25-driven control-channel probe is in flight, so it steps only between
 the P25 profiles (see the startup control-channel hunt below); with nothing installed there is no probe.
+`parked_voice_held` keeps the symbol profile at a dwell's expiry, as a tuned voice channel does, while a DMR call heard on
+the channel the receiver is parked on is within its hangtime (`dmr_sm_parked_voice_held()`, issue #960).
 `signal_search_probe` (issue #804) tells it that a Signal search probe is identifying an Auto detection
 (`dsd_engine_signal_search_probe()`), so the unlocked hunt steps in the search order and spends the search dwell on
 6000/4 (the DSP section's SPS hunt entry); the hunt keeps the answer in `dsd_state::sps_hunt_search_order`.
@@ -9437,7 +9489,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   onto the analog monitor. For a digital configured mode it requests the digital family before the symbol profile,
   deciding once by the rule a scan row's timing and the engine's attach follow (issue #583): when the row on air was
   timed for the digital family's landing (`dsd_scan_mode_timed_digital_family()`, a scoped command's resume included),
-  or the front end still runs the analog family (which also covers a CQPSK toggle or a typed row's profile under it),
+  or the front end still runs the analog family (which also covers a CQPSK toggle under it),
   or work outstanding lands a family (`rtl_stream_family_landing_after_pending()`: a retune that carries the digital
   family lands that prediction even on a front end already digital), it times the decoder with
   `rtl_stream_output_rate_for_family()`, with the CQPSK state a trunk-scan target keeps as its own
@@ -9448,10 +9500,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   landing (`rtl_stream_request_digital_family_landing()`) rather than the plain family request, which switches only an
   analog front end: the republish is the newer word on the family, so it lands there whether a retune it supersedes
   lands after it (its centre only) or one landed before it. Otherwise the plain request, a no-op on a digital front
-  end, keeps a digital-only session's republish as it always was. Under a scan row's constraint the configured mode is
-  the scan baseline
-  (`dsd_scan_mode_configured_view()`), so republishing a typed digital row's profile on an analog session queues that
-  profile alone and does not switch the front end in the middle of the row.
+  end, keeps a digital-only session's republish as it always was. A typed digital row on an analog session is republished the same way (issue
+  #1195).
   `DSD_APP_CMD_DECODE_MODE_SET` for the mode already in effect changes nothing (`decode_mode_set_early_verdict()`):
   the lossy `dsd_infer_decode_mode_preset()` reading for a single preset, the exact one for AUTO, so a session already
   on the whole Auto set (`-fa`, the default) keeps its calls and modulation on a repeat Auto while a narrowed set Auto
@@ -9831,7 +9881,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   one applies the row's own CQPSK state (`dsd_scan_mode_cqpsk_explicit()`: the decoder's, except that a trunk-scan DMR
   or NXDN target runs CQPSK off whatever `rf_mod` a `-mq` lock left it on, and is timed as the FSK row it is asked to
   be), whatever `DSD_NEO_CQPSK` says, over the output chain the stream opened
-  on, on the digital family or under the analog family a typed row runs on an analog session: a CQPSK row's timing
+  on: a CQPSK row's timing
   loop runs at the demod rate the stream published at its start (`rtl_stream_get_request_rate_hz()`), not at the
   resampled output of a stream that opened on the FSK discriminator or the monitor, and an FSK row's samples leave at
   the rate the stream delivers now (only an open, a family switch, a retune or a landing designs the resampler again),
@@ -10473,9 +10523,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   last call expires Android's frequency line (`DecoderService.frequencyPart()`) reads the control channel though the
   receiver is still on the voice channel, as it does after a state publish during DMR hangtime once a stale or ended
   anonymous call's lead goes, or a named call's after its hold. Decided limit, tracked as a follow-up: `vc_freq_hz`
-  (`dsd_app_vc_freq()`) is no proof of a follow. Parked on a Hytera XPT rest channel (an XPT site status raises
-  `trunk_is_tuned` there) after a grant decoded for display only, or within a recent-activity row's life, it can name a
-  channel the receiver never followed, and Android's frequency line shows it beside the lead. A named lead could
+  (`dsd_app_vc_freq()`) is no proof of a follow. After a grant decoded for display only, or within a recent-activity
+  row's life, it can name a channel the receiver never followed, and Android's frequency line shows it beside the lead
+  while a voice channel is tuned. A named lead could
   always do this; a DMR call no identity names, which can now lead, does the same. No follow detection is added on the
   notification side.
   `nativeNotificationStatus()` in `android/dsdneo_jni.cpp` is its one caller, from the Android service's status poll and
@@ -12402,9 +12452,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `DSD_AM_CARRIER_HOLD_MS` (100 ms) the next unsquelched block starts C over, since what opens the squelch then is
   another transmission. It warm-starts C from the block's mean magnitude when it is 0, and is silent below a 1e-9
   carrier. `dsd_demod_am_active()` says whether it produces the monitor audio: installed, and the
-  monitor on its own channel (`dsd_demod_analog_monitor_active()`). A typed digital scan row's profile on an AM session
-  is FM-demodulated instead, as under `-fA` (`full_demod_run_output_demod()`), with the carrier estimate left alone;
-  the AM session runs no de-emphasis, so, unlike under `-fA`, the row's discriminator output is not de-emphasized.
+  monitor on its own channel (`dsd_demod_analog_monitor_active()`). A digital decode's profile applied on an AM session
+  without a family switch is FM-demodulated instead, as under `-fA` (`full_demod_run_output_demod()`), with the carrier estimate left alone;
+  the AM session runs no de-emphasis, so, unlike under `-fA`, its discriminator output is not de-emphasized.
   While `dsd_demod_am_active()` the squelch's channel power is the plain mean square of the I/Q floats, the carrier
   measured whole (receiver DC included, as a vector sum), not `mean_power()`'s pooled-mean removal, which reads an
   0 Hz carrier as A²(1 - sin 2φ)/4 and so chopped an AM channel's squelch as the carrier's phase drifted (issue #518
@@ -12602,7 +12652,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   ends, still decodes no P25 frame under `-fa`). Tests: `FRAME_SYNC_SPS_HUNT_FALSE_SYNC`
   (`test_a_p25p1_word_on_a_binary_profile_steps_to_4800_4`, `test_a_p25p1_word_hint_is_the_unlocked_rotations_alone`,
   `test_a_p25p1_word_hint_keeps_the_rotation_after_4800_4`), `DECODE_IQ_C4FM_KEYUP_ON_PROFILE_*`.
-- P25p1 chain choice on 4800/4 (`dsd_frame_sync.c`, unlocked RTL sessions with P25p1 on). The modulation votes
+- P25p1 chain choice on 4800/4 (`dsd_frame_sync.c`, unlocked RTL sessions with P25p1 on). Under
+  `DSD_NEO_CQPSK=0`, while the stream runs the discriminator, nothing here puts P25 on CQPSK (`frame_sync_held_chain()`,
+  "Demodulator of a landing" under "P25 control-channel rate"): a CQPSK vote counts as C4FM, GFSK votes work as ever,
+  and there is no trial and no comparison, unless a scan target chose its own modulation. The modulation votes
   (`frame_sync_maybe_auto_switch_modulation()`, every 24 symbols) can put a P25p1 signal on CQPSK but do not keep it
   there. Their thresholds are asymmetric (`frame_sync_decide_mod_switch()`): two QPSK votes enter CQPSK (from the SNR
   bias or the CQPSK sync hamming); a single GFSK vote enters GFSK; C4FM takes two (three from CQPSK, five inside the 2 s
@@ -12629,8 +12682,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   symbol; a modulation lock applied live ends a probe or a comparison in flight at the next `getFrameSync()` entry,
   `frame_sync_apply_cli_mod_lock()`, which moves the front end with the decoder, and the handback refuses under a lock
   and on a trunked voice channel the engine tuned, as a full dwell expiry holds the profile there; an accepted tune, on
-  either thread, retires a probe in flight, and one that fails keeps it; a lock always wins, so reconciling a watchdog
-  tune's notice puts neither the decoder nor the front end on the tune's chain against one); P25p1 alone and a
+  either thread, retires a probe in flight, and one that fails keeps it; a lock always wins, held to the running chain
+  where `DSD_NEO_CQPSK` is set, so reconciling a watchdog tune's notice puts neither the decoder nor the front end on
+  the tune's chain against one); P25p1 alone and a
   trunk-scan target's trial (`frame_sync_trunk_scan_p25p1_trial()`) keep the whole dwell, and the rotation and dwell
   lengths are unchanged. A decoded NID (`dsd_dispatch_handle_p25p1()`) records the chain that carried it
   (`p25_p1_validated_rf_mod`, the learned modulation the hold, the hunt's restore and trunk retunes read). The first
@@ -12680,7 +12734,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     they read the modulation (`dsd_frame_sync_p25p1_mod_compare_end_for_tune()`, `frame_sync_p25p1_compare.c`, which
     the engine tests link), so an FDMA grant, which inherits `rf_mod`, and a control-channel tune, which reads the
     learned modulation, never land on a chain only because its pass was running. A Phase 2 grant has already put
-    `rf_mod` on CQPSK and named its slot (`p25_p2_active_slot`), and that modulation stays the tune's; only the learned
+    `rf_mod` on CQPSK and named its slot (`p25_p2_active_slot`), and that modulation stays the tune's
+    (`DSD_NEO_CQPSK` aside, "Demodulator of a landing"); only the learned
     modulation goes back. A tune that fails or is deferred puts the comparison back as it was, with the front end's
     profile captured before the comparison ended, so the decoder and the front end stay on the same chain.
   - The comparison is the decoder thread's: it runs in the hunt, outside the P25 SM tick guard, and a tune the P25
@@ -15028,9 +15083,10 @@ Notes:
     own profile filter across the rate change.
   - The width-driven filter and the published analog profile follow `dsd_demod_analog_monitor_active()` (analog
     family, no digital decode's symbol profile in place, `AUDIO_MONITOR` output, CQPSK off, the analog WIDE channel
-    profile), so CQPSK toggled on under `-fA` keeps its P25 CQPSK profile filter, and a typed digital scan row's symbol
-    profile on an analog session keeps the monitor output but filters with the row's channel profile and publishes no
-    analog profile. Whether a digital decode's profile is in place is what was asked for, not which filter it names
+    profile), so CQPSK toggled on under `-fA` keeps its P25 CQPSK profile filter, and a digital decode's symbol
+    profile applied without a family switch keeps the monitor output but filters with its own channel profile and
+    publishes no analog profile. A typed digital row or target switches the family instead (issue #1195). Whether a
+    digital decode's profile is in place is what was asked for, not which filter it names
     (`demod_state::symbol_profile_on_analog`, issue #899 round 8): only a profile its requester marks a digital decode's
     sets it (`rtl_stream_request_decode_demod_profile()`: the decoder's digital mode and a republished typed row,
     `app_control/symbol_profile.c`, and the CQPSK toggle; a retune profile the engine marks with
@@ -15072,8 +15128,8 @@ Notes:
     by `rtl_stream_live_family_request_count()`, which the `-Y` scanner compares across a row's retune): the
     retune lands on its target with neither that family nor the symbol profile queued with it, so a scanner that leaves
     while its row's retune is still in flight (the configured family put back by live requests) is not switched back
-    to the row's family when the device finishes the retune. A retune profile queued with no family (a typed digital
-    row on a `-fA` or `-fM` session, whose configured mode is analog, or any retune of a digital-only session) records
+    to the row's family when the device finishes the retune. A retune profile queued with no family (one
+    whose front end runs the digital family already) records
     instead the supersedes counted so far (`g_familyless_retune_supersedes`, read by
     `rtl_stream_familyless_retune_supersedes()`, issue #582): every live analog family request, which asks for the
     monitor the profile's CQPSK toggle and symbol profile would take away, and every `-Y` scan leave, before its own
@@ -15083,12 +15139,16 @@ Notes:
     thread), therefore keeps the configured decoder's profile its leave put back, the monitor or a digital one, instead
     of landing on the row's channel or CQPSK after the leave had settled, with nothing left to ask again. A plain
     digital request supersedes no such profile: on the digital family it is a no-op a digital session makes around its
-    hops. The other way round, such a profile that lands retires a live analog request still queued from before it was
-    queued (`rtl_stream_retire_analog_request_before_symbols()`, by the request number it records when queued): a width
+    hops. The other way round, such a profile that lands retires what would undo it of the requests still queued from before
+    it was queued (`rtl_stream_retire_requests_before_symbols()`, by the request number it records when queued). A live
+    analog request: a width
     command drained just before the scan advanced to a typed row would otherwise be taken at the demod thread's next
-    block boundary and put the monitor back over the row on air. That request reads replaced, and settles once the
-    symbol profile has applied; a digital request or a symbol profile queued alone stays, and so does one queued after
-    the profile. Both are decided under the gate the landing holds and, for the retire, the request lock (a request
+    block boundary and put the monitor back over the row on air. And, when it is complete itself (a symbol rate and a
+    CQPSK state), an older symbol profile that carries a rate, with the plain digital request it came with (issue
+    #1195): the profile of the digital row left, which a command republished. A family request dropped so reads replaced,
+    and settles once the symbol profile has applied; a digital request alone, a digital landing and a CQPSK toggle stay,
+    and so does anything queued after the profile. Both are decided under the gate the landing holds and, for the
+    retire, the request lock (a request
     counts itself before it takes that lock): a request counted after them is taken at the demod thread's next block
     boundary, after the profile. Tests: `IO_RTL_RETUNE_PREPARE` (a typed DMR and a P25 CQPSK row after a later analog
     request, a P25 hop after a later digital or an earlier analog request, and the count),
@@ -15128,7 +15188,7 @@ Notes:
     settlement and forgotten by the next stream open); any other request dropped untaken (a demod profile a later
     request replaced) reads settled. An analog request refused where it landed reads refused,
     with the family, analog width setting and kind the stream kept, and whether it kept the monitor output
-    (`dsd_demod_analog_monitor_active()`: a typed digital row's channel profile or CQPSK under the analog family keeps
+    (`dsd_demod_analog_monitor_active()`: a digital decode's channel profile or CQPSK under the analog family keeps
     the setting without running it), recorded before the settlement (`rtl_stream_receive_request_refusal()`), until the
     next stream open forgets it. The stream publishes the same kind and width setting of the analog family whether or
     not the monitor output runs (`rtl_stream_get_analog_setting()`, beside `rtl_stream_get_analog_profile()`, which
@@ -15142,7 +15202,7 @@ Notes:
     conservatively): the frame-sync hunt re-asks for the profile it runs about once a visit, and the scan quiet check,
     which snapshots this counter, must not read that as a changed channel. Such a request is still numbered, queued and
     applied exactly as before, since the retune's family retirement (`rtl_stream_retire_requests_before_family()`,
-    `rtl_stream_retire_analog_request_before_symbols()`, which keep the queue only for a request numbered after the
+    `rtl_stream_retire_requests_before_symbols()`, which keep the queue only for a request numbered after the
     attach) and the app's refusal bookkeeping (`symbol_profile.c`, which reads the number right after its own request)
     need every queued request numbered.
     That, not the output generation (which the clear for a request moves before the publish, and a retune moves without
@@ -15161,9 +15221,9 @@ Notes:
     and the landing queued, landed and replaced in `rtl_stream_test_live_digital_landing()`). A
     digital family request leaves the analog family whenever the stream
     runs it (`demod_state::analog_family`, published as `rtl_stream_analog_family_active()`), including after a symbol
-    profile applied on its own (a typed digital scan row under `-fA`, a CQPSK toggle) has moved the front end off the
-    analog monitor: such a profile never leaves the family, and the decoder asks for the digital family only when its
-    configured mode is digital. A family request drops any demod profile queued before it (a CQPSK toggle drained in
+    profile applied on its own (a CQPSK toggle under `-fA`) has moved the front end off the
+    analog monitor: such a profile never leaves the family. A family request drops any demod profile queued
+    before it (a CQPSK toggle drained in
     the same pass of the command queue), and a digital family request the demod thread finds with no symbol profile
     queued while the stream runs the analog family, or that is a digital landing, stays queued until the profile
     arrives, so a switch to digital requested as two calls (`svc_publish_symbol_profile()`, the channel-scan leave)
@@ -15802,28 +15862,40 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
 - `rs-12-9.c` / `<dsd-neo/fec/rs_12_9.h>`: the DMR full LC RS(12,9) syndrome and one-symbol correction, and
   `rs_12_9_shortened_parity()`, the 3 parity octets of the same generator over any data length up to 252 (9 is
   RS(12,9) itself; the DMR RAS keyed check uses 13, `dmr_ras_mac.c`). Tests: `FEC_BPTC_RS`.
+- `<dsd-neo/fec/ReedSolomon.hpp>`: the P25 Phase 1 Reed-Solomon codes, shortened RS(63) codes in parity-first order:
+  the header's RS(36,20,17), the LDU1 and TDULC link control's RS(24,12,13) and the LDU2 encryption sync's RS(24,16,9).
+  The positions past the sent symbols (36..62 or 24..62) are zero and never sent; a decode, hard or with erasures, that
+  would change one fails and leaves the data as received. A site fills the rest of an LDU2 whose voice stops partway
+  with one repeating pattern, and its encryption sync used to pass the soft retry by "correcting" such positions: a
+  clear call then showed as encrypted. The retry (`p25p1_rs_*_soft_reliability()`, `src/protocol/p25/phase1/`) erases at
+  most 7, 5 and 2 symbols (`P25P1_*_MAX_SOFT_ERASURES` in `<dsd-neo/protocol/p25/p25p1_soft.h>`, with the bound they
+  come from). Test: `P25P1_SOFT_RS`.
 - `ez.cpp` / `<dsd-neo/fec/ez.h>`: the P25 Phase 2 Reed-Solomon codes, all RS(63,35) over GF(64) (ezpwd, the only
-  file that includes it). The ESS is RS(44,16,29). FACCH and SACCH are shortened at the front and punctured at the
-  back: FACCH RS(45,26,20) (symbols 0..8 shortened, payload 9..34, sent parity 35..53, punctured 54..62), SACCH
-  RS(52,30,23) (0..4 shortened, payload 5..34, sent parity 35..56, punctured 57..62). Shortened symbols are known
-  zeros, never erasures (issue #804): erasing them as well cut FACCH from 9 correctable errors to 5 and SACCH from 11
-  to 8, and let about 1.2e-3 of random FACCH words pass by "correcting" a symbol that is zero on air.
+  file that includes it). The ESS is RS(44,16,29), shortened by 19 with every parity symbol sent. FACCH and SACCH are
+  shortened at the front and punctured at the back: FACCH RS(45,26,20) (symbols 0..8 shortened, payload 9..34, sent
+  parity 35..53, punctured 54..62), SACCH RS(52,30,23) (0..4 shortened, payload 5..34, sent parity 35..56, punctured
+  57..62). Shortened symbols are known zeros, never erasures (issue #804): erasing them as well cut FACCH from 9
+  correctable errors to 5 and SACCH from 11 to 8, and let about 1.2e-3 of random FACCH words pass by "correcting" a
+  symbol that is zero on air.
   - Coordinates: callers pass erasures as full RS(63,35) indices. `ez_rs28_facch()` and `ez_rs28_sacch()` drop
     shortened, out-of-range and repeated ones, translate the rest into ezpwd's shortened code (index minus the pad),
     and fail a decode that would correct a shortened symbol. The punctured symbols must be in the list (the fixed
     lists in `p25p2_frame.c`; the soft-erasure ranking in `p25p2_soft.c` adds sent symbols only).
   - A decode is accepted only when the codeword its payload re-encodes to lies within 2 x errors + erasures <= 28 of
-    the received word (`acch_unerased_distance()`). ezpwd's Berlekamp-Massey occasionally decodes past that radius
+    the received word (`rs28_unerased_distance()`). ezpwd's Berlekamp-Massey occasionally decodes past that radius
     (about 1.5% of FACCH words with 10 errors), where the codeword is no longer unique, and now and then reports a
     decode that is no codeword at all (a few random words in 1e7 on the soft-erasure ladder), which its own error
-    count does not reveal.
+    count does not reveal. All three codes go through the one check (`rs28_decode()`).
+  - The frame decoder's soft-erasure retry has a ceiling per code (`P25P2_*_MAX_SOFT_ERASURES` in `p25p2_frame.c`, with
+    the bound each comes from): 4 for FACCH, 6 for SACCH and 20 for the ESS, whose 28 erased parity symbols would
+    decode any word into an ALG and key ID.
   - The return value counts the sent symbols the decode changed; punctured fills are not counted. A failed decode
     writes nothing. `ez_rs28_ess()` counts in the same unit (an erasure that held the right value is no
     correction), so the terminal's ESS, FACCH and SACCH average corrections compare.
   - `ez_rs28_facch_fixed()` and `ez_rs28_sacch_fixed()` erase the punctured symbols only and allocate nothing, for
     trial decodes. `ez_rs28_facch_encode()` and `ez_rs28_sacch_encode()` give the sent parity of a payload (all
     zeros if the codec could not be allocated). Tests:
-    `P25_P2_RS_SHORTENED`, `P25_P2_RS28_LIMITS`, `P25_P2_FACCH_RS`, `FEC_BLOCK_CODES`.
+    `P25_P2_RS_SHORTENED`, `P25_P2_ESS_CARRIER`, `P25_P2_RS28_LIMITS`, `P25_P2_FACCH_RS`, `FEC_BLOCK_CODES`.
   - `ez_p25p2_seed_tables_get()` (issue #804): a scrambled FACCH or SACCH as GF(2) equations in its 44-bit scrambling
     code, for P25 Phase 2 code recovery. Per kind: the burst bit of each sent codeword bit (the layouts
     `p25p2_frame.c` gathers by), the 114 (FACCH) or 132 (SACCH) check rows over the codeword bits (built from
@@ -16105,22 +16177,40 @@ sync never tries the other rate, so recovery sits beside it.
   holds only while no failure bit was set since (`p25_cc_rate_failure_generation()`), by this machine or another
   sharing the rows (a trunk-scan target's own). Rows never write the stored type, and are kept for at least a whole
   walk of the channel map.
+- Demodulator of a landing (issue #967). Every P25 control-channel landing, picked or not (a return, a probe, a manual
+  command that carries a P25 symbol rate, the no-carrier pass's direct rigctl return, `dsd_engine_land_direct_p25_cc()`), takes one answer,
+  `dsd_engine_p25_cc_tune_cqpsk()`, for the stream's CQPSK request, the channel filter and `rf_mod`: a parked trunk-scan
+  target's own modulation, then `DSD_NEO_CQPSK` on a radio, then an explicit `-m` lock at either rate, then CQPSK for
+  TDMA; for FDMA QPSK picked alone without a lock (the modulation control does; `-ma` and `-m4` name none), else the
+  learned modulation. With no rate picked, a type not learned yet lands Phase 1's rate, or Phase 2's
+  in a session that decodes it alone (`dsd_trunk_tuning_p25_cc_lands_tdma()`, which a control channel selected by frequency
+  asks too); the direct return leaves the decoder as it ran in the first case. `-mg` keeps the GFSK slicer on every landing
+  (`dsd_engine_p25_cc_decoder_rf_mod()`) and in frame sync: DMR shares the 4800/4 profile with P25 in a mixed set. The request is always concrete, since one that leaves the chain alone keeps
+  what an earlier target put there. A voice grant follows `DSD_NEO_CQPSK` the same way where no scan target answers, and
+  is the grant's otherwise. Frame sync keeps to it (`frame_sync_held_chain()`): on the 4800/4 and 6000/4 profiles of a
+  radio session that decodes P25, `=0` with the discriminator running keeps the decoder off CQPSK at entry, at a Phase 2
+  sync, in the votes, the Phase 1 trial, the chain comparison and a restored learned modulation, and a `-mq`,
+  `-mc`, `-m2` or `-m3` lock slices for the chain the variable names while that chain runs
+  (`frame_sync_modulation_in_force()`, at entry and at a hunt step or a start's profile adoption, before the filter is
+  published). A stream another owner put on the other chain (Signal search, a typed `-Y` row, a DSP menu toggle) is not
+  held: the lock is the decoder's there, as without the variable. While a tune or a live receive request is unsettled the
+  hold waits at entry, and under `=0` neither a vote nor a Phase 2 sync takes a decoder already on CQPSK back.
+  The trunk-scan coordinator records the same answer (`dsd_engine_p25_override_rf_mod()`), and Signal search starts from
+  the lock's own modulation, not the held one. A command under a scan target republishes the configured lock's chain, as
+  before, and the decoder follows it until the next landing. `-m3`'s 4800 timing is not put back on a TDMA control
+  channel, which it cannot read.
 - Picks: only the P25 state machine's own control-channel tunes pick, once each, for their destination: the release
   return (`release_cc_attempt` logs `cc_pick=`), and the hunt and startup probes (frequency first, then rate). The pick
   reaches the engine through `dsd_trunk_tuning_p25_cc_phase_push()` (a thread-local scope; zero is none) and is read
-  there through `dsd_engine_cc_tune_is_tdma()` (none: the stored type). A picked tune times the decoder in
+  there through `dsd_trunk_tuning_p25_cc_lands_tdma()` (none: the stored type), and by the trunk-scan coordinator through
+  `dsd_engine_cc_tune_is_tdma()`. A picked tune times the decoder in
   `engine_trunk_tune_to_cc_request_once()`, a control channel known or not (a parked trunk-scan target's own machine
   hunting in place included); a return with a picked rate to an alias-only control channel carries that rate too. A
   release that will tune no control channel (none known, or trunking off) picks nothing, so the carrier it stays on
-  keeps its timing. A TDMA pick against a stored non-TDMA type changes the rate only: under an explicit `-m` lock the
-  front end and `rf_mod` keep the operator's demodulator (`dsd_engine_p25_cc_wants_cqpsk()`). A picked probe sets the
-  decoder's `rf_mod` from the same answer as the RTL chain (`dsd_engine_p25_cc_tune_cqpsk()`, a parked trunk-scan
-  target's own modulation first) on every input, a picked return's own timing included (a non-CQPSK landing under `-mg`
-  keeps the GFSK slicer, `dsd_engine_p25_cc_decoder_rf_mod()`); an unpicked return sets `rf_mod` from the stored type
-  as before. An RTL probe or return still in flight is timed for the output rate it will land on
+  keeps its timing. A picked RTL probe, and any return, still in flight is timed for the output rate it will land on
   (`dsd_engine_p25_cc_landing_rate()`, in the nested tune and in the return's own timing alike).
   Fail-closed: with `-m3`, `-m2` (its pinned 6000 profile) or `DSD_NEO_CQPSK` set, control-channel tunes use the
-  stored type as before; there is no alternate-rate trial (`p25_cc_rate_pick()` names no rate, so nothing is charged;
+  stored type (or the fallback above for one not learned yet); there is no alternate-rate trial (`p25_cc_rate_pick()` names no rate, so nothing is charged;
   the landing is still the carrier).
 - Landing and charging (`p25_sm_ctx_t::cc_rate_*`, `p25_sm_bind_cc_tune_rate()` after each of those tunes'
   acquisition handoff): every one of those tunes that landed (completed, or completed in the tuning layer before the SM
@@ -16141,8 +16231,9 @@ sync never tries the other rate, so recovery sits beside it.
   attribute that block to the new carrier.
 - Limits: a trunk-scan park, the engine's no-carrier return and its direct fallback, and the manual commands (Return to
   CC, candidate cycle, Skip, Lockout, a control channel selected by frequency) pick nothing, bind nothing and charge
-  nothing: they tune the stored type as before. If it is wrong there, the state machine's next acquisition timeout and
-  hunt recover through the rate pick. Signal Search neither picks nor charges.
+  nothing: they tune the stored type, but for Skip and Lockout to a TDMA control channel, which carry no symbol rate and
+  leave the timing alone. If it is wrong there, the state machine's next acquisition timeout and
+  hunt recover through the rate pick, where no override stops it. Signal Search neither picks nor charges.
 - Logging (`--p25-sm-log`): every learned write goes through `p25_sm_set_cc_modulation()` or, for a seed or a type
   made unknown, the same logged writer (`event=cc_modulation old= new= reason= rx_hz= advertised_hz=`, plus `seed_hz=`
   for a seed); `event=cc_modulation_suppressed` (with `voice_tuned=`), `event=cc_rate_fail`
@@ -16219,8 +16310,9 @@ of the site broadcasts with that octet (0xE9, 0xFA, 0xFB and 0xFC have none; 0xF
 `P25_P2_VPDU_CORE`, `P25_CC_BLOCK_PHASE`, `P25_LCW_SITE_BROADCASTS`.
 
 P25 link control that did not pass a hard RS decode. Link control (LDU1, TDULC) has RS(24,12,13) and an inner Hamming
-or Golay code but no CRC, and the soft-erasure retry that recovers a failed decode passes about a quarter of random
-input. `p25_lcw_checked()` (`p25_lcw_ctx::lc_hard`) therefore gates what a link control stores about the site and the
+or Golay code but no CRC, and the soft-erasure retry that recovers a failed decode passes far more random input than a
+hard decode does (up to 3.6e-4 of it, against 1.8e-6). `p25_lcw_checked()` (`p25_lcw_ctx::lc_hard`) therefore gates
+what a link control stores about the site and the
 system, as the secondary control channel forms already were: Channel Identifier Update (0x58, 0x59), System Service
 Broadcast (0x60), Secondary Control Channel Broadcast (0x61, 0x66), Adjacent Site Status (0x62, 0x67), RFSS Status
 (0x63, 0x68), Network Status (0x64, 0x69), Protection Parameter Broadcast (0x65), and the unit activity row of a
@@ -17387,8 +17479,8 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   proof needs a Reed-Solomon decode that succeeded with its parity check intact, which no option relaxes: a FACCH or
   SACCH that needed the soft-erasure retry (at most 4 or 6 extra erasures, see the P25 Phase 2 voice dispatch), or an
   ESS that needed `p25p2_ess_decode_with_soft_erasures()`'s erasures, still decodes for its content but proves nothing,
-  since erasures spend the code's check (the shortened RS(63,35)
-  ESS with all 28 parity symbols erased decodes any payload). And a slot's ESS_B that the carrier left
+  since erasures spend the code's check (the ESS retry passes about 7e-4 of random words). And a slot's ESS_B that the
+  carrier left
   (`p25_p2_ess_b_stale`, set when the carrier's decoding is forgotten, cleared by the next 4V burst's fragment) is not
   decoded at all: a 2V burst ahead of any 4V burst would read the old carrier's ALG, KID and MI from it, and
   prove the new seed with it. An unscrambled FACCH/SACCH (DUID 15, 12, 13) never tests the seed, so a call carried only
@@ -18735,9 +18827,8 @@ Private per-protocol modules worth knowing about:
   that slot's audio is not played until the receiver moves (mono playout, `dmr_mono_slot`, stays on `vc_slot`; main
   left the carrier at that point). The synthesized lockout clear (`dmr_cspdu_release_channel()`) and another FID's
   opcode 46 keep the carrier-wide release unread. Any clear arms `trunk_sm_force_release` only while the machine
-  follows a call (`dmr_sm_follows_call()`, TUNED): on a composite TSCC's payload slot, or after an idle XPT status
-  marked the receiver tuned (`trunk_is_tuned`) on the control channel, a latched force would release the next followed
-  grant on its first tick. A checked or RAS-accepted clear naming another TSCC than the control channel (a mapped
+  follows a call (`dmr_sm_follows_call()`, TUNED): on a composite TSCC's payload slot a latched force would release the
+  next followed grant on its first tick. Under another machine's follow it releases nothing. A checked or RAS-accepted clear naming another TSCC than the control channel (a mapped
   LPCN, or a valid appended block, which the map also learns) makes it a current-site hunt candidate, whether or not
   it is for the followed call; the release still returns where the machine returns. Tests: `DMR_T3_FORCE_RELEASE`,
   `DMR_T3_MOVE_RELEASE`, `DMR_GRANT_POLICY`, `DMR_T3_CHANNELS`.
@@ -18801,11 +18892,10 @@ Private per-protocol modules worth knowing about:
     nothing (`test_slotless_follow_binds_on_accepted_voice()`), the first data for a data grant; a data burst on a voice
     grant's slot is not its first voice), within its acquisition window
     (`dmr_sm_followed_slot_acquiring()`: voice on the companion slot ends the carrier's acquisition, not the grant's,
-    so a candidate must outrank the call still to come as well). ON_CC: calls
-    heard on the carrier the receiver listens on (composite TSCC payload, XPT parking, late entry) whose identity is
-    known there and admitted by the policy, on a slot the receive policy admits (`dsd_receive_allows()`, as for the
-    receive hold: rejected media never holds the receiver); an unknown, blocked or receive-rejected resident call never
-    makes it busy. The one exception (D5): a resident call refused only because the radio list blocks its talker
+    so a candidate must outrank the call still to come as well). Not following: a wanted call heard on the carrier the
+    receiver is parked on (composite TSCC payload, Cap+ rest channel, XPT parking), as its one record says
+    (`dmr_sm_parked_call_wanted()`), while its transmission is active, its setup included; an unknown, blocked or
+    receive-rejected one, or data, never makes it busy. The one exception (D5): a resident call refused only because the radio list blocks its talker
     (`dsd_tg_policy_decision_only_radio_blocks()`) still holds the receiver, its audio muted by the media gates, as
     a followed call is never let go for a radio rule. Held slots are described into the policy's followed-call ledger
     (`dsd_tg_policy_describe_followed_call()`, start = the slot's follow time) and every other ledger slot is cleared; a
@@ -19099,7 +19189,8 @@ Private per-protocol modules worth knowing about:
     it is picked up again from the TSCC's late-entry grants. Tests: `DMR_T3_CMOVE`, `DMR_T3_MOVE_RELEASE`,
     `DMR_GRANT_POLICY`.
   - Status selection (Cap+ 0x3E, XPT site status). One tune per status: while held (busy view or the status's own 2 s
-    voice window, which an allow-list or Hold no longer zeroes) an entry on another carrier is eligible only by Hold or
+    voice window, which an allow-list or Hold no longer zeroes and which on XPT also counts a call heard where the
+    receiver is parked) an entry on another carrier is eligible only by Hold or
     preemption and one on the held carrier never displaces; among the eligible Hold, then priority, then channel order
     decides (with no priorities, channel order as before). Inside the voice window an entry on the carrier the receiver
     holds or is parked on is not submitted (Cap+ follows it only outside the window, when nothing else is eligible), so
@@ -25424,10 +25515,9 @@ Qt Quick frontend (`src/ui/qt`):
   `UI_QT_QML_A11Y_CHURN` (`test_d_two_slot_hops_leave_the_monitor_still`).
 - Call busy (issue #786): `MetricsModel::callBusy` (`callBusyChanged`, its own signal) is `dsd_opts_trunk_vc_followed()`
   on the options snapshot of the same frame as `trunkingEnabled` (`fillCallBusy()`, after `fillSlotCalls()`): trunking
-  on and a voice channel tuned; a tuned flag without trunking is no follow. A Hytera XPT site status raises
-  `trunk_is_tuned` on the rest channel the receiver parks on, trunking on or off, and raises it again after every
-  release (`dmr_cspdu_xpt_update_cc_from_input()`), so on a site the engine brands XPT (`dmr_branding_sub` `"XPT "`)
-  busy also needs a slot's call line `ACTIVE`, and the hangtime after an XPT call reads not busy. GPS site roaming
+  on and a voice channel tuned; a tuned flag without trunking is no follow. A Hytera XPT site's calls start
+  on the repeater the receiver is parked on, so while the trunk machine is parked on one
+  (`dsd_state::dmr_xpt_parked`) a slot's call line `ACTIVE` is busy too, with trunking on. GPS site roaming
   holds a switch while it reads true; the wait cap lives with the roaming verdict. Tests: `UI_QT_METRICS_MODEL`
   (`test_call_busy_follows_the_voice_channel()`), `CORE_OPTS_TUNED_FREQ`.
 - GPS site roaming decision core (issue #786, `site_roaming.{h,cpp}`, `SiteRoamingCore`): plain C++ with no Qt types and

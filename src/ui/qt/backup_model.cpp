@@ -381,17 +381,18 @@ struct BackupModel::Work {
 struct BackupModel::Shared {
     std::shared_ptr<DocumentImportTransport> transport;
     std::mutex lock;
-    BackupModel* model = nullptr;                          // guarded by lock; cleared by the destructor
+    BackupModel* model;                                    // guarded by lock; cleared by the destructor
     std::deque<Work> work;                                 // guarded by lock
     std::deque<std::function<void(BackupModel&)>> replies; // guarded by lock
+
+    Shared(std::shared_ptr<DocumentImportTransport> documents, BackupModel* owner)
+        : transport(std::move(documents)), model(owner) {}
 };
 
 BackupModel::BackupModel(DecoderHost* host, ImportService* imports, std::shared_ptr<DocumentImportTransport> transport,
                          const backup::ApplyResult& startup, QObject* parent)
-    : QObject(parent), m_host(host), m_imports(imports), m_shared(std::make_shared<Shared>()),
+    : QObject(parent), m_host(host), m_imports(imports), m_shared(std::make_shared<Shared>(std::move(transport), this)),
       m_pool(std::make_unique<QThreadPool>()) {
-    m_shared->transport = std::move(transport);
-    m_shared->model = this;
     dsd_backup_kdf_params_default(&m_kdf);
     // One worker: jobs never overlap, so a cancelled job finishes before the next one starts. It is started once per
     // queued job and runs them in order.

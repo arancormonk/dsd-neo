@@ -841,6 +841,11 @@ checks decide. They are the simulcast control channel with noise at 4 dB wideban
 exactly: at 4 dB the simulcast channel's 52 CRC-passed TSBKs fell to 37-40 there and stayed at 43-52 with the
 tolerance, and at 3 dB `p25p2_cc`'s 10 SACCH MAC PDUs fell to 2-6 and stayed at 6-7.
 
+`p25p2_cc_weak` (`DERIVED_AWGN`, 8 dB, seed 8007, 192 kB) is the same channel at a level the FSK discriminator still
+decodes, for `DSD_NEO_CQPSK=0` (issue #967). `DECODE_IQ_P25P2_CC_WEAK_DISCRIMINATOR` needs 6 SACCH MAC PDUs that passed
+their CRC (10 here): 1 passes when the decoder runs its CQPSK modulation on discriminator samples.
+`DECODE_IQ_P25P1_CQPSK_CC_MQ_DISCRIMINATOR` and `DECODE_IQ_P25P2_CC_NOISY_MC_CQPSK` set the variable against a `-m` lock.
+
 - `DECODE_IQ_P25P1_CQPSK_SIMULCAST_NOISY_CC` (`-f1 -mq`) counts CRC-passed TSBKs by their message titles: every
   TSBK that passes its CRC prints its message's title on a line of its own, one space in, and nothing else on this
   capture does (the count equals the TSBK CRC passes a debugger counts at `p25_sm_note_validated_cc()`). It needs at
@@ -1859,6 +1864,15 @@ within the same bound from the landing (today the off-air `dpmr` capture, typed 
 sync (PROVEN and PARTIAL notes so far, the hangtime anchor) and every step attempt, which is the timeline to read when
 a case fails. Steps `noCarrier()` takes between a call's frames are the hangtime working as set and are reported, not
 failed.
+
+#### A digital row on an analog session (issue #1195)
+
+An I/Q replay refuses every retune, so a replayed `-Y` scan never enters a row. `ENGINE_ANALOG_SESSION_SCAN_RIG`
+(`tests/analog_session_scan_rig_check.py`, label `scan-rig`; radio builds, not Windows, and numpy, else skipped) runs
+the real `dsd-neo` at 48 kHz on the paced scene described below, with `ysf_synth` on the air the whole run and a
+one-row map of mode `ysf`: `-fA` opened on the row's own carrier, `-fA` opened on a silent frequency, and `-fM` on the
+carrier, side by side. Each has to tune to the row and then decode ten YSF frames whose FICH passed its CRC, with their
+voice (about 5 s; a leg that does not stops after 60 s).
 
 #### Simplex digital targets on a tunable input (issue #890)
 

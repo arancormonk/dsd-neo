@@ -235,9 +235,9 @@ establish that the transmission is analog.
 P25 Phase 1 is confirmed by a control block whose CRC passes (TSBK, MBT or LCCH MAC)
 or by a call whose identity resolves. A carrier that sends only NIDs, such as a run
 of terminators, or voice whose link control never decodes, is not confirmed: the
-list-decoded NID accepts several percent of random words and the voice link
-control's soft Reed-Solomon decode about a fifth, so neither tells such a carrier
-from noise. That carrier is monitored as NFM with the display above.
+list-decoded NID accepts several percent of random words, and a Reed-Solomon decode
+is the only check the voice link control has (its soft retry passes a few random
+words in 10,000), so neither tells such a carrier from noise. That carrier is monitored as NFM with the display above.
 
 A detection's tone (the CTCSS tone or DCS code on its detail line) is what the analog
 monitor heard, so only an NFM detection has one: a confirmed digital detection is
@@ -347,7 +347,7 @@ reached or since a pause in its signal, reads as Capacity Plus until the next Ti
 system parameters; a change of colour code alone, or Tier III traffic that names no site
 (a channel grant or announcement), leaves a DMR site in place until a checked message
 names another; the colour code shown beside it is always the current one. Voice link control (whose
-Reed-Solomon check accepts random input), a Phase 2 broadcast let through with a failed
+Reed-Solomon decode is its only check), a Phase 2 broadcast let through with a failed
 CRC by `-F`, a secondary control channel or adjacent site broadcast, and any value the
 decoder keeps from earlier, from a hard-set system or from a cache never set it. Each
 detection starts with no site, a site is shown only once the detection's protocol is

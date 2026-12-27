@@ -397,6 +397,7 @@ slco_xpt(dsd_opts* opts, dsd_state* state, int free_lcn, int corrupt) {
     uint8_t payload[28];
     DSD_MEMSET(payload, 0, sizeof(payload));
     put_bits(payload, 0, 0x8, 4);
+    put_bits(payload, 4, 0x68, 8); // Hytera
     put_bits(payload, 12, (uint32_t)free_lcn, 4);
     put_bits(payload, 16, 1, 4);
     slco_send(opts, state, payload, corrupt);

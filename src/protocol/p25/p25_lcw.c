@@ -134,8 +134,8 @@ typedef struct p25_lcw_ctx {
 
 /* Whether a site or system broadcast, or a unit message, in this link control is applied: only one that passed a hard
    RS decode is (the CRC/FEC rule; link control has no CRC of its own). One recovered by the soft-erasure retry, which
-   passes about a quarter of random input, still prints its fields, and says after them that nothing was kept: no
-   neighbor or parked announcement (issue #1136), site, system, identifier, channel map row, service or activity row.
+   passes far more random input than a hard decode, still prints its fields, and says after them that nothing was kept:
+   no neighbor or parked announcement (issue #1136), site, system, identifier, channel map row, service or activity row.
    Call it after the fields are printed and before the first lookup or store. */
 static int
 p25_lcw_checked(const p25_lcw_ctx* ctx) {

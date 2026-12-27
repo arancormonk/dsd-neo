@@ -48,10 +48,11 @@ class ConfigTests(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return path
 
-    def test_repository_config_ignores_both_vendored_trees(self):
+    def test_repository_config_ignores_vendored_and_generated_sources(self):
         globs = [pattern for pattern, _ in tool.read_paths_ignore(CONFIG)]
         self.assertIn("src/third_party/**", globs)
         self.assertIn("android/third_party/**", globs)
+        self.assertIn("build/**/*_autogen/**", globs)
 
     def test_block_lists_with_and_without_indent(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -106,6 +107,10 @@ class MatchTests(unittest.TestCase):
             ("android/third_party/**", "android/third_party/librtlsdr/src/tuner_r82xx.c", True),
             ("android/third_party/**", "android/third_party_x/a.c", False),
             ("android/third_party/**", "tests/io/test_vendored_librtlsdr_async_alloc.c", False),
+            ("build/**/*_autogen/**", "build/dev-debug/src/ui/qt/dsd-neo_ui_qt_autogen/EWIEGA46WW/moc_a.cpp", True),
+            # Compiled only as configured copies of tracked .c.in files, so these stay.
+            ("build/**/*_autogen/**", "build/dev-debug/src/runtime/radioreference/rr_app_key.c", False),
+            ("build/**/*_autogen/**", "build/dev-debug/src/runtime/version/git_ver.c", False),
             ("android/third_party", "android/third_party/a/b.c", True),
             ("android/third_party/", "android/third_party/a.c", True),
             ("src/**/gen", "src/gen/a.c", True),

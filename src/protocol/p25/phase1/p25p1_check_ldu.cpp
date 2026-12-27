@@ -77,8 +77,9 @@ p25p1_rs_24_16_9_soft_reliability(char* data, const char* parity, const uint8_t*
         return 1;
     }
 
-    int erasures[8];
-    int n_ranked = p25p1_build_rs_ranked_erasures(data_reliab, 16, parity_reliab, 8, 4, erasures, 8);
+    int erasures[P25P1_LDU2_ES_MAX_SOFT_ERASURES];
+    int n_ranked = p25p1_build_rs_ranked_erasures(data_reliab, 16, parity_reliab, 8, P25P1_LDU2_ES_MAX_SOFT_ERASURES,
+                                                  erasures, P25P1_LDU2_ES_MAX_SOFT_ERASURES);
     char original_data[16 * 6];
     DSD_MEMCPY(original_data, data, sizeof(original_data));
 

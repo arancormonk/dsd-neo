@@ -161,10 +161,11 @@ bool
 backup_passphrase_ok(const QString& passphrase) {
     QString composed = passphrase.normalized(QString::NormalizationForm_C);
     qsizetype points = 0;
-    for (qsizetype i = 0; i < composed.size(); ++i) {
-        if (composed.at(i).isHighSurrogate() && i + 1 < composed.size() && composed.at(i + 1).isLowSurrogate()) {
-            ++i;
-        }
+    qsizetype i = 0;
+    while (i < composed.size()) {
+        const bool pair =
+            composed.at(i).isHighSurrogate() && i + 1 < composed.size() && composed.at(i + 1).isLowSurrogate();
+        i += pair ? 2 : 1;
         ++points;
     }
     detail::wipe_own(composed);

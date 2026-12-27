@@ -7,10 +7,11 @@
 
 #include <dsd-neo/core/call_channel.h>
 #include <dsd-neo/core/call_state.h>
-#include <dsd-neo/core/constants.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/receive.h>
+#include <dsd-neo/core/receive_types.h>
+#include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
@@ -38,6 +39,8 @@ void dmr_reset_blocks(dsd_opts* opts, dsd_state* state);
 #define DMR_VOICE_EVIDENCE_S  1.0
 /* How long a failed rigctl frequency read is not repeated (real time: the read itself is what blocks). */
 #define DMR_RX_QUERY_RETRY_S  2.0
+/* How old a rigctl reading a parked XPT site's return rests on may be (real time): the rig's own knob announces no move. */
+#define DMR_RX_REREAD_S       5.0
 /* How long after its last accepted voice a slot's voice still counts as live: DMR voice frames are ~60 ms apart. */
 #define DMR_VOICE_STALE_S     0.2
 
@@ -567,6 +570,7 @@ dmr_sm_begin_cc_acquisition(dmr_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* 
     }
     dmr_sm_init_ctx(ctx, opts, state);
     ctx->site_without_cc = site_without_cc;
+    state->dmr_xpt_parked = (uint8_t)(site_without_cc != 0); // a trunk-scan target's own
     if (keep_leave) {
         ctx->cc_leave_request_id = request_id;
         ctx->cc_leave_from_hz = leave_from_hz;
@@ -584,6 +588,173 @@ dmr_sm_begin_cc_acquisition(dmr_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* 
         ctx->cc_rx_generation = dsd_trunk_tuning_generation();
     }
     (void)dmr_cc_resolve_pending(ctx, opts, state, ctx->cc_acquire_start_m);
+}
+
+/* Whether the receiver is still on the carrier read as @p hz under tuning generation @p generation. An unknown reading on
+   either side is told by the generation: no tune was made since. */
+static int
+dmr_sm_still_on(const dmr_sm_ctx_t* ctx, const dsd_opts* opts, long hz, uint64_t generation) {
+    const long receiver_hz = dmr_sm_attributed_receiver(ctx, opts);
+    return hz > 0 && receiver_hz > 0 ? hz == receiver_hz : generation == dsd_trunk_tuning_generation();
+}
+
+static void
+dmr_sm_note_heard_voice(dmr_sm_ctx_t* ctx, const dsd_opts* opts, double heard_m) {
+    if (heard_m >= ctx->heard_voice_m) {
+        ctx->heard_voice_m = heard_m;
+        ctx->heard_voice_hz = dmr_sm_attributed_receiver(ctx, opts);
+        ctx->heard_voice_generation = dsd_trunk_tuning_generation();
+    }
+}
+
+/* The slot's active canonical call as a transmission a heal keeps, 0 for none. */
+static uint64_t
+dmr_sm_active_transmission(const dsd_state* state, int slot) {
+    dsd_call_snapshot call;
+    return dsd_call_state_get(state, (uint8_t)slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
+               ? dsd_call_snapshot_transmission(&call)
+               : 0U;
+}
+
+/* A checked voice LC named the call on @p slot of the carrier the receiver is parked on (dmr_sm_parked_call_t); on a
+   followed carrier there is none. */
+static void
+dmr_sm_note_parked_lc(dmr_sm_ctx_t* ctx, const dsd_opts* opts, const dsd_state* state, int slot, int is_group,
+                      uint32_t target, uint32_t source) {
+    dmr_sm_parked_call_t* call = &ctx->parked_call[slot];
+    if (ctx->state == DMR_SM_TUNED) {
+        DSD_MEMSET(call, 0, sizeof(*call));
+        return;
+    }
+    const uint64_t transmission = dmr_sm_active_transmission(state, slot);
+    const double now_m = dsd_decode_now_mono_s();
+    if (call->target != target || call->is_group != is_group || call->transmission != transmission) {
+        call->since_m = now_m;
+        DSD_MEMSET(&call->received, 0, sizeof(call->received));
+    }
+    dsd_receive_identity received;
+    dsd_receive_identity_current(state, DSD_SYNC_DMR_BS_VOICE_POS, slot, &received);
+    dsd_receive_identity_merge(&call->received, &received);
+    call->target = target;
+    call->source = source;
+    call->is_group = (uint8_t)is_group;
+    call->transmission = transmission;
+    call->carrier_hz = dmr_sm_attributed_receiver(ctx, opts);
+    call->generation = dsd_trunk_tuning_generation();
+    call->lc_m = now_m;
+}
+
+static void
+dmr_sm_note_parked_voice(dmr_sm_ctx_t* ctx, const dsd_state* state, int slot, double heard_m) {
+    dmr_sm_parked_call_t* call = &ctx->parked_call[slot];
+    const uint64_t transmission = dmr_sm_active_transmission(state, slot);
+    if (transmission == 0U && call->target != 0U && call->transmission != 0U) {
+        call->unbound_voice_m = heard_m;
+        return;
+    }
+    call->voice_m = heard_m;
+    call->voice_transmission = transmission;
+    call->unbound_voice_m = 0.0;
+}
+
+/* Voice that waited for its call (dmr_sm_parked_call_t::unbound_voice_m) goes to the one active now. */
+static void
+dmr_sm_bind_parked_voice(dmr_sm_ctx_t* ctx, const dsd_state* state) {
+    for (int s = 0; s < 2; s++) {
+        if (ctx->parked_call[s].unbound_voice_m > 0.0 && dmr_sm_active_transmission(state, s) != 0U) {
+            dmr_sm_note_parked_voice(ctx, state, s, ctx->parked_call[s].unbound_voice_m);
+        }
+    }
+}
+
+/* The slot identity a parked call's record names, for the policies. */
+static void
+dmr_sm_parked_call_identity(const dmr_sm_parked_call_t* call, long carrier_hz, dmr_sm_slot_ctx_t* out) {
+    dmr_sm_slot_identity_set(out, call->is_group ? DSD_CALL_KIND_GROUP_VOICE : DSD_CALL_KIND_PRIVATE_VOICE,
+                             call->target, call->source, call->is_group, 0, DMR_SM_ID_LC, 0, carrier_hz, call->since_m);
+}
+
+/* Whether slot @p s's parked call is wanted and within its time: a hangtime from its last accepted voice, or before its
+   first the two seconds a call's setup may take while its transmission is active. The policies are asked now: a Hold or
+   a lockout set during the call counts. A call refused only because the radio list blocks its talker is still the call
+   heard there: it holds the receiver, muted by the media gates. */
+static int
+dmr_sm_parked_call_wanted(const dmr_sm_ctx_t* ctx, const dsd_opts* opts, const dsd_state* state, int s, double now_m) {
+    const dmr_sm_parked_call_t* call = &ctx->parked_call[s];
+    if (call->target == 0U || !dmr_sm_still_on(ctx, opts, call->carrier_hz, call->generation)) {
+        return 0;
+    }
+    const double tail_s = ctx->hangtime_s > DMR_VOICE_STALE_S ? ctx->hangtime_s : DMR_VOICE_STALE_S;
+    const double voice_m = call->voice_transmission == call->transmission ? call->voice_m : 0.0; // its own alone
+    const int in_time = voice_m > 0.0 ? now_m - voice_m <= tail_s
+                                      : now_m - call->lc_m <= DMR_CAPPLUS_SEED_WINDOW_S
+                                            && call->transmission == dmr_sm_active_transmission(state, s);
+    dsd_receive_identity here;
+    dsd_receive_identity_current(state, DSD_SYNC_DMR_BS_VOICE_POS, s, &here);
+    if (!in_time || !dsd_receive_identity_admitted(opts, &call->received)
+        || dsd_receive_identity_changed(&call->received, &here)) { // another colour code is another repeater
+        return 0;
+    }
+    dmr_sm_slot_ctx_t id;
+    dmr_sm_parked_call_identity(call, call->carrier_hz, &id);
+    dsd_tg_policy_decision decision;
+    return dmr_sm_slot_identity_decision(opts, state, &id, &decision)
+           && (decision.tune_allowed || dsd_tg_policy_decision_only_radio_blocks(&decision));
+}
+
+/* Whether the machine's follow is the one the receiver is on: a voice channel is tuned, and it is this one. Every
+   accepted voice-channel tune names its frequency in the shared trunk_vc_freq and p25_vc_freq and every return clears
+   them, whichever machine made it, so a follow another machine's tune or return took the receiver from is told apart by
+   them (a frequency neither names tells nothing). Both must name another: with trunking off a DMR grant writes the first
+   for display and tunes nothing. */
+static int
+dmr_sm_ctx_follow_current(const dmr_sm_ctx_t* ctx, const dsd_opts* opts, const dsd_state* state) {
+    return ctx->state == DMR_SM_TUNED && opts->trunk_is_tuned == 1
+           && (ctx->vc_freq_hz <= 0 || state->trunk_vc_freq[0] == 0 || state->trunk_vc_freq[0] == ctx->vc_freq_hz
+               || state->p25_vc_freq[0] == ctx->vc_freq_hz);
+}
+
+static int
+dmr_sm_ctx_foreign_follow(const dmr_sm_ctx_t* ctx, const dsd_opts* opts, const dsd_state* state) {
+    return opts->trunk_enable == 1 && opts->trunk_is_tuned == 1 && !dmr_sm_ctx_follow_current(ctx, opts, state);
+}
+
+static void
+dmr_sm_forget_parked_voice(dmr_sm_ctx_t* ctx) {
+    ctx->heard_voice_m = 0.0;
+    ctx->heard_voice_hz = 0;
+    DSD_MEMSET(ctx->parked_call, 0, sizeof(ctx->parked_call));
+    ctx->parked_voice_from_m = dsd_decode_now_mono_s();
+}
+
+/* The follow another machine's tune ended (dmr_sm_retire_superseded_follow()): only this machine's own record of it
+   goes. The calls, the tuner and the shared voice-channel fields are the other machine's. */
+static void
+dmr_sm_ctx_retire_superseded(dmr_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state) {
+    if (!opts || !state || ctx->state != DMR_SM_TUNED || dmr_sm_ctx_follow_current(ctx, opts, state)) {
+        return;
+    }
+    const double tuned_m = ctx->t_tune_m;
+    const double system_from_m = ctx->parked_voice_from_m; // a system replaced since is a later line
+    dmr_sm_slots_reset(ctx);
+    ctx->vc_freq_hz = 0;
+    ctx->vc_lpcn = 0;
+    ctx->vc_channel_kind = (uint8_t)DSD_CALL_CHANNEL_NONE;
+    ctx->vc_tg = ctx->vc_dst = ctx->vc_src = 0;
+    ctx->vc_slot = -1;
+    ctx->vc_identity_known = 0;
+    ctx->vc_status_follow = ctx->vc_status_grant = 0;
+    ctx->t_tune_m = ctx->t_carrier_m = ctx->t_voice_m = 0.0;
+    ctx->receive_check_started_m = 0.0;
+    ctx->receive_check_freq_hz = 0;
+    /* What was heard before this follow is over; a PI heard since the receiver came back is the parked channel's. */
+    dmr_sm_forget_parked_voice(ctx);
+    ctx->parked_voice_from_m = system_from_m > tuned_m ? system_from_m : tuned_m;
+    ctx->cc_rx_freq_hz = 0;
+    ctx->cc_rx_generation = 0U;
+    ctx->t_cc_sync_m = dsd_decode_now_mono_s();
+    state->trunk_sm_force_release = 0; // a release of this follow the tuner deferred: not the next follow's
+    set_state(ctx, opts, DMR_SM_ON_CC, "follow-superseded");
 }
 
 dsd_trunk_tune_result
@@ -629,6 +800,7 @@ dmr_cc_rigctl_frequency(const dsd_opts* opts, dmr_sm_ctx_t* ctx, uint64_t genera
         ctx->rx_seen_hz = freq;
         ctx->rx_seen_generation = generation;
         ctx->rx_query_retry_m = 0.0;
+        ctx->rx_read_m = dsd_realtime_mono_s();
     } else {
         ctx->rx_query_retry_m = dsd_realtime_mono_s() + DMR_RX_QUERY_RETRY_S;
     }
@@ -968,8 +1140,8 @@ dmr_sm_note_cc_activity(const dsd_opts* opts, dsd_state* state, long freq_hz) {
         return;
     }
     dmr_sm_ctx_t* ctx = dmr_cc_activity_context(opts, state);
-    if (!ctx) {
-        return;
+    if (!ctx || ctx->site_without_cc) {
+        return; // a parked XPT site has none: a message that proves another system ended the rule before this
     }
     dmr_cc_note_activity_ctx(ctx, opts, state, freq_hz);
 }
@@ -1924,12 +2096,26 @@ dmr_sm_publish_grant_identity(dmr_sm_ctx_t* ctx, dsd_state* state, int s, int ac
     }
 }
 
+/* Whether a voice sync is on another machine's call. A follow such a call ended is dropped first: voice heard once the
+   receiver is back belongs to the parked channel, never to the grant followed before. */
+static int
+dmr_sm_voice_is_foreign(dmr_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state) {
+    if (!opts || !state || opts->trunk_enable != 1) {
+        return 0;
+    }
+    dmr_sm_ctx_retire_superseded(ctx, opts, state);
+    return dmr_sm_ctx_foreign_follow(ctx, opts, state);
+}
+
 static void
 handle_voice_sync(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot) {
     if (!ctx) {
         return;
     }
 
+    if (dmr_sm_voice_is_foreign(ctx, opts, state)) {
+        return;
+    }
     double now_m = dsd_decode_now_mono_s();
     int s = (slot >= 0 && slot <= 1) ? slot : 0;
 
@@ -1948,6 +2134,10 @@ handle_voice_sync(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot)
        voice (vc_media_heard), not only the next one. */
     update_voice_sync_state(ctx, state, s, accepted, now_m);
     dmr_sm_note_voice_evidence(ctx, state, s, now_m);
+    if (fresh) {
+        dmr_sm_note_heard_voice(ctx, opts, evidence_m);
+        dmr_sm_note_parked_voice(ctx, state, s, evidence_m);
+    }
     dmr_sm_publish_grant_identity(ctx, state, s, fresh, now_m);
     dmr_sm_capplus_seed_apply(ctx, opts, state, s, now_m);
     // Bind the slot's identity to the call this voice is on (the publication above may just have opened it).
@@ -2424,29 +2614,32 @@ dmr_sm_tuned_members(const dmr_sm_ctx_t* ctx, const dsd_opts* opts, const dsd_st
     return members;
 }
 
-/* ON_CC: the slots of the carrier the receiver listens on whose calls (named there by a checked LC or a seed) are live
-   or in their hangtime tail and admitted by the policy. An unknown or blocked call never makes it busy, nor does one on
-   a slot the receive policy does not admit (rejected media never holds the receiver). A call refused only because the
-   radio list blocks its talker is still the call heard there: it holds the receiver, muted by the media gates. */
+/* The slots whose call, heard on the carrier the receiver is parked on, holds it: a wanted one (dmr_sm_parked_call_wanted())
+   still on the air. An unknown, blocked or receive-rejected call never makes it busy, nor does data. */
 static int
-dmr_sm_resident_members(dmr_sm_ctx_t* ctx, const dsd_opts* opts, const dsd_state* state, long carrier_hz,
-                        double now_m) {
+dmr_sm_resident_members(const dmr_sm_ctx_t* ctx, const dsd_opts* opts, const dsd_state* state, double now_m) {
     int members = 0;
     for (int s = 0; s < 2; s++) {
-        const dmr_sm_slot_ctx_t* slot = &ctx->slots[s];
-        if (!dmr_sm_slot_identity_known(slot) || slot->carrier_hz != carrier_hz
-            || !dsd_receive_allows(opts, state, DSD_SYNC_DMR_BS_VOICE_POS, s)) {
-            continue;
-        }
-        const int live = dmr_sm_voice_evidence_m(ctx, state, s, now_m) > 0.0;
-        const int tail = slot->last_active_m > 0.0 && (now_m - slot->last_active_m) < ctx->hangtime_s;
-        dsd_tg_policy_decision decision;
-        if ((live || tail) && dmr_sm_slot_identity_decision(opts, state, slot, &decision)
-            && (decision.tune_allowed || dsd_tg_policy_decision_only_radio_blocks(&decision))) {
+        if (ctx->parked_call[s].transmission == dmr_sm_active_transmission(state, s)
+            && dmr_sm_parked_call_wanted(ctx, opts, state, s, now_m)) {
             members |= 1 << s;
         }
     }
     return members;
+}
+
+/* DMR mono (-fr) plays one slot: on a parked XPT channel, where no follow names it, that of the wanted call on the air
+   there. A slot whose own such call goes on keeps it; the site's end gives the default back (dmr_sm_land_site()). */
+static void
+dmr_sm_select_parked_mono_slot(const dmr_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state) {
+    if (!ctx->site_without_cc || ctx->state == DMR_SM_TUNED) {
+        return;
+    }
+    const int members = dmr_sm_resident_members(ctx, opts, state, dsd_decode_now_mono_s());
+    const int slot = state->dmr_mono_slot == 1 ? 1 : 0;
+    if (!(members & (1 << slot)) && (members & (1 << (slot ^ 1)))) {
+        state->dmr_mono_slot = slot ^ 1;
+    }
 }
 
 /* Whether identity @p id is a data grant's still awaiting its call while slot @p s carries an active transmission: that
@@ -2484,6 +2677,19 @@ dmr_sm_active_call_holds_hold(const dsd_opts* opts, const dsd_state* state, int 
     return dmr_sm_slot_identity_decision(opts, state, &voice, &decision) && decision.tg_hold_match;
 }
 
+/* The identity slot @p s's call holds the carrier with (@p out): on a parked one its record's, which a loss of its signal
+   leaves standing, else the slot's record on @p carrier_hz, else the followed grant's. 0 when nothing names it. */
+static int
+dmr_sm_member_identity(const dmr_sm_ctx_t* ctx, int s, long carrier_hz, dmr_sm_slot_ctx_t* out) {
+    if (ctx->state != DMR_SM_TUNED) {
+        dmr_sm_parked_call_identity(&ctx->parked_call[s], carrier_hz, out);
+        return out->target != 0U;
+    }
+    *out = ctx->slots[s];
+    return (dmr_sm_slot_identity_known(out) && out->carrier_hz == carrier_hz)
+           || (s == ctx->vc_slot && dmr_sm_grant_identity(ctx, out));
+}
+
 /* Describe each slot of @p members that holds a call to the preemption ledger by its identity (the slot's record on the
    held carrier, else the followed grant's); a slot that holds none, or one whose identity is unknown, is cleared. An
    unbound data grant never stands for the slot's active transmission (dmr_sm_data_grant_not_slot_call()): that call is
@@ -2497,9 +2703,8 @@ dmr_sm_describe_member_slots(const dmr_sm_ctx_t* ctx, const dsd_opts* opts, dsd_
             (void)dsd_tg_policy_clear_active_call(state, s);
             continue;
         }
-        dmr_sm_slot_ctx_t id = ctx->slots[s];
-        const int named = (dmr_sm_slot_identity_known(&id) && id.carrier_hz == out->carrier_hz)
-                          || (s == ctx->vc_slot && ctx->state == DMR_SM_TUNED && dmr_sm_grant_identity(ctx, &id));
+        dmr_sm_slot_ctx_t id;
+        const int named = dmr_sm_member_identity(ctx, s, out->carrier_hz, &id);
         if (!named || dmr_sm_data_grant_not_slot_call(state, s, &id)) {
             out->unknown_identity = 1;
             (void)dsd_tg_policy_clear_active_call(state, s);
@@ -2534,10 +2739,10 @@ dmr_sm_describe_held_calls(dmr_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* s
             members = dmr_sm_tuned_members(ctx, opts, state, now_m, hold);
         }
         out->held = !dmr_sm_tuned_holds_nothing(ctx, hold, members);
-    } else if (ctx->state == DMR_SM_ON_CC) {
+    } else {
         out->carrier_hz = dmr_cc_current_frequency(opts, ctx);
         if (out->carrier_hz > 0) {
-            members = dmr_sm_resident_members(ctx, opts, state, out->carrier_hz, now_m);
+            members = dmr_sm_resident_members(ctx, opts, state, now_m);
             out->held = members != 0;
             out->resident = out->held;
         }
@@ -2724,7 +2929,8 @@ dmr_sm_follow_grant(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const d
                     dmr_sm_displace_e displace) {
     /* A validated grant on a completed probe proves where to return, even
      * before the next ALOHA/system-parameters message arrives. */
-    if (ctx->cc_acquiring && opts->trunk_is_tuned == 0 && dsd_trunk_tuning_frame_is_current(ctx->cc_rx_generation)) {
+    if (ctx->cc_acquiring && !ctx->site_without_cc && opts->trunk_is_tuned == 0
+        && dsd_trunk_tuning_frame_is_current(ctx->cc_rx_generation)) {
         dmr_cc_note_activity_ctx(ctx, opts, state, ctx->cc_probe_freq_hz);
     }
     double now_m = dsd_decode_now_mono_s();
@@ -3132,6 +3338,16 @@ dmr_sm_event_origin_known(const dmr_sm_event_t* ev) {
     return ev->origin == DMR_SM_ORIGIN_GRANT || ev->origin == DMR_SM_ORIGIN_STATUS;
 }
 
+/* Whether a grant may touch the machine's calls or the tuner: not under another machine's follow, and while an XPT site's
+   parking stands only its own channel statuses (a grant that proves another system ended that parking before it got
+   here). */
+static int
+dmr_sm_grant_may_steer(const dmr_sm_ctx_t* ctx, const dsd_opts* opts, const dsd_state* state,
+                       const dmr_sm_event_t* ev) {
+    return !dmr_sm_ctx_foreign_follow(ctx, opts, state)
+           && (!ctx->site_without_cc || ev->origin == DMR_SM_ORIGIN_STATUS);
+}
+
 static dmr_sm_grant_result_e
 dmr_sm_submit_grant_ctx(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const dmr_sm_event_t* ev) {
     if (!ctx || !ev || !opts || !state) {
@@ -3140,6 +3356,10 @@ dmr_sm_submit_grant_ctx(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, con
     if (!dmr_sm_event_origin_known(ev)) {
         sm_log(opts, "grant-origin-unknown");
         return DMR_SM_GRANT_REFUSED;
+    }
+    if (!dmr_sm_grant_may_steer(ctx, opts, state, ev)) {
+        sm_log(opts, "grant-not-this-site");
+        return DMR_SM_GRANT_REFUSED; // it ends nothing and takes nothing
     }
     dsd_trunk_recovery_note_protocol(state, DSD_TRUNK_RECOVERY_DMR);
     // The slots' identities as of their canonical calls now: an in-place grant matches the calls they name.
@@ -3188,7 +3408,7 @@ dmr_sm_note_grant_assignment(dsd_opts* opts, dsd_state* state, const dmr_sm_even
         return 0;
     }
     dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
-    if (!ctx->initialized) {
+    if (!ctx->initialized || !dmr_sm_grant_may_steer(ctx, opts, state, ev)) {
         return 0;
     }
     // The slots' identities as of their canonical calls now, as dmr_sm_submit_grant() compares them.
@@ -3231,7 +3451,7 @@ dmr_sm_lc_channel(const dmr_sm_ctx_t* ctx, int slot, long carrier_hz, dmr_sm_slo
 }
 
 void
-dmr_sm_note_lc_identity(const dsd_opts* opts, const dsd_state* state, int slot, dsd_call_kind kind, uint32_t target,
+dmr_sm_note_lc_identity(const dsd_opts* opts, dsd_state* state, int slot, dsd_call_kind kind, uint32_t target,
                         uint32_t source) {
     if (!opts || !state || opts->trunk_enable != 1 || slot < 0 || slot > 1 || target == 0U) {
         return;
@@ -3240,10 +3460,20 @@ dmr_sm_note_lc_identity(const dsd_opts* opts, const dsd_state* state, int slot, 
     if (!ctx->initialized) {
         return;
     }
+    if (dmr_sm_ctx_foreign_follow(ctx, opts, state)) {
+        return; // the call is another machine's carrier's
+    }
+    dmr_sm_ctx_retire_superseded(ctx, opts, state);
+    if (dsd_receive_allows(opts, state, DSD_SYNC_DMR_BS_VOICE_POS, slot)) {
+        dmr_sm_note_heard_voice(ctx, opts, dsd_decode_now_mono_s()); // the call's setup, before its first voice
+    }
+    dmr_sm_bind_parked_voice(ctx, state);
+    dmr_sm_note_parked_lc(ctx, opts, state, slot, kind != DSD_CALL_KIND_PRIVATE_VOICE, target, source);
+    dmr_sm_select_parked_mono_slot(ctx, opts, state);
     long carrier_hz = 0;
     if (ctx->state == DMR_SM_TUNED) {
         carrier_hz = ctx->vc_freq_hz;
-    } else if (ctx->state == DMR_SM_ON_CC) {
+    } else {
         carrier_hz = dmr_cc_current_frequency(opts, ctx);
     }
     if (carrier_hz <= 0) {
@@ -3363,12 +3593,30 @@ dmr_sm_tick_ready(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, double no
     return dmr_cc_resolve_pending(ctx, opts, state, now_m);
 }
 
+/* The tick of the state the machine is in, once nothing comes before it. */
+static void
+dmr_sm_tick_state(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, double now_m) {
+    switch (ctx->state) {
+        case DMR_SM_IDLE: dmr_sm_tick_idle_cold_start(ctx, opts, state, now_m); break;
+        case DMR_SM_ON_CC: tick_on_cc(ctx, opts, state, now_m); break;
+        case DMR_SM_TUNED: tick_tuned(ctx, opts, state, now_m, ctx->hangtime_s, ctx->grant_timeout_s); break;
+        case DMR_SM_HUNTING: dmr_cc_hunt(ctx, opts, state, now_m); break;
+    }
+}
+
 void
 dmr_sm_tick_ctx(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state) {
     if (!ctx) {
         return;
     }
-    if (!dsd_trunk_dmr_recovery_allowed(opts, state)) {
+    /* Another machine's call has the receiver: this one's deadlines never take it back, and a follow it had is over,
+       whoever owns recovery now. A follow whose tuned flag was cleared (a skip or a lockout ends the call first) is still
+       this machine's to return. */
+    if (opts && state && ctx->initialized && dmr_sm_ctx_foreign_follow(ctx, opts, state)) {
+        dmr_sm_ctx_retire_superseded(ctx, opts, state);
+        return;
+    }
+    if (!opts || !state || !dsd_trunk_dmr_recovery_allowed(opts, state)) {
         dmr_sm_tick_not_admitted(ctx, opts, state);
         return;
     }
@@ -3377,31 +3625,17 @@ dmr_sm_tick_ctx(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state) {
         dmr_sm_init_ctx(ctx, opts, state);
     }
 
-    double now_m = dsd_decode_now_mono_s();
-    double hangtime = ctx->hangtime_s;
-    double grant_timeout = ctx->grant_timeout_s;
+    const double now_m = dsd_decode_now_mono_s();
     if (!dmr_sm_tick_ready(ctx, opts, state, now_m)) {
         return;
     }
     dmr_sm_slot_identities_refresh(ctx, state, now_m);
-
-    switch (ctx->state) {
-        case DMR_SM_IDLE: dmr_sm_tick_idle_cold_start(ctx, opts, state, now_m); break;
-
-        case DMR_SM_ON_CC:
-            if (!opts || opts->trunk_is_tuned != 1) {
-                tick_on_cc(ctx, opts, state, now_m);
-            } else if (state) {
-                /* A voice channel the receiver is on outside a follow the machine tracks is judged as a followed
-                   grant's. */
-                (void)dmr_sm_receive_check(ctx, opts, state, state->trunk_vc_freq[0], now_m, grant_timeout);
-            }
-            break;
-
-        case DMR_SM_TUNED: tick_tuned(ctx, opts, state, now_m, hangtime, grant_timeout); break;
-
-        case DMR_SM_HUNTING: dmr_cc_hunt(ctx, opts, state, now_m); break;
+    dmr_sm_bind_parked_voice(ctx, state);
+    dmr_sm_select_parked_mono_slot(ctx, opts, state);
+    if (dmr_sm_resident_call(ctx, opts, state)) {
+        return; // no probe leaves a wanted call heard on the parked channel, its hangtime included
     }
+    dmr_sm_tick_state(ctx, opts, state, now_m);
 }
 
 void
@@ -3414,6 +3648,7 @@ dmr_sm_cold_start_note_retune(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* stat
     ctx->rx_seen_hz = 0;
     ctx->rx_seen_generation = 0U;
     ctx->rx_query_retry_m = 0.0;
+    dmr_sm_forget_parked_voice(ctx);
     if (ctx->cold_start_hunt) {
         // Parks keeping a window that runs from the move, once settled; the probe is not where the receiver is.
         ctx->cold_start_armed_m = now_m;
@@ -3451,30 +3686,230 @@ dmr_sm_cold_start_note_retune(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* stat
     set_state(ctx, opts, DMR_SM_ON_CC, "operator-move");
 }
 
-void
-dmr_sm_note_xpt_site(const dsd_opts* opts, dsd_state* state) {
-    if (!state) {
+/* Where an XPT message was heard: read anew from a rigctl peer, whose own knob announces no move, when the site changed
+   (@p same_site 0) or the last reading is DMR_RX_REREAD_S old. A read that fails leaves the record of the same site standing.
+   Found elsewhere, the calls heard before are the other channel's (decided limit: one heard there since the knob was
+   turned is known again from its next LC). */
+static long
+dmr_sm_landing_frequency(dmr_sm_ctx_t* ctx, const dsd_opts* opts, int same_site) {
+    const double last_read_m = ctx->rx_read_m;
+    const long recorded_hz = dmr_cc_current_frequency(opts, ctx);
+    if (opts->use_rigctl != 1 || ctx->rx_read_m > last_read_m
+        || (same_site && dsd_realtime_mono_s() - ctx->rx_read_m < DMR_RX_REREAD_S)) {
+        return recorded_hz;
+    }
+    const long read_hz = dmr_cc_rigctl_frequency(opts, ctx, dsd_trunk_tuning_generation(), 0);
+    if (read_hz == recorded_hz || (read_hz <= 0 && same_site)) {
+        return recorded_hz;
+    }
+    if (read_hz <= 0) {
+        ctx->rx_seen_hz = 0; // another site, and nothing says where: not the last one's channel
+        ctx->rx_seen_generation = 0U;
+    }
+    ctx->cc_rx_freq_hz = 0; // where a tune put the receiver, which the reading (rx_seen_hz) replaces
+    ctx->cc_rx_generation = 0U;
+    dmr_sm_forget_parked_voice(ctx);
+    return read_hz > 0 ? read_hz : 0;
+}
+
+/* The return moves to @p freq (0: none): the shared one a trunk-scan revisit and a call's release go to, and with
+   @p anchor the machine's own. */
+static void
+dmr_sm_move_return(dmr_sm_ctx_t* ctx, dsd_state* state, long freq, int anchor) {
+    ctx->cc_freq_hz = anchor ? freq : 0;
+    state->trunk_cc_freq = freq;
+    if (state->p25_cc_freq != freq) {
+        state->p25_cc_freq = 0; // the alias every shared return prefers: an earlier owner's, elsewhere
+    }
+}
+
+/* The machine lands on the frequency a system-naming message was heard on (@p without_cc: an XPT site's): its return,
+   unconfirmed, with a fresh listening window. A machine at rest (IDLE) or in a startup hunt keeps its state, holds no
+   receiver attribution, and once the site has a control channel somewhere no unconfirmed anchor to revisit. A tuner that
+   cannot say where it is leaves no return at all, never the one of the channel left. */
+static void
+dmr_sm_land_site(dmr_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state, int without_cc) {
+    const long freq = dmr_sm_landing_frequency(ctx, opts, ctx->site_without_cc == without_cc);
+    const int at_rest = ctx->state == DMR_SM_IDLE || ctx->cold_start_hunt;
+    const double now_m = dsd_decode_now_mono_s();
+    ctx->site_without_cc = without_cc;
+    state->dmr_xpt_parked = (uint8_t)(without_cc != 0);
+    ctx->cc_confirmed = 0;
+    if (!without_cc) {
+        state->dmr_mono_slot = 0; // no parked call's any more (dmr_sm_select_parked_mono_slot())
+    }
+    if (freq > 0 || opts->use_rigctl == 1 || opts->audio_in_type == AUDIO_IN_RTL) {
+        dmr_sm_move_return(ctx, state, freq > 0 ? freq : 0, without_cc || !at_rest);
+    }
+    if (at_rest) {
+        if (ctx->state == DMR_SM_IDLE && ctx->cold_start_armed_m > 0.0) {
+            ctx->cold_start_armed_m = now_m;
+        }
         return;
     }
-    dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
-    ctx->site_without_cc = 1;
-    dsd_trunk_recovery_note_protocol(state, DSD_TRUNK_RECOVERY_DMR);
-    /* The site parks where it identified itself (a probe's completed frequency included), not on a frequency recovery
-       left: anchor-only recovery would otherwise return there and never look again. A followed call is no parking. */
-    if (opts && opts->trunk_is_tuned != 1 && ctx->state != DMR_SM_TUNED) {
-        const long freq = dmr_cc_current_frequency(opts, ctx);
-        if (freq > 0) {
-            ctx->cc_freq_hz = freq;
-            state->trunk_cc_freq = freq; // the return a trunk-scan revisit and a call's release go to
+    if (freq > 0) {
+        ctx->cc_probe_freq_hz = freq;
+        ctx->cc_rx_freq_hz = freq;
+        ctx->cc_rx_generation = dsd_trunk_tuning_generation();
+    }
+    ctx->cc_acquiring = 0;
+    ctx->cc_window_lost = 0;
+    ctx->cc_retry_after_m = 0.0;
+    ctx->cc_tune_superseded = 0;
+    ctx->cc_settle_waited = 0;
+    ctx->t_cc_sync_m = now_m;
+    set_state(ctx, opts, DMR_SM_ON_CC, without_cc ? "site-without-cc" : "site-replaced");
+}
+
+void
+dmr_sm_note_site_system(const dsd_opts* opts, dsd_state* state, uint8_t trunk) {
+    if (!opts || !state || trunk == (uint8_t)DSD_RXID_DMR_TRUNK_NONE) {
+        return;
+    }
+    const int xpt = trunk == (uint8_t)DSD_RXID_DMR_TRUNK_XPT;
+    if (opts->trunk_enable != 1) {
+        if (xpt && opts->trunk_is_tuned == 0) {
+            dmr_cc_note_monitor_frequency(opts, state, 0); // the channel shown, as any control message's
         }
+        return;
+    }
+    dmr_sm_ctx_t* ctx = dmr_cc_activity_context(opts, state);
+    if (!ctx) {
+        return;
+    }
+    if (!ctx->initialized) {
+        dmr_sm_init_ctx(ctx, opts, state);
+    }
+    dmr_sm_ctx_retire_superseded(ctx, opts, state);
+    if (xpt || ctx->site_without_cc) {
+        dsd_trunk_recovery_note_protocol(state, DSD_TRUNK_RECOVERY_DMR);
+        dmr_sm_land_site(ctx, opts, state, xpt);
     }
 }
 
 void
-dmr_sm_note_system_replaced(dmr_sm_ctx_t* ctx) {
-    if (ctx) {
-        ctx->site_without_cc = 0;
+dmr_sm_note_system_replaced(dmr_sm_ctx_t* ctx, dsd_state* state) {
+    if (!ctx) {
+        return;
     }
+    dmr_sm_forget_parked_voice(ctx); // the old system's calls hold nothing for the new one
+    if (!ctx->site_without_cc) {
+        return;
+    }
+    if (state && ctx->state != DMR_SM_TUNED) {
+        state->dmr_mono_slot = 0; // as at a site's end on the air (dmr_sm_land_site())
+    }
+    const long parked_hz = ctx->cc_freq_hz;
+    if (ctx->cc_tune_request_id == 0U) {
+        ctx->cc_acquiring = 0; // a finished return to the old parking is no probe of the new system
+        ctx->cc_probe_freq_hz = 0;
+    }
+    dmr_sm_note_receiver_unknown(ctx); // a rigctl peer may have been turned by hand since it was read
+    ctx->site_without_cc = 0;
+    ctx->cc_freq_hz = 0;
+    ctx->t_cc_sync_m = dsd_decode_now_mono_s();
+    /* Another owner's own control channel, validated since, may be the same frequency: that return stays. */
+    if (state) {
+        state->dmr_xpt_parked = 0U;
+    }
+    if (!state || parked_hz <= 0
+        || (state->trunk_recovery_protocol != (int)DSD_TRUNK_RECOVERY_DMR
+            && state->trunk_recovery_protocol != (int)DSD_TRUNK_RECOVERY_UNKNOWN)) {
+        return;
+    }
+    if (state->trunk_cc_freq == parked_hz) {
+        state->trunk_cc_freq = 0;
+    }
+    if (state->p25_cc_freq == parked_hz) {
+        state->p25_cc_freq = 0;
+    }
+}
+
+int
+dmr_sm_control_message_steers(const dsd_opts* opts, const dsd_state* state) {
+    const dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
+    return opts && state
+           && (opts->trunk_enable != 1 || (!ctx->site_without_cc && !dmr_sm_ctx_foreign_follow(ctx, opts, state)));
+}
+
+int
+dmr_sm_return_not_its_own(const dsd_opts* opts, const dsd_state* state) {
+    const dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
+    return opts && state && opts->trunk_scan_enabled != 1 && ctx->state == DMR_SM_IDLE && !ctx->cold_start_hunt
+           && ctx->cc_freq_hz == 0 && state->trunk_cc_freq != 0 && state->p25_cc_freq == 0;
+}
+
+int
+dmr_sm_control_move_allowed(const dsd_opts* opts, const dsd_state* state) {
+    return dmr_sm_control_message_steers(opts, state) && !dmr_sm_resident_call(dmr_sm_get_ctx(), opts, state);
+}
+
+int
+dmr_sm_xpt_message_steers(const dsd_opts* opts, const dsd_state* state) {
+    const dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
+    return opts && state && opts->trunk_enable == 1 && ctx->site_without_cc
+           && (opts->trunk_is_tuned != 1 || dmr_sm_ctx_follow_current(ctx, opts, state));
+}
+
+int
+dmr_sm_foreign_follow(const dsd_opts* opts, const dsd_state* state) {
+    return opts && state && dmr_sm_ctx_foreign_follow(dmr_sm_get_ctx(), opts, state);
+}
+
+void
+dmr_sm_retire_superseded_follow(const dsd_opts* opts, dsd_state* state) {
+    dmr_sm_ctx_retire_superseded(dmr_sm_get_ctx(), opts, state);
+}
+
+/* Whether slot @p s holds a PI header still waiting for its call (dmr_pi_precall_fresh()), checked by the standard or by
+   its vendor, no older than @p window_s and heard on this carrier. */
+static int
+dmr_sm_pi_waits(const dmr_sm_ctx_t* ctx, const dsd_opts* opts, const dsd_state* state, int s, double now_m,
+                double window_s) {
+    const double held_m = state->dmr_pi_precall_m[s];
+    if (state->dmr_pi_precall_rx[s] == 0U && state->dmr_pi_precall_ev[s] == (uint8_t)DSD_CALL_KID_EVIDENCE_NONE) {
+        return 0;
+    }
+    return held_m > 0.0 && held_m >= ctx->parked_voice_from_m && now_m - held_m <= window_s
+           && dsd_receive_allows(opts, state, DSD_SYNC_DMR_BS_VOICE_POS, s);
+}
+
+int
+dmr_sm_voice_heard(const dsd_opts* opts, const dsd_state* state, double window_s) {
+    if (!opts || !state || (opts->trunk_scan_enabled == 1 && !dsd_trunk_scan_hook_dmr_ctx())) {
+        return 0;
+    }
+    const double now_m = dsd_decode_now_mono_s();
+    const dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
+    if (ctx->heard_voice_m > 0.0 && now_m - ctx->heard_voice_m <= window_s
+        && dmr_sm_still_on(ctx, opts, ctx->heard_voice_hz, ctx->heard_voice_generation)) {
+        return 1;
+    }
+    const double pi_window_s = window_s < DMR_PI_PRECALL_HOLD_S ? window_s : DMR_PI_PRECALL_HOLD_S;
+    return dmr_sm_pi_waits(ctx, opts, state, 0, now_m, pi_window_s)
+           || dmr_sm_pi_waits(ctx, opts, state, 1, now_m, pi_window_s);
+}
+
+int
+dmr_sm_parked_voice_held(const dsd_opts* opts, const dsd_state* state) {
+    const dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
+    return opts && state && opts->trunk_enable == 1 && opts->trunk_is_tuned != 1 && ctx->state != DMR_SM_TUNED
+           && dmr_sm_voice_heard(opts, state, ctx->hangtime_s);
+}
+
+int
+dmr_sm_resident_call(const dmr_sm_ctx_t* ctx, const dsd_opts* opts, const dsd_state* state) {
+    if (!ctx || !opts || !state || ctx->state == DMR_SM_TUNED) {
+        return 0;
+    }
+    const double now_m = dsd_decode_now_mono_s();
+    return dmr_sm_parked_call_wanted(ctx, opts, state, 0, now_m)
+           || dmr_sm_parked_call_wanted(ctx, opts, state, 1, now_m);
+}
+
+long
+dmr_sm_listening_frequency(const dsd_opts* opts) {
+    return opts ? dmr_cc_current_frequency(opts, dmr_sm_get_ctx()) : 0;
 }
 
 void
@@ -3702,11 +4137,10 @@ dmr_sm_init(const dsd_opts* opts, const dsd_state* state) {
  * ============================================================================ */
 
 void
-dmr_sm_on_neighbor_update(dsd_opts* opts, dsd_state* state, const long* freqs, int count) {
-    if (!state || !freqs || count <= 0) {
+dmr_sm_on_neighbor_update(const dsd_opts* opts, dsd_state* state, const long* freqs, int count) {
+    if (!opts || !state || !freqs || count <= 0 || opts->trunk_enable != 1 || dmr_sm_foreign_follow(opts, state)) {
         return;
     }
-    UNUSED(opts);
 
     for (int i = 0; i < count; i++) {
         long f = freqs[i];

@@ -762,8 +762,7 @@ test_followed_voice_channel_frequency_reaches_the_voice_call(void) {
     assert(dsd_call_state_get(&state, 0U, &call) > 0);
     assert(call.frequency_hz == 0);
 
-    // Hytera XPT site status raises trunk_is_tuned on the rest channel even with trunking off; a grant frequency left
-    // in trunk_vc_freq is still not this carrier.
+    // A tuned flag left with trunking off follows nothing: a grant frequency in trunk_vc_freq is still not this carrier.
     dsd_state_ext_free_all(&state);
     DSD_MEMSET(&state, 0, sizeof(state));
     opts.trunk_enable = 0;
@@ -4092,12 +4091,23 @@ test_completed_slco_connect_plus_and_xpt_update_site_state(void) {
     DSD_MEMSET(&state, 0, sizeof(state));
     DSD_MEMSET(slco, 0, sizeof(slco));
     write_bits_u64(slco, 0U, 0x8U, 4U);
+    write_bits_u64(slco, 4U, 0x68U, 8U); // Hytera
     write_bits_u64(slco, 12U, 6U, 4U);
     write_bits_u64(slco, 16U, 2U, 4U);
     write_bits_u64(slco, 20U, 0x5AU, 8U);
     run_completed_slco(&opts, &state, slco);
     assert(strcmp(state.dmr_branding_sub, "XPT ") == 0);
     assert(strcmp(state.dmr_site_parms, "Free LCN - 6 ") == 0);
+}
+
+/* The machine follows a call, on the frequency the case names in trunk_vc_freq or none, from an XPT site (@p xpt) or
+   not: a tuned flag without it would be another machine's follow. */
+static void
+follow_a_call(int xpt) {
+    dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
+    dmr_sm_init_ctx(ctx, NULL, NULL);
+    ctx->state = DMR_SM_TUNED;
+    ctx->site_without_cc = xpt;
 }
 
 static void
@@ -4123,6 +4133,7 @@ test_completed_slco_capacity_plus_hold_returns_to_rest_channel(void) {
     state.trunk_chan_map[4] = 851250000L;
     s_tune_to_cc_calls = 0;
     s_tune_to_cc_freq = 0;
+    follow_a_call(0);
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){
         .tune_to_cc_request = capture_tune_to_cc,
     });
@@ -4165,6 +4176,7 @@ test_completed_slco_opcode15_without_motorola_byte_holds_nothing(void) {
     state->trunk_chan_map[4] = 851250000L;
     s_tune_to_cc_calls = 0;
     s_tune_to_cc_freq = 0;
+    follow_a_call(0);
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){
         .tune_to_cc_request = capture_tune_to_cc,
     });
@@ -4209,6 +4221,7 @@ test_completed_slco_capacity_plus_hold_ignored_on_tier3(void) {
     run_completed_slco(opts, state, slco);
     assert(dsd_rxid_dmr_layout_trunk(state) == (uint8_t)DSD_RXID_DMR_TRUNK_TIER3);
     s_tune_to_cc_calls = 0;
+    follow_a_call(0);
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = capture_tune_to_cc});
     DSD_MEMSET(slco, 0, sizeof(slco));
     write_bits_u64(slco, 0U, 0xFU, 4U);
@@ -4247,6 +4260,7 @@ test_completed_slco_capacity_plus_rest_field_zero_names_no_channel(void) {
         state->trunk_chan_map[0] = 451112500L;
         state->trunk_chan_map[16] = 851500000L;
         s_tune_to_cc_calls = 0;
+        follow_a_call(0);
         dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = capture_tune_to_cc});
         write_bits_u64(slco, 0U, 0xFU, 4U);
         write_bits_u64(slco, 4U, 0x10U, 8U); // Motorola: Capacity Plus
@@ -4297,6 +4311,7 @@ test_completed_slco_capacity_plus_hold_needs_a_mapped_rest(void) {
     state.dmrburstL = state.dmrburstR = 16;
     state.trunk_cc_freq = 851000000L; // the old alias
     s_tune_to_cc_calls = 0;
+    follow_a_call(0);
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = capture_tune_to_cc});
     write_bits_u64(slco, 0U, 0xFU, 4U);
     write_bits_u64(slco, 4U, 0x10U, 8U); // Motorola: Capacity Plus
@@ -4362,6 +4377,7 @@ test_completed_slco_xpt_identifies_the_site(void) {
     dmr_sm_ctx_t* ctx = dmr_sm_get_ctx();
     assert(dmr_sm_cold_start_due(ctx, &opts, &state));
     write_bits_u64(slco, 0U, 0x8U, 4U);
+    write_bits_u64(slco, 4U, 0x68U, 8U); // Hytera
     write_bits_u64(slco, 12U, 1U, 4U);
     run_completed_slco(&opts, &state, slco);
     assert(state.trunk_recovery_protocol == DSD_TRUNK_RECOVERY_DMR && ctx->site_without_cc);
@@ -4384,9 +4400,13 @@ test_completed_slco_xpt_hold_does_not_start_cc_hunt(void) {
     state.trunk_chan_map[11] = 852000000L; // Free LCN 6 maps to LSN 11.
     dmr_sm_init(&opts, &state);
     dsd_trunk_recovery_note_protocol(&state, DSD_TRUNK_RECOVERY_DMR);
+    dmr_sm_get_ctx()->site_without_cc = 1; // a call followed from an XPT site
+    dmr_sm_get_ctx()->state = DMR_SM_TUNED;
+    dmr_sm_get_ctx()->vc_freq_hz = 853000000L;
     s_tune_to_cc_calls = 0;
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = capture_tune_to_cc});
     write_bits_u64(slco, 0U, 0x8U, 4U);
+    write_bits_u64(slco, 4U, 0x68U, 8U); // Hytera
     write_bits_u64(slco, 12U, 6U, 4U);
     run_completed_slco(&opts, &state, slco);
     assert(s_tune_to_cc_calls == 1 && s_tune_to_cc_freq == 852000000L);
@@ -4419,12 +4439,14 @@ slco_hold_hops(int xpt, dsd_call_kind kind, uint64_t target, uint64_t source, ui
     state->trunk_chan_map[4] = 851250000L;  // Capacity Plus rest LSN 4
     state->trunk_chan_map[11] = 852000000L; // XPT free LCN 6 (LSN 11)
     dmr_sm_init(opts, state);
+    follow_a_call(xpt);
     seed_voice_call(state, 0U, kind, target, source);
     seed_voice_call(state, 1U, DSD_CALL_KIND_GROUP_VOICE, 22U, 202U);
     s_tune_to_cc_calls = 0;
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = capture_tune_to_cc});
     if (xpt) {
         write_bits_u64(slco, 0U, 0x8U, 4U);
+        write_bits_u64(slco, 4U, 0x68U, 8U); // Hytera
         write_bits_u64(slco, 12U, 6U, 4U);
     } else {
         write_bits_u64(slco, 0U, 0xFU, 4U);
@@ -4480,8 +4502,10 @@ test_slco_xpt_free_lcn_hint(void) {
         dmr_sm_init(&opts, &state);
         s_tune_to_cc_calls = 0;
         s_tune_to_cc_freq = 0;
+        follow_a_call(1);
         dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = capture_tune_to_cc});
         write_bits_u64(slco, 0U, 0x8U, 4U);
+        write_bits_u64(slco, 4U, 0x68U, 8U); // Hytera
         write_bits_u64(slco, 12U, cases[i].free_lcn, 4U);
         run_completed_slco(&opts, &state, slco);
         if (cases[i].lsn == 0) {
@@ -4785,6 +4809,137 @@ test_cach_short_lc_lines_follow_the_burst_context(void) {
     }
 }
 
+static dsd_trunk_tune_result s_hop_result;
+
+static dsd_trunk_tune_result
+refuse_tune_to_cc(dsd_opts* opts, dsd_state* state, long int freq, int ted_sps, uint64_t request_id) {
+    (void)capture_tune_to_cc(opts, state, freq, ted_sps, request_id);
+    return s_hop_result;
+}
+
+/* A session parked on 852 MHz, on an XPT site (@p xpt) or not. */
+static void
+park_session(dsd_opts* opts, dsd_state* state, int xpt) {
+    dsd_state_ext_free_all(state);
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    DSD_MEMSET(state, 0, sizeof(*state));
+    opts->trunk_enable = opts->frame_dmr = 1;
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->rtlsdr_center_freq = 852000000U;
+    state->trunk_cc_freq = 852000000L;
+    dmr_sm_init(opts, state);
+    dmr_sm_get_ctx()->site_without_cc = xpt;
+}
+
+/* What the short LCs and the voice LCs say of the site the receiver is parked on (issue #960): Hytera's opcode 8 sets
+   the XPT rule only with its 0x68, Motorola's opcode 15 ends it, and those a scrambled XPT short LC can read as leave it;
+   the XPT call alert sets it and a Capacity Plus voice LC ends it from a header or terminator, never embedded. */
+static void
+test_lcs_name_the_parked_site(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+
+    static const struct {
+        uint8_t slco;
+        uint8_t vendor;
+        int before;
+        int after;
+    } k_slc[] = {{0x8U, 0x68U, 0, 1}, {0x8U, 0x00U, 0, 0}, {0x8U, 0x10U, 0, 0}, {0xFU, 0x10U, 1, 0},
+                 {0xFU, 0x68U, 1, 1}, {0x2U, 0x00U, 1, 1}, {0x3U, 0x00U, 1, 1}, {0x9U, 0x00U, 1, 1},
+                 {0xAU, 0x00U, 1, 1}, {0x1U, 0x00U, 1, 1}};
+
+    for (size_t i = 0; i < sizeof k_slc / sizeof k_slc[0]; i++) {
+        uint8_t slco[36] = {0};
+        park_session(&opts, &state, k_slc[i].before);
+        write_bits_u64(slco, 0U, k_slc[i].slco, 4U);
+        write_bits_u64(slco, 4U, k_slc[i].vendor, 8U);
+        run_completed_slco(&opts, &state, slco);
+        assert(dmr_sm_get_ctx()->site_without_cc == k_slc[i].after);
+        assert(!k_slc[i].before || !k_slc[i].after || !dmr_sm_get_ctx()->cc_confirmed);
+    }
+    for (uint8_t type = 1U; type <= 3U; type++) {
+        uint8_t bits[96] = {0};
+        uint32_t irr = 0U;
+        park_session(&opts, &state, 0);
+        build_regular_flco(bits, 0x09U, 0x68U, 0U, 100U, 1234U);
+        dmr_flco(&opts, &state, bits, 1U, &irr, type);
+        assert(dmr_sm_get_ctx()->site_without_cc == (type != 3U));
+
+        DSD_MEMSET(bits, 0, sizeof bits);
+        irr = 0U;
+        park_session(&opts, &state, 1);
+        build_regular_flco(bits, 0x04U, 0x10U, 0U, 100U, 1234U);
+        write_bits_u64(bits, 51U, 3U, 5U); // rest LSN 3
+        dmr_flco(&opts, &state, bits, 1U, &irr, type);
+        assert(dmr_sm_get_ctx()->site_without_cc == (type == 3U));
+        assert((state.dmr_rest_channel == 3) == (type != 3U));
+    }
+    // A radio's own transmission names no site.
+    uint8_t alert[96] = {0};
+    uint32_t alert_irr = 0U;
+    park_session(&opts, &state, 0);
+    state.synctype = DSD_SYNC_DMR_MS_DATA;
+    build_regular_flco(alert, 0x09U, 0x68U, 0U, 100U, 1234U);
+    dmr_flco(&opts, &state, alert, 1U, &alert_irr, 2U);
+    assert(!dmr_sm_get_ctx()->site_without_cc);
+    // An LC that ends the rule names DMR the owner again, or nothing would hunt.
+    uint8_t rest[96] = {0};
+    uint32_t rest_irr = 0U;
+    park_session(&opts, &state, 1);
+    state.trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    build_regular_flco(rest, 0x04U, 0x10U, 0U, 100U, 1234U);
+    write_bits_u64(rest, 51U, 3U, 5U);
+    dmr_flco(&opts, &state, rest, 1U, &rest_irr, 1U);
+    assert(!dmr_sm_get_ctx()->site_without_cc && state.trunk_recovery_protocol == DSD_TRUNK_RECOVERY_DMR);
+    dsd_state_ext_free_all(&state);
+}
+
+/* A Hold hop the tuner refuses or defers leaves the return where it was; none goes to the channel the receiver is on,
+   from another machine's call, or on a short LC of the other kind of site. */
+static void
+test_slco_hold_hop_guards(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static const dsd_trunk_tune_result k_refusals[] = {DSD_TRUNK_TUNE_RESULT_FAILED, DSD_TRUNK_TUNE_RESULT_DEFERRED};
+    for (int xpt = 0; xpt <= 1; xpt++) {
+        for (int c = 0; c < 5; c++) { // refused, deferred, already there, a foreign follow, the other system's short LC
+            uint8_t slco[36] = {0};
+            park_session(&opts, &state, c == 4 ? !xpt : xpt);
+            state.tg_hold = 99U;
+            state.p25_cc_freq = 852000000L;
+            state.dmrburstL = state.dmrburstR = 16;
+            const long dest = c == 2 ? 852000000L : 853000000L;
+            state.trunk_chan_map[xpt ? 11 : 4] = dest;
+            if (c == 3) {
+                opts.trunk_is_tuned = 1;
+                state.trunk_vc_freq[0] = 854000000L;
+            }
+            if (c == 4) { // heard on the followed call, where it proves nothing of the site parked on
+                dmr_sm_get_ctx()->state = DMR_SM_TUNED;
+                opts.trunk_is_tuned = 1;
+            }
+            s_tune_to_cc_calls = 0;
+            s_hop_result = c < 2 ? k_refusals[c] : DSD_TRUNK_TUNE_RESULT_OK;
+            dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = refuse_tune_to_cc});
+            write_bits_u64(slco, 0U, xpt ? 0x8U : 0xFU, 4U);
+            write_bits_u64(slco, 4U, xpt ? 0x68U : 0x10U, 8U);
+            write_bits_u64(slco, xpt ? 12U : 16U, xpt ? 6U : 4U, 4U);
+            run_completed_slco(&opts, &state, slco);
+            dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
+            assert(s_tune_to_cc_calls == (c < 2 ? 1 : 0));
+            assert(state.trunk_cc_freq == 852000000L && state.p25_cc_freq == 852000000L);
+            if (c == 0) { // taken: every name of the return moves with it
+                s_hop_result = DSD_TRUNK_TUNE_RESULT_OK;
+                dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = refuse_tune_to_cc});
+                run_completed_slco(&opts, &state, slco);
+                dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
+                assert(state.trunk_cc_freq == 853000000L && state.p25_cc_freq == 0);
+            }
+        }
+    }
+    dsd_state_ext_free_all(&state);
+}
+
 int
 main(void) {
     InitAllFecFunction();
@@ -4881,6 +5036,8 @@ main(void) {
     test_completed_slco_xpt_hold_does_not_start_cc_hunt();
     test_completed_slco_hold_on_slot_by_either_private_party();
     test_slco_xpt_free_lcn_hint();
+    test_lcs_name_the_parked_site();
+    test_slco_hold_hop_guards();
     test_completed_slco_capacity_plus_hold_needs_a_mapped_rest();
     test_completed_slco_capacity_plus_hold_on_the_rest_keeps_it();
     test_completed_slco_xpt_identifies_the_site();

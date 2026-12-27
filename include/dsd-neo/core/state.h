@@ -2478,6 +2478,9 @@ struct dsd_state {
        (dmr_confidence_note_voice_burst()), 0 never; cleared with the slot's voice gate. A followed call's hangtime runs
        from it: a voice sync alone, which a rejected burst can carry, never holds the call. */
     double dmr_confidence_voice_m[2];
+    /* 1 while the DMR trunk machine holds the parking of a Hytera XPT site, which has no control channel
+       (dmr_sm_ctx_t::site_without_cc, issue #960): published for the frontends, written by the machine alone. */
+    uint8_t dmr_xpt_parked;
     /* Decode-clock seconds an NXDN frame's own CRCs last confirmed its transmission (nxdn_confirm_end_frame()), 0
        never. Decoder thread only, never cleared: the NXDN control-channel hunt and the P25 startup hunt restart their
        windows from it. */
@@ -4015,6 +4018,11 @@ struct dsd_state {
      * start, or the last forget of a landing (dsd_engine_scan_y_stay_begin()). The -Y no-check status is shown on such
      * a stay until it moves past it, as on a landed row's visit until a call. */
     uint32_t scan_y_stay_call_seq;
+    /* 1 while a typed -Y scan on an analog session has yet to enter its first row (issue #1195): a carrier on the
+     * opening frequency, or noise with the squelch open, is then no scan activity, so it cannot hold the scan off its
+     * rows for good. The monitor still plays and records it. The engine decides it at every no-carrier pass
+     * (dsd_engine_channel_scan_note_opening_stay()); a row's commit and the scan's end clear it. */
+    uint8_t scan_y_opening_stay;
     int scan_voice_gate_roll_seen;
     uint8_t scan_voice_gate_hold_seen;
     uint8_t scan_voice_gate_phase;

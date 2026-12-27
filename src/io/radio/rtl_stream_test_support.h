@@ -1770,6 +1770,28 @@ typedef struct rtl_stream_test_older_analog_request_result {
 int rtl_stream_test_older_analog_request_across_familyless_retune(int kind, int row_symbol_profile, int attach_digital,
                                                                   rtl_stream_test_older_analog_request_result* out);
 
+/* What waits in the live request queue when a digital row's retune lands (rtl_stream_test_queued_profile_across_row()). */
+enum {
+    RTL_STREAM_TEST_QUEUED_ROW_PROFILE =
+        0,                                /* the row left's DMR profile, with the plain digital request it comes with */
+    RTL_STREAM_TEST_QUEUED_PROFILE_ALONE, /* a DMR profile that leaves the CQPSK state alone (-1), on its own */
+    RTL_STREAM_TEST_QUEUED_CQPSK_TOGGLE,  /* the DSP menu's CQPSK on, which carries no symbol rate */
+    RTL_STREAM_TEST_QUEUED_AFTER_RETUNE   /* the first, made after the row's retune was queued */
+};
+
+typedef struct rtl_stream_test_queued_profile_result {
+    int rc;
+    int outcome;                            /* rtl_stream_receive_request_outcome() of the last request queued */
+    rtl_stream_test_front_end_state landed; /* once the row's retune landed */
+    rtl_stream_test_front_end_state after;  /* at the demod thread's next block boundary */
+} rtl_stream_test_queued_profile_result;
+
+/* A DMR session's stream with @p queued waiting for the demod thread when an NXDN48 row's retune, which carries no
+ * family, lands (issue #1195). With @p row_keeps_cqpsk the retune names no CQPSK state (-1), as a P25 grant's under
+ * DSD_NEO_CQPSK. */
+int rtl_stream_test_queued_profile_across_row(int queued, int row_keeps_cqpsk,
+                                              rtl_stream_test_queued_profile_result* out);
+
 typedef struct rtl_stream_test_monitor_return_result {
     int open_rc;
     int cqpsk_on;                 /* demod_state::cqpsk_enable once the DSP menu's CQPSK-on toggle was taken */
@@ -2207,8 +2229,9 @@ enum {
     RTL_STREAM_TEST_SYMBOL_P25_C4FM_EXPLICIT = 4,  /* P25 on C4FM: CQPSK off, 4800 sym/s, the P25 C4FM channel filter,
                                                       the target's own choice (modulation=c4fm) */
     RTL_STREAM_TEST_SYMBOL_DMR_FSK_EXPLICIT = 5, /* DMR on the FSK discriminator, as a DMR trunk-scan target runs it */
-    /* P25 whose profile leaves the CQPSK state to the stream (cqpsk_enable -1), with the P25 CQPSK channel filter: what
-       a P25 target with no modulation queues under -mq while DSD_NEO_CQPSK is set. The decoder times it for CQPSK. */
+    /* P25 whose profile leaves the CQPSK state to the stream (cqpsk_enable -1), with the P25 CQPSK channel filter. The
+       engine names the state in every P25 request since issue #967; this covers the stream's handling of one that does
+       not. The caller times it for CQPSK. */
     RTL_STREAM_TEST_SYMBOL_P25_CQPSK_UNSET = 6,
 };
 

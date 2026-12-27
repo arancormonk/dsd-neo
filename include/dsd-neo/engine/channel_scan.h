@@ -305,6 +305,10 @@ int dsd_engine_channel_scan_owed_recovery_due(dsd_state* state, double now_m);
  * clock) in @p deadline_m and the span it was armed with in @p span_s, so a live -t edit does not reshape a countdown
  * already running; 0 when none is armed (one read, no lookup). Reads only; never arms. */
 int dsd_engine_channel_scan_owed_recovery_window(const dsd_state* state, double* deadline_m, double* span_s);
+/** Decide dsd_state::scan_y_opening_stay (issue #1195): 1 while a typed -Y scan on an analog session (-fA, -fM) has
+ * entered none of its rows, can land on a digital one, and tunes what the session hears. The no-carrier pass calls it
+ * ahead of its step, so a map imported mid-run, an avoid and a scan started from the menu all count. Decoder thread. */
+void dsd_engine_channel_scan_note_opening_stay(const dsd_opts* opts, dsd_state* state);
 /** Whether a -Y scan sitting on an avoided row (dsd_engine_channel_scan_on_avoided_row()) steps off it now (issue
  * #644): ahead of its carrier, its dwell and an operator hold, as a trunk scan's departure goes. Only with somewhere to
  * go (a row a step can land on: dsd_engine_channel_scan_reachable_rows()), no tune of the scan's still in flight (a

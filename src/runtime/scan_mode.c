@@ -525,20 +525,6 @@ dsd_scan_mode_suspended_effective(const dsd_state* state) {
     return scope && scope->suspended ? &scope->effective : NULL;
 }
 
-static int
-scan_configured_digital(const dsd_opts* opts, int configured_analog_only) {
-    return (configured_analog_only == 1 && opts->m17encoder != 1) ? 0 : 1;
-}
-
-int
-dsd_scan_mode_configured_digital(const dsd_opts* opts, const dsd_state* state) {
-    if (!opts) {
-        return 0;
-    }
-    const dsd_scan_settings* configured = dsd_scan_mode_configured_view(state);
-    return scan_configured_digital(opts, configured ? configured->analog_only : opts->analog_only);
-}
-
 /* Whether the target @p scope runs makes its own CQPSK choice, which stands over DSD_NEO_CQPSK where its tune lands out
  * of the analog family (issue #583), and the CQPSK state the row lands with, in @p out_cqpsk. The choice is the
  * target's under --trunk-scan for a P25 target with a modulation value (auto, c4fm or cqpsk), whose state is the
@@ -583,10 +569,10 @@ scan_scope_cqpsk_choice(const dsd_opts* opts, const scan_scope* scope, int decod
 /* The rate a row with @p symbol_rate_hz (0: no symbol clock) is timed for; see dsd_scan_mode_symbol_timing_rate_hz().
  * @p cqpsk_explicit says @p cqpsk is the target's own choice (scan_scope_cqpsk_choice(), which gives both). @p row is
  * the live scope of the row being timed, which records the landing decision this timing used (NULL: the configured
- * decoder, no row). */
+ * decoder, no row). The settings in force say whether the digital family lands: a typed digital row's do on an analog
+ * session too, whatever mode is configured (issue #1195). */
 static int
-scan_timing_rate_hz(const dsd_opts* opts, scan_scope* row, int configured_digital, int symbol_rate_hz, int cqpsk,
-                    int cqpsk_explicit) {
+scan_timing_rate_hz(const dsd_opts* opts, scan_scope* row, int symbol_rate_hz, int cqpsk, int cqpsk_explicit) {
     const int input_rate = dsd_opts_current_input_timing_rate(opts);
     const int timed_digital_family = row && row->timed_digital_family;
     if (row) {
@@ -595,7 +581,7 @@ scan_timing_rate_hz(const dsd_opts* opts, scan_scope* row, int configured_digita
     if (opts->audio_in_type != AUDIO_IN_RTL) {
         return input_rate;
     }
-    if (symbol_rate_hz > 0 && configured_digital
+    if (symbol_rate_hz > 0 && !dsd_opts_is_analog_family(opts)
         && (timed_digital_family || dsd_rtl_stream_metrics_hook_family_landing_after_pending())) {
         /* The tune switches the family, and the output rate with it, only once it lands on the demod thread. It
            lands the digital family whenever the engine attaches one to it, by the same answer (issue #583): the
@@ -627,8 +613,7 @@ dsd_scan_mode_symbol_timing_rate_hz(const dsd_opts* opts, const dsd_state* state
     scan_scope* scope = scan_scope_get(state);
     int landing_cqpsk = 0;
     const int cqpsk_explicit = scan_scope_cqpsk_choice(opts, scope, cqpsk, &landing_cqpsk);
-    return scan_timing_rate_hz(opts, scope, dsd_scan_mode_configured_digital(opts, state), symbol_rate_hz,
-                               landing_cqpsk, cqpsk_explicit);
+    return scan_timing_rate_hz(opts, scope, symbol_rate_hz, landing_cqpsk, cqpsk_explicit);
 }
 
 int
@@ -684,9 +669,8 @@ dsd_scan_mode_take_timed_digital_family(const dsd_state* state) {
     return 1;
 }
 
-/* Time the decoder for the row @p scope describes. The scope's own configured baseline says whether the configured
- * mode is digital: dsd_opts already holds the row's class here, and the configured view is gone while suspended. An
- * analog row has no symbol clock and keeps the live rate. The live scope records the decision, @p scope itself or,
+/* Time the decoder for the row @p scope describes, whose class dsd_opts already holds here. An analog row has no symbol
+ * clock and keeps the live rate. The live scope records the decision, @p scope itself or,
  * for a row dsd_scan_mode_prepare() stages on a temporary scope, the one its tune is prepared under. */
 static void
 scan_scope_apply_timing(const dsd_opts* opts, dsd_state* state, const scan_scope* scope,
@@ -698,8 +682,7 @@ scan_scope_apply_timing(const dsd_opts* opts, dsd_state* state, const scan_scope
     if (live) {
         live->timed_cqpsk = cqpsk_explicit ? landing_cqpsk : -1;
     }
-    const int rate_hz = scan_timing_rate_hz(opts, live, scan_configured_digital(opts, scope->configured.analog_only),
-                                            clock_hz, landing_cqpsk, cqpsk_explicit);
+    const int rate_hz = scan_timing_rate_hz(opts, live, clock_hz, landing_cqpsk, cqpsk_explicit);
     const int sps = dsd_opts_compute_sps_rate(opts, profile.symbol_rate_hz, rate_hz);
     dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), profile.symbol_rate_hz);
     state->sps_hunt_idx = (int)profile.sps_profile_index;
@@ -1195,7 +1178,7 @@ dsd_scan_mode_updating(const dsd_state* state) {
  * configured one (the scope is still suspended); a front end on the digital family needs nothing. */
 static void
 scan_configured_retime(const dsd_opts* opts, dsd_state* state) {
-    if (opts->audio_in_type != AUDIO_IN_RTL || !scan_configured_digital(opts, opts->analog_only)
+    if (opts->audio_in_type != AUDIO_IN_RTL || dsd_opts_is_analog_family(opts)
         || !dsd_rtl_stream_metrics_hook_analog_family_active()) {
         return;
     }
@@ -1205,7 +1188,7 @@ scan_configured_retime(const dsd_opts* opts, dsd_state* state) {
     }
     /* The configured decoder is no target: its switch lands where an open of the mode would. It is no row either, so
        the row's landing decision is left as it is. */
-    const int rate_hz = scan_timing_rate_hz(opts, NULL, 1, profile.symbol_rate_hz, state->rf_mod == 1, 0);
+    const int rate_hz = scan_timing_rate_hz(opts, NULL, profile.symbol_rate_hz, state->rf_mod == 1, 0);
     const int sps = dsd_opts_compute_sps_rate(opts, profile.symbol_rate_hz, rate_hz);
     dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), profile.symbol_rate_hz);
 }

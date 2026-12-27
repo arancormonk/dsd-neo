@@ -920,6 +920,46 @@ test_older_analog_request_does_not_undo_a_typed_row_retune(void) {
     return rc;
 }
 
+/* A command that republishes the digital row on air (a DMR inversion, say) just before the scan steps to another
+ * digital row (issue #1195): the new row's retune can land before the demod thread takes the old row's profile, which
+ * then put 4800 sym/s and its filter back over the NXDN48 row for its whole visit. The retune, whose own profile is
+ * complete, retires every older one that carries a symbol rate. It keeps a CQPSK toggle, a request newer than itself,
+ * and everything where it names no CQPSK state of its own. */
+static int
+test_a_row_retune_retires_the_profile_of_the_row_left(void) {
+    static const struct {
+        const char* label;
+        int queued;
+        int row_keeps_cqpsk;
+        int rate_after;
+        int cqpsk_after;
+        int outcome;
+    } cases[] = {
+        {"old row's profile", RTL_STREAM_TEST_QUEUED_ROW_PROFILE, 0, 2400, 0, RTL_STREAM_RX_REQUEST_REPLACED},
+        {"profile alone", RTL_STREAM_TEST_QUEUED_PROFILE_ALONE, 0, 2400, 0, RTL_STREAM_RX_REQUEST_SETTLED},
+        {"CQPSK toggle", RTL_STREAM_TEST_QUEUED_CQPSK_TOGGLE, 0, 2400, 1, RTL_STREAM_RX_REQUEST_SETTLED},
+        {"CQPSK toggle, grant", RTL_STREAM_TEST_QUEUED_CQPSK_TOGGLE, 1, 2400, 1, RTL_STREAM_RX_REQUEST_SETTLED},
+        {"profile alone, grant", RTL_STREAM_TEST_QUEUED_PROFILE_ALONE, 1, 4800, 0, RTL_STREAM_RX_REQUEST_SETTLED},
+        {"newer profile", RTL_STREAM_TEST_QUEUED_AFTER_RETUNE, 0, 4800, 0, RTL_STREAM_RX_REQUEST_SETTLED},
+    };
+
+    int rc = 0;
+    for (const auto& c : cases) {
+        rtl_stream_test_queued_profile_result r;
+        DSD_MEMSET(&r, 0, sizeof r);
+        rc |= expect_int(c.label, rtl_stream_test_queued_profile_across_row(c.queued, c.row_keeps_cqpsk, &r), 0);
+        rc |= expect_int(c.label, r.rc, 0);
+        rc |= expect_int(c.label, r.landed.symbol_rate_hz, 2400);
+        rc |= expect_int(c.label, r.after.symbol_rate_hz, c.rate_after);
+        rc |= expect_int(c.label, r.after.cqpsk_enable, c.cqpsk_after);
+        if (c.rate_after == 2400 && !c.cqpsk_after) {
+            rc |= expect_int(c.label, r.after.channel_profile, r.landed.channel_profile);
+        }
+        rc |= expect_int(c.label, r.outcome, c.outcome);
+    }
+    return rc;
+}
+
 /* The DSP menu's CQPSK toggle back to the monitor under -fA or -fM (svc_toggle_rtl_cqpsk()) is the analog request
  * alone: taken, it enters the monitor of the kind asked for at its width with CQPSK off; refused where it lands (a
  * retune moved the rate below what the width needs), it leaves the front end on CQPSK, never on a CQPSK-off profile
@@ -2158,6 +2198,7 @@ main(void) {
     rc |= test_typed_row_retune_after_scan_leave_keeps_the_monitor();
     rc |= test_digital_scan_leave_keeps_the_session_profile();
     rc |= test_older_analog_request_does_not_undo_a_typed_row_retune();
+    rc |= test_a_row_retune_retires_the_profile_of_the_row_left();
     rc |= test_monitor_return_from_cqpsk_is_the_analog_request_alone();
     rc |= test_am_requests_against_running_stream();
     rc |= expect_int("AM accepted with no stream",

@@ -1018,7 +1018,7 @@ test_typed_scan_tune_boundaries(void) {
 /* Issue #526: a typed -Y map mixing nfm and digital rows, through the real noCarrier() step and
  * the real scanner tune. Each nfm row queues the analog monitor at its own width (the configured
  * one when the row sets none) with no symbol profile; the digital row after it puts the front end
- * back on the digital family, but only because the configured mode is digital. A width the front
+ * back on the digital family, on an analog session as on a digital one (issue #1195). A width the front
  * end refuses skips the row without tuning, and a failed hop off an nfm row never applies a symbol
  * profile over the monitor that is still running. */
 int
@@ -1060,14 +1060,19 @@ test_typed_scan_nfm_rows_switch_family(int configured_analog) {
         rc |= expect_true("row width", dsd_channel_profile_set(state, 1, profile) == 0);
     }
 
-    /* Row 0, DMR: a digital session's front end is digital already, so nothing is attached. On an
-       analog session the typed digital row keeps the monitor family. */
+    /* Row 0, DMR: a digital session's front end is digital already, so nothing is attached. An analog
+       session's leaves the monitor for the row, -t after the pass that finds the scan waiting for it. */
+    if (configured_analog) {
+        state->last_cc_sync_time = time(NULL) - 11;
+        noCarrier(opts, state);
+        rc |= expect_true("the scan's first pass starts the hangtime", g_rtl_tune_calls == 0);
+    }
     state->last_cc_sync_time = time(NULL) - 11;
     noCarrier(opts, state);
     rc |= expect_true("dmr row committed", state->lcn_freq_roll == 1 && opts->frame_dmr && !opts->analog_only);
-    rc |= expect_true("dmr row attaches no family", g_analog_attach_calls == 0);
-    rc |=
-        expect_true("dmr row symbol profile", g_rtl_symbol_rate_hz == 4800 && g_rtl_analog_family == configured_analog);
+    rc |= expect_true("dmr row attaches the digital family off the monitor only",
+                      g_analog_attach_calls == (configured_analog ? 1 : 0));
+    rc |= expect_true("dmr row symbol profile", g_rtl_symbol_rate_hz == 4800 && g_rtl_analog_family == 0);
 
     /* Row 1, NFM with --nfm-bandwidth-hz 12500. */
     state->last_cc_sync_time -= 11;
@@ -1093,13 +1098,13 @@ test_typed_scan_nfm_rows_switch_family(int configured_analog) {
                       g_request_demod_calls == requests_before && g_rtl_analog_family == 1 && !g_pending_active);
     g_rtl_tune_result = RTL_STREAM_TUNE_OK;
 
-    /* Row 3, DMR after NFM: back to the digital family only on a digital session. */
+    /* Row 3, DMR after NFM: back to the digital family. */
     state->lcn_freq_roll = 3;
     state->last_cc_sync_time -= 11;
     noCarrier(opts, state);
     rc |= expect_true("digital row after nfm", state->lcn_freq_roll == 4 && opts->frame_dmr && !opts->analog_only
                                                    && opts->analog_nfm_bandwidth_hz == 20000);
-    rc |= expect_true("digital row family", g_rtl_analog_family == configured_analog && g_rtl_symbol_rate_hz == 4800);
+    rc |= expect_true("digital row family", g_rtl_analog_family == 0 && g_rtl_symbol_rate_hz == 4800);
 
     /* A width the front end refuses: the row is skipped without a tune. Only the retune profile queued for it is
        dropped: the profile the front end runs is not requested again, which on the digital family would re-apply the

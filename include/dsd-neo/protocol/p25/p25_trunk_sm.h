@@ -672,12 +672,12 @@ int p25_sm_on_external_cc_tune(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* sta
  * Restricted to the phases the session decodes first (-f1 FDMA only, -f2 TDMA only). The base is the stored type
  * (dsd_state::p25_cc_is_tdma 1 TDMA, else FDMA); where the base rate failed at this frequency and the other has not,
  * the other; where both failed, the row is cleared and the base is used. Each non-base pick is logged
- * (`event=cc_rate_pick`). Never writes the stored type. Call once per real tune entry, for its destination. With -m3
- * or DSD_NEO_CQPSK set it returns DSD_P25_CC_PHASE_NONE: control-channel tunes use the stored type as before; there is
- * no alternate-rate trial. Only the
- * machine's own control-channel tunes pick (its release return, its hunt and startup probes): a trunk-scan park, the
- * engine's no-carrier return and the manual commands tune the stored type, and if it is wrong there, the machine's next
- * acquisition timeout and hunt recover through this pick.
+ * (`event=cc_rate_pick`). Never writes the stored type. Call once per real tune entry, for its destination. With -m2,
+ * -m3 or DSD_NEO_CQPSK set it returns DSD_P25_CC_PHASE_NONE: control-channel tunes land by the stored type
+ * (dsd_trunk_tuning_p25_cc_lands_tdma()); there is no alternate-rate trial. Only the machine's own control-channel tunes
+ * pick (its release return, its hunt and startup probes): a trunk-scan park, the engine's no-carrier return and the
+ * manual commands do not, and if the stored type is wrong there, the machine's next acquisition timeout and hunt recover
+ * through this pick, where none of those stops it.
  */
 int p25_cc_rate_pick(const dsd_opts* opts, dsd_state* state, long freq_hz);
 

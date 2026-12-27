@@ -1302,15 +1302,21 @@ test_on_cc_clear_arms_no_forced_release(void) {
     check_on_cc_clear_arms_no_forced_release(0x10U);
 }
 
-/* An idle XPT status marks the receiver tuned (RTL or rigctl input) while the machine stays on the control channel.
-   The encryption lockout's synthesized clear there arms no forced release, so the next followed grant is kept; while a
+/* On an idle XPT site the receiver is parked and follows nothing. The encryption lockout's synthesized clear there arms no forced release, so the next followed grant is kept; while a
    call is followed the same clear still releases it. */
 static void
-test_xpt_idle_tuned_lockout_clear_arms_no_forced_release(void) {
+test_xpt_idle_lockout_clear_arms_no_forced_release(void) {
     init_env();
     dmr_sm_note_cc_activity(&opts, &state, CC_HZ);
-    assert(dmr_sm_get_ctx()->state == DMR_SM_ON_CC);
-    opts.trunk_is_tuned = 1; // as dmr_cspdu_xpt_update_cc_from_input() leaves it
+    uint8_t bits[196] = {0};
+    uint8_t bytes[24] = {0x0A, 0x68};
+    for (int i = 0; i < 16; ++i) {
+        bits[i] = (uint8_t)((bytes[i / 8] >> (7 - (i % 8))) & 1);
+    }
+    state.synctype = DSD_SYNC_DMR_BS_DATA_POS;
+    dmr_cspdu(&opts, &state, bits, bytes, 1, 0);
+    assert(dmr_sm_get_ctx()->state == DMR_SM_ON_CC && dmr_sm_get_ctx()->site_without_cc);
+    assert(opts.trunk_is_tuned == 0);
     state.dmrburstL = 9;
     state.dmrburstR = 9;
     state.currentslot = 0;
@@ -1318,8 +1324,10 @@ test_xpt_idle_tuned_lockout_clear_arms_no_forced_release(void) {
     assert(state.trunk_sm_force_release == 0);
     assert(dmr_sm_get_ctx()->state == DMR_SM_ON_CC);
 
-    opts.trunk_is_tuned = 0;
-    dmr_sm_emit_group_grant_slot(&opts, &state, VC_HZ, /*lpcn*/ 20, /*slot*/ 0, /*tg*/ 1234, /*src*/ 42);
+    dmr_sm_event_t ev = dmr_sm_ev_group_grant(VC_HZ, 1, 123, 0);
+    ev.slot = 0;
+    ev.origin = DMR_SM_ORIGIN_STATUS; // an XPT site's own status names the call
+    assert(dmr_sm_submit_grant(&opts, &state, &ev) == DMR_SM_GRANT_FOLLOWED);
     assert(opts.trunk_is_tuned == 1);
     dmr_sm_tick_ctx(dmr_sm_get_ctx(), &opts, &state);
     dmr_sm_tick_ctx(dmr_sm_get_ctx(), &opts, &state);
@@ -1380,7 +1388,7 @@ main(int argc, char** argv) {
     test_vendor_fid_clear_unchanged();
     test_vendor_fid_clear_fff_bits_not_refused();
     test_on_cc_clear_arms_no_forced_release();
-    test_xpt_idle_tuned_lockout_clear_arms_no_forced_release();
+    test_xpt_idle_lockout_clear_arms_no_forced_release();
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
     dsd_state_ext_free_all(&state);
     printf("DMR_T3_FORCE_RELEASE: OK\n");

@@ -400,6 +400,20 @@ if(NOT WIN32)
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
         add_test(
+            NAME TOOLS_FETCH_PINNED_FILE
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_fetch_pinned_file.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        add_test(
+            NAME TOOLS_CI_PIN_LINUXDEPLOY_EXCLUDELIST
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_ci_pin_linuxdeploy_excludelist.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        add_test(
             NAME TOOLS_CHECK_WORKFLOW_DOWNLOAD_PINS
             COMMAND
                 ${DSD_NEO_BASH_EXECUTABLE}
@@ -26091,6 +26105,22 @@ if(DSD_HAS_RADIO)
                     PROPERTIES LABELS "scan-rig" SKIP_RETURN_CODE 77 TIMEOUT 240
                 )
             endif()
+            # A digital row of a -Y scan on an analog session (issue #1195), on the same paced scene at 48 kHz: three
+            # runs side by side, -fA opened on the YSF row's own carrier, -fA opened on a silent frequency, and -fM on
+            # the carrier. Each has to enter the row and decode YSF frames whose FICH passed its CRC, with their voice.
+            # About 5 s in real time (a failing leg stops at 60 s). numpy, so CTest reports it skipped where the tests'
+            # Python has none.
+            add_test(
+                NAME ENGINE_ANALOG_SESSION_SCAN_RIG
+                COMMAND
+                    ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/analog_session_scan_rig_check.py
+                    $<TARGET_FILE:dsd-neo> ${_DSD_NEO_IQ_FIXTURE_DIR}
+            )
+            set_tests_properties(
+                ENGINE_ANALOG_SESSION_SCAN_RIG
+                PROPERTIES LABELS "scan-rig" SKIP_RETURN_CODE 77 TIMEOUT 180
+            )
             # Signal search identifies TETRA end to end (issue #748): dsd-neo_test_signal_search_rig runs the search
             # the app starts (app-control queue, observer and history store) at the 72 kHz DSP bandwidth on the same
             # paced rtl_tcp scene, with the real-air TETRA call and marginal control channel fixtures, a synthetic
@@ -26525,6 +26555,54 @@ if(DSD_HAS_RADIO)
     set_tests_properties(
         DECODE_IQ_P25P2_CC_NOISY
         PROPERTIES LABELS "iq-decode" TIMEOUT 120
+    )
+    # DSD_NEO_CQPSK names the chain the stream runs, and the decoder reads that chain on a P25 profile, whatever a -m
+    # lock says or a Phase 2 sync suggests (issue #967). Before, the decoder ran its CQPSK modulation on discriminator
+    # samples under =0 (none of the 42 lines that name the site here, 1 of the 10 SACCHs) and C4FM on CQPSK symbols under
+    # -mc with =1 (none of the 7).
+    dsd_neo_add_iq_decode_test(
+        DECODE_IQ_P25P1_CQPSK_CC_MQ_DISCRIMINATOR
+        p25p1_cqpsk_cc
+        "-f1 -mq"
+        "WACN: 92065"
+        "Sync: NXDN"
+        30
+    )
+    dsd_neo_add_iq_decode_test(
+        DECODE_IQ_P25P2_CC_WEAK_DISCRIMINATOR
+        p25p2_cc_weak
+        "-f2 -X BEE00164161"
+        "P25p2 SACCH  MAC_IDLE"
+        "DUID ERR 10"
+        6
+    )
+    dsd_neo_add_iq_decode_test(
+        DECODE_IQ_P25P2_CC_NOISY_MC_CQPSK
+        p25p2_cc_noisy
+        "-f2 -mc -X BEE00164161"
+        "P25p2 SACCH  MAC_IDLE"
+        "DUID ERR 10"
+        4
+    )
+    set_tests_properties(
+        DECODE_IQ_P25P1_CQPSK_CC_MQ_DISCRIMINATOR
+        DECODE_IQ_P25P2_CC_WEAK_DISCRIMINATOR
+        PROPERTIES ENVIRONMENT "DSD_NEO_CQPSK=0"
+    )
+    # A set that decodes P25 beside DMR shares the 4800/4 profile with it: -mg keeps its GFSK decoder and the DMR filter
+    # there under =1, where taking the running CQPSK chain between bursts lost every voice burst of this call.
+    dsd_neo_add_iq_decode_test(
+        DECODE_IQ_DMR_VOICE_MG_CQPSK
+        dmr_voice_synth
+        "-ft -mg"
+        "Color Code=02 \\| VC"
+        ""
+        45
+    )
+    set_tests_properties(
+        DECODE_IQ_P25P2_CC_NOISY_MC_CQPSK
+        DECODE_IQ_DMR_VOICE_MG_CQPSK
+        PROPERTIES ENVIRONMENT "DSD_NEO_CQPSK=1"
     )
     # A clear BS voice call on slot 1 (slot 2 idle) from the DMR test generator (issue #729).
     dsd_neo_add_iq_decode_test(

@@ -3790,6 +3790,19 @@ test_carrier_stamp_does_not_need_audio_out(void) {
     assert(state.last_vc_sync_time != 0 && state.last_vc_sync_time_m > 0.0);
     assert(g_monitor_blocks == 0);
 
+    /* Before a typed scan's first row (issue #1195) the carrier leaves the -Y anchor alone, so it cannot hold the scan
+       there; it plays, and stamps the voice anchor, as ever. */
+    state.scan_y_opening_stay = 1U;
+    opts.audio_out = 1;
+    clear_carrier_stamps(&state);
+    feed_tone_blocks(&opts, &state, 2);
+    assert(state.analog_rx.carrier_open == 1 && g_monitor_blocks == 2);
+    assert(state.last_cc_sync_time == 0 && !(state.last_cc_sync_time_m > 0.0));
+    assert(state.last_vc_sync_time != 0 && state.last_vc_sync_time_m > 0.0);
+    state.scan_y_opening_stay = 0U;
+    opts.audio_out = 0;
+    g_monitor_blocks = 0;
+
     /* The squelch closes (the block is -23.8 dBFS): stamps stop once the 200 ms hangover is over. */
     opts.rtl_squelch_level = dsd_squelch_level_from_sql(-10.0);
     feed_tone_blocks(&opts, &state, 15);
@@ -4893,6 +4906,9 @@ test_monitor_stamps_analog_reception(void) {
     monitor_tone_block_expect(&opts, &state, 0, 0, "level squelch closed");
     opts.rtl_squelch_level = 0.0;
     monitor_tone_block_expect(&opts, &state, 1, 1, "level squelch open again");
+    state.scan_y_opening_stay = 1U; /* before a typed scan's first row (issue #1195) it plays, and stamps, as ever */
+    monitor_tone_block_expect(&opts, &state, 1, 1, "opening stay");
+    state.scan_y_opening_stay = 0U;
     opts.audio_out = 0;
     monitor_tone_block_expect(&opts, &state, 0, 0, "output muted");
     opts.audio_out = 1;

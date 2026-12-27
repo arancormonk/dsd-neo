@@ -724,8 +724,8 @@ test_ess_soft_accepts_deep_erasure(void) {
     return 1;
 }
 
-/* An ESS whose RS decode needed soft erasures is accepted and resolves the slot as before, but enough erasures decode
-   any bits, so its ALG ID and key id are not received for the call; a hard decode's are. */
+/* An ESS whose RS decode needed soft erasures is accepted and resolves the slot as before, but erasures spend part
+   of the code's check, so its ALG ID and key id are not received for the call; a hard decode's are. */
 static int
 test_ess_soft_decode_is_not_received_crypto(void) {
     printf("Test 12b: soft-erasure ESS crypto is not received... ");
@@ -2056,7 +2056,7 @@ test_window_cut_by_an_input_interruption_is_dropped(void) {
  * A Phase 2 carrier is two-slot TDMA, which the Monitor keeps the second slot's strip in place for
  * (dsd_state::tdma_carrier). Only a Reed-Solomon block that decoded with its parity check kept says so: an
  * unscrambled or scrambled FACCH or SACCH, or an ESS. A block that failed, or that decoded only by leaning on soft
- * erasures (which can use the whole check up), proves nothing, nor does a window a carrier boundary split or an input
+ * erasures (which spend part of the check), proves nothing, nor does a window a carrier boundary split or an input
  * interruption cut, whose bursts never decode.
  */
 static int

@@ -93,7 +93,7 @@ uint32_t dsd_engine_rigctl_peer_before_tune(const dsd_opts* opts);
  *
  * Queues the receive profile the row runs on, bound to @p freq: an analog row (the analog FM monitor in @p opts,
  * issue #526) gets the analog family at its width and no symbol profile; a digital row its symbol profile, and the
- * digital family when the configured mode is digital and the row was timed for that family's landing or the front end
+ * digital family when the row was timed for that family's landing or the front end
  * runs the analog family or outstanding work lands a family (dsd_engine_scan_retune_attaches_family(), issue #583). A
  * row width the front end refuses at the rate it runs fails the tune before any backend moves.
  *
@@ -133,7 +133,7 @@ double dsd_engine_scan_input_listening_since_m(const dsd_opts* opts, const dsd_s
 uint32_t dsd_engine_scan_family_requests(const dsd_opts* opts);
 /** @brief The supersedes the stream has counted for retunes queued with no receive family
  * (rtl_stream_familyless_retune_supersedes(): every live analog family request, and every scan leave), or 0 on any
- * other input. A scanner row's retune that attaches no receive family (a typed digital row on an analog session),
+ * other input. A scanner row's retune that attaches no receive family (a digital row's, the front end being digital already),
  * queued before this number moved, no longer lands the symbol profile dsd_engine_scan_tune_to_freq() queued with it: a
  * live analog request asked for the monitor (issue #582). */
 uint32_t dsd_engine_scan_familyless_retune_supersedes(const dsd_opts* opts);
@@ -142,7 +142,7 @@ uint32_t dsd_engine_scan_familyless_retune_supersedes(const dsd_opts* opts);
 void dsd_engine_scan_supersede_familyless_retunes(const dsd_opts* opts);
 /** @brief Whether dsd_engine_scan_tune_to_freq(), called with the options now in force and @p ted_sps, attaches a
  * receive family to the row's retune: an analog row's always does, and a digital row's with a symbol clock
- * (@p ted_sps > 0) when the configured mode is digital and the row was timed for the digital family's landing
+ * (@p ted_sps > 0) when the row was timed for the digital family's landing
  * (dsd_scan_mode_timed_digital_family(), issue #583), or the front end runs the analog family, or the retunes and
  * requests already outstanding land a family: the analog one, or the digital one, which a retune carrying it lands on
  * the digital family's prediction (rtl_stream_family_landing_after_pending()). That is the decision the tune's
@@ -221,12 +221,32 @@ uint32_t dsd_engine_receiver_frequency(const dsd_opts* opts, const dsd_state* st
 /**
  * @brief Whether the P25 control-channel tune being made is for the TDMA rate: the rate the P25 state machine picked
  * for its destination (dsd_trunk_tuning_p25_cc_phase(): its release return, hunt probes and startup probe), else, with
- * none picked, the stored control-channel type (dsd_state::p25_cc_is_tdma == 1). Every engine reader of the control
- * channel's rate asks this. The tunes that pick nothing (a trunk-scan park, the no-carrier return and its direct
- * fallback, the manual control-channel commands) tune the stored type: if it is wrong there, the state machine's next
- * acquisition timeout and hunt recover through the rate pick.
+ * none picked, the stored control-channel type (dsd_state::p25_cc_is_tdma == 1). The trunk-scan coordinator asks this;
+ * the tuning layer asks dsd_trunk_tuning_p25_cc_lands_tdma(), which also settles a type not learned yet. The tunes that
+ * pick nothing (a trunk-scan park, the no-carrier return and its direct fallback, the manual control-channel commands)
+ * land by it: where it is wrong, the state machine's next acquisition timeout and hunt recover through the rate pick,
+ * unless -m2, -m3 or DSD_NEO_CQPSK stops that (p25_cc_rate_pick()).
  */
 int dsd_engine_cc_tune_is_tdma(const dsd_state* state);
+
+/**
+ * @brief The decoder's modulation (dsd_state::rf_mod) for a P25 landing under DSD_NEO_CQPSK, or -1 when it decides
+ * nothing: it is unset, or the input is audio (issue #967).
+ *
+ * It stands over a -m lock and the learned modulation, not over a scan target's own; -mg keeps the GFSK slicer (2).
+ * @p out_cqpsk (optional) receives the chain the stream is asked for: 1 for CQPSK, 0 for the discriminator, -1 with -1.
+ */
+int dsd_engine_p25_override_rf_mod(const dsd_opts* opts, int* out_cqpsk);
+
+/**
+ * @brief Put the decoder, and on a radio the front end, on the demodulator a P25 control channel lands (issue #967).
+ *
+ * For the no-carrier pass's direct rigctl return, which moves the peer without a trunk tune, once the peer took it. The
+ * choice is the one every control-channel tune makes. The front end is asked through the live request queue, so the
+ * request replaces the voice channel's profile the refused trunk tune before it put back there. The caller times the
+ * decoder.
+ */
+void dsd_engine_land_direct_p25_cc(const dsd_opts* opts, dsd_state* state);
 
 /**
  * Retire failed tune requests once no tune owner is active (trunking, trunk scan, signal search, a typed -Y list), so

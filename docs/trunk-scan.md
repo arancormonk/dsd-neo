@@ -266,10 +266,10 @@ and rate; a simplex digital target runs its own decoder ([Simplex digital target
 targets, work without `-fa`. The target's `modulation` column keeps its existing precedence: an explicit value,
 including `auto`, overrides global modulation handling, `DSD_NEO_CQPSK` included, and it does so on every visit, the
 first one after an `nfm-conventional` or `am-conventional` target too. An empty value preserves an explicit global
-modulation lock; after an analog target, a P25 target without one lands on the CQPSK state `DSD_NEO_CQPSK` names when
-it is set, as a stream opened for it would. DMR and NXDN targets, and the YSF, D-STAR, dPMR and M17 ones, run the FSK
-discriminator whatever `DSD_NEO_CQPSK` or a global `-mq` lock says, and a TETRA DMO target the CQPSK chain, also when a
-command made while the target is on air publishes its profile again.
+modulation lock; a P25 target without one lands on the CQPSK state `DSD_NEO_CQPSK` names when it is set, over that lock
+too, whatever target came before it, as a stream opened for it would. DMR and NXDN targets, and the YSF, D-STAR, dPMR
+and M17 ones, run the FSK discriminator whatever `DSD_NEO_CQPSK` or a global `-mq` lock says, and a TETRA DMO target the
+CQPSK chain, also when a command made while the target is on air publishes its profile again.
 Modes declared in a target's `chan_csv` do not override its type. NXDN48 targets do not require an outer `-fi`. Audio
 retains the startup output layout, with mono NXDN voice duplicated into both channels when the output is stereo.
 A `p25-conventional` target disables trunking and parks on its fixed frequency without a P25 trunking state-machine
@@ -289,7 +289,11 @@ next start.
 For unlocked RTL P25 targets, the first unproductive 4800-symbol/s dwell tries CQPSK before the hunt moves to Phase 2.
 Each Phase 1 demodulator gets 1125 ms of unproductive symbol input; CQPSK starts at 1125 ms and Phase 2 at 2250 ms,
 both within the default 3000 ms target dwell. Shorter custom dwells can still end before a trial; use an explicit
-target modulation or allow more acquisition time in that case.
+target modulation or allow more acquisition time in that case. With `DSD_NEO_CQPSK=0` a target with an empty
+`modulation` has no CQPSK chain to try, and Phase 2 starts after 1875 ms on a `p25-trunk` target and 1125 ms on a
+`p25-conventional` one. With `=1` such a target lands on CQPSK, and Phase 2 follows its first unproductive dwell if the
+decoder is still on CQPSK then.
+`auto` keeps the trial either way.
 
 ## Config Usage
 
@@ -429,6 +433,10 @@ During scanning:
   symbols of its sync search (62.5 ms at 4800 symbols/s, 125 ms at the 2400 symbols/s of NXDN48 and dPMR), so a
   target rotates up to that much after its dwell ends, not at the end of the search's 1800-symbol pass (375 ms or
   750 ms) as before. While frames keep arriving, the dwell is checked after every frame.
+- A wanted DMR call on the channel a DMR target is parked on (a Capacity Plus rest channel, a Tier III control channel
+  that carries calls too, a Hytera XPT repeater) holds the target as a followed call does, from the call's first checked
+  voice header to the end of its hangtime. A call the talkgroup policy or a receive filter turns down does not. An idle
+  XPT site does not hold the target.
 - A DMR call that is already under way when the receiver arrives on a target or a `-Y` row, or when a trunked call is
   followed, is muted and left out of call recordings until the call says whether it is encrypted. That is usually
   under a quarter of a second; it takes longer when reception is poor or the call sends a talker alias or GPS position
@@ -447,7 +455,7 @@ During scanning:
   not skipped at every visit for a width the DSP rate cannot filter — and otherwise re-arms, so a one-target list and an
   all-avoided list are unaffected and a target that becomes eligible later gets a full limit rather than an immediate
   hop. A `Y` hold suspends the cap, and releasing it starts a fresh full limit rather than the remainder; an `-I`
-  talkgroup hold suspends it only while the followed call matches the held talkgroup, and the limit runs from zero again
+  talkgroup hold suspends it only while the followed (or parked) call matches the held talkgroup, and the limit runs from zero again
   once that call ends, so other calls on the target are still capped. Operator hold release, clearing the last
   alternate's avoid and switching on a list that holds the first alternate restart the cap at the command; other
   suspension changes restart it at the first eligible decoder tick. Time spent waiting for input between those ticks

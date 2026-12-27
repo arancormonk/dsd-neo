@@ -171,6 +171,10 @@ extern int g_analog_attach_calls;
 extern int g_rtl_analog_family;
 extern int g_rtl_analog_width_hz;
 extern int g_request_demod_calls;
+/* The profile the last live demodulator request asked for (rtl_stream_request_demod_profile()). */
+extern int g_request_demod_cqpsk;
+extern int g_request_demod_symbol_rate_hz;
+extern int g_request_demod_channel_profile;
 extern int g_rtl_request_rate_hz;
 extern int g_analog_attach_max_width_hz;
 extern int g_analog_attach_am_calls;
@@ -197,6 +201,8 @@ void reset_rtl_profile_fakes(void);
 #endif
 #ifdef DSD_NEO_TEST_RTL_WRAP
 extern int g_rigctl_setfreq_ok;
+/* How many of the next rigctl frequency requests the peer refuses, whatever g_rigctl_setfreq_ok says. */
+extern int g_rigctl_setfreq_refusals;
 extern int g_rigctl_setfreq_calls;
 extern int g_rigctl_io_fake;
 extern uint32_t g_rigctl_io_freq;
@@ -413,7 +419,7 @@ int test_visit_cap_passes_over_a_width_skipped_row(void);
 void install_family_rate_hooks(void);
 int test_typed_scan_digital_row_after_nfm_timed_for_digital(void);
 int test_scoped_mode_change_on_nfm_row_times_the_baseline_for_digital(void);
-int test_trunk_scan_digital_target_after_nfm_timed_for_digital(void);
+int test_trunk_scan_digital_target_after_nfm_timed_for_digital(int configured_analog);
 int expect_case(const char* label, const char* what, int cond);
 int test_trunk_scan_targets_on_a_resampled_chain(void);
 int test_trunk_scan_moves_on_while_an_nfm_retune_is_in_flight(int op, const char* label);
@@ -431,6 +437,7 @@ int test_typed_scan_am_default_width_skipped_without_the_stream(void);
 int test_typed_scan_analog_rows_hold_on_carrier(void);
 int test_typed_scan_nfm_row_tone_rejection_steps(void);
 int test_typed_scan_tone_rejection_with_a_refused_row(void);
+int test_opening_carrier_does_not_hold_a_typed_scan(void);
 int test_typed_scan_tone_rejection_weighs_an_am_row(void);
 int test_typed_scan_tone_rejection_weighs_same_frequency_rows(void);
 int test_typed_scan_respelled_policy_rejects_alike(void);
@@ -476,6 +483,7 @@ int test_carrier_boundary_forgets_the_access_codes(void);
 int test_rx_tone_survives_no_carrier(void);
 #ifdef DSD_NEO_TEST_RTL_WRAP
 int test_tone_rejection_that_ended_steps_the_legacy_scan(void);
+int test_opening_stay_ignores_an_ended_rejection(void);
 int test_tone_check_holds_the_legacy_scan_while_the_verdict_is_pending(void);
 int test_allowed_traffic_holds_the_legacy_scan_before_its_block_ends(void);
 int test_tone_check_leaves_no_hangtime_tail(void);

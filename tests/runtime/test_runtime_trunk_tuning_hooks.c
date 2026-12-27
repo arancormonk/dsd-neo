@@ -10,6 +10,7 @@
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -61,8 +62,40 @@ fake_tuner_busy(const dsd_opts* opts, const dsd_state* state) {
     return 0;
 }
 
+/* Issue #967: which rate a P25 control-channel tune lands: the phase named for it, then the stored type, and for a type
+ * not learned yet Phase 2's only where the session decodes it alone. */
+static void
+test_p25_cc_lands_tdma(void) {
+    static const struct {
+        int phase;
+        int type;
+        int phase1;
+        int phase2;
+        int want;
+    } cases[] = {
+        {DSD_P25_CC_PHASE_FDMA, 1, 1, 1, 0}, {DSD_P25_CC_PHASE_TDMA, 0, 1, 1, 1}, {DSD_P25_CC_PHASE_NONE, 0, 0, 1, 0},
+        {DSD_P25_CC_PHASE_NONE, 1, 1, 1, 1}, {DSD_P25_CC_PHASE_NONE, 2, 1, 1, 0}, {DSD_P25_CC_PHASE_NONE, 2, 1, 0, 0},
+        {DSD_P25_CC_PHASE_NONE, 2, 0, 1, 1}, {DSD_P25_CC_PHASE_NONE, 2, 0, 0, 0},
+    };
+
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts && state);
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        state->p25_cc_is_tdma = cases[i].type;
+        opts->frame_p25p1 = cases[i].phase1;
+        opts->frame_p25p2 = cases[i].phase2;
+        const int outer = dsd_trunk_tuning_p25_cc_phase_push(cases[i].phase);
+        assert(dsd_trunk_tuning_p25_cc_lands_tdma(opts, state) == cases[i].want);
+        dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    }
+    free(state);
+    free(opts);
+}
+
 int
 main(void) {
+    test_p25_cc_lands_tdma();
     dsd_trunk_tuning_hooks hooks = {0};
     hooks.tune_to_freq_request = fake_tune_to_freq;
     hooks.tune_to_cc_request = fake_tune_to_cc;

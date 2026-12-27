@@ -7,10 +7,10 @@
  * P25 Phase 2 ESS across a carrier boundary, through the real RS(63,35) decoder (issue #575).
  *
  * The ESS_B the 4V bursts collect sits in dsd_state until a 2V burst decodes it with that burst's ESS_A. After a
- * carrier boundary, a 2V burst that comes before any 4V burst would decode the carrier left's ESS_B: with weak ESS_A
- * symbols the decoder erases all 28 parity symbols, which always succeeds, recovers the old ALG/KID/MI and applies it to
- * the new carrier's call. And a decode that leaned on soft erasures to that depth checks nothing, so it cannot prove the
- * descrambling seed.
+ * carrier boundary, a 2V burst that comes before any 4V burst would decode the carrier left's ESS_B, recover the old
+ * ALG/KID/MI and apply it to the new carrier's call. The weak 2V bursts here are the worst case: their ESS_A fits the
+ * ESS_B it must not be read with, so only the collection's state keeps the decoder from it. And a decode that leaned on
+ * soft erasures spent part of the code's check, so it cannot prove the descrambling seed.
  */
 
 #include <dsd-neo/core/access_code.h>
@@ -21,6 +21,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/fec/ez.h>
 #include <dsd-neo/protocol/dmr/dmr_utf8_text.h>
 #include <dsd-neo/protocol/nxdn/nxdn_lfsr.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
@@ -102,13 +103,39 @@ receive_ess_b(dsd_state* state) {
     state->p25_p2_ess_b_stale[0] = 0U;
 }
 
-/* Slot 0's ESS_A from a 2V burst received weakly: every parity symbol is an erasure candidate. */
+enum {
+    ESS_A_SYMBOLS = 28,
+    ESS_A_KNOWN = 22, /* the parity symbols a SACCH sends of the 28 */
+};
+
+/* Slot 0's ESS_A for the ESS_B @p ess_b, the first @p garbled parity symbols and the last 6 wrong or unknown and every
+   other symbol right. The ESS and the SACCH are the same RS(63,35) code, shortened, so the SACCH encoder gives the
+   first 22 parity symbols of an ESS_B behind 14 zero symbols. The garbled ones and the last 6 are the weakest of the
+   word. */
 static void
-receive_weak_ess_a(void) {
-    for (int i = 0; i < 168; i++) {
-        ess_a[0][i] = 0;
-        ess_a_llr[0][i] = 1;
+receive_ess_a(const int ess_b[96], int garbled) {
+    int payload[180] = {0};
+    int parity[132];
+    for (int i = 0; i < 96; i++) {
+        payload[84 + i] = ess_b[i];
     }
+    ez_rs28_sacch_encode(payload, parity);
+    for (int symbol = 0; symbol < ESS_A_SYMBOLS; symbol++) {
+        const int weak = symbol < garbled || symbol >= ESS_A_KNOWN;
+        for (int bit = 0; bit < 6; bit++) {
+            const int i = (symbol * 6) + bit;
+            const int sent = symbol < ESS_A_KNOWN ? parity[i] : 0;
+            ess_a[0][i] = symbol < garbled && bit == 0 ? !sent : sent;
+            ess_a_llr[0][i] = weak ? 1 : 1000;
+        }
+    }
+}
+
+/* Slot 0's ESS_A from a 2V burst received weakly, sent with the ESS_B @p ess_b: 16 symbols wrong at least, past the 14 a
+   hard decode corrects, and within the soft-erasure retry's reach. */
+static void
+receive_weak_ess_a(const int ess_b[96]) {
+    receive_ess_a(ess_b, 16);
 }
 
 static void
@@ -157,14 +184,15 @@ test_ess_proof_notes_the_search(dsd_opts* opts, dsd_state* state) {
     rc |= expect_int("ess proof: the repeated proof decoded", (long long)state->p25_p2_rs_ess_ok, 2);
     rc |= expect_int("ess proof: a repeated proof notes nothing", g_access_notes, 1);
 
-    /* A decode that leaned on every parity symbol proves nothing and notes nothing. */
+    /* A decode that leaned on soft erasures proves nothing and notes nothing. */
     reset_session(opts, state);
     seed_site(opts, state, 0x123ULL);
     receive_ess_b(state);
-    receive_weak_ess_a();
+    receive_weak_ess_a(state->ess_b[0]);
     p25p2_process_ess(opts, state, 0);
-    rc |= expect_int("full-erasure ess: no note", g_access_notes, 0);
-    rc |= expect_int("full-erasure ess: no proven NAC", state->p2_proven_nac, -1);
+    rc |= expect_int("soft ess: decoded", (long long)state->p25_p2_rs_ess_ok, 1);
+    rc |= expect_int("soft ess: no note", g_access_notes, 0);
+    rc |= expect_int("soft ess: no proven NAC", state->p2_proven_nac, -1);
 
     /* A network status named 0x293 on this carrier first; then a burst descrambled with the seed 0x456 passes. */
     reset_session(opts, state);
@@ -285,11 +313,11 @@ take_4v(dsd_state* state, const int bits[96], int index) {
     p25p2_ess_b_take_fragment(state, fragment, llr);
 }
 
-/* A weak 2V burst of slot 0: its ESS decode against what the collection holds. */
+/* A weak 2V burst of slot 0 whose ESS_A fits the ESS_B @p ess_b: its ESS decode against what the collection holds. */
 static void
-weak_2v(dsd_opts* opts, dsd_state* state) {
+weak_2v(dsd_opts* opts, dsd_state* state, const int ess_b[96]) {
     state->currentslot = 0;
-    receive_weak_ess_a();
+    receive_weak_ess_a(ess_b);
     p25p2_process_ess(opts, state, 0);
 }
 
@@ -304,7 +332,7 @@ later_call_superframe_decodes(dsd_opts* opts, dsd_state* state) {
     }
     const int fresh = state->p25_p2_ess_b_stale[0] == DSD_P25P2_ESS_B_FRESH;
     const unsigned int ok_before = state->p25_p2_rs_ess_ok;
-    weak_2v(opts, state);
+    weak_2v(opts, state, bits);
     return fresh && state->p25_p2_rs_ess_ok == ok_before + 1U && state->payload_algid == 0x8A
            && state->payload_keyid == 0x28A2;
 }
@@ -317,7 +345,30 @@ previous_call_superframe(dsd_opts* opts, dsd_state* state) {
     for (int k = 0; k < 4; k++) {
         take_4v(state, bits, k);
     }
-    weak_2v(opts, state);
+    weak_2v(opts, state, bits);
+}
+
+/* A weak 2V burst of slot 0 with the previous call's ESS_A: it decodes that call's ESS if its ESS-B is still there. */
+static void
+previous_call_2v(dsd_opts* opts, dsd_state* state) {
+    int bits[96];
+    ess_b_bits(bits, 1);
+    weak_2v(opts, state, bits);
+}
+
+/* A 2V burst of slot 0 whose ESS_A fits a collection of the previous call's first two fragments, the other two never
+   received: it decodes if they are still there. The 8 symbols of the missing fragments are the retry's first erasures,
+   so the ESS_A has fewer wrong ones than weak_2v()'s. */
+static void
+partial_collection_2v(dsd_opts* opts, dsd_state* state) {
+    int bits[96];
+    ess_b_bits(bits, 1);
+    for (int i = 48; i < 96; i++) {
+        bits[i] = 0;
+    }
+    state->currentslot = 0;
+    receive_ess_a(bits, 10);
+    p25p2_process_ess(opts, state, 0);
 }
 
 /* A CRC-valid FACCH MAC PDU (@p mac, 18 octets before the CRC-12) of slot 0, through the real handler. */
@@ -451,7 +502,7 @@ test_ess_b_new_call_first_2v(dsd_opts* opts, dsd_state* state) {
     clear_ptt_mac(ptt);
     facch(opts, state, ptt);
     rc |= expect_int("new call: its MAC_PTT names it clear", state->payload_algid, 0x80);
-    weak_2v(opts, state);
+    previous_call_2v(opts, state);
     rc |= expect_int("new call: the first 2V keeps the clear ALG", state->payload_algid, 0x80);
     rc |= expect_int("new call: the call stays clear", (long long)state->p25_crypto_state[0], DSD_P25_CRYPTO_CLEAR);
     return rc;
@@ -468,7 +519,7 @@ test_ess_b_two_2vs(dsd_opts* opts, dsd_state* state) {
     rc |= expect_int("two 2Vs: the first decodes", state->payload_algid, 0x86);
     rc |= expect_int("two 2Vs: the 2V used the collection", state->p25_p2_ess_b_stale[0], DSD_P25P2_ESS_B_EMPTY);
     p25_crypto_reset_slot(state, 0);
-    weak_2v(opts, state);
+    previous_call_2v(opts, state);
     rc |= expect_int("two 2Vs: the second decodes nothing", state->payload_algid, 0);
     rc |= expect_int("two 2Vs: the next superframe decodes", later_call_superframe_decodes(opts, state), 1);
     return rc;
@@ -546,7 +597,7 @@ test_ess_b_closing_pdu(dsd_opts* opts, dsd_state* state, int how) {
     rc |= expect_int(tag, state->fourv_counter[0], 0);
     const unsigned int ok_before = state->p25_p2_rs_ess_ok;
     const unsigned int err_before = state->p25_p2_rs_ess_err;
-    weak_2v(opts, state);
+    partial_collection_2v(opts, state);
     DSD_SNPRINTF(tag, sizeof tag, "%s: a 2V then decodes nothing and counts a failed decode", names[how]);
     rc |= expect_int(tag, state->p25_p2_rs_ess_ok == ok_before && state->p25_p2_rs_ess_err == err_before + 1U, 1);
     int new_bits[96];
@@ -563,7 +614,7 @@ test_ess_b_closing_pdu(dsd_opts* opts, dsd_state* state, int how) {
         take_4v(state, new_bits, k);
     }
     const unsigned int ok_next = state->p25_p2_rs_ess_ok;
-    weak_2v(opts, state);
+    weak_2v(opts, state, new_bits);
     DSD_SNPRINTF(tag, sizeof tag, "%s: the next transmission's 2V decodes", names[how]);
     rc |= expect_int(tag, (long long)state->p25_p2_rs_ess_ok, (long long)ok_next + 1);
     // The trunked slot is under encryption lockout with a grant naming clear service options: one ESS naming encryption
@@ -596,7 +647,7 @@ test_ess_b_first_2v_after_an_end_steps_the_sync(dsd_opts* opts, dsd_state* state
                      state->payload_algid == 0x81 && state->payload_keyid == 0x1234 && state->payload_miP == ptt_mi, 1);
     const unsigned int ok_before = state->p25_p2_rs_ess_ok;
     const unsigned int err_before = state->p25_p2_rs_ess_err;
-    weak_2v(opts, state);
+    previous_call_2v(opts, state);
     rc |= expect_int("first 2V after an END: decodes nothing and counts a failed decode",
                      state->p25_p2_rs_ess_ok == ok_before && state->p25_p2_rs_ess_err == err_before + 1U, 1);
     rc |= expect_int("first 2V after an END: keeps the MAC_PTT's ALG and KID",
@@ -622,7 +673,7 @@ test_ess_b_closing_pdu_after_a_carrier_change(dsd_opts* opts, dsd_state* state) 
     rc |= expect_int("carrier change, then an IDLE: the collection stays stale", state->p25_p2_ess_b_stale[0],
                      DSD_P25P2_ESS_B_STALE);
     const unsigned int counted = state->p25_p2_rs_ess_ok + state->p25_p2_rs_ess_err;
-    weak_2v(opts, state);
+    previous_call_2v(opts, state);
     rc |= expect_int("carrier change, then an IDLE: the first 2V counts no decode",
                      (long long)state->p25_p2_rs_ess_ok + (long long)state->p25_p2_rs_ess_err, (long long)counted);
     return rc;
@@ -662,7 +713,7 @@ test_ess_b_refused_end(dsd_opts* opts, dsd_state* state, int via_sacch) {
     uint8_t ptt[18] = {0};
     clear_ptt_mac(ptt);
     facch(opts, state, ptt);
-    weak_2v(opts, state);
+    weak_2v(opts, state, old_bits);
     DSD_SNPRINTF(tag, sizeof tag, "refused %s END: the next call's first 2V keeps it clear", via);
     rc |= expect_int(tag, state->payload_algid, 0x80);
     return rc;
@@ -682,6 +733,14 @@ test_ess_b_controls(dsd_opts* opts, dsd_state* state) {
     seed_site(opts, state, 0x123ULL);
     previous_call_superframe(opts, state);
     rc |= expect_int("control: a superframe decodes", state->payload_algid, 0x86);
+
+    // A partial collection no PDU closed: its 2V decodes, so what refuses it after a closing PDU is the closing.
+    reset_session(opts, state);
+    seed_site(opts, state, 0x123ULL);
+    take_4v(state, old_bits, 0);
+    take_4v(state, old_bits, 1);
+    partial_collection_2v(opts, state);
+    rc |= expect_int("control: a partial collection's 2V decodes", (long long)state->p25_p2_rs_ess_ok, 1);
 
     // A lost close after two 4Vs, a new MAC_PTT, all four new 4Vs and their 2V: the new collection alone decodes.
     reset_session(opts, state);
@@ -708,7 +767,7 @@ test_ess_b_controls(dsd_opts* opts, dsd_state* state) {
     active[4] = 0x05;
     active[7] = 0x02;
     sacch(opts, state, active);
-    weak_2v(opts, state);
+    weak_2v(opts, state, old_bits);
     rc |= expect_int("control: a service-options change keeps the decode", state->payload_algid, 0x86);
 
     // A retransmitted MAC_PTT in the middle of a collection restarts its count, as before.
@@ -730,10 +789,83 @@ test_ess_b_controls(dsd_opts* opts, dsd_state* state) {
         take_4v(state, later_bits, k);
     }
     facch(opts, state, ptt);
-    weak_2v(opts, state);
+    weak_2v(opts, state, later_bits);
     rc |= expect_int("control: a MAC_PTT retransmitted before the 2V leaves it the collection", state->payload_algid,
                      0x8A);
     return rc;
+}
+
+/* The soft-erasure retry's reach: 20 erasures, all on the weakest symbols, and 4 errors past them. The errors come next
+   in the ranking, weak too, so a higher ceiling would erase them: one more is refused. So is an ESS_A that does not
+   belong to the ESS_B, however weak its symbols are. */
+static int
+test_ess_soft_retry_reach(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    for (int further = 4; further <= 5; further++) {
+        reset_session(opts, state);
+        seed_site(opts, state, 0x123ULL);
+        receive_ess_b(state);
+        receive_ess_a(state->ess_b[0], 14); // with the last 6, the 20 weakest symbols
+        for (int symbol = 0; symbol < further; symbol++) {
+            const int bit = 24 + (symbol * 6) + 1;
+            state->ess_b[0][bit] ^= 1;
+            state->ess_b_llr[0][bit] = 2; // the other weak ones have 1
+        }
+        p25p2_process_ess(opts, state, 0);
+        const int decodes = further == 4;
+        rc |= expect_int(decodes ? "soft retry: 20 weakest and 4 further errors decode"
+                                 : "soft retry: a fifth further error is refused",
+                         (long long)state->p25_p2_rs_ess_ok, decodes);
+        rc |= expect_int(decodes ? "soft retry: the ESS sent" : "soft retry: no ALG of a refused ESS",
+                         state->payload_algid, decodes ? 0x86 : 0);
+    }
+
+    reset_session(opts, state);
+    seed_site(opts, state, 0x123ULL);
+    receive_ess_b(state);
+    for (int i = 0; i < 168; i++) {
+        ess_a[0][i] = 0;
+        ess_a_llr[0][i] = 1;
+    }
+    p25p2_process_ess(opts, state, 0);
+    rc |= expect_int("a foreign weak ESS_A: no decode", (long long)state->p25_p2_rs_ess_ok, 0);
+    rc |= expect_int("a foreign weak ESS_A: one failed decode", (long long)state->p25_p2_rs_ess_err, 1);
+    rc |= expect_int("a foreign weak ESS_A: no ALG", state->payload_algid, 0);
+    return rc;
+}
+
+/* Random ESS words, every symbol weak, name no algorithm: the retry's ladder passes about 7 in 10,000 of them. */
+static int
+test_ess_random_words_fail(dsd_opts* opts, dsd_state* state) {
+    enum { WORDS = 1000, MAX_ACCEPTED = 5 };
+
+    uint32_t lfsr = 0x5EED1234U;
+    int accepted = 0;
+    for (int word = 0; word < WORDS; word++) {
+        reset_session(opts, state);
+        seed_site(opts, state, 0x123ULL);
+        for (int i = 0; i < 96 + 168; i++) {
+            lfsr = (lfsr >> 1) ^ ((lfsr & 1U) ? 0xA3000000U : 0U);
+            const int bit = (int)(lfsr & 1U);
+            const int16_t llr = (int16_t)(1 + ((lfsr >> 8) % 60U));
+            if (i < 96) {
+                state->ess_b[0][i] = bit;
+                state->ess_b_llr[0][i] = llr;
+            } else {
+                ess_a[0][i - 96] = bit;
+                ess_a_llr[0][i - 96] = llr;
+            }
+        }
+        state->p25_p2_ess_b_stale[0] = 0U;
+        p25p2_process_ess(opts, state, 0);
+        accepted += state->p25_p2_rs_ess_ok != 0U;
+    }
+    if (accepted > MAX_ACCEPTED) {
+        DSD_FPRINTF(stderr, "random ESS words: %d of %d accepted, want at most %d\n", accepted, (int)WORDS,
+                    (int)MAX_ACCEPTED);
+        return 1;
+    }
+    return 0;
 }
 
 int
@@ -747,16 +879,16 @@ main(void) {
         .return_to_cc_request = return_ok,
     });
 
-    /* Control: on one carrier, the weak 2V burst's ESS decodes only by erasing all 28 parity symbols. It still decodes
-       (the old behaviour), but a decode that checked nothing proves no seed. */
+    /* Control: on one carrier, the weak 2V burst's ESS decodes only with soft erasures. It decodes, but proves no
+       seed. */
     reset_session(&opts, &state);
     seed_site(&opts, &state, 0x123ULL);
     receive_ess_b(&state);
-    receive_weak_ess_a();
+    receive_weak_ess_a(state.ess_b[0]);
     p25p2_process_ess(&opts, &state, 0);
-    rc |= expect_int("one carrier: the full-erasure decode still yields the ESS", state.payload_algid, 0x86);
-    rc |= expect_int("one carrier: a full-erasure decode proves no seed", state.p2_cc_verified, 0);
-    rc |= expect_int("one carrier: a full-erasure decode notes no identity", state.rx_id.valid, 0);
+    rc |= expect_int("one carrier: the soft decode yields the ESS", state.payload_algid, 0x86);
+    rc |= expect_int("one carrier: a soft decode proves no seed", state.p2_cc_verified, 0);
+    rc |= expect_int("one carrier: a soft decode notes no identity", state.rx_id.valid, 0);
 
     /* A carrier boundary, then the new carrier's first voice burst is a 2V: the ESS_B left is not decoded. */
     reset_session(&opts, &state);
@@ -764,7 +896,7 @@ main(void) {
     receive_ess_b(&state);
     p25p2_frame_forget_carrier(&state);
     seed_site(&opts, &state, 0x456ULL);
-    receive_weak_ess_a();
+    receive_weak_ess_a(state.ess_b[0]);
     p25p2_process_ess(&opts, &state, 0);
     rc |= expect_int("2V first after the boundary: no ALG of the carrier left", state.payload_algid, 0);
     rc |= expect_int("2V first after the boundary: no KID of the carrier left", state.payload_keyid, 0);
@@ -841,6 +973,9 @@ main(void) {
     rc |= test_ess_b_closing_pdu_after_a_carrier_change(&opts, &state);
     rc |= test_ess_b_refused_end(&opts, &state, 0);
     rc |= test_ess_b_refused_end(&opts, &state, 1);
+
+    rc |= test_ess_soft_retry_reach(&opts, &state);
+    rc |= test_ess_random_words_fail(&opts, &state);
 
     dsd_signal_search_access_set(capture_access);
     rc |= test_ess_proof_notes_the_search(&opts, &state);

@@ -423,7 +423,7 @@ put_bits(uint8_t* bits, int at, uint32_t value, int width) {
     }
 }
 
-/* The voice LCW's Reed-Solomon word accepts a large share of random input: it updates decoder state, never a search. */
+/* The voice LCW has no check beyond its Reed-Solomon decode: it updates decoder state, never a search. */
 static int
 test_lcw_and_fill_in(void) {
     int rc = 0;
@@ -780,7 +780,7 @@ test_frame_nac_cleared_at_boundary(void) {
     return rc;
 }
 
-/* A voice LCW network status passes only a Reed-Solomon check that takes a large share of random input: it gives no
+/* A voice LCW network status has no check beyond its Reed-Solomon decode: it gives no
    code, with a valid frame NAC too. */
 static int
 test_lcw_never_notes_code(void) {

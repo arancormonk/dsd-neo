@@ -1084,9 +1084,10 @@ p25_ted_sps_for_bw(const dsd_opts* opts, int sym_rate_hz) {
 // Compute TED SPS for a control channel at the rate picked for it (DSD_P25_CC_PHASE_*).
 static inline int
 cc_ted_sps_for_phase(const dsd_opts* opts, const dsd_state* state, int phase) {
-    /* No rate named (p25_cc_rate_pick() under an explicit override): the stored type, as before. */
+    /* No rate named (p25_cc_rate_pick() under an explicit override): the one the engine's tune lands. */
     if (phase == DSD_P25_CC_PHASE_NONE) {
-        return p25_ted_sps_for_bw(opts, (state && state->p25_cc_is_tdma == 1) ? 6000 : 4800);
+        return p25_ted_sps_for_bw(opts,
+                                  (opts && state && dsd_trunk_tuning_p25_cc_lands_tdma(opts, state)) ? 6000 : 4800);
     }
     return p25_ted_sps_for_bw(opts, phase == DSD_P25_CC_PHASE_TDMA ? 6000 : 4800);
 }

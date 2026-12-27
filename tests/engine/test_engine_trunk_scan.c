@@ -448,6 +448,14 @@ p25_sm_await_pending_cc_tune(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state
     return 1;
 }
 
+/* From engine/trunk_tuning.c: no DSD_NEO_CQPSK here; ENGINE_NO_CARRIER_RESET runs the coordinator with the real one. */
+int
+dsd_engine_p25_override_rf_mod(const dsd_opts* opts, int* out_cqpsk) {
+    (void)opts;
+    (void)out_cqpsk;
+    return -1;
+}
+
 /* From engine/trunk_tuning.c: the picked rate of the control-channel tune being made, else the stored type. */
 int
 dsd_engine_cc_tune_is_tdma(const dsd_state* state) {
@@ -500,6 +508,15 @@ dmr_sm_init_ctx(dmr_sm_ctx_t* ctx, const dsd_opts* opts, const dsd_state* state)
 int
 dmr_sm_on_control_channel(const dsd_opts* opts, const dsd_state* state) {
     return opts != NULL && state != NULL && state->trunk_cc_freq != 0 && opts->trunk_is_tuned == 0;
+}
+
+/* No call is heard on a parked channel here: ENGINE_DMR_CC_RECOVERY runs those with the real machine (issue #960). */
+int
+dmr_sm_resident_call(const dmr_sm_ctx_t* ctx, const dsd_opts* opts, const dsd_state* state) {
+    (void)ctx;
+    (void)opts;
+    (void)state;
+    return 0;
 }
 
 void

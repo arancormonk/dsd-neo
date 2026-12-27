@@ -109,8 +109,8 @@ test_input_is_iq_replay(void) {
     free(opts);
 }
 
-/* A voice channel counts as followed only with trunking on and a grant tuned (dsd_opts_trunk_vc_followed()). Hytera XPT
-   site status raises trunk_is_tuned on the rest channel with trunking off, and that is no followed channel. */
+/* A voice channel counts as followed only with trunking on and a grant tuned (dsd_opts_trunk_vc_followed()): a tuned
+   flag left with trunking off is no followed channel. */
 static void
 test_trunk_vc_followed(void) {
     assert(dsd_opts_trunk_vc_followed(NULL) == 0);

@@ -44,8 +44,6 @@
 #include <dsd-neo/protocol/dmr/dmr_utils_api.h>
 #include <dsd-neo/runtime/colors.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
-#include <dsd-neo/runtime/rigctl_query_hooks.h>
-#include <dsd-neo/runtime/trunk_cc_candidates.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <inttypes.h>
@@ -60,6 +58,7 @@
 #include "dmr_reason.h"
 #include "dmr_t3_channels_internal.h"
 #include "dmr_tiii_site.h"
+#include "dmr_trunk_named.h"
 #include "dmr_unit_activity.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -104,6 +103,23 @@ dmr_csbk_ras_accepted(const dsd_opts* opts, const dsd_state* state) {
            && state->event_crc_invalid[state->currentslot & 1] == DSD_CRC_RAS_UNVERIFIED && dmr_ras_confirmed(state)
            && state->input_interrupted == 0
            && !(state->frame_dispatch_active && dsd_state_frame_read_lost(state, state->frame_dispatch_carrier_seq));
+}
+
+/* The trunking system the CSBK about to be handled proves its carrier belongs to (dmr_trunk_named.h): one whose own CRC
+   passed, or for Tier III one -F accepted as RAS (a RAS control channel's CRC never verifies), sent by a base station,
+   its protect flag (@p csbk_pf, after the XPT override) clear. */
+static uint8_t
+dmr_csbk_trunk_named(const dsd_opts* opts, const dsd_state* state, const uint8_t cs_pdu_bits[], int csbk_o,
+                     int csbk_fid, int csbk_pf) {
+    if (csbk_pf != 0 || DSD_SYNC_IS_DMR_MS(state->synctype)) {
+        return (uint8_t)DSD_RXID_DMR_TRUNK_NONE;
+    }
+    const uint8_t trunk = dmr_trunk_named_by_csbk(csbk_o, csbk_fid, cs_pdu_bits[0]);
+    if (dmr_csbk_crc_checked(state)
+        || (trunk == (uint8_t)DSD_RXID_DMR_TRUNK_TIER3 && dmr_csbk_ras_accepted(opts, state))) {
+        return trunk;
+    }
+    return (uint8_t)DSD_RXID_DMR_TRUNK_NONE;
 }
 
 /* Record a frequency the CSBK being handled names for @p lpcn (dmr_t3_chan_learn()): SITE when its CRC checked,
@@ -539,9 +555,8 @@ dmr_cspdu_pf0_note_absolute_tscc(dsd_opts* opts, dsd_state* state, uint16_t chan
         return;
     }
     (void)dmr_csbk_learn_channel(opts, state, chan, freq, 0);
-    if (freq != state->trunk_cc_freq) {
-        (void)dsd_trunk_cc_candidates_add(state, freq, 1, DSD_TRUNK_CC_CANDIDATE_CURRENT_SITE);
-    }
+    const long cand[1] = {freq};
+    dmr_sm_on_neighbor_update(opts, state, cand, 1); // the control channel itself is none
 }
 
 /* C_MOVE is Move TSCC (TS 102 361-4 §7.1.1.1.3, Table 7.17): the TSCC tells one MS (its individual address, bits 56-79)
@@ -1150,12 +1165,11 @@ dmr_cspdu_pf0_p_clear_log_status(const dsd_state* state, int clear, int csbk_fid
 }
 
 /* The release a clear asks the machine for: of @p slot (-1: the carrier), forced for the reasons that force it. The
-   latch only while the machine follows a call: on the control channel (a composite TSCC's payload slot, or an idle XPT
-   status that marked the receiver tuned) it would outlive the clear and release the next followed grant on its first
-   tick. */
+   latch only while the machine follows a call: on the control channel (a composite TSCC's payload slot) it would outlive
+   the clear and release the next followed grant on its first tick. Nothing while another machine follows a call. */
 static void
 dmr_cspdu_pf0_p_clear_emit_release(dsd_opts* opts, dsd_state* state, int clear, int slot) {
-    if (state->trunk_cc_freq != 0 && opts->trunk_is_tuned == 1) {
+    if (state->trunk_cc_freq != 0 && opts->trunk_is_tuned == 1 && !dmr_sm_foreign_follow(opts, state)) {
         if (dmr_sm_follows_call(dmr_sm_get_ctx())
             && (clear == 1 || clear == 2 || clear == 3 || clear == 4 || clear == 5)) {
             state->trunk_sm_force_release = 1;
@@ -1213,8 +1227,9 @@ dmr_cspdu_pf0_p_clear_note_tscc(dsd_opts* opts, dsd_state* state, const uint8_t 
         return;
     }
     DSD_FPRINTF(stderr, " (%.6f MHz);", (double)freq / 1000000.0);
-    if (freq != state->trunk_cc_freq && (dmr_csbk_crc_checked(state) || dmr_csbk_ras_accepted(opts, state))) {
-        (void)dsd_trunk_cc_candidates_add(state, freq, 1, DSD_TRUNK_CC_CANDIDATE_CURRENT_SITE);
+    if (dmr_csbk_crc_checked(state) || dmr_csbk_ras_accepted(opts, state)) {
+        const long cand[1] = {freq};
+        dmr_sm_on_neighbor_update(opts, state, cand, 1); // the control channel itself is none
     }
 }
 
@@ -1256,6 +1271,9 @@ dmr_cspdu_pf0_handle_p_clear(dsd_opts* opts, dsd_state* state, const uint8_t cs_
     }
     if (opts->trunk_enable != 1) {
         return;
+    }
+    if (!s_dmr_cspdu_synthesized && !dmr_sm_control_message_steers(opts, state)) {
+        return; // a call followed from an XPT site, or by another machine, is no Tier III site's to clear
     }
     if (addressed && !dmr_cspdu_pf0_p_clear_for_followed_call(state, &f)) {
         DSD_FPRINTF(stderr, "%s",
@@ -1424,10 +1442,18 @@ dmr_cspdu_pf0_c_bcast_print_add_remove(uint8_t flag) {
     }
 }
 
+/* Whether an announcement may move the receiver to another TSCC: it rests on a control channel, and no XPT site or other
+   machine's call holds it (dmr_sm_control_message_steers()). */
+static int
+dmr_cspdu_pf0_tscc_may_switch(const dsd_opts* opts, const dsd_state* state) {
+    return opts->trunk_enable == 1 && opts->trunk_is_tuned == 0 && state->trunk_cc_freq != 0
+           && dmr_sm_control_move_allowed(opts, state);
+}
+
 static void
 dmr_cspdu_pf0_c_bcast_try_switch_tscc(dsd_opts* opts, dsd_state* state, long f1, long f2, uint8_t ch1_flag,
                                       uint8_t ch2_flag) {
-    if (opts->trunk_enable != 1 || opts->trunk_is_tuned != 0 || state->trunk_cc_freq == 0) {
+    if (!dmr_cspdu_pf0_tscc_may_switch(opts, state)) {
         return;
     }
 
@@ -1853,7 +1879,7 @@ dmr_cspdu_cap_plus_handle_3a(int csbk_o) {
 }
 
 static void
-dmr_cspdu_cap_plus_handle_3b(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bits[], int csbk_o) {
+dmr_cspdu_cap_plus_handle_3b(const dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bits[], int csbk_o) {
     uint8_t nl[6];
     uint8_t nr[6];
     long cand[6];
@@ -1982,7 +2008,7 @@ dmr_cspdu_cap_plus_3e_sync_rest(const dsd_opts* opts, dsd_state* state, const dm
         }
         dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, NULL);
     }
-    if (!rest_valid) {
+    if (!rest_valid || !dmr_sm_control_message_steers(opts, state)) {
         return;
     }
     if (ctx->rest_channel != state->dmr_rest_channel) {
@@ -2400,7 +2426,8 @@ dmr_cspdu_cap_plus_3e_lsn_freq(const dsd_opts* opts, const dsd_state* state, con
    Hold, then priority, then channel order decides. */
 static void
 dmr_cspdu_cap_plus_3e_try_tune_grants(dsd_opts* opts, dsd_state* state, const dmr_cap_plus_3e_ctx* ctx) {
-    const int trunking = state->trunk_cc_freq != 0 && opts->trunk_enable == 1;
+    const int trunking =
+        state->trunk_cc_freq != 0 && opts->trunk_enable == 1 && dmr_sm_control_message_steers(opts, state);
     const double now_m = dsd_decode_now_mono_s();
     const int caller_busy = (dsd_decode_time() - state->last_vc_sync_time) <= 2;
     dmr_sm_busy_view_t view;
@@ -2483,7 +2510,7 @@ dmr_cspdu_cap_plus_3e_try_return_to_rest(dsd_opts* opts, dsd_state* state, const
         return;
     }
     const long rest = state->trunk_chan_map[ctx->rest_channel];
-    if (opts->trunk_enable != 1 || rest <= 0) {
+    if (opts->trunk_enable != 1 || rest <= 0 || !dmr_sm_control_message_steers(opts, state)) {
         return;
     }
     if (opts->trunk_is_tuned == 1) {
@@ -2491,6 +2518,9 @@ dmr_cspdu_cap_plus_3e_try_return_to_rest(dsd_opts* opts, dsd_state* state, const
          * hangtime when the other slot reports empty busy banks. */
         state->trunk_cc_freq = rest;
         return;
+    }
+    if (!dmr_sm_control_move_allowed(opts, state)) {
+        return; // a wanted call is heard here: the next status makes the move
     }
     if (dmr_sm_receiver_on(opts, rest)) {
         return; // the receiver is there, or a tracked tune is taking it there; the saved alias alone does not say so
@@ -2821,7 +2851,9 @@ dmr_cspdu_con_plus_handle_termination(dsd_opts* opts, dsd_state* state, const ui
     DSD_FPRINTF(stderr, "%s", KYEL);
     DSD_FPRINTF(stderr, " Connect Plus Slot Termination;");
     DSD_FPRINTF(stderr, " Target: %d;", ttarget);
-    dmr_sm_emit_release(opts, state, -1);
+    if (dmr_sm_control_message_steers(opts, state)) {
+        dmr_sm_emit_release(opts, state, -1);
+    }
     dmr_cspdu_con_plus_set_branding(state);
 }
 
@@ -2865,22 +2897,16 @@ dmr_cspdu_xpt_lcn_start(uint8_t seq) {
     return 1;
 }
 
-static void
-dmr_cspdu_xpt_update_cc_from_input(dsd_opts* opts, dsd_state* state) {
-    if (opts->use_rigctl == 1) {
-        long int ccfreq = dsd_rigctl_query_hook_get_current_freq_hz(opts);
-        if (ccfreq != 0) {
-            state->trunk_cc_freq = ccfreq;
-            opts->trunk_is_tuned = 1;
-        }
-    }
-    if (opts->audio_in_type == AUDIO_IN_RTL) {
-        long int ccfreq = (long int)opts->rtlsdr_center_freq;
-        if (ccfreq != 0) {
-            state->trunk_cc_freq = ccfreq;
-            opts->trunk_is_tuned = 1;
-        }
-    }
+/* The status's voice window: how long a call heard on the carrier it was sent on holds the receiver, and the symbol file,
+   whether anything names that call or not. */
+#define DMR_XPT_VOICE_WINDOW_S 2.0
+
+/* Whether that window is open: voice on a followed channel within it (the wall-clock stamp, as the Capacity Plus status
+   reads it), or a DMR call heard where the receiver is parked (dmr_sm_voice_heard()), its setup included. */
+static int
+dmr_cspdu_xpt_voice_window(const dsd_opts* opts, const dsd_state* state) {
+    return (dsd_decode_time() - state->last_vc_sync_time) <= (time_t)DMR_XPT_VOICE_WINDOW_S
+           || dmr_sm_voice_heard(opts, state, DMR_XPT_VOICE_WINDOW_S);
 }
 
 /* One LSN of an XPT site status: its status kind (3 group, 2 private, 1 unknown, 0 idle) and 8-bit value. */
@@ -3071,9 +3097,9 @@ dmr_cspdu_xpt_reconcile_followed(const dsd_state* state, const dmr_xpt_entry ent
 static void
 dmr_cspdu_xpt_try_tune(dsd_opts* opts, dsd_state* state, const dmr_xpt_entry entries[DMR_XPT_ENTRY_COUNT],
                        uint8_t xpt_bank) {
-    const int trunking = state->trunk_cc_freq != 0 && opts->trunk_enable == 1;
+    const int trunking = state->trunk_cc_freq != 0 && opts->trunk_enable == 1 && !dmr_sm_foreign_follow(opts, state);
     const double now_m = dsd_decode_now_mono_s();
-    const int caller_busy = (dsd_decode_time() - state->last_vc_sync_time) <= 2;
+    const int caller_busy = dmr_cspdu_xpt_voice_window(opts, state);
     dmr_sm_busy_view_t view;
     const int busy = dmr_csbk_status_busy(opts, state, trunking, caller_busy, now_m, &view);
 
@@ -3161,13 +3187,12 @@ dmr_cspdu_xpt_handle_site_status(dsd_opts* opts, dsd_state* state, uint8_t cs_pd
     if (dmr_csbk_crc_checked(state)) {
         dsd_rxid_note_dmr_xpt_free_lcn(state, xpt_free);
     }
-    dmr_cspdu_xpt_update_cc_from_input(opts, state);
     dmr_cspdu_xpt_reconcile_followed(state, entries, xpt_bank);
 
     /* Group and private statuses are admitted each by their own decision, so private calls are followed with group
        tuning off; an allow-list or a Hold never wipes the voice-sync stamp (dmr_cspdu_xpt_try_tune()). */
     if (opts->trunk_tune_group_calls == 1 || opts->trunk_tune_private_calls == 1) {
-        if ((dsd_decode_time() - state->last_vc_sync_time) > 2) {
+        if (!dmr_cspdu_xpt_voice_window(opts, state)) {
             rotate_symbol_out_file(opts, state);
         }
         dmr_cspdu_xpt_try_tune(opts, state, entries, xpt_bank);
@@ -3213,9 +3238,6 @@ dmr_cspdu_handle_xpt(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bits[], ui
     if (csbk_fid != 0x68) {
         return;
     }
-    if (csbk_o == 0x0A || csbk_o == 0x0B) {
-        dmr_sm_note_xpt_site(opts, state); // a CRC-valid XPT site status or adjacent-site list: no control channel
-    }
 
     dmr_cspdu_xpt_handle_site_status(opts, state, cs_pdu_bits, csbk_o);
     dmr_cspdu_xpt_handle_adjacent(cs_pdu_bits, state, csbk_o);
@@ -3258,14 +3280,21 @@ dmr_cspdu_apply_protect_flag_checks(uint32_t CRCCorrect, uint32_t IrrecoverableE
     return csbk_pf;
 }
 
+/* @p trunk is the system the CSBK proves its carrier belongs to (dmr_csbk_trunk_named()). */
 static void
-dmr_cspdu_init_cc_anchor(const dsd_opts* opts, dsd_state* state) {
+dmr_cspdu_init_cc_anchor(const dsd_opts* opts, dsd_state* state, uint8_t trunk) {
+    /* A Tier III or Connect Plus site is heard here, and a frequency the machine never held as its own is another's:
+       one shown while trunking was off, before an import or a hand turn. */
+    const int stands_in =
+        (trunk == (uint8_t)DSD_RXID_DMR_TRUNK_TIER3 || trunk == (uint8_t)DSD_RXID_DMR_TRUNK_CONNECT_PLUS)
+        && dmr_sm_return_not_its_own(opts, state);
     // If trunking is enabled and we don't yet know the CC frequency, set it
     // from the current tuner so return-to-CC and SM logic have an anchor.
-    if (opts->trunk_enable == 1 && opts->trunk_is_tuned == 0 && state->trunk_cc_freq == 0) {
+    if (opts->trunk_enable == 1 && opts->trunk_is_tuned == 0 && (state->trunk_cc_freq == 0 || stands_in)
+        && dmr_sm_control_message_steers(opts, state)) { // an XPT site names its own parking
         long int ccfreq = 0;
         if (opts->use_rigctl == 1) {
-            ccfreq = dsd_rigctl_query_hook_get_current_freq_hz(opts);
+            ccfreq = dmr_sm_listening_frequency(opts); // a failed read is not repeated by every burst
         } else if (opts->audio_in_type == AUDIO_IN_RTL) {
             ccfreq = (long int)opts->rtlsdr_center_freq;
         }
@@ -3425,7 +3454,14 @@ dmr_cspdu_dispatch(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bits[], uint
     }
 
     if (IrrecoverableErrors == 0 && CRCCorrect == 1) {
-        dsd_trunk_recovery_note_protocol(state, DSD_TRUNK_RECOVERY_DMR);
+        dmr_sm_retire_superseded_follow(opts, state);
+        if (opts->trunk_enable == 1 && !dmr_sm_foreign_follow(opts, state)) {
+            dsd_trunk_recovery_note_protocol(state, DSD_TRUNK_RECOVERY_DMR);
+        }
+        /* The site rule first: what the PDU's handlers do, a follow of its own included, is judged under the system it
+           proves, where it was heard (issue #960). */
+        const uint8_t trunk = dmr_csbk_trunk_named(opts, state, cs_pdu_bits, csbk_o, csbk_fid, csbk_pf);
+        dmr_sm_note_site_system(opts, state, trunk);
         //clear stale Active Channel messages here
         (void)dsd_recent_activity_expire(state, 0U, DSD_RECENT_ACTIVITY_TTL_MS);
 
@@ -3434,7 +3470,7 @@ dmr_cspdu_dispatch(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bits[], uint
         dsd_mark_cc_sync(state);
         dmr_sm_note_cc_heartbeat(opts, state);
 
-        dmr_cspdu_init_cc_anchor(opts, state);
+        dmr_cspdu_init_cc_anchor(opts, state, trunk);
 
         dmr_cspdu_handle_pf0(opts, state, cs_pdu_bits, cs_pdu, csbk_pf, csbk_o, csbk_fid);
         const int outer_protected = s_dmr_cspdu_protected;
@@ -3666,6 +3702,18 @@ dmr_syscode_print_type1(const char* model_str, uint16_t net, const char* site_la
     DSD_FPRINTF(stderr, " SYS: %04X;", syscode);
 }
 
+/* A checked C_ALOHA makes its carrier the TSCC, but on a site parked as Hytera XPT, which only a message that proves
+   another system un-parks: there it says Tier III and no more. */
+static void
+dmr_csbk_note_tscc(const dsd_opts* opts, dsd_state* state) {
+    if (dmr_sm_control_message_steers(opts, state)) {
+        dsd_rxid_note_cc_freq(state, DSD_RXID_FAMILY_DMR, dsd_opts_tuned_freq_hz(opts));
+        dmr_t3_cc_note_evidence(opts, state);
+    } else {
+        dmr_t3_note_tier3(state, 1);
+    }
+}
+
 /* A system code CSBK: type 0 is C_ALOHA, whose system code (bits 40..53) is this TSCC's; type 1 is C_BCAST vote or
    adjacent, whose BParms1 (bits 21..34) names another site. Numbers show as the network's vendor numbers them
    (dmr_tiii_site.h): the code's own network is looked up, so a neighbour of a recognised Capacity Max network reads raw
@@ -3708,8 +3756,7 @@ dmr_decode_syscode(const dsd_opts* opts, dsd_state* state, const uint8_t* cs_pdu
             dmr_t3_chan_note_checked_syscode(state, syscode);
             dmr_tiii_note_search_site(state, syscode, dmrla);
             /* A C_ALOHA comes from a Tier III control channel: this carrier, where the receiver is tuned. */
-            dsd_rxid_note_cc_freq(state, DSD_RXID_FAMILY_DMR, dsd_opts_tuned_freq_hz(opts));
-            dmr_t3_cc_note_evidence(opts, state);
+            dmr_csbk_note_tscc(opts, state);
         } else if (dmr_csbk_ras_accepted(opts, state)) {
             /* RAS-accepted: names nothing of the site, but tells how its channel numbers show. */
             dmr_t3_note_tier3(state, 0);
