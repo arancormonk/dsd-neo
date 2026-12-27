@@ -301,8 +301,14 @@ jobs:
         shell: pwsh
         run: >-
           ctest --preset win-msvc-debug --no-tests=error
-          -R '^(UI_QT_|ENGINE_TRUNK_SCAN_SCAN_LIST$|ENGINE_TRUNK_SCAN_RUNNING_RECEIVER(_LEVEL)?$)'
+          -R '^(UI_QT_|GUI_|ENGINE_TRUNK_SCAN_SCAN_LIST$|ENGINE_TRUNK_SCAN_RUNNING_RECEIVER(_LEVEL)?$)'
           -LE '^qml$' --parallel 3 --output-on-failure
+
+      # GUI_SELF_TEST above draws offscreen; this opens the window as a user's Windows does.
+      - name: Open the window on the runner's desktop
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: build/win-msvc-debug/apps/dsd-gui/dsd-neo-gui.exe --self-test
 
       # The same sources and vcpkg packages, optimized and with the release Qt.
       # The tests keep their assertions.

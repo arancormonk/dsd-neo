@@ -35069,10 +35069,7 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         dsd-neo_test_gui_console_capture
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
-    add_test(
-        NAME GUI_CONSOLE_CAPTURE
-        COMMAND dsd-neo_test_gui_console_capture
-    )
+    add_test(NAME GUI_CONSOLE_CAPTURE COMMAND dsd-neo_test_gui_console_capture)
     add_executable(dsd-neo_test_gui_quit gui/test_gui_quit.cpp)
     target_include_directories(
         dsd-neo_test_gui_quit
@@ -35109,6 +35106,9 @@ endif()
 # job on any platform builds what it runs without a list of names of its own.
 if(DSD_ENABLE_QT_UI)
     add_custom_target(dsd-neo_qt_ui_tests)
+    if(TARGET dsd-neo-gui)
+        add_dependencies(dsd-neo_qt_ui_tests dsd-neo-gui) # GUI_SELF_TEST runs it
+    endif()
     get_property(_dsd_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
     foreach(_dsd_test_target IN LISTS _dsd_test_targets)
         get_target_property(_dsd_test_type ${_dsd_test_target} TYPE)

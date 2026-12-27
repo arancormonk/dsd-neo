@@ -182,8 +182,8 @@ Radio backends:
 Frontends and behavior:
 
 - `-DDSD_ENABLE_TERMINAL_UI=ON|OFF` — Build the ncurses/PDCurses terminal frontend (default ON).
-- `-DDSD_ENABLE_QT_UI=ON|OFF` — Build the Qt Quick frontend in `src/ui/qt` (default OFF; requires Qt 6). Used by the
-  Android app today and shared with the planned desktop GUI.
+- `-DDSD_ENABLE_QT_UI=ON|OFF` — Build the Qt Quick frontend in `src/ui/qt` (default OFF; requires Qt 6). The Android app
+  uses it, and off Android this also builds the desktop window `dsd-neo-gui`, which is not installed yet.
 - `-DDSD_ENABLE_API=ON|OFF` — Build the TCP JSON control and telemetry API (`--api`, [docs/api.md](api.md); default
   ON, always OFF on Android).
 - `-DCOLORS=OFF` — Disable ncurses color output.

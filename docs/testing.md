@@ -4942,6 +4942,11 @@ the other QML suites carry the CTest label `qml`. On Windows, CI runs the QML
 suites in an optimized build with the release Qt; the Debug one needs about 25 times
 as long for them.
 
+The `GUI_*` cases (`tests/gui`) cover the desktop window's program, `apps/dsd-gui`: its sessions over the real decoder, how
+it closes, and one window per user, with real processes. `GUI_ENGINE_RUN` needs no Qt and registers in every desktop
+build. `GUI_SELF_TEST` starts the program itself with `--self-test`, offscreen; the macOS and Windows Qt jobs also run that
+on the runner's own desktop.
+
 ```sh
 cmake --preset dev-debug -DDSD_ENABLE_QT_UI=ON
 cmake --build --preset dev-debug -j --target dsd-neo_test_ui_qt_qml

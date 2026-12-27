@@ -294,6 +294,43 @@ console_seam_end(void) {
     dsd_console_test_set_state(DSD_CONSOLE_LINE_CLOSED);
 }
 
+static void
+tapped(const char* bytes, size_t len, void* ctx) {
+    static_cast<std::string*>(ctx)->append(bytes, len);
+}
+
+static size_t
+refuse_write(const char*, size_t, void*) {
+    return 0;
+}
+
+/* The tap gets what is printed, whether stderr takes it or not, without the log's messages, which end its open line. */
+static void
+test_tap_gets_prints_but_no_log_messages(void) {
+    std::string got;
+    set_env_flag("DSD_FORCE_UTF8", "1");
+    dsd_neo_log_set_sink(DSD_NEO_LOG_SINK_STDERR);
+    dsd_console_test_set_writer(refuse_write, nullptr); /* a window program's stderr on Windows */
+    dsd_console_test_set_state(DSD_CONSOLE_LINE_CLOSED);
+    dsd_console_set_tap(tapped, &got);
+    DSD_FPRINTF(stderr, "half ");
+    DSD_FPRINTF(stderr, "line");
+    LOG_INFO("info\n");
+    DSD_FPRINTF(stderr, "open");
+    LOG_ERROR("error\n");
+    LOG_WARN("on a closed line\n");
+    DSD_FPRINTF(stderr, "open");
+    LOG_INFO_CONT(" goes on\n");
+    DSD_DIAG_FPRINTF(stderr, "own line\n");
+    DSD_FPRINTF(stderr, "%s", "");
+    assert(got == "half line\nopen\nopen\nown line\n");
+    dsd_console_set_tap(nullptr, nullptr);
+    DSD_FPRINTF(stderr, "after\n");
+    assert(got == "half line\nopen\nopen\nown line\n");
+    dsd_console_test_set_writer(nullptr, nullptr);
+    dsd_console_test_set_state(DSD_CONSOLE_LINE_CLOSED);
+}
+
 /* #1037: a diagnostic never starts on the end of a half-printed line; a continuation does on purpose. */
 static void
 test_diagnostic_starts_a_line_and_continuation_joins(void) {
@@ -929,6 +966,7 @@ main(void) {
     test_log_write_ignores_null_format();
     test_log_capture_keeps_this_threads_first_error();
     test_log_capture_keeps_utf8_under_ascii_fallback();
+    test_tap_gets_prints_but_no_log_messages();
     test_diagnostic_starts_a_line_and_continuation_joins();
     test_prefix_is_continued_by_the_next_message();
     test_colour_only_prefix_keeps_an_open_line();

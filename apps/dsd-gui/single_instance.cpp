@@ -14,7 +14,7 @@
 #include <QLockFile>
 #include <QStandardPaths>
 #include <QThread>
-#include <QtEnvironmentVariables>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/runtime/log.h>
 #include <utility>
@@ -87,9 +87,11 @@ place_of_start() {
     (void)ProcessIdToSessionId(GetCurrentProcessId(), &session);
     text += QByteArray::number(static_cast<qulonglong>(session));
 #else
-    text += qgetenv("WAYLAND_DISPLAY") + '\n' + qgetenv("DISPLAY");
+    text += dsd_env_value("WAYLAND_DISPLAY").c_str();
+    text += '\n';
+    text += dsd_env_value("DISPLAY").c_str();
 #endif
-    const QString config = qEnvironmentVariable("DSD_NEO_CONFIG");
+    const QString config = QString::fromLocal8Bit(dsd_env_value("DSD_NEO_CONFIG").c_str());
     text += '\n' + (config.isEmpty() ? QByteArray() : QFileInfo(config).absoluteFilePath().toUtf8());
     return digest(text);
 }
