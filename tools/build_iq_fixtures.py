@@ -382,12 +382,16 @@ DERIVED_ATTENUATED = [
 # 43-52 with the tolerance; seed 4 reads 39 and 52. At 3 dB p25p2_cc's SACCH MAC PDUs (10 on air; the scrambling code
 # given with -X) fell to 2-6 and stayed at 6-7; seed 1 reads 2 and 7. Deterministic from the seed.
 #
+# p25p2_cc_weak is the same channel at 8 dB, where the FSK discriminator still decodes SACCHs (none pass at 3 dB): with
+# DSD_NEO_CQPSK=0 it passes 1 of the 10 with the decoder on CQPSK and 10 with it on C4FM (issue #967).
+#
 # name, source fixture, wideband SNR dB, seed
 DERIVED_AWGN = [
     ("nxdn96_weak", "nxdn96", 8.0, 8007),
     ("nxdn96_weak_0db", "nxdn96", 0.0, 17),
     ("p25p1_cqpsk_cc_simulcast_noisy", "p25p1_cqpsk_cc_simulcast", 4.0, 4),
     ("p25p2_cc_noisy", "p25p2_cc", 3.0, 1),
+    ("p25p2_cc_weak", "p25p2_cc", 8.0, 8007),
 ]
 
 # A committed P25 control channel next to an equal-level neighbour 12.5 kHz up, at the 72 kHz RTL-SDR DSP bandwidth

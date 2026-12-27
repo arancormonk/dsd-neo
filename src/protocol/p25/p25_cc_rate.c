@@ -248,8 +248,8 @@ p25_cc_rate_pick(const dsd_opts* opts, dsd_state* state, long freq_hz) {
         return DSD_P25_CC_PHASE_FDMA;
     }
     /* Fail closed under an explicit override of the demodulator or its timing (-m3's manual Phase 2 C4FM timing, the
-       RTL CQPSK override DSD_NEO_CQPSK): no rate is named, so the tune, its timing and its demodulator take the stored
-       type exactly as before, and nothing is bound or charged. There is no alternate-rate trial then. */
+       RTL CQPSK override DSD_NEO_CQPSK): no rate is named, so the tune lands by the stored type
+       (dsd_trunk_tuning_p25_cc_lands_tdma()), and nothing is charged. There is no alternate-rate trial then. */
     if (p25_cc_rate_override_in_force(opts)) {
         return DSD_P25_CC_PHASE_NONE;
     }

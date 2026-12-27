@@ -24,6 +24,7 @@
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/protocol/p25/p25_sm_watchdog.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/trunk_cc_candidates.h>
@@ -42,6 +43,7 @@
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/io/rtl_stream_fwd.h"
 #include "no_carrier_reset_fixture.h"
+#include "test_env.h"
 
 #if defined(USE_RADIO) && defined(DSD_NEO_TEST_RTL_WRAP)
 #include "checked_media_test_support.h"
@@ -113,6 +115,9 @@ main(void) {
     dsd_opts* opts = NULL;
     dsd_state* state = NULL;
 
+    /* The caller's DSD_NEO_CQPSK is not the tests': the cases that need one set it. */
+    (void)dsd_test_unsetenv("DSD_NEO_CQPSK");
+    dsd_neo_config_init();
     if (init_test_runtime(&opts, &state) != 0) {
         return 1;
     }
@@ -1282,7 +1287,13 @@ main(void) {
     /* Issue #1027: a P25 trunk return on PCM input, where the helper's return has no tuner to move (it fails, not
        deferred): the direct return takes the control channel and times the decoder for its stored type there
        (no_carrier_apply_p25_cc_symbolrate()), recording the symbol rate it stands for. */
-    for (int tdma = 0; tdma <= 1; tdma++) {
+    for (int which = 0; which <= 3; which++) {
+        /* A type not learned yet (2) is Phase 2's in a session that decodes it alone. In any other the direct return
+           leaves the decoder as it ran. */
+        const int type = which <= 2 ? which : 2;
+        const int ambiguous = which == 2;
+        const int phase2_only = which == 3;
+        const int tdma = type == 1 || phase2_only;
         free_test_runtime(opts, state);
         if (init_test_runtime(&opts, &state) != 0) {
             return 1;
@@ -1295,7 +1306,8 @@ main(void) {
         opts->frame_p25p2 = 1;
         state->p25_cc_freq = 851012500;
         state->trunk_cc_freq = 851012500;
-        state->p25_cc_is_tdma = tdma;
+        state->p25_cc_is_tdma = type;
+        opts->frame_p25p1 = !phase2_only;
         state->lastsynctype = DSD_SYNC_P25P1_POS;
         state->last_cc_sync_time = time(NULL) - 11;
         state->last_vc_sync_time = time(NULL) - 11;
@@ -1304,8 +1316,10 @@ main(void) {
         state->samplesPerSymbol = 7;
         state->symbolCenter = 3;
         state->symbol_timing_symbol_rate_hz = 1234;
-        const int sym_rate = tdma ? 6000 : 4800;
-        const int want_sps = dsd_opts_compute_sps_rate(opts, sym_rate, dsd_opts_current_input_timing_rate(opts));
+        state->rf_mod = tdma ? 0 : 1; // what the voice channel ran, not the control channel's (issue #967)
+        const int sym_rate = ambiguous ? 1234 : (tdma ? 6000 : 4800);
+        const int want_sps =
+            ambiguous ? 7 : dsd_opts_compute_sps_rate(opts, sym_rate, dsd_opts_current_input_timing_rate(opts));
 
         noCarrier(opts, state);
 
@@ -1313,6 +1327,8 @@ main(void) {
         rc |=
             expect_true("p25-pcm-direct-return-times-the-cc",
                         state->samplesPerSymbol == want_sps && state->symbolCenter == dsd_opts_symbol_center(want_sps));
+        rc |=
+            expect_true("p25-pcm-direct-return-takes-the-cc-modulation", state->rf_mod == (tdma || ambiguous ? 1 : 0));
         rc |= expect_true("p25-pcm-direct-return-records-the-cc-symbol-rate",
                           state->symbol_timing_symbol_rate_hz == sym_rate);
         if (state->samplesPerSymbol != want_sps || state->symbol_timing_symbol_rate_hz != sym_rate) {
@@ -1320,6 +1336,65 @@ main(void) {
                         state->samplesPerSymbol, state->symbolCenter, state->symbol_timing_symbol_rate_hz, want_sps,
                         sym_rate);
         }
+    }
+
+    /* Issue #967: a radio input whose tuner a rigctl peer moves. The peer refuses the helper's return, which puts the
+       voice channel's profile back on the front end, and takes the direct one: the control channel's profile is asked
+       for after that restore, so it is the one the front end ends on. */
+    for (int which = 0; which <= 3; which++) {
+        /* A type not learned yet (2) is Phase 2's in a session that decodes it alone. In any other the direct return
+           leaves the decoder as it ran. */
+        const int type = which <= 2 ? which : 2;
+        const int ambiguous = which == 2;
+        const int phase2_only = which == 3;
+        const int tdma = type == 1 || phase2_only;
+        free_test_runtime(opts, state);
+        if (init_test_runtime(&opts, &state) != 0) {
+            return 1;
+        }
+        reset_rtl_profile_fakes();
+        opts->audio_in_type = AUDIO_IN_RTL;
+        opts->use_rigctl = 1;
+        opts->rigctl_sockfd = (dsd_socket_t)1;
+        opts->trunk_enable = 1;
+        opts->trunk_is_tuned = 1;
+        opts->frame_p25p1 = 1;
+        opts->frame_p25p2 = 1;
+        state->rtl_ctx = (RtlSdrContext*)state;
+        state->p25_cc_freq = 851012500;
+        state->trunk_cc_freq = 851012500;
+        state->p25_cc_is_tdma = type;
+        opts->frame_p25p1 = !phase2_only;
+        state->lastsynctype = DSD_SYNC_P25P1_POS;
+        state->last_cc_sync_time = time(NULL) - 11;
+        state->last_vc_sync_time = time(NULL) - 11;
+        state->p25_vc_freq[0] = 852012500;
+        state->trunk_vc_freq[0] = 852012500;
+        state->rf_mod = tdma ? 0 : 1;
+        g_rtl_cqpsk_enable = tdma ? 0 : 1;
+        g_rtl_symbol_rate_hz = tdma ? 4800 : 6000;
+        g_rtl_symbol_levels = 4;
+        g_rtl_channel_profile = tdma ? RTL_STREAM_CHANNEL_PROFILE_P25_C4FM : RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK;
+        g_rigctl_setfreq_ok = 1;
+        g_rigctl_setfreq_refusals = 1;
+        g_request_demod_calls = 0;
+
+        noCarrier(opts, state);
+
+        rc |= expect_true("p25-rigctl-radio-direct-return-lands",
+                          opts->trunk_is_tuned == 0 && g_rigctl_setfreq_refusals == 0);
+        if (ambiguous) {
+            rc |= expect_true("p25-rigctl-radio-direct-return-unknown-stays",
+                              g_request_demod_calls == 1 && state->rf_mod == 1);
+            continue;
+        }
+        rc |= expect_true("p25-rigctl-radio-direct-return-restores-then-lands", g_request_demod_calls == 2);
+        rc |= expect_true(
+            "p25-rigctl-radio-direct-return-profile",
+            g_request_demod_cqpsk == tdma && g_request_demod_symbol_rate_hz == (tdma ? 6000 : 4800)
+                && g_request_demod_channel_profile
+                       == (tdma ? RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK : RTL_STREAM_CHANNEL_PROFILE_P25_C4FM));
+        rc |= expect_true("p25-rigctl-radio-direct-return-modulation", state->rf_mod == tdma);
     }
 
     free_test_runtime(opts, state);

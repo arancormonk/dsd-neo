@@ -2207,8 +2207,9 @@ enum {
     RTL_STREAM_TEST_SYMBOL_P25_C4FM_EXPLICIT = 4,  /* P25 on C4FM: CQPSK off, 4800 sym/s, the P25 C4FM channel filter,
                                                       the target's own choice (modulation=c4fm) */
     RTL_STREAM_TEST_SYMBOL_DMR_FSK_EXPLICIT = 5, /* DMR on the FSK discriminator, as a DMR trunk-scan target runs it */
-    /* P25 whose profile leaves the CQPSK state to the stream (cqpsk_enable -1), with the P25 CQPSK channel filter: what
-       a P25 target with no modulation queues under -mq while DSD_NEO_CQPSK is set. The decoder times it for CQPSK. */
+    /* P25 whose profile leaves the CQPSK state to the stream (cqpsk_enable -1), with the P25 CQPSK channel filter. The
+       engine names the state in every P25 request since issue #967; this covers the stream's handling of one that does
+       not. The caller times it for CQPSK. */
     RTL_STREAM_TEST_SYMBOL_P25_CQPSK_UNSET = 6,
 };
 

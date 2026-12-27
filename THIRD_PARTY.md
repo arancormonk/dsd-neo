@@ -168,9 +168,10 @@ not a finding that every component is cleared for redistribution.
     from `noise_floor`; its recorded portion carries the `nxdn96` fixture's terms.
   - The `nxdn96_weak` and `nxdn96_weak_0db` fixtures are the `nxdn96` fixture with seeded complex Gaussian noise added
     by `tools/build_iq_fixtures.py` (no recorded material of its own); they carry the `nxdn96` fixture's terms.
-  - The `p25p1_cqpsk_cc_simulcast_noisy` and `p25p2_cc_noisy` fixtures are the `p25p1_cqpsk_cc_simulcast` (the
-    `p25p1_cqpsk_cc` fixture with a delayed copy of itself added) and `p25p2_cc` fixtures with seeded complex Gaussian
-    noise added by `tools/build_iq_fixtures.py` (no recorded material of their own); they carry their source fixtures'
+  - The `p25p1_cqpsk_cc_simulcast_noisy`, `p25p2_cc_noisy` and `p25p2_cc_weak` fixtures are the
+    `p25p1_cqpsk_cc_simulcast` (the `p25p1_cqpsk_cc` fixture with a delayed copy of itself added) and `p25p2_cc`
+    fixtures with seeded complex Gaussian noise added by `tools/build_iq_fixtures.py` (no recorded material of their
+    own); they carry their source fixtures'
     terms. The `p25p1_cqpsk_cc_then_noise` fixture is the `p25p1_cqpsk_cc` fixture, a second of the seeded
     `noise_floor` fixture and a second of the `dmr_t3_cc` fixture, joined byte for byte by that script; its recorded
     portions carry their source fixtures' terms. The `p25p1_cqpsk_cc_then_long_noise` fixture is a second of the

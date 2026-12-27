@@ -156,6 +156,9 @@ int g_analog_attach_calls = 0;
 int g_rtl_analog_family = 0;
 int g_rtl_analog_width_hz = 0;
 int g_request_demod_calls = 0;
+int g_request_demod_cqpsk = -2;
+int g_request_demod_symbol_rate_hz = 0;
+int g_request_demod_channel_profile = -1;
 /* The DSP rate the fake stream publishes for analog requests (0: none), and the widest analog width it was asked for. */
 int g_rtl_request_rate_hz = 0;
 int g_analog_attach_max_width_hz = 0;
@@ -269,6 +272,7 @@ reset_rtl_profile_fakes(void) {
 // rigctl hop on PCM input, which radio-off builds have too. Failing by default is what the real
 // call does on the invalid socket every other case configures.
 int g_rigctl_setfreq_ok = 0;
+int g_rigctl_setfreq_refusals = 0;
 int g_rigctl_setfreq_calls = 0;
 /* The rigctl peer's io_control leg, faked: a tune the peer confirms, as io_control_set_freq_tagged() records it (the
    frequency sent, and the decoder's tuner frequency). Only while g_rigctl_io_fake is set and rigctl is in use. */
@@ -552,11 +556,11 @@ __wrap_rtl_stream_get_analog_profile(int* out_kind, int* out_width_hz, int* out_
 int
 __wrap_rtl_stream_request_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels, int channel_profile,
                                         int ted_sps) {
-    (void)cqpsk_enable;
-    (void)symbol_rate_hz;
     (void)levels;
-    (void)channel_profile;
     (void)ted_sps;
+    g_request_demod_cqpsk = cqpsk_enable;
+    g_request_demod_symbol_rate_hz = symbol_rate_hz;
+    g_request_demod_channel_profile = channel_profile;
     g_request_demod_calls++;
     return 0;
 }
@@ -1166,6 +1170,10 @@ __wrap_SetFreq(dsd_socket_t sockfd, long int freq) {
     (void)sockfd;
     g_rigctl_setfreq_calls++;
     g_rigctl_setfreq_freq = freq;
+    if (g_rigctl_setfreq_refusals > 0) {
+        g_rigctl_setfreq_refusals--;
+        return false;
+    }
     if (g_rigctl_setfreq_ok) {
         g_rigctl_confirmed_hz = (uint32_t)freq;
     }

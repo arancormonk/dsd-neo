@@ -226,6 +226,20 @@ acquire_cc(dsd_opts* opts, dsd_state* state) {
     assert(p25_sm_get_ctx()->expected_cc_nac == 0x456);
 }
 
+/* Issue #967: a control channel selected before its type is learned, in a session that decodes Phase 2 alone: the decoder
+ * is timed for the rate the engine's tune asks of the radio. */
+static void
+test_selection_of_an_unknown_type_under_f2(dsd_opts* opts, dsd_state* state) {
+    setup(opts, state);
+    opts->frame_p25p1 = 0;
+    state->p25_cc_is_tdma = 2;
+    select_cc(opts, state, CC_B);
+    assert(cc_calls == 1);
+    assert(state->symbol_timing_symbol_rate_hz == 6000);
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_6000_4);
+    freeState(state);
+}
+
 /* Issue #575: the codes the carrier on air decoded. A control channel the user picks (a frequency entry under P25
  * trunking) is the system's own, so the pick keeps them, accepted or refused, as automatic trunk following does. The
  * Phase 2 seed's proof goes only with the seed: an accepted pick resets the site's identity (p2_cc), a refused one
@@ -917,6 +931,7 @@ main(void) {
         }
     }
     test_selection_discards_queued_voice(opts, state);
+    test_selection_of_an_unknown_type_under_f2(opts, state);
     test_no_carrier_plays_queued_voice(opts, state);
     test_no_carrier_honours_a_new_hold(opts, state);
     test_allow_list_mutes_queued_voice(opts, state);

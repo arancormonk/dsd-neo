@@ -2457,10 +2457,11 @@ typedef struct {
     const char* cqpsk_env;
     const char* digital_target; /* its CSV row, at 461400000 Hz (DMR) or 851012500 Hz (P25) */
     uint32_t digital_hz;
-    int want_cqpsk;    /* the CQPSK request of the profile its tune queues (-1: left to the stream) */
+    int want_cqpsk;    /* the CQPSK request of the profile its tune queues */
     int want_explicit; /* whether the digital family attached says that request is the target's own */
     int want_rf_mod;
     int want_stream_explicit; /* the tuning side's own landing-rate query for the TED (-1: none, as for P25) */
+    int mg;                   /* 1: a session under -mg */
 } cqpsk_choice_case;
 
 static int
@@ -2469,6 +2470,11 @@ run_cqpsk_choice_case(const cqpsk_choice_case* c) {
     dsd_state* state = NULL;
     if (init_test_runtime(&opts, &state) != 0) {
         return 1;
+    }
+    if (c->mg) {
+        opts->mod_c4fm = opts->mod_qpsk = 0;
+        opts->mod_gfsk = opts->mod_cli_lock = 1;
+        state->rf_mod = 2;
     }
     (void)dsd_test_setenv("DSD_NEO_CQPSK", c->cqpsk_env, 1);
     dsd_neo_config_init();
@@ -2486,6 +2492,10 @@ run_cqpsk_choice_case(const cqpsk_choice_case* c) {
                       g_rtl_tune_freq == c->digital_hz && tune_family_for(c->digital_hz) == DSD_RX_FAMILY_DIGITAL);
     rc |= expect_case(c->label, "its profile asks for the target's CQPSK state",
                       tune_cqpsk_for(c->digital_hz) == c->want_cqpsk && state->rf_mod == c->want_rf_mod);
+    dsd_trunk_scan_landing landing;
+    rc |= expect_case(c->label, "the target's landing names the chain its retune asks for (issue #967)",
+                      dsd_engine_trunk_scan_active_landing(state, &landing) == 1 && landing.cqpsk == c->want_cqpsk
+                          && landing.rf_mod == c->want_rf_mod);
     rc |= expect_case(c->label, "the digital family says whose choice it is",
                       tune_explicit_for(c->digital_hz) == c->want_explicit);
     rc |= expect_case(c->label, "the decoder is timed by the same rule", g_hook_rate_explicit == c->want_explicit);
@@ -2501,6 +2511,40 @@ run_cqpsk_choice_case(const cqpsk_choice_case* c) {
     return rc;
 }
 
+/* Issue #967: the lock changed while another target was on air. The P25 target's snapshot still holds the modulation the
+ * old lock gave it; its landing and its retune take the lock in force. */
+static int
+run_lock_changed_between_visits(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return 1;
+    }
+    const char* label = "p25 target after the lock changed";
+    opts->mod_c4fm = opts->mod_gfsk = 0;
+    opts->mod_qpsk = opts->mod_cli_lock = 1;
+    state->rf_mod = 1;
+    char path[DSD_TEST_PATH_MAX];
+    int rc = start_family_trunk_scan(opts, state, path, sizeof path, kModulationHeader,
+                                     "fire,nfm-conventional,154330000,,250,250,,\n"
+                                     "lsm,p25-conventional,851012500,,250,250,,\n",
+                                     0);
+    rc |= expect_case(label, "the command suspends the scope", dsd_scan_mode_suspend(opts, state) == 1);
+    opts->mod_c4fm = 1;
+    opts->mod_qpsk = 0;
+    state->rf_mod = 0;
+    (void)dsd_scan_mode_resume(opts, state);
+    rc |= expect_case(label, "advance to the p25 target",
+                      dsd_engine_trunk_scan_control(opts, state, DSD_TRUNK_SCAN_CONTROL_ADVANCE) == 0);
+    dsd_trunk_scan_landing landing;
+    rc |= expect_case(label, "its landing takes the lock in force",
+                      dsd_engine_trunk_scan_active_landing(state, &landing) == 1 && landing.rf_mod == 0
+                          && landing.cqpsk == 0);
+    rc |= expect_case(label, "as its retune does", tune_cqpsk_for(851012500U) == 0 && state->rf_mod == 0);
+    rc |= stop_outstanding_trunk_scan(opts, state, path);
+    return rc;
+}
+
 /* Item 3: a P25 target that names its modulation keeps it over DSD_NEO_CQPSK after an nfm target, as it does after a
  * digital target: modulation=cqpsk under DSD_NEO_CQPSK=0, and the mirror, modulation=c4fm under =1. auto is the
  * target's own choice too (C4FM for a site not yet heard on CQPSK), and stands under =1. A P25 target with no
@@ -2509,18 +2553,23 @@ int
 test_trunk_scan_p25_modulation_stands_after_nfm(void) {
     static const cqpsk_choice_case cases[] = {
         {"cqpsk target under DSD_NEO_CQPSK=0", "0", "lsm,p25-conventional,851012500,,250,250,,cqpsk\n", 851012500U, 1,
-         1, 1, -1},
+         1, 1, -1, 0},
         {"auto target under DSD_NEO_CQPSK=1", "1", "lsm,p25-conventional,851012500,,250,250,,auto\n", 851012500U, 0, 1,
-         0, -1},
+         0, -1, 0},
         {"c4fm target under DSD_NEO_CQPSK=1", "1", "lsm,p25-conventional,851012500,,250,250,,c4fm\n", 851012500U, 0, 1,
-         0, -1},
+         0, -1, 0},
         {"p25 target without modulation under DSD_NEO_CQPSK=0", "0", "lsm,p25-conventional,851012500,,250,250,,\n",
-         851012500U, -1, 0, 0, -1},
+         851012500U, 0, 0, 0, -1, 0},
+        {"p25 target without modulation under DSD_NEO_CQPSK=1", "1", "lsm,p25-conventional,851012500,,250,250,,\n",
+         851012500U, 1, 0, 1, -1, 0},
+        {"p25 target without modulation under -mg and DSD_NEO_CQPSK=1", "1",
+         "lsm,p25-conventional,851012500,,250,250,,\n", 851012500U, 1, 0, 2, -1, 1},
     };
     int rc = 0;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         rc |= run_cqpsk_choice_case(&cases[i]);
     }
+    rc |= run_lock_changed_between_visits();
     return rc;
 }
 
@@ -2536,16 +2585,17 @@ test_trunk_scan_dmr_target_stays_fsk_after_nfm(void) {
                                         0,
                                         1,
                                         2,
-                                        -1};
+                                        -1,
+                                        0};
     return run_cqpsk_choice_case(&c);
 }
 
 /* A P25 target with no modulation under -mq and DSD_NEO_CQPSK=0, advanced to while the nfm target's retune is still in
  * flight: the nfm retune may land the analog family first, so the P25 retune carries the digital family, and its
- * profile leaves the CQPSK state to the stream, which lands the one the override names. The P25 chain times the
+ * profile asks for the CQPSK state the override names, as the stream would land it. The P25 chain times the
  * decoder, and the TED the retune carries, for that landing by the same answer: the digital family's rate, asked for
- * -mq's CQPSK with no choice of the target's own. Should the nfm retune then fail, the P25 retune lands on the digital
- * family it finds, where the stream still lands it as a switch would (IO_RTL_RETUNE_PREPARE). */
+ * the override's discriminator with no choice of the target's own. Should the nfm retune then fail, the P25 retune
+ * lands on the digital family it finds, and its queued profile already names the chain a switch would land. */
 int
 test_trunk_scan_p25_target_without_modulation_behind_an_nfm_retune(void) {
     dsd_opts* opts = NULL;
@@ -2556,7 +2606,7 @@ test_trunk_scan_p25_target_without_modulation_behind_an_nfm_retune(void) {
     const char* label = "p25 target without modulation behind an nfm retune";
     (void)dsd_test_setenv("DSD_NEO_CQPSK", "0", 1);
     dsd_neo_config_init();
-    /* -mq: the CQPSK lock a target with no modulation keeps. */
+    /* -mq: the configured lock. The override stands over it, so the target runs the discriminator. */
     opts->mod_c4fm = 0;
     opts->mod_qpsk = 1;
     opts->mod_gfsk = 0;
@@ -2577,10 +2627,10 @@ test_trunk_scan_p25_target_without_modulation_behind_an_nfm_retune(void) {
     rc |= expect_case(label, "its retune waits behind the nfm one", g_retune_queued.freq == 851012500U);
     rc |= expect_case(label, "its retune carries the digital family, with no choice of its own",
                       tune_family_for(851012500U) == DSD_RX_FAMILY_DIGITAL && tune_explicit_for(851012500U) == 0);
-    rc |= expect_case(label, "its profile leaves the CQPSK state to the stream",
-                      tune_cqpsk_for(851012500U) == -1 && state->rf_mod == 1);
+    rc |= expect_case(label, "its profile and the decoder take the chain the override names (issue #967)",
+                      tune_cqpsk_for(851012500U) == 0 && state->rf_mod == 0);
     rc |= expect_case(label, "the decoder is timed for the switch's landing",
-                      g_hook_rate_cqpsk == 1 && g_hook_rate_explicit == 0 && state->samplesPerSymbol == 5);
+                      g_hook_rate_cqpsk == 0 && g_hook_rate_explicit == 0 && state->samplesPerSymbol == 5);
     rc |= expect_case(label, "and so is the TED its retune carries", g_retune_queued.profile.ted_sps == 5);
     if (rc) {
         DSD_FPRINTF(stderr,
@@ -2604,15 +2654,16 @@ typedef struct {
     const char* label;
     const char* digital_target; /* its CSV row */
     uint32_t digital_hz;
-    int mq; /* 1: -mq, the CQPSK lock a P25 target with no modulation keeps */
+    int mq; /* 1: -mq, a lock the override stands over on a P25 target with no modulation */
 } failed_after_timing_case;
 
 /* Issue #583, one landing-family decision per row: the target was timed for the output rate the digital family lands
  * on while the nfm retune was outstanding, so its retune carries that family, which lands it there, although by the
  * time the retune is prepared nothing outstanding says the analog family may still run. The front end runs CQPSK at
  * 78125 Hz, left by an earlier target that asked for it, where the switch lands the FSK discriminator at 48 kHz under
- * DSD_NEO_CQPSK=0: 10 samples per symbol, where the live rate would give 16. Without the family the retune would keep
- * the CQPSK front end at 78125 Hz under a decoder, and a TED, timed for 48 kHz. */
+ * DSD_NEO_CQPSK=0: 10 samples per symbol, where the live rate would give 16. The retune's profile
+ * names that chain, but the family is what lands the output at 48 kHz on every path: without it a retune made by an
+ * external rigctl keeps the 78125 Hz the CQPSK front end ran at, under a decoder timed for 48 kHz. */
 static int
 run_nfm_retune_fails_after_the_target_was_timed(const failed_after_timing_case* c) {
     dsd_opts* opts = NULL;

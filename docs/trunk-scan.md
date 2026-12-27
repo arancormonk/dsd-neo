@@ -266,10 +266,10 @@ and rate; a simplex digital target runs its own decoder ([Simplex digital target
 targets, work without `-fa`. The target's `modulation` column keeps its existing precedence: an explicit value,
 including `auto`, overrides global modulation handling, `DSD_NEO_CQPSK` included, and it does so on every visit, the
 first one after an `nfm-conventional` or `am-conventional` target too. An empty value preserves an explicit global
-modulation lock; after an analog target, a P25 target without one lands on the CQPSK state `DSD_NEO_CQPSK` names when
-it is set, as a stream opened for it would. DMR and NXDN targets, and the YSF, D-STAR, dPMR and M17 ones, run the FSK
-discriminator whatever `DSD_NEO_CQPSK` or a global `-mq` lock says, and a TETRA DMO target the CQPSK chain, also when a
-command made while the target is on air publishes its profile again.
+modulation lock; a P25 target without one lands on the CQPSK state `DSD_NEO_CQPSK` names when it is set, over that lock
+too, whatever target came before it, as a stream opened for it would. DMR and NXDN targets, and the YSF, D-STAR, dPMR
+and M17 ones, run the FSK discriminator whatever `DSD_NEO_CQPSK` or a global `-mq` lock says, and a TETRA DMO target the
+CQPSK chain, also when a command made while the target is on air publishes its profile again.
 Modes declared in a target's `chan_csv` do not override its type. NXDN48 targets do not require an outer `-fi`. Audio
 retains the startup output layout, with mono NXDN voice duplicated into both channels when the output is stereo.
 A `p25-conventional` target disables trunking and parks on its fixed frequency without a P25 trunking state-machine
@@ -289,7 +289,11 @@ next start.
 For unlocked RTL P25 targets, the first unproductive 4800-symbol/s dwell tries CQPSK before the hunt moves to Phase 2.
 Each Phase 1 demodulator gets 1125 ms of unproductive symbol input; CQPSK starts at 1125 ms and Phase 2 at 2250 ms,
 both within the default 3000 ms target dwell. Shorter custom dwells can still end before a trial; use an explicit
-target modulation or allow more acquisition time in that case.
+target modulation or allow more acquisition time in that case. With `DSD_NEO_CQPSK=0` a target with an empty
+`modulation` has no CQPSK chain to try, and Phase 2 starts after 1875 ms on a `p25-trunk` target and 1125 ms on a
+`p25-conventional` one. With `=1` such a target lands on CQPSK, and Phase 2 follows its first unproductive dwell if the
+decoder is still on CQPSK then.
+`auto` keeps the trial either way.
 
 ## Config Usage
 

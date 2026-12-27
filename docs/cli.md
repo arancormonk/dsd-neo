@@ -1912,7 +1912,9 @@ Notes
   decodes nothing. A trunked tune that comes mid-comparison lands on the chain leading so far, except a Phase 2 voice
   grant, which is CQPSK whatever the control channel's chain. Without this, a C4FM chain reading about half of a
   simulcast control channel's TSBKs held it for as long as the channel stayed up.
-  `-mq`, `-mc` and the other modulation locks skip all of it, on either side of the `-f` option.
+  `-mq`, `-mc` and the other modulation locks skip all of it, on either side of the `-f` option. So does
+  `DSD_NEO_CQPSK=0` while the discriminator runs: there is no CQPSK chain to try, so the decoder stays off CQPSK for P25, on
+  a Phase 2 voice grant too. A trunk-scan target with a `modulation` value keeps its own choice, and its Phase 2 voice grants CQPSK.
 - D-STAR voice and ProVoice prove a transmission rather than a frame, because neither has a per-frame check worth the
   name. A D-STAR superframe spends 1992 symbols and a ProVoice frame 736, and the vocoder error counts both leave
   behind are soft corrections rather than a verdict. So a CRC-16/X.25 -- the D-STAR RF header, or the header
@@ -3307,6 +3309,10 @@ setting, shown apart from what is received, and it is off by default: then the o
   other than one of `x`, `r`, `d` or `z`.
   - `-mc`, `-mg` and `-mq` lock the demodulator, and the lock holds on either side of a `-f` preset: `-mq -f1` and
     `-f1 -mq` both run P25 Phase 1 on the CQPSK chain. A preset sets its own modulation only when no lock is in force.
+  - Following a P25 system, a lock (`-m2` and `-m3` included) also stands on every return to the control channel, Phase
+    1 or Phase 2. The symbol timing is the control channel's own (a Skip or Lock out that leaves for a Phase 2 control
+    channel keeps the timing it had): `-m3`'s 10 samples per symbol at 48 kHz fit a Phase 1 control channel, not a Phase
+    2 one, which sends 6000 symbols/s. On a radio input `DSD_NEO_CQPSK` stands over a lock for P25 (see there).
 - Relax CRC checks: `-F` (P25p1 data, P25p2 MAC_SIGNAL, DMR RAS/CRC, M17 LSF/PKT; a DMR burst is accepted as RAS only
   from a near-clean codeword with its reserved bits set, see the RAS note under `-J`, which also covers the RAS
   indicator shown with or without `-F`, and the RAS bursts that verify under the default access key and need no
@@ -4683,7 +4689,7 @@ for the session, and the channel being received follows at once.
   100); `off` or `0` disables it
 - `DSD_NEO_CHANNEL_LPF=0|1` — channel LPF enable/disable (auto-enabled at RTL DSP rates >=20 kHz; mode passbands protect nominal channel edges). An explicit analog width (`--nfm-bandwidth-hz`, `--am-bandwidth-hz`) and AM (`-fM`, its default width included) always run the filter, and `0` with either is an error
 - `DSD_NEO_WINDOW_FREEZE=1` — freeze symbol‑center window timing for debugging
-- `DSD_NEO_CQPSK=1` — enable CQPSK demodulation (`0` forces the FSK discriminator) for digital modes; the analog monitor always demodulates FM (`-fA`) or AM (`-fM`). A `--trunk-scan` target that names its own `modulation` (`auto`, `c4fm`, `cqpsk`) keeps it, and a DMR or NXDN target keeps the FSK discriminator, whatever this says, after an analog target as after a digital one
+- `DSD_NEO_CQPSK=1` — enable CQPSK demodulation (`0` forces the FSK discriminator) for digital modes on a radio input; the analog monitor always demodulates FM (`-fA`) or AM (`-fM`). For P25 a control channel or voice grant lands on the chain this names, and it stands over a `-m` lock: `-mq` with `0` reads P25 as C4FM, `-mc` with `1` as CQPSK (`-mg` keeps its GFSK decoder on either chain). After that `0` keeps the decoder off CQPSK while the discriminator runs; `1` without a lock leaves its search free. A `--trunk-scan` target that names its own `modulation` (`auto`, `c4fm`, `cqpsk`) keeps it, and a DMR or NXDN target keeps the FSK discriminator, whatever this says, after an analog target as after a digital one
 - `DSD_NEO_CQPSK_SYNC_INV=1`, `DSD_NEO_CQPSK_SYNC_NEG=1` — CQPSK sync polarity tweaks
 
 Misc

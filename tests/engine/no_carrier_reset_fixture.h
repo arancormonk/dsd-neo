@@ -171,6 +171,10 @@ extern int g_analog_attach_calls;
 extern int g_rtl_analog_family;
 extern int g_rtl_analog_width_hz;
 extern int g_request_demod_calls;
+/* The profile the last live demodulator request asked for (rtl_stream_request_demod_profile()). */
+extern int g_request_demod_cqpsk;
+extern int g_request_demod_symbol_rate_hz;
+extern int g_request_demod_channel_profile;
 extern int g_rtl_request_rate_hz;
 extern int g_analog_attach_max_width_hz;
 extern int g_analog_attach_am_calls;
@@ -197,6 +201,8 @@ void reset_rtl_profile_fakes(void);
 #endif
 #ifdef DSD_NEO_TEST_RTL_WRAP
 extern int g_rigctl_setfreq_ok;
+/* How many of the next rigctl frequency requests the peer refuses, whatever g_rigctl_setfreq_ok says. */
+extern int g_rigctl_setfreq_refusals;
 extern int g_rigctl_setfreq_calls;
 extern int g_rigctl_io_fake;
 extern uint32_t g_rigctl_io_freq;

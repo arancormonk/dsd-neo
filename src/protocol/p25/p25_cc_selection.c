@@ -94,8 +94,9 @@ p25_sm_select_control_channel(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* stat
     }
 
     // Both the hardware profile and decoder timing use the saved CC type, even
-    // when this command interrupts a 6000-symbol traffic channel.
-    const int is_tdma = state->p25_cc_is_tdma == 1;
+    // when this command interrupts a 6000-symbol traffic channel. The engine
+    // settles a type not learned yet by the same rule.
+    const int is_tdma = dsd_trunk_tuning_p25_cc_lands_tdma(opts, state);
     const int sps = p25_cc_selection_sps(opts, is_tdma);
     uint64_t request_id = 0;
     const dsd_trunk_tune_result result = dsd_trunk_tuning_hook_tune_to_cc(opts, state, hz, sps, &request_id);
