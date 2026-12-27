@@ -4935,8 +4935,12 @@ binary, which drives the real `.qml` screens through Qt Quick Test, so they also
 need the **QuickTest** module — both its CMake package and its QML plugin, which
 Debian and Ubuntu package separately as `qml6-module-qttest`. Both are probed, and
 those tests are left unregistered with a configure-time `STATUS` message when either
-is missing, rather than failing the whole project's configure step. Two of them,
-`UI_QT_QML_CALL_LISTS` and `UI_QT_QML_A11Y_CHURN`, carry the CTest label `qml`.
+is missing, rather than failing the whole project's configure step. `UI_QT_QML_CALL_LISTS`
+stands for four tests, `UI_QT_QML_CALL_LISTS_1` to `_4`: every file of `tests/ui/qml`,
+dealt out in turn, so a new file runs without being named anywhere. They and
+`UI_QT_QML_A11Y_CHURN` carry the CTest label `qml`. On Windows, CI runs the QML
+suites in an optimized build with the release Qt; the Debug one needs about 25 times
+as long for them.
 
 ```sh
 cmake --preset dev-debug -DDSD_ENABLE_QT_UI=ON

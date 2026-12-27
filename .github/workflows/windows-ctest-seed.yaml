@@ -294,20 +294,55 @@ jobs:
         shell: pwsh
         run: cmake --build --preset win-msvc-debug --target dsd-neo_qt_ui_tests -- -k 0
 
-      - name: Test
+      # The QML suites run in the second build below: Qt's Debug QML engine takes
+      # about 25 times as long over them.
+      - name: Test (Debug, C++)
         id: test
         shell: pwsh
         run: >-
           ctest --preset win-msvc-debug --no-tests=error
           -R '^(UI_QT_|ENGINE_TRUNK_SCAN_SCAN_LIST$|ENGINE_TRUNK_SCAN_RUNNING_RECEIVER(_LEVEL)?$)'
-          --parallel 3 --output-on-failure
+          -E '^UI_QT_QML_([^L]|L[^I])' --parallel 3 --output-on-failure
+
+      # The same sources and vcpkg packages, optimized and with the release Qt.
+      # The tests keep their assertions.
+      - name: Configure (MSVC RelWithDebInfo, for the QML suites)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          cmake --preset win-msvc-debug -B build/win-msvc-qml `
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo `
+            -DDSD_ENABLE_QT_UI=ON `
+            -DDSD_ENABLE_NATIVE=OFF `
+            -DCMAKE_PREFIX_PATH="$env:QT_HOST_ROOT" `
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_POLICY_DEFAULT_CMP0141=NEW `
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
+            -DVCPKG_APPLOCAL_DEPS=OFF
+
+      - name: Build and run the QML suites
+        id: qml
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          cmake --build build/win-msvc-qml --target dsd-neo_test_ui_qt_qml dsd-neo_test_ui_qt_qml_gc_policy -- -k 0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH = "$PWD/vcpkg_installed/x64-windows-dynamic/bin;$env:PATH"
+          ctest --test-dir build/win-msvc-qml --no-tests=error -R '^UI_QT_QML_' --parallel 4 --output-on-failure
+          exit $LASTEXITCODE
 
       # Every test's temp folder must be empty after it (cmake/TestTmpdir.cmake),
       # checked whenever the tests ran, failed or not.
       - name: Check the tests' temp folders
-        if: ${{ !cancelled() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') }}
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
         shell: bash
-        run: bash tools/check_test_tmp_leftovers.sh build/win-msvc-debug
+        run: |
+          status=0
+          for tree in build/win-msvc-debug build/win-msvc-qml; do
+            if [ -d "$tree/test-tmp" ]; then bash tools/check_test_tmp_leftovers.sh "$tree" || status=1; fi
+          done
+          exit "$status"
 
       - name: Show sccache stats
         if: always()
