@@ -38,6 +38,9 @@ typedef enum {
     DSD_TRUNK_SCAN_CONTROL_AVOID_CLEAR = 3,  /**< Put every avoided target back into the rotation */
     DSD_TRUNK_SCAN_CONTROL_ADVANCE = 4,      /**< Move to the next eligible target now */
     DSD_TRUNK_SCAN_CONTROL_RETREAT = 5,      /**< Move to the previous eligible target now (issue #666) */
+    /** Hold the parked target, as HOLD_TOGGLE does with no hold (issue #1086); one held stays held. REFUSED when the target
+     * owes a departure, which would carry the hold to the target the scan leaves for. */
+    DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE = 6,
 } dsd_trunk_scan_control_op;
 
 enum { DSD_TRUNK_KEY_MATERIAL = 1U, DSD_TRUNK_KEY_MAP = 2U, DSD_TRUNK_KEY_FORCE = 4U };

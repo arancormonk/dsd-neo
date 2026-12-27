@@ -16,6 +16,7 @@
 #include "call_key_view.h"
 #include "metrics_model.h"
 #include "realtime_clock.h"
+#include "shown_action_token.h"
 
 #include <QStringList>
 #include <algorithm>
@@ -43,6 +44,7 @@
 #include <dsd-neo/app_control/scan_row_view.h>
 #include <dsd-neo/app_control/scan_state_view.h>
 #include <dsd-neo/app_control/scan_timing_view.h>
+#include <dsd-neo/app_control/shown_action.h>
 #include <dsd-neo/app_control/site_identity_view.h>
 #include <dsd-neo/app_control/squelch_view.h>
 #include <dsd-neo/app_control/tetra_view.h>
@@ -1242,6 +1244,22 @@ MetricsModel::fillAnalogChannel(View& next, const dsd_opts* opts_snapshot, const
 }
 
 void
+MetricsModel::fillShownActions(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot) {
+    for (quint8 slot = 0; slot < DSD_CALL_STATE_SLOT_COUNT; ++slot) {
+        dsd_app_call_action_payload shown;
+        dsd_app_shown_call_action(opts_snapshot, snapshot, slot, DSD_APP_CMD_SKIP_SLOT, &shown);
+        next.slot_call[slot].skip_action = shownActionToken(shown);
+        dsd_app_shown_call_action(opts_snapshot, snapshot, slot, DSD_APP_CMD_LOCKOUT_SLOT, &shown);
+        next.slot_call[slot].lockout_action = shownActionToken(shown);
+    }
+    dsd_app_scan_action_payload scan;
+    dsd_app_shown_scan_action(opts_snapshot, snapshot, &scan);
+    /* The screen's button says which hold it asks for, and a press held while the hold changes is the same press. */
+    scan.hold = 0U;
+    next.scan_action = shownActionToken(scan);
+}
+
+void
 MetricsModel::fillSlotCalls(View& next, const dsd_state* snapshot, double now_m, bool plays_files) const {
     int line_states[DSD_CALL_STATE_SLOT_COUNT];
     double started[DSD_CALL_STATE_SLOT_COUNT];
@@ -1466,6 +1484,7 @@ MetricsModel::refresh(const dsd_opts* opts_snapshot, const dsd_state* snapshot, 
      * from the decode clock. */
     const double now_m = dsd_decode_now_mono_s();
     fillSlotCalls(next, snapshot, now_m, dsd_app_input_plays_files(opts_snapshot) != 0);
+    fillShownActions(next, opts_snapshot, snapshot);
     fillCallBusy(next, opts_snapshot, snapshot);
     fillQualityView(next, snapshot, now_m);
     fillSiteView(next, snapshot);

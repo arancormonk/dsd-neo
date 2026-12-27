@@ -3878,6 +3878,12 @@ struct dsd_state {
      * SM tick guard once the watchdog runs. */
     uint32_t tuning_gen;
     uint32_t run_tuning_gen;
+    /* Counts the operator's tunes, which tuning_gen leaves out (DSD_TUNING_MOVE_OPERATOR), written with it: one talkgroup
+       number on the carrier before and after one is two calls to a frontend's Skip or Lock out (issue #1086). */
+    uint32_t operator_tune_gen;
+    /* Counts the frequency entries that wait on a scan row's or target's landing to hold it (issue #1086), never 0 after
+       one: a frontend's hold press names the entry it showed, so it never takes back the hold of the one after it. */
+    uint32_t lcn_scan_entry_seq;
     uint16_t lcn_avoid_count; /**< Avoided -Y rows within lcn_freq_count */
     uint8_t trunk_scan_hold;  /**< 1 = --trunk-scan dwell paused on the active target */
     /* The --trunk-scan hold is an entry hold (issue #644), as lcn_scan_entry_hold is for -Y: set with trunk_scan_hold
@@ -4467,8 +4473,8 @@ dsd_state_note_tuning_move(dsd_state* state, dsd_tuning_move why) {
         case DSD_TUNING_MOVE_OWN_CC_HUNT:
         case DSD_TUNING_MOVE_OWN_SCAN_STEP:
         case DSD_TUNING_MOVE_STREAM_GAP:
-        case DSD_TUNING_MOVE_RESTORED:
-        case DSD_TUNING_MOVE_OPERATOR: return;
+        case DSD_TUNING_MOVE_RESTORED: return;
+        case DSD_TUNING_MOVE_OPERATOR: state->operator_tune_gen++; return;
         case DSD_TUNING_MOVE_OTHER:
         default: state->tuning_gen++; return;
     }

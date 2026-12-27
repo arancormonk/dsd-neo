@@ -74,6 +74,10 @@ ui_key_is_enter(int ch) {
  */
 int ui_read_key(void);
 
+/** Whether the last ui_read_key() took a mouse report: its ERR then says that the report is no key, not that nothing more
+ * is waiting. */
+int ui_read_key_took_report(void);
+
 #ifdef DSD_NEO_TEST_HOOKS
 /** Replaces getch() in a build that reads through it. */
 typedef int (*ui_read_key_getch_fn)(void);

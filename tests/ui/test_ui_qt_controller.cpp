@@ -51,6 +51,7 @@
 #include <dsd-neo/app_control/history_tap.h>
 #include <dsd-neo/app_control/position_view.h>
 #include <dsd-neo/app_control/rx_tone_view.h>
+#include <dsd-neo/app_control/shown_action.h>
 #include <dsd-neo/app_control/snapshot.h>
 #include <dsd-neo/core/access_code.h>
 #include <dsd-neo/core/analog_tone.h>
@@ -111,6 +112,7 @@ extern "C" {
 #include "scan_list_starter.h"
 #include "scan_lists_model.h"
 #include "session_args.h"
+#include "shown_action_token.h"
 #include "talkgroup_list_model.h"
 #include "ui_controller.h"
 #include "unit_activity_model.h"
@@ -1878,7 +1880,9 @@ test_operator_intents() {
         == QStringList({QStringLiteral("hold"), QStringLiteral("release"), QStringLiteral("manualTune"),
                         QStringLiteral("releaseTuner"), QStringLiteral("trunkingOn"), QStringLiteral("trunkingOff")}));
     kinds.clear();
-    check(bridge.toggleMute() && bridge.tuneHz(851012500U) && bridge.lockoutSlot(0));
+    dsd_app_call_action_payload no_call;
+    dsd_app_shown_call_action(&opts, &state, 0U, DSD_APP_CMD_LOCKOUT_SLOT, &no_call);
+    check(bridge.toggleMute() && bridge.tuneHz(851012500U) && bridge.lockoutCall(dsd_qt::shownActionToken(no_call)));
     check(dsd_app_drain_cmds(&opts, &state) >= 0);
     check(kinds.isEmpty());
     dsd_app_frontend_runtime_stop();
@@ -3293,7 +3297,22 @@ main(int argc, char** argv) {
     call.observed_m = dsd_decode_now_mono_s();
     check(dsd_call_state_observe(&state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
     check(!dsd_tg_policy_call_skip_active(&state, 42, dsd_decode_now_mono_s()));
-    check(bridge.skipSlot(0));
+    /* The bridge hands the decoder the call the token names, and sends nothing for a text no model published
+       (issue #1086). */
+    dsd_app_call_action_payload shown;
+    dsd_app_shown_call_action(&opts, &state, 0U, DSD_APP_CMD_SKIP_SLOT, &shown);
+    dsd_app_call_action_payload other = shown;
+    other.target = 43U;
+    check(shown.target == 42U && bridge.skipCall(dsd_qt::shownActionToken(other)));
+    check(dsd_app_drain_cmds(&opts, &state) == 1);
+    check(!dsd_tg_policy_call_skip_active(&state, 42, dsd_decode_now_mono_s()));
+    for (const QString& text : {QString(), QStringLiteral("00"), dsd_qt::shownActionToken(shown) + QStringLiteral("00"),
+                                QString(dsd_qt::shownActionToken(shown)).replace(0, 1, QLatin1Char('x'))}) {
+        check(!bridge.skipCall(text) && !bridge.lockoutCall(text));
+        check(!bridge.setScanHold(true, text) && !bridge.avoidScanChannel(text));
+    }
+    check(dsd_app_drain_cmds(&opts, &state) == 0);
+    check(bridge.skipCall(dsd_qt::shownActionToken(shown)));
     check(dsd_app_drain_cmds(&opts, &state) == 1);
     check(dsd_tg_policy_call_skip_active(&state, 42, dsd_decode_now_mono_s()));
     check(dsd_tg_policy_session_avoid_add(&state, 42) == 0);

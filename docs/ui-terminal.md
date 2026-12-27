@@ -548,6 +548,12 @@ another target can take it, and putting one back can let it leave at once. A hol
 failed retune and the dwell are left as they were. Esc closes the list and changes nothing. **Clear avoids** puts
 every entry back at once.
 
+`b` and `Y` act on the channel the screen showed when the key was pressed, and from the menu on the one it showed when
+the menu opened; the menu's lockout rows take the call on the slot then, too. When the scan has moved to another one by
+then, nothing is avoided or held and the toast says so (`The scan moved on: nothing avoided`). `Y` is also refused while
+the scan is on its way to another channel, which the hold would otherwise land on. On a paused scan resuming at a
+frequency you typed, `Y` takes back the hold that entry will set, and the resume goes on.
+
 The list and Clear are offered while a scan runs (with none avoided, the list says `No avoided channels`) and,
 outside one, while avoids are left. A `-Y` list's avoids outlive the scan: the DMR and NXDN control-channel hunts under
 `-T` still skip those rows, so with `-Y` stopped, under `-T` and on a paused scan the list and Clear stay, and the main

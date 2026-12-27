@@ -39,6 +39,7 @@
 #include "rr_panel.h"
 #include "ui_keys.h"
 #include "ui_mouse.h"
+#include "ui_shown.h"
 
 #if UI_KEY_HAVE_WHEEL && !defined(DSD_USE_PDCURSES)
 #include <dsd-neo/platform/env.h>
@@ -63,6 +64,25 @@ static int g_menu_tick_calls;
 static int g_commit_calls;
 static int g_getch_calls;
 static int g_getch_value = ERR;
+/* The value is one key a frame: read once, the queue is dry until the next frame. */
+static int g_getch_taken;
+/* Keys typed one after another, read before the value above, and one typed while a frame is being drawn. */
+static int g_typed[128];
+static int g_typed_count;
+static int g_typed_next;
+static int g_typed_while_drawing = ERR;
+
+/* The keys the frames handled, each with the talkgroup and save setting a lockout of slot 1 named then. */
+static struct {
+    int key;
+    int target;
+    int persist;
+} g_handled[128];
+
+static int g_handled_count;
+static void note_handled_key(int key);
+static int g_menu_close_in_tick;
+static int g_typed_in_menu_tick = ERR;
 static int g_keypad_calls;
 static int g_timeout_calls;
 static int g_escdelay_calls;
@@ -296,6 +316,7 @@ ui_menu_is_open(void) {
 
 int
 ui_menu_handle_key(int ch, const dsd_opts* opts, const dsd_state* state) {
+    note_handled_key(ch);
     g_menu_handle_calls++;
     g_last_menu_key = ch;
     g_menu_key_opts = opts;
@@ -311,6 +332,14 @@ ui_menu_handle_key(int ch, const dsd_opts* opts, const dsd_state* state) {
 
 void
 ui_menu_tick(const dsd_opts* opts, const dsd_state* state) {
+    if (g_typed_in_menu_tick != ERR) {
+        g_typed[g_typed_count++] = g_typed_in_menu_tick;
+        g_typed_in_menu_tick = ERR;
+    }
+    if (g_menu_close_in_tick) {
+        g_menu_close_in_tick = 0;
+        g_menu_open = 0;
+    }
     g_menu_tick_calls++;
     g_menu_tick_opts = opts;
     g_menu_tick_state = state;
@@ -325,6 +354,7 @@ ui_commit_frame(void) {
 const dsd_opts*
 dsd_app_get_latest_opts_snapshot(void) {
     g_opts_acquisitions++;
+    g_getch_taken = 0; /* each frame acquires once, first */
     if (g_consumer_buffers && g_latest_opts) {
         DSD_MEMCPY(&g_consume_opts, g_latest_opts, sizeof g_consume_opts);
         return &g_consume_opts;
@@ -403,6 +433,10 @@ dsd_terminal_render(dsd_opts* opts, dsd_state* state) {
     g_printer_opts = opts;
     g_printer_state = state;
     g_printer_tg = state ? state->tg_hold : UINT32_MAX;
+    if (g_typed_while_drawing != ERR && g_typed_count < (int)(sizeof g_typed / sizeof g_typed[0])) {
+        g_typed[g_typed_count++] = g_typed_while_drawing;
+        g_typed_while_drawing = ERR;
+    }
 }
 
 uint8_t
@@ -411,7 +445,27 @@ dsd_terminal_handle_input(const dsd_opts* opts, const dsd_state* state, int c) {
     g_input_state = state;
     g_ncurses_input_calls++;
     g_last_ncurses_key = c;
+    note_handled_key(c);
+    if (c == 'M') {
+        g_menu_open = 1; /* the test's key for the menu */
+    }
     return 0U;
+}
+
+static dsd_app_call_action_payload g_named_call;
+
+int
+dsd_app_command_call_action(int cmd_id, const dsd_app_call_action_payload* shown) {
+    (void)cmd_id;
+    g_named_call = *shown;
+    return 0;
+}
+
+int
+dsd_app_command_scan_action(int cmd_id, const dsd_app_scan_action_payload* shown) {
+    (void)cmd_id;
+    (void)shown;
+    return 0;
 }
 
 int
@@ -578,6 +632,13 @@ int
 wgetch(WINDOW* win) {
     (void)win;
     g_getch_calls++;
+    if (g_typed_next < g_typed_count) {
+        return g_typed[g_typed_next++];
+    }
+    if (g_getch_taken) {
+        return ERR;
+    }
+    g_getch_taken = 1;
     g_mouse_queued = g_getch_value == KEY_MOUSE;
     return g_getch_value;
 }
@@ -918,6 +979,10 @@ reset_frame_counters(void) {
     g_commit_calls = 0;
     g_getch_calls = 0;
     g_getch_value = ERR;
+    g_typed_count = 0;
+    g_typed_next = 0;
+    g_typed_while_drawing = ERR;
+    g_handled_count = 0;
     g_keypad_calls = 0;
     g_timeout_calls = 0;
     g_escdelay_calls = 0;
@@ -1157,6 +1222,184 @@ test_ui_frame_reads_one_publication(void) {
     rc |= expect_int("next frame: tick reads the new publication", (int)g_menu_tick_tg, 200);
     rc |= expect_int("next frame: draw reads it too", (int)g_printer_tg, 200);
     g_consumer_buffers = 0;
+    return rc;
+}
+
+static void
+note_handled_key(int key) {
+    if (g_handled_count >= (int)(sizeof g_handled / sizeof g_handled[0])) {
+        return;
+    }
+    DSD_MEMSET(&g_named_call, 0, sizeof g_named_call);
+    ui_shown_lockout(0U);
+    g_handled[g_handled_count].key = key;
+    g_handled[g_handled_count].target = (int)g_named_call.target;
+    g_handled[g_handled_count].persist = g_named_call.persist;
+    g_handled_count++;
+}
+
+static void
+type_keys(const char* keys) {
+    g_typed_next = 0;
+    g_typed_count = 0;
+    for (size_t i = 0U; keys[i] != '\0'; i++) {
+#if UI_KEY_HAVE_WHEEL
+        g_typed[g_typed_count++] = keys[i] == '~' ? KEY_MOUSE : keys[i];
+#else
+        g_typed[g_typed_count++] = keys[i];
+#endif
+    }
+    g_handled_count = 0;
+}
+
+static int
+expect_handled(const char* tag, int index, int key, int target, int persist) {
+    int rc = expect_int(tag, index < g_handled_count, 1);
+    if (rc == 0) {
+        rc |= expect_int(tag, g_handled[index].key, key);
+        rc |= expect_int(tag, g_handled[index].target, target);
+        rc |= expect_int(tag, g_handled[index].persist, persist);
+    }
+    return rc;
+}
+
+static dsd_opts g_named_opts;
+static dsd_state g_named_state;
+
+static void
+named_frames_ready(void) {
+    static dsd_opts live_opts;
+    static dsd_state live_state;
+    DSD_MEMSET(&live_opts, 0, sizeof live_opts);
+    DSD_MEMSET(&live_state, 0, sizeof live_state);
+    DSD_MEMSET(&g_named_opts, 0, sizeof g_named_opts);
+    DSD_MEMSET(&g_named_state, 0, sizeof g_named_state);
+    live_opts.frontend_kind = DSD_FRONTEND_TERMINAL;
+    g_named_opts.frontend_kind = DSD_FRONTEND_TERMINAL;
+    reset_frame_counters();
+    dsd_neo_ui_async_test_set_context(&live_opts, &live_state);
+    stdscr = (WINDOW*)0x1;
+    g_latest_opts = &g_named_opts;
+    g_latest_state = &g_named_state;
+    g_getch_value = ERR;
+    ui_shown_forget();
+}
+
+/* Issue #1086: a key that acts on the call on a slot names the call on the screen it was typed at. A frame handles one
+   key and then draws, and draws only when a redraw is due: a publication the screen does not show yet changes nothing,
+   and a key waiting behind others, or typed while a frame is being drawn, keeps the screen it was typed at, while one
+   typed after the draw names the new one. */
+static int
+test_ui_keys_name_the_screen_they_were_typed_at(void) {
+    named_frames_ready();
+    uint64_t last_draw_ns = 0U;
+    type_keys("a");
+    g_named_state.tg_hold = 100U;
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U); /* draws TG 100 */
+    int rc = expect_handled("nothing drawn yet", 0, 'a', 0, 0);
+
+    type_keys("b");
+    g_named_state.tg_hold = 200U;
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX); /* draws nothing */
+    rc |= expect_handled("a publication not drawn", 0, 'b', 100, 0);
+
+    /* Three waiting, one behind a mouse click, and the frame that handles the first draws TG 200. Two more come after
+       that draw, one while the next frame draws TG 300. */
+#if UI_KEY_HAVE_WHEEL
+    type_keys("c~de");
+#else
+    type_keys("cde"); /* no mouse report is read as one */
+#endif
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    g_typed[g_typed_count++] = 'f';
+    g_named_state.tg_hold = 300U;
+    g_typed_while_drawing = 'g';
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    g_typed[g_typed_count++] = 'h';
+    for (int i = 0; i < 4; i++) {
+        dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    }
+    rc |= expect_handled("the key read", 0, 'c', 100, 0);
+    rc |= expect_handled("a key waiting behind a click", 1, 'd', 100, 0);
+    rc |= expect_handled("the last one waiting", 2, 'e', 100, 0);
+    rc |= expect_handled("typed at the new screen", 3, 'f', 200, 0);
+    rc |= expect_handled("typed while the next was drawn", 4, 'g', 200, 0);
+    rc |= expect_handled("typed at that one", 5, 'h', 300, 0);
+
+    /* More than a frame takes: the rest are handled after draws they were not typed at, so they name nothing, until the
+       queue is empty. */
+    type_keys("");
+    for (int i = 0; i < 100; i++) {
+        g_typed[g_typed_count++] = '.';
+    }
+    g_typed[g_typed_count++] = 'z';
+    g_named_state.tg_hold = 400U;
+    for (int i = 0; i < 4; i++) {
+        dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    }
+    rc |= expect_handled("the first of many", 0, '.', 300, 0);
+    rc |= expect_handled("the last of many", 100, 'z', 0, 0);
+    type_keys("i");
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_handled("the queue empty again", 0, 'i', 300, 0);
+    ui_shown_forget();
+    return rc;
+}
+
+/* The same with the menu over the display: its rows show the save setting, not the calls, and it is drawn each frame. The
+   tick that closes it draws nothing. */
+static int
+test_ui_menu_keys_name_the_screen_they_were_typed_at(void) {
+    named_frames_ready();
+    uint64_t last_draw_ns = 0U;
+    g_named_state.tg_hold = 100U;
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    g_menu_open = 1;
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    type_keys("ab");
+    g_named_state.tg_hold = 200U; /* drawn under the menu, which can cover it */
+    g_named_opts.persist_tg_lockouts = 1U;
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    g_typed[g_typed_count++] = 'c';
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    int rc = expect_handled("the key read", 0, 'a', 100, 0);
+    rc |= expect_handled("the key waiting behind it", 1, 'b', 100, 0);
+    rc |= expect_handled("typed at the menu redrawn", 2, 'c', 100, 1);
+
+    /* One typed while the menu alone is drawn again, with nothing waiting before. */
+    type_keys("");
+    g_named_opts.persist_tg_lockouts = 0U;
+    g_typed_in_menu_tick = 'e';
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_handled("typed while the menu was drawn", 0, 'e', 100, 1);
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+
+    type_keys("");
+    g_named_opts.persist_tg_lockouts = 1U;
+    g_menu_close_in_tick = 1;
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_int("the menu closed", g_menu_open, 0);
+    type_keys("d");
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_handled("the menu closed, nothing drawn", 0, 'd', 100, 0);
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    type_keys("f");
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_handled("the display without the menu", 0, 'f', 200, 1);
+
+    /* Enter typed at TG 200 while TG 300 is drawn opens the menu on TG 200. */
+    type_keys("");
+    g_named_state.tg_hold = 300U;
+    g_typed_while_drawing = 'M';
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    rc |= expect_int("the menu opened", g_menu_open, 1);
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, 0U);
+    type_keys("g");
+    dsd_neo_ui_async_test_run_frame(&last_draw_ns, UINT64_MAX);
+    rc |= expect_handled("the menu opened during a draw", 0, 'g', 200, 1);
+    g_menu_open = 0;
+    ui_shown_forget();
     return rc;
 }
 
@@ -1543,6 +1786,8 @@ main(void) {
     rc |= test_ui_single_frame_snapshot_input_and_draw_helpers();
     rc |= test_ui_key_path_reads_the_published_pair();
     rc |= test_ui_frame_reads_one_publication();
+    rc |= test_ui_keys_name_the_screen_they_were_typed_at();
+    rc |= test_ui_menu_keys_name_the_screen_they_were_typed_at();
 #if UI_KEY_HAVE_WHEEL
     rc |= test_wheel_capture_follows_the_snapshots();
 #if !defined(DSD_USE_PDCURSES)

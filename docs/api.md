@@ -1106,10 +1106,19 @@ avoids and call skips, as an import does.
   frequency entry picked (`status.scan.entry_hold`) continues instead (`Scan
   continues`), and one still going there says it is waiting: neither pauses
   nor stops the scan.
-* **`scan_avoid`**: the terminal's `b`. Avoids the `-Y` row or trunk-scan
-  target on air for the rest of the session and steps on. It needs a running
-  scan (refused while paused), and the last usable row or target is never
-  avoided.
+* **`lockout_slot`**, **`skip_slot`**: act on whatever call is on the slot when
+  the decoder takes the command, which can be another call than the one the
+  client last read. Both take a group call's talkgroup; `skip_slot` also skips a
+  private call by the radio it is to, which `lockout_slot` refuses. To block a
+  talkgroup by its number, send `tg_listen_set` with `listen` `0`; to hold one,
+  `tg_hold_set`.
+* **`scan_hold_toggle`**: holds, or lets go of, the `-Y` row or trunk-scan
+  target on air when the decoder takes the command. While a paused `-Y` scan
+  resumes at a typed frequency, it takes back the hold that entry will set.
+* **`scan_avoid`**: avoids the `-Y` row or trunk-scan target on air when the
+  decoder takes the command for the rest of the session, and steps on. It needs
+  a running scan (refused while paused), and the last usable row or target is
+  never avoided.
 * **`scan_avoid_clear`**: puts every avoided channel back. It works whenever
   avoids exist: with the scan running or paused, and for `-Y` rows also after
   `-Y` stopped or under `-T`, whose control-channel hunts skip avoided rows.

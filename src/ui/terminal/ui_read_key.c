@@ -58,6 +58,14 @@ ui_read_key_set_mouse_hook_for_test(ui_read_key_getmouse_fn read_mouse) {
 }
 #endif
 
+/* Whether the last read took a mouse report, which reads as ERR when it is no notch. */
+static int g_read_report;
+
+int
+ui_read_key_took_report(void) {
+    return g_read_report;
+}
+
 #if UI_KEY_HAVE_WHEEL
 
 static int
@@ -153,11 +161,13 @@ ui_read_wch(unsigned long* wch) {
 
 int
 ui_read_key(void) {
+    g_read_report = 0;
     unsigned long wch = 0;
     int rc = ui_read_wch(&wch);
     if (rc == KEY_CODE_YES) {
 #if UI_KEY_HAVE_WHEEL
         if (wch == (unsigned long)KEY_MOUSE) {
+            g_read_report = 1;
             return ui_read_wheel_key();
         }
 #endif
@@ -188,9 +198,11 @@ ui_read_getch(void) {
 // ncurses delivers characters as bytes and keys at or above KEY_MIN; a narrow PDCurses has bytes only.
 int
 ui_read_key(void) {
+    g_read_report = 0;
     int ch = ui_read_getch();
 #if UI_KEY_HAVE_WHEEL
     if (ch == KEY_MOUSE) {
+        g_read_report = 1;
         return ui_read_wheel_key();
     }
 #endif

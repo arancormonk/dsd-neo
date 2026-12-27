@@ -306,6 +306,11 @@ Item {
     function slotActionTarget(slot, kind) {
         return metrics && (slot === 1 || slot === 2) ? metrics["slot" + slot + kind + "Target"] : 0;
     }
+    // The call an action of slot @p slot names to the decoder, which acts only while the slot still holds it (issue
+    // #1086). It is also the buttons' pressKey: a press that began on another call is dropped.
+    function slotAction(slot, kind) {
+        return metrics && (slot === 1 || slot === 2) ? metrics["slot" + slot + kind + "Action"] : "";
+    }
     function stripSlotOf(lead) {
         return lead === 1 ? 2 : lead === 2 ? 1 : 0;
     }
@@ -347,7 +352,8 @@ Item {
         property double target: 0
         text: metrics.persistTgLockouts ? qsTr("Lock out") : qsTr("Avoid TG")
         enabled: running && heroSlot !== 0 && target > 0
-        onClicked: commands.lockoutSlot(heroSlot === 2 ? 1 : 0)
+        pressKey: function () { return screen.slotAction(heroSlot, "Lockout"); }
+        onClicked: commands.lockoutCall(screen.slotAction(heroSlot, "Lockout"))
     }
 
     // Ticks the recent-calls age labels ("now", "1m", "2h") once a minute:
@@ -2134,7 +2140,8 @@ Item {
                     visible: !screen.stripIdle
                     // Offered only where the decoder's Skip acts (a call with a talkgroup number, not EDACS or ProVoice).
                     enabled: decoderHost.running && screen.slotActionTarget(screen.stripSlotOf(metrics ? metrics.leadSlot : 0), "Skip") > 0
-                    onClicked: commands.skipSlot(screen.otherSlot === 2 ? 1 : 0)
+                    pressKey: function () { return screen.slotAction(screen.otherSlot, "Skip"); }
+                    onClicked: commands.skipCall(screen.slotAction(screen.otherSlot, "Skip"))
                 }
 
                 IconButton {
@@ -2255,7 +2262,15 @@ Item {
                 visible: !screen.scanPaused
                 commandToggle: true
                 enabled: decoderHost.running
-                onClicked: commands.toggleScanHold()
+                // The state a press asked for is that channel's: the next one shows its own (issue #1086).
+                readonly property string shownChannel: metrics.scanAction || ""
+                onShownChannelChanged: cancelPress()
+                // The channel on air and the hold asked for: a press that began on another channel is dropped.
+                pressKey: function () { return (shownChecked ? "release " : "hold ") + metrics.scanAction; }
+                onClicked: {
+                    if (!commands.setScanHold(!pressFromChecked, metrics.scanAction))
+                        cancelPress();
+                }
             }
 
             OutlineButton {
@@ -2272,7 +2287,8 @@ Item {
                 accessibleName: qsTr("Avoid this scan channel")
                 visible: !screen.scanPaused
                 enabled: decoderHost.running
-                onClicked: commands.avoidCurrentChannel()
+                pressKey: function () { return metrics.scanAction; }
+                onClicked: commands.avoidScanChannel(metrics.scanAction)
             }
 
             OutlineButton {
@@ -3767,6 +3783,8 @@ Item {
         // What the menu's Lock out acts on (screen.otherLockoutTarget, 0: nothing) and why not.
         property double menuLockoutTarget: 0
         property int menuLockoutRefusal: 0
+        // The call its Lock out names to the decoder: the one the menu opened on.
+        property string menuLockoutAction: ""
         readonly property bool heldHere: menuHoldId > 0 && menuHeld
         title: qsTr("Slot %1").arg(menuSlot)
         onPersistTgLockoutsChanged: {
@@ -3781,6 +3799,7 @@ Item {
             menuPrivate = screen.otherPrivate;
             menuLockoutTarget = screen.otherLockoutTarget;
             menuLockoutRefusal = screen.otherLockoutRefusal;
+            menuLockoutAction = screen.slotAction(menuSlot, "Lockout");
             menuPersist = metrics.persistTgLockouts;
             menuHeldTg = metrics.heldTg || 0;
             menuKind = screen.otherKind;
@@ -3826,7 +3845,7 @@ Item {
             if (index === 0)
                 commands.holdTalkgroup(heldHere ? 0 : menuHoldId);
             else if (index === 1)
-                commands.lockoutSlot(menuSlot === 2 ? 1 : 0);
+                commands.lockoutCall(menuLockoutAction);
         }
     }
 
@@ -4029,7 +4048,8 @@ Item {
                 // Offered only where the decoder's Skip acts; disabled, it says why.
                 accessibleName: screen.skipActionName(false)
                 enabled: decoderHost.running && screen.slotActionTarget(metrics ? metrics.leadSlot : 0, "Skip") > 0
-                onClicked: commands.skipSlot(screen.heroSlot === 2 ? 1 : 0)
+                pressKey: function () { return screen.slotAction(screen.heroSlot, "Skip"); }
+                onClicked: commands.skipCall(screen.slotAction(screen.heroSlot, "Skip"))
             }
 
             // The talkgroup list is in the session menu on every size.

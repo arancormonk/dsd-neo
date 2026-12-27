@@ -202,10 +202,14 @@ class CommandBridge : public QObject {
     /** @brief Hold decoding on one talkgroup; 0 releases the hold. Accepted, it is an operator intent (below). */
     Q_INVOKABLE bool holdTalkgroup(unsigned int talkgroup);
 
-    /** @brief Lock out the target currently active on @p slot (0 or 1). */
-    Q_INVOKABLE bool lockoutSlot(int slot) const;
-    /** @brief Skip the call currently on @p slot (0 or 1) without editing the talkgroup list. */
-    Q_INVOKABLE bool skipSlot(int slot) const;
+    /**
+     * @brief Lock out the talkgroup of the call @p action names (MetricsModel::slot1LockoutAction(), as it read when the
+     * call was shown). The decoder refuses, and says so, when the slot holds another call by then (issue #1086). False,
+     * with nothing sent, for a text no model published.
+     */
+    Q_INVOKABLE bool lockoutCall(const QString& action) const;
+    /** @brief As lockoutCall(), skip the call @p action names (MetricsModel::slot1SkipAction()), editing no list. */
+    Q_INVOKABLE bool skipCall(const QString& action) const;
     Q_INVOKABLE bool setPersistTgLockouts(bool persist) const;
     /** @brief Set Relaxed CRC (-F) on or off: the configured value, beneath a scan row's own while one is on air. */
     Q_INVOKABLE bool setRelaxedCrc(bool on) const;
@@ -271,10 +275,11 @@ class CommandBridge : public QObject {
      * target list, whichever is running. The engine answers with a message in
      * MetricsModel::uiMessage when it declines (nothing on air, last usable entry).
      */
-    /** @brief Pause or resume the rotation on the channel/target on air. */
-    Q_INVOKABLE bool toggleScanHold() const;
-    /** @brief Avoid the channel/target on air for the session and step to the next one. */
-    Q_INVOKABLE bool avoidCurrentChannel() const;
+    /** @brief Pause (@p hold) or resume the rotation on the channel/target @p action names (MetricsModel::scanAction()).
+     * A hold is refused when another one is on air by then (issue #1086). */
+    Q_INVOKABLE bool setScanHold(bool hold, const QString& action) const;
+    /** @brief Avoid the channel/target @p action names for the session and step to the next one; refused as setScanHold(). */
+    Q_INVOKABLE bool avoidScanChannel(const QString& action) const;
     /** @brief Put every avoided channel/target back into the rotation. */
     Q_INVOKABLE bool clearScanAvoids() const;
     /**

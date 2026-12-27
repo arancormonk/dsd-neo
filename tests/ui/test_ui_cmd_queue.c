@@ -39806,8 +39806,9 @@ test_playback_refuses_every_other_command(void) {
         return expect_true("playback walk: fixtures", 0);
     }
     init_playback_context(opts, state);
-    /* An action takes none, a config apply its exact size, and every other id at least what it reads. */
-    const size_t sizes[] = {0U, sizeof(dsdneoUserConfig), sizeof(dsd_app_config_load_payload)};
+    /* An action takes none, a slot action one byte, a config apply its exact size, and every other id at least what it
+       reads. */
+    const size_t sizes[] = {0U, sizeof(uint8_t), sizeof(dsdneoUserConfig), sizeof(dsd_app_config_load_payload)};
     int rc = 0;
     for (int id = 1; id <= PLAYBACK_COMMAND_ID_MAX; id++) {
         if (playback_allows(id)) {

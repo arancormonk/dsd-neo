@@ -128,6 +128,77 @@ Item {
             compare(testContext.lockoutSlotCalls(), 0);
             compare(testContext.lastLockoutSlot(), -1);
         }
+        // Issue #1086: a press that began on one call never acts on the call that replaced it before the release; the
+        // next press acts on that one, and each names the call it was made on.
+        function test_a_press_acts_on_the_call_it_began_on_data() {
+            return [{tag: "skip", name: "skipButton", kind: "Skip", command: "skip"},
+                    {tag: "lockout", name: "avoidButton", kind: "Lockout", command: "lockout"}];
+        }
+        function test_a_press_acts_on_the_call_it_began_on(data) {
+            testContext.setMetric("leadSlot", 1);
+            testContext.setMetric("slot1" + data.kind + "Action", "slot1 first");
+            var action = button(data.name);
+            waitForRendering(monitor);
+            var calls = function () { return testContext.skipSlotCalls() + testContext.lockoutSlotCalls(); };
+            mousePress(action);
+            testContext.setMetric("slot1" + data.kind + "Action", "slot1 second");
+            mouseRelease(action);
+            compare(calls(), 0);
+            mouseClick(action);
+            compare(calls(), 1);
+            compare(testContext.lastNamedAction(data.command), "slot1 second");
+            // A keyboard or screen reader activation has no press: it acts on the call shown at its moment.
+            testContext.setMetric("slot1" + data.kind + "Action", "slot1 third");
+            action.activate();
+            compare(calls(), 2);
+            compare(testContext.lastNamedAction(data.command), "slot1 third");
+            testContext.setMetric("slot1SkipAction", "slot1 skip");
+            testContext.setMetric("slot1LockoutAction", "slot1 lockout");
+        }
+        // The same for the scan's Hold and Avoid and the channel on air. Hold sends the state it shows, so a second tap
+        // before the decoder's answer asks for the opposite of the first.
+        function test_scan_actions_name_the_channel_shown() {
+            testContext.setMetric("scanRotationActive", true);
+            testContext.setMetric("scanAction", "first");
+            var hold = button("scanHoldButton");
+            var avoid = button("scanAvoidButton");
+            tryVerify(function () { return hold.visible && avoid.visible; });
+            waitForRendering(monitor);
+            try {
+                for (var pressed of [hold, avoid]) {
+                    testContext.setMetric("scanAction", "first");
+                    mousePress(pressed);
+                    testContext.setMetric("scanAction", "second");
+                    mouseRelease(pressed);
+                }
+                compare(testContext.scanHoldCalls(), 0);
+                compare(testContext.scanAvoidCalls(), 0);
+                mouseClick(avoid);
+                compare(testContext.scanAvoidCalls(), 1);
+                compare(testContext.lastNamedAction("scan"), "second");
+                mouseClick(hold);
+                compare(testContext.scanHoldCalls(), 1);
+                compare(testContext.lastScanHold(), true);
+                compare(testContext.lastNamedAction("scan"), "second");
+                mouseClick(hold);
+                compare(testContext.scanHoldCalls(), 2);
+                compare(testContext.lastScanHold(), false);
+                // A hold the decoder refused because the scan moved on is not shown on the next channel, where a tap
+                // holds.
+                mouseClick(hold);
+                compare(testContext.lastScanHold(), true);
+                verify(hold.shownChecked);
+                testContext.setMetric("scanAction", "third");
+                verify(!hold.shownChecked);
+                mouseClick(hold);
+                compare(testContext.scanHoldCalls(), 4);
+                compare(testContext.lastScanHold(), true);
+                compare(testContext.lastNamedAction("scan"), "third");
+            } finally {
+                testContext.setMetric("scanRotationActive", false);
+                testContext.setMetric("scanAction", "no channel");
+            }
+        }
         function test_avoid_targets_hero_data() {
             return [
                 {tag: "slot1-session", lead: 1, persist: false, landscape: false},

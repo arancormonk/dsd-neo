@@ -17,6 +17,7 @@ target_sources(
         unit_activity_panel.c
         ui_prims.c
         ui_row.c
+        ui_shown.c
         ui_text.c
         ui_text_draw.c
         ui_mouse.c

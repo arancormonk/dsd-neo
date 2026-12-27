@@ -1800,17 +1800,28 @@ class CommandRecorder : public QObject {
     }
 
     Q_INVOKABLE bool
-    lockoutSlot(int slot) {
+    lockoutCall(const QString& action) {
         ++m_lockout_slot_calls;
-        m_last_lockout_slot = slot;
+        m_last_lockout_slot = slotOfAction(action);
+        m_last_lockout_action = action;
         return true;
     }
 
     Q_INVOKABLE bool
-    skipSlot(int slot) {
+    skipCall(const QString& action) {
         ++m_skip_slot_calls;
-        m_last_skip_slot = slot;
+        m_last_skip_slot = slotOfAction(action);
+        m_last_skip_action = action;
         return true;
+    }
+
+    // The slot (0 or 1) the fake metrics' slotNSkipAction and slotNLockoutAction name ("slot2 ..."); -1 for another text.
+    static int
+    slotOfAction(const QString& action) {
+        if (action.startsWith(QStringLiteral("slot1"))) {
+            return 0;
+        }
+        return action.startsWith(QStringLiteral("slot2")) ? 1 : -1;
     }
 
     Q_INVOKABLE bool
@@ -2097,14 +2108,17 @@ class CommandRecorder : public QObject {
     /* On-the-fly scan controls (#380). Counted, so a case can assert that the
      * monitor's buttons send the command they are labelled with. */
     Q_INVOKABLE bool
-    toggleScanHold() {
+    setScanHold(bool hold, const QString& action) {
         m_scan_hold_calls++;
+        m_last_scan_hold = hold;
+        m_last_scan_action = action;
         return true;
     }
 
     Q_INVOKABLE bool
-    avoidCurrentChannel() {
+    avoidScanChannel(const QString& action) {
         m_scan_avoid_calls++;
+        m_last_scan_action = action;
         return true;
     }
 
@@ -2307,6 +2321,10 @@ class CommandRecorder : public QObject {
         m_last_lockout_slot = -1;
         m_skip_slot_calls = 0;
         m_last_skip_slot = -1;
+        m_last_skip_action.clear();
+        m_last_lockout_action.clear();
+        m_last_scan_action.clear();
+        m_last_scan_hold = false;
         m_hold_calls = 0;
         m_last_hold_tg = 0;
         m_hold_accepted = true;
@@ -2575,6 +2593,20 @@ class CommandRecorder : public QObject {
         return m_last_skip_slot;
     }
 
+    /** What the last Skip, Lock out, scan Hold or scan Avoid named, as the fake metrics gave it (issue #1086). */
+    QString
+    lastNamedAction(const QString& command) const {
+        if (command == QStringLiteral("skip")) {
+            return m_last_skip_action;
+        }
+        return command == QStringLiteral("lockout") ? m_last_lockout_action : m_last_scan_action;
+    }
+
+    bool
+    lastScanHold() const {
+        return m_last_scan_hold;
+    }
+
     int
     holdCalls() const {
         return m_hold_calls;
@@ -2637,6 +2669,10 @@ class CommandRecorder : public QObject {
     int m_last_lockout_slot = -1;
     int m_skip_slot_calls = 0;
     int m_last_skip_slot = -1;
+    QString m_last_skip_action;
+    QString m_last_lockout_action;
+    QString m_last_scan_action;
+    bool m_last_scan_hold = false;
     int m_hold_calls = 0;
     double m_last_hold_tg = 0;
     bool m_hold_accepted = true;
@@ -5487,6 +5523,17 @@ class Setup : public QObject {
     Q_INVOKABLE int
     lastSkipSlot() const {
         return m_commands->lastSkipSlot();
+    }
+
+    /** @p command "skip", "lockout" or "scan". */
+    Q_INVOKABLE QString
+    lastNamedAction(const QString& command) const {
+        return m_commands->lastNamedAction(command);
+    }
+
+    Q_INVOKABLE bool
+    lastScanHold() const {
+        return m_commands->lastScanHold();
     }
 
     Q_INVOKABLE int
@@ -8746,6 +8793,9 @@ class Setup : public QObject {
             // dsd_app_call_action_refusal): 0 and 0, no call to act on.
             metrics[p + QStringLiteral("SkipTarget")] = 0;
             metrics[p + QStringLiteral("LockoutTarget")] = 0;
+            // The calls the actions name (issue #1086), as a case would tell them apart: opaque to the screen.
+            metrics[p + QStringLiteral("SkipAction")] = p + QStringLiteral(" skip");
+            metrics[p + QStringLiteral("LockoutAction")] = p + QStringLiteral(" lockout");
             metrics[p + QStringLiteral("SkipRefusal")] = 0;
             metrics[p + QStringLiteral("LockoutRefusal")] = 0;
         }
@@ -8769,6 +8819,7 @@ class Setup : public QObject {
         metrics[QStringLiteral("tgPolicyContext")] = QStringLiteral("0");
         // On-the-fly scan controls (#380): no rotation running at rest.
         metrics[QStringLiteral("scanRotationActive")] = false;
+        metrics[QStringLiteral("scanAction")] = QStringLiteral("no channel");
         // Issue #671: no scan, nothing paused, and the tuner never taken from an owner.
         metrics[QStringLiteral("scanKind")] = 0;
         metrics[QStringLiteral("scanPaused")] = false;

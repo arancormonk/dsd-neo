@@ -228,6 +228,17 @@ Item {
             compare(testContext.skipSlotCalls(), 0);
             verify(!menu.visible);
         }
+        // Issue #1086: the menu's Lock out names the call it opened on, not the one on the slot by then, which the
+        // decoder then refuses.
+        function test_avoid_names_the_call_the_menu_opened_on() {
+            testContext.setMetric("slot2LockoutAction", "slot2 opened on");
+            openMenu();
+            testContext.setMetric("slot2LockoutAction", "slot2 now");
+            mouseClick(item("otherSlotAvoid"));
+            compare(testContext.lockoutSlotCalls(), 1);
+            compare(testContext.lastNamedAction("lockout"), "slot2 opened on");
+            testContext.setMetric("slot2LockoutAction", "slot2 lockout");
+        }
         function test_avoid_label_is_captured_on_open_data() {
             return [{tag: "session", persist: false}, {tag: "saved", persist: true}];
         }

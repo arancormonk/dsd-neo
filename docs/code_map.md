@@ -10170,6 +10170,25 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   gates, the Qt metrics and the API feed's `status.scan` (`dsd_app_scan_kind_name()`, `dsd_app_scan_state_name()`:
   `off|running|paused`) read; the scan timing, scan row and gain views read the same running predicate directly.
   Test: `APP_SCAN_STATE_VIEW`.
+  `include/dsd-neo/app_control/shown_action.h` and `src/app_control/shown_action.c` (issue #1086) name what a Skip, Lock
+  out, scan Hold or scan Avoid was aimed at: `LOCKOUT_SLOT` and `SKIP_SLOT` take a `dsd_app_call_action_payload` and
+  `SCAN_HOLD_TOGGLE` and `SCAN_AVOID` a `dsd_app_scan_action_payload` beside their plain forms (one slot byte; nothing),
+  and no other size (`ui_cmd_shown_action_form()`). A frontend builds the payload from the snapshots it shows and the
+  decoder builds the live one with the same functions (`dsd_app_shown_call_action()`, `dsd_app_shown_scan_on_air()`) and
+  refuses a mismatch before anything changes (`call_action_check_shown()`, `scan_action_check_shown()`). A call is named
+  by what the action writes: target, group or private, voice or data, protocol family (P25 phases one), an NXDN target's
+  shown text (its Type-D prefix), policy context, the tuning (`tuning_gen` and `operator_tune_gen`), scan row or target,
+  and for a lockout the save setting. Not by its epoch, which moves at every PTT. A call the receive policy
+  withholds, a file's call and one the action cannot act on have target 0, which never acts on a call that opened since.
+  A named hold carries the state asked for, so an off never turns into an on, lets go only of the hold on the channel
+  shown, and is refused with no channel on air or where the scan would not keep it (`channel_scan_hold_would_keep()`; the
+  coordinator's `DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE`); a press made before a frequency entry that still waits on its
+  channel leaves that entry's hold alone (`dsd_state::lcn_scan_entry_seq`). The
+  terminal names what it last drew (`src/ui/terminal/ui_shown.{h,c}`, noted by `ui_async.c` after each draw; the keys
+  waiting at a draw are handled as typed at the screen before it, and name nothing when more wait than a frame takes), Qt what its metrics model last published (`slotNSkipAction`, `slotNLockoutAction`,
+  `scanAction`, hex tokens of `src/ui/qt/shown_action_token.h`, which are also the buttons' `pressKey`). The control API
+  sends the plain forms. Tests: `APP_SHOWN_ACTION`, `UI_ASYNC_LIFECYCLE`, `UI_HOTKEYS_REGRESSION`, `UI_MENU_ACTIONS`,
+  `UI_QT_CONTROLLER`, `UI_QT_METRICS_MODEL`, `tst_monitor_call_actions.qml`, `tst_monitor_other_slot.qml`.
   `include/dsd-neo/app_control/scan_avoid_view.h` and `src/app_control/scan_avoid_view.c` (issue #672) list the
   session's avoids for every frontend and the API. `dsd_app_scan_avoid_summary_get()` (constant cost, no walk) gives
   `kind` (`TRUNK_SCAN` while `--trunk-scan` is configured, else `LCN` while `-Y` runs or is paused or the channel map
@@ -17883,7 +17902,8 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   that restarted its own endpoint (`dsd_engine_note_input_restored()`, `input_boundary ==
   DSD_INPUT_BOUNDARY_RESTORED`), or a mode change put back; (f) `_OPERATOR`, an operator's tune
   (`DSD_CARRIER_BOUNDARY_OPERATOR_TUNE`: the frequency entry and the tap, which set `operator_tuned` after the
-  boundary) or any tune while `operator_tuned` holds, which a scan resume clears, so a resumed scan list learns again.
+  boundary) or any tune while `operator_tuned` holds, which a scan resume clears, so a resumed scan list learns again;
+  `operator_tune_gen` counts these, for a Skip or Lock out that names the call shown (issue #1086).
   Everything else moves it (`carrier_boundary_tuning_move()`, `ui_user_move_forgets_identity()`): a tune no operator
   marks (an off-scan or trunked channel cycle, a stale scan row's landing, Signal search, a config's or an import's
   tune), a P25 control-channel selection of another system, another source, a replay's recorded retune, and an input
@@ -27366,8 +27386,9 @@ Qt Quick frontend (`src/ui/qt`):
   `CommandBridge` submits `TG_LISTEN_SET`/`TG_LISTEN_SET_ALL` through app-control; only the decoder thread mutates
   policy and atomically rewrites a configured group file. Scan-row lists remain session-only. **Lock out** shares
   this mutation path, preserving labels; with `persist_tg_lockouts` off it becomes **Avoid TG**, adding a session
-  avoid without changing rows. **Skip** submits `DSD_APP_CMD_SKIP_SLOT`, arms the core call-skip ledger and leaves
-  the call without changing rows or saving. P25 group skips refresh while the receiver sees the call and expire
+  avoid without changing rows. Both name the call shown (`shown_action.h`). **Skip** submits
+  `DSD_APP_CMD_SKIP_SLOT`, arms the core call-skip ledger and leaves the call without changing rows or saving. P25
+  group skips refresh while the receiver sees the call and expire
   at `DSD_TG_CALL_SKIP_QUIET_S` of quiet or `DSD_TG_CALL_SKIP_MAX_AGE_S` from the press; private and non-P25 skips
   use the fixed quiet-window duration from the press. EDACS and ProVoice have no skip, and a call with no talkgroup
   number or addressed by callsign offers neither Skip nor Lock out. The active policy context retains

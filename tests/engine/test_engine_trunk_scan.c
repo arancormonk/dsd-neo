@@ -18760,7 +18760,10 @@ test_tetra_dmo_failed_departure_keeps_its_cause(void) {
                                  "dmr,dmr-conventional,461000000,,250,250,,,,,,,\n";
     int rc =
         tetra_rig_start(opts, state, dir, sizeof dir, path, sizeof path, k_body, 72000, err, sizeof err, NULL, 0U) != 0;
-    rc |= expect_control_rc("hold", dsd_engine_trunk_scan_control(opts, state, DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE), 1);
+    for (int press = 0; press < 2; press++) { /* the second finds the hold standing */
+        rc |= expect_control_rc("hold", dsd_engine_trunk_scan_control(opts, state, DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE),
+                                1);
+    }
     g_tetra_ted_applied = 5;
     g_scan_tune_to_freq_failures_remaining = 1; /* the departure's park of dmr */
     dsd_test_capture_stderr cap;
@@ -18772,6 +18775,15 @@ test_tetra_dmo_failed_departure_keeps_its_cause(void) {
     tick_at(opts, state, 0.2);
     tick_at(opts, state, 0.3);
     const int still = dsd_engine_trunk_scan_active_index(state) == 0U;
+    /* The hold that stands leaves with the target; one taken now would go to the next target, so it is refused (issue
+       #1086). */
+    rc |=
+        expect_control_rc("release", dsd_engine_trunk_scan_control(opts, state, DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE), 0);
+    rc |= expect_control_rc("hold a target owed a departure",
+                            dsd_engine_trunk_scan_control(opts, state, DSD_TRUNK_SCAN_CONTROL_HOLD_ACTIVE),
+                            DSD_TRUNK_SCAN_CONTROL_REFUSED);
+    rc |= state->trunk_scan_hold != 0U;
+    rc |= expect_control_rc("hold", dsd_engine_trunk_scan_control(opts, state, DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE), 1);
     if (captured) {
         (void)dsd_test_capture_stderr_end(&cap);
         (void)dsd_test_capture_stderr_read(&cap, log, sizeof log);

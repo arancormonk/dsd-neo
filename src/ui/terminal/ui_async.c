@@ -29,6 +29,7 @@
 #include "rr_panel.h"
 #include "ui_keys.h"
 #include "ui_mouse.h"
+#include "ui_shown.h"
 
 /* At most one wheel step per 150 ms: a touchpad flick sends dozens of notches, and the command queue drops its
    oldest entry when full. Notches inside the gap are dropped, not queued. */
@@ -122,12 +123,19 @@ ui_configure_curses_once(void) {
     g_ui_curses_cfg_done = 1;
 }
 
+/* Whether the last read found the input queue empty: not when it took a mouse report that is no key, which keys may wait
+   behind. */
+static int g_ui_input_dry;
+
 static int
 ui_read_key_nonblocking(const dsd_opts* osnap) {
+    g_ui_input_dry = 1;
     if (osnap->audio_in_type == AUDIO_IN_STDIN) {
         return ERR;
     }
-    return ui_read_key();
+    const int ch = ui_read_key();
+    g_ui_input_dry = ch == ERR && !ui_read_key_took_report();
+    return ch;
 }
 
 static void
@@ -137,6 +145,9 @@ ui_handle_menu_input(int ch, const dsd_opts* osnap, const dsd_state* ssnap) {
     }
     ui_menu_tick(osnap, ssnap);
     ui_commit_frame();
+    if (ui_menu_is_open()) { /* a tick that closed the overlay drew nothing */
+        ui_shown_note_menu(osnap, ssnap);
+    }
 }
 
 static void
@@ -221,9 +232,9 @@ ui_wheel_forget(void) {
     g_ui_wheel_step_ns = 0;
 }
 
+/* Read one key and handle it. With none, an open menu still runs its tick and draws when @p tick is set, once a frame. */
 static void
-ui_process_input_frame(const dsd_opts* osnap, const dsd_state* ssnap) {
-    ui_configure_curses_once();
+ui_handle_next_key(const dsd_opts* osnap, const dsd_state* ssnap, int tick) {
     const int wheel_wanted = ui_wheel_capture_wanted(osnap, ssnap);
     ui_mouse_capture_set(wheel_wanted);
     int ch = ui_read_key_nonblocking(osnap);
@@ -232,11 +243,38 @@ ui_process_input_frame(const dsd_opts* osnap, const dsd_state* ssnap) {
         ui_handle_wheel(ch, wheel_wanted && ui_mouse_capture_is_on());
         ch = ui_read_past_wheel_burst(osnap);
     }
+    if (ch == ERR && !tick) {
+        return;
+    }
     if (ui_menu_is_open()) {
         ui_handle_menu_input(ch, osnap, ssnap);
         return;
     }
     ui_handle_normal_input(ch, osnap, ssnap);
+    if (ui_menu_is_open()) {
+        ui_shown_menu_opened();
+    }
+}
+
+static void
+ui_process_input_frame(const dsd_opts* osnap, const dsd_state* ssnap) {
+    ui_configure_curses_once();
+    ui_handle_next_key(osnap, ssnap, 1);
+}
+
+/* The most keys one pass handles before the frame goes on: a paste must not keep the screen from drawing. */
+enum { UI_WAITING_KEYS_MAX = 64 };
+
+/* Handle the keys that wait, all typed at the screen before the last draw (issue #1086). When more wait than one pass
+   takes, the draws go on without them, and which screen the rest were typed at is not known. */
+static void
+ui_handle_waiting_keys(const dsd_opts* osnap, const dsd_state* ssnap) {
+    for (int i = 0; i < UI_WAITING_KEYS_MAX && !g_ui_input_dry; i++) {
+        ui_handle_next_key(osnap, ssnap, 0);
+    }
+    if (!g_ui_input_dry) {
+        ui_shown_unknown();
+    }
 }
 
 static dsd_terminal_open_result
@@ -256,6 +294,7 @@ ui_close_curses_if_opened(dsd_terminal_open_result curses_opened) {
     if (curses_opened == DSD_TERMINAL_OPEN_OPENED) {
         ui_mouse_capture_close();
         ui_wheel_forget();
+        ui_shown_forget();
         dsd_terminal_close();
         g_ui_curses_cfg_done = 0;
     }
@@ -267,18 +306,31 @@ ui_draw_frame(const dsd_opts* osnap, const dsd_state* ssnap) {
     dsd_terminal_render((dsd_opts*)osnap, (dsd_state*)ssnap);
 }
 
-static void
+/* Returns whether it drew. */
+static int
 ui_draw_if_needed(const dsd_opts* osnap, const dsd_state* ssnap, uint64_t* last_draw_ns, uint64_t frame_ns) {
     uint64_t now_ns = dsd_realtime_mono_ns();
     uint64_t dt_ns = now_ns - *last_draw_ns;
     if (!(dsd_app_frontend_redraw_consume() || dt_ns >= frame_ns)) {
-        return;
+        return 0;
     }
     atomic_store(&g_ui_in_context, 1);
     ui_draw_frame(osnap, ssnap);
     atomic_store(&g_ui_in_context, 0);
     ui_commit_frame();
+    if (ui_menu_is_open()) {
+        ui_shown_note_menu(osnap, ssnap); /* it can cover the calls */
+    } else {
+        ui_shown_note_screen(osnap, ssnap);
+    }
     *last_draw_ns = now_ns;
+    return 1;
+}
+
+/* Something was drawn: keys can have been typed since the last read, before it was up. */
+static void
+ui_input_may_wait(const dsd_opts* osnap) {
+    g_ui_input_dry = osnap->audio_in_type == AUDIO_IN_STDIN;
 }
 
 /* One frame of the UI thread: one acquisition, shared by the key path and the draw. */
@@ -287,7 +339,18 @@ ui_run_frame(uint64_t* last_draw_ns, uint64_t frame_ns) {
     const UiFrame frame = ui_frame_acquire();
     if (ui_curses_is_active(frame.opts)) {
         ui_process_input_frame(frame.opts, frame.state);
-        ui_draw_if_needed(frame.opts, frame.state, last_draw_ns, frame_ns);
+        if (ui_menu_is_open()) {
+            ui_input_may_wait(frame.opts); /* the menu was drawn */
+        }
+        ui_handle_waiting_keys(frame.opts, frame.state);
+        if (ui_draw_if_needed(frame.opts, frame.state, last_draw_ns, frame_ns)) {
+            /* And the ones typed while it was drawn, before its screen was up. */
+            ui_input_may_wait(frame.opts);
+            ui_handle_waiting_keys(frame.opts, frame.state);
+        }
+        if (g_ui_input_dry) {
+            ui_shown_settle();
+        }
     }
 }
 
@@ -343,7 +406,7 @@ dsd_neo_ui_async_test_draw_if_needed(const dsd_opts* opts, uint64_t* last_draw_n
     if (last_draw_ns == NULL) {
         return;
     }
-    ui_draw_if_needed(opts, ui_frame_acquire().state, last_draw_ns, frame_ns);
+    (void)ui_draw_if_needed(opts, ui_frame_acquire().state, last_draw_ns, frame_ns);
 }
 
 void

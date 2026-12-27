@@ -29,11 +29,13 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "../test_support/shown_action_stub.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "menu_actions.h"
 #include "ui_keys.h"
+#include "ui_shown.h"
 
 #ifdef USE_RTLSDR
 #error "This test must compile the hotkey handler with USE_RADIO only."
@@ -54,7 +56,7 @@ uint8_t dsd_terminal_handle_input(const dsd_opts* opts, const dsd_state* state, 
 typedef struct {
     int id;
     size_t n;
-    uint8_t data[32];
+    uint8_t data[sizeof(dsd_app_call_action_payload)];
     int calls;
 } UiPostCapture;
 
@@ -106,6 +108,16 @@ capture_command(int cmd_id, const void* payload, size_t payload_sz) { // NOLINT(
 int
 dsd_app_command_action(int cmd_id) { // NOLINT(misc-use-internal-linkage)
     return capture_command(cmd_id, NULL, 0U);
+}
+
+int
+dsd_app_command_call_action(int cmd_id, const dsd_app_call_action_payload* shown) { // NOLINT(misc-use-internal-linkage)
+    return capture_command(cmd_id, shown, sizeof *shown);
+}
+
+int
+dsd_app_command_scan_action(int cmd_id, const dsd_app_scan_action_payload* shown) { // NOLINT(misc-use-internal-linkage)
+    return capture_command(cmd_id, shown, sizeof *shown);
 }
 
 int
@@ -466,18 +478,26 @@ main(void) {
     assert(g_cap.id == DSD_APP_CMD_CHANNEL_CYCLE_PREV);
     assert(g_cap.n == 0);
 
-    /* On-the-fly scan controls: hold and avoid the channel/target on air. */
+    /* On-the-fly scan controls: hold and avoid the channel/target last drawn on air (issue #1086). */
+    const int roll_before = state->lcn_freq_roll;
+    state->lcn_freq_roll = 3;
+    ui_shown_note_screen(opts, state);
+    ui_shown_settle();
+    state->lcn_freq_roll = 4;
     cap_reset();
     assert(dsd_terminal_handle_input(opts, state, DSD_KEY_SCAN_HOLD) == 1);
     assert(g_cap.calls == 1);
     assert(g_cap.id == DSD_APP_CMD_SCAN_HOLD_TOGGLE);
-    assert(g_cap.n == 0);
+    assert(shown_action_stub_scan(g_cap.data, g_cap.n).on_air.row == 3);
+    assert(shown_action_stub_scan(g_cap.data, g_cap.n).hold == 1U);
 
     cap_reset();
     assert(dsd_terminal_handle_input(opts, state, DSD_KEY_SCAN_AVOID) == 1);
     assert(g_cap.calls == 1);
     assert(g_cap.id == DSD_APP_CMD_SCAN_AVOID);
-    assert(g_cap.n == 0);
+    assert(shown_action_stub_scan(g_cap.data, g_cap.n).on_air.row == 3);
+    state->lcn_freq_roll = roll_before;
+    ui_shown_forget();
 
     /* Enter opens the menu only when the M17 encoder is not active. */
     cap_reset();
@@ -598,18 +618,26 @@ main(void) {
     assert(g_cap.id == DSD_APP_CMD_M17_TX_TOGGLE);
     assert(g_cap.n == 0);
 
-    /* Slot lockout hotkeys should carry the exact slot index. */
-    cap_reset();
-    assert(dsd_terminal_handle_input(opts, state, DSD_KEY_LOCKOUT_SLOT1) == 1);
-    assert(g_cap.id == DSD_APP_CMD_LOCKOUT_SLOT);
-    assert(g_cap.n == sizeof(uint8_t));
-    assert(g_cap.data[0] == 0U);
-
+    /* The lockout keys name their slot and the call last drawn, not the one the frame's snapshot has moved on to (issue
+       #1086); before anything is drawn they name no call. */
     cap_reset();
     assert(dsd_terminal_handle_input(opts, state, DSD_KEY_LOCKOUT_SLOT2) == 1);
     assert(g_cap.id == DSD_APP_CMD_LOCKOUT_SLOT);
-    assert(g_cap.n == sizeof(uint8_t));
-    assert(g_cap.data[0] == 1U);
+    assert(g_cap.n == sizeof(dsd_app_call_action_payload));
+    assert(shown_action_stub_call(g_cap.data, g_cap.n).slot == 1U);
+    assert(shown_action_stub_call(g_cap.data, g_cap.n).target == 0U);
+
+    const uint32_t hold_before = state->tg_hold;
+    state->tg_hold = 100U;
+    ui_shown_note_screen(opts, state);
+    ui_shown_settle();
+    state->tg_hold = 200U;
+    cap_reset();
+    assert(dsd_terminal_handle_input(opts, state, DSD_KEY_LOCKOUT_SLOT1) == 1);
+    assert(g_cap.id == DSD_APP_CMD_LOCKOUT_SLOT);
+    assert(shown_action_stub_call(g_cap.data, g_cap.n).slot == 0U);
+    assert(shown_action_stub_call(g_cap.data, g_cap.n).target == 100U);
+    state->tg_hold = hold_before;
 
     /* Every main-screen key is named in keymap.h; these three used to be literals in the handler. */
     cap_reset();
