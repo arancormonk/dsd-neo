@@ -35070,6 +35070,21 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_CONSOLE_CAPTURE COMMAND dsd-neo_test_gui_console_capture)
+    add_executable(dsd-neo_test_gui_session gui/test_gui_session.cpp)
+    target_include_directories(
+        dsd-neo_test_gui_session
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_session
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    add_test(
+        NAME GUI_SESSION
+        COMMAND
+            dsd-neo_test_gui_session
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/iq/dmr_voice.iq
+    )
     add_executable(dsd-neo_test_gui_quit gui/test_gui_quit.cpp)
     target_include_directories(
         dsd-neo_test_gui_quit
@@ -35095,6 +35110,7 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         GUI_DECODER_HOST
         GUI_QUIT
         GUI_SELF_TEST
+        GUI_SESSION
         GUI_SINGLE_INSTANCE
         PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"

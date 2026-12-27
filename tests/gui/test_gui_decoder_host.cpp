@@ -130,6 +130,27 @@ test_a_failure(const QTemporaryDir& dir) {
     check("failure: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
 }
 
+/* A failure the record has no kind for says the decoder's own error, and one of an earlier session is not said again. */
+void
+test_a_failure_says_the_error() {
+    DecoderHostDesktop host;
+    // A sound file that cannot be made: its folder is not there.
+    check("error: starts", host.start({"--frontend", "none", "-i", QString::fromStdString(dsd_test_endless_udp_input()),
+                                       "-o", "/no/such/device", "-fa", "-w", "/no/such/folder/out.wav"}));
+    check("error: fails", wait_until([&host] {
+              host.refresh();
+              return host.sessionState() == Host::Failed || host.sessionState() == Host::Running;
+          }));
+    check("error: says it",
+          host.sessionState() == Host::Failed && host.failureText().contains(QStringLiteral("error: ")));
+    qInfo("%s", qPrintable(host.failureText()));
+    host.stop();
+    check("error: over", wait_until([&host] { return !host.isRunning(); }));
+    check("error: another start", host.start(endless()) && host.failureText().isEmpty());
+    host.stop();
+    check("error: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
+}
+
 /* A start the UI makes on hearing of the end finds the way free. */
 void
 test_a_start_on_the_end() {
@@ -191,6 +212,7 @@ main(int argc, char** argv) {
     test_a_session_the_user_stops();
     test_a_stop_right_after_the_start();
     test_a_failure(dir);
+    test_a_failure_says_the_error();
     test_a_start_on_the_end();
     test_closing();
     test_the_host_goes_first();

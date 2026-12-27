@@ -34,6 +34,7 @@ struct RunStatus {
     bool stopRequested = false;
     int code = 0;
     dsd_input_failure failure = {DSD_INPUT_FAILURE_NONE, 0};
+    std::string error; /**< the first error a failed session logged on its own thread, empty for none */
 };
 
 /**
@@ -68,6 +69,7 @@ class EngineRun {
   private:
     bool admit();
     bool stopAsked() const;
+    void listenForErrors();
     void finish(RunEnd end, int code);
     void configureAndRun(std::vector<std::string>& args, dsd_opts* opts, dsd_state* state);
     void run(dsd_opts* opts, dsd_state* state);
@@ -77,6 +79,7 @@ class EngineRun {
     mutable std::mutex m_lock;
     RunStatus m_status;
     bool m_admitted = false; // the process-wide records are this session's
+    char m_error[512] = {};  // the session's thread alone, through dsd_neo_log_capture_error()
 };
 
 } // namespace dsd_gui

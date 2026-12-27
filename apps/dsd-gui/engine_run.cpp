@@ -124,11 +124,27 @@ EngineRun::finish(RunEnd end, int code) {
     m_status.code = code;
     if (end == RunEnd::Failed && m_admitted) {
         dsd_input_failure_get(&m_status.failure);
+        m_status.error = m_error;
+        while (!m_status.error.empty() && (m_status.error.back() == '\n' || m_status.error.back() == '.')) {
+            m_status.error.pop_back(); // the UI makes a sentence around it
+        }
     }
+}
+
+/* Keep the first error this thread logs from here on: why the session fails, where the failure record has no kind for it
+   (a sound output that does not open). The errors of a step that went well are forgotten with the next call. */
+void
+EngineRun::listenForErrors() {
+    dsd_neo_log_capture_error(m_error, sizeof m_error);
 }
 
 void
 EngineRun::execute(std::vector<std::string> args) {
+    struct StopListening {
+        ~StopListening() { dsd_neo_log_capture_error(nullptr, 0); }
+    } const stopListening;
+
+    listenForErrors();
     m_checkpoint("init");
     if (!admit()) {
         wipe(args);
@@ -209,6 +225,7 @@ EngineRun::engineStarted(dsd_opts* opts, dsd_state* state, void* context) {
 
 void
 EngineRun::run(dsd_opts* opts, dsd_state* state) {
+    listenForErrors();
     dsd_app_frontend_runtime_start(opts, state);
     dsd_engine_lifecycle_hooks hooks = {};
     hooks.start = &EngineRun::engineStarted;

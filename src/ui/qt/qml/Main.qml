@@ -77,6 +77,9 @@ Window {
         var receiverFailure = receiverStartFailure(false);
         if (receiverFailure.length)
             return receiverFailure;
+        // A desktop's decoder is in this process, and its text is the error itself.
+        if (host.closeQuits === true && hostFailure.length)
+            return hostFailure;
         return awaitingUsbAccess ? usbAccessText : qsTr("The source could not be started. Review its settings or open Details.");
     }
     /**

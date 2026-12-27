@@ -79,7 +79,12 @@ DecoderHostDesktop::statusText() const {
 
 QString
 DecoderHostDesktop::failureText() const {
-    return m_state == Failed ? tr("The decoder could not be started.") : QString();
+    if (m_state != Failed) {
+        return {};
+    }
+    return m_result.error.empty()
+               ? tr("The decoder could not be started.")
+               : tr("The decoder stopped with an error: %1.").arg(QString::fromUtf8(m_result.error.c_str()));
 }
 
 int
@@ -162,7 +167,8 @@ DecoderHostDesktop::settle() {
 void
 DecoderHostDesktop::publish(SessionState state, const RunStatus& run) {
     const bool resultChanged = m_result.end != run.end || m_result.failure.kind != run.failure.kind
-                               || m_result.failure.native_code != run.failure.native_code;
+                               || m_result.failure.native_code != run.failure.native_code
+                               || m_result.error != run.error;
     m_result = run;
     if (resultChanged) {
         Q_EMIT runResultChanged();
