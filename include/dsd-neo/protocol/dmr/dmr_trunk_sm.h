@@ -237,8 +237,9 @@ typedef struct {
        adopted for a retired slot while nothing identified its call (dmr_sm_end_changed_assignment()): its media is
        unknown, and no grant's media contradicts it, until a grant there names its call (in place). */
     int vc_media_known;
-    double t_voice_m;   // Time of last voice activity
-    double t_cc_sync_m; // Time of last CC sync
+    int vc_identity_known; // vc_tg/vc_dst/vc_src name the call (not an XPT placeholder or a Cap+ status follow)
+    double t_voice_m;      // Time of last voice activity
+    double t_cc_sync_m;    // Time of last CC sync
     /* The followed grant's own media (voice for a voice grant, data for a data grant) was heard on its slot since the
        follow, or a P_CLEAR of that slot ended its acquisition: from then on its acquisition no longer holds that slot
        in the busy view. */
@@ -287,7 +288,6 @@ typedef struct {
     uint64_t heard_voice_generation;     // the tuning generation then, for a carrier no one can name
     dmr_sm_parked_call_t parked_call[2]; // index 0 = TS1
     double parked_voice_from_m;          // decode clock: what was heard before is another carrier's or system's
-    int vc_identity_known; // vc_tg/vc_dst/vc_src name the call (not an XPT placeholder or a Cap+ status follow)
 
     // An operator move (dmr_sm_cold_start_note_retune()) outside a startup hunt: the listening window on the new
     // frequency starts at cc_moved_m, or later when frames were still gated by a tune the move superseded, which
