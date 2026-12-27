@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief The one way the desktop window closes: the session ends, what it left is saved, then the app quits.
+ */
+
+#ifndef DSD_NEO_APPS_DSD_GUI_QUIT_COORDINATOR_H_
+#define DSD_NEO_APPS_DSD_GUI_QUIT_COORDINATOR_H_
+
+#include <QObject>
+#include <QTimer>
+#include <functional>
+
+namespace dsd_gui {
+
+/** What closing has to do, all on the UI's thread. */
+struct QuitSteps {
+    std::function<void()> refuseStarts;     /**< no session starts from here on */
+    std::function<void()> stopSession;      /**< ask the session, if one runs, to end */
+    std::function<bool()> sessionRuns;      /**< whether it has not ended yet */
+    std::function<bool(int ms)> waitForEnd; /**< wait for its end without the event loop; whether it ended */
+    std::function<void()> settle;           /**< the UI takes in and saves what the session left */
+    std::function<bool()> filesBusy;        /**< whether a file is being read in or written out */
+    std::function<void()> quit;             /**< leave the event loop */
+};
+
+/**
+ * Closing never blocks the UI: it asks the session to end and looks again every kPollMs. After kSlowMs taking() turns
+ * TooLong and the UI offers to wait on (keepWaiting()) or to go at once (quitNow()).
+ */
+class QuitCoordinator : public QObject {
+    Q_OBJECT
+
+  public:
+    enum class Taking { NotAsked, AMoment, TooLong };
+
+    static constexpr int kPollMs = 50;
+    static constexpr int kSlowMs = 10000;
+    /** How long the end of the desktop's session waits: Windows ends an app that takes 5 s. */
+    static constexpr int kSessionEndMs = 3000;
+
+    explicit QuitCoordinator(QuitSteps steps, int slowMs = kSlowMs, QObject* parent = nullptr);
+
+    /** @brief Close the app. A second call changes nothing. Always true: the app is closing. */
+    bool request();
+    /** @brief request() from a signal: the second one does not wait any longer. */
+    void requestOrQuitNow();
+    /** @brief The user logs out or shuts down: end the session and save now, before this returns, then close. */
+    void endOfDesktopSession();
+
+    void keepWaiting();
+    void quitNow();
+
+    Taking
+    taking() const {
+        return m_taking;
+    }
+
+  Q_SIGNALS:
+    void takingChanged();
+
+  private:
+    void look();
+    void leave();
+    void setTaking(Taking taking);
+
+    QuitSteps m_steps;
+    QTimer m_poll;
+    QTimer m_slow;
+    Taking m_taking = Taking::NotAsked;
+    bool m_settled = false;
+    bool m_left = false;
+};
+
+} // namespace dsd_gui
+
+#endif /* DSD_NEO_APPS_DSD_GUI_QUIT_COORDINATOR_H_ */

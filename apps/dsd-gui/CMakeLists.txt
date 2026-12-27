@@ -7,7 +7,12 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick)
 add_library(dsd-neo_gui STATIC)
 target_sources(
     dsd-neo_gui
-    PRIVATE decoder_host_desktop.cpp engine_run.cpp self_test.cpp
+    PRIVATE
+        decoder_host_desktop.cpp
+        engine_run.cpp
+        quit_coordinator.cpp
+        quit_signals.cpp
+        self_test.cpp
 )
 set_target_properties(dsd-neo_gui PROPERTIES AUTOMOC ON)
 target_include_directories(

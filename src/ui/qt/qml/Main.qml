@@ -2238,6 +2238,12 @@ Window {
     // when the host can; and when background listening is off, stop first so the
     // radio does not keep playing from a window the user just dismissed.
     onClosing: function (close) {
+        // A desktop: the window is the app. Whatever is open closes with it, and the host ends the session first.
+        if (decoderHost.closeQuits === true) {
+            dropPendingStarts("close");
+            close.accepted = !decoderHost.quitApp();
+            return;
+        }
         // A handoff under way finishes even if the window goes to the background.
         if (!leavingSearch)
             cancelPendingRestart("window");
@@ -4219,6 +4225,32 @@ Window {
         onCloseConfirmed: {
             mainRoot.dropPendingStarts("close");
             restartCloser.begin();
+        }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Q"
+        context: Qt.ApplicationShortcut
+        enabled: decoderHost.closeQuits === true
+        onActivated: mainRoot.close()
+    }
+    ConfirmDialog {
+        id: closingSlowlyDialog
+        objectName: "closingSlowlyDialog"
+        z: 40 // above the file browser and what it is above
+        title: qsTr("DSD-neo is still closing")
+        message: qsTr("It is waiting for the session to end or for a file to finish. If you close it now, the end of a recording or that file can be lost.")
+        confirmText: qsTr("Close now")
+        cancelText: qsTr("Keep waiting")
+        destructive: true
+        onConfirmed: decoderHost.closeNow()
+        onCancelled: decoderHost.keepClosing()
+    }
+    Connections {
+        target: decoderHost
+        ignoreUnknownSignals: true
+        function onClosingSlowlyChanged() {
+            closingSlowlyDialog.visible = decoderHost.closingSlowly === true;
         }
     }
 }

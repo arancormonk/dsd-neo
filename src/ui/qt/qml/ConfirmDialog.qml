@@ -7,6 +7,7 @@ ModalSheet {
     property string title: qsTr("Confirm")
     property string message: ""
     property string confirmText: qsTr("Confirm")
+    property string cancelText: qsTr("Cancel")
     property bool showCancel: true
     property bool destructive: false
     // An alert line under the message: why the last confirm did not go through.
@@ -77,7 +78,7 @@ ModalSheet {
         objectName: "confirmCancelButton"
         visible: sheet.showCancel
         width: parent.width
-        text: qsTr("Cancel")
+        text: sheet.cancelText
         onClicked: sheet.cancel()
     }
 }

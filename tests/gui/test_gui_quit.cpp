@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief How the desktop window closes (apps/dsd-gui/quit_coordinator.h, quit_signals.h): what each step waits for.
+ */
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QString>
+#include <QStringList>
+#include <QtLogging>
+#include <dsd-neo/platform/platform.h>
+#include <functional>
+#include <signal.h>
+
+#include "quit_coordinator.h"
+#include "quit_signals.h"
+
+using dsd_gui::QuitCoordinator;
+using dsd_gui::QuitSteps;
+using Taking = QuitCoordinator::Taking;
+
+namespace {
+
+int g_failures = 0;
+
+void
+check(const char* label, bool cond) {
+    if (!cond) {
+        qWarning("FAIL: %s", label);
+        g_failures++;
+    }
+}
+
+/* An app whose session and files end when the test says so; every step it is asked for, in order. */
+struct FakeApp {
+    bool sessionRuns = true;
+    bool filesBusy = false;
+    bool endsInTime = false;
+    QStringList asked;
+
+    QuitSteps
+    steps() {
+        QuitSteps steps;
+        steps.refuseStarts = [this] { asked << "refuse"; };
+        steps.stopSession = [this] { asked << "stop"; };
+        steps.sessionRuns = [this] { return sessionRuns; };
+        steps.waitForEnd = [this](int) {
+            asked << "wait";
+            sessionRuns = sessionRuns && !endsInTime;
+            return !sessionRuns;
+        };
+        steps.settle = [this] { asked << "settle"; };
+        steps.filesBusy = [this] { return filesBusy; };
+        steps.quit = [this] { asked << "quit"; };
+        return steps;
+    }
+};
+
+bool
+wait_until(const std::function<bool()>& done) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!done()) {
+        if (timer.elapsed() > 10000) {
+            return false;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 10);
+    }
+    return true;
+}
+
+/* Long enough for several looks. */
+void
+let_it_look() {
+    QElapsedTimer timer;
+    timer.start();
+    (void)wait_until([&timer] { return timer.elapsed() > 5 * QuitCoordinator::kPollMs; });
+}
+
+void
+test_each_step_waits() {
+    FakeApp app;
+    app.filesBusy = true;
+    QuitCoordinator quit(app.steps());
+    check("not asked", quit.taking() == Taking::NotAsked);
+    check("asked", quit.request() && quit.taking() == Taking::AMoment);
+    check("asked again", quit.request());
+    let_it_look();
+    check("waits for the session", app.asked == QStringList({"refuse", "stop"}));
+    app.sessionRuns = false;
+    let_it_look();
+    check("saves once, then waits for the files", app.asked == QStringList({"refuse", "stop", "settle"}));
+    app.filesBusy = false;
+    check("quits", wait_until([&app] { return app.asked.contains("quit"); }));
+    let_it_look();
+    check("once", app.asked == QStringList({"refuse", "stop", "settle", "quit"}));
+}
+
+void
+test_too_long() {
+    FakeApp app;
+    QuitCoordinator quit(app.steps(), 100);
+    quit.quitNow();
+    check("slow: nothing to hurry before a request", app.asked.isEmpty());
+    (void)quit.request();
+    check("slow: says so", wait_until([&quit] { return quit.taking() == Taking::TooLong; }));
+    quit.keepWaiting();
+    check("slow: waits on", quit.taking() == Taking::AMoment && !app.asked.contains("quit"));
+    check("slow: says so again", wait_until([&quit] { return quit.taking() == Taking::TooLong; }));
+    quit.quitNow();
+    quit.quitNow();
+    check("slow: saves what there is and goes", app.asked == QStringList({"refuse", "stop", "settle", "quit"}));
+}
+
+/* "Close now" while only a file is waited for: the save is not made twice. */
+void
+test_now_after_the_save() {
+    FakeApp app;
+    app.sessionRuns = false;
+    app.filesBusy = true;
+    QuitCoordinator quit(app.steps());
+    (void)quit.request();
+    check("late: saved", wait_until([&app] { return app.asked.contains("settle"); }));
+    quit.quitNow();
+    check("late: once", app.asked == QStringList({"refuse", "stop", "settle", "quit"}));
+}
+
+void
+test_a_second_signal() {
+    FakeApp app;
+    QuitCoordinator quit(app.steps());
+    quit.requestOrQuitNow();
+    check("signal: asks", app.asked == QStringList({"refuse", "stop"}));
+    quit.requestOrQuitNow();
+    check("signal: the second goes", app.asked == QStringList({"refuse", "stop", "settle", "quit"}));
+}
+
+/* The desktop's own end cannot wait for the event loop: all is saved when the call returns. */
+void
+test_the_desktop_session_ends() {
+    FakeApp app;
+    app.endsInTime = true;
+    QuitCoordinator quit(app.steps());
+    quit.endOfDesktopSession();
+    check("logout: saved at once", app.asked == QStringList({"refuse", "stop", "wait", "settle", "quit"}));
+
+    FakeApp stuck;
+    QuitCoordinator slow(stuck.steps());
+    slow.endOfDesktopSession();
+    check("logout: a session that does not end is not waited for",
+          stuck.asked == QStringList({"refuse", "stop", "wait"}));
+    stuck.sessionRuns = false;
+    check("logout: it still closes", wait_until([&stuck] { return stuck.asked.contains("quit"); }));
+}
+
+#if !DSD_PLATFORM_WIN_NATIVE
+void
+test_signals() {
+    signal(SIGHUP, SIG_IGN); // as nohup leaves it
+    QObject owner;
+    int calls = 0;
+    check("signals: watched", dsd_gui::watch_quit_signals(&owner, [&calls] { calls++; }));
+    check("signals: once per process", !dsd_gui::watch_quit_signals(&owner, [] {}));
+    raise(SIGHUP);
+    raise(SIGTERM);
+    check("signals: never in the handler", calls == 0);
+    check("signals: SIGTERM", wait_until([&calls] { return calls == 1; }));
+    raise(SIGINT);
+    check("signals: SIGINT", wait_until([&calls] { return calls == 2; }));
+    let_it_look();
+    check("signals: an ignored SIGHUP stays ignored", calls == 2);
+}
+#endif
+
+} // namespace
+
+int
+main(int argc, char** argv) {
+    const QCoreApplication app(argc, argv);
+    test_each_step_waits();
+    test_too_long();
+    test_now_after_the_save();
+    test_a_second_signal();
+    test_the_desktop_session_ends();
+#if !DSD_PLATFORM_WIN_NATIVE
+    test_signals();
+#endif
+    if (g_failures == 0) {
+        qInfo("GUI_QUIT: all passed");
+    }
+    return g_failures == 0 ? 0 : 1;
+}

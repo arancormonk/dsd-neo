@@ -182,12 +182,43 @@ DecoderHostDesktop::publish(SessionState state, const RunStatus& run) {
 
 bool
 DecoderHostDesktop::quitApp() {
-    return m_quit && m_quit();
+    return m_quit != nullptr && m_quit->request();
+}
+
+bool
+DecoderHostDesktop::closingSlowly() const {
+    return m_quit != nullptr && m_quit->taking() == QuitCoordinator::Taking::TooLong;
 }
 
 void
-DecoderHostDesktop::setQuitHandler(std::function<bool()> handler) {
-    m_quit = std::move(handler);
+DecoderHostDesktop::keepClosing() {
+    if (m_quit != nullptr) {
+        m_quit->keepWaiting();
+    }
+}
+
+void
+DecoderHostDesktop::closeNow() {
+    if (m_quit != nullptr) {
+        m_quit->quitNow();
+    }
+}
+
+void
+DecoderHostDesktop::setQuitCoordinator(QuitCoordinator* quit) {
+    m_quit = quit;
+    if (quit != nullptr) {
+        connect(quit, &QuitCoordinator::takingChanged, this, &DecoderHost::closingSlowlyChanged);
+    }
+}
+
+bool
+DecoderHostDesktop::waitForEnd(int ms) {
+    if (m_session && !m_session->wait(static_cast<unsigned long>(ms))) {
+        return false;
+    }
+    refresh();
+    return true;
 }
 
 void

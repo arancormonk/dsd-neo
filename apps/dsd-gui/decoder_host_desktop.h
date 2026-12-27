@@ -12,13 +12,14 @@
 #define DSD_NEO_APPS_DSD_GUI_DECODER_HOST_DESKTOP_H_
 
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
-#include <functional>
 #include <memory>
 
 #include "decoder_host.h"
 #include "engine_run.h"
+#include "quit_coordinator.h"
 
 namespace dsd_gui {
 
@@ -55,8 +56,20 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     void refresh() override;
     bool quitApp() override;
 
-    /** @brief What quitApp() asks; answers whether the app is closing. */
-    void setQuitHandler(std::function<bool()> handler);
+    bool
+    closeQuits() const override {
+        return true;
+    }
+
+    bool closingSlowly() const override;
+    void keepClosing() override;
+    void closeNow() override;
+
+    /** @brief What closes the app; outlives the host or is taken back with nullptr. */
+    void setQuitCoordinator(QuitCoordinator* quit);
+
+    /** @brief Wait up to @p ms for the session to end, without the event loop; whether none runs then. */
+    bool waitForEnd(int ms);
 
     /** @brief The app is closing: start nothing more. A session that runs is left to stop(). */
     void refuseStarts();
@@ -66,7 +79,7 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     void publish(SessionState state, const RunStatus& run);
 
     std::unique_ptr<SessionThread> m_session;
-    std::function<bool()> m_quit;
+    QPointer<QuitCoordinator> m_quit;
     RunStatus m_result; // how the last session ended
     SessionState m_state = Idle;
     bool m_closing = false;

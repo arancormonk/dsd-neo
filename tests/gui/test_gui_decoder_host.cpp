@@ -153,12 +153,6 @@ void
 test_closing() {
     DecoderHostDesktop host;
     check("closing: with no one to ask", !host.quitApp());
-    int asked = 0;
-    host.setQuitHandler([&asked] {
-        asked++;
-        return true;
-    });
-    check("closing: asked", host.quitApp() && asked == 1);
     check("closing: a session runs", host.start(endless()));
     host.refuseStarts();
     check("closing: it is left to its stop", host.isRunning());

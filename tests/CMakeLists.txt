@@ -35057,9 +35057,20 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_DECODER_HOST COMMAND dsd-neo_test_gui_decoder_host)
+    add_executable(dsd-neo_test_gui_quit gui/test_gui_quit.cpp)
+    target_include_directories(
+        dsd-neo_test_gui_quit
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_quit
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    add_test(NAME GUI_QUIT COMMAND dsd-neo_test_gui_quit)
     add_test(NAME GUI_SELF_TEST COMMAND dsd-neo-gui --self-test)
     set_tests_properties(
         GUI_DECODER_HOST
+        GUI_QUIT
         GUI_SELF_TEST
         PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
