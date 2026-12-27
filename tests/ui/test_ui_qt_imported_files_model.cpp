@@ -5918,8 +5918,8 @@ main(int argc, char** argv) {
     /* Isolated, disposable storage — nothing this test writes may touch a real
      * profile (same arrangement as test_ui_qt_persistence). */
     QCoreApplication::setOrganizationName(QStringLiteral("dsd-neo-test"));
-    QCoreApplication::setApplicationName(
-        QStringLiteral("dsd-neo-imported-files-%1").arg(QCoreApplication::applicationPid()));
+    // Short: a map here names another bundle's file through "../..", and Windows takes at most 259 characters.
+    QCoreApplication::setApplicationName(QStringLiteral("imported-%1").arg(QCoreApplication::applicationPid()));
     dsd_test_qt_isolate_paths();
     const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir(dataDir).removeRecursively();

@@ -39,7 +39,7 @@
 #include <QtGlobal>
 #include <qqml.h>
 #if defined(DSD_TEST_QPA_APP_STATE)
-#include <qpa/qwindowsysteminterface.h>
+#include <private/qguiapplication_p.h>
 #endif
 #include <cstdio>
 #include <cstdlib>
@@ -418,8 +418,9 @@ test_controller_made_off_screen_withholds_keys() {
     initState(&state);
     state.K = 0x5A5AULL;
     DSD_SNPRINTF(opts.rr_app_key, sizeof opts.rr_app_key, "%s", "rr-test-key");
-    QWindowSystemInterface::handleApplicationStateChanged<QWindowSystemInterface::SynchronousDelivery>(
-        Qt::ApplicationHidden, true);
+    // What a platform's own report ends in. The offscreen platform reports no state, and a debug build of Qt stops on a
+    // report from one that does not.
+    QGuiApplicationPrivate::setApplicationState(Qt::ApplicationHidden, true);
     check(QGuiApplication::applicationState() == Qt::ApplicationHidden);
     {
         dsd_qt::UiController controller(nullptr, nullptr, nullptr, nullptr);
@@ -428,8 +429,7 @@ test_controller_made_off_screen_withholds_keys() {
         const dsd_opts* opts_snapshot = dsd_app_get_latest_opts_snapshot();
         check(snapshot != nullptr && snapshot->K == 0ULL && opts_snapshot != nullptr
               && opts_snapshot->rr_app_key[0] == '\0');
-        QWindowSystemInterface::handleApplicationStateChanged<QWindowSystemInterface::SynchronousDelivery>(
-            Qt::ApplicationActive, true);
+        QGuiApplicationPrivate::setApplicationState(Qt::ApplicationActive, true);
         snapshot = dsd_app_get_latest_snapshot();
         check(snapshot != nullptr && snapshot->K == 0x5A5AULL);
         dsd_app_frontend_runtime_stop();
