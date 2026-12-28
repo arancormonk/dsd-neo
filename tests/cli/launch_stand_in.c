@@ -5,7 +5,7 @@
 
 /* Stands in for dsd-neo-gui beside a copy of dsd-neo (test_cli_launch_window.py). What it does is in DSD_TEST_STAND_IN:
  * `<word>:<exit code>`, then `:wait` to go on until a signal ends it, `:crash`,
- * `:late` to take a second before its word, or `:leave` to leave a process behind that has the pipe open. A word of `-` is none. That it ran is in
+ * `:stop` to stop itself before its word, or `:leave` to leave a process behind that has the pipe open. A word of `-` is none. That it ran is in
  * the file DSD_TEST_STAND_IN_MARK names: on Windows it has no standard error of its caller's. */
 
 #include <dsd-neo/core/safe_api.h>
@@ -99,8 +99,9 @@ main(int argc, char** argv) {
     (void)signal(SIGTERM, note);
     DSD_FPRINTF(stderr, "stand-in: started\n");
 #ifndef _WIN32
-    if (strcmp(then, "late") == 0) {
-        (void)sleep(1); // before its word
+    if (strcmp(then, "stop") == 0) {
+        DSD_FPRINTF(stderr, "stand-in: stops %ld\n", (long)getpid());
+        (void)raise(SIGSTOP);
     }
 #endif
     if (strcmp(word, "-") != 0) {

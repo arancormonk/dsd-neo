@@ -68,14 +68,17 @@ find_in_path(const char* name, char* out) {
         return 0;
     }
     int found = 0;
-    for (const char* folder = folders; !found;) {
+    for (const char* folder = folders;;) {
         const size_t length = strcspn(folder, ":");
         char path[PATH_MAX];
         struct stat about;
         const int whole =
             DSD_SNPRINTF(path, sizeof path, "%.*s/%s", length > 0 ? (int)length : 1, length > 0 ? folder : ".", name);
-        found = whole > 0 && (size_t)whole < sizeof path && stat(path, &about) == 0 && S_ISREG(about.st_mode)
-                && access(path, X_OK) == 0 && realpath(path, out) != NULL;
+        if (whole > 0 && (size_t)whole < sizeof path && stat(path, &about) == 0 && S_ISREG(about.st_mode)
+            && access(path, X_OK) == 0) {
+            found = realpath(path, out) != NULL; // the one that runs, and no other
+            break;
+        }
         if (folder[length] == '\0') {
             break;
         }
@@ -155,7 +158,7 @@ has_ended(pid_t child, int wait) {
             if (errno == EINTR) {
                 continue;
             }
-            return 1;
+            return wait; // no answer is no end: the pipe's own still counts
         }
         if (info.si_pid == child
             && (info.si_code == CLD_EXITED || info.si_code == CLD_KILLED || info.si_code == CLD_DUMPED)) {
@@ -326,6 +329,12 @@ outcome(const char* word, int code, int* exit_rc) {
     if (g_cancelled != 0) {
         *exit_rc = 128 + g_cancelled;
         return DSD_WINDOW_DONE;
+    }
+    for (size_t i = 0; i < PASSED_ON; i++) {
+        if (code == 128 + k_passed_on[i]) { // the user ended the window's program itself
+            *exit_rc = code;
+            return DSD_WINDOW_DONE;
+        }
     }
     return DSD_WINDOW_FAILED;
 }

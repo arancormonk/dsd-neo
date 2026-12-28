@@ -8,9 +8,9 @@ set(_program "${DSD_NEO_BINDIR}")
 if(NOT IS_ABSOLUTE "${_program}")
     set(_program "${CMAKE_INSTALL_PREFIX}/${_program}")
 endif()
-# A prefix can be given from the current folder (cmake --install --prefix .).
+# A prefix can be given from the current folder (cmake --install --prefix .). Not tidied: ".." after a link depends on it.
 if(NOT IS_ABSOLUTE "${_program}")
-    get_filename_component(_program "${_program}" ABSOLUTE)
+    set(_program "${CMAKE_CURRENT_BINARY_DIR}/${_program}")
 endif()
 string(APPEND _program "/dsd-neo")
 
