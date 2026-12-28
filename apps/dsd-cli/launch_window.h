@@ -7,8 +7,8 @@
  * @file
  * @brief Starts the desktop window's program and stands in for it until it ends.
  *
- * The two agree on one word, said once over a pipe the window's program inherits (`--launched=<descriptor>`,
- * apps/dsd-gui/launch_word.h):
+ * The two agree on one word, said once over a pipe the window's program inherits (`--launched=<descriptor>`, on Windows
+ * `--launched=<pipe>,<semaphore>`; apps/dsd-gui/launch_word.h):
  *  - `open`: the window has the saved data and is about to load. From here the start is the window's, also if it fails.
  *  - `raised`: a window was open already and comes forward.
  *  - `busy`: another has the saved data, or it cannot be used. The user has been told.

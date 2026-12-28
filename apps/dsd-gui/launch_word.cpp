@@ -14,6 +14,7 @@
 #include <windows.h>
 #else
 #include <cerrno>
+#include <climits>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -21,28 +22,55 @@
 
 namespace dsd_gui {
 
-LaunchWord::LaunchWord(const QStringList& arguments) {
+namespace {
+
+/* The numbers after `--launched=`; none when there is no such argument or one of them is no number. */
+QList<quint32>
+handed_down(const QStringList& arguments) {
     const QLatin1String option("--launched=");
+    QList<quint32> numbers;
     for (const QString& argument : arguments.mid(1)) {
-        bool number = false;
-        const qulonglong pipe = argument.startsWith(option) ? argument.mid(option.size()).toULongLong(&number) : 0;
-        if (!number || pipe > 0xFFFFFFFFULL) {
+        if (!argument.startsWith(option)) {
             continue;
         }
+        for (const QString& part : argument.mid(option.size()).split(QLatin1Char(','))) {
+            bool number = false;
+            numbers.append(part.toUInt(&number));
+            if (!number) {
+                return {};
+            }
+        }
+        break;
+    }
+    return numbers;
+}
+
+} // namespace
+
+LaunchWord::LaunchWord(const QStringList& arguments) {
+    const QList<quint32> handles = handed_down(arguments);
 #ifdef _WIN32
-        const HANDLE handle = ULongToHandle(static_cast<ULONG>(pipe));
-        if (GetFileType(handle) == FILE_TYPE_PIPE && SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) != 0) {
-            m_pipe = reinterpret_cast<qintptr>(handle);
-        }
-#else
-        const int fd = pipe > 2 && pipe <= 0x7FFFFFFFULL ? static_cast<int>(pipe) : -1;
-        struct stat about = {};
-        if (fd >= 0 && fstat(fd, &about) == 0 && S_ISFIFO(about.st_mode) && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0) {
-            m_pipe = fd;
-        }
-#endif
+    if (handles.size() != 2) {
         return;
     }
+    const HANDLE pipe = ULongToHandle(handles.at(0));
+    const HANDLE start = ULongToHandle(handles.at(1));
+    if (GetFileType(pipe) == FILE_TYPE_PIPE && SetHandleInformation(pipe, HANDLE_FLAG_INHERIT, 0) != 0
+        && SetHandleInformation(start, HANDLE_FLAG_INHERIT, 0) != 0) {
+        m_pipe = reinterpret_cast<qintptr>(pipe);
+        m_start = reinterpret_cast<qintptr>(start);
+    }
+#else
+    if (handles.size() != 1 || handles.at(0) > static_cast<quint32>(INT_MAX)) {
+        return;
+    }
+    const int fd = static_cast<int>(handles.at(0));
+    struct stat about = {};
+    if (fd > STDERR_FILENO && fstat(fd, &about) == 0 && S_ISFIFO(about.st_mode)
+        && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0) {
+        m_pipe = fd;
+    }
+#endif
 }
 
 LaunchWord::~LaunchWord() { close(); }
@@ -64,6 +92,17 @@ LaunchWord::say(const char* word) {
     close();
 }
 
+bool
+LaunchWord::open() {
+#ifdef _WIN32
+    if (awaited() && WaitForSingleObject(reinterpret_cast<HANDLE>(m_start), 0) != WAIT_OBJECT_0) {
+        return false;
+    }
+#endif
+    say("open");
+    return true;
+}
+
 void
 LaunchWord::close() {
     if (!awaited()) {
@@ -71,6 +110,8 @@ LaunchWord::close() {
     }
 #ifdef _WIN32
     (void)CloseHandle(reinterpret_cast<HANDLE>(m_pipe));
+    (void)CloseHandle(reinterpret_cast<HANDLE>(m_start));
+    m_start = kNone;
 #else
     (void)::close(static_cast<int>(m_pipe));
 #endif

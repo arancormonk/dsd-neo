@@ -40,6 +40,9 @@ main(void) {
         {"questions, unset", {1, NULL, NULL, "", NULL}, DSD_LAUNCH_WINDOW_IF_IT_CAN},
         {"an API port", {1, NULL, NULL, NULL, "8080"}, DSD_LAUNCH_TERMINAL},
         {"an API port that is none", {1, NULL, NULL, NULL, "0"}, DSD_LAUNCH_WINDOW_IF_IT_CAN},
+        {"an API port that is none, padded", {1, NULL, NULL, NULL, "000"}, DSD_LAUNCH_WINDOW_IF_IT_CAN},
+        {"an API port the command line refuses", {1, NULL, NULL, NULL, "-0"}, DSD_LAUNCH_TERMINAL},
+        {"another", {1, NULL, NULL, NULL, " 0"}, DSD_LAUNCH_TERMINAL},
         {"an API port that is no number", {1, NULL, NULL, NULL, "web"}, DSD_LAUNCH_TERMINAL},
         {"an empty API port", {1, NULL, NULL, NULL, ""}, DSD_LAUNCH_WINDOW_IF_IT_CAN},
     };

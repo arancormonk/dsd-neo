@@ -21,6 +21,8 @@ dsd_gui::watch_quit_signals(QObject* owner, std::function<void(int number)> onSi
 #include <QObject>
 #include <QSocketNotifier>
 #include <cerrno>
+#include <cstdint>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/types.h>
@@ -75,12 +77,19 @@ dsd_gui::watch_quit_signals(QObject* owner, std::function<void(int number)> onSi
         return false;
     }
     auto* notifier = new QSocketNotifier(g_signal_pipe[0], QSocketNotifier::Read, owner);
-    QObject::connect(notifier, &QSocketNotifier::activated, owner, [call = std::move(onSignal)] {
-        char byte = 0;
-        while (read(g_signal_pipe[0], &byte, 1) == 1) {
-            call(byte);
-        }
-    });
+    QObject::connect(notifier, &QSocketNotifier::activated, owner,
+                     [call = std::move(onSignal), last = char(0), since = uint64_t(0)]() mutable {
+                         char byte = 0;
+                         while (read(g_signal_pipe[0], &byte, 1) == 1) {
+                             const uint64_t now = dsd_realtime_mono_ms();
+                             if (byte == last && now - since < dsd_gui::kOneSignalMs) {
+                                 continue;
+                             }
+                             last = byte;
+                             since = now;
+                             call(byte);
+                         }
+                     });
     const bool interrupt = catch_signal(SIGINT);
     const bool terminate = catch_signal(SIGTERM);
     const bool hangup = catch_signal(SIGHUP);

@@ -223,9 +223,16 @@ test_signals() {
     check("signals: never in the handler", calls == 0);
     check("signals: SIGTERM", wait_until([&calls] { return calls == 1; }) && last == SIGTERM);
     raise(SIGINT);
+    raise(SIGINT); // a terminal's one Ctrl+C, by itself and passed on
     check("signals: SIGINT", wait_until([&calls] { return calls == 2; }) && last == SIGINT);
+    QElapsedTimer later;
+    later.start();
+    (void)wait_until([&later] { return later.elapsed() > static_cast<qint64>(dsd_gui::kOneSignalMs) + 100; });
+    check("signals: twice at once is one", calls == 2);
+    raise(SIGINT);
+    check("signals: a second one later is a second", wait_until([&calls] { return calls == 3; }));
     let_it_look();
-    check("signals: an ignored SIGHUP stays ignored", calls == 2);
+    check("signals: an ignored SIGHUP stays ignored", calls == 3 && last == SIGINT);
 }
 #endif
 

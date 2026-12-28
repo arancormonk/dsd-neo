@@ -14,14 +14,23 @@
 #define WINDOW_PROGRAM L"dsd-neo-gui.exe"
 #define PATH_CHARS     32768
 
-/* The program while its word is awaited; Ctrl+C then ends it. The console calls the handler on a thread of its own. */
+/* Who has the start: a semaphore of one, which the window's program takes right before it says "open", and Ctrl+C or a
+ * closed console takes to call it off. Whoever comes second finds it gone: a window that is open is never ended here, and
+ * one called off never opens, also if this process is gone by then. */
+static HANDLE g_start = NULL;
+/* The program while its word is awaited. The console calls the handler on a thread of its own. */
 static HANDLE volatile g_child = NULL;
 static volatile LONG g_cancelled = 0;
 
 static BOOL WINAPI
 cancel(DWORD event) {
     (void)event;
-    InterlockedExchange(&g_cancelled, 1);
+    if (InterlockedCompareExchange(&g_cancelled, 0, 0) == 0) {
+        if (WaitForSingleObject(g_start, 0) != WAIT_OBJECT_0) {
+            return TRUE; // the window has it
+        }
+        InterlockedExchange(&g_cancelled, 1);
+    }
     HANDLE child = InterlockedCompareExchangePointer((PVOID volatile*)&g_child, NULL, NULL);
     if (child != NULL) {
         (void)TerminateProcess(child, 1);
@@ -59,9 +68,10 @@ has_screen(void) {
            && (flags.dwFlags & WSF_VISIBLE) != 0;
 }
 
-/* Start @p program with @p out, and nothing else of this process, inherited. */
+/* Start @p program with @p out and the start's semaphore, and nothing else of this process, inherited. */
 static int
 spawn(const wchar_t* program, HANDLE out, PROCESS_INFORMATION* process) {
+    HANDLE inherited[2] = {out, g_start};
     int started = 0;
     SIZE_T size = 0;
     (void)InitializeProcThreadAttributeList(NULL, 1, 0, &size);
@@ -73,9 +83,11 @@ spawn(const wchar_t* program, HANDLE out, PROCESS_INFORMATION* process) {
         startup.StartupInfo.cb = sizeof startup;
         startup.lpAttributeList = list;
         // A handle fits 32 bits, whatever the size of the processes that share it.
-        const int written = swprintf_s(line, line_chars, L"\"%ls\" --launched=%lu", program, HandleToULong(out));
+        const int written = swprintf_s(line, line_chars, L"\"%ls\" --launched=%lu,%lu", program, HandleToULong(out),
+                                       HandleToULong(g_start));
         started = written > 0
-                  && UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &out, sizeof out, NULL, NULL)
+                  && UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof inherited,
+                                               NULL, NULL)
                   && CreateProcessW(program, line, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL,
                                     &startup.StartupInfo, process);
         DeleteProcThreadAttributeList(list);
@@ -136,7 +148,8 @@ dsd_launch_window(const char* argv0, int* exit_rc) {
     SECURITY_ATTRIBUTES inherited = {sizeof inherited, NULL, TRUE};
     HANDLE in = NULL;
     HANDLE out = NULL;
-    if (CreatePipe(&in, &out, &inherited, 0)) {
+    g_start = CreateSemaphoreW(&inherited, 1, 1, NULL);
+    if (g_start != NULL && CreatePipe(&in, &out, &inherited, 0)) {
         (void)SetHandleInformation(in, HANDLE_FLAG_INHERIT, 0);
         InterlockedExchange(&g_cancelled, 0);
         (void)SetConsoleCtrlHandler(cancel, TRUE);
@@ -147,9 +160,16 @@ dsd_launch_window(const char* argv0, int* exit_rc) {
             result = follow(&process, in, exit_rc);
             (void)CloseHandle(process.hThread);
             (void)CloseHandle(process.hProcess);
+        } else if (InterlockedCompareExchange(&g_cancelled, 0, 0) != 0) {
+            *exit_rc = 1;
+            result = DSD_WINDOW_DONE;
         }
         (void)SetConsoleCtrlHandler(cancel, FALSE);
         (void)CloseHandle(in);
+    }
+    if (g_start != NULL) {
+        (void)CloseHandle(g_start);
+        g_start = NULL;
     }
     free(program);
     return result;

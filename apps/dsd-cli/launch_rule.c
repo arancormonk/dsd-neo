@@ -6,7 +6,6 @@
 #include "launch_rule.h"
 
 #include <dsd-neo/core/parse.h>
-#include <limits.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -28,11 +27,10 @@ is_on(const char* value) {
     return strchr("0nNfF", value[0]) == NULL;
 }
 
-/* A port of 0 is none. One that is no number is left to the command line, which says so. */
+/* A port of 0, in the digits the command line takes for one, is none. Anything else is left to it, also to refuse. */
 static int
 is_port(const char* value) {
-    int port = 0;
-    return is_set(value) && (dsd_parse_int_strict(value, 10, INT_MIN, INT_MAX, &port) != 0 || port != 0);
+    return is_set(value) && value[strspn(value, "0")] != '\0';
 }
 
 dsd_launch_choice

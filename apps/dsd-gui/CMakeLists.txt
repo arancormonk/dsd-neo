@@ -75,8 +75,23 @@ target_include_directories(
 include(GNUInstallDirs)
 install(TARGETS dsd-neo-gui DESTINATION ${CMAKE_INSTALL_BINDIR})
 if(UNIX AND NOT APPLE)
+    # The entry names the dsd-neo it came with, wherever that is: a desktop's PATH can lack its folder or find another
+    # first. Written at install time, when the prefix is final (cmake --install --prefix).
     install(
-        FILES dsd-neo.desktop
+        CODE
+            "
+        set(_dsd_bindir \"${CMAKE_INSTALL_BINDIR}\")
+        if(NOT IS_ABSOLUTE \"\${_dsd_bindir}\")
+            set(_dsd_bindir \"\${CMAKE_INSTALL_PREFIX}/\${_dsd_bindir}\")
+        endif()
+        string(REPLACE \"%\" \"%%\" DSD_NEO_EXECUTABLE \"\${_dsd_bindir}/dsd-neo\")
+        configure_file(
+            \"${CMAKE_CURRENT_SOURCE_DIR}/dsd-neo.desktop.in\"
+            \"${CMAKE_CURRENT_BINARY_DIR}/dsd-neo.desktop\" @ONLY)
+    "
+    )
+    install(
+        FILES ${CMAKE_CURRENT_BINARY_DIR}/dsd-neo.desktop
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
     )
     install(

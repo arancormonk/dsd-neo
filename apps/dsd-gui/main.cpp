@@ -258,7 +258,11 @@ main(int argc, char* argv[]) {
     // Before the first store is read: they have one writer.
     dsd_gui::SingleInstance instance(owned_folders(), dsd_gui::place_of_start());
     switch (instance.claim()) {
-        case dsd_gui::SingleInstance::Claim::Owner: launched.say("open"); break;
+        case dsd_gui::SingleInstance::Claim::Owner:
+            if (!launched.open()) {
+                return 1;
+            }
+            break;
         case dsd_gui::SingleInstance::Claim::Raised: launched.say("raised"); return 0;
         case dsd_gui::SingleInstance::Claim::Elsewhere:
             launched.say("busy");

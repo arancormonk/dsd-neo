@@ -34,13 +34,19 @@ class LaunchWord {
         return m_pipe != kNone;
     }
 
-    /** @brief Say @p word, "open", "raised" or "busy"; the first is the only one heard. */
+    /** @brief Say @p word, "raised" or "busy"; the first is the only one heard. */
     void say(const char* word);
+    /**
+     * @brief Say "open": from here the start is this program's.
+     * @return false when it has been called off meanwhile (Windows; elsewhere the signal itself ends this program).
+     */
+    bool open();
 
   private:
     static constexpr qintptr kNone = -1;
     void close();
     qintptr m_pipe = kNone;
+    qintptr m_start = kNone; // Windows: the semaphore whose taker has the start
 };
 
 /** @brief Whether the platform plugin @p name shows windows to a user, not only draws them. */

@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 WINDOWS = os.name == "nt"
@@ -41,21 +42,29 @@ class Install:
         shutil.copy2(dsd_neo, self.program)
         if stand_in:
             shutil.copy2(stand_in, os.path.join(folder, "dsd-neo-gui" + SUFFIX))
+        self.mark = os.path.join(folder, "ran")
         self.libraries = os.path.dirname(os.path.abspath(dsd_neo))
 
     def environment(self, plan, screen=True, extra=None):
         env = {name: value for name, value in os.environ.items() if name not in VARIABLES}
         env["PATH"] = self.libraries + os.pathsep + env.get("PATH", "")
         env["DSD_TEST_STAND_IN"] = plan
+        env["DSD_TEST_STAND_IN_MARK"] = self.mark
+        if os.path.exists(self.mark):
+            os.remove(self.mark)
         env["HOME"] = env["XDG_CONFIG_HOME"] = env["APPDATA"] = self.folder
         if screen:
             env["DISPLAY"] = ":99"
         env.update(extra or {})
         return env
 
-    def start(self, plan, *arguments, **options):
+    def ran(self):
+        """Whether the last start reached the window's program."""
+        return os.path.exists(self.mark)
+
+    def start(self, plan, *arguments, group=False, **options):
         return subprocess.Popen([self.program] + list(arguments), env=self.environment(plan, **options),
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=group)
 
     def run(self, plan, *arguments, **options):
         process = self.start(plan, *arguments, **options)
@@ -71,14 +80,15 @@ class Install:
 def until(process, text, limit=60.0):
     """Read standard error until a line holds text. The lines so far."""
     lines = []
-    end = time.monotonic() + limit
-    while time.monotonic() < end:
-        line = text_of(process.stderr.readline())
-        if not line:
-            break
-        lines.append(line)
-        if text in line:
-            break
+    watchdog = threading.Timer(limit, process.kill)
+    watchdog.start()
+    try:
+        for line in iter(process.stderr.readline, b""):
+            lines.append(text_of(line))
+            if text in lines[-1]:
+                break
+    finally:
+        watchdog.cancel()
     return "".join(lines)
 
 
@@ -88,8 +98,7 @@ def words(install):
     for plan, code in (("open:3", opened), ("open:0", 0), ("raised:0", 0), ("busy:1", 1)):
         for arguments in ((), ("--gui",)):
             got, _, err = install.run(plan, *arguments)
-            check("{} {}".format(plan, arguments), got == code and "stand-in: started" in err or WINDOWS and got == code,
-                  "rc {} {}".format(got, err))
+            check("{} {}".format(plan, arguments), got == code and install.ran(), "rc {} {}".format(got, err))
             check("{} {} never decodes".format(plan, arguments), FELL_BACK not in err)
     for plan in ("-:0", "-:5", "-:0:crash"):
         got, _, err = install.run(plan, "--gui")
@@ -105,15 +114,14 @@ def left_alone(install):
     """Starts that are the terminal's: the window's program is never started."""
     for arguments, extra in ((("-h",), {}), (("--gui", "-h"), {}), (("--console", "-h"), {})):
         _, _, err = install.run("open:3", *arguments, extra=extra)
-        check("left alone {}".format(arguments), "stand-in" not in err, err)
+        check("left alone {}".format(arguments), not install.ran(), err)
     for arguments, extra in ((("--console",), {}), ((), {"DSD_NEO_NO_BOOTSTRAP": "1"}), ((), {"DSD_NEO_API_PORT": "x"}),
                              ((), {"DSD_NEO_CONFIG": os.path.join(install.folder, "none.ini")})):
         process = install.start("open:3", *arguments, extra=extra)
         time.sleep(1.0)
-        ended = process.poll()
         process.kill()
         err = text_of(process.communicate()[1])
-        check("terminal {} {}".format(arguments, extra), "stand-in" not in err and FELL_BACK not in err and ended != 3, err)
+        check("terminal {} {}".format(arguments, extra), not install.ran() and FELL_BACK not in err, err)
 
 
 def no_window(bare, install):
@@ -127,8 +135,19 @@ def no_window(bare, install):
         check("a Wayland session on its usual socket", got == 4, "rc {} {}".format(got, err))
 
 
+def standard_streams_closed(install):
+    """A caller without standard input and output: the pipe takes neither one's place."""
+    got = subprocess.run(["/bin/sh", "-c", 'exec "$0" --gui <&- >&-', install.program],
+                         env=install.environment("open:6"), stderr=subprocess.DEVNULL, timeout=60, check=False)
+    check("standard streams closed", got.returncode == 6, "rc {}".format(got.returncode))
+    got = subprocess.run([install.program, "--gui"], env=install.environment("open:6"), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False,
+                         preexec_fn=lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN))
+    check("SIGCHLD ignored by the caller", got.returncode == 6, "rc {}".format(got.returncode))
+
+
 def signals(install):
-    """What asks dsd-neo to end asks the window, once."""
+    """What asks dsd-neo to end asks the window: once when it is sent to dsd-neo, and in one job on a terminal's Ctrl+C."""
     for number in (signal.SIGTERM, signal.SIGINT):
         process = install.start("open:7:wait")
         until(process, "stand-in: started")
@@ -136,6 +155,11 @@ def signals(install):
         err = text_of(process.communicate(timeout=60)[1])
         check("{} is passed on".format(number), process.returncode == 7 and "signals 1" in err,
               "rc {} {}".format(process.returncode, err))
+    process = install.start("open:7:wait", group=True)
+    until(process, "stand-in: started")
+    os.killpg(process.pid, signal.SIGINT)
+    err = text_of(process.communicate(timeout=60)[1])
+    check("Ctrl+C", process.returncode == 7 and "stand-in: signals" in err, "rc {} {}".format(process.returncode, err))
     process = install.start("-:0:wait")
     until(process, "stand-in: started")
     process.send_signal(signal.SIGTERM)
@@ -153,10 +177,17 @@ def main():
     dsd_neo, stand_in = sys.argv[1:3]
     with tempfile.TemporaryDirectory() as folder:
         install = Install(os.path.join(folder, "a folder \u00fc \u65e5"), dsd_neo, stand_in)
+        got, _, err = install.run("open:0", "--gui")
+        if got == 1 and "shows no windows" in err:
+            print("this session shows no windows: only the starts without one are checked")
+            check("not started without a screen", not install.ran())
+            left_alone(install)
+            return 1 if failures else 0
         words(install)
         left_alone(install)
         no_window(Install(os.path.join(folder, "bare"), dsd_neo, None), install)
         if not WINDOWS:
+            standard_streams_closed(install)
             signals(install)
     return 1 if failures else 0
 

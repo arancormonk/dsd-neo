@@ -11955,6 +11955,11 @@ add_test(NAME CLI_LAUNCH_RULE COMMAND dsd-neo_test_cli_launch_rule)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_executable(dsd-neo_test_launch_stand_in cli/launch_stand_in.c)
+    target_include_directories(
+        dsd-neo_test_launch_stand_in
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_link_libraries(dsd-neo_test_launch_stand_in PRIVATE dsd-neo_platform)
     add_test(
         NAME CLI_LAUNCH_WINDOW
         COMMAND

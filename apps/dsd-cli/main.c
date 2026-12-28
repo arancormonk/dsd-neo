@@ -40,19 +40,30 @@
 #include "launch_rule.h"
 #include "launch_window.h"
 
+/* The variable @p name in @p buf, or NULL without it. One longer than that ends in a mark, so that it is not taken for the
+ * short value it starts with. */
+static const char*
+read_variable(const char* name, char* buf, size_t size) {
+    const size_t need = dsd_env_copy(name, buf, size);
+    if (need > size) {
+        buf[size - 2U] = '?';
+    }
+    return need > 0 ? buf : NULL;
+}
+
 /* Open the desktop window where this start asks for one and this session shows it. Whether that was all: *exit_rc then
  * holds what to exit with. Otherwise the command line goes on, with *argc cut to a start without arguments if need be. */
 static int
 start_was_the_windows(int* argc, char** argv, int* exit_rc) {
-    char config[DSD_ENV_PATH_MAX];
+    char config[32];
     char no_bootstrap[32];
     char api_port[32];
     dsd_launch_facts facts;
     facts.argc = *argc;
     facts.first_argument = *argc > 1 ? argv[1] : NULL;
-    facts.config = dsd_env_read("DSD_NEO_CONFIG", config, sizeof config);
-    facts.no_bootstrap = dsd_env_read("DSD_NEO_NO_BOOTSTRAP", no_bootstrap, sizeof no_bootstrap);
-    facts.api_port = dsd_env_read("DSD_NEO_API_PORT", api_port, sizeof api_port);
+    facts.config = read_variable("DSD_NEO_CONFIG", config, sizeof config);
+    facts.no_bootstrap = read_variable("DSD_NEO_NO_BOOTSTRAP", no_bootstrap, sizeof no_bootstrap);
+    facts.api_port = read_variable("DSD_NEO_API_PORT", api_port, sizeof api_port);
     const dsd_launch_choice choice = dsd_launch_choose(&facts);
     if (choice == DSD_LAUNCH_TERMINAL) {
         return 0;
