@@ -37,6 +37,7 @@
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/shutdown.h>
 #include <dsd-neo/runtime/squelch.h>
+#include <errno.h>
 #include <locale.h>
 #include <math.h>
 #include <signal.h>
@@ -220,6 +221,7 @@ static dsd_socket_t g_rigctl_rebind_old = 0;
 static dsd_socket_t g_rigctl_rebind_new = 0;
 /* Issue #743: every ConnectBounded() the run made, and the host and port of the last one. */
 static int g_connect_calls = 0;
+static int g_tcp_refusing_error = 0;  /* what a refused one leaves as the socket error; 0 a failed lookup */
 static int g_connect_cancellable = 0; /* whether a stop could end the last one's wait */
 static char g_connect_host[64];
 static int g_connect_port = 0;
@@ -242,6 +244,7 @@ __wrap_ConnectBounded(const char* hostname, int portno, int resolve, dsd_socket_
         if (++g_tcp_refused_connects >= 3) {
             dsd_exitflag_store(1);
         }
+        dsd_socket_set_error(g_tcp_refusing_error);
         return DSD_INVALID_SOCKET;
     }
     return __real_ConnectBounded(hostname, portno, resolve, cancelled, context);
@@ -1579,7 +1582,20 @@ test_network_spec_empty_fields(void) {
     test_rc |= run_specs_capturing_banner("tcp::45325", "null", &opts, &state, banner, sizeof banner, &rc);
     test_rc |= expect_true("tcp empty host connects to the default host",
                            g_connect_calls == 1 && strcmp(g_connect_host, "localhost") == 0 && g_connect_port == 45325);
+    dsd_input_failure failure;
+    dsd_input_failure_get(&failure);
+    test_rc |= expect_true("tcp host not found", rc != 0 && failure.kind == DSD_INPUT_FAILURE_RESOLVE);
     free_test_runtime(opts, state);
+#if DSD_PLATFORM_WIN_NATIVE
+    g_tcp_refusing_error = WSAECONNREFUSED;
+#else
+    g_tcp_refusing_error = ECONNREFUSED;
+#endif
+    test_rc |= run_specs_capturing_banner("tcp::45325", "null", &opts, &state, banner, sizeof banner, &rc);
+    dsd_input_failure_get(&failure);
+    test_rc |= expect_true("tcp connection refused", rc != 0 && failure.kind == DSD_INPUT_FAILURE_REFUSED);
+    free_test_runtime(opts, state);
+    g_tcp_refusing_error = 0;
     g_tcp_refusing_port = 0;
     dsd_exitflag_store(0);
 #endif

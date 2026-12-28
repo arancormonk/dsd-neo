@@ -62,7 +62,10 @@ QuitCoordinator::endOfDesktopSession() {
         m_steps.settle();
     }
     m_steps.waitForSaves(kSessionSaveMs);
-    look();
+    // The app is on its way out already: it is not asked again.
+    m_left = true;
+    m_poll.stop();
+    m_slow.stop();
 }
 
 /* Each step waits for the one before: the session's last calls reach the UI's models only once it has ended. A step can

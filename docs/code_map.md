@@ -64,7 +64,8 @@ Generated (do not edit/commit):
     command lines do; in Diagnostics a log message can stand before decoder text printed just ahead of it (each has its own
     way there, as on Android); a disk that stops answering while the UI reads or writes a store holds the window;
     Stop waits for the system's own look-up of a host name; named pipes are refused, input
-    and output, but for the RTL performance CSV.
+    and output, but for the RTL performance CSV; a serial device given as the input can wait for its carrier; playback of
+    files (`-r`) reads as running from its start, as on Android, also when no file then plays.
   - `startup_message.*`: why no window opens, in a small one of its own.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
     stores are its own and are removed.

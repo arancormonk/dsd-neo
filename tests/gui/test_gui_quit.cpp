@@ -156,18 +156,17 @@ test_the_desktop_session_ends() {
     QuitCoordinator quit(app.steps());
     quit.endOfDesktopSession();
     check("logout: saved at once",
-          app.asked == QStringList({"refuse", "stop, uploads first", "settle", "wait", "settle", "save", "quit"}));
+          app.asked == QStringList({"refuse", "stop, uploads first", "settle", "wait", "settle", "save"}));
 
     FakeApp stuck;
     QuitCoordinator slow(stuck.steps());
     slow.endOfDesktopSession();
     check("logout: a session that does not end is not waited for, what there is is saved",
           stuck.asked == QStringList({"refuse", "stop, uploads first", "settle", "wait", "settle", "save"}));
+    stuck.asked.clear();
     stuck.sessionRuns = false;
-    check("logout: it still closes", wait_until([&stuck] { return stuck.asked.contains("quit"); }));
-    check("logout: and saves the rest",
-          stuck.asked
-              == QStringList({"refuse", "stop, uploads first", "settle", "wait", "settle", "save", "settle", "quit"}));
+    let_it_look();
+    check("logout: the app is leaving by itself, and is not asked to", stuck.asked.isEmpty());
 }
 
 /* A logout announced and called off: saved, and the app goes on. */

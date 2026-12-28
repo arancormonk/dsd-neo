@@ -221,6 +221,9 @@ main(int argc, char* argv[]) {
     std::unique_ptr<dsd_gui::SelfTestStores> selfTestStores;
     if (selfTest.asked) {
         selfTestStores = std::make_unique<dsd_gui::SelfTestStores>();
+        if (!selfTestStores->ready()) {
+            return cannot_open(true, QStringLiteral("self-test: no folder of its own could be made"));
+        }
     }
 
     // Before the first store is read: they have one writer.
@@ -256,12 +259,12 @@ main(int argc, char* argv[]) {
     end_within(kTeardownMs, rc); // what is left waits for disks and threads, and nobody is asked any more
     engine.reset();              // the models save what they hold as they go, before the host they read
     host.reset();
-    // A map tile being stored writes to the cache folder, which is this process's until the instance goes.
-    (void)dsd_qt::MapTileWorker::shutdownThreads(dsd_qt::MapTileWorker::kShutdownJoinMs);
     dsd_app_signal_search_store_close(); // its worker writes to a store this process still owns
     // The decoder's last lines, once nothing prints any more.
     console.stop();
     records.finish();
     dsd_qt::DiagnosticsLog::closeFiles(); // while the folder is still this process's
+    // So is the cache folder, for a map tile being stored: until its thread is done, or the limit above ends them all.
+    (void)dsd_qt::MapTileWorker::shutdownThreads(kTeardownMs);
     return rc;
 }

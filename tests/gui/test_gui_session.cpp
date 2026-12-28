@@ -135,7 +135,7 @@ main(int argc, char** argv) {
     }
     dsd_qt::ui_apply_style();
     dsd_qt::DiagnosticsLog::StreamCapture records(dsd_qt::DiagnosticsLog::instance(), QStringLiteral("stderr"));
-    const dsd_gui::ConsoleCapture console([&records](const char* bytes, size_t len) { records.feed(bytes, len); });
+    dsd_gui::ConsoleCapture console([&records](const char* bytes, size_t len) { records.feed(bytes, len); });
     SilentHost host;
     auto engine = std::make_unique<QQmlApplicationEngine>();
     check("the UI loads", dsd_qt::ui_load(*engine, &host));
@@ -143,6 +143,10 @@ main(int argc, char** argv) {
         test_a_recording(*engine, host, QCoreApplication::arguments().at(1));
     }
     engine.reset();
+    // Windows removes no file that is open.
+    console.stop();
+    records.finish();
+    dsd_qt::DiagnosticsLog::closeFiles();
     if (g_failures == 0) {
         qInfo("GUI_SESSION: all passed");
     }

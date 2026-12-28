@@ -209,6 +209,7 @@ connect_bounded_resolve(const char* hostname, int portno, int resolve, struct so
     }
     if (dsd_socket_resolve(hostname, portno, addr) != 0) {
         LOG_ERROR("ERROR, no such host as %s\n", hostname);
+        dsd_socket_set_error(0); /* no socket failed, and what an earlier call left is not why */
         return -1;
     }
     return 0;

@@ -587,7 +587,9 @@ test_connect_bounded_cancel_and_failures_close_the_socket(void) {
     /* A lookup that fails opens no socket, and leaves nothing for a reconnect to reuse. */
     reset_stubs();
     g_resolve_result = -1;
+    g_error_set = 4711;
     assert(ConnectBounded("nowhere.invalid", 7360, 1, NULL, NULL) == DSD_INVALID_SOCKET);
+    assert(g_error_set == 0); /* no socket failed */
     assert(g_bounded_connect_count == 0);
     assert(g_close_count == 0);
     g_resolve_result = 0;

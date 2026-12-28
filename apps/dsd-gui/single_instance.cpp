@@ -10,7 +10,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QIODevice>
 #include <QLocalSocket>
+#include <QSaveFile>
 #include <QThread>
 #include <QTimer>
 #include <QtGlobal>
@@ -78,7 +80,9 @@ note_path(const QString& lockPath) {
 QString
 noted_name(const QString& lockPath, const QString& otherwise) {
     QFile note(note_path(lockPath));
-    const QString name = note.open(QIODevice::ReadOnly) ? QString::fromUtf8(note.read(kLongestNote)) : QString();
+    // A named pipe there would wait for a writer.
+    const bool readable = QFileInfo(note).isFile() && note.open(QIODevice::ReadOnly);
+    const QString name = readable ? QString::fromUtf8(note.read(kLongestNote)) : QString();
     return name.isEmpty() ? otherwise : name;
 }
 
@@ -229,13 +233,11 @@ SingleInstance::listen(Place& place) {
         }
     });
     server->setSocketOptions(QLocalServer::UserAccessOption);
-    (void)QLocalServer::removeServer(place.name); // left by a holder that crashed: the lock says there is none now
-    QFile note(note_path(place.lock->fileName()));
-    const QByteArray name = place.name.toUtf8();
-    if (!note.open(QIODevice::WriteOnly) || note.write(name) != name.size()) {
+    (void)QLocalServer::removeServer(place.name);      // left by a holder that crashed: the lock says there is none now
+    QSaveFile note(note_path(place.lock->fileName())); // whole or not at all, and in place of whatever is there
+    if (!note.open(QIODevice::WriteOnly) || note.write(place.name.toUtf8()) < 0 || !note.commit()) {
         LOG_WARN("Where this window listens could not be noted: %s\n", qPrintable(note.errorString()));
     }
-    note.close();
     if (!server->listen(place.name)) {
         LOG_WARN("A second start cannot bring this window forward: %s\n", qPrintable(server->errorString()));
     }

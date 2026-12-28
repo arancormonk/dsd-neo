@@ -1104,7 +1104,8 @@ dsd_engine_setup_parse_tcp_input(dsd_opts* opts, dsd_state* state) {
             dsd_sleep_ms(1000);
             continue;
         }
-        dsd_input_failure_report_open(dsd_input_failure_classify_socket(code), code);
+        dsd_input_failure_report_open(code == 0 ? DSD_INPUT_FAILURE_RESOLVE : dsd_input_failure_classify_socket(code),
+                                      code);
         LOG_ERROR("TCP Connection Failure.\n");
         return -1;
     }

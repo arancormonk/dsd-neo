@@ -39,6 +39,8 @@ class SelfTestStores {
   public:
     SelfTestStores();
     ~SelfTestStores();
+    /** @brief Whether its own folder could be made; without one the app must not go on. */
+    bool ready() const;
     SelfTestStores(const SelfTestStores&) = delete;
     SelfTestStores& operator=(const SelfTestStores&) = delete;
 

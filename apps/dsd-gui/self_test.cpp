@@ -47,11 +47,22 @@ self_test_request(const QStringList& arguments) {
 SelfTestStores::SelfTestStores() {
     QCoreApplication::setApplicationName(
         QStringLiteral("DSD-neo-self-test-%1").arg(QCoreApplication::applicationPid()));
+    if (!ready()) {
+        return;
+    }
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settings.path());
 }
 
+bool
+SelfTestStores::ready() const {
+    return m_settings.isValid();
+}
+
 SelfTestStores::~SelfTestStores() {
+    if (!ready()) {
+        return;
+    }
     dsd_qt::DiagnosticsLog::closeFiles();
     for (const auto place :
          {QStandardPaths::AppDataLocation, QStandardPaths::AppConfigLocation, QStandardPaths::CacheLocation}) {

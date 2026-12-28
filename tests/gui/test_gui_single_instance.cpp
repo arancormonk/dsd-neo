@@ -16,20 +16,25 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QIODevice>
 #include <QList>
 #include <QLocalSocket>
 #include <QObject>
 #include <QProcess>
-#include <QProcessEnvironment>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtLogging>
+#include <dsd-neo/platform/platform.h>
 #include <memory>
 #include <stdio.h>
 #include <vector>
+
+#if !DSD_PLATFORM_WIN_NATIVE
+#include <sys/stat.h>
+#endif
 
 #include "single_instance.h"
 
@@ -196,6 +201,26 @@ test_other_runtime_folders(const QString& root) {
     check("runtime: one that ends well", line_of(last) == "owner" && last->waitForFinished(10000));
 }
 
+#if !DSD_PLATFORM_WIN_NATIVE
+/* A named pipe where the note goes, which nobody writes to or reads: it holds no start up. */
+void
+test_a_pipe_for_a_note(const QString& root) {
+    check("pipe: folder", QDir().mkpath(root));
+    const QByteArray note = QFile::encodeName(root + QStringLiteral("/window.socket"));
+    check("pipe: made", mkfifo(note.constData(), S_IRUSR | S_IWUSR) == 0);
+    const Child first = start(root, "here");
+    check("pipe: owner", line_of(first) == "owner");
+    check("pipe: replaced", QFileInfo(QFile::decodeName(note)).isFile());
+    (void)QFile::remove(QFile::decodeName(note));
+    check("pipe: made again", mkfifo(note.constData(), S_IRUSR | S_IWUSR) == 0);
+    const Child second = start(root, "here");
+    check("pipe: raised all the same", line_of(second) == "raised");
+    (void)second->waitForFinished(10000);
+    end(first);
+    tidy(root);
+}
+#endif
+
 /* Two data folders with one settings folder are one app: the settings have one writer too. */
 void
 test_a_shared_folder(const QString& a, const QString& b, const QString& shared) {
@@ -288,6 +313,9 @@ main(int argc, char** argv) {
     }
     test_two_folders_are_two_apps(dir.filePath("c"), dir.filePath("d"));
     test_other_runtime_folders(dir.filePath("j"));
+#if !DSD_PLATFORM_WIN_NATIVE
+    test_a_pipe_for_a_note(dir.filePath("k"));
+#endif
     test_a_shared_folder(dir.filePath("e"), dir.filePath("f"), dir.filePath("g"));
     test_silent_peers(dir.filePath("h"));
     test_an_empty_lock(dir.filePath("i"));
