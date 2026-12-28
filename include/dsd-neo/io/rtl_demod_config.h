@@ -73,8 +73,10 @@ int rtl_demod_open_on_p25p2(struct demod_state* demod);
 /**
  * Report the rate the digital FSK discriminator stream should be resampled to.
  *
- * Returns 0 when the stream must pass through untouched: for CQPSK symbol output, when
- * the mode is off, or (in auto mode) when the demod rate already yields an integer SPS.
+ * Returns 0 when the stream must pass through untouched: for CQPSK symbol output, when the mode is off or the target
+ * gives the symbol rate no whole number of samples, and in auto mode at 48 kHz and above unless a device forced a rate
+ * that gives none. Below 48 kHz auto resamples every rate to the default 48 kHz target; toward a target of the user's
+ * own (DSD_NEO_RESAMP) it keeps to the forced rule.
  *
  * @param demod Demodulator state.
  * @return Target rate in Hz, or 0 to bypass the resampler.

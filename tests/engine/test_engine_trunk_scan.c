@@ -17971,8 +17971,8 @@ test_type_landing_and_ted_rule(void) {
 }
 
 /* The front end's rates for the landing tests: the analog monitor delivers 48 kHz, the digital family the 72 kHz DSP
- * rate, and a retune that switches family lands the CQPSK output at 72 kHz and the FSK discriminator resampled to
- * 48 kHz. */
+ * rate the CQPSK output it was left on runs at, and a tune lands CQPSK there and the FSK discriminator resampled to
+ * 48 kHz, whichever family it comes from. */
 static unsigned int
 landing_output_rate_hz(void) {
     return g_fake_family_analog ? 48000U : 72000U;
@@ -18000,7 +18000,7 @@ typedef struct {
     int rf_mod_locked; /* under a -mq lock */
     int cqpsk;
     int profile;
-    int output_rate; /* 48000 after the analog target, else the live 72000 */
+    int output_rate; /* 48000 on the FSK discriminator, 72000 on CQPSK */
 } landing_want;
 
 static int
@@ -18049,17 +18049,17 @@ test_simplex_targets_land_their_class_profile(void) {
         {1U, DSD_SCAN_MODE_YSF, 4800, 4, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 0, 0, 0,
          DSD_RTL_STREAM_CHANNEL_PROFILE_12K5, 48000},
         {2U, DSD_SCAN_MODE_M17, 4800, 4, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 0, 1, 0,
-         DSD_RTL_STREAM_CHANNEL_PROFILE_12K5, 72000},
+         DSD_RTL_STREAM_CHANNEL_PROFILE_12K5, 48000},
         {3U, DSD_SCAN_MODE_NXDN48, 2400, 4, DSD_FRAME_SYNC_SPS_PROFILE_2400_4, 2, 1, 0,
-         DSD_RTL_STREAM_CHANNEL_PROFILE_6K25, 72000},
+         DSD_RTL_STREAM_CHANNEL_PROFILE_6K25, 48000},
         {4U, DSD_SCAN_MODE_DSTAR, 4800, 2, DSD_FRAME_SYNC_SPS_PROFILE_4800_2, 2, 1, 0,
-         DSD_RTL_STREAM_CHANNEL_PROFILE_6K25, 72000},
+         DSD_RTL_STREAM_CHANNEL_PROFILE_6K25, 48000},
         {5U, DSD_SCAN_MODE_DPMR, 2400, 4, DSD_FRAME_SYNC_SPS_PROFILE_2400_4, 0, 0, 0,
-         DSD_RTL_STREAM_CHANNEL_PROFILE_6K25, 72000},
+         DSD_RTL_STREAM_CHANNEL_PROFILE_6K25, 48000},
         {6U, DSD_SCAN_MODE_TETRA_DMO, 18000, 4, DSD_FRAME_SYNC_SPS_PROFILE_18000_4, 1, 1, 1,
          DSD_RTL_STREAM_CHANNEL_PROFILE_TETRA, 72000},
         {7U, DSD_SCAN_MODE_DMR, 4800, 4, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 2, 2, 0,
-         DSD_RTL_STREAM_CHANNEL_PROFILE_12K5, 72000},
+         DSD_RTL_STREAM_CHANNEL_PROFILE_12K5, 48000},
     };
     int test_rc = 0;
     for (int locked = 0; locked <= 1; locked++) {

@@ -273,6 +273,18 @@ demod_apply_output_kind(struct demod_state* s, const dsd_opts* opts) {
 }
 
 static void
+rtl_demod_free_resampler_buffers(struct demod_state* demod) {
+    if (demod->resamp_taps) {
+        dsd_neo_aligned_free(demod->resamp_taps);
+        demod->resamp_taps = NULL;
+    }
+    if (demod->resamp_hist) {
+        dsd_neo_aligned_free(demod->resamp_hist);
+        demod->resamp_hist = NULL;
+    }
+}
+
+static void
 demod_init_common_defaults(struct demod_state* s, int rtl_dsp_bw_hz, struct output_state* output) {
     (void)output;
     s->rate_in = rtl_dsp_bw_hz;
@@ -322,8 +334,8 @@ demod_init_common_defaults(struct demod_state* s, int rtl_dsp_bw_hz, struct outp
     s->resamp_phase = 0;
     s->resamp_taps_len = 0;
     s->resamp_taps_per_phase = 0;
-    s->resamp_taps = NULL;
-    s->resamp_hist = NULL;
+    /* A profile or an external retune that applied after the last stream's cleanup can have designed a resampler. */
+    rtl_demod_free_resampler_buffers(s);
     s->post_polydecim_enabled = 0;
     s->post_polydecim_M = 1;
     s->post_polydecim_K = 0;
@@ -698,18 +710,6 @@ rtl_demod_apply_digital_default_tracking(struct demod_state* demod, const dsd_op
 }
 
 static void
-rtl_demod_free_resampler_buffers(struct demod_state* demod) {
-    if (demod->resamp_taps) {
-        dsd_neo_aligned_free(demod->resamp_taps);
-        demod->resamp_taps = NULL;
-    }
-    if (demod->resamp_hist) {
-        dsd_neo_aligned_free(demod->resamp_hist);
-        demod->resamp_hist = NULL;
-    }
-}
-
-static void
 rtl_demod_disable_resampler(struct demod_state* demod, int reset_ratio) {
     rtl_demod_free_resampler_buffers(demod);
     demod->resamp_enabled = 0;
@@ -721,6 +721,11 @@ rtl_demod_disable_resampler(struct demod_state* demod, int reset_ratio) {
     demod->resamp_phase = 0;
     demod->resamp_hist_head = 0;
 }
+
+/* The rate the FSK decoder reads its symbols best at, and the resampler's default target. Below it auto resamples every
+   rate: at 24 kHz and under, a 4800 sym/s stream has 5 samples per symbol or fewer, and DMR, YSF and P25 C4FM voice lose
+   frames even where the number is whole. */
+static constexpr int kDigitalResampleFullRateHz = 48000;
 
 int
 rtl_demod_digital_resample_target_for(int output_kind, int digital_resample_mode, int resamp_target_hz,
@@ -744,17 +749,18 @@ rtl_demod_digital_resample_target_for(int output_kind, int digital_resample_mode
         /* Resampling here would not buy an integer SPS. */
         return 0;
     }
-    if (digital_resample_mode == DSD_DIGITAL_RESAMPLE_AUTO) {
-        if ((in_rate % sym_rate) == 0) {
-            return 0;
-        }
-        if (!capture_rate_device_forced) {
-            /* The rate follows the requested DSP bandwidth, so leave the existing chain alone
-               and let the non-integer SPS warning point the user at a better bandwidth. */
-            return 0;
-        }
+    if (digital_resample_mode != DSD_DIGITAL_RESAMPLE_AUTO) {
+        return target;
     }
-    return target;
+    if (target == kDigitalResampleFullRateHz && in_rate < target) {
+        /* Whoever chose the rate, and whichever of the decoders' symbol rates runs (each divides 48 kHz, checked above): the
+           frame-sync hunt then never moves the output rate. */
+        return target;
+    }
+    /* Above it (or toward a target of the user's own), only a rate the device forced that gives no whole number of
+       samples per symbol. A chosen bandwidth keeps its chain: at 72 kHz ProVoice's 7.5 samples per symbol decode better
+       than 5 at 48 kHz. */
+    return (capture_rate_device_forced && (in_rate % sym_rate) != 0) ? target : 0;
 }
 
 int
@@ -1018,12 +1024,9 @@ rtl_demod_warn_symbol_timing(const struct demod_state* demod) {
     if (demod->output_kind != DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR) {
         return;
     }
-    /* The FSK decoder slices the stream digital_resample hands it: a device-forced rate it resamples to a whole number
-       of samples per symbol is no reason to warn. */
-    const int resampled_hz =
-        rtl_demod_digital_resample_target_for(demod->output_kind, demod->digital_resample_mode, demod->resamp_target_hz,
-                                              sym_rate, rate, demod->capture_rate_device_forced);
-    const int decoder_hz = resampled_hz > 0 ? resampled_hz : rate;
+    /* The FSK decoder slices the stream the output resampler hands it, when it runs (digital_resample can ask for a ratio
+       it refuses): a rate resampled to a whole number of samples per symbol is no reason to warn. */
+    const int decoder_hz = (demod->resamp_enabled && demod->resamp_target_hz > 0) ? demod->resamp_target_hz : rate;
     if (rtl_demod_sps_is_whole(decoder_hz, sym_rate)) {
         return;
     }
@@ -1640,8 +1643,8 @@ rtl_demod_enter_digital_family(struct demod_state* demod, struct output_state* o
     const int fs_cx = rtl_demod_resolve_complex_rate(demod, output);
     demod->sps_is_integer = (demod->symbol_rate_hz > 0 && (fs_cx % demod->symbol_rate_hz) == 0) ? 1 : 0;
     /* The digital resampler depends on the symbol profile the family lands on, exactly as a fresh open decides it:
-       CQPSK symbols are never resampled, and the FSK discriminator stream only when that profile's symbol rate needs
-       it at a forced rate. It is decided here, once, so the output rate the caller commits is already final; the
+       CQPSK symbols are never resampled, and above 48 kHz the FSK discriminator stream only when that profile's
+       symbol rate needs it at a forced rate. It is decided here, once, so the output rate the caller commits is already final; the
        analog monitor's 4800 sym/s placeholder would pick the wrong chain at forced rates such as 78125 or 60000 Hz.
        The family itself lands on the FSK discriminator; the CQPSK toggle that follows the switch changes the output
        kind. */

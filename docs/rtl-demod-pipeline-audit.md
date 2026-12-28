@@ -31,8 +31,10 @@ described under [Analog Monitor Path](#analog-monitor-path).
      AGC -> band-edge FLL -> Gardner -> differential phasor -> Costas ->
      phase symbol scaling.
 4. Direct outputs are written to the RTL output ring without monitor volume,
-   audio resampling, deemphasis, audio LPF, DC-block audio filtering, or
-   sample-domain matched filters.
+   deemphasis, audio LPF, DC-block audio filtering, or sample-domain matched
+   filters. CQPSK symbols are never resampled; the FSK discriminator stream goes
+   through the output resampler when `digital_resample` asks for it (`auto`: to
+   48 kHz from any rate below it).
 5. `getSymbol()` detects CQPSK symbol output and uses the symbol-rate fast path.
    FSK discriminator output stays on the sample-domain timing/filter path.
 6. `digitize()` maps floats to dibits.

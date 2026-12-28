@@ -55,6 +55,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/dsp/analog_audio.h>
+#include <dsd-neo/dsp/fsk_modem.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/protocol/dpmr/dpmr.h>
 #include <dsd-neo/protocol/edacs/edacs_afs.h>
@@ -66,6 +67,7 @@
 #include <dsd-neo/runtime/analog_tones.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/freq_parse.h>
+#include <dsd-neo/runtime/fsk_bandwidth.h>
 #include <dsd-neo/runtime/number_text.h>
 #include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/unicode.h>
@@ -79,6 +81,7 @@
 #include <dsd-neo/ui/ui_async.h>
 #include <dsd-neo/ui/ui_prims.h>
 #include <limits.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -424,6 +427,32 @@ ui_render_channel_row(const dsd_opts* opts, const dsd_state* state) {
     if (row.fields > 0) {
         ui_row_end(&row);
     }
+}
+
+/* A DSP bandwidth too narrow for the decoders in force, with what to set, while the FSK discriminator runs at it: the
+   stream start logs the same advice, which the terminal hides. A row of its own, only when there is something to fix. */
+static void
+ui_render_fsk_bandwidth_row(const dsd_opts* opts, const dsd_state* state) {
+#ifdef USE_RADIO
+    if (opts->audio_in_type != AUDIO_IN_RTL) {
+        return;
+    }
+    dsd_frontend_metrics metrics;
+    (void)dsd_app_frontend_get_metrics_for_snapshot(opts, state, &metrics, 0U);
+    if (!metrics.stream_active || metrics.output_kind != DSD_FRONTEND_RTL_OUTPUT_FSK_DISCRIMINATOR) {
+        return;
+    }
+    char advice[DSD_FSK_BANDWIDTH_ADVICE_MAX];
+    if (dsd_fsk_bandwidth_advice(opts, metrics.complex_rate_hz, 1, advice, sizeof advice) != DSD_FSK_BANDWIDTH_OK) {
+        ui_row row;
+        ui_io_row_begin(&row);
+        ui_row_field(&row, "| %s", advice);
+        ui_row_end(&row);
+    }
+#else
+    (void)opts;
+    (void)state;
+#endif
 }
 
 /* The rigctl peer (-U) by the endpoint its connection uses: the rigctl host, which a menu reconnect of rigctl or of
@@ -804,6 +833,7 @@ ui_render_rtl_input_source(dsd_opts* opts, dsd_state* state) {
     }
     ui_row_end(&row);
     ui_render_channel_row(opts, state);
+    ui_render_fsk_bandwidth_row(opts, state);
     if (!fixed) {
         ui_print_rtl_auto_ppm_status(opts, state);
     }
@@ -1833,14 +1863,11 @@ ui_compute_input_level_and_color(const dsd_opts* opts, const dsd_state* state) {
     if (state->carrier == 1) {
         attron(COLOR_PAIR(3));
         if (opts->audio_in_type == AUDIO_IN_RTL) {
-            /* RTL discriminator output is a normalized phase delta (angle/π).
-               For C4FM/GFSK, typical symbol magnitudes are << 1.0 and depend on
-               the DSP base rate (opts->rtl_dsp_bw_khz). Scale so a nominal "full
-               deviation" C4FM signal (~±1.8 kHz) reads ~50% at V:1X, matching the
-               non-RTL In Level behavior. */
-            float bw_hz = (opts->rtl_dsp_bw_khz > 0) ? (float)opts->rtl_dsp_bw_khz * 1000.0f : 48000.0f;
-            float scale = bw_hz / 72.0f; /* 50 * bw_hz / (2 * 1800) */
-            level = (int)(state->max * scale);
+            /* The FSK discriminator gives the same counts per hertz at every DSP rate (fsk_modem.h). Scaled so C4FM's
+               full deviation (1.8 kHz) reads 50%, as the PCM inputs' In Level does. */
+            const float full_scale = 2.0f * 1800.0f * DSD_FSK_DISCRIMINATOR_COUNTS_PER_HZ;
+            const float percent = state->max * 100.0f / full_scale;
+            level = percent < 100.0f ? (int)lroundf(percent) : 100;
         } else {
             int level_div = 164; /* baseline scaling for C4FM/GFSK symbol magnitudes */
             if (opts->mod_qpsk == 1 || state->rf_mod == 1) {
@@ -1940,7 +1967,18 @@ ui_in_level_visible(const dsd_opts* opts, const dsd_state* state) {
     if (ui_plays_mbe_files(opts) || opts->m17encoderpkt == 1) {
         return 0;
     }
-    return opts->audio_in_type != AUDIO_IN_RTL || state->rf_mod != 1;
+    if (opts->audio_in_type != AUDIO_IN_RTL) {
+        return 1;
+    }
+#ifdef USE_RADIO
+    /* The output the stream publishes, not the slicer alone: DSD_NEO_CQPSK runs CQPSK under a -mg or -mc lock too. */
+    dsd_frontend_metrics metrics;
+    (void)dsd_app_frontend_get_metrics_for_snapshot(opts, state, &metrics, 0U);
+    if (metrics.output_kind == DSD_FRONTEND_RTL_OUTPUT_SYMBOL_CQPSK) {
+        return 0;
+    }
+#endif
+    return state->rf_mod != 1;
 }
 
 /* Single-slot rendering applies when stereo decoding is off or a DMR mono
@@ -2092,7 +2130,7 @@ ui_render_compact_levels_line(const dsd_opts* opts, const dsd_state* state, int 
 
 /* Condensed status block shown instead of the Input Output / Audio Decode
    sections when compact view is active ('c'): decode mode, tuner state, SNR
-   meter, and level/slot basics. Call Info and event history render as usual. */
+   meter, level/slot basics, and the narrow-bandwidth advice when it holds. Call Info and event history render as usual. */
 static void
 ui_render_compact_status_section(const dsd_opts* opts, const dsd_state* state, int level) {
     if (opts == NULL || state == NULL) {
@@ -2105,6 +2143,7 @@ ui_render_compact_status_section(const dsd_opts* opts, const dsd_state* state, i
     ui_print_lborder();
     ui_render_demod_snr_line(opts, state);
     ui_render_compact_levels_line(opts, state, level);
+    ui_render_fsk_bandwidth_row(opts, state);
     ui_print_hr();
 }
 

@@ -566,6 +566,22 @@ scan_scope_cqpsk_choice(const dsd_opts* opts, const scan_scope* scope, int decod
     return 1;
 }
 
+/* The output rate a tune that lands no family leaves an RTL stream at, or 0 when it publishes none. On a front end that
+ * stays digital the row's tune or request still moves it where the chain or the symbol rate moves the digital_resample
+ * decision (CQPSK symbols are never resampled, an FSK stream below 48 kHz is), and it runs the CQPSK state it is asked
+ * for, whatever DSD_NEO_CQPSK says. A row with no symbol clock and the M17 encoder's monitor keep the live rate. */
+static int
+scan_stream_rate_hz(const dsd_opts* opts, int symbol_rate_hz, int cqpsk) {
+    if (symbol_rate_hz > 0 && !dsd_opts_is_analog_family(opts) && opts->m17encoder != 1) {
+        const unsigned int profile_hz =
+            dsd_rtl_stream_metrics_hook_output_rate_for_family(DSD_RX_FAMILY_DIGITAL, cqpsk ? 1 : 0, symbol_rate_hz, 1);
+        if (profile_hz > 0U) {
+            return (int)profile_hz;
+        }
+    }
+    return (int)dsd_rtl_stream_metrics_hook_output_rate_hz();
+}
+
 /* The rate a row with @p symbol_rate_hz (0: no symbol clock) is timed for; see dsd_scan_mode_symbol_timing_rate_hz().
  * @p cqpsk_explicit says @p cqpsk is the target's own choice (scan_scope_cqpsk_choice(), which gives both). @p row is
  * the live scope of the row being timed, which records the landing decision this timing used (NULL: the configured
@@ -601,8 +617,8 @@ scan_timing_rate_hz(const dsd_opts* opts, scan_scope* row, int symbol_rate_hz, i
             return (int)landing_hz;
         }
     }
-    const int live_rate = (int)dsd_rtl_stream_metrics_hook_output_rate_hz();
-    return live_rate > 0 ? live_rate : input_rate;
+    const int stream_rate = scan_stream_rate_hz(opts, symbol_rate_hz, cqpsk);
+    return stream_rate > 0 ? stream_rate : input_rate;
 }
 
 int

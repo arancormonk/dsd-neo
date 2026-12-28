@@ -134,10 +134,10 @@ core. What this means in practice:
   `--validate-config` hold an Airspy to the same rule.
 - **FSK modes** (P25 Phase 1 C4FM, DMR, NXDN, dPMR, YSF, M17, EDACS and the
   like) still count an Airspy's rate as one the device chose. So
-  `digital_resample = "auto"` resamples the decoder's input to 48 kHz where the
-  bandwidth gives no whole number of samples per symbol (12 kHz for 4,800 symbols
-  per second), where an RTL-SDR at 12 kHz is not resampled. At 48 kHz every FSK
-  symbol rate is whole, so nothing is resampled.
+  `digital_resample = "auto"` resamples the decoder's input to 48 kHz at 72 kHz
+  too where that gives no whole number of samples per symbol (9,600 symbols per
+  second), where an RTL-SDR at 72 kHz is not resampled. Below 48 kHz it resamples
+  any radio's. At 48 kHz every FSK symbol rate is whole, so nothing is resampled.
 - **Qt and Android** offer the TETRA chip on an Airspy, and the add-system wizard
   shows the bandwidth choice for an Airspy (gain and PPM stay hidden, since the
   Airspy has its own receiver controls). Choose App default for TETRA, which then
