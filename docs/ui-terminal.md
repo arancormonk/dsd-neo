@@ -896,10 +896,11 @@ so a 12 kHz DSP bandwidth still shows `Analog: NFM 12 kHz (DSP-limited);`, and s
 protocol at a 12 kHz rate. An `nfm` or `am` scan row shows the field on any session, and one that sets its own width
 reads `Analog: NFM 12.5 kHz (row; default 16 kHz);` (an `am` row's `--am-bandwidth-hz`:
 `Analog: AM 8.333 kHz (row; default 6 kHz);`), naming the configured width of its kind it overrides.
-While a digital FSK mode runs at a DSP rate too narrow for it, a row under these says so and what to set: `DSP-BW 8 kHz
-is too narrow for 12.5 kHz channels; use 24 or 48 kHz` (under 16 kHz, for every mode but NXDN48, dPMR and D-STAR), or
-`DSP-BW 16 kHz is marginal for DMR and P25 Phase 2; use 24 or 48 kHz`. The stream start logs the same warning, which the
-terminal hides. CQPSK has no such row, and neither has a stopped stream.
+While a digital FSK mode runs at a DSP rate too narrow for it, a row under these says so and what to set: `DSP rate 8
+kHz is too narrow for 12.5 kHz channels; use DSP-BW 24 or 48` (under 16 kHz, for every mode but NXDN48, dPMR and
+D-STAR), or `DSP rate 16 kHz is marginal for DMR and P25 Phase 2; use DSP-BW 24 or 48`. The rate is the one that runs,
+which an I/Q replay takes from its capture whatever `DSP-BW:` asks for. The stream start logs the same warning, which
+the terminal hides. CQPSK has no such row, and neither has a stopped stream.
 `NFM bandwidth...` (Input, right after `Squelch...`; offered on a radio input while `-fA` is the configured mode or an
 `nfm` scan row is on air, or while an explicit width is set under another mode, `-fM` included, so that a width a switch
 to `-fA` would be refused for can be narrowed first) shows the configured setting, `[12.5 kHz]` or `[default]`, takes

@@ -42,7 +42,8 @@ typedef enum DSD_ATTR_PACKED {
  *
  * @param opts     Decoder options; NULL gets no advice.
  * @param rate_hz  The DSP rate the stream runs at, in Hz; 0 or less is not known yet and gets none.
- * @param brief    Nonzero for the text that fits a row of an 80-column terminal.
+ * @param brief    Nonzero for the text that fits a row of an 80-column terminal. It names the DSP rate that runs, which
+ *                 an I/Q replay takes from its capture, and the DSP-BW setting to change, which the receiver row shows.
  * @param out      Receives the advice, or an empty string when there is none. May be NULL for the verdict alone.
  * @param out_size Size of @p out; DSD_FSK_BANDWIDTH_ADVICE_MAX holds every text.
  */

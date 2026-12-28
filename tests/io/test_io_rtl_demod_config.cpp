@@ -1484,6 +1484,31 @@ expect_live_chain_never_truncates(void) {
     return rc;
 }
 
+/* A resampler designed after the last stream's cleanup (an external retune with no stream) goes with the next open, which
+   starts with none: LeakSanitizer reports it otherwise. */
+static int
+expect_open_frees_a_left_resampler(void) {
+    demod_state* demod = alloc_zeroed_demod();
+    if (!demod) {
+        return 1;
+    }
+    static dsd_opts opts;
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    opts.frame_dmr = 1;
+    output_state output;
+    DSD_MEMSET(&output, 0, sizeof output);
+    output.rate = 48000;
+    rtl_demod_init_for_mode(demod, &output, &opts, 24000);
+    demod->resamp_target_hz = 48000;
+    rtl_demod_maybe_update_resampler_after_rate_change(demod, &output, 24000);
+    int rc = expect_int_eq("a left resampler is designed", demod->resamp_taps != NULL && demod->resamp_hist != NULL, 1);
+    rtl_demod_init_for_mode(demod, &output, &opts, 24000);
+    rc |= expect_int_eq("the next open starts with none", demod->resamp_taps == NULL && demod->resamp_hist == NULL, 1);
+    rtl_demod_cleanup(demod);
+    dsd_neo_aligned_free(demod);
+    return rc;
+}
+
 /* auto below 48 kHz resamples every rate to the default target, chosen or forced, whole samples per symbol or not, so
    the rate never follows the hunt's symbol rate; at 48 kHz and above, or toward a target of the user's own, only a
    forced rate that gives no whole number. off never resamples, and no mode does toward a target that gives none. */
@@ -1540,6 +1565,7 @@ expect_digital_resample_policy(void) {
     static constexpr int kNotForced = 0;
 
     int rc = expect_auto_resamples_below_48k();
+    rc |= expect_open_frees_a_left_resampler();
     unsigned int output_rate_hz = 0U;
     int resamp_enabled = -1;
 

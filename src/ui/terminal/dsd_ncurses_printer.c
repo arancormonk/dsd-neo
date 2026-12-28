@@ -1967,7 +1967,18 @@ ui_in_level_visible(const dsd_opts* opts, const dsd_state* state) {
     if (ui_plays_mbe_files(opts) || opts->m17encoderpkt == 1) {
         return 0;
     }
-    return opts->audio_in_type != AUDIO_IN_RTL || state->rf_mod != 1;
+    if (opts->audio_in_type != AUDIO_IN_RTL) {
+        return 1;
+    }
+#ifdef USE_RADIO
+    /* The output the stream publishes, not the slicer alone: DSD_NEO_CQPSK runs CQPSK under a -mg or -mc lock too. */
+    dsd_frontend_metrics metrics;
+    (void)dsd_app_frontend_get_metrics_for_snapshot(opts, state, &metrics, 0U);
+    if (metrics.output_kind == DSD_FRONTEND_RTL_OUTPUT_SYMBOL_CQPSK) {
+        return 0;
+    }
+#endif
+    return state->rf_mod != 1;
 }
 
 /* Single-slot rendering applies when stereo decoding is off or a DMR mono

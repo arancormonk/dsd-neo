@@ -273,6 +273,18 @@ demod_apply_output_kind(struct demod_state* s, const dsd_opts* opts) {
 }
 
 static void
+rtl_demod_free_resampler_buffers(struct demod_state* demod) {
+    if (demod->resamp_taps) {
+        dsd_neo_aligned_free(demod->resamp_taps);
+        demod->resamp_taps = NULL;
+    }
+    if (demod->resamp_hist) {
+        dsd_neo_aligned_free(demod->resamp_hist);
+        demod->resamp_hist = NULL;
+    }
+}
+
+static void
 demod_init_common_defaults(struct demod_state* s, int rtl_dsp_bw_hz, struct output_state* output) {
     (void)output;
     s->rate_in = rtl_dsp_bw_hz;
@@ -322,8 +334,8 @@ demod_init_common_defaults(struct demod_state* s, int rtl_dsp_bw_hz, struct outp
     s->resamp_phase = 0;
     s->resamp_taps_len = 0;
     s->resamp_taps_per_phase = 0;
-    s->resamp_taps = NULL;
-    s->resamp_hist = NULL;
+    /* A profile or an external retune that applied after the last stream's cleanup can have designed a resampler. */
+    rtl_demod_free_resampler_buffers(s);
     s->post_polydecim_enabled = 0;
     s->post_polydecim_M = 1;
     s->post_polydecim_K = 0;
@@ -694,18 +706,6 @@ rtl_demod_apply_digital_default_tracking(struct demod_state* demod, const dsd_op
     if (!ted_gain_is_set) {
         demod->ted_gain = 0.025f;
         demod->ted_effective_gain = demod->ted_gain;
-    }
-}
-
-static void
-rtl_demod_free_resampler_buffers(struct demod_state* demod) {
-    if (demod->resamp_taps) {
-        dsd_neo_aligned_free(demod->resamp_taps);
-        demod->resamp_taps = NULL;
-    }
-    if (demod->resamp_hist) {
-        dsd_neo_aligned_free(demod->resamp_hist);
-        demod->resamp_hist = NULL;
     }
 }
 

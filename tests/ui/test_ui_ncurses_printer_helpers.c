@@ -2660,7 +2660,7 @@ test_fsk_bandwidth_row(void) {
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
     DSD_MEMSET(&state, 0, sizeof(state));
-    static const char k_narrow[] = "\n| DSP-BW 8 kHz is too narrow for 12.5 kHz channels; use 24 or 48 kHz\n";
+    static const char k_narrow[] = "\n| DSP rate 8 kHz is too narrow for 12.5 kHz channels; use DSP-BW 24 or 48\n";
     opts.audio_in_type = AUDIO_IN_RTL;
     opts.rtl_dsp_bw_khz = 8;
     opts.frame_dmr = 1;
@@ -2679,29 +2679,38 @@ test_fsk_bandwidth_row(void) {
     g_complex_rate_hz = 16000;
     reset_printw_capture();
     ui_render_rtl_input_source(&opts, &state);
-    assert_capture_contains("\n| DSP-BW 16 kHz is marginal for DMR and P25 Phase 2; use 24 or 48 kHz\n");
+    assert_capture_contains("\n| DSP rate 16 kHz is marginal for DMR and P25 Phase 2; use DSP-BW 24 or 48\n");
     g_complex_rate_hz = 24000;
     reset_printw_capture();
     ui_render_rtl_input_source(&opts, &state);
     ui_render_compact_status_section(&opts, &state, 0);
-    assert_capture_lacks("; use 24 or 48 kHz");
+    assert_capture_lacks("; use DSP-BW 24 or 48");
 
     g_complex_rate_hz = 8000;
+    /* In Level is the discriminator's: hidden on CQPSK symbols, whatever slicer a -m lock keeps (rf_mod 2). */
+    state.rf_mod = 2;
+    reset_printw_capture();
+    ui_render_compact_status_section(&opts, &state, 47);
+    assert_capture_contains("In [47%]");
     g_output_kind = DSD_FRONTEND_RTL_OUTPUT_SYMBOL_CQPSK;
     reset_printw_capture();
+    ui_render_compact_status_section(&opts, &state, 47);
+    assert_capture_lacks("In [");
+    state.rf_mod = 0;
+    reset_printw_capture();
     ui_render_rtl_input_source(&opts, &state);
-    assert_capture_lacks("; use 24 or 48 kHz");
+    assert_capture_lacks("; use DSP-BW 24 or 48");
     g_output_kind = DSD_FRONTEND_RTL_OUTPUT_FSK_DISCRIMINATOR;
     g_stream_active = 0;
     reset_printw_capture();
     ui_render_rtl_input_source(&opts, &state);
-    assert_capture_lacks("; use 24 or 48 kHz");
+    assert_capture_lacks("; use DSP-BW 24 or 48");
     g_stream_active = 1;
     opts.frame_dmr = 0;
     opts.frame_nxdn48 = 1;
     reset_printw_capture();
     ui_render_rtl_input_source(&opts, &state);
-    assert_capture_lacks("; use 24 or 48 kHz");
+    assert_capture_lacks("; use DSP-BW 24 or 48");
 
     g_stream_active = 0;
     g_complex_rate_hz = 0;

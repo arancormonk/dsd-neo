@@ -53,12 +53,12 @@ dsd_fsk_bandwidth_advice(const dsd_opts* opts, int rate_hz, int brief, char* out
     }
     if (verdict == DSD_FSK_BANDWIDTH_TOO_NARROW) {
         DSD_SNPRINTF(out, out_size,
-                     brief ? "DSP-BW %s is too narrow for 12.5 kHz channels; use 24 or 48 kHz"
+                     brief ? "DSP rate %s is too narrow for 12.5 kHz channels; use DSP-BW 24 or 48"
                            : "A %s DSP bandwidth is too narrow for 12.5 kHz digital channels; use 24 or 48 kHz",
                      rate_text);
     } else {
         DSD_SNPRINTF(out, out_size,
-                     brief ? "DSP-BW %s is marginal for DMR and P25 Phase 2; use 24 or 48 kHz"
+                     brief ? "DSP rate %s is marginal for DMR and P25 Phase 2; use DSP-BW 24 or 48"
                            : "A %s DSP bandwidth is marginal for DMR and P25 Phase 2; use 24 or 48 kHz for more "
                              "reliable decoding",
                      rate_text);
