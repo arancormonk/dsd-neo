@@ -166,13 +166,16 @@ Item {
         spectrum.viewOffsetHz = screen.panStartOffsetHz - ((dx / width) * spectrum.viewSpanHz);
     }
 
+    /** Fingers or a button have the view. What a drag leaves over at its end retunes, so nothing else moves it then. */
+    readonly property bool viewHeld: tuneTap.pressed || pan.active || pinch.active
+
     /**
      * The mouse wheel turned by @a angle (120 a notch, away from the user positive) at @a xFraction of
      * the view: zoom about the pointer, two notches to double or halve.
      */
     function applyWheelZoom(angle, xFraction) {
-        if (pan.active || pinch.active)
-            return; // the fingers or the button have the view, and what a drag leaves over at its end retunes
+        if (viewHeld)
+            return;
         screen.stopSweep();
         spectrum.zoomToAnchored(spectrum.zoom * Math.pow(2, angle / 240), xFraction);
         spectrum.clearOvershoot();
@@ -183,7 +186,7 @@ Item {
      * the end of what the receiver hears and never retunes, which only a drag past that end asks for.
      */
     function applyWheelPan(angle) {
-        if (pan.active || pinch.active)
+        if (viewHeld)
             return;
         screen.stopSweep();
         spectrum.viewOffsetHz = spectrum.viewOffsetHz - angle / 120 * 0.1 * spectrum.viewSpanHz;
@@ -870,6 +873,7 @@ Item {
             // peak near it. The gate is an affordance only — the engine refuses the
             // tune on its own if trunking took the tuner in the meantime.
             GatedTapHandler {
+                id: tuneTap
                 hoverable: false
                 enabled: !screen.viewOnly && spectrum.hasData
                 onAllowedTap: function (eventPoint) {

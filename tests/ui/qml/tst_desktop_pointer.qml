@@ -166,6 +166,28 @@ Item {
                 return page.contentY > 100;
             });
             mouseRelease(bar, bar.width / 2, 120);
+            // Again, in small moves: the page does not take the drag for its own.
+            page.contentY = 0;
+            var from = Math.round(bar.visualPosition * bar.height) + 10;
+            mousePress(bar, bar.width / 2, from);
+            var last = 0;
+            for (var y = 4; y <= 80; y += 4) {
+                mouseMove(bar, bar.width / 2, from + y);
+                verify(page.contentY >= last, "on down, never back");
+                last = page.contentY;
+            }
+            mouseRelease(bar, bar.width / 2, from + 80);
+            verify(last > 100);
+            compare(page.contentY, last, "and it stays there");
+            // Taken hold of while the page still runs out from a flick, it stops it.
+            page.contentY = 0;
+            page.flick(0, -3000);
+            tryVerify(function () {
+                return page.contentY > 5;
+            });
+            mousePress(bar, bar.width / 2, Math.round(bar.visualPosition * bar.height) + 10);
+            verify(!page.flicking);
+            mouseRelease(bar, bar.width / 2, Math.round(bar.visualPosition * bar.height) + 10);
             // Nothing to scroll, no bar.
             root.height = 20000;
             tryCompare(bar, "visible", false);
@@ -378,6 +400,8 @@ Item {
             mousePress(bar, bar.width / 2, 10);
             verify(follow.isHeld());
             follow.pendingShift = 60;
+            mouseMove(bar, bar.width / 2 + 3, 10);
+            compare(follow.pendingShift, 60, "a hand that only shakes sideways moves nothing");
             mouseMove(bar, bar.width / 2, 60);
             compare(follow.pendingShift, 0);
             var at = list.contentY;
@@ -458,6 +482,8 @@ Item {
             mousePress(area, area.width / 2, 60);
             mouseMove(area, area.width / 2 + 3, 60); // held, and no drag yet
             mouseWheel(area, area.width / 2 + 3, 60, 0, -240);
+            compare(spectrum.zoom, 2.0);
+            testContext.scrollTouchpad(area, area.width / 2 + 3, 60, 0, -20, 6); // another device, the same press
             compare(spectrum.zoom, 2.0);
             for (var step = 1; step <= 5; ++step)
                 mouseMove(area, area.width / 2 + 8 * step, 60);

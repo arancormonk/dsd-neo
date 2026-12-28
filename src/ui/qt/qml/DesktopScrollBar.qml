@@ -34,18 +34,23 @@ T.ScrollBar {
     implicitHeight: 12
     padding: 3
     Accessible.ignored: true
-    /** The hand on the bar moved: the view goes where it says. (`position` also changes as the content does.) */
+    /**
+     * The hand on the bar moved it. `position` also changes as the content does, but then the share of it in view, which
+     * the view knows first, is no longer the bar's `size`. No pointer handler here: one would end the bar's own hold on
+     * the mouse, and the page would take the next drag of it for a drag of the page.
+     */
     signal thumbMoved
-    PointHandler {
-        onTranslationChanged: {
-            if (active)
-                bar.thumbMoved();
-        }
+    onPositionChanged: {
+        var share = upright ? view.visibleArea.heightRatio : view.visibleArea.widthRatio;
+        if (pressed && Math.abs(share - size) < 1e-9)
+            thumbMoved();
     }
     // A drag of the bar is the user's own scroll, as a drag of the page is.
     onPressedChanged: {
-        if (pressed)
-            view.movementStarted();
+        if (!pressed)
+            return;
+        view.cancelFlick(); // a scroll still running out would go on under the hand
+        view.movementStarted();
     }
 
     contentItem: Rectangle {

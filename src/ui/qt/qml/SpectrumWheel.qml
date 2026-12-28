@@ -18,7 +18,7 @@ Item {
     // hears of an event by its own axis alone, so both can hear of one: the first takes any with an up or down part.
     function turned(event, across, x) {
         // From the press on, not only once a drag has begun: a view changed under it would add to what its end retunes to.
-        if (press.active)
+        if (event.buttons !== Qt.NoButton || wheel.screen.viewHeld)
             return;
         var dx = event.angleDelta.x, dy = event.angleDelta.y;
         // Some touchpads tell pixels alone; two of a wheel's units to a pixel feels like the page scrolling under them.
@@ -35,11 +35,6 @@ Item {
             wheel.screen.applyWheelZoom(dy, wheel.area.width > 0 ? x / wheel.area.width : 0.5);
     }
 
-    PointHandler {
-        id: press
-        parent: wheel.area
-        acceptedButtons: Qt.AllButtons
-    }
     // Not blocking: once one of these takes the first event of a touchpad's gesture that tells pixels alone, Qt keeps the
     // rest of the gesture from it.
     WheelHandler {
