@@ -14,6 +14,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QStringList>
+#include <QtGlobal>
 #include <memory>
 #include <type_traits>
 #include <vector>
