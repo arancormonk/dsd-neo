@@ -884,6 +884,7 @@ static int g_channel_bandwidth_dsp_limited;
 static int g_output_kind = DSD_FRONTEND_RTL_OUTPUT_AUDIO_MONITOR;
 static int g_stream_active;
 static int g_demod_rate_hz;
+static int g_complex_rate_hz;
 /* The demodulator kind of the published analog width (DSD_ANALOG_DEMOD_*), or -1 for none (issue #524). */
 static int g_channel_analog_kind = DSD_ANALOG_DEMOD_FM;
 /* How often a line fetched the metrics: the audio input lines read none (issue #621). */
@@ -943,6 +944,7 @@ dsd_app_frontend_get_metrics_for_snapshot(const dsd_opts* opts, const dsd_state*
     out->channel_bandwidth_dsp_limited = g_channel_bandwidth_dsp_limited;
     out->stream_active = g_stream_active;
     out->demod_rate_hz = g_demod_rate_hz;
+    out->complex_rate_hz = g_complex_rate_hz;
     out->channel_analog_kind = g_channel_analog_kind;
     return 0;
 }
@@ -2666,7 +2668,7 @@ test_fsk_bandwidth_row(void) {
     g_stub_max_x = 80;
     g_stream_active = 1;
     g_output_kind = DSD_FRONTEND_RTL_OUTPUT_FSK_DISCRIMINATOR;
-    g_demod_rate_hz = 8000;
+    g_complex_rate_hz = 8000;
     reset_printw_capture();
     ui_render_rtl_input_source(&opts, &state);
     assert_capture_contains(k_narrow);
@@ -2674,17 +2676,17 @@ test_fsk_bandwidth_row(void) {
     ui_render_compact_status_section(&opts, &state, 0);
     assert_capture_contains(k_narrow);
 
-    g_demod_rate_hz = 16000;
+    g_complex_rate_hz = 16000;
     reset_printw_capture();
     ui_render_rtl_input_source(&opts, &state);
     assert_capture_contains("\n| DSP-BW 16 kHz is marginal for DMR and P25 Phase 2; use 24 or 48 kHz\n");
-    g_demod_rate_hz = 24000;
+    g_complex_rate_hz = 24000;
     reset_printw_capture();
     ui_render_rtl_input_source(&opts, &state);
     ui_render_compact_status_section(&opts, &state, 0);
     assert_capture_lacks("; use 24 or 48 kHz");
 
-    g_demod_rate_hz = 8000;
+    g_complex_rate_hz = 8000;
     g_output_kind = DSD_FRONTEND_RTL_OUTPUT_SYMBOL_CQPSK;
     reset_printw_capture();
     ui_render_rtl_input_source(&opts, &state);
@@ -2702,7 +2704,7 @@ test_fsk_bandwidth_row(void) {
     assert_capture_lacks("; use 24 or 48 kHz");
 
     g_stream_active = 0;
-    g_demod_rate_hz = 0;
+    g_complex_rate_hz = 0;
     g_output_kind = DSD_FRONTEND_RTL_OUTPUT_AUDIO_MONITOR;
 }
 #endif

@@ -601,6 +601,16 @@ scan_timing_rate_hz(const dsd_opts* opts, scan_scope* row, int symbol_rate_hz, i
             return (int)landing_hz;
         }
     }
+    if (symbol_rate_hz > 0 && !dsd_opts_is_analog_family(opts) && opts->m17encoder != 1) {
+        /* On a front end that stays digital the row's tune or request still moves the output rate where the chain or the
+           symbol rate moves the digital_resample decision (CQPSK symbols are never resampled, an FSK stream below 48 kHz
+           is), and it runs the CQPSK state it is asked for, whatever DSD_NEO_CQPSK says. */
+        const unsigned int profile_hz =
+            dsd_rtl_stream_metrics_hook_output_rate_for_family(DSD_RX_FAMILY_DIGITAL, cqpsk ? 1 : 0, symbol_rate_hz, 1);
+        if (profile_hz > 0U) {
+            return (int)profile_hz;
+        }
+    }
     const int live_rate = (int)dsd_rtl_stream_metrics_hook_output_rate_hz();
     return live_rate > 0 ? live_rate : input_rate;
 }

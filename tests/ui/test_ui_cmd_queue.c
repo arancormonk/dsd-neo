@@ -29495,7 +29495,8 @@ test_config_reopen_times_the_row_for_the_modulation_it_runs(void) {
  * way: under DSD_NEO_CQPSK=1 its own choice would otherwise put it on the FSK discriminator's 48 kHz. A config apply
  * whose reopen starts leaves the row unchanged, and the resume publishes it to the new stream (ui_started_stream_rate()
  * times what lands nothing): the publish decides the landing, and times it, as for a changed row. With nothing
- * outstanding the row is timed at the live rate and the republish asks for the digital family as it always has.
+ * outstanding the row is timed for the output its own profile runs (CQPSK at 78125 Hz, the FSK discriminator at 48 kHz)
+ * and the republish asks for the digital family as it always has.
  *
  * A DMR target with no modulation under -mq keeps the lock's CQPSK in its decoder, but its CQPSK choice is its own,
  * CQPSK off: its GFSK retune lands the FSK discriminator whatever DSD_NEO_CQPSK says. The resume and the republish time
@@ -29542,7 +29543,7 @@ test_scoped_republish_lands_where_the_row_was_timed(void) {
          DSD_RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK},
         {"landing: dmr target under -mq", DSD_SCAN_MODE_DMR, DSD_SCAN_MODULATION_INHERIT, 0, 1, 10, 1, 1, 0, 0,
          DSD_RTL_STREAM_CHANNEL_PROFILE_12K5},
-        {"landing: dmr target, nothing outstanding", DSD_SCAN_MODE_DMR, DSD_SCAN_MODULATION_INHERIT, 0, 0, 16, 0, -1, 0,
+        {"landing: dmr target, nothing outstanding", DSD_SCAN_MODE_DMR, DSD_SCAN_MODULATION_INHERIT, 0, 0, 10, 0, -1, 0,
          0, DSD_RTL_STREAM_CHANNEL_PROFILE_12K5},
         {"reopen: dmr target under -mq, nothing outstanding", DSD_SCAN_MODE_DMR, DSD_SCAN_MODULATION_INHERIT, 0, 0, 10,
          0, -1, 1, 0, DSD_RTL_STREAM_CHANNEL_PROFILE_12K5},

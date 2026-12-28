@@ -271,14 +271,12 @@ auto_fsk_output_rate(int rate_hz, int symbol_rate_hz, int forced) {
 
 /* After the switch the digital session applies a CQPSK symbol profile and then a C4FM one. On the digital family each
  * runs the CQPSK state it asks for, whatever DSD_NEO_CQPSK says: the override decides only an open and a switch out of
- * the analog family. The CQPSK profile keeps the output rate the menu's toggles left, the discriminator's for the
- * session's symbol rate; the C4FM one runs the rate its own 4800 sym/s takes there, which the family prediction names
+ * the analog family. The CQPSK profile runs the demod rate, its symbols never resampled; the C4FM one runs the rate its own 4800 sym/s takes there, which the family prediction names
  * and the decoder times a scan row republished to a restarted stream by (issue #578). */
 static int
 expect_round_trip_runs_its_own_cqpsk(const char* label, const rtl_stream_test_family_switch_result& r,
-                                     int demod_rate_hz, int symbol_rate_hz, int forced) {
-    const int rates[2] = {auto_fsk_output_rate(demod_rate_hz, symbol_rate_hz, forced),
-                          auto_fsk_output_rate(demod_rate_hz, 4800, forced)};
+                                     int demod_rate_hz, int forced) {
+    const int rates[2] = {demod_rate_hz, auto_fsk_output_rate(demod_rate_hz, 4800, forced)};
     static const int kinds[2] = {RTL_STREAM_OUTPUT_SYMBOL_CQPSK, RTL_STREAM_OUTPUT_FSK_DISCRIMINATOR};
     static const char* const legs[2] = {"CQPSK", "C4FM"};
     int rc = 0;
@@ -391,8 +389,7 @@ run_case(const family_case& c, int rate_hz, int forced_rate_out_hz, int nfm_widt
     rc |= expect_menu_toggles_like_open(label, r);
     rc |= expect_int("CQPSK and back returns to the FSK discriminator", r.output_kind_after_cqpsk_round_trip,
                      RTL_STREAM_OUTPUT_FSK_DISCRIMINATOR);
-    rc |=
-        expect_round_trip_runs_its_own_cqpsk(label, r, demod_rate_hz, c.request.symbol_rate_hz, forced_rate_out_hz > 0);
+    rc |= expect_round_trip_runs_its_own_cqpsk(label, r, demod_rate_hz, forced_rate_out_hz > 0);
     return rc;
 }
 
@@ -1887,8 +1884,7 @@ expect_override_digital_leg(const family_case& c, const char* cqpsk_env, int lan
         rc |= expect_int(label, r.fresh_digital.output_kind, want_kind);
         rc |= expect_fields_equal(label, r.switched_digital, r.fresh_digital);
         rc |= expect_int(label, (int)r.predicted_digital_output_rate, r.switched_digital.output_rate);
-        rc |= expect_round_trip_runs_its_own_cqpsk(label, r, demod_rate_hz, lands.request.symbol_rate_hz,
-                                                   forced_rate_out_hz > 0);
+        rc |= expect_round_trip_runs_its_own_cqpsk(label, r, demod_rate_hz, forced_rate_out_hz > 0);
         /* The analog family never runs CQPSK: a -fA open under the override runs the FM monitor, and so does the
            switch to analog (from the digital session). */
         DSD_SNPRINTF(label, sizeof label, "DSD_NEO_CQPSK=%s, %s@%d: -fA open runs the FM monitor", cqpsk_env, c.name,

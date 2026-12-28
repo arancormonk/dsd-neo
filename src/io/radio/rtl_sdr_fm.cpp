@@ -13511,6 +13511,8 @@ rtl_stream_clear_output_for_demod_family_switch(void) {
     rtl_stream_clear_output_ring(outp, 1);
     if (demod.output_kind == DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR) {
         rtl_stream_queue_fsk_modem_reset();
+        /* A resampler kept over CQPSK, whose symbols it never saw, holds the samples from before them. */
+        rtl_demod_reset_resampler_state(&demod);
     }
 }
 
@@ -13928,7 +13930,7 @@ rtl_stream_family_landing_after_pending(void) {
 }
 
 namespace {
-/* What decides the FSK output chain, as a profile found it (rtl_stream_follow_fsk_resample_decision()). */
+/* What decides the digital output chain, as a profile found it (rtl_stream_follow_fsk_resample_decision()). */
 struct FskChainInputs {
     int output_kind;
     int symbol_rate_hz;
@@ -14643,27 +14645,24 @@ rtl_stream_design_digital_landing_output(void) {
     }
 }
 
-/* A symbol profile applied on the FSK discriminator with no output chain designed after it (a live request, an external
+/* A symbol profile applied on the digital family with no output chain designed after it (a live request, an external
  * backend's retune without a family; a controller retune's finalize designs one itself) that moved the symbol rate or
- * came from the CQPSK output, and with it perhaps the digital_resample decision: a device-forced 72 kHz is whole for
- * 4800 sym/s but not for 9600 (issue #806), and CQPSK symbols are never resampled, so a stream that opened on CQPSK has
- * no resampler for the discriminator. The output chain is designed again for a decision that moved, so the output rate
- * the decoder times the profile for is the rate the samples have. A decision that stands keeps the chain; coming from
- * CQPSK its resampler starts over, since what it last held is from before the CQPSK symbols. @p before is
- * rtl_stream_fsk_chain_inputs() from before the profile. Demod thread, a caller holding the family-switch gate, or no
- * stream running. */
+ * the output between CQPSK and the FSK discriminator, and with it perhaps the digital_resample decision: a device-forced
+ * 72 kHz is whole for 4800 sym/s but not for 9600 (issue #806), and CQPSK symbols are never resampled. The output chain
+ * is designed again for a decision that moved, so the stream always runs the output rate
+ * rtl_stream_output_rate_for_family() names for its profile, which the decoder times that profile for. A decision that
+ * stands keeps the chain. @p before is rtl_stream_fsk_chain_inputs() from before the profile. Demod thread, a caller
+ * holding the family-switch gate, or no stream running. */
 static void
 rtl_stream_follow_fsk_resample_decision(const FskChainInputs& before) {
-    const bool from_cqpsk = before.output_kind == DSD_DEMOD_OUTPUT_SYMBOL_CQPSK;
-    if (demod.output_kind != DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR
-        || (!from_cqpsk && demod.symbol_rate_hz == before.symbol_rate_hz)) {
+    const bool digital =
+        demod.output_kind == DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR || demod.output_kind == DSD_DEMOD_OUTPUT_SYMBOL_CQPSK;
+    if (!digital || (demod.output_kind == before.output_kind && demod.symbol_rate_hz == before.symbol_rate_hz)) {
         return;
     }
     const int runs_hz = demod.resamp_enabled ? demod.resamp_target_hz : 0;
     if (rtl_demod_digital_resample_target_hz(&demod) != runs_hz) {
         rtl_stream_design_digital_landing_output();
-    } else if (from_cqpsk && demod.resamp_enabled) {
-        rtl_demod_reset_resampler_state(&demod);
     }
 }
 

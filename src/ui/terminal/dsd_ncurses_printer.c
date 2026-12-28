@@ -443,7 +443,7 @@ ui_render_fsk_bandwidth_row(const dsd_opts* opts, const dsd_state* state) {
         return;
     }
     char advice[DSD_FSK_BANDWIDTH_ADVICE_MAX];
-    if (dsd_fsk_bandwidth_advice(opts, metrics.demod_rate_hz, 1, advice, sizeof advice) != DSD_FSK_BANDWIDTH_OK) {
+    if (dsd_fsk_bandwidth_advice(opts, metrics.complex_rate_hz, 1, advice, sizeof advice) != DSD_FSK_BANDWIDTH_OK) {
         ui_row row;
         ui_io_row_begin(&row);
         ui_row_field(&row, "| %s", advice);

@@ -2038,7 +2038,9 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   with its own width, commits as staged. `dsd_scan_mode_prepare()` takes the row's option values (NULL = none) so the
   prepared settings a scanner tunes with already carry the row width; its callers are `channel_scan.c` and the
   `scan_mode_replay` / `analog_replay` hosts. A row's symbol timing is computed for the output rate its tune lands on,
-  `dsd_scan_mode_symbol_timing_rate_hz()`: the live rate, except while the RTL front end still runs the analog family
+  `dsd_scan_mode_symbol_timing_rate_hz()`: the rate the stream runs the row's own profile at once it applies (a digital
+  row's, by `output_rate_for_family`: below 48 kHz the FSK discriminator is resampled and CQPSK is not), else the live
+  rate; and by the landing's rule while the RTL front end still runs the analog family
   after an analog row, or the work already outstanding lands a family (`family_landing_after_pending`, issue #583: an
   analog retune or request, or a retune that carries the digital family, which lands that family's prediction even on
   a front end already digital, the row's own included when a command re-times the row before it lands), when a
@@ -15445,8 +15447,8 @@ Notes:
     samples per symbol are for the output rate of the channel it leaves, and tell the engine only that the tune is a
     P25 one (`dsd_engine_prepare_vc_rtl_chain()`); whether it drops the last voice channel's Phase 2 buffers follows its
     slot (`dsd_state::p25_p2_active_slot`), never those samples. A live request or an external backend's retune whose
-    new symbol rate moves the digital_resample decision on the FSK discriminator, or that comes to the discriminator from
-    CQPSK, whose symbols are never resampled, designs the output chain again when the decision moved
+    new symbol rate moves the digital_resample decision on the FSK discriminator, or that moves
+    between CQPSK, whose symbols are never resampled, and the discriminator, designs the output chain again when the decision moved
     (`rtl_stream_follow_fsk_resample_decision()`; a controller retune's finalize does it anyway), so the decoder lands
     the rate it predicted. The analog
     family never runs
@@ -15501,15 +15503,16 @@ Notes:
     retune that carries one, attached before it, lands its centre only if it lands after the request was made, and one
     that landed first leaves the landing putting the front end on the same prediction again; a later family request
     replaces it in the queue. On the digital family a
-    symbol profile request applies the CQPSK state it asks for, `DSD_NEO_CQPSK` or not, and keeps the output chain the
-    stream runs: only an open, a family switch, a retune or a live landing designs the resampler again. Tests:
+    symbol profile request applies the CQPSK state it asks for, `DSD_NEO_CQPSK` or not, and designs the output chain again
+    where that moves the digital_resample decision, so the stream runs the output rate
+    `rtl_stream_output_rate_for_family()` names for its profile. Tests:
     `IO_RTL_ANALOG_FAMILY_SWITCH` (digital → analog → digital, and a `-fA` start switched to digital, each equal to a
     fresh open, loop state, monitor audio state, I/Q corrections and filter histories included, also under
     `DSD_NEO_CQPSK=0` and `=1` and with the channel filter off (`DSD_NEO_CHANNEL_LPF=0`, a 12 kHz DSP rate), with the
     stream keeping the options snapshot it opened with, for P25
     C4FM/CQPSK, DMR, NXDN48, dPMR and ProVoice (also at a 12 kHz DSP rate) at unforced and forced rates and D-STAR,
-    a CQPSK profile and a C4FM one after the switch each running the CQPSK state it asks for at the output rate the
-    switch set up, under either override,
+    a CQPSK profile and a C4FM one after the switch each running the CQPSK state it asks for at its own output rate,
+    under either override,
     the DSP menu's CQPSK toggle made twice after the switch landing where it lands on a fresh open, including
     from a `-fA` session a CQPSK toggle or a
     typed digital row had moved off the monitor output, or with a CQPSK toggle still queued when the digital mode is

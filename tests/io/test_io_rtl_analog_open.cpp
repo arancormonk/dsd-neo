@@ -742,6 +742,9 @@ test_fz_start_keeps_the_encoder_front_end(void) {
 
 int
 main(void) {
+    /* The caller's own resampler target or CQPSK override is not what these cases expect. */
+    (void)dsd_test_unsetenv("DSD_NEO_RESAMP");
+    (void)dsd_test_unsetenv("DSD_NEO_CQPSK");
     dsd_neo_log_set_tap(capture_errors, NULL);
     int rc = 0;
     OpenResult r;

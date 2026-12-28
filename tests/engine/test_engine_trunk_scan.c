@@ -17971,8 +17971,8 @@ test_type_landing_and_ted_rule(void) {
 }
 
 /* The front end's rates for the landing tests: the analog monitor delivers 48 kHz, the digital family the 72 kHz DSP
- * rate, and a retune that switches family lands the CQPSK output at 72 kHz and the FSK discriminator resampled to
- * 48 kHz. */
+ * rate on either output, and a retune that switches family lands the CQPSK output at 72 kHz and the FSK discriminator
+ * resampled to 48 kHz. */
 static unsigned int
 landing_output_rate_hz(void) {
     return g_fake_family_analog ? 48000U : 72000U;
@@ -17986,7 +17986,7 @@ landing_rate_for_family(int family, int cqpsk_enable, int symbol_rate_hz, int cq
     if (family == DSD_RX_FAMILY_ANALOG) {
         return 48000U;
     }
-    return cqpsk_enable ? 72000U : 48000U;
+    return (cqpsk_enable || !g_fake_family_analog) ? 72000U : 48000U;
 }
 
 /* One expected landing. */

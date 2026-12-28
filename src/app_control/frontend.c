@@ -215,6 +215,7 @@ frontend_metrics_from_radio(const dsd_opts* opts, dsd_frontend_metrics* out) {
     out->costas_err_q14 = rtl_stream_get_costas_err_q14();
     out->nco_q15 = rtl_stream_get_nco_q15();
     out->demod_rate_hz = rtl_stream_get_demod_rate_hz();
+    out->complex_rate_hz = rtl_stream_get_complex_rate_hz();
     const int lpf_default = rtl_stream_channel_lpf_default();
     if (lpf_default >= 0) {
         out->channel_lpf_default =

@@ -13,9 +13,8 @@
  *   so the samples the stream delivers per second match the output rate it publishes. Before, FSK and CQPSK were
  *   configured from the post-divided rate_out.
  * - The bandwidth x symbol rate x digital_resample matrix, Airspy against RTL-SDR: the complex rate is the DSP
- *   bandwidth on both; the decoder output still follows the forced flag. On an Airspy at 24 kHz, 4800 sym/s is a whole
- *   5 samples per symbol now, so auto no longer resamples it to 48 kHz (a documented change: the old 39,062.5 Hz chain
- *   did).
+ *   bandwidth on both. Below 48 kHz auto resamples the FSK output of either to 48 kHz; above it the decoder output still
+ *   follows the forced flag.
  * - X11: a symbol profile lands with the TED of the complex rate, never the decoder-rate TED it
  *   was queued with, by a live request (the SPS hunt, a republish, a restored snapshot) or a retune profile, and the
  *   SNR bias pairs that TED with the complex rate. A symbol-rate change that moves the digital_resample decision
@@ -38,6 +37,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "rtl_stream_test_support.h"
+#include "test_env.h"
 
 /* The stream's output-rate getter, which the engine installs as the decoder's output-rate hook. */
 extern "C" unsigned int dsd_rtl_stream_output_rate(void);
@@ -392,7 +392,7 @@ expect_profile_rotation(int airspy, int complex_hz, int mode) {
         {open_ted_sps(complex_hz, 4800), DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, dmr_rate},
         {open_ted_sps(complex_hz, 9600), DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, pv_rate},
         {open_ted_sps(complex_hz, 4800), DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, dmr_rate},
-        {open_ted_sps(complex_hz, 4800), DSD_DEMOD_OUTPUT_SYMBOL_CQPSK, -1},
+        {open_ted_sps(complex_hz, 4800), DSD_DEMOD_OUTPUT_SYMBOL_CQPSK, complex_hz},
     };
     static const char* const kStepNames[] = {"hunt to ProVoice", "hunt back to DMR", "ProVoice retune", "DMR retune",
                                              "P25 CQPSK republish"};
@@ -426,10 +426,6 @@ expect_profile_rotation(int airspy, int complex_hz, int mode) {
             rc |= expect_eq(label, r[i].generation_moved, 0);
         }
         previous_rate_hz = r[i].output_rate_hz;
-        if (w.output_rate_hz < 0) {
-            /* CQPSK keeps the output chain a CQPSK toggle finds: it never resamples its symbols. */
-            w.output_rate_hz = (int)r[i].output_rate_hz;
-        }
         DSD_SNPRINTF(label, sizeof label, "%s mode %d: %s", airspy ? "Airspy" : "RTL-SDR", mode, kStepNames[i]);
         rc |= expect_step(label, r[i], w, complex_hz);
         if (w.output_kind == DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR) {
@@ -515,8 +511,8 @@ expect_steps_ran(const char* label, int hook_rc, const rtl_stream_test_live_chai
 /* P25 grants from a C4FM control channel, whose output digital_resample can run at another rate than the DSP bandwidth.
    The decoder queues each tune with the samples per symbol of the output rate it reads when it tunes, and a restore after
    a failed tune with the TED it saved: a Phase 2 voice channel lands the TED of the rate its chain runs at, a Phase 1 C4FM
-   one and the control channel theirs, and the C4FM output the rate the decoder predicted. @p landing: the controller's
-   retune, whose finalize gives CQPSK the complex rate, or an external radio's, which keeps the output chain it finds. A
+   one and the control channel theirs, and either output the rate the decoder predicted (CQPSK's is the complex rate).
+   @p landing: the controller's retune or an external radio's. A
    retune with no profile after a grant (a PPM correction) keeps the grant's symbol rate and timing. */
 int
 expect_p25_grants(int airspy, int bw_hz, int mode, int landing) {
@@ -524,7 +520,6 @@ expect_p25_grants(int airspy, int bw_hz, int mode, int landing) {
     p25_both_phases(opts.get());
     opts->digital_resample_mode = mode;
     const int cc_rate = fsk_output_rate(bw_hz, 4800, mode, airspy);
-    const int vc_rate = landing == 2 ? bw_hz : cc_rate;
     const rtl_stream_test_profile_step steps[] = {
         {1, 6000, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, open_ted_sps(cc_rate, 6000), landing},
         {1, 6000, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, 0, 3},
@@ -553,10 +548,9 @@ expect_p25_grants(int airspy, int bw_hz, int mode, int landing) {
     int rc = 0;
     for (size_t i = 0; i < n; i++) {
         const int cqpsk = steps[i].cqpsk == 1;
-        /* A finalize always designs the output chain, so the retune with no profile gives CQPSK its own rate. */
         const profile_expect want = {open_ted_sps(bw_hz, steps[i].symbol_rate_hz),
                                      cqpsk ? DSD_DEMOD_OUTPUT_SYMBOL_CQPSK : DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR,
-                                     cqpsk ? (steps[i].via_retune == 3 ? bw_hz : vc_rate) : cc_rate};
+                                     cqpsk ? bw_hz : cc_rate};
         DSD_SNPRINTF(label, sizeof label, "%s: %s", prefix, kStepNames[i]);
         rc |= expect_step(label, r[i], want, bw_hz);
         rc |= expect_eq(label, r[i].symbol_rate_hz, steps[i].symbol_rate_hz);
@@ -614,7 +608,8 @@ expect_p25_cqpsk_restores(void) {
 
 /* A P25 stream that opened on CQPSK and goes on to C4FM at the same 4800 sym/s, by a live request and by an external
    backend's retune: the FSK discriminator runs the digital_resample decision an open on it takes, though the symbol rate
-   never moved, and the output generation moves with the rate. Back on CQPSK and on C4FM again it keeps that rate. */
+   never moved, and the output generation moves with it. Back on CQPSK the symbols leave at the DSP rate, and on C4FM
+   again the rate and a resampler that starts over return. */
 int
 expect_same_rate_cqpsk_to_fsk(int bw_hz, int mode, int via_retune) {
     static dsd_opts opts;
@@ -635,13 +630,16 @@ expect_same_rate_cqpsk_to_fsk(int bw_hz, int mode, int via_retune) {
                        rtl_stream_test_live_chain_profile_steps(&opts, DSD_RATE_PLAN_BACKEND_RTL_USB, bw_hz, 0U, steps,
                                                                 sizeof steps / sizeof steps[0], &open, r),
                        0);
-    rc |= expect_eq("opens on CQPSK at the DSP rate", open.rc == 0 && (int)open.output_rate_hz == bw_hz, 1);
+    if (expect_steps_ran("opens on CQPSK at the DSP rate", rc, open, open_ted_sps(bw_hz, 4800), bw_hz)) {
+        return 1;
+    }
     const profile_expect fsk = {open_ted_sps(bw_hz, 4800), DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, out_hz};
     rc |= expect_step(label, r[0], fsk, bw_hz);
     rc |= expect_eq("the first C4FM profile lands the predicted rate", r[0].output_rate_hz, r[0].predicted_rate_hz);
     rc |= expect_eq("and moves the output generation", r[0].generation_moved, 1);
-    rc |= expect_eq("CQPSK again", r[1].output_kind, DSD_DEMOD_OUTPUT_SYMBOL_CQPSK);
+    rc |= expect_step(label, r[1], {open_ted_sps(bw_hz, 4800), DSD_DEMOD_OUTPUT_SYMBOL_CQPSK, bw_hz}, bw_hz);
     rc |= expect_step(label, r[2], fsk, bw_hz);
+    rc |= expect_eq("C4FM again: the resampler starts over", r[2].resamp_hist_kept, 0);
     return rc;
 }
 
@@ -678,6 +676,9 @@ expect_external_move_restarts_resampler(void) {
                        rtl_stream_test_live_chain_profile_steps(&opts, DSD_RATE_PLAN_BACKEND_RTL_USB, 24000, 0U, steps,
                                                                 sizeof steps / sizeof steps[0], &open, r),
                        0);
+    if (expect_steps_ran("external move open", rc, open, 5, 48000)) {
+        return 1;
+    }
     rc |= expect_eq("external move: the output is resampled", r[1].output_rate_hz, 48000);
     rc |= expect_eq("external move: the resampler starts over", r[1].resamp_hist_kept, 0);
     rc |= expect_eq("external landing repeated: the resampler goes on", r[2].resamp_hist_kept, 1);
@@ -699,6 +700,9 @@ expect_repeats_below_two_sps(void) {
                        rtl_stream_test_live_chain_profile_steps(&opts, DSD_RATE_PLAN_BACKEND_RTL_USB, 12000, 0U, steps,
                                                                 sizeof steps / sizeof steps[0], &open, r),
                        0);
+    if (expect_steps_ran("ProVoice at 12 kHz open", rc, open, 2, 48000)) {
+        return 1;
+    }
     int ted_before = open.ted_sps;
     for (size_t i = 0; i < sizeof steps / sizeof steps[0]; i++) {
         rc |= expect_eq("ProVoice at 12 kHz: a change number for a changed TED alone", r[i].change_number_moved,
@@ -804,6 +808,9 @@ test_profile_timing(void) {
 
 int
 main(void) {
+    /* The caller's own resampler target or CQPSK override is not what these cases expect. */
+    (void)dsd_test_unsetenv("DSD_NEO_RESAMP");
+    (void)dsd_test_unsetenv("DSD_NEO_CQPSK");
     dsd_neo_config_init();
     int rc = test_post_chain();
     rc |= test_resample_matrix();
