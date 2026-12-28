@@ -182,14 +182,18 @@ static int
 spawn(char* program, int out, const sigset_t* mask, pid_t* child) {
     char option[sizeof DSD_LAUNCH_WORD_OPTION + 16];
     DSD_SNPRINTF(option, sizeof option, DSD_LAUNCH_WORD_OPTION "%d", out);
-    char* arguments[] = {program, option, NULL};
     posix_spawnattr_t attributes;
     if (posix_spawnattr_init(&attributes) != 0) {
         return 0;
     }
-    const int ok = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK) == 0
-                   && posix_spawnattr_setsigmask(&attributes, mask) == 0
-                   && posix_spawn(child, program, NULL, &attributes, arguments, dsd_environ) == 0;
+    int ok = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK) == 0
+             && posix_spawnattr_setsigmask(&attributes, mask) == 0;
+    if (ok) {
+        char* arguments[] = {program, option, NULL};
+        // The window beside this program's own file, by its full path: no shell, and nothing the user typed.
+        // nosemgrep: dsd-neo.no-shell-exec -- dsd-neo-gui is a program of its own so that this one needs no Qt
+        ok = posix_spawn(child, program, NULL, &attributes, arguments, dsd_environ) == 0;
+    }
     (void)posix_spawnattr_destroy(&attributes);
     return ok;
 }

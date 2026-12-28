@@ -46,7 +46,9 @@ class LaunchWord {
     static constexpr qintptr kNone = -1;
     void close();
     qintptr m_pipe = kNone;
-    qintptr m_start = kNone; // Windows: the semaphore whose taker has the start
+#ifdef _WIN32
+    qintptr m_start = kNone; // the semaphore whose taker has the start
+#endif
 };
 
 /** @brief Whether the platform plugin @p name shows windows to a user, not only draws them. */

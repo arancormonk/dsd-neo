@@ -71,7 +71,6 @@ has_screen(void) {
 /* Start @p program with @p out and the start's semaphore, and nothing else of this process, inherited. */
 static int
 spawn(const wchar_t* program, HANDLE out, PROCESS_INFORMATION* process) {
-    HANDLE inherited[2] = {out, g_start};
     int started = 0;
     SIZE_T size = 0;
     (void)InitializeProcThreadAttributeList(NULL, 1, 0, &size);
@@ -79,6 +78,7 @@ spawn(const wchar_t* program, HANDLE out, PROCESS_INFORMATION* process) {
     const size_t line_chars = wcslen(program) + 64U;
     wchar_t* line = (wchar_t*)calloc(line_chars, sizeof *line);
     if (list != NULL && line != NULL && InitializeProcThreadAttributeList(list, 1, 0, &size)) {
+        HANDLE inherited[2] = {out, g_start};
         STARTUPINFOEXW startup = {0};
         startup.StartupInfo.cb = sizeof startup;
         startup.lpAttributeList = list;

@@ -6,6 +6,7 @@
 #include "launch_word.h"
 
 #include <QByteArray>
+#include <QChar>
 #include <QLatin1String>
 #include <QList>
 #include <stddef.h>
