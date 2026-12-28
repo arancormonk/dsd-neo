@@ -528,6 +528,13 @@ if(NOT WIN32)
                 ${PROJECT_SOURCE_DIR}/tests/tools/test_install_linux_package_failure.sh
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
+        add_test(
+            NAME TOOLS_INSTALL_LINUX_WINDOW
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_install_linux_window.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
     endif()
 endif()
 
@@ -32953,6 +32960,24 @@ if(Python3_Interpreter_FOUND)
         COMMAND
             ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_tetra_crypto_metadata.py
+    )
+    add_test(
+        NAME TOOLS_UPDATE_AUR_WINDOW
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_update_aur_window.py
+    )
+    add_test(
+        NAME TOOLS_QT_UI_CHOICE
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_qt_ui_choice.py
+            ${CMAKE_COMMAND} ${PROJECT_SOURCE_DIR} -G ${CMAKE_GENERATOR}
+            -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
+            -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+            -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+            "-DCMAKE_C_COMPILER_ARG1=${CMAKE_C_COMPILER_ARG1}"
+            "-DCMAKE_CXX_COMPILER_ARG1=${CMAKE_CXX_COMPILER_ARG1}"
     )
     add_test(
         NAME TOOLS_RELEASE_SBOM_FILENAMES

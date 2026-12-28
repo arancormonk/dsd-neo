@@ -14,7 +14,7 @@ Required license/notice files in every shipped asset:
 - `licenses/pffft-neo-README.md`, `licenses/pffft-neo-LICENSE.txt` and `licenses/pffft-LICENSE.txt` (from the configured build tree's `pffft-licenses/`: pffft-neo's copyright notice and grant, its GPL-2.0-or-later text and the inherited PFFFT/FFTPACK license), and `licenses/LicenseRef-PFFFT.txt` (pffft-neo's retained-notice record, from `LICENSES/`)
 - `licenses/tetra_crypto-LICENSE.txt` (the Apache-2.0 text of the pinned TETRA_crypto revision, from the configured build tree's `tetra_crypto-licenses/`)
 
-Assets that bundle the Qt Quick frontend (`DSD_ENABLE_QT_UI=ON`, today the APK)
+Assets that bundle the Qt Quick frontend (built with `DSD_ENABLE_QT_UI=ON`, today the APK)
 additionally require `licenses/ibm-plex-OFL-1.1.txt` (from
 `src/ui/qt/fonts/IBMPlex-LICENSE.txt`): the fonts are compiled into the frontend's
 resource bundle, so they travel with the binary rather than as a separate file.

@@ -295,6 +295,7 @@ set +e
   scan-build "${SCAN_ARGS[@]}" cmake -S . -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE=Debug \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+    -DDSD_ENABLE_QT_UI=OFF \
     "${CMAKE_ARGS[@]}" || exit $?
   # The fetched third-party sources (dependency_source_dirs) are excluded too.
   while IFS= read -r dependency_source_dir; do

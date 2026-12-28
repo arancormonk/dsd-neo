@@ -67,8 +67,8 @@ not a finding that every component is cleared for redistribution.
 - **IBM Plex Sans / IBM Plex Mono** (`src/ui/qt/fonts/IBMPlexSans-*.ttf`, `src/ui/qt/fonts/IBMPlexMono-*.ttf`;
   (c) IBM Corp., https://github.com/IBM/plex) - SIL Open Font License 1.1. License text
   `src/ui/qt/fonts/IBMPlex-LICENSE.txt` (installed as `share/doc/dsd-neo/licenses/ibm-plex-OFL-1.1.txt`).
-  Compiled into the Qt Quick frontend's resource bundle, so it is redistributed by any build with `DSD_ENABLE_QT_UI=ON`
-  — today that is the Android app.
+  Compiled into the Qt Quick frontend's resource bundle, so it is redistributed by any build that has the frontend
+  (`DSD_ENABLE_QT_UI`): the Android app, and packages made from source with the desktop window.
 
 ## Online Map Data (fetched at run time, not shipped)
 

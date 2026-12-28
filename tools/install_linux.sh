@@ -19,6 +19,9 @@ Options:
   --destdir DIR      Stage DSD-neo install under DESTDIR instead of installing live
   --radio MODE       Radio backend setup: auto, required, off (default: auto)
   --codec2 MODE      Codec2 setup: auto, required, off (default: required)
+  --window MODE      Desktop window (dsd-neo-gui) and the Qt it needs: auto,
+                     required, off (default: auto, where the distribution's Qt
+                     is 6.10 or newer)
   --yes              Do not prompt before installing distro packages
   --dry-run          Print commands without executing them
   -h, --help         Show this help
@@ -36,6 +39,7 @@ BUILD_DIR=build/install-linux
 DESTDIR_VALUE=
 RADIO_MODE=auto
 CODEC2_MODE=required
+WINDOW_MODE=auto
 ASSUME_YES=0
 DRY_RUN=0
 ORIGINAL_LD_LIBRARY_PATH=
@@ -95,6 +99,14 @@ while [ "$#" -gt 0 ]; do
       CODEC2_MODE=$2
       shift 2
       ;;
+    --window)
+      [ "$#" -ge 2 ] || {
+        echo "Missing value for --window" >&2
+        exit 2
+      }
+      WINDOW_MODE=$2
+      shift 2
+      ;;
     --yes)
       ASSUME_YES=1
       shift
@@ -142,6 +154,14 @@ case "$CODEC2_MODE" in
   auto | required | off) ;;
   *)
     echo "--codec2 must be auto, required, or off" >&2
+    exit 2
+    ;;
+esac
+
+case "$WINDOW_MODE" in
+  auto | required | off) ;;
+  *)
+    echo "--window must be auto, required, or off" >&2
     exit 2
     ;;
 esac
@@ -252,26 +272,31 @@ case "$PM" in
     BASE_PACKAGES="bash build-essential cmake ninja-build pkg-config git ca-certificates libssl-dev libsndfile1-dev libpulse-dev libncurses-dev libusb-1.0-0-dev libfftw3-dev libblas-dev liblapack-dev gfortran libcurl4-openssl-dev libexpat1-dev"
     CODEC2_PACKAGES="libcodec2-dev"
     RADIO_PACKAGES="librtlsdr-dev libsoapysdr-dev libairspy-dev"
+    WINDOW_PACKAGES="qt6-declarative-dev qt6-base-dev qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtquick-controls qml6-module-qtquick-dialogs qt6-wayland"
     ;;
   dnf)
     BASE_PACKAGES="bash gcc gcc-c++ make cmake ninja-build pkgconf-pkg-config git ca-certificates openssl-devel libsndfile-devel pulseaudio-libs-devel ncurses-devel libusb1-devel fftw-devel blas-devel lapack-devel gcc-gfortran libcurl-devel expat-devel"
     CODEC2_PACKAGES="codec2-devel"
     RADIO_PACKAGES="rtl-sdr-devel SoapySDR-devel airspyone_host-devel"
+    WINDOW_PACKAGES="qt6-qtdeclarative-devel qt6-qtbase-devel"
     ;;
   zypper)
     BASE_PACKAGES="bash gcc gcc-c++ make cmake ninja pkgconf git ca-certificates libopenssl-devel libsndfile-devel libpulse-devel ncurses-devel libusb-1_0-devel fftw3-devel blas-devel lapack-devel gcc-fortran libcurl-devel libexpat-devel"
     CODEC2_PACKAGES="codec2-devel"
     RADIO_PACKAGES="rtl-sdr-devel soapy-sdr-devel airspy-devel"
+    WINDOW_PACKAGES="qt6-quick-devel qt6-core-devel qt6-gui-devel qt6-network-devel qt6-qml-devel qt6-quickcontrols2-devel qt6-quickdialogs2-devel qt6-declarative-imports qt6-wayland"
     ;;
   apk)
     BASE_PACKAGES="bash build-base cmake ninja pkgconf git ca-certificates openssl-dev libsndfile-dev pulseaudio-dev ncurses-dev libusb-dev fftw-dev blas-dev lapack-dev gfortran curl-dev expat-dev"
     CODEC2_PACKAGES="codec2-dev"
     RADIO_PACKAGES="librtlsdr-dev soapy-sdr-dev airspyone-host-dev"
+    WINDOW_PACKAGES="qt6-qtdeclarative-dev qt6-qtbase-dev"
     ;;
   pacman)
     BASE_PACKAGES="bash base-devel cmake ninja pkgconf git ca-certificates openssl libsndfile libpulse ncurses libusb fftw blas lapack gcc-fortran curl expat"
     CODEC2_PACKAGES="codec2"
     RADIO_PACKAGES="rtl-sdr soapysdr airspy"
+    WINDOW_PACKAGES="qt6-declarative qt6-base"
     ;;
 esac
 
@@ -320,6 +345,35 @@ package_available() {
     apk) apk search -q "$pkg" | grep -Fx "$pkg" > /dev/null 2>&1 ;;
     pacman) pacman -Si "$pkg" > /dev/null 2>&1 ;;
   esac
+}
+
+# The version the distribution offers, up to its first two numbers.
+package_version() {
+  case "$PM" in
+    apt) LC_ALL=C apt-cache --no-all-versions show "$1" 2> /dev/null | sed -n 's/^Version: *//p' ;;
+    dnf) dnf -q repoquery --latest-limit=1 --qf '%{version}\n' "$1" 2> /dev/null ;;
+    zypper) LC_ALL=C zypper -q info -t package "$1" 2> /dev/null | sed -n 's/^Version *: *//p' ;;
+    apk) LC_ALL=C apk policy "$1" 2> /dev/null | sed -n 's/^  \([0-9][^:]*\):.*/\1/p' ;;
+    pacman) LC_ALL=C pacman -Si "$1" 2> /dev/null | sed -n 's/^Version *: *//p' ;;
+  esac | sed -n 's/^\([0-9]*:\)\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\).*/\2/p' | head -n 1
+}
+
+# The window needs Qt 6.10 (cmake/QtUi.cmake), and all of its packages: part of them builds nothing.
+window_packages_usable() {
+  [ "$DRY_RUN" -eq 0 ] || return 0
+  qt_version=$(package_version "$1")
+  if [ -z "$qt_version" ]; then
+    echo "This distribution has no Qt 6 packages for the desktop window."
+    return 1
+  fi
+  if [ "${qt_version%%.*}" -lt 6 ] || { [ "${qt_version%%.*}" -eq 6 ] && [ "${qt_version#*.}" -lt 10 ]; }; then
+    echo "The desktop window needs Qt 6.10 or newer; this distribution has $qt_version."
+    return 1
+  fi
+  if ! all_packages_available "$@"; then
+    echo "This distribution lacks some of the Qt packages the desktop window needs: $*"
+    return 1
+  fi
 }
 
 install_packages() {
@@ -544,6 +598,13 @@ configure_build_install_dsd_neo() {
       ;;
   esac
 
+  # auto leaves the choice to configure, which also finds a Qt installed some other way.
+  case "$WINDOW_MODE" in
+    off) cmake_args="$cmake_args -DDSD_ENABLE_QT_UI=OFF" ;;
+    auto) cmake_args="$cmake_args -DDSD_ENABLE_QT_UI=AUTO" ;;
+    required) cmake_args="$cmake_args -DDSD_ENABLE_QT_UI=ON" ;;
+  esac
+
   # shellcheck disable=SC2086
   run cmake -S "$ROOT_DIR" -B "$BUILD_DIR" -G Ninja $cmake_args
 
@@ -566,6 +627,32 @@ configure_build_install_dsd_neo() {
   fi
   refresh_system_linker_cache
   validate_installed_dsd_neo
+}
+
+# Whether this install wrote the window: an earlier build may have left the program in either folder.
+window_was_installed() {
+  grep -q '/dsd-neo-gui$' "$BUILD_DIR/install_manifest.txt"
+}
+
+# Opens the window once without a display, which loads the Qt it was built with and every part its first screen needs.
+validate_installed_window() {
+  [ "$DRY_RUN" -eq 0 ] || return 0
+  window_was_installed || return 0
+  window_binary=$(installed_binary_path)-gui
+  # Folders of its own to write in: not this user's, who may have none (a package build).
+  window_home=$(mktemp -d)
+  window_status=0
+  smoke_output=$(env "LD_LIBRARY_PATH=$ORIGINAL_LD_LIBRARY_PATH" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+    "HOME=$window_home" "XDG_DATA_HOME=$window_home/data" "XDG_CACHE_HOME=$window_home/cache" \
+    "XDG_CONFIG_HOME=$window_home/config" "XDG_RUNTIME_DIR=$window_home" "$window_binary" --self-test 2>&1) ||
+    window_status=$?
+  rm -rf "$window_home"
+  if [ "$window_status" -ne 0 ]; then
+    printf '%s\n' "$smoke_output" >&2
+    echo "Installed desktop window failed its self-test: $window_binary --self-test" >&2
+    echo "To install without the window, delete that file and run this again with --window off." >&2
+    exit 1
+  fi
 }
 
 prompt_for_packages
@@ -594,6 +681,17 @@ if [ "$CODEC2_MODE" != off ]; then
   fi
 fi
 
+if [ "$WINDOW_MODE" != off ]; then
+  # shellcheck disable=SC2086
+  if window_packages_usable $WINDOW_PACKAGES; then
+    # shellcheck disable=SC2086
+    install_packages $WINDOW_PACKAGES
+  elif [ "$WINDOW_MODE" = required ]; then
+    echo "The desktop window was required, but its Qt packages were unavailable." >&2
+    exit 1
+  fi
+fi
+
 run mkdir -p "$BUILD_DIR"
 build_mbelib_neo
 if [ "$build_codec2_from_source" -eq 1 ]; then
@@ -602,6 +700,7 @@ fi
 refresh_system_linker_cache
 export_dependency_environment
 configure_build_install_dsd_neo
+validate_installed_window
 
 cat << EOF
 DSD-neo install complete.
@@ -613,6 +712,18 @@ EOF
 
 if [ -n "$DESTDIR_VALUE" ]; then
   echo "Staged under: $DESTDIR_VALUE"
+fi
+
+if [ "$DRY_RUN" -eq 0 ]; then
+  window_binary=$(installed_binary_path)-gui
+  if window_was_installed; then
+    echo "Window:      installed (dsd-neo-gui; dsd-neo opens it when started on a desktop without options)"
+  elif [ -e "$window_binary" ]; then
+    echo "Window:      not built, but an earlier install left $window_binary"
+    echo "             and dsd-neo still opens it. Delete that file to be without the window."
+  else
+    echo "Window:      not built"
+  fi
 fi
 
 if [ "$PREFIX" != /usr ] && [ "$PREFIX" != /usr/local ]; then

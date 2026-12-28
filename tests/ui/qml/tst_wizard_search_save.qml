@@ -106,16 +106,16 @@ Item {
         }
 
         function test_airspy_detection_keeps_its_native_settings() {
-            var native = {
+            var nativeSettings = {
                 "serial": "A1B2C3D4E5F60718", "sample_rate": 3000000, "gain_mode": "manual",
                 "sensitivity_gain": 10, "linearity_gain": 10, "lna_gain": 12, "mixer_gain": 9,
                 "vga_gain": 7, "lna_agc": 0, "mixer_agc": 1, "bias_tee": 1
             }
-            var found = detection("airspy", {"airspy": native})
+            var found = detection("airspy", {"airspy": nativeSettings})
             var saved = save(found, found.freqMhz, true)
             compare(saved.sourceType, "airspy")
-            for (var key in native)
-                compare(saved.airspy[key], native[key], "Airspy " + key + " was not saved as detected")
+            for (var key in nativeSettings)
+                compare(saved.airspy[key], nativeSettings[key], "Airspy " + key + " was not saved as detected")
             // The Airspy carries its own tee and takes no PPM: the RTL fields
             // stay unset rather than pinning values that do not describe it.
             compare(saved.ppm, "")

@@ -68,6 +68,13 @@ Useful options:
   Missing development packages trigger a pinned source build, including on
   Alpine, so the default installation retains M17 voice support. Explicit
   `auto` permits a build without Codec2; `off` disables it.
+- `--window auto|required|off` controls the desktop window `dsd-neo-gui` and the
+  Qt packages it needs (default: `auto`). `auto` installs them and builds the
+  window where the distribution's Qt is 6.10 or newer, and otherwise says why not
+  and builds the terminal program alone. `required` fails there instead. `off`
+  installs no Qt; use it on a machine without a desktop, where the packages
+  (about 120 on Rocky Linux) are of no use. It does not remove a window an
+  earlier run installed, and the script says so when there is one.
 - libcurl and expat development packages are installed and required at
   configure time, preserving rdio uploads and RadioReference import.
 - A package installation failure is fatal, including for optional radio or
@@ -95,6 +102,9 @@ Stream 10) provides RTL-SDR and SoapySDR but no libairspy. Their default
 `--radio auto` installation includes the backends the distro packages and omits
 the rest; `--radio required` requires all three and fails there.
 
+Ubuntu 24.04, Debian 13 and Debian 12 ship a Qt older than 6.10, so the desktop
+window is left out there; every other distribution in the matrix builds it.
+
 Run one Docker validation target:
 
 ```sh
@@ -117,7 +127,8 @@ Each image validates the default user-prefix installation first, then an
 independent `/usr/local` build staged with `DESTDIR`. Both installed binaries
 must start outside the installer environment. Codec2 is required on every image;
 every radio backend is required except the documented gaps on Leap (SoapySDR,
-libairspy) and EL10 (libairspy).
+libairspy) and EL10 (libairspy). Where the desktop window is built, it must also
+start and draw once without a display (`dsd-neo-gui --self-test`).
 A separate Debug build runs the CTest suite; use `--no-tests` to run only the two
 installation checks. `--jobs N` limits build/test parallelism inside each container.
 

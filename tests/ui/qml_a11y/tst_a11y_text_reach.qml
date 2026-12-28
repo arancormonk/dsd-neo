@@ -836,10 +836,10 @@ Item {
             var stops = [];
             for (var reading of readings) {
                 var line = findChild(screen, reading);
-                var native = testContext.accessibleNode(line);
+                var readingNode = testContext.accessibleNode(line);
                 testContext.accessibleDoAction(line, testContext.setFocusAction);
-                if (native.focusable || native.actions.indexOf(testContext.setFocusAction) >= 0 || line.activeFocus)
-                    stops.push(reading + " " + JSON.stringify(native.actions));
+                if (readingNode.focusable || readingNode.actions.indexOf(testContext.setFocusAction) >= 0 || line.activeFocus)
+                    stops.push(reading + " " + JSON.stringify(readingNode.actions));
             }
             Ui.Navigation.modals = modals;
             sheet.destroy();

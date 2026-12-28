@@ -204,12 +204,12 @@ Item {
             compare(findChild(loader.item, "airspy_gain_mode").accessibleName, "Airspy gain mode");
         }
         function test_rate_and_serial_persistence() {
-            var native = {serial: "0123456789ABCDEF", sample_rate: "3000000", gain_mode: "linearity", linearity_gain: 17};
+            var airspySettings = {serial: "0123456789ABCDEF", sample_rate: "3000000", gain_mode: "linearity", linearity_gain: 17};
             var row = savedSystems.count;
-            verify(savedSystems.add({name: "Airspy test", sourceType: "airspy", freqMhz: "851.375", airspy: native}));
+            verify(savedSystems.add({name: "Airspy test", sourceType: "airspy", freqMhz: "851.375", airspy: airspySettings}));
             var saved = savedSystems.get(row);
             compare(saved.sourceType, "airspy");
-            compare(saved.airspy.serial, native.serial);
+            compare(saved.airspy.serial, airspySettings.serial);
             compare(saved.airspy.sample_rate, "3000000");
             compare(saved.airspy.linearity_gain, 17);
             savedSystems.remove(row);

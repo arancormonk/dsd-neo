@@ -25,7 +25,8 @@ Item {
     height: Math.max(Theme.minimumTouchSize, labels.implicitHeight + 24)
     // Held while it has the focus (see OutlineButton).
     activeFocusOnTab: (Navigation.allows(row) && visible && enabled) || activeFocus
-    Accessible.role: Accessible.Switch
+    // Qt 6.11 has the role of a switch. Before it, the nearest one.
+    Accessible.role: Accessible.Switch ?? Accessible.CheckBox
     Accessible.name: !navigationAllowed || !visible ? "" : title
     Accessible.focusable: navigationAllowed && visible
     Accessible.description: !navigationAllowed || !visible ? "" : note.length > 0 ? subtitle + "\n" + note : subtitle
