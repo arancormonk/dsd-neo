@@ -227,6 +227,12 @@ for p in "${changed_paths[@]}"; do
     android/third_party/libusb/* | android/third_party/librtlsdr/* | android/third_party/libairspy/*) continue ;;
   esac
 
+  # A new rule or Semgrep version can change the verdict on any file, so scan the whole tree.
+  # Read before the existence check: without its lockfile the job cannot install Semgrep.
+  if is_semgrep_input "$p"; then
+    semgrep_full_scan=1
+  fi
+
   if [[ ! -e "$p" && ! -L "$p" ]]; then
     case "$p" in
       *.c | *.cc | *.cpp | *.cxx) analysis_inventory=1 ;;
@@ -240,11 +246,6 @@ for p in "${changed_paths[@]}"; do
     src/* | include/* | apps/* | tests/* | tools/* | android/* | .github/workflows/*.yml | .github/workflows/*.yaml)
       semgrep_targets+=("$p")
       ;;
-  esac
-
-  # A rule edit can change the verdict on any file, so scan the whole tree.
-  case "$p" in
-    semgrep/*) semgrep_full_scan=1 ;;
   esac
 
   case "$p" in
