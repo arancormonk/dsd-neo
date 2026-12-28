@@ -705,6 +705,25 @@ Item {
             testContext.setHostReading("closeQuits", false);
         }
 
+        // It ends while another part is shown: "Saved." is not said of that one, a failure is.
+        function test_a_save_ends_on_another_part_data() {
+            return [{tag: "saved", result: 0, text: ""}, {tag: "failed", result: 1, text: "Couldn't save the recording. Try another location."}];
+        }
+        function test_a_save_ends_on_another_part(data) {
+            testContext.setHostReading("closeQuits", true);
+            openWith([rec("t-1", pathA, 12000), rec("t-1b", pathB, 5000)]);
+            recordings.setSelection(9, 96000, [pathA]);
+            var player = item("historyRecording");
+            tap("recordingSave");
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, "file:///tmp/call.wav", "call.wav", false);
+            var selection = player.saveSelection;
+            tap("recordingPart1");
+            testContext.finishRecordingTransfer(selection, data.result, 0);
+            compare(player.saveSelection, 0);
+            compare(item("recordingNotice").text, data.text);
+            testContext.setHostReading("closeQuits", false);
+        }
+
         // Issue #940: another transfer running (a capture save, say) refuses
         // the save before anything is selected or a picker opens.
         function test_save_refused_while_another_transfer_runs() {

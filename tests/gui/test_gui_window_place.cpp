@@ -362,7 +362,8 @@ test_filling_another_screen(const QString& file) {
         }
         const std::optional<WindowPlace> place = WindowPlaceKeeper::read(file);
         check("another screen: its own size stays, or what fits",
-              place && place->size == move.size && place->position && target.contains(*place->position));
+              place && place->size == move.size && place->position
+                  && target.contains(QRect(*place->position, place->size).marginsAdded(place->frame)));
     }
 }
 

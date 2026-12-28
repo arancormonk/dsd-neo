@@ -177,7 +177,8 @@ cannot_open(bool selfTest, const QString& why) {
 /* Load the UI and run it until it quits. The program's exit code. */
 int
 run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::DecoderHostDesktop& host,
-           dsd_gui::SingleInstance& instance, const dsd_gui::SelfTestRequest& selfTest) {
+           dsd_gui::SingleInstance& instance, const dsd_gui::SelfTestRequest& selfTest,
+           std::unique_ptr<dsd_gui::WindowPlaceKeeper>& place) {
     dsd_qt::use_computer_words();
     if (!dsd_qt::ui_load(engine, &host)) {
         // Another start brings the message forward, the one window there is.
@@ -208,8 +209,9 @@ run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::D
                      [&engine] { come_forward(qobject_cast<QWindow*>(engine.rootObjects().value(0))); });
 
     // The UI's first window, at the place it was left; its file was read, and repaired if need be, by ui_load().
-    dsd_gui::WindowPlaceKeeper place(qobject_cast<QWindow*>(engine.rootObjects().value(0)), settings_file());
-    place.open();
+    place = std::make_unique<dsd_gui::WindowPlaceKeeper>(qobject_cast<QWindow*>(engine.rootObjects().value(0)),
+                                                         settings_file());
+    place->open();
 
     if (selfTest.asked) {
         dsd_gui::self_test_start(engine, selfTest.picture);
@@ -268,9 +270,11 @@ main(int argc, char* argv[]) {
 
     auto host = std::make_unique<dsd_gui::DecoderHostDesktop>();
     auto engine = std::make_unique<QQmlApplicationEngine>();
-    const int rc = run_window(app, *engine, *host, instance, selfTest);
+    std::unique_ptr<dsd_gui::WindowPlaceKeeper> place;
+    const int rc = run_window(app, *engine, *host, instance, selfTest, place);
     host->refuseStarts();
     end_within(kTeardownMs, rc); // what is left waits for disks and threads, and nobody is asked any more
+    place.reset();               // it can have the window's last place to write
     engine.reset();              // the models save what they hold as they go, before the host they read
     host.reset();
     dsd_app_signal_search_store_close(); // its worker writes to a store this process still owns

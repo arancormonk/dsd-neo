@@ -701,7 +701,9 @@ Column {
         for (var i = 0; i < parts.length; i++)
             shown = shown || parts[i].path === savePath;
         savePath = "";
-        if (!shown)
+        // A desktop's save runs on while another part is looked at: "Saved." there would be of that one. What went wrong is
+        // still told, wherever the call is shown.
+        if (!shown || (Desktop.on && result === 0 && saveKey !== shownKey()))
             return;
         if (result === 0 && saved.length > 0)
             say(qsTr("Saved to Download/DSD-neo as %1.").arg(saved), false, true);

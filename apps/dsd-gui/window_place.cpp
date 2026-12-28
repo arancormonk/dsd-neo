@@ -231,9 +231,12 @@ WindowPlaceKeeper::noteScreen() {
     const QList<QScreen*> known = QGuiApplication::screens();
     const WindowPlace next = place_to_open(m_place, free_areas(known), m_window->minimumSize());
     if (!next.position || known.value(next.screen) != screen) {
-        const QPoint corner = screen->availableGeometry().topLeft();
-        m_place.size = fitted(m_place, screen->availableGeometry(), m_window->minimumSize());
-        m_place.position = corner + QPoint(m_place.frame.left() + kFromCorner, m_place.frame.top() + kFromCorner);
+        const QRect area = screen->availableGeometry();
+        m_place.size = fitted(m_place, area, m_window->minimumSize());
+        const QSize spare = area.marginsRemoved(m_place.frame).size() - m_place.size;
+        m_place.position = area.topLeft()
+                           + QPoint(m_place.frame.left() + qBound(0, spare.width(), kFromCorner),
+                                    m_place.frame.top() + qBound(0, spare.height(), kFromCorner));
     }
 }
 
