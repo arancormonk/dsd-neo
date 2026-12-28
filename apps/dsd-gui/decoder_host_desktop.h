@@ -15,12 +15,16 @@
 #include <QPointer>
 #include <QStringList>
 #include <QtGlobal>
+#include <atomic>
+#include <dsd-neo/platform/file_compat.h>
 #include <memory>
 #include <type_traits>
 #include <vector>
 
 #include "decoder_host.h"
 #include "engine_run.h"
+
+class QThread;
 
 namespace dsd_gui {
 
@@ -65,6 +69,9 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
         return true;
     }
 
+    /** @brief The ones this program was built with. */
+    QStringList receiverKinds() const override;
+
     bool
     stopsWhileStarting() const override {
         return true;
@@ -86,6 +93,16 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     /** @brief The app is closing: start nothing more. A session that runs is left to stop(). */
     void refuseStarts();
 
+    void cancelRecordingTransfer() override;
+    void abortDocumentTransfers() override;
+
+  protected:
+    /** One recording, on a thread of its own: the window goes on while a slow disk or a network folder takes it. */
+    bool beginRecordingTransfer(const QStringList& paths, const QStringList& names,
+                                const QList<dsd_file_identity_t>& expected, const QString& reference, bool zip,
+                                const RecordingSelectionToken& token, int policy,
+                                const QList<qint64>& fileIds) override;
+
   private:
     /* A change the UI is still to hear of. */
     struct Change {
@@ -93,6 +110,8 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
         RunStatus run;
     };
 
+    void readySave();
+    void endSave(int result, const QStringList& missing, qint64 size);
     void endSession(bool abandonUploads);
     void settle();
     SessionState latest() const;
@@ -108,6 +127,10 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     std::vector<Change> m_changes; // in order; the first is being told while m_telling
     bool m_telling = false;
     bool m_closing = false;
+
+    std::atomic<bool> m_saveStop{false}; // read by the save, which is over before this object goes
+    bool m_saveCancelled = false;        // the user asked for that stop
+    std::unique_ptr<QThread> m_save;
 };
 
 } // namespace dsd_gui

@@ -35,6 +35,7 @@
 #include "backup_apply_fs.h"
 #include "backup_archive_rules.h"
 #include "imported_files_model.h"
+#include "ui_words.h"
 
 namespace dsd_qt {
 namespace backup {
@@ -304,7 +305,9 @@ class Stager {
         const KeptFiles needed(kept);
         QSet<QString> goneFiles, goneRoots;
         for (const QJsonObject& row : failed) {
-            notInclude(QObject::tr("%1: couldn't be read on this phone").arg(row_label(row)));
+            notInclude(ui_words(QObject::tr("%1: couldn't be read on this phone"),
+                                QObject::tr("%1: couldn't be read on this computer"))
+                           .arg(row_label(row)));
             if (!bundle_root(row).isEmpty()) {
                 goneRoots.insert(bundle_root(row));
             }

@@ -612,6 +612,7 @@ Column {
     function say(text, problem, readOut) {
         notice = text;
         noticeProblem = problem;
+        savedKey = ""; // set again by the one notice that goes with its recording
         if (problem || readOut === true)
             return Navigation.announce(player, noticeLine, text);
         return false;
@@ -648,6 +649,7 @@ Column {
         saveSelection = selection.selection;
         saveSelectionMap = selection;
         savePath = part.path;
+        saveKey = shownKey();
         savePicker.suggestedName = part.fileName;
         say("", false);
         savePicker.open();
@@ -660,7 +662,20 @@ Column {
             return;
         }
         saveReference = reference;
+        saveStopping = false;
         decoderHost.saveRecording(saveSelectionMap, reference);
+    }
+    // A desktop's save runs on, to a slow network folder for long, and can be stopped; Android's cannot.
+    // Only where the recording it saves is the one shown: another's button says nothing of it.
+    readonly property bool saveStoppable: Desktop.on && saveSelection > 0 && saveReference.length > 0 && saveKey === shownKey()
+    property bool saveStopping: false
+    /** shownKey() of the recording being saved: one read again since at the same path is another. */
+    property string saveKey: ""
+    /** On a desktop, shownKey() of the recording "Saved." is said of; it goes when another takes its place. */
+    property string savedKey: ""
+    function stopSave() {
+        saveStopping = true;
+        decoderHost.cancelRecordingTransfer();
     }
     function saveCancelled() {
         if (saveSelection <= 0)
@@ -689,13 +704,16 @@ Column {
         for (var i = 0; i < parts.length; i++)
             shown = shown || parts[i].path === savePath;
         savePath = "";
-        if (!shown)
+        // A desktop's save runs on while another part is looked at: "Saved." there would be of that one. What went wrong is
+        // still told, wherever the call is shown.
+        if (!shown || (Desktop.on && result === 0 && saveKey !== shownKey()))
             return;
         if (result === 0 && saved.length > 0)
             say(qsTr("Saved to Download/DSD-neo as %1.").arg(saved), false, true);
-        else if (result === 0)
+        else if (result === 0) {
             say(qsTr("Saved."), false);
-        else if (result === 3)
+            savedKey = Desktop.on ? shownKey() : "";
+        } else if (result === 3)
             say(qsTr("This recording is gone."), true);
         else if (result === 4)
             say(qsTr("An export is running. Save again when it finishes."), true);
@@ -714,7 +732,7 @@ Column {
         var several = parts.length > 1;
         confirmDelete.target = {id: part.id, path: part.path, size: part.identitySize, mtimeSec: part.mtimeSec, mtimeNanos: part.mtimeNanos};
         confirmDelete.ordinal = several ? current + 1 : 0;
-        confirmDelete.message = several ? qsTr("Part %1 is deleted from this phone. The other parts and the call stay in History.").arg(current + 1) : deleteMessage;
+        confirmDelete.message = several ? Desktop.text(qsTr("Part %1 is deleted from this phone. The other parts and the call stay in History."), qsTr("Part %1 is deleted from this computer. The other parts and the call stay in History.")).arg(current + 1) : deleteMessage;
         confirmDelete.open();
     }
     function deleteConfirmed() {
@@ -758,6 +776,8 @@ Column {
             endDialogs();
     }
     onPartChanged: {
+        if (savedKey.length > 0 && savedKey !== shownKey())
+            say("", false);
         if (savePicker.visible && (!part || part.path !== savePath))
             savePicker.cancel();
     }
@@ -1151,12 +1171,17 @@ Column {
         OutlineButton {
             objectName: "recordingSave"
             width: decoderHost.shareSupported ? (parent.width - parent.spacing) / 2 : parent.width
-            text: qsTr("Save to file")
-            enabled: !player.storageAway && player.saveSelection === 0
+            text: player.saveStoppable ? qsTr("Cancel save") : qsTr("Save to file")
+            enabled: player.saveStoppable ? !player.saveStopping : !player.storageAway && player.saveSelection === 0
             pressKey: function () {
-                return player.shownKey();
+                return player.saveStoppable + ":" + player.shownKey();
             }
-            onClicked: player.saveToFile()
+            onClicked: {
+                if (player.saveStoppable)
+                    player.stopSave();
+                else
+                    player.saveToFile();
+            }
         }
     }
 

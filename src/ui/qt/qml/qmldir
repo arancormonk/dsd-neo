@@ -4,6 +4,7 @@ singleton Theme 1.0 Theme.qml
 singleton Navigation 1.0 Navigation.qml
 singleton LineBoxes 1.0 LineBoxes.qml
 singleton FileBrowser 1.0 FileBrowser.qml
+singleton Desktop 1.0 Desktop.qml
 
 PlexFlickable 1.0 PlexFlickable.qml
 DeviceStatus 1.0 DeviceStatus.qml

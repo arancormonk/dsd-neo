@@ -672,6 +672,82 @@ Item {
             verify(item("recordingSave").enabled);
         }
 
+        // A desktop's save runs on, so the button that began it stops it; a phone's only waits.
+        function test_a_running_save_can_be_stopped_data() {
+            return [{tag: "desktop", desktop: true}, {tag: "phone", desktop: false}];
+        }
+        function test_a_running_save_can_be_stopped(data) {
+            testContext.setHostReading("closeQuits", data.desktop);
+            openWith([rec("t-1", pathA, 12000)]);
+            recordings.setSelection(9, 96000, [pathA]);
+            var player = item("historyRecording");
+            var button = item("recordingSave");
+            tap("recordingSave");
+            verify(!button.enabled, "the picker is open");
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, "file:///tmp/call.wav", "call.wav", false);
+            compare(button.text, data.desktop ? "Cancel save" : "Save to file");
+            compare(button.enabled, data.desktop);
+            if (data.desktop) {
+                // Another recording shown meanwhile has no button for this one's save.
+                var key = player.saveKey;
+                player.saveKey = "another";
+                compare(button.text, "Save to file");
+                verify(!button.enabled);
+                player.saveKey = key;
+                tap("recordingSave");
+                compare(lastHostCall().name, "cancelRecordingTransfer");
+                verify(!button.enabled, "once");
+            }
+            testContext.finishRecordingTransfer(player.saveSelection, 2, 0);
+            compare(button.text, "Save to file");
+            verify(button.enabled);
+            compare(item("recordingNotice").text, "");
+            testContext.setHostReading("closeQuits", false);
+        }
+
+        // It ends while another part is shown: "Saved." is not said of that one, a failure is.
+        function test_a_save_ends_on_another_part_data() {
+            return [{tag: "saved", result: 0, text: ""}, {tag: "failed", result: 1, text: "Couldn't save the recording. Try another location."}];
+        }
+        function test_a_save_ends_on_another_part(data) {
+            testContext.setHostReading("closeQuits", true);
+            openWith([rec("t-1", pathA, 12000), rec("t-1b", pathB, 5000)]);
+            recordings.setSelection(9, 96000, [pathA]);
+            var player = item("historyRecording");
+            tap("recordingSave");
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, "file:///tmp/call.wav", "call.wav", false);
+            var selection = player.saveSelection;
+            tap("recordingPart1");
+            testContext.finishRecordingTransfer(selection, data.result, 0);
+            compare(player.saveSelection, 0);
+            compare(item("recordingNotice").text, data.text);
+            testContext.setHostReading("closeQuits", false);
+        }
+
+        // The saved recording goes, as one deleted meanwhile does: what takes its place was not saved.
+        function test_saved_goes_with_its_recording() {
+            testContext.setHostReading("closeQuits", true);
+            openWith([rec("t-1", pathA, 12000), rec("t-1b", pathB, 5000)]);
+            recordings.setSelection(9, 96000, [pathA]);
+            var player = item("historyRecording");
+            tap("recordingSave");
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, "file:///tmp/call.wav", "call.wav", false);
+            testContext.finishRecordingTransfer(player.saveSelection, 0, 0);
+            compare(item("recordingNotice").text, "Saved.");
+            // What was said since is another matter, and stays.
+            player.say("This recording is gone.", true);
+            player.select(1);
+            compare(item("recordingNotice").text, "This recording is gone.");
+            player.select(0);
+            tap("recordingSave");
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, "file:///tmp/call.wav", "call.wav", false);
+            testContext.finishRecordingTransfer(player.saveSelection, 0, 0);
+            compare(item("recordingNotice").text, "Saved.");
+            player.select(1);
+            compare(item("recordingNotice").text, "");
+            testContext.setHostReading("closeQuits", false);
+        }
+
         // Issue #940: another transfer running (a capture save, say) refuses
         // the save before anything is selected or a picker opens.
         function test_save_refused_while_another_transfer_runs() {

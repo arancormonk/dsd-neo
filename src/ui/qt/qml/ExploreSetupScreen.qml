@@ -63,7 +63,7 @@ Item {
 
     /** Fill the fields from what the last explore used, or from sane firsts. */
     function reset(prefSource, prefHost, prefPort, prefFreqMhz) {
-        screen.sourceType = prefSource === "airspy" ? "airspy" : (prefSource === "rtltcp") ? "rtltcp" : "usb";
+        screen.sourceType = Desktop.firstKind(prefSource === "airspy" ? "airspy" : (prefSource === "rtltcp") ? "rtltcp" : "usb");
         hostField.text = prefHost && prefHost.length > 0 ? prefHost : "192.168.1.10";
         portField.text = String(prefPort > 0 ? prefPort : 1234);
         // 800 MHz is where most of the traffic this app decodes lives, so an
@@ -73,6 +73,8 @@ Item {
     }
 
     function ready() {
+        if (!Desktop.hasReceiver)
+            return false;
         // The start's own endpoint rule (A-B1), as the wizard and Signal search apply it.
         if (needsHost && sessionArgs.endpointError(hostText, portText).length > 0)
             return false;
@@ -166,6 +168,17 @@ Item {
                 wrapMode: Text.Wrap
             }
 
+            ReadableText {
+                objectName: "exploreNoReceiver"
+                width: parent.width
+                visible: !Desktop.hasReceiver
+                text: Desktop.noReceiverText
+                wrapMode: Text.Wrap
+                font.family: Theme.sans
+                font.pixelSize: Theme.fontSize(14)
+                color: Theme.alert
+            }
+
             Flow {
                 width: parent.width
                 visible: !screen.appReceiverSet
@@ -188,6 +201,7 @@ Item {
                         required property var modelData
 
                         objectName: "exploreSource_" + modelData.key
+                        visible: Desktop.opens(modelData.key)
                         text: modelData.label
                         selected: screen.sourceType === modelData.key
                         onClicked: screen.sourceType = modelData.key
@@ -305,6 +319,8 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: Theme.screenPadding
+        anchors.leftMargin: Desktop.sideMargin(screen.width)
+        anchors.rightMargin: Desktop.sideMargin(screen.width)
         anchors.bottomMargin: Math.max(22, screen.height - Theme.keyboardTop(screen) + 8)
         text: qsTr("Start exploring")
         inputValid: screen.ready()

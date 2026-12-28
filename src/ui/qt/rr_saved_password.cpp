@@ -9,6 +9,7 @@
 #include "decoder_host.h"
 #include "radio_reference_model.h"
 #include "settings_recovery.h"
+#include "ui_words.h"
 
 namespace dsd_qt {
 
@@ -74,7 +75,9 @@ RrSavedPassword::problemText() const {
     switch (m_problem) {
         case NotSaved: return tr("This device could not save the password safely, so it was not saved.");
         case NotRead: return tr("The saved password could not be read. Enter it again, or forget it.");
-        case NotDeleted: return tr("The saved password could not be deleted. Tap Forget password to try again.");
+        case NotDeleted:
+            return ui_words(tr("The saved password could not be deleted. Tap Forget password to try again."),
+                            tr("The saved password could not be deleted. Click Forget password to try again."));
         case NoProblem: break;
     }
     return {};

@@ -55,6 +55,8 @@
 #include "single_instance.h"
 #include "startup_message.h"
 #include "ui_controller.h"
+#include "ui_words.h"
+#include "window_place.h"
 
 namespace {
 
@@ -71,21 +73,26 @@ says(const QQmlApplicationEngine& engine, bool (Model::*question)() const) {
 /* Whether a file is being read in, written out or deleted: an import, a backup, an export, what the UI remembers, or a
    recording the user is rid of, which an upload or the player can still hold. */
 bool
-files_busy(const QQmlApplicationEngine& engine) {
-    return says(engine, &dsd_qt::ImportService::busy) || says(engine, &dsd_qt::BackupModel::busy)
-           || says(engine, &dsd_qt::CallHistoryExporter::busy) || says(engine, &dsd_qt::SignalSearchModel::exportBusy)
-           || says(engine, &dsd_qt::CallHistoryModel::saving) || says(engine, &dsd_qt::HeardTalkgroupStore::writing)
-           || says(engine, &dsd_qt::RecordingStore::deleting) || says(engine, &dsd_qt::CaptureStore::deleting);
+files_busy(const QQmlApplicationEngine& engine, const dsd_gui::DecoderHostDesktop& host) {
+    return host.recordingTransferActive() || says(engine, &dsd_qt::ImportService::busy)
+           || says(engine, &dsd_qt::BackupModel::busy) || says(engine, &dsd_qt::CallHistoryExporter::busy)
+           || says(engine, &dsd_qt::SignalSearchModel::exportBusy) || says(engine, &dsd_qt::CallHistoryModel::saving)
+           || says(engine, &dsd_qt::HeardTalkgroupStore::writing) || says(engine, &dsd_qt::RecordingStore::deleting)
+           || says(engine, &dsd_qt::CaptureStore::deleting);
+}
+
+/* The settings file's name alone: before the folder is this process's and the file is repaired, it must not be read. */
+QString
+settings_file() {
+    return dsd_qt::settings_file_path(QSettings::IniFormat, dsd_qt::AppPrefs::settingsOrganization(),
+                                      dsd_qt::AppPrefs::settingsApplication());
 }
 
 /* The folders whose files have one writer: the app's data, and the settings and the exports in the making, which another
    data folder can share. */
 QStringList
 owned_folders() {
-    // The file's name alone: opened here, it would be read before it is this process's, and before it is repaired.
-    const QString settings = dsd_qt::settings_file_path(QSettings::IniFormat, dsd_qt::AppPrefs::settingsOrganization(),
-                                                        dsd_qt::AppPrefs::settingsApplication());
-    return {dsd_qt::json_store_root(), QFileInfo(settings).path(),
+    return {dsd_qt::json_store_root(), QFileInfo(settings_file()).path(),
             QStandardPaths::writableLocation(QStandardPaths::CacheLocation)};
 }
 
@@ -131,7 +138,7 @@ quit_steps(dsd_gui::DecoderHostDesktop& host, const QQmlApplicationEngine& engin
             heard->waitForWrites(ms / 2);
         }
     };
-    steps.filesBusy = [&engine] { return files_busy(engine); };
+    steps.filesBusy = [&engine, &host] { return files_busy(engine, host); };
     // exit(), not quit(): that one asks the window first, which asks the coordinator.
     steps.quit = [code] { QCoreApplication::exit(code); };
     steps.endWithin = [code](int ms) { end_within(ms, code); };
@@ -170,7 +177,9 @@ cannot_open(bool selfTest, const QString& why) {
 /* Load the UI and run it until it quits. The program's exit code. */
 int
 run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::DecoderHostDesktop& host,
-           dsd_gui::SingleInstance& instance, const dsd_gui::SelfTestRequest& selfTest) {
+           dsd_gui::SingleInstance& instance, const dsd_gui::SelfTestRequest& selfTest,
+           std::unique_ptr<dsd_gui::WindowPlaceKeeper>& place) {
+    dsd_qt::use_computer_words();
     if (!dsd_qt::ui_load(engine, &host)) {
         // Another start brings the message forward, the one window there is.
         QObject::connect(&instance, &dsd_gui::SingleInstance::raiseRequested, &engine,
@@ -198,6 +207,11 @@ run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::D
     instance.setClosing([&quit] { return quit.taking() != dsd_gui::QuitCoordinator::Taking::NotAsked; });
     QObject::connect(&instance, &dsd_gui::SingleInstance::raiseRequested, &engine,
                      [&engine] { come_forward(qobject_cast<QWindow*>(engine.rootObjects().value(0))); });
+
+    // The UI's first window, at the place it was left; its file was read, and repaired if need be, by ui_load().
+    place = std::make_unique<dsd_gui::WindowPlaceKeeper>(qobject_cast<QWindow*>(engine.rootObjects().value(0)),
+                                                         settings_file());
+    place->open();
 
     if (selfTest.asked) {
         dsd_gui::self_test_start(engine, selfTest.picture);
@@ -256,9 +270,11 @@ main(int argc, char* argv[]) {
 
     auto host = std::make_unique<dsd_gui::DecoderHostDesktop>();
     auto engine = std::make_unique<QQmlApplicationEngine>();
-    const int rc = run_window(app, *engine, *host, instance, selfTest);
+    std::unique_ptr<dsd_gui::WindowPlaceKeeper> place;
+    const int rc = run_window(app, *engine, *host, instance, selfTest, place);
     host->refuseStarts();
     end_within(kTeardownMs, rc); // what is left waits for disks and threads, and nobody is asked any more
+    place.reset();               // it can have the window's last place to write
     engine.reset();              // the models save what they hold as they go, before the host they read
     host.reset();
     dsd_app_signal_search_store_close(); // its worker writes to a store this process still owns

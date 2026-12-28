@@ -30,6 +30,7 @@
 #include "saved_systems_model.h"
 #include "session_args.h"
 #include "test_ui_qt_session_args_structure.h"
+#include "ui_words.h"
 
 #include "dsd-neo/core/safe_api.h"
 
@@ -624,6 +625,10 @@ test_builder_verdict(void) {
            verdict.value("category") == QStringLiteral("appExtras")
                && verdict.value("field") == QStringLiteral("appExtras")
                && verdict.value("errorText").toString().endsWith(QLatin1String("Edit them, then tap Retry.")));
+    dsd_qt::use_computer_words();
+    expect("a desktop window's button is clicked",
+           builder.build(sys).value("errorText").toString().endsWith(QLatin1String("Edit them, then click Retry.")));
+    dsd_qt::use_computer_words(false);
     appPrefs.setExtraArgs(QString());
     expect("a sound start builds", builder.build(sys, QStringLiteral("saved")).value("ok").toBool());
     expect("and has no refusal", builder.startRefusalText(sys, QStringLiteral("saved")).isEmpty());

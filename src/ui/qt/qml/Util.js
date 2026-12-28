@@ -1293,10 +1293,11 @@ function removedByLimitText(count) {
                        : qsTr("The storage limit removed the %1 oldest recordings.").arg(countText(count))
 }
 
-function deleteFailuresText(count, reason) {
+// @p computer: the app is a desktop window (Desktop.on), which a script library cannot read for itself.
+function deleteFailuresText(count, reason, computer) {
     var text = count === 1 ? qsTr("1 recording couldn't be deleted.")
                            : qsTr("%1 recordings couldn't be deleted.").arg(countText(count))
-    return reason ? text + " " + qsTr("The phone said: %1").arg(reason) : text
+    return reason ? text + " " + (computer ? qsTr("The computer said: %1") : qsTr("The phone said: %1")).arg(reason) : text
 }
 
 // Issue #902: accepted deletes a read again of their storage dropped while

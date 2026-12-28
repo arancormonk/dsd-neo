@@ -2020,6 +2020,8 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: Theme.screenPadding
+        anchors.leftMargin: Desktop.sideMargin(screen.width)
+        anchors.rightMargin: Desktop.sideMargin(screen.width)
         anchors.bottomMargin: 22
         visible: screen.systemLoaded
         // Disabled rather than hidden: a button that vanishes when a site is

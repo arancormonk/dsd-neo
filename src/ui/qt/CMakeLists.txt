@@ -127,6 +127,7 @@ qt_add_resources(
         qml/Theme.qml
         qml/Navigation.qml
         qml/LineBoxes.qml
+        qml/Desktop.qml
         qml/NavigationLayer.qml
         qml/FocusFrame.qml
         qml/IconButton.qml

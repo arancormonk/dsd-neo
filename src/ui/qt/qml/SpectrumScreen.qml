@@ -465,7 +465,7 @@ Item {
                 id: statusLabel
 
                 anchors.centerIn: parent
-                text: screen.viewOnly ? qsTr("VIEW ONLY") : screen.sweeping ? qsTr("SWEEPING") : qsTr("TAP TO TUNE")
+                text: screen.viewOnly ? qsTr("VIEW ONLY") : screen.sweeping ? qsTr("SWEEPING") : Desktop.text(qsTr("TAP TO TUNE"), qsTr("CLICK TO TUNE"))
                 font.family: Theme.mono
                 font.pixelSize: Theme.fontSize(11)
                 font.letterSpacing: 1.4

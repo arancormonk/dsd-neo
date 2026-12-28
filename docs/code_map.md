@@ -50,6 +50,12 @@ Generated (do not edit/commit):
     counts from the moment the session exists: the process-wide stop latches are cleared only when none came first.
   - `decoder_host_desktop.*`: the `DecoderHost`. A session has a thread of its own with an 8 MB stack (macOS gives a thread
     512 KB), joined before the UI hears of its end, so a start made on that finds the way free.
+    Saves one recording at a time on another thread, which the close waits for as for any file being written; a cancel or
+    `abortDocumentTransfers()` stops it at its next piece and leaves no file.
+    `receiverKinds()` names the receivers this build opens, from its own feature macros.
+  - `window_place.*`: the window's first size, and its size, place and fill as it was left, in the settings file under
+    `desktopWindow/` (this computer's own: no backup carries it). `Main.qml` leaves a desktop's window hidden until the
+    program has placed it. A place no screen shows any more is dropped; Wayland tells and takes none.
   - `quit_coordinator.*`, `quit_signals.*`: the one way the app closes. The close button (whatever is open:
     `DecoderHost::closeQuits()`), Ctrl+Q, SIGINT, SIGTERM, SIGHUP and a restore's `quitApp()` refuse further starts, stop
     the session, let the UI save its last rows (`UiController::settleForQuit()`), wait for files being read or written and
@@ -70,6 +76,9 @@ Generated (do not edit/commit):
   - `startup_message.*`: why no window opens, in a small one of its own.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
     stores are its own and are removed.
+- `Desktop.qml` (`src/ui/qt/qml`) is where the shared UI asks what differs from a phone: the words
+  (`Desktop.text(phone, computer)`), the receivers offered (`opens()`, `firstKind()`, `hasReceiver`) and how wide a page's column grows.
+  `ui_words.h` does the words for the UI's C++; `main.cpp` turns it to a computer's.
 - Extra decoder options may not take what the window decides (`session_args_window_extra_error()`).
 
 ## Engine

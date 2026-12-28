@@ -491,7 +491,7 @@ Item {
                 objectName: "callRecordingsDeleteFailures"
                 width: parent.width
                 visible: screen.failuresShown > 0
-                text: Util.deleteFailuresText(screen.failuresShown, screen.failureReason)
+                text: Util.deleteFailuresText(screen.failuresShown, screen.failureReason, Desktop.on)
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 font.family: Theme.sans

@@ -54,6 +54,7 @@
 #include <dsd-neo/runtime/tetra_rate.h>
 
 #include "app_prefs.h"
+#include "ui_words.h"
 
 namespace dsd_qt {
 
@@ -1501,7 +1502,8 @@ session_args_structure_text(const SessionArgsFault& fault, const QString& name, 
     switch (fault.field) {
         case SessionArgsField::AppExtras:
             text = QStringLiteral("The Extra decoder arguments in Settings were refused%1.").arg(why);
-            then = QStringLiteral(" Edit them, then tap Retry.");
+            then = ui_words(QStringLiteral(" Edit them, then tap Retry."),
+                            QStringLiteral(" Edit them, then click Retry."));
             break;
         case SessionArgsField::SystemExtras:
             text = QStringLiteral("%1 has Extra decoder arguments the decoder refuses%2.").arg(who, why);

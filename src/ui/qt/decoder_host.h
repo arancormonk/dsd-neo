@@ -127,6 +127,7 @@ class DecoderHost : public QObject {
     /* GPS site roaming (#786): the Stopping on screen is a roaming switch's, which a user stop() still ends for good. */
     Q_PROPERTY(bool switchStopping READ switchStopping NOTIFY sessionStateChanged)
     Q_PROPERTY(bool closeQuits READ closeQuits CONSTANT)
+    Q_PROPERTY(QStringList receiverKinds READ receiverKinds CONSTANT)
     Q_PROPERTY(bool stopsWhileStarting READ stopsWhileStarting CONSTANT)
     Q_PROPERTY(bool closingSlowly READ closingSlowly NOTIFY closingSlowlyChanged)
 
@@ -279,6 +280,12 @@ class DecoderHost : public QObject {
         return false;
     }
 
+    /** @brief The kinds of receiver this build opens, of "usb" (RTL-SDR), "airspy" and "rtltcp". */
+    virtual QStringList
+    receiverKinds() const {
+        return {QStringLiteral("usb"), QStringLiteral("airspy"), QStringLiteral("rtltcp")};
+    }
+
     /** @brief Whether stop() is taken in Starting too, so a source that never answers can be given up. */
     virtual bool
     stopsWhileStarting() const {
@@ -403,8 +410,11 @@ class DecoderHost : public QObject {
         return false;
     }
 
-    /** @brief The licences screen's first section: where the source code of the Qt version built with is. */
-    Q_INVOKABLE static QString qtSourceNotice();
+    /**
+     * @brief The licences screen's first section: where the source code of the Qt version built with is, and whether
+     * the package carries Qt (licenseFiles()) or the computer has its own.
+     */
+    Q_INVOKABLE QString qtSourceNotice() const;
     /**
      * @brief The license and notice files the package carries, as the names noticeDirectory()'s index gives them
      * (notice-index.txt, one path under the folder per line), in its order; none without a folder or an index.

@@ -272,6 +272,8 @@ ModalSheet {
             DecodeChip {
                 required property var modelData
                 objectName: "appReceiverKind_" + (modelData.key.length ? modelData.key : "saved")
+                // A stored choice keeps showing the kind it is on.
+                visible: Desktop.opens(modelData.key) || selected
                 text: modelData.label
                 selected: sheet.kind === modelData.key
                 onClicked: sheet.chooseKind(modelData.key)

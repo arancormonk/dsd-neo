@@ -30,6 +30,9 @@ Item {
             prefs.onboardingDone = true;
             loader.active = true;
             tryCompare(loader, "status", Loader.Ready);
+            // A desktop's program shows the window, once it has given it its place.
+            compare(app.visible, !desktop);
+            app.visible = true;
             waitForRendering(app.contentItem);
         }
         function named(name) {

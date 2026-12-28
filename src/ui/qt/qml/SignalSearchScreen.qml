@@ -134,7 +134,7 @@ Item {
     }
     /** Fill the receiver as Home opens the screen; that is not an edit. */
     function seed(type, hostName, portNumber) {
-        sourceType = type;
+        sourceType = Desktop.firstKind(type);
         host = hostName;
         setPort(portNumber);
         openedSource = sourceValue();
@@ -780,7 +780,8 @@ Item {
         Row {
             width: parent.width
             spacing: 12
-            IconButton { objectName: "searchBack"; icon: "back"; accessibleName: qsTr("Back"); onClicked: screen.requestClose() }
+            // A desktop has nothing behind a running search: Stop ends it.
+            IconButton { objectName: "searchBack"; visible: !Desktop.on || !screen.sessionActive; icon: "back"; accessibleName: qsTr("Back"); onClicked: screen.requestClose() }
             ReadableText {
                 heading: true
                 anchors.verticalCenter: parent.verticalCenter
@@ -874,6 +875,16 @@ Item {
                     font.family: Theme.sans
                     font.pixelSize: Theme.fontSize(14)
                 }
+                ReadableText {
+                    objectName: "searchNoReceiver"
+                    width: parent.width
+                    visible: !Desktop.hasReceiver
+                    text: Desktop.noReceiverText
+                    wrapMode: Text.Wrap
+                    font.family: Theme.sans
+                    font.pixelSize: Theme.fontSize(14)
+                    color: Theme.alert
+                }
                 Flow {
                     width: parent.width
                     visible: !screen.appReceiverSet
@@ -882,6 +893,9 @@ Item {
                         model: [{ key: "usb", label: qsTr("USB dongle") }, { key: "airspy", label: "Airspy" }, { key: "rtltcp", label: "RTL-TCP" }]
                         DecodeChip {
                             required property var modelData
+                            objectName: "searchSource_" + modelData.key
+                            // A running session's receiver shows whatever it is.
+                            visible: Desktop.opens(modelData.key) || selected
                             text: modelData.label
                             selected: screen.sourceType === modelData.key
                             onClicked: screen.sourceType = modelData.key
@@ -1571,7 +1585,7 @@ Item {
             objectName: "searchStartPause"
             width: screen.sessionActive ? (parent.width - 12) / 2 : parent.width
             text: !screen.sessionActive ? qsTr("Start search") : screen.phase === 6 ? qsTr("Resume") : qsTr("Pause")
-            enabled: searchModel && (!screen.sessionActive || screen.phase !== 7)
+            enabled: searchModel && (screen.sessionActive ? screen.phase !== 7 : Desktop.hasReceiver)
             onClicked: {
                 if (screen.sessionActive) {
                     if (screen.phase === 6)

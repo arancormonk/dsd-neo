@@ -120,22 +120,35 @@ abort_handed_out(const std::vector<std::weak_ptr<Transport>>& handedOut) {
     }
 }
 
-/** @brief Where the source code of the Qt version this app is built with is, named from Qt's own version macros, and
- * the packaged file with the directions written from the build's Qt kit (the Public Suffix List's pinned source). */
+/** @brief Where the source code of the Qt version this app is built with is, named from Qt's own version macros, and, for
+ * an app that is @p packaged with Qt, the file with the directions written from the build's Qt kit (the Public Suffix
+ * List's pinned source). */
 QString
-qt_source_notice() {
+qt_source_notice(bool packaged) {
     const QString series = QStringLiteral("%1.%2").arg(QT_VERSION_MAJOR).arg(QT_VERSION_MINOR);
     const QString version = QStringLiteral("%1.%2").arg(series).arg(QT_VERSION_PATCH);
+#ifdef Q_OS_ANDROID
+    const QString parts = QStringLiteral("libraries, plugins and Android code");
+#else
+    const QString parts = QStringLiteral("libraries and plugins");
+#endif
+    const QString use =
+        packaged ? QStringLiteral(
+                       "This app includes Qt %1 (The Qt Company Ltd. and other contributors) under the GNU Lesser "
+                       "General Public License version 3, whose text is licenses/LGPL-3.0-only.txt in the list below. "
+                       "That license adds permissions to the GNU General Public License version 3, whose text is "
+                       "LICENSE. dsd-neo applies no patches to Qt: the app carries Qt's %2 as Qt %1 publishes them.")
+                       .arg(version, parts)
+                 : QStringLiteral(
+                       "This app was built with Qt %1 (The Qt Company Ltd. and other contributors), used under the GNU "
+                       "Lesser General Public License version 3. It carries no copy of Qt: it runs on the one "
+                       "installed on this computer. The licenses of dsd-neo and of the code it contains are LICENSE "
+                       "and the LICENSES folder in its source code, https://github.com/arancormonk/dsd-neo.")
+                       .arg(version);
     QStringList lines{
         QStringLiteral("Qt source code"),
         QString(),
-        QStringLiteral(
-            "This app includes Qt %1 (The Qt Company Ltd. and other contributors) under the GNU Lesser "
-            "General Public License version 3, whose text is licenses/LGPL-3.0-only.txt in the list below. That "
-            "license adds permissions to the GNU General Public License version 3, whose text is LICENSE. dsd-neo "
-            "applies no patches to Qt: the app carries Qt's libraries, plugins and Android code as Qt %1 "
-            "publishes them.")
-            .arg(version),
+        use,
         QString(),
         QStringLiteral("The complete source code of Qt %1 is in Qt's official archive:").arg(version),
     };
@@ -147,6 +160,9 @@ qt_source_notice() {
     lines.append(QStringLiteral("While Qt %1 is a current release, the same files are also under "
                                 "https://download.qt.io/official_releases/qt/%2/%1/submodules/.")
                      .arg(version, series));
+    if (!packaged) {
+        return lines.join(QLatin1Char('\n'));
+    }
     lines.append(QString());
     lines.append(QStringLiteral("licenses/Qt-SOURCE.txt in the list below gives these directions as the release "
                                 "does, written from the Qt kit the app was built with. It also names the source form "
@@ -246,8 +262,8 @@ DecoderHost::copyText(const QString& text) const {
 }
 
 QString
-DecoderHost::qtSourceNotice() {
-    return qt_source_notice();
+DecoderHost::qtSourceNotice() const {
+    return qt_source_notice(!noticeDirectory().isEmpty());
 }
 
 QStringList

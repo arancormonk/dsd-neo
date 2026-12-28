@@ -300,7 +300,7 @@ ModalSheet {
         width: parent.width
         visible: sheet.listed && sheet.opened.yours === true && !sheet.opened.hidden
         // What was typed goes: asked twice, as a talkgroup's Remove is.
-        text: sheet.removeArmed ? qsTr("Tap again to remove") : qsTr("Remove")
+        text: sheet.removeArmed ? Desktop.text(qsTr("Tap again to remove"), qsTr("Click again to remove")) : qsTr("Remove")
         enabled: !sheet.pending && !sheet.readOnly
         onClicked: {
             if (!sheet.removeArmed) {

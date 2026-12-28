@@ -13,9 +13,37 @@ Item {
     signal networkSource
 
     // B6: where the host brokers USB access the card names the receiver it
-    // reports (RTL-SDR or Airspy) through the shared status; the desktop opens
-    // its receiver itself and keeps its wording.
+    // reports (RTL-SDR or Airspy) through the shared status. A desktop opens its
+    // receiver itself when a session starts, so the card says what can be used
+    // and claims nothing about what is plugged in.
     readonly property bool brokered: !!decoderHost && decoderHost.localDeviceBrokered === true
+
+    readonly property bool usbKinds: Desktop.opens("usb") || Desktop.opens("airspy")
+    readonly property string receiverHeadline: usbKinds ? qsTr("Plug in your receiver") : Desktop.hasReceiver ? qsTr("Use a receiver on the network") : qsTr("Use network audio or a file")
+    readonly property string receiverDetail: {
+        if (Desktop.opens("usb") && Desktop.opens("airspy"))
+            return qsTr("An RTL-SDR, or an Airspy R2 or Mini. No receiver? Use one on the network, or replay a file.");
+        if (Desktop.opens("usb"))
+            return qsTr("An RTL-SDR. No receiver? Use one on the network, or replay a file.");
+        if (Desktop.opens("airspy"))
+            return qsTr("An Airspy R2 or Mini. No receiver? Use one on the network, or replay a file.");
+        return Desktop.hasReceiver ? qsTr("This version of DSD-neo was built without USB receivers.") : Desktop.noReceiverText;
+    }
+    readonly property string sourceStep: usbKinds ? qsTr("Connect USB, use a network source, or replay a file") : qsTr("Use a network source, or replay a file")
+
+    // Tab onto a control below the window's edge brings it into view.
+    function revealFocus() {
+        var window = screen.Window.window;
+        if (window)
+            Theme.revealFocus(body, body.contentItem, window.activeFocusItem);
+    }
+    Connections {
+        target: Desktop.on ? screen.Window.window : null
+        function onActiveFocusItemChanged() {
+            if (screen.visible)
+                Qt.callLater(screen.revealFocus);
+        }
+    }
 
     DeviceStatus {
         id: deviceStatus
@@ -41,6 +69,8 @@ Item {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: Theme.screenPadding
+            anchors.leftMargin: Desktop.sideMargin(screen.width)
+            anchors.rightMargin: Desktop.sideMargin(screen.width)
             anchors.topMargin: 64
             spacing: 24
 
@@ -67,6 +97,7 @@ Item {
 
             Text {
                 id: heroLead
+                objectName: "onboardingLead"
                 // Issue #902: its reach for the keyboard (PressGate).
                 readonly property bool inReach: heroLead.Accessible.focusable
                 Accessible.role: !navigationAllowed || !visible ? Accessible.Pane : Accessible.StaticText
@@ -75,7 +106,7 @@ Item {
                 readonly property bool navigationAllowed: Navigation.allows(screen)
                 Accessible.ignored: !navigationAllowed || !visible
                 width: parent.width
-                text: qsTr("Police, fire, EMS and ham digital radio — decoded live on your phone.")
+                text: Desktop.text(qsTr("Police, fire, EMS and ham digital radio — decoded live on your phone."), qsTr("Police, fire, EMS and ham digital radio — decoded live on your computer."))
                 font.family: Theme.sans
                 font.pixelSize: Theme.fontSize(15)
                 color: Theme.textSecondary
@@ -87,7 +118,7 @@ Item {
                 spacing: 16
 
                 Repeater {
-                    model: [qsTr("Connect USB, use a network source, or replay a file"), qsTr("Pick a system near you"), qsTr("Listen")]
+                    model: [screen.sourceStep, qsTr("Pick a system near you"), qsTr("Listen")]
 
                     Row {
                         width: parent.width
@@ -149,6 +180,8 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.margins: Theme.screenPadding
+            anchors.leftMargin: Desktop.sideMargin(screen.width)
+            anchors.rightMargin: Desktop.sideMargin(screen.width)
             y: Math.max(topBlock.y + topBlock.height + 32, body.height - height - 22)
             spacing: 14
 
@@ -172,7 +205,7 @@ Item {
                         Accessible.ignored: !navigationAllowed || !visible
                         objectName: "dongleStatusTitle"
                         width: parent.width
-                        text: screen.brokered ? deviceStatus.headline : qsTr("RTL-SDR dongle connected")
+                        text: screen.brokered ? deviceStatus.headline : screen.receiverHeadline
                         wrapMode: Text.Wrap
                         font.family: Theme.sans
                         font.pixelSize: Theme.fontSize(15)
@@ -190,7 +223,7 @@ Item {
                         Accessible.ignored: !navigationAllowed || !visible
                         objectName: "dongleStatusText"
                         width: parent.width
-                        text: screen.brokered ? deviceStatus.detailText : decoderHost.localDeviceStatus || "RTL2832U · USB-OTG · " + qsTr("ready")
+                        text: screen.brokered ? deviceStatus.detailText : screen.receiverDetail
                         // Can name the USB device as it names itself.
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
@@ -211,6 +244,7 @@ Item {
 
             Text {
                 id: closingNote
+                objectName: "onboardingHubNote"
                 // Issue #902: its reach for the keyboard (PressGate).
                 readonly property bool inReach: closingNote.Accessible.focusable
                 Accessible.role: !navigationAllowed || !visible ? Accessible.Pane : Accessible.StaticText
@@ -218,6 +252,7 @@ Item {
                 Accessible.focusable: navigationAllowed && visible
                 readonly property bool navigationAllowed: Navigation.allows(screen)
                 Accessible.ignored: !navigationAllowed || !visible
+                visible: !Desktop.on
                 width: parent.width
                 text: qsTr("Long sessions? A powered OTG hub keeps the dongle fed and your battery out of it.")
                 font.family: Theme.sans
@@ -233,6 +268,7 @@ Item {
             }
 
             OutlineButton {
+                objectName: "onboardingNetworkSource"
                 width: parent.width
                 text: qsTr("Use a network source or file")
                 onClicked: screen.networkSource()

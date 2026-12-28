@@ -180,7 +180,7 @@ Item {
         var failures = recordingStatus.failures;
         if (failures > 0) {
             var kind = recordingStatus.lastError;
-            var why = kind === "write" && recordings.lowSpace ? qsTr("This phone's storage is full.")
+            var why = kind === "write" && recordings.lowSpace ? Desktop.text(qsTr("This phone's storage is full."), qsTr("The disk is full."))
                 : kind === "write" ? qsTr("Writing the file failed.")
                 : kind === "open" ? qsTr("The file couldn't be created.")
                 : qsTr("The file couldn't be finished. It's kept, and shows under Unfinished recordings after DSD-neo restarts.");
@@ -197,11 +197,11 @@ Item {
         if (!recordings.available)
             notes.push({text: Util.recordingStorageAwayText(), problem: true});
         else if (recordings.lowSpace && prefs.recordCalls)
-            notes.push({text: recordings.freeBytes >= 0 ? qsTr("Only %1 free on this phone. Calls stop recording when it's full.").arg(Util.sizeText(recordings.freeBytes)) : qsTr("This phone is low on space. Calls stop recording when it's full."), problem: true});
+            notes.push({text: recordings.freeBytes >= 0 ? Desktop.text(qsTr("Only %1 free on this phone. Calls stop recording when it's full."), qsTr("Only %1 free on the disk. Calls stop recording when it's full.")).arg(Util.sizeText(recordings.freeBytes)) : Desktop.text(qsTr("This phone is low on space. Calls stop recording when it's full."), qsTr("The disk is low on space. Calls stop recording when it's full.")), problem: true});
         if (recordings.removedByLimit > 0)
             notes.push({text: Util.removedByLimitText(recordings.removedByLimit), problem: false});
         if (recordings.deleteFailures > 0)
-            notes.push({text: Util.deleteFailuresText(recordings.deleteFailures, recordings.lastDeleteError), problem: true});
+            notes.push({text: Util.deleteFailuresText(recordings.deleteFailures, recordings.lastDeleteError, Desktop.on), problem: true});
         if (recordings.deletesCancelled > 0)
             notes.push({text: Util.deletesCancelledText(), problem: true});
         if (recordings.deletesSkipped > 0)
@@ -545,7 +545,7 @@ Item {
                             objectName: "settingsAppearanceNote"
                             width: parent.width
                             visible: prefs.appearance === 0
-                            text: qsTr("Follows your phone's dark mode schedule.")
+                            text: Desktop.text(qsTr("Follows your phone's dark mode schedule."), qsTr("Follows your computer's light or dark mode."))
                             font.family: Theme.sans
                             font.pixelSize: Theme.fontSize(12)
                             color: Theme.textSubdued
@@ -752,6 +752,8 @@ Item {
 
                     ToggleRow {
                         objectName: "backgroundListeningToggle"
+                        // A desktop window that closes ends the session.
+                        visible: !Desktop.on
                         title: qsTr("Keep listening in background")
                         subtitle: qsTr("Notification controls are available when permission is allowed")
                         checked: prefs.backgroundListening
@@ -1523,7 +1525,7 @@ Item {
                         enabled: available
                         showCaret: available
                         title: qsTr("Restore from backup")
-                        subtitle: !backup.restoreAllowed && decoderHost.sessionActive ? qsTr("Stop listening to restore") : backup.restorePending ? qsTr("A restore is waiting to finish") : qsTr("Replaces your setup on this phone")
+                        subtitle: !backup.restoreAllowed && decoderHost.sessionActive ? qsTr("Stop listening to restore") : backup.restorePending ? qsTr("A restore is waiting to finish") : Desktop.text(qsTr("Replaces your setup on this phone"), qsTr("Replaces your setup on this computer"))
                         onTapped: screen.restoreBackupRequested()
                     }
 

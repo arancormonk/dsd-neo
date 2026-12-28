@@ -101,7 +101,10 @@ archive_url(const QString& module) {
 
 void
 test_qt_source_section() {
+    QTemporaryDir dir;
     NoticeHost host;
+    host.folder = dir.path();
+    CHECK(write_file(host.folder + QStringLiteral("/notice-index.txt"), "LICENSE\n"), "fixture");
     const QString text = host.qtSourceNotice();
     CHECK(text.startsWith(QStringLiteral("Qt source code\n")), "the section is headed as where Qt's source code is");
     CHECK(text.contains(QStringLiteral("This app includes Qt %1 ").arg(qt_version())),
@@ -118,6 +121,8 @@ test_qt_source_section() {
     CHECK(text.contains(QStringLiteral("Public Suffix List")),
           "which name the source form of the Public Suffix List at the commit the app carries");
     CHECK(text.size() < 2000, "the section is short: no notice file's text is part of it");
+    CHECK(QFile::remove(host.folder + QStringLiteral("/notice-index.txt")) && host.licenseFiles().isEmpty(), "fixture");
+    CHECK(host.qtSourceNotice() == text, "a package whose list cannot be read still includes Qt");
 }
 
 void
@@ -166,7 +171,15 @@ test_no_index() {
           "and reads none");
     host.folder.clear();
     CHECK(host.licenseFiles().isEmpty(), "nor does a host whose package carries no notice folder");
-    CHECK(host.qtSourceNotice().startsWith(QStringLiteral("Qt source code\n")), "Qt's source is named either way");
+    const QString text = host.qtSourceNotice();
+    CHECK(text.startsWith(QStringLiteral("Qt source code\n")) && text.contains(archive_url(QStringLiteral("qtbase"))),
+          "Qt's source is named either way");
+    CHECK(text.contains(QStringLiteral("built with Qt %1 ").arg(qt_version()))
+              && text.contains(QStringLiteral("GNU Lesser General Public License version 3"))
+              && !text.contains(QStringLiteral("This app includes Qt")),
+          "but an app with no package of its own does not say it carries Qt");
+    CHECK(!text.contains(QStringLiteral("licenses/")) && !text.contains(QStringLiteral("list below")),
+          "nor points at files that are not there");
 }
 
 } // namespace
