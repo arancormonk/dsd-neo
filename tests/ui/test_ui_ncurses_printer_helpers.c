@@ -36,6 +36,7 @@
 #include <dsd-neo/core/tetra_publication.h>
 #include <dsd-neo/core/time_format.h>
 #include <dsd-neo/dsp/demod_pipeline.h>
+#include <dsd-neo/dsp/fsk_modem.h>
 #include <dsd-neo/protocol/edacs/edacs_afs.h>
 #include <dsd-neo/protocol/m17/m17_parse.h>
 #include <dsd-neo/protocol/p25/p25_callsign.h>
@@ -883,6 +884,7 @@ static int g_channel_bandwidth_dsp_limited;
 static int g_output_kind = DSD_FRONTEND_RTL_OUTPUT_AUDIO_MONITOR;
 static int g_stream_active;
 static int g_demod_rate_hz;
+static int g_complex_rate_hz;
 /* The demodulator kind of the published analog width (DSD_ANALOG_DEMOD_*), or -1 for none (issue #524). */
 static int g_channel_analog_kind = DSD_ANALOG_DEMOD_FM;
 /* How often a line fetched the metrics: the audio input lines read none (issue #621). */
@@ -942,6 +944,7 @@ dsd_app_frontend_get_metrics_for_snapshot(const dsd_opts* opts, const dsd_state*
     out->channel_bandwidth_dsp_limited = g_channel_bandwidth_dsp_limited;
     out->stream_active = g_stream_active;
     out->demod_rate_hz = g_demod_rate_hz;
+    out->complex_rate_hz = g_complex_rate_hz;
     out->channel_analog_kind = g_channel_analog_kind;
     return 0;
 }
@@ -2632,11 +2635,88 @@ test_input_level_policy(void) {
     opts.audio_in_type = AUDIO_IN_SYMBOL_BIN;
     assert(ui_compute_input_level_and_color(&opts, &state) == 50);
 
+    /* A radio's discriminator gives the same counts per hertz at every DSP bandwidth: a 1800 Hz outer symbol, C4FM's full
+       deviation, reads half scale, a quieter one less, and one past twice that deviation full scale. */
     opts.audio_in_type = AUDIO_IN_RTL;
-    opts.rtl_dsp_bw_khz = 48;
-    state.max = 0.075f;
-    assert(ui_compute_input_level_and_color(&opts, &state) == 50);
+    static const int k_bandwidths_khz[] = {8, 24, 48, 72};
+    for (size_t i = 0; i < sizeof k_bandwidths_khz / sizeof k_bandwidths_khz[0]; i++) {
+        opts.rtl_dsp_bw_khz = k_bandwidths_khz[i];
+        state.max = 1800.0f * DSD_FSK_DISCRIMINATOR_COUNTS_PER_HZ;
+        assert(ui_compute_input_level_and_color(&opts, &state) == 50);
+        state.max = 900.0f * DSD_FSK_DISCRIMINATOR_COUNTS_PER_HZ;
+        assert(ui_compute_input_level_and_color(&opts, &state) == 25);
+        state.max = 4000.0f * DSD_FSK_DISCRIMINATOR_COUNTS_PER_HZ;
+        assert(ui_compute_input_level_and_color(&opts, &state) == 100);
+    }
 }
+
+#ifdef USE_RADIO
+/* A DSP rate too narrow for the decoders in force has a row of its own under the receiver's rows, and in the compact
+   status block, while the FSK discriminator runs at it, whole at 80 columns: not on CQPSK, not with the stream stopped,
+   not at a rate that fits, and not for a mode a narrow channel carries. */
+static void
+test_fsk_bandwidth_row(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    DSD_MEMSET(&state, 0, sizeof(state));
+    static const char k_narrow[] = "\n| DSP rate 8 kHz is too narrow for 12.5 kHz channels; use DSP-BW 24 or 48\n";
+    opts.audio_in_type = AUDIO_IN_RTL;
+    opts.rtl_dsp_bw_khz = 8;
+    opts.frame_dmr = 1;
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "rtl");
+    g_stub_max_x = 80;
+    g_stream_active = 1;
+    g_output_kind = DSD_FRONTEND_RTL_OUTPUT_FSK_DISCRIMINATOR;
+    g_complex_rate_hz = 8000;
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_contains(k_narrow);
+    reset_printw_capture();
+    ui_render_compact_status_section(&opts, &state, 0);
+    assert_capture_contains(k_narrow);
+
+    g_complex_rate_hz = 16000;
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_contains("\n| DSP rate 16 kHz is marginal for DMR and P25 Phase 2; use DSP-BW 24 or 48\n");
+    g_complex_rate_hz = 24000;
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    ui_render_compact_status_section(&opts, &state, 0);
+    assert_capture_lacks("; use DSP-BW 24 or 48");
+
+    g_complex_rate_hz = 8000;
+    /* In Level is the discriminator's: hidden on CQPSK symbols, whatever slicer a -m lock keeps (rf_mod 2). */
+    state.rf_mod = 2;
+    reset_printw_capture();
+    ui_render_compact_status_section(&opts, &state, 47);
+    assert_capture_contains("In [47%]");
+    g_output_kind = DSD_FRONTEND_RTL_OUTPUT_SYMBOL_CQPSK;
+    reset_printw_capture();
+    ui_render_compact_status_section(&opts, &state, 47);
+    assert_capture_lacks("In [");
+    state.rf_mod = 0;
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_lacks("; use DSP-BW 24 or 48");
+    g_output_kind = DSD_FRONTEND_RTL_OUTPUT_FSK_DISCRIMINATOR;
+    g_stream_active = 0;
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_lacks("; use DSP-BW 24 or 48");
+    g_stream_active = 1;
+    opts.frame_dmr = 0;
+    opts.frame_nxdn48 = 1;
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_lacks("; use DSP-BW 24 or 48");
+
+    g_stream_active = 0;
+    g_complex_rate_hz = 0;
+    g_output_kind = DSD_FRONTEND_RTL_OUTPUT_AUDIO_MONITOR;
+}
+#endif
 
 static void
 test_compact_status_section_rendering(void) {
@@ -6948,6 +7028,9 @@ main(void) {
     test_am_channel_field_rendering();
     test_demod_symbol_rate_helpers();
     test_input_level_policy();
+#ifdef USE_RADIO
+    test_fsk_bandwidth_row();
+#endif
     test_compact_status_section_rendering();
     test_scanner_status_row_rendering();
     test_scan_voice_gate_status_rendering();

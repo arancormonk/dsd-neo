@@ -1121,7 +1121,9 @@ typedef struct {
     int channel_profile;
     int ted_sps;    /* the TED the decoder queues with it, timed for the output rate it read */
     int via_retune; /* 0: a live request; 1: a retune profile landed as an external backend's retune does; 2: one the
-                       controller lands and finalizes; 3: a controller finalize with no profile (a PPM correction) */
+                       controller lands and finalizes; 3: a controller finalize with no profile (a PPM correction);
+                       4: the bare CQPSK toggle; 5: a digital decode's live request taken with an analog family
+                       request queued before it */
 } rtl_stream_test_profile_step;
 
 typedef struct {
@@ -1137,7 +1139,9 @@ typedef struct {
     int published_complex_rate_hz;
     int published_ted_sps;
     int published_tetra_stage;
-    int generation_moved; /* the output generation moved: the ring the decoder reads was dropped */
+    int generation_moved;    /* the output generation moved: the ring the decoder reads was dropped */
+    int resamp_hist_kept;    /* the output resampler still holds what it held before the step */
+    int change_number_moved; /* the step counted as a change of the receive chain (rtl_stream_receive_change_seq()) */
 } rtl_stream_test_profile_step_result;
 
 /* rtl_stream_test_live_rate_chain()'s open for @p opts (no read-back other than the device's rate), then each of the
@@ -1218,7 +1222,7 @@ int rtl_stream_test_passes_for_actual_rate(uint32_t actual_rate_hz, int rate_in_
 int rtl_stream_test_capture_plan(int dsp_bw_hz, uint32_t* out_capture_rate_hz, int* out_passes, int* out_rate_out_hz);
 /* The stream start's DSP rate warnings at @p dsp_rate_hz for a stream on CQPSK or not (@p cqpsk); returns 1 when it
  * warned that TETRA cannot run there. */
-int rtl_stream_test_warn_low_dsp_bw(const dsd_opts* opts, int dsp_rate_hz, int cqpsk);
+int rtl_stream_test_warn_low_dsp_bw(const dsd_opts* opts, int dsp_rate_hz, int fsk);
 /* Logs the derived-SPS line the rate-chain log writes for an output rate, as stream open logs it, and writes it to
  * @p info (empty when there is none). It is the only line the rate-chain log writes about samples per symbol. */
 void rtl_stream_test_log_sps_line(unsigned int out_hz, int frame_tetra, char* info, size_t info_size);

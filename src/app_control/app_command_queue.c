@@ -7607,15 +7607,15 @@ ui_publish_profile_timed(const dsd_opts* opts, dsd_state* state, dsd_decode_mode
  * request applies the row's own CQPSK state, whatever DSD_NEO_CQPSK says, over the output chain the stream opened on.
  * A CQPSK row's timing loop then runs at the demod rate the stream published at its start
  * (rtl_stream_get_request_rate_hz()), not at the resampled output of a stream that opened on the FSK discriminator or
- * the analog monitor. Anything else (an FSK row, whose samples leave at the rate the stream delivers now, which only an
- * open, a family switch, a retune or a landing resamples anew; an analog row; the M17 encoder's analog front end) keeps
- * the rate the stream delivers.
+ * the analog monitor. An FSK row's samples leave at the rate the discriminator runs the row's symbol rate at
+ * (rtl_stream_output_rate_for_family()), which a stream that opened on CQPSK takes up as the row's profile lands.
+ * Anything else (an analog row; the M17 encoder's analog front end) keeps the rate the stream delivers.
  *
  * The row's own CQPSK state is the one the publish asks for (dsd_scan_mode_cqpsk_explicit(), issue #583): the
  * decoder's, unless the row is a trunk-scan DMR or NXDN target, which runs CQPSK off whatever rf_mod a -mq lock left
- * it on. Such a target is asked for the FSK discriminator, and reads the rate the stream delivers, not the demod rate
- * its decoder's inherited CQPSK would pick: under DSD_NEO_CQPSK=0 a stream that opened on FSK, resampled to 48 kHz,
- * would otherwise run it at 48 kHz timed for the demod rate.
+ * it on. Such a target is asked for the FSK discriminator, and reads that rate, not the demod rate its decoder's
+ * inherited CQPSK would pick: under DSD_NEO_CQPSK=0 a stream that opened on FSK, resampled to 48 kHz, would otherwise
+ * run it at 48 kHz timed for the demod rate.
  *
  * A row the publish lands on the digital family's landing is timed there by the publish itself instead
  * (svc_publish_symbol_profile(), issue #583): a front end still on the analog family,
@@ -7629,9 +7629,11 @@ ui_started_stream_rate(const dsd_opts* opts, const dsd_state* state, dsd_decode_
 #ifdef USE_RADIO
     int row_cqpsk = 0;
     (void)dsd_scan_mode_cqpsk_explicit(opts, state, &row_cqpsk);
-    if (opts->audio_in_type == AUDIO_IN_RTL && state->rtl_ctx && opts->analog_only != 1 && profile.symbol_rate_hz > 0
-        && row_cqpsk) {
-        const int rate_hz = rtl_stream_get_request_rate_hz();
+    if (opts->audio_in_type == AUDIO_IN_RTL && state->rtl_ctx && opts->analog_only != 1 && opts->m17encoder != 1
+        && profile.symbol_rate_hz > 0) {
+        const int rate_hz =
+            row_cqpsk ? rtl_stream_get_request_rate_hz()
+                      : (int)rtl_stream_output_rate_for_family(DSD_RX_FAMILY_DIGITAL, 0, profile.symbol_rate_hz, 1);
         if (rate_hz > 0) {
             return rate_hz;
         }

@@ -2038,7 +2038,9 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   with its own width, commits as staged. `dsd_scan_mode_prepare()` takes the row's option values (NULL = none) so the
   prepared settings a scanner tunes with already carry the row width; its callers are `channel_scan.c` and the
   `scan_mode_replay` / `analog_replay` hosts. A row's symbol timing is computed for the output rate its tune lands on,
-  `dsd_scan_mode_symbol_timing_rate_hz()`: the live rate, except while the RTL front end still runs the analog family
+  `dsd_scan_mode_symbol_timing_rate_hz()`: the rate the stream runs the row's own profile at once it applies (a digital
+  row's, by `output_rate_for_family`: below 48 kHz the FSK discriminator is resampled and CQPSK is not), else the live
+  rate; and by the landing's rule while the RTL front end still runs the analog family
   after an analog row, or the work already outstanding lands a family (`family_landing_after_pending`, issue #583: an
   analog retune or request, or a retune that carries the digital family, which lands that family's prediction even on
   a front end already digital, the row's own included when a command re-times the row before it lands), when a
@@ -10047,9 +10049,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   be), whatever `DSD_NEO_CQPSK` says, over the output chain the stream opened
   on: a CQPSK row's timing
   loop runs at the demod rate the stream published at its start (`rtl_stream_get_request_rate_hz()`), not at the
-  resampled output of a stream that opened on the FSK discriminator or the monitor, and an FSK row's samples leave at
-  the rate the stream delivers now (only an open, a family switch, a retune or a landing designs the resampler again),
-  which times it and anything else. For the same
+  resampled output of a stream that opened on the FSK discriminator or the monitor, an FSK row's samples leave at the
+  rate the discriminator runs its symbol rate at (`rtl_stream_output_rate_for_family()`), which a stream that opened on
+  CQPSK takes up as the profile lands, and anything else keeps the rate the stream delivers. For the same
   reason a reopen that starts under a scan row held only the configured settings to the rate the new device delivers,
   so before the scope resumes the new stream is asked for the analog monitor the row puts back
   (`ui_scan_row_resumed_monitor()`: the kind of the row's class, read with `dsd_scan_mode_row()` while suspended, and
@@ -14149,8 +14151,15 @@ Key public headers:
     plan and warn about nothing. CQPSK cannot time a complex rate with no whole number of samples per symbol (at least
     2) for the active profile: the Gardner period is clamped around the rounded SPS and slips symbols, so the warning
     says it cannot, with the DSP bandwidths that give that symbol rate a whole number (P25 Phase 2 at 12 kHz has 2 and
-    is not warned; TETRA's rate has its own warnings). The FSK decoder is judged at the rate digital_resample hands it
-    (`rtl_demod_digital_resample_target_for()`). The CQPSK stream gets no low-DSP-bandwidth warnings. The rate-chain
+    is not warned; TETRA's rate has its own warnings). The FSK decoder is judged at the rate the output resampler
+    hands it, when it runs. `rtl_demod_digital_resample_target_for()` holds the `digital_resample` policy: `auto`
+    resamples every rate below 48 kHz to the default 48 kHz target, whatever the symbol rate, so the frame-sync hunt
+    never moves the output rate there, and otherwise only a device-forced rate that gives the symbol rate no whole
+    number of samples (`DECODE_NARROW_BANDWIDTH` decodes DMR, EDACS and P25 C4FM through it). The CQPSK stream gets no low-DSP-bandwidth
+    warnings; the FSK ones come from `dsd_fsk_bandwidth_advice()` (`include/dsd-neo/runtime/fsk_bandwidth.h`,
+    `src/runtime/fsk_bandwidth.c`), which the stream start logs once and the terminal shows as a row while the stream
+    runs the discriminator at such a rate (`ui_render_fsk_bandwidth_row()`, full and compact view). Tests:
+    `RUNTIME_FSK_BANDWIDTH`, `UI_NCURSES_PRINTER_HELPERS_RADIO`. The rate-chain
     log's derived-SPS line (`stream_open_log_sps_line()`) is information only: its old "Output rate ... implies
     atypical SPS" warning, fixed 48 kHz-era windows that fired for every FSK session at 72 kHz, is gone, since the
     symbol timing scales to any whole number of samples per symbol and this warning covers a fractional one. Test:
@@ -15438,8 +15447,9 @@ Notes:
     samples per symbol are for the output rate of the channel it leaves, and tell the engine only that the tune is a
     P25 one (`dsd_engine_prepare_vc_rtl_chain()`); whether it drops the last voice channel's Phase 2 buffers follows its
     slot (`dsd_state::p25_p2_active_slot`), never those samples. A live request or an external backend's retune whose
-    new symbol rate moves the digital_resample decision on the FSK discriminator designs the output chain again
-    (`rtl_stream_follow_fsk_resample_decision()`; a controller retune's finalize does it anyway), so the decoder lands
+    new symbol rate moves the digital_resample decision on the FSK discriminator, or that moves
+    between CQPSK, whose symbols are never resampled, and the discriminator, designs the output chain again when the decision moved
+    (`rtl_stream_follow_output_chain()`; a controller retune's finalize does it anyway), so the decoder lands
     the rate it predicted. The analog
     family never runs
     CQPSK: a `-fA` open demodulates FM whatever `DSD_NEO_CQPSK` or the modulation say, as a switch to analog does. The
@@ -15479,7 +15489,8 @@ Notes:
     one owner, held for the whole landing: the landing waits while a controller reconfiguration (a PPM correction, a
     hop) runs, and the next one waits for the landing, so the two never redesign the resampler together.
     A retune without a family applies its symbol profile as
-    queued, as a digital-only session always has, over the output chain it finds, unless a live analog request or a
+    queued, as a digital-only session always has, over the output chain it finds unless it moves the digital_resample
+    decision (`rtl_stream_follow_output_chain()`), and unless a live analog request or a
     `-Y` scan leave counted after the profile was queued superseded it (above: then it lands its centre only). A live digital landing
     (`rtl_stream_request_digital_family_landing()`, issue #583: a republish, or a channel-scan leave, that timed the
     decoder for the digital family's landing because the analog family runs or outstanding work lands a family) lands
@@ -15493,15 +15504,16 @@ Notes:
     retune that carries one, attached before it, lands its centre only if it lands after the request was made, and one
     that landed first leaves the landing putting the front end on the same prediction again; a later family request
     replaces it in the queue. On the digital family a
-    symbol profile request applies the CQPSK state it asks for, `DSD_NEO_CQPSK` or not, and keeps the output chain the
-    stream runs: only an open, a family switch, a retune or a live landing designs the resampler again. Tests:
+    symbol profile request applies the CQPSK state it asks for, `DSD_NEO_CQPSK` or not, and designs the output chain again
+    where that moves the digital_resample decision, so the stream runs the output rate
+    `rtl_stream_output_rate_for_family()` names for its profile. Tests:
     `IO_RTL_ANALOG_FAMILY_SWITCH` (digital → analog → digital, and a `-fA` start switched to digital, each equal to a
     fresh open, loop state, monitor audio state, I/Q corrections and filter histories included, also under
     `DSD_NEO_CQPSK=0` and `=1` and with the channel filter off (`DSD_NEO_CHANNEL_LPF=0`, a 12 kHz DSP rate), with the
     stream keeping the options snapshot it opened with, for P25
     C4FM/CQPSK, DMR, NXDN48, dPMR and ProVoice (also at a 12 kHz DSP rate) at unforced and forced rates and D-STAR,
-    a CQPSK profile and a C4FM one after the switch each running the CQPSK state it asks for at the output rate the
-    switch set up, under either override,
+    a CQPSK profile and a C4FM one after the switch each running the CQPSK state it asks for at its own output rate,
+    under either override,
     the DSP menu's CQPSK toggle made twice after the switch landing where it lands on a fresh open, including
     from a `-fA` session a CQPSK toggle or a
     typed digital row had moved off the monitor output, or with a CQPSK toggle still queued when the digital mode is

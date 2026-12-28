@@ -1418,7 +1418,8 @@ fake_family_landing_after_pending(void) {
     return g_after_pending_answer;
 }
 
-/* A front end on CQPSK at 78125 Hz, where a switch to the digital family lands at 48 kHz. */
+/* A front end on CQPSK at 78125 Hz, where the FSK discriminator is resampled to 48 kHz, whether the digital family lands
+ * or a profile takes it there. */
 static unsigned int
 fake_live_output_rate(void) {
     return 78125U;
@@ -1426,16 +1427,18 @@ fake_live_output_rate(void) {
 
 static unsigned int
 fake_output_rate_for_family(int family, int cqpsk_enable, int symbol_rate_hz, int cqpsk_explicit) {
-    (void)cqpsk_enable;
     (void)symbol_rate_hz;
     (void)cqpsk_explicit;
-    return family == DSD_RX_FAMILY_DIGITAL ? 48000U : 0U;
+    if (family != DSD_RX_FAMILY_DIGITAL) {
+        return 0U;
+    }
+    return cqpsk_enable > 0 ? 78125U : 48000U;
 }
 
 /* A row timed while analog work is outstanding is timed for the digital family's landing and records it; its later
  * timings keep that landing without asking the stream again, even once the work has failed, until the engine spends
  * the decision on the row's retune. Entering or staging a row starts a new decision; an analog row, a row off RTL
- * input and a row timed at the live rate record 0; a resume re-times the row and records what it used. */
+ * input and a row whose tune lands no family record 0, the last timed for the output its profile runs; a resume re-times the row and records what it used. */
 static void
 test_row_timing_records_its_landing_decision(void) {
     dsd_opts* o = (dsd_opts*)calloc(1, sizeof(*o));
@@ -1464,16 +1467,22 @@ test_row_timing_records_its_landing_decision(void) {
     assert(s->samplesPerSymbol == 10 && dsd_scan_mode_timed_digital_family(s) == 1);
     assert(dsd_scan_mode_take_timed_digital_family(s) == 1);
     assert(dsd_scan_mode_timed_digital_family(s) == 0 && dsd_scan_mode_take_timed_digital_family(s) == 0);
-    /* Spent: the row's next timing asks the stream again, and times it at the live rate. */
-    assert(dsd_scan_mode_symbol_timing_rate_hz(o, s, 4800, 0) == 78125);
+    /* Spent: the row's next timing asks the stream again, and with no family to land times it for the discriminator its
+       own profile takes the front end to, not for the CQPSK output that runs. */
+    assert(dsd_scan_mode_symbol_timing_rate_hz(o, s, 4800, 0) == 48000);
     assert(g_after_pending_reads == 1 && dsd_scan_mode_timed_digital_family(s) == 0);
+    o->m17encoder = 1; /* its monitor takes no digital profile */
+    assert(dsd_scan_mode_symbol_timing_rate_hz(o, s, 4800, 0) == 78125);
+    o->m17encoder = 0;
 
     /* A decision no retune spent does not outlive its row. */
     g_after_pending_answer = 1;
     assert(dsd_scan_mode_symbol_timing_rate_hz(o, s, 4800, 0) == 48000 && dsd_scan_mode_timed_digital_family(s) == 1);
     g_after_pending_answer = 0;
     assert(dsd_scan_mode_enter(o, s, DSD_SCAN_MODE_P25) == 0);
-    assert(s->samplesPerSymbol == 16 && dsd_scan_mode_timed_digital_family(s) == 0);
+    assert(s->samplesPerSymbol == 10 && dsd_scan_mode_timed_digital_family(s) == 0);
+    /* The same row on CQPSK keeps the complex rate. */
+    assert(dsd_scan_mode_symbol_timing_rate_hz(o, s, 4800, 1) == 78125);
     /* A -Y row staged for its tune records its decision in the live scope, for the retune prepared next. */
     g_after_pending_answer = 1;
     dsd_scan_settings prepared;
@@ -1527,9 +1536,9 @@ test_digital_row_on_an_analog_session_is_timed_for_the_digital_landing(dsdneoUse
     assert(dsd_scan_mode_suspend(o, s));
     (void)dsd_scan_mode_resume(o, s);
     assert(s->samplesPerSymbol == 10 && dsd_scan_mode_take_timed_digital_family(s) == 1);
-    /* On the digital family the row's next timing takes the rate that runs. */
+    /* On the digital family the row's next timing takes the rate its profile runs, and lands no family. */
     g_after_pending_answer = 0;
-    assert(dsd_scan_mode_symbol_timing_rate_hz(o, s, 4800, 0) == 78125 && dsd_scan_mode_timed_digital_family(s) == 0);
+    assert(dsd_scan_mode_symbol_timing_rate_hz(o, s, 4800, 0) == 48000 && dsd_scan_mode_timed_digital_family(s) == 0);
     dsd_scan_mode_leave(o, s);
     assert(dsd_opts_is_analog_family(o));
 

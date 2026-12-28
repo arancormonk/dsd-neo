@@ -1772,10 +1772,10 @@ main(void) {
     assert(state.samplesPerSymbol == 2);
     assert(state.rtl_fsk_sps_accum == 4800);
 
-    /* Issue #806: the hunt's ProVoice profile on a forced 24 kHz chain (an Airspy) moves the digital_resample decision,
-       and the stream redesigns its output to 48 kHz, dropping the ring under a new generation. The SPS hunt timed its
-       request for the 24 kHz it read before; the decoder re-times from the rate the next samples come at, a whole 5
-       samples per symbol with nothing left accumulated, and back to 2.5 when the output returns to 24 kHz. */
+    /* Issue #806: a ProVoice profile that moves the digital_resample decision redesigns the output chain, dropping the
+       ring under a new generation. Here the output goes from 24 to 48 kHz, as a profile coming from CQPSK takes it. The
+       request was timed for the 24 kHz read before; the decoder re-times from the rate the next samples come at, a whole
+       5 samples per symbol with nothing left accumulated, and back to 2.5 when the output returns to 24 kHz. */
     g_stream_generation++;
     g_output_rate_hz = 48000U;
     (void)getSymbol(&opts, &state, 1);

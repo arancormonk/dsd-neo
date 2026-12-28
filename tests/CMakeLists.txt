@@ -1181,6 +1181,12 @@ dsd_neo_add_public_header_smoke_test(
   C
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_fsk_bandwidth
+  HEADERS_PUBLIC_RUNTIME_FSK_BANDWIDTH
+  dsd-neo/runtime/fsk_bandwidth.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_runtime_control_pump
   HEADERS_PUBLIC_RUNTIME_CONTROL_PUMP
   dsd-neo/runtime/control_pump.h
@@ -5025,6 +5031,7 @@ if(DSD_ENABLE_TERMINAL_UI)
             ${PROJECT_SOURCE_DIR}/src/runtime/analog_channel.c
             ${PROJECT_SOURCE_DIR}/src/runtime/analog_tones.c
             ${PROJECT_SOURCE_DIR}/src/runtime/freq_parse.c
+            ${PROJECT_SOURCE_DIR}/src/runtime/fsk_bandwidth.c
             ${PROJECT_SOURCE_DIR}/src/runtime/rigctl_passband.c
             ${PROJECT_SOURCE_DIR}/src/runtime/rtl_stream_io_hooks.c
             ${PROJECT_SOURCE_DIR}/src/runtime/rtl_stream_metrics_hooks.c
@@ -13505,6 +13512,20 @@ target_include_directories(
 )
 target_link_libraries(dsd-neo_test_runtime_decode_mode PRIVATE dsd-neo_runtime)
 add_test(NAME RUNTIME_DECODE_MODE COMMAND dsd-neo_test_runtime_decode_mode)
+
+add_executable(
+    dsd-neo_test_runtime_fsk_bandwidth
+    runtime/test_runtime_fsk_bandwidth.c
+)
+target_include_directories(
+    dsd-neo_test_runtime_fsk_bandwidth
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_runtime_fsk_bandwidth
+    PRIVATE dsd-neo_runtime
+)
+add_test(NAME RUNTIME_FSK_BANDWIDTH COMMAND dsd-neo_test_runtime_fsk_bandwidth)
 
 add_executable(
     dsd-neo_test_runtime_analog_channel
@@ -26181,6 +26202,18 @@ if(DSD_HAS_RADIO)
                     ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/start_timing_check.py
                     $<TARGET_FILE:dsd-neo> ${_DSD_NEO_IQ_FIXTURE_DIR}
+            )
+            # FSK modes at a DSP bandwidth under 48 kHz, which auto resamples to 48 kHz ahead of the decoder.
+            add_test(
+                NAME DECODE_NARROW_BANDWIDTH
+                COMMAND
+                    ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/narrow_bandwidth_check.py
+                    $<TARGET_FILE:dsd-neo> ${_DSD_NEO_IQ_FIXTURE_DIR}
+            )
+            set_tests_properties(
+                DECODE_NARROW_BANDWIDTH
+                PROPERTIES LABELS "iq-decode" TIMEOUT 240
             )
             set_tests_properties(
                 DECODE_START_TIMING

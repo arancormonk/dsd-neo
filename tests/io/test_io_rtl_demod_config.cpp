@@ -489,8 +489,10 @@ expect_configured_mode(const char* label, const dsd_opts& opts, int rtl_dsp_bw_h
         DSD_FPRINTF(stderr, "%s: CQPSK symbol path did not force TED on\n", label);
         rc = 1;
     }
-    if ((is_fsk_output_kind(want_kind) || want_kind == DSD_DEMOD_OUTPUT_SYMBOL_CQPSK) && output.rate != rtl_dsp_bw_hz) {
-        DSD_FPRINTF(stderr, "%s: symbol output changed public output rate to %u\n", label, output.rate.load());
+    /* CQPSK symbols leave at the DSP rate, and so does an FSK stream at 48 kHz and above; below it auto resamples one. */
+    const int want_rate = (is_fsk_output_kind(want_kind) && rtl_dsp_bw_hz < 48000) ? 48000 : rtl_dsp_bw_hz;
+    if ((is_fsk_output_kind(want_kind) || want_kind == DSD_DEMOD_OUTPUT_SYMBOL_CQPSK) && output.rate != want_rate) {
+        DSD_FPRINTF(stderr, "%s: got public output rate %d want %d\n", label, output.rate.load(), want_rate);
         rc = 1;
     }
 
@@ -1219,7 +1221,14 @@ expect_direct_output_open_rate_uses_demod_rate(void) {
     int helper_rc = rtl_stream_test_direct_output_rate_after_open_update(DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, 24000,
                                                                          48000, &output_rate_hz, &resamp_enabled);
     rc |= expect_int_eq("FSK direct output rate helper rc", helper_rc, 0);
-    rc |= expect_int_eq("FSK direct output publishes demod rate", (int)output_rate_hz, 24000);
+    rc |= expect_int_eq("FSK output below 48 kHz publishes the resampled rate", (int)output_rate_hz, 48000);
+    rc |= expect_int_eq("FSK output below 48 kHz runs the resampler", resamp_enabled, 1);
+
+    output_rate_hz = 0U;
+    helper_rc = rtl_stream_test_direct_output_rate_after_open_update(DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, 72000, 48000,
+                                                                     &output_rate_hz, &resamp_enabled);
+    rc |= expect_int_eq("FSK direct output at 72 kHz helper rc", helper_rc, 0);
+    rc |= expect_int_eq("FSK direct output publishes demod rate", (int)output_rate_hz, 72000);
     rc |= expect_int_eq("FSK direct output disables resampler", resamp_enabled, 0);
 
     output_rate_hz = 0U;
@@ -1400,8 +1409,8 @@ expect_resampler_publishes_the_rate_it_delivers(void) {
 
 /* Issue #806: the live rate chain never hands a consumer a truncated rate. An Airspy R2's 2.5 MS/s at a 24 kHz DSP
    bandwidth halves to 39,062.5 Hz, which the chain ran as a truncated 39,062 Hz: FSK digital_resample and the monitor's
-   output resampler then designed 24000/19531 (A-B1, a 1.46 MB filter). The step lands on exactly 24 kHz, so 9600 sym/s
-   FSK (2.5 samples a symbol) resamples 2/1 and the monitor 2/1; 4800 sym/s at 24 kHz is a whole 5 and needs none. The
+   output resampler then designed 24000/19531 (A-B1, a 1.46 MB filter). The step lands on exactly 24 kHz, so FSK at any
+   symbol rate resamples 2/1 and the monitor 2/1. The
    general ratio API keeps its 19531 Hz case above. An RTL-SDR read-back within 100 ppm (1,535,999 Hz, A-B3) plans as
    1,536,000 Hz: not forced, so nothing is resampled; out of tolerance it is refused. */
 static int
@@ -1448,8 +1457,8 @@ expect_live_chain_never_truncates(void) {
     rc |= expect_int_eq("Airspy 24 kHz 4800 sym/s helper",
                         rtl_stream_test_live_rate_chain(&c4fm, kAirspy, 24000, 2500000U, 0U, &r), 0);
     rc |= expect_int_eq("Airspy 24 kHz 4800 sym/s demod rate", r.rate_out_hz, 24000);
-    rc |= expect_int_eq("Airspy 24 kHz 4800 sym/s needs no resampler", r.resamp_enabled, 0);
-    rc |= expect_int_eq("Airspy 24 kHz 4800 sym/s output", (int)r.output_rate_hz, 24000);
+    rc |= expect_int_eq("Airspy 24 kHz 4800 sym/s resamples its output", r.resamp_enabled, 1);
+    rc |= expect_int_eq("Airspy 24 kHz 4800 sym/s output", (int)r.output_rate_hz, 48000);
     rc |= expect_int_eq("Airspy 24 kHz 4800 sym/s SPS", r.ted_sps, 5);
 
     rc |= expect_int_eq("RTL 1535999 helper",
@@ -1475,6 +1484,78 @@ expect_live_chain_never_truncates(void) {
     return rc;
 }
 
+/* A resampler designed after the last stream's cleanup (an external retune with no stream) goes with the next open, which
+   starts with none: LeakSanitizer reports it otherwise. */
+static int
+expect_open_frees_a_left_resampler(void) {
+    demod_state* demod = alloc_zeroed_demod();
+    if (!demod) {
+        return 1;
+    }
+    static dsd_opts opts;
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    opts.frame_dmr = 1;
+    output_state output;
+    DSD_MEMSET(&output, 0, sizeof output);
+    output.rate = 48000;
+    rtl_demod_init_for_mode(demod, &output, &opts, 24000);
+    demod->resamp_target_hz = 48000;
+    rtl_demod_maybe_update_resampler_after_rate_change(demod, &output, 24000);
+    int rc = expect_int_eq("a left resampler is designed", demod->resamp_taps != NULL && demod->resamp_hist != NULL, 1);
+    rtl_demod_init_for_mode(demod, &output, &opts, 24000);
+    rc |= expect_int_eq("the next open starts with none", demod->resamp_taps == NULL && demod->resamp_hist == NULL, 1);
+    rtl_demod_cleanup(demod);
+    dsd_neo_aligned_free(demod);
+    return rc;
+}
+
+/* auto below 48 kHz resamples every rate to the default target, chosen or forced, whole samples per symbol or not, so
+   the rate never follows the hunt's symbol rate; at 48 kHz and above, or toward a target of the user's own, only a
+   forced rate that gives no whole number. off never resamples, and no mode does toward a target that gives none. */
+static int
+expect_auto_resamples_below_48k(void) {
+    static constexpr int kFsk = DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR;
+    static constexpr int kAuto = DSD_DIGITAL_RESAMPLE_AUTO;
+    static const int kSymbolRates[] = {2400, 4800, 6000, 9600};
+    static const int kLowRates[] = {4000, 6000, 8000, 12000, 16000, 24000, 47999};
+    int rc = 0;
+    char label[128];
+    for (const int sym : kSymbolRates) {
+        for (int forced = 0; forced <= 1; forced++) {
+            for (const int rate : kLowRates) {
+                DSD_SNPRINTF(label, sizeof label, "auto at %d Hz, %d sym/s, forced %d", rate, sym, forced);
+                rc |= expect_int_eq(label, rtl_demod_digital_resample_target_for(kFsk, kAuto, 48000, sym, rate, forced),
+                                    48000);
+                rc |= expect_int_eq(
+                    "off below 48 kHz",
+                    rtl_demod_digital_resample_target_for(kFsk, DSD_DIGITAL_RESAMPLE_OFF, 48000, sym, rate, forced), 0);
+                rc |= expect_int_eq("CQPSK below 48 kHz",
+                                    rtl_demod_digital_resample_target_for(DSD_DEMOD_OUTPUT_SYMBOL_CQPSK, kAuto, 48000,
+                                                                          sym, rate, forced),
+                                    0);
+                rc |= expect_int_eq("no target below 48 kHz",
+                                    rtl_demod_digital_resample_target_for(kFsk, kAuto, 0, sym, rate, forced), 0);
+            }
+            DSD_SNPRINTF(label, sizeof label, "auto at 48 kHz, %d sym/s, forced %d", sym, forced);
+            rc |=
+                expect_int_eq(label, rtl_demod_digital_resample_target_for(kFsk, kAuto, 48000, sym, 48000, forced), 0);
+        }
+        DSD_SNPRINTF(label, sizeof label, "auto at a chosen 72 kHz, %d sym/s", sym);
+        rc |= expect_int_eq(label, rtl_demod_digital_resample_target_for(kFsk, kAuto, 48000, sym, 72000, 0), 0);
+        DSD_SNPRINTF(label, sizeof label, "auto at a forced 72 kHz, %d sym/s", sym);
+        rc |= expect_int_eq(label, rtl_demod_digital_resample_target_for(kFsk, kAuto, 48000, sym, 72000, 1),
+                            sym == 9600 ? 48000 : 0);
+    }
+    /* A target of the user's own keeps the forced rule. */
+    rc |= expect_int_eq("auto, 96 kHz target, chosen 72 kHz",
+                        rtl_demod_digital_resample_target_for(kFsk, kAuto, 96000, 9600, 72000, 0), 0);
+    rc |= expect_int_eq("auto, 96 kHz target, forced 72 kHz",
+                        rtl_demod_digital_resample_target_for(kFsk, kAuto, 96000, 9600, 72000, 1), 96000);
+    rc |= expect_int_eq("auto, 24 kHz target, chosen 16 kHz",
+                        rtl_demod_digital_resample_target_for(kFsk, kAuto, 24000, 4800, 16000, 0), 0);
+    return rc;
+}
+
 static int
 expect_digital_resample_policy(void) {
     static constexpr int kModeAuto = DSD_DIGITAL_RESAMPLE_AUTO;
@@ -1483,7 +1564,8 @@ expect_digital_resample_policy(void) {
     static constexpr int kForced = 1;
     static constexpr int kNotForced = 0;
 
-    int rc = 0;
+    int rc = expect_auto_resamples_below_48k();
+    rc |= expect_open_frees_a_left_resampler();
     unsigned int output_rate_hz = 0U;
     int resamp_enabled = -1;
 
@@ -1651,9 +1733,9 @@ static int
 expect_mode_policy_matrix(void) {
     int rc = 0;
 
-    int mode_policy[32] = {};
-    rc |= expect_int_eq("mode policy rejects null output", rtl_stream_test_mode_policy_matrix(NULL, 32U), -1);
-    rc |= expect_int_eq("mode policy rejects short output", rtl_stream_test_mode_policy_matrix(mode_policy, 31U), -1);
+    int mode_policy[19] = {};
+    rc |= expect_int_eq("mode policy rejects null output", rtl_stream_test_mode_policy_matrix(NULL, 19U), -1);
+    rc |= expect_int_eq("mode policy rejects short output", rtl_stream_test_mode_policy_matrix(mode_policy, 18U), -1);
     rc |=
         expect_int_eq("mode policy matrix helper",
                       rtl_stream_test_mode_policy_matrix(mode_policy, sizeof(mode_policy) / sizeof(mode_policy[0])), 0);
@@ -1667,11 +1749,6 @@ expect_mode_policy_matrix(void) {
         rc |= expect_int_eq("wide four-level protocol mode detected", mode_policy[i], 1);
     }
     rc |= expect_int_eq("P25P1 is not wide four-level FSK", mode_policy[18], 0);
-    rc |= expect_int_eq("null opts have no 12.5k/CQPSK mode", mode_policy[19], 0);
-    for (int i = 20; i <= 28; i++) {
-        rc |= expect_int_eq("12.5k/CQPSK bandwidth mode detected", mode_policy[i], 1);
-    }
-    rc |= expect_int_eq("NXDN48 is not a 12.5k/CQPSK bandwidth mode", mode_policy[29], 0);
     return rc;
 }
 
@@ -2719,17 +2796,17 @@ expect_tetra_rate_warning(void) {
     tetra.mod_qpsk = 1;
     tetra.rtl_dsp_bw_khz = 48;
     DSD_SNPRINTF(tetra.audio_in_dev, sizeof tetra.audio_in_dev, "%s", "rtl:0:420.1M:30:0:48");
-    rc |= expect_int_eq("TETRA at 48 kHz warns", rtl_stream_test_warn_low_dsp_bw(&tetra, 48000, 1), 1);
-    rc |= expect_int_eq("TETRA at 48 kHz warns once", rtl_stream_test_warn_low_dsp_bw(&tetra, 48000, 1), 0);
+    rc |= expect_int_eq("TETRA at 48 kHz warns", rtl_stream_test_warn_low_dsp_bw(&tetra, 48000, 0), 1);
+    rc |= expect_int_eq("TETRA at 48 kHz warns once", rtl_stream_test_warn_low_dsp_bw(&tetra, 48000, 0), 0);
     rc |= expect_int_eq("TETRA warning logged once", g_tetra_rate_warnings.load(std::memory_order_relaxed), 1);
     tetra.rtl_dsp_bw_khz = 72;
-    rc |= expect_int_eq("TETRA at 72 kHz runs", rtl_stream_test_warn_low_dsp_bw(&tetra, 72000, 1), 0);
-    rc |= expect_int_eq("TETRA at 54 kHz runs", rtl_stream_test_warn_low_dsp_bw(&tetra, 54000, 1), 0);
+    rc |= expect_int_eq("TETRA at 72 kHz runs", rtl_stream_test_warn_low_dsp_bw(&tetra, 72000, 0), 0);
+    rc |= expect_int_eq("TETRA at 54 kHz runs", rtl_stream_test_warn_low_dsp_bw(&tetra, 54000, 0), 0);
     /* An Airspy runs at its DSP bandwidth (issue #806), and is told to set it to 72 kHz in its own spec form. */
     DSD_SNPRINTF(tetra.audio_in_dev, sizeof tetra.audio_in_dev, "%s", "airspy");
     tetra.rtl_dsp_bw_khz = 24;
     (void)take_warnings();
-    rc |= expect_int_eq("TETRA at another rate warns again", rtl_stream_test_warn_low_dsp_bw(&tetra, 24000, 1), 1);
+    rc |= expect_int_eq("TETRA at another rate warns again", rtl_stream_test_warn_low_dsp_bw(&tetra, 24000, 0), 1);
     rc |= expect_int_eq("TETRA warnings logged", g_tetra_rate_warnings.load(std::memory_order_relaxed), 2);
     rc |= expect_int_eq("the Airspy warning names its own spec",
                         take_warnings().find("not 24 kHz; dsd-neo does not change it on its own, so set it to 72 kHz "
@@ -2742,7 +2819,7 @@ expect_tetra_rate_warning(void) {
     dmr.frame_dmr = 1;
     dmr.rtl_dsp_bw_khz = 48;
     rtl_stream_test_reset_tetra_rate_warning();
-    rc |= expect_int_eq("DMR at 50 kHz has no TETRA warning", rtl_stream_test_warn_low_dsp_bw(&dmr, 50000, 0), 0);
+    rc |= expect_int_eq("DMR at 50 kHz has no TETRA warning", rtl_stream_test_warn_low_dsp_bw(&dmr, 50000, 1), 0);
     rc |= expect_int_eq("no TETRA warning for DMR", g_tetra_rate_warnings.load(std::memory_order_relaxed), 2);
     return rc;
 }
@@ -2830,6 +2907,8 @@ timing_warnings_after_plan(const TimingWarningCase& c) {
     output.rate = static_cast<unsigned int>(c.complex_rate_hz);
     (void)take_warnings();
     rtl_demod_maybe_refresh_ted_sps_after_rate_change(demod, NULL, &output, /*preserve_active_profile=*/1);
+    rtl_demod_maybe_update_resampler_after_rate_change(demod, &output, c.complex_rate_hz);
+    (void)take_warnings(); /* the resampler's own, for a ratio it refuses */
     rtl_demod_warn_symbol_timing(demod);
     rtl_demod_cleanup(demod);
     dsd_neo_aligned_free(demod);
@@ -2882,6 +2961,15 @@ expect_symbol_timing_warnings(void) {
          "WARNING: The decoder gets 62500 Hz, 13.021 samples per symbol for 4800 sym/s; symbol timing works best with "
          "a whole number; use a DSP bandwidth of 24, 48 or 72 kHz.\n"},
         {"FSK at 48 kHz", 0, fsk, 4800, 48000, automode, 0, ""},
+        /* Below 48 kHz the decoder reads 48 kHz, unless digital_resample is off or the resampler refuses the ratio. */
+        {"FSK at a chosen 8 kHz", 0, fsk, 4800, 8000, automode, 0, ""},
+        {"FSK at a chosen 24 kHz, 9600 sym/s", 0, fsk, 9600, 24000, automode, 0, ""},
+        {"FSK at a chosen 8 kHz, resampler off", 0, fsk, 4800, 8000, off, 0,
+         "WARNING: The decoder gets 8000 Hz, 1.667 samples per symbol for 4800 sym/s; symbol timing works best with a "
+         "whole number; use a DSP bandwidth of 24, 48 or 72 kHz.\n"},
+        {"FSK at 3 kHz, a ratio the resampler refuses", 0, fsk, 4800, 3000, automode, 0,
+         "WARNING: The decoder gets 3000 Hz, 0.625 samples per symbol for 4800 sym/s; symbol timing works best with a "
+         "whole number; use a DSP bandwidth of 24, 48 or 72 kHz.\n"},
         /* A chosen 72 kHz is a whole number of samples per symbol for the 4800 and 2400 sym/s profiles: no warning,
            whether digital_resample hands the decoder 48 kHz or leaves it at 72. ProVoice's 9600 sym/s is 7.5 there,
            and still warns. */
@@ -2946,20 +3034,20 @@ expect_low_dsp_bw_warnings(void) {
     p25.mod_qpsk = 1;
     p25.rtl_dsp_bw_khz = 12;
     (void)take_warnings();
-    int rc = expect_int_eq("P25 CQPSK at 12 kHz", rtl_stream_test_warn_low_dsp_bw(&p25, 12000, 1), 0);
+    int rc = expect_int_eq("P25 CQPSK at 12 kHz", rtl_stream_test_warn_low_dsp_bw(&p25, 12000, 0), 0);
     p25.rtl_dsp_bw_khz = 16;
-    rc |= expect_int_eq("P25 CQPSK at 16 kHz", rtl_stream_test_warn_low_dsp_bw(&p25, 16000, 1), 0);
+    rc |= expect_int_eq("P25 CQPSK at 16 kHz", rtl_stream_test_warn_low_dsp_bw(&p25, 16000, 0), 0);
     rc |= expect_warning_text("CQPSK: no low-bandwidth warning", take_warnings(), "");
     static dsd_opts dmr;
     DSD_MEMSET(&dmr, 0, sizeof(dmr));
     dmr.frame_dmr = 1;
     dmr.rtl_dsp_bw_khz = 12;
-    rc |= expect_int_eq("DMR at 12 kHz", rtl_stream_test_warn_low_dsp_bw(&dmr, 12000, 0), 0);
+    rc |= expect_int_eq("DMR at 12 kHz", rtl_stream_test_warn_low_dsp_bw(&dmr, 12000, 1), 0);
     rc |= expect_warning_text("DMR at 12 kHz: text", take_warnings(),
                               "WARNING: A 12 kHz DSP bandwidth is too narrow for 12.5 kHz digital channels; use 24 or "
                               "48 kHz.\n");
     dmr.rtl_dsp_bw_khz = 16;
-    rc |= expect_int_eq("DMR at 16 kHz", rtl_stream_test_warn_low_dsp_bw(&dmr, 16000, 0), 0);
+    rc |= expect_int_eq("DMR at 16 kHz", rtl_stream_test_warn_low_dsp_bw(&dmr, 16000, 1), 0);
     rc |= expect_warning_text("DMR at 16 kHz: text", take_warnings(),
                               "WARNING: A 16 kHz DSP bandwidth is marginal for DMR and P25 Phase 2; use 24 or 48 kHz "
                               "for more reliable decoding.\n");
@@ -3552,6 +3640,10 @@ expect_rate_refresh_leaves_cqpsk_profile(void) {
 
 int
 main(void) {
+    /* The caller's own resampler target or CQPSK override is not what these cases expect. */
+    (void)dsd_test_unsetenv("DSD_NEO_RESAMP");
+    (void)dsd_test_unsetenv("DSD_NEO_CQPSK");
+    dsd_neo_config_init();
     /* First: the note it checks is logged once per process. */
     int rc = expect_family_entry_notes_am_iq_dc_bypass();
     /*

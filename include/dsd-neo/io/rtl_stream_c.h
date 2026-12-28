@@ -693,8 +693,8 @@ int rtl_stream_request_analog_profile(int family, int kind, int width_hz);
  * family the front end runs where the demod thread applies it (issue #583).
  *
  * rtl_stream_request_analog_profile(DSD_RX_FAMILY_DIGITAL, ...) switches only a front end that runs the analog family;
- * on the digital family its symbol profile applies the CQPSK state it asks for and keeps the output chain the stream
- * runs. A caller that timed the decoder for the digital family's landing because the front end runs the analog family,
+ * on the digital family its symbol profile applies the CQPSK state it asks for, whatever DSD_NEO_CQPSK says, on the
+ * output chain that profile takes. A caller that timed the decoder for the digital family's landing because the front end runs the analog family,
  * or because work already outstanding lands a family (rtl_stream_family_landing_after_pending(): a retune that carries
  * the digital family lands that prediction even on a front end already digital), asks with this instead, so the front
  * end lands where the decoder is timed in either order: this request is the newer word on the family, so a retune that
@@ -1197,7 +1197,8 @@ void rtl_stream_supersede_familyless_retunes(void);
  * own retune applies them under that gate. A profile that carries the digital family lands as it does on the stream's
  * own retune (rtl_stream_prepare_retune_analog_profile_for_target()): the output chain is designed again for the CQPSK
  * state and symbol rate it lands, so the stream runs at the rate rtl_stream_output_rate_for_family() predicted (issue
- * #583). A profile without a family keeps the output chain. With no retune of the stream's own there is no retune
+ * #583). A profile without a family keeps the receive family, and the output chain unless its CQPSK state or symbol
+ * rate moves the digital_resample decision. With no retune of the stream's own there is no retune
  * reset, so the landing starts the half-band and channel filters over itself, whatever its width, unless it lands on
  * the frequency of the last external landing that took a profile, which keeps them as a live width edit does (issue
  * #572). That record is set only when a landing takes a profile; a landing with no profile queued (which applies

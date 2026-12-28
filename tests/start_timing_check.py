@@ -7,7 +7,7 @@ Each command below decoded nothing before:
 - `-fi -fs`, `-f2 -fs`, `-fn -fs`: DMR inherited the timing of the preset before it (20 or 8 samples per symbol);
 - `-fs -s 11025` on a 48 kHz WAV: the timing was scaled to 11025 Hz, then back from the header's rate, as 9;
 - `-fn`: NXDN96 started on NXDN48's 20 samples per symbol;
-- Auto on a replay whose output runs at 24 kHz: the 48 kHz starting value, read at 24 kHz, named the 2400 profile.
+- Auto on a replay whose output runs at 24 kHz (digital_resample off): the 48 kHz starting value, read at 24 kHz, named the 2400 profile.
 
 The captures' discriminator audio (-6, from --iq-replay) is decoded with the plain preset and with each of the first
 three, and the decoded protocol lines must be the same; the replay at 24 kHz must decode as it does with `-fs`.
@@ -36,10 +36,13 @@ def decoder_environment(cwd):
     """The decoders' environment. When a file input ends, the engine falls back to the PulseAudio input, by design,
     and libpulse then makes its runtime folder: in TMPDIR when XDG_RUNTIME_DIR is unset (as on CI runners), where it
     would be left behind. PULSE_RUNTIME_PATH puts it in this test's own temporary folder, which goes with it, and a
-    server that does not exist keeps it from a desktop's real sound server and from starting one."""
+    server that does not exist keeps it from a desktop's real sound server and from starting one. A config, a
+    resampler target or a CQPSK override of the caller's own is not what these tests decode with."""
     runtime = Path(cwd) / "pulse-runtime"
     environment = dict(os.environ, PULSE_RUNTIME_PATH=str(runtime), PULSE_SERVER=f"unix:{runtime / 'no-server'}")
     environment.pop("DSD_NEO_CONFIG", None)
+    environment.pop("DSD_NEO_RESAMP", None)
+    environment.pop("DSD_NEO_CQPSK", None)
     return environment
 
 
@@ -80,9 +83,11 @@ def main():
                 assert got == want, (f"{fixture}: {' '.join(options)} decodes {len(got)} lines, "
                                      f"{' '.join(plain)} {len(want)}")
             print(fixture, "OK", len(want), "lines,", len(others), "option sets")
-        # The same DMR capture replayed through a receiver set to a 24 kHz bandwidth, whose output runs at 24 kHz.
+        # The same DMR capture replayed through a receiver set to a 24 kHz bandwidth, whose output runs at 24 kHz while
+        # nothing resamples it.
         config = Path(temporary) / "narrow.ini"
-        config.write_text('[input]\nsource = "rtl"\nrtl_bw_khz = 24\nrtl_freq = "851.375M"\n', encoding="utf-8")
+        config.write_text('[input]\nsource = "rtl"\nrtl_bw_khz = 24\nrtl_freq = "851.375M"\n'
+                          'digital_resample = "off"\n', encoding="utf-8")
         replay = ["--config", str(config), "--iq-replay", str(fixtures / "dmr_voice.iq.json")]
         pattern = CASES[0][1]
         want = decoded(binary, [*replay, "-fs"], temporary, pattern)

@@ -112,6 +112,9 @@ typedef struct dsd_frontend_metrics {
     int costas_err_q14;
     int nco_q15;
     int demod_rate_hz;
+    /* The complex rate the digital chains run at, from the stream's start (rtl_stream_get_complex_rate_hz()); 0 with no
+       stream. */
+    int complex_rate_hz;
     double fll_band_edge_freq_hz;
     dsd_frontend_costas_metrics costas;
 

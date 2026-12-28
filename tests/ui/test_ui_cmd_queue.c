@@ -29403,14 +29403,14 @@ test_config_reopen_that_changes_the_row_modulation_times_the_row(void) {
  * Issue #578: the row republished to a restarted stream is timed for the modulation the stream will run it with. The
  * stream a digital session's reopen started runs the digital family already, and there a symbol profile request applies
  * the row's own CQPSK state, whatever DSD_NEO_CQPSK says (the override decides the CQPSK family only of an open and of
- * a switch out of the analog family), and keeps the output chain the stream opened on. Each session here reopens as a
+ * a switch out of the analog family). Each session here reopens as a
  * SoapySDR device at a 19,531 Hz demod rate, whose FSK output an open of an FSK mode resamples to 48 kHz. Under
  * DSD_NEO_CQPSK=0 a DMR-configured scanner's stream opens on the FSK discriminator, and a P25 CQPSK row runs CQPSK
  * there, its timing loop at the demod rate: 4 samples per 4800 Bd symbol, not the 10 of the FSK output the override
  * would land a switch on. A P25 session configured for QPSK opens on CQPSK, with no resampler, and a P25 row with its
- * own C4FM runs the FSK discriminator there at the 19,531 Hz output the stream delivers: 4, not the 10 of the 48 kHz a
- * switch onto C4FM would resample to. Under DSD_NEO_CQPSK=1 the DMR scanner's stream opens on CQPSK as well, and a C4FM
- * row reads the same 19,531 Hz: 4.
+ * own C4FM runs the FSK discriminator there, whose output the row's profile takes to 48 kHz as it lands: 10, not the 4 of
+ * the 19,531 Hz the stream delivers until then. Under DSD_NEO_CQPSK=1 the DMR scanner's stream opens on CQPSK as well,
+ * and a C4FM row lands at the same 48 kHz: 10.
  */
 static int
 test_config_reopen_times_the_row_for_the_modulation_it_runs(void) {
@@ -29467,8 +29467,8 @@ test_config_reopen_times_the_row_for_the_modulation_it_runs(void) {
         /* The digital family asked for with it is the one the stream runs: no switch lands. */
         rc |= expect_int(label, g_analog_req_calls == 0 || g_analog_req_family == DSD_RX_FAMILY_DIGITAL, 1);
         rc |= expect_int(label, g_demod_req_calls >= 1 && g_demod_req_cqpsk == cqpsk && g_demod_req_rate == 4800, 1);
-        rc |= expect_int(label, g_demod_req_ted_sps, 4);
-        rc |= expect_int(label, state.samplesPerSymbol, 4);
+        rc |= expect_int(label, g_demod_req_ted_sps, cqpsk ? 4 : 10);
+        rc |= expect_int(label, state.samplesPerSymbol, cqpsk ? 4 : 10);
 
         dsd_scan_mode_leave(&opts, &state);
         reset_rx_family_wrap();
@@ -29495,7 +29495,8 @@ test_config_reopen_times_the_row_for_the_modulation_it_runs(void) {
  * way: under DSD_NEO_CQPSK=1 its own choice would otherwise put it on the FSK discriminator's 48 kHz. A config apply
  * whose reopen starts leaves the row unchanged, and the resume publishes it to the new stream (ui_started_stream_rate()
  * times what lands nothing): the publish decides the landing, and times it, as for a changed row. With nothing
- * outstanding the row is timed at the live rate and the republish asks for the digital family as it always has.
+ * outstanding the row is timed for the output its own profile runs (CQPSK at 78125 Hz, the FSK discriminator at 48 kHz)
+ * and the republish asks for the digital family as it always has.
  *
  * A DMR target with no modulation under -mq keeps the lock's CQPSK in its decoder, but its CQPSK choice is its own,
  * CQPSK off: its GFSK retune lands the FSK discriminator whatever DSD_NEO_CQPSK says. The resume and the republish time
@@ -29542,7 +29543,7 @@ test_scoped_republish_lands_where_the_row_was_timed(void) {
          DSD_RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK},
         {"landing: dmr target under -mq", DSD_SCAN_MODE_DMR, DSD_SCAN_MODULATION_INHERIT, 0, 1, 10, 1, 1, 0, 0,
          DSD_RTL_STREAM_CHANNEL_PROFILE_12K5},
-        {"landing: dmr target, nothing outstanding", DSD_SCAN_MODE_DMR, DSD_SCAN_MODULATION_INHERIT, 0, 0, 16, 0, -1, 0,
+        {"landing: dmr target, nothing outstanding", DSD_SCAN_MODE_DMR, DSD_SCAN_MODULATION_INHERIT, 0, 0, 10, 0, -1, 0,
          0, DSD_RTL_STREAM_CHANNEL_PROFILE_12K5},
         {"reopen: dmr target under -mq, nothing outstanding", DSD_SCAN_MODE_DMR, DSD_SCAN_MODULATION_INHERIT, 0, 0, 10,
          0, -1, 1, 0, DSD_RTL_STREAM_CHANNEL_PROFILE_12K5},
@@ -31687,9 +31688,10 @@ expect_switch_refused_under_the_row(const char* label, const dsd_opts* opts, con
  * the same way: under DSD_NEO_CQPSK=1 a P25 C4FM row the stream ran on the FSK discriminator comes back on CQPSK, and
  * under DSD_NEO_CQPSK=0 a CQPSK row comes back on the FSK discriminator. The input is back, but it would not run the
  * row until another profile request, so the row's profile is asked of the restarted stream, as a scoped command's
- * resume asks it of a stream it started, and timed for the rate that stream runs it at: a C4FM row at the 24 kHz the
- * CQPSK open delivers (5 samples per 4800 Bd symbol), a CQPSK row at the 24 kHz demod rate its timing loop runs at, not
- * the 48 kHz of the FSK output (10). Nothing is reset as for a new input. With no scan row the rollback asks nothing,
+ * resume asks it of a stream it started, and timed for the rate that stream runs it at: a C4FM row at the rate the FSK
+ * discriminator lands it at, the 24 kHz the CQPSK open delivers (5 samples per 4800 Bd symbol) or the 48 kHz
+ * digital_resample takes it to (10), a CQPSK row at the 24 kHz demod rate its timing loop runs at, not the 48 kHz of
+ * the FSK output (10). Nothing is reset as for a new input. With no scan row the rollback asks nothing,
  * as before. Input > Switch source itself is now refused under the row (issue #671): its legs show the refusal.
  */
 static int
@@ -31706,21 +31708,24 @@ test_rollback_restart_republishes_the_scan_row(void) {
         int row;
         int row_cqpsk;
         int cqpsk_env;
+        unsigned int fsk_rate; /* what the discriminator lands at; 0: the rate the stream delivers */
     } legs[] = {
+        {"dsp bw fails, c4fm row resampled to 48 kHz, DSD_NEO_CQPSK=1", "rtl:0:851.375M:0:0:24",
+         "Failed: the RTL-SDR input did not start (see log)", DSD_APP_CMD_RTL_SET_BW, 1, 0, 1, 48000U},
         {"airspy switch fails, c4fm row, DSD_NEO_CQPSK=1", "rtl:0:851.375M:0:0:24",
-         "Failed: the Airspy input did not start (see log)", DSD_APP_CMD_AIRSPY_ENABLE_INPUT, 1, 0, 1},
+         "Failed: the Airspy input did not start (see log)", DSD_APP_CMD_AIRSPY_ENABLE_INPUT, 1, 0, 1, 0U},
         {"dsp bw fails, c4fm row, DSD_NEO_CQPSK=1", "rtl:0:851.375M:0:0:24",
-         "Failed: the RTL-SDR input did not start (see log)", DSD_APP_CMD_RTL_SET_BW, 1, 0, 1},
+         "Failed: the RTL-SDR input did not start (see log)", DSD_APP_CMD_RTL_SET_BW, 1, 0, 1, 0U},
         {"airspy setting fails, c4fm row, DSD_NEO_CQPSK=1", "airspy", "Failed: Airspy setting", DSD_APP_CMD_AIRSPY_SET,
-         1, 0, 1},
+         1, 0, 1, 0U},
         {"rtl switch fails, cqpsk row, DSD_NEO_CQPSK=0", "airspy", "Failed: the RTL-SDR input did not start (see log)",
-         DSD_APP_CMD_RTL_ENABLE_INPUT, 1, 1, 0},
+         DSD_APP_CMD_RTL_ENABLE_INPUT, 1, 1, 0, 0U},
         {"dsp bw fails, cqpsk row, DSD_NEO_CQPSK=0", "rtl:0:851.375M:0:0:24",
-         "Failed: the RTL-SDR input did not start (see log)", DSD_APP_CMD_RTL_SET_BW, 1, 1, 0},
+         "Failed: the RTL-SDR input did not start (see log)", DSD_APP_CMD_RTL_SET_BW, 1, 1, 0, 0U},
         {"airspy setting fails, cqpsk row, DSD_NEO_CQPSK=0", "airspy", "Failed: Airspy setting", DSD_APP_CMD_AIRSPY_SET,
-         1, 1, 0},
+         1, 1, 0, 0U},
         {"dsp bw fails, no scan row", "rtl:0:851.375M:0:0:24", "Failed: the RTL-SDR input did not start (see log)",
-         DSD_APP_CMD_RTL_SET_BW, 0, 0, 1},
+         DSD_APP_CMD_RTL_SET_BW, 0, 0, 1, 0U},
     };
 
     int rc = 0;
@@ -31728,6 +31733,7 @@ test_rollback_restart_republishes_the_scan_row(void) {
         const char* label = legs[i].label;
         init_row_restart_session(&opts, &state, (RtlSdrContext*)fake_ctx, legs[i].dev, legs[i].row, legs[i].row_cqpsk,
                                  legs[i].cqpsk_env);
+        g_fake_digital_fsk_rate = legs[i].fsk_rate;
         g_config_rtl_fail_starts = 1; /* the new device, bandwidth or rate does not start */
         const uint32_t generation = state.analog_rx.generation;
         rc |= submit_stream_restart(&opts, &state, legs[i].command, 12, label);
@@ -31744,7 +31750,7 @@ test_rollback_restart_republishes_the_scan_row(void) {
         rc |= expect_int(label, opts.rtl_dsp_bw_khz, 24);
         rc |= expect_str(label, state.ui_msg, legs[i].toast);
         if (legs[i].row) {
-            rc |= expect_row_republished(label, &state, legs[i].row_cqpsk, 5);
+            rc |= expect_row_republished(label, &state, legs[i].row_cqpsk, legs[i].fsk_rate == 48000U ? 10 : 5);
         } else {
             rc |= expect_int(label, g_demod_req_calls == 0 && g_analog_req_calls == 0, 1);
         }
