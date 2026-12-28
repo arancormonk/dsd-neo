@@ -142,11 +142,9 @@ quit_steps(dsd_gui::DecoderHostDesktop& host, const QQmlApplicationEngine& engin
     return steps;
 }
 
-/* The window in front, from wherever it was. A desktop that lets no window take the focus marks it instead. */
+/* @p window in front, from wherever it was. A desktop that lets no window take the focus marks it instead. */
 void
-come_forward(const QQmlApplicationEngine& engine) {
-    const QList<QObject*> roots = engine.rootObjects();
-    auto* window = roots.isEmpty() ? nullptr : qobject_cast<QWindow*>(roots.first());
+come_forward(QWindow* window) {
     if (window == nullptr) {
         return;
     }
@@ -174,7 +172,9 @@ int
 run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::DecoderHostDesktop& host,
            dsd_gui::SingleInstance& instance, const dsd_gui::SelfTestRequest& selfTest) {
     if (!dsd_qt::ui_load(engine, &host)) {
-        instance.setClosing([] { return true; }); // there is no window for another start to bring forward
+        // Another start brings the message forward, the one window there is.
+        QObject::connect(&instance, &dsd_gui::SingleInstance::raiseRequested, &engine,
+                         [] { come_forward(QGuiApplication::topLevelWindows().value(0)); });
         return cannot_open(selfTest.asked, QCoreApplication::translate(
                                                "main", "The window could not be loaded. A part of Qt it needs may be "
                                                        "missing: install DSD-neo again."));
@@ -196,7 +196,8 @@ run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::D
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &quit, [&quit] { quit.endOfDesktopSession(); });
 
     instance.setClosing([&quit] { return quit.taking() != dsd_gui::QuitCoordinator::Taking::NotAsked; });
-    QObject::connect(&instance, &dsd_gui::SingleInstance::raiseRequested, &engine, [&engine] { come_forward(engine); });
+    QObject::connect(&instance, &dsd_gui::SingleInstance::raiseRequested, &engine,
+                     [&engine] { come_forward(qobject_cast<QWindow*>(engine.rootObjects().value(0))); });
 
     if (selfTest.asked) {
         dsd_gui::self_test_start(engine, selfTest.picture);

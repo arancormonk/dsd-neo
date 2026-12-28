@@ -2838,6 +2838,7 @@ test_single_play_hold_only(void) {
     host.playingItem(path(2), dsd_qt::DecoderHost::PlaybackParts);
     expect("parts starting hold nothing", host.playbackHoldPath().isEmpty());
     expect("and let go of the single file held before", waitGone(path(1)));
+    s.pass(); // a delete is refused while a pass is on
     expect("done, none is asked for any more", noDelete());
     s.store.deleteRecording(id(2));
     expect("a part playing is deleted under it", waitGone(path(2)));

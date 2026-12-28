@@ -171,8 +171,8 @@ SingleInstance::findPlaces() {
         place.name = server_name(QString::fromLatin1(digest(path.toUtf8())));
         const QString lock = path + QStringLiteral("/window.lock");
         const QFileInfo there(lock);
-        if (there.exists() && !there.isFile()) {
-            return false; // Qt reads who holds it, which for a pipe never ends
+        if (!there.isFile() && there.exists()) { // in this order: a holder that leaves takes it away meanwhile
+            return false;                        // Qt reads who holds it, which for a pipe never ends
         }
         place.lock = std::make_unique<QLockFile>(lock);
         place.lock->setStaleLockTime(0); // however old, a lock is its process's while that runs
