@@ -23,6 +23,7 @@ dsd_gui::watch_quit_signals(QObject* owner, std::function<void(int number)> onSi
 #include <cerrno>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/types.h>
 #include <unistd.h>
 #include <utility>
 
@@ -35,9 +36,11 @@ extern "C" void
 note_quit_signal(int number) {
     const int saved = errno;
     const char byte = static_cast<char>(number);
-    if (write(g_signal_pipe[1], &byte, 1) != 1) {
-        // A full pipe already holds a signal the UI has yet to read.
-    }
+    ssize_t written = 0;
+    // Any other failure is a full pipe, which already holds a signal the UI has yet to read.
+    do {
+        written = write(g_signal_pipe[1], &byte, 1);
+    } while (written < 0 && errno == EINTR);
     errno = saved;
 }
 
