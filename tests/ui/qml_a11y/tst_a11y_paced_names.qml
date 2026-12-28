@@ -281,6 +281,12 @@ Item {
         // what the period brings with the short period; every bound only turns a hang into a failure.
         function test_b2_the_quiet_status_is_no_step() {
             var timing = item(monitor, "scanTimingRow");
+            // Every name it had: the sentence is there for one period alone, which a host that stalls sleeps through.
+            var names = [];
+            function noteName() {
+                names.push(nameOf(timing));
+            }
+            timing.Accessible.nameChanged.connect(noteName);
             var tuner = "Skip silent channels can't check channels with this tuner as it is set up. Normal scan timing "
                 + "applies.";
             var width = "Skip silent channels can't check this channel at its channel width. Normal scan timing applies.";
@@ -297,7 +303,7 @@ Item {
             wait(50);
             verify(nameOf(timing).indexOf("No check") < 0, "the status alone waits: " + nameOf(timing));
             Ui.Navigation.speechPeriodMs = period;
-            tryVerify(function () { return nameOf(timing) === timing.text + ". " + tuner; }, hang,
+            tryVerify(function () { return names.indexOf(timing.text + ". " + tuner) >= 0; }, hang,
                       "then it is said in full: " + nameOf(timing));
             // Hops on a session that cannot check: each stay is said at once, the sentence not again.
             Ui.Navigation.speechPeriodMs = hour;
@@ -315,11 +321,12 @@ Item {
             compare(nameOf(timing), timing.text, "periods on, still without it");
             // Another reason is said in full, once.
             set({scanStayPhrase: "No check: width", scanQuietReason: 5, scanQuietText: width});
-            tryVerify(function () { return nameOf(timing) === timing.text + ". " + width; }, hang,
+            tryVerify(function () { return names.indexOf(timing.text + ". " + width) >= 0; }, hang,
                       "another reason is said in full: " + nameOf(timing));
             // Back to the plain phrase on the same stay: named by the line alone again.
             set({scanStayPhrase: "Idle dwell", scanQuietStatus: 0, scanQuietReason: 0, scanQuietText: ""});
             tryVerify(function () { return nameOf(timing) === timing.text; }, hang, nameOf(timing));
+            timing.Accessible.nameChanged.disconnect(noteName);
         }
 
         // A recording's position, while it plays: the time's name, the seek bar's description and value move at the
