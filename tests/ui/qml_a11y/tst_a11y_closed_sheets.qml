@@ -1018,6 +1018,7 @@ Item {
             var hops = 10;
             for (var hop = 1; hop <= hops; ++hop) {
                 testContext.hopNetwork(targets[hop % 2]);
+                verify(waitForRendering(liveNetworkLoader.item), "the hop is drawn"); // as in mixedHops()
                 wait(20);
             }
             var counts = testContext.accessibilityCount();
@@ -1059,6 +1060,8 @@ Item {
             var hops = 10;
             for (var hop = 1; hop <= hops; ++hop) {
                 testContext.hopNetwork(hop % 2 ? [] : sites);
+                // Until the hop is laid out and drawn: two hops in one frame would cost what one does.
+                verify(waitForRendering(sheet), "the hop is drawn");
                 wait(20);
                 if (hop % 2) {
                     compare(neighbourRows(sheet).length, 0, "no P25 row on the other target");
