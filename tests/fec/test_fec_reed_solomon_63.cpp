@@ -209,10 +209,10 @@ test_past_the_radius(const ReedSolomon_63<TT>& rs, Rng& rng) {
             const int n = (run < 2) ? erased : 0;
             int out[N];
             std::fill(out, out + N, -1);
-            if (run % 2 == 1) {
+            if (run % 2 != 0) {
                 std::copy(received, received + N, out);
             }
-            const int* in = (run % 2 == 1) ? out : received;
+            const int* in = (run % 2 != 0) ? out : received;
             const int status = (run < 4) ? rs.decode_with_erasures(in, out, positions, n) : rs.decode(in, out);
             rc |= check_verdict(TT, received, out, status, positions, n);
         }
