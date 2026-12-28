@@ -13940,7 +13940,20 @@ rtl_stream_family_landing_after_pending(void) {
     return rtl_stream_family_landing_after_pending_for(s);
 }
 
-static void rtl_stream_follow_fsk_resample_decision(int symbol_rate_before_hz);
+namespace {
+/* What decides the FSK output chain, as a profile found it (rtl_stream_follow_fsk_resample_decision()). */
+struct FskChainInputs {
+    int output_kind;
+    int symbol_rate_hz;
+};
+} // namespace
+
+static FskChainInputs
+rtl_stream_fsk_chain_inputs(void) {
+    return {demod.output_kind, demod.symbol_rate_hz};
+}
+
+static void rtl_stream_follow_fsk_resample_decision(const FskChainInputs& before);
 static int rtl_stream_landing_ted_sps(int ted_sps, int symbol_rate_hz);
 
 /* Shared application order for both the immediate and the deferred path.
@@ -14193,10 +14206,10 @@ rtl_stream_queue_demod_profile(int cqpsk_enable, int symbol_rate_hz, int levels,
          * A request racing the open/close transition is not supported; a
          * request queued during teardown is discarded by the next open
          * (rtl_stream_clear_demod_profile_request). */
-        const int symbol_rate_before_hz = demod.symbol_rate_hz;
+        const FskChainInputs chain_before = rtl_stream_fsk_chain_inputs();
         rtl_stream_apply_demod_profile_params(cqpsk_enable, symbol_rate_hz, levels, channel_profile, ted_sps, 1,
                                               digital_decode);
-        rtl_stream_follow_fsk_resample_decision(symbol_rate_before_hz);
+        rtl_stream_follow_fsk_resample_decision(chain_before);
         rtl_stream_settle_all_requests();
         return 0;
     }
@@ -14644,20 +14657,26 @@ rtl_stream_design_digital_landing_output(void) {
 }
 
 /* A symbol profile applied on the FSK discriminator with no output chain designed after it (a live request, an external
- * backend's retune without a family; a controller retune's finalize designs one itself) that changed the symbol rate
- * from @p symbol_rate_before_hz and with it the digital_resample decision: auto resamples a stream whose complex rate
- * gives the symbol rate no whole SPS on a device-forced rate, and 24 kHz is whole for 4800 sym/s but not for 9600
- * (issue #806). The output chain is designed again for it, so the output rate the decoder times the profile for is
- * the rate the samples have. A profile that keeps the symbol rate or the decision keeps the chain, as a CQPSK toggle
- * does. Demod thread, a caller holding the family-switch gate, or no stream running. */
+ * backend's retune without a family; a controller retune's finalize designs one itself) that moved the symbol rate or
+ * came from the CQPSK output, and with it perhaps the digital_resample decision: a device-forced 72 kHz is whole for
+ * 4800 sym/s but not for 9600 (issue #806), and CQPSK symbols are never resampled, so a stream that opened on CQPSK has
+ * no resampler for the discriminator. The output chain is designed again for a decision that moved, so the output rate
+ * the decoder times the profile for is the rate the samples have. A decision that stands keeps the chain; coming from
+ * CQPSK its resampler starts over, since what it last held is from before the CQPSK symbols. @p before is
+ * rtl_stream_fsk_chain_inputs() from before the profile. Demod thread, a caller holding the family-switch gate, or no
+ * stream running. */
 static void
-rtl_stream_follow_fsk_resample_decision(int symbol_rate_before_hz) {
-    if (demod.output_kind != DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR || demod.symbol_rate_hz == symbol_rate_before_hz) {
+rtl_stream_follow_fsk_resample_decision(const FskChainInputs& before) {
+    const bool from_cqpsk = before.output_kind == DSD_DEMOD_OUTPUT_SYMBOL_CQPSK;
+    if (demod.output_kind != DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR
+        || (!from_cqpsk && demod.symbol_rate_hz == before.symbol_rate_hz)) {
         return;
     }
     const int runs_hz = demod.resamp_enabled ? demod.resamp_target_hz : 0;
     if (rtl_demod_digital_resample_target_hz(&demod) != runs_hz) {
         rtl_stream_design_digital_landing_output();
+    } else if (from_cqpsk && demod.resamp_enabled) {
+        rtl_demod_reset_resampler_state(&demod);
     }
 }
 
@@ -14753,7 +14772,7 @@ rtl_stream_consume_demod_profile_request(void) {
 #endif
     const uint32_t refused_seq = rtl_stream_drop_refused_analog_request(&req.analog_family, req.analog_kind,
                                                                         req.analog_width_hz, req.analog_seq);
-    const int symbol_rate_before_hz = demod.symbol_rate_hz;
+    const FskChainInputs chain_before = rtl_stream_fsk_chain_inputs();
     /* A switch out of the analog family, or a digital landing (issue #583) on either family, lands its symbol profile
        where rtl_stream_output_rate_for_family() predicts: the CQPSK state and filter an open of the mode picks, or the
        target's own (landing_explicit, which only a digital landing, taken with its profile, carries), and a TED for
@@ -14782,7 +14801,7 @@ rtl_stream_consume_demod_profile_request(void) {
         }
         rtl_stream_apply_landing_ted_floor();
     } else if (req.has_demod) {
-        rtl_stream_follow_fsk_resample_decision(symbol_rate_before_hz);
+        rtl_stream_follow_fsk_resample_decision(chain_before);
     }
     rtl_stream_family_request_boundary(req.analog_family, req.has_demod, was_monitor, kind_before);
     rtl_stream_settle_taken_requests(req.taken_seq, refused_seq);
@@ -16278,13 +16297,13 @@ rtl_stream_apply_pending_retune_profile_for_target(uint32_t target_freq_hz, int 
         rtl_stream_flush_for_external_retune();
     }
     rtl_stream_apply_retune_gain_profile(&profile);
-    const int symbol_rate_before_hz = demod.symbol_rate_hz;
+    const FskChainInputs chain_before = rtl_stream_fsk_chain_inputs();
     int lands_digital_family = 0;
     (void)rtl_stream_apply_retune_receive_profile(&profile, &lands_digital_family);
     if (lands_digital_family) {
         rtl_stream_design_digital_landing_output();
     } else {
-        rtl_stream_follow_fsk_resample_decision(symbol_rate_before_hz);
+        rtl_stream_follow_fsk_resample_decision(chain_before);
     }
     rtl_stream_publish_demod_profile_snapshot();
     rtl_stream_leave_demod_family_switch_gate(gate);

@@ -31687,9 +31687,10 @@ expect_switch_refused_under_the_row(const char* label, const dsd_opts* opts, con
  * the same way: under DSD_NEO_CQPSK=1 a P25 C4FM row the stream ran on the FSK discriminator comes back on CQPSK, and
  * under DSD_NEO_CQPSK=0 a CQPSK row comes back on the FSK discriminator. The input is back, but it would not run the
  * row until another profile request, so the row's profile is asked of the restarted stream, as a scoped command's
- * resume asks it of a stream it started, and timed for the rate that stream runs it at: a C4FM row at the 24 kHz the
- * CQPSK open delivers (5 samples per 4800 Bd symbol), a CQPSK row at the 24 kHz demod rate its timing loop runs at, not
- * the 48 kHz of the FSK output (10). Nothing is reset as for a new input. With no scan row the rollback asks nothing,
+ * resume asks it of a stream it started, and timed for the rate that stream runs it at: a C4FM row at the rate the FSK
+ * discriminator lands it at, the 24 kHz the CQPSK open delivers (5 samples per 4800 Bd symbol) or the 48 kHz
+ * digital_resample takes it to (10), a CQPSK row at the 24 kHz demod rate its timing loop runs at, not the 48 kHz of
+ * the FSK output (10). Nothing is reset as for a new input. With no scan row the rollback asks nothing,
  * as before. Input > Switch source itself is now refused under the row (issue #671): its legs show the refusal.
  */
 static int
@@ -31706,21 +31707,24 @@ test_rollback_restart_republishes_the_scan_row(void) {
         int row;
         int row_cqpsk;
         int cqpsk_env;
+        unsigned int fsk_rate; /* what the discriminator lands at; 0: the rate the stream delivers */
     } legs[] = {
+        {"dsp bw fails, c4fm row resampled to 48 kHz, DSD_NEO_CQPSK=1", "rtl:0:851.375M:0:0:24",
+         "Failed: the RTL-SDR input did not start (see log)", DSD_APP_CMD_RTL_SET_BW, 1, 0, 1, 48000U},
         {"airspy switch fails, c4fm row, DSD_NEO_CQPSK=1", "rtl:0:851.375M:0:0:24",
-         "Failed: the Airspy input did not start (see log)", DSD_APP_CMD_AIRSPY_ENABLE_INPUT, 1, 0, 1},
+         "Failed: the Airspy input did not start (see log)", DSD_APP_CMD_AIRSPY_ENABLE_INPUT, 1, 0, 1, 0U},
         {"dsp bw fails, c4fm row, DSD_NEO_CQPSK=1", "rtl:0:851.375M:0:0:24",
-         "Failed: the RTL-SDR input did not start (see log)", DSD_APP_CMD_RTL_SET_BW, 1, 0, 1},
+         "Failed: the RTL-SDR input did not start (see log)", DSD_APP_CMD_RTL_SET_BW, 1, 0, 1, 0U},
         {"airspy setting fails, c4fm row, DSD_NEO_CQPSK=1", "airspy", "Failed: Airspy setting", DSD_APP_CMD_AIRSPY_SET,
-         1, 0, 1},
+         1, 0, 1, 0U},
         {"rtl switch fails, cqpsk row, DSD_NEO_CQPSK=0", "airspy", "Failed: the RTL-SDR input did not start (see log)",
-         DSD_APP_CMD_RTL_ENABLE_INPUT, 1, 1, 0},
+         DSD_APP_CMD_RTL_ENABLE_INPUT, 1, 1, 0, 0U},
         {"dsp bw fails, cqpsk row, DSD_NEO_CQPSK=0", "rtl:0:851.375M:0:0:24",
-         "Failed: the RTL-SDR input did not start (see log)", DSD_APP_CMD_RTL_SET_BW, 1, 1, 0},
+         "Failed: the RTL-SDR input did not start (see log)", DSD_APP_CMD_RTL_SET_BW, 1, 1, 0, 0U},
         {"airspy setting fails, cqpsk row, DSD_NEO_CQPSK=0", "airspy", "Failed: Airspy setting", DSD_APP_CMD_AIRSPY_SET,
-         1, 1, 0},
+         1, 1, 0, 0U},
         {"dsp bw fails, no scan row", "rtl:0:851.375M:0:0:24", "Failed: the RTL-SDR input did not start (see log)",
-         DSD_APP_CMD_RTL_SET_BW, 0, 0, 1},
+         DSD_APP_CMD_RTL_SET_BW, 0, 0, 1, 0U},
     };
 
     int rc = 0;
@@ -31728,6 +31732,7 @@ test_rollback_restart_republishes_the_scan_row(void) {
         const char* label = legs[i].label;
         init_row_restart_session(&opts, &state, (RtlSdrContext*)fake_ctx, legs[i].dev, legs[i].row, legs[i].row_cqpsk,
                                  legs[i].cqpsk_env);
+        g_fake_digital_fsk_rate = legs[i].fsk_rate;
         g_config_rtl_fail_starts = 1; /* the new device, bandwidth or rate does not start */
         const uint32_t generation = state.analog_rx.generation;
         rc |= submit_stream_restart(&opts, &state, legs[i].command, 12, label);
@@ -31744,7 +31749,7 @@ test_rollback_restart_republishes_the_scan_row(void) {
         rc |= expect_int(label, opts.rtl_dsp_bw_khz, 24);
         rc |= expect_str(label, state.ui_msg, legs[i].toast);
         if (legs[i].row) {
-            rc |= expect_row_republished(label, &state, legs[i].row_cqpsk, 5);
+            rc |= expect_row_republished(label, &state, legs[i].row_cqpsk, legs[i].fsk_rate == 48000U ? 10 : 5);
         } else {
             rc |= expect_int(label, g_demod_req_calls == 0 && g_analog_req_calls == 0, 1);
         }

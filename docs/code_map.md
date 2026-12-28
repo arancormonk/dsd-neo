@@ -10047,9 +10047,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   be), whatever `DSD_NEO_CQPSK` says, over the output chain the stream opened
   on: a CQPSK row's timing
   loop runs at the demod rate the stream published at its start (`rtl_stream_get_request_rate_hz()`), not at the
-  resampled output of a stream that opened on the FSK discriminator or the monitor, and an FSK row's samples leave at
-  the rate the stream delivers now (only an open, a family switch, a retune or a landing designs the resampler again),
-  which times it and anything else. For the same
+  resampled output of a stream that opened on the FSK discriminator or the monitor, an FSK row's samples leave at the
+  rate the discriminator runs its symbol rate at (`rtl_stream_output_rate_for_family()`), which a stream that opened on
+  CQPSK takes up as the profile lands, and anything else keeps the rate the stream delivers. For the same
   reason a reopen that starts under a scan row held only the configured settings to the rate the new device delivers,
   so before the scope resumes the new stream is asked for the analog monitor the row puts back
   (`ui_scan_row_resumed_monitor()`: the kind of the row's class, read with `dsd_scan_mode_row()` while suspended, and
@@ -15438,7 +15438,8 @@ Notes:
     samples per symbol are for the output rate of the channel it leaves, and tell the engine only that the tune is a
     P25 one (`dsd_engine_prepare_vc_rtl_chain()`); whether it drops the last voice channel's Phase 2 buffers follows its
     slot (`dsd_state::p25_p2_active_slot`), never those samples. A live request or an external backend's retune whose
-    new symbol rate moves the digital_resample decision on the FSK discriminator designs the output chain again
+    new symbol rate moves the digital_resample decision on the FSK discriminator, or that comes to the discriminator from
+    CQPSK, whose symbols are never resampled, designs the output chain again when the decision moved
     (`rtl_stream_follow_fsk_resample_decision()`; a controller retune's finalize does it anyway), so the decoder lands
     the rate it predicted. The analog
     family never runs

@@ -609,6 +609,53 @@ expect_p25_cqpsk_restores(void) {
     return rc;
 }
 
+/* A P25 stream that opened on CQPSK and goes on to C4FM at the same 4800 sym/s, by a live request and by an external
+   backend's retune: the FSK discriminator runs the digital_resample decision an open on it takes, though the symbol rate
+   never moved, and the output generation moves with the rate. Back on CQPSK and on C4FM again it keeps that rate. */
+int
+expect_same_rate_cqpsk_to_fsk(int bw_hz, int mode, int via_retune) {
+    static dsd_opts opts;
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    p25_cqpsk(&opts);
+    opts.digital_resample_mode = mode;
+    const int out_hz = fsk_output_rate(bw_hz, 4800, mode, 0);
+    const rtl_stream_test_profile_step steps[] = {
+        {0, 4800, 4, DSD_CH_LPF_PROFILE_P25_C4FM, open_ted_sps(bw_hz, 4800), via_retune},
+        {1, 4800, 4, DSD_CH_LPF_PROFILE_P25_CQPSK, open_ted_sps(out_hz, 4800), via_retune},
+        {0, 4800, 4, DSD_CH_LPF_PROFILE_P25_C4FM, open_ted_sps(out_hz, 4800), via_retune},
+    };
+    rtl_stream_test_live_chain_result open{};
+    rtl_stream_test_profile_step_result r[sizeof steps / sizeof steps[0]];
+    char label[160];
+    DSD_SNPRINTF(label, sizeof label, "CQPSK to C4FM at %d Hz mode %d retune %d", bw_hz, mode, via_retune);
+    int rc = expect_eq(label,
+                       rtl_stream_test_live_chain_profile_steps(&opts, DSD_RATE_PLAN_BACKEND_RTL_USB, bw_hz, 0U, steps,
+                                                                sizeof steps / sizeof steps[0], &open, r),
+                       0);
+    rc |= expect_eq("opens on CQPSK at the DSP rate", open.rc == 0 && (int)open.output_rate_hz == bw_hz, 1);
+    const profile_expect fsk = {open_ted_sps(bw_hz, 4800), DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR, out_hz};
+    rc |= expect_step(label, r[0], fsk, bw_hz);
+    rc |= expect_eq("the first C4FM profile lands the predicted rate", r[0].output_rate_hz, r[0].predicted_rate_hz);
+    rc |= expect_eq("and moves the output generation", r[0].generation_moved, 1);
+    rc |= expect_eq("CQPSK again", r[1].output_kind, DSD_DEMOD_OUTPUT_SYMBOL_CQPSK);
+    rc |= expect_step(label, r[2], fsk, bw_hz);
+    return rc;
+}
+
+int
+test_same_rate_cqpsk_to_fsk(void) {
+    static const int kModes[] = {DSD_DIGITAL_RESAMPLE_AUTO, DSD_DIGITAL_RESAMPLE_ON, DSD_DIGITAL_RESAMPLE_OFF};
+    int rc = 0;
+    for (const int mode : kModes) {
+        for (int via_retune = 0; via_retune < 2; via_retune++) {
+            rc |= expect_same_rate_cqpsk_to_fsk(24000, mode, via_retune);
+            rc |= expect_same_rate_cqpsk_to_fsk(12000, mode, via_retune);
+            rc |= expect_same_rate_cqpsk_to_fsk(48000, mode, via_retune);
+        }
+    }
+    return rc;
+}
+
 /* A retune profile with a TED and no symbol profile (a Signal search hand-off queues the decoder's samples per symbol
    alone) keeps the symbol rate the stream runs and is timed for the complex rate too: an Airspy at 24 kHz on DMR,
    queued 10 for a 48 kHz decoder, runs 5. */
@@ -687,6 +734,7 @@ test_profile_timing(void) {
     }
     rc |= expect_p25_grants_at_every_rate();
     rc |= expect_p25_cqpsk_restores();
+    rc |= test_same_rate_cqpsk_to_fsk();
     rc |= expect_ted_only_retune();
     for (const int mode : kModes) {
         rc |= expect_y_scan_transitions(mode);
