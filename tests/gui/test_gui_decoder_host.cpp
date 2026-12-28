@@ -452,14 +452,23 @@ selection_of(const QString& path) {
             {QStringLiteral("mtimeNanos"), QVariantList{static_cast<int>(file.mtime_ns)}}};
 }
 
+/* A recording of @p sound at @p path. */
+void
+make_recording(const QString& path, const QByteArray& sound) {
+    FILE* fp = dsd_fopen_private(path.toUtf8().constData(), "wb");
+    const auto size = static_cast<size_t>(sound.size());
+    check("save: recording made", fp != nullptr && fwrite(sound.constData(), 1, size, fp) == size);
+    if (fp != nullptr) {
+        check("save: recording closed", fclose(fp) == 0);
+    }
+}
+
 /* A recording is saved on a thread of its own: the call returns before it is, and the end comes through the event loop. */
 void
 test_a_recording_is_saved(const QTemporaryDir& dir) {
     const QString path = dir.filePath(QStringLiteral("call.wav"));
     const QByteArray sound(3000000, 'x');
-    QFile file(path);
-    check("save: recording made", file.open(QIODevice::WriteOnly) && file.write(sound) == sound.size());
-    file.close();
+    make_recording(path, sound);
     const QVariantMap selection = selection_of(path);
     const auto saved = [](const QString& at) {
         QFile copy(at);
@@ -482,6 +491,7 @@ test_a_recording_is_saved(const QTemporaryDir& dir) {
     check("save: all of it is there", saved(copy) == sound);
 
     results.clear();
+    QFile file(path);
     check("save: a changed recording begins", file.open(QIODevice::Append) && file.write("y") == 1);
     file.close();
     const QString other = dir.filePath(QStringLiteral("other.wav"));
@@ -490,14 +500,63 @@ test_a_recording_is_saved(const QTemporaryDir& dir) {
                                            && results == QList<int>{Host::TransferChanged} && !QFile::exists(other));
 }
 
+/* A save the user cancels, and one the teardown aborts, stop: no file is kept, and the next save is free or refused. */
+void
+test_a_save_is_stopped(const QTemporaryDir& dir) {
+    const QString path = dir.filePath(QStringLiteral("stopped.wav"));
+    make_recording(path, QByteArray(60000000, 'w'));
+    const QVariantMap selection = selection_of(path);
+    const QString copy = dir.filePath(QStringLiteral("stopped-copy.wav"));
+    const QString reference = QUrl::fromLocalFile(copy).toString();
+    DecoderHostDesktop host;
+    QList<int> results;
+    QObject::connect(&host, &Host::recordingTransferFinished, &host,
+                     [&results](int, int result, int) { results.append(result); });
+    host.cancelRecordingTransfer(); // nothing runs: nothing to stop later either
+    check("stopped: begins", host.saveRecording(selection, reference));
+    host.cancelRecordingTransfer();
+    check("stopped: as cancelled", wait_until([&results] { return !results.isEmpty(); })
+                                       && results == QList<int>{Host::TransferCancelled} && !QFile::exists(copy));
+    results.clear();
+    check("stopped: the next one begins", host.saveRecording(selection, reference));
+    check("stopped: and is done", wait_until([&results] { return !results.isEmpty(); })
+                                      && results == QList<int>{Host::TransferDone} && QFile::remove(copy));
+    results.clear();
+    check("aborted: begins", host.saveRecording(selection, reference));
+    host.abortDocumentTransfers();
+    check("aborted: fails", wait_until([&results] { return !results.isEmpty(); })
+                                && results == QList<int>{Host::TransferFailed} && !QFile::exists(copy));
+    check("aborted: none begins after it", !host.saveRecording(selection, reference));
+}
+
+#ifdef __linux__
+/* The system gives no thread: the save fails at once, and the window can close. */
+void
+test_no_thread_for_a_save(const QTemporaryDir& dir) {
+    rlimit before = {};
+    if (geteuid() == 0 || getrlimit(RLIMIT_NPROC, &before) != 0) {
+        return; // root has no such limit
+    }
+    const QString path = dir.filePath(QStringLiteral("threadless.wav"));
+    make_recording(path, QByteArray(1000, 'v'));
+    const QVariantMap selection = selection_of(path);
+    DecoderHostDesktop host;
+    rlimit none = before;
+    none.rlim_cur = 0;
+    check("no save thread: set up", setrlimit(RLIMIT_NPROC, &none) == 0);
+    const bool began = host.saveRecording(
+        selection, QUrl::fromLocalFile(dir.filePath(QStringLiteral("threadless-copy.wav"))).toString());
+    check("no save thread: put back", setrlimit(RLIMIT_NPROC, &before) == 0);
+    check("no save thread: said", !began && !host.recordingTransferActive());
+}
+#endif
+
 /* The host goes with a recording being saved: it waits for it, and the file is whole or not there. */
 void
 test_the_host_goes_in_a_save(const QTemporaryDir& dir) {
     const QString path = dir.filePath(QStringLiteral("long.wav"));
     const QByteArray sound(20000000, 'z');
-    QFile file(path);
-    check("save, gone: recording made", file.open(QIODevice::WriteOnly) && file.write(sound) == sound.size());
-    file.close();
+    make_recording(path, sound);
     const QString copy = dir.filePath(QStringLiteral("long-copy.wav"));
     {
         DecoderHostDesktop host;
@@ -557,6 +616,10 @@ main(int argc, char** argv) {
     test_closing();
     test_the_host_goes_first();
     test_a_recording_is_saved(dir);
+    test_a_save_is_stopped(dir);
+#ifdef __linux__
+    test_no_thread_for_a_save(dir);
+#endif
     test_the_host_goes_in_a_save(dir);
     if (g_failures == 0) {
         qInfo("GUI_DECODER_HOST: all passed");

@@ -55,6 +55,7 @@
 #include "single_instance.h"
 #include "startup_message.h"
 #include "ui_controller.h"
+#include "ui_words.h"
 #include "window_place.h"
 
 namespace {
@@ -177,6 +178,7 @@ cannot_open(bool selfTest, const QString& why) {
 int
 run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::DecoderHostDesktop& host,
            dsd_gui::SingleInstance& instance, const dsd_gui::SelfTestRequest& selfTest) {
+    dsd_qt::use_computer_words();
     if (!dsd_qt::ui_load(engine, &host)) {
         // Another start brings the message forward, the one window there is.
         QObject::connect(&instance, &dsd_gui::SingleInstance::raiseRequested, &engine,

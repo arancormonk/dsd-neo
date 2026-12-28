@@ -3,6 +3,7 @@
 
 import QtQuick
 import QtTest
+import "../../../src/ui/qt/qml" as Ui
 
 // What the app says and does as a window on a computer, beside what it says and does on a phone: Escape, the smallest
 // size, the words, and the receivers it offers (Desktop.qml).
@@ -55,7 +56,10 @@ Item {
         function cleanup() {
             loader.active = false;
             root.width = 420;
+            root.height = 900;
             wait(0);
+            // Main leaves its own surfaces behind: a screen loaded alone next is none of them.
+            Ui.Navigation.rootSurfaces = [];
             testContext.setDesktopHost(false);
             testContext.useLifecycleHost(false);
             useHost(false, ["usb", "airspy", "rtltcp"]);
@@ -82,6 +86,51 @@ Item {
                 verify(item.visible);
         }
 
+        // The keys themselves: Escape goes on working after it had nothing to do.
+        function pressEscape() {
+            tryVerify(function () {
+                return item.activeFocusItem !== null && item.activeFocusItem !== item.contentItem;
+            }, 1000, "the keyboard is somewhere");
+            keyClick(Qt.Key_Escape);
+        }
+        function test_escape_key_by_key() {
+            loadMain(true);
+            item.requestActivate();
+            tryVerify(function () {
+                return item.active;
+            });
+            pressEscape();
+            compare(item.currentTab, 0);
+            for (var i = 0; i < 2; ++i) {
+                item.currentTab = 2;
+                item.diagnosticsOpen = true;
+                pressEscape();
+                verify(!item.diagnosticsOpen, "the page first");
+                compare(item.currentTab, 2);
+                pressEscape();
+                compare(item.currentTab, 0, "then the tab");
+                pressEscape();
+            }
+            verify(item.visible);
+        }
+
+        // At the smallest size Setup is taller than the window: Tab brings what it reaches into view.
+        function test_setup_follows_the_keyboard() {
+            useHost(true, ["usb", "airspy", "rtltcp"]);
+            root.height = 560;
+            load("OnboardingScreen.qml");
+            var page = named("dongleScrollBody");
+            tryVerify(function () {
+                return page.contentHeight > page.height;
+            });
+            var last = named("onboardingNetworkSource");
+            last.forceActiveFocus();
+            tryVerify(function () {
+                var y = last.mapToItem(item, 0, 0).y;
+                return y >= 0 && y + last.height <= item.height;
+            });
+        }
+
         function test_smallest_size_data() {
             return [{tag: "desktop", desktop: true, width: 420, height: 560}, {tag: "phone", desktop: false, width: 0, height: 0}];
         }
@@ -96,7 +145,8 @@ Item {
                 {tag: "both", kinds: ["usb", "airspy", "rtltcp"], title: "Plug in your receiver", detail: "An RTL-SDR, or an Airspy R2 or Mini. No receiver? Use one on the network, or replay a file."},
                 {tag: "rtl", kinds: ["usb", "rtltcp"], title: "Plug in your receiver", detail: "An RTL-SDR. No receiver? Use one on the network, or replay a file."},
                 {tag: "airspy", kinds: ["airspy", "rtltcp"], title: "Plug in your receiver", detail: "An Airspy R2 or Mini. No receiver? Use one on the network, or replay a file."},
-                {tag: "neither", kinds: ["rtltcp"], title: "Use a receiver on the network", detail: "This version of DSD-neo was built without USB receivers."}
+                {tag: "neither", kinds: ["rtltcp"], title: "Use a receiver on the network", detail: "This version of DSD-neo was built without USB receivers."},
+                {tag: "no radio parts", kinds: [], title: "Use network audio or a file", detail: "This version of DSD-neo was built without receivers. It can play audio from the network, or a file."}
             ];
         }
         function test_setup_claims_no_receiver(data) {
@@ -107,6 +157,7 @@ Item {
             verify(!named("dongleRetry").visible);
             compare(named("onboardingLead").text, "Police, fire, EMS and ham digital radio — decoded live on your computer.");
             verify(!named("onboardingHubNote").visible, "no word of a phone's battery");
+            compare(item.sourceStep.indexOf("USB") >= 0, data.kinds.length > 1, "the first step too");
         }
         function test_setup_on_a_phone_is_as_it_was() {
             load("OnboardingScreen.qml");
@@ -160,6 +211,70 @@ Item {
             compare(item.sourceType, data.first);
             for (var kind of ["usb", "airspy", "rtltcp"])
                 compare(named(prefix + kind).visible, data.kinds.indexOf(kind) >= 0, kind);
+        }
+
+        // Listen's receiver choice and a new scan list's, which start as the others do.
+        function test_listen_and_scan_lists_offer_what_the_build_opens_data() {
+            return [
+                {tag: "all", kinds: ["usb", "airspy", "rtltcp"], listen: ["", "usb", "rtltcp", "airspy"], first: "usb"},
+                {tag: "no RTL-SDR", kinds: ["airspy", "rtltcp"], listen: ["", "rtltcp", "airspy"], first: "airspy"},
+                {tag: "network only", kinds: ["rtltcp"], listen: ["", "rtltcp"], first: "rtltcp"}
+            ];
+        }
+        function test_listen_and_scan_lists_offer_what_the_build_opens(data) {
+            useHost(true, data.kinds);
+            load("HomeScreen.qml");
+            compare(item.receiverKinds, data.listen);
+            load("ScanListScreen.qml");
+            item.openFor(-1);
+            compare(item.draft.sourceType, data.first);
+            if (data.first === "rtltcp")
+                verify(String(item.draft.host).length > 0, "with a server to change");
+            for (var kind of ["usb", "airspy", "rtltcp"])
+                compare(named("scanSource_" + kind).visible, data.kinds.indexOf(kind) >= 0, kind);
+        }
+
+        // A build with no receiver at all: audio and files can be added, and what needs a tuner says why it cannot start.
+        function test_a_build_without_receivers() {
+            useHost(true, []);
+            load("WizardScreen.qml");
+            item.openForAdd(false);
+            compare(item.sourceType, "udp");
+            item.openForAdd(true);
+            compare(item.sourceType, "udp");
+            load("ExploreSetupScreen.qml");
+            item.reset("usb", "", 0, "");
+            verify(named("exploreNoReceiver").visible);
+            verify(!item.ready());
+            load("SignalSearchScreen.qml");
+            verify(named("searchNoReceiver").visible);
+            verify(!named("searchStartPause").enabled);
+            load("ScanListScreen.qml");
+            item.openFor(-1);
+            verify(named("scanNoReceiver").visible);
+        }
+
+        // A detection is saved on the receiver it was found on, even where this build opens another.
+        function test_a_detection_keeps_its_receiver() {
+            useHost(true, ["rtltcp"]);
+            load("WizardScreen.qml");
+            var found = {sourceType: "usb", rtlSerial: "SDR1", gainDb: 0, decodeFlag: "", biasTee: true};
+            item.openForFound(found, "851.0125", found);
+            compare(item.sourceType, "usb");
+            item.step = 0;
+            verify(named("wizardSource_usb").visible);
+        }
+
+        // Back over a running search has nowhere to go on a desktop.
+        function test_back_over_a_running_search_data() {
+            return [{tag: "desktop", desktop: true}, {tag: "phone", desktop: false}];
+        }
+        function test_back_over_a_running_search(data) {
+            useHost(data.desktop, ["usb", "airspy", "rtltcp"]);
+            load("SignalSearchScreen.qml");
+            verify(named("searchBack").visible);
+            item.sessionActive = true;
+            compare(named("searchBack").visible, !data.desktop);
         }
 
         // What a saved entry is on stays in sight, so it can be changed.

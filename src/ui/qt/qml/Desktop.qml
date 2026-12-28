@@ -26,8 +26,11 @@ QtObject {
     function opens(kind) {
         return kinds === null || ["usb", "airspy", "rtltcp"].indexOf(kind) < 0 || kinds.indexOf(kind) >= 0;
     }
+    /** Whether this build opens any receiver. One built without the radio parts takes audio and files alone. */
+    readonly property bool hasReceiver: kinds === null || kinds.length > 0
+    readonly property string noReceiverText: hasReceiver ? "" : qsTr("This version of DSD-neo was built without receivers. It can play audio from the network, or a file.")
     /** The receiver a new choice starts on: @p kind where this build opens it, else the first it does open. */
     function firstKind(kind) {
-        return opens(kind) || kinds.length === 0 ? kind : kinds[0];
+        return opens(kind) || !hasReceiver ? kind : kinds[0];
     }
 }

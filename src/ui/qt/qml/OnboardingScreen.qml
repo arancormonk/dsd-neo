@@ -19,7 +19,7 @@ Item {
     readonly property bool brokered: !!decoderHost && decoderHost.localDeviceBrokered === true
 
     readonly property bool usbKinds: Desktop.opens("usb") || Desktop.opens("airspy")
-    readonly property string receiverHeadline: usbKinds ? qsTr("Plug in your receiver") : qsTr("Use a receiver on the network")
+    readonly property string receiverHeadline: usbKinds ? qsTr("Plug in your receiver") : Desktop.hasReceiver ? qsTr("Use a receiver on the network") : qsTr("Use network audio or a file")
     readonly property string receiverDetail: {
         if (Desktop.opens("usb") && Desktop.opens("airspy"))
             return qsTr("An RTL-SDR, or an Airspy R2 or Mini. No receiver? Use one on the network, or replay a file.");
@@ -27,7 +27,22 @@ Item {
             return qsTr("An RTL-SDR. No receiver? Use one on the network, or replay a file.");
         if (Desktop.opens("airspy"))
             return qsTr("An Airspy R2 or Mini. No receiver? Use one on the network, or replay a file.");
-        return qsTr("This version of DSD-neo was built without USB receivers.");
+        return Desktop.hasReceiver ? qsTr("This version of DSD-neo was built without USB receivers.") : Desktop.noReceiverText;
+    }
+    readonly property string sourceStep: usbKinds ? qsTr("Connect USB, use a network source, or replay a file") : qsTr("Use a network source, or replay a file")
+
+    // Tab onto a control below the window's edge brings it into view.
+    function revealFocus() {
+        var window = screen.Window.window;
+        if (window)
+            Theme.revealFocus(body, body.contentItem, window.activeFocusItem);
+    }
+    Connections {
+        target: Desktop.on ? screen.Window.window : null
+        function onActiveFocusItemChanged() {
+            if (screen.visible)
+                Qt.callLater(screen.revealFocus);
+        }
     }
 
     DeviceStatus {
@@ -103,7 +118,7 @@ Item {
                 spacing: 16
 
                 Repeater {
-                    model: [qsTr("Connect USB, use a network source, or replay a file"), qsTr("Pick a system near you"), qsTr("Listen")]
+                    model: [screen.sourceStep, qsTr("Pick a system near you"), qsTr("Listen")]
 
                     Row {
                         width: parent.width
@@ -253,6 +268,7 @@ Item {
             }
 
             OutlineButton {
+                objectName: "onboardingNetworkSource"
                 width: parent.width
                 text: qsTr("Use a network source or file")
                 onClicked: screen.networkSource()

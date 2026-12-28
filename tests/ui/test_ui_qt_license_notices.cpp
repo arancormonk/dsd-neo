@@ -121,6 +121,8 @@ test_qt_source_section() {
     CHECK(text.contains(QStringLiteral("Public Suffix List")),
           "which name the source form of the Public Suffix List at the commit the app carries");
     CHECK(text.size() < 2000, "the section is short: no notice file's text is part of it");
+    CHECK(QFile::remove(host.folder + QStringLiteral("/notice-index.txt")) && host.licenseFiles().isEmpty(), "fixture");
+    CHECK(host.qtSourceNotice() == text, "a package whose list cannot be read still includes Qt");
 }
 
 void

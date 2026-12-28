@@ -67,9 +67,9 @@ Window {
         // Kinds 8 and up belong to the start attempt itself, never to an
         // earlier session (android/run_status.h AttemptFailureKind).
         if (kind === 8)
-            return qsTr("The previous session is still stopping. Tap Retry to start this one once it has stopped.");
+            return Desktop.text(qsTr("The previous session is still stopping. Tap Retry to start this one once it has stopped."), qsTr("The previous session is still stopping. Click Retry to start this one once it has stopped."));
         if (kind === 9)
-            return qsTr("The decoder did not respond in time, so the session was not started. Tap Retry, or open Details if this keeps happening.");
+            return Desktop.text(qsTr("The decoder did not respond in time, so the session was not started. Tap Retry, or open Details if this keeps happening."), qsTr("The decoder did not respond in time, so the session was not started. Click Retry, or open Details if this keeps happening."));
         // The service's text names the refused option or argument; a retry
         // fails the same way until the arguments change.
         if (kind === 15)
@@ -107,10 +107,10 @@ Window {
             return qsTr("%1 is no longer connected, so Signal search was not started. Plug it back in, then start the search again.").arg(receiver);
         }
         if (kind === 10)
-            return qsTr("%1 needs USB permission again, so the session was not started. Tap Retry, then allow access when asked.").arg(receiver);
+            return Desktop.text(qsTr("%1 needs USB permission again, so the session was not started. Tap Retry, then allow access when asked."), qsTr("%1 needs USB permission again, so the session was not started. Click Retry, then allow access when asked.")).arg(receiver);
         if (kind === 11)
-            return qsTr("%1 could not be reopened, so the session was not started. Tap Retry, or unplug it and plug it back in if this keeps happening.").arg(receiver);
-        return qsTr("%1 is no longer connected, so the session was not started. Plug it back in, then tap Retry.").arg(receiver);
+            return Desktop.text(qsTr("%1 could not be reopened, so the session was not started. Tap Retry, or unplug it and plug it back in if this keeps happening."), qsTr("%1 could not be reopened, so the session was not started. Click Retry, or unplug it and plug it back in if this keeps happening.")).arg(receiver);
+        return Desktop.text(qsTr("%1 is no longer connected, so the session was not started. Plug it back in, then tap Retry."), qsTr("%1 is no longer connected, so the session was not started. Plug it back in, then click Retry.")).arg(receiver);
     }
     /**
      * A start that named an RTL-SDR serial no single dongle carries (kinds 13
@@ -125,7 +125,7 @@ Window {
         if (kind !== 13 && kind !== 14)
             return "";
         var reason = decoderHost.failureText;
-        return search ? qsTr("%1 Then start the search again.").arg(reason) : qsTr("%1 Then tap Retry.").arg(reason);
+        return search ? qsTr("%1 Then start the search again.").arg(reason) : Desktop.text(qsTr("%1 Then tap Retry."), qsTr("%1 Then click Retry.")).arg(reason);
     }
     /**
      * A start attempt's own failure (kinds 8-15, android/run_status.h) worded
@@ -170,13 +170,13 @@ Window {
         var attempt = attemptedSource;
         if (!attempt) {
             if (lost)
-                return Util.fill(qsTr("%1 was unplugged, so %2 stopped. Plug it back in, tap Reconnect, then start it again."), [receiver, qsTr("the session")]);
-            return Util.fill(resets ? qsTr("%1 stopped sending samples, so %2 stopped. Tap Reconnect to reset it, then start it again.") : qsTr("%1 stopped sending samples, so %2 stopped. Tap Reconnect, then start it again."), [receiver, qsTr("the session")]);
+                return Util.fill(Desktop.text(qsTr("%1 was unplugged, so %2 stopped. Plug it back in, tap Reconnect, then start it again."), qsTr("%1 was unplugged, so %2 stopped. Plug it back in, click Reconnect, then start it again.")), [receiver, qsTr("the session")]);
+            return Util.fill(resets ? Desktop.text(qsTr("%1 stopped sending samples, so %2 stopped. Tap Reconnect to reset it, then start it again."), qsTr("%1 stopped sending samples, so %2 stopped. Click Reconnect to reset it, then start it again.")) : Desktop.text(qsTr("%1 stopped sending samples, so %2 stopped. Tap Reconnect, then start it again."), qsTr("%1 stopped sending samples, so %2 stopped. Click Reconnect, then start it again.")), [receiver, qsTr("the session")]);
         }
         var session = attempt.kind !== "explore" ? attempt.system.name || qsTr("the session") : attempt.system.signalSearch ? qsTr("Signal search") : qsTr("Explore");
         if (lost)
-            return Util.fill(qsTr("%1 was unplugged, so %2 stopped. Plug it back in, then tap Reconnect."), [receiver, session]);
-        return Util.fill(resets ? qsTr("%1 stopped sending samples, so %2 stopped. Tap Reconnect to reset it and start again.") : qsTr("%1 stopped sending samples, so %2 stopped. Tap Reconnect to start again."), [receiver, session]);
+            return Util.fill(Desktop.text(qsTr("%1 was unplugged, so %2 stopped. Plug it back in, then tap Reconnect."), qsTr("%1 was unplugged, so %2 stopped. Plug it back in, then click Reconnect.")), [receiver, session]);
+        return Util.fill(resets ? Desktop.text(qsTr("%1 stopped sending samples, so %2 stopped. Tap Reconnect to reset it and start again."), qsTr("%1 stopped sending samples, so %2 stopped. Click Reconnect to reset it and start again.")) : Desktop.text(qsTr("%1 stopped sending samples, so %2 stopped. Tap Reconnect to start again."), qsTr("%1 stopped sending samples, so %2 stopped. Click Reconnect to start again.")), [receiver, session]);
     }
     readonly property string receiverNoticeText: receiverEnded ? receiverNotice(false) : ""
     // Whether the failure on screen is that notice: Reconnect on Listen, the search's own wording there.
@@ -1477,6 +1477,24 @@ Window {
     onActiveChanged: {
         if (active)
             updateSystemBars();
+    }
+    // Opening and closing a page takes the focus off whatever had it. A desktop's Escape is a key press, which then
+    // still needs a place to arrive; Android's Back comes to the window itself.
+    onActiveFocusItemChanged: {
+        if (Desktop.on && focusNowhere())
+            keysTaken.restart();
+    }
+    function focusNowhere() {
+        return activeFocusItem === null || activeFocusItem === contentItem;
+    }
+    // Once what closed or opened has settled. A timer, not Qt.callLater: that one still runs after the window has gone.
+    Timer {
+        id: keysTaken
+        interval: 0
+        onTriggered: {
+            if (mainRoot.focusNowhere())
+                safeArea.forceActiveFocus();
+        }
     }
     Connections {
         target: Theme

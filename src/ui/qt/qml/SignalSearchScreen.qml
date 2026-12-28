@@ -780,7 +780,8 @@ Item {
         Row {
             width: parent.width
             spacing: 12
-            IconButton { objectName: "searchBack"; icon: "back"; accessibleName: qsTr("Back"); onClicked: screen.requestClose() }
+            // A desktop has nothing behind a running search: Stop ends it.
+            IconButton { objectName: "searchBack"; visible: !Desktop.on || !screen.sessionActive; icon: "back"; accessibleName: qsTr("Back"); onClicked: screen.requestClose() }
             ReadableText {
                 heading: true
                 anchors.verticalCenter: parent.verticalCenter
@@ -873,6 +874,16 @@ Item {
                     wrapMode: Text.Wrap
                     font.family: Theme.sans
                     font.pixelSize: Theme.fontSize(14)
+                }
+                ReadableText {
+                    objectName: "searchNoReceiver"
+                    width: parent.width
+                    visible: !Desktop.hasReceiver
+                    text: Desktop.noReceiverText
+                    wrapMode: Text.Wrap
+                    font.family: Theme.sans
+                    font.pixelSize: Theme.fontSize(14)
+                    color: Theme.alert
                 }
                 Flow {
                     width: parent.width
@@ -1574,7 +1585,7 @@ Item {
             objectName: "searchStartPause"
             width: screen.sessionActive ? (parent.width - 12) / 2 : parent.width
             text: !screen.sessionActive ? qsTr("Start search") : screen.phase === 6 ? qsTr("Resume") : qsTr("Pause")
-            enabled: searchModel && (!screen.sessionActive || screen.phase !== 7)
+            enabled: searchModel && (screen.sessionActive ? screen.phase !== 7 : Desktop.hasReceiver)
             onClicked: {
                 if (screen.sessionActive) {
                     if (screen.phase === 6)

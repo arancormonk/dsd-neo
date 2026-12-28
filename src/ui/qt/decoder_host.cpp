@@ -263,7 +263,7 @@ DecoderHost::copyText(const QString& text) const {
 
 QString
 DecoderHost::qtSourceNotice() const {
-    return qt_source_notice(!licenseFiles().isEmpty());
+    return qt_source_notice(!noticeDirectory().isEmpty());
 }
 
 QStringList

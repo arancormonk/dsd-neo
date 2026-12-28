@@ -13,6 +13,7 @@
 #include <QEventLoop>
 #include <QGuiApplication>
 #include <QList>
+#include <QMargins>
 #include <QPoint>
 #include <QRect>
 #include <QSettings>
@@ -24,6 +25,7 @@
 #include <Qt>
 #include <QtLogging>
 #include <functional>
+#include <initializer_list>
 #include <optional>
 #include <qflags.h>
 
@@ -60,6 +62,13 @@ wait_until(const std::function<bool()>& done) {
 }
 
 void
+run_for(int ms) {
+    QElapsedTimer timer;
+    timer.start();
+    (void)wait_until([&timer, ms] { return timer.elapsed() >= ms; });
+}
+
+void
 test_the_choice() {
     const QSize smallest(420, 560);
     const QRect main(0, 30, 1920, 1050);
@@ -80,7 +89,7 @@ test_the_choice() {
         {"first start on a small screen",
          std::nullopt,
          {QRect(0, 0, 1024, 600)},
-         QSize(1024, 600),
+         QSize(1024, 568),
          std::nullopt,
          Fill::None},
         {"a screen below the smallest size", std::nullopt, {QRect(0, 0, 400, 300)}, smallest, std::nullopt, Fill::None},
@@ -123,16 +132,40 @@ test_the_choice() {
          std::nullopt,
          Fill::None},
         {"its top below the screen",
-         WindowPlace{usual, QPoint(100, 1057), Fill::None},
+         WindowPlace{usual, QPoint(100, 1089), Fill::None},
          {main},
          usual,
          std::nullopt,
          Fill::None},
         {"larger than the screen it is on",
-         WindowPlace{QSize(1900, 1040), QPoint(1930, 10), Fill::None},
+         WindowPlace{QSize(1900, 1040), QPoint(1930, 40), Fill::None},
          {main, right},
-         QSize(1280, 1024),
-         QPoint(1930, 10),
+         QSize(1280, 992),
+         QPoint(1930, 40),
+         Fill::None},
+        {"its title bar above the screen, its content not",
+         WindowPlace{usual, QPoint(100, 30), Fill::None},
+         {main},
+         usual,
+         std::nullopt,
+         Fill::None},
+        {"the same without a title bar",
+         WindowPlace{usual, QPoint(100, 30), Fill::None, QMargins()},
+         {main},
+         usual,
+         QPoint(100, 30),
+         Fill::None},
+        {"on the main screen by a part too narrow once it is cut to it",
+         WindowPlace{QSize(2000, 700), QPoint(-1500, 100), Fill::None},
+         {QRect(0, 0, 1280, 1024)},
+         QSize(1280, 700),
+         std::nullopt,
+         Fill::None},
+        {"mostly on the larger second screen",
+         WindowPlace{QSize(1800, 1000), QPoint(1160, 50), Fill::None},
+         {QRect(0, 0, 1280, 720), QRect(1280, 0, 2560, 1440)},
+         QSize(1800, 1000),
+         QPoint(1160, 50),
          Fill::None},
         {"maximized, over its own size",
          WindowPlace{usual, QPoint(100, 100), Fill::Maximized},
@@ -160,10 +193,10 @@ test_the_file(const QString& file) {
         QSettings other(file, QSettings::IniFormat);
         other.setValue(QStringLiteral("appearance"), 2);
     }
-    WindowPlaceKeeper::write(file, {QSize(900, 700), QPoint(-5, 40), Fill::Maximized});
+    WindowPlaceKeeper::write(file, {QSize(900, 700), QPoint(-5, 40), Fill::Maximized, QMargins(1, 27, 2, 3)});
     std::optional<WindowPlace> place = WindowPlaceKeeper::read(file);
     check("file: read as written", place && place->size == QSize(900, 700) && place->position == QPoint(-5, 40)
-                                       && place->fill == Fill::Maximized);
+                                       && place->fill == Fill::Maximized && place->frame == QMargins(1, 27, 2, 3));
     WindowPlaceKeeper::write(file, {QSize(901, 701), std::nullopt, Fill::None});
     place = WindowPlaceKeeper::read(file);
     check("file: a position no longer known goes, and so does the fill",
@@ -171,6 +204,10 @@ test_the_file(const QString& file) {
     {
         QSettings settings(file, QSettings::IniFormat);
         check("file: the rest of it stays", settings.value(QStringLiteral("appearance")).toInt() == 2);
+        settings.setValue(QStringLiteral("desktopWindow/frame"), QPoint(0, 5000));
+        settings.sync();
+        place = WindowPlaceKeeper::read(file);
+        check("file: a damaged frame is the usual one", place && place->frame == WindowPlace::kUsualFrame);
         settings.setValue(QStringLiteral("desktopWindow/size"), QStringLiteral("wide"));
     }
     check("file: a damaged size is none", !WindowPlaceKeeper::read(file));
@@ -206,11 +243,29 @@ test_a_window(const QString& file) {
         keeper.open();
         check("window: opens maximized again", (window.windowStates() & Qt::WindowMaximized) != 0);
         window.showNormal();
+        check("window: and goes back to the size under it", window.size() == QSize(640, 600));
         window.resize(650, 610);
     }
-    const std::optional<WindowPlace> place = WindowPlaceKeeper::read(file);
+    std::optional<WindowPlace> place = WindowPlaceKeeper::read(file);
     check("window: a change right before the end is saved",
           place && place->size == QSize(650, 610) && place->fill == Fill::None);
+    for (const Qt::WindowState next : {Qt::WindowMaximized, Qt::WindowMinimized}) {
+        const QSize size = next == Qt::WindowMaximized ? QSize(660, 620) : QSize(670, 630);
+        {
+            QWindow window;
+            window.setMinimumSize(QSize(420, 560));
+            WindowPlaceKeeper keeper(&window, file);
+            keeper.open();
+            window.showNormal();
+            window.resize(size);
+            run_for(100); // sooner than the change is saved, later than one act's own changes
+            window.setWindowStates(next);
+        }
+        place = WindowPlaceKeeper::read(file);
+        check("window: a size it had for a moment is what it goes back to",
+              place && place->size == size
+                  && place->fill == (next == Qt::WindowMaximized ? Fill::Maximized : Fill::None));
+    }
 }
 
 } // namespace

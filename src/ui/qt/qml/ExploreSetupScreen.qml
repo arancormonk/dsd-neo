@@ -73,6 +73,8 @@ Item {
     }
 
     function ready() {
+        if (!Desktop.hasReceiver)
+            return false;
         // The start's own endpoint rule (A-B1), as the wizard and Signal search apply it.
         if (needsHost && sessionArgs.endpointError(hostText, portText).length > 0)
             return false;
@@ -164,6 +166,17 @@ Item {
                 font.pixelSize: Theme.fontSize(14)
                 color: Theme.textSecondary
                 wrapMode: Text.Wrap
+            }
+
+            ReadableText {
+                objectName: "exploreNoReceiver"
+                width: parent.width
+                visible: !Desktop.hasReceiver
+                text: Desktop.noReceiverText
+                wrapMode: Text.Wrap
+                font.family: Theme.sans
+                font.pixelSize: Theme.fontSize(14)
+                color: Theme.alert
             }
 
             Flow {

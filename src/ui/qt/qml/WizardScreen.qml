@@ -396,7 +396,7 @@ Item {
         editRow = -1;
         editSiteLabel = "";
         step = 0;
-        sourceType = Desktop.firstKind(preferNetwork ? "rtltcp" : "usb");
+        sourceType = Desktop.hasReceiver ? Desktop.firstKind(preferNetwork ? "rtltcp" : "usb") : "udp";
         hostField.text = defaultHostFor(sourceType);
         portField.text = defaultPortFor(sourceType);
         wizard.fileText = "";
@@ -472,7 +472,8 @@ Item {
         editRow = -1;
         editSiteLabel = "";
         step = 1;
-        sourceType = Desktop.firstKind(sys && sys.sourceType === "airspy" ? "airspy" : (sys && sys.sourceType === "rtltcp") ? "rtltcp" : "usb");
+        // The receiver it was found on, even one this build does not open: no other stands in for it.
+        sourceType = sys && sys.sourceType === "airspy" ? "airspy" : (sys && sys.sourceType === "rtltcp") ? "rtltcp" : "usb";
         hostField.text = sys && sys.host ? sys.host : defaultHostFor(sourceType);
         portField.text = sys && sys.port > 0 ? String(sys.port) : defaultPortFor(sourceType);
         wizard.fileText = "";

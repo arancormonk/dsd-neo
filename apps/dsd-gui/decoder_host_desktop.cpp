@@ -62,11 +62,13 @@ put_utf8(const QString& text, std::string& out) {
     out.resize(static_cast<size_t>(end - out.data()));
 }
 
-DecoderHostDesktop::DecoderHostDesktop(QObject* parent) : dsd_qt::DecoderHost(parent) { m_saves.setMaxThreadCount(1); }
+DecoderHostDesktop::DecoderHostDesktop(QObject* parent) : dsd_qt::DecoderHost(parent) {}
 
 DecoderHostDesktop::~DecoderHostDesktop() {
-    m_savesAborted.store(true); // it stops at its next piece, and keeps nothing
-    m_saves.waitForDone();
+    m_saveStop.store(true); // it stops at its next piece, and keeps nothing
+    if (m_save) {
+        m_save->wait();
+    }
     if (m_session) {
         m_session->session().requestStop(false);
         m_session->wait();
@@ -99,20 +101,48 @@ DecoderHostDesktop::beginRecordingTransfer(const QStringList& paths, const QStri
         || expected.size() != 1) {
         return false;
     }
-    m_saves.start([this, path = paths.first(), file = expected.first(), reference, token] {
+    if (m_save) {
+        m_save->wait(); // it has told its end, which is why this one may begin: only its return is left
+    }
+    m_saveStop.store(false);
+    m_saveCancelled = false;
+    m_save.reset(QThread::create([this, path = paths.first(), file = expected.first(), reference, token] {
         QStringList missing;
-        const int result = saveRecordingToLocalDocument(path, file, reference, token, &m_savesAborted, missing);
+        const int result = saveRecordingToLocalDocument(path, file, reference, token, &m_saveStop, missing);
         QMetaObject::invokeMethod(
-            this,
-            [this, result, missing, size = file.size] {
-                if (result == TransferDone) {
-                    publishRecordingTransferProgress(size, size);
-                }
-                finishRecordingTransfer(result, missing);
-            },
-            Qt::QueuedConnection);
-    });
+            this, [this, result, missing, size = file.size] { endSave(result, missing, size); }, Qt::QueuedConnection);
+    }));
+    m_save->setObjectName(QStringLiteral("dsd-neo-save"));
+    m_save->start();
+    if (!m_save->isRunning() && !m_save->isFinished()) {
+        m_save.reset(); // no thread could be made: no end would ever come
+        return false;
+    }
     return true;
+}
+
+void
+DecoderHostDesktop::endSave(int result, const QStringList& missing, qint64 size) {
+    if (result == TransferDone) {
+        publishRecordingTransferProgress(size, size); // it was whole before the cancel reached it
+    } else if (result == TransferFailed && m_saveCancelled) {
+        result = TransferCancelled;
+    }
+    finishRecordingTransfer(result, missing);
+}
+
+void
+DecoderHostDesktop::cancelRecordingTransfer() {
+    if (recordingTransferActive()) {
+        m_saveCancelled = true;
+        m_saveStop.store(true);
+    }
+}
+
+void
+DecoderHostDesktop::abortDocumentTransfers() {
+    m_saveStop.store(true); // for good: none begins after the base has noted it
+    dsd_qt::DecoderHost::abortDocumentTransfers();
 }
 
 bool

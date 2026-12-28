@@ -311,7 +311,7 @@ Rectangle {
         // A pick or copy from the list this editor showed before is not this one's.
         stopImport();
         editRow = row;
-        draft = row >= 0 ? scanLists.get(row) : prefillFromAppReceiver(scanLists.newDraft());
+        draft = row >= 0 ? scanLists.get(row) : prefillFromAppReceiver(freshDraft());
         editUid = row >= 0 ? draft.uid || "" : "";
         entries = draft.entries || [];
         clearImportProblem();
@@ -350,6 +350,15 @@ Rectangle {
     // Issue #924: a new list starts out on the app receiver while one is set,
     // so saving it as it opens stores what it runs on today. An edit keeps
     // its own tuner.
+    // On a receiver this build opens.
+    function freshDraft() {
+        var fresh = scanLists.newDraft();
+        var kind = Desktop.firstKind(fresh.sourceType);
+        if (kind === fresh.sourceType)
+            return fresh;
+        return Object.assign({}, fresh, {sourceType: kind}, kind === "rtltcp" && !fresh.host ? {host: "192.168.1.10"} : {});
+    }
+
     function prefillFromAppReceiver(fresh) {
         var receiver = prefs.appReceiver || ({});
         if (!ReceiverText.isSet(receiver) || receiver.damaged === true)
@@ -961,6 +970,16 @@ Rectangle {
             MicroLabel {
                 text: qsTr("Tuner")
             }
+            ReadableText {
+                objectName: "scanNoReceiver"
+                width: parent.width
+                visible: !Desktop.hasReceiver
+                text: Desktop.noReceiverText
+                wrapMode: Text.Wrap
+                font.family: Theme.sans
+                font.pixelSize: Theme.fontSize(14)
+                color: Theme.alert
+            }
             Flow {
                 width: parent.width
                 spacing: 8
@@ -974,6 +993,7 @@ Rectangle {
                     DecodeChip {
                         required property var modelData
                         objectName: "scanSource_" + modelData.value
+                        visible: Desktop.opens(modelData.value) || selected
                         text: modelData.label
                         selected: screen.draft.sourceType === modelData.value
                         onClicked: {

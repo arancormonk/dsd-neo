@@ -15,7 +15,6 @@
 #include <QWindow>
 #include <Qt>
 #include <QtGlobal>
-#include <algorithm>
 #include <qflags.h>
 
 namespace dsd_gui {
@@ -23,6 +22,8 @@ namespace dsd_gui {
 namespace {
 
 constexpr int kSettleMs = 400;
+/* The changes that come of one act, a maximizing say, are closer together than this; two acts of a user are not. */
+constexpr int kStoodMs = 50;
 /* As much of the window's top as it takes to get hold of it. */
 constexpr QSize kHandle(120, 24);
 /* No screen is this large: a size or position beyond it is a damaged file's. */
@@ -31,6 +32,10 @@ constexpr int kLargest = 32767;
 constexpr QLatin1String kSizeKey("desktopWindow/size");
 constexpr QLatin1String kPositionKey("desktopWindow/position");
 constexpr QLatin1String kFillKey("desktopWindow/fill");
+/* The frame's left and top, and its right and bottom. */
+constexpr QLatin1String kFrameKey("desktopWindow/frame");
+constexpr QLatin1String kFrameEndKey("desktopWindow/frameEnd");
+constexpr int kLargestFrame = 200;
 
 /* Whether windows are told where they are; Wayland keeps that to itself. */
 bool
@@ -46,29 +51,45 @@ fill_of(Qt::WindowStates states) {
     return (states & Qt::WindowMaximized) != 0 ? WindowPlace::Fill::Maximized : WindowPlace::Fill::None;
 }
 
+/* Whether the window is on the screen at a size of its own. */
+bool
+fills_none(Qt::WindowStates states) {
+    return (states & (Qt::WindowMinimized | Qt::WindowMaximized | Qt::WindowFullScreen)) == 0;
+}
+
+/* The size @p place opens with on the screen area @p area: no larger with its frame, and at least @p smallest. */
+QSize
+fitted(const WindowPlace& place, const QRect& area, QSize smallest) {
+    return place.size.boundedTo(area.marginsRemoved(place.frame).size()).expandedTo(smallest);
+}
+
 } // namespace
 
 WindowPlace
 place_to_open(const std::optional<WindowPlace>& saved, const QList<QRect>& screens, QSize smallest) {
-    WindowPlace place = saved.value_or(WindowPlace{kFirstWindowSize, std::nullopt, WindowPlace::Fill::None});
-    QRect screen = screens.value(0);
+    WindowPlace place = saved.value_or(WindowPlace{kFirstWindowSize});
     if (place.position) {
-        const QRect top(*place.position, QSize(place.size.width(), kHandle.height()));
-        const auto holds = [&top](const QRect& area) {
-            const QRect shown = area.intersected(top);
-            return shown.width() >= kHandle.width() && shown.height() >= kHandle.height();
-        };
-        const auto found = std::find_if(screens.cbegin(), screens.cend(), holds);
-        if (found != screens.cend()) {
-            screen = *found;
-        } else {
-            place.position.reset();
+        const QRect whole = QRect(*place.position, place.size).marginsAdded(place.frame);
+        QRect best;
+        qint64 most = 0;
+        for (const QRect& area : screens) {
+            const QRect opened = QRect(*place.position, fitted(place, area, smallest)).marginsAdded(place.frame);
+            const QRect handle = area.intersected(QRect(opened.topLeft(), QSize(opened.width(), kHandle.height())));
+            const QRect shown = area.intersected(whole);
+            const qint64 much = static_cast<qint64>(shown.width()) * shown.height();
+            if (handle.width() >= kHandle.width() && handle.height() >= kHandle.height() && much > most) {
+                best = area;
+                most = much;
+            }
         }
+        if (best.isValid()) {
+            place.size = fitted(place, best, smallest);
+            return place;
+        }
+        place.position.reset();
     }
-    if (screen.isValid()) {
-        place.size = place.size.boundedTo(screen.size());
-    }
-    place.size = place.size.expandedTo(smallest);
+    const QRect main = screens.value(0);
+    place.size = main.isValid() ? fitted(place, main, smallest) : place.size.expandedTo(smallest);
     return place;
 }
 
@@ -94,17 +115,22 @@ WindowPlaceKeeper::open() {
     for (const QScreen* screen : QGuiApplication::screens()) { // the main one is first
         screens.append(screen->availableGeometry());
     }
-    m_place = place_to_open(read(m_file), screens, m_window->minimumSize());
+    std::optional<WindowPlace> saved = read(m_file);
+    if (saved && !positions_known()) {
+        saved->position.reset(); // of another session, which could tell it
+    }
+    m_place = place_to_open(saved, screens, m_window->minimumSize());
+    // A window that opens filling the screen goes back to the place its platform window had before.
+    m_window->create();
     m_window->resize(m_place.size);
-    if (m_place.position && positions_known()) {
+    if (m_place.position) {
         m_window->setPosition(*m_place.position);
     }
-    const auto changed = [this] { m_settled.start(); };
-    connect(m_window, &QWindow::widthChanged, this, changed);
-    connect(m_window, &QWindow::heightChanged, this, changed);
-    connect(m_window, &QWindow::xChanged, this, changed);
-    connect(m_window, &QWindow::yChanged, this, changed);
-    connect(m_window, &QWindow::windowStateChanged, this, changed);
+    connect(m_window, &QWindow::widthChanged, this, &WindowPlaceKeeper::changed);
+    connect(m_window, &QWindow::heightChanged, this, &WindowPlaceKeeper::changed);
+    connect(m_window, &QWindow::xChanged, this, &WindowPlaceKeeper::changed);
+    connect(m_window, &QWindow::yChanged, this, &WindowPlaceKeeper::changed);
+    connect(m_window, &QWindow::windowStateChanged, this, &WindowPlaceKeeper::changed);
     switch (m_place.fill) {
         case WindowPlace::Fill::Maximized: m_window->showMaximized(); break;
         case WindowPlace::Fill::FullScreen: m_window->showFullScreen(); break;
@@ -113,15 +139,46 @@ WindowPlaceKeeper::open() {
 }
 
 void
+WindowPlaceKeeper::changed() {
+    if (m_window == nullptr) {
+        return;
+    }
+    settleLatest();
+    if (fills_none(m_window->windowStates())) {
+        m_latest = m_window->geometry();
+        m_latestAge.start();
+    }
+    m_settled.start();
+}
+
+void
+WindowPlaceKeeper::settleLatest() {
+    if (m_latest && m_latestAge.elapsed() >= kStoodMs) {
+        keep(*m_latest);
+    }
+    m_latest.reset();
+}
+
+void
+WindowPlaceKeeper::keep(const QRect& normal) {
+    m_place.fill = WindowPlace::Fill::None;
+    m_place.size = normal.size();
+    m_place.position = positions_known() ? std::optional<QPoint>(normal.topLeft()) : std::nullopt;
+}
+
+void
 WindowPlaceKeeper::note() {
     m_settled.stop();
-    if (m_window == nullptr || (m_window->windowStates() & Qt::WindowMinimized) != 0) {
-        return; // on its way out, or put away: it comes back as it was
+    if (m_window == nullptr) {
+        return; // on its way out
     }
-    m_place.fill = fill_of(m_window->windowStates());
-    if (m_place.fill == WindowPlace::Fill::None) {
-        m_place.size = m_window->size();
-        m_place.position = positions_known() ? std::optional<QPoint>(m_window->position()) : std::nullopt;
+    settleLatest();
+    if (fills_none(m_window->windowStates())) {
+        keep(m_window->geometry());
+        m_place.frame = m_window->frameMargins(); // none on a desktop that puts none there
+    }
+    if ((m_window->windowStates() & Qt::WindowMinimized) == 0) { // put away, it comes back as it was
+        m_place.fill = fill_of(m_window->windowStates());
     }
     write(m_file, m_place);
 }
@@ -147,6 +204,12 @@ WindowPlaceKeeper::read(const QString& file) {
     } else if (fill == QLatin1String("fullscreen")) {
         place.fill = WindowPlace::Fill::FullScreen;
     }
+    const QPoint before = settings.value(kFrameKey, QPoint(-1, -1)).toPoint();
+    const QPoint after = settings.value(kFrameEndKey, QPoint(-1, -1)).toPoint();
+    const auto sound = [](int margin) { return margin >= 0 && margin <= kLargestFrame; };
+    if (sound(before.x()) && sound(before.y()) && sound(after.x()) && sound(after.y())) {
+        place.frame = QMargins(before.x(), before.y(), after.x(), after.y());
+    }
     return place;
 }
 
@@ -154,6 +217,8 @@ void
 WindowPlaceKeeper::write(const QString& file, const WindowPlace& place) {
     QSettings settings(file, QSettings::IniFormat);
     settings.setValue(kSizeKey, place.size);
+    settings.setValue(kFrameKey, QPoint(place.frame.left(), place.frame.top()));
+    settings.setValue(kFrameEndKey, QPoint(place.frame.right(), place.frame.bottom()));
     if (place.position) {
         settings.setValue(kPositionKey, *place.position);
     } else {

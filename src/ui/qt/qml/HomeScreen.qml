@@ -471,7 +471,10 @@ Item {
     // (its fields and the shared bias tee as they are); one that is not yet
     // complete (RTL-TCP with no server), or any kind while the stored choice
     // is damaged, opens the Receiver sheet on it.
-    readonly property var receiverKinds: ["", "usb", "rtltcp", "airspy"]
+    // Those this build opens, and the one stored.
+    readonly property var receiverKinds: ["", "usb", "rtltcp", "airspy"].filter(function (kind) {
+        return Desktop.opens(kind) || kind === String((prefs.appReceiver || {}).kind || "");
+    })
     property string receiverMessage: ""
     function receiverCandidate(kind) {
         var stored = prefs.appReceiver || {};
@@ -487,10 +490,11 @@ Item {
     function openReceiverChoices() {
         var stored = prefs.appReceiver || {};
         var damaged = stored.damaged === true;
+        var kinds = receiverKinds;
         receiverMessage = "";
-        receiverChoices.open(qsTr("Receiver · next start"), receiverKinds.map(receiverChoiceText), function (index) {
-            screen.chooseReceiver(screen.receiverKinds[index], damaged);
-        }, damaged ? -1 : Math.max(0, receiverKinds.indexOf(String(stored.kind || ""))));
+        receiverChoices.open(qsTr("Receiver · next start"), kinds.map(receiverChoiceText), function (index) {
+            screen.chooseReceiver(kinds[index], damaged);
+        }, damaged ? -1 : Math.max(0, kinds.indexOf(String(stored.kind || ""))));
     }
     function chooseReceiver(kind, damaged) {
         var stored = prefs.appReceiver || {};
