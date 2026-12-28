@@ -16,6 +16,11 @@
  * gives in the ANSI code page) goes through the ANSI call only. A path never goes through both, so a name the wide
  * call answered for is never read again in the ANSI code page, which can name another file or split the path apart.
  * Pure ASCII is the same either way.
+ *
+ * Long paths on Windows: a plain call refuses a path of MAX_PATH (260) characters or more, counted before ".." is
+ * resolved. dsd_win32_path_wide() gives a UTF-8 path that long in its extended-length form, so every helper takes it with
+ * no system setting changed; a shorter one goes to the call as it is. A path in the ANSI code page keeps the limit:
+ * the ANSI calls have no longer form.
  */
 
 #include <dsd-neo/platform/platform.h>
@@ -428,8 +433,8 @@ int dsd_remove_file(const char* path);
 /**
  * @brief @p path as UTF-16 for the wide Windows file calls when it is well-formed UTF-8, as the app's own paths are in
  * any script; NULL when it is not (a path in the ANSI code page, as a command line gives it) or memory runs out. The
- * caller frees it. Windows only, and only a conversion: NULL does not tell those two answers apart, so the path helpers
- * decide wide or ANSI by dsd_win32_path_wide(), never by this.
+ * caller frees it. Windows only, and only a conversion: NULL does not tell those two answers apart, and a long path
+ * stays one a plain call refuses, so the path helpers go through dsd_win32_path_wide(), never this.
  */
 wchar_t* dsd_win32_utf8_path_to_wide(const char* path);
 
@@ -437,9 +442,12 @@ wchar_t* dsd_win32_utf8_path_to_wide(const char* path);
  * @brief The one encoding rule every Windows path helper follows (see the file note): which call @p path goes through.
  *
  * @param path      Path, UTF-8 or in the ANSI code page.
- * @param out_wide  Receives @p path as UTF-16 when the answer is 1 (the caller frees it), else NULL.
+ * @param out_wide  Receives @p path as UTF-16 when the answer is 1 (the caller frees it), else NULL. A path too long for
+ *                  a plain call (see the file note) comes absolute, "." and ".." resolved, with the "\\?\" or "\\?\UNC\"
+ *                  prefix: for a wide file call only, never to compare, show or keep.
  * @return 1: @p path is well-formed UTF-8, use the wide call with @p out_wide only. 0: it is not, use the ANSI call
- *         with @p path only. -1 with errno set: EINVAL for a NULL argument, ENOMEM when the copy cannot be made.
+ *         with @p path only. -1 with errno set: EINVAL for a NULL argument and for a long path with a name that ends in a
+ *         dot or a space (the plain and the extended form can name two entries), ENOMEM when the copy cannot be made.
  */
 int dsd_win32_path_wide(const char* path, wchar_t** out_wide);
 #endif

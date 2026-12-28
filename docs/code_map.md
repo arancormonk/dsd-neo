@@ -2526,9 +2526,8 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     armv7 has no 64-bit `time_t`; there a file dated past 2038 reads with its time wrapped (checked under qemu-arm: no
     error, the same value each read, so a change still shows), and a lookup that does fail leaves the recording kept by
     the unread rule below, holding nothing else. Windows reads the name itself, opened with
-    `FILE_FLAG_OPEN_REPARSE_POINT` and `GetFileInformationByHandle()`, an absolute drive or UNC path of `MAX_PATH` or more
-    in extended-length form (`\\?\`, `\\?\UNC\`, also for `dsd_fopen_existing_regular_file()`; one with `.`, `..` or an
-    empty part is left as it is; `expect_long_path_identity`). `dsd_file_stream_identity()` reads the same of a stream
+    `FILE_FLAG_OPEN_REPARSE_POINT` and `GetFileInformationByHandle()`, a long path in extended-length form (Windows long
+    paths below; `expect_long_path_identity`). `dsd_file_stream_identity()` reads the same of a stream
     already open (`fstat()`, the handle on Windows), so a name replaced after the open does not change it
     (`expect_file_stream_identity`). No device, inode, volume or file id is kept (FAT
     and exFAT number a file anew when it is read again from disk, a remount numbers a volume anew), and
@@ -2614,6 +2613,24 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
       ANSI code page (`APP_CONTROL_IMPORT_FILES` deletes an import named outside ASCII). The Qt app hands these
       helpers, and the decoder's own path APIs such as `dsd_rdio_upload_holds()`, a path through `platform_path()`
       (`src/ui/qt/platform_path.h`): UTF-8 on Windows, never `QFile::encodeName()`, the ANSI code page there
+  - Windows long paths: a plain call refuses a path of `MAX_PATH` (260) characters or more (a folder to create, 248),
+    counted before `..` is resolved and with the folder a relative path is joined to (for `D:name`, that drive's). A companion file an
+    imported channel map names (`<map's folder>/../../<id>/<id>/0.csv`) passes that while its own path is short.
+    `dsd_win32_path_wide()` hands a UTF-8 path that long over in extended-length form (`dsd_win32_extend_long_path()`:
+    `GetFullPathNameW()`, then `\\?\` or `\\?\UNC\`), so every helper that follows the rule above, and the runtime's
+    `dsd_path_fopen_user_read_file()`, takes it with no manifest entry or system setting. A shorter path goes to the
+    call unchanged; one already extended and a device path stay as they are. A plain
+    call drops the dots and spaces a name ends in, the extended form keeps them, and `name.` can lie beside `name`: a long
+    path with such a name is refused with EINVAL by every helper, so none opens or removes another entry
+    (`expect_long_path_refused_names`). The extended form is for the call only:
+    `dsd_path_canonical()` gives back the plain form, at any length. New Windows file code calls
+    `dsd_win32_path_wide()`, never `dsd_win32_utf8_path_to_wide()`, which only converts. Limits: a path in the ANSI
+    code page keeps `MAX_PATH` (the ANSI calls have no longer form), and so do the WAV files libsndfile opens by name
+    (`sf_open()`, a plain call). `PLATFORM_FILE_COMPAT` runs the helpers at 259, 260 and
+    400 characters (those the build folder leaves room for), relative and through `..`, and folders at both limits (`expect_long_path_files`,
+    `expect_long_path_folders`); Wine opens a plain path of any length, so there only `expect_long_path_wide_form`,
+    which checks the text handed over, fails without the extension. `CORE_CSV_IMPORT` loads a channel map's key list
+    through such a path
   - Win32 wrappers keep the POSIX contract callers rely on: errno values, never raw `GetLastError()` codes (the
     thread scheduling and condition calls map them; affinity and realtime priority return ENOSYS where the platform
     has no such control), ENOENT for a missing file from `dsd_fopen_existing_regular_file()`, and temp files
@@ -24570,8 +24587,8 @@ Qt Quick frontend (`src/ui/qt`):
     - Windows: the regular-file opener checks the name's attributes and then opens it, so a reparse point made in
       between is followed (the identity then checked is the opened file's).
     - armv7 bionic has no 64-bit `time_t`: a file dated past 2038 reads with its time wrapped (the same each read).
-    - Windows long paths (`MAX_PATH` and beyond) and share roots are handled in code but not exercised by a local test
-      (Wine has no `MAX_PATH` limit and no shares).
+    - Windows long paths (`MAX_PATH` and beyond) and share roots are handled in code, but only native Windows shows the
+      limit itself (Wine has no `MAX_PATH` limit and no shares).
     - A session start that adopts a folder, or fails its owner lookup, between the slices of that folder's read again
       may let the read commit; the next pass reads the folder again.
     - A folder.json read that fails with EIO because removable storage disconnected mid-read is retried for that folder
@@ -31620,7 +31637,7 @@ Several lists in one session (issue #697):
   (`UI_QT_SCAN_LIST_ROUNDTRIP` removes the copy through `scan_list_set_copy_written_hook_for_test()`).
   `remove_other_list_csvs()` drops the list's older files there. On Windows the copy's writer
   (`dsd_fopen_private_temp_for_replace()`, `dsd_replace_file_with_temp()`, `dsd_remove_file()`) and the engine's reader
-  (`dsd_path_fopen_user_read_file()`) take a UTF-8 path through the wide calls (`dsd_win32_utf8_path_to_wide()`), so a
+  (`dsd_path_fopen_user_read_file()`) take a UTF-8 path through the wide calls (`dsd_win32_path_wide()`), so a
   list named in any script keeps its name.
 - Who can join: `session_args_scan_join_conflict()` (`session_args.cpp`; QML asks `ScanListStarter::joinConflict()`)
   compares the primary list with another after the app defaults and path resolution and names the first setting that

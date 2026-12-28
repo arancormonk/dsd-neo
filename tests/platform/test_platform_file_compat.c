@@ -1988,7 +1988,7 @@ expect_file_stream_identity(void) {
 }
 
 /* Issue #902: a recording under an absolute path longer than MAX_PATH (Qt lists those on Windows) has an identity, and
-   opens as a regular file: on Windows both take it in extended-length form. */
+   opens as a regular file: on Windows both take it in extended-length form. The file is made without the helpers. */
 #if DSD_PLATFORM_WIN_NATIVE
 /* "\\?\" + @p path, '/' as '\\': the test makes and removes the deep tree itself, past what plain calls reach. */
 static wchar_t*
@@ -2094,6 +2094,557 @@ expect_long_path_identity(void) {
     }
     return ok ? 0 : 1;
 }
+
+/* Paths about MAX_PATH long. Windows refuses a plain one of 260 characters or more (a folder it creates, of 248 or
+   more), counted before ".." is resolved, so the helpers hand those over in extended-length form. Elsewhere the same
+   lengths are nothing special, and the same calls must work. */
+enum { LONG_TREE_FOLDERS = 12, LONG_TREE_STEP = 50 };
+
+typedef struct {
+    char folders[LONG_TREE_FOLDERS][DSD_TEST_PATH_MAX]; /* made, outermost first */
+    int made;
+    char plain[DSD_TEST_PATH_MAX];  /* the first file's absolute name */
+    char folder[DSD_TEST_PATH_MAX]; /* the innermost folder and two names in it, as the helpers are given them */
+    char file[DSD_TEST_PATH_MAX];
+    char other[DSD_TEST_PATH_MAX];
+} long_tree;
+
+/* Whether all of it is gone: a folder left would fail every later run in this folder. */
+static int
+long_tree_remove(const long_tree* tree) {
+    int ok = 1;
+    for (int i = tree->made - 1; i >= 0; i--) {
+        if (dsd_test_rmdir(tree->folders[i]) != 0) {
+            DSD_FPRINTF(stderr, "long paths: %s was left: %s\n", tree->folders[i], strerror(errno));
+            ok = 0;
+        }
+    }
+    return ok;
+}
+
+/* Append '/' and @p count of @p c to @p path (DSD_TEST_PATH_MAX). */
+static int
+long_path_append(char* path, char c, size_t count) {
+    const size_t len = strlen(path);
+    if (len + count + 2U > DSD_TEST_PATH_MAX) {
+        return -1;
+    }
+    path[len] = '/';
+    DSD_MEMSET(path + len + 1U, c, count);
+    path[len + count + 1U] = '\0';
+    return 0;
+}
+
+/* How many bytes @p path has more than characters as the system counts them: UTF-16 units on Windows. */
+static size_t
+long_path_extra_bytes(const char* path) {
+#if DSD_PLATFORM_WIN_NATIVE
+    wchar_t* wide = dsd_win32_utf8_path_to_wide(path);
+    const size_t extra = wide ? strlen(path) - wcslen(wide) : 0U;
+    free(wide);
+    return extra;
+#else
+    (void)path;
+    return 0;
+#endif
+}
+
+/* Folders under @p base until a file name there makes a path of exactly @p length characters. 1 when @p base itself
+   leaves no room for one: a build folder that deep cannot hold the case. */
+static int
+long_tree_make(long_tree* tree, const char* base, size_t length) {
+    DSD_MEMSET(tree, 0, sizeof *tree);
+    char* path = tree->folder;
+    DSD_SNPRINTF(path, DSD_TEST_PATH_MAX, "%s/lp%u", base, (unsigned)length);
+    length += long_path_extra_bytes(base);
+    if (strlen(path) + 3U > length) {
+        DSD_FPRINTF(stderr, "long paths: no room for a path of %u bytes under %s, left out\n", (unsigned)length, base);
+        return 1;
+    }
+    for (;;) {
+        if (tree->made == LONG_TREE_FOLDERS || dsd_mkdir(path, 0700) != 0) {
+            DSD_FPRINTF(stderr, "long paths: no folder of %u characters: %s\n", (unsigned)strlen(path),
+                        strerror(errno));
+            return -1;
+        }
+        DSD_SNPRINTF(tree->folders[tree->made++], DSD_TEST_PATH_MAX, "%s", path);
+        if (strlen(path) + LONG_TREE_STEP + 10U >= length) {
+            break;
+        }
+        if (long_path_append(path, 'd', LONG_TREE_STEP - 1U) != 0) {
+            return -1;
+        }
+    }
+    const size_t used = strlen(path);
+    DSD_SNPRINTF(tree->plain, sizeof tree->plain, "%s", path);
+    if (long_path_append(tree->plain, 'f', length - used - 1U) != 0) {
+        return -1;
+    }
+    DSD_SNPRINTF(tree->file, sizeof tree->file, "%s", tree->plain);
+    DSD_SNPRINTF(tree->other, sizeof tree->other, "%s", tree->plain);
+    tree->other[length - 1U] = 'g';
+    return 0;
+}
+
+static int
+long_file_text_is(const char* path, const char* text) {
+    char buf[32] = {0};
+    FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
+    if (!fp) {
+        return 0;
+    }
+    const size_t n = fread(buf, 1, sizeof buf - 1U, fp);
+    (void)fclose(fp);
+    dsd_stat_t st;
+    DSD_MEMSET(&st, 0, sizeof st);
+    return n == strlen(text) && strcmp(buf, text) == 0 && dsd_stat_path(path, &st) == 0 && dsd_stat_is_regular(&st)
+           && (size_t)st.st_size == n;
+}
+
+static int
+long_step(int done, const char* step, const long_tree* tree) {
+    if (!done) {
+        DSD_FPRINTF(stderr, "long paths: %s failed (errno %d) for the %u characters of %s\n", step, errno,
+                    (unsigned)strlen(tree->file), tree->file);
+    }
+    return done;
+}
+
+static int
+long_tree_open(const long_tree* tree) {
+    int ok = long_step(write_text_file(tree->file, "one") == 0, "create", tree);
+    ok = ok && long_step(long_file_text_is(tree->file, "one"), "read or stat", tree);
+    FILE* fp = ok ? dsd_fopen_private(tree->file, "rb") : NULL;
+    ok = ok && long_step(fp != NULL, "open to read", tree);
+    if (fp) {
+        (void)fclose(fp);
+    }
+    errno = 0;
+    fp = ok ? dsd_fopen_private(tree->file, "wbx") : NULL;
+    ok = ok && long_step(fp == NULL && errno == EEXIST, "refusing an exclusive create", tree);
+    if (fp) {
+        (void)fclose(fp);
+    }
+    fp = ok ? dsd_fopen_append_existing_regular(tree->file) : NULL;
+    ok = ok && long_step(fp != NULL, "open to append", tree);
+    if (fp) {
+        const int wrote = fputs("+", fp) >= 0;
+        ok = fclose(fp) == 0 && wrote && ok;
+    }
+    return ok && long_step(long_file_text_is(tree->file, "one+"), "append", tree);
+}
+
+static int
+long_tree_move(const long_tree* tree) {
+    int left = -1;
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    int ok = long_step(dsd_rename_noreplace(tree->file, tree->other, &left) == 0 && left == 0, "rename", tree);
+    ok = ok && long_step(dsd_path_exists_nofollow(tree->file) == 0, "absence after the rename", tree);
+    ok = ok
+         && long_step(dsd_path_type_nofollow(tree->other, &type) == 1 && type == DSD_PATH_TYPE_FILE, "path type", tree);
+    ok = ok && long_step(long_file_text_is(tree->other, "one+"), "read after the rename", tree);
+
+    char temp[DSD_TEST_PATH_MAX] = {0};
+    FILE* fp = ok ? dsd_fopen_private_temp_for_replace(tree->other, temp, sizeof temp, "wb") : NULL;
+    ok = ok && long_step(fp != NULL, "temp file", tree);
+    if (fp) {
+        const int wrote = fputs("two", fp) >= 0;
+        ok = fclose(fp) == 0 && wrote && ok;
+        if (!long_step(dsd_replace_file_with_temp(temp, tree->other) == 0, "replace", tree)) {
+            (void)dsd_remove_file(temp);
+            ok = 0;
+        }
+    }
+    return ok && long_step(long_file_text_is(tree->other, "two"), "read after the replace", tree);
+}
+
+static int
+long_count_entry(const char* name, void* user) {
+    (void)name;
+    ++*(int*)user;
+    return 0;
+}
+
+/* Whether @p a and @p b are one text, either separator taken for the other. */
+static int
+long_same_text(const char* a, const char* b) {
+    size_t i = 0;
+    while (a[i] != '\0' && (a[i] == b[i] || (dsd_test_is_path_sep(a[i]) && dsd_test_is_path_sep(b[i])))) {
+        i++;
+    }
+    return a[i] == '\0' && b[i] == '\0';
+}
+
+/* The calls that answer about a path, with a file at both names; then a remove and a hard link. */
+static int
+long_tree_look(const long_tree* tree) {
+    int ok = long_step(write_text_file(tree->file, "three") == 0, "create", tree);
+    char full[DSD_TEST_PATH_MAX] = {0};
+    ok = ok
+         && long_step(dsd_path_canonical(tree->file, full, sizeof full) == 0 && long_same_text(full, tree->plain),
+                      "canonical path", tree);
+    int same = -1;
+    ok = ok && long_step(dsd_path_same_file(tree->file, tree->plain, &same) == 0 && same == 1, "same file", tree);
+    ok = ok && long_step(dsd_path_same_file(tree->file, tree->other, &same) == 0 && same == 0, "other file", tree);
+    int entries = 0;
+    ok = ok
+         && long_step(dsd_dir_list(tree->folder, long_count_entry, &entries) == 0 && entries == 2, "folder list", tree);
+    ok = ok && long_step(dsd_path_free_bytes(tree->folder) >= 0, "free space", tree);
+    ok = long_step(dsd_remove_file(tree->other) == 0, "remove", tree) && ok;
+    if (ok && dir_takes_hard_links(tree->folders[0]) == 1) {
+        ok = long_step(dsd_hard_link(tree->file, tree->other) == 0 && long_file_text_is(tree->other, "three"),
+                       "hard link", tree);
+        ok = long_step(dsd_remove_file(tree->other) == 0, "remove", tree) && ok;
+    }
+    return ok;
+}
+
+static int
+long_tree_run(const long_tree* tree) {
+    const int ok = long_tree_open(tree) && long_tree_move(tree) && long_tree_look(tree);
+    const int removed = long_step(dsd_remove_file(tree->file) == 0 || !ok, "remove", tree)
+                        && long_step(dsd_path_exists_nofollow(tree->file) == 0, "absence after the remove", tree);
+    if (!ok) {
+        (void)dsd_remove_file(tree->other);
+    }
+    return ok && removed;
+}
+
+/* The tree's names again, through "up/.." often enough to pass MAX_PATH while the file's own path is short. */
+static int
+long_tree_run_dotted(const char* base) {
+    static long_tree tree;
+    const size_t extra = long_path_extra_bytes(base);
+    int ok = long_tree_make(&tree, base, strlen(base) - extra + 80U) == 0;
+    char up[DSD_TEST_PATH_MAX] = {0};
+    DSD_SNPRINTF(up, sizeof up, "%s/up", tree.folder);
+    ok = ok && dsd_mkdir(up, 0700) == 0;
+    if (ok) {
+        const char* leaf = strrchr(tree.plain, '/');
+        size_t len = strlen(tree.folder);
+        while (len - extra < 300U) {
+            len += (size_t)DSD_SNPRINTF(tree.folder + len, sizeof tree.folder - len, "/up/..");
+        }
+        DSD_SNPRINTF(tree.file, sizeof tree.file, "%s%s", tree.folder, leaf);
+        DSD_SNPRINTF(tree.other, sizeof tree.other, "%s%s", tree.folder, leaf);
+        tree.other[strlen(tree.other) - 1U] = 'g';
+        ok = long_tree_run(&tree);
+        ok = dsd_test_rmdir(up) == 0 && ok;
+    }
+    ok = long_tree_remove(&tree) && ok;
+    return ok;
+}
+
+/* The tree's names again, relative to the working folder, which Windows counts too. */
+static int
+long_tree_run_relative(const char* base, size_t length) {
+    static long_tree tree;
+    const int made = long_tree_make(&tree, base, length);
+    int ok = made >= 0;
+    if (made == 0) {
+        const size_t skip = strlen(base) + 1U;
+        char absolute[DSD_TEST_PATH_MAX];
+        char* const names[] = {tree.folder, tree.file, tree.other};
+        for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+            DSD_SNPRINTF(absolute, sizeof absolute, "%s", names[i]);
+            DSD_SNPRINTF(names[i], DSD_TEST_PATH_MAX, "%s", absolute + skip);
+        }
+        ok = long_tree_run(&tree);
+    }
+    ok = long_tree_remove(&tree) && ok;
+    return ok;
+}
+
+static int
+expect_long_path_files(void) {
+    char base[DSD_TEST_PATH_MAX];
+    if (dsd_path_canonical(".", base, sizeof base) != 0) {
+        DSD_FPRINTF(stderr, "long paths: . did not resolve\n");
+        return 1;
+    }
+    static const size_t lengths[] = {259U, 260U, 400U};
+    static long_tree tree;
+    int ok = 1;
+    for (size_t i = 0; i < sizeof lengths / sizeof lengths[0]; i++) {
+        const int made = long_tree_make(&tree, base, lengths[i]);
+        ok = (made == 1 || (made == 0 && long_tree_run(&tree))) && ok;
+        ok = long_tree_remove(&tree) && ok;
+        ok = long_tree_run_relative(base, lengths[i]) && ok;
+    }
+    return long_tree_run_dotted(base) && ok ? 0 : 1;
+}
+
+/* Folders made at both limits, one at a time: each is there, lists as empty and takes a temporary folder. */
+static int
+expect_long_path_folders(void) {
+    char base[DSD_TEST_PATH_MAX];
+    if (dsd_path_canonical(".", base, sizeof base) != 0) {
+        DSD_FPRINTF(stderr, "long path folders: . did not resolve\n");
+        return 1;
+    }
+    static const size_t lengths[] = {247U, 248U, 257U, 258U, 259U, 260U};
+    static long_tree tree;
+    int ok = 1;
+    for (size_t i = 0; i < sizeof lengths / sizeof lengths[0]; i++) {
+        dsd_path_type type = DSD_PATH_TYPE_OTHER;
+        int entries = 0;
+        const int made = long_tree_make(&tree, base, lengths[i]);
+        if (made == 1) {
+            continue;
+        }
+        int done = made == 0 && long_step(dsd_mkdir(tree.file, 0700) == 0, "mkdir", &tree);
+        if (done) {
+            done = dsd_path_type_nofollow(tree.file, &type) == 1 && type == DSD_PATH_TYPE_DIR;
+            done = long_step(done, "folder type", &tree);
+            done = long_step(dsd_dir_list(tree.file, long_count_entry, &entries) == 0 && entries == 0, "folder list",
+                             &tree)
+                   && done;
+            char temp[DSD_TEST_PATH_MAX] = {0};
+            DSD_SNPRINTF(temp, sizeof temp, "%s/t_XXXXXX", tree.file);
+            done = long_step(dsd_mkdtemp(temp) != NULL && dsd_test_rmdir(temp) == 0, "temp folder", &tree) && done;
+            done = long_step(dsd_test_rmdir(tree.file) == 0, "rmdir", &tree) && done;
+        }
+        ok = long_tree_remove(&tree) && ok;
+        ok = done && ok;
+    }
+    return ok ? 0 : 1;
+}
+
+#if DSD_PLATFORM_WIN_NATIVE
+/* @p head, @p count of 'a', then @p tail. */
+static void
+long_form_text(char* out, const char* head, size_t count, const char* tail) {
+    const size_t len = strlen(head);
+    DSD_SNPRINTF(out, DSD_TEST_PATH_MAX, "%s", head);
+    DSD_MEMSET(out + len, 'a', count);
+    DSD_SNPRINTF(out + len + count, DSD_TEST_PATH_MAX - len - count, "%s", tail);
+}
+
+/* What the wide calls are given for a path, checked as text: Wine opens a plain path of any length, so only this shows
+   there that a long one is extended, and that a shorter one is handed over untouched. */
+static int
+expect_long_path_wide_form(void) {
+    static const struct {
+        const char* head;
+        size_t count;
+        const char* tail;
+        size_t limit;
+        const char* want_head;
+        size_t want_count;
+        const char* want_tail;
+    } cases[] = {
+        {"C:/", 256, "", MAX_PATH, "C:/", 256, ""},
+        {"C:/", 257, "", MAX_PATH, "\\\\?\\C:\\", 257, ""},
+        {"C:/x/./y//", 390, "/z.csv", MAX_PATH, "\\\\?\\C:\\x\\y\\", 390, "\\z.csv"},
+        {"C:/", 247, "/../x.csv", MAX_PATH, "C:/", 247, "/../x.csv"},
+        {"C:/", 248, "/../x.csv", MAX_PATH, "\\\\?\\C:\\", 0, "x.csv"},
+        {"//server/share/", 300, "/x.csv", MAX_PATH, "\\\\?\\UNC\\server\\share\\", 300, "\\x.csv"},
+        {"\\\\?\\C:\\", 300, "", MAX_PATH, "\\\\?\\C:\\", 300, ""},
+        {"\\\\.\\pipe\\", 300, "", MAX_PATH, "\\\\.\\pipe\\", 300, ""},
+        {"C:/", 244, "", DSD_WIN32_MKDIR_LIMIT, "C:/", 244, ""},
+        {"C:/", 245, "", DSD_WIN32_MKDIR_LIMIT, "\\\\?\\C:\\", 245, ""},
+        {"C:/", 300, "", DSD_WIN32_PATH_AS_GIVEN, "C:/", 300, ""},
+        {"\\??\\C:\\", 300, "", MAX_PATH, "\\??\\C:\\", 300, ""},
+    };
+
+    int ok = 1;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char path[DSD_TEST_PATH_MAX];
+        char want[DSD_TEST_PATH_MAX];
+        long_form_text(path, cases[i].head, cases[i].count, cases[i].tail);
+        long_form_text(want, cases[i].want_head, cases[i].want_count, cases[i].want_tail);
+        wchar_t* wide = NULL;
+        wchar_t* want_wide = dsd_win32_utf8_path_to_wide(want);
+        if (dsd_win32_path_wide_limit(path, cases[i].limit, &wide) != 1 || !want_wide || wcscmp(wide, want_wide) != 0) {
+            DSD_FPRINTF(stderr, "long path form %u is wrong: %u characters, not %u\n", (unsigned)i,
+                        wide ? (unsigned)wcslen(wide) : 0U, (unsigned)strlen(want));
+            ok = 0;
+        }
+        free(wide);
+        free(want_wide);
+    }
+    /* A device's name at the end of a long path is the device where this Windows takes it for one, never a file. */
+    char device[DSD_TEST_PATH_MAX];
+    wchar_t full[DSD_TEST_PATH_MAX] = {0};
+    long_form_text(device, "C:/", 253, "/NUL");
+    wchar_t* device_wide = dsd_win32_utf8_path_to_wide(device);
+    const int is_device = device_wide != NULL && GetFullPathNameW(device_wide, DSD_TEST_PATH_MAX, full, NULL) > 0
+                          && wcsncmp(full, L"\\\\.\\", 4) == 0;
+    free(device_wide);
+    device_wide = NULL;
+    if (dsd_win32_path_wide(device, &device_wide) != 1 || (wcsncmp(device_wide, L"\\\\?\\", 4) == 0) == is_device) {
+        DSD_FPRINTF(stderr, "long path form of a device's name is wrong\n");
+        ok = 0;
+    }
+    free(device_wide);
+    /* A relative name is counted with the folder it is joined to. */
+    char name[DSD_TEST_PATH_MAX];
+    long_form_text(name, "", 258, "");
+    wchar_t* wide = NULL;
+    if (dsd_win32_path_wide(name, &wide) != 1 || wcsncmp(wide, L"\\\\?\\", 4) != 0 || wcslen(wide) <= 258U + 4U) {
+        DSD_FPRINTF(stderr, "long path form of a relative name is wrong: %u characters\n",
+                    wide ? (unsigned)wcslen(wide) : 0U);
+        ok = 0;
+    }
+    free(wide);
+    return ok ? 0 : 1;
+}
+
+/* "D:name" is counted with D:'s own current folder: the process's, when it is on D:. In a folder deep enough, a short name
+   makes a long path. */
+static int
+expect_long_path_drive_relative_form(void) {
+    char base[DSD_TEST_PATH_MAX];
+    static long_tree tree;
+    if (dsd_path_canonical(".", base, sizeof base) != 0) {
+        return 1;
+    }
+    if (base[1] != ':') {
+        return 0; /* a share has no drive */
+    }
+    const int made = long_tree_make(&tree, base, 240U);
+    int ok = made >= 0;
+    if (made == 0) {
+        const size_t folder_units = strlen(tree.folder) - long_path_extra_bytes(tree.folder);
+        const size_t name_units = 259U - folder_units; /* with the separator between them, 260 */
+        const char drive[] = {base[0], ':', '\0'};
+        char text[DSD_TEST_PATH_MAX];
+        char want[DSD_TEST_PATH_MAX];
+        long_form_text(text, drive, name_units, "");
+        DSD_SNPRINTF(want, sizeof want, "\\\\?\\%s\\%s", tree.folder, text + 2);
+        for (char* c = want; *c != '\0'; c++) {
+            *c = *c == '/' ? '\\' : *c;
+        }
+        wchar_t* folder = dsd_win32_utf8_path_to_wide(tree.folder);
+        wchar_t* back = dsd_win32_utf8_path_to_wide(base);
+        wchar_t* want_wide = dsd_win32_utf8_path_to_wide(want);
+        wchar_t* wide = NULL;
+        ok = folder && back && want_wide && SetCurrentDirectoryW(folder) != 0;
+        if (ok) {
+            ok = dsd_win32_path_wide(text, &wide) == 1 && wcscmp(wide, want_wide) == 0;
+            text[strlen(text) - 1U] = '\0'; /* one shorter fits, and stays as it is */
+            free(wide);
+            wide = NULL;
+            ok = dsd_win32_path_wide(text, &wide) == 1 && wide[1] == L':' && wide[2] == L'a' && ok;
+            ok = SetCurrentDirectoryW(back) != 0 && ok;
+        }
+        if (!ok) {
+            DSD_FPRINTF(stderr, "long path form of a drive-relative name is wrong: %u characters in a folder of %u\n",
+                        wide ? (unsigned)wcslen(wide) : 0U, (unsigned)folder_units);
+        }
+        free(folder);
+        free(back);
+        free(want_wide);
+        free(wide);
+    }
+    return long_tree_remove(&tree) && ok ? 0 : 1;
+}
+
+/* A long path with a name that ends in a dot or a space is refused by every call, however it is spelled, and the entry
+   without it, which a plain call would reach, stays as it was. So is a folder of 248 characters or more: made in one
+   form, it would be looked up in the other. */
+static int
+expect_long_path_refused_names(void) {
+    char base[DSD_TEST_PATH_MAX];
+    static long_tree tree;
+    if (dsd_path_canonical(".", base, sizeof base) != 0 || long_tree_make(&tree, base, 400U) < 0) {
+        (void)long_tree_remove(&tree);
+        return 1;
+    }
+    if (tree.made == 0) {
+        return 0;
+    }
+    int ok = long_step(write_text_file(tree.file, "plain") == 0, "create", &tree);
+    char temp[DSD_TEST_PATH_MAX];
+    DSD_SNPRINTF(temp, sizeof temp, "%s/temp", tree.folder);
+    ok = long_step(write_text_file(temp, "temp") == 0, "create", &tree) && ok;
+    static const char* const middles[] = {"/", "/./"};
+    static const char* const tails[] = {".", " ", "/x.", " /../"};
+    for (size_t i = 0; i < 8U; i++) {
+        char path[DSD_TEST_PATH_MAX];
+        char out[DSD_TEST_PATH_MAX] = {0};
+        dsd_stat_t st;
+        DSD_SNPRINTF(path, sizeof path, "%s%s%s%s", tree.folder, middles[i / 4U], strrchr(tree.file, '/') + 1,
+                     tails[i % 4U]);
+        errno = 0;
+        FILE* fp = dsd_fopen_private(path, "wb");
+        ok = long_step(fp == NULL && errno == EINVAL, "refusing to create", &tree) && ok;
+        if (fp) {
+            (void)fclose(fp);
+        }
+        fp = dsd_fopen_existing_regular_file(path, "rb");
+        ok = long_step(fp == NULL, "refusing to open", &tree) && ok;
+        if (fp) {
+            (void)fclose(fp);
+        }
+        ok = long_step(dsd_remove_file(path) != 0 && dsd_stat_path(path, &st) != 0 && dsd_mkdir(path, 0700) != 0
+                           && dsd_path_canonical(path, out, sizeof out) != 0,
+                       "refusing a look, a remove or a folder", &tree)
+             && ok;
+        int left = -1;
+        errno = 0;
+        int refused = dsd_rename_noreplace(temp, path, &left) == -1 && errno == EINVAL;
+        errno = 0;
+        refused = dsd_replace_file_with_temp(temp, path) == -1 && errno == EINVAL && refused;
+        ok = long_step(refused, "refusing a move onto it", &tree) && ok;
+        ok = long_step(long_file_text_is(tree.file, "plain") && long_file_text_is(temp, "temp"),
+                       "the entries beside it", &tree)
+             && ok;
+    }
+    (void)dsd_remove_file(temp);
+    (void)dsd_remove_file(tree.file);
+    ok = long_tree_remove(&tree) && ok;
+
+    char text[DSD_TEST_PATH_MAX];
+    wchar_t* wide = NULL;
+    long_form_text(text, "C:/", 244, ".");
+    errno = 0;
+    const int folder = dsd_win32_path_wide_limit(text, DSD_WIN32_MKDIR_LIMIT, &wide);
+    ok = long_step(folder == -1 && errno == EINVAL && wide == NULL, "refusing a folder of 248", &tree) && ok;
+    free(wide);
+    /* "\name" is counted with the root alone, whose separator is its own: that of a drive here, not of a share. */
+    long_form_text(text, "/", 250, "/name.");
+    wide = NULL;
+    ok = long_step(base[1] != ':' || (dsd_win32_path_wide(text, &wide) == 1 && wide[0] == L'/'), "a rooted path of 259",
+                   &tree)
+         && ok;
+    free(wide);
+    /* "//?/" is resolved, and so extended already once it is. */
+    long_form_text(text, "//?/C:/x/../", 300, "");
+    wide = NULL;
+    ok = long_step(dsd_win32_path_wide(text, &wide) == 1 && wcsncmp(wide, L"\\\\?\\C:\\aaa", 10) == 0,
+                   "a resolved \"//?/\"", &tree)
+         && ok;
+    free(wide);
+    return ok ? 0 : 1;
+}
+
+/* Windows resolves a "\\.\" path too, so its canonical form holds no "..". */
+static int
+expect_device_path_canonical(void) {
+    char base[DSD_TEST_PATH_MAX];
+    char path[DSD_TEST_PATH_MAX];
+    char want[DSD_TEST_PATH_MAX];
+    char full[DSD_TEST_PATH_MAX] = {0};
+    if (dsd_path_canonical(".", base, sizeof base) != 0) {
+        return 1;
+    }
+    if (base[1] != ':') {
+        return 0; /* a share, whose device spelling is another */
+    }
+    if (dsd_mkdir("dsd_neo_device_sub", 0700) != 0) {
+        return 1;
+    }
+    DSD_SNPRINTF(want, sizeof want, "\\\\.\\%s", base);
+    DSD_SNPRINTF(path, sizeof path, "%s\\dsd_neo_device_sub\\..", want);
+    const int ok = dsd_path_canonical(path, full, sizeof full) == 0 && long_same_text(full, want);
+    (void)dsd_test_rmdir("dsd_neo_device_sub");
+    if (!ok) {
+        DSD_FPRINTF(stderr, "canonical form of a device path is wrong: %s\n", full);
+    }
+    return ok ? 0 : 1;
+}
+#endif
 
 #if !DSD_PLATFORM_WIN_NATIVE
 /* The hard-link fallback: EEXIST on a taken name, and a link whose source cannot be unlinked still publishes, reporting
@@ -2314,11 +2865,17 @@ main(void) {
     rc |= expect_path_file_identity();
     rc |= expect_file_stream_identity();
     rc |= expect_long_path_identity();
+    rc |= expect_long_path_files();
+    rc |= expect_long_path_folders();
 #if DSD_PLATFORM_WIN_NATIVE
     rc |= expect_path_type_reparse_point();
     rc |= expect_ansi_dir_helpers();
     rc |= expect_utf8_path_never_read_as_ansi();
     rc |= expect_dir_list_patterns();
+    rc |= expect_long_path_wide_form();
+    rc |= expect_long_path_drive_relative_form();
+    rc |= expect_long_path_refused_names();
+    rc |= expect_device_path_canonical();
 #else
     rc |= expect_path_exists_nofollow_links_and_unknown();
     rc |= expect_stream_device_open();

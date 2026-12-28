@@ -30,7 +30,33 @@ int dsd_fd_regular_file_internal(int fd);
 
 #if DSD_PLATFORM_WIN_NATIVE
 #include <stddef.h>
+#include <stdint.h>
 #include <wchar.h>
+
+/*
+ * Long paths. A wide call refuses a path of MAX_PATH (260) characters or more, NUL included, unless both the process's
+ * manifest and a system setting opt in; it counts them before it resolves "..", and counts the current folder a
+ * relative path is joined to. The extended-length form ("\\?\C:\...", "\\?\UNC\server\share\...") has no such limit,
+ * but is taken as it is: absolute, only backslashes, no "." or "..".
+ */
+
+/* From this many characters on, NUL not counted, CreateDirectory() refuses a plain path: it keeps room for an 8.3 name
+   (MAX_PATH - 12). */
+#define DSD_WIN32_MKDIR_LIMIT   ((size_t)248)
+/* dsd_win32_path_wide_limit() without the extended form, for a path that is compared or given back, not opened. */
+#define DSD_WIN32_PATH_AS_GIVEN SIZE_MAX
+
+/*
+ * Replace *@p wide (from malloc(), freed when replaced) with its extended-length form when a plain call would count
+ * @p limit characters or more in it, as GetFullPathNameW() resolves it. A shorter one stays as it is, and so do one
+ * already extended, a device path or name ("\\.\", NUL) and one Windows gives no full path for. 0, or -1 with errno set and
+ * *@p wide unchanged: ENOMEM, or EINVAL for one that long with a name that ends in a dot or a space, which a plain call
+ * drops and the extended form keeps, so the two can name two entries.
+ */
+int dsd_win32_extend_long_path(wchar_t** wide, size_t limit);
+
+/* dsd_win32_path_wide() for a call whose limit is not MAX_PATH. */
+int dsd_win32_path_wide_limit(const char* path, size_t limit, wchar_t** out_wide);
 
 /*
  * dsd_dir_list()'s search patterns: "<dir>\*", with no second separator when @p dir already ends in one, as a drive

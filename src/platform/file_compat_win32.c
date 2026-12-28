@@ -156,8 +156,164 @@ dsd_win32_utf8_path_to_wide(const char* path) {
     return dsd_utf8_is_valid(path) ? dsd_win32_utf8_to_wide_checked(path) : NULL;
 }
 
+static int
+dsd_win32_path_sep(wchar_t c) {
+    return c == L'\\' || c == L'/';
+}
+
+/* Whether @p wide is already extended: "\\?\", or its older spelling "\??\". It is taken as it is written, which Windows
+   does for these characters only: it resolves "//?/". */
+static int
+dsd_win32_path_is_extended(const wchar_t* wide) {
+    return wcsncmp(wide, L"\\\\?\\", 4) == 0 || wcsncmp(wide, L"\\??\\", 4) == 0;
+}
+
+/* Whether @p wide is a device path ("\\.\"), which has no longer form. */
+static int
+dsd_win32_path_is_device(const wchar_t* wide) {
+    return dsd_win32_path_sep(wide[0]) && dsd_win32_path_sep(wide[1]) && wide[2] == L'.' && dsd_win32_path_sep(wide[3]);
+}
+
+/* @p wide made absolute, with "." and ".." resolved and every '/' as '\', as a plain call would read it. 1 with
+   @p out_full (the caller frees it), 0 when Windows gives none, -1 when memory runs out. */
+static int
+dsd_win32_full_path(const wchar_t* wide, wchar_t** out_full) {
+    *out_full = NULL;
+    DWORD size = GetFullPathNameW(wide, 0, NULL, NULL);
+    while (size > 0) {
+        wchar_t* full = (wchar_t*)calloc(size, sizeof(wchar_t));
+        if (!full) {
+            return -1;
+        }
+        const DWORD got = GetFullPathNameW(wide, size, full, NULL);
+        if (got > 0 && got < size) {
+            *out_full = full;
+            return 1;
+        }
+        free(full);
+        size = got > 0 ? got + 1U : 0; /* another thread moved to a longer current folder in between, or a failure */
+    }
+    return 0;
+}
+
+/* The length a plain call checks against its limit: before it resolves any "..", and with the folder a path that is not
+   absolute is joined to: the root of the current drive or share ("\name"), the current folder of the drive it names
+   ("C:name") or the process's. 0 with @p out_len, or -1 when memory runs out. */
+static int
+dsd_win32_path_counted_length(const wchar_t* wide, size_t* out_len) {
+    wchar_t start[] = L"?:.";
+    const wchar_t* base = L".";
+    const wchar_t* rest = wide;
+    *out_len = wcslen(wide);
+    if (dsd_win32_path_sep(wide[0])) {
+        if (dsd_win32_path_sep(wide[1])) {
+            return 0;
+        }
+        base = L"\\";
+        rest = wide + 1;
+    } else if (wide[0] != L'\0' && wide[1] == L':') {
+        if (dsd_win32_path_sep(wide[2])) {
+            return 0;
+        }
+        start[0] = wide[0];
+        base = start;
+        rest = wide + 2;
+    }
+    wchar_t* folder = NULL;
+    if (dsd_win32_full_path(base, &folder) < 0) {
+        return -1;
+    }
+    if (folder) {
+        const size_t len = wcslen(folder);
+        *out_len = len + (len > 0U && dsd_win32_path_sep(folder[len - 1U]) ? 0U : 1U) + wcslen(rest);
+    }
+    free(folder);
+    return 0;
+}
+
+/* Whether a name in @p wide ends in a dot or a space, "." and ".." aside. A plain call can drop those, an extended one
+   never does, and "name." can lie beside "name". */
+static int
+dsd_win32_path_has_trimmed_name(const wchar_t* wide) {
+    const wchar_t* p = wide[0] != L'\0' && wide[1] == L':' ? wide + 2 : wide;
+    while (*p != L'\0') {
+        const size_t len = wcscspn(p, L"\\/");
+        const int dots = len <= 2U && wcsncmp(p, L"..", len) == 0; /* 0, 1 or 2 of them */
+        if (!dots && (p[len - 1U] == L'.' || p[len - 1U] == L' ')) {
+            return 1;
+        }
+        p += len;
+        p += *p != L'\0' ? 1 : 0;
+    }
+    return 0;
+}
+
+/* Whether a plain call would count @p limit characters or more in @p wide: 1, 0, or -1 with errno set. EINVAL is a path
+   that long with a name dsd_win32_path_has_trimmed_name() finds: it is refused, since its two forms can name two
+   entries and the wrong one could be opened or removed. */
+static int
+dsd_win32_path_is_long(const wchar_t* wide, size_t limit) {
+    size_t len = 0;
+    if (dsd_win32_path_counted_length(wide, &len) != 0) {
+        errno = ENOMEM;
+        return -1;
+    }
+    if (len < limit) {
+        return 0;
+    }
+    if (dsd_win32_path_has_trimmed_name(wide)) {
+        errno = EINVAL;
+        return -1;
+    }
+    return 1;
+}
+
 int
-dsd_win32_path_wide(const char* path, wchar_t** out_wide) {
+dsd_win32_extend_long_path(wchar_t** wide, size_t limit) {
+    if (dsd_win32_path_is_extended(*wide) || dsd_win32_path_is_device(*wide)) {
+        return 0;
+    }
+    const int is_long = dsd_win32_path_is_long(*wide, limit);
+    if (is_long <= 0) {
+        return is_long;
+    }
+    wchar_t* full = NULL;
+    const int rc = dsd_win32_full_path(*wide, &full);
+    if (rc <= 0) {
+        errno = ENOMEM;
+        return rc;
+    }
+    if (dsd_win32_path_is_device(full)) {
+        free(full); /* a device's name (NUL) */
+        return 0;
+    }
+    if (dsd_win32_path_is_extended(full)) {
+        free(*wide); /* joined to a current folder that is extended itself, or "//?/" */
+        *wide = full;
+        return 0;
+    }
+    const int unc = dsd_win32_path_sep(full[0]);
+    const wchar_t* prefix = unc ? L"\\\\?\\UNC" : L"\\\\?\\";
+    const wchar_t* rest = unc ? full + 1 : full; /* UNC keeps one leading separator: "\\?\UNC" "\server..." */
+    const size_t prefix_len = wcslen(prefix);
+    const size_t rest_len = wcslen(rest);
+    wchar_t* out = (wchar_t*)calloc(prefix_len + rest_len + 1U, sizeof(wchar_t));
+    if (out) {
+        DSD_MEMCPY(out, prefix, prefix_len * sizeof(wchar_t));
+        DSD_MEMCPY(out + prefix_len, rest, rest_len * sizeof(wchar_t));
+    }
+    free(full);
+    if (!out) {
+        errno = ENOMEM;
+        return -1;
+    }
+    free(*wide);
+    *wide = out;
+    return 0;
+}
+
+int
+dsd_win32_path_wide_limit(const char* path, size_t limit, wchar_t** out_wide) {
     if (out_wide) {
         *out_wide = NULL;
     }
@@ -173,7 +329,19 @@ dsd_win32_path_wide(const char* path, wchar_t** out_wide) {
         errno = ENOMEM;
         return -1;
     }
+    if (dsd_win32_extend_long_path(out_wide, limit) != 0) {
+        const int saved_errno = errno;
+        free(*out_wide);
+        *out_wide = NULL;
+        errno = saved_errno;
+        return -1;
+    }
     return 1;
+}
+
+int
+dsd_win32_path_wide(const char* path, wchar_t** out_wide) {
+    return dsd_win32_path_wide_limit(path, MAX_PATH, out_wide);
 }
 
 int
@@ -487,94 +655,11 @@ dsd_existing_regular_attrs_ok(DWORD attrs) {
     return 0;
 }
 
-static int
-dsd_win32_path_sep(wchar_t c) {
-    return c == L'\\' || c == L'/';
-}
-
-/* Whether @p p, past its root, has an empty part (two separators in a row), a "." or a "..": a plain call resolves
-   them, an extended-length one would take them as names. */
-static int
-dsd_win32_path_has_dots(const wchar_t* p) {
-    while (*p != L'\0') {
-        const wchar_t* end = p;
-        while (*end != L'\0' && !dsd_win32_path_sep(*end)) {
-            end++;
-        }
-        const size_t n = (size_t)(end - p);
-        if ((n == 0 && *end != L'\0') || (n == 1 && p[0] == L'.') || (n == 2 && p[0] == L'.' && p[1] == L'.')) {
-            return 1;
-        }
-        p = *end != L'\0' ? end + 1 : end;
-    }
-    return 0;
-}
-
-/*
- * @p wide in extended-length form when it needs it to be opened at all: an absolute drive path ("C:\...") or a UNC one
- * ("\\server\share\...") of MAX_PATH units or more, which a plain call refuses without the process's long-path
- * opt-in, as "\\?\C:\..." or "\\?\UNC\server\share\...", with every '/' as '\'. NULL (the path as it is) for a short one,
- * one already extended or a device path ("\\?\", "\\.\"), a relative one, or one with parts an extended path would
- * not resolve (dsd_win32_path_has_dots()). Freed by the caller.
- */
-/* How long @p wide's root is: 3 for a drive ("C:\\"), 2 for a UNC path ("\\\\server"), 0 for anything else (relative,
-   already extended, a device path). */
-static size_t
-dsd_win32_absolute_root(const wchar_t* wide) {
-    const int letter = (wide[0] >= L'A' && wide[0] <= L'Z') || (wide[0] >= L'a' && wide[0] <= L'z');
-    if (letter && wide[1] == L':' && dsd_win32_path_sep(wide[2])) {
-        return 3;
-    }
-    const int unc = dsd_win32_path_sep(wide[0]) && dsd_win32_path_sep(wide[1]) && wide[2] != L'\0' && wide[2] != L'?'
-                    && wide[2] != L'.' && !dsd_win32_path_sep(wide[2]);
-    return unc ? 2 : 0;
-}
-
-static wchar_t*
-dsd_win32_extended_path(const wchar_t* wide) {
-    if (wcslen(wide) < MAX_PATH) {
-        return NULL;
-    }
-    const size_t root = dsd_win32_absolute_root(wide);
-    if (root == 0 || dsd_win32_path_has_dots(wide + root)) {
-        return NULL;
-    }
-    const int drive = root == 3;
-    const wchar_t* prefix = drive ? L"\\\\?\\" : L"\\\\?\\UNC";
-    const wchar_t* rest = drive ? wide : wide + 1; /* UNC keeps one leading separator: "\\?\UNC" "\server..." */
-    const size_t prefix_len = wcslen(prefix);
-    const size_t rest_len = wcslen(rest);
-    wchar_t* out = (wchar_t*)malloc((prefix_len + rest_len + 1) * sizeof(wchar_t));
-    if (!out) {
-        return NULL;
-    }
-    DSD_MEMCPY(out, prefix, prefix_len * sizeof(wchar_t));
-    for (size_t i = 0; i <= rest_len; i++) {
-        out[prefix_len + i] = rest[i] == L'/' ? L'\\' : rest[i];
-    }
-    return out;
-}
-
-/* dsd_win32_path_wide() for a name opened by its handle: a long absolute one in extended-length form
-   (dsd_win32_extended_path()). */
-static int
-dsd_win32_path_wide_long(const char* path, wchar_t** out_wide) {
-    const int kind = dsd_win32_path_wide(path, out_wide);
-    if (kind > 0) {
-        wchar_t* extended = dsd_win32_extended_path(*out_wide);
-        if (extended) {
-            free(*out_wide);
-            *out_wide = extended;
-        }
-    }
-    return kind;
-}
-
 /* The attribute check, then the open. */
 static int
 dsd_open_existing_regular_path(const char* path, int flags) {
     wchar_t* wide = NULL;
-    const int kind = dsd_win32_path_wide_long(path, &wide);
+    const int kind = dsd_win32_path_wide(path, &wide);
     if (kind <= 0) {
         if (kind < 0 || dsd_existing_regular_attrs_ok(GetFileAttributesA(path)) != 0) {
             return -1;
@@ -747,21 +832,22 @@ dsd_move_source_is_directory(const char* path) {
 }
 
 /* One move of the pair, through the one call dsd_win32_path_pair_wide() picks. @p flags never holds
-   MOVEFILE_COPY_ALLOWED: another volume fails with ERROR_NOT_SAME_DEVICE. Returns ERROR_SUCCESS or the native error;
-   a pair that could not be widened (no memory) returns ERROR_NOT_ENOUGH_MEMORY. */
-static DWORD
-dsd_win32_move(const char* from, const char* to, DWORD flags) {
+   MOVEFILE_COPY_ALLOWED: another volume fails with ERROR_NOT_SAME_DEVICE. 0; -1 with errno set when the pair could not
+   be widened or is refused; 1 when the move failed, with the native error in @p out_err. */
+static int
+dsd_win32_move(const char* from, const char* to, DWORD flags, DWORD* out_err) {
     wchar_t* wide_from = NULL;
     wchar_t* wide_to = NULL;
+    *out_err = ERROR_SUCCESS;
     const int kind = dsd_win32_path_pair_wide(from, to, &wide_from, &wide_to);
     if (kind < 0) {
-        return ERROR_NOT_ENOUGH_MEMORY;
+        return -1;
     }
     const BOOL moved = kind > 0 ? MoveFileExW(wide_from, wide_to, flags) : MoveFileExA(from, to, flags);
-    const DWORD err = moved ? ERROR_SUCCESS : GetLastError();
+    *out_err = moved ? ERROR_SUCCESS : GetLastError();
     free(wide_from);
     free(wide_to);
-    return err;
+    return moved ? 0 : 1;
 }
 
 int
@@ -774,13 +860,13 @@ dsd_replace_file_with_temp(const char* tmp_path, const char* final_path) {
         errno = EISDIR;
         return -1;
     }
-    const DWORD err = dsd_win32_move(tmp_path, final_path, MOVEFILE_REPLACE_EXISTING);
-    if (err != ERROR_SUCCESS) {
+    DWORD err = ERROR_SUCCESS;
+    const int rc = dsd_win32_move(tmp_path, final_path, MOVEFILE_REPLACE_EXISTING, &err);
+    if (rc > 0) {
         /* Never a copy: another volume is a failure the caller can tell from a denial. */
         errno = err == ERROR_NOT_SAME_DEVICE ? EXDEV : err == ERROR_NOT_ENOUGH_MEMORY ? ENOMEM : EACCES;
-        return -1;
     }
-    return 0;
+    return rc == 0 ? 0 : -1;
 }
 
 int
@@ -800,12 +886,12 @@ dsd_rename_noreplace(const char* from, const char* to, int* out_source_left) {
        moves with MOVEFILE_COPY_ALLOWED, so another volume would copy the whole file instead of failing. MoveFileEx()
        without MOVEFILE_REPLACE_EXISTING refuses an existing @p to (ERROR_ALREADY_EXISTS or ERROR_FILE_EXISTS, so
        EEXIST) and, within one volume, renames a link itself. */
-    const DWORD err = dsd_win32_move(from, to, 0);
-    if (err != ERROR_SUCCESS) {
+    DWORD err = ERROR_SUCCESS;
+    const int rc = dsd_win32_move(from, to, 0, &err);
+    if (rc > 0) {
         errno = dsd_win32_file_errno(err);
-        return -1;
     }
-    return 0;
+    return rc == 0 ? 0 : -1;
 }
 
 int
@@ -856,9 +942,8 @@ dsd_path_type_nofollow(const char* path, dsd_path_type* out_type) {
         errno = EINVAL;
         return -1;
     }
-    /* A long absolute name in extended-length form, as the openers take it: its answer is the name's, never "too long". */
     wchar_t* wide = NULL;
-    const int kind = dsd_win32_path_wide_long(path, &wide);
+    const int kind = dsd_win32_path_wide(path, &wide);
     if (kind <= 0) {
         return kind < 0 ? -1 : dsd_path_type_answer(GetFileAttributesA(path), out_type);
     }
@@ -874,21 +959,61 @@ dsd_path_exists_nofollow(const char* path) {
     return dsd_path_type_nofollow(path, NULL);
 }
 
-/* The canonical form of a UTF-8 path, given back in UTF-8. */
+/* @p wide copied. NULL when memory runs out; the caller frees it. */
+static wchar_t*
+dsd_win32_path_copy(const wchar_t* wide) {
+    const size_t len = wcslen(wide);
+    wchar_t* out = (wchar_t*)calloc(len + 1U, sizeof(wchar_t));
+    if (out) {
+        DSD_MEMCPY(out, wide, len * sizeof(wchar_t));
+    }
+    return out;
+}
+
+/* Whether @p full, an absolute path, names something: 0, or -1 with errno set. */
 static int
-dsd_path_canonical_wide(const wchar_t* wide, char* out, size_t out_size) {
-    wchar_t full[_MAX_PATH];
-    if (_wfullpath(full, wide, _MAX_PATH) == NULL) {
-        errno = ENAMETOOLONG;
+dsd_win32_full_path_exists(const wchar_t* full) {
+    wchar_t* wide = dsd_win32_path_copy(full);
+    if (!wide) {
+        errno = ENOMEM;
         return -1;
     }
     struct _stat64 st;
-    if (_wstat64(full, &st) != 0) {
+    const int rc = dsd_win32_extend_long_path(&wide, MAX_PATH) == 0 ? _wstat64(wide, &st) : -1;
+    const int saved_errno = errno;
+    free(wide);
+    errno = saved_errno;
+    return rc;
+}
+
+/* The canonical form of a UTF-8 path, @p wide as it was given, back in UTF-8: the plain form at any length, never the
+   extended one the lookup may take. Resolved once, so the name given back is the one that was looked up. */
+static int
+dsd_path_canonical_wide(const wchar_t* wide, char* out, size_t out_size) {
+    wchar_t* full = NULL;
+    if (dsd_win32_path_is_extended(wide)) {
+        full = dsd_win32_path_copy(wide);
+    } else if (dsd_win32_path_is_long(wide, MAX_PATH) < 0) {
+        return -1;
+    } else if (dsd_win32_full_path(wide, &full) == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!full) {
+        errno = ENOMEM;
+        return -1;
+    }
+    if (dsd_win32_full_path_exists(full) != 0) {
+        const int saved_errno = errno;
+        free(full);
+        errno = saved_errno;
         return -1;
     }
     const int cap = out_size > (size_t)INT_MAX ? INT_MAX : (int)out_size;
-    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, full, -1, out, cap, NULL, NULL) <= 0) {
-        const DWORD err = GetLastError();
+    const int written = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, full, -1, out, cap, NULL, NULL);
+    const DWORD err = written > 0 ? ERROR_SUCCESS : GetLastError();
+    free(full);
+    if (written <= 0) {
         out[0] = '\0';
         errno = err == ERROR_INSUFFICIENT_BUFFER ? ENAMETOOLONG : EINVAL;
         return -1;
@@ -923,7 +1048,7 @@ dsd_path_canonical(const char* path, char* out, size_t out_size) {
         return -1;
     }
     wchar_t* wide = NULL;
-    const int kind = dsd_win32_path_wide(path, &wide);
+    const int kind = dsd_win32_path_wide_limit(path, DSD_WIN32_PATH_AS_GIVEN, &wide);
     if (kind <= 0) {
         return kind < 0 ? -1 : dsd_path_canonical_ansi(path, out, out_size);
     }
@@ -1128,10 +1253,10 @@ dsd_path_file_identity(const char* path, dsd_file_identity_t* out) {
         errno = EINVAL;
         return -1;
     }
-    /* Wide or ANSI as dsd_win32_path_wide() chooses (file_compat.h's note), never both, a long absolute one extended
-       (Qt reads those, so the index can hold them); the name itself, not what a reparse point at it names. */
+    /* Wide or ANSI as dsd_win32_path_wide() chooses (file_compat.h's note), never both; the name itself, not what a
+       reparse point at it names. */
     wchar_t* wide = NULL;
-    const int kind = dsd_win32_path_wide_long(path, &wide);
+    const int kind = dsd_win32_path_wide(path, &wide);
     if (kind < 0) {
         return -1;
     }
@@ -1234,6 +1359,26 @@ dsd_local_find_finish(intptr_t handle, FILE* result, int saved_errno) {
     return result;
 }
 
+/* A name in the current folder as the wide calls open it, extended when the two together are too long for a plain call.
+   NULL with errno set when memory runs out or the name is refused (dsd_win32_path_is_long()); the caller frees it. */
+static wchar_t*
+dsd_win32_local_name(const wchar_t* name) {
+    const size_t len = wcslen(name);
+    wchar_t* wide = (wchar_t*)calloc(len + 1U, sizeof(wchar_t));
+    if (!wide) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    DSD_MEMCPY(wide, name, len * sizeof(wchar_t));
+    if (dsd_win32_extend_long_path(&wide, MAX_PATH) != 0) {
+        const int saved_errno = errno;
+        free(wide);
+        errno = saved_errno;
+        return NULL;
+    }
+    return wide;
+}
+
 /* A UTF-8 name, matched among the current folder's entries by its UTF-16 form. */
 static FILE*
 dsd_open_resolved_local_entry_wide(const struct _wfinddata_t* data, const char* requested, char* out, size_t out_size,
@@ -1242,26 +1387,37 @@ dsd_open_resolved_local_entry_wide(const struct _wfinddata_t* data, const char* 
         *saved_errno = EINVAL;
         return NULL;
     }
-    DWORD attrs = GetFileAttributesW(data->name);
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        *saved_errno = EINVAL;
-        return NULL;
-    }
-    if (dsd_copy_resolved_local_name(requested, out, out_size) != 0) {
+    wchar_t* name = dsd_win32_local_name(data->name);
+    if (!name) {
         *saved_errno = errno;
         return NULL;
     }
-
-    FILE* result = _wfopen(data->name, L"r");
-    *saved_errno = result ? 0 : (errno ? errno : EINVAL);
+    FILE* result = NULL;
+    const DWORD attrs = GetFileAttributesW(name);
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        *saved_errno = EINVAL;
+    } else if (dsd_copy_resolved_local_name(requested, out, out_size) != 0) {
+        *saved_errno = errno;
+    } else {
+        result = _wfopen(name, L"r");
+        *saved_errno = result ? 0 : (errno ? errno : EINVAL);
+    }
+    free(name);
     return result;
 }
 
 static FILE*
 dsd_fopen_existing_local_wide(const wchar_t* wide_requested, const char* requested, char* out, size_t out_size) {
+    wchar_t* pattern = dsd_win32_local_name(L"*");
+    if (!pattern) {
+        return NULL;
+    }
     struct _wfinddata_t data;
-    intptr_t handle = _wfindfirst(L"*", &data);
+    intptr_t handle = _wfindfirst(pattern, &data);
+    const int find_errno = errno;
+    free(pattern);
     if (handle == -1) {
+        errno = find_errno;
         return NULL;
     }
 
@@ -1306,11 +1462,14 @@ dsd_fopen_existing_local_file(const char* requested, char* out, size_t out_size)
     out[0] = '\0';
 
     wchar_t* wide = NULL;
-    const int kind = dsd_win32_path_wide(requested, &wide);
+    const int kind = dsd_win32_path_wide_limit(requested, DSD_WIN32_PATH_AS_GIVEN, &wide);
     if (kind <= 0) {
         return kind < 0 ? NULL : dsd_fopen_existing_local_ansi(requested, out, out_size);
     }
-    FILE* result = dsd_fopen_existing_local_wide(wide, requested, out, out_size);
+    /* Matched among the folder's entries as it is given, but refused as every long path is. */
+    FILE* result = dsd_win32_path_is_long(wide, MAX_PATH) < 0
+                       ? NULL
+                       : dsd_fopen_existing_local_wide(wide, requested, out, out_size);
     const int saved_errno = errno;
     free(wide);
     errno = saved_errno;
@@ -1402,8 +1561,15 @@ dsd_dir_list_ansi_pattern(const char* dir, char* out, size_t out_size) {
 static int
 dsd_dir_list_wide(const wchar_t* wide_dir, dsd_dir_list_cb cb, void* user) {
     wchar_t* pattern = dsd_dir_list_wide_pattern(wide_dir);
+    // The pattern is two characters longer than the folder, so it can need the extended form when the folder did not.
     if (!pattern) {
         errno = ENOMEM;
+        return -1;
+    }
+    if (dsd_win32_extend_long_path(&pattern, MAX_PATH) != 0) {
+        const int saved_errno = errno;
+        free(pattern);
+        errno = saved_errno;
         return -1;
     }
     WIN32_FIND_DATAW data;
