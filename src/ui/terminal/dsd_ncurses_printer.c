@@ -67,6 +67,7 @@
 #include <dsd-neo/runtime/analog_tones.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/freq_parse.h>
+#include <dsd-neo/runtime/fsk_bandwidth.h>
 #include <dsd-neo/runtime/number_text.h>
 #include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/unicode.h>
@@ -426,6 +427,32 @@ ui_render_channel_row(const dsd_opts* opts, const dsd_state* state) {
     if (row.fields > 0) {
         ui_row_end(&row);
     }
+}
+
+/* A DSP bandwidth too narrow for the decoders in force, with what to set, while the FSK discriminator runs at it: the
+   stream start logs the same advice, which the terminal hides. A row of its own, only when there is something to fix. */
+static void
+ui_render_fsk_bandwidth_row(const dsd_opts* opts, const dsd_state* state) {
+#ifdef USE_RADIO
+    if (opts->audio_in_type != AUDIO_IN_RTL) {
+        return;
+    }
+    dsd_frontend_metrics metrics;
+    (void)dsd_app_frontend_get_metrics_for_snapshot(opts, state, &metrics, 0U);
+    if (!metrics.stream_active || metrics.output_kind != DSD_FRONTEND_RTL_OUTPUT_FSK_DISCRIMINATOR) {
+        return;
+    }
+    char advice[DSD_FSK_BANDWIDTH_ADVICE_MAX];
+    if (dsd_fsk_bandwidth_advice(opts, metrics.demod_rate_hz, 1, advice, sizeof advice) != DSD_FSK_BANDWIDTH_OK) {
+        ui_row row;
+        ui_io_row_begin(&row);
+        ui_row_field(&row, "| %s", advice);
+        ui_row_end(&row);
+    }
+#else
+    (void)opts;
+    (void)state;
+#endif
 }
 
 /* The rigctl peer (-U) by the endpoint its connection uses: the rigctl host, which a menu reconnect of rigctl or of
@@ -806,6 +833,7 @@ ui_render_rtl_input_source(dsd_opts* opts, dsd_state* state) {
     }
     ui_row_end(&row);
     ui_render_channel_row(opts, state);
+    ui_render_fsk_bandwidth_row(opts, state);
     if (!fixed) {
         ui_print_rtl_auto_ppm_status(opts, state);
     }
@@ -2091,7 +2119,7 @@ ui_render_compact_levels_line(const dsd_opts* opts, const dsd_state* state, int 
 
 /* Condensed status block shown instead of the Input Output / Audio Decode
    sections when compact view is active ('c'): decode mode, tuner state, SNR
-   meter, and level/slot basics. Call Info and event history render as usual. */
+   meter, level/slot basics, and the narrow-bandwidth advice when it holds. Call Info and event history render as usual. */
 static void
 ui_render_compact_status_section(const dsd_opts* opts, const dsd_state* state, int level) {
     if (opts == NULL || state == NULL) {
@@ -2104,6 +2132,7 @@ ui_render_compact_status_section(const dsd_opts* opts, const dsd_state* state, i
     ui_print_lborder();
     ui_render_demod_snr_line(opts, state);
     ui_render_compact_levels_line(opts, state, level);
+    ui_render_fsk_bandwidth_row(opts, state);
     ui_print_hr();
 }
 

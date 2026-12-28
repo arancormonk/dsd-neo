@@ -64,6 +64,7 @@
 #include <dsd-neo/runtime/digital_channel.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/fp_mode.h>
+#include <dsd-neo/runtime/fsk_bandwidth.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/input_ring.h>
 #include <dsd-neo/runtime/input_ring_watermark.h>
@@ -2208,16 +2209,6 @@ rtl_perf_source_name(void) {
         case RADIO_SOURCE_RTL_USB:
         default: return "rtl";
     }
-}
-
-static int
-opts_has_12k5_or_cqpsk_bw_mode(const dsd_opts* opts) {
-    if (!opts) {
-        return 0;
-    }
-    return (opts->frame_p25p1 == 1 || opts->frame_p25p2 == 1 || opts->frame_provoice == 1 || opts->frame_dmr == 1
-            || opts->frame_nxdn96 == 1 || opts->frame_x2tdma == 1 || opts->frame_ysf == 1 || opts->frame_m17 == 1
-            || opts->mod_qpsk == 1);
 }
 
 namespace {
@@ -10318,11 +10309,12 @@ stream_open_warn_tetra_dsp_rate(const dsd_opts* opts, int dsp_rate_hz) {
     return 1;
 }
 
-/* Called once the rate chain is final: the low-bandwidth warnings read the requested DSP bandwidth, and TETRA's the
-   rate the chain delivers (@p dsp_rate_hz), which a SoapySDR or Airspy device can force away from the request and an
-   I/Q replay takes from its capture. A stream on CQPSK (@p cqpsk) gets neither low-bandwidth warning: whether CQPSK
-   can time symbols depends on the samples per symbol, not on a floor, so rtl_demod_warn_symbol_timing() speaks for it
-   (P25 Phase 2 runs at 12 kHz, Phase 1 does not at 16 kHz). Returns 1 when it warned about TETRA's rate. */
+/* Called once the rate chain is final, with the rate it delivers (@p dsp_rate_hz), which a SoapySDR or Airspy device can
+   force away from the request and an I/Q replay takes from its capture. A stream on CQPSK (@p cqpsk) gets neither
+   low-bandwidth warning: whether CQPSK can time symbols depends on the samples per symbol, not on a floor, so
+   rtl_demod_warn_symbol_timing() speaks for it (P25 Phase 2 runs at 12 kHz, Phase 1 does not at 16 kHz). Each
+   low-bandwidth warning is logged once per process; the terminal shows the advice for as long as it holds. Returns 1
+   when it warned about TETRA's rate. */
 static int
 stream_open_warn_low_dsp_bw(const dsd_opts* opts, int dsp_rate_hz, int cqpsk) {
     if (!opts) {
@@ -10334,23 +10326,12 @@ stream_open_warn_low_dsp_bw(const dsd_opts* opts, int dsp_rate_hz, int cqpsk) {
     if (cqpsk) {
         return 0;
     }
-    if (opts_has_12k5_or_cqpsk_bw_mode(opts) && opts->rtl_dsp_bw_khz > 0 && opts->rtl_dsp_bw_khz < 16) {
-        static int warned_16 = 0;
-        if (!warned_16) {
-            warned_16 = 1;
-            LOG_WARN("WARNING: A %d kHz DSP bandwidth is too narrow for 12.5 kHz digital channels; use 24 or 48 kHz.\n",
-                     opts->rtl_dsp_bw_khz);
-        }
-        return 0;
-    }
-    if ((opts->frame_dmr == 1 || opts->frame_p25p2 == 1) && opts->rtl_dsp_bw_khz > 0 && opts->rtl_dsp_bw_khz < 24) {
-        static int warned_24 = 0;
-        if (!warned_24) {
-            warned_24 = 1;
-            LOG_WARN("WARNING: A %d kHz DSP bandwidth is marginal for DMR and P25 Phase 2; use 24 or 48 kHz for more "
-                     "reliable decoding.\n",
-                     opts->rtl_dsp_bw_khz);
-        }
+    static int warned[DSD_FSK_BANDWIDTH_MARGINAL + 1] = {};
+    char advice[DSD_FSK_BANDWIDTH_ADVICE_MAX];
+    const dsd_fsk_bandwidth_verdict verdict = dsd_fsk_bandwidth_advice(opts, dsp_rate_hz, 0, advice, sizeof advice);
+    if (verdict != DSD_FSK_BANDWIDTH_OK && !warned[verdict]) {
+        warned[verdict] = 1;
+        LOG_WARN("WARNING: %s.\n", advice);
     }
     return 0;
 }
@@ -18037,7 +18018,7 @@ rtl_test_set_single_mode(dsd_opts* opts, int index) {
 
 extern "C" int
 rtl_stream_test_mode_policy_matrix(int* out_values, size_t count) {
-    if (!out_values || count < 32U) {
+    if (!out_values || count < 19U) {
         return -1;
     }
 
@@ -18060,15 +18041,6 @@ rtl_stream_test_mode_policy_matrix(int* out_values, size_t count) {
     }
     rtl_test_set_single_mode(&opts, 0);
     out_values[o++] = dsd_opts_uses_wide_4800_profile(&opts);
-
-    out_values[o++] = opts_has_12k5_or_cqpsk_bw_mode(NULL);
-    const int bw_modes[] = {0, 1, 2, 3, 5, 6, 7, 10, 11};
-    for (size_t i = 0U; i < sizeof(bw_modes) / sizeof(bw_modes[0]); i++) {
-        rtl_test_set_single_mode(&opts, bw_modes[i]);
-        out_values[o++] = opts_has_12k5_or_cqpsk_bw_mode(&opts);
-    }
-    rtl_test_set_single_mode(&opts, 4);
-    out_values[o++] = opts_has_12k5_or_cqpsk_bw_mode(&opts);
     return 0;
 }
 

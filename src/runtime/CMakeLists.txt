@@ -18,6 +18,7 @@ target_sources(
         decode_clock.c
         decode_mode.c
         tetra_rate.c
+        fsk_bandwidth.c
         scan_mode.c
         signal_search.c
         signal_search_hooks.c

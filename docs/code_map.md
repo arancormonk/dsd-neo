@@ -14153,7 +14153,11 @@ Key public headers:
     hands it, when it runs. `rtl_demod_digital_resample_target_for()` holds the `digital_resample` policy: `auto`
     resamples every rate below 48 kHz to the default 48 kHz target, whatever the symbol rate, so the frame-sync hunt
     never moves the output rate there, and otherwise only a device-forced rate that gives the symbol rate no whole
-    number of samples (`DECODE_NARROW_BANDWIDTH` decodes DMR, EDACS and P25 C4FM through it). The CQPSK stream gets no low-DSP-bandwidth warnings. The rate-chain
+    number of samples (`DECODE_NARROW_BANDWIDTH` decodes DMR, EDACS and P25 C4FM through it). The CQPSK stream gets no low-DSP-bandwidth
+    warnings; the FSK ones come from `dsd_fsk_bandwidth_advice()` (`include/dsd-neo/runtime/fsk_bandwidth.h`,
+    `src/runtime/fsk_bandwidth.c`), which the stream start logs once and the terminal shows as a row while the stream
+    runs the discriminator at such a rate (`ui_render_fsk_bandwidth_row()`, full and compact view). Tests:
+    `RUNTIME_FSK_BANDWIDTH`, `UI_NCURSES_PRINTER_HELPERS_RADIO`. The rate-chain
     log's derived-SPS line (`stream_open_log_sps_line()`) is information only: its old "Output rate ... implies
     atypical SPS" warning, fixed 48 kHz-era windows that fired for every FSK session at 72 kHz, is gone, since the
     symbol timing scales to any whole number of samples per symbol and this warning covers a fractional one. Test:

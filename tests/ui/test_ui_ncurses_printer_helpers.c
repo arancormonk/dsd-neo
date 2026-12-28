@@ -2648,6 +2648,65 @@ test_input_level_policy(void) {
     }
 }
 
+#ifdef USE_RADIO
+/* A DSP rate too narrow for the decoders in force has a row of its own under the receiver's rows, and in the compact
+   status block, while the FSK discriminator runs at it, whole at 80 columns: not on CQPSK, not with the stream stopped,
+   not at a rate that fits, and not for a mode a narrow channel carries. */
+static void
+test_fsk_bandwidth_row(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    DSD_MEMSET(&state, 0, sizeof(state));
+    static const char k_narrow[] = "\n| DSP-BW 8 kHz is too narrow for 12.5 kHz channels; use 24 or 48 kHz\n";
+    opts.audio_in_type = AUDIO_IN_RTL;
+    opts.rtl_dsp_bw_khz = 8;
+    opts.frame_dmr = 1;
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "rtl");
+    g_stub_max_x = 80;
+    g_stream_active = 1;
+    g_output_kind = DSD_FRONTEND_RTL_OUTPUT_FSK_DISCRIMINATOR;
+    g_demod_rate_hz = 8000;
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_contains(k_narrow);
+    reset_printw_capture();
+    ui_render_compact_status_section(&opts, &state, 0);
+    assert_capture_contains(k_narrow);
+
+    g_demod_rate_hz = 16000;
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_contains("\n| DSP-BW 16 kHz is marginal for DMR and P25 Phase 2; use 24 or 48 kHz\n");
+    g_demod_rate_hz = 24000;
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    ui_render_compact_status_section(&opts, &state, 0);
+    assert_capture_lacks("; use 24 or 48 kHz");
+
+    g_demod_rate_hz = 8000;
+    g_output_kind = DSD_FRONTEND_RTL_OUTPUT_SYMBOL_CQPSK;
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_lacks("; use 24 or 48 kHz");
+    g_output_kind = DSD_FRONTEND_RTL_OUTPUT_FSK_DISCRIMINATOR;
+    g_stream_active = 0;
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_lacks("; use 24 or 48 kHz");
+    g_stream_active = 1;
+    opts.frame_dmr = 0;
+    opts.frame_nxdn48 = 1;
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_lacks("; use 24 or 48 kHz");
+
+    g_stream_active = 0;
+    g_demod_rate_hz = 0;
+    g_output_kind = DSD_FRONTEND_RTL_OUTPUT_AUDIO_MONITOR;
+}
+#endif
+
 static void
 test_compact_status_section_rendering(void) {
     static dsd_opts opts;
@@ -6958,6 +7017,9 @@ main(void) {
     test_am_channel_field_rendering();
     test_demod_symbol_rate_helpers();
     test_input_level_policy();
+#ifdef USE_RADIO
+    test_fsk_bandwidth_row();
+#endif
     test_compact_status_section_rendering();
     test_scanner_status_row_rendering();
     test_scan_voice_gate_status_rendering();

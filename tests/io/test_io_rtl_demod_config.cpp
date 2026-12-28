@@ -1707,9 +1707,9 @@ static int
 expect_mode_policy_matrix(void) {
     int rc = 0;
 
-    int mode_policy[32] = {};
-    rc |= expect_int_eq("mode policy rejects null output", rtl_stream_test_mode_policy_matrix(NULL, 32U), -1);
-    rc |= expect_int_eq("mode policy rejects short output", rtl_stream_test_mode_policy_matrix(mode_policy, 31U), -1);
+    int mode_policy[19] = {};
+    rc |= expect_int_eq("mode policy rejects null output", rtl_stream_test_mode_policy_matrix(NULL, 19U), -1);
+    rc |= expect_int_eq("mode policy rejects short output", rtl_stream_test_mode_policy_matrix(mode_policy, 18U), -1);
     rc |=
         expect_int_eq("mode policy matrix helper",
                       rtl_stream_test_mode_policy_matrix(mode_policy, sizeof(mode_policy) / sizeof(mode_policy[0])), 0);
@@ -1723,11 +1723,6 @@ expect_mode_policy_matrix(void) {
         rc |= expect_int_eq("wide four-level protocol mode detected", mode_policy[i], 1);
     }
     rc |= expect_int_eq("P25P1 is not wide four-level FSK", mode_policy[18], 0);
-    rc |= expect_int_eq("null opts have no 12.5k/CQPSK mode", mode_policy[19], 0);
-    for (int i = 20; i <= 28; i++) {
-        rc |= expect_int_eq("12.5k/CQPSK bandwidth mode detected", mode_policy[i], 1);
-    }
-    rc |= expect_int_eq("NXDN48 is not a 12.5k/CQPSK bandwidth mode", mode_policy[29], 0);
     return rc;
 }
 
