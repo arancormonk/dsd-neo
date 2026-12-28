@@ -648,6 +648,7 @@ Column {
         saveSelection = selection.selection;
         saveSelectionMap = selection;
         savePath = part.path;
+        saveKey = shownKey();
         savePicker.suggestedName = part.fileName;
         say("", false);
         savePicker.open();
@@ -665,8 +666,10 @@ Column {
     }
     // A desktop's save runs on, to a slow network folder for long, and can be stopped; Android's cannot.
     // Only where the recording it saves is the one shown: another's button says nothing of it.
-    readonly property bool saveStoppable: Desktop.on && saveSelection > 0 && saveReference.length > 0 && !!part && part.path === savePath
+    readonly property bool saveStoppable: Desktop.on && saveSelection > 0 && saveReference.length > 0 && saveKey === shownKey()
     property bool saveStopping: false
+    /** shownKey() of the recording being saved: one read again since at the same path is another. */
+    property string saveKey: ""
     function stopSave() {
         saveStopping = true;
         decoderHost.cancelRecordingTransfer();

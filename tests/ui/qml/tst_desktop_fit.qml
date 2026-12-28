@@ -312,6 +312,12 @@ Item {
             verify(!named("scanSource_usb").visible);
             item.setDraft("name", "Night");
             verify(!item.validate(), "nothing to scan with");
+            compare(item.validationText, named("scanNoReceiver").text);
+            // The same draft in a build with receivers: asked for one, not refused without a word.
+            useHost(true, ["usb", "airspy", "rtltcp"]);
+            item.validationText = "";
+            verify(!item.validate());
+            verify(item.validationText.length > 0);
         }
 
         // The app's receiver can come from another computer's backup: a new system does not start on one this build lacks.

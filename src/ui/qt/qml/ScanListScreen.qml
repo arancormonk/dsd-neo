@@ -554,7 +554,7 @@ Rectangle {
             showValidation(qsTr("Name this scan list."), nameField);
             return false;
         }
-        if (!draft.sourceType) {
+        if (!draft.sourceType && !Desktop.hasReceiver) {
             showValidation(Desktop.noReceiverText); // a new list has nothing to scan with here
             return false;
         }

@@ -221,7 +221,7 @@ WindowPlaceKeeper::note() {
 }
 
 /* A window filling a screen can be moved to another without having a place of its own there: it is given one, near that
- * screen's corner, so it opens there again. */
+ * screen's corner and no larger than it, so it opens there again. */
 void
 WindowPlaceKeeper::noteScreen() {
     const QScreen* screen = m_window->screen();
@@ -232,6 +232,7 @@ WindowPlaceKeeper::noteScreen() {
     const WindowPlace next = place_to_open(m_place, free_areas(known), m_window->minimumSize());
     if (!next.position || known.value(next.screen) != screen) {
         const QPoint corner = screen->availableGeometry().topLeft();
+        m_place.size = fitted(m_place, screen->availableGeometry(), m_window->minimumSize());
         m_place.position = corner + QPoint(m_place.frame.left() + kFromCorner, m_place.frame.top() + kFromCorner);
     }
 }

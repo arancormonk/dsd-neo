@@ -328,28 +328,42 @@ test_filling_the_second_screen(const QString& file) {
     check("second screen: and back", window.geometry() == QRect(1950, 80, 700, 600));
 }
 
-/* Filling the screen, it goes to the other one, as a desktop's own key for that moves it: it opens there again. */
+/* Filling a screen, it goes to the other one, as a desktop's own key for that moves it: it opens there again, also where
+ * the size it had is more than that one holds. */
 void
 test_filling_another_screen(const QString& file) {
-    WindowPlaceKeeper::write(file, {QSize(700, 600), QPoint(100, 80), Fill::Maximized, QMargins(2, 2, 2, 2)});
-    const QRect second = QGuiApplication::screens().value(1)->geometry();
-    for (int i = 0; i < 2; i++) {
-        QWindow window;
-        window.setMinimumSize(QSize(420, 560));
-        WindowPlaceKeeper keeper(&window, file);
-        keeper.open();
-        run_for(600);
-        if (i == 0) {
-            window.setScreen(QGuiApplication::screens().value(1)); // all of the move this platform can show
+    struct Move {
+        int to;
+        WindowPlace from;
+        QSize size;
+    };
+
+    const QMargins frame(2, 2, 2, 2);
+    const QList<Move> moves = {
+        {1, {QSize(700, 600), QPoint(100, 80), Fill::Maximized, frame}, QSize(700, 600)},
+        {0, {QSize(2500, 1300), QPoint(1950, 80), Fill::Maximized, frame}, QSize(1916, 1046)},
+    };
+    for (const Move& move : moves) {
+        WindowPlaceKeeper::write(file, move.from);
+        const QRect target = QGuiApplication::screens().value(move.to)->geometry();
+        for (int i = 0; i < 2; i++) {
+            QWindow window;
+            window.setMinimumSize(QSize(420, 560));
+            WindowPlaceKeeper keeper(&window, file);
+            keeper.open();
             run_for(600);
-        } else {
-            check("another screen: filled",
-                  second.contains(window.geometry()) && (window.windowStates() & Qt::WindowMaximized) != 0);
+            if (i == 0) {
+                window.setScreen(QGuiApplication::screens().value(move.to)); // all of the move this platform can show
+                run_for(600);
+            } else {
+                check("another screen: filled",
+                      target.contains(window.geometry()) && (window.windowStates() & Qt::WindowMaximized) != 0);
+            }
         }
+        const std::optional<WindowPlace> place = WindowPlaceKeeper::read(file);
+        check("another screen: its own size stays, or what fits",
+              place && place->size == move.size && place->position && target.contains(*place->position));
     }
-    const std::optional<WindowPlace> place = WindowPlaceKeeper::read(file);
-    check("another screen: its own size stays",
-          place && place->size == QSize(700, 600) && place->position && second.contains(*place->position));
 }
 
 /* Two screens of known sizes, whatever the machine has: a list the offscreen platform reads from the current folder. */
