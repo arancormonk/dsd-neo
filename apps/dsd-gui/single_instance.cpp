@@ -82,7 +82,7 @@ noted_name(const QString& lockPath, const QString& otherwise) {
     QFile note(note_path(lockPath));
     // A named pipe there would wait for a writer.
     const bool readable = QFileInfo(note).isFile() && note.open(QIODevice::ReadOnly);
-    const QString name = readable ? QString::fromUtf8(note.read(kLongestNote)) : QString();
+    QString name = readable ? QString::fromUtf8(note.read(kLongestNote)) : QString();
     return name.isEmpty() ? otherwise : name;
 }
 
@@ -121,9 +121,15 @@ place_of_start() {
     (void)ProcessIdToSessionId(GetCurrentProcessId(), &session);
     text += QByteArray::number(static_cast<qulonglong>(session));
 #else
-    text += dsd_env_value("WAYLAND_DISPLAY").c_str();
+    const QByteArray wayland = dsd_env_value("WAYLAND_DISPLAY").c_str();
+    const QByteArray x11 = dsd_env_value("DISPLAY").c_str();
+    if (x11.isEmpty() && !wayland.isEmpty() && !wayland.startsWith('/')) {
+        text += dsd_env_value("XDG_RUNTIME_DIR").c_str(); // the name is of a socket in it
+        text += '/';
+    }
+    text += wayland;
     text += '\n';
-    text += dsd_env_value("DISPLAY").c_str();
+    text += x11;
 #endif
     const dsd_env_value config("DSD_NEO_CONFIG");
     if (config.c_str() != nullptr && config.c_str()[0] != '\0') {
@@ -163,7 +169,12 @@ SingleInstance::findPlaces() {
         known.append(path);
         Place place;
         place.name = server_name(QString::fromLatin1(digest(path.toUtf8())));
-        place.lock = std::make_unique<QLockFile>(path + QStringLiteral("/window.lock"));
+        const QString lock = path + QStringLiteral("/window.lock");
+        const QFileInfo there(lock);
+        if (there.exists() && !there.isFile()) {
+            return false; // Qt reads who holds it, which for a pipe never ends
+        }
+        place.lock = std::make_unique<QLockFile>(lock);
         place.lock->setStaleLockTime(0); // however old, a lock is its process's while that runs
         m_places.push_back(std::move(place));
     }
@@ -233,8 +244,13 @@ SingleInstance::listen(Place& place) {
         }
     });
     server->setSocketOptions(QLocalServer::UserAccessOption);
-    (void)QLocalServer::removeServer(place.name);      // left by a holder that crashed: the lock says there is none now
-    QSaveFile note(note_path(place.lock->fileName())); // whole or not at all, and in place of whatever is there
+    (void)QLocalServer::removeServer(place.name); // left by a holder that crashed: the lock says there is none now
+    const QString path = note_path(place.lock->fileName());
+    const QFileInfo there(path);
+    if (there.isSymLink() || !there.isFile()) {
+        (void)QFile::remove(path); // a link would have its target written to, and a pipe is in the way
+    }
+    QSaveFile note(path); // whole or not at all
     if (!note.open(QIODevice::WriteOnly) || note.write(place.name.toUtf8()) < 0 || !note.commit()) {
         LOG_WARN("Where this window listens could not be noted: %s\n", qPrintable(note.errorString()));
     }

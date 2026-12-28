@@ -174,6 +174,7 @@ int
 run_window(const QGuiApplication& app, QQmlApplicationEngine& engine, dsd_gui::DecoderHostDesktop& host,
            dsd_gui::SingleInstance& instance, const dsd_gui::SelfTestRequest& selfTest) {
     if (!dsd_qt::ui_load(engine, &host)) {
+        instance.setClosing([] { return true; }); // there is no window for another start to bring forward
         return cannot_open(selfTest.asked, QCoreApplication::translate(
                                                "main", "The window could not be loaded. A part of Qt it needs may be "
                                                        "missing: install DSD-neo again."));

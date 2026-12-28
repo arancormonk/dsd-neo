@@ -218,6 +218,23 @@ test_a_pipe_for_a_note(const QString& root) {
     (void)second->waitForFinished(10000);
     end(first);
     tidy(root);
+
+    const QString other = root + QStringLiteral("/other");
+    QFile file(other);
+    check("link: its target", file.open(QIODevice::WriteOnly) && file.write("kept") == 4);
+    file.close();
+    check("link: made", QFile::link(other, QFile::decodeName(note)));
+    {
+        SingleInstance instance({root}, "link");
+        check("link: owner", instance.claim() == Claim::Owner);
+        check("link: replaced", !QFileInfo(QFile::decodeName(note)).isSymLink());
+    }
+    check("link: its target is as it was", file.open(QIODevice::ReadOnly) && file.readAll() == "kept");
+
+    const QByteArray lock = QFile::encodeName(root + QStringLiteral("/window.lock"));
+    check("pipe: for a lock", mkfifo(lock.constData(), S_IRUSR | S_IWUSR) == 0);
+    SingleInstance refused({root}, "pipe");
+    check("pipe: no lock of it", refused.claim() == Claim::NoStores);
 }
 #endif
 
