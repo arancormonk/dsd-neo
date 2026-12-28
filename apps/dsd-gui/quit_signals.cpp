@@ -83,17 +83,19 @@ dsd_gui::watch_quit_signals(QObject* owner, std::function<void(int number)> onSi
         return false;
     }
     auto* notifier = new QSocketNotifier(g_signal_pipe[0], QSocketNotifier::Read, owner);
-    QObject::connect(
-        notifier, &QSocketNotifier::activated, owner, [call = std::move(onSignal), last = Arrival{0, 0}]() mutable {
-            Arrival arrival = {0, 0};
-            while (read(g_signal_pipe[0], &arrival, sizeof arrival) == sizeof arrival) {
-                const bool again = arrival.number == last.number && arrival.at - last.at < dsd_gui::kOneSignalMs;
-                if (!again) {
-                    last = arrival;
-                    call(arrival.number);
-                }
-            }
-        });
+    QObject::connect(notifier, &QSocketNotifier::activated, owner,
+                     [call = std::move(onSignal), last = Arrival{0, 0}]() mutable {
+                         Arrival arrival = {0, 0};
+                         while (read(g_signal_pipe[0], &arrival, sizeof arrival) == sizeof arrival) {
+                             // Two threads can each take one, and the later be written first.
+                             const uint64_t apart = arrival.at > last.at ? arrival.at - last.at : last.at - arrival.at;
+                             const bool again = arrival.number == last.number && apart < dsd_gui::kOneSignalMs;
+                             if (!again) {
+                                 last = arrival;
+                                 call(arrival.number);
+                             }
+                         }
+                     });
     const bool interrupt = catch_signal(SIGINT);
     const bool terminate = catch_signal(SIGTERM);
     const bool hangup = catch_signal(SIGHUP);

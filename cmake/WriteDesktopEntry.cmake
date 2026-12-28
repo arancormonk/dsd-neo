@@ -8,6 +8,10 @@ set(_program "${DSD_NEO_BINDIR}")
 if(NOT IS_ABSOLUTE "${_program}")
     set(_program "${CMAKE_INSTALL_PREFIX}/${_program}")
 endif()
+# A prefix can be given from the current folder (cmake --install --prefix .).
+if(NOT IS_ABSOLUTE "${_program}")
+    get_filename_component(_program "${_program}" ABSOLUTE)
+endif()
 string(APPEND _program "/dsd-neo")
 
 # The Desktop Entry Specification, "The Exec key": in a quoted argument a backslash goes before each of these four, a

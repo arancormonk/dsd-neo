@@ -163,6 +163,17 @@ def signals(install):
     begun = time.monotonic()
     got, _, err = install.run("-:0:leave", "--gui")
     check("a process left behind with the pipe", got == 1 and time.monotonic() - begun < 15, "rc {} {}".format(got, err))
+    # Stopped for a while before its word: that is no end of it.
+    process = install.start("open:6:late", "--gui")
+    until(process, "stand-in: started")
+    listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], stdout=subprocess.PIPE, check=True).stdout.splitlines()
+    child = [int(line.split()[0]) for line in listed if line.split()[1] == str(process.pid).encode()][0]
+    os.kill(child, signal.SIGSTOP)
+    time.sleep(1.0)
+    os.kill(child, signal.SIGCONT)
+    err = text_of(process.communicate(timeout=60)[1])
+    check("stopped and continued", process.returncode == 6 and "could not open" not in err,
+          "rc {} {}".format(process.returncode, err))
     process = install.start("-:0:wait")
     until(process, "stand-in: started")
     process.send_signal(signal.SIGTERM)

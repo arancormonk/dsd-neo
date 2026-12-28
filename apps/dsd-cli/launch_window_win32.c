@@ -128,6 +128,9 @@ take_back(void) {
 static dsd_window_result
 follow(const PROCESS_INFORMATION* process, HANDLE in, int* exit_rc) {
     char word[16];
+    // The user started this one, and the window stands for it, or hands the right on to one that is open. It has Qt to load
+    // before it can do that, so this comes first.
+    (void)AllowSetForegroundWindow(process->dwProcessId);
     InterlockedExchangePointer((PVOID volatile*)&g_child, process->hProcess);
     if (is_set(&g_cancelled)) {
         (void)TerminateProcess(process->hProcess, 1); // asked before the handler knew what to end
@@ -166,9 +169,6 @@ dsd_launch_window(const char* argv0, int* exit_rc) {
         InterlockedExchange(&g_cancelled, 0);
         InterlockedExchange(&g_over, 0);
         (void)SetConsoleCtrlHandler(cancel, TRUE);
-        // The user started this one, and whichever window comes forward stands for it. Before there is a child, which may
-        // hand the right on to a window that is open: granted later, it would be taken from that one again.
-        (void)AllowSetForegroundWindow(ASFW_ANY);
         PROCESS_INFORMATION process = {0};
         const int started = spawn(program, out, &process);
         (void)CloseHandle(out);

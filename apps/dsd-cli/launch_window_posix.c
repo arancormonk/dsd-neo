@@ -61,27 +61,28 @@ pass_on(int number) {
 /* The program @p name as the shell that ran it found it: an empty folder in the list is the current one. */
 static int
 find_in_path(const char* name, char* out) {
-    char folders[PATH_MAX];
-    const size_t need = dsd_env_copy("PATH", folders, sizeof folders);
-    if (need == 0 || need > sizeof folders) {
+    const size_t need = dsd_env_copy("PATH", NULL, 0); // a list of paths, with no limit of its own
+    char* folders = need > 0 ? (char*)calloc(1, need) : NULL;
+    if (folders == NULL || dsd_env_copy("PATH", folders, need) > need) {
+        free(folders);
         return 0;
     }
-    for (const char* folder = folders;;) {
+    int found = 0;
+    for (const char* folder = folders; !found;) {
         const size_t length = strcspn(folder, ":");
         char path[PATH_MAX];
         struct stat about;
         const int whole =
             DSD_SNPRINTF(path, sizeof path, "%.*s/%s", length > 0 ? (int)length : 1, length > 0 ? folder : ".", name);
-        if (whole > 0 && (size_t)whole < sizeof path && stat(path, &about) == 0 && S_ISREG(about.st_mode)
-            && access(path, X_OK) == 0) {
-            return realpath(path, out) != NULL;
-        }
+        found = whole > 0 && (size_t)whole < sizeof path && stat(path, &about) == 0 && S_ISREG(about.st_mode)
+                && access(path, X_OK) == 0 && realpath(path, out) != NULL;
         if (folder[length] == '\0') {
             break;
         }
         folder += length + 1U;
     }
-    return 0;
+    free(folders);
+    return found;
 }
 #endif
 
@@ -143,16 +144,28 @@ has_screen(void) {
 /* How often the child is looked at while its word is awaited. */
 #define LOOK_MS 100
 
-/* Whether @p child has ended; it stays to be reaped, so its number is nobody else's while signals may be sent to it. */
+/* Whether @p child has ended, or once it has with @p wait; it stays to be reaped, so its number is nobody else's while
+ * signals may be sent to it. macOS also tells of a child that is only stopped, though not asked to. */
 static int
 has_ended(pid_t child, int wait) {
-    siginfo_t info;
-    DSD_MEMSET(&info, 0, sizeof info);
-    int rc = 0;
-    do {
-        rc = waitid(P_PID, (id_t)child, &info, WEXITED | WNOWAIT | (wait ? 0 : WNOHANG));
-    } while (rc != 0 && errno == EINTR);
-    return rc != 0 || info.si_pid == child;
+    for (;;) {
+        siginfo_t info;
+        DSD_MEMSET(&info, 0, sizeof info);
+        if (waitid(P_PID, (id_t)child, &info, WEXITED | WNOWAIT | (wait ? 0 : WNOHANG)) != 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return 1;
+        }
+        if (info.si_pid == child
+            && (info.si_code == CLD_EXITED || info.si_code == CLD_KILLED || info.si_code == CLD_DUMPED)) {
+            return 1;
+        }
+        if (!wait) {
+            return 0;
+        }
+        (void)poll(NULL, 0, LOOK_MS);
+    }
 }
 
 /* Take what is in the pipe into @p word, of which @p have are there. Whether there is a whole line, or no more to come. */

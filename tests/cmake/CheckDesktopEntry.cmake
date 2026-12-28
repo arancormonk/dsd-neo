@@ -22,5 +22,6 @@ endfunction()
 
 check("/usr" "bin" "/usr/bin/dsd-neo")
 check("/usr" "/opt/bin" "/opt/bin/dsd-neo")
+check("." "bin" "${CMAKE_CURRENT_BINARY_DIR}/bin/dsd-neo")
 check("/home/a b/.local" "bin" "/home/a b/.local/bin/dsd-neo")
 check([[/opt/a$b`c"d%e\f]] "bin" [[/opt/a\\$b\\`c\\"d%%e\\\\f/bin/dsd-neo]])
