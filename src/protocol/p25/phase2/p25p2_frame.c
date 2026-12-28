@@ -29,7 +29,7 @@
 #include <dsd-neo/core/time_format.h>
 #include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/dsp/p25p2_sync_anchor.h>
-#include <dsd-neo/fec/ez.h>
+#include <dsd-neo/fec/p25p2_fec.h>
 #include <dsd-neo/protocol/p25/p25.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
@@ -538,7 +538,7 @@ static const p25p2_acch_code P25P2_FACCH_CODE = {
     .fixed_erasures = P25P2_FACCH_FIXED_ERASURES,
     .n_fixed = P25P2_FACCH_FIXED_ERASURES_COUNT,
     .max_soft = P25P2_FACCH_MAX_SOFT_ERASURES,
-    .decode = ez_rs28_facch,
+    .decode = p25p2_rs_facch,
     .rank = p25p2_facch_soft_erasures,
 };
 static const p25p2_acch_code P25P2_SACCH_CODE = {
@@ -546,7 +546,7 @@ static const p25p2_acch_code P25P2_SACCH_CODE = {
     .fixed_erasures = P25P2_SACCH_FIXED_ERASURES,
     .n_fixed = P25P2_SACCH_FIXED_ERASURES_COUNT,
     .max_soft = P25P2_SACCH_MAX_SOFT_ERASURES,
-    .decode = ez_rs28_sacch,
+    .decode = p25p2_rs_sacch,
     .rank = p25p2_sacch_soft_erasures,
 };
 
@@ -1128,7 +1128,7 @@ static int
 p25p2_ess_decode_with_soft_erasures(dsd_state* state, int slot, int payload[96], int parity[168], int* ec,
                                     int* soft_depth) {
     *soft_depth = 0;
-    *ec = ez_rs28_ess(payload, parity, NULL, 0);
+    *ec = p25p2_rs_ess(payload, parity, NULL, 0);
     if (*ec >= 0 && *ec < 15) {
         return 1;
     }
@@ -1145,7 +1145,7 @@ p25p2_ess_decode_with_soft_erasures(dsd_state* state, int slot, int payload[96],
     for (int n = 1; n <= n_erasures; n++) {
         DSD_MEMCPY(payload, original_payload, sizeof(original_payload));
         DSD_MEMCPY(parity, original_parity, sizeof(original_parity));
-        *ec = ez_rs28_ess(payload, parity, erasures, n);
+        *ec = p25p2_rs_ess(payload, parity, erasures, n);
         if (*ec >= 0) {
             *soft_depth = n;
             state->p25_p2_soft_ess_ok++;

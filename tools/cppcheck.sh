@@ -151,7 +151,6 @@ CPPCHECK_ARGS=(
   -I src/ui/terminal
   -I src/ui/terminal/menus
   -I src/ui/qt
-  -I src/third_party
   -I "$PFFFT_SOURCE_DIR/include/pffft"
   "--suppress=*:$PFFFT_SOURCE_DIR/*"
   -I "$TETRA_CRYPTO_SOURCE_DIR"
@@ -194,7 +193,6 @@ if [[ $STRICT -eq 1 ]]; then
     -I src/ui/terminal
     -I src/ui/terminal/menus
     -I src/ui/qt
-    -I src/third_party
     -I "$PFFFT_SOURCE_DIR/include/pffft"
     "--suppress=*:$PFFFT_SOURCE_DIR/*"
     -I "$TETRA_CRYPTO_SOURCE_DIR"

@@ -15446,7 +15446,7 @@ add_executable(
 )
 target_include_directories(
     dsd-neo_test_p25_p2_rs28_limits
-    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/third_party
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(dsd-neo_test_p25_p2_rs28_limits PRIVATE dsd-neo_proto_p25)
 add_test(NAME P25_P2_RS28_LIMITS COMMAND dsd-neo_test_p25_p2_rs28_limits)
@@ -20246,6 +20246,18 @@ target_include_directories(
 )
 target_link_libraries(dsd-neo_test_fec_block_codes PRIVATE dsd-neo_fec)
 add_test(NAME FEC_BLOCK_CODES COMMAND dsd-neo_test_fec_block_codes)
+
+# The GF(64) Reed-Solomon codec of the P25 codes
+add_executable(
+    dsd-neo_test_fec_reed_solomon_63
+    fec/test_fec_reed_solomon_63.cpp
+)
+target_include_directories(
+    dsd-neo_test_fec_reed_solomon_63
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(dsd-neo_test_fec_reed_solomon_63 PRIVATE dsd-neo_fec)
+add_test(NAME FEC_REED_SOLOMON_63 COMMAND dsd-neo_test_fec_reed_solomon_63)
 
 # FEC BPTC + RS(12,9) tests
 add_executable(dsd-neo_test_fec_bptc_rs fec/test_fec_bptc_rs.c)

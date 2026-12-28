@@ -565,7 +565,7 @@ class SoapyModulePackaging(unittest.TestCase):
         # dsd-neo.exe carries every component compiled into it.
         embedded = {component for component, _ in records["dsd-neo.exe"]}
         self.assertEqual(embedded, {"project", "legacy-isc", "bch3", "rockliff-rs", "wallace-golay", "mixed-origins",
-                                    "ezpwd", "tiny-aes", "pffft", "tetra-crypto", "gqrx-scanner"})
+                                    "tiny-aes", "pffft", "tetra-crypto", "gqrx-scanner"})
         stage = read("tools/windows/stage_release_tree.ps1")
         self.assertIn("Assert-ReleaseBinaryRecords -TreeRoot $stage", stage)
         self.assertIn("Assert-ReleaseBinaryRecords -TreeRoot $treeRoot", read("tools/windows/verify_release_tree.ps1"))

@@ -9,7 +9,7 @@
 #include "p25p2_burst_builder.h"
 
 #include <dsd-neo/core/safe_api.h>
-#include <dsd-neo/fec/ez.h>
+#include <dsd-neo/fec/p25p2_fec.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -33,7 +33,7 @@ static const uint8_t k_duid_codewords[16] = {
 };
 
 static const uint64_t k_s_isch = 0x575D57F7FFULL;
-/* I-ISCH codewords (the (40,9) code of ez.cpp's table) for channel 0 and channel 1, ISCH location 0..2, no free or
+/* I-ISCH codewords (the (40,9) code of p25p2_fec.cpp's table) for channel 0 and channel 1, ISCH location 0..2, no free or
    UF-count bits. */
 static const uint64_t k_i_isch[2][3] = {
     {0x184229d461ULL, 0x1146a44f13ULL, 0x1a4a2e239eULL},
@@ -129,9 +129,9 @@ bb_write_acch(const p25p2_bb_slot* slot, bb_kind kind, uint8_t burst[BB_BURST_BI
         bb_fill_crc(kind, payload);
     }
     if (kind == BB_KIND_FACCH) {
-        ez_rs28_facch_encode(payload, parity);
+        p25p2_rs_facch_encode(payload, parity);
     } else {
-        ez_rs28_sacch_encode(payload, parity);
+        p25p2_rs_sacch_encode(payload, parity);
     }
     for (int k = 0; k < n_payload; k++) {
         burst[bb_payload_offset(kind, k)] = (uint8_t)payload[k];

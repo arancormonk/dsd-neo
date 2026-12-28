@@ -69,7 +69,6 @@ Optional compiled dependencies are:
 
 Vendored and embedded third-party components include:
 
-- ezpwd Reed-Solomon under `src/third_party/ezpwd/`
 - pffft-neo (derived from PFFFT) from the immutable `arancormonk/pffft-neo` revision in
   `tools/ci-dependency-pins.env`, compiled into the internal `dsd-neo_pffft` target
 - TETRA_crypto TEA1/TEA2/TEA3 keystream generators from the immutable

@@ -276,7 +276,7 @@
       "name": "Mixed-origin legacy helpers",
       "paths": [
         "src/core/util/dsd_misc.c",
-        "src/fec/ez.cpp",
+        "src/fec/p25p2_fec.cpp",
         "src/protocol/p25/p25_crc.c",
         "src/protocol/p25/phase2/p25p2_frame.c",
         "src/protocol/ysf/ysf.c"
@@ -331,62 +331,6 @@
         }
       },
       "finding": "MIXED-PROVENANCE"
-    },
-    {
-      "id": "ezpwd",
-      "name": "ezpwd Reed-Solomon",
-      "paths": [
-        "src/third_party/ezpwd/"
-      ],
-      "distribution": [
-        "source",
-        "binary"
-      ],
-      "platforms": [
-        "linux",
-        "macos",
-        "windows",
-        "android"
-      ],
-      "license_declared": "GPL-3.0-or-later AND LGPL-2.1-or-later",
-      "license_concluded": "GPL-3.0-or-later AND LGPL-2.1-or-later",
-      "notices": [
-        "LICENSE",
-        "src/third_party/ezpwd/lesser.txt"
-      ],
-      "assessment": "Preserve upstream per-file GPL/LGPL notices; rs_base uses LGPL terms.",
-      "copyright_permission": "notice-retained",
-      "gpl_compatibility": "reviewed-terms",
-      "patent_status": "not-cleared",
-      "review_date": "2026-10-17",
-      "notice_sha256": {
-        "LICENSE": "f817886ee6bb65ed3098a7987b1e9781653d15c71f85589ce0d2af663c66d373",
-        "src/third_party/ezpwd/lesser.txt": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95"
-      },
-      "windows_release": {
-        "binaries": [
-          "dsd-neo.exe"
-        ],
-        "notices": {
-          "LICENSE": "repo:LICENSE",
-          "licenses/ezpwd-LGPL-2.1-or-later.txt": "repo:src/third_party/ezpwd/lesser.txt"
-        }
-      },
-      "android_release": {
-        "notices": {
-          "LICENSE": "repo:LICENSE",
-          "licenses/ezpwd-LGPL-2.1-or-later.txt": "repo:src/third_party/ezpwd/lesser.txt"
-        }
-      },
-      "macos_release": {
-        "binaries": [
-          "dsd-neo"
-        ],
-        "notices": {
-          "LICENSE": "repo:LICENSE",
-          "licenses/ezpwd-LGPL-2.1-or-later.txt": "repo:src/third_party/ezpwd/lesser.txt"
-        }
-      }
     },
     {
       "id": "tiny-aes",
