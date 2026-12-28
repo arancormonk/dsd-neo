@@ -42,17 +42,19 @@ class Install:
         shutil.copy2(dsd_neo, self.program)
         if stand_in:
             shutil.copy2(stand_in, os.path.join(folder, "dsd-neo-gui" + SUFFIX))
-        self.mark = os.path.join(os.path.dirname(folder), "ran")  # a name any code page has
+        self.start_folder = os.path.dirname(folder)
+        self.mark = os.path.join(self.start_folder, "ran")
         self.libraries = os.path.dirname(os.path.abspath(dsd_neo))
 
     def environment(self, plan, screen=True, extra=None):
         env = {name: value for name, value in os.environ.items() if name not in VARIABLES}
         env["PATH"] = self.libraries + os.pathsep + env.get("PATH", "")
         env["DSD_TEST_STAND_IN"] = plan
-        env["DSD_TEST_STAND_IN_MARK"] = self.mark
         if os.path.exists(self.mark):
             os.remove(self.mark)
-        env["HOME"] = env["XDG_CONFIG_HOME"] = env["APPDATA"] = self.folder
+        # A start in the terminal opens the sound, whose client leaves a folder where temporary files go.
+        for name in ("HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "APPDATA", "TMPDIR", "TMP", "TEMP"):
+            env[name] = self.folder
         if screen:
             env["DISPLAY"] = ":99"
         env.update(extra or {})
@@ -63,7 +65,7 @@ class Install:
         return os.path.exists(self.mark)
 
     def start(self, plan, *arguments, group=False, **options):
-        return subprocess.Popen([self.program] + list(arguments), env=self.environment(plan, **options),
+        return subprocess.Popen([self.program] + list(arguments), env=self.environment(plan, **options), cwd=self.start_folder,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=group)
 
     def run(self, plan, *arguments, **options):
@@ -138,9 +140,9 @@ def no_window(bare, install):
 def standard_streams_closed(install):
     """A caller without standard input and output: the pipe takes neither one's place."""
     got = subprocess.run(["/bin/sh", "-c", 'exec "$0" --gui <&- >&-', install.program],
-                         env=install.environment("open:6"), stderr=subprocess.DEVNULL, timeout=60, check=False)
+                         cwd=install.start_folder, env=install.environment("open:6"), stderr=subprocess.DEVNULL, timeout=60, check=False)
     check("standard streams closed", got.returncode == 6, "rc {}".format(got.returncode))
-    got = subprocess.run([install.program, "--gui"], env=install.environment("open:6"), stdin=subprocess.DEVNULL,
+    got = subprocess.run([install.program, "--gui"], cwd=install.start_folder, env=install.environment("open:6"), stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False,
                          preexec_fn=lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN))
     check("SIGCHLD ignored by the caller", got.returncode == 6, "rc {}".format(got.returncode))
@@ -186,7 +188,7 @@ def signals(install):
           "rc {} {}".format(process.returncode, err))
     linked = os.path.join(install.folder, "elsewhere")
     os.symlink(install.program, linked)
-    ended = subprocess.run([linked, "--gui"], env=install.environment("open:5"), stdin=subprocess.DEVNULL,
+    ended = subprocess.run([linked, "--gui"], cwd=install.start_folder, env=install.environment("open:5"), stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
     check("through a link", ended.returncode == 5, "rc {}".format(ended.returncode))
 

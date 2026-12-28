@@ -6,7 +6,7 @@
 /* Stands in for dsd-neo-gui beside a copy of dsd-neo (test_cli_launch_window.py). What it does is in DSD_TEST_STAND_IN:
  * `<word>:<exit code>`, then `:wait` to go on until a signal ends it, `:crash`,
  * `:stop` to stop itself before its word, or `:leave` to leave a process behind that has the pipe open. A word of `-` is none. That it ran is in
- * the file DSD_TEST_STAND_IN_MARK names: on Windows it has no standard error of its caller's. */
+ * the file `ran` of the folder it is started in: on Windows it has no standard error of its caller's. */
 
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -52,8 +52,7 @@ handed_down(const char* text, unsigned long* handles, int count) {
 
 static void
 leave_mark(void) {
-    const char* path = getenv("DSD_TEST_STAND_IN_MARK");
-    FILE* mark = path != NULL ? dsd_fopen_private(path, "wb") : NULL;
+    FILE* mark = dsd_fopen_private("ran", "wb");
     if (mark != NULL) {
         (void)fclose(mark);
     }
