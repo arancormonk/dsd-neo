@@ -1121,7 +1121,9 @@ typedef struct {
     int channel_profile;
     int ted_sps;    /* the TED the decoder queues with it, timed for the output rate it read */
     int via_retune; /* 0: a live request; 1: a retune profile landed as an external backend's retune does; 2: one the
-                       controller lands and finalizes; 3: a controller finalize with no profile (a PPM correction) */
+                       controller lands and finalizes; 3: a controller finalize with no profile (a PPM correction);
+                       4: the bare CQPSK toggle; 5: a digital decode's live request taken with an analog family
+                       request queued before it */
 } rtl_stream_test_profile_step;
 
 typedef struct {

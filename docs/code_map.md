@@ -15449,7 +15449,7 @@ Notes:
     slot (`dsd_state::p25_p2_active_slot`), never those samples. A live request or an external backend's retune whose
     new symbol rate moves the digital_resample decision on the FSK discriminator, or that moves
     between CQPSK, whose symbols are never resampled, and the discriminator, designs the output chain again when the decision moved
-    (`rtl_stream_follow_fsk_resample_decision()`; a controller retune's finalize does it anyway), so the decoder lands
+    (`rtl_stream_follow_output_chain()`; a controller retune's finalize does it anyway), so the decoder lands
     the rate it predicted. The analog
     family never runs
     CQPSK: a `-fA` open demodulates FM whatever `DSD_NEO_CQPSK` or the modulation say, as a switch to analog does. The
@@ -15490,7 +15490,7 @@ Notes:
     hop) runs, and the next one waits for the landing, so the two never redesign the resampler together.
     A retune without a family applies its symbol profile as
     queued, as a digital-only session always has, over the output chain it finds unless it moves the digital_resample
-    decision (`rtl_stream_follow_fsk_resample_decision()`), and unless a live analog request or a
+    decision (`rtl_stream_follow_output_chain()`), and unless a live analog request or a
     `-Y` scan leave counted after the profile was queued superseded it (above: then it lands its centre only). A live digital landing
     (`rtl_stream_request_digital_family_landing()`, issue #583: a republish, or a channel-scan leave, that timed the
     decoder for the digital family's landing because the analog family runs or outstanding work lands a family) lands

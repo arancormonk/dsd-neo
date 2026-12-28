@@ -691,6 +691,19 @@ expect_toggle_restores_the_monitor_rate(void) {
     rc |= expect_eq("monitor toggle: the monitor is back", r[1].output_kind, DSD_DEMOD_OUTPUT_AUDIO_MONITOR);
     rc |= expect_eq("monitor toggle: at 48 kHz", r[1].output_rate_hz, 48000);
     rc |= expect_eq("monitor toggle: through its resampler", r[1].resamp_enabled, 1);
+
+    /* Toggled off and on again before the demod thread takes either: the analog family lands the monitor's 48 kHz chain
+       and the profile taken with it goes back to CQPSK, which ends where it began and has to run its own rate. */
+    const rtl_stream_test_profile_step coalesced[] = {{1, 4800, 4, -1, 0, 4}, {1, 4800, 4, -1, 10, 5}};
+    rc |= expect_eq("coalesced toggles hook",
+                    rtl_stream_test_live_chain_profile_steps(&opts, DSD_RATE_PLAN_BACKEND_RTL_USB, 24000, 0U, coalesced,
+                                                             sizeof coalesced / sizeof coalesced[0], &open, r),
+                    0);
+    if (rc != 0 || open.rc != 0) {
+        return 1;
+    }
+    rc |= expect_eq("coalesced toggles: CQPSK runs", r[1].output_kind, DSD_DEMOD_OUTPUT_SYMBOL_CQPSK);
+    rc |= expect_eq("coalesced toggles: at the DSP rate", r[1].output_rate_hz, 24000);
     return rc;
 }
 
