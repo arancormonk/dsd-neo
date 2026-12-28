@@ -81,6 +81,20 @@ echo "PASS symlinks planted in the output directory do not empty the lists"
 git checkout -q -f --detach "$base"
 git clean -q -fdx
 
+# A file replaced by a symlink is a type change to git, and is still a changed file.
+ln -sf ../../docs/notes.md src/core/base.c
+git add -A
+git commit -q -m "source replaced by a link"
+[[ "$(git diff --name-status "$base" HEAD)" == T* ]] || fail "not a type change: $(git diff --name-status "$base" HEAD)"
+GITHUB_OUTPUT="$WORK/type.out" bash "$SCRIPT" --base "$base" --head HEAD \
+  --no-header-expansion --out-dir "$WORK/type" > /dev/null
+for list in changed_paths.txt semgrep_targets.txt; do
+  grep -qx 'src/core/base.c' "$WORK/type/$list" || fail "$list lost a file replaced by a symlink"
+done
+echo "PASS a file replaced by a symlink is listed"
+git checkout -q -f --detach "$base"
+git clean -q -fdx
+
 # A directory, or a link to one, where a list goes fails the helper: the rename
 # would put the list inside it, and the path would read as an empty list.
 expect_refused() {
