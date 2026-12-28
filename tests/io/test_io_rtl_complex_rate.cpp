@@ -667,10 +667,38 @@ expect_toggle_lands_the_predicted_rate(void) {
     return rc;
 }
 
+/* The DSP menu's CQPSK toggle on the analog monitor and back: the monitor's own resampler returns with it, so the audio
+   leaves at the 48 kHz it left at before, not at the CQPSK output's DSP rate. */
+int
+expect_toggle_restores_the_monitor_rate(void) {
+    static dsd_opts opts;
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    nfm(&opts);
+    const rtl_stream_test_profile_step steps[] = {{1, 4800, 4, -1, 0, 4}, {0, 4800, 4, -1, 0, 4}};
+    rtl_stream_test_live_chain_result open{};
+    rtl_stream_test_profile_step_result r[sizeof steps / sizeof steps[0]];
+    int rc = expect_eq("monitor toggle hook",
+                       rtl_stream_test_live_chain_profile_steps(&opts, DSD_RATE_PLAN_BACKEND_RTL_USB, 24000, 0U, steps,
+                                                                sizeof steps / sizeof steps[0], &open, r),
+                       0);
+    rc |= expect_eq("monitor toggle open", open.rc, 0);
+    rc |= expect_eq("monitor toggle: the monitor opens at 48 kHz", open.output_rate_hz, 48000);
+    if (rc != 0) {
+        return 1;
+    }
+    rc |= expect_eq("monitor toggle: CQPSK runs", r[0].output_kind, DSD_DEMOD_OUTPUT_SYMBOL_CQPSK);
+    rc |= expect_eq("monitor toggle: CQPSK at the DSP rate", r[0].output_rate_hz, 24000);
+    rc |= expect_eq("monitor toggle: the monitor is back", r[1].output_kind, DSD_DEMOD_OUTPUT_AUDIO_MONITOR);
+    rc |= expect_eq("monitor toggle: at 48 kHz", r[1].output_rate_hz, 48000);
+    rc |= expect_eq("monitor toggle: through its resampler", r[1].resamp_enabled, 1);
+    return rc;
+}
+
 int
 test_same_rate_cqpsk_to_fsk(void) {
     static const int kModes[] = {DSD_DIGITAL_RESAMPLE_AUTO, DSD_DIGITAL_RESAMPLE_ON, DSD_DIGITAL_RESAMPLE_OFF};
     int rc = expect_toggle_lands_the_predicted_rate();
+    rc |= expect_toggle_restores_the_monitor_rate();
     for (const int mode : kModes) {
         for (int via_retune = 0; via_retune < 2; via_retune++) {
             rc |= expect_same_rate_cqpsk_to_fsk(24000, mode, via_retune);
@@ -727,13 +755,12 @@ expect_repeats_below_two_sps(void) {
     if (expect_steps_ran("ProVoice at 12 kHz open", rc, open, 2, 48000)) {
         return 1;
     }
-    int ted_before = open.ted_sps;
     for (size_t i = 0; i < sizeof steps / sizeof steps[0]; i++) {
-        rc |= expect_eq("ProVoice at 12 kHz: a change number for a changed TED alone", r[i].change_number_moved,
-                        r[i].ted_sps != ted_before);
-        ted_before = r[i].ted_sps;
+        rc |= expect_eq("ProVoice at 12 kHz: the request is taken", r[i].taken, 1);
+        rc |= expect_eq("ProVoice at 12 kHz: one sample per symbol", r[i].ted_sps, 1);
+        rc |=
+            expect_eq("ProVoice at 12 kHz: only the first request changes the chain", r[i].change_number_moved, i == 0);
     }
-    rc |= expect_eq("ProVoice at 12 kHz: the repeats settle", r[2].change_number_moved, 0);
     return rc;
 }
 

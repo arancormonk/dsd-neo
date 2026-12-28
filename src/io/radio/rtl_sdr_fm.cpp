@@ -14650,23 +14650,26 @@ rtl_stream_design_digital_landing_output(void) {
     }
 }
 
-/* A symbol profile applied on the digital family with no output chain designed after it (a live request, an external
- * backend's retune without a family; a controller retune's finalize designs one itself) that moved the symbol rate or
- * the output between CQPSK and the FSK discriminator, and with it perhaps the digital_resample decision: a device-forced
- * 72 kHz is whole for 4800 sym/s but not for 9600 (issue #806), and CQPSK symbols are never resampled. The output chain
- * is designed again for a decision that moved, so the stream always runs the output rate
- * rtl_stream_output_rate_for_family() names for its profile, which the decoder times that profile for. A decision that
- * stands keeps the chain. @p before is rtl_stream_fsk_chain_inputs() from before the profile. Demod thread, a caller
- * holding the family-switch gate, or no stream running. */
+/* A symbol profile or CQPSK toggle applied with no output chain designed after it (a live request, an external backend's
+ * retune without a family; a controller retune's finalize designs one itself) that moved the output kind or, on the
+ * digital family, the symbol rate, and with it perhaps the output chain: a device-forced 72 kHz is whole for 4800 sym/s
+ * but not for 9600 (issue #806), CQPSK symbols are never resampled, and the analog monitor a toggle returns to has its
+ * own resampler, which CQPSK turned off. The chain is designed again, so the stream always runs the output rate
+ * rtl_stream_output_rate_for_family() names for what it runs, which the decoder times a profile for. A profile that
+ * leaves the resampler and the output rate as they run keeps the chain. @p before is rtl_stream_fsk_chain_inputs() from
+ * before it. Demod thread, a caller holding the family-switch gate, or no stream running. */
 static void
 rtl_stream_follow_fsk_resample_decision(const FskChainInputs& before) {
-    const bool digital =
-        demod.output_kind == DSD_DEMOD_OUTPUT_FSK_DISCRIMINATOR || demod.output_kind == DSD_DEMOD_OUTPUT_SYMBOL_CQPSK;
-    if (!digital || (demod.output_kind == before.output_kind && demod.symbol_rate_hz == before.symbol_rate_hz)) {
+    const bool monitor = demod.output_kind == DSD_DEMOD_OUTPUT_AUDIO_MONITOR;
+    if (demod.output_kind == before.output_kind && (monitor || demod.symbol_rate_hz == before.symbol_rate_hz)) {
         return;
     }
-    const int runs_hz = demod.resamp_enabled ? demod.resamp_target_hz : 0;
-    if (rtl_demod_digital_resample_target_hz(&demod) != runs_hz) {
+    const int emitted_hz = rtl_demod_emitted_rate_hz(&demod);
+    const int target_hz = monitor ? rtl_demod_monitor_output_rate_for(demod.resamp_target_hz, emitted_hz)
+                                  : rtl_demod_digital_resample_target_hz(&demod);
+    const int wants_hz = target_hz > 0 ? target_hz : emitted_hz;
+    const bool wants_resampler = wants_hz != emitted_hz;
+    if (wants_resampler != (demod.resamp_enabled != 0) || wants_hz != rtl_stream_active_output()->rate.load()) {
         rtl_stream_design_digital_landing_output();
     }
 }
