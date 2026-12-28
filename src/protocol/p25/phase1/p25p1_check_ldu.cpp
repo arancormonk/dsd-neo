@@ -8,66 +8,38 @@
 
 namespace {
 
-static DSDReedSolomon_24_12_13*
+const DSDReedSolomon_24_12_13&
 reed_solomon_24_12_13_instance(void) {
-    static DSDReedSolomon_24_12_13* instance = []() noexcept -> DSDReedSolomon_24_12_13* {
-        try {
-            return new DSDReedSolomon_24_12_13();
-        } catch (...) {
-            return nullptr;
-        }
-    }();
-    return instance;
+    static const DSDReedSolomon_24_12_13 codec;
+    return codec;
 }
 
-static DSDReedSolomon_24_16_9*
+const DSDReedSolomon_24_16_9&
 reed_solomon_24_16_9_instance(void) {
-    static DSDReedSolomon_24_16_9* instance = []() noexcept -> DSDReedSolomon_24_16_9* {
-        try {
-            return new DSDReedSolomon_24_16_9();
-        } catch (...) {
-            return nullptr;
-        }
-    }();
-    return instance;
+    static const DSDReedSolomon_24_16_9 codec;
+    return codec;
 }
 
 } // namespace
 
 int
 check_and_fix_reedsolomon_24_12_13(char* data, const char* parity) {
-    const DSDReedSolomon_24_12_13* rs = reed_solomon_24_12_13_instance();
-    if (rs == nullptr) {
-        return 1;
-    }
-    return rs->decode(data, parity);
+    return reed_solomon_24_12_13_instance().decode(data, parity);
 }
 
 int
 check_and_fix_reedsolomon_24_12_13_soft(char* data, const char* parity, const int* erasures, int n_erasures) {
-    const DSDReedSolomon_24_12_13* rs = reed_solomon_24_12_13_instance();
-    if (rs == nullptr) {
-        return 1;
-    }
-    return rs->decode_soft(data, parity, erasures, n_erasures);
+    return reed_solomon_24_12_13_instance().decode_soft(data, parity, erasures, n_erasures);
 }
 
 int
 check_and_fix_reedsolomon_24_16_9(char* data, const char* parity) {
-    const DSDReedSolomon_24_16_9* rs = reed_solomon_24_16_9_instance();
-    if (rs == nullptr) {
-        return 1;
-    }
-    return rs->decode(data, parity);
+    return reed_solomon_24_16_9_instance().decode(data, parity);
 }
 
 int
 check_and_fix_reedsolomon_24_16_9_soft(char* data, const char* parity, const int* erasures, int n_erasures) {
-    const DSDReedSolomon_24_16_9* rs = reed_solomon_24_16_9_instance();
-    if (rs == nullptr) {
-        return 1;
-    }
-    return rs->decode_soft(data, parity, erasures, n_erasures);
+    return reed_solomon_24_16_9_instance().decode_soft(data, parity, erasures, n_erasures);
 }
 
 int

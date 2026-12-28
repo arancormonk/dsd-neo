@@ -744,18 +744,14 @@ rules:
       exclude:
         - /android/third_party/**
         - /src/third_party/**
-        - /src/fec/ez.cpp
         # The project-owned pffft wrapper. The two spectrum producers go through it
         # and are deliberately not listed here.
         - /src/io/radio/rtl_fft_cache.h
         # The project-owned TETRA_crypto wrapper; TETRA code calls <dsd-neo/crypto/tetra_tea.h>.
         - /src/crypto/tetra_tea.c
-        - /tests/protocol/p25/test_p25_p2_rs28_limits.cpp
     pattern-either:
       - pattern: '#include "src/third_party/..."'
       - pattern: '#include <src/third_party/...>'
-      - pattern: '#include "ezpwd/..."'
-      - pattern: '#include <ezpwd/...>'
       - pattern: '#include "pffft.h"'
       - pattern: '#include <pffft.h>'
       - pattern: '#include "pffft/..."'

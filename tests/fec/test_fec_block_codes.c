@@ -5,7 +5,7 @@
 
 #include <assert.h>
 #include <dsd-neo/fec/block_codes.h>
-#include <dsd-neo/fec/ez.h>
+#include <dsd-neo/fec/p25p2_fec.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -320,29 +320,29 @@ test_rs28_zero_codewords(void) {
         many_erasures[i] = i;
     }
 
-    assert(ez_rs28_ess(ess_payload, ess_parity, NULL, 0) == 0);
+    assert(p25p2_rs_ess(ess_payload, ess_parity, NULL, 0) == 0);
     assert_all_zero_ints(ess_payload, sizeof(ess_payload) / sizeof(ess_payload[0]));
 
-    assert(ez_rs28_facch(facch_payload, facch_parity, facch_fixed_erasures, 9) == 0);
+    assert(p25p2_rs_facch(facch_payload, facch_parity, facch_fixed_erasures, 9) == 0);
     assert_all_zero_ints(facch_payload, sizeof(facch_payload) / sizeof(facch_payload[0]));
 
-    assert(ez_rs28_sacch(sacch_payload, sacch_parity, sacch_fixed_erasures, 6) == 0);
+    assert(p25p2_rs_sacch(sacch_payload, sacch_parity, sacch_fixed_erasures, 6) == 0);
     assert_all_zero_ints(sacch_payload, sizeof(sacch_payload) / sizeof(sacch_payload[0]));
 
-    assert(ez_rs28_facch_fixed(facch_payload, facch_parity) == 0);
+    assert(p25p2_rs_facch_fixed(facch_payload, facch_parity) == 0);
     assert_all_zero_ints(facch_payload, sizeof(facch_payload) / sizeof(facch_payload[0]));
 
-    assert(ez_rs28_sacch_fixed(sacch_payload, sacch_parity) == 0);
+    assert(p25p2_rs_sacch_fixed(sacch_payload, sacch_parity) == 0);
     assert_all_zero_ints(sacch_payload, sizeof(sacch_payload) / sizeof(sacch_payload[0]));
 
-    assert(ez_rs28_ess(ess_payload, ess_parity, many_erasures, 32) == 0);
+    assert(p25p2_rs_ess(ess_payload, ess_parity, many_erasures, 32) == 0);
     assert_all_zero_ints(ess_payload, sizeof(ess_payload) / sizeof(ess_payload[0]));
 
     /* Positions 0..31: the shortened ones are skipped and the rest (FACCH 9..31, SACCH 5..31) fit the 28 roots. */
-    assert(ez_rs28_facch(facch_payload, facch_parity, many_erasures, 32) == 0);
+    assert(p25p2_rs_facch(facch_payload, facch_parity, many_erasures, 32) == 0);
     assert_all_zero_ints(facch_payload, sizeof(facch_payload) / sizeof(facch_payload[0]));
 
-    assert(ez_rs28_sacch(sacch_payload, sacch_parity, many_erasures, 32) == 0);
+    assert(p25p2_rs_sacch(sacch_payload, sacch_parity, many_erasures, 32) == 0);
     assert_all_zero_ints(sacch_payload, sizeof(sacch_payload) / sizeof(sacch_payload[0]));
 
     return 0;

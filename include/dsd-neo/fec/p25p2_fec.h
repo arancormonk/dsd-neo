@@ -5,14 +5,14 @@
 
 /**
  * @file
- * @brief ezpwd-style Reed-Solomon helpers used by P25 Phase 2.
+ * @brief Reed-Solomon and ISCH helpers used by P25 Phase 2.
  *
- * Declares the RS(63,35) and ISCH lookup helpers implemented in `src/fec/ez.cpp`
+ * Declares the RS(63,35) and ISCH lookup helpers implemented in `src/fec/p25p2_fec.cpp`
  * so callers can use them directly.
  */
 
-#ifndef DSD_NEO_INCLUDE_DSD_NEO_FEC_EZ_H_H
-#define DSD_NEO_INCLUDE_DSD_NEO_FEC_EZ_H_H
+#ifndef DSD_NEO_INCLUDE_DSD_NEO_FEC_P25P2_FEC_H_H
+#define DSD_NEO_INCLUDE_DSD_NEO_FEC_P25P2_FEC_H_H
 
 #include <stdint.h>
 
@@ -30,7 +30,7 @@ extern "C" {
  * erasure that held the right value is not counted), or < 0 on failure, which
  * writes nothing.
  */
-int ez_rs28_ess(int payload[96], int parity[168], const int* erasures, int n_erasures);
+int p25p2_rs_ess(int payload[96], int parity[168], const int* erasures, int n_erasures);
 
 /**
  * Decode a P25 Phase 2 FACCH or SACCH, an RS(63,35) code shortened at the
@@ -44,41 +44,38 @@ int ez_rs28_ess(int payload[96], int parity[168], const int* erasures, int n_era
  * Bits are MSB-first per hexbit. Erasure positions are full RS(63,35)
  * indices; the punctured symbols must be among them. Shortened, out-of-range
  * and repeated positions are ignored, and at most 28 are used. A decode that
- * would correct a shortened symbol fails, and so does one whose codeword (the
- * decoded payload, re-encoded) lies outside 2 x errors + erasures <= 28 of the
- * received word. Returns the number of sent symbols
+ * would correct a shortened symbol fails, and so does one whose codeword
+ * lies outside 2 x errors + erasures <= 28 of the received word. Returns the number of sent symbols
  * (payload and parity) corrected, or < 0 on failure; the payload bits are
  * written only on success.
  */
-int ez_rs28_facch(int payload[156], int parity[114], const int* erasures, int n_erasures);
-int ez_rs28_sacch(int payload[180], int parity[132], const int* erasures, int n_erasures);
+int p25p2_rs_facch(int payload[156], int parity[114], const int* erasures, int n_erasures);
+int p25p2_rs_sacch(int payload[180], int parity[132], const int* erasures, int n_erasures);
 
 /**
  * The same decode with only the punctured symbols erased (FACCH 54..62,
- * SACCH 57..62), and without heap allocation.
+ * SACCH 57..62).
  */
-int ez_rs28_facch_fixed(int payload[156], int parity[114]);
-int ez_rs28_sacch_fixed(int payload[180], int parity[132]);
+int p25p2_rs_facch_fixed(int payload[156], int parity[114]);
+int p25p2_rs_sacch_fixed(int payload[180], int parity[132]);
 
 /**
  * Encode a FACCH or SACCH payload: writes the sent parity (FACCH RS symbols
- * 35..53, SACCH 35..56) in the bit layout the decoders take. If the codec
- * cannot be created (its allocation fails at first use), the parity is all
- * zeros; the decoders then fail every word.
+ * 35..53, SACCH 35..56) in the bit layout the decoders take.
  */
-void ez_rs28_facch_encode(const int payload[156], int parity[114]);
-void ez_rs28_sacch_encode(const int payload[180], int parity[132]);
+void p25p2_rs_facch_encode(const int payload[156], int parity[114]);
+void p25p2_rs_sacch_encode(const int payload[180], int parity[132]);
 
-/** Burst kinds of ez_p25p2_seed_tables, and its dimensions. */
+/** Burst kinds of p25p2_seed_tables, and its dimensions. */
 enum {
-    EZ_P25P2_SEED_FACCH = 0,
-    EZ_P25P2_SEED_SACCH = 1,
-    EZ_P25P2_SEED_KINDS = 2,
-    EZ_P25P2_SEED_SLOTS = 12,           /* superframe slots T */
-    EZ_P25P2_SEED_MAX_BITS = 312,       /* sent codeword bits: FACCH 270, SACCH 312 */
-    EZ_P25P2_SEED_MAX_CHECKS = 132,     /* check rows: FACCH 114, SACCH 132 */
-    EZ_P25P2_SEED_WORDS = 5,            /* 64-bit words of a row over the codeword bits */
-    EZ_P25P2_SEED_SEQUENCE_BITS = 4320, /* the scrambling sequence restarts every superframe */
+    P25P2_SEED_FACCH = 0,
+    P25P2_SEED_SACCH = 1,
+    P25P2_SEED_KINDS = 2,
+    P25P2_SEED_SLOTS = 12,           /* superframe slots T */
+    P25P2_SEED_MAX_BITS = 312,       /* sent codeword bits: FACCH 270, SACCH 312 */
+    P25P2_SEED_MAX_CHECKS = 132,     /* check rows: FACCH 114, SACCH 132 */
+    P25P2_SEED_WORDS = 5,            /* 64-bit words of a row over the codeword bits */
+    P25P2_SEED_SEQUENCE_BITS = 4320, /* the scrambling sequence restarts every superframe */
 };
 
 /**
@@ -93,25 +90,25 @@ enum {
  *
  * for each row i, with no bit error.
  */
-typedef struct ez_p25p2_seed_tables {
-    int payload_bits[EZ_P25P2_SEED_KINDS]; /* 156, 180 */
-    int checks[EZ_P25P2_SEED_KINDS];       /* one row per sent parity bit: 114, 132 */
+typedef struct p25p2_seed_tables {
+    int payload_bits[P25P2_SEED_KINDS]; /* 156, 180 */
+    int checks[P25P2_SEED_KINDS];       /* one row per sent parity bit: 114, 132 */
     /* Codeword bit k -> its burst bit (0..319, from the timeslot's start). */
-    uint16_t burst_bit[EZ_P25P2_SEED_KINDS][EZ_P25P2_SEED_MAX_BITS];
+    uint16_t burst_bit[P25P2_SEED_KINDS][P25P2_SEED_MAX_BITS];
     /* Row i over the codeword bits (bit k in word k / 64): parity bit i and the payload bits that set it. */
-    uint64_t check[EZ_P25P2_SEED_KINDS][EZ_P25P2_SEED_MAX_CHECKS][EZ_P25P2_SEED_WORDS];
+    uint64_t check[P25P2_SEED_KINDS][P25P2_SEED_MAX_CHECKS][P25P2_SEED_WORDS];
     /* Row i at superframe slot T over the code's bits (bit 0 = the NAC's least significant bit). */
-    uint64_t seed[EZ_P25P2_SEED_KINDS][EZ_P25P2_SEED_SLOTS][EZ_P25P2_SEED_MAX_CHECKS];
+    uint64_t seed[P25P2_SEED_KINDS][P25P2_SEED_SLOTS][P25P2_SEED_MAX_CHECKS];
     /* The superframe sequence over the code's bits: sequence bit j is parity(sequence[j] & code), as
        p25p2_generate_scramble_bits() generates it. */
-    uint64_t sequence[EZ_P25P2_SEED_SEQUENCE_BITS];
-} ez_p25p2_seed_tables;
+    uint64_t sequence[P25P2_SEED_SEQUENCE_BITS];
+} p25p2_seed_tables;
 
 /**
  * The tables, built at the first call (thread-safe) and kept; NULL if they could not be built (an allocation failed).
  * The build is the only allocation, once per process: callers read them without allocating.
  */
-const ez_p25p2_seed_tables* ez_p25p2_seed_tables_get(void);
+const p25p2_seed_tables* p25p2_seed_tables_get(void);
 
 int isch_lookup(uint64_t isch);
 int isch_lookup_soft(uint64_t isch, const uint8_t reliab40[40]);
@@ -119,4 +116,4 @@ int isch_lookup_soft(uint64_t isch, const uint8_t reliab40[40]);
 #ifdef __cplusplus
 }
 #endif
-#endif /* DSD_NEO_INCLUDE_DSD_NEO_FEC_EZ_H_H */
+#endif /* DSD_NEO_INCLUDE_DSD_NEO_FEC_P25P2_FEC_H_H */
