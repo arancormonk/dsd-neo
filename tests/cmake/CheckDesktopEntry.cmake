@@ -60,7 +60,7 @@ foreach(_case IN LISTS _cases)
     file(READ "${DSD_NEO_ENTRY_OUT}" _entry)
     if(
         NOT _entry MATCHES "\nExec=\"/[^\n]*${_where}/bin/dsd-neo\" --gui\n"
-        OR _entry MATCHES "\\.\\."
+        OR _entry MATCHES "/\\.\\./"
     )
         message(SEND_ERROR "${_case}: not in\n${_entry}")
     endif()

@@ -35172,6 +35172,17 @@ if(DSD_ENABLE_QT_UI AND NOT ANDROID)
         PRIVATE dsd-neo_gui dsd-neo_test_support
     )
     add_test(NAME GUI_WINDOW_PLACE COMMAND dsd-neo_test_gui_window_place)
+    if(NOT WIN32) # there the word takes two inherited handles; CLI_LAUNCH_WINDOW has the pair
+        add_executable(
+            dsd-neo_test_gui_launch_word
+            gui/test_gui_launch_word.cpp
+        )
+        target_link_libraries(
+            dsd-neo_test_gui_launch_word
+            PRIVATE dsd-neo_gui dsd-neo_test_support
+        )
+        add_test(NAME GUI_LAUNCH_WORD COMMAND dsd-neo_test_gui_launch_word)
+    endif()
     add_test(NAME GUI_SELF_TEST COMMAND dsd-neo-gui --self-test)
     set_tests_properties(
         GUI_CONSOLE_CAPTURE
