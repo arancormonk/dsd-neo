@@ -60,6 +60,7 @@
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/io/iq_types.h"
 #include "dsd-neo/io/rtl_stream_fwd.h"
+#include "test_env.h"
 #include "test_support.h"
 
 /* A standalone start (rtl_stream_start(), with no decoder here to write the gate) runs the squelch the options hold
