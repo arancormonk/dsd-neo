@@ -37,7 +37,8 @@ Item {
 
         function init() {
             // The intake's bindings and Main's routing run in every case: any warning is a defect.
-            failOnWarning(/./);
+            // Any but one: on Windows Qt says so when a folder it watches is deleted, as an import's is with it.
+            failOnWarning(/^(?!QFileSystemWatcher: FindNextChangeNotification failed)/);
             testContext.useLifecycleHost(true);
             testContext.resetBackup();
             testContext.resetHostPlayback();
