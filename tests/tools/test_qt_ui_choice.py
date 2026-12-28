@@ -92,14 +92,14 @@ def main():
         "without a QML module": ("6.12.1", PARTS, without(MODULES, "QtQuick/Dialogs")),
     }
     cases = (
-        ("none", (), "left out", "not there with all of its parts"),
+        ("none", (), "left out", "no Qt 6 was found"),
         ("whole", (), "built", "Desktop window (dsd-neo-gui): ON"),
         ("whole", ("-DDSD_ENABLE_QT_UI=auto",), "built", "ON"),
         ("just enough", (), "built", "ON"),
         ("old", (), "left out", "Qt 6.8.2 is older than 6.9"),
-        ("without Dialogs", (), "left out", "(QuickDialogs2)"),
+        ("without Dialogs", (), "left out", "this Qt has no QuickDialogs2"),
         ("without Test", (), "built", "ON"),
-        ("without Test", ("-DBUILD_TESTING=ON",), "left out", "(Test)"),
+        ("without Test", ("-DBUILD_TESTING=ON",), "left out", "this Qt has no Test"),
         ("without a QML module", (), "left out", "the QML module QtQuick.Dialogs is not installed"),
         ("whole", ("-DANDROID=ON",), "left out", "Android builds ask for it"),
         ("whole", ("-DDSD_ENABLE_QT_UI=OFF",), "left out", "value: OFF"),
