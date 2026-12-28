@@ -36,6 +36,7 @@
 #include <dsd-neo/core/tetra_publication.h>
 #include <dsd-neo/core/time_format.h>
 #include <dsd-neo/dsp/demod_pipeline.h>
+#include <dsd-neo/dsp/fsk_modem.h>
 #include <dsd-neo/protocol/edacs/edacs_afs.h>
 #include <dsd-neo/protocol/m17/m17_parse.h>
 #include <dsd-neo/protocol/p25/p25_callsign.h>
@@ -2632,10 +2633,19 @@ test_input_level_policy(void) {
     opts.audio_in_type = AUDIO_IN_SYMBOL_BIN;
     assert(ui_compute_input_level_and_color(&opts, &state) == 50);
 
+    /* A radio's discriminator gives the same counts per hertz at every DSP bandwidth: a 1800 Hz outer symbol, C4FM's full
+       deviation, reads half scale, a quieter one less, and one past twice that deviation full scale. */
     opts.audio_in_type = AUDIO_IN_RTL;
-    opts.rtl_dsp_bw_khz = 48;
-    state.max = 0.075f;
-    assert(ui_compute_input_level_and_color(&opts, &state) == 50);
+    static const int k_bandwidths_khz[] = {8, 24, 48, 72};
+    for (size_t i = 0; i < sizeof k_bandwidths_khz / sizeof k_bandwidths_khz[0]; i++) {
+        opts.rtl_dsp_bw_khz = k_bandwidths_khz[i];
+        state.max = 1800.0f * DSD_FSK_DISCRIMINATOR_COUNTS_PER_HZ;
+        assert(ui_compute_input_level_and_color(&opts, &state) == 50);
+        state.max = 900.0f * DSD_FSK_DISCRIMINATOR_COUNTS_PER_HZ;
+        assert(ui_compute_input_level_and_color(&opts, &state) == 25);
+        state.max = 4000.0f * DSD_FSK_DISCRIMINATOR_COUNTS_PER_HZ;
+        assert(ui_compute_input_level_and_color(&opts, &state) == 100);
+    }
 }
 
 static void

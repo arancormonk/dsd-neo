@@ -55,6 +55,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/dsp/analog_audio.h>
+#include <dsd-neo/dsp/fsk_modem.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/protocol/dpmr/dpmr.h>
 #include <dsd-neo/protocol/edacs/edacs_afs.h>
@@ -79,6 +80,7 @@
 #include <dsd-neo/ui/ui_async.h>
 #include <dsd-neo/ui/ui_prims.h>
 #include <limits.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -1833,14 +1835,11 @@ ui_compute_input_level_and_color(const dsd_opts* opts, const dsd_state* state) {
     if (state->carrier == 1) {
         attron(COLOR_PAIR(3));
         if (opts->audio_in_type == AUDIO_IN_RTL) {
-            /* RTL discriminator output is a normalized phase delta (angle/π).
-               For C4FM/GFSK, typical symbol magnitudes are << 1.0 and depend on
-               the DSP base rate (opts->rtl_dsp_bw_khz). Scale so a nominal "full
-               deviation" C4FM signal (~±1.8 kHz) reads ~50% at V:1X, matching the
-               non-RTL In Level behavior. */
-            float bw_hz = (opts->rtl_dsp_bw_khz > 0) ? (float)opts->rtl_dsp_bw_khz * 1000.0f : 48000.0f;
-            float scale = bw_hz / 72.0f; /* 50 * bw_hz / (2 * 1800) */
-            level = (int)(state->max * scale);
+            /* The FSK discriminator gives the same counts per hertz at every DSP rate (fsk_modem.h). Scaled so C4FM's
+               full deviation (1.8 kHz) reads 50%, as the PCM inputs' In Level does. */
+            const float full_scale = 2.0f * 1800.0f * DSD_FSK_DISCRIMINATOR_COUNTS_PER_HZ;
+            const float percent = state->max * 100.0f / full_scale;
+            level = percent < 100.0f ? (int)lroundf(percent) : 100;
         } else {
             int level_div = 164; /* baseline scaling for C4FM/GFSK symbol magnitudes */
             if (opts->mod_qpsk == 1 || state->rf_mod == 1) {
