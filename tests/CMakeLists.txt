@@ -11940,6 +11940,31 @@ if(DSD_AUDIO_BACKEND STREQUAL "pulse")
     )
 endif()
 
+# Which starts of dsd-neo open the desktop window, and what it does with the window's program.
+add_executable(
+    dsd-neo_test_cli_launch_rule
+    cli/test_cli_launch_rule.c
+    ${PROJECT_SOURCE_DIR}/apps/dsd-cli/launch_rule.c
+)
+target_include_directories(
+    dsd-neo_test_cli_launch_rule
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/apps/dsd-cli
+)
+target_link_libraries(dsd-neo_test_cli_launch_rule PRIVATE dsd-neo_test_support)
+add_test(NAME CLI_LAUNCH_RULE COMMAND dsd-neo_test_cli_launch_rule)
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_executable(dsd-neo_test_launch_stand_in cli/launch_stand_in.c)
+    add_test(
+        NAME CLI_LAUNCH_WINDOW
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/cli/test_cli_launch_window.py
+            $<TARGET_FILE:dsd-neo> $<TARGET_FILE:dsd-neo_test_launch_stand_in>
+    )
+    set_tests_properties(CLI_LAUNCH_WINDOW PROPERTIES TIMEOUT 300)
+endif()
+
 # Issue #1023: the errors the terminal UI hid while stderr pointed at the null device (a short run's start failures, an
 # API listener that could not bind) are shown once when it closes. Runs dsd-neo -N on a pseudo-terminal.
 if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)

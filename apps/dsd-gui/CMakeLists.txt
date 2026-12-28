@@ -1,6 +1,6 @@
 # The desktop window: the shared Qt Quick UI (src/ui/qt) over a decoder that runs in
 # this process. Built only with DSD_ENABLE_QT_UI=ON, never for Android, which has its
-# own shell (android/). Not installed yet.
+# own shell (android/). Installed beside dsd-neo, which starts it (apps/dsd-cli/launch_window.h).
 find_package(
     Qt6
     REQUIRED
@@ -15,6 +15,7 @@ target_sources(
         console_capture.cpp
         decoder_host_desktop.cpp
         engine_run.cpp
+        launch_word.cpp
         quit_coordinator.cpp
         quit_signals.cpp
         self_test.cpp
@@ -43,6 +44,16 @@ target_link_libraries(
 )
 
 add_executable(dsd-neo-gui main.cpp)
+qt_add_resources(
+    dsd-neo-gui
+    "app_icon"
+    PREFIX "/dsd-gui"
+    FILES dsd-neo.png
+)
+if(WIN32)
+    enable_language(RC)
+    target_sources(dsd-neo-gui PRIVATE dsd-neo.rc)
+endif()
 # On Windows a window program: started from Explorer it opens no console.
 set_target_properties(dsd-neo-gui PROPERTIES WIN32_EXECUTABLE ON)
 target_link_libraries(
@@ -60,3 +71,16 @@ target_include_directories(
     dsd-neo-gui
     PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
 )
+
+include(GNUInstallDirs)
+install(TARGETS dsd-neo-gui DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(UNIX AND NOT APPLE)
+    install(
+        FILES dsd-neo.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
+    )
+    install(
+        FILES dsd-neo.png
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps
+    )
+endif()

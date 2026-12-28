@@ -1,6 +1,15 @@
 add_executable(dsd-neo)
 
-target_sources(dsd-neo PRIVATE main.c frontend.c)
+target_sources(dsd-neo PRIVATE main.c frontend.c launch_rule.c)
+if(WIN32)
+    target_sources(dsd-neo PRIVATE launch_window_win32.c)
+    target_link_libraries(dsd-neo PRIVATE user32)
+else()
+    target_sources(dsd-neo PRIVATE launch_window_posix.c)
+    if(APPLE)
+        target_link_libraries(dsd-neo PRIVATE "-framework Security")
+    endif()
+endif()
 
 # Link against modular libraries
 target_link_libraries(

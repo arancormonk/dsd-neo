@@ -38,12 +38,18 @@ Generated (do not edit/commit):
     starting it, before the decoder runs: the API feed's first look, from which every event row reaches subscribers.
     With the terminal frontend it blocks SIGTSTP on the session thread before the run, so only the terminal UI thread
     takes Ctrl+Z (see UI, Ctrl+Z / `fg`).
+  - `launch_rule.*` decides, first thing in `main()`, whether a start is the window's; `launch_window_posix.c` and
+    `launch_window_win32.c` find `dsd-neo-gui` beside the program's own file, start it once and hear one word from it over
+    a pipe (`launch_window.h` has the contract; `apps/dsd-gui/launch_word.*` is the other end). After "open" the start is
+    the window's for good; a program that ends without a word has touched no data, so the terminal may take over. On
+    POSIX it runs in a process group of its own and gets each signal once, through `dsd-neo`: it takes a second one for
+    "close now". No Qt is linked into `dsd-neo`, which must start where Qt cannot.
 - Build files: `apps/dsd-cli/CMakeLists.txt` (`DSD_CLI_HAS_API` when `DSD_ENABLE_API` builds `dsd-neo_api`)
 
 ### Desktop window
 
 - Path: `apps/dsd-gui`
-- Targets: `dsd-neo-gui` (executable, not installed yet), `dsd-neo_gui` (all of it but `main()`, which the `GUI_*` tests
+- Targets: `dsd-neo-gui` (executable, installed beside `dsd-neo` with a menu entry and an icon), `dsd-neo_gui` (all of it but `main()`, which the `GUI_*` tests
   in `tests/gui` link)
 - Responsibilities: the shared Qt Quick frontend (`src/ui/qt`) over a decoder that runs in the same process
   - `engine_run.*` (no Qt): one session on the calling thread, from fresh options and state to their release. A stop
