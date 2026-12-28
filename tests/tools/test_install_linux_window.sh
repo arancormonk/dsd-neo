@@ -18,7 +18,7 @@ fail() {
 tools_for() {
   mkdir -p "$WORK/$1"
   local name
-  for name in sh bash env dirname sed grep head cat mkdir rm nproc getconf uname; do
+  for name in sh bash env dirname sed grep head cat mkdir rm getconf uname; do
     ln -s "$(type -P "$name")" "$WORK/$1/$name"
   done
   printf '#!/bin/sh\necho 0\n' > "$WORK/$1/id"
@@ -29,12 +29,14 @@ echo "${0##*/} $*" >> "$ASKED"
 last=
 for arg; do last=$arg; done
 case "${0##*/} $*" in
-  "apt-cache show "* | *" info -t package "* | "pacman -Si "* | *" repoquery "* | "apk search "* | "apk policy "*)
+  "apt-cache --no-all-versions show "* | "apt-cache show "* | *" info -t package "* | "pacman -Si "* | *" repoquery "* | "apk search "* | "apk policy "*)
     [ "$last" != "${MISSING:-}" ] || exit 1
     ;;
 esac
 case "${0##*/} $*" in
-  "apt-cache show "*) printf 'Package: %s\nVersion: %s+dfsg-3\n' "$last" "$QT" ;;
+  # Asked for them all, it also names a newer one that it would not install.
+  "apt-cache show "*) printf 'Version: 6.99.0-1\n\nVersion: %s+dfsg-3\n' "$QT" ;;
+  "apt-cache --no-all-versions show "*) printf 'Package: %s\nVersion: %s+dfsg-3\n' "$last" "$QT" ;;
   "dnf "*"%{version}"*) printf '\n%s\n' "$QT" ;;
   "dnf "*"%{name}"*) echo "$last" ;;
   "zypper "*" info "*) printf 'Name           : %s\nVersion        : %s-160100.2.1\n' "$last" "$QT" ;;
@@ -62,7 +64,7 @@ try() {
   shift 3
   : > "$WORK/asked"
   rc=0
-  env -i PATH="$WORK/$manager" HOME="$WORK/home" ASKED="$WORK/asked" QT="$qt" MISSING="$missing" \
+  env -i PATH="$WORK/$manager" HOME="$WORK/home" ASKED="$WORK/asked" DSD_NEO_BUILD_JOBS=1 QT="$qt" MISSING="$missing" \
     sh "$ROOT_DIR/tools/install_linux.sh" --yes --build-dir "$WORK/build" "$@" > "$WORK/output" 2>&1 || rc=$?
 }
 

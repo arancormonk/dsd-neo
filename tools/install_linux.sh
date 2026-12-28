@@ -284,7 +284,7 @@ case "$PM" in
     BASE_PACKAGES="bash gcc gcc-c++ make cmake ninja pkgconf git ca-certificates libopenssl-devel libsndfile-devel libpulse-devel ncurses-devel libusb-1_0-devel fftw3-devel blas-devel lapack-devel gcc-fortran libcurl-devel libexpat-devel"
     CODEC2_PACKAGES="codec2-devel"
     RADIO_PACKAGES="rtl-sdr-devel soapy-sdr-devel airspy-devel"
-    WINDOW_PACKAGES="qt6-declarative-devel qt6-base-devel qt6-declarative-imports qt6-wayland"
+    WINDOW_PACKAGES="qt6-quick-devel qt6-core-devel qt6-gui-devel qt6-network-devel qt6-qml-devel qt6-quickcontrols2-devel qt6-quickdialogs2-devel qt6-declarative-imports qt6-wayland"
     ;;
   apk)
     BASE_PACKAGES="bash build-base cmake ninja pkgconf git ca-certificates openssl-dev libsndfile-dev pulseaudio-dev ncurses-dev libusb-dev fftw-dev blas-dev lapack-dev gfortran curl-dev expat-dev"
@@ -350,7 +350,7 @@ package_available() {
 # The version the distribution offers, up to its first two numbers.
 package_version() {
   case "$PM" in
-    apt) LC_ALL=C apt-cache show "$1" 2> /dev/null | sed -n 's/^Version: *//p' ;;
+    apt) LC_ALL=C apt-cache --no-all-versions show "$1" 2> /dev/null | sed -n 's/^Version: *//p' ;;
     dnf) dnf -q repoquery --latest-limit=1 --qf '%{version}\n' "$1" 2> /dev/null ;;
     zypper) LC_ALL=C zypper -q info -t package "$1" 2> /dev/null | sed -n 's/^Version *: *//p' ;;
     apk) LC_ALL=C apk policy "$1" 2> /dev/null | sed -n 's/^  \([0-9][^:]*\):.*/\1/p' ;;
@@ -688,8 +688,13 @@ if [ -n "$DESTDIR_VALUE" ]; then
 fi
 
 if [ "$DRY_RUN" -eq 0 ]; then
-  if [ -x "$BUILD_DIR/apps/dsd-gui/dsd-neo-gui" ]; then
+  # What this install wrote: an earlier build may have left the program in either folder.
+  window_binary=$(installed_binary_path)-gui
+  if grep -q '/dsd-neo-gui$' "$BUILD_DIR/install_manifest.txt"; then
     echo "Window:      installed (dsd-neo-gui; dsd-neo opens it when started on a desktop without options)"
+  elif [ -e "$window_binary" ]; then
+    echo "Window:      not built, but an earlier install left $window_binary"
+    echo "             and dsd-neo still opens it. Delete that file to be without the window."
   else
     echo "Window:      not built"
   fi

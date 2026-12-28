@@ -32939,7 +32939,10 @@ if(Python3_Interpreter_FOUND)
         COMMAND
             ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_qt_ui_choice.py
-            ${CMAKE_COMMAND} ${PROJECT_SOURCE_DIR}
+            ${CMAKE_COMMAND} ${PROJECT_SOURCE_DIR} -G ${CMAKE_GENERATOR}
+            -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
+            -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+            -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
     )
     add_test(
         NAME TOOLS_RELEASE_SBOM_FILENAMES

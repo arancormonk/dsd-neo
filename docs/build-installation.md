@@ -189,9 +189,9 @@ Frontends and behavior:
 - `-DDSD_ENABLE_QT_UI=AUTO|ON|OFF` — Build the Qt Quick frontend in `src/ui/qt` and, off Android, the desktop window
   `dsd-neo-gui`, installed next to `dsd-neo`. AUTO (the default) builds them when Qt 6.9 or newer is installed with every
   part they need, and configure prints a `Desktop window` line with the choice and what was missing; ON stops configure
-  when Qt is missing or older; OFF never looks for it. With tests on, AUTO also wants Qt's Test module. The presets set
-  OFF, except `dev-release` (AUTO) and `android-app` (ON). An existing build directory keeps the value it has: pass
-  `-DDSD_ENABLE_QT_UI=AUTO` once to change it.
+  when Qt is missing or older; OFF never looks for it. With tests on, AUTO also wants Qt's Test module. The presets
+  start a new build directory with OFF, except `dev-release` (AUTO) and `android-app` (ON). An existing build directory
+  keeps the value it has: pass `-DDSD_ENABLE_QT_UI=AUTO` once to change it. A cross build gets the window only with ON.
 - `-DDSD_ENABLE_API=ON|OFF` — Build the TCP JSON control and telemetry API (`--api`, [docs/api.md](api.md); default
   ON, always OFF on Android).
 - `-DCOLORS=OFF` — Disable ncurses color output.

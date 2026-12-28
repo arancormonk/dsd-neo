@@ -218,7 +218,13 @@ run_one() {
           if [ "$DSD_NEO_MATRIX_WINDOW" = required ]; then
             test -x "$1/bin/dsd-neo-gui"
             test -f "$1/share/applications/dsd-neo.desktop"
-            QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$1/bin/dsd-neo-gui" --self-test
+            window_status=0
+            window_output=$(QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+              "$1/bin/dsd-neo-gui" --self-test 2>&1) || window_status=$?
+            printf "%s\n" "$window_output"
+            test "$window_status" -eq 0
+            # A screen that names something this Qt does not have.
+            case "$window_output" in *qrc:/*) exit 1 ;; esac
           else
             test ! -e "$1/bin/dsd-neo-gui"
           fi

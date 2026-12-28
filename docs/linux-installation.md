@@ -73,7 +73,8 @@ Useful options:
   window where the distribution's Qt is 6.9 or newer, and otherwise says why not
   and builds the terminal program alone. `required` fails there instead. `off`
   installs no Qt; use it on a machine without a desktop, where the packages
-  (about 120 on Rocky Linux) are of no use.
+  (about 120 on Rocky Linux) are of no use. It does not remove a window an
+  earlier run installed, and the script says so when there is one.
 - libcurl and expat development packages are installed and required at
   configure time, preserving rdio uploads and RadioReference import.
 - A package installation failure is fatal, including for optional radio or
