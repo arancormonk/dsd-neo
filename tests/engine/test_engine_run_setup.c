@@ -218,17 +218,20 @@ static int g_tcp_refused_connects = 0;
 static int g_rigctl_rebind_calls = 0;
 static dsd_socket_t g_rigctl_rebind_old = 0;
 static dsd_socket_t g_rigctl_rebind_new = 0;
-/* Issue #743: every Connect() the run made, and the host and port of the last one. */
+/* Issue #743: every ConnectBounded() the run made, and the host and port of the last one. */
 static int g_connect_calls = 0;
+static int g_connect_cancellable = 0; /* whether a stop could end the last one's wait */
 static char g_connect_host[64];
 static int g_connect_port = 0;
 
 // GNU ld --wrap entry points must keep the reserved __wrap_* symbol names.
 // NOLINTBEGIN(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
-dsd_socket_t __real_Connect(char* hostname, int portno);
+dsd_socket_t __real_ConnectBounded(const char* hostname, int portno, int resolve, dsd_socket_cancel_fn cancelled,
+                                   void* context);
 
 dsd_socket_t
-__wrap_Connect(char* hostname, int portno) {
+__wrap_ConnectBounded(const char* hostname, int portno, int resolve, dsd_socket_cancel_fn cancelled, void* context) {
+    g_connect_cancellable = cancelled != NULL;
     g_connect_calls++;
     DSD_SNPRINTF(g_connect_host, sizeof g_connect_host, "%s", hostname ? hostname : "");
     g_connect_port = portno;
@@ -241,7 +244,7 @@ __wrap_Connect(char* hostname, int portno) {
         }
         return DSD_INVALID_SOCKET;
     }
-    return __real_Connect(hostname, portno);
+    return __real_ConnectBounded(hostname, portno, resolve, cancelled, context);
 }
 
 void
@@ -2892,11 +2895,18 @@ test_squelch_notices_for_edacs_and_the_encoder(void) {
 }
 
 #ifdef DSD_NEO_TEST_RIGCTL_WRAP
+/* What the lifecycle's start finds of the rigctl connection. */
+typedef struct {
+    int rebinds;
+    dsd_socket_t sockfd;
+} rigctl_at_start;
+
 static int
-note_rigctl_rebinds_at_start(dsd_opts* opts, dsd_state* state, void* context) {
-    (void)opts;
+note_rigctl_at_start(dsd_opts* opts, dsd_state* state, void* context) {
     (void)state;
-    *(int*)context = g_rigctl_rebind_calls;
+    rigctl_at_start* seen = (rigctl_at_start*)context;
+    seen->rebinds = g_rigctl_rebind_calls;
+    seen->sockfd = opts->rigctl_sockfd;
     return 0;
 }
 
@@ -2916,12 +2926,14 @@ test_startup_rigctl_connection_names_the_peer_record(void) {
     opts->rigctlportno = 45321;
     g_rigctl_fake_port = 45321;
     g_rigctl_rebind_calls = 0;
-    int rebinds_at_start = -1;
-    const dsd_engine_lifecycle_hooks hooks = {.start = note_rigctl_rebinds_at_start, .context = &rebinds_at_start};
+    rigctl_at_start at_start = {.rebinds = -1, .sockfd = DSD_INVALID_SOCKET};
+    const dsd_engine_lifecycle_hooks hooks = {.start = note_rigctl_at_start, .context = &at_start};
     const int result = dsd_engine_run_with_lifecycle(opts, state, &hooks);
     int rc = expect_true("startup rigctl run ok", result == 0);
-    rc |= expect_true("startup rigctl connected", opts->use_rigctl == 1 && opts->rigctl_sockfd == (dsd_socket_t)777);
-    rc |= expect_true("startup rigctl record named before the lifecycle starts", rebinds_at_start == 1);
+    rc |= expect_true("startup rigctl connected", opts->use_rigctl == 1 && at_start.sockfd == (dsd_socket_t)777);
+    rc |= expect_true("startup rigctl connect gives way to a stop", g_connect_cancellable == 1);
+    rc |= expect_true("startup rigctl connection closed at the end", opts->rigctl_sockfd == DSD_INVALID_SOCKET);
+    rc |= expect_true("startup rigctl record named before the lifecycle starts", at_start.rebinds == 1);
     rc |= expect_true("startup rigctl record names the new socket",
                       g_rigctl_rebind_old == DSD_INVALID_SOCKET && g_rigctl_rebind_new == (dsd_socket_t)777);
     g_rigctl_fake_port = 0;

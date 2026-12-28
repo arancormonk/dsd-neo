@@ -236,7 +236,7 @@ test_a_start_on_the_result(const QTemporaryDir& dir) {
     });
     check("result: starts", host.start(absent_file(dir)));
     check("result: the next is taken", wait_until([&restarted] { return restarted; }));
-    check("result: it is the state", host.engineBusy() && host.sessionState() == Host::Starting
+    check("result: it is the state", wait_until([&host] { return host.sessionState() == Host::Starting; })
                                          && host.inputFailureKind() == DSD_INPUT_FAILURE_NONE);
     check("result: it runs", wait_until([&host] {
               host.refresh();
@@ -306,6 +306,26 @@ test_the_host_goes_in_a_start(const QTemporaryDir& dir) {
     check("start: it fails",
           unseen(*host, [](const dsd_gui::RunStatus& run) { return run.phase == dsd_gui::RunPhase::Ended; }));
     check("start: none on what is gone", there != nullptr && !host->start(endless()) && there == nullptr);
+}
+
+/* Two hear of the end and the first starts again on it: the second still hears of every state, in order. */
+void
+test_a_restart_before_all_have_heard() {
+    DecoderHostDesktop host;
+    bool again = false;
+    QObject::connect(&host, &Host::sessionStateChanged, &host, [&] {
+        if (host.sessionState() == Host::Idle && !again) {
+            again = host.start(endless());
+            host.stop();
+        }
+    });
+    const Seen seen(host);
+    check("two hear: starts", host.start(endless()));
+    host.stop();
+    check("two hear: both over",
+          wait_until([&] { return again && host.sessionState() == Host::Idle && !host.engineBusy(); }));
+    check("two hear: each end", seen.states.count(Host::Idle) == 2 && seen.states.count(Host::Starting) == 2
+                                    && seen.states.first() == Host::Starting && seen.states.last() == Host::Idle);
 }
 
 /* A failed start tried again on the first word of the failure: every text told in the end is the new session's. */
@@ -420,6 +440,7 @@ main(int argc, char** argv) {
     test_a_start_on_the_result(dir);
     test_a_retry(dir);
     test_a_refresh_on_the_status();
+    test_a_restart_before_all_have_heard();
     test_a_retry_on_the_status(dir);
     test_a_failure_dismissed_at_once(dir);
     test_the_host_goes_in_a_start(dir);

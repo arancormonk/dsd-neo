@@ -210,6 +210,11 @@ dsd_socket_get_error(void) {
     return errno;
 }
 
+void
+dsd_socket_set_error(int code) {
+    errno = code;
+}
+
 int
 dsd_socket_set_nonblocking(dsd_socket_t sock, int nonblock) {
     int flags = fcntl(sock, F_GETFL, 0);

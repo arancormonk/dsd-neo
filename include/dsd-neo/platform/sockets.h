@@ -208,6 +208,9 @@ int dsd_socket_shutdown(dsd_socket_t sock, int how);
  */
 int dsd_socket_get_error(void);
 
+/** @brief Make @p code what dsd_socket_get_error() gives next: for a call that learned of its failure another way. */
+void dsd_socket_set_error(int code);
+
 /**
  * @brief Set socket to non-blocking mode.
  *

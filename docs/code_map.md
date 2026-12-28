@@ -62,7 +62,8 @@ Generated (do not edit/commit):
   - `console_capture.*` (no Qt): the decoder's stderr text for Diagnostics, by `dsd_console_set_tap()`.
   - Known limits: two starts with folders of their own that share one explicit `DSD_NEO_CONFIG` both save into it, as two
     command lines do; in Diagnostics a log message can stand before decoder text printed just ahead of it (each has its own
-    way there, as on Android); a disk that stops answering while the UI reads or writes a store holds the window.
+    way there, as on Android); a disk that stops answering while the UI reads or writes a store holds the window;
+    Stop waits for the system's own look-up of a host name; named pipes are refused, input and output.
   - `startup_message.*`: why no window opens, in a small one of its own.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
     stores are its own and are removed.

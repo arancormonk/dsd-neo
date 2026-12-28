@@ -6,6 +6,7 @@
 #include "engine_run.h"
 
 #include <algorithm>
+#include <array>
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
@@ -63,6 +64,17 @@ is_named_pipe(const char* path) {
     struct stat st = {};
     return stat(path, &st) == 0 && S_ISFIFO(st.st_mode);
 #endif
+}
+
+/* The input, and every file the engine opens to write. */
+bool
+names_a_pipe(const dsd_opts& opts) {
+    const std::array<const char*, 12> paths = {
+        {opts.audio_in_dev, opts.symbol_out_file, opts.wav_out_file, opts.wav_out_file_raw, opts.wav_journal_file,
+         opts.mbe_out_file, opts.lrrp_out_file, opts.event_out_file, opts.frame_log_file, opts.p25_sm_log_file,
+         opts.dsp_out_file, opts.p25_bandplan_export_file}};
+    return std::any_of(paths.begin(), paths.end(),
+                       [](const char* path) { return path[0] != '\0' && is_named_pipe(path); });
 }
 
 } // namespace
@@ -215,9 +227,9 @@ EngineRun::configureAndRun(std::vector<std::string>& args, dsd_opts* opts, dsd_s
         finish(RunEnd::Failed, exitCode != 0 ? exitCode : 1);
         return;
     }
-    if (is_named_pipe(opts->audio_in_dev)) {
-        // Opening one waits for its writer, and no stop reaches that wait.
-        LOG_ERROR("A named pipe is read by dsd-neo at the command line only.\n");
+    if (names_a_pipe(*opts)) {
+        // Opening one waits for its other end, and no stop reaches that wait.
+        LOG_ERROR("A named pipe is for dsd-neo at the command line only.\n");
         dsd_engine_release_outputs(opts, state);
         finish(RunEnd::Failed, 1);
         return;

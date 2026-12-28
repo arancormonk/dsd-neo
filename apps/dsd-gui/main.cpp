@@ -236,6 +236,6 @@ main(int argc, char* argv[]) {
     // The decoder's last lines, once nothing prints any more.
     console.stop();
     records.finish();
-    dsd_qt::DiagnosticsLog::flushAtQuit();
+    dsd_qt::DiagnosticsLog::closeFiles(); // while the folder is still this process's
     return rc;
 }

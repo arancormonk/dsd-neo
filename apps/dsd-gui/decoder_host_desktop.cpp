@@ -11,6 +11,7 @@
 #include <QStringEncoder>
 #include <QThread>
 #include <Qt>
+#include <QtGlobal>
 #include <stddef.h>
 #include <string>
 #include <utility>
@@ -146,10 +147,10 @@ DecoderHostDesktop::start(const QStringList& argv) {
         run.phase = RunPhase::Ended;
         run.end = RunEnd::Failed;
         run.error = "the system has no thread for the decoder";
-        (void)publish(Failed, run);
+        publish(Failed, run);
         return false;
     }
-    (void)publish(Starting, RunStatus()); // last: what hears it may do anything, to this object too
+    publish(Starting, RunStatus()); // last: what hears it may do anything, to this object too
     return true;
 }
 
@@ -177,8 +178,8 @@ DecoderHostDesktop::endSession(bool abandonUploads) {
 
 void
 DecoderHostDesktop::dismissFailure() {
-    if (m_state == Failed) {
-        (void)publish(Idle, RunStatus());
+    if (latest() == Failed) {
+        publish(Idle, RunStatus());
     }
 }
 
@@ -187,25 +188,21 @@ DecoderHostDesktop::refresh() {
     if (!m_session) {
         return;
     }
-    if (m_telling) {
-        // Asked by what hears of a state: the next one waits until all have heard of this.
-        QMetaObject::invokeMethod(this, &DecoderHostDesktop::refresh, Qt::QueuedConnection);
-        return;
-    }
-    RunStatus run = m_session->session().status();
-    if (m_state == Starting && run.ran) {
+    const RunStatus run = m_session->session().status();
+    if (latest() == Starting && run.ran && (run.phase == RunPhase::Ended || run.stopRequested)) {
         // Told even when it is over by now: the UI hears each step of a session.
-        if (!publish(Running, RunStatus())) {
-            return; // what heard it changed the session, or this object
+        const QPointer<DecoderHostDesktop> self(this);
+        publish(Running, RunStatus());
+        if (self == nullptr || !m_session) {
+            return; // what heard it deleted this object, or has seen to the end
         }
-        run = m_session->session().status();
     }
     if (run.phase == RunPhase::Ended) {
         settle();
     } else if (run.stopRequested) {
-        (void)publish(Stopping, run);
+        publish(Stopping, run);
     } else {
-        (void)publish(run.phase == RunPhase::Running ? Running : Starting, run);
+        publish(run.phase == RunPhase::Running ? Running : Starting, run);
     }
 }
 
@@ -216,47 +213,68 @@ DecoderHostDesktop::settle() {
     m_session->wait();
     const RunStatus run = m_session->session().status();
     m_session.reset();
-    (void)publish(run.end == RunEnd::Failed ? Failed : Idle, run);
+    publish(run.end == RunEnd::Failed ? Failed : Idle, run);
 }
 
-/* Take on @p state and @p run, then tell. A slot may start or stop a session, or delete this object, so everything is in
-   place before the first signal. A change made by one tells all that is still untold, and the rest of these signals are
-   void. Whether this change is still the last one, and the object there. */
-bool
+/* The state the UI ends up with once it has heard of every change. */
+dsd_qt::DecoderHost::SessionState
+DecoderHostDesktop::latest() const {
+    return m_changes.empty() ? m_state : m_changes.back().state;
+}
+
+static bool
+same_result(const RunStatus& a, const RunStatus& b) {
+    return a.end == b.end && a.failure.kind == b.failure.kind && a.failure.native_code == b.failure.native_code
+           && a.error == b.error;
+}
+
+/* Tell of @p state and @p run after the changes before them. A slot may start or stop a session: what comes of that waits
+   until all have heard of this. It may delete this object too, so nothing of it is read after a signal without asking. */
+void
 DecoderHostDesktop::publish(SessionState state, const RunStatus& run) {
-    const bool resultChanged = m_result.end != run.end || m_result.failure.kind != run.failure.kind
-                               || m_result.failure.native_code != run.failure.native_code
-                               || m_result.error != run.error;
-    m_result = run;
-    m_state = state;
-    if (!resultChanged && m_told == state && m_toldText == state) {
-        return true;
+    if (latest() == state && same_result(m_changes.empty() ? m_result : m_changes.back().run, run)) {
+        return;
     }
-    const quint64 change = ++m_change;
-    const QPointer<DecoderHostDesktop> self(this);
+    m_changes.push_back({state, run});
+    if (m_telling) {
+        return;
+    }
     m_telling = true;
+    const QPointer<DecoderHostDesktop> self(this);
+    while (self != nullptr && !m_changes.empty()) {
+        apply(Change(m_changes.front()));
+        if (self != nullptr) {
+            m_changes.erase(m_changes.begin());
+        }
+    }
+    if (self != nullptr) {
+        m_telling = false;
+    }
+}
+
+void
+DecoderHostDesktop::apply(const Change& change) {
+    const bool resultChanged = !same_result(m_result, change.run);
+    const bool stateChanged = m_state != change.state;
+    const bool runningChanges = (m_state == Running) != (change.state == Running);
+    m_result = change.run;
+    m_state = change.state;
+    const QPointer<DecoderHostDesktop> self(this);
     if (resultChanged) {
         Q_EMIT runResultChanged();
     }
-    const auto isLast = [&self, change] { return self != nullptr && self->m_change == change; };
-    if (isLast() && m_toldText != state) {
-        m_toldText = state;
-        Q_EMIT statusTextChanged();
+    if (self == nullptr || !stateChanged) {
+        return;
     }
-    if (isLast() && m_told != state) {
-        const bool runningIsNews = (m_told == Running) != (state == Running);
-        m_told = state;
-        if (runningIsNews) {
-            Q_EMIT runningChanged(); // the base host passes it on as sessionStateChanged(): each change is heard once
-        } else {
-            Q_EMIT sessionStateChanged();
-        }
+    Q_EMIT statusTextChanged();
+    if (self == nullptr) {
+        return;
     }
-    if (isLast()) {
-        m_telling = false;
-        return true;
+    if (runningChanges) {
+        Q_EMIT runningChanged(); // the base host passes it on as sessionStateChanged(), so the UI hears each change once
+    } else {
+        Q_EMIT sessionStateChanged();
     }
-    return false; // the later change ends the telling, unless the object is gone
 }
 
 bool

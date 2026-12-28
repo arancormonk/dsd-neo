@@ -14,9 +14,9 @@
 #include <QObject>
 #include <QPointer>
 #include <QStringList>
-#include <QtGlobal>
 #include <memory>
 #include <type_traits>
+#include <vector>
 
 #include "decoder_host.h"
 #include "engine_run.h"
@@ -86,18 +86,25 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     void refuseStarts();
 
   private:
+    /* A change the UI is still to hear of. */
+    struct Change {
+        SessionState state = Idle;
+        RunStatus run;
+    };
+
     void endSession(bool abandonUploads);
     void settle();
-    bool publish(SessionState state, const RunStatus& run);
+    SessionState latest() const;
+    void publish(SessionState state, const RunStatus& run);
+    void apply(const Change& change);
 
     std::unique_ptr<SessionThread> m_session;
     QPointer<QuitCoordinator> m_quit;
     RunStatus m_result; // how the last session ended
     SessionState m_state = Idle;
-    SessionState m_told = Idle;     // the state the last signals told of
-    SessionState m_toldText = Idle; // and its text, which goes first
-    bool m_telling = false;         // publish() is sending its signals
-    quint64 m_change = 0;           // counts the calls of publish() that had something to tell
+
+    std::vector<Change> m_changes; // in order; the first is being told while m_telling
+    bool m_telling = false;
     bool m_closing = false;
 };
 

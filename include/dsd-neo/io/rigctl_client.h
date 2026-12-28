@@ -37,7 +37,8 @@ dsd_socket_t Connect(char* hostname, int portno);
  * it is for this host and port (ConnectKeepTcpAudioAddress()), looking the host up only when it is not. A reconnect
  * passes 0, so a host whose resolver stalls cannot hold the decoder thread on each attempt. Decoder thread only.
  * Returns the connected socket, or DSD_INVALID_SOCKET when the lookup or the connection failed, timed out or was
- * cancelled.
+ * cancelled; dsd_socket_get_error() then says how the connection failed. The lookup itself is the system's: it asks
+ * nobody and ends when it ends.
  */
 dsd_socket_t ConnectBounded(const char* hostname, int portno, int resolve, dsd_socket_cancel_fn cancelled,
                             void* context);

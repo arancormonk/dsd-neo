@@ -235,6 +235,7 @@ ConnectBounded(const char* hostname, int portno, int resolve, dsd_socket_cancel_
         != 0) {
         LOG_ERROR("ERROR connecting socket to %s:%d\n", hostname, portno);
         dsd_socket_close(sockfd);
+        dsd_socket_set_error(code); /* the caller says why, as after Connect() */
         return DSD_INVALID_SOCKET;
     }
     // cppcheck-suppress knownConditionTrueFalse -- SO_NOSIGPIPE setup can fail on macOS/BSD only.

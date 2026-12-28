@@ -184,6 +184,9 @@ test_failures() {
     check("named pipe: set up", mkfifo(pipe.c_str(), 0600) == 0);
     status = run_to_end({"--frontend", "none", "-i", pipe, "-o", "null", "-fa"});
     check("named pipe: refused", status.end == RunEnd::Failed && status.error.find("named pipe") != std::string::npos);
+    status = run_to_end({"--frontend", "none", "-i", g_audio, "-o", "null", "-fa", "-c", pipe});
+    check("named pipe: refused as an output",
+          status.end == RunEnd::Failed && status.error.find("named pipe") != std::string::npos);
     check("named pipe: gone", remove(pipe.c_str()) == 0);
 #endif
     status = run_to_end({"--frontend", "none", "--no-such-option"});
