@@ -603,6 +603,7 @@ ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     // #831: the restore reads its document on the import worker; the save writes through a transport of its own.
     auto* backupModel = new BackupModel(host, imports, host->importTransport(), restoreOutcome, &engine);
     auto* restartCloser = make_restart_closer(host, imports, backupModel, &engine);
+    session_args_set_desktop_window(host->closeQuits());
     auto* sessionArgs = new SessionArgsBuilder(prefs, &engine);
     auto* systems = new SavedSystemsModel(&engine);
     auto* replays = load_replays(host, imports, systems, restoreOutcome.outcome, &engine);

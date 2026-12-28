@@ -126,6 +126,9 @@ class DecoderHost : public QObject {
     Q_PROPERTY(bool startSuperseded READ startSuperseded NOTIFY startSupersededChanged)
     /* GPS site roaming (#786): the Stopping on screen is a roaming switch's, which a user stop() still ends for good. */
     Q_PROPERTY(bool switchStopping READ switchStopping NOTIFY sessionStateChanged)
+    Q_PROPERTY(bool closeQuits READ closeQuits CONSTANT)
+    Q_PROPERTY(bool stopsWhileStarting READ stopsWhileStarting CONSTANT)
+    Q_PROPERTY(bool closingSlowly READ closingSlowly NOTIFY closingSlowlyChanged)
 
   public:
     /**
@@ -262,13 +265,37 @@ class DecoderHost : public QObject {
      */
 
     /**
-     * @brief Close the app so a staged restore applies on the next launch.
+     * @brief Close the app: a staged restore applies on the next launch, and on a desktop so does the window's close.
      * @return true when the platform is closing the app; the base host cannot and answers false.
      */
-    virtual bool
+    Q_INVOKABLE virtual bool
     quitApp() {
         return false;
     }
+
+    /** @brief Whether closing the window closes the app, as on a desktop: the UI then asks quitApp() for it. */
+    virtual bool
+    closeQuits() const {
+        return false;
+    }
+
+    /** @brief Whether stop() is taken in Starting too, so a source that never answers can be given up. */
+    virtual bool
+    stopsWhileStarting() const {
+        return false;
+    }
+
+    /** @brief Whether the close quitApp() began takes too long to say nothing: keepClosing() waits on, closeNow() does not. */
+    virtual bool
+    closingSlowly() const {
+        return false;
+    }
+
+    Q_INVOKABLE virtual void
+    keepClosing() {}
+
+    Q_INVOKABLE virtual void
+    closeNow() {}
 
     /**
      * @brief Whether a decoder engine outside this UI's view is starting or running.
@@ -1610,6 +1637,7 @@ class DecoderHost : public QObject {
     void locationStreamUpdate(const QVariantMap& record);
     /** @brief startSuperseded() changed. */
     void startSupersededChanged();
+    void closingSlowlyChanged();
     /**
      * @brief A supported receiver was plugged in; each attachment is delivered once.
      *

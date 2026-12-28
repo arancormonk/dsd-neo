@@ -176,7 +176,7 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
         set(_ARCH_RULES_JNI_AREA ON)
     endif()
 
-    # The Android sources documented free of Qt; tests without Qt compile them.
+    # The two window programs' sources, but for those documented free of Qt, which run the engine or serve it.
     set(_ARCH_RULES_QT_AREA OFF)
     if(
         _ARCH_RULES_REL MATCHES "^src/ui/qt/"
@@ -185,6 +185,12 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
             AND NOT _ARCH_RULES_REL
                 MATCHES
                 "^android/(run_status|session_objects|session_state_map|start_argv|start_status|teardown_receiver)\\.(h|cpp)$"
+        )
+        OR (
+            _ARCH_RULES_REL MATCHES "^apps/dsd-gui/"
+            AND NOT _ARCH_RULES_REL
+                MATCHES
+                "^apps/dsd-gui/(console_capture|engine_run)\\.(h|cpp)$"
         )
     )
         set(_ARCH_RULES_QT_AREA ON)
@@ -217,7 +223,7 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
         endif()
 
         # Leaving Qt's event loop does not end the process.
-        if(_ARCH_RULES_REL MATCHES "^android/")
+        if(_ARCH_RULES_REL MATCHES "^(android|apps/dsd-gui)/")
             string(
                 REGEX REPLACE "Q(Core|Gui)?Application::exit[ \t]*\\("
                 ""
@@ -490,12 +496,12 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
         endif()
 
         if(
-            _ARCH_RULES_REL MATCHES "^android/"
+            _ARCH_RULES_REL MATCHES "^(android|apps/dsd-gui)/"
             AND _ARCH_RULES_HEADER MATCHES "^dsd-neo/ui/"
         )
             message(
                 SEND_ERROR
-                "ARCH_RULES: ${_ARCH_RULES_REL}: the Android shell must not include terminal UI header '${_ARCH_RULES_HEADER}'"
+                "ARCH_RULES: ${_ARCH_RULES_REL}: the window programs must not include terminal UI header '${_ARCH_RULES_HEADER}'"
             )
             math(EXPR _ARCH_RULES_VIOLATIONS "${_ARCH_RULES_VIOLATIONS} + 1")
             continue()
@@ -604,7 +610,7 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
             if(NOT _ARCH_RULES_QT_AREA)
                 message(
                     SEND_ERROR
-                    "ARCH_RULES: ${_ARCH_RULES_REL}: forbidden Qt include '${_ARCH_RULES_HEADER}' (Qt is confined to src/ui/qt/ and the Android shell's Qt sources)"
+                    "ARCH_RULES: ${_ARCH_RULES_REL}: forbidden Qt include '${_ARCH_RULES_HEADER}' (Qt is confined to src/ui/qt/, apps/dsd-gui/ and the Android shell's Qt sources)"
                 )
                 math(
                     EXPR _ARCH_RULES_VIOLATIONS

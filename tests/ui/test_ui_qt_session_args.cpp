@@ -510,6 +510,76 @@ test_recording_refused_extras(void) {
     appPrefs.setExtraArgs(QString());
 }
 
+/* On a desktop the window decides the display, the sound output and the settings file, and a session is one that listens:
+ * extra options that say otherwise refuse the start, wherever they can be typed. Android's are as they were. */
+void
+test_desktop_window_refused_extras(void) {
+    using dsd_qt::session_args_window_extra_error;
+    for (const auto& tokens : QStringList{"-N",
+                                          "-o null",
+                                          "-onull",
+                                          "-h",
+                                          "-O",
+                                          "-Z -N",
+                                          "--frontend terminal",
+                                          "--frontend=terminal",
+                                          "--config",
+                                          "--config /x.ini",
+                                          "--config=/x.ini",
+                                          "--no-config",
+                                          "--profile home",
+                                          "--strict-config",
+                                          "--print-config",
+                                          "--validate-config /x.ini",
+                                          "--dump-config-template",
+                                          "--list-profiles",
+                                          "--interactive-setup",
+                                          "--iq-info /x.iq",
+                                          "--rtl-list",
+                                          "--airspy-list",
+                                          "--calc-lcn /x.txt",
+                                          "--api 9911",
+                                          "--api-bind=127.0.0.1",
+                                          "--api-token x",
+                                          "--strict-crc -N"}) {
+        expect(qPrintable(QStringLiteral("window: refused: %1").arg(tokens)),
+               session_args_window_extra_error(tokens) == SessionArgsError::WindowOption);
+    }
+    // Another option's value is no option, and what follows the end of the options is none either.
+    for (const auto& tokens :
+         QStringList{"", "-Z", "-i pulse", "--iq-replay /x.iq", "--strict-crc", "--calc-step 12500", "-c -N",
+                     "--rdio-api-key -o", "--frame-log -h", "--configx", "-Z -- -N"}) {
+        expect(qPrintable(QStringLiteral("window: kept: %1").arg(tokens)),
+               session_args_window_extra_error(tokens) == SessionArgsError::None);
+    }
+
+    auto sys = usb_system();
+    SessionArgPrefs prefs;
+    SessionArgsError error = SessionArgsError::None;
+    QString scanError;
+    prefs.extraArgs = QStringLiteral("-N");
+    expect("window: Android's are as they were", !session_args_build(sys, prefs, &error).isEmpty());
+    prefs.desktopWindow = true;
+    expect("window: the app-wide extra options",
+           session_args_build(sys, prefs, &error).isEmpty() && error == SessionArgsError::WindowOption);
+    expect("window: a scan list's",
+           dsd_qt::session_args_scan_build(sys, "851.375", "scan.csv", prefs, &scanError).isEmpty()
+               && scanError == dsd_qt::session_args_error_text(SessionArgsError::WindowOption));
+    prefs.extraArgs.clear();
+    expect("window: a start without them", !session_args_build(sys, prefs, &error).isEmpty());
+    sys["extraArgs"] = QStringLiteral("--frontend terminal");
+    expect("window: a system's own",
+           session_args_build(sys, prefs, &error).isEmpty() && error == SessionArgsError::WindowOption);
+
+    dsd_qt::AppPrefs appPrefs;
+    const dsd_qt::SessionArgsBuilder builder(&appPrefs);
+    expect("window: no desktop until the app says so", builder.build(sys).value("ok").toBool());
+    dsd_qt::session_args_set_desktop_window(true);
+    expect("window: the builder names the refusal",
+           builder.build(sys).value("error").toString() == QStringLiteral("window-option"));
+    dsd_qt::session_args_set_desktop_window(false);
+}
+
 /* Issue #756: Settings shuts the analog pause hold row only when the extra options set the hold as the decoder reads
  * them: wherever a long option stands, in either form, but never as another option's value or after a "--" that is no
  * value. Read by name alone, those two set nothing the decoder takes, and Record calls on then sent no hold. */
@@ -3960,6 +4030,7 @@ main(int argc, char** argv) {
     test_prefs_mapping();
     test_recording_args();
     test_recording_refused_extras();
+    test_desktop_window_refused_extras();
     test_extra_sets_pause_hold();
     test_extra_sets_preroll();
     test_defaults_and_overrides();

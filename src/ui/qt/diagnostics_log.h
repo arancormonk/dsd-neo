@@ -104,6 +104,9 @@ class DiagnosticsLog {
     // #782), so the teardown holds one bounded flush.
     static void flushAtQuit();
     static void setFinalFlushAfterQuit(bool owned);
+    // Writes what is left and closes the published log's files, for a program that removes their folder: Windows keeps a
+    // folder with an open file. Nothing is written after it.
+    static void closeFiles();
     // How long flushAtQuit() waits at most: kShutdownFlushMs, or 0 (it only asks) once setFinalFlushAfterQuit(true).
     static int quitFlushBoundMs();
     // Test seams: whether installTap()'s publish has happened, and the thread that resolved the log's directory (the
@@ -244,6 +247,7 @@ class DiagnosticsLog {
     void seedRing(const QByteArray& text);
     void seedHostRing(const QByteArray& text, qsizetype currentAt);
     void openCurrent(Segments& segments);
+    void stopWriter();
     static void closeCurrent(Segments& segments);
     bool appendBytes(Segments& segments, const QByteArray& bytes) const;
     bool syncCurrent(Segments& segments) const;

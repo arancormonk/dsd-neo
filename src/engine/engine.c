@@ -1056,6 +1056,13 @@ dsd_engine_setup_parse_m17_udp_output(dsd_opts* opts) {
     return 0;
 }
 
+/* A stop ends the wait for a peer that answers nothing, which otherwise lasts the system's own connect timeout. */
+static int
+engine_connect_cancelled(void* context) {
+    (void)context;
+    return dsd_exitflag_load() == 1;
+}
+
 static int
 dsd_engine_setup_parse_tcp_input(dsd_opts* opts, dsd_state* state) {
     if (!dsd_opts_audio_in_dev_is_tcp_spec(opts->audio_in_dev)) {
@@ -1078,7 +1085,7 @@ dsd_engine_setup_parse_tcp_input(dsd_opts* opts, dsd_state* state) {
             return 1;
         }
         LOG_INFO("NOTICE: TCP Direct Link: %s:%d\n", opts->tcp_hostname, opts->tcp_portno);
-        opts->tcp_sockfd = Connect(opts->tcp_hostname, opts->tcp_portno);
+        opts->tcp_sockfd = ConnectBounded(opts->tcp_hostname, opts->tcp_portno, 1, engine_connect_cancelled, NULL);
         if (opts->tcp_sockfd != DSD_INVALID_SOCKET) {
             /* The input's reconnect goes back to the address this connection went to (issue #634). */
             ConnectKeepTcpAudioAddress(opts->tcp_hostname, opts->tcp_portno);
@@ -1086,14 +1093,19 @@ dsd_engine_setup_parse_tcp_input(dsd_opts* opts, dsd_state* state) {
             LOG_INFO("NOTICE: TCP Connection Success!\n");
             return 0;
         }
+        const int code = dsd_socket_get_error();
+        if (dsd_exitflag_load() == 1) {
+            continue; /* a stop ended the wait: no failure, and no second try */
+        }
         /* An M17-only session (-fz) waits for its server; under Auto, as in any other mode, a refused connect is an
            error. */
         if (dsd_m17_only_session(opts)) {
+            dsd_neo_log_capture_forget(); /* tried again: not what a later failure is about */
             dsd_sleep_ms(1000);
             continue;
         }
-        const int code = dsd_socket_get_error();
-        dsd_input_failure_report_open(dsd_input_failure_classify_socket(code), code);
+        dsd_input_failure_report_open(code == 0 ? DSD_INPUT_FAILURE_RESOLVE : dsd_input_failure_classify_socket(code),
+                                      code);
         LOG_ERROR("TCP Connection Failure.\n");
         return -1;
     }
@@ -1104,7 +1116,7 @@ dsd_engine_setup_connect_rigctl_if_enabled(dsd_opts* opts) {
     if (opts->use_rigctl != 1) {
         return;
     }
-    opts->rigctl_sockfd = Connect(opts->rigctlhostname, opts->rigctlportno);
+    opts->rigctl_sockfd = ConnectBounded(opts->rigctlhostname, opts->rigctlportno, 1, engine_connect_cancelled, NULL);
     if (opts->rigctl_sockfd != DSD_INVALID_SOCKET) {
         /* Issue #589: the peer record names the connection before the lifecycle starts the P25 watchdog, whose retunes
            use it; a first request made there would otherwise reset the record while a TCP audio reconnect's Connect()
@@ -1114,6 +1126,7 @@ dsd_engine_setup_connect_rigctl_if_enabled(dsd_opts* opts) {
         return;
     }
     LOG_ERROR("RIGCTL Connection Failure - RIGCTL Features Disabled\n");
+    dsd_neo_log_capture_forget(); /* the session goes on without it: not what a later failure is about */
     opts->use_rigctl = 0;
 }
 
@@ -6017,6 +6030,11 @@ engine_cleanup(dsd_opts* opts, dsd_state* state, int run_processed) {
     dsd_engine_signal_search_shutdown(opts, state);
     dsd_engine_trunk_scan_shutdown(opts, state);
     dsd_engine_channel_scan_leave(opts, state);
+    /* Only now: what the scans leave behind on the receiver is put back through it. */
+    if (opts->rigctl_sockfd != DSD_INVALID_SOCKET) {
+        dsd_socket_close(opts->rigctl_sockfd);
+        opts->rigctl_sockfd = DSD_INVALID_SOCKET;
+    }
     autosave_user_config(opts, state, run_processed);
     dsd_engine_cleanup_print_stats(state);
 

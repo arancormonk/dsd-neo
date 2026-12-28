@@ -382,6 +382,18 @@ UiController::tick() {
 }
 
 void
+UiController::settleForQuit() {
+    tick();
+    if (m_history != nullptr) {
+        flushHistory();
+        m_history->saveNow();
+    }
+    if (m_heardTalkgroups != nullptr) {
+        m_heardTalkgroups->flushNow();
+    }
+}
+
+void
 UiController::flushHeardTalkgroups(bool sessionEnded) {
     if (m_heardTalkgroups == nullptr) {
         return;

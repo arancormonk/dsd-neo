@@ -400,8 +400,8 @@ HeardTalkgroupStore::flushNow() {
 }
 
 void
-HeardTalkgroupStore::waitForWrites() {
-    m_pool.waitForDone();
+HeardTalkgroupStore::waitForWrites(int ms) {
+    (void)m_pool.waitForDone(ms);
 }
 
 QVector<HeardTalkgroupStore::Entry>

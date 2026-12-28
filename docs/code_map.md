@@ -5,7 +5,8 @@ should be included via `#include <dsd-neo/...>`.
 
 ## Top-Level Layout
 
-- `apps/` — executable targets (currently `apps/dsd-cli` → `dsd-neo`)
+- `apps/` — executable targets (`apps/dsd-cli` → `dsd-neo`; `apps/dsd-gui` → `dsd-neo-gui`, only with
+  `DSD_ENABLE_QT_UI=ON` and never for `ANDROID`)
 - `src/<module>/` — implementation code for each module, built as static libraries (`add_library(<name> STATIC)`)
   that are linked into the programs and never installed; the top-level `CMakeLists.txt` keeps `BUILD_SHARED_LIBS` off
   inside the project, so a packager's `BUILD_SHARED_LIBS=ON` cannot make any of them shared
@@ -38,6 +39,38 @@ Generated (do not edit/commit):
     With the terminal frontend it blocks SIGTSTP on the session thread before the run, so only the terminal UI thread
     takes Ctrl+Z (see UI, Ctrl+Z / `fg`).
 - Build files: `apps/dsd-cli/CMakeLists.txt` (`DSD_CLI_HAS_API` when `DSD_ENABLE_API` builds `dsd-neo_api`)
+
+### Desktop window
+
+- Path: `apps/dsd-gui`
+- Targets: `dsd-neo-gui` (executable, not installed yet), `dsd-neo_gui` (all of it but `main()`, which the `GUI_*` tests
+  in `tests/gui` link)
+- Responsibilities: the shared Qt Quick frontend (`src/ui/qt`) over a decoder that runs in the same process
+  - `engine_run.*` (no Qt): one session on the calling thread, from fresh options and state to their release. A stop
+    counts from the moment the session exists: the process-wide stop latches are cleared only when none came first.
+  - `decoder_host_desktop.*`: the `DecoderHost`. A session has a thread of its own with an 8 MB stack (macOS gives a thread
+    512 KB), joined before the UI hears of its end, so a start made on that finds the way free.
+  - `quit_coordinator.*`, `quit_signals.*`: the one way the app closes. The close button (whatever is open:
+    `DecoderHost::closeQuits()`), Ctrl+Q, SIGINT, SIGTERM, SIGHUP and a restore's `quitApp()` refuse further starts, stop
+    the session, let the UI save its last rows (`UiController::settleForQuit()`), wait for files being read or written and
+    leave the event loop. After 10 s the UI offers to close at once; a second signal does: what the
+    UI has is saved and the process ends within 3 s. After the event loop the teardown has 10 s. A logout that is announced
+    only saves; one that comes about waits 2 s for the session and 1 s for the saves.
+  - `single_instance.*`: a lock file in the app data folder and one in the settings file's, taken before the first store is
+    read, decide who has the stores; the local sockets beside them only ask the holder to come forward. A start from
+    another desktop session, or with another `DSD_NEO_CONFIG`, is told so.
+  - `console_capture.*` (no Qt): the decoder's stderr text for Diagnostics, by `dsd_console_set_tap()`.
+  - Known limits: two starts with folders of their own that share one explicit `DSD_NEO_CONFIG` both save into it, as two
+    command lines do; in Diagnostics a log message can stand before decoder text printed just ahead of it (each has its own
+    way there, as on Android); a disk that stops answering while the UI reads or writes a store holds the window;
+    Stop waits for the system's own look-up of a host name; named pipes are refused, input
+    and output, but for the RTL performance CSV; a serial device given as the input can wait for its carrier; playback of
+    files (`-r`) reads as running from its start, as on Android, also when no file then
+    plays; a session whose input has ended reads as running while its last calls are uploaded, and Stop drops those.
+  - `startup_message.*`: why no window opens, in a small one of its own.
+  - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
+    stores are its own and are removed.
+- Extra decoder options may not take what the window decides (`session_args_window_extra_error()`).
 
 ## Engine
 
@@ -2392,6 +2425,9 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
       stderr) is written as it is;
     - a **prefix** (`LOG_INFO_PREFIX`) is written as it is and, when it holds text, leaves PREFIX, so the next
       diagnostic continues it (a prefix of colour sequences alone leaves the line as it was).
+    One tap (`dsd_console_set_tap()`) can receive what is printed, under the same lock, whether or not stderr takes it. It
+    does not see the logger's messages, which have a tap with their level (`dsd_neo_log_set_tap()`), but gets the `\n` that
+    ends its open line before one. It must not lock what a printing thread can hold (`ConsoleCapture` only copies).
     `dsd_console_vfprintf()` formats outside the lock (a stack buffer under 1 KiB, else one allocation of the exact
     size and a second format that must give the same length; a failed allocation drops the print, state kept), then
     under the lock writes the separator and the message with one `fwrite()` each and counts what was accepted: a

@@ -815,6 +815,54 @@ class ImportOnlyHost : public dsd_qt::DecoderHost {
         return true;
     }
 
+    /* A desktop host: closing the window asks quitApp(), and a close that takes long asks the user. */
+    bool desktop = false;
+    bool slowClose = false;
+    QVariantMap closeCalls;
+
+    void
+    countClose(const QString& call) {
+        closeCalls[call] = closeCalls.value(call).toInt() + 1;
+    }
+
+    bool
+    closeQuits() const override {
+        return desktop;
+    }
+
+    bool
+    stopsWhileStarting() const override {
+        return desktop;
+    }
+
+    bool
+    quitApp() override {
+        countClose(QStringLiteral("quit"));
+        return desktop;
+    }
+
+    bool
+    closingSlowly() const override {
+        return slowClose;
+    }
+
+    void
+    keepClosing() override {
+        countClose(QStringLiteral("keep"));
+        setSlowClose(false);
+    }
+
+    void
+    closeNow() override {
+        countClose(QStringLiteral("now"));
+    }
+
+    void
+    setSlowClose(bool slow) {
+        slowClose = slow;
+        Q_EMIT closingSlowlyChanged();
+    }
+
     /* Every user stop moves userStopGeneration(), as DecoderService counts each one (#786; one a case made unreadable
      * stays so), and ends a switch's stop. */
     void
@@ -7383,6 +7431,25 @@ class Setup : public QObject {
         Q_EMIT m_lifecycle_host->localDeviceChanged();
     }
 
+    /** @brief Make the lifecycle host a desktop's, whose window closes the app; set it before Main loads. */
+    Q_INVOKABLE void
+    setDesktopHost(bool desktop) {
+        m_lifecycle_host->desktop = desktop;
+        m_lifecycle_host->closeCalls.clear();
+        m_lifecycle_host->setSlowClose(false);
+    }
+
+    Q_INVOKABLE void
+    setSlowClose(bool slow) {
+        m_lifecycle_host->setSlowClose(slow);
+    }
+
+    /** @brief How often the lifecycle host was asked to "quit", to "keep" closing and to close "now". */
+    Q_INVOKABLE int
+    closeCalls(const QString& call) const {
+        return m_lifecycle_host->closeCalls.value(call).toInt();
+    }
+
     /** @brief Plug in a receiver kind ("usb", "airspy", "both" or empty) on both lifecycle hosts. */
     Q_INVOKABLE void
     setAttachedDeviceSource(const QString& source) {
@@ -9083,6 +9150,9 @@ class Setup : public QObject {
         host[QStringLiteral("audioRoute")] = QStringLiteral("System default");
         host[QStringLiteral("notificationPermissionNeeded")] = false;
         host[QStringLiteral("usesPlatformFontScaling")] = false;
+        host[QStringLiteral("closeQuits")] = false;
+        host[QStringLiteral("stopsWhileStarting")] = false;
+        host[QStringLiteral("closingSlowly")] = false;
         /* Why the last session stopped, empty while nothing has failed. */
         host[QStringLiteral("failureText")] = QString();
         /* The Android-only capabilities the settings screen hides rows on: a

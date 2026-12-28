@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief The decoder behind the desktop window: sessions that run inside this process, one at a time.
+ */
+
+#ifndef DSD_NEO_APPS_DSD_GUI_DECODER_HOST_DESKTOP_H_
+#define DSD_NEO_APPS_DSD_GUI_DECODER_HOST_DESKTOP_H_
+
+#include <QObject>
+#include <QPointer>
+#include <QStringList>
+#include <QtGlobal>
+#include <memory>
+#include <type_traits>
+#include <vector>
+
+#include "decoder_host.h"
+#include "engine_run.h"
+
+namespace dsd_gui {
+
+class QuitCoordinator;
+class SessionThread;
+
+/**
+ * Runs each session on a thread of its own and tells the UI how it stands. A session's thread is joined before the next
+ * one starts and before the host goes, never left behind.
+ *
+ * Running means the session's input is open and it takes commands, so the UI needs no later signal
+ * (signalsSessionInitialized() stays false).
+ */
+class DecoderHostDesktop : public dsd_qt::DecoderHost {
+    Q_OBJECT
+
+  public:
+    explicit DecoderHostDesktop(QObject* parent = nullptr);
+    /** Ends the session, if one runs, and waits for it. */
+    ~DecoderHostDesktop() override;
+
+    bool isRunning() const override;
+    bool engineBusy() const override;
+    SessionState sessionState() const override;
+    QString statusText() const override;
+    QString failureText() const override;
+    int inputFailureKind() const override;
+    int inputFailureCode() const override;
+    int terminalReason() const override;
+
+    /** Refused while a session has not ended yet, and once the app is closing. */
+    bool start(const QStringList& argv) override;
+    void stop() override;
+    /** @brief stop(), but not at the user's word: calls still queued for upload are sent first. */
+    void stopAfterUploads();
+    void dismissFailure() override;
+    void refresh() override;
+    bool quitApp() override;
+
+    bool
+    closeQuits() const override {
+        return true;
+    }
+
+    bool
+    stopsWhileStarting() const override {
+        return true;
+    }
+
+    bool closingSlowly() const override;
+    void keepClosing() override;
+    void closeNow() override;
+
+    /** @brief What closes the app; outlives the host or is taken back with nullptr. */
+    void setQuitCoordinator(QuitCoordinator* quit);
+
+    /** @brief Wait up to @p ms for the session to end, without the event loop; whether none runs then. */
+    bool waitForEnd(int ms);
+
+    /** @brief How the session stands on its own thread, which the UI may not have been told yet. */
+    RunStatus runForTest() const;
+
+    /** @brief The app is closing: start nothing more. A session that runs is left to stop(). */
+    void refuseStarts();
+
+  private:
+    /* A change the UI is still to hear of. */
+    struct Change {
+        SessionState state = Idle;
+        RunStatus run;
+    };
+
+    void endSession(bool abandonUploads);
+    void settle();
+    SessionState latest() const;
+    void publish(SessionState state, const RunStatus& run);
+    void apply(const Change& change);
+
+    std::unique_ptr<SessionThread> m_session;
+    quint64 m_sessionNumber = 0; // of the last one started
+    QPointer<QuitCoordinator> m_quit;
+    RunStatus m_result; // how the last session ended
+    SessionState m_state = Idle;
+
+    std::vector<Change> m_changes; // in order; the first is being told while m_telling
+    bool m_telling = false;
+    bool m_closing = false;
+};
+
+} // namespace dsd_gui
+
+#endif /* DSD_NEO_APPS_DSD_GUI_DECODER_HOST_DESKTOP_H_ */

@@ -77,6 +77,9 @@ Window {
         var receiverFailure = receiverStartFailure(false);
         if (receiverFailure.length)
             return receiverFailure;
+        // A desktop's decoder is in this process, and its text is the error itself.
+        if (host.closeQuits === true && hostFailure.length)
+            return hostFailure;
         return awaitingUsbAccess ? usbAccessText : qsTr("The source could not be started. Review its settings or open Details.");
     }
     /**
@@ -2238,6 +2241,12 @@ Window {
     // when the host can; and when background listening is off, stop first so the
     // radio does not keep playing from a window the user just dismissed.
     onClosing: function (close) {
+        // A desktop: the window is the app. Whatever is open closes with it, and the host ends the session first.
+        if (decoderHost.closeQuits === true) {
+            dropPendingStarts("close");
+            close.accepted = !decoderHost.quitApp();
+            return;
+        }
         // A handoff under way finishes even if the window goes to the background.
         if (!leavingSearch)
             cancelPendingRestart("window");
@@ -2583,7 +2592,7 @@ Window {
             return qsTr("“%1” decodes AM, which needs a radio source: network and file audio arrives already demodulated. Edit the source to correct it.").arg(name);
         if (["call-recording-option", "call-recording-static-wav", "fixed-stream-input", "extra-incomplete", "rtl-serial",
              "stop-generation", "extra-structure", "iq-capture-option", "iq-capture-file",
-             "iq-capture-request", "iq-capture-space", "iq-capture-route"].indexOf(built.error) >= 0 || mainRoot.receiverErrors.indexOf(built.error) >= 0)
+             "iq-capture-request", "iq-capture-space", "iq-capture-route", "window-option"].indexOf(built.error) >= 0 || mainRoot.receiverErrors.indexOf(built.error) >= 0)
             return built.errorText;
         if (built.error === "recording-missing")
             return qsTr("The recording for “%1” is missing. Edit the system and choose its recording again.").arg(name);
@@ -4219,6 +4228,31 @@ Window {
         onCloseConfirmed: {
             mainRoot.dropPendingStarts("close");
             restartCloser.begin();
+        }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Q"
+        context: Qt.ApplicationShortcut
+        enabled: decoderHost.closeQuits === true
+        onActivated: mainRoot.close()
+    }
+    ConfirmDialog {
+        id: closingSlowlyDialog
+        objectName: "closingSlowlyDialog"
+        title: qsTr("DSD-neo is still closing")
+        message: qsTr("It is waiting for the session to end or for a file to finish. If you close it now, the end of a recording or that file can be lost.")
+        confirmText: qsTr("Close now")
+        cancelText: qsTr("Keep waiting")
+        destructive: true
+        onConfirmed: decoderHost.closeNow()
+        onCancelled: decoderHost.keepClosing()
+    }
+    Connections {
+        target: decoderHost
+        ignoreUnknownSignals: true
+        function onClosingSlowlyChanged() {
+            closingSlowlyDialog.visible = decoderHost.closingSlowly === true;
         }
     }
 }

@@ -158,6 +158,9 @@ class UiController : public QObject {
      */
     Q_INVOKABLE void flushHistoryBeforeStart();
 
+    /** @brief A poll at once, for an app that closes: what the UI has by now is saved, whether the session has ended or not. */
+    void settleForQuit();
+
   Q_SIGNALS:
     void autoStartRequested(const QString& kind, const QString& uid, const QStringList& companions);
     void pollIntervalChanged();

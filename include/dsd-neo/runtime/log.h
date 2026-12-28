@@ -67,6 +67,9 @@ void dsd_neo_log_set_tap(dsd_neo_log_tap_fn fn, void* ctx);
  */
 void dsd_neo_log_capture_error(char* buf, size_t size);
 
+/** @brief Empty the calling thread's capture, if it has one: what it holds was got over, and the next error counts. */
+void dsd_neo_log_capture_forget(void);
+
 /**
  * @brief Write a formatted log message to the active log sink.
  *

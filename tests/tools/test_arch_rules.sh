@@ -38,7 +38,7 @@ check() {
   fi
 }
 
-for host in android/dsdneo_jni.cpp apps/dsd-cli/main.c; do
+for host in android/dsdneo_jni.cpp apps/dsd-cli/main.c apps/dsd-gui/engine_run.cpp; do
   # What a program that runs the engine needs.
   check pass "$host" '#include <dsd-neo/engine/engine.h>'
   check pass "$host" '#include <dsd-neo/io/rtl_device.h>'
@@ -67,6 +67,15 @@ check refuse android/main.cpp '#include <dsd-neo/ui/ui_async.h>'
 check refuse apps/dsd-cli/frontend.c '#include <QString>'
 check refuse apps/dsd-cli/frontend.c '#include <qobject.h>'
 check refuse apps/dsd-cli/frontend.c '#include <jni.h>'
+
+# Qt in the desktop window's program, but not in what runs or serves the engine there; leaving Qt's event loop is no exit().
+check pass apps/dsd-gui/main.cpp '#include <QString>'
+check pass apps/dsd-gui/main.cpp '    QCoreApplication::exit(0);'
+check refuse apps/dsd-gui/main.cpp '    exit(0);'
+check refuse apps/dsd-gui/main.cpp '#include <jni.h>'
+check refuse apps/dsd-gui/main.cpp '#include <dsd-neo/ui/ui_async.h>'
+check refuse apps/dsd-gui/engine_run.h '#include <QString>'
+check refuse apps/dsd-gui/console_capture.cpp '#include <qobject.h>'
 
 # Qt in the shell, but not in the parts tests build without it.
 check pass android/decoder_host_android.h '#include <QString>'

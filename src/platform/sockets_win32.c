@@ -208,6 +208,11 @@ dsd_socket_get_error(void) {
     return WSAGetLastError();
 }
 
+void
+dsd_socket_set_error(int code) {
+    WSASetLastError(code);
+}
+
 int
 dsd_socket_set_nonblocking(dsd_socket_t sock, int nonblock) {
     u_long mode = nonblock ? 1 : 0;

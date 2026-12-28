@@ -74,7 +74,8 @@ rules:
         - /android/third_party/**
         - /src/third_party/**
         # Qt's own input, QV4_GC_TIMELIMIT, which Qt reads from the process environment when it builds a QML engine.
-        # Only tests and the Qt Quick Test setup call it, before any thread starts; the Android app sets the variable
+        # Tests, the Qt Quick Test setup and the desktop window (one marked line) call it, before any thread starts; the
+        # Android app sets it
         # in QmlGcPolicy.kt instead, and android_main_writes_no_environment (tests/android/run_jvm_tests.py) keeps
         # it out of android/main.cpp.
         - /src/ui/qt/qml_gc_policy.h

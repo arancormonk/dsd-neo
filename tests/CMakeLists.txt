@@ -11993,7 +11993,7 @@ if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
             "-Wl,--wrap=rtl_stream_destroy"
             "-Wl,--wrap=dsd_rtl_stream_output_rate"
             "-Wl,--wrap=dsd_symbol_follow_stream_rate"
-            "-Wl,--wrap=Connect"
+            "-Wl,--wrap=ConnectBounded"
             "-Wl,--wrap=RigctlRebindPeer"
             "-Wl,--wrap=SetScanRowModulation"
             "-Wl,--wrap=RigctlMarkSessionPassband"
@@ -35016,10 +35016,135 @@ if(_DSD_TEST_LTO_BUILD)
     dsd_neo_test_lto_wrap_apply()
 endif()
 
+# The desktop window's sessions: the real bootstrap and engine, free of Qt, so every
+# build runs it.
+if(NOT ANDROID)
+    add_executable(
+        dsd-neo_test_gui_engine_run
+        gui/test_gui_engine_run.cpp
+        ${PROJECT_SOURCE_DIR}/apps/dsd-gui/engine_run.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_gui_engine_run
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/apps/dsd-gui
+    )
+    target_compile_definitions(
+        dsd-neo_test_gui_engine_run
+        PRIVATE
+            "DSD_NEO_TEST_IQ_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/iq\""
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_engine_run
+        PRIVATE
+            dsd-neo_engine
+            dsd-neo_app_control
+            dsd-neo_feature_rtlsdr
+            dsd-neo_feature_codec2
+            ${LIBS}
+            dsd-neo_test_support
+    )
+    add_test(NAME GUI_ENGINE_RUN COMMAND dsd-neo_test_gui_engine_run)
+    set_tests_properties(GUI_ENGINE_RUN PROPERTIES TIMEOUT 120)
+endif()
+if(DSD_ENABLE_QT_UI AND NOT ANDROID)
+    add_executable(dsd-neo_test_gui_decoder_host gui/test_gui_decoder_host.cpp)
+    target_include_directories(
+        dsd-neo_test_gui_decoder_host
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_decoder_host
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    add_test(NAME GUI_DECODER_HOST COMMAND dsd-neo_test_gui_decoder_host)
+    add_executable(
+        dsd-neo_test_gui_console_capture
+        gui/test_gui_console_capture.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_gui_console_capture
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_console_capture
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    add_test(NAME GUI_CONSOLE_CAPTURE COMMAND dsd-neo_test_gui_console_capture)
+    # A build without the radio pipeline plays no I/Q recording.
+    if(DSD_HAS_RADIO)
+        add_executable(dsd-neo_test_gui_session gui/test_gui_session.cpp)
+        target_include_directories(
+            dsd-neo_test_gui_session
+            PRIVATE
+                ${PROJECT_SOURCE_DIR}/include
+                ${PROJECT_SOURCE_DIR}/src/ui/qt
+        )
+        target_link_libraries(
+            dsd-neo_test_gui_session
+            PRIVATE dsd-neo_gui dsd-neo_test_support
+        )
+        add_test(
+            NAME GUI_SESSION
+            COMMAND dsd-neo_test_gui_session dmr_voice.iq
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/iq
+        )
+        set_tests_properties(
+            GUI_SESSION
+            PROPERTIES
+                ENVIRONMENT
+                    "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+                TIMEOUT 240
+        )
+    endif()
+    add_executable(dsd-neo_test_gui_quit gui/test_gui_quit.cpp)
+    target_include_directories(
+        dsd-neo_test_gui_quit
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_quit
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    add_test(NAME GUI_QUIT COMMAND dsd-neo_test_gui_quit)
+    add_executable(
+        dsd-neo_test_gui_single_instance
+        gui/test_gui_single_instance.cpp
+    )
+    target_link_libraries(
+        dsd-neo_test_gui_single_instance
+        PRIVATE dsd-neo_gui dsd-neo_test_support
+    )
+    add_test(NAME GUI_SINGLE_INSTANCE COMMAND dsd-neo_test_gui_single_instance)
+    add_test(NAME GUI_SELF_TEST COMMAND dsd-neo-gui --self-test)
+    set_tests_properties(
+        GUI_CONSOLE_CAPTURE
+        GUI_DECODER_HOST
+        GUI_QUIT
+        GUI_SELF_TEST
+        GUI_SINGLE_INSTANCE
+        PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+            TIMEOUT 120
+    )
+    # Its stores, where the platform reads these: the home folder of a package builder may not be writable.
+    set_property(
+        TEST GUI_SELF_TEST
+        APPEND
+        PROPERTY
+            ENVIRONMENT
+                "XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/gui_self_test/data"
+                "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/gui_self_test/config"
+                "XDG_CACHE_HOME=${CMAKE_CURRENT_BINARY_DIR}/gui_self_test/cache"
+    )
+endif()
+
 # Every executable behind the Qt UI CI jobs' test selection, as one target, so a
 # job on any platform builds what it runs without a list of names of its own.
 if(DSD_ENABLE_QT_UI)
     add_custom_target(dsd-neo_qt_ui_tests)
+    if(TARGET dsd-neo-gui)
+        add_dependencies(dsd-neo_qt_ui_tests dsd-neo-gui) # GUI_SELF_TEST runs it
+    endif()
     get_property(_dsd_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
     foreach(_dsd_test_target IN LISTS _dsd_test_targets)
         get_target_property(_dsd_test_type ${_dsd_test_target} TYPE)
@@ -35027,7 +35152,7 @@ if(DSD_ENABLE_QT_UI)
             _dsd_test_type STREQUAL "EXECUTABLE"
             AND _dsd_test_target
                 MATCHES
-                "^dsd-neo_test_(ui_qt_.*|runtime_log_tap|engine_trunk_scan_(scan_list|running_receiver))$"
+                "^dsd-neo_test_(ui_qt_.*|gui_.*|runtime_log_tap|engine_trunk_scan_(scan_list|running_receiver))$"
         )
             add_dependencies(dsd-neo_qt_ui_tests ${_dsd_test_target})
         endif()

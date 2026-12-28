@@ -290,7 +290,7 @@ dsd_socket_connect_bounded(dsd_socket_t sock, const struct sockaddr* addr, int a
         return -1;
     }
     if (error_code) {
-        *error_code = 0;
+        *error_code = g_connect_result != 0 ? 4711 : 0; /* learned of through SO_ERROR, not the last error */
     }
     return g_connect_result;
 }
@@ -369,6 +369,14 @@ dsd_socket_send(dsd_socket_t sock, const void* buf, size_t len, int flags) {
 int
 dsd_socket_get_error(void) {
     return g_send_errno;
+}
+
+/* What ConnectBounded() leaves for its caller. */
+static int g_error_set;
+
+void
+dsd_socket_set_error(int code) {
+    g_error_set = code;
 }
 
 uint64_t
@@ -570,20 +578,33 @@ test_connect_bounded_cancel_and_failures_close_the_socket(void) {
     reset_stubs();
     g_create_result = 85;
     g_connect_result = -1;
+    g_error_set = 0;
     assert(ConnectBounded("audio.example", 7359, 1, NULL, NULL) == DSD_INVALID_SOCKET);
+    assert(g_error_set == 4711);
     assert(g_close_count == 1);
     assert(g_closed_sock == 85);
 
     /* A lookup that fails opens no socket, and leaves nothing for a reconnect to reuse. */
     reset_stubs();
     g_resolve_result = -1;
+    g_error_set = 4711;
     assert(ConnectBounded("nowhere.invalid", 7360, 1, NULL, NULL) == DSD_INVALID_SOCKET);
+    assert(g_error_set == 0); /* no socket failed */
     assert(g_bounded_connect_count == 0);
     assert(g_close_count == 0);
     g_resolve_result = 0;
     g_create_result = 86;
     assert(ConnectBounded("nowhere.invalid", 7360, 0, NULL, NULL) == 86);
     assert(g_resolve_count == 2);
+
+    /* No socket to be had: that error, not the failed lookup's 0. */
+    reset_stubs();
+    g_create_result = DSD_INVALID_SOCKET;
+    g_send_errno = 4712;
+    g_error_set = 0;
+    assert(ConnectBounded("audio.example", 7360, 1, NULL, NULL) == DSD_INVALID_SOCKET);
+    assert(g_error_set == 4712);
+    g_send_errno = 0;
 
     reset_stubs();
     assert(ConnectBounded("", 7361, 1, NULL, NULL) == DSD_INVALID_SOCKET);

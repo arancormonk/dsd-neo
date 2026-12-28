@@ -126,6 +126,13 @@ dsd_neo_log_capture_error(char* buf, size_t size) {
 }
 
 extern "C" void
+dsd_neo_log_capture_forget(void) {
+    if (g_error_capture) {
+        g_error_capture[0] = '\0';
+    }
+}
+
+extern "C" void
 dsd_neo_log_set_sink(dsd_neo_log_sink_t sink) {
     g_log_sink.store((int)sink, std::memory_order_relaxed);
 }
@@ -202,7 +209,7 @@ log_write_va(dsd_console_kind kind, dsd_neo_log_level_t level, const char* forma
     if (level == LOG_LEVEL_ERROR) {
         (void)dsd_console_write_error(kind, out, std::strlen(out));
     } else {
-        (void)dsd_console_write(kind, out, std::strlen(out));
+        (void)dsd_console_write_log(kind, out, std::strlen(out));
     }
 }
 

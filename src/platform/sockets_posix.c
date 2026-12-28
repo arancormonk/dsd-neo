@@ -18,8 +18,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/ioctl.h>
-#include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -86,13 +86,8 @@ socket_wait_connect(dsd_socket_t sock, uint64_t deadline_ms, dsd_socket_cancel_f
         const uint64_t now_ms = dsd_time_monotonic_ms();
         const uint64_t left_ms = now_ms < deadline_ms ? deadline_ms - now_ms : 0U;
         const unsigned int wait_ms = left_ms > 100U ? 100U : (unsigned int)left_ms;
-        struct timeval wait = {0, (long)wait_ms * 1000L};
-        fd_set writable, errors;
-        FD_ZERO(&writable);
-        FD_ZERO(&errors);
-        FD_SET(sock, &writable);
-        FD_SET(sock, &errors);
-        const int ready = select(sock + 1, NULL, &writable, &errors, &wait);
+        struct pollfd pfd = {.fd = sock, .events = POLLOUT, .revents = 0};
+        const int ready = poll(&pfd, 1, (int)wait_ms);
         if (ready < 0) {
             code = dsd_socket_get_error();
             if (code != EINTR) {
@@ -120,7 +115,7 @@ dsd_socket_connect_bounded(dsd_socket_t sock, const struct sockaddr* addr, int a
     const uint64_t deadline_ms = dsd_time_monotonic_ms() + timeout_ms;
     int code = 0;
     int result = -1;
-    if (sock < 0 || sock >= FD_SETSIZE) {
+    if (sock < 0) {
         code = EINVAL;
         goto done;
     }
@@ -208,6 +203,11 @@ dsd_socket_shutdown(dsd_socket_t sock, int how) {
 int
 dsd_socket_get_error(void) {
     return errno;
+}
+
+void
+dsd_socket_set_error(int code) {
+    errno = code;
 }
 
 int

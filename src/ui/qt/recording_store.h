@@ -259,6 +259,9 @@ class RecordingStore : public QObject, public CallRecordingProvider, public Reco
     int removedByLimit() const;
     /** @brief Deletions asked for and waiting for a file's hold to end (an upload, the player, an export). */
     int deletesWaiting() const;
+    /** @brief Whether a delete accepted is still to be done, as of now: deletesWaiting() is told a pass later. Never waits:
+     * true as well while the worker is at the index or a file, so ask again. */
+    bool deleting() const;
     /** @brief Recordings the store failed to remove (asked for or by the limit) since the app started, or since
      * acknowledgeNotices(). */
     int deleteFailures() const;

@@ -162,8 +162,14 @@ class HeardTalkgroupStore : public QObject, public HeardTalkgroupSink {
     /** @brief Whether the latest state is not yet known to be on the disk. */
     bool dirty() const;
 
-    /** @brief Block until every queued write has finished. */
-    void waitForWrites();
+    /** @brief Block until every queued write has finished, up to @p ms (-1: however long). */
+    void waitForWrites(int ms = -1);
+
+    /** @brief Whether a write is queued or running. */
+    bool
+    writing() const {
+        return m_shared->pending.load() > 0;
+    }
 
 #ifdef DSD_NEO_TEST_HOOKS
     /** @brief Run @p hook on the worker before each write (empty clears it). */

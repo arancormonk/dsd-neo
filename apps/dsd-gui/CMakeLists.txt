@@ -1,0 +1,59 @@
+# The desktop window: the shared Qt Quick UI (src/ui/qt) over a decoder that runs in
+# this process. Built only with DSD_ENABLE_QT_UI=ON, never for Android, which has its
+# own shell (android/). Not installed yet.
+find_package(
+    Qt6
+    REQUIRED
+    COMPONENTS Core Gui Network Qml Quick
+)
+
+# All but main(), so the tests link what the program is made of.
+add_library(dsd-neo_gui STATIC)
+target_sources(
+    dsd-neo_gui
+    PRIVATE
+        console_capture.cpp
+        decoder_host_desktop.cpp
+        engine_run.cpp
+        quit_coordinator.cpp
+        quit_signals.cpp
+        self_test.cpp
+        single_instance.cpp
+        startup_message.cpp
+)
+set_target_properties(dsd-neo_gui PROPERTIES AUTOMOC ON)
+target_include_directories(
+    dsd-neo_gui
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_gui
+    PUBLIC dsd-neo_ui_qt Qt6::Network
+    PRIVATE
+        dsd-neo_warnings
+        dsd-neo_engine
+        dsd-neo_app_control
+        dsd-neo_feature_rtlsdr
+        dsd-neo_feature_codec2
+        ${LIBS}
+)
+
+add_executable(dsd-neo-gui main.cpp)
+# On Windows a window program: started from Explorer it opens no console.
+set_target_properties(dsd-neo-gui PROPERTIES WIN32_EXECUTABLE ON)
+target_link_libraries(
+    dsd-neo-gui
+    PRIVATE
+        dsd-neo_warnings
+        dsd-neo_gui
+        dsd-neo_engine
+        dsd-neo_app_control
+        dsd-neo_feature_rtlsdr
+        dsd-neo_feature_codec2
+        ${LIBS}
+)
+target_include_directories(
+    dsd-neo-gui
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+)

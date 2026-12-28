@@ -140,7 +140,9 @@ connect_apply_options(dsd_socket_t sockfd) {
        connection that cannot be protected must not reach Send(). */
     const int no_sigpipe = 1;
     if (dsd_socket_setsockopt(sockfd, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe)) != 0) {
+        const int why = dsd_socket_get_error();
         LOG_ERROR("ERROR disabling SIGPIPE on control socket\n");
+        dsd_socket_set_error(why); /* the caller passes it on */
         return -1;
     }
 #endif
@@ -209,6 +211,7 @@ connect_bounded_resolve(const char* hostname, int portno, int resolve, struct so
     }
     if (dsd_socket_resolve(hostname, portno, addr) != 0) {
         LOG_ERROR("ERROR, no such host as %s\n", hostname);
+        dsd_socket_set_error(0); /* no socket failed, and what an earlier call left is not why */
         return -1;
     }
     return 0;
@@ -226,7 +229,9 @@ ConnectBounded(const char* hostname, int portno, int resolve, dsd_socket_cancel_
     }
     dsd_socket_t sockfd = dsd_socket_create(AF_INET, SOCK_STREAM, 0);
     if (sockfd == DSD_INVALID_SOCKET) {
+        const int why = dsd_socket_get_error();
         LOG_ERROR("ERROR opening socket\n");
+        dsd_socket_set_error(why); /* the log can have changed it */
         return DSD_INVALID_SOCKET;
     }
     int code = 0;
@@ -235,11 +240,14 @@ ConnectBounded(const char* hostname, int portno, int resolve, dsd_socket_cancel_
         != 0) {
         LOG_ERROR("ERROR connecting socket to %s:%d\n", hostname, portno);
         dsd_socket_close(sockfd);
+        dsd_socket_set_error(code); /* the caller says why, as after Connect() */
         return DSD_INVALID_SOCKET;
     }
     // cppcheck-suppress knownConditionTrueFalse -- SO_NOSIGPIPE setup can fail on macOS/BSD only.
     if (connect_apply_options(sockfd) != 0) {
+        const int why = dsd_socket_get_error();
         dsd_socket_close(sockfd);
+        dsd_socket_set_error(why);
         return DSD_INVALID_SOCKET;
     }
     connect_note_address(hostname, portno, &serveraddr);

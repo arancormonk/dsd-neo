@@ -52,6 +52,17 @@ Item {
         id: quarterSecond
         interval: 250
     }
+    // Due before and after the reading line's 250 ms. Timers fire in the order they are due, however late the host is.
+    Timer {
+        id: beforeReadingLine
+        interval: 200
+        onTriggered: testCase.readingLineSeen.push(testCase.item("fileBrowserReading").visible)
+    }
+    Timer {
+        id: afterReadingLine
+        interval: 300
+        onTriggered: testCase.readingLineSeen.push(testCase.item("fileBrowserReading").visible)
+    }
 
     TestCase {
         id: testCase
@@ -62,6 +73,7 @@ Item {
         readonly property string storagePath: "/storage/emulated/0"
         readonly property string adbAccessLine: "adb shell appops set --uid io.github.arancormonk.dsdneo MANAGE_EXTERNAL_STORAGE allow"
         property var screen: null
+        property var readingLineSeen: []
 
         function access(fields) {
             var reading = {declared: true, granted: false, route: "settings", apiLevel: 36, rootsGeneration: 1};
@@ -244,23 +256,24 @@ Item {
             compare(screen.rootRows.length, 2, "the new answer replaces the old");
         }
 
+        // Whether the reading line shows 200 ms and 300 ms into the read that @p start asks for.
+        function readingLineAround(start) {
+            readingLineSeen = [];
+            beforeReadingLine.start();
+            start();
+            afterReadingLine.start();
+            tryVerify(function () { return readingLineSeen.length === 2; }, 5000, "both moments have passed");
+            return readingLineSeen;
+        }
         function test_reading_line_after_250ms() {
             makeScreen();
-            open();
+            compare(readingLineAround(open), [false, true], "Reading folder… once the read takes a moment, not before");
             var line = item("fileBrowserReading");
-            wait(200);
-            verify(!line.visible, "no reading line in the first 250 ms");
-            wait(100);
-            verify(line.visible, "Reading folder… once the read takes a moment");
             compare(line.text, "Reading folder…");
             answerRoots(standardRoots());
             verify(!line.visible, "gone with the answer");
 
-            openRoot("storage");
-            wait(200);
-            verify(!line.visible, "a folder read has the same delay");
-            wait(100);
-            verify(line.visible);
+            compare(readingLineAround(function () { openRoot("storage"); }), [false, true], "a folder read has the same delay");
             answerListing([]);
             verify(!line.visible);
         }

@@ -383,6 +383,13 @@ RecordingStore::~RecordingStore() {
     m_storageReads->fetch_add(1U, std::memory_order_release);
 }
 
+bool
+RecordingStore::deleting() const {
+    // The worker holds the lock while the disk removes a file, which can take long: the GUI does not wait for it.
+    const std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
+    return !lock.owns_lock() || !m_deleteQueue.isEmpty();
+}
+
 void
 RecordingStore::setRoots(const QStringList& roots) {
     const std::lock_guard<std::mutex> lock(m_mutex);

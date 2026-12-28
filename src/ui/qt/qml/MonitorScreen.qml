@@ -4249,7 +4249,9 @@ Item {
         // for good instead of moving it to the next site.
         readonly property bool switchStopping: decoderHost.switchStopping === true
         text: decoderHost.sessionState === 3 && !switchStopping ? qsTr("Stopping…") : screen.system && screen.system.sourceType === "file" ? qsTr("Stop replay") : qsTr("Stop listening")
-        enabled: (!decoderHost.transitioning || switchStopping) && !keySheet.visible
+        // 1 is DecoderHost.Starting.
+        readonly property bool startStoppable: decoderHost.sessionState === 1 && decoderHost.stopsWhileStarting === true
+        enabled: (!decoderHost.transitioning || switchStopping || startStoppable) && !keySheet.visible
         onClicked: decoderHost.stop()
     }
     // #647 D1a: the session's receiver. Healthy: its name and status. Lost:

@@ -485,6 +485,18 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
      */
     void saveNow();
 
+    /** @brief Whether a save is queued or running. */
+    bool
+    saving() const {
+        return m_savesInFlight > 0;
+    }
+
+    /** @brief Block until the queued saves have been written, up to @p ms. @return whether they were. */
+    bool
+    waitForSaves(int ms) {
+        return m_savePool.waitForDone(ms);
+    }
+
   public Q_SLOTS:
     /** @brief The recording store's news: the recordings of @p fragments changed; their rows re-read their roles. */
     void recordingFragmentsChanged(const QStringList& fragments);

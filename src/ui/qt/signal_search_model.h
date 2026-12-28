@@ -188,6 +188,8 @@ class SignalSearchModel : public QObject {
     Q_INVOKABLE bool saveExport(int token, const QString& reference);
     /** Drop the pending export @p token (its picker was cancelled); another token is left alone. */
     Q_INVOKABLE void discardExport(int token);
+    /** Whether an accepted saveExport() is still being written. */
+    bool exportBusy() const;
     void refresh();
   Q_SIGNALS:
     void rangesChanged();

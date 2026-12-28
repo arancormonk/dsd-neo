@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief One window per user's data (apps/dsd-gui/single_instance.h), with real processes: this program starts itself.
+ */
+
+#include <QByteArray>
+#include <QChar>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QIODevice>
+#include <QList>
+#include <QLocalSocket>
+#include <QObject>
+#include <QProcess>
+#include <QString>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QtLogging>
+#include <dsd-neo/platform/platform.h>
+#include <memory>
+#include <stdio.h>
+#include <vector>
+
+#if !DSD_PLATFORM_WIN_NATIVE
+#include <sys/stat.h>
+#endif
+
+#include "single_instance.h"
+
+using dsd_gui::SingleInstance;
+using Claim = SingleInstance::Claim;
+
+namespace {
+
+int g_failures = 0;
+
+void
+check(const char* label, bool cond) {
+    if (!cond) {
+        qWarning("FAIL: %s", label);
+        g_failures++;
+    }
+}
+
+/* The child: claims @p root, says how that went, and as the owner stays until its input closes. "close" makes it answer
+   as a window that is closing. */
+int
+run_child(const QStringList& args) {
+    SingleInstance instance(args.at(2).split(QLatin1Char('|')), args.at(3).toUtf8());
+    bool closing = false;
+    instance.setClosing([&closing] { return closing; });
+    QObject::connect(&instance, &SingleInstance::raiseRequested, [] {
+        puts("asked");
+        fflush(stdout);
+    });
+    const Claim claim = instance.claim(args.at(4).toInt());
+    static const char* const names[] = {"owner", "raised", "elsewhere", "nostores"};
+    puts(names[static_cast<int>(claim)]);
+    fflush(stdout);
+    if (claim != Claim::Owner) {
+        return 0;
+    }
+    closing = args.at(5) == QStringLiteral("closing");
+    // A closing owner leaves by itself; any other when it is ended.
+    QTimer::singleShot(closing ? 1500 : 60000, QCoreApplication::instance(), &QCoreApplication::quit);
+    return QCoreApplication::exec();
+}
+
+using Child = std::unique_ptr<QProcess>;
+
+Child
+start(const QString& root, const char* setting, int waitMs = 10000, const char* mode = "open",
+      const QString& runtime = QString()) {
+    auto child = std::make_unique<QProcess>();
+    if (!runtime.isEmpty()) {
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("XDG_RUNTIME_DIR"), runtime);
+        child->setProcessEnvironment(environment);
+    }
+    child->setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    child->start(QCoreApplication::applicationFilePath(),
+                 {QStringLiteral("--child"), root, QString::fromLatin1(setting), QString::number(waitMs),
+                  QString::fromLatin1(mode)});
+    return child;
+}
+
+QByteArray
+line_of(const Child& child) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!child->canReadLine() && timer.elapsed() < 20000) {
+        if (!child->waitForReadyRead(200) && child->state() == QProcess::NotRunning && !child->canReadLine()) {
+            return "gone";
+        }
+    }
+    return child->readLine().trimmed();
+}
+
+void
+end(const Child& child) {
+    child->kill();
+    check("a child ends", child->waitForFinished(10000));
+}
+
+void
+test_the_second_brings_the_first_forward(const QString& root) {
+    const Child first = start(root, "here");
+    check("first: owner", line_of(first) == "owner");
+    const Child second = start(root, "here");
+    check("second: raised", line_of(second) == "raised");
+    check("second: the first is asked", line_of(first) == "asked");
+    const Child other = start(root, "there");
+    check("other place: elsewhere", line_of(other) == "elsewhere");
+    (void)second->waitForFinished(10000);
+    (void)other->waitForFinished(10000);
+    end(first); // killed: it lets go of nothing itself
+    const Child next = start(root, "here");
+    check("after a crash: owner", line_of(next) == "owner");
+    const Child again = start(root, "here");
+    check("after a crash: it answers", line_of(again) == "raised");
+    (void)again->waitForFinished(10000);
+    end(next);
+}
+
+void
+test_a_closing_owner_is_waited_for(const QString& root) {
+    const Child first = start(root, "here", 10000, "closing");
+    check("closing: owner", line_of(first) == "owner");
+    const Child second = start(root, "here");
+    check("closing: the second becomes the owner", line_of(second) == "owner");
+    check("closing: the first has left", first->waitForFinished(10000));
+    end(second);
+}
+
+/* All at once: one owner, and everyone else reaches it. */
+void
+test_a_race(const QString& root) {
+    std::vector<Child> children;
+    children.reserve(6);
+    for (int i = 0; i < 6; i++) {
+        children.push_back(start(root, "here"));
+    }
+    int owners = 0;
+    int raised = 0;
+    for (const Child& child : children) {
+        const QByteArray said = line_of(child);
+        owners += said == "owner" ? 1 : 0;
+        // The owner may have said "asked" only after "owner", so the first line tells.
+        raised += said == "raised" ? 1 : 0;
+    }
+    check("race: one owner", owners == 1);
+    check("race: the others reach it", raised == 5);
+    for (const Child& child : children) {
+        if (child->state() != QProcess::NotRunning) {
+            child->kill();
+        }
+        (void)child->waitForFinished(10000);
+    }
+}
+
+void
+test_two_folders_are_two_apps(const QString& a, const QString& b) {
+    const Child first = start(a, "here");
+    const Child second = start(b, "here");
+    check("two folders: two owners", line_of(first) == "owner" && line_of(second) == "owner");
+    end(first);
+    end(second);
+}
+
+/* What killed owners leave outside their folders goes with the next owner that ends well. */
+void
+tidy(const QString& root) {
+    SingleInstance instance({root}, "tidy");
+    check("tidy", instance.claim() == Claim::Owner);
+}
+
+/* Two starts whose environments name other runtime folders still meet. */
+void
+test_other_runtime_folders(const QString& root) {
+    const Child first = start(root, "here", 10000, "open", QStringLiteral("/no/such/folder"));
+    check("runtime: owner", line_of(first) == "owner");
+    const Child second = start(root, "here");
+    check("runtime: raised all the same", line_of(second) == "raised");
+    (void)second->waitForFinished(10000);
+    end(first);
+    const Child third = start(root, "here", 10000, "open", QStringLiteral("/no/such/folder"));
+    check("runtime: taken over", line_of(third) == "owner");
+    end(third);
+    const Child last = start(root, "here", 10000, "closing", QStringLiteral("/no/such/folder"));
+    check("runtime: one that ends well", line_of(last) == "owner" && last->waitForFinished(10000));
+}
+
+#if !DSD_PLATFORM_WIN_NATIVE
+/* A named pipe where the note goes, which nobody writes to or reads: it holds no start up. */
+void
+test_a_pipe_for_a_note(const QString& root) {
+    check("pipe: folder", QDir().mkpath(root));
+    const QByteArray note = QFile::encodeName(root + QStringLiteral("/window.socket"));
+    check("pipe: made", mkfifo(note.constData(), S_IRUSR | S_IWUSR) == 0);
+    const Child first = start(root, "here");
+    check("pipe: owner", line_of(first) == "owner");
+    check("pipe: replaced", QFileInfo(QFile::decodeName(note)).isFile());
+    (void)QFile::remove(QFile::decodeName(note));
+    check("pipe: made again", mkfifo(note.constData(), S_IRUSR | S_IWUSR) == 0);
+    const Child second = start(root, "here");
+    check("pipe: raised all the same", line_of(second) == "raised");
+    (void)second->waitForFinished(10000);
+    end(first);
+    tidy(root);
+
+    const QString other = root + QStringLiteral("/other");
+    QFile file(other);
+    check("link: its target", file.open(QIODevice::WriteOnly) && file.write("kept") == 4);
+    file.close();
+    check("link: made", QFile::link(other, QFile::decodeName(note)));
+    {
+        SingleInstance instance({root}, "link");
+        check("link: owner", instance.claim() == Claim::Owner);
+        check("link: replaced", !QFileInfo(QFile::decodeName(note)).isSymLink());
+    }
+    check("link: its target is as it was", file.open(QIODevice::ReadOnly) && file.readAll() == "kept");
+
+    const QByteArray lock = QFile::encodeName(root + QStringLiteral("/window.lock"));
+    check("pipe: for a lock", mkfifo(lock.constData(), S_IRUSR | S_IWUSR) == 0);
+    SingleInstance refused({root}, "pipe");
+    check("pipe: no lock of it", refused.claim() == Claim::NoStores);
+}
+#endif
+
+/* Two data folders with one settings folder are one app: the settings have one writer too. */
+void
+test_a_shared_folder(const QString& a, const QString& b, const QString& shared) {
+    const Child first = start(a + QLatin1Char('|') + shared, "here");
+    check("shared: owner", line_of(first) == "owner");
+    const Child second = start(b + QLatin1Char('|') + shared, "here");
+    check("shared: the other start reaches it", line_of(second) == "raised");
+    (void)second->waitForFinished(10000);
+    // It let go of the folder it could have.
+    const Child third = start(b, "here");
+    check("shared: nothing is held by halves", line_of(third) == "owner");
+    end(third);
+    end(first);
+}
+
+/* Peers that say nothing, or never end their line, are dropped; a start beside them is answered. */
+void
+test_silent_peers(const QString& root) {
+    SingleInstance instance({root}, "here");
+    int asked = 0;
+    QObject::connect(&instance, &SingleInstance::raiseRequested, [&asked] { asked++; });
+    check("silent: owner", instance.claim() == Claim::Owner);
+    QLocalSocket silent;
+    QLocalSocket endless;
+    silent.connectToServer(instance.nameForTest());
+    endless.connectToServer(instance.nameForTest());
+    check("silent: connect", silent.waitForConnected(5000) && endless.waitForConnected(5000));
+    endless.write("no end");
+    endless.flush();
+    const Child beside = start(root, "here");
+    QElapsedTimer timer;
+    timer.start();
+    const auto waiting = [&] {
+        return beside->state() != QProcess::NotRunning || silent.state() != QLocalSocket::UnconnectedState
+               || endless.state() != QLocalSocket::UnconnectedState;
+    };
+    while (waiting() && timer.elapsed() < 20000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 20);
+    }
+    check("silent: dropped", !waiting());
+    check("silent: the start beside them is answered", beside->readAll().trimmed() == "raised" && asked == 1);
+}
+
+/* A process killed while it made its lock leaves an empty one: taken over once it is old, never while it is new. */
+void
+test_an_empty_lock(const QString& root) {
+    check("empty: set up", QDir().mkpath(root));
+    QFile lock(root + QStringLiteral("/window.lock"));
+    check("empty: made", lock.open(QIODevice::WriteOnly));
+    lock.close();
+    {
+        SingleInstance fresh({root}, "here");
+        check("empty: a new one is somebody's", fresh.claim(0) == Claim::Elsewhere);
+    }
+    check("empty: aged",
+          lock.open(QIODevice::ReadWrite)
+              && lock.setFileTime(QDateTime::currentDateTimeUtc().addSecs(-60), QFileDevice::FileModificationTime));
+    lock.close();
+    SingleInstance instance({root}, "here");
+    check("empty: an old one is nobody's", instance.claim(5000) == Claim::Owner);
+}
+
+/* A folder that cannot be made. */
+void
+test_no_stores(const QString& root) {
+    QFile file(root + QStringLiteral("/file"));
+    check("no stores: set up", file.open(QIODevice::WriteOnly));
+    file.close();
+    SingleInstance instance({root, root + QStringLiteral("/file/below")}, "here");
+    check("no stores: said", instance.claim(100) == Claim::NoStores);
+}
+
+} // namespace
+
+int
+main(int argc, char** argv) {
+    const QCoreApplication app(argc, argv);
+    if (QCoreApplication::arguments().value(1) == QStringLiteral("--child")) {
+        return run_child(QCoreApplication::arguments());
+    }
+    const QTemporaryDir dir;
+    if (!dir.isValid()) {
+        return 1;
+    }
+    // Names a user folder can have.
+    test_the_second_brings_the_first_forward(dir.filePath(QStringLiteral("D\u00e9v #1 50%/data")));
+    test_a_closing_owner_is_waited_for(dir.filePath("b"));
+    for (int i = 0; i < 3; i++) {
+        test_a_race(dir.filePath(QStringLiteral("race%1").arg(i)));
+    }
+    test_two_folders_are_two_apps(dir.filePath("c"), dir.filePath("d"));
+    test_other_runtime_folders(dir.filePath("j"));
+#if !DSD_PLATFORM_WIN_NATIVE
+    test_a_pipe_for_a_note(dir.filePath("k"));
+#endif
+    test_a_shared_folder(dir.filePath("e"), dir.filePath("f"), dir.filePath("g"));
+    test_silent_peers(dir.filePath("h"));
+    test_an_empty_lock(dir.filePath("i"));
+    test_no_stores(dir.path());
+    for (const QString& root : {QStringLiteral("D\u00e9v #1 50%/data"), QStringLiteral("b"), QStringLiteral("race0"),
+                                QStringLiteral("race1"), QStringLiteral("race2"), QStringLiteral("c"),
+                                QStringLiteral("d"), QStringLiteral("e"), QStringLiteral("f"), QStringLiteral("g")}) {
+        tidy(dir.filePath(root));
+    }
+    if (g_failures == 0) {
+        qInfo("GUI_SINGLE_INSTANCE: all passed");
+    }
+    return g_failures == 0 ? 0 : 1;
+}

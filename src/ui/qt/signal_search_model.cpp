@@ -1066,6 +1066,11 @@ SignalSearchModel::discardExport(int token) {
     m_export->discard(token);
 }
 
+bool
+SignalSearchModel::exportBusy() const {
+    return m_export->busy();
+}
+
 void
 signal_search_follow_limits(QObject* context, const AppPrefs* prefs) {
     const auto apply = [prefs]() {
