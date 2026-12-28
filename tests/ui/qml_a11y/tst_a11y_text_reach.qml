@@ -261,7 +261,8 @@ Item {
             }},
             {file: "SiteChooserSheet"},
             {file: "SiteSheet"},
-            {file: "SpectrumScreen"},
+            // As opened it still waits for its first frame; with every branch shown it has one, or the scale has no labels.
+            {file: "SpectrumScreen", ready: function () { return spectrum.hasData; }},
             {file: "SquelchSheet"},
             // Issue #828: one notice of each kind, through the production list.
             {file: "StoreNoticeCard", open: function (card) {
@@ -497,6 +498,18 @@ Item {
                 item.open();
             item.visible = true;
         }
+        // Until no name has changed for a while. One look follows: what is unread then is reported, not tried again.
+        function waitForQuietNames() {
+            for (var i = 0; i < 50; ++i) {
+                testContext.startAccessibilityCount();
+                wait(100);
+                var said = testContext.accessibilityCount().types["NameChanged"] || 0;
+                testContext.stopAccessibilityCount();
+                if (!said)
+                    return;
+            }
+            fail("the names never come to rest");
+        }
         function reveal(item) {
             var kids = item.children || [];
             for (var i = 0; i < kids.length; ++i) {
@@ -651,6 +664,8 @@ Item {
         function test_3_every_branch_shown(data) {
             var item = build(data.spec);
             open(item, data.spec);
+            if (data.spec.ready !== undefined)
+                tryVerify(data.spec.ready, 5000, data.spec.file + " has what it shows");
             // Every branch shown at once changes what moving readings show without a step; a short period lets
             // their names catch up before the walk.
             Ui.Navigation.speechPeriodMs = 10;
@@ -659,8 +674,9 @@ Item {
             Ui.Navigation.layers = [];
             Ui.Navigation.modals = isSheet(item) ? [item] : [];
             waitForRendering(host);
-            // A group whose rows the reveal rebuilt names them once the rebuild is over (SpeechPacer).
-            wait(40);
+            // A group whose rows the reveal rebuilt names them once the rebuild is over (SpeechPacer), later where timers
+            // are late.
+            waitForQuietNames();
             Ui.Navigation.speechPeriodMs = 5000;
             everyBranchShown = true;
             try {

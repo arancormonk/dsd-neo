@@ -494,8 +494,9 @@ Item {
             tryVerify(function () { return nameOf(status) === status.text; }, period + 500, nameOf(status));
             stepPace();
             // The gate opens: at once. Just after a step (the setting changing) an update alone waits.
+            var before = nameOf(value);
             set({effectiveSquelchMarginDb: 13, configuredSquelchMarginDb: 13});
-            wait(30);
+            tryVerify(function () { return nameOf(value) !== before; }, 100, "the setting is heard at once: " + before);
             set({squelchAutoStatus: "quieting 31 dB"});
             wait(30);
             verify(nameOf(value).indexOf("quieting 31 dB") < 0, "an update alone waits: " + nameOf(value));

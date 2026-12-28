@@ -37,7 +37,8 @@ Item {
 
         function init() {
             // The intake's bindings and Main's routing run in every case: any warning is a defect.
-            failOnWarning(/./);
+            // Any but one: on Windows Qt says so when a folder it watches is deleted, as an import's is with it.
+            failOnWarning(/^(?!QFileSystemWatcher: FindNextChangeNotification failed)/);
             testContext.useLifecycleHost(true);
             testContext.resetBackup();
             testContext.resetHostPlayback();
@@ -709,11 +710,11 @@ Item {
                 verify(replayFiles.copying);
             } else if (data.tag === "recording save") {
                 testContext.holdRecordingTransfers(true);
-                verify(decoderHost.saveRecording({selection: 1, paths: [path], names: [], sizes: [0], mtimeSecs: [0], mtimeNanos: [0]}, "file://" + path + ".copy"));
+                verify(decoderHost.saveRecording({selection: 1, paths: [path], names: [], sizes: [0], mtimeSecs: [0], mtimeNanos: [0]}, testContext.fileUrl(path + ".copy")));
                 verify(decoderHost.recordingTransferActive);
             } else {
                 testContext.holdRecordingTransfers(true);
-                verify(decoderHost.exportRecordings({selection: 2, paths: [path], names: ["a.csv"], bytes: 10, sizes: [0], mtimeSecs: [0], mtimeNanos: [0]}, "file://" + path + ".zip"));
+                verify(decoderHost.exportRecordings({selection: 2, paths: [path], names: ["a.csv"], bytes: 10, sizes: [0], mtimeSecs: [0], mtimeNanos: [0]}, testContext.fileUrl(path + ".zip")));
                 verify(decoderHost.recordingTransferActive);
             }
             testContext.emitIncomingDocument(path);

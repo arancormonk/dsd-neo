@@ -313,7 +313,6 @@ jobs:
 
   # The Qt frontend and its tests, built with the Qt the APK ships and run on macOS. The
   # job above builds without Qt. Runs on push as well, for the same warm ccache.
-  # The QML suites run on Linux only so far.
   qt-ui-tests-arm64:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
@@ -597,7 +596,7 @@ jobs:
           # The leftover check runs whatever ctest returned; the step fails with the ctest status, else the check status.
           ctest_status=0
           ctest --preset dev-debug --no-tests=error -R '^(UI_QT_|ENGINE_TRUNK_SCAN_SCAN_LIST$|ENGINE_TRUNK_SCAN_RUNNING_RECEIVER(_LEVEL)?$)' \
-            -LE '^qml$' --parallel 3 --output-on-failure || ctest_status=$?
+            --parallel 3 --output-on-failure || ctest_status=$?
           check_status=0
           tools/check_test_tmp_leftovers.sh build/dev-debug || check_status=$?
           if [ "$ctest_status" -ne 0 ]; then exit "$ctest_status"; fi

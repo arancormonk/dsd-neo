@@ -5290,7 +5290,22 @@ class Setup : public QObject {
   public:
     /* QUICK_TEST_MAIN_WITH_SETUP builds this object before the application and every engine, which
      * is when the collector policy has to be in place. */
-    Setup() { dsd_qt::applyQmlGcPolicy(); }
+    Setup() {
+        dsd_qt::applyQmlGcPolicy();
+        /* The controls style the app pins (ui_apply_style()), not the platform's own: the Windows and macOS styles are
+         * native ones, which warn about every customised control and take their sizes from the system. */
+        if (!qEnvironmentVariableIsSet("QT_QUICK_CONTROLS_STYLE")) {
+            qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
+        }
+#ifdef Q_OS_WIN
+        /* The offscreen platform reads its fonts from one folder there, and warns when Qt's own lib/fonts is missing,
+         * which Qt no longer ships. */
+        if (!qEnvironmentVariableIsSet("QT_QPA_FONTDIR")) {
+            // Qt reads it as wide text; the narrow call would take the UTF-8 for the system's code page.
+            (void)_wputenv_s(L"QT_QPA_FONTDIR", QString::fromUtf8(DSD_QML_FONT_DIR).toStdWString().c_str());
+        }
+#endif
+    }
 
     ~Setup() override {
         dsd_state_ext_free_all(m_talkgroup_state.get());
@@ -6960,6 +6975,12 @@ class Setup : public QObject {
         return path;
     }
 
+    /** @brief The file:// reference of the local file at @p path, as Qt's own dialogs write one: "#" and "%" escaped. */
+    Q_INVOKABLE static QString
+    fileUrl(const QString& path) {
+        return QUrl::fromLocalFile(path).toString();
+    }
+
     /** @brief A disposable fixture of @p bytes zero bytes (sparse where it can be), for the import size limits. */
     Q_INVOKABLE QString
     writeSizedFixture(const QString& name, double bytes) const {
@@ -7272,6 +7293,12 @@ class Setup : public QObject {
         m_host_readings->locationAccessValue = access;
         m_import_host->locationAccessValue = access;
         m_initializing_host->locationAccessValue = access;
+    }
+
+    /** @brief Real time that only goes forward, in ms: for how long something has held, whatever the clock is set to. */
+    Q_INVOKABLE double
+    monotonicMs() const {
+        return static_cast<double>(dsd_realtime_mono_ms());
     }
 
     /** @brief #786: the monotonic time in ms GPS roaming reads (its clock in these cases), and the stream's fixAtMs. */
@@ -8483,6 +8510,17 @@ class Setup : public QObject {
               QStringLiteral("IBMPlexMono-Medium.ttf")}) {
             QFontDatabase::addApplicationFont(QStringLiteral(DSD_QML_FONT_DIR "/") + file);
         }
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        /* The offscreen platform's default family is one macOS does not have ("Sans Serif"): Qt warns when it looks for
+         * another in its place, which fails whichever case runs then. On Windows it is whichever comes first in the
+         * folder (the monospaced one), and fonts are fully hinted unless told otherwise: every letter as wide as a whole
+         * number of pixels, so a line of text runs up to 4% wider than the face is drawn elsewhere and wraps at other
+         * widths. */
+        QFont font = QGuiApplication::font();
+        font.setFamily(QStringLiteral("IBM Plex Sans"));
+        font.setHintingPreference(QFont::PreferNoHinting);
+        QGuiApplication::setFont(font);
+#endif
 
         /* Issue #782: the qml_a11y cases measure what an accessibility client would receive, so accessibility has to
          * be on before any engine or item exists. Controls attach their accessible objects only once it is on, and
@@ -8542,7 +8580,11 @@ class Setup : public QObject {
         m_talkgroups->refresh(m_talkgroup_opts.get(), m_talkgroup_state.get());
 
         QQmlContext* ctx = engine->rootContext();
-        ctx->setContextProperty(QStringLiteral("uiDir"), QStringLiteral(DSD_QML_UI_DIR));
+        /* A URL, as the cases' own relative import of the folder resolves to: a bare Windows path is no Loader source
+         * (its drive is read as a scheme), and a screen loaded by another URL gets its own Theme and Navigation. */
+        ctx->setContextProperty(QStringLiteral("uiDir"),
+                                QUrl::fromLocalFile(QFileInfo(QStringLiteral(DSD_QML_UI_DIR)).absoluteFilePath())
+                                    .toString(QUrl::FullyEncoded));
         ctx->setContextProperty(QStringLiteral("callHistory"), store);
         ctx->setContextProperty(QStringLiteral("historyView"), historyView);
         ctx->setContextProperty(QStringLiteral("monitorView"), monitorView);

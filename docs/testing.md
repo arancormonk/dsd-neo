@@ -4935,8 +4935,12 @@ binary, which drives the real `.qml` screens through Qt Quick Test, so they also
 need the **QuickTest** module — both its CMake package and its QML plugin, which
 Debian and Ubuntu package separately as `qml6-module-qttest`. Both are probed, and
 those tests are left unregistered with a configure-time `STATUS` message when either
-is missing, rather than failing the whole project's configure step. Two of them,
-`UI_QT_QML_CALL_LISTS` and `UI_QT_QML_A11Y_CHURN`, carry the CTest label `qml`.
+is missing, rather than failing the whole project's configure step. `UI_QT_QML_CALL_LISTS`
+stands for five tests, `UI_QT_QML_CALL_LISTS_1` to `_5`: every file of `tests/ui/qml`,
+dealt out in turn, so a new file runs without being named anywhere. They and
+the other QML suites carry the CTest label `qml`. On Windows, CI runs the QML
+suites in an optimized build with the release Qt; the Debug one needs about 25 times
+as long for them.
 
 ```sh
 cmake --preset dev-debug -DDSD_ENABLE_QT_UI=ON
@@ -4946,10 +4950,11 @@ ctest --preset dev-debug -L qml --output-on-failure
 
 CI runs these tests on Linux (`Qt UI tests (host Qt)` in `android-ci`, and again with ASan and UBSan), macOS (`macOS •
 Qt UI tests (arm64)` in `macos-ci`) and Windows (`Windows • Qt UI tests (MSVC x64)` in `windows-pr`, whose push-side
-twin in `windows-ctest-seed` fills its caches), each with the Qt version the APK ships. The suites labelled `qml` run on
-Linux only so far. Every job builds the target `dsd-neo_qt_ui_tests`, which takes in each `dsd-neo_test_ui_qt_*`
-executable by its name, so a new test needs no workflow change. Qt for Windows comes from Qt's own archives, pinned in
-`tools/ci-dependency-pins.env` and installed by `tools/ci_fetch_qt_windows.sh`; the other two use aqtinstall.
+twin in `windows-ctest-seed` fills its caches), each with the Qt version the APK ships. The ASan and UBSan job leaves
+out the suites labelled `qml`. Every job builds the target `dsd-neo_qt_ui_tests`, which takes in each
+`dsd-neo_test_ui_qt_*` executable by its name, so a new test needs no workflow change. Qt for Windows comes from Qt's
+own archives, pinned in `tools/ci-dependency-pins.env` and installed by `tools/ci_fetch_qt_windows.sh`; the other two
+use aqtinstall.
 
 A Qt test that touches files keeps to what all three platforms share:
 
@@ -4973,6 +4978,12 @@ a case calls `testContext.localTimeZoneIs("America/Los_Angeles")`, which checks 
 native and JavaScript offsets at the dates the fixtures use, and skips what needs the
 zone when it is false (a run started by hand without `TZ`, or Windows, whose C runtime
 reads no IANA name in `TZ`).
+
+The suites look the same to a case on every platform: the test context pins the controls style the app pins, and on
+Windows, where the offscreen platform has no fonts of its own and hints them fully, it loads the app's fonts unhinted. A
+case names a local file with `testContext.fileUrl(path)`, never `"file://" + path`: a Windows path needs a third slash, or
+its drive is read as a host. Load a screen from `uiDir`, which is the same URL as the case's own import of the folder; a
+screen loaded by another spelling gets its own `Theme` and `Navigation`.
 
 `UI_QT_DISPLAY_SCALE` (the Android display-size follow) uses Qt's private
 `Qt6::GuiPrivate` module, whose Linux package needs the XKB development files

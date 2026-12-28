@@ -270,7 +270,8 @@ DecoderHost::licenseFiles() const {
 QString
 DecoderHost::licenseFileText(const QString& name) const {
     QFile file(noticeDirectory() + QLatin1Char('/') + name);
-    if (notice_path_ok(name) && licenseFiles().contains(name) && file.open(QIODevice::ReadOnly)) {
+    // As text: a file packaged on Windows can end its lines with "\r\n", which the viewer would not give back alike.
+    if (notice_path_ok(name) && licenseFiles().contains(name) && file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         return QString::fromUtf8(file.readAll());
     }
     return QStringLiteral("This file is missing from the package.");

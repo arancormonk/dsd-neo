@@ -227,7 +227,7 @@ Item {
             var picker = item("csvPrimaryPicker");
             compare(picker.mode, "open");
             verify(picker.visible);
-            answer("file://" + path, "Standalone map.csv");
+            answer(testContext.fileUrl(path), "Standalone map.csv");
             tryCompare(completion, "count", 1);
             verify(completion.signalArguments[0][0].ok);
             // The provider's own name for the document, which for a local
@@ -251,7 +251,7 @@ Item {
             openSheet();
             item("csvChooseFile_0").clicked();
             var path = testContext.writeFixtureCsv("picked-keys.csv", "id,value\n1,12345\n");
-            answer("file://" + path, "picked-keys.csv");
+            answer(testContext.fileUrl(path), "picked-keys.csv");
             compare(completion.count, 0);
             item("csvCompleteBundle").clicked();
             tryCompare(completion, "count", 1);
@@ -438,7 +438,7 @@ Item {
             item("csvLibraryChoice_" + hexIndex + "_0").clicked();
             item("csvChooseFile_" + decimalIndex).clicked();
             // Desktop file:// selections can identify a known library kind.
-            answer("file://" + hex, "hex.csv");
+            answer(testContext.fileUrl(hex), "hex.csv");
             verify(item("csvCompleteBundle").enabled);
             item("csvCompleteBundle").clicked();
             tryVerify(function () { return !flow.copying; }, 5000, "the retry answers");
@@ -452,7 +452,7 @@ Item {
             verify(item("csvCompanionWarning_" + decimalIndex).text.indexOf("hex.csv is a hex key file; this bundle expects decimal keys") >= 0);
             compare(importedFiles.count, 2);
             item("csvChooseFile_" + decimalIndex).clicked();
-            answer("file://" + dec, "decimal.csv");
+            answer(testContext.fileUrl(dec), "decimal.csv");
             compare(flow.companions[hexKey], hex);
             item("csvCompleteBundle").clicked();
             tryCompare(completion, "count", 1);
@@ -687,7 +687,7 @@ Item {
             compare(completion.signalArguments[0][1].target, "first");
             verify(cancelledIds().indexOf(first) >= 0, "the first pick's request was cancelled");
             var path = testContext.writeFixtureCsv("context-map.csv", "channel,frequency\n1,851012500\n");
-            answer("file://" + path, "Context map.csv");
+            answer(testContext.fileUrl(path), "Context map.csv");
             tryCompare(completion, "count", 2);
             verify(completion.signalArguments[1][0].ok);
             compare(completion.signalArguments[1][1].target, "second");
@@ -709,7 +709,7 @@ Item {
             verify(cancelledIds().indexOf(id) >= 0);
             verify(!item("csvPrimaryPicker").visible);
             var path = testContext.writeFixtureCsv("late-map.csv", "channel,frequency\n1,851012500\n");
-            testContext.answerDocumentPicked(id, "file://" + path, "late-map.csv", false);
+            testContext.answerDocumentPicked(id, testContext.fileUrl(path), "late-map.csv", false);
             compare(completion.count, 1);
             compare(importedFiles.count, 0, "the late file was not imported");
         }
@@ -740,7 +740,7 @@ Item {
             generation++;
             if (data.tag === "picked") {
                 var path = testContext.writeFixtureCsv("unwanted-map.csv", "channel,frequency\n1,851012500\n");
-                answer("file://" + path, "unwanted-map.csv");
+                answer(testContext.fileUrl(path), "unwanted-map.csv");
             } else {
                 testContext.answerDocumentUnavailable(requestId(), "noResult");
             }
@@ -758,7 +758,7 @@ Item {
         function test_an_update_without_a_row_is_refused(data) {
             var path = testContext.writeFixtureCsv("orphan-update.csv", "id,mode,name\n1,A,One\n");
             flow.pick("group", data.context);
-            answer("file://" + path, "orphan-update.csv");
+            answer(testContext.fileUrl(path), "orphan-update.csv");
             tryCompare(completion, "count", 1);
             var result = completion.signalArguments[0][0];
             verify(!result.ok);
@@ -961,17 +961,17 @@ Item {
             tryCompare(dialog, "visible", true);
             // Qt's accept() takes the platform dialog's own selection, which a
             // test cannot set: say accepted() with the file, then close.
-            dialog.selectedFile = "file://" + hex;
+            dialog.selectedFile = testContext.fileUrl(hex);
             dialog.accepted();
             dialog.close();
-            compare(desktop.companions[first], "file://" + hex);
+            compare(desktop.companions[first], testContext.fileUrl(hex));
             compare(desktop.companionNames[first], "hex.csv");
             desktop.chooseFile(second);
             tryCompare(dialog, "visible", true);
             dialog.accept();
-            verify(desktop.companions[second] !== "file://" + hex, "the other slot's file came back");
+            verify(desktop.companions[second] !== testContext.fileUrl(hex), "the other slot's file came back");
             verify(!desktop.companions[second]);
-            compare(desktop.companions[first], "file://" + hex, "the earlier choice stays");
+            compare(desktop.companions[first], testContext.fileUrl(hex), "the earlier choice stays");
             compare(desktop.companionNotice, "No file came back from the picker. Try again.");
             verify(desktop.active);
             compare(spy.count, 0);

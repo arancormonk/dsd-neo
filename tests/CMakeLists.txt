@@ -7708,13 +7708,40 @@ if(DSD_ENABLE_QT_UI)
         # daylight saving, so the date cases can assert literal local dates. TZ is set here, before the process starts,
         # never by the running suite (docs/testing.md, "Environment variables in tests"). Not on Windows, whose C
         # runtime reads no IANA name in TZ: there testContext.localTimeZoneIs() is false and those cases skip.
+        # Qt's messages go to stderr by name: a Windows program without a console sends them to a debugger, and a test that
+        # Qt itself ends would leave no word.
         set(_dsd_qml_test_env
-            "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+            "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1"
         )
         if(NOT WIN32)
             list(APPEND _dsd_qml_test_env "TZ=America/Los_Angeles")
         endif()
-        add_test(NAME UI_QT_QML_CALL_LISTS COMMAND dsd-neo_test_ui_qt_qml)
+        # UI_QT_QML_CALL_LISTS: every file of ui/qml, in five processes that run beside each other. One process for all of
+        # them took longer than all other tests together. Every fifth file goes to one, so a new file finds its place.
+        file(
+            GLOB_RECURSE _dsd_qml_files
+            CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/ui/qml/tst_*.qml"
+        )
+        list(SORT _dsd_qml_files)
+        set(_dsd_qml_call_lists)
+        foreach(_part RANGE 1 5)
+            set(_dsd_qml_part_${_part} "")
+            list(APPEND _dsd_qml_call_lists UI_QT_QML_CALL_LISTS_${_part})
+        endforeach()
+        set(_part 1)
+        foreach(_file IN LISTS _dsd_qml_files)
+            string(APPEND _dsd_qml_part_${_part} "${_file}\n")
+            math(EXPR _part "${_part} % 5 + 1")
+        endforeach()
+        foreach(_part RANGE 1 5)
+            set(_list "${CMAKE_CURRENT_BINARY_DIR}/qml-part-${_part}.qmltests")
+            file(WRITE "${_list}" "${_dsd_qml_part_${_part}}")
+            add_test(
+                NAME UI_QT_QML_CALL_LISTS_${_part}
+                COMMAND dsd-neo_test_ui_qt_qml -input "${_list}"
+            )
+        endforeach()
         add_test(
             NAME UI_QT_QML_ACTION_MENU
             COMMAND
@@ -7847,17 +7874,15 @@ if(DSD_ENABLE_QT_UI)
             PROPERTY DSD_QT_FOUNDATION_QML_TESTS
         )
         set_tests_properties(
-            UI_QT_QML_CALL_LISTS
+            ${_dsd_qml_call_lists}
             PROPERTIES REQUIRED_FILES "${_DSD_QT_FOUNDATION_QML_TESTS}"
         )
         # Headless by construction: no window server and no GPU on a CI runner,
         # and the software renderer keeps the run off the host's GL stack
         # entirely.
         set_tests_properties(
-            UI_QT_QML_CALL_LISTS
-            PROPERTIES
-                LABELS qml
-                ENVIRONMENT "${_dsd_qml_test_env};QT_FORCE_STDERR_LOGGING=1"
+            ${_dsd_qml_call_lists}
+            PROPERTIES LABELS qml ENVIRONMENT "${_dsd_qml_test_env}"
         )
     endif()
 endif()

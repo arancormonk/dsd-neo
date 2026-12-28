@@ -735,7 +735,7 @@ Item {
             compare(dialog.fileMode, 0, "FileDialog.OpenFile");
             compare(callNames(), [], "the host is not asked");
             var path = testContext.writeFixtureCsv("Talk groups.csv", "tg,name\n1,Dispatch\n");
-            dialog.selectedFile = "file://" + path;
+            dialog.selectedFile = testContext.fileUrl(path);
             compare(dialog.selectedFiles.length, 1, "the fixture file is selected");
             var reference = dialog.selectedFile.toString();
             // dialog.accept() would take the platform dialog's own selection,
@@ -817,7 +817,7 @@ Item {
             picker.open();
             tryVerify(function () { return dialog.visible; }, 2000);
             var path = testContext.writeFixtureCsv("first.csv", "tg,name\n1,Dispatch\n");
-            dialog.selectedFile = "file://" + path;
+            dialog.selectedFile = testContext.fileUrl(path);
             picker.open();
             tryVerify(function () { return dialog.visible; }, 2000, "open again");
             verify(picker.visible);

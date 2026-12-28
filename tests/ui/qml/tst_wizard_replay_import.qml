@@ -92,9 +92,9 @@ Item {
             var watch = Qt.createQmlObject("import QtTest; SignalSpy { signalName: \"visibleChanged\" }", root);
             watch.target = progress;
             item("wizardReplayBrowse").clicked();
-            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, "file://" + path, "browse-capture.wav", false);
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, testContext.fileUrl(path), "browse-capture.wav", false);
             compare(testContext.replayCalls().begins, 1);
-            compare(testContext.replayCalls().reference, "file://" + path);
+            compare(testContext.replayCalls().reference, testContext.fileUrl(path));
             verify(!progress.visible, "no copy shows for a local file");
             verify(item("wizardReplayBrowse").enabled);
             verify(item("wizardContinue").inputValid, "Continue does not flicker off");

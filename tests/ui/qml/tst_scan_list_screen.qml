@@ -178,16 +178,14 @@ Item {
 
         // ---- issue #829: the target CSV pick belongs to the list it was asked for ----
 
-        // A local file's URL on every platform: a Windows path ("C:/...") needs
-        // the third slash, or Qt reads its drive as the URL's host.
-        function fileUrl(path) {
-            return "file://" + (path.charAt(0) === "/" ? "" : "/") + path;
-        }
-        function targetsFile(name) {
+        function targetsPath(name) {
             var path = testContext.writeFixtureCsv(name,
                 "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes\none,p25-conventional,851500000,,,,\n");
             verify(path.length > 0);
-            return fileUrl(path);
+            return path;
+        }
+        function targetsFile(name) {
+            return testContext.fileUrl(targetsPath(name));
         }
         function clearLibrary() {
             while (importedFiles.count)
@@ -239,7 +237,7 @@ Item {
         }
         function test_newer_choice_survives_a_late_pick(data) {
             try {
-                var library = testContext.importNamed(targetsFile("library-targets.csv").substring(7), "Library.csv", "trunkTargets");
+                var library = testContext.importNamed(targetsPath("library-targets.csv"), "Library.csv", "trunkTargets");
                 verify(library.ok);
                 screen.importTargets();
                 var id = testContext.lastDocumentRequest().id;
@@ -297,7 +295,7 @@ Item {
         function pickTargets(name, content) {
             screen.importTargets();
             var path = testContext.writeFixtureCsv(name, content);
-            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, fileUrl(path), name, false);
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, testContext.fileUrl(path), name, false);
             tryCompare(findChild(screen, "targetCsvImport"), "active", false, 5000);
         }
         function refuseTargets() {
@@ -427,15 +425,17 @@ Item {
             chooseTargetCsvMode();
             screen.advancedOpen = true;
             var scroll = findChild(screen, "scanListScroll");
-            tryVerify(function () { return scroll.contentHeight > scroll.height + 400; }, 5000, "a page long enough to scroll");
-            // Once Advanced has finished opening: a height still changing reveals the focused control.
+            // Once Advanced has finished opening: a height still changing reveals the focused control. The same height for
+            // twice the opening's 150 ms: two looks alike can both come before it begins, on the page as it was.
             var settled = -1;
+            var since = 0;
             tryVerify(function () {
-                var same = scroll.contentHeight === settled;
-                settled = scroll.contentHeight;
-                return same;
-            }, 5000, "the layout settles");
-            wait(50);
+                if (scroll.contentHeight !== settled) {
+                    settled = scroll.contentHeight;
+                    since = testContext.monotonicMs();
+                }
+                return testContext.monotonicMs() - since >= 300 && settled > scroll.height + 400;
+            }, 5000, "a page long enough to scroll, at rest");
             screen.showImportProblem("Could not import scroll.csv: bad header");
             verify(screen.importRevealPending);
             scroll.movementStarted();
@@ -443,7 +443,7 @@ Item {
             // Down past the import line, as the user's own scroll leaves it.
             scroll.contentY = scroll.contentHeight - scroll.height;
             var at = scroll.contentY;
-            verify(at > 400);
+            verify(at > 400, "scrolled " + at + " of " + scroll.contentHeight + " in " + scroll.height);
             screen.revealValidation();
             wait(100);
             fuzzyCompare(scroll.contentY, at, 1, "the scroll stays where the user put it");

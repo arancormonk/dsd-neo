@@ -48,6 +48,11 @@ Item {
         }
     }
 
+    Timer {
+        id: quarterSecond
+        interval: 250
+    }
+
     TestCase {
         id: testCase
         name: "FileBrowserScreen"
@@ -723,7 +728,11 @@ Item {
             entryRow(storagePath + "/dmr.csv").activate();
             var handoff = last("requestFileHandoff");
             verify(screen.opening, "the file is being opened");
-            wait(300);
+            verify(!line.visible, "a quick one says nothing");
+            // A timer of the same 250 ms beside it: where timers are late, both are.
+            quarterSecond.restart();
+            tryCompare(quarterSecond, "running", false, 5000);
+            wait(50);
             verify(line.visible, "a hand-off that takes a moment says so");
             compare(line.text, "Opening dmr.csv…");
             verify(!item("fileBrowserReading").visible, "not as a folder read");

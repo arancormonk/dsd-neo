@@ -103,7 +103,7 @@ Item {
             verify(!flow.active, "closing the editor ended the pick");
             var path = testContext.writeFixtureCsv("late-main-targets.csv",
                 "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes\none,p25-conventional,851500000,,,,\n");
-            testContext.answerDocumentPicked(id, "file://" + path, "late.csv", false);
+            testContext.answerDocumentPicked(id, testContext.fileUrl(path), "late.csv", false);
             compare(importedFiles.count, count, "nothing was imported");
             compare(editor.draft.targetSource, "entries");
         }

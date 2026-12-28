@@ -127,7 +127,8 @@ test_files_listed_and_read_one_at_a_time() {
     host.folder = dir.path() + QStringLiteral("/doc");
     CHECK(write_file(host.folder + QStringLiteral("/LICENSE"), "GNU GENERAL PUBLIC LICENSE fixture\n"), "fixture");
     CHECK(write_file(host.folder + QStringLiteral("/licenses/Qt-NOTICES.txt"), "Qt notice fixture\n"), "fixture");
-    CHECK(write_file(host.folder + QStringLiteral("/licenses/Added-NOTICES.txt"), "Added notice fixture\n"), "fixture");
+    CHECK(write_file(host.folder + QStringLiteral("/licenses/Added-NOTICES.txt"), "Added notice\r\nfixture\r\n"),
+          "fixture");
     CHECK(write_file(host.folder + QStringLiteral("/licenses/unlisted.txt"), "Unlisted fixture\n"), "fixture");
     CHECK(write_file(dir.path() + QStringLiteral("/outside.txt"), "Outside fixture\n"), "fixture");
     CHECK(write_file(host.folder + QStringLiteral("/notice-index.txt"),
@@ -143,8 +144,8 @@ test_files_listed_and_read_one_at_a_time() {
     CHECK(host.licenseFileText(QStringLiteral("LICENSE")) == QStringLiteral("GNU GENERAL PUBLIC LICENSE fixture\n"),
           "a listed file reads as its text");
     CHECK(host.licenseFileText(QStringLiteral("licenses/Added-NOTICES.txt"))
-              == QStringLiteral("Added notice fixture\n"),
-          "a notice the index adds is read with no change to the app");
+              == QStringLiteral("Added notice\nfixture\n"),
+          "a notice the index adds is read with no change to the app, its Windows line ends as any other");
     const QString missing = QStringLiteral("This file is missing from the package.");
     CHECK(host.licenseFileText(QStringLiteral("licenses/gone.txt")) == missing,
           "a file the index names but the package lacks reads as missing");

@@ -698,28 +698,39 @@ Item {
             monitor.setDetailsExpanded(true);
             testContext.setMetric("snrValid", true);
             waitForRendering(app.contentItem);
-            wait(30);
+            // Until the names the new reading changes have been said, which a late timer puts off.
+            for (var said = 1, looks = 0; said && looks < 100; ++looks) {
+                testContext.startAccessibilityCount();
+                wait(50);
+                said = typed(testContext.accessibilityCount(), "NameChanged");
+                testContext.stopAccessibilityCount();
+            }
+            compare(said, 0, "the names come to rest");
             testContext.startAccessibilityCount();
             testContext.tickMetrics(20);
             wait(50);
             var steady = testContext.accessibilityCount();
             compare(typed(steady, "NameChanged"), 0, churn(steady));
             testContext.stopAccessibilityCount();
-            Ui.Navigation.speechPeriodMs = 100;
+            // Long beside a tick, so the two rates stay apart on a host whose 10 ms wait takes 40.
+            var pace = 400;
+            Ui.Navigation.speechPeriodMs = pace;
             testContext.startAccessibilityCount();
-            var changes = 40;
-            var start = Date.now();
-            for (var t = 0; t < changes; ++t) {
-                // From 9.0 dB to 36.3 dB and a CFO from 0 Hz to -1443 Hz: the readings change width as well as value.
-                testContext.setMetric("snrDb", 9 + t * 0.7);
-                testContext.setMetric("cfoHz", (t % 2 ? 1 : -1) * t * 37);
+            var changes = 0;
+            var start = testContext.monotonicMs();
+            // Over eight periods, so a pace twice as fast shows, and at least 40 ticks, so one rename a tick does.
+            while (changes < 40 || testContext.monotonicMs() - start < 8 * pace) {
+                // From 9.0 dB up and a CFO from 0 Hz to thousands: the readings change width as well as value.
+                testContext.setMetric("snrDb", 9 + changes * 0.1);
+                testContext.setMetric("cfoHz", (changes % 2 ? 1 : -1) * changes * 37);
+                ++changes;
                 wait(10);
             }
-            var elapsed = Date.now() - start;
+            var elapsed = testContext.monotonicMs() - start;
             var counts = testContext.accessibilityCount();
             testContext.stopAccessibilityCount();
             var strip = findChild(monitor, "signalStrip");
-            var last = Number(9 + (changes - 1) * 0.7).toFixed(1) + " dB";
+            var last = Number(9 + (changes - 1) * 0.1).toFixed(1) + " dB";
             tryVerify(function () {
                 return testContext.accessibleNode(strip).name.indexOf("SNR " + last) >= 0;
             }, 1000, "the strip catches up: " + testContext.accessibleNode(strip).name);
@@ -730,9 +741,9 @@ Item {
             compare(typed(counts, "ObjectShow") + typed(counts, "ObjectHide"), 0, churn(counts));
             compare(typed(counts, "LocationChanged"), 0, JSON.stringify(counts.chains));
             var renames = renamesByOwner(counts);
-            var most = Math.min(Math.ceil(elapsed / 100) + 1, changes / 4);
+            var most = Math.min(Math.ceil(elapsed / pace) + 1, changes / 4);
             verify(renames.signalStrip >= 1 && renames.signalStrip <= most, "the strip renamed " + renames.signalStrip
-                   + " times for " + changes + " ticks in " + elapsed + " ms (at most " + most + "): "
+                   + " times for " + changes + " ticks in " + Math.round(elapsed) + " ms (at most " + most + "): "
                    + JSON.stringify(renames));
             verify(renames.monitorDetailsRow >= 1 && renames.monitorDetailsRow <= most, "the summary redescribed "
                    + renames.monitorDetailsRow + " times: " + JSON.stringify(renames));
