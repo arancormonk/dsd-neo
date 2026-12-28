@@ -14,6 +14,7 @@
 #include <QList>
 #include <QQmlApplicationEngine>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QString>
 #include <QStringList>
 #include <QThread>
@@ -68,13 +69,15 @@ files_busy(const QQmlApplicationEngine& engine) {
            || says(engine, &dsd_qt::CallHistoryModel::saving) || says(engine, &dsd_qt::HeardTalkgroupStore::writing);
 }
 
-/* The folders whose files have one writer: the app's data, and the settings, which another data folder can share. */
+/* The folders whose files have one writer: the app's data, and the settings and the exports in the making, which another
+   data folder can share. */
 QStringList
 owned_folders() {
     // The file's name alone: opened here, it would be read before it is this process's, and before it is repaired.
     const QString settings = dsd_qt::settings_file_path(QSettings::IniFormat, dsd_qt::AppPrefs::settingsOrganization(),
                                                         dsd_qt::AppPrefs::settingsApplication());
-    return {dsd_qt::json_store_root(), QFileInfo(settings).path()};
+    return {dsd_qt::json_store_root(), QFileInfo(settings).path(),
+            QStandardPaths::writableLocation(QStandardPaths::CacheLocation)};
 }
 
 /* The process ends after @p ms, unless it has by then: the last resort for a disk or a reader that never answers. */
@@ -87,7 +90,7 @@ end_within(int ms, int code) {
 }
 
 dsd_gui::QuitSteps
-quit_steps(dsd_gui::DecoderHostDesktop& host, const QQmlApplicationEngine& engine) {
+quit_steps(dsd_gui::DecoderHostDesktop& host, const QQmlApplicationEngine& engine, int code) {
     dsd_gui::QuitSteps steps;
     steps.refuseStarts = [&host] { host.refuseStarts(); };
     steps.stopSession = [&host](bool byUser) {
@@ -117,11 +120,11 @@ quit_steps(dsd_gui::DecoderHostDesktop& host, const QQmlApplicationEngine& engin
     };
     steps.filesBusy = [&engine] { return files_busy(engine); };
     // exit(), not quit(): that one asks the window first, which asks the coordinator.
-    steps.quit = [] { QCoreApplication::exit(0); };
-    steps.endWithin = [](int ms) { end_within(ms, 0); };
-    steps.endNow = [] {
+    steps.quit = [code] { QCoreApplication::exit(code); };
+    steps.endWithin = [code](int ms) { end_within(ms, code); };
+    steps.endNow = [code] {
         dsd_qt::DiagnosticsLog::flushAtQuit(); // bounded
-        std::_Exit(0);
+        std::_Exit(code);
     };
     return steps;
 }
@@ -202,7 +205,8 @@ main(int argc, char* argv[]) {
     if (!dsd_qt::ui_load(*engine, host.get())) {
         return 1;
     }
-    dsd_gui::QuitCoordinator quit(quit_steps(*host, *engine));
+    dsd_gui::QuitCoordinator quit(
+        quit_steps(*host, *engine, selfTest.asked ? 1 : 0)); // a self-test cut short has not passed
     host->setQuitCoordinator(&quit);
     if (!dsd_gui::watch_quit_signals(&quit, [&quit](int number) { quit.requestOrQuitNow(number == SIGINT); })) {
         LOG_WARN("The window could not take over the quit signals; they end it at once.\n");

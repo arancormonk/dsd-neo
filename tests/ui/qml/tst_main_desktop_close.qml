@@ -93,6 +93,22 @@ Item {
             compare(testContext.closeCalls("quit"), 1);
         }
 
+        // A source that never answers is given up with Stop while it starts; Android's Stop waits for the start.
+        function test_stop_while_starting_data() {
+            return [{tag: "desktop", desktop: true}, {tag: "android", desktop: false}];
+        }
+        function test_stop_while_starting(data) {
+            load(data.desktop);
+            var monitor = named("monitorScreen");
+            monitor.visible = true;
+            testContext.setLifecyclePhase(1);
+            compare(decoderHost.sessionState, 1);
+            compare(findChild(monitor, "stopListeningButton").enabled, data.desktop);
+            testContext.setLifecyclePhase(3);
+            verify(!findChild(monitor, "stopListeningButton").enabled, "once is enough");
+            testContext.setLifecyclePhase(0);
+        }
+
         // A start refused for an option the window owns says which to remove, not only that something is wrong.
         function test_an_owned_option_is_named() {
             load(true);

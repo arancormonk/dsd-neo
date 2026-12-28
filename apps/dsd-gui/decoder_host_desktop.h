@@ -63,6 +63,11 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
         return true;
     }
 
+    bool
+    stopsWhileStarting() const override {
+        return true;
+    }
+
     bool closingSlowly() const override;
     void keepClosing() override;
     void closeNow() override;
@@ -72,6 +77,9 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
 
     /** @brief Wait up to @p ms for the session to end, without the event loop; whether none runs then. */
     bool waitForEnd(int ms);
+
+    /** @brief How the session stands on its own thread, which the UI may not have been told yet. */
+    RunStatus runForTest() const;
 
     /** @brief The app is closing: start nothing more. A session that runs is left to stop(). */
     void refuseStarts();
@@ -85,8 +93,9 @@ class DecoderHostDesktop : public dsd_qt::DecoderHost {
     QPointer<QuitCoordinator> m_quit;
     RunStatus m_result; // how the last session ended
     SessionState m_state = Idle;
-    SessionState m_told = Idle; // the state the last signals told of
-    quint64 m_change = 0;       // counts the calls of publish() that had something to tell
+    SessionState m_told = Idle;     // the state the last signals told of
+    SessionState m_toldText = Idle; // and its text, which goes first
+    quint64 m_change = 0;           // counts the calls of publish() that had something to tell
     bool m_closing = false;
 };
 

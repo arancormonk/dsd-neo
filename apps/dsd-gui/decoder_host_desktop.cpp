@@ -165,6 +165,7 @@ DecoderHostDesktop::stopAfterUploads() {
 void
 DecoderHostDesktop::endSession(bool abandonUploads) {
     if (!m_session) {
+        dismissFailure(); // a Retry stops what failed first, and starts again from Idle
         return;
     }
     // Its records are synced as they are written from here on, so a restart right after finds them (as on Android).
@@ -235,9 +236,12 @@ DecoderHostDesktop::publish(SessionState state, const RunStatus& run) {
     if (!isLast() || m_told == state) {
         return isLast();
     }
-    Q_EMIT statusTextChanged();
-    if (!isLast()) {
-        return false;
+    if (m_toldText != state) {
+        m_toldText = state; // before the signal: a slot that refreshes finds it told
+        Q_EMIT statusTextChanged();
+        if (!isLast()) {
+            return false;
+        }
     }
     const bool activeChanged = active(m_told) != active(state);
     m_told = state;
@@ -288,6 +292,11 @@ DecoderHostDesktop::waitForEnd(int ms) {
     }
     refresh();
     return true;
+}
+
+RunStatus
+DecoderHostDesktop::runForTest() const {
+    return m_session ? m_session->session().status() : m_result;
 }
 
 void

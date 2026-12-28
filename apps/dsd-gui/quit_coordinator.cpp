@@ -26,6 +26,10 @@ QuitCoordinator::request(bool byUser) {
     setTaking(Taking::AMoment);
     m_steps.refuseStarts();
     m_steps.stopSession(byUser);
+    if (!byUser) {
+        m_steps
+            .settle(); // whoever ends the app may not wait for the uploads: what the UI has is saved now, the rest later
+    }
     m_poll.start();
     m_slow.start();
     return true;
@@ -43,9 +47,8 @@ QuitCoordinator::requestOrQuitNow(bool byUser) {
 void
 QuitCoordinator::endOfDesktopSession() {
     (void)request(false);
-    const bool ended = m_steps.waitForEnd(kSessionEndMs);
-    if (!m_settled) {
-        m_settled = ended; // what the UI has so far is saved either way
+    if (m_steps.waitForEnd(kSessionEndMs) && !m_settled) {
+        m_settled = true;
         m_steps.settle();
     }
     m_steps.waitForSaves(kSessionSaveMs);

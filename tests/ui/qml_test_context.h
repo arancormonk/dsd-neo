@@ -831,6 +831,11 @@ class ImportOnlyHost : public dsd_qt::DecoderHost {
     }
 
     bool
+    stopsWhileStarting() const override {
+        return desktop;
+    }
+
+    bool
     quitApp() override {
         countClose(QStringLiteral("quit"));
         return desktop;
@@ -9146,6 +9151,7 @@ class Setup : public QObject {
         host[QStringLiteral("notificationPermissionNeeded")] = false;
         host[QStringLiteral("usesPlatformFontScaling")] = false;
         host[QStringLiteral("closeQuits")] = false;
+        host[QStringLiteral("stopsWhileStarting")] = false;
         host[QStringLiteral("closingSlowly")] = false;
         /* Why the last session stopped, empty while nothing has failed. */
         host[QStringLiteral("failureText")] = QString();

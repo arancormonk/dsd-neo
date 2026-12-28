@@ -60,6 +60,9 @@ Generated (do not edit/commit):
     read, decide who has the stores; the local sockets beside them only ask the holder to come forward. A start from
     another desktop session, or with another `DSD_NEO_CONFIG`, is told so.
   - `console_capture.*` (no Qt): the decoder's stderr text for Diagnostics, by `dsd_console_set_tap()`.
+  - Known limits: two starts with folders of their own that share one explicit `DSD_NEO_CONFIG` both save into it, as two
+    command lines do; in Diagnostics a log message can stand before decoder text printed just ahead of it (each has its own
+    way there, as on Android); a disk that stops answering while the UI reads or writes a store holds the window.
   - `startup_message.*`: why no window opens, in a small one of its own.
   - `self_test.*`: `--self-test[=file.png]` opens the window on this platform, waits for a drawn frame and quits. Its
     stores are its own and are removed.

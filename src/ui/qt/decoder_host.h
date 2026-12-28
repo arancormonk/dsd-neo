@@ -127,6 +127,7 @@ class DecoderHost : public QObject {
     /* GPS site roaming (#786): the Stopping on screen is a roaming switch's, which a user stop() still ends for good. */
     Q_PROPERTY(bool switchStopping READ switchStopping NOTIFY sessionStateChanged)
     Q_PROPERTY(bool closeQuits READ closeQuits CONSTANT)
+    Q_PROPERTY(bool stopsWhileStarting READ stopsWhileStarting CONSTANT)
     Q_PROPERTY(bool closingSlowly READ closingSlowly NOTIFY closingSlowlyChanged)
 
   public:
@@ -275,6 +276,12 @@ class DecoderHost : public QObject {
     /** @brief Whether closing the window closes the app, as on a desktop: the UI then asks quitApp() for it. */
     virtual bool
     closeQuits() const {
+        return false;
+    }
+
+    /** @brief Whether stop() is taken in Starting too, so a source that never answers can be given up. */
+    virtual bool
+    stopsWhileStarting() const {
         return false;
     }
 

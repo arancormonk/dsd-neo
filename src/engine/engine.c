@@ -6017,6 +6017,11 @@ engine_cleanup(dsd_opts* opts, dsd_state* state, int run_processed) {
     dsd_engine_signal_search_shutdown(opts, state);
     dsd_engine_trunk_scan_shutdown(opts, state);
     dsd_engine_channel_scan_leave(opts, state);
+    /* Only now: what the scans leave behind on the receiver is put back through it. */
+    if (opts->rigctl_sockfd != DSD_INVALID_SOCKET) {
+        dsd_socket_close(opts->rigctl_sockfd);
+        opts->rigctl_sockfd = DSD_INVALID_SOCKET;
+    }
     autosave_user_config(opts, state, run_processed);
     dsd_engine_cleanup_print_stats(state);
 

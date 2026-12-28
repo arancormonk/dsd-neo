@@ -140,10 +140,10 @@ test_a_second_signal() {
     FakeApp app;
     QuitCoordinator quit(app.steps());
     quit.requestOrQuitNow(false);
-    check("signal: asks", app.asked == QStringList({"refuse", "stop, uploads first"}));
+    check("signal: asks", app.asked == QStringList({"refuse", "stop, uploads first", "settle"}));
     quit.requestOrQuitNow(false);
     check("signal: the second goes",
-          app.asked == QStringList({"refuse", "stop, uploads first", "limit", "settle", "save", "now"}));
+          app.asked == QStringList({"refuse", "stop, uploads first", "settle", "limit", "settle", "save", "now"}));
 }
 
 /* The desktop's own end cannot wait for the event loop: all is saved when the call returns. */
@@ -154,17 +154,17 @@ test_the_desktop_session_ends() {
     QuitCoordinator quit(app.steps());
     quit.endOfDesktopSession();
     check("logout: saved at once",
-          app.asked == QStringList({"refuse", "stop, uploads first", "wait", "settle", "save", "quit"}));
+          app.asked == QStringList({"refuse", "stop, uploads first", "settle", "wait", "settle", "save", "quit"}));
 
     FakeApp stuck;
     QuitCoordinator slow(stuck.steps());
     slow.endOfDesktopSession();
     check("logout: a session that does not end is not waited for, what there is is saved",
-          stuck.asked == QStringList({"refuse", "stop, uploads first", "wait", "settle", "save"}));
+          stuck.asked == QStringList({"refuse", "stop, uploads first", "settle", "wait", "save"}));
     stuck.sessionRuns = false;
     check("logout: it still closes", wait_until([&stuck] { return stuck.asked.contains("quit"); }));
     check("logout: and saves the rest",
-          stuck.asked == QStringList({"refuse", "stop, uploads first", "wait", "settle", "save", "settle", "quit"}));
+          stuck.asked == QStringList({"refuse", "stop, uploads first", "settle", "wait", "save", "settle", "quit"}));
 }
 
 /* A step that brings about "Close now": the app leaves once. */

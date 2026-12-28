@@ -63,6 +63,20 @@ wait_until(const std::function<bool()>& done) {
     return true;
 }
 
+/* Waits for the session's own thread, with no event handled: the UI hears nothing of it. */
+bool
+unseen(const DecoderHostDesktop& host, const std::function<bool(const dsd_gui::RunStatus&)>& done) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!done(host.runForTest())) {
+        if (timer.elapsed() > kWaitMs) {
+            return false;
+        }
+        QThread::msleep(5);
+    }
+    return true;
+}
+
 QStringList
 endless() {
     return {"--frontend", "none", "-i", QString::fromStdString(dsd_test_endless_udp_input()), "-o", "null", "-fa"};
@@ -143,7 +157,7 @@ test_a_session_nobody_looks_at() {
     DecoderHostDesktop host;
     const Seen seen(host);
     check("short: starts", host.start(endless()));
-    QThread::msleep(500); // it comes to run, and no event is handled
+    check("short: runs", unseen(host, [](const dsd_gui::RunStatus& run) { return run.ran; }));
     host.stop();
     check("short: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
     check("short: in order", seen.states.value(0) == Host::Starting && seen.states.contains(Host::Running)
@@ -226,6 +240,42 @@ test_a_start_on_the_result(const QTemporaryDir& dir) {
     check("result: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
 }
 
+/* Retry, as Main.qml does it: stop what failed, and start from Idle. */
+void
+test_a_retry(const QTemporaryDir& dir) {
+    DecoderHostDesktop host;
+    check("retry: starts", host.start(absent_file(dir)));
+    check("retry: fails", wait_until([&host] { return host.sessionState() == Host::Failed; }));
+    host.stop();
+    check("retry: idle", host.sessionState() == Host::Idle && host.failureText().isEmpty());
+    check("retry: starts again", host.start(endless()));
+    host.stop();
+    check("retry: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
+}
+
+/* A slot that refreshes on the status hears of each state once. */
+void
+test_a_refresh_on_the_status() {
+    DecoderHostDesktop host;
+    int texts = 0;
+    int states = 0;
+    QObject::connect(&host, &Host::statusTextChanged, &host, [&] {
+        texts++;
+        if (texts < 100) {
+            host.refresh();
+        }
+    });
+    QObject::connect(&host, &Host::sessionStateChanged, &host, [&states] { states++; });
+    check("status: starts", host.start(endless()));
+    check("status: runs", wait_until([&host] {
+              host.refresh();
+              return host.sessionState() == Host::Running;
+          }));
+    host.stop();
+    check("status: ends", wait_until([&host] { return host.sessionState() == Host::Idle; }));
+    check("status: once each", texts <= 4 && states == texts);
+}
+
 /* A failure dismissed on the first word of it: the UI still hears that nothing runs. */
 void
 test_a_failure_dismissed_at_once(const QTemporaryDir& dir) {
@@ -247,7 +297,8 @@ test_the_host_goes_in_a_start(const QTemporaryDir& dir) {
     const QPointer<DecoderHostDesktop> there(host);
     QObject::connect(host, &Host::runResultChanged, [host] { delete host; });
     check("start: the first", host->start(absent_file(dir)));
-    QThread::msleep(1500); // it fails, and no event is handled
+    check("start: it fails",
+          unseen(*host, [](const dsd_gui::RunStatus& run) { return run.phase == dsd_gui::RunPhase::Ended; }));
     check("start: none on what is gone", there != nullptr && !host->start(endless()) && there == nullptr);
 }
 
@@ -342,6 +393,8 @@ main(int argc, char** argv) {
     test_a_failure_says_the_error();
     test_a_start_on_the_end();
     test_a_start_on_the_result(dir);
+    test_a_retry(dir);
+    test_a_refresh_on_the_status();
     test_a_failure_dismissed_at_once(dir);
     test_the_host_goes_in_a_start(dir);
     test_the_host_goes_in_a_slot();

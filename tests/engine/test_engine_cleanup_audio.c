@@ -452,6 +452,7 @@ test_cleanup_marks_its_sockets_closed(void) {
     int rc = expect_true("socket-init", dsd_socket_init() == 0);
     opts->udp_sockfd = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
     opts->udp_sockfdA = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
+    opts->rigctl_sockfd = dsd_socket_create(AF_INET, SOCK_STREAM, 0);
     opts->m17_udp_sock = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
     opts->m17_ip_rx_sock = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
     rc |= expect_true("sockets-open", opts->udp_sockfd != DSD_INVALID_SOCKET && opts->udp_sockfdA != DSD_INVALID_SOCKET
@@ -472,6 +473,7 @@ test_cleanup_marks_its_sockets_closed(void) {
                       g_m17_closes == 2 && g_m17_out_closes == 1 && g_m17_rx_closes == 1);
     rc |= expect_true("udp-sockfd-closed", opts->udp_sockfd == DSD_INVALID_SOCKET);
     rc |= expect_true("udp-sockfdA-closed", opts->udp_sockfdA == DSD_INVALID_SOCKET);
+    rc |= expect_true("rigctl-sockfd-closed", opts->rigctl_sockfd == DSD_INVALID_SOCKET);
     rc |= expect_true("m17-udp-sock-closed", opts->m17_udp_sock == DSD_INVALID_SOCKET);
     /* Issue #1023: the M17 UDP/IP receiver's own socket, which the engine prepares before the start. */
     rc |= expect_true("m17-ip-rx-sock-closed", opts->m17_ip_rx_sock == DSD_INVALID_SOCKET);
