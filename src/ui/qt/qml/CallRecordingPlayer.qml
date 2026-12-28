@@ -612,6 +612,7 @@ Column {
     function say(text, problem, readOut) {
         notice = text;
         noticeProblem = problem;
+        savedKey = ""; // set again by the one notice that goes with its recording
         if (problem || readOut === true)
             return Navigation.announce(player, noticeLine, text);
         return false;
@@ -670,6 +671,8 @@ Column {
     property bool saveStopping: false
     /** shownKey() of the recording being saved: one read again since at the same path is another. */
     property string saveKey: ""
+    /** On a desktop, shownKey() of the recording "Saved." is said of; it goes when another takes its place. */
+    property string savedKey: ""
     function stopSave() {
         saveStopping = true;
         decoderHost.cancelRecordingTransfer();
@@ -707,9 +710,10 @@ Column {
             return;
         if (result === 0 && saved.length > 0)
             say(qsTr("Saved to Download/DSD-neo as %1.").arg(saved), false, true);
-        else if (result === 0)
+        else if (result === 0) {
             say(qsTr("Saved."), false);
-        else if (result === 3)
+            savedKey = Desktop.on ? shownKey() : "";
+        } else if (result === 3)
             say(qsTr("This recording is gone."), true);
         else if (result === 4)
             say(qsTr("An export is running. Save again when it finishes."), true);
@@ -772,6 +776,8 @@ Column {
             endDialogs();
     }
     onPartChanged: {
+        if (savedKey.length > 0 && savedKey !== shownKey())
+            say("", false);
         if (savePicker.visible && (!part || part.path !== savePath))
             savePicker.cancel();
     }

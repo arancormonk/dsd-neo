@@ -724,6 +724,30 @@ Item {
             testContext.setHostReading("closeQuits", false);
         }
 
+        // The saved recording goes, as one deleted meanwhile does: what takes its place was not saved.
+        function test_saved_goes_with_its_recording() {
+            testContext.setHostReading("closeQuits", true);
+            openWith([rec("t-1", pathA, 12000), rec("t-1b", pathB, 5000)]);
+            recordings.setSelection(9, 96000, [pathA]);
+            var player = item("historyRecording");
+            tap("recordingSave");
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, "file:///tmp/call.wav", "call.wav", false);
+            testContext.finishRecordingTransfer(player.saveSelection, 0, 0);
+            compare(item("recordingNotice").text, "Saved.");
+            // What was said since is another matter, and stays.
+            player.say("This recording is gone.", true);
+            player.select(1);
+            compare(item("recordingNotice").text, "This recording is gone.");
+            player.select(0);
+            tap("recordingSave");
+            testContext.answerDocumentPicked(testContext.lastDocumentRequest().id, "file:///tmp/call.wav", "call.wav", false);
+            testContext.finishRecordingTransfer(player.saveSelection, 0, 0);
+            compare(item("recordingNotice").text, "Saved.");
+            player.select(1);
+            compare(item("recordingNotice").text, "");
+            testContext.setHostReading("closeQuits", false);
+        }
+
         // Issue #940: another transfer running (a capture save, say) refuses
         // the save before anything is selected or a picker opens.
         function test_save_refused_while_another_transfer_runs() {

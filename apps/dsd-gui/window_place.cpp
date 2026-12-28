@@ -97,7 +97,14 @@ place_to_open(const std::optional<WindowPlace>& saved, const QList<QRect>& scree
             }
         }
         if (best >= 0) {
-            place.size = fitted(place, screens.at(best), smallest);
+            const QSize size = fitted(place, screens.at(best), smallest);
+            if (size != place.size) { // cut to that screen, it lies on it, and on no other by more
+                const QRect room = screens.at(best).marginsRemoved(place.frame);
+                place.position =
+                    QPoint(qMax(room.left(), qMin(place.position->x(), room.left() + room.width() - size.width())),
+                           qMax(room.top(), qMin(place.position->y(), room.top() + room.height() - size.height())));
+            }
+            place.size = size;
             place.screen = best;
             return place;
         }
